@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           holywisp
-Version:        %{?hw_version}%{!?hw_version:0.5.4}
+Version:        %{?hw_version}%{!?hw_version:0.5.5}
 Release:        %{?hw_release}%{!?hw_release:4}%{?dist}
 Summary:        A Wisp v1/v2 server in C with no runtime dependencies
 
@@ -114,6 +114,9 @@ chown -h wisp:wisp %{_sharedstatedir}/holywisp 2>/dev/null || :
 %{_bindir}/holywisp-client
 
 %changelog
+* Mon Nov 23 2026 David Reed <reedswork@proton.me> - 0.5.5-4
+- New upstream version (the tree after the 0.5.4 release).
+
 * Fri Nov 20 2026 David Reed <reedswork@proton.me> - 0.5.4-4
 - holywisp-client no longer links libcrypt, so it no longer requires libxcrypt; only the
   server checks password hashes. (The .debs' dependencies now carry versions.)
