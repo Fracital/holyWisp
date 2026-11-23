@@ -212,6 +212,8 @@ would not: a gate to run before a restart. The most important keys:
 | `max-concurrent-connections-per-ip`, `max-in-flight-syns-per-ip` | 5000, 512 | One client address's share of the server-wide connection and in-flight-connect caps |
 | `max-handshakes-per-ip` | 128 | Connections from one address that have not yet sent their whole HTTP request head; one more is answered 429 and closed at accept. Counted by the socket's peer, so connections from a `trusted-proxy` are never counted (0 = unlimited; with `flood-protection`) |
 | `client-write-timeout-s`, `idle-timeout-s` | 120, 0 | Close a client that takes nothing queued for it for this long; close a connection that has no open streams and has sent no frame for this long, with 1001 (0 = never) |
+| `drain-timeout-s` | 0 | On SIGTERM or SIGINT, drain instead of stopping: close the listeners at once, close connections that have no stream open once their client is a second quiet (1001), let the others finish their streams, and stop when none is left or after this many seconds. A second signal stops at once. 0 = stop at once (Windows always does). [docs/operations.md](docs/operations.md) |
+| `worker-watchdog-s` | 0 | End the process with the stuck thread's crash report when a worker's event loop has not come round for this long, so `Restart=on-failure` restarts a server that is alive but wedged (0 = never; at least 2; the packaged config sets 60) |
 | `bandwidth-limit-kbps` | 0 | Per-IP bandwidth cap (0 = off): one budget per client address, which its uploads and downloads share |
 | `flood-protection` and its `max-*` / `syn-signature-*` keys | on | See `holywisp.conf.example` |
 | `ws-close-after-violations`, `log-blocked-dials` | 64, off | Close a client after this many flood-limit hits of its own (0 = never); log every failed dial at `info`, with the client address |
@@ -280,6 +282,16 @@ name for it (never the mark), with the TCP connects that failed. Fields are only
 to open (`webtransport-url`, or `""`) and the certificate hashes a page passes to
 `new WebTransport(url, {serverCertificateHashes})`.
 
+`/stats` also has every worker by index, whichever worker answers the poll: `workers[]` with its
+`state`, `connections`, `streams`, `bytesIn`, `bytesOut`, `queuedBytes` (both directions, what
+`server-queue-max` bounds), `loopAgeMs` (since its loop last ran its half-second heartbeat: under a
+second when it is well, growing when it is stuck) and `loopLag` (a histogram of how late each
+heartbeat ran). `liveness.workerLoopAgeMaxMs` is the stalest of them, the one number to alarm on;
+`drain` says whether a drain is under way and how long it has left; `memory` is what the
+process's cgroup is charged and its `memory.max` (Linux). A fatal signal writes a crash report to
+the log (the signal, the thread by name, `hw-worker-3`, and its frames for `addr2line`) before
+the process ends as a crash. [docs/operations.md](docs/operations.md) is how these fit together.
+
 ## Running as a service
 
 The packages install the unit for you (the `.deb` also enables and starts it, the `.rpm` leaves
@@ -303,9 +315,18 @@ without that directory (`ReadWritePaths`).
 The unit caps the service at `MemoryMax=1G`, and `deploy/holywisp.conf` sizes the server-wide
 queue budget (`server-queue-max`, 512 MiB, and 128 MiB per client address) to stay under it with
 room for the process itself, so a flood of slow peers pauses clients instead of getting the
-service killed by the kernel. On a bigger machine raise them together, keeping the budget at about
-half the cap: `sudo systemctl edit holywisp` with `[Service]` and `MemoryMax=4G`, say, and then
-`server-queue-max = 2147483648` in the config.
+service killed by the kernel. The server also reads the cap (the tightest cgroup v2 `memory.max`
+over it) when it starts, and holds `server-queue-max` to half of it, saying so in the log. 1 GiB
+is a small box's cap: a busy relay needs more, and the cap is the one place to set it,
+`sudo systemctl edit holywisp` with `[Service]` and `MemoryMax=8G`, say. Then raise
+`server-queue-max` in the config to match, or the budget stays at the config's value.
+[docs/operations.md](docs/operations.md) has what the memory goes to, per connection and per
+stream, and how to size the cap from `/stats`.
+
+A restart drops every open tunnel unless `drain-timeout-s` is set, in which case the stop
+waits up to that long for them to finish (keep the unit's `TimeoutStopSec`, 90 s by default,
+above it). With `worker-watchdog-s` (60 in the packaged config), a server that is alive but has a
+wedged worker ends itself with a crash report and `Restart=on-failure` restarts it.
 
 The config is read once, and there is no reload (`systemctl reload` is refused): a change takes a
 restart. The log level is the exception: `sudo systemctl kill -s USR1 holywisp` makes the log one

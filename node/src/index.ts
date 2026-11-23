@@ -183,6 +183,41 @@ export type holyWispStats = {
 		};
 		udp: { streams: number; firstByte: holyWispStatsHistogram };
 	}[];
+	/**
+	 * Every worker by index, whichever one answered: what it holds, and how long ago its loop last
+	 * came round (its heartbeat runs every half second, so a well worker is under a second; a
+	 * stuck one grows from then on). `streams` and `queuedBytes` are as of that heartbeat.
+	 */
+	workers: {
+		index: number;
+		state: "starting" | "running" | "draining" | "drained" | "stopped";
+		connections: number;
+		streams: number;
+		bytesIn: number;
+		bytesOut: number;
+		/** Queued toward its clients and toward their remotes, what server-queue-max bounds. */
+		queuedBytes: number;
+		/** null before its first heartbeat. */
+		loopAgeMs: number | null;
+		/** How late each heartbeat ran: how long the loop was busy with other work first. */
+		loopLag: holyWispStatsHistogram;
+	}[];
+	liveness: {
+		/** The stalest worker's loopAgeMs: the one number to alarm on. */
+		workerLoopAgeMaxMs: number | null;
+		/** The maintenance thread comes round once a second; null when it is not running. */
+		maintenanceAgeMs: number | null;
+		/** worker-watchdog-s (0 = off). */
+		watchdogSeconds: number;
+	};
+	/** A drain under way (SIGTERM with drain-timeout-s) and the most it has left. */
+	drain: { draining: boolean; leftMs: number | null; timeoutSeconds: number };
+	/**
+	 * What the process's cgroup is charged (Linux, cgroup v2; kernel buffers included) and the
+	 * tightest memory.max over it, null when unknown or none; and server-queue-max as it is in
+	 * force, held to half of that memory.max.
+	 */
+	memory: { cgroupBytes: number | null; cgroupMaxBytes: number | null; serverQueueMax: number };
 };
 
 const READY_TIMEOUT_MS = 10_000;

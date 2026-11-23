@@ -87,8 +87,7 @@ static int same(const char *x, const char *y, size_t n) {
 	return diff == 0;
 }
 
-static void *auth_main(void *arg) {
-	hw_auth *a = arg;
+static void *auth_loop(hw_auth *a) {
 	for (;;) {
 		pthread_mutex_lock(&a->lock);
 		while (!a->head && !a->stop) pthread_cond_wait(&a->cond, &a->lock);
@@ -114,6 +113,13 @@ static void *auth_main(void *arg) {
 		// wait. The request stays on the `all` list, because the connection still holds it.
 		(void)hw_loop_post(req->loop, deliver_cb, req);
 	}
+}
+
+static void *auth_main(void *arg) {
+	void *stack = hw_sys_thread_begin("hw-auth");
+	void *r = auth_loop(arg);
+	hw_sys_thread_end(stack);
+	return r;
 }
 
 hw_auth *auth_new(void) {

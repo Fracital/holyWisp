@@ -173,6 +173,14 @@ typedef struct hw_server_config {
 	int client_write_timeout_s;
 	// A client with no streams that has sent nothing for this long is closed. 0 = never (default).
 	int idle_timeout_s;
+	// On a drain (hw_server_drain: SIGTERM or SIGINT to the binary), the longest the server goes on
+	// for the streams that are open before it stops as hw_server_stop does. 0 = no drain, stop at
+	// once (default).
+	int drain_timeout_s;
+	// A worker whose loop has not come round for this long has stopped (a callback that never
+	// returns, a deadlock): the process is ended with that thread's crash report, and a service
+	// manager's Restart= starts it again. 0 = never (default).
+	int worker_watchdog_s;
 	int resolver_threads;
 	// Microseconds a worker keeps polling after an iteration that had events before it sleeps.
 	// Lowers round-trip latency under load at the cost of CPU time spent waiting; 0 = always sleep.
@@ -362,7 +370,50 @@ typedef struct hw_server_stats {
 	// Relay pipes open now (Linux): each is two descriptors and pipe memory the kernel charges to
 	// the user, so a stream gives its pipe back when it stops being bulk or has been idle a sweep.
 	uint64_t relay_pipes;
+	// Liveness. The workers, and the stalest of their loops (what hw_server_stats_workers says per
+	// worker); how long since the maintenance thread last came round (-1: it is not running).
+	int worker_count;
+	int64_t worker_loop_age_max_ms;
+	int64_t maintenance_age_ms;
+	// Whether a drain is under way (hw_server_drain), and the most it has left before the server
+	// stops (-1 when there is none).
+	int draining;
+	int64_t drain_left_ms;
+	// The memory the process's cgroup is charged, kernel buffers included, and the tightest
+	// memory.max over it, as the maintenance thread last read them (Linux, cgroup v2); 0 unknown or
+	// no limit.
+	uint64_t memory_current;
+	uint64_t memory_max;
 } hw_server_stats;
+
+enum hw_worker_state {
+	HW_WORKER_STARTING = 0, // its thread has not run its loop yet
+	HW_WORKER_RUNNING,
+	HW_WORKER_DRAINING, // not accepting; waiting for its connections to end
+	HW_WORKER_DRAINED,  // no connections left; the loop runs until every worker is
+	HW_WORKER_STOPPED   // its loop has ended
+};
+
+// One worker, as hw_server_stats_workers reads it. Every number is that worker's own: the
+// connections it holds, and the bytes they relay and queue.
+typedef struct hw_stats_worker {
+	int index;
+	int state;            // enum hw_worker_state
+	uint64_t connections; // every socket it holds, the polls with the rest (what placement counts)
+	uint64_t streams;     // open on those, as of its last heartbeat
+	uint64_t bytes_in;    // client -> remote
+	uint64_t bytes_out;   // remote -> client
+	// Bytes its connections hold queued in both directions, toward their clients (frames and the
+	// pipes' payloads) and toward their remotes, as of its last heartbeat. What server-queue-max
+	// bounds across the workers.
+	uint64_t queued_bytes;
+	// Milliseconds since its loop last ran its heartbeat, which comes round every half second on a
+	// loop that is well: a loop stuck in a callback stops it, and this grows from then on. -1 before
+	// the first.
+	int64_t loop_age_ms;
+	// How late each heartbeat ran: how long the loop was busy with other work first.
+	hw_stats_hist loop_lag;
+} hw_stats_worker;
 
 typedef struct hw_server hw_server;
 
@@ -397,9 +448,21 @@ int hw_server_start(hw_server *s);
 int hw_server_run(hw_server *s);
 // Stop the workers. Thread-safe and idempotent.
 void hw_server_stop(hw_server *s);
+// Stop taking clients and stop once every one has gone, or after timeout_ms at the most, when what
+// is left is closed (WebSocket 1001, the WebTransport session's close) and the server stops as
+// hw_server_stop stops it. Each worker closes its listener at once (so a new server can bind the
+// port meanwhile), WebTransport takes no new session, and a connection with no stream open whose
+// client has been quiet for a second is closed (1001): it holds nothing to lose, and its client
+// reconnects. Open connections may still open streams. timeout_ms 0, or a server not started, is
+// hw_server_stop. Thread-safe, not async-signal-safe; once a drain is under way a second call
+// changes nothing (hw_server_stop ends it at once).
+void hw_server_drain(hw_server *s, uint64_t timeout_ms);
 // Joins the workers if they are running, closes everything.
 void hw_server_free(hw_server *s);
 void hw_server_stats_get(const hw_server *s, hw_server_stats *out);
+// The workers one by one, into out[0 .. cap-1]. Returns how many workers there are, which may be
+// more than cap. From any thread.
+int hw_server_stats_workers(const hw_server *s, hw_stats_worker *out, int cap);
 // The live reputation table (NULL when disabled), for tests and tooling.
 hw_reputation *hw_server_reputation(const hw_server *s);
 

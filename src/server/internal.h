@@ -34,6 +34,8 @@
 #define HW_BATCH_MAX        64                  // DATA payloads written to one remote with a single sendmsg
 #define HW_FRAME_MAX        (128 * 1024)        // the most payload one DATA packet toward a client carries (conn.c)
 #define HW_WT_SCRATCH_LEN   (HW_FRAME_MAX + 64) // wt_conn_scratch: one such packet with its Wisp header
+#define DRAIN_TICK_MS       100                 // how often a draining worker looks at its connections (conn_drain)
+#define DRAIN_IDLE_MS       1000 // a draining connection with no streams is closed once its client is this quiet
 
 // A stream's relay pipe (conn.c). Remote bytes are spliced into it and from it into the client
 // socket, never through user space. `pending` bytes of one DATA payload are still in it, waiting
@@ -189,7 +191,17 @@ typedef struct hw_worker {
 	_Atomic int load;
 	pthread_mutex_t inbox_lock;
 	struct hw_handoff *inbox;
-	wt_worker *wt; // NULL without webtransport
+	// Liveness (hw_server_stats_workers). The heartbeat (server.c, HEARTBEAT_MS) writes the first
+	// three from this worker's loop and anyone reads them: when it last ran, and what conn_tally
+	// counted then. A loop stuck in a callback stops writing beat_ms, and its age grows.
+	_Atomic uint64_t beat_ms;
+	_Atomic uint64_t beat_streams;
+	_Atomic uint64_t beat_queued;
+	_Atomic int state;   // enum hw_worker_state
+	uint64_t beat_due;   // when the heartbeat should next run (loop thread only)
+	hw_whist loop_lag;   // how late it did
+	hw_timer *drain_tmr; // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
+	wt_worker *wt;       // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
 
@@ -231,6 +243,18 @@ struct hw_server {
 	int started;
 	_Atomic int stopped;
 	uint64_t started_ms;
+	// A drain (hw_server_drain): under way, until when at the most, and how many workers have no
+	// connection left. The last of them to get there stops the server.
+	_Atomic int failed; // a worker's loop failed: hw_server_run returns -1
+	_Atomic int draining;
+	_Atomic uint64_t drain_deadline_ms;
+	_Atomic int drained;
+	// The maintenance thread's own heartbeat (0: not running), and the memory it last read for the
+	// process's cgroup (hw_sys_memory; 0 unknown).
+	_Atomic uint64_t maint_beat_ms;
+	_Atomic uint64_t memory_current;
+	_Atomic uint64_t memory_max;
+	uint64_t watchdog_ms; // when worker-watchdog-s fired (maintenance thread only), 0 never
 
 	// Shared limiters (NULL / max 0 when disabled).
 	hw_window *conn_rate;    // new WebSockets per client IP
@@ -704,6 +728,15 @@ void conn_queue_sub(hw_conn *c, size_t n);
 // The worker's periodic pass over its connections: closes one whose send queue has not moved for
 // client-write-timeout-s, or (idle-timeout-s) one with no streams that has sent nothing for that long.
 void conn_sweep(hw_worker *w);
+// A drain's pass (hw_server_drain): closes the connections a drain no longer waits for, or with
+// `final` all of them.
+void conn_drain(hw_worker *w, int final);
+// worker-watchdog-s (server.c): the index of the first worker whose loop has not come round for
+// limit_ms at `now`, or -1.
+int server_watchdog_stale(const hw_server *s, uint64_t now, uint64_t limit_ms);
+// For the heartbeat: the streams open on the worker's connections, and the bytes those hold queued
+// toward their clients and their remotes.
+void conn_tally(hw_worker *w, uint64_t *streams, uint64_t *queued);
 // Reputation shortcuts (no-ops when disabled).
 void conn_rep_source(hw_conn *c, enum hw_rep_event e);
 void conn_rep_dest(hw_conn *c, const char *dest, enum hw_rep_event e);

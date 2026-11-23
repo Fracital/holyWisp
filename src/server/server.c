@@ -137,6 +137,16 @@ int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err
 		snprintf(err, err_cap, "conn-queue-max must be at least stream-queue-max");
 		return -1;
 	}
+	// The heartbeat comes every half second and the maintenance thread looks once a second: under
+	// two seconds, a loop that is only busy would look stuck.
+	if (cfg->worker_watchdog_s != 0 && (cfg->worker_watchdog_s < 2 || cfg->worker_watchdog_s > 3600)) {
+		snprintf(err, err_cap, "worker-watchdog-s must be 0 or from 2 to 3600");
+		return -1;
+	}
+	if (cfg->drain_timeout_s < 0 || cfg->drain_timeout_s > 3600) {
+		snprintf(err, err_cap, "drain-timeout-s must be from 0 to 3600");
+		return -1;
+	}
 	// The config file refuses these already; a config filled in by hand is held to the same. Each
 	// one is used, or the server does not start: one left out would send the lookups elsewhere.
 	_Static_assert(HW_MAX_DNS_SERVERS <= HW_DNS_MAX_SERVERS, "the resolver must hold every dns-server");
@@ -411,15 +421,33 @@ void server_tune_socket(const hw_server *s, int fd, int is_tcp) {
 
 #define ACCEPT_RETRY_MS 100  // how long a listener rests after accept ran out of descriptors
 #define SWEEP_MS        5000 // how often, at most, a worker looks for clients to time out, idle pipes and new streams
+#define HEARTBEAT_MS    500  // how often a worker's loop shows it is running (hw_stats_worker.loop_age_ms)
 
 static void accept_resume_cb(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
-	hw_loop_mod_fd(loop, w->listen_fd, HW_EV_READ);
+	if (w->listen_fd >= 0) hw_loop_mod_fd(loop, w->listen_fd, HW_EV_READ); // closed meanwhile by a drain
 }
 
 static void sweep_cb(hw_loop *loop, void *ud) {
 	conn_sweep(ud);
 	stream_keepalive_sweep(ud);
+}
+
+// The heartbeat. A timer, so it runs only when the loop comes round to its timers: a loop busy in
+// one callback for a second makes it a second late (loop_lag), and a loop that never returns from
+// one stops it, which any other thread sees as beat_ms growing old (the stats, the watchdog). On
+// the way it counts what the worker holds, which no per-packet counter needs to: one walk over
+// the worker's connections, twice a second.
+static void beat_cb(hw_loop *loop, void *ud) {
+	hw_worker *w = ud;
+	uint64_t now = hw_now_ms();
+	if (w->beat_due) stats_hist_add(&w->loop_lag, (now > w->beat_due ? now - w->beat_due : 0) * 1000);
+	w->beat_due = now + HEARTBEAT_MS;
+	uint64_t streams = 0, queued = 0;
+	conn_tally(w, &streams, &queued);
+	atomic_store_explicit(&w->beat_streams, streams, memory_order_relaxed);
+	atomic_store_explicit(&w->beat_queued, queued, memory_order_relaxed);
+	atomic_store_explicit(&w->beat_ms, now, memory_order_relaxed);
 }
 
 // Which worker gets a connection.
@@ -532,7 +560,9 @@ static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		}
 		// Counted where it is going before it gets there, so that a burst accepted in one pass
 		// is spread and not sent to whichever worker was idle when the pass began.
-		hw_worker *to = least_loaded(w);
+		// Draining, this is the last of a listener's backlog: kept here, never handed to a worker
+		// that may have drained already.
+		hw_worker *to = atomic_load(&w->server->draining) ? w : least_loaded(w);
 		atomic_fetch_add(&to->load, 1);
 		if (to != w && hand_off(to, cfd, &ss)) continue;
 		if (to != w) {
@@ -545,11 +575,24 @@ static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 
 static void *worker_main(void *arg) {
 	hw_worker *w = arg;
+	char name[16];
+	snprintf(name, sizeof(name), "hw-worker-%d", w->index);
+	void *stack = hw_sys_thread_begin(name); // what top -H and a crash report call this thread
 	HW_DEBUG("worker", "worker %d running", w->index);
-	// A loop that gives up takes its connections with it; never silently.
-	if (hw_loop_run(w->loop) != 0) HW_ERROR("worker", "worker %d: event loop failed: %s", w->index, strerror(errno));
+	atomic_store(&w->beat_ms, hw_now_ms());
+	atomic_store(&w->state, HW_WORKER_RUNNING);
+	// A loop that gives up takes its connections with it; never silently, and never alone: its
+	// listener would stay in the group, and every connection the kernel dealt it would wait for
+	// nobody. So the server stops, and hw_server_run says it failed.
+	if (hw_loop_run(w->loop) != 0) {
+		HW_ERROR("worker", "worker %d: event loop failed: %s; stopping the server", w->index, strerror(errno));
+		atomic_store(&w->server->failed, 1);
+		hw_server_stop(w->server);
+	}
+	atomic_store(&w->state, HW_WORKER_STOPPED);
 	wt_worker_stop(w); // the clients learn of it now, not at their idle timeout
 	HW_DEBUG("worker", "worker %d stopped", w->index);
+	hw_sys_thread_end(stack);
 	return NULL;
 }
 
@@ -594,7 +637,74 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	uint64_t every = shortest > 0 ? (uint64_t)shortest * 500 : SWEEP_MS;
 	if (every > SWEEP_MS) every = SWEEP_MS;
 	if (!hw_loop_add_timer(w->loop, every, every, sweep_cb, w)) return -1;
+	if (!hw_loop_add_timer(w->loop, HEARTBEAT_MS, HEARTBEAT_MS, beat_cb, w)) return -1;
 	return 0;
+}
+
+// ---------------------------------------------------------------------------------- drain
+//
+// hw_server_drain posts drain_task to every worker. Each closes its listener (taking first what
+// the kernel has already queued on it, which closing would reset), so the port is free for the
+// server that replaces this one, and looks at its connections every DRAIN_TICK_MS (conn_drain):
+// one with no streams is closed once its client is quiet, one with streams is left to finish
+// them. A worker with none left is drained; the last one to be stops the server. At the deadline
+// every worker closes what it has, and the maintenance thread stops the server DRAIN_GRACE_MS
+// later whatever a worker did, so a drain always ends.
+
+#define DRAIN_GRACE_MS 5000
+
+static void drain_tick(hw_loop *loop, void *ud) {
+	hw_worker *w = ud;
+	hw_server *s = w->server;
+	conn_drain(w, hw_now_ms() >= atomic_load(&s->drain_deadline_ms));
+	pthread_mutex_lock(&w->inbox_lock);
+	int pending = w->inbox != NULL; // handed over before the other worker's listener closed
+	pthread_mutex_unlock(&w->inbox_lock);
+	if (w->conns || pending) return;
+	hw_loop_cancel_timer(loop, w->drain_tmr);
+	w->drain_tmr = NULL;
+	atomic_store(&w->state, HW_WORKER_DRAINED);
+	if (atomic_fetch_add(&s->drained, 1) + 1 == s->nworkers) {
+		HW_INFO("server", "drained: no connection is left");
+		hw_server_stop(s);
+	}
+}
+
+static void drain_task(hw_loop *loop, void *ud) {
+	hw_worker *w = ud;
+	if (atomic_load(&w->state) != HW_WORKER_RUNNING) return;
+	if (w->listen_fd >= 0) {
+		accept_cb(loop, w->listen_fd, HW_EV_READ, w);
+		hw_loop_del_fd(loop, w->listen_fd);
+		close(w->listen_fd);
+		w->listen_fd = -1;
+	}
+	atomic_store(&w->state, HW_WORKER_DRAINING);
+	w->drain_tmr = hw_loop_add_timer(loop, DRAIN_TICK_MS, DRAIN_TICK_MS, drain_tick, w);
+	if (!w->drain_tmr) {
+		HW_ERROR("server", "worker %d: no memory for the drain's timer; stopping now", w->index);
+		hw_server_stop(w->server);
+		return;
+	}
+	drain_tick(loop, w);
+}
+
+void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
+	if (timeout_ms == 0 || atomic_load(&s->stopped)) {
+		hw_server_stop(s);
+		return;
+	}
+	if (atomic_exchange(&s->draining, 1)) return;
+	atomic_store(&s->drain_deadline_ms, hw_now_ms() + timeout_ms);
+	HW_INFO("server", "draining: no new clients, stopping when the %llu open connections have closed, or in %llu s",
+	        (unsigned long long)atomic_load(&s->connections_active), (unsigned long long)(timeout_ms + 999) / 1000);
+	for (int i = 0; i < s->nworkers; i++) {
+		if (hw_loop_post(s->workers[i].loop, drain_task, &s->workers[i]) != 0) {
+			HW_ERROR("server", "cannot drain worker %d (%s); stopping now", i, strerror(errno));
+			hw_server_stop(s);
+			return;
+		}
+	}
 }
 
 static void worker_destroy(hw_worker *w) {
@@ -994,9 +1104,48 @@ static void warp_init(hw_server *s) {
 
 // ---------------------------------------------------------------------------------- maintenance
 
+// The first worker whose loop has not come round for limit_ms, or -1. A worker that is not running
+// its loop (starting, stopped) is not looked at.
+int server_watchdog_stale(const hw_server *s, uint64_t now, uint64_t limit) {
+	for (int i = 0; i < s->nworkers; i++) {
+		const hw_worker *w = &s->workers[i];
+		int st = atomic_load(&w->state);
+		if (st == HW_WORKER_STARTING || st == HW_WORKER_STOPPED) continue;
+		uint64_t beat = atomic_load_explicit(&w->beat_ms, memory_order_relaxed);
+		if (beat && now > beat && now - beat >= limit) return i;
+	}
+	return -1;
+}
+
+#define WATCHDOG_GRACE_MS 3000 // a thread that was told to crash and has not: the process ends anyway
+
+// A worker that has stopped will not start again, and the clients it holds wait for nothing. The
+// process is ended with that thread's crash report (it is told to take SIGABRT), so the log says
+// where it is stuck and a service manager's Restart= brings the server back. A thread the signal
+// cannot reach (in the kernel for good) gets WATCHDOG_GRACE_MS, then the process aborts here.
+static void server_watchdog(hw_server *s, uint64_t now) {
+	if (s->watchdog_ms) {
+		if (now - s->watchdog_ms < WATCHDOG_GRACE_MS) return;
+		HW_ERROR("watchdog", "the stuck worker did not take its signal; aborting");
+		abort();
+	}
+	if (s->cfg.worker_watchdog_s <= 0) return;
+	int i = server_watchdog_stale(s, now, (uint64_t)s->cfg.worker_watchdog_s * 1000);
+	if (i < 0) return;
+	uint64_t beat = atomic_load(&s->workers[i].beat_ms);
+	HW_ERROR("watchdog",
+	         "worker %d: its loop has not come round for %llu ms (worker-watchdog-s %d); ending the process with "
+	         "that thread's crash report",
+	         i, (unsigned long long)(now - beat), s->cfg.worker_watchdog_s);
+	s->watchdog_ms = now;
+	if (hw_sys_crash_thread(s->workers[i].thread) != 0) abort();
+}
+
 static void *maint_main(void *arg) {
 	hw_server *s = arg;
+	void *stack = hw_sys_thread_begin("hw-maint");
 	for (;;) {
+		atomic_store(&s->maint_beat_ms, hw_now_ms());
 		pthread_mutex_lock(&s->maint_lock);
 		if (!s->maint_stop) {
 			struct timespec ts;
@@ -1033,11 +1182,59 @@ static void *maint_main(void *arg) {
 		if (s->warp_on && !stop) server_warp_refresh(s, 1);
 		if (!stop) server_policy_tick(s);
 		if (!stop) wt_cert_tick(s, 1);
-		if (stop) return NULL;
+		if (!stop) {
+			uint64_t cur = 0, max = 0;
+			if (hw_sys_memory(&cur, &max) == 0) {
+				atomic_store(&s->memory_current, cur);
+				atomic_store(&s->memory_max, max);
+			}
+			server_watchdog(s, now);
+			if (atomic_load(&s->draining) && now >= atomic_load(&s->drain_deadline_ms) + DRAIN_GRACE_MS) {
+				HW_WARN("server", "drain: past its time and a worker still has connections; stopping");
+				hw_server_stop(s);
+			}
+		}
+		if (stop) {
+			atomic_store(&s->maint_beat_ms, 0);
+			hw_sys_thread_end(stack);
+			return NULL;
+		}
 	}
 }
 
 // ---------------------------------------------------------------------------------- lifecycle
+
+// The queue budget is how the server keeps its memory bounded by pausing, never closing. A cgroup
+// limit under it (a unit's MemoryMax=, a container's) is the kernel's OOM killer arriving first,
+// which ends every client at once and reads as a crash of this server. So under a memory.max,
+// server-queue-max is held to half of it; the other half is for what the budget does not count:
+// the sockets' kernel buffers, the relay pipes, the connections' own buffers.
+static void server_memory_fit(hw_server *s) {
+	uint64_t cur = 0, max = 0;
+	if (hw_sys_memory(&cur, &max) != 0) return;
+	atomic_store(&s->memory_current, cur);
+	atomic_store(&s->memory_max, max);
+	if (max == 0) return;
+	hw_server_config *cfg = &s->cfg;
+	uint64_t half = max / 2;
+	const unsigned long long mib = 1024 * 1024;
+	if (cfg->server_queue_max == 0) {
+		HW_WARN("server",
+		        "server-queue-max is 0 (no limit) under a cgroup memory.max of %llu MiB: the kernel's OOM killer, "
+		        "not the queue budget, decides when the queues are too long",
+		        (unsigned long long)max / mib);
+		return;
+	}
+	if (cfg->server_queue_max > half) {
+		HW_INFO("server",
+		        "server-queue-max %llu MiB capped to %llu MiB: half of this cgroup's memory.max (%llu MiB), so "
+		        "the queue budget pauses clients before the kernel kills the process",
+		        (unsigned long long)cfg->server_queue_max / mib, (unsigned long long)half / mib,
+		        (unsigned long long)max / mib);
+		cfg->server_queue_max = half;
+	}
+	if (cfg->server_queue_max_per_ip > cfg->server_queue_max) cfg->server_queue_max_per_ip = cfg->server_queue_max;
+}
 
 static int build_limiters(hw_server *s) {
 	const hw_server_config *cfg = &s->cfg;
@@ -1133,6 +1330,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		}
 		HW_INFO("server", "proxy-client-key: no proxy-client-key-secret, so client keys change with every start");
 	}
+	server_memory_fit(s);
 	if (build_limiters(s) != 0) goto fail;
 	if (policy_init(s) != 0) goto fail;
 	if (webclient_page_build(s) != 0) goto fail;
@@ -1282,7 +1480,7 @@ int hw_server_run(hw_server *s) {
 	int r = hw_server_start(s);
 	if (r != 0) return r;
 	server_join(s);
-	return 0;
+	return atomic_load(&s->failed) ? -1 : 0;
 }
 
 void hw_server_stop(hw_server *s) {
@@ -1439,10 +1637,51 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	out->warp_tunnels_v4 = (uint64_t)atomic_load(&s->warp_stat_n4);
 	out->warp_tunnels_v6 = (uint64_t)atomic_load(&s->warp_stat_n6);
 	out->relay_pipes = atomic_load(&s->relay_pipes);
+	uint64_t now = hw_now_ms();
+	out->worker_count = s->nworkers;
+	out->worker_loop_age_max_ms = -1;
+	for (int i = 0; i < s->nworkers; i++) {
+		uint64_t beat = atomic_load_explicit(&s->workers[i].beat_ms, memory_order_relaxed);
+		int st = atomic_load(&s->workers[i].state);
+		if (!beat || st == HW_WORKER_STOPPED) continue;
+		int64_t age = now > beat ? (int64_t)(now - beat) : 0;
+		if (age > out->worker_loop_age_max_ms) out->worker_loop_age_max_ms = age;
+	}
+	uint64_t mbeat = atomic_load(&s->maint_beat_ms);
+	out->maintenance_age_ms = mbeat ? (now > mbeat ? (int64_t)(now - mbeat) : 0) : -1;
+	out->draining = atomic_load(&s->draining);
+	out->drain_left_ms = -1;
+	if (out->draining) {
+		uint64_t end = atomic_load(&s->drain_deadline_ms);
+		out->drain_left_ms = end > now ? (int64_t)(end - now) : 0;
+	}
+	out->memory_current = atomic_load(&s->memory_current);
+	out->memory_max = atomic_load(&s->memory_max);
 	if (s->reputation) {
 		size_t src, dst;
 		hw_reputation_counts(s->reputation, &src, &dst);
 		out->reputation_sources = src;
 		out->reputation_dests = dst;
 	}
+}
+
+int hw_server_stats_workers(const hw_server *s, hw_stats_worker *out, int cap) {
+	uint64_t now = hw_now_ms();
+	for (int i = 0; i < s->nworkers && i < cap; i++) {
+		const hw_worker *w = &s->workers[i];
+		hw_stats_worker *o = &out[i];
+		memset(o, 0, sizeof(*o));
+		o->index = i;
+		o->state = atomic_load(&w->state);
+		int load = atomic_load(&w->load);
+		o->connections = load > 0 ? (uint64_t)load : 0;
+		o->streams = atomic_load_explicit(&w->beat_streams, memory_order_relaxed);
+		o->bytes_in = atomic_load(&w->bytes_in);
+		o->bytes_out = atomic_load(&w->bytes_out);
+		o->queued_bytes = atomic_load_explicit(&w->beat_queued, memory_order_relaxed);
+		uint64_t beat = atomic_load_explicit(&w->beat_ms, memory_order_relaxed);
+		o->loop_age_ms = beat ? (now > beat ? (int64_t)(now - beat) : 0) : -1;
+		hist_sum(&o->loop_lag, &w->loop_lag);
+	}
+	return s->nworkers;
 }

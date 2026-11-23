@@ -12,6 +12,7 @@
 #define HOLYWISP_SYS_H
 
 #include <poll.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -205,5 +206,41 @@ void hw_sys_pty_end(pid_t pid);
 // signals blocked, and a thread made before would still die of one. 0, or -1 with errno
 // (ENOTSUP where there are no such signals: Windows), and then nothing has changed.
 int hw_sys_user_signals(void (*fn)(int which));
+// The two that stop a process, SIGTERM and SIGINT, the same way: fn(1) for each SIGTERM, fn(2) for
+// each SIGINT, on a thread of its own, so that stopping may take as long as it takes (a drain) and
+// lock what it needs. The same rules as hw_sys_user_signals: once, before any other thread. 0, or
+// -1 with errno (ENOTSUP: Windows, where the caller's own handlers stay the way to stop).
+int hw_sys_stop_signals(void (*fn)(int which));
+
+// Thread names and crash reports. The library names the threads it makes; only the server binary
+// turns the reports on (hw_sys_crash_init), so a program that links the library keeps its own.
+//
+// Name the calling thread (the first 15 bytes): what top -H, ps -L, gdb, perf and a crash report
+// call it. Once crash reports are on, the thread also gets an alternate signal stack, so that its
+// own stack running over is reported too. Returns what hw_sys_thread_end takes back, NULL when
+// there is nothing to.
+void *hw_sys_thread_begin(const char *name);
+// Before a thread that called hw_sys_thread_begin returns: its alternate stack given back and the
+// one it had before (a sanitizer's) put back.
+void hw_sys_thread_end(void *stack);
+// From now on SIGSEGV, SIGBUS, SIGFPE, SIGILL and SIGABRT write a report to stderr, a line at a
+// time: the signal, its code and address and what the address looks like (a null pointer, the
+// thread's stack guard), who sent it when it was sent, the name of the thread that took it, and
+// that thread's return addresses, each as module+offset for addr2line. Then the signal's default
+// action ends the process, so its exit status, and a core where they are on, are a crash's. A
+// signal that already has a handler (a sanitizer's) is left to it. `version` heads the report.
+// Call it once, before the threads it should cover exist. 0, or -1 with errno (ENOTSUP where
+// there is no such report: macOS, Windows).
+int hw_sys_crash_init(const char *version);
+// Make the thread `th` of this process take SIGABRT, so that the report is its own: a watchdog's
+// answer to a thread that has stopped. 0, or -1 with errno (ENOTSUP where a thread cannot be
+// signalled: Windows), and the caller then ends the process itself.
+int hw_sys_crash_thread(pthread_t th);
+
+// This process's memory as its cgroup counts it (Linux, cgroup v2), which is what a unit's
+// MemoryMax= kills it for: *current what it is charged now (the kernel's socket buffers and pipes
+// included), *max the tightest memory.max from its cgroup up to the root, 0 for none. 0, or -1
+// with errno (ENOENT: no cgroup v2; ENOTSUP: macOS, Windows).
+int hw_sys_memory(uint64_t *current, uint64_t *max);
 
 #endif

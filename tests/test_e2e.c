@@ -12,6 +12,7 @@
 
 #include "credit_cases.h"
 #include "ext_cases.h"
+#include "server/internal.h"
 #include "test.h"
 
 #include <errno.h>
@@ -1065,6 +1066,193 @@ static void test_stats_json(void) {
 	CHECK(strstr(body, "\"timing\":{\"boundsMs\":[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000],") != NULL,
 	      "timing: %s", body);
 	CHECK(strstr(body, "\"warpTunnels\":[]") != NULL, "warpTunnels: %s", body);
+	// Every worker, and whether the process is well.
+	CHECK(strstr(body, "\"workers\":[{\"index\":0,\"state\":\"running\",\"connections\":") != NULL, "workers: %s",
+	      body);
+	CHECK(strstr(body, "{\"index\":1,\"state\":\"running\",") != NULL, "second worker: %s", body);
+	CHECK(strstr(body, "\"loopAgeMs\":") != NULL && strstr(body, "\"queuedBytes\":") != NULL, "fields: %s", body);
+	CHECK(strstr(body, "\"loopLag\":{\"count\":") != NULL, "loopLag: %s", body);
+	CHECK(strstr(body, "\"liveness\":{\"workerLoopAgeMaxMs\":") != NULL, "liveness: %s", body);
+	CHECK(strstr(body, "\"watchdogSeconds\":0},\"drain\":{\"draining\":false,\"leftMs\":null,\"timeoutSeconds\":0}") !=
+	          NULL,
+	      "drain: %s", body);
+	CHECK(strstr(body, "\"memory\":{\"cgroupBytes\":") != NULL, "memory: %s", body);
+}
+
+// ---------------------------------------------------------------------------------- liveness and drain
+
+static void ext_config(hw_server_config *cfg);
+static hw_server *ext_start(const hw_server_config *cfg);
+static void echo_round(hw_client *c, uint32_t sid, size_t total, size_t chunk, uint32_t seed);
+
+static hw_server *small_server(int workers) {
+	hw_server_config cfg;
+	ext_config(&cfg);
+	cfg.workers = workers;
+	return ext_start(&cfg);
+}
+
+static void block_task(hw_loop *loop, void *ud) {
+	(void)loop;
+	usleep((useconds_t)(uintptr_t)ud * 1000);
+}
+
+static int64_t worker_age(hw_server *s, int i) {
+	hw_stats_worker ws[4];
+	CHECK(hw_server_stats_workers(s, ws, 4) > i, "worker %d", i);
+	return ws[i].loop_age_ms;
+}
+
+// Every worker can be read from any thread, one by one: what it holds, and how long ago its loop
+// last came round. A worker stuck in a callback shows it (its age grows, its neighbour's does not),
+// the watchdog's test finds it and nothing else, and once it is free again its heartbeat says how
+// late it ran.
+static void test_worker_liveness(void) {
+	hw_server *s = small_server(2);
+	for (int i = 0; i < 300 && (worker_age(s, 0) < 0 || worker_age(s, 1) < 0); i++) usleep(10000);
+	hw_stats_worker ws[4];
+	CHECK_EQ(hw_server_stats_workers(s, ws, 4), 2);
+	CHECK_EQ(hw_server_stats_workers(s, ws, 1), 2); // fewer asked for than there are
+	for (int i = 0; i < 2; i++) {
+		CHECK_EQ(ws[i].index, i);
+		CHECK_EQ(ws[i].state, HW_WORKER_RUNNING);
+		CHECK(ws[i].loop_age_ms >= 0 && ws[i].loop_age_ms < 2000, "worker %d age %lld", i,
+		      (long long)ws[i].loop_age_ms);
+	}
+	// What the workers hold adds up to what the server holds, as of their next heartbeat.
+	hw_client *c = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_tcp_echo_port, &sid), 0);
+	echo_round(c, sid, 64 * 1024, 4096, 7);
+	uint64_t streams = 0, conns = 0, in = 0;
+	for (int t = 0; t < 300; t++) {
+		usleep(10000);
+		CHECK_EQ(hw_server_stats_workers(s, ws, 4), 2);
+		streams = ws[0].streams + ws[1].streams;
+		conns = ws[0].connections + ws[1].connections;
+		in = ws[0].bytes_in + ws[1].bytes_in;
+		if (streams == 1) break;
+	}
+	CHECK_EQ(streams, 1);
+	CHECK_EQ(conns, 1);
+	CHECK(in >= 64 * 1024, "bytes in %llu", (unsigned long long)in);
+	hw_client_free(c);
+
+	// Worker 0 is stuck for 3 s.
+	CHECK_EQ(hw_loop_post(s->workers[0].loop, block_task, (void *)(uintptr_t)3000), 0);
+	usleep(2600000);
+	uint64_t now = hw_now_ms();
+	int64_t stuck = worker_age(s, 0), well = worker_age(s, 1);
+	CHECK(stuck >= 2000, "the stuck worker's age %lld", (long long)stuck);
+	CHECK(well >= 0 && well < 1500, "the other's age %lld", (long long)well);
+	CHECK_EQ(server_watchdog_stale(s, now, 2000), 0);
+	CHECK_EQ(server_watchdog_stale(s, now, 60000), -1);
+	hw_server_stats st;
+	hw_server_stats_get(s, &st);
+	CHECK_EQ(st.worker_count, 2);
+	CHECK(st.worker_loop_age_max_ms >= 2000, "max age %lld", (long long)st.worker_loop_age_max_ms);
+	CHECK(st.maintenance_age_ms >= 0 && st.maintenance_age_ms < 2500, "maintenance age %lld",
+	      (long long)st.maintenance_age_ms);
+	// Free again: its next heartbeat is on time, and it says how late the one before was.
+	for (int t = 0; t < 300 && worker_age(s, 0) >= 1000; t++) usleep(10000);
+	CHECK(worker_age(s, 0) < 1000, "age %lld after the block", (long long)worker_age(s, 0));
+	CHECK_EQ(hw_server_stats_workers(s, ws, 4), 2);
+	CHECK(ws[0].loop_lag.sum_us >= 2000000, "lag %llu us", (unsigned long long)ws[0].loop_lag.sum_us);
+	CHECK(ws[0].loop_lag.buckets[11] >= 1, "a lag of up to 5 s"); // bounds 2000 < x <= 5000 ms
+	CHECK(server_watchdog_stale(s, hw_now_ms(), 2000) < 0, "nothing stuck now");
+	hw_server_free(s);
+}
+
+static int conn_closed_within(hw_client *c, int ms) {
+	uint64_t end = hw_now_ms() + (uint64_t)ms;
+	while (hw_now_ms() < end) {
+		hw_client_event ev;
+		int r = hw_client_poll(c, 50, &ev);
+		if (r < 0) return 1;
+	}
+	return 0;
+}
+
+static int all_stopped(hw_server *s, int ms) {
+	for (int t = 0; t * 10 < ms; t++) {
+		hw_stats_worker ws[4];
+		int n = hw_server_stats_workers(s, ws, 4), stopped = 0;
+		for (int i = 0; i < n; i++) stopped += ws[i].state == HW_WORKER_STOPPED;
+		if (stopped == n) return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
+// A drain takes no new client and drops none that has a stream open: those go on, and may open
+// more, until they end. A client with no stream is closed once it has been quiet for a second.
+// When the last connection has gone, the server stops by itself.
+static void test_drain(void) {
+	hw_server *s = small_server(2);
+	uint16_t port = hw_server_port(s);
+	hw_client *busy = connect_to(s, 1, NULL, NULL, 0);
+	hw_client *idle = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(busy, HW_STREAM_TCP, "127.0.0.1", g_tcp_echo_port, &sid), 0);
+	echo_round(busy, sid, 4096, 1024, 1);
+	uint64_t t0 = hw_now_ms();
+	hw_server_drain(s, 20000);
+	hw_server_drain(s, 1); // a second call changes nothing
+	hw_server_stats st;
+	hw_server_stats_get(s, &st);
+	CHECK_EQ(st.draining, 1);
+	CHECK(st.drain_left_ms > 15000 && st.drain_left_ms <= 20000, "left %lld", (long long)st.drain_left_ms);
+	// The listeners close at once.
+	int refused = 0;
+	for (int t = 0; t < 100 && !refused; t++) {
+		int fd = hw_connect_tcp("127.0.0.1", port, 1000);
+		refused = fd < 0;
+		if (fd >= 0) close(fd);
+		if (!refused) usleep(10000);
+	}
+	CHECK(refused, "a new connection was accepted while draining");
+	// The client with nothing open goes, within its second of quiet and a tick.
+	CHECK(conn_closed_within(idle, 3000), "the idle client was not closed");
+	// The busy one goes on, over the stream it had and over one it opens now.
+	echo_round(busy, sid, 256 * 1024, 16384, 2);
+	uint32_t sid2;
+	CHECK_EQ(hw_client_open(busy, HW_STREAM_TCP, "127.0.0.1", g_tcp_echo_port, &sid2), 0);
+	echo_round(busy, sid2, 4096, 1024, 3);
+	CHECK(!all_stopped(s, 1500), "stopped with a stream open");
+	CHECK_EQ(hw_client_close_stream(busy, sid, HW_CLOSE_VOLUNTARY), 0);
+	CHECK_EQ(hw_client_close_stream(busy, sid2, HW_CLOSE_VOLUNTARY), 0);
+	CHECK_EQ(hw_client_flush(busy), 0);
+	CHECK(conn_closed_within(busy, 4000), "the client was not closed once its streams were");
+	CHECK(all_stopped(s, 3000), "the server did not stop once drained");
+	CHECK(hw_now_ms() - t0 < 15000, "the drain waited for its deadline");
+	hw_client_free(busy);
+	hw_client_free(idle);
+	hw_server_free(s);
+}
+
+// What is still open at the drain's deadline is closed then, and the server stops; a drain of no
+// time at all is a stop.
+static void test_drain_deadline(void) {
+	hw_server *s = small_server(2);
+	hw_client *c = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_tcp_echo_port, &sid), 0);
+	echo_round(c, sid, 4096, 1024, 4);
+	uint64_t t0 = hw_now_ms();
+	hw_server_drain(s, 1500);
+	usleep(500000);
+	echo_round(c, sid, 4096, 1024, 5); // still open
+	CHECK(conn_closed_within(c, 4000), "not closed at the deadline");
+	uint64_t took = hw_now_ms() - t0;
+	CHECK(took >= 1400, "closed after %llu ms, before the deadline", (unsigned long long)took);
+	CHECK(all_stopped(s, 3000), "the server did not stop at the deadline");
+	hw_client_free(c);
+	hw_server_free(s);
+
+	s = small_server(1);
+	hw_server_drain(s, 0);
+	CHECK(all_stopped(s, 2000), "a drain of 0 is a stop");
+	hw_server_free(s);
 }
 
 static size_t http_get_root(hw_server *s, char *buf, size_t cap) {
@@ -1474,6 +1662,9 @@ int main(void) {
 	RUN(test_webclient_wisp_url);
 	RUN(test_connection_counts);
 	RUN(test_connections_spread);
+	RUN(test_worker_liveness);
+	RUN(test_drain);
+	RUN(test_drain_deadline);
 	RUN(test_port_not_shared);
 	RUN(test_relay_pipes_given_back);
 	RUN(test_client_recv_buffer);

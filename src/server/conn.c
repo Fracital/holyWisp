@@ -764,6 +764,50 @@ void conn_sweep(hw_worker *w) {
 	}
 }
 
+// A drain's pass over the worker's connections (hw_server_drain), every DRAIN_TICK_MS. A WebSocket
+// or WebTransport session with no stream open whose client has sent nothing for DRAIN_IDLE_MS is
+// closed with 1001: it holds nothing that a close would lose, and its client reconnects to
+// whichever server has the port by then. With `final` (the drain's time is up) every connection
+// is closed: with 1001 where nothing is queued for it, since ws_fail writes its frame straight to
+// the socket and it must not land inside a frame begun; plainly otherwise. A connection still in
+// its HTTP head is left to its handshake timeout, unless `final`.
+void conn_drain(hw_worker *w, int final) {
+	uint64_t now = hw_now_ms();
+	hw_conn *next;
+	for (hw_conn *c = w->conns; c; c = next) {
+		next = c->lnext;
+		if (c->closing) continue;
+		// What conn_sweep does with these, sooner: the client was heard since the last look.
+		if (c->heard || c->active_ms == 0) c->active_ms = now;
+		c->heard = 0;
+		if (final) {
+			if (c->state == CONN_WS && (c->wt || conn_queued(c) == 0)) {
+				ws_fail(c, 1001);
+			} else {
+				conn_close(c);
+			}
+			continue;
+		}
+		if (c->state == CONN_WS && hw_map_count(&c->streams) == 0 && now - c->active_ms >= DRAIN_IDLE_MS) {
+			HW_DEBUG("conn", "%s: draining, and no streams: closing", c->peer);
+			ws_fail(c, 1001);
+		}
+	}
+}
+
+// The heartbeat's sums over the worker's connections: their open streams and the bytes they hold
+// queued in both directions.
+void conn_tally(hw_worker *w, uint64_t *streams, uint64_t *queued) {
+	uint64_t n = 0, q = 0;
+	for (hw_conn *c = w->conns; c; c = c->lnext) {
+		if (c->closing) continue;
+		n += hw_map_count(&c->streams);
+		q += (uint64_t)c->queued_out + c->q_client;
+	}
+	*streams = n;
+	*queued = q;
+}
+
 // The wire length of a frame the server wrote (hw_ws_write_header: unmasked, the shortest length
 // form), from its header, which wbuf always holds whole.
 static uint64_t frame_wire_len(const uint8_t *p) {

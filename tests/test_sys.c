@@ -1163,9 +1163,19 @@ static void test_pty(void) {
 }
 
 static _Atomic int g_user_signals[3];
+static _Atomic int g_stop_signals[3];
 
 static void on_user_signal(int which) {
 	if (which == 1 || which == 2) atomic_fetch_add(&g_user_signals[which], 1);
+}
+
+static void on_stop_signal(int which) {
+	if (which == 1 || which == 2) atomic_fetch_add(&g_stop_signals[which], 1);
+}
+
+static int stop_signal_wait(int which, int want) {
+	for (int i = 0; i < 500 && atomic_load(&g_stop_signals[which]) < want; i++) usleep(10000);
+	return atomic_load(&g_stop_signals[which]);
 }
 
 static int user_signal_wait(int which, int want) {
@@ -1182,9 +1192,13 @@ static void test_user_signals(void) {
 	if (hw_sys_user_signals(on_user_signal) != 0) {
 		CHECK_EQ(errno, ENOTSUP);
 		CHECK(!hw_sys_has_pty(), "user signals refused (%s) where there are terminals", strerror(errno));
+		CHECK(hw_sys_stop_signals(on_stop_signal) != 0 && errno == ENOTSUP, "stop signals without user signals");
 		printf("  no user signals on this platform\n");
 		return;
 	}
+	// Made after the first thread, as the server makes it: SIGTERM must reach this one's
+	// callback, not end the process through the other thread, which was made before it was blocked.
+	CHECK_EQ(hw_sys_stop_signals(on_stop_signal), 0);
 	CHECK(hw_sys_has_pty(), "user signals but no terminal to send them from");
 	char sh[] = "sh", dash_c[] = "-c";
 	char usr1[] = "kill -s USR1 $PPID; echo sent", usr2[] = "kill -s USR2 $PPID; echo sent";
@@ -1206,6 +1220,26 @@ static void test_user_signals(void) {
 	}
 	CHECK_EQ(atomic_load(&g_user_signals[1]), 2);
 	CHECK_EQ(atomic_load(&g_user_signals[2]), 1);
+	// SIGTERM and SIGINT come to theirs the same way, and the process lives through both.
+	char term[] = "kill -s TERM $PPID; echo sent", intr[] = "kill -s INT $PPID; echo sent";
+	char *send_term[] = {sh, dash_c, term, NULL};
+	char *send_int[] = {sh, dash_c, intr, NULL};
+	char *const *stops[] = {send_term, send_int, send_term};
+	int want_stop[3] = {0, 0, 0};
+	for (int i = 0; i < 3; i++) {
+		int which = stops[i] == send_term ? 1 : 2;
+		want_stop[which]++;
+		int master = -1;
+		pid_t pid = hw_sys_pty_spawn(stops[i], &master);
+		CHECK(pid > 0, "pty_spawn: errno %d", errno);
+		CHECK(pty_expect(master, buf, sizeof(buf), "sent"), "read \"%s\"", buf);
+		CHECK_EQ(stop_signal_wait(which, want_stop[which]), want_stop[which]);
+		hw_sys_pty_end(pid);
+		close(master);
+	}
+	CHECK_EQ(atomic_load(&g_stop_signals[1]), 2);
+	CHECK_EQ(atomic_load(&g_stop_signals[2]), 1);
+	CHECK_EQ(atomic_load(&g_user_signals[1]), 2); // and none of them went to the other thread
 	// A command does not inherit the block: SIGUSR1 at its default ends it before it says more.
 	char self[] = "echo started; kill -s USR1 $$; echo survived";
 	char *self_argv[] = {sh, dash_c, self, NULL};
@@ -1218,7 +1252,139 @@ static void test_user_signals(void) {
 	close(master);
 }
 
-int main(void) {
+// ---------------------------------------------------------------------------------- crash reports
+//
+// A crash ends the process, so each case is this program run again on a terminal with
+// --crash KIND, and the test reads what it wrote there.
+
+static void *crash_idle_main(void *arg) {
+	(void)arg;
+	hw_sys_thread_begin("hw-test-idle");
+	for (;;) pause();
+	return NULL;
+}
+
+static int *volatile g_null_ptr;
+static volatile int g_recurse = 1;
+
+static int crash_recurse(int n) {
+	volatile char pad[2048];
+	pad[0] = (char)n;
+	if (g_recurse) return crash_recurse(n + 1) + pad[0];
+	return pad[0];
+}
+
+static void *crash_fault_main(void *arg) {
+	const char *kind = arg;
+	void *stack = hw_sys_thread_begin(strcmp(kind, "null") == 0 ? "hw-test-null" : "hw-test-deep");
+	if (strcmp(kind, "null") == 0) {
+		*g_null_ptr = 1;
+	} else {
+		crash_recurse(0);
+	}
+	hw_sys_thread_end(stack);
+	return NULL;
+}
+
+static int crash_child(const char *kind) {
+	struct sigaction before;
+	sigaction(SIGSEGV, NULL, &before);
+	int segv_ours = !(before.sa_flags & SA_SIGINFO) && before.sa_handler == SIG_DFL;
+	if (hw_sys_crash_init("test") != 0) {
+		printf("no crash reports: %s\n", strerror(errno));
+		return 0;
+	}
+	if (strcmp(kind, "abort-thread") == 0) {
+		pthread_t th;
+		pthread_create(&th, NULL, crash_idle_main, NULL);
+		usleep(100000);
+		CHECK_EQ(hw_sys_crash_thread(th), 0);
+		sleep(5);
+	} else {
+		if (!segv_ours) { // a sanitizer's: it keeps SIGSEGV, and says so in its own words
+			printf("SIGSEGV is not ours here\n");
+			return 0;
+		}
+		pthread_attr_t a;
+		pthread_attr_init(&a);
+		pthread_attr_setstacksize(&a, 256 * 1024);
+		pthread_t th;
+		pthread_create(&th, &a, crash_fault_main, (void *)kind);
+		pthread_join(th, NULL);
+	}
+	printf("survived\n");
+	return 0;
+}
+
+// Everything the child writes until it ends.
+static size_t pty_all(int master, char *buf, size_t cap) {
+	size_t got = 0;
+	buf[0] = '\0';
+	while (got < cap - 1) {
+		struct pollfd pfd = {.fd = master, .events = POLLIN};
+		if (poll(&pfd, 1, 10000) <= 0) break;
+		ssize_t n = read(master, buf + got, cap - 1 - got);
+		if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+		if (n <= 0) break;
+		got += (size_t)n;
+		buf[got] = '\0';
+	}
+	return got;
+}
+
+static const char *g_argv0;
+
+static int crash_run(const char *kind, char *out, size_t cap) {
+	char self[512], flag[] = "--crash", k[32];
+	snprintf(self, sizeof(self), "%s", g_argv0);
+	snprintf(k, sizeof(k), "%s", kind);
+	char *argv[] = {self, flag, k, NULL};
+	int master = -1;
+	pid_t pid = hw_sys_pty_spawn(argv, &master);
+	CHECK(pid > 0, "pty_spawn: errno %d", errno);
+	pty_all(master, out, cap);
+	hw_sys_pty_end(pid);
+	close(master);
+	if (strstr(out, "no crash reports")) return 0;
+	if (strstr(out, "is not ours here")) return 0;
+	return 1;
+}
+
+// A fatal signal says which it was, on which thread (by the name the thread gave itself), what the
+// address looks like and where the thread was, then ends the process as it would have ended: the
+// child never gets to say it survived. A signal sent by the process itself to one thread (the
+// watchdog's) is that thread's report.
+static void test_crash_report(void) {
+	if (!hw_sys_has_pty()) {
+		printf("  no terminal to run a child on\n");
+		return;
+	}
+	static char out[16384];
+	if (!crash_run("abort-thread", out, sizeof(out))) {
+		printf("  no crash reports here: %s\n", out);
+		return;
+	}
+	CHECK(strstr(out, "[error] crash: holywisp test: SIGABRT") != NULL, "report: %s", out);
+	CHECK(strstr(out, "(this process) on thread hw-test-idle") != NULL, "thread: %s", out);
+	CHECK(strstr(out, "crash: #0 0x") != NULL || strstr(out, "no backtrace in this build") != NULL, "frames: %s", out);
+	CHECK(strstr(out, "survived") == NULL, "the process lived on: %s", out);
+	if (crash_run("null", out, sizeof(out))) {
+		CHECK(strstr(out, "SIGSEGV (code 1) at 0x0, a null pointer") != NULL, "report: %s", out);
+		CHECK(strstr(out, "on thread hw-test-null") != NULL, "thread: %s", out);
+		CHECK(strstr(out, "survived") == NULL, "the process lived on: %s", out);
+	} else {
+		printf("  SIGSEGV is a sanitizer's here\n");
+	}
+	if (crash_run("overflow", out, sizeof(out))) {
+		CHECK(strstr(out, "the stack ran over") != NULL, "report: %s", out);
+		CHECK(strstr(out, "on thread hw-test-deep") != NULL, "thread: %s", out);
+		CHECK(strstr(out, "survived") == NULL, "the process lived on: %s", out);
+	}
+}
+
+int main(int argc, char **argv) {
+	if (argc == 3 && strcmp(argv[1], "--crash") == 0) return crash_child(argv[2]);
+	g_argv0 = argv[0];
 	RUN(test_user_signals);
 	RUN(test_set_cloexec);
 	RUN(test_socket_flags);
@@ -1243,5 +1409,6 @@ int main(void) {
 	RUN(test_udp_no_fragment);
 	RUN(test_mark);
 	RUN(test_pty);
+	RUN(test_crash_report);
 	return 0;
 }

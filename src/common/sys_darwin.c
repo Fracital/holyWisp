@@ -295,25 +295,39 @@ unsigned hw_sys_poll_resolution_us(void) {
 typedef struct {
 	void (*fn)(int which);
 	sigset_t set;
+	int first; // the signal that is fn(1); the other one is fn(2)
+	const char *name;
 } user_signals;
 
 static void *user_signals_main(void *arg) {
 	user_signals *u = arg;
+	// Every signal but the faults is blocked here, so that this thread can take no signal that is
+	// another one's to wait for: the first of these threads is made before the second has blocked
+	// its pair in the threads to come.
+	sigset_t all;
+	sigfillset(&all);
+	static const int faults[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP};
+	for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigdelset(&all, faults[i]);
+	pthread_sigmask(SIG_BLOCK, &all, NULL);
+	hw_sys_thread_begin(u->name);
 	for (;;) {
 		int sig = 0;
 		if (sigwait(&u->set, &sig) != 0) continue;
-		u->fn(sig == SIGUSR1 ? 1 : 2);
+		u->fn(sig == u->first ? 1 : 2);
 	}
 	return NULL;
 }
 
-int hw_sys_user_signals(void (*fn)(int which)) {
+// A thread that takes signals a and b for fn, which every thread made after this one has blocked.
+static int take_signals(void (*fn)(int which), int a, int b, const char *name) {
 	user_signals *u = malloc(sizeof(*u));
 	if (!u) return -1;
 	u->fn = fn;
+	u->first = a;
+	u->name = name;
 	sigemptyset(&u->set);
-	sigaddset(&u->set, SIGUSR1);
-	sigaddset(&u->set, SIGUSR2);
+	sigaddset(&u->set, a);
+	sigaddset(&u->set, b);
 	sigset_t old;
 	int e = pthread_sigmask(SIG_BLOCK, &u->set, &old);
 	pthread_t th;
@@ -327,5 +341,44 @@ int hw_sys_user_signals(void (*fn)(int which)) {
 	}
 	free(u);
 	errno = e;
+	return -1;
+}
+
+int hw_sys_user_signals(void (*fn)(int which)) {
+	return take_signals(fn, SIGUSR1, SIGUSR2, "hw-usr-signals");
+}
+
+int hw_sys_stop_signals(void (*fn)(int which)) {
+	return take_signals(fn, SIGTERM, SIGINT, "hw-stop-signals");
+}
+
+// A development port: threads are named (macOS names only the calling thread), and a crash is
+// left to the system's own crash reporter, which writes a report with every thread's stack.
+void *hw_sys_thread_begin(const char *name) {
+	pthread_setname_np(name);
+	return NULL;
+}
+
+void hw_sys_thread_end(void *stack) {
+	(void)stack;
+}
+
+int hw_sys_crash_init(const char *version) {
+	(void)version;
+	errno = ENOTSUP;
+	return -1;
+}
+
+int hw_sys_crash_thread(pthread_t th) {
+	int e = pthread_kill(th, SIGABRT);
+	if (e == 0) return 0;
+	errno = e;
+	return -1;
+}
+
+int hw_sys_memory(uint64_t *current, uint64_t *max) {
+	*current = 0;
+	*max = 0;
+	errno = ENOTSUP;
 	return -1;
 }

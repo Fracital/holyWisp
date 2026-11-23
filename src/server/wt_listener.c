@@ -832,6 +832,10 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	const hw_server_config *cfg = &srv->cfg;
 	const struct sockaddr *from = (const struct sockaddr *)&d->addr;
 	if (!ww->cert || ww->cert->chain_len == 0) return;
+	if (atomic_load(&srv->draining)) { // a drain takes no new session; the client's own timeout ends it
+		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+		return;
+	}
 	uint8_t odcid[20];
 	uint8_t odcid_len = 0;
 	int validated = h->token_len > 0 && hw_quic_token_valid(h->token, h->token_len, from, srv->wt_token_key, now,

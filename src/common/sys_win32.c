@@ -271,3 +271,40 @@ int hw_sys_user_signals(void (*fn)(int which)) {
 	errno = ENOTSUP;
 	return -1;
 }
+
+// Nor a way to wait for SIGTERM or SIGINT on a thread: the CRT's handlers stay how the server stops.
+int hw_sys_stop_signals(void (*fn)(int which)) {
+	(void)fn;
+	errno = ENOTSUP;
+	return -1;
+}
+
+// Not named (SetThreadDescription is not in every MinGW), and no crash report: a port for
+// development machines, where a debugger is the report.
+void *hw_sys_thread_begin(const char *name) {
+	(void)name;
+	return NULL;
+}
+
+void hw_sys_thread_end(void *stack) {
+	(void)stack;
+}
+
+int hw_sys_crash_init(const char *version) {
+	(void)version;
+	errno = ENOTSUP;
+	return -1;
+}
+
+int hw_sys_crash_thread(pthread_t th) {
+	(void)th;
+	errno = ENOTSUP;
+	return -1;
+}
+
+int hw_sys_memory(uint64_t *current, uint64_t *max) {
+	*current = 0;
+	*max = 0;
+	errno = ENOTSUP;
+	return -1;
+}

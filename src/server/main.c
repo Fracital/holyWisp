@@ -1,6 +1,7 @@
 /*
- * holywisp: the server binary. Config file + flags in, SIGINT/SIGTERM out, SIGUSR1/SIGUSR2 for
- * the log level of a running server.
+ * holywisp: the server binary. Config file + flags in, SIGINT/SIGTERM out (a drain first with
+ * drain-timeout-s, at once for a second one), SIGUSR1/SIGUSR2 for the log level of a running
+ * server, and a crash report on the way out of a fatal signal.
  */
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
@@ -18,13 +19,36 @@
 #include <unistd.h>
 
 static hw_server *g_server;
-// Held by the stdin watcher while it stops the server and by main while it takes the server away
-// to free it: the two can coincide when the parent sends SIGTERM and then dies.
+// Held by the stdin watcher and the stop-signal thread while they stop the server and by main
+// while it takes the server away to free it: these can coincide when the parent sends SIGTERM and
+// then dies.
 static pthread_mutex_t g_server_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_drain_timeout_s; // the config's, for the stop-signal thread
+static int g_stops;           // SIGTERM and SIGINT taken so far (under g_server_lock)
 
+// Where hw_sys_stop_signals cannot take them (Windows): a plain handler, and no drain.
 static void on_signal(int signo) {
 	// hw_server_stop only flips atomics and writes to eventfds: async-signal-safe enough.
 	if (g_server) hw_server_stop(g_server);
+}
+
+// SIGTERM or SIGINT, on a thread of its own (hw_sys_stop_signals), so a drain can be started here.
+// The first one drains when drain-timeout-s says to; a second, or the first without it, stops at
+// once. One that comes before the server exists is held until it does (main looks at g_stops).
+static void on_stop_signal(int which) {
+	const char *name = which == 1 ? "SIGTERM" : "SIGINT";
+	pthread_mutex_lock(&g_server_lock);
+	int n = ++g_stops;
+	if (g_server) {
+		if (n == 1 && g_drain_timeout_s > 0) {
+			HW_INFO("server", "%s: draining for up to %d s (another one stops at once)", name, g_drain_timeout_s);
+			hw_server_drain(g_server, (uint64_t)g_drain_timeout_s * 1000);
+		} else {
+			HW_INFO("server", "%s: stopping", name);
+			hw_server_stop(g_server);
+		}
+	}
+	pthread_mutex_unlock(&g_server_lock);
 }
 
 // SIGUSR1 makes the log one level more verbose, SIGUSR2 one level less, so a running relay can be
@@ -94,6 +118,11 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	hw_log_set_level(cfg.log_level);
+	// A fatal signal says what it was, which thread took it (the workers are named) and where. A
+	// signal a sanitizer already handles is left to it.
+	if (!check && hw_sys_crash_init(HW_VERSION HW_VERSION_SUFFIX) != 0 && errno != ENOTSUP) {
+		HW_WARN("server", "no crash reports: %s", strerror(errno));
+	}
 	if (check) {
 		// Whether the server would start with this, decided as hw_server_new decides it, with
 		// nothing bound: a pre-deploy gate that runs beside the server it is about to replace.
@@ -110,18 +139,35 @@ int main(int argc, char **argv) {
 		HW_WARN("server", "cannot take SIGUSR1/SIGUSR2 for the log level (%s); they would end the server",
 		        strerror(errno));
 	}
+	g_drain_timeout_s = cfg.drain_timeout_s;
+	int stop_thread = hw_sys_stop_signals(on_stop_signal) == 0;
+	if (!stop_thread && errno != ENOTSUP) {
+		HW_WARN("server", "cannot take SIGTERM/SIGINT on a thread (%s); they stop the server without a drain",
+		        strerror(errno));
+	}
 
-	g_server = hw_server_new(&cfg);
-	if (!g_server) {
+	hw_server *server = hw_server_new(&cfg);
+	if (!server) {
 		fprintf(stderr, "holywisp: cannot start: %s\n", strerror(errno));
 		return 1;
 	}
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = on_signal;
-	sigemptyset(&sa.sa_mask);
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGTERM, &sa, NULL);
+	pthread_mutex_lock(&g_server_lock);
+	int stopped_early = g_stops > 0; // asked to stop while it was being made
+	if (!stopped_early) g_server = server;
+	pthread_mutex_unlock(&g_server_lock);
+	if (stopped_early) {
+		HW_INFO("server", "stopped before it started");
+		hw_server_free(server);
+		return 0;
+	}
+	if (!stop_thread) {
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_signal;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGTERM, &sa, NULL);
+	}
 
 	if (cfg.stop_on_stdin_eof) {
 		pthread_t watcher;
@@ -136,7 +182,6 @@ int main(int argc, char **argv) {
 	r = hw_server_run(g_server);
 	HW_INFO("server", "shutting down");
 	pthread_mutex_lock(&g_server_lock);
-	hw_server *server = g_server;
 	g_server = NULL;
 	pthread_mutex_unlock(&g_server_lock);
 	hw_server_free(server);

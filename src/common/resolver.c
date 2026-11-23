@@ -28,6 +28,7 @@
 #include "holywisp/hw.h"
 #include "holywisp/net.h"
 #include "holywisp/smap.h"
+#include "holywisp/sys.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -237,8 +238,7 @@ static void resolve_one(hw_resolver *r, hw_resolve_req *req) {
 	req->res = res;
 }
 
-static void *worker_main(void *arg) {
-	hw_resolver *r = arg;
+static void *worker_loop(hw_resolver *r) {
 	for (;;) {
 		pthread_mutex_lock(&r->lock);
 		hw_resolve_req *req;
@@ -268,6 +268,13 @@ static void *worker_main(void *arg) {
 		// cancel flag: it stays on the `all` list for hw_resolver_free.
 		(void)hw_loop_post(req->loop, deliver_cb, req);
 	}
+}
+
+static void *worker_main(void *arg) {
+	void *stack = hw_sys_thread_begin("hw-resolver");
+	void *r = worker_loop(arg);
+	hw_sys_thread_end(stack);
+	return r;
 }
 
 hw_resolver *hw_resolver_new(const hw_resolver_config *cfg) {

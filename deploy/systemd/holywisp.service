@@ -28,13 +28,20 @@ ExecStart=/usr/bin/holywisp --config /etc/holywisp/holywisp.conf
 LimitNOFILE=262144
 # Cap memory and tasks so a leak or a fork bomb in a compromised process cannot take the host down.
 # The config's server-queue-max (512 MiB in the packaged holywisp.conf) must stay well under
-# MemoryMax, or the kernel kills the service before the queue budget pauses anyone: raise the two
-# together (`systemctl edit holywisp` for this one).
+# MemoryMax, or the kernel kills the service before the queue budget pauses anyone. The server
+# reads this cap at start and holds server-queue-max to half of it, saying so in the log. 1G is a
+# small box's: size it from /stats (docs/operations.md, "Memory") and set it with
+# `systemctl edit holywisp`, then raise server-queue-max to match.
 MemoryMax=1G
 TasksMax=512
 
+# A crash (the log has its report, with the thread by name) is a failure, and so is the end the
+# worker-watchdog-s of the packaged config gives a process whose worker is stuck: both restart.
 Restart=on-failure
 RestartSec=2s
+# With drain-timeout-s, a stop waits for the open streams up to that long: keep this above it, or
+# the drain is cut short by SIGKILL. 90s is systemd's default, said here so it is not forgotten.
+TimeoutStopSec=90s
 
 # ---- Sandbox. Everything below reduces what a compromised process can reach. ----
 

@@ -149,6 +149,8 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("handshake-timeout-ms", handshake_timeout_ms, 100, 600000)
 	INT_KEY("client-write-timeout-s", client_write_timeout_s, 0, 86400)
 	INT_KEY("idle-timeout-s", idle_timeout_s, 0, 86400 * 30)
+	INT_KEY("drain-timeout-s", drain_timeout_s, 0, 3600)
+	INT_KEY("worker-watchdog-s", worker_watchdog_s, 0, 3600)
 	INT_KEY("resolver-threads", resolver_threads, 1, 256)
 	INT_KEY("busy-poll-us", busy_poll_us, 0, 10000)
 	BOOL_KEY("tcp-nodelay", tcp_nodelay)
@@ -612,6 +614,10 @@ void hw_config_usage(const char *argv0) {
 	       "                                            for it for this long (120; 0 = never)\n"
 	       "  idle-timeout-s                            close a client with no streams that sent nothing for\n"
 	       "                                            this long (0 = never)\n"
+	       "  drain-timeout-s                           on SIGTERM or SIGINT, stop accepting and wait this long at\n"
+	       "                                            most for the open streams to end (0 = stop at once)\n"
+	       "  worker-watchdog-s                         end the process, with the stuck thread's crash report, when\n"
+	       "                                            a worker's loop has not come round for this long (0 = never)\n"
 	       "  busy-poll-us                              after a busy loop iteration, poll this many microseconds\n"
 	       "                                            before sleeping: lower latency, more CPU (0 = off)\n"
 	       "  resolver-threads, tcp-nodelay, tcp-quickack, listen-backlog, non-ws-response\n"

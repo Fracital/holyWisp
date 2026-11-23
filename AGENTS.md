@@ -534,7 +534,8 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   created on the loop that receives it. `load` is raised by the accepting thread before the
   hand-off, so a burst accepted in one pass is spread, and lowered in `conn_release`. Only a
   descriptor ever crosses threads; never hand over a connection that exists, and never read
-  another worker's fields besides `load`. `test_connections_spread` holds it. The group is this
+  another worker's fields besides `load` (and the heartbeat's atomics, which only the stats and
+  the watchdog read). `test_connections_spread` holds it. The group is this
   server's alone: any socket of the same user could join it, so the first listener is preceded
   by a plain one bound once and closed (`listen_first`; for WebTransport's UDP group
   `udp_bind_first`), which a port any socket holds refuses, and a second server on it fails to
@@ -684,6 +685,53 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   request from stream code. `auth.c` is the same pattern for `hw_auth_req` (`auth_check`,
   `auth_cancel` from `conn_close`, `auth_free`), and a third thing that leaves the loop for a
   thread should be a third copy of it, not a new idea.
+
+## Liveness, crash reports and drain (do not regress)
+
+The workers are threads of one process, on purpose: the reputation table, the rate-limit windows
+and the queue budget are shared, and as processes every limit would be N times looser than the
+config says. The price is that one worker's crash or hang is the whole relay's, so the process is
+made to say which worker, where, and to end cleanly enough to be restarted (docs/operations.md).
+
+- **The heartbeat.** Every worker has a repeating timer (`beat_cb`, `HEARTBEAT_MS`, 500 ms) that
+  stores `beat_ms` and what `conn_tally` counts (streams, queued bytes in both directions) in the
+  worker's atomics, and how late it ran in `loop_lag`. It is a timer, not a stamp per loop
+  iteration, so the data path pays nothing for it; never move it onto the per-event path.
+  `hw_server_stats_workers` reads every worker from any thread, so `/stats` from any worker
+  describes all of them (`workers`, `liveness`); `test_worker_liveness` blocks one worker and
+  holds the rest of this.
+- **The watchdog** (`worker-watchdog-s`, off by default, 60 in the packaged config) is the
+  maintenance thread's: a worker whose heartbeat is that old is sent SIGABRT
+  (`hw_sys_crash_thread`), so the crash report is the stuck thread's own, and the process aborts
+  itself `WATCHDOG_GRACE_MS` later if the thread cannot take it. A worker whose loop *fails* stops
+  the server and makes `hw_server_run` return -1: a worker that is gone must never leave its
+  listener in the group.
+- **Crash reports** are the binary's (`hw_sys_crash_init` in `main.c`, never the library's):
+  SIGSEGV, SIGBUS, SIGFPE, SIGILL and SIGABRT write the signal, what the address looks like, the
+  thread's name and its frames as module+offset, then the default action ends the process. The
+  handler formats by hand and calls only async-signal-safe functions; everything it reads (the
+  module table, the unwinder) is made ready in `hw_sys_crash_init`. A signal that already has a
+  handler (ASan's) is left alone, so `test_crash_report` checks the fault cases only in the
+  release build (`make test-release`). Every thread the tree makes names itself with
+  `hw_sys_thread_begin` (which also gives it the alternate stack that lets a stack overflow be
+  reported) and gives it back with `hw_sys_thread_end`, because a sanitizer unmaps whatever
+  alternate stack a thread has when it ends. A new thread does both.
+- **Stop signals are taken on a thread** (`hw_sys_stop_signals`, beside `hw_sys_user_signals`),
+  so that a drain can lock and post; the plain handler (`on_signal`) remains only where that is
+  not possible (Windows). Each signal thread blocks every asynchronous signal it does not wait
+  for, since the first one is made before the second has blocked its pair.
+- **The drain** (`hw_server_drain`, `drain-timeout-s`) closes every listener at once (accepting
+  first what the kernel had queued), refuses new WebTransport handshakes, closes a connection
+  with no streams once its client is `DRAIN_IDLE_MS` quiet, and leaves one with streams alone:
+  a drain never closes a stream that is relaying before the deadline, and never refuses a
+  CONNECT on a connection it kept. At the deadline everything left is closed (1001 only where
+  nothing is queued, since `ws_fail` writes past `wbuf`), and the maintenance thread stops the
+  server `DRAIN_GRACE_MS` after it whatever a worker did. `test_drain` and `test_drain_deadline`
+  hold it.
+- **The cgroup's memory** (`hw_sys_memory`): at start, under a `memory.max`, `server-queue-max`
+  is held to half of it (`server_memory_fit`, logged), because the kernel's OOM killer arriving
+  before the budget pauses anyone closes every client at once. `/stats` `memory` shows the charge,
+  the cap and the budget in force.
 
 ## WebTransport (do not regress)
 
@@ -937,7 +985,9 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
   purpose: the server has no SIGHUP handler, so a reload would stop it. SIGUSR1 and SIGUSR2 move
   the log level one step (`on_user_signal` in `main.c`); they are taken by `sigwait` on a thread
   of their own (`hw_sys_user_signals`), blocked before `hw_server_new` makes any other thread, so
-  no thread is ever interrupted for them and a Twisp command gets them unblocked again.
+  no thread is ever interrupted for them and a Twisp command gets them unblocked again. SIGTERM
+  and SIGINT are taken the same way (`hw_sys_stop_signals`, `on_stop_signal`): the first drains
+  with `drain-timeout-s`, a second stops at once.
 - If you touched packaging or the unit: `bash deploy/package.sh all` builds all four packages, and
   `systemd-analyze security --offline=true deploy/systemd/holywisp.service` must still rate "OK"
   (~1.3). Never lower the sandbox to work around a bug; fix the bug. `holywisp-client` is the
@@ -956,7 +1006,7 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 | `include/holywisp/buf.h`, `src/common/buf.c` | Growable byte buffer with a read cursor; every queue in the server is one. |
 | `include/holywisp/loop.h`, `src/common/loop.c` | The event loop: fds with generations, timer heap, thread-safe post. |
 | `src/common/loop_backend.h`, `loop_epoll.c`, `loop_kqueue.c`, `loop_select.c` | The kernel half of the loop: readiness for a set of fds, on epoll (Linux), kqueue (macOS) and Winsock's select (Windows). |
-| `include/holywisp/sys.h`, `src/common/sys_linux.c`, `sys_linux_crypt.c`, `sys_darwin.c`, `sys_win32.c` | Every call the kernels disagree on: sockets that never raise SIGPIPE, the extra listeners, relay pipes and splice, keepalive, the reset close, socket marks, crypt, the pseudo-terminal, random bytes fit for keys, a poll in microseconds, the operator's two signals. |
+| `include/holywisp/sys.h`, `src/common/sys_linux.c`, `sys_linux_crypt.c`, `sys_darwin.c`, `sys_win32.c` | Every call the kernels disagree on: sockets that never raise SIGPIPE, the extra listeners, relay pipes and splice, keepalive, the reset close, socket marks, crypt, the pseudo-terminal, random bytes fit for keys, a poll in microseconds, the operator's two signals and the two that stop it, thread names and crash reports, the cgroup's memory. |
 | `src/compat/win32/` | Windows only. `include/`: the POSIX headers Windows lacks or falls short of (`sys/socket.h`, `poll.h`, `unistd.h`, `fcntl.h`, `signal.h`, ...). `posix.c`: what they declare, over Winsock, with a descriptor table and errno. `hw_w32.h`: what the three Windows files share. |
 | `include/holywisp/net.h`, `src/common/net.c`, `src/common/resolver.c` | Sockets, address parsing and classification, the getaddrinfo thread pool. |
 | `include/holywisp/ws.h`, `src/common/ws.c` | WebSocket framing, masking, HTTP upgrade request/response parsing. |
@@ -972,14 +1022,14 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 | `src/server/server.c` | Config defaults, listeners, worker threads, lifecycle, stats. |
 | `src/server/conn.c` | One client: HTTP upgrade, WebSocket frames, Wisp dispatch, write queue, backpressure. |
 | `src/server/stream.c` | One relayed TCP/UDP stream: resolve, connect with fallback, both data directions. |
-| `src/server/stats.c` | `GET /stats`: `hw_server_stats` as JSON, fields only ever added. |
+| `src/server/stats.c` | `GET /stats`: `hw_server_stats` and every worker's `hw_stats_worker` as JSON, fields only ever added. |
 | `src/server/egress.c` | The allow/deny decision for a remote address (address class only). |
 | `src/server/proxy.c` | Upstream SOCKS5 / HTTP CONNECT handshake, driven on the stream socket. |
 | `src/server/auth.c` | Hashed-password checks on two threads of their own, answered on the loop that asked. |
 | `src/server/twisp.c` | PTY terminal streams: shell-split the command, `hw_sys_pty_spawn`, relay the master. |
 | `src/server/wt_listener.c` | The WebTransport listener: steered UDP sockets, Retry and the handshake caps, sessions on the worker loops and their `hw_conn`, the rotating certificate and `/webtransport.json`. |
 | `src/server/config.c`, `config.h` | `key = value` file and `--flag` parsing, `--help`, validation. |
-| `src/server/main.c` | The `holywisp` binary: parse, run, stop on SIGINT/SIGTERM, or (`stop-on-stdin-eof`) when stdin closes; SIGUSR1/SIGUSR2 move the log level. |
+| `src/server/main.c` | The `holywisp` binary: parse, run, drain or stop on SIGINT/SIGTERM, or (`stop-on-stdin-eof`) stop when stdin closes; SIGUSR1/SIGUSR2 move the log level; crash reports on. |
 | `include/holywisp/limits.h`, `src/common/limits.c` | Fixed-window rate counter, semaphore, per-key gauge, token-bucket bandwidth, SYN-signature ring. |
 | `include/holywisp/reputation.h`, `src/common/reputation.c` | Per-IP / per-dest scoring, tiers, decay, JSON persistence. |
 | `include/holywisp/filter.h`, `src/common/filter.c` | Host/port allow-block lists, CIDR match, real-client-IP from proxy headers. |

@@ -11,6 +11,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef struct {
 	hw_buf *b;
@@ -120,6 +121,67 @@ static const char *tunnel_name(const hw_worker *w, uint32_t mark) {
 	return NULL;
 }
 
+static const char *worker_state_str(int state) {
+	switch (state) {
+	case HW_WORKER_RUNNING:
+		return "running";
+	case HW_WORKER_DRAINING:
+		return "draining";
+	case HW_WORKER_DRAINED:
+		return "drained";
+	case HW_WORKER_STOPPED:
+		return "stopped";
+	default:
+		return "starting";
+	}
+}
+
+static void json_int_or_null(json_out *j, const char *key, int64_t ms) {
+	if (ms >= 0) {
+		jprintf(j, "\"%s\":%lld", key, (long long)ms);
+	} else {
+		jprintf(j, "\"%s\":null", key);
+	}
+}
+
+// Every worker by index, and what says whether the process is well: whichever worker answers,
+// it reads all of them, so one probe tells a stuck worker (its loopAgeMs growing) from a busy one.
+static void json_liveness(json_out *j, const hw_server *srv, const hw_server_stats *st) {
+	int n = st->worker_count;
+	hw_stats_worker *ws = n > 0 ? calloc((size_t)n, sizeof(*ws)) : NULL;
+	if (n > 0 && !ws) {
+		j->failed = 1;
+		return;
+	}
+	n = HW_MIN(hw_server_stats_workers(srv, ws, n), n);
+	jprintf(j, ",\"workers\":[");
+	for (int i = 0; i < n; i++) {
+		const hw_stats_worker *o = &ws[i];
+		jprintf(j,
+		        "%s{\"index\":%d,\"state\":\"%s\",\"connections\":%llu,\"streams\":%llu,\"bytesIn\":%llu,"
+		        "\"bytesOut\":%llu,\"queuedBytes\":%llu,",
+		        i ? "," : "", o->index, worker_state_str(o->state), ull(o->connections), ull(o->streams),
+		        ull(o->bytes_in), ull(o->bytes_out), ull(o->queued_bytes));
+		json_int_or_null(j, "loopAgeMs", o->loop_age_ms);
+		jprintf(j, ",");
+		json_hist(j, "loopLag", &o->loop_lag);
+		jprintf(j, "}");
+	}
+	free(ws);
+	jprintf(j, "],\"liveness\":{");
+	json_int_or_null(j, "workerLoopAgeMaxMs", st->worker_loop_age_max_ms);
+	jprintf(j, ",");
+	json_int_or_null(j, "maintenanceAgeMs", st->maintenance_age_ms);
+	jprintf(j, ",\"watchdogSeconds\":%d},\"drain\":{\"draining\":%s,", srv->cfg.worker_watchdog_s,
+	        st->draining ? "true" : "false");
+	json_int_or_null(j, "leftMs", st->drain_left_ms);
+	jprintf(j, ",\"timeoutSeconds\":%d},\"memory\":{", srv->cfg.drain_timeout_s);
+	json_int_or_null(j, "cgroupBytes", st->memory_current ? (int64_t)st->memory_current : -1);
+	jprintf(j, ",");
+	json_int_or_null(j, "cgroupMaxBytes", st->memory_max ? (int64_t)st->memory_max : -1);
+	jprintf(j, ",\"serverQueueMax\":%llu}", ull(srv->cfg.server_queue_max));
+}
+
 int stats_json(const hw_worker *w, hw_buf *out) {
 	hw_server_stats st; // some 8 KiB, with every tunnel's histograms
 	hw_server_stats_get(w->server, &st);
@@ -226,6 +288,8 @@ int stats_json(const hw_worker *w, hw_buf *out) {
 		json_hist(&j, "firstByte", &t->udp_first_byte);
 		jprintf(&j, "}}");
 	}
-	jprintf(&j, "]}\n");
+	jprintf(&j, "]");
+	json_liveness(&j, w->server, &st);
+	jprintf(&j, "}\n");
 	return j.failed ? -1 : 0;
 }

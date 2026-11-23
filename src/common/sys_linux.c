@@ -7,10 +7,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <pthread.h>
 #include <pty.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -23,6 +25,7 @@
 #include <netinet/udp.h>
 #include <sys/ioctl.h>
 #include <sys/random.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -392,25 +395,39 @@ unsigned hw_sys_poll_resolution_us(void) {
 typedef struct {
 	void (*fn)(int which);
 	sigset_t set;
+	int first; // the signal that is fn(1); the other one is fn(2)
+	const char *name;
 } user_signals;
 
 static void *user_signals_main(void *arg) {
 	user_signals *u = arg;
+	// Every signal but the faults is blocked here, so that this thread can take no signal that is
+	// another one's to wait for: the first of these threads is made before the second has blocked
+	// its pair in the threads to come.
+	sigset_t all;
+	sigfillset(&all);
+	static const int faults[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP};
+	for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigdelset(&all, faults[i]);
+	pthread_sigmask(SIG_BLOCK, &all, NULL);
+	hw_sys_thread_begin(u->name); // never ends, so its alternate stack is never given back
 	for (;;) {
 		int sig = 0;
 		if (sigwait(&u->set, &sig) != 0) continue;
-		u->fn(sig == SIGUSR1 ? 1 : 2);
+		u->fn(sig == u->first ? 1 : 2);
 	}
 	return NULL;
 }
 
-int hw_sys_user_signals(void (*fn)(int which)) {
+// A thread that takes signals a and b for fn, which every thread made after this one has blocked.
+static int take_signals(void (*fn)(int which), int a, int b, const char *name) {
 	user_signals *u = malloc(sizeof(*u));
 	if (!u) return -1;
 	u->fn = fn;
+	u->first = a;
+	u->name = name;
 	sigemptyset(&u->set);
-	sigaddset(&u->set, SIGUSR1);
-	sigaddset(&u->set, SIGUSR2);
+	sigaddset(&u->set, a);
+	sigaddset(&u->set, b);
 	sigset_t old;
 	int e = pthread_sigmask(SIG_BLOCK, &u->set, &old);
 	pthread_t th;
@@ -425,4 +442,405 @@ int hw_sys_user_signals(void (*fn)(int which)) {
 	free(u);
 	errno = e;
 	return -1;
+}
+
+int hw_sys_user_signals(void (*fn)(int which)) {
+	return take_signals(fn, SIGUSR1, SIGUSR2, "hw-usr-signals");
+}
+
+int hw_sys_stop_signals(void (*fn)(int which)) {
+	return take_signals(fn, SIGTERM, SIGINT, "hw-stop-signals");
+}
+
+// ---------------------------------------------------------------------------------- crash reports
+//
+// Everything the handler uses is ready before it can run: the version, the modules mapped (for
+// module+offset), the unwinder loaded. In the handler itself only write(2), clock_gettime,
+// raise and sigaction, and the formatting below, which takes no lock and allocates nothing.
+
+#define CRASH_ALT_STACK (64 * 1024)
+#define CRASH_MODULES   48
+#define CRASH_FRAMES    64
+
+typedef struct {
+	uintptr_t lo, hi, bias;
+	char path[160];
+} crash_module;
+
+typedef struct {
+	stack_t old;
+	stack_t mine;
+} crash_stack;
+
+static _Thread_local char t_name[16];
+static _Thread_local uintptr_t t_stack_lo; // the lowest address of the thread's stack, 0 unknown
+static atomic_int g_crash_on;
+static atomic_int g_crashing;
+static char g_crash_version[48];
+static crash_module g_mods[CRASH_MODULES];
+static int g_nmods;
+
+// glibc's, in libc itself, which loads the unwinder on its first call. musl has none: a static
+// musl binary reports no frames, and says so.
+int backtrace(void **buffer, int size);
+#pragma weak backtrace
+
+void *hw_sys_thread_begin(const char *name) {
+	snprintf(t_name, sizeof(t_name), "%s", name);
+	pthread_setname_np(pthread_self(), t_name);
+	pthread_attr_t a;
+	if (pthread_getattr_np(pthread_self(), &a) == 0) {
+		void *addr = NULL;
+		size_t size = 0;
+		if (pthread_attr_getstack(&a, &addr, &size) == 0) t_stack_lo = (uintptr_t)addr;
+		pthread_attr_destroy(&a);
+	}
+	if (!atomic_load(&g_crash_on)) return NULL;
+	crash_stack *cs = malloc(sizeof(*cs));
+	void *mem = malloc(CRASH_ALT_STACK);
+	if (!cs || !mem) {
+		free(cs);
+		free(mem);
+		return NULL;
+	}
+	memset(&cs->mine, 0, sizeof(cs->mine));
+	cs->mine.ss_sp = mem;
+	cs->mine.ss_size = CRASH_ALT_STACK;
+	if (sigaltstack(&cs->mine, &cs->old) != 0) {
+		free(mem);
+		free(cs);
+		return NULL;
+	}
+	return cs;
+}
+
+void hw_sys_thread_end(void *stack) {
+	crash_stack *cs = stack;
+	if (!cs) return;
+	// Whatever was there before, a sanitizer's included (which it unmaps when the thread ends),
+	// or none (SS_DISABLE in the old flags).
+	sigaltstack(&cs->old, NULL);
+	free(cs->mine.ss_sp);
+	free(cs);
+}
+
+typedef struct {
+	char b[1024];
+	size_t n;
+} crash_line;
+
+static void cl_ch(crash_line *l, char c) {
+	if (l->n < sizeof(l->b) - 1) l->b[l->n++] = c;
+}
+
+// A path or a name as bytes a terminal shows as they are, anything else as '?'.
+static void cl_str(crash_line *l, const char *s) {
+	for (; *s; s++) cl_ch(l, (unsigned char)*s >= 0x20 && *s != 0x7f ? *s : '?');
+}
+
+static void cl_dec(crash_line *l, uint64_t v) {
+	char t[24];
+	int i = 0;
+	do {
+		t[i++] = (char)('0' + v % 10);
+		v /= 10;
+	} while (v);
+	while (i) cl_ch(l, t[--i]);
+}
+
+static void cl_dec2(crash_line *l, unsigned v, int width) {
+	char t[8];
+	for (int i = width - 1; i >= 0; i--) {
+		t[i] = (char)('0' + v % 10);
+		v /= 10;
+	}
+	for (int i = 0; i < width; i++) cl_ch(l, t[i]);
+}
+
+static void cl_hex(crash_line *l, uint64_t v) {
+	static const char hex[] = "0123456789abcdef";
+	char t[16];
+	int i = 0;
+	do {
+		t[i++] = hex[v & 15];
+		v >>= 4;
+	} while (v);
+	cl_str(l, "0x");
+	while (i) cl_ch(l, t[--i]);
+}
+
+// The head hw_log writes, so a report sorts and greps with the rest of the log.
+static void cl_begin(crash_line *l) {
+	l->n = 0;
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	int64_t secs = (int64_t)ts.tv_sec;
+	int64_t days = secs / 86400, rem = secs % 86400;
+	// Civil from days (H. Hinnant), for dates from 1970 on.
+	int64_t z = days + 719468, era = z / 146097;
+	unsigned doe = (unsigned)(z - era * 146097);
+	unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	int64_t y = (int64_t)yoe + era * 400;
+	unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	unsigned mp = (5 * doy + 2) / 153;
+	unsigned d = doy - (153 * mp + 2) / 5 + 1;
+	unsigned m = mp < 10 ? mp + 3 : mp - 9;
+	if (m <= 2) y++;
+	cl_dec2(l, (unsigned)y, 4);
+	cl_ch(l, '-');
+	cl_dec2(l, m, 2);
+	cl_ch(l, '-');
+	cl_dec2(l, d, 2);
+	cl_ch(l, 'T');
+	cl_dec2(l, (unsigned)(rem / 3600), 2);
+	cl_ch(l, ':');
+	cl_dec2(l, (unsigned)(rem / 60 % 60), 2);
+	cl_ch(l, ':');
+	cl_dec2(l, (unsigned)(rem % 60), 2);
+	cl_ch(l, '.');
+	cl_dec2(l, (unsigned)(ts.tv_nsec / 1000000), 3);
+	cl_str(l, "Z [error] crash: ");
+}
+
+static void cl_end(crash_line *l) {
+	l->b[l->n++] = '\n';
+	for (size_t off = 0; off < l->n;) {
+		ssize_t w = write(STDERR_FILENO, l->b + off, l->n - off);
+		if (w <= 0 && errno != EINTR) break;
+		if (w > 0) off += (size_t)w;
+	}
+	l->n = 0;
+}
+
+static const char *crash_sig_name(int sig) {
+	switch (sig) {
+	case SIGSEGV:
+		return "SIGSEGV";
+	case SIGBUS:
+		return "SIGBUS";
+	case SIGFPE:
+		return "SIGFPE";
+	case SIGILL:
+		return "SIGILL";
+	default:
+		return "SIGABRT";
+	}
+}
+
+static const crash_module *crash_module_of(uintptr_t pc) {
+	for (int i = 0; i < g_nmods; i++) {
+		if (pc >= g_mods[i].lo && pc < g_mods[i].hi) return &g_mods[i];
+	}
+	return NULL;
+}
+
+static void crash_handler(int sig, siginfo_t *si, void *uc) {
+	(void)uc;
+	int saved = errno;
+	if (atomic_exchange(&g_crashing, 1)) {
+		// Another thread is writing its report: the process ends when that one has, so wait.
+		for (;;) pause();
+	}
+	crash_line l;
+	cl_begin(&l);
+	cl_str(&l, "holywisp ");
+	cl_str(&l, g_crash_version);
+	cl_str(&l, ": ");
+	cl_str(&l, crash_sig_name(sig));
+	cl_str(&l, " (code ");
+	if (si->si_code < 0) {
+		cl_ch(&l, '-');
+		cl_dec(&l, (uint64_t)-(int64_t)si->si_code);
+	} else {
+		cl_dec(&l, (uint64_t)si->si_code);
+	}
+	cl_ch(&l, ')');
+	if (si->si_code <= 0) {
+		// Sent, not a fault: kill(2) or a watchdog's pthread_kill (SI_TKILL), with the sender.
+		cl_str(&l, " sent by pid ");
+		cl_dec(&l, (uint64_t)si->si_pid);
+		if (si->si_pid == getpid()) cl_str(&l, " (this process)");
+	} else if (sig != SIGABRT) {
+		uintptr_t a = (uintptr_t)si->si_addr;
+		cl_str(&l, " at ");
+		cl_hex(&l, a);
+		if ((sig == SIGSEGV || sig == SIGBUS) && a < 65536) {
+			cl_str(&l, ", a null pointer or one near it");
+		} else if (sig == SIGSEGV && t_stack_lo && a < t_stack_lo + 4096 && a + ((uintptr_t)1 << 20) >= t_stack_lo) {
+			cl_str(&l, ", at this thread's stack guard: the stack ran over");
+		}
+	}
+	long tid = syscall(SYS_gettid);
+	cl_str(&l, " on thread ");
+	cl_str(&l, t_name[0] ? t_name : tid == getpid() ? "main" : "(unnamed)");
+	cl_str(&l, " (tid ");
+	cl_dec(&l, (uint64_t)tid);
+	cl_str(&l, ", pid ");
+	cl_dec(&l, (uint64_t)getpid());
+	cl_ch(&l, ')');
+	cl_end(&l);
+
+	void *pcs[CRASH_FRAMES];
+	int n = backtrace ? backtrace(pcs, CRASH_FRAMES) : 0;
+	if (n <= 0) {
+		cl_begin(&l);
+		cl_str(&l, "no backtrace in this build (its libc has no unwinder to ask)");
+		cl_end(&l);
+	}
+	for (int i = 0; i < n; i++) {
+		uintptr_t pc = (uintptr_t)pcs[i];
+		const crash_module *m = crash_module_of(pc);
+		cl_begin(&l);
+		cl_ch(&l, '#');
+		cl_dec(&l, (uint64_t)i);
+		cl_ch(&l, ' ');
+		cl_hex(&l, pc);
+		if (m) {
+			cl_ch(&l, ' ');
+			cl_str(&l, m->path);
+			cl_ch(&l, '+');
+			cl_hex(&l, pc - m->bias);
+		}
+		cl_end(&l);
+	}
+	if (n > 0 && g_nmods > 0) {
+		// The first module is the executable: what to paste to name its frames.
+		cl_begin(&l);
+		cl_str(&l, "frames by name: addr2line -Cfipe ");
+		cl_str(&l, g_mods[0].path);
+		for (int i = 0; i < n; i++) {
+			uintptr_t pc = (uintptr_t)pcs[i];
+			if (crash_module_of(pc) != &g_mods[0]) continue;
+			cl_ch(&l, ' ');
+			cl_hex(&l, pc - g_mods[0].bias - (i > 0)); // a return address is one past its call
+		}
+		cl_end(&l);
+	}
+
+	// The default action now: a fault comes back as the instruction runs again, and what was sent
+	// is sent again, so the process ends as it would have without this report.
+	struct sigaction dfl;
+	memset(&dfl, 0, sizeof(dfl));
+	dfl.sa_handler = SIG_DFL;
+	sigemptyset(&dfl.sa_mask);
+	sigaction(sig, &dfl, NULL);
+	if (si->si_code <= 0 || sig == SIGABRT) raise(sig);
+	errno = saved;
+}
+
+static int crash_module_cb(struct dl_phdr_info *info, size_t size, void *ud) {
+	(void)size;
+	const char *exe = ud;
+	if (g_nmods >= CRASH_MODULES) return 1;
+	uintptr_t lo = UINTPTR_MAX, hi = 0;
+	for (int i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+		if (ph->p_type != PT_LOAD) continue;
+		uintptr_t a = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+		if (a < lo) lo = a;
+		if (a + ph->p_memsz > hi) hi = a + (uintptr_t)ph->p_memsz;
+	}
+	if (hi == 0) return 0;
+	crash_module *m = &g_mods[g_nmods++];
+	m->lo = lo;
+	m->hi = hi;
+	m->bias = (uintptr_t)info->dlpi_addr;
+	// The executable is the first and has no name of its own here.
+	const char *name = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : g_nmods == 1 ? exe : "?";
+	snprintf(m->path, sizeof(m->path), "%s", name);
+	return 0;
+}
+
+int hw_sys_crash_init(const char *version) {
+	snprintf(g_crash_version, sizeof(g_crash_version), "%s", version);
+	if (backtrace) {
+		void *warm[4];
+		backtrace(warm, 4); // loads the unwinder now, not inside a handler
+	}
+	char exe[160];
+	ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	exe[n > 0 ? n : 0] = '\0';
+	g_nmods = 0;
+	dl_iterate_phdr(crash_module_cb, exe[0] ? exe : (char *)"holywisp");
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_sigaction = crash_handler;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigfillset(&sa.sa_mask);
+	static const int sigs[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT};
+	for (size_t i = 0; i < HW_ARRAY_LEN(sigs); i++) {
+		struct sigaction cur;
+		if (sigaction(sigs[i], NULL, &cur) != 0) continue;
+		if ((cur.sa_flags & SA_SIGINFO) || cur.sa_handler != SIG_DFL) continue; // someone else's
+		sigaction(sigs[i], &sa, NULL);
+	}
+	atomic_store(&g_crash_on, 1);
+	return 0;
+}
+
+int hw_sys_crash_thread(pthread_t th) {
+	int e = pthread_kill(th, SIGABRT);
+	if (e == 0) return 0;
+	errno = e;
+	return -1;
+}
+
+// "0::/path" of /proc/self/cgroup: the process's cgroup v2, relative to /sys/fs/cgroup.
+static int cgroup_rel(char *rel, size_t cap) {
+	char line[512];
+	FILE *f = fopen("/proc/self/cgroup", "re");
+	if (!f) return -1;
+	int found = 0;
+	while (!found && fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "0::", 3) != 0) continue;
+		line[strcspn(line, "\n")] = '\0';
+		found = snprintf(rel, cap, "%s", line + 3) < (int)cap && rel[0] == '/';
+	}
+	fclose(f);
+	return found ? 0 : -1;
+}
+
+// A cgroup file holding one number (or "max", which is 0 here). 0 and *v, or -1.
+static int cgroup_read(const char *rel, const char *file, uint64_t *v) {
+	char path[640];
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/%s", strcmp(rel, "/") == 0 ? "" : rel, file);
+	FILE *f = fopen(path, "re");
+	if (!f) return -1;
+	char buf[64];
+	int ok = fgets(buf, sizeof(buf), f) != NULL;
+	fclose(f);
+	if (!ok) return -1;
+	if (strncmp(buf, "max", 3) == 0) {
+		*v = 0;
+		return 0;
+	}
+	char *end = NULL;
+	errno = 0;
+	unsigned long long x = strtoull(buf, &end, 10);
+	if (end == buf || errno != 0) return -1;
+	*v = (uint64_t)x;
+	return 0;
+}
+
+int hw_sys_memory(uint64_t *current, uint64_t *max) {
+	char rel[512];
+	*current = 0;
+	*max = 0;
+	if (cgroup_rel(rel, sizeof(rel)) != 0 || cgroup_read(rel, "memory.current", current) != 0) {
+		errno = ENOENT;
+		return -1;
+	}
+	// The tightest limit on the way up: a container's, or the slice's, may be lower than the unit's.
+	for (;;) {
+		uint64_t m = 0;
+		if (cgroup_read(rel, "memory.max", &m) == 0 && m > 0 && (*max == 0 || m < *max)) *max = m;
+		char *slash = strrchr(rel, '/');
+		if (!slash || strcmp(rel, "/") == 0) break;
+		if (slash == rel) {
+			rel[1] = '\0';
+		} else {
+			*slash = '\0';
+		}
+	}
+	return 0;
 }
