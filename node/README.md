@@ -46,8 +46,9 @@ No dependencies, no install script, nothing compiled on your machine. Node 20 or
 - `kill()`: kill it now.
 - `stats()`: `GET /stats` as a `holyWispStats`, every counter the server writes there: connections
   by transport and per worker, streams and why they ended, bytes, refusals by cause, the queue
-  budget, WARP and the upstream route, WebTransport and QUIC, timing histograms and the version.
-  The server only ever adds fields to it.
+  budget, WARP and the upstream route, WebTransport and QUIC, timing histograms and the version,
+  and each worker's own counts and heartbeat (`workers`, `liveness`; see the server's
+  [docs/operations.md](https://github.com/Fracital/holyWisp/blob/master/docs/operations.md)). The server only ever adds fields to it.
 - `isRunning`, `port`, `ports`, `pid`, `restarts`, `config`.
 
 **It comes back.** A server that exits without `stop()` or `kill()` having been called (a crash,

@@ -79,7 +79,9 @@ Reference material that shaped the design. These are sibling checkouts, read-onl
   `<node/package.json version>-nightly.<UTC time>.g<commit>`, which the binaries inside report
   too). Both publish through npm trusted publishing, so no token is stored.
   Nothing bumps the number in `node/package.json` but a person, and after a `v*` tag it goes to the
-  next version at once, or the nightlies sort below the release. There is no server this repo
+  next version at once, or the nightlies sort below the release. A `v*` tag's GitHub release
+  leads with that version's section of `CHANGELOG.md`, so before tagging, the "Unreleased"
+  heading becomes `## <version> (<date>)` in the commit the tag names. There is no server this repo
   pushes to; a host that should run a new build is updated by whoever operates it (the edges:
   infra's ansible pin).
 - Do not start, stop or reconfigure a `holywisp` process on a machine that is not the one you are
@@ -936,6 +938,10 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 - If you added or renamed a config key or CLI flag: `src/server/config.c` (parser and `--help`
   text), `README.md` (the table), `holywisp.conf.example`, `deploy/holywisp.conf` and this file's
   relevant section if it changes behaviour.
+- If a user would notice the change (a key, a flag, a default, a `/stats` field, a config the
+  server now refuses, a client or wrapper API), add a line under "Unreleased" in `CHANGELOG.md`.
+  Anything that can make a working setup fail after an upgrade goes under "Check before
+  upgrading".
 - If you added a public function: it is declared in exactly one `include/holywisp/*.h`, has a
   contract comment, and a unit test exercises it.
 - If you touched `node/`, or added, renamed or changed the meaning of a config key: `make npm-test`.
@@ -1062,7 +1068,7 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 | `.clang-format`, `.clang-tidy`, `.editorconfig` | Enforcement of `STYLE.md`. |
 | `.github/workflows/build.yml` | GCC + Clang, Debug + Release, ctest, clang-tidy, binary smoke; macOS; the Windows cross build and its tests on Windows; the npm package installed and tested on every platform it carries. |
 | `.github/workflows/format.yml` | clang-format drift: auto-fix commit on `master`, failing check on PRs. |
-| `.github/workflows/release.yml` | Rolling `latest` release: prebuilt binaries plus the `.deb`, the `.rpm` and the npm tarball, one build per push; `npm publish` for a `v*` tag. |
+| `.github/workflows/release.yml` | Rolling `latest` release: prebuilt binaries plus the `.deb`, the `.rpm` and the npm tarball, one build per push; `npm publish` for a `v*` tag, whose release notes are its `CHANGELOG.md` section. |
 | `.github/workflows/nightly.yml` | `holywisp@nightly` on npm, nightly and on dispatch: waits for `Build` on the commit, builds the tarball once, runs it on every platform it carries, publishes that file. Only its `publish` job holds the OIDC identity, and it runs nothing from the tree. |
 
 ## Hand-off

@@ -25,6 +25,9 @@ default and range), [Security and limits](https://github.com/Fracital/holyWisp/w
 [Reverse proxy](https://github.com/Fracital/holyWisp/wiki/Reverse-proxy),
 [Stats and monitoring](https://github.com/Fracital/holyWisp/wiki/Stats-and-monitoring) and
 [Troubleshooting](https://github.com/Fracital/holyWisp/wiki/Troubleshooting).
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md), and running it in production
+(monitoring, crash reports, restarts that keep tunnels, memory) in
+[docs/operations.md](docs/operations.md).
 
 ## Quickstart
 
@@ -545,8 +548,8 @@ bench/              the comparison harness, its results and charts (make bench)
 .github/workflows/  build, format, release (binaries), packages (.deb + .rpm)
 ```
 
-`STYLE.md` has the coding rules, `AGENTS.md` the rules for anyone (human or agent) changing the
-repository, and `LICENSE` the MIT terms.
+`CHANGELOG.md` has what changed in each release, `STYLE.md` the coding rules, `AGENTS.md` the rules
+for anyone (human or agent) changing the repository, and `LICENSE` the MIT terms.
 
 ## Credits
 
