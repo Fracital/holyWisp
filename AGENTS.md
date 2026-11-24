@@ -724,7 +724,13 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   flight was about 2% ahead of finalwisp. 32 in flight lost about 2% against the control (4 of 10
   pairs ahead). `native-1` and `wispjs-10` were down on absolute medians too. Not kept. An earlier
   four-pair "+5.2%" was the median of pair ratios, not the ratio of the medians (that ratio was
-  0.98), and one 32-in-flight pair had fallen by about half.
+  0.98), and one 32-in-flight pair had fallen by about half. Skipping the two-frame download
+  yield when a connection has only one stream did not move `native-1` (10 paired rounds,
+  2026-11-24, `/root/perf-2026-11-24/yield1-ab10`: absolute median 0.995 of the control, 5 of 10)
+  and cost `native-10` about 6% (2 of 10). The yield stays as it is. In that same run the control
+  was still behind C++23 on `native-1` (10 of 10, about 6% on the paired ratio) and behind
+  finalwisp on `native-10-1m` (9 of 10, about 8%) and `wispjs-10` (8 of 10, about 7%). `native-10`
+  and `wispjs-5x10` beat finalwisp. `native-8x4` was a tie.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
