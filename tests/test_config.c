@@ -91,6 +91,26 @@ static void test_webclient_url_validation(void) {
 	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) == 0, "accepted: %s", err);
 }
 
+// A connection's UDP buffer share under one stream's request is refused, not a silent "none", and
+// a hand-filled request past the config file's 1 GiB cannot reach the kernel as a negative int.
+static void test_udp_recv_buffer_validation(void) {
+	hw_server_config cfg;
+	char err[256];
+	hw_server_config_defaults(&cfg);
+	cfg.udp_recv_buffer_per_conn = 0;
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "per-conn 0 rejected");
+	cfg.udp_recv_buffer_per_conn = cfg.udp_recv_buffer - 1;
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "per-conn under one stream rejected");
+	cfg.udp_recv_buffer = 0;
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) == 0, "no buffer, any share: %s", err);
+	hw_server_config_defaults(&cfg);
+	cfg.udp_recv_buffer = ((size_t)1 << 30) + 1;
+	cfg.udp_recv_buffer_per_conn = cfg.udp_recv_buffer;
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "over 1 GiB rejected");
+	hw_server_config_defaults(&cfg);
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) == 0, "defaults: %s", err);
+}
+
 // The configs we ship must load, or a fresh install will not start.
 static void load_shipped(const char *path) {
 	hw_server_config cfg;
@@ -604,6 +624,7 @@ int main(void) {
 	RUN(test_inline_comments_and_quotes);
 	RUN(test_bad_value_reports_line);
 	RUN(test_webclient_url_validation);
+	RUN(test_udp_recv_buffer_validation);
 	RUN(test_busy_poll_key);
 	RUN(test_stop_on_stdin_eof_key);
 	RUN(test_stream_credit_key);

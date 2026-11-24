@@ -7,9 +7,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <link.h>
 #include <pthread.h>
 #include <pty.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -298,16 +300,20 @@ int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	return send_batch(fd, d, n, 0);
 }
 
-size_t hw_sys_udp_buffers(int fd, int bytes) {
+size_t hw_sys_recv_buffer(int fd, int bytes) {
 	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &bytes, sizeof(bytes)) != 0) {
 		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
-	}
-	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &bytes, sizeof(bytes)) != 0) {
-		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
 	}
 	int got = 0;
 	socklen_t gl = sizeof(got);
 	return getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &gl) == 0 && got > 0 ? (size_t)got : 0;
+}
+
+size_t hw_sys_udp_buffers(int fd, int bytes) {
+	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &bytes, sizeof(bytes)) != 0) {
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+	}
+	return hw_sys_recv_buffer(fd, bytes);
 }
 
 int hw_sys_has_mark(void) {
@@ -317,6 +323,65 @@ int hw_sys_has_mark(void) {
 int hw_sys_set_mark(int fd, uint32_t mark) {
 	unsigned int v = mark;
 	return setsockopt(fd, SOL_SOCKET, SO_MARK, &v, sizeof(v));
+}
+
+// The tightest cgroup v2 CPU quota from this process's cgroup up to the root, in whole CPUs
+// rounded up, or 0 for none (no cgroup v2, no quota, unreadable).
+static int cgroup_cpu_quota(void) {
+	char line[512];
+	char rel[sizeof(line)] = "";
+	FILE *f = fopen("/proc/self/cgroup", "re");
+	if (!f) return 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "0::", 3) != 0) continue;
+		snprintf(rel, sizeof(rel), "%s", line + 3);
+		rel[strcspn(rel, "\n")] = '\0';
+		break;
+	}
+	fclose(f);
+	if (rel[0] != '/') return 0;
+	int best = 0;
+	for (;;) {
+		char path[sizeof(rel) + 32];
+		snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max", strcmp(rel, "/") == 0 ? "" : rel);
+		f = fopen(path, "re");
+		if (f) {
+			char max[64];
+			if (fgets(max, sizeof(max), f)) {
+				// "<quota> <period>", or "max <period>" for no quota at this level.
+				char *end = NULL;
+				errno = 0;
+				long long quota = strtoll(max, &end, 10);
+				long long period = end != max && errno == 0 && *end == ' ' ? strtoll(end + 1, NULL, 10) : 0;
+				if (quota > 0 && period > 0 && errno == 0) {
+					long long cpus = quota / period + (quota % period != 0);
+					if (cpus < INT_MAX && (best == 0 || cpus < best)) best = (int)cpus;
+				}
+			}
+			fclose(f);
+		}
+		char *slash = strrchr(rel, '/');
+		if (!slash || strcmp(rel, "/") == 0) break;
+		if (slash == rel) {
+			rel[1] = '\0';
+		} else {
+			*slash = '\0';
+		}
+	}
+	return best;
+}
+
+int hw_sys_cpu_count(void) {
+	int n = 0;
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	if (sched_getaffinity(0, sizeof(set), &set) == 0) n = CPU_COUNT(&set);
+	if (n <= 0) { // more CPUs than a cpu_set_t holds, or no answer
+		long online = sysconf(_SC_NPROCESSORS_ONLN);
+		n = online > 0 && online < INT_MAX ? (int)online : 1;
+	}
+	int quota = cgroup_cpu_quota();
+	return quota > 0 && quota < n ? quota : n;
 }
 
 int hw_sys_has_pty(void) {
@@ -472,8 +537,8 @@ typedef struct {
 	stack_t mine;
 } crash_stack;
 
-static _Thread_local char t_name[16];
-static _Thread_local uintptr_t t_stack_lo; // the lowest address of the thread's stack, 0 unknown
+static _Thread_local char g_t_name[16];
+static _Thread_local uintptr_t g_t_stack_lo; // the lowest address of the thread's stack, 0 unknown
 static atomic_int g_crash_on;
 static atomic_int g_crashing;
 static char g_crash_version[48];
@@ -486,13 +551,13 @@ int backtrace(void **buffer, int size);
 #pragma weak backtrace
 
 void *hw_sys_thread_begin(const char *name) {
-	snprintf(t_name, sizeof(t_name), "%s", name);
-	pthread_setname_np(pthread_self(), t_name);
+	snprintf(g_t_name, sizeof(g_t_name), "%s", name);
+	pthread_setname_np(pthread_self(), g_t_name);
 	pthread_attr_t a;
 	if (pthread_getattr_np(pthread_self(), &a) == 0) {
 		void *addr = NULL;
 		size_t size = 0;
-		if (pthread_attr_getstack(&a, &addr, &size) == 0) t_stack_lo = (uintptr_t)addr;
+		if (pthread_attr_getstack(&a, &addr, &size) == 0) g_t_stack_lo = (uintptr_t)addr;
 		pthread_attr_destroy(&a);
 	}
 	if (!atomic_load(&g_crash_on)) return NULL;
@@ -666,13 +731,14 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 		cl_hex(&l, a);
 		if ((sig == SIGSEGV || sig == SIGBUS) && a < 65536) {
 			cl_str(&l, ", a null pointer or one near it");
-		} else if (sig == SIGSEGV && t_stack_lo && a < t_stack_lo + 4096 && a + ((uintptr_t)1 << 20) >= t_stack_lo) {
+		} else if (sig == SIGSEGV && g_t_stack_lo && a < g_t_stack_lo + 4096 &&
+		           a + ((uintptr_t)1 << 20) >= g_t_stack_lo) {
 			cl_str(&l, ", at this thread's stack guard: the stack ran over");
 		}
 	}
 	long tid = syscall(SYS_gettid);
 	cl_str(&l, " on thread ");
-	cl_str(&l, t_name[0] ? t_name : tid == getpid() ? "main" : "(unnamed)");
+	cl_str(&l, g_t_name[0] ? g_t_name : tid == getpid() ? "main" : "(unnamed)");
 	cl_str(&l, " (tid ");
 	cl_dec(&l, (uint64_t)tid);
 	cl_str(&l, ", pid ");
@@ -793,7 +859,8 @@ static int cgroup_rel(char *rel, size_t cap) {
 	int found = 0;
 	while (!found && fgets(line, sizeof(line), f)) {
 		if (strncmp(line, "0::", 3) != 0) continue;
-		line[strcspn(line, "\n")] = '\0';
+		char *nl = strchr(line, '\n');
+		if (nl) *nl = '\0';
 		found = snprintf(rel, cap, "%s", line + 3) < (int)cap && rel[0] == '/';
 	}
 	fclose(f);

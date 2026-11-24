@@ -125,12 +125,16 @@ int hw_sys_has_udp_unreachable(void) {
 }
 
 // Windows has no socket marks for policy routing.
-size_t hw_sys_udp_buffers(int fd, int bytes) {
+size_t hw_sys_recv_buffer(int fd, int bytes) {
 	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
-	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
 	int got = 0;
 	socklen_t gl = sizeof(got);
 	return getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &gl) == 0 && got > 0 ? (size_t)got : 0;
+}
+
+size_t hw_sys_udp_buffers(int fd, int bytes) {
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+	return hw_sys_recv_buffer(fd, bytes);
 }
 
 int hw_sys_has_mark(void) {
@@ -160,6 +164,10 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	size_t got = 0;
 	while (got < n) {
+		// A failed recvfrom consumes the socket's error, but this call returns the count after a
+		// datagram and would hide it. Leave a later error to the next call, as recvmmsg does.
+		u_long queued = 0;
+		if (got > 0 && (ioctlsocket(fd, FIONREAD, &queued) != 0 || queued == 0)) break;
 		socklen_t al = sizeof(d[got].addr);
 		ssize_t r = recvfrom(fd, d[got].buf, d[got].cap, MSG_DONTWAIT, (struct sockaddr *)&d[got].addr, &al);
 		if (r < 0 && errno == EINTR) continue;
@@ -204,6 +212,12 @@ int hw_sys_has_crypt(const char *setting) {
 
 int hw_sys_crypt(const char *key, const char *setting, char *out, size_t out_cap) {
 	return -1;
+}
+
+// The CPUs online, as the compat layer's sysconf counts them (every processor group).
+int hw_sys_cpu_count(void) {
+	long online = sysconf(_SC_NPROCESSORS_ONLN);
+	return online > 0 && online < INT_MAX ? (int)online : 1;
 }
 
 int hw_sys_has_pty(void) {

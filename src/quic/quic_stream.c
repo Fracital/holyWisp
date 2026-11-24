@@ -230,6 +230,16 @@ void hw_qc_sendbuf_copy(const hw_qc_sendbuf *b, uint64_t off, size_t len, uint8_
 	if (len) ring_get(b->buf, b->cap, off, dst, len);
 }
 
+void hw_qc_sendbuf_runs(const hw_qc_sendbuf *b, uint64_t off, size_t len, const uint8_t **p1, size_t *len1,
+                        const uint8_t **p2, size_t *len2) {
+	size_t pos = b->cap ? (size_t)(off & (b->cap - 1)) : 0;
+	size_t first = HW_MIN(len, b->cap - pos);
+	*p1 = b->buf + pos;
+	*len1 = first;
+	*p2 = b->buf;
+	*len2 = len - first;
+}
+
 void hw_qc_sendbuf_sent(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 	if (b->lost.n) hw_qc_ranges_remove(&b->lost, off, off + len);
 	if (off + len > b->sent) b->sent = off + len;

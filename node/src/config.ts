@@ -219,6 +219,14 @@ export type holyWispConfig = {
 	serverQueueMaxPerIP?: number;
 	socketBufferSize?: number;
 	clientRecvBuffer?: number;
+	/** The receive buffer each UDP stream's socket asks for (default 1 MiB, 0 the kernel's). */
+	udpRecvBuffer?: number;
+	/** The most one connection's UDP streams ask for together (default 8 MiB). */
+	udpRecvBufferPerConn?: number;
+	/** Requested UDP receive buffer capacity across the entire server (default 64 MiB, 0 unlimited). */
+	udpRecvBufferTotal?: number;
+	/** Requested UDP receive buffer capacity across one client's connections (default 8 MiB, 0 unlimited). */
+	udpRecvBufferPerIP?: number;
 	connectTimeoutMs?: number;
 	/** A connect with an address of the other family still to try gives up after this (default 3000, 0 off). */
 	familyFallbackMs?: number;
@@ -577,6 +585,10 @@ export function workerArgs(
 	int("server-queue-max-per-ip", "serverQueueMaxPerIP", config.serverQueueMaxPerIP);
 	int("socket-buffer-size", "socketBufferSize", config.socketBufferSize);
 	int("client-recv-buffer", "clientRecvBuffer", config.clientRecvBuffer);
+	int("udp-recv-buffer", "udpRecvBuffer", config.udpRecvBuffer);
+	int("udp-recv-buffer-per-conn", "udpRecvBufferPerConn", config.udpRecvBufferPerConn);
+	int("udp-recv-buffer-total", "udpRecvBufferTotal", config.udpRecvBufferTotal);
+	int("udp-recv-buffer-per-ip", "udpRecvBufferPerIP", config.udpRecvBufferPerIP);
 	int("connect-timeout-ms", "connectTimeoutMs", config.connectTimeoutMs);
 	int("family-fallback-ms", "familyFallbackMs", config.familyFallbackMs);
 	int("handshake-timeout-ms", "handshakeTimeoutSeconds", config.handshakeTimeoutSeconds, 1000);

@@ -158,6 +158,10 @@ int hw_qc_sendbuf_pending(const hw_qc_sendbuf *b);
 int hw_qc_sendbuf_next(const hw_qc_sendbuf *b, size_t max, uint64_t *off, size_t *len, int *fin);
 // Copies [off, off + len) (all held) to dst.
 void hw_qc_sendbuf_copy(const hw_qc_sendbuf *b, uint64_t off, size_t len, uint8_t *dst);
+// Where [off, off + len) (all held) is: one run, or two where the ring wraps (*len2 0 for one).
+// Valid until the next write, which may move the ring.
+void hw_qc_sendbuf_runs(const hw_qc_sendbuf *b, uint64_t off, size_t len, const uint8_t **p1, size_t *len1,
+                        const uint8_t **p2, size_t *len2);
 // Records [off, off + len) (and fin) as sent.
 void hw_qc_sendbuf_sent(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin);
 // Acknowledged: frees what is contiguous from base. Returns the bytes freed.
@@ -307,9 +311,12 @@ typedef struct {
 	uint16_t epoch; // recovery periods entered (mod 2^16), stamped on the packets each declared lost
 	int undo_ok;    // the current period may still be undone
 	// Pacer: a token bucket refilled at 5/4 * cwnd / smoothed RTT (NewReno) or at BBR's
-	// pacing rate, and how late the caller's timers fire, which sizes its bursts (pacer_burst).
+	// pacing rate, and how late the caller's timers fire, which sizes its bursts (pacer_burst):
+	// the tick the caller promises, and on a fine tick how late it was in fact, smoothed as the
+	// RTT is (late_avg, late_var; hw_qc_pacer_on_late).
 	uint64_t tokens, last_refill;
 	uint64_t tick_us;
+	uint64_t late_avg, late_var;
 	// Delivery rate estimation (draft-cheng-iccrg-delivery-rate-estimation), kept by both
 	// algorithms and used by BBR: bytes acknowledged so far and when the latest was, the send
 	// time of the packet that started the current interval, and the app-limited mark (the
@@ -439,6 +446,10 @@ uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now);
 // The resolution of the caller's timers in microseconds: how late after its deadline it may be
 // woken. HW_QC_GRANULARITY_US or more is the millisecond pacer above.
 void hw_qc_pacer_set_tick(hw_qc_cc *c, uint64_t tick_us);
+// The caller came late_us after the time hw_qc_pacer_next said, while the pacer held data back
+// (its timer was late, or the thread had no CPU). On a fine tick the bursts are sized to the
+// larger of the tick and the lateness as it is, so that a late caller still gets the rate.
+void hw_qc_pacer_on_late(hw_qc_cc *c, uint64_t late_us);
 void hw_qc_pacer_on_sent(hw_qc_cc *c, uint64_t bytes);
 
 // ---- Sent packets --------------------------------------------------------------------------

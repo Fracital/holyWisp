@@ -39,16 +39,20 @@ from `hw_sys_random` (key generation, connection IDs, the Retry token key).
 - **Cipher suites.** For the Handshake and 1-RTT keys the server selects TLS_AES_128_GCM_SHA256
   when its CPU has AES-NI and PCLMULQDQ (`hw_aes128gcm_hw`) and the client offers it without
   listing ChaCha20 before it (BoringSSL and NSS put ChaCha20 first on a CPU without AES
-  instructions, where AES costs the client too), and TLS_CHACHA20_POLY1305_SHA256 otherwise.
-  Chrome offers both. The AES-NI kernel is in `aead.c`, compiled for those instructions and
-  picked at the first call by `cpuid`, as the AVX2 ChaCha20 kernels are; elsewhere AES-128-GCM
-  is the portable bitsliced code, constant-time but several times slower than ChaCha20, and is
-  never chosen for secret keys (it still protects Initial packets, which RFC 9001 mandates and
-  whose keys derive from a connection ID on the wire). A client that offers neither suite the
-  server may choose is refused (handshake_failure). holyWisp's own client offers AES-128-GCM,
-  first, only on AES instructions. Under AES-128-GCM a sender updates its 1-RTT key after 2^22
-  packets of a phase and sends nothing under a key past 2^23 (RFC 9001 6.6's confidentiality
-  limit; `key_update_at` in `quic.c`).
+  instructions, where AES costs the client too), and TLS_CHACHA20_POLY1305_SHA256 otherwise. Chrome
+  offers both. The AES-NI kernel is in `aead.c`, compiled for those instructions and picked at the
+  first call by `cpuid`, as the AVX2 ChaCha20 kernels are, and so is a second one for a CPU with
+  VAES and VPCLMULQDQ (two blocks to a YMM register; `cpu_has_vaes`): on a Ryzen 7950X a 1420-byte
+  packet seals in 190 ns there, 281 on the AES-NI kernel and 463 before its loops were unrolled for
+  GCC (`GCM_UNROLL`). `test_aesni_kernel` runs every GCM case on the AES-NI kernel too
+  (`hw_aead_force_aesni_kernel`), so a machine with VAES still tests both. Elsewhere AES-128-GCM is
+  the portable bitsliced code, constant-time but several times slower than ChaCha20, and is never
+  chosen for secret keys (it still protects Initial packets, which RFC 9001 mandates and whose keys
+  derive from a connection ID on the wire). A client that offers neither suite the server may
+  choose is refused (handshake_failure). holyWisp's own client offers AES-128-GCM, first, only on
+  AES instructions. Under AES-128-GCM a sender updates its 1-RTT key after 2^22 packets of a phase
+  and sends nothing under a key past 2^23 (RFC 9001 6.6's confidentiality limit; `key_update_at` in
+  `quic.c`).
 - **Constant time** for everything keyed by a secret: X25519 (Montgomery ladder, constant-time
   field arithmetic), P-256 signing (constant-time scalar multiplication, RFC 6979 nonces),
   ChaCha20-Poly1305, and tag comparisons (`hw_ct_equal`). Verification of public data
@@ -257,6 +261,23 @@ their wakeups, and a GSO write never holds two releases (`run_start` in `hw_sys_
 `test_udp_run_start`): one write leaves the NIC back to back. Before the first RTT sample there
 is no rate, and the initial window goes as one burst. Applies to `newreno`, `bbr` and `bbr2`.
 
+The tick is what the caller promises; on a busy host it is not what it gets. A thread that waits
+for a CPU is late for its timer and busy past it by a millisecond or more, and a bucket of two
+ticks of the rate keeps none of that: the sender sends a fraction of its pacing rate, and BBR,
+whose estimate is what was delivered, takes the fraction for the path, round after round. On the
+bench's netem path (20 ms, 0.3% loss, no rate limit) with the client's CPUs shared by busy loops,
+a client's estimate fell from 121 MB/s to 13 in 3 s with 4 MB waiting to be sent, and in the
+simulator a sender with half a CPU delivered 6% of an idle path (`test_bbr_late_timers`). So the
+stack tells the pacer how late it was each time the pacer held data back and was served after the
+time it asked for (`hw_qc_pacer_on_late`, from `hw_quic_on_timeout_us` and `hw_quic_output_us`),
+smoothed as an RTT is, and a burst is two of the larger of the tick and that lateness (the mean and
+twice its deviation), within the same 2 to 32 datagrams: an idle host's timers are within the tick
+and nothing changes, a busy one's bursts grow toward the bound instead of the rate shrinking. The
+same simulator then delivers 92% (`bbr2` 78%, from 34%), and the netem path with the CPUs shared
+went from a median of 23 to 33 MiB/s (8 alternating runs, every pair better). Past the bound the
+rate is still a burst per wakeup: at a gigabit with half a CPU the simulator delivers 46% (5%
+before).
+
 `SO_TXTIME` with the `fq` qdisc (earliest departure time) was considered and is not used. It
 needs `fq` on the egress device, which is not the default (`fq_codel`), and the edges' UDP leaves
 through WireGuard (WARP) devices that have no queue and build a new packet, which carries no
@@ -328,6 +349,13 @@ per 256 MiB on loopback, and NewReno then held its window near 270 KB. Set `net.
 and `wmem_max` to at least 4 MiB; the server warns at start when it is granted less. Measured
 2026-11-18, one session on loopback, 256 MiB echoed: 174 MiB/s each way with plain batches,
 416 MiB/s with GSO and GRO, at half the CPU on each end; ChaCha20-Poly1305 is then 55 to 60% of it.
+Per MiB echoed on wispdev (2026-11-21, ten streams, AES-128-GCM): 722 packets of 1452 bytes, 26
+`sendmmsg` calls (27 GSO segments each), 13 `recvmmsg` calls and 13 to 20 ACK frames each way,
+so neither batching nor ACK frequency is where the time goes. With the AES-NI kernel the seal
+and open were 45% of the server's CPU, the copy out of the send buffer 8% and the syscalls 26%;
+the VAES kernel and the gather seal took wt-native-10 from 460 to 681 MiB/s and wt-native-1 from
+515 to 799 (8 of 8 pairs, the same per server CPU second), and left the crypto at 40% and the
+syscalls, mostly the TCP side, at 37%.
 
 ## HTTP/3 and WebTransport
 
@@ -376,9 +404,12 @@ table is a QPACK_DECOMPRESSION_FAILED.
   credit toward the server is `ws-write-high-water` within [16, 32] MiB. Only bytes the client
   acknowledges can fill the allowance, at the rate BBR measured, so a client that does not read
   costs the unsent mark and the window it has, as before.
-- **No zero copy.** Bytes toward a WebTransport client are copied into QUIC packets and
-  encrypted; the splice path is the WebSocket listener's alone. A WebTransport `hw_conn` never
-  opens a relay pipe.
+- **One copy, no zero copy.** Bytes toward a WebTransport client are copied once, into the QUIC
+  stream's send buffer; a packet is not assembled by copying them out again, its AEAD reads them
+  from the buffer where they lie and writes the ciphertext into the datagram
+  (`hw_aes128gcm_seal_pieces`, `hw_qw_protect_pieces`, `pkt_put_stream_data` in `quic.c`; a
+  packet that would need more than `PKT_PIECES_MAX` runs copies the rest). The splice path is the
+  WebSocket listener's alone. A WebTransport `hw_conn` never opens a relay pipe.
 
 ## Lanes and the server-opened stream
 

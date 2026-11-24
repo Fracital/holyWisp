@@ -326,6 +326,63 @@ static void test_udp_echo(void) {
 	wait_streams_idle(g_server);
 }
 
+// A burst of datagrams leaves in batches (sendmmsg, runs of one length as one write) and comes
+// back in batches (recvmmsg): every one arrives whole, once, in order, its own length, whatever
+// the lengths around it. More than a batch of each, so that one call is never the whole burst.
+static void test_udp_burst(void) {
+	enum {
+		N = 48,
+	};
+	static const size_t sizes[] = {1200, 1200, 1200, 600, 1200, 1, 1200, 1300, 1300, 70};
+	hw_client *c = connect_to(g_server, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	uint8_t dgram[N][1300];
+	size_t len[N];
+	for (int i = 0; i < N; i++) {
+		len[i] = sizes[i % (sizeof(sizes) / sizeof(sizes[0]))];
+		fill_pattern(dgram[i], sizeof(dgram[i]), 100 + (uint32_t)i);
+		CHECK_EQ(hw_client_send(c, sid, dgram[i], len[i]), 0);
+	}
+	for (int i = 0; i < N; i++) {
+		hw_client_event ev;
+		CHECK_EQ(wait_event(c, sid, HW_CEV_DATA, &ev, 5000), 1);
+		CHECK(ev.len == len[i] && memcmp(ev.data, dgram[i], len[i]) == 0, "datagram %d: %zu bytes, wanted %zu", i,
+		      ev.len, len[i]);
+	}
+	hw_client_free(c);
+	wait_streams_idle(g_server);
+}
+
+// A UDP DATA too large for one datagram is dropped alone (EMSGSIZE), its queue accounting with it:
+// the small datagrams on either side of it in the same batch are relayed and the stream stays open.
+static void test_udp_oversized_dropped_alone(void) {
+	enum {
+		BIG = 70000,
+	};
+	hw_client *c = connect_to(g_server, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	uint8_t *big = malloc(BIG);
+	fill_pattern(big, BIG, 7);
+	CHECK_EQ(hw_client_send(c, sid, "a", 1), 0);
+	CHECK_EQ(hw_client_send(c, sid, big, BIG), 0);
+	CHECK_EQ(hw_client_send(c, sid, "b", 1), 0);
+	const char want[] = {'a', 'b'};
+	for (int i = 0; i < 2; i++) {
+		hw_client_event ev;
+		CHECK_EQ(wait_event(c, sid, HW_CEV_DATA, &ev, 5000), 1);
+		CHECK(ev.len == 1 && ev.data[0] == (uint8_t)want[i], "datagram %d: %zu bytes", i, ev.len);
+	}
+	CHECK_EQ(hw_client_send(c, sid, "c", 1), 0);
+	hw_client_event ev;
+	CHECK_EQ(wait_event(c, sid, HW_CEV_DATA, &ev, 5000), 1);
+	CHECK(ev.len == 1 && ev.data[0] == 'c', "stream still open after the oversized datagram");
+	free(big);
+	hw_client_free(c);
+	wait_streams_idle(g_server);
+}
+
 static void test_many_streams_interleaved(void) {
 	enum {
 		N = 32,
@@ -1618,6 +1675,126 @@ static void ext_client_opts(hw_server *s, hw_client_opts *o) {
 	o->timeout_ms = 5000;
 }
 
+// The receive buffers of this process's UDP sockets connected to the UDP echo: the server's
+// streams to it, since the server runs in this process. Returns how many there are.
+static int udp_echo_buffers(int out[], int max) {
+	int n = 0;
+	for (int fd = 3; fd < 32768 && n < max; fd++) {
+		struct sockaddr_in peer;
+		memset(&peer, 0, sizeof(peer));
+		socklen_t pl = sizeof(peer);
+		int type = 0;
+		socklen_t tl = sizeof(type);
+		if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl) != 0 || type != SOCK_DGRAM) continue;
+		if (getpeername(fd, (struct sockaddr *)&peer, &pl) != 0 || peer.sin_family != AF_INET) continue;
+		if (ntohs(peer.sin_port) != g_udp_echo_port) continue;
+		int rb = 0;
+		socklen_t rl = sizeof(rb);
+		// The server's thread may close it meanwhile (a stream of an earlier case going away).
+		if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rb, &rl) != 0) continue;
+		out[n++] = rb;
+	}
+	return n;
+}
+
+static void udp_open_echoed(hw_client *c, uint32_t *sid) {
+	CHECK_EQ(hw_client_open(c, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, sid), 0);
+	CHECK_EQ(hw_client_send(c, *sid, "ping", 4), 0);
+	hw_client_event ev;
+	CHECK_EQ(wait_event(c, *sid, HW_CEV_DATA, &ev, 5000), 1);
+}
+
+// How many of the server's UDP sockets to the echo have the big buffer, and how many the default.
+static void udp_buffers_are(int big, int dflt, int granted, int kernel) {
+	int rb[16];
+	int n = udp_echo_buffers(rb, 16), b = 0, d = 0;
+	for (int i = 0; i < n; i++) {
+		if (rb[i] == granted) b++;
+		if (rb[i] == kernel) d++;
+	}
+	CHECK(n == big + dflt && b == big && d == dflt, "%d sockets, %d with %d bytes, %d with %d; wanted %d and %d", n, b,
+	      granted, d, kernel, big, dflt);
+}
+
+// udp-recv-buffer: a UDP stream's socket asks for it, until the connection's UDP streams together
+// have asked for udp-recv-buffer-per-conn; the next keeps the kernel's default, and a stream that
+// closes gives its share back. The kernel's 208 KiB lost half of a window of 256 datagrams.
+static void test_udp_recv_buffer(void) {
+	int probe = socket(AF_INET, SOCK_DGRAM, 0);
+	CHECK(probe >= 0, "socket");
+	int kernel = 0;
+	socklen_t kl = sizeof(kernel);
+	CHECK_EQ(getsockopt(probe, SOL_SOCKET, SO_RCVBUF, &kernel, &kl), 0);
+	int ask = 4 * kernel;
+	int granted = (int)hw_sys_recv_buffer(probe, ask);
+	close(probe);
+	if (granted < ask) {
+		printf("skip test_udp_recv_buffer: the kernel grants %d bytes for %d\n", granted, ask);
+		return;
+	}
+	int rb[16];
+	for (int i = 0; i < 200 && udp_echo_buffers(rb, 16) != 0; i++) usleep(10000); // earlier cases' streams
+	hw_server_config cfg;
+	ext_config(&cfg);
+	cfg.workers = 1;
+	cfg.udp_recv_buffer = (size_t)ask;
+	cfg.udp_recv_buffer_per_conn = 2 * (size_t)ask;
+	hw_server *s = ext_start(&cfg);
+	hw_client *c = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid[4];
+	for (int i = 0; i < 3; i++) udp_open_echoed(c, &sid[i]);
+	udp_buffers_are(2, 1, granted, kernel);
+	CHECK_EQ(hw_client_close_stream(c, sid[0], HW_CLOSE_VOLUNTARY), 0);
+	for (int i = 0; i < 200 && udp_echo_buffers(rb, 16) != 2; i++) usleep(10000);
+	udp_open_echoed(c, &sid[3]);
+	udp_buffers_are(2, 1, granted, kernel);
+	hw_client_free(c);
+	hw_server_free(s);
+	// The total cap includes every connection, and closing a stream gives its reservation back
+	// so another connection can use it. Leave the per-IP budget larger for this case.
+	cfg.udp_recv_buffer_per_conn = 4 * (size_t)ask;
+	cfg.udp_recv_buffer_total = 2 * (size_t)ask;
+	cfg.udp_recv_buffer_per_ip = 4 * (size_t)ask;
+	s = ext_start(&cfg);
+	c = connect_to(s, 0, NULL, NULL, 0);
+	hw_client *other = connect_to(s, 0, NULL, NULL, 0);
+	udp_open_echoed(c, &sid[0]);
+	udp_open_echoed(c, &sid[1]);
+	udp_open_echoed(other, &sid[2]);
+	udp_buffers_are(2, 1, granted, kernel);
+	CHECK_EQ(hw_client_close_stream(c, sid[0], HW_CLOSE_VOLUNTARY), 0);
+	for (int i = 0; i < 200 && udp_echo_buffers(rb, 16) != 2; i++) usleep(10000);
+	udp_open_echoed(other, &sid[3]);
+	udp_buffers_are(2, 1, granted, kernel);
+	hw_client_free(other);
+	hw_client_free(c);
+	hw_server_free(s);
+	// With a larger global budget, one client IP's streams still share their own budget.
+	cfg.udp_recv_buffer_total = 4 * (size_t)ask;
+	cfg.udp_recv_buffer_per_ip = (size_t)ask;
+	s = ext_start(&cfg);
+	c = connect_to(s, 0, NULL, NULL, 0);
+	other = connect_to(s, 0, NULL, NULL, 0);
+	udp_open_echoed(c, &sid[0]);
+	udp_open_echoed(other, &sid[1]);
+	udp_buffers_are(1, 1, granted, kernel);
+	CHECK_EQ(hw_client_close_stream(c, sid[0], HW_CLOSE_VOLUNTARY), 0);
+	for (int i = 0; i < 200 && udp_echo_buffers(rb, 16) != 1; i++) usleep(10000);
+	udp_open_echoed(other, &sid[2]);
+	udp_buffers_are(1, 1, granted, kernel);
+	hw_client_free(other);
+	hw_client_free(c);
+	hw_server_free(s);
+	// Off, every stream keeps the kernel's.
+	cfg.udp_recv_buffer = 0;
+	s = ext_start(&cfg);
+	c = connect_to(s, 0, NULL, NULL, 0);
+	for (int i = 0; i < 2; i++) udp_open_echoed(c, &sid[i]);
+	udp_buffers_are(0, 2, granted, kernel);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
 int main(void) {
 	start_echo_services();
 	hw_server_config cfg;
@@ -1633,6 +1810,8 @@ int main(void) {
 	RUN(test_slow_reader_keeps_order);
 	RUN(test_large_frames_streamed);
 	RUN(test_udp_echo);
+	RUN(test_udp_burst);
+	RUN(test_udp_oversized_dropped_alone);
 	RUN(test_many_streams_interleaved);
 	RUN(test_remote_eof_closes_stream);
 	RUN(test_close_toward_remote);
@@ -1668,6 +1847,7 @@ int main(void) {
 	RUN(test_port_not_shared);
 	RUN(test_relay_pipes_given_back);
 	RUN(test_client_recv_buffer);
+	RUN(test_udp_recv_buffer);
 
 	cfg.stream_credit = 0;
 	hw_server *off = hw_server_new(&cfg);

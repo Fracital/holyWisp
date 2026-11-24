@@ -161,6 +161,7 @@ All optional. Names follow wispurr; the right-hand column is the `holywisp` flag
 | `wsWriteHighWater`, `uploadWindow`, `streamQueueMax`, `connQueueMax` | `ws-write-high-water`, `upload-window`, `stream-queue-max`, `conn-queue-max` |
 | `serverQueueMax`, `serverQueueMaxPerIP` | `server-queue-max`, `server-queue-max-per-ip` |
 | `socketBufferSize`, `clientRecvBuffer`, `listenBacklog` | `socket-buffer-size`, `client-recv-buffer`, `listen-backlog` |
+| `udpRecvBuffer`, `udpRecvBufferPerConn`, `udpRecvBufferTotal`, `udpRecvBufferPerIP` | `udp-recv-buffer`, `udp-recv-buffer-per-conn`, `udp-recv-buffer-total`, `udp-recv-buffer-per-ip` |
 | `connectTimeoutMs`, `familyFallbackMs`, `handshakeTimeoutSeconds`, `clientWriteTimeoutSeconds`, `idleTimeoutSeconds` | `connect-timeout-ms`, `family-fallback-ms`, `handshake-timeout-ms`, `client-write-timeout-s`, `idle-timeout-s` |
 | `resolverThreads`, `busyPollUs`, `tcpNoDelay`, `tcpQuickAck` | `resolver-threads`, `busy-poll-us`, `tcp-nodelay`, `tcp-quickack` |
 | `nonWSResponse`, `serveWebclient`, `webclientWispUrl` | `non-ws-response`, `serve-webclient`, `webclient-wisp-url` |

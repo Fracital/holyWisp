@@ -54,6 +54,7 @@
 
 #include "quic_internal.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1892,6 +1893,8 @@ done:
 
 // ---- Sending -------------------------------------------------------------------------------------
 
+#define PKT_PIECES_MAX 16 // runs of stream data a packet's seal reads from send buffers; more are copied
+
 typedef struct {
 	int spi;
 	uint8_t *start;
@@ -1904,6 +1907,11 @@ typedef struct {
 	int ae, padded, challenge;
 	uint64_t frame0;
 	uint16_t nframes;
+	// Stream data the seal reads from the send buffers (hw_qw_protect_pieces), at offsets from the
+	// payload's start: the packet holds nothing there until then. Last, and not cleared with the
+	// rest by pkt_header: only the first npieces are ever read.
+	size_t npieces;
+	hw_aead_piece pieces[PKT_PIECES_MAX];
 } pkt_build;
 
 static void rec_frame(hw_quic_conn *q, pkt_build *b, uint8_t type, uint64_t id, uint64_t off, size_t len, int fin) {
@@ -1970,7 +1978,7 @@ static size_t pkt_header(hw_quic_conn *q, int spi, uint8_t *p, size_t room, pkt_
 	}
 	memset(h, 0, pn_len);
 	h += pn_len;
-	memset(b, 0, sizeof(*b));
+	memset(b, 0, offsetof(pkt_build, pieces));
 	b->spi = spi;
 	b->start = p;
 	b->hdr_len = (size_t)(h - p);
@@ -2074,6 +2082,25 @@ static void put_ctl_streams(hw_quic_conn *q, pkt_build *b) {
 		s->in_ctl = 0;
 		s->ctl_next = NULL;
 	}
+}
+
+// len bytes of a send buffer from off as the packet's next bytes: left where they are for the seal
+// to read, or copied when the packet has as many pieces as it holds.
+static void pkt_put_stream_data(pkt_build *b, const hw_qc_sendbuf *sb, uint64_t off, size_t len) {
+	if (!len) return;
+	const uint8_t *p[2];
+	size_t n[2];
+	hw_qc_sendbuf_runs(sb, off, len, &p[0], &n[0], &p[1], &n[1]);
+	if (b->npieces + 2 > PKT_PIECES_MAX) {
+		hw_qc_sendbuf_copy(sb, off, len, pkt_cur(b));
+	} else {
+		size_t at = b->payload_len;
+		for (int i = 0; i < 2 && n[i]; i++) {
+			b->pieces[b->npieces++] = (hw_aead_piece){.at = at, .len = n[i], .src = p[i]};
+			at += n[i];
+		}
+	}
+	pkt_put(b, len, 1);
 }
 
 // One frame of a fixed shape, when it fits: n is what the writer returned.
@@ -2189,8 +2216,7 @@ static void put_streams(hw_quic_conn *q, pkt_build *b) {
 		size_t h = hw_qc_put_stream_header(pkt_cur(b), b->room, s->id, off, len, fin);
 		if (!h) return;
 		pkt_put(b, h, 1);
-		hw_qc_sendbuf_copy(&s->sb, off, len, pkt_cur(b));
-		pkt_put(b, len, 1);
+		pkt_put_stream_data(b, &s->sb, off, len);
 		uint64_t sent_before = s->sb.sent;
 		hw_qc_sendbuf_sent(&s->sb, off, len, fin);
 		q->tx_unsent -= (size_t)(s->sb.sent - sent_before);
@@ -2292,7 +2318,8 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 		lf[1] = (uint8_t)v;
 	}
 	hw_qc_space *sp = &q->sp[b->spi];
-	size_t n = hw_qw_protect(&sp->tx, b->start, b->hdr_len - b->pn_len, b->pn_len, b->pn, b->payload_len);
+	size_t n = hw_qw_protect_pieces(&sp->tx, b->start, b->hdr_len - b->pn_len, b->pn_len, b->pn, b->payload_len,
+	                                b->pieces, b->npieces);
 	if (!n) return 0;
 	hw_qc_sent s;
 	memset(&s, 0, sizeof(s));
@@ -2453,6 +2480,9 @@ size_t hw_quic_output_us(hw_quic_conn *q, uint8_t *out, size_t cap, struct socka
 		if (left < dmax) dmax = (size_t)left;
 	}
 	if (dmax < 64) return 0;
+	// The pacer held data back until pacer_wait, and this is when it was served (on_timeout did not
+	// run first: a datagram came in, say): that late.
+	if (q->pacer_wait && q->now >= q->pacer_wait) hw_qc_pacer_on_late(&q->cc, q->now - q->pacer_wait);
 	// May ack-eliciting packets go? The window, then the pacer; probes go regardless.
 	int cc_ok = hw_qc_cc_can_send(&q->cc);
 	int pace_ok = 1;
@@ -2635,7 +2665,10 @@ void hw_quic_on_timeout_us(hw_quic_conn *q, uint64_t now_us) {
 		hw_qw_keys_clear(&q->rx_prev);
 		q->has_rx_prev = 0;
 	}
-	if (q->pacer_wait && now >= q->pacer_wait) q->pacer_wait = 0;
+	if (q->pacer_wait && now >= q->pacer_wait) {
+		hw_qc_pacer_on_late(&q->cc, now - q->pacer_wait); // the timer for the pacer came that late
+		q->pacer_wait = 0;
+	}
 	if (q->pmtu_probe && now >= q->pmtu_deadline) pmtu_result(q, 0);
 done:
 	after_events(q);

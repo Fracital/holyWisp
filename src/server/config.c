@@ -143,6 +143,10 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("server-queue-max-per-ip", server_queue_max_per_ip, 0, 1LL << 50)
 	INT_KEY("socket-buffer-size", socket_buffer_size, 0, 1LL << 30)
 	INT_KEY("client-recv-buffer", client_recv_buffer, 0, 1LL << 30)
+	INT_KEY("udp-recv-buffer", udp_recv_buffer, 0, 1LL << 30)
+	INT_KEY("udp-recv-buffer-per-conn", udp_recv_buffer_per_conn, 0, 1LL << 34)
+	INT_KEY("udp-recv-buffer-total", udp_recv_buffer_total, 0, 1LL << 38)
+	INT_KEY("udp-recv-buffer-per-ip", udp_recv_buffer_per_ip, 0, 1LL << 34)
 	INT_KEY("max-streams-per-conn", max_streams_per_conn, 0, 1 << 20)
 	INT_KEY("connect-timeout-ms", connect_timeout_ms, 100, 600000)
 	INT_KEY("family-fallback-ms", family_fallback_ms, 0, 600000)
@@ -531,7 +535,7 @@ void hw_config_usage(const char *argv0) {
 	    "\n"
 	    "A Wisp v1/v2 server. Every KEY below is also a `KEY = VALUE` line in the config file.\n"
 	    "\n"
-	    "  host, port, workers                       bind address, port (6001), worker threads (0 = CPUs)\n"
+	    "  host, port, workers                       bind address, port (6001), worker threads (0 = usable CPUs)\n"
 	    "  allow-tcp, allow-udp                      stream types (both on)\n"
 	    "  allow-direct-ip                           literal IPs in CONNECT (off)\n"
 	    "  allow-private                             egress to RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT\n"
@@ -607,6 +611,13 @@ void hw_config_usage(const char *argv0) {
 	       "                                            shared by its streams (0 = ws-write-high-water)\n"
 	       "  client-recv-buffer                        SO_RCVBUF for client sockets when the host's rmem_max allows\n"
 	       "                                            it (8 MiB; 0 = leave to the kernel)\n"
+	       "  udp-recv-buffer                           SO_RCVBUF for each UDP stream's socket, past rmem_max\n"
+	       "                                            with CAP_NET_ADMIN (1 MiB; 0 = leave to the kernel)\n"
+	       "  udp-recv-buffer-per-conn                  the most one connection's UDP streams ask for together,\n"
+	       "                                            at least udp-recv-buffer; the rest keep the kernel's (8 MiB)\n"
+	       "  udp-recv-buffer-total, udp-recv-buffer-per-ip\n"
+	       "                                            requested buffer budget across the server (64 MiB)\n"
+	       "                                            and one client IP (8 MiB); 0 removes either cap\n"
 	       "  max-streams-per-conn                      0 = unlimited (2048)\n"
 	       "  connect-timeout-ms, handshake-timeout-ms  15000, 10000\n"
 	       "  family-fallback-ms                        a connect with the other family still to try: at most (3000)\n"

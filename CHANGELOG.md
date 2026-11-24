@@ -10,6 +10,15 @@ heading to the version and the date.
 
 ## Unreleased
 
+- WebTransport relaying uses VAES/VPCLMULQDQ AES-128-GCM on x86-64 CPUs that have it, with the
+  portable and AES-NI paths retained, and seals stream data straight from QUIC's send buffer.
+- UDP receive buffers have per-connection, per-IP and server-wide budgets, and UDP batching and
+  queue accounting are corrected. Small-packet downloads yield sooner to a busy client's upload.
+- Windows keeps a socket error behind a partial UDP receive batch for the next read instead of
+  losing it. The crash-report test also builds and skips correctly on Windows.
+- RPM packaging works on hosts without Fedora's CMake/systemd macros, and an RPM build failure
+  stops `deploy/package.sh all` instead of being printed as a skip. Package revision is 5.
+
 ## 0.5.4 (2026-11-23)
 
 The biggest release since 0.1: Wisp over WebTransport, three new Wisp extensions, and the tools

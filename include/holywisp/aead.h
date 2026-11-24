@@ -50,6 +50,19 @@ void hw_aes128gcm_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE]
 int hw_aes128gcm_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
                       const uint8_t *in, size_t len, uint8_t *out);
 
+// Part of a plaintext that is somewhere else: bytes [at, at + len) of it are at src.
+typedef struct {
+	size_t at, len;
+	const uint8_t *src;
+} hw_aead_piece;
+
+// Seal in place, as hw_aes128gcm_seal with in == out, except that the plaintext's bytes in each
+// piece are read from the piece's src (out holds anything there until then): a packet's stream
+// data is encrypted from the send buffer straight into the packet, with no copy in between.
+// pieces are in order of at, do not overlap each other, lie within len and do not overlap out.
+void hw_aes128gcm_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                              size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces, size_t npieces);
+
 // 1 when AES-128 and AES-128-GCM here run on the CPU's AES and carry-less multiply instructions
 // (AES-NI and PCLMULQDQ on x86-64), so that AES-128-GCM is fit for bulk data; 0 when they run the
 // portable bitsliced code, as on every other architecture. The same answer on every thread for

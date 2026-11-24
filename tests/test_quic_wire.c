@@ -545,6 +545,24 @@ static void test_chacha_short(void) {
 	CHECK(memcmp(p4, p2, n) == 0, "refusals leave the packet alone");
 	CHECK_EQ(hw_qw_unprotect_masked(&next, hmask, p4, n, 9, 6, &pn, &payload, &payload_len, &kp), 0);
 
+	// Sealed with its payload in pieces elsewhere: the same bytes, under either cipher.
+	for (int c = 0; c < 2; c++) {
+		hw_qw_keys pk = next;
+		if (c) hw_qw_keys_from_secret(&pk, HW_TLS_CIPHER_AES128GCM, next.secret);
+		uint8_t whole[96] = {0}, cut[96] = {0}, data[40];
+		whole[0] = cut[0] = 0x44;
+		hex("0102030405060708", whole + 1, 8);
+		memcpy(cut + 1, whole + 1, 8);
+		for (int i = 0; i < 40; i++) data[i] = (uint8_t)(3 * i + 1);
+		whole[10] = cut[10] = 0x0f; // STREAM with offset, length and FIN, then its bytes
+		memcpy(whole + 11, data, 40);
+		memset(cut + 11, 0xa5, 40);
+		hw_aead_piece pc[2] = {{.at = 1, .len = 17, .src = data}, {.at = 18, .len = 23, .src = data + 17}};
+		size_t wn = hw_qw_protect(&pk, whole, 9, 1, 7, 41);
+		CHECK_EQ(hw_qw_protect_pieces(&pk, cut, 9, 1, 7, 41, pc, 2), wn);
+		CHECK(memcmp(whole, cut, wn) == 0, "pieces seal differently (cipher %d)", c);
+	}
+
 	// AES keys from a secret, too: the Initial client secret gives the A.1 keys.
 	uint8_t cs[32];
 	hex("c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea", cs, sizeof(cs));

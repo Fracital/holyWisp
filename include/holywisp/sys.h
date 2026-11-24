@@ -144,6 +144,11 @@ int hw_sys_udp_gro(int fd);
 // has, as the kernel counts it (Linux counts double what it grants, for its bookkeeping), 0 when
 // it cannot say.
 size_t hw_sys_udp_buffers(int fd, int bytes);
+// The receive buffer alone, the same way: past the system's cap where the process may (Linux:
+// SO_RCVBUFFORCE), the send buffer left as it is. For a socket that may queue a burst of datagrams
+// before it is read (a UDP stream's, whose remote answers a window of them at once). Returns the
+// receive buffer the socket now has, as the kernel counts it, 0 when it cannot say.
+size_t hw_sys_recv_buffer(int fd, int bytes);
 
 // Every datagram of a UDP socket leaves whole with the don't-fragment bit set, whatever the path
 // MTU the system has learnt (Linux IP_PMTUDISC_PROBE, macOS IP_DONTFRAG, Windows
@@ -184,6 +189,11 @@ int hw_sys_has_crypt(const char *setting);
 // does not fit or the method is unknown. Thread-safe. Which methods exist is the C library's
 // business: glibc and musl know $5$ and $6$ (libxcrypt also $y$ and $2b$), macOS only DES.
 int hw_sys_crypt(const char *key, const char *setting, char *out, size_t out_cap);
+
+// How many CPUs this process may run on, at least 1: what a worker per CPU should count. Linux
+// takes the affinity mask (taskset, a container's cpuset) and no more than a cgroup v2 CPU quota
+// allows on the way to the root (cpu.max, rounded up: Docker's --cpus); elsewhere the CPUs online.
+int hw_sys_cpu_count(void);
 
 // Whether hw_sys_pty_spawn can work at all here.
 int hw_sys_has_pty(void);

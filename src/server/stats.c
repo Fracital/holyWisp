@@ -153,19 +153,21 @@ static void json_liveness(json_out *j, const hw_server *srv, const hw_server_sta
 		j->failed = 1;
 		return;
 	}
-	n = HW_MIN(hw_server_stats_workers(srv, ws, n), n);
 	jprintf(j, ",\"workers\":[");
-	for (int i = 0; i < n; i++) {
-		const hw_stats_worker *o = &ws[i];
-		jprintf(j,
-		        "%s{\"index\":%d,\"state\":\"%s\",\"connections\":%llu,\"streams\":%llu,\"bytesIn\":%llu,"
-		        "\"bytesOut\":%llu,\"queuedBytes\":%llu,",
-		        i ? "," : "", o->index, worker_state_str(o->state), ull(o->connections), ull(o->streams),
-		        ull(o->bytes_in), ull(o->bytes_out), ull(o->queued_bytes));
-		json_int_or_null(j, "loopAgeMs", o->loop_age_ms);
-		jprintf(j, ",");
-		json_hist(j, "loopLag", &o->loop_lag);
-		jprintf(j, "}");
+	if (n > 0) {
+		n = HW_MIN(hw_server_stats_workers(srv, ws, n), n);
+		for (int i = 0; i < n; i++) {
+			const hw_stats_worker *o = &ws[i];
+			jprintf(j,
+			        "%s{\"index\":%d,\"state\":\"%s\",\"connections\":%llu,\"streams\":%llu,\"bytesIn\":%llu,"
+			        "\"bytesOut\":%llu,\"queuedBytes\":%llu,",
+			        i ? "," : "", o->index, worker_state_str(o->state), ull(o->connections), ull(o->streams),
+			        ull(o->bytes_in), ull(o->bytes_out), ull(o->queued_bytes));
+			json_int_or_null(j, "loopAgeMs", o->loop_age_ms);
+			jprintf(j, ",");
+			json_hist(j, "loopLag", &o->loop_lag);
+			jprintf(j, "}");
+		}
 	}
 	free(ws);
 	jprintf(j, "],\"liveness\":{");

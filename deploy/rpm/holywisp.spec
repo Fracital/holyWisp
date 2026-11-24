@@ -114,6 +114,9 @@ chown -h wisp:wisp %{_sharedstatedir}/holywisp 2>/dev/null || :
 %{_bindir}/holywisp-client
 
 %changelog
+* Tue Nov 24 2026 David Reed <reedswork@proton.me> - 0.5.5-5
+- Build with rpmbuild on hosts without Fedora's CMake/systemd macros, and fail correctly.
+
 * Mon Nov 23 2026 David Reed <reedswork@proton.me> - 0.5.5-4
 - New upstream version (the tree after the 0.5.4 release).
 

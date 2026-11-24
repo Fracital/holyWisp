@@ -161,8 +161,16 @@ typedef struct hw_server_config {
 	uint64_t server_queue_max_per_ip;
 	size_t socket_buffer_size; // SO_RCVBUF/SO_SNDBUF; 0 = kernel default
 	size_t client_recv_buffer; // SO_RCVBUF on client sockets when socket_buffer_size is 0; 0 = kernel
-	int max_streams_per_conn;  // 0 = unlimited
-	int connect_timeout_ms;    // remote TCP connect
+	// SO_RCVBUF asked for each UDP stream's socket (0 = kernel default), and the most one
+	// connection's UDP streams may have asked for together: a stream past it keeps the kernel's.
+	size_t udp_recv_buffer;
+	size_t udp_recv_buffer_per_conn;
+	// Asked receive-buffer bytes across every connection, and from one client address.
+	// Past either cap, new UDP streams keep the kernel default (0 = unlimited).
+	size_t udp_recv_buffer_total;
+	size_t udp_recv_buffer_per_ip;
+	int max_streams_per_conn; // 0 = unlimited
+	int connect_timeout_ms;   // remote TCP connect
 	// An attempt with an address of the other family still to try gets at most this long, so a
 	// name whose IPv6 (or IPv4) is broken is not a connect-timeout-ms wait. 0: the full timeout.
 	int family_fallback_ms;

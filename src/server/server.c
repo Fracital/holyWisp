@@ -61,6 +61,10 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->server_queue_max = 4ull * 1024 * 1024 * 1024;
 	cfg->server_queue_max_per_ip = 1ull * 1024 * 1024 * 1024;
 	cfg->client_recv_buffer = 8u * 1024 * 1024;
+	cfg->udp_recv_buffer = 1024u * 1024;
+	cfg->udp_recv_buffer_per_conn = 8u * 1024 * 1024;
+	cfg->udp_recv_buffer_total = 64u * 1024 * 1024;
+	cfg->udp_recv_buffer_per_ip = 8u * 1024 * 1024;
 	cfg->max_streams_per_conn = 2048;
 	cfg->connect_timeout_ms = 15000;
 	cfg->family_fallback_ms = 3000;
@@ -145,6 +149,17 @@ int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err
 	}
 	if (cfg->drain_timeout_s < 0 || cfg->drain_timeout_s > 3600) {
 		snprintf(err, err_cap, "drain-timeout-s must be from 0 to 3600");
+		return -1;
+	}
+	// The config file's range, for a config filled in by hand: the request is an int to the kernel.
+	if (cfg->udp_recv_buffer > (size_t)1 << 30) {
+		snprintf(err, err_cap, "udp-recv-buffer must be at most 1 GiB");
+		return -1;
+	}
+	// A connection's share smaller than one stream's request would give no stream a buffer, which
+	// is what udp-recv-buffer = 0 says; 0 here does not mean "no cap" as it does for the budgets.
+	if (cfg->udp_recv_buffer > 0 && cfg->udp_recv_buffer_per_conn < cfg->udp_recv_buffer) {
+		snprintf(err, err_cap, "udp-recv-buffer-per-conn must be at least udp-recv-buffer");
 		return -1;
 	}
 	// The config file refuses these already; a config filled in by hand is held to the same. Each
@@ -717,6 +732,7 @@ static void worker_destroy(hw_worker *w) {
 	policy_unref(w->policy);
 	w->policy = NULL;
 	free(w->scratch);
+	free(w->udp_rx);
 }
 
 // ---------------------------------------------------------------------------------- policy
@@ -1252,6 +1268,10 @@ static int build_limiters(hw_server *s) {
 		s->queue_budget = hw_budget_new(cfg->server_queue_max, cfg->server_queue_max_per_ip);
 		if (!s->queue_budget) return -1;
 	}
+	if (cfg->udp_recv_buffer > 0 && (cfg->udp_recv_buffer_total > 0 || cfg->udp_recv_buffer_per_ip > 0)) {
+		s->udp_buffer_budget = hw_budget_new(cfg->udp_recv_buffer_total, cfg->udp_recv_buffer_per_ip);
+		if (!s->udp_buffer_budget) return -1;
+	}
 	if (cfg->flood.enabled) {
 		const hw_flood_config *f = &cfg->flood;
 		if (f->max_connects_per_source_per_second > 0) {
@@ -1308,7 +1328,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	pthread_mutex_init(&s->maint_lock, NULL);
 	pthread_cond_init(&s->maint_cond, NULL);
 	hw_log_set_level(cfg->log_level);
-	s->nworkers = cfg->workers > 0 ? cfg->workers : (int)sysconf(_SC_NPROCESSORS_ONLN);
+	s->nworkers = cfg->workers > 0 ? cfg->workers : hw_sys_cpu_count();
 	if (s->nworkers < 1) s->nworkers = 1;
 	s->workers = calloc((size_t)s->nworkers, sizeof(*s->workers));
 	if (!s->workers) goto fail;
@@ -1414,6 +1434,7 @@ fail: {
 	hw_gauge_free(s->conns_per_ip);
 	hw_gauge_free(s->heads_per_ip);
 	hw_budget_free(s->queue_budget);
+	hw_budget_free(s->udp_buffer_budget);
 	hw_reputation_free(s->reputation);
 	policy_unref(s->policy_cur);
 	pthread_mutex_destroy(&s->maint_lock);
@@ -1516,6 +1537,7 @@ void hw_server_free(hw_server *s) {
 	hw_gauge_free(s->conns_per_ip);
 	hw_gauge_free(s->heads_per_ip);
 	hw_budget_free(s->queue_budget);
+	hw_budget_free(s->udp_buffer_budget);
 	hw_reputation_free(s->reputation);
 	pthread_mutex_destroy(&s->maint_lock);
 	pthread_cond_destroy(&s->maint_cond);

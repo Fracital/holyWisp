@@ -2032,8 +2032,12 @@ static void conn_process(hw_conn *c) {
 	}
 }
 
+// rd_backlog is set while a read event ends at its budget with the client's bytes still coming
+// (its last recv filled the room) and its packets are under CONN_PT_MIN, and cleared by one that
+// drains the socket or stops reading (stream_read_budget says why).
 static void conn_read(hw_conn *c) {
 	size_t total = 0;
+	c->rd_backlog = 0;
 	while (!c->closing && !conn_reads_stopped(c) && total < CONN_MAX_READ_PER_EVENT) {
 		int head = c->state == CONN_HTTP; // a head is small: no room for frames until it is in
 		if (hw_buf_reserve(&c->rbuf, head ? CONN_HEAD_CHUNK : c->read_chunk) != 0) {
@@ -2052,6 +2056,7 @@ static void conn_read(hw_conn *c) {
 				HW_DEBUG("conn", "%s: recv: %s", c->peer, strerror(errno));
 				conn_close(c);
 			}
+			c->rd_backlog = 0;
 			return;
 		}
 		hw_buf_commit(&c->rbuf, (size_t)n);
@@ -2067,14 +2072,17 @@ static void conn_read(hw_conn *c) {
 			if (limit < CONN_READ_CHUNK_BASE) limit = CONN_READ_CHUNK_BASE;
 			if (limit > CONN_READ_CHUNK_MAX) limit = CONN_READ_CHUNK_MAX;
 			if (c->read_chunk < limit) c->read_chunk *= 2;
+			c->rd_backlog = c->pkt_avg < CONN_PT_MIN; // see stream_read_budget
 			continue;
 		}
 		if (!head && (size_t)n < c->read_chunk / 4 && c->read_chunk > HW_READ_CHUNK) {
 			c->read_chunk /= 2;
 			hw_buf_shrink(&c->rbuf, c->read_chunk); // no-op unless the buffer is empty
 		}
+		c->rd_backlog = 0;
 		return; // drained
 	}
+	if (conn_reads_stopped(c)) c->rd_backlog = 0; // nothing is read meanwhile: no one to yield to
 }
 
 static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {

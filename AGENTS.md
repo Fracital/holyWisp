@@ -114,7 +114,7 @@ Reference material that shaped the design. These are sibling checkouts, read-onl
   `include/`, all of the code in `posix.c`), so no other file knows it is not on POSIX. The one
   platform `#if` in the tree is the pair of `send` flags in `sys.h` (the architecture `#if`s are
   `__x86_64__` around the AVX2 unmask in `ws.c` and around the AVX2 ChaCha20 and Poly1305 and
-  the AES-NI AES-128-GCM kernels in `aead.c`, which are about the CPU, not the OS; see "The
+  the AES-NI and VAES AES-128-GCM kernels in `aead.c`, which are about the CPU, not the OS; see "The
   unmask"). Do not add another, do not
   write `_WIN32` or a Winsock call outside the three Windows files, and do not call a
   kernel-specific function (`accept4`, `splice`, `pipe2`, `crypt_r`, `forkpty`, `MSG_NOSIGNAL`,
@@ -185,8 +185,18 @@ every test still passes, so each item has a test and a change to it needs a reas
   dial was under way, which this server counts as it queues them. wispurr sends its own
   `bufferRemaining`, which is the maximum only because it does not count those packets; sending
   the maximum here would let a client that sent during the dial run that many packets past the
-  window the queue is sized for. UDP streams are
-  never counted. A session where both INFOs named upload credit (`0xE4`, docs/extensions.md)
+  window the queue is sized for. Even that value can be overtaken: a client *sets* its credit to
+  a CONTINUE (wisp-js, epoxy and `client.c` all do), so the packets it sent after the dial's and
+  before it read the confirm are spent twice on its side and once here, and it may send up to the
+  confirm's value past the window. A refill that goes out while those are in flight passes them
+  on to the next window, but no CONTINUE can find more in flight than the one before it did. So a
+  confirmed stream's queue has room for that many more packets of `max-message-size` before
+  `0x49`, for the stream's life (`s->out_slack`, set in `stream_connected`): at most one window,
+  so at most twice `stream-queue-max`, and `conn-queue-max` still pauses the client across the
+  connection (`test_confirm_window_in_flight` in `test_flow`). Pausing the client's reads at the
+  limit instead would have held every stream on the connection behind one, and room that lasted
+  only until the first refill would still close a stream whose first refill went out at once.
+  UDP streams are never counted. A session where both INFOs named upload credit (`0xE4`, docs/extensions.md)
   counts its TCP and Twisp streams' uploads in bytes instead (`up_recv`, `up_limit`), with no
   refill CONTINUE: the server grants what has reached the remote's socket plus a budget
   (`stream_upload_grant`, `conn_upload_budget`), so the queue never holds more than a budget and
@@ -313,6 +323,20 @@ runs on. The defaults deny everything that is not public unicast and every chang
   addresses (DNS rebinding). The server cannot close that gap alone; a proxy that reaches private
   networks has to check what *it* resolved. abulxt's `edge-router.py` does (it resolves once,
   refuses anything not public, and dials or forwards the address it checked).
+
+## UDP socket buffering and batching (do not regress)
+
+UDP streams request `udp-recv-buffer` (1 MiB) of socket receive space to absorb bursts that would
+otherwise drop datagrams before the server reads them. The request is limited by
+`udp-recv-buffer-per-conn` (8 MiB), `udp-recv-buffer-total` (64 MiB) and
+`udp-recv-buffer-per-ip` (8 MiB); a stream past any limit keeps the kernel's default buffer.
+The global and per-IP budgets reserve at stream creation and release on close, not on the
+packet path. Linux can charge about twice the requested size. Incoming UDP datagrams are read
+in batches and outgoing ones use `hw_sys_send_batch` with `alone=1`: they remain separate
+datagrams so a socket where UDP segmentation fails cannot disable GSO for WebTransport.
+An oversized UDP datagram is dropped alone, with its queue accounting released; a refused UDP
+port still closes its stream `0x42`. The UDP burst and budget cases in `test_e2e` hold these
+rules. The Node wrapper exposes the same four receive-buffer configuration keys.
 
 ## UDP and TCP on WARP (do not regress)
 
@@ -582,7 +606,20 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   payload queued at once. One splice takes at most a frame's payload (`CONN_FRAME_MAX`), however
   large the pipe, and one read event on the stream relays up to `STREAM_MAX_READS_PER_EVENT`
   pipes' worth of bytes in as many frames as that is (the byte budget in `stream_read`), so a
-  smaller frame does not mean less work per wakeup. A stream may not refill its pipe while its previous payload is still in
+  smaller frame does not mean less work per wakeup. Except while its client has more bytes waiting
+  than its last read event took (`rd_backlog`, set by `conn_read` when it stops at
+  `CONN_MAX_READ_PER_EVENT` with its last recv full and its packets under `CONN_PT_MIN`): then an
+  event relays `STREAM_YIELD_FRAMES` frames (`stream_read_budget`), so the worker comes back to the
+  client's upload sooner and the remote's backlog waits in its socket's receive queue, which a later
+  splice takes without a copy. Pulled through first, it left the upload waiting in the client socket
+  instead, and an echoed or answered stream's bytes were then copied cold twice on their way out (by
+  the server's recv and by the remote's read) where now only the client's read of the answer is
+  cold: 8 connections of 4 echoed streams went 2 to 3% faster (34 of 35 paired rounds, bench VM
+  2026-11-21) with the echo 10% cheaper per byte and the server under 1% dearer. A download whose
+  client is not sending keeps the large budget, and so do packets of `CONN_PT_MIN` or more, whose
+  read room of two packets the yield filled cold (1 MiB packets 4.7% slower). One frame instead of
+  two cost one connection of ten streams 18%. A stream may not refill its pipe while its previous
+  payload is still in
   it: it parks (`stream_park`) and `mark_pop` unparks it; it never copies behind its own pipe. A
   stream that closes with a payload queued leaves its pipe to the queue (`conn_pipe_drop`), which
   frees it when the payload is out or the connection closes (`marks_free`). The kernel charges
@@ -669,7 +706,18 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   and splicing up to 1 MiB into a pipe per fill, framed as several 128 KiB packets. That one
   cut the syscalls per frame by 16% and still changed nothing: past about 2 GiB/s a stream costs
   per byte (the kernel's copies and TCP), not per syscall, and a bigger fill only coarsens how
-  streams share a connection.
+  streams share a connection. Against 8 connections of 4 echoed streams (2026-11-21, 2 to 15
+  rounds each): reading 4 or 32 MiB of the client per event instead of 1, a 1 MiB read room, an
+  ingress batch that spans streams in a 1 to 2 MiB room (30% slower), a download budget of 512
+  KiB or 1 MiB, and the download yield gated on 2 MiB unread in the client socket (`FIONREAD`;
+  it kept less of the gain, 2.1% against 2.8%, and changed no other row).
+- **Measured and rejected.** Adaptive client DATA caps of 256 KiB, 512 KiB or 1 MiB, enabled only on
+  a saturated worker (2026-11-21, four paired rounds): the best candidate still trailed C++23 on
+  `native-1` (4,036 against 4,227 MiB/s) and finalwisp on `native-10-1m` (3,570 against 3,878), and
+  the other run regressed `native-10-1m` and `native-8x4` against control. Keep the 128 KiB cap; do
+  not reopen it without a different hypothesis. Edge-triggered remote parking and its low-watermark
+  variants lost `native-8x4` by about 6%, and cost `native-10-1m`, `native-8x4` or `wispjs-5x10`
+  5 to 9% across three screens; permanent lowat cost wisp-js 12 to 40% efficiency. Do not ship it.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
@@ -762,7 +810,8 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
   2 MiB in flight, 120 Mbit/s on the edge's path; `conn_reads_stopped`
   becomes `hw_wt_pause` (no QUIC credit for the client) in `conn_apply_events`. A WebTransport
   connection never splices (`conn_splice_data` refuses, `stream_read` never sets `s->bulk` for
-  it): its bytes are copied into QUIC packets and encrypted anyway. `test_stalled_reader` in
+  it): its bytes are copied into QUIC's send buffer anyway, and sealed from there straight into
+  each packet (`hw_aes128gcm_seal_pieces`). `test_stalled_reader` in
   `test_e2e_wt` holds the bound; it fails if `conn_queued` ignores the session.
 - **Datagrams carry UDP DATA only.** Toward the client, DATA for a UDP stream goes as a datagram
   when it fits (`unreliable = 1`), everything else on the Wisp stream. From the client, a datagram
@@ -858,10 +907,12 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
   losses. Now QUIC's deadline is in microseconds (`hw_quic_timeout_us`), the listener arms it as
   a microsecond timer (`session_arm`, rounded up to a 50 us grid so a worker's sessions share
   wakeups) and the client waits for it with `hw_sys_poll_us`, and both tell the pacer how late
-  their timers fire (`timer_tick_us`, 100 us, or the loop's resolution when it is coarser). On
-  that tick a burst is two ticks of the rate, 2 to `HW_QC_PACER_BURST_MAX` (32) datagrams, and a
-  held-back sender wakes when the bucket is a tick short of full (`hw_qc_pacer_next`), so a late
-  timer costs no rate: `test_pacer_fine_tick` bounds the bytes in any 100 us and the rate kept. A
+  their timers fire (`timer_tick_us`, 100 us, or the loop's resolution when it is coarser). A
+  burst is two ticks of the rate, 2 to `HW_QC_PACER_BURST_MAX` (32) datagrams, with the tick
+  enlarged by measured timer lateness (`hw_qc_pacer_on_late`) when the host is busy. A held-back
+  sender wakes when the bucket is a tick short of full (`hw_qc_pacer_next`), so late scheduling
+  does not collapse BBR's rate estimate: `test_pacer_fine_tick` and `test_bbr_late_timers` hold
+  the idle burst bound and recovery under CPU contention. A
   GSO write never holds two releases (`run_start`, `test_udp_run_start`), or the kernel would
   send the spaced releases back to back. The initial window still goes at once (no RTT yet). The
   cost is wakeups: 4 to 8% more server CPU at 440 Mbit/s, 4 to 6% fewer bytes per CPU second on

@@ -152,6 +152,7 @@ typedef struct hw_worker {
 	pthread_t thread;
 	int thread_started;
 	uint8_t *scratch; // HW_READ_CHUNK bytes for remote reads
+	uint8_t *udp_rx;  // STREAM_UDP_SLOTS slots of HW_SYS_GRO_SLOT for UDP stream reads, from the first
 	// The WARP tunnels this worker marks UDP streams for (udp-warp-marks): its own copy of what
 	// the maintenance thread last read, swapped in by a posted task, so the data path reads it
 	// without a lock. NULL: no usable state, UDP goes out unmarked.
@@ -159,9 +160,10 @@ typedef struct hw_worker {
 	uint64_t warp_warned_ms; // last "no healthy tunnel" warning, at most one a minute per worker
 	hw_policy *policy;       // this worker's reference to the policy in force (never NULL once running)
 	struct hw_conn *conns;   // every live connection on this worker, for shutdown cleanup
-	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for one idle TCP stream,
-	// still sitting in the connection's read buffer, waiting to go out in one vectored write. It
-	// only ever exists inside a single pass over that buffer; conn.c flushes it before the buffer
+	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for one idle TCP or UDP
+	// stream, still sitting in the connection's read buffer, waiting to go out in one vectored
+	// write (TCP) or one batch of datagrams (UDP, hw_sys_send_batch). The batch only exists inside
+	// a single pass over that buffer; conn.c flushes it before the buffer
 	// can move.
 	struct hw_stream *batch_stream;
 	struct iovec batch_iov[HW_BATCH_MAX];
@@ -263,10 +265,11 @@ struct hw_server {
 	hw_window *per_dest_min; // ... per minute
 	hw_semaphore in_flight_syns;
 	hw_semaphore connections;
-	hw_gauge *syns_per_ip;   // TCP connects in progress per client IP
-	hw_gauge *conns_per_ip;  // WebSocket clients per client IP
-	hw_gauge *heads_per_ip;  // connections still in their HTTP head, per socket peer address
-	hw_budget *queue_budget; // server-queue-max and its per-IP share (conn_budget_sync)
+	hw_gauge *syns_per_ip;        // TCP connects in progress per client IP
+	hw_gauge *conns_per_ip;       // WebSocket clients per client IP
+	hw_gauge *heads_per_ip;       // connections still in their HTTP head, per socket peer address
+	hw_budget *queue_budget;      // server-queue-max and its per-IP share (conn_budget_sync)
+	hw_budget *udp_buffer_budget; // UDP receive-buffer reservations at stream creation, not per packet
 	hw_bandwidth *bandwidth;
 	size_t bw_quantum; // bytes a connection buys from it at a time: 10 ms of the rate, 1 to 64 KiB
 	hw_reputation *reputation;
@@ -428,6 +431,10 @@ typedef struct hw_conn {
 	uint64_t up_epoch;
 	uint32_t up_cur, up_prev, up_held;
 	size_t read_chunk; // room offered to each recv: grows while reads fill it, decays when idle
+	// The last read event stopped at its budget with more of the client's bytes, in packets under
+	// CONN_PT_MIN, waiting in the kernel (conn_read): its streams' remotes then relay less per
+	// event (stream_read_budget).
+	int rd_backlog;
 	// A large DATA frame being forwarded as it arrives (ws_frames): its stream, the payload bytes
 	// still to come, and the frame's mask with the position in its cycle.
 	size_t pt_left;
@@ -468,8 +475,9 @@ typedef struct hw_conn {
 	// TCP and Twisp stream opened while it is set counts its uploads in bytes (stream_new).
 	int up_offered;
 	uint32_t up_window;
-	int heard;      // a read from the client since the worker's last sweep
-	int stream_cap; // effective max streams (reputation THROTTLE tier lowers it)
+	int heard;         // a read from the client since the worker's last sweep
+	int stream_cap;    // effective max streams (reputation THROTTLE tier lowers it)
+	size_t udp_rcvbuf; // receive buffers its UDP streams asked for (udp-recv-buffer-per-conn)
 	enum hw_rep_tier tier;
 	char peer[HW_ADDR_STR_LEN];                  // socket peer, with port, for logs
 	char ip[HW_IP_STR_LEN];                      // client IP after trusted-proxy headers, for policy
@@ -502,6 +510,7 @@ typedef struct hw_stream {
 	hw_buf out;         // toward the remote; UDP entries are [u32 len][datagram]
 	uint32_t remaining; // DATA packets left before we owe the client a CONTINUE
 	int continue_due;   // the window closed while `out` still had bytes queued
+	size_t out_slack;   // bytes `out` may hold past stream-queue-max: a confirm's window (stream_connected)
 	uint64_t up_epoch;  // the period it last spent a window in (conn_window), 0 for never
 	int up_held;        // counted in conn->up_held instead: its refill waits for `out` to drain
 	size_t pkt_avg;     // running average DATA payload on this stream, 0 until the first
@@ -532,7 +541,8 @@ typedef struct hw_stream {
 	hw_buf pin;
 	// Twisp.
 	pid_t pid;
-	int lane; // WebTransport: the lane its CONNECT came on, which every packet of it goes on
+	int lane;      // WebTransport: the lane its CONNECT came on, which every packet of it goes on
+	size_t rcvbuf; // UDP: the receive buffer it asked for, counted in conn->udp_rcvbuf (udp-recv-buffer)
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
 	// lets it have (raised by CREDIT, never lowered). UINT64_MAX for a stream that is not counted
 	// (UDP, or credit off), which therefore never reaches it.
@@ -788,6 +798,10 @@ void stream_adopt(hw_stream *s, int fd);
 // Allocate and register a stream in state RESOLVING with no fd. NULL when the connection refused
 // it (a CLOSE has been sent).
 hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port);
+
+// The bytes one read event may relay from a bulk stream's remote: STREAM_MAX_READS_PER_EVENT
+// pipes' worth, or STREAM_YIELD_FRAMES frames while its client has bytes waiting (rd_backlog).
+size_t stream_read_budget(const hw_stream *s);
 
 // How long a connect to sa may take: connect-timeout-ms, or family-fallback-ms while an address
 // of the other family is still to be tried.

@@ -91,6 +91,13 @@ static void gcm_hw_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE
                         const uint8_t *in, size_t len, uint8_t *out);
 static int gcm_hw_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
                        const uint8_t *in, size_t len, uint8_t *out);
+static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
+static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
+static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                   size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                   size_t npieces);
 
 // ---- AES-128, bitsliced -------------------------------------------------------------------
 // Up to four blocks in q[0..7]: bit i of byte p of block b is bit 16 * b + p of q[i]. A byte's
@@ -402,7 +409,7 @@ static void gcm_tag(const hw_aes128gcm *g, const uint8_t *aad, size_t aad_len, c
 void hw_aes128gcm_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
                        const uint8_t *in, size_t len, uint8_t *out) {
 	if (aes_hw()) {
-		gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
+		gcm_hw_seal_any(g, nonce, aad, aad_len, in, len, out);
 		return;
 	}
 	uint8_t mask[16];
@@ -410,10 +417,20 @@ void hw_aes128gcm_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE]
 	gcm_tag(g, aad, aad_len, out, len, mask, out + len);
 }
 
+void hw_aes128gcm_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                              size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces, size_t npieces) {
+	if (aes_hw()) {
+		gcm_hw_seal_pieces_any(g, nonce, aad, aad_len, out, len, pieces, npieces);
+		return;
+	}
+	for (size_t i = 0; i < npieces; i++) memcpy(out + pieces[i].at, pieces[i].src, pieces[i].len);
+	hw_aes128gcm_seal(g, nonce, aad, aad_len, out, len, out);
+}
+
 int hw_aes128gcm_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
                       const uint8_t *in, size_t len, uint8_t *out) {
 	if (len < HW_AEAD_TAG) return -1;
-	if (aes_hw()) return gcm_hw_open(g, nonce, aad, aad_len, in, len - HW_AEAD_TAG, out);
+	if (aes_hw()) return gcm_hw_open_any(g, nonce, aad, aad_len, in, len - HW_AEAD_TAG, out);
 	len -= HW_AEAD_TAG;
 	uint8_t want[16], mask[16];
 	memcpy(want, in + len, 16); // in place, out may be in; the tag is past what is decrypted
@@ -753,6 +770,9 @@ static void poly_v4(poly1305 *p, const uint8_t *m, size_t n) {
 #define AESNI_FN     __attribute__((target("aes,pclmul,ssse3,sse4.1"))) static
 #define AESNI_INLINE __attribute__((target("aes,pclmul,ssse3,sse4.1"), always_inline)) static inline
 #define GCM_HW_WIDE  8 // blocks per step: AES-NI's latency is hidden by eight independent blocks
+// The loops over a step's blocks and over the rounds are unrolled whole. GCC -O2 left them rolled
+// with the blocks in memory, a store and a load around every AESENC; clang unrolls them unasked.
+#define GCM_UNROLL _Pragma("GCC unroll 16")
 
 AESNI_INLINE __m128i xmm_load(const uint8_t *p) {
 	return _mm_loadu_si128((const __m128i *)p);
@@ -768,6 +788,7 @@ AESNI_INLINE __m128i xmm_bswap(__m128i x) {
 
 AESNI_INLINE void aesni_keys(const hw_aes128 *k, __m128i rk[11]) {
 	const __m128i words = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+	GCM_UNROLL
 	for (int r = 0; r < 11; r++) {
 		rk[r] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(k->rk + 4 * r)), words);
 	}
@@ -775,6 +796,7 @@ AESNI_INLINE void aesni_keys(const hw_aes128 *k, __m128i rk[11]) {
 
 AESNI_INLINE __m128i aesni_block(const __m128i rk[11], __m128i x) {
 	x = _mm_xor_si128(x, rk[0]);
+	GCM_UNROLL
 	for (int r = 1; r < 10; r++) x = _mm_aesenc_si128(x, rk[r]);
 	return _mm_aesenclast_si128(x, rk[10]);
 }
@@ -824,6 +846,7 @@ AESNI_INLINE __m128i ghash_hw(__m128i y, const __m128i hp[GCM_HW_WIDE], const ui
 	for (; len >= 16 * GCM_HW_WIDE; p += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
 		clmul_sum a = {_mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128()};
 		clmul_add(&a, _mm_xor_si128(y, xmm_bswap(xmm_load(p))), hp[GCM_HW_WIDE - 1]);
+		GCM_UNROLL
 		for (int i = 1; i < GCM_HW_WIDE; i++) clmul_add(&a, xmm_bswap(xmm_load(p + 16 * i)), hp[GCM_HW_WIDE - 1 - i]);
 		y = clmul_reduce(&a);
 	}
@@ -837,6 +860,7 @@ AESNI_INLINE __m128i ghash_hw(__m128i y, const __m128i hp[GCM_HW_WIDE], const ui
 }
 
 AESNI_INLINE void gcm_hw_powers(const hw_aes128gcm *g, __m128i hp[GCM_HW_WIDE]) {
+	GCM_UNROLL
 	for (int i = 0; i < GCM_HW_WIDE; i++) {
 		hp[i] = _mm_loadu_si128((const __m128i *)(g->htable + GCM_HW_POWERS + 2 * i));
 	}
@@ -852,15 +876,19 @@ AESNI_INLINE __m128i gcm_hw_hash(const __m128i hp[GCM_HW_WIDE], const uint8_t *a
 	return xmm_bswap(gf_mul(y, hp[0]));
 }
 
-// CTR from nonce || 2 over len bytes, eight blocks at a time; out may equal in.
-AESNI_INLINE void gcm_hw_ctr(const __m128i rk[11], __m128i j, const uint8_t *in, size_t len, uint8_t *out) {
-	uint32_t n = 2;
+// CTR from nonce || n over len bytes, eight blocks at a time; out may equal in.
+AESNI_INLINE void gcm_hw_ctr_from(const __m128i rk[11], __m128i j, uint32_t n, const uint8_t *in, size_t len,
+                                  uint8_t *out) {
 	for (; len >= 16 * GCM_HW_WIDE; in += 16 * GCM_HW_WIDE, out += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
 		__m128i b[GCM_HW_WIDE];
+		GCM_UNROLL
 		for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = _mm_xor_si128(gcm_counter(j, n + (uint32_t)i), rk[0]);
+		GCM_UNROLL
 		for (int r = 1; r < 10; r++) {
+			GCM_UNROLL
 			for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = _mm_aesenc_si128(b[i], rk[r]);
 		}
+		GCM_UNROLL
 		for (int i = 0; i < GCM_HW_WIDE; i++) {
 			b[i] = _mm_aesenclast_si128(b[i], rk[10]);
 			xmm_store(out + 16 * i, _mm_xor_si128(xmm_load(in + 16 * i), b[i]));
@@ -878,6 +906,33 @@ AESNI_INLINE void gcm_hw_ctr(const __m128i rk[11], __m128i j, const uint8_t *in,
 	}
 }
 
+// CTR from nonce || 2 over len bytes; out may equal in.
+AESNI_INLINE void gcm_hw_ctr(const __m128i rk[11], __m128i j, const uint8_t *in, size_t len, uint8_t *out) {
+	gcm_hw_ctr_from(rk, j, 2, in, len, out);
+}
+
+// The keystream XORed from in to out over len bytes that sit at byte pos of the text: the block
+// that pos falls inside first, then the run from the next block on with ctr, a CTR kernel taking
+// its first counter.
+#define GCM_CTR_AT(ctr, rk, j, pos, in, len, out)                                       \
+	do {                                                                                \
+		uint32_t n_ = 2 + (uint32_t)((pos) / 16);                                       \
+		size_t skip_ = (pos) % 16, len_ = (len);                                        \
+		const uint8_t *in_ = (in);                                                      \
+		uint8_t *out_ = (out);                                                          \
+		if (skip_ && len_) {                                                            \
+			uint8_t ks_[16];                                                            \
+			xmm_store(ks_, aesni_block(rk, gcm_counter(j, n_++)));                      \
+			size_t take_ = HW_MIN(16 - skip_, len_);                                    \
+			for (size_t i_ = 0; i_ < take_; i_++) out_[i_] = in_[i_] ^ ks_[skip_ + i_]; \
+			wipe(ks_, sizeof ks_);                                                      \
+			in_ += take_;                                                               \
+			out_ += take_;                                                              \
+			len_ -= take_;                                                              \
+		}                                                                               \
+		if (len_) ctr(rk, j, n_, in_, len_, out_);                                      \
+	} while (0)
+
 AESNI_INLINE __m128i gcm_hw_nonce(const uint8_t nonce[HW_AEAD_NONCE]) {
 	uint8_t b[16] = {0};
 	memcpy(b, nonce, HW_AEAD_NONCE);
@@ -894,6 +949,7 @@ AESNI_FN void gcm_hw_init(hw_aes128gcm *g) {
 	__m128i rk[11];
 	aesni_keys(&g->aes, rk);
 	__m128i h = xmm_bswap(aesni_block(rk, _mm_setzero_si128())), p = h;
+	GCM_UNROLL
 	for (int i = 0; i < GCM_HW_WIDE; i++) {
 		_mm_storeu_si128((__m128i *)(g->htable + GCM_HW_POWERS + 2 * i), p);
 		p = gf_mul(p, h);
@@ -929,6 +985,228 @@ AESNI_FN int gcm_hw_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONC
 	return 0;
 }
 
+// The text in place in out but for the pieces, each run of it encrypted from where it is.
+#define GCM_SEAL_PIECES(ctr, rk, j, out, len, pieces, npieces)                                          \
+	do {                                                                                                \
+		size_t pos_ = 0;                                                                                \
+		for (size_t k_ = 0; k_ < (npieces); k_++) {                                                     \
+			const hw_aead_piece *p_ = &(pieces)[k_];                                                    \
+			if (p_->at > pos_) GCM_CTR_AT(ctr, rk, j, pos_, (out) + pos_, p_->at - pos_, (out) + pos_); \
+			GCM_CTR_AT(ctr, rk, j, p_->at, p_->src, p_->len, (out) + p_->at);                           \
+			pos_ = p_->at + p_->len;                                                                    \
+		}                                                                                               \
+		if ((len) > pos_) GCM_CTR_AT(ctr, rk, j, pos_, (out) + pos_, (len) - pos_, (out) + pos_);       \
+	} while (0)
+
+AESNI_FN void gcm_hw_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                 size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                 size_t npieces) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	aesni_keys(&g->aes, rk);
+	gcm_hw_powers(g, hp);
+	__m128i j = gcm_hw_nonce(nonce);
+	GCM_SEAL_PIECES(gcm_hw_ctr_from, rk, j, out, len, pieces, npieces);
+	__m128i tag = _mm_xor_si128(gcm_hw_hash(hp, aad, aad_len, out, len), aesni_block(rk, gcm_counter(j, 1)));
+	xmm_store(out + len, tag);
+}
+
+// ---- AES-128-GCM on VAES and VPCLMULQDQ
+// The same blocks and the same GHASH as above, two blocks to a 256-bit register: every AES round
+// and every carry-less product covers two blocks in one instruction. CTR goes sixteen blocks a step
+// (AES's latency is hidden by eight independent registers), GHASH eight, with H^8 down to H^1 in
+// four registers of two; what is left of the last step, and the lengths block, are summed with the
+// powers they need and reduced once, not block by block. CTR and GHASH are two passes: stitched
+// into one, sixteen blocks of keystream and eight of products did not fit in sixteen YMM
+// registers, and it was 15 to 25% slower. On a Ryzen 7950X with GCC 14 -O2, sealing a 1420-byte
+// packet took 463 ns on the 128-bit kernel before it was unrolled, 281 ns after and 190 ns here;
+// opening one 467, 306 and 202 ns. Picked at the first call when the CPU has both instructions
+// and the OS saves YMM state (cpu_has_vaes), as the AVX2 ChaCha20 kernel is.
+#define VAES_FN     __attribute__((target("avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"))) static
+#define VAES_INLINE __attribute__((target("avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"), always_inline)) static inline
+
+VAES_INLINE __m256i ymm_load(const uint8_t *p) {
+	return _mm256_loadu_si256((const __m256i *)p);
+}
+
+VAES_INLINE void ymm_store(uint8_t *p, __m256i x) {
+	_mm256_storeu_si256((__m256i *)p, x);
+}
+
+VAES_INLINE __m256i ymm_bswap(__m256i x) {
+	return _mm256_shuffle_epi8(x, _mm256_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4,
+	                                              5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+}
+
+// Both lanes' blocks, x times h lane by lane, into 256-bit sums whose lanes are added at the end.
+typedef struct {
+	__m256i lo, mid, hi;
+} clmul_sum2;
+
+VAES_INLINE void clmul_add2(clmul_sum2 *a, __m256i x, __m256i h) {
+	a->lo = _mm256_xor_si256(a->lo, _mm256_clmulepi64_epi128(x, h, 0x00));
+	a->hi = _mm256_xor_si256(a->hi, _mm256_clmulepi64_epi128(x, h, 0x11));
+	a->mid = _mm256_xor_si256(
+	    a->mid, _mm256_xor_si256(_mm256_clmulepi64_epi128(x, h, 0x10), _mm256_clmulepi64_epi128(x, h, 0x01)));
+}
+
+VAES_INLINE __m128i ymm_fold(__m256i x) {
+	return _mm_xor_si128(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
+}
+
+// y absorbs blk[0..t-1] (byte-reversed blocks) in order: the last eight with one reduction.
+VAES_INLINE __m128i ghash_vaes_tail(__m128i y, const __m128i hp[GCM_HW_WIDE], const __m128i *blk, int t) {
+	int k = 0;
+	for (; t - k > GCM_HW_WIDE; k++) y = gf_mul(_mm_xor_si128(y, blk[k]), hp[0]);
+	if (k == t) return y;
+	clmul_sum a = {_mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128()};
+	clmul_add(&a, _mm_xor_si128(y, blk[k]), hp[t - k - 1]);
+	GCM_UNROLL
+	for (int i = k + 1; i < t; i++) clmul_add(&a, blk[i], hp[t - i - 1]);
+	return clmul_reduce(&a);
+}
+
+// y absorbs len bytes (the last block padded with zeros) and then *last, when there is one.
+// hp2[i] holds H^(8 - 2i) in its low lane and H^(7 - 2i) in its high one.
+VAES_INLINE __m128i ghash_vaes(__m128i y, const __m128i hp[GCM_HW_WIDE], const __m256i hp2[GCM_HW_WIDE / 2],
+                               const uint8_t *p, size_t len, const __m128i *last) {
+	for (; len >= 16 * GCM_HW_WIDE; p += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
+		clmul_sum2 a = {_mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256()};
+		__m256i y2 = _mm256_set_m128i(_mm_setzero_si128(), y);
+		clmul_add2(&a, _mm256_xor_si256(y2, ymm_bswap(ymm_load(p))), hp2[0]);
+		GCM_UNROLL
+		for (int i = 1; i < GCM_HW_WIDE / 2; i++) clmul_add2(&a, ymm_bswap(ymm_load(p + 32 * i)), hp2[i]);
+		clmul_sum s = {ymm_fold(a.lo), ymm_fold(a.mid), ymm_fold(a.hi)};
+		y = clmul_reduce(&s);
+	}
+	__m128i blk[GCM_HW_WIDE + 1];
+	int t = 0;
+	for (; len >= 16; p += 16, len -= 16) blk[t++] = xmm_bswap(xmm_load(p));
+	if (len) {
+		uint8_t b[16] = {0};
+		memcpy(b, p, len);
+		blk[t++] = xmm_bswap(xmm_load(b));
+	}
+	if (last) blk[t++] = *last;
+	return ghash_vaes_tail(y, hp, blk, t);
+}
+
+VAES_INLINE void gcm_vaes_powers(const hw_aes128gcm *g, __m128i hp[GCM_HW_WIDE], __m256i hp2[GCM_HW_WIDE / 2]) {
+	gcm_hw_powers(g, hp);
+	GCM_UNROLL
+	for (int i = 0; i < GCM_HW_WIDE / 2; i++) {
+		hp2[i] = _mm256_set_m128i(hp[GCM_HW_WIDE - 2 - 2 * i], hp[GCM_HW_WIDE - 1 - 2 * i]);
+	}
+}
+
+// GCM's tag before E(J0) masks it, as gcm_hw_hash has it.
+VAES_INLINE __m128i gcm_vaes_hash(const __m128i hp[GCM_HW_WIDE], const __m256i hp2[GCM_HW_WIDE / 2], const uint8_t *aad,
+                                  size_t aad_len, const uint8_t *ct, size_t len) {
+	__m128i y = ghash_vaes(_mm_setzero_si128(), hp, hp2, aad, aad_len, NULL);
+	uint64_t aad_bits = (uint64_t)aad_len * 8, ct_bits = (uint64_t)len * 8;
+	__m128i lens = _mm_set_epi64x((long long)aad_bits, (long long)ct_bits);
+	return xmm_bswap(ghash_vaes(y, hp, hp2, ct, len, &lens));
+}
+
+// CTR from nonce || 2, as gcm_hw_ctr. A counter register holds two counter blocks with each one's
+// counter as a native word (a 32-bit add steps it, wrapping as GCM's inc32 does), made big-endian
+// by one shuffle on the way into AES.
+VAES_INLINE void gcm_vaes_ctr_from(const __m128i rk[11], __m128i j, uint32_t n, const uint8_t *in, size_t len,
+                                   uint8_t *out) {
+	const __m256i order = _mm256_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 12, 13, 14, 15, 11, 10,
+	                                      9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+	__m256i rk2[11];
+	GCM_UNROLL
+	for (int r = 0; r < 11; r++) rk2[r] = _mm256_broadcastsi128_si256(rk[r]);
+	__m256i c = _mm256_set_m128i(_mm_insert_epi32(j, (int)(n + 1), 3), _mm_insert_epi32(j, (int)n, 3));
+	for (; len >= 32 * GCM_HW_WIDE; in += 32 * GCM_HW_WIDE, out += 32 * GCM_HW_WIDE, len -= 32 * GCM_HW_WIDE) {
+		__m256i b[GCM_HW_WIDE];
+		GCM_UNROLL
+		for (int i = 0; i < GCM_HW_WIDE; i++) {
+			__m256i ci = _mm256_add_epi32(c, _mm256_set_epi32(2 * i, 0, 0, 0, 2 * i, 0, 0, 0));
+			b[i] = _mm256_xor_si256(_mm256_shuffle_epi8(ci, order), rk2[0]);
+		}
+		GCM_UNROLL
+		for (int r = 1; r < 10; r++) {
+			GCM_UNROLL
+			for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = _mm256_aesenc_epi128(b[i], rk2[r]);
+		}
+		GCM_UNROLL
+		for (int i = 0; i < GCM_HW_WIDE; i++) {
+			b[i] = _mm256_aesenclast_epi128(b[i], rk2[10]);
+			ymm_store(out + 32 * i, _mm256_xor_si256(ymm_load(in + 32 * i), b[i]));
+		}
+		c = _mm256_add_epi32(c, _mm256_set_epi32(2 * GCM_HW_WIDE, 0, 0, 0, 2 * GCM_HW_WIDE, 0, 0, 0));
+		n += 2 * GCM_HW_WIDE;
+	}
+	for (; len >= 32; in += 32, out += 32, len -= 32) {
+		__m256i b = _mm256_xor_si256(_mm256_shuffle_epi8(c, order), rk2[0]);
+		GCM_UNROLL
+		for (int r = 1; r < 10; r++) b = _mm256_aesenc_epi128(b, rk2[r]);
+		b = _mm256_aesenclast_epi128(b, rk2[10]);
+		ymm_store(out, _mm256_xor_si256(ymm_load(in), b));
+		c = _mm256_add_epi32(c, _mm256_set_epi32(2, 0, 0, 0, 2, 0, 0, 0));
+		n += 2;
+	}
+	if (len >= 16) {
+		xmm_store(out, _mm_xor_si128(xmm_load(in), aesni_block(rk, gcm_counter(j, n++))));
+		in += 16;
+		out += 16;
+		len -= 16;
+	}
+	if (len) {
+		uint8_t ks[16];
+		xmm_store(ks, aesni_block(rk, gcm_counter(j, n)));
+		for (size_t i = 0; i < len; i++) out[i] = in[i] ^ ks[i];
+		wipe(ks, sizeof ks);
+	}
+}
+
+VAES_INLINE void gcm_vaes_ctr(const __m128i rk[11], __m128i j, const uint8_t *in, size_t len, uint8_t *out) {
+	gcm_vaes_ctr_from(rk, j, 2, in, len, out);
+}
+
+VAES_FN void gcm_vaes_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                  size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                  size_t npieces) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m256i hp2[GCM_HW_WIDE / 2];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes_powers(g, hp, hp2);
+	__m128i j = gcm_hw_nonce(nonce);
+	GCM_SEAL_PIECES(gcm_vaes_ctr_from, rk, j, out, len, pieces, npieces);
+	__m128i tag = _mm_xor_si128(gcm_vaes_hash(hp, hp2, aad, aad_len, out, len), aesni_block(rk, gcm_counter(j, 1)));
+	xmm_store(out + len, tag);
+}
+
+VAES_FN void gcm_vaes_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m256i hp2[GCM_HW_WIDE / 2];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes_powers(g, hp, hp2);
+	__m128i j = gcm_hw_nonce(nonce);
+	gcm_vaes_ctr(rk, j, in, len, out);
+	__m128i tag = _mm_xor_si128(gcm_vaes_hash(hp, hp2, aad, aad_len, out, len), aesni_block(rk, gcm_counter(j, 1)));
+	xmm_store(out + len, tag);
+}
+
+VAES_FN int gcm_vaes_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                          const uint8_t *in, size_t len, uint8_t *out) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m256i hp2[GCM_HW_WIDE / 2];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes_powers(g, hp, hp2);
+	__m128i j = gcm_hw_nonce(nonce);
+	uint8_t tag[16];
+	xmm_store(tag, _mm_xor_si128(gcm_vaes_hash(hp, hp2, aad, aad_len, in, len), aesni_block(rk, gcm_counter(j, 1))));
+	if (!hw_ct_equal(tag, in + len, 16)) {
+		if (len) memset(out, 0, len);
+		return -1;
+	}
+	gcm_vaes_ctr(rk, j, in, len, out);
+	return 0;
+}
+
 // AES-NI, PCLMULQDQ and the SSSE3 and SSE4.1 the kernel's shuffles and inserts are: XMM state is
 // x86-64's baseline, which every OS saves.
 static int cpu_has_aesni(void) {
@@ -937,9 +1215,19 @@ static int cpu_has_aesni(void) {
 	return (c & bit_AES) && (c & bit_PCLMUL) && (c & bit_SSSE3) && (c & bit_SSE4_1);
 }
 
-// -1 until the first look; g_aes_hw_off is set while a test forces the base kernels.
+// VAES and VPCLMULQDQ (CPUID 7.0 ECX) with AVX2 and the YMM state cpu_has_avx2 asks the OS for.
+static int cpu_has_vaes(void) {
+	unsigned a, b, c, d;
+	if (!cpu_has_aesni() || !cpu_has_avx2() || !__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	return (c & bit_VAES) && (c & bit_VPCLMULQDQ);
+}
+
+// -1 until the first look; g_aes_hw_off is set while a test forces the base kernels, and
+// g_aes_vaes_off while one forces the 128-bit AES-NI kernel.
 static _Atomic int g_aes_hw_cpu = -1;
 static _Atomic int g_aes_hw_off = 0;
+static _Atomic int g_aes_vaes_cpu = -1;
+static _Atomic int g_aes_vaes_off = 0;
 
 static int aes_hw_cpu(void) {
 	int has = atomic_load_explicit(&g_aes_hw_cpu, memory_order_relaxed);
@@ -952,6 +1240,46 @@ static int aes_hw_cpu(void) {
 
 static int aes_hw(void) {
 	return !atomic_load_explicit(&g_aes_hw_off, memory_order_relaxed) && aes_hw_cpu();
+}
+
+static int aes_vaes(void) {
+	if (atomic_load_explicit(&g_aes_vaes_off, memory_order_relaxed)) return 0;
+	int has = atomic_load_explicit(&g_aes_vaes_cpu, memory_order_relaxed);
+	if (has < 0) {
+		has = cpu_has_vaes();
+		atomic_store_explicit(&g_aes_vaes_cpu, has, memory_order_relaxed);
+	}
+	return has;
+}
+
+static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	if (aes_vaes()) {
+		gcm_vaes_seal(g, nonce, aad, aad_len, in, len, out);
+	} else {
+		gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
+	}
+}
+
+static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	if (aes_vaes()) return gcm_vaes_open(g, nonce, aad, aad_len, in, len, out);
+	return gcm_hw_open(g, nonce, aad, aad_len, in, len, out);
+}
+
+static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                   size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                   size_t npieces) {
+	if (aes_vaes()) {
+		gcm_vaes_seal_pieces(g, nonce, aad, aad_len, out, len, pieces, npieces);
+	} else {
+		gcm_hw_seal_pieces(g, nonce, aad, aad_len, out, len, pieces, npieces);
+	}
+}
+
+int hw_aead_force_aesni_kernel(int on) {
+	atomic_store_explicit(&g_aes_vaes_off, on ? 1 : 0, memory_order_relaxed);
+	return cpu_has_vaes();
 }
 
 int hw_aead_force_base_kernels(int on) {
@@ -991,8 +1319,27 @@ static int gcm_hw_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE]
 	return -1;
 }
 
+static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
+}
+
+static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	return gcm_hw_open(g, nonce, aad, aad_len, in, len, out);
+}
+
 int hw_aead_force_base_kernels(int on) {
 	(void)on;
+	return 0;
+}
+
+static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                   size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                   size_t npieces) {
+}
+
+int hw_aead_force_aesni_kernel(int on) {
 	return 0;
 }
 #endif

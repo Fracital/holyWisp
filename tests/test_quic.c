@@ -291,6 +291,14 @@ static void test_sendbuf(void) {
 	CHECK_EQ(hw_qc_sendbuf_write(&b, data, 9000), 0);
 	hw_qc_sendbuf_copy(&b, 10000 + 3000, 9000, out);
 	CHECK(memcmp(out, data, 9000) == 0, "after growth");
+	// The gather seal reads the same wrapped bytes in two runs, never a linearized copy first.
+	const uint8_t *run1, *run2;
+	size_t len1, len2;
+	hw_qc_sendbuf_runs(&b, 13000, 9000, &run1, &len1, &run2, &len2);
+	CHECK(len2 > 0 && len1 + len2 == 9000, "the range wraps: %zu + %zu", len1, len2);
+	memcpy(out, run1, len1);
+	memcpy(out + len1, run2, len2);
+	CHECK(memcmp(out, data, 9000) == 0, "wrapped gather runs");
 	hw_qc_sendbuf_clear(&b);
 }
 
@@ -523,6 +531,15 @@ typedef struct {
 } ccsim_link;
 static const ccsim_link CCLINK_DEFAULT = {0, 0, 0, 0, 0, 0};
 static ccsim_link g_cclink = {0, 0, 0, 0, 0, 0};
+// The sender's CPU (g_cctimer): with pacer_tick_us the pacer is told that tick, as the listener and
+// the client tell theirs (100 us). With off_us the sender is off the CPU for up to twice off_us (at
+// random) after every on_us or so on it, a thread on a host whose CPUs are all busy: what falls due
+// meanwhile, ACKs and the pacer alike, is done when it is back, on its clock.
+typedef struct {
+	uint64_t pacer_tick_us, on_us, off_us;
+} ccsim_timer;
+static const ccsim_timer CCTIMER_DEFAULT = {0, 0, 0};
+static ccsim_timer g_cctimer = {0, 0, 0};
 #define CCSIM_RTT_US (g_ccsim.rtt_us)
 
 typedef struct {
@@ -568,10 +585,22 @@ static void ccsim_run(int bbr, uint64_t loss_in, uint64_t end, uint64_t t_measur
 	hw_qc_cc_init(&c, CCSIM_MDS, 0);
 	if (bbr == 1) hw_qc_cc_use_bbr(&c, 0);
 	if (bbr == 2) hw_qc_cc_use_bbr2(&c, 0);
+	if (g_cctimer.pacer_tick_us) hw_qc_pacer_set_tick(&c, g_cctimer.pacer_tick_us);
 	hw_qc_rtt_init(&r);
 	uint64_t seed = 0x9e3779b97f4a7c15ull, now = 0, link_free_ns = 0, app_credit = 0, app_last = 0;
+	uint64_t cpu_seed = 0x2545f4914f6cdd1dull, on_end = 0, off_end = 0, held = 0;
 	uint64_t n = 0, next_ack = 0, scan = 0, bin_bytes = 0, bin_end = CCSIM_BIN_US;
 	while (now < end && n - scan < CCSIM_RING) {
+		while (g_cctimer.off_us) {
+			if (now >= off_end) {
+				on_end = off_end + g_cctimer.on_us / 2 + ccsim_rand(&cpu_seed) % (g_cctimer.on_us + 1);
+				off_end = on_end + ccsim_rand(&cpu_seed) % (2 * g_cctimer.off_us + 1);
+			} else if (now >= on_end) {
+				now = off_end;
+			} else {
+				break;
+			}
+		}
 		uint64_t rate = g_cclink.rate ? g_cclink.rate : CCSIM_RATE;
 		if (g_cclink.rate2 && now >= g_cclink.rate2_at) rate = g_cclink.rate2;
 		// Acknowledgments due by now, in order (the link is FIFO and the RTT constant).
@@ -583,7 +612,7 @@ static void ccsim_run(int bbr, uint64_t loss_in, uint64_t end, uint64_t t_measur
 			ccsim_pkt *p = CCSIM_PK(me);
 			if (p->done || !p->ack_at) continue;
 			p->done = 1;
-			uint64_t at = CCSIM_CLOCK(p->ack_at);
+			uint64_t at = CCSIM_CLOCK(g_cctimer.off_us ? now : p->ack_at);
 			hw_qc_rs_on_acked(&c, &p->rec, at);
 			hw_qc_cc_on_acked(&c, p->rec.size, p->rec.time, 0);
 			if (p->ack_at >= t_measure) out->delivered_after += p->rec.size;
@@ -641,9 +670,13 @@ static void ccsim_run(int bbr, uint64_t loss_in, uint64_t end, uint64_t t_measur
 		}
 		app_last = now;
 		uint64_t wake = UINT64_MAX;
+		// As quic.c: the pacer held data back until `held`, and the sender is here this late.
+		if (held && CCSIM_CLOCK(now) >= held) hw_qc_pacer_on_late(&c, CCSIM_CLOCK(now) - held);
+		held = 0;
 		while (hw_qc_cc_can_send(&c) && n - scan < CCSIM_RING) {
 			uint64_t t = hw_qc_pacer_next(&c, &r, CCSIM_CLOCK(now));
 			if (t > CCSIM_CLOCK(now)) {
+				held = t;
 				wake = (t + tick - 1) / tick * tick;
 				break;
 			}
@@ -784,6 +817,64 @@ static void test_bbr_sub_tick_rtt(void) {
 	      (unsigned long long)rate);
 	CHECK(b.delivered_after > rate * 2 * 90 / 100, "delivered %llu of %llu", (unsigned long long)b.delivered_after,
 	      (unsigned long long)(rate * 2));
+}
+
+// A sender with half a CPU: off it for up to 2 ms after every millisecond or so on it (a thread
+// of a server or client on a host whose CPUs are all busy), on a path of 50 MB/s and 20 ms that
+// it has to itself. Its pacer was told its timers fire within 100 us, and the bucket held two
+// ticks of the rate: every gap past that was rate lost, the sender sent at a fraction of its
+// pacing rate, and BBR, whose estimate is what was delivered, took that fraction for the path,
+// round after round, down to where two datagrams a gap were the rate. It delivered 6% of the path
+// (bbr2 34%); on the netem path of the bench (20 ms, 0.3% loss) a client's estimate went from 121
+// MB/s to 13 in 3 s with the host's CPUs busy. The pacer now sizes its bursts to the lateness it
+// sees (hw_qc_pacer_on_late), within HW_QC_PACER_BURST_MAX all the same.
+static void test_bbr_late_timers(void) {
+	const uint64_t rate = 50, full = rate * 6000000; // bytes over the 6 s measured
+	for (int cc = 1; cc <= 2; cc++) {
+		ccsim_result on_cpu, busy;
+		g_ccsim = (ccsim_path){20000, 20000, 1, 0};
+		g_cclink.rate = rate;
+		g_cctimer = (ccsim_timer){100, 0, 0};
+		ccsim_run(cc, 0, 8000000, 2000000, 0, 0, &on_cpu);
+		g_cctimer = (ccsim_timer){100, 1000, 1000};
+		ccsim_run(cc, 0, 8000000, 2000000, 0, 0, &busy);
+		g_ccsim = CCSIM_DEFAULT;
+		g_cclink = CCLINK_DEFAULT;
+		g_cctimer = CCTIMER_DEFAULT;
+		printf("  %s: %.1f%% of the path on a CPU of its own, %.1f%% with half of one\n", cc == 1 ? "bbr" : "bbr2",
+		       100.0 * (double)on_cpu.delivered_after / (double)full,
+		       100.0 * (double)busy.delivered_after / (double)full);
+		CHECK(on_cpu.delivered_after > full * 95 / 100, "cc %d delivered %llu of %llu", cc,
+		      (unsigned long long)on_cpu.delivered_after, (unsigned long long)full);
+		CHECK(busy.delivered_after > full * (cc == 1 ? 85 : 70) / 100, "cc %d with half a CPU delivered %llu of %llu",
+		      cc, (unsigned long long)busy.delivered_after, (unsigned long long)full);
+		CHECK(busy.bw_max_after > rate * 1000000 * 95 / 100, "cc %d with half a CPU: bw %llu", cc,
+		      (unsigned long long)busy.bw_max_after);
+	}
+	// What a late caller may get at once: two of its lateness of the rate, within the window and
+	// never more than HW_QC_PACER_BURST_MAX datagrams. At 10 Mbit/s and 5 ms late that is the
+	// window's 8 datagrams where the tick alone gave 2; at a gigabit 32, the bound, where it gave 20.
+	static const uint64_t rates[] = {1250000, 125000000};
+	static const int want[2][2] = {{2, 8}, {20, HW_QC_PACER_BURST_MAX}};
+	for (int i = 0; i < 2; i++) {
+		for (int late = 0; late < 2; late++) {
+			hw_qc_cc c;
+			hw_qc_rtt r;
+			hw_qc_cc_init(&c, 1200, 0);
+			hw_qc_pacer_set_tick(&c, 100);
+			hw_qc_rtt_init(&r);
+			hw_qc_rtt_sample(&r, 10000, 0, 0);
+			c.cwnd = rates[i] / 100 * 4 / 5; // NewReno paces at 5/4 of cwnd per smoothed RTT (10 ms)
+			for (int k = 0; late && k < 64; k++) hw_qc_pacer_on_late(&c, 5000);
+			int sent = 0;
+			while (hw_qc_pacer_next(&c, &r, 1000000) == 1000000 && sent < 1000) {
+				hw_qc_pacer_on_sent(&c, 1200);
+				sent++;
+			}
+			CHECK(sent == want[i][late], "rate %llu, %s: %d datagrams at once", (unsigned long long)rates[i],
+			      late ? "5 ms late" : "on time", sent);
+		}
+	}
 }
 
 static void test_bbr_app_limited(void) {
@@ -1972,6 +2063,15 @@ static void test_clock_us(void) {
 	uint64_t at_us = hw_quic_timeout_us(s->c.q);
 	CHECK(at_us != UINT64_MAX && at_us > t0 + 250, "deadline %llu", (unsigned long long)at_us);
 	CHECK_EQ(hw_quic_timeout(s->c.q), (at_us + 999) / 1000);
+	// Both production call sites account a pacer deadline served late, not only the simulator's.
+	uint64_t late = s->c.q->cc.late_avg;
+	s->c.q->pacer_wait = t0 + 250;
+	hw_quic_on_timeout_us(s->c.q, t0 + 1250);
+	CHECK(s->c.q->cc.late_avg > late && s->c.q->pacer_wait == 0, "timeout accounts 1000 us late");
+	late = s->c.q->cc.late_avg;
+	s->c.q->pacer_wait = t0 + 1250;
+	(void)hw_quic_output_us(s->c.q, d[0], sizeof(d[0]), &to, &to_len, t0 + 2250);
+	CHECK(s->c.q->cc.late_avg > late, "output accounts 1000 us late");
 	sim_free(s);
 }
 
@@ -2973,6 +3073,7 @@ int main(int argc, char **argv) {
 	RUN(test_bbr_clock_tick);
 	RUN(test_bbr_sub_tick_rtt);
 	RUN(test_bbr_app_limited);
+	RUN(test_bbr_late_timers);
 	RUN(test_bbr2_shallow_buffer);
 	RUN(test_bbr2_random_loss);
 	RUN(test_bbr2_startup_loss);

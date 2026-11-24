@@ -280,6 +280,11 @@ static void keys_nonce(const hw_qw_keys *k, uint64_t pn, uint8_t nonce[HW_AEAD_N
 
 size_t hw_qw_protect(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t pn_len, uint64_t pn,
                      size_t payload_len) {
+	return hw_qw_protect_pieces(k, pkt, pn_offset, pn_len, pn, payload_len, NULL, 0);
+}
+
+size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t pn_len, uint64_t pn,
+                            size_t payload_len, const hw_aead_piece *pieces, size_t npieces) {
 	if (pn_len < 1 || pn_len > PN_LEN_MAX || pn_offset < 1 || pn_len + payload_len < PN_LEN_MAX) return 0;
 	if (!cipher_key_len(k->cipher)) return 0;
 	pkt[0] = (uint8_t)((pkt[0] & ~3u) | (pn_len - 1));
@@ -289,8 +294,9 @@ size_t hw_qw_protect(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t
 	keys_nonce(k, pn, nonce);
 	uint8_t *body = pkt + hdr_len;
 	if (k->cipher == HW_TLS_CIPHER_AES128GCM) {
-		hw_aes128gcm_seal(&k->gcm, nonce, pkt, hdr_len, body, payload_len, body);
+		hw_aes128gcm_seal_pieces(&k->gcm, nonce, pkt, hdr_len, body, payload_len, pieces, npieces);
 	} else {
+		for (size_t i = 0; i < npieces; i++) memcpy(body + pieces[i].at, pieces[i].src, pieces[i].len);
 		hw_chacha20poly1305_seal(k->key, nonce, pkt, hdr_len, body, payload_len, body);
 	}
 	uint8_t mask[5];

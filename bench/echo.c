@@ -22,9 +22,18 @@
  * that: a server that dials one address and port tens of thousands of times a second runs the
  * kernel out of local ports for that destination, and the test then measures connect()'s search
  * for a free one instead of the server.
+ *
+ * UDP: PORT also takes datagrams (echo and --sink; --source has no UDP side), on UDP_THREADS
+ * sockets in one SO_REUSEPORT group so that several server sockets spread over threads, each
+ * reading and answering up to UDP_BATCH datagrams per system call. A datagram's bytes count with
+ * the TCP bytes (one scenario runs at a time). The kernel tells each socket how many datagrams it
+ * dropped for a full receive buffer (SO_RXQ_OVFL), and their sum is a fourth field on every line,
+ * so a loss that happened here is not blamed on the server.
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -37,9 +46,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <fcntl.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
@@ -48,8 +55,18 @@
 
 static _Atomic uint64_t g_bytes;
 static _Atomic uint64_t g_conns;
+static _Atomic uint64_t g_udp_drops;
 
-enum { MODE_ECHO, MODE_SINK, MODE_SOURCE };
+#define UDP_THREADS 4
+#define UDP_BATCH   64
+#define UDP_MAX     65536
+#define UDP_SOCKBUF (8 * 1024 * 1024) // asked for; the kernel caps it at net.core.rmem_max / wmem_max
+
+enum {
+	MODE_ECHO,
+	MODE_SINK,
+	MODE_SOURCE
+};
 static int g_mode = MODE_ECHO;
 
 static void *serve(void *arg) {
@@ -86,9 +103,10 @@ static void *reporter(void *arg) {
 		struct timespec ts;
 		clock_gettime(CLOCK_MONOTONIC, &ts);
 		uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-		printf("%llu %llu %llu\n", (unsigned long long)ns,
+		printf("%llu %llu %llu %llu\n", (unsigned long long)ns,
 		       (unsigned long long)atomic_load_explicit(&g_bytes, memory_order_relaxed),
-		       (unsigned long long)atomic_load_explicit(&g_conns, memory_order_relaxed));
+		       (unsigned long long)atomic_load_explicit(&g_conns, memory_order_relaxed),
+		       (unsigned long long)atomic_load_explicit(&g_udp_drops, memory_order_relaxed));
 		fflush(stdout);
 		usleep(100 * 1000);
 	}
@@ -215,6 +233,97 @@ static void *acceptor(void *arg) {
 	return NULL;
 }
 
+// One UDP socket of the group: read a batch, send it back to where each came from, count.
+static void *udp_serve(void *arg) {
+	int fd = (int)(intptr_t)arg;
+	// On the heap: as _Thread_local they would be in every thread's TLS, the TCP threads' too, whose
+	// 256 KiB stacks cannot hold them.
+	uint8_t(*bufs)[UDP_MAX] = malloc(UDP_BATCH * sizeof *bufs);
+	struct sockaddr_storage from[UDP_BATCH];
+	char ctl[UDP_BATCH][CMSG_SPACE(sizeof(uint32_t))];
+	if (!bufs) {
+		perror("echo: udp buffers");
+		exit(1);
+	}
+	struct mmsghdr msgs[UDP_BATCH];
+	struct iovec iov[UDP_BATCH];
+	uint32_t drops_seen = 0;
+	for (;;) {
+		for (int i = 0; i < UDP_BATCH; i++) {
+			iov[i] = (struct iovec){.iov_base = bufs[i], .iov_len = UDP_MAX};
+			msgs[i].msg_hdr = (struct msghdr){.msg_name = &from[i],
+			                                  .msg_namelen = sizeof from[i],
+			                                  .msg_iov = &iov[i],
+			                                  .msg_iovlen = 1,
+			                                  .msg_control = ctl[i],
+			                                  .msg_controllen = sizeof ctl[i]};
+		}
+		int n = recvmmsg(fd, msgs, UDP_BATCH, MSG_WAITFORONE, NULL);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			perror("echo: recvmmsg");
+			exit(1);
+		}
+		uint64_t bytes = 0;
+		for (int i = 0; i < n; i++) {
+			bytes += msgs[i].msg_len;
+			iov[i].iov_len = msgs[i].msg_len;
+			// The socket's drop counter rides on every datagram; it only ever grows.
+			for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msgs[i].msg_hdr); cm; cm = CMSG_NXTHDR(&msgs[i].msg_hdr, cm)) {
+				if (cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SO_RXQ_OVFL) continue;
+				uint32_t d;
+				memcpy(&d, CMSG_DATA(cm), sizeof d);
+				if (d > drops_seen) {
+					atomic_fetch_add_explicit(&g_udp_drops, d - drops_seen, memory_order_relaxed);
+					drops_seen = d;
+				}
+			}
+			msgs[i].msg_hdr.msg_control = NULL;
+			msgs[i].msg_hdr.msg_controllen = 0;
+		}
+		atomic_fetch_add_explicit(&g_bytes, bytes, memory_order_relaxed);
+		if (g_mode == MODE_SINK) continue;
+		// Blocking: a full send buffer waits here instead of dropping, so every drop is the
+		// receiver's.
+		for (int off = 0; off < n;) {
+			int w = sendmmsg(fd, msgs + off, (unsigned)(n - off), 0);
+			if (w < 0) {
+				if (errno == EINTR) continue;
+				off++; // the server's socket is gone (ECONNREFUSED and the like): skip that one
+				continue;
+			}
+			off += w;
+		}
+	}
+	return NULL;
+}
+
+static void udp_start(int port) {
+	for (int i = 0; i < UDP_THREADS; i++) {
+		int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		int one = 1, size = UDP_SOCKBUF;
+		struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
+		sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0 ||
+		    setsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &one, sizeof one) != 0 ||
+		    bind(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+			perror("echo: udp bind");
+			exit(1);
+		}
+		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
+		pthread_t t;
+		pthread_attr_t at;
+		pthread_attr_init(&at);
+		pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&t, &at, udp_serve, (void *)(intptr_t)fd) != 0) {
+			perror("pthread_create");
+			exit(1);
+		}
+		pthread_attr_destroy(&at);
+	}
+}
+
 int main(int argc, char **argv) {
 	if (argc > 1 && (!strcmp(argv[1], "--sink") || !strcmp(argv[1], "--source"))) {
 		g_mode = !strcmp(argv[1], "--sink") ? MODE_SINK : MODE_SOURCE;
@@ -232,6 +341,7 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	if (g_mode != MODE_SOURCE) udp_start(port);
 	pthread_t rt;
 	pthread_create(&rt, NULL, reporter, NULL);
 	pthread_detach(rt);

@@ -470,8 +470,8 @@ static void test_chacha20_pieces(void) {
 // length around one and eight blocks of AAD and of text, in place and not, and a table made while
 // the base kernels were forced works for the AES-NI kernel once they are not.
 static void test_gcm_kernels(void) {
-	static const size_t lens[] = {0,   1,   15,  16,  17,  112,  127,  128,  129,
-	                              143, 144, 255, 256, 257, 1000, 1199, 1200, 1472};
+	static const size_t lens[] = {0,   1,   15,  16,  17,  31,  32,  33,  112, 127,  128,  129,  143,  144,
+	                              255, 256, 257, 271, 272, 288, 511, 512, 513, 1000, 1199, 1200, 1420, 1472};
 	static const size_t aads[] = {0, 1, 13, 16, 21, 127, 128, 129, 300};
 	enum {
 		MAX = 1472
@@ -522,6 +522,63 @@ static void test_gcm_kernels(void) {
 	CHECK(memcmp(a, b, 16) == 0, "one block differs");
 }
 
+// Sealing with pieces of the text elsewhere gives the bytes sealing the whole text in place does,
+// for pieces at and across block boundaries, next to each other, at either end and covering it all.
+static void test_gcm_pieces(void) {
+	static const size_t lens[] = {0, 1, 15, 16, 17, 100, 255, 256, 257, 513, 1000, 1420};
+	enum {
+		MAX = 1420
+	};
+	static uint8_t m[MAX], want[MAX + HW_AEAD_TAG], got[MAX + HW_AEAD_TAG], src[MAX];
+	uint8_t key[16], nonce[12], aad[21];
+	pattern(key, 16, 3, 1);
+	pattern(nonce, 12, 7, 2);
+	pattern(aad, sizeof aad, 5, 3);
+	hw_aes128gcm g;
+	hw_aes128gcm_init(&g, key);
+	for (size_t i = 0; i < HW_ARRAY_LEN(lens); i++) {
+		size_t len = lens[i];
+		pattern(m, len, 11, (unsigned)len);
+		hw_aes128gcm_seal(&g, nonce, aad, sizeof aad, m, len, want);
+		for (unsigned layout = 0; layout < 6; layout++) {
+			hw_aead_piece pc[4];
+			size_t n = 0;
+			// Cut points: every piece is [cut, cut + span) with the gaps between kept in place.
+			size_t step = layout + 1, span = 3 * layout + 5;
+			for (size_t at = layout % 2 ? 0 : step; at < len && n < 4; at += span + step * (layout % 3)) {
+				size_t l = HW_MIN(span, len - at);
+				pc[n++] = (hw_aead_piece){.at = at, .len = l, .src = src + at};
+				at += l - span;
+			}
+			if (layout == 5 && len) {
+				n = 1;
+				pc[0] = (hw_aead_piece){.at = 0, .len = len, .src = src};
+			}
+			memcpy(got, m, len);
+			memset(src, 0xee, sizeof src);
+			for (size_t k = 0; k < n; k++) {
+				memcpy(src + pc[k].at, m + pc[k].at, pc[k].len);
+				memset(got + pc[k].at, 0xa5, pc[k].len);
+			}
+			hw_aes128gcm_seal_pieces(&g, nonce, aad, sizeof aad, got, len, pc, n);
+			CHECK(memcmp(got, want, len + HW_AEAD_TAG) == 0, "pieces differ at len %zu layout %u", len, layout);
+		}
+	}
+}
+
+// The AES-GCM cases again on the 128-bit AES-NI kernel, where the CPU also has VAES and
+// VPCLMULQDQ and the cases above ran the 256-bit one.
+static void test_aesni_kernel(void) {
+	int other = hw_aead_force_aesni_kernel(1);
+	printf("# AES-GCM on the 128-bit AES-NI kernel%s\n", other ? "" : " (the 256-bit one is not on this CPU)");
+	test_gcm_vectors();
+	test_aead_rejects();
+	test_length_sweeps();
+	test_gcm_kernels();
+	test_gcm_pieces();
+	CHECK_EQ(hw_aead_force_aesni_kernel(0), other);
+}
+
 // The cases that reach the ChaCha20, Poly1305 and AES-GCM kernels, on the base kernels. Where the
 // CPU has others (AVX2 and AES-NI on x86-64) the cases above ran only those, and the base ones are what a CPU
 // without them runs; elsewhere this repeats the same kernels.
@@ -539,6 +596,7 @@ static void test_base_kernels(void) {
 	test_quic_chacha20();
 	test_length_sweeps();
 	test_chacha20_pieces();
+	test_gcm_pieces();
 	CHECK_EQ(hw_aead_force_base_kernels(0), other);
 }
 
@@ -556,6 +614,8 @@ int main(void) {
 	RUN(test_length_sweeps);
 	RUN(test_chacha20_pieces);
 	RUN(test_gcm_kernels);
+	RUN(test_gcm_pieces);
+	RUN(test_aesni_kernel);
 	RUN(test_base_kernels);
 	return 0;
 }

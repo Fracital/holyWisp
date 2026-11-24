@@ -15,4 +15,10 @@
 // for use while another thread is sealing or opening: a call that is under way may use either.
 int hw_aead_force_base_kernels(int on);
 
+// With on set, AES-128-GCM keeps to the 128-bit AES-NI and PCLMULQDQ kernel where the CPU also has
+// VAES and VPCLMULQDQ (whose kernel it uses otherwise); with on clear, the CPU chooses again.
+// Returns 1 when this CPU has the 256-bit kernel, so that forcing changes what runs. The same
+// caveat about other threads as above.
+int hw_aead_force_aesni_kernel(int on);
+
 #endif

@@ -11,8 +11,10 @@
 #include "holywisp/log.h"
 #include "holywisp/net.h"
 #include "holywisp/server.h"
+#include "holywisp/sys.h"
 #include "holywisp/wisp.h"
 
+#include "server/internal.h"
 #include "test.h"
 
 #include <errno.h>
@@ -21,6 +23,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -31,6 +34,7 @@
 static uint16_t g_echo_port;
 static uint16_t g_blast_port;
 static uint16_t g_big_port;
+static uint16_t g_flood_port;
 
 #define BLAST_BYTES  (2u * 1024 * 1024)
 #define BLAST_SEED   77u
@@ -160,6 +164,26 @@ static void *big_conn(void *arg) {
 
 static void *big_main(void *arg) {
 	return accept_loop((int)(intptr_t)arg, big_conn);
+}
+
+// Flood service: FLOOD_BYTES of a pattern as fast as the peer takes them, in large writes with the
+// kernel's own buffers, so the relay reads it in full chunks and splices it; then it closes.
+#define FLOOD_BYTES (24u * 1024 * 1024)
+#define FLOOD_SEED  91u
+static void *flood_conn(void *arg) {
+	int fd = (int)(intptr_t)arg;
+	uint8_t *data = malloc(FLOOD_BYTES);
+	if (data) {
+		fill_pattern(data, FLOOD_BYTES, FLOOD_SEED);
+		(void)write_full(fd, data, FLOOD_BYTES);
+		free(data);
+	}
+	close(fd);
+	return NULL;
+}
+
+static void *flood_main(void *arg) {
+	return accept_loop((int)(intptr_t)arg, flood_conn);
 }
 
 static void start_service(void *(*fn)(void *), uint16_t *port) {
@@ -437,6 +461,196 @@ static void test_ingress_window_stalled_upstream(void) {
 	free(back);
 	close(sink);
 	close(lfd);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
+// A DNS server the test answers itself, when it chooses: every A question gets 127.0.0.1 and every
+// AAAA question nothing. Until it answers, a stream to a name is still dialling.
+static int gate_dns_open(uint16_t *port) {
+	int fd = hw_sys_socket(AF_INET, SOCK_DGRAM, 0, 0);
+	CHECK(fd >= 0, "dns socket");
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	socklen_t sl = sizeof(sin);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &sl), 0);
+	*port = ntohs(sin.sin_port);
+	return fd;
+}
+
+// Waits for one question and answers it. Returns 1 for an answer sent, 0 for none in time.
+static int gate_dns_answer(int fd, int timeout_ms) {
+	struct pollfd pfd = {.fd = fd, .events = POLLIN};
+	if (poll(&pfd, 1, timeout_ms) != 1) return 0;
+	uint8_t q[512];
+	struct sockaddr_storage from;
+	socklen_t fl = sizeof(from);
+	ssize_t n = recvfrom(fd, q, sizeof(q), 0, (struct sockaddr *)&from, &fl);
+	if (n < 17) return 0;
+	size_t o = 12;
+	while (o < (size_t)n && q[o] != 0) o += (size_t)q[o] + 1;
+	size_t qend = o + 5;
+	if (qend > (size_t)n) return 0;
+	uint8_t resp[600];
+	memcpy(resp, q, qend);
+	resp[2] = 0x81;
+	resp[3] = 0x80;
+	memset(resp + 6, 0, 6);
+	size_t rlen = qend;
+	if (q[o + 2] == 1) {
+		static const uint8_t a[16] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1};
+		resp[7] = 1;
+		memcpy(resp + rlen, a, sizeof(a));
+		rlen += sizeof(a);
+	}
+	return sendto(fd, resp, rlen, 0, (struct sockaddr *)&from, fl) == (ssize_t)rlen;
+}
+
+// The 4 bytes a UDP datagram's length takes in the queue are not a TCP stream's: with
+// stream-queue-max an exact multiple of the payload, a whole window of max-size packets fills the
+// queue to the byte, and none of it may be refused. Here none of the window reaches a socket: it
+// all comes while the name is being looked up, the way an upload right behind its CONNECT does.
+static void test_window_fills_queue_exactly(void) {
+	enum {
+		PKT = 64 * 1024,
+		QUEUE = 1024 * 1024,
+		WINDOW = QUEUE / PKT // 16, below buffer-remaining: the queue sets the window
+	};
+	uint16_t dns_port = 0;
+	int dns = gate_dns_open(&dns_port);
+	hw_server_config cfg;
+	base_config(&cfg);
+	cfg.max_message_size = PKT + HW_WISP_HEADER_LEN;
+	cfg.stream_queue_max = QUEUE;
+	cfg.socket_buffer_size = 64 * 1024;
+	snprintf(cfg.dns_servers[0], sizeof(cfg.dns_servers[0]), "127.0.0.1:%u", dns_port);
+	cfg.dns_server_count = 1;
+	CHECK(cfg.buffer_remaining > WINDOW, "the window is capped by the queue");
+	hw_server *s = start_server(&cfg);
+
+	uint16_t port = 0;
+	int lfd = hw_listen_tcp("127.0.0.1", 0, 0, 4, &port);
+	CHECK(lfd >= 0, "sink listen");
+	hw_client *c = connect_plain(s, 0);
+	CHECK_EQ(hw_client_buffer_size(c), WINDOW);
+
+	uint8_t *data = malloc((size_t)WINDOW * PKT);
+	fill_pattern(data, (size_t)WINDOW * PKT, 17);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "exact.test", port, &sid), 0);
+	for (int i = 0; i < WINDOW; i++) CHECK_EQ(hw_client_send(c, sid, data + (size_t)i * PKT, PKT), 0);
+	hw_client_event ev;
+	int r = hw_client_poll(c, 300, &ev);
+	CHECK(r == 0, "a whole window queued: got %d (type %d reason 0x%02x)", r, ev.type, ev.reason);
+
+	// The name resolves: the queue goes out in order, and the held CONTINUE follows it.
+	CHECK(gate_dns_answer(dns, 5000), "A question");
+	CHECK(gate_dns_answer(dns, 5000), "AAAA question");
+	struct pollfd pfd = {.fd = lfd, .events = POLLIN};
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	int sink = accept(lfd, NULL, NULL);
+	CHECK(sink >= 0, "accept");
+	set_blocking(sink);
+	uint8_t *back = malloc((size_t)WINDOW * PKT);
+	CHECK_EQ(read_full(sink, back, (size_t)WINDOW * PKT), 0);
+	CHECK(memcmp(data, back, (size_t)WINDOW * PKT) == 0, "queued window intact");
+	CHECK_EQ(wait_event(c, sid, HW_CEV_CONTINUE, &ev, 5000), 1);
+	CHECK_EQ(hw_client_send(c, sid, data, 100), 0);
+	CHECK_EQ(read_full(sink, back, 100), 0);
+	CHECK(memcmp(data, back, 100) == 0, "stream still relays");
+	free(data);
+	free(back);
+	close(sink);
+	close(lfd);
+	close(dns);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
+// Stream-confirm carries what is left of the window, W less the R packets that came during the
+// dial, and a client sets its credit to it. Packets it sent after those R but before it read the
+// confirm (R' of them) are then paid for twice on its side and once on the server's: the client
+// may send W + R' in the first window. Into a remote that reads nothing, all of it is queued while
+// the refill is held, and that must slow the client, never close the stream 0x49.
+static void test_confirm_window_in_flight(void) {
+	enum {
+		PKT = 64 * 1024,
+		QUEUE = 1024 * 1024,
+		WINDOW = QUEUE / PKT, // 16: the queue in max-size packets
+		DURING = 2,           // R: sent while the name is being looked up
+		BEHIND = 10           // R': sent after the confirm left the server, before it is read
+	};
+	uint16_t dns_port = 0;
+	int dns = gate_dns_open(&dns_port);
+	hw_server_config cfg;
+	base_config(&cfg);
+	cfg.max_message_size = PKT + HW_WISP_HEADER_LEN;
+	cfg.stream_queue_max = QUEUE;
+	cfg.socket_buffer_size = 64 * 1024;
+	snprintf(cfg.dns_servers[0], sizeof(cfg.dns_servers[0]), "127.0.0.1:%u", dns_port);
+	cfg.dns_server_count = 1;
+	hw_server *s = start_server(&cfg);
+
+	uint16_t port = 0;
+	int lfd = hw_listen_tcp("127.0.0.1", 0, 0, 4, &port);
+	CHECK(lfd >= 0, "sink listen");
+	int rcv = 64 * 1024; // inherited by the accepted socket: the kernel holds far less than a window
+	setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+
+	hw_client_opts o;
+	hw_client_opts_defaults(&o);
+	o.host = "127.0.0.1";
+	o.port = hw_server_port(s);
+	o.timeout_ms = 5000;
+	o.v2 = 1;
+	o.stream_confirm = 1;
+	char err[256];
+	hw_client *c = hw_client_connect(&o, err, sizeof(err));
+	CHECK(c != NULL, "connect: %s", err);
+	CHECK_EQ(hw_client_buffer_size(c), WINDOW);
+
+	const int total = WINDOW + BEHIND;
+	uint8_t *data = malloc((size_t)total * PKT);
+	fill_pattern(data, (size_t)total * PKT, 13);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "confirm.test", port, &sid), 0);
+	int sent = 0;
+	for (; sent < DURING; sent++) CHECK_EQ(hw_client_send(c, sid, data + (size_t)sent * PKT, PKT), 0);
+	usleep(100 * 1000); // the server has counted them before the name resolves
+	CHECK(gate_dns_answer(dns, 5000), "A question");
+	CHECK(gate_dns_answer(dns, 5000), "AAAA question");
+	struct pollfd pfd = {.fd = lfd, .events = POLLIN};
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	int sink = accept(lfd, NULL, NULL);
+	CHECK(sink >= 0, "accept");
+	set_blocking(sink);
+	// The confirm is on its way (nothing else comes on this connection); it is not read yet.
+	struct pollfd cfd = {.fd = hw_client_fd(c), .events = POLLIN};
+	CHECK_EQ(poll(&cfd, 1, 5000), 1);
+	for (; sent < DURING + BEHIND; sent++) CHECK_EQ(hw_client_send(c, sid, data + (size_t)sent * PKT, PKT), 0);
+	hw_client_event ev;
+	CHECK_EQ(wait_event(c, sid, HW_CEV_CONTINUE, &ev, 5000), 1);
+	CHECK_EQ(ev.buffer_remaining, WINDOW - DURING);
+	// The client's credit is now W - R, as every client sets it: spend it into the stalled remote.
+	for (; sent < total; sent++) CHECK_EQ(hw_client_send(c, sid, data + (size_t)sent * PKT, PKT), 0);
+	int r = hw_client_poll(c, 300, &ev);
+	CHECK(r == 0, "nothing from the server while the remote is stalled: got %d (type %d reason 0x%02x)", r, ev.type,
+	      ev.reason);
+
+	// The remote drains: every byte in order, then the held CONTINUE hands a window back.
+	uint8_t *back = malloc((size_t)total * PKT);
+	CHECK_EQ(read_full(sink, back, (size_t)total * PKT), 0);
+	CHECK(memcmp(data, back, (size_t)total * PKT) == 0, "queued packets intact");
+	CHECK_EQ(wait_event(c, sid, HW_CEV_CONTINUE, &ev, 5000), 1);
+	CHECK_EQ(hw_client_send(c, sid, data, 100), 0);
+	CHECK_EQ(read_full(sink, back, 100), 0);
+	CHECK(memcmp(data, back, 100) == 0, "stream still relays after the stall");
+	free(data);
+	free(back);
+	close(sink);
+	close(lfd);
+	close(dns);
 	hw_client_free(c);
 	hw_server_free(s);
 }
@@ -837,19 +1051,123 @@ static void test_conn_queue_pauses_reads(void) {
 	hw_server_free(s);
 }
 
+// stream_read_budget: a bulk stream relays four pipes' worth per read event, but two frames while
+// its client has bytes waiting that its last read event did not take (rd_backlog), so a worker
+// turns back to the client's upload instead of pulling the remote's backlog through first.
+static void test_read_budget_yields_to_upload(void) {
+	hw_conn c;
+	hw_stream st;
+	hw_spipe p;
+	memset(&c, 0, sizeof(c));
+	memset(&st, 0, sizeof(st));
+	memset(&p, 0, sizeof(p));
+	st.conn = &c;
+	CHECK_EQ(stream_read_budget(&st), (size_t)4 * 1024 * 1024); // no pipe yet: four of the one it asks for
+	p.size = 256 * 1024;
+	st.pipe = &p;
+	CHECK_EQ(stream_read_budget(&st), (size_t)4 * 256 * 1024);
+	c.rd_backlog = 1;
+	CHECK_EQ(stream_read_budget(&st), (size_t)2 * HW_FRAME_MAX);
+	st.pipe = NULL;
+	CHECK_EQ(stream_read_budget(&st), (size_t)2 * HW_FRAME_MAX);
+}
+
+// One connection whose client keeps its upload backlogged (two streams echoing megabytes) beside a
+// bulk download from a remote that is never short of bytes: the download relays two frames per
+// read event while the client's bytes wait, parks and resumes behind its pipe, and every byte of
+// all three streams arrives intact and in order.
+static void test_download_beside_echoed_uploads(void) {
+	enum {
+		UPS = 2,
+		PKT = 64 * 1024
+	};
+	const size_t per_up = 8u * 1024 * 1024;
+	hw_server_config cfg;
+	base_config(&cfg);
+	hw_server *s = start_server(&cfg);
+	hw_client *c = connect_plain(s, 0);
+
+	uint8_t *flood = malloc(FLOOD_BYTES);
+	uint8_t *up = malloc(per_up * UPS);
+	uint8_t *back = malloc(per_up * UPS);
+	uint8_t *down = malloc(FLOOD_BYTES);
+	CHECK(flood && up && back && down, "oom");
+	fill_pattern(flood, FLOOD_BYTES, FLOOD_SEED);
+	fill_pattern(up, per_up * UPS, 5);
+
+	uint32_t dsid, usid[UPS];
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_flood_port, &dsid), 0);
+	for (int i = 0; i < UPS; i++) CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_echo_port, &usid[i]), 0);
+	size_t sent[UPS] = {0}, got[UPS] = {0}, dgot = 0;
+	int down_closed = 0;
+	uint64_t deadline = hw_now_ms() + 30000;
+	for (;;) {
+		int done = down_closed;
+		for (int i = 0; i < UPS; i++) done = done && got[i] == per_up;
+		if (done) break;
+		CHECK(hw_now_ms() < deadline, "stalled: download %zu, echoes %zu and %zu", dgot, got[0], got[1]);
+		int progressed = 0;
+		for (int i = 0; i < UPS; i++) {
+			uint32_t w = 0;
+			CHECK_EQ(hw_client_window(c, usid[i], &w), 0);
+			// At most 4 MiB unanswered per stream, as a client minding its buffers would.
+			if (w == 0 || sent[i] == per_up || sent[i] - got[i] >= 4u * 1024 * 1024) continue;
+			size_t n = per_up - sent[i] < PKT ? per_up - sent[i] : PKT;
+			CHECK_EQ(hw_client_send(c, usid[i], up + per_up * (size_t)i + sent[i], n), 0);
+			sent[i] += n;
+			progressed = 1;
+		}
+		hw_client_event ev;
+		int r;
+		while ((r = hw_client_poll(c, progressed ? 0 : 50, &ev)) > 0) {
+			if (ev.type == HW_CEV_DATA && ev.stream_id == dsid) {
+				CHECK(dgot + ev.len <= FLOOD_BYTES, "download overran");
+				memcpy(down + dgot, ev.data, ev.len);
+				dgot += ev.len;
+			} else if (ev.type == HW_CEV_DATA) {
+				int i = ev.stream_id == usid[0] ? 0 : 1;
+				CHECK(ev.stream_id == usid[i], "data for stream %u", ev.stream_id);
+				CHECK(got[i] + ev.len <= per_up, "echo overran");
+				memcpy(back + per_up * (size_t)i + got[i], ev.data, ev.len);
+				got[i] += ev.len;
+			} else if (ev.type == HW_CEV_CLOSE) {
+				CHECK(ev.stream_id == dsid, "stream %u closed (reason %u)", ev.stream_id, ev.reason);
+				CHECK_EQ(ev.reason, HW_CLOSE_VOLUNTARY);
+				down_closed = 1;
+			}
+			if (ev.type != HW_CEV_CONTINUE) break; // back to sending
+		}
+		CHECK(r >= 0, "poll: %d", r);
+	}
+	CHECK_EQ(dgot, (size_t)FLOOD_BYTES);
+	CHECK(memcmp(down, flood, FLOOD_BYTES) == 0, "the download arrived intact");
+	CHECK(memcmp(back, up, per_up * UPS) == 0, "the echoes arrived intact");
+	free(flood);
+	free(up);
+	free(back);
+	free(down);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
 int main(void) {
 	hw_log_set_level(HW_LOG_ERROR);
 	start_service(echo_main, &g_echo_port);
 	start_service(blast_main, &g_blast_port);
 	start_service(big_main, &g_big_port);
+	start_service(flood_main, &g_flood_port);
 	RUN(test_data_before_connect_completes);
 	RUN(test_egress_frames_within_max_message);
 	RUN(test_egress_frames_capped);
 	RUN(test_slow_client_backpressure);
 	RUN(test_ingress_window_stalled_upstream);
+	RUN(test_confirm_window_in_flight);
+	RUN(test_window_fills_queue_exactly);
 	RUN(test_conn_queue_pauses_reads);
 	RUN(test_upload_window);
 	RUN(test_continue_ahead_of_download);
 	RUN(test_continue_behind_own_download);
+	RUN(test_read_budget_yields_to_upload);
+	RUN(test_download_beside_echoed_uploads);
 	return 0;
 }

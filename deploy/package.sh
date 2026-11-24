@@ -27,7 +27,8 @@ esac
 # pkg_release when the packaging changes again; it need not go back to 1 for a new version.
 # 3: the installed config's queue budget fits under the unit's MemoryMax.
 # 4: the .debs depend on the libc6 (and libcrypt1) the binaries need, by version.
-pkg_release="${HW_PKG_RELEASE:-4}"
+# 5: rpmbuild works without Fedora's CMake macros, and an RPM failure is not hidden by "all".
+pkg_release="${HW_PKG_RELEASE:-5}"
 client_split="0.5.3-2"
 arch_deb="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 want="${1:-all}"
@@ -215,8 +216,25 @@ build_rpm() {
 	(cd "$out" && tar -czf "$top/SOURCES/holywisp-$version.tar.gz" "holywisp-$version")
 	rm -rf "$tardir"
 	cp "$root/deploy/rpm/holywisp.spec" "$top/SPECS/"
+	# Fedora supplies the CMake and systemd macros. Debian's rpmbuild does not; keep the spec's
+	# Fedora form and provide only what it expands, rather than hiding a failed or unexpanded build.
+	local cmake_macros=()
+	if [[ "$(rpmbuild --eval '%cmake')" == '%cmake' ]]; then
+		cmake_macros=(--define 'cmake cmake -S . -B build -DCMAKE_INSTALL_PREFIX=%{_prefix}'
+			--define 'cmake_build cmake --build build'
+			--define 'cmake_install DESTDIR=%{buildroot} cmake --install build')
+	fi
+	if [[ "$(rpmbuild --eval '%_unitdir')" == '%_unitdir' ]]; then
+		cmake_macros+=(--define '_unitdir /usr/lib/systemd/system'
+			--define '_tmpfilesdir /usr/lib/tmpfiles.d'
+			--define '_sysusersdir /usr/lib/sysusers.d'
+			--define 'tmpfiles_create() systemd-tmpfiles --create %{_tmpfilesdir}/%1 >/dev/null 2>&1 || :'
+			--define 'systemd_post() systemctl daemon-reload >/dev/null 2>&1 || :; systemctl preset %1 >/dev/null 2>&1 || :'
+			--define 'systemd_preun() systemctl stop %1 >/dev/null 2>&1 || :; systemctl disable %1 >/dev/null 2>&1 || :'
+			--define 'systemd_postun_with_restart() systemctl daemon-reload >/dev/null 2>&1 || :; systemctl try-restart %1 >/dev/null 2>&1 || :')
+	fi
 	rpmbuild --define "_topdir $top" --define "hw_version $version" --define "hw_release $pkg_release" \
-		--define "hw_client_split $client_split" -bb "$top/SPECS/holywisp.spec"
+		--define "hw_client_split $client_split" "${cmake_macros[@]}" -bb "$top/SPECS/holywisp.spec"
 	find "$top/RPMS" -name '*.rpm' -exec cp {} "$out/" \; -exec echo "    {}" \;
 }
 
@@ -225,8 +243,8 @@ case "$want" in
 deb) build_deb ;;
 rpm) build_rpm ;;
 all)
-	command -v dpkg-deb >/dev/null && build_deb || echo "==> skipping .deb (no dpkg-deb)"
-	command -v rpmbuild >/dev/null && build_rpm || echo "==> skipping .rpm (no rpmbuild)"
+	if command -v dpkg-deb >/dev/null; then build_deb; else echo "==> skipping .deb (no dpkg-deb)"; fi
+	if command -v rpmbuild >/dev/null; then build_rpm; else echo "==> skipping .rpm (no rpmbuild)"; fi
 	;;
 *)
 	echo "usage: $0 [deb|rpm|all]" >&2

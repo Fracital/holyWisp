@@ -969,8 +969,19 @@ static int pacer_fine(const hw_qc_cc *c) {
 	return c->tick_us < HW_QC_GRANULARITY_US;
 }
 
+// How late a wakeup is to be expected: the tick the caller promised, or on a fine tick what it has
+// been, as an RTO is the RTT and four times its deviation (here twice). The tick alone was a
+// promise a busy host breaks: with the thread off the CPU for a millisecond at a time, the bucket
+// held 200 us of the rate, a client sent at 60 to 75% of its pacing rate, and BBR, whose estimate
+// is what was delivered, took that for the path's rate, round after round: 121 MB/s fell to 13 in
+// 3 s on a path that had no limit at all (test_bbr_late_timers).
+static uint64_t pacer_tick(const hw_qc_cc *c) {
+	if (!pacer_fine(c)) return c->tick_us;
+	return HW_MAX(c->tick_us, c->late_avg + 2 * c->late_var);
+}
+
 static uint64_t pacer_burst(const hw_qc_cc *c, const hw_qc_rtt *r, uint64_t rate) {
-	uint64_t burst = rate * 2 * c->tick_us / 1000000;
+	uint64_t burst = rate * 2 * pacer_tick(c) / 1000000;
 	if (!pacer_fine(c) || !r->has_sample) {
 		burst = HW_MAX(burst, 10 * c->mds);
 	} else {
@@ -983,6 +994,15 @@ static uint64_t pacer_burst(const hw_qc_cc *c, const hw_qc_rtt *r, uint64_t rate
 
 void hw_qc_pacer_set_tick(hw_qc_cc *c, uint64_t tick_us) {
 	c->tick_us = tick_us ? tick_us : 1;
+}
+
+#define PACER_LATE_MAX_US (100ull * 1000) // a sample past this (a stopped process) counts as this
+
+void hw_qc_pacer_on_late(hw_qc_cc *c, uint64_t late_us) {
+	if (late_us > PACER_LATE_MAX_US) late_us = PACER_LATE_MAX_US;
+	uint64_t diff = late_us > c->late_avg ? late_us - c->late_avg : c->late_avg - late_us;
+	c->late_var = (3 * c->late_var + diff) / 4;
+	c->late_avg = (7 * c->late_avg + late_us) / 8;
 }
 
 uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
@@ -1002,7 +1022,7 @@ uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
 	uint64_t want = c->mds;
 	if (pacer_fine(c) && r->has_sample) {
 		// A tick short of full: a wakeup that is a tick late finds the bucket full, never past it.
-		uint64_t late = rate * c->tick_us / 1000000;
+		uint64_t late = rate * pacer_tick(c) / 1000000;
 		want = burst > late + c->mds ? burst - late : c->mds;
 	}
 	uint64_t wait = (want - c->tokens) * 1000000 / (rate ? rate : 1) + 1;

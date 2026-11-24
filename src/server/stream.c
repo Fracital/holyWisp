@@ -33,6 +33,7 @@
 #define STREAM_MAX_READS_PER_EVENT 4
 #define STREAM_OUT_KEEP            (256 * 1024)
 #endif
+#define STREAM_UDP_SLOTS 16 // datagrams one UDP stream read takes (stream_read_udp), at most HW_SYS_BATCH_MAX
 // TCP keepalive toward a remote: the first probe after this long idle, then one per interval, and
 // the remote is given up on (ETIMEDOUT, CLOSE 0x47) after `count` go unanswered. A stream gets it
 // from the worker's sweep, one to two sweeps after it opened (stream_keepalive_sweep).
@@ -122,6 +123,30 @@ static int stream_update_events(hw_stream *s) {
 }
 
 // ---------------------------------------------------------------------------------- lifecycle
+
+// udp-recv-buffer: a UDP stream's socket gets a receive buffer that holds what its remote answers
+// at once. The kernel's default (208 KiB on a stock Linux, which it counts in datagrams' true size:
+// about 80 of 1200 bytes on loopback) dropped half of a window of 256 datagrams that came back in
+// a burst, all of it here, after the remote. The memory is the kernel's, taken only while
+// datagrams wait to be read, but up to the buffer can wait on every stream: one connection's UDP
+// streams together ask for at most udp-recv-buffer-per-conn, with process-wide and per-IP budgets
+// reserved once on creation and returned on close. Past any cap, a stream keeps the kernel's
+// default. The same buffer is asked for every address a stream tries, counted once.
+static void stream_udp_buffer(hw_stream *s) {
+	hw_conn *c = s->conn;
+	hw_server *srv = c->w->server;
+	const hw_server_config *cfg = &srv->cfg;
+	if (!s->rcvbuf) {
+		size_t ask = cfg->udp_recv_buffer;
+		if (ask == 0 || c->udp_rcvbuf + ask > cfg->udp_recv_buffer_per_conn) return;
+		// Acquiring the shared budget costs one lock per stream, never per packet. Failure to
+		// reserve (including an allocation failure) just leaves the socket at its default size.
+		if (srv->udp_buffer_budget && hw_budget_take(srv->udp_buffer_budget, c->ip, ask) != 1) return;
+		s->rcvbuf = ask;
+		c->udp_rcvbuf += ask;
+	}
+	hw_sys_recv_buffer(s->fd, (int)s->rcvbuf); // the key's range keeps it an int
+}
 
 // A TCP connect in progress holds one of the server's in-flight slots and one of its client
 // address's. Both are held from the dial until the connect resolves (success, failure, timeout).
@@ -292,6 +317,8 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	atomic_fetch_sub(&c->w->server->streams_active, 1);
 	HW_DEBUG("stream", "%s: stream %u closed: %s", c->peer, s->id, hw_close_reason_str(reason));
 	conn_queue_sub(c, hw_buf_avail(&s->out));
+	c->udp_rcvbuf -= s->rcvbuf;
+	if (s->rcvbuf && c->w->server->udp_buffer_budget) hw_budget_give(c->w->server->udp_buffer_budget, c->ip, s->rcvbuf);
 	conn_upload_forget(c, s);
 	conn_pipe_drop(s);
 	if (c->w->batch_stream == s) { // bytes batched for a stream that is going away are dropped
@@ -464,6 +491,11 @@ void stream_adopt(hw_stream *s, int fd) {
 	(void)stream_connected(s);
 }
 
+// The largest DATA payload a client may send, which a window is counted in (server_ingress_window).
+static size_t stream_max_payload(const hw_server_config *cfg) {
+	return cfg->max_message_size > HW_WISP_HEADER_LEN ? cfg->max_message_size - HW_WISP_HEADER_LEN : 1;
+}
+
 int stream_connected(hw_stream *s) {
 	hw_conn *c = s->conn;
 	syn_release(s);
@@ -489,6 +521,11 @@ int stream_connected(hw_stream *s) {
 	// The spec's confirmation is for a connected TCP socket, as wispurr sends it. A UDP stream has
 	// no connection to confirm and no CONTINUE window, and a client is not waiting for one.
 	if (c->stream_confirm && s->type == HW_STREAM_TCP) {
+		// A client sets its credit to this value, so what it sent after the packets counted here
+		// and before it reads this is spent twice on its side and once on ours: it may send up to
+		// this many packets past the window stream-queue-max is sized for. No later CONTINUE can
+		// find more in flight than that, so the stream's queue has room for them, for its life.
+		if (!s->up_limit) s->out_slack = (size_t)s->remaining * stream_max_payload(&c->w->server->cfg);
 		conn_send_continue(c, s->id, s->remaining);
 		if (c->closing) return -1;
 	}
@@ -727,6 +764,7 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 			stream_close(s, HW_CLOSE_UNREACHABLE, 1);
 			return;
 		}
+		if (s->type == HW_STREAM_UDP) stream_udp_buffer(s);
 		if (s->type == HW_STREAM_TCP) {
 			int full = syn_acquire(s);
 			if (full) {
@@ -988,6 +1026,12 @@ static int stream_flush(hw_stream *s) {
 			stream_update_events(s);
 			return 0;
 		}
+		if (s->type == HW_STREAM_UDP && errno == EMSGSIZE) {
+			// As on an idle UDP socket, only this datagram is lost; later ones can still go.
+			hw_buf_consume(&s->out, prefix + chunk);
+			conn_queue_sub(c, prefix + chunk);
+			continue;
+		}
 		// A datagram's ECONNREFUSED is a port unreachable for an earlier one, as on the read side.
 		stream_close(s, s->type == HW_STREAM_UDP && errno == ECONNREFUSED ? HW_CLOSE_UNREACHABLE : open_errno(errno),
 		             1);
@@ -1005,6 +1049,64 @@ static int stream_flush(hw_stream *s) {
 	return 0;
 }
 
+// The ingress batch of a UDP stream: each entry is one datagram, and they go out in as few calls
+// as the platform allows (hw_sys_send_batch: sendmmsg on Linux). Keep each datagram on its own
+// write within the batch: a UDP_SEGMENT failure here must not disable QUIC's GSO process-wide.
+// What a send would have done to one datagram it does to each:
+// EMSGSIZE loses that one and the stream goes on, ECONNREFUSED is a port unreachable that an
+// earlier datagram drew (0x42), and what the socket did not take waits in s->out, length-prefixed.
+// A batch that stops short with no error said may have lost one: sendmmsg reports an error only
+// for its first datagram, and the port unreachable it collected later is gone. The next call
+// starts at the datagram that did not go, so that datagram is sent again; it does not draw the
+// lost error again, only the next ICMP it or a later datagram earns, for this send or the read
+// side to report (test_udp_port_unreachable). Against a remote that rate-limits its ICMP the
+// 0x42 can come that much later; finding it sooner would cost a send per datagram.
+static void stream_batch_flush_udp(hw_worker *w, hw_stream *s, int cnt) {
+	hw_conn *c = s->conn;
+	hw_sys_dgram d[HW_SYS_BATCH_MAX];
+	int i = 0;
+	while (i < cnt) {
+		int n = cnt - i < HW_SYS_BATCH_MAX ? cnt - i : HW_SYS_BATCH_MAX;
+		for (int j = 0; j < n; j++) {
+			d[j].buf = (uint8_t *)w->batch_iov[i + j].iov_base; // sending only reads it
+			d[j].len = w->batch_iov[i + j].iov_len;
+			d[j].addr_len = 0; // the connected peer
+			d[j].alone = 1;    // no GSO: this stream's route may not support QUIC's offload
+			d[j].run_start = 0;
+		}
+		int r = hw_sys_send_batch(s->fd, d, (size_t)n);
+		if (r > 0) {
+			i += r;
+			continue;
+		}
+		if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+		if (errno == EMSGSIZE) {
+			i++; // the datagram is lost; the stream lives on
+			continue;
+		}
+		stream_close(s, errno == ECONNREFUSED ? HW_CLOSE_UNREACHABLE : open_errno(errno), 1);
+		return;
+	}
+	if (i == cnt) return;
+	const hw_server_config *cfg = &c->w->server->cfg;
+	for (; i < cnt; i++) {
+		size_t len = w->batch_iov[i].iov_len;
+		if (hw_buf_avail(&s->out) + len + 4 > cfg->stream_queue_max) {
+			HW_DEBUG("stream", "%s: stream %u throttled (%zu bytes queued)", c->peer, s->id, hw_buf_avail(&s->out));
+			stream_close(s, HW_CLOSE_THROTTLED, 1);
+			return;
+		}
+		uint8_t prefix[4];
+		hw_put_le32(prefix, (uint32_t)len);
+		if (hw_buf_append(&s->out, prefix, 4) != 0 || hw_buf_append(&s->out, w->batch_iov[i].iov_base, len) != 0) {
+			stream_close(s, HW_CLOSE_UNKNOWN, 1);
+			return;
+		}
+		conn_queue_add(c, len + 4);
+	}
+	stream_update_events(s);
+}
+
 void stream_batch_flush(hw_worker *w) {
 	int cnt = w->batch_n;
 	if (cnt == 0) return;
@@ -1014,6 +1116,10 @@ void stream_batch_flush(hw_worker *w) {
 	w->batch_pkts = 0;
 	w->batch_stream = NULL;
 	hw_conn *c = s->conn;
+	if (s->type == HW_STREAM_UDP) {
+		stream_batch_flush_udp(w, s, cnt); // UDP has no window to count and no upload credit
+		return;
+	}
 	size_t total = 0;
 	for (int i = 0; i < cnt; i++) total += w->batch_iov[i].iov_len;
 
@@ -1034,7 +1140,7 @@ void stream_batch_flush(hw_worker *w) {
 	if ((size_t)n < total) {
 		// The socket is full: the rest waits in s->out, which was empty when the batch began.
 		size_t rest = total - (size_t)n;
-		if (rest + 4 > c->w->server->cfg.stream_queue_max) {
+		if (rest > c->w->server->cfg.stream_queue_max + s->out_slack) {
 			HW_DEBUG("stream", "%s: stream %u throttled (%zu bytes to queue)", c->peer, s->id, rest);
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
 			return;
@@ -1096,8 +1202,10 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 		stream_batch_flush(w);
 		if (c->closing) return;
 	}
-	if (s->type == HW_STREAM_TCP && s->state == STREAM_OPEN && hw_buf_avail(&s->out) == 0) {
-		// The common case: an idle socket. Consecutive packets for it go out in one write.
+	if ((s->type == HW_STREAM_TCP || s->type == HW_STREAM_UDP) && s->state == STREAM_OPEN &&
+	    hw_buf_avail(&s->out) == 0) {
+		// The common case: an idle socket. Consecutive packets for it go out in one write, or for
+		// UDP in one batch of datagrams, one per entry (stream_batch_flush_udp).
 		w->batch_stream = s;
 		w->batch_iov[w->batch_n].iov_base = (void *)(uintptr_t)data;
 		w->batch_iov[w->batch_n].iov_len = len;
@@ -1132,7 +1240,10 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 		queued = len > 0;
 	}
 	if (queued && len > 0) {
-		if (hw_buf_avail(&s->out) + len + 4 > cfg->stream_queue_max) {
+		// Only a datagram takes a length prefix in the queue: a window of max-size TCP packets may
+		// fill stream-queue-max to the byte (server_ingress_window).
+		size_t framing = s->type == HW_STREAM_UDP ? 4 : 0;
+		if (hw_buf_avail(&s->out) + len + framing > cfg->stream_queue_max + s->out_slack) {
 			HW_DEBUG("stream", "%s: stream %u throttled (%zu bytes queued)", c->peer, s->id, hw_buf_avail(&s->out));
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
 			return;
@@ -1190,8 +1301,73 @@ static void stream_credit_spent(hw_stream *s) {
 // so the client is never sent past its limit, and what is relayed is counted against it. Without
 // credit the cap is never the smaller number and nothing here changes. Returns 1 when the stream
 // stopped because its credit is spent (it is open and held), 0 otherwise, closed included.
+// A UDP stream reads a batch of datagrams per call (hw_sys_recv_batch: one recvmmsg on Linux)
+// into the worker's slots, which are allocated at its first UDP read: a slot holds any datagram,
+// so none is ever cut. One read event takes up to STREAM_MAX_READS_PER_EVENT batches, and no more
+// once that many copy reads' worth of bytes has come, as a TCP stream does; a batch that comes
+// back short has drained the socket, so no call is spent to learn that it is empty. Every
+// datagram read is relayed, even past a pause one of them caused: it is out of the kernel and
+// cannot go back, and it is at most a batch. A port unreachable the socket reports ends the
+// stream 0x42, as from a send.
+static int stream_read_udp(hw_stream *s) {
+	hw_conn *c = s->conn;
+	hw_worker *w = c->w;
+	hw_sys_dgram d[STREAM_UDP_SLOTS];
+	size_t slots = STREAM_UDP_SLOTS;
+	if (!w->udp_rx) w->udp_rx = malloc((size_t)STREAM_UDP_SLOTS * HW_SYS_GRO_SLOT);
+	if (!w->udp_rx) slots = 1; // the scratch buffer, one datagram at a time
+	for (size_t i = 0; i < slots; i++) {
+		d[i].buf = w->udp_rx ? w->udp_rx + i * HW_SYS_GRO_SLOT : w->scratch;
+		d[i].cap = w->udp_rx ? HW_SYS_GRO_SLOT : HW_READ_CHUNK;
+	}
+	size_t done = 0;
+	for (int round = 0; round < STREAM_MAX_READS_PER_EVENT && s->read_armed; round++) {
+		if (done >= (size_t)STREAM_MAX_READS_PER_EVENT * HW_READ_CHUNK) break;
+		int n = hw_sys_recv_batch(s->fd, d, slots);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+			stream_close(s, errno == ECONNREFUSED ? HW_CLOSE_UNREACHABLE : open_errno(errno), 1);
+			return 0;
+		}
+		s->heard = 1;
+		if (!(s->timed & STREAM_TIMED_FIRST)) stream_time_first(s);
+		for (int i = 0; i < n; i++) {
+			conn_send_data(c, s, d[i].buf, d[i].len);
+			if (c->closing) return 0;
+			done += d[i].len;
+		}
+		if ((size_t)n < slots) return 0; // drained
+	}
+	return 0;
+}
+
+// One event relays up to STREAM_MAX_READS_PER_EVENT pipes' worth, in however many packets that
+// takes: a connection that is given small packets does the same work per event. But while the
+// client has more bytes waiting than its last read event took (rd_backlog), a stream relays
+// STREAM_YIELD_FRAMES frames per event, what a copying stream reads: the worker comes back to the
+// client sooner, and what the remote sends meanwhile waits in the remote socket's receive queue,
+// where it costs nothing until it is spliced. Relaying it first left the client's upload waiting
+// in the client socket instead, and every byte an echoed or answered stream sent was copied cold
+// twice, by the server and by whatever answers it, where now one copy (the client's read of the
+// answer) is. Measured on the bench host (8 CPUs shared by the clients, the server and the echo),
+// 8 connections of 4 echoed streams: the echo's CPU per byte fell 10%, to finalwisp's, and the
+// row's throughput rose 2 to 3% (paired, 34 of 35 rounds), while the server's own CPU per byte
+// rose under 1% for its extra events. A download alone, with nothing waiting from its client, keeps the larger budget,
+// and so does a connection whose packets are CONN_PT_MIN or more: their read room is two packets,
+// and yielding to it made every read fill 2 MiB of buffer cold (3% more server CPU per byte with
+// 1 MiB packets). One frame instead of two cost one connection of ten streams 18%.
+#define STREAM_YIELD_FRAMES 2
+
+size_t stream_read_budget(const hw_stream *s) {
+	const hw_conn *c = s->conn;
+	if (c->rd_backlog) return STREAM_YIELD_FRAMES * (size_t)HW_FRAME_MAX;
+	return STREAM_MAX_READS_PER_EVENT * (s->pipe ? s->pipe->size : (size_t)1024 * 1024);
+}
+
 static int stream_read(hw_stream *s) {
 	hw_conn *c = s->conn;
+	if (s->type == HW_STREAM_UDP) return stream_read_udp(s);
 	// A held stream is not armed, so this is an event that was already on its way. A read of no
 	// bytes would come back as the end of the stream.
 	if (stream_credit_held(s)) {
@@ -1200,14 +1376,12 @@ static int stream_read(hw_stream *s) {
 	}
 	if (s->type == HW_STREAM_TCP && s->bulk) {
 		int copy = 0; // finish this event on the copying path
-		// One event relays up to STREAM_MAX_READS_PER_EVENT pipes' worth, in however many packets
-		// that takes: a connection that is given small packets does the same work per event.
 		size_t done = 0;
-		size_t budget = STREAM_MAX_READS_PER_EVENT * (size_t)1024 * 1024;
+		size_t budget = stream_read_budget(s);
 		while (done < budget && s->read_armed && !copy) {
 			size_t asked = stream_credit_cap(s, SIZE_MAX);
 			ssize_t n = conn_splice_data(c, s, asked);
-			if (s->pipe) budget = STREAM_MAX_READS_PER_EVENT * s->pipe->size;
+			budget = stream_read_budget(s); // the pipe opened by the first splice sets it
 			if (n == -3) {
 				// The previous payload is still in the pipe, so the client is not keeping up.
 				// The bytes stay in the kernel until the queue has written it.
@@ -1259,10 +1433,6 @@ static int stream_read(hw_stream *s) {
 		if (n < 0) {
 			if (errno == EINTR) continue;
 			if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
-			if (s->type == HW_STREAM_UDP && errno == ECONNREFUSED) {
-				stream_close(s, HW_CLOSE_UNREACHABLE, 1);
-				return 0;
-			}
 			// A PTY master returns EIO when the child has exited: a clean close, not an error.
 			if (s->type == HW_STREAM_TERM && errno == EIO) {
 				stream_close(s, HW_CLOSE_VOLUNTARY, 1);
@@ -1271,7 +1441,7 @@ static int stream_read(hw_stream *s) {
 			stream_close(s, open_errno(errno), 1);
 			return 0;
 		}
-		if (n == 0 && s->type != HW_STREAM_UDP) {
+		if (n == 0) {
 			stream_close(s, HW_CLOSE_VOLUNTARY, 1);
 			return 0;
 		}
@@ -1286,7 +1456,7 @@ static int stream_read(hw_stream *s) {
 			stream_credit_spent(s);
 			return 1;
 		}
-		if ((size_t)n < asked && s->type != HW_STREAM_UDP) return 0; // drained
+		if ((size_t)n < asked) return 0; // drained
 	}
 	return 0;
 }

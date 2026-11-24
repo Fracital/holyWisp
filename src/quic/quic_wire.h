@@ -105,6 +105,11 @@ void hw_qw_keys_clear(hw_qw_keys *k);
 // payload too short to sample or an unknown cipher.
 size_t hw_qw_protect(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t pn_len, uint64_t pn,
                      size_t payload_len);
+// The same, with the payload's bytes in each piece read from the piece's src instead of the
+// packet (hw_aes128gcm_seal_pieces; at counts from the payload's start): stream data goes from
+// the send buffer into the packet as it is encrypted. Under ChaCha20 the pieces are copied in.
+size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t pn_len, uint64_t pn,
+                            size_t payload_len, const hw_aead_piece *pieces, size_t npieces);
 
 // Open a packet in place: remove header protection, decode the packet number against largest
 // (the largest received in its space, -1 for none), decrypt. pkt_len is h->packet_len. On 0,
