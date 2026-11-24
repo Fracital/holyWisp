@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 #include <arpa/inet.h>
@@ -1460,6 +1461,452 @@ static void test_connections_spread(void) {
 	hw_server_free(s);
 }
 
+// ---------------------------------------------------------------------------------- UDP re-homing
+
+// A worker's connection fields are its loop's alone, including in a test. A posted task takes the
+// snapshot; the release/acquire done flag publishes it to the controlling thread.
+typedef struct {
+	_Atomic int done;
+	uint64_t placement;
+	int conns;
+	int placed;
+	int read_bytes;
+} worker_view;
+
+typedef struct {
+	hw_worker *worker;
+	worker_view *view;
+} worker_view_req;
+
+static void worker_view_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	worker_view_req *req = ud;
+	worker_view *v = req->view;
+	v->placement = worker_placement(req->worker);
+	for (hw_conn *c = req->worker->conns; c; c = c->lnext) {
+		v->conns++;
+		v->placed += c->placed;
+		v->read_bytes += (int)hw_buf_avail(&c->rbuf);
+	}
+	atomic_store_explicit(&v->done, 1, memory_order_release);
+}
+
+static void worker_view_get(hw_server *s, int index, worker_view *v) {
+	memset(v, 0, sizeof(*v));
+	worker_view_req req = {.worker = &s->workers[index], .view = v};
+	CHECK_EQ(hw_loop_post(req.worker->loop, worker_view_cb, &req), 0);
+	for (int i = 0; i < 500 && !atomic_load_explicit(&v->done, memory_order_acquire); i++) usleep(10000);
+	CHECK(atomic_load_explicit(&v->done, memory_order_acquire), "worker %d snapshot timed out", index);
+}
+
+// Two UDP connections that arrived on different workers are packed onto one once the second has
+// arrived. Optionally return the final views.
+static int udp_pair_packed(hw_server *s, worker_view out[2]) {
+	worker_view v[2];
+	for (int t = 0; t < 500; t++) {
+		worker_view_get(s, 0, &v[0]);
+		worker_view_get(s, 1, &v[1]);
+		uint64_t udp0 = worker_udp_count(v[0].placement), udp1 = worker_udp_count(v[1].placement);
+		if (v[0].conns + v[1].conns == 2 && udp0 + udp1 == 2 &&
+		    ((v[0].conns == 2 && v[1].conns == 0) || (v[0].conns == 0 && v[1].conns == 2))) {
+			if (out) memcpy(out, v, sizeof(v));
+			return 1;
+		}
+		usleep(10000);
+	}
+	return 0;
+}
+
+static int placement_all_zero(hw_server *s) {
+	for (int t = 0; t < 500; t++) {
+		worker_view v[2];
+		worker_view_get(s, 0, &v[0]);
+		worker_view_get(s, 1, &v[1]);
+		if (!v[0].placement && !v[1].placement && !v[0].conns && !v[1].conns) return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
+static void socket_write_full(int fd, const uint8_t *buf, size_t len) {
+	size_t off = 0;
+	while (off < len) {
+		ssize_t n = write(fd, buf + off, len - off);
+		CHECK(n > 0, "write: %s", strerror(errno));
+		off += (size_t)n;
+	}
+}
+
+typedef struct {
+	int fd;
+	uint8_t buf[16384];
+	size_t off, have;
+} raw_ws;
+
+static void raw_ws_open(raw_ws *r, hw_server *s) {
+	memset(r, 0, sizeof(*r));
+	r->fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(r->fd >= 0, "socket");
+	struct sockaddr_in sin = {
+	    .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(hw_server_port(s))};
+	CHECK_EQ(connect(r->fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	char req[1024];
+	size_t n = hw_http_write_upgrade(req, sizeof(req), "127.0.0.1", hw_server_port(s), "/",
+	                                 "dGhlIHNhbXBsZSBub25jZQ==", NULL, NULL);
+	CHECK(n > 0, "upgrade request");
+	socket_write_full(r->fd, (const uint8_t *)req, n);
+	char accept[HW_WS_ACCEPT_LEN + 1];
+	hw_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==", accept);
+	uint64_t deadline = hw_now_ms() + 5000;
+	for (;;) {
+		int head = hw_http_parse_upgrade_response(r->buf, r->have, accept, NULL, 0);
+		if (head > 0) {
+			r->off = (size_t)head;
+			return;
+		}
+		CHECK_EQ(head, HW_ERR_AGAIN);
+		CHECK(hw_now_ms() < deadline && r->have < sizeof(r->buf), "upgrade response");
+		struct pollfd pfd = {.fd = r->fd, .events = POLLIN};
+		CHECK(poll(&pfd, 1, 100) >= 0, "poll: %s", strerror(errno));
+		if (pfd.revents) {
+			ssize_t got = read(r->fd, r->buf + r->have, sizeof(r->buf) - r->have);
+			CHECK(got > 0, "read upgrade: %s", strerror(errno));
+			r->have += (size_t)got;
+		}
+	}
+}
+
+// One whole server Wisp packet. Its payload stays valid until the next call.
+static void raw_ws_next(raw_ws *r, hw_wisp_packet *out) {
+	uint64_t deadline = hw_now_ms() + 5000;
+	for (;;) {
+		if (r->have > r->off) {
+			hw_ws_frame f;
+			int hl = hw_ws_parse_header(r->buf + r->off, r->have - r->off, &f);
+			CHECK(hl > 0 || hl == HW_ERR_AGAIN, "server frame header");
+			if (hl > 0 && r->have - r->off >= (size_t)hl + f.payload_len) {
+				CHECK_EQ(f.opcode, HW_WS_BINARY);
+				CHECK(!f.masked, "server frames are unmasked");
+				CHECK_EQ(hw_wisp_parse(r->buf + r->off + (size_t)hl, (size_t)f.payload_len, out), 0);
+				r->off += (size_t)hl + (size_t)f.payload_len;
+				return;
+			}
+		}
+		CHECK(hw_now_ms() < deadline, "server packet timed out");
+		if (r->off) {
+			memmove(r->buf, r->buf + r->off, r->have - r->off);
+			r->have -= r->off;
+			r->off = 0;
+		}
+		CHECK(r->have < sizeof(r->buf), "server packet buffer full");
+		struct pollfd pfd = {.fd = r->fd, .events = POLLIN};
+		int pr = poll(&pfd, 1, 100);
+		CHECK(pr >= 0, "poll: %s", strerror(errno));
+		if (pr > 0) {
+			ssize_t n = read(r->fd, r->buf + r->have, sizeof(r->buf) - r->have);
+			CHECK(n > 0, "read packet: %s", strerror(errno));
+			r->have += (size_t)n;
+		}
+	}
+}
+
+static size_t raw_ws_frame(uint8_t *out, size_t cap, const uint8_t *payload, size_t len) {
+	static const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
+	size_t hl = hw_ws_write_header(out, 1, HW_WS_BINARY, len, mask);
+	CHECK(hl + len <= cap, "frame buffer");
+	hw_ws_mask_copy(out + hl, payload, len, mask, 0);
+	return hl + len;
+}
+
+// The second connection's CONNECT, one DATA and three bytes of the next frame arrive together.
+// The moved connection must handle the CONNECT and DATA on its new worker, carry those three
+// bytes in its own rbuf, and finish the frame there without losing or reordering either datagram.
+static void test_udp_rehome_coalesced(void) {
+	hw_server *s = small_server(2);
+	hw_client *first = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(first, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	CHECK_EQ(hw_client_send(first, sid, "seed", 4), 0);
+	uint8_t seed[4];
+	CHECK_EQ(hw_client_read_exact(first, sid, seed, sizeof(seed), 5000), 4);
+
+	raw_ws raw;
+	raw_ws_open(&raw, s);
+	hw_wisp_packet packet;
+	raw_ws_next(&raw, &packet);
+	CHECK_EQ(packet.type, HW_WISP_CONTINUE);
+	CHECK_EQ(packet.stream_id, 0);
+
+	uint8_t connect_pkt[64], data1[HW_WISP_HEADER_LEN + 5], data2[HW_WISP_HEADER_LEN + 6];
+	static const uint8_t first_bytes[5] = {'f', 'i', 'r', 's', 't'};
+	static const uint8_t second_bytes[6] = {'s', 'e', 'c', 'o', 'n', 'd'};
+	size_t cn = hw_wisp_build_connect(connect_pkt, sizeof(connect_pkt), 41, HW_STREAM_UDP, g_udp_echo_port, "127.0.0.1",
+	                                  9);
+	CHECK(cn > 0, "CONNECT");
+	hw_wisp_write_header(data1, HW_WISP_DATA, 41);
+	memcpy(data1 + HW_WISP_HEADER_LEN, first_bytes, sizeof(first_bytes));
+	hw_wisp_write_header(data2, HW_WISP_DATA, 41);
+	memcpy(data2 + HW_WISP_HEADER_LEN, second_bytes, sizeof(second_bytes));
+	uint8_t wire[256];
+	size_t len = raw_ws_frame(wire, sizeof(wire), connect_pkt, cn);
+	len += raw_ws_frame(wire + len, sizeof(wire) - len, data1, sizeof(data1));
+	size_t following = len;
+	len += raw_ws_frame(wire + len, sizeof(wire) - len, data2, sizeof(data2));
+	size_t split = following + 3;
+	socket_write_full(raw.fd, wire, split);
+	raw_ws_next(&raw, &packet);
+	CHECK_EQ(packet.type, HW_WISP_DATA);
+	CHECK_EQ(packet.stream_id, 41);
+	CHECK_EQ(packet.payload_len, 5);
+	CHECK(memcmp(packet.payload, "first", 5) == 0, "coalesced DATA");
+
+	worker_view v[2];
+	CHECK(udp_pair_packed(s, v), "the second UDP connection did not migrate and arrive");
+	int home = v[0].conns == 2 ? 0 : 1;
+	CHECK_EQ(v[home].placement, worker_place_word(2, 2));
+	CHECK_EQ(v[home].placed, 2);
+	CHECK_EQ(v[home].read_bytes, 3); // the partial following frame crossed with the connection
+	CHECK_EQ(v[!home].placement, 0);
+	socket_write_full(raw.fd, wire + split, len - split);
+	raw_ws_next(&raw, &packet);
+	CHECK_EQ(packet.type, HW_WISP_DATA);
+	CHECK_EQ(packet.stream_id, 41);
+	CHECK_EQ(packet.payload_len, 6);
+	CHECK(memcmp(packet.payload, "second", 6) == 0, "partial following DATA");
+
+	close(raw.fd);
+	hw_client_free(first);
+	CHECK(placement_all_zero(s), "placement counts did not return to zero after both closes");
+	hw_server_free(s);
+}
+
+// A TCP CONNECT fixes the connection's home before a later UDP one, so the UDP stream neither
+// moves it nor counts it as UDP for packing.
+static void test_udp_no_rehome_after_tcp(void) {
+	hw_server *s = small_server(2);
+	hw_client *c = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t tcp;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_tcp_echo_port, &tcp), 0);
+	CHECK_EQ(hw_client_send(c, tcp, "tcp", 3), 0);
+	uint8_t buf[3];
+	CHECK_EQ(hw_client_read_exact(c, tcp, buf, sizeof(buf), 5000), 3);
+	worker_view before[2];
+	worker_view_get(s, 0, &before[0]);
+	worker_view_get(s, 1, &before[1]);
+	CHECK_EQ(before[0].conns + before[1].conns, 1);
+	int home = before[0].conns == 1 ? 0 : 1;
+	CHECK_EQ(before[home].placed, 1);
+	uint32_t udp;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &udp), 0);
+	CHECK_EQ(hw_client_send(c, udp, "udp", 3), 0);
+	CHECK_EQ(hw_client_read_exact(c, udp, buf, sizeof(buf), 5000), 3);
+	worker_view after[2];
+	worker_view_get(s, 0, &after[0]);
+	worker_view_get(s, 1, &after[1]);
+	CHECK_EQ(after[home].conns, 1);
+	CHECK_EQ(after[home].placement, worker_place_word(1, 0));
+	CHECK_EQ(after[!home].conns, 0);
+	hw_client_free(c);
+	CHECK(placement_all_zero(s), "TCP connection count did not settle");
+	hw_server_free(s);
+}
+
+// With nowhere to move, the first UDP stream follows the ordinary path and reserves no UDP count.
+static void test_udp_no_rehome_one_worker(void) {
+	hw_server *s = small_server(1);
+	hw_client *c = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	CHECK_EQ(hw_client_send(c, sid, "one", 3), 0);
+	uint8_t buf[3];
+	CHECK_EQ(hw_client_read_exact(c, sid, buf, sizeof(buf), 5000), 3);
+	worker_view v;
+	worker_view_get(s, 0, &v);
+	CHECK_EQ(v.conns, 1);
+	CHECK_EQ(v.placed, 0);
+	CHECK_EQ(v.placement, worker_place_word(1, 0));
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
+// The two former races, in the exact states in which they happened: a stale (load=1, UDP=1)
+// observation must not reserve after the UDP close and TCP arrival, and a successful reservation
+// with no conns or inbox entry yet must still keep the worker out of DRAINED. The rollback returns
+// both halves of the word, and simulated closes leave no count behind.
+static void test_udp_rehome_reservation_races(void) {
+	hw_server_config cfg;
+	ext_config(&cfg);
+	cfg.workers = 2;
+	hw_server *s = hw_server_new(&cfg); // not started: the worker fields are the controlling thread's
+	CHECK(s != NULL, "server: %s", strerror(errno));
+	hw_worker *self = &s->workers[0], *target = &s->workers[1];
+	atomic_store(&self->placement, worker_place_word(1, 0));
+	atomic_store(&target->placement, worker_place_word(1, 1));
+	uint64_t observed = worker_placement(target);
+	atomic_store(&target->placement, worker_place_word(1, 0)); // UDP close, then TCP arrival
+	CHECK(!worker_udp_reserve(target, observed), "a stale UDP/load observation reserved the worker");
+	CHECK_EQ(worker_placement(target), worker_place_word(1, 0));
+
+	atomic_store(&target->placement, worker_place_word(1, 1));
+	CHECK(server_udp_home(self) == target, "eligible UDP worker not selected");
+	CHECK_EQ(worker_placement(target), worker_place_word(2, 2));
+	CHECK(!worker_drain_mark(target, 0), "reserved but not arrived looked drained");
+	server_udp_home_undo(self, target); // handoff fallback
+	CHECK_EQ(worker_placement(target), worker_place_word(1, 1));
+	CHECK_EQ(worker_placement(self), worker_place_word(1, 1));
+
+	atomic_store(&self->placement, worker_place_word(1, 0));
+	atomic_store(&target->placement, worker_place_word(1, 0));
+	CHECK(server_udp_home(self) == NULL, "a TCP-only worker was selected");
+	CHECK_EQ(worker_placement(target), worker_place_word(1, 0));
+	CHECK_EQ(worker_placement(self), worker_place_word(1, 1));
+
+	atomic_store(&self->placement, worker_place_word(1, 1));
+	atomic_store(&target->placement, worker_place_word(1, 1));
+	atomic_fetch_sub(&self->placement, HW_WORKER_UDP_PAIR);
+	atomic_fetch_sub(&target->placement, HW_WORKER_UDP_PAIR);
+	CHECK_EQ(worker_placement(self), 0);
+	CHECK_EQ(worker_placement(target), 0);
+	hw_server_free(s);
+}
+
+// Drain's empty observation and its state change are one atomic decision too. In the first order
+// the target becomes eligible and reserves after the empty observation, so drain's 0->BIT CAS must
+// fail. In the second drain sets BIT while a reserver holds a stale (1,1), so that reservation must
+// fail. Neither order can produce DRAINED with a live reserved handoff.
+static void test_udp_rehome_drain_ordering(void) {
+	hw_server_config cfg;
+	ext_config(&cfg);
+	cfg.workers = 2;
+	hw_server *s = hw_server_new(&cfg); // not started: no loop owns these fields yet
+	CHECK(s != NULL, "server: %s", strerror(errno));
+	hw_worker *self = &s->workers[0], *target = &s->workers[1];
+
+	atomic_store(&target->placement, 0);                       // drain observes empty conns, inbox and placement here
+	atomic_store(&target->placement, worker_place_word(1, 1)); // a UDP connection then becomes eligible
+	CHECK(worker_udp_reserve(target, worker_place_word(1, 1)), "eligible reservation did not win");
+	CHECK(!worker_drain_mark(target, 0), "drain marked over a winning reservation");
+	CHECK_EQ(worker_placement(target), worker_place_word(2, 2));
+
+	atomic_store(&target->placement, worker_place_word(1, 1));
+	uint64_t observed = worker_placement(target);
+	atomic_store(&target->placement, 0); // the old connection leaves before drain's CAS
+	CHECK(worker_drain_mark(target, 0), "an actually empty worker did not drain");
+	CHECK_EQ(worker_placement(target), HW_WORKER_DRAIN_BIT);
+	CHECK(!worker_udp_reserve(target, observed), "a stale reservation crossed DRAINED");
+	CHECK_EQ(worker_placement(target), HW_WORKER_DRAIN_BIT);
+	CHECK_EQ(worker_load(target), 0);
+	CHECK_EQ(worker_udp_count(worker_placement(target)), 0); // DRAIN_BIT is not a UDP count
+	atomic_store(&self->placement, worker_place_word(1, 0));
+	CHECK(server_udp_home(self) == NULL, "server_udp_home selected a DRAINED worker");
+	CHECK_EQ(worker_placement(target), HW_WORKER_DRAIN_BIT);
+	hw_server_free(s);
+}
+
+// A real drain must not finish in the gap between a destination reservation and its inbox arrival.
+// Reserve explicitly, let the destination's only existing connection close, then drain. The target
+// has neither conns nor an inbox entry, only the reserved load; releasing that count lets it finish.
+static void test_udp_rehome_drain_reservation(void) {
+	hw_server *s = small_server(2);
+	hw_client *a = connect_to(s, 0, NULL, NULL, 0);
+	hw_client *b = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(a, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	worker_view v[2];
+	for (int t = 0; t < 500; t++) {
+		worker_view_get(s, 0, &v[0]);
+		worker_view_get(s, 1, &v[1]);
+		if (v[0].placed + v[1].placed == 1) break;
+		usleep(10000);
+	}
+	CHECK_EQ(v[0].conns + v[1].conns, 2);
+	CHECK_EQ(v[0].placed + v[1].placed, 1);
+	int target = v[0].placed == 1 ? 0 : 1;
+	int source = !target;
+	CHECK(server_udp_home(&s->workers[source]) == &s->workers[target], "destination not reserved");
+	hw_client_free(a);
+	for (int t = 0; t < 500; t++) {
+		worker_view_get(s, target, &v[target]);
+		if (v[target].conns == 0) break;
+		usleep(10000);
+	}
+	CHECK_EQ(v[target].conns, 0);
+	CHECK_EQ(v[target].placement, worker_place_word(1, 1)); // the reservation alone remains
+
+	hw_server_drain(s, 5000);
+	usleep(1400000); // the other, streamless connection has had its one quiet second
+	hw_stats_worker ws[2];
+	CHECK_EQ(hw_server_stats_workers(s, ws, 2), 2);
+	CHECK_EQ(ws[target].state, HW_WORKER_DRAINING);
+	CHECK(!all_stopped(s, 50), "drain finished with a reserved arrival unaccounted for");
+	CHECK_EQ(worker_placement(&s->workers[target]), worker_place_word(1, 1));
+	atomic_fetch_sub(&s->workers[target].placement, HW_WORKER_UDP_PAIR);
+	CHECK(all_stopped(s, 3000), "releasing the reservation did not let the drain finish");
+	hw_client_free(b);
+	hw_server_free(s);
+}
+
+// Shutdown with the handoff complete but both clients still open reclaims the connection on its
+// new worker; ASan/LSan checks the deferred frees and the saved packet's lifetime.
+static void test_udp_rehome_shutdown(void) {
+	hw_server *s = small_server(2);
+	hw_client *a = connect_to(s, 0, NULL, NULL, 0);
+	hw_client *b = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(a, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	CHECK_EQ(hw_client_open(b, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	CHECK(udp_pair_packed(s, NULL), "UDP pair did not arrive before shutdown");
+	hw_server_free(s);
+	hw_client_free(a);
+	hw_client_free(b);
+}
+
+// A stopped destination cannot run its inbox task. Its reserved connection remains in that inbox
+// until hw_server_free reclaims it, rather than being lost between two workers' conns lists.
+static void test_udp_rehome_shutdown_in_flight(void) {
+	hw_server *s = small_server(2);
+	hw_client *a = connect_to(s, 0, NULL, NULL, 0);
+	hw_client *b = connect_to(s, 0, NULL, NULL, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(a, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	worker_view v[2];
+	for (int t = 0; t < 500; t++) {
+		worker_view_get(s, 0, &v[0]);
+		worker_view_get(s, 1, &v[1]);
+		if (v[0].placed + v[1].placed == 1) break;
+		usleep(10000);
+	}
+	CHECK_EQ(v[0].placed + v[1].placed, 1);
+	int target = v[0].placed ? 0 : 1;
+	int source = !target;
+	hw_loop_stop(s->workers[target].loop);
+	int stopped = 0;
+	for (int t = 0; t < 500; t++) {
+		hw_stats_worker ws[2];
+		CHECK_EQ(hw_server_stats_workers(s, ws, 2), 2);
+		if (ws[target].state == HW_WORKER_STOPPED) {
+			stopped = 1;
+			break;
+		}
+		usleep(10000);
+	}
+	CHECK(stopped, "destination worker did not stop");
+
+	CHECK_EQ(hw_client_open(b, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	for (int t = 0; t < 500; t++) {
+		if (worker_placement(&s->workers[target]) == worker_place_word(2, 2) &&
+		    worker_placement(&s->workers[source]) == 0) {
+			break;
+		}
+		usleep(10000);
+	}
+	CHECK_EQ(worker_placement(&s->workers[target]), worker_place_word(2, 2));
+	CHECK_EQ(worker_placement(&s->workers[source]), 0);
+	hw_server_free(s); // the destination's inbox still holds b
+	hw_client_free(a);
+	hw_client_free(b);
+}
+
 // The workers' listeners are an SO_REUSEPORT group, which a socket of the same user could join: a
 // second server on a port the first holds must fail to start, not take a share of its accepts.
 static void test_port_not_shared(void) {
@@ -1841,6 +2288,14 @@ int main(void) {
 	RUN(test_webclient_wisp_url);
 	RUN(test_connection_counts);
 	RUN(test_connections_spread);
+	RUN(test_udp_rehome_coalesced);
+	RUN(test_udp_no_rehome_after_tcp);
+	RUN(test_udp_no_rehome_one_worker);
+	RUN(test_udp_rehome_reservation_races);
+	RUN(test_udp_rehome_drain_ordering);
+	RUN(test_udp_rehome_drain_reservation);
+	RUN(test_udp_rehome_shutdown);
+	RUN(test_udp_rehome_shutdown_in_flight);
 	RUN(test_worker_liveness);
 	RUN(test_drain);
 	RUN(test_drain_deadline);

@@ -474,10 +474,15 @@ static void beat_cb(hw_loop *loop, void *ud) {
 // fewer; otherwise it gives the descriptor, still untouched, to the one with the fewest. The
 // connection is created on the loop that receives it and belongs to that loop from then on, so
 // nothing about who may touch a connection changes: only a descriptor and an address cross.
+//
+// A connection re-homed for its first UDP stream (server_udp_home) goes through the same inbox,
+// as the hw_conn itself: the worker that had it has taken it off its loop first, and the post is
+// what makes everything that worker wrote to it visible here.
 typedef struct hw_handoff {
 	struct hw_handoff *next;
 	int fd;
 	struct sockaddr_storage peer;
+	hw_conn *conn; // a connection re-homed here, or NULL for a descriptor just accepted
 } hw_handoff;
 
 // Loop thread of the receiving worker.
@@ -489,9 +494,34 @@ static void inbox_task(hw_loop *loop, void *ud) {
 	pthread_mutex_unlock(&w->inbox_lock);
 	while (h) {
 		hw_handoff *next = h->next;
-		conn_accept(w, h->fd, (struct sockaddr *)&h->peer);
+		if (h->conn) {
+			conn_arrive(w, h->conn);
+		} else {
+			conn_accept(w, h->fd, (struct sockaddr *)&h->peer);
+		}
 		free(h);
 		h = next;
+	}
+}
+
+// After the workers have stopped: a connection still on its way here becomes one of this worker's,
+// so that shutdown frees it with the rest (it still holds its slots in the shared limiters).
+static void inbox_reclaim(hw_worker *w) {
+	hw_handoff **p = &w->inbox;
+	while (*p) {
+		hw_handoff *h = *p;
+		if (!h->conn) {
+			p = &h->next;
+			continue;
+		}
+		*p = h->next;
+		hw_conn *c = h->conn;
+		c->w = w;
+		c->lprev = NULL;
+		c->lnext = w->conns;
+		if (w->conns) w->conns->lprev = c;
+		w->conns = c;
+		free(h);
 	}
 }
 
@@ -507,12 +537,9 @@ static void inbox_drop(hw_worker *w) {
 	}
 }
 
-// 1 when `to` has the connection (its load already counts it), 0 when it could not be given.
-static int hand_off(hw_worker *to, int fd, const struct sockaddr_storage *peer) {
-	hw_handoff *h = malloc(sizeof(*h));
-	if (!h) return 0;
-	h->fd = fd;
-	h->peer = *peer;
+// 1 when `to` has h, 0 when it could not be posted (h is freed then; one an earlier task has
+// taken meanwhile counts as given).
+static int inbox_push(hw_worker *to, hw_handoff *h) {
 	pthread_mutex_lock(&to->inbox_lock);
 	h->next = to->inbox;
 	to->inbox = h;
@@ -533,13 +560,64 @@ static int hand_off(hw_worker *to, int fd, const struct sockaddr_storage *peer) 
 	return taken;
 }
 
+// 1 when `to` has the connection (its load already counts it), 0 when it could not be given.
+static int hand_off(hw_worker *to, int fd, const struct sockaddr_storage *peer) {
+	hw_handoff *h = malloc(sizeof(*h));
+	if (!h) return 0;
+	h->fd = fd;
+	h->peer = *peer;
+	h->conn = NULL;
+	return inbox_push(to, h);
+}
+
+int server_hand_conn(hw_worker *to, hw_conn *c) {
+	hw_handoff *h = calloc(1, sizeof(*h));
+	if (!h) return 0;
+	h->fd = -1;
+	h->conn = c;
+	return inbox_push(to, h);
+}
+
+// UDP connections two to a worker, TCP ones one each.
+//
+// Least-loaded placement gives each of eight connections a worker of its own, which is what a
+// TCP connection wants: packed two to a worker, eight connections of 4 bulk streams lost 11% of
+// their throughput and eight churning ones 11% of their streams per second (bench host,
+// 2026-11-21). A connection of UDP datagrams is the other way round: alone on a worker it wakes
+// it for a few datagrams at a time, and packed two to a worker eight connections of 32 datagrams
+// in flight took 13% less CPU per byte at the same rate. Which kind a connection is is known
+// only at its first stream, so that is when it is placed again (conn.c, "Re-homing a UDP
+// connection"): one whose first stream is UDP joins a worker whose one connection is such a
+// connection, and otherwise stays and is the one the next joins. One that opened anything else
+// first is never moved.
+hw_worker *server_udp_home(hw_worker *self) {
+	hw_server *s = self->server;
+	for (int i = 0; i < s->nworkers; i++) {
+		hw_worker *t = &s->workers[i];
+		if (t == self) continue;
+		// Taken only while that one UDP connection is all it has. The comparison and both
+		// reservations are one RMW: the old UDP connection closing and a TCP one arriving cannot
+		// slip between a UDP-count observation and the load CAS. The same nonzero reservation
+		// keeps drain_tick from calling this worker drained before the handoff reaches its inbox.
+		uint64_t place = worker_placement(t);
+		if (worker_udp_reserve(t, place)) return t;
+	}
+	atomic_fetch_add(&self->placement, HW_WORKER_UDP_ONE);
+	return NULL;
+}
+
+void server_udp_home_undo(hw_worker *self, hw_worker *to) {
+	atomic_fetch_sub(&to->placement, HW_WORKER_UDP_PAIR);
+	atomic_fetch_add(&self->placement, HW_WORKER_UDP_ONE);
+}
+
 // The worker with the fewest connections, `self` when none has fewer than it.
 static hw_worker *least_loaded(hw_worker *self) {
 	hw_server *s = self->server;
 	hw_worker *best = self;
-	int low = atomic_load_explicit(&self->load, memory_order_relaxed);
+	int low = worker_load(self);
 	for (int i = 0; i < s->nworkers && low > 0; i++) {
-		int load = atomic_load_explicit(&s->workers[i].load, memory_order_relaxed);
+		int load = worker_load(&s->workers[i]);
 		if (load < low) {
 			low = load;
 			best = &s->workers[i];
@@ -578,11 +656,11 @@ static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		// Draining, this is the last of a listener's backlog: kept here, never handed to a worker
 		// that may have drained already.
 		hw_worker *to = atomic_load(&w->server->draining) ? w : least_loaded(w);
-		atomic_fetch_add(&to->load, 1);
+		atomic_fetch_add(&to->placement, HW_WORKER_LOAD_ONE);
 		if (to != w && hand_off(to, cfd, &ss)) continue;
 		if (to != w) {
-			atomic_fetch_sub(&to->load, 1);
-			atomic_fetch_add(&w->load, 1);
+			atomic_fetch_sub(&to->placement, HW_WORKER_LOAD_ONE);
+			atomic_fetch_add(&w->placement, HW_WORKER_LOAD_ONE);
 		}
 		conn_accept(w, cfd, (struct sockaddr *)&ss);
 	}
@@ -675,7 +753,11 @@ static void drain_tick(hw_loop *loop, void *ud) {
 	pthread_mutex_lock(&w->inbox_lock);
 	int pending = w->inbox != NULL; // handed over before the other worker's listener closed
 	pthread_mutex_unlock(&w->inbox_lock);
-	if (w->conns || pending) return;
+	// A re-homed connection is counted at reservation, before its inbox entry exists. Until its
+	// arrival or the fallback releases that count, this worker is not empty even with neither a
+	// conns entry nor an inbox entry yet. Marking DRAINED is the placement word's exact 0->BIT CAS,
+	// so a reservation either wins first and this fails, or sets the bit and fails itself.
+	if (!worker_drain_mark(w, pending)) return;
 	hw_loop_cancel_timer(loop, w->drain_tmr);
 	w->drain_tmr = NULL;
 	atomic_store(&w->state, HW_WORKER_DRAINED);
@@ -1523,6 +1605,7 @@ void hw_server_free(hw_server *s) {
 	// their connections are then ordinary ones without a socket.
 	for (int i = 0; i < s->nworkers; i++) wt_worker_free(&s->workers[i]);
 	for (int i = 0; i < s->nworkers; i++) {
+		inbox_reclaim(&s->workers[i]);
 		while (s->workers[i].conns) conn_shutdown_free(s->workers[i].conns);
 	}
 	hw_resolver_free(s->resolver);
@@ -1612,7 +1695,7 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 			hist_sum(&o->tcp_first_byte, &ws->tun[t].tcp_first);
 			hist_sum(&o->udp_first_byte, &ws->tun[t].udp_first);
 		}
-		int load = atomic_load(&s->workers[i].load);
+		int load = worker_load(&s->workers[i]);
 		uint64_t n = load > 0 ? (uint64_t)load : 0;
 		if (n < out->worker_connections_min) out->worker_connections_min = n;
 		if (n > out->worker_connections_max) out->worker_connections_max = n;
@@ -1695,7 +1778,7 @@ int hw_server_stats_workers(const hw_server *s, hw_stats_worker *out, int cap) {
 		memset(o, 0, sizeof(*o));
 		o->index = i;
 		o->state = atomic_load(&w->state);
-		int load = atomic_load(&w->load);
+		int load = worker_load(w);
 		o->connections = load > 0 ? (uint64_t)load : 0;
 		o->streams = atomic_load_explicit(&w->beat_streams, memory_order_relaxed);
 		o->bytes_in = atomic_load(&w->bytes_in);

@@ -545,23 +545,46 @@ it, and on macOS, where that takes a second call, the child closes everything ab
 
 ## Concurrency model (do not regress)
 
-- One `hw_loop` per worker thread. Every `hw_conn` and `hw_stream` belongs to the loop it was
-  created on and is only ever touched from that thread. The only cross-thread paths are
+- One `hw_loop` per worker thread. Every `hw_conn` and `hw_stream` belongs to one loop at a time
+  and is only ever touched from that thread. The only cross-thread paths are
   `hw_loop_post()` (resolver completions, eventfd-woken), a worker's inbox of accepted
-  descriptors (below) and the `_Atomic` counters in
+  descriptors and quiescent re-homed connections (below) and the `_Atomic` counters in
   `hw_server` and `hw_worker` (the per-packet byte counters live in the worker so no cache line
   is written by two threads; `hw_server_stats_get` sums them). Do not add a mutex to the data path; if a design needs one, it is the wrong design.
 - **Placement.** The kernel deals connections to the workers' listeners by a hash, which is even
   over thousands and lumpy over a handful: 8 connections on 16 workers usually put two on one
   worker, and those two share a core for as long as they live (on the bench VM the churn row
   ran on 6 saturated workers instead of 8). So `accept_cb` keeps a connection only if no worker
-  has fewer (`least_loaded`, by `hw_worker.load`); otherwise `hand_off` puts the untouched
-  descriptor and peer address in the target's inbox and posts `inbox_task`, and the `hw_conn` is
-  created on the loop that receives it. `load` is raised by the accepting thread before the
-  hand-off, so a burst accepted in one pass is spread, and lowered in `conn_release`. Only a
-  descriptor ever crosses threads; never hand over a connection that exists, and never read
-  another worker's fields besides `load` (and the heartbeat's atomics, which only the stats and
-  the watchdog read). `test_connections_spread` holds it. The group is this
+  has fewer (`least_loaded`, by the low half of `hw_worker.placement`); otherwise `hand_off` puts
+  the untouched descriptor and peer address in the target's inbox and posts `inbox_task`, and the
+  `hw_conn` is created on the loop that receives it. The count is raised by the accepting thread
+  before the hand-off, so a burst accepted in one pass is spread, and lowered in `conn_release`.
+  An accepted connection crosses only as a descriptor; never read another worker's fields besides
+  `placement` (and the heartbeat's atomics, which only the stats and the watchdog read).
+  `test_connections_spread` holds it.
+- **First-UDP re-homing** is the one exception to descriptor-only hand-off, and only at the safe
+  point in `conn_read`: a WebSocket with no stream, timer, auth request, partial large frame or
+  fragmented message, pipe, queued write or armed write may move on its first UDP CONNECT. Its fd
+  and conns-list entry are removed, the old worker's flush list is unlinked, the CONNECT is copied
+  and the rest of `rbuf` goes with it; the new worker registers the fd and handles that CONNECT
+  before the buffered remainder. A connection whose first CONNECT was TCP never moves, one worker
+  has nowhere to move to, and a WebTransport session never moves (its connection ID steers its
+  datagrams). `placement` packs total load in its low 32 bits, UDP-classified load in bits 32..62
+  and DRAINED in bit 63: `worker_udp_reserve` compares exactly (1,1) and reserves (2,2) in one CAS,
+  so accept, close and another migration cannot split the decision from the reservation. A
+  successful hand-off drops only the source's total count; the destination keeps both reserved
+  counts until release. A failed hand-off rolls both back and classifies the source instead.
+  `worker_drain_mark` checks conns and the inbox, then changes the same word from exactly 0 to the
+  DRAINED bit: reservation winning first makes that CAS fail, and DRAINED winning first makes the
+  exact (1,1) reservation fail. The state store and the drained count happen only after that CAS;
+  readers mask the bit out of the UDP count. Ten paired rounds on 2026-11-24
+  (`/root/perf-2026-11-24/rehome-ab10`) put two UDP connections on a worker: 8 connections of 32
+  datagrams gained about 2% throughput and 11% server efficiency against the control (10 of 10 on
+  efficiency) and about 5% throughput against finalwisp (10 of 10). The 32-in-flight row, 256 in
+  flight, UDP round trip, `native-8x4`, `native-10` and churn stayed within 1%.
+  `test_udp_rehome_coalesced`, `test_udp_rehome_reservation_races`, `test_udp_rehome_drain_ordering`,
+  `test_udp_rehome_drain_reservation` and the two shutdown cases hold this.
+  The group is this
   server's alone: any socket of the same user could join it, so the first listener is preceded
   by a plain one bound once and closed (`listen_first`; for WebTransport's UDP group
   `udp_bind_first`), which a port any socket holds refuses, and a second server on it fails to

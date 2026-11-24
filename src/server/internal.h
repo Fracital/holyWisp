@@ -185,12 +185,15 @@ typedef struct hw_worker {
 	struct hw_stream *keepalive_new[2];
 	int keepalive_cur;
 	uint64_t accept_warn_ms; // when "out of file descriptors" was last logged
-	// Placement of new connections (server.c, "Which worker gets a connection"). `load` is the
-	// connections given to this worker and not yet freed: raised by whichever worker accepted,
-	// lowered here, read by every worker that has one to place. The inbox holds connections
-	// another worker accepted for this one until this loop takes them; nothing else of a worker
-	// is touched from outside its thread.
-	_Atomic int load;
+	// Placement of new connections (server.c, "Which worker gets a connection"). The low 32 bits
+	// are the connections given to this worker and not yet freed; bits 32..62 are the ones whose
+	// first stream was UDP. Both are raised by whichever worker accepts or re-homes, lowered here,
+	// and read by every worker that has one to place. One word makes "one UDP connection and
+	// nothing else" a single CAS, never two observations that a close and an accept can split. Bit
+	// 63 is DRAINED: drain sets it with the same word's 0->DRAIN_BIT CAS, so a reservation and a
+	// drain cannot both win. The inbox holds connections another worker accepted or re-homed for
+	// this one until this loop takes them; nothing else of a worker is touched from outside it.
+	_Atomic uint64_t placement;
 	pthread_mutex_t inbox_lock;
 	struct hw_handoff *inbox;
 	// Liveness (hw_server_stats_workers). The heartbeat (server.c, HEARTBEAT_MS) writes the first
@@ -206,6 +209,44 @@ typedef struct hw_worker {
 	wt_worker *wt;       // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
+
+#define HW_WORKER_LOAD_ONE  UINT64_C(1)
+#define HW_WORKER_UDP_ONE   (UINT64_C(1) << 32)
+#define HW_WORKER_UDP_PAIR  (HW_WORKER_LOAD_ONE | HW_WORKER_UDP_ONE)
+#define HW_WORKER_UDP_MASK  UINT64_C(0x7fffffff00000000)
+#define HW_WORKER_DRAIN_BIT (UINT64_C(1) << 63)
+
+static inline uint64_t worker_place_word(uint32_t load, uint32_t udp) {
+	return (uint64_t)load | (uint64_t)udp << 32;
+}
+
+static inline uint64_t worker_placement(const hw_worker *w) {
+	return atomic_load_explicit(&w->placement, memory_order_relaxed);
+}
+
+static inline int worker_load(const hw_worker *w) {
+	return (int)(uint32_t)worker_placement(w);
+}
+
+static inline uint32_t worker_udp_count(uint64_t place) {
+	return (uint32_t)((place & HW_WORKER_UDP_MASK) >> 32);
+}
+
+// Reserve a second UDP connection from a snapshot of exactly one connection, that one UDP. A
+// stale snapshot fails here even if load and UDP load have since changed in different operations.
+static inline int worker_udp_reserve(hw_worker *w, uint64_t observed) {
+	if (observed != worker_place_word(1, 1)) return 0;
+	return atomic_compare_exchange_strong(&w->placement, &observed, worker_place_word(2, 2));
+}
+
+// Loop thread of w (or a test before the workers start): mark DRAINED only if no live or reserved
+// connection remains. The exact CAS orders this against worker_udp_reserve: whichever changes the
+// word first makes the other's expected value fail. A second call after DRAINED also fails.
+static inline int worker_drain_mark(hw_worker *w, int inbox_pending) {
+	if (w->conns != NULL || inbox_pending) return 0;
+	uint64_t empty = 0;
+	return atomic_compare_exchange_strong(&w->placement, &empty, HW_WORKER_DRAIN_BIT);
+}
 
 enum proxy_kind {
 	PROXY_NONE = 0,
@@ -484,6 +525,14 @@ typedef struct hw_conn {
 	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
 	struct sockaddr_storage peer_addr;
 	struct hw_conn *lprev, *lnext; // worker->conns list
+	// Re-homing (conn.c): placed for its first stream, counted in the UDP half of its worker's
+	// placement word (its first stream was UDP), and while a move is under way the worker it goes
+	// to and the CONNECT that worker handles first.
+	int placed;
+	int udp_counted;
+	struct hw_worker *move_to;
+	uint8_t *move_pkt;
+	size_t move_len;
 } hw_conn;
 
 enum stream_state {
@@ -593,6 +642,18 @@ static inline int conn_stream_paused(const hw_conn *c, const hw_stream *s) {
 
 // conn.c
 void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer);
+// Loop thread of w: a connection another worker re-homed here (server_hand_conn) arrives.
+void conn_arrive(hw_worker *w, hw_conn *c);
+
+// server.c: where a connection whose first stream is UDP, on `self`, should live. The worker it
+// should move to, with both halves of its placement word already raised for it; NULL to stay,
+// with self's UDP half raised instead. server_udp_home_undo takes back a move that could not be
+// made.
+hw_worker *server_udp_home(hw_worker *self);
+void server_udp_home_undo(hw_worker *self, hw_worker *to);
+// Gives a connection that is already off its loop to `to`'s inbox (conn_arrive runs there). 1 when
+// `to` has it, 0 when it could not be given and the caller still owns it.
+int server_hand_conn(hw_worker *to, hw_conn *c);
 
 // conn.c, for wt_listener.c: the WebTransport side of a connection.
 // A connection for a WebTransport CONNECT from peer (the UDP address: no proxy header is ever

@@ -81,7 +81,8 @@ static void conn_unlink(hw_conn *c) {
 }
 
 static void conn_release(hw_conn *c) {
-	atomic_fetch_sub(&c->w->load, 1);
+	atomic_fetch_sub(&c->w->placement, HW_WORKER_LOAD_ONE | (c->udp_counted ? HW_WORKER_UDP_ONE : 0));
+	free(c->move_pkt);
 	hw_buf_free(&c->rbuf);
 	hw_buf_free(&c->wbuf);
 	free(c->marks);
@@ -143,7 +144,7 @@ static void conn_head_done(hw_conn *c) {
 void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	hw_conn *c = calloc(1, sizeof(*c));
 	if (!c) {
-		atomic_fetch_sub(&w->load, 1);
+		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
 		return;
 	}
@@ -168,7 +169,7 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 		(void)r;
 		HW_DEBUG("conn", "%s: refused, too many connections still in their HTTP head", c->peer);
 		HW_STAT_INC(w->server, refused_connection_limit);
-		atomic_fetch_sub(&w->load, 1);
+		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
 		free(c);
 		return;
@@ -182,7 +183,7 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	if (hw_loop_add_fd(w->loop, fd, HW_EV_READ, conn_io_cb, c) != 0) {
 		HW_WARN("conn", "%s: cannot watch fd: %s", c->peer, strerror(errno));
 		conn_head_done(c);
-		atomic_fetch_sub(&w->load, 1);
+		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
 		free(c);
 		return;
@@ -1829,6 +1830,115 @@ static void handle_credit(hw_conn *c, const hw_wisp_packet *p) {
 	if (!conn_stream_paused(c, s)) stream_resume(s); // a parked one goes on when its pipe drains
 }
 
+// ---- Re-homing a UDP connection
+//
+// A connection is placed once more at its first stream, when it is known whether it is a UDP one
+// (the policy and its numbers are server_udp_home's). The CONNECT that decides it is not handled
+// here but copied; once the pass over the read buffer has stopped behind it, the connection is
+// taken off this loop and given to the other worker, which registers its socket and handles that
+// CONNECT first, then the rest of the buffer. Of a connection, only its socket's registration,
+// its place on the conns list and the flush list, its timers and the load counts are its worker's
+// (everything else it touches is process-wide or reached through c->w when used), so it moves
+// only where none of those holds anything a move would have to carry: no stream, no timer (the
+// handshake's or the bandwidth pause's), no password check under way, no pipe, nothing queued
+// toward the client, and no fragmented message or streaming DATA frame under way. An incomplete
+// ordinary following frame is fine: its bytes stay in rbuf and parsing resumes on the new loop.
+// What can pass waits for the next CONNECT; a connection whose first stream is not UDP is never
+// moved, and nor is a WebTransport session (its datagrams are steered to its worker by connection
+// ID).
+static void flush_unlink(hw_conn *c) {
+	if (!c->flush_queued) return;
+	for (hw_conn **p = &c->w->flush_head; *p; p = &(*p)->flush_next) {
+		if (*p == c) {
+			*p = c->flush_next;
+			break;
+		}
+	}
+	c->flush_queued = 0;
+	c->flush_next = NULL;
+}
+
+// 1 when the CONNECT p (whole packet `data`) is not to be handled now: it is going to another
+// worker with the connection (c->move_to, which conn_read acts on), or the connection is closing.
+static int conn_rehome_due(hw_conn *c, const hw_wisp_packet *p, const uint8_t *data, size_t len) {
+	if (c->placed || c->wt || c->fd < 0 || c->w->server->nworkers < 2) return 0;
+	if (p->stream_id == 0 || p->payload_len < 1 || !c->w->server->cfg.allow_udp) return 0;
+	if (p->payload[0] != HW_STREAM_UDP || hw_map_count(&c->streams) > 0) {
+		c->placed = 1; // not a UDP connection, or not only one: it stays where it is
+		return 0;
+	}
+	if (c->auth_req || c->handshake_timer || c->throttle_timer || c->throttled || c->frag_active || c->pt_left ||
+	    c->mark_count || c->pipes_held) {
+		return 0;
+	}
+	if (hw_buf_avail(&c->wbuf) || hw_buf_avail(&c->pri)) conn_flush(c);
+	if (c->closing) return 1; // nothing is opened for a connection that is going
+	if (hw_buf_avail(&c->wbuf) || hw_buf_avail(&c->pri) || c->write_armed) return 0;
+	uint8_t *copy = malloc(len);
+	if (!copy) return 0;
+	c->placed = 1;
+	c->udp_counted = 1;
+	hw_worker *to = server_udp_home(c->w);
+	if (!to) {
+		free(copy);
+		return 0;
+	}
+	memcpy(copy, data, len);
+	flush_unlink(c);
+	c->move_to = to;
+	c->move_pkt = copy;
+	c->move_len = len;
+	return 1;
+}
+
+static void handle_message(hw_conn *c, const uint8_t *data, size_t len);
+static void conn_process(hw_conn *c);
+
+// Loop thread of the worker the connection now belongs to: the CONNECT it was moved for, then
+// whatever the client sent behind it.
+static void conn_resume(hw_conn *c) {
+	uint8_t *pkt = c->move_pkt;
+	size_t len = c->move_len;
+	c->move_pkt = NULL;
+	c->move_len = 0;
+	handle_message(c, pkt, len);
+	free(pkt);
+	if (!c->closing) conn_process(c);
+	if (!c->closing) conn_apply_events(c);
+}
+
+// conn_read, with nothing of the connection's on the stack below it.
+static void conn_rehome(hw_conn *c) {
+	hw_worker *from = c->w, *to = c->move_to;
+	c->move_to = NULL;
+	hw_loop_del_fd(from->loop, c->fd);
+	conn_unlink(c);
+	c->w = to;
+	if (server_hand_conn(to, c)) {
+		atomic_fetch_sub(&from->placement, HW_WORKER_LOAD_ONE); // c is the other worker's now: never touched here again
+		HW_DEBUG("conn", "worker %d: UDP connection moved to worker %d", from->index, to->index);
+		return;
+	}
+	// Not given: it stays, and is this worker's UDP connection instead.
+	c->w = from;
+	server_udp_home_undo(from, to);
+	conn_arrive(from, c);
+}
+
+void conn_arrive(hw_worker *w, hw_conn *c) {
+	c->w = w;
+	c->lprev = NULL;
+	c->lnext = w->conns;
+	if (w->conns) w->conns->lprev = c;
+	w->conns = c;
+	if (hw_loop_add_fd(w->loop, c->fd, HW_EV_READ, conn_io_cb, c) != 0) {
+		HW_WARN("conn", "%s: cannot watch fd: %s", c->peer, strerror(errno));
+		conn_close(c);
+		return;
+	}
+	conn_resume(c);
+}
+
 static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 	hw_wisp_packet p;
 	if (hw_wisp_parse(data, len, &p) != 0) return; // runt packet: ignored, like other servers do
@@ -1866,6 +1976,7 @@ static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 		break;
 	}
 	case HW_WISP_CONNECT:
+		if (conn_rehome_due(c, &p, data, len)) return; // handled by the worker it goes to
 		handle_connect(c, &p);
 		break;
 	case HW_WISP_CLOSE: {
@@ -2007,6 +2118,7 @@ static int ws_frames(hw_conn *c) {
 		}
 		if (c->closing) return 0;
 		hw_buf_consume(&c->rbuf, total);
+		if (c->move_to) return 0; // the rest is read on the worker it goes to
 	}
 	return 0;
 }
@@ -2064,6 +2176,10 @@ static void conn_read(hw_conn *c) {
 		c->heard = 1;
 		conn_process(c);
 		if (c->closing) return;
+		if (c->move_to) {
+			conn_rehome(c);
+			return;
+		}
 		if (head && (size_t)n == room) continue; // more of the head, or frames behind it
 		if ((size_t)n == room) {
 			// The client is sending faster than one read takes: offer more room next time, so a
@@ -2134,7 +2250,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->lnext = w->conns;
 	if (w->conns) w->conns->lprev = c;
 	w->conns = c;
-	atomic_fetch_add(&w->load, 1);
+	atomic_fetch_add(&w->placement, HW_WORKER_LOAD_ONE);
 	atomic_fetch_add(&w->server->connections_total, 1);
 	atomic_fetch_add(&w->server->connections_active, 1);
 	return c;

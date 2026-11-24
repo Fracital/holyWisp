@@ -20,6 +20,7 @@
 
 #include "credit_cases.h"
 #include "ext_cases.h"
+#include "server/internal.h"
 #include "test.h"
 
 #include <errno.h>
@@ -412,6 +413,51 @@ static void test_v2_handshake(void) {
 	wait_sessions_gone(g_server, 5000);
 }
 
+// A WebTransport session is steered by connection ID, so even its first UDP CONNECT leaves the
+// connection unplaced and outside the WebSocket UDP-packing counters. Inspect it on its own loop.
+typedef struct {
+	_Atomic int done;
+	uint64_t placement;
+	int sessions, placed, moving;
+} wt_home_view;
+
+typedef struct {
+	hw_worker *worker;
+	wt_home_view *view;
+} wt_home_req;
+
+static void wt_home_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	wt_home_req *req = ud;
+	wt_home_view *v = req->view;
+	v->placement = worker_placement(req->worker);
+	for (hw_conn *c = req->worker->conns; c; c = c->lnext) {
+		if (!c->wt) continue;
+		v->sessions++;
+		v->placed += c->placed;
+		v->moving += c->move_to != NULL;
+	}
+	atomic_store_explicit(&v->done, 1, memory_order_release);
+}
+
+static void wt_home_get(hw_server *s, int index, wt_home_view *v) {
+	memset(v, 0, sizeof(*v));
+	wt_home_req req = {.worker = &s->workers[index], .view = v};
+	CHECK_EQ(hw_loop_post(req.worker->loop, wt_home_cb, &req), 0);
+	for (int i = 0; i < 500 && !atomic_load_explicit(&v->done, memory_order_acquire); i++) usleep(10000);
+	CHECK(atomic_load_explicit(&v->done, memory_order_acquire), "worker snapshot timed out");
+}
+
+static void wt_udp_not_rehomed(hw_server *s) {
+	wt_home_view v[2];
+	wt_home_get(s, 0, &v[0]);
+	wt_home_get(s, 1, &v[1]);
+	CHECK_EQ(v[0].sessions + v[1].sessions, 1);
+	CHECK_EQ(v[0].placed + v[1].placed, 0);
+	CHECK_EQ(v[0].moving + v[1].moving, 0);
+	CHECK_EQ(worker_udp_count(v[0].placement) + worker_udp_count(v[1].placement), 0);
+}
+
 // UDP stream DATA travels as QUIC datagrams both ways; a datagram may be lost, so a few tries.
 static void test_udp_datagram_echo(void) {
 	hw_client *c = wt_connect(g_server, NULL);
@@ -449,6 +495,7 @@ static void test_udp_datagram_echo(void) {
 		}
 	}
 	CHECK(echoed, "a large datagram came back");
+	wt_udp_not_rehomed(g_server);
 	hw_client_free(c);
 	wait_sessions_gone(g_server, 5000);
 }

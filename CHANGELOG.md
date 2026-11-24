@@ -10,6 +10,9 @@ heading to the version and the date.
 
 ## Unreleased
 
+- A connection whose first stream is UDP moves onto a worker that already holds one such
+  connection, so UDP connections pack two to a worker. TCP connections stay least-loaded. A
+  WebTransport session does not move.
 - WebTransport relaying uses VAES/VPCLMULQDQ AES-128-GCM on x86-64 CPUs that have it, with the
   portable and AES-NI paths retained, and seals stream data straight from QUIC's send buffer.
 - UDP receive buffers have per-connection, per-IP and server-wide budgets, and UDP batching and
