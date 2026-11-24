@@ -718,6 +718,13 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   not reopen it without a different hypothesis. Edge-triggered remote parking and its low-watermark
   variants lost `native-8x4` by about 6%, and cost `native-10-1m`, `native-8x4` or `wispjs-5x10`
   5 to 9% across three screens; permanent lowat cost wisp-js 12 to 40% efficiency. Do not ship it.
+  UDP GSO toward the remote, only once a batch holds at least 16 datagrams, was measured for 10
+  paired rounds on 2026-11-24 (`/root/perf-2026-11-24/gso-x4-ab10`). The 8-connection row gained
+  about 3% throughput and 9% efficiency against the control and against finalwisp, and 256 in
+  flight was about 2% ahead of finalwisp. 32 in flight lost about 2% against the control (4 of 10
+  pairs ahead). `native-1` and `wispjs-10` were down on absolute medians too. Not kept. An earlier
+  four-pair "+5.2%" was the median of pair ratios, not the ratio of the medians (that ratio was
+  0.98), and one 32-in-flight pair had fallen by about half.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
