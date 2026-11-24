@@ -730,7 +730,11 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   and cost `native-10` about 6% (2 of 10). The yield stays as it is. In that same run the control
   was still behind C++23 on `native-1` (10 of 10, about 6% on the paired ratio) and behind
   finalwisp on `native-10-1m` (9 of 10, about 8%) and `wispjs-10` (8 of 10, about 7%). `native-10`
-  and `wispjs-5x10` beat finalwisp. `native-8x4` was a tie.
+  and `wispjs-5x10` beat finalwisp. `native-8x4` was a tie. Raising `upload-window` from 8 MiB to
+  80 MiB (10 paired rounds, 2026-11-24, `/root/perf-2026-11-24/upwin80-ab10`) did not move
+  `native-10-1m` against the control (paired 1.012, 6 of 10) and left it behind finalwisp on every
+  pair. It cost `wispjs-10` about 8%, `native-10` about 17% and `wispjs-5x10` about 23%. The 8 MiB
+  window stays.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
