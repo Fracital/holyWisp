@@ -1543,6 +1543,12 @@ typedef struct {
 	size_t off, have;
 } raw_ws;
 
+// What is left of the buffer, written so that the compiler sees it is never more than the buffer:
+// GCC 15's fortified read() refused `sizeof(r->buf) - r->have` as possibly 16388 bytes or more.
+static size_t raw_ws_room(const raw_ws *r) {
+	return r->have < sizeof(r->buf) ? sizeof(r->buf) - r->have : 0;
+}
+
 static void raw_ws_open(raw_ws *r, hw_server *s) {
 	memset(r, 0, sizeof(*r));
 	r->fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1569,7 +1575,7 @@ static void raw_ws_open(raw_ws *r, hw_server *s) {
 		struct pollfd pfd = {.fd = r->fd, .events = POLLIN};
 		CHECK(poll(&pfd, 1, 100) >= 0, "poll: %s", strerror(errno));
 		if (pfd.revents) {
-			ssize_t got = read(r->fd, r->buf + r->have, sizeof(r->buf) - r->have);
+			ssize_t got = read(r->fd, r->buf + r->have, raw_ws_room(r));
 			CHECK(got > 0, "read upgrade: %s", strerror(errno));
 			r->have += (size_t)got;
 		}
@@ -1603,7 +1609,7 @@ static void raw_ws_next(raw_ws *r, hw_wisp_packet *out) {
 		int pr = poll(&pfd, 1, 100);
 		CHECK(pr >= 0, "poll: %s", strerror(errno));
 		if (pr > 0) {
-			ssize_t n = read(r->fd, r->buf + r->have, sizeof(r->buf) - r->have);
+			ssize_t n = read(r->fd, r->buf + r->have, raw_ws_room(r));
 			CHECK(n > 0, "read packet: %s", strerror(errno));
 			r->have += (size_t)n;
 		}
