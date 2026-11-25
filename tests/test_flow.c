@@ -307,14 +307,15 @@ static void test_egress_frames_within_max_message(void) {
 	hw_server_free(s);
 }
 
-// Toward the client a DATA packet carries at most CONN_FRAME_MAX (conn.c) of payload, however
-// large max-message-size is: a client holds a whole WebSocket message before it can use any of
-// it, and megabyte ones made its buffer outgrow its cache. The client is told the cap as its limit
-// and fails the socket on anything larger. It reads nothing at first, so the origin's bytes pile
-// up in the server's socket and one splice could take far more than the cap.
+// Toward the client a DATA packet carries at most HW_FRAME_MAX of payload (HW_FRAME_BUSY_MAX from a
+// worker that is nearly saturated, worker_frame_cap), however large max-message-size is: a client
+// holds a whole WebSocket message before it can use any of it, and megabyte ones made its buffer
+// outgrow its cache. The client is told the larger cap as its limit and fails the socket on
+// anything past it. It reads nothing at first, so the origin's bytes pile up in the server's
+// socket and one splice could take far more than the cap.
 static void test_egress_frames_capped(void) {
 	enum {
-		CAP = 128 * 1024 // CONN_FRAME_MAX
+		CAP = HW_FRAME_BUSY_MAX
 	};
 	hw_server_config def;
 	hw_server_config_defaults(&def);
@@ -1082,6 +1083,18 @@ static void test_conn_queue_pauses_reads(void) {
 	hw_server_free(s);
 }
 
+// worker_frame_cap: large frames from 75% busy, small ones under 60%, and between the two the cap
+// that is in force, so a worker near the line does not change its frames every heartbeat.
+static void test_frame_cap_follows_busy(void) {
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 400000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // 80%
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 375000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // 75%
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 350000, 500000), (size_t)HW_FRAME_MAX);           // 70%, was small
+	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 350000, 500000), (size_t)HW_FRAME_BUSY_MAX); // 70%, was large
+	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 299999, 500000), (size_t)HW_FRAME_MAX);      // under 60%
+	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 0, 0), (size_t)HW_FRAME_BUSY_MAX);           // no interval
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 600000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // over 100%
+}
+
 // stream_read_budget: a bulk stream relays four pipes' worth per read event, but two frames while
 // its client has bytes waiting that its last read event did not take (rd_backlog), so a worker
 // turns back to the client's upload instead of pulling the remote's backlog through first.
@@ -1089,9 +1102,13 @@ static void test_read_budget_yields_to_upload(void) {
 	hw_conn c;
 	hw_stream st;
 	hw_spipe p;
+	hw_worker w;
 	memset(&c, 0, sizeof(c));
 	memset(&st, 0, sizeof(st));
 	memset(&p, 0, sizeof(p));
+	memset(&w, 0, sizeof(w));
+	w.frame_max = HW_FRAME_MAX;
+	c.w = &w;
 	st.conn = &c;
 	CHECK_EQ(stream_read_budget(&st), (size_t)4 * 1024 * 1024); // no pipe yet: four of the one it asks for
 	p.size = 256 * 1024;
@@ -1199,6 +1216,7 @@ int main(void) {
 	RUN(test_upload_window);
 	RUN(test_continue_ahead_of_download);
 	RUN(test_continue_behind_own_download);
+	RUN(test_frame_cap_follows_busy);
 	RUN(test_read_budget_yields_to_upload);
 	RUN(test_download_beside_echoed_uploads);
 	return 0;

@@ -453,6 +453,36 @@ static void sweep_cb(hw_loop *loop, void *ud) {
 // one stops it, which any other thread sees as beat_ms growing old (the stats, the watchdog). On
 // the way it counts what the worker holds, which no per-packet counter needs to: one walk over
 // the worker's connections, twice a second.
+// Frames toward WebSocket clients are 384 KiB while the worker's thread is nearly saturated, and
+// 128 KiB otherwise. A worker running flat out on one connection spends its time on syscalls per
+// frame (a splice and a header send each), and larger frames halve them: on terp.db one stream
+// went 5.4% faster and ten streams 4.7% with a fixed 384 KiB cap. But that cap cost devbox's
+// 8 connections of 4 streams 7%, where each worker was under half busy and the clients were what
+// was short of CPU: there a larger frame only made each client hold more before using any of it.
+// Busy is the thread's CPU time over each heartbeat, with hysteresis so a worker near the line
+// does not flip every beat. A host short of CPU gives the thread less of it, which reads as less
+// busy, so the frames stay small there. WebTransport keeps 128 KiB (HW_WT_SCRATCH_LEN).
+#define FRAME_BUSY_ON_PCT  75
+#define FRAME_BUSY_OFF_PCT 60
+
+size_t worker_frame_cap(size_t cur, uint64_t cpu_us, uint64_t wall_us) {
+	if (wall_us == 0) return cur;
+	uint64_t pct = cpu_us * 100 / wall_us;
+	if (pct >= FRAME_BUSY_ON_PCT) return HW_FRAME_BUSY_MAX;
+	if (pct < FRAME_BUSY_OFF_PCT) return HW_FRAME_MAX;
+	return cur;
+}
+
+static void worker_frame_tick(hw_worker *w) {
+	uint64_t cpu = hw_sys_thread_cpu_us(), wall = hw_now_us();
+	if (cpu == 0) return; // no clock for it here: the frames stay as they are
+	if (w->busy_wall_us && wall > w->busy_wall_us && cpu >= w->busy_cpu_us) {
+		w->frame_max = worker_frame_cap(w->frame_max, cpu - w->busy_cpu_us, wall - w->busy_wall_us);
+	}
+	w->busy_cpu_us = cpu;
+	w->busy_wall_us = wall;
+}
+
 static void beat_cb(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
 	uint64_t now = hw_now_ms();
@@ -463,6 +493,7 @@ static void beat_cb(hw_loop *loop, void *ud) {
 	atomic_store_explicit(&w->beat_streams, streams, memory_order_relaxed);
 	atomic_store_explicit(&w->beat_queued, queued, memory_order_relaxed);
 	atomic_store_explicit(&w->beat_ms, now, memory_order_relaxed);
+	worker_frame_tick(w);
 }
 
 // Which worker gets a connection.
@@ -711,6 +742,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	w->listen_fd = -1;
 	pthread_mutex_init(&w->inbox_lock, NULL);
 	w->loop = hw_loop_new();
+	w->frame_max = HW_FRAME_MAX;
 	w->scratch = malloc(HW_READ_CHUNK);
 	if (!w->loop || !w->scratch) return -1;
 	hw_loop_set_batch_end(w->loop, conn_batch_end, w);

@@ -1376,7 +1376,7 @@ static int stream_read_udp(hw_stream *s) {
 
 size_t stream_read_budget(const hw_stream *s) {
 	const hw_conn *c = s->conn;
-	if (c->rd_backlog) return STREAM_YIELD_FRAMES * (size_t)HW_FRAME_MAX;
+	if (c->rd_backlog) return STREAM_YIELD_FRAMES * c->w->frame_max;
 	return STREAM_MAX_READS_PER_EVENT * (s->pipe ? s->pipe->size : (size_t)1024 * 1024);
 }
 

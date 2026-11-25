@@ -203,10 +203,12 @@ every test still passes, so each item has a test and a change to it needs a reas
   one packet, which the initial window leaves room for in `stream-queue-max`
   (`server_upload_credit_window`; `upload_credit_stalled_remote` in `tests/ext_cases.h`). Toward the
   client, one remote read is split into as many DATA packets as it takes (`conn_send_data`), each
-  within the negotiated size and within `CONN_FRAME_MAX` (128 KiB of payload, `frame_payload_max`
-  in `conn.c`) whatever that size allows: a client holds a whole message before it can use any of
-  it, and megabyte frames cost the client and the echo behind it 20 to 40% more per byte while
-  saving the server nothing (`test_egress_frames_capped`).
+  within the negotiated size and within the worker's frame cap (`frame_payload_max` in `conn.c`:
+  128 KiB of payload, `HW_FRAME_MAX`, or 384 KiB, `HW_FRAME_BUSY_MAX`, while the worker's thread is
+  nearly saturated; see "Measured and rejected") whatever that size allows: a client holds a whole
+  message before it can use any of it, and megabyte frames cost the client and the echo behind it
+  20 to 40% more per byte while saving the server nothing (`test_egress_frames_capped`).
+  WebTransport always gets 128 KiB.
 - **Stream credit** (`0xE2`, `stream-credit`): flow control toward the client, per stream, in
   bytes, the receive window a native socket has. On when the server's v2 INFO offered `0xE2` and
   the client's INFO names it with `initial_window(u32 LE)` (a meta under 4 bytes is no window, a
@@ -627,7 +629,7 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   pipe". `conn_flush` sends `wbuf` up to the head mark (with `MSG_MORE`), splices that payload
   from its pipe into the socket (with `SPLICE_F_MORE`, `hw_sys_splice`'s `more`, when a frame is
   queued behind it, so the payload's short last segment waits for that frame), and goes on, so frames never interleave and any number of streams can have a
-  payload queued at once. One splice takes at most a frame's payload (`CONN_FRAME_MAX`), however
+  payload queued at once. One splice takes at most a frame's payload (`frame_payload_max`), however
   large the pipe, and one read event on the stream relays up to `STREAM_MAX_READS_PER_EVENT`
   pipes' worth of bytes in as many frames as that is (the byte budget in `stream_read`), so a
   smaller frame does not mean less work per wakeup. Except while its client has more bytes waiting
@@ -761,7 +763,8 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   a saturated worker (2026-11-21, four paired rounds): the best candidate still trailed C++23 on
   `native-1` (4,036 against 4,227 MiB/s) and finalwisp on `native-10-1m` (3,570 against 3,878), and
   the other run regressed `native-10-1m` and `native-8x4` against control. Keep the 128 KiB cap; do
-  not reopen it without a different hypothesis. Edge-triggered remote parking and its low-watermark
+  not reopen it without a different hypothesis (the 384 KiB cap on the thread's CPU time, below, is
+  the one that was kept). Edge-triggered remote parking and its low-watermark
   variants lost `native-8x4` by about 6%, and cost `native-10-1m`, `native-8x4` or `wispjs-5x10`
   5 to 9% across three screens; permanent lowat cost wisp-js 12 to 40% efficiency. Do not ship it.
   UDP GSO toward the remote, only once a batch holds at least 16 datagrams, was measured for 10
@@ -804,7 +807,18 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   `native-1` (1.054, 9 of 10) and `native-10` (1.047, 9 of 10; 1.02 of C++23) but lost
   devbox's `native-8x4` (0.927, 1 of 10); 256 KiB won only terp.db's `native-10` (1.029) and
   lost devbox's `native-8x4` (0.941). The wisp-js rows did not move. One cap that wins one host
-  and loses the other is not kept; 128 KiB stays.
+  and loses the other is not kept. What is kept is 384 KiB only from a worker whose thread used 75%
+  or more of a heartbeat's wall time, back to 128 KiB under 60% (`worker_frame_cap`,
+  `hw_sys_thread_cpu_us`, read once per `beat_cb`). The rows separate cleanly on it, measured per
+  heartbeat on both hosts: `native-1` and `native-10` have medians of 84 to 86%, while
+  `native-8x4` has 31 to 38% (at most 66%) and `wispjs-5x10` 19%. So the rows that 384 KiB lost
+  never switch, and a host short of CPU gives the thread less of it and keeps the frames small. On
+  terp.db, 10 paired rounds against aac7d8e (`/root/bench-hw/busy-ab10`): `native-1` 1.030 (9 of
+  10, 1.005 of C++23) and `native-10` 1.050 (9 of 10, 1.026 of C++23), `native-10-1m` 1.017, and
+  `native-8x4` alone over 10 more rounds 1.001 (5 of 10). On devbox two runs stopped early on
+  memory pressure (`~/bench-hw/busy-ab10`, `busy-ab10b`): pooled, `native-1` 1.053 (7 of 13,
+  1.049 of C++23), `native-10` 0.995 (6 of 12, still 0.90 of C++23), and the wisp-js rows within
+  noise.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.

@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <netinet/in.h>
@@ -306,6 +307,12 @@ int hw_sys_poll_us(struct pollfd *fds, nfds_t n, int64_t timeout_us) {
 
 unsigned hw_sys_poll_resolution_us(void) {
 	return 1000;
+}
+
+uint64_t hw_sys_thread_cpu_us(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
 }
 
 typedef struct {

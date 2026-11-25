@@ -167,6 +167,10 @@ int hw_sys_poll_us(struct pollfd *fds, nfds_t n, int64_t timeout_us);
 // The unit hw_sys_poll_us keeps a timeout in: 1 (microseconds) on Linux, 1000 where it rounds up.
 unsigned hw_sys_poll_resolution_us(void);
 
+// The CPU time the calling thread has used, in microseconds, on a clock that only goes forward;
+// 0 where it cannot be read. A worker compares two readings to learn how busy its loop is.
+uint64_t hw_sys_thread_cpu_us(void);
+
 // Whether hw_sys_set_mark can work at all here.
 int hw_sys_has_mark(void);
 // Give a socket a firewall mark (Linux SO_MARK), which policy routing can send out another way:

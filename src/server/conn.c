@@ -983,10 +983,12 @@ void conn_batch_end(hw_loop *loop, void *ud) {
 	}
 }
 
-// The payload of one DATA packet toward this client: within max-message-size and CONN_FRAME_MAX.
+// The payload of one DATA packet toward this client: within max-message-size and the worker's frame
+// cap (worker_frame_cap in server.c), or CONN_FRAME_MAX for a WebTransport session.
 static size_t frame_payload_max(const hw_conn *c) {
 	size_t max = c->w->server->cfg.max_message_size - HW_WISP_HEADER_LEN;
-	if (max > CONN_FRAME_MAX) max = CONN_FRAME_MAX;
+	size_t cap = c->wt ? CONN_FRAME_MAX : c->w->frame_max;
+	if (max > cap) max = cap;
 	return max < 1 ? 1 : max;
 }
 

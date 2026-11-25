@@ -457,6 +457,12 @@ unsigned hw_sys_poll_resolution_us(void) {
 	return 1;
 }
 
+uint64_t hw_sys_thread_cpu_us(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+
 typedef struct {
 	void (*fn)(int which);
 	sigset_t set;

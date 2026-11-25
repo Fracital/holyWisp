@@ -33,6 +33,7 @@
 #define HW_STREAM_MAX_ADDRS 8                   // addresses tried per CONNECT, in resolver order
 #define HW_BATCH_MAX        64                  // DATA payloads written to one remote with a single sendmsg
 #define HW_FRAME_MAX        (128 * 1024)        // the most payload one DATA packet toward a client carries (conn.c)
+#define HW_FRAME_BUSY_MAX   (384 * 1024)        // the same, from a worker whose thread is nearly saturated
 #define HW_WT_SCRATCH_LEN   (HW_FRAME_MAX + 64) // wt_conn_scratch: one such packet with its Wisp header
 #define DRAIN_TICK_MS       100                 // how often a draining worker looks at its connections (conn_drain)
 #define DRAIN_IDLE_MS       1000 // a draining connection with no streams is closed once its client is this quiet
@@ -204,11 +205,14 @@ typedef struct hw_worker {
 	_Atomic uint64_t beat_ms;
 	_Atomic uint64_t beat_streams;
 	_Atomic uint64_t beat_queued;
-	_Atomic int state;   // enum hw_worker_state
-	uint64_t beat_due;   // when the heartbeat should next run (loop thread only)
-	hw_whist loop_lag;   // how late it did
-	hw_timer *drain_tmr; // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
-	wt_worker *wt;       // NULL without webtransport
+	_Atomic int state;     // enum hw_worker_state
+	uint64_t beat_due;     // when the heartbeat should next run (loop thread only)
+	hw_whist loop_lag;     // how late it did
+	uint64_t busy_cpu_us;  // this thread's CPU time at the last heartbeat (loop thread only)
+	uint64_t busy_wall_us; // and the time then
+	size_t frame_max;      // payload cap of a DATA packet toward a WebSocket client (beat_cb)
+	hw_timer *drain_tmr;   // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
+	wt_worker *wt;         // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
 
@@ -866,6 +870,11 @@ hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, s
 // The bytes one read event may relay from a bulk stream's remote: STREAM_MAX_READS_PER_EVENT
 // pipes' worth, or STREAM_YIELD_FRAMES frames while its client has bytes waiting (rd_backlog).
 size_t stream_read_budget(const hw_stream *s);
+
+// The DATA payload cap a worker's WebSocket clients get next (hw_worker.frame_max), from the one
+// in force (cur) and how much CPU its thread used (cpu_us) over the last wall_us: HW_FRAME_BUSY_MAX
+// from 75% busy, HW_FRAME_MAX under 60%, and cur between the two or when wall_us is 0 (server.c).
+size_t worker_frame_cap(size_t cur, uint64_t cpu_us, uint64_t wall_us);
 
 // How long a connect to sa may take: connect-timeout-ms, or family-fallback-ms while an address
 // of the other family is still to be tried.

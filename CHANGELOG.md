@@ -16,6 +16,10 @@ heading to the version and the date.
   its remote in one call, instead of one call per packet whenever the streams take turns. With
   the downloads' payloads now written together at the end of a loop pass, ten streams on one
   connection relay about 9% faster on the bench hosts.
+- A worker whose thread is nearly saturated (75% of the time or more) sends DATA frames of up to
+  384 KiB to its WebSocket clients instead of 128 KiB, which halves its syscalls per byte. One
+  stream on one connection relays 3 to 5% faster on the bench hosts. Workers with spare CPU keep
+  128 KiB frames, and WebTransport always does.
 - A connection whose first stream is UDP moves onto a worker that already holds one such
   connection, so UDP connections pack two to a worker. TCP connections stay least-loaded. A
   WebTransport session does not move.

@@ -929,6 +929,22 @@ static void test_udp_gro_then_single(void) {
 	close(tx2);
 }
 
+// hw_sys_thread_cpu_us counts the thread's own work: it grows by about the time spent spinning, and
+// hardly at all over a sleep. Windows counts in scheduler ticks (15.6 ms), so the spin is 200 ms
+// and the bounds are loose.
+static void test_thread_cpu(void) {
+	uint64_t a = hw_sys_thread_cpu_us();
+	CHECK(a > 0, "no thread CPU clock");
+	uint64_t until = hw_now_us() + 200000;
+	volatile uint64_t spin = 0;
+	while (hw_now_us() < until) spin++;
+	uint64_t b = hw_sys_thread_cpu_us();
+	CHECK(b >= a + 100000, "200 ms of spinning counted %llu us", (unsigned long long)(b - a));
+	usleep(200000);
+	uint64_t c = hw_sys_thread_cpu_us();
+	CHECK(c >= b && c - b < 50000, "200 ms asleep counted %llu us", (unsigned long long)(c - b));
+}
+
 // hw_sys_poll_us never returns before its timeout when nothing is ready, keeps a timeout under a
 // millisecond to its resolution (1 us, or a whole millisecond where it rounds up), and returns at
 // once for a descriptor that is ready.
@@ -1431,6 +1447,7 @@ int main(int argc, char **argv) {
 	RUN(test_udp_batch);
 	RUN(test_udp_coalesce);
 	RUN(test_udp_gro_then_single);
+	RUN(test_thread_cpu);
 	RUN(test_poll_us);
 	RUN(test_udp_run_start);
 	RUN(test_udp_buffers);

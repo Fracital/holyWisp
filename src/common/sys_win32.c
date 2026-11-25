@@ -279,6 +279,15 @@ unsigned hw_sys_poll_resolution_us(void) {
 	return 1000;
 }
 
+uint64_t hw_sys_thread_cpu_us(void) {
+	FILETIME created, exited, kernel, user;
+	if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
+	// FILETIME counts 100 ns intervals.
+	uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+	uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+	return (k + u) / 10;
+}
+
 // Windows has no user signals; a console sends only the two that stop the server.
 int hw_sys_user_signals(void (*fn)(int which)) {
 	(void)fn;
