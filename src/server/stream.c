@@ -341,7 +341,7 @@ void stream_pause(hw_stream *s) {
 }
 
 void stream_resume(hw_stream *s) {
-	if (s->parked) return;             // its pipe is still busy: stream_unpark resumes it
+	if (s->parked) return;             // its pipe is full: stream_unpark resumes it
 	if (stream_credit_held(s)) return; // its credit is spent: the CREDIT that raises it resumes it
 	if (s->state != STREAM_OPEN || s->read_armed) return;
 	s->read_armed = 1;
@@ -1383,8 +1383,8 @@ static int stream_read(hw_stream *s) {
 			ssize_t n = conn_splice_data(c, s, asked);
 			budget = stream_read_budget(s); // the pipe opened by the first splice sets it
 			if (n == -3) {
-				// The previous payload is still in the pipe, so the client is not keeping up.
-				// The bytes stay in the kernel until the queue has written it.
+				// The pipe is full of payloads still owed, so the client is not keeping up. The
+				// bytes stay in the kernel until the queue has written one of them.
 				stream_park(s);
 				return 0;
 			}

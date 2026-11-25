@@ -624,8 +624,8 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   (`hw_spipe`, opened when it goes bulk) and relays remote to client through it without a copy
   (`conn_splice_data`): the frame header is appended to `wbuf`, the payload is spliced into the
   pipe, and a mark (`hw_pipe_mark`) records "after this many queue bytes, splice n from this
-  pipe". `conn_flush` sends `wbuf` up to the head mark (with `MSG_MORE`), empties that pipe into
-  the socket, and goes on, so frames never interleave and any number of streams can have a
+  pipe". `conn_flush` sends `wbuf` up to the head mark (with `MSG_MORE`), splices that payload
+  from its pipe into the socket, and goes on, so frames never interleave and any number of streams can have a
   payload queued at once. One splice takes at most a frame's payload (`CONN_FRAME_MAX`), however
   large the pipe, and one read event on the stream relays up to `STREAM_MAX_READS_PER_EVENT`
   pipes' worth of bytes in as many frames as that is (the byte budget in `stream_read`), so a
@@ -641,11 +641,18 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   2026-11-21) with the echo 10% cheaper per byte and the server under 1% dearer. A download whose
   client is not sending keeps the large budget, and so do packets of `CONN_PT_MIN` or more, whose
   read room of two packets the yield filled cold (1 MiB packets 4.7% slower). One frame instead of
-  two cost one connection of ten streams 18%. A stream may not refill its pipe while its previous
-  payload is still in
-  it: it parks (`stream_park`) and `mark_pop` unparks it; it never copies behind its own pipe. A
-  stream that closes with a payload queued leaves its pipe to the queue (`conn_pipe_drop`), which
-  frees it when the payload is out or the connection closes (`marks_free`). The kernel charges
+  two cost one connection of ten streams 18%. A stream refills its pipe while payloads it queued
+  earlier are still in it (`p->pending` counts them all): the pipe is first in, first out and
+  their marks are in queue order, so each splice toward the client takes its own frame's bytes.
+  Only when the pipe has no room for a read (`HW_READ_CHUNK`) does it park (`stream_park`), and
+  `mark_pop` unparks it; it never copies behind its own pipe. Waiting for the pipe to empty left
+  the remote unread during every splice toward the client. Without the wait, 8 connections of 4
+  echoed streams went 1 to 3% faster (2026-11-24, `pipemulti-ab10`: 7 of 8 paired rounds on
+  wispdev, 12 of 17 on terp.db) and ten streams on one connection 1.6% on terp.db (14 of 18),
+  with no row slower. It did not close `native-1` on C++23 (paired 1.00 on both hosts), which a
+  5-round screen had promised: C++23 still led it by 4 to 7%. A
+  stream that closes with payloads queued leaves its pipe to the queue (`conn_pipe_drop`), which
+  frees it when the last of them is out or the connection closes (`marks_free`). The kernel charges
   pipe memory per user and, past `fs.pipe-user-pages-soft`, hands out 8 KiB pipes that make
   every splice tiny: a pipe under 256 KiB is refused and that stream copies, and the worker waits
   before asking again. A pipe costs two descriptors per bulk stream. A bulk stream stays bulk
@@ -757,7 +764,24 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   80 MiB (10 paired rounds, 2026-11-24, `/root/perf-2026-11-24/upwin80-ab10`) did not move
   `native-10-1m` against the control (paired 1.012, 6 of 10) and left it behind finalwisp on every
   pair. It cost `wispjs-10` about 8%, `native-10` about 17% and `wispjs-5x10` about 23%. The 8 MiB
-  window stays.
+  window stays. Where `native-1` loses to C++23 was found by counting syscalls with tracepoints
+  (`perf stat -e syscalls:sys_enter_*`, on terp.db, 2026-11-24): per GiB holyWisp made 19,200
+  download splices and 9,500 header sends against C++23's 7,200 and 3,300, because C++23 frames
+  about 320 KiB per fill, while holyWisp's upload took fewer syscalls than C++23's. Larger frames
+  only while a connection has one stream (256 KiB, 512 KiB, 1 MiB) did not turn that into
+  throughput (3 rounds on each host; 512 KiB and 1 MiB lost on wispdev). Neither did
+  `TCP_NOTSENT_LOWAT` of 128 or 512 KiB on client sockets (inside control-to-control noise on
+  `native-1` and `native-10`), nor a CONTINUE floor in bytes instead of 4 packets, which gives 1 MiB
+  packets a window of 2 or 1 (2 lost `native-10-1m` 3 of 3, 1 was noise). A 256 KiB
+  `ws-write-high-water` with `upload-window` pinned at 8 MiB (10 paired rounds,
+  `/root/perf-2026-11-24/hwm256-ab10`, host load 9 to 16) did not close `wispjs-10` (0.945 of
+  finalwisp, against 0.926 for the control) and cost `native-8x4` 3 to 5%. The 8 MiB mark stays.
+  Two more 5-round screens on wispdev the same day: a 64 KiB frame cap (`native-1` 0.80 of the
+  control, `wispjs-10` 0.95 paired) and reassembling every DATA frame instead of forwarding the
+  large ones piece by piece (`native-10-1m` 0.93). Both lost. Where `wispjs-10` goes is the
+  client: the wisp-js process runs at 1.03 to 1.05 cores under every server, holyWisp spends the
+  least server CPU on that row (0.49 cores against finalwisp's 0.62 to 0.65), and finalwisp's lead
+  is Node doing less work per byte behind it, not the server going faster.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.

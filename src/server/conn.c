@@ -625,20 +625,21 @@ static int mark_push(hw_conn *c, hw_spipe *p, size_t n) {
 	m->p = p;
 	c->mark_count++;
 	c->pipe_bytes += n;
-	p->pending = n;
+	p->pending += n;
 	return 0;
 }
 
-// The head mark's payload is on the wire (or the connection is going away).
+// The head mark's payload is on the wire (or the connection is going away, and m->n of it never
+// will be). A pipe whose stream has closed is freed with the last payload owed from it.
 static void mark_pop(hw_conn *c) {
 	hw_pipe_mark *m = &c->marks[c->mark_head];
 	hw_spipe *p = m->p;
 	c->pipe_bytes -= m->n;
 	c->mark_head = (c->mark_head + 1) % c->mark_cap;
 	c->mark_count--;
-	p->pending = 0;
+	p->pending -= m->n;
 	if (!p->stream) {
-		spipe_free(c->w->server, p);
+		if (p->pending == 0) spipe_free(c->w->server, p);
 	} else if (!c->closing) {
 		stream_unpark(p->stream);
 	}
@@ -987,10 +988,15 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		if (!p) return -2;
 		c->pipes_held++;
 	}
-	if (p->pending > 0) return -3;
+	// The pipe is refilled while earlier payloads in it are still owed: it is first in, first out,
+	// and their marks are in queue order, so each splice toward the client takes its own frame's
+	// bytes. A stream that had to wait for its pipe to empty left the remote's socket unread for the
+	// whole of each splice toward the client, which cost 8 connections of 4 echoed streams 1 to 3%.
+	// It parks only when the pipe has no room for a read.
+	if (p->pending + HW_READ_CHUNK > p->size) return -3;
 	s->pipe_used = 1;
 	size_t cap = frame_payload_max(c);
-	if (cap > p->size) cap = p->size;
+	if (cap > p->size - p->pending) cap = p->size - p->pending;
 	if (cap > max) cap = max; // the stream's credit: never a byte more is taken from the remote
 	size_t got = 0;
 	for (int i = 0; i < PIPE_FILLS && got < cap; i++) {
@@ -1827,7 +1833,7 @@ static void handle_credit(hw_conn *c, const hw_wisp_packet *p) {
 	hw_stream *s = hw_map_get(&c->streams, p->stream_id);
 	if (!s || s->type == HW_STREAM_UDP || limit <= s->credit_limit) return;
 	s->credit_limit = limit;
-	if (!conn_stream_paused(c, s)) stream_resume(s); // a parked one goes on when its pipe drains
+	if (!conn_stream_paused(c, s)) stream_resume(s); // a parked one goes on when its pipe has room
 }
 
 // ---- Re-homing a UDP connection

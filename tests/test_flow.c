@@ -339,6 +339,37 @@ static void test_egress_frames_capped(void) {
 	hw_server_free(s);
 }
 
+// A bulk stream refills its relay pipe while the frames it queued earlier are still owed from it,
+// so a client that reads nothing leaves several payloads in one pipe. The origin then finishes
+// and closes, and the stream closes with them queued: every byte still arrives, in order, and the
+// pipe is freed with the last payload taken from it, not the first.
+static void test_pipe_payloads_after_close(void) {
+	hw_server_config cfg;
+	base_config(&cfg);
+	hw_server *s = start_server(&cfg);
+	hw_client *c = connect_plain(s, 0);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_blast_port, &sid), 0);
+	usleep(500 * 1000); // the origin's bytes pile up in the server: its queue, its pipe, its socket
+	uint8_t *want = malloc(BLAST_BYTES);
+	uint8_t *back = malloc(BLAST_BYTES);
+	fill_pattern(want, BLAST_BYTES, BLAST_SEED);
+	long long got = hw_client_read_exact(c, sid, back, BLAST_BYTES, 10000);
+	CHECK(got == (long long)BLAST_BYTES, "%u bytes after the origin closed: got %lld", BLAST_BYTES, got);
+	CHECK(memcmp(want, back, BLAST_BYTES) == 0, "payloads queued in one pipe arrive in order");
+	hw_server_stats st;
+	for (int i = 0; i < 300; i++) {
+		hw_server_stats_get(s, &st);
+		if (st.relay_pipes == 0) break;
+		usleep(10000);
+	}
+	CHECK_EQ(st.relay_pipes, 0); // freed once the queue had taken all of it
+	free(want);
+	free(back);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
 // wispurr 0003: four fast origins into a client that does not read. The server's queue toward the
 // client passes the high-water mark, every stream stops reading its origin (the origins' writes
 // block), nothing is closed, and once the client reads again every byte arrives in order.
@@ -1159,6 +1190,7 @@ int main(void) {
 	RUN(test_data_before_connect_completes);
 	RUN(test_egress_frames_within_max_message);
 	RUN(test_egress_frames_capped);
+	RUN(test_pipe_payloads_after_close);
 	RUN(test_slow_client_backpressure);
 	RUN(test_ingress_window_stalled_upstream);
 	RUN(test_confirm_window_in_flight);

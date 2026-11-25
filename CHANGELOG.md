@@ -10,6 +10,8 @@ heading to the version and the date.
 
 ## Unreleased
 
+- A bulk download refills its relay pipe while earlier frames are still queued from it, instead of
+  waiting for the pipe to empty, so the remote keeps being read during each splice to the client.
 - A connection whose first stream is UDP moves onto a worker that already holds one such
   connection, so UDP connections pack two to a worker. TCP connections stay least-loaded. A
   WebTransport session does not move.

@@ -38,9 +38,10 @@
 #define DRAIN_IDLE_MS       1000 // a draining connection with no streams is closed once its client is this quiet
 
 // A stream's relay pipe (conn.c). Remote bytes are spliced into it and from it into the client
-// socket, never through user space. `pending` bytes of one DATA payload are still in it, waiting
-// for their turn in the connection's queue; the stream may not refill it before that is zero. A
-// pipe whose stream closed with bytes pending (`stream` NULL) lives until the queue reaches it.
+// socket, never through user space. `pending` bytes of DATA payloads are still in it, each waiting
+// for its frame's turn in the connection's queue; the stream refills it while there is room for a
+// read (conn_splice_data). A pipe whose stream closed with bytes pending (`stream` NULL) lives
+// until the queue has taken the last of them.
 typedef struct hw_spipe {
 	int fd[2];
 	size_t size;
@@ -565,7 +566,7 @@ typedef struct hw_stream {
 	size_t pkt_avg;     // running average DATA payload on this stream, 0 until the first
 	int bulk;           // the remote delivers full reads: relay through the pipe (conn_splice_data)
 	int bulk_miss;      // consecutive small splices; enough of them end bulk mode
-	int parked;         // reads stopped until the stream's own pipe has drained into the client
+	int parked;         // reads stopped until the queue has taken enough of the stream's pipe to read again
 	hw_spipe *pipe;     // opened when the stream goes bulk, given back when it leaves or idles
 	int pipe_used;      // the pipe was filled since the last sweep (conn_sweep_pipes)
 	int read_armed;
@@ -739,8 +740,8 @@ int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len);
 // Relay what the stream's remote has to read, at most max bytes (its credit; > 0), as one DATA
 // packet without copying it through user space. Returns the bytes relayed (> 0), 0 on remote EOF,
 // -1 with errno from the remote read (EAGAIN: nothing to read), -2 when the copying path (recv
-// into scratch + conn_send_data) must be used instead, or -3 when the stream's previous payload is
-// still in its pipe: the caller waits for it (stream_park). A failure toward the client closes the
+// into scratch + conn_send_data) must be used instead, or -3 when the payloads still owed from its
+// pipe leave no room for a read: the caller waits for the queue (stream_park). A failure toward the client closes the
 // connection: check c->closing.
 ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max);
 // The stream is closing, or done with its pipe for now: free the pipe, or leave it to the queue
@@ -842,8 +843,8 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close);
 // stream that is parked or whose credit is spent: those resume when their own hold ends.
 void stream_pause(hw_stream *s);
 void stream_resume(hw_stream *s);
-// A bulk stream's pipe still holds its previous payload: stop reading the remote until the queue
-// has written it (stream_unpark, from conn_flush).
+// A bulk stream's pipe is too full of payloads still owed to take a read: stop reading the remote
+// until the queue has written one of them (stream_unpark, from conn_flush).
 void stream_park(hw_stream *s);
 void stream_unpark(hw_stream *s);
 // The remote (or proxy handshake) is up: finish opening the stream toward the client and send what
