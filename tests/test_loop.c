@@ -130,11 +130,14 @@ static void test_timer_us_resolution(void) {
 	hw_loop *loop = hw_loop_new();
 	unsigned res = hw_loop_timer_resolution_us(loop);
 	CHECK(res == 1 || res == 1000, "resolution %u", res);
+	// A loop that waits in milliseconds rounds the 300 us up to one and is late by about 700 us.
+	// Windows without timeBeginPeriod woke on its 15.6 ms clock tick instead, 14.8 ms late, while
+	// it reported 1000: the pacers size their bursts to the number, so the number has to hold.
+	uint64_t bound = res == 1 ? 500 : 4 * (uint64_t)res;
 	uint64_t median = timer_us_median_late(&loop, 1);
-	if (res == 1 && median >= 500) median = timer_us_median_late(&loop, 2);
-	if (res == 1) {
-		CHECK(median < 500, "median lateness %llu us on a loop that waits in microseconds", (unsigned long long)median);
-	}
+	if (median >= bound) median = timer_us_median_late(&loop, 2);
+	CHECK(median < bound, "median lateness %llu us on a loop whose resolution is %u us", (unsigned long long)median,
+	      res);
 	hw_loop_free(loop);
 }
 

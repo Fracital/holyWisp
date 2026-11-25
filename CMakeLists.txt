@@ -42,7 +42,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
   # under the names POSIX gives them, so that no other source file knows it is not on POSIX.
   # They have to come before the toolchain's own, which some of them wrap.
   set(HW_PLATFORM_SOURCES src/common/loop_select.c src/common/sys_win32.c src/compat/win32/posix.c)
-  set(HW_PLATFORM_LIBS ws2_32)
+  set(HW_PLATFORM_LIBS ws2_32 winmm) # winmm: timeBeginPeriod, in posix.c
   set(HW_PLATFORM_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win32) # hw_w32.h, for the three files above
   target_include_directories(hw_flags BEFORE INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win32/include)
   # gmtime_r and friends are declared only when asked for.

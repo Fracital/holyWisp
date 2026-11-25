@@ -23,6 +23,8 @@ heading to the version and the date.
   portable and AES-NI paths retained, and seals stream data straight from QUIC's send buffer.
 - UDP receive buffers have per-connection, per-IP and server-wide budgets, and UDP batching and
   queue accounting are corrected. Small-packet downloads yield sooner to a busy client's upload.
+- Windows asks for a 1 ms system timer at start (`timeBeginPeriod`). On the default 15.6 ms
+  tick, WebTransport on Windows paced one burst per tick and bulk transfers stalled.
 - Windows keeps a socket error behind a partial UDP receive batch for the next read instead of
   losing it. The crash-report test also builds and skips correctly on Windows.
 - RPM packaging works on hosts without Fedora's CMake/systemd macros, and an RPM build failure

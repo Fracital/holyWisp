@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <timeapi.h>
 #include <unistd.h>
 #include <windows.h>
 #include <ws2tcpip.h>
@@ -46,8 +47,16 @@
 // file, so this runs before main in all of them. Files open in binary mode, as POSIX has no other:
 // in the runtime's text mode a write of "\n" put "\r\n" in the file (the reset key file was 66
 // bytes, not 65), and a read took the CR away. The readers here all take a CRLF line end as well.
+//
+// The process asks for the millisecond timer that hw_poller_resolution_us and
+// hw_sys_poll_resolution_us promise. Without it, Windows wakes a select or a Sleep on its 15.6 ms
+// clock tick: a 300 us timer fired 14.8 ms late (median) on the CI runner, the QUIC pacer sent one
+// burst per tick, BBR took that for the path's rate, and 20 bulk echoes over WebTransport moved
+// 96 KiB each in 20 s (test_lanes_echo). Since Windows 10 2004 the request holds for this process
+// alone, and it ends with the process.
 __attribute__((constructor)) static void w32_start(void) {
 	_set_fmode(_O_BINARY);
+	(void)timeBeginPeriod(1);
 	WSADATA data;
 	if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
 		fputs("holywisp: WSAStartup failed\n", stderr);

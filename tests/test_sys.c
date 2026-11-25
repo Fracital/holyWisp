@@ -963,6 +963,8 @@ static void test_poll_us(void) {
 	}
 	if (res == 1) CHECK(late[4] < 500, "a poll of 300 us took %llu us more", (unsigned long long)late[4]);
 	if (res == 1000) CHECK(late[4] >= 600, "rounded up to a millisecond: %llu us late", (unsigned long long)late[4]);
+	// And no later than a few of them: Windows without timeBeginPeriod waited for its 15.6 ms tick.
+	if (res == 1000) CHECK(late[4] < 4000, "a millisecond poll took %llu us more", (unsigned long long)late[4]);
 	uint16_t txport = 0;
 	int tx = udp_bound(&txport, 0);
 	struct sockaddr_in to = loopback_to(port);
