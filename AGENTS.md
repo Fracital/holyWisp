@@ -798,6 +798,13 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   client: the wisp-js process runs at 1.03 to 1.05 cores under every server, holyWisp spends the
   least server CPU on that row (0.49 cores against finalwisp's 0.62 to 0.65), and finalwisp's lead
   is Node doing less work per byte behind it, not the server going faster.
+  A larger frame cap, retried on 2026-11-25 because terp.db's CPU (no PCID, `pti` on) makes the
+  syscalls per frame dear and b0039d2 still made twice C++23's per MiB, almost all splices and
+  frame headers (`/root/bench-hw/b0prof`), 10 paired rounds per host: 384 KiB won terp.db's
+  `native-1` (1.054, 9 of 10) and `native-10` (1.047, 9 of 10; 1.02 of C++23) but lost
+  devbox's `native-8x4` (0.927, 1 of 10); 256 KiB won only terp.db's `native-10` (1.029) and
+  lost devbox's `native-8x4` (0.941). The wisp-js rows did not move. One cap that wins one host
+  and loses the other is not kept; 128 KiB stays.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
