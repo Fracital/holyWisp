@@ -1517,6 +1517,20 @@ static int udp_pair_packed(hw_server *s, worker_view out[2]) {
 	return 0;
 }
 
+// Wait until one worker counts a UDP connection. Two first UDP CONNECTs handled at the same moment
+// on two workers each find the other with none yet and stay where they are (server_udp_home), so a
+// case that wants the pair opens the second only once the first is counted.
+static int udp_one_placed(hw_server *s) {
+	for (int t = 0; t < 500; t++) {
+		worker_view v[2];
+		worker_view_get(s, 0, &v[0]);
+		worker_view_get(s, 1, &v[1]);
+		if (worker_udp_count(v[0].placement) + worker_udp_count(v[1].placement) == 1) return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
 static int placement_all_zero(hw_server *s) {
 	for (int t = 0; t < 500; t++) {
 		worker_view v[2];
@@ -1860,6 +1874,7 @@ static void test_udp_rehome_shutdown(void) {
 	hw_client *b = connect_to(s, 0, NULL, NULL, 0);
 	uint32_t sid;
 	CHECK_EQ(hw_client_open(a, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
+	CHECK(udp_one_placed(s), "the first UDP connection was not counted");
 	CHECK_EQ(hw_client_open(b, HW_STREAM_UDP, "127.0.0.1", g_udp_echo_port, &sid), 0);
 	CHECK(udp_pair_packed(s, NULL), "UDP pair did not arrive before shutdown");
 	hw_server_free(s);
