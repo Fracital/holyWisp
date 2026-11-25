@@ -58,9 +58,11 @@ int hw_sys_listen_more(int first, const char *host, uint16_t port, int backlog);
 // kernel cannot splice), and the caller copies instead.
 int hw_sys_relay_pipe(int fds[2], size_t want, size_t min, size_t *size);
 // Move up to n bytes from one descriptor to the other, one of them a relay pipe, without
-// blocking. The byte count, 0 at end of input, or -1 with errno (EAGAIN when nothing can move,
-// EINVAL/ENOSYS when the pair cannot be spliced).
-ssize_t hw_sys_splice(int from, int to, size_t n);
+// blocking. With `more`, the caller has more bytes for `to` right behind these, so a socket may
+// hold back a partly filled segment for them, as MSG_MORE does for a send; the bytes are sent all
+// the same once the next write without it is made. The byte count, 0 at end of input, or -1 with
+// errno (EAGAIN when nothing can move, EINVAL/ENOSYS when the pair cannot be spliced).
+ssize_t hw_sys_splice(int from, int to, size_t n, int more);
 
 // Whether hw_sys_close_reset ever does more than close.
 int hw_sys_has_close_reset(void);

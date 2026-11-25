@@ -12,6 +12,10 @@ heading to the version and the date.
 
 - A bulk download refills its relay pipe while earlier frames are still queued from it, instead of
   waiting for the pipe to empty, so the remote keeps being read during each splice to the client.
+- A client uploading on several streams at once has each stream's packets from one read written to
+  its remote in one call, instead of one call per packet whenever the streams take turns. With
+  the downloads' payloads now written together at the end of a loop pass, ten streams on one
+  connection relay about 9% faster on the bench hosts.
 - A connection whose first stream is UDP moves onto a worker that already holds one such
   connection, so UDP connections pack two to a worker. TCP connections stay least-loaded. A
   WebTransport session does not move.

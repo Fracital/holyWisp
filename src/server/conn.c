@@ -885,7 +885,11 @@ void conn_flush(hw_conn *c) {
 				continue;
 			}
 		} else if (m && m->at == c->wsent) {
-			n = hw_sys_splice(m->p->fd[0], c->fd, m->n);
+			// With a frame behind this payload, the payload's last partial segment waits for it
+			// instead of leaving alone: on loopback a 128 KiB frame was two full segments and a
+			// short third one, every frame.
+			int more = hw_buf_avail(&c->wbuf) > 0 || c->mark_count > 1;
+			n = hw_sys_splice(m->p->fd[0], c->fd, m->n, more);
 			if (n > 0) {
 				m->n -= (size_t)n;
 				m->p->pending -= (size_t)n;
@@ -940,14 +944,20 @@ void conn_flush(hw_conn *c) {
 	if (c->state == CONN_HTTP_REPLY) conn_close(c);
 }
 
-// Frames were just queued. A large queue, or one with a pipe payload in it, is written now. A
-// small one waits on the worker's flush list for conn_batch_end, so the CONTINUE, CLOSE and small
-// DATA frames that several streams produce in one pass over the loop's events cost one send and
-// one segment instead of one each. With the socket already full (write_armed) the write is still
-// attempted, as it always was: it often finds room before epoll gets round to saying so.
+// Frames were just queued. A large queue is written now. A small one, and a pipe payload, waits
+// on the worker's flush list for conn_batch_end, so the frames that several streams produce in
+// one pass over the loop's events leave in one run of writes: a download that queued a payload
+// per stream wrote each alone, each ending in a short segment. A socket that is already full
+// (write_armed) is not tried again until epoll says it has room; only the pause that conn_flush
+// would have checked for is applied (conn_backpressure). Trying it found no room most times,
+// and every try was a syscall.
 static void conn_kick(hw_conn *c) {
 	if (c->closing) return;
-	if (c->mark_count > 0 || hw_buf_avail(&c->wbuf) >= CONN_DEFER_MAX || c->write_armed) {
+	if (c->write_armed && !c->wt) {
+		conn_backpressure(c);
+		return;
+	}
+	if (hw_buf_avail(&c->wbuf) >= CONN_DEFER_MAX || c->write_armed) {
 		conn_flush(c);
 		return;
 	}
@@ -1000,7 +1010,7 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 	if (cap > max) cap = max; // the stream's credit: never a byte more is taken from the remote
 	size_t got = 0;
 	for (int i = 0; i < PIPE_FILLS && got < cap; i++) {
-		ssize_t n = hw_sys_splice(s->fd, p->fd[1], cap - got);
+		ssize_t n = hw_sys_splice(s->fd, p->fd[1], cap - got, 0);
 		if (n > 0) {
 			got += (size_t)n;
 			if ((size_t)n < HW_READ_CHUNK) break; // a small piece: the socket is drained

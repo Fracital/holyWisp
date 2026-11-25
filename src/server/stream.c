@@ -321,10 +321,11 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	if (s->rcvbuf && c->w->server->udp_buffer_budget) hw_budget_give(c->w->server->udp_buffer_budget, c->ip, s->rcvbuf);
 	conn_upload_forget(c, s);
 	conn_pipe_drop(s);
-	if (c->w->batch_stream == s) { // bytes batched for a stream that is going away are dropped
-		c->w->batch_stream = NULL;
-		c->w->batch_n = 0;
-		c->w->batch_pkts = 0;
+	if (s->batched) { // bytes batched for a stream that is going away are dropped
+		for (int i = 0; i < c->w->batch_n; i++) {
+			if (c->w->batch_of[i] == s) c->w->batch_of[i] = NULL;
+		}
+		s->batched = 0;
 	}
 	hw_buf_free(&s->out);
 	hw_buf_free(&s->pin);
@@ -987,10 +988,9 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 // the connection closed.
 static int stream_upload_grant(hw_stream *s) {
 	hw_conn *c = s->conn;
-	hw_worker *w = c->w;
 	if (!s->up_limit) return 0;
 	// Bytes in the ingress batch are counted but not yet written: its flush grants for them.
-	if (w->batch_n > 0 && w->batch_stream == s) return 0;
+	if (s->batched) return 0;
 	uint64_t written = s->up_recv - hw_buf_avail(&s->out);
 	uint64_t budget = conn_upload_budget(c);
 	uint64_t target = written + budget;
@@ -1061,15 +1061,15 @@ static int stream_flush(hw_stream *s) {
 // lost error again, only the next ICMP it or a later datagram earns, for this send or the read
 // side to report (test_udp_port_unreachable). Against a remote that rate-limits its ICMP the
 // 0x42 can come that much later; finding it sooner would cost a send per datagram.
-static void stream_batch_flush_udp(hw_worker *w, hw_stream *s, int cnt) {
+static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cnt) {
 	hw_conn *c = s->conn;
 	hw_sys_dgram d[HW_SYS_BATCH_MAX];
 	int i = 0;
 	while (i < cnt) {
 		int n = cnt - i < HW_SYS_BATCH_MAX ? cnt - i : HW_SYS_BATCH_MAX;
 		for (int j = 0; j < n; j++) {
-			d[j].buf = (uint8_t *)w->batch_iov[i + j].iov_base; // sending only reads it
-			d[j].len = w->batch_iov[i + j].iov_len;
+			d[j].buf = (uint8_t *)iov[i + j].iov_base; // sending only reads it
+			d[j].len = iov[i + j].iov_len;
 			d[j].addr_len = 0; // the connected peer
 			d[j].alone = 1;    // no GSO: this stream's route may not support QUIC's offload
 			d[j].run_start = 0;
@@ -1090,7 +1090,7 @@ static void stream_batch_flush_udp(hw_worker *w, hw_stream *s, int cnt) {
 	if (i == cnt) return;
 	const hw_server_config *cfg = &c->w->server->cfg;
 	for (; i < cnt; i++) {
-		size_t len = w->batch_iov[i].iov_len;
+		size_t len = iov[i].iov_len;
 		if (hw_buf_avail(&s->out) + len + 4 > cfg->stream_queue_max) {
 			HW_DEBUG("stream", "%s: stream %u throttled (%zu bytes queued)", c->peer, s->id, hw_buf_avail(&s->out));
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
@@ -1098,7 +1098,7 @@ static void stream_batch_flush_udp(hw_worker *w, hw_stream *s, int cnt) {
 		}
 		uint8_t prefix[4];
 		hw_put_le32(prefix, (uint32_t)len);
-		if (hw_buf_append(&s->out, prefix, 4) != 0 || hw_buf_append(&s->out, w->batch_iov[i].iov_base, len) != 0) {
+		if (hw_buf_append(&s->out, prefix, 4) != 0 || hw_buf_append(&s->out, iov[i].iov_base, len) != 0) {
 			stream_close(s, HW_CLOSE_UNKNOWN, 1);
 			return;
 		}
@@ -1107,27 +1107,16 @@ static void stream_batch_flush_udp(hw_worker *w, hw_stream *s, int cnt) {
 	stream_update_events(s);
 }
 
-void stream_batch_flush(hw_worker *w) {
-	int cnt = w->batch_n;
-	if (cnt == 0) return;
-	hw_stream *s = w->batch_stream;
-	int pkts = w->batch_pkts;
-	w->batch_n = 0;
-	w->batch_pkts = 0;
-	w->batch_stream = NULL;
+static void stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int pkts) {
 	hw_conn *c = s->conn;
-	if (s->type == HW_STREAM_UDP) {
-		stream_batch_flush_udp(w, s, cnt); // UDP has no window to count and no upload credit
-		return;
-	}
 	size_t total = 0;
-	for (int i = 0; i < cnt; i++) total += w->batch_iov[i].iov_len;
+	for (int i = 0; i < cnt; i++) total += iov[i].iov_len;
 
 	ssize_t n;
 	if (cnt == 1) {
-		n = send(s->fd, w->batch_iov[0].iov_base, w->batch_iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		n = send(s->fd, iov[0].iov_base, iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 	} else {
-		struct msghdr mh = {.msg_iov = w->batch_iov, .msg_iovlen = (size_t)cnt};
+		struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)cnt};
 		n = sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 	}
 	if (n < 0) {
@@ -1147,8 +1136,8 @@ void stream_batch_flush(hw_worker *w) {
 		}
 		size_t skip = (size_t)n;
 		for (int i = 0; i < cnt; i++) {
-			const uint8_t *base = w->batch_iov[i].iov_base;
-			size_t len = w->batch_iov[i].iov_len;
+			const uint8_t *base = iov[i].iov_base;
+			size_t len = iov[i].iov_len;
 			if (skip >= len) {
 				skip -= len;
 				continue;
@@ -1185,6 +1174,35 @@ void stream_batch_flush(hw_worker *w) {
 	}
 }
 
+void stream_batch_flush(hw_worker *w) {
+	int n = w->batch_n;
+	if (n == 0) return;
+	struct iovec iov[HW_BATCH_MAX];
+	for (int i = 0; i < n; i++) {
+		hw_stream *s = w->batch_of[i];
+		if (!s) continue;
+		// Every entry of this stream, in the order they came: its bytes keep their order, and the
+		// streams' sockets are independent of each other.
+		int cnt = 0, pkts = 0;
+		for (int j = i; j < n; j++) {
+			if (w->batch_of[j] != s) continue;
+			iov[cnt++] = w->batch_iov[j];
+			pkts += w->batch_fin[j];
+			w->batch_of[j] = NULL;
+		}
+		s->batched = 0;
+		hw_conn *c = s->conn;
+		if (s->type == HW_STREAM_UDP) {
+			stream_batch_flush_udp(s, iov, cnt); // UDP has no window to count and no upload credit
+		} else {
+			stream_batch_flush_tcp(s, iov, cnt, pkts);
+		}
+		// A closed connection closed its streams, and stream_close dropped what they had batched.
+		if (c->closing) break;
+	}
+	w->batch_n = 0;
+}
+
 void stream_on_data(hw_stream *s, const uint8_t *data, size_t len) {
 	stream_on_data_part(s, data, len, 1);
 }
@@ -1198,18 +1216,15 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 	if (!(s->timed & STREAM_TIMED_DATA)) stream_time_data(s);
 	s->up_recv += len; // with upload credit, every byte counts where the packet window counts packets
 
-	if (w->batch_n > 0 && w->batch_stream != s) {
-		stream_batch_flush(w);
-		if (c->closing) return;
-	}
 	if ((s->type == HW_STREAM_TCP || s->type == HW_STREAM_UDP) && s->state == STREAM_OPEN &&
 	    hw_buf_avail(&s->out) == 0) {
-		// The common case: an idle socket. Consecutive packets for it go out in one write, or for
+		// The common case: an idle socket. Its packets in this pass go out in one write, or for
 		// UDP in one batch of datagrams, one per entry (stream_batch_flush_udp).
-		w->batch_stream = s;
+		w->batch_of[w->batch_n] = s;
 		w->batch_iov[w->batch_n].iov_base = (void *)(uintptr_t)data;
 		w->batch_iov[w->batch_n].iov_len = len;
-		w->batch_pkts += final;
+		w->batch_fin[w->batch_n] = (unsigned char) final;
+		s->batched++;
 		if (++w->batch_n == HW_BATCH_MAX) stream_batch_flush(w);
 		return;
 	}

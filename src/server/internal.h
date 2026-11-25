@@ -161,13 +161,15 @@ typedef struct hw_worker {
 	uint64_t warp_warned_ms; // last "no healthy tunnel" warning, at most one a minute per worker
 	hw_policy *policy;       // this worker's reference to the policy in force (never NULL once running)
 	struct hw_conn *conns;   // every live connection on this worker, for shutdown cleanup
-	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for one idle TCP or UDP
-	// stream, still sitting in the connection's read buffer, waiting to go out in one vectored
-	// write (TCP) or one batch of datagrams (UDP, hw_sys_send_batch). The batch only exists inside
-	// a single pass over that buffer; conn.c flushes it before the buffer
-	// can move.
-	struct hw_stream *batch_stream;
+	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for idle TCP or UDP
+	// streams, still sitting in the connection's read buffer, waiting to go out in one vectored
+	// write per stream (TCP) or one batch of datagrams per stream (UDP, hw_sys_send_batch). The
+	// streams may interleave: a client uploading on ten streams sends their packets in turn, and a
+	// batch of one stream at a time sent each packet alone. The batch only exists inside a single
+	// pass over that buffer; conn.c flushes it before the buffer can move.
+	struct hw_stream *batch_of[HW_BATCH_MAX]; // whose payload each entry is, NULL once dropped
 	struct iovec batch_iov[HW_BATCH_MAX];
+	unsigned char batch_fin[HW_BATCH_MAX]; // the entry completes a DATA packet (a large one spans entries)
 	// Payload bytes relayed by this worker. Per worker, not per server: they are bumped for every
 	// DATA packet, and one shared counter would bounce its cache line between all the workers.
 	// They sit between this worker's own fields so no other thread writes near them; the stats
@@ -175,7 +177,6 @@ typedef struct hw_worker {
 	_Atomic uint64_t bytes_in;
 	_Atomic uint64_t bytes_out;
 	int batch_n;
-	int batch_pkts; // whole DATA packets completed inside the batch (a large one spans entries)
 	// Connections holding small frames that have not been written yet (conn_kick). The loop's
 	// batch-end hook writes them, so frames queued by several callbacks leave in one send.
 	struct hw_conn *flush_head;
@@ -564,6 +565,7 @@ typedef struct hw_stream {
 	uint64_t up_epoch;  // the period it last spent a window in (conn_window), 0 for never
 	int up_held;        // counted in conn->up_held instead: its refill waits for `out` to drain
 	size_t pkt_avg;     // running average DATA payload on this stream, 0 until the first
+	int batched;        // entries this stream holds in its worker's ingress batch
 	int bulk;           // the remote delivers full reads: relay through the pipe (conn_splice_data)
 	int bulk_miss;      // consecutive small splices; enough of them end bulk mode
 	int parked;         // reads stopped until the queue has taken enough of the stream's pipe to read again

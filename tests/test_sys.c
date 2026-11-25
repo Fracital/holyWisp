@@ -295,7 +295,7 @@ static void test_relay_pipe(void) {
 	int remote_peer, client_peer;
 	int remote = tcp_pair(&remote_peer);
 	int client = tcp_pair(&client_peer);
-	CHECK_EQ(hw_sys_splice(remote, fds[1], 4096), -1);
+	CHECK_EQ(hw_sys_splice(remote, fds[1], 4096, 0), -1);
 	CHECK(errno == EAGAIN || errno == EWOULDBLOCK, "nothing to move yet: errno %d", errno);
 
 	char sent[3000];
@@ -303,7 +303,7 @@ static void test_relay_pipe(void) {
 	CHECK_EQ(write(remote_peer, sent, sizeof(sent)), (ssize_t)sizeof(sent));
 	size_t in = 0;
 	for (int spins = 0; in < sizeof(sent) && spins < 400; spins++) {
-		ssize_t n = hw_sys_splice(remote, fds[1], sizeof(sent) - in);
+		ssize_t n = hw_sys_splice(remote, fds[1], sizeof(sent) - in, 0);
 		if (n > 0) {
 			in += (size_t)n;
 		} else {
@@ -311,9 +311,12 @@ static void test_relay_pipe(void) {
 		}
 	}
 	CHECK_EQ(in, sizeof(sent));
+	// The first part promises more behind it, the rest does not: all of it arrives, in order.
 	size_t out = 0;
 	while (out < in) {
-		ssize_t n = hw_sys_splice(fds[0], client, in - out);
+		size_t half = in / 2;
+		int more = out < half;
+		ssize_t n = hw_sys_splice(fds[0], client, more ? half - out : in - out, more);
 		CHECK(n > 0, "pipe to socket: errno %d", errno);
 		out += (size_t)n;
 	}
@@ -330,7 +333,7 @@ static void test_relay_pipe(void) {
 	close(remote_peer);
 	ssize_t n = -1;
 	for (int spins = 0; spins < 400; spins++) {
-		n = hw_sys_splice(remote, fds[1], 4096);
+		n = hw_sys_splice(remote, fds[1], 4096, 0);
 		if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) break;
 		usleep(5000);
 	}

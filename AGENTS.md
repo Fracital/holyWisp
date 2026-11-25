@@ -625,7 +625,8 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   (`conn_splice_data`): the frame header is appended to `wbuf`, the payload is spliced into the
   pipe, and a mark (`hw_pipe_mark`) records "after this many queue bytes, splice n from this
   pipe". `conn_flush` sends `wbuf` up to the head mark (with `MSG_MORE`), splices that payload
-  from its pipe into the socket, and goes on, so frames never interleave and any number of streams can have a
+  from its pipe into the socket (with `SPLICE_F_MORE`, `hw_sys_splice`'s `more`, when a frame is
+  queued behind it, so the payload's short last segment waits for that frame), and goes on, so frames never interleave and any number of streams can have a
   payload queued at once. One splice takes at most a frame's payload (`CONN_FRAME_MAX`), however
   large the pipe, and one read event on the stream relays up to `STREAM_MAX_READS_PER_EVENT`
   pipes' worth of bytes in as many frames as that is (the byte budget in `stream_read`), so a
@@ -667,12 +668,23 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   and PTY streams never use a pipe: three syscalls for a tiny frame cost more than one copy.
 - **The ingress batch.** DATA for an idle TCP stream is not written packet by packet.
   `stream_on_data` records a pointer into the connection's read buffer in the worker's batch
-  (`batch_iov`, one stream at a time) and `stream_batch_flush` sends up to `HW_BATCH_MAX` payloads
-  with one `sendmsg`, queues what the socket did not take and then counts the packets against the
-  window. The pointers are only valid while the read buffer does not move, so `conn.c` flushes
+  (`batch_iov`, with its stream in `batch_of`; the streams may interleave) and
+  `stream_batch_flush` sends each stream's payloads, in the order they came, with one `sendmsg`
+  per stream, queues what the socket did not take and then counts the packets against the
+  window. A batch of one stream at a time sent each packet alone when a client uploads on
+  several streams in turn, and on loopback each 64 KiB packet left as a full segment and a short
+  one. Spanning streams, with the two changes in "The flush batch" and `SPLICE_F_MORE` on the
+  relay pipes (10 paired rounds each, 2026-11-25): on terp.db (`/root/bench-hw/msbsmkd-ab10`)
+  native-10 went 9.8% faster (10 of 10) and native-1, native-10-1m and native-8x4 2.7 to 2.9%
+  (8 or 9 of 10), with 1 to 10% less server CPU per byte; on devbox (`~/bench-hw/msbsmkd-ab10`,
+  load 40 to 72) native-10 9.3% (8 of 10) and native-8x4 4.7% (7 of 10), with the wisp-js rows
+  unchanged (paired 1.00 and 0.98). The batch alone was most of it (native-10 8.5%, 5 rounds),
+  the other three 4% (10 rounds). It did not overtake C++23 on native-10 or native-1 (0.98 of it
+  on terp.db, native-10 0.94 on devbox). With a 1 MiB read room on top it lost native-1 (0.97,
+  0 of 5). The pointers are only valid while the read buffer does not move, so `conn.c` flushes
   before `hw_buf_reserve`, before any non-DATA packet (a CLOSE must not overtake its stream's
   data), before reusing the fragment buffer and before `ws_process` returns; `hw_buf_consume`
-  never moves or reallocates. `stream_close` drops a batch that belongs to the stream it frees.
+  never moves or reallocates. `stream_close` drops what the stream it frees has batched (`s->batched`).
   A batch is at most one recv, and a busy client's recv room grows to two of its packets and at
   least `CONN_READ_CHUNK_BASE` (256 KiB). That size is measured (divide bench CT, 2026-11-17):
   against 128 KiB it made one busy stream 5% and ten streams 3.5 to 4% cheaper per CPU second,
@@ -699,11 +711,15 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   added it is the timeout and the resolution 1000. Windows' `select` rounds up to a millisecond.
   `test_loop` holds both kinds and the lateness of a microsecond timer.
 - **The flush batch.** Small frames toward a client are not written one by one. `conn_kick` writes
-  at once when the queue holds a pipe payload or has reached `CONN_DEFER_MAX` (16 KiB); otherwise
-  the connection goes on its worker's flush list and `conn_batch_end`, the loop's batch-end hook
+  at once only when the queue has reached `CONN_DEFER_MAX` (16 KiB); otherwise, a pipe payload
+  included, the connection goes on its worker's flush list and `conn_batch_end`, the loop's batch-end hook
   (`hw_loop_set_batch_end`), writes it after the posted tasks of an iteration and again after its
   events and timers, always before the loop can sleep. So the CLOSE and small DATA frames that
-  several streams produce in one pass leave in one send. Two things do not wait: a CONTINUE
+  several streams produce in one pass leave in one send, and the payloads several streams queued
+  leave in one run of splices instead of one each. A socket that is already full (`write_armed`)
+  is not written to from `conn_kick` at all, only checked for the pause `conn_flush` would apply
+  (`conn_backpressure`): epoll says when it has room, and the tries before that were syscalls
+  that mostly found none. Two things do not wait: a CONTINUE
   (`conn_send_continue` flushes; the client is stalled until it arrives, and deferring it
   measurably slowed a connection with ten busy streams) and anything sent right before `conn_close` (flush first, as
   `handle_info` does, or the frame is lost with the socket). The list is emptied before any

@@ -70,8 +70,8 @@ int hw_sys_relay_pipe(int fds[2], size_t want, size_t min, size_t *size) {
 	return 0;
 }
 
-ssize_t hw_sys_splice(int from, int to, size_t n) {
-	return splice(from, NULL, to, NULL, n, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+ssize_t hw_sys_splice(int from, int to, size_t n, int more) {
+	return splice(from, NULL, to, NULL, n, SPLICE_F_MOVE | SPLICE_F_NONBLOCK | (more ? SPLICE_F_MORE : 0));
 }
 
 int hw_sys_has_close_reset(void) {

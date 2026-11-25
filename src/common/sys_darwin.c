@@ -81,7 +81,7 @@ int hw_sys_relay_pipe(int fds[2], size_t want, size_t min, size_t *size) {
 	return -1;
 }
 
-ssize_t hw_sys_splice(int from, int to, size_t n) {
+ssize_t hw_sys_splice(int from, int to, size_t n, int more) {
 	errno = ENOSYS;
 	return -1;
 }
