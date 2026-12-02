@@ -647,8 +647,15 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   two cost one connection of ten streams 18%. A stream refills its pipe while payloads it queued
   earlier are still in it (`p->pending` counts them all): the pipe is first in, first out and
   their marks are in queue order, so each splice toward the client takes its own frame's bytes.
-  Only when the pipe has no room for a read (`HW_READ_CHUNK`) does it park (`stream_park`), and
-  `mark_pop` unparks it; it never copies behind its own pipe. Waiting for the pipe to empty left
+  Only when the pipe has no room for a read does it park (`stream_park`), and `mark_pop` unparks
+  it; it never copies behind its own pipe. No room is counted two ways: in bytes
+  (`p->pending + HW_READ_CHUNK > p->size`), and by the kernel in slots, one per page fragment a
+  splice moves (16 per 64 KiB of the pipe's size), which the fill splice reports as EAGAIN with
+  payloads still owed (`conn_splice_data` returns -3 then). From a remote that sends MTU-sized
+  segments a 1 MiB pipe is out of slots at 360 to 670 KiB. Taken for an empty socket, that
+  EAGAIN left the stream armed on a readable socket and spun the worker: 14 million splice calls
+  a second on a production box in 2026-12, 99.98% of them EAGAIN
+  (`test_relay_pipe_out_of_slots` in `test_abuse`). Waiting for the pipe to empty left
   the remote unread during every splice toward the client. Without the wait, 8 connections of 4
   echoed streams went 1 to 3% faster (2026-11-24, `pipemulti-ab10`: 7 of 8 paired rounds on
   wispdev, 12 of 17 on terp.db) and ten streams on one connection 1.6% on terp.db (14 of 18),

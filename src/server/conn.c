@@ -1004,7 +1004,8 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 	// and their marks are in queue order, so each splice toward the client takes its own frame's
 	// bytes. A stream that had to wait for its pipe to empty left the remote's socket unread for the
 	// whole of each splice toward the client, which cost 8 connections of 4 echoed streams 1 to 3%.
-	// It parks only when the pipe has no room for a read.
+	// It parks when the pipe has no room for a read, counted in bytes here, or in slots by the
+	// kernel (EAGAIN, below).
 	if (p->pending + HW_READ_CHUNK > p->size) return -3;
 	s->pipe_used = 1;
 	size_t cap = frame_payload_max(c);
@@ -1020,6 +1021,15 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		}
 		if (got > 0) break; // EOF or an error after some bytes: the next call reports it
 		if (n < 0 && (errno == EINVAL || errno == ENOSYS)) return -2; // not spliceable: copy instead
+		// A pipe holds one buffer per page fragment a splice moves, 16 per 64 KiB of its size, and
+		// a socket fed MTU-sized segments hands over 1448 bytes or so per fragment: such a pipe is
+		// full long before p->pending says (a 1 MiB one at about 360 KiB). Then the splice fails
+		// with EAGAIN although the socket is readable, and taken for an empty socket that left the
+		// stream armed, and the worker woke at once for the next futile splice: 14 million a
+		// second on a production box. With payloads owed the stream parks, as at the check above,
+		// and the queue unparks it when it has written one; with none, the pipe is empty and the
+		// socket is what had nothing.
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && p->pending > 0) return -3;
 		return n;
 	}
 

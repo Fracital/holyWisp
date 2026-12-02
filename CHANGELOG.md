@@ -10,6 +10,11 @@ heading to the version and the date.
 
 ## Unreleased
 
+- Fixed: a bulk download whose remote sends MTU-sized packets, to a client that reads slowly,
+  could spin a worker at 100% CPU on failed splice(2) calls (14 million a second on one
+  production box). A relay pipe fills by the kernel's slots, one per packet fragment, before it
+  fills by the bytes holyWisp counted; such a stream now waits for the client instead. Broken
+  since the pipe refill change after 0.5.4.
 - A bulk download refills its relay pipe while earlier frames are still queued from it, instead of
   waiting for the pipe to empty, so the remote keeps being read during each splice to the client.
 - A client uploading on several streams at once has each stream's packets from one read written to

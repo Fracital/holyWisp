@@ -31,11 +31,14 @@
 #include <unistd.h>
 
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 
 static uint16_t g_echo_port;
 static uint16_t g_blast_port;
 static uint16_t g_reset_port;
+static uint16_t g_trickle_port;
+static uint16_t g_fill_port;
 
 // ---------------------------------------------------------------------------------- services
 
@@ -106,6 +109,63 @@ static void *reset_conn(void *arg) {
 	if (now < deadline) sleep_ms((int)(deadline - now));
 	struct linger lg = {.l_onoff = 1, .l_linger = 0};
 	setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+	close(fd);
+	return NULL;
+}
+
+// A remote on a real network: a full read to make the stream bulk, then MTU-sized segments that
+// a worker splices one at a time, each into a slot of its own, with a 16 KiB write after every
+// TRICKLE_SMALL of them so that the stream stays bulk (STREAM_BULK_OFF, STREAM_BULK_MISSES). A
+// relay pipe has 16 slots per 64 KiB of its size, so it is out of slots long before it is out of
+// the bytes the stream counts. Its last rounds wait unread in the server's socket for
+// TRICKLE_HOLD_MS before it closes.
+#define TRICKLE_START   (256 * 1024)
+#define TRICKLE_SEG     1448
+#define TRICKLE_SMALL   12
+#define TRICKLE_BIG     (16 * 1024)
+#define TRICKLE_ROUNDS  30
+#define TRICKLE_BYTES   (TRICKLE_START + TRICKLE_ROUNDS * (TRICKLE_SMALL * TRICKLE_SEG + TRICKLE_BIG))
+#define TRICKLE_HOLD_MS 1500
+static int send_all(int fd, const uint8_t *p, size_t n) {
+	while (n > 0) {
+		ssize_t r = send(fd, p, n, HW_MSG_NOSIGNAL);
+		if (r <= 0) return -1;
+		p += r;
+		n -= (size_t)r;
+	}
+	return 0;
+}
+
+static void *trickle_conn(void *arg) {
+	int fd = (int)(intptr_t)arg;
+	static const uint8_t chunk[TRICKLE_START];
+	int one = 1;
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const void *)&one, sizeof(one));
+	if (send_all(fd, chunk, TRICKLE_START) != 0) goto out;
+	sleep_ms(50);
+	for (int r = 0; r < TRICKLE_ROUNDS; r++) {
+		for (int i = 0; i < TRICKLE_SMALL; i++) {
+			if (send_all(fd, chunk, TRICKLE_SEG) != 0) goto out;
+			sleep_ms(1);
+		}
+		if (send_all(fd, chunk, TRICKLE_BIG) != 0) goto out;
+		sleep_ms(1);
+	}
+	sleep_ms(TRICKLE_HOLD_MS);
+out:
+	close(fd);
+	return NULL;
+}
+
+// Sends FILL_BYTES as fast as they are taken, then closes: what a large download that fills a
+// client's socket looks like.
+#define FILL_BYTES (8 * 1024 * 1024)
+static void *fill_conn(void *arg) {
+	int fd = (int)(intptr_t)arg;
+	static const uint8_t chunk[65536];
+	for (size_t sent = 0; sent < FILL_BYTES; sent += sizeof(chunk)) {
+		if (send(fd, chunk, sizeof(chunk), HW_MSG_NOSIGNAL) != (ssize_t)sizeof(chunk)) break;
+	}
 	close(fd);
 	return NULL;
 }
@@ -382,6 +442,45 @@ static void test_remote_resets_while_paused(void) {
 	CHECK_EQ(hw_client_send(c, sid2, "hello", 5), 0);
 	uint8_t buf[8];
 	CHECK_EQ(hw_client_read_exact(c, sid2, buf, 5, 5000), 5);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
+// A bulk stream whose remote sends MTU-sized segments, to a client that has stopped reading. The
+// stream refills its relay pipe while payloads are still owed from it (3e0c84a), and a pipe runs
+// out of slots, one per fragment, long before it runs out of the bytes the stream counts: a
+// 1 MiB pipe was full at about 460 KiB. The splice into it then failed with EAGAIN, the stream
+// took that for an empty socket and stayed armed, and the socket, still readable, woke the worker
+// for another futile splice at once. A production box made 14 million splice calls a second,
+// 99.98% of them EAGAIN. The stream now parks on a full pipe as it does on a counted one.
+static void test_relay_pipe_out_of_slots(void) {
+	hw_server_config cfg;
+	base_config(&cfg);
+	cfg.ws_write_high_water = 64 * 1024 * 1024; // the stream is never paused: only the pipe stops it
+	hw_server *s = start(&cfg);
+	hw_client *c = connect_plain(s);
+	int small = 16384;
+	setsockopt(hw_client_fd(c), SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+	// A download fills the client's socket first, so the trickle's payloads stay owed in its pipe.
+	uint32_t fill, sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_fill_port, &fill), 0);
+	sleep_ms(300);
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", g_trickle_port, &sid), 0);
+
+	// The rounds end about 400 ms in; the last ones wait in the server's socket from then on.
+	int measure = cpu_clock_works();
+	sleep_ms(700);
+	long before = cpu_ms();
+	sleep_ms(600);
+	long spent = cpu_ms() - before;
+	if (measure) CHECK(spent < 300, "the server used %ld ms of CPU in 600 ms of waiting", spent);
+
+	// Reading again: every byte arrives, and the stream ends with its remote.
+	uint8_t reason = 0;
+	size_t got = 0;
+	CHECK(wait_close(c, sid, &reason, &got), "the stream ended");
+	CHECK_EQ(reason, HW_CLOSE_VOLUNTARY);
+	CHECK(got == TRICKLE_BYTES, "%zu bytes of %d", got, TRICKLE_BYTES);
 	hw_client_free(c);
 	hw_server_free(s);
 }
@@ -1371,10 +1470,13 @@ int main(void) {
 	g_echo_port = start_service(echo_conn);
 	g_blast_port = start_service(blast_conn);
 	g_reset_port = start_service(reset_conn);
+	g_trickle_port = start_service(trickle_conn);
+	g_fill_port = start_service(fill_conn);
 
 	RUN(test_client_that_never_reads);
 	RUN(test_remote_resets_while_paused);
 	RUN(test_remote_resets_while_held);
+	RUN(test_relay_pipe_out_of_slots);
 	RUN(test_origin_allowlist);
 	RUN(test_forwarded_address);
 	RUN(test_connections_per_ip);
