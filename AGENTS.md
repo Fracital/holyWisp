@@ -819,6 +819,16 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   memory pressure (`~/bench-hw/busy-ab10`, `busy-ab10b`): pooled, `native-1` 1.053 (7 of 13,
   1.049 of C++23), `native-10` 0.995 (6 of 12, still 0.90 of C++23), and the wisp-js rows within
   noise.
+  Retrying a 1 MiB ingress read room only on a saturated worker (the 384 KiB frame cap in force),
+  with at least four recently uploading streams and mean DATA payload of at least 32 KiB, won a
+  three-round screen but lost confirmation on terp.db (2026-11-25, `/root/bench-hw/native10-room-ab10`,
+  10 rotated rounds, load1 1.28 to 5.57, no memory pressure): `native-10` 0.982 of 1f061b0
+  (1 of 10), efficiency 1.006; `native-1` 0.991 (2 of 10), efficiency 0.997. Against C++23
+  the experiment was 1.002 (5 of 10) and 0.986 (4 of 10), respectively. The unmodified control
+  was 1.018 of C++23 on `native-10` (9 of 10). Devbox attempts stopped on memory pressure
+  (`~/bench-hw/native10-room-ab10`, `native10-room-ab10-retry`, `native10-room-ab10-retry2`);
+  its only complete `native-10` triple gave 0.952 of control at load1 43 to 61.
+  Not kept; the 256 KiB floor stays.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
