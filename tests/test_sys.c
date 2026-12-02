@@ -929,17 +929,20 @@ static void test_udp_gro_then_single(void) {
 	close(tx2);
 }
 
-// hw_sys_thread_cpu_us counts the thread's own work: it grows by about the time spent spinning, and
-// hardly at all over a sleep. Windows counts in scheduler ticks (15.6 ms), so the spin is 200 ms
-// and the bounds are loose.
+// hw_sys_thread_cpu_us counts the thread's own work: it reaches 100 ms of CPU while the thread
+// spins (within 5 s, so that a busy host that gives the thread a fraction of a core does not fail
+// it: 200 ms of wall time counted 90 ms while devbox ran a cross build, 2026-12-02), and hardly
+// moves over a sleep. Windows counts in scheduler ticks (15.6 ms), so the bounds are loose.
 static void test_thread_cpu(void) {
 	uint64_t a = hw_sys_thread_cpu_us();
 	CHECK(a > 0, "no thread CPU clock");
-	uint64_t until = hw_now_us() + 200000;
+	uint64_t deadline = hw_now_us() + 5000000, b = a;
 	volatile uint64_t spin = 0;
-	while (hw_now_us() < until) spin++;
-	uint64_t b = hw_sys_thread_cpu_us();
-	CHECK(b >= a + 100000, "200 ms of spinning counted %llu us", (unsigned long long)(b - a));
+	while (b < a + 100000 && hw_now_us() < deadline) {
+		for (int i = 0; i < 100000; i++) spin++;
+		b = hw_sys_thread_cpu_us();
+	}
+	CHECK(b >= a + 100000, "5 s of spinning counted %llu us", (unsigned long long)(b - a));
 	usleep(200000);
 	uint64_t c = hw_sys_thread_cpu_us();
 	CHECK(c >= b && c - b < 50000, "200 ms asleep counted %llu us", (unsigned long long)(c - b));
