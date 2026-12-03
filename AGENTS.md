@@ -836,6 +836,23 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   (`~/bench-hw/native10-room-ab10`, `native10-room-ab10-retry`, `native10-room-ab10-retry2`);
   its only complete `native-10` triple gave 0.952 of control at load1 43 to 61.
   Not kept; the 256 KiB floor stays.
+  Setting `TCP_NOTSENT_LOWAT` of 128 KiB on client sockets to match finalwisp's smaller unsent
+  queue toward `wisp-js` lost on devbox (2026-12-02, `~/bench-hw/wispjs-lowat-ab10`, 10 rotated
+  rounds against `30369ac`, load1 7.7 to 79.7): `wispjs-10` 0.916 of control (3 of 10, efficiency
+  0.854), `wispjs-5x10` 0.831 (0 of 10, efficiency 0.655), `native-1` 0.982 (5 of 10, efficiency
+  0.951), `native-10` 1.064 (8 of 10, efficiency 1.078) and `native-8x4` 0.999 (5 of 10,
+  efficiency 0.927). Adding 256 KiB `TCP_NOTSENT_LOWAT` on uploading remote sockets
+  (`~/bench-hw/wispjs-lowat-remote-ab10`, 5 paired rounds before memory pressure stopped round 6,
+  load1 16.8 to 37.8) lost every row: `wispjs-10` 0.941 (0 of 5, efficiency 0.813), `wispjs-5x10`
+  0.904 (0 of 5, efficiency 0.619), `native-1` 0.901 (2 of 5), `native-10` 0.852 (0 of 5) and
+  `native-8x4` 0.958 (1 of 5). Not kept; leave `TCP_NOTSENT_LOWAT` unset on both client and remote
+  sockets.
+  Deferring `stream_update_events` in `stream_park` ("lazy park", leaving `EPOLLIN` armed until a
+  readable event arrives while parked) together with stopping `stream_read` on a drained splice
+  lost on devbox (2026-12-03, `~/bench-hw/native-drained-lazypark-ab10`, 10 rotated rounds against
+  `30369ac`, load1 5.2 to 38.1): `native-1` 0.989 of control (5 of 10, efficiency 1.003),
+  `native-10` 0.957 (3 of 10, efficiency 0.991), `native-10-1m` 1.009 (5 of 10, efficiency 1.023)
+  and `native-8x4` 0.983 (3 of 10, efficiency 0.951). Not kept.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
