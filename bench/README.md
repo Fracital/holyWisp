@@ -135,9 +135,10 @@ twice and also balances which server it follows); with any other count the media
 penalise whoever held the first slot more often.
 
 Use `--only holywisp,wispurr-cpp` or `--scenarios native-10,rtt-64` to run part of the matrix,
-and `--replace` with `--only` to re-measure one server and splice it into an existing results
-directory. The exact command line for every server and scenario is stored in `results.json`
-under `meta`.
+`--replace` with `--only` to re-measure one server and splice it into an existing results
+directory, and `--resume` with `--out` to keep every complete paired `(repeat, scenario)` group
+from a prior `runs.jsonl` and re-run only the remaining or aborted ones. The exact command line for
+every server and scenario is stored in `results.json` under `meta`.
 
 The churn scenario gives each of its eight connections its own echo port. Against a single port
 every server measured the same 15 to 18 thousand streams a second, Python included, with nearly

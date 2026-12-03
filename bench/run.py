@@ -1038,6 +1038,45 @@ def run_order(servers, rep):
     return base[k:] + base[:k]
 
 
+def load_resumed_runs(runs_path, servers, scenarios, repeats):
+    """Keep only complete paired (repeat, scenario) groups from a prior runs.jsonl.
+
+    An aborted run (memory pressure, load ceiling) leaves the last (repeat, scenario) group partial.
+    Dropping any partial group lets --resume re-run the whole paired group together in its rotated
+    server order instead of splitting a pair across different host conditions.
+    """
+    if not runs_path.exists():
+        return [], set()
+    server_set = set(servers)
+    scenario_set = set(scenarios)
+    grouped = {}
+    for line in runs_path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        r = json.loads(line)
+        rep = r.get("repeat")
+        scen = r.get("scenario")
+        sv = r.get("server")
+        if r.get("abort_run") or rep is None or not (0 <= rep < repeats):
+            continue
+        if sv not in server_set or scen not in scenario_set:
+            continue
+        grouped.setdefault((rep, scen), {})[sv] = r
+    kept = []
+    done = set()
+    for rep in range(repeats):
+        order = run_order(servers, rep)
+        for scen in scenarios:
+            need = [sv for sv in order if supports(sv, scen)]
+            have = grouped.get((rep, scen), {})
+            if need and all(sv in have for sv in need):
+                done.add((rep, scen))
+                for sv in need:
+                    kept.append(have[sv])
+    return kept, done
+
+
 def main():
     global BENCH_MEMORY_CGROUP, BENCH_MEMORY_LIMIT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1048,6 +1087,8 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--replace", action="store_true",
                     help="re-run only the servers in --only and splice them into an existing --out directory")
+    ap.add_argument("--resume", action="store_true",
+                    help="keep complete paired (repeat, scenario) groups from --out/runs.jsonl and run the rest")
     ap.add_argument("--any-cpus", action="store_true",
                     help=f"run on a host that does not have {BENCH_CPUS} CPUs (its numbers do not compare)")
     ap.add_argument("--memory-cgroup", type=pathlib.Path, help="cgroup v2 directory to monitor instead of this process's")
@@ -1071,6 +1112,10 @@ def main():
                                *sys.argv[1:]], env)
     if a.netem:
         netem_setup(a.netem)
+    if a.replace and a.resume:
+        ap.error("--resume cannot be combined with --replace")
+    if a.resume and not a.out:
+        ap.error("--resume requires --out")
     if a.memory_limit_mib is not None and a.memory_limit_mib <= 0:
         ap.error("--memory-limit-mib must be positive")
     if a.load1_max is not None and a.load1_max <= 0:
@@ -1105,6 +1150,7 @@ def main():
         meta["netem"] = netem_describe(a.netem)
     echo = Echo()
     runs = []
+    done_pairs = set()
     if a.replace:
         prev = json.load(open(out / "results.json"))
         runs = [r for r in prev["runs"] if r["server"] not in servers or r["scenario"] not in scenarios]
@@ -1117,12 +1163,24 @@ def main():
             with open(out / "runs.jsonl", "a") as f:
                 f.write(json.dumps(r) + "\n")
         servers_all = list(meta["servers"])
+    elif a.resume:
+        runs, done_pairs = load_resumed_runs(out / "runs.jsonl", servers, scenarios, a.repeats)
+        tmp = out / "runs.jsonl.tmp"
+        with open(tmp, "w") as f:
+            for r in runs:
+                f.write(json.dumps(r) + "\n")
+        os.replace(tmp, out / "runs.jsonl")
+        if done_pairs:
+            print(f"[resume] kept {len(done_pairs)} complete scenario rounds ({len(runs)} runs)", flush=True)
+        servers_all = servers
     else:
         servers_all = servers
     try:
         for rep in range(a.repeats):
             order = run_order(servers, rep)
             for scen in scenarios:
+                if (rep, scen) in done_pairs:
+                    continue
                 for slot, sv in enumerate(order):
                     if not supports(sv, scen):
                         continue  # not a DNF: the server does not have what the row measures

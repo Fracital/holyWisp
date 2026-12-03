@@ -173,6 +173,45 @@ class BenchmarkTests(unittest.TestCase):
             finally:
                 bench.BENCH_MEMORY_CGROUP = old
 
+    def test_load_resumed_runs(self):
+        import json
+        servers = ["holywisp", "holywisp-exp", "finalwisp"]
+        scenarios = ["native-1", "native-10"]
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "runs.jsonl"
+            # Missing file starts fresh.
+            self.assertEqual(bench.load_resumed_runs(p, servers, scenarios, 3), ([], set()))
+            rows = [
+                # Repeat 0 native-1: complete (all 3 servers).
+                {"repeat": 0, "scenario": "native-1", "server": "holywisp", "ok": True, "mib_s": 100},
+                {"repeat": 0, "scenario": "native-1", "server": "holywisp-exp", "ok": True, "mib_s": 105},
+                {"repeat": 0, "scenario": "native-1", "server": "finalwisp", "ok": True, "mib_s": 95},
+                # Repeat 0 native-10: aborted on finalwisp -> whole paired group dropped.
+                {"repeat": 0, "scenario": "native-10", "server": "holywisp", "ok": True, "mib_s": 200},
+                {"repeat": 0, "scenario": "native-10", "server": "holywisp-exp", "ok": True, "mib_s": 210},
+                {"repeat": 0, "scenario": "native-10", "server": "finalwisp", "ok": False, "abort_run": True},
+                # Repeat 1 native-1: complete with a non-aborted DNF.
+                {"repeat": 1, "scenario": "native-1", "server": "holywisp-exp", "ok": True, "mib_s": 110},
+                {"repeat": 1, "scenario": "native-1", "server": "finalwisp", "ok": False},
+                {"repeat": 1, "scenario": "native-1", "server": "holywisp", "ok": True, "mib_s": 102},
+                # Out-of-range repeat and unselected server are ignored.
+                {"repeat": 3, "scenario": "native-1", "server": "holywisp", "ok": True, "mib_s": 999},
+                {"repeat": 0, "scenario": "native-1", "server": "epoxy", "ok": True, "mib_s": 50},
+            ]
+            p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            kept, done = bench.load_resumed_runs(p, servers, scenarios, 3)
+            self.assertEqual(done, {(0, "native-1"), (1, "native-1")})
+            self.assertEqual(len(kept), 6)
+            # Preserves rotated run_order for each repeat.
+            self.assertEqual([r["server"] for r in kept[:3]], bench.run_order(servers, 0))
+            self.assertEqual([r["server"] for r in kept[3:]], bench.run_order(servers, 1))
+            # Unsupported server (wisp-python on native-10-1m) is not required.
+            p2 = pathlib.Path(d) / "runs2.jsonl"
+            p2.write_text(json.dumps({"repeat": 0, "scenario": "native-10-1m", "server": "holywisp", "ok": True}) + "\n")
+            kept2, done2 = bench.load_resumed_runs(p2, ["holywisp", "wisp-python"], ["native-10-1m"], 1)
+            self.assertEqual(done2, {(0, "native-10-1m")})
+            self.assertEqual(len(kept2), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
