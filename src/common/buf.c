@@ -100,3 +100,22 @@ void hw_buf_shrink(hw_buf *b, size_t keep) {
 		b->cap = keep;
 	}
 }
+
+void hw_buf_trim(hw_buf *b, size_t min_cap) {
+	size_t avail = hw_buf_avail(b);
+	if (avail == 0) {
+		hw_buf_shrink(b, min_cap);
+		return;
+	}
+	size_t want = avail * 2;
+	if (want < min_cap) want = min_cap;
+	if (b->cap <= want * 4) return;
+	uint8_t *p = malloc(want);
+	if (!p) return;
+	memcpy(p, b->data + b->off, avail);
+	free(b->data);
+	b->data = p;
+	b->off = 0;
+	b->len = avail;
+	b->cap = want;
+}

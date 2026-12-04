@@ -484,12 +484,42 @@ size_t worker_frame_cap(size_t cur, uint64_t cpu_us, uint64_t wall_us) {
 
 static void worker_frame_tick(hw_worker *w) {
 	uint64_t cpu = hw_sys_thread_cpu_us(), wall = hw_now_us();
-	if (cpu == 0) return; // no clock for it here: the frames stay as they are
-	if (w->busy_wall_us && wall > w->busy_wall_us && cpu >= w->busy_cpu_us) {
-		w->frame_max = worker_frame_cap(w->frame_max, cpu - w->busy_cpu_us, wall - w->busy_wall_us);
+	uint64_t iters = hw_loop_iterations(w->loop);
+	uint64_t bytes = atomic_load_explicit(&w->bytes_in, memory_order_relaxed) +
+	                 atomic_load_explicit(&w->bytes_out, memory_order_relaxed);
+	if (cpu != 0 && w->busy_wall_us && wall > w->busy_wall_us && cpu >= w->busy_cpu_us) {
+		uint64_t dcpu = cpu - w->busy_cpu_us;
+		uint64_t dwall = wall - w->busy_wall_us;
+		uint64_t diters = iters >= w->beat_iters ? iters - w->beat_iters : 0;
+		uint64_t dbytes = bytes >= w->beat_bytes ? bytes - w->beat_bytes : 0;
+		uint64_t pct = dcpu * 100 / dwall;
+		// O1: detect a spinning worker (>=90% CPU, >100k iterations/beat, <256 bytes/iter for 2 beats).
+		int spinning = pct >= 90 && diters >= 100000 && dbytes < diters * 256;
+		if (spinning) {
+			if (++w->spin_beats >= 2) {
+				uint64_t now = hw_now_ms();
+				if (now >= w->spin_warn_ms) {
+					w->spin_warn_ms = now + 30000;
+					HW_WARN("server", "worker %d: possible spin (%llu%% CPU, %llu iters, %llu bytes in %llu ms)",
+					        w->index, (unsigned long long)pct, (unsigned long long)diters, (unsigned long long)dbytes,
+					        (unsigned long long)(dwall / 1000));
+				}
+			}
+		} else {
+			w->spin_beats = 0;
+		}
+		// R5: only switch to 384 KiB frames when busy AND actually moving significant traffic
+		// (>= 4 MiB/beat), so a spinning worker or slow-client storm never widens frames.
+		if (spinning || dbytes < (uint64_t)4 * 1024 * 1024) {
+			w->frame_max = HW_FRAME_MAX;
+		} else {
+			w->frame_max = worker_frame_cap(w->frame_max, dcpu, dwall);
+		}
 	}
 	w->busy_cpu_us = cpu;
 	w->busy_wall_us = wall;
+	w->beat_iters = iters;
+	w->beat_bytes = bytes;
 }
 
 static void beat_cb(hw_loop *loop, void *ud) {
@@ -674,21 +704,18 @@ static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		int cfd = hw_accept_nb(fd, &ss, &sl);
 		if (cfd < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
-			if (errno == EMFILE || errno == ENFILE) {
-				// The connection stays in the backlog and the listener stays readable, so returning
-				// here would bring the loop straight back: stop listening for a moment instead, and
-				// say so once in a while, not once per turn.
-				uint64_t now = hw_now_ms();
-				if (now - w->accept_warn_ms >= 5000) {
-					w->accept_warn_ms = now;
-					HW_WARN("accept", "worker %d: out of file descriptors, not accepting", w->index);
-				}
-				hw_loop_mod_fd(loop, fd, 0);
-				hw_loop_add_timer(loop, ACCEPT_RETRY_MS, 0, accept_resume_cb, w);
-				return;
-			}
 			if (errno == ECONNABORTED) continue;
-			HW_ERROR("accept", "worker %d: accept: %s", w->index, strerror(errno));
+			// L3: any non-transient accept error (EMFILE, ENFILE, ENOMEM, ENOBUFS) leaves the
+			// pending connection in the backlog and the listener readable: disarm briefly and retry
+			// only if the retry timer could be armed, so the worker never spins or stops accepting.
+			uint64_t now = hw_now_ms();
+			if (now - w->accept_warn_ms >= 5000) {
+				w->accept_warn_ms = now;
+				HW_WARN("accept", "worker %d: accept failed (%s), pausing briefly", w->index, strerror(errno));
+			}
+			if (hw_loop_add_timer(loop, ACCEPT_RETRY_MS, 0, accept_resume_cb, w)) {
+				hw_loop_mod_fd(loop, fd, 0);
+			}
 			return;
 		}
 		// Counted where it is going before it gets there, so that a burst accepted in one pass
@@ -832,8 +859,10 @@ void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
 		hw_server_stop(s);
 		return;
 	}
-	if (atomic_exchange(&s->draining, 1)) return;
+	// L5: publish the deadline before the draining flag so the maintenance thread never sees
+	// draining == 1 with drain_deadline_ms == 0.
 	atomic_store(&s->drain_deadline_ms, hw_now_ms() + timeout_ms);
+	if (atomic_exchange(&s->draining, 1)) return;
 	HW_INFO("server", "draining: no new clients, stopping when the %llu open connections have closed, or in %llu s",
 	        (unsigned long long)atomic_load(&s->connections_active), (unsigned long long)(timeout_ms + 999) / 1000);
 	for (int i = 0; i < s->nworkers; i++) {

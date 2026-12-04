@@ -217,6 +217,11 @@ typedef struct hw_worker {
 	hw_whist loop_lag;     // how late it did
 	uint64_t busy_cpu_us;  // this thread's CPU time at the last heartbeat (loop thread only)
 	uint64_t busy_wall_us; // and the time then
+	uint64_t beat_iters;   // loop iterations at the last heartbeat (O1 spin detection)
+	uint64_t beat_bytes;   // bytes_in + bytes_out at the last heartbeat (O1/R5)
+	int spin_beats;        // consecutive heartbeats that looked like a spin (O1)
+	uint64_t spin_warn_ms; // rate limit for spin warnings
+	uint64_t pipe_warn_ms; // rate limit for refused relay pipe INFO (O2)
 	size_t frame_max;      // payload cap of a DATA packet toward a WebSocket client (beat_cb)
 	hw_timer *drain_tmr;   // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
 	wt_worker *wt;         // NULL without webtransport
@@ -929,6 +934,7 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
                            hw_thttp_done_cb on_done, void *ud);
 int thttp_push_body(hw_thttp_req *req, const uint8_t *data, size_t len);
 void thttp_end_body(hw_thttp_req *req);
+void thttp_set_paused(hw_thttp_req *req, int paused);
 void thttp_cancel(hw_thttp_req *req);
 
 // server.c

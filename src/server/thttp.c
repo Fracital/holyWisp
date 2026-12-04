@@ -30,7 +30,10 @@
 #endif
 
 #define THTTP_MAX_CONCURRENT 256
+#define THTTP_MAX_PER_IP     32
 #define THTTP_DECIDE_MAX     (256 * 1024)
+#define THTTP_RESP_WINDOW    (512 * 1024)
+#define THTTP_REQ_BODY_MAX   (2 * 1024 * 1024)
 
 typedef struct thttp_hdr {
 	char *name;
@@ -81,6 +84,11 @@ struct hw_thttp_req {
 	int read_paused;
 	int has_upload;
 
+	// Response backpressure (engine writes, worker drains/pauses).
+	_Atomic size_t resp_inflight;
+	_Atomic int resp_paused;
+	int write_paused;
+
 	// Engine-thread state.
 	enum thttp_phase phase;
 	int head_sent;
@@ -114,10 +122,12 @@ struct hw_thttp {
 	hw_thttp_req *active;
 	hw_thttp_req *all;
 	int active_count;
+	int in_flight; // pending + active + awaiting final worker delivery, guarded by lock
 
 	char backend[256];
 	char proxy_secret[128];
 	int insecure;
+	int allow_udp;
 	int timeout_ms;
 	int connect_timeout_ms;
 
@@ -172,12 +182,15 @@ static void all_unlink(hw_thttp *t, hw_thttp_req *req) {
 	req->all_prev = req->all_next = NULL;
 }
 
+static void thttp_wake(hw_thttp *t);
+
 // Runs on the worker loop thread.
 static void deliver_msg_cb(hw_loop *loop, void *ud) {
 	thttp_msg *m = ud;
 	hw_thttp_req *req = m->req;
+	size_t mlen = m->len;
 	if (!req->loop_cancelled) {
-		if (m->data && m->len > 0) req->on_data(loop, m->data, m->len, req->ud);
+		if (m->data && mlen > 0) req->on_data(loop, m->data, mlen, req->ud);
 		if (m->done && !req->loop_cancelled) req->on_done(loop, m->close_reason, req->ud);
 	}
 	free(m->data);
@@ -185,15 +198,22 @@ static void deliver_msg_cb(hw_loop *loop, void *ud) {
 		hw_thttp *t = req->eng;
 		pthread_mutex_lock(&t->lock);
 		all_unlink(t, req);
+		if (t->in_flight > 0) t->in_flight--;
 		pthread_mutex_unlock(&t->lock);
 		req_free_engine(req);
+	} else if (mlen > 0) {
+		size_t prev = atomic_fetch_sub_explicit(&req->resp_inflight, mlen, memory_order_relaxed);
+		if (prev >= THTTP_RESP_WINDOW / 2 && prev - mlen < THTTP_RESP_WINDOW / 2 &&
+		    !atomic_load_explicit(&req->resp_paused, memory_order_relaxed)) {
+			thttp_wake(req->eng);
+		}
 	}
 	free(m);
 }
 
-static void post_msg(hw_thttp_req *req, const uint8_t *data, size_t len, int done, uint8_t close_reason) {
+static int post_msg(hw_thttp_req *req, const uint8_t *data, size_t len, int done, uint8_t close_reason) {
 	thttp_msg *m = calloc(1, sizeof(*m));
-	if (!m) return;
+	if (!m) return -1;
 	m->req = req;
 	m->done = done;
 	m->close_reason = close_reason;
@@ -201,15 +221,19 @@ static void post_msg(hw_thttp_req *req, const uint8_t *data, size_t len, int don
 		m->data = malloc(len);
 		if (!m->data) {
 			free(m);
-			return;
+			return -1;
 		}
 		memcpy(m->data, data, len);
 		m->len = len;
 	}
+	if (!done && len > 0) atomic_fetch_add_explicit(&req->resp_inflight, len, memory_order_relaxed);
 	if (hw_loop_post(req->loop, deliver_msg_cb, m) != 0) {
+		if (!done && len > 0) atomic_fetch_sub_explicit(&req->resp_inflight, len, memory_order_relaxed);
 		free(m->data);
 		free(m);
+		return -1;
 	}
+	return 0;
 }
 
 static void post_error_done(hw_thttp_req *req, uint16_t code, const char *msg, uint8_t close_reason) {
@@ -252,8 +276,8 @@ static const char *curl_proto_str(CURL *eh) {
 	}
 }
 
-static void flush_resp_head(hw_thttp_req *req, int end_stream) {
-	if (req->head_sent) return;
+static int flush_resp_head(hw_thttp_req *req, int end_stream) {
+	if (req->head_sent) return 0;
 	req->head_sent = 1;
 	hw_thttp_header hdrs[HW_THTTP_MAX_HEADERS];
 	size_t n = req->resp_hdr_count;
@@ -267,11 +291,11 @@ static void flush_resp_head(hw_thttp_req *req, int end_stream) {
 	hw_buf b;
 	hw_buf_init(&b);
 	uint8_t flags = end_stream ? HW_THTTP_RESP_END_STREAM : 0;
-	if (hw_thttp_append_resp_head(&b, flags, req->resp_status ? req->resp_status : 200, curl_proto_str(req->eh), hdrs,
-	                              n) == 0) {
-		post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
-	}
+	int rc = hw_thttp_append_resp_head(&b, flags, req->resp_status ? req->resp_status : 200, curl_proto_str(req->eh),
+	                                   hdrs, n);
+	if (rc == 0) rc = post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
 	hw_buf_free(&b);
+	return rc;
 }
 
 static size_t upstream_hdr_cb(char *buf, size_t size, size_t nitems, void *ud) {
@@ -343,15 +367,21 @@ static size_t upstream_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) 
 	hw_thttp_req *req = ud;
 	size_t total = size * nmemb;
 	if (atomic_load_explicit(&req->cancelled, memory_order_relaxed)) return 0;
-	flush_resp_head(req, 0);
+	// Backpressure (T1): pause libcurl when the client is paused/out of credit or in-flight bytes
+	// toward the worker loop exceed the per-stream window.
+	if (atomic_load_explicit(&req->resp_paused, memory_order_relaxed) ||
+	    atomic_load_explicit(&req->resp_inflight, memory_order_relaxed) >= THTTP_RESP_WINDOW) {
+		req->write_paused = 1;
+		return CURL_WRITEFUNC_PAUSE;
+	}
+	if (flush_resp_head(req, 0) != 0) return 0;
 	if (total == 0) return 0;
 	hw_buf b;
 	hw_buf_init(&b);
-	if (hw_thttp_append_frame(&b, HW_THTTP_RESP_BODY, ptr, total) == 0) {
-		post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
-	}
+	int rc = hw_thttp_append_frame(&b, HW_THTTP_RESP_BODY, ptr, total);
+	if (rc == 0) rc = post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
 	hw_buf_free(&b);
-	return total;
+	return rc == 0 ? total : 0;
 }
 
 static size_t upstream_read_cb(char *dst, size_t size, size_t nitems, void *ud) {
@@ -570,38 +600,60 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	req->eh = eh;
 	req->phase = THTTP_PHASE_UPSTREAM;
 
+	// Normalize host for URL and CURLOPT_RESOLVE: strip outer IPv6 brackets and trailing dot.
+	char clean_host[256];
+	snprintf(clean_host, sizeof(clean_host), "%s", req->host);
+	size_t hlen = strlen(clean_host);
+	if (hlen >= 2 && clean_host[0] == '[' && clean_host[hlen - 1] == ']') {
+		memmove(clean_host, clean_host + 1, hlen - 2);
+		clean_host[hlen - 2] = '\0';
+		hlen -= 2;
+	}
+	while (hlen > 0 && clean_host[hlen - 1] == '.') clean_host[--hlen] = '\0';
+
 	// Build URL: scheme://host[:port]/path. IPv6 literals are bracketed.
-	int is_v6 = strchr(req->host, ':') != NULL;
+	int is_v6 = strchr(clean_host, ':') != NULL;
 	int default_port = (req->https && req->port == 443) || (!req->https && req->port == 80);
-	size_t url_cap = 16 + strlen(req->host) + 16 + strlen(req->path) + 1;
+	size_t url_cap = 16 + hlen + 16 + strlen(req->path) + 1;
 	char *url = malloc(url_cap);
 	if (!url) return -1;
 	if (default_port) {
-		snprintf(url, url_cap, "%s://%s%s%s%s", req->https ? "https" : "http", is_v6 ? "[" : "", req->host,
+		snprintf(url, url_cap, "%s://%s%s%s%s", req->https ? "https" : "http", is_v6 ? "[" : "", clean_host,
 		         is_v6 ? "]" : "", req->path);
 	} else {
-		snprintf(url, url_cap, "%s://%s%s%s:%u%s", req->https ? "https" : "http", is_v6 ? "[" : "", req->host,
+		snprintf(url, url_cap, "%s://%s%s%s:%u%s", req->https ? "https" : "http", is_v6 ? "[" : "", clean_host,
 		         is_v6 ? "]" : "", req->port, req->path);
 	}
 
 	// Pin host:port to the exact resolved IP that passed egress_allowed() (prevents DNS rebinding).
-	if (req->resolved_ip[0] && !is_v6 && strchr(req->host, ':') == NULL) {
+	if (req->resolved_ip[0] && !is_v6) {
 		char res_entry[512];
 		int rip_v6 = strchr(req->resolved_ip, ':') != NULL;
-		snprintf(res_entry, sizeof(res_entry), "%s:%u:%s%s%s", req->host, req->port, rip_v6 ? "[" : "",
+		snprintf(res_entry, sizeof(res_entry), "%s:%u:%s%s%s", clean_host, req->port, rip_v6 ? "[" : "",
 		         req->resolved_ip, rip_v6 ? "]" : "");
 		req->curl_resolve = curl_slist_append(NULL, res_entry);
+		if (!req->curl_resolve) {
+			free(url);
+			return -1;
+		}
 		curl_easy_setopt(eh, CURLOPT_RESOLVE, req->curl_resolve);
 	}
 
 	curl_easy_setopt(eh, CURLOPT_URL, url);
 	free(url);
+	// Never honour process environment proxies (http_proxy/ALL_PROXY) and restrict schemes to HTTP/S.
+	curl_easy_setopt(eh, CURLOPT_PROXY, "");
+	curl_easy_setopt(eh, CURLOPT_NOPROXY, "*");
+	curl_easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http,https");
+	// Send the exact path the policy hook inspected without dot-segment rewriting (T4).
+	curl_easy_setopt(eh, CURLOPT_PATH_AS_IS, 1L);
 	curl_easy_setopt(eh, CURLOPT_SHARE, t->share);
 	long http_ver = CURL_HTTP_VERSION_1_1;
 	if (req->https) {
 		const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
 #ifdef CURL_VERSION_HTTP3
-		if (vi && (vi->features & CURL_VERSION_HTTP3)) {
+		// Only use QUIC HTTP/3 when allow-udp is enabled (T7).
+		if (t->allow_udp && vi && (vi->features & CURL_VERSION_HTTP3)) {
 			http_ver = CURL_HTTP_VERSION_3;
 		} else {
 			http_ver = CURL_HTTP_VERSION_2TLS;
@@ -643,6 +695,8 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	if (!body_done || body_avail > 0) {
 		req->has_upload = 1;
 		curl_easy_setopt(eh, CURLOPT_UPLOAD, 1L);
+		// Always preserve the client's verb when CURLOPT_UPLOAD is on (libcurl defaults to PUT).
+		curl_easy_setopt(eh, CURLOPT_CUSTOMREQUEST, req->method);
 		curl_easy_setopt(eh, CURLOPT_READFUNCTION, upstream_read_cb);
 		curl_easy_setopt(eh, CURLOPT_READDATA, req);
 		if (body_done) curl_easy_setopt(eh, CURLOPT_INFILESIZE_LARGE, (curl_off_t)body_avail);
@@ -679,6 +733,9 @@ static int start_decide_easy(hw_thttp *t, hw_thttp_req *req) {
 	char url[320];
 	snprintf(url, sizeof(url), "%s/_thttp/decide", t->backend);
 	curl_easy_setopt(eh, CURLOPT_URL, url);
+	curl_easy_setopt(eh, CURLOPT_PROXY, "");
+	curl_easy_setopt(eh, CURLOPT_NOPROXY, "*");
+	curl_easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http");
 	curl_easy_setopt(eh, CURLOPT_POST, 1L);
 	curl_easy_setopt(eh, CURLOPT_POSTFIELDS, req->decide_post);
 	curl_easy_setopt(eh, CURLOPT_POSTFIELDSIZE, (long)strlen(req->decide_post));
@@ -740,15 +797,18 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		return 1;
 	}
 
+	// NUL-terminate decide_buf so strtol inside the JSON parser cannot read past the end (T9).
+	uint8_t nul = '\0';
+	if (hw_buf_append(&req->decide_buf, &nul, 1) != 0) return -1;
 	const char *p = (const char *)hw_buf_head(&req->decide_buf);
-	const char *end = p + hw_buf_avail(&req->decide_buf);
+	const char *end = p + hw_buf_avail(&req->decide_buf) - 1;
 	p = json_skip_ws(p, end);
 	if (p >= end || *p != '{') return -1;
 	p++;
 
 	int allow = 1;
 	int short_circuit = 0;
-	uint16_t status = 403;
+	uint16_t status = 0;
 	hw_buf err_msg, body_b64;
 	hw_buf_init(&err_msg);
 	hw_buf_init(&body_b64);
@@ -908,7 +968,7 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 			memcpy(em, hw_buf_head(&err_msg), n);
 			em[n] = '\0';
 		}
-		post_error_done(req, status, em, HW_CLOSE_BLOCKED);
+		post_error_done(req, status ? status : 403, em, HW_CLOSE_BLOCKED);
 		hdrs_free(new_hdrs, new_hdr_count);
 		hw_buf_free(&err_msg);
 		hw_buf_free(&body_b64);
@@ -936,7 +996,8 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		}
 		hw_buf out;
 		hw_buf_init(&out);
-		hw_thttp_append_resp_head(&out, raw_len == 0 ? HW_THTTP_RESP_END_STREAM : 0, status, "local", hdrs, n);
+		hw_thttp_append_resp_head(&out, raw_len == 0 ? HW_THTTP_RESP_END_STREAM : 0, status ? status : 200, "local",
+		                          hdrs, n);
 		if (raw_len > 0) hw_thttp_append_frame(&out, HW_THTTP_RESP_BODY, raw, raw_len);
 		hw_thttp_append_frame(&out, HW_THTTP_RESP_END, NULL, 0);
 		post_msg(req, hw_buf_head(&out), hw_buf_avail(&out), 1, HW_CLOSE_VOLUNTARY);
@@ -949,9 +1010,19 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 	}
 
 	if (has_new_hdrs) {
+		// Filter hop-by-hop / framing / spoofable headers from hook-rewritten upstream headers (T9).
+		size_t kept = 0;
+		for (size_t i = 0; i < new_hdr_count; i++) {
+			if (hw_thttp_header_stripped(new_hdrs[i].name, strlen(new_hdrs[i].name))) {
+				free(new_hdrs[i].name);
+				free(new_hdrs[i].val);
+				continue;
+			}
+			new_hdrs[kept++] = new_hdrs[i];
+		}
 		hdrs_free(req->hdrs, req->hdr_count);
 		req->hdrs = new_hdrs;
-		req->hdr_count = new_hdr_count;
+		req->hdr_count = kept;
 		// Always preserve the verified X-Real-IP header even when the hook rewrites headers.
 		if (req->client_ip[0] && req->hdr_count < HW_THTTP_MAX_HEADERS) {
 			int has_xrip = 0;
@@ -1073,7 +1144,13 @@ static void *thttp_thread_loop(hw_thttp *t) {
 				int unpause = cur->read_paused && (hw_buf_avail(&cur->req_body) > 0 || cur->req_body_done);
 				if (unpause) cur->read_paused = 0;
 				pthread_mutex_unlock(&cur->body_lock);
-				if (unpause) curl_easy_pause(cur->eh, CURLPAUSE_CONT);
+				if (unpause) curl_easy_pause(cur->eh, CURLPAUSE_SEND_CONT);
+			}
+			if (cur->phase == THTTP_PHASE_UPSTREAM && cur->write_paused && cur->eh &&
+			    !atomic_load_explicit(&cur->resp_paused, memory_order_relaxed) &&
+			    atomic_load_explicit(&cur->resp_inflight, memory_order_relaxed) < THTTP_RESP_WINDOW / 2) {
+				cur->write_paused = 0;
+				curl_easy_pause(cur->eh, CURLPAUSE_RECV_CONT);
 			}
 			prev = cur;
 			cur = next;
@@ -1201,6 +1278,7 @@ hw_thttp *thttp_new(const hw_server_config *cfg) {
 	snprintf(t->backend, sizeof(t->backend), "%s", cfg->transparent_backend);
 	snprintf(t->proxy_secret, sizeof(t->proxy_secret), "%s", cfg->trusted_proxy_secret);
 	t->insecure = cfg->transparent_insecure;
+	t->allow_udp = cfg->allow_udp;
 	t->timeout_ms = cfg->transparent_timeout_ms > 0 ? cfg->transparent_timeout_ms : 30000;
 	t->connect_timeout_ms = cfg->connect_timeout_ms > 0 ? cfg->connect_timeout_ms : 15000;
 #ifdef HW_HAVE_CURL
@@ -1332,11 +1410,23 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	}
 
 	pthread_mutex_lock(&t->lock);
-	if (t->active_count >= THTTP_MAX_CONCURRENT) {
+	if (t->in_flight >= THTTP_MAX_CONCURRENT) {
 		pthread_mutex_unlock(&t->lock);
 		req_free_engine(req);
 		return NULL;
 	}
+	// Enforce per-client-IP share so one client cannot exhaust all 256 transfer slots (T5).
+	if (req->client_ip[0]) {
+		int ip_count = 0;
+		for (hw_thttp_req *it = t->all; it; it = it->all_next) {
+			if (strcmp(it->client_ip, req->client_ip) == 0 && ++ip_count >= THTTP_MAX_PER_IP) {
+				pthread_mutex_unlock(&t->lock);
+				req_free_engine(req);
+				return NULL;
+			}
+		}
+	}
+	t->in_flight++;
 	req->all_next = t->all;
 	if (t->all) t->all->all_prev = req;
 	t->all = req;
@@ -1354,6 +1444,10 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 int thttp_push_body(hw_thttp_req *req, const uint8_t *data, size_t len) {
 	if (!req || len == 0) return 0;
 	pthread_mutex_lock(&req->body_lock);
+	if (hw_buf_avail(&req->req_body) + len > THTTP_REQ_BODY_MAX) {
+		pthread_mutex_unlock(&req->body_lock);
+		return -1;
+	}
 	int rc = hw_buf_append(&req->req_body, data, len);
 	int wake = req->read_paused;
 	pthread_mutex_unlock(&req->body_lock);
@@ -1368,6 +1462,12 @@ void thttp_end_body(hw_thttp_req *req) {
 	int wake = req->read_paused;
 	pthread_mutex_unlock(&req->body_lock);
 	if (wake) thttp_wake(req->eng);
+}
+
+void thttp_set_paused(hw_thttp_req *req, int paused) {
+	if (!req) return;
+	int prev = atomic_exchange_explicit(&req->resp_paused, paused ? 1 : 0, memory_order_relaxed);
+	if (prev && !paused) thttp_wake(req->eng);
 }
 
 void thttp_cancel(hw_thttp_req *req) {

@@ -66,11 +66,13 @@ struct hw_loop {
 	pthread_mutex_t task_lock;
 	task *task_head;
 	task *task_tail;
+	_Atomic int task_pending; // L4: avoids locking task_lock twice per iteration when empty
 
 	hw_batch_cb batch_cb;
 	void *batch_ud;
 	unsigned busy_poll_us;
 	int was_busy; // the previous iteration delivered events
+	uint64_t iterations;
 
 	_Atomic int stop;
 };
@@ -340,16 +342,19 @@ int hw_loop_post(hw_loop *loop, hw_task_cb cb, void *ud) {
 		loop->task_head = t;
 	}
 	loop->task_tail = t;
+	atomic_store_explicit(&loop->task_pending, 1, memory_order_release);
 	pthread_mutex_unlock(&loop->task_lock);
 	if (was_empty) wake(loop);
 	return 0;
 }
 
 static void tasks_run(hw_loop *loop) {
+	if (!atomic_load_explicit(&loop->task_pending, memory_order_acquire)) return;
 	pthread_mutex_lock(&loop->task_lock);
 	task *t = loop->task_head;
 	loop->task_head = NULL;
 	loop->task_tail = NULL;
+	atomic_store_explicit(&loop->task_pending, 0, memory_order_relaxed);
 	pthread_mutex_unlock(&loop->task_lock);
 	while (t) {
 		task *next = t->next;
@@ -360,10 +365,11 @@ static void tasks_run(hw_loop *loop) {
 }
 
 static int tasks_pending(hw_loop *loop) {
-	pthread_mutex_lock(&loop->task_lock);
-	int pending = loop->task_head != NULL;
-	pthread_mutex_unlock(&loop->task_lock);
-	return pending;
+	return atomic_load_explicit(&loop->task_pending, memory_order_acquire);
+}
+
+uint64_t hw_loop_iterations(const hw_loop *loop) {
+	return loop ? loop->iterations : 0;
 }
 
 // ---------------------------------------------------------------------------------- run
@@ -378,6 +384,7 @@ void hw_loop_set_busy_poll(hw_loop *loop, unsigned us) {
 }
 
 int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
+	loop->iterations++;
 	tasks_run(loop);
 	if (loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	int64_t timeout_us = timeout_ms < 0 ? -1 : (int64_t)timeout_ms * 1000;

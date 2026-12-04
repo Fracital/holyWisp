@@ -57,6 +57,8 @@ unsigned hw_loop_timer_resolution_us(const hw_loop *loop);
 
 // Run cb on the loop thread at the start of its next iteration. Thread-safe.
 int hw_loop_post(hw_loop *loop, hw_task_cb cb, void *ud);
+// Total iterations completed by this loop (loop thread).
+uint64_t hw_loop_iterations(const hw_loop *loop);
 
 // One hook per loop, called on the loop thread each time a batch of callbacks is over: once after
 // the posted tasks of an iteration have run, and once after its fd events and timers. It is the

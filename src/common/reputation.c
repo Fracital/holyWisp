@@ -168,9 +168,12 @@ static enum hw_rep_tier tier_rise(const hw_reputation *r, int before, int after)
 
 enum hw_rep_tier hw_reputation_add_source(hw_reputation *r, const char *ip, enum hw_rep_event e) {
 	if (!r || e < 0 || e >= HW_REP_EVENT_COUNT) return HW_TIER_NORMAL;
+	int delta = r->cfg.source_weights[e];
 	enum hw_rep_tier rose = HW_TIER_NORMAL;
 	pthread_mutex_lock(&r->lock);
-	rep_entry *en = entry_get_or_create(&r->sources, ip);
+	// L1: negative-weight events (e.g. HW_REP_SUCCESSFUL_STREAM) clamp at 0 and must not create
+	// unbounded source entries for clean clients.
+	rep_entry *en = delta <= 0 ? hw_smap_get(&r->sources, ip) : entry_get_or_create(&r->sources, ip);
 	if (en) {
 		int before = en->score;
 		en->last_seen = wall_ms();

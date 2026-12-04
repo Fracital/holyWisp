@@ -251,7 +251,9 @@ static void test_evict(void) {
 	snprintf(cfg.store_path, sizeof(cfg.store_path), "%s", path);
 	hw_reputation *r = hw_reputation_new(&cfg);
 	CHECK_EQ(hw_reputation_load(r), 0);
-	hw_reputation_add_source(r, "198.51.100.3", HW_REP_SUCCESSFUL_STREAM); // seen now, score 0
+	// A negative-weight event (HW_REP_SUCCESSFUL_STREAM) must not allocate an entry for a clean IP (L1).
+	hw_reputation_add_source(r, "198.51.100.99", HW_REP_SUCCESSFUL_STREAM);
+	hw_reputation_add_source(r, "198.51.100.3", HW_REP_BURST_RATE); // seen now, kept by evict
 	hw_reputation_add_dest(r, "192.0.2.3:80", HW_REP_SUCCESSFUL_STREAM, NULL);
 	size_t sources, dests;
 	hw_reputation_counts(r, &sources, &dests);

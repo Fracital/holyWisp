@@ -49,7 +49,7 @@
 // A DATA frame at least this large is forwarded piece by piece while it arrives instead of being
 // reassembled first: the stream sees the same bytes sooner and they stay cache-warm.
 #define CONN_PT_MIN    (128 * 1024)
-#define CONN_WBUF_KEEP (4 * 1024 * 1024) // a drained write queue keeps at most this much allocated
+#define CONN_WBUF_KEEP (256 * 1024) // L2: a drained or trimmed write queue keeps at most 256 KiB allocated
 // The most payload one DATA packet toward the client carries, whatever max-message-size allows.
 // A WebSocket message is handed to the application whole, so the client has to hold all of it:
 // megabyte packets (a relay pipe holds that much) made its buffer outgrow its cache and cost the
@@ -561,8 +561,16 @@ static hw_spipe *spipe_open(hw_worker *w, hw_stream *s) {
 	hw_spipe *p = calloc(1, sizeof(*p));
 	if (!p) return NULL;
 	if (hw_sys_relay_pipe(p->fd, PIPE_WANT, PIPE_MIN, &p->size) != 0) {
-		// ENOBUFS is the pipe memory limit; ENOTSUP a kernel that does not splice.
-		HW_DEBUG("server", "worker %d: no relay pipe of %d bytes (%s); copying", w->index, PIPE_MIN, strerror(errno));
+		// ENOBUFS is the pipe memory limit (fs.pipe-user-pages-soft); ENOTSUP a kernel that does
+		// not splice. Log at INFO once a minute when refused so operators notice (O2).
+		if (errno != ENOTSUP && now >= w->pipe_warn_ms) {
+			w->pipe_warn_ms = now + 60000;
+			HW_INFO("server", "worker %d: relay pipe refused (%s); copying (check fs.pipe-user-pages-soft)", w->index,
+			        strerror(errno));
+		} else {
+			HW_DEBUG("server", "worker %d: no relay pipe of %d bytes (%s); copying", w->index, PIPE_MIN,
+			         strerror(errno));
+		}
 		free(p);
 		w->pipe_retry_ms = now + PIPE_RETRY_MS;
 		return NULL;
@@ -759,6 +767,9 @@ void conn_sweep(hw_worker *w) {
 		}
 		c->wrote = 0;
 		conn_sweep_pipes(c);
+		// L2: trim a non-empty wbuf that grew during an earlier burst (e.g. before streams went
+		// bulk) and now holds mostly unused capacity.
+		if (!c->wt && c->mark_count == 0) hw_buf_trim(&c->wbuf, CONN_WBUF_KEEP);
 		if (idle_ms > 0 && c->state == CONN_WS && hw_map_count(&c->streams) == 0 && now - c->active_ms >= idle_ms) {
 			HW_DEBUG("conn", "%s: idle for %d s with no streams, closing", c->peer, cfg->idle_timeout_s);
 			ws_fail(c, 1001);
@@ -1000,13 +1011,10 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		if (!p) return -2;
 		c->pipes_held++;
 	}
-	// The pipe is refilled while earlier payloads in it are still owed: it is first in, first out,
-	// and their marks are in queue order, so each splice toward the client takes its own frame's
-	// bytes. A stream that had to wait for its pipe to empty left the remote's socket unread for the
-	// whole of each splice toward the client, which cost 8 connections of 4 echoed streams 1 to 3%.
-	// It parks when the pipe has no room for a read, counted in bytes here, or in slots by the
-	// kernel (EAGAIN, below).
-	if (p->pending + HW_READ_CHUNK > p->size) return -3;
+	// Park when the pipe has no room for a read, or when payloads are already owed and the client
+	// socket is full (write_armed): deepening one bulk stream's queue behind a stalled client only
+	// adds head-of-line delay for the connection's other streams.
+	if (p->pending + HW_READ_CHUNK > p->size || (p->pending > 0 && c->write_armed)) return -3;
 	s->pipe_used = 1;
 	size_t cap = frame_payload_max(c);
 	if (cap > p->size - p->pending) cap = p->size - p->pending;
@@ -1021,15 +1029,6 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		}
 		if (got > 0) break; // EOF or an error after some bytes: the next call reports it
 		if (n < 0 && (errno == EINVAL || errno == ENOSYS)) return -2; // not spliceable: copy instead
-		// A pipe holds one buffer per page fragment a splice moves, 16 per 64 KiB of its size, and
-		// a socket fed MTU-sized segments hands over 1448 bytes or so per fragment: such a pipe is
-		// full long before p->pending says (a 1 MiB one at about 360 KiB). Then the splice fails
-		// with EAGAIN although the socket is readable, and taken for an empty socket that left the
-		// stream armed, and the worker woke at once for the next futile splice: 14 million a
-		// second on a production box. With payloads owed the stream parks, as at the check above,
-		// and the queue unparks it when it has written one; with none, the pipe is empty and the
-		// socket is what had nothing.
-		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && p->pending > 0) return -3;
 		return n;
 	}
 

@@ -341,7 +341,12 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 }
 
 void stream_pause(hw_stream *s) {
-	if (s->state != STREAM_OPEN || !s->read_armed) return;
+	if (s->state != STREAM_OPEN) return;
+	if (s->type == HW_STREAM_HTTP) {
+		if (s->thttp_req) thttp_set_paused(s->thttp_req, 1);
+		return;
+	}
+	if (!s->read_armed) return;
 	s->read_armed = 0;
 	stream_update_events(s);
 }
@@ -349,7 +354,12 @@ void stream_pause(hw_stream *s) {
 void stream_resume(hw_stream *s) {
 	if (s->parked) return;             // its pipe is full: stream_unpark resumes it
 	if (stream_credit_held(s)) return; // its credit is spent: the CREDIT that raises it resumes it
-	if (s->state != STREAM_OPEN || s->read_armed) return;
+	if (s->state != STREAM_OPEN) return;
+	if (s->type == HW_STREAM_HTTP) {
+		if (s->thttp_req) thttp_set_paused(s->thttp_req, 0);
+		return;
+	}
+	if (s->read_armed) return;
 	s->read_armed = 1;
 	stream_update_events(s);
 }
@@ -836,7 +846,9 @@ static void thttp_data_cb(hw_loop *loop, const uint8_t *data, size_t len, void *
 	hw_conn *c = s->conn;
 	if (c->closing || s->state == STREAM_CLOSED) return;
 	s->heard = 1;
+	s->credit_sent += (uint64_t)len;
 	conn_send_data(c, s, data, len);
+	if (stream_credit_held(s)) stream_pause(s);
 }
 
 static void thttp_done_cb(hw_loop *loop, uint8_t close_reason, void *ud) {
@@ -863,8 +875,10 @@ static void stream_thttp_fail(hw_stream *s, uint16_t code, const char *msg, uint
 static int stream_thttp_on_data(hw_stream *s, const uint8_t *data, size_t len) {
 	hw_conn *c = s->conn;
 	const hw_server_config *cfg = &c->w->server->cfg;
+	size_t body_frame_max = cfg->max_message_size > HW_THTTP_MAX_HEAD ? cfg->max_message_size : HW_THTTP_MAX_HEAD;
 	if (len > 0) {
-		size_t cap = s->thttp_head_seen ? cfg->stream_queue_max : HW_THTTP_MAX_HEAD + HW_THTTP_FRAME_HDR_LEN;
+		size_t cap = s->thttp_head_seen ? body_frame_max + HW_THTTP_FRAME_HDR_LEN
+		                                : HW_THTTP_MAX_HEAD + HW_THTTP_FRAME_HDR_LEN;
 		if (hw_buf_avail(&s->pin) + len > cap) {
 			stream_thttp_fail(s, 413, "transparent HTTP frame too large", HW_CLOSE_THROTTLED);
 			return -1;
@@ -875,7 +889,7 @@ static int stream_thttp_on_data(hw_stream *s, const uint8_t *data, size_t len) {
 		}
 	}
 	for (;;) {
-		size_t max_pay = s->thttp_head_seen ? cfg->stream_queue_max : HW_THTTP_MAX_HEAD;
+		size_t max_pay = s->thttp_head_seen ? body_frame_max : HW_THTTP_MAX_HEAD;
 		uint8_t ftype = 0;
 		const uint8_t *pay = NULL;
 		size_t plen = 0;
@@ -1401,6 +1415,11 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 		queued = len > 0;
 	}
 	if (queued && len > 0) {
+		// U1: an open UDP stream has no CONTINUE flow control. Keep a small burst queue (256 KiB)
+		// and tail-drop past it instead of queuing up to stream-queue-max (128 MiB) and closing 0x49.
+		if (s->type == HW_STREAM_UDP && s->state == STREAM_OPEN) {
+			if (hw_buf_avail(&s->out) + len + 4 > (size_t)256 * 1024) return;
+		}
 		// Only a datagram takes a length prefix in the queue: a window of max-size TCP packets may
 		// fill stream-queue-max to the byte (server_ingress_window).
 		size_t framing = s->type == HW_STREAM_UDP ? 4 : 0;
@@ -1560,7 +1579,18 @@ static int stream_read(hw_stream *s) {
 			}
 			if (n < 0) {
 				if (errno == EINTR) continue;
-				if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+				if (errno == EAGAIN || errno == EWOULDBLOCK) {
+					if (done > 0) return 0; // moved bytes this event: drained, or next event sees done == 0
+					if (s->pipe && s->pipe->pending > 0) {
+						// Readable socket, nothing moved, payloads owed: pipe is out of kernel slots.
+						stream_park(s);
+						return 0;
+					}
+					// Readable socket, nothing moved, pipe empty: TCP urgent data stops
+					// tcp_splice_read with EAGAIN until recv() steps over it.
+					copy = 1;
+					break;
+				}
 				stream_close(s, open_errno(errno), 1);
 				return 0;
 			}
@@ -1571,8 +1601,9 @@ static int stream_read(hw_stream *s) {
 			// One small splice does not end bulk mode: right after a switch the remote's data is
 			// still arriving in pieces, and leaving on the first of them would flap between the
 			// two paths for the rest of the transfer. A run of them does. A splice that took all
-			// the credit left took all it asked for, however small: that is no miss.
-			if ((size_t)n >= STREAM_BULK_OFF || (size_t)n == asked) {
+			// the credit left, or ran while earlier payloads were still owed in the pipe (slot-limited),
+			// says nothing about the remote and is not a miss.
+			if ((size_t)n >= STREAM_BULK_OFF || (size_t)n == asked || (s->pipe && s->pipe->pending > (size_t)n)) {
 				s->bulk_miss = 0;
 			} else if (++s->bulk_miss >= STREAM_BULK_MISSES) {
 				s->bulk = 0;

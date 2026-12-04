@@ -109,6 +109,11 @@ deb_depends() {
 		fi
 		deps="$deps, libcrypt1 (>= 1:4.1.0)"
 	fi
+	local curl_so
+	curl_so="$(objdump -p "$bin" | grep -oE 'NEEDED +libcurl\.so\.[0-9]+' | grep -oE 'libcurl.*' || true)"
+	if [ -n "$curl_so" ]; then
+		deps="$deps, libcurl4t64 | libcurl4"
+	fi
 	echo "$deps"
 }
 

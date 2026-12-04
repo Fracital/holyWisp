@@ -1466,6 +1466,72 @@ static void test_refusals_do_not_flood_the_log(void) {
 	CHECK(count_lines_with(log, "lines like the next were not written") >= 1, "the held-back count is written");
 }
 
+static void *urg_conn(void *arg) {
+	int fd = (int)(intptr_t)arg;
+	static uint8_t bulk[256 * 1024];
+	memset(bulk, 'A', sizeof(bulk));
+	for (int k = 0; k < 2; k++) {
+		size_t off = 0;
+		while (off < sizeof(bulk)) {
+			ssize_t n = send(fd, bulk + off, sizeof(bulk) - off, HW_MSG_NOSIGNAL);
+			if (n <= 0) {
+				close(fd);
+				return NULL;
+			}
+			off += (size_t)n;
+		}
+	}
+	sleep_ms(100);
+	char oob = '!';
+	(void)send(fd, &oob, 1, MSG_OOB | HW_MSG_NOSIGNAL);
+	uint8_t tail[4096];
+	memset(tail, 'B', sizeof(tail));
+	size_t off = 0;
+	while (off < sizeof(tail)) {
+		ssize_t n = send(fd, tail + off, sizeof(tail) - off, HW_MSG_NOSIGNAL);
+		if (n <= 0) break;
+		off += (size_t)n;
+	}
+	sleep_ms(400);
+	close(fd);
+	return NULL;
+}
+
+// R2: TCP urgent data (MSG_OOB) on a bulk stream makes tcp_splice_read return EAGAIN on a
+// readable socket until recv() steps over the urgent byte. Without the fallback, epoll wakes the
+// worker in a tight loop and the trailing bytes never arrive.
+static void test_urgent_data_on_bulk_stream(void) {
+	uint16_t port = start_service(urg_conn);
+	hw_server_config cfg;
+	base_config(&cfg);
+	hw_server *s = start(&cfg);
+	hw_client *c = connect_plain(s);
+	uint32_t sid;
+	CHECK_EQ(hw_client_open(c, HW_STREAM_TCP, "127.0.0.1", port, &sid), 0);
+	size_t got_a = 0;
+	size_t got_b = 0;
+	uint64_t deadline = hw_now_ms() + 5000;
+	while (got_b < 4096 && hw_now_ms() < deadline) {
+		hw_client_event ev;
+		int r = hw_client_poll(c, 200, &ev);
+		CHECK(r >= 0, "connection alive");
+		if (r == 1 && ev.type == HW_CEV_DATA) {
+			for (size_t i = 0; i < ev.len; i++) {
+				if (ev.data[i] == 'A') {
+					got_a++;
+				} else if (ev.data[i] == 'B') {
+					got_b++;
+				}
+			}
+		}
+		if (r == 1 && ev.type == HW_CEV_CLOSE) break;
+	}
+	CHECK_EQ(got_a, (size_t)512 * 1024);
+	CHECK_EQ(got_b, (size_t)4096);
+	hw_client_free(c);
+	hw_server_free(s);
+}
+
 int main(void) {
 	g_echo_port = start_service(echo_conn);
 	g_blast_port = start_service(blast_conn);
@@ -1477,6 +1543,7 @@ int main(void) {
 	RUN(test_remote_resets_while_paused);
 	RUN(test_remote_resets_while_held);
 	RUN(test_relay_pipe_out_of_slots);
+	RUN(test_urgent_data_on_bulk_stream);
 	RUN(test_origin_allowlist);
 	RUN(test_forwarded_address);
 	RUN(test_connections_per_ip);

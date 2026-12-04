@@ -53,7 +53,9 @@ static int valid_path(const char *s, size_t len) {
 	if (len == 0 || len > HW_THTTP_MAX_PATH || s[0] != '/') return 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (c <= 0x20 || c == 0x7f) return 0;
+		// Reject controls, spaces, DEL and '#' (fragments are never sent on the wire and would
+		// be stripped differently by upstream parsers than by the policy hook).
+		if (c <= 0x20 || c == 0x7f || c == '#') return 0;
 	}
 	return 1;
 }

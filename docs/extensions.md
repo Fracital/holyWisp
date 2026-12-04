@@ -168,8 +168,9 @@ network I/O.
     - `flags(u8)`: bit `0x01` (`HW_THTTP_REQ_HTTPS`, use HTTPS/TLS upstream; clear = plain HTTP),
       bit `0x02` (`HW_THTTP_REQ_END_STREAM`, request has no body, equivalent to following with
       `REQ_END`).
-    - `method_len(u8) method[method_len]` (RFC 9110 token, max 16 bytes).
-    - `path_len(u16 LE) path[path_len]` (request-target starting with `/` or `*`, max 16384 bytes).
+    - `method_len(u8) method[method_len]` (RFC 9110 token, max 32 bytes).
+    - `path_len(u16 LE) path[path_len]` (request-target starting with `/`, max 16384 bytes; controls,
+      spaces, and `#` are rejected).
     - `header_count(u16 LE)` followed by `header_count` entries of
       `name_len(u16 LE) name[name_len] val_len(u16 LE) val[val_len]` (max 128 headers; CR, LF,
       and NUL are rejected).
@@ -187,9 +188,9 @@ network I/O.
   - `0x12` `RESP_BODY`: raw response body bytes (streamed from upstream as they arrive).
   - `0x13` `RESP_END`: empty payload marking the end of the response, followed by Wisp `CLOSE`
     with reason `0x02`.
-  - `0x14` `ERROR`: `status(u16 LE) msg_len(u16 LE) msg[msg_len]`, sent before Wisp `CLOSE` when
-    the request is rejected by the policy hook (`0x48`), malformed (`0x41`), or fails upstream
-    (`0x03` / `0x43`).
+  - `0x14` `ERROR`: `code(u16 LE) msg[payload_len - 2]`, sent before Wisp `CLOSE` when the request
+    is rejected by the policy hook (`0x48`), malformed (`0x41`), throttled (`0x49`), or fails
+    upstream (`0x03` / `0x43`).
 - **Upstream HTTP stack and header rewriting.** For HTTPS (`HW_THTTP_REQ_HTTPS`), holyWisp uses a
   pooled `libcurl` multi-handle with `CURL_HTTP_VERSION_3` (HTTP/3 QUIC with automatic fallback to
   HTTP/2 over ALPN `h2` and HTTP/1.1), system-CA TLS verification (unless `transparent-insecure` is

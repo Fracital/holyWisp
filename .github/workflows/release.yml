@@ -192,7 +192,7 @@ jobs:
           server="$(dpkg-deb -f build/packages/holywisp_*.deb Depends)"
           client="$(dpkg-deb -f build/packages/holywisp-client_*.deb Depends)"
           echo "holywisp: $server"; echo "holywisp-client: $client"
-          grep -qE '^libc6 \(>= 2\.[0-9]+\), libcrypt1 \(>= 1:4\.1\.0\), adduser$' <<< "$server"
+          grep -qE '^libc6 \(>= 2\.[0-9]+\), libcrypt1 \(>= 1:4\.1\.0\), libcurl4t64 \| libcurl4, adduser$' <<< "$server"
           grep -qE '^libc6 \(>= 2\.[0-9]+\)$' <<< "$client"
       # The client first, on a system with no server: it must bring nothing of the service along.
       - name: Install and smoke test the client package

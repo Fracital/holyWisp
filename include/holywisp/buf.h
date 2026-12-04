@@ -54,5 +54,8 @@ void hw_buf_consume(hw_buf *b, size_t n);
 // Give memory back after a burst: when the buffer is empty and its capacity is above `keep`,
 // reduce the allocation to `keep` bytes (0 frees it). A buffer that still holds data is left alone.
 void hw_buf_shrink(hw_buf *b, size_t keep);
+// Reallocate a non-empty buffer whose capacity is much larger than its live bytes (e.g. a
+// backlogged write buffer after streams switched to bulk splicing) down to max(2 * avail, min_cap).
+void hw_buf_trim(hw_buf *b, size_t min_cap);
 
 #endif
