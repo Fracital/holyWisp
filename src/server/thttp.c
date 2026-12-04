@@ -455,26 +455,27 @@ static int json_read_string(const char **pp, const char *end, hw_buf *out) {
 			p++;
 			if (p >= end) return -1;
 			char ch = *p++;
-			if (ch == 'n')
+			if (ch == 'n') {
 				ch = '\n';
-			else if (ch == 'r')
+			} else if (ch == 'r') {
 				ch = '\r';
-			else if (ch == 't')
+			} else if (ch == 't') {
 				ch = '\t';
-			else if (ch == 'u') {
+			} else if (ch == 'u') {
 				if (end - p < 4) return -1;
 				unsigned v = 0;
 				for (int i = 0; i < 4; i++) {
 					char h = p[i];
 					v <<= 4;
-					if (h >= '0' && h <= '9')
+					if (h >= '0' && h <= '9') {
 						v |= (unsigned)(h - '0');
-					else if (h >= 'a' && h <= 'f')
+					} else if (h >= 'a' && h <= 'f') {
 						v |= (unsigned)(h - 'a' + 10);
-					else if (h >= 'A' && h <= 'F')
+					} else if (h >= 'A' && h <= 'F') {
 						v |= (unsigned)(h - 'A' + 10);
-					else
+					} else {
 						return -1;
+					}
 				}
 				p += 4;
 				ch = v < 128 ? (char)v : '?';
@@ -672,7 +673,7 @@ static int start_decide_easy(hw_thttp *t, hw_thttp_req *req) {
 }
 
 static ssize_t b64_decode_local(const char *src, size_t len, uint8_t *dst, size_t cap) {
-	static const int8_t T[256] = {
+	static const uint8_t b64_tab[256] = {
 	    ['A'] = 0,  ['B'] = 1,  ['C'] = 2,  ['D'] = 3,  ['E'] = 4,  ['F'] = 5,  ['G'] = 6,  ['H'] = 7,
 	    ['I'] = 8,  ['J'] = 9,  ['K'] = 10, ['L'] = 11, ['M'] = 12, ['N'] = 13, ['O'] = 14, ['P'] = 15,
 	    ['Q'] = 16, ['R'] = 17, ['S'] = 18, ['T'] = 19, ['U'] = 20, ['V'] = 21, ['W'] = 22, ['X'] = 23,
@@ -688,9 +689,9 @@ static ssize_t b64_decode_local(const char *src, size_t len, uint8_t *dst, size_
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)src[i];
 		if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
-		int v = T[c];
+		uint32_t v = b64_tab[c];
 		if (v == 0 && c != 'A') return -1;
-		acc = (acc << 6) | (uint32_t)v;
+		acc = (acc << 6) | v;
 		bits += 6;
 		if (bits >= 8) {
 			bits -= 8;
@@ -923,8 +924,6 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		hdrs_free(req->hdrs, req->hdr_count);
 		req->hdrs = new_hdrs;
 		req->hdr_count = new_hdr_count;
-		new_hdrs = NULL;
-		new_hdr_count = 0;
 		// Always preserve the verified X-Real-IP header even when the hook rewrites headers.
 		if (req->client_ip[0] && req->hdr_count < HW_THTTP_MAX_HEADERS) {
 			int has_xrip = 0;
@@ -1025,10 +1024,11 @@ static void *thttp_thread_loop(hw_thttp *t) {
 		while (cur) {
 			hw_thttp_req *next = cur->next;
 			if (atomic_load_explicit(&cur->cancelled, memory_order_relaxed)) {
-				if (prev)
+				if (prev) {
 					prev->next = next;
-				else
+				} else {
 					t->active = next;
+				}
 				cur->next = NULL;
 				t->active_count--;
 				if (cur->eh) {
