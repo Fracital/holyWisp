@@ -8,6 +8,8 @@ for versions before 0.5.4 they are the only history.
 Add to "Unreleased" as you change something a user would notice. Cutting a release renames that
 heading to the version and the date.
 
+## Unreleased
+
 ## 0.5.5 (2026-12-03)
 
 - Opt-in transparent HTTP/S forwarding (Wisp v2 extension `0xE5`, stream type `0x04`): disabled by
