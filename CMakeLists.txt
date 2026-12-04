@@ -6,6 +6,7 @@ option(HW_WERROR "Treat warnings as errors" ON)
 option(HW_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(HW_BUILD_TESTS "Build the test binaries" ON)
 option(HW_HARDEN "Exploit mitigations in optimised builds: a stack protector, and on Linux FORTIFY, PIE and full RELRO" ON)
+option(HW_TRANSPARENT_CURL "Enable libcurl HTTP/3+HTTP/2+HTTP/1.1 engine for transparent HTTP/S streams" ON)
 set(HW_VERSION_SUFFIX "" CACHE STRING "Appended to the reported version, e.g. +<commit>")
 
 set(CMAKE_C_STANDARD 11)
@@ -146,6 +147,7 @@ add_library(holywisp STATIC
   src/common/resolver.c
   src/common/sha1.c
   src/common/smap.c
+  src/common/thttp.c
   src/common/warp.c
   src/common/wisp.c
   src/common/ws.c
@@ -194,12 +196,20 @@ add_library(holywisp-server STATIC
   src/server/server.c
   src/server/stats.c
   src/server/stream.c
+  src/server/thttp.c
   src/server/twisp.c
   src/server/wt_listener.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
 target_link_libraries(holywisp-server PUBLIC holywisp hw_wt ${HW_PLATFORM_SERVER_LIBS})
+if(HW_TRANSPARENT_CURL)
+  find_package(CURL QUIET)
+  if(CURL_FOUND)
+    target_link_libraries(holywisp-server PRIVATE CURL::libcurl)
+    target_compile_definitions(holywisp-server PRIVATE HW_HAVE_CURL=1)
+  endif()
+endif()
 target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 add_executable(holywisp-bin src/server/main.c)
@@ -263,6 +273,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_log)
   hw_test(test_net)
   hw_test(test_wisp)
+  hw_test(test_thttp)
   hw_test(test_ws)
   hw_test(test_loop)
   hw_test(test_sys)

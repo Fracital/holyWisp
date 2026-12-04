@@ -99,6 +99,7 @@ typedef struct hw_policy {
 	hw_portset allow_ports; // when non-empty, only these
 	hw_portset block_ports;
 	hw_hostlist warp_bypass_hosts;
+	hw_hostlist transparent_domains;
 	char allow_origins[HW_MAX_ORIGINS][128];
 	int allow_origin_count;
 } hw_policy;
@@ -109,6 +110,12 @@ void policy_unref(hw_policy *p);
 typedef struct hw_auth hw_auth;
 typedef struct hw_auth_req hw_auth_req;
 typedef void (*hw_auth_cb)(hw_loop *loop, int ok, void *ud);
+
+// thttp.c: transparent HTTP/S upstream engine (HTTP/3, HTTP/2, HTTP/1.1) on a thread of its own.
+typedef struct hw_thttp hw_thttp;
+typedef struct hw_thttp_req hw_thttp_req;
+typedef void (*hw_thttp_data_cb)(hw_loop *loop, const uint8_t *data, size_t len, void *ud);
+typedef void (*hw_thttp_done_cb)(hw_loop *loop, uint8_t close_reason, void *ud);
 
 // A per-worker counter's add: only its worker's thread writes it (or the thread that frees the
 // worker, after joining it), so a relaxed load and store do what a locked add would, without the
@@ -275,7 +282,8 @@ struct hw_server {
 	hw_worker *workers;
 	int nworkers;
 	hw_resolver *resolver;
-	hw_auth *auth; // NULL unless a password-user holds a crypt(3) hash
+	hw_auth *auth;   // NULL unless a password-user holds a crypt(3) hash
+	hw_thttp *thttp; // NULL unless transparent HTTP/S forwarding is configured
 	hw_dns_cache *dns_cache;
 	hw_proxy_config proxy;
 	// The CONTINUE window actually advertised: buffer-remaining, capped so a full window of
@@ -522,6 +530,10 @@ typedef struct hw_conn {
 	// TCP and Twisp stream opened while it is set counts its uploads in bytes (stream_new).
 	int up_offered;
 	uint32_t up_window;
+	// Transparent HTTP/S (INFO 0xE5): offered when transparent_domains is non-empty, negotiated
+	// once the client's INFO names 0xE5 back.
+	int thttp_offered;
+	int thttp_negotiated;
 	int heard;         // a read from the client since the worker's last sweep
 	int stream_cap;    // effective max streams (reputation THROTTLE tier lowers it)
 	size_t udp_rcvbuf; // receive buffers its UDP streams asked for (udp-recv-buffer-per-conn)
@@ -597,6 +609,11 @@ typedef struct hw_stream {
 	hw_buf pin;
 	// Twisp.
 	pid_t pid;
+	// Transparent HTTP/S (HW_STREAM_HTTP).
+	hw_thttp_req *thttp_req;
+	char thttp_ip[HW_IP_STR_LEN];
+	int thttp_head_seen;
+	int thttp_req_done;
 	int lane;      // WebTransport: the lane its CONNECT came on, which every packet of it goes on
 	size_t rcvbuf; // UDP: the receive buffer it asked for, counted in conn->udp_rcvbuf (udp-recv-buffer)
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
@@ -901,6 +918,18 @@ void twisp_kill(hw_stream *s);
 
 // egress.c: 0 when the policy lets a remote address through, -1 (with the class in *why) when not.
 int egress_allowed(const hw_server_config *cfg, const struct sockaddr *sa, enum hw_addr_class *why);
+
+// thttp.c
+struct hw_thttp_req_head;
+int thttp_has_h3(void);
+hw_thttp *thttp_new(const hw_server_config *cfg);
+void thttp_free(hw_thttp *t);
+hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_t port, const char *resolved_ip,
+                           const char *client_ip, const struct hw_thttp_req_head *head, hw_thttp_data_cb on_data,
+                           hw_thttp_done_cb on_done, void *ud);
+int thttp_push_body(hw_thttp_req *req, const uint8_t *data, size_t len);
+void thttp_end_body(hw_thttp_req *req);
+void thttp_cancel(hw_thttp_req *req);
 
 // server.c
 void server_tune_socket(const hw_server *s, int fd, int is_tcp);

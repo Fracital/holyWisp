@@ -94,6 +94,12 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 				out->upload_window = hw_le32(meta);
 			}
 			break;
+		case HW_EXT_TRANSPARENT_HTTP:
+			// The client's is empty; the server's starts with version(u8) and flags(u8).
+			out->has_transparent_http = 1;
+			if (meta_len >= 1) out->transparent_http_ver = meta[0];
+			if (meta_len >= 2) out->transparent_http_flags = meta[1];
+			break;
 		default:
 			// Unknown extensions are skipped by design (spec: "ignore extensions you don't know").
 			break;

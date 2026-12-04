@@ -42,6 +42,7 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->enable_v2 = 1;
 	cfg->stream_credit = 1;
 	cfg->upload_credit = 1;
+	cfg->transparent_timeout_ms = 30000;
 	cfg->parse_real_ip = 1;
 	// One header by default, and the one every proxy rewrites. A header a proxy passes through
 	// untouched (CF-Connecting-IP behind anything but Cloudflare) would let the client name itself.
@@ -290,6 +291,14 @@ int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err
 				snprintf(err, err_cap, "webtransport-url contains a character that cannot go into the JSON");
 				return -1;
 			}
+		}
+	}
+	if (cfg->transparent_backend[0]) {
+		const char *u = cfg->transparent_backend;
+		if (strncmp(u, "http://127.0.0.1:", 17) != 0 && strncmp(u, "http://[::1]:", 13) != 0 &&
+		    strncmp(u, "http://localhost:", 17) != 0) {
+			snprintf(err, err_cap, "transparent-backend must be a loopback http:// URL");
+			return -1;
 		}
 	}
 	hw_proxy_config pc;
@@ -878,6 +887,7 @@ static hw_policy *policy_from(const hw_server_config *cfg) {
 	p->allow_ports = cfg->allow_ports;
 	p->block_ports = cfg->block_ports;
 	p->warp_bypass_hosts = cfg->warp_bypass_hosts;
+	p->transparent_domains = cfg->transparent_domains;
 	memcpy(p->allow_origins, cfg->allow_origins, sizeof(p->allow_origins));
 	p->allow_origin_count = cfg->allow_origin_count;
 	return p;
@@ -1508,6 +1518,10 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		s->auth = auth_new();
 		if (!s->auth) goto fail;
 	}
+	if (s->policy_cur->transparent_domains.count > 0 || cfg->transparent_backend[0]) {
+		s->thttp = thttp_new(cfg);
+		if (!s->thttp) goto fail;
+	}
 
 	s->port = cfg->port;
 	for (int i = 0; i < s->nworkers; i++) {
@@ -1538,6 +1552,7 @@ fail: {
 	int saved = errno;
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
+	thttp_free(s->thttp);
 	hw_dns_cache_free(s->dns_cache);
 	hw_window_free(s->conn_rate);
 	hw_window_free(s->per_source);
@@ -1642,6 +1657,7 @@ void hw_server_free(hw_server *s) {
 	}
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
+	thttp_free(s->thttp);
 	hw_dns_cache_free(s->dns_cache);
 	hw_window_free(s->conn_rate);
 	hw_window_free(s->per_source);

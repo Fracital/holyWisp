@@ -88,6 +88,9 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	BOOL_KEY("enable-twisp", enable_twisp)
 	BOOL_KEY("stream-credit", stream_credit)
 	BOOL_KEY("upload-credit", upload_credit)
+	STR_KEY("transparent-backend", transparent_backend)
+	BOOL_KEY("transparent-insecure", transparent_insecure)
+	INT_KEY("transparent-timeout-ms", transparent_timeout_ms, 100, 600000)
 	STR_KEY("motd", motd)
 	BOOL_KEY("password-required", password_required)
 	BOOL_KEY("parse-real-ip", parse_real_ip)
@@ -257,9 +260,11 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		}
 		return 0;
 	}
-	if (!strcmp(key, "allow-host") || !strcmp(key, "block-host") || !strcmp(key, "warp-bypass-host")) {
+	if (!strcmp(key, "allow-host") || !strcmp(key, "block-host") || !strcmp(key, "warp-bypass-host") ||
+	    !strcmp(key, "transparent-domain")) {
 		hw_hostlist *l = key[0] == 'a'   ? &cfg->allow_hosts
 		                 : key[0] == 'b' ? &cfg->block_hosts
+		                 : key[0] == 't' ? &cfg->transparent_domains
 		                                 : &cfg->warp_bypass_hosts;
 		/* The edge router reads the same list and takes only a leading "*." as a wildcard; a
 		 * '*' anywhere else is refused on both sides, so the two cannot disagree about it. */
@@ -434,8 +439,8 @@ static char *trim(char *s) {
 	return s;
 }
 
-static const char *const POLICY_KEYS[] = {"allow-host", "block-host",       "allow-port",
-                                          "block-port", "warp-bypass-host", "allow-origin"};
+static const char *const POLICY_KEYS[] = {"allow-host",       "block-host",   "allow-port",        "block-port",
+                                          "warp-bypass-host", "allow-origin", "transparent-domain"};
 
 static int policy_key(const char *key) {
 	for (size_t i = 0; i < HW_ARRAY_LEN(POLICY_KEYS); i++) {
@@ -658,6 +663,13 @@ void hw_config_usage(const char *argv0) {
 	       "                                            bbr2 also bounds its flight where loss passes 2%% (bbr)\n"
 	       "  webtransport-lanes N                      QUIC streams one v2 session's Wisp may ride, the\n"
 	       "                                            first included; 0 or 1 for one, at most 16 (8)\n"
+	       "  transparent-domain HOST                   allow transparent HTTP/S streams (type 0x04, ext 0xE5)\n"
+	       "                                            for HOST (wildcards *.example.com); repeatable (off)\n"
+	       "  transparent-timeout-ms                    upstream timeout for transparent HTTP/S streams (30000)\n"
+	       "  transparent-insecure                      skip upstream TLS cert verification for transparent\n"
+	       "                                            streams; for local testing only (off)\n"
+	       "  transparent-backend URL                   loopback http:// URL for per-request /_thttp/decide\n"
+	       "                                            policy hooks (used by the Node wrapper; none)\n"
 	       "\n"
 	       "  --check-config                            parse and check the configuration as a start would,\n"
 	       "                                            bind nothing, and exit 0 (it would start) or 1\n"

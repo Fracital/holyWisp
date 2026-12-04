@@ -25,7 +25,8 @@ enum hw_wisp_type {
 enum hw_stream_type {
 	HW_STREAM_TCP = 0x01,
 	HW_STREAM_UDP = 0x02,
-	HW_STREAM_TERM = 0x03 // Twisp: a PTY running the command named in the hostname field
+	HW_STREAM_TERM = 0x03, // Twisp: a PTY running the command named in the hostname field
+	HW_STREAM_HTTP = 0x04  // Transparent HTTP/S: structured HTTP over a Wisp v2 stream (ext 0xE5)
 };
 
 // The longest host a CONNECT for a TCP or UDP stream may name (a DNS name's limit).
@@ -94,8 +95,16 @@ enum hw_wisp_extension {
 	// stream may send before its first grant; further bytes are reserved, and a meta under 4 bytes
 	// is as if the extension were absent. Client -> server, only when the server's INFO had it:
 	// meta empty (any bytes are reserved).
-	HW_EXT_UPLOAD_CREDIT = 0xE4
+	HW_EXT_UPLOAD_CREDIT = 0xE4,
+	// Transparent HTTP/S forwarding (docs/extensions.md). Off unless transparent-domain is
+	// configured. Server -> client: meta version(u8)=1, flags(u8) (bit 0: HTTP/3+H2+H1.1 engine,
+	// bit 1: streaming bodies); further bytes are reserved. Client -> server: meta empty.
+	HW_EXT_TRANSPARENT_HTTP = 0xE5
 };
+
+#define HW_THTTP_EXT_VERSION    1
+#define HW_THTTP_FLAG_H3        0x01
+#define HW_THTTP_FLAG_STREAMING 0x02
 
 typedef struct hw_wisp_packet {
 	uint8_t type;
@@ -125,16 +134,19 @@ typedef struct hw_wisp_info {
 	size_t pass_len;
 	const char *motd; // server->client
 	size_t motd_len;
-	int lanes;              // server->client HW_EXT_LANES: lanes offered, lane 0 included; 0 when absent
-	int has_credit;         // HW_EXT_CREDIT present, whatever its meta
-	int has_credit_window;  // ... with an initial window (client->server: a meta of 4 bytes or more)
-	uint32_t credit_window; // that window as sent, 0 without one
-	int has_stream_limit;   // HW_EXT_STREAM_LIMIT present, whatever its meta
-	int has_max_streams;    // ... with a limit (server->client: a meta of 4 bytes or more)
-	uint32_t max_streams;   // that limit as sent (0: none), 0 without one
-	int has_upload_credit;  // HW_EXT_UPLOAD_CREDIT present, whatever its meta
-	int has_upload_window;  // ... with an initial window (server->client: a meta of 4 bytes or more)
-	uint32_t upload_window; // that window as sent, 0 without one
+	int lanes;                      // server->client HW_EXT_LANES: lanes offered, lane 0 included; 0 when absent
+	int has_credit;                 // HW_EXT_CREDIT present, whatever its meta
+	int has_credit_window;          // ... with an initial window (client->server: a meta of 4 bytes or more)
+	uint32_t credit_window;         // that window as sent, 0 without one
+	int has_stream_limit;           // HW_EXT_STREAM_LIMIT present, whatever its meta
+	int has_max_streams;            // ... with a limit (server->client: a meta of 4 bytes or more)
+	uint32_t max_streams;           // that limit as sent (0: none), 0 without one
+	int has_upload_credit;          // HW_EXT_UPLOAD_CREDIT present, whatever its meta
+	int has_upload_window;          // ... with an initial window (server->client: a meta of 4 bytes or more)
+	uint32_t upload_window;         // that window as sent, 0 without one
+	int has_transparent_http;       // HW_EXT_TRANSPARENT_HTTP present
+	uint8_t transparent_http_ver;   // server->client version byte (0 when absent)
+	uint8_t transparent_http_flags; // server->client capability flags (0 when absent)
 } hw_wisp_info;
 
 static inline uint32_t hw_le32(const uint8_t *p) {

@@ -14,6 +14,7 @@
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
+#include "holywisp/thttp.h"
 #include "holywisp/warp.h"
 #include "holywisp/wisp.h"
 
@@ -304,6 +305,10 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	}
 	syn_release(s);
 	if (s->type == HW_STREAM_TERM) twisp_kill(s);
+	if (s->thttp_req) {
+		thttp_cancel(s->thttp_req);
+		s->thttp_req = NULL;
+	}
 	if (s->fd >= 0) {
 		hw_loop_del_fd(c->w->loop, s->fd);
 		if (stream_may_reset(s, send_close)) {
@@ -826,8 +831,136 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 	stream_close(s, map_errno(last_errno), 1);
 }
 
+static void thttp_data_cb(hw_loop *loop, const uint8_t *data, size_t len, void *ud) {
+	hw_stream *s = ud;
+	hw_conn *c = s->conn;
+	if (c->closing || s->state == STREAM_CLOSED) return;
+	s->heard = 1;
+	conn_send_data(c, s, data, len);
+}
+
+static void thttp_done_cb(hw_loop *loop, uint8_t close_reason, void *ud) {
+	hw_stream *s = ud;
+	hw_conn *c = s->conn;
+	if (c->closing || s->state == STREAM_CLOSED) return;
+	s->thttp_req = NULL;
+	stream_close(s, close_reason, 1);
+}
+
+static void stream_thttp_fail(hw_stream *s, uint16_t code, const char *msg, uint8_t reason) {
+	hw_conn *c = s->conn;
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_thttp_append_error(&b, code, msg) == 0) {
+		conn_send_data(c, s, hw_buf_head(&b), hw_buf_avail(&b));
+	}
+	hw_buf_free(&b);
+	if (!c->closing) stream_close(s, reason, 1);
+}
+
+// Feed client DATA bytes for a transparent HTTP/S stream into its TLV parser. Returns 0 if still
+// alive, -1 if closed.
+static int stream_thttp_on_data(hw_stream *s, const uint8_t *data, size_t len) {
+	hw_conn *c = s->conn;
+	const hw_server_config *cfg = &c->w->server->cfg;
+	if (len > 0) {
+		size_t cap = s->thttp_head_seen ? cfg->stream_queue_max : HW_THTTP_MAX_HEAD + HW_THTTP_FRAME_HDR_LEN;
+		if (hw_buf_avail(&s->pin) + len > cap) {
+			stream_thttp_fail(s, 413, "transparent HTTP frame too large", HW_CLOSE_THROTTLED);
+			return -1;
+		}
+		if (hw_buf_append(&s->pin, data, len) != 0) {
+			stream_close(s, HW_CLOSE_UNKNOWN, 1);
+			return -1;
+		}
+	}
+	for (;;) {
+		size_t max_pay = s->thttp_head_seen ? cfg->stream_queue_max : HW_THTTP_MAX_HEAD;
+		uint8_t ftype = 0;
+		const uint8_t *pay = NULL;
+		size_t plen = 0;
+		ssize_t used = hw_thttp_frame_parse(hw_buf_head(&s->pin), hw_buf_avail(&s->pin), max_pay, &ftype, &pay, &plen);
+		if (used == 0) return 0;
+		if (used < 0) {
+			stream_thttp_fail(s, 400, "malformed transparent HTTP frame", HW_CLOSE_INVALID_INFO);
+			return -1;
+		}
+		if (ftype == HW_THTTP_REQ_HEAD) {
+			if (s->thttp_head_seen) {
+				stream_thttp_fail(s, 400, "duplicate REQ_HEAD frame", HW_CLOSE_INVALID_INFO);
+				return -1;
+			}
+			hw_thttp_req_head head;
+			if (hw_thttp_parse_req_head(pay, plen, &head) != 0) {
+				stream_thttp_fail(s, 400, "invalid transparent HTTP request head", HW_CLOSE_INVALID_INFO);
+				return -1;
+			}
+			s->thttp_head_seen = 1;
+			s->thttp_req_done = (head.flags & HW_THTTP_REQ_END_STREAM) != 0;
+			s->thttp_req = thttp_submit(c->w->server->thttp, c->w->loop, s->host, s->port, s->thttp_ip, c->ip, &head,
+			                            thttp_data_cb, thttp_done_cb, s);
+			if (!s->thttp_req) {
+				stream_thttp_fail(s, 503, "transparent HTTP engine busy", HW_CLOSE_THROTTLED);
+				return -1;
+			}
+		} else if (ftype == HW_THTTP_REQ_BODY) {
+			if (!s->thttp_head_seen || s->thttp_req_done || !s->thttp_req) {
+				stream_thttp_fail(s, 400, "unexpected REQ_BODY frame", HW_CLOSE_INVALID_INFO);
+				return -1;
+			}
+			if (thttp_push_body(s->thttp_req, pay, plen) != 0) {
+				stream_thttp_fail(s, 500, "out of memory buffering request body", HW_CLOSE_UNKNOWN);
+				return -1;
+			}
+		} else if (ftype == HW_THTTP_REQ_END) {
+			if (!s->thttp_head_seen || s->thttp_req_done || !s->thttp_req) {
+				stream_thttp_fail(s, 400, "unexpected REQ_END frame", HW_CLOSE_INVALID_INFO);
+				return -1;
+			}
+			s->thttp_req_done = 1;
+			thttp_end_body(s->thttp_req);
+		} else {
+			stream_thttp_fail(s, 400, "unknown transparent HTTP frame type", HW_CLOSE_INVALID_INFO);
+			return -1;
+		}
+		hw_buf_consume(&s->pin, (size_t)used);
+	}
+}
+
 static void begin_dial(hw_stream *s) {
 	s->t_us = hw_now_us();
+	if (s->type == HW_STREAM_HTTP) {
+		hw_conn *c = s->conn;
+		// Check destination rate/reputation policy on the verified resolved IP, bypass WARP
+		// completely (no SO_MARK), and hand off to the pooled HTTP/3+H2+H1.1 engine once REQ_HEAD arrives.
+		stream_dest_set(s, (const struct sockaddr *)&s->addrs[0]);
+		uint8_t deny = dest_policy(s);
+		if (deny) {
+			stream_close(s, deny, 1);
+			return;
+		}
+		hw_addr_ip_str((const struct sockaddr *)&s->addrs[0], s->thttp_ip, sizeof(s->thttp_ip));
+		s->state = STREAM_OPEN;
+		if (c->stream_confirm) {
+			conn_send_continue(c, s->id, s->remaining);
+			if (c->closing) return;
+		}
+		size_t queued = hw_buf_avail(&s->out);
+		if (queued > 0) {
+			uint8_t *copy = malloc(queued);
+			if (!copy) {
+				stream_close(s, HW_CLOSE_UNKNOWN, 1);
+				return;
+			}
+			memcpy(copy, hw_buf_head(&s->out), queued);
+			hw_buf_consume(&s->out, queued);
+			conn_queue_sub(c, queued);
+			int rc = stream_thttp_on_data(s, copy, queued);
+			free(copy);
+			if (rc != 0) return;
+		}
+		return;
+	}
 	s->via_proxy = stream_route_proxy(s);
 	if (s->type == HW_STREAM_TCP && s->conn->w->server->proxy.kind != PROXY_NONE) {
 		if (s->via_proxy) {
@@ -1215,6 +1348,19 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 	s->heard = 0;
 	if (!(s->timed & STREAM_TIMED_DATA)) stream_time_data(s);
 	s->up_recv += len; // with upload credit, every byte counts where the packet window counts packets
+
+	if (s->type == HW_STREAM_HTTP && s->state == STREAM_OPEN) {
+		if (stream_thttp_on_data(s, data, len) != 0) return;
+		if (s->up_limit) {
+			stream_upload_grant(s);
+			return;
+		}
+		if (final && --s->remaining == 0) {
+			s->remaining = conn_window(c, s);
+			conn_send_continue(c, s->id, s->remaining);
+		}
+		return;
+	}
 
 	if ((s->type == HW_STREAM_TCP || s->type == HW_STREAM_UDP) && s->state == STREAM_OPEN &&
 	    hw_buf_avail(&s->out) == 0) {

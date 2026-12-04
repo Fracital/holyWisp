@@ -10,6 +10,13 @@ heading to the version and the date.
 
 ## Unreleased
 
+- Opt-in transparent HTTP/S forwarding (Wisp v2 extension `0xE5`, stream type `0x04`): disabled by
+  default unless `transparent-domain` (`transparentDomains` in the Node wrapper) is configured.
+  Allowlisted hosts speak structured binary TLV HTTP framing over the multiplexed Wisp stream while
+  holyWisp handles pooled upstream HTTP/3, HTTP/2, and HTTP/1.1 over system-CA TLS, bypasses WARP
+  egress, enforces all existing SSRF/egress checks with resolved IP pinning, strips spoofable
+  forwarding headers, stamps the verified client IP into `X-Real-IP`, and supports a programmatic
+  `onTransparentRequest(req, clientIp)` hook in `holyWispOptions` (docs/extensions.md).
 - Fixed: a bulk download whose remote sends MTU-sized packets, to a client that reads slowly,
   could spin a worker at 100% CPU on failed splice(2) calls (14 million a second on one
   production box). A relay pipe fills by the kernel's slots, one per packet fragment, before it

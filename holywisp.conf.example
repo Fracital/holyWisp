@@ -234,3 +234,11 @@ webtransport-max-handshakes = 1024  # QUIC handshakes in progress per worker
 webtransport-retry-threshold = 64   # past this many per worker, every new Initial gets a Retry
 webtransport-congestion-control = bbr  # bbr2: also bounds its flight where loss passes 2%; newreno halves at every loss
 webtransport-lanes = 8              # Wisp lanes a v2 session may ride (0 or 1: none, at most 16)
+
+# Transparent HTTP/S streams (Wisp v2 extension 0xE5, stream type 0x04; off by default).
+# Only hosts listed here may use transparent streams; all other traffic stays end-to-end encrypted.
+# transparent-domain = *.rev.iq
+# transparent-domain = *.doubleclick.net
+# transparent-domain = *.googlesyndication.com
+# transparent-domain = httpbin.org
+# transparent-timeout-ms = 30000

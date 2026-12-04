@@ -69,6 +69,12 @@ typedef struct hw_server_config {
 	int enable_twisp;  // PTY streams; needs v2 + password auth
 	int stream_credit; // offer stream credit (INFO 0xE2): per-stream byte windows the client grants
 	int upload_credit; // offer upload credit (INFO 0xE4): per-stream byte windows the server grants
+	// Transparent HTTP/S forwarding (Wisp v2 extension 0xE5, HW_STREAM_HTTP). Disabled unless
+	// transparent_domains is non-empty. Only allowlisted hosts may use transparent streams.
+	hw_hostlist transparent_domains;
+	char transparent_backend[256]; // optional loopback policy hook URL (X-HolyWisp-Proxy-Secret)
+	int transparent_insecure;      // skip upstream TLS cert verify (off; for local self-signed tests)
+	int transparent_timeout_ms;    // upstream HTTP/3+H2+H1.1 transfer timeout (default 30000)
 	char motd[512];
 	hw_password_user password_users[HW_MAX_PASSWORD_USERS];
 	int password_user_count;

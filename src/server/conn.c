@@ -1360,7 +1360,7 @@ static int apply_reputation(hw_conn *c) {
 
 static void send_server_info(hw_conn *c) {
 	const hw_server_config *cfg = &c->w->server->cfg;
-	uint8_t pkt[HW_WISP_HEADER_LEN + 2 + 5 + 6 + 5 + sizeof(cfg->motd) + 5 + 6 + 5 + 9 + 9];
+	uint8_t pkt[HW_WISP_HEADER_LEN + 2 + 5 + 6 + 5 + sizeof(cfg->motd) + 5 + 6 + 5 + 9 + 9 + 7];
 	size_t n = hw_wisp_build_info(pkt, HW_WISP_MAJOR, HW_WISP_MINOR);
 	if (cfg->allow_udp) n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_UDP, NULL, 0);
 	// Stream-open confirmation is always honoured (stream_connected), so it is always offered: a
@@ -1392,6 +1392,12 @@ static void send_server_info(hw_conn *c) {
 		hw_put_le32(meta, up_window);
 		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_UPLOAD_CREDIT, meta, sizeof(meta));
 		c->up_offered = 1;
+	}
+	if (c->w->policy->transparent_domains.count > 0 && c->w->server->thttp) {
+		uint8_t meta[2] = {HW_THTTP_EXT_VERSION,
+		                   (uint8_t)((thttp_has_h3() ? HW_THTTP_FLAG_H3 : 0) | HW_THTTP_FLAG_STREAMING)};
+		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_TRANSPARENT_HTTP, meta, sizeof(meta));
+		c->thttp_offered = 1;
 	}
 	conn_send_packet(c, pkt, n);
 }
@@ -1722,6 +1728,7 @@ static void handle_info(hw_conn *c, const hw_wisp_packet *p) {
 	}
 	// Upload credit likewise: the client's meta is empty, and the window is the server's.
 	if (c->up_offered && info.has_upload_credit) c->up_window = c->w->server->upload_credit_window;
+	if (c->thttp_offered && info.has_transparent_http) c->thttp_negotiated = 1;
 	if (cfg->password_user_count > 0 && info.has_password && info.user) {
 		int r = password_check(c, info.user, info.user_len, info.pass, info.pass_len);
 		if (r == PASS_PENDING) return; // auth_done carries on
@@ -1819,6 +1826,33 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 		// socket, and an authenticated client is still one client.
 		if (!connect_rate_ok(c, p->stream_id)) return;
 		twisp_open(c, p->stream_id, req.host, req.host_len);
+		return;
+	}
+
+	if (req.stream_type == HW_STREAM_HTTP) {
+		if (!c->w->server->thttp || c->w->policy->transparent_domains.count == 0) {
+			conn_send_close(c, p->stream_id, HW_CLOSE_BLOCKED);
+			return;
+		}
+		if (!c->is_v2 || !c->thttp_negotiated) {
+			conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
+			return;
+		}
+		if (!host_chars_ok(req.host, req.host_len)) {
+			conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
+			return;
+		}
+		// Only allowlisted hosts may use transparent HTTP/S streams; every other host is refused
+		// so normal browsing stays strictly E2E encrypted on TCP/UDP.
+		if (!hw_hostlist_allows(&c->w->policy->transparent_domains, req.host, req.host_len)) {
+			HW_INFO_LIMITED("thttp", "%s: transparent HTTP blocked for non-allowlisted %.*s:%u", c->ip,
+			                (int)req.host_len, req.host, req.port);
+			HW_STAT_INC(c->w->server, blocked_filter);
+			conn_send_close(c, p->stream_id, HW_CLOSE_BLOCKED);
+			return;
+		}
+		if (!connect_rate_ok(c, p->stream_id)) return;
+		stream_open(c, p->stream_id, HW_STREAM_HTTP, req.host, req.host_len, req.port);
 		return;
 	}
 

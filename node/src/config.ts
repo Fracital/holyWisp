@@ -65,6 +65,44 @@ export type ReputationConfig = {
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "none";
 
+/** Request metadata passed to `onTransparentRequest` before holyWisp dials upstream. */
+export type TransparentRequest = {
+	method: string;
+	scheme: "http" | "https";
+	host: string;
+	port: number;
+	path: string;
+	url: string;
+	headers: [string, string][];
+};
+
+/**
+ * Policy decision returned by `onTransparentRequest`.
+ * Returning `true` or `undefined` allows the request; `false` denies it (CLOSE 0x48).
+ */
+export type TransparentDecision =
+	| boolean
+	| void
+	| {
+			/** False denies the request (CLOSE 0x48). Default true. */
+			allow?: boolean;
+			/** HTTP status code on deny or shortCircuit (default 403 on deny, 200 on shortCircuit). */
+			status?: number;
+			/** Optional error message sent in HW_THTTP_ERROR when `allow` is false. */
+			error?: string;
+			/** Replace outbound request headers, or response headers when `shortCircuit` is true. */
+			headers?: [string, string][] | Record<string, string>;
+			/** When true, return `status`, `headers` and `body` directly without dialing upstream. */
+			shortCircuit?: boolean;
+			/** Response body when `shortCircuit` is true. */
+			body?: string | Uint8Array | Buffer;
+	  };
+
+export type TransparentRequestHandler = (
+	req: TransparentRequest,
+	clientIp: string,
+) => TransparentDecision | Promise<TransparentDecision>;
+
 /**
  * The WebTransport listener (HTTP/3 over QUIC, on UDP). A browser reaches it directly, not through
  * `route()`, so its address must be one the browser can reach: by default it is `host`'s, which the
@@ -251,6 +289,22 @@ export type holyWispConfig = {
 	webclientWispUrl?: string;
 	/** Also listen for WebTransport: `true` with the defaults, or its settings. */
 	webTransport?: boolean | WebTransportConfig;
+	/**
+	 * Hostnames allowed to use transparent HTTP/S streams (Wisp v2 extension 0xE5, stream type
+	 * 0x04). Supports exact names and `*.example.com` wildcards. Left empty, the extension is
+	 * disabled and all normal traffic stays end-to-end encrypted.
+	 */
+	transparentDomains?: string[];
+	/** Upstream request timeout for transparent HTTP/S streams in milliseconds (default 30000). */
+	transparentTimeoutMs?: number;
+	/** Skip upstream TLS certificate verification for transparent streams (testing only; default false). */
+	transparentInsecure?: boolean;
+	/**
+	 * Optional per-request hook called before holyWisp dials upstream for a transparent HTTP/S
+	 * stream. Receives the request metadata and verified `clientIp`, and may allow, deny, rewrite
+	 * headers, or short-circuit with a local response.
+	 */
+	onTransparentRequest?: TransparentRequestHandler;
 	/** Default `warn`. Also the level the wrapper's own messages are filtered at. */
 	logLevel?: LogLevel;
 
@@ -407,7 +461,14 @@ export function redactor(sensitive: readonly string[]): (text: string) => string
 /** Translate a config into what one `holywisp` process is started with. */
 export function workerArgs(
 	config: holyWispConfig,
-	run: { port: number; workers: number; /** This start's `trusted-proxy-secret`. */ proxySecret?: string },
+	run: {
+		port: number;
+		workers: number;
+		/** This start's `trusted-proxy-secret`. */
+		proxySecret?: string;
+		/** Loopback URL of the local `/_thttp/decide` hook server, when `onTransparentRequest` is set. */
+		transparentBackend?: string;
+	},
 ): WorkerArgs {
 	const args: string[] = [];
 	const secrets: string[] = [];
@@ -625,6 +686,17 @@ export function workerArgs(
 			}
 			str("webtransport-congestion-control", "webTransport.congestionControl", wt.congestionControl);
 		}
+	}
+	if (config.transparentDomains !== undefined) {
+		for (const domain of list("transparentDomains", config.transparentDomains)) flag("transparent-domain", domain);
+	}
+	int("transparent-timeout-ms", "transparentTimeoutMs", config.transparentTimeoutMs);
+	bool("transparent-insecure", "transparentInsecure", config.transparentInsecure);
+	if (config.onTransparentRequest !== undefined && typeof config.onTransparentRequest !== "function") {
+		fail("onTransparentRequest must be a function");
+	}
+	if (run.transparentBackend !== undefined) {
+		flag("transparent-backend", run.transparentBackend);
 	}
 	// `none` still has the server report errors: the wrapper drops them like everything else, but
 	// keeps the last lines so that a server that will not start can say why.

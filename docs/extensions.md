@@ -20,6 +20,7 @@ it names anything. A client names only what the server offered.
 | `0xE2` | stream credit | empty | `initial_window(u32 LE)` | `CREDIT 0xE2`, client to server | below |
 | `0xE3` | stream limit | `max_streams(u32 LE)` | empty | none | below |
 | `0xE4` | upload credit | `initial_window(u32 LE)` | empty | `UPLOAD_CREDIT 0xE4`, server to client | below |
+| `0xE5` | transparent HTTP/S | `version(u8) flags(u8)` | `version(u8) flags(u8)` | `CONNECT` stream type `0x04` + TLV frames in `DATA` | below |
 
 Every meta may grow: bytes past the fields named here are reserved, and a receiver ignores them.
 A meta shorter than its fields is as if the extension were absent.
@@ -124,3 +125,98 @@ credit.
 `tests/ext_cases.h` holds it over both transports: an echo of four windows without a CONTINUE, a
 remote that reads nothing behind a 2 MiB `stream-queue-max` (the client is held, never closed,
 and everything arrives once the remote reads), and the three ways it is not negotiated.
+
+## `0xE5` transparent HTTP/S
+
+Opt-in structured HTTP/S forwarding on a dedicated Wisp stream type (`0x04`, `HW_STREAM_HTTP`),
+for hosts listed in `transparent-domain` (or `transparentDomains` in the Node wrapper). Normal
+TCP/UDP browsing streams (`0x01`, `0x02`) are untouched and stay end-to-end encrypted; only
+allowlisted hosts may open stream type `0x04`, and any other host is closed `0x48` before any
+network I/O.
+
+- **Negotiation.** Disabled by default. The server advertises `0xE5` in its v2 INFO only when at
+  least one `transparent-domain` is configured and the binary was built with `libcurl`
+  (`HW_HAVE_CURL`). The meta is `version(u8) flags(u8)`: `version = 1`, flags bit `0x01`
+  (`HW_THTTP_FLAG_H3`, upstream HTTP/3 QUIC + HTTP/2 + HTTP/1.1 pooled negotiation) and bit `0x02`
+  (`HW_THTTP_FLAG_STREAMING`, streamed request and response bodies). The client opts in by echoing
+  `0xE5` with `version = 1` and its flags in its v2 INFO. Without both INFOs naming `0xE5` (or on
+  v1), any `CONNECT` with stream type `0x04` is closed `0x48`.
+- **Opening a stream.** The client sends `CONNECT` with `stream_type = 0x04`, the target `port`
+  (u16 LE, e.g. 443 for HTTPS or 80 for HTTP), and `hostname`. The server checks:
+  1. `transparent-domain` allowlist (`*.example.com` matches subdomains, exact hostnames match
+     literally); non-matching hosts close `0x48`.
+  2. Standard `allow-host`/`block-host`/`allow-port`/`block-port` filters, connect rate limits,
+     DNS resolution through holyWisp's resolver, and full `hw_egress_allowed` SSRF checks
+     (blocking loopback, RFC 1918, CGNAT, link-local, multicast, unspecified, and reserved ranges
+     unless explicitly enabled).
+  3. Resolved IP pinning: the upstream HTTP client dials the SSRF-checked IP directly
+     (`CURLOPT_RESOLVE`) so DNS rebinding cannot bypass egress policy.
+  4. Cloudflare WARP bypass: transparent HTTP/S streams leave directly from the server's egress
+     interface without WARP fwmarks.
+  If `0x05` stream-open confirmation was negotiated, the server sends `CONTINUE(id, remaining)`
+  once DNS and egress checks pass.
+- **Wire framing inside `DATA` packets.** Both directions carry a byte stream of TLV frames over
+  standard Wisp `DATA` packets on the opened stream id. A single `DATA` packet may hold multiple
+  TLV frames, and a TLV frame may span multiple `DATA` packets. Each frame is:
+
+  ```
+  frame_type(u8) payload_len(u32 LE) payload[payload_len]
+  ```
+
+  Client-to-server frames:
+  - `0x01` `REQ_HEAD`:
+    - `flags(u8)`: bit `0x01` (`HW_THTTP_REQ_HTTPS`, use HTTPS/TLS upstream; clear = plain HTTP),
+      bit `0x02` (`HW_THTTP_REQ_END_STREAM`, request has no body, equivalent to following with
+      `REQ_END`).
+    - `method_len(u8) method[method_len]` (RFC 9110 token, max 16 bytes).
+    - `path_len(u16 LE) path[path_len]` (request-target starting with `/` or `*`, max 16384 bytes).
+    - `header_count(u16 LE)` followed by `header_count` entries of
+      `name_len(u16 LE) name[name_len] val_len(u16 LE) val[val_len]` (max 128 headers; CR, LF,
+      and NUL are rejected).
+  - `0x02` `REQ_BODY`: raw request body bytes (streamed to upstream as they arrive).
+  - `0x03` `REQ_END`: empty payload marking the end of the request body.
+
+  Server-to-client frames:
+  - `0x11` `RESP_HEAD`:
+    - `flags(u8)`: bit `0x01` (`HW_THTTP_RESP_END_STREAM`, response has no body).
+    - `status(u16 LE)`: HTTP status code (100 to 599).
+    - `proto_len(u8) proto[proto_len]`: negotiated upstream protocol string (`"h3"`, `"h2"`,
+      `"http/1.1"`, `"http/1.0"`, or `"local"` for short-circuited hook responses).
+    - `header_count(u16 LE)` followed by `header_count` entries of
+      `name_len(u16 LE) name[name_len] val_len(u16 LE) val[val_len]`.
+  - `0x12` `RESP_BODY`: raw response body bytes (streamed from upstream as they arrive).
+  - `0x13` `RESP_END`: empty payload marking the end of the response, followed by Wisp `CLOSE`
+    with reason `0x02`.
+  - `0x14` `ERROR`: `status(u16 LE) msg_len(u16 LE) msg[msg_len]`, sent before Wisp `CLOSE` when
+    the request is rejected by the policy hook (`0x48`), malformed (`0x41`), or fails upstream
+    (`0x03` / `0x43`).
+- **Upstream HTTP stack and header rewriting.** For HTTPS (`HW_THTTP_REQ_HTTPS`), holyWisp uses a
+  pooled `libcurl` multi-handle with `CURL_HTTP_VERSION_3` (HTTP/3 QUIC with automatic fallback to
+  HTTP/2 over ALPN `h2` and HTTP/1.1), system-CA TLS verification (unless `transparent-insecure` is
+  on for local testing), and `CURLOPT_FOLLOWLOCATION = 0` (redirects are returned to the client
+  unmodified). Before sending upstream, holyWisp strips client-supplied `X-Real-IP`,
+  `X-Forwarded-For`, `Forwarded`, `True-Client-IP`, `CF-Connecting-IP`, `X-Client-IP`,
+  `X-HolyWisp-Proxy-Secret`, and hop-by-hop framing headers (`Host`, `Connection`, `Keep-Alive`,
+  `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, `Content-Length`), then stamps
+  `X-Real-IP: <clientIp>` using the verified client address resolved from `trusted-proxy` /
+  `trusted-header`.
+- **Node wrapper (`holyWispOptions`).** Configure `transparentDomains`, optional
+  `transparentTimeoutMs`, and an optional `onTransparentRequest(req, clientIp)` callback. When
+  `onTransparentRequest` is provided, the wrapper starts a loopback hook server authenticated with
+  the per-process `X-HolyWisp-Proxy-Secret` header so the callback can inspect each request, allow
+  or deny it (`CLOSE 0x48`), rewrite outbound headers (preserving `X-Real-IP`), or short-circuit
+  with a local status/headers/body without dialing upstream:
+
+  ```ts
+  const wisp = new holyWisp({
+    parseRealIP: true,
+    trustedProxies: ["127.0.0.1/32"],
+    transparentDomains: ["*.rev.iq", "*.doubleclick.net", "*.googlesyndication.com", "httpbin.org"],
+    onTransparentRequest(req, clientIp) {
+      return { allow: true };
+    },
+  });
+  ```
+
+`tests/test_thttp.c` and `node/tests/thttp.test.mjs` hold the codec, header sanitization, SSRF
+blocking, `X-Real-IP` stamping, and `onTransparentRequest` hook.

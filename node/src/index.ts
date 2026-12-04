@@ -31,6 +31,7 @@ import {
 } from "./config.js";
 import { Logger } from "./logger.js";
 import { bundledBinary, platformKey } from "./path.js";
+import { startTransparentHook, type TransparentHook } from "./thttp.js";
 
 export type {
 	FilterList,
@@ -39,6 +40,9 @@ export type {
 	PortEntry,
 	ReputationConfig,
 	ReputationEvent,
+	TransparentDecision,
+	TransparentRequest,
+	TransparentRequestHandler,
 	holyWispConfig,
 	holyWispOptions,
 } from "./config.js";
@@ -477,12 +481,19 @@ export class holyWisp {
 	private readonly headerSet: Set<string>;
 	/** The caller's reverse proxies: peers whose forwarding headers are passed on, not replaced. */
 	private readonly trusted: net.BlockList;
+	/** Local `/_thttp/decide` hook server when `onTransparentRequest` is configured. */
+	private thttpHook: TransparentHook | undefined;
 
 	constructor(options: holyWispOptions = {}) {
-		const given = structuredClone(options);
+		const { onTransparentRequest, ...cloneable } = options;
+		const given = structuredClone(cloneable);
 		// After the spread: `host: undefined` is an own property too, and would replace a default
 		// that came first. The server would then bind every interface.
-		this.config = { ...given, host: bindHost(given) };
+		this.config = {
+			...given,
+			...(onTransparentRequest !== undefined ? { onTransparentRequest } : {}),
+			host: bindHost(given),
+		};
 		this.logger = new Logger(this.config.logLevel ?? "warn");
 		this.headers = trustedHeaders(this.config);
 		this.headerSet = new Set(this.headers.map((header) => header.toLowerCase()));
@@ -583,12 +594,21 @@ export class holyWisp {
 	private async launch(): Promise<void> {
 		const workers = this.workers;
 		let secretsDir: string | undefined;
+		let hook: TransparentHook | undefined;
 		try {
 			const binary = this.binary();
 			const port = await freePort(this.lastPort ?? this.basePort(), bindHost(this.config), this.udpHost());
 			// Every server process gets a secret of its own; route() learns it once that server is up.
 			const proxySecret = randomBytes(PROXY_SECRET_BYTES).toString("hex");
-			const { args, secrets, ignored, sensitive } = workerArgs(this.config, { port, workers, proxySecret });
+			if (this.config.onTransparentRequest) {
+				hook = await startTransparentHook(this.config.onTransparentRequest, proxySecret);
+			}
+			const { args, secrets, ignored, sensitive } = workerArgs(this.config, {
+				port,
+				workers,
+				proxySecret,
+				...(hook ? { transparentBackend: hook.url } : {}),
+			});
 			for (const option of ignored) this.logger.warn(`ignoring ${option}`);
 			// Whatever the server says about its config is said about this file. None of its values
 			// may come back out through a log line or an Error.
@@ -653,11 +673,15 @@ export class holyWisp {
 				throw err;
 			}
 			this.#proxySecret = proxySecret;
+			this.thttpHook?.close();
+			this.thttpHook = hook;
+			hook = undefined;
 			this.boundPort = port;
 			this.lastPort = port;
 			this.readySince = Date.now();
 			this.logger.info(`listening on ${this.workerHost}:${port}, ${workers || "one per CPU"} worker(s)`);
 		} finally {
+			hook?.close();
 			if (secretsDir) fs.rmSync(secretsDir, { recursive: true, force: true });
 		}
 	}
@@ -950,6 +974,8 @@ export class holyWisp {
 		await this.relaunch;
 		const child = this.child;
 		if (!child) {
+			this.thttpHook?.close();
+			this.thttpHook = undefined;
 			if (!pending) this.logger.warn("stop() called while the server is not running");
 			return;
 		}
@@ -974,11 +1000,15 @@ export class holyWisp {
 			this.child = undefined;
 			this.boundPort = undefined;
 		}
+		this.thttpHook?.close();
+		this.thttpHook = undefined;
 	}
 
 	/** SIGKILL the server now. Cancels a pending restart. */
 	kill(): void {
 		const pending = this.cancelRestart();
+		this.thttpHook?.close();
+		this.thttpHook = undefined;
 		const child = this.child;
 		if (!child) {
 			if (!pending) this.logger.warn("kill() called while the server is not running");
