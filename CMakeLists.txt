@@ -203,7 +203,7 @@ add_library(holywisp-server STATIC
   ${HW_WEBCLIENT_HDR}
 )
 target_link_libraries(holywisp-server PUBLIC holywisp hw_wt ${HW_PLATFORM_SERVER_LIBS})
-if(HW_TRANSPARENT_CURL)
+if(HW_TRANSPARENT_CURL AND NOT CMAKE_CROSSCOMPILING)
   find_package(CURL QUIET)
   if(CURL_FOUND)
     target_link_libraries(holywisp-server PUBLIC CURL::libcurl)
