@@ -136,7 +136,9 @@ cmake -S "$TMP/curl-${CURL_VERSION}" -B "$TMP/build" "${GEN[@]}" \
   -DCURL_CA_PATH=/etc/ssl/certs
 
 cmake --build "$TMP/build" --target libcurl_static -j
-cmake --install "$TMP/build" --component Development
+cp "$TMP/build/lib/libcurl.a" "$LIB/libcurl.a"
+rm -rf "$INC/curl"
+cp -r "$TMP/curl-${CURL_VERSION}/include/curl" "$INC/curl"
 
 LIBS=("$LIB/libcurl.a")
 if [ -n "$NGTCP2_CRYPTO_LIB" ] && [ -f "$LIB/libnghttp3.a" ] && [ -f "$LIB/libngtcp2.a" ]; then
