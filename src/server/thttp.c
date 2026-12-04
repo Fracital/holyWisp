@@ -1105,15 +1105,19 @@ static void *thttp_thread_loop(hw_thttp *t) {
 					curl_slist_free_all(req->curl_hdrs);
 					req->curl_hdrs = NULL;
 				}
+				// Remove from t->active before handle_decide_done may post done=1 and free req.
+				active_remove(t, req);
 				int dr = handle_decide_done(req, res, http_code);
 				if (dr == 0) {
 					if (start_upstream_easy(t, req) != 0) {
-						active_remove(t, req);
 						post_error_done(req, 502, "failed to start upstream transfer", HW_CLOSE_NETWORK_ERROR);
+					} else {
+						req->next = t->active;
+						t->active = req;
+						t->active_count++;
 					}
-				} else {
-					active_remove(t, req);
-					if (dr < 0) post_error_done(req, 502, "invalid policy backend response", HW_CLOSE_NETWORK_ERROR);
+				} else if (dr < 0) {
+					post_error_done(req, 502, "invalid policy backend response", HW_CLOSE_NETWORK_ERROR);
 				}
 				continue;
 			}
