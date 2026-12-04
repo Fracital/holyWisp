@@ -540,6 +540,30 @@ static int json_skip_val(const char **pp, const char *end) {
 	return 0;
 }
 
+static const char *thttp_ca_bundle(void) {
+	static const char *const paths[] = {
+	    "/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch, Alpine
+	    "/etc/pki/tls/certs/ca-bundle.crt",   // Fedora, RHEL, CentOS
+	    "/etc/ssl/cert.pem",                  // Alpine, macOS, BSD
+	};
+	const char *env = getenv("SSL_CERT_FILE");
+	if (env && env[0]) {
+		FILE *f = fopen(env, "r");
+		if (f) {
+			fclose(f);
+			return env;
+		}
+	}
+	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+		FILE *f = fopen(paths[i], "r");
+		if (f) {
+			fclose(f);
+			return paths[i];
+		}
+	}
+	return NULL;
+}
+
 static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	CURL *eh = curl_easy_init();
 	if (!eh) return -1;
@@ -590,6 +614,10 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	curl_easy_setopt(eh, CURLOPT_HTTP_VERSION, http_ver);
 	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYPEER, t->insecure ? 0L : 1L);
 	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYHOST, t->insecure ? 0L : 2L);
+	if (!t->insecure) {
+		const char *ca = thttp_ca_bundle();
+		if (ca) curl_easy_setopt(eh, CURLOPT_CAINFO, ca);
+	}
 	curl_easy_setopt(eh, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
 	curl_easy_setopt(eh, CURLOPT_FOLLOWLOCATION, 0L);
 	curl_easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);

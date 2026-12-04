@@ -184,6 +184,9 @@ test("transparent HTTP/S e2e with onTransparentRequest hook and X-Real-IP stampi
 	const info = await next();
 	assert.equal(info.type, INFO);
 	if (!hasExt(info.payload, EXT_THTTP)) {
+		if (process.platform === "linux") {
+			assert.fail("linux holywisp binary must be built with libcurl (0xE5 missing)");
+		}
 		t.skip("holywisp binary was built without libcurl (HW_HAVE_CURL=0)");
 		return;
 	}

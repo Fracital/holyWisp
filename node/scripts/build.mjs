@@ -89,6 +89,15 @@ if (!argv.includes("--no-binaries")) {
 	rmSync(join(pkg, "bin"), { recursive: true, force: true });
 	for (const key of targets) {
 		const tree = join(repo, "build", "npm", key);
+		const curlArgs = [];
+		const curlEnv = process.env[`HW_CURL_SYSROOT_${key.toUpperCase().replaceAll("-", "_")}`];
+		if (curlEnv) {
+			const libs = readFileSync(join(curlEnv, "libs.txt"), "utf8")
+				.split(/\r?\n/)
+				.map((l) => l.trim())
+				.filter(Boolean);
+			curlArgs.push(`-DHW_CURL_INCLUDE_DIR=${join(curlEnv, "usr", "include")}`, `-DHW_CURL_LIBS=${libs.join(";")}`);
+		}
 		run("cmake", [
 			"-S", repo,
 			"-B", tree,
@@ -101,6 +110,7 @@ if (!argv.includes("--no-binaries")) {
 			"-DCMAKE_EXE_LINKER_FLAGS=-s",
 			// Always passed: an empty one clears what an earlier nightly build left in the cache.
 			`-DHW_VERSION_SUFFIX=${versionSuffix}`,
+			...curlArgs,
 		]);
 		run("cmake", ["--build", tree, "--target", "holywisp-bin"]);
 		const exe = key.startsWith("win32") ? "holywisp.exe" : "holywisp";

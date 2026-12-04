@@ -239,7 +239,11 @@ jobs:
         run: |
           set -euo pipefail
           pipx install "ziglang==$ZIG_VERSION"
-          make npm
+          bash node/scripts/fetch-musl-curl.sh x86_64 "$PWD/build/curl-linux-x64"
+          bash node/scripts/fetch-musl-curl.sh aarch64 "$PWD/build/curl-linux-arm64"
+          HW_CURL_SYSROOT_LINUX_X64="$PWD/build/curl-linux-x64" \
+          HW_CURL_SYSROOT_LINUX_ARM64="$PWD/build/curl-linux-arm64" \
+            make npm
           file node/bin/*/holywisp*
           cd node && npm pack
 

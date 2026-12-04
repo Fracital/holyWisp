@@ -311,7 +311,11 @@ jobs:
       - name: Build and pack
         run: |
           set -euo pipefail
-          make npm
+          bash node/scripts/fetch-musl-curl.sh x86_64 "$PWD/build/curl-linux-x64"
+          bash node/scripts/fetch-musl-curl.sh aarch64 "$PWD/build/curl-linux-arm64"
+          HW_CURL_SYSROOT_LINUX_X64="$PWD/build/curl-linux-x64" \
+          HW_CURL_SYSROOT_LINUX_ARM64="$PWD/build/curl-linux-arm64" \
+            make npm
           cd node && npm pack
       - name: Install and smoke test the package
         run: |
