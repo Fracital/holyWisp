@@ -860,8 +860,9 @@ void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
 		return;
 	}
 	// L5: publish the deadline before the draining flag so the maintenance thread never sees
-	// draining == 1 with drain_deadline_ms == 0.
-	atomic_store(&s->drain_deadline_ms, hw_now_ms() + timeout_ms);
+	// draining == 1 with drain_deadline_ms == 0, without letting a second drain call overwrite it.
+	uint64_t zero = 0;
+	atomic_compare_exchange_strong(&s->drain_deadline_ms, &zero, hw_now_ms() + timeout_ms);
 	if (atomic_exchange(&s->draining, 1)) return;
 	HW_INFO("server", "draining: no new clients, stopping when the %llu open connections have closed, or in %llu s",
 	        (unsigned long long)atomic_load(&s->connections_active), (unsigned long long)(timeout_ms + 999) / 1000);
