@@ -572,7 +572,21 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	curl_easy_setopt(eh, CURLOPT_URL, url);
 	free(url);
 	curl_easy_setopt(eh, CURLOPT_SHARE, t->share);
-	curl_easy_setopt(eh, CURLOPT_HTTP_VERSION, req->https ? CURL_HTTP_VERSION_3 : CURL_HTTP_VERSION_1_1);
+	long http_ver = CURL_HTTP_VERSION_1_1;
+	if (req->https) {
+		const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
+#ifdef CURL_VERSION_HTTP3
+		if (vi && (vi->features & CURL_VERSION_HTTP3)) {
+			http_ver = CURL_HTTP_VERSION_3;
+		} else {
+			http_ver = CURL_HTTP_VERSION_2TLS;
+		}
+#else
+		(void)vi;
+		http_ver = CURL_HTTP_VERSION_2TLS;
+#endif
+	}
+	curl_easy_setopt(eh, CURLOPT_HTTP_VERSION, http_ver);
 	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYPEER, t->insecure ? 0L : 1L);
 	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYHOST, t->insecure ? 0L : 2L);
 	curl_easy_setopt(eh, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);

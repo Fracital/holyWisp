@@ -183,7 +183,10 @@ test("transparent HTTP/S e2e with onTransparentRequest hook and X-Real-IP stampi
 
 	const info = await next();
 	assert.equal(info.type, INFO);
-	assert.ok(hasExt(info.payload, EXT_THTTP), "server advertised 0xE5");
+	if (!hasExt(info.payload, EXT_THTTP)) {
+		t.skip("holywisp binary was built without libcurl (HW_HAVE_CURL=0)");
+		return;
+	}
 
 	// Initial CONTINUE(0).
 	await next();

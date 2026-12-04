@@ -108,6 +108,7 @@ static void test_header_sanitization(void) {
 
 // ---------------------------------------------------------------------------------- local HTTP upstream
 
+#ifdef HW_HAVE_CURL
 typedef struct {
 	int lfd;
 	uint16_t port;
@@ -134,8 +135,15 @@ static void *http_echo_main(void *arg) {
 			req[got] = '\0';
 			hend = strstr(req, "\r\n\r\n");
 			if (hend) {
-				// Check if Content-Length requires reading more body bytes.
-				const char *cl = strcasestr(req, "\r\nContent-Length:");
+				// Handle both Transfer-Encoding: chunked and Content-Length bodies.
+				const char *te = strstr(req, "Transfer-Encoding: chunked");
+				if (!te) te = strstr(req, "transfer-encoding: chunked");
+				if (te && te < hend) {
+					if (strstr(hend + 4, "0\r\n\r\n")) break;
+					continue;
+				}
+				const char *cl = strstr(req, "\r\nContent-Length:");
+				if (!cl) cl = strstr(req, "\r\ncontent-length:");
 				size_t need = 0;
 				if (cl && cl < hend) need = (size_t)strtoul(cl + 17, NULL, 10);
 				size_t body_have = got - (size_t)((hend + 4) - req);
@@ -170,6 +178,7 @@ static void http_echo_stop(http_echo_srv *s) {
 	pthread_join(s->th, NULL);
 	close(s->lfd);
 }
+#endif
 
 // ---------------------------------------------------------------------------------- raw Wisp v2 client helpers
 
@@ -298,6 +307,7 @@ static void test_disabled_by_default(void) {
 	hw_server_free(srv);
 }
 
+#ifdef HW_HAVE_CURL
 static void test_e2e_transparent_http_and_x_real_ip(void) {
 	http_echo_srv echo;
 	http_echo_start(&echo);
@@ -414,10 +424,11 @@ static void test_e2e_transparent_http_and_x_real_ip(void) {
 	while (hw_buf_avail(&resp_stream) > 0) {
 		used = hw_thttp_frame_parse(hw_buf_head(&resp_stream), hw_buf_avail(&resp_stream), 65536, &ftype, &pay, &plen);
 		CHECK(used > 0, "resp body/end");
-		if (ftype == HW_THTTP_RESP_BODY)
+		if (ftype == HW_THTTP_RESP_BODY) {
 			CHECK_EQ(hw_buf_append(&body, pay, plen), 0);
-		else if (ftype == HW_THTTP_RESP_END)
+		} else if (ftype == HW_THTTP_RESP_END) {
 			saw_end = 1;
+		}
 		hw_buf_consume(&resp_stream, (size_t)used);
 	}
 	CHECK(saw_end, "saw RESP_END");
@@ -621,8 +632,9 @@ static void test_backend_decide_hook(void) {
 			uint8_t ft = 0;
 			const uint8_t *fp = NULL;
 			size_t fl = 0;
-			if (hw_thttp_frame_parse(p.payload, p.payload_len, 4096, &ft, &fp, &fl) > 0 && ft == HW_THTTP_ERROR)
+			if (hw_thttp_frame_parse(p.payload, p.payload_len, 4096, &ft, &fp, &fl) > 0 && ft == HW_THTTP_ERROR) {
 				saw_err_frame = 1;
+			}
 		} else if (p.stream_id == 1 && p.type == HW_WISP_CLOSE) {
 			deny_close = p.payload[0];
 			free(raw);
@@ -704,14 +716,17 @@ static void test_backend_decide_hook(void) {
 	http_echo_stop(&decide);
 	http_echo_stop(&echo);
 }
+#endif
 
 int main(void) {
 	RUN(test_codec_roundtrip);
 	RUN(test_header_sanitization);
 	RUN(test_disabled_by_default);
+#ifdef HW_HAVE_CURL
 	RUN(test_e2e_transparent_http_and_x_real_ip);
 	RUN(test_ssrf_loopback_blocked);
 	RUN(test_backend_decide_hook);
+#endif
 	printf("test_thttp: all passed\n");
 	return 0;
 }

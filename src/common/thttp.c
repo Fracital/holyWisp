@@ -267,6 +267,6 @@ int hw_thttp_append_error(hw_buf *dst, uint16_t code, const char *msg) {
 	if (mlen > 1024) mlen = 1024;
 	uint8_t tmp[2 + 1024];
 	hw_put_le16(tmp, code);
-	if (mlen > 0) memcpy(tmp + 2, msg, mlen);
+	for (size_t i = 0; i < mlen; i++) tmp[2 + i] = (uint8_t)msg[i];
 	return hw_thttp_append_frame(dst, HW_THTTP_ERROR, tmp, 2 + mlen);
 }
