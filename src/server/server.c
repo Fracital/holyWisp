@@ -1519,8 +1519,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		if (!s->auth) goto fail;
 	}
 	if (s->policy_cur->transparent_domains.count > 0 || cfg->transparent_backend[0]) {
-		s->thttp = thttp_new(cfg);
-		if (!s->thttp) goto fail;
+		if (thttp_has_h3()) {
+			s->thttp = thttp_new(cfg);
+			if (!s->thttp) goto fail;
+		} else {
+			HW_WARN("thttp", "transparent-domain configured, but this binary was built without libcurl; 0xE5 disabled");
+		}
 	}
 
 	s->port = cfg->port;

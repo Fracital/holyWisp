@@ -181,7 +181,7 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update
-          apt-get install -y build-essential cmake ninja-build libcrypt-dev dpkg-dev fakeroot git
+          apt-get install -y build-essential cmake ninja-build libcrypt-dev libcurl4-openssl-dev dpkg-dev fakeroot git
       - name: Build .deb
         run: HW_VERSION="$([ "$GITHUB_REF_TYPE" = tag ] && echo "${GITHUB_REF_NAME#v}")" bash deploy/package.sh deb
       # The libraries each package needs, by version (deb_depends): libc6 with a floor, libcrypt1
@@ -252,7 +252,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build tools
-        run: dnf install -y gcc cmake ninja-build libxcrypt-devel rpm-build systemd-rpm-macros git
+        run: dnf install -y gcc cmake ninja-build libxcrypt-devel libcurl-devel rpm-build systemd-rpm-macros git
       - name: Build .rpm
         run: HW_VERSION="$([ "$GITHUB_REF_TYPE" = tag ] && echo "${GITHUB_REF_NAME#v}")" bash deploy/package.sh rpm
       - name: Install and smoke test the client package
