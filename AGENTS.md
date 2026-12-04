@@ -852,7 +852,11 @@ it, and on macOS, where that takes a second call, the child closes everything ab
   lost on devbox (2026-12-03, `~/bench-hw/native-drained-lazypark-ab10`, 10 rotated rounds against
   `30369ac`, load1 5.2 to 38.1): `native-1` 0.989 of control (5 of 10, efficiency 1.003),
   `native-10` 0.957 (3 of 10, efficiency 0.991), `native-10-1m` 1.009 (5 of 10, efficiency 1.023)
-  and `native-8x4` 0.983 (3 of 10, efficiency 0.951). Not kept.
+  and `native-8x4` 0.983 (3 of 10, efficiency 0.951). Stopping `stream_read` on a drained splice
+  alone (`~/bench-hw/native-drained-ab10`, 10 rotated rounds against `30369ac`, load1 4.2 to 38.7)
+  gained `native-8x4` (1.080, 6 of 10, efficiency 1.065) but lost `native-1` (0.981, 4 of 10,
+  efficiency 0.942) and was flat on `native-10` (0.992, 5 of 10) and `native-10-1m` (0.990, 5 of
+  10). Neither kept.
 - **Backpressure.** When a client's send queue (`wbuf` plus the payloads queued in pipes) passes
   `ws-write-high-water`, every stream on that connection stops reading from its remote
   (`stream_pause`), and resumes at a quarter of the mark.
