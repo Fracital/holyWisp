@@ -36,6 +36,8 @@ void hw_loop_free(hw_loop *loop);
 int hw_loop_add_fd(hw_loop *loop, int fd, unsigned events, hw_io_cb cb, void *ud);
 int hw_loop_mod_fd(hw_loop *loop, int fd, unsigned events);
 void hw_loop_del_fd(hw_loop *loop, int fd);
+// Same as hw_loop_del_fd when the caller closes a non-duplicated fd immediately afterward.
+void hw_loop_forget_fd(hw_loop *loop, int fd);
 
 // Timers in monotonic milliseconds. repeat_ms 0 = one shot: the timer is freed before its callback
 // runs, so the callback forgets the handle and never cancels it. A repeating timer may be cancelled
@@ -80,5 +82,11 @@ int hw_loop_run(hw_loop *loop);
 int hw_loop_run_once(hw_loop *loop, int timeout_ms);
 void hw_loop_stop(hw_loop *loop); // thread-safe
 int hw_loop_stopped(const hw_loop *loop);
+// Nonzero when the poller always sets HW_EV_ERROR or HW_EV_HUP on a failed non-blocking connect(),
+// so a clean HW_EV_WRITE event needs no getsockopt(SO_ERROR) syscall.
+int hw_loop_connect_error_event(void);
+// Cached monotonic timestamp (microseconds) refreshed once per loop wait, avoiding per-event
+// clock_gettime calls on hot callbacks.
+uint64_t hw_loop_now_us(const hw_loop *loop);
 
 #endif

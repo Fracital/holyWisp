@@ -56,6 +56,7 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 // second than 8 bytes a step (2.4% for SSE2 alone). `data` starts on a mask cycle; returns the
 // bytes done, a multiple of 32. The copying form (dst from src) is the client's, which masks what
 // it sends as it writes the frame instead of copying the payload and masking it again.
+#if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
 typedef uint8_t mask_v32 __attribute__((vector_size(32)));
 
 static inline __attribute__((always_inline)) size_t mask_v32_run(uint8_t *dst, const uint8_t *src, size_t len,
@@ -63,6 +64,21 @@ static inline __attribute__((always_inline)) size_t mask_v32_run(uint8_t *dst, c
 	mask_v32 key;
 	for (int k = 0; k < 32; k++) key[k] = mask[k & 3];
 	size_t i = 0;
+	for (; len - i >= 128; i += 128) {
+		mask_v32 v0, v1, v2, v3;
+		memcpy(&v0, src + i, 32);
+		memcpy(&v1, src + i + 32, 32);
+		memcpy(&v2, src + i + 64, 32);
+		memcpy(&v3, src + i + 96, 32);
+		v0 ^= key;
+		v1 ^= key;
+		v2 ^= key;
+		v3 ^= key;
+		memcpy(dst + i, &v0, 32);
+		memcpy(dst + i + 32, &v1, 32);
+		memcpy(dst + i + 64, &v2, 32);
+		memcpy(dst + i + 96, &v3, 32);
+	}
 	for (; len - i >= 32; i += 32) {
 		mask_v32 v;
 		memcpy(&v, src + i, 32);
@@ -79,11 +95,11 @@ static size_t mask_v32_base(uint8_t *data, size_t len, const uint8_t mask[4]) {
 static size_t mask_copy_v32_base(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
 	return mask_v32_run(dst, src, len, mask);
 }
+#endif
 
-// The one architecture #if in the tree: AVX2 is not in the x86-64 baseline the release builds
-// target, so it is compiled in beside the baseline and picked by asking the CPU, once.
 #if defined(__x86_64__)
 #include <cpuid.h>
+#include <immintrin.h>
 
 __attribute__((target("avx2"))) static size_t mask_v32_avx2(uint8_t *data, size_t len, const uint8_t mask[4]) {
 	return mask_v32_run(data, data, len, mask);
@@ -94,35 +110,110 @@ __attribute__((target("avx2"))) static size_t mask_copy_v32_avx2(uint8_t *dst, c
 	return mask_v32_run(dst, src, len, mask);
 }
 
-// AVX2 in the CPU (leaf 7) and its registers saved by the OS (OSXSAVE, then XCR0's SSE and AVX
-// bits): a CPU that has it under an OS that does not save YMM faults on the first use.
-static int cpu_has_avx2(void) {
+__attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *dst, const uint8_t *src, size_t len,
+                                                                     const uint8_t mask[4]) {
+	uint32_t m32;
+	memcpy(&m32, mask, 4);
+	__m512i key = _mm512_set1_epi32((int)m32);
+	size_t i = 0;
+	for (; len - i >= 256; i += 256) {
+		__m512i v0 = _mm512_loadu_si512((const void *)(src + i));
+		__m512i v1 = _mm512_loadu_si512((const void *)(src + i + 64));
+		__m512i v2 = _mm512_loadu_si512((const void *)(src + i + 128));
+		__m512i v3 = _mm512_loadu_si512((const void *)(src + i + 192));
+		_mm512_storeu_si512((void *)(dst + i), _mm512_xor_si512(v0, key));
+		_mm512_storeu_si512((void *)(dst + i + 64), _mm512_xor_si512(v1, key));
+		_mm512_storeu_si512((void *)(dst + i + 128), _mm512_xor_si512(v2, key));
+		_mm512_storeu_si512((void *)(dst + i + 192), _mm512_xor_si512(v3, key));
+	}
+	for (; len - i >= 64; i += 64) {
+		__m512i v = _mm512_loadu_si512((const void *)(src + i));
+		_mm512_storeu_si512((void *)(dst + i), _mm512_xor_si512(v, key));
+	}
+	if (len - i >= 32) {
+		__m256i k256 = _mm256_set1_epi32((int)m32);
+		__m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(src + i));
+		_mm256_storeu_si256((__m256i *)(void *)(dst + i), _mm256_xor_si256(v, k256));
+		i += 32;
+	}
+	return i;
+}
+
+__attribute__((target("avx512f"))) static size_t mask_v64_avx512(uint8_t *data, size_t len, const uint8_t mask[4]) {
+	return mask_v64_avx512_run(data, data, len, mask);
+}
+
+__attribute__((target("avx512f"))) static size_t mask_copy_v64_avx512(uint8_t *dst, const uint8_t *src, size_t len,
+                                                                      const uint8_t mask[4]) {
+	return mask_v64_avx512_run(dst, src, len, mask);
+}
+
+// 0 = baseline (SSE2), 1 = AVX2, 2 = AVX-512F. Checked once via CPUID + XGETBV (XCR0).
+static int cpu_mask_level(void) {
 	unsigned a, b, c, d;
 	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE) || !(c & bit_AVX)) return 0;
 	unsigned lo, hi;
 	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
 	if ((lo & 6) != 6) return 0;
 	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
-	return (b & bit_AVX2) != 0;
+	// AVX-512 requires XCR0 bits for opmask (5), ZMM_Hi256 (6), Hi16_ZMM (7) = 0xE0 alongside SSE/AVX (0x06).
+	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F)) return 2;
+	return (b & bit_AVX2) ? 1 : 0;
 }
 
-static _Atomic int g_mask_avx2 = -1; // unknown until the first large unmask; every thread finds the same
+static _Atomic int g_mask_level = -1;
 
-static int mask_avx2(void) {
-	int avx2 = atomic_load_explicit(&g_mask_avx2, memory_order_relaxed);
-	if (avx2 < 0) {
-		avx2 = cpu_has_avx2();
-		atomic_store_explicit(&g_mask_avx2, avx2, memory_order_relaxed);
+static int mask_level(void) {
+	int lvl = atomic_load_explicit(&g_mask_level, memory_order_relaxed);
+	if (lvl < 0) {
+		lvl = cpu_mask_level();
+		atomic_store_explicit(&g_mask_level, lvl, memory_order_relaxed);
 	}
-	return avx2;
+	return lvl;
 }
 
 static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_avx2() ? mask_v32_avx2(data, len, mask) : mask_v32_base(data, len, mask);
+	int lvl = mask_level();
+	if (lvl >= 2 && len >= 256) return mask_v64_avx512(data, len, mask);
+	return lvl >= 1 ? mask_v32_avx2(data, len, mask) : mask_v32_base(data, len, mask);
 }
 
 static size_t mask_copy_vec(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	return mask_avx2() ? mask_copy_v32_avx2(dst, src, len, mask) : mask_copy_v32_base(dst, src, len, mask);
+	int lvl = mask_level();
+	if (lvl >= 2 && len >= 256) return mask_copy_v64_avx512(dst, src, len, mask);
+	return lvl >= 1 ? mask_copy_v32_avx2(dst, src, len, mask) : mask_copy_v32_base(dst, src, len, mask);
+}
+#elif defined(__aarch64__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+
+// ARM64 (AArch64) and ARM32 (ARMv7/v8) NEON: 64 bytes/iter unrolled across 4 128-bit Q registers.
+static size_t mask_neon_run(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
+	uint32_t m32;
+	memcpy(&m32, mask, 4);
+	uint8x16_t key = vreinterpretq_u8_u32(vdupq_n_u32(m32));
+	size_t i = 0;
+	for (; len - i >= 64; i += 64) {
+		uint8x16_t v0 = vld1q_u8(src + i);
+		uint8x16_t v1 = vld1q_u8(src + i + 16);
+		uint8x16_t v2 = vld1q_u8(src + i + 32);
+		uint8x16_t v3 = vld1q_u8(src + i + 48);
+		vst1q_u8(dst + i, veorq_u8(v0, key));
+		vst1q_u8(dst + i + 16, veorq_u8(v1, key));
+		vst1q_u8(dst + i + 32, veorq_u8(v2, key));
+		vst1q_u8(dst + i + 48, veorq_u8(v3, key));
+	}
+	for (; len - i >= 16; i += 16) {
+		vst1q_u8(dst + i, veorq_u8(vld1q_u8(src + i), key));
+	}
+	return i;
+}
+
+static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {
+	return mask_neon_run(data, data, len, mask);
+}
+
+static size_t mask_copy_vec(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
+	return mask_neon_run(dst, src, len, mask);
 }
 #else
 static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {

@@ -177,7 +177,7 @@ size_t hw_h3_settings_frame(uint8_t *out, size_t cap, int is_client) {
 	    {HW_H3_SETTING_ENABLE_WEBTRANSPORT, 1},
 	    {H3_GREASE_SETTING, 0},
 	};
-	const uint64_t (*list)[2] = is_client ? client : server;
+	const uint64_t(*list)[2] = is_client ? client : server;
 	size_t count = is_client ? HW_ARRAY_LEN(client) : HW_ARRAY_LEN(server);
 	uint8_t body[128];
 	size_t blen = 0;
@@ -391,8 +391,8 @@ int hw_h3_response_parse(const hw_qpack_field *f, size_t n, int *status, const c
 
 // ---- Wisp length-delimited framing ------------------------------------------------------------
 
-#define H3_LP_GROW_MIN 4096        // the reassembly buffer's first size
-#define H3_LP_KEEP     (64 * 1024) // kept between packets up to this size
+#define H3_LP_GROW_MIN 4096         // the reassembly buffer's first size
+#define H3_LP_KEEP     (132 * 1024) // kept between packets up to HW_FRAME_MAX + Wisp header
 
 void hw_h3_lp_init(hw_h3_lp *r, size_t max_packet) {
 	memset(r, 0, sizeof(*r));

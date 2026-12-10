@@ -99,16 +99,43 @@ void *hw_map_remove(hw_map *m, uint32_t key) {
 	hw_map_slot *s = map_find(m, key);
 	if (!s) return NULL;
 	void *v = s->value;
-	s->state = SLOT_TOMB;
-	s->value = NULL;
+	size_t mask = m->cap - 1;
+	size_t hole = (size_t)(s - m->slots);
+	size_t cur = (hole + 1) & mask;
+	// Backward-shift deletion keeps the table tombstone-free so steady-state stream churn never
+	// accumulates tombstones or triggers periodic rehashes.
+	while (m->slots[cur].state == SLOT_USED) {
+		size_t home = slot_index(m, m->slots[cur].key);
+		if (((hole - home) & mask) < ((cur - home) & mask)) {
+			m->slots[hole] = m->slots[cur];
+			hole = cur;
+		}
+		cur = (cur + 1) & mask;
+	}
+	m->slots[hole].state = SLOT_EMPTY;
+	m->slots[hole].value = NULL;
 	m->count--;
+	m->used--;
 	return v;
 }
 
 void hw_map_each(hw_map *m, hw_map_visit cb, void *ud) {
-	for (size_t i = 0; i < m->cap; i++) {
-		hw_map_slot *s = &m->slots[i];
-		if (s->state != SLOT_USED) continue;
-		if (cb(s->key, s->value, ud) != 0) return;
+	if (m->cap == 0 || m->count == 0) return;
+	// Start right after an empty slot (always exists since load <= 70%) so backward-shift deletions
+	// inside cb can never wrap an already-visited entry into the unvisited tail.
+	size_t mask = m->cap - 1;
+	size_t start = 0;
+	while (start < m->cap && m->slots[start].state == SLOT_USED) start++;
+	for (size_t step = 1; step < m->cap;) {
+		size_t idx = (start + step) & mask;
+		hw_map_slot *s = &m->slots[idx];
+		if (s->state != SLOT_USED) {
+			step++;
+			continue;
+		}
+		uint32_t k = s->key;
+		if (cb(k, s->value, ud) != 0) return;
+		if (s->state == SLOT_USED && s->key != k) continue; // backward-shift pulled next entry here
+		step++;
 	}
 }

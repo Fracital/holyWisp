@@ -1688,7 +1688,7 @@ static int packet_input(hw_quic_conn *q, const hw_qw_hdr *h, uint8_t *pkt, size_
 		return 1;
 	}
 	if (which == 2) rx_phase_advance(q, pn);
-	if (hw_qc_ranges_contains(&sp->seen, pn)) return 1;
+	if ((int64_t)pn <= sp->largest_rx && hw_qc_ranges_contains(&sp->seen, pn)) return 1;
 	if (!q->is_server && !q->got_server_scid && spi == HW_QC_SP_INITIAL) {
 		q->got_server_scid = 1;
 		q->peer_scid_len = h->scid_len;

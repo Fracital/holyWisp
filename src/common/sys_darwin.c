@@ -170,6 +170,23 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	return got > 0 ? (int)got : -1;
 }
 
+int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	size_t got = 0;
+	while (got < n) {
+		ssize_t r;
+		do {
+			r = recv(fd, d[got].buf, d[got].cap, MSG_DONTWAIT);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0) return got > 0 ? (int)got : -1;
+		d[got].len = (size_t)r;
+		d[got].segment = (size_t)r;
+		d[got].addr_len = 0;
+		got++;
+	}
+	return (int)got;
+}
+
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	size_t sent = 0;
@@ -404,4 +421,18 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 	*max = 0;
 	errno = ENOTSUP;
 	return -1;
+}
+
+#include <dlfcn.h>
+
+void *hw_sys_dlopen(const char *name) {
+	return dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+}
+
+void *hw_sys_dlsym(void *handle, const char *symbol) {
+	return handle ? dlsym(handle, symbol) : NULL;
+}
+
+void hw_sys_dlclose(void *handle) {
+	if (handle) dlclose(handle);
 }

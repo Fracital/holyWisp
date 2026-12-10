@@ -250,10 +250,32 @@ static int ends_in_number(const char *host) {
 	return 1;
 }
 
-// Whether host is the dotted quad inet_ntop writes for addr: no leading zeros, nothing around it.
-static int v4_canonical(const char *host, const struct in_addr *addr) {
-	char back[INET_ADDRSTRLEN];
-	return inet_ntop(AF_INET, addr, back, sizeof(back)) && strcmp(back, host) == 0;
+// Fast single-pass strict canonical IPv4 dotted-quad parser (no leading zeros, 4 octets 0..255).
+// Avoids 128-byte memset + inet_pton + inet_ntop + strcmp on every numeric IPv4 connect.
+static int parse_ipv4_canonical(const char *s, struct in_addr *addr) {
+	uint8_t oct[4];
+	const char *p = s;
+	for (int i = 0; i < 4; i++) {
+		if (*p < '0' || *p > '9') return 0;
+		unsigned v = (unsigned)(*p++ - '0');
+		if (v == 0) {
+			// Leading zero is only canonical when the octet is literally "0".
+			if (*p >= '0' && *p <= '9') return 0;
+		} else {
+			while (*p >= '0' && *p <= '9') {
+				v = v * 10u + (unsigned)(*p++ - '0');
+				if (v > 255u) return 0;
+			}
+		}
+		oct[i] = (uint8_t)v;
+		if (i < 3) {
+			if (*p != '.') return 0;
+			p++;
+		}
+	}
+	if (*p != '\0') return 0;
+	memcpy(&addr->s_addr, oct, 4);
+	return 1;
 }
 
 // Whether host holds only what an IPv6 address is written with: no zone ("%eth0"), no spaces.
@@ -277,15 +299,19 @@ int hw_addr_parse(const char *host, uint16_t port, struct sockaddr_storage *out,
 	}
 	struct sockaddr_in *v4 = (struct sockaddr_in *)out;
 	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
-	memset(out, 0, sizeof(*out));
-	// inet_pton is not equally strict everywhere: macOS's takes "0177.0.0.1" and "fe80::1%eth0",
-	// glibc's neither. So a literal is only what every one of them agrees on.
-	if (inet_pton(AF_INET, host, &v4->sin_addr) == 1 && v4_canonical(host, &v4->sin_addr)) {
-		v4->sin_family = AF_INET;
-		v4->sin_port = htons(port);
-		*out_len = sizeof(*v4);
-		return 1;
+	// Fast path for canonical IPv4 literals (only zeroes the 16-byte sockaddr_in).
+	if (host[0] >= '0' && host[0] <= '9') {
+		struct in_addr a4;
+		if (parse_ipv4_canonical(host, &a4)) {
+			memset(v4, 0, sizeof(*v4));
+			v4->sin_family = AF_INET;
+			v4->sin_port = htons(port);
+			v4->sin_addr = a4;
+			*out_len = sizeof(*v4);
+			return 1;
+		}
 	}
+	memset(out, 0, sizeof(*out));
 	if (v6_chars_only(host) && inet_pton(AF_INET6, host, &v6->sin6_addr) == 1) {
 		v6->sin6_family = AF_INET6;
 		v6->sin6_port = htons(port);

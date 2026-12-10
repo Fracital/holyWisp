@@ -38,11 +38,16 @@ int hw_poller_set(int poller, int fd, int fresh, unsigned old, unsigned events, 
 
 // Forget fd, which had interest `events`. Harmless when the fd is already closed.
 void hw_poller_del(int poller, int fd, unsigned events);
+// Same as hw_poller_del when the caller is about to close(fd) immediately on a non-duplicated
+// socket: epoll and kqueue remove it on close(2) without a syscall; select still updates its sets.
+void hw_poller_forget(int poller, int fd, unsigned events);
 
 // The unit hw_poller_wait keeps a timeout in, in microseconds: 1 where the kernel waits for a
 // timespec or a timeval, 1000 where it waits only in milliseconds (and hw_poller_wait rounds up).
 // Valid once a poller has been opened.
 unsigned hw_poller_resolution_us(void);
+// Nonzero when a failed non-blocking connect() always delivers HW_EV_ERROR or HW_EV_HUP.
+int hw_poller_connect_error_event(void);
 
 // Wait up to timeout_us microseconds (-1 = forever, 0 = poll) and fill out[0..max). The count, 0
 // on timeout, or -1 with errno (EINTR included). A timeout is never cut short: where the kernel

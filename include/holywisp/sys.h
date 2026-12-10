@@ -123,6 +123,7 @@ typedef struct hw_sys_dgram {
 // one recvfrom after another elsewhere). The number of slots filled, at least 1, or -1 with errno
 // (EAGAIN: none were waiting).
 int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n);
+int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n);
 // Send d[0..n) in order from a non-blocking UDP socket, never waiting (one sendmmsg on Linux).
 // The number of datagrams sent from the front, at least 1, or -1 with errno when the first one
 // could not go (EAGAIN: the socket buffer is full). Where the kernel can (hw_sys_has_udp_gso), a
@@ -195,6 +196,12 @@ int hw_sys_has_crypt(const char *setting);
 // does not fit or the method is unknown. Thread-safe. Which methods exist is the C library's
 // business: glibc and musl know $5$ and $6$ (libxcrypt also $y$ and $2b$), macOS only DES.
 int hw_sys_crypt(const char *key, const char *setting, char *out, size_t out_cap);
+
+// Load a shared library on demand (server-only, so optional libraries like libcurl do not add
+// startup RSS when their feature is not configured). NULL when the library or symbol is absent.
+void *hw_sys_dlopen(const char *name);
+void *hw_sys_dlsym(void *handle, const char *symbol);
+void hw_sys_dlclose(void *handle);
 
 // How many CPUs this process may run on, at least 1: what a worker per CPU should count. Linux
 // takes the affinity mask (taskset, a container's cpuset) and no more than a cgroup v2 CPU quota

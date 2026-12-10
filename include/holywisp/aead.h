@@ -41,7 +41,7 @@ void hw_aes128_encrypt(const hw_aes128 *k, const uint8_t in[16], uint8_t out[16]
 // AES-128-GCM with a 12-byte nonce. init precomputes H and its tables from the key.
 typedef struct {
 	hw_aes128 aes;
-	uint64_t htable[32]; // GHASH multiplication table for H (layout is the implementation's)
+	uint64_t htable[36]; // GHASH multiplication table for H (H^1..H^16 for 512-bit VPCLMULQDQ)
 } hw_aes128gcm;
 
 void hw_aes128gcm_init(hw_aes128gcm *g, const uint8_t key[16]);

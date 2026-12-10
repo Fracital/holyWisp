@@ -26,7 +26,115 @@
 #include <strings.h>
 
 #ifdef HW_HAVE_CURL
+#define CURL_DISABLE_TYPECHECK
 #include <curl/curl.h>
+
+typedef struct curl_api {
+	void *handle;
+	int loaded;
+	CURLcode (*global_init)(long);
+	curl_version_info_data *(*version_info)(CURLversion);
+	CURL *(*easy_init)(void);
+	void (*easy_cleanup)(CURL *);
+	CURLcode (*easy_setopt)(CURL *, CURLoption, ...);
+	CURLcode (*easy_getinfo)(CURL *, CURLINFO, ...);
+	CURLcode (*easy_pause)(CURL *, int);
+	const char *(*easy_strerror)(CURLcode);
+	CURLM *(*multi_init)(void);
+	CURLMcode (*multi_cleanup)(CURLM *);
+	CURLMcode (*multi_setopt)(CURLM *, CURLMoption, ...);
+	CURLMcode (*multi_add_handle)(CURLM *, CURL *);
+	CURLMcode (*multi_remove_handle)(CURLM *, CURL *);
+	CURLMcode (*multi_perform)(CURLM *, int *);
+	CURLMsg *(*multi_info_read)(CURLM *, int *);
+	CURLMcode (*multi_poll)(CURLM *, struct curl_waitfd[], unsigned int, int, int *);
+	CURLMcode (*multi_wakeup)(CURLM *);
+	CURLSH *(*share_init)(void);
+	CURLSHcode (*share_cleanup)(CURLSH *);
+	CURLSHcode (*share_setopt)(CURLSH *, CURLSHoption, ...);
+	struct curl_slist *(*slist_append)(struct curl_slist *, const char *);
+	void (*slist_free_all)(struct curl_slist *);
+} curl_api;
+
+static curl_api g_curl;
+static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
+
+static void curl_load_once(void) {
+#ifdef HW_CURL_DLOPEN
+	static const char *const names[] = {"libcurl.so.4", "libcurl.so", "libcurl.4.dylib", "libcurl.dylib"};
+	void *h = NULL;
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && !h; i++) h = hw_sys_dlopen(names[i]);
+	if (!h) {
+		g_curl.loaded = -1;
+		return;
+	}
+	_Static_assert(sizeof(void *) == sizeof(void (*)(void)), "POSIX dlsym pointer size");
+#define LOAD_CURL(field, sym)                             \
+	do {                                                  \
+		void *p_ = hw_sys_dlsym(h, #sym);                 \
+		if (!p_) {                                        \
+			hw_sys_dlclose(h);                            \
+			g_curl.loaded = -1;                           \
+			return;                                       \
+		}                                                 \
+		memcpy(&g_curl.field, &p_, sizeof(g_curl.field)); \
+	} while (0)
+	LOAD_CURL(global_init, curl_global_init);
+	LOAD_CURL(version_info, curl_version_info);
+	LOAD_CURL(easy_init, curl_easy_init);
+	LOAD_CURL(easy_cleanup, curl_easy_cleanup);
+	LOAD_CURL(easy_setopt, curl_easy_setopt);
+	LOAD_CURL(easy_getinfo, curl_easy_getinfo);
+	LOAD_CURL(easy_pause, curl_easy_pause);
+	LOAD_CURL(easy_strerror, curl_easy_strerror);
+	LOAD_CURL(multi_init, curl_multi_init);
+	LOAD_CURL(multi_cleanup, curl_multi_cleanup);
+	LOAD_CURL(multi_setopt, curl_multi_setopt);
+	LOAD_CURL(multi_add_handle, curl_multi_add_handle);
+	LOAD_CURL(multi_remove_handle, curl_multi_remove_handle);
+	LOAD_CURL(multi_perform, curl_multi_perform);
+	LOAD_CURL(multi_info_read, curl_multi_info_read);
+	LOAD_CURL(multi_poll, curl_multi_poll);
+	LOAD_CURL(multi_wakeup, curl_multi_wakeup);
+	LOAD_CURL(share_init, curl_share_init);
+	LOAD_CURL(share_cleanup, curl_share_cleanup);
+	LOAD_CURL(share_setopt, curl_share_setopt);
+	LOAD_CURL(slist_append, curl_slist_append);
+	LOAD_CURL(slist_free_all, curl_slist_free_all);
+#undef LOAD_CURL
+	g_curl.handle = h;
+#else
+	g_curl.global_init = curl_global_init;
+	g_curl.version_info = curl_version_info;
+	g_curl.easy_init = curl_easy_init;
+	g_curl.easy_cleanup = curl_easy_cleanup;
+	g_curl.easy_setopt = curl_easy_setopt;
+	g_curl.easy_getinfo = curl_easy_getinfo;
+	g_curl.easy_pause = curl_easy_pause;
+	g_curl.easy_strerror = curl_easy_strerror;
+	g_curl.multi_init = curl_multi_init;
+	g_curl.multi_cleanup = curl_multi_cleanup;
+	g_curl.multi_setopt = curl_multi_setopt;
+	g_curl.multi_add_handle = curl_multi_add_handle;
+	g_curl.multi_remove_handle = curl_multi_remove_handle;
+	g_curl.multi_perform = curl_multi_perform;
+	g_curl.multi_info_read = curl_multi_info_read;
+	g_curl.multi_poll = curl_multi_poll;
+	g_curl.multi_wakeup = curl_multi_wakeup;
+	g_curl.share_init = curl_share_init;
+	g_curl.share_cleanup = curl_share_cleanup;
+	g_curl.share_setopt = curl_share_setopt;
+	g_curl.slist_append = curl_slist_append;
+	g_curl.slist_free_all = curl_slist_free_all;
+#endif
+	g_curl.global_init(CURL_GLOBAL_DEFAULT);
+	g_curl.loaded = 1;
+}
+
+static int curl_load(void) {
+	pthread_once(&g_curl_once, curl_load_once);
+	return g_curl.loaded == 1 ? 0 : -1;
+}
 #endif
 
 #define THTTP_MAX_CONCURRENT 256
@@ -150,15 +258,15 @@ static void req_free_engine(hw_thttp_req *req) {
 	if (!req) return;
 #ifdef HW_HAVE_CURL
 	if (req->eh) {
-		curl_easy_cleanup(req->eh);
+		g_curl.easy_cleanup(req->eh);
 		req->eh = NULL;
 	}
 	if (req->curl_hdrs) {
-		curl_slist_free_all(req->curl_hdrs);
+		g_curl.slist_free_all(req->curl_hdrs);
 		req->curl_hdrs = NULL;
 	}
 	if (req->curl_resolve) {
-		curl_slist_free_all(req->curl_resolve);
+		g_curl.slist_free_all(req->curl_resolve);
 		req->curl_resolve = NULL;
 	}
 #endif
@@ -249,12 +357,6 @@ static void post_error_done(hw_thttp_req *req, uint16_t code, const char *msg, u
 
 #ifdef HW_HAVE_CURL
 
-static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
-
-static void curl_init_once(void) {
-	curl_global_init(CURL_GLOBAL_DEFAULT);
-}
-
 static int resp_hdr_skip(const char *name, size_t len) {
 	return (len == 17 && strncasecmp(name, "transfer-encoding", 17) == 0) ||
 	       (len == 10 && strncasecmp(name, "connection", 10) == 0) ||
@@ -265,7 +367,7 @@ static int resp_hdr_skip(const char *name, size_t len) {
 
 static const char *curl_proto_str(CURL *eh) {
 	long v = 0;
-	if (curl_easy_getinfo(eh, CURLINFO_HTTP_VERSION, &v) != CURLE_OK) return "http/1.1";
+	if (g_curl.easy_getinfo(eh, CURLINFO_HTTP_VERSION, &v) != CURLE_OK) return "http/1.1";
 	switch (v) {
 	case CURL_HTTP_VERSION_3:
 		return "h3";
@@ -595,7 +697,7 @@ static const char *thttp_ca_bundle(void) {
 }
 
 static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
-	CURL *eh = curl_easy_init();
+	CURL *eh = g_curl.easy_init();
 	if (!eh) return -1;
 	req->eh = eh;
 	req->phase = THTTP_PHASE_UPSTREAM;
@@ -631,26 +733,26 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 		int rip_v6 = strchr(req->resolved_ip, ':') != NULL;
 		snprintf(res_entry, sizeof(res_entry), "%s:%u:%s%s%s", clean_host, req->port, rip_v6 ? "[" : "",
 		         req->resolved_ip, rip_v6 ? "]" : "");
-		req->curl_resolve = curl_slist_append(NULL, res_entry);
+		req->curl_resolve = g_curl.slist_append(NULL, res_entry);
 		if (!req->curl_resolve) {
 			free(url);
 			return -1;
 		}
-		curl_easy_setopt(eh, CURLOPT_RESOLVE, req->curl_resolve);
+		g_curl.easy_setopt(eh, CURLOPT_RESOLVE, req->curl_resolve);
 	}
 
-	curl_easy_setopt(eh, CURLOPT_URL, url);
+	g_curl.easy_setopt(eh, CURLOPT_URL, url);
 	free(url);
 	// Never honour process environment proxies (http_proxy/ALL_PROXY) and restrict schemes to HTTP/S.
-	curl_easy_setopt(eh, CURLOPT_PROXY, "");
-	curl_easy_setopt(eh, CURLOPT_NOPROXY, "*");
-	curl_easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http,https");
+	g_curl.easy_setopt(eh, CURLOPT_PROXY, "");
+	g_curl.easy_setopt(eh, CURLOPT_NOPROXY, "*");
+	g_curl.easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http,https");
 	// Send the exact path the policy hook inspected without dot-segment rewriting (T4).
-	curl_easy_setopt(eh, CURLOPT_PATH_AS_IS, 1L);
-	curl_easy_setopt(eh, CURLOPT_SHARE, t->share);
+	g_curl.easy_setopt(eh, CURLOPT_PATH_AS_IS, 1L);
+	g_curl.easy_setopt(eh, CURLOPT_SHARE, t->share);
 	long http_ver = CURL_HTTP_VERSION_1_1;
 	if (req->https) {
-		const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
+		const curl_version_info_data *vi = g_curl.version_info(CURLVERSION_NOW);
 #ifdef CURL_VERSION_HTTP3
 		// Only use QUIC HTTP/3 when allow-udp is enabled (T7).
 		if (t->allow_udp && vi && (vi->features & CURL_VERSION_HTTP3)) {
@@ -663,29 +765,29 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 		http_ver = CURL_HTTP_VERSION_2TLS;
 #endif
 	}
-	curl_easy_setopt(eh, CURLOPT_HTTP_VERSION, http_ver);
-	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYPEER, t->insecure ? 0L : 1L);
-	curl_easy_setopt(eh, CURLOPT_SSL_VERIFYHOST, t->insecure ? 0L : 2L);
+	g_curl.easy_setopt(eh, CURLOPT_HTTP_VERSION, http_ver);
+	g_curl.easy_setopt(eh, CURLOPT_SSL_VERIFYPEER, t->insecure ? 0L : 1L);
+	g_curl.easy_setopt(eh, CURLOPT_SSL_VERIFYHOST, t->insecure ? 0L : 2L);
 	if (!t->insecure) {
 		const char *ca = thttp_ca_bundle();
-		if (ca) curl_easy_setopt(eh, CURLOPT_CAINFO, ca);
+		if (ca) g_curl.easy_setopt(eh, CURLOPT_CAINFO, ca);
 	}
-	curl_easy_setopt(eh, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-	curl_easy_setopt(eh, CURLOPT_FOLLOWLOCATION, 0L);
-	curl_easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(eh, CURLOPT_TIMEOUT_MS, (long)t->timeout_ms);
-	curl_easy_setopt(eh, CURLOPT_CONNECTTIMEOUT_MS, (long)t->connect_timeout_ms);
-	curl_easy_setopt(eh, CURLOPT_ERRORBUFFER, req->errbuf);
-	curl_easy_setopt(eh, CURLOPT_PRIVATE, req);
-	curl_easy_setopt(eh, CURLOPT_HEADERFUNCTION, upstream_hdr_cb);
-	curl_easy_setopt(eh, CURLOPT_HEADERDATA, req);
-	curl_easy_setopt(eh, CURLOPT_WRITEFUNCTION, upstream_write_cb);
-	curl_easy_setopt(eh, CURLOPT_WRITEDATA, req);
+	g_curl.easy_setopt(eh, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+	g_curl.easy_setopt(eh, CURLOPT_FOLLOWLOCATION, 0L);
+	g_curl.easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);
+	g_curl.easy_setopt(eh, CURLOPT_TIMEOUT_MS, (long)t->timeout_ms);
+	g_curl.easy_setopt(eh, CURLOPT_CONNECTTIMEOUT_MS, (long)t->connect_timeout_ms);
+	g_curl.easy_setopt(eh, CURLOPT_ERRORBUFFER, req->errbuf);
+	g_curl.easy_setopt(eh, CURLOPT_PRIVATE, req);
+	g_curl.easy_setopt(eh, CURLOPT_HEADERFUNCTION, upstream_hdr_cb);
+	g_curl.easy_setopt(eh, CURLOPT_HEADERDATA, req);
+	g_curl.easy_setopt(eh, CURLOPT_WRITEFUNCTION, upstream_write_cb);
+	g_curl.easy_setopt(eh, CURLOPT_WRITEDATA, req);
 
 	if (strcasecmp(req->method, "HEAD") == 0) {
-		curl_easy_setopt(eh, CURLOPT_NOBODY, 1L);
+		g_curl.easy_setopt(eh, CURLOPT_NOBODY, 1L);
 	} else if (strcasecmp(req->method, "GET") != 0) {
-		curl_easy_setopt(eh, CURLOPT_CUSTOMREQUEST, req->method);
+		g_curl.easy_setopt(eh, CURLOPT_CUSTOMREQUEST, req->method);
 	}
 
 	pthread_mutex_lock(&req->body_lock);
@@ -694,16 +796,16 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	pthread_mutex_unlock(&req->body_lock);
 	if (!body_done || body_avail > 0) {
 		req->has_upload = 1;
-		curl_easy_setopt(eh, CURLOPT_UPLOAD, 1L);
+		g_curl.easy_setopt(eh, CURLOPT_UPLOAD, 1L);
 		// Always preserve the client's verb when CURLOPT_UPLOAD is on (libcurl defaults to PUT).
-		curl_easy_setopt(eh, CURLOPT_CUSTOMREQUEST, req->method);
-		curl_easy_setopt(eh, CURLOPT_READFUNCTION, upstream_read_cb);
-		curl_easy_setopt(eh, CURLOPT_READDATA, req);
-		if (body_done) curl_easy_setopt(eh, CURLOPT_INFILESIZE_LARGE, (curl_off_t)body_avail);
+		g_curl.easy_setopt(eh, CURLOPT_CUSTOMREQUEST, req->method);
+		g_curl.easy_setopt(eh, CURLOPT_READFUNCTION, upstream_read_cb);
+		g_curl.easy_setopt(eh, CURLOPT_READDATA, req);
+		if (body_done) g_curl.easy_setopt(eh, CURLOPT_INFILESIZE_LARGE, (curl_off_t)body_avail);
 	}
 
 	// Build curl header list (suppress libcurl's automatic Expect: 100-continue).
-	req->curl_hdrs = curl_slist_append(NULL, "Expect:");
+	req->curl_hdrs = g_curl.slist_append(NULL, "Expect:");
 	for (size_t i = 0; i < req->hdr_count; i++) {
 		size_t nl = strlen(req->hdrs[i].name);
 		size_t vl = strlen(req->hdrs[i].val);
@@ -713,47 +815,47 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 		line[nl] = ':';
 		line[nl + 1] = ' ';
 		memcpy(line + nl + 2, req->hdrs[i].val, vl + 1);
-		req->curl_hdrs = curl_slist_append(req->curl_hdrs, line);
+		req->curl_hdrs = g_curl.slist_append(req->curl_hdrs, line);
 		free(line);
 	}
-	curl_easy_setopt(eh, CURLOPT_HTTPHEADER, req->curl_hdrs);
+	g_curl.easy_setopt(eh, CURLOPT_HTTPHEADER, req->curl_hdrs);
 
-	if (curl_multi_add_handle(t->multi, eh) != CURLM_OK) return -1;
+	if (g_curl.multi_add_handle(t->multi, eh) != CURLM_OK) return -1;
 	return 0;
 }
 
 static int start_decide_easy(hw_thttp *t, hw_thttp_req *req) {
 	req->decide_post = build_decide_json(req);
 	if (!req->decide_post) return -1;
-	CURL *eh = curl_easy_init();
+	CURL *eh = g_curl.easy_init();
 	if (!eh) return -1;
 	req->eh = eh;
 	req->phase = THTTP_PHASE_DECIDE;
 
 	char url[320];
 	snprintf(url, sizeof(url), "%s/_thttp/decide", t->backend);
-	curl_easy_setopt(eh, CURLOPT_URL, url);
-	curl_easy_setopt(eh, CURLOPT_PROXY, "");
-	curl_easy_setopt(eh, CURLOPT_NOPROXY, "*");
-	curl_easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http");
-	curl_easy_setopt(eh, CURLOPT_POST, 1L);
-	curl_easy_setopt(eh, CURLOPT_POSTFIELDS, req->decide_post);
-	curl_easy_setopt(eh, CURLOPT_POSTFIELDSIZE, (long)strlen(req->decide_post));
-	curl_easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(eh, CURLOPT_TIMEOUT_MS, (long)t->connect_timeout_ms);
-	curl_easy_setopt(eh, CURLOPT_PRIVATE, req);
-	curl_easy_setopt(eh, CURLOPT_WRITEFUNCTION, decide_write_cb);
-	curl_easy_setopt(eh, CURLOPT_WRITEDATA, req);
+	g_curl.easy_setopt(eh, CURLOPT_URL, url);
+	g_curl.easy_setopt(eh, CURLOPT_PROXY, "");
+	g_curl.easy_setopt(eh, CURLOPT_NOPROXY, "*");
+	g_curl.easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http");
+	g_curl.easy_setopt(eh, CURLOPT_POST, 1L);
+	g_curl.easy_setopt(eh, CURLOPT_POSTFIELDS, req->decide_post);
+	g_curl.easy_setopt(eh, CURLOPT_POSTFIELDSIZE, (long)strlen(req->decide_post));
+	g_curl.easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);
+	g_curl.easy_setopt(eh, CURLOPT_TIMEOUT_MS, (long)t->connect_timeout_ms);
+	g_curl.easy_setopt(eh, CURLOPT_PRIVATE, req);
+	g_curl.easy_setopt(eh, CURLOPT_WRITEFUNCTION, decide_write_cb);
+	g_curl.easy_setopt(eh, CURLOPT_WRITEDATA, req);
 
-	req->curl_hdrs = curl_slist_append(NULL, "Content-Type: application/json");
-	req->curl_hdrs = curl_slist_append(req->curl_hdrs, "Expect:");
+	req->curl_hdrs = g_curl.slist_append(NULL, "Content-Type: application/json");
+	req->curl_hdrs = g_curl.slist_append(req->curl_hdrs, "Expect:");
 	if (t->proxy_secret[0]) {
 		char shdr[256];
 		snprintf(shdr, sizeof(shdr), "X-HolyWisp-Proxy-Secret: %s", t->proxy_secret);
-		req->curl_hdrs = curl_slist_append(req->curl_hdrs, shdr);
+		req->curl_hdrs = g_curl.slist_append(req->curl_hdrs, shdr);
 	}
-	curl_easy_setopt(eh, CURLOPT_HTTPHEADER, req->curl_hdrs);
-	if (curl_multi_add_handle(t->multi, eh) != CURLM_OK) return -1;
+	g_curl.easy_setopt(eh, CURLOPT_HTTPHEADER, req->curl_hdrs);
+	if (g_curl.multi_add_handle(t->multi, eh) != CURLM_OK) return -1;
 	return 0;
 }
 
@@ -1108,8 +1210,8 @@ static void *thttp_thread_loop(hw_thttp *t) {
 				req->next = NULL;
 				t->active_count--;
 				if (req->eh) {
-					curl_multi_remove_handle(t->multi, req->eh);
-					curl_easy_cleanup(req->eh);
+					g_curl.multi_remove_handle(t->multi, req->eh);
+					g_curl.easy_cleanup(req->eh);
 					req->eh = NULL;
 				}
 				post_msg(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
@@ -1131,8 +1233,8 @@ static void *thttp_thread_loop(hw_thttp *t) {
 				cur->next = NULL;
 				t->active_count--;
 				if (cur->eh) {
-					curl_multi_remove_handle(t->multi, cur->eh);
-					curl_easy_cleanup(cur->eh);
+					g_curl.multi_remove_handle(t->multi, cur->eh);
+					g_curl.easy_cleanup(cur->eh);
 					cur->eh = NULL;
 				}
 				post_msg(cur, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
@@ -1144,13 +1246,13 @@ static void *thttp_thread_loop(hw_thttp *t) {
 				int unpause = cur->read_paused && (hw_buf_avail(&cur->req_body) > 0 || cur->req_body_done);
 				if (unpause) cur->read_paused = 0;
 				pthread_mutex_unlock(&cur->body_lock);
-				if (unpause) curl_easy_pause(cur->eh, CURLPAUSE_SEND_CONT);
+				if (unpause) g_curl.easy_pause(cur->eh, CURLPAUSE_SEND_CONT);
 			}
 			if (cur->phase == THTTP_PHASE_UPSTREAM && cur->write_paused && cur->eh &&
 			    !atomic_load_explicit(&cur->resp_paused, memory_order_relaxed) &&
 			    atomic_load_explicit(&cur->resp_inflight, memory_order_relaxed) < THTTP_RESP_WINDOW / 2) {
 				cur->write_paused = 0;
-				curl_easy_pause(cur->eh, CURLPAUSE_RECV_CONT);
+				g_curl.easy_pause(cur->eh, CURLPAUSE_RECV_CONT);
 			}
 			prev = cur;
 			cur = next;
@@ -1158,28 +1260,28 @@ static void *thttp_thread_loop(hw_thttp *t) {
 
 		// 3. Drive libcurl multi.
 		int running = 0;
-		curl_multi_perform(t->multi, &running);
+		g_curl.multi_perform(t->multi, &running);
 
 		int msgs = 0;
 		CURLMsg *msg;
-		while ((msg = curl_multi_info_read(t->multi, &msgs)) != NULL) {
+		while ((msg = g_curl.multi_info_read(t->multi, &msgs)) != NULL) {
 			if (msg->msg != CURLMSG_DONE) continue;
 			CURL *eh = msg->easy_handle;
 			CURLcode res = msg->data.result;
 			hw_thttp_req *req = NULL;
-			curl_easy_getinfo(eh, CURLINFO_PRIVATE, &req);
-			curl_multi_remove_handle(t->multi, eh);
+			g_curl.easy_getinfo(eh, CURLINFO_PRIVATE, &req);
+			g_curl.multi_remove_handle(t->multi, eh);
 			if (!req) {
-				curl_easy_cleanup(eh);
+				g_curl.easy_cleanup(eh);
 				continue;
 			}
 			if (req->phase == THTTP_PHASE_DECIDE) {
 				long http_code = 0;
-				curl_easy_getinfo(eh, CURLINFO_RESPONSE_CODE, &http_code);
-				curl_easy_cleanup(eh);
+				g_curl.easy_getinfo(eh, CURLINFO_RESPONSE_CODE, &http_code);
+				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
 				if (req->curl_hdrs) {
-					curl_slist_free_all(req->curl_hdrs);
+					g_curl.slist_free_all(req->curl_hdrs);
 					req->curl_hdrs = NULL;
 				}
 				// Remove from t->active before handle_decide_done may post done=1 and free req.
@@ -1203,12 +1305,12 @@ static void *thttp_thread_loop(hw_thttp *t) {
 			active_remove(t, req);
 			int was_cancelled = atomic_load_explicit(&req->cancelled, memory_order_relaxed);
 			if (was_cancelled) {
-				curl_easy_cleanup(eh);
+				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
 				post_msg(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 			} else if (res == CURLE_OK) {
 				flush_resp_head(req, 1);
-				curl_easy_cleanup(eh);
+				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
 				hw_buf endf;
 				hw_buf_init(&endf);
@@ -1217,8 +1319,8 @@ static void *thttp_thread_loop(hw_thttp *t) {
 				hw_buf_free(&endf);
 			} else {
 				char why[CURL_ERROR_SIZE];
-				snprintf(why, sizeof(why), "%s", req->errbuf[0] ? req->errbuf : curl_easy_strerror(res));
-				curl_easy_cleanup(eh);
+				snprintf(why, sizeof(why), "%s", req->errbuf[0] ? req->errbuf : g_curl.easy_strerror(res));
+				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
 				post_error_done(req, 502, why, HW_CLOSE_NETWORK_ERROR);
 			}
@@ -1226,7 +1328,7 @@ static void *thttp_thread_loop(hw_thttp *t) {
 
 		// 4. Wait until socket activity, timer, or curl_multi_wakeup().
 		int numfds = 0;
-		curl_multi_poll(t->multi, NULL, 0, 100, &numfds);
+		g_curl.multi_poll(t->multi, NULL, 0, 100, &numfds);
 	}
 }
 
@@ -1261,7 +1363,7 @@ static void *thttp_main(void *arg) {
 
 int thttp_has_h3(void) {
 #ifdef HW_HAVE_CURL
-	return 1;
+	return curl_load() == 0;
 #else
 	return 0;
 #endif
@@ -1269,7 +1371,7 @@ int thttp_has_h3(void) {
 
 hw_thttp *thttp_new(const hw_server_config *cfg) {
 #ifdef HW_HAVE_CURL
-	pthread_once(&g_curl_once, curl_init_once);
+	if (curl_load() != 0) return NULL;
 #endif
 	hw_thttp *t = calloc(1, sizeof(*t));
 	if (!t) return NULL;
@@ -1282,17 +1384,17 @@ hw_thttp *thttp_new(const hw_server_config *cfg) {
 	t->timeout_ms = cfg->transparent_timeout_ms > 0 ? cfg->transparent_timeout_ms : 30000;
 	t->connect_timeout_ms = cfg->connect_timeout_ms > 0 ? cfg->connect_timeout_ms : 15000;
 #ifdef HW_HAVE_CURL
-	t->multi = curl_multi_init();
-	t->share = curl_share_init();
+	t->multi = g_curl.multi_init();
+	t->share = g_curl.share_init();
 	if (!t->multi || !t->share) {
 		thttp_free(t);
 		return NULL;
 	}
-	curl_multi_setopt(t->multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
-	curl_multi_setopt(t->multi, CURLMOPT_MAX_HOST_CONNECTIONS, 16L);
-	curl_multi_setopt(t->multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)THTTP_MAX_CONCURRENT);
-	curl_share_setopt(t->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-	curl_share_setopt(t->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+	g_curl.multi_setopt(t->multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+	g_curl.multi_setopt(t->multi, CURLMOPT_MAX_HOST_CONNECTIONS, 16L);
+	g_curl.multi_setopt(t->multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)THTTP_MAX_CONCURRENT);
+	g_curl.share_setopt(t->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+	g_curl.share_setopt(t->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
 #endif
 	if (pthread_create(&t->thread, NULL, thttp_main, t) != 0) {
 		thttp_free(t);
@@ -1309,7 +1411,7 @@ void thttp_free(hw_thttp *t) {
 	pthread_cond_broadcast(&t->cond);
 	pthread_mutex_unlock(&t->lock);
 #ifdef HW_HAVE_CURL
-	if (t->multi) curl_multi_wakeup(t->multi);
+	if (t->multi) g_curl.multi_wakeup(t->multi);
 #endif
 	if (t->started) pthread_join(t->thread, NULL);
 	hw_thttp_req *req = t->all;
@@ -1319,8 +1421,8 @@ void thttp_free(hw_thttp *t) {
 		req = next;
 	}
 #ifdef HW_HAVE_CURL
-	if (t->multi) curl_multi_cleanup(t->multi);
-	if (t->share) curl_share_cleanup(t->share);
+	if (t->multi) g_curl.multi_cleanup(t->multi);
+	if (t->share) g_curl.share_cleanup(t->share);
 #endif
 	pthread_cond_destroy(&t->cond);
 	pthread_mutex_destroy(&t->lock);
@@ -1329,7 +1431,7 @@ void thttp_free(hw_thttp *t) {
 
 static void thttp_wake(hw_thttp *t) {
 #ifdef HW_HAVE_CURL
-	if (t->multi) curl_multi_wakeup(t->multi);
+	if (t->multi) g_curl.multi_wakeup(t->multi);
 #else
 	pthread_mutex_lock(&t->lock);
 	pthread_cond_signal(&t->cond);

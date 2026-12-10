@@ -253,8 +253,16 @@ static int report_closed(poller *p, hw_poll_event *out, int max) {
 	return n;
 }
 
+void hw_poller_forget(int poller, int fd, unsigned events) {
+	hw_poller_del(poller, fd, events);
+}
+
 unsigned hw_poller_resolution_us(void) {
 	return 1000; // hw_poller_wait rounds up to a millisecond
+}
+
+int hw_poller_connect_error_event(void) {
+	return 0;
 }
 
 int hw_poller_wait(int poller_fd, hw_poll_event *out, int max, int64_t timeout_us) {

@@ -562,6 +562,7 @@ typedef struct {
 // One step's 25 products before the carries, d = a * k mod 2^130 - 5: limb i of d sums a[j] times
 // k[i - j], or times s[i - j + 5] = 5 k[i - j + 5] where i - j is negative (2^130 = 5 mod p).
 // Every lane of a, k and s is below 2^32; s[0] is not read.
+#if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
 static inline __attribute__((always_inline)) void poly_mul_generic(u64x4 d[5], const u64x4 a[5], const u64x4 k[5],
                                                                    const u64x4 s[5]) {
 	u64x4 a0 = POLY_LO32(a[0]), a1 = POLY_LO32(a[1]), a2 = POLY_LO32(a[2]), a3 = POLY_LO32(a[3]);
@@ -574,6 +575,7 @@ static inline __attribute__((always_inline)) void poly_mul_generic(u64x4 d[5], c
 	d[3] = a0 * k3 + a1 * k2 + a2 * k1 + a3 * k0 + a4 * s4;
 	d[4] = a0 * k4 + a1 * k3 + a2 * k2 + a3 * k1 + a4 * k0;
 }
+#endif
 
 typedef void (*poly_mul_fn)(u64x4 d[5], const u64x4 a[5], const u64x4 k[5], const u64x4 s[5]);
 
@@ -641,9 +643,11 @@ static void chacha_v8_base(const uint32_t st[16], const uint8_t *in, uint8_t *ou
 	chacha_v4_run(next, in + 256, out + 256);
 }
 
+#if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
 static void poly_v4_base(poly1305 *p, const uint8_t *m, size_t n) {
 	poly_v4_run(p, m, n, poly_mul_generic);
 }
+#endif
 
 // The one architecture #if of this file, as in ws.c's unmask: AVX2 is not in the x86-64 baseline
 // the release builds target, so the kernels are compiled for it as well and picked by asking the
@@ -653,6 +657,7 @@ static void poly_v4_base(poly1305 *p, const uint8_t *m, size_t n) {
 // against 8.3 GB/s (the base kernel's products are GCC's three multiplies, see POLY_LO32).
 #if defined(__x86_64__)
 #include <cpuid.h>
+#include <immintrin.h>
 #include <stdatomic.h>
 
 typedef int32_t i32x8 __attribute__((vector_size(32)));
@@ -713,8 +718,175 @@ __attribute__((target("avx2"))) static void chacha_v8_avx2(const uint32_t st[16]
 	chacha_v8_run(st, in, out);
 }
 
+#define CHACHA_V16_BLOCKS 16
+#define CHACHA_V16_BYTES  (64 * CHACHA_V16_BLOCKS)
+
+#define CHACHA_QR512(a, b, c, d)          \
+	do {                                  \
+		(a) = _mm512_add_epi32((a), (b)); \
+		(d) = _mm512_xor_si512((d), (a)); \
+		(d) = _mm512_rol_epi32((d), 16);  \
+		(c) = _mm512_add_epi32((c), (d)); \
+		(b) = _mm512_xor_si512((b), (c)); \
+		(b) = _mm512_rol_epi32((b), 12);  \
+		(a) = _mm512_add_epi32((a), (b)); \
+		(d) = _mm512_xor_si512((d), (a)); \
+		(d) = _mm512_rol_epi32((d), 8);   \
+		(c) = _mm512_add_epi32((c), (d)); \
+		(b) = _mm512_xor_si512((b), (c)); \
+		(b) = _mm512_rol_epi32((b), 7);   \
+	} while (0)
+
+__attribute__((target("avx512f"))) static void chacha_v16_avx512(const uint32_t st[16], const uint8_t *in,
+                                                                 uint8_t *out) {
+	const __m512i idx = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+	__m512i x[16], init[16];
+	for (int i = 0; i < 16; i++) {
+		init[i] = _mm512_set1_epi32((int)st[i]);
+		x[i] = init[i];
+	}
+	init[12] = _mm512_add_epi32(init[12], idx);
+	x[12] = init[12];
+	for (int i = 0; i < 10; i++) {
+		CHACHA_QR512(x[0], x[4], x[8], x[12]);
+		CHACHA_QR512(x[1], x[5], x[9], x[13]);
+		CHACHA_QR512(x[2], x[6], x[10], x[14]);
+		CHACHA_QR512(x[3], x[7], x[11], x[15]);
+		CHACHA_QR512(x[0], x[5], x[10], x[15]);
+		CHACHA_QR512(x[1], x[6], x[11], x[12]);
+		CHACHA_QR512(x[2], x[7], x[8], x[13]);
+		CHACHA_QR512(x[3], x[4], x[9], x[14]);
+	}
+	for (int i = 0; i < 16; i++) x[i] = _mm512_add_epi32(x[i], init[i]);
+	for (int g = 0; g < 4; g++) {
+		__m512i a = x[4 * g], b = x[4 * g + 1], c = x[4 * g + 2], d = x[4 * g + 3];
+		__m512i t0 = _mm512_unpacklo_epi32(a, b);
+		__m512i t1 = _mm512_unpackhi_epi32(a, b);
+		__m512i t2 = _mm512_unpacklo_epi32(c, d);
+		__m512i t3 = _mm512_unpackhi_epi32(c, d);
+		__m512i y[4] = {
+		    _mm512_unpacklo_epi64(t0, t2),
+		    _mm512_unpackhi_epi64(t0, t2),
+		    _mm512_unpacklo_epi64(t1, t3),
+		    _mm512_unpackhi_epi64(t1, t3),
+		};
+		for (int k = 0; k < 4; k++) {
+			size_t base = 64 * (size_t)k + 16 * (size_t)g;
+			__m128i v0 = _mm512_extracti32x4_epi32(y[k], 0);
+			__m128i v1 = _mm512_extracti32x4_epi32(y[k], 1);
+			__m128i v2 = _mm512_extracti32x4_epi32(y[k], 2);
+			__m128i v3 = _mm512_extracti32x4_epi32(y[k], 3);
+			_mm_storeu_si128((__m128i *)(out + base + 0),
+			                 _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + base + 0)), v0));
+			_mm_storeu_si128((__m128i *)(out + base + 256),
+			                 _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + base + 256)), v1));
+			_mm_storeu_si128((__m128i *)(out + base + 512),
+			                 _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + base + 512)), v2));
+			_mm_storeu_si128((__m128i *)(out + base + 768),
+			                 _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + base + 768)), v3));
+		}
+	}
+}
+
 __attribute__((target("avx2"))) static void poly_v4_avx2(poly1305 *p, const uint8_t *m, size_t n) {
 	poly_v4_run(p, m, n, poly_mul_avx2);
+}
+
+#define POLY_V8_BYTES 128
+
+__attribute__((target("avx512f"), always_inline)) static inline void poly_mul_avx512(__m512i d[5], const __m512i a[5],
+                                                                                     const __m512i k[5],
+                                                                                     const __m512i s[5]) {
+	d[0] = _mm512_add_epi64(
+	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[0]), _mm512_mul_epu32(a[1], s[4])),
+	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], s[3]), _mm512_mul_epu32(a[3], s[2])),
+	                     _mm512_mul_epu32(a[4], s[1])));
+	d[1] = _mm512_add_epi64(
+	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[1]), _mm512_mul_epu32(a[1], k[0])),
+	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], s[4]), _mm512_mul_epu32(a[3], s[3])),
+	                     _mm512_mul_epu32(a[4], s[2])));
+	d[2] = _mm512_add_epi64(
+	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[2]), _mm512_mul_epu32(a[1], k[1])),
+	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], k[0]), _mm512_mul_epu32(a[3], s[4])),
+	                     _mm512_mul_epu32(a[4], s[3])));
+	d[3] = _mm512_add_epi64(
+	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[3]), _mm512_mul_epu32(a[1], k[2])),
+	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], k[1]), _mm512_mul_epu32(a[3], k[0])),
+	                     _mm512_mul_epu32(a[4], s[4])));
+	d[4] = _mm512_add_epi64(
+	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[4]), _mm512_mul_epu32(a[1], k[3])),
+	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], k[2]), _mm512_mul_epu32(a[3], k[1])),
+	                     _mm512_mul_epu32(a[4], k[0])));
+}
+
+// 8-lane AVX-512F Poly1305: 128 bytes per iteration using _mm512_mul_epu32.
+// Lanes hold blocks [0, 4, 1, 5, 2, 6, 3, 7] via _mm512_unpack{lo,hi}_epi64, so intermediate steps
+// multiply by r^8 and the final step multiplies by [r^8, r^4, r^7, r^3, r^6, r^2, r^5, r^1].
+__attribute__((target("avx512f"))) static void poly_v8_avx512(poly1305 *p, const uint8_t *m, size_t n,
+                                                              uint64_t rk8[5][8]) {
+	const __m512i mask = _mm512_set1_epi64(POLY_MASK);
+	const __m512i hibit = _mm512_set1_epi64(1u << 24);
+	__m512i a[5] = {
+	    _mm512_setr_epi64(p->h[0], 0, 0, 0, 0, 0, 0, 0), _mm512_setr_epi64(p->h[1], 0, 0, 0, 0, 0, 0, 0),
+	    _mm512_setr_epi64(p->h[2], 0, 0, 0, 0, 0, 0, 0), _mm512_setr_epi64(p->h[3], 0, 0, 0, 0, 0, 0, 0),
+	    _mm512_setr_epi64(p->h[4], 0, 0, 0, 0, 0, 0, 0),
+	};
+	__m512i k[5] = {
+	    _mm512_set1_epi64((long long)rk8[0][0]), _mm512_set1_epi64((long long)rk8[1][0]),
+	    _mm512_set1_epi64((long long)rk8[2][0]), _mm512_set1_epi64((long long)rk8[3][0]),
+	    _mm512_set1_epi64((long long)rk8[4][0]),
+	};
+	__m512i s[5] = {
+	    _mm512_setzero_si512(),
+	    _mm512_add_epi64(k[1], _mm512_slli_epi64(k[1], 2)),
+	    _mm512_add_epi64(k[2], _mm512_slli_epi64(k[2], 2)),
+	    _mm512_add_epi64(k[3], _mm512_slli_epi64(k[3], 2)),
+	    _mm512_add_epi64(k[4], _mm512_slli_epi64(k[4], 2)),
+	};
+	for (size_t i = 0; i < n; i++, m += POLY_V8_BYTES) {
+		if (i == n - 1) {
+			for (int j = 0; j < 5; j++) k[j] = _mm512_loadu_si512((const void *)rk8[j]);
+			for (int j = 1; j < 5; j++) s[j] = _mm512_add_epi64(k[j], _mm512_slli_epi64(k[j], 2));
+		}
+		__m512i x = _mm512_loadu_si512((const void *)m);
+		__m512i y = _mm512_loadu_si512((const void *)(m + 64));
+		__m512i lo = _mm512_unpacklo_epi64(x, y);
+		__m512i hi = _mm512_unpackhi_epi64(x, y);
+		a[0] = _mm512_add_epi64(a[0], _mm512_and_si512(lo, mask));
+		a[1] = _mm512_add_epi64(a[1], _mm512_and_si512(_mm512_srli_epi64(lo, 26), mask));
+		a[2] = _mm512_add_epi64(
+		    a[2], _mm512_and_si512(_mm512_or_si512(_mm512_srli_epi64(lo, 52), _mm512_slli_epi64(hi, 12)), mask));
+		a[3] = _mm512_add_epi64(a[3], _mm512_and_si512(_mm512_srli_epi64(hi, 14), mask));
+		a[4] = _mm512_add_epi64(a[4], _mm512_or_si512(_mm512_srli_epi64(hi, 40), hibit));
+		__m512i d[5];
+		poly_mul_avx512(d, a, k, s);
+		d[1] = _mm512_add_epi64(d[1], _mm512_srli_epi64(d[0], 26));
+		d[2] = _mm512_add_epi64(d[2], _mm512_srli_epi64(d[1], 26));
+		d[3] = _mm512_add_epi64(d[3], _mm512_srli_epi64(d[2], 26));
+		d[4] = _mm512_add_epi64(d[4], _mm512_srli_epi64(d[3], 26));
+		__m512i c4 = _mm512_srli_epi64(d[4], 26);
+		a[0] = _mm512_add_epi64(_mm512_and_si512(d[0], mask), _mm512_add_epi64(c4, _mm512_slli_epi64(c4, 2)));
+		a[1] = _mm512_add_epi64(_mm512_and_si512(d[1], mask), _mm512_srli_epi64(a[0], 26));
+		a[0] = _mm512_and_si512(a[0], mask);
+		a[2] = _mm512_and_si512(d[2], mask);
+		a[3] = _mm512_and_si512(d[3], mask);
+		a[4] = _mm512_and_si512(d[4], mask);
+	}
+	uint64_t h0 = (uint64_t)_mm512_reduce_add_epi64(a[0]);
+	uint64_t h1 = (uint64_t)_mm512_reduce_add_epi64(a[1]);
+	uint64_t h2 = (uint64_t)_mm512_reduce_add_epi64(a[2]);
+	uint64_t h3 = (uint64_t)_mm512_reduce_add_epi64(a[3]);
+	uint64_t h4 = (uint64_t)_mm512_reduce_add_epi64(a[4]);
+	h1 += h0 >> 26;
+	h2 += h1 >> 26;
+	h3 += h2 >> 26;
+	h4 += h3 >> 26;
+	h0 = (h0 & POLY_MASK) + (h4 >> 26) * 5;
+	p->h[1] = (uint32_t)((h1 & POLY_MASK) + (h0 >> 26));
+	p->h[0] = (uint32_t)(h0 & POLY_MASK);
+	p->h[2] = (uint32_t)(h2 & POLY_MASK);
+	p->h[3] = (uint32_t)(h3 & POLY_MASK);
+	p->h[4] = (uint32_t)(h4 & POLY_MASK);
 }
 
 // AVX2 in the CPU (leaf 7) and its registers saved by the OS (OSXSAVE, then XCR0's SSE and AVX
@@ -729,9 +901,20 @@ static int cpu_has_avx2(void) {
 	return (b & bit_AVX2) != 0;
 }
 
+static int cpu_has_avx512f(void) {
+	unsigned a, b, c, d;
+	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE) || !(c & bit_AVX)) return 0;
+	unsigned lo, hi;
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	if ((lo & 0xe6) != 0xe6) return 0;
+	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	return (b & bit_AVX512F) != 0;
+}
+
 // -1 until the first use, which every thread answers the same; 0 also when a test forces the base
 // kernels (hw_aead_force_base_kernels).
 static _Atomic int g_aead_avx2 = -1;
+static _Atomic int g_aead_avx512 = -1;
 
 static int aead_avx2(void) {
 	int avx2 = atomic_load_explicit(&g_aead_avx2, memory_order_relaxed);
@@ -740,6 +923,15 @@ static int aead_avx2(void) {
 		atomic_store_explicit(&g_aead_avx2, avx2, memory_order_relaxed);
 	}
 	return avx2;
+}
+
+static int aead_avx512(void) {
+	int v = atomic_load_explicit(&g_aead_avx512, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_avx512f();
+		atomic_store_explicit(&g_aead_avx512, v, memory_order_relaxed);
+	}
+	return v;
 }
 
 static void chacha_v8(const uint32_t st[16], const uint8_t *in, uint8_t *out) {
@@ -765,7 +957,6 @@ static void poly_v4(poly1305 *p, const uint8_t *m, size_t n) {
 // left by one; the product of eight blocks with H^8 down to H^1 is summed before it is reduced
 // once (Gueron and Kounavis, Intel's "Carry-Less Multiplication and Its Usage for Computing the
 // GCM Mode", 2014), which is linear and so the same as reducing each.
-#include <immintrin.h>
 
 #define AESNI_FN     __attribute__((target("aes,pclmul,ssse3,sse4.1"))) static
 #define AESNI_INLINE __attribute__((target("aes,pclmul,ssse3,sse4.1"), always_inline)) static inline
@@ -950,7 +1141,7 @@ AESNI_FN void gcm_hw_init(hw_aes128gcm *g) {
 	aesni_keys(&g->aes, rk);
 	__m128i h = xmm_bswap(aesni_block(rk, _mm_setzero_si128())), p = h;
 	GCM_UNROLL
-	for (int i = 0; i < GCM_HW_WIDE; i++) {
+	for (int i = 0; i < 16; i++) {
 		_mm_storeu_si128((__m128i *)(g->htable + GCM_HW_POWERS + 2 * i), p);
 		p = gf_mul(p, h);
 	}
@@ -1207,6 +1398,361 @@ VAES_FN int gcm_vaes_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NON
 	return 0;
 }
 
+// ---- AES-128-GCM on 512-bit ZMM VAES and VPCLMULQDQ
+// Four AES blocks per instruction (32 blocks = 512 bytes per CTR step across 8 ZMM registers, zero
+// spills with 32 ZMM registers) and four GHASH blocks per instruction (8 blocks = 128 bytes per
+// reduction in 2 ZMM loads).
+#define VAES512_FN \
+	__attribute__((target("avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"))) static
+#define VAES512_INLINE                                                                               \
+	__attribute__((target("avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"), \
+	               always_inline)) static inline
+
+VAES512_INLINE __m512i zmm_load(const uint8_t *p) {
+	return _mm512_loadu_si512((const void *)p);
+}
+
+VAES512_INLINE void zmm_store(uint8_t *p, __m512i x) {
+	_mm512_storeu_si512((void *)p, x);
+}
+
+VAES512_INLINE __m512i zmm_bswap(__m512i x) {
+	const __m128i shuf = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+	return _mm512_shuffle_epi8(x, _mm512_broadcast_i32x4(shuf));
+}
+
+typedef struct {
+	__m512i lo, mid, hi;
+} clmul_sum4;
+
+VAES512_INLINE __m512i zmm_swap64(__m512i x) {
+	return _mm512_shuffle_epi32(x, 0x4e);
+}
+
+// Karatsuba 3-multiply accumulate (3 vpclmulqdq instead of 4): hx must hold (h_lo ^ h_hi) in the
+// low 64 bits of each 128-bit lane. Caller finishes mid ^= lo ^ hi after folding.
+VAES512_INLINE void clmul_add4_k(clmul_sum4 *a, __m512i x, __m512i h, __m512i hx) {
+	__m512i xx = _mm512_xor_si512(x, zmm_swap64(x));
+	a->lo = _mm512_xor_si512(a->lo, _mm512_clmulepi64_epi128(x, h, 0x00));
+	a->hi = _mm512_xor_si512(a->hi, _mm512_clmulepi64_epi128(x, h, 0x11));
+	a->mid = _mm512_xor_si512(a->mid, _mm512_clmulepi64_epi128(xx, hx, 0x00));
+}
+
+VAES512_INLINE __m128i zmm_fold(__m512i x) {
+	__m256i y = _mm256_xor_si256(_mm512_castsi512_si256(x), _mm512_extracti64x4_epi64(x, 1));
+	return _mm_xor_si128(_mm256_castsi256_si128(y), _mm256_extracti128_si256(y, 1));
+}
+
+VAES512_INLINE __m128i clmul_finish4_k(const clmul_sum4 *a) {
+	__m128i lo = zmm_fold(a->lo);
+	__m128i hi = zmm_fold(a->hi);
+	__m128i mid = _mm_xor_si128(_mm_xor_si128(zmm_fold(a->mid), lo), hi);
+	clmul_sum s = {lo, mid, hi};
+	return clmul_reduce(&s);
+}
+
+VAES512_INLINE void gcm_vaes512_powers(const hw_aes128gcm *g, __m128i hp[GCM_HW_WIDE], __m512i hp4[4], __m512i hx4[4]) {
+	__m128i h[16];
+	GCM_UNROLL
+	for (int i = 0; i < 16; i++) {
+		h[i] = _mm_loadu_si128((const __m128i *)(g->htable + GCM_HW_POWERS + 2 * i));
+	}
+	GCM_UNROLL
+	for (int i = 0; i < GCM_HW_WIDE; i++) hp[i] = h[i];
+	hp4[0] = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set_m128i(h[14], h[15])), _mm256_set_m128i(h[12], h[13]),
+	                            1);
+	hp4[1] = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set_m128i(h[10], h[11])), _mm256_set_m128i(h[8], h[9]),
+	                            1);
+	hp4[2] = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set_m128i(h[6], h[7])), _mm256_set_m128i(h[4], h[5]), 1);
+	hp4[3] = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set_m128i(h[2], h[3])), _mm256_set_m128i(h[0], h[1]), 1);
+	GCM_UNROLL
+	for (int i = 0; i < 4; i++) hx4[i] = _mm512_xor_si512(hp4[i], zmm_swap64(hp4[i]));
+}
+
+VAES512_INLINE __m128i ghash_vaes512(__m128i y, const __m128i hp[GCM_HW_WIDE], const __m512i hp4[4],
+                                     const __m512i hx4[4], const uint8_t *p, size_t len, const __m128i *last) {
+	for (; len >= 32 * GCM_HW_WIDE; p += 32 * GCM_HW_WIDE, len -= 32 * GCM_HW_WIDE) {
+		clmul_sum4 a = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
+		__m512i y4 = _mm512_zextsi128_si512(y);
+		clmul_add4_k(&a, _mm512_xor_si512(y4, zmm_bswap(zmm_load(p))), hp4[0], hx4[0]);
+		clmul_add4_k(&a, zmm_bswap(zmm_load(p + 64)), hp4[1], hx4[1]);
+		clmul_add4_k(&a, zmm_bswap(zmm_load(p + 128)), hp4[2], hx4[2]);
+		clmul_add4_k(&a, zmm_bswap(zmm_load(p + 192)), hp4[3], hx4[3]);
+		y = clmul_finish4_k(&a);
+	}
+	for (; len >= 16 * GCM_HW_WIDE; p += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
+		clmul_sum4 a = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
+		__m512i y4 = _mm512_zextsi128_si512(y);
+		clmul_add4_k(&a, _mm512_xor_si512(y4, zmm_bswap(zmm_load(p))), hp4[2], hx4[2]);
+		clmul_add4_k(&a, zmm_bswap(zmm_load(p + 64)), hp4[3], hx4[3]);
+		y = clmul_finish4_k(&a);
+	}
+	__m128i blk[GCM_HW_WIDE + 1];
+	int t = 0;
+	for (; len >= 16; p += 16, len -= 16) blk[t++] = xmm_bswap(xmm_load(p));
+	if (len) {
+		uint8_t b[16] = {0};
+		memcpy(b, p, len);
+		blk[t++] = xmm_bswap(xmm_load(b));
+	}
+	if (last) blk[t++] = *last;
+	return ghash_vaes_tail(y, hp, blk, t);
+}
+
+VAES512_INLINE __m128i gcm_vaes512_hash(const __m128i hp[GCM_HW_WIDE], const __m512i hp4[4], const __m512i hx4[4],
+                                        const uint8_t *aad, size_t aad_len, const uint8_t *ct, size_t len) {
+	__m128i y = ghash_vaes512(_mm_setzero_si128(), hp, hp4, hx4, aad, aad_len, NULL);
+	uint64_t aad_bits = (uint64_t)aad_len * 8, ct_bits = (uint64_t)len * 8;
+	__m128i lens = _mm_set_epi64x((long long)aad_bits, (long long)ct_bits);
+	return xmm_bswap(ghash_vaes512(y, hp, hp4, hx4, ct, len, &lens));
+}
+
+VAES512_INLINE void gcm_vaes512_ctr_from(const __m128i rk[11], __m128i j, uint32_t n, const uint8_t *in, size_t len,
+                                         uint8_t *out) {
+	const __m128i ord128 = _mm_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+	const __m512i order = _mm512_broadcast_i32x4(ord128);
+	__m512i rk4[11];
+	GCM_UNROLL
+	for (int r = 0; r < 11; r++) rk4[r] = _mm512_broadcast_i32x4(rk[r]);
+	__m256i c_lo = _mm256_set_m128i(_mm_insert_epi32(j, (int)(n + 1), 3), _mm_insert_epi32(j, (int)n, 3));
+	__m256i c_hi = _mm256_set_m128i(_mm_insert_epi32(j, (int)(n + 3), 3), _mm_insert_epi32(j, (int)(n + 2), 3));
+	__m512i c = _mm512_inserti64x4(_mm512_castsi256_si512(c_lo), c_hi, 1);
+	const __m512i step4 = _mm512_broadcast_i32x4(_mm_set_epi32(4, 0, 0, 0));
+	for (; len >= 64 * GCM_HW_WIDE; in += 64 * GCM_HW_WIDE, out += 64 * GCM_HW_WIDE, len -= 64 * GCM_HW_WIDE) {
+		__m512i b[GCM_HW_WIDE];
+		GCM_UNROLL
+		for (int i = 0; i < GCM_HW_WIDE; i++) {
+			__m512i ci = _mm512_add_epi32(c, _mm512_broadcast_i32x4(_mm_set_epi32(4 * i, 0, 0, 0)));
+			b[i] = _mm512_xor_si512(_mm512_shuffle_epi8(ci, order), rk4[0]);
+		}
+		GCM_UNROLL
+		for (int r = 1; r < 10; r++) {
+			GCM_UNROLL
+			for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = _mm512_aesenc_epi128(b[i], rk4[r]);
+		}
+		GCM_UNROLL
+		for (int i = 0; i < GCM_HW_WIDE; i++) {
+			b[i] = _mm512_aesenclast_epi128(b[i], rk4[10]);
+			zmm_store(out + 64 * i, _mm512_xor_si512(zmm_load(in + 64 * i), b[i]));
+		}
+		c = _mm512_add_epi32(c, _mm512_broadcast_i32x4(_mm_set_epi32(4 * GCM_HW_WIDE, 0, 0, 0)));
+		n += 4 * GCM_HW_WIDE;
+	}
+	for (; len >= 64; in += 64, out += 64, len -= 64) {
+		__m512i b = _mm512_xor_si512(_mm512_shuffle_epi8(c, order), rk4[0]);
+		GCM_UNROLL
+		for (int r = 1; r < 10; r++) b = _mm512_aesenc_epi128(b, rk4[r]);
+		b = _mm512_aesenclast_epi128(b, rk4[10]);
+		zmm_store(out, _mm512_xor_si512(zmm_load(in), b));
+		c = _mm512_add_epi32(c, step4);
+		n += 4;
+	}
+	for (; len >= 16; in += 16, out += 16, len -= 16) {
+		xmm_store(out, _mm_xor_si128(xmm_load(in), aesni_block(rk, gcm_counter(j, n++))));
+	}
+	if (len) {
+		uint8_t ks[16];
+		xmm_store(ks, aesni_block(rk, gcm_counter(j, n)));
+		for (size_t i = 0; i < len; i++) out[i] = in[i] ^ ks[i];
+		wipe(ks, sizeof ks);
+	}
+}
+
+// Single-pass stitched 512-bit ZMM VAES CTR + Karatsuba VPCLMULQDQ GHASH (256 bytes = 16 blocks per
+// step). Interleaves VAES rounds on the current 256-byte chunk with VPCLMULQDQ on the previous
+// chunk's ciphertext still hot in ZMM registers (zero reload from memory, dual-issue VAES + CLMUL).
+VAES512_INLINE __m128i gcm_vaes512_stitched(const __m128i rk[11], const __m128i hp[GCM_HW_WIDE], const __m512i hp4[4],
+                                            const __m512i hx4[4], __m128i j, const uint8_t *aad, size_t aad_len,
+                                            const uint8_t *in, size_t len, uint8_t *out, int enc) {
+	__m128i y = ghash_vaes512(_mm_setzero_si128(), hp, hp4, hx4, aad, aad_len, NULL);
+	const __m128i ord128 = _mm_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+	const __m512i order = _mm512_broadcast_i32x4(ord128);
+	__m512i rk4[11];
+	GCM_UNROLL
+	for (int r = 0; r < 11; r++) rk4[r] = _mm512_broadcast_i32x4(rk[r]);
+	uint32_t n = 2;
+	__m256i c_lo = _mm256_set_m128i(_mm_insert_epi32(j, (int)(n + 1), 3), _mm_insert_epi32(j, (int)n, 3));
+	__m256i c_hi = _mm256_set_m128i(_mm_insert_epi32(j, (int)(n + 3), 3), _mm_insert_epi32(j, (int)(n + 2), 3));
+	__m512i c = _mm512_inserti64x4(_mm512_castsi256_si512(c_lo), c_hi, 1);
+	const __m512i step4 = _mm512_broadcast_i32x4(_mm_set_epi32(4, 0, 0, 0));
+	const __m512i step8 = _mm512_broadcast_i32x4(_mm_set_epi32(8, 0, 0, 0));
+	const __m512i step12 = _mm512_broadcast_i32x4(_mm_set_epi32(12, 0, 0, 0));
+	const __m512i step16 = _mm512_broadcast_i32x4(_mm_set_epi32(16, 0, 0, 0));
+	size_t rem = len;
+	if (rem >= 256) {
+		// Prime the pipeline with the first 256-byte chunk.
+		__m512i b0 = _mm512_xor_si512(_mm512_shuffle_epi8(c, order), rk4[0]);
+		__m512i b1 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step4), order), rk4[0]);
+		__m512i b2 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step8), order), rk4[0]);
+		__m512i b3 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step12), order), rk4[0]);
+		GCM_UNROLL
+		for (int r = 1; r < 10; r++) {
+			b0 = _mm512_aesenc_epi128(b0, rk4[r]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[r]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[r]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[r]);
+		}
+		__m512i i0 = zmm_load(in), i1 = zmm_load(in + 64), i2 = zmm_load(in + 128), i3 = zmm_load(in + 192);
+		__m512i o0 = _mm512_xor_si512(i0, _mm512_aesenclast_epi128(b0, rk4[10]));
+		__m512i o1 = _mm512_xor_si512(i1, _mm512_aesenclast_epi128(b1, rk4[10]));
+		__m512i o2 = _mm512_xor_si512(i2, _mm512_aesenclast_epi128(b2, rk4[10]));
+		__m512i o3 = _mm512_xor_si512(i3, _mm512_aesenclast_epi128(b3, rk4[10]));
+		zmm_store(out, o0);
+		zmm_store(out + 64, o1);
+		zmm_store(out + 128, o2);
+		zmm_store(out + 192, o3);
+		__m512i ct0 = enc ? o0 : i0, ct1 = enc ? o1 : i1, ct2 = enc ? o2 : i2, ct3 = enc ? o3 : i3;
+		c = _mm512_add_epi32(c, step16);
+		n += 16;
+		in += 256;
+		out += 256;
+		rem -= 256;
+
+		while (rem >= 256) {
+			b0 = _mm512_xor_si512(_mm512_shuffle_epi8(c, order), rk4[0]);
+			b1 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step4), order), rk4[0]);
+			b2 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step8), order), rk4[0]);
+			b3 = _mm512_xor_si512(_mm512_shuffle_epi8(_mm512_add_epi32(c, step12), order), rk4[0]);
+
+			clmul_sum4 a = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
+			__m512i g0 = _mm512_xor_si512(_mm512_zextsi128_si512(y), zmm_bswap(ct0));
+			b0 = _mm512_aesenc_epi128(b0, rk4[1]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[1]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[1]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[1]);
+
+			clmul_add4_k(&a, g0, hp4[0], hx4[0]);
+			b0 = _mm512_aesenc_epi128(b0, rk4[2]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[2]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[2]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[2]);
+
+			__m512i g1 = zmm_bswap(ct1);
+			b0 = _mm512_aesenc_epi128(b0, rk4[3]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[3]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[3]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[3]);
+
+			clmul_add4_k(&a, g1, hp4[1], hx4[1]);
+			b0 = _mm512_aesenc_epi128(b0, rk4[4]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[4]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[4]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[4]);
+
+			__m512i g2 = zmm_bswap(ct2);
+			b0 = _mm512_aesenc_epi128(b0, rk4[5]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[5]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[5]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[5]);
+
+			clmul_add4_k(&a, g2, hp4[2], hx4[2]);
+			b0 = _mm512_aesenc_epi128(b0, rk4[6]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[6]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[6]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[6]);
+
+			__m512i g3 = zmm_bswap(ct3);
+			b0 = _mm512_aesenc_epi128(b0, rk4[7]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[7]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[7]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[7]);
+
+			clmul_add4_k(&a, g3, hp4[3], hx4[3]);
+			b0 = _mm512_aesenc_epi128(b0, rk4[8]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[8]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[8]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[8]);
+
+			y = clmul_finish4_k(&a);
+			b0 = _mm512_aesenc_epi128(b0, rk4[9]);
+			b1 = _mm512_aesenc_epi128(b1, rk4[9]);
+			b2 = _mm512_aesenc_epi128(b2, rk4[9]);
+			b3 = _mm512_aesenc_epi128(b3, rk4[9]);
+
+			i0 = zmm_load(in);
+			i1 = zmm_load(in + 64);
+			i2 = zmm_load(in + 128);
+			i3 = zmm_load(in + 192);
+			o0 = _mm512_xor_si512(i0, _mm512_aesenclast_epi128(b0, rk4[10]));
+			o1 = _mm512_xor_si512(i1, _mm512_aesenclast_epi128(b1, rk4[10]));
+			o2 = _mm512_xor_si512(i2, _mm512_aesenclast_epi128(b2, rk4[10]));
+			o3 = _mm512_xor_si512(i3, _mm512_aesenclast_epi128(b3, rk4[10]));
+			zmm_store(out, o0);
+			zmm_store(out + 64, o1);
+			zmm_store(out + 128, o2);
+			zmm_store(out + 192, o3);
+			ct0 = enc ? o0 : i0;
+			ct1 = enc ? o1 : i1;
+			ct2 = enc ? o2 : i2;
+			ct3 = enc ? o3 : i3;
+			c = _mm512_add_epi32(c, step16);
+			n += 16;
+			in += 256;
+			out += 256;
+			rem -= 256;
+		}
+		// Finish GHASH for the last pipelined 256-byte chunk.
+		clmul_sum4 a = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
+		clmul_add4_k(&a, _mm512_xor_si512(_mm512_zextsi128_si512(y), zmm_bswap(ct0)), hp4[0], hx4[0]);
+		clmul_add4_k(&a, zmm_bswap(ct1), hp4[1], hx4[1]);
+		clmul_add4_k(&a, zmm_bswap(ct2), hp4[2], hx4[2]);
+		clmul_add4_k(&a, zmm_bswap(ct3), hp4[3], hx4[3]);
+		y = clmul_finish4_k(&a);
+	}
+	// Process remaining tail (< 256 bytes).
+	uint64_t aad_bits = (uint64_t)aad_len * 8, ct_bits = (uint64_t)len * 8;
+	__m128i lens = _mm_set_epi64x((long long)aad_bits, (long long)ct_bits);
+	if (!enc) {
+		y = ghash_vaes512(y, hp, hp4, hx4, in, rem, &lens);
+		if (rem) gcm_vaes512_ctr_from(rk, j, n, in, rem, out);
+	} else {
+		if (rem) gcm_vaes512_ctr_from(rk, j, n, in, rem, out);
+		y = ghash_vaes512(y, hp, hp4, hx4, out, rem, &lens);
+	}
+	return _mm_xor_si128(xmm_bswap(y), aesni_block(rk, gcm_counter(j, 1)));
+}
+
+VAES512_FN void gcm_vaes512_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                        size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                        size_t npieces) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m512i hp4[4], hx4[4];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes512_powers(g, hp, hp4, hx4);
+	__m128i j = gcm_hw_nonce(nonce);
+	GCM_SEAL_PIECES(gcm_vaes512_ctr_from, rk, j, out, len, pieces, npieces);
+	__m128i tag = _mm_xor_si128(gcm_vaes512_hash(hp, hp4, hx4, aad, aad_len, out, len),
+	                            aesni_block(rk, gcm_counter(j, 1)));
+	xmm_store(out + len, tag);
+}
+
+VAES512_FN void gcm_vaes512_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                 size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m512i hp4[4], hx4[4];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes512_powers(g, hp, hp4, hx4);
+	__m128i j = gcm_hw_nonce(nonce);
+	__m128i tag = gcm_vaes512_stitched(rk, hp, hp4, hx4, j, aad, aad_len, in, len, out, 1);
+	xmm_store(out + len, tag);
+}
+
+VAES512_FN int gcm_vaes512_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	__m128i rk[11], hp[GCM_HW_WIDE];
+	__m512i hp4[4], hx4[4];
+	aesni_keys(&g->aes, rk);
+	gcm_vaes512_powers(g, hp, hp4, hx4);
+	__m128i j = gcm_hw_nonce(nonce);
+	uint8_t tag[16];
+	xmm_store(tag, gcm_vaes512_stitched(rk, hp, hp4, hx4, j, aad, aad_len, in, len, out, 0));
+	if (!hw_ct_equal(tag, in + len, 16)) {
+		if (len) memset(out, 0, len);
+		return -1;
+	}
+	return 0;
+}
+
 // AES-NI, PCLMULQDQ and the SSSE3 and SSE4.1 the kernel's shuffles and inserts are: XMM state is
 // x86-64's baseline, which every OS saves.
 static int cpu_has_aesni(void) {
@@ -1222,11 +1768,18 @@ static int cpu_has_vaes(void) {
 	return (c & bit_VAES) && (c & bit_VPCLMULQDQ);
 }
 
+static int cpu_has_vaes512(void) {
+	unsigned a, b, c, d;
+	if (!cpu_has_vaes() || !cpu_has_avx512f() || !__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	return (b & bit_AVX512BW) && (b & bit_AVX512VL);
+}
+
 // -1 until the first look; g_aes_hw_off is set while a test forces the base kernels, and
 // g_aes_vaes_off while one forces the 128-bit AES-NI kernel.
 static _Atomic int g_aes_hw_cpu = -1;
 static _Atomic int g_aes_hw_off = 0;
 static _Atomic int g_aes_vaes_cpu = -1;
+static _Atomic int g_aes_vaes512_cpu = -1;
 static _Atomic int g_aes_vaes_off = 0;
 
 static int aes_hw_cpu(void) {
@@ -1252,9 +1805,21 @@ static int aes_vaes(void) {
 	return has;
 }
 
+static int aes_vaes512(void) {
+	if (atomic_load_explicit(&g_aes_vaes_off, memory_order_relaxed)) return 0;
+	int has = atomic_load_explicit(&g_aes_vaes512_cpu, memory_order_relaxed);
+	if (has < 0) {
+		has = cpu_has_vaes512();
+		atomic_store_explicit(&g_aes_vaes512_cpu, has, memory_order_relaxed);
+	}
+	return has;
+}
+
 static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                             size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
-	if (aes_vaes()) {
+	if (aes_vaes512()) {
+		gcm_vaes512_seal(g, nonce, aad, aad_len, in, len, out);
+	} else if (aes_vaes()) {
 		gcm_vaes_seal(g, nonce, aad, aad_len, in, len, out);
 	} else {
 		gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
@@ -1263,6 +1828,7 @@ static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_N
 
 static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	if (aes_vaes512()) return gcm_vaes512_open(g, nonce, aad, aad_len, in, len, out);
 	if (aes_vaes()) return gcm_vaes_open(g, nonce, aad, aad_len, in, len, out);
 	return gcm_hw_open(g, nonce, aad, aad_len, in, len, out);
 }
@@ -1270,7 +1836,9 @@ static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NO
 static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                                    size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
                                    size_t npieces) {
-	if (aes_vaes()) {
+	if (aes_vaes512()) {
+		gcm_vaes512_seal_pieces(g, nonce, aad, aad_len, out, len, pieces, npieces);
+	} else if (aes_vaes()) {
 		gcm_vaes_seal_pieces(g, nonce, aad, aad_len, out, len, pieces, npieces);
 	} else {
 		gcm_hw_seal_pieces(g, nonce, aad, aad_len, out, len, pieces, npieces);
@@ -1284,9 +1852,385 @@ int hw_aead_force_aesni_kernel(int on) {
 
 int hw_aead_force_base_kernels(int on) {
 	atomic_store_explicit(&g_aead_avx2, on ? 0 : -1, memory_order_relaxed);
+	atomic_store_explicit(&g_aead_avx512, on ? 0 : -1, memory_order_relaxed);
 	atomic_store_explicit(&g_aes_hw_off, on ? 1 : 0, memory_order_relaxed);
 	return cpu_has_avx2() || cpu_has_aesni();
 }
+#elif defined(__aarch64__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#include <stdatomic.h>
+
+static inline __attribute__((always_inline)) u64x4 mul32_neon(u64x4 x, u64x4 y) {
+	uint64x2_t x0, x1, y0, y1;
+	memcpy(&x0, (const uint8_t *)&x, 16);
+	memcpy(&x1, (const uint8_t *)&x + 16, 16);
+	memcpy(&y0, (const uint8_t *)&y, 16);
+	memcpy(&y1, (const uint8_t *)&y + 16, 16);
+	uint64x2_t r0 = vmull_u32(vmovn_u64(x0), vmovn_u64(y0));
+	uint64x2_t r1 = vmull_u32(vmovn_u64(x1), vmovn_u64(y1));
+	u64x4 out;
+	memcpy((uint8_t *)&out, &r0, 16);
+	memcpy((uint8_t *)&out + 16, &r1, 16);
+	return out;
+}
+
+static inline __attribute__((always_inline)) void poly_mul_neon(u64x4 d[5], const u64x4 a[5], const u64x4 k[5],
+                                                                const u64x4 s[5]) {
+	d[0] = mul32_neon(a[0], k[0]) + mul32_neon(a[1], s[4]) + mul32_neon(a[2], s[3]) + mul32_neon(a[3], s[2]) +
+	       mul32_neon(a[4], s[1]);
+	d[1] = mul32_neon(a[0], k[1]) + mul32_neon(a[1], k[0]) + mul32_neon(a[2], s[4]) + mul32_neon(a[3], s[3]) +
+	       mul32_neon(a[4], s[2]);
+	d[2] = mul32_neon(a[0], k[2]) + mul32_neon(a[1], k[1]) + mul32_neon(a[2], k[0]) + mul32_neon(a[3], s[4]) +
+	       mul32_neon(a[4], s[3]);
+	d[3] = mul32_neon(a[0], k[3]) + mul32_neon(a[1], k[2]) + mul32_neon(a[2], k[1]) + mul32_neon(a[3], k[0]) +
+	       mul32_neon(a[4], s[4]);
+	d[4] = mul32_neon(a[0], k[4]) + mul32_neon(a[1], k[3]) + mul32_neon(a[2], k[2]) + mul32_neon(a[3], k[1]) +
+	       mul32_neon(a[4], k[0]);
+}
+
+static void chacha_v8(const uint32_t st[16], const uint8_t *in, uint8_t *out) {
+	chacha_v8_base(st, in, out);
+}
+
+static void poly_v4(poly1305 *p, const uint8_t *m, size_t n) {
+	poly_v4_run(p, m, n, poly_mul_neon);
+}
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_AES) && defined(__ARM_FEATURE_CRYPTO)
+#define GCM_HW_WIDE 8
+
+static _Atomic int g_arm_aes_off = 0;
+
+static int aes_hw_cpu(void) {
+	return 1;
+}
+
+static int aes_hw(void) {
+	return !atomic_load_explicit(&g_arm_aes_off, memory_order_relaxed);
+}
+
+static inline uint8x16_t neon_bswap(uint8x16_t x) {
+	return vrev64q_u8(vextq_u8(x, x, 8));
+}
+
+static inline void arm_aes_keys(const hw_aes128 *k, uint8x16_t rk[11]) {
+	for (int r = 0; r < 11; r++) {
+		rk[r] = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(k->rk + 4 * r)));
+	}
+}
+
+static inline uint8x16_t arm_aes_block(const uint8x16_t rk[11], uint8x16_t x) {
+	for (int r = 0; r < 9; r++) x = vaesmcq_u8(vaeseq_u8(x, rk[r]));
+	return veorq_u8(vaeseq_u8(x, rk[9]), rk[10]);
+}
+
+static inline uint8x16_t arm_gcm_counter(uint8x16_t j, uint32_t n) {
+	return vreinterpretq_u8_u32(vsetq_lane_u32(__builtin_bswap32(n), vreinterpretq_u32_u8(j), 3));
+}
+
+typedef struct {
+	uint8x16_t lo, mid, hi;
+} arm_clmul_sum;
+
+static inline void arm_clmul_add(arm_clmul_sum *a, uint8x16_t x, uint8x16_t h) {
+	poly64x2_t xp = vreinterpretq_p64_u8(x);
+	poly64x2_t hp = vreinterpretq_p64_u8(h);
+	poly64_t x0 = vgetq_lane_p64(xp, 0), x1 = vgetq_lane_p64(xp, 1);
+	poly64_t h0 = vgetq_lane_p64(hp, 0), h1 = vgetq_lane_p64(hp, 1);
+	a->lo = veorq_u8(a->lo, vreinterpretq_u8_p128(vmull_p64(x0, h0)));
+	a->hi = veorq_u8(a->hi, vreinterpretq_u8_p128(vmull_p64(x1, h1)));
+	a->mid = veorq_u8(a->mid,
+	                  veorq_u8(vreinterpretq_u8_p128(vmull_p64(x0, h1)), vreinterpretq_u8_p128(vmull_p64(x1, h0))));
+}
+
+static inline uint8x16_t arm_clmul_reduce(const arm_clmul_sum *a) {
+	const uint8x16_t z = vdupq_n_u8(0);
+	uint32x4_t lo = vreinterpretq_u32_u8(veorq_u8(a->lo, vextq_u8(z, a->mid, 8)));
+	uint32x4_t hi = vreinterpretq_u32_u8(veorq_u8(a->hi, vextq_u8(a->mid, z, 8)));
+	uint8x16_t lo_c = vreinterpretq_u8_u32(vshrq_n_u32(lo, 31));
+	uint8x16_t hi_c = vreinterpretq_u8_u32(vshrq_n_u32(hi, 31));
+	lo = vshlq_n_u32(lo, 1);
+	hi = vshlq_n_u32(hi, 1);
+	hi = vorrq_u32(hi, vreinterpretq_u32_u8(vextq_u8(lo_c, z, 12)));
+	hi = vorrq_u32(hi, vreinterpretq_u32_u8(vextq_u8(z, hi_c, 12)));
+	lo = vorrq_u32(lo, vreinterpretq_u32_u8(vextq_u8(z, lo_c, 12)));
+	uint32x4_t f = veorq_u32(veorq_u32(vshlq_n_u32(lo, 31), vshlq_n_u32(lo, 30)), vshlq_n_u32(lo, 25));
+	uint32x4_t f_hi = vreinterpretq_u32_u8(vextq_u8(vreinterpretq_u8_u32(f), z, 4));
+	lo = veorq_u32(lo, vreinterpretq_u32_u8(vextq_u8(z, vreinterpretq_u8_u32(f), 4)));
+	uint32x4_t g = veorq_u32(veorq_u32(vshrq_n_u32(lo, 1), vshrq_n_u32(lo, 2)), vshrq_n_u32(lo, 7));
+	g = veorq_u32(g, f_hi);
+	return vreinterpretq_u8_u32(veorq_u32(hi, veorq_u32(lo, g)));
+}
+
+static inline uint8x16_t arm_gf_mul(uint8x16_t x, uint8x16_t h) {
+	arm_clmul_sum a = {vdupq_n_u8(0), vdupq_n_u8(0), vdupq_n_u8(0)};
+	arm_clmul_add(&a, x, h);
+	return arm_clmul_reduce(&a);
+}
+
+static inline uint8x16_t arm_ghash(uint8x16_t y, const uint8x16_t hp[GCM_HW_WIDE], const uint8_t *p, size_t len) {
+	for (; len >= 16 * GCM_HW_WIDE; p += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
+		arm_clmul_sum a = {vdupq_n_u8(0), vdupq_n_u8(0), vdupq_n_u8(0)};
+		arm_clmul_add(&a, veorq_u8(y, neon_bswap(vld1q_u8(p))), hp[GCM_HW_WIDE - 1]);
+		for (int i = 1; i < GCM_HW_WIDE; i++)
+			arm_clmul_add(&a, neon_bswap(vld1q_u8(p + 16 * i)), hp[GCM_HW_WIDE - 1 - i]);
+		y = arm_clmul_reduce(&a);
+	}
+	for (; len >= 16; p += 16, len -= 16) y = arm_gf_mul(veorq_u8(y, neon_bswap(vld1q_u8(p))), hp[0]);
+	if (len) {
+		uint8_t b[16] = {0};
+		memcpy(b, p, len);
+		y = arm_gf_mul(veorq_u8(y, neon_bswap(vld1q_u8(b))), hp[0]);
+	}
+	return y;
+}
+
+static inline void arm_gcm_powers(const hw_aes128gcm *g, uint8x16_t hp[GCM_HW_WIDE]) {
+	for (int i = 0; i < GCM_HW_WIDE; i++) {
+		hp[i] = vld1q_u8((const uint8_t *)(g->htable + GCM_HW_POWERS + 2 * i));
+	}
+}
+
+static inline uint8x16_t arm_gcm_hash(const uint8x16_t hp[GCM_HW_WIDE], const uint8_t *aad, size_t aad_len,
+                                      const uint8_t *ct, size_t len) {
+	uint8x16_t y = arm_ghash(vdupq_n_u8(0), hp, aad, aad_len);
+	y = arm_ghash(y, hp, ct, len);
+	uint64_t lens[2] = {(uint64_t)len * 8, (uint64_t)aad_len * 8};
+	y = veorq_u8(y, vreinterpretq_u8_u64(vld1q_u64(lens)));
+	return neon_bswap(arm_gf_mul(y, hp[0]));
+}
+
+static inline void arm_gcm_ctr_from(const uint8x16_t rk[11], uint8x16_t j, uint32_t n, const uint8_t *in, size_t len,
+                                    uint8_t *out) {
+	for (; len >= 16 * GCM_HW_WIDE; in += 16 * GCM_HW_WIDE, out += 16 * GCM_HW_WIDE, len -= 16 * GCM_HW_WIDE) {
+		uint8x16_t b[GCM_HW_WIDE];
+		for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = arm_gcm_counter(j, n + (uint32_t)i);
+		for (int r = 0; r < 9; r++) {
+			for (int i = 0; i < GCM_HW_WIDE; i++) b[i] = vaesmcq_u8(vaeseq_u8(b[i], rk[r]));
+		}
+		for (int i = 0; i < GCM_HW_WIDE; i++) {
+			b[i] = veorq_u8(vaeseq_u8(b[i], rk[9]), rk[10]);
+			vst1q_u8(out + 16 * i, veorq_u8(vld1q_u8(in + 16 * i), b[i]));
+		}
+		n += GCM_HW_WIDE;
+	}
+	for (; len >= 16; in += 16, out += 16, len -= 16) {
+		vst1q_u8(out, veorq_u8(vld1q_u8(in), arm_aes_block(rk, arm_gcm_counter(j, n++))));
+	}
+	if (len) {
+		uint8_t ks[16];
+		vst1q_u8(ks, arm_aes_block(rk, arm_gcm_counter(j, n)));
+		for (size_t i = 0; i < len; i++) out[i] = in[i] ^ ks[i];
+		wipe(ks, sizeof ks);
+	}
+}
+
+static inline uint8x16_t arm_gcm_nonce(const uint8_t nonce[HW_AEAD_NONCE]) {
+	uint8_t b[16] = {0};
+	memcpy(b, nonce, HW_AEAD_NONCE);
+	return vld1q_u8(b);
+}
+
+static void aes_hw_encrypt(const hw_aes128 *k, const uint8_t in[16], uint8_t out[16]) {
+	uint8x16_t rk[11];
+	arm_aes_keys(k, rk);
+	vst1q_u8(out, arm_aes_block(rk, vld1q_u8(in)));
+}
+
+static void gcm_hw_init(hw_aes128gcm *g) {
+	uint8x16_t rk[11];
+	arm_aes_keys(&g->aes, rk);
+	uint8x16_t h = neon_bswap(arm_aes_block(rk, vdupq_n_u8(0))), p = h;
+	for (int i = 0; i < GCM_HW_WIDE; i++) {
+		vst1q_u8((uint8_t *)(g->htable + GCM_HW_POWERS + 2 * i), p);
+		p = arm_gf_mul(p, h);
+	}
+}
+
+static void gcm_hw_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                        const uint8_t *in, size_t len, uint8_t *out) {
+	uint8x16_t rk[11], hp[GCM_HW_WIDE];
+	arm_aes_keys(&g->aes, rk);
+	arm_gcm_powers(g, hp);
+	uint8x16_t j = arm_gcm_nonce(nonce);
+	arm_gcm_ctr_from(rk, j, 2, in, len, out);
+	uint8x16_t tag = veorq_u8(arm_gcm_hash(hp, aad, aad_len, out, len), arm_aes_block(rk, arm_gcm_counter(j, 1)));
+	vst1q_u8(out + len, tag);
+}
+
+static int gcm_hw_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                       const uint8_t *in, size_t len, uint8_t *out) {
+	uint8x16_t rk[11], hp[GCM_HW_WIDE];
+	arm_aes_keys(&g->aes, rk);
+	arm_gcm_powers(g, hp);
+	uint8x16_t j = arm_gcm_nonce(nonce);
+	uint8_t tag[16];
+	vst1q_u8(tag, veorq_u8(arm_gcm_hash(hp, aad, aad_len, in, len), arm_aes_block(rk, arm_gcm_counter(j, 1))));
+	if (!hw_ct_equal(tag, in + len, 16)) {
+		if (len) memset(out, 0, len);
+		return -1;
+	}
+	arm_gcm_ctr_from(rk, j, 2, in, len, out);
+	return 0;
+}
+
+static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
+}
+
+static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	return gcm_hw_open(g, nonce, aad, aad_len, in, len, out);
+}
+
+static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                   size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                   size_t npieces) {
+	uint8x16_t rk[11], hp[GCM_HW_WIDE];
+	arm_aes_keys(&g->aes, rk);
+	arm_gcm_powers(g, hp);
+	uint8x16_t j = arm_gcm_nonce(nonce);
+	size_t pos = 0;
+	for (size_t k = 0; k < npieces; k++) {
+		const hw_aead_piece *p = &pieces[k];
+		if (p->at > pos) {
+			uint32_t n = 2 + (uint32_t)(pos / 16);
+			size_t skip = pos % 16, rem = p->at - pos;
+			uint8_t *dst = out + pos;
+			if (skip && rem) {
+				uint8_t ks[16];
+				vst1q_u8(ks, arm_aes_block(rk, arm_gcm_counter(j, n++)));
+				size_t take = HW_MIN(16 - skip, rem);
+				for (size_t i = 0; i < take; i++) dst[i] ^= ks[skip + i];
+				wipe(ks, sizeof ks);
+				dst += take;
+				rem -= take;
+			}
+			if (rem) arm_gcm_ctr_from(rk, j, n, dst, rem, dst);
+		}
+		{
+			uint32_t n = 2 + (uint32_t)(p->at / 16);
+			size_t skip = p->at % 16, rem = p->len;
+			const uint8_t *src = p->src;
+			uint8_t *dst = out + p->at;
+			if (skip && rem) {
+				uint8_t ks[16];
+				vst1q_u8(ks, arm_aes_block(rk, arm_gcm_counter(j, n++)));
+				size_t take = HW_MIN(16 - skip, rem);
+				for (size_t i = 0; i < take; i++) dst[i] = src[i] ^ ks[skip + i];
+				wipe(ks, sizeof ks);
+				src += take;
+				dst += take;
+				rem -= take;
+			}
+			if (rem) arm_gcm_ctr_from(rk, j, n, src, rem, dst);
+		}
+		pos = p->at + p->len;
+	}
+	if (len > pos) {
+		uint32_t n = 2 + (uint32_t)(pos / 16);
+		size_t skip = pos % 16, rem = len - pos;
+		uint8_t *dst = out + pos;
+		if (skip && rem) {
+			uint8_t ks[16];
+			vst1q_u8(ks, arm_aes_block(rk, arm_gcm_counter(j, n++)));
+			size_t take = HW_MIN(16 - skip, rem);
+			for (size_t i = 0; i < take; i++) dst[i] ^= ks[skip + i];
+			wipe(ks, sizeof ks);
+			dst += take;
+			rem -= take;
+		}
+		if (rem) arm_gcm_ctr_from(rk, j, n, dst, rem, dst);
+	}
+	uint8x16_t tag = veorq_u8(arm_gcm_hash(hp, aad, aad_len, out, len), arm_aes_block(rk, arm_gcm_counter(j, 1)));
+	vst1q_u8(out + len, tag);
+}
+
+int hw_aead_force_base_kernels(int on) {
+	atomic_store_explicit(&g_arm_aes_off, on ? 1 : 0, memory_order_relaxed);
+	return 1;
+}
+
+int hw_aead_force_aesni_kernel(int on) {
+	(void)on;
+	return 0;
+}
+#else
+static int aes_hw_cpu(void) {
+	return 0;
+}
+
+static int aes_hw(void) {
+	return 0;
+}
+
+static void aes_hw_encrypt(const hw_aes128 *k, const uint8_t in[16], uint8_t out[16]) {
+	(void)k;
+	(void)in;
+	(void)out;
+}
+
+static void gcm_hw_init(hw_aes128gcm *g) {
+	(void)g;
+}
+
+static void gcm_hw_seal(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                        const uint8_t *in, size_t len, uint8_t *out) {
+	(void)g;
+	(void)nonce;
+	(void)aad;
+	(void)aad_len;
+	(void)in;
+	(void)len;
+	(void)out;
+}
+
+static int gcm_hw_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                       const uint8_t *in, size_t len, uint8_t *out) {
+	(void)g;
+	(void)nonce;
+	(void)aad;
+	(void)aad_len;
+	(void)in;
+	(void)len;
+	(void)out;
+	return -1;
+}
+
+static void gcm_hw_seal_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                            size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	gcm_hw_seal(g, nonce, aad, aad_len, in, len, out);
+}
+
+static int gcm_hw_open_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                           size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
+	return gcm_hw_open(g, nonce, aad, aad_len, in, len, out);
+}
+
+static void gcm_hw_seal_pieces_any(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                   size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                   size_t npieces) {
+	(void)g;
+	(void)nonce;
+	(void)aad;
+	(void)aad_len;
+	(void)out;
+	(void)len;
+	(void)pieces;
+	(void)npieces;
+}
+
+int hw_aead_force_base_kernels(int on) {
+	(void)on;
+	return 0;
+}
+
+int hw_aead_force_aesni_kernel(int on) {
+	(void)on;
+	return 0;
+}
+#endif
 #else
 static void chacha_v8(const uint32_t st[16], const uint8_t *in, uint8_t *out) {
 	chacha_v8_base(st, in, out);
@@ -1351,6 +2295,14 @@ int hw_aes128gcm_hw(void) {
 // ---- ChaCha20 -----------------------------------------------------------------------------
 // The keystream from st's counter XORed into len bytes; st's counter is advanced past it.
 static void chacha_xor(uint32_t st[16], const uint8_t *in, uint8_t *out, size_t len) {
+#if defined(__x86_64__)
+	if (len >= CHACHA_V16_BYTES && aead_avx512()) {
+		for (; len >= CHACHA_V16_BYTES; in += CHACHA_V16_BYTES, out += CHACHA_V16_BYTES, len -= CHACHA_V16_BYTES) {
+			chacha_v16_avx512(st, in, out);
+			st[12] += CHACHA_V16_BLOCKS;
+		}
+	}
+#endif
 	for (; len >= CHACHA_V8_BYTES; in += CHACHA_V8_BYTES, out += CHACHA_V8_BYTES, len -= CHACHA_V8_BYTES) {
 		chacha_v8(st, in, out);
 		st[12] += CHACHA_V8_BLOCKS;
@@ -1414,6 +2366,36 @@ static void poly_mul(uint32_t out[5], const uint32_t a[5], const uint32_t b[5]) 
 // Whole 16-byte blocks; hibit is 1 << 24 for a block that is full, 0 for a padded last one.
 // Runs of 256 bytes or more go four blocks at a time through the vector kernel.
 static void poly_blocks(poly1305 *p, const uint8_t *m, size_t len, uint32_t hibit) {
+#if defined(__x86_64__)
+	if (hibit && len >= 4 * POLY_V8_BYTES && aead_avx512()) {
+		uint32_t rp[7][5]; // r^2 .. r^8
+		poly_mul(rp[0], p->r, p->r);
+		poly_mul(rp[1], rp[0], p->r);
+		poly_mul(rp[2], rp[1], p->r);
+		poly_mul(rp[3], rp[2], p->r);
+		poly_mul(rp[4], rp[2], rp[0]);
+		poly_mul(rp[5], rp[2], rp[1]);
+		poly_mul(rp[6], rp[2], rp[2]);
+		uint64_t rk8[5][8];
+		for (int i = 0; i < 5; i++) {
+			// Lanes hold blocks [0, 4, 1, 5, 2, 6, 3, 7] -> powers [r^8, r^4, r^7, r^3, r^6, r^2, r^5, r^1].
+			rk8[i][0] = rp[6][i];
+			rk8[i][1] = rp[2][i];
+			rk8[i][2] = rp[5][i];
+			rk8[i][3] = rp[1][i];
+			rk8[i][4] = rp[4][i];
+			rk8[i][5] = rp[0][i];
+			rk8[i][6] = rp[3][i];
+			rk8[i][7] = p->r[i];
+		}
+		size_t n = len / POLY_V8_BYTES;
+		poly_v8_avx512(p, m, n, rk8);
+		wipe(rp, sizeof rp);
+		wipe(rk8, sizeof rk8);
+		m += n * POLY_V8_BYTES;
+		len -= n * POLY_V8_BYTES;
+	}
+#endif
 	if (hibit && len >= 4 * POLY_V4_BYTES) {
 		if (!p->have_rk) {
 			uint32_t rp[3][5]; // r^2, r^3 and r^4
@@ -1560,6 +2542,23 @@ static void aead_tag(const uint8_t poly_key[32], const uint8_t *aad, size_t aad_
 void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                               size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
 	uint32_t st[16];
+#if defined(__x86_64__)
+	if (len > AEAD_HEAD && aead_avx512()) {
+		uint8_t buf[CHACHA_V16_BYTES];
+		size_t n = HW_MIN(len, (size_t)(CHACHA_V16_BYTES - 64));
+		chacha_init(st, key, 0, nonce);
+		memset(buf, 0, 64);
+		memcpy(buf + 64, in, n);
+		chacha_v16_avx512(st, buf, buf);
+		st[12] = CHACHA_V16_BLOCKS;
+		memcpy(out, buf + 64, n);
+		if (len > n) chacha_xor(st, in + n, out + n, len - n);
+		aead_tag(buf, aad, aad_len, out, len, out + len);
+		wipe(buf, sizeof buf);
+		wipe(st, sizeof st);
+		return;
+	}
+#endif
 	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);
 	aead_head(st, key, nonce, in, n, buf);
@@ -1575,7 +2574,30 @@ int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_
 	if (len < HW_AEAD_TAG) return -1;
 	len -= HW_AEAD_TAG;
 	uint32_t st[16];
-	uint8_t buf[CHACHA_V8_BYTES], tag[16];
+	uint8_t tag[16];
+#if defined(__x86_64__)
+	if (len > AEAD_HEAD && aead_avx512()) {
+		uint8_t buf[CHACHA_V16_BYTES];
+		size_t n = HW_MIN(len, (size_t)(CHACHA_V16_BYTES - 64));
+		chacha_init(st, key, 0, nonce);
+		memset(buf, 0, 64);
+		memcpy(buf + 64, in, n);
+		chacha_v16_avx512(st, buf, buf);
+		st[12] = CHACHA_V16_BLOCKS;
+		aead_tag(buf, aad, aad_len, in, len, tag);
+		int ok = hw_ct_equal(tag, in + len, 16);
+		if (ok) {
+			memcpy(out, buf + 64, n);
+			if (len > n) chacha_xor(st, in + n, out + n, len - n);
+		} else if (len) {
+			memset(out, 0, len);
+		}
+		wipe(buf, sizeof buf);
+		wipe(st, sizeof st);
+		return ok ? 0 : -1;
+	}
+#endif
+	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);
 	aead_head(st, key, nonce, in, n, buf);
 	aead_tag(buf, aad, aad_len, in, len, tag);

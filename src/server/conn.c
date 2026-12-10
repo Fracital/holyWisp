@@ -49,7 +49,7 @@
 // A DATA frame at least this large is forwarded piece by piece while it arrives instead of being
 // reassembled first: the stream sees the same bytes sooner and they stay cache-warm.
 #define CONN_PT_MIN    (128 * 1024)
-#define CONN_WBUF_KEEP (256 * 1024) // L2: a drained or trimmed write queue keeps at most 256 KiB allocated
+#define CONN_WBUF_KEEP (64 * 1024) // L2: a drained or trimmed write queue keeps at most 64 KiB allocated
 // The most payload one DATA packet toward the client carries, whatever max-message-size allows.
 // A WebSocket message is handed to the application whole, so the client has to hold all of it:
 // megabyte packets (a relay pipe holds that much) made its buffer outgrow its cache and cost the
@@ -152,7 +152,7 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	c->fd = fd;
 	c->state = CONN_HTTP;
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
-	c->read_chunk = HW_READ_CHUNK;
+	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);
 	hw_buf_init(&c->wbuf);
 	hw_buf_init(&c->frag);
@@ -220,7 +220,7 @@ void conn_close(hw_conn *c) {
 		c->auth_req = NULL;
 	}
 	if (c->fd >= 0) {
-		hw_loop_del_fd(c->w->loop, c->fd);
+		hw_loop_forget_fd(c->w->loop, c->fd);
 		close(c->fd);
 		c->fd = -1;
 	}
@@ -550,7 +550,7 @@ static int arm_write(hw_conn *c, int on) {
 // (stream_read) or has not filled it for a whole sweep (conn_sweep_pipes): a pipe kept for the
 // stream's life was 1 MiB of that budget for every connection that once downloaded something,
 // and 64 of them on a stock limit made every later download on the box copy.
-#define PIPE_WANT     (1024 * 1024)
+#define PIPE_WANT     (512 * 1024)
 #define PIPE_MIN      (256 * 1024)
 #define PIPE_RETRY_MS 2000
 #define PIPE_FILLS    4 // splices per frame: a socket hands a large backlog over in pieces
@@ -929,6 +929,13 @@ void conn_flush(hw_conn *c) {
 			}
 			n = send(c->fd, hw_buf_head(&c->wbuf), want, flags);
 			if (n > 0) {
+				if ((size_t)n == avail && ahead == 0 && !m) {
+					hw_buf_consume(&c->wbuf, (size_t)n);
+					c->wsent += (uint64_t)n;
+					c->fr_end = c->wsent;
+					c->wrote = 1;
+					break;
+				}
 				conn_frames_walk(c, (size_t)n);
 				hw_buf_consume(&c->wbuf, (size_t)n);
 				c->wsent += (uint64_t)n;
@@ -951,24 +958,20 @@ void conn_flush(hw_conn *c) {
 	arm_write(c, 0);
 	hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
 	hw_buf_shrink(&c->pri, CONN_DEFER_MAX);
-	conn_backpressure(c);
+	if (c->bp_paused || c->wr_stalled || c->budget_held || c->pipe_bytes > 0 || hw_buf_avail(&c->wbuf) > 0 ||
+	    hw_buf_avail(&c->pri) > 0) {
+		conn_backpressure(c);
+	}
 	if (c->state == CONN_HTTP_REPLY) conn_close(c);
 }
 
-// Frames were just queued. A large queue is written now. A small one, and a pipe payload, waits
-// on the worker's flush list for conn_batch_end, so the frames that several streams produce in
-// one pass over the loop's events leave in one run of writes: a download that queued a payload
-// per stream wrote each alone, each ending in a short segment. A socket that is already full
-// (write_armed) is not tried again until epoll says it has room; only the pause that conn_flush
-// would have checked for is applied (conn_backpressure). Trying it found no room most times,
-// and every try was a syscall.
 static void conn_kick(hw_conn *c) {
 	if (c->closing) return;
 	if (c->write_armed && !c->wt) {
 		conn_backpressure(c);
 		return;
 	}
-	if (hw_buf_avail(&c->wbuf) >= CONN_DEFER_MAX || c->write_armed) {
+	if (hw_buf_avail(&c->wbuf) >= CONN_DEFER_MAX || c->pipe_bytes >= 2 * c->w->frame_max || c->write_armed) {
 		conn_flush(c);
 		return;
 	}
@@ -1011,10 +1014,13 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		if (!p) return -2;
 		c->pipes_held++;
 	}
-	// Park when the pipe has no room for a read, or when payloads are already owed and the client
-	// socket is full (write_armed): deepening one bulk stream's queue behind a stalled client only
-	// adds head-of-line delay for the connection's other streams.
-	if (p->pending + HW_READ_CHUNK > p->size || (p->pending > 0 && c->write_armed)) return -3;
+	// Flush the pipe before parking if the client socket is not backed up (!write_armed), avoiding
+	// redundant epoll_ctl park/unpark cycles when a single stream fills its 1 MiB pipe mid-event.
+	if (p->pending + HW_READ_CHUNK > p->size && !c->write_armed) {
+		conn_flush(c);
+		if (c->closing) return -1;
+	}
+	if (p->pending + HW_READ_CHUNK > p->size || (p->pending >= p->size / 2 && c->write_armed)) return -3;
 	s->pipe_used = 1;
 	size_t cap = frame_payload_max(c);
 	if (cap > p->size - p->pending) cap = p->size - p->pending;
@@ -1042,10 +1048,42 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		return (ssize_t)got;
 	}
 	s->q_end = conn_wbuf_end(c); // the mark's position: the payload is owed there
-	atomic_fetch_add(&c->w->bytes_out, (uint64_t)got);
+	HW_WSTAT_ADD(c->w->bytes_out, (uint64_t)got);
 	conn_charge_bandwidth(c, got);
 	conn_kick(c);
 	return (ssize_t)got;
+}
+
+ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max) {
+	if (c->closing || c->wt) return -2;
+	size_t fmax = frame_payload_max(c);
+	if (max > fmax) max = fmax;
+	// Reserve 4-byte WS header + 5-byte Wisp header = 9 bytes; works for any payload up to 65530 B.
+	if (max > 65530) max = 65530;
+	if (max == 0) return -2;
+	if (hw_buf_reserve(&c->wbuf, 4 + HW_WISP_HEADER_LEN + max) != 0) {
+		conn_close(c);
+		return -1;
+	}
+	uint8_t *dst = hw_buf_tail(&c->wbuf);
+	ssize_t n = recv(s->fd, dst + 4 + HW_WISP_HEADER_LEN, max, MSG_DONTWAIT);
+	if (n < 0 || (n == 0 && s->type != HW_STREAM_UDP)) return n;
+	size_t plen = HW_WISP_HEADER_LEN + (size_t)n;
+	if (plen <= 125) {
+		hw_ws_write_header(dst, 1, HW_WS_BINARY, plen, NULL);
+		hw_wisp_write_header(dst + 2, HW_WISP_DATA, s->id);
+		memmove(dst + 2 + HW_WISP_HEADER_LEN, dst + 4 + HW_WISP_HEADER_LEN, (size_t)n);
+		hw_buf_commit(&c->wbuf, 2 + plen);
+	} else {
+		hw_ws_write_header(dst, 1, HW_WS_BINARY, plen, NULL);
+		hw_wisp_write_header(dst + 4, HW_WISP_DATA, s->id);
+		hw_buf_commit(&c->wbuf, 4 + plen);
+	}
+	s->q_end = conn_wbuf_end(c);
+	HW_WSTAT_ADD(c->w->bytes_out, (uint64_t)n);
+	conn_charge_bandwidth(c, (size_t)n);
+	conn_kick(c);
+	return n;
 }
 
 // Reserve room for a frame header + payload of `len` and write the header. Returns the payload
@@ -1100,7 +1138,7 @@ int conn_send_packet(hw_conn *c, const uint8_t *packet, size_t len) {
 // The same over a WebTransport session: each packet laid out whole for hw_wt, and a UDP stream's
 // sent as a datagram where it fits one, so that a lost one is lost and holds nothing up.
 static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data, size_t len) {
-	hw_stream *s = hw_map_get(&c->streams, stream_id);
+	hw_stream *s = conn_find_stream(c, stream_id);
 	int unreliable = s && s->type == HW_STREAM_UDP;
 	int lane = s ? s->lane : c->rx_lane;
 	size_t max = frame_payload_max(c);
@@ -1118,7 +1156,7 @@ static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data
 		data += n;
 		len -= n;
 	} while (len > 0);
-	atomic_fetch_add(&c->w->bytes_out, total);
+	HW_WSTAT_ADD(c->w->bytes_out, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
@@ -1141,7 +1179,50 @@ int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len) {
 		len -= n;
 	} while (len > 0);
 	s->q_end = conn_wbuf_end(c);
-	atomic_fetch_add(&c->w->bytes_out, total);
+	HW_WSTAT_ADD(c->w->bytes_out, total);
+	conn_charge_bandwidth(c, total);
+	conn_kick(c);
+	return c->closing ? -1 : 0;
+}
+
+// Batched UDP datagrams toward the client: packs all `count` frames into c->wbuf in one pass,
+// bumping bytes_out, bandwidth and conn_kick once so a 32-datagram burst leaves in a single send().
+int conn_send_data_batch(hw_conn *c, hw_stream *s, const hw_sys_dgram *d, int count) {
+	if (c->closing || count <= 0) return c->closing ? -1 : 0;
+	if (c->wt) {
+		for (int i = 0; i < count; i++) {
+			if (conn_wt_send_data(c, s->id, d[i].buf, d[i].len) != 0) return -1;
+		}
+		return c->closing ? -1 : 0;
+	}
+	size_t max = frame_payload_max(c);
+	size_t total = 0;
+	size_t reserve = 0;
+	for (int i = 0; i < count; i++) {
+		size_t len = d[i].len;
+		total += len;
+		size_t nframes = len == 0 ? 1 : (len + max - 1) / max;
+		reserve += len + nframes * (HW_WS_MAX_HEADER + HW_WISP_HEADER_LEN);
+	}
+	if (hw_buf_reserve(&c->wbuf, reserve) != 0) {
+		conn_close(c);
+		return -1;
+	}
+	for (int i = 0; i < count; i++) {
+		const uint8_t *data = d[i].buf;
+		size_t len = d[i].len;
+		do {
+			size_t n = len < max ? len : max;
+			uint8_t *p = frame_begin(c, HW_WISP_HEADER_LEN + n);
+			if (!p) return -1;
+			hw_wisp_write_header(p, HW_WISP_DATA, s->id);
+			memcpy(p + HW_WISP_HEADER_LEN, data, n);
+			data += n;
+			len -= n;
+		} while (len > 0);
+	}
+	s->q_end = conn_wbuf_end(c);
+	HW_WSTAT_ADD(c->w->bytes_out, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
@@ -1189,7 +1270,7 @@ static int conn_send_ahead(hw_conn *c, uint8_t opcode, const uint8_t *payload, s
 int conn_send_continue(hw_conn *c, uint32_t stream_id, uint32_t remaining) {
 	uint8_t pkt[HW_WISP_HEADER_LEN + 4];
 	size_t n = hw_wisp_build_continue(pkt, stream_id, remaining);
-	hw_stream *s = stream_id != 0 && conn_ahead(c) ? hw_map_get(&c->streams, stream_id) : NULL;
+	hw_stream *s = stream_id != 0 && conn_ahead(c) ? conn_find_stream(c, stream_id) : NULL;
 	if (s && !conn_stream_queued(c, s)) {
 		if (conn_send_ahead(c, HW_WS_BINARY, pkt, n) != 0) return -1;
 	} else {
@@ -1874,7 +1955,7 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 
 static void handle_resize(hw_conn *c, const hw_wisp_packet *p) {
 	if (p->payload_len < 4) return;
-	hw_stream *s = hw_map_get(&c->streams, p->stream_id);
+	hw_stream *s = conn_find_stream(c, p->stream_id);
 	if (s && s->type == HW_STREAM_TERM) twisp_resize(s, hw_le16(p->payload), hw_le16(p->payload + 2));
 }
 
@@ -1885,7 +1966,7 @@ static void handle_resize(hw_conn *c, const hw_wisp_packet *p) {
 static void handle_credit(hw_conn *c, const hw_wisp_packet *p) {
 	uint64_t limit;
 	if (!c->credit_window || p->stream_id == 0 || hw_wisp_parse_credit(p, &limit) != 0) return;
-	hw_stream *s = hw_map_get(&c->streams, p->stream_id);
+	hw_stream *s = conn_find_stream(c, p->stream_id);
 	if (!s || s->type == HW_STREAM_UDP || limit <= s->credit_limit) return;
 	s->credit_limit = limit;
 	if (!conn_stream_paused(c, s)) stream_resume(s); // a parked one goes on when its pipe has room
@@ -2027,9 +2108,9 @@ static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 	}
 	switch (p.type) {
 	case HW_WISP_DATA: {
-		hw_stream *s = hw_map_get(&c->streams, p.stream_id);
+		hw_stream *s = conn_find_stream(c, p.stream_id);
 		if (!s) return; // raced with our CLOSE
-		atomic_fetch_add(&c->w->bytes_in, p.payload_len);
+		HW_WSTAT_ADD(c->w->bytes_in, p.payload_len);
 		conn_charge_bandwidth(c, p.payload_len);
 		c->pkt_avg = c->pkt_avg ? (c->pkt_avg * 7 + p.payload_len) / 8 : p.payload_len;
 		s->pkt_avg = s->pkt_avg ? (s->pkt_avg * 7 + p.payload_len) / 8 : p.payload_len;
@@ -2045,7 +2126,7 @@ static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 			conn_close(c);
 			return;
 		}
-		hw_stream *s = hw_map_get(&c->streams, p.stream_id);
+		hw_stream *s = conn_find_stream(c, p.stream_id);
 		if (s) stream_close(s, HW_CLOSE_VOLUNTARY, 0);
 		break;
 	}
@@ -2073,9 +2154,9 @@ static int ws_frames(hw_conn *c) {
 			hw_ws_mask(p, n, c->pt_mask, c->pt_off);
 			c->pt_off = (c->pt_off + n) & 3;
 			c->pt_left -= n;
-			hw_stream *s = hw_map_get(&c->streams, c->pt_stream);
+			hw_stream *s = conn_find_stream(c, c->pt_stream);
 			if (s) { // otherwise it closed mid-frame and the rest is dropped, like a late packet
-				atomic_fetch_add(&c->w->bytes_in, n);
+				HW_WSTAT_ADD(c->w->bytes_in, n);
 				conn_charge_bandwidth(c, n);
 				stream_on_data_part(s, p, n, c->pt_left == 0);
 				if (c->closing) return 0;
@@ -2106,7 +2187,7 @@ static int ws_frames(hw_conn *c) {
 				memcpy(c->pt_mask, f.mask, sizeof(c->pt_mask));
 				c->pt_off = HW_WISP_HEADER_LEN & 3;
 				c->pkt_avg = c->pkt_avg ? (c->pkt_avg * 7 + c->pt_left) / 8 : c->pt_left;
-				hw_stream *ps = hw_map_get(&c->streams, c->pt_stream);
+				hw_stream *ps = conn_find_stream(c, c->pt_stream);
 				if (ps) ps->pkt_avg = ps->pkt_avg ? (ps->pkt_avg * 7 + c->pt_left) / 8 : c->pt_left;
 				hw_buf_consume(&c->rbuf, f.header_len + HW_WISP_HEADER_LEN);
 				continue;
@@ -2293,7 +2374,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->fd = -1;
 	c->state = CONN_HTTP;
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
-	c->read_chunk = HW_READ_CHUNK;
+	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);
 	hw_buf_init(&c->wbuf);
 	hw_buf_init(&c->frag);
@@ -2385,7 +2466,7 @@ void conn_wt_packet(hw_conn *c, const uint8_t *data, size_t len, int lane) {
 		hw_wisp_packet p;
 		hw_stream *s = NULL;
 		if (c->handshake_done && hw_wisp_parse(data, len, &p) == 0 && p.type == HW_WISP_DATA) {
-			s = hw_map_get(&c->streams, p.stream_id);
+			s = conn_find_stream(c, p.stream_id);
 		}
 		if (!s || s->type != HW_STREAM_UDP) {
 			atomic_fetch_add(&c->w->server->wt_dropped, 1);

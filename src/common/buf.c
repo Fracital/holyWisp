@@ -32,7 +32,7 @@ void hw_buf_clear(hw_buf *b) {
 int hw_buf_reserve(hw_buf *b, size_t extra) {
 	if (b->cap - b->len >= extra) return 0;
 	size_t used = b->len - b->off;
-	if (b->off > 0 && used <= b->off) {
+	if (b->off > 0 && (used <= b->off || used <= 4096)) {
 		memmove(b->data, b->data + b->off, used);
 		b->len = used;
 		b->off = 0;

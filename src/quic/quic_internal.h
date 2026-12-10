@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <sys/socket.h>
 
@@ -98,8 +99,19 @@ static inline uint8_t *hw_qc_vput(uint8_t *p, uint64_t v) {
 // Reads one varint from [p, end). Returns the bytes it took, 0 when it runs past end.
 static inline size_t hw_qc_vget(const uint8_t *p, const uint8_t *end, uint64_t *v) {
 	if (p >= end) return 0;
-	size_t n = (size_t)1 << (p[0] >> 6);
-	if ((size_t)(end - p) < n) return 0;
+	unsigned tag = p[0] >> 6;
+	size_t n = (size_t)1 << tag;
+	size_t avail = (size_t)(end - p);
+	if (avail < n) return 0;
+	if (avail >= 8) {
+		uint64_t raw;
+		memcpy(&raw, p, 8);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		raw = __builtin_bswap64(raw);
+#endif
+		*v = (raw & 0x3fffffffffffffffULL) >> (64u - (8u << tag));
+		return n;
+	}
 	uint64_t x = p[0] & 0x3f;
 	for (size_t i = 1; i < n; i++) x = (x << 8) | p[i];
 	*v = x;

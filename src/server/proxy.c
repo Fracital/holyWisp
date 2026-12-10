@@ -151,15 +151,15 @@ static void proxy_fail(hw_stream *s, const char *why, uint8_t reason) {
 
 // The destination address the stream is currently trying, as a sockaddr.
 static const struct sockaddr *target_addr(const hw_stream *s) {
-	return (const struct sockaddr *)&s->addrs[s->addr_idx - 1];
+	return (const struct sockaddr *)&s->dial->addrs[s->dial->addr_idx - 1];
 }
 
 // "host:port" for an HTTP CONNECT line: the name as the client gave it, or the literal address.
 static void target_str(const hw_stream *s, char *buf, size_t cap) {
-	if (s->literal_host) {
+	if (s->dial->literal_host) {
 		hw_addr_str(target_addr(s), buf, cap);
 	} else {
-		snprintf(buf, cap, "%s:%u", s->host, s->port);
+		snprintf(buf, cap, "%s:%u", s->dial->host, s->port);
 	}
 }
 
@@ -170,11 +170,11 @@ static int socks5_send_connect(hw_stream *s) {
 	req[n++] = 1; // CONNECT
 	req[n++] = 0;
 	const struct sockaddr *sa = target_addr(s);
-	if (!s->literal_host) {
-		size_t hl = strlen(s->host); // handle_connect capped it at 255
+	if (!s->dial->literal_host) {
+		size_t hl = strlen(s->dial->host); // handle_connect capped it at 255
 		req[n++] = 3;
 		req[n++] = (uint8_t)hl;
-		memcpy(req + n, s->host, hl);
+		memcpy(req + n, s->dial->host, hl);
 		n += hl;
 	} else if (sa->sa_family == AF_INET) {
 		req[n++] = 1;
@@ -187,7 +187,7 @@ static int socks5_send_connect(hw_stream *s) {
 	}
 	req[n++] = (uint8_t)(s->port >> 8);
 	req[n++] = (uint8_t)s->port;
-	s->proxy_phase = PROXY_PHASE_CONNECT;
+	s->dial->proxy_phase = PROXY_PHASE_CONNECT;
 	return proxy_send(s, req, n);
 }
 
@@ -199,7 +199,7 @@ static const char *proxy_user(const hw_stream *s) {
 int proxy_start(hw_stream *s) {
 	const hw_proxy_config *p = &s->conn->w->server->proxy;
 	const char *user = proxy_user(s);
-	hw_buf_clear(&s->pin);
+	hw_buf_clear(&s->dial->pin);
 	if (p->kind == PROXY_SOCKS5) {
 		// With a user name both methods are offered, so a proxy that takes no credentials picks
 		// "none" and a client key is simply not heard.
@@ -210,11 +210,11 @@ int proxy_start(hw_stream *s) {
 			greet[3] = 2; // also offer username/password
 			n = 4;
 		}
-		s->proxy_phase = PROXY_PHASE_GREETING;
+		s->dial->proxy_phase = PROXY_PHASE_GREETING;
 		return proxy_send(s, greet, n);
 	}
 	// HTTP CONNECT host:port
-	char dest[sizeof(s->host) + 8];
+	char dest[sizeof(s->dial->host) + 8];
 	target_str(s, dest, sizeof(dest));
 	char auth[512] = "";
 	if (user[0]) {
@@ -232,7 +232,7 @@ int proxy_start(hw_stream *s) {
 	                 "%s"
 	                 "\r\n",
 	                 dest, dest, auth);
-	s->proxy_phase = PROXY_PHASE_CONNECT;
+	s->dial->proxy_phase = PROXY_PHASE_CONNECT;
 	return proxy_send(s, (const uint8_t *)req, (size_t)n);
 }
 
@@ -269,10 +269,10 @@ static uint8_t socks5_reason(uint8_t rep) {
 // Returns 1 when the handshake finished and `consumed` bytes of pin belong to it, 0 for more.
 static int socks5_step(hw_stream *s, size_t *consumed) {
 	const hw_proxy_config *p = &s->conn->w->server->proxy;
-	const uint8_t *d = hw_buf_head(&s->pin);
-	size_t len = hw_buf_avail(&s->pin);
+	const uint8_t *d = hw_buf_head(&s->dial->pin);
+	size_t len = hw_buf_avail(&s->dial->pin);
 	*consumed = 0;
-	switch (s->proxy_phase) {
+	switch (s->dial->proxy_phase) {
 	case PROXY_PHASE_GREETING: {
 		if (len < 2) return 0;
 		if (d[0] != 5) {
@@ -293,7 +293,7 @@ static int socks5_step(hw_stream *s, size_t *consumed) {
 			req[n++] = (uint8_t)pl;
 			memcpy(req + n, p->pass, pl);
 			n += pl;
-			s->proxy_phase = PROXY_PHASE_AUTH;
+			s->dial->proxy_phase = PROXY_PHASE_AUTH;
 			return proxy_send(s, req, n) == 0 ? 0 : -1;
 		}
 		proxy_fail(s, "socks5: no acceptable auth method", HW_CLOSE_BLOCKED);
@@ -328,8 +328,8 @@ static int socks5_step(hw_stream *s, size_t *consumed) {
 }
 
 static int http_step(hw_stream *s, size_t *consumed) {
-	const uint8_t *d = hw_buf_head(&s->pin);
-	size_t len = hw_buf_avail(&s->pin);
+	const uint8_t *d = hw_buf_head(&s->dial->pin);
+	size_t len = hw_buf_avail(&s->dial->pin);
 	*consumed = 0;
 	size_t head = 0;
 	for (size_t i = 3; i < len; i++) {
@@ -368,7 +368,7 @@ static int http_step(hw_stream *s, size_t *consumed) {
 
 int proxy_on_data(hw_stream *s, const uint8_t *data, size_t len) {
 	hw_conn *c = s->conn;
-	if (hw_buf_append(&s->pin, data, len) != 0) {
+	if (hw_buf_append(&s->dial->pin, data, len) != 0) {
 		stream_close(s, HW_CLOSE_UNKNOWN, 1);
 		return -1;
 	}
@@ -376,20 +376,28 @@ int proxy_on_data(hw_stream *s, const uint8_t *data, size_t len) {
 		size_t consumed = 0;
 		int r = c->w->server->proxy.kind == PROXY_SOCKS5 ? socks5_step(s, &consumed) : http_step(s, &consumed);
 		if (r < 0) return -1;
-		hw_buf_consume(&s->pin, consumed);
+		hw_buf_consume(&s->dial->pin, consumed);
 		if (r == 1) {
-			// Whatever follows the handshake is already payload from the destination.
-			size_t rest = hw_buf_avail(&s->pin);
-			if (stream_connected(s) != 0) return -1; // closed, and s is gone: nothing of it is read
+			// Whatever follows the handshake is already payload from the destination. Detach pin
+			// before stream_connected recycles s->dial.
+			hw_buf leftover = s->dial->pin;
+			hw_buf_init(&s->dial->pin);
+			size_t rest = hw_buf_avail(&leftover);
+			if (stream_connected(s) != 0) {
+				hw_buf_free(&leftover);
+				return -1; // closed, and s is gone: nothing of it is read
+			}
 			if (rest > 0) {
 				// Counted against stream credit like any read. One receive of the handshake is
 				// smaller than the smallest window (HW_WISP_CREDIT_MIN), so it always fits.
 				s->credit_sent += rest;
 				stream_time_first(s);
-				conn_send_data(c, s, hw_buf_head(&s->pin), rest);
+				conn_send_data(c, s, hw_buf_head(&leftover), rest);
+				hw_buf_free(&leftover);
 				if (c->closing) return -1;
+			} else {
+				hw_buf_free(&leftover);
 			}
-			hw_buf_clear(&s->pin);
 			return 1;
 		}
 		if (consumed == 0) return 0;

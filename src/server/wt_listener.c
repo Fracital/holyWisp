@@ -140,8 +140,10 @@ struct wt_session {
 
 struct wt_worker {
 	hw_worker *w;
-	int fd;       // -1: this worker has no UDP socket
-	hw_smap cids; // hex(cid) -> wt_session: the CIDs issued, and each handshake's client-chosen DCID
+	int fd;                   // -1: this worker has no UDP socket
+	hw_smap cids;             // hex(cid) -> wt_session: the CIDs issued, and each handshake's client-chosen DCID
+	wt_session *last_session; // 1-entry 64-bit DCID cache: skips hex encoding + hw_smap_get on bursts
+	uint64_t last_cid;
 	// Source address -> handshakes in progress from it: the low 16 bits unvalidated ones, the rest
 	// validated ones.
 	hw_smap hs_addr;
@@ -194,6 +196,10 @@ static void tx_flush(wt_worker *ww) {
 		} else {
 			HW_DEBUG("wt", "worker %d: send: %s", ww->w->index, strerror(errno));
 			k = 1;
+		}
+		if (k == ww->ntx) {
+			ww->ntx = 0;
+			break;
 		}
 		// The slots sent go to the back, with their buffers.
 		hw_sys_dgram done[HW_SYS_BATCH_MAX];
@@ -267,7 +273,7 @@ static void session_hs_done(wt_session *s) {
 	s->hs_counted = 0;
 	s->ww->handshakes--;
 	hs_addr_add(s->ww, s->ip, s->hs_validated, -1);
-	atomic_fetch_sub(&s->ww->w->server->wt_handshakes, 1);
+	HW_WSTAT_ADD(s->ww->w->st.wt_handshakes_done, 1);
 	if (s->odcid_key[0]) {
 		if (hw_smap_get(&s->ww->cids, s->odcid_key) == s) hw_smap_remove(&s->ww->cids, s->odcid_key);
 		s->odcid_key[0] = '\0';
@@ -325,7 +331,6 @@ static void session_defer(wt_session *s) {
 
 static void session_free(wt_session *s) {
 	wt_worker *ww = s->ww;
-	hw_server *srv = ww->w->server;
 	dirty_unlink(s);
 	if (s->timer) hw_loop_cancel_timer(ww->w->loop, s->timer);
 	if (s->q && s->counted) {
@@ -356,6 +361,7 @@ static void session_free(wt_session *s) {
 		HW_WSTAT_ADD(ws->quic_srtt_us, st.srtt_us);
 	}
 	session_hs_done(s);
+	if (ww->last_session == s) ww->last_session = NULL;
 	for (size_t i = 0; i < s->ncids; i++) {
 		char key[WT_KEY_HEX];
 		cid_key(s->cids[i], HW_QUIC_CID_LEN, key);
@@ -368,7 +374,7 @@ static void session_free(wt_session *s) {
 		c->wt = NULL;
 		conn_close(c);
 	}
-	if (s->counted) atomic_fetch_sub(&srv->wt_sessions_active, 1);
+	if (s->counted) HW_WSTAT_ADD(s->ww->w->st.wt_sessions_closed, 1);
 	if (s->wt) hw_wt_free(s->wt);
 	if (s->q) hw_quic_free(s->q);
 	if (s->prev) {
@@ -543,7 +549,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -632,8 +638,7 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 		hw_wt_accept_lanes(s->wt, s->lanes);
 	}
 	s->counted = 1;
-	atomic_fetch_add(&srv->wt_sessions_total, 1);
-	atomic_fetch_add(&srv->wt_sessions_active, 1);
+	HW_WSTAT_ADD(s->ww->w->st.wt_sessions_opened, 1);
 	session_touch(s);
 	return 200;
 }
@@ -645,7 +650,7 @@ static void w_packet(void *ud, const uint8_t *data, size_t len, int datagram) {
 		// The Wisp stream exists, or this would not be here: the opening goes first, as on a
 		// WebSocket nothing precedes the server's first packet.
 		if (datagram || !hw_wt_ready(s->wt)) {
-			atomic_fetch_add(&s->ww->w->server->wt_dropped, 1);
+			HW_WSTAT_ADD(s->ww->w->st.wt_dropped, 1);
 			return;
 		}
 		s->opened = 1;
@@ -892,7 +897,7 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	s->hs_validated = validated;
 	ww->handshakes++;
 	hs_addr_add(ww, ip, validated, 1);
-	atomic_fetch_add(&srv->wt_handshakes, 1);
+	HW_WSTAT_ADD(ww->w->st.wt_handshakes_started, 1);
 	s->busy++;
 	s->q = hw_quic_accept(&qc, &cb, h, from, d->addr_len, validated, validated ? odcid : h->dcid,
 	                      validated ? odcid_len : h->dcid_len, now);
@@ -919,7 +924,7 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	hw_quic_stats st;
 	hw_quic_get_stats(s->q, &st);
 	if (st.packets_received == 0) {
-		atomic_fetch_add(&srv->wt_dropped, 1);
+		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		session_free(s);
 	}
 }
@@ -928,12 +933,24 @@ static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
 	hw_server *srv = ww->w->server;
 	hw_quic_header h;
 	if (hw_quic_parse_header(d->buf, d->len, &h) != 0) {
-		atomic_fetch_add(&srv->wt_dropped, 1);
+		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		return;
 	}
-	char key[WT_KEY_HEX];
-	cid_key(h.dcid, h.dcid_len, key);
-	wt_session *s = hw_smap_get(&ww->cids, key);
+	wt_session *s = NULL;
+	if (h.dcid_len == HW_QUIC_CID_LEN && ww->last_session) {
+		uint64_t cid64;
+		memcpy(&cid64, h.dcid, 8);
+		if (cid64 == ww->last_cid) s = ww->last_session;
+	}
+	if (!s) {
+		char key[WT_KEY_HEX];
+		cid_key(h.dcid, h.dcid_len, key);
+		s = hw_smap_get(&ww->cids, key);
+		if (s && h.dcid_len == HW_QUIC_CID_LEN) {
+			memcpy(&ww->last_cid, h.dcid, 8);
+			ww->last_session = s;
+		}
+	}
 	if (s) {
 		session_input(s, d);
 		return;
@@ -947,7 +964,7 @@ static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
 		               ? hw_quic_stateless_reset(h.dcid, srv->wt_reset_key, d->len, t->buf, HW_QUIC_MAX_DGRAM)
 		               : 0;
 		if (n > 0) tx_commit(ww, n, from, d->addr_len);
-		atomic_fetch_add(&srv->wt_dropped, 1);
+		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		return;
 	}
 	if (h.version != HW_QUIC_VERSION_1) {
@@ -958,7 +975,7 @@ static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
 	}
 	// Only an Initial in a full-sized datagram may begin a connection (RFC 9000 14.1).
 	if (h.type != 0 || d->len < HW_QUIC_MIN_DGRAM) {
-		atomic_fetch_add(&srv->wt_dropped, 1);
+		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		return;
 	}
 	initial_new(ww, d, &h, now);

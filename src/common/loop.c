@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #define LOOP_MAX_EVENTS 256
+#define LOOP_POOL_MAX   256
 
 typedef struct fd_watch {
 	hw_io_cb cb;
@@ -44,6 +45,7 @@ struct hw_timer {
 	size_t index;    // position in the heap
 	hw_timer_cb cb;
 	void *ud;
+	struct hw_timer *pool_next; // freelist link while in loop->timer_pool
 };
 
 typedef struct task {
@@ -62,17 +64,25 @@ struct hw_loop {
 	hw_timer **timers; // heap
 	size_t ntimers;
 	size_t timer_cap;
+	hw_timer *timer_pool;
+	int timer_pool_n;
 
 	pthread_mutex_t task_lock;
 	task *task_head;
 	task *task_tail;
+	task *task_pool;
+	int task_pool_n;
 	_Atomic int task_pending; // L4: avoids locking task_lock twice per iteration when empty
+
+	pthread_t owner;
+	_Atomic int in_dispatch; // 1 while owner is inside callbacks (skips eventfd wake on self-post)
 
 	hw_batch_cb batch_cb;
 	void *batch_ud;
 	unsigned busy_poll_us;
 	int was_busy; // the previous iteration delivered events
 	uint64_t iterations;
+	uint64_t now_us; // cached monotonic timestamp refreshed after each poller wait
 
 	_Atomic int stop;
 };
@@ -143,11 +153,21 @@ void hw_loop_free(hw_loop *loop) {
 	if (!loop) return;
 	for (size_t i = 0; i < loop->ntimers; i++) free(loop->timers[i]);
 	free(loop->timers);
+	while (loop->timer_pool) {
+		hw_timer *tp = loop->timer_pool;
+		loop->timer_pool = tp->pool_next;
+		free(tp);
+	}
 	task *t = loop->task_head;
 	while (t) {
 		task *next = t->next;
 		free(t);
 		t = next;
+	}
+	while (loop->task_pool) {
+		task *tp = loop->task_pool;
+		loop->task_pool = tp->next;
+		free(tp);
 	}
 	pthread_mutex_destroy(&loop->task_lock);
 	close(loop->wake_rd);
@@ -212,6 +232,13 @@ void hw_loop_del_fd(hw_loop *loop, int fd) {
 	hw_poller_del(loop->poller, fd, loop->fds[fd].events);
 }
 
+void hw_loop_forget_fd(hw_loop *loop, int fd) {
+	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	loop->fds[fd].active = 0;
+	loop->fds[fd].cb = NULL;
+	hw_poller_forget(loop->poller, fd, loop->fds[fd].events);
+}
+
 // ---------------------------------------------------------------------------------- timers
 
 static void heap_swap(hw_loop *loop, size_t a, size_t b) {
@@ -256,6 +283,26 @@ static void heap_remove(hw_loop *loop, size_t i) {
 	}
 }
 
+static hw_timer *timer_alloc(hw_loop *loop) {
+	hw_timer *t = loop->timer_pool;
+	if (t) {
+		loop->timer_pool = t->pool_next;
+		loop->timer_pool_n--;
+		return t;
+	}
+	return malloc(sizeof(*t));
+}
+
+static void timer_recycle(hw_loop *loop, hw_timer *t) {
+	if (loop->timer_pool_n < LOOP_POOL_MAX) {
+		t->pool_next = loop->timer_pool;
+		loop->timer_pool = t;
+		loop->timer_pool_n++;
+		return;
+	}
+	free(t);
+}
+
 static hw_timer *timer_add(hw_loop *loop, uint64_t when, uint64_t repeat, int ms, hw_timer_cb cb, void *ud) {
 	if (loop->ntimers == loop->timer_cap) {
 		size_t cap = loop->timer_cap ? loop->timer_cap * 2 : 32;
@@ -264,7 +311,7 @@ static hw_timer *timer_add(hw_loop *loop, uint64_t when, uint64_t repeat, int ms
 		loop->timers = p;
 		loop->timer_cap = cap;
 	}
-	hw_timer *t = malloc(sizeof(*t));
+	hw_timer *t = timer_alloc(loop);
 	if (!t) return NULL;
 	t->when = when;
 	t->repeat = repeat;
@@ -272,6 +319,7 @@ static hw_timer *timer_add(hw_loop *loop, uint64_t when, uint64_t repeat, int ms
 	t->cb = cb;
 	t->ud = ud;
 	t->index = loop->ntimers;
+	t->pool_next = NULL;
 	loop->timers[loop->ntimers++] = t;
 	heap_up(loop, t->index);
 	return t;
@@ -293,10 +341,11 @@ unsigned hw_loop_timer_resolution_us(const hw_loop *loop) {
 void hw_loop_cancel_timer(hw_loop *loop, hw_timer *t) {
 	if (!t) return;
 	heap_remove(loop, t->index);
-	free(t);
+	timer_recycle(loop, t);
 }
 
-static void timers_run(hw_loop *loop) {
+static int timers_run(hw_loop *loop) {
+	int ran = 0;
 	uint64_t now = hw_now_us();
 	while (loop->ntimers > 0 && loop->timers[0]->when <= now) {
 		hw_timer *t = loop->timers[0];
@@ -307,10 +356,12 @@ static void timers_run(hw_loop *loop) {
 			heap_down(loop, 0);
 		} else {
 			heap_remove(loop, 0);
-			free(t);
+			timer_recycle(loop, t);
 		}
 		cb(loop, ud);
+		ran++;
 	}
+	return ran;
 }
 
 // Microseconds until the first timer is due, 0 when one is, -1 for none.
@@ -326,15 +377,23 @@ static int64_t timers_next_us(const hw_loop *loop) {
 // ---------------------------------------------------------------------------------- tasks
 
 int hw_loop_post(hw_loop *loop, hw_task_cb cb, void *ud) {
-	task *t = malloc(sizeof(*t));
-	if (!t) {
-		errno = ENOMEM;
-		return -1;
+	pthread_mutex_lock(&loop->task_lock);
+	task *t = loop->task_pool;
+	if (t) {
+		loop->task_pool = t->next;
+		loop->task_pool_n--;
+	} else {
+		pthread_mutex_unlock(&loop->task_lock);
+		t = malloc(sizeof(*t));
+		if (!t) {
+			errno = ENOMEM;
+			return -1;
+		}
+		pthread_mutex_lock(&loop->task_lock);
 	}
 	t->cb = cb;
 	t->ud = ud;
 	t->next = NULL;
-	pthread_mutex_lock(&loop->task_lock);
 	int was_empty = loop->task_head == NULL;
 	if (loop->task_tail) {
 		loop->task_tail->next = t;
@@ -344,24 +403,57 @@ int hw_loop_post(hw_loop *loop, hw_task_cb cb, void *ud) {
 	loop->task_tail = t;
 	atomic_store_explicit(&loop->task_pending, 1, memory_order_release);
 	pthread_mutex_unlock(&loop->task_lock);
-	if (was_empty) wake(loop);
+	if (was_empty) {
+		int self = atomic_load_explicit(&loop->in_dispatch, memory_order_acquire) &&
+		           pthread_equal(pthread_self(), loop->owner);
+		if (!self) wake(loop);
+	}
 	return 0;
 }
 
-static void tasks_run(hw_loop *loop) {
-	if (!atomic_load_explicit(&loop->task_pending, memory_order_acquire)) return;
+static int tasks_run(hw_loop *loop) {
+	if (!atomic_load_explicit(&loop->task_pending, memory_order_acquire)) return 0;
 	pthread_mutex_lock(&loop->task_lock);
 	task *t = loop->task_head;
 	loop->task_head = NULL;
 	loop->task_tail = NULL;
 	atomic_store_explicit(&loop->task_pending, 0, memory_order_relaxed);
 	pthread_mutex_unlock(&loop->task_lock);
+	task *done_head = NULL;
+	task *done_tail = NULL;
+	int done_n = 0;
+	int ran = 0;
 	while (t) {
 		task *next = t->next;
 		t->cb(loop, t->ud);
-		free(t);
+		ran++;
+		if (done_n < LOOP_POOL_MAX) {
+			t->next = done_head;
+			done_head = t;
+			if (!done_tail) done_tail = t;
+			done_n++;
+		} else {
+			free(t);
+		}
 		t = next;
 	}
+	if (done_head) {
+		pthread_mutex_lock(&loop->task_lock);
+		while (done_head && loop->task_pool_n < LOOP_POOL_MAX) {
+			task *n = done_head->next;
+			done_head->next = loop->task_pool;
+			loop->task_pool = done_head;
+			loop->task_pool_n++;
+			done_head = n;
+		}
+		pthread_mutex_unlock(&loop->task_lock);
+		while (done_head) {
+			task *n = done_head->next;
+			free(done_head);
+			done_head = n;
+		}
+	}
+	return ran;
 }
 
 static int tasks_pending(hw_loop *loop) {
@@ -385,12 +477,14 @@ void hw_loop_set_busy_poll(hw_loop *loop, unsigned us) {
 
 int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	loop->iterations++;
-	tasks_run(loop);
-	if (loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
+	loop->owner = pthread_self();
+	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_release);
+	if (tasks_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	int64_t timeout_us = timeout_ms < 0 ? -1 : (int64_t)timeout_ms * 1000;
 	int64_t next = timers_next_us(loop);
 	if (next >= 0 && (timeout_us < 0 || next < timeout_us)) timeout_us = next;
 	if (tasks_pending(loop) || atomic_load(&loop->stop)) timeout_us = 0;
+	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_release);
 
 	hw_poll_event events[LOOP_MAX_EVENTS];
 	int n = 0;
@@ -415,6 +509,8 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		return -1;
 	}
 	loop->was_busy = n > 0;
+	loop->now_us = hw_now_us();
+	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_release);
 	for (int i = 0; i < n; i++) {
 		int fd = events[i].fd;
 		if (fd < 0 || fd >= loop->fd_cap) continue;
@@ -422,8 +518,11 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		if (!w->active || w->gen != events[i].gen || !w->cb) continue;
 		w->cb(loop, fd, events[i].events, w->ud);
 	}
-	timers_run(loop);
+	// Flush deferred connection writes BEFORE housekeeping timers (beat_cb, sweep_cb) so low-latency
+	// replies never wait behind timer work; flush again after timers in case a timer queued writes.
 	if (loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
+	if (timers_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
+	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_release);
 	return 0;
 }
 
@@ -443,4 +542,12 @@ void hw_loop_stop(hw_loop *loop) {
 
 int hw_loop_stopped(const hw_loop *loop) {
 	return atomic_load(&loop->stop);
+}
+
+int hw_loop_connect_error_event(void) {
+	return hw_poller_connect_error_event();
+}
+
+uint64_t hw_loop_now_us(const hw_loop *loop) {
+	return loop && loop->now_us ? loop->now_us : hw_now_us();
 }

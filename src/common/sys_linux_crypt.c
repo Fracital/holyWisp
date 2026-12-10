@@ -7,6 +7,7 @@
 #include "holywisp/sys.h"
 
 #include <crypt.h>
+#include <dlfcn.h>
 #include <string.h>
 
 int hw_sys_has_crypt(const char *setting) {
@@ -23,4 +24,16 @@ int hw_sys_crypt(const char *key, const char *setting, char *out, size_t out_cap
 	if (n >= out_cap) return -1;
 	memcpy(out, got, n + 1);
 	return 0;
+}
+
+void *hw_sys_dlopen(const char *name) {
+	return dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+}
+
+void *hw_sys_dlsym(void *handle, const char *symbol) {
+	return handle ? dlsym(handle, symbol) : NULL;
+}
+
+void hw_sys_dlclose(void *handle) {
+	if (handle) dlclose(handle);
 }

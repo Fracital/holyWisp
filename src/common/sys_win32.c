@@ -182,6 +182,10 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	return got > 0 ? (int)got : -1;
 }
 
+int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
+	return hw_sys_recv_batch(fd, d, n);
+}
+
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	size_t sent = 0;
@@ -330,4 +334,19 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 	*max = 0;
 	errno = ENOTSUP;
 	return -1;
+}
+
+void *hw_sys_dlopen(const char *name) {
+	(void)name;
+	return NULL;
+}
+
+void *hw_sys_dlsym(void *handle, const char *symbol) {
+	(void)handle;
+	(void)symbol;
+	return NULL;
+}
+
+void hw_sys_dlclose(void *handle) {
+	(void)handle;
 }

@@ -518,24 +518,27 @@ static void test_family_fallback(void) {
 	c.w = &w;
 	hw_stream s;
 	memset(&s, 0, sizeof(s));
+	hw_stream_dial d;
+	memset(&d, 0, sizeof(d));
 	s.conn = &c;
+	s.dial = &d;
 	struct sockaddr_in6 v6 = {.sin6_family = AF_INET6};
 	struct sockaddr_in v4 = {.sin_family = AF_INET};
-	memcpy(&s.addrs[0], &v6, sizeof(v6));
-	memcpy(&s.addrs[1], &v6, sizeof(v6));
-	memcpy(&s.addrs[2], &v4, sizeof(v4));
-	s.naddrs = 3;
+	memcpy(&d.addrs[0], &v6, sizeof(v6));
+	memcpy(&d.addrs[1], &v6, sizeof(v6));
+	memcpy(&d.addrs[2], &v4, sizeof(v4));
+	d.naddrs = 3;
 	const struct sockaddr *a6 = (const struct sockaddr *)&v6, *a4 = (const struct sockaddr *)&v4;
-	s.addr_idx = 1; // dialling addrs[0]: IPv4 is still ahead
+	d.addr_idx = 1; // dialling addrs[0]: IPv4 is still ahead
 	CHECK_EQ(stream_attempt_timeout_ms(&s, a6), 3000);
-	s.addr_idx = 2;
+	d.addr_idx = 2;
 	CHECK_EQ(stream_attempt_timeout_ms(&s, a6), 3000);
-	s.addr_idx = 3; // the IPv4 address, the last: all of it
+	d.addr_idx = 3; // the IPv4 address, the last: all of it
 	CHECK_EQ(stream_attempt_timeout_ms(&s, a4), 15000);
-	s.naddrs = 2; // IPv6 only: nothing to fall back to
-	s.addr_idx = 1;
+	d.naddrs = 2; // IPv6 only: nothing to fall back to
+	d.addr_idx = 1;
 	CHECK_EQ(stream_attempt_timeout_ms(&s, a6), 15000);
-	s.naddrs = 3;
+	d.naddrs = 3;
 	srv.cfg.family_fallback_ms = 0; // off
 	CHECK_EQ(stream_attempt_timeout_ms(&s, a6), 15000);
 	srv.cfg.family_fallback_ms = 3000;

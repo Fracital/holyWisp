@@ -16,6 +16,167 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef unsigned __int128 hw_u128;
+
+#define FE_LIMBS 5
+#define MASK51   ((1ULL << 51) - 1)
+
+typedef uint64_t fe[FE_LIMBS];
+
+static const uint64_t FE_2P[FE_LIMBS] = {
+    2 * (MASK51 - 18), 2 * MASK51, 2 * MASK51, 2 * MASK51, 2 * MASK51,
+};
+
+static uint64_t load64_le(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+	return v;
+}
+
+static void fe_load(fe h, const uint8_t s[32]) {
+	uint64_t w0 = load64_le(s + 0);
+	uint64_t w1 = load64_le(s + 8);
+	uint64_t w2 = load64_le(s + 16);
+	uint64_t w3 = load64_le(s + 24);
+	h[0] = w0 & MASK51;
+	h[1] = ((w0 >> 51) | (w1 << 13)) & MASK51;
+	h[2] = ((w1 >> 38) | (w2 << 26)) & MASK51;
+	h[3] = ((w2 >> 25) | (w3 << 39)) & MASK51;
+	h[4] = (w3 >> 12) & MASK51;
+}
+
+static void fe_carry(fe h, hw_u128 t[5]) {
+	hw_u128 c;
+	c = t[0] >> 51;
+	t[0] &= MASK51;
+	t[1] += c;
+	c = t[1] >> 51;
+	t[1] &= MASK51;
+	t[2] += c;
+	c = t[2] >> 51;
+	t[2] &= MASK51;
+	t[3] += c;
+	c = t[3] >> 51;
+	t[3] &= MASK51;
+	t[4] += c;
+	c = t[4] >> 51;
+	t[4] &= MASK51;
+	t[0] += 19 * c;
+	c = t[0] >> 51;
+	t[0] &= MASK51;
+	t[1] += c;
+	for (unsigned i = 0; i < 5; i++) h[i] = (uint64_t)t[i];
+}
+
+static void fe_copy(fe h, const fe f) {
+	memcpy(h, f, sizeof(fe));
+}
+
+static void fe_set(fe h, uint32_t v) {
+	h[0] = v;
+	h[1] = h[2] = h[3] = h[4] = 0;
+}
+
+static void fe_add(fe h, const fe f, const fe g) {
+	for (unsigned i = 0; i < 5; i++) h[i] = f[i] + g[i];
+}
+
+static void fe_sub(fe h, const fe f, const fe g) {
+	for (unsigned i = 0; i < 5; i++) h[i] = f[i] + FE_2P[i] - g[i];
+}
+
+static void fe_mul(fe h, const fe f, const fe g) {
+	const uint64_t f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
+	const uint64_t g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3], g4 = g[4];
+	const uint64_t g1_19 = 19 * g1, g2_19 = 19 * g2, g3_19 = 19 * g3, g4_19 = 19 * g4;
+	hw_u128 t[5];
+	t[0] = (hw_u128)f0 * g0 + (hw_u128)f1 * g4_19 + (hw_u128)f2 * g3_19 + (hw_u128)f3 * g2_19 + (hw_u128)f4 * g1_19;
+	t[1] = (hw_u128)f0 * g1 + (hw_u128)f1 * g0 + (hw_u128)f2 * g4_19 + (hw_u128)f3 * g3_19 + (hw_u128)f4 * g2_19;
+	t[2] = (hw_u128)f0 * g2 + (hw_u128)f1 * g1 + (hw_u128)f2 * g0 + (hw_u128)f3 * g4_19 + (hw_u128)f4 * g3_19;
+	t[3] = (hw_u128)f0 * g3 + (hw_u128)f1 * g2 + (hw_u128)f2 * g1 + (hw_u128)f3 * g0 + (hw_u128)f4 * g4_19;
+	t[4] = (hw_u128)f0 * g4 + (hw_u128)f1 * g3 + (hw_u128)f2 * g2 + (hw_u128)f3 * g1 + (hw_u128)f4 * g0;
+	fe_carry(h, t);
+}
+
+static void fe_sq(fe h, const fe f) {
+	const uint64_t f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
+	const uint64_t f0_2 = 2 * f0, f1_2 = 2 * f1;
+	const uint64_t f1_38 = 38 * f1, f2_38 = 38 * f2, f3_19 = 19 * f3, f3_38 = 38 * f3, f4_19 = 19 * f4;
+	hw_u128 t[5];
+	t[0] = (hw_u128)f0 * f0 + (hw_u128)f1_38 * f4 + (hw_u128)f2_38 * f3;
+	t[1] = (hw_u128)f0_2 * f1 + (hw_u128)f2_38 * f4 + (hw_u128)f3_19 * f3;
+	t[2] = (hw_u128)f0_2 * f2 + (hw_u128)f1 * f1 + (hw_u128)f3_38 * f4;
+	t[3] = (hw_u128)f0_2 * f3 + (hw_u128)f1_2 * f2 + (hw_u128)f4_19 * f4;
+	t[4] = (hw_u128)f0_2 * f4 + (hw_u128)f1_2 * f3 + (hw_u128)f2 * f2;
+	fe_carry(h, t);
+}
+
+static void fe_mul_small(fe h, const fe f, uint32_t c) {
+	hw_u128 t[5];
+	for (unsigned i = 0; i < 5; i++) t[i] = (hw_u128)f[i] * c;
+	fe_carry(h, t);
+}
+
+static void fe_store(uint8_t s[32], const fe f) {
+	fe h;
+	fe_copy(h, f);
+	// Fully carry once so h[i] < 2^51 for all i.
+	uint64_t c = h[0] >> 51;
+	h[0] &= MASK51;
+	h[1] += c;
+	c = h[1] >> 51;
+	h[1] &= MASK51;
+	h[2] += c;
+	c = h[2] >> 51;
+	h[2] &= MASK51;
+	h[3] += c;
+	c = h[3] >> 51;
+	h[3] &= MASK51;
+	h[4] += c;
+	c = h[4] >> 51;
+	h[4] &= MASK51;
+	h[0] += 19 * c;
+	c = h[0] >> 51;
+	h[0] &= MASK51;
+	h[1] += c;
+
+	uint64_t q = (h[0] + 19) >> 51;
+	q = (h[1] + q) >> 51;
+	q = (h[2] + q) >> 51;
+	q = (h[3] + q) >> 51;
+	q = (h[4] + q) >> 51;
+	h[0] += 19 * q;
+	for (unsigned i = 0; i < 4; i++) {
+		h[i + 1] += h[i] >> 51;
+		h[i] &= MASK51;
+	}
+	h[4] &= MASK51;
+
+	uint64_t w0 = h[0] | (h[1] << 51);
+	uint64_t w1 = (h[1] >> 13) | (h[2] << 38);
+	uint64_t w2 = (h[2] >> 26) | (h[3] << 25);
+	uint64_t w3 = (h[3] >> 39) | (h[4] << 12);
+	memcpy(s + 0, &w0, 8);
+	memcpy(s + 8, &w1, 8);
+	memcpy(s + 16, &w2, 8);
+	memcpy(s + 24, &w3, 8);
+}
+
+static void fe_cswap(fe f, fe g, uint32_t swap) {
+	uint64_t mask = 0ULL - (uint64_t)swap;
+	for (unsigned i = 0; i < 5; i++) {
+		uint64_t x = mask & (f[i] ^ g[i]);
+		f[i] ^= x;
+		g[i] ^= x;
+	}
+}
+
+static void fe_sq_n(fe h, const fe f, int n) {
+	fe_sq(h, f);
+	while (--n > 0) fe_sq(h, h);
+}
+#else
 #define FE_LIMBS 10
 #define MASK26   0x3ffffffu
 #define MASK25   0x1ffffffu
@@ -147,34 +308,6 @@ static void fe_mul_small(fe h, const fe f, uint32_t c) {
 	fe_carry(h, t);
 }
 
-// z^(p - 2) = 1/z (0 for 0), p - 2 = 2^255 - 21, by the chain through z^(2^k - 1) for k = 5, 10,
-// 20, 40, 50, 100, 200 and 250: 254 squarings and 11 multiplications whatever z is.
-static void fe_invert(fe out, const fe z) {
-	fe z2, z9, z11, a, b, c;
-	fe_sq(z2, z);        // 2
-	fe_sq_n(a, z2, 2);   // 8
-	fe_mul(z9, a, z);    // 9
-	fe_mul(z11, z9, z2); // 11
-	fe_sq(a, z11);       // 22
-	fe_mul(a, a, z9);    // 2^5 - 1
-	fe_sq_n(b, a, 5);
-	fe_mul(b, b, a); // 2^10 - 1
-	fe_sq_n(c, b, 10);
-	fe_mul(c, c, b); // 2^20 - 1
-	fe_sq_n(a, c, 20);
-	fe_mul(a, a, c); // 2^40 - 1
-	fe_sq_n(a, a, 10);
-	fe_mul(a, a, b); // 2^50 - 1
-	fe_sq_n(b, a, 50);
-	fe_mul(b, b, a); // 2^100 - 1
-	fe_sq_n(c, b, 100);
-	fe_mul(c, c, b); // 2^200 - 1
-	fe_sq_n(c, c, 50);
-	fe_mul(c, c, a);     // 2^250 - 1
-	fe_sq_n(c, c, 5);    // 2^255 - 32
-	fe_mul(out, c, z11); // 2^255 - 21
-}
-
 // The canonical encoding of a carried element h (value below 2^255 + 2^43, so below 2p): q is
 // floor((h + 19) / 2^255), 1 exactly when h >= p, and h + 19q with bit 255 dropped is h - qp.
 static void fe_store(uint8_t s[32], const fe f) {
@@ -210,6 +343,35 @@ static void fe_cswap(fe f, fe g, uint32_t swap) {
 		f[i] ^= x;
 		g[i] ^= x;
 	}
+}
+#endif
+
+// z^(p - 2) = 1/z (0 for 0), p - 2 = 2^255 - 21, by the chain through z^(2^k - 1) for k = 5, 10,
+// 20, 40, 50, 100, 200 and 250: 254 squarings and 11 multiplications whatever z is.
+static void fe_invert(fe out, const fe z) {
+	fe z2, z9, z11, a, b, c;
+	fe_sq(z2, z);        // 2
+	fe_sq_n(a, z2, 2);   // 8
+	fe_mul(z9, a, z);    // 9
+	fe_mul(z11, z9, z2); // 11
+	fe_sq(a, z11);       // 22
+	fe_mul(a, a, z9);    // 2^5 - 1
+	fe_sq_n(b, a, 5);
+	fe_mul(b, b, a); // 2^10 - 1
+	fe_sq_n(c, b, 10);
+	fe_mul(c, c, b); // 2^20 - 1
+	fe_sq_n(a, c, 20);
+	fe_mul(a, a, c); // 2^40 - 1
+	fe_sq_n(a, a, 10);
+	fe_mul(a, a, b); // 2^50 - 1
+	fe_sq_n(b, a, 50);
+	fe_mul(b, b, a); // 2^100 - 1
+	fe_sq_n(c, b, 100);
+	fe_mul(c, c, b); // 2^200 - 1
+	fe_sq_n(c, c, 50);
+	fe_mul(c, c, a);     // 2^250 - 1
+	fe_sq_n(c, c, 5);    // 2^255 - 32
+	fe_mul(out, c, z11); // 2^255 - 21
 }
 
 static void wipe(void *p, size_t n) {

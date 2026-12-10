@@ -9,6 +9,9 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <link.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <pty.h>
 #include <sched.h>
@@ -26,6 +29,7 @@
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -183,16 +187,18 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	struct iovec iov[HW_SYS_BATCH_MAX];
 	sys_cmsg_int ctl[HW_SYS_BATCH_MAX];
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
-	memset(mm, 0, n * sizeof(mm[0]));
 	for (size_t i = 0; i < n; i++) {
 		iov[i].iov_base = d[i].buf;
 		iov[i].iov_len = d[i].cap;
-		mm[i].msg_hdr.msg_name = &d[i].addr;
-		mm[i].msg_hdr.msg_namelen = sizeof(d[i].addr);
-		mm[i].msg_hdr.msg_iov = &iov[i];
-		mm[i].msg_hdr.msg_iovlen = 1;
-		mm[i].msg_hdr.msg_control = ctl[i].buf;
-		mm[i].msg_hdr.msg_controllen = sizeof(ctl[i].buf);
+		struct msghdr *mh = &mm[i].msg_hdr;
+		mh->msg_name = &d[i].addr;
+		mh->msg_namelen = sizeof(d[i].addr);
+		mh->msg_iov = &iov[i];
+		mh->msg_iovlen = 1;
+		mh->msg_control = ctl[i].buf;
+		mh->msg_controllen = sizeof(ctl[i].buf);
+		mh->msg_flags = 0;
+		mm[i].msg_len = 0;
 	}
 	int r;
 	do {
@@ -228,15 +234,55 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	return r;
 }
 
+int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
+	struct mmsghdr mm[HW_SYS_BATCH_MAX];
+	struct iovec iov[HW_SYS_BATCH_MAX];
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	for (size_t i = 0; i < n; i++) {
+		iov[i].iov_base = d[i].buf;
+		iov[i].iov_len = d[i].cap;
+		struct msghdr *mh = &mm[i].msg_hdr;
+		mh->msg_name = NULL;
+		mh->msg_namelen = 0;
+		mh->msg_iov = &iov[i];
+		mh->msg_iovlen = 1;
+		mh->msg_control = NULL;
+		mh->msg_controllen = 0;
+		mh->msg_flags = 0;
+		mm[i].msg_len = 0;
+	}
+	int r;
+	do {
+		r = recvmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT, NULL);
+	} while (r < 0 && errno == EINTR);
+	for (int i = 0; i < r; i++) {
+		d[i].len = (mm[i].msg_hdr.msg_flags & MSG_TRUNC) ? 0 : mm[i].msg_len;
+		d[i].segment = d[i].len;
+		d[i].addr_len = 0;
+	}
+	return r;
+}
+
 // How many datagrams from d[0] the kernel may take as one write: the same address, the same
 // length, and the last of them no longer than the others, up to one that starts a run of its own;
 // one that goes alone, by itself.
+static inline int dgram_addr_eq(const hw_sys_dgram *a, const hw_sys_dgram *b) {
+	if (a->addr_len != b->addr_len) return 0;
+	if (a->addr_len == 0) return 1;
+	if (a->addr.ss_family != b->addr.ss_family) return 0;
+	if (a->addr.ss_family == AF_INET) {
+		const struct sockaddr_in *x = (const struct sockaddr_in *)&a->addr;
+		const struct sockaddr_in *y = (const struct sockaddr_in *)&b->addr;
+		return x->sin_port == y->sin_port && x->sin_addr.s_addr == y->sin_addr.s_addr;
+	}
+	return memcmp(&a->addr, &b->addr, a->addr_len) == 0;
+}
+
 static size_t gso_run(const hw_sys_dgram *d, size_t n) {
 	size_t seg = d[0].len, total = seg, k = 1;
 	if (d[0].alone) return 1;
 	while (k < n && k < GSO_SEGMENTS_MAX && !d[k].alone && !d[k].run_start && d[k].len <= seg && d[k].len > 0 &&
-	       total + d[k].len <= GSO_BYTES_MAX && d[k].addr_len == d[0].addr_len &&
-	       memcmp(&d[k].addr, &d[0].addr, d[0].addr_len) == 0) {
+	       total + d[k].len <= GSO_BYTES_MAX && dgram_addr_eq(&d[k], &d[0])) {
 		total += d[k].len;
 		k++;
 		if (d[k - 1].len < seg) break; // a shorter one ends the run
@@ -250,7 +296,6 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 	sys_cmsg_u16 ctl[HW_SYS_BATCH_MAX];
 	size_t count[HW_SYS_BATCH_MAX]; // datagrams in each message
 	size_t nmsg = 0;
-	memset(mm, 0, n * sizeof(mm[0]));
 	for (size_t i = 0; i < n;) {
 		size_t k = gso && d[i].len > 0 ? gso_run(d + i, n - i) : 1;
 		struct msghdr *mh = &mm[nmsg].msg_hdr;
@@ -262,6 +307,8 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 		mh->msg_iovlen = k;
 		mh->msg_name = d[i].addr_len ? (void *)(uintptr_t)&d[i].addr : NULL; // sendmmsg does not write it
 		mh->msg_namelen = d[i].addr_len;
+		mh->msg_flags = 0;
+		mm[nmsg].msg_len = 0;
 		if (k > 1) {
 			mh->msg_control = ctl[nmsg].buf;
 			mh->msg_controllen = sizeof(ctl[nmsg].buf);
@@ -271,6 +318,9 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 			cm->cmsg_len = CMSG_LEN(sizeof(uint16_t));
 			uint16_t seg = (uint16_t)d[i].len;
 			memcpy(CMSG_DATA(cm), &seg, sizeof(seg));
+		} else {
+			mh->msg_control = NULL;
+			mh->msg_controllen = 0;
 		}
 		count[nmsg++] = k;
 		i += k;
@@ -568,17 +618,17 @@ void *hw_sys_thread_begin(const char *name) {
 	}
 	if (!atomic_load(&g_crash_on)) return NULL;
 	crash_stack *cs = malloc(sizeof(*cs));
-	void *mem = malloc(CRASH_ALT_STACK);
-	if (!cs || !mem) {
+	void *mem = mmap(NULL, CRASH_ALT_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (!cs || mem == MAP_FAILED) {
 		free(cs);
-		free(mem);
+		if (mem != MAP_FAILED) munmap(mem, CRASH_ALT_STACK);
 		return NULL;
 	}
 	memset(&cs->mine, 0, sizeof(cs->mine));
 	cs->mine.ss_sp = mem;
 	cs->mine.ss_size = CRASH_ALT_STACK;
 	if (sigaltstack(&cs->mine, &cs->old) != 0) {
-		free(mem);
+		munmap(mem, CRASH_ALT_STACK);
 		free(cs);
 		return NULL;
 	}
@@ -591,7 +641,7 @@ void hw_sys_thread_end(void *stack) {
 	// Whatever was there before, a sanitizer's included (which it unmaps when the thread ends),
 	// or none (SS_DISABLE in the old flags).
 	sigaltstack(&cs->old, NULL);
-	free(cs->mine.ss_sp);
+	munmap(cs->mine.ss_sp, CRASH_ALT_STACK);
 	free(cs);
 }
 
@@ -917,3 +967,13 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 	}
 	return 0;
 }
+
+#ifdef __GLIBC__
+// Cap glibc malloc arenas so multi-worker + resolver + curl threads do not bloat virtual memory
+// and RSS with up to 8*NCPU arenas. Respect an explicit MALLOC_ARENA_MAX environment override.
+__attribute__((constructor)) static void hw_sys_glibc_tune(void) {
+	if (!getenv("MALLOC_ARENA_MAX")) {
+		(void)mallopt(M_ARENA_MAX, 4);
+	}
+}
+#endif

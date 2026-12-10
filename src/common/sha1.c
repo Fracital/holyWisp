@@ -4,13 +4,14 @@
  */
 #include "holywisp/sha1.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 static uint32_t rol(uint32_t v, int bits) {
 	return (v << bits) | (v >> (32 - bits));
 }
 
-static void sha1_block(uint32_t h[5], const uint8_t block[64]) {
+static void sha1_block_scalar(uint32_t h[5], const uint8_t block[64]) {
 	uint32_t w[80];
 	for (int i = 0; i < 16; i++) {
 		w[i] = (uint32_t)block[i * 4] << 24 | (uint32_t)block[i * 4 + 1] << 16 | (uint32_t)block[i * 4 + 2] << 8 |
@@ -48,24 +49,277 @@ static void sha1_block(uint32_t h[5], const uint8_t block[64]) {
 	h[4] += e;
 }
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+
+static int cpu_has_sha1_ni(void) {
+	unsigned a, b, c, d;
+	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSE4_1)) return 0;
+	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	return (b & bit_SHA) != 0;
+}
+
+static _Atomic int g_sha1_ni = -1;
+
+static int use_sha1_ni(void) {
+	int v = atomic_load_explicit(&g_sha1_ni, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_sha1_ni();
+		atomic_store_explicit(&g_sha1_ni, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+__attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	const __m128i shuf = _mm_set_epi64x(0x0001020304050607LL, 0x08090a0b0c0d0e0fLL);
+	__m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(const void *)h), 0x1b);
+	__m128i e0 = _mm_set_epi32((int)h[4], 0, 0, 0);
+
+	while (blocks--) {
+		__m128i abcd_save = abcd;
+		__m128i e0_save = e0;
+
+		__m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 0)), shuf);
+		__m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 16)), shuf);
+		__m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 32)), shuf);
+		__m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 48)), shuf);
+		p += 64;
+
+		e0 = _mm_add_epi32(e0, msg0);
+		__m128i e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg1);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+		msg0 = _mm_sha1msg1_epu32(msg0, msg1);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg2);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+		msg1 = _mm_sha1msg1_epu32(msg1, msg2);
+		msg0 = _mm_xor_si128(msg0, msg2);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg3);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+		msg2 = _mm_sha1msg1_epu32(msg2, msg3);
+		msg1 = _mm_xor_si128(msg1, msg3);
+		msg0 = _mm_sha1msg2_epu32(msg0, msg3);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg0);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+		msg3 = _mm_sha1msg1_epu32(msg3, msg0);
+		msg2 = _mm_xor_si128(msg2, msg0);
+		msg1 = _mm_sha1msg2_epu32(msg1, msg0);
+
+		// Rounds 20..39
+		e1 = _mm_sha1nexte_epu32(e1, msg1);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+		msg0 = _mm_sha1msg1_epu32(msg0, msg1);
+		msg3 = _mm_xor_si128(msg3, msg1);
+		msg2 = _mm_sha1msg2_epu32(msg2, msg1);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg2);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+		msg1 = _mm_sha1msg1_epu32(msg1, msg2);
+		msg0 = _mm_xor_si128(msg0, msg2);
+		msg3 = _mm_sha1msg2_epu32(msg3, msg2);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg3);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+		msg2 = _mm_sha1msg1_epu32(msg2, msg3);
+		msg1 = _mm_xor_si128(msg1, msg3);
+		msg0 = _mm_sha1msg2_epu32(msg0, msg3);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg0);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+		msg3 = _mm_sha1msg1_epu32(msg3, msg0);
+		msg2 = _mm_xor_si128(msg2, msg0);
+		msg1 = _mm_sha1msg2_epu32(msg1, msg0);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg1);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+		msg0 = _mm_sha1msg1_epu32(msg0, msg1);
+		msg3 = _mm_xor_si128(msg3, msg1);
+		msg2 = _mm_sha1msg2_epu32(msg2, msg1);
+
+		// Rounds 40..59
+		e0 = _mm_sha1nexte_epu32(e0, msg2);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+		msg1 = _mm_sha1msg1_epu32(msg1, msg2);
+		msg0 = _mm_xor_si128(msg0, msg2);
+		msg3 = _mm_sha1msg2_epu32(msg3, msg2);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg3);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+		msg2 = _mm_sha1msg1_epu32(msg2, msg3);
+		msg1 = _mm_xor_si128(msg1, msg3);
+		msg0 = _mm_sha1msg2_epu32(msg0, msg3);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg0);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+		msg3 = _mm_sha1msg1_epu32(msg3, msg0);
+		msg2 = _mm_xor_si128(msg2, msg0);
+		msg1 = _mm_sha1msg2_epu32(msg1, msg0);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg1);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+		msg0 = _mm_sha1msg1_epu32(msg0, msg1);
+		msg3 = _mm_xor_si128(msg3, msg1);
+		msg2 = _mm_sha1msg2_epu32(msg2, msg1);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg2);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+		msg1 = _mm_sha1msg1_epu32(msg1, msg2);
+		msg0 = _mm_xor_si128(msg0, msg2);
+		msg3 = _mm_sha1msg2_epu32(msg3, msg2);
+
+		// Rounds 60..79
+		e1 = _mm_sha1nexte_epu32(e1, msg3);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+		msg2 = _mm_sha1msg1_epu32(msg2, msg3);
+		msg1 = _mm_xor_si128(msg1, msg3);
+		msg0 = _mm_sha1msg2_epu32(msg0, msg3);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg0);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+		msg3 = _mm_sha1msg1_epu32(msg3, msg0);
+		msg2 = _mm_xor_si128(msg2, msg0);
+		msg1 = _mm_sha1msg2_epu32(msg1, msg0);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg1);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+		msg3 = _mm_xor_si128(msg3, msg1);
+		msg2 = _mm_sha1msg2_epu32(msg2, msg1);
+
+		e0 = _mm_sha1nexte_epu32(e0, msg2);
+		e1 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+		msg3 = _mm_sha1msg2_epu32(msg3, msg2);
+
+		e1 = _mm_sha1nexte_epu32(e1, msg3);
+		e0 = abcd;
+		abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+		e0 = _mm_sha1nexte_epu32(e0, e0_save);
+		abcd = _mm_add_epi32(abcd, abcd_save);
+	}
+	_mm_storeu_si128((__m128i *)(void *)h, _mm_shuffle_epi32(abcd, 0x1b));
+	h[4] = (uint32_t)_mm_extract_epi32(e0, 3);
+}
+
+static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	if (use_sha1_ni()) {
+		sha1_blocks_shani(h, p, blocks);
+		return;
+	}
+	while (blocks--) {
+		sha1_block_scalar(h, p);
+		p += 64;
+	}
+}
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
+#include <arm_neon.h>
+
+static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	const uint32x4_t k0 = vdupq_n_u32(0x5A827999u);
+	const uint32x4_t k1 = vdupq_n_u32(0x6ED9EBA1u);
+	const uint32x4_t k2 = vdupq_n_u32(0x8F1BBCDCu);
+	const uint32x4_t k3 = vdupq_n_u32(0xCA62C1D6u);
+	uint32x4_t abcd = vld1q_u32(h);
+	uint32_t e0 = h[4];
+
+	while (blocks--) {
+		uint32x4_t abcd_save = abcd;
+		uint32_t e0_save = e0;
+		uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 0)));
+		uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
+		uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32)));
+		uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)));
+		p += 64;
+		uint32x4_t t;
+		uint32_t e1;
+
+#define ARM_SHA1_R(op, kv, mA, mB, mC, mD, update)                     \
+	do {                                                               \
+		t = vaddq_u32(mA, kv);                                         \
+		e1 = vsha1h_u32(vgetq_lane_u32(abcd, 0));                      \
+		abcd = op(abcd, e0, t);                                        \
+		e0 = e1;                                                       \
+		if (update) mA = vsha1su1q_u32(vsha1su0q_u32(mA, mB, mC), mD); \
+	} while (0)
+		ARM_SHA1_R(vsha1cq_u32, k0, m0, m1, m2, m3, 1);
+		ARM_SHA1_R(vsha1cq_u32, k0, m1, m2, m3, m0, 1);
+		ARM_SHA1_R(vsha1cq_u32, k0, m2, m3, m0, m1, 1);
+		ARM_SHA1_R(vsha1cq_u32, k0, m3, m0, m1, m2, 1);
+		ARM_SHA1_R(vsha1cq_u32, k0, m0, m1, m2, m3, 1);
+
+		ARM_SHA1_R(vsha1pq_u32, k1, m1, m2, m3, m0, 1);
+		ARM_SHA1_R(vsha1pq_u32, k1, m2, m3, m0, m1, 1);
+		ARM_SHA1_R(vsha1pq_u32, k1, m3, m0, m1, m2, 1);
+		ARM_SHA1_R(vsha1pq_u32, k1, m0, m1, m2, m3, 1);
+		ARM_SHA1_R(vsha1pq_u32, k1, m1, m2, m3, m0, 1);
+
+		ARM_SHA1_R(vsha1mq_u32, k2, m2, m3, m0, m1, 1);
+		ARM_SHA1_R(vsha1mq_u32, k2, m3, m0, m1, m2, 1);
+		ARM_SHA1_R(vsha1mq_u32, k2, m0, m1, m2, m3, 1);
+		ARM_SHA1_R(vsha1mq_u32, k2, m1, m2, m3, m0, 1);
+		ARM_SHA1_R(vsha1mq_u32, k2, m2, m3, m0, m1, 1);
+
+		ARM_SHA1_R(vsha1pq_u32, k3, m3, m0, m1, m2, 1);
+		ARM_SHA1_R(vsha1pq_u32, k3, m0, m1, m2, m3, 0);
+		ARM_SHA1_R(vsha1pq_u32, k3, m1, m2, m3, m0, 0);
+		ARM_SHA1_R(vsha1pq_u32, k3, m2, m3, m0, m1, 0);
+		ARM_SHA1_R(vsha1pq_u32, k3, m3, m0, m1, m2, 0);
+#undef ARM_SHA1_R
+		abcd = vaddq_u32(abcd, abcd_save);
+		e0 += e0_save;
+	}
+	vst1q_u32(h, abcd);
+	h[4] = e0;
+}
+#else
+static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
+	while (blocks--) {
+		sha1_block_scalar(h, p);
+		p += 64;
+	}
+}
+#endif
+
 void hw_sha1(const void *data, size_t len, uint8_t out[HW_SHA1_LEN]) {
 	uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
 	const uint8_t *p = data;
-	size_t remaining = len;
-	while (remaining >= 64) {
-		sha1_block(h, p);
-		p += 64;
-		remaining -= 64;
+	size_t blocks = len / 64;
+	if (blocks) {
+		sha1_blocks(h, p, blocks);
+		p += blocks * 64;
 	}
+	size_t remaining = len - blocks * 64;
 	uint8_t tail[128];
 	memset(tail, 0, sizeof(tail));
-	memcpy(tail, p, remaining);
+	if (remaining) memcpy(tail, p, remaining);
 	tail[remaining] = 0x80;
 	size_t tail_len = remaining + 1 <= 56 ? 64 : 128;
 	uint64_t bits = (uint64_t)len * 8;
 	for (int i = 0; i < 8; i++) tail[tail_len - 1 - i] = (uint8_t)(bits >> (8 * i));
-	sha1_block(h, tail);
-	if (tail_len == 128) sha1_block(h, tail + 64);
+	sha1_blocks(h, tail, tail_len / 64);
 	for (int i = 0; i < 5; i++) {
 		out[i * 4] = (uint8_t)(h[i] >> 24);
 		out[i * 4 + 1] = (uint8_t)(h[i] >> 16);

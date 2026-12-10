@@ -79,10 +79,20 @@ int hw_poller_open(void) {
 	return kq;
 }
 
+void hw_poller_forget(int poller, int fd, unsigned events) {
+	(void)poller;
+	(void)fd;
+	(void)events;
+}
+
 unsigned hw_poller_resolution_us(void) {
 	// A timer of microseconds without leeway, or else kevent's timeout, which Darwin may end up to a
 	// millisecond late on an ordinary thread (above).
 	return timer_off() ? 1000 : 1;
+}
+
+int hw_poller_connect_error_event(void) {
+	return 0;
 }
 
 int hw_poller_wake_open(int fds[2]) {

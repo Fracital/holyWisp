@@ -20,6 +20,7 @@
 #include "holywisp/reputation.h"
 #include "holywisp/server.h"
 #include "holywisp/smap.h"
+#include "holywisp/sys.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -144,6 +145,15 @@ typedef struct hw_worker_stats {
 		_Atomic uint64_t tcp_streams, tcp_connect_failed, udp_streams;
 		hw_whist tcp_connect, tcp_first, udp_first;
 	} tun[HW_WARP_MAX_TUNNELS];
+	// Hot stream/session counters kept per worker (zero cross-core lock xadd contention on
+	// high-throughput / multi-socket servers; summed on /stats read).
+	_Atomic uint64_t streams_opened, streams_closed;
+	_Atomic uint64_t tcp_proxied, tcp_direct;
+	_Atomic uint64_t udp_warp_marked, udp_warp_direct, udp_warp_refused, udp_warp_bypassed;
+	_Atomic uint64_t tcp_warp_marked, tcp_warp_direct, tcp_warp_refused, tcp_warp_bypassed;
+	_Atomic uint64_t wt_sessions_opened, wt_sessions_closed;
+	_Atomic uint64_t wt_handshakes_started, wt_handshakes_done;
+	_Atomic uint64_t wt_dropped;
 	// WebTransport sessions that have ended on this worker, and what QUIC counted over their lives
 	// (folded in at the end, so a long session shows only once it is over). srtt_us is the sum of
 	// each one's last smoothed RTT.
@@ -154,7 +164,7 @@ typedef struct hw_worker_stats {
 } hw_worker_stats;
 
 typedef struct hw_worker {
-	hw_server *server;
+	_Alignas(64) hw_server *server;
 	hw_loop *loop;
 	int listen_fd;
 	int index;
@@ -203,13 +213,15 @@ typedef struct hw_worker {
 	// 63 is DRAINED: drain sets it with the same word's 0->DRAIN_BIT CAS, so a reservation and a
 	// drain cannot both win. The inbox holds connections another worker accepted or re-homed for
 	// this one until this loop takes them; nothing else of a worker is touched from outside it.
-	_Atomic uint64_t placement;
+	// Placement and inbox live on their own 64-byte cache line because other workers CAS placement
+	// and lock inbox_lock on accept/re-home, isolating them from this worker's hot loop fields.
+	_Alignas(64) _Atomic uint64_t placement;
 	pthread_mutex_t inbox_lock;
 	struct hw_handoff *inbox;
 	// Liveness (hw_server_stats_workers). The heartbeat (server.c, HEARTBEAT_MS) writes the first
 	// three from this worker's loop and anyone reads them: when it last ran, and what conn_tally
 	// counted then. A loop stuck in a callback stops writing beat_ms, and its age grows.
-	_Atomic uint64_t beat_ms;
+	_Alignas(64) _Atomic uint64_t beat_ms;
 	_Atomic uint64_t beat_streams;
 	_Atomic uint64_t beat_queued;
 	_Atomic int state;     // enum hw_worker_state
@@ -224,9 +236,19 @@ typedef struct hw_worker {
 	uint64_t pipe_warn_ms; // rate limit for refused relay pipe INFO (O2)
 	size_t frame_max;      // payload cap of a DATA packet toward a WebSocket client (beat_cb)
 	hw_timer *drain_tmr;   // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
-	wt_worker *wt;         // NULL without webtransport
+	// Per-worker freelist pools for hw_stream and hw_stream_dial (owned exclusively by this
+	// worker's loop thread, drained in worker_destroy). Avoids malloc/free churn on high stream
+	// turnover while capping idle cached objects.
+	struct hw_stream *stream_pool;
+	int stream_pool_n;
+	struct hw_stream_dial *dial_pool;
+	int dial_pool_n;
+	wt_worker *wt; // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
+
+#define HW_STREAM_POOL_MAX 64
+#define HW_DIAL_POOL_MAX   32
 
 #define HW_WORKER_LOAD_ONE  UINT64_C(1)
 #define HW_WORKER_UDP_ONE   (UINT64_C(1) << 32)
@@ -466,7 +488,9 @@ typedef struct hw_conn {
 	size_t pipe_bytes; // sum of the marks' n: what backpressure counts besides wbuf
 	hw_buf frag;       // reassembly of a fragmented binary message
 	int frag_active;
-	hw_map streams;  // stream_id -> hw_stream
+	hw_map streams; // stream_id -> hw_stream
+	struct hw_stream *last_stream;
+	uint32_t last_stream_id;
 	hw_smap sigdets; // "ip:port" -> hw_sigdet (SYN-flood signature per destination)
 	int is_v2;
 	int handshake_done; // v2: client INFO received; v1: always
@@ -572,84 +596,99 @@ enum proxy_phase {
 	PROXY_PHASE_CONNECT       // SOCKS5: waiting for the reply; HTTP: waiting for the status
 };
 
-// One relayed TCP, UDP or PTY stream. Owned by its connection's loop thread.
-typedef struct hw_stream {
-	hw_conn *conn;
-	uint32_t id;
-	uint8_t type; // HW_STREAM_TCP / HW_STREAM_UDP / HW_STREAM_TERM
-	enum stream_state state;
-	int fd;
-	hw_buf out;         // toward the remote; UDP entries are [u32 len][datagram]
-	uint32_t remaining; // DATA packets left before we owe the client a CONTINUE
-	int continue_due;   // the window closed while `out` still had bytes queued
-	size_t out_slack;   // bytes `out` may hold past stream-queue-max: a confirm's window (stream_connected)
-	uint64_t up_epoch;  // the period it last spent a window in (conn_window), 0 for never
-	int up_held;        // counted in conn->up_held instead: its refill waits for `out` to drain
-	size_t pkt_avg;     // running average DATA payload on this stream, 0 until the first
-	int batched;        // entries this stream holds in its worker's ingress batch
-	int bulk;           // the remote delivers full reads: relay through the pipe (conn_splice_data)
-	int bulk_miss;      // consecutive small splices; enough of them end bulk mode
-	int parked;         // reads stopped until the queue has taken enough of the stream's pipe to read again
-	hw_spipe *pipe;     // opened when the stream goes bulk, given back when it leaves or idles
-	int pipe_used;      // the pipe was filled since the last sweep (conn_sweep_pipes)
-	int read_armed;
-	int detached;    // hung up while reads were paused: off the loop until they resume
-	int heard;       // the remote has sent something since the client last did
-	int syn_held;    // holds one of server->in_flight_syns
-	int syn_ip_held; // ... and one of server->syns_per_ip for the client's IP
-	uint8_t denied;  // close reason of the last address policy refused (dest_policy), 0 for none
-	hw_resolve_req *resolve;
-	hw_timer *connect_timer;
+// Cold dial, proxy-handshake and transparent-HTTP state for a stream. Allocated when a stream is
+// created and recycled back to its worker's dial_pool as soon as a TCP/UDP/TERM stream finishes
+// connecting (stream_connected), keeping live open hw_stream objects compact (~240 bytes instead
+// of ~1.75 KiB). HW_STREAM_HTTP keeps it until stream_close.
+typedef struct hw_stream_dial {
+	struct hw_stream_dial *pool_next; // freelist link while in worker->dial_pool
 	struct sockaddr_storage addrs[HW_STREAM_MAX_ADDRS];
 	socklen_t addr_lens[HW_STREAM_MAX_ADDRS];
 	int naddrs;
 	int addr_idx;
 	char dest[HW_IP_STR_LEN + 8]; // "ip:port" of the address being tried
 	char host[256];
-	int literal_host; // host is an IP literal: a proxy gets the address, not a name
-	int via_proxy;    // TCP through the proxy (decided once the addresses are known, begin_dial)
-	uint16_t port;
-	// Upstream proxy handshake.
-	enum proxy_phase proxy_phase;
-	hw_buf pin;
-	// Twisp.
-	pid_t pid;
-	// Transparent HTTP/S (HW_STREAM_HTTP).
-	hw_thttp_req *thttp_req;
 	char thttp_ip[HW_IP_STR_LEN];
-	int thttp_head_seen;
-	int thttp_req_done;
-	int lane;      // WebTransport: the lane its CONNECT came on, which every packet of it goes on
-	size_t rcvbuf; // UDP: the receive buffer it asked for, counted in conn->udp_rcvbuf (udp-recv-buffer)
+	uint8_t literal_host; // host is an IP literal: a proxy gets the address, not a name
+	enum proxy_phase proxy_phase;
+	hw_buf pin; // upstream proxy handshake / transparent HTTP TLV ingress buffer
+} hw_stream_dial;
+
+// One relayed TCP, UDP or PTY stream. Owned by its connection's loop thread.
+// Hot data-path fields sit in the first two cache lines; cold dial/proxy fields live in `dial`.
+typedef struct hw_stream {
+	hw_conn *conn;
+	hw_spipe *pipe; // opened when the stream goes bulk, given back when it leaves or idles
+	uint32_t id;
+	int fd;
+	int lane;           // WebTransport: the lane its CONNECT came on, which every packet of it goes on
+	uint32_t remaining; // DATA packets left before we owe the client a CONTINUE
+	int batched;        // entries this stream holds in its worker's ingress batch
+	uint16_t port;
+	uint8_t type;            // HW_STREAM_TCP / HW_STREAM_UDP / HW_STREAM_TERM / HW_STREAM_HTTP
+	uint8_t state;           // enum stream_state
+	uint8_t read_armed;      // remote read events currently armed on the loop
+	uint8_t bulk;            // the remote delivers full reads: relay through the pipe (conn_splice_data)
+	uint8_t bulk_miss;       // consecutive small splices; enough of them end bulk mode
+	uint8_t parked;          // reads stopped until the queue has taken enough of the stream's pipe to read again
+	uint8_t pipe_used;       // the pipe was filled since the last sweep (conn_sweep_pipes)
+	uint8_t detached;        // hung up while reads were paused: off the loop until they resume
+	uint8_t heard;           // the remote has sent something since the client last did
+	uint8_t continue_due;    // the window closed while `out` still had bytes queued
+	uint8_t up_held;         // counted in conn->up_held instead: its refill waits for `out` to drain
+	uint8_t via_proxy;       // TCP through the proxy (decided once the addresses are known, begin_dial)
+	uint8_t syn_held;        // holds one of server->in_flight_syns
+	uint8_t syn_ip_held;     // ... and one of server->syns_per_ip for the client's IP
+	uint8_t denied;          // close reason of the last address policy refused (dest_policy), 0 for none
+	uint8_t timed;           // STREAM_TIMED_*
+	uint8_t warp_slot;       // udp-warp-marks tunnel index + 1 (0: none)
+	uint8_t ka_list;         // see ka_prev
+	uint8_t thttp_head_seen; // HW_STREAM_HTTP: REQ_HEAD already processed
+	uint8_t thttp_req_done;  // HW_STREAM_HTTP: request body complete
+	uint8_t udp_burst;       // UDP: 1 when receiving bursts (use recvmmsg batch), 0 for single-dgram zero-copy recv
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
 	// lets it have (raised by CREDIT, never lowered). UINT64_MAX for a stream that is not counted
 	// (UDP, or credit off), which therefore never reaches it.
 	uint64_t credit_sent;
 	uint64_t credit_limit;
-	// Timing for /stats: when the phase being timed began (resolve, dial, open or the client's
-	// first DATA, hw_now_us), which of the client's first DATA and the remote's first byte have been
-	// seen (STREAM_TIMED_*), and the udp-warp-marks tunnel the socket is marked for, plus one (0:
-	// none).
-	uint64_t t_us;
-	uint8_t timed;
-	uint8_t warp_slot;
-	uint8_t ka_list; // see ka_prev
 	// Upload credit: DATA payload bytes the client has sent on the stream, and the most it may
 	// have sent (raised by the server's UPLOAD_CREDIT, never lowered). up_limit 0: the stream is
 	// paced by CONTINUE's packet window instead (UDP, or upload credit off).
 	uint64_t up_recv;
 	uint64_t up_limit;
-	// On one of the worker's keepalive_new lists (ka_list - 1 says which, 0: none) until
-	// the sweep gives its socket keepalive.
-	struct hw_stream *ka_prev, *ka_next;
 	// Where its last frame toward the client ends in the connection's wbuf, in wsent's count (the
 	// mark's position for a spliced one): its refill CONTINUE goes ahead of the queue only once
 	// that has been sent (conn_send_continue).
 	uint64_t q_end;
+	uint64_t up_epoch; // the period it last spent a window in (conn_window), 0 for never
+	size_t out_slack;  // bytes `out` may hold past stream-queue-max: a confirm's window (stream_connected)
+	size_t pkt_avg;    // running average DATA payload on this stream, 0 until the first
+	hw_buf out;        // toward the remote; UDP entries are [u32 len][datagram]
+	uint64_t t_us;     // when the phase being timed began (resolve, dial, open or client's first DATA)
+	size_t rcvbuf;     // UDP: the receive buffer it asked for, counted in conn->udp_rcvbuf (udp-recv-buffer)
+	// On one of the worker's keepalive_new lists (ka_list - 1 says which, 0: none) until
+	// the sweep gives its socket keepalive. Also reused as the freelist link in worker->stream_pool.
+	struct hw_stream *ka_prev, *ka_next;
+	hw_stream_dial *dial; // NULL once connected (TCP/UDP/TERM)
+	hw_resolve_req *resolve;
+	hw_timer *connect_timer;
+	hw_thttp_req *thttp_req;
+	pid_t pid; // Twisp
 } hw_stream;
 
 #define STREAM_TIMED_DATA  1 // the client has sent DATA
 #define STREAM_TIMED_FIRST 2 // the remote's first byte is counted (or never will be: a terminal)
+
+// Fast stream lookup: 1-entry inline cache avoids hw_map_get hash probing on bursty DATA traffic.
+static inline hw_stream *conn_find_stream(hw_conn *c, uint32_t id) {
+	if (c->last_stream && c->last_stream_id == id) return c->last_stream;
+	hw_stream *s = hw_map_get(&c->streams, id);
+	if (s) {
+		c->last_stream = s;
+		c->last_stream_id = id;
+	}
+	return s;
+}
 
 // Stream credit spent: the stream may not read its remote until a CREDIT raises the limit.
 static inline int stream_credit_held(const hw_stream *s) {
@@ -765,6 +804,10 @@ void server_warp_refresh(hw_server *s, int running);
 int conn_send_packet(hw_conn *c, const uint8_t *packet, size_t len);
 // Queue a DATA packet for stream s with `len` payload bytes copied from `data`.
 int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len);
+int conn_send_data_batch(hw_conn *c, hw_stream *s, const hw_sys_dgram *d, int count);
+// Zero-copy recv directly from s->fd into c->wbuf behind a WS+Wisp DATA header (non-WT, max <= 65530).
+// Returns bytes read (> 0), 0 on EOF, -1 with errno on recv error, or -2 when caller should fall back.
+ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max);
 // Relay what the stream's remote has to read, at most max bytes (its credit; > 0), as one DATA
 // packet without copying it through user space. Returns the bytes relayed (> 0), 0 on remote EOF,
 // -1 with errno from the remote read (EAGAIN: nothing to read), -2 when the copying path (recv
@@ -882,6 +925,7 @@ int stream_connected(hw_stream *s);
 // Give keepalive to the TCP streams that opened before the previous sweep and are still open, and
 // start the next generation. From the worker's sweep timer; O(streams opened since).
 void stream_keepalive_sweep(hw_worker *w);
+void stream_pools_free(hw_worker *w);
 // Adopt an already-connected fd (a PTY master for Twisp): register it on the loop and open the
 // stream. Closes the stream on failure.
 void stream_adopt(hw_stream *s, int fd);

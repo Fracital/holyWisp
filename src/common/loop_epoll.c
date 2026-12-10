@@ -73,8 +73,16 @@ void hw_poller_del(int poller, int fd, unsigned events) {
 	epoll_ctl(poller, EPOLL_CTL_DEL, fd, NULL);
 }
 
+void hw_poller_forget(int poller, int fd, unsigned events) {
+	(void)poller;
+	(void)fd;
+	(void)events;
+}
+
 static int poller_epoll_wait(int poller, struct epoll_event *events, int max, int64_t timeout_us) {
-	if (timeout_us > 0 && !atomic_load_explicit(&g_pwait2_off, memory_order_relaxed)) {
+	// Only use epoll_pwait2 (timespec + kernel hrtimer) for sub-2ms microsecond waits; coarse
+	// millisecond waits (e.g. 500ms heartbeat) use cheaper epoll_wait.
+	if (timeout_us > 0 && timeout_us < 2000 && !atomic_load_explicit(&g_pwait2_off, memory_order_relaxed)) {
 		struct timespec ts = {.tv_sec = (time_t)(timeout_us / 1000000), .tv_nsec = (long)(timeout_us % 1000000) * 1000};
 		int n = (int)syscall(SYS_epoll_pwait2, poller, events, max, &ts, NULL, 0);
 		if (n >= 0 || (errno != ENOSYS && errno != EPERM)) return n;
@@ -99,4 +107,8 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 		out[i].events = ev;
 	}
 	return n;
+}
+
+int hw_poller_connect_error_event(void) {
+	return 1;
 }

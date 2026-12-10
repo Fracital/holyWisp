@@ -4,6 +4,7 @@
  */
 #include "holywisp/sha256.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 static const uint32_t SHA256_K[64] = {
@@ -21,7 +22,7 @@ static uint32_t rotr32(uint32_t x, unsigned n) {
 	return (x >> n) | (x << (32 - n));
 }
 
-static void sha256_block(hw_sha256_ctx *c, const uint8_t *p) {
+static void sha256_block_scalar(hw_sha256_ctx *c, const uint8_t *p) {
 	uint32_t w[64];
 	for (int i = 0; i < 16; i++) {
 		w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
@@ -59,6 +60,188 @@ static void sha256_block(hw_sha256_ctx *c, const uint8_t *p) {
 	c->h[7] += h;
 }
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+
+static int cpu_has_shani(void) {
+	unsigned a, b, c, d;
+	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSE4_1)) return 0;
+	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	return (b & bit_SHA) != 0;
+}
+
+static _Atomic int g_shani = -1;
+
+static int use_shani(void) {
+	int v = atomic_load_explicit(&g_shani, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_shani();
+		atomic_store_explicit(&g_shani, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+__attribute__((target("sha,sse4.1"))) static void sha256_blocks_shani(hw_sha256_ctx *c, const uint8_t *p,
+                                                                      size_t blocks) {
+	const __m128i bswap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+	__m128i tmp = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(const void *)&c->h[0]), 0xb1);
+	__m128i state1 = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(const void *)&c->h[4]), 0x1b);
+	__m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+	state1 = _mm_blend_epi16(state1, tmp, 0xf0);
+
+	while (blocks--) {
+		__m128i abef_save = state0;
+		__m128i cdgh_save = state1;
+
+		__m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 0)), bswap);
+		__m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 16)), bswap);
+		__m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 32)), bswap);
+		__m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 48)), bswap);
+		p += 64;
+
+		__m128i msg = _mm_add_epi32(msg0, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[0]));
+		state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+		msg = _mm_shuffle_epi32(msg, 0x0e);
+		state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+		msg = _mm_add_epi32(msg1, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[4]));
+		state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+		msg = _mm_shuffle_epi32(msg, 0x0e);
+		state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+		msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+		msg = _mm_add_epi32(msg2, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[8]));
+		state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+		msg = _mm_shuffle_epi32(msg, 0x0e);
+		state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+		msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+		msg = _mm_add_epi32(msg3, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[12]));
+		state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+		tmp = _mm_alignr_epi8(msg3, msg2, 4);
+		msg0 = _mm_add_epi32(msg0, tmp);
+		msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+		msg = _mm_shuffle_epi32(msg, 0x0e);
+		state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+		msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+		for (int r = 16; r < 64; r += 16) {
+			msg = _mm_add_epi32(msg0, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[r]));
+			state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+			tmp = _mm_alignr_epi8(msg0, msg3, 4);
+			msg1 = _mm_add_epi32(msg1, tmp);
+			msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+			msg = _mm_shuffle_epi32(msg, 0x0e);
+			state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+			msg3 = _mm_sha256msg1_epu32(msg3, msg0);
+
+			msg = _mm_add_epi32(msg1, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[r + 4]));
+			state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+			tmp = _mm_alignr_epi8(msg1, msg0, 4);
+			msg2 = _mm_add_epi32(msg2, tmp);
+			msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+			msg = _mm_shuffle_epi32(msg, 0x0e);
+			state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+			if (r < 48) msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+			msg = _mm_add_epi32(msg2, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[r + 8]));
+			state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+			tmp = _mm_alignr_epi8(msg2, msg1, 4);
+			msg3 = _mm_add_epi32(msg3, tmp);
+			msg3 = _mm_sha256msg2_epu32(msg3, msg2);
+			msg = _mm_shuffle_epi32(msg, 0x0e);
+			state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+			if (r < 48) msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+			msg = _mm_add_epi32(msg3, _mm_loadu_si128((const __m128i *)(const void *)&SHA256_K[r + 12]));
+			state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+			if (r < 48) {
+				tmp = _mm_alignr_epi8(msg3, msg2, 4);
+				msg0 = _mm_add_epi32(msg0, tmp);
+				msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+			}
+			msg = _mm_shuffle_epi32(msg, 0x0e);
+			state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+			if (r < 48) msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+		}
+
+		state0 = _mm_add_epi32(state0, abef_save);
+		state1 = _mm_add_epi32(state1, cdgh_save);
+	}
+
+	tmp = _mm_shuffle_epi32(state0, 0x1b);
+	state1 = _mm_shuffle_epi32(state1, 0xb1);
+	state0 = _mm_blend_epi16(tmp, state1, 0xf0);
+	state1 = _mm_alignr_epi8(state1, tmp, 8);
+	_mm_storeu_si128((__m128i *)(void *)&c->h[0], state0);
+	_mm_storeu_si128((__m128i *)(void *)&c->h[4], state1);
+}
+
+static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
+	if (use_shani()) {
+		sha256_blocks_shani(c, p, blocks);
+		return;
+	}
+	while (blocks--) {
+		sha256_block_scalar(c, p);
+		p += HW_SHA256_BLOCK;
+	}
+}
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+#include <arm_neon.h>
+
+static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
+	uint32x4_t state0 = vld1q_u32(&c->h[0]);
+	uint32x4_t state1 = vld1q_u32(&c->h[4]);
+	while (blocks--) {
+		uint32x4_t abcd = state0, efgh = state1;
+		uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 0)));
+		uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
+		uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32)));
+		uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)));
+		p += 64;
+		for (int r = 0; r < 64; r += 16) {
+			uint32x4_t t, s;
+			t = vaddq_u32(m0, vld1q_u32(&SHA256_K[r + 0]));
+			s = abcd;
+			abcd = vsha256hq_u32(abcd, efgh, t);
+			efgh = vsha256h2q_u32(efgh, s, t);
+			if (r < 48) m0 = vsha256su1q_u32(vsha256su0q_u32(m0, m1), m2, m3);
+
+			t = vaddq_u32(m1, vld1q_u32(&SHA256_K[r + 4]));
+			s = abcd;
+			abcd = vsha256hq_u32(abcd, efgh, t);
+			efgh = vsha256h2q_u32(efgh, s, t);
+			if (r < 48) m1 = vsha256su1q_u32(vsha256su0q_u32(m1, m2), m3, m0);
+
+			t = vaddq_u32(m2, vld1q_u32(&SHA256_K[r + 8]));
+			s = abcd;
+			abcd = vsha256hq_u32(abcd, efgh, t);
+			efgh = vsha256h2q_u32(efgh, s, t);
+			if (r < 48) m2 = vsha256su1q_u32(vsha256su0q_u32(m2, m3), m0, m1);
+
+			t = vaddq_u32(m3, vld1q_u32(&SHA256_K[r + 12]));
+			s = abcd;
+			abcd = vsha256hq_u32(abcd, efgh, t);
+			efgh = vsha256h2q_u32(efgh, s, t);
+			if (r < 48) m3 = vsha256su1q_u32(vsha256su0q_u32(m3, m0), m1, m2);
+		}
+		state0 = vaddq_u32(state0, abcd);
+		state1 = vaddq_u32(state1, efgh);
+	}
+	vst1q_u32(&c->h[0], state0);
+	vst1q_u32(&c->h[4], state1);
+}
+#else
+static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
+	while (blocks--) {
+		sha256_block_scalar(c, p);
+		p += HW_SHA256_BLOCK;
+	}
+}
+#endif
+
 void hw_sha256_init(hw_sha256_ctx *c) {
 	static const uint32_t iv[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
 	                               0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
@@ -78,10 +261,15 @@ void hw_sha256_update(hw_sha256_ctx *c, const void *data, size_t len) {
 		p += take;
 		len -= take;
 		if (c->n < HW_SHA256_BLOCK) return;
-		sha256_block(c, c->buf);
+		sha256_blocks(c, c->buf, 1);
 		c->n = 0;
 	}
-	for (; len >= HW_SHA256_BLOCK; p += HW_SHA256_BLOCK, len -= HW_SHA256_BLOCK) sha256_block(c, p);
+	if (len >= HW_SHA256_BLOCK) {
+		size_t blocks = len / HW_SHA256_BLOCK;
+		sha256_blocks(c, p, blocks);
+		p += blocks * HW_SHA256_BLOCK;
+		len -= blocks * HW_SHA256_BLOCK;
+	}
 	if (len) {
 		memcpy(c->buf, p, len);
 		c->n = len;

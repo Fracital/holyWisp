@@ -78,7 +78,7 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->dns_timeout_ms = 3000;
 	cfg->max_pending_lookups_per_ip = 128;
 	cfg->tcp_nodelay = 1;
-	cfg->tcp_quickack = 1;
+	cfg->tcp_quickack = 0;
 	cfg->listen_backlog = 1024;
 
 	// Flood protection on by default, matching wispurr's shipped numbers.
@@ -779,8 +779,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	pthread_mutex_init(&w->inbox_lock, NULL);
 	w->loop = hw_loop_new();
 	w->frame_max = HW_FRAME_MAX;
-	w->scratch = malloc(HW_READ_CHUNK);
-	if (!w->loop || !w->scratch) return -1;
+	if (!w->loop) return -1;
 	hw_loop_set_batch_end(w->loop, conn_batch_end, w);
 	hw_loop_set_busy_poll(w->loop, (unsigned)s->cfg.busy_poll_us);
 	// The first worker binds the address; the rest get a listener of their own for it.
@@ -886,6 +885,7 @@ static void worker_destroy(hw_worker *w) {
 	w->policy = NULL;
 	free(w->scratch);
 	free(w->udp_rx);
+	stream_pools_free(w);
 }
 
 // ---------------------------------------------------------------------------------- policy
@@ -912,13 +912,16 @@ static hw_policy *policy_from(const hw_server_config *cfg) {
 	hw_policy *p = calloc(1, sizeof(*p));
 	if (!p) return NULL;
 	atomic_init(&p->refs, 1);
-	p->allow_hosts = cfg->allow_hosts;
-	p->block_hosts = cfg->block_hosts;
+	// Skip copying empty hostlists (each is ~68 KiB) so calloc's demand-zero pages stay unfaulted.
+	if (cfg->allow_hosts.count) p->allow_hosts = cfg->allow_hosts;
+	if (cfg->block_hosts.count) p->block_hosts = cfg->block_hosts;
 	p->allow_ports = cfg->allow_ports;
 	p->block_ports = cfg->block_ports;
-	p->warp_bypass_hosts = cfg->warp_bypass_hosts;
-	p->transparent_domains = cfg->transparent_domains;
-	memcpy(p->allow_origins, cfg->allow_origins, sizeof(p->allow_origins));
+	if (cfg->warp_bypass_hosts.count) p->warp_bypass_hosts = cfg->warp_bypass_hosts;
+	if (cfg->transparent_domains.count) p->transparent_domains = cfg->transparent_domains;
+	if (cfg->allow_origin_count) {
+		memcpy(p->allow_origins, cfg->allow_origins, (size_t)cfg->allow_origin_count * sizeof(p->allow_origins[0]));
+	}
 	p->allow_origin_count = cfg->allow_origin_count;
 	return p;
 }
@@ -1736,13 +1739,29 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	out->ws_connections_total = atomic_load(&s->ws_connections_total);
 	out->ws_connections_active = atomic_load(&s->ws_connections_active);
 	out->http_replies = atomic_load(&s->http_replies);
-	out->streams_total = atomic_load(&s->streams_total);
-	out->streams_active = atomic_load(&s->streams_active);
 	out->worker_connections_min = UINT64_MAX;
+	uint64_t streams_closed = 0, wt_sessions_closed = 0, wt_hs_started = 0, wt_hs_done = 0;
 	for (int i = 0; i < s->nworkers; i++) {
 		out->bytes_in += atomic_load(&s->workers[i].bytes_in);
 		out->bytes_out += atomic_load(&s->workers[i].bytes_out);
 		const hw_worker_stats *ws = &s->workers[i].st;
+		out->streams_total += atomic_load_explicit(&ws->streams_opened, memory_order_relaxed);
+		streams_closed += atomic_load_explicit(&ws->streams_closed, memory_order_relaxed);
+		out->tcp_proxied += atomic_load_explicit(&ws->tcp_proxied, memory_order_relaxed);
+		out->tcp_direct += atomic_load_explicit(&ws->tcp_direct, memory_order_relaxed);
+		out->udp_warp_marked += atomic_load_explicit(&ws->udp_warp_marked, memory_order_relaxed);
+		out->udp_warp_direct += atomic_load_explicit(&ws->udp_warp_direct, memory_order_relaxed);
+		out->udp_warp_refused += atomic_load_explicit(&ws->udp_warp_refused, memory_order_relaxed);
+		out->udp_warp_bypassed += atomic_load_explicit(&ws->udp_warp_bypassed, memory_order_relaxed);
+		out->tcp_warp_marked += atomic_load_explicit(&ws->tcp_warp_marked, memory_order_relaxed);
+		out->tcp_warp_direct += atomic_load_explicit(&ws->tcp_warp_direct, memory_order_relaxed);
+		out->tcp_warp_refused += atomic_load_explicit(&ws->tcp_warp_refused, memory_order_relaxed);
+		out->tcp_warp_bypassed += atomic_load_explicit(&ws->tcp_warp_bypassed, memory_order_relaxed);
+		out->wt_sessions_total += atomic_load_explicit(&ws->wt_sessions_opened, memory_order_relaxed);
+		wt_sessions_closed += atomic_load_explicit(&ws->wt_sessions_closed, memory_order_relaxed);
+		wt_hs_started += atomic_load_explicit(&ws->wt_handshakes_started, memory_order_relaxed);
+		wt_hs_done += atomic_load_explicit(&ws->wt_handshakes_done, memory_order_relaxed);
+		out->wt_dropped += atomic_load_explicit(&ws->wt_dropped, memory_order_relaxed);
 		out->wt_quic_sessions += atomic_load(&ws->quic_sessions);
 		out->wt_quic_packets_sent += atomic_load(&ws->quic_packets_sent);
 		out->wt_quic_packets_received += atomic_load(&ws->quic_packets_received);
@@ -1794,26 +1813,28 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	out->throttled_lookups = atomic_load(&s->throttled_lookups);
 	out->queue_budget_held = hw_budget_held(s->queue_budget, NULL);
 	out->queue_budget_pauses = atomic_load(&s->queue_budget_pauses);
-	out->udp_warp_marked = atomic_load(&s->udp_warp_marked);
-	out->udp_warp_direct = atomic_load(&s->udp_warp_direct);
-	out->udp_warp_refused = atomic_load(&s->udp_warp_refused);
-	out->tcp_warp_marked = atomic_load(&s->tcp_warp_marked);
-	out->tcp_warp_direct = atomic_load(&s->tcp_warp_direct);
-	out->tcp_warp_refused = atomic_load(&s->tcp_warp_refused);
-	out->udp_warp_bypassed = atomic_load(&s->udp_warp_bypassed);
-	out->tcp_warp_bypassed = atomic_load(&s->tcp_warp_bypassed);
-	out->tcp_proxied = atomic_load(&s->tcp_proxied);
-	out->tcp_direct = atomic_load(&s->tcp_direct);
+	out->streams_active = out->streams_total > streams_closed ? out->streams_total - streams_closed : 0;
+	out->wt_sessions_active = out->wt_sessions_total > wt_sessions_closed ? out->wt_sessions_total - wt_sessions_closed
+	                                                                      : 0;
+	out->wt_handshakes = wt_hs_started > wt_hs_done ? wt_hs_started - wt_hs_done : 0;
+	out->udp_warp_marked += atomic_load(&s->udp_warp_marked);
+	out->udp_warp_direct += atomic_load(&s->udp_warp_direct);
+	out->udp_warp_refused += atomic_load(&s->udp_warp_refused);
+	out->tcp_warp_marked += atomic_load(&s->tcp_warp_marked);
+	out->tcp_warp_direct += atomic_load(&s->tcp_warp_direct);
+	out->tcp_warp_refused += atomic_load(&s->tcp_warp_refused);
+	out->udp_warp_bypassed += atomic_load(&s->udp_warp_bypassed);
+	out->tcp_warp_bypassed += atomic_load(&s->tcp_warp_bypassed);
+	out->tcp_proxied += atomic_load(&s->tcp_proxied);
+	out->tcp_direct += atomic_load(&s->tcp_direct);
 	out->syn_signatures = atomic_load(&s->syn_signatures);
 	out->ws_closed_violations = atomic_load(&s->ws_closed_violations);
 	out->auth_failures = atomic_load(&s->auth_failures);
 	out->dns_cache_entries = hw_dns_cache_count(s->dns_cache);
-	out->wt_sessions_total = atomic_load(&s->wt_sessions_total);
-	out->wt_sessions_active = atomic_load(&s->wt_sessions_active);
-	out->wt_handshakes = atomic_load(&s->wt_handshakes);
+	out->wt_sessions_total += atomic_load(&s->wt_sessions_total);
 	out->wt_retries = atomic_load(&s->wt_retries);
 	out->wt_refused_handshakes = atomic_load(&s->wt_refused_handshakes);
-	out->wt_dropped = atomic_load(&s->wt_dropped);
+	out->wt_dropped += atomic_load(&s->wt_dropped);
 	out->warp_state = atomic_load(&s->warp_stat_status);
 	int64_t mtime = atomic_load(&s->warp_stat_mtime);
 	out->warp_state_age_s = -1;
