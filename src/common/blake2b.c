@@ -112,10 +112,10 @@ __attribute__((target("avx512f,avx512vl,avx2"))) static void blake2b_compress_av
                                                                                        int last) {
 	uint64_t m[16];
 	memcpy(m, block, sizeof(m));
-	__m256i row0 = _mm256_loadu_si256((const __m256i *)(const void *)&ctx->h[0]);
-	__m256i row1 = _mm256_loadu_si256((const __m256i *)(const void *)&ctx->h[4]);
-	__m256i row2 = _mm256_loadu_si256((const __m256i *)(const void *)&BLAKE2B_IV[0]);
-	__m256i row3 = _mm256_loadu_si256((const __m256i *)(const void *)&BLAKE2B_IV[4]);
+	__m256i row0 = _mm256_loadu_si256((const __m256i *)&ctx->h[0]);
+	__m256i row1 = _mm256_loadu_si256((const __m256i *)&ctx->h[4]);
+	__m256i row2 = _mm256_loadu_si256((const __m256i *)&BLAKE2B_IV[0]);
+	__m256i row3 = _mm256_loadu_si256((const __m256i *)&BLAKE2B_IV[4]);
 	__m256i r0_save = row0, r1_save = row1;
 	row3 = _mm256_xor_si256(row3, _mm256_setr_epi64x((long long)ctx->t[0], (long long)ctx->t[1], last ? -1LL : 0LL, 0));
 
@@ -151,8 +151,8 @@ __attribute__((target("avx512f,avx512vl,avx2"))) static void blake2b_compress_av
 		row2 = _mm256_permute4x64_epi64(row2, 0x4e);
 		row3 = _mm256_permute4x64_epi64(row3, 0x39);
 	}
-	_mm256_storeu_si256((__m256i *)(void *)&ctx->h[0], _mm256_xor_si256(r0_save, _mm256_xor_si256(row0, row2)));
-	_mm256_storeu_si256((__m256i *)(void *)&ctx->h[4], _mm256_xor_si256(r1_save, _mm256_xor_si256(row1, row3)));
+	_mm256_storeu_si256((__m256i *)&ctx->h[0], _mm256_xor_si256(r0_save, _mm256_xor_si256(row0, row2)));
+	_mm256_storeu_si256((__m256i *)&ctx->h[4], _mm256_xor_si256(r1_save, _mm256_xor_si256(row1, row3)));
 }
 
 __attribute__((target("avx2"))) static void blake2b_compress_avx2(blake2b_ctx *ctx, const uint8_t block[128],
@@ -163,10 +163,10 @@ __attribute__((target("avx2"))) static void blake2b_compress_avx2(blake2b_ctx *c
 	                                     10, 11, 12, 13, 14, 15, 8, 9);
 	uint64_t m[16];
 	memcpy(m, block, sizeof(m));
-	__m256i row0 = _mm256_loadu_si256((const __m256i *)(const void *)&ctx->h[0]);
-	__m256i row1 = _mm256_loadu_si256((const __m256i *)(const void *)&ctx->h[4]);
-	__m256i row2 = _mm256_loadu_si256((const __m256i *)(const void *)&BLAKE2B_IV[0]);
-	__m256i row3 = _mm256_loadu_si256((const __m256i *)(const void *)&BLAKE2B_IV[4]);
+	__m256i row0 = _mm256_loadu_si256((const __m256i *)&ctx->h[0]);
+	__m256i row1 = _mm256_loadu_si256((const __m256i *)&ctx->h[4]);
+	__m256i row2 = _mm256_loadu_si256((const __m256i *)&BLAKE2B_IV[0]);
+	__m256i row3 = _mm256_loadu_si256((const __m256i *)&BLAKE2B_IV[4]);
 	__m256i r0_save = row0, r1_save = row1;
 	row3 = _mm256_xor_si256(row3, _mm256_setr_epi64x((long long)ctx->t[0], (long long)ctx->t[1], last ? -1LL : 0LL, 0));
 
@@ -204,8 +204,8 @@ __attribute__((target("avx2"))) static void blake2b_compress_avx2(blake2b_ctx *c
 		row2 = _mm256_permute4x64_epi64(row2, 0x4e);
 		row3 = _mm256_permute4x64_epi64(row3, 0x39);
 	}
-	_mm256_storeu_si256((__m256i *)(void *)&ctx->h[0], _mm256_xor_si256(r0_save, _mm256_xor_si256(row0, row2)));
-	_mm256_storeu_si256((__m256i *)(void *)&ctx->h[4], _mm256_xor_si256(r1_save, _mm256_xor_si256(row1, row3)));
+	_mm256_storeu_si256((__m256i *)&ctx->h[0], _mm256_xor_si256(r0_save, _mm256_xor_si256(row0, row2)));
+	_mm256_storeu_si256((__m256i *)&ctx->h[4], _mm256_xor_si256(r1_save, _mm256_xor_si256(row1, row3)));
 }
 
 static void blake2b_compress(blake2b_ctx *ctx, const uint8_t block[128], int last) {

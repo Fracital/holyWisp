@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#if !(defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
 static uint32_t rol(uint32_t v, int bits) {
 	return (v << bits) | (v >> (32 - bits));
 }
@@ -48,6 +49,7 @@ static void sha1_block_scalar(uint32_t h[5], const uint8_t block[64]) {
 	h[3] += d;
 	h[4] += e;
 }
+#endif
 
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -73,17 +75,17 @@ static int use_sha1_ni(void) {
 
 __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5], const uint8_t *p, size_t blocks) {
 	const __m128i shuf = _mm_set_epi64x(0x0001020304050607LL, 0x08090a0b0c0d0e0fLL);
-	__m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(const void *)h), 0x1b);
+	__m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0x1b);
 	__m128i e0 = _mm_set_epi32((int)h[4], 0, 0, 0);
 
 	while (blocks--) {
 		__m128i abcd_save = abcd;
 		__m128i e0_save = e0;
 
-		__m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 0)), shuf);
-		__m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 16)), shuf);
-		__m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 32)), shuf);
-		__m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + 48)), shuf);
+		__m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 0)), shuf);
+		__m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), shuf);
+		__m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 32)), shuf);
+		__m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 48)), shuf);
 		p += 64;
 
 		e0 = _mm_add_epi32(e0, msg0);
@@ -220,7 +222,7 @@ __attribute__((target("sha,sse4.1"))) static void sha1_blocks_shani(uint32_t h[5
 		e0 = _mm_sha1nexte_epu32(e0, e0_save);
 		abcd = _mm_add_epi32(abcd, abcd_save);
 	}
-	_mm_storeu_si128((__m128i *)(void *)h, _mm_shuffle_epi32(abcd, 0x1b));
+	_mm_storeu_si128((__m128i *)h, _mm_shuffle_epi32(abcd, 0x1b));
 	h[4] = (uint32_t)_mm_extract_epi32(e0, 3);
 }
 

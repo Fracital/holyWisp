@@ -132,8 +132,8 @@ __attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *ds
 	}
 	if (len - i >= 32) {
 		__m256i k256 = _mm256_set1_epi32((int)m32);
-		__m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(src + i));
-		_mm256_storeu_si256((__m256i *)(void *)(dst + i), _mm256_xor_si256(v, k256));
+		__m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+		_mm256_storeu_si256((__m256i *)(dst + i), _mm256_xor_si256(v, k256));
 		i += 32;
 	}
 	return i;

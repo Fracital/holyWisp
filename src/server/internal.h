@@ -164,7 +164,7 @@ typedef struct hw_worker_stats {
 } hw_worker_stats;
 
 typedef struct hw_worker {
-	_Alignas(64) hw_server *server;
+	hw_server *server;
 	hw_loop *loop;
 	int listen_fd;
 	int index;
@@ -215,13 +215,15 @@ typedef struct hw_worker {
 	// this one until this loop takes them; nothing else of a worker is touched from outside it.
 	// Placement and inbox live on their own 64-byte cache line because other workers CAS placement
 	// and lock inbox_lock on accept/re-home, isolating them from this worker's hot loop fields.
-	_Alignas(64) _Atomic uint64_t placement;
+	uint64_t pad_place_[8];
+	_Atomic uint64_t placement;
 	pthread_mutex_t inbox_lock;
 	struct hw_handoff *inbox;
 	// Liveness (hw_server_stats_workers). The heartbeat (server.c, HEARTBEAT_MS) writes the first
 	// three from this worker's loop and anyone reads them: when it last ran, and what conn_tally
 	// counted then. A loop stuck in a callback stops writing beat_ms, and its age grows.
-	_Alignas(64) _Atomic uint64_t beat_ms;
+	uint64_t pad_beat_[8];
+	_Atomic uint64_t beat_ms;
 	_Atomic uint64_t beat_streams;
 	_Atomic uint64_t beat_queued;
 	_Atomic int state;     // enum hw_worker_state

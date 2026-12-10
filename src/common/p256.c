@@ -122,20 +122,20 @@ static void u256_reduce_once(u256 r, const u256 a, const u256 m) {
 __extension__ typedef unsigned __int128 hw_u128;
 
 static void mont_mul(u256 r, const u256 a, const u256 b, const mont_mod *mod) {
-	uint64_t A[4], B[4], M[4];
+	uint64_t aa[4], bb[4], mm[4];
 	for (unsigned i = 0; i < 4; i++) {
-		A[i] = (uint64_t)a[2 * i] | ((uint64_t)a[2 * i + 1] << 32);
-		B[i] = (uint64_t)b[2 * i] | ((uint64_t)b[2 * i + 1] << 32);
-		M[i] = (uint64_t)mod->m[2 * i] | ((uint64_t)mod->m[2 * i + 1] << 32);
+		aa[i] = (uint64_t)a[2 * i] | ((uint64_t)a[2 * i + 1] << 32);
+		bb[i] = (uint64_t)b[2 * i] | ((uint64_t)b[2 * i + 1] << 32);
+		mm[i] = (uint64_t)mod->m[2 * i] | ((uint64_t)mod->m[2 * i + 1] << 32);
 	}
 	// Lift -m^-1 mod 2^32 to -m^-1 mod 2^64 with one Newton step.
 	uint64_t m0inv = (uint64_t)mod->m0inv;
-	m0inv *= 2 + M[0] * m0inv;
+	m0inv *= 2 + mm[0] * m0inv;
 	uint64_t t[6] = {0};
 	for (unsigned i = 0; i < 4; i++) {
 		hw_u128 c = 0;
 		for (unsigned j = 0; j < 4; j++) {
-			c += (hw_u128)A[j] * B[i] + t[j];
+			c += (hw_u128)aa[j] * bb[i] + t[j];
 			t[j] = (uint64_t)c;
 			c >>= 64;
 		}
@@ -144,9 +144,9 @@ static void mont_mul(u256 r, const u256 a, const u256 b, const mont_mod *mod) {
 		t[5] = (uint64_t)(c >> 64);
 
 		uint64_t q = t[0] * m0inv;
-		c = ((hw_u128)q * M[0] + t[0]) >> 64;
+		c = ((hw_u128)q * mm[0] + t[0]) >> 64;
 		for (unsigned j = 1; j < 4; j++) {
-			c += (hw_u128)q * M[j] + t[j];
+			c += (hw_u128)q * mm[j] + t[j];
 			t[j - 1] = (uint64_t)c;
 			c >>= 64;
 		}
@@ -156,7 +156,7 @@ static void mont_mul(u256 r, const u256 a, const u256 b, const mont_mod *mod) {
 	}
 	uint64_t s[4], borrow = 0;
 	for (unsigned i = 0; i < 4; i++) {
-		hw_u128 d = (hw_u128)t[i] - M[i] - borrow;
+		hw_u128 d = (hw_u128)t[i] - mm[i] - borrow;
 		s[i] = (uint64_t)d;
 		borrow = (uint64_t)(d >> 127);
 	}
