@@ -939,9 +939,10 @@ static void test_thread_cpu(void) {
 	uint64_t deadline = hw_now_us() + 5000000, b = a;
 	volatile uint64_t spin = 0;
 	while (b < a + 100000 && hw_now_us() < deadline) {
-		for (int i = 0; i < 100000; i++) spin++;
+		for (int i = 0; i < 100000; i++) spin = spin + 1;
 		b = hw_sys_thread_cpu_us();
 	}
+	(void)spin;
 	CHECK(b >= a + 100000, "5 s of spinning counted %llu us", (unsigned long long)(b - a));
 	usleep(200000);
 	uint64_t c = hw_sys_thread_cpu_us();
