@@ -1192,13 +1192,21 @@ static void batch_rig_close(batch_rig *r) {
 
 // Flush and read until the connection has nothing queued; returns the bytes read.
 static size_t batch_rig_drain(batch_rig *r, uint8_t *out, size_t cap) {
+	// Loopback is not synchronous everywhere (macOS delivers later): once nothing is queued, read
+	// until the socket has been quiet for 300 ms.
 	size_t got = 0;
 	for (int spins = 0; spins < 100000; spins++) {
 		ssize_t n;
 		while (got < cap && (n = recv(r->sv[1], (void *)(out + got), cap - got, 0)) > 0) got += (size_t)n;
-		if (hw_buf_avail(&r->c.wbuf) == 0 && hw_buf_avail(&r->c.pri) == 0) break;
+		if (hw_buf_avail(&r->c.wbuf) == 0 && hw_buf_avail(&r->c.pri) == 0) {
+			struct pollfd pfd = {.fd = r->sv[1], .events = POLLIN};
+			if (got == cap || poll(&pfd, 1, 300) <= 0) break;
+			continue;
+		}
 		r->c.write_armed = 0; // what epoll's write event would do
 		conn_flush(&r->c);
+		struct pollfd pfd = {.fd = r->sv[1], .events = POLLIN};
+		poll(&pfd, 1, 10);
 	}
 	return got;
 }
