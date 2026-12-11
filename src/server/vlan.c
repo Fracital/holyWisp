@@ -880,6 +880,9 @@ static void op_join(hw_conn *c, rd *r) {
 		if (older) room_evict(v, older, 0x01); // the same key from another connection: this one takes its place
 		uint32_t vip = vip_pick(v, rm, keyed ? key : NULL);
 		if (!vip) reason = HW_CLOSE_THROTTLED;
+		// The count only moves by one under the lock, so it is never outside 0..cap; said here so
+		// the analyzer (clang-analyzer-security.ArrayBound) sees the index is in the array.
+		if (rm->nmembers < 0 || rm->nmembers > rm->members_cap) reason = HW_CLOSE_THROTTLED;
 		if (!reason && rm->nmembers == rm->members_cap) {
 			int cap = rm->members_cap ? rm->members_cap * 2 : 8;
 			vlan_member **nm = realloc(rm->members, (size_t)cap * sizeof(*nm));
@@ -1481,6 +1484,7 @@ static void end_send_datagram(vlan_end *e, const uint8_t *data, size_t len, cons
 }
 
 static vlan_bridge *fan_bridge(hw_vlan *v, vlan_end *e, vlan_member *self, vlan_member *t) {
+	if (e->nfan < 0 || e->nfan > e->fan_cap) return NULL; // never; for the analyzer, as in op_join
 	for (int i = 0; i < e->nfan; i++) {
 		if (e->fan[i].member_id == t->member_id) return e->fan[i].b;
 	}
