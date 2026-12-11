@@ -177,7 +177,7 @@ size_t hw_h3_settings_frame(uint8_t *out, size_t cap, int is_client) {
 	    {HW_H3_SETTING_ENABLE_WEBTRANSPORT, 1},
 	    {H3_GREASE_SETTING, 0},
 	};
-	const uint64_t(*list)[2] = is_client ? client : server;
+	const uint64_t (*list)[2] = is_client ? client : server;
 	size_t count = is_client ? HW_ARRAY_LEN(client) : HW_ARRAY_LEN(server);
 	uint8_t body[128];
 	size_t blen = 0;
