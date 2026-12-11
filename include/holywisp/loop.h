@@ -20,7 +20,9 @@ enum {
 	HW_EV_READ = 1u << 0,
 	HW_EV_WRITE = 1u << 1,
 	HW_EV_ERROR = 1u << 2, // reported only
-	HW_EV_HUP = 1u << 3    // reported only
+	HW_EV_HUP = 1u << 3,   // reported only
+	HW_EV_EDGE = 1u << 4,  // opt-in edge-triggered readiness (epoll EPOLLET)
+	HW_EV_RDHUP = 1u << 5  // reported only: peer half-closed (epoll EPOLLRDHUP)
 };
 
 typedef void (*hw_io_cb)(hw_loop *loop, int fd, unsigned events, void *ud);
@@ -38,6 +40,14 @@ int hw_loop_mod_fd(hw_loop *loop, int fd, unsigned events);
 void hw_loop_del_fd(hw_loop *loop, int fd);
 // Same as hw_loop_del_fd when the caller closes a non-duplicated fd immediately afterward.
 void hw_loop_forget_fd(hw_loop *loop, int fd);
+// Detach a watcher from its callback/ud while keeping the fd registered in the backend poller
+// (e.g. an AF_UNSPEC-reset TCP socket parked in a worker pool for zero-epoll_ctl reuse).
+void hw_loop_park_fd(hw_loop *loop, int fd);
+// Re-attach a previously parked fd to a new callback/ud without a poller syscall.
+void hw_loop_rebind_fd(hw_loop *loop, int fd, hw_io_cb cb, void *ud);
+// Queue an fd event to be dispatched on the next loop iteration without sleeping or a syscall.
+// Used by edge-triggered watchers that stopped early at a per-event read budget.
+void hw_loop_defer_fd(hw_loop *loop, int fd, unsigned events);
 
 // Timers in monotonic milliseconds. repeat_ms 0 = one shot: the timer is freed before its callback
 // runs, so the callback forgets the handle and never cancels it. A repeating timer may be cancelled
@@ -85,6 +95,8 @@ int hw_loop_stopped(const hw_loop *loop);
 // Nonzero when the poller always sets HW_EV_ERROR or HW_EV_HUP on a failed non-blocking connect(),
 // so a clean HW_EV_WRITE event needs no getsockopt(SO_ERROR) syscall.
 int hw_loop_connect_error_event(void);
+// Nonzero when the poller supports HW_EV_EDGE (EPOLLET on Linux).
+int hw_loop_has_edge(void);
 // Cached monotonic timestamp (microseconds) refreshed once per loop wait, avoiding per-event
 // clock_gettime calls on hot callbacks.
 uint64_t hw_loop_now_us(const hw_loop *loop);

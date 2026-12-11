@@ -66,27 +66,32 @@ size_t hw_qw_varint_len(uint64_t v) {
 }
 
 size_t hw_qw_varint_put_n(uint8_t *p, size_t cap, uint64_t v, size_t n) {
-	uint8_t prefix;
+	if (cap < n || v > HW_QW_VARINT_MAX) return 0;
 	switch (n) {
 	case 1:
-		prefix = 0x00;
-		break;
-	case 2:
-		prefix = 0x40;
-		break;
-	case 4:
-		prefix = 0x80;
-		break;
-	case 8:
-		prefix = 0xc0;
-		break;
+		if (v >= 0x40u) return 0;
+		p[0] = (uint8_t)v;
+		return 1;
+	case 2: {
+		if (v >= 0x4000u) return 0;
+		uint16_t b = __builtin_bswap16((uint16_t)(v | 0x4000u));
+		memcpy(p, &b, 2);
+		return 2;
+	}
+	case 4: {
+		if (v >= 0x40000000u) return 0;
+		uint32_t b = __builtin_bswap32((uint32_t)(v | 0x80000000u));
+		memcpy(p, &b, 4);
+		return 4;
+	}
+	case 8: {
+		uint64_t b = __builtin_bswap64(v | 0xc000000000000000ULL);
+		memcpy(p, &b, 8);
+		return 8;
+	}
 	default:
 		return 0;
 	}
-	if (cap < n || v > HW_QW_VARINT_MAX || (n < 8 && v >> (8 * n - 2))) return 0;
-	for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(v >> (8 * (n - 1 - i)));
-	p[0] |= prefix;
-	return n;
 }
 
 size_t hw_qw_varint_put(uint8_t *p, size_t cap, uint64_t v) {
@@ -96,12 +101,33 @@ size_t hw_qw_varint_put(uint8_t *p, size_t cap, uint64_t v) {
 
 size_t hw_qw_varint_get(const uint8_t *p, size_t len, uint64_t *v) {
 	if (len < 1) return 0;
-	size_t n = (size_t)1 << (p[0] >> 6);
-	if (len < n) return 0;
-	uint64_t x = p[0] & 0x3f;
-	for (size_t i = 1; i < n; i++) x = x << 8 | p[i];
-	*v = x;
-	return n;
+	uint8_t b0 = p[0];
+	switch (b0 >> 6) {
+	case 0:
+		*v = b0;
+		return 1;
+	case 1: {
+		if (len < 2) return 0;
+		uint16_t b;
+		memcpy(&b, p, 2);
+		*v = __builtin_bswap16(b) & 0x3fffu;
+		return 2;
+	}
+	case 2: {
+		if (len < 4) return 0;
+		uint32_t b;
+		memcpy(&b, p, 4);
+		*v = __builtin_bswap32(b) & 0x3fffffffu;
+		return 4;
+	}
+	default: {
+		if (len < 8) return 0;
+		uint64_t b;
+		memcpy(&b, p, 8);
+		*v = __builtin_bswap64(b) & 0x3fffffffffffffffULL;
+		return 8;
+	}
+	}
 }
 
 // ---- Packet headers -------------------------------------------------------------------------

@@ -14,17 +14,17 @@
 
 #define LOG_LINE_MAX 1024
 
-static _Atomic int g_log_level = HW_LOG_INFO;
+_Atomic int hw_log_level_val = HW_LOG_INFO;
 static const char *const LEVEL_NAMES[] = {"debug", "info", "warn", "error", "none"};
 
 void hw_log_set_level(int level) {
 	if (level < HW_LOG_DEBUG) level = HW_LOG_DEBUG;
 	if (level > HW_LOG_NONE) level = HW_LOG_NONE;
-	atomic_store_explicit(&g_log_level, level, memory_order_relaxed);
+	atomic_store_explicit(&hw_log_level_val, level, memory_order_relaxed);
 }
 
 int hw_log_get_level(void) {
-	return atomic_load_explicit(&g_log_level, memory_order_relaxed);
+	return atomic_load_explicit(&hw_log_level_val, memory_order_relaxed);
 }
 
 const char *hw_log_level_name(int level) {

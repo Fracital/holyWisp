@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -23,6 +24,7 @@ static char TOMB_STORAGE;
 // nothing to aim at: which keys collide is different in every process and cannot be worked out
 // from outside it.
 static pthread_once_t g_key_once = PTHREAD_ONCE_INIT;
+static _Atomic int g_key_ready;
 static uint64_t g_key[2];
 
 static uint64_t mix64(uint64_t x) {
@@ -33,11 +35,13 @@ static uint64_t mix64(uint64_t x) {
 }
 
 static void key_init(void) {
-	if (hw_sys_random(g_key, sizeof(g_key)) == 0) return;
-	// No random source: what is left is the clocks, the pid and where the loader put us. Guessable
-	// with effort, but still not the same in any two processes.
-	g_key[0] = mix64((uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ hw_now_ms());
-	g_key[1] = mix64(g_key[0] ^ (uint64_t)(uintptr_t)&g_key);
+	if (hw_sys_random(g_key, sizeof(g_key)) != 0) {
+		// No random source: what is left is the clocks, the pid and where the loader put us. Guessable
+		// with effort, but still not the same in any two processes.
+		g_key[0] = mix64((uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ hw_now_ms());
+		g_key[1] = mix64(g_key[0] ^ (uint64_t)(uintptr_t)&g_key);
+	}
+	atomic_store_explicit(&g_key_ready, 1, memory_order_release);
 }
 
 static uint64_t rotl64(uint64_t x, int b) {
@@ -67,8 +71,13 @@ static uint64_t siphash13(const uint8_t *in, size_t len, uint64_t k0, uint64_t k
 	                 k1 ^ 0x7465646279746573u};
 	size_t whole = len & ~(size_t)7;
 	for (size_t i = 0; i < whole; i += 8) {
-		uint64_t m = 0;
+		uint64_t m;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		memcpy(&m, in + i, 8);
+#else
+		m = 0;
 		for (int k = 7; k >= 0; k--) m = m << 8 | in[i + (size_t)k];
+#endif
 		v[3] ^= m;
 		sip_round(v);
 		v[0] ^= m;
@@ -86,7 +95,7 @@ static uint64_t siphash13(const uint8_t *in, size_t len, uint64_t k0, uint64_t k
 }
 
 uint32_t hw_str_hash(const char *s) {
-	pthread_once(&g_key_once, key_init);
+	if (!atomic_load_explicit(&g_key_ready, memory_order_acquire)) pthread_once(&g_key_once, key_init);
 	uint64_t h = siphash13((const uint8_t *)s, strlen(s), g_key[0], g_key[1]);
 	uint32_t folded = (uint32_t)(h ^ h >> 32);
 	return folded ? folded : 1;

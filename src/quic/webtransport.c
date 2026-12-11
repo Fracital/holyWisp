@@ -197,7 +197,7 @@ static void out_write(hw_wt *w, wt_out *o, const uint8_t *d, size_t n, int fin) 
 			o->dead = 1;
 			return;
 		}
-		if ((size_t)t == n) {
+		if ((size_t)t >= n) {
 			if (fin) o->fin_sent = 1;
 			return;
 		}

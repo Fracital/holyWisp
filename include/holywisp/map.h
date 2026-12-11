@@ -10,15 +10,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct hw_map_slot {
-	uint32_t key;
-	uint8_t state; // 0 empty, 1 used, 2 tombstone
-	void *value;
-} hw_map_slot;
-
 typedef struct hw_map {
-	hw_map_slot *slots;
-	size_t cap; // power of two or 0
+	uint8_t *ctrl; // cap + 16 control bytes (0x80 empty, 0xFE deleted, 0x00..0x7F H2 tag)
+	uint32_t *keys;
+	void **vals;
+	size_t cap; // power of two (>= 16) or 0
 	size_t count;
 	size_t used; // count + tombstones
 } hw_map;

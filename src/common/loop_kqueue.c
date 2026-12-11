@@ -185,3 +185,7 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 		}
 	}
 }
+
+int hw_poller_has_edge(void) {
+	return 0;
+}

@@ -83,6 +83,8 @@ struct hw_loop {
 	int was_busy; // the previous iteration delivered events
 	uint64_t iterations;
 	uint64_t now_us; // cached monotonic timestamp refreshed after each poller wait
+	hw_poll_event defer_events[LOOP_MAX_EVENTS];
+	int ndefer;
 
 	_Atomic int stop;
 };
@@ -239,6 +241,30 @@ void hw_loop_forget_fd(hw_loop *loop, int fd) {
 	hw_poller_forget(loop->poller, fd, loop->fds[fd].events);
 }
 
+void hw_loop_park_fd(hw_loop *loop, int fd) {
+	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	loop->fds[fd].active = 0;
+	loop->fds[fd].cb = NULL;
+	loop->fds[fd].ud = NULL;
+}
+
+void hw_loop_rebind_fd(hw_loop *loop, int fd, hw_io_cb cb, void *ud) {
+	if (fd < 0 || fd >= loop->fd_cap) return;
+	loop->fds[fd].cb = cb;
+	loop->fds[fd].ud = ud;
+	loop->fds[fd].active = 1;
+}
+
+void hw_loop_defer_fd(hw_loop *loop, int fd, unsigned events) {
+	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	if (loop->ndefer >= LOOP_MAX_EVENTS) return;
+	loop->defer_events[loop->ndefer++] = (hw_poll_event){
+	    .fd = fd,
+	    .gen = loop->fds[fd].gen,
+	    .events = events,
+	};
+}
+
 // ---------------------------------------------------------------------------------- timers
 
 static void heap_swap(hw_loop *loop, size_t a, size_t b) {
@@ -345,6 +371,7 @@ void hw_loop_cancel_timer(hw_loop *loop, hw_timer *t) {
 }
 
 static int timers_run(hw_loop *loop) {
+	if (loop->ntimers == 0 || loop->timers[0]->when > loop->now_us) return 0;
 	int ran = 0;
 	uint64_t now = hw_now_us();
 	while (loop->ntimers > 0 && loop->timers[0]->when <= now) {
@@ -367,8 +394,8 @@ static int timers_run(hw_loop *loop) {
 // Microseconds until the first timer is due, 0 when one is, -1 for none.
 static int64_t timers_next_us(const hw_loop *loop) {
 	if (loop->ntimers == 0) return -1;
-	uint64_t now = hw_now_us();
 	uint64_t when = loop->timers[0]->when;
+	uint64_t now = (loop->was_busy && when > loop->now_us + 2000) ? loop->now_us : hw_now_us();
 	if (when <= now) return 0;
 	uint64_t d = when - now;
 	return d > 1000000000 ? 1000000000 : (int64_t)d;
@@ -477,14 +504,15 @@ void hw_loop_set_busy_poll(hw_loop *loop, unsigned us) {
 
 int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	loop->iterations++;
-	loop->owner = pthread_self();
-	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_release);
-	if (tasks_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
+	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
+	if (tasks_pending(loop) && tasks_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	int64_t timeout_us = timeout_ms < 0 ? -1 : (int64_t)timeout_ms * 1000;
 	int64_t next = timers_next_us(loop);
 	if (next >= 0 && (timeout_us < 0 || next < timeout_us)) timeout_us = next;
-	if (tasks_pending(loop) || atomic_load(&loop->stop)) timeout_us = 0;
-	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_release);
+	if (tasks_pending(loop) || loop->ndefer > 0 || atomic_load_explicit(&loop->stop, memory_order_relaxed)) {
+		timeout_us = 0;
+	}
+	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_relaxed);
 
 	hw_poll_event events[LOOP_MAX_EVENTS];
 	int n = 0;
@@ -508,9 +536,15 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		if (errno == EINTR) return 0;
 		return -1;
 	}
-	loop->was_busy = n > 0;
+	loop->was_busy = n > 0 || loop->ndefer > 0;
 	loop->now_us = hw_now_us();
-	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_release);
+	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
+	hw_poll_event deferred[LOOP_MAX_EVENTS];
+	int nd = loop->ndefer;
+	if (nd > 0) {
+		memcpy(deferred, loop->defer_events, (size_t)nd * sizeof(*deferred));
+		loop->ndefer = 0;
+	}
 	for (int i = 0; i < n; i++) {
 		int fd = events[i].fd;
 		if (fd < 0 || fd >= loop->fd_cap) continue;
@@ -518,16 +552,24 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		if (!w->active || w->gen != events[i].gen || !w->cb) continue;
 		w->cb(loop, fd, events[i].events, w->ud);
 	}
+	for (int i = 0; i < nd; i++) {
+		int fd = deferred[i].fd;
+		if (fd < 0 || fd >= loop->fd_cap) continue;
+		fd_watch *w = &loop->fds[fd];
+		if (!w->active || w->gen != deferred[i].gen || !w->cb) continue;
+		w->cb(loop, fd, deferred[i].events, w->ud);
+	}
 	// Flush deferred connection writes BEFORE housekeeping timers (beat_cb, sweep_cb) so low-latency
 	// replies never wait behind timer work; flush again after timers in case a timer queued writes.
 	if (loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	if (timers_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
-	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_release);
+	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_relaxed);
 	return 0;
 }
 
 int hw_loop_run(hw_loop *loop) {
-	while (!atomic_load(&loop->stop)) {
+	loop->owner = pthread_self();
+	while (!atomic_load_explicit(&loop->stop, memory_order_relaxed)) {
 		if (hw_loop_run_once(loop, -1) != 0) return -1;
 	}
 	// Give posted tasks (deferred frees) one last chance so nothing leaks on shutdown.
@@ -546,6 +588,10 @@ int hw_loop_stopped(const hw_loop *loop) {
 
 int hw_loop_connect_error_event(void) {
 	return hw_poller_connect_error_event();
+}
+
+int hw_loop_has_edge(void) {
+	return hw_poller_has_edge();
 }
 
 uint64_t hw_loop_now_us(const hw_loop *loop) {

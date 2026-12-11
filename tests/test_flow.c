@@ -1083,14 +1083,14 @@ static void test_conn_queue_pauses_reads(void) {
 	hw_server_free(s);
 }
 
-// worker_frame_cap: large frames from 75% busy, small ones under 60%, and between the two the cap
+// worker_frame_cap: large frames from 60% busy, small ones under 45%, and between the two the cap
 // that is in force, so a worker near the line does not change its frames every heartbeat.
 static void test_frame_cap_follows_busy(void) {
 	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 400000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // 80%
-	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 375000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // 75%
-	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 350000, 500000), (size_t)HW_FRAME_MAX);           // 70%, was small
-	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 350000, 500000), (size_t)HW_FRAME_BUSY_MAX); // 70%, was large
-	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 299999, 500000), (size_t)HW_FRAME_MAX);      // under 60%
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 300000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // 60%
+	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 260000, 500000), (size_t)HW_FRAME_MAX);           // 52%, was small
+	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 260000, 500000), (size_t)HW_FRAME_BUSY_MAX); // 52%, was large
+	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 224999, 500000), (size_t)HW_FRAME_MAX);      // under 45%
 	CHECK_EQ(worker_frame_cap(HW_FRAME_BUSY_MAX, 0, 0), (size_t)HW_FRAME_BUSY_MAX);           // no interval
 	CHECK_EQ(worker_frame_cap(HW_FRAME_MAX, 600000, 500000), (size_t)HW_FRAME_BUSY_MAX);      // over 100%
 }

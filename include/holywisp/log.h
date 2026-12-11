@@ -11,6 +11,8 @@
 
 #include "holywisp/hw.h"
 
+#include <stdatomic.h>
+
 enum hw_log_level {
 	HW_LOG_DEBUG = 0,
 	HW_LOG_INFO = 1,
@@ -19,6 +21,7 @@ enum hw_log_level {
 	HW_LOG_NONE = 4
 };
 
+extern _Atomic int hw_log_level_val;
 void hw_log_set_level(int level);
 int hw_log_get_level(void);
 // "debug" | "info" | "warn" | "error" | "none"; -1 when unknown.
@@ -27,9 +30,10 @@ int hw_log_level_parse(const char *name);
 const char *hw_log_level_name(int level);
 void hw_log(int level, const char *tag, const char *fmt, ...) HW_PRINTF(3, 4);
 
-#define HW_LOG_AT(level, tag, ...)                                              \
-	do {                                                                        \
-		if ((level) >= hw_log_get_level()) hw_log((level), (tag), __VA_ARGS__); \
+#define HW_LOG_AT(level, tag, ...)                                                    \
+	do {                                                                              \
+		if ((level) >= atomic_load_explicit(&hw_log_level_val, memory_order_relaxed)) \
+			hw_log((level), (tag), __VA_ARGS__);                                      \
 	} while (0)
 #define HW_DEBUG(tag, ...) HW_LOG_AT(HW_LOG_DEBUG, tag, __VA_ARGS__)
 #define HW_INFO(tag, ...)  HW_LOG_AT(HW_LOG_INFO, tag, __VA_ARGS__)

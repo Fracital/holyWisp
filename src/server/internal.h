@@ -170,8 +170,8 @@ typedef struct hw_worker {
 	int index;
 	pthread_t thread;
 	int thread_started;
-	uint8_t *scratch; // HW_READ_CHUNK bytes for remote reads
-	uint8_t *udp_rx;  // STREAM_UDP_SLOTS slots of HW_SYS_GRO_SLOT for UDP stream reads, from the first
+	uint8_t *scratch;      // HW_READ_CHUNK bytes for remote reads
+	hw_sys_udp_rx *udp_rx; // persistent pre-initialized recvmmsg batch for UDP stream reads
 	// The WARP tunnels this worker marks UDP streams for (udp-warp-marks): its own copy of what
 	// the maintenance thread last read, swapped in by a posted task, so the data path reads it
 	// without a lock. NULL: no usable state, UDP goes out unmarked.
@@ -204,6 +204,9 @@ typedef struct hw_worker {
 	// one and makes it the list that takes them (stream_keepalive_sweep).
 	struct hw_stream *keepalive_new[2];
 	int keepalive_cur;
+	// O(1) FIFO list of TCP streams waiting on the default connect-timeout (ka_list == 3).
+	struct hw_stream *ct_head, *ct_tail;
+	hw_timer *ct_timer;
 	uint64_t accept_warn_ms; // when "out of file descriptors" was last logged
 	// Placement of new connections (server.c, "Which worker gets a connection"). The low 32 bits
 	// are the connections given to this worker and not yet freed; bits 32..62 are the ones whose
@@ -238,19 +241,40 @@ typedef struct hw_worker {
 	uint64_t pipe_warn_ms; // rate limit for refused relay pipe INFO (O2)
 	size_t frame_max;      // payload cap of a DATA packet toward a WebSocket client (beat_cb)
 	hw_timer *drain_tmr;   // a drain's pass (conn_drain), every DRAIN_TICK_MS while draining
-	// Per-worker freelist pools for hw_stream and hw_stream_dial (owned exclusively by this
-	// worker's loop thread, drained in worker_destroy). Avoids malloc/free churn on high stream
-	// turnover while capping idle cached objects.
+	// Per-worker contiguous 64-stream slab arena (2-inst tzcnt/blsr alloc, 1-inst bts free) plus
+	// overflow freelist pools for hw_stream and hw_stream_dial (owned exclusively by this worker's
+	// loop thread, drained in worker_destroy). Keeps hot streams packed in 4 contiguous pages.
+	struct hw_stream *stream_slab;
+	uint64_t stream_slab_free;
 	struct hw_stream *stream_pool;
 	int stream_pool_n;
 	struct hw_stream_dial *dial_pool;
 	int dial_pool_n;
+	// Per-worker pool of epoll-bound IPv4 TCP sockets reset via connect(AF_UNSPEC).
+	// Freed sockets pass through tcp_pool_wait -> tcp_pool_ready -> tcp_pool across one
+	// epoll_wait cycle (promoted in conn_batch_end) so any EPOLLHUP/EPOLLOUT edge queued by
+	// tcp_disconnect() is drained while the fd is parked before it is rebound to a new stream.
+	int tcp_pool[64];
+	int tcp_pool_ready[64];
+	int tcp_pool_wait[64];
+	int tcp_close_batch[64];
+	int tcp_pool_n;
+	int tcp_pool_ready_n;
+	int tcp_pool_wait_n;
+	int tcp_close_n;
+	uint64_t tcp_pool_iter;
+	hw_sys_uring *uring;
+	uint8_t uring_tried;
+	uint32_t last_egress_ok_v4;
+	uint8_t has_egress_ok_v4;
 	wt_worker *wt; // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
 
+#define HW_STREAM_SLAB_LEN 64
 #define HW_STREAM_POOL_MAX 64
-#define HW_DIAL_POOL_MAX   32
+#define HW_DIAL_POOL_MAX   8
+#define HW_TCP_POOL_MAX    64
 
 #define HW_WORKER_LOAD_ONE  UINT64_C(1)
 #define HW_WORKER_UDP_ONE   (UINT64_C(1) << 32)
@@ -491,8 +515,7 @@ typedef struct hw_conn {
 	hw_buf frag;       // reassembly of a fragmented binary message
 	int frag_active;
 	hw_map streams; // stream_id -> hw_stream
-	struct hw_stream *last_stream;
-	uint32_t last_stream_id;
+	struct hw_stream *scache_ptr[64];
 	hw_smap sigdets; // "ip:port" -> hw_sigdet (SYN-flood signature per destination)
 	int is_v2;
 	int handshake_done; // v2: client INFO received; v1: always
@@ -604,16 +627,17 @@ enum proxy_phase {
 // of ~1.75 KiB). HW_STREAM_HTTP keeps it until stream_close.
 typedef struct hw_stream_dial {
 	struct hw_stream_dial *pool_next; // freelist link while in worker->dial_pool
-	struct sockaddr_storage addrs[HW_STREAM_MAX_ADDRS];
-	socklen_t addr_lens[HW_STREAM_MAX_ADDRS];
+	uint64_t ct_deadline_ms;          // connect-timeout deadline while on worker->ct_head
 	int naddrs;
 	int addr_idx;
+	enum proxy_phase proxy_phase;
+	uint8_t literal_host; // host is an IP literal: a proxy gets the address, not a name
+	hw_buf pin;           // upstream proxy handshake / transparent HTTP TLV ingress buffer
+	socklen_t addr_lens[HW_STREAM_MAX_ADDRS];
+	struct sockaddr_storage addrs[HW_STREAM_MAX_ADDRS];
 	char dest[HW_IP_STR_LEN + 8]; // "ip:port" of the address being tried
 	char host[256];
 	char thttp_ip[HW_IP_STR_LEN];
-	uint8_t literal_host; // host is an IP literal: a proxy gets the address, not a name
-	enum proxy_phase proxy_phase;
-	hw_buf pin; // upstream proxy handshake / transparent HTTP TLV ingress buffer
 } hw_stream_dial;
 
 // One relayed TCP, UDP or PTY stream. Owned by its connection's loop thread.
@@ -627,27 +651,32 @@ typedef struct hw_stream {
 	uint32_t remaining; // DATA packets left before we owe the client a CONTINUE
 	int batched;        // entries this stream holds in its worker's ingress batch
 	uint16_t port;
-	uint8_t type;            // HW_STREAM_TCP / HW_STREAM_UDP / HW_STREAM_TERM / HW_STREAM_HTTP
-	uint8_t state;           // enum stream_state
-	uint8_t read_armed;      // remote read events currently armed on the loop
-	uint8_t bulk;            // the remote delivers full reads: relay through the pipe (conn_splice_data)
-	uint8_t bulk_miss;       // consecutive small splices; enough of them end bulk mode
-	uint8_t parked;          // reads stopped until the queue has taken enough of the stream's pipe to read again
-	uint8_t pipe_used;       // the pipe was filled since the last sweep (conn_sweep_pipes)
-	uint8_t detached;        // hung up while reads were paused: off the loop until they resume
-	uint8_t heard;           // the remote has sent something since the client last did
-	uint8_t continue_due;    // the window closed while `out` still had bytes queued
-	uint8_t up_held;         // counted in conn->up_held instead: its refill waits for `out` to drain
-	uint8_t via_proxy;       // TCP through the proxy (decided once the addresses are known, begin_dial)
-	uint8_t syn_held;        // holds one of server->in_flight_syns
-	uint8_t syn_ip_held;     // ... and one of server->syns_per_ip for the client's IP
-	uint8_t denied;          // close reason of the last address policy refused (dest_policy), 0 for none
-	uint8_t timed;           // STREAM_TIMED_*
-	uint8_t warp_slot;       // udp-warp-marks tunnel index + 1 (0: none)
-	uint8_t ka_list;         // see ka_prev
-	uint8_t thttp_head_seen; // HW_STREAM_HTTP: REQ_HEAD already processed
-	uint8_t thttp_req_done;  // HW_STREAM_HTTP: request body complete
-	uint8_t udp_burst;       // UDP: 1 when receiving bursts (use recvmmsg batch), 0 for single-dgram zero-copy recv
+	uint8_t type;              // HW_STREAM_TCP / HW_STREAM_UDP / HW_STREAM_TERM / HW_STREAM_HTTP
+	uint8_t state;             // enum stream_state
+	uint8_t read_armed;        // remote read events currently armed on the loop
+	uint8_t bulk;              // the remote delivers full reads: relay through the pipe (conn_splice_data)
+	uint8_t bulk_miss;         // consecutive small splices; enough of them end bulk mode
+	uint8_t parked;            // reads stopped until the queue has taken enough of the stream's pipe to read again
+	uint8_t pipe_used;         // the pipe was filled since the last sweep (conn_sweep_pipes)
+	uint8_t detached;          // hung up while reads were paused: off the loop until they resume
+	uint8_t heard;             // the remote has sent something since the client last did
+	uint8_t continue_due;      // the window closed while `out` still had bytes queued
+	uint8_t up_held;           // counted in conn->up_held instead: its refill waits for `out` to drain
+	uint8_t via_proxy;         // TCP through the proxy (decided once the addresses are known, begin_dial)
+	uint8_t syn_held;          // holds one of server->in_flight_syns
+	uint8_t syn_ip_held;       // ... and one of server->syns_per_ip for the client's IP
+	uint8_t denied;            // close reason of the last address policy refused (dest_policy), 0 for none
+	uint8_t timed;             // STREAM_TIMED_*
+	uint8_t warp_slot;         // udp-warp-marks tunnel index + 1 (0: none)
+	uint8_t ka_list;           // see ka_prev
+	uint8_t thttp_head_seen;   // HW_STREAM_HTTP: REQ_HEAD already processed
+	uint8_t thttp_req_done;    // HW_STREAM_HTTP: request body complete
+	uint8_t udp_burst;         // UDP: 1 when receiving bursts (use recvmmsg batch), 0 for single-dgram zero-copy recv
+	uint8_t udp_single_streak; // consecutive single-dgram recvmmsg wakes before decaying udp_burst
+	uint8_t edge;              // socket registered with HW_EV_EDGE (EPOLLET)
+	uint8_t poolable;          // plain IPv4 EPOLLET TCP socket eligible for AF_UNSPEC reuse pool
+	uint8_t wrote_once;        // TCP: at least one send() already ran on this socket
+	uint8_t nodelay_set;       // TCP: TCP_NODELAY already applied lazily
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
 	// lets it have (raised by CREDIT, never lowered). UINT64_MAX for a stream that is not counted
 	// (UDP, or credit off), which therefore never reaches it.
@@ -671,7 +700,8 @@ typedef struct hw_stream {
 	// On one of the worker's keepalive_new lists (ka_list - 1 says which, 0: none) until
 	// the sweep gives its socket keepalive. Also reused as the freelist link in worker->stream_pool.
 	struct hw_stream *ka_prev, *ka_next;
-	hw_stream_dial *dial; // NULL once connected (TCP/UDP/TERM)
+	uint64_t ct_deadline_ms; // connect-timeout deadline while on worker->ct_head (ka_list == 3)
+	hw_stream_dial *dial;    // NULL once connected (TCP/UDP/TERM) or on direct IPv4 fast path
 	hw_resolve_req *resolve;
 	hw_timer *connect_timer;
 	hw_thttp_req *thttp_req;
@@ -681,14 +711,12 @@ typedef struct hw_stream {
 #define STREAM_TIMED_DATA  1 // the client has sent DATA
 #define STREAM_TIMED_FIRST 2 // the remote's first byte is counted (or never will be: a terminal)
 
-// Fast stream lookup: 1-entry inline cache avoids hw_map_get hash probing on bursty DATA traffic.
+// Fast stream lookup: 64-entry direct-mapped cache avoids hw_map_get probing on multiplexed traffic.
 static inline hw_stream *conn_find_stream(hw_conn *c, uint32_t id) {
-	if (c->last_stream && c->last_stream_id == id) return c->last_stream;
-	hw_stream *s = hw_map_get(&c->streams, id);
-	if (s) {
-		c->last_stream = s;
-		c->last_stream_id = id;
-	}
+	hw_stream *s = c->scache_ptr[id & 63u];
+	if (s && s->id == id) return s;
+	s = hw_map_get(&c->streams, id);
+	if (s) c->scache_ptr[id & 63u] = s;
 	return s;
 }
 
@@ -786,6 +814,14 @@ uint8_t *wt_conn_scratch(wt_session *s);
 
 // stats.c: a time into a worker's histogram.
 void stats_hist_add(hw_whist *h, uint64_t us);
+static inline void stats_hist_add_fast(hw_whist *h, uint64_t us) {
+	if (us <= (uint64_t)HW_STATS_HIST_BOUNDS_MS[0] * 1000) {
+		HW_WSTAT_ADD(h->n[0], 1);
+		HW_WSTAT_ADD(h->sum_us, us);
+		return;
+	}
+	stats_hist_add(h, us);
+}
 // The enum hw_stats_reason of a CLOSE reason.
 int stats_reason(uint8_t reason);
 // The remote's first byte has reached the client: its time goes into the histograms (stream.c;
@@ -806,7 +842,8 @@ void server_warp_refresh(hw_server *s, int running);
 int conn_send_packet(hw_conn *c, const uint8_t *packet, size_t len);
 // Queue a DATA packet for stream s with `len` payload bytes copied from `data`.
 int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len);
-int conn_send_data_batch(hw_conn *c, hw_stream *s, const hw_sys_dgram *d, int count);
+int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const size_t *lens, int count,
+                         int has_headroom);
 // Zero-copy recv directly from s->fd into c->wbuf behind a WS+Wisp DATA header (non-WT, max <= 65530).
 // Returns bytes read (> 0), 0 on EOF, -1 with errno on recv error, or -2 when caller should fall back.
 ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max);
@@ -817,10 +854,13 @@ ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max);
 // pipe leave no room for a read: the caller waits for the queue (stream_park). A failure toward the client closes the
 // connection: check c->closing.
 ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max);
+size_t conn_frame_payload_max(const hw_conn *c);
 // The stream is closing, or done with its pipe for now: free the pipe, or leave it to the queue
 // when a payload is still in it.
 void conn_pipe_drop(hw_stream *s);
 int conn_send_continue(hw_conn *c, uint32_t stream_id, uint32_t remaining);
+int conn_send_continue_queued(hw_conn *c, uint32_t stream_id, uint32_t remaining);
+void conn_flush_now(hw_conn *c);
 // A CLOSE for a CONNECT refused before it was a stream (counted so in the stats), or for stream 0.
 // UPLOAD_CREDIT for a stream: written at once like a CONTINUE, for the same reason.
 int conn_send_upload_credit(hw_conn *c, uint32_t stream_id, uint64_t limit);

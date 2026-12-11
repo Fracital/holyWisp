@@ -311,12 +311,16 @@ int hw_addr_parse(const char *host, uint16_t port, struct sockaddr_storage *out,
 			return 1;
 		}
 	}
-	memset(out, 0, sizeof(*out));
-	if (v6_chars_only(host) && inet_pton(AF_INET6, host, &v6->sin6_addr) == 1) {
-		v6->sin6_family = AF_INET6;
-		v6->sin6_port = htons(port);
-		*out_len = sizeof(*v6);
-		return 1;
+	if (v6_chars_only(host)) {
+		struct in6_addr a6;
+		if (inet_pton(AF_INET6, host, &a6) == 1) {
+			memset(v6, 0, sizeof(*v6));
+			v6->sin6_family = AF_INET6;
+			v6->sin6_port = htons(port);
+			v6->sin6_addr = a6;
+			*out_len = sizeof(*v6);
+			return 1;
+		}
 	}
 	// Brackets around something that is not an address, a stray colon, or a name that ends in a
 	// number: a malformed literal rather than a hostname. The last one matters most. A resolver

@@ -48,6 +48,8 @@ void hw_poller_forget(int poller, int fd, unsigned events);
 unsigned hw_poller_resolution_us(void);
 // Nonzero when a failed non-blocking connect() always delivers HW_EV_ERROR or HW_EV_HUP.
 int hw_poller_connect_error_event(void);
+// Nonzero when hw_poller_set honours HW_EV_EDGE (EPOLLET).
+int hw_poller_has_edge(void);
 
 // Wait up to timeout_us microseconds (-1 = forever, 0 = poll) and fill out[0..max). The count, 0
 // on timeout, or -1 with errno (EINTR included). A timeout is never cut short: where the kernel

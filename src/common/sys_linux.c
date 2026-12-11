@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <linux/filter.h>
+#include <linux/io_uring.h>
 #include <linux/sockios.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -35,8 +36,107 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 
+#if !defined(__SANITIZE_ADDRESS__) && (defined(__x86_64__) || defined(__aarch64__))
+#define HW_RAW_SYSCALL 1
+#if defined(__x86_64__)
+static inline long sys_raw1(long n, long a1) {
+	long r;
+	__asm__ __volatile__("syscall" : "=a"(r) : "a"(n), "D"(a1) : "rcx", "r11", "memory");
+	return r;
+}
+static inline long sys_raw3(long n, long a1, long a2, long a3) {
+	long r;
+	__asm__ __volatile__("syscall" : "=a"(r) : "a"(n), "D"(a1), "S"(a2), "d"(a3) : "rcx", "r11", "memory");
+	return r;
+}
+static inline long sys_raw4(long n, long a1, long a2, long a3, long a4) {
+	long r;
+	register long r10 __asm__("r10") = a4;
+	__asm__ __volatile__("syscall" : "=a"(r) : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10) : "rcx", "r11", "memory");
+	return r;
+}
+static inline long sys_raw5(long n, long a1, long a2, long a3, long a4, long a5) {
+	long r;
+	register long r10 __asm__("r10") = a4;
+	register long r8 __asm__("r8") = a5;
+	__asm__ __volatile__("syscall"
+	                     : "=a"(r)
+	                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8)
+	                     : "rcx", "r11", "memory");
+	return r;
+}
+static inline long sys_raw6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+	long r;
+	register long r10 __asm__("r10") = a4;
+	register long r8 __asm__("r8") = a5;
+	register long r9 __asm__("r9") = a6;
+	__asm__ __volatile__("syscall"
+	                     : "=a"(r)
+	                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+	                     : "rcx", "r11", "memory");
+	return r;
+}
+#else
+static inline long sys_raw1(long n, long a1) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+	return x0;
+}
+static inline long sys_raw3(long n, long a1, long a2, long a3) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+	return x0;
+}
+static inline long sys_raw4(long n, long a1, long a2, long a3, long a4) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+	return x0;
+}
+static inline long sys_raw5(long n, long a1, long a2, long a3, long a4, long a5) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	register long x4 __asm__("x4") = a5;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory");
+	return x0;
+}
+static inline long sys_raw6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	register long x4 __asm__("x4") = a5;
+	register long x5 __asm__("x5") = a6;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+	return x0;
+}
+#endif
+static inline long sys_ret(long r) {
+	if ((unsigned long)r >= (unsigned long)-4095L) {
+		errno = (int)-r;
+		return -1;
+	}
+	return r;
+}
+#endif
+
 int hw_sys_socket(int domain, int type, int protocol, int nonblock) {
+#ifdef HW_RAW_SYSCALL
+	return (int)sys_ret(sys_raw3(SYS_socket, domain, type | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), protocol));
+#else
 	return socket(domain, type | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), protocol);
+#endif
 }
 
 int hw_sys_accept(int listen_fd, struct sockaddr *addr, socklen_t *addr_len) {
@@ -44,7 +144,43 @@ int hw_sys_accept(int listen_fd, struct sockaddr *addr, socklen_t *addr_len) {
 }
 
 ssize_t hw_sys_send_now(int fd, const void *buf, size_t len) {
+#ifdef HW_RAW_SYSCALL
+	return (ssize_t)sys_ret(sys_raw6(SYS_sendto, fd, (long)buf, (long)len, MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0));
+#else
 	return send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+}
+
+int hw_sys_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+#ifdef HW_RAW_SYSCALL
+	return (int)sys_ret(sys_raw3(SYS_connect, fd, (long)addr, (long)len));
+#else
+	return connect(fd, addr, len);
+#endif
+}
+
+ssize_t hw_sys_send(int fd, const void *buf, size_t len, int flags) {
+#ifdef HW_RAW_SYSCALL
+	return (ssize_t)sys_ret(sys_raw6(SYS_sendto, fd, (long)buf, (long)len, flags, 0, 0));
+#else
+	return send(fd, buf, len, flags);
+#endif
+}
+
+ssize_t hw_sys_recv(int fd, void *buf, size_t len, int flags) {
+#ifdef HW_RAW_SYSCALL
+	return (ssize_t)sys_ret(sys_raw6(SYS_recvfrom, fd, (long)buf, (long)len, flags, 0, 0));
+#else
+	return recv(fd, buf, len, flags);
+#endif
+}
+
+ssize_t hw_sys_sendmsg(int fd, const struct msghdr *msg, int flags) {
+#ifdef HW_RAW_SYSCALL
+	return (ssize_t)sys_ret(sys_raw3(SYS_sendmsg, fd, (long)msg, flags));
+#else
+	return sendmsg(fd, msg, flags);
+#endif
 }
 
 void hw_sys_keepalive(int fd, int idle_s, int interval_s, int count) {
@@ -75,7 +211,12 @@ int hw_sys_relay_pipe(int fds[2], size_t want, size_t min, size_t *size) {
 }
 
 ssize_t hw_sys_splice(int from, int to, size_t n, int more) {
+#ifdef HW_RAW_SYSCALL
+	return (ssize_t)sys_ret(
+	    sys_raw6(SYS_splice, from, 0, to, 0, (long)n, SPLICE_F_MOVE | SPLICE_F_NONBLOCK | (more ? SPLICE_F_MORE : 0)));
+#else
 	return splice(from, NULL, to, NULL, n, SPLICE_F_MOVE | SPLICE_F_NONBLOCK | (more ? SPLICE_F_MORE : 0));
+#endif
 }
 
 int hw_sys_has_close_reset(void) {
@@ -87,10 +228,264 @@ int hw_sys_close_reset(int fd) {
 	// time resets the connection and discards exactly that, so it is asked for only at zero.
 	int queued = 1;
 	struct linger lg = {.l_onoff = 1, .l_linger = 0};
+#ifdef HW_RAW_SYSCALL
+	int reset = sys_raw3(SYS_ioctl, fd, (long)SIOCOUTQ, (long)&queued) == 0 && queued == 0 &&
+	            sys_raw5(SYS_setsockopt, fd, SOL_SOCKET, SO_LINGER, (long)&lg, (long)sizeof(lg)) == 0;
+	(void)sys_raw1(SYS_close, fd);
+	return reset;
+#else
 	int reset = ioctl(fd, SIOCOUTQ, &queued) == 0 && queued == 0 &&
 	            setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg)) == 0;
 	close(fd);
 	return reset;
+#endif
+}
+
+int hw_sys_tcp_reset_reuse(int fd) {
+	int queued = 1;
+	struct sockaddr unspec = {.sa_family = AF_UNSPEC};
+#ifdef HW_RAW_SYSCALL
+	if (sys_raw3(SYS_ioctl, fd, (long)SIOCOUTQ, (long)&queued) != 0 || queued != 0) return 0;
+	return sys_raw3(SYS_connect, fd, (long)&unspec, (long)sizeof(unspec)) == 0;
+#else
+	if (ioctl(fd, SIOCOUTQ, &queued) != 0 || queued != 0) return 0;
+	return connect(fd, &unspec, sizeof(unspec)) == 0;
+#endif
+}
+
+#if defined(IORING_SETUP_DEFER_TASKRUN) && defined(SYS_io_uring_setup) && defined(SYS_io_uring_enter)
+#define HW_HAVE_URING_BATCH 1
+#define HW_URING_ENTRIES    128u
+
+struct hw_sys_uring {
+	int fd;
+	int disabled;
+	void *sq_ring;
+	size_t sq_ring_sz;
+	void *cq_ring;
+	size_t cq_ring_sz;
+	struct io_uring_sqe *sqes;
+	size_t sqes_sz;
+	_Atomic uint32_t *sq_tail;
+	uint32_t *sq_mask;
+	uint32_t *sq_array;
+	_Atomic uint32_t *cq_head;
+	_Atomic uint32_t *cq_tail;
+	uint32_t *cq_mask;
+	struct io_uring_cqe *cqes;
+};
+
+static inline long uring_enter(int fd, unsigned to_submit, unsigned min_complete, unsigned flags) {
+#ifdef HW_RAW_SYSCALL
+	return sys_raw6(SYS_io_uring_enter, fd, (long)to_submit, (long)min_complete, (long)flags, 0, 0);
+#else
+	long r = syscall(SYS_io_uring_enter, fd, to_submit, min_complete, flags, NULL, (size_t)0);
+	return r < 0 ? -errno : r;
+#endif
+}
+
+hw_sys_uring *hw_sys_uring_new(void) {
+	struct io_uring_params p;
+	memset(&p, 0, sizeof(p));
+	p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN;
+	int fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
+	if (fd < 0) {
+		memset(&p, 0, sizeof(p));
+		fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
+		if (fd < 0) return NULL;
+	}
+	hw_sys_uring *ur = calloc(1, sizeof(*ur));
+	if (!ur) {
+		close(fd);
+		return NULL;
+	}
+	ur->fd = fd;
+	size_t sq_sz = p.sq_off.array + p.sq_entries * sizeof(uint32_t);
+	size_t cq_sz = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
+	if (p.features & IORING_FEAT_SINGLE_MMAP) {
+		if (cq_sz > sq_sz) sq_sz = cq_sz;
+		cq_sz = sq_sz;
+	}
+	ur->sq_ring = mmap(NULL, sq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
+	if (ur->sq_ring == MAP_FAILED) {
+		ur->sq_ring = NULL;
+		hw_sys_uring_free(ur);
+		return NULL;
+	}
+	ur->sq_ring_sz = sq_sz;
+	if (p.features & IORING_FEAT_SINGLE_MMAP) {
+		ur->cq_ring = ur->sq_ring;
+		ur->cq_ring_sz = 0;
+	} else {
+		ur->cq_ring = mmap(NULL, cq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
+		if (ur->cq_ring == MAP_FAILED) {
+			ur->cq_ring = NULL;
+			hw_sys_uring_free(ur);
+			return NULL;
+		}
+		ur->cq_ring_sz = cq_sz;
+	}
+	ur->sqes_sz = p.sq_entries * sizeof(struct io_uring_sqe);
+	ur->sqes = mmap(NULL, ur->sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
+	if (ur->sqes == MAP_FAILED) {
+		ur->sqes = NULL;
+		hw_sys_uring_free(ur);
+		return NULL;
+	}
+	uint8_t *sqb = ur->sq_ring;
+	uint8_t *cqb = ur->cq_ring;
+	ur->sq_tail = (_Atomic uint32_t *)(sqb + p.sq_off.tail);
+	ur->sq_mask = (uint32_t *)(sqb + p.sq_off.ring_mask);
+	ur->sq_array = (uint32_t *)(sqb + p.sq_off.array);
+	ur->cq_head = (_Atomic uint32_t *)(cqb + p.cq_off.head);
+	ur->cq_tail = (_Atomic uint32_t *)(cqb + p.cq_off.tail);
+	ur->cq_mask = (uint32_t *)(cqb + p.cq_off.ring_mask);
+	ur->cqes = (struct io_uring_cqe *)(cqb + p.cq_off.cqes);
+	return ur;
+}
+
+void hw_sys_uring_free(hw_sys_uring *ur) {
+	if (!ur) return;
+	if (ur->sqes) munmap(ur->sqes, ur->sqes_sz);
+	if (ur->cq_ring && ur->cq_ring_sz > 0) munmap(ur->cq_ring, ur->cq_ring_sz);
+	if (ur->sq_ring) munmap(ur->sq_ring, ur->sq_ring_sz);
+	if (ur->fd >= 0) close(ur->fd);
+	free(ur);
+}
+
+static int uring_submit_and_wait(hw_sys_uring *ur, unsigned n) {
+	unsigned rem = n;
+	while (rem > 0) {
+		long r = uring_enter(ur->fd, rem, rem, IORING_ENTER_GETEVENTS);
+		if (r == -EINTR) continue;
+		if (r < 0) return -1;
+		uint32_t head = atomic_load_explicit(ur->cq_head, memory_order_relaxed);
+		uint32_t tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
+		if (tail - head >= n) return 0;
+		rem = 0; // already submitted; only wait for remaining completions
+		while (tail - head < n) {
+			r = uring_enter(ur->fd, 0, n - (tail - head), IORING_ENTER_GETEVENTS);
+			if (r == -EINTR) continue;
+			if (r < 0) return -1;
+			tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
+		}
+		return 0;
+	}
+	return 0;
+}
+#else
+struct hw_sys_uring {
+	int unused;
+};
+hw_sys_uring *hw_sys_uring_new(void) {
+	return NULL;
+}
+void hw_sys_uring_free(hw_sys_uring *ur) {
+	free(ur);
+}
+#endif
+
+static void tcp_reset_reuse_fallback(const int *fds, int n, uint8_t *reused_out) {
+	for (int i = 0; i < n; i++) {
+		if (hw_sys_tcp_reset_reuse(fds[i])) {
+			reused_out[i] = 1;
+		} else {
+			close(fds[i]);
+			reused_out[i] = 0;
+		}
+	}
+}
+
+void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8_t *reused_out) {
+	if (n <= 0) return;
+#ifdef HW_HAVE_URING_BATCH
+	if (!ur || ur->disabled || n == 1 || (unsigned)n > HW_URING_ENTRIES) {
+		tcp_reset_reuse_fallback(fds, n, reused_out);
+		return;
+	}
+	uint32_t sq_mask = *ur->sq_mask;
+	uint32_t cq_mask = *ur->cq_mask;
+	uint32_t tail = atomic_load_explicit(ur->sq_tail, memory_order_relaxed);
+	// Pass 1: check SIOCOUTQ == 0 for every fd in one ring submission.
+	for (int i = 0; i < n; i++) {
+		uint32_t idx = tail & sq_mask;
+		struct io_uring_sqe *sqe = &ur->sqes[idx];
+		memset(sqe, 0, sizeof(*sqe));
+		sqe->opcode = IORING_OP_URING_CMD;
+		sqe->fd = fds[i];
+		sqe->cmd_op = SOCKET_URING_OP_SIOCOUTQ;
+		sqe->user_data = (uint64_t)i;
+		ur->sq_array[idx] = idx;
+		tail++;
+	}
+	atomic_store_explicit(ur->sq_tail, tail, memory_order_release);
+	if (uring_submit_and_wait(ur, (unsigned)n) != 0) {
+		ur->disabled = 1;
+		tcp_reset_reuse_fallback(fds, n, reused_out);
+		return;
+	}
+	uint8_t outq_ok[HW_URING_ENTRIES];
+	memset(outq_ok, 0, (size_t)n);
+	int unsupported = 0;
+	uint32_t head = atomic_load_explicit(ur->cq_head, memory_order_relaxed);
+	for (int i = 0; i < n; i++) {
+		struct io_uring_cqe *cqe = &ur->cqes[head & cq_mask];
+		int idx = (int)cqe->user_data;
+		if (cqe->res == -EINVAL || cqe->res == -EOPNOTSUPP) unsupported = 1;
+		if (idx >= 0 && idx < n && cqe->res == 0) outq_ok[idx] = 1;
+		head++;
+	}
+	atomic_store_explicit(ur->cq_head, head, memory_order_release);
+	if (unsupported) {
+		ur->disabled = 1;
+		tcp_reset_reuse_fallback(fds, n, reused_out);
+		return;
+	}
+	// Pass 2: connect(AF_UNSPEC) for SIOCOUTQ==0 sockets, ordinary FIN close() for the rest.
+	static const struct sockaddr unspec = {.sa_family = AF_UNSPEC};
+	for (int i = 0; i < n; i++) {
+		uint32_t idx = tail & sq_mask;
+		struct io_uring_sqe *sqe = &ur->sqes[idx];
+		memset(sqe, 0, sizeof(*sqe));
+		sqe->fd = fds[i];
+		sqe->user_data = (uint64_t)i;
+		if (outq_ok[i]) {
+			sqe->opcode = IORING_OP_CONNECT;
+			sqe->addr = (uint64_t)(uintptr_t)&unspec;
+			sqe->off = sizeof(unspec);
+		} else {
+			sqe->opcode = IORING_OP_CLOSE;
+		}
+		ur->sq_array[idx] = idx;
+		tail++;
+	}
+	atomic_store_explicit(ur->sq_tail, tail, memory_order_release);
+	if (uring_submit_and_wait(ur, (unsigned)n) != 0) {
+		ur->disabled = 1;
+		for (int i = 0; i < n; i++) {
+			close(fds[i]);
+			reused_out[i] = 0;
+		}
+		return;
+	}
+	memset(reused_out, 0, (size_t)n);
+	for (int i = 0; i < n; i++) {
+		struct io_uring_cqe *cqe = &ur->cqes[head & cq_mask];
+		int idx = (int)cqe->user_data;
+		if (idx >= 0 && idx < n && outq_ok[idx]) {
+			if (cqe->res == 0) {
+				reused_out[idx] = 1;
+			} else {
+				close(fds[idx]);
+			}
+		}
+		head++;
+	}
+	atomic_store_explicit(ur->cq_head, head, memory_order_release);
+#else
+	(void)ur;
+	tcp_reset_reuse_fallback(fds, n, reused_out);
+#endif
 }
 
 int hw_sys_random(void *buf, size_t len) {
@@ -202,7 +597,11 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 	}
 	int r;
 	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw5(SYS_recvmmsg, fd, (long)mm, (long)n, MSG_DONTWAIT, 0));
+#else
 		r = recvmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT, NULL);
+#endif
 	} while (r < 0 && errno == EINTR);
 	for (int i = 0; i < r; i++) {
 		struct msghdr *mh = &mm[i].msg_hdr;
@@ -253,12 +652,70 @@ int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
 	}
 	int r;
 	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw5(SYS_recvmmsg, fd, (long)mm, (long)n, MSG_DONTWAIT, 0));
+#else
 		r = recvmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT, NULL);
+#endif
 	} while (r < 0 && errno == EINTR);
 	for (int i = 0; i < r; i++) {
 		d[i].len = (mm[i].msg_hdr.msg_flags & MSG_TRUNC) ? 0 : mm[i].msg_len;
 		d[i].segment = d[i].len;
 		d[i].addr_len = 0;
+	}
+	return r;
+}
+
+struct hw_sys_udp_rx {
+	size_t slots;
+	size_t headroom;
+	size_t stride;
+	uint8_t *mem;
+	struct mmsghdr mm[HW_SYS_BATCH_MAX];
+	struct iovec iov[HW_SYS_BATCH_MAX];
+};
+
+hw_sys_udp_rx *hw_sys_udp_rx_new(size_t slots, size_t headroom, size_t cap) {
+	if (slots == 0 || slots > HW_SYS_BATCH_MAX) return NULL;
+	hw_sys_udp_rx *rx = calloc(1, sizeof(*rx));
+	if (!rx) return NULL;
+	// Non-power-of-2 stride avoids 64 KiB L1d set aliasing across consecutive slots.
+	size_t stride = headroom + cap + 128;
+	rx->mem = malloc(slots * stride);
+	if (!rx->mem) {
+		free(rx);
+		return NULL;
+	}
+	rx->slots = slots;
+	rx->headroom = headroom;
+	rx->stride = stride;
+	for (size_t i = 0; i < slots; i++) {
+		rx->iov[i].iov_base = rx->mem + i * stride + headroom;
+		rx->iov[i].iov_len = cap;
+		rx->mm[i].msg_hdr.msg_iov = &rx->iov[i];
+		rx->mm[i].msg_hdr.msg_iovlen = 1;
+	}
+	return rx;
+}
+
+void hw_sys_udp_rx_free(hw_sys_udp_rx *rx) {
+	if (!rx) return;
+	free(rx->mem);
+	free(rx);
+}
+
+int hw_sys_udp_rx_recv(hw_sys_udp_rx *rx, int fd, uint8_t **bufs, size_t *lens) {
+	int r;
+	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw5(SYS_recvmmsg, fd, (long)rx->mm, (long)rx->slots, MSG_DONTWAIT, 0));
+#else
+		r = recvmmsg(fd, rx->mm, (unsigned)rx->slots, MSG_DONTWAIT, NULL);
+#endif
+	} while (r < 0 && errno == EINTR);
+	for (int i = 0; i < r; i++) {
+		bufs[i] = (uint8_t *)rx->iov[i].iov_base;
+		lens[i] = (rx->mm[i].msg_hdr.msg_flags & MSG_TRUNC) ? 0 : rx->mm[i].msg_len;
 	}
 	return r;
 }
@@ -333,6 +790,69 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 	size_t sent = 0;
 	for (size_t m = 0; m < (size_t)r && m < nmsg; m++) sent += count[m];
 	return (int)sent;
+}
+
+int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	if (n == 0) return 0;
+	// Coalesce same-sized runs with UDP_SEGMENT (GSO): one sk_buff through ip_output/loopback
+	// instead of k separate datagrams. Falls back cleanly to sendmmsg if the path refuses GSO.
+	if (!g_gso_off && n > 1 && iov[0].iov_len > 0 && iov[0].iov_len <= UINT16_MAX) {
+		size_t seg = iov[0].iov_len, total = seg, k = 1;
+		while (k < n && k < GSO_SEGMENTS_MAX && iov[k].iov_len > 0 && iov[k].iov_len <= seg &&
+		       total + iov[k].iov_len <= GSO_BYTES_MAX) {
+			total += iov[k].iov_len;
+			k++;
+			if (iov[k - 1].iov_len < seg) break;
+		}
+		if (k > 1) {
+			sys_cmsg_u16 ctl;
+			struct msghdr mh = {
+			    .msg_iov = (struct iovec *)(uintptr_t)iov,
+			    .msg_iovlen = k,
+			    .msg_control = ctl.buf,
+			    .msg_controllen = sizeof(ctl.buf),
+			};
+			struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+			cm->cmsg_level = SOL_UDP;
+			cm->cmsg_type = UDP_SEGMENT;
+			cm->cmsg_len = CMSG_LEN(sizeof(uint16_t));
+			uint16_t s16 = (uint16_t)seg;
+			memcpy(CMSG_DATA(cm), &s16, sizeof(s16));
+			ssize_t r;
+			do {
+#ifdef HW_RAW_SYSCALL
+				r = sys_ret(sys_raw3(SYS_sendmsg, fd, (long)&mh, MSG_DONTWAIT | MSG_NOSIGNAL));
+#else
+				r = sendmsg(fd, &mh, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+			} while (r < 0 && errno == EINTR);
+			if (r >= 0) return (int)k;
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNREFUSED || errno == EMSGSIZE) return -1;
+			if (errno == EIO || errno == ENOPROTOOPT || errno == EOPNOTSUPP) g_gso_off = 1;
+		}
+	}
+	struct mmsghdr mm[HW_SYS_BATCH_MAX];
+	for (size_t i = 0; i < n; i++) {
+		struct msghdr *mh = &mm[i].msg_hdr;
+		mh->msg_name = NULL;
+		mh->msg_namelen = 0;
+		mh->msg_iov = (struct iovec *)(uintptr_t)&iov[i];
+		mh->msg_iovlen = 1;
+		mh->msg_control = NULL;
+		mh->msg_controllen = 0;
+		mh->msg_flags = 0;
+		mm[i].msg_len = 0;
+	}
+	int r;
+	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw4(SYS_sendmmsg, fd, (long)mm, (long)n, MSG_DONTWAIT | MSG_NOSIGNAL));
+#else
+		r = sendmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+	} while (r < 0 && errno == EINTR);
+	return r <= 0 ? (r < 0 ? -1 : 0) : r;
 }
 
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {

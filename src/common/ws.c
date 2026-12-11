@@ -16,6 +16,33 @@
 // ---------------------------------------------------------------------------------- framing
 
 int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
+	// Fast path for the hot client binary frame (FIN=1, RSV=0, opcode=2, masked=1, len <= 65535).
+	if (len >= 6 && data[0] == 0x82 && (data[1] & 0x80) != 0) {
+		uint8_t code = data[1] & 0x7F;
+		if (code <= 125) {
+			f->fin = 1;
+			f->rsv = 0;
+			f->opcode = HW_WS_BINARY;
+			f->masked = 1;
+			f->payload_len = code;
+			memcpy(f->mask, data + 2, 4);
+			f->header_len = 6;
+			return 6;
+		}
+		if (code == 126) {
+			if (len < 8) return HW_ERR_AGAIN;
+			uint64_t plen = (uint64_t)data[2] << 8 | data[3];
+			if (plen < 126) return HW_ERR_PROTOCOL;
+			f->fin = 1;
+			f->rsv = 0;
+			f->opcode = HW_WS_BINARY;
+			f->masked = 1;
+			f->payload_len = plen;
+			memcpy(f->mask, data + 4, 4);
+			f->header_len = 8;
+			return 8;
+		}
+	}
 	if (len < 2) return HW_ERR_AGAIN;
 	f->fin = (data[0] & 0x80) != 0;
 	f->rsv = (data[0] >> 4) & 0x7;
@@ -36,8 +63,9 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 		if (f->payload_len < 126) return HW_ERR_PROTOCOL; // not minimally encoded
 	} else {
 		if (data[2] & 0x80) return HW_ERR_PROTOCOL;
-		f->payload_len = 0;
-		for (int i = 0; i < 8; i++) f->payload_len = f->payload_len << 8 | data[2 + i];
+		uint64_t be;
+		memcpy(&be, data + 2, 8);
+		f->payload_len = __builtin_bswap64(be);
 		if (f->payload_len < 65536) return HW_ERR_PROTOCOL;
 	}
 	int control = f->opcode >= 0x8;
@@ -49,71 +77,71 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 	return (int)hlen;
 }
 
-// Unmasking is the server's only per-byte work in user space: every byte a client uploads passes
-// through it, and before it was vectorised it was a tenth of the server's CPU under load. 32 bytes
-// a step with the compiler's generic vectors, which are two SSE2 or NEON registers anywhere and one
-// AVX2 register where the CPU has it: on the bench VM at 16x4 that was 4.8% more bytes per CPU
-// second than 8 bytes a step (2.4% for SSE2 alone). `data` starts on a mask cycle; returns the
-// bytes done, a multiple of 32. The copying form (dst from src) is the client's, which masks what
-// it sends as it writes the frame instead of copying the payload and masking it again.
-#if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
-typedef uint8_t mask_v32 __attribute__((vector_size(32)));
+// Build a 32-bit mask key already rotated by (offset & 3), eliminating the scalar alignment prologue.
+static inline uint32_t mask_rot32(const uint8_t mask[4], size_t offset) {
+	size_t r = offset & 3u;
+	uint8_t b[4] = {mask[r], mask[(r + 1u) & 3u], mask[(r + 2u) & 3u], mask[(r + 3u) & 3u]};
+	uint32_t m32;
+	memcpy(&m32, b, 4);
+	return m32;
+}
 
-static inline __attribute__((always_inline)) size_t mask_v32_run(uint8_t *dst, const uint8_t *src, size_t len,
-                                                                 const uint8_t mask[4]) {
-	mask_v32 key;
-	for (int k = 0; k < 32; k++) key[k] = mask[k & 3];
+// Branchless / loop-free 0..15 byte tail cascade (safe for both dst == src and dst != src).
+static inline void mask_tail15(uint8_t *dst, const uint8_t *src, size_t rem, uint32_t m32) {
 	size_t i = 0;
-	for (; len - i >= 128; i += 128) {
-		mask_v32 v0, v1, v2, v3;
-		memcpy(&v0, src + i, 32);
-		memcpy(&v1, src + i + 32, 32);
-		memcpy(&v2, src + i + 64, 32);
-		memcpy(&v3, src + i + 96, 32);
-		v0 ^= key;
-		v1 ^= key;
-		v2 ^= key;
-		v3 ^= key;
-		memcpy(dst + i, &v0, 32);
-		memcpy(dst + i + 32, &v1, 32);
-		memcpy(dst + i + 64, &v2, 32);
-		memcpy(dst + i + 96, &v3, 32);
+	if (rem & 8u) {
+		uint64_t m64 = (uint64_t)m32 | ((uint64_t)m32 << 32);
+		uint64_t v;
+		memcpy(&v, src + i, 8);
+		v ^= m64;
+		memcpy(dst + i, &v, 8);
+		i += 8;
 	}
-	for (; len - i >= 32; i += 32) {
-		mask_v32 v;
-		memcpy(&v, src + i, 32);
-		v ^= key;
-		memcpy(dst + i, &v, 32);
+	if (rem & 4u) {
+		uint32_t v;
+		memcpy(&v, src + i, 4);
+		v ^= m32;
+		memcpy(dst + i, &v, 4);
+		i += 4;
 	}
-	return i;
+	if (rem & 2u) {
+		uint16_t v;
+		memcpy(&v, src + i, 2);
+		v ^= (uint16_t)m32;
+		memcpy(dst + i, &v, 2);
+		i += 2;
+		m32 >>= 16;
+	}
+	if (rem & 1u) dst[i] = src[i] ^ (uint8_t)m32;
 }
-
-static size_t mask_v32_base(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_v32_run(data, data, len, mask);
-}
-
-static size_t mask_copy_v32_base(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	return mask_v32_run(dst, src, len, mask);
-}
-#endif
 
 #if defined(__x86_64__)
 #include <cpuid.h>
 #include <immintrin.h>
 
-__attribute__((target("avx2"))) static size_t mask_v32_avx2(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_v32_run(data, data, len, mask);
-}
-
-__attribute__((target("avx2"))) static size_t mask_copy_v32_avx2(uint8_t *dst, const uint8_t *src, size_t len,
-                                                                 const uint8_t mask[4]) {
-	return mask_v32_run(dst, src, len, mask);
+__attribute__((target("avx2"))) static size_t mask_v32_avx2_run(uint8_t *dst, const uint8_t *src, size_t len,
+                                                                uint32_t m32) {
+	__m256i key = _mm256_set1_epi32((int)m32);
+	size_t i = 0;
+	for (; len - i >= 128; i += 128) {
+		__m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
+		__m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 32));
+		__m256i v2 = _mm256_loadu_si256((const __m256i *)(src + i + 64));
+		__m256i v3 = _mm256_loadu_si256((const __m256i *)(src + i + 96));
+		_mm256_storeu_si256((__m256i *)(dst + i), _mm256_xor_si256(v0, key));
+		_mm256_storeu_si256((__m256i *)(dst + i + 32), _mm256_xor_si256(v1, key));
+		_mm256_storeu_si256((__m256i *)(dst + i + 64), _mm256_xor_si256(v2, key));
+		_mm256_storeu_si256((__m256i *)(dst + i + 96), _mm256_xor_si256(v3, key));
+	}
+	for (; len - i >= 32; i += 32) {
+		__m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+		_mm256_storeu_si256((__m256i *)(dst + i), _mm256_xor_si256(v, key));
+	}
+	return i;
 }
 
 __attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *dst, const uint8_t *src, size_t len,
-                                                                     const uint8_t mask[4]) {
-	uint32_t m32;
-	memcpy(&m32, mask, 4);
+                                                                     uint32_t m32) {
 	__m512i key = _mm512_set1_epi32((int)m32);
 	size_t i = 0;
 	for (; len - i >= 256; i += 256) {
@@ -137,15 +165,6 @@ __attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *ds
 		i += 32;
 	}
 	return i;
-}
-
-__attribute__((target("avx512f"))) static size_t mask_v64_avx512(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_v64_avx512_run(data, data, len, mask);
-}
-
-__attribute__((target("avx512f"))) static size_t mask_copy_v64_avx512(uint8_t *dst, const uint8_t *src, size_t len,
-                                                                      const uint8_t mask[4]) {
-	return mask_v64_avx512_run(dst, src, len, mask);
 }
 
 // 0 = baseline (SSE2), 1 = AVX2, 2 = AVX-512F. Checked once via CPUID + XGETBV (XCR0).
@@ -172,106 +191,76 @@ static int mask_level(void) {
 	return lvl;
 }
 
-static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	int lvl = mask_level();
-	if (lvl >= 2 && len >= 256) return mask_v64_avx512(data, len, mask);
-	return lvl >= 1 ? mask_v32_avx2(data, len, mask) : mask_v32_base(data, len, mask);
-}
-
-static size_t mask_copy_vec(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	int lvl = mask_level();
-	if (lvl >= 2 && len >= 256) return mask_copy_v64_avx512(dst, src, len, mask);
-	return lvl >= 1 ? mask_copy_v32_avx2(dst, src, len, mask) : mask_copy_v32_base(dst, src, len, mask);
+static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
+	size_t i = 0;
+	if (len >= 128) {
+		int lvl = mask_level();
+		if (lvl >= 2 && len >= 256) {
+			i = mask_v64_avx512_run(dst, src, len, m32);
+		} else if (lvl >= 1) {
+			i = mask_v32_avx2_run(dst, src, len, m32);
+		}
+	}
+	// Baseline SSE2 handles <128 B directly (zero CPUID/vzeroupper overhead on RTT/churn/wisp-js)
+	// and cleans up 16-byte chunks after AVX2/AVX-512.
+	if (len - i >= 16) {
+		__m128i key = _mm_set1_epi32((int)m32);
+		for (; len - i >= 16; i += 16) {
+			__m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+			_mm_storeu_si128((__m128i *)(dst + i), _mm_xor_si128(v, key));
+		}
+	}
+	if (i < len) mask_tail15(dst + i, src + i, len - i, m32);
 }
 #elif defined(__aarch64__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 
 // ARM64 (AArch64) and ARM32 (ARMv7/v8) NEON: 64 bytes/iter unrolled across 4 128-bit Q registers.
-static size_t mask_neon_run(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	uint32_t m32;
-	memcpy(&m32, mask, 4);
-	uint8x16_t key = vreinterpretq_u8_u32(vdupq_n_u32(m32));
+static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
 	size_t i = 0;
-	for (; len - i >= 64; i += 64) {
-		uint8x16_t v0 = vld1q_u8(src + i);
-		uint8x16_t v1 = vld1q_u8(src + i + 16);
-		uint8x16_t v2 = vld1q_u8(src + i + 32);
-		uint8x16_t v3 = vld1q_u8(src + i + 48);
-		vst1q_u8(dst + i, veorq_u8(v0, key));
-		vst1q_u8(dst + i + 16, veorq_u8(v1, key));
-		vst1q_u8(dst + i + 32, veorq_u8(v2, key));
-		vst1q_u8(dst + i + 48, veorq_u8(v3, key));
+	if (len >= 16) {
+		uint8x16_t key = vreinterpretq_u8_u32(vdupq_n_u32(m32));
+		for (; len - i >= 64; i += 64) {
+			uint8x16_t v0 = vld1q_u8(src + i);
+			uint8x16_t v1 = vld1q_u8(src + i + 16);
+			uint8x16_t v2 = vld1q_u8(src + i + 32);
+			uint8x16_t v3 = vld1q_u8(src + i + 48);
+			vst1q_u8(dst + i, veorq_u8(v0, key));
+			vst1q_u8(dst + i + 16, veorq_u8(v1, key));
+			vst1q_u8(dst + i + 32, veorq_u8(v2, key));
+			vst1q_u8(dst + i + 48, veorq_u8(v3, key));
+		}
+		for (; len - i >= 16; i += 16) {
+			vst1q_u8(dst + i, veorq_u8(vld1q_u8(src + i), key));
+		}
 	}
-	for (; len - i >= 16; i += 16) {
-		vst1q_u8(dst + i, veorq_u8(vld1q_u8(src + i), key));
-	}
-	return i;
-}
-
-static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_neon_run(data, data, len, mask);
-}
-
-static size_t mask_copy_vec(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	return mask_neon_run(dst, src, len, mask);
+	if (i < len) mask_tail15(dst + i, src + i, len - i, m32);
 }
 #else
-static size_t mask_vec(uint8_t *data, size_t len, const uint8_t mask[4]) {
-	return mask_v32_base(data, len, mask);
-}
-
-static size_t mask_copy_vec(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4]) {
-	return mask_copy_v32_base(dst, src, len, mask);
+static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
+	size_t i = 0;
+	uint64_t m64 = (uint64_t)m32 | ((uint64_t)m32 << 32);
+	for (; len - i >= 16; i += 16) {
+		uint64_t v0, v1;
+		memcpy(&v0, src + i, 8);
+		memcpy(&v1, src + i + 8, 8);
+		v0 ^= m64;
+		v1 ^= m64;
+		memcpy(dst + i, &v0, 8);
+		memcpy(dst + i + 8, &v1, 8);
+	}
+	if (i < len) mask_tail15(dst + i, src + i, len - i, m32);
 }
 #endif
 
 void hw_ws_mask(uint8_t *data, size_t len, const uint8_t mask[4], size_t offset) {
-	size_t i = 0;
-	// Align to the mask cycle, then 32 bytes at a time, then 8 with a rotated 64-bit key.
-	while (i < len && ((offset + i) & 3) != 0) {
-		data[i] ^= mask[(offset + i) & 3];
-		i++;
-	}
-	if (len - i >= 32) i += mask_vec(data + i, len - i, mask);
-	if (len - i >= 8) {
-		uint64_t key = 0;
-		for (int k = 7; k >= 0; k--) key = key << 8 | mask[k & 3];
-		while (len - i >= 8) {
-			uint64_t v;
-			memcpy(&v, data + i, 8);
-			v ^= key;
-			memcpy(data + i, &v, 8);
-			i += 8;
-		}
-	}
-	while (i < len) {
-		data[i] ^= mask[(offset + i) & 3];
-		i++;
-	}
+	if (len == 0) return;
+	mask_run(data, data, len, mask_rot32(mask, offset));
 }
 
 void hw_ws_mask_copy(uint8_t *dst, const uint8_t *src, size_t len, const uint8_t mask[4], size_t offset) {
-	size_t i = 0;
-	while (i < len && ((offset + i) & 3) != 0) {
-		dst[i] = src[i] ^ mask[(offset + i) & 3];
-		i++;
-	}
-	if (len - i >= 32) i += mask_copy_vec(dst + i, src + i, len - i, mask);
-	if (len - i >= 8) {
-		uint64_t key = 0;
-		for (int k = 7; k >= 0; k--) key = key << 8 | mask[k & 3];
-		while (len - i >= 8) {
-			uint64_t v;
-			memcpy(&v, src + i, 8);
-			v ^= key;
-			memcpy(dst + i, &v, 8);
-			i += 8;
-		}
-	}
-	while (i < len) {
-		dst[i] = src[i] ^ mask[(offset + i) & 3];
-		i++;
-	}
+	if (len == 0) return;
+	mask_run(dst, src, len, mask_rot32(mask, offset));
 }
 
 size_t hw_ws_header_len(uint64_t payload_len, int masked) {
@@ -320,7 +309,39 @@ void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]) {
 
 size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from) {
 	// The terminator may straddle what was looked at before: its last byte is the first new one.
-	for (size_t i = from > 3 ? from : 3; i < len; i++) {
+	size_t i = from > 3 ? from : 3;
+#if defined(__x86_64__)
+	if (len >= 19 && i + 16 <= len) {
+		const __m128i nl = _mm_set1_epi8('\n');
+		for (; i + 16 <= len; i += 16) {
+			__m128i v0 = _mm_loadu_si128((const __m128i *)(data + i));
+			__m128i v2 = _mm_loadu_si128((const __m128i *)(data + i - 2));
+			unsigned mask = (unsigned)_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(v0, nl), _mm_cmpeq_epi8(v2, nl)));
+			while (mask) {
+				unsigned bit = (unsigned)__builtin_ctz(mask);
+				size_t p = i + bit;
+				if (data[p - 3] == '\r' && data[p - 1] == '\r') return p + 1;
+				mask &= mask - 1u;
+			}
+		}
+	}
+#elif defined(__aarch64__)
+	if (len >= 19 && i + 16 <= len) {
+		const uint8x16_t nl = vdupq_n_u8('\n');
+		for (; i + 16 <= len; i += 16) {
+			uint8x16_t hits = vandq_u8(vceqq_u8(vld1q_u8(data + i), nl), vceqq_u8(vld1q_u8(data + i - 2), nl));
+			if (vmaxvq_u8(hits) != 0) {
+				for (size_t k = 0; k < 16; k++) {
+					size_t p = i + k;
+					if (data[p - 3] == '\r' && data[p - 2] == '\n' && data[p - 1] == '\r' && data[p] == '\n') {
+						return p + 1;
+					}
+				}
+			}
+		}
+	}
+#endif
+	for (; i < len; i++) {
 		if (data[i - 3] == '\r' && data[i - 2] == '\n' && data[i - 1] == '\r' && data[i] == '\n') return i + 1;
 	}
 	return 0;

@@ -471,8 +471,8 @@ static void sweep_cb(hw_loop *loop, void *ud) {
 // Busy is the thread's CPU time over each heartbeat, with hysteresis so a worker near the line
 // does not flip every beat. A host short of CPU gives the thread less of it, which reads as less
 // busy, so the frames stay small there. WebTransport keeps 128 KiB (HW_WT_SCRATCH_LEN).
-#define FRAME_BUSY_ON_PCT  75
-#define FRAME_BUSY_OFF_PCT 60
+#define FRAME_BUSY_ON_PCT  60
+#define FRAME_BUSY_OFF_PCT 45
 
 size_t worker_frame_cap(size_t cur, uint64_t cpu_us, uint64_t wall_us) {
 	if (wall_us == 0) return cur;
@@ -739,6 +739,8 @@ static void *worker_main(void *arg) {
 	snprintf(name, sizeof(name), "hw-worker-%d", w->index);
 	void *stack = hw_sys_thread_begin(name); // what top -H and a crash report call this thread
 	HW_DEBUG("worker", "worker %d running", w->index);
+	w->busy_cpu_us = hw_sys_thread_cpu_us();
+	w->busy_wall_us = hw_now_us();
 	atomic_store(&w->beat_ms, hw_now_ms());
 	atomic_store(&w->state, HW_WORKER_RUNNING);
 	// A loop that gives up takes its connections with it; never silently, and never alone: its
@@ -884,7 +886,7 @@ static void worker_destroy(hw_worker *w) {
 	policy_unref(w->policy);
 	w->policy = NULL;
 	free(w->scratch);
-	free(w->udp_rx);
+	hw_sys_udp_rx_free(w->udp_rx);
 	stream_pools_free(w);
 }
 

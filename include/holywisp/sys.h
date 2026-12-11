@@ -42,6 +42,13 @@ int hw_sys_accept(int listen_fd, struct sockaddr *addr, socklen_t *addr_len);
 // non-blocking for the one call, and it must be one that no other thread uses meanwhile.
 ssize_t hw_sys_send_now(int fd, const void *buf, size_t len);
 
+// Fast non-blocking socket I/O (raw inline syscall on Linux to bypass glibc cancellation wrappers).
+struct msghdr;
+int hw_sys_connect(int fd, const struct sockaddr *addr, socklen_t len);
+ssize_t hw_sys_send(int fd, const void *buf, size_t len, int flags);
+ssize_t hw_sys_recv(int fd, void *buf, size_t len, int flags);
+ssize_t hw_sys_sendmsg(int fd, const struct msghdr *msg, int flags);
+
 // Tune TCP keepalive on a socket that has SO_KEEPALIVE: the first probe after idle_s seconds of
 // silence, then one every interval_s, and the peer is given up on after `count` unanswered.
 void hw_sys_keepalive(int fd, int idle_s, int interval_s, int count);
@@ -72,6 +79,18 @@ int hw_sys_has_close_reset(void);
 // Otherwise, and where the kernel cannot tell, this is close(2): nothing that was written is ever
 // dropped on its way to the peer. 1 when the connection was reset, 0 when it was closed.
 int hw_sys_close_reset(int fd);
+// Reset a connected TCP socket back to unconnected (AF_UNSPEC) for reuse without closing the fd
+// or removing it from epoll, only when the peer has acknowledged every written byte (SIOCOUTQ == 0).
+// Returns 1 if the socket was reset and is ready for a new connect(), 0 if the caller must close it.
+int hw_sys_tcp_reset_reuse(int fd);
+// Per-worker io_uring batcher for resetting/closing multiple TCP sockets in 2 ring submissions
+// instead of 2N syscalls. Silently falls back to direct syscalls if io_uring is unavailable.
+typedef struct hw_sys_uring hw_sys_uring;
+hw_sys_uring *hw_sys_uring_new(void);
+void hw_sys_uring_free(hw_sys_uring *ur);
+// For each fd in fds[0..n), checks SIOCOUTQ == 0 and resets via connect(AF_UNSPEC) (reused_out[i]=1),
+// or closes the fd cleanly with FIN (reused_out[i]=0) if unacked bytes remain or reset fails.
+void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8_t *reused_out);
 
 // Whether a datagram that a socket from hw_sys_socket sends to a port nothing listens on comes back
 // as an error on that socket (ECONNREFUSED from a later send or receive on a connected socket), so
@@ -124,6 +143,13 @@ typedef struct hw_sys_dgram {
 // (EAGAIN: none were waiting).
 int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n);
 int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n);
+// Persistent pre-initialized connected-UDP receive batch: avoids re-initializing mmsghdr/iovec
+// and 5 KiB of stack structs on every read event. Each slot has `headroom` bytes before its
+// payload pointer so callers can prepend framing headers in place for zero-copy sendmsg.
+typedef struct hw_sys_udp_rx hw_sys_udp_rx;
+hw_sys_udp_rx *hw_sys_udp_rx_new(size_t slots, size_t headroom, size_t cap);
+void hw_sys_udp_rx_free(hw_sys_udp_rx *rx);
+int hw_sys_udp_rx_recv(hw_sys_udp_rx *rx, int fd, uint8_t **bufs, size_t *lens);
 // Send d[0..n) in order from a non-blocking UDP socket, never waiting (one sendmmsg on Linux).
 // The number of datagrams sent from the front, at least 1, or -1 with errno when the first one
 // could not go (EAGAIN: the socket buffer is full). Where the kernel can (hw_sys_has_udp_gso), a
@@ -131,7 +157,11 @@ int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n);
 // handed to it as one write that it cuts up again (Linux UDP_SEGMENT): the datagrams on the wire
 // are the same, and a batch costs the kernel a few writes instead of one per datagram. A run ends
 // before a datagram marked run_start, and never takes one marked alone.
+struct iovec;
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n);
+// Fast path for a connected UDP socket: sends iov[0..n) directly without per-datagram addresses
+// or GSO metadata.
+int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n);
 // Whether hw_sys_send_batch coalesces runs at all here.
 int hw_sys_has_udp_gso(void);
 // Ask the kernel to hand a UDP socket the datagrams one sender sends back to back as one read

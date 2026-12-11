@@ -29,13 +29,14 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 
 #ifndef STREAM_MAX_READS_PER_EVENT
 #define STREAM_MAX_READS_PER_EVENT 4
 #define STREAM_OUT_KEEP            (64 * 1024)
 #endif
-#define STREAM_UDP_SLOTS  16                      // datagrams one UDP stream read takes (stream_read_udp)
-#define STREAM_UDP_STRIDE (HW_SYS_GRO_SLOT + 128) // non-power-of-2 stride avoids 64 KiB L1d set aliasing
+#define STREAM_UDP_SLOTS    32 // datagrams one UDP stream read takes (stream_read_udp)
+#define STREAM_UDP_HEADROOM 16 // room before each slot for WS+Wisp header (zero-copy sendmsg)
 // TCP keepalive toward a remote: the first probe after this long idle, then one per interval, and
 // the remote is given up on (ETIMEDOUT, CLOSE 0x47) after `count` go unanswered. A stream gets it
 // from the worker's sweep, one to two sweeps after it opened (stream_keepalive_sweep).
@@ -98,22 +99,38 @@ static int stream_route_proxy(hw_stream *s) {
 	return 0;
 }
 
+// Lazily apply TCP_NODELAY on the 2nd send(): Nagle never delays the 1st write on a fresh socket
+// (packets_out == 0), so 1-write churn streams pay zero setsockopt(TCP_NODELAY) syscalls.
+static inline void stream_ensure_nodelay(hw_stream *s) {
+	if (!s->wrote_once) {
+		s->wrote_once = 1;
+		return;
+	}
+	if (!s->nodelay_set) {
+		s->nodelay_set = 1;
+		if (s->conn->w->server->cfg.tcp_nodelay) {
+			int one = 1;
+			setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		}
+	}
+}
+
 // A terminal stream's fd is a PTY master, not a socket, so it takes read()/write(), not
 // recv()/send(). Both ends are non-blocking, so the EAGAIN handling is identical.
 static ssize_t stream_send(hw_stream *s, const void *buf, size_t len) {
 	if (s->type == HW_STREAM_TERM) return write(s->fd, buf, len);
-	return send(s->fd, buf, len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+	if (s->type == HW_STREAM_TCP) stream_ensure_nodelay(s);
+	return hw_sys_send(s->fd, buf, len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
 static ssize_t stream_recv(hw_stream *s, void *buf, size_t len) {
 	if (s->type == HW_STREAM_TERM) return read(s->fd, buf, len);
-	return recv(s->fd, buf, len, MSG_DONTWAIT);
+	return hw_sys_recv(s->fd, buf, len, MSG_DONTWAIT);
 }
 
 static int stream_update_events(hw_stream *s) {
-	unsigned ev = 0;
+	unsigned ev = s->edge ? (HW_EV_WRITE | HW_EV_EDGE) : (hw_buf_avail(&s->out) > 0 ? HW_EV_WRITE : 0);
 	if (s->read_armed) ev |= HW_EV_READ;
-	if (hw_buf_avail(&s->out) > 0) ev |= HW_EV_WRITE;
 	if (s->detached) {
 		// The socket hung up while its reads were paused and was taken off the loop
 		// (stream_io_cb). It goes back when the stream may read again: that read finds what the
@@ -179,23 +196,56 @@ static void syn_release(hw_stream *s) {
 }
 
 static hw_stream *stream_alloc(hw_worker *w) {
+	if (!w->stream_slab) {
+		w->stream_slab = calloc(HW_STREAM_SLAB_LEN, sizeof(hw_stream));
+		if (w->stream_slab) w->stream_slab_free = ~UINT64_C(0);
+	}
+	if (w->stream_slab_free) {
+		int idx = __builtin_ctzll(w->stream_slab_free);
+		w->stream_slab_free &= w->stream_slab_free - 1;
+		hw_stream *s = &w->stream_slab[idx];
+		hw_buf saved_out = s->out;
+		memset(s, 0, sizeof(*s));
+		s->out = saved_out;
+		return s;
+	}
 	hw_stream *s = w->stream_pool;
 	if (s) {
 		w->stream_pool = s->ka_next;
 		w->stream_pool_n--;
+		// Retain a small pre-allocated s->out buffer across recycles so pipelined CONNECT+DATA
+		// streams do zero malloc/free per stream.
+		hw_buf saved_out = s->out;
 		memset(s, 0, sizeof(*s));
+		s->out = saved_out;
 		return s;
 	}
 	return calloc(1, sizeof(*s));
 }
 
 static void stream_recycle(hw_worker *w, hw_stream *s) {
+	if (w->stream_slab && s >= w->stream_slab && s < w->stream_slab + HW_STREAM_SLAB_LEN) {
+		if (s->out.cap > 4096) {
+			hw_buf_free(&s->out);
+		} else {
+			hw_buf_clear(&s->out);
+		}
+		size_t idx = (size_t)(s - w->stream_slab);
+		w->stream_slab_free |= UINT64_C(1) << idx;
+		return;
+	}
 	if (w->stream_pool_n < HW_STREAM_POOL_MAX) {
+		if (s->out.cap > 4096) {
+			hw_buf_free(&s->out);
+		} else {
+			hw_buf_clear(&s->out);
+		}
 		s->ka_next = w->stream_pool;
 		w->stream_pool = s;
 		w->stream_pool_n++;
 		return;
 	}
+	hw_buf_free(&s->out);
 	free(s);
 }
 
@@ -231,9 +281,16 @@ static void dial_recycle(hw_worker *w, hw_stream_dial *d) {
 }
 
 void stream_pools_free(hw_worker *w) {
+	if (w->stream_slab) {
+		for (int i = 0; i < HW_STREAM_SLAB_LEN; i++) hw_buf_free(&w->stream_slab[i].out);
+		free(w->stream_slab);
+		w->stream_slab = NULL;
+		w->stream_slab_free = 0;
+	}
 	while (w->stream_pool) {
 		hw_stream *s = w->stream_pool;
 		w->stream_pool = s->ka_next;
+		hw_buf_free(&s->out);
 		free(s);
 	}
 	w->stream_pool_n = 0;
@@ -243,6 +300,16 @@ void stream_pools_free(hw_worker *w) {
 		free(d);
 	}
 	w->dial_pool_n = 0;
+	for (int i = 0; i < w->tcp_pool_n; i++) close(w->tcp_pool[i]);
+	w->tcp_pool_n = 0;
+	for (int i = 0; i < w->tcp_pool_ready_n; i++) close(w->tcp_pool_ready[i]);
+	w->tcp_pool_ready_n = 0;
+	for (int i = 0; i < w->tcp_pool_wait_n; i++) close(w->tcp_pool_wait[i]);
+	w->tcp_pool_wait_n = 0;
+	for (int i = 0; i < w->tcp_close_n; i++) close(w->tcp_close_batch[i]);
+	w->tcp_close_n = 0;
+	hw_sys_uring_free(w->uring);
+	w->uring = NULL;
 }
 
 hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port) {
@@ -270,8 +337,6 @@ hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, s
 	s->credit_limit = c->credit_window && type != HW_STREAM_UDP ? c->credit_window : UINT64_MAX;
 	// Upload credit likewise counts what a TCP or terminal stream takes from the client.
 	s->up_limit = c->up_window && type != HW_STREAM_UDP ? c->up_window : 0;
-	hw_buf_init(&s->out);
-	hw_buf_init(&d->pin);
 	if (host_len >= sizeof(d->host)) host_len = sizeof(d->host) - 1;
 	memcpy(d->host, host, host_len);
 	d->host[host_len] = '\0';
@@ -282,6 +347,7 @@ hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, s
 		conn_send_close(c, id, HW_CLOSE_UNKNOWN);
 		return NULL;
 	}
+	c->scache_ptr[id & 63u] = s;
 	HW_WSTAT_ADD(c->w->st.streams_opened, 1);
 	return s;
 }
@@ -336,8 +402,66 @@ static void keepalive_link(hw_stream *s) {
 	*head = s;
 }
 
+static void connect_timeout_fire(hw_stream *s);
+
+static void connect_sweep_cb(hw_loop *loop, void *ud) {
+	hw_worker *w = ud;
+	w->ct_timer = NULL;
+	uint64_t now = hw_now_ms();
+	while (w->ct_head && w->ct_head->ct_deadline_ms <= now) {
+		hw_stream *s = w->ct_head;
+		w->ct_head = s->ka_next;
+		if (w->ct_head) {
+			w->ct_head->ka_prev = NULL;
+		} else {
+			w->ct_tail = NULL;
+		}
+		s->ka_prev = s->ka_next = NULL;
+		s->ka_list = 0;
+		connect_timeout_fire(s);
+	}
+	if (w->ct_head) {
+		uint64_t rem = w->ct_head->ct_deadline_ms > now ? w->ct_head->ct_deadline_ms - now : 1;
+		w->ct_timer = hw_loop_add_timer(loop, rem, 0, connect_sweep_cb, w);
+	}
+}
+
+static void ct_link(hw_stream *s, uint64_t deadline_ms, uint64_t timeout_ms) {
+	hw_worker *w = s->conn->w;
+	s->ct_deadline_ms = deadline_ms;
+	s->ka_list = 3;
+	s->ka_prev = w->ct_tail;
+	s->ka_next = NULL;
+	if (w->ct_tail) {
+		w->ct_tail->ka_next = s;
+	} else {
+		w->ct_head = s;
+	}
+	w->ct_tail = s;
+	if (!w->ct_timer) {
+		w->ct_timer = hw_loop_add_timer(w->loop, timeout_ms > 0 ? timeout_ms : 1, 0, connect_sweep_cb, w);
+	}
+}
+
+static void ct_unlink(hw_stream *s) {
+	if (s->ka_list != 3) return;
+	hw_worker *w = s->conn->w;
+	if (s->ka_prev) {
+		s->ka_prev->ka_next = s->ka_next;
+	} else {
+		w->ct_head = s->ka_next;
+	}
+	if (s->ka_next) {
+		s->ka_next->ka_prev = s->ka_prev;
+	} else {
+		w->ct_tail = s->ka_prev;
+	}
+	s->ka_prev = s->ka_next = NULL;
+	s->ka_list = 0;
+}
+
 static void keepalive_unlink(hw_stream *s) {
-	if (!s->ka_list) return;
+	if (!s->ka_list || s->ka_list == 3) return;
 	hw_worker *w = s->conn->w;
 	if (s->ka_prev) {
 		s->ka_prev->ka_next = s->ka_next;
@@ -357,6 +481,7 @@ void stream_keepalive_sweep(hw_worker *w) {
 		next = s->ka_next;
 		s->ka_prev = s->ka_next = NULL;
 		s->ka_list = 0;
+		s->poolable = 0;
 		setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
 		hw_sys_keepalive(s->fd, STREAM_KEEPALIVE_IDLE_S, STREAM_KEEPALIVE_INTERVAL_S, STREAM_KEEPALIVE_COUNT);
 	}
@@ -368,6 +493,7 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	hw_conn *c = s->conn;
 	if (s->state == STREAM_CLOSED) return;
 	keepalive_unlink(s);
+	ct_unlink(s);
 	stream_count_end(s, s->state == STREAM_OPEN, reason, send_close);
 	s->state = STREAM_CLOSED;
 	if (s->connect_timer) {
@@ -385,30 +511,38 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 		s->thttp_req = NULL;
 	}
 	if (s->fd >= 0) {
-		hw_loop_forget_fd(c->w->loop, s->fd);
-		if (stream_may_reset(s, send_close)) {
-			hw_sys_close_reset(s->fd);
+		hw_worker *w = c->w;
+		if (s->poolable && !s->bulk && !s->detached && stream_may_reset(s, send_close) &&
+		    w->tcp_close_n < HW_TCP_POOL_MAX &&
+		    w->tcp_pool_n + w->tcp_pool_ready_n + w->tcp_pool_wait_n + w->tcp_close_n < HW_TCP_POOL_MAX) {
+			hw_loop_park_fd(w->loop, s->fd);
+			w->tcp_close_batch[w->tcp_close_n++] = s->fd;
 		} else {
-			close(s->fd);
+			hw_loop_forget_fd(c->w->loop, s->fd);
+			if (stream_may_reset(s, send_close)) {
+				hw_sys_close_reset(s->fd);
+			} else {
+				close(s->fd);
+			}
 		}
 		s->fd = -1;
 	}
-	if (c->last_stream == s) c->last_stream = NULL;
+	if (c->scache_ptr[s->id & 63u] == s) c->scache_ptr[s->id & 63u] = NULL;
 	hw_map_remove(&c->streams, s->id);
 	HW_WSTAT_ADD(c->w->st.streams_closed, 1);
 	HW_DEBUG("stream", "%s: stream %u closed: %s", c->peer, s->id, hw_close_reason_str(reason));
-	conn_queue_sub(c, hw_buf_avail(&s->out));
+	size_t out_avail = hw_buf_avail(&s->out);
+	if (out_avail) conn_queue_sub(c, out_avail);
 	c->udp_rcvbuf -= s->rcvbuf;
 	if (s->rcvbuf && c->w->server->udp_buffer_budget) hw_budget_give(c->w->server->udp_buffer_budget, c->ip, s->rcvbuf);
-	conn_upload_forget(c, s);
-	conn_pipe_drop(s);
+	if (s->up_held || s->up_epoch) conn_upload_forget(c, s);
+	if (s->pipe) conn_pipe_drop(s);
 	if (s->batched) { // bytes batched for a stream that is going away are dropped
 		for (int i = 0; i < c->w->batch_n; i++) {
 			if (c->w->batch_of[i] == s) c->w->batch_of[i] = NULL;
 		}
 		s->batched = 0;
 	}
-	hw_buf_free(&s->out);
 	if (s->dial) {
 		dial_recycle(c->w, s->dial);
 		s->dial = NULL;
@@ -543,11 +677,11 @@ void stream_time_first(hw_stream *s) {
 	uint64_t took = now >= s->t_us ? now - s->t_us : 0;
 	int slot = s->warp_slot - 1;
 	if (s->type == HW_STREAM_UDP) {
-		stats_hist_add(&ws->udp_first, took);
-		if (slot >= 0) stats_hist_add(&ws->tun[slot].udp_first, took);
+		stats_hist_add_fast(&ws->udp_first, took);
+		if (slot >= 0) stats_hist_add_fast(&ws->tun[slot].udp_first, took);
 	} else {
-		stats_hist_add(s->via_proxy ? &ws->proxied_first : &ws->tcp_first, took);
-		if (slot >= 0) stats_hist_add(&ws->tun[slot].tcp_first, took);
+		stats_hist_add_fast(s->via_proxy ? &ws->proxied_first : &ws->tcp_first, took);
+		if (slot >= 0) stats_hist_add_fast(&ws->tun[slot].tcp_first, took);
 	}
 }
 
@@ -561,8 +695,8 @@ static void stream_time_open(hw_stream *s) {
 	if (s->type == HW_STREAM_TCP) {
 		hw_worker_stats *ws = &s->conn->w->st;
 		uint64_t took = now >= s->t_us ? now - s->t_us : 0;
-		stats_hist_add(s->via_proxy ? &ws->proxied_connect : &ws->tcp_connect, took);
-		if (s->warp_slot) stats_hist_add(&ws->tun[s->warp_slot - 1].tcp_connect, took);
+		stats_hist_add_fast(s->via_proxy ? &ws->proxied_connect : &ws->tcp_connect, took);
+		if (s->warp_slot) stats_hist_add_fast(&ws->tun[s->warp_slot - 1].tcp_connect, took);
 	}
 	s->t_us = now;
 }
@@ -595,6 +729,7 @@ static size_t stream_max_payload(const hw_server_config *cfg) {
 int stream_connected(hw_stream *s) {
 	hw_conn *c = s->conn;
 	syn_release(s);
+	ct_unlink(s);
 	if (s->connect_timer) {
 		hw_loop_cancel_timer(c->w->loop, s->connect_timer);
 		s->connect_timer = NULL;
@@ -602,7 +737,11 @@ int stream_connected(hw_stream *s) {
 	s->state = STREAM_OPEN;
 	stream_time_open(s);
 	if (s->type == HW_STREAM_TCP) {
-		server_tune_socket(c->w->server, s->fd, 1);
+		const hw_server_config *cfg = &c->w->server->cfg;
+		if (cfg->tcp_quickack || cfg->socket_buffer_size > 0) {
+			server_tune_socket(c->w->server, s->fd, 1);
+			s->nodelay_set = 1;
+		}
 		keepalive_link(s); // keepalive comes with the sweep, if the stream lives that long
 	}
 	s->read_armed = !conn_stream_paused(c, s);
@@ -644,7 +783,8 @@ static void open_timeout_cb(hw_loop *loop, void *ud) {
 }
 
 // A TCP connect (direct or to the proxy) completed. Start the proxy handshake or open directly.
-static void connect_succeeded(hw_stream *s) {
+// Returns 0 if the stream is still alive and open/handshaking, -1 if it was closed.
+static int connect_succeeded(hw_stream *s) {
 	hw_conn *c = s->conn;
 	if (stream_uses_proxy(s)) {
 		s->state = STREAM_PROXY;
@@ -653,28 +793,32 @@ static void connect_succeeded(hw_stream *s) {
 		// tunnel is up, and arming WRITE here would busy-loop the worker on the writable socket.
 		if (hw_loop_mod_fd(c->w->loop, s->fd, HW_EV_READ) != 0) {
 			stream_close(s, HW_CLOSE_NETWORK_ERROR, 1);
-			return;
+			return -1;
 		}
 		// The proxy gets as long to answer as a remote gets to accept: a proxy that takes the
 		// connection and then says nothing would otherwise hold the stream for good.
 		s->connect_timer = hw_loop_add_timer(c->w->loop, (uint64_t)c->w->server->cfg.connect_timeout_ms, 0,
 		                                     open_timeout_cb, s);
 		proxy_start(s); // closes the stream itself on a write error
-		return;
+		return -1;
 	}
-	(void)stream_connected(s);
+	return stream_connected(s);
 }
 
-static void connect_timeout_cb(hw_loop *loop, void *ud) {
-	hw_stream *s = ud;
+static void connect_timeout_fire(hw_stream *s) {
 	s->connect_timer = NULL;
 	stream_dial_failed(s);
 	syn_release(s);
-	hw_loop_del_fd(loop, s->fd);
+	hw_loop_del_fd(s->conn->w->loop, s->fd);
 	close(s->fd);
 	s->fd = -1;
 	if (signature_record(s, 0)) return; // the match closed the connection, and s went with it
 	stream_connect_next(s, ETIMEDOUT);
+}
+
+static void connect_timeout_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	connect_timeout_fire((hw_stream *)ud);
 }
 
 // Per-destination policy for the address about to be dialled (s->dest): rate caps and destination
@@ -828,6 +972,10 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 	hw_conn *c = s->conn;
 	hw_server *srv = c->w->server;
 	hw_stream_dial *d = s->dial;
+	if (!d) {
+		stream_close(s, map_errno(last_errno), 1);
+		return;
+	}
 	int proxying = stream_uses_proxy(s);
 	int warp_refused = 0; // the last address tried was refused for want of a WARP tunnel
 	for (;;) {
@@ -892,12 +1040,20 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 		}
 		s->denied = 0; // an address is being dialled: the stream ends with what the dial finds
 		warp_refused = 0;
-		int r = connect(s->fd, sa, sl);
+		int r = hw_sys_connect(s->fd, sa, sl);
 		last_errno = r == 0 ? 0 : errno;
 		if (r == 0 || last_errno == EINPROGRESS) {
-			// The socket joins the loop only now, with the interest it needs: one epoll_ctl where
-			// adding it first and arming it after the connect() would be two for every stream.
-			unsigned init_ev = r == 0 ? (!s->via_proxy && !conn_stream_paused(c, s) ? HW_EV_READ : 0) : HW_EV_WRITE;
+			// The socket joins the loop only now, with the interest it needs: on Linux epoll with
+			// HW_EV_EDGE, register READ|WRITE|EDGE once so connect completion needs zero epoll_ctl(MOD).
+			int use_edge = hw_loop_has_edge() && s->type == HW_STREAM_TCP && !s->via_proxy;
+			unsigned init_ev;
+			if (use_edge) {
+				int want_rd = r != 0 || !conn_stream_paused(c, s);
+				init_ev = (want_rd ? HW_EV_READ : 0) | HW_EV_WRITE | HW_EV_EDGE;
+			} else {
+				init_ev = r == 0 ? (!s->via_proxy && !conn_stream_paused(c, s) ? HW_EV_READ : 0) : HW_EV_WRITE;
+			}
+			s->edge = (uint8_t)use_edge;
 			if (hw_loop_add_fd(c->w->loop, s->fd, init_ev, stream_io_cb, s) == 0) {
 				if (r == 0) {
 					if (signature_record(s, 1)) return;
@@ -905,8 +1061,13 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 					return;
 				}
 				s->state = STREAM_CONNECTING;
-				s->connect_timer = hw_loop_add_timer(c->w->loop, (uint64_t)stream_attempt_timeout_ms(s, sa), 0,
-				                                     connect_timeout_cb, s);
+				int tms = stream_attempt_timeout_ms(s, sa);
+				if (tms == srv->cfg.connect_timeout_ms) {
+					uint64_t now_ms = hw_loop_now_us(c->w->loop) / 1000;
+					ct_link(s, now_ms + (uint64_t)tms, (uint64_t)tms);
+				} else {
+					s->connect_timer = hw_loop_add_timer(c->w->loop, (uint64_t)tms, 0, connect_timeout_cb, s);
+				}
 				return;
 			}
 			last_errno = errno;
@@ -1139,7 +1300,7 @@ static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, voi
 static int filter_ok(const hw_policy *p, const char *host, size_t host_len, uint16_t port) {
 	if (p->allow_hosts.count > 0) {
 		if (!hw_hostlist_allows(&p->allow_hosts, host, host_len)) return -1;
-	} else if (hw_hostlist_blocks(&p->block_hosts, host, host_len)) {
+	} else if (p->block_hosts.count > 0 && hw_hostlist_blocks(&p->block_hosts, host, host_len)) {
 		return -1;
 	}
 	if (p->allow_ports.count > 0) {
@@ -1150,13 +1311,41 @@ static int filter_ok(const hw_policy *p, const char *host, size_t host_len, uint
 	return 0;
 }
 
+// Fast length-bounded canonical IPv4 parser (avoids strlen + hw_addr_parse + dial_alloc on
+// direct IPv4 TCP connects).
+static int parse_ipv4_n(const char *s, size_t len, struct in_addr *addr) {
+	uint8_t oct[4];
+	size_t p = 0;
+	for (int i = 0; i < 4; i++) {
+		if (p >= len || s[p] < '0' || s[p] > '9') return 0;
+		unsigned v = (unsigned)(s[p++] - '0');
+		if (v == 0) {
+			if (p < len && s[p] >= '0' && s[p] <= '9') return 0;
+		} else {
+			while (p < len && s[p] >= '0' && s[p] <= '9') {
+				v = v * 10u + (unsigned)(s[p++] - '0');
+				if (v > 255u) return 0;
+			}
+		}
+		oct[i] = (uint8_t)v;
+		if (i < 3) {
+			if (p >= len || s[p] != '.') return 0;
+			p++;
+		}
+	}
+	if (p != len) return 0;
+	memcpy(&addr->s_addr, oct, 4);
+	return 1;
+}
+
 void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port) {
-	const hw_server_config *cfg = &c->w->server->cfg;
+	hw_server *srv = c->w->server;
+	const hw_server_config *cfg = &srv->cfg;
 	if (port == 0) {
 		conn_send_close(c, id, HW_CLOSE_INVALID_INFO);
 		return;
 	}
-	if (type == HW_STREAM_UDP && c->w->server->proxy.kind != PROXY_NONE && !cfg->proxy_udp_direct) {
+	if (type == HW_STREAM_UDP && srv->proxy.kind != PROXY_NONE && !cfg->proxy_udp_direct) {
 		// SOCKS5 UDP associate is not implemented; refuse rather than leak around the proxy unless
 		// the operator asked for exactly that (proxy-udp = direct).
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
@@ -1164,9 +1353,111 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	}
 	if (filter_ok(c->w->policy, host, host_len, port) != 0) {
 		HW_INFO_LIMITED("filter", "%s: blocked %.*s:%u", c->ip, (int)host_len, host, port);
-		HW_STAT_INC(c->w->server, blocked_filter);
+		HW_STAT_INC(srv, blocked_filter);
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;
+	}
+	// Fast path for direct literal-IPv4 TCP connects without proxy/WARP/dest-limiters: skips
+	// 1.75 KiB hw_stream_dial alloc/recycle, host copy, and hw_addr_parse.
+	if (type == HW_STREAM_TCP && cfg->allow_direct_ip && srv->proxy.kind == PROXY_NONE && !srv->warp_on &&
+	    !srv->per_dest_sec && !srv->per_dest_min && !srv->reputation && !cfg->flood.enabled && !srv->syns_per_ip &&
+	    srv->in_flight_syns.max <= 0 && host_len >= 7 && host_len <= 15 && host[0] >= '0' && host[0] <= '9') {
+		struct in_addr a4;
+		if (parse_ipv4_n(host, host_len, &a4)) {
+			struct sockaddr_in v4;
+			memset(&v4, 0, sizeof(v4));
+			v4.sin_family = AF_INET;
+			v4.sin_port = htons(port);
+			v4.sin_addr = a4;
+			if (!c->w->has_egress_ok_v4 || c->w->last_egress_ok_v4 != a4.s_addr) {
+				enum hw_addr_class why;
+				if (egress_allowed(cfg, (struct sockaddr *)&v4, &why) != 0) {
+					HW_INFO_LIMITED("egress", "%s: blocked %.*s:%u (%s)", c->ip, (int)host_len, host, port,
+					                hw_addr_class_str(why));
+					HW_STAT_INC(srv, blocked_egress);
+					conn_send_close(c, id, HW_CLOSE_BLOCKED);
+					return;
+				}
+				c->w->last_egress_ok_v4 = a4.s_addr;
+				c->w->has_egress_ok_v4 = 1;
+			}
+			hw_stream *s = stream_alloc(c->w);
+			if (!s) {
+				conn_send_close(c, id, HW_CLOSE_UNKNOWN);
+				return;
+			}
+			s->conn = c;
+			s->id = id;
+			s->type = HW_STREAM_TCP;
+			s->fd = -1;
+			s->pid = -1;
+			s->port = port;
+			s->lane = c->rx_lane;
+			s->remaining = srv->window;
+			s->credit_limit = c->credit_window ? c->credit_window : UINT64_MAX;
+			s->up_limit = c->up_window;
+			if (hw_map_put(&c->streams, id, s) != 0) {
+				stream_recycle(c->w, s);
+				conn_send_close(c, id, HW_CLOSE_UNKNOWN);
+				return;
+			}
+			c->scache_ptr[id & 63u] = s;
+			HW_WSTAT_ADD(c->w->st.streams_opened, 1);
+			s->t_us = hw_loop_now_us(c->w->loop);
+			int use_edge = hw_loop_has_edge();
+			int from_pool = 0;
+			if (use_edge && c->w->tcp_pool_n > 0 && cfg->socket_buffer_size == 0 && !conn_stream_paused(c, s)) {
+				s->fd = c->w->tcp_pool[--c->w->tcp_pool_n];
+				from_pool = 1;
+			} else {
+				s->fd = hw_sys_socket(AF_INET, SOCK_STREAM, 0, 1);
+				if (s->fd < 0) {
+					stream_close(s, map_errno(errno), 1);
+					return;
+				}
+			}
+			int r = hw_sys_connect(s->fd, (struct sockaddr *)&v4, sizeof(v4));
+			int err = r == 0 ? 0 : errno;
+			if (r == 0 || err == EINPROGRESS) {
+				s->edge = (uint8_t)use_edge;
+				if (from_pool) {
+					s->poolable = 1;
+					hw_loop_rebind_fd(c->w->loop, s->fd, stream_io_cb, s);
+					if (r == 0) {
+						(void)stream_connected(s);
+						return;
+					}
+					s->state = STREAM_CONNECTING;
+					uint64_t now_ms = s->t_us / 1000;
+					ct_link(s, now_ms + (uint64_t)cfg->connect_timeout_ms, (uint64_t)cfg->connect_timeout_ms);
+					return;
+				}
+				unsigned init_ev;
+				if (use_edge) {
+					int want_rd = r != 0 || !conn_stream_paused(c, s);
+					init_ev = (want_rd ? HW_EV_READ : 0) | HW_EV_WRITE | HW_EV_EDGE;
+					if (want_rd && cfg->socket_buffer_size == 0) s->poolable = 1;
+				} else {
+					init_ev = r == 0 ? (!conn_stream_paused(c, s) ? HW_EV_READ : 0) : HW_EV_WRITE;
+				}
+				if (hw_loop_add_fd(c->w->loop, s->fd, init_ev, stream_io_cb, s) == 0) {
+					if (r == 0) {
+						(void)stream_connected(s);
+						return;
+					}
+					s->state = STREAM_CONNECTING;
+					uint64_t now_ms = s->t_us / 1000;
+					ct_link(s, now_ms + (uint64_t)cfg->connect_timeout_ms, (uint64_t)cfg->connect_timeout_ms);
+					return;
+				}
+				err = errno;
+			}
+			if (from_pool) hw_loop_forget_fd(c->w->loop, s->fd);
+			close(s->fd);
+			s->fd = -1;
+			stream_close(s, map_errno(err), 1);
+			return;
+		}
 	}
 	hw_stream *s = stream_new(c, id, type, host, host_len, port);
 	if (!s) return;
@@ -1282,7 +1573,7 @@ static int stream_flush(hw_stream *s) {
 		             1);
 		return -1;
 	}
-	stream_update_events(s);
+	if (!s->edge || s->detached) stream_update_events(s);
 	hw_buf_shrink(&s->out, STREAM_OUT_KEEP); // drained: a burst's allocation is not kept for the stream's life
 	if (s->continue_due) {
 		s->continue_due = 0;
@@ -1312,7 +1603,7 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 	if (cnt == 1) {
 		ssize_t r;
 		do {
-			r = send(s->fd, iov[0].iov_base, iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+			r = hw_sys_send(s->fd, iov[0].iov_base, iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 		} while (r < 0 && errno == EINTR);
 		if (r >= 0 || errno == EMSGSIZE) return;
 		if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -1320,19 +1611,11 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 			return;
 		}
 	} else {
-		hw_sys_dgram d[HW_SYS_BATCH_MAX];
 		while (i < cnt) {
 			int n = cnt - i < HW_SYS_BATCH_MAX ? cnt - i : HW_SYS_BATCH_MAX;
-			for (int j = 0; j < n; j++) {
-				d[j].buf = (uint8_t *)iov[i + j].iov_base; // sending only reads it
-				d[j].len = iov[i + j].iov_len;
-				d[j].addr_len = 0; // the connected peer
-				d[j].alone = 1;    // no GSO: this stream's route may not support QUIC's offload
-				d[j].run_start = 0;
-			}
-			int r = hw_sys_send_batch(s->fd, d, (size_t)n);
+			int r = hw_sys_send_batch_connected(s->fd, iov + i, (size_t)n);
 			if (r > 0) {
-				i += r;
+				i += r < n ? r : n;
 				continue;
 			}
 			if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -1364,34 +1647,59 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 	stream_update_events(s);
 }
 
-static void stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int pkts) {
+static int stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int pkts) {
 	hw_conn *c = s->conn;
 	size_t total = 0;
 	for (int i = 0; i < cnt; i++) total += iov[i].iov_len;
 
-	ssize_t n;
-	if (cnt == 1) {
-		n = send(s->fd, iov[0].iov_base, iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
-	} else {
-		struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)cnt};
-		n = sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
-	}
-	if (n < 0) {
-		if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-			stream_close(s, open_errno(errno), 1);
-			return;
+	stream_ensure_nodelay(s);
+	size_t sent = 0;
+	for (;;) {
+		ssize_t n;
+		if (cnt == 1) {
+			n = hw_sys_send(s->fd, (const uint8_t *)iov[0].iov_base + sent, iov[0].iov_len - sent,
+			                HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		} else if (sent == 0) {
+			struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)cnt};
+			n = hw_sys_sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		} else {
+			struct iovec tmp[HW_BATCH_MAX];
+			size_t skip = sent;
+			int tc = 0;
+			for (int i = 0; i < cnt; i++) {
+				if (skip >= iov[i].iov_len) {
+					skip -= iov[i].iov_len;
+					continue;
+				}
+				tmp[tc].iov_base = (uint8_t *)iov[i].iov_base + skip;
+				tmp[tc].iov_len = iov[i].iov_len - skip;
+				tc++;
+				skip = 0;
+			}
+			struct msghdr mh = {.msg_iov = tmp, .msg_iovlen = (size_t)tc};
+			n = hw_sys_sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 		}
-		n = 0;
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			if (errno != EAGAIN && errno != EWOULDBLOCK) {
+				stream_close(s, open_errno(errno), 1);
+				return 0;
+			}
+			break;
+		}
+		sent += (size_t)n;
+		// On edge-triggered sockets, keep writing until EAGAIN or drained so EPOLLOUT is armed.
+		if (sent == total || !s->edge || n == 0) break;
 	}
-	if ((size_t)n < total) {
+	if (sent < total) {
 		// The socket is full: the rest waits in s->out, which was empty when the batch began.
-		size_t rest = total - (size_t)n;
+		size_t rest = total - sent;
 		if (rest > c->w->server->cfg.stream_queue_max + s->out_slack) {
 			HW_DEBUG("stream", "%s: stream %u throttled (%zu bytes to queue)", c->peer, s->id, rest);
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
-			return;
+			return 0;
 		}
-		size_t skip = (size_t)n;
+		size_t skip = sent;
 		for (int i = 0; i < cnt; i++) {
 			const uint8_t *base = iov[i].iov_base;
 			size_t len = iov[i].iov_len;
@@ -1401,7 +1709,7 @@ static void stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int
 			}
 			if (hw_buf_append(&s->out, base + skip, len - skip) != 0) {
 				stream_close(s, HW_CLOSE_UNKNOWN, 1);
-				return;
+				return 0;
 			}
 			skip = 0;
 		}
@@ -1411,7 +1719,7 @@ static void stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int
 	// Upload credit counts bytes, and grants as they reach the remote: no CONTINUE for the stream.
 	if (s->up_limit) {
 		stream_upload_grant(s);
-		return;
+		return 0;
 	}
 	// Flow control, one count per packet: a CONTINUE once the window is spent, held back while
 	// the remote is slow.
@@ -1422,19 +1730,21 @@ static void stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int
 			spent = 1;
 		}
 	}
-	if (!spent) return;
+	if (!spent) return 0;
 	if (hw_buf_avail(&s->out) == 0) {
-		conn_send_continue(c, s->id, s->remaining);
-	} else {
-		s->continue_due = 1;
-		conn_upload_hold(c, s, 1);
+		conn_send_continue_queued(c, s->id, s->remaining);
+		return 1;
 	}
+	s->continue_due = 1;
+	conn_upload_hold(c, s, 1);
+	return 0;
 }
 
 void stream_batch_flush(hw_worker *w) {
 	int n = w->batch_n;
 	if (n == 0) return;
 	struct iovec iov[HW_BATCH_MAX];
+	hw_conn *flush_c = NULL;
 	for (int i = 0; i < n; i++) {
 		hw_stream *s = w->batch_of[i];
 		if (!s) continue;
@@ -1461,12 +1771,16 @@ void stream_batch_flush(hw_worker *w) {
 		if (s->type == HW_STREAM_UDP) {
 			stream_batch_flush_udp(s, iov, cnt); // UDP has no window to count and no upload credit
 		} else {
-			stream_batch_flush_tcp(s, iov, cnt, pkts);
+			if (stream_batch_flush_tcp(s, iov, cnt, pkts) && !c->closing) flush_c = c;
 		}
 		// A closed connection closed its streams, and stream_close dropped what they had batched.
-		if (c->closing) break;
+		if (c->closing) {
+			if (flush_c == c) flush_c = NULL;
+			break;
+		}
 	}
 	w->batch_n = 0;
+	if (flush_c && !flush_c->closing) conn_flush_now(flush_c);
 }
 
 void stream_on_data(hw_stream *s, const uint8_t *data, size_t len) {
@@ -1642,22 +1956,31 @@ static int stream_read_udp(hw_stream *s) {
 		}
 	}
 batch:;
-	hw_sys_dgram d[STREAM_UDP_SLOTS];
-	size_t slots = STREAM_UDP_SLOTS;
-	if (!w->udp_rx) w->udp_rx = malloc((size_t)STREAM_UDP_SLOTS * STREAM_UDP_STRIDE);
-	if (!w->udp_rx) {
-		if (!w->scratch) w->scratch = malloc(HW_READ_CHUNK);
+	if (!w->udp_rx) w->udp_rx = hw_sys_udp_rx_new(STREAM_UDP_SLOTS, STREAM_UDP_HEADROOM, HW_SYS_GRO_SLOT);
+	uint8_t *bufs[STREAM_UDP_SLOTS];
+	size_t lens[STREAM_UDP_SLOTS];
+	size_t slots = w->udp_rx ? STREAM_UDP_SLOTS : 1;
+	int has_headroom = w->udp_rx != NULL;
+	if (!w->udp_rx && !w->scratch) {
+		w->scratch = malloc(HW_READ_CHUNK);
 		if (!w->scratch) return 0;
-		slots = 1; // the scratch buffer, one datagram at a time
-	}
-	for (size_t i = 0; i < slots; i++) {
-		d[i].buf = w->udp_rx ? w->udp_rx + i * STREAM_UDP_STRIDE : w->scratch;
-		d[i].cap = w->udp_rx ? HW_SYS_GRO_SLOT : HW_READ_CHUNK;
 	}
 	size_t done = 0;
 	for (int round = 0; round < STREAM_MAX_READS_PER_EVENT && s->read_armed; round++) {
 		if (done >= (size_t)STREAM_MAX_READS_PER_EVENT * HW_READ_CHUNK) break;
-		int n = hw_sys_recv_batch_connected(s->fd, d, slots);
+		int n;
+		if (w->udp_rx) {
+			n = hw_sys_udp_rx_recv(w->udp_rx, s->fd, bufs, lens);
+		} else {
+			ssize_t r = hw_sys_recv(s->fd, w->scratch, HW_READ_CHUNK, MSG_DONTWAIT);
+			if (r < 0) {
+				n = -1;
+			} else {
+				bufs[0] = w->scratch;
+				lens[0] = (size_t)r;
+				n = 1;
+			}
+		}
 		if (n < 0) {
 			if (errno == EINTR) continue;
 			if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
@@ -1666,11 +1989,22 @@ batch:;
 		}
 		s->heard = 1;
 		if (!(s->timed & STREAM_TIMED_FIRST)) stream_time_first(s);
-		if (conn_send_data_batch(c, s, d, n) != 0) return 0;
-		for (int i = 0; i < n; i++) done += d[i].len;
-		if (round == 0 && n == 1) s->udp_burst = 0; // decay back to zero-copy single-dgram fast path
-		if ((size_t)n < slots) return 0;            // drained
+		if (conn_send_data_batch(c, s, bufs, lens, n, has_headroom) != 0) return 0;
+		for (int i = 0; i < n; i++) done += lens[i];
+		if (round == 0 && n == 1) {
+			if (++s->udp_single_streak >= 4) {
+				s->udp_burst = 0; // decay back to zero-copy single-dgram fast path
+				s->udp_single_streak = 0;
+			}
+		} else {
+			s->udp_single_streak = 0;
+		}
+		if ((size_t)n < slots) {
+			if (done > 0 && hw_buf_avail(&c->wbuf) > 0) conn_flush_now(c);
+			return 0; // drained
+		}
 	}
+	if (done > 0 && hw_buf_avail(&c->wbuf) > 0) conn_flush_now(c);
 	return 0;
 }
 
@@ -1697,7 +2031,7 @@ size_t stream_read_budget(const hw_stream *s) {
 	return STREAM_MAX_READS_PER_EVENT * (s->pipe ? s->pipe->size : (size_t)1024 * 1024);
 }
 
-static int stream_read(hw_stream *s) {
+static int stream_read(hw_stream *s, unsigned events) {
 	hw_conn *c = s->conn;
 	if (s->type == HW_STREAM_UDP) return stream_read_udp(s);
 	// A held stream is not armed, so this is an event that was already on its way. A read of no
@@ -1766,9 +2100,17 @@ static int stream_read(hw_stream *s) {
 				stream_credit_spent(s);
 				return 1;
 			}
-			if ((size_t)n < HW_READ_CHUNK) return 0; // drained
+			size_t min_full = conn_frame_payload_max(c);
+			if (min_full > HW_READ_CHUNK) min_full = HW_READ_CHUNK;
+			if ((size_t)n < min_full && (!s->edge || !(events & HW_EV_RDHUP))) return 0; // drained
 		}
-		if (!copy || !s->read_armed) return 0;
+		if (!copy) {
+			if (s->edge && s->state == STREAM_OPEN && s->read_armed && !s->parked && !c->closing) {
+				hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
+			}
+			return 0;
+		}
+		if (!s->read_armed) return 0;
 	}
 	int direct = s->type == HW_STREAM_TCP && !c->wt;
 	uint8_t *scratch = NULL;
@@ -1778,7 +2120,9 @@ static int stream_read(hw_stream *s) {
 		if (!scratch) return 0;
 	}
 	for (int i = 0; i < STREAM_MAX_READS_PER_EVENT && s->read_armed; i++) {
-		size_t asked = stream_credit_cap(s, direct ? 65530 : HW_READ_CHUNK);
+		size_t dcap = conn_frame_payload_max(c);
+		if (dcap > 65530) dcap = 65530;
+		size_t asked = stream_credit_cap(s, direct ? dcap : HW_READ_CHUNK);
 		ssize_t n = direct ? conn_recv_data(c, s, asked) : stream_recv(s, scratch, asked);
 		if (direct && n == -2) {
 			direct = 0;
@@ -1812,13 +2156,28 @@ static int stream_read(hw_stream *s) {
 			if (c->closing) return 0;
 		}
 		// A WebTransport session copies into QUIC packets: there is no pipe to relay through.
-		size_t bulk_on = direct ? 65530 : STREAM_BULK_ON;
-		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt) s->bulk = 1;
+		// Engage bulk splice at 48 KiB so 50 KiB wisp-js payloads splice from the very first packet.
+		size_t bulk_on = 48 * 1024;
+		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt && !s->bulk) {
+			s->bulk = 1;
+			// Lazily enlarge remote TCP socket buffers once a stream proves it is bulk: zero
+			// syscalls and zero kernel memory on short-lived churn streams, while keeping
+			// multiplexed high-throughput transfers (like wisp-js 5x10) from stalling on default
+			// tcp_rmem/tcp_wmem.
+			if (c->w->server->cfg.socket_buffer_size == 0) {
+				int sz = 2 * 1024 * 1024;
+				(void)setsockopt(s->fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz));
+				(void)setsockopt(s->fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+			}
+		}
 		if (stream_credit_held(s)) {
 			stream_credit_spent(s);
 			return 1;
 		}
-		if ((size_t)n < asked) return 0; // drained
+		if ((size_t)n < asked && (!s->edge || !(events & HW_EV_RDHUP))) return 0; // drained
+	}
+	if (s->edge && s->state == STREAM_OPEN && s->read_armed && !s->parked && !c->closing) {
+		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
 	}
 	return 0;
 }
@@ -1841,6 +2200,7 @@ static void stream_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		if (err == 0 && ((events & HW_EV_ERROR) || ((events & HW_EV_HUP) && !(events & HW_EV_WRITE)))) {
 			err = ECONNREFUSED;
 		}
+		ct_unlink(s);
 		if (s->connect_timer) {
 			hw_loop_cancel_timer(loop, s->connect_timer);
 			s->connect_timer = NULL;
@@ -1856,7 +2216,10 @@ static void stream_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 			return;
 		}
 		if (signature_record(s, 1)) return;
-		connect_succeeded(s);
+		if (connect_succeeded(s) == 0 && s->edge && s->state == STREAM_OPEN && s->read_armed && !c->closing &&
+		    (events & HW_EV_READ)) {
+			stream_read(s, events);
+		}
 		return;
 	}
 	if (s->state == STREAM_PROXY) {
@@ -1897,7 +2260,7 @@ static void stream_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		if (stream_flush(s) != 0) return;
 	}
 	if (events & (HW_EV_READ | HW_EV_HUP | HW_EV_ERROR)) {
-		if (stream_read(s) && (events & HW_EV_ERROR)) {
+		if (stream_read(s, events) && (events & HW_EV_ERROR)) {
 			// The read came with the remote's reset, and the credit ran out before the reset did:
 			// macOS's recv hands over what the kernel held before the reset first, so a grant
 			// smaller than that is spent on it, and the stream is held again with nothing left

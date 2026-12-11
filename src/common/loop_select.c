@@ -293,3 +293,7 @@ int hw_poller_wait(int poller_fd, hw_poll_event *out, int max, int64_t timeout_u
 	n = collect(p, p->rd_out, HW_EV_READ, out, n, max);
 	return collect(p, p->wr_out, HW_EV_WRITE, out, n, max);
 }
+
+int hw_poller_has_edge(void) {
+	return 0;
+}

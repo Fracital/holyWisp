@@ -20,6 +20,57 @@
 
 #define EPOLL_BATCH 256
 
+#if !defined(__SANITIZE_ADDRESS__) && (defined(__x86_64__) || defined(__aarch64__))
+#define HW_RAW_SYSCALL 1
+#if defined(__x86_64__)
+static inline long ep_raw4(long n, long a1, long a2, long a3, long a4) {
+	long r;
+	register long r10 __asm__("r10") = a4;
+	__asm__ __volatile__("syscall" : "=a"(r) : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10) : "rcx", "r11", "memory");
+	return r;
+}
+static inline long ep_raw6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+	long r;
+	register long r10 __asm__("r10") = a4;
+	register long r8 __asm__("r8") = a5;
+	register long r9 __asm__("r9") = a6;
+	__asm__ __volatile__("syscall"
+	                     : "=a"(r)
+	                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+	                     : "rcx", "r11", "memory");
+	return r;
+}
+#else
+static inline long ep_raw4(long n, long a1, long a2, long a3, long a4) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+	return x0;
+}
+static inline long ep_raw6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	register long x4 __asm__("x4") = a5;
+	register long x5 __asm__("x5") = a6;
+	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+	return x0;
+}
+#endif
+static inline int ep_ret(long r) {
+	if ((unsigned long)r >= (unsigned long)-4095L) {
+		errno = (int)-r;
+		return -1;
+	}
+	return (int)r;
+}
+#endif
+
 // Called by number: glibc wraps it from 2.35 and musl not at all. The number is one of those every
 // architecture shares (after 424); a C library older than its kernel lacks the name.
 #ifndef SYS_epoll_pwait2
@@ -65,12 +116,21 @@ int hw_poller_set(int poller, int fd, int fresh, unsigned old, unsigned events, 
 	ev.events = 0;
 	if (events & HW_EV_READ) ev.events |= EPOLLIN | EPOLLRDHUP;
 	if (events & HW_EV_WRITE) ev.events |= EPOLLOUT;
+	if (events & HW_EV_EDGE) ev.events |= EPOLLET;
 	ev.data.u64 = (uint64_t)fd << 32 | gen;
+#ifdef HW_RAW_SYSCALL
+	return ep_ret(ep_raw4(SYS_epoll_ctl, poller, fresh ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, (long)&ev));
+#else
 	return epoll_ctl(poller, fresh ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, &ev);
+#endif
 }
 
 void hw_poller_del(int poller, int fd, unsigned events) {
+#ifdef HW_RAW_SYSCALL
+	(void)ep_raw4(SYS_epoll_ctl, poller, EPOLL_CTL_DEL, fd, 0);
+#else
 	epoll_ctl(poller, EPOLL_CTL_DEL, fd, NULL);
+#endif
 }
 
 void hw_poller_forget(int poller, int fd, unsigned events) {
@@ -84,12 +144,20 @@ static int poller_epoll_wait(int poller, struct epoll_event *events, int max, in
 	// millisecond waits (e.g. 500ms heartbeat) use cheaper epoll_wait.
 	if (timeout_us > 0 && timeout_us < 2000 && !atomic_load_explicit(&g_pwait2_off, memory_order_relaxed)) {
 		struct timespec ts = {.tv_sec = (time_t)(timeout_us / 1000000), .tv_nsec = (long)(timeout_us % 1000000) * 1000};
+#ifdef HW_RAW_SYSCALL
+		int n = ep_ret(ep_raw6(SYS_epoll_pwait2, poller, (long)events, max, (long)&ts, 0, 0));
+#else
 		int n = (int)syscall(SYS_epoll_pwait2, poller, events, max, &ts, NULL, 0);
+#endif
 		if (n >= 0 || (errno != ENOSYS && errno != EPERM)) return n;
 		atomic_store_explicit(&g_pwait2_off, 1, memory_order_relaxed);
 	}
 	int ms = timeout_us < 0 ? -1 : (int)((timeout_us + 999) / 1000);
+#ifdef HW_RAW_SYSCALL
+	return ep_ret(ep_raw6(SYS_epoll_pwait, poller, (long)events, max, ms, 0, 8));
+#else
 	return epoll_wait(poller, events, max, ms);
+#endif
 }
 
 int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) {
@@ -97,11 +165,9 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 	int n = poller_epoll_wait(poller, events, max < EPOLL_BATCH ? max : EPOLL_BATCH, timeout_us);
 	for (int i = 0; i < n; i++) {
 		uint32_t e = events[i].events;
-		unsigned ev = 0;
-		if (e & (EPOLLIN | EPOLLRDHUP)) ev |= HW_EV_READ;
-		if (e & EPOLLOUT) ev |= HW_EV_WRITE;
-		if (e & EPOLLERR) ev |= HW_EV_ERROR;
-		if (e & EPOLLHUP) ev |= HW_EV_HUP;
+		// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
+		// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.
+		unsigned ev = (e & 1u) | ((e & 0x1cu) >> 1) | (((e >> 13) & 1u) * (HW_EV_READ | HW_EV_RDHUP));
 		out[i].fd = (int)(events[i].data.u64 >> 32);
 		out[i].gen = (uint32_t)events[i].data.u64;
 		out[i].events = ev;
@@ -110,5 +176,9 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 }
 
 int hw_poller_connect_error_event(void) {
+	return 1;
+}
+
+int hw_poller_has_edge(void) {
 	return 1;
 }

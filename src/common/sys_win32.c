@@ -55,6 +55,22 @@ ssize_t hw_sys_send_now(int fd, const void *buf, size_t len) {
 	return send(fd, buf, len, MSG_DONTWAIT);
 }
 
+int hw_sys_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+	return connect(fd, addr, len);
+}
+
+ssize_t hw_sys_send(int fd, const void *buf, size_t len, int flags) {
+	return send(fd, buf, len, flags);
+}
+
+ssize_t hw_sys_recv(int fd, void *buf, size_t len, int flags) {
+	return recv(fd, buf, len, flags);
+}
+
+ssize_t hw_sys_sendmsg(int fd, const struct msghdr *msg, int flags) {
+	return sendmsg(fd, msg, flags);
+}
+
 void hw_sys_keepalive(int fd, int idle_s, int interval_s, int count) {
 	// The per-socket options exist from Windows 10 1709. Before that only the two times can be
 	// set, in one ioctl, and the probe count is the system's.
@@ -102,6 +118,27 @@ int hw_sys_has_close_reset(void) {
 int hw_sys_close_reset(int fd) {
 	close(fd);
 	return 0;
+}
+
+int hw_sys_tcp_reset_reuse(int fd) {
+	(void)fd;
+	return 0;
+}
+
+hw_sys_uring *hw_sys_uring_new(void) {
+	return NULL;
+}
+
+void hw_sys_uring_free(hw_sys_uring *ur) {
+	(void)ur;
+}
+
+void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8_t *reused_out) {
+	(void)ur;
+	for (int i = 0; i < n; i++) {
+		close(fds[i]);
+		reused_out[i] = 0;
+	}
 }
 
 int hw_sys_random(void *buf, size_t len) {
@@ -186,6 +223,41 @@ int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
 	return hw_sys_recv_batch(fd, d, n);
 }
 
+struct hw_sys_udp_rx {
+	size_t cap;
+	uint8_t *mem;
+	size_t headroom;
+};
+
+hw_sys_udp_rx *hw_sys_udp_rx_new(size_t slots, size_t headroom, size_t cap) {
+	(void)slots;
+	hw_sys_udp_rx *rx = calloc(1, sizeof(*rx));
+	if (!rx) return NULL;
+	rx->mem = malloc(headroom + cap);
+	if (!rx->mem) {
+		free(rx);
+		return NULL;
+	}
+	rx->cap = cap;
+	rx->headroom = headroom;
+	return rx;
+}
+
+void hw_sys_udp_rx_free(hw_sys_udp_rx *rx) {
+	if (!rx) return;
+	free(rx->mem);
+	free(rx);
+}
+
+int hw_sys_udp_rx_recv(hw_sys_udp_rx *rx, int fd, uint8_t **bufs, size_t *lens) {
+	uint8_t *buf = rx->mem + rx->headroom;
+	ssize_t r = recv(fd, buf, rx->cap, 0);
+	if (r < 0) return -1;
+	bufs[0] = buf;
+	lens[0] = (size_t)r;
+	return 1;
+}
+
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	size_t sent = 0;
@@ -193,6 +265,18 @@ int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 		ssize_t r = d[sent].addr_len ? sendto(fd, d[sent].buf, d[sent].len, MSG_DONTWAIT,
 		                                      (const struct sockaddr *)&d[sent].addr, d[sent].addr_len)
 		                             : send(fd, d[sent].buf, d[sent].len, MSG_DONTWAIT);
+		if (r < 0 && errno == EINTR) continue;
+		if (r < 0) break;
+		sent++;
+	}
+	return sent > 0 ? (int)sent : -1;
+}
+
+int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	size_t sent = 0;
+	while (sent < n) {
+		ssize_t r = send(fd, iov[sent].iov_base, iov[sent].iov_len, MSG_DONTWAIT);
 		if (r < 0 && errno == EINTR) continue;
 		if (r < 0) break;
 		sent++;
