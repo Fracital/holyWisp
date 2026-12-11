@@ -256,6 +256,8 @@ int hw_sys_tcp_reset_reuse(int fd) {
 #if defined(IORING_SETUP_DEFER_TASKRUN) && defined(SYS_io_uring_setup) && defined(SYS_io_uring_enter)
 #define HW_HAVE_URING_BATCH 1
 #define HW_URING_ENTRIES    128u
+// Linux 6.7+ enum io_uring_socket_op value (runtime-probed; defined numerically for Linux 6.1 headers).
+#define HW_SOCKET_URING_OP_SIOCOUTQ 1u
 
 struct hw_sys_uring {
 	int fd;
@@ -409,7 +411,7 @@ void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8
 		memset(sqe, 0, sizeof(*sqe));
 		sqe->opcode = IORING_OP_URING_CMD;
 		sqe->fd = fds[i];
-		sqe->cmd_op = SOCKET_URING_OP_SIOCOUTQ;
+		sqe->cmd_op = HW_SOCKET_URING_OP_SIOCOUTQ;
 		sqe->user_data = (uint64_t)i;
 		ur->sq_array[idx] = idx;
 		tail++;
