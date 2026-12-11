@@ -247,13 +247,16 @@ typedef struct hw_worker {
 	struct hw_stream *stream_slab;
 	uint64_t stream_slab_free;
 	struct hw_stream *stream_pool;
-	int stream_pool_n;
 	struct hw_stream_dial *dial_pool;
-	int dial_pool_n;
+	uint64_t tcp_pool_iter;
+	hw_sys_uring *uring;
+	wt_worker *wt; // NULL without webtransport
 	// Per-worker pool of epoll-bound IPv4 TCP sockets reset via connect(AF_UNSPEC).
 	// Freed sockets pass through tcp_pool_wait -> tcp_pool_ready -> tcp_pool across one
 	// epoll_wait cycle (promoted in conn_batch_end) so any EPOLLHUP/EPOLLOUT edge queued by
 	// tcp_disconnect() is drained while the fd is parked before it is rebound to a new stream.
+	int stream_pool_n;
+	int dial_pool_n;
 	int tcp_pool[64];
 	int tcp_pool_ready[64];
 	int tcp_pool_wait[64];
@@ -262,12 +265,9 @@ typedef struct hw_worker {
 	int tcp_pool_ready_n;
 	int tcp_pool_wait_n;
 	int tcp_close_n;
-	uint64_t tcp_pool_iter;
-	hw_sys_uring *uring;
-	uint8_t uring_tried;
 	uint32_t last_egress_ok_v4;
+	uint8_t uring_tried;
 	uint8_t has_egress_ok_v4;
-	wt_worker *wt; // NULL without webtransport
 	hw_worker_stats st;
 } hw_worker;
 

@@ -200,7 +200,7 @@ static hw_stream *stream_alloc(hw_worker *w) {
 		w->stream_slab = calloc(HW_STREAM_SLAB_LEN, sizeof(hw_stream));
 		if (w->stream_slab) w->stream_slab_free = ~UINT64_C(0);
 	}
-	if (w->stream_slab_free) {
+	if (w->stream_slab && w->stream_slab_free) {
 		int idx = __builtin_ctzll(w->stream_slab_free);
 		w->stream_slab_free &= w->stream_slab_free - 1;
 		hw_stream *s = &w->stream_slab[idx];

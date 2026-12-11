@@ -36,7 +36,7 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 
-#if !defined(__SANITIZE_ADDRESS__) && (defined(__x86_64__) || defined(__aarch64__))
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__clang_analyzer__) && (defined(__x86_64__) || defined(__aarch64__))
 #define HW_RAW_SYSCALL 1
 #if defined(__x86_64__)
 static inline long sys_raw1(long n, long a1) {
@@ -354,15 +354,12 @@ void hw_sys_uring_free(hw_sys_uring *ur) {
 }
 
 static int uring_submit_and_wait(hw_sys_uring *ur, unsigned n) {
-	unsigned rem = n;
-	while (rem > 0) {
-		long r = uring_enter(ur->fd, rem, rem, IORING_ENTER_GETEVENTS);
+	for (;;) {
+		long r = uring_enter(ur->fd, n, n, IORING_ENTER_GETEVENTS);
 		if (r == -EINTR) continue;
 		if (r < 0) return -1;
 		uint32_t head = atomic_load_explicit(ur->cq_head, memory_order_relaxed);
 		uint32_t tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
-		if (tail - head >= n) return 0;
-		rem = 0; // already submitted; only wait for remaining completions
 		while (tail - head < n) {
 			r = uring_enter(ur->fd, 0, n - (tail - head), IORING_ENTER_GETEVENTS);
 			if (r == -EINTR) continue;
@@ -371,7 +368,6 @@ static int uring_submit_and_wait(hw_sys_uring *ur, unsigned n) {
 		}
 		return 0;
 	}
-	return 0;
 }
 #else
 struct hw_sys_uring {

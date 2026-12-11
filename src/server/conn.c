@@ -2223,7 +2223,7 @@ static int conn_rehome_due(hw_conn *c, const hw_wisp_packet *p, const uint8_t *d
 	}
 	if (hw_buf_avail(&c->wbuf) || hw_buf_avail(&c->pri)) conn_flush(c);
 	if (c->closing) return 1; // nothing is opened for a connection that is going
-	if (hw_buf_avail(&c->wbuf) || hw_buf_avail(&c->pri) || c->write_armed) return 0;
+	if (hw_buf_avail(&c->wbuf) || hw_buf_avail(&c->pri) || c->write_armed || len == 0) return 0;
 	uint8_t *copy = malloc(len);
 	if (!copy) return 0;
 	c->placed = 1;
