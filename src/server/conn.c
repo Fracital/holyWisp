@@ -2114,8 +2114,7 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 	// either, since nothing past it would reach a resolver or an exec.
 	int parsed = hw_wisp_parse_connect(p, &req) == 0;
 	size_t host_max = parsed && req.stream_type == HW_STREAM_TERM ? HW_TWISP_CMD_MAX : HW_WISP_HOST_MAX;
-	if (!parsed || req.host_len == 0 || req.host_len > host_max ||
-	    (req.stream_type == HW_STREAM_TERM && memchr(req.host, '\0', req.host_len))) {
+	if (!parsed || req.host_len == 0 || req.host_len > host_max || memchr(req.host, '\0', req.host_len)) {
 		conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
 		return;
 	}
@@ -2468,7 +2467,10 @@ static int ws_frames(hw_conn *c) {
 				handle_message(c, payload, plen);
 				if (c->closing) return 0;
 				hw_buf_consume(&c->rbuf, hlen + plen);
-				if (conn_reads_stopped(c) || c->move_to) {
+				// Whole frames already in rbuf are handled even with reads stopped, as the general path
+				// does: resuming reads only processes after a recv, so frames left here waited for the
+				// client to send more, and a client waiting on the CONTINUE they earn never would.
+				if (c->move_to) {
 					stream_batch_flush(c->w);
 					return 0;
 				}

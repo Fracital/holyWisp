@@ -1366,9 +1366,12 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	}
 	// Fast path for direct literal-IPv4 TCP connects without proxy/WARP/dest-limiters: skips
 	// 1.75 KiB hw_stream_dial alloc/recycle, host copy, and hw_addr_parse.
+	// tcp_warp, not warp_on: with WARP asked for and off (no CAP_NET_ADMIN), tcp-warp-fallback
+	// decides, and only the dial path below applies it.
 	if (type == HW_STREAM_TCP && cfg->allow_direct_ip && srv->proxy.kind == PROXY_NONE && !srv->warp_on &&
-	    !srv->per_dest_sec && !srv->per_dest_min && !srv->reputation && !cfg->flood.enabled && !srv->syns_per_ip &&
-	    srv->in_flight_syns.max <= 0 && host_len >= 7 && host_len <= 15 && host[0] >= '0' && host[0] <= '9') {
+	    !cfg->tcp_warp && !srv->per_dest_sec && !srv->per_dest_min && !srv->reputation && !cfg->flood.enabled &&
+	    !srv->syns_per_ip && srv->in_flight_syns.max <= 0 && host_len >= 7 && host_len <= 15 && host[0] >= '0' &&
+	    host[0] <= '9') {
 		struct in_addr a4;
 		if (parse_ipv4_n(host, host_len, &a4)) {
 			struct sockaddr_in v4;
@@ -1430,6 +1433,10 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 				if (from_pool) {
 					s->poolable = 1;
 					hw_loop_rebind_fd(c->w->loop, s->fd, stream_io_cb, s);
+					// The pooled fd keeps the interest of the stream that left it: one that was
+					// paused (credit, throttle, high water) had no READ, and this one would never
+					// read its remote. Free when the mask is already this.
+					hw_loop_mod_fd(c->w->loop, s->fd, HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE);
 					if (r == 0) {
 						(void)stream_connected(s);
 						return;
@@ -2038,6 +2045,18 @@ size_t stream_read_budget(const hw_stream *s) {
 	return STREAM_MAX_READS_PER_EVENT * (s->pipe ? s->pipe->size : (size_t)1024 * 1024);
 }
 
+// Edge-triggered, a splice that stopped short or at EAGAIN while the pipe still owed payloads may
+// have run out of pipe slots, not of socket bytes: what is left gets no new edge and sat unread
+// until the remote sent more. One deferred read finds out, without a syscall now; it parks the
+// stream if the pipe is out of slots, and finds the socket empty otherwise.
+static void stream_edge_recheck(hw_stream *s) {
+	hw_conn *c = s->conn;
+	if (s->edge && s->pipe && s->pipe->pending > 0 && s->state == STREAM_OPEN && s->read_armed && !s->parked &&
+	    !c->closing) {
+		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
+	}
+}
+
 static int stream_read(hw_stream *s, unsigned events) {
 	hw_conn *c = s->conn;
 	if (s->type == HW_STREAM_UDP) return stream_read_udp(s);
@@ -2073,7 +2092,10 @@ static int stream_read(hw_stream *s, unsigned events) {
 			if (n < 0) {
 				if (errno == EINTR) continue;
 				if (errno == EAGAIN || errno == EWOULDBLOCK) {
-					if (done > 0) return 0; // moved bytes this event: drained, or next event sees done == 0
+					if (done > 0) { // moved bytes this event: drained, or the next read sees done == 0
+						stream_edge_recheck(s);
+						return 0;
+					}
 					if (s->pipe && s->pipe->pending > 0) {
 						// Readable socket, nothing moved, payloads owed: pipe is out of kernel slots.
 						stream_park(s);
@@ -2109,7 +2131,10 @@ static int stream_read(hw_stream *s, unsigned events) {
 			}
 			size_t min_full = conn_frame_payload_max(c);
 			if (min_full > HW_READ_CHUNK) min_full = HW_READ_CHUNK;
-			if ((size_t)n < min_full && (!s->edge || !(events & HW_EV_RDHUP))) return 0; // drained
+			if ((size_t)n < min_full && (!s->edge || !(events & HW_EV_RDHUP))) {     // drained
+				if (s->pipe && s->pipe->pending > (size_t)n) stream_edge_recheck(s); // or out of slots
+				return 0;
+			}
 		}
 		if (!copy) {
 			if (s->edge && s->state == STREAM_OPEN && s->read_armed && !s->parked && !c->closing) {

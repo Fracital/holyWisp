@@ -1003,6 +1003,67 @@ static void test_bandwidth_limits_downloads(void) {
 	hw_server_free(s);
 }
 
+// Frames that arrived in one recv with a pause that began among them (here the bandwidth limit)
+// are still handled: resuming reads processes only after a recv, and a931df9's frame fast path
+// stopped at the pause, so the rest waited for the client to send more. A client waiting for the
+// echo and the pong those frames earn never would. 64 DATA packets and a ping, sent in one write.
+static void test_pause_keeps_buffered_frames(void) {
+	enum {
+		PKTS = 64,
+		PSZ = 8192
+	};
+	hw_server_config cfg;
+	base_config(&cfg);
+	cfg.bandwidth_limit_kbps = 2000; // 250 kB/s, one second of burst: the pause starts mid-batch
+	hw_server *s = start(&cfg);
+	char head[512];
+	int fd = raw_upgrade(s, "", head, sizeof(head));
+	CHECK(strncmp(head, "HTTP/1.1 101", 12) == 0, "status: %.20s", head);
+	static uint8_t in[512 * 1024], pkt[HW_WISP_HEADER_LEN + PSZ];
+	uint8_t out[300];
+	CHECK(raw_read_packet(fd, in, sizeof(in), 5000) > 0, "the opening CONTINUE");
+	size_t n = hw_wisp_build_connect(out, sizeof(out), 1, HW_STREAM_TCP, g_echo_port, "127.0.0.1", 9);
+	raw_send_packet(fd, out, n);
+	size_t fsz = HW_WS_MAX_HEADER + sizeof(pkt);
+	uint8_t *burst = malloc(PKTS * fsz + 64);
+	CHECK(burst != NULL, "oom");
+	size_t blen = 0;
+	hw_wisp_write_header(pkt, HW_WISP_DATA, 1);
+	memset(pkt + HW_WISP_HEADER_LEN, 'x', PSZ);
+	for (int i = 0; i < PKTS; i++) blen += client_frame(burst + blen, HW_WS_BINARY, pkt, sizeof(pkt));
+	blen += client_frame(burst + blen, HW_WS_PING, (const uint8_t *)"p", 1);
+	set_blocking(fd);
+	CHECK_EQ(send(fd, burst, blen, HW_MSG_NOSIGNAL), (ssize_t)blen);
+	free(burst);
+	size_t echoed = 0;
+	int pong = 0;
+	uint64_t deadline = hw_now_ms() + 15000;
+	while ((echoed < (size_t)PKTS * PSZ || !pong) && hw_now_ms() < deadline) {
+		uint8_t h[2];
+		if (read_all(fd, h, 2, 3000) != 0) break;
+		size_t len = h[1] & 0x7f;
+		if (len == 126) {
+			uint8_t ext[2];
+			if (read_all(fd, ext, 2, 3000) != 0) break;
+			len = (size_t)ext[0] << 8 | ext[1];
+		} else if (len == 127) {
+			uint8_t ext[8];
+			if (read_all(fd, ext, 8, 3000) != 0) break;
+			len = 0;
+			for (int i = 0; i < 8; i++) len = len << 8 | ext[i];
+		}
+		if (len > sizeof(in) || read_all(fd, in, len, 3000) != 0) break;
+		if ((h[0] & 0x0f) == HW_WS_PONG) pong = 1;
+		if ((h[0] & 0x0f) == HW_WS_BINARY && len > HW_WISP_HEADER_LEN && in[0] == HW_WISP_DATA) {
+			echoed += len - HW_WISP_HEADER_LEN;
+		}
+	}
+	CHECK_EQ(echoed, (size_t)PKTS * PSZ);
+	CHECK(pong, "no pong for the ping behind the paused frames");
+	close(fd);
+	hw_server_free(s);
+}
+
 // What the queue-budget case's uploaders and sink readers share.
 #define BUDGET_CONNS  4
 #define BUDGET_PKT    (64 * 1024)
@@ -1551,6 +1612,7 @@ int main(void) {
 	RUN(test_lookups_per_ip);
 	RUN(test_stream_cap_is_not_a_violation);
 	RUN(test_bandwidth_limits_downloads);
+	RUN(test_pause_keeps_buffered_frames);
 	RUN(test_queue_budget_per_ip);
 	RUN(test_handshakes_per_ip);
 	RUN(test_idle_timeout);

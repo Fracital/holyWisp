@@ -28,6 +28,17 @@ heading to the version and the date.
   times per pass, and the rest waits a millisecond, instead of holding its worker without end.
 - The stream-id table hashes under a per-process random key, so ids a client picks cannot all
   share one probe group.
+- Fixed: a connection whose reads paused in the middle of a batch of frames (bandwidth limit,
+  `conn-queue-max`, the queue budget, a client that does not read) left the rest of the batch
+  unhandled until the client sent more, and a client waiting for the CONTINUE or pong those
+  frames earn hung. Broken by `a931df9`.
+- Fixed: an edge-triggered download whose relay pipe ran out of kernel slots while the client
+  read slowly could stop reading the remote until it sent more.
+- Fixed: a literal-IPv4 CONNECT that reused a pooled socket from a paused stream never read its
+  remote; with `tcp-warp` on and marking unavailable, it was dialled unmarked instead of following
+  `tcp-warp-fallback`. Both only with `reputation` and `flood-protection` off.
+- A CONNECT whose host holds a NUL byte is refused `0x41` before the duplicate-id and stream-cap
+  checks again, as in 0.5.5.
 
 ## 0.5.5 (2026-12-03)
 

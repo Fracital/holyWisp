@@ -1125,7 +1125,7 @@ static void test_read_budget_yields_to_upload(void) {
 // 8684c89 a whole send left fr_end behind wsent, and the next short write's frame walk read
 // before wbuf (SIGSEGV on the edge, 2026-12-11); a short send put fr_end at the end of the whole
 // tail, so a CONTINUE on pri waited behind every datagram instead of one. A hand-built connection
-// on a Unix socket pair: the server's end has a small send buffer, the test reads the other.
+// on a loopback TCP pair: the server's end has a small send buffer, the test reads the other.
 typedef struct {
 	hw_server srv;
 	hw_worker w;
@@ -1144,10 +1144,24 @@ static void batch_rig_open(batch_rig *r, int sndbuf) {
 	r->w.loop = hw_loop_new();
 	r->w.frame_max = HW_FRAME_MAX;
 	CHECK(r->w.loop != NULL, "hw_loop_new");
-	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, r->sv), 0);
-	CHECK_EQ(setsockopt(r->sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
+	uint16_t port = 0;
+	int lfd = hw_listen_tcp("127.0.0.1", 0, 0, 4, &port);
+	CHECK(lfd >= 0, "listen: %s", strerror(errno));
+	int rcv = 16384; // inherited by the accepted end: loopback holds little beyond the send buffer
+	CHECK_EQ(setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, (const void *)&rcv, sizeof(rcv)), 0);
+	r->sv[0] = hw_connect_tcp("127.0.0.1", port, 2000);
+	CHECK(r->sv[0] >= 0, "connect: %s", strerror(errno));
+	struct sockaddr_storage ss;
+	socklen_t sl = sizeof(ss);
+	r->sv[1] = -1;
+	for (int i = 0; i < 2000 && r->sv[1] < 0; i++) {
+		r->sv[1] = hw_accept_nb(lfd, &ss, &sl);
+		if (r->sv[1] < 0) usleep(1000);
+	}
+	CHECK(r->sv[1] >= 0, "accept: %s", strerror(errno));
+	close(lfd);
+	CHECK_EQ(setsockopt(r->sv[0], SOL_SOCKET, SO_SNDBUF, (const void *)&sndbuf, sizeof(sndbuf)), 0);
 	fcntl(r->sv[0], F_SETFL, fcntl(r->sv[0], F_GETFL) | O_NONBLOCK);
-	fcntl(r->sv[1], F_SETFL, fcntl(r->sv[1], F_GETFL) | O_NONBLOCK);
 	hw_conn *c = &r->c;
 	c->w = &r->w;
 	c->fd = r->sv[0];
@@ -1181,7 +1195,7 @@ static size_t batch_rig_drain(batch_rig *r, uint8_t *out, size_t cap) {
 	size_t got = 0;
 	for (int spins = 0; spins < 100000; spins++) {
 		ssize_t n;
-		while ((n = read(r->sv[1], out + got, cap - got)) > 0) got += (size_t)n;
+		while (got < cap && (n = recv(r->sv[1], (void *)(out + got), cap - got, 0)) > 0) got += (size_t)n;
 		if (hw_buf_avail(&r->c.wbuf) == 0 && hw_buf_avail(&r->c.pri) == 0) break;
 		r->c.write_armed = 0; // what epoll's write event would do
 		conn_flush(&r->c);
@@ -1215,7 +1229,7 @@ static int batch_parse(const uint8_t *p, size_t len, size_t *starts, uint8_t *ty
 static void test_udp_batch_frame_walk(void) {
 	enum {
 		COUNT = HW_SYS_BATCH_MAX,
-		DLEN = 1200,
+		DLEN = 32000, // 32 of them are a megabyte: more than loopback holds, so a send is short
 		HEAD = 16
 	};
 	static uint8_t store[COUNT][HEAD + DLEN];
@@ -1242,7 +1256,7 @@ static void test_udp_batch_frame_walk(void) {
 	size_t got = batch_rig_drain(&r, out, sizeof(out));
 	CHECK_EQ(got, 4 * wire);
 	int small = 8192;
-	CHECK_EQ(setsockopt(r.sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)), 0);
+	CHECK_EQ(setsockopt(r.sv[0], SOL_SOCKET, SO_SNDBUF, (const void *)&small, sizeof(small)), 0);
 	static uint8_t big[40000]; // under 64 KiB: one frame each, in the 126 length form
 	fill_pattern(big, sizeof(big), 9);
 	CHECK_EQ(conn_send_data(&r.c, &r.s, big, sizeof(big)), 0);
