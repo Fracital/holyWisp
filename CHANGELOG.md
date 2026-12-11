@@ -10,6 +10,14 @@ heading to the version and the date.
 
 ## Unreleased
 
+- Virtual LAN (Wisp v2 extension `0xE6`, `vlan`, off by default): clients in one room of a relay
+  get a vIP each in `vlan-prefix` (`10.66.0.0/16`), listen on TCP and UDP ports of it and open
+  ordinary streams to each other through the relay, with no dial and no egress. A lobby open to
+  all, named rooms open by default with an owner's whitelist, bans, kick and close, a pushed member
+  and service list for server browsers, the same vIP for the same `client_key` across reconnects,
+  and UDP broadcast and multicast fan-out, so game LAN discovery (Minecraft Java's `224.0.2.60:4445`,
+  Bedrock's RakNet pings) works unchanged. Limits per member, room and client address are
+  `vlan-*` keys; `/stats` has `vlan`. Wire format in docs/extensions.md.
 - Fixed: a WebSocket client with UDP streams could crash a worker (SIGSEGV in the frame walk of
   the send queue) after a burst of datagrams went out whole on the zero-copy path, and could
   keep a worker walking garbage frame lengths instead. Broken by `a931df9`, after 0.5.5. The walk now

@@ -182,6 +182,42 @@ export type holyWispConfig = {
 	 * sees no difference.
 	 */
 	uploadCredit?: boolean;
+	/**
+	 * Offer the virtual LAN in the v2 INFO (extension 0xE6, default false): v2 clients that join the
+	 * same room get a virtual IPv4 address each and open streams to each other's, carried by the
+	 * relay. The server refuses it without `enableV2`, `streamCredit` and `uploadCredit` on.
+	 */
+	vlan?: boolean;
+	/** The vLAN's IPv4 network, length 8 to 24 (default `10.66.0.0/16`). */
+	vlanPrefix?: string;
+	/** Members of one room (default 64). */
+	vlanRoomMembers?: number;
+	/** Members of the lobby, the room every server has (default 1024). */
+	vlanLobbyMembers?: number;
+	/** Rooms on the server, empty ones waiting out their idle time included (default 4096). */
+	vlanMaxRooms?: number;
+	/** JOINs per client address per minute (default 30). */
+	vlanJoinsPerIpPerMinute?: number;
+	/** Listeners per member (default 16). */
+	vlanListeners?: number;
+	/** Announced services per member (default 8). */
+	vlanServices?: number;
+	/** ANNOUNCE, WITHDRAW, RENAME and owner ops per member per minute (default 60). */
+	vlanAnnouncesPerMinute?: number;
+	/** Open streams one member has been given by ACCEPT (default 256). */
+	vlanAcceptsPerListener?: number;
+	/** Broadcast and multicast datagrams per member per second (default 20). */
+	vlanBroadcastsPerSecond?: number;
+	/** Entries on a room's whitelist, and on its ban list (default 256). */
+	vlanRoomList?: number;
+	/** How long an empty room lives, in seconds (default 1800). */
+	vlanRoomIdleS?: number;
+	/**
+	 * The key of player ids and of the vIP a client key gets, 16 or more characters. Passed in the
+	 * 0600 file, never in the argument list. Left out, the server draws one at each start, and a
+	 * restart then gives every player a new id and vIP.
+	 */
+	vlanIdSecret?: string;
 	motd?: string;
 	/** Defaults to true when `passwordUsers` has entries. False ignores them. */
 	passwordAuth?: boolean;
@@ -519,6 +555,26 @@ export function workerArgs(
 	bool("enable-twisp", "enableTwisp", config.enableTwisp);
 	bool("stream-credit", "streamCredit", config.streamCredit);
 	bool("upload-credit", "uploadCredit", config.uploadCredit);
+	bool("vlan", "vlan", config.vlan);
+	str("vlan-prefix", "vlanPrefix", config.vlanPrefix);
+	int("vlan-room-members", "vlanRoomMembers", config.vlanRoomMembers);
+	int("vlan-lobby-members", "vlanLobbyMembers", config.vlanLobbyMembers);
+	int("vlan-max-rooms", "vlanMaxRooms", config.vlanMaxRooms);
+	int("vlan-joins-per-ip-per-minute", "vlanJoinsPerIpPerMinute", config.vlanJoinsPerIpPerMinute);
+	int("vlan-listeners", "vlanListeners", config.vlanListeners);
+	int("vlan-services", "vlanServices", config.vlanServices);
+	int("vlan-announces-per-minute", "vlanAnnouncesPerMinute", config.vlanAnnouncesPerMinute);
+	int("vlan-accepts-per-listener", "vlanAcceptsPerListener", config.vlanAcceptsPerListener);
+	int("vlan-broadcasts-per-second", "vlanBroadcastsPerSecond", config.vlanBroadcastsPerSecond);
+	int("vlan-room-list", "vlanRoomList", config.vlanRoomList);
+	int("vlan-room-idle-s", "vlanRoomIdleS", config.vlanRoomIdleS);
+	// It keys every player id and vIP choice, and the server never logs it: it travels with the
+	// passwords, in the file, never in argv where any process list shows it.
+	if (config.vlanIdSecret !== undefined) {
+		const secret = text("vlanIdSecret", config.vlanIdSecret);
+		secrets.push(configLine("vlan-id-secret", secret, "vlanIdSecret"));
+		sensitive.push(secret);
+	}
 	str("motd", "motd", config.motd);
 	const users = Object.entries(config.passwordUsers ?? {});
 	if (config.passwordAuth ?? users.length > 0) {

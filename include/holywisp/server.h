@@ -246,6 +246,22 @@ typedef struct hw_server_config {
 	// of file, which is what a child holding a pipe from its parent sees when the parent dies, however
 	// it dies. Not for a service manager, whose stdin is /dev/null and at end of file from the start.
 	int stop_on_stdin_eof;
+	// Virtual LAN (INFO 0xE6, docs/extensions.md): off by default. The prefix as written
+	// ("10.66.0.0/16"), checked and taken apart by hw_server_config_validate, and the limits.
+	int vlan;
+	char vlan_prefix[32];
+	int vlan_room_members;
+	int vlan_lobby_members;
+	int vlan_max_rooms;
+	int vlan_joins_per_ip_per_minute;
+	int vlan_listeners;
+	int vlan_services;
+	int vlan_announces_per_minute;
+	int vlan_accepts_per_listener;
+	int vlan_broadcasts_per_second;
+	int vlan_room_list;
+	int vlan_room_idle_s;
+	char vlan_id_secret[128]; // the key of player ids and of vIP choice; random per start when empty
 } hw_server_config;
 
 // What udp-warp-state means at the maintenance thread's last look (hw_server_stats.warp_state).
@@ -384,6 +400,12 @@ typedef struct hw_server_stats {
 	// Relay pipes open now (Linux): each is two descriptors and pipe memory the kernel charges to
 	// the user, so a stream gives its pipe back when it stops being bulk or has been idle a sweep.
 	uint64_t relay_pipes;
+	// Virtual LAN: rooms (empty ones still waiting out vlan-room-idle-s included), members, open
+	// vLAN streams, and datagrams dropped (a full queue, a broadcast past its rate).
+	uint64_t vlan_rooms;
+	uint64_t vlan_members;
+	uint64_t vlan_streams;
+	uint64_t vlan_dropped;
 	// Liveness. The workers, and the stalest of their loops (what hw_server_stats_workers says per
 	// worker); how long since the maintenance thread last came round (-1: it is not running).
 	int worker_count;

@@ -352,6 +352,28 @@ hw_stream *stream_new(hw_conn *c, uint32_t id, uint8_t type, const char *host, s
 	return s;
 }
 
+hw_stream *stream_new_vlan(hw_conn *c, uint32_t id, uint8_t type, int lane) {
+	hw_stream *s = stream_alloc(c->w);
+	if (!s) return NULL;
+	s->conn = c;
+	s->id = id;
+	s->type = type;
+	s->fd = -1;
+	s->pid = -1;
+	s->lane = lane;
+	s->state = STREAM_OPEN;
+	s->remaining = c->w->server->window;
+	s->credit_limit = c->credit_window && type != HW_STREAM_UDP ? c->credit_window : UINT64_MAX;
+	s->up_limit = c->up_window && type != HW_STREAM_UDP ? c->up_window : 0;
+	if (hw_map_put(&c->streams, id, s) != 0) {
+		stream_recycle(c->w, s);
+		return NULL;
+	}
+	c->scache_ptr[id & 63u] = s;
+	HW_WSTAT_ADD(c->w->st.streams_opened, 1);
+	return s;
+}
+
 // Whether the socket toward the remote may be reset when it is closed, which spares this host a
 // connection in TIME_WAIT and a local port for every stream that ends (hw_sys_close_reset). Only
 // where a reset cannot cost the remote anything the client sent: the client itself ended the
@@ -517,6 +539,7 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 		thttp_cancel(s->thttp_req);
 		s->thttp_req = NULL;
 	}
+	if (s->vlan) vlan_stream_gone(s, reason, send_close);
 	if (s->fd >= 0) {
 		hw_worker *w = c->w;
 		if (s->poolable && !s->bulk && !s->detached && stream_may_reset(s, send_close) &&
@@ -572,6 +595,10 @@ void stream_pause(hw_stream *s) {
 }
 
 void stream_resume(hw_stream *s) {
+	if (s->vlan) {
+		vlan_stream_resume(s); // no socket: what waits for its credit or its connection goes on
+		return;
+	}
 	if (s->parked) return;             // its pipe is full: stream_unpark resumes it
 	if (stream_credit_held(s)) return; // its credit is spent: the CREDIT that raises it resumes it
 	if (s->state != STREAM_OPEN) return;
@@ -1806,6 +1833,10 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 	hw_worker *w = c->w;
 	const hw_server_config *cfg = &w->server->cfg;
 	if (s->state == STREAM_CLOSED) return;
+	if (s->vlan) {
+		vlan_stream_data(s, data, len); // to the other leg of the bridge, not to a socket
+		return;
+	}
 	s->heard = 0;
 	if (!(s->timed & STREAM_TIMED_DATA)) stream_time_data(s);
 	s->up_recv += len; // with upload credit, every byte counts where the packet window counts packets

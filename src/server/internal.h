@@ -21,6 +21,7 @@
 #include "holywisp/server.h"
 #include "holywisp/smap.h"
 #include "holywisp/sys.h"
+#include "holywisp/wisp.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -478,6 +479,7 @@ struct hw_server {
 	_Atomic uint64_t wt_refused_handshakes;
 	_Atomic uint64_t wt_dropped;
 	_Atomic uint64_t relay_pipes; // open, whether a stream holds them or the queue still empties them
+	struct hw_vlan *vlan;         // NULL unless vlan is on (vlan.c)
 };
 
 #define HW_STAT_INC(server, field) atomic_fetch_add(&(server)->field, 1)
@@ -605,6 +607,10 @@ typedef struct hw_conn {
 	struct hw_worker *move_to;
 	uint8_t *move_pkt;
 	size_t move_len;
+	// Virtual LAN (vlan.c): offered in the server's INFO, and once the client's named it with
+	// credit and upload credit, its state; NULL otherwise.
+	int vlan_offered;
+	struct vlan_conn *vlan;
 } hw_conn;
 
 enum stream_state {
@@ -705,7 +711,8 @@ typedef struct hw_stream {
 	hw_resolve_req *resolve;
 	hw_timer *connect_timer;
 	hw_thttp_req *thttp_req;
-	pid_t pid; // Twisp
+	pid_t pid;             // Twisp
+	struct vlan_end *vlan; // a stream between two vLAN members: no socket, its other leg is a stream (vlan.c)
 } hw_stream;
 
 #define STREAM_TIMED_DATA  1 // the client has sent DATA
@@ -954,6 +961,43 @@ void stream_batch_flush(hw_worker *w);
 void stream_close(hw_stream *s, uint8_t reason, int send_close);
 // Stop/resume reading from the remote (connection-level backpressure). A resume does nothing for a
 // stream that is parked or whose credit is spent: those resume when their own hold ends.
+// A stream with no socket for a vLAN bridge (vlan.c): open at once, credit and upload credit as
+// stream_new would give it, on `lane`. NULL when it cannot be made (nothing is sent).
+hw_stream *stream_new_vlan(hw_conn *c, uint32_t id, uint8_t type, int lane);
+
+// ---- virtual LAN (vlan.c; docs/extensions.md, "0xE6 virtual LAN")
+
+// "a.b.c.d/len" with len 8 to 24 into the network (host byte order) and its length. 0, or -1.
+int vlan_prefix_parse(const char *text, uint32_t *net, int *len);
+// The process-wide room table, made in hw_server_new when vlan is on, freed in hw_server_free.
+struct hw_vlan *vlan_new(hw_server *srv);
+void vlan_free(struct hw_vlan *v);
+// hw_server_free, after the workers joined: posting to their loops would leak, so it stops.
+void vlan_shutdown(hw_server *srv);
+// The server INFO's meta (7 bytes) for this server.
+void vlan_info_meta(const hw_server *srv, uint8_t meta[7]);
+// The client's INFO named 0xE6 with these flags (credit and upload credit named too): set it up.
+void vlan_conn_start(hw_conn *c, uint8_t flags);
+// The connection is closing (conn_close, before its streams): leave the room. Then, after the
+// streams are gone, vlan_conn_free.
+void vlan_conn_close(hw_conn *c);
+void vlan_conn_free(hw_conn *c);
+// A VLAN packet from the client.
+void vlan_on_packet(hw_conn *c, const hw_wisp_packet *p);
+// A CONNECT on a vLAN session: 1 when it was the vLAN's (answered or opened), 0 when it is an
+// ordinary one for stream_open. id has been checked to be free and under the stream cap.
+int vlan_connect(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port);
+// Hooks from stream.c and conn.c for a stream with s->vlan.
+void vlan_stream_data(hw_stream *s, const uint8_t *data, size_t len);
+void vlan_stream_resume(hw_stream *s);
+void vlan_stream_client_close(hw_stream *s, uint8_t reason);
+void vlan_stream_gone(hw_stream *s, uint8_t reason, int send_close);
+// Maintenance thread: rooms empty for vlan-room-idle-s are gone.
+void vlan_maint_tick(hw_server *srv);
+void vlan_stats(const hw_server *srv, uint64_t *rooms, uint64_t *members, uint64_t *streams, uint64_t *dropped);
+// Everything queued toward the client: wbuf, pipe payloads, pri (or the WebTransport session's).
+size_t conn_queued_bytes(const hw_conn *c);
+
 void stream_pause(hw_stream *s);
 void stream_resume(hw_stream *s);
 // A bulk stream's pipe is too full of payloads still owed to take a read: stop reading the remote

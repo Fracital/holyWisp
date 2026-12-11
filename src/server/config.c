@@ -180,6 +180,21 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("webtransport-max-handshakes", webtransport_max_handshakes, 1, 1 << 20)
 	INT_KEY("webtransport-retry-threshold", webtransport_retry_threshold, 0, 1 << 20)
 	INT_KEY("webtransport-lanes", webtransport_lanes, 0, 16)
+	// Virtual LAN.
+	BOOL_KEY("vlan", vlan)
+	STR_KEY("vlan-prefix", vlan_prefix)
+	INT_KEY("vlan-room-members", vlan_room_members, 2, 65534)
+	INT_KEY("vlan-lobby-members", vlan_lobby_members, 2, 65534)
+	INT_KEY("vlan-max-rooms", vlan_max_rooms, 1, 1 << 20)
+	INT_KEY("vlan-joins-per-ip-per-minute", vlan_joins_per_ip_per_minute, 0, 1 << 20)
+	INT_KEY("vlan-listeners", vlan_listeners, 1, 1024)
+	INT_KEY("vlan-services", vlan_services, 0, 256)
+	INT_KEY("vlan-announces-per-minute", vlan_announces_per_minute, 1, 1 << 20)
+	INT_KEY("vlan-accepts-per-listener", vlan_accepts_per_listener, 1, 1 << 20)
+	INT_KEY("vlan-broadcasts-per-second", vlan_broadcasts_per_second, 0, 1 << 20)
+	INT_KEY("vlan-room-list", vlan_room_list, 0, 65536)
+	INT_KEY("vlan-room-idle-s", vlan_room_idle_s, 0, 86400 * 30)
+	STR_KEY("vlan-id-secret", vlan_id_secret)
 #undef BOOL_KEY
 #undef INT_KEY
 #undef STR_KEY
@@ -424,7 +439,8 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	return -1;
 bad_value:
 	// A value that may hold a credential is never repeated: this text goes to the log.
-	if (!strcmp(key, "proxy") || !strcmp(key, "trusted-proxy-secret") || !strcmp(key, "proxy-client-key-secret")) {
+	if (!strcmp(key, "proxy") || !strcmp(key, "trusted-proxy-secret") || !strcmp(key, "proxy-client-key-secret") ||
+	    !strcmp(key, "vlan-id-secret")) {
 		snprintf(err, err_cap, "bad value for '%s' (not shown: it may hold a secret)", key);
 	} else {
 		snprintf(err, err_cap, "bad value '%s' for '%s'", value, key);
@@ -663,6 +679,20 @@ void hw_config_usage(const char *argv0) {
 	       "                                            bbr2 also bounds its flight where loss passes 2%% (bbr)\n"
 	       "  webtransport-lanes N                      QUIC streams one v2 session's Wisp may ride, the\n"
 	       "                                            first included; 0 or 1 for one, at most 16 (8)\n"
+	       "  vlan                                      virtual LAN for v2 clients (INFO 0xE6): rooms, a vIP per\n"
+	       "                                            member, streams between members (off)\n"
+	       "  vlan-prefix CIDR                          the vLAN's IPv4 network, length 8 to 24 (10.66.0.0/16)\n"
+	       "  vlan-room-members, vlan-lobby-members     members of a room, of the lobby (64 / 1024)\n"
+	       "  vlan-max-rooms                            rooms on the server, idle ones included (4096)\n"
+	       "  vlan-joins-per-ip-per-minute              JOINs per client IP (30)\n"
+	       "  vlan-listeners, vlan-services             listeners and announced services per member (16 / 8)\n"
+	       "  vlan-announces-per-minute                 ANNOUNCE, WITHDRAW, RENAME and owner ops per member (60)\n"
+	       "  vlan-accepts-per-listener                 open streams one member has been given by ACCEPT (256)\n"
+	       "  vlan-broadcasts-per-second                broadcast and multicast datagrams per member (20)\n"
+	       "  vlan-room-list                            entries on a room's whitelist, and on its ban list (256)\n"
+	       "  vlan-room-idle-s                          how long an empty room lives (1800)\n"
+	       "  vlan-id-secret S                          key of player ids and vIP choice, 16+ characters\n"
+	       "                                            (random per start: vIPs then change across restarts)\n"
 	       "  transparent-domain HOST                   allow transparent HTTP/S streams (type 0x04, ext 0xE5)\n"
 	       "                                            for HOST (wildcards *.example.com); repeatable (off)\n"
 	       "  transparent-timeout-ms                    upstream timeout for transparent HTTP/S streams (30000)\n"

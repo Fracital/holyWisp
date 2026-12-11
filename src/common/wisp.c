@@ -100,6 +100,18 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 			if (meta_len >= 1) out->transparent_http_ver = meta[0];
 			if (meta_len >= 2) out->transparent_http_flags = meta[1];
 			break;
+		case HW_EXT_VLAN:
+			if (meta_len >= 2) {
+				out->has_vlan = 1;
+				out->vlan_version = meta[0];
+				out->vlan_flags = meta[1];
+			}
+			if (meta_len >= 7) {
+				out->has_vlan_prefix = 1;
+				out->vlan_prefix = (uint32_t)meta[2] << 24 | (uint32_t)meta[3] << 16 | (uint32_t)meta[4] << 8 | meta[5];
+				out->vlan_prefix_len = meta[6];
+			}
+			break;
 		default:
 			// Unknown extensions are skipped by design (spec: "ignore extensions you don't know").
 			break;
@@ -108,6 +120,14 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 		left -= meta_len;
 	}
 	return HW_OK;
+}
+
+size_t hw_wisp_build_vlan(uint8_t *out, size_t cap, uint32_t stream_id, uint8_t op, const void *body, size_t body_len) {
+	if (cap < HW_WISP_HEADER_LEN + 1 || body_len > cap - HW_WISP_HEADER_LEN - 1) return 0;
+	hw_wisp_write_header(out, HW_WISP_VLAN, stream_id);
+	out[HW_WISP_HEADER_LEN] = op;
+	if (body_len) memcpy(out + HW_WISP_HEADER_LEN + 1, body, body_len);
+	return HW_WISP_HEADER_LEN + 1 + body_len;
 }
 
 void hw_wisp_write_header(uint8_t out[HW_WISP_HEADER_LEN], uint8_t type, uint32_t stream_id) {
@@ -208,6 +228,8 @@ const char *hw_wisp_type_str(uint8_t type) {
 		return "CREDIT";
 	case HW_WISP_UPLOAD_CREDIT:
 		return "UPLOAD_CREDIT";
+	case HW_WISP_VLAN:
+		return "VLAN";
 	default:
 		return "UNKNOWN";
 	}

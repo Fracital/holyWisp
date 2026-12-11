@@ -108,6 +108,18 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->webtransport_max_handshakes = 1024;
 	cfg->webtransport_retry_threshold = 64;
 	cfg->webtransport_lanes = 8;
+	snprintf(cfg->vlan_prefix, sizeof(cfg->vlan_prefix), "10.66.0.0/16");
+	cfg->vlan_room_members = 64;
+	cfg->vlan_lobby_members = 1024;
+	cfg->vlan_max_rooms = 4096;
+	cfg->vlan_joins_per_ip_per_minute = 30;
+	cfg->vlan_listeners = 16;
+	cfg->vlan_services = 8;
+	cfg->vlan_announces_per_minute = 60;
+	cfg->vlan_accepts_per_listener = 256;
+	cfg->vlan_broadcasts_per_second = 20;
+	cfg->vlan_room_list = 256;
+	cfg->vlan_room_idle_s = 1800;
 }
 
 int hw_server_config_add_user(hw_server_config *cfg, const char *user, const char *pass) {
@@ -128,6 +140,22 @@ int hw_server_config_add_user(hw_server_config *cfg, const char *user, const cha
 }
 
 int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err_cap) {
+	if (cfg->vlan) {
+		uint32_t net;
+		int len;
+		if (vlan_prefix_parse(cfg->vlan_prefix, &net, &len) != 0) {
+			snprintf(err, err_cap, "vlan-prefix must be an IPv4 network of length 8 to 24, such as 10.66.0.0/16");
+			return -1;
+		}
+		if (cfg->vlan_id_secret[0] && strlen(cfg->vlan_id_secret) < 16) {
+			snprintf(err, err_cap, "vlan-id-secret must be at least 16 characters");
+			return -1;
+		}
+		if (!cfg->stream_credit || !cfg->upload_credit || !cfg->enable_v2) {
+			snprintf(err, err_cap, "vlan needs enable-v2, stream-credit and upload-credit on");
+			return -1;
+		}
+	}
 	if (cfg->buffer_remaining == 0) {
 		snprintf(err, err_cap, "buffer-remaining must be greater than zero");
 		return -1;
@@ -1356,6 +1384,7 @@ static void *maint_main(void *arg) {
 		}
 		if (s->warp_on && !stop) server_warp_refresh(s, 1);
 		if (!stop) server_policy_tick(s);
+		if (!stop) vlan_maint_tick(s);
 		if (!stop) wt_cert_tick(s, 1);
 		if (!stop) {
 			uint64_t cur = 0, max = 0;
@@ -1562,6 +1591,11 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		}
 	}
 
+	if (cfg->vlan) {
+		s->vlan = vlan_new(s);
+		if (!s->vlan) goto fail;
+	}
+
 	s->port = cfg->port;
 	for (int i = 0; i < s->nworkers; i++) {
 		// The first worker may pick an ephemeral port; the rest join it with SO_REUSEPORT.
@@ -1592,6 +1626,7 @@ fail: {
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
 	thttp_free(s->thttp);
+	vlan_free(s->vlan);
 	hw_dns_cache_free(s->dns_cache);
 	hw_window_free(s->conn_rate);
 	hw_window_free(s->per_source);
@@ -1689,6 +1724,7 @@ void hw_server_free(hw_server *s) {
 	// The worker threads have joined, so any connection still open was never closed by its peer.
 	// Free them in place; nothing else touches these workers now. WebTransport sessions first:
 	// their connections are then ordinary ones without a socket.
+	vlan_shutdown(s); // no loop runs now: what the closing connections would tell others is dropped
 	for (int i = 0; i < s->nworkers; i++) wt_worker_free(&s->workers[i]);
 	for (int i = 0; i < s->nworkers; i++) {
 		inbox_reclaim(&s->workers[i]);
@@ -1697,6 +1733,8 @@ void hw_server_free(hw_server *s) {
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
 	thttp_free(s->thttp);
+	vlan_free(s->vlan);
+	s->vlan = NULL;
 	hw_dns_cache_free(s->dns_cache);
 	hw_window_free(s->conn_rate);
 	hw_window_free(s->per_source);
@@ -1847,6 +1885,7 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	out->warp_tunnels_v4 = (uint64_t)atomic_load(&s->warp_stat_n4);
 	out->warp_tunnels_v6 = (uint64_t)atomic_load(&s->warp_stat_n6);
 	out->relay_pipes = atomic_load(&s->relay_pipes);
+	vlan_stats(s, &out->vlan_rooms, &out->vlan_members, &out->vlan_streams, &out->vlan_dropped);
 	uint64_t now = hw_now_ms();
 	out->worker_count = s->nworkers;
 	out->worker_loop_age_max_ms = -1;

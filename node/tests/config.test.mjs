@@ -90,6 +90,70 @@ test("the proxy secret travels in the file with the passwords, never in the argu
 	assert.deepEqual(workerArgs({}, run).secrets, []);
 });
 
+test("the vLAN options map onto the vlan keys, and none is passed when they are left out", () => {
+	const vlanArgs = (config) => workerArgs(config, run).args.filter((arg) => arg.startsWith("--vlan"));
+	assert.deepEqual(vlanArgs({}), []);
+	assert.deepEqual(vlanArgs({ vlan: false }), ["--vlan=false"]);
+	assert.deepEqual(
+		vlanArgs({
+			vlan: true,
+			vlanPrefix: "10.77.0.0/20",
+			vlanRoomMembers: 32,
+			vlanLobbyMembers: 512,
+			vlanMaxRooms: 100,
+			vlanJoinsPerIpPerMinute: 10,
+			vlanListeners: 4,
+			vlanServices: 2,
+			vlanAnnouncesPerMinute: 30,
+			vlanAcceptsPerListener: 64,
+			vlanBroadcastsPerSecond: 5,
+			vlanRoomList: 128,
+			vlanRoomIdleS: 600,
+		}),
+		[
+			"--vlan=true",
+			"--vlan-prefix=10.77.0.0/20",
+			"--vlan-room-members=32",
+			"--vlan-lobby-members=512",
+			"--vlan-max-rooms=100",
+			"--vlan-joins-per-ip-per-minute=10",
+			"--vlan-listeners=4",
+			"--vlan-services=2",
+			"--vlan-announces-per-minute=30",
+			"--vlan-accepts-per-listener=64",
+			"--vlan-broadcasts-per-second=5",
+			"--vlan-room-list=128",
+			"--vlan-room-idle-s=600",
+		],
+	);
+	assert.throws(() => workerArgs({ vlan: "on" }, run), /vlan must be a boolean/);
+	assert.throws(() => workerArgs({ vlanRoomMembers: 1.5 }, run), /vlanRoomMembers must be an integer/);
+	assert.throws(() => workerArgs({ vlanPrefix: 10 }, run), /vlanPrefix must be a string/);
+});
+
+test("the vLAN id secret travels in the file, never in the argument list", () => {
+	const vlanIdSecret = "vlan-id-SECRET-0123456789";
+	const proxySecret = "5ec2e7".repeat(11);
+	const { args, secrets, sensitive } = workerArgs({ vlan: true, vlanIdSecret }, { ...run, proxySecret });
+	assert.ok(secrets.includes(`vlan-id-secret = "${vlanIdSecret}"`));
+	assert.ok(!args.join(" ").includes(vlanIdSecret));
+	assert.ok(!args.join(" ").includes("SECRET"));
+	assert.ok(!args.some((arg) => arg.includes("vlan-id-secret")));
+	assert.ok(sensitive.includes(vlanIdSecret));
+	assert.match(redactor(sensitive)(`bad value '${vlanIdSecret}' for 'vlan-id-secret'`), /\[redacted\]/);
+	// Left out, the key is not written at all and the server draws its own.
+	assert.ok(!workerArgs({ vlan: true }, run).secrets.some((line) => line.startsWith("vlan-id-secret")));
+	// A value the file cannot hold is refused by name, without the value.
+	try {
+		workerArgs({ vlanIdSecret: `${vlanIdSecret}\nmotd = owned` }, run);
+		assert.fail("accepted");
+	} catch (err) {
+		assert.match(err.message, /vlanIdSecret must not contain a line break/);
+		assert.ok(!err.message.includes("SECRET"));
+	}
+	assert.throws(() => workerArgs({ vlanIdSecret: 12345 }, run), /vlanIdSecret must be a string/);
+});
+
 test("a wispurr config maps onto the server's flags", () => {
 	const { args, ignored } = workerArgs(
 		{

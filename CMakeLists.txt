@@ -197,6 +197,7 @@ add_custom_command(
 add_library(holywisp-server STATIC
   src/server/auth.c
   src/server/config.c
+  src/server/vlan.c
   src/server/conn.c
   src/server/egress.c
   src/server/proxy.c
@@ -266,7 +267,7 @@ if(HW_BUILD_TESTS)
     # Under a parallel `ctest -j`, CPU contention starves those threads and their internal timeouts
     # flake. RUN_SERIAL keeps them from competing with the rest of the suite.
     if(${name} STREQUAL test_e2e OR ${name} STREQUAL test_e2e_wt OR ${name} STREQUAL test_security OR
-       ${name} STREQUAL test_flow OR ${name} STREQUAL test_abuse)
+       ${name} STREQUAL test_flow OR ${name} STREQUAL test_abuse OR ${name} STREQUAL test_vlan)
       # 300 s, not 120: test_e2e_wt took 115 s on CI's macOS under the sanitizers.
       set_tests_properties(${name} PROPERTIES RUN_SERIAL ON TIMEOUT 300)
     endif()
@@ -325,6 +326,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_security)
   hw_test(test_abuse)
   hw_test(test_flow)
+  hw_test(test_vlan)
   hw_test(test_client)
   # Measures how long the client waits, against a fake server on its own thread.
   set_tests_properties(test_client PROPERTIES RUN_SERIAL ON)

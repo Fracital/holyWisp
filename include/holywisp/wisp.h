@@ -51,6 +51,39 @@ enum hw_stream_type {
 // the stream from its start. Bytes after it are reserved. Only on a session where both INFOs named
 // HW_EXT_UPLOAD_CREDIT.
 #define HW_WISP_UPLOAD_CREDIT 0xE4
+// Virtual LAN (docs/extensions.md, "0xE6 virtual LAN"): both ways, payload op(u8) then the op's
+// body. Only on a session where both INFOs named HW_EXT_VLAN together with credit and upload credit.
+#define HW_WISP_VLAN     0xE6
+#define HW_VLAN_VERSION  1
+#define HW_VLAN_FLAG_UDP 0x01
+// Ids of the streams the server opens with ACCEPT: the top bit set, so they never meet the client's.
+#define HW_VLAN_SERVER_ID 0x80000000u
+
+enum hw_vlan_op {
+	HW_VLAN_JOIN = 0x01,
+	HW_VLAN_LEAVE = 0x02,
+	HW_VLAN_LISTEN = 0x03,
+	HW_VLAN_UNLISTEN = 0x04,
+	HW_VLAN_ANNOUNCE = 0x05,
+	HW_VLAN_WITHDRAW = 0x06,
+	HW_VLAN_RENAME = 0x07,
+	HW_VLAN_ROOM_SET = 0x08,
+	HW_VLAN_ALLOW = 0x09,
+	HW_VLAN_DISALLOW = 0x0A,
+	HW_VLAN_BAN = 0x0B,
+	HW_VLAN_UNBAN = 0x0C,
+	HW_VLAN_KICK = 0x0D,
+	HW_VLAN_CLOSE_ROOM = 0x0E,
+	HW_VLAN_ASSIGN = 0x81,
+	HW_VLAN_REFUSED = 0x82,
+	HW_VLAN_PEER = 0x83,
+	HW_VLAN_SERVICE = 0x84,
+	HW_VLAN_ACCEPT = 0x85,
+	HW_VLAN_SYNCED = 0x86,
+	HW_VLAN_ROOM = 0x87,
+	HW_VLAN_LEFT = 0x88
+};
+#define HW_VLAN_ROOM_WHITELIST 0x01
 
 enum hw_close_reason {
 	HW_CLOSE_UNKNOWN = 0x01,
@@ -99,7 +132,11 @@ enum hw_wisp_extension {
 	// Transparent HTTP/S forwarding (docs/extensions.md). Off unless transparent-domain is
 	// configured. Server -> client: meta version(u8)=1, flags(u8) (bit 0: HTTP/3+H2+H1.1 engine,
 	// bit 1: streaming bodies); further bytes are reserved. Client -> server: meta empty.
-	HW_EXT_TRANSPARENT_HTTP = 0xE5
+	HW_EXT_TRANSPARENT_HTTP = 0xE5,
+	// Virtual LAN (docs/extensions.md). Off unless vlan is on. Server -> client: meta version(u8),
+	// flags(u8), prefix(4, network order), prefix_len(u8). Client -> server: version(u8), flags(u8).
+	// Further bytes are reserved; a meta shorter than its fields is as if the extension were absent.
+	HW_EXT_VLAN = 0xE6
 };
 
 #define HW_THTTP_EXT_VERSION    1
@@ -147,6 +184,12 @@ typedef struct hw_wisp_info {
 	int has_transparent_http;       // HW_EXT_TRANSPARENT_HTTP present
 	uint8_t transparent_http_ver;   // server->client version byte (0 when absent)
 	uint8_t transparent_http_flags; // server->client capability flags (0 when absent)
+	int has_vlan;                   // HW_EXT_VLAN present with at least version and flags
+	uint8_t vlan_version;
+	uint8_t vlan_flags;
+	int has_vlan_prefix;  // ... and (server->client) the prefix, 7 bytes of meta or more
+	uint32_t vlan_prefix; // host byte order
+	uint8_t vlan_prefix_len;
 } hw_wisp_info;
 
 static inline uint32_t hw_le32(const uint8_t *p) {
@@ -205,6 +248,9 @@ size_t hw_wisp_build_upload_credit(uint8_t out[HW_WISP_HEADER_LEN + 8], uint32_t
 // The limit an UPLOAD_CREDIT packet carries: 0, or HW_ERR_INVALID when p is not one (another
 // type, a payload under 8 bytes). Bytes after the limit are reserved and ignored.
 int hw_wisp_parse_upload_credit(const hw_wisp_packet *p, uint64_t *limit);
+
+// VLAN: type HW_WISP_VLAN, the stream, op, then body. Returns bytes written, 0 when cap is short.
+size_t hw_wisp_build_vlan(uint8_t *out, size_t cap, uint32_t stream_id, uint8_t op, const void *body, size_t body_len);
 
 const char *hw_wisp_type_str(uint8_t type);
 const char *hw_close_reason_str(uint8_t reason);

@@ -142,6 +142,8 @@ export type holyWispStats = {
 	version: string;
 	/** Relay pipes open now (Linux): busy bulk streams hold one each. */
 	relayPipes: number;
+	// Virtual LAN (0xE6): rooms, members, open vLAN streams, datagrams dropped.
+	vlan: { rooms: number; members: number; streams: number; dropped: number };
 	/** The WARP state file as the workers were last given it (once a second). */
 	warpState: {
 		configured: boolean;

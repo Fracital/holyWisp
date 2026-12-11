@@ -147,6 +147,11 @@ All optional. Names follow wispurr; the right-hand column is the `holywisp` flag
 | `enableV2`, `enableTwisp`, `motd` | `enable-v2`, `enable-twisp`, `motd` |
 | `streamCredit` (default `true`: offer per-stream byte windows the client grants, INFO extension `0xE2`) | `stream-credit` |
 | `uploadCredit` (default `true`: offer per-stream byte windows for uploads that the server grants, INFO extension `0xE4`) | `upload-credit` |
+| `vlan` (default `false`: offer the virtual LAN between clients in a room, INFO extension `0xE6`; needs `enableV2`, `streamCredit` and `uploadCredit` on), `vlanPrefix` (default `10.66.0.0/16`, length 8 to 24) | `vlan`, `vlan-prefix` |
+| `vlanRoomMembers`, `vlanLobbyMembers`, `vlanMaxRooms`, `vlanRoomIdleS` | `vlan-room-members`, `vlan-lobby-members`, `vlan-max-rooms`, `vlan-room-idle-s` |
+| `vlanJoinsPerIpPerMinute`, `vlanListeners`, `vlanServices`, `vlanAnnouncesPerMinute` | `vlan-joins-per-ip-per-minute`, `vlan-listeners`, `vlan-services`, `vlan-announces-per-minute` |
+| `vlanAcceptsPerListener`, `vlanBroadcastsPerSecond`, `vlanRoomList` | `vlan-accepts-per-listener`, `vlan-broadcasts-per-second`, `vlan-room-list` |
+| `vlanIdSecret` (16 or more characters; passed in the 0600 file with the passwords, never in the argument list; left out, random per start) | `vlan-id-secret` |
 | `passwordUsers` (a name of 1 to 63 bytes without `:`, a password of at most 127 bytes on one line), `passwordAuth`, `passwordAuthRequired` | `password-user`, `password-required` |
 | `parseRealIP`, `trustedProxies`, `trustedHeaders` (default `X-Forwarded-For`) | `trusted-proxy`, `trusted-header`; `trusted-proxy-secret` is set by the wrapper |
 | `allowedOrigins` (each `scheme://host[:port]`; empty means any page may connect) | `allow-origin` |

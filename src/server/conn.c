@@ -230,7 +230,9 @@ void conn_close(hw_conn *c) {
 		close(c->fd);
 		c->fd = -1;
 	}
+	vlan_conn_close(c); // out of the room first, so nothing new is routed to it while its streams close
 	hw_map_each(&c->streams, close_stream_visit, NULL);
+	vlan_conn_free(c);
 	marks_free(c); // after the streams: every pipe still queued is an orphan now
 	if (c->wt) {
 		// What the streams' closing queued is on its way first: the session closes behind it.
@@ -681,6 +683,10 @@ static uint64_t conn_wbuf_end(const hw_conn *c) {
 static size_t conn_queued(const hw_conn *c) {
 	if (c->wt) return wt_conn_queued(c->wt); // the session's queue stands in for wbuf
 	return hw_buf_avail(&c->wbuf) + c->pipe_bytes + hw_buf_avail(&c->pri);
+}
+
+size_t conn_queued_bytes(const hw_conn *c) {
+	return conn_queued(c);
 }
 
 typedef struct {
@@ -1687,7 +1693,7 @@ static int apply_reputation(hw_conn *c) {
 
 static void send_server_info(hw_conn *c) {
 	const hw_server_config *cfg = &c->w->server->cfg;
-	uint8_t pkt[HW_WISP_HEADER_LEN + 2 + 5 + 6 + 5 + sizeof(cfg->motd) + 5 + 6 + 5 + 9 + 9 + 7];
+	uint8_t pkt[HW_WISP_HEADER_LEN + 2 + 5 + 6 + 5 + sizeof(cfg->motd) + 5 + 6 + 5 + 9 + 9 + 7 + 12];
 	size_t n = hw_wisp_build_info(pkt, HW_WISP_MAJOR, HW_WISP_MINOR);
 	if (cfg->allow_udp) n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_UDP, NULL, 0);
 	// Stream-open confirmation is always honoured (stream_connected), so it is always offered: a
@@ -1725,6 +1731,12 @@ static void send_server_info(hw_conn *c) {
 		                   (uint8_t)((thttp_has_h3() ? HW_THTTP_FLAG_H3 : 0) | HW_THTTP_FLAG_STREAMING)};
 		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_TRANSPARENT_HTTP, meta, sizeof(meta));
 		c->thttp_offered = 1;
+	}
+	if (c->w->server->vlan && c->credit_offered && c->up_offered && n + 5 + 7 <= sizeof(pkt)) {
+		uint8_t meta[7];
+		vlan_info_meta(c->w->server, meta);
+		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_VLAN, meta, sizeof(meta));
+		c->vlan_offered = 1;
 	}
 	conn_send_packet(c, pkt, n);
 }
@@ -2056,6 +2068,10 @@ static void handle_info(hw_conn *c, const hw_wisp_packet *p) {
 	// Upload credit likewise: the client's meta is empty, and the window is the server's.
 	if (c->up_offered && info.has_upload_credit) c->up_window = c->w->server->upload_credit_window;
 	if (c->thttp_offered && info.has_transparent_http) c->thttp_negotiated = 1;
+	// The virtual LAN is paced by both credits in bytes, so it takes all three in the same INFO.
+	if (c->vlan_offered && info.has_vlan && info.vlan_version == HW_VLAN_VERSION && c->credit_window && c->up_window) {
+		vlan_conn_start(c, info.vlan_flags);
+	}
 	if (cfg->password_user_count > 0 && info.has_password && info.user) {
 		int r = password_check(c, info.user, info.user_len, info.pass, info.pass_len);
 		if (r == PASS_PENDING) return; // auth_done carries on
@@ -2124,6 +2140,10 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 		// is closed here too: left open, it would relay for an id the client no longer knows.
 		HW_DEBUG("conn", "%s: duplicate stream %u", c->peer, p->stream_id);
 		stream_close(dup, HW_CLOSE_INVALID_INFO, 1);
+		return;
+	}
+	if (c->vlan && (p->stream_id & HW_VLAN_SERVER_ID)) {
+		conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO); // those ids are the server's (ACCEPT)
 		return;
 	}
 	if (c->stream_cap > 0 && hw_map_count(&c->streams) >= (size_t)c->stream_cap) {
@@ -2203,6 +2223,9 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 		return;
 	}
 	if (!connect_rate_ok(c, p->stream_id)) return;
+	// An address of the virtual LAN is routed to a member, before the filters and the egress
+	// policy: nothing is dialled for it.
+	if (c->vlan && vlan_connect(c, p->stream_id, req.stream_type, req.host, req.host_len, req.port)) return;
 	stream_open(c, p->stream_id, req.stream_type, req.host, req.host_len, req.port);
 }
 
@@ -2381,9 +2404,13 @@ static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 			return;
 		}
 		hw_stream *s = conn_find_stream(c, p.stream_id);
+		if (s && s->vlan && p.payload_len >= 1) vlan_stream_client_close(s, p.payload[0]);
 		if (s) stream_close(s, HW_CLOSE_VOLUNTARY, 0);
 		break;
 	}
+	case HW_WISP_VLAN:
+		vlan_on_packet(c, &p);
+		break;
 	case HW_WISP_TWISP_RESIZE:
 		handle_resize(c, &p);
 		break;

@@ -407,6 +407,38 @@ as before), and holyWisp dials the rest itself, marked by the same pick, spliced
   streams: run it also as `unshare -Urn sh -c 'ip link set lo up && build/debug/test_udp_warp'`,
   where the process has the capability and the marks take.
 
+## Virtual LAN (do not regress)
+
+`vlan` (off by default) is Wisp v2 extension `0xE6` (docs/extensions.md, "0xE6 virtual LAN";
+`src/server/vlan.c`, `tests/test_vlan.c`). Members of a room open streams to each other's vIPs and
+the relay joins the two streams.
+
+- **Nothing is dialled.** A CONNECT inside `vlan-prefix`, to its broadcast address, to
+  `255.255.255.255` or to `224.0.0.0/4` from a member is routed in `vlan_connect`, before the host
+  and port filters and the egress policy, and never reaches `stream_open`. From a connection that
+  has not joined, an address inside the prefix is refused `0x48` and anything else goes on to the
+  egress policy as before, which refuses multicast and broadcast. Never let a vLAN address reach a
+  socket.
+- **Three extensions or none.** It takes effect only when the client's INFO names `0xE2` and `0xE4`
+  with it: the bridge is paced in bytes by both, CREDIT toward each leg's client and UPLOAD_CREDIT
+  from what the other leg delivered. Bytes a member sent that its peer has not delivered are in
+  its `queued_out` (`conn_queue_add`), so `conn-queue-max` pauses a member whose peer does not
+  read. UDP has no credit and drops past `ws-write-high-water`, and past `VLAN_UDP_INFLIGHT`
+  messages posted toward one side.
+- **Threads.** The room table is one mutex, taken by JOIN, LEAVE, LISTEN, ANNOUNCE, the owner ops,
+  CONNECT routing and broadcast fan-out; DATA never takes it. Each leg of a bridge is its worker's
+  alone (`b->end[side]` is read and written by that worker only), and the legs talk only through
+  posted messages (`vlan_task`), which keep their order, so a message for a stream posted after its
+  OPEN finds the stream. A member's worker is fixed: `vlan_conn_start` sets `c->placed`, so it is
+  never re-homed. Members and bridges are freed by their last reference (`member_unref`,
+  `bridge_unref`): a room, a connection, a bridge side and every message in flight hold one.
+- **Server-opened streams** (ACCEPT) take ids with the top bit set, and a client's CONNECT with that
+  bit on a vLAN session is `0x41`. They count against the listener's stream cap and
+  `vlan-accepts-per-listener`.
+- **What leaks a member's identity:** nothing. Members see vIPs, names and `player_id`s (keyed
+  BLAKE2b of the `client_key` under `vlan-id-secret`), never an address or a key, and room names
+  and keys are never logged.
+
 ## Security suite (do not regress)
 
 The limiters, reputation and filters are the point of this server. They are process-wide, created

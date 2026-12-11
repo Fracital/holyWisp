@@ -21,6 +21,7 @@ it names anything. A client names only what the server offered.
 | `0xE3` | stream limit | `max_streams(u32 LE)` | empty | none | below |
 | `0xE4` | upload credit | `initial_window(u32 LE)` | empty | `UPLOAD_CREDIT 0xE4`, server to client | below |
 | `0xE5` | transparent HTTP/S | `version(u8) flags(u8)` | `version(u8) flags(u8)` | `CONNECT` stream type `0x04` + TLV frames in `DATA` | below |
+| `0xE6` | virtual LAN | `version(u8) flags(u8) prefix(4) prefix_len(u8)` | `version(u8) flags(u8)` | `VLAN 0xE6`, both ways | below |
 
 Every meta may grow: bytes past the fields named here are reserved, and a receiver ignores them.
 A meta shorter than its fields is as if the extension were absent.
@@ -221,3 +222,265 @@ network I/O.
 
 `tests/test_thttp.c` and `node/tests/thttp.test.mjs` hold the codec, header sanitization, SSRF
 blocking, `X-Real-IP` stamping, and `onTransparentRequest` hook.
+
+## `0xE6` virtual LAN
+
+Status: version 1, implemented 2026-12-11 (`vlan`, off by default). Specified with the vibeOS
+client, which implements the other end.
+
+Clients on one relay that join the same room see a private IPv4 network: each gets a virtual
+address (vIP), may listen on TCP and UDP ports of it, and may open ordinary Wisp streams to the
+others' vIPs. The relay carries every byte; nothing is dialled and nothing leaves the server for
+these streams. A room also keeps a list of its members and the services they announce, which the
+server pushes to every member, so a client can show a server browser without polling. UDP
+broadcast and multicast reach every member listening on the port, so a game's own LAN discovery
+(Minecraft Java's announcements to `224.0.2.60:4445`, Bedrock's RakNet pings to
+`255.255.255.255:19132`) works unchanged.
+
+Browsers cannot open sockets to each other, which is why the data goes through the relay. A later
+version may add a WebRTC upgrade signalled over the same packets; this one has none.
+
+### Negotiation
+
+- **The server** offers `0xE6` in its v2 INFO only with `vlan` on (off by default), and only
+  together with `0xE2` stream credit and `0xE4` upload credit. Its meta is
+  `version(u8) flags(u8) prefix(4) prefix_len(u8)`: `version = 1`; flags bit `0x01`
+  (`HW_VLAN_FLAG_UDP`: UDP streams, broadcast and multicast, set when `allow-udp` is on); `prefix`
+  is the network in network byte order and `prefix_len` its length, 8 to 24 (`vlan-prefix`, by
+  default `10.66.0.0/16`).
+- **The client** names `0xE6` in its INFO with `version(u8) flags(u8)`: `version = 1` and the
+  flags it will use, a subset of the server's. It takes effect only when the same INFO also names
+  `0xE2` and `0xE4`: the bridge below is paced by both, in bytes, and has no packet-window
+  fallback. Without all three, and on v1, nothing changes: a CONNECT to an address inside the
+  prefix is an ordinary CONNECT to a private address, refused `0x48` by the egress policy.
+- Every rule below holds only on a session where the extension took effect.
+
+### The `VLAN` packet
+
+`type 0xE6, stream_id, op(u8), body`. Every op goes on stream 0 except `ACCEPT`, which goes on the
+stream it opens. Over WebTransport, stream 0's ops go on lane 0, an `ACCEPT` goes on lane 0 too, and
+the stream it opens stays on lane 0. A `VLAN` packet is never taken from a WebTransport datagram.
+
+Integers are little-endian, addresses (`vip`, `src_vip`, `dst_vip`) 4 bytes in network byte order.
+Strings are UTF-8 with a length in front, no NUL and no byte under `0x20`. A body shorter than its
+fields, a string that breaks these rules, a value out of range or an op the client may not send is
+answered `REFUSED` (reason `0x41`) and changes nothing. Bytes past an op's fields are reserved and
+ignored. `proto` is the Wisp stream type: `0x01` TCP, `0x02` UDP (UDP only with
+`HW_VLAN_FLAG_UDP`). A `player_id` is 8 bytes (below).
+
+Client to server:
+
+| op | name | body |
+| --- | --- | --- |
+| `0x01` | `JOIN` | `room_len(u8) room name_len(u8) name client_key(16)` |
+| `0x02` | `LEAVE` | empty |
+| `0x03` | `LISTEN` | `proto(u8) port(u16)` |
+| `0x04` | `UNLISTEN` | `proto(u8) port(u16)` |
+| `0x05` | `ANNOUNCE` | `service_id(u16) proto(u8) port(u16) name_len(u8) name txt_len(u16) txt` |
+| `0x06` | `WITHDRAW` | `service_id(u16)` |
+| `0x07` | `RENAME` | `name_len(u8) name` |
+| `0x08` | `ROOM_SET` | `flags(u8)` (owner only) |
+| `0x09` | `ALLOW` | `player_id(8)` (owner only) |
+| `0x0A` | `DISALLOW` | `player_id(8)` (owner only) |
+| `0x0B` | `BAN` | `player_id(8)` (owner only) |
+| `0x0C` | `UNBAN` | `player_id(8)` (owner only) |
+| `0x0D` | `KICK` | `member_id(u32)` (owner only) |
+| `0x0E` | `CLOSE_ROOM` | empty (owner only) |
+
+Server to client:
+
+| op | name | stream | body |
+| --- | --- | --- | --- |
+| `0x81` | `ASSIGN` | 0 | `vip(4) member_id(u32) player_id(8) members_max(u16)` |
+| `0x82` | `REFUSED` | 0 | `op(u8) reason(u8)` |
+| `0x83` | `PEER` | 0 | `event(u8) member_id(u32) vip(4) player_id(8) name_len(u8) name` |
+| `0x84` | `SERVICE` | 0 | `event(u8) member_id(u32) service_id(u16) proto(u8) port(u16) name_len(u8) name txt_len(u16) txt` |
+| `0x85` | `ACCEPT` | the new stream | `proto(u8) src_vip(4) src_port(u16) dst_vip(4) dst_port(u16)` |
+| `0x86` | `SYNCED` | 0 | empty |
+| `0x87` | `ROOM` | 0 | `flags(u8) owner_member_id(u32)` |
+| `0x88` | `LEFT` | 0 | `reason(u8)` |
+
+### Identity
+
+- **`client_key`** is 16 random bytes a client makes once and keeps (a browser: in local storage),
+  and sends in every `JOIN`. It is a secret: whoever presents it is that player. 16 zero bytes
+  means anonymous.
+- **`player_id`** is what others see of it: the first 8 bytes of BLAKE2b, keyed with
+  `vlan-id-secret`, over `client_key`. With the secret set it is the same on every server start,
+  so a host's whitelist can be kept by the client and set again. Unset, the secret is random per
+  start. An anonymous member's `player_id` is 8 zero bytes; it cannot own a room or be named on a
+  list.
+- A member never sees another's real address or `client_key`, only vIPs, names and `player_id`s.
+
+### Rooms
+
+- **`JOIN`** puts the connection in a room. `room_len = 0` is the lobby, which every server has:
+  open to all, with no owner, no lists and its own member cap. Any other `room` (1 to 64 bytes)
+  names a room, made by the first `JOIN` that names it. Rooms are open: whoever knows a room's
+  name can join it, unless its owner turned on its whitelist or banned them. `name` is the
+  member's display name, 1 to 32 bytes. The server keys its room table by a keyed hash of `room`
+  and never logs it.
+- **`ASSIGN`** answers a `JOIN` that was let in: the member's vIP, a `member_id` unique in the room
+  for as long as the room lives, its `player_id` and the room's member cap. The server then sends
+  `ROOM`, one `PEER` (event 1) for every other member, one `SERVICE` (event 1) for every service
+  announced in the room, and `SYNCED`. From then on it pushes changes as they happen.
+- **The vIP.** A member with a `client_key` gets the same vIP in a room every time it joins: the
+  address a keyed hash of the room and its `client_key` picks (the next free one when another
+  member holds it), reserved for that key for as long as the room lives. So a host that reconnects
+  keeps the address its players saved, and with `vlan-id-secret` set it keeps it across server
+  restarts too. An anonymous member gets any free address, given back when it leaves. A vIP is
+  never the prefix's network or broadcast address.
+- **The same key twice.** A `JOIN` with the `client_key` of a member already in the room takes its
+  place: the older connection gets `LEFT` (reason `0x01`) and leaves as below, and the newer gets
+  the same vIP. A dropped connection is often still a member when its client is back.
+- **One room per connection.** A `JOIN` while in a room is refused `0x41`; `LEAVE` first. Leaving
+  (`LEAVE`, `LEFT`, or the connection's end) closes every vLAN stream of the member, withdraws its
+  services and listeners, and tells the others `PEER` event 0.
+- **Lifetime.** A room lives while it has members, and for `vlan-room-idle-s` (1800 by default)
+  after its last member left; then it is gone, reservations, lists and all. Rooms are in memory: a
+  server restart ends them, and clients join again. The lobby never ends.
+- **`RENAME`** changes the member's display name; every member gets `PEER` event 1 with it.
+- **`REFUSED`** names the op it answers and why: `0x41` malformed or not allowed now (an owner op
+  from a member that is not the owner, a `JOIN` while in a room, anything but `JOIN` outside one),
+  `0x48` not let in (the whitelist, a ban, a draining server), `0x49` a limit (below). A refused
+  `JOIN` leaves the connection outside any room.
+
+### Owners, whitelists and bans
+
+- The **owner** of a room is the `client_key` of the `JOIN` that made it; a room made by an
+  anonymous member has none. Ownership stays with the key: an owner who leaves and joins again is
+  the owner again. `ROOM` says the room's `flags` and the owner's `member_id` while the owner is a
+  member (0 otherwise); a member owns the room when that is its own `member_id`. Every member gets
+  `ROOM` again when either changes.
+- **`ROOM_SET`** sets the flags: bit `0x01` is the whitelist. With it on, a `JOIN` whose
+  `player_id` is not on the whitelist is refused `0x48` (the owner is always let in). Turning it
+  on does not remove anyone already in the room; `KICK` does.
+- **`ALLOW`** and **`DISALLOW`** add a `player_id` to the whitelist and take it off. **`BAN`** adds
+  one to the ban list, which holds whatever the flags say, and removes any member with that
+  `player_id` as `KICK` does; **`UNBAN`** takes it off. Lists hold at most `vlan-room-list`
+  entries each.
+- **`KICK`** removes a member: it gets `LEFT` (reason `0x48`) and leaves. In an open room it may join
+  again; a ban keeps it out.
+- **`CLOSE_ROOM`** ends the room at once: every member gets `LEFT` (reason `0x02`) and leaves, and
+  the name is free for a new room.
+- The lobby has no owner, so every owner op there is refused `0x41`.
+
+### Listening and connecting
+
+- **`LISTEN`** opens `proto`/`port` (1 to 65535) on the member's vIP; a second `LISTEN` for the same
+  pair is refused `0x41`. `UNLISTEN` closes it; streams already accepted stay open.
+- **Connecting.** A member opens a stream to another with a plain `CONNECT`: stream type `0x01` or
+  `0x02`, the port, and as hostname a dotted quad inside the prefix. The server routes it before
+  the host and port filters, the egress policy, `allow-direct-ip` and every per-destination
+  limit, none of which apply: nothing is dialled. The per-source connect rate, the connection's
+  stream cap and the vLAN limits apply.
+  - To a vIP no member holds: CLOSE `0x42`.
+  - TCP to a member with no TCP listener on the port: CLOSE `0x44`. UDP to a member with no UDP
+    listener on the port: CLOSE `0x42`, as a real port that answers ICMP unreachable is.
+  - Otherwise the server picks a source port (49152 to 65535, unique for that source vIP), opens
+    a stream to the listener with `ACCEPT`, and, if the connector named `0x05`, confirms a TCP
+    stream with `CONTINUE` once the `ACCEPT` is queued.
+  - To the prefix's broadcast address, `255.255.255.255` or an address in `224.0.0.0/4`: UDP only
+    (TCP is closed `0x41`), see "Broadcast and multicast".
+  A CONNECT inside the prefix from a connection that has not joined a room is closed `0x48`, as any
+  private address is. A member may connect to its own vIP.
+- **Server-opened streams.** `ACCEPT` carries the new stream's id in the packet's stream field. The
+  server takes these ids from `0x80000001` up; a client on a session with `0xE6` must not open a
+  stream with the top bit set (CONNECT closed `0x41`). From the `ACCEPT` on, the stream is an
+  ordinary one on both sides: DATA, CREDIT (`0xE2`), UPLOAD_CREDIT (`0xE4`) and CLOSE, exactly as
+  for a stream the client opened, with the initial windows of the session. It counts against the
+  listener's stream limit (`0xE3`) as one it opened would: a CONNECT that would take the listener
+  past it, or past `vlan-accepts-per-listener`, is closed `0x49` and opens nothing. The listener
+  refuses a connection by sending CLOSE for it.
+
+### The bridge
+
+The relay joins the two legs, the connector's stream and the listener's, byte for byte (TCP) or
+datagram for datagram (UDP).
+
+- **TCP.** DATA from one leg goes out as DATA on the other, re-framed as the receiving connection's
+  frame size needs. The relay sends a leg no more than that leg's client allowed with `CREDIT`
+  (`0xE2`), and grants the sending leg `UPLOAD_CREDIT` (`0xE4`) for what it has passed on plus a
+  budget, by the rules of `0xE4` with the other leg's send queue in place of the remote's socket.
+  So the relay holds at most a budget and one packet per direction per bridge, and a member that
+  stops reading slows the one sending to it; it never fills the relay.
+- **UDP.** Each DATA is one datagram and goes out as one DATA, never split or joined. UDP has no
+  credit: a datagram that would put the receiving connection over `ws-write-high-water` is dropped
+  and counted, as a full socket buffer drops one.
+- **Closing.** A CLOSE from one leg is a CLOSE on the other: reason `0x02` stays `0x02`, any other
+  becomes `0x03`. A leg whose member leaves the room, or whose connection ends, closes the other
+  leg `0x03`. The server's own reasons (`0x49` past a limit) close both legs.
+
+### Broadcast and multicast
+
+A UDP stream to a broadcast or multicast address (above) is a sender to every other member with a
+UDP listener on that port, in the room:
+
+- **Fan-out.** Each datagram on it goes to each such member, on one stream per receiving member
+  that the server opens with `ACCEPT` (`src_vip` and `src_port` the sender's, `dst_vip` the
+  broadcast or multicast address, `dst_port` the port) when the first datagram for it goes out, and
+  reuses after. A receiver that is at its stream limit is skipped. There is no group membership: a
+  UDP listener receives broadcast and multicast to its port whatever the group.
+- **Answers.** A receiver answers on the stream it was given, as on any accepted stream. The relay
+  hands each answer to the sender's broadcast stream as one DATA whose payload is
+  `src_vip(4) src_port(u16) datagram`, since that stream has many peers. This is the one place a
+  DATA payload carries an address: everything the server sends on a stream opened to a broadcast
+  or multicast address has it, and nothing else does. (RakNet discovery needs it: a Bedrock client
+  learns a server's address from where the pong came from.)
+- **Limits.** One broadcast datagram can be many copies, so a member may send at most
+  `vlan-broadcasts-per-second` (20) broadcast or multicast datagrams a second, of at most 1472
+  bytes; more are dropped and counted. Closing the broadcast stream closes the streams it opened
+  `0x02`.
+
+### Members and services
+
+- **`ANNOUNCE`** adds or replaces the member's service `service_id`: `proto` and `port` (the member
+  need not listen there yet), a `name` of 1 to 64 bytes and `txt` of up to 1024 bytes in the form
+  of DNS-SD TXT data: entries of `len(u8) key=value`. The relay does not read `txt`; a game puts
+  its own fields there (version, player count, a hash of the host's skin). Large things such as a
+  skin image do not go in `txt`: a peer fetches them over a vLAN stream from the member. Every
+  member, the announcer included, gets `SERVICE` event 1. `WITHDRAW` removes one, and every member
+  gets `SERVICE` event 0 (the other fields then those it had).
+- **`PEER`** event 1 says a member joined or was renamed, event 0 that it left (the other fields are
+  then those it had).
+- **`LEFT`** says the server took this connection out of its room: `0x01` the same `client_key`
+  joined from another connection, `0x02` the room was closed, `0x48` kicked or banned. The
+  connection is then outside any room and may `JOIN` again.
+
+### Limits
+
+Each is per member, per room or per client address, as AGENTS.md requires for anything one client
+could fill. Going past one refuses the op or the stream `0x49`, which is not a violation and not a
+reputation event. Malformed packets are refused `0x41` and count against
+`ws-close-after-violations`.
+
+| Key | Default | What |
+| --- | --- | --- |
+| `vlan-room-members` | 64 | members of one room |
+| `vlan-lobby-members` | 1024 | members of the lobby |
+| `vlan-max-rooms` | 4096 | rooms on the server, empty ones waiting out their idle time included |
+| `vlan-joins-per-ip-per-minute` | 30 | `JOIN`s per client address |
+| `vlan-listeners` | 16 | listeners per member |
+| `vlan-services` | 8 | services per member |
+| `vlan-announces-per-minute` | 60 | `ANNOUNCE`, `WITHDRAW`, `RENAME` and owner ops per member |
+| `vlan-accepts-per-listener` | 256 | open streams one member has been given by `ACCEPT` |
+| `vlan-broadcasts-per-second` | 20 | broadcast and multicast datagrams per member |
+| `vlan-room-list` | 256 | entries on a room's whitelist, and on its ban list |
+| `vlan-room-idle-s` | 1800 | how long an empty room lives |
+| `vlan-id-secret` | random per start | the key of `player_id` and of vIP choice, 16 or more characters |
+
+The server-wide queue budget, `conn-queue-max` and every other connection limit apply to vLAN
+streams as to any other. Logs never hold a room name or a `client_key`, and a display name only
+with its control bytes escaped (`hw_log`), at debug level.
+
+### Server notes
+
+Rooms live in a process-wide table that `JOIN`, `LEAVE`, the owner ops and the pushes lock; DATA
+never takes that lock. Each leg of a bridge belongs to its connection's worker, and the two talk
+only by messages posted to each other's loop (`hw_loop_post`, which keeps their order): DATA, the
+bytes delivered (from which the sender's upload credit is granted), CLOSE. That holds whether the
+two legs are on one worker or two, so a member never moves: a WebTransport session cannot (its
+connection IDs steer its datagrams), and a member's WebSocket is not re-homed either. Bytes a
+member sent that the other side has not delivered count against its `conn-queue-max`, so a member
+whose peer does not read is paused, not buffered without end. `src/server/vlan.c` is the server's
+side and `tests/test_vlan.c` holds it on two workers.

@@ -321,6 +321,33 @@ static void test_upload_credit(void) {
 	CHECK_EQ(hw_wisp_parse_upload_credit(&p, &limit), HW_ERR_INVALID); // a CREDIT is not one
 }
 
+// VLAN: the packet builder, and 0xE6 in both directions' INFO (a short meta is no extension).
+static void test_vlan(void) {
+	uint8_t out[64];
+	const uint8_t body[3] = {HW_STREAM_TCP, 0xDD, 0x63};
+	size_t n = hw_wisp_build_vlan(out, sizeof(out), 0, HW_VLAN_LISTEN, body, sizeof(body));
+	CHECK_EQ(n, (size_t)HW_WISP_HEADER_LEN + 4);
+	CHECK_EQ(out[0], HW_WISP_VLAN);
+	CHECK_EQ(out[HW_WISP_HEADER_LEN], HW_VLAN_LISTEN);
+	CHECK_EQ(hw_wisp_build_vlan(out, HW_WISP_HEADER_LEN + 2, 0, HW_VLAN_LISTEN, body, sizeof(body)), (size_t)0);
+	uint8_t pkt[64];
+	size_t len = hw_wisp_build_info(pkt, 2, 1);
+	const uint8_t smeta[7] = {1, HW_VLAN_FLAG_UDP, 10, 66, 0, 0, 16};
+	len += hw_wisp_build_extension(pkt + len, sizeof(pkt) - len, HW_EXT_VLAN, smeta, sizeof(smeta));
+	hw_wisp_packet p;
+	hw_wisp_info info;
+	CHECK_EQ(hw_wisp_parse(pkt, len, &p), 0);
+	CHECK_EQ(hw_wisp_parse_info(&p, &info), 0);
+	CHECK(info.has_vlan && info.has_vlan_prefix, "server meta");
+	CHECK_EQ(info.vlan_prefix, 0x0A420000u);
+	CHECK_EQ(info.vlan_prefix_len, 16);
+	len = hw_wisp_build_info(pkt, 2, 1);
+	len += hw_wisp_build_extension(pkt + len, sizeof(pkt) - len, HW_EXT_VLAN, smeta, 1);
+	CHECK_EQ(hw_wisp_parse(pkt, len, &p), 0);
+	CHECK_EQ(hw_wisp_parse_info(&p, &info), 0);
+	CHECK(!info.has_vlan, "one byte is no 0xE6");
+}
+
 int main(void) {
 	RUN(test_le16);
 	RUN(test_header_roundtrip);
@@ -332,5 +359,6 @@ int main(void) {
 	RUN(test_credit);
 	RUN(test_stream_limit);
 	RUN(test_upload_credit);
+	RUN(test_vlan);
 	return 0;
 }

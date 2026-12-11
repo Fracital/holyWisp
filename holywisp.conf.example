@@ -235,6 +235,29 @@ webtransport-retry-threshold = 64   # past this many per worker, every new Initi
 webtransport-congestion-control = bbr  # bbr2: also bounds its flight where loss passes 2%; newreno halves at every loss
 webtransport-lanes = 8              # Wisp lanes a v2 session may ride (0 or 1: none, at most 16)
 
+# Virtual LAN (Wisp v2 extension 0xE6, docs/extensions.md; off by default). v2 clients that join
+# the same room get a private IPv4 address each (vIP) inside vlan-prefix, may listen on its ports
+# and open streams to each other's vIPs; the relay carries every byte and dials nothing for them.
+# UDP broadcast and multicast reach the room's listeners when allow-udp is on. Needs enable-v2,
+# stream-credit and upload-credit on: the server refuses vlan = on without all three. Past any
+# limit below the op or stream is refused 0x49, which is not a violation.
+vlan = off
+vlan-prefix = 10.66.0.0/16          # the vLAN's IPv4 network, length 8 to 24
+vlan-room-members = 64              # members of one room
+vlan-lobby-members = 1024           # members of the lobby, the room every server has
+vlan-max-rooms = 4096               # rooms on the server, empty ones waiting out their idle time included
+vlan-joins-per-ip-per-minute = 30   # JOINs per client address
+vlan-listeners = 16                 # listeners per member
+vlan-services = 8                   # announced services per member
+vlan-announces-per-minute = 60      # ANNOUNCE, WITHDRAW, RENAME and owner ops per member
+vlan-accepts-per-listener = 256     # open streams one member has been given by ACCEPT
+vlan-broadcasts-per-second = 20     # broadcast and multicast datagrams per member
+vlan-room-list = 256                # entries on a room's whitelist, and on its ban list
+vlan-room-idle-s = 1800             # how long an empty room lives
+# The key of player ids and of the vIP a client_key gets, 16 or more characters, never logged.
+# Unset, it is drawn at each start, and a restart then gives every player a new id and vIP.
+# vlan-id-secret = <16 or more characters>
+
 # Transparent HTTP/S streams (Wisp v2 extension 0xE5, stream type 0x04; off by default).
 # Only hosts listed here may use transparent streams; all other traffic stays end-to-end encrypted.
 # transparent-domain = *.rev.iq
