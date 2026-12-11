@@ -36,6 +36,7 @@ typedef struct fd_watch {
 	unsigned events;
 	uint32_t gen;
 	int active;
+	int defer_idx; // its entry in defer_events plus one, 0 when it has none
 } fd_watch;
 
 struct hw_timer {
@@ -196,6 +197,13 @@ static int fd_table_grow(hw_loop *loop, int fd) {
 	return 0;
 }
 
+// A deferred read for an fd that is leaving the loop is cancelled: its entry would carry the old
+// generation, and a defer for the next watch of that number would be merged into it and lost.
+static void defer_drop(hw_loop *loop, fd_watch *w) {
+	if (w->defer_idx) loop->defer_events[w->defer_idx - 1].events = 0;
+	w->defer_idx = 0;
+}
+
 int hw_loop_add_fd(hw_loop *loop, int fd, unsigned events, hw_io_cb cb, void *ud) {
 	if (fd < 0 || fd_table_grow(loop, fd) != 0) return -1;
 	fd_watch *w = &loop->fds[fd];
@@ -229,6 +237,7 @@ int hw_loop_mod_fd(hw_loop *loop, int fd, unsigned events) {
 
 void hw_loop_del_fd(hw_loop *loop, int fd) {
 	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	defer_drop(loop, &loop->fds[fd]);
 	loop->fds[fd].active = 0;
 	loop->fds[fd].cb = NULL;
 	hw_poller_del(loop->poller, fd, loop->fds[fd].events);
@@ -236,6 +245,7 @@ void hw_loop_del_fd(hw_loop *loop, int fd) {
 
 void hw_loop_forget_fd(hw_loop *loop, int fd) {
 	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	defer_drop(loop, &loop->fds[fd]);
 	loop->fds[fd].active = 0;
 	loop->fds[fd].cb = NULL;
 	hw_poller_forget(loop->poller, fd, loop->fds[fd].events);
@@ -243,6 +253,7 @@ void hw_loop_forget_fd(hw_loop *loop, int fd) {
 
 void hw_loop_park_fd(hw_loop *loop, int fd) {
 	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
+	defer_drop(loop, &loop->fds[fd]); // rebind keeps the generation: it would reach the next owner
 	loop->fds[fd].active = 0;
 	loop->fds[fd].cb = NULL;
 	loop->fds[fd].ud = NULL;
@@ -257,12 +268,25 @@ void hw_loop_rebind_fd(hw_loop *loop, int fd, hw_io_cb cb, void *ud) {
 
 void hw_loop_defer_fd(hw_loop *loop, int fd, unsigned events) {
 	if (fd < 0 || fd >= loop->fd_cap || !loop->fds[fd].active) return;
-	if (loop->ndefer >= LOOP_MAX_EVENTS) return;
+	fd_watch *w = &loop->fds[fd];
+	if (w->defer_idx) {
+		// Once per pass: a stream read from its epoll event and from its deferred one in the same
+		// pass deferred itself twice, and the copies filled the list.
+		loop->defer_events[w->defer_idx - 1].events |= events;
+		return;
+	}
+	if (loop->ndefer >= LOOP_MAX_EVENTS) {
+		// Dropped, an edge-triggered fd with bytes still waiting was never reported again and its
+		// stream or connection stopped being read. A MOD re-arms it: epoll reports a ready fd anew.
+		hw_poller_set(loop->poller, fd, 0, w->events, w->events, w->gen);
+		return;
+	}
 	loop->defer_events[loop->ndefer++] = (hw_poll_event){
 	    .fd = fd,
-	    .gen = loop->fds[fd].gen,
+	    .gen = w->gen,
 	    .events = events,
 	};
+	w->defer_idx = loop->ndefer;
 }
 
 // ---------------------------------------------------------------------------------- timers
@@ -544,6 +568,10 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	if (nd > 0) {
 		memcpy(deferred, loop->defer_events, (size_t)nd * sizeof(*deferred));
 		loop->ndefer = 0;
+		for (int i = 0; i < nd; i++) {
+			int fd = deferred[i].fd;
+			if (fd >= 0 && fd < loop->fd_cap) loop->fds[fd].defer_idx = 0; // may defer again in this pass
+		}
 	}
 	for (int i = 0; i < n; i++) {
 		int fd = events[i].fd;
@@ -556,7 +584,7 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		int fd = deferred[i].fd;
 		if (fd < 0 || fd >= loop->fd_cap) continue;
 		fd_watch *w = &loop->fds[fd];
-		if (!w->active || w->gen != deferred[i].gen || !w->cb) continue;
+		if (!w->active || w->gen != deferred[i].gen || !w->cb || !deferred[i].events) continue;
 		w->cb(loop, fd, deferred[i].events, w->ud);
 	}
 	// Flush deferred connection writes BEFORE housekeeping timers (beat_cb, sweep_cb) so low-latency

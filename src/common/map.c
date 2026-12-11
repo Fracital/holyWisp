@@ -4,9 +4,15 @@
  */
 #include "holywisp/map.h"
 
+#include "holywisp/hw.h"
+#include "holywisp/sys.h"
+
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #if defined(__x86_64__)
 #include <emmintrin.h>
@@ -19,8 +25,28 @@
 #define MAP_GROUP   16u
 #define MAP_MIN_CAP 16u
 
+// Stream ids are the client's to choose, so the hash is keyed (AGENTS.md, "The tables are keyed
+// by what clients choose"): unkeyed, ids picked to share a home group made every lookup probe up
+// to cap/16 groups. The key is drawn in map_rehash, which every map runs before it hashes
+// anything, so no map ever sees two keys; pthread_once orders it for every thread.
+static pthread_once_t g_map_key_once = PTHREAD_ONCE_INIT;
+static uint64_t g_map_k0, g_map_k1;
+
+static void map_key_init(void) {
+	uint64_t k[2];
+	if (hw_sys_random(k, sizeof(k)) != 0) {
+		// No random source: the clocks, the pid and where the loader put us still differ per process.
+		k[0] = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ hw_now_ms();
+		k[1] = k[0] * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)&g_map_k0;
+	}
+	g_map_k0 = k[0];
+	g_map_k1 = k[1] | 1u; // odd: multiplying stays a bijection
+}
+
 static inline uint64_t map_hash(uint32_t key) {
-	return (uint64_t)key * 0x9E3779B97F4A7C15ull;
+	uint64_t h = ((uint64_t)key ^ g_map_k0) * g_map_k1;
+	h ^= h >> 29;
+	return h * 0x9E3779B97F4A7C15ull;
 }
 
 static inline uint8_t map_h2(uint64_t h) {
@@ -92,6 +118,7 @@ void hw_map_free(hw_map *m) {
 }
 
 static int map_rehash(hw_map *m, size_t new_cap) {
+	pthread_once(&g_map_key_once, map_key_init);
 	// Single allocation: [ctrl: new_cap + 16][pad to 8][keys: new_cap * 4][pad to 8][vals: new_cap * 8].
 	size_t ctrl_bytes = (new_cap + MAP_GROUP + 7u) & ~7u;
 	size_t keys_bytes = (new_cap * sizeof(uint32_t) + 7u) & ~7u;

@@ -289,13 +289,12 @@ static inline long uring_enter(int fd, unsigned to_submit, unsigned min_complete
 hw_sys_uring *hw_sys_uring_new(void) {
 	struct io_uring_params p;
 	memset(&p, 0, sizeof(p));
-	p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN;
+	// No retry without the flags: a kernel that refuses them (before 6.0) has no socket commands
+	// either (6.7), and a ring made there failed the first batch's SIOCOUTQ at preparation, which
+	// stops submission short. SUBMIT_ALL makes the kernel go on past an entry it refuses.
+	p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN | IORING_SETUP_SUBMIT_ALL;
 	int fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
-	if (fd < 0) {
-		memset(&p, 0, sizeof(p));
-		fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
-		if (fd < 0) return NULL;
-	}
+	if (fd < 0) return NULL;
 	hw_sys_uring *ur = calloc(1, sizeof(*ur));
 	if (!ur) {
 		close(fd);
@@ -355,21 +354,26 @@ void hw_sys_uring_free(hw_sys_uring *ur) {
 	free(ur);
 }
 
-static int uring_submit_and_wait(hw_sys_uring *ur, unsigned n) {
-	for (;;) {
-		long r = uring_enter(ur->fd, n, n, IORING_ENTER_GETEVENTS);
-		if (r == -EINTR) continue;
-		if (r < 0) return -1;
-		uint32_t head = atomic_load_explicit(ur->cq_head, memory_order_relaxed);
-		uint32_t tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
-		while (tail - head < n) {
-			r = uring_enter(ur->fd, 0, n - (tail - head), IORING_ENTER_GETEVENTS);
-			if (r == -EINTR) continue;
-			if (r < 0) return -1;
-			tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
-		}
-		return 0;
+// Submits the n queued entries and waits for every completion of the ones the kernel took.
+// *took is how many it took, in queue order (0 when none). Returns 0 when it took all n and all
+// are complete, -1 otherwise. Waiting for n when the kernel took fewer slept in io_uring_enter
+// for completions that could never come, with the stop signals blocked on the worker.
+static int uring_submit_and_wait(hw_sys_uring *ur, unsigned n, unsigned *took) {
+	long r;
+	do {
+		r = uring_enter(ur->fd, n, n, IORING_ENTER_GETEVENTS);
+	} while (r == -EINTR); // EINTR only when nothing was submitted: a submission returns its count
+	*took = r > 0 ? (unsigned)r : 0;
+	if (r <= 0) return -1;
+	uint32_t want = (uint32_t)r;
+	uint32_t head = atomic_load_explicit(ur->cq_head, memory_order_relaxed);
+	uint32_t tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
+	while (tail - head < want) {
+		r = uring_enter(ur->fd, 0, want - (tail - head), IORING_ENTER_GETEVENTS);
+		if (r < 0 && r != -EINTR) return -1;
+		tail = atomic_load_explicit(ur->cq_tail, memory_order_acquire);
 	}
+	return want == n ? 0 : -1;
 }
 #else
 struct hw_sys_uring {
@@ -417,9 +421,10 @@ void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8
 		tail++;
 	}
 	atomic_store_explicit(ur->sq_tail, tail, memory_order_release);
-	if (uring_submit_and_wait(ur, (unsigned)n) != 0) {
-		ur->disabled = 1;
-		tcp_reset_reuse_fallback(fds, n, reused_out);
+	unsigned took;
+	if (uring_submit_and_wait(ur, (unsigned)n, &took) != 0) {
+		ur->disabled = 1;                             // the ring may hold entries never submitted: it is not used again
+		tcp_reset_reuse_fallback(fds, n, reused_out); // a SIOCOUTQ changed nothing
 		return;
 	}
 	uint8_t outq_ok[HW_URING_ENTRIES];
@@ -458,10 +463,12 @@ void hw_sys_tcp_reset_reuse_batch(hw_sys_uring *ur, const int *fds, int n, uint8
 		tail++;
 	}
 	atomic_store_explicit(ur->sq_tail, tail, memory_order_release);
-	if (uring_submit_and_wait(ur, (unsigned)n) != 0) {
+	if (uring_submit_and_wait(ur, (unsigned)n, &took) != 0) {
 		ur->disabled = 1;
+		// A CLOSE the kernel took has closed its descriptor, and another thread may have been
+		// given the number since: it is never closed again. Everything else is still open.
 		for (int i = 0; i < n; i++) {
-			close(fds[i]);
+			if ((unsigned)i >= took || outq_ok[i]) close(fds[i]);
 			reused_out[i] = 0;
 		}
 		return;

@@ -13,6 +13,7 @@
 #include "holywisp/server.h"
 #include "holywisp/sys.h"
 #include "holywisp/wisp.h"
+#include "holywisp/ws.h"
 
 #include "server/internal.h"
 #include "test.h"
@@ -1120,6 +1121,170 @@ static void test_read_budget_yields_to_upload(void) {
 	CHECK_EQ(stream_read_budget(&st), (size_t)2 * HW_FRAME_MAX);
 }
 
+// conn_send_data_batch's header-in-front path sends a burst of UDP datagrams without wbuf. On
+// 8684c89 a whole send left fr_end behind wsent, and the next short write's frame walk read
+// before wbuf (SIGSEGV on the edge, 2026-12-11); a short send put fr_end at the end of the whole
+// tail, so a CONTINUE on pri waited behind every datagram instead of one. A hand-built connection
+// on a Unix socket pair: the server's end has a small send buffer, the test reads the other.
+typedef struct {
+	hw_server srv;
+	hw_worker w;
+	hw_conn c;
+	hw_stream s, other;
+	int sv[2];
+} batch_rig;
+
+static void batch_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+}
+
+static void batch_rig_open(batch_rig *r, int sndbuf) {
+	memset(r, 0, sizeof(*r));
+	hw_server_config_defaults(&r->srv.cfg);
+	r->w.server = &r->srv;
+	r->w.loop = hw_loop_new();
+	r->w.frame_max = HW_FRAME_MAX;
+	CHECK(r->w.loop != NULL, "hw_loop_new");
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, r->sv), 0);
+	CHECK_EQ(setsockopt(r->sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
+	fcntl(r->sv[0], F_SETFL, fcntl(r->sv[0], F_GETFL) | O_NONBLOCK);
+	fcntl(r->sv[1], F_SETFL, fcntl(r->sv[1], F_GETFL) | O_NONBLOCK);
+	hw_conn *c = &r->c;
+	c->w = &r->w;
+	c->fd = r->sv[0];
+	c->state = CONN_WS;
+	c->handshake_done = 1;
+	snprintf(c->peer, sizeof(c->peer), "batch-rig");
+	hw_buf_init(&c->wbuf);
+	hw_buf_init(&c->pri);
+	hw_map_init(&c->streams);
+	r->s.id = 5;
+	r->s.conn = c;
+	r->other.id = 7;
+	r->other.conn = c;
+	CHECK_EQ(hw_map_put(&c->streams, 5, &r->s), 0);
+	CHECK_EQ(hw_map_put(&c->streams, 7, &r->other), 0);
+	CHECK_EQ(hw_loop_add_fd(r->w.loop, c->fd, HW_EV_READ, batch_io_cb, NULL), 0);
+}
+
+static void batch_rig_close(batch_rig *r) {
+	hw_loop_del_fd(r->w.loop, r->c.fd);
+	hw_loop_free(r->w.loop);
+	hw_buf_free(&r->c.wbuf);
+	hw_buf_free(&r->c.pri);
+	hw_map_free(&r->c.streams);
+	close(r->sv[0]);
+	close(r->sv[1]);
+}
+
+// Flush and read until the connection has nothing queued; returns the bytes read.
+static size_t batch_rig_drain(batch_rig *r, uint8_t *out, size_t cap) {
+	size_t got = 0;
+	for (int spins = 0; spins < 100000; spins++) {
+		ssize_t n;
+		while ((n = read(r->sv[1], out + got, cap - got)) > 0) got += (size_t)n;
+		if (hw_buf_avail(&r->c.wbuf) == 0 && hw_buf_avail(&r->c.pri) == 0) break;
+		r->c.write_armed = 0; // what epoll's write event would do
+		conn_flush(&r->c);
+	}
+	return got;
+}
+
+// Parse server frames: each is FIN|binary, unmasked, its Wisp packet whole. Returns the count, or
+// -1 at the first malformed one. starts[] gets each frame's offset.
+static int batch_parse(const uint8_t *p, size_t len, size_t *starts, uint8_t *types, int max) {
+	size_t off = 0;
+	int n = 0;
+	while (off < len) {
+		if (n == max || len - off < 2 || p[off] != (0x80u | HW_WS_BINARY) || (p[off + 1] & 0x80)) return -1;
+		size_t code = p[off + 1] & 0x7f, hl = 2, pl = code;
+		if (code == 126) {
+			hl = 4;
+			pl = (size_t)p[off + 2] << 8 | p[off + 3];
+		} else if (code == 127) {
+			return -1; // nothing here is that large
+		}
+		if (len - off < hl + pl || pl < HW_WISP_HEADER_LEN) return -1;
+		starts[n] = off;
+		types[n] = p[off + hl];
+		n++;
+		off += hl + pl;
+	}
+	return n;
+}
+
+static void test_udp_batch_frame_walk(void) {
+	enum {
+		COUNT = HW_SYS_BATCH_MAX,
+		DLEN = 1200,
+		HEAD = 16
+	};
+	static uint8_t store[COUNT][HEAD + DLEN];
+	static uint8_t out[1 << 20];
+	uint8_t *bufs[COUNT];
+	size_t lens[COUNT];
+	size_t starts[256];
+	uint8_t types[256];
+	for (int i = 0; i < COUNT; i++) {
+		fill_pattern(store[i] + HEAD, DLEN, (uint32_t)i + 1);
+		bufs[i] = store[i] + HEAD;
+		lens[i] = DLEN;
+	}
+	const size_t wire = 4 + HW_WISP_HEADER_LEN + DLEN; // one frame: 126-form header, Wisp header, data
+
+	// The whole burst fits: fr_end must follow wsent, and frames queued after it must walk from
+	// there when they go out in pieces.
+	batch_rig r;
+	batch_rig_open(&r, 1 << 20);
+	CHECK_EQ(conn_send_data_batch(&r.c, &r.s, bufs, lens, 4, 1), 0);
+	CHECK_EQ(r.c.wsent, (uint64_t)(4 * wire));
+	CHECK_EQ(r.c.fr_end, r.c.wsent);
+	CHECK_EQ(hw_buf_avail(&r.c.wbuf), (size_t)0);
+	size_t got = batch_rig_drain(&r, out, sizeof(out));
+	CHECK_EQ(got, 4 * wire);
+	int small = 8192;
+	CHECK_EQ(setsockopt(r.sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)), 0);
+	static uint8_t big[40000]; // under 64 KiB: one frame each, in the 126 length form
+	fill_pattern(big, sizeof(big), 9);
+	CHECK_EQ(conn_send_data(&r.c, &r.s, big, sizeof(big)), 0);
+	CHECK_EQ(conn_send_data(&r.c, &r.s, big, sizeof(big)), 0);
+	CHECK_EQ(conn_send_continue_queued(&r.c, 7, 64), 0); // pri: forces the walk on each short write
+	got = batch_rig_drain(&r, out, sizeof(out));
+	int n = batch_parse(out, got, starts, types, 256);
+	CHECK_EQ(n, 3);
+	int conts = 0;
+	for (int i = 0; i < n; i++) conts += types[i] == HW_WISP_CONTINUE;
+	CHECK_EQ(conts, 1);
+	CHECK_EQ(r.c.fr_end, r.c.wsent);
+	batch_rig_close(&r);
+
+	// A short send: fr_end is the end of the frame the cut fell in, and a CONTINUE queued on pri
+	// right then goes out at exactly that boundary.
+	batch_rig_open(&r, 8192);
+	CHECK_EQ(conn_send_data_batch(&r.c, &r.s, bufs, lens, COUNT, 1), 0);
+	uint64_t sent = r.c.wsent;
+	CHECK(sent > 0 && sent < COUNT * wire, "sent %llu of %zu", (unsigned long long)sent, COUNT * wire);
+	uint64_t boundary = (sent + wire - 1) / wire * wire;
+	CHECK_EQ(r.c.fr_end, boundary);
+	CHECK_EQ(conn_send_continue_queued(&r.c, 7, 64), 0);
+	got = batch_rig_drain(&r, out, sizeof(out));
+	n = batch_parse(out, got, starts, types, 256);
+	CHECK_EQ(n, COUNT + 1);
+	int at = -1;
+	for (int i = 0; i < n; i++) {
+		if (types[i] == HW_WISP_CONTINUE) at = i;
+	}
+	CHECK(at >= 0 && starts[at] == boundary, "CONTINUE at frame %d, offset %zu, boundary %llu", at,
+	      at >= 0 ? starts[at] : 0, (unsigned long long)boundary);
+	for (int i = 0, d = 0; i < n && d < COUNT; i++) {
+		if (i == at) continue;
+		uint8_t want[DLEN];
+		fill_pattern(want, DLEN, (uint32_t)d + 1);
+		CHECK_EQ(memcmp(out + starts[i] + 4 + HW_WISP_HEADER_LEN, want, DLEN), 0);
+		d++;
+	}
+	batch_rig_close(&r);
+}
+
 // One connection whose client keeps its upload backlogged (two streams echoing megabytes) beside a
 // bulk download from a remote that is never short of bytes: the download relays two frames per
 // read event while the client's bytes wait, parks and resumes behind its pipe, and every byte of
@@ -1219,5 +1384,6 @@ int main(void) {
 	RUN(test_frame_cap_follows_busy);
 	RUN(test_read_budget_yields_to_upload);
 	RUN(test_download_beside_echoed_uploads);
+	RUN(test_udp_batch_frame_walk);
 	return 0;
 }

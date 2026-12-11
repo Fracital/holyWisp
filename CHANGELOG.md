@@ -10,6 +10,25 @@ heading to the version and the date.
 
 ## Unreleased
 
+- Fixed: a WebSocket client with UDP streams could crash a worker (SIGSEGV in the frame walk of
+  the send queue) after a burst of datagrams went out whole on the zero-copy path, and could
+  keep a worker walking garbage frame lengths instead. Broken by `a931df9`, after 0.5.5. The walk now
+  also checks every header it reads and logs a warning instead of reading outside the queue.
+- Fixed: after a burst of datagrams went out in part, a CONTINUE or pong waited behind every
+  datagram of the burst instead of the one being sent.
+- Fixed: connect-timeout sweeps that moved a stream on to its next address left an extra sweep
+  timer running for as long as any stream was connecting, one more each time.
+- Fixed: with edge-triggered epoll, a stream or connection deferred past the loop's limit of 256
+  per pass, or a connection whose reads resumed with its event mask unchanged, was not read again
+  until its peer sent more; a pooled socket could get its previous stream's hang-up event.
+- Fixed: the io_uring close batch waited for completions of entries the kernel never took (a
+  kernel before 5.19 hung the worker on the first batch), and after a failed wait could close a
+  descriptor number another thread had been given.
+- A WebTransport session that its own settling marked for settling again is settled at most 8
+  times per pass, and the rest waits a millisecond, instead of holding its worker without end.
+- The stream-id table hashes under a per-process random key, so ids a client picks cannot all
+  share one probe group.
+
 ## 0.5.5 (2026-12-03)
 
 - Opt-in transparent HTTP/S forwarding (Wisp v2 extension `0xE5`, stream type `0x04`): disabled by

@@ -69,6 +69,7 @@
 #define WT_KEEPALIVE_MS  20000 // a PING after this long without sending: the edge's conntrack keeps a flow 30 s
 #define WT_STOP_FLUSH_MS 200   // at stop, how long the closes may wait for a full socket
 #define WT_STOP_GAP_MS   50    // at stop, between the session close capsules and QUIC's CONNECTION_CLOSE
+#define WT_SETTLE_RUNS   8     // settles of one session per settle_dirty; more wait for the settle timer
 #define WT_RESET_KEY_HEX (2 * HW_QUIC_KEY_LEN) // webtransport-reset-key-file: the key in hex
 // A session's timer is due on a grid of WT_TIMER_GRID_US, so that the sessions of a worker whose
 // pacers release within that much of each other are served in one wakeup: a worker's wakeups for
@@ -102,6 +103,8 @@ struct wt_session {
 	struct wt_session *prev, *next;
 	struct wt_session *dprev, *dnext; // the worker's dirty list
 	int dirty;
+	uint32_t settle_epoch; // settle_dirty's call this session was last settled in, and how often
+	uint32_t settle_runs;
 	int busy; // a call into QUIC or hw_wt is under way: callbacks only record what to do
 	hw_timer *timer;
 	uint64_t timer_at; // microseconds
@@ -150,6 +153,7 @@ struct wt_worker {
 	wt_session *sessions;
 	wt_session *dirty;
 	hw_timer *settle_timer;
+	uint32_t settle_epoch;
 	int in_io; // a socket or timer callback is running and settles the dirty list at its end
 	int handshakes;
 	wt_cert *cert;   // NULL until one is published
@@ -304,9 +308,24 @@ static void dirty_unlink(wt_session *s) {
 	s->dprev = s->dnext = NULL;
 }
 
+static void settle_timer_cb(hw_loop *loop, void *ud);
+
+// A session that settling dirties again (conn_close or conn_wt_progress touch it while it is busy)
+// is settled again at once, but only WT_SETTLE_RUNS times in one call: one that dirtied itself on
+// every settle held its worker here for good, deaf to its loop and to the stop. What is left waits
+// for the settle timer, the next millisecond.
 static void settle_dirty(wt_worker *ww) {
+	uint32_t epoch = ++ww->settle_epoch;
 	while (ww->dirty) {
 		wt_session *s = ww->dirty;
+		if (s->settle_epoch != epoch) {
+			s->settle_epoch = epoch;
+			s->settle_runs = 0;
+		}
+		if (++s->settle_runs > WT_SETTLE_RUNS) {
+			if (!ww->settle_timer) ww->settle_timer = hw_loop_add_timer(ww->w->loop, 0, 0, settle_timer_cb, ww);
+			return;
+		}
 		dirty_unlink(s);
 		session_settle(s);
 	}

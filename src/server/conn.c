@@ -311,9 +311,15 @@ static void conn_apply_events(hw_conn *c) {
 		return;
 	}
 	if (c->fd < 0) return;
-	unsigned ev = hw_loop_has_edge() ? (HW_EV_WRITE | HW_EV_EDGE) : (c->write_armed ? HW_EV_WRITE : 0);
-	if (!conn_reads_stopped(c)) ev |= HW_EV_READ;
+	int edge = hw_loop_has_edge();
+	unsigned ev = edge ? (HW_EV_WRITE | HW_EV_EDGE) : (c->write_armed ? HW_EV_WRITE : 0);
+	int reading = !conn_reads_stopped(c);
+	if (reading) ev |= HW_EV_READ;
 	hw_loop_mod_fd(c->w->loop, c->fd, ev);
+	// Edge-triggered, an edge that came while reads were stopped was spent on a conn_read that
+	// returned at once, and when the mask had not changed yet the MOD above is skipped: the bytes
+	// waiting would sit until the client sent more. A deferred read takes them.
+	if (edge && reading) hw_loop_defer_fd(c->w->loop, c->fd, HW_EV_READ);
 }
 
 static int pause_visit(uint32_t key, void *value, void *ud) {
@@ -540,7 +546,9 @@ void conn_queue_sub(hw_conn *c, size_t n) {
 static int arm_write(hw_conn *c, int on) {
 	if (c->write_armed == on) return 0;
 	c->write_armed = on;
-	conn_apply_events(c);
+	// Edge-triggered, the mask holds WRITE whatever this says, and conn_apply_events would defer
+	// a read at every short write.
+	if (!hw_loop_has_edge() || c->wt) conn_apply_events(c);
 	return 0;
 }
 
@@ -855,8 +863,28 @@ static void conn_frames_walk(hw_conn *c, size_t n) {
 	if (c->state != CONN_WS) return; // the HTTP head is not frames; http_process sets fr_end past it
 	uint64_t to = c->wsent + n;
 	const hw_pipe_mark *m = c->mark_count ? &c->marks[c->mark_head] : NULL;
+	size_t avail = hw_buf_avail(&c->wbuf);
+	if (c->fr_end < c->wsent) {
+		// A writer moved wsent without fr_end. The offset below would wrap and read before wbuf.
+		HW_WARN_LIMITED("conn", "%s: frame walk behind the queue by %llu bytes", c->peer,
+		                (unsigned long long)(c->wsent - c->fr_end));
+		c->fr_end = c->wsent;
+	}
 	while (c->fr_end < to) {
-		uint64_t end = c->fr_end + frame_wire_len(hw_buf_head(&c->wbuf) + (c->fr_end - c->wsent));
+		// Every header lies whole inside wbuf and every frame moves fr_end forward. Should either
+		// fail, the walk stops at what was sent instead of reading past wbuf, or taking a length
+		// from outside it that wraps fr_end and keeps the walk going without end.
+		size_t off = (size_t)(c->fr_end - c->wsent);
+		const uint8_t *p = hw_buf_head(&c->wbuf) + off;
+		size_t code = off + 2 <= avail ? (size_t)(p[1] & 0x7f) : 0;
+		size_t hlen = code == 127 ? 10 : code == 126 ? 4 : 2;
+		uint64_t len = off + hlen <= avail ? frame_wire_len(p) : 0;
+		if (len < hlen || c->fr_end + len <= c->fr_end) {
+			HW_WARN_LIMITED("conn", "%s: no frame header %llu bytes into the queue", c->peer, (unsigned long long)off);
+			c->fr_end = to;
+			return;
+		}
+		uint64_t end = c->fr_end + len;
 		if (m && m->at > c->fr_end && m->at < end) end = m->at;
 		c->fr_end = end;
 	}
@@ -1012,25 +1040,10 @@ void conn_batch_end(hw_loop *loop, void *ud) {
 		conn_flush(c); // returns at once when the connection is closing
 		c = next;
 	}
-	if (w->tcp_close_n > 0) {
-		int n = w->tcp_close_n;
-		w->tcp_close_n = 0;
-		if (n >= 2 && !w->uring_tried) {
-			w->uring_tried = 1;
-			w->uring = hw_sys_uring_new();
-		}
-		uint8_t reused[HW_TCP_POOL_MAX];
-		hw_sys_tcp_reset_reuse_batch(w->uring, w->tcp_close_batch, n, reused);
-		for (int i = 0; i < n; i++) {
-			if (reused[i]) {
-				if (w->tcp_pool_wait_n < HW_TCP_POOL_MAX) {
-					w->tcp_pool_wait[w->tcp_pool_wait_n++] = w->tcp_close_batch[i];
-				} else {
-					close(w->tcp_close_batch[i]);
-				}
-			}
-		}
-	}
+	// Promote before this call's closes join tcp_pool_wait. After them, a socket closed during
+	// a pass went wait -> ready in that pass's call and ready -> pool in the next pass's first
+	// call, which runs before its epoll_wait when posted tasks ran: the disconnect's HUP edge was
+	// still queued and reached the stream the socket was rebound to.
 	uint64_t iter = hw_loop_iterations(loop);
 	if (iter != w->tcp_pool_iter) {
 		w->tcp_pool_iter = iter;
@@ -1050,6 +1063,25 @@ void conn_batch_end(hw_loop *loop, void *ud) {
 			w->tcp_pool_wait_n = 0;
 			for (int i = 0; i < n; i++) {
 				w->tcp_pool_ready[w->tcp_pool_ready_n++] = w->tcp_pool_wait[i];
+			}
+		}
+	}
+	if (w->tcp_close_n > 0) {
+		int n = w->tcp_close_n;
+		w->tcp_close_n = 0;
+		if (n >= 2 && !w->uring_tried) {
+			w->uring_tried = 1;
+			w->uring = hw_sys_uring_new();
+		}
+		uint8_t reused[HW_TCP_POOL_MAX];
+		hw_sys_tcp_reset_reuse_batch(w->uring, w->tcp_close_batch, n, reused);
+		for (int i = 0; i < n; i++) {
+			if (reused[i]) {
+				if (w->tcp_pool_wait_n < HW_TCP_POOL_MAX) {
+					w->tcp_pool_wait[w->tcp_pool_wait_n++] = w->tcp_close_batch[i];
+				} else {
+					close(w->tcp_close_batch[i]);
+				}
 			}
 		}
 	}
@@ -1321,6 +1353,7 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 				r = hw_sys_sendmsg(c->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 			} while (r < 0 && errno == EINTR);
 			size_t sent = 0;
+			uint64_t start = c->wsent;
 			if (r > 0) {
 				sent = (size_t)r;
 				c->wsent += (uint64_t)sent;
@@ -1328,6 +1361,20 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 			} else if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
 				conn_close(c);
 				return -1;
+			}
+			// fr_end is where conn_frames_walk reads the next header, as an offset from wbuf's
+			// head (fr_end - wsent): left behind wsent, that subtraction wrapped and the walk read
+			// before wbuf (SIGSEGV on the edge, 2026-12-11). With wbuf empty it is wsent, unless
+			// the cut fell inside a frame: then the end of that frame, which the copied tail
+			// finishes, so pri waits for that frame alone.
+			c->fr_end = c->wsent;
+			for (int i = 0; i < count; i++) {
+				uint64_t end = start + iov[i].iov_len;
+				if (end > c->wsent) {
+					if (start < c->wsent) c->fr_end = end;
+					break;
+				}
+				start = end;
 			}
 			if (sent == total_wire) {
 				s->q_end = c->wsent;
@@ -1354,7 +1401,6 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 				skip = 0;
 			}
 			hw_buf_commit(&c->wbuf, rem);
-			if (sent > 0) c->fr_end = conn_wbuf_end(c);
 			s->q_end = conn_wbuf_end(c);
 			HW_WSTAT_ADD(c->w->bytes_out, total_payload);
 			conn_charge_bandwidth(c, total_payload);

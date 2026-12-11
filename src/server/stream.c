@@ -420,6 +420,13 @@ static void connect_sweep_cb(hw_loop *loop, void *ud) {
 		s->ka_list = 0;
 		connect_timeout_fire(s);
 	}
+	// A stream that went on to its next address was linked again above, and ct_link armed a timer
+	// then. Kept beside the one below, it was a second sweep chain that re-armed itself for as long
+	// as the list was not empty, one more per such sweep: timers without end on a busy worker.
+	if (w->ct_timer) {
+		hw_loop_cancel_timer(loop, w->ct_timer);
+		w->ct_timer = NULL;
+	}
 	if (w->ct_head) {
 		uint64_t rem = w->ct_head->ct_deadline_ms > now ? w->ct_head->ct_deadline_ms - now : 1;
 		w->ct_timer = hw_loop_add_timer(loop, rem, 0, connect_sweep_cb, w);
