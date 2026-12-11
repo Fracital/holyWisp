@@ -476,37 +476,38 @@ differs from wispurr. `make npm` builds the package and `make npm-test` runs its
 wispurr Go and epoxy-server on the same host, through the same echo service, driven by the same
 clients. Full tables and candidate versions are in [bench/RESULTS.md](bench/RESULTS.md); the method
 and how to rerun it are in [bench/README.md](bench/README.md). These are the medians of three 5 s
-runs on 2026-12-10 pinned to 8 CPUs (four cores of an AMD Ryzen 9 7950X with both hardware threads
+runs on 2026-12-11 pinned to 8 CPUs (four cores of an AMD Ryzen 9 7950X with both hardware threads
 each, Fedora 44, kernel `7.3.4`), in MiB/s through the echo port, with the best server in each row
 in bold.
 
 | scenario | holyWisp | finalwisp 2.0 | wispurr C++23 | wispurr Go | epoxy-server |
 | --- | --- | --- | --- | --- | --- |
-| wisp-js, 10 streams (MiB/s / MiB per CPU-s) | 1,089 (**3,680**) | **1,121** (3,504) | 1,068 (2,741) | 978 (894) | 786 (756) |
-| wisp-js, 5 connections x 10 streams | 2,034 | **2,270** | 1,879 | 1,573 | 1,519 |
-| native client, 1 stream | 3,152 | 3,230 | **3,393** | 2,299 | 856 |
-| native client, 10 streams | 2,992 | 2,828 | **3,068** | 2,596 | 844 |
-| native client, 10 streams, 1 MiB packets | 2,814 | 2,926 | **3,093** | 2,345 | 854 |
-| native client, 8 connections x 4 streams | **5,236** | 5,220 | 4,562 | 2,688 | 3,065 |
-| 64 B TCP round trip, p50 / p99 | **27 / 38 us** | **27 / 38 us** | **27 / 38 us** | 33 / 46 us | 28 / 39 us |
-| stream churn, lifecycles/s (server cores) | 78,213 (3.21) | **90,589** (2.70) | 67,015 (3.15) | 45,386 (3.90) | 52,196 (3.32) |
-| peak RSS under stream churn | **4.77 MiB** | 21.18 MiB | 12.73 MiB | 432 MiB | 937 MiB |
-| UDP, 1200 B, 32 in flight (loss) | **240 (0.00%)** | 215 (0.00%) | 187 (0.00%) | 92.5 (0.00%) | 143 (0.00%) |
-| UDP, 1200 B, 256 in flight (loss) | **254 (0.00%)** | 219 (0.35%) | 120 (48.3%) | 93.3 (1.20%) | 141 (2.51%) |
-| UDP, 1200 B, 8 conns x 32 in flight (MiB/CPU-s) | 480 (**311**) | **496** (307) | 439 (221) | 360 (138) | 410 (213) |
-| 64 B UDP round trip, p50 / p99 | **26 / 37 us** | 27 / 38 us | 27 / 37 us | 31 / 44 us | n/a |
+| wisp-js, 10 streams (MiB/s / MiB per CPU-s) | **1,162** (3,547) | 1,123 (**3,555**) | 1,013 (2,643) | 977 (916) | 791 (754) |
+| wisp-js, 5 connections x 10 streams (MiB/CPU-s) | **2,252** (**2,488**) | 2,241 (2,359) | 1,815 (1,497) | 1,598 (750) | 1,478 (736) |
+| native client, 1 stream | 3,322 | 3,276 | **3,650** | 2,340 | 868 |
+| native client, 10 streams | **3,244** | 2,876 | 3,109 | 2,584 | 843 |
+| native client, 10 streams, 1 MiB packets | 2,996 | 2,903 | **3,086** | 2,264 | 836 |
+| native client, 8 connections x 4 streams (MiB/CPU-s) | **5,417** (**2,261**) | 5,188 (2,172) | 4,492 (1,957) | 2,715 (628) | 3,063 (836) |
+| 64 B TCP round trip, p50 / p99 (mean) | **27 / 35 us (27.33)** | 27 / 35 us (27.68) | 27 / 36 us (27.96) | 33 / 45 us (34.36) | 28 / 37 us (28.96) |
+| stream churn, lifecycles/s (server cores) | **90,634 (2.66)** | 86,801 (2.78) | 64,876 (3.20) | 44,575 (3.88) | 51,134 (3.34) |
+| peak RSS under stream churn | **4.80 MiB** | 21.20 MiB | 12.55 MiB | 437 MiB | 915 MiB |
+| UDP, 1200 B, 32 in flight (loss) | 208 (0.00%) | **211 (0.00%)** | 184 (0.00%) | 91.9 (0.00%) | 139 (0.00%) |
+| UDP, 1200 B, 256 in flight (loss) | 212 (**0.00%**) | **215** (0.25%) | 115 (49.8%) | 91.3 (1.17%) | 139 (2.52%) |
+| UDP, 1200 B, 8 conns x 32 in flight (MiB/CPU-s) | **536** (**414**) | 507 (332) | 431 (218) | 351 (134) | 404 (203) |
+| 64 B UDP round trip, p50 / p99 | **26 / 34 us** | 27 / 37 us | 27 / 36 us | 31 / 42 us | n/a |
 
-holyWisp leads multi-connection bulk TCP (`native-8x4`, 5,236 MiB/s), single-connection UDP at both
-windows with 0.00% loss (+11.6% at 32 in flight and +16.0% at 256 in flight over finalwisp 2.0,
-+22.6% to +26.7% more per CPU-second, while wispurr C++23 drops 48.3% at 256 in flight), UDP CPU
-efficiency across 8 connections (311 MiB/CPU-s), UDP round-trip latency (26 us p50, 36,851 round
-trips/s), wisp-js single-connection CPU efficiency (3,680 MiB/CPU-s), and memory under churn
-(4.77 MiB peak RSS: 2.7x smaller than wispurr C++23, 4.4x smaller than finalwisp 2.0, 91x smaller
-than wispurr Go, and 196x smaller than epoxy-server).
+holyWisp leads multi-connection bulk TCP (`native-8x4`, 5,417 MiB/s and 2,261 MiB/CPU-s),
+single-connection multiplexed TCP (`native-10`, 3,244 MiB/s, +12.8% over finalwisp 2.0), both
+`wisp-js` scenarios (1,162 and 2,252 MiB/s), stream churn (90,634 lifecycles/s at 2.66 cores and
+4.80 MiB peak RSS: 2.6x smaller than wispurr C++23, 4.4x smaller than finalwisp 2.0, 91x smaller
+than wispurr Go, and 191x smaller than epoxy-server), multi-connection UDP (536 MiB/s and 414
+MiB/CPU-s with 0.00% loss: +5.7% throughput and +24.7% CPU efficiency over finalwisp 2.0), zero-loss
+256-in-flight UDP (0.00% loss while every other server drops datagrams), and both TCP and UDP
+round-trip latency (27.33 us TCP mean, 26 us p50 / 34 us p99 UDP).
 
-Over WebTransport (QUIC + TLS 1.3 + HTTP/3, holyWisp alone), one stream relays 988 MiB/s, ten
-streams relay 890 MiB/s, 64 B round trips take 29 us p50 (1.07x WebSocket), and 1200 B UDP relays
-176 MiB/s with 0.00% loss. In-tree stitched 512-bit ZMM VAES + Karatsuba VPCLMULQDQ AES-128-GCM
+Over WebTransport (QUIC + TLS 1.3 + HTTP/3, holyWisp alone), one stream relays 1,049 MiB/s, ten
+streams relay 925 MiB/s, 64 B round trips take 29 us p50 (1.07x WebSocket), and 1200 B UDP relays
+180 MiB/s with 0.00% loss. In-tree stitched 512-bit ZMM VAES + Karatsuba VPCLMULQDQ AES-128-GCM
 seals at 15.97 GB/s per core on the same Ryzen 9 7950X.
 
 <picture>
