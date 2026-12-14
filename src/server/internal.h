@@ -23,6 +23,8 @@
 #include "holywisp/sys.h"
 #include "holywisp/wisp.h"
 
+#include "upstream.h"
+
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -177,10 +179,12 @@ typedef struct hw_worker {
 	// the maintenance thread last read, swapped in by a posted task, so the data path reads it
 	// without a lock. NULL: no usable state, UDP goes out unmarked.
 	struct hw_warp_state *warp;
-	uint64_t warp_warned_ms;     // last "no healthy tunnel" warning, at most one a minute per worker
-	hw_policy *policy;           // this worker's reference to the policy in force (never NULL once running)
-	struct hw_site_table *sites; // this worker's reference to the live vhost/site table (NULL when none)
-	struct hw_conn *conns;       // every live connection on this worker, for shutdown cleanup
+	uint64_t warp_warned_ms;      // last "no healthy tunnel" warning, at most one a minute per worker
+	hw_policy *policy;            // this worker's reference to the policy in force (never NULL once running)
+	struct hw_site_table *sites;  // this worker's reference to the live vhost/site table (NULL when none)
+	hw_upstream_table *upstreams; // this worker's reference to the live upstream pool table (NULL when none)
+	hw_up_keepalive_pool ka_pool; // per-worker idle upstream keepalive fds for hw_rproxy
+	struct hw_conn *conns;        // every live connection on this worker, for shutdown cleanup
 	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for idle TCP or UDP
 	// streams, still sitting in the connection's read buffer, waiting to go out in one vectored
 	// write per stream (TCP) or one batch of datagrams per stream (UDP, hw_sys_send_batch). The
@@ -438,6 +442,8 @@ struct hw_server {
 	// whatever it says, whether that read failed, and whether a worker missed the last one.
 	hw_policy *policy_cur;
 	struct hw_site_table *sites_cur;
+	hw_upstream_table *upstreams_cur;
+	_Atomic int reload_req;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
 	uint64_t policy_rescan_ms;
@@ -489,6 +495,7 @@ struct hw_server {
 enum conn_state {
 	CONN_HTTP = 0,   // reading the request head
 	CONN_HTTP_REPLY, // plain HTTP response queued; close once flushed
+	CONN_RPROXY,     // handed off to hw_rproxy (HTTP/1.1 or WebSocket/HMR pass-through)
 	CONN_WS,         // WebSocket established
 	CONN_CLOSED
 };
@@ -617,6 +624,8 @@ typedef struct hw_conn {
 	int file_fd;
 	uint64_t file_off;
 	uint64_t file_rem;
+	// Active reverse proxy session when state == CONN_RPROXY.
+	struct hw_rproxy *rproxy;
 } hw_conn;
 
 enum stream_state {

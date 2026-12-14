@@ -202,6 +202,13 @@ typedef struct hw_nginx_location {
 	unsigned lua_hooks;
 } hw_nginx_location;
 
+typedef struct hw_nginx_use {
+	char name[64];
+	char arg[256];
+} hw_nginx_use;
+
+#define HW_NGINX_MAX_USES 16
+
 typedef struct hw_nginx_server {
 	hw_nginx_listen listens[HW_NGINX_MAX_LISTENS];
 	int listen_count;
@@ -230,6 +237,8 @@ typedef struct hw_nginx_server {
 	hw_nginx_site_spec site_spec;
 	hw_nginx_wisp wisps[HW_NGINX_MAX_WISP_MOUNTS];
 	int wisp_count;
+	hw_nginx_use uses[HW_NGINX_MAX_USES];
+	int use_count;
 	int coop_coep;
 	int safari_compat;
 	unsigned lua_hooks;

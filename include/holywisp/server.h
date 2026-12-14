@@ -499,6 +499,9 @@ void hw_server_stop(hw_server *s);
 // hw_server_stop. Thread-safe, not async-signal-safe; once a drain is under way a second call
 // changes nothing (hw_server_stop ends it at once).
 void hw_server_drain(hw_server *s, uint64_t timeout_ms);
+// Request a live zero-downtime reload of site configs, Nginx vhosts, and upstream pools.
+// Async-signal-safe: the maintenance thread performs the reload and swaps tables onto workers.
+void hw_server_reload(hw_server *s);
 // Joins the workers if they are running, closes everything.
 void hw_server_free(hw_server *s);
 void hw_server_stats_get(const hw_server *s, hw_server_stats *out);

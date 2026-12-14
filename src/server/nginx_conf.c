@@ -1410,6 +1410,9 @@ static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int ar
 	}
 	hw_nginx_listen *ls = &srv->listens[srv->listen_count++];
 	memset(ls, 0, sizeof(*ls));
+	// Modern defaults: SO_REUSEPORT is on by default for every listener, and port 443 enables
+	// TLS + HTTP/2 + HTTP/3 (QUIC) automatically unless opted out with `plain` / `no_ssl`.
+	ls->reuseport = 1;
 
 	// Pure numeric port or host:port / [::]:port
 	char *end = NULL;
@@ -1423,11 +1426,19 @@ static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int ar
 			return -1;
 		}
 	}
+	if (ls->port == 443) {
+		ls->ssl = 1;
+		ls->http2 = 1;
+		ls->quic = 1;
+	}
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(args[i], "ssl") == 0)
 			ls->ssl = 1;
-		else if (strcmp(args[i], "http2") == 0)
+		else if (strcmp(args[i], "plain") == 0 || strcmp(args[i], "no_ssl") == 0) {
+			ls->ssl = 0;
+			ls->quic = 0;
+		} else if (strcmp(args[i], "http2") == 0)
 			ls->http2 = 1;
 		else if (strcmp(args[i], "quic") == 0 || strcmp(args[i], "http3") == 0)
 			ls->quic = 1;
@@ -1624,6 +1635,19 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			                       t.line, ctx->err, ctx->err_cap) != 0) {
 				return -1;
 			}
+		} else if (strcmp(t.val, "use") == 0) {
+			if (argc < 1) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: use expects '<module> [arg]'", lx->file, t.line);
+				return -1;
+			}
+			if (srv->use_count >= HW_NGINX_MAX_USES) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: too many use directives", lx->file, t.line);
+				return -1;
+			}
+			hw_nginx_use *u = &srv->uses[srv->use_count++];
+			memset(u, 0, sizeof(*u));
+			copy_str(u->name, sizeof(u->name), args[0]);
+			if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
 		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &srv->coop_coep) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: coop_coep expects on|off", lx->file, t.line);
@@ -1978,6 +2002,33 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 static int compile_tables(nx_parse_ctx *ctx) {
 	hw_nginx_config *cfg = ctx->cfg;
 
+	// 0. Auto-synthesize single-backend pools for inline `proxy_pass http://host:port` targets
+	// that do not name an explicit `upstream {}` block.
+	for (int i = 0; i < cfg->server_count; i++) {
+		const hw_nginx_server *srv = &cfg->servers[i];
+		for (int j = 0; j < srv->location_count; j++) {
+			const hw_nginx_location *loc = &srv->locations[j];
+			if (!loc->proxy_pass[0] || !loc->proxy_upstream[0]) continue;
+			int exists = 0;
+			for (int k = 0; k < ctx->upstream_count; k++) {
+				if (strcmp(ctx->upstreams[k].name, loc->proxy_upstream) == 0) {
+					exists = 1;
+					break;
+				}
+			}
+			if (exists) continue;
+			char host[256];
+			uint16_t port = (strncmp(loc->proxy_pass, "https://", 8) == 0) ? 443 : 80;
+			if (parse_host_port(loc->proxy_upstream, port, host, sizeof(host), &port) == 0 &&
+			    ctx->upstream_count < HW_UPSTREAM_MAX_POOLS) {
+				hw_upstream_pool *pool = add_upstream(ctx, loc->proxy_upstream);
+				if (pool) {
+					(void)hw_upstream_pool_add_backend(pool, host, port, 1, 1, 10, 0);
+				}
+			}
+		}
+	}
+
 	// 1. Compile upstreams into refcounted hw_upstream_table.
 	cfg->upstreams = hw_upstream_table_new(ctx->upstream_count);
 	if (!cfg->upstreams) {
@@ -2010,6 +2061,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		hw_site *site = &st->sites[i];
 		snprintf(site->error_404, sizeof(site->error_404), "404.html");
 		snprintf(site->x_content_type_options, sizeof(site->x_content_type_options), "nosniff");
+		site->prebake_lightningcss = 1;
 		site->prebake_compress = 1;
 
 		// Site name + hosts

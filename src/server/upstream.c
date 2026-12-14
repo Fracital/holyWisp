@@ -506,6 +506,29 @@ static int expand_proxy_value(const char *tmpl, const hw_http_request *req, cons
 	extract_host_no_port(req->host, host_no_port, sizeof(host_no_port));
 
 	for (const char *p = tmpl; *p;) {
+		if (*p == '$' && p[1] == '{') {
+			const char *vstart = p + 2;
+			const char *vend = strchr(vstart, '}');
+			if (vend && vend > vstart && (size_t)(vend - vstart) < 64) {
+				char ename[64];
+				size_t elen = (size_t)(vend - vstart);
+				int valid = 1;
+				for (size_t ei = 0; ei < elen; ei++) {
+					unsigned char ec = (unsigned char)vstart[ei];
+					if (!(isalnum(ec) || ec == '_')) valid = 0;
+				}
+				if (valid) {
+					memcpy(ename, vstart, elen);
+					ename[elen] = '\0';
+					const char *ev = getenv(ename);
+					if (ev && *ev) {
+						if (buf_append(dst, cap, &pos, ev, strlen(ev)) != 0) return -1;
+					}
+					p = vend + 1;
+					continue;
+				}
+			}
+		}
 		if (*p == '$') {
 			const char *vstart = p + 1;
 			const char *vend = vstart;

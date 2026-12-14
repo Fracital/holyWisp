@@ -1,0 +1,204 @@
+/*
+ * holywisp/app.h - First-party one-line App Integration ABI (v1).
+ *
+ * Allows first-party C11 services (Holt, KrunkNative, BYOD router, Rev.IQ, etc.) to run
+ * directly inside holyWisp sharing one event loop, one Redis RESP2/RESP3 client, one
+ * Postgres pool, and verified client IPs, enabled with a single `use <app>;` line.
+ *
+ * Compatible with Holt's hw_redis_ops, hw_pg_pool_ops, and hw_app_ctx layout.
+ */
+#ifndef HOLYWISP_APP_H
+#define HOLYWISP_APP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HW_APP_ABI_VERSION  1U
+#define HW_APP_MAX_MODULES  32
+#define HW_APP_MAX_MOUNTS   16
+#define HW_APP_MAX_HEADERS  32
+#define HW_APP_MAX_HDR_LINE 1024
+
+// ---- Shared Redis vtable (mirrors holt.h hw_redis_ops) ----------------------------------------
+
+typedef void (*hw_app_redis_pubsub_cb)(const char *channel, const char *msg, size_t msg_len, void *ud);
+
+typedef struct hw_app_redis_ops {
+	int (*hmget)(void *impl, const char *key, const char *const *fields, size_t field_count, char **vals_out,
+	             size_t *lens_out);
+	int (*get)(void *impl, const char *key, char **val_out, size_t *len_out);
+	int (*set)(void *impl, const char *key, const void *val, size_t len, uint64_t ttl_ms);
+	int (*del)(void *impl, const char *key);
+	int (*publish)(void *impl, const char *channel, const void *msg, size_t len);
+	int (*subscribe)(void *impl, const char *channel, hw_app_redis_pubsub_cb cb, void *ud, void **sub_out);
+	void (*unsubscribe)(void *impl, void *sub);
+	void (*destroy)(void *impl);
+} hw_app_redis_ops;
+
+typedef struct hw_app_redis {
+	void *impl;
+	const hw_app_redis_ops *ops;
+	int owns_impl;
+} hw_app_redis;
+
+// ---- Shared Postgres pool vtable (mirrors holt.h hw_pg_pool_ops) ------------------------------
+
+typedef struct hw_app_pg_row {
+	char **cols;
+	size_t col_count;
+} hw_app_pg_row;
+
+typedef struct hw_app_pg_result {
+	hw_app_pg_row *rows;
+	size_t row_count;
+	size_t col_count;
+	char err[256];
+} hw_app_pg_result;
+
+typedef struct hw_app_pg_ops {
+	int (*exec_params)(void *impl, const char *sql, int nparams, const char *const *params, hw_app_pg_result *out);
+	void (*stats)(void *impl, size_t *active_out, size_t *idle_out, size_t *max_out);
+	void (*destroy)(void *impl);
+} hw_app_pg_ops;
+
+typedef struct hw_app_pg_pool {
+	void *impl;
+	const hw_app_pg_ops *ops;
+	int owns_impl;
+} hw_app_pg_pool;
+
+// ---- HTTP / WebSocket request & response carrier ----------------------------------------------
+
+typedef struct hw_app_header {
+	const char *name;
+	const char *value;
+} hw_app_header;
+
+typedef struct hw_app_http_req {
+	const char *method;
+	const char *path;
+	const char *query;
+	const char *host;
+	const char *client_ip; // Verified peer IP (Cloudflare/trusted-proxy aware)
+	const hw_app_header *headers;
+	size_t header_count;
+	const uint8_t *body;
+	size_t body_len;
+} hw_app_http_req;
+
+typedef struct hw_app_http_resp {
+	int status;
+	char content_type[128];
+	char extra_headers[HW_APP_MAX_HEADERS][HW_APP_MAX_HDR_LINE];
+	size_t extra_header_count;
+	uint8_t *body;
+	size_t body_len;
+	size_t body_cap;
+} hw_app_http_resp;
+
+enum hw_app_ws_opcode {
+	HW_APP_WS_OPEN = 0,
+	HW_APP_WS_TEXT = 1,
+	HW_APP_WS_BINARY = 2,
+	HW_APP_WS_CLOSE = 8,
+	HW_APP_WS_PING = 9,
+	HW_APP_WS_PONG = 10
+};
+
+typedef struct hw_app_ws_frame {
+	enum hw_app_ws_opcode opcode;
+	const uint8_t *data;
+	size_t len;
+} hw_app_ws_frame;
+
+typedef struct hw_app_ws_conn hw_app_ws_conn;
+
+typedef int (*hw_app_ws_send_fn)(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len);
+typedef void (*hw_app_ws_close_fn)(hw_app_ws_conn *conn, uint16_t code, const char *reason);
+
+struct hw_app_ws_conn {
+	uint64_t conn_id;
+	const char *path;
+	const char *query;
+	const char *client_ip;
+	const char *bearer_token;
+	const char *license_hdr;
+	hw_app_ws_send_fn send;
+	hw_app_ws_close_fn close;
+	void *transport_ud;
+	void *app_ud;
+};
+
+// ---- Module descriptor & host context ---------------------------------------------------------
+
+typedef struct hw_app_host_ctx {
+	uint32_t abi_version;
+	hw_app_redis *redis;
+	hw_app_pg_pool *pg;
+	uint64_t (*now_ms)(void *clock_ud);
+	int64_t (*wall_sec)(void *clock_ud);
+	void *clock_ud;
+	const char *arg; // Optional one-line argument from `use <name> <arg>;`
+} hw_app_host_ctx;
+
+typedef struct hw_app_module {
+	uint32_t abi_version; // Must be HW_APP_ABI_VERSION
+	const char *name;     // e.g. "holt", "krunk", "reviq", "vendor"
+	const char *default_mounts[HW_APP_MAX_MOUNTS];
+	size_t default_mount_count;
+	// Initialize module state using shared host Redis/PG pools. Returns state pointer or NULL on failure.
+	void *(*init)(const hw_app_host_ctx *host, char *err, size_t err_cap);
+	// Handle an HTTP request. Returns 1 if handled, 0 to pass through, -1 on internal error.
+	int (*on_http)(void *state, const hw_app_http_req *req, hw_app_http_resp *resp);
+	// Handle a WebSocket lifecycle/frame event. Returns 1 if handled, 0 to pass through, -1 on error.
+	int (*on_ws)(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame);
+	// Optional on-demand TLS domain approval hook (e.g. Holt /ask). Returns 1 allow, 0 deny, -1 skip.
+	int (*allow_domain)(void *state, const char *domain);
+	// Optional live reload hook invoked on SIGHUP.
+	int (*on_reload)(void *state, char *err, size_t err_cap);
+	// Tear down module state (never destroys borrowed host->redis or host->pg).
+	void (*destroy)(void *state);
+} hw_app_module;
+
+// Dynamic `.so` modules export a single symbol with this exact signature:
+//   const hw_app_module *hw_app_module_v1(void);
+typedef const hw_app_module *(*hw_app_module_entry_fn)(void);
+
+// ---- Registry API -----------------------------------------------------------------------------
+
+typedef struct hw_app_registry hw_app_registry;
+
+hw_app_registry *hw_app_registry_new(void);
+void hw_app_registry_free(hw_app_registry *reg);
+
+// Register and initialize a compiled-in module (e.g. libholt.a). Returns 0 on success, -1 on error.
+int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, const hw_app_host_ctx *host, char *err,
+                             size_t err_cap);
+
+// Load a dynamic `.so` module from `module_dir/<name>.so` (strictly validated name: [a-z0-9_-]).
+int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const char *name, const hw_app_host_ctx *host,
+                            char *err, size_t err_cap);
+
+// Dispatch HTTP / WebSocket / domain-approval across mounted modules.
+// Returns 1 if a module handled the request, 0 if none matched, -1 on error.
+int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_req *req, hw_app_http_resp *resp);
+int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn, const hw_app_ws_frame *frame);
+int hw_app_registry_allow_domain(const hw_app_registry *reg, const char *domain);
+int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap);
+size_t hw_app_registry_count(const hw_app_registry *reg);
+
+// Response helpers.
+void hw_app_http_resp_init(hw_app_http_resp *resp);
+void hw_app_http_resp_free(hw_app_http_resp *resp);
+int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t len);
+int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *json);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

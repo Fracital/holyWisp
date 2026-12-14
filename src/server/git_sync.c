@@ -3,6 +3,7 @@
  */
 #include "git_sync.h"
 
+#include "holywisp/aead.h"
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
@@ -79,7 +80,21 @@ int hw_git_validate_url(const char *url) {
 		unsigned char c = (unsigned char)url[i];
 		if (c <= 0x20 || c >= 0x7f) return 0; // reject control chars, whitespace, non-ASCII
 	}
-	return 1;
+	// Reject git remote-helper syntax (ext::, fd::, etc.) and ssh://- host option injection.
+	if (strstr(url, "::") != NULL) return 0;
+	if (strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0 || strncmp(url, "git://", 6) == 0 ||
+	    strncmp(url, "file://", 7) == 0) {
+		return 1;
+	}
+	if (strncmp(url, "ssh://", 6) == 0) {
+		if (url[6] == '-' || url[6] == '\0') return 0;
+		return 1;
+	}
+	if (url[0] == '/') return 1;
+	const char *at = strchr(url, '@');
+	const char *colon = strchr(url, ':');
+	if (at && colon && at < colon && at[1] != '-' && at[1] != ':') return 1;
+	return 0;
 }
 
 int hw_git_validate_branch(const char *branch) {
@@ -141,9 +156,7 @@ int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len,
 	uint8_t expected[HW_SHA256_LEN];
 	hw_hmac_sha256((const uint8_t *)secret, strlen(secret), body ? body : "", body_len, expected);
 
-	uint8_t diff = 0;
-	for (size_t i = 0; i < HW_SHA256_LEN; i++) diff |= (uint8_t)(got[i] ^ expected[i]);
-	return diff == 0 ? 1 : 0;
+	return hw_ct_equal(got, expected, HW_SHA256_LEN);
 }
 
 // Run git with `argv` (no shell), capturing stdout/stderr up to GIT_OUTPUT_MAX bytes with timeout.
@@ -190,8 +203,14 @@ static int run_git_cmd(char *const argv[], uint32_t timeout_s, hw_buf *stdout_ou
 		close(err_pipe[0]);
 		close(err_pipe[1]);
 
-		// Never hang waiting for interactive credentials.
+		// Never hang waiting for interactive credentials or run arbitrary remote-helper/hook code.
 		setenv("GIT_TERMINAL_PROMPT", "0", 1);
+		setenv("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file", 1);
+		setenv("GIT_CONFIG_COUNT", "2", 1);
+		setenv("GIT_CONFIG_KEY_0", "protocol.ext.allow", 1);
+		setenv("GIT_CONFIG_VALUE_0", "never", 1);
+		setenv("GIT_CONFIG_KEY_1", "core.hooksPath", 1);
+		setenv("GIT_CONFIG_VALUE_1", "/dev/null", 1);
 		execvp("git", argv);
 		_exit(127);
 	}

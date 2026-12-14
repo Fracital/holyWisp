@@ -146,7 +146,11 @@ static int copy_file(const char *src, const char *dst, mode_t mode) {
 	return rc;
 }
 
-static int copy_tree(const char *src, const char *dst) {
+static int copy_tree_depth(const char *src, const char *dst, int depth) {
+	if (depth > 32) {
+		errno = ELOOP;
+		return -1;
+	}
 	struct stat st;
 	if (lstat(src, &st) != 0) return -1;
 	if (S_ISREG(st.st_mode)) return copy_file(src, dst, st.st_mode);
@@ -174,13 +178,17 @@ static int copy_tree(const char *src, const char *dst) {
 			rc = -1;
 			break;
 		}
-		if (copy_tree(s_child, d_child) != 0) {
+		if (copy_tree_depth(s_child, d_child, depth + 1) != 0) {
 			rc = -1;
 			break;
 		}
 	}
 	closedir(d);
 	return rc;
+}
+
+static int copy_tree(const char *src, const char *dst) {
+	return copy_tree_depth(src, dst, 0);
 }
 
 static int dir_is_empty(const char *path) {

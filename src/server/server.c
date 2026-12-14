@@ -824,6 +824,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	w->server = s;
 	w->index = index;
 	w->listen_fd = -1;
+	hw_up_keepalive_init(&w->ka_pool, 64, 60000);
 	pthread_mutex_init(&w->inbox_lock, NULL);
 	w->loop = hw_loop_new();
 	w->frame_max = HW_FRAME_MAX;
@@ -933,6 +934,9 @@ static void worker_destroy(hw_worker *w) {
 	w->policy = NULL;
 	hw_site_table_unref(w->sites);
 	w->sites = NULL;
+	hw_upstream_table_unref(w->upstreams);
+	w->upstreams = NULL;
+	hw_up_keepalive_drain(&w->ka_pool);
 	free(w->scratch);
 	hw_sys_udp_rx_free(w->udp_rx);
 	stream_pools_free(w);
@@ -1364,6 +1368,94 @@ static void server_watchdog(hw_server *s, uint64_t now) {
 	if (hw_sys_crash_thread(s->workers[i].thread) != 0) abort();
 }
 
+typedef struct sites_swap_msg {
+	hw_worker *w;
+	hw_site_table *sites;
+	hw_upstream_table *upstreams;
+	int swap_sites;
+	int swap_upstreams;
+} sites_swap_msg;
+
+static void sites_swap_task(hw_loop *loop, void *ud) {
+	(void)loop;
+	sites_swap_msg *m = ud;
+	hw_worker *w = m->w;
+	if (m->swap_sites) {
+		hw_site_table_unref(w->sites);
+		w->sites = m->sites;
+	}
+	if (m->swap_upstreams) {
+		hw_upstream_table_unref(w->upstreams);
+		w->upstreams = m->upstreams;
+	}
+	free(m);
+}
+
+static void server_reload_tick(hw_server *s) {
+	if (!atomic_exchange(&s->reload_req, 0)) return;
+	hw_site_table *next_sites = NULL;
+	hw_upstream_table *next_ups = NULL;
+	char rerr[512];
+
+	if (s->cfg.nginx_config[0]) {
+		hw_nginx_config *nc = hw_nginx_config_load_file(s->cfg.nginx_config, rerr, sizeof(rerr));
+		if (!nc) {
+			HW_ERROR("reload", "nginx-config reload refused: %s", rerr);
+			return;
+		}
+		if (nc->sites) {
+			atomic_fetch_add(&nc->sites->refs, 1);
+			next_sites = nc->sites;
+		}
+		if (nc->upstreams) {
+			next_ups = hw_upstream_table_ref(nc->upstreams);
+		}
+		hw_nginx_config_free(nc);
+	} else if (s->cfg.site_config_count > 0 || s->cfg.site_dir[0]) {
+		next_sites = hw_site_table_load(&s->cfg, rerr, sizeof(rerr));
+		if (!next_sites) {
+			HW_ERROR("reload", "site manifests reload refused: %s", rerr);
+			return;
+		}
+	} else {
+		HW_INFO("reload", "SIGHUP received (no nginx-config or site-dir configured)");
+		return;
+	}
+
+	if (next_sites) {
+		hw_site_table_unref(s->sites_cur);
+		s->sites_cur = next_sites;
+	}
+	if (next_ups) {
+		hw_upstream_table_unref(s->upstreams_cur);
+		s->upstreams_cur = next_ups;
+	}
+
+	for (int i = 0; i < s->nworkers; i++) {
+		sites_swap_msg *m = calloc(1, sizeof(*m));
+		if (!m) continue;
+		m->w = &s->workers[i];
+		m->swap_sites = 1;
+		m->swap_upstreams = 1;
+		if (next_sites) {
+			atomic_fetch_add(&next_sites->refs, 1);
+			m->sites = next_sites;
+		}
+		if (next_ups) {
+			m->upstreams = hw_upstream_table_ref(next_ups);
+		}
+		if (hw_loop_post(s->workers[i].loop, sites_swap_task, m) != 0) {
+			hw_site_table_unref(m->sites);
+			hw_upstream_table_unref(m->upstreams);
+			free(m);
+		}
+	}
+	HW_INFO("reload", "hot-reloaded %d site%s and %d upstream pool%s across %d worker%s",
+	        next_sites ? next_sites->count : 0, (next_sites && next_sites->count == 1) ? "" : "s",
+	        next_ups ? next_ups->count : 0, (next_ups && next_ups->count == 1) ? "" : "s", s->nworkers,
+	        s->nworkers == 1 ? "" : "s");
+}
+
 static void *maint_main(void *arg) {
 	hw_server *s = arg;
 	void *stack = hw_sys_thread_begin("hw-maint");
@@ -1404,6 +1496,7 @@ static void *maint_main(void *arg) {
 		}
 		if (s->warp_on && !stop) server_warp_refresh(s, 1);
 		if (!stop) server_policy_tick(s);
+		if (!stop) server_reload_tick(s);
 		if (!stop) vlan_maint_tick(s);
 		if (!stop) wt_cert_tick(s, 1);
 		if (!stop) {
@@ -1576,6 +1669,10 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			HW_INFO("site", "loaded %d server block%s from %s", nc->sites->count, nc->sites->count == 1 ? "" : "s",
 			        cfg->nginx_config);
 		}
+		if (nc->upstreams && nc->upstreams->count > 0) {
+			hw_upstream_table_unref(s->upstreams_cur);
+			s->upstreams_cur = hw_upstream_table_ref(nc->upstreams);
+		}
 		hw_nginx_config_free(nc);
 	}
 	if (cfg->site_config_count > 0 || cfg->site_dir[0]) {
@@ -1667,6 +1764,11 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			s->workers[i].sites = s->sites_cur;
 		}
 	}
+	if (s->upstreams_cur) {
+		for (int i = 0; i < s->nworkers; i++) {
+			s->workers[i].upstreams = hw_upstream_table_ref(s->upstreams_cur);
+		}
+	}
 	warp_init(s);
 	if (wt_listener_init(s) != 0) {
 		for (int i = 0; i < s->nworkers; i++) {
@@ -1701,6 +1803,7 @@ fail: {
 	hw_reputation_free(s->reputation);
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
+	hw_upstream_table_unref(s->upstreams_cur);
 	pthread_mutex_destroy(&s->maint_lock);
 	pthread_cond_destroy(&s->maint_cond);
 	free(s->webclient_page);
@@ -1777,6 +1880,11 @@ void hw_server_stop(hw_server *s) {
 	pthread_mutex_unlock(&s->maint_lock);
 }
 
+void hw_server_reload(hw_server *s) {
+	if (!s) return;
+	atomic_store(&s->reload_req, 1);
+}
+
 void hw_server_free(hw_server *s) {
 	if (!s) return;
 	hw_server_stop(s);
@@ -1817,6 +1925,7 @@ void hw_server_free(hw_server *s) {
 	wt_hosts_unref(s->wt_hosts_cur);
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
+	hw_upstream_table_unref(s->upstreams_cur);
 	free(s->webclient_page);
 	free(s->workers);
 	free(s);

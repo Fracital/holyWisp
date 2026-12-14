@@ -482,6 +482,10 @@ static int recv_one_resp(int fd, hw_buf *rx, int timeout_ms, hw_resp_value *out)
 			}
 			if (pr < 0) return -1;
 		}
+		if (hw_buf_avail(rx) >= (2U * 1024U * 1024U)) {
+			errno = EMSGSIZE;
+			return -1;
+		}
 		if (hw_buf_reserve(rx, 4096) != 0) return -1;
 		ssize_t r = hw_sys_recv(fd, hw_buf_tail(rx), hw_buf_room(rx), 0);
 		if (r > 0) {

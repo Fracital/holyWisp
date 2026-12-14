@@ -666,7 +666,8 @@ static void test_sw_generate(void) {
 	CHECK_EQ(hw_buf_append_u8(&out, '\0'), 0);
 
 	const char *sw = (const char *)out.data;
-	CHECK(strstr(sw, "holywisp-precache-20261214-deadbeef") != NULL, "missing versioned cache name");
+	CHECK(strstr(sw, "app-precache-20261214-deadbeef") != NULL, "missing versioned cache name");
+	CHECK(strstr(sw, "holyWisp") == NULL, "must not disclose server software name in sw.js");
 	CHECK(strstr(sw, "skipWaiting") != NULL, "missing skipWaiting");
 	CHECK(strstr(sw, "clients.claim") != NULL, "missing clients.claim");
 	CHECK(strstr(sw, "/_astro/") != NULL, "missing /_astro/ immutable prefix");

@@ -582,6 +582,88 @@ static void test_upstream_format_request_x_real_ip_and_ws(void) {
 	CHECK(strstr(out, "User-Agent: TestClient/1.0\r\n") != NULL, "User-Agent preserved");
 }
 
+static void test_krunk_7_vhosts_and_edge_headers(void) {
+	char err[512];
+	hw_nginx_config *cfg = hw_nginx_config_load_file("deploy/etc/holywisp/sites-available/krunk.io.conf", err,
+	                                                 sizeof(err));
+	CHECK(cfg != NULL, "krunk.io.conf parsed: %s", err);
+	CHECK_EQ(cfg->server_count, 7);
+	CHECK(cfg->upstreams != NULL && cfg->upstreams->count >= 6, "krunk upstreams loaded");
+
+	// 1. krunk.io has COOP/COEP enabled
+	const hw_nginx_server *s_root = hw_nginx_match_server(cfg, "krunk.io", 443);
+	CHECK(s_root != NULL && s_root->coop_coep == 1, "krunk.io coop_coep on");
+	// Port 443 modern defaults: ssl + http2 + quic + reuseport on automatically
+	CHECK(s_root->listen_count == 1 && s_root->listens[0].ssl == 1 && s_root->listens[0].http2 == 1 &&
+	          s_root->listens[0].quic == 1 && s_root->listens[0].reuseport == 1,
+	      "krunk.io modern defaults on 443");
+
+	// 2. coordinator.krunk.io + alias coordinator.krunker.party (no COOP/COEP for Discord OAuth)
+	const hw_nginx_server *s_coord = hw_nginx_match_server(cfg, "coordinator.krunk.io", 443);
+	CHECK(s_coord != NULL && s_coord == hw_nginx_match_server(cfg, "coordinator.krunker.party", 443),
+	      "coordinator alias");
+	CHECK_EQ(s_coord->coop_coep, 0);
+
+	// 3. matchmaker.krunk.io + alias matchmaker.krunker.party
+	const hw_nginx_server *s_mm = hw_nginx_match_server(cfg, "matchmaker.krunk.io", 443);
+	CHECK(s_mm != NULL && s_mm == hw_nginx_match_server(cfg, "matchmaker.krunker.party", 443), "matchmaker alias");
+
+	// 4. play.krunk.io has /wisp/ + /rtc + /native + /healthz
+	const hw_nginx_server *s_play = hw_nginx_match_server(cfg, "play.krunk.io", 443);
+	CHECK(s_play != NULL && s_play->wisp_count == 1, "play.krunk.io wisp mount");
+	CHECK(hw_nginx_match_location(s_play, "/rtc") != NULL, "play /rtc route");
+	CHECK(hw_nginx_match_location(s_play, "/native") != NULL, "play /native route");
+	CHECK(hw_nginx_match_location(s_play, "/healthz") != NULL, "play /healthz route");
+
+	// 5. assets.krunk.io has CORS * and CORP cross-origin
+	const hw_nginx_server *s_assets = hw_nginx_match_server(cfg, "assets.krunk.io", 443);
+	CHECK(s_assets != NULL, "assets.krunk.io matched");
+	int has_corp = 0;
+	for (int i = 0; i < s_assets->add_header_count; i++) {
+		if (strcasecmp(s_assets->add_headers[i].name, "Cross-Origin-Resource-Policy") == 0 &&
+		    strcmp(s_assets->add_headers[i].value, "cross-origin") == 0) {
+			has_corp = 1;
+		}
+	}
+	CHECK_EQ(has_corp, 1);
+
+	// 6. dl.krunk.io (no COEP)
+	const hw_nginx_server *s_dl = hw_nginx_match_server(cfg, "dl.krunk.io", 443);
+	CHECK(s_dl != NULL && s_dl->coop_coep == 0, "dl.krunk.io matched");
+
+	// 7. krunker.party 301 redirect
+	const hw_nginx_server *s_party = hw_nginx_match_server(cfg, "krunker.party", 443);
+	CHECK(s_party != NULL && s_party->has_return && s_party->return_code == 301, "krunker.party 301");
+
+	// Verify env-expanded X-KN-Edge + X-KN-Edge-Token strip client spoofing and stamp real values
+	setenv("KN_EDGE_NAME", "edge-us-east-1", 1);
+	setenv("KN_EDGE_TOKEN", "super-secret-kn-token", 1);
+	const char *raw_req = "GET /mm/seek-game HTTP/1.1\r\n"
+	                      "Host: matchmaker.krunk.io\r\n"
+	                      "X-KN-Edge: spoofed-edge\r\n"
+	                      "X-KN-Edge-Token: spoofed-token\r\n"
+	                      "X-Real-IP: 127.0.0.1\r\n"
+	                      "\r\n";
+	hw_http_request req;
+	CHECK(hw_http_parse_request((const uint8_t *)raw_req, strlen(raw_req), &req) > 0, "parse kn req");
+	const hw_nginx_location *mm_loc = hw_nginx_match_location(s_mm, "/mm/seek-game");
+	CHECK(mm_loc != NULL, "mm location matched");
+
+	char out[4096];
+	size_t n = hw_upstream_format_request(&req, NULL, "198.51.100.77", "https", mm_loc->proxy_headers,
+	                                      mm_loc->proxy_header_count, 1, out, sizeof(out));
+	CHECK(n > 0, "formatted kn request");
+	CHECK(strstr(out, "spoofed-edge") == NULL, "spoofed X-KN-Edge stripped");
+	CHECK(strstr(out, "spoofed-token") == NULL, "spoofed X-KN-Edge-Token stripped");
+	CHECK(strstr(out, "X-KN-Edge: edge-us-east-1\r\n") != NULL, "real KN_EDGE_NAME stamped");
+	CHECK(strstr(out, "X-KN-Edge-Token: super-secret-kn-token\r\n") != NULL, "real KN_EDGE_TOKEN stamped");
+	CHECK(strstr(out, "X-Real-IP: 198.51.100.77\r\n") != NULL, "real X-Real-IP stamped");
+	unsetenv("KN_EDGE_NAME");
+	unsetenv("KN_EDGE_TOKEN");
+
+	hw_nginx_config_free(cfg);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -591,5 +673,6 @@ int main(void) {
 	RUN(test_upstream_lb_and_failover);
 	RUN(test_keepalive_fd_pool);
 	RUN(test_upstream_format_request_x_real_ip_and_ws);
+	RUN(test_krunk_7_vhosts_and_edge_headers);
 	return 0;
 }

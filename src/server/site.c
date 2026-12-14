@@ -331,6 +331,7 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 	snprintf(out->cors_methods, sizeof(out->cors_methods), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
 	snprintf(out->cors_headers, sizeof(out->cors_headers), "Content-Type, Authorization");
 	snprintf(out->error_404, sizeof(out->error_404), "404.html");
+	out->prebake_lightningcss = 1;
 	out->prebake_compress = 1;
 
 	FILE *f = fopen(path, "r");
@@ -779,9 +780,18 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	char clean[512];
 	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
 
-	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem.
+	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem,
+	// also stripping .zst/.br/.gz sidecar suffixes so /app.js.map.gz cannot bypass *.map.
+	char base_clean[512];
+	snprintf(base_clean, sizeof(base_clean), "%s", clean);
+	size_t blen = strlen(base_clean);
+	if (blen > 4 && strcasecmp(base_clean + blen - 4, ".zst") == 0)
+		base_clean[blen - 4] = '\0';
+	else if (blen > 3 &&
+	         (strcasecmp(base_clean + blen - 3, ".br") == 0 || strcasecmp(base_clean + blen - 3, ".gz") == 0))
+		base_clean[blen - 3] = '\0';
 	for (int i = 0; i < site->deny_glob_count; i++) {
-		if (hw_site_glob_match(site->deny_globs[i], clean)) {
+		if (hw_site_glob_match(site->deny_globs[i], clean) || hw_site_glob_match(site->deny_globs[i], base_clean)) {
 			out->status = 404;
 			out->fd = -1;
 			return 0;

@@ -64,6 +64,7 @@ typedef struct chunk_scanner {
 
 struct hw_rproxy {
 	hw_loop *loop;
+	hw_upstream_table *upstreams_ref; // holds pool/backend alive across live SIGHUP reload
 	hw_upstream_pool *pool;
 	hw_up_keepalive_pool *ka_pool;
 	hw_upstream_backend *backend;
@@ -781,10 +782,15 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					// Forward any body or WebSocket frame bytes that arrived right behind the head.
 					size_t tail = hw_buf_avail(&rp->head_buf);
 					if (tail > 0) {
-						if (!rp->upgraded) rproxy_track_resp_body(rp, hw_buf_head(&rp->head_buf), tail);
-						if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), tail) != 0) {
-							rproxy_finish(rp, HW_ERR_NOMEM);
-							return 1;
+						if (!rp->upgraded && rp->resp_body_done) {
+							// Extra bytes behind HEAD/204/304/CL:0: do not forward or reuse socket.
+							rp->resp_extra_bytes = 1;
+						} else {
+							if (!rp->upgraded) rproxy_track_resp_body(rp, hw_buf_head(&rp->head_buf), tail);
+							if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), tail) != 0) {
+								rproxy_finish(rp, HW_ERR_NOMEM);
+								return 1;
+							}
 						}
 					}
 					hw_buf_free(&rp->head_buf);
@@ -919,9 +925,15 @@ static int rproxy_client_read(hw_rproxy *rp) {
 					rp->req_body_rem -= (uint64_t)n;
 					if (rp->req_body_rem == 0) rp->req_body_done = 1;
 				} else if (rp->req_body_mode == BODY_CHUNKED) {
-					chunk_scan(&rp->req_chunk, dst, (size_t)n);
+					size_t used = chunk_scan(&rp->req_chunk, dst, (size_t)n);
 					if (rp->req_chunk.state == CHUNK_DONE) {
 						rp->req_body_done = 1;
+						if (used < (size_t)n) {
+							// Never forward unframed trailing bytes past terminating chunk.
+							n = (ssize_t)used;
+							rp->disable_keepalive = 1;
+							rp->client_read_paused = 1;
+						}
 					} else if (rp->req_chunk.state == CHUNK_ERR) {
 						rproxy_send_error(rp, 400, "Bad Request");
 						return 1;
@@ -1153,6 +1165,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	if (!rp) return NULL;
 
 	rp->loop = opts->loop;
+	rp->upstreams_ref = opts->upstreams ? hw_upstream_table_ref(opts->upstreams) : NULL;
 	rp->pool = opts->pool;
 	rp->ka_pool = opts->ka_pool;
 	rp->client_fd = opts->client_fd;
@@ -1182,7 +1195,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	hw_buf_init(&rp->head_buf);
 
 	rp->req_is_head = (strcasecmp(opts->req->method, "HEAD") == 0);
-	rp->req_is_upgrade = opts->req->is_websocket || (hw_http_header_get(opts->req, "Upgrade") != NULL);
+	rp->req_is_upgrade = opts->req->is_websocket ? 1 : 0;
 
 	// Format upstream HTTP/1.1 request head.
 	rp->req_head = malloc(RPROXY_REQ_HEAD_CAP);
@@ -1194,16 +1207,39 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	                                              RPROXY_REQ_HEAD_CAP);
 	if (rp->req_head_len == 0) goto fail;
 
-	// Determine client request body framing.
-	const char *te = hw_http_header_get(opts->req, "Transfer-Encoding");
-	const char *cl_hdr = hw_http_header_get(opts->req, "Content-Length");
+	// Determine client request body framing strictly (RFC 9112 smuggling defense).
+	int te_count = 0, cl_count = 0;
+	int te_chunked = 0;
+	const char *cl_hdr = NULL;
 	int body_too_large = 0;
 	int bad_cl = 0;
 
-	if (te && token_list_has(te, strlen(te), "chunked")) {
+	for (int hi = 0; hi < opts->req->header_count; hi++) {
+		const hw_http_header *h = &opts->req->headers[hi];
+		if (strcasecmp(h->name, "Transfer-Encoding") == 0) {
+			te_count++;
+			if (h->cut || te_count > 1) {
+				bad_cl = 1;
+			} else if (strcasecmp(h->value, "chunked") == 0) {
+				te_chunked = 1;
+			} else {
+				bad_cl = 1;
+			}
+		} else if (strcasecmp(h->name, "Content-Length") == 0) {
+			cl_count++;
+			if (h->cut || cl_count > 1) {
+				bad_cl = 1;
+			} else {
+				cl_hdr = h->value;
+			}
+		}
+	}
+	if (te_count > 0 && cl_count > 0) bad_cl = 1;
+
+	if (!bad_cl && te_chunked) {
 		rp->req_body_mode = BODY_CHUNKED;
 		rp->req_chunk.state = CHUNK_SIZE_START;
-	} else if (cl_hdr && *cl_hdr) {
+	} else if (!bad_cl && cl_hdr && *cl_hdr) {
 		uint64_t cl = 0;
 		if (parse_u64_strict(cl_hdr, strlen(cl_hdr), &cl) != 0) {
 			bad_cl = 1;
@@ -1248,9 +1284,14 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 			rp->req_body_rem -= (uint64_t)take;
 			if (rp->req_body_rem == 0) rp->req_body_done = 1;
 		} else if (!rp->req_is_upgrade && rp->req_body_mode == BODY_CHUNKED) {
-			chunk_scan(&rp->req_chunk, opts->initial_body, take);
+			size_t used = chunk_scan(&rp->req_chunk, opts->initial_body, take);
 			if (rp->req_chunk.state == CHUNK_DONE) {
 				rp->req_body_done = 1;
+				if (used < take) {
+					take = used;
+					rp->disable_keepalive = 1;
+					rp->client_read_paused = 1;
+				}
 			} else if (rp->req_chunk.state == CHUNK_ERR) {
 				rproxy_send_error(rp, 400, "Bad Request");
 				rp->starting = 0;
@@ -1281,6 +1322,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	return rp;
 
 fail:
+	hw_upstream_table_unref(rp->upstreams_ref);
 	free(rp->req_head);
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);
@@ -1305,6 +1347,8 @@ void hw_rproxy_abort(hw_rproxy *rp) {
 void hw_rproxy_free(hw_rproxy *rp) {
 	if (!rp) return;
 	hw_rproxy_abort(rp);
+	hw_upstream_table_unref(rp->upstreams_ref);
+	rp->upstreams_ref = NULL;
 	free(rp->req_head);
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);

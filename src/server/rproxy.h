@@ -39,6 +39,7 @@ typedef void (*hw_rproxy_done_cb)(hw_rproxy *rp, int status, void *ud);
 
 typedef struct hw_rproxy_opts {
 	hw_loop *loop;
+	hw_upstream_table *upstreams;  // optional refcounted table owning `pool` (held for session life)
 	hw_upstream_pool *pool;        // upstream backend pool (must outlive session)
 	hw_up_keepalive_pool *ka_pool; // optional per-worker idle keepalive pool (may be NULL)
 	int client_fd;                 // non-blocking client socket; caller retains close() ownership

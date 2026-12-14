@@ -1,0 +1,250 @@
+/*
+ * server/app_registry.c - First-party one-line App Integration registry and dispatcher.
+ */
+#include "holywisp/app.h"
+#include "holywisp/hw.h"
+
+#include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <dlfcn.h>
+#define HW_APP_HAVE_DLOPEN 1
+#else
+#define HW_APP_HAVE_DLOPEN 0
+#endif
+
+typedef struct app_instance {
+	const hw_app_module *mod;
+	void *state;
+	void *dl_handle;
+	char name[64];
+} app_instance;
+
+struct hw_app_registry {
+	app_instance items[HW_APP_MAX_MODULES];
+	size_t count;
+};
+
+static int valid_mod_name(const char *s) {
+	if (!s || !*s) return 0;
+	size_t n = 0;
+	for (const char *p = s; *p; p++, n++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
+	}
+	return n > 0 && n < 64;
+}
+
+static int path_matches_mounts(const hw_app_module *mod, const char *path) {
+	if (!path) return 0;
+	if (mod->default_mount_count == 0) return 1;
+	for (size_t i = 0; i < mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
+		const char *m = mod->default_mounts[i];
+		if (!m || !*m) continue;
+		size_t mlen = strlen(m);
+		if (strncmp(path, m, mlen) == 0) {
+			if (m[mlen - 1] == '/' || path[mlen] == '\0' || path[mlen] == '/' || path[mlen] == '?') return 1;
+		}
+	}
+	return 0;
+}
+
+hw_app_registry *hw_app_registry_new(void) {
+	return calloc(1, sizeof(hw_app_registry));
+}
+
+void hw_app_registry_free(hw_app_registry *reg) {
+	if (!reg) return;
+	for (size_t i = reg->count; i > 0; i--) {
+		app_instance *inst = &reg->items[i - 1];
+		if (inst->mod && inst->mod->destroy) inst->mod->destroy(inst->state);
+#if HW_APP_HAVE_DLOPEN
+		if (inst->dl_handle) dlclose(inst->dl_handle);
+#endif
+	}
+	free(reg);
+}
+
+int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, const hw_app_host_ctx *host, char *err,
+                             size_t err_cap) {
+	if (!reg || !mod || !mod->name || !valid_mod_name(mod->name)) {
+		if (err && err_cap) snprintf(err, err_cap, "invalid app module descriptor");
+		return -1;
+	}
+	if (mod->abi_version != HW_APP_ABI_VERSION) {
+		if (err && err_cap)
+			snprintf(err, err_cap, "module '%s': ABI version %u != expected %u", mod->name, mod->abi_version,
+			         HW_APP_ABI_VERSION);
+		return -1;
+	}
+	if (reg->count >= HW_APP_MAX_MODULES) {
+		if (err && err_cap) snprintf(err, err_cap, "too many app modules (max %d)", HW_APP_MAX_MODULES);
+		return -1;
+	}
+	for (size_t i = 0; i < reg->count; i++) {
+		if (strcmp(reg->items[i].name, mod->name) == 0) {
+			if (err && err_cap) snprintf(err, err_cap, "module '%s' already registered", mod->name);
+			return -1;
+		}
+	}
+
+	hw_app_host_ctx local_host;
+	if (host) {
+		local_host = *host;
+	} else {
+		memset(&local_host, 0, sizeof(local_host));
+	}
+	local_host.abi_version = HW_APP_ABI_VERSION;
+
+	void *state = NULL;
+	if (mod->init) {
+		char ierr[256] = "";
+		state = mod->init(&local_host, ierr, sizeof(ierr));
+		if (!state) {
+			if (err && err_cap)
+				snprintf(err, err_cap, "module '%s' init failed: %s", mod->name, ierr[0] ? ierr : "error");
+			return -1;
+		}
+	}
+
+	app_instance *inst = &reg->items[reg->count++];
+	memset(inst, 0, sizeof(*inst));
+	inst->mod = mod;
+	inst->state = state;
+	snprintf(inst->name, sizeof(inst->name), "%s", mod->name);
+	return 0;
+}
+
+int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const char *name, const hw_app_host_ctx *host,
+                            char *err, size_t err_cap) {
+	if (!reg || !module_dir || !*module_dir || !valid_mod_name(name)) {
+		if (err && err_cap) snprintf(err, err_cap, "invalid module name or directory");
+		return -1;
+	}
+#if !HW_APP_HAVE_DLOPEN
+	(void)host;
+	if (err && err_cap) snprintf(err, err_cap, "dynamic modules not supported on this platform");
+	return -1;
+#else
+	char path[PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s/libhw_%s.so", module_dir, name);
+	if (n <= 0 || (size_t)n >= sizeof(path)) {
+		if (err && err_cap) snprintf(err, err_cap, "module path too long");
+		return -1;
+	}
+	void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	if (!dl) {
+		if (err && err_cap) snprintf(err, err_cap, "dlopen %s: %s", path, dlerror());
+		return -1;
+	}
+	void *sym = dlsym(dl, "hw_app_module_v1");
+	if (!sym) {
+		if (err && err_cap) snprintf(err, err_cap, "%s: missing hw_app_module_v1 symbol", path);
+		dlclose(dl);
+		return -1;
+	}
+	hw_app_module_entry_fn entry;
+	memcpy(&entry, &sym, sizeof(entry));
+	const hw_app_module *mod = entry();
+	if (!mod) {
+		if (err && err_cap) snprintf(err, err_cap, "%s: hw_app_module_v1 returned NULL", path);
+		dlclose(dl);
+		return -1;
+	}
+	if (hw_app_registry_register(reg, mod, host, err, err_cap) != 0) {
+		dlclose(dl);
+		return -1;
+	}
+	reg->items[reg->count - 1].dl_handle = dl;
+	return 0;
+#endif
+}
+
+int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (!reg || !req || !resp) return -1;
+	for (size_t i = 0; i < reg->count; i++) {
+		const app_instance *inst = &reg->items[i];
+		if (!inst->mod || !inst->mod->on_http) continue;
+		if (!path_matches_mounts(inst->mod, req->path)) continue;
+		int r = inst->mod->on_http(inst->state, req, resp);
+		if (r != 0) return r;
+	}
+	return 0;
+}
+
+int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
+	if (!reg || !conn || !frame) return -1;
+	for (size_t i = 0; i < reg->count; i++) {
+		const app_instance *inst = &reg->items[i];
+		if (!inst->mod || !inst->mod->on_ws) continue;
+		if (!path_matches_mounts(inst->mod, conn->path)) continue;
+		int r = inst->mod->on_ws(inst->state, conn, frame);
+		if (r != 0) return r;
+	}
+	return 0;
+}
+
+int hw_app_registry_allow_domain(const hw_app_registry *reg, const char *domain) {
+	if (!reg || !domain || !*domain) return -1;
+	for (size_t i = 0; i < reg->count; i++) {
+		const app_instance *inst = &reg->items[i];
+		if (!inst->mod || !inst->mod->allow_domain) continue;
+		int r = inst->mod->allow_domain(inst->state, domain);
+		if (r >= 0) return r;
+	}
+	return -1;
+}
+
+int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap) {
+	if (!reg) return 0;
+	for (size_t i = 0; i < reg->count; i++) {
+		app_instance *inst = &reg->items[i];
+		if (!inst->mod || !inst->mod->on_reload) continue;
+		if (inst->mod->on_reload(inst->state, err, err_cap) != 0) return -1;
+	}
+	return 0;
+}
+
+size_t hw_app_registry_count(const hw_app_registry *reg) {
+	return reg ? reg->count : 0;
+}
+
+void hw_app_http_resp_init(hw_app_http_resp *resp) {
+	if (!resp) return;
+	memset(resp, 0, sizeof(*resp));
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+}
+
+void hw_app_http_resp_free(hw_app_http_resp *resp) {
+	if (!resp) return;
+	free(resp->body);
+	resp->body = NULL;
+	resp->body_len = 0;
+	resp->body_cap = 0;
+}
+
+int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t len) {
+	if (!resp || (!data && len > 0)) return -1;
+	if (len > resp->body_cap) {
+		uint8_t *nb = realloc(resp->body, len + 1);
+		if (!nb) return -1;
+		resp->body = nb;
+		resp->body_cap = len;
+	}
+	if (len > 0) memcpy(resp->body, data, len);
+	if (resp->body) resp->body[len] = '\0';
+	resp->body_len = len;
+	return 0;
+}
+
+int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *json) {
+	if (!resp || !json) return -1;
+	resp->status = status;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	return hw_app_http_resp_set_body(resp, json, strlen(json));
+}

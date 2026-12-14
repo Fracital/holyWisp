@@ -17,6 +17,7 @@
 
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
+#include "rproxy.h"
 #include "site.h"
 
 #include <errno.h>
@@ -227,6 +228,10 @@ void conn_close(hw_conn *c) {
 		auth_cancel(c->auth_req);
 		c->auth_req = NULL;
 	}
+	if (c->rproxy) {
+		hw_rproxy_free(c->rproxy);
+		c->rproxy = NULL;
+	}
 	if (c->fd >= 0) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
 		close(c->fd);
@@ -307,7 +312,8 @@ int conn_violation(hw_conn *c, const char *reason) {
 // (conn_budget_sync), and a plain HTTP reply on its way out, after which nothing the client sends
 // is wanted (reading it would only grow rbuf).
 static int conn_reads_stopped(const hw_conn *c) {
-	return c->throttled || c->read_paused || c->wr_stalled || c->budget_paused || c->state == CONN_HTTP_REPLY;
+	return c->throttled || c->read_paused || c->wr_stalled || c->budget_paused || c->state == CONN_HTTP_REPLY ||
+	       c->state == CONN_RPROXY;
 }
 
 // The client socket's event mask follows that and one more bit: writes are wanted while wbuf (or
@@ -1905,6 +1911,66 @@ static const char *http_status_reason(int status) {
 	}
 }
 
+static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
+	(void)status;
+	hw_conn *c = ud;
+	if (c->rproxy == rp) c->rproxy = NULL;
+	hw_rproxy_free(rp);
+	conn_close(c);
+}
+
+static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_site_route *route,
+                              const char *sec_hdrs) {
+	if (resolve_real_ip(c, req) != 0) {
+		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs ? sec_hdrs : "",
+		             "forwarding header too long\n", 27);
+		return;
+	}
+	hw_upstream_pool *pool = (c->w->upstreams && route && route->target[0])
+	                             ? hw_upstream_table_find(c->w->upstreams, route->target)
+	                             : NULL;
+	if (!pool) {
+		http_reply_x(c, 502, "Bad Gateway", "text/plain; charset=utf-8", sec_hdrs ? sec_hdrs : "",
+		             "no upstream pool configured\n", 28);
+		return;
+	}
+	if (c->handshake_timer) {
+		hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+		c->handshake_timer = NULL;
+	}
+	// Hand client_fd event registration over to hw_rproxy; conn_close still owns close(c->fd).
+	hw_loop_del_fd(c->w->loop, c->fd);
+	c->state = CONN_RPROXY;
+
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = c->w->loop;
+	opts.upstreams = c->w->upstreams;
+	opts.pool = pool;
+	opts.ka_pool = &c->w->ka_pool;
+	opts.client_fd = c->fd;
+	opts.req = req;
+	opts.initial_body = hw_buf_head(&c->rbuf);
+	opts.initial_body_len = hw_buf_avail(&c->rbuf);
+	opts.client_ip = c->ip;
+	opts.scheme = "http";
+	if (req->is_websocket) {
+		// Long-lived WebSocket / Vite HMR tunnels stay open for 30 minutes idle.
+		opts.read_timeout_ms = 1800000ULL;
+		opts.write_timeout_ms = 1800000ULL;
+	}
+	opts.on_done = conn_rproxy_done_cb;
+	opts.ud = c;
+
+	c->rproxy = hw_rproxy_start(&opts);
+	hw_buf_clear(&c->rbuf);
+	if (!c->rproxy) {
+		conn_close(c);
+		return;
+	}
+	atomic_fetch_add(&c->w->server->http_replies, 1);
+}
+
 static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route) {
 	const char *origin = hw_http_header_get(req, "Origin");
 	char sec_hdrs[2048];
@@ -1938,8 +2004,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 	if (route && route->action == HW_ACTION_PROXY) {
-		http_reply_x(c, 502, "Bad Gateway", "text/plain; charset=utf-8", sec_hdrs, "upstream proxy not yet wired\n",
-		             29);
+		conn_start_rproxy(c, req, route, sec_hdrs);
 		return;
 	}
 
@@ -1953,11 +2018,21 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 
 	hw_static_target target;
 	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
+	const char *req_path = req->path;
+	char stripped_path[512];
+	if (subroot && route->pattern[0] && strcmp(route->pattern, "/") != 0) {
+		size_t plen = strlen(route->pattern);
+		if (strncmp(req->path, route->pattern, plen) == 0) {
+			const char *rest = req->path + plen;
+			int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
+			if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+		}
+	}
 	const char *cache_ov = route ? route->cache_control : NULL;
 	const char *range_hdr = hw_http_header_get(req, "Range");
 	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
 	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
-	if (hw_site_resolve_file(site, subroot, req->path, accept_enc, cache_ov, &target) != 0) {
+	if (hw_site_resolve_file(site, subroot, req_path, accept_enc, cache_ov, &target) != 0) {
 		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
 		return;
 	}
@@ -2103,6 +2178,13 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 
+	if (route && route->action == HW_ACTION_STATUS) {
+		const char *body = route->target;
+		http_reply_x(c, route->status_code, http_status_reason(route->status_code), "text/plain; charset=utf-8", "",
+		             body, strlen(body));
+		return 0;
+	}
+
 	if (!origin_allowed(c->w->policy, hw_http_header_get(&req, "Origin"))) {
 		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "origin not allowed\n");
 		return 0;
@@ -2131,6 +2213,11 @@ static int http_process(hw_conn *c) {
 		return 0;
 	case ADMIT_CAPACITY:
 		http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "at capacity\n");
+		return 0;
+	}
+
+	if (route && route->action == HW_ACTION_PROXY) {
+		conn_start_rproxy(c, &req, route, NULL);
 		return 0;
 	}
 

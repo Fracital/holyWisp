@@ -11,6 +11,7 @@
 #include "bake.h"
 #include "config.h"
 #include "nginx_conf.h"
+#include "vendor_assets.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -33,6 +34,29 @@ static int g_stops;           // SIGTERM and SIGINT taken so far (under g_server
 static void on_signal(int signo) {
 	// hw_server_stop only flips atomics and writes to eventfds: async-signal-safe enough.
 	if (g_server) hw_server_stop(g_server);
+}
+
+static void on_hup_signal(int signo) {
+	(void)signo;
+	if (g_server) hw_server_reload(g_server);
+}
+
+static int signal_running_pid(int sig) {
+	FILE *pf = fopen("/run/holywisp/holywisp.pid", "r");
+	if (!pf) return -1;
+	char pbuf[64];
+	long pid = 0;
+	int ok = 0;
+	if (fgets(pbuf, sizeof(pbuf), pf)) {
+		char *end = NULL;
+		errno = 0;
+		pid = strtol(pbuf, &end, 10);
+		while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
+		ok = (errno == 0 && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
+	}
+	fclose(pf);
+	if (!ok) return -1;
+	return kill((pid_t)pid, sig);
 }
 
 // SIGTERM or SIGINT, on a thread of its own (hw_sys_stop_signals), so a drain can be started here.
@@ -109,6 +133,18 @@ static int handle_subcommand(int argc, char **argv) {
 		hw_nginx_config_free(nc);
 		return 0;
 	}
+	if (argc >= 2 && strcmp(argv[1], "vendor-update") == 0) {
+		const char *pkg = (argc >= 3) ? argv[2] : NULL;
+		const char *dir = (argc >= 4) ? argv[3] : HW_VENDOR_DEFAULT_DIR;
+		char verr[512];
+		if (hw_vendor_update(dir, pkg, verr, sizeof(verr)) != 0) {
+			fprintf(stderr, "holywisp vendor-update: %s\n", verr);
+			return 1;
+		}
+		int reloaded = (signal_running_pid(SIGHUP) == 0);
+		printf("holywisp vendor-update: ok (%s)%s\n", dir, reloaded ? " (reloaded live)" : "");
+		return 0;
+	}
 	if (argc >= 2 && strcmp(argv[1], "bake") == 0) {
 		if (argc < 3) {
 			fprintf(stderr, "usage: %s bake <site-manifest.conf>\n", argv[0]);
@@ -141,14 +177,16 @@ static int handle_subcommand(int argc, char **argv) {
 				fprintf(stderr, "holywisp enable: %s -> %s: %s\n", enabled, avail, strerror(errno));
 				return 1;
 			}
-			printf("holywisp: enabled %s\n", name);
+			int reloaded = (signal_running_pid(SIGHUP) == 0);
+			printf("holywisp: enabled %s%s\n", name, reloaded ? " (reloaded live)" : "");
 			return 0;
 		}
 		if (unlink(enabled) != 0) {
 			fprintf(stderr, "holywisp disable: %s: %s\n", enabled, strerror(errno));
 			return 1;
 		}
-		printf("holywisp: disabled %s\n", name);
+		int reloaded = (signal_running_pid(SIGHUP) == 0);
+		printf("holywisp: disabled %s%s\n", name, reloaded ? " (reloaded live)" : "");
 		return 0;
 	}
 	if (argc >= 3 && strcmp(argv[1], "-s") == 0) {
@@ -268,6 +306,15 @@ int main(int argc, char **argv) {
 		sigaction(SIGINT, &sa, NULL);
 		sigaction(SIGTERM, &sa, NULL);
 	}
+#ifdef SIGHUP
+	{
+		struct sigaction hup;
+		memset(&hup, 0, sizeof(hup));
+		hup.sa_handler = on_hup_signal;
+		sigemptyset(&hup.sa_mask);
+		sigaction(SIGHUP, &hup, NULL);
+	}
+#endif
 
 	if (cfg.stop_on_stdin_eof) {
 		pthread_t watcher;
