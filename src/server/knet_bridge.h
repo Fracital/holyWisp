@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <sys/types.h>
+
 #define HW_KNET_CONNECT_RESPONSE      0x03
 #define HW_KNET_CONNECT_BASE_LEN      13 // [type 1B][salt 4B][cookie 8B]
 #define HW_KNET_FORWARDED_MAX         47 // max forwarded client IP string bytes
@@ -89,5 +91,47 @@ int hw_knet_bridge_unregister(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_kn
 //  -1  if rewriting KNET_CONNECT_RESPONSE failed (e.g. invalid client_ip).
 int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream_id, uint16_t target_port,
                             const char *client_ip, const uint8_t *data, size_t len);
+
+// ---- Zero-overhead raw UDP datagram mode (`krunk_raw_udp` / `/knet/`) -------------------------
+// Primary: WebTransport QUIC DATAGRAM with 0 bytes of Wisp framing.
+// Fallback: Safari/firewalled WebSocket binary messages with 0 bytes of framing.
+// Optional 0-RTT lobby switch: 2-byte [port u16 LE] on the control stream rebinds target_port.
+
+typedef struct hw_knet_raw_session {
+	hw_knet_bridge *bridge; // non-owning; enforces fail-closed port allowlist + in-process hooks
+	int udp_fd;             // non-blocking loopback UDP socket (-1 when uninitialized)
+	uint16_t target_port;   // current game server port (validated against bridge allowlist)
+	uint64_t conn_id;       // caller connection id for in-process dispatch
+	char target_host[64];   // loopback target host (default "127.0.0.1")
+	char client_ip[64];     // verified client IP injected into KNET_CONNECT_RESPONSE
+	uint64_t pkts_in;
+	uint64_t pkts_out;
+	uint64_t switches;
+} hw_knet_raw_session;
+
+// Parse `port=<1..65535>` from a request target or query string (e.g. "/knet/?port=21015").
+// Returns 0 on success, -1 if missing or invalid.
+int hw_knet_parse_port_query(const char *path_or_query, uint16_t *port_out);
+
+// Initialize a 0-byte-overhead raw UDP session targeting `target_host:initial_port`.
+// Fails closed (-1, errno=EACCES) if `initial_port` is not in `bridge`'s allowlist.
+int hw_knet_raw_session_init(hw_knet_raw_session *s, hw_knet_bridge *bridge, const char *target_host,
+                             uint16_t initial_port, const char *client_ip, uint64_t conn_id);
+
+// Handle one raw 0-byte-framed client datagram (from QUIC DATAGRAM or Safari WS binary frame).
+// Rewrites KNET_CONNECT_RESPONSE with verified `client_ip`, dispatches in-process if registered,
+// otherwise sends directly over loopback UDP. Returns 0 on success, -1 on error.
+int hw_knet_raw_on_client_datagram(hw_knet_raw_session *s, const uint8_t *pkt, size_t len);
+
+// Handle a 2-byte [port u16 LE] 0-RTT lobby switch control message.
+// Fails closed (-1, errno=EACCES) if the requested port is outside `bridge`'s allowlist.
+int hw_knet_raw_on_control(hw_knet_raw_session *s, const uint8_t *ctrl, size_t len);
+
+// Receive one raw server UDP packet to forward back with 0 bytes of framing.
+// Returns bytes read (>0), 0 on EAGAIN/EWOULDBLOCK, or -1 on error.
+ssize_t hw_knet_raw_recv_server_datagram(hw_knet_raw_session *s, uint8_t *out, size_t cap);
+
+// Close the loopback UDP socket and clear session state.
+void hw_knet_raw_session_free(hw_knet_raw_session *s);
 
 #endif

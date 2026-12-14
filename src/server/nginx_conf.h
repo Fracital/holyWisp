@@ -207,6 +207,14 @@ typedef struct hw_nginx_use {
 	char arg[256];
 } hw_nginx_use;
 
+typedef struct hw_nginx_krunk_raw_udp {
+	int enabled;
+	char path[128];
+	char host[64];
+	uint16_t port_lo;
+	uint16_t port_hi;
+} hw_nginx_krunk_raw_udp;
+
 #define HW_NGINX_MAX_USES 16
 
 typedef struct hw_nginx_server {
@@ -239,6 +247,7 @@ typedef struct hw_nginx_server {
 	int wisp_count;
 	hw_nginx_use uses[HW_NGINX_MAX_USES];
 	int use_count;
+	hw_nginx_krunk_raw_udp krunk_raw_udp;
 	int coop_coep;
 	int safari_compat;
 	unsigned lua_hooks;

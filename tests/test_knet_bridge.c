@@ -5,8 +5,14 @@
 #include "server/knet_bridge.h"
 #include "test.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 static void test_rewrite_basic_ipv4_and_ipv6(void) {
 	// Clean 13-byte KNET_CONNECT_RESPONSE: [0x03][salt 4B][cookie 8B]
@@ -216,6 +222,113 @@ static void test_bridge_registry_and_dispatch(void) {
 	hw_knet_bridge_free(&b);
 }
 
+static int bind_ephemeral_udp(uint16_t *port_out) {
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) return -1;
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = 0;
+	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		close(fd);
+		return -1;
+	}
+	socklen_t sl = sizeof(sin);
+	if (getsockname(fd, (struct sockaddr *)&sin, &sl) != 0) {
+		close(fd);
+		return -1;
+	}
+	*port_out = ntohs(sin.sin_port);
+	return fd;
+}
+
+static void test_raw_udp_zero_overhead_and_0rtt_switch(void) {
+	// 1. Query parser tests.
+	uint16_t qp = 0;
+	CHECK_EQ(hw_knet_parse_port_query("/knet/?port=21015", &qp), 0);
+	CHECK_EQ(qp, 21015u);
+	CHECK_EQ(hw_knet_parse_port_query("/knet/?foo=1&port=21064&bar=2", &qp), 0);
+	CHECK_EQ(qp, 21064u);
+	CHECK_EQ(hw_knet_parse_port_query("/knet/?port=0", &qp), -1);
+	CHECK_EQ(hw_knet_parse_port_query("/knet/?port=70000", &qp), -1);
+	CHECK_EQ(hw_knet_parse_port_query("/knet/?port=abc", &qp), -1);
+	CHECK_EQ(hw_knet_parse_port_query("/knet/", &qp), -1);
+
+	// 2. Spin up two real loopback UDP game servers (lobby A and lobby B).
+	uint16_t port_a = 0, port_b = 0;
+	int srv_a = bind_ephemeral_udp(&port_a);
+	int srv_b = bind_ephemeral_udp(&port_b);
+	CHECK(srv_a >= 0 && srv_b >= 0 && port_a != port_b, "bind two loopback UDP lobbies");
+
+	hw_knet_bridge b;
+	hw_knet_bridge_init(&b);
+	CHECK_EQ(hw_knet_bridge_allow_range(&b, port_a, port_a), 0);
+	CHECK_EQ(hw_knet_bridge_allow_range(&b, port_b, port_b), 0);
+
+	// 3. Fail-closed rejection for non-allowlisted port.
+	hw_knet_raw_session s;
+	uint16_t denied_port = (port_a == 12345 || port_b == 12345) ? 12346 : 12345;
+	CHECK_EQ(hw_knet_raw_session_init(&s, &b, "127.0.0.1", denied_port, "198.51.100.42", 77), -1);
+	CHECK_EQ(errno, EACCES);
+
+	// 4. Open 0-byte raw UDP session to lobby A.
+	CHECK_EQ(hw_knet_raw_session_init(&s, &b, "127.0.0.1", port_a, "198.51.100.42", 77), 0);
+
+	// Send raw KNET_CONNECT_RESPONSE (0x03) with spoofed IP -> lobby A must receive verified IP with 0-byte framing.
+	uint8_t spoof[21];
+	memset(spoof, 0, sizeof(spoof));
+	spoof[0] = HW_KNET_CONNECT_RESPONSE;
+	spoof[1] = 0x5A;
+	spoof[13] = 7;
+	memcpy(spoof + 14, "1.2.3.4", 7);
+	CHECK_EQ(hw_knet_raw_on_client_datagram(&s, spoof, sizeof(spoof)), 0);
+
+	uint8_t rx[256];
+	struct sockaddr_in peer;
+	socklen_t peer_len = sizeof(peer);
+	ssize_t r = recvfrom(srv_a, rx, sizeof(rx), 0, (struct sockaddr *)&peer, &peer_len);
+	CHECK_EQ(r, (ssize_t)(14 + strlen("198.51.100.42")));
+	CHECK_EQ(rx[0], HW_KNET_CONNECT_RESPONSE);
+	CHECK_EQ(rx[1], 0x5A);
+	CHECK_EQ(rx[13], (uint8_t)strlen("198.51.100.42"));
+	CHECK(memcmp(rx + 14, "198.51.100.42", strlen("198.51.100.42")) == 0, "verified IP injected over raw UDP");
+
+	// Lobby A replies with a raw knet packet -> client reads exact 0-byte-framed payload back.
+	const uint8_t srv_reply[] = {0x04, 0xCA, 0xFE, 0xBA, 0xBE};
+	CHECK(sendto(srv_a, srv_reply, sizeof(srv_reply), 0, (struct sockaddr *)&peer, peer_len) ==
+	          (ssize_t)sizeof(srv_reply),
+	      "lobby A sendto");
+	uint8_t back[64];
+	ssize_t br = hw_knet_raw_recv_server_datagram(&s, back, sizeof(back));
+	CHECK_EQ(br, (ssize_t)sizeof(srv_reply));
+	CHECK(memcmp(back, srv_reply, sizeof(srv_reply)) == 0, "0-byte framed server reply");
+
+	// 5. 0-RTT lobby switch: invalid length or non-allowlisted port must fail closed.
+	uint8_t bad_ctrl[2] = {(uint8_t)(denied_port & 0xFF), (uint8_t)(denied_port >> 8)};
+	CHECK_EQ(hw_knet_raw_on_control(&s, bad_ctrl, 2), -1);
+	CHECK_EQ(errno, EACCES);
+	CHECK_EQ(hw_knet_raw_on_control(&s, bad_ctrl, 1), -1);
+	CHECK_EQ(s.target_port, port_a);
+
+	// Valid 2-byte [port u16 LE] control message switches to lobby B with zero reconnect.
+	uint8_t ok_ctrl[2] = {(uint8_t)(port_b & 0xFF), (uint8_t)(port_b >> 8)};
+	CHECK_EQ(hw_knet_raw_on_control(&s, ok_ctrl, 2), 0);
+	CHECK_EQ(s.target_port, port_b);
+	CHECK_EQ(s.switches, 1u);
+
+	const uint8_t game_pkt[] = {0x05, 0x11, 0x22, 0x33};
+	CHECK_EQ(hw_knet_raw_on_client_datagram(&s, game_pkt, sizeof(game_pkt)), 0);
+	ssize_t rb = recvfrom(srv_b, rx, sizeof(rx), 0, NULL, NULL);
+	CHECK_EQ(rb, (ssize_t)sizeof(game_pkt));
+	CHECK(memcmp(rx, game_pkt, sizeof(game_pkt)) == 0, "0-RTT switched raw packet reached lobby B");
+
+	hw_knet_raw_session_free(&s);
+	hw_knet_bridge_free(&b);
+	close(srv_a);
+	close(srv_b);
+}
+
 int main(void) {
 	RUN(test_rewrite_basic_ipv4_and_ipv6);
 	RUN(test_rewrite_spoofing_override_and_inplace);
@@ -223,6 +336,7 @@ int main(void) {
 	RUN(test_rewrite_boundaries);
 	RUN(test_port_ranges);
 	RUN(test_bridge_registry_and_dispatch);
+	RUN(test_raw_udp_zero_overhead_and_0rtt_switch);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

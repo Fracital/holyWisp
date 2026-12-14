@@ -7,6 +7,8 @@
 
 #include "holywisp/hw.h"
 
+#include "knet_bridge.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -1635,6 +1637,34 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			                       t.line, ctx->err, ctx->err_cap) != 0) {
 				return -1;
 			}
+		} else if (strcmp(t.val, "krunk_raw_udp") == 0) {
+			if (argc < 2 || args[0][0] != '/') {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: krunk_raw_udp expects '<path> <host:port_lo-port_hi>'",
+				         lx->file, t.line);
+				return -1;
+			}
+			const char *colon = strrchr(args[1], ':');
+			if (!colon || colon == args[1] || !colon[1]) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid krunk_raw_udp target '%s'", lx->file, t.line, args[1]);
+				return -1;
+			}
+			hw_knet_port_range pr;
+			if (hw_knet_parse_port_range(colon + 1, &pr) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid krunk_raw_udp port range '%s'", lx->file, t.line,
+				         colon + 1);
+				return -1;
+			}
+			size_t hlen = (size_t)(colon - args[1]);
+			if (hlen >= sizeof(srv->krunk_raw_udp.host)) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: krunk_raw_udp host too long", lx->file, t.line);
+				return -1;
+			}
+			srv->krunk_raw_udp.enabled = 1;
+			copy_str(srv->krunk_raw_udp.path, sizeof(srv->krunk_raw_udp.path), args[0]);
+			memcpy(srv->krunk_raw_udp.host, args[1], hlen);
+			srv->krunk_raw_udp.host[hlen] = '\0';
+			srv->krunk_raw_udp.port_lo = pr.lo;
+			srv->krunk_raw_udp.port_hi = pr.hi;
 		} else if (strcmp(t.val, "use") == 0) {
 			if (argc < 1) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: use expects '<module> [arg]'", lx->file, t.line);

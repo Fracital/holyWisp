@@ -4,9 +4,17 @@
  */
 #include "knet_bridge.h"
 
+#include "holywisp/sys.h"
+
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 int hw_knet_rewrite_connect(const uint8_t *in, size_t in_len, const char *client_ip, uint8_t *out, size_t out_cap,
                             size_t *out_len) {
@@ -167,4 +175,151 @@ int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream
 	else
 		fn(conn_id, stream_id, target_port, client_ip, data, len, ud);
 	return 1;
+}
+
+// ---- Zero-overhead raw UDP datagram mode (`krunk_raw_udp` / `/knet/`) -------------------------
+
+int hw_knet_parse_port_query(const char *path_or_query, uint16_t *port_out) {
+	if (!path_or_query || !port_out) return -1;
+	const char *q = strchr(path_or_query, '?');
+	const char *p = q ? q + 1 : path_or_query;
+	while (*p) {
+		const char *amp = strchr(p, '&');
+		size_t seg_len = amp ? (size_t)(amp - p) : strlen(p);
+		if (seg_len > 5 && strncmp(p, "port=", 5) == 0) {
+			return parse_u16_strict(p + 5, seg_len - 5, port_out);
+		}
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return -1;
+}
+
+static int knet_connect_loopback_udp(int fd, const char *host, uint16_t port) {
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(port);
+	const char *h = (host && *host) ? host : "127.0.0.1";
+	if (inet_pton(AF_INET, h, &sin.sin_addr) != 1) {
+		errno = EINVAL;
+		return -1;
+	}
+	return hw_sys_connect(fd, (const struct sockaddr *)&sin, sizeof(sin));
+}
+
+int hw_knet_raw_session_init(hw_knet_raw_session *s, hw_knet_bridge *bridge, const char *target_host,
+                             uint16_t initial_port, const char *client_ip, uint64_t conn_id) {
+	if (!s || !bridge || !client_ip || !*client_ip || strlen(client_ip) > HW_KNET_FORWARDED_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	memset(s, 0, sizeof(*s));
+	s->udp_fd = -1;
+
+	// Fail closed: reject any port outside the bridge's allowlist before opening a socket.
+	if (!hw_knet_bridge_port_allowed(bridge, initial_port)) {
+		errno = EACCES;
+		return -1;
+	}
+
+	int fd = hw_sys_socket(AF_INET, SOCK_DGRAM, 0, 1);
+	if (fd < 0) return -1;
+
+	const char *host = (target_host && *target_host) ? target_host : "127.0.0.1";
+	if (knet_connect_loopback_udp(fd, host, initial_port) != 0) {
+		int saved = errno;
+		close(fd);
+		errno = saved;
+		return -1;
+	}
+
+	s->bridge = bridge;
+	s->udp_fd = fd;
+	s->target_port = initial_port;
+	s->conn_id = conn_id;
+	snprintf(s->target_host, sizeof(s->target_host), "%s", host);
+	snprintf(s->client_ip, sizeof(s->client_ip), "%s", client_ip);
+	return 0;
+}
+
+int hw_knet_raw_on_client_datagram(hw_knet_raw_session *s, const uint8_t *pkt, size_t len) {
+	if (!s || !s->bridge || !pkt || len == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!hw_knet_bridge_port_allowed(s->bridge, s->target_port)) {
+		errno = EACCES;
+		return -1;
+	}
+
+	// Same-address-space in-process hook first (zero loopback socket copy).
+	int disp = hw_knet_bridge_dispatch(s->bridge, s->conn_id, 0, s->target_port, s->client_ip, pkt, len);
+	if (disp < 0) return -1;
+	if (disp == 1) {
+		s->pkts_in++;
+		return 0;
+	}
+
+	if (s->udp_fd < 0) {
+		errno = EBADF;
+		return -1;
+	}
+
+	// Rewrite KNET_CONNECT_RESPONSE with verified client IP before sending over loopback UDP.
+	uint8_t rewritten[HW_KNET_CONNECT_REWRITTEN_MAX];
+	size_t rewritten_len = 0;
+	int rw = hw_knet_rewrite_connect(pkt, len, s->client_ip, rewritten, sizeof(rewritten), &rewritten_len);
+	if (rw < 0) return -1;
+
+	const uint8_t *send_buf = (rw == 1) ? rewritten : pkt;
+	size_t send_len = (rw == 1) ? rewritten_len : len;
+	ssize_t n = hw_sys_send(s->udp_fd, send_buf, send_len, HW_MSG_NOSIGNAL);
+	if (n < 0) return -1;
+	s->pkts_in++;
+	return 0;
+}
+
+int hw_knet_raw_on_control(hw_knet_raw_session *s, const uint8_t *ctrl, size_t len) {
+	if (!s || !s->bridge || !ctrl || len != 2) {
+		errno = EINVAL;
+		return -1;
+	}
+	uint16_t new_port = (uint16_t)((uint16_t)ctrl[0] | ((uint16_t)ctrl[1] << 8));
+	if (!hw_knet_bridge_port_allowed(s->bridge, new_port)) {
+		errno = EACCES;
+		return -1;
+	}
+	if (new_port == s->target_port) return 0;
+
+	if (s->udp_fd >= 0 && knet_connect_loopback_udp(s->udp_fd, s->target_host, new_port) != 0) {
+		return -1;
+	}
+	s->target_port = new_port;
+	s->switches++;
+	return 0;
+}
+
+ssize_t hw_knet_raw_recv_server_datagram(hw_knet_raw_session *s, uint8_t *out, size_t cap) {
+	if (!s || s->udp_fd < 0 || !out || cap == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	ssize_t n = hw_sys_recv(s->udp_fd, out, cap, MSG_DONTWAIT);
+	if (n > 0) {
+		s->pkts_out++;
+		return n;
+	}
+	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+	return -1;
+}
+
+void hw_knet_raw_session_free(hw_knet_raw_session *s) {
+	if (!s) return;
+	if (s->udp_fd >= 0) {
+		close(s->udp_fd);
+		s->udp_fd = -1;
+	}
+	s->bridge = NULL;
+	s->target_port = 0;
 }

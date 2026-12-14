@@ -588,7 +588,7 @@ static void test_krunk_7_vhosts_and_edge_headers(void) {
 	                                                 sizeof(err));
 	CHECK(cfg != NULL, "krunk.io.conf parsed: %s", err);
 	CHECK_EQ(cfg->server_count, 7);
-	CHECK(cfg->upstreams != NULL && cfg->upstreams->count >= 6, "krunk upstreams loaded");
+	CHECK(cfg->upstreams != NULL && cfg->upstreams->count >= 4, "krunk upstreams loaded");
 
 	// 1. krunk.io has COOP/COEP enabled
 	const hw_nginx_server *s_root = hw_nginx_match_server(cfg, "krunk.io", 443);
@@ -608,12 +608,16 @@ static void test_krunk_7_vhosts_and_edge_headers(void) {
 	const hw_nginx_server *s_mm = hw_nginx_match_server(cfg, "matchmaker.krunk.io", 443);
 	CHECK(s_mm != NULL && s_mm == hw_nginx_match_server(cfg, "matchmaker.krunker.party", 443), "matchmaker alias");
 
-	// 4. play.krunk.io has /wisp/ + /rtc + /native + /healthz
+	// 4. play.krunk.io has krunk_raw_udp /knet/ 127.0.0.1:21015-21064 + /wisp/, and ZERO legacy /rtc or /native routes
 	const hw_nginx_server *s_play = hw_nginx_match_server(cfg, "play.krunk.io", 443);
 	CHECK(s_play != NULL && s_play->wisp_count == 1, "play.krunk.io wisp mount");
-	CHECK(hw_nginx_match_location(s_play, "/rtc") != NULL, "play /rtc route");
-	CHECK(hw_nginx_match_location(s_play, "/native") != NULL, "play /native route");
-	CHECK(hw_nginx_match_location(s_play, "/healthz") != NULL, "play /healthz route");
+	CHECK_EQ(s_play->krunk_raw_udp.enabled, 1);
+	CHECK_STR(s_play->krunk_raw_udp.path, "/knet/");
+	CHECK_STR(s_play->krunk_raw_udp.host, "127.0.0.1");
+	CHECK_EQ(s_play->krunk_raw_udp.port_lo, 21015u);
+	CHECK_EQ(s_play->krunk_raw_udp.port_hi, 21064u);
+	CHECK(hw_nginx_match_location(s_play, "/rtc") == NULL, "legacy /rtc route retired");
+	CHECK(hw_nginx_match_location(s_play, "/native") == NULL, "legacy /native route retired");
 
 	// 5. assets.krunk.io has CORS * and CORP cross-origin
 	const hw_nginx_server *s_assets = hw_nginx_match_server(cfg, "assets.krunk.io", 443);
