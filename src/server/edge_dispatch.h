@@ -19,7 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HW_EDGE_MAX_ACME_FORWARDS   16
+#define HW_EDGE_MAX_ACME_FORWARDS    16
 #define HW_EDGE_DEFAULT_CACHE_TTL_MS 60000ULL
 
 typedef struct hw_edge_acme_forward {

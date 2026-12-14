@@ -11,11 +11,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
-#include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -27,6 +22,10 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define TLS_TCP_TAG "tls-tcp"
 
@@ -184,8 +183,10 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 		size_t kstart = i + 1;
 		size_t k = kstart;
 		while (k < len && json[k] != '"') {
-			if (json[k] == '\\' && k + 1 < len) k += 2;
-			else k++;
+			if (json[k] == '\\' && k + 1 < len)
+				k += 2;
+			else
+				k++;
 		}
 		if (k >= len) return NULL;
 		size_t klen = k - kstart;
@@ -225,14 +226,30 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 					}
 					char esc = json[i++];
 					switch (esc) {
-					case '"': buf[n++] = '"'; break;
-					case '\\': buf[n++] = '\\'; break;
-					case '/': buf[n++] = '/'; break;
-					case 'b': buf[n++] = '\b'; break;
-					case 'f': buf[n++] = '\f'; break;
-					case 'n': buf[n++] = '\n'; break;
-					case 'r': buf[n++] = '\r'; break;
-					case 't': buf[n++] = '\t'; break;
+					case '"':
+						buf[n++] = '"';
+						break;
+					case '\\':
+						buf[n++] = '\\';
+						break;
+					case '/':
+						buf[n++] = '/';
+						break;
+					case 'b':
+						buf[n++] = '\b';
+						break;
+					case 'f':
+						buf[n++] = '\f';
+						break;
+					case 'n':
+						buf[n++] = '\n';
+						break;
+					case 'r':
+						buf[n++] = '\r';
+						break;
+					case 't':
+						buf[n++] = '\t';
+						break;
 					case 'u': {
 						if (i + 4 > len) {
 							free(buf);
@@ -248,8 +265,10 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 						}
 						unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
 						i += 4;
-						if (cp < 0x80) buf[n++] = (char)cp;
-						else buf[n++] = '?';
+						if (cp < 0x80)
+							buf[n++] = (char)cp;
+						else
+							buf[n++] = '?';
 						break;
 					}
 					default:
@@ -273,8 +292,10 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 		if (json[i] == '"') {
 			i++;
 			while (i < len && json[i] != '"') {
-				if (json[i] == '\\' && i + 1 < len) i += 2;
-				else i++;
+				if (json[i] == '\\' && i + 1 < len)
+					i += 2;
+				else
+					i++;
 			}
 			if (i < len) i++;
 		}
@@ -288,8 +309,8 @@ static int configure_server_ssl_ctx(hw_tls_tcp_ctx *ctx, SSL_CTX *sctx) {
 	int min_ver = ctx->min_proto_version ? ctx->min_proto_version : TLS1_2_VERSION;
 	if (!SSL_CTX_set_min_proto_version(sctx, min_ver)) return -1;
 	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
-	SSL_CTX_set_mode(sctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
-	                           SSL_MODE_RELEASE_BUFFERS);
+	SSL_CTX_set_mode(sctx,
+	                 SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
 	if (ctx->alpn_wire_len > 0) {
 		SSL_CTX_set_alpn_select_cb(sctx, alpn_select_cb, ctx);
 	}
@@ -310,11 +331,10 @@ static int install_selfsigned_fallback(SSL_CTX *sctx, const char *cn) {
 
 	int ok = 0;
 	if (X509_set_version(x, 2) && ASN1_INTEGER_set(X509_get_serialNumber(x), 1) &&
-	    X509_gmtime_adj(X509_getm_notBefore(x), -3600) &&
-	    X509_gmtime_adj(X509_getm_notAfter(x), 365L * 24L * 3600L) && X509_set_pubkey(x, pkey)) {
+	    X509_gmtime_adj(X509_getm_notBefore(x), -3600) && X509_gmtime_adj(X509_getm_notAfter(x), 365L * 24L * 3600L) &&
+	    X509_set_pubkey(x, pkey)) {
 		X509_NAME *name = X509_get_subject_name(x);
-		if (name &&
-		    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) &&
+		if (name && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) &&
 		    X509_set_issuer_name(x, name) && X509_sign(x, pkey, EVP_sha256()) > 0 &&
 		    SSL_CTX_use_certificate(sctx, x) == 1 && SSL_CTX_use_PrivateKey(sctx, pkey) == 1 &&
 		    SSL_CTX_check_private_key(sctx) == 1) {
@@ -328,8 +348,8 @@ static int install_selfsigned_fallback(SSL_CTX *sctx, const char *cn) {
 	return ok ? 0 : -1;
 }
 
-static SSL_CTX *build_ssl_ctx_from_pem(hw_tls_tcp_ctx *ctx, const char *cert_pem, size_t cert_len,
-                                       const char *key_pem, size_t key_len) {
+static SSL_CTX *build_ssl_ctx_from_pem(hw_tls_tcp_ctx *ctx, const char *cert_pem, size_t cert_len, const char *key_pem,
+                                       size_t key_len) {
 	if (!cert_pem || cert_len == 0 || cert_len > (size_t)INT_MAX) return NULL;
 	if (!key_pem || key_len == 0 || key_len > (size_t)INT_MAX) return NULL;
 
@@ -458,8 +478,7 @@ static SSL_CTX *build_ssl_ctx_from_cached_cert(hw_tls_tcp_ctx *ctx, const hw_cac
 	EVP_PKEY_CTX *pctx = NULL;
 	EVP_PKEY *pkey = NULL;
 
-	if (bn_priv && bld &&
-	    OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) &&
+	if (bn_priv && bld && OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) &&
 	    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, bn_priv) &&
 	    OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub))) {
 		params = OSSL_PARAM_BLD_to_param(bld);
@@ -488,10 +507,14 @@ static SSL_CTX *build_ssl_ctx_from_cached_cert(hw_tls_tcp_ctx *ctx, const hw_cac
 // ---- Thread-safe LRU per-SNI SSL_CTX cache ---------------------------------------------------
 
 static void sni_lru_unlink(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
-	if (e->lru_prev) e->lru_prev->lru_next = e->lru_next;
-	else ctx->lru_head = e->lru_next;
-	if (e->lru_next) e->lru_next->lru_prev = e->lru_prev;
-	else ctx->lru_tail = e->lru_prev;
+	if (e->lru_prev)
+		e->lru_prev->lru_next = e->lru_next;
+	else
+		ctx->lru_head = e->lru_next;
+	if (e->lru_next)
+		e->lru_next->lru_prev = e->lru_prev;
+	else
+		ctx->lru_tail = e->lru_prev;
 	e->lru_prev = NULL;
 	e->lru_next = NULL;
 }
@@ -499,8 +522,10 @@ static void sni_lru_unlink(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 static void sni_lru_push_front(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	e->lru_prev = NULL;
 	e->lru_next = ctx->lru_head;
-	if (ctx->lru_head) ctx->lru_head->lru_prev = e;
-	else ctx->lru_tail = e;
+	if (ctx->lru_head)
+		ctx->lru_head->lru_prev = e;
+	else
+		ctx->lru_tail = e;
 	ctx->lru_head = e;
 }
 
@@ -650,8 +675,10 @@ void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 
 hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 	hw_tls_tcp_config cfg;
-	if (cfg_in) cfg = *cfg_in;
-	else hw_tls_tcp_config_defaults(&cfg);
+	if (cfg_in)
+		cfg = *cfg_in;
+	else
+		hw_tls_tcp_config_defaults(&cfg);
 
 	hw_tls_tcp_ctx *ctx = calloc(1, sizeof(*ctx));
 	if (!ctx) return NULL;
@@ -710,8 +737,8 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 		return NULL;
 	}
 	(void)SSL_CTX_set_min_proto_version(ctx->client_ctx, ctx->min_proto_version);
-	SSL_CTX_set_mode(ctx->client_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
-	                                      SSL_MODE_RELEASE_BUFFERS);
+	SSL_CTX_set_mode(ctx->client_ctx,
+	                 SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
 	if (ctx->client_verify) {
 		(void)SSL_CTX_set_default_verify_paths(ctx->client_ctx);
 		SSL_CTX_set_verify(ctx->client_ctx, SSL_VERIFY_PEER, NULL);

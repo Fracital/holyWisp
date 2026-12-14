@@ -7,14 +7,19 @@
 #define _GNU_SOURCE
 #endif
 
+#include "holywisp/hw.h"
+
 #include "server/stream_sni.h"
 #include "server/tls_tcp.h"
 #include "test.h"
 
-#include "holywisp/hw.h"
-
 #include <errno.h>
 #include <fcntl.h>
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,12 +28,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-
-#include <openssl/bio.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
 
 // ---- Helper: build a synthetic TLS ClientHello record ----------------------------------------
 
@@ -240,13 +239,17 @@ static void test_tls_tcp_loopback_handshake(void) {
 	for (int iter = 0; iter < 5000 && (written < total || got < total); iter++) {
 		if (written < total) {
 			ssize_t wn = hw_tls_tcp_write(cli, send_buf + written, total - written);
-			if (wn > 0) written += (size_t)wn;
-			else CHECK(errno == EAGAIN, "unexpected write errno %d", errno);
+			if (wn > 0)
+				written += (size_t)wn;
+			else
+				CHECK(errno == EAGAIN, "unexpected write errno %d", errno);
 		}
 		if (got < total) {
 			ssize_t rn = hw_tls_tcp_read(srv, recv_buf + got, total - got);
-			if (rn > 0) got += (size_t)rn;
-			else CHECK(rn < 0 && errno == EAGAIN, "unexpected read rc=%zd errno=%d", rn, errno);
+			if (rn > 0)
+				got += (size_t)rn;
+			else
+				CHECK(rn < 0 && errno == EAGAIN, "unexpected read rc=%zd errno=%d", rn, errno);
 		}
 	}
 	CHECK_EQ(written, total);

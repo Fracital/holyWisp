@@ -6,21 +6,22 @@
 #include "holywisp/log.h"
 #include "holywisp/net.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
 #define EB_MAX_EVENTS   64
 #define EB_BUF_CAP      32768
@@ -150,8 +151,10 @@ static void eb_mark_dead(eb_conn *c) {
 	if (c->backend_fd >= 0) {
 		epoll_ctl(b->epfd, EPOLL_CTL_DEL, c->backend_fd, NULL);
 	}
-	if (c->prev) c->prev->next = c->next;
-	else b->conns = c->next;
+	if (c->prev)
+		c->prev->next = c->next;
+	else
+		b->conns = c->next;
 	if (c->next) c->next->prev = c->prev;
 	c->prev = c->next = NULL;
 	c->dead_next = b->dead;
@@ -347,7 +350,8 @@ static void eb_drive_http80(eb_conn *c) {
 	if (c->closing) return;
 	if (c->http_resp_len == 0) {
 		while (c->http_req_len < EB_HTTP_REQ_CAP - 1) {
-			ssize_t n = recv(c->client_fd, c->http_req + c->http_req_len, EB_HTTP_REQ_CAP - 1 - c->http_req_len, MSG_DONTWAIT);
+			ssize_t n = recv(c->client_fd, c->http_req + c->http_req_len, EB_HTTP_REQ_CAP - 1 - c->http_req_len,
+			                 MSG_DONTWAIT);
 			if (n > 0) {
 				c->http_req_len += (size_t)n;
 				c->http_req[c->http_req_len] = '\0';
@@ -565,8 +569,8 @@ hw_tls_edge_bridge *hw_tls_edge_bridge_start(const hw_tls_edge_bridge_config *cf
 	}
 	if (pthread_create(&b->thread, NULL, eb_thread_main, b) != 0) goto fail;
 	b->thread_started = 1;
-	HW_INFO("edge", "tls_edge_bridge listening: http=%u https=%u -> backend=127.0.0.1:%u",
-	        b->bound_http_port, b->bound_https_port, cfg->backend_port);
+	HW_INFO("edge", "tls_edge_bridge listening: http=%u https=%u -> backend=127.0.0.1:%u", b->bound_http_port,
+	        b->bound_https_port, cfg->backend_port);
 	return b;
 
 fail:

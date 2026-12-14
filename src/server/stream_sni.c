@@ -282,8 +282,10 @@ static void conn_close(hw_stream_sni *s, sni_conn *c) {
 		close(c->upstream_fd);
 		c->upstream_fd = -1;
 	}
-	if (c->prev) c->prev->next = c->next;
-	else s->conns_head = c->next;
+	if (c->prev)
+		c->prev->next = c->next;
+	else
+		s->conns_head = c->next;
 	if (c->next) c->next->prev = c->prev;
 	c->prev = NULL;
 	c->next = NULL;
@@ -602,8 +604,10 @@ static void *stream_sni_thread(void *arg) {
 			if (c->state == SNI_STATE_PEEKING) {
 				conn_on_peek(s, c);
 			} else if (c->state == SNI_STATE_CONNECTING) {
-				if (ref->kind == SNI_FD_UPSTREAM) conn_on_connect_done(s, c);
-				else if (events[i].events & (EPOLLHUP | EPOLLRDHUP)) conn_close(s, c);
+				if (ref->kind == SNI_FD_UPSTREAM)
+					conn_on_connect_done(s, c);
+				else if (events[i].events & (EPOLLHUP | EPOLLRDHUP))
+					conn_close(s, c);
 			} else {
 				conn_on_relay(s, c);
 			}

@@ -19,10 +19,10 @@ typedef struct hw_tls_edge_bridge hw_tls_edge_bridge;
 
 typedef struct hw_tls_edge_bridge_config {
 	char bind_host[64];
-	uint16_t http_port;     // 0 = disabled (typically 80)
-	uint16_t https_port;    // 0 = disabled (typically 443)
-	uint16_t backend_port;  // local holyWisp plain-HTTP/Wisp port (e.g. 6001)
-	hw_tls_tcp_ctx *tls_ctx; // non-owning; required if https_port > 0
+	uint16_t http_port;       // 0 = disabled (typically 80)
+	uint16_t https_port;      // 0 = disabled (typically 443)
+	uint16_t backend_port;    // local holyWisp plain-HTTP/Wisp port (e.g. 6001)
+	hw_tls_tcp_ctx *tls_ctx;  // non-owning; required if https_port > 0
 	hw_edge_dispatcher *disp; // non-owning; optional for http_port > 0
 } hw_tls_edge_bridge_config;
 

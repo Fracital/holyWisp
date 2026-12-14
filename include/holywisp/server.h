@@ -267,11 +267,11 @@ typedef struct hw_server_config {
 	char site_configs[HW_MAX_SITES][256];
 	int site_config_count;
 	char site_dir[256];
-	char nginx_config[256];      // OpenResty/Nginx-style config file (http/server/upstream/wisp/site/redis_ssl)
-	uint16_t http_port;          // Optional TCP HTTP listener (typically 80: ACME HTTP-01 + 301 HTTPS redirect)
-	uint16_t https_port;         // Optional TCP HTTPS TLS 1.2/1.3 listener (typically 443: SNI via redis_ssl)
-	uint16_t stream_sni_port;    // Optional TCP SNI passthrough splitter (typically 8080: mcnode/blockshooter)
-	char stream_sni_default[128]; // Default host:port for stream_sni_port (e.g. "172.16.5.48:8080")
+	char nginx_config[256];         // OpenResty/Nginx-style config file (http/server/upstream/wisp/site/redis_ssl)
+	uint16_t http_port;             // Optional TCP HTTP listener (typically 80: ACME HTTP-01 + 301 HTTPS redirect)
+	uint16_t https_port;            // Optional TCP HTTPS TLS 1.2/1.3 listener (typically 443: SNI via redis_ssl)
+	uint16_t stream_sni_port;       // Optional TCP SNI passthrough splitter (typically 8080: mcnode/blockshooter)
+	char stream_sni_default[128];   // Default host:port for stream_sni_port (e.g. "172.16.5.48:8080")
 	char stream_sni_routes[8][192]; // Repeatable "sni=host:port" entries for stream_sni_port
 	int stream_sni_route_count;
 } hw_server_config;

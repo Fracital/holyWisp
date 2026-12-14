@@ -7,11 +7,11 @@
 
 #include "redis_cert.h"
 
+#include <openssl/ssl.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/types.h>
 
-#include <openssl/ssl.h>
+#include <sys/types.h>
 
 typedef struct hw_tls_tcp_config {
 	const char *cert_file;         // optional PEM cert chain for default SSL_CTX
