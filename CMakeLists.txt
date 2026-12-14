@@ -198,11 +198,15 @@ add_library(holywisp-server STATIC
   src/server/asset_cache.c
   src/server/auth.c
   src/server/bake.c
+  src/server/byod_router.c
   src/server/config.c
+  src/server/dev_hmr.c
   src/server/dos_shield.c
+  src/server/git_sync.c
   src/server/knet_bridge.c
   src/server/nginx_conf.c
   src/server/redis_cert.c
+  src/server/rproxy.c
   src/server/upstream.c
   src/server/vlan.c
   src/server/conn.c
@@ -313,9 +317,11 @@ if(HW_BUILD_TESTS)
   hw_test(test_config)
   hw_test(test_site)
   hw_test(test_edge_defense)
+  hw_test(test_git_sync_byod)
   hw_test(test_knet_bridge)
   hw_test(test_nginx_conf)
   hw_test(test_redis_cert)
+  hw_test(test_rproxy)
   # Loads the shipped configs, which live at the repo root.
   set_tests_properties(test_config PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   # holywisp --check-config, the binary itself: the shipped configs would start, and a rule across

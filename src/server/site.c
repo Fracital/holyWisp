@@ -263,6 +263,22 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 		snprintf(site->error_404, sizeof(site->error_404), "%s", val);
 		return 0;
 	}
+	if (!strcmp(key, "cloaks-dir")) {
+		if (strlen(val) >= sizeof(site->cloaks_dir)) {
+			snprintf(err, err_cap, "cloaks-dir path too long");
+			return -1;
+		}
+		snprintf(site->cloaks_dir, sizeof(site->cloaks_dir), "%s", val);
+		return 0;
+	}
+	if (!strcmp(key, "deny-glob")) {
+		if (site->deny_glob_count >= HW_SITE_MAX_DENY || strlen(val) >= sizeof(site->deny_globs[0])) {
+			snprintf(err, err_cap, "too many or too long deny-glob entries");
+			return -1;
+		}
+		snprintf(site->deny_globs[site->deny_glob_count++], sizeof(site->deny_globs[0]), "%s", val);
+		return 0;
+	}
 	if (!strcmp(key, "header")) {
 		if (site->header_count >= HW_SITE_MAX_HEADERS) {
 			snprintf(err, err_cap, "too many custom headers (max %d)", HW_SITE_MAX_HEADERS);
@@ -762,6 +778,15 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 
 	char clean[512];
 	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
+
+	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem.
+	for (int i = 0; i < site->deny_glob_count; i++) {
+		if (hw_site_glob_match(site->deny_globs[i], clean)) {
+			out->status = 404;
+			out->fd = -1;
+			return 0;
+		}
+	}
 
 	char sub_real[PATH_MAX];
 	const char *root = site->root;

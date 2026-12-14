@@ -1,0 +1,74 @@
+/*
+ * server/git_sync.h - zero-rate-limit Git repository sync and auto-updater.
+ *
+ * Uses `git ls-remote --heads` over smart HTTP/SSH to check the 40-character HEAD commit SHA
+ * without touching the GitHub REST API, clones/fetches shallow updates via fork/execvp, verifies
+ * GitHub HMAC-SHA256 webhooks in constant time, and invokes `hw_bake_run()` when a manifest is
+ * configured. Safe to call from any thread.
+ */
+#ifndef HOLYWISP_SERVER_GIT_SYNC_H
+#define HOLYWISP_SERVER_GIT_SYNC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define HW_GIT_SHA_LEN 40
+
+typedef struct hw_git_repo_config {
+	char url[512];
+	char branch[128];         // default "main"
+	char local_dir[512];      // local checkout directory
+	char manifest_path[512];  // optional; if non-empty, hw_bake_run() is invoked on update
+	uint32_t poll_interval_s; // background poll interval in seconds (default 60)
+	uint32_t cmd_timeout_s;   // per-git-command timeout in seconds (default 60)
+	char webhook_secret[256]; // optional GitHub webhook HMAC-SHA256 secret
+} hw_git_repo_config;
+
+enum hw_git_sync_result {
+	HW_GIT_SYNC_ERR = -1,
+	HW_GIT_SYNC_UNCHANGED = 0,
+	HW_GIT_SYNC_UPDATED = 1
+};
+
+typedef struct hw_git_sync hw_git_sync;
+
+void hw_git_repo_config_defaults(hw_git_repo_config *cfg);
+
+// Strict input validators rejecting leading '-' option injection, control chars, and whitespace.
+// Return 1 if valid, 0 if invalid.
+int hw_git_validate_url(const char *url);
+int hw_git_validate_branch(const char *branch);
+int hw_git_validate_path(const char *path);
+
+// Constant-time GitHub webhook HMAC-SHA256 verifier.
+// Checks `sig_header` ("sha256=<64hex>") against HMAC-SHA256(secret, body[0..body_len)).
+// Returns 1 if valid, 0 otherwise.
+int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len, const char *sig_header);
+
+// Fetch the remote HEAD commit SHA for `branch` via `git ls-remote --heads -- <url> refs/heads/<branch>`.
+// Writes the 40-char lowercase hex SHA plus NUL into `sha_out`.
+// Returns 0 on success, -1 on error (with message in `err`).
+int hw_git_ls_remote(const char *url, const char *branch, uint32_t timeout_s, char sha_out[HW_GIT_SHA_LEN + 1],
+                     char *err, size_t err_cap);
+
+// Create/destroy a repo sync controller. Returns NULL if config validation fails or on OOM.
+hw_git_sync *hw_git_sync_new(const hw_git_repo_config *cfg);
+void hw_git_sync_free(hw_git_sync *s);
+
+// Check remote HEAD and clone/fetch + bake if changed (or if `force` is non-zero).
+// Thread-safe. Returns HW_GIT_SYNC_UPDATED (1), HW_GIT_SYNC_UNCHANGED (0), or HW_GIT_SYNC_ERR (-1).
+int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap);
+
+// Verify a GitHub webhook signature against cfg.webhook_secret and run hw_git_sync_check().
+// Returns HW_GIT_SYNC_UPDATED (1), HW_GIT_SYNC_UNCHANGED (0), or HW_GIT_SYNC_ERR (-1).
+int hw_git_sync_webhook(hw_git_sync *s, const void *body, size_t body_len, const char *sig_header, char *err,
+                        size_t err_cap);
+
+// Start/stop the optional background polling thread.
+int hw_git_sync_start(hw_git_sync *s);
+void hw_git_sync_stop(hw_git_sync *s);
+
+// Copy the last synced 40-char commit SHA (or empty string if none) into `sha_out`. Thread-safe.
+void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]);
+
+#endif

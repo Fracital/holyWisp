@@ -1,0 +1,597 @@
+/*
+ * server/git_sync.h implementation: zero-rate-limit Git repo sync and auto-updater.
+ */
+#include "git_sync.h"
+
+#include "holywisp/buf.h"
+#include "holywisp/hw.h"
+#include "holywisp/log.h"
+#include "holywisp/sha256.h"
+#include "holywisp/sys.h"
+
+#include "bake.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#define GIT_DEFAULT_POLL_S    60
+#define GIT_DEFAULT_TIMEOUT_S 60
+#define GIT_OUTPUT_MAX        (256 * 1024)
+
+struct hw_git_sync {
+	hw_git_repo_config cfg;
+	pthread_mutex_t mu;
+	char last_sha[HW_GIT_SHA_LEN + 1];
+	uint64_t last_sync_ms;
+
+	int running;
+	_Atomic int stop;
+	int wake_fds[2];
+	pthread_t thread;
+};
+
+static void set_err(char *err, size_t cap, const char *fmt, ...) HW_PRINTF(3, 4);
+
+static void set_err(char *err, size_t cap, const char *fmt, ...) {
+	if (!err || cap == 0) return;
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(err, cap, fmt, ap);
+	va_end(ap);
+}
+
+// execvp() takes char *const[], though POSIX guarantees it does not modify the strings.
+static char *exec_arg(const char *s) {
+	union {
+		const char *c;
+		char *m;
+	} u = {.c = s};
+	return u.m;
+}
+
+void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
+	if (!cfg) return;
+	memset(cfg, 0, sizeof(*cfg));
+	snprintf(cfg->branch, sizeof(cfg->branch), "%s", "main");
+	cfg->poll_interval_s = GIT_DEFAULT_POLL_S;
+	cfg->cmd_timeout_s = GIT_DEFAULT_TIMEOUT_S;
+}
+
+int hw_git_validate_url(const char *url) {
+	if (!url || !*url) return 0;
+	if (url[0] == '-') return 0; // reject option injection such as --upload-pack=...
+	size_t len = strlen(url);
+	if (len >= 512) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)url[i];
+		if (c <= 0x20 || c >= 0x7f) return 0; // reject control chars, whitespace, non-ASCII
+	}
+	return 1;
+}
+
+int hw_git_validate_branch(const char *branch) {
+	if (!branch || !*branch) return 0;
+	if (branch[0] == '-' || branch[0] == '/' || branch[0] == '.') return 0;
+	size_t len = strlen(branch);
+	if (len >= 128) return 0;
+	if (branch[len - 1] == '/' || branch[len - 1] == '.') return 0;
+	if (len >= 5 && strcmp(branch + len - 5, ".lock") == 0) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)branch[i];
+		if (c <= 0x20 || c >= 0x7f) return 0;
+		if (c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\') return 0;
+		if (c == '.' && i + 1 < len && branch[i + 1] == '.') return 0;
+		if (c == '/' && i + 1 < len && branch[i + 1] == '/') return 0;
+		if (c == '@' && i + 1 < len && branch[i + 1] == '{') return 0;
+	}
+	return 1;
+}
+
+int hw_git_validate_path(const char *path) {
+	if (!path || !*path) return 0;
+	if (path[0] == '-') return 0;
+	size_t len = strlen(path);
+	if (len >= 512) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)path[i];
+		if (c < 0x20 || c == 0x7f) return 0;
+	}
+	return 1;
+}
+
+static int hex_nibble(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len, const char *sig_header) {
+	if (!secret || !*secret || !sig_header) return 0;
+	if (!body && body_len > 0) return 0;
+
+	static const char prefix[] = "sha256=";
+	size_t prefix_len = sizeof(prefix) - 1;
+	if (strncmp(sig_header, prefix, prefix_len) != 0) return 0;
+
+	const char *hex = sig_header + prefix_len;
+	if (strlen(hex) != HW_SHA256_LEN * 2) return 0;
+
+	uint8_t got[HW_SHA256_LEN];
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		int hi = hex_nibble(hex[i * 2]);
+		int lo = hex_nibble(hex[i * 2 + 1]);
+		if (hi < 0 || lo < 0) return 0;
+		got[i] = (uint8_t)((hi << 4) | lo);
+	}
+
+	uint8_t expected[HW_SHA256_LEN];
+	hw_hmac_sha256((const uint8_t *)secret, strlen(secret), body ? body : "", body_len, expected);
+
+	uint8_t diff = 0;
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) diff |= (uint8_t)(got[i] ^ expected[i]);
+	return diff == 0 ? 1 : 0;
+}
+
+// Run git with `argv` (no shell), capturing stdout/stderr up to GIT_OUTPUT_MAX bytes with timeout.
+// Returns 0 if child exited with status 0, -1 otherwise.
+static int run_git_cmd(char *const argv[], uint32_t timeout_s, hw_buf *stdout_out, char *err, size_t err_cap) {
+	int out_pipe[2] = {-1, -1};
+	int err_pipe[2] = {-1, -1};
+	if (pipe(out_pipe) != 0) {
+		set_err(err, err_cap, "pipe(stdout): %s", strerror(errno));
+		return -1;
+	}
+	if (pipe(err_pipe) != 0) {
+		close(out_pipe[0]);
+		close(out_pipe[1]);
+		set_err(err, err_cap, "pipe(stderr): %s", strerror(errno));
+		return -1;
+	}
+
+	hw_set_cloexec(out_pipe[0]);
+	hw_set_cloexec(out_pipe[1]);
+	hw_set_cloexec(err_pipe[0]);
+	hw_set_cloexec(err_pipe[1]);
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		set_err(err, err_cap, "fork: %s", strerror(errno));
+		close(out_pipe[0]);
+		close(out_pipe[1]);
+		close(err_pipe[0]);
+		close(err_pipe[1]);
+		return -1;
+	}
+
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_RDONLY);
+		if (devnull >= 0) {
+			dup2(devnull, STDIN_FILENO);
+			if (devnull > STDERR_FILENO) close(devnull);
+		}
+		dup2(out_pipe[1], STDOUT_FILENO);
+		dup2(err_pipe[1], STDERR_FILENO);
+		close(out_pipe[0]);
+		close(out_pipe[1]);
+		close(err_pipe[0]);
+		close(err_pipe[1]);
+
+		// Never hang waiting for interactive credentials.
+		setenv("GIT_TERMINAL_PROMPT", "0", 1);
+		execvp("git", argv);
+		_exit(127);
+	}
+
+	close(out_pipe[1]);
+	close(err_pipe[1]);
+	hw_set_nonblock(out_pipe[0]);
+	hw_set_nonblock(err_pipe[0]);
+
+	hw_buf stderr_buf;
+	hw_buf_init(&stderr_buf);
+
+	uint64_t deadline = hw_now_ms() + (uint64_t)(timeout_s ? timeout_s : GIT_DEFAULT_TIMEOUT_S) * 1000ULL;
+	int out_open = 1;
+	int err_open = 1;
+	int timed_out = 0;
+
+	while (out_open || err_open) {
+		uint64_t now = hw_now_ms();
+		if (now >= deadline) {
+			timed_out = 1;
+			break;
+		}
+		int wait_ms = (int)HW_MIN(deadline - now, 1000ULL);
+		struct pollfd pfds[2];
+		nfds_t nfds = 0;
+		int out_idx = -1;
+		int err_idx = -1;
+		if (out_open) {
+			out_idx = (int)nfds;
+			pfds[nfds].fd = out_pipe[0];
+			pfds[nfds].events = POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
+		if (err_open) {
+			err_idx = (int)nfds;
+			pfds[nfds].fd = err_pipe[0];
+			pfds[nfds].events = POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
+
+		int pr = poll(pfds, nfds, wait_ms);
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (pr == 0) continue;
+
+		char tmp[4096];
+		if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+			for (;;) {
+				ssize_t n = read(out_pipe[0], tmp, sizeof(tmp));
+				if (n > 0) {
+					if (stdout_out && stdout_out->len < GIT_OUTPUT_MAX) {
+						size_t keep = HW_MIN((size_t)n, GIT_OUTPUT_MAX - stdout_out->len);
+						hw_buf_append(stdout_out, tmp, keep);
+					}
+				} else if (n == 0) {
+					out_open = 0;
+					break;
+				} else {
+					if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+					if (errno == EINTR) continue;
+					out_open = 0;
+					break;
+				}
+			}
+		}
+		if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+			for (;;) {
+				ssize_t n = read(err_pipe[0], tmp, sizeof(tmp));
+				if (n > 0) {
+					if (stderr_buf.len < 4096) {
+						size_t keep = HW_MIN((size_t)n, 4096 - stderr_buf.len);
+						hw_buf_append(&stderr_buf, tmp, keep);
+					}
+				} else if (n == 0) {
+					err_open = 0;
+					break;
+				} else {
+					if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+					if (errno == EINTR) continue;
+					err_open = 0;
+					break;
+				}
+			}
+		}
+	}
+
+	close(out_pipe[0]);
+	close(err_pipe[0]);
+
+	if (timed_out) kill(pid, SIGKILL);
+
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR) break;
+	}
+
+	if (timed_out) {
+		hw_buf_free(&stderr_buf);
+		set_err(err, err_cap, "git %s timed out after %us", argv[1] ? argv[1] : "",
+		        timeout_s ? timeout_s : GIT_DEFAULT_TIMEOUT_S);
+		return -1;
+	}
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		// Trim trailing whitespace from stderr for a cleaner error message.
+		while (stderr_buf.len > 0 &&
+		       (stderr_buf.data[stderr_buf.len - 1] == '\n' || stderr_buf.data[stderr_buf.len - 1] == '\r' ||
+		        stderr_buf.data[stderr_buf.len - 1] == ' ')) {
+			stderr_buf.len--;
+		}
+		if (stderr_buf.len > 0) {
+			set_err(err, err_cap, "git %s failed (status %d): %.*s", argv[1] ? argv[1] : "",
+			        WIFEXITED(status) ? WEXITSTATUS(status) : -1, (int)stderr_buf.len, (const char *)stderr_buf.data);
+		} else {
+			set_err(err, err_cap, "git %s failed (status %d)", argv[1] ? argv[1] : "",
+			        WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+		}
+		hw_buf_free(&stderr_buf);
+		return -1;
+	}
+
+	hw_buf_free(&stderr_buf);
+	return 0;
+}
+
+static int parse_ls_remote_sha(const char *out, size_t out_len, const char *branch, char sha_out[HW_GIT_SHA_LEN + 1]) {
+	char want_ref[256];
+	int wn = snprintf(want_ref, sizeof(want_ref), "refs/heads/%s", branch);
+	if (wn <= 0 || (size_t)wn >= sizeof(want_ref)) return -1;
+
+	size_t pos = 0;
+	while (pos < out_len) {
+		size_t line_start = pos;
+		while (pos < out_len && out[pos] != '\n') pos++;
+		size_t line_len = pos - line_start;
+		if (pos < out_len && out[pos] == '\n') pos++;
+		if (line_len > 0 && out[line_start + line_len - 1] == '\r') line_len--;
+
+		// Format: "<40 hex>\trefs/heads/<branch>"
+		if (line_len < HW_GIT_SHA_LEN + 2) continue;
+		const char *line = out + line_start;
+		if (line[HW_GIT_SHA_LEN] != '\t' && line[HW_GIT_SHA_LEN] != ' ') continue;
+
+		const char *ref = line + HW_GIT_SHA_LEN + 1;
+		size_t ref_len = line_len - (HW_GIT_SHA_LEN + 1);
+		if (ref_len != (size_t)wn || memcmp(ref, want_ref, ref_len) != 0) continue;
+
+		int ok = 1;
+		for (size_t i = 0; i < HW_GIT_SHA_LEN; i++) {
+			if (hex_nibble(line[i]) < 0) {
+				ok = 0;
+				break;
+			}
+			sha_out[i] = (char)tolower((unsigned char)line[i]);
+		}
+		if (ok) {
+			sha_out[HW_GIT_SHA_LEN] = '\0';
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int hw_git_ls_remote(const char *url, const char *branch, uint32_t timeout_s, char sha_out[HW_GIT_SHA_LEN + 1],
+                     char *err, size_t err_cap) {
+	if (!sha_out) {
+		set_err(err, err_cap, "sha_out is NULL");
+		return -1;
+	}
+	if (!hw_git_validate_url(url)) {
+		set_err(err, err_cap, "invalid git url");
+		return -1;
+	}
+	if (!hw_git_validate_branch(branch)) {
+		set_err(err, err_cap, "invalid git branch");
+		return -1;
+	}
+
+	char ref_arg[256];
+	int rn = snprintf(ref_arg, sizeof(ref_arg), "refs/heads/%s", branch);
+	if (rn <= 0 || (size_t)rn >= sizeof(ref_arg)) {
+		set_err(err, err_cap, "branch name too long");
+		return -1;
+	}
+
+	char *argv[] = {
+	    exec_arg("git"), exec_arg("ls-remote"), exec_arg("--heads"), exec_arg("--"), exec_arg(url), ref_arg, NULL,
+	};
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (run_git_cmd(argv, timeout_s, &out, err, err_cap) != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+
+	int rc = parse_ls_remote_sha((const char *)out.data, out.len, branch, sha_out);
+	hw_buf_free(&out);
+	if (rc != 0) {
+		set_err(err, err_cap, "branch '%s' not found in ls-remote output", branch);
+		return -1;
+	}
+	return 0;
+}
+
+hw_git_sync *hw_git_sync_new(const hw_git_repo_config *cfg) {
+	if (!cfg) return NULL;
+	if (!hw_git_validate_url(cfg->url)) return NULL;
+	if (!hw_git_validate_branch(cfg->branch)) return NULL;
+	if (!hw_git_validate_path(cfg->local_dir)) return NULL;
+	if (cfg->manifest_path[0] != '\0' && !hw_git_validate_path(cfg->manifest_path)) return NULL;
+
+	hw_git_sync *s = calloc(1, sizeof(*s));
+	if (!s) return NULL;
+	s->cfg = *cfg;
+	if (s->cfg.poll_interval_s == 0) s->cfg.poll_interval_s = GIT_DEFAULT_POLL_S;
+	if (s->cfg.cmd_timeout_s == 0) s->cfg.cmd_timeout_s = GIT_DEFAULT_TIMEOUT_S;
+	s->wake_fds[0] = -1;
+	s->wake_fds[1] = -1;
+	pthread_mutex_init(&s->mu, NULL);
+	return s;
+}
+
+void hw_git_sync_free(hw_git_sync *s) {
+	if (!s) return;
+	hw_git_sync_stop(s);
+	pthread_mutex_destroy(&s->mu);
+	free(s);
+}
+
+static int dir_has_git(const char *local_dir) {
+	char git_dir[600];
+	int n = snprintf(git_dir, sizeof(git_dir), "%s/.git", local_dir);
+	if (n <= 0 || (size_t)n >= sizeof(git_dir)) return 0;
+	struct stat st;
+	return stat(git_dir, &st) == 0;
+}
+
+int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
+	if (!s) {
+		set_err(err, err_cap, "git_sync handle is NULL");
+		return HW_GIT_SYNC_ERR;
+	}
+
+	pthread_mutex_lock(&s->mu);
+
+	char remote_sha[HW_GIT_SHA_LEN + 1];
+	if (hw_git_ls_remote(s->cfg.url, s->cfg.branch, s->cfg.cmd_timeout_s, remote_sha, err, err_cap) != 0) {
+		pthread_mutex_unlock(&s->mu);
+		return HW_GIT_SYNC_ERR;
+	}
+
+	if (!force && s->last_sha[0] != '\0' && strcmp(remote_sha, s->last_sha) == 0) {
+		pthread_mutex_unlock(&s->mu);
+		return HW_GIT_SYNC_UNCHANGED;
+	}
+
+	if (!dir_has_git(s->cfg.local_dir)) {
+		char *clone_argv[] = {
+		    exec_arg("git"),
+		    exec_arg("clone"),
+		    exec_arg("--depth"),
+		    exec_arg("1"),
+		    exec_arg("--branch"),
+		    exec_arg(s->cfg.branch),
+		    exec_arg("--"),
+		    exec_arg(s->cfg.url),
+		    exec_arg(s->cfg.local_dir),
+		    NULL,
+		};
+		if (run_git_cmd(clone_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
+			pthread_mutex_unlock(&s->mu);
+			return HW_GIT_SYNC_ERR;
+		}
+	} else {
+		char *fetch_argv[] = {
+		    exec_arg("git"),         exec_arg("-C"), exec_arg(s->cfg.local_dir), exec_arg("fetch"),
+		    exec_arg("--depth"),     exec_arg("1"),  exec_arg("origin"),         exec_arg("--"),
+		    exec_arg(s->cfg.branch), NULL,
+		};
+		if (run_git_cmd(fetch_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
+			pthread_mutex_unlock(&s->mu);
+			return HW_GIT_SYNC_ERR;
+		}
+
+		char *reset_argv[] = {
+		    exec_arg("git"),        exec_arg("-C"), exec_arg(s->cfg.local_dir), exec_arg("reset"), exec_arg("--hard"),
+		    exec_arg("FETCH_HEAD"), NULL,
+		};
+		if (run_git_cmd(reset_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
+			pthread_mutex_unlock(&s->mu);
+			return HW_GIT_SYNC_ERR;
+		}
+	}
+
+	if (s->cfg.manifest_path[0] != '\0') {
+		if (hw_bake_run(s->cfg.manifest_path, err, err_cap) != 0) {
+			pthread_mutex_unlock(&s->mu);
+			return HW_GIT_SYNC_ERR;
+		}
+	}
+
+	memcpy(s->last_sha, remote_sha, HW_GIT_SHA_LEN + 1);
+	s->last_sync_ms = hw_now_ms();
+	pthread_mutex_unlock(&s->mu);
+	return HW_GIT_SYNC_UPDATED;
+}
+
+int hw_git_sync_webhook(hw_git_sync *s, const void *body, size_t body_len, const char *sig_header, char *err,
+                        size_t err_cap) {
+	if (!s) {
+		set_err(err, err_cap, "git_sync handle is NULL");
+		return HW_GIT_SYNC_ERR;
+	}
+	if (!hw_git_verify_webhook(s->cfg.webhook_secret, body, body_len, sig_header)) {
+		set_err(err, err_cap, "invalid webhook signature");
+		return HW_GIT_SYNC_ERR;
+	}
+	return hw_git_sync_check(s, 0, err, err_cap);
+}
+
+static void *git_sync_poll_thread(void *arg) {
+	hw_git_sync *s = arg;
+	void *stack = hw_sys_thread_begin("hw-gitsync");
+
+	while (!atomic_load_explicit(&s->stop, memory_order_acquire)) {
+		char err[256] = {0};
+		int rc = hw_git_sync_check(s, 0, err, sizeof(err));
+		if (rc == HW_GIT_SYNC_UPDATED) {
+			char sha[HW_GIT_SHA_LEN + 1];
+			hw_git_sync_last_sha(s, sha);
+			hw_log(HW_LOG_INFO, "git_sync: updated %s (%s) to %.12s", s->cfg.url, s->cfg.branch, sha);
+		} else if (rc == HW_GIT_SYNC_ERR) {
+			hw_log(HW_LOG_WARN, "git_sync: sync failed for %s: %s", s->cfg.url, err);
+		}
+
+		struct pollfd pfd;
+		pfd.fd = s->wake_fds[0];
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		int wait_ms = (int)HW_MIN((uint64_t)s->cfg.poll_interval_s * 1000ULL, 2147483647ULL);
+		int pr = poll(&pfd, 1, wait_ms);
+		if (pr > 0 && (pfd.revents & POLLIN)) {
+			char drain[64];
+			while (read(s->wake_fds[0], drain, sizeof(drain)) > 0) {
+			}
+		}
+	}
+
+	hw_sys_thread_end(stack);
+	return NULL;
+}
+
+int hw_git_sync_start(hw_git_sync *s) {
+	if (!s) return -1;
+	if (s->running) return 0;
+	if (pipe(s->wake_fds) != 0) return -1;
+	hw_set_cloexec(s->wake_fds[0]);
+	hw_set_cloexec(s->wake_fds[1]);
+	hw_set_nonblock(s->wake_fds[0]);
+	hw_set_nonblock(s->wake_fds[1]);
+
+	atomic_store_explicit(&s->stop, 0, memory_order_release);
+	if (pthread_create(&s->thread, NULL, git_sync_poll_thread, s) != 0) {
+		close(s->wake_fds[0]);
+		close(s->wake_fds[1]);
+		s->wake_fds[0] = -1;
+		s->wake_fds[1] = -1;
+		return -1;
+	}
+	s->running = 1;
+	return 0;
+}
+
+void hw_git_sync_stop(hw_git_sync *s) {
+	if (!s || !s->running) return;
+	atomic_store_explicit(&s->stop, 1, memory_order_release);
+	char b = 1;
+	if (s->wake_fds[1] >= 0) {
+		ssize_t ignored = write(s->wake_fds[1], &b, 1);
+		(void)ignored;
+	}
+	pthread_join(s->thread, NULL);
+	s->running = 0;
+	if (s->wake_fds[0] >= 0) close(s->wake_fds[0]);
+	if (s->wake_fds[1] >= 0) close(s->wake_fds[1]);
+	s->wake_fds[0] = -1;
+	s->wake_fds[1] = -1;
+}
+
+void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]) {
+	if (!sha_out) return;
+	sha_out[0] = '\0';
+	if (!s) return;
+	pthread_mutex_lock(&s->mu);
+	memcpy(sha_out, s->last_sha, HW_GIT_SHA_LEN + 1);
+	pthread_mutex_unlock(&s->mu);
+}

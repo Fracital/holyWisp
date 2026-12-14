@@ -14,6 +14,7 @@
 
 #define HW_SITE_MAX_ROUTES  64
 #define HW_SITE_MAX_HEADERS 32
+#define HW_SITE_MAX_DENY    16
 
 enum hw_site_mode {
 	HW_SITE_AUTO = 0,
@@ -74,6 +75,9 @@ typedef struct hw_site {
 	hw_site_header headers[HW_SITE_MAX_HEADERS];
 	int header_count;
 	char error_404[256];
+	char cloaks_dir[512]; // optional per-host decoy directory (<cloaks_dir>/<host>/dist)
+	char deny_globs[HW_SITE_MAX_DENY][128];
+	int deny_glob_count;
 	// Optional transparent HTTP domains declared by this app manifest.
 	hw_hostlist transparent_domains;
 	// Declarative prebake pipeline fields (consumed by `holywisp bake`).

@@ -1,0 +1,82 @@
+/*
+ * server/rproxy.h - non-blocking HTTP/1.1 and WebSocket/HMR reverse proxy session.
+ *
+ * Runs on a single worker's hw_loop. Connects to a backend selected from an hw_upstream_pool
+ * (reusing idle sockets from an optional hw_up_keepalive_pool, with passive failover retries on
+ * connect errors before any response byte is sent), formats the upstream HTTP/1.1 request via
+ * hw_upstream_format_request(), streams request and response bodies with low-latency backpressure
+ * (proxy_buffering off), switches to raw bidirectional pass-through on HTTP 101 Switching
+ * Protocols, and returns clean idle upstream sockets to the keepalive pool on completion.
+ *
+ * Ownership: the caller owns client_fd (hw_rproxy registers it on loop while active and detaches
+ * it before invoking on_done or in hw_rproxy_abort/free, but never calls close(client_fd)).
+ */
+#ifndef HOLYWISP_SERVER_RPROXY_H
+#define HOLYWISP_SERVER_RPROXY_H
+
+#include "holywisp/loop.h"
+#include "holywisp/ws.h"
+
+#include "upstream.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define HW_RPROXY_DEFAULT_MAX_BODY   (64ULL * 1024ULL * 1024ULL) // 64 MiB
+#define HW_RPROXY_DEFAULT_CONNECT_MS 5000ULL
+#define HW_RPROXY_DEFAULT_READ_MS    60000ULL
+#define HW_RPROXY_DEFAULT_WRITE_MS   60000ULL
+#define HW_RPROXY_DEFAULT_BUF_HIGH   (64U * 1024U) // 64 KiB backpressure watermark (proxy_buffering off)
+
+typedef struct hw_rproxy hw_rproxy;
+
+// Invoked once on the loop thread when the proxy session finishes or fails.
+// All fds and timers owned by rp are already detached before this callback runs, so the caller
+// may call hw_rproxy_free(rp) directly inside on_done.
+// `status` is 0 on clean completion (response forwarded, synthetic HTTP error sent, or upgraded
+// tunnel closed cleanly), or a negative HW_ERR_* code on mid-stream I/O/timeout failure.
+typedef void (*hw_rproxy_done_cb)(hw_rproxy *rp, int status, void *ud);
+
+typedef struct hw_rproxy_opts {
+	hw_loop *loop;
+	hw_upstream_pool *pool;        // upstream backend pool (must outlive session)
+	hw_up_keepalive_pool *ka_pool; // optional per-worker idle keepalive pool (may be NULL)
+	int client_fd;                 // non-blocking client socket; caller retains close() ownership
+	const hw_http_request *req;    // parsed HTTP/1.1 request head
+	const uint8_t *initial_body;   // optional body/ws bytes already read past request head
+	size_t initial_body_len;
+	const char *upstream_path; // optional rewritten request target (NULL = use req->path)
+	const char *client_ip;     // verified client IP for X-Real-IP / X-Forwarded-For / IP-hash LB
+	const char *scheme;        // "http" or "https" (NULL = "http")
+	const hw_proxy_header *set_headers;
+	int set_header_count;
+	uint64_t max_body_size;      // 0 = HW_RPROXY_DEFAULT_MAX_BODY (64 MiB)
+	uint64_t connect_timeout_ms; // 0 = HW_RPROXY_DEFAULT_CONNECT_MS
+	uint64_t read_timeout_ms;    // 0 = HW_RPROXY_DEFAULT_READ_MS
+	uint64_t write_timeout_ms;   // 0 = HW_RPROXY_DEFAULT_WRITE_MS
+	size_t buf_high_water;       // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
+	int max_retries;             // 0 = auto (pool->backend_count, capped at 4)
+	int disable_keepalive;       // 1 = send Connection: close upstream and never park fd
+	hw_rproxy_done_cb on_done;
+	void *ud;
+} hw_rproxy_opts;
+
+// Start a non-blocking reverse proxy session on opts->loop.
+// Returns the session handle on success, or NULL on invalid arguments or allocation failure.
+// on_done is never invoked synchronously before hw_rproxy_start returns.
+hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts);
+
+// Immediately tear down all loop watchers, timers, and upstream sockets without invoking on_done.
+void hw_rproxy_abort(hw_rproxy *rp);
+
+// Abort if still active and release all memory owned by rp. Safe with NULL.
+void hw_rproxy_free(hw_rproxy *rp);
+
+// Session inspection helpers (valid until hw_rproxy_free).
+int hw_rproxy_status_code(const hw_rproxy *rp);
+int hw_rproxy_upgraded(const hw_rproxy *rp);
+uint64_t hw_rproxy_bytes_in(const hw_rproxy *rp);
+uint64_t hw_rproxy_bytes_out(const hw_rproxy *rp);
+int hw_rproxy_retries(const hw_rproxy *rp);
+
+#endif
