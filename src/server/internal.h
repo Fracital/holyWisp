@@ -443,6 +443,13 @@ struct hw_server {
 	hw_policy *policy_cur;
 	struct hw_site_table *sites_cur;
 	hw_upstream_table *upstreams_cur;
+	struct hw_cert_cache *edge_cert_cache;
+	struct hw_byod_router *edge_byod;
+	struct hw_cdn_cache *edge_cdn;
+	struct hw_tls_tcp_ctx *edge_tls_ctx;
+	struct hw_edge_dispatcher *edge_disp;
+	struct hw_tls_edge_bridge *edge_bridge;
+	struct hw_stream_sni *edge_stream_sni;
 	_Atomic int reload_req;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;

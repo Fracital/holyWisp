@@ -1,0 +1,981 @@
+/*
+ * server/tls_tcp.h implementation: non-blocking OpenSSL 3.5 TCP TLS 1.2/1.3 listener context
+ * with thread-safe LRU per-SNI SSL_CTX cache backed by Redis / hw_cert_cache, plus client TLS.
+ */
+#include "tls_tcp.h"
+
+#include "holywisp/ecc.h"
+#include "holywisp/hw.h"
+#include "holywisp/log.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/param_build.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+
+#define TLS_TCP_TAG "tls-tcp"
+
+typedef struct sni_ctx_entry {
+	char sni[256];
+	SSL_CTX *ssl_ctx; // NULL for negative-cache entry
+	uint64_t expires_at_ms;
+	struct sni_ctx_entry *lru_prev;
+	struct sni_ctx_entry *lru_next;
+	struct sni_ctx_entry *hash_next;
+} sni_ctx_entry;
+
+struct hw_tls_tcp_ctx {
+	SSL_CTX *default_ctx;
+	SSL_CTX *client_ctx;
+	hw_cert_cache *cert_cache;
+	hw_redis *redis;
+	char redis_key_pattern[128];
+	size_t sni_cache_max;
+	uint32_t sni_cache_ttl_s;
+	uint32_t sni_neg_ttl_s;
+	int min_proto_version;
+	int client_verify;
+
+	uint8_t alpn_wire[128];
+	size_t alpn_wire_len;
+
+	pthread_mutex_t mu;
+	sni_ctx_entry **buckets;
+	size_t bucket_count;
+	sni_ctx_entry *lru_head;
+	sni_ctx_entry *lru_tail;
+	size_t count;
+};
+
+struct hw_tls_tcp_conn {
+	SSL *ssl;
+	int fd;
+	int is_client;
+	int handshake_done;
+	int want_read;
+	int want_write;
+	char sni[256];
+};
+
+// ---- Helpers ---------------------------------------------------------------------------------
+
+static uint64_t fnv1a_str(const char *s) {
+	uint64_t h = 14695981039346656037ULL;
+	for (; *s; s++) {
+		h ^= (uint8_t)*s;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static size_t next_pow2(size_t n) {
+	size_t p = 16;
+	while (p < n && p < (1u << 20)) p <<= 1;
+	return p;
+}
+
+// Strict RFC 1035/6066 DNS hostname normalization to prevent Redis keyspace injection.
+static int normalize_sni(const char *in, char out[256]) {
+	if (!in || !*in) return -1;
+	size_t n = strlen(in);
+	while (n > 0 && in[n - 1] == '.') n--;
+	if (n == 0 || n >= 254) return -1;
+	size_t label_len = 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char ch = (unsigned char)in[i];
+		if (ch == '.') {
+			if (label_len == 0 || out[i - 1] == '-') return -1;
+			out[i] = '.';
+			label_len = 0;
+		} else if (isalnum(ch) || ch == '-') {
+			if (label_len == 0 && ch == '-') return -1;
+			if (++label_len > 63) return -1;
+			out[i] = (char)tolower(ch);
+		} else {
+			return -1;
+		}
+	}
+	if (label_len == 0 || out[n - 1] == '-') return -1;
+	out[n] = '\0';
+	return 0;
+}
+
+static int format_redis_key(const char *pattern, const char *sni, char *out, size_t cap) {
+	const char *pct = strstr(pattern, "%s");
+	int n;
+	if (pct) {
+		size_t pre = (size_t)(pct - pattern);
+		n = snprintf(out, cap, "%.*s%s%s", (int)pre, pattern, sni, pct + 2);
+	} else {
+		n = snprintf(out, cap, "%s%s", pattern, sni);
+	}
+	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+// Encode a comma-separated ALPN protocol list (e.g. "h2,http/1.1") into TLS wire format.
+static size_t encode_alpn_wire(const char *csv, uint8_t *out, size_t cap) {
+	if (!csv || !*csv) return 0;
+	size_t pos = 0;
+	const char *p = csv;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+		size_t plen = (size_t)(p - start);
+		if (plen == 0 || plen > 255) continue;
+		if (pos + 1 + plen > cap) break;
+		out[pos++] = (uint8_t)plen;
+		memcpy(out + pos, start, plen);
+		pos += plen;
+	}
+	return pos;
+}
+
+static int alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+                          unsigned int inlen, void *arg) {
+	(void)ssl;
+	hw_tls_tcp_ctx *ctx = (hw_tls_tcp_ctx *)arg;
+	if (!ctx || ctx->alpn_wire_len == 0) return SSL_TLSEXT_ERR_NOACK;
+	unsigned char *selected = NULL;
+	unsigned char selected_len = 0;
+	int rc = SSL_select_next_proto(&selected, &selected_len, ctx->alpn_wire, (unsigned int)ctx->alpn_wire_len, in,
+	                               inlen);
+	if (rc != OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_NOACK;
+	*out = selected;
+	*outlen = selected_len;
+	return SSL_TLSEXT_ERR_OK;
+}
+
+// ---- Minimal JSON string extractor for auto-ssl:<domain>:latest ------------------------------
+
+static int hex_val(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+// Extract a top-level string field `key` from a JSON object, unescaping standard JSON escapes.
+// Returns a malloc'd NUL-terminated string (length in *out_len) or NULL if not found.
+static char *json_extract_string(const char *json, size_t len, const char *key, size_t *out_len) {
+	size_t key_len = strlen(key);
+	size_t i = 0;
+	while (i < len) {
+		if (json[i] != '"') {
+			i++;
+			continue;
+		}
+		size_t kstart = i + 1;
+		size_t k = kstart;
+		while (k < len && json[k] != '"') {
+			if (json[k] == '\\' && k + 1 < len) k += 2;
+			else k++;
+		}
+		if (k >= len) return NULL;
+		size_t klen = k - kstart;
+		i = k + 1;
+		while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+		if (i >= len || json[i] != ':') continue;
+		i++;
+		while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+		if (i >= len) return NULL;
+
+		if (klen == key_len && memcmp(json + kstart, key, key_len) == 0) {
+			if (json[i] != '"') return NULL;
+			i++;
+			size_t cap = 256;
+			char *buf = malloc(cap);
+			if (!buf) return NULL;
+			size_t n = 0;
+			while (i < len && json[i] != '"') {
+				if (n + 4 >= cap) {
+					if (cap > (1u << 20)) {
+						free(buf);
+						return NULL;
+					}
+					cap *= 2;
+					char *nb = realloc(buf, cap);
+					if (!nb) {
+						free(buf);
+						return NULL;
+					}
+					buf = nb;
+				}
+				if (json[i] == '\\') {
+					i++;
+					if (i >= len) {
+						free(buf);
+						return NULL;
+					}
+					char esc = json[i++];
+					switch (esc) {
+					case '"': buf[n++] = '"'; break;
+					case '\\': buf[n++] = '\\'; break;
+					case '/': buf[n++] = '/'; break;
+					case 'b': buf[n++] = '\b'; break;
+					case 'f': buf[n++] = '\f'; break;
+					case 'n': buf[n++] = '\n'; break;
+					case 'r': buf[n++] = '\r'; break;
+					case 't': buf[n++] = '\t'; break;
+					case 'u': {
+						if (i + 4 > len) {
+							free(buf);
+							return NULL;
+						}
+						int h0 = hex_val(json[i]);
+						int h1 = hex_val(json[i + 1]);
+						int h2 = hex_val(json[i + 2]);
+						int h3 = hex_val(json[i + 3]);
+						if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) {
+							free(buf);
+							return NULL;
+						}
+						unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+						i += 4;
+						if (cp < 0x80) buf[n++] = (char)cp;
+						else buf[n++] = '?';
+						break;
+					}
+					default:
+						free(buf);
+						return NULL;
+					}
+				} else {
+					buf[n++] = json[i++];
+				}
+			}
+			if (i >= len || json[i] != '"') {
+				free(buf);
+				return NULL;
+			}
+			buf[n] = '\0';
+			*out_len = n;
+			return buf;
+		}
+
+		// Skip non-matching string value cleanly so keys inside strings do not confuse the scan.
+		if (json[i] == '"') {
+			i++;
+			while (i < len && json[i] != '"') {
+				if (json[i] == '\\' && i + 1 < len) i += 2;
+				else i++;
+			}
+			if (i < len) i++;
+		}
+	}
+	return NULL;
+}
+
+// ---- SSL_CTX construction helpers ------------------------------------------------------------
+
+static int configure_server_ssl_ctx(hw_tls_tcp_ctx *ctx, SSL_CTX *sctx) {
+	int min_ver = ctx->min_proto_version ? ctx->min_proto_version : TLS1_2_VERSION;
+	if (!SSL_CTX_set_min_proto_version(sctx, min_ver)) return -1;
+	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+	SSL_CTX_set_mode(sctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+	                           SSL_MODE_RELEASE_BUFFERS);
+	if (ctx->alpn_wire_len > 0) {
+		SSL_CTX_set_alpn_select_cb(sctx, alpn_select_cb, ctx);
+	}
+	return 0;
+}
+
+static int install_selfsigned_fallback(SSL_CTX *sctx, const char *cn) {
+	if (!cn || !*cn) cn = "localhost";
+	EVP_PKEY *pkey = EVP_EC_gen("P-256");
+	if (!pkey) pkey = EVP_RSA_gen(2048);
+	if (!pkey) return -1;
+
+	X509 *x = X509_new();
+	if (!x) {
+		EVP_PKEY_free(pkey);
+		return -1;
+	}
+
+	int ok = 0;
+	if (X509_set_version(x, 2) && ASN1_INTEGER_set(X509_get_serialNumber(x), 1) &&
+	    X509_gmtime_adj(X509_getm_notBefore(x), -3600) &&
+	    X509_gmtime_adj(X509_getm_notAfter(x), 365L * 24L * 3600L) && X509_set_pubkey(x, pkey)) {
+		X509_NAME *name = X509_get_subject_name(x);
+		if (name &&
+		    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) &&
+		    X509_set_issuer_name(x, name) && X509_sign(x, pkey, EVP_sha256()) > 0 &&
+		    SSL_CTX_use_certificate(sctx, x) == 1 && SSL_CTX_use_PrivateKey(sctx, pkey) == 1 &&
+		    SSL_CTX_check_private_key(sctx) == 1) {
+			ok = 1;
+		}
+	}
+
+	X509_free(x);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok ? 0 : -1;
+}
+
+static SSL_CTX *build_ssl_ctx_from_pem(hw_tls_tcp_ctx *ctx, const char *cert_pem, size_t cert_len,
+                                       const char *key_pem, size_t key_len) {
+	if (!cert_pem || cert_len == 0 || cert_len > (size_t)INT_MAX) return NULL;
+	if (!key_pem || key_len == 0 || key_len > (size_t)INT_MAX) return NULL;
+
+	SSL_CTX *sctx = SSL_CTX_new(TLS_server_method());
+	if (!sctx) return NULL;
+	if (configure_server_ssl_ctx(ctx, sctx) != 0) {
+		SSL_CTX_free(sctx);
+		return NULL;
+	}
+
+	BIO *cbio = BIO_new_mem_buf(cert_pem, (int)cert_len);
+	BIO *kbio = BIO_new_mem_buf(key_pem, (int)key_len);
+	if (!cbio || !kbio) {
+		BIO_free(cbio);
+		BIO_free(kbio);
+		SSL_CTX_free(sctx);
+		return NULL;
+	}
+
+	X509 *leaf = PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+	if (!leaf || SSL_CTX_use_certificate(sctx, leaf) != 1) {
+		X509_free(leaf);
+		BIO_free(cbio);
+		BIO_free(kbio);
+		SSL_CTX_free(sctx);
+		ERR_clear_error();
+		return NULL;
+	}
+	X509_free(leaf);
+
+	// Load any intermediate CA certs in the chain.
+	for (;;) {
+		X509 *extra = PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+		if (!extra) break;
+		if (SSL_CTX_add_extra_chain_cert(sctx, extra) != 1) {
+			X509_free(extra);
+			BIO_free(cbio);
+			BIO_free(kbio);
+			SSL_CTX_free(sctx);
+			ERR_clear_error();
+			return NULL;
+		}
+	}
+	ERR_clear_error();
+
+	EVP_PKEY *pkey = PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
+	BIO_free(cbio);
+	BIO_free(kbio);
+	if (!pkey || SSL_CTX_use_PrivateKey(sctx, pkey) != 1 || SSL_CTX_check_private_key(sctx) != 1) {
+		EVP_PKEY_free(pkey);
+		SSL_CTX_free(sctx);
+		ERR_clear_error();
+		return NULL;
+	}
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return sctx;
+}
+
+static SSL_CTX *build_ssl_ctx_from_blob(hw_tls_tcp_ctx *ctx, const char *blob, size_t len) {
+	if (!blob || len == 0) return NULL;
+	size_t off = 0;
+	while (off < len && (blob[off] == ' ' || blob[off] == '\t' || blob[off] == '\r' || blob[off] == '\n')) off++;
+	if (off < len && blob[off] == '{') {
+		static const char *const cert_keys[] = {"fullchain_pem", "cert_pem", "cert", "certificate"};
+		static const char *const key_keys[] = {"privkey_pem", "key_pem", "key", "private_key"};
+		char *cert_pem = NULL;
+		size_t cert_len = 0;
+		char *key_pem = NULL;
+		size_t key_len = 0;
+
+		for (size_t i = 0; i < HW_ARRAY_LEN(cert_keys) && !cert_pem; i++)
+			cert_pem = json_extract_string(blob + off, len - off, cert_keys[i], &cert_len);
+		for (size_t i = 0; i < HW_ARRAY_LEN(key_keys) && !key_pem; i++)
+			key_pem = json_extract_string(blob + off, len - off, key_keys[i], &key_len);
+
+		SSL_CTX *sctx = NULL;
+		if (cert_pem && key_pem) sctx = build_ssl_ctx_from_pem(ctx, cert_pem, cert_len, key_pem, key_len);
+		free(cert_pem);
+		free(key_pem);
+		return sctx;
+	}
+	return build_ssl_ctx_from_pem(ctx, blob, len, blob, len);
+}
+
+static SSL_CTX *build_ssl_ctx_from_cached_cert(hw_tls_tcp_ctx *ctx, const hw_cached_cert *cc) {
+	if (!cc || cc->chain_len == 0) return NULL;
+
+	SSL_CTX *sctx = SSL_CTX_new(TLS_server_method());
+	if (!sctx) return NULL;
+	if (configure_server_ssl_ctx(ctx, sctx) != 0) {
+		SSL_CTX_free(sctx);
+		return NULL;
+	}
+
+	const unsigned char *p = cc->chain[0].der;
+	X509 *leaf = d2i_X509(NULL, &p, (long)cc->chain[0].len);
+	if (!leaf || SSL_CTX_use_certificate(sctx, leaf) != 1) {
+		X509_free(leaf);
+		SSL_CTX_free(sctx);
+		ERR_clear_error();
+		return NULL;
+	}
+	X509_free(leaf);
+
+	for (size_t i = 1; i < cc->chain_len; i++) {
+		const unsigned char *ep = cc->chain[i].der;
+		X509 *extra = d2i_X509(NULL, &ep, (long)cc->chain[i].len);
+		if (!extra || SSL_CTX_add_extra_chain_cert(sctx, extra) != 1) {
+			X509_free(extra);
+			SSL_CTX_free(sctx);
+			ERR_clear_error();
+			return NULL;
+		}
+	}
+
+	uint8_t pub[HW_P256_PUB_LEN];
+	if (hw_p256_public(cc->priv_key, pub) != 0) {
+		SSL_CTX_free(sctx);
+		return NULL;
+	}
+
+	BIGNUM *bn_priv = BN_bin2bn(cc->priv_key, HW_P256_PRIV_LEN, NULL);
+	OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+	OSSL_PARAM *params = NULL;
+	EVP_PKEY_CTX *pctx = NULL;
+	EVP_PKEY *pkey = NULL;
+
+	if (bn_priv && bld &&
+	    OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) &&
+	    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, bn_priv) &&
+	    OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub))) {
+		params = OSSL_PARAM_BLD_to_param(bld);
+		pctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+		if (params && pctx && EVP_PKEY_fromdata_init(pctx) > 0) {
+			(void)EVP_PKEY_fromdata(pctx, &pkey, EVP_PKEY_KEYPAIR, params);
+		}
+	}
+
+	EVP_PKEY_CTX_free(pctx);
+	OSSL_PARAM_free(params);
+	OSSL_PARAM_BLD_free(bld);
+	BN_clear_free(bn_priv);
+
+	if (!pkey || SSL_CTX_use_PrivateKey(sctx, pkey) != 1 || SSL_CTX_check_private_key(sctx) != 1) {
+		EVP_PKEY_free(pkey);
+		SSL_CTX_free(sctx);
+		ERR_clear_error();
+		return NULL;
+	}
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return sctx;
+}
+
+// ---- Thread-safe LRU per-SNI SSL_CTX cache ---------------------------------------------------
+
+static void sni_lru_unlink(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
+	if (e->lru_prev) e->lru_prev->lru_next = e->lru_next;
+	else ctx->lru_head = e->lru_next;
+	if (e->lru_next) e->lru_next->lru_prev = e->lru_prev;
+	else ctx->lru_tail = e->lru_prev;
+	e->lru_prev = NULL;
+	e->lru_next = NULL;
+}
+
+static void sni_lru_push_front(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
+	e->lru_prev = NULL;
+	e->lru_next = ctx->lru_head;
+	if (ctx->lru_head) ctx->lru_head->lru_prev = e;
+	else ctx->lru_tail = e;
+	ctx->lru_head = e;
+}
+
+static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
+	sni_lru_unlink(ctx, e);
+	size_t idx = (size_t)(fnv1a_str(e->sni) & (ctx->bucket_count - 1));
+	sni_ctx_entry **pp = &ctx->buckets[idx];
+	while (*pp) {
+		if (*pp == e) {
+			*pp = e->hash_next;
+			break;
+		}
+		pp = &(*pp)->hash_next;
+	}
+	if (e->ssl_ctx) SSL_CTX_free(e->ssl_ctx);
+	free(e);
+	ctx->count--;
+}
+
+static sni_ctx_entry *sni_entry_find_locked(hw_tls_tcp_ctx *ctx, const char *sni) {
+	size_t idx = (size_t)(fnv1a_str(sni) & (ctx->bucket_count - 1));
+	for (sni_ctx_entry *e = ctx->buckets[idx]; e; e = e->hash_next) {
+		if (strcmp(e->sni, sni) == 0) return e;
+	}
+	return NULL;
+}
+
+static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_CTX *sctx, uint64_t expires_at_ms) {
+	sni_ctx_entry *existing = sni_entry_find_locked(ctx, norm_sni);
+	if (existing) sni_entry_remove_locked(ctx, existing);
+
+	while (ctx->count >= ctx->sni_cache_max && ctx->lru_tail) {
+		sni_entry_remove_locked(ctx, ctx->lru_tail);
+	}
+
+	sni_ctx_entry *ne = calloc(1, sizeof(*ne));
+	if (!ne) {
+		if (sctx) SSL_CTX_free(sctx);
+		return;
+	}
+	snprintf(ne->sni, sizeof(ne->sni), "%s", norm_sni);
+	ne->ssl_ctx = sctx; // cache takes ownership of sctx's ref
+	ne->expires_at_ms = expires_at_ms;
+	size_t idx = (size_t)(fnv1a_str(ne->sni) & (ctx->bucket_count - 1));
+	ne->hash_next = ctx->buckets[idx];
+	ctx->buckets[idx] = ne;
+	sni_lru_push_front(ctx, ne);
+	ctx->count++;
+}
+
+// Fetch a per-SNI SSL_CTX (returns a ref-counted SSL_CTX that caller must SSL_CTX_free, or NULL).
+static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
+	char norm[256];
+	if (normalize_sni(raw_sni, norm) != 0) return NULL;
+
+	uint64_t now = hw_now_ms();
+	pthread_mutex_lock(&ctx->mu);
+	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
+	if (e) {
+		if (e->expires_at_ms == 0 || now < e->expires_at_ms) {
+			sni_lru_unlink(ctx, e);
+			sni_lru_push_front(ctx, e);
+			SSL_CTX *hit = e->ssl_ctx;
+			if (hit) SSL_CTX_up_ref(hit);
+			pthread_mutex_unlock(&ctx->mu);
+			return hit;
+		}
+		sni_entry_remove_locked(ctx, e);
+	}
+	pthread_mutex_unlock(&ctx->mu);
+
+	// Cache miss: query Redis / hw_cert_cache outside the mutex.
+	if (!ctx->redis && !ctx->cert_cache) return NULL;
+
+	SSL_CTX *fetched = NULL;
+	int transient_err = 0;
+
+	if (ctx->redis) {
+		char key[384];
+		if (format_redis_key(ctx->redis_key_pattern, norm, key, sizeof(key)) == 0) {
+			char *blob = NULL;
+			size_t blen = 0;
+			int rc = hw_redis_get(ctx->redis, key, &blob, &blen);
+			if (rc == 1 && blob) {
+				fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
+				free(blob);
+			} else if (rc < 0) {
+				transient_err = 1;
+			}
+		}
+	}
+
+	if (!fetched && ctx->cert_cache) {
+		hw_cached_cert *cc = NULL;
+		int rc = hw_cert_cache_get(ctx->cert_cache, norm, &cc);
+		if (rc == 1 && cc) {
+			fetched = build_ssl_ctx_from_cached_cert(ctx, cc);
+			hw_cached_cert_unref(cc);
+		} else if (rc < 0) {
+			transient_err = 1;
+		}
+	}
+
+	if (!fetched && transient_err) return NULL;
+
+	now = hw_now_ms();
+	uint64_t ttl_ms = (uint64_t)(fetched ? ctx->sni_cache_ttl_s : ctx->sni_neg_ttl_s) * 1000ULL;
+
+	if (fetched) SSL_CTX_up_ref(fetched); // extra ref for caller
+
+	pthread_mutex_lock(&ctx->mu);
+	sni_cache_put_locked(ctx, norm, fetched, now + ttl_ms);
+	pthread_mutex_unlock(&ctx->mu);
+
+	return fetched;
+}
+
+static int sni_servername_cb(SSL *ssl, int *al, void *arg) {
+	(void)al;
+	hw_tls_tcp_ctx *ctx = (hw_tls_tcp_ctx *)arg;
+	if (!ctx) return SSL_TLSEXT_ERR_OK;
+	const char *sni = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+	if (!sni || !*sni) return SSL_TLSEXT_ERR_OK;
+
+	SSL_CTX *sctx = sni_lookup_ctx(ctx, sni);
+	if (sctx) {
+		SSL_set_SSL_CTX(ssl, sctx);
+		SSL_CTX_free(sctx);
+	}
+	return SSL_TLSEXT_ERR_OK;
+}
+
+// ---- Public context API ----------------------------------------------------------------------
+
+void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
+	if (!cfg) return;
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->fallback_cn = "localhost";
+	cfg->redis_key_pattern = "auto-ssl:%s:latest";
+	cfg->sni_cache_max = 1024;
+	cfg->sni_cache_ttl_s = 300;
+	cfg->sni_neg_ttl_s = 30;
+	cfg->min_proto_version = TLS1_2_VERSION;
+	cfg->alpn_protos = "http/1.1";
+	cfg->client_verify = 0;
+}
+
+hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
+	hw_tls_tcp_config cfg;
+	if (cfg_in) cfg = *cfg_in;
+	else hw_tls_tcp_config_defaults(&cfg);
+
+	hw_tls_tcp_ctx *ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) return NULL;
+
+	ctx->cert_cache = cfg.cert_cache;
+	ctx->redis = cfg.redis;
+	const char *pat = (cfg.redis_key_pattern && cfg.redis_key_pattern[0]) ? cfg.redis_key_pattern
+	                                                                      : "auto-ssl:%s:latest";
+	snprintf(ctx->redis_key_pattern, sizeof(ctx->redis_key_pattern), "%s", pat);
+	ctx->sni_cache_max = cfg.sni_cache_max ? cfg.sni_cache_max : 1024;
+	ctx->sni_cache_ttl_s = cfg.sni_cache_ttl_s ? cfg.sni_cache_ttl_s : 300;
+	ctx->sni_neg_ttl_s = cfg.sni_neg_ttl_s ? cfg.sni_neg_ttl_s : 30;
+	ctx->min_proto_version = cfg.min_proto_version ? cfg.min_proto_version : TLS1_2_VERSION;
+	ctx->client_verify = cfg.client_verify;
+
+	const char *alpn = cfg.alpn_protos ? cfg.alpn_protos : "http/1.1";
+	ctx->alpn_wire_len = encode_alpn_wire(alpn, ctx->alpn_wire, sizeof(ctx->alpn_wire));
+
+	ctx->bucket_count = next_pow2(ctx->sni_cache_max * 2);
+	ctx->buckets = calloc(ctx->bucket_count, sizeof(*ctx->buckets));
+	if (!ctx->buckets) {
+		free(ctx);
+		return NULL;
+	}
+	pthread_mutex_init(&ctx->mu, NULL);
+
+	ctx->default_ctx = SSL_CTX_new(TLS_server_method());
+	if (!ctx->default_ctx || configure_server_ssl_ctx(ctx, ctx->default_ctx) != 0) {
+		hw_tls_tcp_ctx_free(ctx);
+		return NULL;
+	}
+
+	if (cfg.cert_file && cfg.cert_file[0] && cfg.key_file && cfg.key_file[0]) {
+		if (SSL_CTX_use_certificate_chain_file(ctx->default_ctx, cfg.cert_file) != 1 ||
+		    SSL_CTX_use_PrivateKey_file(ctx->default_ctx, cfg.key_file, SSL_FILETYPE_PEM) != 1 ||
+		    SSL_CTX_check_private_key(ctx->default_ctx) != 1) {
+			HW_WARN(TLS_TCP_TAG, "failed to load default cert/key (%s, %s)", cfg.cert_file, cfg.key_file);
+			ERR_clear_error();
+			hw_tls_tcp_ctx_free(ctx);
+			return NULL;
+		}
+	} else {
+		if (install_selfsigned_fallback(ctx->default_ctx, cfg.fallback_cn) != 0) {
+			HW_WARN(TLS_TCP_TAG, "failed to generate self-signed fallback certificate");
+			hw_tls_tcp_ctx_free(ctx);
+			return NULL;
+		}
+	}
+
+	SSL_CTX_set_tlsext_servername_callback(ctx->default_ctx, sni_servername_cb);
+	SSL_CTX_set_tlsext_servername_arg(ctx->default_ctx, ctx);
+
+	ctx->client_ctx = SSL_CTX_new(TLS_client_method());
+	if (!ctx->client_ctx) {
+		hw_tls_tcp_ctx_free(ctx);
+		return NULL;
+	}
+	(void)SSL_CTX_set_min_proto_version(ctx->client_ctx, ctx->min_proto_version);
+	SSL_CTX_set_mode(ctx->client_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+	                                      SSL_MODE_RELEASE_BUFFERS);
+	if (ctx->client_verify) {
+		(void)SSL_CTX_set_default_verify_paths(ctx->client_ctx);
+		SSL_CTX_set_verify(ctx->client_ctx, SSL_VERIFY_PEER, NULL);
+	} else {
+		SSL_CTX_set_verify(ctx->client_ctx, SSL_VERIFY_NONE, NULL);
+	}
+
+	return ctx;
+}
+
+void hw_tls_tcp_ctx_free(hw_tls_tcp_ctx *ctx) {
+	if (!ctx) return;
+	pthread_mutex_lock(&ctx->mu);
+	while (ctx->lru_head) sni_entry_remove_locked(ctx, ctx->lru_head);
+	pthread_mutex_unlock(&ctx->mu);
+	pthread_mutex_destroy(&ctx->mu);
+	free(ctx->buckets);
+	if (ctx->default_ctx) SSL_CTX_free(ctx->default_ctx);
+	if (ctx->client_ctx) SSL_CTX_free(ctx->client_ctx);
+	free(ctx);
+}
+
+int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_pem, size_t cert_len,
+                               const char *key_pem, size_t key_len) {
+	if (!ctx || !sni) return -1;
+	char norm[256];
+	if (normalize_sni(sni, norm) != 0) return -1;
+
+	SSL_CTX *sctx = build_ssl_ctx_from_pem(ctx, cert_pem, cert_len, key_pem, key_len);
+	if (!sctx) return -1;
+
+	pthread_mutex_lock(&ctx->mu);
+	// expires_at_ms == 0 marks a pinned static/injected SNI entry that does not expire on TTL.
+	sni_cache_put_locked(ctx, norm, sctx, 0);
+	pthread_mutex_unlock(&ctx->mu);
+	return 0;
+}
+
+void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
+	if (!ctx) return;
+	pthread_mutex_lock(&ctx->mu);
+	if (!sni || strcmp(sni, "*") == 0) {
+		while (ctx->lru_head) sni_entry_remove_locked(ctx, ctx->lru_head);
+	} else {
+		char norm[256];
+		if (normalize_sni(sni, norm) == 0) {
+			sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
+			if (e) sni_entry_remove_locked(ctx, e);
+		}
+	}
+	pthread_mutex_unlock(&ctx->mu);
+}
+
+SSL_CTX *hw_tls_tcp_ctx_default_ssl_ctx(hw_tls_tcp_ctx *ctx) {
+	return ctx ? ctx->default_ctx : NULL;
+}
+
+// ---- Non-blocking connection API -------------------------------------------------------------
+
+hw_tls_tcp_conn *hw_tls_tcp_conn_new(hw_tls_tcp_ctx *ctx, int fd) {
+	if (!ctx || !ctx->default_ctx || fd < 0) return NULL;
+	hw_tls_tcp_conn *c = calloc(1, sizeof(*c));
+	if (!c) return NULL;
+	c->ssl = SSL_new(ctx->default_ctx);
+	if (!c->ssl) {
+		free(c);
+		return NULL;
+	}
+	if (SSL_set_fd(c->ssl, fd) != 1) {
+		SSL_free(c->ssl);
+		free(c);
+		return NULL;
+	}
+	SSL_set_accept_state(c->ssl);
+	c->fd = fd;
+	c->is_client = 0;
+	return c;
+}
+
+hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const char *sni) {
+	if (fd < 0) return NULL;
+	SSL_CTX *cctx = NULL;
+	int own_cctx = 0;
+	if (ctx && ctx->client_ctx) {
+		cctx = ctx->client_ctx;
+	} else {
+		cctx = SSL_CTX_new(TLS_client_method());
+		if (!cctx) return NULL;
+		(void)SSL_CTX_set_min_proto_version(cctx, TLS1_2_VERSION);
+		SSL_CTX_set_mode(cctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+		                           SSL_MODE_RELEASE_BUFFERS);
+		SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+		own_cctx = 1;
+	}
+
+	hw_tls_tcp_conn *c = calloc(1, sizeof(*c));
+	if (!c) {
+		if (own_cctx) SSL_CTX_free(cctx);
+		return NULL;
+	}
+	c->ssl = SSL_new(cctx);
+	if (own_cctx) SSL_CTX_free(cctx); // SSL_new holds its own ref to cctx
+	if (!c->ssl) {
+		free(c);
+		return NULL;
+	}
+	if (SSL_set_fd(c->ssl, fd) != 1) {
+		SSL_free(c->ssl);
+		free(c);
+		return NULL;
+	}
+	if (sni && *sni) {
+		if (SSL_set_tlsext_host_name(c->ssl, sni) != 1) {
+			SSL_free(c->ssl);
+			free(c);
+			return NULL;
+		}
+		if (ctx && ctx->client_verify) {
+			X509_VERIFY_PARAM *vp = SSL_get0_param(c->ssl);
+			if (vp) (void)X509_VERIFY_PARAM_set1_host(vp, sni, 0);
+		}
+		snprintf(c->sni, sizeof(c->sni), "%s", sni);
+	}
+	SSL_set_connect_state(c->ssl);
+	c->fd = fd;
+	c->is_client = 1;
+	return c;
+}
+
+int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
+	if (!c || !c->ssl) return -1;
+	if (c->handshake_done) return 1;
+
+	c->want_read = 0;
+	c->want_write = 0;
+	ERR_clear_error();
+
+	int rc = SSL_do_handshake(c->ssl);
+	if (rc == 1) {
+		c->handshake_done = 1;
+		if (!c->is_client) {
+			const char *peer_sni = SSL_get_servername(c->ssl, TLSEXT_NAMETYPE_host_name);
+			if (peer_sni && *peer_sni) snprintf(c->sni, sizeof(c->sni), "%s", peer_sni);
+		}
+		return 1;
+	}
+
+	int err = SSL_get_error(c->ssl, rc);
+	if (err == SSL_ERROR_WANT_READ) {
+		c->want_read = 1;
+		return 0;
+	}
+	if (err == SSL_ERROR_WANT_WRITE) {
+		c->want_write = 1;
+		return 0;
+	}
+	ERR_clear_error();
+	return -1;
+}
+
+ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len) {
+	if (!c || !c->ssl || (!buf && len > 0)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (len == 0) return 0;
+
+	c->want_read = 0;
+	c->want_write = 0;
+	ERR_clear_error();
+
+	int n = (len > (size_t)INT_MAX) ? INT_MAX : (int)len;
+	int rc = SSL_read(c->ssl, buf, n);
+	if (rc > 0) return (ssize_t)rc;
+
+	int err = SSL_get_error(c->ssl, rc);
+	if (err == SSL_ERROR_ZERO_RETURN) return 0;
+	if (err == SSL_ERROR_WANT_READ) {
+		c->want_read = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err == SSL_ERROR_WANT_WRITE) {
+		c->want_write = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err == SSL_ERROR_SYSCALL && rc == 0 && errno == 0) return 0;
+	if (err != SSL_ERROR_SYSCALL || errno == 0) errno = EIO;
+	ERR_clear_error();
+	return -1;
+}
+
+ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
+	if (!c || !c->ssl || (!buf && len > 0)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (len == 0) return 0;
+
+	c->want_read = 0;
+	c->want_write = 0;
+	ERR_clear_error();
+
+	int n = (len > (size_t)INT_MAX) ? INT_MAX : (int)len;
+	int rc = SSL_write(c->ssl, buf, n);
+	if (rc > 0) return (ssize_t)rc;
+
+	int err = SSL_get_error(c->ssl, rc);
+	if (err == SSL_ERROR_WANT_READ) {
+		c->want_read = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err == SSL_ERROR_WANT_WRITE) {
+		c->want_write = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err != SSL_ERROR_SYSCALL || errno == 0) errno = EIO;
+	ERR_clear_error();
+	return -1;
+}
+
+int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c) {
+	return c ? c->want_write : 0;
+}
+
+int hw_tls_tcp_want_read(const hw_tls_tcp_conn *c) {
+	return c ? c->want_read : 0;
+}
+
+int hw_tls_tcp_is_handshake_done(const hw_tls_tcp_conn *c) {
+	return c ? c->handshake_done : 0;
+}
+
+const char *hw_tls_tcp_sni(const hw_tls_tcp_conn *c) {
+	if (!c || !c->sni[0]) return NULL;
+	return c->sni;
+}
+
+int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
+	if (!c || !c->ssl) return -1;
+	c->want_read = 0;
+	c->want_write = 0;
+	ERR_clear_error();
+	int rc = SSL_shutdown(c->ssl);
+	if (rc == 1) return 1;
+	if (rc == 0) return 0;
+	int err = SSL_get_error(c->ssl, rc);
+	if (err == SSL_ERROR_WANT_READ) {
+		c->want_read = 1;
+		return 0;
+	}
+	if (err == SSL_ERROR_WANT_WRITE) {
+		c->want_write = 1;
+		return 0;
+	}
+	ERR_clear_error();
+	return -1;
+}
+
+void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
+	if (!c) return;
+	if (c->ssl) SSL_free(c->ssl);
+	free(c);
+}

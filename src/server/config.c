@@ -197,10 +197,22 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	STR_KEY("vlan-id-secret", vlan_id_secret)
 	STR_KEY("site-dir", site_dir)
 	STR_KEY("nginx-config", nginx_config)
+	INT_KEY("http-port", http_port, 0, 65535)
+	INT_KEY("https-port", https_port, 0, 65535)
+	INT_KEY("stream-sni-port", stream_sni_port, 0, 65535)
+	STR_KEY("stream-sni-default", stream_sni_default)
 #undef BOOL_KEY
 #undef INT_KEY
 #undef STR_KEY
 #undef DBL_KEY
+
+	if (!strcmp(key, "stream-sni-route")) {
+		if (!*value || !strchr(value, '=')) goto bad_value;
+		if (cfg->stream_sni_route_count < 8) {
+			snprintf(cfg->stream_sni_routes[cfg->stream_sni_route_count++], 192, "%s", value);
+		}
+		return 0;
+	}
 
 	if (!strcmp(key, "log-level")) {
 		int lvl = hw_log_level_parse(value);

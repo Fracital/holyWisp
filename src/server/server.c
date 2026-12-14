@@ -16,9 +16,14 @@
 #include "holywisp/wisp.h"
 
 #include "config.h"
+#include "edge_dispatch.h"
 #include "internal.h"
 #include "nginx_conf.h"
+#include "redis_cert.h"
 #include "site.h"
+#include "stream_sni.h"
+#include "tls_edge_bridge.h"
+#include "tls_tcp.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1673,6 +1678,19 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			hw_upstream_table_unref(s->upstreams_cur);
 			s->upstreams_cur = hw_upstream_table_ref(nc->upstreams);
 		}
+		if (nc->redis_ssl.enabled && nc->redis_ssl.url[0]) {
+			hw_cert_cache_config cc;
+			hw_cert_cache_config_defaults(&cc);
+			snprintf(cc.redis.url, sizeof(cc.redis.url), "%s", nc->redis_ssl.url);
+			if (nc->redis_ssl.key_prefix[0]) {
+				snprintf(cc.key_pattern, sizeof(cc.key_pattern), "%s%%s:latest", nc->redis_ssl.key_prefix);
+				snprintf(cc.acme_key_pattern, sizeof(cc.acme_key_pattern), "%schallenge:%%s", nc->redis_ssl.key_prefix);
+			}
+			if (nc->redis_ssl.pubsub[0]) {
+				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", nc->redis_ssl.pubsub);
+			}
+			s->edge_cert_cache = hw_cert_cache_new(&cc);
+		}
 		hw_nginx_config_free(nc);
 	}
 	if (cfg->site_config_count > 0 || cfg->site_dir[0]) {
@@ -1781,6 +1799,84 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		wt_hosts_unref(s->wt_hosts_cur);
 		errno = EINVAL;
 		goto fail;
+	}
+	// Unified C11 edge listeners (TCP :80 HTTP/ACME, TCP :443 TLS 1.2/1.3 SNI, TCP :8080 SNI split).
+	if (cfg->http_port > 0 || cfg->https_port > 0) {
+		s->edge_cdn = hw_cdn_cache_new(64ULL * 1024ULL * 1024ULL, 4096);
+		s->edge_disp = calloc(1, sizeof(*s->edge_disp));
+		if (s->edge_disp) {
+			hw_edge_dispatcher_init(s->edge_disp);
+			s->edge_disp->sites = s->sites_cur;
+			s->edge_disp->cert_cache = s->edge_cert_cache;
+			s->edge_disp->cdn = s->edge_cdn;
+		}
+		if (cfg->https_port > 0) {
+			hw_tls_tcp_config tc;
+			hw_tls_tcp_config_defaults(&tc);
+			tc.cert_cache = s->edge_cert_cache;
+			if (cfg->webtransport_cert[0] && cfg->webtransport_key[0]) {
+				tc.cert_file = cfg->webtransport_cert;
+				tc.key_file = cfg->webtransport_key;
+			}
+			s->edge_tls_ctx = hw_tls_tcp_ctx_new(&tc);
+			if (!s->edge_tls_ctx) {
+				HW_ERROR("edge", "failed to initialize OpenSSL TCP TLS context");
+				errno = EINVAL;
+				goto fail;
+			}
+		}
+		hw_tls_edge_bridge_config bc;
+		memset(&bc, 0, sizeof(bc));
+		snprintf(bc.bind_host, sizeof(bc.bind_host), "%s", cfg->host);
+		bc.http_port = cfg->http_port;
+		bc.https_port = cfg->https_port;
+		bc.backend_port = s->port;
+		bc.tls_ctx = s->edge_tls_ctx;
+		bc.disp = s->edge_disp;
+		s->edge_bridge = hw_tls_edge_bridge_start(&bc);
+		if (!s->edge_bridge) {
+			HW_ERROR("edge", "failed to start TCP HTTP/HTTPS edge bridge");
+			errno = EADDRINUSE;
+			goto fail;
+		}
+	}
+	if (cfg->stream_sni_port > 0) {
+		hw_stream_sni_config sc;
+		hw_stream_sni_config_defaults(&sc);
+		if (cfg->host[0]) snprintf(sc.bind_host, sizeof(sc.bind_host), "%s", cfg->host);
+		sc.bind_port = cfg->stream_sni_port;
+		if (cfg->stream_sni_default[0]) {
+			const char *colon = strrchr(cfg->stream_sni_default, ':');
+			if (colon && colon > cfg->stream_sni_default) {
+				size_t hl = (size_t)(colon - cfg->stream_sni_default);
+				if (hl >= sizeof(sc.default_host)) hl = sizeof(sc.default_host) - 1;
+				memcpy(sc.default_host, cfg->stream_sni_default, hl);
+				sc.default_host[hl] = '\0';
+				sc.default_port = (uint16_t)atoi(colon + 1);
+			}
+		}
+		for (int i = 0; i < cfg->stream_sni_route_count; i++) {
+			const char *eq = strchr(cfg->stream_sni_routes[i], '=');
+			const char *colon = eq ? strrchr(eq + 1, ':') : NULL;
+			if (eq && colon && colon > eq + 1) {
+				char sni_name[128], thost[64];
+				size_t sl = (size_t)(eq - cfg->stream_sni_routes[i]);
+				if (sl >= sizeof(sni_name)) sl = sizeof(sni_name) - 1;
+				memcpy(sni_name, cfg->stream_sni_routes[i], sl);
+				sni_name[sl] = '\0';
+				size_t hl = (size_t)(colon - (eq + 1));
+				if (hl >= sizeof(thost)) hl = sizeof(thost) - 1;
+				memcpy(thost, eq + 1, hl);
+				thost[hl] = '\0';
+				(void)hw_stream_sni_config_add_route(&sc, sni_name, thost, (uint16_t)atoi(colon + 1));
+			}
+		}
+		s->edge_stream_sni = hw_stream_sni_start(&sc);
+		if (!s->edge_stream_sni) {
+			HW_ERROR("edge", "failed to start TCP stream SNI splitter on port %u", cfg->stream_sni_port);
+			errno = EADDRINUSE;
+			goto fail;
+		}
 	}
 	return s;
 fail: {
@@ -1926,6 +2022,13 @@ void hw_server_free(hw_server *s) {
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
 	hw_upstream_table_unref(s->upstreams_cur);
+	hw_stream_sni_stop(s->edge_stream_sni);
+	hw_tls_edge_bridge_stop(s->edge_bridge);
+	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
+	free(s->edge_disp);
+	hw_cdn_cache_free(s->edge_cdn);
+	hw_byod_router_free(s->edge_byod);
+	hw_cert_cache_free(s->edge_cert_cache);
 	free(s->webclient_page);
 	free(s->workers);
 	free(s);

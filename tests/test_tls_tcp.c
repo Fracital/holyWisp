@@ -1,0 +1,472 @@
+/*
+ * tests/test_tls_tcp.c - unit tests for server/tls_tcp.h (OpenSSL 3.5 non-blocking TLS 1.2/1.3
+ * listener + dynamic SNI + client TLS) and server/stream_sni.h (ClientHello SNI parser + epoll
+ * TCP SNI passthrough splitter).
+ */
+#if !defined(_GNU_SOURCE) && defined(__linux__)
+#define _GNU_SOURCE
+#endif
+
+#include "server/stream_sni.h"
+#include "server/tls_tcp.h"
+#include "test.h"
+
+#include "holywisp/hw.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+
+// ---- Helper: build a synthetic TLS ClientHello record ----------------------------------------
+
+static size_t build_client_hello(uint8_t *out, size_t cap, const char *sni, int add_dummy_exts) {
+	uint8_t body[1024];
+	size_t p = 0;
+
+	// client_version: TLS 1.2 (0x0303)
+	body[p++] = 0x03;
+	body[p++] = 0x03;
+	// random (32 bytes)
+	memset(body + p, 0x42, 32);
+	p += 32;
+	// session_id (0 bytes)
+	body[p++] = 0x00;
+	// cipher_suites: 2 suites (4 bytes)
+	body[p++] = 0x00;
+	body[p++] = 0x04;
+	body[p++] = 0x13;
+	body[p++] = 0x01; // TLS_AES_128_GCM_SHA256
+	body[p++] = 0x13;
+	body[p++] = 0x02; // TLS_AES_256_GCM_SHA384
+	// compression_methods: 1 byte (null)
+	body[p++] = 0x01;
+	body[p++] = 0x00;
+
+	if (sni || add_dummy_exts) {
+		size_t ext_len_pos = p;
+		p += 2; // reserve extensions length
+		size_t ext_start = p;
+
+		if (add_dummy_exts) {
+			// supported_versions (0x002b): 3 bytes -> [0x02, 0x03, 0x04]
+			body[p++] = 0x00;
+			body[p++] = 0x2b;
+			body[p++] = 0x00;
+			body[p++] = 0x03;
+			body[p++] = 0x02;
+			body[p++] = 0x03;
+			body[p++] = 0x04;
+
+			// ALPN (0x0010): "http/1.1"
+			body[p++] = 0x00;
+			body[p++] = 0x10;
+			body[p++] = 0x00;
+			body[p++] = 0x0b;
+			body[p++] = 0x00;
+			body[p++] = 0x09;
+			body[p++] = 0x08;
+			memcpy(body + p, "http/1.1", 8);
+			p += 8;
+		}
+
+		if (sni) {
+			size_t slen = strlen(sni);
+			uint16_t list_len = (uint16_t)(3 + slen);
+			uint16_t ext_len = (uint16_t)(2 + list_len);
+			body[p++] = 0x00;
+			body[p++] = 0x00; // server_name
+			body[p++] = (uint8_t)(ext_len >> 8);
+			body[p++] = (uint8_t)(ext_len & 0xff);
+			body[p++] = (uint8_t)(list_len >> 8);
+			body[p++] = (uint8_t)(list_len & 0xff);
+			body[p++] = 0x00; // host_name
+			body[p++] = (uint8_t)(slen >> 8);
+			body[p++] = (uint8_t)(slen & 0xff);
+			memcpy(body + p, sni, slen);
+			p += slen;
+		}
+
+		uint16_t total_ext = (uint16_t)(p - ext_start);
+		body[ext_len_pos] = (uint8_t)(total_ext >> 8);
+		body[ext_len_pos + 1] = (uint8_t)(total_ext & 0xff);
+	}
+
+	size_t hs_total = 4 + p;
+	size_t total = 5 + hs_total;
+	CHECK(total <= cap, "client hello buffer too small");
+
+	// TLS record header
+	out[0] = 0x16;
+	out[1] = 0x03;
+	out[2] = 0x01;
+	out[3] = (uint8_t)(hs_total >> 8);
+	out[4] = (uint8_t)(hs_total & 0xff);
+	// Handshake header
+	out[5] = 0x01;
+	out[6] = (uint8_t)((p >> 16) & 0xff);
+	out[7] = (uint8_t)((p >> 8) & 0xff);
+	out[8] = (uint8_t)(p & 0xff);
+	memcpy(out + 9, body, p);
+	return total;
+}
+
+// ---- Test 1: ClientHello SNI parser ----------------------------------------------------------
+
+static void test_sni_parser_valid(void) {
+	uint8_t pkt[1024];
+	char sni[256];
+
+	size_t n = build_client_hello(pkt, sizeof(pkt), "mcnode.abstracteducation.loan", 1);
+	int rc = hw_stream_sni_parse_client_hello(pkt, n, sni, sizeof(sni));
+	CHECK_EQ(rc, 1);
+	CHECK_STR(sni, "mcnode.abstracteducation.loan");
+
+	// Mixed case + trailing dot should be lowercased and stripped.
+	n = build_client_hello(pkt, sizeof(pkt), "McNode.AbstractEducation.LOAN.", 0);
+	rc = hw_stream_sni_parse_client_hello(pkt, n, sni, sizeof(sni));
+	CHECK_EQ(rc, 1);
+	CHECK_STR(sni, "mcnode.abstracteducation.loan");
+}
+
+static void test_sni_parser_missing_and_malformed(void) {
+	uint8_t pkt[1024];
+	char sni[256];
+
+	// Valid ClientHello without any extensions.
+	size_t n = build_client_hello(pkt, sizeof(pkt), NULL, 0);
+	CHECK_EQ(hw_stream_sni_parse_client_hello(pkt, n, sni, sizeof(sni)), -1);
+
+	// Valid ClientHello with extensions, but no SNI extension.
+	n = build_client_hello(pkt, sizeof(pkt), NULL, 1);
+	CHECK_EQ(hw_stream_sni_parse_client_hello(pkt, n, sni, sizeof(sni)), -1);
+
+	// Plain HTTP traffic must be rejected immediately.
+	const char *http = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+	CHECK_EQ(hw_stream_sni_parse_client_hello((const uint8_t *)http, strlen(http), sni, sizeof(sni)), -1);
+
+	// Every truncated prefix of a valid ClientHello returns 0 (incomplete) with no OOB reads.
+	n = build_client_hello(pkt, sizeof(pkt), "wisp.baby", 1);
+	for (size_t cut = 0; cut < n; cut++) {
+		int rc = hw_stream_sni_parse_client_hello(pkt, cut, sni, sizeof(sni));
+		CHECK_EQ(rc, 0);
+	}
+
+	// Corrupt handshake length exceeding record length -> -1.
+	uint8_t bad[1024];
+	memcpy(bad, pkt, n);
+	bad[6] = 0x01;
+	bad[7] = 0x00;
+	CHECK_EQ(hw_stream_sni_parse_client_hello(bad, n, sni, sizeof(sni)), -1);
+
+	// Corrupt handshake type (ServerHello 0x02 instead of ClientHello 0x01) -> -1.
+	memcpy(bad, pkt, n);
+	bad[5] = 0x02;
+	CHECK_EQ(hw_stream_sni_parse_client_hello(bad, n, sni, sizeof(sni)), -1);
+
+	// Corrupt tiny buffer capacity for SNI output -> -1.
+	char tiny[4];
+	CHECK_EQ(hw_stream_sni_parse_client_hello(pkt, n, tiny, sizeof(tiny)), -1);
+}
+
+// ---- Test 2: Non-blocking TLS 1.3 loopback handshake + I/O -----------------------------------
+
+static void set_nonblock_fd(int fd) {
+	int flags = fcntl(fd, F_GETFL, 0);
+	CHECK(flags >= 0, "F_GETFL failed");
+	CHECK(fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, "F_SETFL O_NONBLOCK failed");
+}
+
+static void drive_handshake(hw_tls_tcp_conn *srv, hw_tls_tcp_conn *cli) {
+	int s_done = 0;
+	int c_done = 0;
+	for (int iter = 0; iter < 500 && (!s_done || !c_done); iter++) {
+		if (!c_done) {
+			int rc = hw_tls_tcp_handshake(cli);
+			CHECK(rc >= 0, "client handshake failed at iter %d", iter);
+			if (rc == 1) c_done = 1;
+		}
+		if (!s_done) {
+			int rc = hw_tls_tcp_handshake(srv);
+			CHECK(rc >= 0, "server handshake failed at iter %d", iter);
+			if (rc == 1) s_done = 1;
+		}
+		if (!s_done || !c_done) usleep(1000);
+	}
+	CHECK_EQ(s_done, 1);
+	CHECK_EQ(c_done, 1);
+}
+
+static void test_tls_tcp_loopback_handshake(void) {
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(NULL);
+	CHECK(ctx != NULL, "hw_tls_tcp_ctx_new(NULL) failed");
+
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair failed");
+	set_nonblock_fd(fds[0]);
+	set_nonblock_fd(fds[1]);
+
+	hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+	hw_tls_tcp_conn *cli = hw_tls_tcp_client_connect(ctx, fds[1], "example.test");
+	CHECK(srv != NULL && cli != NULL, "conn creation failed");
+
+	drive_handshake(srv, cli);
+	CHECK_EQ(hw_tls_tcp_is_handshake_done(srv), 1);
+	CHECK_EQ(hw_tls_tcp_is_handshake_done(cli), 1);
+	CHECK(hw_tls_tcp_sni(srv) != NULL, "server SNI should be captured");
+	CHECK_STR(hw_tls_tcp_sni(srv), "example.test");
+
+	// Client -> Server 64 KiB round-trip to exercise non-blocking writes/reads.
+	const size_t total = 65536;
+	uint8_t *send_buf = malloc(total);
+	uint8_t *recv_buf = malloc(total);
+	CHECK(send_buf != NULL && recv_buf != NULL, "malloc failed");
+	for (size_t i = 0; i < total; i++) send_buf[i] = (uint8_t)((i * 31u + 7u) & 0xffu);
+
+	size_t written = 0;
+	size_t got = 0;
+	for (int iter = 0; iter < 5000 && (written < total || got < total); iter++) {
+		if (written < total) {
+			ssize_t wn = hw_tls_tcp_write(cli, send_buf + written, total - written);
+			if (wn > 0) written += (size_t)wn;
+			else CHECK(errno == EAGAIN, "unexpected write errno %d", errno);
+		}
+		if (got < total) {
+			ssize_t rn = hw_tls_tcp_read(srv, recv_buf + got, total - got);
+			if (rn > 0) got += (size_t)rn;
+			else CHECK(rn < 0 && errno == EAGAIN, "unexpected read rc=%zd errno=%d", rn, errno);
+		}
+	}
+	CHECK_EQ(written, total);
+	CHECK_EQ(got, total);
+	CHECK(memcmp(send_buf, recv_buf, total) == 0, "client->server payload mismatch");
+
+	// Server -> Client reply.
+	const char *reply = "hello from holywisp tls_tcp";
+	size_t rlen = strlen(reply);
+	ssize_t wn = hw_tls_tcp_write(srv, reply, rlen);
+	CHECK_EQ((size_t)wn, rlen);
+
+	char rbuf[64];
+	memset(rbuf, 0, sizeof(rbuf));
+	ssize_t rn = hw_tls_tcp_read(cli, rbuf, sizeof(rbuf) - 1);
+	CHECK_EQ((size_t)rn, rlen);
+	CHECK_STR(rbuf, reply);
+
+	free(send_buf);
+	free(recv_buf);
+	hw_tls_tcp_free(srv);
+	hw_tls_tcp_free(cli);
+	close(fds[0]);
+	close(fds[1]);
+	hw_tls_tcp_ctx_free(ctx);
+}
+
+// ---- Test 3: Dynamic per-SNI cert switching + invalidation -----------------------------------
+
+static void make_pem_selfsigned(const char *cn, char *cert_out, size_t cert_cap, char *key_out, size_t key_cap) {
+	EVP_PKEY *pkey = EVP_EC_gen("P-256");
+	CHECK(pkey != NULL, "EVP_EC_gen failed");
+	X509 *x = X509_new();
+	CHECK(x != NULL, "X509_new failed");
+	CHECK(X509_set_version(x, 2) == 1, "version");
+	CHECK(ASN1_INTEGER_set(X509_get_serialNumber(x), 42) == 1, "serial");
+	CHECK(X509_gmtime_adj(X509_getm_notBefore(x), -3600) != NULL, "notBefore");
+	CHECK(X509_gmtime_adj(X509_getm_notAfter(x), 86400) != NULL, "notAfter");
+	CHECK(X509_set_pubkey(x, pkey) == 1, "pubkey");
+	X509_NAME *name = X509_get_subject_name(x);
+	CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) == 1, "CN");
+	CHECK(X509_set_issuer_name(x, name) == 1, "issuer");
+	CHECK(X509_sign(x, pkey, EVP_sha256()) > 0, "sign");
+
+	BIO *cbio = BIO_new(BIO_s_mem());
+	BIO *kbio = BIO_new(BIO_s_mem());
+	CHECK(PEM_write_bio_X509(cbio, x) == 1, "write cert pem");
+	CHECK(PEM_write_bio_PrivateKey(kbio, pkey, NULL, NULL, 0, NULL, NULL) == 1, "write key pem");
+
+	char *cdata = NULL;
+	long clen = BIO_get_mem_data(cbio, &cdata);
+	CHECK(clen > 0 && (size_t)clen < cert_cap, "cert pem len");
+	memcpy(cert_out, cdata, (size_t)clen);
+	cert_out[clen] = '\0';
+
+	char *kdata = NULL;
+	long klen = BIO_get_mem_data(kbio, &kdata);
+	CHECK(klen > 0 && (size_t)klen < key_cap, "key pem len");
+	memcpy(key_out, kdata, (size_t)klen);
+	key_out[klen] = '\0';
+
+	BIO_free(cbio);
+	BIO_free(kbio);
+	X509_free(x);
+	EVP_PKEY_free(pkey);
+}
+
+static void test_tls_tcp_dynamic_sni_switch(void) {
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(NULL);
+	CHECK(ctx != NULL, "ctx_new failed");
+
+	char cert_pem[4096];
+	char key_pem[4096];
+	make_pem_selfsigned("wisp.baby", cert_pem, sizeof(cert_pem), key_pem, sizeof(key_pem));
+	CHECK_EQ(hw_tls_tcp_ctx_add_sni_pem(ctx, "wisp.baby", cert_pem, strlen(cert_pem), key_pem, strlen(key_pem)), 0);
+
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+	set_nonblock_fd(fds[0]);
+	set_nonblock_fd(fds[1]);
+
+	hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+	hw_tls_tcp_conn *cli = hw_tls_tcp_client_connect(ctx, fds[1], "wisp.baby");
+	drive_handshake(srv, cli);
+	CHECK_STR(hw_tls_tcp_sni(srv), "wisp.baby");
+
+	hw_tls_tcp_free(srv);
+	hw_tls_tcp_free(cli);
+	close(fds[0]);
+	close(fds[1]);
+
+	// Invalidate and confirm fallback still completes handshake cleanly.
+	hw_tls_tcp_ctx_invalidate_sni(ctx, "wisp.baby");
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair 2");
+	set_nonblock_fd(fds[0]);
+	set_nonblock_fd(fds[1]);
+
+	srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+	cli = hw_tls_tcp_client_connect(ctx, fds[1], "wisp.baby");
+	drive_handshake(srv, cli);
+	CHECK_STR(hw_tls_tcp_sni(srv), "wisp.baby");
+
+	hw_tls_tcp_free(srv);
+	hw_tls_tcp_free(cli);
+	close(fds[0]);
+	close(fds[1]);
+	hw_tls_tcp_ctx_free(ctx);
+}
+
+// ---- Test 4: stream_sni live TCP passthrough splitter ----------------------------------------
+
+typedef struct dummy_backend {
+	int listen_fd;
+	uint16_t port;
+	const char *tag;
+	int expected_conns;
+	pthread_t th;
+} dummy_backend;
+
+static void *dummy_backend_main(void *arg) {
+	dummy_backend *b = (dummy_backend *)arg;
+	for (int i = 0; i < b->expected_conns; i++) {
+		int cfd = accept(b->listen_fd, NULL, NULL);
+		if (cfd < 0) break;
+		uint8_t buf[1024];
+		ssize_t n = recv(cfd, buf, sizeof(buf), 0);
+		if (n > 0) {
+			(void)send(cfd, b->tag, strlen(b->tag), 0);
+		}
+		close(cfd);
+	}
+	return NULL;
+}
+
+static void start_dummy_backend(dummy_backend *b, const char *tag, int expected_conns) {
+	memset(b, 0, sizeof(*b));
+	b->tag = tag;
+	b->expected_conns = expected_conns;
+	b->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(b->listen_fd >= 0, "backend socket");
+	int one = 1;
+	(void)setsockopt(b->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = 0;
+	CHECK(bind(b->listen_fd, (struct sockaddr *)&sin, sizeof(sin)) == 0, "backend bind");
+	CHECK(listen(b->listen_fd, 8) == 0, "backend listen");
+	socklen_t slen = sizeof(sin);
+	CHECK(getsockname(b->listen_fd, (struct sockaddr *)&sin, &slen) == 0, "backend getsockname");
+	b->port = ntohs(sin.sin_port);
+	CHECK(pthread_create(&b->th, NULL, dummy_backend_main, b) == 0, "backend thread");
+}
+
+static void query_splitter(uint16_t port, const uint8_t *payload, size_t len, char *out, size_t out_cap) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "client socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(port);
+	CHECK(connect(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0, "connect splitter");
+	CHECK(send(fd, payload, len, 0) == (ssize_t)len, "send payload");
+	ssize_t n = recv(fd, out, out_cap - 1, 0);
+	CHECK(n > 0, "recv backend tag");
+	out[n] = '\0';
+	close(fd);
+}
+
+static void test_stream_sni_passthrough_routing(void) {
+	dummy_backend mc_backend;
+	dummy_backend def_backend;
+	start_dummy_backend(&mc_backend, "BACKEND_MCNODE", 1);
+	start_dummy_backend(&def_backend, "BACKEND_DEFAULT", 2);
+
+	hw_stream_sni_config cfg;
+	hw_stream_sni_config_defaults(&cfg);
+	snprintf(cfg.bind_host, sizeof(cfg.bind_host), "127.0.0.1");
+	cfg.bind_port = 0;
+	snprintf(cfg.default_host, sizeof(cfg.default_host), "127.0.0.1");
+	cfg.default_port = def_backend.port;
+	CHECK_EQ(hw_stream_sni_config_add_route(&cfg, "mcnode.abstracteducation.loan", "127.0.0.1", mc_backend.port), 0);
+
+	hw_stream_sni *splitter = hw_stream_sni_start(&cfg);
+	CHECK(splitter != NULL, "hw_stream_sni_start failed");
+	uint16_t sport = hw_stream_sni_port(splitter);
+	CHECK(sport != 0, "ephemeral splitter port");
+
+	uint8_t hello[1024];
+	char reply[64];
+
+	// 1. Matching SNI routes to mc_backend.
+	size_t n = build_client_hello(hello, sizeof(hello), "mcnode.abstracteducation.loan", 1);
+	query_splitter(sport, hello, n, reply, sizeof(reply));
+	CHECK_STR(reply, "BACKEND_MCNODE");
+
+	// 2. Unmatched SNI routes to default backend.
+	n = build_client_hello(hello, sizeof(hello), "other.example.com", 1);
+	query_splitter(sport, hello, n, reply, sizeof(reply));
+	CHECK_STR(reply, "BACKEND_DEFAULT");
+
+	// 3. Non-TLS traffic routes to default backend.
+	const char *http = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+	query_splitter(sport, (const uint8_t *)http, strlen(http), reply, sizeof(reply));
+	CHECK_STR(reply, "BACKEND_DEFAULT");
+
+	hw_stream_sni_stop(splitter);
+	pthread_join(mc_backend.th, NULL);
+	pthread_join(def_backend.th, NULL);
+	close(mc_backend.listen_fd);
+	close(def_backend.listen_fd);
+}
+
+int main(void) {
+	RUN(test_sni_parser_valid);
+	RUN(test_sni_parser_missing_and_malformed);
+	RUN(test_tls_tcp_loopback_handshake);
+	RUN(test_tls_tcp_dynamic_sni_switch);
+	RUN(test_stream_sni_passthrough_routing);
+	return 0;
+}

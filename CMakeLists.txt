@@ -205,6 +205,7 @@ add_library(holywisp-server STATIC
   src/server/config.c
   src/server/dev_hmr.c
   src/server/dos_shield.c
+  src/server/edge_dispatch.c
   src/server/git_sync.c
   src/server/hdr_norm.c
   src/server/knet_bridge.c
@@ -212,6 +213,9 @@ add_library(holywisp-server STATIC
   src/server/redis_cert.c
   src/server/reviq.c
   src/server/rproxy.c
+  src/server/stream_sni.c
+  src/server/tls_edge_bridge.c
+  src/server/tls_tcp.c
   src/server/upstream.c
   src/server/vendor_assets.c
   src/server/vlan.c
@@ -228,7 +232,8 @@ add_library(holywisp-server STATIC
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
-target_link_libraries(holywisp-server PUBLIC holywisp hw_wt ${HW_PLATFORM_SERVER_LIBS})
+find_package(OpenSSL REQUIRED)
+target_link_libraries(holywisp-server PUBLIC holywisp hw_wt OpenSSL::SSL OpenSSL::Crypto ${HW_PLATFORM_SERVER_LIBS})
 option(HW_CURL_STATIC "Link libcurl directly instead of loading it on demand with dlopen" OFF)
 if(HW_TRANSPARENT_CURL)
   if(HW_CURL_INCLUDE_DIR AND HW_CURL_LIBS)
@@ -325,6 +330,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_app_framework)
   hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
+  hw_test(test_edge_dispatch)
   hw_test(test_git_sync_byod)
   hw_test(test_hdr_norm)
   hw_test(test_knet_bridge)
@@ -333,6 +339,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_redis_cert)
   hw_test(test_reviq_cf)
   hw_test(test_rproxy)
+  hw_test(test_tls_tcp)
   hw_test(test_vendor_assets)
   # Loads the shipped configs, which live at the repo root.
   set_tests_properties(test_config PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
