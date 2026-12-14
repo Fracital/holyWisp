@@ -200,11 +200,13 @@ add_library(holywisp-server STATIC
   src/server/auth.c
   src/server/bake.c
   src/server/byod_router.c
+  src/server/cdn_cache.c
   src/server/cf_ips.c
   src/server/config.c
   src/server/dev_hmr.c
   src/server/dos_shield.c
   src/server/git_sync.c
+  src/server/hdr_norm.c
   src/server/knet_bridge.c
   src/server/nginx_conf.c
   src/server/redis_cert.c
@@ -321,8 +323,10 @@ if(HW_BUILD_TESTS)
   hw_test(test_config)
   hw_test(test_site)
   hw_test(test_app_framework)
+  hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
   hw_test(test_git_sync_byod)
+  hw_test(test_hdr_norm)
   hw_test(test_knet_bridge)
   hw_test(test_nginx_conf)
   set_tests_properties(test_nginx_conf PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

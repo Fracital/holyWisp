@@ -15,6 +15,7 @@
 #include "holywisp/wisp.h"
 #include "holywisp/ws.h"
 
+#include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
 #include "rproxy.h"
@@ -2040,19 +2041,47 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
 		return;
 	}
-	if (target.status == 200 && hw_etag_matches(hw_http_header_get(req, "If-None-Match"), target.etag)) {
+	char lm_hdr[64] = "";
+	if (target.mtime > 0) {
+		char lm_date[40];
+		if (hw_http_format_date(target.mtime, lm_date, sizeof(lm_date)) == 0) {
+			snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", lm_date);
+		}
+	}
+	const char *inm = hw_http_header_get(req, "If-None-Match");
+	const char *ims = hw_http_header_get(req, "If-Modified-Since");
+	int not_modified = 0;
+	if (target.status == 200) {
+		if (inm) {
+			not_modified = hw_etag_matches(inm, target.etag);
+		} else if (ims && target.mtime > 0) {
+			not_modified = hw_http_if_modified_since_304(ims, target.mtime);
+		}
+	}
+	if (not_modified) {
 		close(target.fd);
 		char head[3072];
 		int n = snprintf(head, sizeof(head),
 		                 "HTTP/1.1 304 Not Modified\r\n"
 		                 "ETag: %s\r\n"
+		                 "%s"
 		                 "Cache-Control: %s\r\n"
 		                 "Vary: Accept-Encoding\r\n"
 		                 "%s"
 		                 "Connection: close\r\n"
 		                 "\r\n",
-		                 target.etag, target.cache_control ? target.cache_control : "public, max-age=0", sec_hdrs);
-		if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+		                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0",
+		                 sec_hdrs);
+		uint8_t norm304[3072];
+		size_t norm304_len = 0;
+		const void *out304 = head;
+		size_t out304_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
+		if (out304_len > 0 && hw_hdr_normalize_http1_head((const uint8_t *)head, out304_len, norm304, sizeof(norm304),
+		                                                  &norm304_len) == 0) {
+			out304 = norm304;
+			out304_len = norm304_len;
+		}
+		if (out304_len == 0 || hw_buf_append(&c->wbuf, out304, out304_len) != 0) {
 			conn_close(c);
 			return;
 		}
@@ -2067,7 +2096,9 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	uint64_t send_len = target.size;
 	int status = target.status;
 	char crange_hdr[96] = "";
-	if (status == 200 && range_hdr) {
+	const char *if_range = hw_http_header_get(req, "If-Range");
+	int range_allowed = !if_range || hw_http_if_range_matches(if_range, target.etag, target.mtime);
+	if (status == 200 && range_hdr && range_allowed) {
 		uint64_t rstart = 0, rend = 0;
 		int rr = hw_parse_byte_range(range_hdr, target.size, &rstart, &rend);
 		if (rr < 0) {
@@ -2103,6 +2134,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	                 "Accept-Ranges: bytes\r\n"
 	                 "%s"
 	                 "ETag: %s\r\n"
+	                 "%s"
 	                 "Cache-Control: %s\r\n"
 	                 "%s"
 	                 "Vary: Accept-Encoding\r\n"
@@ -2111,9 +2143,18 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	                 "Connection: close\r\n"
 	                 "\r\n",
 	                 status, http_status_reason(status), target.content_type, (unsigned long long)send_len, crange_hdr,
-	                 target.etag, target.cache_control ? target.cache_control : "public, max-age=0", enc_hdr, alt_hdr,
-	                 sec_hdrs);
-	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+	                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0", enc_hdr,
+	                 alt_hdr, sec_hdrs);
+	uint8_t norm_head[3584];
+	size_t norm_len = 0;
+	const void *out_head = head;
+	size_t out_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
+	if (out_len > 0 &&
+	    hw_hdr_normalize_http1_head((const uint8_t *)head, out_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
+		out_head = norm_head;
+		out_len = norm_len;
+	}
+	if (out_len == 0 || hw_buf_append(&c->wbuf, out_head, out_len) != 0) {
 		close(target.fd);
 		conn_close(c);
 		return;

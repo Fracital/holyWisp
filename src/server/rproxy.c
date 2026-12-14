@@ -7,6 +7,8 @@
 #include "holywisp/hw.h"
 #include "holywisp/sys.h"
 
+#include "hdr_norm.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -762,9 +764,21 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					if (pr < 0) {
 						return rproxy_retry_or_fail(rp, 0);
 					}
-					if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), end) != 0) {
-						rproxy_finish(rp, HW_ERR_NOMEM);
-						return 1;
+					// Normalize upstream response headers: strip Server/X-Powered-By, merge Vary, dedup singletons.
+					uint8_t norm_head[RPROXY_MAX_RESP_HEAD];
+					size_t norm_len = 0;
+					if (pr == 0 && !rp->upgraded &&
+					    hw_hdr_normalize_http1_head(hw_buf_head(&rp->head_buf), end, norm_head, sizeof(norm_head),
+					                                &norm_len) == 0) {
+						if (hw_buf_append(&rp->u2c, norm_head, norm_len) != 0) {
+							rproxy_finish(rp, HW_ERR_NOMEM);
+							return 1;
+						}
+					} else {
+						if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), end) != 0) {
+							rproxy_finish(rp, HW_ERR_NOMEM);
+							return 1;
+						}
 					}
 					hw_buf_consume(&rp->head_buf, end);
 					rp->head_scanned = 0;
