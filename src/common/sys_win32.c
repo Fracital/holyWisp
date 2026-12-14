@@ -420,6 +420,26 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 	return -1;
 }
 
+ssize_t hw_sys_sendfile(int sock_fd, int file_fd, uint64_t *offset, size_t count) {
+	if (count == 0) return 0;
+	uint8_t buf[16384];
+	size_t chunk = count < sizeof(buf) ? count : sizeof(buf);
+	if (lseek(file_fd, (off_t)*offset, SEEK_SET) < 0) return -1;
+	ssize_t nr = read(file_fd, buf, (unsigned int)chunk);
+	if (nr <= 0) return nr;
+	ssize_t nw = send(sock_fd, buf, (size_t)nr, MSG_DONTWAIT);
+	if (nw > 0) *offset += (uint64_t)nw;
+	return nw;
+}
+
+char *hw_sys_realpath(const char *path, char *resolved, size_t cap) {
+	if (!_fullpath(resolved, path, cap)) {
+		errno = EINVAL;
+		return NULL;
+	}
+	return resolved;
+}
+
 void *hw_sys_dlopen(const char *name) {
 	(void)name;
 	return NULL;

@@ -32,6 +32,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/sendfile.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -1491,6 +1492,27 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 		}
 	}
 	return 0;
+}
+
+ssize_t hw_sys_sendfile(int sock_fd, int file_fd, uint64_t *offset, size_t count) {
+	if (count == 0) return 0;
+	if (count > 0x7ffff000u) count = 0x7ffff000u;
+	off_t off = (off_t)*offset;
+	ssize_t n = sendfile(sock_fd, file_fd, &off, count);
+	if (n > 0) *offset = (uint64_t)off;
+	return n;
+}
+
+char *hw_sys_realpath(const char *path, char *resolved, size_t cap) {
+	char tmp[PATH_MAX];
+	if (!realpath(path, tmp)) return NULL;
+	size_t n = strlen(tmp);
+	if (n >= cap) {
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+	memcpy(resolved, tmp, n + 1);
+	return resolved;
 }
 
 #ifdef __GLIBC__

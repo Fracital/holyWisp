@@ -1,0 +1,146 @@
+/*
+ * server/site.h - declarative site/app mount ABI, vhost + route table, security header rules,
+ * and native static / Astro / Vite SPA file host with precompressed sidecars (.zst/.br/.gz).
+ */
+#ifndef HOLYWISP_SERVER_SITE_H
+#define HOLYWISP_SERVER_SITE_H
+
+#include "holywisp/filter.h"
+#include "holywisp/server.h"
+
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define HW_SITE_MAX_ROUTES  64
+#define HW_SITE_MAX_HEADERS 32
+
+enum hw_site_mode {
+	HW_SITE_AUTO = 0,
+	HW_SITE_ASTRO,
+	HW_SITE_SPA,
+	HW_SITE_STATIC
+};
+
+enum hw_route_match {
+	HW_ROUTE_PREFIX = 0,
+	HW_ROUTE_EXACT,
+	HW_ROUTE_GLOB
+};
+
+enum hw_route_action {
+	HW_ACTION_STATIC = 0,
+	HW_ACTION_WISP,
+	HW_ACTION_PROXY,
+	HW_ACTION_REDIRECT,
+	HW_ACTION_STATUS
+};
+
+typedef struct hw_site_header {
+	char name[64];
+	char value[512];
+} hw_site_header;
+
+typedef struct hw_site_route {
+	enum hw_route_match match;
+	enum hw_route_action action;
+	int status_code;
+	char pattern[256];
+	char target[256];
+	char cache_control[128];
+} hw_site_route;
+
+typedef struct hw_site {
+	char name[64];
+	hw_hostlist hosts;
+	int catch_all; // 1 when "host = *" is set
+	char root[512];
+	enum hw_site_mode mode_cfg;
+	enum hw_site_mode mode; // resolved: ASTRO, SPA or STATIC
+	hw_site_route routes[HW_SITE_MAX_ROUTES];
+	int route_count;
+	// First-party security and CORS response header rules.
+	char coop[64];
+	char coep[64];
+	char corp[64];
+	char cors_origin[128];
+	char cors_methods[128];
+	char cors_headers[256];
+	char hsts[128];
+	char csp[512];
+	char referrer_policy[64];
+	char x_frame_options[64];
+	char x_content_type_options[64];
+	hw_site_header headers[HW_SITE_MAX_HEADERS];
+	int header_count;
+	char error_404[256];
+	// Optional transparent HTTP domains declared by this app manifest.
+	hw_hostlist transparent_domains;
+	// Declarative prebake pipeline fields (consumed by `holywisp bake`).
+	char prebake_src[256];
+	char prebake_cmd[512];
+	char prebake_out[256];
+	int prebake_lightningcss;
+	int prebake_estrogen;
+	int prebake_compress;
+} hw_site;
+
+// Immutable, reference-counted table of loaded sites shared across workers without locks.
+typedef struct hw_site_table {
+	_Atomic int refs;
+	hw_site *sites;
+	int count;
+} hw_site_table;
+
+typedef struct hw_static_target {
+	int status; // 200 or 404
+	int fd;     // open read-only fd on success, -1 if no file body
+	uint64_t size;
+	int64_t mtime;
+	char etag[64];
+	const char *content_type;
+	const char *content_encoding; // "zstd", "br", "gzip", or NULL
+	const char *cache_control;
+	int vary_encoding;
+} hw_static_target;
+
+// Load all configured site-config files and site-dir/*.conf manifests. Returns an empty table when
+// none are configured, or NULL with a message in err on parse/validation failure.
+hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t err_cap);
+// Load a single site manifest file into `out`. 0 on success, -1 with message in err.
+int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap);
+void hw_site_table_unref(hw_site_table *t);
+
+// Match a Host header value (optional :port stripped, case-insensitive) against the table.
+// Exact/wildcard matches take priority over catch-all ("*") sites. NULL when no site matches.
+const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr);
+
+// Match a request target (query string stripped) against a site's ordered route list.
+// NULL when no explicit route matches.
+const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_target);
+
+// Portable O(N*M) bounded glob matcher supporting '*' and '?'. Returns 1 on match, 0 otherwise.
+int hw_site_glob_match(const char *pattern, const char *str);
+
+// MIME type for a filename or path based on its extension.
+const char *hw_mime_type(const char *path);
+
+// Resolve a static/Astro/SPA file under `site->root` (or `subroot` if non-empty), negotiating
+// precompressed .zst/.br/.gz sidecars from `accept_encoding`. Returns 0 with `out->fd` opened
+// (or -1 for a plain 404 with no 404.html), or -1 on invalid path (400 Bad Request).
+int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *req_target, const char *accept_encoding,
+                         const char *cache_override, hw_static_target *out);
+
+// Check whether an If-None-Match header value matches `etag` (weak comparison per RFC 9110).
+int hw_etag_matches(const char *if_none_match, const char *etag);
+
+// Parse a single HTTP "Range: bytes=..." header against a file of `total` bytes.
+// Returns 1 on a valid satisfiable range (filling *start and *end inclusive), 0 when the header
+// is absent/ignored (non-bytes or multi-range), or -1 when unsatisfiable (416).
+int hw_parse_byte_range(const char *range_hdr, uint64_t total, uint64_t *start, uint64_t *end);
+
+// Format a site's configured security, CORS and custom response headers into `buf`.
+// Returns bytes written (always NUL-terminated when cap > 0).
+size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap);
+
+#endif

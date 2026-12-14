@@ -40,6 +40,7 @@
 #include "holywisp/wisp.h"
 
 #include "internal.h"
+#include "site.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -568,7 +569,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -604,6 +605,185 @@ static int wt_route_ok(const hw_server_config *cfg, const char *authority, const
 		}
 	}
 	return 0;
+}
+
+static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *req) {
+	wt_session *s = ud;
+	hw_worker *w = s->ww->w;
+	if (!w->sites || w->sites->count == 0) return 0;
+	const hw_site *site = hw_site_match_host(w->sites, req->authority);
+	if (!site) return 0;
+	const hw_site_route *route = hw_site_match_route(site, req->path);
+
+	const char *hnames[48];
+	const char *hvals[48];
+	size_t nh = 0;
+	char custom_lower[HW_SITE_MAX_HEADERS][64];
+	char clen_buf[32], crange_buf[96];
+
+	int is_options = strcmp(req->method, "OPTIONS") == 0;
+	int is_head = strcmp(req->method, "HEAD") == 0;
+
+	// Helper macro to push a non-empty HTTP/3 lowercase response header.
+#define H3_PUSH(k, v)               \
+	do {                            \
+		const char *_v = (v);       \
+		if (_v && *_v && nh < 48) { \
+			hnames[nh] = (k);       \
+			hvals[nh] = _v;         \
+			nh++;                   \
+		}                           \
+	} while (0)
+
+	H3_PUSH("cross-origin-opener-policy", site->coop);
+	H3_PUSH("cross-origin-embedder-policy", site->coep);
+	H3_PUSH("cross-origin-resource-policy", site->corp);
+	H3_PUSH("strict-transport-security", site->hsts);
+	H3_PUSH("content-security-policy", site->csp);
+	H3_PUSH("referrer-policy", site->referrer_policy);
+	H3_PUSH("x-frame-options", site->x_frame_options);
+	H3_PUSH("x-content-type-options", site->x_content_type_options);
+	if (site->cors_origin[0]) {
+		if (strcmp(site->cors_origin, "reflect") == 0) {
+			int safe = req->origin && *req->origin;
+			for (const char *op = req->origin; safe && *op; op++) {
+				unsigned char ch = (unsigned char)*op;
+				if (ch < 0x20 || ch == 0x7f || ch == '\r' || ch == '\n') safe = 0;
+			}
+			if (safe) {
+				H3_PUSH("access-control-allow-origin", req->origin);
+				H3_PUSH("vary", "Origin");
+			}
+		} else {
+			H3_PUSH("access-control-allow-origin", site->cors_origin);
+		}
+		if (is_options) {
+			H3_PUSH("access-control-allow-methods", site->cors_methods);
+			H3_PUSH("access-control-allow-headers", site->cors_headers);
+			H3_PUSH("access-control-max-age", "86400");
+		}
+	}
+	for (int i = 0; i < site->header_count && nh < 44; i++) {
+		size_t nl = strlen(site->headers[i].name);
+		if (nl >= sizeof(custom_lower[i])) nl = sizeof(custom_lower[i]) - 1;
+		for (size_t j = 0; j < nl; j++) custom_lower[i][j] = (char)tolower((unsigned char)site->headers[i].name[j]);
+		custom_lower[i][nl] = '\0';
+		H3_PUSH(custom_lower[i], site->headers[i].value);
+	}
+
+	if (is_options && site->cors_origin[0]) {
+		hw_wt_h3_respond(s->wt, stream_id, 204, hnames, hvals, nh, NULL, 0);
+		session_touch(s);
+		return 1;
+	}
+	if (route && route->action == HW_ACTION_REDIRECT) {
+		H3_PUSH("location", route->target);
+		hw_wt_h3_respond(s->wt, stream_id, route->status_code, hnames, hvals, nh, NULL, 0);
+		session_touch(s);
+		return 1;
+	}
+	if (route && route->action == HW_ACTION_STATUS) {
+		H3_PUSH("content-type", "text/plain; charset=utf-8");
+		hw_wt_h3_respond(s->wt, stream_id, route->status_code, hnames, hvals, nh, (const uint8_t *)route->target,
+		                 strlen(route->target));
+		session_touch(s);
+		return 1;
+	}
+	if (!is_head && strcmp(req->method, "GET") != 0) {
+		H3_PUSH("allow", "GET, HEAD, OPTIONS");
+		hw_wt_h3_respond(s->wt, stream_id, 405, hnames, hvals, nh, (const uint8_t *)"method not allowed\n", 19);
+		session_touch(s);
+		return 1;
+	}
+
+	hw_static_target target;
+	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
+	const char *accept_enc = req->range ? NULL : req->accept_encoding;
+	if (hw_site_resolve_file(site, subroot, req->path, accept_enc, route ? route->cache_control : NULL, &target) != 0) {
+		hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
+		session_touch(s);
+		return 1;
+	}
+	if (target.fd < 0) {
+		H3_PUSH("content-type", "text/plain; charset=utf-8");
+		hw_wt_h3_respond(s->wt, stream_id, 404, hnames, hvals, nh, (const uint8_t *)"not found\n", 10);
+		session_touch(s);
+		return 1;
+	}
+	if (target.status == 200 && hw_etag_matches(req->if_none_match, target.etag)) {
+		close(target.fd);
+		H3_PUSH("etag", target.etag);
+		H3_PUSH("cache-control", target.cache_control ? target.cache_control : "public, max-age=0");
+		H3_PUSH("vary", "Accept-Encoding");
+		hw_wt_h3_respond(s->wt, stream_id, 304, hnames, hvals, nh, NULL, 0);
+		session_touch(s);
+		return 1;
+	}
+
+	uint64_t off = 0, len = target.size;
+	int status = target.status;
+	if (status == 200 && req->range) {
+		uint64_t rstart = 0, rend = 0;
+		int rr = hw_parse_byte_range(req->range, target.size, &rstart, &rend);
+		if (rr < 0) {
+			close(target.fd);
+			snprintf(crange_buf, sizeof(crange_buf), "bytes */%llu", (unsigned long long)target.size);
+			H3_PUSH("content-range", crange_buf);
+			hw_wt_h3_respond(s->wt, stream_id, 416, hnames, hvals, nh, NULL, 0);
+			session_touch(s);
+			return 1;
+		}
+		if (rr == 1) {
+			status = 206;
+			off = rstart;
+			len = rend - rstart + 1;
+			snprintf(crange_buf, sizeof(crange_buf), "bytes %llu-%llu/%llu", (unsigned long long)rstart,
+			         (unsigned long long)rend, (unsigned long long)target.size);
+			H3_PUSH("content-range", crange_buf);
+		}
+	}
+
+	snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)len);
+	H3_PUSH("content-type", target.content_type);
+	H3_PUSH("content-length", clen_buf);
+	H3_PUSH("accept-ranges", "bytes");
+	H3_PUSH("etag", target.etag);
+	H3_PUSH("cache-control", target.cache_control ? target.cache_control : "public, max-age=0");
+	H3_PUSH("content-encoding", target.content_encoding);
+	H3_PUSH("vary", "Accept-Encoding");
+#undef H3_PUSH
+
+	uint8_t *body = NULL;
+	size_t blen = 0;
+	if (!is_head && len > 0) {
+		if (len > 16u * 1024 * 1024) {
+			close(target.fd);
+			// Fall back to HTTP/1.1 sendfile for bodies >16 MiB rather than sending a truncated body.
+			return 0;
+		}
+		body = malloc((size_t)len);
+		if (!body) {
+			close(target.fd);
+			hw_wt_h3_respond(s->wt, stream_id, 503, NULL, NULL, 0, (const uint8_t *)"service unavailable\n", 20);
+			session_touch(s);
+			return 1;
+		}
+		if (off > 0) (void)lseek(target.fd, (off_t)off, SEEK_SET);
+		size_t got = 0;
+		while (got < (size_t)len) {
+			ssize_t nr = read(target.fd, body + got, (size_t)len - got);
+			if (nr <= 0) break;
+			got += (size_t)nr;
+		}
+		blen = got;
+		snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)blen);
+	}
+	close(target.fd);
+	hw_wt_h3_respond(s->wt, stream_id, status, hnames, hvals, nh, body, blen);
+	free(body);
+	atomic_fetch_add(&w->server->http_replies, 1);
+	session_touch(s);
+	return 1;
 }
 
 static int w_session_request(void *ud, const hw_wt_request *req, const char **protocol_out) {
@@ -925,6 +1105,7 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	hw_wt_callbacks wcb = {
 	    .ud = s,
 	    .session_request = w_session_request,
+	    .http_request = w_http_request,
 	    .packet = w_packet,
 	    .writable = w_writable,
 	    .session_closed = w_session_closed,

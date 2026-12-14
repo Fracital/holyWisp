@@ -1,0 +1,13 @@
+/var/log/holywisp/*.log {
+    daily
+    missingok
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    create 0640 holywisp holywisp
+    sharedscripts
+    postrotate
+        [ -s /run/holywisp/holywisp.pid ] && kill -USR1 $(cat /run/holywisp/holywisp.pid) 2>/dev/null || true
+    endscript
+}

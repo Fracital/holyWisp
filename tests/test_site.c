@@ -1,0 +1,328 @@
+#include "holywisp/hw.h"
+#include "holywisp/log.h"
+#include "holywisp/net.h"
+#include "holywisp/server.h"
+
+#include "server/site.h"
+#include "test.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+
+static void write_file_str(const char *path, const char *data) {
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "fopen %s failed: %s", path, strerror(errno));
+	size_t n = strlen(data);
+	CHECK_EQ(fwrite(data, 1, n, f), n);
+	fclose(f);
+}
+
+static void mk_dir(const char *path) {
+	if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+		CHECK(0, "mkdir %s failed: %s", path, strerror(errno));
+	}
+}
+
+static int http_raw(uint16_t port, const char *req, char *resp, size_t cap) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(port);
+	inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		return -1;
+	}
+	size_t rlen = strlen(req);
+	ssize_t sent = send(fd, req, rlen, 0);
+	if (sent != (ssize_t)rlen) {
+		close(fd);
+		return -1;
+	}
+	size_t off = 0;
+	while (off + 1 < cap) {
+		ssize_t n = recv(fd, resp + off, cap - 1 - off, 0);
+		if (n <= 0) break;
+		off += (size_t)n;
+	}
+	resp[off] = '\0';
+	close(fd);
+	return (int)off;
+}
+
+static void test_glob_and_mime(void) {
+	CHECK(hw_site_glob_match("/_astro/*", "/_astro/app.1234.js"), "glob prefix star");
+	CHECK(hw_site_glob_match("*.wasm", "/pkg/game.wasm"), "glob suffix star");
+	CHECK(hw_site_glob_match("/a?c", "/abc"), "glob question mark");
+	CHECK(!hw_site_glob_match("/a?c", "/abbc"), "glob question mark length");
+	CHECK(!hw_site_glob_match("/_astro/*", "/assets/app.js"), "glob mismatch");
+
+	CHECK(strcmp(hw_mime_type("index.html"), "text/html; charset=utf-8") == 0, "mime html");
+	CHECK(strcmp(hw_mime_type("app.mjs"), "application/javascript; charset=utf-8") == 0, "mime mjs");
+	CHECK(strcmp(hw_mime_type("engine.wasm"), "application/wasm") == 0, "mime wasm");
+	CHECK(strcmp(hw_mime_type("font.woff2"), "font/woff2") == 0, "mime woff2");
+	CHECK(strcmp(hw_mime_type("README"), "application/octet-stream") == 0, "mime unknown");
+
+	CHECK(hw_etag_matches("W/\"10-20\"", "W/\"10-20\""), "etag weak exact");
+	CHECK(hw_etag_matches("\"10-20\"", "W/\"10-20\""), "etag strong matches weak");
+	CHECK(hw_etag_matches("\"aa\", W/\"10-20\", \"bb\"", "W/\"10-20\""), "etag list");
+	CHECK(hw_etag_matches("*", "W/\"10-20\""), "etag star");
+	CHECK(!hw_etag_matches("\"99-99\"", "W/\"10-20\""), "etag mismatch");
+}
+
+static void test_site_e2e(void) {
+	char tmpdir[128];
+	snprintf(tmpdir, sizeof(tmpdir), "/tmp/holywisp_site_test_%d", (int)getpid());
+	mk_dir(tmpdir);
+
+	char astro_root[200], astro_sub[220], astro_about[220], spa_root[200], spa_assets[220];
+	char astro_conf[240], spa_conf[240], path[300];
+
+	snprintf(astro_root, sizeof(astro_root), "%s/astro", tmpdir);
+	snprintf(astro_sub, sizeof(astro_sub), "%s/_astro", astro_root);
+	snprintf(astro_about, sizeof(astro_about), "%s/about", astro_root);
+	mk_dir(astro_root);
+	mk_dir(astro_sub);
+	mk_dir(astro_about);
+
+	snprintf(path, sizeof(path), "%s/index.html", astro_root);
+	write_file_str(path, "<h1>astro home</h1>");
+	snprintf(path, sizeof(path), "%s/index.html", astro_about);
+	write_file_str(path, "<h1>about page</h1>");
+	snprintf(path, sizeof(path), "%s/404.html", astro_root);
+	write_file_str(path, "<h1>custom astro 404</h1>");
+	snprintf(path, sizeof(path), "%s/app.abc.js", astro_sub);
+	write_file_str(path, "console.log('raw');");
+	snprintf(path, sizeof(path), "%s/app.abc.js.gz", astro_sub);
+	write_file_str(path, "GZIP_PAYLOAD");
+	snprintf(path, sizeof(path), "%s/app.abc.js.br", astro_sub);
+	write_file_str(path, "BROTLI_PAYLOAD");
+	snprintf(path, sizeof(path), "%s/app.abc.js.zst", astro_sub);
+	write_file_str(path, "ZSTD_PAYLOAD");
+	snprintf(path, sizeof(path), "%s/clip.mp4", astro_root);
+	write_file_str(path, "0123456789ABCDEF");
+
+	snprintf(spa_root, sizeof(spa_root), "%s/spa", tmpdir);
+	snprintf(spa_assets, sizeof(spa_assets), "%s/assets", spa_root);
+	mk_dir(spa_root);
+	mk_dir(spa_assets);
+	snprintf(path, sizeof(path), "%s/index.html", spa_root);
+	write_file_str(path, "<div id=app>spa</div>");
+	snprintf(path, sizeof(path), "%s/main.js", spa_assets);
+	write_file_str(path, "export default 1;");
+
+	snprintf(astro_conf, sizeof(astro_conf), "%s/astro.conf", tmpdir);
+	{
+		char cfg_txt[1024];
+		snprintf(cfg_txt, sizeof(cfg_txt),
+		         "name = astro-app\n"
+		         "host = astro.local\n"
+		         "host = *.astro.local\n"
+		         "root = %s\n"
+		         "mode = auto\n"
+		         "coop = same-origin\n"
+		         "coep = require-corp\n"
+		         "hsts = max-age=31536000; includeSubDomains\n"
+		         "cors-origin = *\n"
+		         "header = X-App: holywisp-astro\n"
+		         "route = =/old redirect301 /about\n"
+		         "route = /wisp wisp\n",
+		         astro_root);
+		write_file_str(astro_conf, cfg_txt);
+	}
+
+	snprintf(spa_conf, sizeof(spa_conf), "%s/spa.conf", tmpdir);
+	{
+		char cfg_txt[1024];
+		snprintf(cfg_txt, sizeof(cfg_txt),
+		         "name = spa-app\n"
+		         "host = spa.local\n"
+		         "root = %s\n"
+		         "mode = auto\n",
+		         spa_root);
+		write_file_str(spa_conf, cfg_txt);
+	}
+
+	// Unit-check site loading, mode auto-detection and vhost matching.
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.workers = 2;
+	cfg.log_level = HW_LOG_ERROR;
+	snprintf(cfg.site_configs[0], sizeof(cfg.site_configs[0]), "%s", astro_conf);
+	snprintf(cfg.site_configs[1], sizeof(cfg.site_configs[1]), "%s", spa_conf);
+	cfg.site_config_count = 2;
+
+	char err[256];
+	hw_site_table *tbl = hw_site_table_load(&cfg, err, sizeof(err));
+	CHECK(tbl != NULL, "hw_site_table_load failed: %s", err);
+	CHECK_EQ(tbl->count, 2);
+	CHECK_EQ(tbl->sites[0].mode, HW_SITE_ASTRO);
+	CHECK_EQ(tbl->sites[1].mode, HW_SITE_SPA);
+	CHECK(hw_site_match_host(tbl, "ASTRO.LOCAL:8080") == &tbl->sites[0], "vhost case+port");
+	CHECK(hw_site_match_host(tbl, "sub.astro.local") == &tbl->sites[0], "vhost wildcard");
+	CHECK(hw_site_match_host(tbl, "spa.local") == &tbl->sites[1], "vhost spa");
+	CHECK(hw_site_match_host(tbl, "unknown.local") == NULL, "vhost miss");
+	hw_site_table_unref(tbl);
+
+	// Start real server and test HTTP/1.1 serving end-to-end.
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new failed");
+	CHECK_EQ(hw_server_start(srv), 0);
+	uint16_t port = hw_server_port(srv);
+	char resp[4096];
+
+	// 1. Astro root + security headers.
+	CHECK(http_raw(port, "GET / HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 OK: %s", resp);
+	CHECK(strstr(resp, "Cross-Origin-Opener-Policy: same-origin") != NULL, "COOP header");
+	CHECK(strstr(resp, "Cross-Origin-Embedder-Policy: require-corp") != NULL, "COEP header");
+	CHECK(strstr(resp, "Strict-Transport-Security: max-age=31536000; includeSubDomains") != NULL, "HSTS header");
+	CHECK(strstr(resp, "X-App: holywisp-astro") != NULL, "custom header");
+	CHECK(strstr(resp, "<h1>astro home</h1>") != NULL, "astro index body");
+
+	// 2. Astro clean URL /about -> /about/index.html.
+	CHECK(http_raw(port, "GET /about HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /about");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "about 200");
+	CHECK(strstr(resp, "<h1>about page</h1>") != NULL, "about body");
+
+	// 3. Precompressed .zst negotiation + immutable Cache-Control + ETag -> 304.
+	CHECK(http_raw(port, "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, zstd\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
+	      "GET zst asset");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "asset 200");
+	CHECK(strstr(resp, "Content-Encoding: zstd") != NULL, "zstd selected");
+	CHECK(strstr(resp, "Cache-Control: public, max-age=31536000, immutable") != NULL, "immutable cache");
+	CHECK(strstr(resp, "ZSTD_PAYLOAD") != NULL, "zstd body");
+	const char *et = strstr(resp, "ETag: ");
+	CHECK(et != NULL, "ETag present");
+	char etag[64];
+	const char *et_end = strstr(et + 6, "\r\n");
+	size_t et_len = (size_t)(et_end - (et + 6));
+	memcpy(etag, et + 6, et_len);
+	etag[et_len] = '\0';
+
+	char inm_req[512];
+	snprintf(
+	    inm_req, sizeof(inm_req),
+	    "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd\r\nIf-None-Match: %s\r\n\r\n",
+	    etag);
+	CHECK(http_raw(port, inm_req, resp, sizeof(resp)) > 0, "GET 304");
+	CHECK(strstr(resp, "HTTP/1.1 304 Not Modified") != NULL, "304 Not Modified: %s", resp);
+
+	// 4. Astro custom 404.html.
+	CHECK(http_raw(port, "GET /nope HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET 404");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "404 status");
+	CHECK(strstr(resp, "<h1>custom astro 404</h1>") != NULL, "custom 404 body");
+
+	// 5. Redirect route.
+	CHECK(http_raw(port, "GET /old HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /old");
+	CHECK(strstr(resp, "HTTP/1.1 301 Moved Permanently") != NULL, "301 status");
+	CHECK(strstr(resp, "Location: /about") != NULL, "301 Location");
+
+	// 6. CORS preflight.
+	CHECK(http_raw(port, "OPTIONS / HTTP/1.1\r\nHost: astro.local\r\nOrigin: https://example.com\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
+	      "OPTIONS");
+	CHECK(strstr(resp, "HTTP/1.1 204 No Content") != NULL, "204 preflight");
+	CHECK(strstr(resp, "Access-Control-Allow-Origin: *") != NULL, "CORS allow origin");
+
+	// 7. SPA fallback on second vhost + 404 for missing /assets/ file.
+	CHECK(http_raw(port, "GET /dashboard/settings HTTP/1.1\r\nHost: spa.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "SPA route");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "SPA fallback 200");
+	CHECK(strstr(resp, "<div id=app>spa</div>") != NULL, "SPA index body");
+
+	CHECK(http_raw(port, "GET /assets/missing.js HTTP/1.1\r\nHost: spa.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "SPA missing asset");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "SPA missing asset 404");
+
+	// 8. Built-in /health still works.
+	CHECK(http_raw(port, "GET /health HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /health");
+	CHECK(strstr(resp, "{\"status\":\"ok\"}") != NULL, "health ok");
+
+	// 9. Path traversal rejected with 400.
+	CHECK(http_raw(port, "GET /%2e%2e/astro.conf HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "traversal");
+	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request") != NULL, "traversal 400: %s", resp);
+
+	// 10. Safari Accept-Encoding ("gzip, deflate, br") never gets zstd, falls back to .br.
+	CHECK(http_raw(port,
+	               "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
+	      "Safari br");
+	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "Safari gets br: %s", resp);
+	CHECK(strstr(resp, "BROTLI_PAYLOAD") != NULL, "Safari br body");
+
+	// 11. Safari media Range requests: Accept-Ranges: bytes, 206 Partial Content, suffix range, and 416.
+	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=0-3\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
+	      "Range 0-3");
+	CHECK(strstr(resp, "HTTP/1.1 206 Partial Content") != NULL, "206 status: %s", resp);
+	CHECK(strstr(resp, "Accept-Ranges: bytes") != NULL, "Accept-Ranges header");
+	CHECK(strstr(resp, "Content-Range: bytes 0-3/16") != NULL, "Content-Range 0-3/16");
+	CHECK(strstr(resp, "Content-Length: 4") != NULL, "Content-Length 4");
+	CHECK(strstr(resp, "\r\n\r\n0123") != NULL, "Range 0-3 body");
+
+	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=-4\r\n\r\n", resp, sizeof(resp)) >
+	          0,
+	      "Range suffix -4");
+	CHECK(strstr(resp, "HTTP/1.1 206 Partial Content") != NULL, "206 suffix status");
+	CHECK(strstr(resp, "Content-Range: bytes 12-15/16") != NULL, "Content-Range 12-15/16");
+	CHECK(strstr(resp, "\r\n\r\nCDEF") != NULL, "Range suffix body");
+
+	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=999-\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
+	      "Range 416");
+	CHECK(strstr(resp, "HTTP/1.1 416 Range Not Satisfiable") != NULL, "416 status");
+	CHECK(strstr(resp, "Content-Range: bytes */16") != NULL, "416 Content-Range");
+
+	hw_server_free(srv);
+
+	// Clean up temp fixtures.
+	snprintf(path, sizeof(path), "%s/index.html", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/index.html", astro_about);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/404.html", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/app.abc.js", astro_sub);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/app.abc.js.gz", astro_sub);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/app.abc.js.br", astro_sub);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/app.abc.js.zst", astro_sub);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/clip.mp4", astro_root);
+	unlink(path);
+	rmdir(astro_sub);
+	rmdir(astro_about);
+	rmdir(astro_root);
+	snprintf(path, sizeof(path), "%s/index.html", spa_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/main.js", spa_assets);
+	unlink(path);
+	rmdir(spa_assets);
+	rmdir(spa_root);
+	unlink(astro_conf);
+	unlink(spa_conf);
+	rmdir(tmpdir);
+}
+
+int main(void) {
+	RUN(test_glob_and_mime);
+	RUN(test_site_e2e);
+	return 0;
+}

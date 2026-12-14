@@ -417,16 +417,19 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 
 	const char *p = (const char *)data;
 	const char *end = p + head;
-	// Request line: METHOD SP PATH SP HTTP/1.1
+	// Request line: METHOD SP PATH SP HTTP/1.1 CRLF
 	const char *eol = memchr(p, '\n', (size_t)(end - p));
-	if (!eol) return HW_ERR_PROTOCOL;
+	if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
 	const char *sp1 = memchr(p, ' ', (size_t)(eol - p));
 	if (!sp1) return HW_ERR_PROTOCOL;
 	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)(eol - sp1 - 1));
 	if (!sp2) return HW_ERR_PROTOCOL;
+	if ((size_t)(eol - 1 - (sp2 + 1)) != 8 ||
+	    (strncmp(sp2 + 1, "HTTP/1.1", 8) != 0 && strncmp(sp2 + 1, "HTTP/1.0", 8) != 0)) {
+		return HW_ERR_PROTOCOL;
+	}
 	copy_trimmed(req->method, sizeof(req->method), p, (size_t)(sp1 - p));
 	copy_trimmed(req->path, sizeof(req->path), sp1 + 1, (size_t)(sp2 - sp1 - 1));
-	if (strncmp(sp2 + 1, "HTTP/1.1", 8) != 0 && strncmp(sp2 + 1, "HTTP/1.0", 8) != 0) return HW_ERR_PROTOCOL;
 	if (!req->method[0] || !req->path[0]) return HW_ERR_PROTOCOL;
 
 	// Every header goes into the table as it was sent, or the head is refused. What the table
@@ -436,10 +439,12 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 	p = eol + 1;
 	while (p < end) {
 		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol) break;
-		size_t line_len = (size_t)(eol - p);
-		if (line_len > 0 && p[line_len - 1] == '\r') line_len--;
-		if (line_len == 0) break;
+		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+		size_t line_len = (size_t)(eol - p - 1);
+		if (line_len == 0) {
+			if (eol + 1 != end) return HW_ERR_PROTOCOL; // bare-LF/extra lines before \r\n\r\n
+			break;
+		}
 		// A line that starts with whitespace continues the header before it (obs-fold), which
 		// some proxies join and others pass on: refused. So is a name with whitespace or anything
 		// else that is not a token in it, where one side reads a header and the other does not.

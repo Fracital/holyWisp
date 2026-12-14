@@ -475,6 +475,28 @@ static void server_request(hw_wt *w, wt_stream *s) {
 		goto done;
 	}
 	if (strcmp(r.method, "CONNECT") != 0) {
+		if (w->cb.http_request) {
+			hw_h3_http_req hreq;
+			memset(&hreq, 0, sizeof(hreq));
+			hreq.method = r.method;
+			hreq.authority = r.authority;
+			hreq.path = r.path;
+			hreq.origin = r.origin;
+			for (int i = 0; i < n; i++) {
+				if (strcmp(sc->fields[i].name, "accept-encoding") == 0) {
+					hreq.accept_encoding = sc->fields[i].value;
+				} else if (strcmp(sc->fields[i].name, "if-none-match") == 0) {
+					hreq.if_none_match = sc->fields[i].value;
+				} else if (strcmp(sc->fields[i].name, "range") == 0) {
+					hreq.range = sc->fields[i].value;
+				}
+			}
+			if (w->cb.http_request(w->cb.ud, s->id, &hreq)) {
+				s->kind = SK_DRAIN;
+				if (!w->dead && !s->rx_done) hw_quic_stream_stop(w->q, s->id, HW_H3_NO_ERROR);
+				goto done;
+			}
+		}
 		respond_refuse(w, s, 421); // not a server of pages: misdirected
 		goto done;
 	}
@@ -1099,6 +1121,37 @@ hw_wt *hw_wt_new(hw_quic_conn *q, const hw_wt_config *cfg, const hw_wt_callbacks
 	w->gate = w->is_client ? GATE_OPEN : GATE_LANE0;
 	w->rx_lane = -1;
 	return w;
+}
+
+void hw_wt_h3_respond(hw_wt *w, uint64_t stream_id, int status, const char *const *hdr_names,
+                      const char *const *hdr_vals, size_t nhdrs, const uint8_t *body, size_t body_len) {
+	if (!w || w->dead || status < 100 || status > 599) return;
+	wt_stream *s = stream_find(w, stream_id);
+	if (!s) return;
+	size_t send_body = body ? body_len : 0;
+	uint8_t block[4096];
+	char st[4] = {(char)('0' + status / 100 % 10), (char)('0' + status / 10 % 10), (char)('0' + status % 10), 0};
+	size_t n = hw_qpack_prefix_put(block, sizeof(block));
+	n += block_put(block + n, sizeof(block) - n, ":status", st);
+	for (size_t i = 0; i < nhdrs; i++) {
+		if (!hdr_names[i] || !hdr_vals[i] || !hdr_vals[i][0]) continue;
+		size_t f = block_put(block + n, sizeof(block) - n, hdr_names[i], hdr_vals[i]);
+		if (f == 0) {
+			stream_refuse(w, s, HW_H3_INTERNAL_ERROR);
+			return;
+		}
+		n += f;
+	}
+	uint8_t frame[4096 + 16];
+	size_t h = hw_h3_frame_header_put(frame, sizeof(frame), HW_H3_FRAME_HEADERS, n);
+	memcpy(frame + h, block, n);
+	out_write(w, &s->out, frame, h + n, send_body == 0);
+	if (send_body > 0 && !w->dead) {
+		uint8_t dhdr[16];
+		size_t dhl = hw_h3_frame_header_put(dhdr, sizeof(dhdr), HW_H3_FRAME_DATA, send_body);
+		out_write(w, &s->out, dhdr, dhl, 0);
+		out_write(w, &s->out, body, send_body, 1);
+	}
 }
 
 void hw_wt_free(hw_wt *w) {

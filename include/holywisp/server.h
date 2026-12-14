@@ -262,6 +262,12 @@ typedef struct hw_server_config {
 	int vlan_room_list;
 	int vlan_room_idle_s;
 	char vlan_id_secret[128]; // the key of player ids and of vIP choice; random per start when empty
+	                          // Edge site/app mounts (vhost + route table + static/Astro/SPA host).
+#define HW_MAX_SITES 64
+	char site_configs[HW_MAX_SITES][256];
+	int site_config_count;
+	char site_dir[256];
+	char nginx_config[256]; // OpenResty/Nginx-style config file (http/server/upstream/wisp/site/redis_ssl)
 } hw_server_config;
 
 // What udp-warp-state means at the maintenance thread's last look (hw_server_stats.warp_state).

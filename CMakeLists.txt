@@ -195,13 +195,21 @@ add_custom_command(
   VERBATIM)
 
 add_library(holywisp-server STATIC
+  src/server/asset_cache.c
   src/server/auth.c
+  src/server/bake.c
   src/server/config.c
+  src/server/dos_shield.c
+  src/server/knet_bridge.c
+  src/server/nginx_conf.c
+  src/server/redis_cert.c
+  src/server/upstream.c
   src/server/vlan.c
   src/server/conn.c
   src/server/egress.c
   src/server/proxy.c
   src/server/server.c
+  src/server/site.c
   src/server/stats.c
   src/server/stream.c
   src/server/thttp.c
@@ -303,6 +311,11 @@ if(HW_BUILD_TESTS)
   hw_test(test_loop)
   hw_test(test_sys)
   hw_test(test_config)
+  hw_test(test_site)
+  hw_test(test_edge_defense)
+  hw_test(test_knet_bridge)
+  hw_test(test_nginx_conf)
+  hw_test(test_redis_cert)
   # Loads the shipped configs, which live at the repo root.
   set_tests_properties(test_config PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   # holywisp --check-config, the binary itself: the shipped configs would start, and a rule across

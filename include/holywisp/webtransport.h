@@ -99,6 +99,16 @@ typedef struct {
 } hw_wt_request;
 
 typedef struct {
+	const char *method;          // :method (GET, HEAD, OPTIONS, etc.)
+	const char *authority;       // :authority
+	const char *path;            // :path, with its query
+	const char *origin;          // origin header, NULL when absent
+	const char *accept_encoding; // accept-encoding header, NULL when absent
+	const char *if_none_match;   // if-none-match header, NULL when absent
+	const char *range;           // range header, NULL when absent
+} hw_h3_http_req;
+
+typedef struct {
 	void *ud;
 	// The extended CONNECT arrived. Return the HTTP status to answer: 200 opens the session,
 	// anything else is sent as the response and the CONNECT stream is closed. protocol_out may
@@ -124,6 +134,9 @@ typedef struct {
 	// A lane ended while the session is open: the peer's FIN on it (after its last packet), its
 	// reset, or its STOP_SENDING. Once per lane; may be NULL.
 	void (*lane_ended)(void *ud, int lane);
+	// Optional handler for non-CONNECT HTTP/3 requests (GET/HEAD/OPTIONS). Return 1 if handled
+	// (via hw_wt_h3_respond), or 0 to fall back to 421 Misdirected Request with Alt-Svc: clear.
+	int (*http_request)(void *ud, uint64_t stream_id, const hw_h3_http_req *req);
 } hw_wt_callbacks;
 
 typedef struct {
@@ -241,5 +254,10 @@ int hw_wt_protocol_offered(const char *list, const char *name);
 // "/" follows: "/pipe/k" names "/pipe/k" and "/pipe/k/x", never "/pipe/kx", and a rule ending
 // in "/" ("/" itself) names that path alone. Both paths must start with "/". 1 or 0.
 int hw_wt_route_match(const char *rule_host, const char *rule_path, const char *authority, const char *path);
+
+// Send a complete HTTP/3 response (HEADERS + optional DATA + FIN) on a peer request stream.
+// Header names must be lowercase per RFC 9114.
+void hw_wt_h3_respond(hw_wt *w, uint64_t stream_id, int status, const char *const *hdr_names,
+                      const char *const *hdr_vals, size_t nhdrs, const uint8_t *body, size_t body_len);
 
 #endif

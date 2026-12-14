@@ -17,6 +17,7 @@
 
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
+#include "site.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -151,6 +152,7 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	}
 	c->w = w;
 	c->fd = fd;
+	c->file_fd = -1;
 	c->state = CONN_HTTP;
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
 	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
@@ -229,6 +231,11 @@ void conn_close(hw_conn *c) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
 		close(c->fd);
 		c->fd = -1;
+	}
+	if (c->file_fd >= 0) {
+		close(c->file_fd);
+		c->file_fd = -1;
+		c->file_rem = 0;
 	}
 	vlan_conn_close(c); // out of the room first, so nothing new is routed to it while its streams close
 	hw_map_each(&c->streams, close_stream_visit, NULL);
@@ -980,7 +987,7 @@ void conn_flush(hw_conn *c) {
 			}
 			n = hw_sys_send(c->fd, hw_buf_head(&c->wbuf), want, flags);
 			if (n > 0) {
-				if ((size_t)n == avail && ahead == 0 && !m) {
+				if ((size_t)n == avail && ahead == 0 && !m && c->file_fd < 0) {
 					hw_buf_consume(&c->wbuf, (size_t)n);
 					c->wsent += (uint64_t)n;
 					c->fr_end = c->wsent;
@@ -992,6 +999,24 @@ void conn_flush(hw_conn *c) {
 				c->wsent += (uint64_t)n;
 				c->wrote = 1;
 				continue;
+			}
+		} else if (c->file_fd >= 0 && c->file_rem > 0) {
+			n = hw_sys_sendfile(c->fd, c->file_fd, &c->file_off, (size_t)c->file_rem);
+			if (n > 0) {
+				c->file_rem -= (uint64_t)n;
+				c->wrote = 1;
+				if (c->file_rem == 0) {
+					close(c->file_fd);
+					c->file_fd = -1;
+					break;
+				}
+				continue;
+			}
+			if (n == 0) {
+				close(c->file_fd);
+				c->file_fd = -1;
+				c->file_rem = 0;
+				break;
 			}
 		} else {
 			break;
@@ -1013,7 +1038,7 @@ void conn_flush(hw_conn *c) {
 	    hw_buf_avail(&c->pri) > 0) {
 		conn_backpressure(c);
 	}
-	if (c->state == CONN_HTTP_REPLY) conn_close(c);
+	if (c->state == CONN_HTTP_REPLY && c->file_fd < 0) conn_close(c);
 }
 
 static void conn_kick(hw_conn *c) {
@@ -1593,7 +1618,7 @@ static void ws_fail(hw_conn *c, uint16_t code) {
 // `extra` is zero or more complete header lines, each ending in CRLF.
 static void http_reply_x(hw_conn *c, int status, const char *reason, const char *ctype, const char *extra,
                          const void *body, size_t blen) {
-	char head[512];
+	char head[4096];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
 	                 "Content-Type: %s\r\n"
@@ -1843,6 +1868,194 @@ static int path_is(const char *target, const char *path) {
 	return strncmp(target, path, n) == 0 && (target[n] == '\0' || target[n] == '?');
 }
 
+static const char *http_status_reason(int status) {
+	switch (status) {
+	case 200:
+		return "OK";
+	case 204:
+		return "No Content";
+	case 206:
+		return "Partial Content";
+	case 301:
+		return "Moved Permanently";
+	case 302:
+		return "Found";
+	case 304:
+		return "Not Modified";
+	case 307:
+		return "Temporary Redirect";
+	case 308:
+		return "Permanent Redirect";
+	case 400:
+		return "Bad Request";
+	case 403:
+		return "Forbidden";
+	case 404:
+		return "Not Found";
+	case 405:
+		return "Method Not Allowed";
+	case 416:
+		return "Range Not Satisfiable";
+	case 502:
+		return "Bad Gateway";
+	case 503:
+		return "Service Unavailable";
+	default:
+		return "OK";
+	}
+}
+
+static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route) {
+	const char *origin = hw_http_header_get(req, "Origin");
+	char sec_hdrs[2048];
+	int is_options = strcmp(req->method, "OPTIONS") == 0;
+	hw_site_format_headers(site, origin, is_options, sec_hdrs, sizeof(sec_hdrs));
+
+	if (is_options && site->cors_origin[0]) {
+		http_reply_x(c, 204, "No Content", "text/plain; charset=utf-8", sec_hdrs, "", 0);
+		return;
+	}
+	if (route && route->action == HW_ACTION_REDIRECT) {
+		char extra[2560];
+		int n = snprintf(extra, sizeof(extra), "Location: %s\r\n%s", route->target, sec_hdrs);
+		if (n < 0 || (size_t)n >= sizeof(extra)) {
+			conn_close(c);
+			return;
+		}
+		http_reply_x(c, route->status_code, http_status_reason(route->status_code), "text/plain; charset=utf-8", extra,
+		             "", 0);
+		return;
+	}
+	if (route && route->action == HW_ACTION_STATUS) {
+		const char *body = route->target;
+		http_reply_x(c, route->status_code, http_status_reason(route->status_code), "text/plain; charset=utf-8",
+		             sec_hdrs, body, strlen(body));
+		return;
+	}
+	if (route && route->action == HW_ACTION_WISP) {
+		http_reply_x(c, 426, "Upgrade Required", "text/plain; charset=utf-8", sec_hdrs, "websocket upgrade required\n",
+		             27);
+		return;
+	}
+	if (route && route->action == HW_ACTION_PROXY) {
+		http_reply_x(c, 502, "Bad Gateway", "text/plain; charset=utf-8", sec_hdrs, "upstream proxy not yet wired\n",
+		             29);
+		return;
+	}
+
+	int is_head = strcmp(req->method, "HEAD") == 0;
+	if (!is_head && strcmp(req->method, "GET") != 0) {
+		char extra[2560];
+		snprintf(extra, sizeof(extra), "Allow: GET, HEAD, OPTIONS\r\n%s", sec_hdrs);
+		http_reply_x(c, 405, "Method Not Allowed", "text/plain; charset=utf-8", extra, "method not allowed\n", 19);
+		return;
+	}
+
+	hw_static_target target;
+	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
+	const char *cache_ov = route ? route->cache_control : NULL;
+	const char *range_hdr = hw_http_header_get(req, "Range");
+	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
+	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
+	if (hw_site_resolve_file(site, subroot, req->path, accept_enc, cache_ov, &target) != 0) {
+		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
+		return;
+	}
+	if (target.fd < 0) {
+		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
+		return;
+	}
+	if (target.status == 200 && hw_etag_matches(hw_http_header_get(req, "If-None-Match"), target.etag)) {
+		close(target.fd);
+		char head[3072];
+		int n = snprintf(head, sizeof(head),
+		                 "HTTP/1.1 304 Not Modified\r\n"
+		                 "ETag: %s\r\n"
+		                 "Cache-Control: %s\r\n"
+		                 "Vary: Accept-Encoding\r\n"
+		                 "%s"
+		                 "Connection: close\r\n"
+		                 "\r\n",
+		                 target.etag, target.cache_control ? target.cache_control : "public, max-age=0", sec_hdrs);
+		if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+			conn_close(c);
+			return;
+		}
+		c->state = CONN_HTTP_REPLY;
+		atomic_fetch_add(&c->w->server->http_replies, 1);
+		conn_apply_events(c);
+		conn_flush(c);
+		return;
+	}
+
+	uint64_t send_off = 0;
+	uint64_t send_len = target.size;
+	int status = target.status;
+	char crange_hdr[96] = "";
+	if (status == 200 && range_hdr) {
+		uint64_t rstart = 0, rend = 0;
+		int rr = hw_parse_byte_range(range_hdr, target.size, &rstart, &rend);
+		if (rr < 0) {
+			close(target.fd);
+			char extra[2560];
+			snprintf(extra, sizeof(extra), "Content-Range: bytes */%llu\r\n%s", (unsigned long long)target.size,
+			         sec_hdrs);
+			http_reply_x(c, 416, "Range Not Satisfiable", "text/plain; charset=utf-8", extra, "", 0);
+			return;
+		}
+		if (rr == 1) {
+			status = 206;
+			send_off = rstart;
+			send_len = rend - rstart + 1;
+			snprintf(crange_hdr, sizeof(crange_hdr), "Content-Range: bytes %llu-%llu/%llu\r\n",
+			         (unsigned long long)rstart, (unsigned long long)rend, (unsigned long long)target.size);
+		}
+	}
+
+	char enc_hdr[64] = "";
+	if (target.content_encoding) {
+		snprintf(enc_hdr, sizeof(enc_hdr), "Content-Encoding: %s\r\n", target.content_encoding);
+	}
+	char alt_hdr[96] = "";
+	if (c->w->server->wt_port > 0) {
+		snprintf(alt_hdr, sizeof(alt_hdr), "Alt-Svc: h3=\":%u\"; ma=86400\r\n", c->w->server->wt_port);
+	}
+	char head[3584];
+	int n = snprintf(head, sizeof(head),
+	                 "HTTP/1.1 %d %s\r\n"
+	                 "Content-Type: %s\r\n"
+	                 "Content-Length: %llu\r\n"
+	                 "Accept-Ranges: bytes\r\n"
+	                 "%s"
+	                 "ETag: %s\r\n"
+	                 "Cache-Control: %s\r\n"
+	                 "%s"
+	                 "Vary: Accept-Encoding\r\n"
+	                 "%s"
+	                 "%s"
+	                 "Connection: close\r\n"
+	                 "\r\n",
+	                 status, http_status_reason(status), target.content_type, (unsigned long long)send_len, crange_hdr,
+	                 target.etag, target.cache_control ? target.cache_control : "public, max-age=0", enc_hdr, alt_hdr,
+	                 sec_hdrs);
+	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+		close(target.fd);
+		conn_close(c);
+		return;
+	}
+	if (!is_head && send_len > 0) {
+		c->file_fd = target.fd;
+		c->file_off = send_off;
+		c->file_rem = send_len;
+	} else {
+		close(target.fd);
+	}
+	c->state = CONN_HTTP_REPLY;
+	atomic_fetch_add(&c->w->server->http_replies, 1);
+	conn_apply_events(c);
+	conn_flush(c);
+}
+
 static int http_process(hw_conn *c) {
 	const hw_server_config *cfg = &c->w->server->cfg;
 	hw_server *srv = c->w->server;
@@ -1862,13 +2075,19 @@ static int http_process(hw_conn *c) {
 	}
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
+	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
+	const hw_site_route *route = site ? hw_site_match_route(site, req.path) : NULL;
+
 	if (!req.is_websocket) {
-		if (path_is(req.path, "/health")) {
+		int exact_override = route && route->match == HW_ROUTE_EXACT;
+		if (!exact_override && path_is(req.path, "/health")) {
 			http_reply(c, 200, "OK", "application/json", "{\"status\":\"ok\"}\n");
-		} else if (path_is(req.path, "/stats")) {
+		} else if (!exact_override && path_is(req.path, "/stats")) {
 			stats_reply(c);
-		} else if (c->w->wt && path_is(req.path, "/webtransport.json")) {
+		} else if (!exact_override && c->w->wt && path_is(req.path, "/webtransport.json")) {
 			wt_json_reply(c);
+		} else if (site) {
+			http_serve_site(c, &req, site, route);
 		} else if (cfg->serve_webclient && path_is(req.path, "/")) {
 			// Visiting the server in a browser shows the built-in web client (serve-webclient).
 			if (srv->webclient_page) {
@@ -2723,6 +2942,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->w = w;
 	c->wt = s;
 	c->fd = -1;
+	c->file_fd = -1;
 	c->state = CONN_HTTP;
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
 	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()

@@ -1,0 +1,93 @@
+/*
+ * server/knet_bridge.h - KrunkNative KNET_CONNECT_RESPONSE client IP injection,
+ * loopback port-range allowlist, and same-address-space local UDP dispatch hook.
+ */
+#ifndef HOLYWISP_SERVER_KNET_BRIDGE_H
+#define HOLYWISP_SERVER_KNET_BRIDGE_H
+
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define HW_KNET_CONNECT_RESPONSE      0x03
+#define HW_KNET_CONNECT_BASE_LEN      13 // [type 1B][salt 4B][cookie 8B]
+#define HW_KNET_FORWARDED_MAX         47 // max forwarded client IP string bytes
+#define HW_KNET_CONNECT_REWRITTEN_MAX (HW_KNET_CONNECT_BASE_LEN + 1 + HW_KNET_FORWARDED_MAX)
+
+#define HW_KNET_MAX_PORT_RANGES 32
+#define HW_KNET_MAX_HANDLERS    32
+
+typedef struct hw_knet_port_range {
+	uint16_t lo;
+	uint16_t hi;
+} hw_knet_port_range;
+
+// Same-address-space local UDP callback: invoked when a UDP datagram targets an allowed
+// loopback port with a registered handler. Any KNET_CONNECT_RESPONSE packet has already had
+// its forwarded IP rewritten to the verified `client_ip`.
+typedef void (*hw_knet_local_udp_fn)(uint64_t conn_id, uint32_t stream_id, uint16_t target_port, const char *client_ip,
+                                     const uint8_t *data, size_t len, void *ud);
+
+typedef struct hw_knet_handler_entry {
+	uint16_t lo;
+	uint16_t hi;
+	hw_knet_local_udp_fn fn;
+	void *ud;
+} hw_knet_handler_entry;
+
+typedef struct hw_knet_bridge {
+	pthread_mutex_t mu;
+	hw_knet_port_range ranges[HW_KNET_MAX_PORT_RANGES];
+	size_t range_count;
+	hw_knet_handler_entry handlers[HW_KNET_MAX_HANDLERS];
+	size_t handler_count;
+} hw_knet_bridge;
+
+// Rewrite a KNET_CONNECT_RESPONSE datagram (byte 0 == 0x03, at least 13 bytes:
+// [type=0x03][salt 4B][cookie 8B][optional fwd_len 1B + fwd_bytes]) by stripping any
+// client-supplied forwarded IP and injecting `client_ip`.
+//
+// Safe when `in == out` (in-place rewrite).
+// Returns:
+//   1  if rewritten (*out_len set to 14 + strlen(client_ip))
+//   0  if `in` is not a KNET_CONNECT_RESPONSE packet (passthrough)
+//  -1  on invalid arguments, empty or > 47-byte `client_ip`, or `out_cap` too small.
+int hw_knet_rewrite_connect(const uint8_t *in, size_t in_len, const char *client_ip, uint8_t *out, size_t out_cap,
+                            size_t *out_len);
+
+// Parse a port or inclusive range string ("7000" or "7000-7999", 1..65535).
+// Returns 0 on success, -1 on malformed input.
+int hw_knet_parse_port_range(const char *spec, hw_knet_port_range *out);
+
+// Return 1 if `port` is inside any inclusive range in ranges[0..count), else 0.
+int hw_knet_port_allowed(uint16_t port, const hw_knet_port_range *ranges, size_t count);
+
+// Initialize and destroy a thread-safe local UDP bridge registry.
+void hw_knet_bridge_init(hw_knet_bridge *b);
+void hw_knet_bridge_free(hw_knet_bridge *b);
+
+// Add an allowed loopback port range [lo, hi]. Returns 0 on success, -1 if full or invalid.
+int hw_knet_bridge_allow_range(hw_knet_bridge *b, uint16_t lo, uint16_t hi);
+
+// Check whether `port` is in the bridge's allowlist. Returns 1 if allowed, 0 otherwise.
+int hw_knet_bridge_port_allowed(hw_knet_bridge *b, uint16_t port);
+
+// Register a local UDP callback for ports in [lo, hi] (use lo=1, hi=65535 for catch-all).
+// Returns 0 on success, -1 if full or invalid.
+int hw_knet_bridge_register(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_knet_local_udp_fn fn, void *ud);
+
+// Unregister a previously registered callback matching (lo, hi, fn). Returns 1 if removed, 0 if not found.
+int hw_knet_bridge_unregister(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_knet_local_udp_fn fn);
+
+// Dispatch a loopback UDP datagram to the first matching local handler.
+// If the allowlist is non-empty and `target_port` is not allowed, returns 0.
+// If a KNET_CONNECT_RESPONSE packet is dispatched, its forwarded IP is rewritten to `client_ip`
+// before invoking the callback.
+// Returns:
+//   1  if dispatched to a registered local handler
+//   0  if no handler matched (or port not in allowlist)
+//  -1  if rewriting KNET_CONNECT_RESPONSE failed (e.g. invalid client_ip).
+int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream_id, uint16_t target_port,
+                            const char *client_ip, const uint8_t *data, size_t len);
+
+#endif

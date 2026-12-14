@@ -510,6 +510,29 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 	return -1;
 }
 
+ssize_t hw_sys_sendfile(int sock_fd, int file_fd, uint64_t *offset, size_t count) {
+	if (count == 0) return 0;
+	uint8_t buf[16384];
+	size_t chunk = count < sizeof(buf) ? count : sizeof(buf);
+	ssize_t nr = pread(file_fd, buf, chunk, (off_t)*offset);
+	if (nr <= 0) return nr;
+	ssize_t nw = send(sock_fd, buf, (size_t)nr, MSG_DONTWAIT);
+	if (nw > 0) *offset += (uint64_t)nw;
+	return nw;
+}
+
+char *hw_sys_realpath(const char *path, char *resolved, size_t cap) {
+	char tmp[PATH_MAX];
+	if (!realpath(path, tmp)) return NULL;
+	size_t n = strlen(tmp);
+	if (n >= cap) {
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+	memcpy(resolved, tmp, n + 1);
+	return resolved;
+}
+
 #include <dlfcn.h>
 
 void *hw_sys_dlopen(const char *name) {

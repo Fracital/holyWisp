@@ -1,0 +1,2476 @@
+/*
+ * server/nginx_conf.h implementation: OpenResty / Nginx tokenizer, recursive-descent parser,
+ * bounded portable regex engine, first-class holyWisp site/wisp/redis_ssl directives,
+ * hw_site / hw_upstream_pool compilation, and effective config dump.
+ */
+#include "nginx_conf.h"
+
+#include "holywisp/hw.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <sys/stat.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+static void copy_str(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strlen(src);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+// ---- Portable bounded regex matcher -----------------------------------------------------------
+
+typedef struct rx_ctx {
+	const char *text;
+	size_t text_len;
+	int caseless;
+	int budget;
+	int depth;
+} rx_ctx;
+
+static int rx_char_eq(unsigned char a, unsigned char b, int caseless) {
+	if (caseless) return tolower(a) == tolower(b);
+	return a == b;
+}
+
+static int rx_match_escape(char esc, unsigned char ch, int caseless) {
+	switch (esc) {
+	case 'd':
+		return isdigit(ch) != 0;
+	case 'D':
+		return isdigit(ch) == 0;
+	case 'w':
+		return isalnum(ch) != 0 || ch == '_';
+	case 'W':
+		return !(isalnum(ch) != 0 || ch == '_');
+	case 's':
+		return isspace(ch) != 0;
+	case 'S':
+		return isspace(ch) == 0;
+	default:
+		return rx_char_eq((unsigned char)esc, ch, caseless);
+	}
+}
+
+// Parse end of [...] class starting at p (p[0] == '['). Returns pointer past ']'.
+static const char *rx_class_end(const char *p, const char *pend) {
+	p++; // skip '['
+	if (p < pend && *p == '^') p++;
+	if (p < pend && *p == ']') p++;
+	while (p < pend && *p != ']') {
+		if (*p == '\\' && p + 1 < pend) p++;
+		p++;
+	}
+	return (p < pend && *p == ']') ? p + 1 : pend;
+}
+
+static int rx_match_class(const char *p, const char *cend, unsigned char ch, int caseless) {
+	p++; // skip '['
+	int neg = 0;
+	if (p < cend && *p == '^') {
+		neg = 1;
+		p++;
+	}
+	if (cend > p && cend[-1] == ']') cend--;
+	int matched = 0;
+	while (p < cend) {
+		if (*p == '\\' && p + 1 < cend) {
+			if (rx_match_escape(p[1], ch, caseless)) matched = 1;
+			p += 2;
+			continue;
+		}
+		unsigned char lo = (unsigned char)*p++;
+		if (p + 1 < cend && *p == '-') {
+			p++; // skip '-'
+			unsigned char hi = (unsigned char)*p++;
+			unsigned char c = caseless ? (unsigned char)tolower(ch) : ch;
+			unsigned char l = caseless ? (unsigned char)tolower(lo) : lo;
+			unsigned char h = caseless ? (unsigned char)tolower(hi) : hi;
+			if (c >= l && c <= h) matched = 1;
+		} else {
+			if (rx_char_eq(lo, ch, caseless)) matched = 1;
+		}
+	}
+	return neg ? !matched : matched;
+}
+
+// Find matching ')' for '(' at p.
+static const char *rx_group_end(const char *p, const char *pend) {
+	int depth = 0;
+	while (p < pend) {
+		if (*p == '\\' && p + 1 < pend) {
+			p += 2;
+			continue;
+		}
+		if (*p == '[') {
+			p = rx_class_end(p, pend);
+			continue;
+		}
+		if (*p == '(') {
+			depth++;
+		} else if (*p == ')') {
+			depth--;
+			if (depth == 0) return p + 1;
+		}
+		p++;
+	}
+	return pend;
+}
+
+static int rx_match_alt(rx_ctx *ctx, const char *pat, const char *pend, size_t tpos, size_t *out_pos);
+
+static int rx_match_atom_once(rx_ctx *ctx, const char *atom, const char *aend, size_t tpos, size_t *out_pos) {
+	if (atom >= aend) return 0;
+	if (*atom == '(') {
+		const char *inner = atom + 1;
+		const char *iend = (aend > inner && aend[-1] == ')') ? aend - 1 : aend;
+		if (inner + 2 <= iend && inner[0] == '?' && inner[1] == ':') inner += 2;
+		return rx_match_alt(ctx, inner, iend, tpos, out_pos);
+	}
+	if (tpos >= ctx->text_len) return 0;
+	unsigned char ch = (unsigned char)ctx->text[tpos];
+	int ok = 0;
+	if (*atom == '.') {
+		ok = 1;
+	} else if (*atom == '[') {
+		ok = rx_match_class(atom, aend, ch, ctx->caseless);
+	} else if (*atom == '\\' && atom + 1 < aend) {
+		ok = rx_match_escape(atom[1], ch, ctx->caseless);
+	} else {
+		ok = rx_char_eq((unsigned char)*atom, ch, ctx->caseless);
+	}
+	if (ok) {
+		*out_pos = tpos + 1;
+		return 1;
+	}
+	return 0;
+}
+
+static int rx_match_seq(rx_ctx *ctx, const char *p, const char *pend, size_t tpos, size_t *out_pos) {
+	if (ctx->budget-- <= 0 || ctx->depth > 32) return 0;
+	// Handle repeated ^ / $ anchors iteratively so patterns like "^^^^..." cannot blow the stack.
+	while (p < pend && (*p == '^' || *p == '$')) {
+		if (*p == '^' && tpos != 0) return 0;
+		if (*p == '$' && tpos != ctx->text_len) return 0;
+		p++;
+	}
+	if (p >= pend) {
+		*out_pos = tpos;
+		return 1;
+	}
+
+	// Identify next atom [atom, aend).
+	const char *atom = p;
+	const char *aend;
+	if (*p == '(') {
+		aend = rx_group_end(p, pend);
+	} else if (*p == '[') {
+		aend = rx_class_end(p, pend);
+	} else if (*p == '\\' && p + 1 < pend) {
+		aend = p + 2;
+	} else {
+		aend = p + 1;
+	}
+
+	const char *next = aend;
+	char quant = 0;
+	int lazy = 0;
+	if (next < pend && (*next == '*' || *next == '+' || *next == '?')) {
+		quant = *next++;
+		if (next < pend && *next == '?') {
+			lazy = 1;
+			next++;
+		}
+	}
+
+	if (!quant) {
+		size_t after = tpos;
+		ctx->depth++;
+		int ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
+		ctx->depth--;
+		return ok;
+	}
+
+	if (quant == '?') {
+		ctx->depth++;
+		int ok = 0;
+		if (lazy) {
+			if (rx_match_seq(ctx, next, pend, tpos, out_pos)) {
+				ok = 1;
+			} else {
+				size_t after = tpos;
+				ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
+			}
+		} else {
+			size_t after = tpos;
+			if (rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos)) {
+				ok = 1;
+			} else {
+				ok = rx_match_seq(ctx, next, pend, tpos, out_pos);
+			}
+		}
+		ctx->depth--;
+		return ok;
+	}
+
+	// '*' or '+': collect matched positions up to a bounded cap.
+	size_t positions[256];
+	int npos = 0;
+	size_t cur = tpos;
+	if (quant == '*') positions[npos++] = cur;
+	ctx->depth++;
+	while (npos < (int)HW_ARRAY_LEN(positions) && ctx->budget > 0) {
+		size_t after = cur;
+		if (!rx_match_atom_once(ctx, atom, aend, cur, &after) || after == cur) break;
+		cur = after;
+		positions[npos++] = cur;
+	}
+	int ok = 0;
+	if (lazy) {
+		for (int i = 0; i < npos; i++) {
+			if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
+				ok = 1;
+				break;
+			}
+		}
+	} else {
+		for (int i = npos - 1; i >= 0; i--) {
+			if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
+				ok = 1;
+				break;
+			}
+		}
+	}
+	ctx->depth--;
+	return ok;
+}
+
+static int rx_match_alt(rx_ctx *ctx, const char *pat, const char *pend, size_t tpos, size_t *out_pos) {
+	if (ctx->budget-- <= 0 || ctx->depth > 32) return 0;
+	const char *branch = pat;
+	const char *p = pat;
+	int depth = 0;
+	while (p <= pend) {
+		if (p < pend && *p == '\\' && p + 1 < pend) {
+			p += 2;
+			continue;
+		}
+		if (p < pend && *p == '[') {
+			p = rx_class_end(p, pend);
+			continue;
+		}
+		if (p < pend && *p == '(') {
+			depth++;
+			p++;
+			continue;
+		}
+		if (p < pend && *p == ')') {
+			if (depth > 0) depth--;
+			p++;
+			continue;
+		}
+		if (p == pend || (*p == '|' && depth == 0)) {
+			ctx->depth++;
+			int ok = rx_match_seq(ctx, branch, p, tpos, out_pos);
+			ctx->depth--;
+			if (ok) return 1;
+			if (p == pend) break;
+			branch = p + 1;
+		}
+		p++;
+	}
+	return 0;
+}
+
+int hw_nginx_regex_match(const char *pattern, const char *text, int caseless) {
+	if (!pattern || !text) return 0;
+	size_t plen = strlen(pattern);
+	size_t tlen = strlen(text);
+	rx_ctx ctx;
+	ctx.text = text;
+	ctx.text_len = tlen;
+	ctx.caseless = caseless ? 1 : 0;
+	ctx.budget = 100000;
+	ctx.depth = 0;
+
+	size_t end_pos = 0;
+	if (plen > 0 && pattern[0] == '^') {
+		return rx_match_alt(&ctx, pattern, pattern + plen, 0, &end_pos);
+	}
+	for (size_t start = 0; start <= tlen && ctx.budget > 0; start++) {
+		if (rx_match_alt(&ctx, pattern, pattern + plen, start, &end_pos)) return 1;
+	}
+	return 0;
+}
+
+// ---- Tokenizer / Lexer ------------------------------------------------------------------------
+
+enum nx_tok_kind {
+	NX_EOF = 0,
+	NX_LBRACE,
+	NX_RBRACE,
+	NX_SEMI,
+	NX_WORD,
+	NX_ERR
+};
+
+typedef struct nx_tok {
+	enum nx_tok_kind kind;
+	char val[1024];
+	int line;
+	int quoted;
+} nx_tok;
+
+typedef struct nx_lexer {
+	const char *file;
+	const char *src;
+	size_t len;
+	size_t pos;
+	int line;
+	int has_peek;
+	nx_tok peek_tok;
+} nx_lexer;
+
+static void lx_init(nx_lexer *lx, const char *file, const char *src, size_t len) {
+	memset(lx, 0, sizeof(*lx));
+	lx->file = file ? file : "<string>";
+	lx->src = src;
+	lx->len = len;
+	lx->line = 1;
+}
+
+static void lx_skip_ws_and_comments(nx_lexer *lx) {
+	while (lx->pos < lx->len) {
+		char c = lx->src[lx->pos];
+		if (c == ' ' || c == '\t' || c == '\r') {
+			lx->pos++;
+		} else if (c == '\n') {
+			lx->pos++;
+			lx->line++;
+		} else if (c == '#') {
+			while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lx->pos++;
+		} else {
+			break;
+		}
+	}
+}
+
+static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
+	if (lx->has_peek) {
+		*out = lx->peek_tok;
+		lx->has_peek = 0;
+		return 0;
+	}
+	lx_skip_ws_and_comments(lx);
+	memset(out, 0, sizeof(*out));
+	out->line = lx->line;
+	if (lx->pos >= lx->len) {
+		out->kind = NX_EOF;
+		return 0;
+	}
+	char c = lx->src[lx->pos];
+	if (c == '{') {
+		lx->pos++;
+		out->kind = NX_LBRACE;
+		out->val[0] = '{';
+		return 0;
+	}
+	if (c == '}') {
+		lx->pos++;
+		out->kind = NX_RBRACE;
+		out->val[0] = '}';
+		return 0;
+	}
+	if (c == ';') {
+		lx->pos++;
+		out->kind = NX_SEMI;
+		out->val[0] = ';';
+		return 0;
+	}
+
+	out->kind = NX_WORD;
+	size_t o = 0;
+	if (c == '"' || c == '\'') {
+		char quote = c;
+		out->quoted = 1;
+		lx->pos++;
+		while (lx->pos < lx->len) {
+			char ch = lx->src[lx->pos++];
+			if (ch == '\n') lx->line++;
+			if (ch == quote) {
+				out->val[o] = '\0';
+				return 0;
+			}
+			if (ch == '\\' && lx->pos < lx->len) {
+				char esc = lx->src[lx->pos++];
+				if (esc == '\n') lx->line++;
+				if (quote == '"') {
+					if (esc == 'n')
+						ch = '\n';
+					else if (esc == 'r')
+						ch = '\r';
+					else if (esc == 't')
+						ch = '\t';
+					else
+						ch = esc;
+				} else {
+					ch = (esc == '\'' || esc == '\\') ? esc : esc;
+				}
+			}
+			if (o + 1 < sizeof(out->val)) out->val[o++] = ch;
+		}
+		snprintf(err, err_cap, "%s:%d: unterminated quoted string", lx->file, out->line);
+		out->kind = NX_ERR;
+		return -1;
+	}
+
+	// Unquoted word: stop at whitespace or structural delimiters '{', '}', ';'.
+	while (lx->pos < lx->len) {
+		char ch = lx->src[lx->pos];
+		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '{' || ch == '}' || ch == ';') break;
+		if (ch == '\\' && lx->pos + 1 < lx->len) {
+			lx->pos++;
+			char esc = lx->src[lx->pos++];
+			if (esc == '\n') lx->line++;
+			if (o + 1 < sizeof(out->val)) out->val[o++] = esc;
+			continue;
+		}
+		lx->pos++;
+		if (o + 1 < sizeof(out->val)) out->val[o++] = ch;
+	}
+	out->val[o] = '\0';
+	return 0;
+}
+
+// Skip raw Lua code inside `*_by_lua_block { ... }` after the opening '{' has been consumed.
+static int lx_skip_lua_block(nx_lexer *lx, int start_line, char *snippet, size_t snippet_cap, char *err,
+                             size_t err_cap) {
+	// Discard any peeked token (caller must consume '{' before calling this).
+	lx->has_peek = 0;
+	int depth = 1;
+	size_t s = 0;
+	if (snippet && snippet_cap > 0) snippet[0] = '\0';
+
+	while (lx->pos < lx->len && depth > 0) {
+		char c = lx->src[lx->pos++];
+		if (c == '\n') lx->line++;
+
+		// Lua line or long comment: -- ... or --[[ ... ]]
+		if (c == '-' && lx->pos < lx->len && lx->src[lx->pos] == '-') {
+			lx->pos++;
+			if (lx->pos + 1 < lx->len && lx->src[lx->pos] == '[' && lx->src[lx->pos + 1] == '[') {
+				lx->pos += 2;
+				while (lx->pos + 1 < lx->len) {
+					if (lx->src[lx->pos] == '\n') lx->line++;
+					if (lx->src[lx->pos] == ']' && lx->src[lx->pos + 1] == ']') {
+						lx->pos += 2;
+						break;
+					}
+					lx->pos++;
+				}
+			} else {
+				while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lx->pos++;
+			}
+			continue;
+		}
+		// Lua long string: [[ ... ]]
+		if (c == '[' && lx->pos < lx->len && lx->src[lx->pos] == '[') {
+			lx->pos++;
+			while (lx->pos + 1 < lx->len) {
+				if (lx->src[lx->pos] == '\n') lx->line++;
+				if (lx->src[lx->pos] == ']' && lx->src[lx->pos + 1] == ']') {
+					lx->pos += 2;
+					break;
+				}
+				lx->pos++;
+			}
+			continue;
+		}
+		// Lua quoted strings
+		if (c == '"' || c == '\'') {
+			char q = c;
+			if (snippet && s + 1 < snippet_cap) snippet[s++] = c;
+			while (lx->pos < lx->len) {
+				char sc = lx->src[lx->pos++];
+				if (sc == '\n') lx->line++;
+				if (snippet && s + 1 < snippet_cap) snippet[s++] = sc;
+				if (sc == '\\' && lx->pos < lx->len) {
+					char esc = lx->src[lx->pos++];
+					if (esc == '\n') lx->line++;
+					if (snippet && s + 1 < snippet_cap) snippet[s++] = esc;
+					continue;
+				}
+				if (sc == q) break;
+			}
+			continue;
+		}
+		if (c == '{') {
+			depth++;
+		} else if (c == '}') {
+			depth--;
+			if (depth == 0) break;
+		}
+		if (snippet && s + 1 < snippet_cap) snippet[s++] = c;
+	}
+	if (snippet && snippet_cap > 0) snippet[s] = '\0';
+	if (depth != 0) {
+		snprintf(err, err_cap, "%s:%d: unterminated Lua block", lx->file, start_line);
+		return -1;
+	}
+	return 0;
+}
+
+// ---- Parsing helpers --------------------------------------------------------------------------
+
+static int parse_on_off(const char *v, int *out) {
+	if (strcasecmp(v, "on") == 0 || strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0) {
+		*out = 1;
+		return 0;
+	}
+	if (strcasecmp(v, "off") == 0 || strcmp(v, "0") == 0 || strcasecmp(v, "false") == 0) {
+		*out = 0;
+		return 0;
+	}
+	return -1;
+}
+
+static int parse_size_bytes(const char *s, uint64_t *out) {
+	if (!s || !*s) return -1;
+	char *end = NULL;
+	unsigned long long v = strtoull(s, &end, 10);
+	if (end == s) return -1;
+	uint64_t mult = 1;
+	if (*end != '\0') {
+		if (end[1] != '\0') return -1;
+		if (*end == 'k' || *end == 'K')
+			mult = 1024ULL;
+		else if (*end == 'm' || *end == 'M')
+			mult = 1024ULL * 1024ULL;
+		else if (*end == 'g' || *end == 'G')
+			mult = 1024ULL * 1024ULL * 1024ULL;
+		else
+			return -1;
+	}
+	*out = (uint64_t)v * mult;
+	return 0;
+}
+
+static int parse_duration_s(const char *s, int *out) {
+	if (!s || !*s) return -1;
+	char *end = NULL;
+	long v = strtol(s, &end, 10);
+	if (end == s || v < 0) return -1;
+	long mult = 1;
+	if (*end != '\0') {
+		if (strcmp(end, "s") == 0)
+			mult = 1;
+		else if (strcmp(end, "m") == 0)
+			mult = 60;
+		else if (strcmp(end, "h") == 0)
+			mult = 3600;
+		else if (strcmp(end, "ms") == 0) {
+			*out = (int)(v / 1000);
+			if (*out < 1 && v > 0) *out = 1;
+			return 0;
+		} else
+			return -1;
+	}
+	*out = (int)(v * mult);
+	return 0;
+}
+
+static int parse_host_port(const char *spec, uint16_t default_port, char *host_out, size_t host_cap,
+                           uint16_t *port_out) {
+	if (!spec || !*spec) return -1;
+	const char *host_start = spec;
+	size_t host_len = 0;
+	const char *port_str = NULL;
+
+	if (spec[0] == '[') {
+		const char *rb = strchr(spec, ']');
+		if (!rb) return -1;
+		host_start = spec + 1;
+		host_len = (size_t)(rb - host_start);
+		if (rb[1] == ':')
+			port_str = rb + 2;
+		else if (rb[1] != '\0')
+			return -1;
+	} else {
+		const char *colon = strrchr(spec, ':');
+		if (colon && strchr(spec, ':') == colon) {
+			host_len = (size_t)(colon - spec);
+			port_str = colon + 1;
+		} else {
+			host_len = strlen(spec);
+		}
+	}
+	if (host_len == 0 || host_len >= host_cap) return -1;
+	memcpy(host_out, host_start, host_len);
+	host_out[host_len] = '\0';
+
+	if (port_str && *port_str) {
+		char *end = NULL;
+		long p = strtol(port_str, &end, 10);
+		if (end == port_str || *end != '\0' || p < 1 || p > 65535) return -1;
+		*port_out = (uint16_t)p;
+	} else {
+		*port_out = default_port;
+	}
+	return 0;
+}
+
+static int ends_with(const char *s, const char *suffix) {
+	size_t sl = strlen(s);
+	size_t su = strlen(suffix);
+	return sl >= su && strcmp(s + sl - su, suffix) == 0;
+}
+
+static int str_contains_icase(const char *hay, const char *needle) {
+	if (!hay || !needle || !*needle) return 0;
+	size_t nlen = strlen(needle);
+	for (const char *p = hay; *p; p++) {
+		if (strncasecmp(p, needle, nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int is_lua_directive(const char *name) {
+	if (strstr(name, "_by_lua") != NULL) return 1;
+	if (strncmp(name, "lua_", 4) == 0) return 1;
+	return 0;
+}
+
+static unsigned classify_lua_hook(const char *directive, const char *body_snippet) {
+	unsigned flags = HW_LUA_HOOK_NONE;
+	if (strncmp(directive, "ssl_certificate_by_lua", 22) == 0 ||
+	    strncmp(directive, "ssl_client_hello_by_lua", 23) == 0 || strncmp(directive, "ssl_session_", 12) == 0) {
+		flags |= HW_LUA_HOOK_AUTO_SSL;
+	} else if (strncmp(directive, "content_by_lua", 14) == 0) {
+		flags |= HW_LUA_HOOK_CONTENT;
+	} else if (strncmp(directive, "access_by_lua", 13) == 0) {
+		flags |= HW_LUA_HOOK_ACCESS;
+	} else if (strncmp(directive, "rewrite_by_lua", 14) == 0) {
+		flags |= HW_LUA_HOOK_REWRITE;
+	} else if (strncmp(directive, "header_filter_by_lua", 20) == 0) {
+		flags |= HW_LUA_HOOK_HEADER;
+	} else if (strncmp(directive, "body_filter_by_lua", 18) == 0) {
+		flags |= HW_LUA_HOOK_BODY;
+	} else if (strncmp(directive, "log_by_lua", 10) == 0) {
+		flags |= HW_LUA_HOOK_LOG;
+	} else if (strncmp(directive, "init_by_lua", 11) == 0 || strncmp(directive, "init_worker_by_lua", 18) == 0 ||
+	           strncmp(directive, "lua_", 4) == 0) {
+		flags |= HW_LUA_HOOK_INIT;
+	} else if (strncmp(directive, "balancer_by_lua", 15) == 0) {
+		flags |= HW_LUA_HOOK_BALANCER;
+	}
+
+	if (body_snippet && *body_snippet) {
+		if (str_contains_icase(body_snippet, "auto-ssl") || str_contains_icase(body_snippet, "auto_ssl") ||
+		    str_contains_icase(body_snippet, "acme")) {
+			flags |= HW_LUA_HOOK_AUTO_SSL;
+		}
+		if (str_contains_icase(body_snippet, "byod") || str_contains_icase(body_snippet, "custom_domain") ||
+		    str_contains_icase(body_snippet, "redis")) {
+			flags |= HW_LUA_HOOK_BYOD;
+		}
+		if (str_contains_icase(body_snippet, "limit.req") || str_contains_icase(body_snippet, "rate_limit") ||
+		    str_contains_icase(body_snippet, "ratelimit")) {
+			flags |= HW_LUA_HOOK_RATE_LIMIT;
+		}
+	}
+	return flags;
+}
+
+// ---- Recursive-descent parser context ---------------------------------------------------------
+
+enum nx_scope {
+	NX_SCOPE_MAIN = 0,
+	NX_SCOPE_HTTP,
+	NX_SCOPE_SERVER,
+	NX_SCOPE_LOCATION
+};
+
+typedef struct nx_parse_ctx {
+	hw_nginx_config *cfg;
+	hw_upstream_pool *upstreams;
+	int upstream_count;
+	int upstream_cap;
+	int include_depth;
+	const char *base_dir;
+	char *err;
+	size_t err_cap;
+} nx_parse_ctx;
+
+static void record_lua_hook(nx_parse_ctx *ctx, const char *directive, const char *context, int line, unsigned flags,
+                            hw_nginx_server *srv, hw_nginx_location *loc) {
+	ctx->cfg->lua_hook_mask |= flags;
+	if (srv) srv->lua_hooks |= flags;
+	if (loc) loc->lua_hooks |= flags;
+	if (ctx->cfg->lua_hook_count < HW_NGINX_MAX_LUA_HOOKS) {
+		hw_lua_hook_record *r = &ctx->cfg->lua_hooks[ctx->cfg->lua_hook_count++];
+		memset(r, 0, sizeof(*r));
+		copy_str(r->directive, sizeof(r->directive), directive);
+		copy_str(r->context, sizeof(r->context), context);
+		r->line = line;
+		r->flags = flags;
+	}
+}
+
+static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
+	hw_nginx_config *cfg = ctx->cfg;
+	if (cfg->server_count >= cfg->server_cap) {
+		int ncap = cfg->server_cap ? cfg->server_cap * 2 : 8;
+		hw_nginx_server *ns = realloc(cfg->servers, (size_t)ncap * sizeof(*ns));
+		if (!ns) return NULL;
+		cfg->servers = ns;
+		cfg->server_cap = ncap;
+	}
+	hw_nginx_server *s = &cfg->servers[cfg->server_count++];
+	memset(s, 0, sizeof(*s));
+	return s;
+}
+
+static hw_nginx_location *add_location(hw_nginx_server *srv) {
+	if (srv->location_count >= srv->location_cap) {
+		int ncap = srv->location_cap ? srv->location_cap * 2 : 8;
+		hw_nginx_location *nl = realloc(srv->locations, (size_t)ncap * sizeof(*nl));
+		if (!nl) return NULL;
+		srv->locations = nl;
+		srv->location_cap = ncap;
+	}
+	hw_nginx_location *loc = &srv->locations[srv->location_count++];
+	memset(loc, 0, sizeof(*loc));
+	loc->proxy_buffering = 1;
+	snprintf(loc->proxy_http_version, sizeof(loc->proxy_http_version), "1.1");
+	return loc;
+}
+
+static hw_upstream_pool *add_upstream(nx_parse_ctx *ctx, const char *name) {
+	if (ctx->upstream_count >= ctx->upstream_cap) {
+		int ncap = ctx->upstream_cap ? ctx->upstream_cap * 2 : 8;
+		hw_upstream_pool *nu = realloc(ctx->upstreams, (size_t)ncap * sizeof(*nu));
+		if (!nu) return NULL;
+		ctx->upstreams = nu;
+		ctx->upstream_cap = ncap;
+	}
+	hw_upstream_pool *p = &ctx->upstreams[ctx->upstream_count++];
+	hw_upstream_pool_init(p, name);
+	return p;
+}
+
+// Read directive arguments up to ';' or '{'. Sets *ended_brace = 1 if '{' was consumed.
+static int read_args(nx_lexer *lx, char args[][512], int max_args, int *argc_out, int *ended_brace, char *err,
+                     size_t err_cap) {
+	int argc = 0;
+	*ended_brace = 0;
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, err, err_cap) != 0) return -1;
+		if (t.kind == NX_SEMI) {
+			*argc_out = argc;
+			return 0;
+		}
+		if (t.kind == NX_LBRACE) {
+			*ended_brace = 1;
+			*argc_out = argc;
+			return 0;
+		}
+		if (t.kind == NX_EOF || t.kind == NX_RBRACE) {
+			snprintf(err, err_cap, "%s:%d: unexpected '%s' in directive", lx->file, t.line,
+			         t.kind == NX_EOF ? "EOF" : "}");
+			return -1;
+		}
+		if (argc < max_args) {
+			copy_str(args[argc], 512, t.val);
+			argc++;
+		}
+	}
+}
+
+static int skip_block(nx_lexer *lx, int start_line, char *err, size_t err_cap) {
+	int depth = 1;
+	while (depth > 0) {
+		nx_tok t;
+		if (lx_next(lx, &t, err, err_cap) != 0) return -1;
+		if (t.kind == NX_EOF) {
+			snprintf(err, err_cap, "%s:%d: unterminated block", lx->file, start_line);
+			return -1;
+		}
+		if (t.kind == NX_LBRACE)
+			depth++;
+		else if (t.kind == NX_RBRACE)
+			depth--;
+	}
+	return 0;
+}
+
+static int handle_lua_directive(nx_parse_ctx *ctx, nx_lexer *lx, const char *name, int line, const char *scope_name,
+                                hw_nginx_server *srv, hw_nginx_location *loc) {
+	char args[16][512];
+	int argc = 0;
+	int ended_brace = 0;
+	if (read_args(lx, args, 16, &argc, &ended_brace, ctx->err, ctx->err_cap) != 0) return -1;
+	char snippet[1024];
+	snippet[0] = '\0';
+	if (ended_brace) {
+		if (ends_with(name, "_by_lua_block")) {
+			if (lx_skip_lua_block(lx, line, snippet, sizeof(snippet), ctx->err, ctx->err_cap) != 0) return -1;
+		} else {
+			if (skip_block(lx, line, ctx->err, ctx->err_cap) != 0) return -1;
+		}
+	} else if (argc > 0) {
+		copy_str(snippet, sizeof(snippet), args[0]);
+	}
+	unsigned flags = classify_lua_hook(name, snippet);
+	record_lua_hook(ctx, name, scope_name, line, flags, srv, loc);
+	return 0;
+}
+
+// Parse `redis_ssl { url "..."; key_prefix "..."; pubsub "..."; acme on|off; }`.
+static int parse_redis_ssl_block(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_redis_ssl *out) {
+	out->enabled = 1;
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in redis_ssl block", lx->file, t.line);
+			return -1;
+		}
+		char args[8][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 8, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			continue;
+		}
+		if (strcmp(t.val, "url") == 0 && argc >= 1) {
+			copy_str(out->url, sizeof(out->url), args[0]);
+		} else if (strcmp(t.val, "key_prefix") == 0 && argc >= 1) {
+			copy_str(out->key_prefix, sizeof(out->key_prefix), args[0]);
+		} else if (strcmp(t.val, "pubsub") == 0 && argc >= 1) {
+			copy_str(out->pubsub, sizeof(out->pubsub), args[0]);
+		} else if (strcmp(t.val, "acme") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->acme) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: redis_ssl acme expects on|off", lx->file, t.line);
+				return -1;
+			}
+		}
+	}
+}
+
+static void join_args(char args[][512], int argc, char *dst, size_t cap) {
+	size_t pos = 0;
+	dst[0] = '\0';
+	for (int i = 0; i < argc; i++) {
+		if (i > 0 && pos + 1 < cap) dst[pos++] = ' ';
+		size_t n = strlen(args[i]);
+		if (pos + n >= cap) n = cap - 1 - pos;
+		memcpy(dst + pos, args[i], n);
+		pos += n;
+		dst[pos] = '\0';
+	}
+}
+
+// Parse nested key/value block like `flood { ... }` or `reputation { ... }` into a summary string.
+static int parse_kv_summary_block(nx_parse_ctx *ctx, nx_lexer *lx, char *out, size_t cap) {
+	size_t pos = 0;
+	out[0] = '\0';
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in nested block", lx->file, t.line);
+			return -1;
+		}
+		char args[8][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 8, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			continue;
+		}
+		int n = snprintf(out + pos, cap - pos, "%s%s=%s", pos ? " " : "", t.val, argc > 0 ? args[0] : "on");
+		if (n > 0 && (size_t)n < cap - pos) pos += (size_t)n;
+	}
+}
+
+// Parse `wisp <path> { ... }` block.
+static int parse_wisp_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *path, hw_nginx_wisp *out) {
+	memset(out, 0, sizeof(*out));
+	copy_str(out->path, sizeof(out->path), path && *path ? path : "/wisp/");
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in wisp block", lx->file, t.line);
+			return -1;
+		}
+		char args[16][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 16, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (strcmp(t.val, "flood") == 0) {
+				if (parse_kv_summary_block(ctx, lx, out->flood_opts, sizeof(out->flood_opts)) != 0) return -1;
+			} else if (strcmp(t.val, "reputation") == 0) {
+				if (parse_kv_summary_block(ctx, lx, out->reputation_opts, sizeof(out->reputation_opts)) != 0) return -1;
+			} else {
+				if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			}
+			continue;
+		}
+		if (strcmp(t.val, "protocols") == 0) {
+			join_args(args, argc, out->protocols, sizeof(out->protocols));
+		} else if (strcmp(t.val, "webrtc_fallback") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->webrtc_fallback) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: wisp webrtc_fallback expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "x_real_ip") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->x_real_ip) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: wisp x_real_ip expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "egress") == 0) {
+			join_args(args, argc, out->egress, sizeof(out->egress));
+		} else if (strcmp(t.val, "transparent_http") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->transparent_http) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: wisp transparent_http expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "domains") == 0) {
+			join_args(args, argc, out->domains, sizeof(out->domains));
+		} else if (strcmp(t.val, "backend") == 0 && argc >= 1) {
+			copy_str(out->backend, sizeof(out->backend), args[0]);
+		} else if (strcmp(t.val, "bandwidth_per_ip") == 0 && argc >= 1) {
+			if (parse_size_bytes(args[0], &out->bandwidth_per_ip) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid bandwidth_per_ip '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+		} else if (strcmp(t.val, "krunk_udp") == 0 && argc >= 1) {
+			copy_str(out->krunk_udp, sizeof(out->krunk_udp), args[0]);
+		}
+	}
+}
+
+// Parse `site <root_path> { preset ...; prebake { ... } safari_compat on|off; }`.
+static int parse_site_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *root_path, hw_nginx_site_spec *out) {
+	out->configured = 1;
+	copy_str(out->root, sizeof(out->root), root_path);
+	snprintf(out->preset, sizeof(out->preset), "auto");
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in site block", lx->file, t.line);
+			return -1;
+		}
+		char args[8][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 8, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (strcmp(t.val, "prebake") == 0) {
+				for (;;) {
+					nx_tok pt;
+					if (lx_next(lx, &pt, ctx->err, ctx->err_cap) != 0) return -1;
+					if (pt.kind == NX_RBRACE) break;
+					if (pt.kind != NX_WORD) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in prebake block", lx->file, pt.line);
+						return -1;
+					}
+					char pargs[8][512];
+					int pargc = 0, pbrace = 0;
+					if (read_args(lx, pargs, 8, &pargc, &pbrace, ctx->err, ctx->err_cap) != 0) return -1;
+					if (pbrace) {
+						if (skip_block(lx, pt.line, ctx->err, ctx->err_cap) != 0) return -1;
+						continue;
+					}
+					if (strcmp(pt.val, "astro") == 0 && pargc >= 1) {
+						if (parse_on_off(pargs[0], &out->prebake_astro) != 0) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: prebake astro expects on|off", lx->file, pt.line);
+							return -1;
+						}
+					} else if (strcmp(pt.val, "lightningcss") == 0 && pargc >= 1) {
+						if (parse_on_off(pargs[0], &out->prebake_lightningcss) != 0) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: prebake lightningcss expects on|off", lx->file,
+							         pt.line);
+							return -1;
+						}
+					} else if (strcmp(pt.val, "estrogen") == 0 && pargc >= 1) {
+						copy_str(out->prebake_estrogen, sizeof(out->prebake_estrogen), pargs[0]);
+					} else if (strcmp(pt.val, "precompress") == 0) {
+						join_args(pargs, pargc, out->prebake_precompress, sizeof(out->prebake_precompress));
+					}
+				}
+			} else {
+				if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			}
+			continue;
+		}
+		if (strcmp(t.val, "preset") == 0 && argc >= 1) {
+			if (strcmp(args[0], "auto") != 0 && strcmp(args[0], "astro") != 0 && strcmp(args[0], "vite-spa") != 0 &&
+			    strcmp(args[0], "static") != 0 && strcmp(args[0], "singlefile") != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: unknown site preset '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			copy_str(out->preset, sizeof(out->preset), args[0]);
+		} else if (strcmp(t.val, "safari_compat") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->safari_compat) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: site safari_compat expects on|off", lx->file, t.line);
+				return -1;
+			}
+		}
+	}
+}
+
+static int parse_upstream_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *name) {
+	hw_upstream_pool *pool = add_upstream(ctx, name);
+	if (!pool) {
+		snprintf(ctx->err, ctx->err_cap, "out of memory allocating upstream '%s'", name);
+		return -1;
+	}
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in upstream '%s'", lx->file, t.line, name);
+			return -1;
+		}
+		if (is_lua_directive(t.val)) {
+			if (handle_lua_directive(ctx, lx, t.val, t.line, "upstream", NULL, NULL) != 0) return -1;
+			continue;
+		}
+		char args[16][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 16, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			continue;
+		}
+		if (strcmp(t.val, "server") == 0) {
+			if (argc < 1) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: upstream server requires host[:port]", lx->file, t.line);
+				return -1;
+			}
+			char host[256];
+			uint16_t port = 80;
+			if (parse_host_port(args[0], 80, host, sizeof(host), &port) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid upstream server '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			int weight = 1, max_fails = 1, fail_timeout_s = 10, backup = 0;
+			for (int i = 1; i < argc; i++) {
+				if (strncmp(args[i], "weight=", 7) == 0) {
+					weight = atoi(args[i] + 7);
+					if (weight < 1) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid weight '%s'", lx->file, t.line, args[i]);
+						return -1;
+					}
+				} else if (strncmp(args[i], "max_fails=", 10) == 0) {
+					max_fails = atoi(args[i] + 10);
+					if (max_fails < 0) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid max_fails '%s'", lx->file, t.line, args[i]);
+						return -1;
+					}
+				} else if (strncmp(args[i], "fail_timeout=", 13) == 0) {
+					if (parse_duration_s(args[i] + 13, &fail_timeout_s) != 0) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid fail_timeout '%s'", lx->file, t.line, args[i]);
+						return -1;
+					}
+				} else if (strcmp(args[i], "backup") == 0) {
+					backup = 1;
+				}
+			}
+			if (hw_upstream_pool_add_backend(pool, host, port, weight, max_fails, fail_timeout_s, backup) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: too many backends in upstream '%s'", lx->file, t.line, name);
+				return -1;
+			}
+		} else if (strcmp(t.val, "keepalive") == 0 && argc >= 1) {
+			int ka = atoi(args[0]);
+			if (ka < 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid keepalive '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			pool->keepalive_max = ka;
+		} else if (strcmp(t.val, "least_conn") == 0) {
+			pool->lb_mode = HW_LB_LEAST_CONN;
+		} else if (strcmp(t.val, "ip_hash") == 0) {
+			pool->lb_mode = HW_LB_IP_HASH;
+		}
+	}
+}
+
+static int parse_map_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *src_var, const char *dst_var) {
+	if (ctx->cfg->map_count >= HW_NGINX_MAX_MAPS) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: too many map blocks (max %d)", lx->file, lx->line, HW_NGINX_MAX_MAPS);
+		return -1;
+	}
+	hw_nginx_map *m = &ctx->cfg->maps[ctx->cfg->map_count++];
+	memset(m, 0, sizeof(*m));
+	copy_str(m->src_var, sizeof(m->src_var), src_var);
+	copy_str(m->dst_var, sizeof(m->dst_var), dst_var);
+
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_RBRACE) return 0;
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in map block", lx->file, t.line);
+			return -1;
+		}
+		char args[4][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 4, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			continue;
+		}
+		if (strcmp(t.val, "default") == 0) {
+			if (argc >= 1) copy_str(m->default_val, sizeof(m->default_val), args[0]);
+			continue;
+		}
+		if (strcmp(t.val, "hostnames") == 0 || strcmp(t.val, "volatile") == 0) continue;
+		if (m->entry_count >= HW_NGINX_MAX_MAP_ENTRIES) continue;
+		hw_nginx_map_entry *e = &m->entries[m->entry_count++];
+		memset(e, 0, sizeof(*e));
+		const char *key = t.val;
+		if (strncmp(key, "~*", 2) == 0) {
+			e->is_regex = 1;
+			e->caseless = 1;
+			key += 2;
+		} else if (key[0] == '~') {
+			e->is_regex = 1;
+			key += 1;
+		}
+		copy_str(e->key, sizeof(e->key), key);
+		if (argc >= 1) copy_str(e->value, sizeof(e->value), args[0]);
+	}
+}
+
+static int parse_limit_req_zone(nx_parse_ctx *ctx, nx_lexer *lx, int line, char args[][512], int argc) {
+	if (argc < 3) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: limit_req_zone expects '<key> zone=<name>:<size> rate=<rate>'",
+		         lx->file, line);
+		return -1;
+	}
+	if (ctx->cfg->limit_zone_count >= HW_NGINX_MAX_LIMIT_ZONES) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: too many limit_req_zone directives", lx->file, line);
+		return -1;
+	}
+	hw_nginx_limit_zone *z = &ctx->cfg->limit_zones[ctx->cfg->limit_zone_count++];
+	memset(z, 0, sizeof(*z));
+	copy_str(z->key, sizeof(z->key), args[0]);
+
+	for (int i = 1; i < argc; i++) {
+		if (strncmp(args[i], "zone=", 5) == 0) {
+			const char *p = args[i] + 5;
+			const char *colon = strchr(p, ':');
+			if (!colon || colon == p) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid limit_req_zone '%s'", lx->file, line, args[i]);
+				return -1;
+			}
+			size_t nlen = (size_t)(colon - p);
+			if (nlen >= sizeof(z->name)) nlen = sizeof(z->name) - 1;
+			memcpy(z->name, p, nlen);
+			z->name[nlen] = '\0';
+			if (parse_size_bytes(colon + 1, &z->size_bytes) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid zone size '%s'", lx->file, line, colon + 1);
+				return -1;
+			}
+		} else if (strncmp(args[i], "rate=", 5) == 0) {
+			const char *r = args[i] + 5;
+			copy_str(z->rate_raw, sizeof(z->rate_raw), r);
+			char *end = NULL;
+			double val = strtod(r, &end);
+			if (end == r || val <= 0.0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid rate '%s'", lx->file, line, r);
+				return -1;
+			}
+			if (strcmp(end, "r/s") == 0) {
+				z->rate_per_sec = val;
+			} else if (strcmp(end, "r/m") == 0) {
+				z->rate_per_sec = val / 60.0;
+			} else {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: unsupported rate unit '%s' (expected r/s or r/m)", lx->file,
+				         line, end);
+				return -1;
+			}
+		}
+	}
+	if (!z->name[0]) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: limit_req_zone missing zone=<name>:<size>", lx->file, line);
+		return -1;
+	}
+	return 0;
+}
+
+static int parse_add_header_args(hw_nginx_header *dst, int *count, int cap, char args[][512], int argc,
+                                 const char *file, int line, char *err, size_t err_cap) {
+	if (argc < 2) {
+		snprintf(err, err_cap, "%s:%d: add_header expects '<Name> <Value> [always]'", file, line);
+		return -1;
+	}
+	if (*count >= cap) {
+		snprintf(err, err_cap, "%s:%d: too many add_header directives (max %d)", file, line, cap);
+		return -1;
+	}
+	hw_nginx_header *h = &dst[(*count)++];
+	memset(h, 0, sizeof(*h));
+	copy_str(h->name, sizeof(h->name), args[0]);
+	copy_str(h->value, sizeof(h->value), args[1]);
+	if (argc >= 3 && strcmp(args[2], "always") == 0) h->always = 1;
+	return 0;
+}
+
+static int parse_rewrite_args(hw_nginx_rewrite *dst, int *count, int cap, char args[][512], int argc, const char *file,
+                              int line, char *err, size_t err_cap) {
+	if (argc < 2) {
+		snprintf(err, err_cap, "%s:%d: rewrite expects '<regex> <replacement> [flag]'", file, line);
+		return -1;
+	}
+	if (*count >= cap) {
+		snprintf(err, err_cap, "%s:%d: too many rewrite directives", file, line);
+		return -1;
+	}
+	hw_nginx_rewrite *rw = &dst[(*count)++];
+	memset(rw, 0, sizeof(*rw));
+	copy_str(rw->regex, sizeof(rw->regex), args[0]);
+	copy_str(rw->replacement, sizeof(rw->replacement), args[1]);
+	if (argc >= 3) {
+		if (strcmp(args[2], "last") == 0)
+			rw->flag = HW_REWRITE_LAST;
+		else if (strcmp(args[2], "break") == 0)
+			rw->flag = HW_REWRITE_BREAK;
+		else if (strcmp(args[2], "redirect") == 0)
+			rw->flag = HW_REWRITE_REDIRECT;
+		else if (strcmp(args[2], "permanent") == 0)
+			rw->flag = HW_REWRITE_PERMANENT;
+		else {
+			snprintf(err, err_cap, "%s:%d: unknown rewrite flag '%s'", file, line, args[2]);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static void extract_proxy_pass(const char *url, char *upstream_out, size_t up_cap, char *path_out, size_t path_cap) {
+	upstream_out[0] = '\0';
+	path_out[0] = '\0';
+	const char *p = url;
+	const char *scheme = strstr(p, "://");
+	if (scheme) p = scheme + 3;
+	const char *slash = strchr(p, '/');
+	size_t ulen = slash ? (size_t)(slash - p) : strlen(p);
+	if (ulen >= up_cap) ulen = up_cap - 1;
+	memcpy(upstream_out, p, ulen);
+	upstream_out[ulen] = '\0';
+	if (slash) copy_str(path_out, path_cap, slash);
+}
+
+static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int line, const char *pattern,
+                                   enum nx_scope scope, hw_nginx_server *srv, hw_nginx_location *loc);
+
+static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *srv, hw_nginx_location *loc,
+                               int expect_rbrace) {
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_EOF) {
+			if (!expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unterminated location block", lx->file, t.line);
+			return -1;
+		}
+		if (t.kind == NX_RBRACE) {
+			if (expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected '}'", lx->file, t.line);
+			return -1;
+		}
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in location block", lx->file, t.line);
+			return -1;
+		}
+		if (is_lua_directive(t.val)) {
+			if (handle_lua_directive(ctx, lx, t.val, t.line, "location", srv, loc) != 0) return -1;
+			continue;
+		}
+
+		char args[16][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 16, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+		if (brace) {
+			if (strcmp(t.val, "wisp") == 0) {
+				const char *wpath = argc >= 1 ? args[0] : loc->pattern;
+				loc->is_wisp = 1;
+				if (parse_wisp_block(ctx, lx, wpath, &loc->wisp) != 0) return -1;
+			} else {
+				if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			}
+			continue;
+		}
+
+		if (strcmp(t.val, "proxy_pass") == 0 && argc >= 1) {
+			copy_str(loc->proxy_pass, sizeof(loc->proxy_pass), args[0]);
+			extract_proxy_pass(args[0], loc->proxy_upstream, sizeof(loc->proxy_upstream), loc->proxy_path,
+			                   sizeof(loc->proxy_path));
+		} else if (strcmp(t.val, "proxy_set_header") == 0 && argc >= 2) {
+			if (loc->proxy_header_count < HW_UPSTREAM_MAX_HEADERS) {
+				hw_proxy_header *ph = &loc->proxy_headers[loc->proxy_header_count++];
+				copy_str(ph->name, sizeof(ph->name), args[0]);
+				copy_str(ph->value, sizeof(ph->value), args[1]);
+			}
+		} else if (strcmp(t.val, "proxy_http_version") == 0 && argc >= 1) {
+			copy_str(loc->proxy_http_version, sizeof(loc->proxy_http_version), args[0]);
+		} else if (strcmp(t.val, "proxy_buffering") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &loc->proxy_buffering) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: proxy_buffering expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "add_header") == 0) {
+			if (parse_add_header_args(loc->add_headers, &loc->add_header_count, HW_SITE_MAX_HEADERS, args, argc,
+			                          lx->file, t.line, ctx->err, ctx->err_cap) != 0) {
+				return -1;
+			}
+		} else if (strcmp(t.val, "return") == 0 && argc >= 1) {
+			char *end = NULL;
+			long code = strtol(args[0], &end, 10);
+			if (end == args[0] || *end != '\0' || code < 100 || code > 599) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid return status '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			loc->has_return = 1;
+			loc->return_code = (int)code;
+			if (argc >= 2) copy_str(loc->return_body, sizeof(loc->return_body), args[1]);
+		} else if (strcmp(t.val, "rewrite") == 0) {
+			if (parse_rewrite_args(loc->rewrites, &loc->rewrite_count, HW_NGINX_MAX_REWRITES, args, argc, lx->file,
+			                       t.line, ctx->err, ctx->err_cap) != 0) {
+				return -1;
+			}
+		} else if (strcmp(t.val, "try_files") == 0) {
+			loc->try_file_count = 0;
+			for (int i = 0; i < argc && loc->try_file_count < HW_NGINX_MAX_TRY_FILES; i++) {
+				copy_str(loc->try_files[loc->try_file_count++], sizeof(loc->try_files[0]), args[i]);
+			}
+		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
+			copy_str(loc->root, sizeof(loc->root), args[0]);
+		} else if (strcmp(t.val, "alias") == 0 && argc >= 1) {
+			copy_str(loc->alias, sizeof(loc->alias), args[0]);
+		} else if (strcmp(t.val, "limit_req") == 0 && argc >= 1) {
+			loc->has_limit_req = 1;
+			for (int i = 0; i < argc; i++) {
+				if (strncmp(args[i], "zone=", 5) == 0) {
+					copy_str(loc->limit_req.zone, sizeof(loc->limit_req.zone), args[i] + 5);
+				} else if (strncmp(args[i], "burst=", 6) == 0) {
+					loc->limit_req.burst = atoi(args[i] + 6);
+				} else if (strcmp(args[i], "nodelay") == 0) {
+					loc->limit_req.nodelay = 1;
+				} else if (strncmp(args[i], "delay=", 6) == 0) {
+					loc->limit_req.delay = atoi(args[i] + 6);
+				}
+			}
+		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
+			if (parse_size_bytes(args[0], &loc->client_max_body_size) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			loc->has_client_max_body_size = 1;
+		} else if (strcmp(t.val, "include") == 0 && argc >= 1) {
+			if (parse_include_directive(ctx, lx->file, t.line, args[0], NX_SCOPE_LOCATION, srv, loc) != 0) return -1;
+		}
+	}
+}
+
+static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int argc, const char *file, int line,
+                                  char *err, size_t err_cap) {
+	if (argc < 1) {
+		snprintf(err, err_cap, "%s:%d: listen requires an address or port", file, line);
+		return -1;
+	}
+	if (srv->listen_count >= HW_NGINX_MAX_LISTENS) {
+		snprintf(err, err_cap, "%s:%d: too many listen directives", file, line);
+		return -1;
+	}
+	hw_nginx_listen *ls = &srv->listens[srv->listen_count++];
+	memset(ls, 0, sizeof(*ls));
+
+	// Pure numeric port or host:port / [::]:port
+	char *end = NULL;
+	long bare_port = strtol(args[0], &end, 10);
+	if (end != args[0] && *end == '\0' && bare_port >= 1 && bare_port <= 65535) {
+		snprintf(ls->addr, sizeof(ls->addr), "0.0.0.0");
+		ls->port = (uint16_t)bare_port;
+	} else {
+		if (parse_host_port(args[0], 80, ls->addr, sizeof(ls->addr), &ls->port) != 0) {
+			snprintf(err, err_cap, "%s:%d: invalid listen address '%s'", file, line, args[0]);
+			return -1;
+		}
+	}
+
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(args[i], "ssl") == 0)
+			ls->ssl = 1;
+		else if (strcmp(args[i], "http2") == 0)
+			ls->http2 = 1;
+		else if (strcmp(args[i], "quic") == 0 || strcmp(args[i], "http3") == 0)
+			ls->quic = 1;
+		else if (strcmp(args[i], "reuseport") == 0)
+			ls->reuseport = 1;
+		else if (strcmp(args[i], "default_server") == 0 || strcmp(args[i], "default") == 0) {
+			ls->default_server = 1;
+			srv->default_server = 1;
+		}
+	}
+	return 0;
+}
+
+static void add_server_name_entry(hw_nginx_server *srv, const char *raw) {
+	if (srv->name_count >= HW_NGINX_MAX_SERVER_NAMES) return;
+	hw_nginx_server_name *sn = &srv->names[srv->name_count++];
+	memset(sn, 0, sizeof(*sn));
+	copy_str(sn->raw, sizeof(sn->raw), raw);
+
+	if (strcmp(raw, "_") == 0 || strcmp(raw, "*") == 0) {
+		sn->kind = HW_SNAME_CATCH_ALL;
+		copy_str(sn->pattern, sizeof(sn->pattern), raw);
+	} else if (strncmp(raw, "~*", 2) == 0) {
+		sn->kind = HW_SNAME_REGEX_ICASE;
+		copy_str(sn->pattern, sizeof(sn->pattern), raw + 2);
+	} else if (raw[0] == '~') {
+		sn->kind = HW_SNAME_REGEX;
+		copy_str(sn->pattern, sizeof(sn->pattern), raw + 1);
+	} else if (strncmp(raw, "*.", 2) == 0) {
+		sn->kind = HW_SNAME_WILD_PREFIX;
+		size_t n = strlen(raw + 1);
+		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[1 + i]);
+		sn->pattern[n] = '\0'; // ".example.com"
+	} else if (raw[0] == '.' && raw[1] != '\0') {
+		sn->kind = HW_SNAME_WILD_PREFIX;
+		size_t n = strlen(raw);
+		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		sn->pattern[n] = '\0';
+	} else if (ends_with(raw, ".*") && strlen(raw) > 2) {
+		sn->kind = HW_SNAME_WILD_SUFFIX;
+		size_t n = strlen(raw) - 1; // keep trailing '.' e.g. "example."
+		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		sn->pattern[n] = '\0';
+	} else {
+		sn->kind = HW_SNAME_EXACT;
+		size_t n = strlen(raw);
+		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		sn->pattern[n] = '\0';
+	}
+}
+
+static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *srv, int expect_rbrace) {
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_EOF) {
+			if (!expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unterminated server block", lx->file, t.line);
+			return -1;
+		}
+		if (t.kind == NX_RBRACE) {
+			if (expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected '}'", lx->file, t.line);
+			return -1;
+		}
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in server block", lx->file, t.line);
+			return -1;
+		}
+		if (is_lua_directive(t.val)) {
+			if (handle_lua_directive(ctx, lx, t.val, t.line, "server", srv, NULL) != 0) return -1;
+			continue;
+		}
+
+		char args[32][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 32, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+
+		if (brace) {
+			if (strcmp(t.val, "location") == 0) {
+				hw_nginx_location *loc = add_location(srv);
+				if (!loc) {
+					snprintf(ctx->err, ctx->err_cap, "out of memory allocating location");
+					return -1;
+				}
+				if (argc == 1) {
+					loc->match = HW_LOC_PREFIX;
+					copy_str(loc->pattern, sizeof(loc->pattern), args[0]);
+				} else if (argc >= 2) {
+					if (strcmp(args[0], "=") == 0)
+						loc->match = HW_LOC_EXACT;
+					else if (strcmp(args[0], "^~") == 0)
+						loc->match = HW_LOC_PREFIX_STOP;
+					else if (strcmp(args[0], "~") == 0)
+						loc->match = HW_LOC_REGEX;
+					else if (strcmp(args[0], "~*") == 0)
+						loc->match = HW_LOC_REGEX_ICASE;
+					else {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: unknown location modifier '%s'", lx->file, t.line,
+						         args[0]);
+						return -1;
+					}
+					copy_str(loc->pattern, sizeof(loc->pattern), args[1]);
+				} else {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: location requires a pattern", lx->file, t.line);
+					return -1;
+				}
+				if (parse_location_body(ctx, lx, srv, loc, 1) != 0) return -1;
+			} else if (strcmp(t.val, "redis_ssl") == 0) {
+				if (parse_redis_ssl_block(ctx, lx, &srv->redis_ssl) != 0) return -1;
+			} else if (strcmp(t.val, "wisp") == 0) {
+				if (argc < 1) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: wisp requires a mount path", lx->file, t.line);
+					return -1;
+				}
+				if (srv->wisp_count >= HW_NGINX_MAX_WISP_MOUNTS) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: too many wisp blocks in server", lx->file, t.line);
+					return -1;
+				}
+				hw_nginx_wisp *wm = &srv->wisps[srv->wisp_count++];
+				if (parse_wisp_block(ctx, lx, args[0], wm) != 0) return -1;
+				// Also create a corresponding location so location matching sees this wisp mount.
+				hw_nginx_location *loc = add_location(srv);
+				if (!loc) {
+					snprintf(ctx->err, ctx->err_cap, "out of memory allocating wisp location");
+					return -1;
+				}
+				loc->match = HW_LOC_PREFIX_STOP;
+				copy_str(loc->pattern, sizeof(loc->pattern), wm->path);
+				loc->is_wisp = 1;
+				loc->wisp = *wm;
+			} else if (strcmp(t.val, "site") == 0) {
+				if (argc < 1) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: site requires a root path", lx->file, t.line);
+					return -1;
+				}
+				if (parse_site_block(ctx, lx, args[0], &srv->site_spec) != 0) return -1;
+				copy_str(srv->root, sizeof(srv->root), srv->site_spec.root);
+				if (srv->site_spec.safari_compat) srv->safari_compat = 1;
+			} else {
+				if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			}
+			continue;
+		}
+
+		if (strcmp(t.val, "listen") == 0) {
+			if (parse_listen_directive(srv, args, argc, lx->file, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+		} else if (strcmp(t.val, "server_name") == 0) {
+			for (int i = 0; i < argc; i++) add_server_name_entry(srv, args[i]);
+		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
+			copy_str(srv->root, sizeof(srv->root), args[0]);
+		} else if (strcmp(t.val, "ssl_certificate") == 0 && argc >= 1) {
+			copy_str(srv->ssl_certificate, sizeof(srv->ssl_certificate), args[0]);
+		} else if (strcmp(t.val, "ssl_certificate_key") == 0 && argc >= 1) {
+			copy_str(srv->ssl_certificate_key, sizeof(srv->ssl_certificate_key), args[0]);
+		} else if (strcmp(t.val, "error_page") == 0 && argc >= 2) {
+			const char *uri = args[argc - 1];
+			for (int i = 0; i < argc - 1 && srv->error_page_count < HW_NGINX_MAX_ERROR_PAGES; i++) {
+				if (args[i][0] == '=') continue;
+				int code = atoi(args[i]);
+				if (code >= 300 && code <= 599) {
+					hw_nginx_error_page *ep = &srv->error_pages[srv->error_page_count++];
+					ep->code = code;
+					copy_str(ep->uri, sizeof(ep->uri), uri);
+				}
+			}
+		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
+			if (parse_size_bytes(args[0], &srv->client_max_body_size) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			srv->has_client_max_body_size = 1;
+		} else if (strcmp(t.val, "add_header") == 0) {
+			if (parse_add_header_args(srv->add_headers, &srv->add_header_count, HW_SITE_MAX_HEADERS, args, argc,
+			                          lx->file, t.line, ctx->err, ctx->err_cap) != 0) {
+				return -1;
+			}
+		} else if (strcmp(t.val, "return") == 0 && argc >= 1) {
+			char *end = NULL;
+			long code = strtol(args[0], &end, 10);
+			if (end == args[0] || *end != '\0' || code < 100 || code > 599) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid return status '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			srv->has_return = 1;
+			srv->return_code = (int)code;
+			if (argc >= 2) copy_str(srv->return_body, sizeof(srv->return_body), args[1]);
+		} else if (strcmp(t.val, "rewrite") == 0) {
+			if (parse_rewrite_args(srv->rewrites, &srv->rewrite_count, HW_NGINX_MAX_REWRITES, args, argc, lx->file,
+			                       t.line, ctx->err, ctx->err_cap) != 0) {
+				return -1;
+			}
+		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->coop_coep) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: coop_coep expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "safari_compat") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->safari_compat) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: safari_compat expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "wisp_upstream") == 0 || strcmp(t.val, "bare_server") == 0) {
+			if (argc < 2) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: %s expects '<path> <target>'", lx->file, t.line, t.val);
+				return -1;
+			}
+			hw_nginx_location *loc = add_location(srv);
+			if (!loc) {
+				snprintf(ctx->err, ctx->err_cap, "out of memory allocating location");
+				return -1;
+			}
+			loc->match = HW_LOC_PREFIX_STOP;
+			copy_str(loc->pattern, sizeof(loc->pattern), args[0]);
+			copy_str(loc->proxy_pass, sizeof(loc->proxy_pass), args[1]);
+			extract_proxy_pass(args[1], loc->proxy_upstream, sizeof(loc->proxy_upstream), loc->proxy_path,
+			                   sizeof(loc->proxy_path));
+			if (strcmp(t.val, "wisp_upstream") == 0) {
+				loc->is_wisp = 1;
+				copy_str(loc->wisp.path, sizeof(loc->wisp.path), args[0]);
+				copy_str(loc->wisp.backend, sizeof(loc->wisp.backend), args[1]);
+			}
+		} else if (strcmp(t.val, "scramjet_assets") == 0 || strcmp(t.val, "epoxy_assets") == 0) {
+			if (argc < 2) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: %s expects '<path> <dir>'", lx->file, t.line, t.val);
+				return -1;
+			}
+			hw_nginx_location *loc = add_location(srv);
+			if (!loc) {
+				snprintf(ctx->err, ctx->err_cap, "out of memory allocating location");
+				return -1;
+			}
+			loc->match = HW_LOC_PREFIX_STOP;
+			copy_str(loc->pattern, sizeof(loc->pattern), args[0]);
+			copy_str(loc->alias, sizeof(loc->alias), args[1]);
+		} else if (strcmp(t.val, "include") == 0 && argc >= 1) {
+			if (parse_include_directive(ctx, lx->file, t.line, args[0], NX_SCOPE_SERVER, srv, NULL) != 0) return -1;
+		}
+	}
+}
+
+static int parse_http_or_main(nx_parse_ctx *ctx, nx_lexer *lx, enum nx_scope scope, int expect_rbrace) {
+	const char *scope_name = (scope == NX_SCOPE_HTTP) ? "http" : "main";
+	for (;;) {
+		nx_tok t;
+		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
+		if (t.kind == NX_EOF) {
+			if (!expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unterminated %s block", lx->file, t.line, scope_name);
+			return -1;
+		}
+		if (t.kind == NX_RBRACE) {
+			if (expect_rbrace) return 0;
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected '}'", lx->file, t.line);
+			return -1;
+		}
+		if (t.kind != NX_WORD) {
+			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in %s context", lx->file, t.line, scope_name);
+			return -1;
+		}
+		if (is_lua_directive(t.val)) {
+			if (handle_lua_directive(ctx, lx, t.val, t.line, scope_name, NULL, NULL) != 0) return -1;
+			continue;
+		}
+
+		char args[16][512];
+		int argc = 0, brace = 0;
+		if (read_args(lx, args, 16, &argc, &brace, ctx->err, ctx->err_cap) != 0) return -1;
+
+		if (brace) {
+			if (strcmp(t.val, "http") == 0) {
+				if (scope != NX_SCOPE_MAIN) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: nested http {} block is not allowed", lx->file, t.line);
+					return -1;
+				}
+				if (parse_http_or_main(ctx, lx, NX_SCOPE_HTTP, 1) != 0) return -1;
+			} else if (strcmp(t.val, "upstream") == 0) {
+				if (argc < 1) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: upstream requires a name", lx->file, t.line);
+					return -1;
+				}
+				if (parse_upstream_block(ctx, lx, args[0]) != 0) return -1;
+			} else if (strcmp(t.val, "server") == 0) {
+				hw_nginx_server *srv = add_server(ctx);
+				if (!srv) {
+					snprintf(ctx->err, ctx->err_cap, "out of memory allocating server");
+					return -1;
+				}
+				if (parse_server_body(ctx, lx, srv, 1) != 0) return -1;
+			} else if (strcmp(t.val, "map") == 0) {
+				if (argc < 2) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: map requires '<$src> <$dst>'", lx->file, t.line);
+					return -1;
+				}
+				if (parse_map_block(ctx, lx, args[0], args[1]) != 0) return -1;
+			} else if (strcmp(t.val, "redis_ssl") == 0) {
+				if (parse_redis_ssl_block(ctx, lx, &ctx->cfg->redis_ssl) != 0) return -1;
+			} else {
+				if (skip_block(lx, t.line, ctx->err, ctx->err_cap) != 0) return -1;
+			}
+			continue;
+		}
+
+		if (strcmp(t.val, "limit_req_zone") == 0) {
+			if (parse_limit_req_zone(ctx, lx, t.line, args, argc) != 0) return -1;
+		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
+			if (parse_size_bytes(args[0], &ctx->cfg->client_max_body_size) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
+				return -1;
+			}
+			ctx->cfg->has_client_max_body_size = 1;
+		} else if (strcmp(t.val, "add_header") == 0) {
+			if (parse_add_header_args(ctx->cfg->http_headers, &ctx->cfg->http_header_count, HW_SITE_MAX_HEADERS, args,
+			                          argc, lx->file, t.line, ctx->err, ctx->err_cap) != 0) {
+				return -1;
+			}
+		} else if (strcmp(t.val, "include") == 0 && argc >= 1) {
+			if (parse_include_directive(ctx, lx->file, t.line, args[0], scope, NULL, NULL) != 0) return -1;
+		}
+	}
+}
+
+static char *read_entire_file(const char *path, size_t *len_out, char *err, size_t err_cap) {
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		snprintf(err, err_cap, "%s: %s", path, strerror(errno));
+		return NULL;
+	}
+	if (fseek(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		snprintf(err, err_cap, "%s: fseek failed", path);
+		return NULL;
+	}
+	long sz = ftell(f);
+	if (sz < 0 || sz > 16 * 1024 * 1024) {
+		fclose(f);
+		snprintf(err, err_cap, "%s: config file too large or unreadable", path);
+		return NULL;
+	}
+	rewind(f);
+	char *buf = malloc((size_t)sz + 1);
+	if (!buf) {
+		fclose(f);
+		snprintf(err, err_cap, "out of memory reading %s", path);
+		return NULL;
+	}
+	size_t nread = fread(buf, 1, (size_t)sz, f);
+	int ferr = ferror(f);
+	fclose(f);
+	if (ferr || nread != (size_t)sz) {
+		free(buf);
+		snprintf(err, err_cap, "%s: read error", path);
+		return NULL;
+	}
+	buf[nread] = '\0';
+	*len_out = nread;
+	return buf;
+}
+
+static int parse_file_in_scope(nx_parse_ctx *ctx, const char *path, enum nx_scope scope, hw_nginx_server *srv,
+                               hw_nginx_location *loc) {
+	size_t len = 0;
+	char *buf = read_entire_file(path, &len, ctx->err, ctx->err_cap);
+	if (!buf) return -1;
+	nx_lexer lx;
+	lx_init(&lx, path, buf, len);
+	int rc;
+	if (scope == NX_SCOPE_LOCATION) {
+		rc = parse_location_body(ctx, &lx, srv, loc, 0);
+	} else if (scope == NX_SCOPE_SERVER) {
+		rc = parse_server_body(ctx, &lx, srv, 0);
+	} else {
+		rc = parse_http_or_main(ctx, &lx, scope, 0);
+	}
+	free(buf);
+	return rc;
+}
+
+static int cmp_str_ptr(const void *a, const void *b) {
+	const char *const *sa = a;
+	const char *const *sb = b;
+	return strcmp(*sa, *sb);
+}
+
+static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int line, const char *pattern,
+                                   enum nx_scope scope, hw_nginx_server *srv, hw_nginx_location *loc) {
+	if (ctx->include_depth >= HW_NGINX_MAX_INCLUDE_DEPTH) {
+		snprintf(ctx->err, ctx->err_cap, "%s:%d: include depth exceeds max (%d)", cur_file, line,
+		         HW_NGINX_MAX_INCLUDE_DEPTH);
+		return -1;
+	}
+
+	char resolved[PATH_MAX];
+	if (pattern[0] == '/') {
+		copy_str(resolved, sizeof(resolved), pattern);
+	} else {
+		const char *dir = ctx->base_dir;
+		char cur_dir[PATH_MAX];
+		const char *slash = cur_file ? strrchr(cur_file, '/') : NULL;
+		if (slash && slash != cur_file) {
+			size_t dlen = (size_t)(slash - cur_file);
+			if (dlen >= sizeof(cur_dir)) dlen = sizeof(cur_dir) - 1;
+			memcpy(cur_dir, cur_file, dlen);
+			cur_dir[dlen] = '\0';
+			dir = cur_dir;
+		}
+		if (dir && *dir) {
+			int rn = snprintf(resolved, sizeof(resolved), "%s/%s", dir, pattern);
+			if (rn <= 0 || (size_t)rn >= sizeof(resolved)) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: include path too long", cur_file, line);
+				return -1;
+			}
+		} else {
+			copy_str(resolved, sizeof(resolved), pattern);
+		}
+	}
+
+	ctx->include_depth++;
+	int rc = 0;
+
+	if (strchr(resolved, '*') || strchr(resolved, '?')) {
+		const char *slash = strrchr(resolved, '/');
+		char dir_part[PATH_MAX];
+		const char *glob_part;
+		if (slash) {
+			size_t dlen = (size_t)(slash - resolved);
+			if (dlen == 0) {
+				snprintf(dir_part, sizeof(dir_part), "/");
+			} else {
+				if (dlen >= sizeof(dir_part)) dlen = sizeof(dir_part) - 1;
+				memcpy(dir_part, resolved, dlen);
+				dir_part[dlen] = '\0';
+			}
+			glob_part = slash + 1;
+		} else {
+			snprintf(dir_part, sizeof(dir_part), ".");
+			glob_part = resolved;
+		}
+
+		DIR *d = opendir(dir_part);
+		if (d) {
+			char *matches[256];
+			int nmatches = 0;
+			struct dirent *ent;
+			while ((ent = readdir(d)) != NULL) {
+				if (ent->d_name[0] == '.') continue;
+				if (!hw_site_glob_match(glob_part, ent->d_name)) continue;
+				if (nmatches >= (int)HW_ARRAY_LEN(matches)) break;
+				char full[PATH_MAX];
+				int fn = snprintf(full, sizeof(full), "%s/%s", dir_part, ent->d_name);
+				if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
+				struct stat st;
+				if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+				matches[nmatches] = strdup(full);
+				if (!matches[nmatches]) {
+					rc = -1;
+					snprintf(ctx->err, ctx->err_cap, "out of memory expanding include");
+					break;
+				}
+				nmatches++;
+			}
+			closedir(d);
+			qsort(matches, (size_t)nmatches, sizeof(matches[0]), cmp_str_ptr);
+			for (int i = 0; i < nmatches && rc == 0; i++) {
+				rc = parse_file_in_scope(ctx, matches[i], scope, srv, loc);
+			}
+			for (int i = 0; i < nmatches; i++) free(matches[i]);
+		}
+	} else {
+		rc = parse_file_in_scope(ctx, resolved, scope, srv, loc);
+	}
+
+	ctx->include_depth--;
+	return rc;
+}
+
+// ---- Compile parsed Nginx config into hw_site_table + hw_upstream_table -----------------------
+
+static void apply_header_to_site(hw_site *site, const hw_nginx_header *h) {
+	if (strcasecmp(h->name, "Strict-Transport-Security") == 0) {
+		copy_str(site->hsts, sizeof(site->hsts), h->value);
+	} else if (strcasecmp(h->name, "Content-Security-Policy") == 0) {
+		copy_str(site->csp, sizeof(site->csp), h->value);
+	} else if (strcasecmp(h->name, "X-Frame-Options") == 0) {
+		copy_str(site->x_frame_options, sizeof(site->x_frame_options), h->value);
+	} else if (strcasecmp(h->name, "X-Content-Type-Options") == 0) {
+		copy_str(site->x_content_type_options, sizeof(site->x_content_type_options), h->value);
+	} else if (strcasecmp(h->name, "Referrer-Policy") == 0) {
+		copy_str(site->referrer_policy, sizeof(site->referrer_policy), h->value);
+	} else if (strcasecmp(h->name, "Cross-Origin-Opener-Policy") == 0) {
+		copy_str(site->coop, sizeof(site->coop), h->value);
+	} else if (strcasecmp(h->name, "Cross-Origin-Embedder-Policy") == 0) {
+		copy_str(site->coep, sizeof(site->coep), h->value);
+	} else if (strcasecmp(h->name, "Cross-Origin-Resource-Policy") == 0) {
+		copy_str(site->corp, sizeof(site->corp), h->value);
+	} else if (strcasecmp(h->name, "Access-Control-Allow-Origin") == 0) {
+		copy_str(site->cors_origin, sizeof(site->cors_origin), h->value);
+	} else if (site->header_count < HW_SITE_MAX_HEADERS) {
+		hw_site_header *dst = &site->headers[site->header_count++];
+		copy_str(dst->name, sizeof(dst->name), h->name);
+		copy_str(dst->value, sizeof(dst->value), h->value);
+	}
+}
+
+static void compile_location_to_route(hw_site *site, const hw_nginx_location *loc) {
+	if (site->route_count >= HW_SITE_MAX_ROUTES) return;
+	// Only compile path-based locations (=, ^~, prefix) into hw_site_route; regex locations
+	// stay on hw_nginx_server for hw_nginx_match_location().
+	if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) return;
+
+	hw_site_route *rt = &site->routes[site->route_count++];
+	memset(rt, 0, sizeof(*rt));
+	rt->match = (loc->match == HW_LOC_EXACT) ? HW_ROUTE_EXACT : HW_ROUTE_PREFIX;
+	copy_str(rt->pattern, sizeof(rt->pattern), loc->pattern);
+
+	if (loc->is_wisp) {
+		rt->action = HW_ACTION_WISP;
+		if (loc->proxy_upstream[0]) {
+			copy_str(rt->target, sizeof(rt->target), loc->proxy_upstream);
+		} else if (loc->wisp.backend[0]) {
+			copy_str(rt->target, sizeof(rt->target), loc->wisp.backend);
+		}
+	} else if (loc->proxy_pass[0]) {
+		rt->action = HW_ACTION_PROXY;
+		copy_str(rt->target, sizeof(rt->target), loc->proxy_upstream[0] ? loc->proxy_upstream : loc->proxy_pass);
+	} else if (loc->has_return) {
+		if (loc->return_code == 301 || loc->return_code == 302 || loc->return_code == 307 || loc->return_code == 308) {
+			rt->action = HW_ACTION_REDIRECT;
+		} else {
+			rt->action = HW_ACTION_STATUS;
+		}
+		rt->status_code = loc->return_code;
+		copy_str(rt->target, sizeof(rt->target), loc->return_body);
+	} else {
+		rt->action = HW_ACTION_STATIC;
+		if (loc->alias[0]) {
+			copy_str(rt->target, sizeof(rt->target), loc->alias);
+		} else if (loc->root[0]) {
+			copy_str(rt->target, sizeof(rt->target), loc->root);
+		}
+	}
+}
+
+static int compile_tables(nx_parse_ctx *ctx) {
+	hw_nginx_config *cfg = ctx->cfg;
+
+	// 1. Compile upstreams into refcounted hw_upstream_table.
+	cfg->upstreams = hw_upstream_table_new(ctx->upstream_count);
+	if (!cfg->upstreams) {
+		snprintf(ctx->err, ctx->err_cap, "out of memory compiling upstream table");
+		return -1;
+	}
+	for (int i = 0; i < ctx->upstream_count; i++) {
+		cfg->upstreams->pools[i] = ctx->upstreams[i];
+	}
+
+	// 2. Compile servers into refcounted hw_site_table.
+	hw_site_table *st = calloc(1, sizeof(*st));
+	if (!st) {
+		snprintf(ctx->err, ctx->err_cap, "out of memory compiling site table");
+		return -1;
+	}
+	atomic_init(&st->refs, 1);
+	if (cfg->server_count > 0) {
+		st->sites = calloc((size_t)cfg->server_count, sizeof(*st->sites));
+		if (!st->sites) {
+			free(st);
+			snprintf(ctx->err, ctx->err_cap, "out of memory compiling sites");
+			return -1;
+		}
+		st->count = cfg->server_count;
+	}
+
+	for (int i = 0; i < cfg->server_count; i++) {
+		const hw_nginx_server *srv = &cfg->servers[i];
+		hw_site *site = &st->sites[i];
+		snprintf(site->error_404, sizeof(site->error_404), "404.html");
+		snprintf(site->x_content_type_options, sizeof(site->x_content_type_options), "nosniff");
+		site->prebake_compress = 1;
+
+		// Site name + hosts
+		for (int j = 0; j < srv->name_count; j++) {
+			const hw_nginx_server_name *sn = &srv->names[j];
+			if (!site->name[0] && sn->kind != HW_SNAME_CATCH_ALL && sn->kind != HW_SNAME_REGEX &&
+			    sn->kind != HW_SNAME_REGEX_ICASE) {
+				copy_str(site->name, sizeof(site->name), sn->raw);
+			}
+			if (sn->kind == HW_SNAME_CATCH_ALL) {
+				site->catch_all = 1;
+			} else if (sn->kind == HW_SNAME_EXACT || sn->kind == HW_SNAME_WILD_PREFIX) {
+				hw_hostlist_add(&site->hosts, sn->raw);
+			}
+		}
+		if (srv->default_server) site->catch_all = 1;
+		if (!site->name[0]) snprintf(site->name, sizeof(site->name), "server_%d", i);
+
+		if (srv->root[0]) copy_str(site->root, sizeof(site->root), srv->root);
+
+		// Mode from site_spec preset or SPA try_files heuristic.
+		site->mode = HW_SITE_STATIC;
+		site->mode_cfg = HW_SITE_STATIC;
+		if (srv->site_spec.configured) {
+			if (strcmp(srv->site_spec.preset, "astro") == 0) {
+				site->mode = HW_SITE_ASTRO;
+				site->mode_cfg = HW_SITE_ASTRO;
+			} else if (strcmp(srv->site_spec.preset, "vite-spa") == 0) {
+				site->mode = HW_SITE_SPA;
+				site->mode_cfg = HW_SITE_SPA;
+			} else if (strcmp(srv->site_spec.preset, "auto") == 0) {
+				site->mode_cfg = HW_SITE_AUTO;
+			}
+			site->prebake_lightningcss = srv->site_spec.prebake_lightningcss;
+			site->prebake_estrogen = srv->site_spec.prebake_estrogen[0] ? 1 : 0;
+		} else {
+			for (int j = 0; j < srv->location_count; j++) {
+				const hw_nginx_location *loc = &srv->locations[j];
+				for (int k = 0; k < loc->try_file_count; k++) {
+					if (strcmp(loc->try_files[k], "/index.html") == 0) {
+						site->mode = HW_SITE_SPA;
+						site->mode_cfg = HW_SITE_SPA;
+					}
+				}
+			}
+		}
+
+		// COOP/COEP shorthand
+		if (srv->coop_coep) {
+			snprintf(site->coop, sizeof(site->coop), "same-origin");
+			snprintf(site->coep, sizeof(site->coep), "require-corp");
+		}
+
+		// Apply http-level then server-level add_header rules.
+		for (int j = 0; j < cfg->http_header_count; j++) apply_header_to_site(site, &cfg->http_headers[j]);
+		for (int j = 0; j < srv->add_header_count; j++) apply_header_to_site(site, &srv->add_headers[j]);
+
+		// Error 404 page
+		for (int j = 0; j < srv->error_page_count; j++) {
+			if (srv->error_pages[j].code == 404) {
+				const char *u = srv->error_pages[j].uri;
+				while (*u == '/') u++;
+				if (*u && !strstr(u, "..")) copy_str(site->error_404, sizeof(site->error_404), u);
+			}
+		}
+
+		// Compile locations into ordered hw_site_route entries: exact first, then longest prefix.
+		for (int j = 0; j < srv->location_count; j++) {
+			if (srv->locations[j].match == HW_LOC_EXACT) compile_location_to_route(site, &srv->locations[j]);
+		}
+		// Prefix / ^~ locations sorted longest-pattern-first.
+		int used[256];
+		memset(used, 0, sizeof(used));
+		for (int pass = 0; pass < srv->location_count; pass++) {
+			int best = -1;
+			size_t best_len = 0;
+			for (int j = 0; j < srv->location_count && j < (int)HW_ARRAY_LEN(used); j++) {
+				if (used[j]) continue;
+				const hw_nginx_location *loc = &srv->locations[j];
+				if (loc->match != HW_LOC_PREFIX && loc->match != HW_LOC_PREFIX_STOP) continue;
+				size_t plen = strlen(loc->pattern);
+				if (best < 0 || plen > best_len) {
+					best = j;
+					best_len = plen;
+				}
+			}
+			if (best < 0) break;
+			used[best] = 1;
+			compile_location_to_route(site, &srv->locations[best]);
+		}
+	}
+
+	cfg->sites = st;
+	return 0;
+}
+
+// ---- Public load / parse / free API -----------------------------------------------------------
+
+hw_nginx_config *hw_nginx_config_parse_str(const char *src, const char *virtual_path, const char *base_dir, char *err,
+                                           size_t err_cap) {
+	if (!src) {
+		snprintf(err, err_cap, "NULL config source");
+		return NULL;
+	}
+	hw_nginx_config *cfg = calloc(1, sizeof(*cfg));
+	if (!cfg) {
+		snprintf(err, err_cap, "out of memory allocating nginx config");
+		return NULL;
+	}
+	nx_parse_ctx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.cfg = cfg;
+	ctx.base_dir = base_dir;
+	ctx.err = err;
+	ctx.err_cap = err_cap;
+
+	nx_lexer lx;
+	lx_init(&lx, virtual_path ? virtual_path : "<string>", src, strlen(src));
+
+	int rc = parse_http_or_main(&ctx, &lx, NX_SCOPE_MAIN, 0);
+	if (rc == 0) rc = compile_tables(&ctx);
+	free(ctx.upstreams);
+	if (rc != 0) {
+		hw_nginx_config_free(cfg);
+		return NULL;
+	}
+	return cfg;
+}
+
+hw_nginx_config *hw_nginx_config_load_file(const char *path, char *err, size_t err_cap) {
+	if (!path || !*path) {
+		snprintf(err, err_cap, "empty nginx config path");
+		return NULL;
+	}
+	size_t len = 0;
+	char *buf = read_entire_file(path, &len, err, err_cap);
+	if (!buf) return NULL;
+
+	char base_dir[PATH_MAX];
+	base_dir[0] = '\0';
+	const char *slash = strrchr(path, '/');
+	if (slash) {
+		size_t dlen = (size_t)(slash - path);
+		if (dlen == 0) {
+			snprintf(base_dir, sizeof(base_dir), "/");
+		} else {
+			if (dlen >= sizeof(base_dir)) dlen = sizeof(base_dir) - 1;
+			memcpy(base_dir, path, dlen);
+			base_dir[dlen] = '\0';
+		}
+	}
+
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(buf, path, base_dir[0] ? base_dir : NULL, err, err_cap);
+	free(buf);
+	return cfg;
+}
+
+void hw_nginx_config_free(hw_nginx_config *cfg) {
+	if (!cfg) return;
+	for (int i = 0; i < cfg->server_count; i++) free(cfg->servers[i].locations);
+	free(cfg->servers);
+	hw_site_table_unref(cfg->sites);
+	hw_upstream_table_unref(cfg->upstreams);
+	free(cfg);
+}
+
+// ---- Runtime matching: server_name, location priority, map evaluation -------------------------
+
+static int server_matches_port(const hw_nginx_server *srv, uint16_t port) {
+	if (port == 0 || srv->listen_count == 0) return 1;
+	for (int i = 0; i < srv->listen_count; i++) {
+		if (srv->listens[i].port == port) return 1;
+	}
+	return 0;
+}
+
+const hw_nginx_server *hw_nginx_match_server(const hw_nginx_config *cfg, const char *host_hdr, uint16_t port) {
+	if (!cfg || cfg->server_count == 0) return NULL;
+
+	char host[256];
+	size_t hlen = 0;
+	if (host_hdr && *host_hdr) {
+		if (host_hdr[0] == '[') {
+			const char *rb = strchr(host_hdr, ']');
+			hlen = rb ? (size_t)(rb - host_hdr + 1) : strlen(host_hdr);
+		} else {
+			const char *colon = strchr(host_hdr, ':');
+			hlen = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
+		}
+		if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
+		for (size_t i = 0; i < hlen; i++) host[i] = (char)tolower((unsigned char)host_hdr[i]);
+	}
+	host[hlen] = '\0';
+	while (hlen > 0 && host[hlen - 1] == '.') host[--hlen] = '\0';
+
+	// 1. Exact server_name match
+	if (hlen > 0) {
+		for (int i = 0; i < cfg->server_count; i++) {
+			const hw_nginx_server *s = &cfg->servers[i];
+			if (!server_matches_port(s, port)) continue;
+			for (int j = 0; j < s->name_count; j++) {
+				if (s->names[j].kind == HW_SNAME_EXACT && strcmp(host, s->names[j].pattern) == 0) return s;
+			}
+		}
+
+		// 2. Longest leading wildcard (*.example.com or .example.com)
+		const hw_nginx_server *best_wild = NULL;
+		size_t best_wlen = 0;
+		for (int i = 0; i < cfg->server_count; i++) {
+			const hw_nginx_server *s = &cfg->servers[i];
+			if (!server_matches_port(s, port)) continue;
+			for (int j = 0; j < s->name_count; j++) {
+				if (s->names[j].kind != HW_SNAME_WILD_PREFIX) continue;
+				const char *suf = s->names[j].pattern; // ".example.com"
+				size_t slen = strlen(suf);
+				int matches = 0;
+				if (hlen > slen && strcmp(host + hlen - slen, suf) == 0) {
+					matches = 1;
+				} else if (s->names[j].raw[0] == '.' && hlen == slen - 1 && strcmp(host, suf + 1) == 0) {
+					// ".example.com" also matches apex "example.com" in Nginx.
+					matches = 1;
+				}
+				if (matches && slen > best_wlen) {
+					best_wlen = slen;
+					best_wild = s;
+				}
+			}
+		}
+		if (best_wild) return best_wild;
+
+		// 3. Longest trailing wildcard (example.*)
+		best_wild = NULL;
+		best_wlen = 0;
+		for (int i = 0; i < cfg->server_count; i++) {
+			const hw_nginx_server *s = &cfg->servers[i];
+			if (!server_matches_port(s, port)) continue;
+			for (int j = 0; j < s->name_count; j++) {
+				if (s->names[j].kind != HW_SNAME_WILD_SUFFIX) continue;
+				const char *pre = s->names[j].pattern; // "example."
+				size_t plen = strlen(pre);
+				if (hlen > plen && strncmp(host, pre, plen) == 0 && plen > best_wlen) {
+					best_wlen = plen;
+					best_wild = s;
+				}
+			}
+		}
+		if (best_wild) return best_wild;
+
+		// 4. First matching regex server_name in config order
+		for (int i = 0; i < cfg->server_count; i++) {
+			const hw_nginx_server *s = &cfg->servers[i];
+			if (!server_matches_port(s, port)) continue;
+			for (int j = 0; j < s->name_count; j++) {
+				if (s->names[j].kind == HW_SNAME_REGEX || s->names[j].kind == HW_SNAME_REGEX_ICASE) {
+					int ci = (s->names[j].kind == HW_SNAME_REGEX_ICASE);
+					if (hw_nginx_regex_match(s->names[j].pattern, host, ci)) return s;
+				}
+			}
+		}
+	}
+
+	// 5. Explicit default_server (or catch-all '_'), else first server on that port.
+	const hw_nginx_server *first_on_port = NULL;
+	const hw_nginx_server *catch_all = NULL;
+	for (int i = 0; i < cfg->server_count; i++) {
+		const hw_nginx_server *s = &cfg->servers[i];
+		if (!server_matches_port(s, port)) continue;
+		if (!first_on_port) first_on_port = s;
+		if (s->default_server) return s;
+		for (int j = 0; j < s->name_count; j++) {
+			if (!catch_all && s->names[j].kind == HW_SNAME_CATCH_ALL) catch_all = s;
+		}
+	}
+	return catch_all ? catch_all : first_on_port;
+}
+
+const hw_nginx_location *hw_nginx_match_location(const hw_nginx_server *srv, const char *req_target) {
+	if (!srv || !req_target || srv->location_count == 0) return NULL;
+	char path[512];
+	const char *q = strchr(req_target, '?');
+	size_t plen = q ? (size_t)(q - req_target) : strlen(req_target);
+	if (plen >= sizeof(path)) plen = sizeof(path) - 1;
+	memcpy(path, req_target, plen);
+	path[plen] = '\0';
+
+	// 1. Exact match (=) wins immediately.
+	for (int i = 0; i < srv->location_count; i++) {
+		const hw_nginx_location *loc = &srv->locations[i];
+		if (loc->match == HW_LOC_EXACT && strcmp(path, loc->pattern) == 0) return loc;
+	}
+
+	// 2. Longest prefix match (both plain prefix and ^~).
+	const hw_nginx_location *best_prefix = NULL;
+	size_t best_plen = 0;
+	for (int i = 0; i < srv->location_count; i++) {
+		const hw_nginx_location *loc = &srv->locations[i];
+		if (loc->match != HW_LOC_PREFIX && loc->match != HW_LOC_PREFIX_STOP) continue;
+		size_t n = strlen(loc->pattern);
+		if (strncmp(path, loc->pattern, n) == 0 && n > best_plen) {
+			best_plen = n;
+			best_prefix = loc;
+		}
+	}
+
+	// 3. If longest prefix is ^~, stop and skip regex evaluation.
+	if (best_prefix && best_prefix->match == HW_LOC_PREFIX_STOP) return best_prefix;
+
+	// 4. Regex locations (~ and ~*) in config order; first match wins.
+	for (int i = 0; i < srv->location_count; i++) {
+		const hw_nginx_location *loc = &srv->locations[i];
+		if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) {
+			int ci = (loc->match == HW_LOC_REGEX_ICASE);
+			if (hw_nginx_regex_match(loc->pattern, path, ci)) return loc;
+		}
+	}
+
+	// 5. Fallback to longest prefix match.
+	return best_prefix;
+}
+
+const char *hw_nginx_map_eval(const hw_nginx_map *m, const char *input) {
+	if (!m) return "";
+	const char *in = input ? input : "";
+	for (int i = 0; i < m->entry_count; i++) {
+		const hw_nginx_map_entry *e = &m->entries[i];
+		if (e->is_regex) {
+			if (hw_nginx_regex_match(e->key, in, e->caseless)) return e->value;
+		} else {
+			if (strcasecmp(e->key, in) == 0) return e->value;
+		}
+	}
+	return m->default_val;
+}
+
+// ---- Effective merged config dump (`holywisp -T`) ---------------------------------------------
+
+static const char *lb_mode_str(enum hw_upstream_lb m) {
+	switch (m) {
+	case HW_LB_LEAST_CONN:
+		return "least_conn";
+	case HW_LB_IP_HASH:
+		return "ip_hash";
+	default:
+		return "round_robin";
+	}
+}
+
+static const char *loc_mod_str(enum hw_nginx_loc_match m) {
+	switch (m) {
+	case HW_LOC_EXACT:
+		return "= ";
+	case HW_LOC_PREFIX_STOP:
+		return "^~ ";
+	case HW_LOC_REGEX:
+		return "~ ";
+	case HW_LOC_REGEX_ICASE:
+		return "~* ";
+	default:
+		return "";
+	}
+}
+
+void hw_nginx_dump(const hw_nginx_config *cfg, FILE *out) {
+	if (!cfg || !out) return;
+	fprintf(out, "# holyWisp effective nginx configuration\n");
+
+	if (cfg->redis_ssl.enabled) {
+		fprintf(out, "redis_ssl {\n");
+		if (cfg->redis_ssl.url[0]) fprintf(out, "    url \"%s\";\n", cfg->redis_ssl.url);
+		if (cfg->redis_ssl.key_prefix[0]) fprintf(out, "    key_prefix \"%s\";\n", cfg->redis_ssl.key_prefix);
+		if (cfg->redis_ssl.pubsub[0]) fprintf(out, "    pubsub \"%s\";\n", cfg->redis_ssl.pubsub);
+		fprintf(out, "    acme %s;\n", cfg->redis_ssl.acme ? "on" : "off");
+		fprintf(out, "}\n\n");
+	}
+
+	fprintf(out, "http {\n");
+	if (cfg->has_client_max_body_size) {
+		fprintf(out, "    client_max_body_size %llu;\n", (unsigned long long)cfg->client_max_body_size);
+	}
+	for (int i = 0; i < cfg->limit_zone_count; i++) {
+		const hw_nginx_limit_zone *z = &cfg->limit_zones[i];
+		fprintf(out, "    limit_req_zone %s zone=%s:%llu rate=%s;\n", z->key, z->name,
+		        (unsigned long long)z->size_bytes, z->rate_raw);
+	}
+	for (int i = 0; i < cfg->map_count; i++) {
+		const hw_nginx_map *m = &cfg->maps[i];
+		fprintf(out, "    map %s %s {\n", m->src_var, m->dst_var);
+		if (m->default_val[0]) fprintf(out, "        default %s;\n", m->default_val);
+		for (int j = 0; j < m->entry_count; j++) {
+			const hw_nginx_map_entry *e = &m->entries[j];
+			fprintf(out, "        %s%s %s;\n", e->is_regex ? (e->caseless ? "~*" : "~") : "", e->key, e->value);
+		}
+		fprintf(out, "    }\n");
+	}
+
+	if (cfg->upstreams) {
+		for (int i = 0; i < cfg->upstreams->count; i++) {
+			const hw_upstream_pool *p = &cfg->upstreams->pools[i];
+			fprintf(out, "    upstream %s {\n", p->name);
+			if (p->lb_mode != HW_LB_RR) fprintf(out, "        %s;\n", lb_mode_str(p->lb_mode));
+			if (p->keepalive_max > 0) fprintf(out, "        keepalive %d;\n", p->keepalive_max);
+			for (int j = 0; j < p->backend_count; j++) {
+				const hw_upstream_backend *b = &p->backends[j];
+				fprintf(out, "        server %s:%u weight=%d max_fails=%d fail_timeout=%ds%s;\n", b->host,
+				        (unsigned)b->port, b->weight, b->max_fails, b->fail_timeout_s, b->backup ? " backup" : "");
+			}
+			fprintf(out, "    }\n");
+		}
+	}
+
+	for (int i = 0; i < cfg->server_count; i++) {
+		const hw_nginx_server *s = &cfg->servers[i];
+		fprintf(out, "    server {\n");
+		for (int j = 0; j < s->listen_count; j++) {
+			const hw_nginx_listen *l = &s->listens[j];
+			fprintf(out, "        listen %s:%u%s%s%s%s%s;\n", l->addr, (unsigned)l->port, l->ssl ? " ssl" : "",
+			        l->http2 ? " http2" : "", l->quic ? " quic" : "", l->reuseport ? " reuseport" : "",
+			        l->default_server ? " default_server" : "");
+		}
+		if (s->name_count > 0) {
+			fprintf(out, "        server_name");
+			for (int j = 0; j < s->name_count; j++) fprintf(out, " %s", s->names[j].raw);
+			fprintf(out, ";\n");
+		}
+		if (s->root[0]) fprintf(out, "        root %s;\n", s->root);
+		if (s->coop_coep) fprintf(out, "        coop_coep on;\n");
+		if (s->safari_compat) fprintf(out, "        safari_compat on;\n");
+		if (s->site_spec.configured) {
+			fprintf(out, "        site %s { preset %s; safari_compat %s; }\n", s->site_spec.root, s->site_spec.preset,
+			        s->site_spec.safari_compat ? "on" : "off");
+		}
+		for (int j = 0; j < s->add_header_count; j++) {
+			fprintf(out, "        add_header %s \"%s\"%s;\n", s->add_headers[j].name, s->add_headers[j].value,
+			        s->add_headers[j].always ? " always" : "");
+		}
+		for (int j = 0; j < s->location_count; j++) {
+			const hw_nginx_location *loc = &s->locations[j];
+			fprintf(out, "        location %s%s {\n", loc_mod_str(loc->match), loc->pattern);
+			if (loc->is_wisp) {
+				fprintf(out, "            # native wisp mount (protocols=%s)\n",
+				        loc->wisp.protocols[0] ? loc->wisp.protocols : "default");
+			}
+			if (loc->proxy_pass[0]) fprintf(out, "            proxy_pass %s;\n", loc->proxy_pass);
+			if (loc->alias[0]) fprintf(out, "            alias %s;\n", loc->alias);
+			if (loc->root[0]) fprintf(out, "            root %s;\n", loc->root);
+			if (loc->has_return) fprintf(out, "            return %d %s;\n", loc->return_code, loc->return_body);
+			if (loc->has_limit_req) {
+				fprintf(out, "            limit_req zone=%s burst=%d%s;\n", loc->limit_req.zone, loc->limit_req.burst,
+				        loc->limit_req.nodelay ? " nodelay" : "");
+			}
+			fprintf(out, "        }\n");
+		}
+		fprintf(out, "    }\n");
+	}
+	fprintf(out, "}\n");
+
+	if (cfg->lua_hook_count > 0) {
+		fprintf(out, "# Lua hooks replaced natively (%d):\n", cfg->lua_hook_count);
+		for (int i = 0; i < cfg->lua_hook_count; i++) {
+			const hw_lua_hook_record *r = &cfg->lua_hooks[i];
+			fprintf(out, "#   line %d [%s]: %s -> flags=0x%x\n", r->line, r->context, r->directive, r->flags);
+		}
+	}
+}

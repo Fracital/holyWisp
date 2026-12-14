@@ -1,0 +1,595 @@
+/*
+ * tests/test_nginx_conf.c - unit tests for OpenResty/Nginx config parser, first-class holyWisp
+ * directives, server_name and location priority, upstream LB + failover, keepalive pool, and
+ * HTTP/1.1 upstream request serialization.
+ */
+#include "holywisp/hw.h"
+#include "holywisp/ws.h"
+
+#include "server/nginx_conf.h"
+#include "server/site.h"
+#include "server/upstream.h"
+#include "test.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+
+static void write_file_str(const char *path, const char *data) {
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "fopen %s failed: %s", path, strerror(errno));
+	size_t n = strlen(data);
+	CHECK_EQ(fwrite(data, 1, n, f), n);
+	fclose(f);
+}
+
+static void mk_dir(const char *path) {
+	if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+		CHECK(0, "mkdir %s failed: %s", path, strerror(errno));
+	}
+}
+
+static void test_full_openresty_parse_and_lua_hooks(void) {
+	const char *conf = "worker_processes auto;\n"
+	                   "events { worker_connections 4096; }\n"
+	                   "redis_ssl {\n"
+	                   "    url \"redis://127.0.0.1:6379/0\";\n"
+	                   "    key_prefix \"ssl:\";\n"
+	                   "    pubsub \"ssl:updates\";\n"
+	                   "    acme on;\n"
+	                   "}\n"
+	                   "http {\n"
+	                   "    client_max_body_size 32m;\n"
+	                   "    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=100r/s;\n"
+	                   "    map $http_upgrade $connection_upgrade {\n"
+	                   "        default close;\n"
+	                   "        ~*websocket upgrade;\n"
+	                   "        \"\" close;\n"
+	                   "    }\n"
+	                   "    upstream app_pool {\n"
+	                   "        least_conn;\n"
+	                   "        keepalive 64;\n"
+	                   "        server 127.0.0.1:9001 weight=3 max_fails=2 fail_timeout=15s;\n"
+	                   "        server 127.0.0.1:9002 weight=1 max_fails=2 fail_timeout=15s;\n"
+	                   "        server 127.0.0.1:9099 backup;\n"
+	                   "    }\n"
+	                   "    upstream sticky_pool {\n"
+	                   "        ip_hash;\n"
+	                   "        server 10.0.0.1:8080;\n"
+	                   "        server 10.0.0.2:8080;\n"
+	                   "    }\n"
+	                   "    server {\n"
+	                   "        listen 443 ssl http2 quic reuseport default_server;\n"
+	                   "        server_name fracit.al *.fracit.al;\n"
+	                   "        root /var/www/fracital;\n"
+	                   "        error_page 404 /custom_404.html;\n"
+	                   "        add_header Strict-Transport-Security \"max-age=31536000\" always;\n"
+	                   "        add_header X-Custom-Edge \"holyWisp\";\n"
+	                   "        rewrite ^/old/(.*)$ /new/$1 permanent;\n"
+	                   "        ssl_certificate_by_lua_block {\n"
+	                   "            -- auto-ssl dynamic cert lookup with nested braces\n"
+	                   "            local opts = { domain = ngx.var.host }\n"
+	                   "            auto_ssl:ssl_certificate(opts)\n"
+	                   "        }\n"
+	                   "        access_by_lua_block {\n"
+	                   "            -- byod + limit.req check\n"
+	                   "            local lim = require('resty.limit.req')\n"
+	                   "            if ngx.var.host == 'byod.example' then return end\n"
+	                   "        }\n"
+	                   "        location = /healthz {\n"
+	                   "            return 200 \"ok\";\n"
+	                   "        }\n"
+	                   "        location ^~ /api/ {\n"
+	                   "            limit_req zone=api_limit burst=20 nodelay;\n"
+	                   "            proxy_pass http://app_pool;\n"
+	                   "            proxy_http_version 1.1;\n"
+	                   "            proxy_buffering off;\n"
+	                   "            proxy_set_header Host $host;\n"
+	                   "            proxy_set_header X-Real-IP $remote_addr;\n"
+	                   "            proxy_set_header Upgrade $http_upgrade;\n"
+	                   "            proxy_set_header Connection $connection_upgrade;\n"
+	                   "        }\n"
+	                   "        location /lua {\n"
+	                   "            content_by_lua_block {\n"
+	                   "                ngx.say(\"hello {world}\")\n"
+	                   "            }\n"
+	                   "        }\n"
+	                   "    }\n"
+	                   "}\n";
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "openresty.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "parse failed: %s", err);
+
+	// Redis SSL
+	CHECK_EQ(cfg->redis_ssl.enabled, 1);
+	CHECK_STR(cfg->redis_ssl.url, "redis://127.0.0.1:6379/0");
+	CHECK_STR(cfg->redis_ssl.key_prefix, "ssl:");
+	CHECK_STR(cfg->redis_ssl.pubsub, "ssl:updates");
+	CHECK_EQ(cfg->redis_ssl.acme, 1);
+
+	// HTTP-level client_max_body_size, limit_req_zone, map
+	CHECK_EQ(cfg->has_client_max_body_size, 1);
+	CHECK_EQ(cfg->client_max_body_size, 32ULL * 1024ULL * 1024ULL);
+	CHECK_EQ(cfg->limit_zone_count, 1);
+	CHECK_STR(cfg->limit_zones[0].name, "api_limit");
+	CHECK_EQ(cfg->limit_zones[0].size_bytes, 10ULL * 1024ULL * 1024ULL);
+	CHECK(cfg->limit_zones[0].rate_per_sec > 99.9 && cfg->limit_zones[0].rate_per_sec < 100.1, "rate=100r/s");
+
+	CHECK_EQ(cfg->map_count, 1);
+	CHECK_STR(hw_nginx_map_eval(&cfg->maps[0], "WebSocket"), "upgrade");
+	CHECK_STR(hw_nginx_map_eval(&cfg->maps[0], "other"), "close");
+
+	// Upstreams compiled into hw_upstream_table
+	CHECK(cfg->upstreams != NULL, "upstreams table compiled");
+	CHECK_EQ(cfg->upstreams->count, 2);
+	const hw_upstream_pool *ap = hw_upstream_table_find_const(cfg->upstreams, "app_pool");
+	CHECK(ap != NULL, "found app_pool");
+	CHECK_EQ(ap->lb_mode, HW_LB_LEAST_CONN);
+	CHECK_EQ(ap->keepalive_max, 64);
+	CHECK_EQ(ap->backend_count, 3);
+	CHECK_STR(ap->backends[0].host, "127.0.0.1");
+	CHECK_EQ(ap->backends[0].port, 9001);
+	CHECK_EQ(ap->backends[0].weight, 3);
+	CHECK_EQ(ap->backends[0].max_fails, 2);
+	CHECK_EQ(ap->backends[0].fail_timeout_s, 15);
+	CHECK_EQ(ap->backends[0].backup, 0);
+	CHECK_EQ(ap->backends[0].resolved, 1);
+	CHECK_EQ(ap->backends[2].backup, 1);
+
+	const hw_upstream_pool *sp = hw_upstream_table_find_const(cfg->upstreams, "sticky_pool");
+	CHECK(sp != NULL, "found sticky_pool");
+	CHECK_EQ(sp->lb_mode, HW_LB_IP_HASH);
+
+	// Server + Lua hook flags
+	CHECK_EQ(cfg->server_count, 1);
+	const hw_nginx_server *srv = &cfg->servers[0];
+	CHECK_EQ(srv->listen_count, 1);
+	CHECK_EQ(srv->listens[0].port, 443);
+	CHECK_EQ(srv->listens[0].ssl, 1);
+	CHECK_EQ(srv->listens[0].http2, 1);
+	CHECK_EQ(srv->listens[0].quic, 1);
+	CHECK_EQ(srv->listens[0].reuseport, 1);
+	CHECK_EQ(srv->listens[0].default_server, 1);
+	CHECK_EQ(srv->rewrite_count, 1);
+	CHECK_EQ(srv->rewrites[0].flag, HW_REWRITE_PERMANENT);
+
+	CHECK_EQ(cfg->lua_hook_count, 3);
+	CHECK((cfg->lua_hook_mask & HW_LUA_HOOK_AUTO_SSL) != 0, "auto-ssl hook detected");
+	CHECK((cfg->lua_hook_mask & HW_LUA_HOOK_BYOD) != 0, "byod hook detected");
+	CHECK((cfg->lua_hook_mask & HW_LUA_HOOK_RATE_LIMIT) != 0, "rate-limit hook detected");
+	CHECK((cfg->lua_hook_mask & HW_LUA_HOOK_CONTENT) != 0, "content_by_lua hook detected");
+
+	// Compiled hw_site_table compatibility
+	CHECK(cfg->sites != NULL, "sites table compiled");
+	CHECK_EQ(cfg->sites->count, 1);
+	const hw_site *site = hw_site_match_host(cfg->sites, "app.fracit.al:443");
+	CHECK(site != NULL, "hw_site_match_host matched wildcard");
+	CHECK_STR(site->root, "/var/www/fracital");
+	CHECK_STR(site->error_404, "custom_404.html");
+	CHECK_STR(site->hsts, "max-age=31536000");
+
+	const hw_site_route *rt_health = hw_site_match_route(site, "/healthz");
+	CHECK(rt_health != NULL, "matched /healthz");
+	CHECK_EQ(rt_health->action, HW_ACTION_STATUS);
+	CHECK_EQ(rt_health->status_code, 200);
+
+	const hw_site_route *rt_api = hw_site_match_route(site, "/api/v1/users");
+	CHECK(rt_api != NULL, "matched /api/v1/users");
+	CHECK_EQ(rt_api->action, HW_ACTION_PROXY);
+	CHECK_STR(rt_api->target, "app_pool");
+
+	hw_nginx_config_free(cfg);
+}
+
+static void test_first_class_holywisp_directives_and_dump(void) {
+	const char *conf = "server {\n"
+	                   "    listen 443 ssl http2 quic;\n"
+	                   "    server_name play.holyunb.locker;\n"
+	                   "    coop_coep on;\n"
+	                   "    safari_compat on;\n"
+	                   "    site /srv/fracital {\n"
+	                   "        preset astro;\n"
+	                   "        prebake {\n"
+	                   "            astro on;\n"
+	                   "            lightningcss on;\n"
+	                   "            estrogen \"dist/style.css\";\n"
+	                   "            precompress zstd br gzip;\n"
+	                   "        }\n"
+	                   "        safari_compat on;\n"
+	                   "    }\n"
+	                   "    wisp /wisp/ {\n"
+	                   "        protocols ws wt;\n"
+	                   "        webrtc_fallback on;\n"
+	                   "        x_real_ip on;\n"
+	                   "        egress public-only;\n"
+	                   "        transparent_http on;\n"
+	                   "        domains \"*.example.com\";\n"
+	                   "        bandwidth_per_ip 10m;\n"
+	                   "        krunk_udp 127.0.0.1:40000-40100;\n"
+	                   "        flood { rate 50; burst 100; }\n"
+	                   "        reputation { ban_s 300; }\n"
+	                   "    }\n"
+	                   "    bare_server /bare/ http://127.0.0.1:8081;\n"
+	                   "    scramjet_assets /scram/ /srv/assets/scramjet;\n"
+	                   "    epoxy_assets /epoxy/ /srv/assets/epoxy;\n"
+	                   "}\n";
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "holywisp.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "parse failed: %s", err);
+	CHECK_EQ(cfg->server_count, 1);
+
+	const hw_nginx_server *srv = &cfg->servers[0];
+	CHECK_EQ(srv->coop_coep, 1);
+	CHECK_EQ(srv->safari_compat, 1);
+	CHECK_EQ(srv->site_spec.configured, 1);
+	CHECK_STR(srv->site_spec.preset, "astro");
+	CHECK_EQ(srv->site_spec.prebake_astro, 1);
+	CHECK_EQ(srv->site_spec.prebake_lightningcss, 1);
+	CHECK_STR(srv->site_spec.prebake_estrogen, "dist/style.css");
+	CHECK_STR(srv->site_spec.prebake_precompress, "zstd br gzip");
+
+	CHECK_EQ(srv->wisp_count, 1);
+	CHECK_STR(srv->wisps[0].path, "/wisp/");
+	CHECK_STR(srv->wisps[0].protocols, "ws wt");
+	CHECK_EQ(srv->wisps[0].webrtc_fallback, 1);
+	CHECK_EQ(srv->wisps[0].x_real_ip, 1);
+	CHECK_EQ(srv->wisps[0].transparent_http, 1);
+	CHECK_EQ(srv->wisps[0].bandwidth_per_ip, 10ULL * 1024ULL * 1024ULL);
+	CHECK_STR(srv->wisps[0].krunk_udp, "127.0.0.1:40000-40100");
+
+	const hw_site *site = hw_site_match_host(cfg->sites, "play.holyunb.locker");
+	CHECK(site != NULL, "matched site");
+	CHECK_EQ(site->mode, HW_SITE_ASTRO);
+	CHECK_STR(site->coop, "same-origin");
+	CHECK_STR(site->coep, "require-corp");
+	CHECK_EQ(site->prebake_lightningcss, 1);
+	CHECK_EQ(site->prebake_estrogen, 1);
+
+	const hw_site_route *rw = hw_site_match_route(site, "/wisp/");
+	CHECK(rw != NULL && rw->action == HW_ACTION_WISP, "wisp route compiled");
+	const hw_site_route *rb = hw_site_match_route(site, "/bare/v3/");
+	CHECK(rb != NULL && rb->action == HW_ACTION_PROXY, "bare_server route compiled");
+	const hw_site_route *rs = hw_site_match_route(site, "/scram/bundle.js");
+	CHECK(rs != NULL && rs->action == HW_ACTION_STATIC, "scramjet_assets route compiled");
+	CHECK_STR(rs->target, "/srv/assets/scramjet");
+	const hw_site_route *re = hw_site_match_route(site, "/epoxy/index.mjs");
+	CHECK(re != NULL && re->action == HW_ACTION_STATIC, "epoxy_assets route compiled");
+	CHECK_STR(re->target, "/srv/assets/epoxy");
+
+	// Verify hw_nginx_dump writes valid merged output
+	char dump_buf[4096];
+	FILE *mf = tmpfile();
+	CHECK(mf != NULL, "tmpfile");
+	hw_nginx_dump(cfg, mf);
+	rewind(mf);
+	size_t dn = fread(dump_buf, 1, sizeof(dump_buf) - 1, mf);
+	dump_buf[dn] = '\0';
+	fclose(mf);
+	CHECK(strstr(dump_buf, "play.holyunb.locker") != NULL, "dump contains server_name");
+	CHECK(strstr(dump_buf, "coop_coep on;") != NULL, "dump contains coop_coep");
+	CHECK(strstr(dump_buf, "native wisp mount") != NULL, "dump contains wisp mount");
+
+	hw_nginx_config_free(cfg);
+}
+
+static void test_includes_and_depth_limit(void) {
+	char tmpdir[128];
+	snprintf(tmpdir, sizeof(tmpdir), "/tmp/holywisp_nginx_inc_%d", (int)getpid());
+	mk_dir(tmpdir);
+	char sub[200];
+	snprintf(sub, sizeof(sub), "%s/conf.d", tmpdir);
+	mk_dir(sub);
+
+	char main_conf[256], inc_a[256], inc_b[256], loop_a[256];
+	snprintf(main_conf, sizeof(main_conf), "%s/nginx.conf", tmpdir);
+	snprintf(inc_a, sizeof(inc_a), "%s/01-up.conf", sub);
+	snprintf(inc_b, sizeof(inc_b), "%s/02-srv.conf", sub);
+	snprintf(loop_a, sizeof(loop_a), "%s/loop.conf", tmpdir);
+
+	write_file_str(inc_a, "upstream inc_pool { server 127.0.0.1:7001; }\n");
+	write_file_str(inc_b, "server { listen 80; server_name inc.test; location / { proxy_pass http://inc_pool; } }\n");
+	write_file_str(main_conf, "http {\n    include conf.d/*.conf;\n}\n");
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_load_file(main_conf, err, sizeof(err));
+	CHECK(cfg != NULL, "include glob load failed: %s", err);
+	CHECK_EQ(cfg->server_count, 1);
+	CHECK(hw_upstream_table_find_const(cfg->upstreams, "inc_pool") != NULL, "included upstream found");
+	CHECK(hw_nginx_match_server(cfg, "inc.test", 80) != NULL, "included server found");
+	hw_nginx_config_free(cfg);
+
+	// Recursive self-include must fail cleanly at depth > 8
+	write_file_str(loop_a, "include loop.conf;\n");
+	err[0] = '\0';
+	cfg = hw_nginx_config_load_file(loop_a, err, sizeof(err));
+	CHECK(cfg == NULL, "recursive include must fail");
+	CHECK(strstr(err, "include depth") != NULL, "error mentions include depth: %s", err);
+
+	unlink(inc_a);
+	unlink(inc_b);
+	unlink(main_conf);
+	unlink(loop_a);
+	rmdir(sub);
+	rmdir(tmpdir);
+}
+
+static void test_server_name_priority(void) {
+	const char *conf = "http {\n"
+	                   "    server { listen 80 default_server; server_name _; root /srv/default; }\n"
+	                   "    server { listen 80; server_name ~^api-[0-9]+\\.example\\.com$; root /srv/regex; }\n"
+	                   "    server { listen 80; server_name *.example.com; root /srv/wild_short; }\n"
+	                   "    server { listen 80; server_name *.sub.example.com; root /srv/wild_long; }\n"
+	                   "    server { listen 80; server_name exact.sub.example.com; root /srv/exact; }\n"
+	                   "}\n";
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "vhosts.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "parse failed: %s", err);
+
+	const hw_nginx_server *s;
+	s = hw_nginx_match_server(cfg, "exact.sub.example.com:80", 80);
+	CHECK(s != NULL, "exact match");
+	CHECK_STR(s->root, "/srv/exact");
+
+	s = hw_nginx_match_server(cfg, "foo.sub.example.com", 80);
+	CHECK(s != NULL, "longest wildcard match");
+	CHECK_STR(s->root, "/srv/wild_long");
+
+	s = hw_nginx_match_server(cfg, "bar.example.com", 80);
+	CHECK(s != NULL, "shorter wildcard match");
+	CHECK_STR(s->root, "/srv/wild_short");
+
+	// Wildcard *.example.com beats regex for api-42.example.com in Nginx!
+	s = hw_nginx_match_server(cfg, "api-42.example.com", 80);
+	CHECK(s != NULL, "wildcard beats regex");
+	CHECK_STR(s->root, "/srv/wild_short");
+
+	// Unmatched host falls back to default_server
+	s = hw_nginx_match_server(cfg, "unknown.invalid", 80);
+	CHECK(s != NULL, "default_server fallback");
+	CHECK_STR(s->root, "/srv/default");
+
+	hw_nginx_config_free(cfg);
+
+	// Verify regex wins when no exact or wildcard matches
+	const char *conf2 = "http {\n"
+	                    "    server { listen 80 default_server; server_name _; root /srv/default; }\n"
+	                    "    server { listen 80; server_name ~^tenant-[0-9]+\\.app\\.io$; root /srv/regex; }\n"
+	                    "}\n";
+	cfg = hw_nginx_config_parse_str(conf2, "regex_vhost.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "parse failed: %s", err);
+	s = hw_nginx_match_server(cfg, "tenant-99.app.io", 80);
+	CHECK(s != NULL, "regex vhost match");
+	CHECK_STR(s->root, "/srv/regex");
+	hw_nginx_config_free(cfg);
+}
+
+static void test_location_priority(void) {
+	const char *conf = "server {\n"
+	                   "    listen 80;\n"
+	                   "    server_name loc.test;\n"
+	                   "    location / { return 200 \"root\"; }\n"
+	                   "    location /images/ { return 200 \"prefix_images\"; }\n"
+	                   "    location ^~ /static/ { return 200 \"stop_static\"; }\n"
+	                   "    location = /static/logo.png { return 200 \"exact_logo\"; }\n"
+	                   "    location ~ \\.php$ { return 200 \"regex_php\"; }\n"
+	                   "    location ~* \\.(png|jpg)$ { return 200 \"regex_img\"; }\n"
+	                   "}\n";
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "loc.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "parse failed: %s", err);
+	const hw_nginx_server *srv = &cfg->servers[0];
+
+	const hw_nginx_location *loc;
+	// 1. Exact (=) beats ^~ and ~*
+	loc = hw_nginx_match_location(srv, "/static/logo.png?v=1");
+	CHECK(loc != NULL, "exact logo");
+	CHECK_STR(loc->return_body, "exact_logo");
+
+	// 2. ^~ beats ~* regex
+	loc = hw_nginx_match_location(srv, "/static/hero.PNG");
+	CHECK(loc != NULL, "caret-tilde stops regex");
+	CHECK_STR(loc->return_body, "stop_static");
+
+	// 3. ~* regex beats plain prefix /images/
+	loc = hw_nginx_match_location(srv, "/images/cat.JPG");
+	CHECK(loc != NULL, "icase regex beats prefix");
+	CHECK_STR(loc->return_body, "regex_img");
+
+	// 4. Case-sensitive ~ regex matches .php, does not match .PHP
+	loc = hw_nginx_match_location(srv, "/images/index.php");
+	CHECK(loc != NULL, "cs regex matches .php");
+	CHECK_STR(loc->return_body, "regex_php");
+
+	loc = hw_nginx_match_location(srv, "/images/index.PHP");
+	CHECK(loc != NULL, "cs regex skips .PHP -> longest prefix");
+	CHECK_STR(loc->return_body, "prefix_images");
+
+	// 5. Fallback to shortest prefix /
+	loc = hw_nginx_match_location(srv, "/about");
+	CHECK(loc != NULL, "root prefix fallback");
+	CHECK_STR(loc->return_body, "root");
+
+	hw_nginx_config_free(cfg);
+}
+
+static void test_upstream_lb_and_failover(void) {
+	// 1. Weighted Round-Robin (weight 3 vs 1) + failover to backup
+	hw_upstream_pool rr;
+	hw_upstream_pool_init(&rr, "rr_pool");
+	CHECK_EQ(hw_upstream_pool_add_backend(&rr, "127.0.0.1", 8001, 3, 2, 30, 0), 0);
+	CHECK_EQ(hw_upstream_pool_add_backend(&rr, "127.0.0.1", 8002, 1, 1, 30, 0), 0);
+	CHECK_EQ(hw_upstream_pool_add_backend(&rr, "127.0.0.1", 8099, 1, 1, 30, 1), 0);
+
+	int c1 = 0, c2 = 0, cb = 0;
+	for (int i = 0; i < 8; i++) {
+		hw_upstream_backend *b = hw_upstream_pick(&rr, "203.0.113.5");
+		CHECK(b != NULL, "rr pick");
+		if (b->port == 8001)
+			c1++;
+		else if (b->port == 8002)
+			c2++;
+		else if (b->port == 8099)
+			cb++;
+	}
+	CHECK_EQ(c1, 6);
+	CHECK_EQ(c2, 2);
+	CHECK_EQ(cb, 0);
+
+	// Fail backend 8001 once (max_fails=2 -> still healthy)
+	hw_upstream_mark_fail(&rr.backends[0]);
+	CHECK_EQ(atomic_load(&rr.backends[0].healthy), 1);
+	// Second failure marks 8001 unhealthy -> only 8002 picked
+	hw_upstream_mark_fail(&rr.backends[0]);
+	CHECK_EQ(atomic_load(&rr.backends[0].healthy), 0);
+	for (int i = 0; i < 4; i++) {
+		hw_upstream_backend *b = hw_upstream_pick(&rr, "203.0.113.5");
+		CHECK(b != NULL && b->port == 8002, "failover to remaining primary");
+	}
+	// Fail backend 8002 -> automatic failover to backup 8099
+	hw_upstream_mark_fail(&rr.backends[1]);
+	hw_upstream_backend *bk = hw_upstream_pick(&rr, "203.0.113.5");
+	CHECK(bk != NULL && bk->port == 8099, "failover to backup backend");
+
+	// Fail backup -> no healthy backend available
+	hw_upstream_mark_fail(&rr.backends[2]);
+	CHECK(hw_upstream_pick(&rr, "203.0.113.5") == NULL, "all backends down returns NULL");
+
+	// Recover primary 8001
+	hw_upstream_mark_ok(&rr.backends[0]);
+	hw_upstream_backend *rec = hw_upstream_pick(&rr, "203.0.113.5");
+	CHECK(rec != NULL && rec->port == 8001, "recovered primary picked");
+
+	// 2. Least-conn selection
+	hw_upstream_pool lc;
+	hw_upstream_pool_init(&lc, "lc_pool");
+	lc.lb_mode = HW_LB_LEAST_CONN;
+	CHECK_EQ(hw_upstream_pool_add_backend(&lc, "127.0.0.1", 9101, 1, 1, 10, 0), 0);
+	CHECK_EQ(hw_upstream_pool_add_backend(&lc, "127.0.0.1", 9102, 1, 1, 10, 0), 0);
+	hw_upstream_conn_acquire(&lc.backends[0]);
+	hw_upstream_conn_acquire(&lc.backends[0]);
+	hw_upstream_conn_acquire(&lc.backends[1]);
+	hw_upstream_backend *picked_lc = hw_upstream_pick(&lc, "198.51.100.1");
+	CHECK(picked_lc != NULL && picked_lc->port == 9102, "least_conn picks fewer active_conns");
+	hw_upstream_conn_release(&lc.backends[0]);
+	hw_upstream_conn_release(&lc.backends[0]);
+	hw_upstream_conn_release(&lc.backends[1]);
+
+	// 3. Consistent IP-hash selection + failover
+	hw_upstream_pool ih;
+	hw_upstream_pool_init(&ih, "ih_pool");
+	ih.lb_mode = HW_LB_IP_HASH;
+	CHECK_EQ(hw_upstream_pool_add_backend(&ih, "10.1.0.1", 8080, 1, 1, 30, 0), 0);
+	CHECK_EQ(hw_upstream_pool_add_backend(&ih, "10.1.0.2", 8080, 1, 1, 30, 0), 0);
+	CHECK_EQ(hw_upstream_pool_add_backend(&ih, "10.1.0.3", 8080, 1, 1, 30, 0), 0);
+
+	hw_upstream_backend *first = hw_upstream_pick(&ih, "198.51.100.77");
+	CHECK(first != NULL, "ip_hash first pick");
+	for (int i = 0; i < 10; i++) {
+		hw_upstream_backend *again = hw_upstream_pick(&ih, "198.51.100.77");
+		CHECK(again == first, "ip_hash deterministic for same IP");
+	}
+	hw_upstream_mark_fail(first);
+	hw_upstream_backend *failover = hw_upstream_pick(&ih, "198.51.100.77");
+	CHECK(failover != NULL && failover != first, "ip_hash fails over to another healthy backend");
+}
+
+static void test_keepalive_fd_pool(void) {
+	hw_up_keepalive_pool kp;
+	hw_up_keepalive_init(&kp, 2, 60000);
+
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(8080);
+	inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+
+	int pair1[2], pair2[2];
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair1), 0);
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair2), 0);
+
+	CHECK_EQ(hw_up_keepalive_put(&kp, pair1[0], (const struct sockaddr *)&sa, sizeof(sa)), 0);
+	CHECK_EQ(hw_up_keepalive_put(&kp, pair2[0], (const struct sockaddr *)&sa, sizeof(sa)), 0);
+
+	// LIFO returns pair2[0] first while alive
+	int got = hw_up_keepalive_get(&kp, (const struct sockaddr *)&sa, sizeof(sa));
+	CHECK_EQ(got, pair2[0]);
+	close(got);
+	close(pair2[1]);
+
+	// Closing peer end of pair1 makes pair1[0] readable (EOF), so get must discard it and return -1
+	close(pair1[1]);
+	got = hw_up_keepalive_get(&kp, (const struct sockaddr *)&sa, sizeof(sa));
+	CHECK_EQ(got, -1);
+
+	hw_up_keepalive_drain(&kp);
+	CHECK_EQ(kp.count, 0);
+}
+
+static void test_upstream_format_request_x_real_ip_and_ws(void) {
+	// Client tries to spoof X-Real-IP and X-Forwarded-For
+	const char *raw_req = "GET /api/chat HTTP/1.1\r\n"
+	                      "Host: app.fracit.al\r\n"
+	                      "X-Real-IP: 127.0.0.1\r\n"
+	                      "X-Forwarded-For: 10.0.0.1, 127.0.0.1\r\n"
+	                      "X-Forwarded-Proto: http\r\n"
+	                      "User-Agent: TestClient/1.0\r\n"
+	                      "Upgrade: websocket\r\n"
+	                      "Connection: Upgrade\r\n"
+	                      "Sec-WebSocket-Version: 13\r\n"
+	                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+	                      "\r\n";
+
+	hw_http_request req;
+	int parsed = hw_http_parse_request((const uint8_t *)raw_req, strlen(raw_req), &req);
+	CHECK(parsed > 0, "http request parsed");
+	CHECK_EQ(req.is_websocket, 1);
+
+	hw_proxy_header overrides[2];
+	memset(overrides, 0, sizeof(overrides));
+	snprintf(overrides[0].name, sizeof(overrides[0].name), "X-Real-IP");
+	snprintf(overrides[0].value, sizeof(overrides[0].value), "$remote_addr");
+	snprintf(overrides[1].name, sizeof(overrides[1].name), "X-Forwarded-For");
+	snprintf(overrides[1].value, sizeof(overrides[1].value), "$proxy_add_x_forwarded_for");
+
+	char out[4096];
+	size_t n = hw_upstream_format_request(&req, NULL, "203.0.113.42", "https", overrides, 2, 1, out, sizeof(out));
+	CHECK(n > 0, "formatted upstream request");
+
+	// Spoofed IPs must be gone
+	CHECK(strstr(out, "127.0.0.1") == NULL, "spoofed 127.0.0.1 stripped");
+	CHECK(strstr(out, "10.0.0.1") == NULL, "spoofed 10.0.0.1 stripped");
+
+	// Verified client IP and scheme must be stamped
+	CHECK(strstr(out, "X-Real-IP: 203.0.113.42\r\n") != NULL, "verified X-Real-IP stamped");
+	CHECK(strstr(out, "X-Forwarded-For: 203.0.113.42\r\n") != NULL, "verified X-Forwarded-For stamped");
+	CHECK(strstr(out, "X-Forwarded-Proto: https\r\n") != NULL, "X-Forwarded-Proto stamped");
+
+	// WebSocket Upgrade / Connection and Sec-WebSocket-Key preserved
+	CHECK(strstr(out, "Upgrade: websocket\r\n") != NULL, "Upgrade header preserved");
+	CHECK(strstr(out, "Connection: upgrade\r\n") != NULL, "Connection: upgrade emitted");
+	CHECK(strstr(out, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n") != NULL, "Sec-WebSocket-Key preserved");
+	CHECK(strstr(out, "User-Agent: TestClient/1.0\r\n") != NULL, "User-Agent preserved");
+}
+
+int main(void) {
+	RUN(test_full_openresty_parse_and_lua_hooks);
+	RUN(test_first_class_holywisp_directives_and_dump);
+	RUN(test_includes_and_depth_limit);
+	RUN(test_server_name_priority);
+	RUN(test_location_priority);
+	RUN(test_upstream_lb_and_failover);
+	RUN(test_keepalive_fd_pool);
+	RUN(test_upstream_format_request_x_real_ip_and_ws);
+	return 0;
+}

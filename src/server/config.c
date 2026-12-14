@@ -195,6 +195,8 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("vlan-room-list", vlan_room_list, 0, 65536)
 	INT_KEY("vlan-room-idle-s", vlan_room_idle_s, 0, 86400 * 30)
 	STR_KEY("vlan-id-secret", vlan_id_secret)
+	STR_KEY("site-dir", site_dir)
+	STR_KEY("nginx-config", nginx_config)
 #undef BOOL_KEY
 #undef INT_KEY
 #undef STR_KEY
@@ -355,6 +357,15 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		memcpy(cfg->webtransport_paths[i].host, value, hlen);
 		cfg->webtransport_paths[i].host[hlen] = '\0';
 		snprintf(cfg->webtransport_paths[i].path, sizeof(cfg->webtransport_paths[i].path), "%s", path);
+		return 0;
+	}
+	if (!strcmp(key, "site-config")) {
+		if (cfg->site_config_count >= HW_MAX_SITES) {
+			snprintf(err, err_cap, "too many site-config entries (max %d)", HW_MAX_SITES);
+			return -1;
+		}
+		if (set_str(cfg->site_configs[cfg->site_config_count], 256, value) != 0) goto bad_value;
+		cfg->site_config_count++;
 		return 0;
 	}
 	if (!strcmp(key, "trusted-header")) {
@@ -699,7 +710,10 @@ void hw_config_usage(const char *argv0) {
 	       "  transparent-insecure                      skip upstream TLS cert verification for transparent\n"
 	       "                                            streams; for local testing only (off)\n"
 	       "  transparent-backend URL                   loopback http:// URL for per-request /_thttp/decide\n"
-	       "                                            policy hooks (used by the Node wrapper; none)\n"
+	       "                                            policy hooks (used by the Node wrapper; none)\n");
+	printf("  site-config FILE                          mount a declarative site/app manifest (repeatable; none)\n"
+	       "  site-dir DIR                              load all *.conf site manifests from DIR (none)\n"
+	       "  nginx-config FILE                         load an OpenResty/Nginx-style edge config (none)\n"
 	       "\n"
 	       "  --check-config                            parse and check the configuration as a start would,\n"
 	       "                                            bind nothing, and exit 0 (it would start) or 1\n"

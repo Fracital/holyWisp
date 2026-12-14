@@ -1,0 +1,942 @@
+/*
+ * server/site.h implementation: declarative site manifests, vhost and route matching, security
+ * header formatting, and native static / Astro / Vite SPA file resolution with precompressed
+ * .zst / .br / .gz sidecars.
+ */
+#include "site.h"
+
+#include "holywisp/hw.h"
+#include "holywisp/log.h"
+#include "holywisp/sys.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+static char *trim_ws(char *s) {
+	while (*s == ' ' || *s == '\t') s++;
+	size_t n = strlen(s);
+	while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = '\0';
+	return s;
+}
+
+static int parse_bool_str(const char *v, int *out) {
+	if (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "on")) {
+		*out = 1;
+		return 0;
+	}
+	if (!strcmp(v, "0") || !strcmp(v, "false") || !strcmp(v, "no") || !strcmp(v, "off")) {
+		*out = 0;
+		return 0;
+	}
+	return -1;
+}
+
+// Reject CR, LF or NUL in header values to prevent HTTP response splitting.
+static int header_val_safe(const char *v) {
+	for (const char *p = v; *p; p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch == '\r' || ch == '\n' || ch < 0x20 || ch == 0x7f) return 0;
+	}
+	return 1;
+}
+
+static int header_name_safe(const char *name) {
+	if (!*name) return 0;
+	for (const char *p = name; *p; p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch <= ' ' || ch >= 0x7f || ch == ':' || ch == '\r' || ch == '\n') return 0;
+	}
+	return 1;
+}
+
+static int set_safe_str(char *dst, size_t cap, const char *v) {
+	size_t n = strlen(v);
+	if (n >= cap || !header_val_safe(v)) return -1;
+	memcpy(dst, v, n + 1);
+	return 0;
+}
+
+static int dir_exists(const char *path) {
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int file_exists(const char *path) {
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// Detect Astro vs Vite/SPA vs plain static from the mounted root directory.
+static enum hw_site_mode detect_site_mode(const char *root) {
+	char probe[PATH_MAX];
+	int n = snprintf(probe, sizeof(probe), "%s/_astro", root);
+	if (n > 0 && (size_t)n < sizeof(probe) && dir_exists(probe)) return HW_SITE_ASTRO;
+
+	n = snprintf(probe, sizeof(probe), "%s/assets", root);
+	int has_assets = n > 0 && (size_t)n < sizeof(probe) && dir_exists(probe);
+	n = snprintf(probe, sizeof(probe), "%s/index.html", root);
+	int has_index = n > 0 && (size_t)n < sizeof(probe) && file_exists(probe);
+	if (has_assets && has_index) return HW_SITE_SPA;
+
+	return HW_SITE_STATIC;
+}
+
+// Parse a route value: "<pattern> <action> [target]"
+// Pattern prefixes: "=/exact" -> EXACT, contains '*' or '?' -> GLOB, otherwise PREFIX.
+static int parse_route_line(hw_site *site, const char *val, char *err, size_t err_cap) {
+	if (site->route_count >= HW_SITE_MAX_ROUTES) {
+		snprintf(err, err_cap, "too many routes (max %d)", HW_SITE_MAX_ROUTES);
+		return -1;
+	}
+	hw_site_route *rt = &site->routes[site->route_count];
+	memset(rt, 0, sizeof(*rt));
+
+	const char *p = val;
+	while (*p == ' ' || *p == '\t') p++;
+	const char *sp1 = strpbrk(p, " \t");
+	if (!sp1 || sp1 == p) {
+		snprintf(err, err_cap, "route expects '<pattern> <action> [target]'");
+		return -1;
+	}
+	size_t plen = (size_t)(sp1 - p);
+	if (p[0] == '=') {
+		rt->match = HW_ROUTE_EXACT;
+		p++;
+		plen--;
+	} else if (memchr(p, '*', plen) || memchr(p, '?', plen)) {
+		rt->match = HW_ROUTE_GLOB;
+	} else {
+		rt->match = HW_ROUTE_PREFIX;
+	}
+	if (plen == 0 || plen >= sizeof(rt->pattern) || p[0] != '/') {
+		snprintf(err, err_cap, "route pattern must start with '/' and fit in %zu bytes", sizeof(rt->pattern) - 1);
+		return -1;
+	}
+	memcpy(rt->pattern, p, plen);
+	rt->pattern[plen] = '\0';
+
+	const char *act = sp1 + strspn(sp1, " \t");
+	if (!*act) {
+		snprintf(err, err_cap, "route missing action");
+		return -1;
+	}
+	const char *sp2 = strpbrk(act, " \t");
+	size_t alen = sp2 ? (size_t)(sp2 - act) : strlen(act);
+	const char *rest = sp2 ? sp2 + strspn(sp2, " \t") : "";
+
+	if (alen == 6 && !strncmp(act, "static", 6)) {
+		rt->action = HW_ACTION_STATIC;
+	} else if (alen == 4 && !strncmp(act, "wisp", 4)) {
+		rt->action = HW_ACTION_WISP;
+	} else if (alen == 5 && !strncmp(act, "proxy", 5)) {
+		rt->action = HW_ACTION_PROXY;
+		if (!*rest) {
+			snprintf(err, err_cap, "proxy route requires an upstream name");
+			return -1;
+		}
+	} else if (alen == 11 && !strncmp(act, "redirect301", 11)) {
+		rt->action = HW_ACTION_REDIRECT;
+		rt->status_code = 301;
+		if (!*rest) {
+			snprintf(err, err_cap, "redirect route requires a target URL");
+			return -1;
+		}
+	} else if (alen == 11 && !strncmp(act, "redirect302", 11)) {
+		rt->action = HW_ACTION_REDIRECT;
+		rt->status_code = 302;
+		if (!*rest) {
+			snprintf(err, err_cap, "redirect route requires a target URL");
+			return -1;
+		}
+	} else if (alen == 11 && !strncmp(act, "redirect307", 11)) {
+		rt->action = HW_ACTION_REDIRECT;
+		rt->status_code = 307;
+		if (!*rest) {
+			snprintf(err, err_cap, "redirect route requires a target URL");
+			return -1;
+		}
+	} else if (alen == 11 && !strncmp(act, "redirect308", 11)) {
+		rt->action = HW_ACTION_REDIRECT;
+		rt->status_code = 308;
+		if (!*rest) {
+			snprintf(err, err_cap, "redirect route requires a target URL");
+			return -1;
+		}
+	} else if (alen == 6 && !strncmp(act, "status", 6)) {
+		rt->action = HW_ACTION_STATUS;
+		char *end = NULL;
+		long code = strtol(rest, &end, 10);
+		if (end == rest || code < 200 || code > 599) {
+			snprintf(err, err_cap, "status route expects HTTP status 200-599");
+			return -1;
+		}
+		rt->status_code = (int)code;
+		rest = end + strspn(end, " \t");
+	} else {
+		snprintf(err, err_cap, "unknown route action '%.*s'", (int)alen, act);
+		return -1;
+	}
+
+	if (*rest && set_safe_str(rt->target, sizeof(rt->target), rest) != 0) {
+		snprintf(err, err_cap, "route target too long or contains invalid characters");
+		return -1;
+	}
+	site->route_count++;
+	return 0;
+}
+
+static int parse_site_kv(hw_site *site, const char *key, const char *val, char *err, size_t err_cap) {
+	if (!strcmp(key, "name")) {
+		if (!*val || strlen(val) >= sizeof(site->name)) {
+			snprintf(err, err_cap, "invalid site name");
+			return -1;
+		}
+		snprintf(site->name, sizeof(site->name), "%s", val);
+		return 0;
+	}
+	if (!strcmp(key, "host")) {
+		if (!strcmp(val, "*")) {
+			site->catch_all = 1;
+			return 0;
+		}
+		if (hw_hostlist_add(&site->hosts, val) != 0) {
+			snprintf(err, err_cap, "invalid or too many host entries: '%s'", val);
+			return -1;
+		}
+		return 0;
+	}
+	if (!strcmp(key, "root")) {
+		if (strlen(val) >= sizeof(site->root)) {
+			snprintf(err, err_cap, "root path too long");
+			return -1;
+		}
+		snprintf(site->root, sizeof(site->root), "%s", val);
+		return 0;
+	}
+	if (!strcmp(key, "mode")) {
+		if (!strcmp(val, "auto")) {
+			site->mode_cfg = HW_SITE_AUTO;
+		} else if (!strcmp(val, "astro")) {
+			site->mode_cfg = HW_SITE_ASTRO;
+		} else if (!strcmp(val, "spa") || !strcmp(val, "vite")) {
+			site->mode_cfg = HW_SITE_SPA;
+		} else if (!strcmp(val, "static")) {
+			site->mode_cfg = HW_SITE_STATIC;
+		} else {
+			snprintf(err, err_cap, "unknown mode '%s' (expected auto, astro, spa or static)", val);
+			return -1;
+		}
+		return 0;
+	}
+	if (!strcmp(key, "route")) return parse_route_line(site, val, err, err_cap);
+	if (!strcmp(key, "coop")) return set_safe_str(site->coop, sizeof(site->coop), val);
+	if (!strcmp(key, "coep")) return set_safe_str(site->coep, sizeof(site->coep), val);
+	if (!strcmp(key, "corp")) return set_safe_str(site->corp, sizeof(site->corp), val);
+	if (!strcmp(key, "cors-origin")) return set_safe_str(site->cors_origin, sizeof(site->cors_origin), val);
+	if (!strcmp(key, "cors-methods")) return set_safe_str(site->cors_methods, sizeof(site->cors_methods), val);
+	if (!strcmp(key, "cors-headers")) return set_safe_str(site->cors_headers, sizeof(site->cors_headers), val);
+	if (!strcmp(key, "hsts")) return set_safe_str(site->hsts, sizeof(site->hsts), val);
+	if (!strcmp(key, "csp")) return set_safe_str(site->csp, sizeof(site->csp), val);
+	if (!strcmp(key, "referrer-policy")) return set_safe_str(site->referrer_policy, sizeof(site->referrer_policy), val);
+	if (!strcmp(key, "x-frame-options")) return set_safe_str(site->x_frame_options, sizeof(site->x_frame_options), val);
+	if (!strcmp(key, "x-content-type-options")) {
+		return set_safe_str(site->x_content_type_options, sizeof(site->x_content_type_options), val);
+	}
+	if (!strcmp(key, "error-404")) {
+		if (strlen(val) >= sizeof(site->error_404) || strstr(val, "..")) {
+			snprintf(err, err_cap, "invalid error-404 path");
+			return -1;
+		}
+		snprintf(site->error_404, sizeof(site->error_404), "%s", val);
+		return 0;
+	}
+	if (!strcmp(key, "header")) {
+		if (site->header_count >= HW_SITE_MAX_HEADERS) {
+			snprintf(err, err_cap, "too many custom headers (max %d)", HW_SITE_MAX_HEADERS);
+			return -1;
+		}
+		const char *colon = strchr(val, ':');
+		if (!colon || colon == val) {
+			snprintf(err, err_cap, "header expects 'Name: Value'");
+			return -1;
+		}
+		hw_site_header *h = &site->headers[site->header_count];
+		size_t nlen = (size_t)(colon - val);
+		while (nlen > 0 && (val[nlen - 1] == ' ' || val[nlen - 1] == '\t')) nlen--;
+		if (nlen == 0 || nlen >= sizeof(h->name)) {
+			snprintf(err, err_cap, "header name invalid or too long");
+			return -1;
+		}
+		memcpy(h->name, val, nlen);
+		h->name[nlen] = '\0';
+		const char *hv = colon + 1;
+		while (*hv == ' ' || *hv == '\t') hv++;
+		if (!header_name_safe(h->name) || set_safe_str(h->value, sizeof(h->value), hv) != 0) {
+			snprintf(err, err_cap, "header contains invalid characters");
+			return -1;
+		}
+		site->header_count++;
+		return 0;
+	}
+	if (!strcmp(key, "transparent-domain")) {
+		if (hw_hostlist_add(&site->transparent_domains, val) != 0) {
+			snprintf(err, err_cap, "invalid transparent-domain '%s'", val);
+			return -1;
+		}
+		return 0;
+	}
+	if (!strcmp(key, "prebake-src")) return set_safe_str(site->prebake_src, sizeof(site->prebake_src), val);
+	if (!strcmp(key, "prebake-cmd")) return set_safe_str(site->prebake_cmd, sizeof(site->prebake_cmd), val);
+	if (!strcmp(key, "prebake-out")) return set_safe_str(site->prebake_out, sizeof(site->prebake_out), val);
+	if (!strcmp(key, "prebake-lightningcss")) return parse_bool_str(val, &site->prebake_lightningcss);
+	if (!strcmp(key, "prebake-estrogen")) return parse_bool_str(val, &site->prebake_estrogen);
+	if (!strcmp(key, "prebake-compress")) return parse_bool_str(val, &site->prebake_compress);
+
+	snprintf(err, err_cap, "unknown site key '%s'", key);
+	return -1;
+}
+
+int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap) {
+	memset(out, 0, sizeof(*out));
+	snprintf(out->x_content_type_options, sizeof(out->x_content_type_options), "nosniff");
+	snprintf(out->cors_methods, sizeof(out->cors_methods), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+	snprintf(out->cors_headers, sizeof(out->cors_headers), "Content-Type, Authorization");
+	snprintf(out->error_404, sizeof(out->error_404), "404.html");
+	out->prebake_compress = 1;
+
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		snprintf(err, err_cap, "%s: %s", path, strerror(errno));
+		return -1;
+	}
+	char line[1024];
+	int lineno = 0;
+	while (fgets(line, sizeof(line), f)) {
+		lineno++;
+		char *s = trim_ws(line);
+		if (!*s || *s == '#') continue;
+		// Allow TOML-style [section] headers as visual groupings in site manifests.
+		if (s[0] == '[' && s[strlen(s) - 1] == ']') continue;
+		char *eq = strchr(s, '=');
+		if (!eq) {
+			snprintf(err, err_cap, "%s:%d: expected key = value", path, lineno);
+			fclose(f);
+			return -1;
+		}
+		*eq = '\0';
+		char *key = trim_ws(s);
+		char *val = trim_ws(eq + 1);
+		if (val[0] == '"') {
+			char *close = strchr(val + 1, '"');
+			if (close) {
+				*close = '\0';
+				val++;
+			}
+		} else {
+			for (char *p = val; *p; p++) {
+				if (*p == '#' && (p == val || p[-1] == ' ' || p[-1] == '\t')) {
+					*p = '\0';
+					break;
+				}
+			}
+			val = trim_ws(val);
+		}
+		char inner[256];
+		inner[0] = '\0';
+		if (parse_site_kv(out, key, val, inner, sizeof(inner)) != 0) {
+			snprintf(err, err_cap, "%s:%d: %s", path, lineno, inner[0] ? inner : "invalid value");
+			fclose(f);
+			return -1;
+		}
+	}
+	int ferr = ferror(f);
+	fclose(f);
+	if (ferr) {
+		snprintf(err, err_cap, "%s: read error", path);
+		return -1;
+	}
+	if (!out->name[0]) {
+		const char *base = strrchr(path, '/');
+		snprintf(out->name, sizeof(out->name), "%s", base ? base + 1 : path);
+	}
+	if (out->hosts.count == 0 && !out->catch_all) {
+		snprintf(err, err_cap, "%s: site must declare at least one 'host' (or 'host = *')", path);
+		return -1;
+	}
+	if (out->root[0]) {
+		// Strip trailing slashes (except "/") and canonicalize if the directory exists.
+		size_t rlen = strlen(out->root);
+		while (rlen > 1 && out->root[rlen - 1] == '/') out->root[--rlen] = '\0';
+		char resolved[PATH_MAX];
+		if (!hw_sys_realpath(out->root, resolved, sizeof(resolved)) || !dir_exists(resolved)) {
+			snprintf(err, err_cap, "%s: root directory '%s' does not exist", path, out->root);
+			return -1;
+		}
+		size_t res_len = strlen(resolved);
+		if (res_len >= sizeof(out->root)) {
+			snprintf(err, err_cap, "%s: canonical root path too long", path);
+			return -1;
+		}
+		memcpy(out->root, resolved, res_len + 1);
+		out->mode = out->mode_cfg == HW_SITE_AUTO ? detect_site_mode(out->root) : out->mode_cfg;
+	} else {
+		out->mode = out->mode_cfg == HW_SITE_AUTO ? HW_SITE_STATIC : out->mode_cfg;
+	}
+	return 0;
+}
+
+static int cmp_str_ptr(const void *a, const void *b) {
+	const char *const *sa = a;
+	const char *const *sb = b;
+	return strcmp(*sa, *sb);
+}
+
+hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t err_cap) {
+	char *paths[HW_MAX_SITES];
+	int npaths = 0;
+
+	for (int i = 0; i < cfg->site_config_count && npaths < HW_MAX_SITES; i++) {
+		paths[npaths] = strdup(cfg->site_configs[i]);
+		if (!paths[npaths]) goto oom;
+		npaths++;
+	}
+
+	if (cfg->site_dir[0]) {
+		DIR *d = opendir(cfg->site_dir);
+		if (!d) {
+			snprintf(err, err_cap, "site-dir '%s': %s", cfg->site_dir, strerror(errno));
+			goto fail;
+		}
+		char *dir_files[HW_MAX_SITES];
+		int ndir = 0;
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (ent->d_name[0] == '.') continue;
+			size_t n = strlen(ent->d_name);
+			if (n < 6 || strcmp(ent->d_name + n - 5, ".conf") != 0) continue;
+			if (npaths + ndir >= HW_MAX_SITES) {
+				closedir(d);
+				for (int j = 0; j < ndir; j++) free(dir_files[j]);
+				snprintf(err, err_cap, "too many site manifests (max %d)", HW_MAX_SITES);
+				goto fail;
+			}
+			char full[PATH_MAX];
+			int fn = snprintf(full, sizeof(full), "%s/%s", cfg->site_dir, ent->d_name);
+			if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
+			dir_files[ndir] = strdup(full);
+			if (!dir_files[ndir]) {
+				closedir(d);
+				for (int j = 0; j < ndir; j++) free(dir_files[j]);
+				goto oom;
+			}
+			ndir++;
+		}
+		closedir(d);
+		// Deterministic load order across filesystems.
+		qsort(dir_files, (size_t)ndir, sizeof(dir_files[0]), cmp_str_ptr);
+		for (int j = 0; j < ndir; j++) paths[npaths++] = dir_files[j];
+	}
+
+	hw_site_table *t = calloc(1, sizeof(*t));
+	if (!t) goto oom;
+	atomic_init(&t->refs, 1);
+	if (npaths > 0) {
+		t->sites = calloc((size_t)npaths, sizeof(*t->sites));
+		if (!t->sites) {
+			free(t);
+			goto oom;
+		}
+		for (int i = 0; i < npaths; i++) {
+			if (hw_site_load_file(paths[i], &t->sites[i], err, err_cap) != 0) {
+				free(t->sites);
+				free(t);
+				goto fail;
+			}
+			t->count++;
+		}
+	}
+	for (int i = 0; i < npaths; i++) free(paths[i]);
+	return t;
+
+oom:
+	snprintf(err, err_cap, "out of memory loading site manifests");
+fail:
+	for (int i = 0; i < npaths; i++) free(paths[i]);
+	return NULL;
+}
+
+void hw_site_table_unref(hw_site_table *t) {
+	if (!t) return;
+	if (atomic_fetch_sub(&t->refs, 1) == 1) {
+		free(t->sites);
+		free(t);
+	}
+}
+
+const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr) {
+	if (!t || t->count == 0) return NULL;
+	char host[256];
+	size_t len = 0;
+	if (host_hdr && *host_hdr) {
+		if (host_hdr[0] == '[') {
+			// IPv6 literal: [::1]:8080 -> [::1]
+			const char *rb = strchr(host_hdr, ']');
+			len = rb ? (size_t)(rb - host_hdr + 1) : strlen(host_hdr);
+		} else {
+			const char *colon = strchr(host_hdr, ':');
+			len = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
+		}
+		if (len >= sizeof(host)) len = sizeof(host) - 1;
+		for (size_t i = 0; i < len; i++) host[i] = (char)tolower((unsigned char)host_hdr[i]);
+	}
+	host[len] = '\0';
+
+	const hw_site *fallback = NULL;
+	for (int i = 0; i < t->count; i++) {
+		const hw_site *s = &t->sites[i];
+		if (len > 0 && s->hosts.count > 0 && hw_hostlist_allows(&s->hosts, host, len)) return s;
+		if (!fallback && s->catch_all) fallback = s;
+	}
+	return fallback;
+}
+
+int hw_site_glob_match(const char *pattern, const char *str) {
+	const char *p = pattern, *s = str;
+	const char *star = NULL, *ss = NULL;
+	while (*s) {
+		if (*p == '?' || *p == *s) {
+			p++;
+			s++;
+		} else if (*p == '*') {
+			star = p++;
+			ss = s;
+		} else if (star) {
+			p = star + 1;
+			s = ++ss;
+		} else {
+			return 0;
+		}
+	}
+	while (*p == '*') p++;
+	return *p == '\0';
+}
+
+static int decode_clean_path(const char *target, char *out, size_t cap);
+
+const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_target) {
+	if (!site || !req_target) return NULL;
+	char path[512];
+	// Match routes against the percent-decoded, slash-collapsed path so "//admin" or "/%61dmin"
+	// cannot bypass a route rule and fall through to static file serving.
+	if (decode_clean_path(req_target, path, sizeof(path)) != 0) return NULL;
+
+	for (int i = 0; i < site->route_count; i++) {
+		const hw_site_route *rt = &site->routes[i];
+		if (rt->match == HW_ROUTE_EXACT) {
+			if (strcmp(path, rt->pattern) == 0) return rt;
+		} else if (rt->match == HW_ROUTE_PREFIX) {
+			size_t n = strlen(rt->pattern);
+			if (strncmp(path, rt->pattern, n) == 0) {
+				// "/api" matches "/api" and "/api/foo", not "/apiv2"; "/" matches everything.
+				if (n == 1 || rt->pattern[n - 1] == '/' || path[n] == '\0' || path[n] == '/') return rt;
+			}
+		} else if (rt->match == HW_ROUTE_GLOB) {
+			if (hw_site_glob_match(rt->pattern, path)) return rt;
+		}
+	}
+	return NULL;
+}
+
+const char *hw_mime_type(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot || strchr(dot, '/')) return "application/octet-stream";
+	const char *ext = dot + 1;
+	static const struct {
+		const char *ext;
+		const char *mime;
+	} table[] = {
+	    {"html", "text/html; charset=utf-8"},
+	    {"htm", "text/html; charset=utf-8"},
+	    {"css", "text/css; charset=utf-8"},
+	    {"js", "application/javascript; charset=utf-8"},
+	    {"mjs", "application/javascript; charset=utf-8"},
+	    {"cjs", "application/javascript; charset=utf-8"},
+	    {"json", "application/json; charset=utf-8"},
+	    {"wasm", "application/wasm"},
+	    {"svg", "image/svg+xml"},
+	    {"png", "image/png"},
+	    {"jpg", "image/jpeg"},
+	    {"jpeg", "image/jpeg"},
+	    {"webp", "image/webp"},
+	    {"avif", "image/avif"},
+	    {"gif", "image/gif"},
+	    {"ico", "image/x-icon"},
+	    {"woff2", "font/woff2"},
+	    {"woff", "font/woff"},
+	    {"ttf", "font/ttf"},
+	    {"otf", "font/otf"},
+	    {"txt", "text/plain; charset=utf-8"},
+	    {"xml", "application/xml; charset=utf-8"},
+	    {"map", "application/json; charset=utf-8"},
+	    {"webmanifest", "application/manifest+json; charset=utf-8"},
+	    {"mp3", "audio/mpeg"},
+	    {"ogg", "audio/ogg"},
+	    {"wav", "audio/wav"},
+	    {"mp4", "video/mp4"},
+	    {"webm", "video/webm"},
+	    {"glb", "model/gltf-binary"},
+	    {"gltf", "model/gltf+json"},
+	};
+	for (size_t i = 0; i < HW_ARRAY_LEN(table); i++) {
+		if (strcasecmp(ext, table[i].ext) == 0) return table[i].mime;
+	}
+	return "application/octet-stream";
+}
+
+static int hex_val(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+// Decode percent-encoded URL path (stopping at '?') and reject traversal, NUL or backslashes.
+static int decode_clean_path(const char *target, char *out, size_t cap) {
+	if (!target || target[0] != '/') return -1;
+	size_t o = 0;
+	for (const char *p = target; *p && *p != '?'; p++) {
+		char ch = *p;
+		if (ch == '%') {
+			int hi = p[1] ? hex_val(p[1]) : -1;
+			int lo = hi >= 0 && p[2] ? hex_val(p[2]) : -1;
+			if (hi < 0 || lo < 0) return -1;
+			ch = (char)((hi << 4) | lo);
+			p += 2;
+		}
+		if (ch == '\0' || ch == '\\' || (unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return -1;
+		// Collapse consecutive slashes.
+		if (ch == '/' && o > 0 && out[o - 1] == '/') continue;
+		if (o + 1 >= cap) return -1;
+		out[o++] = ch;
+	}
+	out[o] = '\0';
+	// Reject any "." or ".." path component (prevents both traversal and /./route bypasses).
+	const char *seg = out;
+	while (*seg) {
+		if (*seg == '/') seg++;
+		const char *next = strchr(seg, '/');
+		size_t slen = next ? (size_t)(next - seg) : strlen(seg);
+		if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.')) return -1;
+		if (!next) break;
+		seg = next + 1;
+	}
+	return 0;
+}
+
+static int accepts_encoding(const char *ae, const char *tok) {
+	if (!ae || !*ae) return 0;
+	size_t tlen = strlen(tok);
+	const char *p = ae;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ';') p++;
+		const char *end = p;
+		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+		int qzero = 0;
+		if (*p == ';') {
+			const char *q = strstr(p, "q=");
+			const char *comma = strchr(p, ',');
+			if (q && (!comma || q < comma)) {
+				double qv = strtod(q + 2, NULL);
+				if (qv <= 0.0) qzero = 1;
+			}
+			p = comma ? comma : p + strlen(p);
+		}
+		if (!qzero && (size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return 1;
+	}
+	return 0;
+}
+
+// Verify `candidate` resolves inside `root` (prevents symlink escapes) and open it read-only
+// with O_NOFOLLOW | O_NONBLOCK so a symlink swap or FIFO cannot escape root or block the worker.
+static int open_contained_file(const char *root, const char *candidate, struct stat *st_out) {
+	char real_file[PATH_MAX];
+	if (!hw_sys_realpath(candidate, real_file, sizeof(real_file))) return -1;
+	size_t rlen = strlen(root);
+	if (strncmp(real_file, root, rlen) != 0) return -1;
+	if (rlen > 1 && real_file[rlen] != '/' && real_file[rlen] != '\0') return -1;
+	int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+	flags |= O_NOFOLLOW;
+#endif
+#ifdef O_NONBLOCK
+	flags |= O_NONBLOCK;
+#endif
+#ifdef O_CLOEXEC
+	flags |= O_CLOEXEC;
+#endif
+	int fd = open(real_file, flags);
+	if (fd < 0) return -1;
+	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode)) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int path_is_immutable(const hw_site *site, const char *clean_path) {
+	if (site->mode == HW_SITE_ASTRO && strncmp(clean_path, "/_astro/", 8) == 0) return 1;
+	if (site->mode == HW_SITE_SPA && strncmp(clean_path, "/assets/", 8) == 0) return 1;
+	return 0;
+}
+
+static int path_has_extension(const char *clean_path) {
+	const char *slash = strrchr(clean_path, '/');
+	const char *base = slash ? slash + 1 : clean_path;
+	const char *dot = strrchr(base, '.');
+	return dot != NULL && dot != base;
+}
+
+static int open_with_precompress(const char *root, const char *base_file, const char *accept_encoding,
+                                 const char *mime_path, const char *cache_ctrl, int status, hw_static_target *out) {
+	static const struct {
+		const char *ext;
+		const char *enc;
+	} encs[] = {
+	    {".zst", "zstd"},
+	    {".br", "br"},
+	    {".gz", "gzip"},
+	};
+	struct stat st;
+	int fd = -1;
+	const char *chosen_enc = NULL;
+	if (accept_encoding && *accept_encoding) {
+		char sidecar[PATH_MAX];
+		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
+			if (!accepts_encoding(accept_encoding, encs[i].enc)) continue;
+			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", base_file, encs[i].ext);
+			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
+			fd = open_contained_file(root, sidecar, &st);
+			if (fd >= 0) {
+				chosen_enc = encs[i].enc;
+				break;
+			}
+		}
+	}
+	if (fd < 0) fd = open_contained_file(root, base_file, &st);
+	if (fd < 0) return -1;
+
+	out->status = status;
+	out->fd = fd;
+	out->size = (uint64_t)st.st_size;
+	out->mtime = (int64_t)st.st_mtime;
+	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
+	         (unsigned long long)out->mtime);
+	out->content_type = hw_mime_type(mime_path);
+	out->content_encoding = chosen_enc;
+	out->cache_control = cache_ctrl;
+	out->vary_encoding = 1;
+	return 0;
+}
+
+int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *req_target, const char *accept_encoding,
+                         const char *cache_override, hw_static_target *out) {
+	memset(out, 0, sizeof(*out));
+	out->fd = -1;
+	out->status = 404;
+
+	char clean[512];
+	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
+
+	char sub_real[PATH_MAX];
+	const char *root = site->root;
+	if (subroot && *subroot) {
+		if (!hw_sys_realpath(subroot, sub_real, sizeof(sub_real))) return 0;
+		root = sub_real;
+	}
+	if (!root || !*root) return 0;
+
+	char cand[PATH_MAX];
+	int is_dir_req = clean[strlen(clean) - 1] == '/';
+	const char *cache_ctrl = cache_override && *cache_override ? cache_override
+	                         : path_is_immutable(site, clean)  ? "public, max-age=31536000, immutable"
+	                                                           : NULL;
+
+	// 1. Direct file match (or /index.html when path ends in '/').
+	if (is_dir_req) {
+		int n = snprintf(cand, sizeof(cand), "%s%sindex.html", root, clean);
+		if (n > 0 && (size_t)n < sizeof(cand)) {
+			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+		}
+	} else {
+		int n = snprintf(cand, sizeof(cand), "%s%s", root, clean);
+		if (n > 0 && (size_t)n < sizeof(cand)) {
+			const char *mime = hw_mime_type(clean);
+			const char *cc = cache_ctrl                           ? cache_ctrl
+			                 : strncmp(mime, "text/html", 9) == 0 ? "public, max-age=0, must-revalidate"
+			                                                      : "public, max-age=3600";
+			if (open_with_precompress(root, cand, accept_encoding, clean, cc, 200, out) == 0) return 0;
+		}
+		// 2. Clean URL resolution: /foo -> /foo/index.html (all modes), then /foo.html (Astro).
+		n = snprintf(cand, sizeof(cand), "%s%s/index.html", root, clean);
+		if (n > 0 && (size_t)n < sizeof(cand)) {
+			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+		}
+		if (site->mode == HW_SITE_ASTRO && !path_has_extension(clean)) {
+			n = snprintf(cand, sizeof(cand), "%s%s.html", root, clean);
+			if (n > 0 && (size_t)n < sizeof(cand)) {
+				const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+				if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+			}
+		}
+	}
+
+	// 3. SPA fallback: non-asset routes fall back to /index.html with 200 OK.
+	if (site->mode == HW_SITE_SPA && !path_has_extension(clean) && strncmp(clean, "/assets/", 8) != 0) {
+		int n = snprintf(cand, sizeof(cand), "%s/index.html", root);
+		if (n > 0 && (size_t)n < sizeof(cand)) {
+			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+		}
+	}
+
+	// 4. Custom 404 page (e.g. Astro's 404.html) if present under root.
+	if (site->error_404[0]) {
+		int n = snprintf(cand, sizeof(cand), "%s/%s", root, site->error_404);
+		if (n > 0 && (size_t)n < sizeof(cand)) {
+			if (open_with_precompress(root, cand, accept_encoding, cand, "no-store", 404, out) == 0) return 0;
+		}
+	}
+
+	return 0;
+}
+
+int hw_etag_matches(const char *if_none_match, const char *etag) {
+	if (!if_none_match || !*if_none_match || !etag || !*etag) return 0;
+	const char *e = etag;
+	if (e[0] == 'W' && e[1] == '/') e += 2;
+	size_t elen = strlen(e);
+	const char *p = if_none_match;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		if (*p == '*') return 1;
+		const char *start = p;
+		while (*p && *p != ',') p++;
+		const char *end = p;
+		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+		if (end - start >= 2 && start[0] == 'W' && start[1] == '/') start += 2;
+		if ((size_t)(end - start) == elen && memcmp(start, e, elen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int only_ws(const char *s) {
+	while (*s == ' ' || *s == '\t') s++;
+	return *s == '\0';
+}
+
+int hw_parse_byte_range(const char *range_hdr, uint64_t total, uint64_t *start, uint64_t *end) {
+	if (!range_hdr || !*range_hdr) return 0;
+	while (*range_hdr == ' ' || *range_hdr == '\t') range_hdr++;
+	if (strncasecmp(range_hdr, "bytes=", 6) != 0) return 0;
+	const char *p = range_hdr + 6;
+	// Multi-range requests fall back to full 200 (RFC 9110 section 14.1.2).
+	if (strchr(p, ',') != NULL) return 0;
+	if (total == 0) return -1;
+	if (*p == '-') {
+		// Suffix range: bytes=-N (last N bytes).
+		p++;
+		if (!isdigit((unsigned char)*p)) return 0;
+		char *eptr = NULL;
+		errno = 0;
+		unsigned long long suffix = strtoull(p, &eptr, 10);
+		if (errno || eptr == p || !only_ws(eptr) || suffix == 0) return -1;
+		*start = suffix >= total ? 0 : total - (uint64_t)suffix;
+		*end = total - 1;
+		return 1;
+	}
+	if (!isdigit((unsigned char)*p)) return 0;
+	char *dash = NULL;
+	errno = 0;
+	unsigned long long s = strtoull(p, &dash, 10);
+	if (errno || dash == p || *dash != '-') return 0;
+	if (s >= total) return -1;
+	*start = (uint64_t)s;
+	const char *q = dash + 1;
+	if (only_ws(q)) {
+		*end = total - 1;
+		return 1;
+	}
+	if (!isdigit((unsigned char)*q)) return 0;
+	char *eptr = NULL;
+	errno = 0;
+	unsigned long long e = strtoull(q, &eptr, 10);
+	if (errno || eptr == q || !only_ws(eptr)) return 0;
+	if (e < s) return -1;
+	*end = e >= total ? total - 1 : (uint64_t)e;
+	return 1;
+}
+
+static void append_hdr(char *buf, size_t cap, size_t *off, const char *name, const char *val) {
+	if (!val || !*val || *off >= cap) return;
+	int n = snprintf(buf + *off, cap - *off, "%s: %s\r\n", name, val);
+	if (n > 0 && (size_t)n < cap - *off) {
+		*off += (size_t)n;
+	} else {
+		buf[*off] = '\0';
+	}
+}
+
+size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap) {
+	size_t off = 0;
+	if (!site || cap == 0) return 0;
+	buf[0] = '\0';
+
+	append_hdr(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
+	append_hdr(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
+	append_hdr(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
+	append_hdr(buf, cap, &off, "Strict-Transport-Security", site->hsts);
+	append_hdr(buf, cap, &off, "Content-Security-Policy", site->csp);
+	append_hdr(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
+	append_hdr(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
+	append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
+
+	if (site->cors_origin[0]) {
+		if (strcmp(site->cors_origin, "reflect") == 0) {
+			if (req_origin && *req_origin && header_val_safe(req_origin)) {
+				append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", req_origin);
+				append_hdr(buf, cap, &off, "Vary", "Origin");
+			}
+		} else {
+			append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", site->cors_origin);
+		}
+		if (is_preflight) {
+			append_hdr(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
+			append_hdr(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
+			append_hdr(buf, cap, &off, "Access-Control-Max-Age", "86400");
+		}
+	}
+
+	for (int i = 0; i < site->header_count; i++) {
+		append_hdr(buf, cap, &off, site->headers[i].name, site->headers[i].value);
+	}
+	return off;
+}

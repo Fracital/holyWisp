@@ -8,9 +8,12 @@
 #include "holywisp/server.h"
 #include "holywisp/sys.h"
 
+#include "bake.h"
 #include "config.h"
+#include "nginx_conf.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -88,12 +91,107 @@ static void *stdin_watch(void *arg) {
 	return NULL;
 }
 
-// --check-config is what the binary does, not a configuration, so it is taken out of argv before
-// the rest is parsed, wherever it stands. 1 when it was there.
+// OpenResty/Nginx-style CLI subcommands and short flags:
+//   -t                     same as --check-config (validate syntax, routes, site roots)
+//   -s reload|stop         send SIGHUP / SIGTERM to /run/holywisp/holywisp.pid
+//   bake <manifest>        run Astro/Vite + LightningCSS + estrogen prebake + atomic swap
+//   enable|disable <site>  symlink/unlink /etc/holywisp/sites-enabled/<site>.conf
+static int handle_subcommand(int argc, char **argv) {
+	if (argc >= 2 && strcmp(argv[1], "-T") == 0) {
+		const char *path = (argc >= 3) ? argv[2] : "/etc/holywisp/holywisp.conf";
+		char nerr[512];
+		hw_nginx_config *nc = hw_nginx_config_load_file(path, nerr, sizeof(nerr));
+		if (!nc) {
+			fprintf(stderr, "holywisp -T: %s\n", nerr);
+			return 1;
+		}
+		hw_nginx_dump(nc, stdout);
+		hw_nginx_config_free(nc);
+		return 0;
+	}
+	if (argc >= 2 && strcmp(argv[1], "bake") == 0) {
+		if (argc < 3) {
+			fprintf(stderr, "usage: %s bake <site-manifest.conf>\n", argv[0]);
+			return 2;
+		}
+		char berr[512];
+		if (hw_bake_run(argv[2], berr, sizeof(berr)) != 0) {
+			fprintf(stderr, "holywisp bake: %s\n", berr);
+			return 1;
+		}
+		printf("holywisp bake: %s ok\n", argv[2]);
+		return 0;
+	}
+	if (argc >= 3 && (strcmp(argv[1], "enable") == 0 || strcmp(argv[1], "disable") == 0)) {
+		const char *name = argv[2];
+		if (!*name || name[0] == '.' || strchr(name, '/') || strstr(name, "..")) {
+			fprintf(stderr, "holywisp %s: invalid site name '%s'\n", argv[1], name);
+			return 2;
+		}
+		char avail[512], enabled[512];
+		const char *suffix = (strlen(name) > 5 && strcmp(name + strlen(name) - 5, ".conf") == 0) ? "" : ".conf";
+		int an = snprintf(avail, sizeof(avail), "/etc/holywisp/sites-available/%s%s", name, suffix);
+		int en = snprintf(enabled, sizeof(enabled), "/etc/holywisp/sites-enabled/%s%s", name, suffix);
+		if (an < 0 || (size_t)an >= sizeof(avail) || en < 0 || (size_t)en >= sizeof(enabled)) {
+			fprintf(stderr, "holywisp %s: site name too long\n", argv[1]);
+			return 2;
+		}
+		if (strcmp(argv[1], "enable") == 0) {
+			if (symlink(avail, enabled) != 0 && errno != EEXIST) {
+				fprintf(stderr, "holywisp enable: %s -> %s: %s\n", enabled, avail, strerror(errno));
+				return 1;
+			}
+			printf("holywisp: enabled %s\n", name);
+			return 0;
+		}
+		if (unlink(enabled) != 0) {
+			fprintf(stderr, "holywisp disable: %s: %s\n", enabled, strerror(errno));
+			return 1;
+		}
+		printf("holywisp: disabled %s\n", name);
+		return 0;
+	}
+	if (argc >= 3 && strcmp(argv[1], "-s") == 0) {
+		int sig = strcmp(argv[2], "reload") == 0 ? SIGHUP : strcmp(argv[2], "stop") == 0 ? SIGTERM : 0;
+		if (!sig) {
+			fprintf(stderr, "holywisp -s: expected 'reload' or 'stop'\n");
+			return 2;
+		}
+		FILE *pf = fopen("/run/holywisp/holywisp.pid", "r");
+		if (!pf) {
+			fprintf(stderr, "holywisp -s %s: cannot open /run/holywisp/holywisp.pid: %s\n", argv[2], strerror(errno));
+			return 1;
+		}
+		char pbuf[64];
+		long pid = 0;
+		int ok = 0;
+		if (fgets(pbuf, sizeof(pbuf), pf)) {
+			char *end = NULL;
+			errno = 0;
+			pid = strtol(pbuf, &end, 10);
+			while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
+			ok = (errno == 0 && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
+		}
+		fclose(pf);
+		if (!ok) {
+			fprintf(stderr, "holywisp -s %s: invalid pid in /run/holywisp/holywisp.pid\n", argv[2]);
+			return 1;
+		}
+		if (kill((pid_t)pid, sig) != 0) {
+			fprintf(stderr, "holywisp -s %s: signal failed: %s\n", argv[2], strerror(errno));
+			return 1;
+		}
+		return 0;
+	}
+	return -1; // not a subcommand: continue normal server startup
+}
+
+// --check-config (or nginx-style -t) is what the binary does, not a configuration, so it is taken
+// out of argv before the rest is parsed, wherever it stands. 1 when it was there.
 static int take_check_flag(int *argc, char **argv) {
 	int found = 0, out = 1;
 	for (int i = 1; i < *argc; i++) {
-		if (argv[i] && !strcmp(argv[i], "--check-config")) {
+		if (argv[i] && (!strcmp(argv[i], "--check-config") || !strcmp(argv[i], "-t"))) {
 			found = 1;
 			continue;
 		}
@@ -105,6 +203,8 @@ static int take_check_flag(int *argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+	int sub = handle_subcommand(argc, argv);
+	if (sub >= 0) return sub;
 	hw_server_config cfg;
 	hw_server_config_defaults(&cfg);
 	char err[512];

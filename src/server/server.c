@@ -17,6 +17,8 @@
 
 #include "config.h"
 #include "internal.h"
+#include "nginx_conf.h"
+#include "site.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -364,6 +366,22 @@ int hw_server_config_check(const hw_server_config *cfg, char *err, size_t err_ca
 		} else {
 			snprintf(err, err_cap, "policy-file: %s", why);
 			rc = -1;
+		}
+	}
+	if (rc == 0 && (cfg->site_config_count > 0 || cfg->site_dir[0])) {
+		hw_site_table *st = hw_site_table_load(cfg, err, err_cap);
+		if (!st) {
+			rc = -1;
+		} else {
+			hw_site_table_unref(st);
+		}
+	}
+	if (rc == 0 && cfg->nginx_config[0]) {
+		hw_nginx_config *nc = hw_nginx_config_load_file(cfg->nginx_config, err, err_cap);
+		if (!nc) {
+			rc = -1;
+		} else {
+			hw_nginx_config_free(nc);
 		}
 	}
 	return rc;
@@ -913,6 +931,8 @@ static void worker_destroy(hw_worker *w) {
 	w->warp = NULL;
 	policy_unref(w->policy);
 	w->policy = NULL;
+	hw_site_table_unref(w->sites);
+	w->sites = NULL;
 	free(w->scratch);
 	hw_sys_udp_rx_free(w->udp_rx);
 	stream_pools_free(w);
@@ -1541,6 +1561,40 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	server_memory_fit(s);
 	if (build_limiters(s) != 0) goto fail;
 	if (policy_init(s) != 0) goto fail;
+	if (cfg->nginx_config[0]) {
+		char nerr[512];
+		hw_nginx_config *nc = hw_nginx_config_load_file(cfg->nginx_config, nerr, sizeof(nerr));
+		if (!nc) {
+			HW_ERROR("config", "nginx-config: %s", nerr);
+			errno = EINVAL;
+			goto fail;
+		}
+		if (nc->sites && nc->sites->count > 0) {
+			atomic_fetch_add(&nc->sites->refs, 1);
+			hw_site_table_unref(s->sites_cur);
+			s->sites_cur = nc->sites;
+			HW_INFO("site", "loaded %d server block%s from %s", nc->sites->count, nc->sites->count == 1 ? "" : "s",
+			        cfg->nginx_config);
+		}
+		hw_nginx_config_free(nc);
+	}
+	if (cfg->site_config_count > 0 || cfg->site_dir[0]) {
+		char serr[512];
+		s->sites_cur = hw_site_table_load(cfg, serr, sizeof(serr));
+		if (!s->sites_cur) {
+			HW_ERROR("config", "site manifests: %s", serr);
+			errno = EINVAL;
+			goto fail;
+		}
+		// Merge any transparent-domain entries declared in site manifests into the live policy.
+		for (int i = 0; i < s->sites_cur->count; i++) {
+			const hw_hostlist *td = &s->sites_cur->sites[i].transparent_domains;
+			for (int j = 0; j < td->count; j++) {
+				(void)hw_hostlist_add(&s->policy_cur->transparent_domains, td->pool + td->off[j]);
+			}
+		}
+		HW_INFO("site", "loaded %d site manifest%s", s->sites_cur->count, s->sites_cur->count == 1 ? "" : "s");
+	}
 	if (webclient_page_build(s) != 0) goto fail;
 	s->window = server_ingress_window(cfg);
 	s->upload_credit_window = server_upload_credit_window(cfg);
@@ -1607,6 +1661,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		}
 	}
 	policy_publish(s, 0); // in place: it cannot fail
+	if (s->sites_cur) {
+		for (int i = 0; i < s->nworkers; i++) {
+			atomic_fetch_add(&s->sites_cur->refs, 1);
+			s->workers[i].sites = s->sites_cur;
+		}
+	}
 	warp_init(s);
 	if (wt_listener_init(s) != 0) {
 		for (int i = 0; i < s->nworkers; i++) {
@@ -1640,6 +1700,7 @@ fail: {
 	hw_budget_free(s->udp_buffer_budget);
 	hw_reputation_free(s->reputation);
 	policy_unref(s->policy_cur);
+	hw_site_table_unref(s->sites_cur);
 	pthread_mutex_destroy(&s->maint_lock);
 	pthread_cond_destroy(&s->maint_cond);
 	free(s->webclient_page);
@@ -1755,6 +1816,7 @@ void hw_server_free(hw_server *s) {
 	wt_cert_free(s->wt_cert_cur);
 	wt_hosts_unref(s->wt_hosts_cur);
 	policy_unref(s->policy_cur);
+	hw_site_table_unref(s->sites_cur);
 	free(s->webclient_page);
 	free(s->workers);
 	free(s);

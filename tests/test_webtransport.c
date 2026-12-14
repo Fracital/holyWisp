@@ -1138,7 +1138,7 @@ static void ep_init(endpoint *e, hw_quic_conn *q, int client, size_t max_packet,
 	cfg.path = "/wisp/?v=2";
 	cfg.origin = "https://app.example.com";
 	cfg.protocols = "\"wisp-v2\", \"wisp-v1\"";
-	hw_wt_callbacks cb = {e, ep_request, ep_packet, ep_writable, ep_closed, ep_lane_ended};
+	hw_wt_callbacks cb = {e, ep_request, ep_packet, ep_writable, ep_closed, ep_lane_ended, NULL};
 	e->w = hw_wt_new(q, &cfg, &cb);
 	CHECK(e->w != NULL, "hw_wt_new");
 	q->w = e->w;

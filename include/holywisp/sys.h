@@ -71,6 +71,15 @@ int hw_sys_relay_pipe(int fds[2], size_t want, size_t min, size_t *size);
 // errno (EAGAIN when nothing can move, EINVAL/ENOSYS when the pair cannot be spliced).
 ssize_t hw_sys_splice(int from, int to, size_t n, int more);
 
+// Zero-copy (Linux sendfile(2)) or buffered file-to-socket send, non-blocking. Reads from
+// `file_fd` at `*offset`, writes up to `count` bytes to `sock_fd`, advances `*offset` by the
+// bytes sent, and returns that count, 0 at EOF, or -1 with errno (EAGAIN when the socket is full).
+ssize_t hw_sys_sendfile(int sock_fd, int file_fd, uint64_t *offset, size_t count);
+
+// Canonicalize an existing filesystem path into `resolved[0..cap)`. Returns `resolved` on success
+// or NULL with errno on failure (missing path, path too long).
+char *hw_sys_realpath(const char *path, char *resolved, size_t cap);
+
 // Whether hw_sys_close_reset ever does more than close.
 int hw_sys_has_close_reset(void);
 // Close a connected TCP socket the caller has no more use for, without what an ordinary close

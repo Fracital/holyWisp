@@ -177,9 +177,10 @@ typedef struct hw_worker {
 	// the maintenance thread last read, swapped in by a posted task, so the data path reads it
 	// without a lock. NULL: no usable state, UDP goes out unmarked.
 	struct hw_warp_state *warp;
-	uint64_t warp_warned_ms; // last "no healthy tunnel" warning, at most one a minute per worker
-	hw_policy *policy;       // this worker's reference to the policy in force (never NULL once running)
-	struct hw_conn *conns;   // every live connection on this worker, for shutdown cleanup
+	uint64_t warp_warned_ms;     // last "no healthy tunnel" warning, at most one a minute per worker
+	hw_policy *policy;           // this worker's reference to the policy in force (never NULL once running)
+	struct hw_site_table *sites; // this worker's reference to the live vhost/site table (NULL when none)
+	struct hw_conn *conns;       // every live connection on this worker, for shutdown cleanup
 	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for idle TCP or UDP
 	// streams, still sitting in the connection's read buffer, waiting to go out in one vectored
 	// write per stream (TCP) or one batch of datagrams per stream (UDP, hw_sys_send_batch). The
@@ -436,6 +437,7 @@ struct hw_server {
 	// policy-file as the last look found it and as it was when last read, when to read it again
 	// whatever it says, whether that read failed, and whether a worker missed the last one.
 	hw_policy *policy_cur;
+	struct hw_site_table *sites_cur;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
 	uint64_t policy_rescan_ms;
@@ -611,6 +613,10 @@ typedef struct hw_conn {
 	// credit and upload credit, its state; NULL otherwise.
 	int vlan_offered;
 	struct vlan_conn *vlan;
+	// Static file streaming (sendfile) for CONN_HTTP_REPLY: file_fd >= 0 while bytes remain.
+	int file_fd;
+	uint64_t file_off;
+	uint64_t file_rem;
 } hw_conn;
 
 enum stream_state {
