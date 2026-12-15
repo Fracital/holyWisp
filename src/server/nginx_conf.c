@@ -8,10 +8,6 @@
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
 
-extern const hw_app_module *hw_app_wispbaby_v1(void);
-extern const hw_app_module *hw_app_powermouse_v1(void);
-extern const hw_app_module *hw_app_estrogen_gate_v1(void);
-
 #include "knet_bridge.h"
 
 #include <ctype.h>
@@ -427,16 +423,17 @@ static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
 				char esc = lx->src[lx->pos++];
 				if (esc == '\n') lx->line++;
 				if (quote == '"') {
-					if (esc == 'n')
+					if (esc == 'n') {
 						ch = '\n';
-					else if (esc == 'r')
+					} else if (esc == 'r') {
 						ch = '\r';
-					else if (esc == 't')
+					} else if (esc == 't') {
 						ch = '\t';
-					else
+					} else {
 						ch = esc;
+					}
 				} else {
-					ch = (esc == '\'' || esc == '\\') ? esc : esc;
+					ch = esc;
 				}
 			}
 			if (o + 1 < sizeof(out->val)) out->val[o++] = ch;
@@ -564,14 +561,15 @@ static int parse_size_bytes(const char *s, uint64_t *out) {
 	uint64_t mult = 1;
 	if (*end != '\0') {
 		if (end[1] != '\0') return -1;
-		if (*end == 'k' || *end == 'K')
+		if (*end == 'k' || *end == 'K') {
 			mult = 1024ULL;
-		else if (*end == 'm' || *end == 'M')
+		} else if (*end == 'm' || *end == 'M') {
 			mult = 1024ULL * 1024ULL;
-		else if (*end == 'g' || *end == 'G')
+		} else if (*end == 'g' || *end == 'G') {
 			mult = 1024ULL * 1024ULL * 1024ULL;
-		else
+		} else {
 			return -1;
+		}
 	}
 	*out = (uint64_t)v * mult;
 	return 0;
@@ -584,18 +582,19 @@ static int parse_duration_s(const char *s, int *out) {
 	if (end == s || v < 0) return -1;
 	long mult = 1;
 	if (*end != '\0') {
-		if (strcmp(end, "s") == 0)
+		if (strcmp(end, "s") == 0) {
 			mult = 1;
-		else if (strcmp(end, "m") == 0)
+		} else if (strcmp(end, "m") == 0) {
 			mult = 60;
-		else if (strcmp(end, "h") == 0)
+		} else if (strcmp(end, "h") == 0) {
 			mult = 3600;
-		else if (strcmp(end, "ms") == 0) {
+		} else if (strcmp(end, "ms") == 0) {
 			*out = (int)(v / 1000);
 			if (*out < 1 && v > 0) *out = 1;
 			return 0;
-		} else
+		} else {
 			return -1;
+		}
 	}
 	*out = (int)(v * mult);
 	return 0;
@@ -613,10 +612,11 @@ static int parse_host_port(const char *spec, uint16_t default_port, char *host_o
 		if (!rb) return -1;
 		host_start = spec + 1;
 		host_len = (size_t)(rb - host_start);
-		if (rb[1] == ':')
+		if (rb[1] == ':') {
 			port_str = rb + 2;
-		else if (rb[1] != '\0')
+		} else if (rb[1] != '\0') {
 			return -1;
+		}
 	} else {
 		const char *colon = strrchr(spec, ':');
 		if (colon && strchr(spec, ':') == colon) {
@@ -818,10 +818,11 @@ static int skip_block(nx_lexer *lx, int start_line, char *err, size_t err_cap) {
 			snprintf(err, err_cap, "%s:%d: unterminated block", lx->file, start_line);
 			return -1;
 		}
-		if (t.kind == NX_LBRACE)
+		if (t.kind == NX_LBRACE) {
 			depth++;
-		else if (t.kind == NX_RBRACE)
+		} else if (t.kind == NX_RBRACE) {
 			depth--;
+		}
 	}
 	return 0;
 }
@@ -1263,15 +1264,15 @@ static int parse_rewrite_args(hw_nginx_rewrite *dst, int *count, int cap, char a
 	copy_str(rw->regex, sizeof(rw->regex), args[0]);
 	copy_str(rw->replacement, sizeof(rw->replacement), args[1]);
 	if (argc >= 3) {
-		if (strcmp(args[2], "last") == 0)
+		if (strcmp(args[2], "last") == 0) {
 			rw->flag = HW_REWRITE_LAST;
-		else if (strcmp(args[2], "break") == 0)
+		} else if (strcmp(args[2], "break") == 0) {
 			rw->flag = HW_REWRITE_BREAK;
-		else if (strcmp(args[2], "redirect") == 0)
+		} else if (strcmp(args[2], "redirect") == 0) {
 			rw->flag = HW_REWRITE_REDIRECT;
-		else if (strcmp(args[2], "permanent") == 0)
+		} else if (strcmp(args[2], "permanent") == 0) {
 			rw->flag = HW_REWRITE_PERMANENT;
-		else {
+		} else {
 			snprintf(err, err_cap, "%s:%d: unknown rewrite flag '%s'", file, line, args[2]);
 			return -1;
 		}
@@ -1280,6 +1281,7 @@ static int parse_rewrite_args(hw_nginx_rewrite *dst, int *count, int cap, char a
 }
 
 static void extract_proxy_pass(const char *url, char *upstream_out, size_t up_cap, char *path_out, size_t path_cap) {
+	if (!url || !upstream_out || up_cap == 0 || !path_out || path_cap == 0) return;
 	upstream_out[0] = '\0';
 	path_out[0] = '\0';
 	const char *p = url;
@@ -1444,18 +1446,18 @@ static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int ar
 	}
 
 	for (int i = 1; i < argc; i++) {
-		if (strcmp(args[i], "ssl") == 0)
+		if (strcmp(args[i], "ssl") == 0) {
 			ls->ssl = 1;
-		else if (strcmp(args[i], "plain") == 0 || strcmp(args[i], "no_ssl") == 0) {
+		} else if (strcmp(args[i], "plain") == 0 || strcmp(args[i], "no_ssl") == 0) {
 			ls->ssl = 0;
 			ls->quic = 0;
-		} else if (strcmp(args[i], "http2") == 0)
+		} else if (strcmp(args[i], "http2") == 0) {
 			ls->http2 = 1;
-		else if (strcmp(args[i], "quic") == 0 || strcmp(args[i], "http3") == 0)
+		} else if (strcmp(args[i], "quic") == 0 || strcmp(args[i], "http3") == 0) {
 			ls->quic = 1;
-		else if (strcmp(args[i], "reuseport") == 0)
+		} else if (strcmp(args[i], "reuseport") == 0) {
 			ls->reuseport = 1;
-		else if (strcmp(args[i], "default_server") == 0 || strcmp(args[i], "default") == 0) {
+		} else if (strcmp(args[i], "default_server") == 0 || strcmp(args[i], "default") == 0) {
 			ls->default_server = 1;
 			srv->default_server = 1;
 		}
@@ -1543,15 +1545,15 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 					loc->match = HW_LOC_PREFIX;
 					copy_str(loc->pattern, sizeof(loc->pattern), args[0]);
 				} else if (argc >= 2) {
-					if (strcmp(args[0], "=") == 0)
+					if (strcmp(args[0], "=") == 0) {
 						loc->match = HW_LOC_EXACT;
-					else if (strcmp(args[0], "^~") == 0)
+					} else if (strcmp(args[0], "^~") == 0) {
 						loc->match = HW_LOC_PREFIX_STOP;
-					else if (strcmp(args[0], "~") == 0)
+					} else if (strcmp(args[0], "~") == 0) {
 						loc->match = HW_LOC_REGEX;
-					else if (strcmp(args[0], "~*") == 0)
+					} else if (strcmp(args[0], "~*") == 0) {
 						loc->match = HW_LOC_REGEX_ICASE;
-					else {
+					} else {
 						snprintf(ctx->err, ctx->err_cap, "%s:%d: unknown location modifier '%s'", lx->file, t.line,
 						         args[0]);
 						return -1;
@@ -1696,10 +1698,11 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			int on = 0;
 			if (parse_on_off(args[0], &on) == 0) {
 				srv->cors_enabled = on;
-				if (on)
+				if (on) {
 					copy_str(srv->cors_origin, sizeof(srv->cors_origin), "*");
-				else
+				} else {
 					srv->cors_origin[0] = '\0';
+				}
 			} else {
 				srv->cors_enabled = 1;
 				copy_str(srv->cors_origin, sizeof(srv->cors_origin), args[0]);
@@ -1846,7 +1849,11 @@ static char *read_entire_file(const char *path, size_t *len_out, char *err, size
 		snprintf(err, err_cap, "%s: config file too large or unreadable", path);
 		return NULL;
 	}
-	rewind(f);
+	if (fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		snprintf(err, err_cap, "%s: fseek failed", path);
+		return NULL;
+	}
 	char *buf = malloc((size_t)sz + 1);
 	if (!buf) {
 		fclose(f);
@@ -2070,7 +2077,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			const hw_nginx_location *loc = &srv->locations[j];
 			if (!loc->proxy_pass[0] || !loc->proxy_upstream[0]) continue;
 			int exists = 0;
-			for (int k = 0; k < ctx->upstream_count; k++) {
+			for (int k = 0; ctx->upstreams && k < ctx->upstream_count; k++) {
 				if (strcmp(ctx->upstreams[k].name, loc->proxy_upstream) == 0) {
 					exists = 1;
 					break;
@@ -2095,7 +2102,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		snprintf(ctx->err, ctx->err_cap, "out of memory compiling upstream table");
 		return -1;
 	}
-	for (int i = 0; i < ctx->upstream_count; i++) {
+	for (int i = 0; ctx->upstreams && i < ctx->upstream_count; i++) {
 		cfg->upstreams->pools[i] = ctx->upstreams[i];
 	}
 
@@ -2247,6 +2254,10 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_powermouse_v1();
 					} else if (strcmp(u->name, "estrogen_gate") == 0) {
 						mod = hw_app_estrogen_gate_v1();
+					} else if (strcmp(u->name, "stomp") == 0) {
+						mod = hw_app_stomp_v1();
+					} else if (strcmp(u->name, "holyunblocker") == 0) {
+						mod = hw_app_holyunblocker_v1();
 					}
 					if (mod) {
 						(void)hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr));
@@ -2383,9 +2394,8 @@ const hw_nginx_server *hw_nginx_match_server(const hw_nginx_config *cfg, const c
 				const char *suf = s->names[j].pattern; // ".example.com"
 				size_t slen = strlen(suf);
 				int matches = 0;
-				if (hlen > slen && strcmp(host + hlen - slen, suf) == 0) {
-					matches = 1;
-				} else if (s->names[j].raw[0] == '.' && hlen == slen - 1 && strcmp(host, suf + 1) == 0) {
+				if ((hlen > slen && strcmp(host + hlen - slen, suf) == 0) ||
+				    (s->names[j].raw[0] == '.' && hlen == slen - 1 && strcmp(host, suf + 1) == 0)) {
 					// ".example.com" also matches apex "example.com" in Nginx.
 					matches = 1;
 				}

@@ -1,0 +1,503 @@
+/*
+ * server/bundler.c - Native C11 frontend build, watch/HMR, and preview engine.
+ */
+#include "bundler.h"
+
+#include "holywisp/log.h"
+#include "holywisp/server.h"
+#include "holywisp/sha256.h"
+
+#include "dev_hmr.h"
+#include "site.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
+
+#define BUNDLE_MAX_FILES 2048
+
+typedef struct bundle_map_entry {
+	char orig[256];
+	char hashed[288];
+	char sha256_hex[65];
+	size_t size;
+	int is_hashed;
+} bundle_map_entry;
+
+void hw_bundle_opts_defaults(hw_bundle_opts *opts) {
+	if (!opts) return;
+	memset(opts, 0, sizeof(*opts));
+	opts->src_dir = ".";
+	opts->out_dir = "dist";
+	opts->minify = 1;
+	opts->hash_assets = 1;
+	opts->precompress = 1;
+	opts->port = 0;
+}
+
+int hw_minify_css(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len) {
+	if (!in || !out || !out_len) return -1;
+	size_t o = 0;
+	int in_str = 0;
+	int prev_space = 0;
+	for (size_t i = 0; i < in_len; i++) {
+		uint8_t c = in[i];
+		if (in_str) {
+			if (o >= out_cap) return -1;
+			out[o++] = c;
+			if (c == '\\' && i + 1 < in_len) {
+				if (o >= out_cap) return -1;
+				out[o++] = in[++i];
+			} else if (c == (uint8_t)in_str) {
+				in_str = 0;
+			}
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			in_str = c;
+			prev_space = 0;
+			if (o >= out_cap) return -1;
+			out[o++] = c;
+			continue;
+		}
+		if (c == '/' && i + 1 < in_len && in[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < in_len && !(in[i] == '*' && in[i + 1] == '/')) i++;
+			if (i + 1 < in_len) i++;
+			continue;
+		}
+		if (isspace(c)) {
+			prev_space = 1;
+			continue;
+		}
+		int punct = (c == '{' || c == '}' || c == ':' || c == ';' || c == ',' || c == '>');
+		if (prev_space && o > 0 && !punct) {
+			uint8_t last = out[o - 1];
+			int last_punct = (last == '{' || last == '}' || last == ':' || last == ';' || last == ',' || last == '>');
+			if (!last_punct) {
+				if (o >= out_cap) return -1;
+				out[o++] = ' ';
+			}
+		}
+		prev_space = 0;
+		if (o >= out_cap) return -1;
+		out[o++] = c;
+	}
+	*out_len = o;
+	return 0;
+}
+
+int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len) {
+	if (!in || !out || !out_len) return -1;
+	size_t o = 0;
+	int in_str = 0;
+	int line_start = 1;
+	for (size_t i = 0; i < in_len; i++) {
+		uint8_t c = in[i];
+		if (in_str) {
+			if (o >= out_cap) return -1;
+			out[o++] = c;
+			if (c == '\\' && i + 1 < in_len) {
+				if (o >= out_cap) return -1;
+				out[o++] = in[++i];
+			} else if (c == (uint8_t)in_str) {
+				in_str = 0;
+			}
+			continue;
+		}
+		if (c == '"' || c == '\'' || c == '`') {
+			in_str = c;
+			line_start = 0;
+			if (o >= out_cap) return -1;
+			out[o++] = c;
+			continue;
+		}
+		// Block comment /* ... */
+		if (c == '/' && i + 1 < in_len && in[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < in_len && !(in[i] == '*' && in[i + 1] == '/')) i++;
+			if (i + 1 < in_len) i++;
+			if (o > 0 && !isspace(out[o - 1]) && o < out_cap) out[o++] = ' ';
+			continue;
+		}
+		// Line comment // ... (avoid stripping inside URLs like https://)
+		if (c == '/' && i + 1 < in_len && in[i + 1] == '/' && (o == 0 || out[o - 1] != ':')) {
+			i += 2;
+			while (i < in_len && in[i] != '\n') i++;
+			if (i < in_len && in[i] == '\n' && !line_start) {
+				if (o >= out_cap) return -1;
+				out[o++] = '\n';
+				line_start = 1;
+			}
+			continue;
+		}
+		if (c == '\r') continue;
+		if (c == '\n') {
+			if (!line_start) {
+				while (o > 0 && (out[o - 1] == ' ' || out[o - 1] == '\t')) o--;
+				if (o >= out_cap) return -1;
+				out[o++] = '\n';
+				line_start = 1;
+			}
+			continue;
+		}
+		if (line_start && (c == ' ' || c == '\t')) continue;
+		line_start = 0;
+		if (o >= out_cap) return -1;
+		out[o++] = c;
+	}
+	*out_len = o;
+	return 0;
+}
+
+static int mkdir_p(const char *path) {
+	char tmp[1024];
+	int n = snprintf(tmp, sizeof(tmp), "%s", path);
+	if (n <= 0 || (size_t)n >= sizeof(tmp)) return -1;
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			(void)mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+	if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+	return 0;
+}
+
+static int has_ext(const char *name, const char *ext) {
+	size_t nl = strlen(name), el = strlen(ext);
+	return nl > el && strcasecmp(name + nl - el, ext) == 0;
+}
+
+static int should_skip_name(const char *name) {
+	if (name[0] == '.') return 1;
+	if (strcmp(name, "node_modules") == 0 || strcmp(name, "dist") == 0) return 1;
+	if (has_ext(name, ".map") || has_ext(name, ".d.ts")) return 1;
+	return 0;
+}
+
+static int should_hash_file(const char *rel) {
+	if (strcmp(rel, "sw.js") == 0 || strstr(rel, "/sw.js") != NULL) return 0;
+	return has_ext(rel, ".js") || has_ext(rel, ".css") || has_ext(rel, ".wasm");
+}
+
+static void sha256_hex(const uint8_t *data, size_t len, char out65[65]) {
+	static const char hex[] = "0123456789abcdef";
+	uint8_t digest[HW_SHA256_LEN];
+	hw_sha256(data, len, digest);
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		out65[i * 2] = hex[digest[i] >> 4];
+		out65[i * 2 + 1] = hex[digest[i] & 0x0f];
+	}
+	out65[64] = '\0';
+}
+
+static int read_entire_file(const char *path, uint8_t **buf_out, size_t *len_out) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	if (fseek(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		return -1;
+	}
+	long sz = ftell(f);
+	if (sz < 0 || sz > 64L * 1024L * 1024L) {
+		fclose(f);
+		return -1;
+	}
+	rewind(f);
+	uint8_t *buf = malloc((size_t)sz + 1);
+	if (!buf) {
+		fclose(f);
+		return -1;
+	}
+	size_t rd = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+	fclose(f);
+	buf[rd] = '\0';
+	*buf_out = buf;
+	*len_out = rd;
+	return 0;
+}
+
+static int write_entire_file(const char *path, const uint8_t *data, size_t len) {
+	char dir[1024];
+	snprintf(dir, sizeof(dir), "%s", path);
+	char *slash = strrchr(dir, '/');
+	if (slash && slash > dir) {
+		*slash = '\0';
+		(void)mkdir_p(dir);
+	}
+	FILE *f = fopen(path, "wb");
+	if (!f) return -1;
+	size_t wr = len > 0 ? fwrite(data, 1, len, f) : 0;
+	int rc = fclose(f);
+	return (wr == len && rc == 0) ? 0 : -1;
+}
+
+static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_map_entry *entries, size_t *entry_count,
+                      hw_bundle_result *res) {
+	char full_dir[1024];
+	if (rel_dir[0]) {
+		snprintf(full_dir, sizeof(full_dir), "%s/%s", opts->src_dir, rel_dir);
+	} else {
+		snprintf(full_dir, sizeof(full_dir), "%s", opts->src_dir);
+	}
+	DIR *d = opendir(full_dir);
+	if (!d) return -1;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (should_skip_name(de->d_name)) continue;
+		char rel[512];
+		int rn = rel_dir[0] ? snprintf(rel, sizeof(rel), "%s/%s", rel_dir, de->d_name)
+		                    : snprintf(rel, sizeof(rel), "%s", de->d_name);
+		if (rn <= 0 || (size_t)rn >= sizeof(entries[0].orig)) continue;
+		char src_path[1024];
+		snprintf(src_path, sizeof(src_path), "%s/%s", opts->src_dir, rel);
+		struct stat st;
+		if (lstat(src_path, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			(void)walk_build(opts, rel, entries, entry_count, res);
+			continue;
+		}
+		if (!S_ISREG(st.st_mode) || *entry_count >= BUNDLE_MAX_FILES) continue;
+		uint8_t *raw = NULL;
+		size_t raw_len = 0;
+		if (read_entire_file(src_path, &raw, &raw_len) != 0) continue;
+
+		uint8_t *final_buf = raw;
+		size_t final_len = raw_len;
+		uint8_t *min_buf = NULL;
+		if (opts->minify && (has_ext(rel, ".css") || has_ext(rel, ".js"))) {
+			min_buf = malloc(raw_len + 16);
+			if (min_buf) {
+				size_t ml = 0;
+				int mrc = has_ext(rel, ".css") ? hw_minify_css(raw, raw_len, min_buf, raw_len + 16, &ml)
+				                               : hw_minify_js(raw, raw_len, min_buf, raw_len + 16, &ml);
+				if (mrc == 0) {
+					final_buf = min_buf;
+					final_len = ml;
+				}
+			}
+		}
+
+		bundle_map_entry *e = &entries[(*entry_count)++];
+		memset(e, 0, sizeof(*e));
+		memcpy(e->orig, rel, (size_t)rn + 1);
+		sha256_hex(final_buf, final_len, e->sha256_hex);
+		e->size = final_len;
+		if (opts->hash_assets && should_hash_file(rel)) {
+			const char *dot = strrchr(rel, '.');
+			size_t stem = dot ? (size_t)(dot - rel) : strlen(rel);
+			snprintf(e->hashed, sizeof(e->hashed), "%.*s.%.8s%s", (int)stem, rel, e->sha256_hex, dot ? dot : "");
+			e->is_hashed = 1;
+			res->files_hashed++;
+		} else {
+			memcpy(e->hashed, rel, (size_t)rn + 1);
+		}
+
+		char out_path[1024];
+		snprintf(out_path, sizeof(out_path), "%s/%s", opts->out_dir, e->hashed);
+		(void)write_entire_file(out_path, final_buf, final_len);
+
+		res->files_processed++;
+		res->bytes_in += raw_len;
+		res->bytes_out += final_len;
+		free(min_buf);
+		free(raw);
+	}
+	closedir(d);
+	return 0;
+}
+
+static void rewrite_html_refs(const char *out_dir, const bundle_map_entry *entries, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (!has_ext(entries[i].hashed, ".html") && !has_ext(entries[i].hashed, ".htm")) continue;
+		char path[1024];
+		snprintf(path, sizeof(path), "%s/%s", out_dir, entries[i].hashed);
+		uint8_t *buf = NULL;
+		size_t len = 0;
+		if (read_entire_file(path, &buf, &len) != 0) continue;
+		char *cur = (char *)buf;
+		for (size_t j = 0; j < count; j++) {
+			if (!entries[j].is_hashed) continue;
+			const char *needle = entries[j].orig;
+			const char *repl = entries[j].hashed;
+			size_t nlen = strlen(needle), rlen = strlen(repl);
+			const char *hit = strstr(cur, needle);
+			if (!hit) continue;
+			size_t cur_len = strlen(cur);
+			char *next = malloc(cur_len + rlen + 64);
+			if (!next) break;
+			size_t pre = (size_t)(hit - cur);
+			memcpy(next, cur, pre);
+			memcpy(next + pre, repl, rlen);
+			memcpy(next + pre + rlen, hit + nlen, cur_len - pre - nlen + 1);
+			free(cur);
+			cur = next;
+		}
+		(void)write_entire_file(path, (const uint8_t *)cur, strlen(cur));
+		free(cur);
+	}
+}
+
+int hw_bundle_build(const hw_bundle_opts *opts_in, hw_bundle_result *res_out, char *err, size_t err_cap) {
+	hw_bundle_opts opts;
+	if (opts_in) {
+		opts = *opts_in;
+	} else {
+		hw_bundle_opts_defaults(&opts);
+	}
+	if (!opts.src_dir || !opts.src_dir[0]) opts.src_dir = ".";
+	if (!opts.out_dir || !opts.out_dir[0]) opts.out_dir = "dist";
+	if (mkdir_p(opts.out_dir) != 0) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot create out_dir '%s'", opts.out_dir);
+		return -1;
+	}
+	bundle_map_entry *entries = calloc(BUNDLE_MAX_FILES, sizeof(*entries));
+	if (!entries) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return -1;
+	}
+	size_t count = 0;
+	hw_bundle_result res;
+	memset(&res, 0, sizeof(res));
+	if (walk_build(&opts, "", entries, &count, &res) != 0) {
+		free(entries);
+		if (err && err_cap) snprintf(err, err_cap, "cannot read src_dir '%s'", opts.src_dir);
+		return -1;
+	}
+	if (opts.hash_assets) rewrite_html_refs(opts.out_dir, entries, count);
+
+	// Emit deterministic manifest.json.
+	char mpath[1024];
+	snprintf(mpath, sizeof(mpath), "%s/manifest.json", opts.out_dir);
+	FILE *mf = fopen(mpath, "wb");
+	if (mf) {
+		fprintf(mf, "{\"version\":1,\"files\":{");
+		for (size_t i = 0; i < count; i++) {
+			fprintf(mf, "%s\"%s\":\"%s\"", i ? "," : "", entries[i].orig, entries[i].hashed);
+		}
+		fprintf(mf, "},\"assets\":{");
+		for (size_t i = 0; i < count; i++) {
+			fprintf(mf, "%s\"%s\":{\"sha256\":\"%s\",\"size\":%zu,\"immutable\":%s}", i ? "," : "", entries[i].hashed,
+			        entries[i].sha256_hex, entries[i].size, entries[i].is_hashed ? "true" : "false");
+		}
+		fprintf(mf, "}}\n");
+		fclose(mf);
+	}
+	free(entries);
+	if (res_out) *res_out = res;
+	return 0;
+}
+
+int hw_bundle_preview(const hw_bundle_opts *opts_in, char *err, size_t err_cap) {
+	hw_bundle_opts opts;
+	if (opts_in) {
+		opts = *opts_in;
+	} else {
+		hw_bundle_opts_defaults(&opts);
+	}
+	const char *root = (opts.src_dir && opts.src_dir[0]) ? opts.src_dir : "dist";
+	uint16_t port = opts.port ? opts.port : 4173;
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = port;
+	cfg.workers = 2;
+	char tmp_conf[256];
+	snprintf(tmp_conf, sizeof(tmp_conf), "/tmp/holywisp-preview-%d.conf", (int)getpid());
+	FILE *f = fopen(tmp_conf, "wb");
+	if (!f) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot write temp preview config");
+		return -1;
+	}
+	fprintf(f, "server {\n  listen %u;\n  server_name _;\n  site %s { preset auto; }\n}\n", (unsigned)port, root);
+	fclose(f);
+	snprintf(cfg.nginx_config, sizeof(cfg.nginx_config), "%s", tmp_conf);
+	hw_server *srv = hw_server_new(&cfg);
+	(void)unlink(tmp_conf);
+	if (!srv) {
+		if (err && err_cap) snprintf(err, err_cap, "failed to bind preview server on 127.0.0.1:%u", (unsigned)port);
+		return -1;
+	}
+	HW_INFO("preview", "serving %s at http://127.0.0.1:%u/", root, (unsigned)hw_server_port(srv));
+	int rc = hw_server_run(srv);
+	hw_server_free(srv);
+	return rc;
+}
+
+typedef struct dev_watch_ctx {
+	char dir[512];
+	hw_dev_hmr *hmr;
+	_Atomic int stop;
+} dev_watch_ctx;
+
+static void *dev_watch_thread(void *arg) {
+	dev_watch_ctx *ctx = arg;
+#ifdef __linux__
+	int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (ifd >= 0) {
+		(void)inotify_add_watch(ifd, ctx->dir, IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+		uint8_t buf[4096];
+		while (!atomic_load(&ctx->stop)) {
+			ssize_t n = read(ifd, buf, sizeof(buf));
+			if (n > 0) {
+				int css_only = 1;
+				size_t off = 0;
+				while (off + sizeof(struct inotify_event) <= (size_t)n) {
+					const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+					if (ev->len > 0 && !has_ext(ev->name, ".css")) css_only = 0;
+					off += sizeof(struct inotify_event) + ev->len;
+				}
+				uint64_t gen = hw_dev_hmr_bump(ctx->hmr, "dev", css_only ? "css" : "full");
+				HW_INFO("dev", "change detected -> HMR gen %llu (%s)", (unsigned long long)gen,
+				        css_only ? "css-hot-swap" : "reload");
+			}
+			usleep(50000);
+		}
+		close(ifd);
+	}
+#else
+	(void)ctx;
+#endif
+	return NULL;
+}
+
+int hw_bundle_dev(const hw_bundle_opts *opts_in, char *err, size_t err_cap) {
+	hw_bundle_opts opts;
+	if (opts_in) {
+		opts = *opts_in;
+	} else {
+		hw_bundle_opts_defaults(&opts);
+	}
+	const char *root = (opts.src_dir && opts.src_dir[0]) ? opts.src_dir : ".";
+	uint16_t port = opts.port ? opts.port : 5173;
+	hw_dev_hmr *hmr = hw_dev_hmr_new();
+	dev_watch_ctx wctx;
+	memset(&wctx, 0, sizeof(wctx));
+	snprintf(wctx.dir, sizeof(wctx.dir), "%s", root);
+	wctx.hmr = hmr;
+	pthread_t wt;
+	int wt_started = (hmr && pthread_create(&wt, NULL, dev_watch_thread, &wctx) == 0);
+	opts.src_dir = root;
+	opts.port = port;
+	HW_INFO("dev", "watching %s with live HMR at http://127.0.0.1:%u/", root, (unsigned)port);
+	int rc = hw_bundle_preview(&opts, err, err_cap);
+	atomic_store(&wctx.stop, 1);
+	if (wt_started) pthread_join(wt, NULL);
+	hw_dev_hmr_free(hmr);
+	return rc;
+}

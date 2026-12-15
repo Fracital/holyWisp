@@ -9,6 +9,7 @@
 #include "holywisp/sys.h"
 
 #include "bake.h"
+#include "bundler.h"
 #include "config.h"
 #include "nginx_conf.h"
 #include "vendor_assets.h"
@@ -52,7 +53,7 @@ static int signal_running_pid(int sig) {
 		errno = 0;
 		pid = strtol(pbuf, &end, 10);
 		while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
-		ok = (errno == 0 && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
+		ok = (errno == 0 && end && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
 	}
 	fclose(pf);
 	if (!ok) return -1;
@@ -145,6 +146,47 @@ static int handle_subcommand(int argc, char **argv) {
 		printf("holywisp vendor-update: ok (%s)%s\n", dir, reloaded ? " (reloaded live)" : "");
 		return 0;
 	}
+	if (argc >= 2 && strcmp(argv[1], "build") == 0) {
+		hw_bundle_opts bo;
+		hw_bundle_opts_defaults(&bo);
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+				bo.out_dir = argv[++i];
+			} else if (strcmp(argv[i], "--no-minify") == 0) {
+				bo.minify = 0;
+			} else if (strcmp(argv[i], "--no-hash") == 0) {
+				bo.hash_assets = 0;
+			} else if (argv[i][0] != '-') {
+				bo.src_dir = argv[i];
+			}
+		}
+		hw_bundle_result bres;
+		char berr[256] = "";
+		if (hw_bundle_build(&bo, &bres, berr, sizeof(berr)) != 0) {
+			fprintf(stderr, "holywisp build: %s\n", berr);
+			return 1;
+		}
+		printf("holywisp build: %zu files (%zu hashed), %llu -> %llu bytes (%s)\n", bres.files_processed,
+		       bres.files_hashed, (unsigned long long)bres.bytes_in, (unsigned long long)bres.bytes_out, bo.out_dir);
+		return 0;
+	}
+	if (argc >= 2 && (strcmp(argv[1], "dev") == 0 || strcmp(argv[1], "preview") == 0)) {
+		hw_bundle_opts bo;
+		hw_bundle_opts_defaults(&bo);
+		int is_dev = (strcmp(argv[1], "dev") == 0);
+		bo.src_dir = is_dev ? "." : "dist";
+		for (int i = 2; i < argc; i++) {
+			if ((strcmp(argv[i], "--port") == 0 || strcmp(argv[i], "-p") == 0) && i + 1 < argc) {
+				bo.port = (uint16_t)atoi(argv[++i]);
+			} else if (argv[i][0] != '-') {
+				bo.src_dir = argv[i];
+			}
+		}
+		char berr[256] = "";
+		int rc = is_dev ? hw_bundle_dev(&bo, berr, sizeof(berr)) : hw_bundle_preview(&bo, berr, sizeof(berr));
+		if (rc != 0 && berr[0]) fprintf(stderr, "holywisp %s: %s\n", argv[1], berr);
+		return rc == 0 ? 0 : 1;
+	}
 	if (argc >= 2 && strcmp(argv[1], "bake") == 0) {
 		if (argc < 3) {
 			fprintf(stderr, "usage: %s bake <site-manifest.conf>\n", argv[0]);
@@ -208,7 +250,7 @@ static int handle_subcommand(int argc, char **argv) {
 			errno = 0;
 			pid = strtol(pbuf, &end, 10);
 			while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
-			ok = (errno == 0 && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
+			ok = (errno == 0 && end && end != pbuf && *end == '\0' && pid > 1 && pid <= INT_MAX);
 		}
 		fclose(pf);
 		if (!ok) {

@@ -15,10 +15,11 @@ typedef struct mock_holt_state {
 } mock_holt_state;
 
 static void *mock_holt_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
-	(void)err;
-	(void)err_cap;
 	mock_holt_state *st = calloc(1, sizeof(*st));
-	if (!st) return NULL;
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
 	if (host && host->arg) snprintf(st->arg, sizeof(st->arg), "%s", host->arg);
 	return st;
 }
@@ -41,8 +42,7 @@ static int mock_holt_allow_domain(void *state, const char *domain) {
 }
 
 static int mock_holt_reload(void *state, char *err, size_t err_cap) {
-	(void)err;
-	(void)err_cap;
+	if (err && err_cap) err[0] = '\0';
 	mock_holt_state *st = state;
 	st->reloads++;
 	return 0;
@@ -52,7 +52,7 @@ static void mock_holt_destroy(void *state) {
 	free(state);
 }
 
-static const hw_app_module k_mock_holt = {
+static const hw_app_module K_MOCK_HOLT = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "holt",
     .default_mounts = {"/_holt/", "/ask", "/room/"},
@@ -75,11 +75,11 @@ static void test_app_register_and_dispatch(void) {
 	host.arg = "default";
 
 	char err[256] = "";
-	CHECK(hw_app_registry_register(reg, &k_mock_holt, &host, err, sizeof(err)) == 0, "register holt: %s", err);
+	CHECK(hw_app_registry_register(reg, &K_MOCK_HOLT, &host, err, sizeof(err)) == 0, "register holt: %s", err);
 	CHECK_EQ(hw_app_registry_count(reg), 1u);
 
 	// Duplicate registration must fail.
-	CHECK(hw_app_registry_register(reg, &k_mock_holt, &host, err, sizeof(err)) != 0, "duplicate rejected");
+	CHECK(hw_app_registry_register(reg, &K_MOCK_HOLT, &host, err, sizeof(err)) != 0, "duplicate rejected");
 
 	// Matched mount dispatches to Holt.
 	hw_app_http_req req;
@@ -118,8 +118,6 @@ static void test_app_register_and_dispatch(void) {
 
 	hw_app_registry_free(reg);
 }
-
-extern const hw_app_module *hw_app_powermouse_v1(void);
 
 static void test_powermouse_builtin_module(void) {
 	hw_app_registry *reg = hw_app_registry_new();
@@ -164,8 +162,6 @@ static void test_powermouse_builtin_module(void) {
 
 	hw_app_registry_free(reg);
 }
-
-extern const hw_app_module *hw_app_estrogen_gate_v1(void);
 
 static int test_eg_has_pow(const char *ray_id, const char *nonce, uint64_t counter, int difficulty) {
 	char msg[128];
@@ -302,8 +298,6 @@ static void test_estrogen_gate_builtin_module(void) {
 	hw_app_registry_free(reg);
 }
 
-extern const hw_app_module *hw_app_wispbaby_v1(void);
-
 static void test_wispbaby_builtin_module(void) {
 	hw_app_registry *reg = hw_app_registry_new();
 	CHECK(reg != NULL, "registry alloc");
@@ -383,11 +377,55 @@ static void test_wispbaby_builtin_module(void) {
 	hw_app_registry_free(reg);
 }
 
+static void test_stomp_and_holyunblocker_modules(void) {
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_stomp_v1(), &host, err, sizeof(err)), 0);
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_holyunblocker_v1(), &host, err, sizeof(err)), 0);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	const char *payload = "{\"tabs\":3}";
+	req.method = "POST";
+	req.path = "/stomp/sync-relay/room42";
+	req.body = (const uint8_t *)payload;
+	req.body_len = strlen(payload);
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"version\":1") != NULL, "stomp room version 1");
+	hw_app_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.body = NULL;
+	req.body_len = 0;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"tabs\":3") != NULL, "stomp room read back");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/config";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"transport\":\"holywisp\"") != NULL, "holyunblocker config");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
 	RUN(test_estrogen_gate_builtin_module);
 	RUN(test_wispbaby_builtin_module);
+	RUN(test_stomp_and_holyunblocker_modules);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

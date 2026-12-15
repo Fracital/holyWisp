@@ -606,7 +606,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -725,6 +725,57 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		                 strlen(route->target));
 		session_touch(s);
 		return 1;
+	}
+	// Dispatch in-process C11 app modules (`use wispbaby;`, `use stomp;`, `use holyunblocker;`,
+	// etc.) over HTTP/3 before static file lookup, with verified QUIC peer IP in `client_ip`.
+	if (site->apps && hw_app_registry_count(site->apps) > 0 && req->path) {
+		char path_buf[512];
+		const char *qmark = strchr(req->path, '?');
+		const char *app_path = req->path;
+		const char *app_query = NULL;
+		if (qmark) {
+			size_t plen = (size_t)(qmark - req->path);
+			if (plen >= sizeof(path_buf)) plen = sizeof(path_buf) - 1;
+			memcpy(path_buf, req->path, plen);
+			path_buf[plen] = '\0';
+			app_path = path_buf;
+			app_query = qmark + 1;
+		}
+		hw_app_http_req areq;
+		memset(&areq, 0, sizeof(areq));
+		areq.method = req->method ? req->method : "GET";
+		areq.path = app_path;
+		areq.query = app_query;
+		areq.host = req->authority;
+		areq.client_ip = s->ip;
+
+		hw_app_http_resp aresp;
+		hw_app_http_resp_init(&aresp);
+		if (hw_app_registry_dispatch_http(site->apps, &areq, &aresp) == 1) {
+			char extra_names[HW_APP_MAX_HEADERS][64];
+			char extra_vals[HW_APP_MAX_HEADERS][HW_APP_MAX_HDR_LINE];
+			if (aresp.content_type[0]) H3_PUSH("content-type", aresp.content_type);
+			for (size_t i = 0; i < aresp.extra_header_count; i++) {
+				const char *colon = strchr(aresp.extra_headers[i], ':');
+				if (!colon) continue;
+				size_t nl = (size_t)(colon - aresp.extra_headers[i]);
+				if (nl == 0 || nl >= sizeof(extra_names[0])) continue;
+				for (size_t k = 0; k < nl; k++) {
+					extra_names[i][k] = (char)tolower((unsigned char)aresp.extra_headers[i][k]);
+				}
+				extra_names[i][nl] = '\0';
+				const char *v = colon + 1;
+				while (*v == ' ' || *v == '\t') v++;
+				snprintf(extra_vals[i], sizeof(extra_vals[0]), "%s", v);
+				H3_PUSH(extra_names[i], extra_vals[i]);
+			}
+			hw_wt_h3_respond(s->wt, stream_id, aresp.status, hnames, hvals, nh, is_head ? NULL : aresp.body,
+			                 is_head ? 0 : aresp.body_len);
+			hw_app_http_resp_free(&aresp);
+			session_touch(s);
+			return 1;
+		}
+		hw_app_http_resp_free(&aresp);
 	}
 	if (!is_head && strcmp(req->method, "GET") != 0) {
 		H3_PUSH("allow", "GET, HEAD, OPTIONS");

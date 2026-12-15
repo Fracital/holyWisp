@@ -197,6 +197,13 @@ void hw_app_http_resp_free(hw_app_http_resp *resp);
 int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t len);
 int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *json);
 
+// Built-in compiled-in app modules.
+const hw_app_module *hw_app_powermouse_v1(void);
+const hw_app_module *hw_app_estrogen_gate_v1(void);
+const hw_app_module *hw_app_wispbaby_v1(void);
+const hw_app_module *hw_app_stomp_v1(void);
+const hw_app_module *hw_app_holyunblocker_v1(void);
+
 #ifdef __cplusplus
 }
 #endif

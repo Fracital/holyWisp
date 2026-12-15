@@ -196,12 +196,15 @@ add_custom_command(
 
 add_library(holywisp-server STATIC
   src/apps/estrogen_gate.c
+  src/apps/holyunblocker.c
   src/apps/powermouse.c
+  src/apps/stomp.c
   src/apps/wispbaby.c
   src/server/app_registry.c
   src/server/asset_cache.c
   src/server/auth.c
   src/server/bake.c
+  src/server/bundler.c
   src/server/byod_router.c
   src/server/cdn_cache.c
   src/server/cf_ips.c
@@ -339,6 +342,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_config)
   hw_test(test_site)
   hw_test(test_app_framework)
+  hw_test(test_bundler)
   hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
   hw_test(test_edge_dispatch)
