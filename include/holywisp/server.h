@@ -22,6 +22,7 @@
 #define HW_MAX_WT_PATHS        32
 #define HW_MAX_DNS_SERVERS     8
 #define HW_MAX_INTERNAL_ROUTES 64
+#define HW_MAX_SELF_IPS        16
 
 typedef struct hw_password_user {
 	char user[64];
@@ -167,6 +168,9 @@ typedef struct hw_server_config {
 	// Zero-hop internal/local Wisp CONNECT shortcut table (internal-route / direct-backend).
 	hw_internal_route internal_routes[HW_MAX_INTERNAL_ROUTES];
 	int internal_route_count;
+	// Explicit edge self-IPs (e.g. public NAT/edge IP) for Tier 2 zero-hairpin short-circuiting.
+	char self_ips[HW_MAX_SELF_IPS][64];
+	int self_ip_count;
 
 	// Limits and tuning.
 	uint32_t buffer_remaining;  // CONTINUE window in packets (Wisp "buffer size")

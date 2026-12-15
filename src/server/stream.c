@@ -19,6 +19,7 @@
 #include "holywisp/wisp.h"
 
 #include "internal.h"
+#include "site.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -1278,6 +1279,19 @@ static void begin_dial(hw_stream *s) {
 	stream_connect_next(s, EHOSTUNREACH);
 }
 
+static int addr_ip_equal(const struct sockaddr *a, const struct sockaddr *b) {
+	if (a->sa_family != b->sa_family) return 0;
+	if (a->sa_family == AF_INET) {
+		return memcmp(&((const struct sockaddr_in *)a)->sin_addr, &((const struct sockaddr_in *)b)->sin_addr,
+		              sizeof(struct in_addr)) == 0;
+	}
+	if (a->sa_family == AF_INET6) {
+		return memcmp(&((const struct sockaddr_in6 *)a)->sin6_addr, &((const struct sockaddr_in6 *)b)->sin6_addr,
+		              sizeof(struct in6_addr)) == 0;
+	}
+	return 0;
+}
+
 static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, void *ud) {
 	hw_stream *s = ud;
 	hw_conn *c = s->conn;
@@ -1294,6 +1308,34 @@ static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, voi
 		return;
 	}
 	const hw_server *srv = c->w->server;
+	// Tier 2 (auto self-IP detection): if DNS resolved to any configured edge self-IP and the
+	// target port is a local HTTP/HTTPS edge listener, short-circuit straight to 127.0.0.1:<port>
+	// instead of hairpinning out through WARP/public NAT.
+	if (s->type == HW_STREAM_TCP && srv->self_addr_count > 0 &&
+	    (s->port == 80 || s->port == 443 || s->port == srv->cfg.http_port || s->port == srv->cfg.https_port)) {
+		int is_self = 0;
+		for (int i = 0; i < res->count && !is_self; i++) {
+			const struct sockaddr *sa = (const struct sockaddr *)&res->addrs[i];
+			for (int j = 0; j < srv->self_addr_count; j++) {
+				if (addr_ip_equal(sa, (const struct sockaddr *)&srv->self_addrs[j])) {
+					is_self = 1;
+					break;
+				}
+			}
+		}
+		if (is_self) {
+			struct sockaddr_storage lo;
+			socklen_t lolen = 0;
+			if (hw_addr_parse("127.0.0.1", s->port, &lo, &lolen) == 1) {
+				s->internal_direct = 1;
+				memcpy(&d->addrs[0], &lo, lolen);
+				d->addr_lens[0] = lolen;
+				d->naddrs = 1;
+				begin_dial(s);
+				return;
+			}
+		}
+	}
 	// An address on proxy-only-to that a name resolved to is not a destination: it is how a router's
 	// name gate says "this name is mine", the stream goes to the proxy by name (stream_route_proxy
 	// always takes it), and the proxy resolves the name itself and does its own check. So it is not
@@ -1419,6 +1461,26 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		s->dial->naddrs = 1;
 		begin_dial(s);
 		return;
+	}
+	// Tier 1 (zero DNS, instant): if host matches any explicit (non-catch-all) vhost served by
+	// this holyWisp instance and port is an edge HTTP/HTTPS listener port, short-circuit to
+	// 127.0.0.1:<port> directly, bypassing WARP, DNS, upstream proxy, and NAT hairpin.
+	if (type == HW_STREAM_TCP && c->w->sites &&
+	    (port == 80 || port == 443 || port == cfg->http_port || port == cfg->https_port) &&
+	    hw_site_match_explicit_host(c->w->sites, host, host_len) != NULL) {
+		struct sockaddr_storage ss;
+		socklen_t sl = 0;
+		if (hw_addr_parse("127.0.0.1", port, &ss, &sl) == 1) {
+			hw_stream *s = stream_new(c, id, type, "127.0.0.1", 9, port);
+			if (!s) return;
+			s->internal_direct = 1;
+			s->dial->literal_host = 1;
+			memcpy(&s->dial->addrs[0], &ss, sl);
+			s->dial->addr_lens[0] = sl;
+			s->dial->naddrs = 1;
+			begin_dial(s);
+			return;
+		}
 	}
 	if (type == HW_STREAM_UDP && srv->proxy.kind != PROXY_NONE && !cfg->proxy_udp_direct) {
 		// SOCKS5 UDP associate is not implemented; refuse rather than leak around the proxy unless

@@ -5,6 +5,7 @@
 #ifndef HOLYWISP_SERVER_SITE_H
 #define HOLYWISP_SERVER_SITE_H
 
+#include "holywisp/app.h"
 #include "holywisp/filter.h"
 #include "holywisp/server.h"
 
@@ -96,6 +97,8 @@ typedef struct hw_site {
 	int prebake_lightningcss;
 	int prebake_estrogen;
 	int prebake_compress;
+	// Mounted in-process C11 app modules (`use wispbaby;`, `use powermouse;`, `use estrogen_gate;`).
+	hw_app_registry *apps;
 } hw_site;
 
 // Immutable, reference-counted table of loaded sites shared across workers without locks.
@@ -127,6 +130,8 @@ void hw_site_table_unref(hw_site_table *t);
 // Match a Host header value (optional :port stripped, case-insensitive) against the table.
 // Exact/wildcard matches take priority over catch-all ("*") sites. NULL when no site matches.
 const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr);
+// Match a bare hostname (no port) against explicit non-catch-all site server_names only.
+const hw_site *hw_site_match_explicit_host(const hw_site_table *t, const char *host, size_t host_len);
 
 // Match a request target (query string stripped) against a site's ordered route list.
 // NULL when no explicit route matches.

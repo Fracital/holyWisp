@@ -2049,6 +2049,65 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 
+	// Dispatch in-process C11 app modules (`use wispbaby;`, `use powermouse;`, `use estrogen_gate;`)
+	// before static file lookup so mounted endpoints (/live, /you, /where, /speedtest/*, etc.)
+	// run in the same address space with zero proxy hop.
+	if (site->apps && hw_app_registry_count(site->apps) > 0) {
+		if (!c->ip[0]) (void)resolve_real_ip(c, req);
+		char path_buf[512];
+		const char *qmark = strchr(req->path, '?');
+		const char *app_path = req->path;
+		const char *app_query = NULL;
+		if (qmark) {
+			size_t plen = (size_t)(qmark - req->path);
+			if (plen >= sizeof(path_buf)) plen = sizeof(path_buf) - 1;
+			memcpy(path_buf, req->path, plen);
+			path_buf[plen] = '\0';
+			app_path = path_buf;
+			app_query = qmark + 1;
+		}
+		hw_app_header hdrs[HW_HTTP_MAX_HEADERS];
+		size_t hc = 0;
+		for (int i = 0; i < req->header_count && hc < HW_HTTP_MAX_HEADERS; i++) {
+			hdrs[hc].name = req->headers[i].name;
+			hdrs[hc].value = req->headers[i].value;
+			hc++;
+		}
+		hw_app_http_req areq;
+		memset(&areq, 0, sizeof(areq));
+		areq.method = req->method;
+		areq.path = app_path;
+		areq.query = app_query;
+		areq.host = hw_http_header_get(req, "Host");
+		areq.client_ip = c->ip;
+		areq.headers = hdrs;
+		areq.header_count = hc;
+		areq.body = hw_buf_head(&c->rbuf);
+		areq.body_len = hw_buf_avail(&c->rbuf);
+
+		hw_app_http_resp aresp;
+		hw_app_http_resp_init(&aresp);
+		int handled = hw_app_registry_dispatch_http(site->apps, &areq, &aresp);
+		if (handled == 1) {
+			char extra[4096];
+			size_t pos = 0;
+			if (sec_hdrs[0]) {
+				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
+				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
+			}
+			for (size_t i = 0; i < aresp.extra_header_count && pos + 4 < sizeof(extra); i++) {
+				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", aresp.extra_headers[i]);
+				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
+			}
+			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
+			http_reply_x(c, aresp.status, http_status_reason(aresp.status), ct, extra,
+			             aresp.body ? (const char *)aresp.body : "", aresp.body_len);
+			hw_app_http_resp_free(&aresp);
+			return;
+		}
+		hw_app_http_resp_free(&aresp);
+	}
+
 	int is_head = strcmp(req->method, "HEAD") == 0;
 	if (!is_head && strcmp(req->method, "GET") != 0) {
 		char extra[2560];

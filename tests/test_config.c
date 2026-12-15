@@ -641,6 +641,11 @@ static void test_internal_route_keys(void) {
 	// Non-literal target IP must be rejected fail-closed.
 	CHECK(hw_config_set(&cfg, "internal-route", "krunk.io -> not-an-ip.example", err, sizeof(err)) != 0,
 	      "reject non-ip target");
+	// Tier 2 self-ip configuration.
+	CHECK_EQ(hw_config_set(&cfg, "self-ip", "91.199.82.174", err, sizeof(err)), 0);
+	CHECK_EQ(cfg.self_ip_count, 1);
+	CHECK_STR(cfg.self_ips[0], "91.199.82.174");
+	CHECK(hw_config_set(&cfg, "self-ip", "not-an-ip", err, sizeof(err)) != 0, "reject bad self-ip");
 }
 
 int main(void) {

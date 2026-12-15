@@ -1734,6 +1734,13 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	hw_server *s = calloc(1, sizeof(*s));
 	if (!s) return NULL;
 	s->cfg = *cfg;
+	s->self_addr_count = 0;
+	for (int i = 0; i < cfg->self_ip_count && s->self_addr_count < HW_MAX_SELF_IPS; i++) {
+		socklen_t sl = 0;
+		if (hw_addr_parse(cfg->self_ips[i], 80, &s->self_addrs[s->self_addr_count], &sl) == 1) {
+			s->self_addr_count++;
+		}
+	}
 	s->started_ms = hw_now_ms();
 	pthread_mutex_init(&s->maint_lock, NULL);
 	pthread_cond_init(&s->maint_cond, NULL);

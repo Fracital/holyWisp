@@ -458,6 +458,10 @@ struct hw_server {
 	int policy_failed;
 	int policy_unpublished;
 
+	// Parsed edge self-IPs (from `self-ip = <ip>`) for Tier 2 zero-hairpin short-circuiting.
+	struct sockaddr_storage self_addrs[HW_MAX_SELF_IPS];
+	int self_addr_count;
+
 	_Atomic uint64_t connections_total;
 	_Atomic uint64_t connections_active;
 	_Atomic uint64_t ws_connections_total; // upgraded to a WebSocket (a 101 sent)

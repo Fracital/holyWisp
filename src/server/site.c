@@ -501,6 +501,9 @@ fail:
 void hw_site_table_unref(hw_site_table *t) {
 	if (!t) return;
 	if (atomic_fetch_sub(&t->refs, 1) == 1) {
+		for (int i = 0; i < t->count; i++) {
+			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
+		}
 		free(t->sites);
 		free(t);
 	}
@@ -531,6 +534,16 @@ const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr) 
 		if (!fallback && s->catch_all) fallback = s;
 	}
 	return fallback;
+}
+
+const hw_site *hw_site_match_explicit_host(const hw_site_table *t, const char *host, size_t host_len) {
+	if (!t || t->count == 0 || !host || host_len == 0) return NULL;
+	for (int i = 0; i < t->count; i++) {
+		const hw_site *s = &t->sites[i];
+		if (s->catch_all) continue;
+		if (s->hosts.count > 0 && hw_hostlist_allows(&s->hosts, host, host_len)) return s;
+	}
+	return NULL;
 }
 
 int hw_site_glob_match(const char *pattern, const char *str) {

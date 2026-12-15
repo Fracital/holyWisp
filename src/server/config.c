@@ -249,6 +249,17 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		if (hw_server_config_add_internal_route(cfg, value) != 0) goto bad_value;
 		return 0;
 	}
+	if (!strcmp(key, "self-ip")) {
+		if (cfg->self_ip_count >= HW_MAX_SELF_IPS) {
+			snprintf(err, err_cap, "too many self-ip entries");
+			return -1;
+		}
+		struct sockaddr_storage ss;
+		socklen_t sl = 0;
+		if (hw_addr_parse(value, 80, &ss, &sl) != 1 || strlen(value) >= sizeof(cfg->self_ips[0])) goto bad_value;
+		snprintf(cfg->self_ips[cfg->self_ip_count++], sizeof(cfg->self_ips[0]), "%s", value);
+		return 0;
+	}
 	if (!strcmp(key, "tcp-warp-fallback")) {
 		if (!strcmp(value, "direct")) {
 			cfg->tcp_warp_fallback_direct = 1;

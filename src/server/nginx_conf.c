@@ -5,7 +5,12 @@
  */
 #include "nginx_conf.h"
 
+#include "holywisp/app.h"
 #include "holywisp/hw.h"
+
+extern const hw_app_module *hw_app_wispbaby_v1(void);
+extern const hw_app_module *hw_app_powermouse_v1(void);
+extern const hw_app_module *hw_app_estrogen_gate_v1(void);
 
 #include "knet_bridge.h"
 
@@ -2222,6 +2227,35 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			if (best < 0) break;
 			used[best] = 1;
 			compile_location_to_route(site, &srv->locations[best]);
+		}
+
+		// Mount in-process C11 app modules declared with `use <name> [arg];`.
+		if (srv->use_count > 0) {
+			site->apps = hw_app_registry_new();
+			if (site->apps) {
+				for (int j = 0; j < srv->use_count; j++) {
+					const hw_nginx_use *u = &srv->uses[j];
+					hw_app_host_ctx host;
+					memset(&host, 0, sizeof(host));
+					host.abi_version = HW_APP_ABI_VERSION;
+					host.arg = u->arg[0] ? u->arg : NULL;
+					char aerr[128] = "";
+					const hw_app_module *mod = NULL;
+					if (strcmp(u->name, "wispbaby") == 0) {
+						mod = hw_app_wispbaby_v1();
+					} else if (strcmp(u->name, "powermouse") == 0) {
+						mod = hw_app_powermouse_v1();
+					} else if (strcmp(u->name, "estrogen_gate") == 0) {
+						mod = hw_app_estrogen_gate_v1();
+					}
+					if (mod) {
+						(void)hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr));
+					} else {
+						(void)hw_app_registry_load_so(site->apps, "/usr/lib/holywisp/apps", u->name, &host, aerr,
+						                              sizeof(aerr));
+					}
+				}
+			}
 		}
 	}
 
