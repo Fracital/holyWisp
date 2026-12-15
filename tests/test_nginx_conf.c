@@ -669,6 +669,51 @@ static void test_krunk_7_vhosts_and_edge_headers(void) {
 	hw_nginx_config_free(cfg);
 }
 
+static void test_reviq_directive_and_ads_txt_route(void) {
+	const char *conf = "server {\n"
+	                   "    listen 443;\n"
+	                   "    server_name fracit.al;\n"
+	                   "    reviq on;\n"
+	                   "    location / { return 200 \"ok\"; }\n"
+	                   "}\n"
+	                   "server {\n"
+	                   "    listen 443;\n"
+	                   "    server_name override.example;\n"
+	                   "    reviq on;\n"
+	                   "    location = /ads.txt { return 301 https://custom.example/ads.txt; }\n"
+	                   "}\n";
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "reviq.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "reviq parse failed: %s", err);
+	CHECK(cfg->servers[0].reviq == 1, "reviq parsed on");
+
+	const hw_site *s0 = hw_site_match_host(cfg->sites, "fracit.al");
+	CHECK(s0 != NULL, "fracit.al site compiled");
+	const hw_site_route *r_ads = hw_site_match_route(s0, "/ads.txt");
+	CHECK(r_ads != NULL, "/ads.txt matched");
+	CHECK_EQ(r_ads->match, HW_ROUTE_EXACT);
+	CHECK_EQ(r_ads->action, HW_ACTION_REDIRECT);
+	CHECK_EQ(r_ads->status_code, 302);
+	CHECK_STR(r_ads->target, "https://rev.iq/$host/ads.txt");
+
+	const hw_site *s1 = hw_site_match_host(cfg->sites, "override.example");
+	CHECK(s1 != NULL, "override.example site compiled");
+	const hw_site_route *r_ovr = hw_site_match_route(s1, "/ads.txt");
+	CHECK(r_ovr != NULL && r_ovr->status_code == 301, "explicit /ads.txt preserved");
+	CHECK_STR(r_ovr->target, "https://custom.example/ads.txt");
+
+	char *dumped = NULL;
+	size_t dlen = 0;
+	FILE *mf = open_memstream(&dumped, &dlen);
+	CHECK(mf != NULL, "open_memstream");
+	hw_nginx_dump(cfg, mf);
+	fclose(mf);
+	CHECK(dumped != NULL && strstr(dumped, "reviq on;") != NULL, "dump contains reviq on;");
+	free(dumped);
+
+	hw_nginx_config_free(cfg);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -679,5 +724,6 @@ int main(void) {
 	RUN(test_keepalive_fd_pool);
 	RUN(test_upstream_format_request_x_real_ip_and_ws);
 	RUN(test_krunk_7_vhosts_and_edge_headers);
+	RUN(test_reviq_directive_and_ads_txt_route);
 	return 0;
 }

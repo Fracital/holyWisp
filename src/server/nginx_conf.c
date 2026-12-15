@@ -1757,6 +1757,11 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: safari_compat expects on|off", lx->file, t.line);
 				return -1;
 			}
+		} else if (strcmp(t.val, "reviq") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->reviq) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: reviq expects on|off", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "wisp_upstream") == 0 || strcmp(t.val, "bare_server") == 0) {
 			if (argc < 2) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: %s expects '<path> <target>'", lx->file, t.line, t.val);
@@ -2308,6 +2313,31 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			used[best] = 1;
 			compile_location_to_route(site, &srv->locations[best]);
 		}
+		if (srv->reviq && site->route_count < HW_SITE_MAX_ROUTES) {
+			int has_ads = 0;
+			for (int j = 0; j < site->route_count; j++) {
+				if (site->routes[j].match == HW_ROUTE_EXACT && strcmp(site->routes[j].pattern, "/ads.txt") == 0) {
+					has_ads = 1;
+					break;
+				}
+			}
+			if (!has_ads) {
+				// Shift existing routes by 1 so exact /ads.txt wins over prefix routes, or place after existing exacts.
+				int insert_at = 0;
+				while (insert_at < site->route_count && site->routes[insert_at].match == HW_ROUTE_EXACT) insert_at++;
+				for (int j = site->route_count; j > insert_at; j--) {
+					site->routes[j] = site->routes[j - 1];
+				}
+				site->route_count++;
+				hw_site_route *rt = &site->routes[insert_at];
+				memset(rt, 0, sizeof(*rt));
+				rt->match = HW_ROUTE_EXACT;
+				rt->action = HW_ACTION_REDIRECT;
+				rt->status_code = 302;
+				copy_str(rt->pattern, sizeof(rt->pattern), "/ads.txt");
+				copy_str(rt->target, sizeof(rt->target), "https://rev.iq/$host/ads.txt");
+			}
+		}
 
 		// Mount in-process C11 app modules declared with `use <name> [arg];`.
 		if (srv->use_count > 0) {
@@ -2688,6 +2718,7 @@ void hw_nginx_dump(const hw_nginx_config *cfg, FILE *out) {
 			fprintf(out, "        coop_coep %s;\n", s->coop_coep == 2 ? "credentialless" : "on");
 		}
 		if (s->safari_compat) fprintf(out, "        safari_compat on;\n");
+		if (s->reviq) fprintf(out, "        reviq on;\n");
 		if (s->site_spec.configured) {
 			fprintf(out, "        site %s { preset %s; safari_compat %s; }\n", s->site_spec.root, s->site_spec.preset,
 			        s->site_spec.safari_compat ? "on" : "off");
