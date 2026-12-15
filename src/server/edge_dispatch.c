@@ -363,7 +363,8 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 			int safe = 1;
 			for (size_t i = 0; i < tok_len; i++) {
 				char ch = tok_start[i];
-				if (ch == '/' || ch == '\\' || ch == '\0' || (ch == '.' && i + 1 < tok_len && tok_start[i + 1] == '.')) {
+				if (ch == '/' || ch == '\\' || ch == '\0' ||
+				    (ch == '.' && i + 1 < tok_len && tok_start[i + 1] == '.')) {
 					safe = 0;
 					break;
 				}
