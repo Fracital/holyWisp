@@ -1964,6 +1964,7 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 		}
 	}
 	opts.tls_ctx = c->w->server->edge_tls_ctx;
+	if (sec_hdrs && *sec_hdrs) opts.extra_resp_headers = sec_hdrs;
 	if (req->is_websocket) {
 		// Long-lived WebSocket / Vite HMR tunnels stay open for 30 minutes idle.
 		opts.read_timeout_ms = 1800000ULL;

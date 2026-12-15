@@ -62,6 +62,7 @@ typedef struct hw_rproxy_opts {
 	int use_tls;                    // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
 	const char *tls_sni;            // optional SNI hostname for upstream TLS
 	struct hw_tls_tcp_ctx *tls_ctx; // optional shared TLS client context
+	const char *extra_resp_headers; // optional pre-formatted "Name: Value\r\n" response headers
 	hw_rproxy_done_cb on_done;
 	void *ud;
 } hw_rproxy_opts;

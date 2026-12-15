@@ -84,6 +84,7 @@ struct hw_rproxy {
 	hw_tls_tcp_ctx *tls_ctx;
 	int use_tls;
 	char tls_sni[256];
+	char *extra_resp_headers;
 
 	enum rproxy_state state;
 	int starting; // 1 while inside hw_rproxy_start; defers on_done via done_timer
@@ -794,15 +795,25 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					// Normalize upstream response headers: strip Server/X-Powered-By, merge Vary, dedup singletons.
 					uint8_t norm_head[RPROXY_MAX_RESP_HEAD];
 					size_t norm_len = 0;
+					const uint8_t *emit_ptr = hw_buf_head(&rp->head_buf);
+					size_t emit_len = end;
 					if (pr == 0 && !rp->upgraded &&
 					    hw_hdr_normalize_http1_head(hw_buf_head(&rp->head_buf), end, norm_head, sizeof(norm_head),
 					                                &norm_len) == 0) {
-						if (hw_buf_append(&rp->u2c, norm_head, norm_len) != 0) {
+						emit_ptr = norm_head;
+						emit_len = norm_len;
+					}
+					if (pr == 0 && !rp->upgraded && rp->extra_resp_headers && rp->extra_resp_headers[0] &&
+					    emit_len >= 2 && emit_ptr[emit_len - 2] == '\r' && emit_ptr[emit_len - 1] == '\n') {
+						// Splice site security/CORS headers (COOP, COEP, CORP, ACAO) right before final CRLF.
+						if (hw_buf_append(&rp->u2c, emit_ptr, emit_len - 2) != 0 ||
+						    hw_buf_append(&rp->u2c, rp->extra_resp_headers, strlen(rp->extra_resp_headers)) != 0 ||
+						    hw_buf_append(&rp->u2c, "\r\n", 2) != 0) {
 							rproxy_finish(rp, HW_ERR_NOMEM);
 							return 1;
 						}
 					} else {
-						if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), end) != 0) {
+						if (hw_buf_append(&rp->u2c, emit_ptr, emit_len) != 0) {
 							rproxy_finish(rp, HW_ERR_NOMEM);
 							return 1;
 						}
@@ -1263,6 +1274,12 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	if (opts->tls_sni && *opts->tls_sni) {
 		snprintf(rp->tls_sni, sizeof(rp->tls_sni), "%s", opts->tls_sni);
 	}
+	if (opts->extra_resp_headers && *opts->extra_resp_headers) {
+		size_t elen = strlen(opts->extra_resp_headers);
+		rp->extra_resp_headers = malloc(elen + 1);
+		if (!rp->extra_resp_headers) goto fail;
+		memcpy(rp->extra_resp_headers, opts->extra_resp_headers, elen + 1);
+	}
 	if (rp->use_tls) {
 		// Never park or reuse plain-TCP keepalive sockets for TLS upstreams.
 		rp->disable_keepalive = 1;
@@ -1418,6 +1435,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 fail:
 	hw_upstream_table_unref(rp->upstreams_ref);
 	free(rp->req_head);
+	free(rp->extra_resp_headers);
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);
 	hw_buf_free(&rp->head_buf);
@@ -1444,6 +1462,7 @@ void hw_rproxy_free(hw_rproxy *rp) {
 	hw_upstream_table_unref(rp->upstreams_ref);
 	rp->upstreams_ref = NULL;
 	free(rp->req_head);
+	free(rp->extra_resp_headers);
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);
 	hw_buf_free(&rp->head_buf);
