@@ -21,6 +21,7 @@ typedef struct app_instance {
 	const hw_app_module *mod;
 	void *state;
 	void *dl_handle;
+	size_t mount_lens[HW_APP_MAX_MOUNTS];
 	char name[64];
 } app_instance;
 
@@ -39,13 +40,14 @@ static int valid_mod_name(const char *s) {
 	return n > 0 && n < 64;
 }
 
-static int path_matches_mounts(const hw_app_module *mod, const char *path) {
+static int path_matches_mounts(const app_instance *inst, const char *path) {
 	if (!path) return 0;
+	const hw_app_module *mod = inst->mod;
 	if (mod->default_mount_count == 0) return 1;
 	for (size_t i = 0; i < mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
 		const char *m = mod->default_mounts[i];
-		if (!m || !*m) continue;
-		size_t mlen = strlen(m);
+		size_t mlen = inst->mount_lens[i];
+		if (!m || mlen == 0) continue;
 		if (strncmp(path, m, mlen) == 0) {
 			if (m[mlen - 1] == '/' || path[mlen] == '\0' || path[mlen] == '/' || path[mlen] == '?') return 1;
 		}
@@ -117,6 +119,9 @@ int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, con
 	memset(inst, 0, sizeof(*inst));
 	inst->mod = mod;
 	inst->state = state;
+	for (size_t i = 0; i < mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
+		inst->mount_lens[i] = mod->default_mounts[i] ? strlen(mod->default_mounts[i]) : 0;
+	}
 	snprintf(inst->name, sizeof(inst->name), "%s", mod->name);
 	return 0;
 }
@@ -171,7 +176,7 @@ int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_
 	for (size_t i = 0; i < reg->count; i++) {
 		const app_instance *inst = &reg->items[i];
 		if (!inst->mod || !inst->mod->on_http) continue;
-		if (!path_matches_mounts(inst->mod, req->path)) continue;
+		if (!path_matches_mounts(inst, req->path)) continue;
 		int r = inst->mod->on_http(inst->state, req, resp);
 		if (r != 0) return r;
 	}
@@ -183,7 +188,7 @@ int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn
 	for (size_t i = 0; i < reg->count; i++) {
 		const app_instance *inst = &reg->items[i];
 		if (!inst->mod || !inst->mod->on_ws) continue;
-		if (!path_matches_mounts(inst->mod, conn->path)) continue;
+		if (!path_matches_mounts(inst, conn->path)) continue;
 		int r = inst->mod->on_ws(inst->state, conn, frame);
 		if (r != 0) return r;
 	}

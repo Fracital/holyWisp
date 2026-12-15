@@ -2089,6 +2089,12 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		hw_app_http_resp aresp;
 		hw_app_http_resp_init(&aresp);
 		int handled = hw_app_registry_dispatch_http(site->apps, &areq, &aresp);
+		if (handled < 0) {
+			http_reply_x(c, 500, "Internal Server Error", "application/json; charset=utf-8", sec_hdrs,
+			             "{\"error\":\"internal error\"}\n", 27);
+			hw_app_http_resp_free(&aresp);
+			return;
+		}
 		if (handled == 1) {
 			char extra[4096];
 			size_t pos = 0;
@@ -2097,10 +2103,14 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
 			}
 			for (size_t i = 0; i < aresp.extra_header_count && pos + 4 < sizeof(extra); i++) {
-				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", aresp.extra_headers[i]);
+				const char *hline = aresp.extra_headers[i];
+				// Guard against CRLF response splitting or malformed header lines from app modules.
+				if (!strchr(hline, ':') || strchr(hline, '\r') || strchr(hline, '\n')) continue;
+				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", hline);
 				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
 			}
 			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
+			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "application/octet-stream";
 			http_reply_x(c, aresp.status, http_status_reason(aresp.status), ct, extra,
 			             aresp.body ? (const char *)aresp.body : "", aresp.body_len);
 			hw_app_http_resp_free(&aresp);

@@ -607,7 +607,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -769,17 +769,30 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 
 		hw_app_http_resp aresp;
 		hw_app_http_resp_init(&aresp);
-		if (hw_app_registry_dispatch_http(site->apps, &areq, &aresp) == 1) {
+		int handled = hw_app_registry_dispatch_http(site->apps, &areq, &aresp);
+		if (handled < 0) {
+			H3_PUSH("content-type", "application/json; charset=utf-8");
+			hw_wt_h3_respond(s->wt, stream_id, 500, hnames, hvals, nh,
+			                 is_head ? NULL : (const uint8_t *)"{\"error\":\"internal error\"}\n", is_head ? 0 : 27);
+			hw_app_http_resp_free(&aresp);
+			session_touch(s);
+			return 1;
+		}
+		if (handled == 1) {
 			char extra_names[HW_APP_MAX_HEADERS][64];
 			char extra_vals[HW_APP_MAX_HEADERS][HW_APP_MAX_HDR_LINE];
-			if (aresp.content_type[0]) H3_PUSH("content-type", aresp.content_type);
+			if (aresp.content_type[0] && !strchr(aresp.content_type, '\r') && !strchr(aresp.content_type, '\n')) {
+				H3_PUSH("content-type", aresp.content_type);
+			}
 			for (size_t i = 0; i < aresp.extra_header_count; i++) {
-				const char *colon = strchr(aresp.extra_headers[i], ':');
+				const char *hline = aresp.extra_headers[i];
+				if (strchr(hline, '\r') || strchr(hline, '\n')) continue;
+				const char *colon = strchr(hline, ':');
 				if (!colon) continue;
-				size_t nl = (size_t)(colon - aresp.extra_headers[i]);
+				size_t nl = (size_t)(colon - hline);
 				if (nl == 0 || nl >= sizeof(extra_names[0])) continue;
 				for (size_t k = 0; k < nl; k++) {
-					extra_names[i][k] = (char)tolower((unsigned char)aresp.extra_headers[i][k]);
+					extra_names[i][k] = (char)tolower((unsigned char)hline[k]);
 				}
 				extra_names[i][nl] = '\0';
 				const char *v = colon + 1;

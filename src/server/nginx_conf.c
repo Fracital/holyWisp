@@ -7,6 +7,8 @@
 
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
+#include "holywisp/log.h"
+#include "holywisp/loop.h"
 
 #include "knet_bridge.h"
 
@@ -17,12 +19,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <sys/stat.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
+
+static uint64_t app_host_now_ms(void *ud) {
+	(void)ud;
+	return hw_now_us() / 1000u;
+}
+
+static int64_t app_host_wall_sec(void *ud) {
+	(void)ud;
+	return (int64_t)time(NULL);
+}
 
 static void copy_str(char *dst, size_t cap, const char *src) {
 	if (!dst || cap == 0) return;
@@ -2269,8 +2282,10 @@ static int compile_tables(nx_parse_ctx *ctx) {
 					hw_app_host_ctx host;
 					memset(&host, 0, sizeof(host));
 					host.abi_version = HW_APP_ABI_VERSION;
+					host.now_ms = app_host_now_ms;
+					host.wall_sec = app_host_wall_sec;
 					host.arg = u->arg[0] ? u->arg : NULL;
-					char aerr[128] = "";
+					char aerr[256] = "";
 					const hw_app_module *mod = NULL;
 					if (strcmp(u->name, "wispbaby") == 0) {
 						mod = hw_app_wispbaby_v1();
@@ -2284,10 +2299,15 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_holyunblocker_v1();
 					}
 					if (mod) {
-						(void)hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr));
+						if (hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {
+							HW_WARN("app", "use %s: %s", u->name, aerr[0] ? aerr : "register failed");
+						}
 					} else {
-						(void)hw_app_registry_load_so(site->apps, "/usr/lib/holywisp/apps", u->name, &host, aerr,
-						                              sizeof(aerr));
+						const char *app_dir = getenv("HOLYWISP_APP_DIR");
+						if (!app_dir || !app_dir[0]) app_dir = "/usr/lib/holywisp/apps";
+						if (hw_app_registry_load_so(site->apps, app_dir, u->name, &host, aerr, sizeof(aerr)) != 0) {
+							HW_WARN("app", "use %s (dir %s): %s", u->name, app_dir, aerr[0] ? aerr : "load failed");
+						}
 					}
 				}
 			}
