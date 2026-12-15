@@ -42,6 +42,7 @@ static void on_hup_signal(int signo) {
 	if (g_server) hw_server_reload(g_server);
 }
 
+#if defined(__linux__) || defined(__APPLE__)
 static int signal_running_pid(int sig) {
 	FILE *pf = fopen("/run/holywisp/holywisp.pid", "r");
 	if (!pf) return -1;
@@ -59,6 +60,7 @@ static int signal_running_pid(int sig) {
 	if (!ok) return -1;
 	return kill((pid_t)pid, sig);
 }
+#endif
 
 // SIGTERM or SIGINT, on a thread of its own (hw_sys_stop_signals), so a drain can be started here.
 // The first one drains when drain-timeout-s says to; a second, or the first without it, stops at
@@ -142,7 +144,10 @@ static int handle_subcommand(int argc, char **argv) {
 			fprintf(stderr, "holywisp vendor-update: %s\n", verr);
 			return 1;
 		}
-		int reloaded = (signal_running_pid(SIGHUP) == 0);
+		int reloaded = 0;
+#if defined(__linux__) || defined(__APPLE__)
+		reloaded = (signal_running_pid(SIGHUP) == 0);
+#endif
 		printf("holywisp vendor-update: ok (%s)%s\n", dir, reloaded ? " (reloaded live)" : "");
 		return 0;
 	}
@@ -215,6 +220,7 @@ static int handle_subcommand(int argc, char **argv) {
 			return 2;
 		}
 		if (strcmp(argv[1], "enable") == 0) {
+#if defined(__linux__) || defined(__APPLE__)
 			if (symlink(avail, enabled) != 0 && errno != EEXIST) {
 				fprintf(stderr, "holywisp enable: %s -> %s: %s\n", enabled, avail, strerror(errno));
 				return 1;
@@ -222,16 +228,24 @@ static int handle_subcommand(int argc, char **argv) {
 			int reloaded = (signal_running_pid(SIGHUP) == 0);
 			printf("holywisp: enabled %s%s\n", name, reloaded ? " (reloaded live)" : "");
 			return 0;
+#else
+			fprintf(stderr, "holywisp enable: not supported on this platform\n");
+			return 1;
+#endif
 		}
 		if (unlink(enabled) != 0) {
 			fprintf(stderr, "holywisp disable: %s: %s\n", enabled, strerror(errno));
 			return 1;
 		}
-		int reloaded = (signal_running_pid(SIGHUP) == 0);
+		int reloaded = 0;
+#if defined(__linux__) || defined(__APPLE__)
+		reloaded = (signal_running_pid(SIGHUP) == 0);
+#endif
 		printf("holywisp: disabled %s%s\n", name, reloaded ? " (reloaded live)" : "");
 		return 0;
 	}
 	if (argc >= 3 && strcmp(argv[1], "-s") == 0) {
+#if defined(__linux__) || defined(__APPLE__)
 		int sig = strcmp(argv[2], "reload") == 0 ? SIGHUP : strcmp(argv[2], "stop") == 0 ? SIGTERM : 0;
 		if (!sig) {
 			fprintf(stderr, "holywisp -s: expected 'reload' or 'stop'\n");
@@ -262,6 +276,10 @@ static int handle_subcommand(int argc, char **argv) {
 			return 1;
 		}
 		return 0;
+#else
+		fprintf(stderr, "holywisp -s: not supported on this platform\n");
+		return 1;
+#endif
 	}
 	return -1; // not a subcommand: continue normal server startup
 }

@@ -2067,15 +2067,24 @@ int hw_server_start(hw_server *s) {
 	signal(SIGPIPE, SIG_IGN);
 	s->started = 1;
 	if (pthread_create(&s->maint_thread, NULL, maint_main, s) == 0) s->maint_started = 1;
+	pthread_attr_t wattr;
+	int have_wattr = (pthread_attr_init(&wattr) == 0);
+	if (have_wattr) {
+		// macOS defaults worker pthreads to a 512 KiB stack, which can overflow when -O3 inlines
+		// HTTP request parsing (hw_http_request) alongside static-site / header-normalizer frames.
+		(void)pthread_attr_setstacksize(&wattr, 2u * 1024u * 1024u);
+	}
 	for (int i = 0; i < s->nworkers; i++) {
 		hw_worker *w = &s->workers[i];
-		if (pthread_create(&w->thread, NULL, worker_main, w) != 0) {
+		if (pthread_create(&w->thread, have_wattr ? &wattr : NULL, worker_main, w) != 0) {
 			HW_ERROR("server", "pthread_create: %s", strerror(errno));
+			if (have_wattr) pthread_attr_destroy(&wattr);
 			hw_server_stop(s);
 			return -1;
 		}
 		w->thread_started = 1;
 	}
+	if (have_wattr) pthread_attr_destroy(&wattr);
 	HW_INFO("server", "listening on %s:%u with %d worker%s%s%s", s->cfg.host[0] ? s->cfg.host : "*", s->port,
 	        s->nworkers, s->nworkers == 1 ? "" : "s", s->cfg.flood.enabled ? ", flood protection on" : "",
 	        s->reputation ? ", reputation on" : "");
