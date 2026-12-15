@@ -34,6 +34,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./transport": {
+      "types": "./dist/transport.d.ts",
+      "default": "./dist/transport.js"
+    },
+    "./client": {
+      "types": "./dist/wisp-client.d.ts",
+      "default": "./dist/wisp-client.js"
+    },
     "./vite": {
       "types": "./dist/vite.d.ts",
       "default": "./dist/vite.js"
