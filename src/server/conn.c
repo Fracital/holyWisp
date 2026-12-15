@@ -2958,9 +2958,10 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 			conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
 			return;
 		}
-		// Only allowlisted hosts may use transparent HTTP/S streams; every other host is refused
-		// so normal browsing stays strictly E2E encrypted on TCP/UDP.
-		if (!hw_hostlist_allows(&c->w->policy->transparent_domains, req.host, req.host_len)) {
+		// Only allowlisted hosts (or opt-in wildcard "*") may use transparent HTTP/S streams;
+		// every other host is refused so normal browsing stays strictly E2E encrypted on TCP/UDP.
+		// All egress/SSRF/private-IP checks still run in stream_open()/thttp_submit().
+		if (!hw_hostlist_allows_wildcard(&c->w->policy->transparent_domains, req.host, req.host_len)) {
 			HW_INFO_LIMITED("thttp", "%s: transparent HTTP blocked for non-allowlisted %.*s:%u", c->ip,
 			                (int)req.host_len, req.host, req.port);
 			HW_STAT_INC(c->w->server, blocked_filter);

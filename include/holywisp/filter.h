@@ -43,6 +43,10 @@ int hw_hostlist_match(const hw_hostlist *l, const char *host, size_t host_len);
 static inline int hw_hostlist_allows(const hw_hostlist *l, const char *host, size_t host_len) {
 	return hw_hostlist_match(l, host, host_len) == 1;
 }
+// Like hw_hostlist_allows(), but also treats a bare "*" entry as matching any valid non-empty
+// hostname (still rejecting empty or >255-byte names). Used by opt-in policies such as
+// transparent-domain * where every host still passes egress/SSRF checks.
+int hw_hostlist_allows_wildcard(const hw_hostlist *l, const char *host, size_t host_len);
 // The question a block list is asked: is this host to be refused? A host that cannot be compared
 // is, unless the list is empty and refuses nobody.
 static inline int hw_hostlist_blocks(const hw_hostlist *l, const char *host, size_t host_len) {

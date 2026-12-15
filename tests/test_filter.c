@@ -31,6 +31,21 @@ static void test_hostlist(void) {
 	hw_hostlist empty;
 	memset(&empty, 0, sizeof(empty));
 	CHECK(!match(&empty, "anything"), "empty list matches nothing");
+	CHECK(!hw_hostlist_allows_wildcard(&empty, "anything.com", 12), "empty wildcard list matches nothing");
+
+	// Opt-in bare "*" wildcard: matched by hw_hostlist_allows_wildcard(), NOT by hw_hostlist_allows().
+	hw_hostlist wild;
+	memset(&wild, 0, sizeof(wild));
+	CHECK_EQ(hw_hostlist_add(&wild, "*"), 0);
+	CHECK(!hw_hostlist_allows(&wild, "advertiser.example", 18), "standard allowlist ignores bare *");
+	CHECK(hw_hostlist_allows_wildcard(&wild, "advertiser.example", 18), "wildcard allows arbitrary host");
+	CHECK(hw_hostlist_allows_wildcard(&wild, "sub.click.tracker.net", 21), "wildcard allows subdomain");
+	CHECK(!hw_hostlist_allows_wildcard(&wild, "", 0), "wildcard rejects empty host");
+	CHECK(!hw_hostlist_allows_wildcard(&wild, "   .", 4), "wildcard rejects blank/dot-only host");
+	char toolong[300];
+	memset(toolong, 'a', sizeof(toolong) - 1);
+	toolong[sizeof(toolong) - 1] = '\0';
+	CHECK(!hw_hostlist_allows_wildcard(&wild, toolong, strlen(toolong)), "wildcard rejects >255-byte host");
 }
 
 #define NAME_MAX_LEN 600

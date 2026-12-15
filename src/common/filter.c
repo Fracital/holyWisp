@@ -65,6 +65,25 @@ int hw_hostlist_match(const hw_hostlist *l, const char *host, size_t host_len) {
 	return 0;
 }
 
+int hw_hostlist_allows_wildcard(const hw_hostlist *l, const char *host, size_t host_len) {
+	if (!l || l->count == 0) return 0;
+	char norm[HW_FILTER_HOST_LEN];
+	if (hw_hostname_normalize(norm, sizeof(norm), host, host_len) != 0) return 0;
+	size_t n = strlen(norm);
+	if (n == 0) return 0;
+	for (int i = 0; i < l->count; i++) {
+		const char *e = l->pool + l->off[i];
+		size_t el = l->len[i];
+		if (el == 1 && e[0] == '*') return 1;
+		if (e[0] == '.') {
+			if (n > el && memcmp(norm + n - el, e, el) == 0) return 1;
+		} else if (n == el && memcmp(norm, e, el) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
 // ---------------------------------------------------------------------------------- ports
 
 static int parse_port(const char *s, char **end, long *out) {
