@@ -29,6 +29,7 @@
 #define HW_RPROXY_DEFAULT_BUF_HIGH   (64U * 1024U) // 64 KiB backpressure watermark (proxy_buffering off)
 
 typedef struct hw_rproxy hw_rproxy;
+struct hw_tls_tcp_ctx;
 
 // Invoked once on the loop thread when the proxy session finishes or fails.
 // All fds and timers owned by rp are already detached before this callback runs, so the caller
@@ -58,6 +59,9 @@ typedef struct hw_rproxy_opts {
 	size_t buf_high_water;       // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
 	int max_retries;             // 0 = auto (pool->backend_count, capped at 4)
 	int disable_keepalive;       // 1 = send Connection: close upstream and never park fd
+	int use_tls;                 // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
+	const char *tls_sni;         // optional SNI hostname for upstream TLS
+	struct hw_tls_tcp_ctx *tls_ctx; // optional shared TLS client context
 	hw_rproxy_done_cb on_done;
 	void *ud;
 } hw_rproxy_opts;

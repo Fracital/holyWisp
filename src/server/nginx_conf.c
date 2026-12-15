@@ -1341,6 +1341,10 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			}
 		} else if (strcmp(t.val, "proxy_http_version") == 0 && argc >= 1) {
 			copy_str(loc->proxy_http_version, sizeof(loc->proxy_http_version), args[0]);
+		} else if (strcmp(t.val, "proxy_ssl_name") == 0 && argc >= 1) {
+			copy_str(loc->proxy_ssl_name, sizeof(loc->proxy_ssl_name), args[0]);
+		} else if (strcmp(t.val, "proxy_ssl_server_name") == 0) {
+			// Accepted for Nginx compatibility; SNI is sent whenever proxy_ssl_name is set.
 		} else if (strcmp(t.val, "proxy_buffering") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &loc->proxy_buffering) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: proxy_buffering expects on|off", lx->file, t.line);
@@ -2011,6 +2015,15 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 	} else if (loc->proxy_pass[0]) {
 		rt->action = HW_ACTION_PROXY;
 		copy_str(rt->target, sizeof(rt->target), loc->proxy_upstream[0] ? loc->proxy_upstream : loc->proxy_pass);
+		rt->proxy_tls = (strncmp(loc->proxy_pass, "https://", 8) == 0);
+		if (loc->proxy_ssl_name[0]) {
+			copy_str(rt->proxy_sni, sizeof(rt->proxy_sni), loc->proxy_ssl_name);
+		}
+		rt->proxy_header_count = loc->proxy_header_count;
+		if (rt->proxy_header_count > HW_UPSTREAM_MAX_HEADERS) rt->proxy_header_count = HW_UPSTREAM_MAX_HEADERS;
+		for (int h = 0; h < rt->proxy_header_count; h++) {
+			rt->proxy_headers[h] = loc->proxy_headers[h];
+		}
 	} else if (loc->has_return) {
 		if (loc->return_code == 301 || loc->return_code == 302 || loc->return_code == 307 || loc->return_code == 308) {
 			rt->action = HW_ACTION_REDIRECT;

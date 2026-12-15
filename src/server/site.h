@@ -7,6 +7,7 @@
 
 #include "holywisp/filter.h"
 #include "holywisp/server.h"
+#include "upstream.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -49,6 +50,10 @@ typedef struct hw_site_route {
 	char pattern[256];
 	char target[256];
 	char cache_control[128];
+	int proxy_tls;
+	char proxy_sni[256];
+	hw_proxy_header proxy_headers[HW_UPSTREAM_MAX_HEADERS];
+	int proxy_header_count;
 } hw_site_route;
 
 typedef struct hw_site {

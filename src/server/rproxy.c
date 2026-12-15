@@ -8,6 +8,7 @@
 #include "holywisp/sys.h"
 
 #include "hdr_norm.h"
+#include "tls_tcp.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -30,6 +31,7 @@
 enum rproxy_state {
 	RPROXY_INIT = 0,
 	RPROXY_CONNECTING,
+	RPROXY_TLS_HANDSHAKE,
 	RPROXY_PROXYING,
 	RPROXY_TUNNEL,
 	RPROXY_DRAIN_CLIENT,
@@ -78,6 +80,10 @@ struct hw_rproxy {
 	int up_fd;
 	int up_registered;
 	unsigned up_events;
+	hw_tls_tcp_conn *up_tls;
+	hw_tls_tcp_ctx *tls_ctx;
+	int use_tls;
+	char tls_sni[256];
 
 	enum rproxy_state state;
 	int starting; // 1 while inside hw_rproxy_start; defers on_done via done_timer
@@ -363,6 +369,11 @@ static void rproxy_release_upstream(hw_rproxy *rp, int park_keepalive) {
 	int fd = rp->up_fd;
 	rp->up_fd = -1;
 
+	if (rp->up_tls) {
+		hw_tls_tcp_free(rp->up_tls);
+		rp->up_tls = NULL;
+	}
+
 	hw_upstream_backend *b = rp->backend;
 	rp->backend = NULL;
 
@@ -488,9 +499,15 @@ static void rproxy_sync_events(hw_rproxy *rp) {
 		unsigned want = 0;
 		if (rp->state == RPROXY_CONNECTING) {
 			want = HW_EV_WRITE;
+		} else if (rp->state == RPROXY_TLS_HANDSHAKE) {
+			want = (rp->up_tls && hw_tls_tcp_want_write(rp->up_tls)) ? HW_EV_WRITE : HW_EV_READ;
 		} else if (rp->state == RPROXY_PROXYING || rp->state == RPROXY_TUNNEL) {
 			if (rp->req_head_off < rp->req_head_len || hw_buf_avail(&rp->c2u) > 0) want |= HW_EV_WRITE;
 			if (!rp->up_eof && !rp->resp_body_done && hw_buf_avail(&rp->u2c) < rp->buf_high_water) want |= HW_EV_READ;
+			if (rp->up_tls) {
+				if (hw_tls_tcp_want_write(rp->up_tls)) want |= HW_EV_WRITE;
+				if (hw_tls_tcp_want_read(rp->up_tls)) want |= HW_EV_READ;
+			}
 		}
 		if (want != rp->up_events) {
 			rp->up_events = want;
@@ -687,6 +704,16 @@ static int rproxy_retry_or_fail(hw_rproxy *rp, int timed_out) {
 	return 1;
 }
 
+static ssize_t rproxy_up_send(hw_rproxy *rp, const void *buf, size_t len) {
+	if (rp->up_tls) return hw_tls_tcp_write(rp->up_tls, buf, len);
+	return hw_sys_send(rp->up_fd, buf, len, HW_MSG_NOSIGNAL);
+}
+
+static ssize_t rproxy_up_recv(hw_rproxy *rp, void *buf, size_t len) {
+	if (rp->up_tls) return hw_tls_tcp_read(rp->up_tls, buf, len);
+	return hw_sys_recv(rp->up_fd, buf, len, 0);
+}
+
 // Returns 1 if rp finished or retried (caller must return immediately), 0 otherwise.
 static int rproxy_flush_up(hw_rproxy *rp) {
 	if (rp->up_fd < 0 || (rp->state != RPROXY_PROXYING && rp->state != RPROXY_TUNNEL)) return 0;
@@ -694,7 +721,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 	// First flush the formatted HTTP/1.1 request head.
 	while (rp->req_head_off < rp->req_head_len) {
 		size_t rem = rp->req_head_len - rp->req_head_off;
-		ssize_t n = hw_sys_send(rp->up_fd, rp->req_head + rp->req_head_off, rem, HW_MSG_NOSIGNAL);
+		ssize_t n = rproxy_up_send(rp, rp->req_head + rp->req_head_off, rem);
 		if (n > 0) {
 			rp->req_head_off += (size_t)n;
 			rp->last_activity_ms = hw_now_ms();
@@ -709,7 +736,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 
 	// Then flush queued request body or WebSocket/HMR tunnel bytes.
 	while (hw_buf_avail(&rp->c2u) > 0) {
-		ssize_t n = hw_sys_send(rp->up_fd, hw_buf_head(&rp->c2u), hw_buf_avail(&rp->c2u), HW_MSG_NOSIGNAL);
+		ssize_t n = rproxy_up_send(rp, hw_buf_head(&rp->c2u), hw_buf_avail(&rp->c2u));
 		if (n > 0) {
 			hw_buf_consume(&rp->c2u, (size_t)n);
 			rp->body_bytes_sent += (uint64_t)n;
@@ -746,7 +773,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 				rproxy_finish(rp, HW_ERR_NOMEM);
 				return 1;
 			}
-			ssize_t n = hw_sys_recv(rp->up_fd, hw_buf_tail(&rp->head_buf), room, 0);
+			ssize_t n = rproxy_up_recv(rp, hw_buf_tail(&rp->head_buf), room);
 			if (n > 0) {
 				hw_buf_commit(&rp->head_buf, (size_t)n);
 				rp->resp_bytes_received += (uint64_t)n;
@@ -844,7 +871,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 			return 1;
 		}
 		uint8_t *dst = hw_buf_tail(&rp->u2c);
-		ssize_t n = hw_sys_recv(rp->up_fd, dst, want, 0);
+		ssize_t n = rproxy_up_recv(rp, dst, want);
 		if (n > 0) {
 			hw_buf_commit(&rp->u2c, (size_t)n);
 			rp->resp_bytes_received += (uint64_t)n;
@@ -997,6 +1024,32 @@ static void rproxy_client_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	rproxy_sync_events(rp);
 }
 
+static int rproxy_drive_tls_handshake(hw_rproxy *rp) {
+	if (!rp->up_tls) {
+		rp->up_tls = hw_tls_tcp_client_connect(rp->tls_ctx, rp->up_fd, rp->tls_sni[0] ? rp->tls_sni : NULL);
+		if (!rp->up_tls) {
+			rproxy_retry_or_fail(rp, 0);
+			return 1;
+		}
+	}
+	int hrc = hw_tls_tcp_handshake(rp->up_tls);
+	if (hrc == 1) {
+		rp->state = RPROXY_PROXYING;
+		rp->last_activity_ms = hw_now_ms();
+		rproxy_arm_timer(rp, rp->io_timeout_ms);
+		if (rproxy_flush_up(rp)) return 1;
+		rproxy_sync_events(rp);
+		return 0;
+	}
+	if (hrc == 0) {
+		rp->state = RPROXY_TLS_HANDSHAKE;
+		rproxy_sync_events(rp);
+		return 0;
+	}
+	rproxy_retry_or_fail(rp, 0);
+	return 1;
+}
+
 static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	(void)loop;
 	hw_rproxy *rp = ud;
@@ -1013,12 +1066,25 @@ static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 
 		// Non-blocking connect succeeded.
 		if (rp->backend) hw_upstream_mark_ok(rp->backend);
+		if (rp->use_tls) {
+			rproxy_drive_tls_handshake(rp);
+			return;
+		}
 		rp->state = RPROXY_PROXYING;
 		rp->last_activity_ms = hw_now_ms();
 		rproxy_arm_timer(rp, rp->io_timeout_ms);
 
 		if (rproxy_flush_up(rp)) return;
 		rproxy_sync_events(rp);
+		return;
+	}
+
+	if (rp->state == RPROXY_TLS_HANDSHAKE) {
+		if (events & (HW_EV_ERROR | HW_EV_HUP)) {
+			rproxy_retry_or_fail(rp, 0);
+			return;
+		}
+		rproxy_drive_tls_handshake(rp);
 		return;
 	}
 
@@ -1047,7 +1113,7 @@ static void rproxy_timer_cb(hw_loop *loop, void *ud) {
 	rp->timer = NULL;
 	if (rp->state == RPROXY_DONE) return;
 
-	if (rp->state == RPROXY_CONNECTING) {
+	if (rp->state == RPROXY_CONNECTING || rp->state == RPROXY_TLS_HANDSHAKE) {
 		rproxy_retry_or_fail(rp, 1);
 		return;
 	}
@@ -1123,7 +1189,6 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 			rp->up_fd = fd;
 			rp->up_reused = 0;
 			hw_upstream_mark_ok(b);
-			rp->state = RPROXY_PROXYING;
 			rp->last_activity_ms = hw_now_ms();
 			if (hw_loop_add_fd(rp->loop, fd, HW_EV_READ | HW_EV_WRITE, rproxy_up_cb, rp) != 0) {
 				rproxy_release_upstream(rp, 0);
@@ -1132,6 +1197,12 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 			}
 			rp->up_registered = 1;
 			rp->up_events = HW_EV_READ | HW_EV_WRITE;
+			if (rp->use_tls) {
+				rproxy_arm_timer(rp, rp->connect_timeout_ms);
+				rproxy_drive_tls_handshake(rp);
+				return 0;
+			}
+			rp->state = RPROXY_PROXYING;
 			rproxy_arm_timer(rp, rp->io_timeout_ms);
 			if (rproxy_flush_up(rp)) return 0;
 			rproxy_sync_events(rp);
@@ -1187,6 +1258,15 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	rp->on_done = opts->on_done;
 	rp->ud = opts->ud;
 	rp->disable_keepalive = opts->disable_keepalive ? 1 : 0;
+	rp->use_tls = opts->use_tls ? 1 : 0;
+	rp->tls_ctx = opts->tls_ctx;
+	if (opts->tls_sni && *opts->tls_sni) {
+		snprintf(rp->tls_sni, sizeof(rp->tls_sni), "%s", opts->tls_sni);
+	}
+	if (rp->use_tls) {
+		// Never park or reuse plain-TCP keepalive sockets for TLS upstreams.
+		rp->disable_keepalive = 1;
+	}
 
 	rp->max_body_size = opts->max_body_size > 0 ? opts->max_body_size : HW_RPROXY_DEFAULT_MAX_BODY;
 	rp->connect_timeout_ms = opts->connect_timeout_ms > 0 ? opts->connect_timeout_ms : HW_RPROXY_DEFAULT_CONNECT_MS;

@@ -1954,7 +1954,16 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	opts.initial_body = hw_buf_head(&c->rbuf);
 	opts.initial_body_len = hw_buf_avail(&c->rbuf);
 	opts.client_ip = c->ip;
-	opts.scheme = "http";
+	opts.scheme = "https";
+	if (route) {
+		opts.use_tls = route->proxy_tls;
+		if (route->proxy_sni[0]) opts.tls_sni = route->proxy_sni;
+		if (route->proxy_header_count > 0) {
+			opts.set_headers = route->proxy_headers;
+			opts.set_header_count = route->proxy_header_count;
+		}
+	}
+	opts.tls_ctx = c->w->server->edge_tls_ctx;
 	if (req->is_websocket) {
 		// Long-lived WebSocket / Vite HMR tunnels stay open for 30 minutes idle.
 		opts.read_timeout_ms = 1800000ULL;

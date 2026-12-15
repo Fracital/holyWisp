@@ -178,6 +178,7 @@ typedef struct hw_nginx_location {
 	char proxy_pass[256];
 	char proxy_upstream[128]; // extracted upstream name or host:port from proxy_pass
 	char proxy_path[256];     // optional path suffix from proxy_pass
+	char proxy_ssl_name[256]; // optional SNI hostname for https:// upstreams
 	char proxy_http_version[16];
 	int proxy_buffering; // 1 = on (default), 0 = off
 	hw_proxy_header proxy_headers[HW_UPSTREAM_MAX_HEADERS];
