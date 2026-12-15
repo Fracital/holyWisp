@@ -2106,8 +2106,15 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 	if (route && route->action == HW_ACTION_REDIRECT) {
+		char loc_buf[2048];
+		const char *proto = hw_http_header_get(req, "X-Forwarded-Proto");
+		const char *scheme = (proto && *proto) ? proto : "https";
+		if (hw_site_expand_redirect(route->target, req->host, req->path, scheme, loc_buf, sizeof(loc_buf)) != 0) {
+			http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid redirect target\n");
+			return;
+		}
 		char extra[2560];
-		int n = snprintf(extra, sizeof(extra), "Location: %s\r\n%s", route->target, sec_hdrs);
+		int n = snprintf(extra, sizeof(extra), "Location: %s\r\n%s", loc_buf, sec_hdrs);
 		if (n < 0 || (size_t)n >= sizeof(extra)) {
 			conn_close(c);
 			return;

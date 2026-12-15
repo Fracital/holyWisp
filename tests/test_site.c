@@ -461,8 +461,47 @@ static void test_site_e2e(void) {
 	rmdir(tmpdir);
 }
 
+static void test_redirect_expansion(void) {
+	char out[256];
+
+	CHECK_EQ(
+	    hw_site_expand_redirect("https://rev.iq/$host/ads.txt", "fracit.al", "/ads.txt", "https", out, sizeof(out)), 0);
+	CHECK(strcmp(out, "https://rev.iq/fracit.al/ads.txt") == 0, "rev.iq host expansion: %s", out);
+
+	CHECK_EQ(
+	    hw_site_expand_redirect("https://rev.iq/$host/ads.txt", "FRACIT.AL:443", "/ads.txt", "https", out, sizeof(out)),
+	    0);
+	CHECK(strcmp(out, "https://rev.iq/fracit.al/ads.txt") == 0, "uppercase host+port stripped: %s", out);
+
+	CHECK_EQ(hw_site_expand_redirect("https://krunk.io$request_uri", "krunker.party", "/play?server=va4&mode=1",
+	                                 "https", out, sizeof(out)),
+	         0);
+	CHECK(strcmp(out, "https://krunk.io/play?server=va4&mode=1") == 0, "$request_uri expansion: %s", out);
+
+	CHECK_EQ(
+	    hw_site_expand_redirect("/play-staging/$is_args$args", "krunk.io", "/play?a=1&b=2", "https", out, sizeof(out)),
+	    0);
+	CHECK(strcmp(out, "/play-staging/?a=1&b=2") == 0, "$is_args$args with query: %s", out);
+
+	CHECK_EQ(hw_site_expand_redirect("/play-staging/$is_args$args", "krunk.io", "/play", "https", out, sizeof(out)), 0);
+	CHECK(strcmp(out, "/play-staging/") == 0, "$is_args$args without query: %s", out);
+
+	CHECK_EQ(
+	    hw_site_expand_redirect("$scheme://$host$uri", "Byod.Fracit.Al:8443", "/path?x=1", "http", out, sizeof(out)),
+	    0);
+	CHECK(strcmp(out, "http://byod.fracit.al/path") == 0, "$scheme+$host+$uri expansion: %s", out);
+
+	CHECK_EQ(hw_site_expand_redirect("https://rev.iq/$host/ads.txt", "fracit.al\r\nEvil: 1", "/ads.txt", "https", out,
+	                                 sizeof(out)),
+	         -1);
+	CHECK_EQ(
+	    hw_site_expand_redirect("https://krunk.io$request_uri", "krunk.io", "/bad\nX: 1", "https", out, sizeof(out)),
+	    -1);
+}
+
 int main(void) {
 	RUN(test_glob_and_mime);
 	RUN(test_site_e2e);
+	RUN(test_redirect_expansion);
 	return 0;
 }

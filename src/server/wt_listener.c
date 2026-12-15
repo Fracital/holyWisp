@@ -607,7 +607,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -732,7 +732,15 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		return 1;
 	}
 	if (route && route->action == HW_ACTION_REDIRECT) {
-		H3_PUSH("location", route->target);
+		char loc_buf[2048];
+		if (hw_site_expand_redirect(route->target, req->authority, req->path, "https", loc_buf, sizeof(loc_buf)) != 0) {
+			H3_PUSH("content-type", "text/plain; charset=utf-8");
+			hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"invalid redirect target\n",
+			                 24);
+			session_touch(s);
+			return 1;
+		}
+		H3_PUSH("location", loc_buf);
 		hw_wt_h3_respond(s->wt, stream_id, route->status_code, hnames, hvals, nh, NULL, 0);
 		session_touch(s);
 		return 1;

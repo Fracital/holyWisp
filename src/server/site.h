@@ -166,4 +166,9 @@ int hw_parse_byte_range(const char *range_hdr, uint64_t total, uint64_t *start, 
 // Returns bytes written (always NUL-terminated when cap > 0).
 size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap);
 
+// Expand Nginx-style variables ($host, $http_host, $request_uri, $uri, $args, $is_args, $scheme)
+// in a redirect target template. Returns 0 on success, -1 on overflow, invalid args, or CR/LF.
+int hw_site_expand_redirect(const char *tmpl, const char *host, const char *request_uri, const char *scheme, char *out,
+                            size_t out_cap);
+
 #endif

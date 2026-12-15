@@ -1209,3 +1209,77 @@ size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int i
 	}
 	return off;
 }
+
+static int append_clean(char *out, size_t cap, size_t *off, const char *src, size_t len, int lower) {
+	if (*off + len >= cap) return -1;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char ch = (unsigned char)src[i];
+		if (ch == '\r' || ch == '\n' || ch == '\0') return -1;
+		out[(*off)++] = lower ? (char)tolower(ch) : (char)ch;
+	}
+	out[*off] = '\0';
+	return 0;
+}
+
+int hw_site_expand_redirect(const char *tmpl, const char *host, const char *request_uri, const char *scheme, char *out,
+                            size_t out_cap) {
+	if (!tmpl || !out || out_cap == 0) return -1;
+	out[0] = '\0';
+
+	const char *h = host ? host : "";
+	size_t h_raw_len = strlen(h);
+	size_t h_bare_len = h_raw_len;
+	if (h_raw_len > 0 && h[0] == '[') {
+		const char *rb = strchr(h, ']');
+		if (rb) h_bare_len = (size_t)(rb - h + 1);
+	} else {
+		const char *colon = strchr(h, ':');
+		if (colon) h_bare_len = (size_t)(colon - h);
+	}
+
+	const char *ruri = (request_uri && *request_uri) ? request_uri : "/";
+	const char *q = strchr(ruri, '?');
+	size_t uri_len = q ? (size_t)(q - ruri) : strlen(ruri);
+	const char *args = q ? (q + 1) : "";
+	size_t args_len = strlen(args);
+	const char *is_args = args_len > 0 ? "?" : "";
+	const char *sch = (scheme && *scheme) ? scheme : "https";
+
+	size_t off = 0;
+	for (const char *p = tmpl; *p;) {
+		if (*p == '\r' || *p == '\n') return -1;
+		if (*p != '$') {
+			if (off + 1 >= out_cap) return -1;
+			out[off++] = *p++;
+			continue;
+		}
+		if (strncmp(p, "$http_host", 10) == 0 && !isalnum((unsigned char)p[10]) && p[10] != '_') {
+			if (append_clean(out, out_cap, &off, h, h_raw_len, 1) != 0) return -1;
+			p += 10;
+		} else if (strncmp(p, "$host", 5) == 0 && !isalnum((unsigned char)p[5]) && p[5] != '_') {
+			if (append_clean(out, out_cap, &off, h, h_bare_len, 1) != 0) return -1;
+			p += 5;
+		} else if (strncmp(p, "$request_uri", 12) == 0 && !isalnum((unsigned char)p[12]) && p[12] != '_') {
+			if (append_clean(out, out_cap, &off, ruri, strlen(ruri), 0) != 0) return -1;
+			p += 12;
+		} else if (strncmp(p, "$uri", 4) == 0 && !isalnum((unsigned char)p[4]) && p[4] != '_') {
+			if (append_clean(out, out_cap, &off, ruri, uri_len, 0) != 0) return -1;
+			p += 4;
+		} else if (strncmp(p, "$args", 5) == 0 && !isalnum((unsigned char)p[5]) && p[5] != '_') {
+			if (append_clean(out, out_cap, &off, args, args_len, 0) != 0) return -1;
+			p += 5;
+		} else if (strncmp(p, "$is_args", 8) == 0 && !isalnum((unsigned char)p[8]) && p[8] != '_') {
+			if (append_clean(out, out_cap, &off, is_args, strlen(is_args), 0) != 0) return -1;
+			p += 8;
+		} else if (strncmp(p, "$scheme", 7) == 0 && !isalnum((unsigned char)p[7]) && p[7] != '_') {
+			if (append_clean(out, out_cap, &off, sch, strlen(sch), 1) != 0) return -1;
+			p += 7;
+		} else {
+			if (off + 1 >= out_cap) return -1;
+			out[off++] = *p++;
+		}
+	}
+	if (off >= out_cap) return -1;
+	out[off] = '\0';
+	return 0;
+}
