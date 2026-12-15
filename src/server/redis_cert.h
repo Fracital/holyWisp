@@ -173,6 +173,13 @@ int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out);
 // Immediately invalidate `sni` (or all entries if `sni` is NULL or "*").
 void hw_cert_cache_invalidate(hw_cert_cache *c, const char *sni);
 
+// Invalidate `sni` locally and publish an invalidation message on cfg->invalidation_channel if set.
+// Returns 0 on success (or if no channel is configured), -1 on Redis publish error.
+int hw_cert_cache_publish_invalidation(hw_cert_cache *c, const char *sni);
+
+// Return the underlying non-owning Redis client for `c` (or NULL).
+hw_redis *hw_cert_cache_redis(hw_cert_cache *c);
+
 // Return the number of entries currently stored in the LRU cache (positive + negative).
 size_t hw_cert_cache_size(hw_cert_cache *c);
 

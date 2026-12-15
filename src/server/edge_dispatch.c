@@ -3,6 +3,8 @@
  */
 #include "edge_dispatch.h"
 
+#include "acme_client.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,13 +337,16 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 		const char *q = strchr(tok_start, '?');
 		size_t tok_len = q ? (size_t)(q - tok_start) : strlen(tok_start);
 
-		if (disp && disp->cert_cache && tok_len > 0 && tok_len < 128) {
+		if (disp && (disp->cert_cache || disp->acme) && tok_len > 0 && tok_len < 128) {
 			char token[128];
 			memcpy(token, tok_start, tok_len);
 			token[tok_len] = '\0';
 
 			char key_auth[512];
-			int rc = hw_cert_cache_acme_get(disp->cert_cache, token, key_auth, sizeof(key_auth));
+			int rc = disp->cert_cache ? hw_cert_cache_acme_get(disp->cert_cache, token, key_auth, sizeof(key_auth)) : 0;
+			if (rc != 1 && disp->acme) {
+				rc = hw_acme_client_challenge_get(disp->acme, token, key_auth, sizeof(key_auth));
+			}
 			if (rc == 1) {
 				size_t body_len = strlen(key_auth);
 				int n = snprintf(out_buf, out_cap,

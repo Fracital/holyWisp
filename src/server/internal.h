@@ -410,6 +410,8 @@ struct hw_server {
 	struct hw_edge_dispatcher *edge_disp;
 	struct hw_tls_edge_bridge *edge_bridge;
 	struct hw_stream_sni *edge_stream_sni;
+	struct hw_acme_client *edge_acme;
+	struct hw_wt_sni_cache *wt_sni_cache;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
 	uint64_t policy_rescan_ms;
@@ -826,6 +828,24 @@ int wt_config_check(const hw_server_config *cfg, char *why, size_t why_cap);
 // changed and then stayed as it is for one look, and published only when it loads as at start.
 void wt_cert_tick(hw_server *s, int running);
 void wt_cert_free(wt_cert *c);
+
+// Thread-safe bounded LRU SNI cache for QUIC (:443/udp) backed by hw_cert_cache.
+struct hw_cert_cache;
+struct hw_acme_client;
+struct hw_cached_cert;
+typedef struct hw_wt_sni_cache hw_wt_sni_cache;
+hw_wt_sni_cache *hw_wt_sni_cache_new(size_t max_entries, uint32_t ttl_s, uint32_t neg_ttl_s);
+void hw_wt_sni_cache_free(hw_wt_sni_cache *c);
+void hw_wt_sni_cache_invalidate(hw_wt_sni_cache *c, const char *sni);
+size_t hw_wt_sni_cache_size(hw_wt_sni_cache *c);
+
+// Select a QUIC SNI certificate: checks `hosts` (webtransport-cert-dir) first, falls back to
+// `sni_cache` + `cert_cache` (hw_cert_cache_get), and enqueues ACME issuance if eligible and
+// missing (or expiring within 30 days). Returns 1 if `*chain`, `*chain_len`, `*key` are populated
+// (held alive in `*held_out` until the next call or worker teardown), 0 to keep default cert.
+int wt_select_cert(hw_wt_sni_cache *sni_cache, struct hw_cert_cache *cert_cache, struct hw_acme_client *acme,
+                   const wt_hosts *hosts, const char *sni, const hw_der **chain, size_t *chain_len, const uint8_t **key,
+                   struct hw_cached_cert **held_out);
 // The body of GET /webtransport.json from this worker's copy, into out. Its length, 0 when it
 // does not fit.
 size_t wt_json(const hw_worker *w, char *out, size_t cap);

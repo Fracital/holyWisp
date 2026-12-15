@@ -39,9 +39,11 @@
 #include "holywisp/webtransport.h"
 #include "holywisp/wisp.h"
 
+#include "acme_client.h"
 #include "byod_router.h"
 #include "internal.h"
 #include "knet_bridge.h"
+#include "redis_cert.h"
 #include "site.h"
 
 #include <ctype.h>
@@ -163,10 +165,11 @@ struct wt_worker {
 	uint32_t settle_epoch;
 	int in_io; // a socket or timer callback is running and settles the dirty list at its end
 	int handshakes;
-	wt_cert *cert;   // NULL until one is published
-	wt_hosts *hosts; // webtransport-cert-dir's, NULL for none (a reference of this worker's)
-	uint8_t *rx;     // rx_slots slots of rx_cap bytes
-	size_t rx_slots; // HW_SYS_BATCH_MAX of WT_RX_SLOT, or with GRO WT_RX_GRO_SLOTS of HW_SYS_GRO_SLOT
+	wt_cert *cert;                 // NULL until one is published
+	wt_hosts *hosts;               // webtransport-cert-dir's, NULL for none (a reference of this worker's)
+	hw_cached_cert *held_sni_cert; // keeps dynamic Redis SNI chain/key alive across chain_set()
+	uint8_t *rx;                   // rx_slots slots of rx_cap bytes
+	size_t rx_slots;               // HW_SYS_BATCH_MAX of WT_RX_SLOT, or with GRO WT_RX_GRO_SLOTS of HW_SYS_GRO_SLOT
 	size_t rx_cap;
 	uint8_t *tx; // HW_SYS_BATCH_MAX slots of HW_QUIC_MAX_DGRAM
 	hw_sys_dgram rxd[HW_SYS_BATCH_MAX];
@@ -607,7 +610,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -660,6 +663,8 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 				mapped_host = "holyunb.locker";
 			} else if (strcmp(target, "abstract") == 0) {
 				mapped_host = "abstracteducation.loan";
+			} else if (strcmp(target, "splash") == 0) {
+				mapped_host = "splash.internal";
 			}
 			if (mapped_host) {
 				const hw_site *byod_site = hw_site_match_host(w->sites, mapped_host);
@@ -1161,7 +1166,7 @@ static void session_quic_config(const wt_worker *ww, hw_quic_config *qc) {
 	qc->tls.chain = ww->cert->chain;
 	qc->tls.chain_len = ww->cert->chain_len;
 	qc->tls.key = ww->cert->key;
-	if (ww->hosts) {
+	if (ww->hosts || srv->edge_cert_cache || srv->wt_sni_cache) {
 		qc->tls.cert_for = ww_cert_for;
 		qc->tls.cert_ud = (void *)ww; // read on this worker, when the ClientHello is
 	}
@@ -1748,23 +1753,276 @@ static int host_file_name(const char *file, char out[256]) {
 	return 1;
 }
 
+// ---- Thread-safe bounded LRU QUIC SNI cache ---------------------------------------------------
+
+typedef struct wt_sni_entry {
+	char sni[256];
+	hw_cached_cert *cert; // NULL for negative-cache entry
+	uint64_t expires_at_ms;
+	struct wt_sni_entry *lru_prev;
+	struct wt_sni_entry *lru_next;
+	struct wt_sni_entry *hash_next;
+} wt_sni_entry;
+
+struct hw_wt_sni_cache {
+	pthread_mutex_t mu;
+	size_t max_entries;
+	uint32_t ttl_s;
+	uint32_t neg_ttl_s;
+	wt_sni_entry **buckets;
+	size_t bucket_count;
+	wt_sni_entry *lru_head;
+	wt_sni_entry *lru_tail;
+	size_t count;
+};
+
+static uint64_t wt_sni_fnv1a(const char *s) {
+	uint64_t h = 14695981039346656037ULL;
+	for (; *s; s++) {
+		h ^= (uint8_t)*s;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static size_t wt_sni_next_pow2(size_t n) {
+	size_t p = 16;
+	while (p < n && p < (1u << 20)) p <<= 1;
+	return p;
+}
+
+static int wt_sni_normalize(const char *sni, char out[256]) {
+	if (!sni || !*sni) return -1;
+	size_t n = strlen(sni);
+	if (n > 0 && sni[n - 1] == '.') n--;
+	if (n == 0 || n >= 254) return -1;
+	for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)sni[i]);
+	out[n] = '\0';
+	return 0;
+}
+
+static void wt_sni_lru_unlink(hw_wt_sni_cache *c, wt_sni_entry *e) {
+	if (e == c->lru_head) {
+		c->lru_head = e->lru_next;
+	} else if (e->lru_prev) {
+		e->lru_prev->lru_next = e->lru_next;
+	}
+	if (e == c->lru_tail) {
+		c->lru_tail = e->lru_prev;
+	} else if (e->lru_next) {
+		e->lru_next->lru_prev = e->lru_prev;
+	}
+	e->lru_prev = NULL;
+	e->lru_next = NULL;
+}
+
+static void wt_sni_lru_push_front(hw_wt_sni_cache *c, wt_sni_entry *e) {
+	e->lru_prev = NULL;
+	e->lru_next = c->lru_head;
+	if (c->lru_head) {
+		c->lru_head->lru_prev = e;
+	} else {
+		c->lru_tail = e;
+	}
+	c->lru_head = e;
+}
+
+static void wt_sni_remove_locked(hw_wt_sni_cache *c, wt_sni_entry *e) {
+	wt_sni_lru_unlink(c, e);
+	size_t idx = (size_t)(wt_sni_fnv1a(e->sni) & (c->bucket_count - 1));
+	wt_sni_entry **pp = &c->buckets[idx];
+	while (*pp) {
+		if (*pp == e) {
+			*pp = e->hash_next;
+			break;
+		}
+		pp = &(*pp)->hash_next;
+	}
+	hw_cached_cert_unref(e->cert);
+	free(e);
+	c->count--;
+}
+
+static wt_sni_entry *wt_sni_find_locked(hw_wt_sni_cache *c, const char *norm) {
+	size_t idx = (size_t)(wt_sni_fnv1a(norm) & (c->bucket_count - 1));
+	for (wt_sni_entry *e = c->buckets[idx]; e; e = e->hash_next) {
+		if (strcmp(e->sni, norm) == 0) return e;
+	}
+	return NULL;
+}
+
+static void wt_sni_put_locked(hw_wt_sni_cache *c, const char *norm, hw_cached_cert *cert, uint64_t expires_at_ms) {
+	wt_sni_entry *existing = wt_sni_find_locked(c, norm);
+	if (existing) wt_sni_remove_locked(c, existing);
+	while (c->count >= c->max_entries && c->lru_tail) wt_sni_remove_locked(c, c->lru_tail);
+
+	wt_sni_entry *ne = calloc(1, sizeof(*ne));
+	if (!ne) return;
+	snprintf(ne->sni, sizeof(ne->sni), "%s", norm);
+	if (cert) {
+		hw_cached_cert_ref(cert);
+		ne->cert = cert;
+	}
+	ne->expires_at_ms = expires_at_ms;
+	size_t idx = (size_t)(wt_sni_fnv1a(ne->sni) & (c->bucket_count - 1));
+	ne->hash_next = c->buckets[idx];
+	c->buckets[idx] = ne;
+	wt_sni_lru_push_front(c, ne);
+	c->count++;
+}
+
+hw_wt_sni_cache *hw_wt_sni_cache_new(size_t max_entries, uint32_t ttl_s, uint32_t neg_ttl_s) {
+	hw_wt_sni_cache *c = calloc(1, sizeof(*c));
+	if (!c) return NULL;
+	c->max_entries = max_entries ? max_entries : 1024;
+	c->ttl_s = ttl_s ? ttl_s : 300;
+	c->neg_ttl_s = neg_ttl_s ? neg_ttl_s : 30;
+	c->bucket_count = wt_sni_next_pow2(c->max_entries * 2);
+	c->buckets = calloc(c->bucket_count, sizeof(*c->buckets));
+	if (!c->buckets) {
+		free(c);
+		return NULL;
+	}
+	pthread_mutex_init(&c->mu, NULL);
+	return c;
+}
+
+void hw_wt_sni_cache_free(hw_wt_sni_cache *c) {
+	if (!c) return;
+	pthread_mutex_lock(&c->mu);
+	while (c->lru_head) wt_sni_remove_locked(c, c->lru_head);
+	pthread_mutex_unlock(&c->mu);
+	pthread_mutex_destroy(&c->mu);
+	free(c->buckets);
+	free(c);
+}
+
+void hw_wt_sni_cache_invalidate(hw_wt_sni_cache *c, const char *sni) {
+	if (!c) return;
+	pthread_mutex_lock(&c->mu);
+	if (!sni || strcmp(sni, "*") == 0) {
+		while (c->lru_head) wt_sni_remove_locked(c, c->lru_head);
+	} else {
+		char norm[256];
+		if (wt_sni_normalize(sni, norm) == 0) {
+			wt_sni_entry *e = wt_sni_find_locked(c, norm);
+			if (e) wt_sni_remove_locked(c, e);
+		}
+	}
+	pthread_mutex_unlock(&c->mu);
+}
+
+size_t hw_wt_sni_cache_size(hw_wt_sni_cache *c) {
+	if (!c) return 0;
+	pthread_mutex_lock(&c->mu);
+	size_t n = c->count;
+	pthread_mutex_unlock(&c->mu);
+	return n;
+}
+
+static void maybe_enqueue_acme_renewal(hw_acme_client *acme, const char *norm, const hw_cached_cert *cc) {
+	if (!acme || !cc || cc->not_after <= 0) return;
+	int64_t now_s = (int64_t)time(NULL);
+	if (cc->not_after - now_s <= HW_ACME_RENEW_WINDOW_S) (void)hw_acme_client_enqueue(acme, norm);
+}
+
+int wt_select_cert(hw_wt_sni_cache *sni_cache, hw_cert_cache *cert_cache, hw_acme_client *acme, const wt_hosts *hosts,
+                   const char *sni, const hw_der **chain, size_t *chain_len, const uint8_t **key,
+                   hw_cached_cert **held_out) {
+	if (held_out && *held_out) {
+		hw_cached_cert_unref(*held_out);
+		*held_out = NULL;
+	}
+	if (!sni || !chain || !chain_len || !key) return 0;
+
+	char name[256];
+	if (wt_sni_normalize(sni, name) != 0) return 0;
+
+	// 1. Local webtransport-cert-dir takes precedence over Redis/ACME.
+	if (hosts) {
+		const wt_hcert *h = hosts_find(hosts, name);
+		if (h && h->ok) {
+			*chain = h->cert.chain;
+			*chain_len = h->cert.chain_len;
+			*key = h->cert.key;
+			return 1;
+		}
+	}
+
+	// 2. Thread-safe bounded LRU QUIC SNI cache.
+	uint64_t now = hw_now_ms();
+	if (sni_cache) {
+		pthread_mutex_lock(&sni_cache->mu);
+		wt_sni_entry *e = wt_sni_find_locked(sni_cache, name);
+		if (e) {
+			if (now < e->expires_at_ms) {
+				wt_sni_lru_unlink(sni_cache, e);
+				wt_sni_lru_push_front(sni_cache, e);
+				hw_cached_cert *hit = e->cert;
+				if (hit) hw_cached_cert_ref(hit);
+				pthread_mutex_unlock(&sni_cache->mu);
+
+				if (hit) {
+					maybe_enqueue_acme_renewal(acme, name, hit);
+					if (held_out) *held_out = hit;
+					*chain = hit->chain;
+					*chain_len = hit->chain_len;
+					*key = hit->priv_key;
+					if (!held_out) hw_cached_cert_unref(hit);
+					return 1;
+				}
+				if (acme) (void)hw_acme_client_enqueue(acme, name);
+				return 0;
+			}
+			wt_sni_remove_locked(sni_cache, e);
+		}
+		pthread_mutex_unlock(&sni_cache->mu);
+	}
+
+	// 3. Fallback to Redis via hw_cert_cache_get (outside sni_cache lock).
+	if (!cert_cache) {
+		if (acme) (void)hw_acme_client_enqueue(acme, name);
+		return 0;
+	}
+
+	hw_cached_cert *cc = NULL;
+	int rc = hw_cert_cache_get(cert_cache, name, &cc);
+	if (rc < 0) return 0; // transient Redis error or invalid SNI
+
+	now = hw_now_ms();
+	if (rc == 1 && cc) {
+		if (sni_cache) {
+			pthread_mutex_lock(&sni_cache->mu);
+			wt_sni_put_locked(sni_cache, name, cc, now + (uint64_t)sni_cache->ttl_s * 1000ULL);
+			pthread_mutex_unlock(&sni_cache->mu);
+		}
+		maybe_enqueue_acme_renewal(acme, name, cc);
+		if (held_out) *held_out = cc;
+		*chain = cc->chain;
+		*chain_len = cc->chain_len;
+		*key = cc->priv_key;
+		if (!held_out) hw_cached_cert_unref(cc);
+		return 1;
+	}
+
+	// Missing in Redis: negative-cache and enqueue non-blocking ACME issuance if enabled.
+	if (sni_cache) {
+		pthread_mutex_lock(&sni_cache->mu);
+		wt_sni_put_locked(sni_cache, name, NULL, now + (uint64_t)sni_cache->neg_ttl_s * 1000ULL);
+		pthread_mutex_unlock(&sni_cache->mu);
+	}
+	if (acme) (void)hw_acme_client_enqueue(acme, name);
+	return 0;
+}
+
 // The TLS layer asks once the ClientHello is read: the SNI as the client sent it, in any case and
 // with or without the root's dot.
 static int ww_cert_for(void *ud, const char *sni, const hw_der **chain, size_t *chain_len, const uint8_t **key) {
-	const wt_worker *ww = ud;
-	if (!sni || !ww->hosts) return 0;
-	char name[256];
-	size_t n = strlen(sni);
-	if (n > 0 && sni[n - 1] == '.') n--;
-	if (n == 0 || n >= sizeof(name)) return 0;
-	for (size_t i = 0; i < n; i++) name[i] = (char)tolower((unsigned char)sni[i]);
-	name[n] = '\0';
-	const wt_hcert *h = hosts_find(ww->hosts, name);
-	if (!h || !h->ok) return 0;
-	*chain = h->cert.chain;
-	*chain_len = h->cert.chain_len;
-	*key = h->cert.key;
-	return 1;
+	wt_worker *ww = (wt_worker *)ud;
+	if (!ww || !ww->w || !ww->w->server) return 0;
+	hw_server *srv = ww->w->server;
+	return wt_select_cert(srv->wt_sni_cache, srv->edge_cert_cache, srv->edge_acme, ww->hosts, sni, chain, chain_len,
+	                      key, &ww->held_sni_cert);
 }
 
 static wt_hcert *hcert_load(const char *dir, const char *file, const char *name, wt_file_id id) {
@@ -2191,6 +2449,10 @@ int wt_listener_init(hw_server *s) {
 			return -1;
 		}
 	}
+	if (s->edge_cert_cache && !s->wt_sni_cache) {
+		s->wt_sni_cache = hw_wt_sni_cache_new(1024, 300, 30);
+		if (!s->wt_sni_cache) return -1;
+	}
 	if (cfg->webtransport_cert[0]) {
 		char why[WT_WHY_LEN];
 		wt_files_stat(s, s->wt_files_seen);
@@ -2367,6 +2629,7 @@ void wt_worker_free(hw_worker *w) {
 	free(ww->pkt);
 	wt_cert_free(ww->cert);
 	wt_hosts_unref(ww->hosts);
+	hw_cached_cert_unref(ww->held_sni_cert);
 	free(ww);
 	w->wt = NULL;
 }

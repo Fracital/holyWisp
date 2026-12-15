@@ -134,6 +134,8 @@ typedef struct hw_nginx_redis_ssl {
 	char key_prefix[128];
 	char pubsub[128];
 	int acme;
+	char acme_directory[256];
+	char acme_email[128];
 } hw_nginx_redis_ssl;
 
 // First-class `wisp <path> { ... }` directive.

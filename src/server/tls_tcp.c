@@ -10,6 +10,8 @@
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 
+#include "acme_client.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -45,6 +47,7 @@ struct hw_tls_tcp_ctx {
 	SSL_CTX *client_ctx;
 	hw_cert_cache *cert_cache;
 	hw_redis *redis;
+	hw_acme_client *acme;
 	char redis_key_pattern[128];
 	size_t sni_cache_max;
 	uint32_t sni_cache_ttl_s;
@@ -594,6 +597,7 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&ctx->mu);
+	hw_acme_client *acme = ctx->acme;
 	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
 	if (e) {
 		if (e->expires_at_ms == 0 || now < e->expires_at_ms) {
@@ -602,6 +606,7 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 			SSL_CTX *hit = e->ssl_ctx;
 			if (hit) SSL_CTX_up_ref(hit);
 			pthread_mutex_unlock(&ctx->mu);
+			if (!hit && acme) (void)hw_acme_client_enqueue(acme, norm);
 			return hit;
 		}
 		sni_entry_remove_locked(ctx, e);
@@ -609,7 +614,10 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	pthread_mutex_unlock(&ctx->mu);
 
 	// Cache miss: query Redis / hw_cert_cache outside the mutex.
-	if (!ctx->redis && !ctx->cert_cache) return NULL;
+	if (!ctx->redis && !ctx->cert_cache) {
+		if (acme) (void)hw_acme_client_enqueue(acme, norm);
+		return NULL;
+	}
 
 	SSL_CTX *fetched = NULL;
 	int transient_err = 0;
@@ -641,6 +649,20 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	}
 
 	if (!fetched && transient_err) return NULL;
+
+	if (acme) {
+		if (!fetched) {
+			(void)hw_acme_client_enqueue(acme, norm);
+		} else {
+			const X509 *leaf = SSL_CTX_get0_certificate(fetched);
+			const ASN1_TIME *na = leaf ? X509_get0_notAfter(leaf) : NULL;
+			int days = 0, secs = 0;
+			if (na && ASN1_TIME_diff(&days, &secs, NULL, na) == 1) {
+				int64_t rem = (int64_t)days * 86400LL + (int64_t)secs;
+				if (rem <= HW_ACME_RENEW_WINDOW_S) (void)hw_acme_client_enqueue(acme, norm);
+			}
+		}
+	}
 
 	now = hw_now_ms();
 	uint64_t ttl_ms = (uint64_t)(fetched ? ctx->sni_cache_ttl_s : ctx->sni_neg_ttl_s) * 1000ULL;
@@ -698,6 +720,7 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 
 	ctx->cert_cache = cfg.cert_cache;
 	ctx->redis = cfg.redis;
+	ctx->acme = cfg.acme;
 	const char *pat = (cfg.redis_key_pattern && cfg.redis_key_pattern[0]) ? cfg.redis_key_pattern
 	                                                                      : "auto-ssl:%s:latest";
 	snprintf(ctx->redis_key_pattern, sizeof(ctx->redis_key_pattern), "%s", pat);
@@ -802,6 +825,13 @@ void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
 			if (e) sni_entry_remove_locked(ctx, e);
 		}
 	}
+	pthread_mutex_unlock(&ctx->mu);
+}
+
+void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme) {
+	if (!ctx) return;
+	pthread_mutex_lock(&ctx->mu);
+	ctx->acme = acme;
 	pthread_mutex_unlock(&ctx->mu);
 }
 
@@ -1055,6 +1085,11 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
 	(void)ctx;
 	(void)sni;
+}
+
+void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, struct hw_acme_client *acme) {
+	(void)ctx;
+	(void)acme;
 }
 
 hw_tls_tcp_conn *hw_tls_tcp_conn_new(hw_tls_tcp_ctx *ctx, int fd) {

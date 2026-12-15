@@ -28,10 +28,13 @@ typedef struct hw_edge_acme_forward {
 	uint16_t upstream_port;
 } hw_edge_acme_forward;
 
+typedef struct hw_acme_client hw_acme_client;
+
 typedef struct hw_edge_dispatcher {
 	hw_nginx_config *nginx_cfg;
 	hw_site_table *sites;
 	hw_cert_cache *cert_cache;
+	hw_acme_client *acme;
 	hw_byod_router *byod;
 	hw_cdn_cache *cdn;
 	hw_edge_acme_forward acme_forwards[HW_EDGE_MAX_ACME_FORWARDS];

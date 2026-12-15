@@ -2438,6 +2438,8 @@ static int http_process(hw_conn *c) {
 				mapped_host = "holyunb.locker";
 			} else if (strcmp(target, "abstract") == 0) {
 				mapped_host = "abstracteducation.loan";
+			} else if (strcmp(target, "splash") == 0) {
+				mapped_host = "splash.internal";
 			}
 			if (mapped_host) {
 				const hw_site *byod_site = hw_site_match_host(c->w->sites, mapped_host);

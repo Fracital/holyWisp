@@ -892,6 +892,10 @@ static int parse_redis_ssl_block(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_redis
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: redis_ssl acme expects on|off", lx->file, t.line);
 				return -1;
 			}
+		} else if (strcmp(t.val, "acme_directory") == 0 && argc >= 1) {
+			copy_str(out->acme_directory, sizeof(out->acme_directory), args[0]);
+		} else if (strcmp(t.val, "acme_email") == 0 && argc >= 1) {
+			copy_str(out->acme_email, sizeof(out->acme_email), args[0]);
 		}
 	}
 }
@@ -2661,6 +2665,10 @@ void hw_nginx_dump(const hw_nginx_config *cfg, FILE *out) {
 		if (cfg->redis_ssl.key_prefix[0]) fprintf(out, "    key_prefix \"%s\";\n", cfg->redis_ssl.key_prefix);
 		if (cfg->redis_ssl.pubsub[0]) fprintf(out, "    pubsub \"%s\";\n", cfg->redis_ssl.pubsub);
 		fprintf(out, "    acme %s;\n", cfg->redis_ssl.acme ? "on" : "off");
+		if (cfg->redis_ssl.acme_directory[0]) {
+			fprintf(out, "    acme_directory \"%s\";\n", cfg->redis_ssl.acme_directory);
+		}
+		if (cfg->redis_ssl.acme_email[0]) fprintf(out, "    acme_email \"%s\";\n", cfg->redis_ssl.acme_email);
 		fprintf(out, "}\n\n");
 	}
 

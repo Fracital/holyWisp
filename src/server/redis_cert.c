@@ -1473,6 +1473,30 @@ void hw_cert_cache_invalidate(hw_cert_cache *c, const char *sni) {
 	pthread_mutex_unlock(&c->mu);
 }
 
+int hw_cert_cache_publish_invalidation(hw_cert_cache *c, const char *sni) {
+	if (!c) return -1;
+	hw_cert_cache_invalidate(c, sni);
+	if (!c->cfg.invalidation_channel[0] || !c->redis) return 0;
+
+	char norm[256];
+	const char *msg = "*";
+	if (sni && strcmp(sni, "*") != 0) {
+		if (normalize_sni(sni, norm) != 0) return -1;
+		msg = norm;
+	}
+	const char *argv[3] = {"PUBLISH", c->cfg.invalidation_channel, msg};
+	hw_resp_value rep;
+	memset(&rep, 0, sizeof(rep));
+	if (hw_redis_cmd(c->redis, 3, argv, NULL, &rep) != 0) return -1;
+	int ok = (rep.type != HW_RESP_ERROR);
+	hw_resp_value_free(&rep);
+	return ok ? 0 : -1;
+}
+
+hw_redis *hw_cert_cache_redis(hw_cert_cache *c) {
+	return c ? c->redis : NULL;
+}
+
 size_t hw_cert_cache_size(hw_cert_cache *c) {
 	if (!c) return 0;
 	pthread_mutex_lock(&c->mu);

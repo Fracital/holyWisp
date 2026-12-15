@@ -15,12 +15,15 @@
 
 #include <sys/types.h>
 
+typedef struct hw_acme_client hw_acme_client;
+
 typedef struct hw_tls_tcp_config {
 	const char *cert_file;         // optional PEM cert chain for default SSL_CTX
 	const char *key_file;          // optional PEM private key for default SSL_CTX
 	const char *fallback_cn;       // CN for generated self-signed fallback (default "localhost")
 	hw_cert_cache *cert_cache;     // optional non-owning SNI cert cache (P-256)
 	hw_redis *redis;               // optional non-owning Redis client for raw auto-ssl PEM/JSON blobs
+	hw_acme_client *acme;          // optional non-owning ACME client for missing/expiring SNIs
 	const char *redis_key_pattern; // Redis key pattern (default "auto-ssl:%s:latest")
 	size_t sni_cache_max;          // max cached per-SNI SSL_CTX entries (default 1024)
 	uint32_t sni_cache_ttl_s;      // positive SNI SSL_CTX cache TTL in seconds (default 300)
@@ -52,6 +55,9 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 
 // Invalidate a cached SNI entry (or all entries if `sni` is NULL or "*").
 void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni);
+
+// Attach or detach a non-owning ACME client for non-blocking ClientHello issuance/renewal.
+void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme);
 
 #ifdef HW_HAVE_OPENSSL
 // Return the underlying default server SSL_CTX (non-owning).

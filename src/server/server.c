@@ -15,6 +15,7 @@
 #include "holywisp/webtransport.h"
 #include "holywisp/wisp.h"
 
+#include "acme_client.h"
 #include "byod_router.h"
 #include "config.h"
 #include "edge_dispatch.h"
@@ -1539,6 +1540,7 @@ static void server_reload_tick(hw_server *s) {
 	if (next_sites) {
 		hw_site_table_unref(s->sites_cur);
 		s->sites_cur = next_sites;
+		if (s->edge_acme) hw_acme_client_set_sites(s->edge_acme, next_sites);
 	}
 	if (next_ups) {
 		hw_upstream_table_unref(s->upstreams_cur);
@@ -1729,6 +1731,10 @@ static int build_limiters(hw_server *s) {
 	return 0;
 }
 
+static void acme_invalidate_wt_cb(void *ud, const char *domain) {
+	hw_wt_sni_cache_invalidate((hw_wt_sni_cache *)ud, domain);
+}
+
 hw_server *hw_server_new(const hw_server_config *cfg) {
 	char err[256];
 	if (hw_server_config_validate(cfg, err, sizeof(err)) != 0) {
@@ -1775,6 +1781,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	server_memory_fit(s);
 	if (build_limiters(s) != 0) goto fail;
 	if (policy_init(s) != 0) goto fail;
+	int acme_enabled = 0;
+	char acme_dir[256] = {0};
+	char acme_email[128] = {0};
 	if (cfg->nginx_config[0]) {
 		char nerr[512];
 		hw_nginx_config *nc = hw_nginx_config_load_file(cfg->nginx_config, nerr, sizeof(nerr));
@@ -1794,29 +1803,44 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			hw_upstream_table_unref(s->upstreams_cur);
 			s->upstreams_cur = hw_upstream_table_ref(nc->upstreams);
 		}
-		if (nc->redis_ssl.enabled && nc->redis_ssl.url[0]) {
+		const hw_nginx_redis_ssl *rssl = nc->redis_ssl.enabled ? &nc->redis_ssl : NULL;
+		if (!rssl) {
+			for (int si = 0; si < nc->server_count; si++) {
+				if (nc->servers[si].redis_ssl.enabled) {
+					rssl = &nc->servers[si].redis_ssl;
+					break;
+				}
+			}
+		}
+		if (rssl && rssl->enabled && rssl->url[0]) {
 			hw_cert_cache_config cc;
 			hw_cert_cache_config_defaults(&cc);
-			snprintf(cc.redis.url, sizeof(cc.redis.url), "%s", nc->redis_ssl.url);
-			if (nc->redis_ssl.key_prefix[0]) {
+			snprintf(cc.redis.url, sizeof(cc.redis.url), "%s", rssl->url);
+			if (rssl->key_prefix[0]) {
 				snprintf(cc.key_pattern, sizeof(cc.key_pattern), "%.*s%%s:latest", (int)(sizeof(cc.key_pattern) - 12),
-				         nc->redis_ssl.key_prefix);
+				         rssl->key_prefix);
 				snprintf(cc.acme_key_pattern, sizeof(cc.acme_key_pattern), "%.*schallenge:%%s",
-				         (int)(sizeof(cc.acme_key_pattern) - 15), nc->redis_ssl.key_prefix);
+				         (int)(sizeof(cc.acme_key_pattern) - 15), rssl->key_prefix);
 			}
-			if (nc->redis_ssl.pubsub[0]) {
-				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", nc->redis_ssl.pubsub);
+			snprintf(cc.fallback_key_pattern, sizeof(cc.fallback_key_pattern), "auto-ssl:%%s:latest");
+			if (rssl->pubsub[0]) {
+				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", rssl->pubsub);
 			}
 			s->edge_cert_cache = hw_cert_cache_new(&cc);
 			hw_redis_config rc;
 			hw_redis_config_defaults(&rc);
-			if (hw_redis_parse_url(nc->redis_ssl.url, &rc) == 0) {
+			if (hw_redis_parse_url(rssl->url, &rc) == 0) {
 				s->edge_redis = hw_redis_new(&rc);
 				if (s->edge_redis) {
 					hw_byod_config bcfg;
 					hw_byod_config_defaults(&bcfg);
 					s->edge_byod = hw_byod_router_new(s->edge_redis, &bcfg);
 				}
+			}
+			if (rssl->acme) {
+				acme_enabled = 1;
+				snprintf(acme_dir, sizeof(acme_dir), "%s", rssl->acme_directory);
+				snprintf(acme_email, sizeof(acme_email), "%s", rssl->acme_email);
 			}
 		}
 		hw_nginx_config_free(nc);
@@ -1956,6 +1980,27 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				goto fail;
 			}
 		}
+		if (acme_enabled && s->edge_cert_cache) {
+			hw_acme_config ac;
+			hw_acme_config_defaults(&ac);
+			if (acme_dir[0]) snprintf(ac.directory_url, sizeof(ac.directory_url), "%s", acme_dir);
+			if (acme_email[0]) snprintf(ac.contact_email, sizeof(ac.contact_email), "%s", acme_email);
+			ac.cert_cache = s->edge_cert_cache;
+			ac.redis = s->edge_redis;
+			ac.sites = s->sites_cur;
+			ac.tls_ctx = s->edge_tls_ctx;
+			if (s->wt_sni_cache) {
+				ac.on_cert_ready = acme_invalidate_wt_cb;
+				ac.on_cert_ready_ud = s->wt_sni_cache;
+			}
+			s->edge_acme = hw_acme_client_new(&ac);
+			if (!s->edge_acme) {
+				HW_WARN("acme", "failed to initialize ACME v2 HTTP-01 client");
+			} else {
+				if (s->edge_disp) s->edge_disp->acme = s->edge_acme;
+				if (s->edge_tls_ctx) hw_tls_tcp_ctx_set_acme(s->edge_tls_ctx, s->edge_acme);
+			}
+		}
 		hw_tls_edge_bridge_config bc;
 		memset(&bc, 0, sizeof(bc));
 		snprintf(bc.bind_host, sizeof(bc.bind_host), "%.*s", (int)(sizeof(bc.bind_host) - 1), cfg->host);
@@ -1970,6 +2015,20 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			errno = EADDRINUSE;
 			goto fail;
 		}
+	} else if (acme_enabled && s->edge_cert_cache) {
+		hw_acme_config ac;
+		hw_acme_config_defaults(&ac);
+		if (acme_dir[0]) snprintf(ac.directory_url, sizeof(ac.directory_url), "%s", acme_dir);
+		if (acme_email[0]) snprintf(ac.contact_email, sizeof(ac.contact_email), "%s", acme_email);
+		ac.cert_cache = s->edge_cert_cache;
+		ac.redis = s->edge_redis;
+		ac.sites = s->sites_cur;
+		if (s->wt_sni_cache) {
+			ac.on_cert_ready = acme_invalidate_wt_cb;
+			ac.on_cert_ready_ud = s->wt_sni_cache;
+		}
+		s->edge_acme = hw_acme_client_new(&ac);
+		if (!s->edge_acme) HW_WARN("acme", "failed to initialize ACME v2 HTTP-01 client");
 	}
 	if (cfg->stream_sni_port > 0) {
 		hw_stream_sni_config sc;
@@ -2030,6 +2089,16 @@ fail: {
 	hw_budget_free(s->queue_budget);
 	hw_budget_free(s->udp_buffer_budget);
 	hw_reputation_free(s->reputation);
+	hw_stream_sni_stop(s->edge_stream_sni);
+	hw_tls_edge_bridge_stop(s->edge_bridge);
+	hw_acme_client_free(s->edge_acme);
+	hw_wt_sni_cache_free(s->wt_sni_cache);
+	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
+	free(s->edge_disp);
+	hw_cdn_cache_free(s->edge_cdn);
+	hw_byod_router_free(s->edge_byod);
+	hw_redis_free(s->edge_redis);
+	hw_cert_cache_free(s->edge_cert_cache);
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
 	hw_upstream_table_unref(s->upstreams_cur);
@@ -2161,17 +2230,19 @@ void hw_server_free(hw_server *s) {
 	free(s->warp_given);
 	wt_cert_free(s->wt_cert_cur);
 	wt_hosts_unref(s->wt_hosts_cur);
-	policy_unref(s->policy_cur);
-	hw_site_table_unref(s->sites_cur);
-	hw_upstream_table_unref(s->upstreams_cur);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_tls_edge_bridge_stop(s->edge_bridge);
+	hw_acme_client_free(s->edge_acme);
+	hw_wt_sni_cache_free(s->wt_sni_cache);
 	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
 	free(s->edge_disp);
 	hw_cdn_cache_free(s->edge_cdn);
 	hw_byod_router_free(s->edge_byod);
 	hw_redis_free(s->edge_redis);
 	hw_cert_cache_free(s->edge_cert_cache);
+	policy_unref(s->policy_cur);
+	hw_site_table_unref(s->sites_cur);
+	hw_upstream_table_unref(s->upstreams_cur);
 	free(s->webclient_page);
 	free(s->workers);
 	free(s);

@@ -200,6 +200,7 @@ add_library(holywisp-server STATIC
   src/apps/powermouse.c
   src/apps/stomp.c
   src/apps/wispbaby.c
+  src/server/acme_client.c
   src/server/app_registry.c
   src/server/app_pools.c
   src/server/asset_cache.c
@@ -362,6 +363,8 @@ if(HW_BUILD_TESTS)
   hw_test(test_reviq_cf)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
+    hw_test(test_acme_client)
+    hw_test(test_quic_redis_sni)
   endif()
   # Loads the shipped configs, which live at the repo root.
   set_tests_properties(test_config PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
