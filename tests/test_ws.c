@@ -220,8 +220,9 @@ static void test_http_header_table(void) {
 	// A value that does not fit is kept cut, and says so: its end, where the proxy appended the
 	// real address, is not there.
 	o = (size_t)snprintf(head, sizeof(head), "GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, ");
-	memset(head + o, 'a', 502);
-	o += 502;
+	size_t pad = sizeof(r.headers[0].value) - 10;
+	memset(head + o, 'a', pad);
+	o += pad;
 	o += (size_t)snprintf(head + o, sizeof(head) - o, ", 203.0.113.9\r\nX-Forwarded-For: 10.0.0.1\r\n\r\n");
 	CHECK_EQ(parse(head, &r), (int)o);
 	CHECK_EQ(hw_http_header_all(&r, "X-Forwarded-For", values, 4, &cut), 2);
