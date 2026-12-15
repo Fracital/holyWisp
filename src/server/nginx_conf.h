@@ -250,6 +250,8 @@ typedef struct hw_nginx_server {
 	int use_count;
 	hw_nginx_krunk_raw_udp krunk_raw_udp;
 	int coop_coep;
+	int cors_enabled;
+	char cors_origin[128];
 	int safari_compat;
 	unsigned lua_hooks;
 } hw_nginx_server;

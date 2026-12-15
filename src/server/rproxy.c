@@ -792,31 +792,35 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					if (pr < 0) {
 						return rproxy_retry_or_fail(rp, 0);
 					}
-					// Normalize upstream response headers: strip Server/X-Powered-By, merge Vary, dedup singletons.
+					// Splice site security/CORS headers before normalization so singletons like
+					// Access-Control-Allow-Origin are deduplicated (last-writer-wins) and never duplicated.
+					uint8_t combined_head[RPROXY_MAX_RESP_HEAD];
+					const uint8_t *raw_ptr = hw_buf_head(&rp->head_buf);
+					size_t raw_len = end;
+					if (pr == 0 && !rp->upgraded && rp->extra_resp_headers && rp->extra_resp_headers[0] && end >= 2 &&
+					    raw_ptr[end - 2] == '\r' && raw_ptr[end - 1] == '\n') {
+						size_t elen = strlen(rp->extra_resp_headers);
+						if (end + elen <= sizeof(combined_head)) {
+							memcpy(combined_head, raw_ptr, end - 2);
+							memcpy(combined_head + (end - 2), rp->extra_resp_headers, elen);
+							combined_head[end - 2 + elen] = '\r';
+							combined_head[end - 1 + elen] = '\n';
+							raw_ptr = combined_head;
+							raw_len = end + elen;
+						}
+					}
 					uint8_t norm_head[RPROXY_MAX_RESP_HEAD];
 					size_t norm_len = 0;
-					const uint8_t *emit_ptr = hw_buf_head(&rp->head_buf);
-					size_t emit_len = end;
+					const uint8_t *emit_ptr = raw_ptr;
+					size_t emit_len = raw_len;
 					if (pr == 0 && !rp->upgraded &&
-					    hw_hdr_normalize_http1_head(hw_buf_head(&rp->head_buf), end, norm_head, sizeof(norm_head),
-					                                &norm_len) == 0) {
+					    hw_hdr_normalize_http1_head(raw_ptr, raw_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
 						emit_ptr = norm_head;
 						emit_len = norm_len;
 					}
-					if (pr == 0 && !rp->upgraded && rp->extra_resp_headers && rp->extra_resp_headers[0] &&
-					    emit_len >= 2 && emit_ptr[emit_len - 2] == '\r' && emit_ptr[emit_len - 1] == '\n') {
-						// Splice site security/CORS headers (COOP, COEP, CORP, ACAO) right before final CRLF.
-						if (hw_buf_append(&rp->u2c, emit_ptr, emit_len - 2) != 0 ||
-						    hw_buf_append(&rp->u2c, rp->extra_resp_headers, strlen(rp->extra_resp_headers)) != 0 ||
-						    hw_buf_append(&rp->u2c, "\r\n", 2) != 0) {
-							rproxy_finish(rp, HW_ERR_NOMEM);
-							return 1;
-						}
-					} else {
-						if (hw_buf_append(&rp->u2c, emit_ptr, emit_len) != 0) {
-							rproxy_finish(rp, HW_ERR_NOMEM);
-							return 1;
-						}
+					if (hw_buf_append(&rp->u2c, emit_ptr, emit_len) != 0) {
+						rproxy_finish(rp, HW_ERR_NOMEM);
+						return 1;
 					}
 					hw_buf_consume(&rp->head_buf, end);
 					rp->head_scanned = 0;

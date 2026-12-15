@@ -1687,6 +1687,18 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: coop_coep expects on|off", lx->file, t.line);
 				return -1;
 			}
+		} else if (strcmp(t.val, "cors") == 0 && argc >= 1) {
+			int on = 0;
+			if (parse_on_off(args[0], &on) == 0) {
+				srv->cors_enabled = on;
+				if (on)
+					copy_str(srv->cors_origin, sizeof(srv->cors_origin), "*");
+				else
+					srv->cors_origin[0] = '\0';
+			} else {
+				srv->cors_enabled = 1;
+				copy_str(srv->cors_origin, sizeof(srv->cors_origin), args[0]);
+			}
 		} else if (strcmp(t.val, "safari_compat") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &srv->safari_compat) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: safari_compat expects on|off", lx->file, t.line);
@@ -2156,6 +2168,12 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		if (srv->coop_coep) {
 			snprintf(site->coop, sizeof(site->coop), "same-origin");
 			snprintf(site->coep, sizeof(site->coep), "require-corp");
+		}
+		// Simple CORS toggle (`cors on;` or `cors <origin>;`)
+		if (srv->cors_enabled && srv->cors_origin[0]) {
+			copy_str(site->cors_origin, sizeof(site->cors_origin), srv->cors_origin);
+			copy_str(site->cors_methods, sizeof(site->cors_methods), "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+			copy_str(site->cors_headers, sizeof(site->cors_headers), "*");
 		}
 
 		// Apply http-level then server-level add_header rules.
