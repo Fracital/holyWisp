@@ -249,10 +249,21 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (strcmp(req->path, "/where") == 0) {
 		atomic_fetch_add(&st->http_requests, 1);
 		add_hdr(resp, "Cache-Control: no-store");
-		char site_esc[128];
+		const char *addr_env = getenv("WISPBABY_ADDR");
+		const char *host_env = getenv("WISPBABY_HOST");
+		const char *city_env = getenv("WISPBABY_CITY");
+		const char *cc_env = getenv("WISPBABY_COUNTRY");
+		char site_esc[128], addr_esc[128], host_esc[128], city_esc[128], cc_esc[32];
 		json_escape(st->site, site_esc, sizeof(site_esc));
-		char json[256];
-		snprintf(json, sizeof(json), "{\"site\":\"%s\",\"engine\":\"holywisp-c11\"}\n", site_esc);
+		json_escape((addr_env && *addr_env) ? addr_env : "127.0.0.1", addr_esc, sizeof(addr_esc));
+		json_escape((host_env && *host_env) ? host_env : "wisp.baby", host_esc, sizeof(host_esc));
+		json_escape((city_env && *city_env) ? city_env : "Ashburn", city_esc, sizeof(city_esc));
+		json_escape((cc_env && *cc_env) ? cc_env : "US", cc_esc, sizeof(cc_esc));
+		char json[512];
+		snprintf(json, sizeof(json),
+		         "{\"site\":\"%s\",\"host\":\"%s\",\"addr\":\"%s\",\"city\":\"%s\","
+		         "\"country\":\"%s\",\"engine\":\"holywisp-c11\"}\n",
+		         site_esc, host_esc, addr_esc, city_esc, cc_esc);
 		hw_app_http_resp_set_json(resp, 200, json);
 		return 1;
 	}
@@ -280,6 +291,49 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		add_hdr(resp, "Cache-Control: no-store");
 		resp->status = 204;
 		resp->content_type[0] = '\0';
+		return 1;
+	}
+
+	if (strncmp(req->path, "/speedtest/range/", 17) == 0) {
+		atomic_fetch_add(&st->http_requests, 1);
+		add_hdr(resp, "Cache-Control: no-store");
+		if (strcmp(req->method, "POST") == 0) {
+			atomic_fetch_add(&st->speedtest_up_bytes, req->body_len);
+			wb_you_record(st, req->client_ip, req->body_len, 0);
+			hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
+			return 1;
+		}
+		const char *spec = req->path + 17;
+		unsigned long long a = 0, b = 0;
+		size_t n = 65536;
+		const char *dash = strchr(spec, '-');
+		if (dash) {
+			a = strtoull(spec, NULL, 10);
+			b = strtoull(dash + 1, NULL, 10);
+			if (b >= a) n = (size_t)(b - a + 1);
+		}
+		if (n < 1) n = 1;
+		if (n > 16U * 1024U * 1024U) n = 16U * 1024U * 1024U;
+		uint8_t *buf = malloc(n);
+		if (!buf) {
+			hw_app_http_resp_set_json(resp, 503, "{\"ok\":false}\n");
+			return 1;
+		}
+		uint64_t x = 0x9e3779b97f4a7c15ULL ^ (uint64_t)wb_now_sec(st);
+		size_t i = 0;
+		for (; i + 8 <= n; i += 8) {
+			x ^= x << 13;
+			x ^= x >> 7;
+			x ^= x << 17;
+			memcpy(buf + i, &x, 8);
+		}
+		for (; i < n; i++) buf[i] = (uint8_t)(x >> ((i & 7u) * 8u));
+		resp->status = 200;
+		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+		hw_app_http_resp_set_body(resp, buf, n);
+		free(buf);
+		atomic_fetch_add(&st->speedtest_down_bytes, n);
+		wb_you_record(st, req->client_ip, n, 0);
 		return 1;
 	}
 
