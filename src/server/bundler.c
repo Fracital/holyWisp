@@ -9,6 +9,7 @@
 
 #include "dev_hmr.h"
 #include "site.h"
+#include "tsx.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -498,7 +499,8 @@ static int should_skip_name(const char *name) {
 
 static int should_hash_file(const char *rel) {
 	if (strcmp(rel, "sw.js") == 0 || strstr(rel, "/sw.js") != NULL) return 0;
-	return has_ext(rel, ".js") || has_ext(rel, ".mjs") || has_ext(rel, ".css") || has_ext(rel, ".wasm");
+	return has_ext(rel, ".js") || has_ext(rel, ".mjs") || has_ext(rel, ".jsx") || has_ext(rel, ".ts") ||
+	       has_ext(rel, ".tsx") || has_ext(rel, ".css") || has_ext(rel, ".wasm");
 }
 
 static void sha256_hex(const uint8_t *data, size_t len, char out65[65]) {
@@ -592,21 +594,62 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 
 		uint8_t *final_buf = raw;
 		size_t final_len = raw_len;
+		uint8_t *xform_buf = NULL;
 		uint8_t *min_buf = NULL;
-		if (opts->minify && (has_ext(rel, ".css") || has_ext(rel, ".js") || has_ext(rel, ".mjs") ||
+		int emit_as_js = 0;
+
+		int is_tsx = has_ext(rel, ".tsx");
+		int is_jsx = has_ext(rel, ".jsx");
+		int is_ts = has_ext(rel, ".ts") && !has_ext(rel, ".d.ts");
+		int is_css_mod = has_ext(rel, ".module.css");
+
+		if (is_tsx || is_jsx || is_ts) {
+			hw_tsx_opts topts;
+			hw_tsx_opts_defaults(&topts);
+			topts.is_ts = (is_tsx || is_ts) ? 1 : 0;
+			topts.is_jsx = (is_tsx || is_jsx) ? 1 : 0;
+			topts.dev_mode = 0;
+			topts.filename = rel;
+			char *js_out = NULL;
+			size_t js_len = 0;
+			char terr[256] = "";
+			if (hw_tsx_transform((const char *)raw, raw_len, &topts, &js_out, &js_len, terr, sizeof(terr)) == 0 &&
+			    js_out) {
+				xform_buf = (uint8_t *)js_out;
+				final_buf = xform_buf;
+				final_len = js_len;
+				emit_as_js = 1;
+			}
+		} else if (is_css_mod) {
+			char *scoped_css = NULL;
+			size_t scoped_css_len = 0;
+			char *js_out = NULL;
+			size_t js_len = 0;
+			if (hw_css_module_compile(rel, (const char *)raw, raw_len, &scoped_css, &scoped_css_len, &js_out,
+			                          &js_len) == 0 &&
+			    js_out) {
+				free(scoped_css);
+				xform_buf = (uint8_t *)js_out;
+				final_buf = xform_buf;
+				final_len = js_len;
+				emit_as_js = 1;
+			}
+		}
+
+		if (opts->minify && (emit_as_js || has_ext(rel, ".css") || has_ext(rel, ".js") || has_ext(rel, ".mjs") ||
 		                     has_ext(rel, ".cjs") || has_ext(rel, ".html") || has_ext(rel, ".htm"))) {
-			min_buf = calloc(raw_len + 16, 1);
+			min_buf = calloc(final_len + 16, 1);
 			if (min_buf) {
 				size_t ml = 0;
 				int mrc = -1;
-				if (has_ext(rel, ".css")) {
-					mrc = hw_minify_css(raw, raw_len, min_buf, raw_len + 16, &ml);
-				} else if (has_ext(rel, ".html") || has_ext(rel, ".htm")) {
-					mrc = hw_minify_html(raw, raw_len, min_buf, raw_len + 16, &ml);
+				if (!emit_as_js && has_ext(rel, ".css")) {
+					mrc = hw_minify_css(final_buf, final_len, min_buf, final_len + 16, &ml);
+				} else if (!emit_as_js && (has_ext(rel, ".html") || has_ext(rel, ".htm"))) {
+					mrc = hw_minify_html(final_buf, final_len, min_buf, final_len + 16, &ml);
 				} else {
-					mrc = hw_minify_js(raw, raw_len, min_buf, raw_len + 16, &ml);
+					mrc = hw_minify_js(final_buf, final_len, min_buf, final_len + 16, &ml);
 				}
-				if (mrc == 0 && ml <= raw_len) {
+				if (mrc == 0 && ml <= final_len) {
 					final_buf = min_buf;
 					final_len = ml;
 				}
@@ -621,9 +664,24 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 		if (opts->hash_assets && should_hash_file(rel)) {
 			const char *dot = strrchr(rel, '.');
 			size_t stem = dot ? (size_t)(dot - rel) : strlen(rel);
-			snprintf(e->hashed, sizeof(e->hashed), "%.*s.%.8s%s", (int)stem, rel, e->sha256_hex, dot ? dot : "");
+			const char *out_ext = emit_as_js ? ".js" : (dot ? dot : "");
+			if (is_css_mod) {
+				snprintf(e->hashed, sizeof(e->hashed), "%.*s.%.8s.js", (int)(sizeof(e->hashed) - 16), rel,
+				         e->sha256_hex);
+			} else {
+				snprintf(e->hashed, sizeof(e->hashed), "%.*s.%.8s%s", (int)stem, rel, e->sha256_hex, out_ext);
+			}
 			e->is_hashed = 1;
 			res->files_hashed++;
+		} else if (emit_as_js) {
+			if (is_css_mod) {
+				snprintf(e->hashed, sizeof(e->hashed), "%.*s.js", (int)(sizeof(e->hashed) - 4), rel);
+			} else {
+				const char *dot = strrchr(rel, '.');
+				size_t stem = dot ? (size_t)(dot - rel) : strlen(rel);
+				snprintf(e->hashed, sizeof(e->hashed), "%.*s.js", (int)stem, rel);
+			}
+			e->is_hashed = 1;
 		} else {
 			memcpy(e->hashed, rel, (size_t)rn + 1);
 		}
@@ -636,6 +694,7 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 		res->bytes_in += raw_len;
 		res->bytes_out += final_len;
 		free(min_buf);
+		free(xform_buf);
 		free(raw);
 	}
 	closedir(d);
@@ -695,6 +754,16 @@ static int resolve_rel_path(const char *base_dir, const char *spec, char *out, s
 static const bundle_map_entry *find_hashed_entry(const bundle_map_entry *entries, size_t count, const char *rel) {
 	for (size_t i = 0; i < count; i++) {
 		if (entries[i].is_hashed && strcmp(entries[i].orig, rel) == 0) return &entries[i];
+	}
+	// Extensionless TypeScript/React import fallback (e.g. `./App` -> `App.tsx`, `App.ts`, `App.jsx`, `App.js`)
+	static const char *const exts[] = {".tsx", ".ts", ".jsx", ".js", ".mjs"};
+	for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
+		char cand[600];
+		int n = snprintf(cand, sizeof(cand), "%s%s", rel, exts[k]);
+		if (n <= 0 || (size_t)n >= sizeof(cand)) continue;
+		for (size_t i = 0; i < count; i++) {
+			if (entries[i].is_hashed && strcmp(entries[i].orig, cand) == 0) return &entries[i];
+		}
 	}
 	return NULL;
 }

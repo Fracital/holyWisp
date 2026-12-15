@@ -205,6 +205,7 @@ add_library(holywisp-server STATIC
   src/server/auth.c
   src/server/bake.c
   src/server/bundler.c
+  src/server/tsx.c
   src/server/byod_router.c
   src/server/cdn_cache.c
   src/server/cf_ips.c
