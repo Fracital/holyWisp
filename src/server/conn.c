@@ -18,6 +18,7 @@
 #include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
+#include "knet_bridge.h"
 #include "rproxy.h"
 #include "site.h"
 
@@ -232,6 +233,17 @@ void conn_close(hw_conn *c) {
 	if (c->rproxy) {
 		hw_rproxy_free(c->rproxy);
 		c->rproxy = NULL;
+	}
+	if (c->knet_raw) {
+		if (c->knet_raw->udp_fd >= 0) hw_loop_forget_fd(c->w->loop, c->knet_raw->udp_fd);
+		hw_knet_raw_session_free(c->knet_raw);
+		free(c->knet_raw);
+		c->knet_raw = NULL;
+	}
+	if (c->knet_br) {
+		hw_knet_bridge_free(c->knet_br);
+		free(c->knet_br);
+		c->knet_br = NULL;
 	}
 	if (c->fd >= 0) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
@@ -1920,6 +1932,24 @@ static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
 	conn_close(c);
 }
 
+static void knet_raw_udp_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+	(void)loop;
+	(void)fd;
+	(void)events;
+	hw_conn *c = ud;
+	if (!c || c->closing || !c->knet_raw) return;
+	uint8_t pkt[65536];
+	int sent_any = 0;
+	for (int i = 0; i < 64 && !c->closing; i++) {
+		ssize_t n = hw_knet_raw_recv_server_datagram(c->knet_raw, pkt, sizeof(pkt));
+		if (n <= 0) break;
+		c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
+		if (conn_send_packet(c, pkt, (size_t)n) != 0) return;
+		sent_any = 1;
+	}
+	if (sent_any && !c->closing && !c->write_armed) conn_flush(c);
+}
+
 static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_site_route *route,
                               const char *sec_hdrs) {
 	if (resolve_real_ip(c, req) != 0) {
@@ -2009,7 +2039,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		             sec_hdrs, body, strlen(body));
 		return;
 	}
-	if (route && route->action == HW_ACTION_WISP) {
+	if (route && (route->action == HW_ACTION_WISP || route->action == HW_ACTION_KRUNK_RAW_UDP)) {
 		http_reply_x(c, 426, "Upgrade Required", "text/plain; charset=utf-8", sec_hdrs, "websocket upgrade required\n",
 		             27);
 		return;
@@ -2270,6 +2300,75 @@ static int http_process(hw_conn *c) {
 	if (route && route->action == HW_ACTION_PROXY) {
 		conn_start_rproxy(c, &req, route, NULL);
 		return 0;
+	}
+
+	if (route && route->action == HW_ACTION_KRUNK_RAW_UDP) {
+		uint16_t target_port = 0;
+		if (hw_knet_parse_port_query(req.path, &target_port) != 0 || target_port < route->raw_port_lo ||
+		    target_port > route->raw_port_hi) {
+			http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "port not allowed\n");
+			return 0;
+		}
+		hw_knet_bridge *br = calloc(1, sizeof(*br));
+		hw_knet_raw_session *rs = calloc(1, sizeof(*rs));
+		if (!br || !rs) {
+			free(br);
+			free(rs);
+			http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "out of memory\n");
+			return 0;
+		}
+		hw_knet_bridge_init(br);
+		hw_knet_bridge_allow_range(br, route->raw_port_lo, route->raw_port_hi);
+		if (hw_knet_raw_session_init(rs, br, route->target, target_port, c->ip, (uint64_t)(uintptr_t)c) != 0) {
+			hw_knet_bridge_free(br);
+			free(br);
+			free(rs);
+			http_reply(c, 502, "Bad Gateway", "text/plain; charset=utf-8", "udp backend unavailable\n");
+			return 0;
+		}
+		if (hw_loop_add_fd(c->w->loop, rs->udp_fd, HW_EV_READ, knet_raw_udp_cb, c) != 0) {
+			hw_knet_raw_session_free(rs);
+			hw_knet_bridge_free(br);
+			free(br);
+			free(rs);
+			http_reply(c, 502, "Bad Gateway", "text/plain; charset=utf-8", "loop attach failed\n");
+			return 0;
+		}
+		char accept[HW_WS_ACCEPT_LEN + 1];
+		hw_ws_accept_key(req.ws_key, accept);
+		char head[512];
+		int n = snprintf(head, sizeof(head),
+		                 "HTTP/1.1 101 Switching Protocols\r\n"
+		                 "Upgrade: websocket\r\n"
+		                 "Connection: Upgrade\r\n"
+		                 "Sec-WebSocket-Accept: %s\r\n"
+		                 "\r\n",
+		                 accept);
+		if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+			hw_loop_forget_fd(c->w->loop, rs->udp_fd);
+			hw_knet_raw_session_free(rs);
+			hw_knet_bridge_free(br);
+			free(br);
+			free(rs);
+			conn_close(c);
+			return 0;
+		}
+		c->knet_br = br;
+		c->knet_raw = rs;
+		c->knet_raw_mode = 1;
+		c->state = CONN_WS;
+		c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+		c->handshake_done = 1;
+		if (c->handshake_timer) {
+			hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+			c->handshake_timer = NULL;
+		}
+		c->ws_counted = 1;
+		atomic_fetch_add(&srv->ws_connections_total, 1);
+		atomic_fetch_add(&srv->ws_connections_active, 1);
+		HW_DEBUG("conn", "%s (%s): websocket krunk_raw_udp -> %s:%u", c->peer, c->ip, route->target,
+		         (unsigned)target_port);
+		return !c->closing;
 	}
 
 	// Wisp v2 is opted into by offering any Sec-WebSocket-Protocol at all, not a fixed name: the
@@ -2716,6 +2815,11 @@ void conn_arrive(hw_worker *w, hw_conn *c) {
 }
 
 static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
+	if (c->knet_raw_mode && c->knet_raw) {
+		c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
+		(void)hw_knet_raw_on_client_datagram(c->knet_raw, data, len);
+		return;
+	}
 	hw_wisp_packet p;
 	if (hw_wisp_parse(data, len, &p) != 0) return; // runt packet: ignored, like other servers do
 

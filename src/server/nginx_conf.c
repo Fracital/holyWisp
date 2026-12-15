@@ -2171,9 +2171,19 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 
-		// Compile locations into ordered hw_site_route entries: exact first, then longest prefix.
+		// Compile locations into ordered hw_site_route entries: exact first, then krunk_raw_udp, then longest prefix.
 		for (int j = 0; j < srv->location_count; j++) {
 			if (srv->locations[j].match == HW_LOC_EXACT) compile_location_to_route(site, &srv->locations[j]);
+		}
+		if (srv->krunk_raw_udp.enabled && site->route_count < HW_SITE_MAX_ROUTES) {
+			hw_site_route *rt = &site->routes[site->route_count++];
+			memset(rt, 0, sizeof(*rt));
+			rt->match = HW_ROUTE_PREFIX;
+			rt->action = HW_ACTION_KRUNK_RAW_UDP;
+			copy_str(rt->pattern, sizeof(rt->pattern), srv->krunk_raw_udp.path);
+			copy_str(rt->target, sizeof(rt->target), srv->krunk_raw_udp.host);
+			rt->raw_port_lo = srv->krunk_raw_udp.port_lo;
+			rt->raw_port_hi = srv->krunk_raw_udp.port_hi;
 		}
 		// Prefix / ^~ locations sorted longest-pattern-first.
 		int used[256];

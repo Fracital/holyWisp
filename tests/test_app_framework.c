@@ -2,6 +2,7 @@
  * tests/test_app_framework.c - Unit tests for the one-line App Integration ABI & registry.
  */
 #include "holywisp/app.h"
+#include "holywisp/sha256.h"
 
 #include "test.h"
 
@@ -118,8 +119,193 @@ static void test_app_register_and_dispatch(void) {
 	hw_app_registry_free(reg);
 }
 
+extern const hw_app_module *hw_app_powermouse_v1(void);
+
+static void test_powermouse_builtin_module(void) {
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "wss://wisp.baby/";
+
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_powermouse_v1(), &host, err, sizeof(err)), 0);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/config.js";
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "BROWSER_CONFIG") != NULL, "config.js body");
+	CHECK(strstr((const char *)resp.body, "wss://wisp.baby/") != NULL, "relay url injected");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/status";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "holywisp-c11") != NULL, "status engine");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/tor";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"state\":\"client\"") != NULL, "tor state");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/commits";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"commits\":[]") != NULL, "empty commits fallback");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+}
+
+extern const hw_app_module *hw_app_estrogen_gate_v1(void);
+
+static int test_eg_has_pow(const char *ray_id, const char *nonce, uint64_t counter, int difficulty) {
+	char msg[128];
+	int n = snprintf(msg, sizeof(msg), "%s:%s:%llu", ray_id, nonce, (unsigned long long)counter);
+	uint8_t digest[HW_SHA256_LEN];
+	hw_sha256(msg, (size_t)n, digest);
+	int full = difficulty / 8;
+	int rem = difficulty % 8;
+	for (int i = 0; i < full; i++) {
+		if (digest[i] != 0) return 0;
+	}
+	if (rem > 0) {
+		uint8_t mask = (uint8_t)(0xffu << (8 - rem));
+		if ((digest[full] & mask) != 0) return 0;
+	}
+	return 1;
+}
+
+static void test_estrogen_gate_builtin_module(void) {
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "0123456789abcdef0123456789abcdef";
+
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_estrogen_gate_v1(), &host, err, sizeof(err)), 0);
+
+	// 1. Exempt path passes through.
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/health";
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
+	// 2. Blocked bot UA gets 403 Access denied.
+	const hw_app_header bot_hdrs[] = {{"User-Agent", "curl/8.5.0"}};
+	req.path = "/";
+	req.headers = bot_hdrs;
+	req.header_count = 1;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	CHECK(strstr((const char *)resp.body, "Access denied") != NULL, "bot denied");
+	hw_app_http_resp_free(&resp);
+
+	// 3. Normal browser UA receives signed PoW challenge.
+	const char *ua_str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+	const hw_app_header ua_hdrs[] = {{"User-Agent", ua_str}};
+	req.headers = ua_hdrs;
+	req.header_count = 1;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	const char *chal = strstr((const char *)resp.body, "window.__EG_CHAL=");
+	CHECK(chal != NULL, "challenge script emitted");
+
+	char ray_id[32] = "", nonce[32] = "", sig[128] = "";
+	int difficulty = 0;
+	long long issued_at = 0, expires_at = 0;
+	int parsed = sscanf(chal,
+	                    "window.__EG_CHAL={rayId:\"%31[^\"]\",nonce:\"%31[^\"]\",difficulty:%d,"
+	                    "issuedAt:%lld,expiresAt:%lld,signature:\"%127[^\"]\"",
+	                    ray_id, nonce, &difficulty, &issued_at, &expires_at, sig);
+	CHECK_EQ(parsed, 6);
+	hw_app_http_resp_free(&resp);
+
+	// 4. Solve PoW and POST /__estrogen_fw/verify -> 200 + Set-Cookie.
+	uint64_t counter = 0;
+	while (!test_eg_has_pow(ray_id, nonce, counter, difficulty)) {
+		counter++;
+	}
+	char vbody[512];
+	int vlen = snprintf(vbody, sizeof(vbody),
+	                    "{\"rayId\":\"%s\",\"nonce\":\"%s\",\"counter\":%llu,\"difficulty\":%d,"
+	                    "\"issuedAt\":%lld,\"expiresAt\":%lld,\"signature\":\"%s\","
+	                    "\"verdict\":\"human\",\"score\":5,\"trusted\":true}",
+	                    ray_id, nonce, (unsigned long long)counter, difficulty, issued_at, expires_at, sig);
+	req.method = "POST";
+	req.path = "/__estrogen_fw/verify";
+	req.body = (const uint8_t *)vbody;
+	req.body_len = (size_t)vlen;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"ok\":true") != NULL, "verify ok");
+
+	char cookie_val[512] = "";
+	for (size_t i = 0; i < resp.extra_header_count; i++) {
+		if (strncmp(resp.extra_headers[i], "Set-Cookie: ", 12) == 0) {
+			const char *p = resp.extra_headers[i] + 12;
+			const char *semi = strchr(p, ';');
+			size_t clen = semi ? (size_t)(semi - p) : strlen(p);
+			if (clen < sizeof(cookie_val)) {
+				memcpy(cookie_val, p, clen);
+				cookie_val[clen] = '\0';
+			}
+		}
+	}
+	CHECK(strncmp(cookie_val, "__estrogen_fw=", 14) == 0, "clearance cookie issued");
+	hw_app_http_resp_free(&resp);
+
+	// 5. Replaying the same nonce is rejected with 403.
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	CHECK(strstr((const char *)resp.body, "replayed") != NULL, "replay rejected");
+	hw_app_http_resp_free(&resp);
+
+	// 6. Valid clearance cookie with matching UA passes through (0).
+	const hw_app_header auth_hdrs[] = {{"User-Agent", ua_str}, {"Cookie", cookie_val}};
+	req.method = "GET";
+	req.path = "/";
+	req.body = NULL;
+	req.body_len = 0;
+	req.headers = auth_hdrs;
+	req.header_count = 2;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
+	// 7. Same cookie with mismatched UA is rejected (403).
+	const hw_app_header bad_hdrs[] = {{"User-Agent", "Mozilla/5.0 (Different Browser)"}, {"Cookie", cookie_val}};
+	req.headers = bad_hdrs;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 403);
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
+	RUN(test_powermouse_builtin_module);
+	RUN(test_estrogen_gate_builtin_module);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

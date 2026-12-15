@@ -634,6 +634,10 @@ typedef struct hw_conn {
 	uint64_t file_rem;
 	// Active reverse proxy session when state == CONN_RPROXY.
 	struct hw_rproxy *rproxy;
+	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
+	int knet_raw_mode;
+	struct hw_knet_bridge *knet_br;
+	struct hw_knet_raw_session *knet_raw;
 } hw_conn;
 
 enum stream_state {

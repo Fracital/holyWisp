@@ -71,6 +71,14 @@ static void test_glob_and_mime(void) {
 	CHECK(strcmp(hw_mime_type("app.mjs"), "application/javascript; charset=utf-8") == 0, "mime mjs");
 	CHECK(strcmp(hw_mime_type("engine.wasm"), "application/wasm") == 0, "mime wasm");
 	CHECK(strcmp(hw_mime_type("font.woff2"), "font/woff2") == 0, "mime woff2");
+	CHECK(strcmp(hw_mime_type("photo.avif"), "image/avif") == 0, "mime avif");
+	CHECK(strcmp(hw_mime_type("PHOTO.AVIF"), "image/avif") == 0, "mime avif uppercase");
+	CHECK(strcmp(hw_mime_type("hero.jxl"), "image/jxl") == 0, "mime jxl");
+	CHECK(strcmp(hw_mime_type("live.m3u8"), "application/vnd.apple.mpegurl") == 0, "mime m3u8");
+	CHECK(strcmp(hw_mime_type("voice.opus"), "audio/opus") == 0, "mime opus");
+	CHECK(strcmp(hw_mime_type("mesh.glb"), "model/gltf-binary") == 0, "mime glb");
+	CHECK(strcmp(hw_mime_type("disk.vds.br"), "application/octet-stream") == 0, "mime vds.br");
+	CHECK(strcmp(hw_mime_type("archive.zst"), "application/zstd") == 0, "mime zst");
 	CHECK(strcmp(hw_mime_type("README"), "application/octet-stream") == 0, "mime unknown");
 
 	CHECK(hw_etag_matches("W/\"10-20\"", "W/\"10-20\""), "etag weak exact");
@@ -86,14 +94,42 @@ static void test_site_e2e(void) {
 	mk_dir(tmpdir);
 
 	char astro_root[200], astro_sub[220], astro_about[220], spa_root[200], spa_assets[220];
+	char astro_git[220], astro_dir[220], astro_wk[220], astro_acme[240], outside_dir[220], link_dir[220];
 	char astro_conf[240], spa_conf[240], path[300];
 
 	snprintf(astro_root, sizeof(astro_root), "%s/astro", tmpdir);
 	snprintf(astro_sub, sizeof(astro_sub), "%s/_astro", astro_root);
 	snprintf(astro_about, sizeof(astro_about), "%s/about", astro_root);
+	snprintf(astro_git, sizeof(astro_git), "%s/.git", astro_root);
+	snprintf(astro_dir, sizeof(astro_dir), "%s/dir", astro_root);
+	snprintf(astro_wk, sizeof(astro_wk), "%s/.well-known", astro_root);
+	snprintf(astro_acme, sizeof(astro_acme), "%s/acme-challenge", astro_wk);
+	snprintf(outside_dir, sizeof(outside_dir), "%s/outside", tmpdir);
+	snprintf(link_dir, sizeof(link_dir), "%s/linkdir", astro_root);
 	mk_dir(astro_root);
 	mk_dir(astro_sub);
 	mk_dir(astro_about);
+	mk_dir(astro_git);
+	mk_dir(astro_dir);
+	mk_dir(astro_wk);
+	mk_dir(astro_acme);
+	mk_dir(outside_dir);
+	CHECK(symlink(outside_dir, link_dir) == 0, "symlink %s -> %s failed: %s", link_dir, outside_dir, strerror(errno));
+
+	snprintf(path, sizeof(path), "%s/HEAD", astro_git);
+	write_file_str(path, "ref: refs/heads/master\n");
+	snprintf(path, sizeof(path), "%s/.env", astro_root);
+	write_file_str(path, "SECRET=1\n");
+	snprintf(path, sizeof(path), "%s/.secret", astro_dir);
+	write_file_str(path, "TOP_SECRET\n");
+	snprintf(path, sizeof(path), "%s/tok", astro_acme);
+	write_file_str(path, "ACME_TOKEN_OK");
+	snprintf(path, sizeof(path), "%s/secret.txt", outside_dir);
+	write_file_str(path, "OUTSIDE_SECRET");
+	snprintf(path, sizeof(path), "%s/disk.vds.br", astro_root);
+	write_file_str(path, "RAW_VDS_BROTLI_BYTES");
+	snprintf(path, sizeof(path), "%s/disk.vds.br.gz", astro_root);
+	write_file_str(path, "SHOULD_NOT_SERVE_SIDECAR");
 
 	snprintf(path, sizeof(path), "%s/index.html", astro_root);
 	write_file_str(path, "<h1>astro home</h1>");
@@ -288,9 +324,74 @@ static void test_site_e2e(void) {
 	CHECK(strstr(resp, "HTTP/1.1 416 Range Not Satisfiable") != NULL, "416 status");
 	CHECK(strstr(resp, "Content-Range: bytes */16") != NULL, "416 Content-Range");
 
+	// 12. Strict dotfile blocking (/.git/HEAD, /.env, /dir/.secret -> 404), except /.well-known/.
+	CHECK(http_raw(port, "GET /.git/HEAD HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /.git/HEAD");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, ".git/HEAD 404: %s", resp);
+	CHECK(strstr(resp, "refs/heads/master") == NULL, ".git/HEAD body not leaked");
+
+	CHECK(http_raw(port, "GET /.env HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /.env");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, ".env 404: %s", resp);
+	CHECK(strstr(resp, "SECRET=1") == NULL, ".env body not leaked");
+
+	CHECK(http_raw(port, "GET /dir/.secret HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /dir/.secret");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "dir/.secret 404: %s", resp);
+	CHECK(strstr(resp, "TOP_SECRET") == NULL, "dir/.secret body not leaked");
+
+	CHECK(http_raw(port, "GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
+	      "GET /.well-known/acme-challenge/tok");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "well-known 200: %s", resp);
+	CHECK(strstr(resp, "ACME_TOKEN_OK") != NULL, "well-known body");
+
+	// 13. Symlink in intermediate directory rejected by openat(O_NOFOLLOW | O_DIRECTORY).
+	CHECK(http_raw(port, "GET /linkdir/secret.txt HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /linkdir/secret.txt");
+	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "symlink dir escape 404: %s", resp);
+	CHECK(strstr(resp, "OUTSIDE_SECRET") == NULL, "symlink dir body not leaked");
+
+	// 14. Accept-Encoding q=0 respected: "br;q=0, gzip" selects .gz and not .br.
+	CHECK(http_raw(port,
+	               "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: br;q=0, gzip\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
+	      "Accept-Encoding br;q=0, gzip");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "q=0 200: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding: gzip") != NULL, "q=0 selects gzip: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding: br") == NULL, "q=0 does not select br");
+	CHECK(strstr(resp, "GZIP_PAYLOAD") != NULL, "q=0 gzip body");
+
+	// 15. Raw .vds.br served without Content-Encoding: br and without sidecar lookup.
+	CHECK(http_raw(port, "GET /disk.vds.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
+	      "GET /disk.vds.br");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "vds.br 200: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding:") == NULL, "vds.br has no Content-Encoding: %s", resp);
+	CHECK(strstr(resp, "RAW_VDS_BROTLI_BYTES") != NULL, "vds.br raw body");
+
 	hw_server_free(srv);
 
 	// Clean up temp fixtures.
+	snprintf(path, sizeof(path), "%s/HEAD", astro_git);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/.env", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/.secret", astro_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/tok", astro_acme);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/secret.txt", outside_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/disk.vds.br", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/disk.vds.br.gz", astro_root);
+	unlink(path);
+	unlink(link_dir);
+	rmdir(astro_git);
+	rmdir(astro_dir);
+	rmdir(astro_acme);
+	rmdir(astro_wk);
+	rmdir(outside_dir);
 	snprintf(path, sizeof(path), "%s/index.html", astro_root);
 	unlink(path);
 	snprintf(path, sizeof(path), "%s/index.html", astro_about);

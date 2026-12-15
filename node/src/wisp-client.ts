@@ -34,8 +34,8 @@ export const EXT_STREAM_LIMIT = 0xe3;
 export const EXT_UPLOAD_CREDIT = 0xe4;
 export const EXT_TRANSPARENT_HTTP = 0xe5;
 
-const DEFAULT_CREDIT_WINDOW = 512 * 1024;
-const CREDIT_REFILL_THRESHOLD = 128 * 1024;
+const DEFAULT_CREDIT_WINDOW = 2 * 1024 * 1024;
+const CREDIT_REFILL_THRESHOLD = 512 * 1024;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10000;
 const DEFAULT_WT_TIMEOUT_MS = 3000;
 
@@ -404,6 +404,7 @@ export class WispClient {
 	private streams = new Map<number, ActiveStream>();
 	private nextStreamId = 1;
 	private initialBufferRemaining = 128;
+	private txSlab = new Uint8Array(64 * 1024 + 16);
 	private readyFlag = false;
 	private connecting: Promise<void> | null = null;
 	private handshakeResolve: (() => void) | null = null;
@@ -504,9 +505,6 @@ export class WispClient {
 			writeU32LE(meta, 0, Math.max(16384, creditWin));
 			exts.push({ id: EXT_STREAM_CREDIT, meta });
 		}
-		if (this.capabilities.uploadCredit) {
-			exts.push({ id: EXT_UPLOAD_CREDIT, meta: new Uint8Array(0) });
-		}
 		if (this.capabilities.transparentHttp && this.opts.transparentHttp !== false) {
 			// Extension 0xE5 metadata: version=1, flags=0x03 (streaming + H3/H2)
 			exts.push({ id: EXT_TRANSPARENT_HTTP, meta: new Uint8Array([1, 0x03]) });
@@ -552,7 +550,6 @@ export class WispClient {
 						else if (id === EXT_STREAM_CONFIRM) this.capabilities.streamConfirm = true;
 						else if (id === EXT_STREAM_CREDIT) this.capabilities.streamCredit = true;
 						else if (id === EXT_UPLOAD_CREDIT && len >= 4) {
-							this.capabilities.uploadCredit = true;
 							this.capabilities.uploadCreditWindow = readU32LE(meta, 0);
 						} else if (id === EXT_TRANSPARENT_HTTP) {
 							this.capabilities.transparentHttp = true;
@@ -588,11 +585,11 @@ export class WispClient {
 		if (type === WISP_DATA) {
 			const s = this.streams.get(sid);
 			if (!s || s.closed) return;
-			// Copy slice so caller can safely retain or transfer the buffer.
-			const copy = payload.slice();
-			s.handlers.onData(copy);
+			// Zero-copy view: WebSocket/pipe already allocates a fresh ArrayBuffer per packet.
+			const view = this.raw?.carrier === 'webtransport' ? payload.slice() : payload;
+			s.handlers.onData(view);
 			if (this.capabilities.streamCredit && s.type !== STREAM_UDP) {
-				s.rxDelivered += copy.byteLength;
+				s.rxDelivered += view.byteLength;
 				const creditWin = this.opts.streamCreditWindow ?? DEFAULT_CREDIT_WINDOW;
 				if (creditWin > 0 && s.rxLimit - s.rxDelivered <= CREDIT_REFILL_THRESHOLD) {
 					s.rxLimit = s.rxDelivered + creditWin;
@@ -642,10 +639,20 @@ export class WispClient {
 
 	private sendDataRaw(s: ActiveStream, data: Uint8Array): void {
 		if (!this.raw || s.closed) return;
-		const pkt = new Uint8Array(5 + data.byteLength);
-		pkt[0] = WISP_DATA;
-		writeU32LE(pkt, 1, s.id);
-		pkt.set(data, 5);
+		const total = 5 + data.byteLength;
+		let pkt: Uint8Array;
+		if (this.raw.carrier === 'websocket' && total <= this.txSlab.byteLength) {
+			// Zero-allocation fast path: ws.send() copies synchronously into the socket buffer.
+			this.txSlab[0] = WISP_DATA;
+			writeU32LE(this.txSlab, 1, s.id);
+			this.txSlab.set(data, 5);
+			pkt = this.txSlab.subarray(0, total);
+		} else {
+			pkt = new Uint8Array(total);
+			pkt[0] = WISP_DATA;
+			writeU32LE(pkt, 1, s.id);
+			pkt.set(data, 5);
+		}
 		this.raw.send(pkt);
 		if (s.type !== STREAM_UDP) {
 			if (this.capabilities.uploadCredit && s.type !== STREAM_HTTP) {
@@ -701,6 +708,13 @@ export class WispClient {
 		return new Promise<void>((resolve, reject) => {
 			s.pendingWrites.push({ data, resolve, reject });
 		});
+	}
+
+	setStreamHandlers(streamId: number, handlers: WispStreamHandlers): boolean {
+		const s = this.streams.get(streamId);
+		if (!s || s.closed) return false;
+		s.handlers = handlers;
+		return true;
 	}
 
 	closeStream(streamId: number, reason: number = CLOSE_VOLUNTARY): void {

@@ -36,7 +36,8 @@ enum hw_route_action {
 	HW_ACTION_WISP,
 	HW_ACTION_PROXY,
 	HW_ACTION_REDIRECT,
-	HW_ACTION_STATUS
+	HW_ACTION_STATUS,
+	HW_ACTION_KRUNK_RAW_UDP
 };
 
 typedef struct hw_site_header {
@@ -55,6 +56,8 @@ typedef struct hw_site_route {
 	char proxy_sni[256];
 	hw_proxy_header proxy_headers[HW_UPSTREAM_MAX_HEADERS];
 	int proxy_header_count;
+	uint16_t raw_port_lo;
+	uint16_t raw_port_hi;
 } hw_site_route;
 
 typedef struct hw_site {

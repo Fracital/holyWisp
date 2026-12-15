@@ -24,6 +24,9 @@
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
 
 static char *trim_ws(char *s) {
 	while (*s == ' ' || *s == '\t') s++;
@@ -581,44 +584,102 @@ const char *hw_mime_type(const char *path) {
 	const char *dot = strrchr(path, '.');
 	if (!dot || strchr(dot, '/')) return "application/octet-stream";
 	const char *ext = dot + 1;
+	// Sorted strictly in ascending ASCII order for O(log N) binary search.
 	static const struct {
 		const char *ext;
 		const char *mime;
 	} table[] = {
-	    {"html", "text/html; charset=utf-8"},
-	    {"htm", "text/html; charset=utf-8"},
-	    {"css", "text/css; charset=utf-8"},
-	    {"js", "application/javascript; charset=utf-8"},
-	    {"mjs", "application/javascript; charset=utf-8"},
-	    {"cjs", "application/javascript; charset=utf-8"},
-	    {"json", "application/json; charset=utf-8"},
-	    {"wasm", "application/wasm"},
-	    {"svg", "image/svg+xml"},
-	    {"png", "image/png"},
-	    {"jpg", "image/jpeg"},
-	    {"jpeg", "image/jpeg"},
-	    {"webp", "image/webp"},
+	    {"7z", "application/x-7z-compressed"},
+	    {"aac", "audio/aac"},
+	    {"apk", "application/vnd.android.package-archive"},
+	    {"atom", "application/atom+xml; charset=utf-8"},
 	    {"avif", "image/avif"},
+	    {"bin", "application/octet-stream"},
+	    {"bmp", "image/bmp"},
+	    {"br", "application/octet-stream"},
+	    {"cjs", "application/javascript; charset=utf-8"},
+	    {"css", "text/css; charset=utf-8"},
+	    {"csv", "text/csv; charset=utf-8"},
+	    {"deb", "application/vnd.debian.binary-package"},
+	    {"dmg", "application/x-apple-diskimage"},
+	    {"eot", "application/vnd.ms-fontobject"},
+	    {"exe", "application/octet-stream"},
+	    {"exr", "image/x-exr"},
+	    {"flac", "audio/flac"},
 	    {"gif", "image/gif"},
-	    {"ico", "image/x-icon"},
-	    {"woff2", "font/woff2"},
-	    {"woff", "font/woff"},
-	    {"ttf", "font/ttf"},
-	    {"otf", "font/otf"},
-	    {"txt", "text/plain; charset=utf-8"},
-	    {"xml", "application/xml; charset=utf-8"},
-	    {"map", "application/json; charset=utf-8"},
-	    {"webmanifest", "application/manifest+json; charset=utf-8"},
-	    {"mp3", "audio/mpeg"},
-	    {"ogg", "audio/ogg"},
-	    {"wav", "audio/wav"},
-	    {"mp4", "video/mp4"},
-	    {"webm", "video/webm"},
 	    {"glb", "model/gltf-binary"},
 	    {"gltf", "model/gltf+json"},
+	    {"gz", "application/gzip"},
+	    {"hdr", "image/vnd.radiance"},
+	    {"htm", "text/html; charset=utf-8"},
+	    {"html", "text/html; charset=utf-8"},
+	    {"ico", "image/x-icon"},
+	    {"img", "application/octet-stream"},
+	    {"iso", "application/x-iso9660-image"},
+	    {"jar", "application/java-archive"},
+	    {"jpeg", "image/jpeg"},
+	    {"jpg", "image/jpeg"},
+	    {"js", "application/javascript; charset=utf-8"},
+	    {"json", "application/json; charset=utf-8"},
+	    {"jxl", "image/jxl"},
+	    {"m3u8", "application/vnd.apple.mpegurl"},
+	    {"m4a", "audio/mp4"},
+	    {"m4v", "video/x-m4v"},
+	    {"map", "application/json; charset=utf-8"},
+	    {"md", "text/markdown; charset=utf-8"},
+	    {"mjs", "application/javascript; charset=utf-8"},
+	    {"mov", "video/quicktime"},
+	    {"mp3", "audio/mpeg"},
+	    {"mp4", "video/mp4"},
+	    {"mpd", "application/dash+xml"},
+	    {"obj", "model/obj"},
+	    {"oga", "audio/ogg"},
+	    {"ogg", "audio/ogg"},
+	    {"ogv", "video/ogg"},
+	    {"opus", "audio/opus"},
+	    {"otf", "font/otf"},
+	    {"pdf", "application/pdf"},
+	    {"png", "image/png"},
+	    {"rpm", "application/x-rpm"},
+	    {"rss", "application/rss+xml; charset=utf-8"},
+	    {"svg", "image/svg+xml"},
+	    {"tar", "application/x-tar"},
+	    {"ts", "video/mp2t"},
+	    {"ttf", "font/ttf"},
+	    {"txt", "text/plain; charset=utf-8"},
+	    {"vds", "application/octet-stream"},
+	    {"vext", "application/octet-stream"},
+	    {"vpack", "application/octet-stream"},
+	    {"wasm", "application/wasm"},
+	    {"wav", "audio/wav"},
+	    {"webm", "video/webm"},
+	    {"webmanifest", "application/manifest+json; charset=utf-8"},
+	    {"webp", "image/webp"},
+	    {"woff", "font/woff"},
+	    {"woff2", "font/woff2"},
+	    {"xml", "application/xml; charset=utf-8"},
+	    {"zip", "application/zip"},
+	    {"zst", "application/zstd"},
 	};
-	for (size_t i = 0; i < HW_ARRAY_LEN(table); i++) {
-		if (strcasecmp(ext, table[i].ext) == 0) return table[i].mime;
+	char lower[24];
+	size_t n = 0;
+	while (ext[n] && n < sizeof(lower) - 1) {
+		lower[n] = (char)tolower((unsigned char)ext[n]);
+		n++;
+	}
+	if (ext[n] != '\0' || n == 0) return "application/octet-stream";
+	lower[n] = '\0';
+
+	size_t lo = 0, hi = HW_ARRAY_LEN(table);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		int cmp = strcmp(lower, table[mid].ext);
+		if (cmp == 0) return table[mid].mime;
+		if (cmp < 0) {
+			hi = mid;
+		} else {
+			lo = mid + 1;
+		}
 	}
 	return "application/octet-stream";
 }
@@ -663,6 +724,26 @@ static int decode_clean_path(const char *target, char *out, size_t cap) {
 	return 0;
 }
 
+// Reject any path segment starting with '.' (such as /.git/HEAD, /.env, /dir/.secret),
+// except a top-level "/.well-known/" directory (ACME HTTP-01 and security.txt).
+static int path_has_hidden_segment(const char *clean) {
+	const char *seg = clean;
+	int depth = 0;
+	while (*seg) {
+		if (*seg == '/') seg++;
+		if (!*seg) break;
+		const char *next = strchr(seg, '/');
+		size_t slen = next ? (size_t)(next - seg) : strlen(seg);
+		if (seg[0] == '.') {
+			if (!(depth == 0 && next != NULL && slen == 11 && memcmp(seg, ".well-known", 11) == 0)) return 1;
+		}
+		if (!next) break;
+		seg = next + 1;
+		depth++;
+	}
+	return 0;
+}
+
 static int accepts_encoding(const char *ae, const char *tok) {
 	if (!ae || !*ae) return 0;
 	size_t tlen = strlen(tok);
@@ -675,32 +756,125 @@ static int accepts_encoding(const char *ae, const char *tok) {
 		const char *end = p;
 		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
 		int qzero = 0;
-		if (*p == ';') {
-			const char *q = strstr(p, "q=");
-			const char *comma = strchr(p, ',');
-			if (q && (!comma || q < comma)) {
-				double qv = strtod(q + 2, NULL);
-				if (qv <= 0.0) qzero = 1;
+		while (*p == ';') {
+			p++;
+			while (*p == ' ' || *p == '\t') p++;
+			if ((*p == 'q' || *p == 'Q')) {
+				const char *q = p + 1;
+				while (*q == ' ' || *q == '\t') q++;
+				if (*q == '=') {
+					q++;
+					while (*q == ' ' || *q == '\t') q++;
+					char *qend = NULL;
+					double qv = strtod(q, &qend);
+					if (qend > q && qv <= 0.0) qzero = 1;
+				}
 			}
-			p = comma ? comma : p + strlen(p);
+			while (*p && *p != ';' && *p != ',') p++;
 		}
-		if (!qzero && (size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return 1;
+		if ((size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return !qzero;
 	}
 	return 0;
 }
 
-// Verify `candidate` resolves inside `root` (prevents symlink escapes) and open it read-only
-// with O_NOFOLLOW | O_NONBLOCK so a symlink swap or FIFO cannot escape root or block the worker.
-static int open_contained_file(const char *root, const char *candidate, struct stat *st_out) {
+// Skip precompressed sidecar lookups for formats that are already compressed (including raw
+// JS-decoded .vds.br / .vpack.br / .vext.br / .wasm.br assets that end in .br).
+static int path_is_already_compressed(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot || strchr(dot, '/')) return 0;
+	const char *ext = dot + 1;
+	static const char *const exts[] = {
+	    "7z",  "aac", "avif", "br",  "flac", "gif", "gz",   "jpeg", "jpg",  "jxl",   "m4a", "m4v",
+	    "mp3", "mp4", "oga",  "ogg", "opus", "png", "webm", "webp", "woff", "woff2", "zip", "zst",
+	};
+	char lower[16];
+	size_t n = 0;
+	while (ext[n] && n < sizeof(lower) - 1) {
+		lower[n] = (char)tolower((unsigned char)ext[n]);
+		n++;
+	}
+	if (ext[n] != '\0' || n == 0) return 0;
+	lower[n] = '\0';
+
+	size_t lo = 0, hi = HW_ARRAY_LEN(exts);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		int cmp = strcmp(lower, exts[mid]);
+		if (cmp == 0) return 1;
+		if (cmp < 0) {
+			hi = mid;
+		} else {
+			lo = mid + 1;
+		}
+	}
+	return 0;
+}
+
+// Open `rel_path` strictly inside `root` without a realpath()+open() TOCTOU window: on POSIX,
+// open `root` once and walk each component with openat(..., O_NOFOLLOW | O_DIRECTORY) so no
+// symlink, FIFO or traversal component can escape `root` or block the worker.
+static int open_contained_file(const char *root, const char *rel_path, struct stat *st_out) {
+	const char *p = rel_path;
+	while (*p == '/') p++;
+	if (!*p) return -1;
+
+#if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
+	int dir_flags = O_RDONLY | O_DIRECTORY;
+#ifdef O_CLOEXEC
+	dir_flags |= O_CLOEXEC;
+#endif
+	int dirfd = open(root, dir_flags);
+	if (dirfd < 0) return -1;
+
+	int fd = -1;
+	char comp[NAME_MAX + 1];
+	while (*p) {
+		const char *slash = strchr(p, '/');
+		size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+		if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
+		    (clen == 2 && p[0] == '.' && p[1] == '.')) {
+			close(dirfd);
+			return -1;
+		}
+		memcpy(comp, p, clen);
+		comp[clen] = '\0';
+
+		if (slash) {
+			int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
+			close(dirfd);
+			if (next < 0) return -1;
+			dirfd = next;
+			p = slash + 1;
+			if (!*p) {
+				close(dirfd);
+				return -1;
+			}
+		} else {
+			int file_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_NONBLOCK
+			file_flags |= O_NONBLOCK;
+#endif
+#ifdef O_CLOEXEC
+			file_flags |= O_CLOEXEC;
+#endif
+			fd = openat(dirfd, comp, file_flags);
+			close(dirfd);
+			dirfd = -1;
+			break;
+		}
+	}
+	if (dirfd >= 0) close(dirfd);
+	if (fd < 0) return -1;
+#else
+	char candidate[PATH_MAX];
+	int cn = snprintf(candidate, sizeof(candidate), "%s/%s", strcmp(root, "/") == 0 ? "" : root, p);
+	if (cn <= 0 || (size_t)cn >= sizeof(candidate)) return -1;
 	char real_file[PATH_MAX];
 	if (!hw_sys_realpath(candidate, real_file, sizeof(real_file))) return -1;
 	size_t rlen = strlen(root);
 	if (strncmp(real_file, root, rlen) != 0) return -1;
 	if (rlen > 1 && real_file[rlen] != '/' && real_file[rlen] != '\0') return -1;
 	int flags = O_RDONLY;
-#ifdef O_NOFOLLOW
-	flags |= O_NOFOLLOW;
-#endif
 #ifdef O_NONBLOCK
 	flags |= O_NONBLOCK;
 #endif
@@ -709,6 +883,8 @@ static int open_contained_file(const char *root, const char *candidate, struct s
 #endif
 	int fd = open(real_file, flags);
 	if (fd < 0) return -1;
+#endif
+
 	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode)) {
 		close(fd);
 		return -1;
@@ -729,7 +905,7 @@ static int path_has_extension(const char *clean_path) {
 	return dot != NULL && dot != base;
 }
 
-static int open_with_precompress(const char *root, const char *base_file, const char *accept_encoding,
+static int open_with_precompress(const char *root, const char *rel_path, const char *accept_encoding,
                                  const char *mime_path, const char *cache_ctrl, int status, hw_static_target *out) {
 	static const struct {
 		const char *ext;
@@ -742,11 +918,12 @@ static int open_with_precompress(const char *root, const char *base_file, const 
 	struct stat st;
 	int fd = -1;
 	const char *chosen_enc = NULL;
-	if (accept_encoding && *accept_encoding) {
+	int already_compressed = path_is_already_compressed(mime_path);
+	if (accept_encoding && *accept_encoding && !already_compressed) {
 		char sidecar[PATH_MAX];
 		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
 			if (!accepts_encoding(accept_encoding, encs[i].enc)) continue;
-			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", base_file, encs[i].ext);
+			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", rel_path, encs[i].ext);
 			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
 			fd = open_contained_file(root, sidecar, &st);
 			if (fd >= 0) {
@@ -755,7 +932,7 @@ static int open_with_precompress(const char *root, const char *base_file, const 
 			}
 		}
 	}
-	if (fd < 0) fd = open_contained_file(root, base_file, &st);
+	if (fd < 0) fd = open_contained_file(root, rel_path, &st);
 	if (fd < 0) return -1;
 
 	out->status = status;
@@ -767,7 +944,7 @@ static int open_with_precompress(const char *root, const char *base_file, const 
 	out->content_type = hw_mime_type(mime_path);
 	out->content_encoding = chosen_enc;
 	out->cache_control = cache_ctrl;
-	out->vary_encoding = 1;
+	out->vary_encoding = !already_compressed;
 	return 0;
 }
 
@@ -779,6 +956,12 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 
 	char clean[512];
 	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
+
+	if (path_has_hidden_segment(clean)) {
+		out->status = 404;
+		out->fd = -1;
+		return 0;
+	}
 
 	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem,
 	// also stripping .zst/.br/.gz sidecar suffixes so /app.js.map.gz cannot bypass *.map.
@@ -806,7 +989,7 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	}
 	if (!root || !*root) return 0;
 
-	char cand[PATH_MAX];
+	char rel[PATH_MAX];
 	int is_dir_req = clean[strlen(clean) - 1] == '/';
 	const char *cache_ctrl = cache_override && *cache_override ? cache_override
 	                         : path_is_immutable(site, clean)  ? "public, max-age=31536000, immutable"
@@ -814,49 +997,43 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 
 	// 1. Direct file match (or /index.html when path ends in '/').
 	if (is_dir_req) {
-		int n = snprintf(cand, sizeof(cand), "%s%sindex.html", root, clean);
-		if (n > 0 && (size_t)n < sizeof(cand)) {
+		int n = snprintf(rel, sizeof(rel), "%sindex.html", clean);
+		if (n > 0 && (size_t)n < sizeof(rel)) {
 			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+			if (open_with_precompress(root, rel, accept_encoding, rel, cc, 200, out) == 0) return 0;
 		}
 	} else {
-		int n = snprintf(cand, sizeof(cand), "%s%s", root, clean);
-		if (n > 0 && (size_t)n < sizeof(cand)) {
-			const char *mime = hw_mime_type(clean);
-			const char *cc = cache_ctrl                           ? cache_ctrl
-			                 : strncmp(mime, "text/html", 9) == 0 ? "public, max-age=0, must-revalidate"
-			                                                      : "public, max-age=3600";
-			if (open_with_precompress(root, cand, accept_encoding, clean, cc, 200, out) == 0) return 0;
-		}
+		const char *mime = hw_mime_type(clean);
+		const char *cc = cache_ctrl                           ? cache_ctrl
+		                 : strncmp(mime, "text/html", 9) == 0 ? "public, max-age=0, must-revalidate"
+		                                                      : "public, max-age=3600";
+		if (open_with_precompress(root, clean, accept_encoding, clean, cc, 200, out) == 0) return 0;
+
 		// 2. Clean URL resolution: /foo -> /foo/index.html (all modes), then /foo.html (Astro).
-		n = snprintf(cand, sizeof(cand), "%s%s/index.html", root, clean);
-		if (n > 0 && (size_t)n < sizeof(cand)) {
-			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+		int n = snprintf(rel, sizeof(rel), "%s/index.html", clean);
+		if (n > 0 && (size_t)n < sizeof(rel)) {
+			const char *dir_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+			if (open_with_precompress(root, rel, accept_encoding, rel, dir_cc, 200, out) == 0) return 0;
 		}
 		if (site->mode == HW_SITE_ASTRO && !path_has_extension(clean)) {
-			n = snprintf(cand, sizeof(cand), "%s%s.html", root, clean);
-			if (n > 0 && (size_t)n < sizeof(cand)) {
-				const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-				if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
+			n = snprintf(rel, sizeof(rel), "%s.html", clean);
+			if (n > 0 && (size_t)n < sizeof(rel)) {
+				const char *html_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+				if (open_with_precompress(root, rel, accept_encoding, rel, html_cc, 200, out) == 0) return 0;
 			}
 		}
 	}
 
 	// 3. SPA fallback: non-asset routes fall back to /index.html with 200 OK.
 	if (site->mode == HW_SITE_SPA && !path_has_extension(clean) && strncmp(clean, "/assets/", 8) != 0) {
-		int n = snprintf(cand, sizeof(cand), "%s/index.html", root);
-		if (n > 0 && (size_t)n < sizeof(cand)) {
-			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(root, cand, accept_encoding, cand, cc, 200, out) == 0) return 0;
-		}
+		const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
+		if (open_with_precompress(root, "/index.html", accept_encoding, "/index.html", cc, 200, out) == 0) return 0;
 	}
 
 	// 4. Custom 404 page (e.g. Astro's 404.html) if present under root.
 	if (site->error_404[0]) {
-		int n = snprintf(cand, sizeof(cand), "%s/%s", root, site->error_404);
-		if (n > 0 && (size_t)n < sizeof(cand)) {
-			if (open_with_precompress(root, cand, accept_encoding, cand, "no-store", 404, out) == 0) return 0;
+		if (open_with_precompress(root, site->error_404, accept_encoding, site->error_404, "no-store", 404, out) == 0) {
+			return 0;
 		}
 	}
 

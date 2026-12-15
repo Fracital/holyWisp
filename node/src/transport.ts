@@ -364,6 +364,8 @@ export class HolyWispTransport implements ProxyTransport {
 	private readonly client: WispClient;
 	private readonly matchesTransparent: (hostname: string) => boolean;
 	private refusedTransparentHosts = new Map<string, number>();
+	// Per-origin HTTP/1.1 keep-alive Wisp TCP stream pool (eliminates per-request CONNECT + TCP handshake).
+	private kaPool = new Map<string, Array<{ sid: number; idleSince: number; setHandlers: (h: WispStreamHandlers) => void }>>();
 
 	constructor(opts: HolyWispTransportOptions) {
 		this.opts = opts;
@@ -419,6 +421,10 @@ export class HolyWispTransport implements ProxyTransport {
 	}
 
 	close(): void {
+		for (const list of this.kaPool.values()) {
+			for (const slot of list) this.client.closeStream(slot.sid, CLOSE_VOLUNTARY);
+		}
+		this.kaPool.clear();
 		this.client.close();
 	}
 
@@ -600,6 +606,7 @@ export class HolyWispTransport implements ProxyTransport {
 		body: BodyInit | null,
 		headers: RawHeaders,
 		signal: AbortSignal | undefined,
+		allowReuse: boolean = true,
 	): Promise<TransferrableResponse> {
 		const port = remote.port ? Number(remote.port) : 80;
 		const bodyBytes = await readBodyBytes(body);
@@ -620,17 +627,56 @@ export class HolyWispTransport implements ProxyTransport {
 		if (bodyBytes && bodyBytes.byteLength > 0 && !hasCL) {
 			headStr += `Content-Length: ${bodyBytes.byteLength}\r\n`;
 		}
-		headStr += 'Connection: close\r\n\r\n';
+		headStr += 'Connection: keep-alive\r\n\r\n';
 
+		const originKey = `${remote.hostname.toLowerCase()}:${port}`;
 		let acc = new Uint8Array(0);
 		let headDone = false;
 		let isChunked = false;
 		let contentLen = -1;
+		let keepAlive = true;
 		let receivedBody = 0;
 		let chunkAcc = new Uint8Array(0);
 		let bodyController: ReadableStreamDefaultController<Uint8Array> | null = null;
 		let bodyClosed = false;
 		let sid = 0;
+		let reused = false;
+		let released = false;
+
+		const parkOrCloseStream = (reusable: boolean) => {
+			if (released || sid <= 0) return;
+			released = true;
+			const curSid = sid;
+			if (reusable && keepAlive && this.ready) {
+				let list = this.kaPool.get(originKey);
+				if (!list) {
+					list = [];
+					this.kaPool.set(originKey, list);
+				}
+				if (list.length < 8) {
+					const slot = {
+						sid: curSid,
+						idleSince: Date.now(),
+						setHandlers: (h: WispStreamHandlers) => this.client.setStreamHandlers(curSid, h),
+					};
+					this.client.setStreamHandlers(curSid, {
+						onData: () => {
+							// Unexpected data while idle -> evict and close.
+							const idx = list!.indexOf(slot);
+							if (idx >= 0) list!.splice(idx, 1);
+							this.client.closeStream(curSid, CLOSE_VOLUNTARY);
+						},
+						onClose: () => {
+							const idx = list!.indexOf(slot);
+							if (idx >= 0) list!.splice(idx, 1);
+						},
+					});
+					list.push(slot);
+					return;
+				}
+			}
+			this.client.closeStream(curSid, CLOSE_VOLUNTARY);
+		};
 
 		const closeBody = (err?: Error) => {
 			if (bodyClosed) return;
@@ -657,10 +703,10 @@ export class HolyWispTransport implements ProxyTransport {
 					if (slice.byteLength > rem) slice = slice.subarray(0, rem);
 				}
 				receivedBody += slice.byteLength;
-				if (bodyController) bodyController.enqueue(slice.slice());
+				if (bodyController) bodyController.enqueue(slice);
 				if (contentLen >= 0 && receivedBody >= contentLen) {
 					closeBody();
-					if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+					parkOrCloseStream(true);
 				}
 				return;
 			}
@@ -683,7 +729,7 @@ export class HolyWispTransport implements ProxyTransport {
 				}
 				if (chunkSize === 0) {
 					closeBody();
-					if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+					parkOrCloseStream(true);
 					return;
 				}
 				if (chunkAcc.byteLength < crlf + 2 + chunkSize + 2) break;
@@ -699,13 +745,13 @@ export class HolyWispTransport implements ProxyTransport {
 			},
 			cancel: () => {
 				bodyClosed = true;
-				if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+				parkOrCloseStream(false);
 			},
 		});
 
 		const respPromise = new Promise<TransferrableResponse>((resolve, reject) => {
 			const onAbort = () => {
-				if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+				parkOrCloseStream(false);
 				const err = new Error('Request aborted');
 				if (!headDone) {
 					headDone = true;
@@ -715,7 +761,7 @@ export class HolyWispTransport implements ProxyTransport {
 			};
 			if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-			sid = this.client.openStream(STREAM_TCP, remote.hostname, port, {
+			const handlers: WispStreamHandlers = {
 				onData: (chunk) => {
 					if (!headDone) {
 						acc = concatU8(acc, chunk);
@@ -742,12 +788,18 @@ export class HolyWispTransport implements ProxyTransport {
 							else if (kl === 'content-length') {
 								const parsed = Number(v);
 								if (Number.isFinite(parsed) && parsed >= 0) contentLen = parsed;
+							} else if (kl === 'connection' && v.toLowerCase().includes('close')) {
+								keepAlive = false;
 							}
 						}
+						if (!isChunked && contentLen < 0) keepAlive = false;
 						const tail = acc.subarray(end);
 						acc = new Uint8Array(0);
 						const noBody = method.toUpperCase() === 'HEAD' || status === 204 || status === 304 || contentLen === 0;
-						if (noBody) closeBody();
+						if (noBody) {
+							closeBody();
+							parkOrCloseStream(true);
+						}
 						resolve({
 							status,
 							statusText,
@@ -761,6 +813,7 @@ export class HolyWispTransport implements ProxyTransport {
 					}
 				},
 				onClose: (reason) => {
+					released = true;
 					if (signal) signal.removeEventListener('abort', onAbort);
 					if (!headDone) {
 						headDone = true;
@@ -768,20 +821,50 @@ export class HolyWispTransport implements ProxyTransport {
 					}
 					closeBody();
 				},
-			});
+			};
+
+			// Pop a warm idle keep-alive Wisp TCP stream for this origin if available.
+			if (allowReuse) {
+				const list = this.kaPool.get(originKey);
+				const now = Date.now();
+				while (list && list.length > 0) {
+					const slot = list.pop()!;
+					if (now - slot.idleSince > 30000) {
+						this.client.closeStream(slot.sid, CLOSE_VOLUNTARY);
+						continue;
+					}
+					if (this.client.setStreamHandlers(slot.sid, handlers)) {
+						sid = slot.sid;
+						reused = true;
+						break;
+					}
+				}
+			}
+			if (sid <= 0) {
+				sid = this.client.openStream(STREAM_TCP, remote.hostname, port, handlers);
+			}
 		});
 
-		await this.client.sendStreamData(sid, textEncoder.encode(headStr));
-		if (bodyBytes && bodyBytes.byteLength > 0) {
-			for (let off = 0; off < bodyBytes.byteLength; off += BODY_CHUNK_SIZE) {
-				await this.client.sendStreamData(
-					sid,
-					bodyBytes.subarray(off, Math.min(off + BODY_CHUNK_SIZE, bodyBytes.byteLength)),
-				);
+		// Suppress unhandled rejection if sendStreamData fails before we await respPromise.
+		respPromise.catch(() => {});
+		try {
+			await this.client.sendStreamData(sid, textEncoder.encode(headStr));
+			if (bodyBytes && bodyBytes.byteLength > 0) {
+				for (let off = 0; off < bodyBytes.byteLength; off += BODY_CHUNK_SIZE) {
+					await this.client.sendStreamData(
+						sid,
+						bodyBytes.subarray(off, Math.min(off + BODY_CHUNK_SIZE, bodyBytes.byteLength)),
+					);
+				}
 			}
+			return await respPromise;
+		} catch (err) {
+			if (reused && !headDone && !signal?.aborted) {
+				// Stale keep-alive socket closed by origin before response head: retry once on a fresh stream.
+				return this.requestHttp1Tcp(remote, method, body, headers, signal, false);
+			}
+			throw err;
 		}
-
-		return respPromise;
 	}
 
 	connect(
@@ -973,6 +1056,159 @@ export class HolyWispTransport implements ProxyTransport {
 
 		return [send, close];
 	}
+}
+
+export interface DedicatedUdpSocket {
+	readonly carrier: 'webtransport' | 'websocket';
+	send: (datagram: Uint8Array) => void;
+	/** 0-RTT lobby/port switch via 2-byte [port u16 LE] control message. */
+	switchPort: (port: number) => void;
+	close: () => void;
+}
+
+/**
+ * Open a 0-byte-overhead dedicated raw UDP protocol socket (e.g. `https://play.krunk.io/knet/?port=21015`),
+ * bypassing Wisp multiplexing/framing completely. Uses WebTransport QUIC DATAGRAM when available
+ * and automatically falls back to binary WebSocket frames on Safari / UDP-blocked networks.
+ */
+export async function openDedicatedUdp(
+	endpointUrl: string,
+	port: number,
+	handlers: {
+		onDatagram: (pkt: Uint8Array) => void;
+		onClose?: (reason: string) => void;
+	},
+	opts?: { timeoutMs?: number; webTransport?: boolean },
+): Promise<DedicatedUdpSocket> {
+	const u = new URL(endpointUrl);
+	u.searchParams.set('port', String(port));
+	const timeoutMs = opts?.timeoutMs ?? 3000;
+
+	type WTDatagramCtor = new (url: string) => {
+		ready: Promise<void>;
+		closed: Promise<unknown>;
+		close: () => void;
+		datagrams: {
+			readable: ReadableStream<Uint8Array>;
+			writable: WritableStream<Uint8Array>;
+		};
+		createBidirectionalStream: () => Promise<{
+			writable: WritableStream<Uint8Array>;
+		}>;
+	};
+	const WT = (globalThis as unknown as { WebTransport?: WTDatagramCtor }).WebTransport;
+	if (opts?.webTransport !== false && typeof WT === 'function') {
+		try {
+			const wtUrl = u.href.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
+			const wt = new WT(wtUrl);
+			await Promise.race([
+				wt.ready,
+				new Promise<never>((_, rej) => setTimeout(() => rej(new Error('WT timeout')), timeoutMs)),
+			]);
+			const dgramWriter = wt.datagrams.writable.getWriter();
+			const dgramReader = wt.datagrams.readable.getReader();
+			const ctrlStream = await wt.createBidirectionalStream();
+			const ctrlWriter = ctrlStream.writable.getWriter();
+			let closed = false;
+			void (async () => {
+				try {
+					for (;;) {
+						const { done, value } = await dgramReader.read();
+						if (done) break;
+						if (value && value.byteLength > 0) handlers.onDatagram(value);
+					}
+				} finally {
+					if (!closed) {
+						closed = true;
+						handlers.onClose?.('webtransport closed');
+					}
+				}
+			})();
+			return {
+				carrier: 'webtransport',
+				send: (pkt: Uint8Array) => {
+					if (!closed) void dgramWriter.write(pkt).catch(() => {});
+				},
+				switchPort: (newPort: number) => {
+					if (closed) return;
+					const b = new Uint8Array(2);
+					b[0] = newPort & 0xff;
+					b[1] = (newPort >>> 8) & 0xff;
+					void ctrlWriter.write(b).catch(() => {});
+				},
+				close: () => {
+					if (closed) return;
+					closed = true;
+					try {
+						wt.close();
+					} catch {
+						// ignore
+					}
+				},
+			};
+		} catch {
+			// Fall back to binary WebSocket for Safari / UDP-blocked networks.
+		}
+	}
+
+	const WS = (globalThis as unknown as { WebSocket?: typeof WebSocket }).WebSocket;
+	if (typeof WS !== 'function') throw new Error('WebSocket unavailable');
+	const wsUrl = u.href.replace(/^https:\/\//, 'wss://').replace(/^http:\/\//, 'ws://');
+	const ws = new WS(wsUrl);
+	ws.binaryType = 'arraybuffer';
+	await new Promise<void>((res, rej) => {
+		const t = setTimeout(() => {
+			try {
+				ws.close();
+			} catch {
+				// ignore
+			}
+			rej(new Error('WS timeout'));
+		}, timeoutMs);
+		ws.onopen = () => {
+			clearTimeout(t);
+			res();
+		};
+		ws.onerror = () => {
+			clearTimeout(t);
+			rej(new Error(`WS connect failed: ${wsUrl}`));
+		};
+	});
+	let closed = false;
+	ws.onmessage = (ev: MessageEvent) => {
+		if (ev.data instanceof ArrayBuffer) handlers.onDatagram(new Uint8Array(ev.data));
+		else if (ArrayBuffer.isView(ev.data)) {
+			handlers.onDatagram(new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
+		}
+	};
+	ws.onclose = (ev: CloseEvent) => {
+		if (!closed) {
+			closed = true;
+			handlers.onClose?.(ev.reason || `ws closed (${ev.code})`);
+		}
+	};
+	return {
+		carrier: 'websocket',
+		send: (pkt: Uint8Array) => {
+			if (!closed && ws.readyState === 1) ws.send(pkt as Uint8Array<ArrayBuffer>);
+		},
+		switchPort: (newPort: number) => {
+			if (closed || ws.readyState !== 1) return;
+			const b = new Uint8Array(2);
+			b[0] = newPort & 0xff;
+			b[1] = (newPort >>> 8) & 0xff;
+			ws.send(b);
+		},
+		close: () => {
+			if (closed) return;
+			closed = true;
+			try {
+				ws.close(1000, 'closing');
+			} catch {
+				// ignore
+			}
+		},
+	};
 }
 
 export { WispClient } from './wisp-client.js';

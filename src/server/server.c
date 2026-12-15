@@ -1683,8 +1683,10 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			hw_cert_cache_config_defaults(&cc);
 			snprintf(cc.redis.url, sizeof(cc.redis.url), "%s", nc->redis_ssl.url);
 			if (nc->redis_ssl.key_prefix[0]) {
-				snprintf(cc.key_pattern, sizeof(cc.key_pattern), "%s%%s:latest", nc->redis_ssl.key_prefix);
-				snprintf(cc.acme_key_pattern, sizeof(cc.acme_key_pattern), "%schallenge:%%s", nc->redis_ssl.key_prefix);
+				snprintf(cc.key_pattern, sizeof(cc.key_pattern), "%.*s%%s:latest", (int)(sizeof(cc.key_pattern) - 12),
+				         nc->redis_ssl.key_prefix);
+				snprintf(cc.acme_key_pattern, sizeof(cc.acme_key_pattern), "%.*schallenge:%%s",
+				         (int)(sizeof(cc.acme_key_pattern) - 15), nc->redis_ssl.key_prefix);
 			}
 			if (nc->redis_ssl.pubsub[0]) {
 				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", nc->redis_ssl.pubsub);
@@ -1834,7 +1836,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		}
 		hw_tls_edge_bridge_config bc;
 		memset(&bc, 0, sizeof(bc));
-		snprintf(bc.bind_host, sizeof(bc.bind_host), "%s", cfg->host);
+		snprintf(bc.bind_host, sizeof(bc.bind_host), "%.*s", (int)(sizeof(bc.bind_host) - 1), cfg->host);
 		bc.http_port = cfg->http_port;
 		bc.https_port = cfg->https_port;
 		bc.backend_port = s->port;
@@ -1850,7 +1852,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	if (cfg->stream_sni_port > 0) {
 		hw_stream_sni_config sc;
 		hw_stream_sni_config_defaults(&sc);
-		if (cfg->host[0]) snprintf(sc.bind_host, sizeof(sc.bind_host), "%s", cfg->host);
+		if (cfg->host[0]) {
+			snprintf(sc.bind_host, sizeof(sc.bind_host), "%.*s", (int)(sizeof(sc.bind_host) - 1), cfg->host);
+		}
 		sc.bind_port = cfg->stream_sni_port;
 		if (cfg->stream_sni_default[0]) {
 			const char *colon = strrchr(cfg->stream_sni_default, ':');

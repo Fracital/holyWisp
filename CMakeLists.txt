@@ -195,6 +195,8 @@ add_custom_command(
   VERBATIM)
 
 add_library(holywisp-server STATIC
+  src/apps/estrogen_gate.c
+  src/apps/powermouse.c
   src/server/app_registry.c
   src/server/asset_cache.c
   src/server/auth.c
@@ -206,6 +208,7 @@ add_library(holywisp-server STATIC
   src/server/dev_hmr.c
   src/server/dos_shield.c
   src/server/edge_dispatch.c
+  src/server/ffi.c
   src/server/git_sync.c
   src/server/hdr_norm.c
   src/server/knet_bridge.c
@@ -331,6 +334,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
   hw_test(test_edge_dispatch)
+  hw_test(test_ffi)
   hw_test(test_git_sync_byod)
   hw_test(test_hdr_norm)
   hw_test(test_knet_bridge)
