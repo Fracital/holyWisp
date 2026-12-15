@@ -5,6 +5,10 @@
  */
 #include "vendor_assets.h"
 
+#include <stdio.h>
+
+#if defined(__linux__) || defined(__APPLE__)
+
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
@@ -18,7 +22,6 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -1201,3 +1204,44 @@ int hw_vendor_update(const char *base_dir, const char *pkg_filter, char *err, si
 
 	return write_versions_json(dir, states, err, err_cap);
 }
+
+#else
+
+hw_vendor_store *hw_vendor_store_load(const char *base_dir, char *err, size_t err_cap) {
+	(void)base_dir;
+	if (err && err_cap > 0) err[0] = '\0';
+	return NULL;
+}
+
+hw_vendor_store *hw_vendor_store_ref(hw_vendor_store *vs) {
+	return vs;
+}
+
+void hw_vendor_store_unref(hw_vendor_store *vs) {
+	(void)vs;
+}
+
+int hw_vendor_match_path(const hw_vendor_store *vs, const char *req_path, const char *accept_encoding,
+                         hw_static_target *out) {
+	(void)vs;
+	(void)req_path;
+	(void)accept_encoding;
+	(void)out;
+	return 0;
+}
+
+int hw_vendor_update(const char *base_dir, const char *pkg_filter, char *err, size_t err_cap) {
+	(void)base_dir;
+	(void)pkg_filter;
+	if (err && err_cap > 0) snprintf(err, err_cap, "vendor asset updates are not supported on this platform");
+	return -1;
+}
+
+int hw_vendor_status(const hw_vendor_store *vs, char *out_json, size_t cap) {
+	(void)vs;
+	if (!out_json || cap == 0) return -1;
+	int n = snprintf(out_json, cap, "{\"packages\":[]}");
+	return (n < 0 || (size_t)n >= cap) ? -1 : n;
+}
+
+#endif

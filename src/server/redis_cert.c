@@ -23,7 +23,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#if defined(__linux__) || defined(__APPLE__)
 #include <sys/un.h>
+#endif
 
 #define RESP_MAX_DEPTH    16
 #define RESP_MAX_BULK     (16u * 1024u * 1024u)
@@ -400,6 +402,7 @@ static int redis_dial_socket(const hw_redis_config *cfg) {
 	int timeout_ms = cfg->connect_timeout_ms > 0 ? cfg->connect_timeout_ms : 2000;
 
 	if (cfg->unix_path[0]) {
+#if defined(__linux__) || defined(__APPLE__)
 		struct sockaddr_un sun;
 		memset(&sun, 0, sizeof(sun));
 		if (strlen(cfg->unix_path) >= sizeof(sun.sun_path)) {
@@ -415,6 +418,10 @@ static int redis_dial_socket(const hw_redis_config *cfg) {
 			return -1;
 		}
 		return fd;
+#else
+		errno = EAFNOSUPPORT;
+		return -1;
+#endif
 	}
 
 	char port_buf[16];

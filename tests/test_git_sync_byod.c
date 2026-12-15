@@ -90,7 +90,8 @@ static void read_text_file(const char *path, char *out, size_t cap) {
 	CHECK(fp != NULL, "fopen(%s) failed", path);
 	size_t n = fread(out, 1, cap - 1, fp);
 	if (n >= cap) n = cap - 1;
-	out[n] = '\0';
+	// n is bounded to < cap above; clang-analyzer treats fread() return as tainted.
+	out[n] = '\0'; // NOLINT(clang-analyzer-security.ArrayBound)
 	fclose(fp);
 }
 

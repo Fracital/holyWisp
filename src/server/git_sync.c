@@ -3,6 +3,11 @@
  */
 #include "git_sync.h"
 
+#include <stdio.h>
+#include <string.h>
+
+#if defined(__linux__) || defined(__APPLE__)
+
 #include "holywisp/aead.h"
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
@@ -20,9 +25,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -614,3 +617,85 @@ void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]) {
 	memcpy(sha_out, s->last_sha, HW_GIT_SHA_LEN + 1);
 	pthread_mutex_unlock(&s->mu);
 }
+
+#else
+
+void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
+	if (!cfg) return;
+	memset(cfg, 0, sizeof(*cfg));
+	snprintf(cfg->branch, sizeof(cfg->branch), "main");
+	cfg->poll_interval_s = 60;
+	cfg->cmd_timeout_s = 60;
+}
+
+int hw_git_validate_url(const char *url) {
+	return url && *url ? 1 : 0;
+}
+
+int hw_git_validate_branch(const char *branch) {
+	return branch && *branch ? 1 : 0;
+}
+
+int hw_git_validate_path(const char *path) {
+	return path && *path ? 1 : 0;
+}
+
+int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len, const char *sig_header) {
+	(void)secret;
+	(void)body;
+	(void)body_len;
+	(void)sig_header;
+	return 0;
+}
+
+int hw_git_ls_remote(const char *url, const char *branch, uint32_t timeout_s, char sha_out[HW_GIT_SHA_LEN + 1],
+                     char *err, size_t err_cap) {
+	(void)url;
+	(void)branch;
+	(void)timeout_s;
+	if (sha_out) sha_out[0] = '\0';
+	if (err && err_cap > 0) snprintf(err, err_cap, "git sync is not supported on this platform");
+	return -1;
+}
+
+hw_git_sync *hw_git_sync_new(const hw_git_repo_config *cfg) {
+	(void)cfg;
+	return NULL;
+}
+
+void hw_git_sync_free(hw_git_sync *s) {
+	(void)s;
+}
+
+int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
+	(void)s;
+	(void)force;
+	if (err && err_cap > 0) snprintf(err, err_cap, "git sync is not supported on this platform");
+	return HW_GIT_SYNC_ERR;
+}
+
+int hw_git_sync_webhook(hw_git_sync *s, const void *body, size_t body_len, const char *sig_header, char *err,
+                        size_t err_cap) {
+	(void)s;
+	(void)body;
+	(void)body_len;
+	(void)sig_header;
+	if (err && err_cap > 0) snprintf(err, err_cap, "git sync is not supported on this platform");
+	return HW_GIT_SYNC_ERR;
+}
+
+int hw_git_sync_start(hw_git_sync *s) {
+	(void)s;
+	return -1;
+}
+
+void hw_git_sync_stop(hw_git_sync *s) {
+	(void)s;
+}
+
+void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]) {
+	(void)s;
+	if (sha_out) sha_out[0] = '\0';
+}
+
+#endif

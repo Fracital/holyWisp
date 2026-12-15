@@ -6,6 +6,7 @@
 #include "test.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -302,6 +303,8 @@ static void test_raw_udp_zero_overhead_and_0rtt_switch(void) {
 	          (ssize_t)sizeof(srv_reply),
 	      "lobby A sendto");
 	uint8_t back[64];
+	struct pollfd pfd = {.fd = s.udp_fd, .events = POLLIN, .revents = 0};
+	CHECK(poll(&pfd, 1, 1000) == 1 && (pfd.revents & POLLIN), "wait for lobby A UDP reply");
 	ssize_t br = hw_knet_raw_recv_server_datagram(&s, back, sizeof(back));
 	CHECK_EQ(br, (ssize_t)sizeof(srv_reply));
 	CHECK(memcmp(back, srv_reply, sizeof(srv_reply)) == 0, "0-byte framed server reply");
