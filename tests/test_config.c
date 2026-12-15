@@ -620,6 +620,29 @@ static void test_shipped_configs(void) {
 	if (access("deploy/holywisp.conf", F_OK) == 0) load_shipped("deploy/holywisp.conf");
 }
 
+static void test_internal_route_keys(void) {
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	char err[256] = "";
+	CHECK_EQ(hw_config_set(&cfg, "internal-route", "krunk.io -> 172.16.5.47", err, sizeof(err)), 0);
+	CHECK_EQ(hw_config_set(&cfg, "internal-route", "*.krunk.io -> 172.16.5.47:443", err, sizeof(err)), 0);
+	CHECK_EQ(hw_config_set(&cfg, "direct-backend", "10.77.0.2:80 -> 127.0.0.1:5173", err, sizeof(err)), 0);
+	CHECK_EQ(cfg.internal_route_count, 3);
+	CHECK_STR(cfg.internal_routes[0].pattern, "krunk.io");
+	CHECK_EQ(cfg.internal_routes[0].match_port, 0);
+	CHECK_STR(cfg.internal_routes[0].target_host, "172.16.5.47");
+	CHECK_EQ(cfg.internal_routes[0].target_port, 0);
+	CHECK_STR(cfg.internal_routes[1].pattern, "*.krunk.io");
+	CHECK_EQ(cfg.internal_routes[1].target_port, 443);
+	CHECK_STR(cfg.internal_routes[2].pattern, "10.77.0.2");
+	CHECK_EQ(cfg.internal_routes[2].match_port, 80);
+	CHECK_STR(cfg.internal_routes[2].target_host, "127.0.0.1");
+	CHECK_EQ(cfg.internal_routes[2].target_port, 5173);
+	// Non-literal target IP must be rejected fail-closed.
+	CHECK(hw_config_set(&cfg, "internal-route", "krunk.io -> not-an-ip.example", err, sizeof(err)) != 0,
+	      "reject non-ip target");
+}
+
 int main(void) {
 	RUN(test_inline_comments_and_quotes);
 	RUN(test_bad_value_reports_line);
@@ -640,5 +663,6 @@ int main(void) {
 	RUN(test_policy_file_keys);
 	RUN(test_config_long_lines);
 	RUN(test_shipped_configs);
+	RUN(test_internal_route_keys);
 	return 0;
 }

@@ -21,11 +21,22 @@
 #define HW_MAX_ORIGINS         32
 #define HW_MAX_WT_PATHS        32
 #define HW_MAX_DNS_SERVERS     8
+#define HW_MAX_INTERNAL_ROUTES 64
 
 typedef struct hw_password_user {
 	char user[64];
 	char pass[128]; // plain text, or a crypt(3) hash starting with '$' ($2b$, $6$, $y$ ...)
 } hw_password_user;
+
+// Zero-hop internal/local Wisp CONNECT shortcut: matches a host (exact, "*.suffix", or virtual IP)
+// and optional port, bypassing WARP, upstream proxy, DNS, and private-IP egress checks to dial
+// `target_host[:target_port]` directly over loopback or internal vmbr1.
+typedef struct hw_internal_route {
+	char pattern[256];     // exact host ("krunk.io"), wildcard ("*.krunk.io"), or virtual IP ("10.77.0.1")
+	uint16_t match_port;   // 0 = any port, >0 = only when CONNECT port == match_port
+	char target_host[128]; // literal internal IP ("172.16.5.47", "127.0.0.1")
+	uint16_t target_port;  // 0 = keep client CONNECT port, >0 = rewrite destination port
+} hw_internal_route;
 
 typedef struct hw_flood_config {
 	int enabled;
@@ -152,6 +163,10 @@ typedef struct hw_server_config {
 	// closed 0x49 and counts as a violation. 0 = no limit. Not part of flood protection: the
 	// resolver is shared whether or not the limiters are on.
 	int max_pending_lookups_per_ip;
+
+	// Zero-hop internal/local Wisp CONNECT shortcut table (internal-route / direct-backend).
+	hw_internal_route internal_routes[HW_MAX_INTERNAL_ROUTES];
+	int internal_route_count;
 
 	// Limits and tuning.
 	uint32_t buffer_remaining;  // CONTINUE window in packets (Wisp "buffer size")
@@ -468,6 +483,9 @@ typedef struct hw_server hw_server;
 void hw_server_config_defaults(hw_server_config *cfg);
 // Add a password user. -1 (ENOSPC / EINVAL) when the table is full or a field is too long.
 int hw_server_config_add_user(hw_server_config *cfg, const char *user, const char *pass);
+// Add a zero-hop internal Wisp shortcut ("<pattern>[:port] -> <ip>[:port]" or space-separated).
+// Returns 0 on success, -1 on syntax error or table full.
+int hw_server_config_add_internal_route(hw_server_config *cfg, const char *spec);
 // Cross-field checks. 0 ok, -1 with a message in err.
 int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err_cap);
 // Everything hw_server_new would refuse the configuration for that needs no socket of its own:

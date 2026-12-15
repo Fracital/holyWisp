@@ -302,10 +302,92 @@ static void test_estrogen_gate_builtin_module(void) {
 	hw_app_registry_free(reg);
 }
 
+extern const hw_app_module *hw_app_wispbaby_v1(void);
+
+static void test_wispbaby_builtin_module(void) {
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "edge-iad";
+
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.client_ip = "203.0.113.99";
+
+	hw_app_http_resp resp;
+	req.path = "/where";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"site\":\"edge-iad\"") != NULL, "where site");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/speedtest/ping";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 204);
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/speedtest/down";
+	req.query = "bytes=4096";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_EQ(resp.body_len, 4096u);
+	hw_app_http_resp_free(&resp);
+
+	const uint8_t up_buf[512] = {0};
+	req.method = "POST";
+	req.path = "/speedtest/up";
+	req.query = NULL;
+	req.body = up_buf;
+	req.body_len = sizeof(up_buf);
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"bytes\":512") != NULL, "upload bytes");
+	hw_app_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.path = "/you";
+	req.body = NULL;
+	req.body_len = 0;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"ip\":\"203.0.113.99\"") != NULL, "you ip");
+	CHECK(strstr((const char *)resp.body, "\"bytes\":4608") != NULL, "you day bytes accumulated");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/live";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"speedtestBytes\":4608") != NULL, "live speedtest bytes");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/stats.json";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"speedtestBytesDown\":4096") != NULL, "stats down");
+	CHECK(strstr((const char *)resp.body, "\"speedtestBytesUp\":512") != NULL, "stats up");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
 	RUN(test_estrogen_gate_builtin_module);
+	RUN(test_wispbaby_builtin_module);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

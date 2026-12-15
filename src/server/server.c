@@ -146,6 +146,110 @@ int hw_server_config_add_user(hw_server_config *cfg, const char *user, const cha
 	return 0;
 }
 
+static int split_host_opt_port(const char *s, size_t len, char *host_out, size_t host_cap, uint16_t *port_out) {
+	*port_out = 0;
+	if (!s || len == 0) return -1;
+	// Bracketed IPv6: "[::1]:8080" or "[::1]"
+	if (s[0] == '[') {
+		const char *rb = memchr(s, ']', len);
+		if (!rb || rb == s + 1) return -1;
+		size_t hlen = (size_t)(rb - (s + 1));
+		if (hlen >= host_cap) return -1;
+		memcpy(host_out, s + 1, hlen);
+		host_out[hlen] = '\0';
+		size_t rem = len - (size_t)(rb - s) - 1;
+		if (rem > 0) {
+			if (rb[1] != ':' || rem < 2) return -1;
+			unsigned long v = 0;
+			for (size_t i = 2; i <= rem; i++) {
+				char c = rb[i];
+				if (c < '0' || c > '9') return -1;
+				v = v * 10 + (unsigned long)(c - '0');
+				if (v > 65535) return -1;
+			}
+			if (v == 0) return -1;
+			*port_out = (uint16_t)v;
+		}
+		return 0;
+	}
+	// Count colons: if exactly 1, split host:port; if >1 (bare IPv6), no port.
+	const char *colon = NULL;
+	int colons = 0;
+	for (size_t i = 0; i < len; i++) {
+		if (s[i] == ':') {
+			colon = s + i;
+			colons++;
+		}
+	}
+	size_t hlen = len;
+	if (colons == 1 && colon) {
+		hlen = (size_t)(colon - s);
+		size_t plen = len - hlen - 1;
+		if (plen == 0) return -1;
+		unsigned long v = 0;
+		for (size_t i = 0; i < plen; i++) {
+			char c = colon[1 + i];
+			if (c < '0' || c > '9') return -1;
+			v = v * 10 + (unsigned long)(c - '0');
+			if (v > 65535) return -1;
+		}
+		if (v == 0) return -1;
+		*port_out = (uint16_t)v;
+	}
+	if (hlen == 0 || hlen >= host_cap) return -1;
+	memcpy(host_out, s, hlen);
+	host_out[hlen] = '\0';
+	return 0;
+}
+
+int hw_server_config_add_internal_route(hw_server_config *cfg, const char *spec) {
+	if (!cfg || !spec) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (cfg->internal_route_count >= HW_MAX_INTERNAL_ROUTES) {
+		errno = ENOSPC;
+		return -1;
+	}
+	while (*spec == ' ' || *spec == '\t') spec++;
+	const char *arrow = strstr(spec, "->");
+	const char *lhs = spec;
+	size_t lhs_len = 0;
+	const char *rhs = NULL;
+	if (arrow) {
+		lhs_len = (size_t)(arrow - spec);
+		while (lhs_len > 0 && (lhs[lhs_len - 1] == ' ' || lhs[lhs_len - 1] == '\t')) lhs_len--;
+		rhs = arrow + 2;
+	} else {
+		const char *sp = spec;
+		while (*sp && *sp != ' ' && *sp != '\t') sp++;
+		lhs_len = (size_t)(sp - spec);
+		rhs = sp;
+	}
+	while (*rhs == ' ' || *rhs == '\t') rhs++;
+	size_t rhs_len = strlen(rhs);
+	while (rhs_len > 0 && (rhs[rhs_len - 1] == ' ' || rhs[rhs_len - 1] == '\t')) rhs_len--;
+	if (lhs_len == 0 || rhs_len == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	hw_internal_route r;
+	memset(&r, 0, sizeof(r));
+	if (split_host_opt_port(lhs, lhs_len, r.pattern, sizeof(r.pattern), &r.match_port) != 0 ||
+	    split_host_opt_port(rhs, rhs_len, r.target_host, sizeof(r.target_host), &r.target_port) != 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	struct sockaddr_storage ss;
+	socklen_t sl = 0;
+	if (hw_addr_parse(r.target_host, r.target_port ? r.target_port : 80, &ss, &sl) != 1) {
+		errno = EINVAL;
+		return -1;
+	}
+	cfg->internal_routes[cfg->internal_route_count++] = r;
+	return 0;
+}
+
 int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err_cap) {
 	if (cfg->vlan) {
 		uint32_t net;

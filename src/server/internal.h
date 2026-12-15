@@ -710,6 +710,7 @@ typedef struct hw_stream {
 	uint8_t poolable;          // plain IPv4 EPOLLET TCP socket eligible for AF_UNSPEC reuse pool
 	uint8_t wrote_once;        // TCP: at least one send() already ran on this socket
 	uint8_t nodelay_set;       // TCP: TCP_NODELAY already applied lazily
+	uint8_t internal_direct;   // matched internal-route: bypass WARP, proxy, and private-IP egress block
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
 	// lets it have (raised by CREDIT, never lowered). UINT64_MAX for a stream that is not counted
 	// (UDP, or credit off), which therefore never reaches it.

@@ -245,6 +245,10 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		cfg->proxy_only_to_count++;
 		return 0;
 	}
+	if (!strcmp(key, "internal-route") || !strcmp(key, "direct-backend")) {
+		if (hw_server_config_add_internal_route(cfg, value) != 0) goto bad_value;
+		return 0;
+	}
 	if (!strcmp(key, "tcp-warp-fallback")) {
 		if (!strcmp(value, "direct")) {
 			cfg->tcp_warp_fallback_direct = 1;

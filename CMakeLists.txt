@@ -197,6 +197,7 @@ add_custom_command(
 add_library(holywisp-server STATIC
   src/apps/estrogen_gate.c
   src/apps/powermouse.c
+  src/apps/wispbaby.c
   src/server/app_registry.c
   src/server/asset_cache.c
   src/server/auth.c

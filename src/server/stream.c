@@ -906,6 +906,7 @@ static void stream_dest_set(hw_stream *s, const struct sockaddr *sa) {
 // a stream the router could not mark would: the router is the one that keeps the state fresh.
 // 0: dial it (marked, or unmarked by the fallback). -1: refuse it.
 static int stream_warp_mark(hw_stream *s, const struct sockaddr *sa) {
+	if (s->internal_direct) return 0; // internal-route bypasses WARP completely
 	hw_worker *w = s->conn->w;
 	hw_server *srv = w->server;
 	int tcp = s->type == HW_STREAM_TCP;
@@ -1266,7 +1267,7 @@ static void begin_dial(hw_stream *s) {
 		}
 		return;
 	}
-	s->via_proxy = stream_route_proxy(s);
+	s->via_proxy = s->internal_direct ? 0 : stream_route_proxy(s);
 	if (s->type == HW_STREAM_TCP && s->conn->w->server->proxy.kind != PROXY_NONE) {
 		if (s->via_proxy) {
 			HW_WSTAT_ADD(s->conn->w->st.tcp_proxied, 1);
@@ -1372,11 +1373,51 @@ static int parse_ipv4_n(const char *s, size_t len, struct in_addr *addr) {
 	return 1;
 }
 
+// Match an internal-route shortcut (exact host, "*.suffix", or virtual IP, with optional port).
+static const hw_internal_route *match_internal_route(const hw_server_config *cfg, const char *host, size_t host_len,
+                                                     uint16_t port) {
+	if (!cfg || cfg->internal_route_count <= 0 || !host || host_len == 0) return NULL;
+	for (int i = 0; i < cfg->internal_route_count; i++) {
+		const hw_internal_route *r = &cfg->internal_routes[i];
+		if (r->match_port != 0 && r->match_port != port) continue;
+		size_t plen = strlen(r->pattern);
+		if (plen >= 2 && r->pattern[0] == '*' && r->pattern[1] == '.') {
+			const char *suf = r->pattern + 1; // includes leading '.'
+			size_t slen = plen - 1;
+			if (host_len > slen && strncasecmp(host + host_len - slen, suf, slen) == 0) return r;
+		} else if (host_len == plen && strncasecmp(host, r->pattern, plen) == 0) {
+			return r;
+		}
+	}
+	return NULL;
+}
+
 void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port) {
 	hw_server *srv = c->w->server;
 	const hw_server_config *cfg = &srv->cfg;
 	if (port == 0) {
 		conn_send_close(c, id, HW_CLOSE_INVALID_INFO);
+		return;
+	}
+	// Zero-hop internal/local shortcut (e.g. krunk.io -> 172.16.5.47, 10.77.0.1 -> 127.0.0.1):
+	// bypasses WARP, upstream proxy, DNS, and private-IP egress block to dial directly over vmbr1/lo.
+	const hw_internal_route *ir = match_internal_route(cfg, host, host_len, port);
+	if (ir) {
+		uint16_t dial_port = ir->target_port ? ir->target_port : port;
+		struct sockaddr_storage ss;
+		socklen_t sl = 0;
+		if (hw_addr_parse(ir->target_host, dial_port, &ss, &sl) != 1) {
+			conn_send_close(c, id, HW_CLOSE_UNREACHABLE);
+			return;
+		}
+		hw_stream *s = stream_new(c, id, type, ir->target_host, strlen(ir->target_host), dial_port);
+		if (!s) return;
+		s->internal_direct = 1;
+		s->dial->literal_host = 1;
+		memcpy(&s->dial->addrs[0], &ss, sl);
+		s->dial->addr_lens[0] = sl;
+		s->dial->naddrs = 1;
+		begin_dial(s);
 		return;
 	}
 	if (type == HW_STREAM_UDP && srv->proxy.kind != PROXY_NONE && !cfg->proxy_udp_direct) {

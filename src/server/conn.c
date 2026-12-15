@@ -2368,6 +2368,7 @@ static int http_process(hw_conn *c) {
 		atomic_fetch_add(&srv->ws_connections_active, 1);
 		HW_DEBUG("conn", "%s (%s): websocket krunk_raw_udp -> %s:%u", c->peer, c->ip, route->target,
 		         (unsigned)target_port);
+		if (!c->closing && !c->write_armed) conn_flush(c);
 		return !c->closing;
 	}
 
