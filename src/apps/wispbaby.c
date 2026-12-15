@@ -26,6 +26,7 @@
 #define WB_MAX_DOWN_BYTES (16u * 1024u * 1024u)
 #define WB_DEF_DOWN_BYTES (1024u * 1024u)
 #define WB_YOU_SLOTS      4096
+#define WB_TAIL_SLOTS     300 // 10 min at 2s step
 
 typedef struct wb_you_entry {
 	uint8_t hash[16];
@@ -48,6 +49,16 @@ typedef struct wb_state {
 	_Atomic uint64_t speedtest_up_bytes;
 	pthread_mutex_t you_mu;
 	wb_you_entry you_table[WB_YOU_SLOTS];
+	// 2-second rolling ring for /live tail chart & downBps/upBps.
+	int64_t last_tick_ms;
+	uint64_t last_down_bytes;
+	uint64_t last_up_bytes;
+	uint64_t cur_down_bps;
+	uint64_t cur_up_bps;
+	uint64_t tail_bps[WB_TAIL_SLOTS];
+	size_t tail_count;
+	size_t tail_head;
+	int64_t tail_t0_ms;
 } wb_state;
 
 static int64_t wb_now_sec(const wb_state *st) {
@@ -192,16 +203,79 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			}
 			free(blob);
 		}
-		char site_esc[128];
+		char site_esc[128], city_esc[128], cc_esc[32];
+		const char *city_env = getenv("WISPBABY_CITY");
+		const char *cc_env = getenv("WISPBABY_COUNTRY");
 		json_escape(st->site, site_esc, sizeof(site_esc));
-		int64_t up = wb_now_sec(st) - st->started_sec;
-		if (up < 0) up = 0;
-		char json[512];
-		snprintf(json, sizeof(json),
-		         "{\"v\":1,\"served\":%lld,\"stale\":false,\"site\":\"%s\",\"engine\":\"holywisp-c11\","
-		         "\"uptime\":%lld,\"speedtestBytes\":%llu}\n",
-		         (long long)now_ms, site_esc, (long long)up,
-		         (unsigned long long)(atomic_load(&st->speedtest_down_bytes) + atomic_load(&st->speedtest_up_bytes)));
+		json_escape((city_env && *city_env) ? city_env : "Ashburn", city_esc, sizeof(city_esc));
+		json_escape((cc_env && *cc_env) ? cc_env : "US", cc_esc, sizeof(cc_esc));
+
+		uint64_t down_b = atomic_load(&st->speedtest_down_bytes);
+		uint64_t up_b = atomic_load(&st->speedtest_up_bytes);
+		uint64_t total_b = down_b + up_b;
+		uint64_t reqs = atomic_load(&st->http_requests);
+
+		uint64_t down_bps, up_bps;
+		int64_t t0_ms;
+		uint64_t tail_copy[WB_TAIL_SLOTS];
+		size_t tail_n = 0;
+		pthread_mutex_lock(&st->you_mu);
+		if (st->last_tick_ms == 0) {
+			st->last_tick_ms = now_ms;
+			st->last_down_bytes = down_b;
+			st->last_up_bytes = up_b;
+			st->tail_t0_ms = now_ms;
+		} else if (now_ms - st->last_tick_ms >= 2000) {
+			int64_t dt_ms = now_ms - st->last_tick_ms;
+			uint64_t dd = down_b >= st->last_down_bytes ? (down_b - st->last_down_bytes) : 0;
+			uint64_t du = up_b >= st->last_up_bytes ? (up_b - st->last_up_bytes) : 0;
+			st->cur_down_bps = (dd * 8000ULL) / (uint64_t)dt_ms;
+			st->cur_up_bps = (du * 8000ULL) / (uint64_t)dt_ms;
+			st->last_tick_ms = now_ms;
+			st->last_down_bytes = down_b;
+			st->last_up_bytes = up_b;
+			size_t idx = (st->tail_head + st->tail_count) % WB_TAIL_SLOTS;
+			st->tail_bps[idx] = st->cur_down_bps + st->cur_up_bps;
+			if (st->tail_count < WB_TAIL_SLOTS) {
+				st->tail_count++;
+			} else {
+				st->tail_head = (st->tail_head + 1) % WB_TAIL_SLOTS;
+				st->tail_t0_ms += 2000;
+			}
+		}
+		down_bps = st->cur_down_bps;
+		up_bps = st->cur_up_bps;
+		t0_ms = st->tail_t0_ms;
+		tail_n = st->tail_count;
+		for (size_t i = 0; i < tail_n; i++) {
+			tail_copy[i] = st->tail_bps[(st->tail_head + i) % WB_TAIL_SLOTS];
+		}
+		pthread_mutex_unlock(&st->you_mu);
+
+		char json[8192];
+		int pos = snprintf(json, sizeof(json),
+		                   "{\"v\":1,\"ts\":%lld,\"served\":%lld,\"stale\":false,"
+		                   "\"now\":{\"downBps\":%llu,\"upBps\":%llu,\"sessions\":%llu,\"streams\":0},"
+		                   "\"sites\":[{\"site\":\"%s\",\"city\":\"%s\",\"country\":\"%s\",\"up\":true,"
+		                   "\"downBps\":%llu,\"upBps\":%llu,\"sessions\":%llu,\"streams\":0}],"
+		                   "\"totals\":{\"all\":{\"bytes\":%llu,\"sessions\":%llu,\"since\":%lld}},"
+		                   "\"speedtestBytes\":%llu,"
+		                   "\"tail\":{\"step\":2000,\"t0\":%lld,\"sites\":{\"%s\":[",
+		                   (long long)now_ms, (long long)now_ms, (unsigned long long)down_bps,
+		                   (unsigned long long)up_bps, (unsigned long long)reqs, site_esc, city_esc, cc_esc,
+		                   (unsigned long long)down_bps, (unsigned long long)up_bps, (unsigned long long)reqs,
+		                   (unsigned long long)total_b, (unsigned long long)reqs, (long long)(st->started_sec * 1000LL),
+		                   (unsigned long long)total_b, (long long)t0_ms, site_esc);
+		if (pos < 0) pos = 0;
+		for (size_t i = 0; i < tail_n && (size_t)pos + 32 < sizeof(json); i++) {
+			int w = snprintf(json + pos, sizeof(json) - (size_t)pos, "%s%llu", i ? "," : "",
+			                 (unsigned long long)tail_copy[i]);
+			if (w > 0) pos += w;
+		}
+		if (tail_n == 0 && (size_t)pos + 4 < sizeof(json)) {
+			json[pos++] = '0';
+		}
+		snprintf(json + pos, sizeof(json) - (size_t)pos, "]}}}\n");
 		hw_app_http_resp_set_json(resp, 200, json);
 		return 1;
 	}

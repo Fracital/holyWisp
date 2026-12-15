@@ -389,16 +389,24 @@ static void test_stomp_and_holyunblocker_modules(void) {
 
 	hw_app_http_req req;
 	memset(&req, 0, sizeof(req));
-	const char *payload = "{\"tabs\":3}";
+	const char *payload = "console.log('held');";
+	const hw_app_header ct_hdr[] = {{"Content-Type", "text/javascript"}};
 	req.method = "POST";
-	req.path = "/stomp/sync-relay/room42";
+	req.path = "/stomp/sync-relay/held/abc12345";
+	req.headers = ct_hdr;
+	req.header_count = 1;
 	req.body = (const uint8_t *)payload;
 	req.body_len = strlen(payload);
 	hw_app_http_resp resp;
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
-	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "\"version\":1") != NULL, "stomp room version 1");
+	CHECK_EQ(resp.status, 204);
+	hw_app_http_resp_free(&resp);
+
+	// Duplicate POST to same token returns 409 Conflict (exact demo/syncRelay.js parity).
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 409);
 	hw_app_http_resp_free(&resp);
 
 	req.method = "GET";
@@ -407,7 +415,14 @@ static void test_stomp_and_holyunblocker_modules(void) {
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "\"tabs\":3") != NULL, "stomp room read back");
+	CHECK(strstr((const char *)resp.body, "console.log('held');") != NULL, "stomp held read back");
+	hw_app_http_resp_free(&resp);
+
+	// Invalid token returns 404.
+	req.path = "/stomp/sync-relay/held/bad!";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 404);
 	hw_app_http_resp_free(&resp);
 
 	req.path = "/api/config";

@@ -17,6 +17,37 @@ import {
 	type WispStreamHandlers,
 	type WispWebTransportConfig,
 } from './wisp-client.js';
+import {
+	hasWasmSimd,
+	loadTlsWasm,
+	WasmTlsStream,
+	type WasmTlsLoadOptions,
+} from './tls-wasm.js';
+
+export { hasWasmSimd, loadTlsWasm, WasmTlsStream, type WasmTlsLoadOptions };
+
+export interface EchCacheEntry {
+	key: string;
+	ech: Uint8Array | null;
+	until: number;
+	answer?: ArrayBuffer | null;
+}
+
+export interface EchCache {
+	load(): Promise<EchCacheEntry[]>;
+	put(entry: EchCacheEntry): void;
+}
+
+export interface RawDuplexStream {
+	read: ReadableStream<Uint8Array>;
+	write: WritableStream<Uint8Array>;
+}
+
+export interface EpoxyClientHooks {
+	connect_udp(url: string): Promise<RawDuplexStream>;
+	connect_tcp(url: string): Promise<RawDuplexStream>;
+	connect_tls(url: string): Promise<RawDuplexStream>;
+}
 
 export type RawHeaders = [string, string][];
 export type WebSocketDataType = Blob | ArrayBuffer | string;
@@ -73,6 +104,16 @@ export interface HolyWispTransportOptions {
 	streamCreditWindow?: number;
 	/** Optional isolation partition tag. */
 	partition?: string;
+	/** DoH resolver URL for ECH + HTTPS DNS records (Epoxy `ech_dns` parity). */
+	ech_dns?: string;
+	/** Optional persistent ECH/HTTPS DNS cache (matches powerMouse `echCache.ts`). */
+	ech_cache?: EchCache;
+	/** Optional override URL for non-SIMD WASM TLS binary (`holywisp_tls.wasm`). */
+	wasmUrl?: string;
+	/** Optional override URL for SIMD128 WASM TLS binary (`holywisp_tls.simd.wasm`). */
+	wasmSimdUrl?: string;
+	/** Optional preloaded WASM TLS bytes. */
+	wasmBytes?: Uint8Array | ArrayBuffer;
 }
 
 // 0xE5 Transparent HTTP/S TLV frame types (matches include/holywisp/thttp.h)
@@ -359,25 +400,37 @@ function buildMaskedWsFrame(opcode: number, payload: Uint8Array): Uint8Array {
 }
 
 export class HolyWispTransport implements ProxyTransport {
-	public readonly fieldSupport = { httpVersion: true };
+	public readonly fieldSupport = { httpVersion: true, partition: true, httpsAnswer: true } as const;
 	private readonly opts: HolyWispTransportOptions;
-	private readonly client: WispClient;
+	public readonly client: WispClient & EpoxyClientHooks;
 	private readonly matchesTransparent: (hostname: string) => boolean;
 	private refusedTransparentHosts = new Map<string, number>();
-	// Per-origin HTTP/1.1 keep-alive Wisp TCP stream pool (eliminates per-request CONNECT + TCP handshake).
+	// Per-origin HTTP/1.1 keep-alive Wisp TCP stream pool (plain HTTP).
 	private kaPool = new Map<string, Array<{ sid: number; idleSince: number; setHandlers: (h: WispStreamHandlers) => void }>>();
+	// Per-origin E2E WASM TLS keep-alive pool (HTTPS).
+	private tlsKaPool = new Map<string, Array<{ tls: WasmTlsStream; idleSince: number }>>();
+	private echMemory = new Map<string, EchCacheEntry>();
+	private echLoaded = false;
 
 	constructor(opts: HolyWispTransportOptions) {
 		this.opts = opts;
-		const patterns = opts.transparentDomains ?? (opts.fallback ? [] : ['*']);
+		// Default transparentDomains to [] so normal HTTPS traffic stays strictly E2E encrypted
+		// via our lazy WASM TLS 1.3/1.2 engine unless the caller explicitly allowlists ad/test hosts.
+		const patterns = opts.transparentDomains ?? [];
 		this.matchesTransparent = compileDomainMatcher(patterns);
-		this.client = new WispClient({
+		const baseClient = new WispClient({
 			wisp: opts.wisp,
 			...(opts.wisp_v2 !== undefined ? { wispV2: opts.wisp_v2 } : {}),
 			...(opts.webTransport !== undefined ? { webTransport: opts.webTransport } : {}),
 			...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: opts.handshakeTimeoutMs } : {}),
 			...(opts.streamCreditWindow !== undefined ? { streamCreditWindow: opts.streamCreditWindow } : {}),
 			transparentHttp: true,
+		});
+		const self = this;
+		this.client = Object.assign(baseClient, {
+			connect_udp: (url: string) => self.connectRawStream(STREAM_UDP, url),
+			connect_tcp: (url: string) => self.connectRawStream(STREAM_TCP, url),
+			connect_tls: (url: string) => self.connectRawTlsStream(url),
 		});
 	}
 
@@ -425,7 +478,185 @@ export class HolyWispTransport implements ProxyTransport {
 			for (const slot of list) this.client.closeStream(slot.sid, CLOSE_VOLUNTARY);
 		}
 		this.kaPool.clear();
+		for (const list of this.tlsKaPool.values()) {
+			for (const slot of list) slot.tls.close();
+		}
+		this.tlsKaPool.clear();
 		this.client.close();
+	}
+
+	private wasmOpts(): WasmTlsLoadOptions {
+		return {
+			...(this.opts.wasmUrl ? { wasmUrl: this.opts.wasmUrl } : {}),
+			...(this.opts.wasmSimdUrl ? { wasmSimdUrl: this.opts.wasmSimdUrl } : {}),
+			...(this.opts.wasmBytes ? { wasmBytes: this.opts.wasmBytes } : {}),
+		};
+	}
+
+	private async openTlsStream(host: string, port: number, offerH2 = false): Promise<WasmTlsStream> {
+		if (!this.ready) await this.init();
+		const wasm = await loadTlsWasm(this.wasmOpts());
+		let curOnData: (d: Uint8Array) => void = () => {};
+		let curOnClose: (r: number) => void = () => {};
+		const sid = this.client.openStream(STREAM_TCP, host, port, {
+			onData: (d) => curOnData(d),
+			onClose: (r) => curOnClose(r),
+		});
+		const adapter = {
+			send: (chunk: Uint8Array) => this.client.sendStreamData(sid, chunk),
+			close: () => this.client.closeStream(sid, CLOSE_VOLUNTARY),
+			setHandlers: (onData: (d: Uint8Array) => void, onClose: (r: number) => void) => {
+				curOnData = onData;
+				curOnClose = onClose;
+			},
+		};
+		const tls = new WasmTlsStream(adapter, wasm, host, offerH2);
+		await tls.ready;
+		return tls;
+	}
+
+	private async connectRawStream(streamType: number, rawUrl: string): Promise<RawDuplexStream> {
+		if (!this.ready) await this.init();
+		const u = new URL(rawUrl);
+		const port = u.port ? Number(u.port) : streamType === STREAM_UDP ? 443 : 80;
+		let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+		let sid = 0;
+		const read = new ReadableStream<Uint8Array>({
+			start: (c) => {
+				controller = c;
+			},
+			cancel: () => {
+				if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+			},
+		});
+		sid = this.client.openStream(streamType, u.hostname, port, {
+			onData: (chunk) => {
+				try {
+					controller?.enqueue(chunk.slice());
+				} catch {
+					// reader closed
+				}
+			},
+			onClose: () => {
+				try {
+					controller?.close();
+				} catch {
+					// already closed
+				}
+			},
+		});
+		const write = new WritableStream<Uint8Array>({
+			write: async (chunk) => {
+				await this.client.sendStreamData(sid, chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
+			},
+			close: () => {
+				this.client.closeStream(sid, CLOSE_VOLUNTARY);
+			},
+			abort: () => {
+				this.client.closeStream(sid, CLOSE_VOLUNTARY);
+			},
+		});
+		return { read, write };
+	}
+
+	private async connectRawTlsStream(rawUrl: string): Promise<RawDuplexStream> {
+		const u = new URL(rawUrl);
+		const port = u.port ? Number(u.port) : 443;
+		const tls = await this.openTlsStream(u.hostname, port, false);
+		let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+		const read = new ReadableStream<Uint8Array>({
+			start: (c) => {
+				controller = c;
+			},
+			cancel: () => {
+				tls.close();
+			},
+		});
+		tls.setHandlers(
+			(chunk) => {
+				try {
+					controller?.enqueue(chunk);
+				} catch {
+					// reader closed
+				}
+			},
+			() => {
+				try {
+					controller?.close();
+				} catch {
+					// already closed
+				}
+			},
+		);
+		const write = new WritableStream<Uint8Array>({
+			write: async (chunk) => {
+				await tls.send(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
+			},
+			close: () => tls.close(),
+			abort: () => tls.close(),
+		});
+		return { read, write };
+	}
+
+	/**
+	 * Resolve and cache the raw HTTPS (Type 65) DNS wire answer for `host` via `ech_dns`
+	 * (Epoxy `httpsAnswer` parity for powerMouse's `Http3Transport` & `echCache`).
+	 */
+	async httpsAnswer(host: string, _headers?: RawHeaders): Promise<ArrayBuffer | null> {
+		const key = normalizeHost(host);
+		if (!this.echLoaded && this.opts.ech_cache) {
+			this.echLoaded = true;
+			try {
+				const entries = await this.opts.ech_cache.load();
+				for (const e of entries) this.echMemory.set(e.key, e);
+			} catch {
+				// ignore cache load errors
+			}
+		}
+		const cached = this.echMemory.get(key);
+		if (cached && cached.until > Date.now()) {
+			return cached.answer ?? null;
+		}
+		if (!this.opts.ech_dns) return null;
+		try {
+			// Build minimal RFC 1035 DNS query for QTYPE=65 (HTTPS), QCLASS=1 (IN).
+			const labels = key.split('.').filter(Boolean);
+			let qlen = 12 + 5;
+			for (const l of labels) qlen += 1 + l.length;
+			const q = new Uint8Array(qlen);
+			q[2] = 0x01; // RD=1
+			q[5] = 0x01; // QDCOUNT=1
+			let off = 12;
+			for (const l of labels) {
+				q[off++] = l.length;
+				for (let i = 0; i < l.length; i++) q[off++] = l.charCodeAt(i);
+			}
+			q[off++] = 0;
+			q[off++] = 0;
+			q[off++] = 65; // QTYPE HTTPS
+			q[off++] = 0;
+			q[off++] = 1; // QCLASS IN
+			const resp = await this.request(
+				new URL(this.opts.ech_dns),
+				'POST',
+				q,
+				[
+					['content-type', 'application/dns-message'],
+					['accept', 'application/dns-message'],
+				],
+				undefined,
+			);
+			if (resp.status !== 200) return null;
+			const bytes = await readBodyBytes(resp.body as BodyInit);
+			if (!bytes || bytes.byteLength < 12) return null;
+			const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+			const entry: EchCacheEntry = { key, ech: null, until: Date.now() + 300_000, answer: ab };
+			this.echMemory.set(key, entry);
+			this.opts.ech_cache?.put(entry);
+			return ab;
+		} catch {
+			return null;
+		}
 	}
 
 	private shouldUseTransparent(remote: URL): boolean {
@@ -468,9 +699,7 @@ export class HolyWispTransport implements ProxyTransport {
 			if (this.opts.fallback) {
 				return this.opts.fallback.request(remote, method, body, headers, signal);
 			}
-			throw new Error(
-				`HTTPS request to ${remote.hostname} requires 0xE5 transparent-domain on the relay or a fallback E2E transport`,
-			);
+			return this.requestHttp1Tls(remote, method, body, headers, signal);
 		}
 
 		return this.requestHttp1Tcp(remote, method, body, headers, signal);
@@ -867,6 +1096,246 @@ export class HolyWispTransport implements ProxyTransport {
 		}
 	}
 
+	private async requestHttp1Tls(
+		remote: URL,
+		method: string,
+		body: BodyInit | null,
+		headers: RawHeaders,
+		signal: AbortSignal | undefined,
+		allowReuse: boolean = true,
+	): Promise<TransferrableResponse> {
+		const port = remote.port ? Number(remote.port) : 443;
+		const bodyBytes = await readBodyBytes(body);
+		const pathStr = (remote.pathname || '/') + (remote.search || '');
+		const hostHeader = remote.port ? `${remote.hostname}:${remote.port}` : remote.hostname;
+		const poolKey = `${this.opts.partition ?? ''}|https://${remote.hostname.toLowerCase()}:${port}`;
+
+		let reqHead = `${method.toUpperCase()} ${pathStr} HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: keep-alive\r\n`;
+		let hasContentLength = false;
+		for (const [k, v] of headers) {
+			const kl = k.toLowerCase();
+			if (kl === 'host' || HOP_BY_HOP.has(kl)) continue;
+			if (kl === 'content-length') hasContentLength = true;
+			reqHead += `${k}: ${v}\r\n`;
+		}
+		if (bodyBytes && bodyBytes.byteLength > 0 && !hasContentLength) {
+			reqHead += `Content-Length: ${bodyBytes.byteLength}\r\n`;
+		}
+		reqHead += '\r\n';
+		const headBytes = textEncoder.encode(reqHead);
+
+		let tls: WasmTlsStream | null = null;
+		let reused = false;
+		const now = Date.now();
+		if (allowReuse) {
+			const list = this.tlsKaPool.get(poolKey);
+			while (list && list.length > 0) {
+				const slot = list.pop()!;
+				if (now - slot.idleSince < 45_000) {
+					tls = slot.tls;
+					reused = true;
+					break;
+				}
+				slot.tls.close();
+			}
+		}
+		if (!tls) {
+			tls = await this.openTlsStream(remote.hostname, port, false);
+		}
+		const activeTls = tls;
+
+		let acc = new Uint8Array(0);
+		let headDone = false;
+		let bodyClosed = false;
+		let bodyController: ReadableStreamDefaultController<Uint8Array> | null = null;
+		let isChunked = false;
+		let contentLength = -1;
+		let bodyRead = 0;
+		let connClose = false;
+		let chunkNeed = -1;
+
+		const finishBody = (err?: Error, reusable: boolean = false) => {
+			if (bodyClosed) return;
+			bodyClosed = true;
+			if (reusable && !err && !connClose && !signal?.aborted) {
+				activeTls.setHandlers(
+					() => {},
+					() => {
+						const list = this.tlsKaPool.get(poolKey);
+						if (list) {
+							const idx = list.findIndex((x) => x.tls === activeTls);
+							if (idx >= 0) list.splice(idx, 1);
+						}
+					},
+				);
+				let list = this.tlsKaPool.get(poolKey);
+				if (!list) {
+					list = [];
+					this.tlsKaPool.set(poolKey, list);
+				}
+				if (list.length < 6) {
+					list.push({ tls: activeTls, idleSince: Date.now() });
+				} else {
+					activeTls.close();
+				}
+			} else {
+				activeTls.close();
+			}
+			try {
+				if (err) bodyController?.error(err);
+				else bodyController?.close();
+			} catch {
+				// ignore
+			}
+		};
+
+		const bodyStream = new ReadableStream<Uint8Array>({
+			start: (c) => {
+				bodyController = c;
+			},
+			cancel: () => {
+				finishBody(undefined, false);
+			},
+		});
+
+		const drainBody = () => {
+			if (bodyClosed) return;
+			if (isChunked) {
+				for (;;) {
+					if (chunkNeed < 0) {
+						let crlf = -1;
+						for (let i = 0; i + 1 < acc.byteLength; i++) {
+							if (acc[i] === 13 && acc[i + 1] === 10) {
+								crlf = i;
+								break;
+							}
+						}
+						if (crlf < 0) return;
+						const sizeLine = textDecoder.decode(acc.subarray(0, crlf)).split(';')[0]?.trim() ?? '';
+						const sz = Number.parseInt(sizeLine, 16);
+						if (!Number.isFinite(sz) || sz < 0) {
+							finishBody(new Error('Invalid chunked encoding'));
+							return;
+						}
+						acc = acc.slice(crlf + 2);
+						if (sz === 0) {
+							finishBody(undefined, true);
+							return;
+						}
+						chunkNeed = sz;
+					}
+					if (acc.byteLength < chunkNeed + 2) return;
+					const piece = acc.slice(0, chunkNeed);
+					acc = acc.slice(chunkNeed + 2);
+					chunkNeed = -1;
+					if (piece.byteLength > 0) bodyController?.enqueue(piece);
+				}
+			} else if (contentLength >= 0) {
+				const rem = contentLength - bodyRead;
+				if (rem <= 0) {
+					finishBody(undefined, true);
+					return;
+				}
+				if (acc.byteLength > 0) {
+					const take = Math.min(rem, acc.byteLength);
+					const piece = acc.slice(0, take);
+					acc = acc.slice(take);
+					bodyRead += take;
+					bodyController?.enqueue(piece);
+					if (bodyRead >= contentLength) finishBody(undefined, true);
+				}
+			} else if (acc.byteLength > 0) {
+				const piece = acc;
+				acc = new Uint8Array(0);
+				bodyController?.enqueue(piece);
+			}
+		};
+
+		const respPromise = new Promise<TransferrableResponse>((resolve, reject) => {
+			const onAbort = () => {
+				const err = new Error('Request aborted');
+				if (!headDone) {
+					headDone = true;
+					reject(err);
+				}
+				finishBody(err, false);
+			};
+			if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+			activeTls.setHandlers(
+				(chunk) => {
+					acc = concatU8(acc, chunk);
+					if (!headDone) {
+						const end = findCrlfCrlf(acc);
+						if (end < 0) return;
+						const headText = textDecoder.decode(acc.subarray(0, end - 4));
+						acc = acc.slice(end);
+						const lines = headText.split('\r\n');
+						const statusLine = lines[0] ?? '';
+						const m = /^HTTP\/\d\.\d\s+(\d{3})\s*(.*)$/.exec(statusLine);
+						if (!m) {
+							headDone = true;
+							reject(new Error(`Invalid HTTPS response: ${statusLine}`));
+							finishBody(new Error('Invalid HTTPS response'), false);
+							return;
+						}
+						const status = Number(m[1]);
+						const statusText = m[2] ?? '';
+						const respHeaders: RawHeaders = [];
+						for (let i = 1; i < lines.length; i++) {
+							const line = lines[i]!;
+							const idx = line.indexOf(':');
+							if (idx <= 0) continue;
+							const k = line.slice(0, idx).trim();
+							const v = line.slice(idx + 1).trim();
+							respHeaders.push([k, v]);
+							const kl = k.toLowerCase();
+							if (kl === 'transfer-encoding' && v.toLowerCase().includes('chunked')) isChunked = true;
+							else if (kl === 'content-length') contentLength = Number(v);
+							else if (kl === 'connection' && v.toLowerCase().includes('close')) connClose = true;
+						}
+						headDone = true;
+						if (signal) signal.removeEventListener('abort', onAbort);
+						const noBody = method.toUpperCase() === 'HEAD' || status === 204 || status === 304 || contentLength === 0;
+						if (noBody) finishBody(undefined, true);
+						resolve({
+							status,
+							statusText,
+							headers: respHeaders,
+							body: bodyStream,
+							httpVersion: activeTls.alpn,
+						});
+						if (!noBody) drainBody();
+					} else {
+						drainBody();
+					}
+				},
+				() => {
+					if (signal) signal.removeEventListener('abort', onAbort);
+					if (!headDone) {
+						headDone = true;
+						reject(new Error('E2E TLS stream closed before response head'));
+					}
+					finishBody(undefined, false);
+				},
+			);
+		});
+		respPromise.catch(() => {});
+
+		try {
+			await activeTls.send(headBytes);
+			if (bodyBytes && bodyBytes.byteLength > 0) {
+				await activeTls.send(bodyBytes);
+			}
+			return await respPromise;
+		} catch (err) {
+			if (reused && !headDone && !signal?.aborted) {
+				return this.requestHttp1Tls(remote, method, body, headers, signal, false);
+			}
+			throw err;
+		}
+	}
+
 	connect(
 		url: URL,
 		protocols: string[],
@@ -876,15 +1345,12 @@ export class HolyWispTransport implements ProxyTransport {
 		onclose: (code: number, reason: string) => void,
 		onerror: (error: string) => void,
 	): [(data: WebSocketDataType) => void, (code: number, reason: string) => void] {
-		if (url.protocol === 'wss:') {
-			if (this.opts.fallback) {
-				return this.opts.fallback.connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror);
-			}
-			onerror('WSS over Wisp requires a fallback E2E TLS transport');
-			return [() => {}, () => {}];
+		const isTls = url.protocol === 'wss:';
+		if (isTls && this.opts.fallback) {
+			return this.opts.fallback.connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror);
 		}
 
-		const port = url.port ? Number(url.port) : 80;
+		const port = url.port ? Number(url.port) : isTls ? 443 : 80;
 		const pathStr = (url.pathname || '/') + (url.search || '');
 		const hostHeader = url.port ? `${url.hostname}:${url.port}` : url.hostname;
 		const wsKey = encodeBase64(randomBytes(16));
@@ -919,6 +1385,21 @@ export class HolyWispTransport implements ProxyTransport {
 		let upgraded = false;
 		let closed = false;
 		let sid = 0;
+		let tlsStream: WasmTlsStream | null = null;
+		const sendRaw = (bytes: Uint8Array): Promise<void> => {
+			if (tlsStream) return tlsStream.send(bytes);
+			if (sid > 0) return this.client.sendStreamData(sid, bytes);
+			return Promise.resolve();
+		};
+		const closeRaw = () => {
+			if (tlsStream) {
+				tlsStream.close();
+				tlsStream = null;
+			} else if (sid > 0) {
+				this.client.closeStream(sid, CLOSE_VOLUNTARY);
+				sid = 0;
+			}
+		};
 
 		const parseFrames = () => {
 			while (acc.byteLength >= 2) {
@@ -955,7 +1436,7 @@ export class HolyWispTransport implements ProxyTransport {
 				} else if (opcode === 0x02) {
 					onmessage(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
 				} else if (opcode === 0x09) {
-					if (sid > 0) void this.client.sendStreamData(sid, buildMaskedWsFrame(0x0a, payload)).catch(() => {});
+					void sendRaw(buildMaskedWsFrame(0x0a, payload)).catch(() => {});
 				} else if (opcode === 0x08) {
 					let code = 1000;
 					let reason = '';
@@ -965,7 +1446,7 @@ export class HolyWispTransport implements ProxyTransport {
 					}
 					if (!closed) {
 						closed = true;
-						if (sid > 0) this.client.closeStream(sid, CLOSE_VOLUNTARY);
+						closeRaw();
 						onclose(code, reason);
 					}
 					return;
@@ -973,64 +1454,85 @@ export class HolyWispTransport implements ProxyTransport {
 			}
 		};
 
-		sid = this.client.openStream(STREAM_TCP, url.hostname, port, {
-			onData: (chunk) => {
-				acc = concatU8(acc, chunk);
-				if (!upgraded) {
-					const end = findCrlfCrlf(acc);
-					if (end < 0) return;
-					const headText = textDecoder.decode(acc.subarray(0, end - 4));
-					const lines = headText.split('\r\n');
-					if (!lines[0]?.includes(' 101 ')) {
-						if (!closed) {
-							closed = true;
-							this.client.closeStream(sid, CLOSE_VOLUNTARY);
-							onerror(`WebSocket upgrade failed: ${lines[0] ?? 'unknown'}`);
-						}
-						return;
+		const onChunk = (chunk: Uint8Array) => {
+			acc = concatU8(acc, chunk);
+			if (!upgraded) {
+				const end = findCrlfCrlf(acc);
+				if (end < 0) return;
+				const headText = textDecoder.decode(acc.subarray(0, end - 4));
+				const lines = headText.split('\r\n');
+				if (!lines[0]?.includes(' 101 ')) {
+					if (!closed) {
+						closed = true;
+						closeRaw();
+						onerror(`WebSocket upgrade failed: ${lines[0] ?? 'unknown'}`);
 					}
-					let proto = '';
-					let exts = '';
-					for (let i = 1; i < lines.length; i++) {
-						const l = lines[i]!;
-						const idx = l.indexOf(':');
-						if (idx <= 0) continue;
-						const k = l.slice(0, idx).trim().toLowerCase();
-						const v = l.slice(idx + 1).trim();
-						if (k === 'sec-websocket-protocol') proto = v;
-						else if (k === 'sec-websocket-extensions') exts = v;
-					}
-					upgraded = true;
-					acc = acc.slice(end);
-					onopen(proto, exts);
+					return;
 				}
-				if (upgraded && acc.byteLength > 0) parseFrames();
-			},
-			onClose: () => {
-				if (!closed) {
-					closed = true;
-					onclose(1006, 'connection closed');
+				let proto = '';
+				let exts = '';
+				for (let i = 1; i < lines.length; i++) {
+					const l = lines[i]!;
+					const idx = l.indexOf(':');
+					if (idx <= 0) continue;
+					const k = l.slice(0, idx).trim().toLowerCase();
+					const v = l.slice(idx + 1).trim();
+					if (k === 'sec-websocket-protocol') proto = v;
+					else if (k === 'sec-websocket-extensions') exts = v;
 				}
-			},
-		});
-
-		void this.client.sendStreamData(sid, textEncoder.encode(reqStr)).catch((err) => {
+				upgraded = true;
+				acc = acc.slice(end);
+				onopen(proto, exts);
+			}
+			if (upgraded && acc.byteLength > 0) parseFrames();
+		};
+		const onUnderlyingClose = () => {
 			if (!closed) {
 				closed = true;
-				onerror(err instanceof Error ? err.message : String(err));
+				onclose(1006, 'connection closed');
 			}
-		});
+		};
+
+		if (isTls) {
+			void this.openTlsStream(url.hostname, port, false)
+				.then((t) => {
+					if (closed) {
+						t.close();
+						return;
+					}
+					tlsStream = t;
+					t.setHandlers(onChunk, onUnderlyingClose);
+					return t.send(textEncoder.encode(reqStr));
+				})
+				.catch((err) => {
+					if (!closed) {
+						closed = true;
+						onerror(err instanceof Error ? err.message : String(err));
+					}
+				});
+		} else {
+			sid = this.client.openStream(STREAM_TCP, url.hostname, port, {
+				onData: onChunk,
+				onClose: onUnderlyingClose,
+			});
+			void this.client.sendStreamData(sid, textEncoder.encode(reqStr)).catch((err) => {
+				if (!closed) {
+					closed = true;
+					onerror(err instanceof Error ? err.message : String(err));
+				}
+			});
+		}
 
 		const send = (data: WebSocketDataType) => {
-			if (closed || sid <= 0) return;
+			if (closed || (!tlsStream && sid <= 0)) return;
 			if (typeof data === 'string') {
-				void this.client.sendStreamData(sid, buildMaskedWsFrame(0x01, textEncoder.encode(data))).catch(() => {});
+				void sendRaw(buildMaskedWsFrame(0x01, textEncoder.encode(data))).catch(() => {});
 			} else if (data instanceof ArrayBuffer) {
-				void this.client.sendStreamData(sid, buildMaskedWsFrame(0x02, new Uint8Array(data))).catch(() => {});
+				void sendRaw(buildMaskedWsFrame(0x02, new Uint8Array(data))).catch(() => {});
 			} else if (typeof Blob !== 'undefined' && data instanceof Blob) {
 				void data.arrayBuffer().then((ab) => {
-					if (!closed && sid > 0) {
-						void this.client.sendStreamData(sid, buildMaskedWsFrame(0x02, new Uint8Array(ab))).catch(() => {});
+					if (!closed && (tlsStream || sid > 0)) {
+						void sendRaw(buildMaskedWsFrame(0x02, new Uint8Array(ab))).catch(() => {});
 					}
 				});
 			}
@@ -1044,9 +1546,9 @@ export class HolyWispTransport implements ProxyTransport {
 			payload[0] = (code >>> 8) & 0xff;
 			payload[1] = code & 0xff;
 			payload.set(rbytes, 2);
-			if (sid > 0) {
-				void this.client.sendStreamData(sid, buildMaskedWsFrame(0x08, payload)).finally(() => {
-					this.client.closeStream(sid, CLOSE_VOLUNTARY);
+			if (tlsStream || sid > 0) {
+				void sendRaw(buildMaskedWsFrame(0x08, payload)).finally(() => {
+					closeRaw();
 					onclose(code, reason || '');
 				});
 			} else {

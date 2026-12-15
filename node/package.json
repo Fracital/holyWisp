@@ -50,6 +50,7 @@
   },
   "files": [
     "dist",
+    "wasm",
     "bin",
     "README.md",
     "LICENSE"
