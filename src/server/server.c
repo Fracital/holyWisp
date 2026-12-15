@@ -1690,6 +1690,11 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				snprintf(cc.invalidation_channel, sizeof(cc.invalidation_channel), "%s", nc->redis_ssl.pubsub);
 			}
 			s->edge_cert_cache = hw_cert_cache_new(&cc);
+			hw_redis_config rc;
+			hw_redis_config_defaults(&rc);
+			if (hw_redis_parse_url(nc->redis_ssl.url, &rc) == 0) {
+				s->edge_redis = hw_redis_new(&rc);
+			}
 		}
 		hw_nginx_config_free(nc);
 	}
@@ -1814,6 +1819,8 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			hw_tls_tcp_config tc;
 			hw_tls_tcp_config_defaults(&tc);
 			tc.cert_cache = s->edge_cert_cache;
+			tc.redis = s->edge_redis;
+			tc.redis_key_pattern = "auto-ssl:%s:latest";
 			if (cfg->webtransport_cert[0] && cfg->webtransport_key[0]) {
 				tc.cert_file = cfg->webtransport_cert;
 				tc.key_file = cfg->webtransport_key;
@@ -2028,6 +2035,7 @@ void hw_server_free(hw_server *s) {
 	free(s->edge_disp);
 	hw_cdn_cache_free(s->edge_cdn);
 	hw_byod_router_free(s->edge_byod);
+	hw_redis_free(s->edge_redis);
 	hw_cert_cache_free(s->edge_cert_cache);
 	free(s->webclient_page);
 	free(s->workers);

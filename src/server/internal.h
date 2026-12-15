@@ -444,6 +444,7 @@ struct hw_server {
 	struct hw_site_table *sites_cur;
 	hw_upstream_table *upstreams_cur;
 	struct hw_cert_cache *edge_cert_cache;
+	struct hw_redis *edge_redis;
 	struct hw_byod_router *edge_byod;
 	struct hw_cdn_cache *edge_cdn;
 	struct hw_tls_tcp_ctx *edge_tls_ctx;
