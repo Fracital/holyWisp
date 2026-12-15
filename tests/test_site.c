@@ -135,6 +135,12 @@ static void test_site_e2e(void) {
 	write_file_str(path, "RAW_VDS_BROTLI_BYTES");
 	snprintf(path, sizeof(path), "%s/disk.vds.br.gz", astro_root);
 	write_file_str(path, "SHOULD_NOT_SERVE_SIDECAR");
+	snprintf(path, sizeof(path), "%s/game.framework.js.br", astro_root);
+	write_file_str(path, "UNITY_JS_BR");
+	snprintf(path, sizeof(path), "%s/game.wasm.br", astro_root);
+	write_file_str(path, "UNITY_WASM_BR");
+	snprintf(path, sizeof(path), "%s/game.data.br", astro_root);
+	write_file_str(path, "UNITY_DATA_BR");
 
 	snprintf(path, sizeof(path), "%s/index.html", astro_root);
 	write_file_str(path, "<h1>astro home</h1>");
@@ -374,6 +380,28 @@ static void test_site_e2e(void) {
 	CHECK(strstr(resp, "Content-Encoding:") == NULL, "vds.br has no Content-Encoding: %s", resp);
 	CHECK(strstr(resp, "RAW_VDS_BROTLI_BYTES") != NULL, "vds.br raw body");
 
+	// 16. Unity WebGL precompressed .js.br/.wasm.br/.data.br served with Content-Encoding: br and inner MIME.
+	CHECK(http_raw(port,
+	               "GET /game.framework.js.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
+	      "GET /game.framework.js.br");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity js.br 200: %s", resp);
+	CHECK(strstr(resp, "Content-Type: application/javascript; charset=utf-8") != NULL, "unity js.br mime: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity js.br encoding: %s", resp);
+	CHECK(strstr(resp, "UNITY_JS_BR") != NULL, "unity js.br body");
+
+	CHECK(http_raw(port, "GET /game.wasm.br HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /game.wasm.br");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity wasm.br 200: %s", resp);
+	CHECK(strstr(resp, "Content-Type: application/wasm") != NULL, "unity wasm.br mime: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity wasm.br encoding: %s", resp);
+
+	CHECK(http_raw(port, "GET /game.data.br HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /game.data.br");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity data.br 200: %s", resp);
+	CHECK(strstr(resp, "Content-Type: application/octet-stream") != NULL, "unity data.br mime: %s", resp);
+	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity data.br encoding: %s", resp);
+
 	hw_server_free(srv);
 
 	// Clean up temp fixtures.
@@ -390,6 +418,12 @@ static void test_site_e2e(void) {
 	snprintf(path, sizeof(path), "%s/disk.vds.br", astro_root);
 	unlink(path);
 	snprintf(path, sizeof(path), "%s/disk.vds.br.gz", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/game.framework.js.br", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/game.wasm.br", astro_root);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/game.data.br", astro_root);
 	unlink(path);
 	unlink(link_dir);
 	rmdir(astro_git);

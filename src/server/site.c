@@ -924,6 +924,36 @@ static int path_has_extension(const char *clean_path) {
 	return dot != NULL && dot != base;
 }
 
+// Unity WebGL builds ship precompressed .js.br/.wasm.br/.data.br/.symbols.json.br (and .gz)
+// assets that the browser expects decompressed via Content-Encoding with the inner MIME type.
+// Keep raw JS-decoded vibeOS .vds.br/.vpack.br/.vext.br/.aot.br/.dll.br/.json.br assets untouched.
+static int unity_precompressed_type(const char *path, const char **mime_out, const char **enc_out) {
+	static const struct {
+		const char *suffix;
+		const char *mime;
+		const char *enc;
+	} table[] = {
+	    {".js.br", "application/javascript; charset=utf-8", "br"},
+	    {".wasm.br", "application/wasm", "br"},
+	    {".data.br", "application/octet-stream", "br"},
+	    {".symbols.json.br", "application/octet-stream", "br"},
+	    {".js.gz", "application/javascript; charset=utf-8", "gzip"},
+	    {".wasm.gz", "application/wasm", "gzip"},
+	    {".data.gz", "application/octet-stream", "gzip"},
+	    {".symbols.json.gz", "application/octet-stream", "gzip"},
+	};
+	size_t len = strlen(path);
+	for (size_t i = 0; i < HW_ARRAY_LEN(table); i++) {
+		size_t slen = strlen(table[i].suffix);
+		if (len > slen && strcasecmp(path + len - slen, table[i].suffix) == 0) {
+			*mime_out = table[i].mime;
+			*enc_out = table[i].enc;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int open_with_precompress(const char *root, const char *rel_path, const char *accept_encoding,
                                  const char *mime_path, const char *cache_ctrl, int status, hw_static_target *out) {
 	static const struct {
@@ -960,8 +990,15 @@ static int open_with_precompress(const char *root, const char *rel_path, const c
 	out->mtime = (int64_t)st.st_mtime;
 	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
 	         (unsigned long long)out->mtime);
-	out->content_type = hw_mime_type(mime_path);
-	out->content_encoding = chosen_enc;
+	const char *unity_mime = NULL;
+	const char *unity_enc = NULL;
+	if (!chosen_enc && unity_precompressed_type(mime_path, &unity_mime, &unity_enc)) {
+		out->content_type = unity_mime;
+		out->content_encoding = unity_enc;
+	} else {
+		out->content_type = hw_mime_type(mime_path);
+		out->content_encoding = chosen_enc;
+	}
 	out->cache_control = cache_ctrl;
 	out->vary_encoding = !already_compressed;
 	return 0;
