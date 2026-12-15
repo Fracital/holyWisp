@@ -2616,8 +2616,10 @@ static int http_process(hw_conn *c) {
 			                 "Upgrade: websocket\r\n"
 			                 "Connection: Upgrade\r\n"
 			                 "Sec-WebSocket-Accept: %s\r\n"
+			                 "%s%s%s"
 			                 "\r\n",
-			                 accept);
+			                 accept, req.ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
+			                 req.ws_protocol[0] ? req.ws_protocol : "", req.ws_protocol[0] ? "\r\n" : "");
 			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
 				free(aws);
 				conn_close(c);
