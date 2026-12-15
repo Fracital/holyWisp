@@ -2053,7 +2053,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	// before static file lookup so mounted endpoints (/live, /you, /where, /speedtest/*, etc.)
 	// run in the same address space with zero proxy hop.
 	if (site->apps && hw_app_registry_count(site->apps) > 0) {
-		if (!c->ip[0]) (void)resolve_real_ip(c, req);
+		(void)resolve_real_ip(c, req);
 		char path_buf[512];
 		const char *qmark = strchr(req->path, '?');
 		const char *app_path = req->path;
