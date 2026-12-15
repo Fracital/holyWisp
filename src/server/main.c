@@ -37,10 +37,12 @@ static void on_signal(int signo) {
 	if (g_server) hw_server_stop(g_server);
 }
 
+#ifdef SIGHUP
 static void on_hup_signal(int signo) {
 	(void)signo;
 	if (g_server) hw_server_reload(g_server);
 }
+#endif
 
 #if defined(__linux__) || defined(__APPLE__)
 static int signal_running_pid(int sig) {
