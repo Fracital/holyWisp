@@ -15,6 +15,7 @@
 #include "holywisp/webtransport.h"
 #include "holywisp/wisp.h"
 
+#include "byod_router.h"
 #include "config.h"
 #include "edge_dispatch.h"
 #include "internal.h"
@@ -1810,6 +1811,11 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			hw_redis_config_defaults(&rc);
 			if (hw_redis_parse_url(nc->redis_ssl.url, &rc) == 0) {
 				s->edge_redis = hw_redis_new(&rc);
+				if (s->edge_redis) {
+					hw_byod_config bcfg;
+					hw_byod_config_defaults(&bcfg);
+					s->edge_byod = hw_byod_router_new(s->edge_redis, &bcfg);
+				}
 			}
 		}
 		hw_nginx_config_free(nc);
@@ -1930,6 +1936,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			s->edge_disp->sites = s->sites_cur;
 			s->edge_disp->cert_cache = s->edge_cert_cache;
 			s->edge_disp->cdn = s->edge_cdn;
+			s->edge_disp->byod = s->edge_byod;
 		}
 		if (cfg->https_port > 0) {
 			hw_tls_tcp_config tc;

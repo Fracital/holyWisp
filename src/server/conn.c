@@ -15,6 +15,7 @@
 #include "holywisp/wisp.h"
 #include "holywisp/ws.h"
 
+#include "byod_router.h"
 #include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
@@ -2291,6 +2292,38 @@ static int http_process(hw_conn *c) {
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
 	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
+	// BYOD domain routing (`linkroute:v1`): when Host matches no explicit server_name (falls back
+	// to catch-all default_server), consult Redis BYOD router and dispatch to the target app's vhost
+	// while preserving the original Host header verbatim.
+	if (c->w->sites && c->w->server->edge_byod && req.host[0] && (!site || site->catch_all)) {
+		char target[HW_BYOD_SITE_MAX];
+		if (hw_byod_resolve(c->w->server->edge_byod, req.host, target, sizeof(target)) == 0) {
+			const char *mapped_host = NULL;
+			int inject_stomp = 0;
+			if (strcmp(target, "fracital") == 0) {
+				mapped_host = "fracit.al";
+			} else if (strcmp(target, "stomp") == 0) {
+				mapped_host = "fracit.al";
+				inject_stomp = 1;
+			} else if (strcmp(target, "holy") == 0) {
+				mapped_host = "holyunb.locker";
+			} else if (strcmp(target, "abstract") == 0) {
+				mapped_host = "abstracteducation.loan";
+			}
+			if (mapped_host) {
+				const hw_site *byod_site = hw_site_match_host(c->w->sites, mapped_host);
+				if (byod_site && !byod_site->catch_all) {
+					site = byod_site;
+					if (inject_stomp && req.header_count < HW_HTTP_MAX_HEADERS) {
+						hw_http_header *h = &req.headers[req.header_count++];
+						snprintf(h->name, sizeof(h->name), "X-FRX-App");
+						snprintf(h->value, sizeof(h->value), "stomp");
+						h->cut = 0;
+					}
+				}
+			}
+		}
+	}
 	const hw_site_route *route = site ? hw_site_match_route(site, req.path) : NULL;
 
 	if (!req.is_websocket) {

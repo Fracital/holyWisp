@@ -39,6 +39,7 @@
 #include "holywisp/webtransport.h"
 #include "holywisp/wisp.h"
 
+#include "byod_router.h"
 #include "internal.h"
 #include "knet_bridge.h"
 #include "site.h"
@@ -606,7 +607,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -649,6 +650,23 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	hw_worker *w = s->ww->w;
 	if (!w->sites || w->sites->count == 0) return 0;
 	const hw_site *site = hw_site_match_host(w->sites, req->authority);
+	if (w->server->edge_byod && req->authority && req->authority[0] && (!site || site->catch_all)) {
+		char target[HW_BYOD_SITE_MAX];
+		if (hw_byod_resolve(w->server->edge_byod, req->authority, target, sizeof(target)) == 0) {
+			const char *mapped_host = NULL;
+			if (strcmp(target, "fracital") == 0 || strcmp(target, "stomp") == 0) {
+				mapped_host = "fracit.al";
+			} else if (strcmp(target, "holy") == 0) {
+				mapped_host = "holyunb.locker";
+			} else if (strcmp(target, "abstract") == 0) {
+				mapped_host = "abstracteducation.loan";
+			}
+			if (mapped_host) {
+				const hw_site *byod_site = hw_site_match_host(w->sites, mapped_host);
+				if (byod_site && !byod_site->catch_all) site = byod_site;
+			}
+		}
+	}
 	if (!site) return 0;
 	const hw_site_route *route = hw_site_match_route(site, req->path);
 
