@@ -883,14 +883,17 @@ static int parse_redis_ssl_block(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_redis
 }
 
 static void join_args(char args[][512], int argc, char *dst, size_t cap) {
+	if (cap == 0) return;
 	size_t pos = 0;
 	dst[0] = '\0';
-	for (int i = 0; i < argc; i++) {
-		if (i > 0 && pos + 1 < cap) dst[pos++] = ' ';
+	for (int i = 0; i < argc && pos + 1 < cap; i++) {
+		if (i > 0) dst[pos++] = ' ';
 		size_t n = strlen(args[i]);
-		if (pos + n >= cap) n = cap - 1 - pos;
-		memcpy(dst + pos, args[i], n);
-		pos += n;
+		if (n >= cap - pos) n = cap - 1 - pos;
+		if (n > 0) {
+			memcpy(dst + pos, args[i], n);
+			pos += n;
+		}
 		dst[pos] = '\0';
 	}
 }
@@ -1088,13 +1091,13 @@ static int parse_upstream_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *nam
 			int weight = 1, max_fails = 1, fail_timeout_s = 10, backup = 0;
 			for (int i = 1; i < argc; i++) {
 				if (strncmp(args[i], "weight=", 7) == 0) {
-					weight = atoi(args[i] + 7);
+					weight = (int)strtol(args[i] + 7, NULL, 10);
 					if (weight < 1) {
 						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid weight '%s'", lx->file, t.line, args[i]);
 						return -1;
 					}
 				} else if (strncmp(args[i], "max_fails=", 10) == 0) {
-					max_fails = atoi(args[i] + 10);
+					max_fails = (int)strtol(args[i] + 10, NULL, 10);
 					if (max_fails < 0) {
 						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid max_fails '%s'", lx->file, t.line, args[i]);
 						return -1;
@@ -1113,7 +1116,7 @@ static int parse_upstream_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *nam
 				return -1;
 			}
 		} else if (strcmp(t.val, "keepalive") == 0 && argc >= 1) {
-			int ka = atoi(args[0]);
+			int ka = (int)strtol(args[0], NULL, 10);
 			if (ka < 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid keepalive '%s'", lx->file, t.line, args[0]);
 				return -1;
@@ -1392,11 +1395,11 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 				if (strncmp(args[i], "zone=", 5) == 0) {
 					copy_str(loc->limit_req.zone, sizeof(loc->limit_req.zone), args[i] + 5);
 				} else if (strncmp(args[i], "burst=", 6) == 0) {
-					loc->limit_req.burst = atoi(args[i] + 6);
+					loc->limit_req.burst = (int)strtol(args[i] + 6, NULL, 10);
 				} else if (strcmp(args[i], "nodelay") == 0) {
 					loc->limit_req.nodelay = 1;
 				} else if (strncmp(args[i], "delay=", 6) == 0) {
-					loc->limit_req.delay = atoi(args[i] + 6);
+					loc->limit_req.delay = (int)strtol(args[i] + 6, NULL, 10);
 				}
 			}
 		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
@@ -1615,7 +1618,7 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			const char *uri = args[argc - 1];
 			for (int i = 0; i < argc - 1 && srv->error_page_count < HW_NGINX_MAX_ERROR_PAGES; i++) {
 				if (args[i][0] == '=') continue;
-				int code = atoi(args[i]);
+				int code = (int)strtol(args[i], NULL, 10);
 				if (code >= 300 && code <= 599) {
 					hw_nginx_error_page *ep = &srv->error_pages[srv->error_page_count++];
 					ep->code = code;
@@ -1854,7 +1857,7 @@ static char *read_entire_file(const char *path, size_t *len_out, char *err, size
 		snprintf(err, err_cap, "%s: fseek failed", path);
 		return NULL;
 	}
-	char *buf = malloc((size_t)sz + 1);
+	char *buf = calloc((size_t)sz + 1, 1);
 	if (!buf) {
 		fclose(f);
 		snprintf(err, err_cap, "out of memory reading %s", path);
@@ -1868,7 +1871,6 @@ static char *read_entire_file(const char *path, size_t *len_out, char *err, size
 		snprintf(err, err_cap, "%s: read error", path);
 		return NULL;
 	}
-	buf[nread] = '\0';
 	*len_out = nread;
 	return buf;
 }

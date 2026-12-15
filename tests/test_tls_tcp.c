@@ -291,9 +291,12 @@ static void make_pem_selfsigned(const char *cn, char *cert_out, size_t cert_cap,
 	CHECK(X509_gmtime_adj(X509_getm_notBefore(x), -3600) != NULL, "notBefore");
 	CHECK(X509_gmtime_adj(X509_getm_notAfter(x), 86400) != NULL, "notAfter");
 	CHECK(X509_set_pubkey(x, pkey) == 1, "pubkey");
-	X509_NAME *name = X509_get_subject_name(x);
+	X509_NAME *name = X509_NAME_new();
+	CHECK(name != NULL, "X509_NAME_new");
 	CHECK(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) == 1, "CN");
+	CHECK(X509_set_subject_name(x, name) == 1, "subject");
 	CHECK(X509_set_issuer_name(x, name) == 1, "issuer");
+	X509_NAME_free(name);
 	CHECK(X509_sign(x, pkey, EVP_sha256()) > 0, "sign");
 
 	BIO *cbio = BIO_new(BIO_s_mem());

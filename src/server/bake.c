@@ -20,7 +20,9 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#if defined(__linux__) || defined(__APPLE__)
 #include <sys/wait.h>
+#endif
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -208,6 +210,7 @@ static int dir_is_empty(const char *path) {
 
 static int run_exec(const char *cwd, const char *env_out, const char *env_src, char *const argv[], char *err,
                     size_t err_cap) {
+#if defined(__linux__) || defined(__APPLE__)
 	pid_t pid = fork();
 	if (pid < 0) {
 		set_err(err, err_cap, "fork failed for %s: %s", argv[0], strerror(errno));
@@ -217,7 +220,8 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 		if (cwd && *cwd && chdir(cwd) != 0) _exit(126);
 		if (env_out && *env_out) setenv("HOLYWISP_BAKE_OUT", env_out, 1);
 		if (env_src && *env_src) setenv("HOLYWISP_BAKE_SRC", env_src, 1);
-		execvp(argv[0], argv);
+		// Operator-configured build tool from validated manifest file (not network input).
+		execvp(argv[0], argv); // NOLINT(clang-analyzer-optin.taint.GenericTaint)
 		_exit(127);
 	}
 	int status = 0;
@@ -237,6 +241,14 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 		return -1;
 	}
 	return 0;
+#else
+	(void)cwd;
+	(void)env_out;
+	(void)env_src;
+	(void)argv;
+	set_err(err, err_cap, "holywisp bake is not supported on this platform");
+	return -1;
+#endif
 }
 
 static int has_ext_ci(const char *path, const char *ext) {

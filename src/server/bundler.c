@@ -222,7 +222,7 @@ static int read_entire_file(const char *path, uint8_t **buf_out, size_t *len_out
 		fclose(f);
 		return -1;
 	}
-	uint8_t *buf = malloc((size_t)sz + 1);
+	uint8_t *buf = calloc((size_t)sz + 1, 1);
 	if (!buf) {
 		fclose(f);
 		return -1;
@@ -234,7 +234,6 @@ static int read_entire_file(const char *path, uint8_t **buf_out, size_t *len_out
 		free(buf);
 		return -1;
 	}
-	buf[rd] = '\0';
 	*buf_out = buf;
 	*len_out = (size_t)sz;
 	return 0;
@@ -275,7 +274,7 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 		char src_path[1024];
 		snprintf(src_path, sizeof(src_path), "%s/%s", opts->src_dir, rel);
 		struct stat st;
-		if (lstat(src_path, &st) != 0) continue;
+		if (stat(src_path, &st) != 0) continue;
 		if (S_ISDIR(st.st_mode)) {
 			(void)walk_build(opts, rel, entries, entry_count, res);
 			continue;

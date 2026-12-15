@@ -257,7 +257,7 @@ int hw_reviq_cfg_load_file(hw_reviq_cfg *cfg, const char *path) {
 		fclose(f);
 		return -1;
 	}
-	char *buf = malloc((size_t)sz + 1);
+	char *buf = calloc((size_t)sz + 1, 1);
 	if (!buf) {
 		fclose(f);
 		errno = ENOMEM;
@@ -271,7 +271,6 @@ int hw_reviq_cfg_load_file(hw_reviq_cfg *cfg, const char *path) {
 		errno = EIO;
 		return -1;
 	}
-	buf[sz] = '\0';
 	int rc = hw_reviq_cfg_load_text(cfg, buf);
 	free(buf);
 	return rc;

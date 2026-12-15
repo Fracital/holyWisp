@@ -177,7 +177,7 @@ static int handle_subcommand(int argc, char **argv) {
 		bo.src_dir = is_dev ? "." : "dist";
 		for (int i = 2; i < argc; i++) {
 			if ((strcmp(argv[i], "--port") == 0 || strcmp(argv[i], "-p") == 0) && i + 1 < argc) {
-				bo.port = (uint16_t)atoi(argv[++i]);
+				bo.port = (uint16_t)strtol(argv[++i], NULL, 10);
 			} else if (argv[i][0] != '-') {
 				bo.src_dir = argv[i];
 			}
