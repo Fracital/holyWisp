@@ -45,6 +45,31 @@ static int set_str(char *dst, size_t cap, const char *v) {
 	return 0;
 }
 
+static int load_hostlist_file(hw_hostlist *l, const char *path, char *err, size_t err_cap) {
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		snprintf(err, err_cap, "cannot open hostlist '%s': %s", path, strerror(errno));
+		return -1;
+	}
+	char line[512];
+	while (fgets(line, sizeof(line), f)) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		char *hash = strchr(p, '#');
+		if (hash) *hash = '\0';
+		size_t n = strlen(p);
+		while (n > 0 && (p[n - 1] == '\r' || p[n - 1] == '\n' || p[n - 1] == ' ' || p[n - 1] == '\t')) p[--n] = '\0';
+		if (n == 0) continue;
+		if (hw_hostlist_add(l, p) != 0) {
+			fclose(f);
+			snprintf(err, err_cap, "invalid or too many entries in hostlist '%s'", path);
+			return -1;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
 int hw_config_set(hw_server_config *cfg, const char *key, const char *value, char *err, size_t err_cap) {
 	long long n;
 	int b;
@@ -292,6 +317,12 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		}
 		return 0;
 	}
+	if (!strcmp(key, "proxy-hosts-file") || !strcmp(key, "shady-hosts-file")) {
+		return load_hostlist_file(&cfg->proxy_hosts, value, err, err_cap);
+	}
+	if (!strcmp(key, "adult-hosts-file")) {
+		return load_hostlist_file(&cfg->block_adult_hosts, value, err, err_cap);
+	}
 	if (!strcmp(key, "dns-order")) {
 		if (!strcmp(value, "ipv4first")) {
 			cfg->dns_order = HW_DNS_IPV4_FIRST;
@@ -305,11 +336,14 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 		return 0;
 	}
 	if (!strcmp(key, "allow-host") || !strcmp(key, "block-host") || !strcmp(key, "warp-bypass-host") ||
-	    !strcmp(key, "transparent-domain")) {
-		hw_hostlist *l = key[0] == 'a'   ? &cfg->allow_hosts
-		                 : key[0] == 'b' ? &cfg->block_hosts
-		                 : key[0] == 't' ? &cfg->transparent_domains
-		                                 : &cfg->warp_bypass_hosts;
+	    !strcmp(key, "transparent-domain") || !strcmp(key, "proxy-host") || !strcmp(key, "shady-host") ||
+	    !strcmp(key, "adult-host")) {
+		hw_hostlist *l = !strcmp(key, "allow-host")                                   ? &cfg->allow_hosts
+		                 : !strcmp(key, "block-host")                                 ? &cfg->block_hosts
+		                 : !strcmp(key, "transparent-domain")                         ? &cfg->transparent_domains
+		                 : (!strcmp(key, "proxy-host") || !strcmp(key, "shady-host")) ? &cfg->proxy_hosts
+		                 : !strcmp(key, "adult-host")                                 ? &cfg->block_adult_hosts
+		                                                                              : &cfg->warp_bypass_hosts;
 		/* The edge router reads the same list and takes only a leading "*." as a wildcard; a
 		 * '*' anywhere else is refused on both sides, so the two cannot disagree about it. */
 		const char *star = strchr(value, '*');

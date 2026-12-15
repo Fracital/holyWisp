@@ -84,18 +84,23 @@ static int stream_route_proxy(hw_stream *s) {
 	const hw_server *srv = s->conn->w->server;
 	if (srv->proxy.kind == PROXY_NONE || s->type != HW_STREAM_TCP) return 0;
 	const hw_server_config *cfg = &srv->cfg;
-	if (cfg->proxy_only_to_count == 0) return 1;
+	if (cfg->proxy_only_to_count == 0 && cfg->proxy_hosts.count == 0) return 1;
 	hw_stream_dial *d = s->dial;
-	for (int i = 0; i < d->naddrs; i++) {
-		if (!hw_cidr_any_contains(cfg->proxy_only_to, cfg->proxy_only_to_count,
-		                          (const struct sockaddr *)&d->addrs[i])) {
-			continue;
-		}
-		if (i > 0) {
-			memcpy(&d->addrs[0], &d->addrs[i], d->addr_lens[i]);
-			d->addr_lens[0] = d->addr_lens[i];
-		}
+	if (cfg->proxy_hosts.count > 0 && d && hw_hostlist_allows(&cfg->proxy_hosts, d->host, strlen(d->host))) {
 		return 1;
+	}
+	if (cfg->proxy_only_to_count > 0) {
+		for (int i = 0; i < d->naddrs; i++) {
+			if (!hw_cidr_any_contains(cfg->proxy_only_to, cfg->proxy_only_to_count,
+			                          (const struct sockaddr *)&d->addrs[i])) {
+				continue;
+			}
+			if (i > 0) {
+				memcpy(&d->addrs[0], &d->addrs[i], d->addr_lens[i]);
+				d->addr_lens[0] = d->addr_lens[i];
+			}
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -1488,8 +1493,17 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;
 	}
-	if (filter_ok(c->w->policy, host, host_len, port) != 0) {
+	if (filter_ok(c->w->policy, host, host_len, port) != 0 ||
+	    (cfg->block_adult_hosts.count > 0 && hw_hostlist_blocks(&cfg->block_adult_hosts, host, host_len))) {
 		HW_INFO_LIMITED("filter", "%s: blocked %.*s:%u", c->ip, (int)host_len, host, port);
+		HW_STAT_INC(srv, blocked_filter);
+		conn_send_close(c, id, HW_CLOSE_BLOCKED);
+		return;
+	}
+	// Never leak shady/proxy-routed domains out direct UDP around the SOCKS5/Mullvad relay.
+	if (type == HW_STREAM_UDP && srv->proxy.kind != PROXY_NONE && cfg->proxy_hosts.count > 0 &&
+	    hw_hostlist_allows(&cfg->proxy_hosts, host, host_len)) {
+		HW_INFO_LIMITED("filter", "%s: blocked direct UDP to proxy-host %.*s:%u", c->ip, (int)host_len, host, port);
 		HW_STAT_INC(srv, blocked_filter);
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;

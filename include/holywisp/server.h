@@ -165,6 +165,13 @@ typedef struct hw_server_config {
 	// resolver is shared whether or not the limiters are on.
 	int max_pending_lookups_per_ip;
 
+	// Native C11 egress classification (retires edge-router.py):
+	// - proxy_hosts (proxy-host / shady-host / proxy-hosts-file): TCP domains routed through the
+	//   configured SOCKS5/HTTP upstream proxy (e.g. Mullvad relay) while normal domains go direct
+	//   or through WARP; UDP to matching hosts is refused when a proxy is configured.
+	// - block_adult_hosts (adult-host / adult-hosts-file): refused immediately with 0x48.
+	hw_hostlist proxy_hosts;
+	hw_hostlist block_adult_hosts;
 	// Zero-hop internal/local Wisp CONNECT shortcut table (internal-route / direct-backend).
 	hw_internal_route internal_routes[HW_MAX_INTERNAL_ROUTES];
 	int internal_route_count;

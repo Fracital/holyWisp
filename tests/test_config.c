@@ -646,6 +646,12 @@ static void test_internal_route_keys(void) {
 	CHECK_EQ(cfg.self_ip_count, 1);
 	CHECK_STR(cfg.self_ips[0], "91.199.82.174");
 	CHECK(hw_config_set(&cfg, "self-ip", "not-an-ip", err, sizeof(err)) != 0, "reject bad self-ip");
+	// Native C11 egress classification (proxy-host / shady-host / adult-host).
+	CHECK_EQ(hw_config_set(&cfg, "shady-host", "*.shady.example", err, sizeof(err)), 0);
+	CHECK_EQ(hw_config_set(&cfg, "proxy-host", "pirate.example", err, sizeof(err)), 0);
+	CHECK_EQ(hw_config_set(&cfg, "adult-host", "*.adult.example", err, sizeof(err)), 0);
+	CHECK_EQ(cfg.proxy_hosts.count, 2);
+	CHECK_EQ(cfg.block_adult_hosts.count, 1);
 }
 
 int main(void) {
