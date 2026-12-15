@@ -559,6 +559,8 @@ typedef struct hw_conn {
 	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
 	struct hw_knet_bridge *knet_br;
 	struct hw_knet_raw_session *knet_raw;
+	// Active in-process hw_app_module_v1 WebSocket session (`use <app>;` on_ws).
+	struct hw_app_ws_state *app_ws;
 
 	hw_buf rbuf; // bytes from the client not yet parsed
 	hw_buf wbuf; // frames to the client not yet written

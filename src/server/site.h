@@ -107,6 +107,10 @@ typedef struct hw_site_table {
 	_Atomic int refs;
 	hw_site *sites;
 	int count;
+	// Shared host Redis and Postgres pools borrowed by all mounted `site->apps` modules;
+	// freed in hw_site_table_unref() AFTER every module's destroy() has run.
+	hw_app_redis *shared_redis;
+	hw_app_pg_pool *shared_pg;
 } hw_site_table;
 
 typedef struct hw_static_target {

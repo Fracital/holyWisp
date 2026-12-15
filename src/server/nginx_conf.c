@@ -10,6 +10,7 @@
 #include "holywisp/log.h"
 #include "holywisp/loop.h"
 
+#include "app_pools.h"
 #include "knet_bridge.h"
 
 #include <ctype.h>
@@ -1428,6 +1429,10 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 					loc->limit_req.delay = (int)strtol(args[i] + 6, NULL, 10);
 				}
 			}
+		} else if (strcmp(t.val, "pg_dsn") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->pg_dsn, sizeof(ctx->cfg->pg_dsn), args[0]);
+		} else if (strcmp(t.val, "redis_url") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->redis_url, sizeof(ctx->cfg->redis_url), args[0]);
 		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
 			if (parse_size_bytes(args[0], &loc->client_max_body_size) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
@@ -1651,6 +1656,10 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 					copy_str(ep->uri, sizeof(ep->uri), uri);
 				}
 			}
+		} else if (strcmp(t.val, "pg_dsn") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->pg_dsn, sizeof(ctx->cfg->pg_dsn), args[0]);
+		} else if (strcmp(t.val, "redis_url") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->redis_url, sizeof(ctx->cfg->redis_url), args[0]);
 		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
 			if (parse_size_bytes(args[0], &srv->client_max_body_size) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
@@ -1851,6 +1860,10 @@ static int parse_http_or_main(nx_parse_ctx *ctx, nx_lexer *lx, enum nx_scope sco
 
 		if (strcmp(t.val, "limit_req_zone") == 0) {
 			if (parse_limit_req_zone(ctx, lx, t.line, args, argc) != 0) return -1;
+		} else if (strcmp(t.val, "pg_dsn") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->pg_dsn, sizeof(ctx->cfg->pg_dsn), args[0]);
+		} else if (strcmp(t.val, "redis_url") == 0 && argc >= 1) {
+			copy_str(ctx->cfg->redis_url, sizeof(ctx->cfg->redis_url), args[0]);
 		} else if (strcmp(t.val, "client_max_body_size") == 0 && argc >= 1) {
 			if (parse_size_bytes(args[0], &ctx->cfg->client_max_body_size) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid client_max_body_size '%s'", lx->file, t.line, args[0]);
@@ -2148,6 +2161,29 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		return -1;
 	}
 	atomic_init(&st->refs, 1);
+
+	// Initialize shared host Redis & Postgres pools once for all mounted `use <app>;` modules.
+	int any_apps = 0;
+	for (int i = 0; i < cfg->server_count; i++) {
+		if (cfg->servers[i].use_count > 0) {
+			any_apps = 1;
+			break;
+		}
+	}
+	if (any_apps) {
+		const char *rurl = cfg->redis_url[0] ? cfg->redis_url : (cfg->redis_ssl.url[0] ? cfg->redis_ssl.url : NULL);
+		if (!rurl) rurl = getenv("HOLYWISP_REDIS_URL");
+		if (!rurl || !rurl[0]) rurl = getenv("REDIS_URL");
+		if (rurl && rurl[0]) st->shared_redis = hw_app_redis_adapter_new(rurl);
+
+		const char *pdsn = cfg->pg_dsn[0] ? cfg->pg_dsn : getenv("HOLYWISP_PG_DSN");
+		if (!pdsn || !pdsn[0]) pdsn = getenv("DATABASE_URL");
+		if (pdsn && pdsn[0]) {
+			const char *mc_env = getenv("HOLYWISP_PG_MAX_CONNS");
+			size_t max_c = (mc_env && mc_env[0]) ? (size_t)strtoul(mc_env, NULL, 10) : 8;
+			st->shared_pg = hw_app_pg_pool_new(pdsn, max_c);
+		}
+	}
 	if (cfg->server_count > 0) {
 		st->sites = calloc((size_t)cfg->server_count, sizeof(*st->sites));
 		if (!st->sites) {
@@ -2282,6 +2318,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 					hw_app_host_ctx host;
 					memset(&host, 0, sizeof(host));
 					host.abi_version = HW_APP_ABI_VERSION;
+					host.redis = st->shared_redis;
+					host.pg = st->shared_pg;
 					host.now_ms = app_host_now_ms;
 					host.wall_sec = app_host_wall_sec;
 					host.arg = u->arg[0] ? u->arg : NULL;

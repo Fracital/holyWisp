@@ -90,6 +90,8 @@ typedef struct hw_app_http_req {
 	size_t body_len;
 } hw_app_http_req;
 
+#define HW_APP_INLINE_BODY 512
+
 typedef struct hw_app_http_resp {
 	int status;
 	char content_type[128];
@@ -98,6 +100,9 @@ typedef struct hw_app_http_resp {
 	uint8_t *body;
 	size_t body_len;
 	size_t body_cap;
+	// Inline small-buffer storage (zero malloc/free for responses < HW_APP_INLINE_BODY).
+	// Appended at the end of the struct to preserve v1 ABI field offsets.
+	uint8_t inline_body[HW_APP_INLINE_BODY];
 } hw_app_http_resp;
 
 enum hw_app_ws_opcode {
@@ -187,6 +192,8 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 // Returns 1 if a module handled the request, 0 if none matched, -1 on error.
 int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_req *req, hw_app_http_resp *resp);
 int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn, const hw_app_ws_frame *frame);
+// Returns 1 if any registered module handles WebSocket upgrades (has on_ws) on `path`, 0 otherwise.
+int hw_app_registry_has_ws_mount(const hw_app_registry *reg, const char *path);
 int hw_app_registry_allow_domain(const hw_app_registry *reg, const char *domain);
 int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap);
 size_t hw_app_registry_count(const hw_app_registry *reg);

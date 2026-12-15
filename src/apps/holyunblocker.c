@@ -20,9 +20,23 @@ typedef struct hu_state {
 } hu_state;
 
 static void add_hdr(hw_app_http_resp *resp, const char *line) {
+	if (!line || strchr(line, '\r') || strchr(line, '\n')) return;
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
 	}
+}
+
+static void json_escape(const char *in, char *out, size_t cap) {
+	size_t o = 0;
+	for (const char *p = in ? in : ""; *p && o + 2 < cap; p++) {
+		if (*p == '"' || *p == '\\') {
+			out[o++] = '\\';
+			out[o++] = *p;
+		} else if ((unsigned char)*p >= 0x20) {
+			out[o++] = *p;
+		}
+	}
+	out[o] = '\0';
 }
 
 static void *hu_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
@@ -57,11 +71,13 @@ static int hu_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (strcmp(req->path, "/api/config") == 0) {
 		atomic_fetch_add(&st->requests, 1);
 		add_hdr(resp, "Cache-Control: public, max-age=60");
-		char json[512];
+		char esc_wisp[512];
+		json_escape(st->wisp_url, esc_wisp, sizeof(esc_wisp));
+		char json[768];
 		snprintf(json, sizeof(json),
 		         "{\"wisp\":\"%s\",\"transport\":\"holywisp\",\"scramjet\":\"/scram/\",\"epoxy\":\"/epoxy/\","
 		         "\"engine\":\"holywisp-c11\"}\n",
-		         st->wisp_url);
+		         esc_wisp);
 		hw_app_http_resp_set_json(resp, 200, json);
 		return 1;
 	}

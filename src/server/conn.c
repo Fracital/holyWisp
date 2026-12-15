@@ -66,6 +66,19 @@
 // the loop's batch and leave in one send (conn_kick). Anything larger is worth its own write.
 #define CONN_DEFER_MAX (64 * 1024)
 
+#define HW_APP_MAX_BODY (4u * 1024u * 1024u)
+
+typedef struct hw_app_ws_state {
+	hw_app_ws_conn conn;
+	const hw_app_registry *reg;
+	hw_site_table *sites_ref;
+	int frag_is_text;
+	char path[512];
+	char query[512];
+	char bearer[256];
+	char license[256];
+} hw_app_ws_state;
+
 static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud);
 static void marks_free(hw_conn *c);
 
@@ -245,6 +258,14 @@ void conn_close(hw_conn *c) {
 		hw_knet_bridge_free(c->knet_br);
 		free(c->knet_br);
 		c->knet_br = NULL;
+	}
+	if (c->app_ws) {
+		hw_app_ws_state *aws = c->app_ws;
+		c->app_ws = NULL;
+		hw_app_ws_frame cf = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
+		(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &cf);
+		if (aws->sites_ref) hw_site_table_unref(aws->sites_ref);
+		free(aws);
 	}
 	if (c->fd >= 0) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
@@ -1925,6 +1946,48 @@ static const char *http_status_reason(int status) {
 	}
 }
 
+static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
+	if (!wc || !wc->transport_ud) return -1;
+	hw_conn *c = wc->transport_ud;
+	if (c->closing) return -1;
+	uint8_t ws_op = HW_WS_BINARY;
+	if (op == HW_APP_WS_TEXT) {
+		ws_op = HW_WS_TEXT;
+	} else if (op == HW_APP_WS_CLOSE) {
+		ws_op = HW_WS_CLOSE;
+	} else if (op == HW_APP_WS_PING) {
+		ws_op = HW_WS_PING;
+	} else if (op == HW_APP_WS_PONG) {
+		ws_op = HW_WS_PONG;
+	}
+	uint8_t hdr[HW_WS_MAX_HEADER];
+	size_t hlen = hw_ws_write_header(hdr, 1, ws_op, len, NULL);
+	if (hw_buf_append(&c->wbuf, hdr, hlen) != 0) return -1;
+	if (len > 0 && data && hw_buf_append(&c->wbuf, data, len) != 0) return -1;
+	c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+	conn_flush(c);
+	return 0;
+}
+
+static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *reason) {
+	if (!wc || !wc->transport_ud) return;
+	hw_conn *c = wc->transport_ud;
+	if (c->closing) return;
+	uint8_t payload[128];
+	payload[0] = (uint8_t)(code >> 8);
+	payload[1] = (uint8_t)(code & 0xffu);
+	size_t plen = 2;
+	if (reason && reason[0]) {
+		size_t rlen = strlen(reason);
+		if (rlen > sizeof(payload) - 3) rlen = sizeof(payload) - 3;
+		memcpy(payload + 2, reason, rlen);
+		payload[2 + rlen] = 0;
+		plen += rlen;
+	}
+	(void)conn_app_ws_send(wc, HW_APP_WS_CLOSE, payload, plen);
+	conn_close(c);
+}
+
 static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
 	(void)status;
 	hw_conn *c = ud;
@@ -2013,7 +2076,8 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	atomic_fetch_add(&c->w->server->http_replies, 1);
 }
 
-static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route) {
+static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route,
+                            size_t body_len) {
 	const char *origin = hw_http_header_get(req, "Origin");
 	char sec_hdrs[2048];
 	int is_options = strcmp(req->method, "OPTIONS") == 0;
@@ -2084,7 +2148,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		areq.headers = hdrs;
 		areq.header_count = hc;
 		areq.body = hw_buf_head(&c->rbuf);
-		areq.body_len = hw_buf_avail(&c->rbuf);
+		areq.body_len = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
 
 		hw_app_http_resp aresp;
 		hw_app_http_resp_init(&aresp);
@@ -2293,12 +2357,42 @@ static int http_process(hw_conn *c) {
 		c->head_scanned = avail;
 		return 0;
 	}
-	conn_head_done(c); // a whole head, or more than one may be: either way it is not pending now
 	int r = hw_http_parse_request(hw_buf_head(&c->rbuf), end ? end : avail, &req);
 	if (r < 0) { // HW_ERR_AGAIN cannot be: the head is whole, or too long to ever be
+		conn_head_done(c);
 		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "bad request\n");
 		return 0;
 	}
+
+	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation: wait until the full
+	// body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST timeout protection).
+	size_t body_len = 0;
+	if (!req.is_websocket) {
+		const char *cl_hdr = hw_http_header_get(&req, "Content-Length");
+		if (cl_hdr && cl_hdr[0]) {
+			char *ep = NULL;
+			errno = 0;
+			unsigned long long cl = strtoull(cl_hdr, &ep, 10);
+			if (errno != 0 || !ep || ep == cl_hdr || *ep != '\0' || cl_hdr[0] == '-') {
+				conn_head_done(c);
+				http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+				return 0;
+			}
+			if (cl > HW_APP_MAX_BODY) {
+				conn_head_done(c);
+				http_reply(c, 413, "Payload Too Large", "text/plain; charset=utf-8", "payload too large\n");
+				return 0;
+			}
+			body_len = (size_t)cl;
+			size_t need = (size_t)r + body_len;
+			if (avail < need) {
+				if (hw_buf_reserve(&c->rbuf, need - avail) != 0) conn_close(c);
+				return 0;
+			}
+		}
+	}
+
+	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
 	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
@@ -2345,7 +2439,8 @@ static int http_process(hw_conn *c) {
 		} else if (!exact_override && c->w->wt && path_is(req.path, "/webtransport.json")) {
 			wt_json_reply(c);
 		} else if (site) {
-			http_serve_site(c, &req, site, route);
+			http_serve_site(c, &req, site, route, body_len);
+			if (body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) hw_buf_consume(&c->rbuf, body_len);
 		} else if (cfg->serve_webclient && path_is(req.path, "/")) {
 			// Visiting the server in a browser shows the built-in web client (serve-webclient).
 			if (srv->webclient_page) {
@@ -2472,6 +2567,86 @@ static int http_process(hw_conn *c) {
 		         (unsigned)target_port);
 		if (!c->closing && !c->write_armed) conn_flush(c);
 		return !c->closing;
+	}
+
+	// Non-Wisp in-process C11 app WebSocket routes (`use holt;`, `use abulxt;`, etc.):
+	// dispatch RFC 6455 upgrades directly to matching hw_app_module_v1::on_ws.
+	if (site && site->apps) {
+		char ws_path[512];
+		const char *qmark = strchr(req.path, '?');
+		const char *app_path = req.path;
+		const char *app_query = NULL;
+		if (qmark) {
+			size_t plen = (size_t)(qmark - req.path);
+			if (plen >= sizeof(ws_path)) plen = sizeof(ws_path) - 1;
+			memcpy(ws_path, req.path, plen);
+			ws_path[plen] = '\0';
+			app_path = ws_path;
+			app_query = qmark + 1;
+		}
+		if (hw_app_registry_has_ws_mount(site->apps, app_path)) {
+			hw_app_ws_state *aws = calloc(1, sizeof(*aws));
+			if (!aws) {
+				http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "out of memory\n");
+				return 0;
+			}
+			char accept[HW_WS_ACCEPT_LEN + 1];
+			hw_ws_accept_key(req.ws_key, accept);
+			char head[512];
+			int n = snprintf(head, sizeof(head),
+			                 "HTTP/1.1 101 Switching Protocols\r\n"
+			                 "Upgrade: websocket\r\n"
+			                 "Connection: Upgrade\r\n"
+			                 "Sec-WebSocket-Accept: %s\r\n"
+			                 "\r\n",
+			                 accept);
+			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+				free(aws);
+				conn_close(c);
+				return 0;
+			}
+			snprintf(aws->path, sizeof(aws->path), "%.*s", (int)(sizeof(aws->path) - 1), app_path);
+			if (app_query) snprintf(aws->query, sizeof(aws->query), "%.*s", (int)(sizeof(aws->query) - 1), app_query);
+			const char *auth = hw_http_header_get(&req, "Authorization");
+			if (auth && strncasecmp(auth, "Bearer ", 7) == 0) {
+				snprintf(aws->bearer, sizeof(aws->bearer), "%.*s", (int)(sizeof(aws->bearer) - 1), auth + 7);
+			}
+			const char *lic = hw_http_header_get(&req, "X-Holt-License");
+			if (!lic) lic = hw_http_header_get(&req, "X-License");
+			if (lic) snprintf(aws->license, sizeof(aws->license), "%.*s", (int)(sizeof(aws->license) - 1), lic);
+
+			aws->reg = site->apps;
+			if (c->w->sites) {
+				atomic_fetch_add(&c->w->sites->refs, 1);
+				aws->sites_ref = c->w->sites;
+			}
+			aws->conn.conn_id = (uint64_t)(uintptr_t)c;
+			aws->conn.path = aws->path;
+			aws->conn.query = aws->query[0] ? aws->query : NULL;
+			aws->conn.client_ip = c->ip;
+			aws->conn.bearer_token = aws->bearer[0] ? aws->bearer : NULL;
+			aws->conn.license_hdr = aws->license[0] ? aws->license : NULL;
+			aws->conn.send = conn_app_ws_send;
+			aws->conn.close = conn_app_ws_close;
+			aws->conn.transport_ud = c;
+
+			c->app_ws = aws;
+			c->state = CONN_WS;
+			c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+			c->handshake_done = 1;
+			if (c->handshake_timer) {
+				hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+				c->handshake_timer = NULL;
+			}
+			c->ws_counted = 1;
+			atomic_fetch_add(&srv->ws_connections_total, 1);
+			atomic_fetch_add(&srv->ws_connections_active, 1);
+			if (!c->closing && !c->write_armed) conn_flush(c);
+
+			hw_app_ws_frame of = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
+			(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &of);
+			return !c->closing;
+		}
 	}
 
 	// Wisp v2 is opted into by offering any Sec-WebSocket-Protocol at all, not a fixed name: the
@@ -2918,6 +3093,17 @@ void conn_arrive(hw_worker *w, hw_conn *c) {
 }
 
 static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
+	if (c->app_ws) {
+		c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
+		hw_app_ws_frame af = {
+		    .opcode = c->app_ws->frag_is_text ? HW_APP_WS_TEXT : HW_APP_WS_BINARY,
+		    .data = data,
+		    .len = len,
+		};
+		c->app_ws->frag_is_text = 0;
+		(void)hw_app_registry_dispatch_ws(c->app_ws->reg, &c->app_ws->conn, &af);
+		return;
+	}
 	if (c->knet_raw_mode && c->knet_raw) {
 		c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
 		(void)hw_knet_raw_on_client_datagram(c->knet_raw, data, len);
@@ -3161,6 +3347,21 @@ static int ws_frames(hw_conn *c) {
 			return 0;
 		}
 		case HW_WS_TEXT:
+			if (c->app_ws) {
+				if (c->frag_active) {
+					ws_fail(c, 1002);
+					return 0;
+				}
+				if (f.fin) {
+					c->app_ws->frag_is_text = 1;
+					handle_message(c, payload, len);
+				} else {
+					c->frag_active = 1;
+					c->app_ws->frag_is_text = 1;
+					if (hw_buf_append(&c->frag, payload, len) != 0) conn_close(c);
+				}
+				break;
+			}
 			ws_fail(c, 1003);
 			return 0;
 		default:

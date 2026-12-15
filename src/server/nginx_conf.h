@@ -269,6 +269,8 @@ typedef struct hw_nginx_config {
 	int lua_hook_count;
 	unsigned lua_hook_mask;
 	hw_nginx_redis_ssl redis_ssl;
+	char pg_dsn[512];
+	char redis_url[512];
 	uint64_t client_max_body_size;
 	int has_client_max_body_size;
 	hw_nginx_header http_headers[HW_SITE_MAX_HEADERS];

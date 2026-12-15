@@ -201,6 +201,7 @@ add_library(holywisp-server STATIC
   src/apps/stomp.c
   src/apps/wispbaby.c
   src/server/app_registry.c
+  src/server/app_pools.c
   src/server/asset_cache.c
   src/server/auth.c
   src/server/bake.c

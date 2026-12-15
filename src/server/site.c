@@ -9,6 +9,8 @@
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
 
+#include "app_pools.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -506,6 +508,8 @@ void hw_site_table_unref(hw_site_table *t) {
 		for (int i = 0; i < t->count; i++) {
 			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
 		}
+		if (t->shared_redis) hw_app_redis_adapter_free(t->shared_redis);
+		if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
 		free(t->sites);
 		free(t);
 	}

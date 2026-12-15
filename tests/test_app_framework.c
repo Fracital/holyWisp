@@ -4,6 +4,7 @@
 #include "holywisp/app.h"
 #include "holywisp/sha256.h"
 
+#include "../src/server/app_pools.h"
 #include "test.h"
 
 #include <stdlib.h>
@@ -437,12 +438,102 @@ static void test_stomp_and_holyunblocker_modules(void) {
 	hw_app_registry_free(reg);
 }
 
+static int mock_ws_handler(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
+	(void)state;
+	(void)conn;
+	(void)frame;
+	return 1;
+}
+
+static const hw_app_module K_MOCK_WS = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "mockws",
+    .default_mounts = {"/room/", "/_holt/api/rt"},
+    .default_mount_count = 2,
+    .init = mock_holt_init,
+    .on_http = NULL,
+    .on_ws = mock_ws_handler,
+    .allow_domain = NULL,
+    .on_reload = NULL,
+    .destroy = mock_holt_destroy,
+};
+
+static void test_app_redteam_and_abi_hardening(void) {
+	// 1. Inline 512B small-buffer optimization and heap promotion.
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_http_resp_set_json(&resp, 200, "{\"ok\":true}"), 0);
+	CHECK(resp.body == resp.inline_body, "small response uses inline buffer");
+	CHECK_EQ(resp.body_len, 11u);
+	hw_app_http_resp_free(&resp);
+
+	char big[1024];
+	memset(big, 'A', sizeof(big));
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_http_resp_set_body(&resp, big, sizeof(big)), 0);
+	CHECK(resp.body != resp.inline_body, "large response promotes to heap");
+	CHECK_EQ(resp.body_len, sizeof(big));
+	hw_app_http_resp_free(&resp);
+
+	// 2. Path normalization rejects '..' escape and collapses '//'.
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, &K_MOCK_HOLT, &host, err, sizeof(err)), 0);
+	CHECK_EQ(hw_app_registry_register(reg, &K_MOCK_WS, &host, err, sizeof(err)), 0);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/_holt/../etc/passwd";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
+	// 3. WS mount matching (with traversal blocked).
+	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "/room/lobby1"), 1);
+	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "//room//lobby1"), 1);
+	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "/room/../index.html"), 0);
+	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "/_holt/health"), 0);
+	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "/wisp/"), 0);
+
+	hw_app_registry_free(reg);
+
+	// 4. holyunblocker JSON-escapes quotes and backslashes in wisp_url.
+	reg = hw_app_registry_new();
+	host.arg = "wss://evil.example/\"quoted\\path";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_holyunblocker_v1(), &host, err, sizeof(err)), 0);
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/api/config";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\\\"quoted\\\\path") != NULL, "wisp_url JSON-escaped");
+	hw_app_http_resp_free(&resp);
+	hw_app_registry_free(reg);
+
+	// 5. Shared Redis / Postgres adapter creation and teardown (clean under ASan).
+	hw_app_redis *rd = hw_app_redis_adapter_new("redis://127.0.0.1:6379/0");
+	CHECK(rd != NULL, "redis adapter created");
+	CHECK(rd->ops != NULL && rd->ops->hmget != NULL && rd->ops->get != NULL, "redis ops populated");
+	hw_app_redis_adapter_free(rd);
+	CHECK(hw_app_redis_adapter_new("") == NULL, "empty redis url rejected");
+
+	hw_app_pg_pool *pg = hw_app_pg_pool_new("postgres://127.0.0.1:5432/test", 4);
+	// pg may be NULL if libpq.so.5 is not installed on the test host; free handles NULL safely.
+	hw_app_pg_pool_free(pg);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
 	RUN(test_estrogen_gate_builtin_module);
 	RUN(test_wispbaby_builtin_module);
 	RUN(test_stomp_and_holyunblocker_modules);
+	RUN(test_app_redteam_and_abi_hardening);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

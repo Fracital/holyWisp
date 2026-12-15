@@ -40,17 +40,46 @@ static int valid_mod_name(const char *s) {
 	return n > 0 && n < 64;
 }
 
+// Normalize `//` and reject any `..` traversal segments before mount matching.
+static int normalize_app_path(const char *path, char *out, size_t cap) {
+	if (!path || path[0] != '/') return -1;
+	size_t o = 0;
+	const char *p = path;
+	while (*p && *p != '?') {
+		while (*p == '/') p++;
+		if (!*p || *p == '?') break;
+		const char *s = p;
+		while (*p && *p != '/' && *p != '?') p++;
+		size_t slen = (size_t)(p - s);
+		if (slen == 1 && s[0] == '.') continue;
+		if (slen == 2 && s[0] == '.' && s[1] == '.') return -1;
+		if (o + 1 + slen >= cap) return -1;
+		out[o++] = '/';
+		memcpy(out + o, s, slen);
+		o += slen;
+	}
+	if (o == 0) {
+		if (cap < 2) return -1;
+		out[o++] = '/';
+	}
+	out[o] = '\0';
+	return 0;
+}
+
 static int path_matches_mounts(const app_instance *inst, const char *path) {
 	if (!path) return 0;
+	char norm[512];
+	if (normalize_app_path(path, norm, sizeof(norm)) != 0) return 0;
 	const hw_app_module *mod = inst->mod;
 	if (mod->default_mount_count == 0) return 1;
 	for (size_t i = 0; i < mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
 		const char *m = mod->default_mounts[i];
 		size_t mlen = inst->mount_lens[i];
 		if (!m || mlen == 0) continue;
-		if (strncmp(path, m, mlen) == 0) {
-			if (m[mlen - 1] == '/' || path[mlen] == '\0' || path[mlen] == '/' || path[mlen] == '?') return 1;
+		if (strncmp(norm, m, mlen) == 0) {
+			if (m[mlen - 1] == '/' || norm[mlen] == '\0' || norm[mlen] == '/') return 1;
 		}
+		// Match trailing-slash mount "/_holt/" against normalized "/_holt" too? No, exact prefix only.
 	}
 	return 0;
 }
@@ -162,6 +191,14 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		dlclose(dl);
 		return -1;
 	}
+	if (!mod->name || strcmp(mod->name, name) != 0) {
+		if (err && err_cap) {
+			snprintf(err, err_cap, "%s: module name '%s' does not match requested '%s'", path,
+			         mod->name ? mod->name : "(null)", name);
+		}
+		dlclose(dl);
+		return -1;
+	}
 	if (hw_app_registry_register(reg, mod, host, err, err_cap) != 0) {
 		dlclose(dl);
 		return -1;
@@ -191,6 +228,16 @@ int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn
 		if (!path_matches_mounts(inst, conn->path)) continue;
 		int r = inst->mod->on_ws(inst->state, conn, frame);
 		if (r != 0) return r;
+	}
+	return 0;
+}
+
+int hw_app_registry_has_ws_mount(const hw_app_registry *reg, const char *path) {
+	if (!reg || !path) return 0;
+	for (size_t i = 0; i < reg->count; i++) {
+		const app_instance *inst = &reg->items[i];
+		if (!inst->mod || !inst->mod->on_ws) continue;
+		if (path_matches_mounts(inst, path)) return 1;
 	}
 	return 0;
 }
@@ -225,11 +272,13 @@ void hw_app_http_resp_init(hw_app_http_resp *resp) {
 	memset(resp, 0, sizeof(*resp));
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	resp->body = resp->inline_body;
+	resp->body_cap = HW_APP_INLINE_BODY - 1;
 }
 
 void hw_app_http_resp_free(hw_app_http_resp *resp) {
 	if (!resp) return;
-	free(resp->body);
+	if (resp->body && resp->body != resp->inline_body) free(resp->body);
 	resp->body = NULL;
 	resp->body_len = 0;
 	resp->body_cap = 0;
@@ -237,8 +286,17 @@ void hw_app_http_resp_free(hw_app_http_resp *resp) {
 
 int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t len) {
 	if (!resp || (!data && len > 0)) return -1;
-	if (len > resp->body_cap) {
-		uint8_t *nb = realloc(resp->body, len + 1);
+	if (len < HW_APP_INLINE_BODY && (!resp->body || resp->body == resp->inline_body)) {
+		resp->body = resp->inline_body;
+		resp->body_cap = HW_APP_INLINE_BODY - 1;
+		if (len > 0) memcpy(resp->body, data, len);
+		resp->body[len] = '\0';
+		resp->body_len = len;
+		return 0;
+	}
+	if (len > resp->body_cap || resp->body == resp->inline_body) {
+		uint8_t *old_heap = (resp->body && resp->body != resp->inline_body) ? resp->body : NULL;
+		uint8_t *nb = realloc(old_heap, len + 1);
 		if (!nb) return -1;
 		resp->body = nb;
 		resp->body_cap = len;
