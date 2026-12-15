@@ -62,6 +62,8 @@ struct eb_conn {
 	int backend_eof;
 	int backend_connecting;
 	int closing;
+	char peer_ip[64];
+	int ip_injected;
 	eb_conn *next;
 	eb_conn *prev;
 	eb_conn *dead_next;
@@ -248,6 +250,67 @@ static void eb_drive_https(eb_conn *c) {
 		}
 	}
 
+	// Inject verified client IP (CF-Connecting-IP when present, else TCP peer IP) right after
+	// the HTTP/1.1 request line so backend conn.c resolve_real_ip() sees the real client IP
+	// instead of loopback 127.0.0.1.
+	if (!c->ip_injected && c->c2b_len > 0) {
+		const uint8_t *buf = c->c2b_buf + c->c2b_off;
+		const uint8_t *head_end = NULL;
+		for (size_t i = 0; i + 3 < c->c2b_len; i++) {
+			if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+				head_end = buf + i;
+				break;
+			}
+		}
+		if (head_end) {
+			c->ip_injected = 1;
+			const char *use_ip = c->peer_ip;
+			char cf_ip[64];
+			cf_ip[0] = '\0';
+			const char *p = (const char *)buf;
+			const char *end = (const char *)head_end;
+			while (p < end) {
+				const char *nl = memchr(p, '\n', (size_t)(end - p));
+				if (!nl) break;
+				size_t ll = (size_t)(nl - p);
+				if (ll > 0 && p[ll - 1] == '\r') ll--;
+				if (ll > 17 && strncasecmp(p, "CF-Connecting-IP:", 17) == 0) {
+					const char *v = p + 17;
+					size_t vl = ll - 17;
+					while (vl > 0 && (*v == ' ' || *v == '\t')) {
+						v++;
+						vl--;
+					}
+					while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+					if (vl > 0 && vl < sizeof(cf_ip)) {
+						memcpy(cf_ip, v, vl);
+						cf_ip[vl] = '\0';
+						use_ip = cf_ip;
+					}
+					break;
+				}
+				p = nl + 1;
+			}
+			if (use_ip[0]) {
+				const uint8_t *eol = memchr(buf, '\n', (size_t)(head_end - buf));
+				if (eol) {
+					char hdr[96];
+					int hlen = snprintf(hdr, sizeof(hdr), "X-Real-IP: %s\r\n", use_ip);
+					if (hlen > 0 && c->c2b_len + (size_t)hlen <= EB_BUF_CAP) {
+						if (c->c2b_off > 0) {
+							memmove(c->c2b_buf, c->c2b_buf + c->c2b_off, c->c2b_len);
+							c->c2b_off = 0;
+						}
+						size_t ins = (size_t)(eol - buf) + 1;
+						memmove(c->c2b_buf + ins + (size_t)hlen, c->c2b_buf + ins, c->c2b_len - ins);
+						memcpy(c->c2b_buf + ins, hdr, (size_t)hlen);
+						c->c2b_len += (size_t)hlen;
+					}
+				}
+			}
+		}
+	}
+
 	// c2b_buf -> backend_fd
 	while (!c->backend_connecting && c->backend_fd >= 0 && c->c2b_len > 0) {
 		ssize_t n = send(c->backend_fd, c->c2b_buf + c->c2b_off, c->c2b_len, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -407,7 +470,9 @@ static void eb_drive_http80(eb_conn *c) {
 
 static void eb_accept_https(hw_tls_edge_bridge *b) {
 	for (;;) {
-		int cfd = accept4(b->https_listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+		struct sockaddr_storage ss;
+		socklen_t sl = sizeof(ss);
+		int cfd = accept4(b->https_listen_fd, (struct sockaddr *)&ss, &sl, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (cfd < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
 			return;
@@ -438,6 +503,13 @@ static void eb_accept_https(hw_tls_edge_bridge *b) {
 		c->backend_fd = bfd;
 		c->tls = tls;
 		c->backend_connecting = in_prog;
+		if (ss.ss_family == AF_INET) {
+			const struct sockaddr_in *s4 = (const struct sockaddr_in *)&ss;
+			(void)inet_ntop(AF_INET, &s4->sin_addr, c->peer_ip, sizeof(c->peer_ip));
+		} else if (ss.ss_family == AF_INET6) {
+			const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
+			(void)inet_ntop(AF_INET6, &s6->sin6_addr, c->peer_ip, sizeof(c->peer_ip));
+		}
 		c->client_tag.role = EB_ROLE_HTTPS_CLIENT;
 		c->client_tag.conn = c;
 		c->backend_tag.role = EB_ROLE_HTTPS_BACKEND;

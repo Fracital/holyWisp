@@ -10,7 +10,7 @@
 
 #define HW_HDR_LIST_MAX 64
 #define HW_HDR_NAME_MAX 80
-#define HW_HDR_VAL_MAX  768
+#define HW_HDR_VAL_MAX  4096
 
 typedef struct hw_hdr_entry {
 	char name[HW_HDR_NAME_MAX];

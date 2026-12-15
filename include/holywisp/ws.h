@@ -53,11 +53,11 @@ void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]);
 // server can look up whichever proxy headers it was told to trust). The table holds the head as
 // it was sent or the head is refused: a server that reads a client's address out of these
 // headers must see every one of them, in order, or none.
-#define HW_HTTP_MAX_REQUEST 8192
-#define HW_HTTP_MAX_HEADERS 48
+#define HW_HTTP_MAX_REQUEST 16384
+#define HW_HTTP_MAX_HEADERS 64
 typedef struct hw_http_header {
 	char name[64];
-	char value[512];
+	char value[4096];
 	int cut; // the value was longer than this and its end is missing
 } hw_http_header;
 
