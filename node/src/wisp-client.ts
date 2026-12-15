@@ -158,6 +158,40 @@ async function openWebSocketCarrier(url: string, v2: boolean, timeoutMs: number)
 	const ws = v2 ? new WS(wsUrl, [makeSubprotocolToken()]) : new WS(wsUrl);
 	ws.binaryType = 'arraybuffer';
 
+	let pktCb: ((pkt: Uint8Array) => void) | null = null;
+	let closeCb: ((reason: string) => void) | null = null;
+	let closed = false;
+	let closeReason: string | null = null;
+	const pendingPkts: Uint8Array[] = [];
+
+	const emitPkt = (pkt: Uint8Array) => {
+		if (pktCb) {
+			pktCb(pkt);
+		} else {
+			pendingPkts.push(pkt);
+		}
+	};
+	const fireClose = (reason: string) => {
+		if (closed) return;
+		closed = true;
+		closeReason = reason;
+		if (closeCb) closeCb(reason);
+	};
+
+	// Attach onmessage BEFORE awaiting ws.onopen so an immediate server CONTINUE/INFO
+	// arriving in the same tick as 'open' is buffered instead of dropped.
+	ws.onmessage = (ev: MessageEvent) => {
+		if (ev.data instanceof ArrayBuffer) {
+			emitPkt(new Uint8Array(ev.data));
+		} else if (ArrayBuffer.isView(ev.data)) {
+			emitPkt(new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
+		} else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
+			void ev.data.arrayBuffer().then((ab) => {
+				emitPkt(new Uint8Array(ab));
+			});
+		}
+	};
+
 	await new Promise<void>((resolve, reject) => {
 		const timer = setTimeout(() => {
 			try {
@@ -177,31 +211,11 @@ async function openWebSocketCarrier(url: string, v2: boolean, timeoutMs: number)
 		};
 	});
 
-	let pktCb: ((pkt: Uint8Array) => void) | null = null;
-	let closeCb: ((reason: string) => void) | null = null;
-	let closed = false;
-
-	ws.onmessage = (ev: MessageEvent) => {
-		if (!pktCb) return;
-		if (ev.data instanceof ArrayBuffer) {
-			pktCb(new Uint8Array(ev.data));
-		} else if (ArrayBuffer.isView(ev.data)) {
-			pktCb(new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
-		} else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
-			void ev.data.arrayBuffer().then((ab) => {
-				if (pktCb) pktCb(new Uint8Array(ab));
-			});
-		}
-	};
 	ws.onclose = (ev: CloseEvent) => {
-		if (closed) return;
-		closed = true;
-		if (closeCb) closeCb(ev.reason || `ws closed (${ev.code})`);
+		fireClose(ev.reason || `ws closed (${ev.code})`);
 	};
 	ws.onerror = () => {
-		if (closed) return;
-		closed = true;
-		if (closeCb) closeCb('ws error');
+		fireClose('ws error');
 	};
 
 	return {
@@ -220,9 +234,16 @@ async function openWebSocketCarrier(url: string, v2: boolean, timeoutMs: number)
 		},
 		onPacket: (cb) => {
 			pktCb = cb;
+			while (pendingPkts.length > 0 && pktCb) {
+				const pkt = pendingPkts.shift()!;
+				pktCb(pkt);
+			}
 		},
 		onClose: (cb) => {
 			closeCb = cb;
+			if (closed && closeReason !== null) {
+				cb(closeReason);
+			}
 		},
 	};
 }
@@ -276,42 +297,55 @@ async function openWebTransportCarrier(
 	let pktCb: ((pkt: Uint8Array) => void) | null = null;
 	let closeCb: ((reason: string) => void) | null = null;
 	let closed = false;
+	let closeReason: string | null = null;
+	const pendingPkts: Uint8Array[] = [];
+	let pumpStarted = false;
+
 	const emitPkt = (pkt: Uint8Array) => {
-		if (pktCb) pktCb(pkt);
+		if (pktCb) {
+			pktCb(pkt);
+		} else {
+			pendingPkts.push(pkt.slice());
+		}
 	};
 	const fireClose = (reason: string) => {
 		if (closed) return;
 		closed = true;
+		closeReason = reason;
 		if (closeCb) closeCb(reason);
 	};
 
 	// Frame Wisp packets with u32 LE length prefix on the WebTransport bidi stream.
-	void (async () => {
-		let acc = new Uint8Array(0);
-		try {
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				if (!value || value.byteLength === 0) continue;
-				const next = new Uint8Array(acc.byteLength + value.byteLength);
-				next.set(acc, 0);
-				next.set(value, acc.byteLength);
-				acc = next;
-				let off = 0;
-				while (acc.byteLength - off >= 4) {
-					const len = readU32LE(acc, off);
-					if (acc.byteLength - off < 4 + len) break;
-					const pkt = acc.subarray(off + 4, off + 4 + len);
-					off += 4 + len;
-					emitPkt(pkt);
+	const startPump = () => {
+		if (pumpStarted) return;
+		pumpStarted = true;
+		void (async () => {
+			let acc = new Uint8Array(0);
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (!value || value.byteLength === 0) continue;
+					const next = new Uint8Array(acc.byteLength + value.byteLength);
+					next.set(acc, 0);
+					next.set(value, acc.byteLength);
+					acc = next;
+					let off = 0;
+					while (acc.byteLength - off >= 4) {
+						const len = readU32LE(acc, off);
+						if (acc.byteLength - off < 4 + len) break;
+						const pkt = acc.subarray(off + 4, off + 4 + len);
+						off += 4 + len;
+						emitPkt(pkt);
+					}
+					if (off > 0) acc = acc.slice(off);
 				}
-				if (off > 0) acc = acc.slice(off);
+				fireClose('webtransport stream ended');
+			} catch (err) {
+				fireClose(err instanceof Error ? err.message : 'webtransport read error');
 			}
-			fireClose('webtransport stream ended');
-		} catch (err) {
-			fireClose(err instanceof Error ? err.message : 'webtransport read error');
-		}
-	})();
+		})();
+	};
 
 	void wt.closed.then(
 		() => fireClose('webtransport closed'),
@@ -338,9 +372,17 @@ async function openWebTransportCarrier(
 		},
 		onPacket: (cb) => {
 			pktCb = cb;
+			while (pendingPkts.length > 0 && pktCb) {
+				const pkt = pendingPkts.shift()!;
+				pktCb(pkt);
+			}
+			startPump();
 		},
 		onClose: (cb) => {
 			closeCb = cb;
+			if (closed && closeReason !== null) {
+				cb(closeReason);
+			}
 		},
 	};
 }
@@ -353,29 +395,42 @@ async function openPipeCarrier(factory: WispCarrierFactory): Promise<RawTranspor
 	let pktCb: ((pkt: Uint8Array) => void) | null = null;
 	let closeCb: ((reason: string) => void) | null = null;
 	let closed = false;
+	let closeReason: string | null = null;
+	const pendingPkts: Uint8Array[] = [];
+	let pumpStarted = false;
+
 	const emitPkt = (pkt: Uint8Array) => {
-		if (pktCb) pktCb(pkt);
+		if (pktCb) {
+			pktCb(pkt);
+		} else {
+			pendingPkts.push(pkt);
+		}
 	};
 	const fireClose = (reason: string) => {
 		if (closed) return;
 		closed = true;
+		closeReason = reason;
 		if (closeCb) closeCb(reason);
 	};
 
-	void (async () => {
-		try {
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				if (!value) continue;
-				const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
-				emitPkt(u8);
+	const startPump = () => {
+		if (pumpStarted) return;
+		pumpStarted = true;
+		void (async () => {
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (!value) continue;
+					const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+					emitPkt(u8);
+				}
+				fireClose('pipe ended');
+			} catch (err) {
+				fireClose(err instanceof Error ? err.message : 'pipe error');
 			}
-			fireClose('pipe ended');
-		} catch (err) {
-			fireClose(err instanceof Error ? err.message : 'pipe error');
-		}
-	})();
+		})();
+	};
 
 	return {
 		carrier: 'pipe',
@@ -391,9 +446,17 @@ async function openPipeCarrier(factory: WispCarrierFactory): Promise<RawTranspor
 		},
 		onPacket: (cb) => {
 			pktCb = cb;
+			while (pendingPkts.length > 0 && pktCb) {
+				const pkt = pendingPkts.shift()!;
+				pktCb(pkt);
+			}
+			startPump();
 		},
 		onClose: (cb) => {
 			closeCb = cb;
+			if (closed && closeReason !== null) {
+				cb(closeReason);
+			}
 		},
 	};
 }

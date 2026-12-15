@@ -221,3 +221,36 @@ test('HolyWispTransport end-to-end HTTP/1.1, chunked, WebSocket, and WebTranspor
 		srv.close();
 	}
 });
+
+test('openPipeCarrier does not drop pre-buffered WISP_INFO / WISP_CONTINUE packets (CarrierTransport / ShardedTransport)', async () => {
+	// Simulate CarrierTransport / ShardedTransport returning a WispPipe whose readable stream
+	// ALREADY has the relay's initial WISP_INFO + WISP_CONTINUE packets queued before connect() attaches onPacket().
+	const infoPkt = new Uint8Array([0x05, 0, 0, 0, 0, 2, 0]); // INFO v2.0 on stream 0
+	const contPkt = new Uint8Array([0x03, 0, 0, 0, 0, 128, 0, 0, 0]); // CONTINUE(128) on stream 0
+	const sent = [];
+
+	const transport = new HolyWispTransport({
+		wisp: async () => ({
+			read: new ReadableStream({
+				start(ctrl) {
+					ctrl.enqueue(infoPkt);
+					ctrl.enqueue(contPkt);
+				},
+			}),
+			write: new WritableStream({
+				write(chunk) {
+					sent.push(new Uint8Array(chunk));
+				},
+			}),
+		}),
+		connectTimeoutMs: 2000,
+	});
+
+	await transport.init();
+	assert.equal(transport.ready, true);
+	assert.equal(transport.capabilities.carrier, 'pipe');
+	assert.equal(transport.capabilities.v2, true);
+	// Client should have answered INFO v2.0 with its own INFO packet.
+	assert.ok(sent.length >= 1 && sent[0][0] === 0x05, 'client replied with WISP_INFO');
+	transport.close();
+});
