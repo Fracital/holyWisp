@@ -145,6 +145,7 @@ struct hw_wt {
 	char protocol[WT_PROTOCOL_MAX];
 	int paused, in_rx;
 	int send_refused; // hw_wt_send returned 1: writable is owed
+	int raw_datagram; // 1 = krunk_raw_udp 0-byte raw datagram + raw bidi control mode
 };
 
 static const uint8_t EMPTY[1];
@@ -669,6 +670,13 @@ static int lane_live(const hw_wt *w, int lane) {
 // Hand a lane's whole packets to the callback until the input ends, a pause, the gate or the
 // session's end. Returns the bytes read.
 static size_t wisp_feed(hw_wt *w, int lane, const uint8_t *p, size_t len) {
+	if (w->raw_datagram) {
+		if (!w->dead && w->session == SESSION_OPEN && !w->paused && w->cb.packet && len > 0) {
+			w->rx_lane = lane;
+			w->cb.packet(w->cb.ud, p, len, 0);
+		}
+		return len;
+	}
 	wt_lane *l = &w->lanes[lane];
 	size_t off = 0;
 	while (off < len && lane_live(w, lane)) {
@@ -1319,7 +1327,7 @@ void hw_wt_on_datagram(hw_wt *w, const uint8_t *data, size_t len) {
 	// Only the session's, only once the Wisp stream is there, only while reading. Any other is
 	// dropped unread, at the cost of a varint (RFC 9297 lets a receiver drop what it cannot
 	// place), however many a peer sends.
-	if (!w->ready || w->session != SESSION_OPEN || qsid != w->session_id / 4 || w->paused) return;
+	if ((!w->ready && !w->raw_datagram) || w->session != SESSION_OPEN || qsid != w->session_id / 4 || w->paused) return;
 	if (len - p > w->max_packet) return;
 	w->rx_lane = -1;
 	if (w->cb.packet) w->cb.packet(w->cb.ud, data + p, len - p, 1);
@@ -1422,6 +1430,20 @@ int hw_wt_send_lane(hw_wt *w, int lane, const uint8_t *pkt, size_t len, int unre
 	out_write(w, o, hdr, sizeof(hdr), 0);
 	if (len) out_write(w, o, pkt, len, 0);
 	return w->dead ? -1 : 0;
+}
+
+void hw_wt_set_raw_datagram(hw_wt *w, int on) {
+	if (!w) return;
+	w->raw_datagram = on ? 1 : 0;
+}
+
+int hw_wt_send_datagram(hw_wt *w, const uint8_t *pkt, size_t len) {
+	if (!w || w->dead || w->session != SESSION_OPEN || len > hw_wt_datagram_max(w)) return -1;
+	uint8_t dgram[HW_QUIC_MAX_DGRAM + 8];
+	size_t p = hw_qw_varint_put(dgram, sizeof(dgram), w->session_id / 4);
+	if (len && pkt) memcpy(dgram + p, pkt, len);
+	(void)hw_quic_datagram_send(w->q, dgram, p + len);
+	return 0;
 }
 
 size_t hw_wt_queued(const hw_wt *w) {

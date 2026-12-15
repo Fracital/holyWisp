@@ -40,6 +40,7 @@
 #include "holywisp/wisp.h"
 
 #include "internal.h"
+#include "knet_bridge.h"
 #include "site.h"
 
 #include <ctype.h>
@@ -140,6 +141,10 @@ struct wt_session {
 	uint8_t (*cids)[HW_QUIC_CID_LEN];
 	size_t ncids, cids_cap;
 	char protocol[256]; // the wt-protocol answer: the first protocol the client offered
+	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) over WebTransport QUIC DATAGRAMs.
+	int knet_raw_mode;
+	hw_knet_bridge *knet_br;
+	hw_knet_raw_session *knet_raw;
 };
 
 struct wt_worker {
@@ -349,6 +354,37 @@ static void session_defer(wt_session *s) {
 	if (!ww->in_io && !ww->settle_timer) ww->settle_timer = hw_loop_add_timer(ww->w->loop, 0, 0, settle_timer_cb, ww);
 }
 
+static void wt_knet_raw_cleanup(wt_session *s) {
+	if (s->knet_raw) {
+		if (s->knet_raw->udp_fd >= 0) hw_loop_forget_fd(s->ww->w->loop, s->knet_raw->udp_fd);
+		hw_knet_raw_session_free(s->knet_raw);
+		free(s->knet_raw);
+		s->knet_raw = NULL;
+	}
+	if (s->knet_br) {
+		hw_knet_bridge_free(s->knet_br);
+		free(s->knet_br);
+		s->knet_br = NULL;
+	}
+	s->knet_raw_mode = 0;
+}
+
+static void wt_knet_raw_udp_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+	(void)loop;
+	(void)fd;
+	(void)events;
+	wt_session *s = ud;
+	if (!s || !s->knet_raw || !s->wt || s->quic_closing || s->refused) return;
+	uint8_t pkt[65536];
+	int sent_any = 0;
+	for (int i = 0; i < 64; i++) {
+		ssize_t n = hw_knet_raw_recv_server_datagram(s->knet_raw, pkt, sizeof(pkt));
+		if (n <= 0) break;
+		if (hw_wt_send_datagram(s->wt, pkt, (size_t)n) == 0) sent_any = 1;
+	}
+	if (sent_any) session_touch(s);
+}
+
 static void session_free(wt_session *s) {
 	wt_worker *ww = s->ww;
 	dirty_unlink(s);
@@ -388,6 +424,7 @@ static void session_free(wt_session *s) {
 		if (hw_smap_get(&ww->cids, key) == s) hw_smap_remove(&ww->cids, key);
 	}
 	free(s->cids);
+	wt_knet_raw_cleanup(s);
 	if (s->c) {
 		hw_conn *c = s->c;
 		s->c = NULL;
@@ -569,7 +606,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -789,7 +826,54 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 static int w_session_request(void *ud, const hw_wt_request *req, const char **protocol_out) {
 	wt_session *s = ud;
 	hw_server *srv = s->ww->w->server;
-	if (s->c || s->refused) return 400; // one session per connection
+	if (s->c || s->knet_raw_mode || s->refused) return 400; // one session per connection
+	// Check if this WebTransport CONNECT targets a site's 0-byte `krunk_raw_udp` route (e.g.
+	// https://play.krunk.io/knet/?port=21017). Admits directly with 200 OK and routes QUIC
+	// DATAGRAMs 1:1 through hw_knet_raw_session (plus optional 2-byte bidi lobby switch).
+	if (s->ww->w->sites && req->authority && req->path) {
+		const hw_site *site = hw_site_match_host(s->ww->w->sites, req->authority);
+		const hw_site_route *route = site ? hw_site_match_route(site, req->path) : NULL;
+		if (route && route->action == HW_ACTION_KRUNK_RAW_UDP) {
+			uint16_t target_port = 0;
+			if (hw_knet_parse_port_query(req->path, &target_port) != 0 || target_port < route->raw_port_lo ||
+			    target_port > route->raw_port_hi) {
+				s->refused = 1;
+				s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
+				session_touch(s);
+				return 403;
+			}
+			hw_knet_bridge *br = calloc(1, sizeof(*br));
+			hw_knet_raw_session *rs = calloc(1, sizeof(*rs));
+			if (!br || !rs) {
+				free(br);
+				free(rs);
+				s->refused = 1;
+				s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
+				return 503;
+			}
+			hw_knet_bridge_init(br);
+			hw_knet_bridge_allow_range(br, route->raw_port_lo, route->raw_port_hi);
+			if (hw_knet_raw_session_init(rs, br, route->target, target_port, s->ip, (uint64_t)(uintptr_t)s) != 0 ||
+			    hw_loop_add_fd(s->ww->w->loop, rs->udp_fd, HW_EV_READ, wt_knet_raw_udp_cb, s) != 0) {
+				hw_knet_raw_session_free(rs);
+				hw_knet_bridge_free(br);
+				free(br);
+				free(rs);
+				s->refused = 1;
+				s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
+				return 502;
+			}
+			s->knet_br = br;
+			s->knet_raw = rs;
+			s->knet_raw_mode = 1;
+			hw_wt_set_raw_datagram(s->wt, 1);
+			s->counted = 1;
+			HW_WSTAT_ADD(s->ww->w->st.wt_sessions_opened, 1);
+			HW_DEBUG("wt", "%s: webtransport krunk_raw_udp -> %s:%u", s->ip, route->target, (unsigned)target_port);
+			session_touch(s);
+			return 200;
+		}
+	}
 	// The paths a WebSocket reaches the relay on behind the operator's proxy, and nothing else:
 	// a session for any other is a 404, before anything is charged or counted for it. The path
 	// is not logged (it may hold a gate key).
@@ -844,6 +928,15 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 
 static void w_packet(void *ud, const uint8_t *data, size_t len, int datagram) {
 	wt_session *s = ud;
+	if (s->knet_raw_mode && s->knet_raw) {
+		if (datagram) {
+			(void)hw_knet_raw_on_client_datagram(s->knet_raw, data, len);
+		} else if (len == 2) {
+			(void)hw_knet_raw_on_control(s->knet_raw, data, len);
+		}
+		session_touch(s);
+		return;
+	}
 	if (!s->c) return;
 	if (!s->opened) {
 		// The Wisp stream exists, or this would not be here: the opening goes first, as on a
@@ -877,6 +970,7 @@ static void w_session_closed(void *ud, uint32_t code, const char *reason) {
 	wt_session *s = ud;
 	(void)reason;
 	HW_DEBUG("wt", "%s: session closed by the client (%u)", s->ip, code);
+	wt_knet_raw_cleanup(s);
 	if (s->c) {
 		hw_conn *c = s->c;
 		s->c = NULL;

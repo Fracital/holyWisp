@@ -201,6 +201,13 @@ int hw_wt_open_lane(hw_wt *w, int index);
 int hw_wt_send(hw_wt *w, const uint8_t *pkt, size_t len, int unreliable);
 // The same on a lane (hw_wt_send is lane 0); -1 also for a lane that is not open.
 int hw_wt_send_lane(hw_wt *w, int lane, const uint8_t *pkt, size_t len, int unreliable);
+// Enable (1) raw 0-byte-framed WebTransport datagram mode (krunk_raw_udp /knet/): datagrams are
+// accepted and sent immediately on SESSION_OPEN without waiting for a Wisp bidi stream, and bidi
+// stream bytes are delivered raw (for 2-byte [port u16 LE] 0-RTT lobby switch control messages).
+void hw_wt_set_raw_datagram(hw_wt *w, int on);
+// Send one raw WebTransport datagram immediately on SESSION_OPEN (no lane/Wisp stream required).
+// Returns 0 on success, -1 if session is not open or payload exceeds hw_wt_datagram_max(w).
+int hw_wt_send_datagram(hw_wt *w, const uint8_t *pkt, size_t len);
 
 // Bytes of Wisp stream data queued and not yet sent, here and in QUIC (hw_quic_unsent): what a
 // WebSocket's wbuf would hold. What is in flight is not counted: a window of BBR's two BDPs is
