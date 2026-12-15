@@ -7,6 +7,7 @@
 
 #include "holywisp/filter.h"
 #include "holywisp/server.h"
+
 #include "upstream.h"
 
 #include <stdatomic.h>

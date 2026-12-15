@@ -52,15 +52,15 @@ typedef struct hw_rproxy_opts {
 	const char *scheme;        // "http" or "https" (NULL = "http")
 	const hw_proxy_header *set_headers;
 	int set_header_count;
-	uint64_t max_body_size;      // 0 = HW_RPROXY_DEFAULT_MAX_BODY (64 MiB)
-	uint64_t connect_timeout_ms; // 0 = HW_RPROXY_DEFAULT_CONNECT_MS
-	uint64_t read_timeout_ms;    // 0 = HW_RPROXY_DEFAULT_READ_MS
-	uint64_t write_timeout_ms;   // 0 = HW_RPROXY_DEFAULT_WRITE_MS
-	size_t buf_high_water;       // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
-	int max_retries;             // 0 = auto (pool->backend_count, capped at 4)
-	int disable_keepalive;       // 1 = send Connection: close upstream and never park fd
-	int use_tls;                 // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
-	const char *tls_sni;         // optional SNI hostname for upstream TLS
+	uint64_t max_body_size;         // 0 = HW_RPROXY_DEFAULT_MAX_BODY (64 MiB)
+	uint64_t connect_timeout_ms;    // 0 = HW_RPROXY_DEFAULT_CONNECT_MS
+	uint64_t read_timeout_ms;       // 0 = HW_RPROXY_DEFAULT_READ_MS
+	uint64_t write_timeout_ms;      // 0 = HW_RPROXY_DEFAULT_WRITE_MS
+	size_t buf_high_water;          // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
+	int max_retries;                // 0 = auto (pool->backend_count, capped at 4)
+	int disable_keepalive;          // 1 = send Connection: close upstream and never park fd
+	int use_tls;                    // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
+	const char *tls_sni;            // optional SNI hostname for upstream TLS
 	struct hw_tls_tcp_ctx *tls_ctx; // optional shared TLS client context
 	hw_rproxy_done_cb on_done;
 	void *ud;
