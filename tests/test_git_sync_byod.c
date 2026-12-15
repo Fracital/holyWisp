@@ -85,9 +85,11 @@ static void write_text_file(const char *path, const char *text) {
 }
 
 static void read_text_file(const char *path, char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	FILE *fp = fopen(path, "rb");
 	CHECK(fp != NULL, "fopen(%s) failed", path);
 	size_t n = fread(out, 1, cap - 1, fp);
+	if (n >= cap) n = cap - 1;
 	out[n] = '\0';
 	fclose(fp);
 }

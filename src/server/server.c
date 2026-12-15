@@ -1984,7 +1984,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				if (hl >= sizeof(sc.default_host)) hl = sizeof(sc.default_host) - 1;
 				memcpy(sc.default_host, cfg->stream_sni_default, hl);
 				sc.default_host[hl] = '\0';
-				sc.default_port = (uint16_t)atoi(colon + 1);
+				sc.default_port = (uint16_t)strtol(colon + 1, NULL, 10);
 			}
 		}
 		for (int i = 0; i < cfg->stream_sni_route_count; i++) {
@@ -2000,7 +2000,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				if (hl >= sizeof(thost)) hl = sizeof(thost) - 1;
 				memcpy(thost, eq + 1, hl);
 				thost[hl] = '\0';
-				(void)hw_stream_sni_config_add_route(&sc, sni_name, thost, (uint16_t)atoi(colon + 1));
+				(void)hw_stream_sni_config_add_route(&sc, sni_name, thost, (uint16_t)strtol(colon + 1, NULL, 10));
 			}
 		}
 		s->edge_stream_sni = hw_stream_sni_start(&sc);

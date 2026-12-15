@@ -3,6 +3,10 @@
  */
 #include "bake.h"
 
+#include <stdio.h>
+
+#if defined(__linux__) || defined(__APPLE__)
+
 #include "holywisp/log.h"
 
 #include "site.h"
@@ -13,16 +17,13 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
-#if defined(__linux__) || defined(__APPLE__)
 #include <sys/wait.h>
-#endif
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -537,3 +538,19 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 
 	return 0;
 }
+
+#else
+
+int hw_bake_find_in_path(const char *tool, char *out, size_t cap) {
+	(void)tool;
+	if (out && cap > 0) out[0] = '\0';
+	return 0;
+}
+
+int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
+	(void)manifest_path;
+	if (err && err_cap > 0) snprintf(err, err_cap, "holywisp bake is not supported on this platform");
+	return -1;
+}
+
+#endif

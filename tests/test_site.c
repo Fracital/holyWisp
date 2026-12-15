@@ -49,12 +49,17 @@ static int http_raw(uint16_t port, const char *req, char *resp, size_t cap) {
 		close(fd);
 		return -1;
 	}
+	if (!resp || cap == 0) {
+		close(fd);
+		return -1;
+	}
 	size_t off = 0;
 	while (off + 1 < cap) {
 		ssize_t n = recv(fd, resp + off, cap - 1 - off, 0);
 		if (n <= 0) break;
 		off += (size_t)n;
 	}
+	if (off >= cap) off = cap - 1;
 	resp[off] = '\0';
 	close(fd);
 	return (int)off;

@@ -226,10 +226,12 @@ static void test_estrogen_gate_builtin_module(void) {
 	char ray_id[32] = "", nonce[32] = "", sig[128] = "";
 	int difficulty = 0;
 	long long issued_at = 0, expires_at = 0;
-	int parsed = sscanf(chal,
-	                    "window.__EG_CHAL={rayId:\"%31[^\"]\",nonce:\"%31[^\"]\",difficulty:%d,"
-	                    "issuedAt:%lld,expiresAt:%lld,signature:\"%127[^\"]\"",
-	                    ray_id, nonce, &difficulty, &issued_at, &expires_at, sig);
+	// Fixed test challenge fixture emitted by estrogen_gate; return value is asserted == 6.
+	int parsed = sscanf( // NOLINT(bugprone-unchecked-string-to-number-conversion)
+	    chal,
+	    "window.__EG_CHAL={rayId:\"%31[^\"]\",nonce:\"%31[^\"]\",difficulty:%d,"
+	    "issuedAt:%lld,expiresAt:%lld,signature:\"%127[^\"]\"",
+	    ray_id, nonce, &difficulty, &issued_at, &expires_at, sig);
 	CHECK_EQ(parsed, 6);
 	hw_app_http_resp_free(&resp);
 

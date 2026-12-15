@@ -79,7 +79,7 @@ int hw_minify_css(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap
 			if (i + 1 < in_len) i++;
 			continue;
 		}
-		if (isspace(c)) {
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
 			prev_space = 1;
 			continue;
 		}
@@ -130,7 +130,10 @@ int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap,
 			i += 2;
 			while (i + 1 < in_len && !(in[i] == '*' && in[i + 1] == '/')) i++;
 			if (i + 1 < in_len) i++;
-			if (o > 0 && !isspace(out[o - 1]) && o < out_cap) out[o++] = ' ';
+			if (o > 0 && out[o - 1] != ' ' && out[o - 1] != '\t' && out[o - 1] != '\n' && out[o - 1] != '\r' &&
+			    o < out_cap) {
+				out[o++] = ' ';
+			}
 			continue;
 		}
 		// Line comment // ... (avoid stripping inside URLs like https://)

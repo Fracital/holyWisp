@@ -366,6 +366,7 @@ static void test_tls_tcp_dynamic_sni_switch(void) {
 
 // ---- Test 4: stream_sni live TCP passthrough splitter ----------------------------------------
 
+#ifdef __linux__
 typedef struct dummy_backend {
 	int listen_fd;
 	uint16_t port;
@@ -469,12 +470,15 @@ static void test_stream_sni_passthrough_routing(void) {
 	close(mc_backend.listen_fd);
 	close(def_backend.listen_fd);
 }
+#endif
 
 int main(void) {
 	RUN(test_sni_parser_valid);
 	RUN(test_sni_parser_missing_and_malformed);
 	RUN(test_tls_tcp_loopback_handshake);
 	RUN(test_tls_tcp_dynamic_sni_switch);
+#ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
+#endif
 	return 0;
 }
