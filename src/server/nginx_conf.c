@@ -986,6 +986,9 @@ static int parse_site_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *root_pa
 	out->configured = 1;
 	copy_str(out->root, sizeof(out->root), root_path);
 	snprintf(out->preset, sizeof(out->preset), "auto");
+	out->prebake_lightningcss = 1;
+	out->prebake_minify = 1;
+	out->safari_compat = 1;
 	for (;;) {
 		nx_tok t;
 		if (lx_next(lx, &t, ctx->err, ctx->err_cap) != 0) return -1;
@@ -1025,6 +1028,11 @@ static int parse_site_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *root_pa
 							         pt.line);
 							return -1;
 						}
+					} else if (strcmp(pt.val, "minify") == 0 && pargc >= 1) {
+						if (parse_on_off(pargs[0], &out->prebake_minify) != 0) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: prebake minify expects on|off", lx->file, pt.line);
+							return -1;
+						}
 					} else if (strcmp(pt.val, "estrogen") == 0 && pargc >= 1) {
 						copy_str(out->prebake_estrogen, sizeof(out->prebake_estrogen), pargs[0]);
 					} else if (strcmp(pt.val, "precompress") == 0) {
@@ -1043,6 +1051,11 @@ static int parse_site_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *root_pa
 				return -1;
 			}
 			copy_str(out->preset, sizeof(out->preset), args[0]);
+		} else if (strcmp(t.val, "minify") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &out->prebake_minify) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: site minify expects on|off", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "safari_compat") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &out->safari_compat) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: site safari_compat expects on|off", lx->file, t.line);
@@ -1710,6 +1723,11 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				srv->cors_enabled = 1;
 				copy_str(srv->cors_origin, sizeof(srv->cors_origin), args[0]);
 			}
+		} else if (strcmp(t.val, "minify") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->site_spec.prebake_minify) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: minify expects on|off", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "safari_compat") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &srv->safari_compat) != 0) {
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: safari_compat expects on|off", lx->file, t.line);
@@ -2131,6 +2149,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		snprintf(site->error_404, sizeof(site->error_404), "404.html");
 		snprintf(site->x_content_type_options, sizeof(site->x_content_type_options), "nosniff");
 		site->prebake_lightningcss = 1;
+		site->prebake_minify = 1;
 		site->prebake_compress = 1;
 
 		// Site name + hosts
@@ -2165,6 +2184,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 				site->mode_cfg = HW_SITE_AUTO;
 			}
 			site->prebake_lightningcss = srv->site_spec.prebake_lightningcss;
+			site->prebake_minify = srv->site_spec.prebake_minify;
 			site->prebake_estrogen = srv->site_spec.prebake_estrogen[0] ? 1 : 0;
 		} else {
 			for (int j = 0; j < srv->location_count; j++) {

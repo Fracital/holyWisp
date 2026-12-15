@@ -100,6 +100,40 @@ int hw_minify_css(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap
 	return 0;
 }
 
+static int js_is_ident_char(uint8_t c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+
+static int js_prev_allows_regex(const uint8_t *out, size_t o) {
+	size_t k = o;
+	while (k > 0 && (out[k - 1] == ' ' || out[k - 1] == '\t' || out[k - 1] == '\n' || out[k - 1] == '\r')) k--;
+	if (k == 0) return 1;
+	uint8_t last = out[k - 1];
+	if (last == '(' || last == '[' || last == '{' || last == '}' || last == ',' || last == ';' || last == ':' ||
+	    last == '=' || last == '!' || last == '?' || last == '&' || last == '|' || last == '^' || last == '~' ||
+	    last == '*' || last == '%' || last == '<' || last == '>') {
+		return 1;
+	}
+	if (last == '+' || last == '-') {
+		// ++ / -- are postfix or prefix; treat doubled operator as non-regex to avoid misparsing x++ / 2.
+		if (k >= 2 && out[k - 2] == last) return 0;
+		return 1;
+	}
+	if (js_is_ident_char(last)) {
+		size_t start = k - 1;
+		while (start > 0 && js_is_ident_char(out[start - 1])) start--;
+		size_t len = k - start;
+		const char *tok = (const char *)(out + start);
+		static const char *const kws[] = {"return", "case", "throw", "in", "of",    "typeof", "void",
+		                                  "delete", "new",  "else",  "do", "yield", "await"};
+		for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
+			if (strlen(kws[i]) == len && memcmp(tok, kws[i], len) == 0) return 1;
+		}
+		return 0;
+	}
+	return 0;
+}
+
 int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len) {
 	if (!in || !out || !out_len) return -1;
 	size_t o = 0;
@@ -147,6 +181,38 @@ int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap,
 			}
 			continue;
 		}
+		// Regex literal /pattern/flags (preserve verbatim, including escaped \/ and [...] classes).
+		if (c == '/' && js_prev_allows_regex(out, o)) {
+			size_t j = i + 1;
+			int in_class = 0;
+			int closed = 0;
+			while (j < in_len && in[j] != '\n' && in[j] != '\r') {
+				if (in[j] == '\\' && j + 1 < in_len) {
+					j += 2;
+					continue;
+				}
+				if (in[j] == '[') {
+					in_class = 1;
+				} else if (in[j] == ']') {
+					in_class = 0;
+				} else if (in[j] == '/' && !in_class) {
+					closed = 1;
+					j++;
+					break;
+				}
+				j++;
+			}
+			if (closed) {
+				while (j < in_len && ((in[j] >= 'a' && in[j] <= 'z') || (in[j] >= 'A' && in[j] <= 'Z'))) j++;
+				size_t rlen = j - i;
+				if (o + rlen > out_cap) return -1;
+				memcpy(out + o, in + i, rlen);
+				o += rlen;
+				i = j - 1;
+				line_start = 0;
+				continue;
+			}
+		}
 		if (c == '\r') continue;
 		if (c == '\n') {
 			if (!line_start) {
@@ -161,6 +227,243 @@ int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap,
 		line_start = 0;
 		if (o >= out_cap) return -1;
 		out[o++] = c;
+	}
+	*out_len = o;
+	return 0;
+}
+
+static int html_is_ws(uint8_t c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
+}
+
+static uint8_t ascii_lower(uint8_t c) {
+	return (c >= 'A' && c <= 'Z') ? (uint8_t)(c + ('a' - 'A')) : c;
+}
+
+static int html_tag_eq(const uint8_t *p, size_t len, const char *name) {
+	size_t nlen = strlen(name);
+	if (len != nlen) return 0;
+	for (size_t i = 0; i < len; i++) {
+		if (ascii_lower(p[i]) != (uint8_t)name[i]) return 0;
+	}
+	return 1;
+}
+
+static int html_find_close_tag(const uint8_t *in, size_t in_len, size_t start, const char *tag_name,
+                               size_t *close_start, size_t *close_end) {
+	size_t tlen = strlen(tag_name);
+	for (size_t i = start; i + 2 + tlen < in_len; i++) {
+		if (in[i] == '<' && in[i + 1] == '/' && html_tag_eq(in + i + 2, tlen, tag_name)) {
+			size_t j = i + 2 + tlen;
+			while (j < in_len && html_is_ws(in[j])) j++;
+			if (j < in_len && in[j] == '>') {
+				*close_start = i;
+				*close_end = j + 1;
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int html_script_is_js(const uint8_t *tag, size_t tag_len) {
+	// Search for a type= attribute (case-insensitive); absent means classic JS.
+	for (size_t i = 0; i + 5 < tag_len; i++) {
+		if ((i == 0 || html_is_ws(tag[i - 1])) && ascii_lower(tag[i]) == 't' && ascii_lower(tag[i + 1]) == 'y' &&
+		    ascii_lower(tag[i + 2]) == 'p' && ascii_lower(tag[i + 3]) == 'e') {
+			size_t j = i + 4;
+			while (j < tag_len && html_is_ws(tag[j])) j++;
+			if (j >= tag_len || tag[j] != '=') continue;
+			j++;
+			while (j < tag_len && html_is_ws(tag[j])) j++;
+			uint8_t quote = 0;
+			if (j < tag_len && (tag[j] == '"' || tag[j] == '\'')) quote = tag[j++];
+			size_t vstart = j;
+			while (j < tag_len && (quote ? tag[j] != quote : (!html_is_ws(tag[j]) && tag[j] != '>'))) j++;
+			size_t vlen = j - vstart;
+			if (vlen == 0) return 1;
+			if (html_tag_eq(tag + vstart, vlen, "module") || html_tag_eq(tag + vstart, vlen, "text/javascript") ||
+			    html_tag_eq(tag + vstart, vlen, "application/javascript") ||
+			    html_tag_eq(tag + vstart, vlen, "text/ecmascript") ||
+			    html_tag_eq(tag + vstart, vlen, "application/ecmascript")) {
+				return 1;
+			}
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int hw_minify_html(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len) {
+	if (!in || !out || !out_len) return -1;
+	size_t o = 0;
+	size_t i = 0;
+	while (i < in_len) {
+		// HTML comments <!-- ... --> (keep conditional comments <!--[if ...)
+		if (i + 4 <= in_len && memcmp(in + i, "<!--", 4) == 0) {
+			int is_cond = (i + 7 <= in_len && memcmp(in + i + 4, "[if", 3) == 0);
+			size_t end = i + 4;
+			while (end + 3 <= in_len && memcmp(in + end, "-->", 3) != 0) end++;
+			if (end + 3 <= in_len) {
+				end += 3;
+			} else {
+				end = in_len;
+			}
+			if (is_cond) {
+				size_t clen = end - i;
+				if (o + clen > out_cap) return -1;
+				memcpy(out + o, in + i, clen);
+				o += clen;
+			}
+			i = end;
+			continue;
+		}
+		// HTML tag <...>
+		if (in[i] == '<') {
+			size_t tag_start = i;
+			size_t j = i + 1;
+			uint8_t quote = 0;
+			while (j < in_len) {
+				if (quote) {
+					if (in[j] == quote) quote = 0;
+				} else {
+					if (in[j] == '"' || in[j] == '\'') {
+						quote = in[j];
+					} else if (in[j] == '>') {
+						break;
+					}
+				}
+				j++;
+			}
+			if (j >= in_len) {
+				size_t rem = in_len - i;
+				if (o + rem > out_cap) return -1;
+				memcpy(out + o, in + i, rem);
+				o += rem;
+				break;
+			}
+			size_t tag_end = j + 1;
+			// Identify tag name.
+			size_t ns = tag_start + 1;
+			int is_close = 0;
+			if (ns < tag_end && in[ns] == '/') {
+				is_close = 1;
+				ns++;
+			}
+			size_t ne = ns;
+			while (ne < tag_end - 1 && !html_is_ws(in[ne]) && in[ne] != '/' && in[ne] != '>') ne++;
+			int self_close = (j > tag_start + 1 && in[j - 1] == '/');
+
+			// Emit tag with normalized whitespace outside quoted attributes.
+			quote = 0;
+			int prev_ws = 0;
+			for (size_t k = tag_start; k < tag_end; k++) {
+				uint8_t c = in[k];
+				if (quote) {
+					if (c == quote) quote = 0;
+					if (o >= out_cap) return -1;
+					out[o++] = c;
+					continue;
+				}
+				if (c == '"' || c == '\'') {
+					if (prev_ws && o > 0 && out[o - 1] != '=' && out[o - 1] != '<') {
+						if (o >= out_cap) return -1;
+						out[o++] = ' ';
+					}
+					prev_ws = 0;
+					quote = c;
+					if (o >= out_cap) return -1;
+					out[o++] = c;
+					continue;
+				}
+				if (html_is_ws(c)) {
+					prev_ws = 1;
+					continue;
+				}
+				if (prev_ws && c != '>' && !(c == '/' && k + 1 < tag_end && in[k + 1] == '>') && o > 0 &&
+				    out[o - 1] != '<' && out[o - 1] != '=') {
+					if (o >= out_cap) return -1;
+					out[o++] = ' ';
+				}
+				prev_ws = 0;
+				if (o >= out_cap) return -1;
+				out[o++] = c;
+			}
+			i = tag_end;
+
+			if (!is_close && !self_close && ne > ns) {
+				const uint8_t *tname = in + ns;
+				size_t tlen = ne - ns;
+				const char *raw_tag = NULL;
+				int mode = 0; // 1 = verbatim, 2 = css, 3 = js
+				if (html_tag_eq(tname, tlen, "pre")) {
+					raw_tag = "pre";
+					mode = 1;
+				} else if (html_tag_eq(tname, tlen, "textarea")) {
+					raw_tag = "textarea";
+					mode = 1;
+				} else if (html_tag_eq(tname, tlen, "code")) {
+					raw_tag = "code";
+					mode = 1;
+				} else if (html_tag_eq(tname, tlen, "style")) {
+					raw_tag = "style";
+					mode = 2;
+				} else if (html_tag_eq(tname, tlen, "script")) {
+					raw_tag = "script";
+					mode = html_script_is_js(in + tag_start, tag_end - tag_start) ? 3 : 1;
+				}
+				if (raw_tag) {
+					size_t cs = 0, ce = 0;
+					if (html_find_close_tag(in, in_len, i, raw_tag, &cs, &ce)) {
+						size_t inner_len = cs - i;
+						if (mode == 2 && inner_len > 0) {
+							size_t ml = 0;
+							if (hw_minify_css(in + i, inner_len, out + o, out_cap - o, &ml) == 0) {
+								o += ml;
+							} else {
+								if (o + inner_len > out_cap) return -1;
+								memcpy(out + o, in + i, inner_len);
+								o += inner_len;
+							}
+						} else if (mode == 3 && inner_len > 0) {
+							size_t ml = 0;
+							if (hw_minify_js(in + i, inner_len, out + o, out_cap - o, &ml) == 0) {
+								o += ml;
+							} else {
+								if (o + inner_len > out_cap) return -1;
+								memcpy(out + o, in + i, inner_len);
+								o += inner_len;
+							}
+						} else if (inner_len > 0) {
+							if (o + inner_len > out_cap) return -1;
+							memcpy(out + o, in + i, inner_len);
+							o += inner_len;
+						}
+						size_t clen = ce - cs;
+						if (o + clen > out_cap) return -1;
+						memcpy(out + o, in + cs, clen);
+						o += clen;
+						i = ce;
+					}
+				}
+			}
+			continue;
+		}
+		// Whitespace run outside tags.
+		if (html_is_ws(in[i])) {
+			int had_nl = 0;
+			while (i < in_len && html_is_ws(in[i])) {
+				if (in[i] == '\n' || in[i] == '\r') had_nl = 1;
+				i++;
+			}
+			if (o == 0 || i >= in_len) continue;
+			if (had_nl && out[o - 1] == '>' && in[i] == '<') continue;
+			if (o >= out_cap) return -1;
+			out[o++] = ' ';
+			continue;
+		}
+		if (o >= out_cap) return -1;
+		out[o++] = in[i++];
 	}
 	*out_len = o;
 	return 0;
@@ -290,13 +593,20 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 		uint8_t *final_buf = raw;
 		size_t final_len = raw_len;
 		uint8_t *min_buf = NULL;
-		if (opts->minify && (has_ext(rel, ".css") || has_ext(rel, ".js"))) {
-			min_buf = malloc(raw_len + 16);
+		if (opts->minify && (has_ext(rel, ".css") || has_ext(rel, ".js") || has_ext(rel, ".mjs") ||
+		                     has_ext(rel, ".cjs") || has_ext(rel, ".html") || has_ext(rel, ".htm"))) {
+			min_buf = calloc(raw_len + 16, 1);
 			if (min_buf) {
 				size_t ml = 0;
-				int mrc = has_ext(rel, ".css") ? hw_minify_css(raw, raw_len, min_buf, raw_len + 16, &ml)
-				                               : hw_minify_js(raw, raw_len, min_buf, raw_len + 16, &ml);
-				if (mrc == 0) {
+				int mrc = -1;
+				if (has_ext(rel, ".css")) {
+					mrc = hw_minify_css(raw, raw_len, min_buf, raw_len + 16, &ml);
+				} else if (has_ext(rel, ".html") || has_ext(rel, ".htm")) {
+					mrc = hw_minify_html(raw, raw_len, min_buf, raw_len + 16, &ml);
+				} else {
+					mrc = hw_minify_js(raw, raw_len, min_buf, raw_len + 16, &ml);
+				}
+				if (mrc == 0 && ml <= raw_len) {
 					final_buf = min_buf;
 					final_len = ml;
 				}

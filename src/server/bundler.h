@@ -36,9 +36,14 @@ void hw_bundle_opts_defaults(hw_bundle_opts *opts);
 // Returns 0 on success with `*out_len` set, -1 if `out_cap` is too small.
 int hw_minify_css(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
-// Native C11 JS comment stripper + whitespace minifier. Preserves strings & template literals.
-// Returns 0 on success with `*out_len` set, -1 if `out_cap` is too small.
+// Native C11 JS comment stripper + whitespace minifier. Preserves strings, template literals,
+// and regex literals. Returns 0 on success with `*out_len` set, -1 if `out_cap` is too small.
 int hw_minify_js(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
+
+// Native C11 HTML minifier: strips comments, collapses inter-tag/text whitespace, minifies
+// inline <style> and JS <script> blocks, and preserves <pre>/<textarea>/<code> verbatim.
+// Returns 0 on success with `*out_len` set, -1 if `out_cap` is too small.
+int hw_minify_html(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
 // Run a deterministic production build from `opts->src_dir` into `opts->out_dir`.
 // Returns 0 on success, -1 with diagnostic in `err`.

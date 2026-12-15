@@ -9,6 +9,7 @@
 
 #include "holywisp/log.h"
 
+#include "bundler.h"
 #include "site.h"
 
 #include <ctype.h>
@@ -343,6 +344,108 @@ static int run_lightningcss_file(const char *path, void *ud, char *err, size_t e
 	return 0;
 }
 
+static int bake_has_ext(const char *path, const char *ext) {
+	size_t plen = strlen(path);
+	size_t elen = strlen(ext);
+	if (plen <= elen) return 0;
+	const char *p = path + plen - elen;
+	for (size_t i = 0; i < elen; i++) {
+		unsigned char a = (unsigned char)p[i];
+		unsigned char b = (unsigned char)ext[i];
+		if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+		if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+		if (a != b) return 0;
+	}
+	return 1;
+}
+
+static int minify_file_cb(const char *path, void *ud, char *err, size_t err_cap) {
+	(void)ud;
+	int kind = 0; // 1 = html, 2 = js, 3 = css
+	if (bake_has_ext(path, ".html") || bake_has_ext(path, ".htm")) {
+		kind = 1;
+	} else if (bake_has_ext(path, ".js") || bake_has_ext(path, ".mjs") || bake_has_ext(path, ".cjs")) {
+		kind = 2;
+	} else if (bake_has_ext(path, ".css")) {
+		kind = 3;
+	} else {
+		return 0;
+	}
+
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64L * 1024L * 1024L) {
+		return 0;
+	}
+
+	size_t in_len = (size_t)st.st_size;
+	FILE *rf = fopen(path, "rb");
+	if (!rf) {
+		set_err(err, err_cap, "open(%s) for minify failed: %s", path, strerror(errno));
+		return -1;
+	}
+	uint8_t *in_buf = calloc(in_len + 1, 1);
+	uint8_t *out_buf = calloc(in_len + 16, 1);
+	if (!in_buf || !out_buf) {
+		free(in_buf);
+		free(out_buf);
+		fclose(rf);
+		set_err(err, err_cap, "out of memory minifying %s", path);
+		return -1;
+	}
+	size_t rd = fread(in_buf, 1, in_len, rf);
+	int ferr = ferror(rf);
+	fclose(rf);
+	if (ferr || rd != in_len) {
+		free(in_buf);
+		free(out_buf);
+		set_err(err, err_cap, "read(%s) for minify failed", path);
+		return -1;
+	}
+
+	size_t out_len = 0;
+	int rc = -1;
+	if (kind == 1) {
+		rc = hw_minify_html(in_buf, in_len, out_buf, in_len + 16, &out_len);
+	} else if (kind == 2) {
+		rc = hw_minify_js(in_buf, in_len, out_buf, in_len + 16, &out_len);
+	} else {
+		rc = hw_minify_css(in_buf, in_len, out_buf, in_len + 16, &out_len);
+	}
+	free(in_buf);
+
+	if (rc == 0 && out_len <= in_len) {
+		char tmp[PATH_MAX];
+		int tn = snprintf(tmp, sizeof(tmp), "%s.min.tmp", path);
+		if (tn <= 0 || (size_t)tn >= sizeof(tmp)) {
+			free(out_buf);
+			set_err(err, err_cap, "minify temp path too long for %s", path);
+			return -1;
+		}
+		FILE *wf = fopen(tmp, "wb");
+		if (!wf) {
+			free(out_buf);
+			set_err(err, err_cap, "open(%s) for minify write failed: %s", tmp, strerror(errno));
+			return -1;
+		}
+		size_t wr = out_len > 0 ? fwrite(out_buf, 1, out_len, wf) : 0;
+		int wrc = fclose(wf);
+		if (wr != out_len || wrc != 0) {
+			unlink(tmp);
+			free(out_buf);
+			set_err(err, err_cap, "write(%s) for minify failed", tmp);
+			return -1;
+		}
+		if (rename(tmp, path) != 0) {
+			unlink(tmp);
+			free(out_buf);
+			set_err(err, err_cap, "rename(%s -> %s) failed: %s", tmp, path, strerror(errno));
+			return -1;
+		}
+	}
+	free(out_buf);
+	return 0;
+}
+
 struct compress_ctx {
 	int has_zstd;
 	int has_brotli;
@@ -495,6 +598,14 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 			}
 		} else {
 			HW_INFO("bake", "prebake-estrogen enabled but estrogen not found on PATH; skipping");
+		}
+	}
+
+	// Step 3.5: native C11 HTML/JS/CSS minification (default-on before precompression).
+	if (site.prebake_minify) {
+		if (walk_dir(build_dir, minify_file_cb, NULL, err, err_cap) != 0) {
+			rm_rf(build_dir);
+			return -1;
 		}
 	}
 

@@ -322,6 +322,7 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 	if (!strcmp(key, "prebake-out")) return set_safe_str(site->prebake_out, sizeof(site->prebake_out), val);
 	if (!strcmp(key, "prebake-lightningcss")) return parse_bool_str(val, &site->prebake_lightningcss);
 	if (!strcmp(key, "prebake-estrogen")) return parse_bool_str(val, &site->prebake_estrogen);
+	if (!strcmp(key, "prebake-minify") || !strcmp(key, "minify")) return parse_bool_str(val, &site->prebake_minify);
 	if (!strcmp(key, "prebake-compress")) return parse_bool_str(val, &site->prebake_compress);
 
 	snprintf(err, err_cap, "unknown site key '%s'", key);
@@ -335,6 +336,7 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 	snprintf(out->cors_headers, sizeof(out->cors_headers), "Content-Type, Authorization");
 	snprintf(out->error_404, sizeof(out->error_404), "404.html");
 	out->prebake_lightningcss = 1;
+	out->prebake_minify = 1;
 	out->prebake_compress = 1;
 
 	FILE *f = fopen(path, "r");

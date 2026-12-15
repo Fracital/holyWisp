@@ -96,6 +96,7 @@ typedef struct hw_site {
 	char prebake_out[256];
 	int prebake_lightningcss;
 	int prebake_estrogen;
+	int prebake_minify;
 	int prebake_compress;
 	// Mounted in-process C11 app modules (`use wispbaby;`, `use powermouse;`, `use estrogen_gate;`).
 	hw_app_registry *apps;

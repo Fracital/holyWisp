@@ -159,6 +159,7 @@ typedef struct hw_nginx_site_spec {
 	char preset[32]; // auto, astro, vite-spa, static, singlefile
 	int prebake_astro;
 	int prebake_lightningcss;
+	int prebake_minify;
 	char prebake_estrogen[256];
 	char prebake_precompress[128];
 	int safari_compat;

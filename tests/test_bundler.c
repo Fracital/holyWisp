@@ -1,6 +1,7 @@
 /*
  * tests/test_bundler.c - Unit tests for native C11 `holywisp build` minifier & content-hasher.
  */
+#include "server/bake.h"
 #include "server/bundler.h"
 #include "test.h"
 
@@ -89,9 +90,142 @@ static void test_bundle_build_hashed_and_manifest(void) {
 	CHECK(strstr(hbuf, "/app.js\"") == NULL, "index.html rewrote app.js");
 }
 
+static void test_minify_js_regex_and_html(void) {
+	// JS regex literals with escaped slashes and character classes must survive untouched.
+	const char *js = "// header comment\n"
+	                 "const re = /https?:\\/\\/example\\.com\\/[a-z/]+/gi; // trailing\n"
+	                 "const div = a / b;\n"
+	                 "function check(s) { return /foo\\/\\/bar/.test(s); }\n"
+	                 "const tpl = `keep // inside template`;\n";
+	uint8_t out[1024];
+	size_t out_len = 0;
+	CHECK_EQ(hw_minify_js((const uint8_t *)js, strlen(js), out, sizeof(out) - 1, &out_len), 0);
+	out[out_len] = '\0';
+	CHECK(strstr((const char *)out, "header comment") == NULL, "js comment stripped");
+	CHECK(strstr((const char *)out, "trailing") == NULL, "js trailing comment stripped");
+	CHECK(strstr((const char *)out, "/https?:\\/\\/example\\.com\\/[a-z/]+/gi") != NULL, "js regex preserved");
+	CHECK(strstr((const char *)out, "return /foo\\/\\/bar/.test(s);") != NULL, "js return regex preserved");
+	CHECK(strstr((const char *)out, "`keep // inside template`") != NULL, "js template preserved");
+	CHECK(strstr((const char *)out, "const div = a / b;") != NULL, "js division preserved");
+
+	// HTML minification: comments stripped, inter-tag newlines dropped, <pre>/<textarea> preserved,
+	// inline <style>/<script> minified, application/ld+json preserved.
+	const char *html = "<!DOCTYPE html>\n"
+	                   "<!-- secret dev comment -->\n"
+	                   "<html>\n"
+	                   "  <head>\n"
+	                   "    <style>\n"
+	                   "      /* css note */\n"
+	                   "      body {  color : red ; }\n"
+	                   "    </style>\n"
+	                   "    <script type=\"application/ld+json\">\n"
+	                   "      { \"@type\": \"WebSite\", \"url\": \"https://wisp.baby\" }\n"
+	                   "    </script>\n"
+	                   "  </head>\n"
+	                   "  <body>\n"
+	                   "    <p><b>Hello</b> <i>World</i></p>\n"
+	                   "    <pre>  keep   exact\n    spaces  </pre>\n"
+	                   "    <textarea>  line1\n  line2  </textarea>\n"
+	                   "    <script>\n"
+	                   "      // inline js note\n"
+	                   "      const ok = /a\\/\\/b/.test('a//b');\n"
+	                   "    </script>\n"
+	                   "  </body>\n"
+	                   "</html>\n";
+	out_len = 0;
+	CHECK_EQ(hw_minify_html((const uint8_t *)html, strlen(html), out, sizeof(out) - 1, &out_len), 0);
+	out[out_len] = '\0';
+	CHECK(out_len < strlen(html), "html shrunk");
+	CHECK(strstr((const char *)out, "secret dev comment") == NULL, "html comment stripped");
+	CHECK(strstr((const char *)out, "css note") == NULL, "inline css comment stripped");
+	CHECK(strstr((const char *)out, "body{color:red;}") != NULL, "inline css minified");
+	CHECK(strstr((const char *)out, "inline js note") == NULL, "inline js comment stripped");
+	CHECK(strstr((const char *)out, "/a\\/\\/b/.test('a//b');") != NULL, "inline js regex preserved");
+	CHECK(strstr((const char *)out, "\"@type\": \"WebSite\"") != NULL, "ld+json preserved");
+	CHECK(strstr((const char *)out, "<b>Hello</b> <i>World</i>") != NULL, "inline space preserved");
+	CHECK(strstr((const char *)out, "<pre>  keep   exact\n    spaces  </pre>") != NULL, "pre whitespace preserved");
+	CHECK(strstr((const char *)out, "<textarea>  line1\n  line2  </textarea>") != NULL,
+	      "textarea whitespace preserved");
+}
+
+static void test_bake_default_minify(void) {
+	char tmp[] = "/tmp/hw_bake_min_XXXXXX";
+	CHECK(mkdtemp(tmp) != NULL, "mkdtemp bake");
+	char src_dir[256], out_dir[256], conf_path[256], fpath[320];
+	snprintf(src_dir, sizeof(src_dir), "%s/src", tmp);
+	snprintf(out_dir, sizeof(out_dir), "%s/out", tmp);
+	snprintf(conf_path, sizeof(conf_path), "%s/site.conf", tmp);
+	CHECK_EQ(mkdir(src_dir, 0755), 0);
+
+	snprintf(fpath, sizeof(fpath), "%s/index.html", src_dir);
+	FILE *f = fopen(fpath, "wb");
+	CHECK(f != NULL, "write bake index.html");
+	fputs("<!-- drop me -->\n<div>\n  <pre>  keep  </pre>\n</div>\n", f);
+	fclose(f);
+
+	snprintf(fpath, sizeof(fpath), "%s/app.js", src_dir);
+	f = fopen(fpath, "wb");
+	CHECK(f != NULL, "write bake app.js");
+	fputs("// drop js comment\nconst u = /https?:\\/\\/wisp\\.baby/;\n", f);
+	fclose(f);
+
+	snprintf(fpath, sizeof(fpath), "%s/style.css", src_dir);
+	f = fopen(fpath, "wb");
+	CHECK(f != NULL, "write bake style.css");
+	fputs("/* drop css comment */\nbody { margin : 0 ; }\n", f);
+	fclose(f);
+
+	f = fopen(conf_path, "wb");
+	CHECK(f != NULL, "write site.conf");
+	fprintf(f,
+	        "name = bake-min-test\n"
+	        "host = bake.local\n"
+	        "root = %s\n"
+	        "prebake-src = %s\n"
+	        "prebake-out = %s\n"
+	        "prebake-lightningcss = off\n"
+	        "prebake-compress = off\n",
+	        src_dir, src_dir, out_dir);
+	fclose(f);
+
+	char err[256] = "";
+	int brc = hw_bake_run(conf_path, err, sizeof(err));
+	CHECK(brc == 0, "hw_bake_run failed: %s", err);
+
+	char buf[512] = "";
+	snprintf(fpath, sizeof(fpath), "%s/current/index.html", out_dir);
+	f = fopen(fpath, "rb");
+	CHECK(f != NULL, "baked index.html exists");
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	CHECK(strstr(buf, "drop me") == NULL, "baked html comment stripped");
+	CHECK(strstr(buf, "<pre>  keep  </pre>") != NULL, "baked html pre preserved");
+
+	snprintf(fpath, sizeof(fpath), "%s/current/app.js", out_dir);
+	f = fopen(fpath, "rb");
+	CHECK(f != NULL, "baked app.js exists");
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	CHECK(strstr(buf, "drop js comment") == NULL, "baked js comment stripped");
+	CHECK(strstr(buf, "/https?:\\/\\/wisp\\.baby/") != NULL, "baked js regex preserved");
+
+	snprintf(fpath, sizeof(fpath), "%s/current/style.css", out_dir);
+	f = fopen(fpath, "rb");
+	CHECK(f != NULL, "baked style.css exists");
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	CHECK(strstr(buf, "drop css comment") == NULL, "baked css comment stripped");
+	CHECK(strstr(buf, "body{margin:0;}") != NULL, "baked css minified");
+}
+
 int main(void) {
 	RUN(test_minify_css_and_js);
+	RUN(test_minify_js_regex_and_html);
 	RUN(test_bundle_build_hashed_and_manifest);
+	RUN(test_bake_default_minify);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
