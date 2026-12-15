@@ -25,8 +25,10 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#endif
 #include <sys/socket.h>
 
 #define STREAM_SNI_TAG      "stream-sni"
@@ -160,6 +162,7 @@ int hw_stream_sni_config_add_route(hw_stream_sni_config *cfg, const char *sni, c
 }
 
 // ---- Epoll passthrough runtime ---------------------------------------------------------------
+#ifdef __linux__
 
 enum sni_fd_kind {
 	SNI_FD_LISTEN = 0,
@@ -752,3 +755,22 @@ void hw_stream_sni_stop(hw_stream_sni *s) {
 	if (s->epoll_fd >= 0) close(s->epoll_fd);
 	free(s);
 }
+
+#else // !__linux__
+
+hw_stream_sni *hw_stream_sni_start(const hw_stream_sni_config *cfg) {
+	(void)cfg;
+	errno = ENOSYS;
+	return NULL;
+}
+
+uint16_t hw_stream_sni_port(const hw_stream_sni *s) {
+	(void)s;
+	return 0;
+}
+
+void hw_stream_sni_stop(hw_stream_sni *s) {
+	(void)s;
+}
+
+#endif

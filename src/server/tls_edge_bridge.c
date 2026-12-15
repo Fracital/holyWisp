@@ -3,6 +3,8 @@
  */
 #include "tls_edge_bridge.h"
 
+#if defined(__linux__) && defined(HW_HAVE_OPENSSL)
+
 #include "holywisp/log.h"
 #include "holywisp/net.h"
 
@@ -675,3 +677,29 @@ void hw_tls_edge_bridge_stop(hw_tls_edge_bridge *b) {
 	if (b->epfd >= 0) close(b->epfd);
 	free(b);
 }
+
+#else // !(defined(__linux__) && defined(HW_HAVE_OPENSSL))
+
+#include <errno.h>
+
+hw_tls_edge_bridge *hw_tls_edge_bridge_start(const hw_tls_edge_bridge_config *cfg) {
+	(void)cfg;
+	errno = ENOSYS;
+	return NULL;
+}
+
+uint16_t hw_tls_edge_bridge_http_port(const hw_tls_edge_bridge *b) {
+	(void)b;
+	return 0;
+}
+
+uint16_t hw_tls_edge_bridge_https_port(const hw_tls_edge_bridge *b) {
+	(void)b;
+	return 0;
+}
+
+void hw_tls_edge_bridge_stop(hw_tls_edge_bridge *b) {
+	(void)b;
+}
+
+#endif

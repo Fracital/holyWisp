@@ -7,7 +7,9 @@
 
 #include "redis_cert.h"
 
+#ifdef HW_HAVE_OPENSSL
 #include <openssl/ssl.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,8 +53,10 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
 // Invalidate a cached SNI entry (or all entries if `sni` is NULL or "*").
 void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni);
 
+#ifdef HW_HAVE_OPENSSL
 // Return the underlying default server SSL_CTX (non-owning).
 SSL_CTX *hw_tls_tcp_ctx_default_ssl_ctx(hw_tls_tcp_ctx *ctx);
+#endif
 
 // ---- Non-blocking TLS connection API ---------------------------------------------------------
 // Connections do NOT own `fd`: the caller closes `fd` after hw_tls_tcp_free().

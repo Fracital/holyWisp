@@ -4,6 +4,8 @@
  */
 #include "tls_tcp.h"
 
+#ifdef HW_HAVE_OPENSSL
+
 #include "holywisp/ecc.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
@@ -333,13 +335,14 @@ static int install_selfsigned_fallback(SSL_CTX *sctx, const char *cn) {
 	if (X509_set_version(x, 2) && ASN1_INTEGER_set(X509_get_serialNumber(x), 1) &&
 	    X509_gmtime_adj(X509_getm_notBefore(x), -3600) && X509_gmtime_adj(X509_getm_notAfter(x), 365L * 24L * 3600L) &&
 	    X509_set_pubkey(x, pkey)) {
-		X509_NAME *name = X509_get_subject_name(x);
+		X509_NAME *name = X509_NAME_new();
 		if (name && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) &&
-		    X509_set_issuer_name(x, name) && X509_sign(x, pkey, EVP_sha256()) > 0 &&
+		    X509_set_subject_name(x, name) && X509_set_issuer_name(x, name) && X509_sign(x, pkey, EVP_sha256()) > 0 &&
 		    SSL_CTX_use_certificate(sctx, x) == 1 && SSL_CTX_use_PrivateKey(sctx, pkey) == 1 &&
 		    SSL_CTX_check_private_key(sctx) == 1) {
 			ok = 1;
 		}
+		X509_NAME_free(name);
 	}
 
 	X509_free(x);
@@ -1006,3 +1009,108 @@ void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
 	if (c->ssl) SSL_free(c->ssl);
 	free(c);
 }
+
+#else // !HW_HAVE_OPENSSL
+
+#include <errno.h>
+#include <string.h>
+
+void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
+	if (!cfg) return;
+	memset(cfg, 0, sizeof(*cfg));
+}
+
+hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg) {
+	(void)cfg;
+	errno = ENOSYS;
+	return NULL;
+}
+
+void hw_tls_tcp_ctx_free(hw_tls_tcp_ctx *ctx) {
+	(void)ctx;
+}
+
+int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char *cert_pem, size_t cert_len,
+                               const char *key_pem, size_t key_len) {
+	(void)ctx;
+	(void)sni;
+	(void)cert_pem;
+	(void)cert_len;
+	(void)key_pem;
+	(void)key_len;
+	errno = ENOSYS;
+	return -1;
+}
+
+void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
+	(void)ctx;
+	(void)sni;
+}
+
+hw_tls_tcp_conn *hw_tls_tcp_conn_new(hw_tls_tcp_ctx *ctx, int fd) {
+	(void)ctx;
+	(void)fd;
+	errno = ENOSYS;
+	return NULL;
+}
+
+hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const char *sni) {
+	(void)ctx;
+	(void)fd;
+	(void)sni;
+	errno = ENOSYS;
+	return NULL;
+}
+
+int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
+	(void)c;
+	errno = ENOSYS;
+	return -1;
+}
+
+ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len) {
+	(void)c;
+	(void)buf;
+	(void)len;
+	errno = ENOSYS;
+	return -1;
+}
+
+ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
+	(void)c;
+	(void)buf;
+	(void)len;
+	errno = ENOSYS;
+	return -1;
+}
+
+int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+int hw_tls_tcp_want_read(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+int hw_tls_tcp_is_handshake_done(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+const char *hw_tls_tcp_sni(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return NULL;
+}
+
+int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
+	(void)c;
+	return -1;
+}
+
+void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
+	(void)c;
+}
+
+#endif // HW_HAVE_OPENSSL

@@ -259,7 +259,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		json_escape((host_env && *host_env) ? host_env : "wisp.baby", host_esc, sizeof(host_esc));
 		json_escape((city_env && *city_env) ? city_env : "Ashburn", city_esc, sizeof(city_esc));
 		json_escape((cc_env && *cc_env) ? cc_env : "US", cc_esc, sizeof(cc_esc));
-		char json[512];
+		char json[768];
 		snprintf(json, sizeof(json),
 		         "{\"site\":\"%s\",\"host\":\"%s\",\"addr\":\"%s\",\"city\":\"%s\","
 		         "\"country\":\"%s\",\"engine\":\"holywisp-c11\"}\n",

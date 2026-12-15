@@ -259,7 +259,7 @@ static int wait_close(hw_client *c, uint32_t sid, uint8_t *reason, size_t *data_
 static int raw_upgrade(hw_server *s, const char *extra, char *head, size_t cap) {
 	int fd = hw_connect_tcp("127.0.0.1", hw_server_port(s), 2000);
 	CHECK(fd >= 0, "connect");
-	char req[1024];
+	char req[6144];
 	int n = snprintf(req, sizeof(req),
 	                 "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
 	                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n%s\r\n",
@@ -643,9 +643,10 @@ static void test_forwarded_address(void) {
 
 	// A list too long to keep whole has lost its end, which is the part the proxy wrote. Reading
 	// what is left would take the client's word for its address: the request is refused.
-	char extra[700] = "X-Forwarded-For: ";
+	char extra[4400] = "X-Forwarded-For: ";
 	size_t n = strlen(extra);
-	while (n < 600) n += (size_t)snprintf(extra + n, sizeof(extra) - n, "198.51.100.9, ");
+	size_t cut_target = sizeof(((hw_http_header *)0)->value) + 64;
+	while (n < cut_target) n += (size_t)snprintf(extra + n, sizeof(extra) - n, "198.51.100.9, ");
 	snprintf(extra + n, sizeof(extra) - n, "203.0.113.3\r\n");
 	int e = raw_upgrade(s, extra, head, sizeof(head));
 	CHECK(strncmp(head, "HTTP/1.1 400", 12) == 0, "cut list: %.20s", head);
