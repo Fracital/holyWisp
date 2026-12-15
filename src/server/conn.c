@@ -2119,7 +2119,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	hw_static_target target;
 	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
 	const char *req_path = req->path;
-	char stripped_path[512];
+	char stripped_path[4096];
 	if (subroot && route->pattern[0] && strcmp(route->pattern, "/") != 0) {
 		size_t plen = strlen(route->pattern);
 		if (strncmp(req->path, route->pattern, plen) == 0) {

@@ -358,6 +358,44 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 			}
 		}
 
+		// Local certbot webroot fallback (/var/lib/abulxt-wisp-acme/.well-known/acme-challenge/<token>).
+		if (tok_len > 0 && tok_len < 128) {
+			int safe = 1;
+			for (size_t i = 0; i < tok_len; i++) {
+				char ch = tok_start[i];
+				if (ch == '/' || ch == '\\' || ch == '\0' || (ch == '.' && i + 1 < tok_len && tok_start[i + 1] == '.')) {
+					safe = 0;
+					break;
+				}
+			}
+			if (safe) {
+				char fpath[256];
+				int fn = snprintf(fpath, sizeof(fpath), "/var/lib/abulxt-wisp-acme/.well-known/acme-challenge/%.*s",
+				                  (int)tok_len, tok_start);
+				if (fn > 0 && (size_t)fn < sizeof(fpath)) {
+					FILE *fp = fopen(fpath, "rb");
+					if (fp) {
+						char key_auth[512];
+						size_t rlen = fread(key_auth, 1, sizeof(key_auth) - 1, fp);
+						fclose(fp);
+						while (rlen > 0 && (key_auth[rlen - 1] == '\r' || key_auth[rlen - 1] == '\n')) rlen--;
+						key_auth[rlen] = '\0';
+						int n = snprintf(out_buf, out_cap,
+						                 "HTTP/1.1 200 OK\r\n"
+						                 "Content-Type: text/plain\r\n"
+						                 "Content-Length: %zu\r\n"
+						                 "Connection: close\r\n"
+						                 "\r\n"
+						                 "%s",
+						                 rlen, key_auth);
+						if (n < 0 || (size_t)n >= out_cap) return -1;
+						if (out_len) *out_len = (size_t)n;
+						return 1;
+					}
+				}
+			}
+		}
+
 		// Not found locally: if host is configured for ACME forwarding, let caller proxy it.
 		if (disp && has_host && hw_edge_lookup_acme_forward(disp, norm_host) != NULL) return 0;
 
@@ -466,15 +504,17 @@ int hw_edge_prepare_response(hw_edge_dispatcher *disp, const hw_cdn_key *cache_k
 		int cacheable = !set_cookie && !cc.no_store && !cc.is_private && !cc.no_cache;
 		uint64_t ttl_ms = disp->default_cache_ttl_ms > 0 ? disp->default_cache_ttl_ms : HW_EDGE_DEFAULT_CACHE_TTL_MS;
 		if (cc.has_s_maxage) {
-			if (cc.s_maxage_s == 0)
+			if (cc.s_maxage_s == 0) {
 				cacheable = 0;
-			else
+			} else {
 				ttl_ms = cc.s_maxage_s * 1000ULL;
+			}
 		} else if (cc.has_max_age) {
-			if (cc.max_age_s == 0)
+			if (cc.max_age_s == 0) {
 				cacheable = 0;
-			else
+			} else {
 				ttl_ms = cc.max_age_s * 1000ULL;
+			}
 		}
 
 		if (cacheable) {
@@ -549,13 +589,15 @@ int hw_edge_lookup_cache(hw_edge_dispatcher *disp, const hw_cdn_key *cache_key, 
 
 	int rc = 0;
 	if (e->content_type[0] != '\0') rc |= hw_hdr_list_add(&hl, "Content-Type", e->content_type);
-	if (e->content_encoding[0] != '\0' && strcmp(e->content_encoding, "identity") != 0)
+	if (e->content_encoding[0] != '\0' && strcmp(e->content_encoding, "identity") != 0) {
 		rc |= hw_hdr_list_add(&hl, "Content-Encoding", e->content_encoding);
+	}
 	if (e->etag[0] != '\0') rc |= hw_hdr_list_add(&hl, "ETag", e->etag);
 	if (e->last_modified > 0) {
 		char lm_buf[32];
-		if (hw_http_format_date(e->last_modified, lm_buf, sizeof(lm_buf)) == 0)
+		if (hw_http_format_date(e->last_modified, lm_buf, sizeof(lm_buf)) == 0) {
 			rc |= hw_hdr_list_add(&hl, "Last-Modified", lm_buf);
+		}
 	}
 	if (e->cache_control[0] != '\0') rc |= hw_hdr_list_add(&hl, "Cache-Control", e->cache_control);
 	if (e->vary[0] != '\0') rc |= hw_hdr_list_add(&hl, "Vary", e->vary);

@@ -63,7 +63,7 @@ typedef struct hw_http_header {
 
 typedef struct hw_http_request {
 	char method[8];
-	char path[512];
+	char path[4096];
 	char host[256];
 	char ws_key[64];
 	char ws_protocol[64]; // first Sec-WebSocket-Protocol token, verbatim (it is echoed as sent)
