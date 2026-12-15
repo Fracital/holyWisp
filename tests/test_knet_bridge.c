@@ -204,6 +204,7 @@ static void test_bridge_registry_and_dispatch(void) {
 	conn_pkt[0] = 0x03;
 	conn_pkt[1] = 0x99;
 	conn_pkt[13] = 7;
+	// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- length-prefixed wire field, not NUL-terminated
 	memcpy(conn_pkt + 14, "9.9.9.9", 7);
 
 	CHECK_EQ(hw_knet_bridge_dispatch(&b, 8, 43, 27005, "203.0.113.88", conn_pkt, sizeof(conn_pkt)), 1);
@@ -281,6 +282,7 @@ static void test_raw_udp_zero_overhead_and_0rtt_switch(void) {
 	spoof[0] = HW_KNET_CONNECT_RESPONSE;
 	spoof[1] = 0x5A;
 	spoof[13] = 7;
+	// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- length-prefixed wire field, not NUL-terminated
 	memcpy(spoof + 14, "1.2.3.4", 7);
 	CHECK_EQ(hw_knet_raw_on_client_datagram(&s, spoof, sizeof(spoof)), 0);
 

@@ -39,10 +39,11 @@ static int safe_js_str(const char *s) {
 }
 
 static void *pm_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
-	(void)err;
-	(void)err_cap;
 	pm_state *st = calloc(1, sizeof(*st));
-	if (!st) return NULL;
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
 	if (host) {
 		st->now_ms = host->now_ms;
 		st->clock_ud = host->clock_ud;
@@ -132,7 +133,7 @@ static void pm_destroy(void *state) {
 	free(state);
 }
 
-static const hw_app_module k_powermouse_module = {
+static const hw_app_module K_POWERMOUSE_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "powermouse",
     .default_mounts = {"/config.js", "/api/status", "/api/tor", "/api/commits"},
@@ -145,8 +146,6 @@ static const hw_app_module k_powermouse_module = {
     .destroy = pm_destroy,
 };
 
-const hw_app_module *hw_app_powermouse_v1(void);
-
 const hw_app_module *hw_app_powermouse_v1(void) {
-	return &k_powermouse_module;
+	return &K_POWERMOUSE_MODULE;
 }

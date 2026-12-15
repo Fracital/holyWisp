@@ -164,6 +164,7 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 	struct epoll_event events[EPOLL_BATCH];
 	int n = poller_epoll_wait(poller, events, max < EPOLL_BATCH ? max : EPOLL_BATCH, timeout_us);
 	for (int i = 0; i < n; i++) {
+		// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign) -- filled by epoll_pwait2/epoll_wait syscall
 		uint32_t e = events[i].events;
 		// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
 		// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.

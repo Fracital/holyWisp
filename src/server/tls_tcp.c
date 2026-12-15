@@ -185,10 +185,11 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 		size_t kstart = i + 1;
 		size_t k = kstart;
 		while (k < len && json[k] != '"') {
-			if (json[k] == '\\' && k + 1 < len)
+			if (json[k] == '\\' && k + 1 < len) {
 				k += 2;
-			else
+			} else {
 				k++;
+			}
 		}
 		if (k >= len) return NULL;
 		size_t klen = k - kstart;
@@ -267,10 +268,11 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 						}
 						unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
 						i += 4;
-						if (cp < 0x80)
+						if (cp < 0x80) {
 							buf[n++] = (char)cp;
-						else
+						} else {
 							buf[n++] = '?';
+						}
 						break;
 					}
 					default:
@@ -294,10 +296,11 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 		if (json[i] == '"') {
 			i++;
 			while (i < len && json[i] != '"') {
-				if (json[i] == '\\' && i + 1 < len)
+				if (json[i] == '\\' && i + 1 < len) {
 					i += 2;
-				else
+				} else {
 					i++;
+				}
 			}
 			if (i < len) i++;
 		}
@@ -424,10 +427,12 @@ static SSL_CTX *build_ssl_ctx_from_blob(hw_tls_tcp_ctx *ctx, const char *blob, s
 		char *key_pem = NULL;
 		size_t key_len = 0;
 
-		for (size_t i = 0; i < HW_ARRAY_LEN(cert_keys) && !cert_pem; i++)
+		for (size_t i = 0; i < HW_ARRAY_LEN(cert_keys) && !cert_pem; i++) {
 			cert_pem = json_extract_string(blob + off, len - off, cert_keys[i], &cert_len);
-		for (size_t i = 0; i < HW_ARRAY_LEN(key_keys) && !key_pem; i++)
+		}
+		for (size_t i = 0; i < HW_ARRAY_LEN(key_keys) && !key_pem; i++) {
 			key_pem = json_extract_string(blob + off, len - off, key_keys[i], &key_len);
+		}
 
 		SSL_CTX *sctx = NULL;
 		if (cert_pem && key_pem) sctx = build_ssl_ctx_from_pem(ctx, cert_pem, cert_len, key_pem, key_len);
@@ -510,14 +515,16 @@ static SSL_CTX *build_ssl_ctx_from_cached_cert(hw_tls_tcp_ctx *ctx, const hw_cac
 // ---- Thread-safe LRU per-SNI SSL_CTX cache ---------------------------------------------------
 
 static void sni_lru_unlink(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
-	if (e->lru_prev)
-		e->lru_prev->lru_next = e->lru_next;
-	else
+	if (e == ctx->lru_head) {
 		ctx->lru_head = e->lru_next;
-	if (e->lru_next)
-		e->lru_next->lru_prev = e->lru_prev;
-	else
+	} else if (e->lru_prev) {
+		e->lru_prev->lru_next = e->lru_next;
+	}
+	if (e == ctx->lru_tail) {
 		ctx->lru_tail = e->lru_prev;
+	} else if (e->lru_next) {
+		e->lru_next->lru_prev = e->lru_prev;
+	}
 	e->lru_prev = NULL;
 	e->lru_next = NULL;
 }
@@ -525,10 +532,11 @@ static void sni_lru_unlink(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 static void sni_lru_push_front(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	e->lru_prev = NULL;
 	e->lru_next = ctx->lru_head;
-	if (ctx->lru_head)
+	if (ctx->lru_head) {
 		ctx->lru_head->lru_prev = e;
-	else
+	} else {
 		ctx->lru_tail = e;
+	}
 	ctx->lru_head = e;
 }
 
@@ -646,6 +654,7 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 	return fetched;
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter) -- OpenSSL servername callback requires int *
 static int sni_servername_cb(SSL *ssl, int *al, void *arg) {
 	(void)al;
 	hw_tls_tcp_ctx *ctx = (hw_tls_tcp_ctx *)arg;
@@ -678,10 +687,11 @@ void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 
 hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 	hw_tls_tcp_config cfg;
-	if (cfg_in)
+	if (cfg_in) {
 		cfg = *cfg_in;
-	else
+	} else {
 		hw_tls_tcp_config_defaults(&cfg);
+	}
 
 	hw_tls_tcp_ctx *ctx = calloc(1, sizeof(*ctx));
 	if (!ctx) return NULL;

@@ -31,6 +31,7 @@ int hw_knet_rewrite_connect(const uint8_t *in, size_t in_len, const char *client
 	// Preserve [type=0x03][salt 4B][cookie 8B] and replace any client-supplied forwarded IP.
 	if (out != in) memmove(out, in, HW_KNET_CONNECT_BASE_LEN);
 	out[HW_KNET_CONNECT_BASE_LEN] = (uint8_t)ip_len;
+	// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- length-prefixed wire field, not NUL-terminated
 	memcpy(out + HW_KNET_CONNECT_BASE_LEN + 1, client_ip, ip_len);
 	*out_len = needed;
 	return 1;
@@ -170,10 +171,11 @@ int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream
 	int rw = hw_knet_rewrite_connect(data, len, client_ip, rewritten, sizeof(rewritten), &rewritten_len);
 	if (rw < 0) return -1;
 
-	if (rw == 1)
+	if (rw == 1) {
 		fn(conn_id, stream_id, target_port, client_ip, rewritten, rewritten_len, ud);
-	else
+	} else {
 		fn(conn_id, stream_id, target_port, client_ip, data, len, ud);
+	}
 	return 1;
 }
 

@@ -322,12 +322,13 @@ static void mock_handle_cmd(mock_redis *m, mock_client *cl, const hw_resp_value 
 		pthread_mutex_lock(&m->mu);
 		int rc = mock_kv_set(m, cmd->elems[1].str, cmd->elems[2].str, cmd->elems[2].len, nx);
 		pthread_mutex_unlock(&m->mu);
-		if (rc == 1)
+		if (rc == 1) {
 			mock_send_raw(cl->fd, "+OK\r\n", 5);
-		else if (rc == 0)
+		} else if (rc == 0) {
 			mock_send_raw(cl->fd, "$-1\r\n", 5);
-		else
+		} else {
 			mock_send_raw(cl->fd, "-ERR full\r\n", 11);
+		}
 		return;
 	}
 	if (strcmp(op, "SUBSCRIBE") == 0 && cmd->count >= 2 && cmd->elems[1].str) {

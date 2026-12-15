@@ -270,7 +270,7 @@ static void test_first_class_holywisp_directives_and_dump(void) {
 	FILE *mf = tmpfile();
 	CHECK(mf != NULL, "tmpfile");
 	hw_nginx_dump(cfg, mf);
-	rewind(mf);
+	CHECK(fseek(mf, 0, SEEK_SET) == 0, "fseek");
 	size_t dn = fread(dump_buf, 1, sizeof(dump_buf) - 1, mf);
 	dump_buf[dn] = '\0';
 	fclose(mf);
@@ -435,12 +435,13 @@ static void test_upstream_lb_and_failover(void) {
 	for (int i = 0; i < 8; i++) {
 		hw_upstream_backend *b = hw_upstream_pick(&rr, "203.0.113.5");
 		CHECK(b != NULL, "rr pick");
-		if (b->port == 8001)
+		if (b->port == 8001) {
 			c1++;
-		else if (b->port == 8002)
+		} else if (b->port == 8002) {
 			c2++;
-		else if (b->port == 8099)
+		} else if (b->port == 8099) {
 			cb++;
+		}
 	}
 	CHECK_EQ(c1, 6);
 	CHECK_EQ(c2, 2);

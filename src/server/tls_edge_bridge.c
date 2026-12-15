@@ -423,10 +423,7 @@ static void eb_drive_http80(eb_conn *c) {
 			if (n > 0) {
 				c->http_req_len += (size_t)n;
 				c->http_req[c->http_req_len] = '\0';
-			} else if (n == 0) {
-				eb_mark_dead(c);
-				return;
-			} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 				break;
 			} else {
 				eb_mark_dead(c);
@@ -519,7 +516,7 @@ static void eb_drive_http80(eb_conn *c) {
 		                 MSG_NOSIGNAL | MSG_DONTWAIT);
 		if (n > 0) {
 			c->http_resp_off += (size_t)n;
-		} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			return;
 		} else {
 			eb_mark_dead(c);
@@ -531,7 +528,7 @@ static void eb_drive_http80(eb_conn *c) {
 
 static void eb_accept_https(hw_tls_edge_bridge *b) {
 	for (;;) {
-		struct sockaddr_storage ss;
+		struct sockaddr_storage ss = {0};
 		socklen_t sl = sizeof(ss);
 		int cfd = accept4(b->https_listen_fd, (struct sockaddr *)&ss, &sl, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (cfd < 0) {

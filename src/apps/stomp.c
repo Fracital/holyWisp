@@ -42,10 +42,11 @@ static void add_hdr(hw_app_http_resp *resp, const char *line) {
 
 static void *stomp_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	(void)host;
-	(void)err;
-	(void)err_cap;
 	stomp_state *st = calloc(1, sizeof(*st));
-	if (!st) return NULL;
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
 	pthread_mutex_init(&st->mu, NULL);
 	st->started_sec = (int64_t)time(NULL);
 	return st;
@@ -171,8 +172,6 @@ static const hw_app_module K_STOMP_MODULE = {
     .on_reload = NULL,
     .destroy = stomp_destroy,
 };
-
-const hw_app_module *hw_app_stomp_v1(void);
 
 const hw_app_module *hw_app_stomp_v1(void) {
 	return &K_STOMP_MODULE;

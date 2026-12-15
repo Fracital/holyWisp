@@ -981,11 +981,12 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	char base_clean[512];
 	snprintf(base_clean, sizeof(base_clean), "%s", clean);
 	size_t blen = strlen(base_clean);
-	if (blen > 4 && strcasecmp(base_clean + blen - 4, ".zst") == 0)
+	if (blen > 4 && strcasecmp(base_clean + blen - 4, ".zst") == 0) {
 		base_clean[blen - 4] = '\0';
-	else if (blen > 3 &&
-	         (strcasecmp(base_clean + blen - 3, ".br") == 0 || strcasecmp(base_clean + blen - 3, ".gz") == 0))
+	} else if (blen > 3 &&
+	           (strcasecmp(base_clean + blen - 3, ".br") == 0 || strcasecmp(base_clean + blen - 3, ".gz") == 0)) {
 		base_clean[blen - 3] = '\0';
+	}
 	for (int i = 0; i < site->deny_glob_count; i++) {
 		if (hw_site_glob_match(site->deny_globs[i], clean) || hw_site_glob_match(site->deny_globs[i], base_clean)) {
 			out->status = 404;

@@ -285,10 +285,11 @@ static void conn_close(hw_stream_sni *s, sni_conn *c) {
 		close(c->upstream_fd);
 		c->upstream_fd = -1;
 	}
-	if (c->prev)
+	if (c->prev) {
 		c->prev->next = c->next;
-	else
+	} else {
 		s->conns_head = c->next;
+	}
 	if (c->next) c->next->prev = c->prev;
 	c->prev = NULL;
 	c->next = NULL;
@@ -607,10 +608,11 @@ static void *stream_sni_thread(void *arg) {
 			if (c->state == SNI_STATE_PEEKING) {
 				conn_on_peek(s, c);
 			} else if (c->state == SNI_STATE_CONNECTING) {
-				if (ref->kind == SNI_FD_UPSTREAM)
+				if (ref->kind == SNI_FD_UPSTREAM) {
 					conn_on_connect_done(s, c);
-				else if (events[i].events & (EPOLLHUP | EPOLLRDHUP))
+				} else if (events[i].events & (EPOLLHUP | EPOLLRDHUP)) {
 					conn_close(s, c);
+				}
 			} else {
 				conn_on_relay(s, c);
 			}
@@ -668,13 +670,14 @@ static int bind_listener(const char *host, uint16_t port, uint16_t *bound_port_o
 		return -1;
 	}
 
-	struct sockaddr_storage bound;
+	struct sockaddr_storage bound = {0};
 	socklen_t blen = sizeof(bound);
 	if (getsockname(fd, (struct sockaddr *)&bound, &blen) == 0) {
-		if (bound.ss_family == AF_INET)
+		if (bound.ss_family == AF_INET) {
 			*bound_port_out = ntohs(((const struct sockaddr_in *)&bound)->sin_port);
-		else if (bound.ss_family == AF_INET6)
+		} else if (bound.ss_family == AF_INET6) {
 			*bound_port_out = ntohs(((const struct sockaddr_in6 *)&bound)->sin6_port);
+		}
 	}
 	return fd;
 }

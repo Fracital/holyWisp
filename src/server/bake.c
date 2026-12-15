@@ -52,10 +52,11 @@ int hw_bake_find_in_path(const char *tool, char *out, size_t cap) {
 		size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
 		char cand[PATH_MAX];
 		int n;
-		if (dir_len == 0)
+		if (dir_len == 0) {
 			n = snprintf(cand, sizeof(cand), "./%s", tool);
-		else
+		} else {
 			n = snprintf(cand, sizeof(cand), "%.*s/%s", (int)dir_len, p, tool);
+		}
 		if (n > 0 && (size_t)n < sizeof(cand) && access(cand, X_OK) == 0) {
 			if (out && cap > 0) snprintf(out, cap, "%s", cand);
 			return 1;
@@ -226,12 +227,13 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 		return -1;
 	}
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-		if (WIFEXITED(status))
+		if (WIFEXITED(status)) {
 			set_err(err, err_cap, "command '%s' exited with status %d", argv[0], WEXITSTATUS(status));
-		else if (WIFSIGNALED(status))
+		} else if (WIFSIGNALED(status)) {
 			set_err(err, err_cap, "command '%s' killed by signal %d", argv[0], WTERMSIG(status));
-		else
+		} else {
 			set_err(err, err_cap, "command '%s' failed", argv[0]);
+		}
 		return -1;
 	}
 	return 0;

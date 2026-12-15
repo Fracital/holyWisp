@@ -431,7 +431,7 @@ static void eg_destroy(void *state) {
 	free(st);
 }
 
-static const hw_app_module k_estrogen_gate_module = {
+static const hw_app_module K_ESTROGEN_GATE_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "estrogen_gate",
     .default_mounts = {NULL},
@@ -444,8 +444,6 @@ static const hw_app_module k_estrogen_gate_module = {
     .destroy = eg_destroy,
 };
 
-const hw_app_module *hw_app_estrogen_gate_v1(void);
-
 const hw_app_module *hw_app_estrogen_gate_v1(void) {
-	return &k_estrogen_gate_module;
+	return &K_ESTROGEN_GATE_MODULE;
 }

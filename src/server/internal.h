@@ -339,32 +339,16 @@ typedef struct hw_proxy_config {
 struct hw_server {
 	hw_server_config cfg;
 	hw_worker *workers;
-	int nworkers;
 	hw_resolver *resolver;
 	hw_auth *auth;   // NULL unless a password-user holds a crypt(3) hash
 	hw_thttp *thttp; // NULL unless transparent HTTP/S forwarding is configured
 	hw_dns_cache *dns_cache;
 	hw_proxy_config proxy;
-	// The CONTINUE window actually advertised: buffer-remaining, capped so a full window of
-	// maximum-size DATA packets fits in half of stream-queue-max (server_ingress_window).
-	uint32_t window;
-	// Upload credit's initial window (INFO 0xE4), 0 when it is not offered (server_upload_credit_window).
-	uint32_t upload_credit_window;
-	// SO_RCVBUF applied to accepted client sockets, 0 for none (server_client_rcvbuf decides).
-	int client_rcvbuf;
-	uint16_t port;
 	// The embedded web client with webclient-wisp-url spliced in; NULL serves the page as built.
 	uint8_t *webclient_page;
 	size_t webclient_page_len;
-	int started;
-	_Atomic int stopped;
 	uint64_t started_ms;
-	// A drain (hw_server_drain): under way, until when at the most, and how many workers have no
-	// connection left. The last of them to get there stops the server.
-	_Atomic int failed; // a worker's loop failed: hw_server_run returns -1
-	_Atomic int draining;
 	_Atomic uint64_t drain_deadline_ms;
-	_Atomic int drained;
 	// The maintenance thread's own heartbeat (0: not running), and the memory it last read for the
 	// process's cgroup (hw_sys_memory; 0 unknown).
 	_Atomic uint64_t maint_beat_ms;
@@ -390,56 +374,31 @@ struct hw_server {
 
 	// Maintenance thread: evictions, reputation decay and saves, DNS cache expiry.
 	pthread_t maint_thread;
-	int maint_started;
 	pthread_mutex_t maint_lock;
 	pthread_cond_t maint_cond;
-	int maint_stop;
 	uint64_t maint_last_slow; // last eviction/decay pass (ms)
 	uint64_t maint_last_save; // last reputation save (ms)
-	// UDP on WARP. warp_on: udp-warp-marks is set and this process may mark sockets. The rest is
-	// the maintenance thread's alone: the state file as last read (its identity, and what it held
-	// or NULL when it was unusable), and what the workers were last given.
-	int warp_on;
-	int warp_seen;                   // the file existed at the last look
+	// UDP on WARP. The state file as last read (its identity, and what it held or NULL when it was
+	// unusable), and what the workers were last given.
 	int64_t warp_mtime;              // its identity at that look: rewritten atomically, it is a new
 	uint64_t warp_ino, warp_size;    // inode each time, so a change within one second still shows
 	struct hw_warp_state *warp_read; // its content, restricted to udp-warp-marks; NULL: unusable
-	char warp_why[96];               // why it is unusable, for the log
-	uint8_t client_key_secret[128];  // proxy-client-key's secret (the configured one, or random)
 	size_t client_key_secret_len;
 	struct hw_warp_state *warp_given; // what the workers were last given (NULL: unmarked)
-	int warp_published;               // whether every worker has warp_given
-	int warp_why_code;                // why warp_read is NULL, as an enum hw_warp_status
-	// The same for /stats, written at every look and read from any thread (hw_server_stats_get):
-	// an enum hw_warp_status, the file's mtime in wall-clock seconds (0: none), the tunnels given.
+	// The same for /stats, written at every look and read from any thread (hw_server_stats_get).
 	_Atomic int64_t warp_stat_mtime;
-	_Atomic int warp_stat_status;
-	_Atomic int warp_stat_n4, warp_stat_n6;
-	// WebTransport. The keys are drawn once and never change: Retry tokens are sealed with the
-	// first and stateless reset tokens derived from the second, and any worker must be able to
-	// answer for any other's connection IDs. The certificate is the maintenance thread's
-	// (wt_cert_tick); workers have their copies.
-	uint16_t wt_port; // bound UDP port, 0 when off
-	uint8_t wt_token_key[32];
-	uint8_t wt_reset_key[32];
+	// WebTransport certificate (maintenance thread only; workers have their copies).
 	wt_cert *wt_cert_cur;  // maintenance thread only
-	_Atomic int wt_renew;  // hw_server_wt_renew asked for a new certificate before its time
 	uint64_t wt_cert_made; // wall-clock seconds the self-signed one was made, 0 for the operator's
 	// webtransport-cert and -key (maintenance thread only): as the last look found them, and as
 	// they were when the pair was last read, whether it loaded or not.
 	wt_file_id wt_files_seen[2];
 	wt_file_id wt_files_tried[2];
-	// webtransport-cert-dir (maintenance thread only): the table the workers were last given, the
-	// directory as the last look found it, when to look at every file again whatever it says, and
-	// whether a worker missed the table (no memory) and gets it again at the next look.
+	// webtransport-cert-dir (maintenance thread only).
 	wt_hosts *wt_hosts_cur;
 	wt_file_id wt_dir_seen;
 	uint64_t wt_dir_rescan_ms;
-	int wt_dir_failed;
-	int wt_hosts_unpublished;
-	// The policy (maintenance thread only, after hw_server_new): what the workers were last given,
-	// policy-file as the last look found it and as it was when last read, when to read it again
-	// whatever it says, whether that read failed, and whether a worker missed the last one.
+	// The policy (maintenance thread only, after hw_server_new).
 	hw_policy *policy_cur;
 	struct hw_site_table *sites_cur;
 	hw_upstream_table *upstreams_cur;
@@ -451,16 +410,12 @@ struct hw_server {
 	struct hw_edge_dispatcher *edge_disp;
 	struct hw_tls_edge_bridge *edge_bridge;
 	struct hw_stream_sni *edge_stream_sni;
-	_Atomic int reload_req;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
 	uint64_t policy_rescan_ms;
-	int policy_failed;
-	int policy_unpublished;
 
 	// Parsed edge self-IPs (from `self-ip = <ip>`) for Tier 2 zero-hairpin short-circuiting.
 	struct sockaddr_storage self_addrs[HW_MAX_SELF_IPS];
-	int self_addr_count;
 
 	_Atomic uint64_t connections_total;
 	_Atomic uint64_t connections_active;
@@ -500,6 +455,47 @@ struct hw_server {
 	_Atomic uint64_t wt_dropped;
 	_Atomic uint64_t relay_pipes; // open, whether a stream holds them or the queue still empties them
 	struct hw_vlan *vlan;         // NULL unless vlan is on (vlan.c)
+
+	int nworkers;
+	// The CONTINUE window actually advertised: buffer-remaining, capped so a full window of
+	// maximum-size DATA packets fits in half of stream-queue-max (server_ingress_window).
+	uint32_t window;
+	// Upload credit's initial window (INFO 0xE4), 0 when it is not offered (server_upload_credit_window).
+	uint32_t upload_credit_window;
+	// SO_RCVBUF applied to accepted client sockets, 0 for none (server_client_rcvbuf decides).
+	int client_rcvbuf;
+	int started;
+	_Atomic int stopped;
+	// A drain (hw_server_drain): under way, until when at the most, and how many workers have no
+	// connection left. The last of them to get there stops the server.
+	_Atomic int failed; // a worker's loop failed: hw_server_run returns -1
+	_Atomic int draining;
+	_Atomic int drained;
+	int maint_started;
+	int maint_stop;
+	int warp_on;        // udp-warp-marks is set and this process may mark sockets
+	int warp_seen;      // the file existed at the last look
+	int warp_published; // whether every worker has warp_given
+	int warp_why_code;  // why warp_read is NULL, as an enum hw_warp_status
+	_Atomic int warp_stat_status;
+	_Atomic int warp_stat_n4, warp_stat_n6;
+	_Atomic int wt_renew; // hw_server_wt_renew asked for a new certificate before its time
+	int wt_dir_failed;
+	int wt_hosts_unpublished;
+	_Atomic int reload_req;
+	int policy_failed;
+	int policy_unpublished;
+	int self_addr_count;
+
+	uint16_t port;
+	uint16_t wt_port; // bound UDP port, 0 when off
+
+	// WebTransport keys: Retry tokens are sealed with the first and stateless reset tokens derived
+	// from the second, so any worker can answer for any other's connection IDs.
+	uint8_t wt_token_key[32];
+	uint8_t wt_reset_key[32];
+	char warp_why[96];              // why it is unusable, for the log
+	uint8_t client_key_secret[128]; // proxy-client-key's secret (the configured one, or random)
 };
 
 #define HW_STAT_INC(server, field) atomic_fetch_add(&(server)->field, 1)
@@ -518,80 +514,97 @@ enum conn_state {
 typedef struct hw_conn {
 	hw_worker *w;
 	wt_session *wt;
-	int fd;
-	enum conn_state state;
-	hw_buf rbuf; // bytes from the client not yet parsed
-	hw_buf wbuf; // frames to the client not yet written
 	// Payloads waiting in stream pipes, in queue order. The wire order is wbuf up to marks[0].at
 	// (counted in bytes ever taken from wbuf, `wsent`), then that pipe's payload, then on.
 	hw_pipe_mark *marks;
 	size_t mark_head, mark_count, mark_cap;
 	uint64_t wsent;
-	// Frames the client is waiting on (a refill CONTINUE, a pong), sent at the next frame boundary
-	// of wbuf instead of behind it (conn_send_ahead): fr_end is where the frame being sent ends its
-	// part in wbuf, in wsent's count, and pri_mid says a frame of pri is half sent.
-	hw_buf pri;
 	uint64_t fr_end;
-	int pri_mid;
-	int pipes_held;    // streams of this connection that hold a relay pipe (conn_sweep looks at those)
-	size_t pipe_bytes; // sum of the marks' n: what backpressure counts besides wbuf
-	hw_buf frag;       // reassembly of a fragmented binary message
-	int frag_active;
-	hw_map streams; // stream_id -> hw_stream
-	struct hw_stream *scache_ptr[64];
-	hw_smap sigdets; // "ip:port" -> hw_sigdet (SYN-flood signature per destination)
-	int is_v2;
-	int handshake_done; // v2: client INFO received; v1: always
-	int stream_confirm; // v2 extension: CONTINUE a stream once it connects
-	int authenticated;
+	size_t pipe_bytes;     // sum of the marks' n: what backpressure counts besides wbuf
 	hw_auth_req *auth_req; // a hashed password is being checked: the INFO exchange waits for it
 	hw_timer *handshake_timer;
 	hw_timer *throttle_timer; // bandwidth pause
 	uint64_t throttle_until;  // hw_now_ms when the pause may end (the timer re-arms short of it)
 	size_t bw_credit;         // bytes bought from the bandwidth limiter and not yet spent
-	int throttled;            // reads suspended until throttle_timer fires
-	int write_armed;          // HW_EV_WRITE requested
-	int flush_queued;         // on the worker's flush list
 	struct hw_conn *flush_next;
-	int paused;        // remote reads suspended: bp_paused or throttled (conn_sync_streams)
-	int bp_paused;     // the send queue passed the high-water mark and has not drained yet
 	size_t queued_out; // bytes waiting in every stream's `out` toward its remote
 	size_t pkt_avg;    // running average DATA payload from this client, 0 until the first
+	uint64_t up_epoch;
+	size_t read_chunk; // room offered to each recv: grows while reads fill it, decays when idle
+	// A large DATA frame being forwarded as it arrives (ws_frames): payload bytes still to come and
+	// position in the mask cycle.
+	size_t pt_left;
+	size_t pt_off;
+	// server-queue-max: what this connection holds of the budget (whole BUDGET_CHUNKs) and what was
+	// queued toward the client at the last look (conn_backpressure).
+	uint64_t budget_held;
+	size_t q_client;
+	uint64_t stall_ms;             // when a sweep first found the send queue not moving, 0 while it moves
+	uint64_t active_ms;            // last frame from the client, for idle-timeout-s
+	size_t head_scanned;           // bytes of rbuf already searched for the end of the HTTP head
+	size_t udp_rcvbuf;             // receive buffers its UDP streams asked for (udp-recv-buffer-per-conn)
+	struct hw_conn *lprev, *lnext; // worker->conns list
+	// Re-homing (conn.c): while a move is under way, the worker it goes to and the CONNECT that
+	// worker handles first.
+	struct hw_worker *move_to;
+	uint8_t *move_pkt;
+	size_t move_len;
+	// Virtual LAN (vlan.c): state once negotiated; NULL otherwise.
+	struct vlan_conn *vlan;
+	// Static file streaming (sendfile) for CONN_HTTP_REPLY.
+	uint64_t file_off;
+	uint64_t file_rem;
+	// Active reverse proxy session when state == CONN_RPROXY.
+	struct hw_rproxy *rproxy;
+	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
+	struct hw_knet_bridge *knet_br;
+	struct hw_knet_raw_session *knet_raw;
+
+	hw_buf rbuf; // bytes from the client not yet parsed
+	hw_buf wbuf; // frames to the client not yet written
+	// Frames the client is waiting on (a refill CONTINUE, a pong), sent at the next frame boundary
+	// of wbuf instead of behind it (conn_send_ahead).
+	hw_buf pri;
+	hw_buf frag;     // reassembly of a fragmented binary message
+	hw_smap sigdets; // "ip:port" -> hw_sigdet (SYN-flood signature per destination)
+	hw_map streams;  // stream_id -> hw_stream
+	struct sockaddr_storage peer_addr;
+	struct hw_stream *scache_ptr[64];
+
+	int fd;
+	enum conn_state state;
+	int pri_mid;    // a frame of pri is half sent
+	int pipes_held; // streams of this connection that hold a relay pipe (conn_sweep looks at those)
+	int frag_active;
+	int is_v2;
+	int handshake_done; // v2: client INFO received; v1: always
+	int stream_confirm; // v2 extension: CONTINUE a stream once it connects
+	int authenticated;
+	int throttled;    // reads suspended until throttle_timer fires
+	int write_armed;  // HW_EV_WRITE requested
+	int flush_queued; // on the worker's flush list
+	int paused;       // remote reads suspended: bp_paused or throttled (conn_sync_streams)
+	int bp_paused;    // the send queue passed the high-water mark and has not drained yet
 	// The streams that share the upload budget (conn_window): those that spent a window in the
 	// current period of UPLOAD_ACTIVE_MS (up_cur) or the one before (up_prev), and those whose
 	// refill is held behind a slow remote (up_held). Idle streams and UDP are in none of them.
-	uint64_t up_epoch;
 	uint32_t up_cur, up_prev, up_held;
-	size_t read_chunk; // room offered to each recv: grows while reads fill it, decays when idle
 	// The last read event stopped at its budget with more of the client's bytes, in packets under
 	// CONN_PT_MIN, waiting in the kernel (conn_read): its streams' remotes then relay less per
 	// event (stream_read_budget).
 	int rd_backlog;
-	// A large DATA frame being forwarded as it arrives (ws_frames): its stream, the payload bytes
-	// still to come, and the frame's mask with the position in its cycle.
-	size_t pt_left;
 	uint32_t pt_stream;
-	uint8_t pt_mask[4];
-	size_t pt_off;
-	// server-queue-max: what this connection holds of the budget (whole BUDGET_CHUNKs), what was
-	// queued toward the client at the last look (conn_backpressure), and whether a take was
-	// refused, which stops the client's reads and the remotes' until it can take again.
-	uint64_t budget_held;
-	size_t q_client;
 	int budget_paused;
-	int wr_stalled;     // client reads suspended: its own send queue is far past the high-water mark
-	int wrote;          // bytes left for the client since the worker's last sweep
-	int read_paused;    // client reads suspended: queued_out past conn-queue-max
-	uint64_t stall_ms;  // when a sweep first found the send queue not moving, 0 while it moves
-	uint64_t active_ms; // last frame from the client, for idle-timeout-s
+	int wr_stalled;  // client reads suspended: its own send queue is far past the high-water mark
+	int wrote;       // bytes left for the client since the worker's last sweep
+	int read_paused; // client reads suspended: queued_out past conn-queue-max
 	int closing;
 	int violations;
-	int ws_counted;      // counted in server->ws_connections_active
-	int conn_slot;       // holds one of server->connections
-	int ip_slot;         // holds one of server->conns_per_ip for c->ip
-	int head_slot;       // holds one of server->heads_per_ip for c->ip, the peer's until the head is read
-	size_t head_scanned; // bytes of rbuf already searched for the end of the HTTP head
-	uint32_t wt_code;    // WebTransport: the session close code conn_close sends (ws_fail's code)
+	int ws_counted;   // counted in server->ws_connections_active
+	int conn_slot;    // holds one of server->connections
+	int ip_slot;      // holds one of server->conns_per_ip for c->ip
+	int head_slot;    // holds one of server->heads_per_ip for c->ip, the peer's until the head is read
+	uint32_t wt_code; // WebTransport: the session close code conn_close sends (ws_fail's code)
 	// WebTransport lanes: the lane of the packet being handled, which a stream it opens rides, and
 	// the lanes whose streams' remotes are paused for their own queue (conn_backpressure).
 	int rx_lane;
@@ -611,37 +624,19 @@ typedef struct hw_conn {
 	// once the client's INFO names 0xE5 back.
 	int thttp_offered;
 	int thttp_negotiated;
-	int heard;         // a read from the client since the worker's last sweep
-	int stream_cap;    // effective max streams (reputation THROTTLE tier lowers it)
-	size_t udp_rcvbuf; // receive buffers its UDP streams asked for (udp-recv-buffer-per-conn)
+	int heard;      // a read from the client since the worker's last sweep
+	int stream_cap; // effective max streams (reputation THROTTLE tier lowers it)
 	enum hw_rep_tier tier;
-	char peer[HW_ADDR_STR_LEN];                  // socket peer, with port, for logs
-	char ip[HW_IP_STR_LEN];                      // client IP after trusted-proxy headers, for policy
-	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
-	struct sockaddr_storage peer_addr;
-	struct hw_conn *lprev, *lnext; // worker->conns list
-	// Re-homing (conn.c): placed for its first stream, counted in the UDP half of its worker's
-	// placement word (its first stream was UDP), and while a move is under way the worker it goes
-	// to and the CONNECT that worker handles first.
-	int placed;
-	int udp_counted;
-	struct hw_worker *move_to;
-	uint8_t *move_pkt;
-	size_t move_len;
-	// Virtual LAN (vlan.c): offered in the server's INFO, and once the client's named it with
-	// credit and upload credit, its state; NULL otherwise.
-	int vlan_offered;
-	struct vlan_conn *vlan;
-	// Static file streaming (sendfile) for CONN_HTTP_REPLY: file_fd >= 0 while bytes remain.
-	int file_fd;
-	uint64_t file_off;
-	uint64_t file_rem;
-	// Active reverse proxy session when state == CONN_RPROXY.
-	struct hw_rproxy *rproxy;
-	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
+	int placed;       // placed for its first stream
+	int udp_counted;  // counted in the UDP half of its worker's placement word
+	int vlan_offered; // Virtual LAN offered in the server's INFO
+	int file_fd;      // >= 0 while sendfile bytes remain for CONN_HTTP_REPLY
 	int knet_raw_mode;
-	struct hw_knet_bridge *knet_br;
-	struct hw_knet_raw_session *knet_raw;
+
+	uint8_t pt_mask[4];
+	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
+	char ip[HW_IP_STR_LEN];                      // client IP after trusted-proxy headers, for policy
+	char peer[HW_ADDR_STR_LEN];                  // socket peer, with port, for logs
 } hw_conn;
 
 enum stream_state {

@@ -1179,6 +1179,7 @@ static int policy_publish(hw_server *s, int running) {
 		}
 		if (!m || hw_loop_post(w->loop, policy_swap_task, m) != 0) {
 			free(m);
+			// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- atomic refcount (>= 2 here) not modeled by analyzer
 			policy_unref(p);
 			rc = -1;
 		}
@@ -1238,6 +1239,7 @@ void server_policy_tick(hw_server *s) {
 		return;
 	}
 	s->policy_failed = 0;
+	// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- s->policy_cur holds a live refcount not modeled by analyzer
 	if (policy_same(p, s->policy_cur)) {
 		policy_unref(p);
 		return;
@@ -1245,6 +1247,7 @@ void server_policy_tick(hw_server *s) {
 	policy_unref(s->policy_cur);
 	s->policy_cur = p;
 	s->policy_unpublished = policy_publish(s, 1) != 0;
+	// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- s->policy_cur retains a live refcount on p
 	policy_log(s, p);
 }
 

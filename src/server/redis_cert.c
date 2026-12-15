@@ -311,13 +311,12 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 	}
 
 	const char *host_end = slash ? slash : (p + strlen(p));
-	const char *host_start = p;
 	const char *port_str = NULL;
 
 	if (*p == '[') {
 		const char *rb = memchr(p, ']', (size_t)(host_end - p));
 		if (!rb) return -1;
-		host_start = p + 1;
+		const char *host_start = p + 1;
 		size_t hlen = (size_t)(rb - host_start);
 		if (hlen == 0 || hlen >= sizeof(cfg->host)) return -1;
 		memcpy(cfg->host, host_start, hlen);
@@ -585,10 +584,11 @@ static int redis_ensure_connected_locked(hw_redis *r) {
 	if (fd < 0) {
 		int min_b = r->cfg.backoff_min_ms > 0 ? r->cfg.backoff_min_ms : 100;
 		int max_b = r->cfg.backoff_max_ms > 0 ? r->cfg.backoff_max_ms : 5000;
-		if (r->cur_backoff_ms < min_b)
+		if (r->cur_backoff_ms < min_b) {
 			r->cur_backoff_ms = min_b;
-		else if (r->cur_backoff_ms < max_b)
+		} else if (r->cur_backoff_ms < max_b) {
 			r->cur_backoff_ms = HW_MIN(r->cur_backoff_ms * 2, max_b);
+		}
 		r->next_retry_ms = hw_now_ms() + (uint64_t)r->cur_backoff_ms;
 		return -1;
 	}
@@ -780,10 +780,11 @@ int hw_redis_lock_acquire(hw_redis *r, const char *key, const char *token, uint6
 	hw_resp_value rep;
 	if (hw_redis_cmd(r, 6, argv, NULL, &rep) != 0) return -1;
 	int ret = -1;
-	if (rep.type == HW_RESP_SIMPLE_STRING && rep.str && strcmp(rep.str, "OK") == 0)
+	if (rep.type == HW_RESP_SIMPLE_STRING && rep.str && strcmp(rep.str, "OK") == 0) {
 		ret = 1;
-	else if (rep.type == HW_RESP_NULL)
+	} else if (rep.type == HW_RESP_NULL) {
 		ret = 0;
+	}
 	hw_resp_value_free(&rep);
 	return ret;
 }
@@ -1050,16 +1051,15 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 				char ch = json[i++];
 				if (ch == '\\' && i < len) {
 					char esc = json[i++];
-					if (esc == 'n')
+					if (esc == 'n') {
 						ch = '\n';
-					else if (esc == 'r')
+					} else if (esc == 'r') {
 						ch = '\r';
-					else if (esc == 't')
+					} else if (esc == 't') {
 						ch = '\t';
-					else if (esc == '"' || esc == '\\' || esc == '/')
+					} else {
 						ch = esc;
-					else
-						ch = esc;
+					}
 				}
 				if (hw_buf_append_u8(&out, (uint8_t)ch) != 0) {
 					hw_buf_free(&out);
@@ -1119,10 +1119,12 @@ hw_cached_cert *hw_cert_parse_blob(const char *blob, size_t len) {
 		char *key_pem = NULL;
 		size_t key_len = 0;
 
-		for (size_t i = 0; i < HW_ARRAY_LEN(cert_keys) && !cert_pem; i++)
+		for (size_t i = 0; i < HW_ARRAY_LEN(cert_keys) && !cert_pem; i++) {
 			cert_pem = json_extract_string(blob + off, len - off, cert_keys[i], &cert_len);
-		for (size_t i = 0; i < HW_ARRAY_LEN(key_keys) && !key_pem; i++)
+		}
+		for (size_t i = 0; i < HW_ARRAY_LEN(key_keys) && !key_pem; i++) {
 			key_pem = json_extract_string(blob + off, len - off, key_keys[i], &key_len);
+		}
 
 		hw_cached_cert *cc = NULL;
 		if (cert_pem && key_pem) cc = parse_pem_pair(cert_pem, cert_len, key_pem, key_len);
@@ -1225,14 +1227,16 @@ static int acme_key_auth_valid(const char *ka) {
 }
 
 static void lru_unlink(hw_cert_cache *c, cert_entry *e) {
-	if (e->lru_prev)
-		e->lru_prev->lru_next = e->lru_next;
-	else
+	if (e == c->lru_head) {
 		c->lru_head = e->lru_next;
-	if (e->lru_next)
-		e->lru_next->lru_prev = e->lru_prev;
-	else
+	} else if (e->lru_prev) {
+		e->lru_prev->lru_next = e->lru_next;
+	}
+	if (e == c->lru_tail) {
 		c->lru_tail = e->lru_prev;
+	} else if (e->lru_next) {
+		e->lru_next->lru_prev = e->lru_prev;
+	}
 	e->lru_prev = NULL;
 	e->lru_next = NULL;
 }
@@ -1240,10 +1244,11 @@ static void lru_unlink(hw_cert_cache *c, cert_entry *e) {
 static void lru_push_front(hw_cert_cache *c, cert_entry *e) {
 	e->lru_prev = NULL;
 	e->lru_next = c->lru_head;
-	if (c->lru_head)
+	if (c->lru_head) {
 		c->lru_head->lru_prev = e;
-	else
+	} else {
 		c->lru_tail = e;
+	}
 	c->lru_head = e;
 }
 
@@ -1309,10 +1314,12 @@ hw_cert_cache *hw_cert_cache_new(const hw_cert_cache_config *cfg) {
 	if (c->cfg.ttl_s == 0) c->cfg.ttl_s = 300;
 	if (c->cfg.negative_ttl_s == 0) c->cfg.negative_ttl_s = 30;
 	if (!c->cfg.key_pattern[0]) snprintf(c->cfg.key_pattern, sizeof(c->cfg.key_pattern), "holywisp:cert:%%s");
-	if (!c->cfg.acme_key_pattern[0])
+	if (!c->cfg.acme_key_pattern[0]) {
 		snprintf(c->cfg.acme_key_pattern, sizeof(c->cfg.acme_key_pattern), "holywisp:acme:%%s");
-	if (!c->cfg.lock_key_pattern[0])
+	}
+	if (!c->cfg.lock_key_pattern[0]) {
 		snprintf(c->cfg.lock_key_pattern, sizeof(c->cfg.lock_key_pattern), "holywisp:acme:lock:%%s");
+	}
 
 	c->redis = hw_redis_new(&c->cfg.redis);
 	if (!c->redis) {

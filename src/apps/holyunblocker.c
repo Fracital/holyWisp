@@ -26,10 +26,11 @@ static void add_hdr(hw_app_http_resp *resp, const char *line) {
 }
 
 static void *hu_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
-	(void)err;
-	(void)err_cap;
 	hu_state *st = calloc(1, sizeof(*st));
-	if (!st) return NULL;
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
 	const char *wisp = (host && host->arg && host->arg[0]) ? host->arg : "/wisp/";
 	snprintf(st->wisp_url, sizeof(st->wisp_url), "%s", wisp);
 	st->started_sec = (int64_t)time(NULL);
@@ -84,8 +85,6 @@ static const hw_app_module K_HOLYUNBLOCKER_MODULE = {
     .on_reload = NULL,
     .destroy = hu_destroy,
 };
-
-const hw_app_module *hw_app_holyunblocker_v1(void);
 
 const hw_app_module *hw_app_holyunblocker_v1(void) {
 	return &K_HOLYUNBLOCKER_MODULE;

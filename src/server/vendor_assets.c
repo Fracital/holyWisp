@@ -69,11 +69,11 @@ static const vendor_pkg_spec VENDOR_SPECS[HW_VENDOR_PKG_COUNT] = {
 };
 
 typedef struct vendor_pkg_state {
-	int installed;
-	char root_real[PATH_MAX];
-	char version[64];
 	int64_t updated_at;
+	int installed;
 	uint32_t file_count;
+	char version[64];
+	char root_real[PATH_MAX];
 } vendor_pkg_state;
 
 // Immutable after load; workers read without locks and release via atomic refcount.
@@ -195,12 +195,13 @@ static int parse_json_string(const char **pp, char *out, size_t cap) {
 		if (ch == '\\') {
 			if (!*p) return -1;
 			ch = *p++;
-			if (ch == 'n')
+			if (ch == 'n') {
 				ch = '\n';
-			else if (ch == 'r')
+			} else if (ch == 'r') {
 				ch = '\r';
-			else if (ch == 't')
+			} else if (ch == 't') {
 				ch = '\t';
+			}
 		}
 		if (out && cap > 0 && o + 1 < cap) out[o++] = ch;
 	}
@@ -680,12 +681,13 @@ static int run_exec(const char *cwd, const char *stdout_path, char *const argv[]
 		return -1;
 	}
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-		if (WIFEXITED(status))
+		if (WIFEXITED(status)) {
 			set_err(err, err_cap, "command '%s' exited with status %d", argv[0], WEXITSTATUS(status));
-		else if (WIFSIGNALED(status))
+		} else if (WIFSIGNALED(status)) {
 			set_err(err, err_cap, "command '%s' killed by signal %d", argv[0], WTERMSIG(status));
-		else
+		} else {
 			set_err(err, err_cap, "command '%s' failed", argv[0]);
+		}
 		return -1;
 	}
 	return 0;
@@ -916,8 +918,7 @@ static int fetch_pkg_tarball(const vendor_pkg_spec *sp, const char *stage_dir, c
 		const char *v = find_json_key(meta, end, "version");
 		if (v && *v == '"') parse_json_string(&v, ver_out, ver_cap);
 
-		char tarball_url[1024];
-		tarball_url[0] = '\0';
+		char tarball_url[1024] = {0};
 		const char *dist = find_json_key(meta, end, "dist");
 		if (dist && *dist == '{') {
 			const char *dend = find_json_obj_end(dist);

@@ -239,17 +239,19 @@ static void test_tls_tcp_loopback_handshake(void) {
 	for (int iter = 0; iter < 5000 && (written < total || got < total); iter++) {
 		if (written < total) {
 			ssize_t wn = hw_tls_tcp_write(cli, send_buf + written, total - written);
-			if (wn > 0)
+			if (wn > 0) {
 				written += (size_t)wn;
-			else
+			} else {
 				CHECK(errno == EAGAIN, "unexpected write errno %d", errno);
+			}
 		}
 		if (got < total) {
 			ssize_t rn = hw_tls_tcp_read(srv, recv_buf + got, total - got);
-			if (rn > 0)
+			if (rn > 0) {
 				got += (size_t)rn;
-			else
+			} else {
 				CHECK(rn < 0 && errno == EAGAIN, "unexpected read rc=%zd errno=%d", rn, errno);
+			}
 		}
 	}
 	CHECK_EQ(written, total);

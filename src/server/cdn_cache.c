@@ -631,6 +631,7 @@ size_t hw_cdn_cache_purge_tag(hw_cdn_cache *c, const char *tag) {
 	size_t purged = 0;
 	while (b->head) {
 		cdn_slot *s = b->head->slot;
+		// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- slot_unindex_tags unlinks b->head before slot_free(s)
 		cache_remove_slot(c, s, b);
 		purged++;
 	}

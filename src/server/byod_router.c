@@ -67,8 +67,9 @@ hw_byod_router *hw_byod_router_new(hw_redis *redis, const hw_byod_config *cfg) {
 	}
 	if (r->cfg.hash_key[0] == '\0') snprintf(r->cfg.hash_key, sizeof(r->cfg.hash_key), "%s", "linkroute:v1");
 	if (r->cfg.default_site[0] == '\0') snprintf(r->cfg.default_site, sizeof(r->cfg.default_site), "%s", "fracital");
-	if (r->cfg.unavailable_site[0] == '\0')
+	if (r->cfg.unavailable_site[0] == '\0') {
 		snprintf(r->cfg.unavailable_site, sizeof(r->cfg.unavailable_site), "%s", "abstract");
+	}
 	if (r->cfg.fresh_ttl_ms == 0) r->cfg.fresh_ttl_ms = HW_BYOD_FRESH_TTL_MS;
 	if (r->cfg.stale_ttl_ms == 0) r->cfg.stale_ttl_ms = HW_BYOD_STALE_TTL_MS;
 	if (r->cfg.outage_backoff_ms == 0) r->cfg.outage_backoff_ms = HW_BYOD_OUTAGE_MS;
@@ -78,15 +79,17 @@ hw_byod_router *hw_byod_router_new(hw_redis *redis, const hw_byod_config *cfg) {
 }
 
 static void lru_detach(hw_byod_router *r, byod_entry *e) {
-	if (e->lru_prev)
+	if (e->lru_prev) {
 		e->lru_prev->lru_next = e->lru_next;
-	else
+	} else {
 		r->lru_head = e->lru_next;
+	}
 
-	if (e->lru_next)
+	if (e->lru_next) {
 		e->lru_next->lru_prev = e->lru_prev;
-	else
+	} else {
 		r->lru_tail = e->lru_prev;
+	}
 
 	e->lru_prev = NULL;
 	e->lru_next = NULL;
@@ -95,10 +98,11 @@ static void lru_detach(hw_byod_router *r, byod_entry *e) {
 static void lru_push_front(hw_byod_router *r, byod_entry *e) {
 	e->lru_prev = NULL;
 	e->lru_next = r->lru_head;
-	if (r->lru_head)
+	if (r->lru_head) {
 		r->lru_head->lru_prev = e;
-	else
+	} else {
 		r->lru_tail = e;
+	}
 	r->lru_head = e;
 }
 
@@ -340,7 +344,7 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 	hw_resp_value resp;
 	memset(&resp, 0, sizeof(resp));
 	int rc = hw_redis_cmd(r->redis, 3 + ncands, argv, NULL, &resp);
-	if (rc != 0 || resp.type != HW_RESP_ARRAY || resp.count != (size_t)(1 + ncands)) {
+	if (rc != 0 || resp.type != HW_RESP_ARRAY || resp.count != 1u + (size_t)ncands) {
 		hw_resp_value_free(&resp);
 		pthread_mutex_lock(&r->mu);
 		r->outage_until_ms = hw_now_ms() + r->cfg.outage_backoff_ms;

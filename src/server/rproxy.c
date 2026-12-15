@@ -1333,9 +1333,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 		const hw_http_header *h = &opts->req->headers[hi];
 		if (strcasecmp(h->name, "Transfer-Encoding") == 0) {
 			te_count++;
-			if (h->cut || te_count > 1) {
-				bad_cl = 1;
-			} else if (strcasecmp(h->value, "chunked") == 0) {
+			if (!h->cut && te_count == 1 && strcasecmp(h->value, "chunked") == 0) {
 				te_chunked = 1;
 			} else {
 				bad_cl = 1;

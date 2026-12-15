@@ -218,17 +218,25 @@ static int read_entire_file(const char *path, uint8_t **buf_out, size_t *len_out
 		fclose(f);
 		return -1;
 	}
-	rewind(f);
+	if (fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		return -1;
+	}
 	uint8_t *buf = malloc((size_t)sz + 1);
 	if (!buf) {
 		fclose(f);
 		return -1;
 	}
 	size_t rd = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+	int ferr = ferror(f);
 	fclose(f);
+	if (ferr || rd != (size_t)sz) {
+		free(buf);
+		return -1;
+	}
 	buf[rd] = '\0';
 	*buf_out = buf;
-	*len_out = rd;
+	*len_out = (size_t)sz;
 	return 0;
 }
 
@@ -343,6 +351,7 @@ static void rewrite_html_refs(const char *out_dir, const bundle_map_entry *entri
 			if (!next) break;
 			size_t pre = (size_t)(hit - cur);
 			memcpy(next, cur, pre);
+			// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- suffix memcpy on next line copies the NUL
 			memcpy(next + pre, repl, rlen);
 			memcpy(next + pre + rlen, hit + nlen, cur_len - pre - nlen + 1);
 			free(cur);

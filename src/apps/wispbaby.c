@@ -130,10 +130,11 @@ static size_t parse_down_bytes(const char *query) {
 }
 
 static void *wb_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
-	(void)err;
-	(void)err_cap;
 	wb_state *st = calloc(1, sizeof(*st));
-	if (!st) return NULL;
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
 	pthread_mutex_init(&st->you_mu, NULL);
 	if (host) {
 		st->redis = host->redis;
@@ -386,7 +387,7 @@ static void wb_destroy(void *state) {
 	free(st);
 }
 
-static const hw_app_module k_wispbaby_module = {
+static const hw_app_module K_WISPBABY_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "wispbaby",
     .default_mounts = {"/live", "/you", "/where", "/stats.json", "/speedtest/"},
@@ -399,8 +400,6 @@ static const hw_app_module k_wispbaby_module = {
     .destroy = wb_destroy,
 };
 
-const hw_app_module *hw_app_wispbaby_v1(void);
-
 const hw_app_module *hw_app_wispbaby_v1(void) {
-	return &k_wispbaby_module;
+	return &K_WISPBABY_MODULE;
 }

@@ -535,9 +535,8 @@ static int expand_proxy_value(const char *tmpl, const hw_http_request *req, cons
 			while (*vend && (isalnum((unsigned char)*vend) || *vend == '_')) vend++;
 			size_t vlen = (size_t)(vend - vstart);
 			const char *rep = NULL;
-			if (vlen == 11 && strncmp(vstart, "remote_addr", 11) == 0) {
-				rep = ip;
-			} else if (vlen == 25 && strncmp(vstart, "proxy_add_x_forwarded_for", 25) == 0) {
+			if ((vlen == 11 && strncmp(vstart, "remote_addr", 11) == 0) ||
+			    (vlen == 25 && strncmp(vstart, "proxy_add_x_forwarded_for", 25) == 0)) {
 				// Always use the verified client_ip rather than trusting client-supplied XFF.
 				rep = ip;
 			} else if (vlen == 4 && strncmp(vstart, "host", 4) == 0) {

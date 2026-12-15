@@ -76,9 +76,10 @@ int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, con
 		return -1;
 	}
 	if (mod->abi_version != HW_APP_ABI_VERSION) {
-		if (err && err_cap)
+		if (err && err_cap) {
 			snprintf(err, err_cap, "module '%s': ABI version %u != expected %u", mod->name, mod->abi_version,
 			         HW_APP_ABI_VERSION);
+		}
 		return -1;
 	}
 	if (reg->count >= HW_APP_MAX_MODULES) {
@@ -105,8 +106,9 @@ int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, con
 		char ierr[256] = "";
 		state = mod->init(&local_host, ierr, sizeof(ierr));
 		if (!state) {
-			if (err && err_cap)
+			if (err && err_cap) {
 				snprintf(err, err_cap, "module '%s' init failed: %s", mod->name, ierr[0] ? ierr : "error");
+			}
 			return -1;
 		}
 	}
