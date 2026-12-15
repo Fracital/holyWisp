@@ -908,7 +908,8 @@ static void *worker_main(void *arg) {
 		hw_server_stop(w->server);
 	}
 	atomic_store(&w->state, HW_WORKER_STOPPED);
-	wt_worker_stop(w); // the clients learn of it now, not at their idle timeout
+	conn_worker_stop(w); // send WS 1012 Service Restart at once so /knet/ clients migrate cleanly
+	wt_worker_stop(w);   // the clients learn of it now, not at their idle timeout
 	HW_DEBUG("worker", "worker %d stopped", w->index);
 	hw_sys_thread_end(stack);
 	return NULL;

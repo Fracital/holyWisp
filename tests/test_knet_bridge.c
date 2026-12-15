@@ -2,12 +2,17 @@
  * tests/test_knet_bridge.c - unit tests for KrunkNative KNET_CONNECT_RESPONSE IP injection,
  * loopback port-range allowlist, and same-address-space local UDP dispatch.
  */
+#include "holywisp/log.h"
+#include "holywisp/server.h"
+#include "holywisp/ws.h"
+
 #include "server/knet_bridge.h"
 #include "test.h"
 
 #include <errno.h>
 #include <poll.h>
-#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -334,6 +339,96 @@ static void test_raw_udp_zero_overhead_and_0rtt_switch(void) {
 	close(srv_b);
 }
 
+static void test_knet_ws_stop_sends_1012(void) {
+	uint16_t udp_port = 0;
+	int srv_udp = bind_ephemeral_udp(&udp_port);
+	CHECK(srv_udp >= 0 && udp_port > 0, "bind udp");
+
+	char conf_path[256];
+	snprintf(conf_path, sizeof(conf_path), "/tmp/test_knet_stop_%d.conf", (int)getpid());
+	FILE *fp = fopen(conf_path, "w");
+	CHECK(fp != NULL, "fopen conf");
+	fprintf(fp,
+	        "server {\n"
+	        "    listen 0;\n"
+	        "    server_name play.test;\n"
+	        "    krunk_raw_udp /knet/ 127.0.0.1:%u-%u;\n"
+	        "}\n",
+	        (unsigned)udp_port, (unsigned)udp_port);
+	fclose(fp);
+
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.workers = 1;
+	cfg.log_level = HW_LOG_ERROR;
+	snprintf(cfg.nginx_config, sizeof(cfg.nginx_config), "%s", conf_path);
+
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new");
+	CHECK_EQ(hw_server_start(srv), 0);
+	uint16_t tcp_port = hw_server_port(srv);
+
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "tcp socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(tcp_port);
+	CHECK_EQ(connect(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+
+	char req[512];
+	int rlen = snprintf(req, sizeof(req),
+	                    "GET /knet/?port=%u HTTP/1.1\r\n"
+	                    "Host: play.test\r\n"
+	                    "Upgrade: websocket\r\n"
+	                    "Connection: Upgrade\r\n"
+	                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+	                    "Sec-WebSocket-Version: 13\r\n\r\n",
+	                    (unsigned)udp_port);
+	CHECK(send(fd, req, (size_t)rlen, 0) == rlen, "send upgrade");
+
+	char head[1024];
+	size_t hhave = 0;
+	while (hhave + 1 < sizeof(head)) {
+		struct pollfd pfd = {.fd = fd, .events = POLLIN};
+		CHECK(poll(&pfd, 1, 2000) == 1, "poll ws 101");
+		ssize_t n = recv(fd, head + hhave, sizeof(head) - 1 - hhave, 0);
+		CHECK(n > 0, "recv ws 101");
+		hhave += (size_t)n;
+		head[hhave] = '\0';
+		if (strstr(head, "\r\n\r\n")) break;
+	}
+	CHECK(strstr(head, "HTTP/1.1 101") != NULL, "ws 101 header: %s", head);
+
+	hw_server_stop(srv);
+
+	// Client must receive RFC 6455 Close 1012 (0x03F4) immediately upon stop.
+	uint8_t close_buf[64];
+	size_t chave = 0;
+	while (chave < 4) {
+		struct pollfd pfd = {.fd = fd, .events = POLLIN};
+		CHECK(poll(&pfd, 1, 2000) == 1, "poll ws close 1012");
+		ssize_t n = recv(fd, close_buf + chave, sizeof(close_buf) - chave, 0);
+		if (n <= 0) break;
+		chave += (size_t)n;
+	}
+	CHECK(chave >= 4, "received close frame (%zu bytes)", chave);
+	hw_ws_frame f;
+	CHECK_EQ(hw_ws_parse_header(close_buf, chave, &f), 2);
+	CHECK_EQ(f.opcode, HW_WS_CLOSE);
+	CHECK_EQ(f.payload_len, 2u);
+	uint16_t code = (uint16_t)(((uint16_t)close_buf[2] << 8) | close_buf[3]);
+	CHECK_EQ(code, 1012u);
+
+	close(fd);
+	hw_server_free(srv);
+	unlink(conf_path);
+	close(srv_udp);
+}
+
 int main(void) {
 	RUN(test_rewrite_basic_ipv4_and_ipv6);
 	RUN(test_rewrite_spoofing_override_and_inplace);
@@ -342,6 +437,7 @@ int main(void) {
 	RUN(test_port_ranges);
 	RUN(test_bridge_registry_and_dispatch);
 	RUN(test_raw_udp_zero_overhead_and_0rtt_switch);
+	RUN(test_knet_ws_stop_sends_1012);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

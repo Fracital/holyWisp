@@ -878,10 +878,28 @@ void conn_drain(hw_worker *w, int final) {
 			}
 			continue;
 		}
+		if (c->state == CONN_WS && c->knet_raw_mode) {
+			HW_DEBUG("conn", "%s: draining, closing raw knet ws", c->peer);
+			ws_fail(c, 1012);
+			continue;
+		}
 		if (c->state == CONN_WS && hw_map_count(&c->streams) == 0 && now - c->active_ms >= DRAIN_IDLE_MS) {
 			HW_DEBUG("conn", "%s: draining, and no streams: closing", c->peer);
 			ws_fail(c, 1001);
 		}
+	}
+}
+
+void conn_worker_stop(hw_worker *w) {
+	uint8_t frame[HW_WS_MAX_HEADER + 2];
+	size_t hlen = hw_ws_write_header(frame, 1, HW_WS_CLOSE, 2, NULL);
+	frame[hlen] = (uint8_t)(1012 >> 8);
+	frame[hlen + 1] = (uint8_t)1012;
+	for (hw_conn *c = w->conns; c; c = c->lnext) {
+		if (c->closing || c->wt || c->state != CONN_WS || c->fd < 0) continue;
+		ssize_t r = hw_sys_send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		(void)r;
+		shutdown(c->fd, SHUT_WR);
 	}
 }
 

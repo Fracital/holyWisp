@@ -952,6 +952,8 @@ void conn_sweep(hw_worker *w);
 // A drain's pass (hw_server_drain): closes the connections a drain no longer waits for, or with
 // `final` all of them.
 void conn_drain(hw_worker *w, int final);
+// Send immediate WS 1012 (Service Restart) close frames when a worker loop stops.
+void conn_worker_stop(hw_worker *w);
 // worker-watchdog-s (server.c): the index of the first worker whose loop has not come round for
 // limit_ms at `now`, or -1.
 int server_watchdog_stale(const hw_server *s, uint64_t now, uint64_t limit_ms);
