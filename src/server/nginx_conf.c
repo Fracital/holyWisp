@@ -1706,8 +1706,10 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			copy_str(u->name, sizeof(u->name), args[0]);
 			if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
 		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
-			if (parse_on_off(args[0], &srv->coop_coep) != 0) {
-				snprintf(ctx->err, ctx->err_cap, "%s:%d: coop_coep expects on|off", lx->file, t.line);
+			if (strcmp(args[0], "credentialless") == 0) {
+				srv->coop_coep = 2;
+			} else if (parse_on_off(args[0], &srv->coop_coep) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: coop_coep expects on|off|credentialless", lx->file, t.line);
 				return -1;
 			}
 		} else if (strcmp(t.val, "cors") == 0 && argc >= 1) {
@@ -2198,10 +2200,10 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 
-		// COOP/COEP shorthand
+		// COOP/COEP shorthand (1 = require-corp, 2 = credentialless)
 		if (srv->coop_coep) {
 			snprintf(site->coop, sizeof(site->coop), "same-origin");
-			snprintf(site->coep, sizeof(site->coep), "require-corp");
+			snprintf(site->coep, sizeof(site->coep), "%s", srv->coop_coep == 2 ? "credentialless" : "require-corp");
 		}
 		// Simple CORS toggle (`cors on;` or `cors <origin>;`)
 		if (srv->cors_enabled && srv->cors_origin[0]) {
@@ -2624,7 +2626,9 @@ void hw_nginx_dump(const hw_nginx_config *cfg, FILE *out) {
 			fprintf(out, ";\n");
 		}
 		if (s->root[0]) fprintf(out, "        root %s;\n", s->root);
-		if (s->coop_coep) fprintf(out, "        coop_coep on;\n");
+		if (s->coop_coep) {
+			fprintf(out, "        coop_coep %s;\n", s->coop_coep == 2 ? "credentialless" : "on");
+		}
 		if (s->safari_compat) fprintf(out, "        safari_compat on;\n");
 		if (s->site_spec.configured) {
 			fprintf(out, "        site %s { preset %s; safari_compat %s; }\n", s->site_spec.root, s->site_spec.preset,

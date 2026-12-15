@@ -221,10 +221,117 @@ static void test_bake_default_minify(void) {
 	CHECK(strstr(buf, "body{margin:0;}") != NULL, "baked css minified");
 }
 
+static void test_bundle_es_module_import_rewriting(void) {
+	char tmp[] = "/tmp/hw_esm_XXXXXX";
+	CHECK(mkdtemp(tmp) != NULL, "mkdtemp esm");
+	char src_dir[256], out_dir[256], sub_dir[280], path[512];
+	snprintf(src_dir, sizeof(src_dir), "%s/src", tmp);
+	snprintf(out_dir, sizeof(out_dir), "%s/dist", tmp);
+	snprintf(sub_dir, sizeof(sub_dir), "%s/js", src_dir);
+	CHECK_EQ(mkdir(src_dir, 0755), 0);
+	CHECK_EQ(mkdir(sub_dir, 0755), 0);
+
+	snprintf(path, sizeof(path), "%s/speedtest.js", src_dir);
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "write speedtest.js");
+	fputs("export function runSpeed() { return 42; }\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/net.mjs", sub_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write js/net.mjs");
+	fputs("import { runSpeed } from '../speedtest.js';\nexport const v = runSpeed();\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/app.js", src_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write app.js");
+	fputs("import { runSpeed } from './speedtest.js';\nimport('./js/net.mjs?v=1');\nconsole.log(runSpeed());\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/index.html", src_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write index.html");
+	fputs("<script type=\"module\" src=\"/app.js\"></script>\n", f);
+	fclose(f);
+
+	hw_bundle_opts opts;
+	hw_bundle_opts_defaults(&opts);
+	opts.src_dir = src_dir;
+	opts.out_dir = out_dir;
+	hw_bundle_result res;
+	char err[256] = "";
+	CHECK_EQ(hw_bundle_build(&opts, &res, err, sizeof(err)), 0);
+	CHECK_EQ(res.files_hashed, 3u);
+
+	// Read manifest.json to locate the hashed app.js and js/net.mjs filenames.
+	snprintf(path, sizeof(path), "%s/manifest.json", out_dir);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "manifest.json exists");
+	char mbuf[4096] = "";
+	size_t mr = fread(mbuf, 1, sizeof(mbuf) - 1, f);
+	fclose(f);
+	mbuf[mr] = '\0';
+
+	// Extract hashed name for app.js
+	const char *ap = strstr(mbuf, "\"app.js\":\"");
+	CHECK(ap != NULL, "app.js in manifest");
+	ap += strlen("\"app.js\":\"");
+	const char *aq = strchr(ap, '"');
+	CHECK(aq != NULL, "app.js closing quote");
+	char app_hashed[128];
+	snprintf(app_hashed, sizeof(app_hashed), "%.*s", (int)(aq - ap), ap);
+
+	// Extract hashed name for speedtest.js
+	const char *sp = strstr(mbuf, "\"speedtest.js\":\"");
+	CHECK(sp != NULL, "speedtest.js in manifest");
+	sp += strlen("\"speedtest.js\":\"");
+	const char *sq = strchr(sp, '"');
+	CHECK(sq != NULL, "speedtest.js closing quote");
+	char speed_hashed[128];
+	snprintf(speed_hashed, sizeof(speed_hashed), "%.*s", (int)(sq - sp), sp);
+
+	// Extract hashed name for js/net.mjs
+	const char *np = strstr(mbuf, "\"js/net.mjs\":\"");
+	CHECK(np != NULL, "js/net.mjs in manifest");
+	np += strlen("\"js/net.mjs\":\"");
+	const char *nq = strchr(np, '"');
+	CHECK(nq != NULL, "js/net.mjs closing quote");
+	char net_hashed[128];
+	snprintf(net_hashed, sizeof(net_hashed), "%.*s", (int)(nq - np), np);
+
+	// Check app.<hash>.js rewrote './speedtest.js' and './js/net.mjs?v=1'
+	snprintf(path, sizeof(path), "%s/%s", out_dir, app_hashed);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "hashed app.js exists");
+	char jbuf[1024] = "";
+	size_t jr = fread(jbuf, 1, sizeof(jbuf) - 1, f);
+	fclose(f);
+	jbuf[jr] = '\0';
+	char expect_speed[160], expect_net[160];
+	snprintf(expect_speed, sizeof(expect_speed), "'./%s'", speed_hashed);
+	snprintf(expect_net, sizeof(expect_net), "'./%s?v=1'", net_hashed);
+	CHECK(strstr(jbuf, "'./speedtest.js'") == NULL, "raw ./speedtest.js replaced in app.js");
+	CHECK(strstr(jbuf, expect_speed) != NULL, "hashed ./speedtest.<h>.js present in app.js");
+	CHECK(strstr(jbuf, expect_net) != NULL, "hashed ./js/net.<h>.mjs?v=1 present in app.js");
+
+	// Check js/net.<hash>.mjs rewrote '../speedtest.js' -> '../speedtest.<hash>.js'
+	snprintf(path, sizeof(path), "%s/%s", out_dir, net_hashed);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "hashed js/net.mjs exists");
+	jr = fread(jbuf, 1, sizeof(jbuf) - 1, f);
+	fclose(f);
+	jbuf[jr] = '\0';
+	snprintf(expect_speed, sizeof(expect_speed), "'../%s'", speed_hashed);
+	CHECK(strstr(jbuf, "'../speedtest.js'") == NULL, "raw ../speedtest.js replaced in js/net.mjs");
+	CHECK(strstr(jbuf, expect_speed) != NULL, "hashed ../speedtest.<h>.js present in js/net.mjs");
+}
+
 int main(void) {
 	RUN(test_minify_css_and_js);
 	RUN(test_minify_js_regex_and_html);
 	RUN(test_bundle_build_hashed_and_manifest);
+	RUN(test_bundle_es_module_import_rewriting);
 	RUN(test_bake_default_minify);
 	printf("all %d checks passed\n", g_checks);
 	return 0;

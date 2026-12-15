@@ -498,7 +498,7 @@ static int should_skip_name(const char *name) {
 
 static int should_hash_file(const char *rel) {
 	if (strcmp(rel, "sw.js") == 0 || strstr(rel, "/sw.js") != NULL) return 0;
-	return has_ext(rel, ".js") || has_ext(rel, ".css") || has_ext(rel, ".wasm");
+	return has_ext(rel, ".js") || has_ext(rel, ".mjs") || has_ext(rel, ".css") || has_ext(rel, ".wasm");
 }
 
 static void sha256_hex(const uint8_t *data, size_t len, char out65[65]) {
@@ -642,34 +642,296 @@ static int walk_build(const hw_bundle_opts *opts, const char *rel_dir, bundle_ma
 	return 0;
 }
 
-static void rewrite_html_refs(const char *out_dir, const bundle_map_entry *entries, size_t count) {
+// Normalize a relative path `base_dir` + `spec` into `out[0..cap)` (POSIX slash-separated,
+// resolving `.` and `..` segments). Returns 0 on success, -1 if it escapes root or overflows.
+static int resolve_rel_path(const char *base_dir, const char *spec, char *out, size_t cap) {
+	char combined[1024];
+	int n;
+	if (spec[0] == '/') {
+		n = snprintf(combined, sizeof(combined), "%s", spec + 1);
+	} else if (base_dir && base_dir[0]) {
+		n = snprintf(combined, sizeof(combined), "%s/%s", base_dir, spec);
+	} else {
+		n = snprintf(combined, sizeof(combined), "%s", spec);
+	}
+	if (n <= 0 || (size_t)n >= sizeof(combined)) return -1;
+
+	const char *segs[64];
+	size_t seg_lens[64];
+	size_t depth = 0;
+	const char *p = combined;
+	while (*p) {
+		while (*p == '/') p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != '/') p++;
+		size_t slen = (size_t)(p - start);
+		if (slen == 1 && start[0] == '.') continue;
+		if (slen == 2 && start[0] == '.' && start[1] == '.') {
+			if (depth == 0) return -1;
+			depth--;
+			continue;
+		}
+		if (depth >= 64) return -1;
+		segs[depth] = start;
+		seg_lens[depth] = slen;
+		depth++;
+	}
+	if (depth == 0) return -1;
+	size_t off = 0;
+	for (size_t i = 0; i < depth; i++) {
+		if (i > 0) {
+			if (off + 1 >= cap) return -1;
+			out[off++] = '/';
+		}
+		if (off + seg_lens[i] >= cap) return -1;
+		memcpy(out + off, segs[i], seg_lens[i]);
+		off += seg_lens[i];
+	}
+	out[off] = '\0';
+	return 0;
+}
+
+static const bundle_map_entry *find_hashed_entry(const bundle_map_entry *entries, size_t count, const char *rel) {
 	for (size_t i = 0; i < count; i++) {
-		if (!has_ext(entries[i].hashed, ".html") && !has_ext(entries[i].hashed, ".htm")) continue;
+		if (entries[i].is_hashed && strcmp(entries[i].orig, rel) == 0) return &entries[i];
+	}
+	return NULL;
+}
+
+// Compute a relative path from `base_dir` to `target` (preserving `./` when in same dir,
+// `../` when ascending, or `/` when `keep_leading_slash` is set).
+static int format_rewritten_spec(const char *base_dir, const char *target, int keep_leading_slash, char *out,
+                                 size_t cap) {
+	if (keep_leading_slash) {
+		int n = snprintf(out, cap, "/%s", target);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	if (!base_dir || !base_dir[0]) {
+		int n = snprintf(out, cap, "./%s", target);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	// Split base_dir and target into segments to find common prefix.
+	const char *bsegs[64], *tsegs[64];
+	size_t blens[64], tlens[64];
+	size_t bn = 0, tn = 0;
+	for (const char *p = base_dir; *p && bn < 64;) {
+		while (*p == '/') p++;
+		if (!*p) break;
+		const char *s = p;
+		while (*p && *p != '/') p++;
+		bsegs[bn] = s;
+		blens[bn] = (size_t)(p - s);
+		bn++;
+	}
+	for (const char *p = target; *p && tn < 64;) {
+		while (*p == '/') p++;
+		if (!*p) break;
+		const char *s = p;
+		while (*p && *p != '/') p++;
+		tsegs[tn] = s;
+		tlens[tn] = (size_t)(p - s);
+		tn++;
+	}
+	size_t common = 0;
+	while (common < bn && common < tn && blens[common] == tlens[common] &&
+	       memcmp(bsegs[common], tsegs[common], blens[common]) == 0) {
+		common++;
+	}
+	size_t off = 0;
+	if (common == bn) {
+		if (off + 2 >= cap) return -1;
+		out[off++] = '.';
+		out[off++] = '/';
+	} else {
+		for (size_t i = common; i < bn; i++) {
+			if (off + 3 >= cap) return -1;
+			memcpy(out + off, "../", 3);
+			off += 3;
+		}
+	}
+	for (size_t i = common; i < tn; i++) {
+		if (i > common) {
+			if (off + 1 >= cap) return -1;
+			out[off++] = '/';
+		}
+		if (off + tlens[i] >= cap) return -1;
+		memcpy(out + off, tsegs[i], tlens[i]);
+		off += tlens[i];
+	}
+	out[off] = '\0';
+	return 0;
+}
+
+// Rewrite quoted relative/root-relative ES module specifiers ('./x.js', '../y.mjs', '/z.js')
+// inside JS/MJS/CJS files against the hashed entry table.
+static char *rewrite_js_imports(const char *src, size_t src_len, const char *base_dir, const bundle_map_entry *entries,
+                                size_t count, size_t *out_len) {
+	size_t cap = src_len + 256;
+	char *out = calloc(cap, 1);
+	if (!out) return NULL;
+	size_t o = 0;
+	size_t i = 0;
+	while (i < src_len) {
+		char c = src[i];
+		if (c == '\'' || c == '"') {
+			char q = c;
+			size_t start = i + 1;
+			size_t j = start;
+			while (j < src_len && src[j] != q && src[j] != '\n' && src[j] != '\r') {
+				if (src[j] == '\\' && j + 1 < src_len) {
+					j += 2;
+					continue;
+				}
+				j++;
+			}
+			if (j < src_len && src[j] == q) {
+				size_t slen = j - start;
+				if (slen >= 3 && slen < 512 &&
+				    (src[start] == '/' || (src[start] == '.' && src[start + 1] == '/') ||
+				     (src[start] == '.' && src[start + 1] == '.' && src[start + 2] == '/'))) {
+					char spec[512];
+					memcpy(spec, src + start, slen);
+					spec[slen] = '\0';
+					// Separate optional ?query or #hash suffix.
+					char *qmark = strpbrk(spec, "?#");
+					char suffix[256] = "";
+					if (qmark) {
+						snprintf(suffix, sizeof(suffix), "%s", qmark);
+						*qmark = '\0';
+					}
+					char resolved[1024];
+					if (resolve_rel_path(base_dir, spec, resolved, sizeof(resolved)) == 0) {
+						const bundle_map_entry *hit = find_hashed_entry(entries, count, resolved);
+						if (hit) {
+							char rewritten[1024];
+							if (format_rewritten_spec(base_dir, hit->hashed, spec[0] == '/', rewritten,
+							                          sizeof(rewritten)) == 0) {
+								size_t rlen = strlen(rewritten);
+								size_t suflen = strlen(suffix);
+								size_t need = o + 1 + rlen + suflen + 1 + 1;
+								if (need > cap) {
+									size_t ncap = need * 2;
+									char *nb = realloc(out, ncap);
+									if (!nb) {
+										free(out);
+										return NULL;
+									}
+									out = nb;
+									cap = ncap;
+								}
+								out[o++] = q;
+								memcpy(out + o, rewritten, rlen);
+								o += rlen;
+								if (suflen > 0) {
+									memcpy(out + o, suffix, suflen);
+									o += suflen;
+								}
+								out[o++] = q;
+								i = j + 1;
+								continue;
+							}
+						}
+					}
+				}
+				// Copy quoted literal verbatim.
+				size_t lit_len = (j + 1) - i;
+				if (o + lit_len + 1 > cap) {
+					size_t ncap = (o + lit_len + 256) * 2;
+					char *nb = realloc(out, ncap);
+					if (!nb) {
+						free(out);
+						return NULL;
+					}
+					out = nb;
+					cap = ncap;
+				}
+				memcpy(out + o, src + i, lit_len);
+				o += lit_len;
+				i = j + 1;
+				continue;
+			}
+		}
+		if (o + 2 > cap) {
+			size_t ncap = cap * 2;
+			char *nb = realloc(out, ncap);
+			if (!nb) {
+				free(out);
+				return NULL;
+			}
+			out = nb;
+			cap = ncap;
+		}
+		out[o++] = src[i++];
+	}
+	out[o] = '\0';
+	*out_len = o;
+	return out;
+}
+
+static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		int is_html = has_ext(entries[i].hashed, ".html") || has_ext(entries[i].hashed, ".htm");
+		int is_js = has_ext(entries[i].hashed, ".js") || has_ext(entries[i].hashed, ".mjs") ||
+		            has_ext(entries[i].hashed, ".cjs");
+		if (!is_html && !is_js) continue;
+
 		char path[1024];
 		snprintf(path, sizeof(path), "%s/%s", out_dir, entries[i].hashed);
 		uint8_t *buf = NULL;
 		size_t len = 0;
 		if (read_entire_file(path, &buf, &len) != 0) continue;
+
+		if (is_js) {
+			char base_dir[512] = "";
+			const char *slash = strrchr(entries[i].orig, '/');
+			if (slash && (size_t)(slash - entries[i].orig) < sizeof(base_dir)) {
+				size_t dlen = (size_t)(slash - entries[i].orig);
+				memcpy(base_dir, entries[i].orig, dlen);
+				base_dir[dlen] = '\0';
+			}
+			size_t new_len = 0;
+			char *rewritten = rewrite_js_imports((const char *)buf, len, base_dir, entries, count, &new_len);
+			free(buf);
+			if (rewritten) {
+				if (new_len != len || memcmp(rewritten, "", 0) == 0) {
+					(void)write_entire_file(path, (const uint8_t *)rewritten, new_len);
+					entries[i].size = new_len;
+					sha256_hex((const uint8_t *)rewritten, new_len, entries[i].sha256_hex);
+				}
+				free(rewritten);
+			}
+			continue;
+		}
+
+		// HTML: replace all occurrences of each hashed asset path.
 		char *cur = (char *)buf;
 		for (size_t j = 0; j < count; j++) {
 			if (!entries[j].is_hashed) continue;
 			const char *needle = entries[j].orig;
 			const char *repl = entries[j].hashed;
 			size_t nlen = strlen(needle), rlen = strlen(repl);
-			const char *hit = strstr(cur, needle);
-			if (!hit) continue;
-			size_t cur_len = strlen(cur);
-			char *next = malloc(cur_len + rlen + 64);
-			if (!next) break;
-			size_t pre = (size_t)(hit - cur);
-			memcpy(next, cur, pre);
-			// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- suffix memcpy on next line copies the NUL
-			memcpy(next + pre, repl, rlen);
-			memcpy(next + pre + rlen, hit + nlen, cur_len - pre - nlen + 1);
-			free(cur);
-			cur = next;
+			size_t search_off = 0;
+			for (;;) {
+				const char *hit = strstr(cur + search_off, needle);
+				if (!hit) break;
+				size_t cur_len = strlen(cur);
+				char *next = calloc(cur_len + rlen + 64, 1);
+				if (!next) break;
+				size_t pre = (size_t)(hit - cur);
+				memcpy(next, cur, pre);
+				// NOLINTNEXTLINE(bugprone-not-null-terminated-result) -- suffix memcpy on next line copies the NUL
+				memcpy(next + pre, repl, rlen);
+				memcpy(next + pre + rlen, hit + nlen, cur_len - pre - nlen + 1);
+				free(cur);
+				cur = next;
+				search_off = pre + rlen;
+			}
 		}
-		(void)write_entire_file(path, (const uint8_t *)cur, strlen(cur));
+		size_t final_len = strlen(cur);
+		(void)write_entire_file(path, (const uint8_t *)cur, final_len);
+		entries[i].size = final_len;
+		sha256_hex((const uint8_t *)cur, final_len, entries[i].sha256_hex);
 		free(cur);
 	}
 }
@@ -700,7 +962,7 @@ int hw_bundle_build(const hw_bundle_opts *opts_in, hw_bundle_result *res_out, ch
 		if (err && err_cap) snprintf(err, err_cap, "cannot read src_dir '%s'", opts.src_dir);
 		return -1;
 	}
-	if (opts.hash_assets) rewrite_html_refs(opts.out_dir, entries, count);
+	if (opts.hash_assets) rewrite_hashed_refs(opts.out_dir, entries, count);
 
 	// Emit deterministic manifest.json.
 	char mpath[1024];
