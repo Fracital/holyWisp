@@ -6,6 +6,7 @@
  */
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
+#include "holywisp/sys.h"
 
 #include "server/edge_dispatch.h"
 #include "test.h"
@@ -66,7 +67,7 @@ static void send_all(int fd, const void *buf, size_t len) {
 	const uint8_t *p = (const uint8_t *)buf;
 	size_t sent = 0;
 	while (sent < len) {
-		ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+		ssize_t n = send(fd, p + sent, len - sent, HW_MSG_NOSIGNAL);
 		if (n <= 0) {
 			if (n < 0 && errno == EINTR) continue;
 			return;
