@@ -1472,7 +1472,7 @@ static int uuid_list_push(uuid_list *l, const char uuid[37]) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char(*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
+		char (*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;
@@ -1492,7 +1492,7 @@ static int id_list_push(id_list *l, const char *id, size_t len) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char(*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
+		char (*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;
