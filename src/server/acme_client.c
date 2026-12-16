@@ -1997,7 +1997,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 
 	// Snapshot tracked domains eligible for a renewal check outside the lock.
 	size_t cap = 0;
-	char(*list)[256] = NULL;
+	char (*list)[256] = NULL;
 	uint64_t now = hw_now_ms();
 
 	pthread_mutex_lock(&c->mu);
