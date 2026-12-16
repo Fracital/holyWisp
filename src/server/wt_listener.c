@@ -43,6 +43,7 @@
 #include "byod_router.h"
 #include "dev_hmr.h"
 #include "dos_shield.h"
+#include "holywisp_webclient.h"
 #include "internal.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
@@ -613,7 +614,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -762,6 +763,23 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		H3_PUSH("content-type", "text/plain; charset=utf-8");
 		hw_wt_h3_respond(s->wt, stream_id, route->status_code, hnames, hvals, nh, (const uint8_t *)route->target,
 		                 strlen(route->target));
+		session_touch(s);
+		return 1;
+	}
+	if (route && (route->action == HW_ACTION_WISP || route->action == HW_ACTION_KRUNK_RAW_UDP)) {
+		const hw_server *srv = s->ww->w->server;
+		if (route->action == HW_ACTION_WISP && srv->cfg.serve_webclient &&
+		    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) &&
+		    (strcmp(req->path, "/") == 0 || strncmp(req->path, "/?", 2) == 0)) {
+			const uint8_t *page = srv->webclient_page ? srv->webclient_page : hw_webclient_html;
+			size_t page_len = srv->webclient_page ? srv->webclient_page_len : hw_webclient_html_len;
+			H3_PUSH("content-type", "text/html; charset=utf-8");
+			hw_wt_h3_respond(s->wt, stream_id, 200, hnames, hvals, nh, is_head ? NULL : page, is_head ? 0 : page_len);
+			session_touch(s);
+			return 1;
+		}
+		H3_PUSH("content-type", "text/plain; charset=utf-8");
+		hw_wt_h3_respond(s->wt, stream_id, 426, hnames, hvals, nh, (const uint8_t *)"websocket upgrade required\n", 27);
 		session_touch(s);
 		return 1;
 	}

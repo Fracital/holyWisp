@@ -2178,6 +2178,19 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 	if (route && (route->action == HW_ACTION_WISP || route->action == HW_ACTION_KRUNK_RAW_UDP)) {
+		// On a Wisp root mount (`wisp /`), plain HTTP GET/HEAD / serves the built-in webclient demo
+		// when `serve-webclient = on` (e.g. https://holywisp.fracit.al/), while WS upgrades speak Wisp.
+		if (route->action == HW_ACTION_WISP && c->w->server->cfg.serve_webclient &&
+		    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) &&
+		    (strcmp(req->path, "/") == 0 || strncmp(req->path, "/?", 2) == 0)) {
+			const hw_server *srv = c->w->server;
+			const uint8_t *page = srv->webclient_page ? srv->webclient_page : hw_webclient_html;
+			size_t page_len = srv->webclient_page ? srv->webclient_page_len : hw_webclient_html_len;
+			int is_head_wc = strcmp(req->method, "HEAD") == 0;
+			http_reply_x(c, 200, "OK", "text/html; charset=utf-8", sec_hdrs, is_head_wc ? "" : (const char *)page,
+			             is_head_wc ? 0 : page_len);
+			return;
+		}
 		http_reply_x(c, 426, "Upgrade Required", "text/plain; charset=utf-8", sec_hdrs, "websocket upgrade required\n",
 		             27);
 		return;
