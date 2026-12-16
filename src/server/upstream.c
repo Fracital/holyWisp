@@ -437,10 +437,10 @@ static int str_safe_token(const char *s) {
 
 static int is_spoofable_or_hop_header(const char *name) {
 	static const char *const drop[] = {
-	    "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto",  "X-Forwarded-Host",
-	    "Forwarded", "Connection",      "Keep-Alive",         "Proxy-Connection",
-	    "TE",        "Trailer",         "Proxy-Authenticate", "Proxy-Authorization",
-	    "Upgrade",
+	    "X-Real-IP",   "X-Forwarded-For",  "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded",
+	    "Connection",  "Keep-Alive",       "Proxy-Connection",  "TE",               "Trailer",
+	    "Proxy-Authenticate", "Proxy-Authorization", "Upgrade",
+	    "CF-Connecting-IP",   "True-Client-IP",      "X-BYOD-Token",
 	};
 	for (size_t i = 0; i < HW_ARRAY_LEN(drop); i++) {
 		if (strcasecmp(name, drop[i]) == 0) return 1;

@@ -412,11 +412,22 @@ static int site_table_allows_domain(const hw_site_table *st, const char *norm) {
 	return 0;
 }
 
+static int is_internal_hostname(const char *norm) {
+	static const char *const suffixes[] = {".internal", ".local", ".localhost", ".lan", ".invalid"};
+	size_t nlen = strlen(norm);
+	for (size_t i = 0; i < HW_ARRAY_LEN(suffixes); i++) {
+		size_t slen = strlen(suffixes[i]);
+		if (nlen > slen && strcmp(norm + nlen - slen, suffixes[i]) == 0) return 1;
+	}
+	return 0;
+}
+
 int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out[256]) {
 	if (!c || !domain) return 0;
 	char norm[256];
 	if (hw_acme_validate_domain(domain, norm) != 0) return 0;
 	if (norm_out) snprintf(norm_out, 256, "%s", norm);
+	if (is_internal_hostname(norm)) return 0;
 
 	// 1. Configured explicit server_name check.
 	pthread_mutex_lock(&c->wire_mu);
@@ -428,18 +439,35 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 	hw_site_table_unref(st);
 	if (matched) return 1;
 
-	// 2. Redis linkroute:v1 hash check (exact normalized domain, plus stripped leading "www.").
+	// 2. Redis linkroute:v1 hash check across rightmost parent suffixes (never bare TLD).
 	if (!c->redis) return 0;
 
-	const char *argv[5];
+	int total_cands = 0;
+	for (const char *p = norm; p && *p;) {
+		const char *dot = strchr(p, '.');
+		if (!dot) break;
+		total_cands++;
+		p = dot + 1;
+	}
+	const char *argv[12];
 	argv[0] = "HMGET";
 	argv[1] = c->cfg.linkroute_key[0] ? c->cfg.linkroute_key : "linkroute:v1";
-	argv[2] = norm;
-	int argc = 3;
-	if (strncmp(norm, "www.", 4) == 0 && norm[4] != '\0') {
-		argv[3] = norm + 4;
-		argc = 4;
+	int argc = 2;
+	const char *cur = norm;
+	int skip = total_cands > 8 ? (total_cands - 8) : 0;
+	while (skip > 0 && cur) {
+		const char *dot = strchr(cur, '.');
+		if (!dot) break;
+		cur = dot + 1;
+		skip--;
 	}
+	while (cur && *cur && argc < 10) {
+		const char *dot = strchr(cur, '.');
+		if (!dot) break; // stop before bare TLD
+		if (strcmp(cur, "__ready") != 0) argv[argc++] = cur;
+		cur = dot + 1;
+	}
+	if (argc <= 2) return 0;
 
 	hw_resp_value rep;
 	memset(&rep, 0, sizeof(rep));

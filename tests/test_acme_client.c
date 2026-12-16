@@ -900,11 +900,13 @@ static void test_domain_validation_and_eligibility_gate(void) {
 	CHECK_STR(norm, "configured.example.test");
 	CHECK_EQ(hw_acme_domain_eligible(acme, "sub.wild.example.test", norm), 1);
 
-	// Redis linkroute:v1 (and www.-stripped) are eligible.
+	// Redis linkroute:v1 (and parent suffix subdomains, including www.) are eligible.
 	CHECK_EQ(hw_acme_domain_eligible(acme, "byod.example.com", norm), 1);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "www.byod.example.com", norm), 1);
+	CHECK_EQ(hw_acme_domain_eligible(acme, "play.byod.example.com", norm), 1);
 
-	// Unknown domains and IP literals are strictly rejected even with catch-all "_" server.
+	// Internal domains, unknown domains, and IP literals are rejected even with catch-all "_" server.
+	CHECK_EQ(hw_acme_domain_eligible(acme, "splash.internal", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "attacker-unknown.example.org", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "127.0.0.1", norm), 0);
 	CHECK_EQ(hw_acme_domain_eligible(acme, "::1", norm), 0);

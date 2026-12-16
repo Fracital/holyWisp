@@ -2420,6 +2420,16 @@ static int http_process(hw_conn *c) {
 	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
+	// Strip any client-supplied internal routing header before BYOD dispatch.
+	for (int hi = 0; hi < req.header_count;) {
+		if (strcasecmp(req.headers[hi].name, "X-FRX-App") == 0) {
+			for (int hj = hi; hj + 1 < req.header_count; hj++) req.headers[hj] = req.headers[hj + 1];
+			req.header_count--;
+		} else {
+			hi++;
+		}
+	}
+
 	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
 	// BYOD domain routing (`linkroute:v1`): when Host matches no explicit server_name (falls back
 	// to catch-all default_server), consult Redis BYOD router and dispatch to the target app's vhost

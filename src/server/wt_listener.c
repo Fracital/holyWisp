@@ -674,6 +674,11 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	}
 	if (!site) return 0;
 	const hw_site_route *route = hw_site_match_route(site, req->path);
+	if (route && route->action == HW_ACTION_PROXY) {
+		// HTTP/3 does not reverse-proxy upstream HTTP; returning 0 makes webtransport.c
+		// answer 421 Misdirected Request + alt-svc: clear so browsers retry over TCP.
+		return 0;
+	}
 
 	const char *hnames[48];
 	const char *hvals[48];
