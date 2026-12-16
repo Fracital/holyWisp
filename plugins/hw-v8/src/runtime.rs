@@ -369,6 +369,11 @@ fn build_js_request<'s, 'i>(
     };
     set_str(scope, "method", &req.method);
     set_str(scope, "path", &req.path);
+    let full_url = match &req.query {
+        Some(q) if !q.is_empty() => format!("{}?{}", req.path, q),
+        _ => req.path.clone(),
+    };
+    set_str(scope, "url", &full_url);
     set_str(
         scope,
         "mode",
