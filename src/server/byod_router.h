@@ -32,6 +32,7 @@ typedef struct hw_byod_config {
 	uint64_t stale_ttl_ms;                   // default 86400000 (24h)
 	uint64_t outage_backoff_ms;              // default 2000 (2s)
 	size_t max_entries;                      // LRU capacity (default 4096)
+	int cname_auto_resolve;                  // resolve DNS CNAME chain when not in Redis (default 1)
 } hw_byod_config;
 
 typedef struct hw_byod_router hw_byod_router;
@@ -49,6 +50,15 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 
 // Invalidate one normalized host (or all entries when `host` is NULL or "*"). Thread-safe.
 void hw_byod_router_invalidate(hw_byod_router *r, const char *host);
+
+// Map a normalized CNAME target hostname (e.g. "byod.fracit.al", "byod.splash.best",
+// "byod.holyunb.locker", "byod.abstracteducation.loan") to its BYOD site key.
+// Returns 1 if matched (writing `site_out`), 0 if not a known BYOD target.
+int hw_byod_match_cname_target(const char *cname, char *site_out, size_t cap);
+
+// Query public DNS (CNAME chain, up to 4 hops) for `host` and map any matching BYOD CNAME
+// target to its site key in `site_out`. Thread-safe. Returns 1 if matched, 0 otherwise.
+int hw_byod_resolve_cname(const char *host, char *site_out, size_t cap);
 
 // ---- Workbox-inspired Service Worker Toolkit -------------------------------------------------
 

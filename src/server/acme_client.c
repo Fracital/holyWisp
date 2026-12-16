@@ -5,6 +5,8 @@
  */
 #include "acme_client.h"
 
+#include "byod_router.h"
+
 #ifdef HW_HAVE_OPENSSL
 
 #include "holywisp/base64.h"
@@ -445,53 +447,57 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 	if (matched) return 1;
 
 	// 2. Redis linkroute:v1 hash check across rightmost parent suffixes (never bare TLD).
-	if (!c->redis) return 0;
-
-	int total_cands = 0;
-	for (const char *p = norm; p && *p;) {
-		const char *dot = strchr(p, '.');
-		if (!dot) break;
-		total_cands++;
-		p = dot + 1;
-	}
-	const char *argv[12];
-	argv[0] = "HMGET";
-	argv[1] = c->cfg.linkroute_key[0] ? c->cfg.linkroute_key : "linkroute:v1";
-	int argc = 2;
-	const char *cur = norm;
-	int skip = total_cands > 8 ? (total_cands - 8) : 0;
-	while (skip > 0 && cur) {
-		const char *dot = strchr(cur, '.');
-		if (!dot) break;
-		cur = dot + 1;
-		skip--;
-	}
-	while (cur && *cur && argc < 10) {
-		const char *dot = strchr(cur, '.');
-		if (!dot) break; // stop before bare TLD
-		if (strcmp(cur, "__ready") != 0) argv[argc++] = cur;
-		cur = dot + 1;
-	}
-	if (argc <= 2) return 0;
-
-	hw_resp_value rep;
-	memset(&rep, 0, sizeof(rep));
-	if (hw_redis_cmd(c->redis, argc, argv, NULL, &rep) != 0) return -1;
-	if (rep.type != HW_RESP_ARRAY) {
-		hw_resp_value_free(&rep);
-		return -1;
-	}
-
-	int eligible = 0;
-	for (size_t i = 0; i < rep.count; i++) {
-		const hw_resp_value *v = &rep.elems[i];
-		if ((v->type == HW_RESP_BULK_STRING || v->type == HW_RESP_SIMPLE_STRING) && v->str && v->len > 0) {
-			eligible = 1;
-			break;
+	if (c->redis) {
+		int total_cands = 0;
+		for (const char *p = norm; p && *p;) {
+			const char *dot = strchr(p, '.');
+			if (!dot) break;
+			total_cands++;
+			p = dot + 1;
+		}
+		const char *argv[12];
+		argv[0] = "HMGET";
+		argv[1] = c->cfg.linkroute_key[0] ? c->cfg.linkroute_key : "linkroute:v1";
+		int argc = 2;
+		const char *cur = norm;
+		int skip = total_cands > 8 ? (total_cands - 8) : 0;
+		while (skip > 0 && cur) {
+			const char *dot = strchr(cur, '.');
+			if (!dot) break;
+			cur = dot + 1;
+			skip--;
+		}
+		while (cur && *cur && argc < 10) {
+			const char *dot = strchr(cur, '.');
+			if (!dot) break; // stop before bare TLD
+			if (strcmp(cur, "__ready") != 0) argv[argc++] = cur;
+			cur = dot + 1;
+		}
+		if (argc > 2) {
+			hw_resp_value rep;
+			memset(&rep, 0, sizeof(rep));
+			if (hw_redis_cmd(c->redis, argc, argv, NULL, &rep) == 0 && rep.type == HW_RESP_ARRAY) {
+				int eligible = 0;
+				for (size_t i = 0; i < rep.count; i++) {
+					const hw_resp_value *v = &rep.elems[i];
+					if ((v->type == HW_RESP_BULK_STRING || v->type == HW_RESP_SIMPLE_STRING) && v->str && v->len > 0) {
+						eligible = 1;
+						break;
+					}
+				}
+				hw_resp_value_free(&rep);
+				if (eligible) return 1;
+			} else {
+				hw_resp_value_free(&rep);
+			}
 		}
 	}
-	hw_resp_value_free(&rep);
-	return eligible;
+
+	// 3. Auto-resolve BYOD CNAME chain (byod.fracit.al, byod.abstracteducation.loan,
+	// byod.splash.best, byod.holyunb.locker, byod.stomp.fracit.al).
+	char cname_site[HW_BYOD_SITE_MAX];
+	if (hw_byod_resolve_cname(norm, cname_site, sizeof(cname_site)) == 1) return 1;
+	return 0;
 }
 
 // ---- HTTP/1.1 client over OpenSSL / POSIX socket ---------------------------------------------
@@ -1991,7 +1997,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 
 	// Snapshot tracked domains eligible for a renewal check outside the lock.
 	size_t cap = 0;
-	char (*list)[256] = NULL;
+	char(*list)[256] = NULL;
 	uint64_t now = hw_now_ms();
 
 	pthread_mutex_lock(&c->mu);

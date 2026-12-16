@@ -614,7 +614,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -661,8 +661,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		char target[HW_BYOD_SITE_MAX];
 		if (hw_byod_resolve(w->server->edge_byod, req->authority, target, sizeof(target)) == 0) {
 			const char *mapped_host = NULL;
-			if (strcmp(target, "fracital") == 0 || strcmp(target, "stomp") == 0) {
+			if (strcmp(target, "fracital") == 0) {
 				mapped_host = "fracit.al";
+			} else if (strcmp(target, "stomp") == 0) {
+				mapped_host = "stomp.fracit.al";
 			} else if (strcmp(target, "holy") == 0) {
 				mapped_host = "holyunb.locker";
 			} else if (strcmp(target, "abstract") == 0) {

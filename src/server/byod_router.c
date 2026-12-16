@@ -12,6 +12,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <poll.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 #define BYOD_BUCKETS 1024
 
@@ -50,6 +58,7 @@ void hw_byod_config_defaults(hw_byod_config *cfg) {
 	cfg->stale_ttl_ms = HW_BYOD_STALE_TTL_MS;
 	cfg->outage_backoff_ms = HW_BYOD_OUTAGE_MS;
 	cfg->max_entries = HW_BYOD_DEFAULT_CAP;
+	cfg->cname_auto_resolve = 1;
 }
 
 hw_byod_router *hw_byod_router_new(hw_redis *redis, const hw_byod_config *cfg) {
@@ -380,6 +389,9 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 	}
 	hw_resp_value_free(&resp);
 
+	if (!found && r->cfg.cname_auto_resolve) {
+		if (hw_byod_resolve_cname(norm, resolved, sizeof(resolved)) == 1) found = 1;
+	}
 	if (!found) snprintf(resolved, sizeof(resolved), "%s", r->cfg.default_site);
 
 	pthread_mutex_lock(&r->mu);
@@ -387,6 +399,189 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 	pthread_mutex_unlock(&r->mu);
 
 	return copy_site(resolved, site_out, cap);
+}
+
+int hw_byod_match_cname_target(const char *cname, char *site_out, size_t cap) {
+	if (!cname || !cname[0] || !site_out || cap == 0) return 0;
+	char norm[HW_BYOD_HOST_MAX];
+	if (!normalize_host(cname, norm)) return 0;
+
+	const char *site = NULL;
+	if (strcmp(norm, "byod.fracit.al") == 0 || strcmp(norm, "fracit.al") == 0) {
+		site = "fracital";
+	} else if (strcmp(norm, "byod.abstracteducation.loan") == 0 || strcmp(norm, "abstracteducation.loan") == 0) {
+		site = "abstract";
+	} else if (strcmp(norm, "byod.splash.best") == 0 || strcmp(norm, "splash.best") == 0) {
+		site = "splash";
+	} else if (strcmp(norm, "byod.holyunb.locker") == 0 || strcmp(norm, "holyunb.locker") == 0) {
+		site = "holy";
+	} else if (strcmp(norm, "byod.stomp.fracit.al") == 0 || strcmp(norm, "stomp.fracit.al") == 0 ||
+	           strcmp(norm, "byod.powermouse.fracit.al") == 0 || strcmp(norm, "powermouse.fracit.al") == 0) {
+		site = "stomp";
+	}
+	if (!site) return 0;
+	return copy_site(site, site_out, cap) == 0 ? 1 : 0;
+}
+
+#ifndef _WIN32
+// Decode a compressed RFC 1035 DNS name at `pos` into `out[0..out_cap)`.
+// Returns the offset immediately after the encoded name in the packet, or -1 on malformed input.
+static int dns_read_name(const uint8_t *pkt, size_t pkt_len, size_t pos, char *out, size_t out_cap) {
+	size_t cur = pos;
+	size_t end_pos = 0;
+	int jumped = 0;
+	int jumps = 0;
+	size_t olen = 0;
+
+	while (cur < pkt_len) {
+		uint8_t len = pkt[cur];
+		if (len == 0) {
+			if (!jumped) end_pos = cur + 1;
+			break;
+		}
+		if ((len & 0xC0u) == 0xC0u) {
+			if (cur + 1 >= pkt_len) return -1;
+			if (++jumps > 16) return -1;
+			if (!jumped) end_pos = cur + 2;
+			jumped = 1;
+			cur = ((size_t)(len & 0x3Fu) << 8) | pkt[cur + 1];
+			continue;
+		}
+		if ((len & 0xC0u) != 0) return -1;
+		cur++;
+		if (cur + len > pkt_len) return -1;
+		if (olen > 0) {
+			if (olen + 1 >= out_cap) return -1;
+			out[olen++] = '.';
+		}
+		if (olen + len >= out_cap) return -1;
+		for (uint8_t i = 0; i < len; i++) {
+			out[olen++] = (char)tolower(pkt[cur + i]);
+		}
+		cur += len;
+	}
+	if (end_pos == 0 || olen >= out_cap) return -1;
+	out[olen] = '\0';
+	return (int)end_pos;
+}
+
+// Single-hop UDP DNS CNAME lookup against `resolver_ip:53`. Returns 1 if a CNAME RR was found.
+static int dns_query_cname_once(const char *resolver_ip, const char *qname, char *cname_out, size_t cap) {
+	uint8_t req[512];
+	memset(req, 0, 12);
+	uint16_t txid = (uint16_t)((hw_now_ms() ^ (uint64_t)(uintptr_t)qname) & 0xFFFFu);
+	req[0] = (uint8_t)(txid >> 8);
+	req[1] = (uint8_t)(txid & 0xFFu);
+	req[2] = 0x01; // RD=1
+	req[5] = 0x01; // QDCOUNT=1
+
+	size_t off = 12;
+	const char *p = qname;
+	while (*p) {
+		const char *dot = strchr(p, '.');
+		size_t llen = dot ? (size_t)(dot - p) : strlen(p);
+		if (llen == 0 || llen > 63 || off + 1 + llen + 5 >= sizeof(req)) return 0;
+		req[off++] = (uint8_t)llen;
+		memcpy(req + off, p, llen);
+		off += llen;
+		p = dot ? dot + 1 : p + llen;
+	}
+	req[off++] = 0x00;
+	req[off++] = 0x00;
+	req[off++] = 0x05; // QTYPE = CNAME (5)
+	req[off++] = 0x00;
+	req[off++] = 0x01; // QCLASS = IN (1)
+
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) return 0;
+
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(53);
+	if (inet_pton(AF_INET, resolver_ip, &dst.sin_addr) != 1) {
+		close(fd);
+		return 0;
+	}
+
+	ssize_t sent = sendto(fd, req, off, 0, (struct sockaddr *)&dst, sizeof(dst));
+	if (sent != (ssize_t)off) {
+		close(fd);
+		return 0;
+	}
+
+	struct pollfd pfd;
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 1200) <= 0 || !(pfd.revents & POLLIN)) {
+		close(fd);
+		return 0;
+	}
+
+	uint8_t resp[1500];
+	ssize_t rlen = recv(fd, resp, sizeof(resp), 0);
+	close(fd);
+	if (rlen < 12) return 0;
+	if (resp[0] != req[0] || resp[1] != req[1]) return 0;
+	if ((resp[3] & 0x0Fu) != 0) return 0; // RCODE != NOERROR
+
+	uint16_t qdcount = (uint16_t)((resp[4] << 8) | resp[5]);
+	uint16_t ancount = (uint16_t)((resp[6] << 8) | resp[7]);
+	size_t pos = 12;
+	char tmp[HW_BYOD_HOST_MAX];
+
+	for (uint16_t i = 0; i < qdcount; i++) {
+		int next = dns_read_name(resp, (size_t)rlen, pos, tmp, sizeof(tmp));
+		if (next < 0 || (size_t)next + 4 > (size_t)rlen) return 0;
+		pos = (size_t)next + 4;
+	}
+	for (uint16_t i = 0; i < ancount; i++) {
+		int next = dns_read_name(resp, (size_t)rlen, pos, tmp, sizeof(tmp));
+		if (next < 0 || (size_t)next + 10 > (size_t)rlen) return 0;
+		pos = (size_t)next;
+		uint16_t rtype = (uint16_t)((resp[pos] << 8) | resp[pos + 1]);
+		uint16_t rdlen = (uint16_t)((resp[pos + 8] << 8) | resp[pos + 9]);
+		pos += 10;
+		if (pos + rdlen > (size_t)rlen) return 0;
+		if (rtype == 5) { // CNAME
+			if (dns_read_name(resp, (size_t)rlen, pos, cname_out, cap) > 0 && cname_out[0] != '\0') {
+				return 1;
+			}
+		}
+		pos += rdlen;
+	}
+	return 0;
+}
+#endif
+
+int hw_byod_resolve_cname(const char *host, char *site_out, size_t cap) {
+	if (!host || !host[0] || !site_out || cap == 0) return 0;
+	char cur[HW_BYOD_HOST_MAX];
+	if (!normalize_host(host, cur)) return 0;
+	if (!strchr(cur, '.')) return 0;
+
+	// Fast path: host itself is already one of our BYOD targets.
+	if (hw_byod_match_cname_target(cur, site_out, cap)) return 1;
+
+#ifndef _WIN32
+	static const char *const resolvers[] = {"1.1.1.1", "8.8.8.8"};
+	for (int hop = 0; hop < 4; hop++) {
+		char next_cname[HW_BYOD_HOST_MAX];
+		int got = 0;
+		for (size_t ri = 0; ri < 2; ri++) {
+			if (dns_query_cname_once(resolvers[ri], cur, next_cname, sizeof(next_cname))) {
+				got = 1;
+				break;
+			}
+		}
+		if (!got) break;
+		if (hw_byod_match_cname_target(next_cname, site_out, cap)) return 1;
+		if (strcmp(cur, next_cname) == 0) break;
+		snprintf(cur, sizeof(cur), "%s", next_cname);
+	}
+#endif
+	return 0;
 }
 
 // ---- Workbox-inspired Service Worker Toolkit -------------------------------------------------

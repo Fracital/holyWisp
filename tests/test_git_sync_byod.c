@@ -696,11 +696,34 @@ static void test_sw_generate(void) {
 	hw_buf_free(&out);
 }
 
+static void test_byod_cname_auto_resolve(void) {
+	char site[HW_BYOD_SITE_MAX];
+
+	CHECK_EQ(hw_byod_match_cname_target("byod.fracit.al.", site, sizeof(site)), 1);
+	CHECK_STR(site, "fracital");
+
+	CHECK_EQ(hw_byod_match_cname_target("BYOD.AbstractEducation.Loan", site, sizeof(site)), 1);
+	CHECK_STR(site, "abstract");
+
+	CHECK_EQ(hw_byod_match_cname_target("byod.splash.best", site, sizeof(site)), 1);
+	CHECK_STR(site, "splash");
+
+	CHECK_EQ(hw_byod_match_cname_target("byod.holyunb.locker", site, sizeof(site)), 1);
+	CHECK_STR(site, "holy");
+
+	CHECK_EQ(hw_byod_match_cname_target("byod.stomp.fracit.al", site, sizeof(site)), 1);
+	CHECK_STR(site, "stomp");
+
+	CHECK_EQ(hw_byod_match_cname_target("example.com", site, sizeof(site)), 0);
+	CHECK_EQ(hw_byod_match_cname_target("evil-byod.fracit.al.attacker.com", site, sizeof(site)), 0);
+}
+
 int main(void) {
 	RUN(test_webhook_hmac);
 	RUN(test_git_validation);
 	RUN(test_git_sync_local_repo);
 	RUN(test_byod_router);
+	RUN(test_byod_cname_auto_resolve);
 	RUN(test_sw_generate);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
