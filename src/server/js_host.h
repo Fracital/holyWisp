@@ -33,5 +33,7 @@ const hw_js_host_v1 *hw_js_host_vtable(const hw_js_host_ctx *ctx);
 // "knet.", or "*" catch-all). Thread-safe; called by libkrunknative_hw.so on init/destroy.
 int hw_krunk_host_register(const char *op_prefix, hw_krunk_host_fn fn, void *ud);
 int hw_krunk_host_unregister(const char *op_prefix, hw_krunk_host_fn fn);
+int hw_krunk_host_call(const char *op, const uint8_t *arg, size_t arg_len, uint8_t *out, size_t out_cap,
+                       size_t *out_len, char *err, size_t err_cap);
 
 #endif

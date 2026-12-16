@@ -74,18 +74,44 @@
 // the loop's batch and leave in one send (conn_kick). Anything larger is worth its own write.
 #define CONN_DEFER_MAX (64 * 1024)
 
-#define HW_APP_MAX_BODY (4u * 1024u * 1024u)
+#define HW_APP_MAX_BODY (32u * 1024u * 1024u)
 
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
 	const hw_app_registry *reg;
 	hw_site_table *sites_ref;
+	hw_loop *loop;
+	pthread_t owner_tid;
+	_Atomic int refs;
+	_Atomic int closed;
 	int frag_is_text;
 	char path[512];
-	char query[512];
-	char bearer[256];
+	char query[4096];
+	char bearer[4096];
 	char license[256];
 } hw_app_ws_state;
+
+typedef struct app_ws_post_msg {
+	hw_app_ws_state *aws;
+	enum hw_app_ws_opcode op;
+	int do_close;
+	uint16_t close_code;
+	char close_reason[128];
+	uint8_t *data;
+	size_t len;
+} app_ws_post_msg;
+
+static void app_ws_ref(hw_app_ws_state *aws) {
+	if (aws) atomic_fetch_add_explicit(&aws->refs, 1, memory_order_relaxed);
+}
+
+static void app_ws_unref(hw_app_ws_state *aws) {
+	if (!aws) return;
+	if (atomic_fetch_sub_explicit(&aws->refs, 1, memory_order_acq_rel) == 1) {
+		if (aws->sites_ref) hw_site_table_unref(aws->sites_ref);
+		free(aws);
+	}
+}
 
 static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud);
 static void marks_free(hw_conn *c);
@@ -280,10 +306,11 @@ void conn_close(hw_conn *c) {
 	if (c->app_ws) {
 		hw_app_ws_state *aws = c->app_ws;
 		c->app_ws = NULL;
+		atomic_store_explicit(&aws->closed, 1, memory_order_release);
 		hw_app_ws_frame cf = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
 		(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &cf);
-		if (aws->sites_ref) hw_site_table_unref(aws->sites_ref);
-		free(aws);
+		aws->conn.transport_ud = NULL;
+		app_ws_unref(aws);
 	}
 	if (c->fd >= 0) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
@@ -1975,6 +2002,8 @@ static const char *http_status_reason(int status) {
 	switch (status) {
 	case 200:
 		return "OK";
+	case 201:
+		return "Created";
 	case 204:
 		return "No Content";
 	case 206:
@@ -1991,14 +2020,26 @@ static const char *http_status_reason(int status) {
 		return "Permanent Redirect";
 	case 400:
 		return "Bad Request";
+	case 401:
+		return "Unauthorized";
 	case 403:
 		return "Forbidden";
 	case 404:
 		return "Not Found";
 	case 405:
 		return "Method Not Allowed";
+	case 409:
+		return "Conflict";
+	case 413:
+		return "Payload Too Large";
 	case 416:
 		return "Range Not Satisfiable";
+	case 422:
+		return "Unprocessable Entity";
+	case 429:
+		return "Too Many Requests";
+	case 500:
+		return "Internal Server Error";
 	case 502:
 		return "Bad Gateway";
 	case 503:
@@ -2008,10 +2049,9 @@ static const char *http_status_reason(int status) {
 	}
 }
 
-static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
-	if (!wc || !wc->transport_ud) return -1;
-	hw_conn *c = wc->transport_ud;
-	if (c->closing) return -1;
+static int conn_app_ws_send_local(hw_conn *c, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
+	if (!c || c->closing) return -1;
+	if (len > 0 && !data) return -1;
 	uint8_t ws_op = HW_WS_BINARY;
 	if (op == HW_APP_WS_TEXT) {
 		ws_op = HW_WS_TEXT;
@@ -2024,30 +2064,94 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	}
 	uint8_t hdr[HW_WS_MAX_HEADER];
 	size_t hlen = hw_ws_write_header(hdr, 1, ws_op, len, NULL);
+	size_t saved = c->wbuf.len;
 	if (hw_buf_append(&c->wbuf, hdr, hlen) != 0) return -1;
-	if (len > 0 && data && hw_buf_append(&c->wbuf, data, len) != 0) return -1;
+	if (len > 0 && hw_buf_append(&c->wbuf, data, len) != 0) {
+		c->wbuf.len = saved;
+		return -1;
+	}
 	c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
 	conn_flush(c);
 	return 0;
 }
 
-static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *reason) {
-	if (!wc || !wc->transport_ud) return;
-	hw_conn *c = wc->transport_ud;
-	if (c->closing) return;
+static void conn_app_ws_close_local(hw_conn *c, uint16_t code, const char *reason) {
+	if (!c || c->closing) return;
 	uint8_t payload[128];
 	payload[0] = (uint8_t)(code >> 8);
 	payload[1] = (uint8_t)(code & 0xffu);
 	size_t plen = 2;
 	if (reason && reason[0]) {
 		size_t rlen = strlen(reason);
-		if (rlen > sizeof(payload) - 3) rlen = sizeof(payload) - 3;
+		if (rlen > 123) rlen = 123; // RFC 6455 §5.5: control frame payload <= 125 bytes (2 + 123)
 		memcpy(payload + 2, reason, rlen);
-		payload[2 + rlen] = 0;
 		plen += rlen;
 	}
-	(void)conn_app_ws_send(wc, HW_APP_WS_CLOSE, payload, plen);
+	(void)conn_app_ws_send_local(c, HW_APP_WS_CLOSE, payload, plen);
 	conn_close(c);
+}
+
+static void app_ws_post_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	app_ws_post_msg *m = (app_ws_post_msg *)ud;
+	hw_app_ws_state *aws = m->aws;
+	if (!atomic_load_explicit(&aws->closed, memory_order_acquire) && aws->conn.transport_ud) {
+		hw_conn *c = (hw_conn *)aws->conn.transport_ud;
+		if (m->do_close) {
+			conn_app_ws_close_local(c, m->close_code, m->close_reason);
+		} else {
+			(void)conn_app_ws_send_local(c, m->op, m->data, m->len);
+		}
+	}
+	free(m->data);
+	free(m);
+	app_ws_unref(aws);
+}
+
+static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
+	if (!wc || (len > 0 && !data)) return -1;
+	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
+	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return -1;
+	// Always defer via hw_loop_post so callers holding a peer-table mutex never re-enter
+	// conn_flush() -> conn_close() -> HW_APP_WS_CLOSE synchronously on the same stack.
+	app_ws_post_msg *m = calloc(1, sizeof(*m));
+	if (!m) return -1;
+	if (len > 0) {
+		m->data = malloc(len);
+		if (!m->data) {
+			free(m);
+			return -1;
+		}
+		memcpy(m->data, data, len);
+		m->len = len;
+	}
+	m->aws = aws;
+	m->op = op;
+	app_ws_ref(aws);
+	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
+		free(m->data);
+		free(m);
+		app_ws_unref(aws);
+		return -1;
+	}
+	return 0;
+}
+
+static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *reason) {
+	if (!wc) return;
+	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
+	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return;
+	app_ws_post_msg *m = calloc(1, sizeof(*m));
+	if (!m) return;
+	m->aws = aws;
+	m->do_close = 1;
+	m->close_code = code;
+	if (reason && reason[0]) snprintf(m->close_reason, sizeof(m->close_reason), "%s", reason);
+	app_ws_ref(aws);
+	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
+		free(m);
+		app_ws_unref(aws);
+	}
 }
 
 static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
@@ -2874,6 +2978,10 @@ static int http_process(hw_conn *c) {
 				atomic_fetch_add(&c->w->sites->refs, 1);
 				aws->sites_ref = c->w->sites;
 			}
+			aws->loop = c->w->loop;
+			aws->owner_tid = pthread_self();
+			atomic_init(&aws->refs, 1);
+			atomic_init(&aws->closed, 0);
 			aws->conn.conn_id = (uint64_t)(uintptr_t)c;
 			aws->conn.path = aws->path;
 			aws->conn.query = aws->query[0] ? aws->query : NULL;
@@ -3536,7 +3644,7 @@ static int ws_frames(hw_conn *c) {
 			return 0;
 		}
 		size_t total = f.header_len + (size_t)f.payload_len;
-		if (avail < total && f.opcode == HW_WS_BINARY && f.fin && !c->frag_active &&
+		if (avail < total && !c->app_ws && !c->knet_raw_mode && f.opcode == HW_WS_BINARY && f.fin && !c->frag_active &&
 		    f.payload_len >= CONN_PT_STREAM_MIN && avail >= f.header_len + HW_WISP_HEADER_LEN &&
 		    (!c->is_v2 || c->handshake_done)) {
 			uint8_t wh[HW_WISP_HEADER_LEN];

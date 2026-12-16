@@ -1,0 +1,365 @@
+/*
+ * Comprehensive unit & compatibility tests for holyWisp's pure-C11 Bitwarden / Vaultwarden
+ * 1.37.1 server (`use vault;` / hw_app_vault_v1).
+ */
+#include "holywisp/app.h"
+
+#include "apps/vault_internal.h"
+#include "test.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+static int call_http(const hw_app_module *mod, void *st, const char *method, const char *path, const char *query,
+                     const char *auth, const char *ct, const char *body, hw_app_http_resp *resp) {
+	hw_app_header hdrs[4];
+	size_t hc = 0;
+	if (auth) {
+		hdrs[hc].name = "Authorization";
+		hdrs[hc].value = auth;
+		hc++;
+	}
+	if (ct) {
+		hdrs[hc].name = "Content-Type";
+		hdrs[hc].value = ct;
+		hc++;
+	}
+	hdrs[hc].name = "Origin";
+	hdrs[hc].value = "https://v.eli.gift";
+	hc++;
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = method;
+	req.path = path;
+	req.query = query;
+	req.host = "v.eli.gift";
+	req.client_ip = "203.0.113.55";
+	req.headers = hdrs;
+	req.header_count = hc;
+	req.body = (const uint8_t *)body;
+	req.body_len = body ? strlen(body) : 0;
+
+	hw_app_http_resp_init(resp);
+	return mod->on_http(st, &req, resp);
+}
+
+typedef struct fake_ws_sink {
+	uint8_t last_buf[4096];
+	size_t last_len;
+	int send_count;
+	int closed;
+	uint16_t close_code;
+} fake_ws_sink;
+
+static int fake_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
+	(void)op;
+	fake_ws_sink *s = (fake_ws_sink *)conn->transport_ud;
+	s->send_count++;
+	if (len > sizeof(s->last_buf)) len = sizeof(s->last_buf);
+	if (data && len > 0) memcpy(s->last_buf, data, len);
+	s->last_len = len;
+	return 0;
+}
+
+static void fake_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *reason) {
+	(void)reason;
+	fake_ws_sink *s = (fake_ws_sink *)conn->transport_ud;
+	s->closed = 1;
+	s->close_code = code;
+}
+
+static void test_vault_full_lifecycle_and_idor(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_test_vault_%ld", (long)getpid());
+	(void)mkdir(dir, 0700);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	CHECK(mod != NULL, "hw_app_vault_v1 present");
+
+	hw_app_host_ctx hctx;
+	memset(&hctx, 0, sizeof(hctx));
+	hctx.abi_version = HW_APP_ABI_VERSION;
+	hctx.arg = dir;
+
+	char err[256] = "";
+	void *st = mod->init(&hctx, err, sizeof(err));
+	CHECK(st != NULL, "vault init succeeded");
+
+	hw_app_http_resp resp;
+
+	// 1. GET /api/config + GET /alive
+	CHECK_EQ(call_http(mod, st, "GET", "/api/config", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"object\":\"config\"") != NULL, "config object");
+	CHECK(strstr((const char *)resp.body, "https://v.eli.gift/identity") != NULL, "config identity url");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/alive", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 2. Register User A (Alice) and User B (Bob)
+	const char *reg_a =
+	    "{\"email\":\"Alice@Example.com\",\"name\":\"Alice\",\"masterPasswordHash\":\"dGVzdGhhc2hhbGljZQ==\","
+	    "\"key\":\"2.alicekey|ct|mac\",\"kdf\":0,\"kdfIterations\":600000,"
+	    "\"keys\":{\"publicKey\":\"pubA\",\"encryptedPrivateKey\":\"privA\"}}";
+	CHECK_EQ(call_http(mod, st, "POST", "/api/accounts/register", NULL, NULL, "application/json", reg_a, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const char *reg_b = "{\"email\":\"bob@example.com\",\"name\":\"Bob\",\"masterPasswordHash\":\"dGVzdGhhc2hib2I=\","
+	                    "\"key\":\"2.bobkey|ct|mac\",\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http(mod, st, "POST", "/api/accounts/register", NULL, NULL, "application/json", reg_b, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 3. Prelogin (case-insensitive email)
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/prelogin", NULL, NULL, "application/json",
+	                   "{\"email\":\"alice@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"kdfIterations\":600000") != NULL, "prelogin kdfIterations");
+	hw_app_http_resp_free(&resp);
+
+	// 4. Login Alice (wrong password -> 400; right password -> 200 + RS256 JWT + refresh_token)
+	const char *bad_login =
+	    "grant_type=password&username=alice%40example.com&password=wrong&scope=api%20offline_access&client_id=desktop"
+	    "&deviceIdentifier=11111111-1111-4111-8111-111111111111&deviceName=linux&deviceType=8";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   bad_login, &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	const char *ok_login_a = "grant_type=password&username=alice%40example.com&password=dGVzdGhhc2hhbGljZQ%3D%3D"
+	                         "&scope=api%20offline_access&client_id=desktop"
+	                         "&deviceIdentifier=11111111-1111-4111-8111-111111111111&deviceName=linux&deviceType=8";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   ok_login_a, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"UserDecryptionOptions\"") != NULL, "UserDecryptionOptions present");
+	char tok_a[2048] = "", ref_a[2048] = "";
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", tok_a, sizeof(tok_a)), 0);
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "refresh_token", ref_a, sizeof(ref_a)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth_a[2200];
+	snprintf(auth_a, sizeof(auth_a), "Bearer %s", tok_a);
+
+	// Login Bob
+	const char *ok_login_b = "grant_type=password&username=bob%40example.com&password=dGVzdGhhc2hib2I%3D"
+	                         "&scope=api%20offline_access&client_id=web"
+	                         "&deviceIdentifier=22222222-2222-4222-8222-222222222222&deviceName=web&deviceType=9";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   ok_login_b, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char tok_b[2048] = "";
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", tok_b, sizeof(tok_b)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth_b[2200];
+	snprintf(auth_b, sizeof(auth_b), "Bearer %s", tok_b);
+
+	// 5. Opaque refresh_token MUST NOT be accepted as a Bearer access token (401), but works on refresh_token grant.
+	char ref_as_bearer[2200];
+	snprintf(ref_as_bearer, sizeof(ref_as_bearer), "Bearer %s", ref_a);
+	CHECK_EQ(call_http(mod, st, "GET", "/api/sync", NULL, ref_as_bearer, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 401);
+	hw_app_http_resp_free(&resp);
+
+	char ref_body[2500];
+	snprintf(ref_body, sizeof(ref_body), "grant_type=refresh_token&refresh_token=%s&client_id=desktop", ref_a);
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   ref_body, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"access_token\"") != NULL, "refreshed access_token");
+	hw_app_http_resp_free(&resp);
+
+	// 6. SignalR /notifications/hub WebSocket handshake + live push
+	fake_ws_sink ws_sink;
+	memset(&ws_sink, 0, sizeof(ws_sink));
+	char ws_query[2200];
+	snprintf(ws_query, sizeof(ws_query), "access_token=%s", tok_a);
+	hw_app_ws_conn wconn;
+	memset(&wconn, 0, sizeof(wconn));
+	wconn.conn_id = 777;
+	wconn.path = "/notifications/hub";
+	wconn.query = ws_query;
+	wconn.send = fake_ws_send;
+	wconn.close = fake_ws_close;
+	wconn.transport_ud = &ws_sink;
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
+	CHECK_EQ(mod->on_ws(st, &wconn, &f_open), 1);
+	CHECK_EQ(ws_sink.closed, 0);
+	const char *hs = "{\"protocol\":\"messagepack\",\"version\":1}\x1e";
+	hw_app_ws_frame f_hs = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)hs, .len = strlen(hs)};
+	CHECK_EQ(mod->on_ws(st, &wconn, &f_hs), 1);
+	CHECK_EQ(ws_sink.send_count, 1);
+	CHECK_EQ(ws_sink.last_len, 3u);
+	CHECK(memcmp(ws_sink.last_buf, "{}\x1e", 3) == 0, "SignalR handshake ack");
+
+	// 7. Create Folder + Create Cipher (Login with Passkey fido2Credentials + favorite=true)
+	CHECK_EQ(call_http(mod, st, "POST", "/api/folders", NULL, auth_a, "application/json", "{\"name\":\"2.folderEnc\"}",
+	                   &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char folder_id[64] = "";
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", folder_id, sizeof(folder_id)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char cipher_body[1024];
+	snprintf(cipher_body, sizeof(cipher_body),
+	         "{\"type\":1,\"name\":\"2.githubEnc\",\"folderId\":\"%s\",\"favorite\":true,"
+	         "\"login\":{\"username\":\"2.u\",\"password\":\"2.p\","
+	         "\"uris\":[{\"uri\":\"2.https://github.com\",\"match\":0}],"
+	         "\"fido2Credentials\":[{\"credentialId\":\"cred1\",\"rpId\":\"github.com\"}]}}",
+	         folder_id);
+	CHECK_EQ(call_http(mod, st, "POST", "/api/ciphers", NULL, auth_a, "application/json", cipher_body, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"favorite\":true") != NULL, "favorite persisted");
+	CHECK(strstr((const char *)resp.body, "fido2Credentials") != NULL, "passkey fido2Credentials preserved");
+	char cipher_id[64] = "";
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", cipher_id, sizeof(cipher_id)), 0);
+	hw_app_http_resp_free(&resp);
+	CHECK(ws_sink.send_count >= 3, "SignalR push sent on folder+cipher create");
+
+	// 8. Cross-user IDOR check: Bob MUST NOT read, update, soft-delete, or hard-delete Alice's cipher!
+	char cpath[128], cdel[128], crest[128];
+	snprintf(cpath, sizeof(cpath), "/api/ciphers/%s", cipher_id);
+	snprintf(cdel, sizeof(cdel), "/api/ciphers/%s/delete", cipher_id);
+	snprintf(crest, sizeof(crest), "/api/ciphers/%s/restore", cipher_id);
+
+	CHECK_EQ(call_http(mod, st, "GET", cpath, NULL, auth_b, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "DELETE", cpath, NULL, auth_b, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	hw_app_http_resp_free(&resp);
+
+	// 9. GET /api/sync for Alice
+	CHECK_EQ(call_http(mod, st, "GET", "/api/sync", NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"object\":\"sync\"") != NULL, "sync object");
+	CHECK(strstr((const char *)resp.body, cipher_id) != NULL, "sync contains Alice cipher");
+	CHECK(strstr((const char *)resp.body, folder_id) != NULL, "sync contains Alice folder");
+	hw_app_http_resp_free(&resp);
+
+	// 10. Non-empty folder delete (regression: must delete folders_ciphers before folders without FK error)
+	char fdel[128];
+	snprintf(fdel, sizeof(fdel), "/api/folders/%s", folder_id);
+	CHECK_EQ(call_http(mod, st, "DELETE", fdel, NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 11. Reject unauthorized organizationId on cipher create (400)
+	CHECK_EQ(call_http(mod, st, "POST", "/api/ciphers", NULL, auth_a, "application/json",
+	                   "{\"type\":2,\"name\":\"2.org\",\"organizationId\":\"99999999-9999-4999-8999-999999999999\"}",
+	                   &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	// 12. Bulk soft-delete -> Bulk restore -> Single soft-delete -> Restore -> Hard-delete
+	char bulk_ids[128];
+	snprintf(bulk_ids, sizeof(bulk_ids), "{\"ids\":[\"%s\"]}", cipher_id);
+	CHECK_EQ(call_http(mod, st, "PUT", "/api/ciphers/delete", NULL, auth_a, "application/json", bulk_ids, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "PUT", "/api/ciphers/restore", NULL, auth_a, "application/json", bulk_ids, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "PUT", cdel, NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "PUT", crest, NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"deletedDate\":null") != NULL, "restored deletedDate null");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "DELETE", cpath, NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 13. One-time /api/accounts/keys: Alice already registered keys, so overwrite MUST fail 400.
+	CHECK_EQ(call_http(mod, st, "POST", "/api/accounts/keys", NULL, auth_a, "application/json",
+	                   "{\"publicKey\":\"evilPub\",\"encryptedPrivateKey\":\"evilPriv\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	// 14. Import (/api/ciphers/import) with folders + ciphers + folderRelationships
+	const char *imp_body = "{\"folders\":[{\"name\":\"2.impFolder\"}],"
+	                       "\"ciphers\":[{\"type\":2,\"name\":\"2.impNote\",\"secureNote\":{\"type\":0}}],"
+	                       "\"folderRelationships\":[{\"key\":0,\"value\":0}]}";
+	CHECK_EQ(call_http(mod, st, "POST", "/api/ciphers/import", NULL, auth_a, "application/json", imp_body, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/sync", NULL, auth_a, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "2.impFolder") != NULL, "imported folder in sync");
+	CHECK(strstr((const char *)resp.body, "2.impNote") != NULL, "imported note in sync");
+	hw_app_http_resp_free(&resp);
+
+	// 15. Sends CRUD + unauthenticated POST /api/sends/access/{accessId} with maxAccessCount=1
+	const char *send_body = "{\"type\":0,\"name\":\"2.sendName\",\"key\":\"2.sendKey\",\"maxAccessCount\":1,"
+	                        "\"deletionDate\":\"2030-01-01T00:00:00.000Z\",\"disabled\":false,\"hideEmail\":false,"
+	                        "\"text\":{\"text\":\"2.secretText\",\"hidden\":false}}";
+	CHECK_EQ(call_http(mod, st, "POST", "/api/sends", NULL, auth_a, "application/json", send_body, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	char send_id[64] = "", access_id[64] = "";
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", send_id, sizeof(send_id)), 0);
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "accessId", access_id, sizeof(access_id)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char spath[128];
+	snprintf(spath, sizeof(spath), "/api/sends/access/%s", access_id);
+	// First access succeeds (200, object: "send-access").
+	CHECK_EQ(call_http(mod, st, "POST", spath, NULL, NULL, "application/json", "{}", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"object\":\"send-access\"") != NULL, "send-access object");
+	hw_app_http_resp_free(&resp);
+	// Second access exceeds maxAccessCount=1 -> 404.
+	CHECK_EQ(call_http(mod, st, "POST", spath, NULL, NULL, "application/json", "{}", &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	hw_app_http_resp_free(&resp);
+
+	// 16. Legacy Vaultwarden PascalCase JSON camelCase normalizer check
+	hw_buf cb;
+	hw_buf_init(&cb);
+	CHECK_EQ(
+	    vault_json_append_camel(&cb, "{\"Username\":\"alice\",\"Uris\":[{\"Uri\":\"https://fracit.al\",\"Match\":0}]}"),
+	    0);
+	CHECK(strstr((const char *)hw_buf_head(&cb), "\"username\":\"alice\"") != NULL, "PascalCase->camelCase username");
+	CHECK(strstr((const char *)hw_buf_head(&cb), "\"uris\":[{\"uri\":\"https://fracit.al\",\"match\":0}]") != NULL,
+	      "PascalCase->camelCase nested uris");
+	hw_buf_free(&cb);
+
+	// Clean up WS peer & destroy
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
+	CHECK_EQ(mod->on_ws(st, &wconn, &f_close), 1);
+	mod->destroy(st);
+
+	// Remove temp dir files
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
+int main(void) {
+	RUN(test_vault_full_lifecycle_and_idor);
+	return 0;
+}

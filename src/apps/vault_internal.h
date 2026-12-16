@@ -1,0 +1,183 @@
+/*
+ * apps/vault_internal.h - Shared internal contract for holyWisp's pure-C11
+ * Bitwarden / Vaultwarden 1.37.1 compatible server (`use vault <data_dir>;`).
+ *
+ * Reads existing Vaultwarden SQLite databases (db.sqlite3 + rsa_key.pem + attachments/)
+ * via runtime dlopen("libsqlite3.so.0") (zero hard link dependencies).
+ */
+#ifndef HW_APP_VAULT_INTERNAL_H
+#define HW_APP_VAULT_INTERNAL_H
+
+#include "holywisp/app.h"
+#include "holywisp/buf.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// ---- Runtime-dlopen SQLite3 minimal ABI -------------------------------------------------------
+
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+
+#define HW_SQLITE_OK             0
+#define HW_SQLITE_ROW            100
+#define HW_SQLITE_DONE           101
+#define HW_SQLITE_NULL           5
+#define HW_SQLITE_OPEN_READWRITE 0x00000002
+#define HW_SQLITE_OPEN_CREATE    0x00000004
+#define HW_SQLITE_OPEN_FULLMUTEX 0x00010000
+#define HW_SQLITE_TRANSIENT      ((void (*)(void *)) - 1)
+
+typedef struct vault_sqlite_api {
+	void *dl;
+	int (*open_v2)(const char *filename, sqlite3 **ppDb, int flags, const char *zVfs);
+	int (*close_v2)(sqlite3 *db);
+	int (*exec)(sqlite3 *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **errmsg);
+	void (*free_mem)(void *p);
+	int (*prepare_v2)(sqlite3 *db, const char *zSql, int nByte, sqlite3_stmt **ppStmt, const char **pzTail);
+	int (*step)(sqlite3_stmt *stmt);
+	int (*finalize)(sqlite3_stmt *stmt);
+	int (*reset)(sqlite3_stmt *stmt);
+	int (*clear_bindings)(sqlite3_stmt *stmt);
+	int (*bind_text)(sqlite3_stmt *stmt, int idx, const char *val, int n, void (*dtor)(void *));
+	int (*bind_blob)(sqlite3_stmt *stmt, int idx, const void *val, int n, void (*dtor)(void *));
+	int (*bind_int)(sqlite3_stmt *stmt, int idx, int val);
+	int (*bind_int64)(sqlite3_stmt *stmt, int idx, int64_t val);
+	int (*bind_null)(sqlite3_stmt *stmt, int idx);
+	const unsigned char *(*column_text)(sqlite3_stmt *stmt, int col);
+	const void *(*column_blob)(sqlite3_stmt *stmt, int col);
+	int (*column_bytes)(sqlite3_stmt *stmt, int col);
+	int (*column_int)(sqlite3_stmt *stmt, int col);
+	int64_t (*column_int64)(sqlite3_stmt *stmt, int col);
+	int (*column_type)(sqlite3_stmt *stmt, int col);
+	const char *(*errmsg)(sqlite3 *db);
+	int (*changes)(sqlite3 *db);
+} vault_sqlite_api;
+
+// ---- SignalR /notifications/hub WebSocket registry --------------------------------------------
+
+#define VAULT_MAX_WS_PEERS 256
+
+typedef struct vault_ws_peer {
+	int active;
+	uint64_t conn_id;
+	char user_uuid[64];
+	char device_uuid[64];
+	int handshake_done;
+	hw_app_ws_conn *conn;
+} vault_ws_peer;
+
+// ---- Vault server state -----------------------------------------------------------------------
+
+typedef struct vault_state {
+	char data_dir[512];
+	char db_path[640];
+	char rsa_key_path[640];
+	char attachments_dir[640];
+	char domain_origin[256];    // e.g. "https://v.eli.gift" (derived from Host or VAULT_DOMAIN)
+	char account_namespace[64]; // Optional namespace isolation (e.g. "stomp", "systemya", "")
+	int disable_registration;
+
+	vault_sqlite_api sql;
+	sqlite3 *db;
+	pthread_mutex_t db_mu;
+
+	// Opaque OpenSSL EVP_PKEY* for RS256 JWT signing/verification (loaded from rsa_key.pem).
+	void *rsa_pkey;
+	pthread_mutex_t jwt_mu;
+
+	// SignalR WebSocket peers for live encrypted sync notifications.
+	pthread_mutex_t ws_mu;
+	vault_ws_peer ws_peers[VAULT_MAX_WS_PEERS];
+
+	_Atomic uint64_t requests;
+	int64_t started_sec;
+} vault_state;
+
+// ---- Authenticated caller claims (parsed & verified from RS256 Bearer JWT) --------------------
+
+typedef struct vault_claims {
+	char user_uuid[64];
+	char email[256];
+	char name[256];
+	char sstamp[64];
+	char device_uuid[64];
+	char client_id[64];
+	int64_t exp;
+	int64_t nbf;
+} vault_claims;
+
+// ---- vault_db.c: SQLite dlopen, schema init, helpers ------------------------------------------
+
+int vault_db_open(vault_state *st, char *err, size_t err_cap);
+void vault_db_close(vault_state *st);
+int vault_db_init_schema(vault_state *st, char *err, size_t err_cap);
+
+// Timestamp helpers: Diesel SQLite "YYYY-MM-DD HH:MM:SS.ffffff" <-> RFC 3339 "YYYY-MM-DDTHH:MM:SS.ffffffZ"
+void vault_now_sqlite(char out[32]);
+void vault_sqlite_to_iso8601(const char *sqlite_ts, char out[40]);
+int64_t vault_sqlite_to_epoch_ms(const char *sqlite_ts);
+
+// Random UUIDv4 ("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") and random hex/base64url helpers.
+int vault_random_bytes(uint8_t *out, size_t len);
+void vault_uuid_v4(char out[37]);
+size_t vault_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap);
+int vault_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
+
+// JSON builder helpers (append into hw_buf).
+int vault_json_str(hw_buf *b, const char *s);
+int vault_json_str_or_null(hw_buf *b, const char *s);
+int vault_json_kv_str(hw_buf *b, const char *k, const char *v, int comma);
+int vault_json_kv_str_or_null(hw_buf *b, const char *k, const char *v, int comma);
+int vault_json_kv_int(hw_buf *b, const char *k, int64_t v, int comma);
+int vault_json_kv_bool(hw_buf *b, const char *k, int v, int comma);
+// Recursively lowercases the first letter of JSON object keys (PascalCase -> camelCase) for Vaultwarden DB compat.
+int vault_json_append_camel(hw_buf *b, const char *raw_json);
+
+// Minimal JSON object field extractors (case-insensitive key match for Bitwarden PascalCase/camelCase inputs).
+int vault_json_get_str(const char *json, size_t json_len, const char *key, char *out, size_t out_cap);
+int vault_json_get_int(const char *json, size_t json_len, const char *key, int64_t *out);
+int vault_json_get_bool(const char *json, size_t json_len, const char *key, int *out);
+// Extract raw JSON value substring (object/array/string/number/bool/null) into malloc'd buffer.
+char *vault_json_get_raw(const char *json, size_t json_len, const char *key, size_t *len_out);
+
+// ---- vault_auth.c: RSA key, PBKDF2, TOTP, JWT, identity/accounts/config endpoints -------------
+
+int vault_rsa_load_or_create(vault_state *st, char *err, size_t err_cap);
+void vault_rsa_free(vault_state *st);
+int vault_pbkdf2_sha256(const char *password_utf8, size_t pw_len, const uint8_t *salt, size_t salt_len,
+                        uint32_t iterations, uint8_t out32[32]);
+int vault_ct_equal(const uint8_t *a, const uint8_t *b, size_t len);
+int vault_totp_verify(const char *base32_secret, const char *code6, int64_t now_sec, int64_t *matched_step_out);
+
+int vault_jwt_verify_request(vault_state *st, const hw_app_http_req *req, vault_claims *out);
+int vault_jwt_verify_token(vault_state *st, const char *token, vault_claims *out);
+
+// Auth/Account/Config HTTP handlers (return 1 if handled, 0 if not matched).
+int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
+
+// Shared profile JSON builder (used by /api/accounts/profile and /api/sync).
+int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out);
+int vault_build_user_decryption_json(vault_state *st, const char *user_uuid, hw_buf *out);
+
+// ---- vault_api.c: Sync, Ciphers, Folders, Sends, Import ---------------------------------------
+
+int vault_handle_api_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
+
+// ---- vault.c: SignalR push notification broadcaster -------------------------------------------
+
+// Push a SignalR MessagePack sync notification to all active WS peers for user_uuid.
+// update_type: 0=CipherUpdate, 1=CipherCreate, 2=LoginDelete, 3=FolderDelete, 4=SyncCiphers,
+// 5=SyncVault, 7=FolderCreate, 8=FolderUpdate, 12=SendCreate, 13=SendUpdate, 14=SendDelete.
+void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *device_uuid, int update_type,
+                          const char *entity_id);
+
+// Helper to get request origin ("https://<host>") for /api/config and JWT iss.
+void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char out[256]);
+const char *vault_req_hdr(const hw_app_http_req *req, const char *name);
+int vault_resp_json(hw_app_http_resp *resp, int status, const char *json, size_t len);
+int vault_resp_err(hw_app_http_resp *resp, int status, const char *message);
+
+#endif

@@ -2717,6 +2717,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_stomp_v1();
 					} else if (strcmp(u->name, "holyunblocker") == 0) {
 						mod = hw_app_holyunblocker_v1();
+					} else if (strcmp(u->name, "vault") == 0) {
+						mod = hw_app_vault_v1();
 					}
 					if (mod) {
 						if (hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {

@@ -131,9 +131,8 @@ int hw_krunk_host_unregister(const char *op_prefix, hw_krunk_host_fn fn) {
 	return 0;
 }
 
-static int host_krunk_call(void *host_ctx, const char *op, const uint8_t *arg, size_t arg_len, uint8_t *out,
-                           size_t out_cap, size_t *out_len, char *err, size_t err_cap) {
-	(void)host_ctx;
+int hw_krunk_host_call(const char *op, const uint8_t *arg, size_t arg_len, uint8_t *out, size_t out_cap,
+                       size_t *out_len, char *err, size_t err_cap) {
 	if (!op || !*op) {
 		if (err && err_cap) snprintf(err, err_cap, "empty krunk op");
 		return -1;
@@ -166,6 +165,12 @@ static int host_krunk_call(void *host_ctx, const char *op, const uint8_t *arg, s
 		return -1;
 	}
 	return matched(op, arg, arg_len, out, out_cap, out_len, err, err_cap, ud);
+}
+
+static int host_krunk_call(void *host_ctx, const char *op, const uint8_t *arg, size_t arg_len, uint8_t *out,
+                           size_t out_cap, size_t *out_len, char *err, size_t err_cap) {
+	(void)host_ctx;
+	return hw_krunk_host_call(op, arg, arg_len, out, out_cap, out_len, err, err_cap);
 }
 
 // ---- Native C11 crypto primitives -------------------------------------------------------------

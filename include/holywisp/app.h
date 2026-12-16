@@ -218,6 +218,7 @@ const hw_app_module *hw_app_estrogen_gate_v1(void);
 const hw_app_module *hw_app_wispbaby_v1(void);
 const hw_app_module *hw_app_stomp_v1(void);
 const hw_app_module *hw_app_holyunblocker_v1(void);
+const hw_app_module *hw_app_vault_v1(void);
 
 #ifdef __cplusplus
 }

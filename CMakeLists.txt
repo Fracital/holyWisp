@@ -200,6 +200,10 @@ add_library(holywisp-server STATIC
   src/apps/holyunblocker.c
   src/apps/powermouse.c
   src/apps/stomp.c
+  src/apps/vault.c
+  src/apps/vault_api.c
+  src/apps/vault_auth.c
+  src/apps/vault_db.c
   src/apps/wispbaby.c
   src/server/acme_client.c
   src/server/app_registry.c
@@ -357,6 +361,7 @@ if(HW_BUILD_TESTS)
     hw_test(test_nextjs_hmr)
     hw_test(test_js_host)
     hw_test(test_stomp_edge)
+    hw_test(test_vault)
     hw_test(test_worktree_watch)
     hw_test(test_bundler)
     hw_test(test_git_sync_byod)

@@ -1,0 +1,2379 @@
+/*
+ * apps/vault_api.c - Bitwarden / Vaultwarden 1.37.1 vault API endpoints:
+ *   - GET  /alive, /api/now
+ *   - GET  /api/sync (?excludeDomains=true)
+ *   - CRUD /api/ciphers, /api/ciphers/create, /api/ciphers/{id}, /api/ciphers/{id}/details,
+ *          /api/ciphers/{id}/delete, /api/ciphers/{id}/restore, /api/ciphers/import
+ *   - CRUD /api/folders, /api/folders/{id}, /api/folders/{id}/delete
+ *   - CRUD /api/sends, /api/sends/{id}, POST /api/sends/access/{accessId}
+ */
+#include "vault_internal.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+// ---- Small local helpers ----------------------------------------------------------------------
+
+static int buf_append_lit(hw_buf *b, const char *s) {
+	return hw_buf_append(b, s, strlen(s));
+}
+
+static const char *col_text_or_null(vault_state *st, sqlite3_stmt *stmt, int col) {
+	if (st->sql.column_type(stmt, col) == HW_SQLITE_NULL) return NULL;
+	return (const char *)st->sql.column_text(stmt, col);
+}
+
+static int valid_id_segment(const char *s, size_t len) {
+	if (!s || len == 0 || len >= 64) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!isalnum(c) && c != '-' && c != '_') return 0;
+	}
+	return 1;
+}
+
+static void iso8601_to_sqlite(const char *iso, char out[32]) {
+	out[0] = '\0';
+	if (!iso || !*iso) return;
+	size_t o = 0;
+	for (const char *p = iso; *p && o + 1 < 32; p++) {
+		if (*p == 'T' || *p == 't') {
+			out[o++] = ' ';
+		} else if (*p == 'Z' || *p == 'z' || *p == '+') {
+			break;
+		} else {
+			out[o++] = *p;
+		}
+	}
+	out[o] = '\0';
+}
+
+static int query_has_true(const char *query, const char *key) {
+	if (!query || !key) return 0;
+	size_t klen = strlen(key);
+	const char *p = query;
+	while (*p) {
+		if (*p == '?') p++;
+		const char *amp = strchr(p, '&');
+		const char *end = amp ? amp : p + strlen(p);
+		const char *eq = strchr(p, '=');
+		if (eq && eq < end && (size_t)(eq - p) == klen && strncasecmp(p, key, klen) == 0) {
+			size_t vlen = (size_t)(end - (eq + 1));
+			if ((vlen == 4 && strncasecmp(eq + 1, "true", 4) == 0) || (vlen == 1 && eq[1] == '1')) return 1;
+		}
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return 0;
+}
+
+// Convert UUID string ("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") -> 22-char base64url accessId.
+static int uuid_to_access_id(const char *uuid, char out[32]) {
+	if (!uuid) return -1;
+	uint8_t raw[16];
+	size_t ri = 0;
+	int hi = -1;
+	for (const char *p = uuid; *p && ri < 16; p++) {
+		if (*p == '-') continue;
+		int v;
+		if (*p >= '0' && *p <= '9') {
+			v = *p - '0';
+		} else if (*p >= 'a' && *p <= 'f') {
+			v = *p - 'a' + 10;
+		} else if (*p >= 'A' && *p <= 'F') {
+			v = *p - 'A' + 10;
+		} else {
+			return -1;
+		}
+		if (hi < 0) {
+			hi = v;
+		} else {
+			raw[ri++] = (uint8_t)((hi << 4) | v);
+			hi = -1;
+		}
+	}
+	if (ri != 16 || hi >= 0) return -1;
+	return vault_b64url_encode(raw, 16, out, 32) > 0 ? 0 : -1;
+}
+
+// Convert 22-char base64url accessId -> UUID string ("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx").
+static int access_id_to_uuid(const char *access_id, char out[37]) {
+	if (!access_id || !*access_id) return -1;
+	uint8_t raw[24];
+	size_t raw_len = 0;
+	if (vault_b64url_decode(access_id, strlen(access_id), raw, sizeof(raw), &raw_len) != 0 || raw_len != 16) {
+		return -1;
+	}
+	snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", raw[0], raw[1], raw[2],
+	         raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14],
+	         raw[15]);
+	return 0;
+}
+
+static void touch_user_updated_locked(vault_state *st, const char *user_uuid, const char *now_sql) {
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "UPDATE users SET updated_at = ?1 WHERE uuid = ?2", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
+		(void)st->sql.step(stmt);
+		st->sql.finalize(stmt);
+	}
+}
+
+// ---- Minimal JSON array element iterator (for /api/ciphers/import) ----------------------------
+
+static const char *skip_ws(const char *p, const char *end) {
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	return p;
+}
+
+// Advance `*pos` past one JSON value (object, array, string, primitive) and return its [elem_start, elem_end).
+static int json_array_next(const char **pos, const char *end, const char **elem_start, size_t *elem_len) {
+	const char *p = skip_ws(*pos, end);
+	if (p >= end || *p == ']') return 0;
+	if (*p == ',') p = skip_ws(p + 1, end);
+	if (p >= end || *p == ']') return 0;
+
+	const char *start = p;
+	int depth = 0;
+	int in_str = 0;
+	while (p < end) {
+		char c = *p;
+		if (in_str) {
+			if (c == '\\' && p + 1 < end) {
+				p += 2;
+				continue;
+			}
+			if (c == '"') in_str = 0;
+			p++;
+			continue;
+		}
+		if (c == '"') {
+			in_str = 1;
+			p++;
+			continue;
+		}
+		if (c == '{' || c == '[') {
+			depth++;
+			p++;
+			continue;
+		}
+		if (c == '}' || c == ']') {
+			if (depth == 0) break;
+			depth--;
+			p++;
+			if (depth == 0) break;
+			continue;
+		}
+		if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
+		p++;
+	}
+	*elem_start = start;
+	*elem_len = (size_t)(p - start);
+	*pos = p;
+	return *elem_len > 0 ? 1 : 0;
+}
+
+// ---- Cipher JSON serializer -------------------------------------------------------------------
+
+#define CIPHER_SELECT_COLS                                                                              \
+	"SELECT c.uuid, c.created_at, c.updated_at, c.user_uuid, c.organization_uuid, "                     \
+	"c.atype, c.name, c.notes, c.fields, c.data, c.password_history, c.deleted_at, c.reprompt, c.key, " \
+	"(SELECT fc.folder_uuid FROM folders_ciphers fc JOIN folders f ON f.uuid = fc.folder_uuid "         \
+	" WHERE fc.cipher_uuid = c.uuid AND f.user_uuid = ?1 LIMIT 1) AS folder_uuid, "                     \
+	"(SELECT 1 FROM favorites fav WHERE fav.cipher_uuid = c.uuid AND fav.user_uuid = ?1 LIMIT 1) AS is_fav, "
+
+#define CIPHER_SELECT_ARCHIVES                                                                                         \
+	"(SELECT a.archived_at FROM archives a WHERE a.cipher_uuid = c.uuid AND a.user_uuid = ?1 LIMIT 1) AS archived_at " \
+	"FROM ciphers c "
+
+#define CIPHER_SELECT_NO_ARCHIVES "NULL AS archived_at FROM ciphers c "
+
+static int prepare_cipher_select_locked(vault_state *st, const char *where_clause, sqlite3_stmt **stmt_out) {
+	char sql[1024];
+	snprintf(sql, sizeof(sql), CIPHER_SELECT_COLS CIPHER_SELECT_ARCHIVES "%s", where_clause);
+	if (st->sql.prepare_v2(st->db, sql, -1, stmt_out, NULL) == HW_SQLITE_OK) return 0;
+	snprintf(sql, sizeof(sql), CIPHER_SELECT_COLS CIPHER_SELECT_NO_ARCHIVES "%s", where_clause);
+	return st->sql.prepare_v2(st->db, sql, -1, stmt_out, NULL) == HW_SQLITE_OK ? 0 : -1;
+}
+
+static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const char *user_uuid, hw_buf *out) {
+	(void)user_uuid;
+	const char *uuid = col_text_or_null(st, stmt, 0);
+	const char *created_at = col_text_or_null(st, stmt, 1);
+	const char *updated_at = col_text_or_null(st, stmt, 2);
+	const char *org_uuid = col_text_or_null(st, stmt, 4);
+	int atype = st->sql.column_int(stmt, 5);
+	const char *name = col_text_or_null(st, stmt, 6);
+	const char *notes = col_text_or_null(st, stmt, 7);
+	const char *fields = col_text_or_null(st, stmt, 8);
+	const char *data = col_text_or_null(st, stmt, 9);
+	const char *pw_hist = col_text_or_null(st, stmt, 10);
+	const char *deleted_at = col_text_or_null(st, stmt, 11);
+	int reprompt = st->sql.column_type(stmt, 12) == HW_SQLITE_NULL ? 0 : st->sql.column_int(stmt, 12);
+	const char *key = col_text_or_null(st, stmt, 13);
+	const char *folder_uuid = col_text_or_null(st, stmt, 14);
+	int favorite = (st->sql.column_type(stmt, 15) != HW_SQLITE_NULL && st->sql.column_int(stmt, 15) != 0) ? 1 : 0;
+	const char *archived_at = col_text_or_null(st, stmt, 16);
+
+	char created_iso[40] = "";
+	char updated_iso[40] = "";
+	char deleted_iso[40] = "";
+	char archived_iso[40] = "";
+	if (created_at) vault_sqlite_to_iso8601(created_at, created_iso);
+	if (updated_at) vault_sqlite_to_iso8601(updated_at, updated_iso);
+	if (deleted_at && *deleted_at) vault_sqlite_to_iso8601(deleted_at, deleted_iso);
+	if (archived_at && *archived_at) vault_sqlite_to_iso8601(archived_at, archived_iso);
+
+	if (buf_append_lit(out, "{") != 0) return -1;
+	if (vault_json_kv_str(out, "object", "cipherDetails", 0) != 0) return -1;
+	if (vault_json_kv_str(out, "id", uuid ? uuid : "", 1) != 0) return -1;
+	if (vault_json_kv_int(out, "type", atype, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "creationDate", created_iso, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "revisionDate", updated_iso, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "deletedDate", deleted_iso[0] ? deleted_iso : NULL, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "archivedDate", archived_iso[0] ? archived_iso : NULL, 1) != 0) return -1;
+	if (vault_json_kv_int(out, "reprompt", reprompt, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "organizationId", (org_uuid && *org_uuid) ? org_uuid : NULL, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "folderId", (folder_uuid && *folder_uuid) ? folder_uuid : NULL, 1) != 0)
+		return -1;
+	if (vault_json_kv_bool(out, "favorite", favorite, 1) != 0) return -1;
+	if (vault_json_kv_bool(out, "edit", 1, 1) != 0) return -1;
+	if (vault_json_kv_bool(out, "viewPassword", 1, 1) != 0) return -1;
+	if (buf_append_lit(out, ",\"permissions\":{\"delete\":true,\"restore\":true}") != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "key", (key && *key) ? key : NULL, 1) != 0) return -1;
+	if (buf_append_lit(out, ",\"attachments\":null") != 0) return -1;
+	if (vault_json_kv_bool(out, "organizationUseTotp", 1, 1) != 0) return -1;
+	if (buf_append_lit(out, ",\"collectionIds\":[]") != 0) return -1;
+	if (vault_json_kv_str(out, "name", name ? name : "", 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "notes", notes, 1) != 0) return -1;
+
+	if (buf_append_lit(out, ",\"fields\":") != 0) return -1;
+	if (fields && *fields && strcmp(fields, "null") != 0) {
+		if (vault_json_append_camel(out, fields) != 0) return -1;
+	} else {
+		if (buf_append_lit(out, "null") != 0) return -1;
+	}
+	if (buf_append_lit(out, ",\"passwordHistory\":") != 0) return -1;
+	if (pw_hist && *pw_hist && strcmp(pw_hist, "null") != 0) {
+		if (vault_json_append_camel(out, pw_hist) != 0) return -1;
+	} else {
+		if (buf_append_lit(out, "null") != 0) return -1;
+	}
+
+	const char *d = (data && *data && strcmp(data, "null") != 0) ? data : NULL;
+	static const char *const slot_names[5] = {"login", "secureNote", "card", "identity", "sshKey"};
+	for (int t = 1; t <= 5; t++) {
+		if (buf_append_lit(out, ",\"") != 0 || buf_append_lit(out, slot_names[t - 1]) != 0 ||
+		    buf_append_lit(out, "\":") != 0) {
+			return -1;
+		}
+		if (atype == t) {
+			if (t == 2 && (!d || strcmp(d, "{}") == 0)) {
+				if (buf_append_lit(out, "{\"type\":0}") != 0) return -1;
+			} else if (d) {
+				if (vault_json_append_camel(out, d) != 0) return -1;
+			} else {
+				if (buf_append_lit(out, "{}") != 0) return -1;
+			}
+		} else {
+			if (buf_append_lit(out, "null") != 0) return -1;
+		}
+	}
+
+	return buf_append_lit(out, "}");
+}
+
+// ---- Folder & Send JSON serializers -----------------------------------------------------------
+
+static int build_folder_json(vault_state *st, sqlite3_stmt *stmt, hw_buf *out) {
+	const char *uuid = col_text_or_null(st, stmt, 0);
+	const char *name = col_text_or_null(st, stmt, 1);
+	const char *updated_at = col_text_or_null(st, stmt, 2);
+	char rev_iso[40] = "";
+	if (updated_at) vault_sqlite_to_iso8601(updated_at, rev_iso);
+
+	if (buf_append_lit(out, "{") != 0) return -1;
+	if (vault_json_kv_str(out, "id", uuid ? uuid : "", 0) != 0) return -1;
+	if (vault_json_kv_str(out, "name", name ? name : "", 1) != 0) return -1;
+	if (vault_json_kv_str(out, "revisionDate", rev_iso, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "object", "folder", 1) != 0) return -1;
+	return buf_append_lit(out, "}");
+}
+
+#define SEND_SELECT_COLS                                                                           \
+	"SELECT uuid, atype, name, notes, data, akey, password_hash, max_access_count, access_count, " \
+	"creation_date, revision_date, expiration_date, deletion_date, disabled, hide_email "          \
+	"FROM sends "
+
+static int build_send_json(vault_state *st, sqlite3_stmt *stmt, hw_buf *out) {
+	const char *uuid = col_text_or_null(st, stmt, 0);
+	int atype = st->sql.column_int(stmt, 1);
+	const char *name = col_text_or_null(st, stmt, 2);
+	const char *notes = col_text_or_null(st, stmt, 3);
+	const char *data = col_text_or_null(st, stmt, 4);
+	const char *akey = col_text_or_null(st, stmt, 5);
+	int has_pw = (st->sql.column_type(stmt, 6) != HW_SQLITE_NULL && st->sql.column_bytes(stmt, 6) > 0);
+	int has_max = (st->sql.column_type(stmt, 7) != HW_SQLITE_NULL);
+	int max_access = has_max ? st->sql.column_int(stmt, 7) : 0;
+	int access_count = st->sql.column_int(stmt, 8);
+	const char *rev_at = col_text_or_null(st, stmt, 10);
+	const char *exp_at = col_text_or_null(st, stmt, 11);
+	const char *del_at = col_text_or_null(st, stmt, 12);
+	int disabled = st->sql.column_int(stmt, 13) != 0;
+	int hide_email = (st->sql.column_type(stmt, 14) != HW_SQLITE_NULL && st->sql.column_int(stmt, 14) != 0);
+
+	char access_id[32] = "";
+	if (!uuid || uuid_to_access_id(uuid, access_id) != 0) {
+		snprintf(access_id, sizeof(access_id), "%s", uuid ? uuid : "");
+	}
+	char rev_iso[40] = "";
+	char exp_iso[40] = "";
+	char del_iso[40] = "";
+	if (rev_at) vault_sqlite_to_iso8601(rev_at, rev_iso);
+	if (exp_at && *exp_at) vault_sqlite_to_iso8601(exp_at, exp_iso);
+	if (del_at && *del_at) vault_sqlite_to_iso8601(del_at, del_iso);
+
+	if (buf_append_lit(out, "{") != 0) return -1;
+	if (vault_json_kv_str(out, "id", uuid ? uuid : "", 0) != 0) return -1;
+	if (vault_json_kv_str(out, "accessId", access_id, 1) != 0) return -1;
+	if (vault_json_kv_int(out, "type", atype, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "name", name ? name : "", 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "notes", notes, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "key", akey ? akey : "", 1) != 0) return -1;
+	if (has_max) {
+		if (vault_json_kv_int(out, "maxAccessCount", max_access, 1) != 0) return -1;
+	} else {
+		if (buf_append_lit(out, ",\"maxAccessCount\":null") != 0) return -1;
+	}
+	if (vault_json_kv_int(out, "accessCount", access_count, 1) != 0) return -1;
+	if (vault_json_kv_str(out, "revisionDate", rev_iso, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "expirationDate", exp_iso[0] ? exp_iso : NULL, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "deletionDate", del_iso[0] ? del_iso : NULL, 1) != 0) return -1;
+	if (vault_json_kv_str_or_null(out, "password", has_pw ? "1" : NULL, 1) != 0) return -1;
+	if (vault_json_kv_bool(out, "disabled", disabled, 1) != 0) return -1;
+	if (vault_json_kv_bool(out, "hideEmail", hide_email, 1) != 0) return -1;
+
+	const char *d = (data && *data && strcmp(data, "null") != 0) ? data : NULL;
+	if (buf_append_lit(out, ",\"text\":") != 0) return -1;
+	if (atype == 0 && d) {
+		if (vault_json_append_camel(out, d) != 0) return -1;
+	} else {
+		if (buf_append_lit(out, "null") != 0) return -1;
+	}
+	if (buf_append_lit(out, ",\"file\":") != 0) return -1;
+	if (atype == 1 && d) {
+		if (vault_json_append_camel(out, d) != 0) return -1;
+	} else {
+		if (buf_append_lit(out, "null") != 0) return -1;
+	}
+	if (buf_append_lit(out, ",\"object\":\"send\"}") != 0) return -1;
+	return 0;
+}
+
+// ---- Cipher write helpers (used by create, update, import) ------------------------------------
+
+typedef struct cipher_input {
+	int64_t atype;
+	char name[2048];
+	int has_notes;
+	char notes[8192];
+	int has_folder_id;
+	char folder_id[64];
+	int has_org_id;
+	char org_id[64];
+	int favorite;
+	int64_t reprompt;
+	int has_key;
+	char key[2048];
+	char *fields;
+	char *pw_history;
+	char *data;
+} cipher_input;
+
+static void cipher_input_free(cipher_input *in) {
+	if (!in) return;
+	free(in->fields);
+	free(in->pw_history);
+	free(in->data);
+	memset(in, 0, sizeof(*in));
+}
+
+static int parse_cipher_input(const char *json, size_t len, cipher_input *in) {
+	memset(in, 0, sizeof(*in));
+	if (!json || len == 0) return -1;
+
+	if (vault_json_get_int(json, len, "type", &in->atype) != 0 || in->atype < 1 || in->atype > 5) {
+		in->atype = 1;
+	}
+	if (vault_json_get_str(json, len, "name", in->name, sizeof(in->name)) != 0) {
+		in->name[0] = '\0';
+	}
+	if (vault_json_get_str(json, len, "notes", in->notes, sizeof(in->notes)) == 0 && in->notes[0]) {
+		in->has_notes = 1;
+	}
+	if (vault_json_get_str(json, len, "folderId", in->folder_id, sizeof(in->folder_id)) == 0 && in->folder_id[0]) {
+		in->has_folder_id = 1;
+	}
+	if (vault_json_get_str(json, len, "organizationId", in->org_id, sizeof(in->org_id)) == 0 && in->org_id[0]) {
+		in->has_org_id = 1;
+	}
+	(void)vault_json_get_bool(json, len, "favorite", &in->favorite);
+	(void)vault_json_get_int(json, len, "reprompt", &in->reprompt);
+	if (vault_json_get_str(json, len, "key", in->key, sizeof(in->key)) == 0 && in->key[0]) {
+		in->has_key = 1;
+	}
+
+	size_t flen = 0;
+	in->fields = vault_json_get_raw(json, len, "fields", &flen);
+	if (in->fields && (flen == 0 || strcmp(in->fields, "null") == 0)) {
+		free(in->fields);
+		in->fields = NULL;
+	}
+	size_t plen = 0;
+	in->pw_history = vault_json_get_raw(json, len, "passwordHistory", &plen);
+	if (in->pw_history && (plen == 0 || strcmp(in->pw_history, "null") == 0)) {
+		free(in->pw_history);
+		in->pw_history = NULL;
+	}
+
+	static const char *const type_keys[5] = {"login", "secureNote", "card", "identity", "sshKey"};
+	size_t dlen = 0;
+	in->data = vault_json_get_raw(json, len, type_keys[in->atype - 1], &dlen);
+	if (!in->data || dlen == 0 || strcmp(in->data, "null") == 0) {
+		free(in->data);
+		const char *def = (in->atype == 2) ? "{\"type\":0}" : "{}";
+		in->data = strdup(def);
+		if (!in->data) {
+			cipher_input_free(in);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static void sync_cipher_links_locked(vault_state *st, const char *user_uuid, const char *cipher_uuid,
+                                     const cipher_input *in) {
+	sqlite3_stmt *stmt = NULL;
+	if (in->favorite) {
+		if (st->sql.prepare_v2(st->db, "INSERT OR IGNORE INTO favorites (user_uuid, cipher_uuid) VALUES (?1, ?2)", -1,
+		                       &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, cipher_uuid, -1, HW_SQLITE_TRANSIENT);
+			(void)st->sql.step(stmt);
+			st->sql.finalize(stmt);
+		}
+	} else {
+		if (st->sql.prepare_v2(st->db, "DELETE FROM favorites WHERE user_uuid = ?1 AND cipher_uuid = ?2", -1, &stmt,
+		                       NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, cipher_uuid, -1, HW_SQLITE_TRANSIENT);
+			(void)st->sql.step(stmt);
+			st->sql.finalize(stmt);
+		}
+	}
+
+	stmt = NULL;
+	if (st->sql.prepare_v2(st->db,
+	                       "DELETE FROM folders_ciphers WHERE cipher_uuid = ?1 AND "
+	                       "folder_uuid IN (SELECT uuid FROM folders WHERE user_uuid = ?2)",
+	                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, cipher_uuid, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
+		(void)st->sql.step(stmt);
+		st->sql.finalize(stmt);
+	}
+	if (in->has_folder_id) {
+		stmt = NULL;
+		if (st->sql.prepare_v2(st->db,
+		                       "INSERT OR IGNORE INTO folders_ciphers (cipher_uuid, folder_uuid) "
+		                       "SELECT ?1, uuid FROM folders WHERE uuid = ?2 AND user_uuid = ?3",
+		                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, cipher_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, in->folder_id, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, user_uuid, -1, HW_SQLITE_TRANSIENT);
+			(void)st->sql.step(stmt);
+			st->sql.finalize(stmt);
+		}
+	}
+}
+
+static int insert_cipher_locked(vault_state *st, const char *user_uuid, const cipher_input *in, const char *now_sql,
+                                char uuid_out[37]) {
+	vault_uuid_v4(uuid_out);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql =
+	    "INSERT INTO ciphers (uuid, created_at, updated_at, user_uuid, organization_uuid, atype, name, notes, fields, "
+	    "data, password_history, deleted_at, reprompt, key) "
+	    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13)";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) != HW_SQLITE_OK) return -1;
+
+	st->sql.bind_text(stmt, 1, uuid_out, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 2, now_sql, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 3, now_sql, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 4, user_uuid, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_null(stmt, 5);
+	st->sql.bind_int(stmt, 6, (int)in->atype);
+	st->sql.bind_text(stmt, 7, in->name, -1, HW_SQLITE_TRANSIENT);
+	if (in->has_notes) {
+		st->sql.bind_text(stmt, 8, in->notes, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 8);
+	}
+	if (in->fields) {
+		st->sql.bind_text(stmt, 9, in->fields, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 9);
+	}
+	st->sql.bind_text(stmt, 10, in->data ? in->data : "{}", -1, HW_SQLITE_TRANSIENT);
+	if (in->pw_history) {
+		st->sql.bind_text(stmt, 11, in->pw_history, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 11);
+	}
+	st->sql.bind_int(stmt, 12, (int)in->reprompt);
+	if (in->has_key) {
+		st->sql.bind_text(stmt, 13, in->key, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 13);
+	}
+
+	int rc = st->sql.step(stmt);
+	st->sql.finalize(stmt);
+	if (rc != HW_SQLITE_DONE) return -1;
+
+	sync_cipher_links_locked(st, user_uuid, uuid_out, in);
+	return 0;
+}
+
+static int fetch_single_cipher_json_locked(vault_state *st, const char *user_uuid, const char *cipher_uuid,
+                                           hw_buf *out) {
+	sqlite3_stmt *stmt = NULL;
+	if (prepare_cipher_select_locked(st, "WHERE c.uuid = ?2 AND c.user_uuid = ?1", &stmt) != 0) return -1;
+	st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 2, cipher_uuid, -1, HW_SQLITE_TRANSIENT);
+	int rc = st->sql.step(stmt);
+	if (rc != HW_SQLITE_ROW) {
+		st->sql.finalize(stmt);
+		return 0; // not found
+	}
+	int brc = vault_build_cipher_json(st, stmt, user_uuid, out);
+	st->sql.finalize(stmt);
+	return brc == 0 ? 1 : -1;
+}
+
+// ---- GET /api/sync ----------------------------------------------------------------------------
+
+static int handle_sync(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                       const vault_claims *claims) {
+	int exclude_domains = query_has_true(req->query, "excludeDomains");
+
+	hw_buf profile_buf;
+	hw_buf_init(&profile_buf);
+	if (vault_build_profile_json(st, claims->user_uuid, &profile_buf) != 0) {
+		hw_buf_free(&profile_buf);
+		return vault_resp_err(resp, 404, "User not found") == 0 ? 1 : -1;
+	}
+
+	hw_buf dec_buf;
+	hw_buf_init(&dec_buf);
+	if (vault_build_user_decryption_json(st, claims->user_uuid, &dec_buf) != 0) {
+		hw_buf_free(&profile_buf);
+		hw_buf_free(&dec_buf);
+		return -1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{\"profile\":") != 0 ||
+	    hw_buf_append(&out, hw_buf_head(&profile_buf), hw_buf_avail(&profile_buf)) != 0) {
+		goto fail;
+	}
+	hw_buf_free(&profile_buf);
+
+	pthread_mutex_lock(&st->db_mu);
+
+	// Folders
+	if (buf_append_lit(&out, ",\"folders\":[") != 0) goto fail_locked;
+	{
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db,
+		                       "SELECT uuid, name, updated_at FROM folders WHERE user_uuid = ?1 ORDER BY created_at",
+		                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			int first = 1;
+			while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				if (!first && buf_append_lit(&out, ",") != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+				first = 0;
+				if (build_folder_json(st, stmt, &out) != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+			}
+			st->sql.finalize(stmt);
+		}
+	}
+	if (buf_append_lit(&out, "],\"collections\":[],\"policies\":[],\"policiesNew\":[],\"ciphers\":[") != 0) {
+		goto fail_locked;
+	}
+
+	// Ciphers
+	{
+		sqlite3_stmt *stmt = NULL;
+		if (prepare_cipher_select_locked(st, "WHERE c.user_uuid = ?1 ORDER BY c.created_at", &stmt) == 0) {
+			st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			int first = 1;
+			while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				if (!first && buf_append_lit(&out, ",") != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+				first = 0;
+				if (vault_build_cipher_json(st, stmt, claims->user_uuid, &out) != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+			}
+			st->sql.finalize(stmt);
+		}
+	}
+	if (buf_append_lit(&out, "],\"domains\":") != 0) goto fail_locked;
+
+	// Domains
+	if (exclude_domains) {
+		if (buf_append_lit(&out, "null") != 0) goto fail_locked;
+	} else {
+		sqlite3_stmt *stmt = NULL;
+		const char *equiv = "[]";
+		if (st->sql.prepare_v2(st->db, "SELECT equivalent_domains FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				const char *v = col_text_or_null(st, stmt, 0);
+				if (v && v[0] == '[') equiv = v;
+			}
+		}
+		int ok = (buf_append_lit(&out, "{\"equivalentDomains\":") == 0 && buf_append_lit(&out, equiv) == 0 &&
+		          buf_append_lit(&out, ",\"globalEquivalentDomains\":[],\"object\":\"domains\"}") == 0);
+		if (stmt) st->sql.finalize(stmt);
+		if (!ok) goto fail_locked;
+	}
+
+	// Sends
+	if (buf_append_lit(&out, ",\"sends\":[") != 0) goto fail_locked;
+	{
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, SEND_SELECT_COLS "WHERE user_uuid = ?1 ORDER BY creation_date", -1, &stmt,
+		                       NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			int first = 1;
+			while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				if (!first && buf_append_lit(&out, ",") != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+				first = 0;
+				if (build_send_json(st, stmt, &out) != 0) {
+					st->sql.finalize(stmt);
+					goto fail_locked;
+				}
+			}
+			st->sql.finalize(stmt);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (buf_append_lit(&out, "],\"userDecryption\":") != 0 ||
+	    hw_buf_append(&out, hw_buf_head(&dec_buf), hw_buf_avail(&dec_buf)) != 0 ||
+	    buf_append_lit(&out, ",\"object\":\"sync\"}") != 0) {
+		goto fail;
+	}
+	hw_buf_free(&dec_buf);
+
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+
+fail_locked:
+	pthread_mutex_unlock(&st->db_mu);
+fail:
+	hw_buf_free(&profile_buf);
+	hw_buf_free(&dec_buf);
+	hw_buf_free(&out);
+	return -1;
+}
+
+// ---- Ciphers CRUD & Import --------------------------------------------------------------------
+
+static int handle_ciphers_list(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims) {
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{\"data\":[") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (prepare_cipher_select_locked(st, "WHERE c.user_uuid = ?1 ORDER BY c.created_at", &stmt) == 0) {
+		st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		int first = 1;
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			if (!first && buf_append_lit(&out, ",") != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+			first = 0;
+			if (vault_build_cipher_json(st, stmt, claims->user_uuid, &out) != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (buf_append_lit(&out, "],\"object\":\"list\",\"continuationToken\":null}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_cipher_get(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                             const char *cipher_id) {
+	hw_buf out;
+	hw_buf_init(&out);
+	pthread_mutex_lock(&st->db_mu);
+	int r = fetch_single_cipher_json_locked(st, claims->user_uuid, cipher_id, &out);
+	pthread_mutex_unlock(&st->db_mu);
+	if (r < 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	if (r == 0) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_cipher_create(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                const vault_claims *claims, int wrapped) {
+	const char *body = (const char *)req->body;
+	size_t blen = req->body_len;
+	char *inner = NULL;
+	if (wrapped && body && blen > 0) {
+		size_t ilen = 0;
+		inner = vault_json_get_raw(body, blen, "cipher", &ilen);
+		if (inner && ilen > 0 && inner[0] == '{') {
+			body = inner;
+			blen = ilen;
+		}
+	}
+
+	cipher_input in;
+	if (parse_cipher_input(body, blen, &in) != 0) {
+		free(inner);
+		return vault_resp_err(resp, 400, "Invalid cipher payload") == 0 ? 1 : -1;
+	}
+	free(inner);
+	if (in.has_org_id) {
+		cipher_input_free(&in);
+		return vault_resp_err(resp, 400, "Organization ciphers are not supported") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	char new_uuid[37];
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&st->db_mu);
+	int irc = -1;
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		irc = insert_cipher_locked(st, claims->user_uuid, &in, now_sql, new_uuid);
+		if (irc == 0) {
+			touch_user_updated_locked(st, claims->user_uuid, now_sql);
+			irc = (fetch_single_cipher_json_locked(st, claims->user_uuid, new_uuid, &out) == 1) ? 0 : -1;
+		}
+		if (irc == 0 && st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) {
+			irc = -1;
+		}
+		if (irc != 0) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	cipher_input_free(&in);
+
+	if (irc != 0) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 500, "Failed to save cipher") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 1, new_uuid);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_cipher_update(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                const vault_claims *claims, const char *cipher_id) {
+	cipher_input in;
+	if (parse_cipher_input((const char *)req->body, req->body_len, &in) != 0) {
+		return vault_resp_err(resp, 400, "Invalid cipher payload") == 0 ? 1 : -1;
+	}
+	if (in.has_org_id) {
+		cipher_input_free(&in);
+		return vault_resp_err(resp, 400, "Organization ciphers are not supported") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		cipher_input_free(&in);
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
+	}
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "UPDATE ciphers SET updated_at = ?1, organization_uuid = ?2, atype = ?3, name = ?4, notes = ?5, "
+	                  "fields = ?6, data = ?7, password_history = ?8, reprompt = ?9, key = ?10 "
+	                  "WHERE uuid = ?11 AND user_uuid = ?12";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) != HW_SQLITE_OK) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		pthread_mutex_unlock(&st->db_mu);
+		cipher_input_free(&in);
+		hw_buf_free(&out);
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_null(stmt, 2);
+	st->sql.bind_int(stmt, 3, (int)in.atype);
+	st->sql.bind_text(stmt, 4, in.name, -1, HW_SQLITE_TRANSIENT);
+	if (in.has_notes) {
+		st->sql.bind_text(stmt, 5, in.notes, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 5);
+	}
+	if (in.fields) {
+		st->sql.bind_text(stmt, 6, in.fields, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 6);
+	}
+	st->sql.bind_text(stmt, 7, in.data ? in.data : "{}", -1, HW_SQLITE_TRANSIENT);
+	if (in.pw_history) {
+		st->sql.bind_text(stmt, 8, in.pw_history, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 8);
+	}
+	st->sql.bind_int(stmt, 9, (int)in.reprompt);
+	if (in.has_key) {
+		st->sql.bind_text(stmt, 10, in.key, -1, HW_SQLITE_TRANSIENT);
+	} else {
+		st->sql.bind_null(stmt, 10);
+	}
+	st->sql.bind_text(stmt, 11, cipher_id, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 12, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+
+	int rc = st->sql.step(stmt);
+	int changed = st->sql.changes(st->db);
+	st->sql.finalize(stmt);
+
+	if (rc != HW_SQLITE_DONE || changed == 0) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		pthread_mutex_unlock(&st->db_mu);
+		cipher_input_free(&in);
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
+
+	sync_cipher_links_locked(st, claims->user_uuid, cipher_id, &in);
+	touch_user_updated_locked(st, claims->user_uuid, now_sql);
+	int fr = fetch_single_cipher_json_locked(st, claims->user_uuid, cipher_id, &out);
+	if (fr == 1 && st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		fr = -1;
+	}
+	if (fr != 1) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	cipher_input_free(&in);
+
+	if (fr != 1) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 0, cipher_id);
+	int r = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return r == 0 ? 1 : -1;
+}
+
+static int handle_cipher_soft_delete(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                                     const char *cipher_id) {
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db,
+	                       "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3", -1,
+	                       &stmt, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+	int rc = st->sql.step(stmt);
+	int changed = st->sql.changes(st->db);
+	st->sql.finalize(stmt);
+	if (rc == HW_SQLITE_DONE && changed > 0) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (rc != HW_SQLITE_DONE || changed == 0) {
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 0, cipher_id);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static void exec_delete_by_cipher_locked(vault_state *st, const char *sql, const char *cipher_id) {
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
+		(void)st->sql.step(stmt);
+		st->sql.finalize(stmt);
+	}
+}
+
+static int handle_cipher_hard_delete(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                                     const char *cipher_id) {
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
+	}
+	// Verify ownership before removing dependent rows.
+	sqlite3_stmt *chk = NULL;
+	int owned = 0;
+	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		owned = (st->sql.step(chk) == HW_SQLITE_ROW);
+		st->sql.finalize(chk);
+	}
+	if (!owned) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		pthread_mutex_unlock(&st->db_mu);
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
+
+	exec_delete_by_cipher_locked(st, "DELETE FROM favorites WHERE cipher_uuid = ?1", cipher_id);
+	exec_delete_by_cipher_locked(st, "DELETE FROM folders_ciphers WHERE cipher_uuid = ?1", cipher_id);
+	exec_delete_by_cipher_locked(st, "DELETE FROM archives WHERE cipher_uuid = ?1", cipher_id);
+	exec_delete_by_cipher_locked(st, "DELETE FROM attachments WHERE cipher_uuid = ?1", cipher_id);
+
+	int tx_ok = 0;
+	sqlite3_stmt *del = NULL;
+	if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &del, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(del, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(del, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(del) == HW_SQLITE_DONE) tx_ok = 1;
+		st->sql.finalize(del);
+	}
+	if (tx_ok) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+	}
+	if (!tx_ok) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete cipher") == 0 ? 1 : -1;
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 2, cipher_id);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_cipher_restore(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                                 const char *cipher_id) {
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db,
+	                       "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3",
+	                       -1, &stmt, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		hw_buf_free(&out);
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+	int rc = st->sql.step(stmt);
+	int changed = st->sql.changes(st->db);
+	st->sql.finalize(stmt);
+
+	int fr = 0;
+	if (rc == HW_SQLITE_DONE && changed > 0) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		fr = fetch_single_cipher_json_locked(st, claims->user_uuid, cipher_id, &out);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (rc != HW_SQLITE_DONE || changed == 0 || fr != 1) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 0, cipher_id);
+	int r = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return r == 0 ? 1 : -1;
+}
+
+#define VAULT_IMPORT_MAX_ITEMS 10000u
+
+typedef struct uuid_list {
+	char (*items)[37];
+	size_t count;
+	size_t cap;
+} uuid_list;
+
+static int uuid_list_push(uuid_list *l, const char uuid[37]) {
+	if (l->count >= l->cap) {
+		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
+		size_t ncap = l->cap ? l->cap * 2 : 16;
+		char(*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
+		if (!ni) return -1;
+		l->items = ni;
+		l->cap = ncap;
+	}
+	memcpy(l->items[l->count++], uuid, 37);
+	return 0;
+}
+
+typedef struct id_list {
+	char (*items)[64];
+	size_t count;
+	size_t cap;
+} id_list;
+
+static int id_list_push(id_list *l, const char *id, size_t len) {
+	if (len == 0 || len >= 64) return -1;
+	if (l->count >= l->cap) {
+		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
+		size_t ncap = l->cap ? l->cap * 2 : 16;
+		char(*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
+		if (!ni) return -1;
+		l->items = ni;
+		l->cap = ncap;
+	}
+	memcpy(l->items[l->count], id, len);
+	l->items[l->count][len] = '\0';
+	l->count++;
+	return 0;
+}
+
+static int parse_bulk_ids(const hw_app_http_req *req, id_list *out) {
+	memset(out, 0, sizeof(*out));
+	const char *body = (const char *)req->body;
+	size_t blen = req->body_len;
+	if (!body || blen == 0) return -1;
+
+	size_t ids_len = 0;
+	char *ids_raw = vault_json_get_raw(body, blen, "ids", &ids_len);
+	if (!ids_raw || ids_len < 2 || ids_raw[0] != '[') {
+		free(ids_raw);
+		return -1;
+	}
+
+	const char *p = ids_raw + 1;
+	const char *end = ids_raw + ids_len;
+	const char *elem = NULL;
+	size_t elen = 0;
+	while (json_array_next(&p, end, &elem, &elen)) {
+		if (out->count >= VAULT_IMPORT_MAX_ITEMS) {
+			free(ids_raw);
+			free(out->items);
+			memset(out, 0, sizeof(*out));
+			return -1;
+		}
+		if (elen < 2 || elem[0] != '"' || elem[elen - 1] != '"' || !valid_id_segment(elem + 1, elen - 2)) {
+			free(ids_raw);
+			free(out->items);
+			memset(out, 0, sizeof(*out));
+			return -1;
+		}
+		if (id_list_push(out, elem + 1, elen - 2) != 0) {
+			free(ids_raw);
+			free(out->items);
+			memset(out, 0, sizeof(*out));
+			return -1;
+		}
+	}
+	free(ids_raw);
+	return 0;
+}
+
+static int handle_ciphers_bulk_soft_delete(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                           const vault_claims *claims) {
+	id_list ids;
+	if (parse_bulk_ids(req, &ids) != 0) {
+		return vault_resp_err(resp, 400, "Invalid cipher ids") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	int tx_ok = 1;
+	int any_changed = 0;
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		tx_ok = 0;
+	} else {
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db,
+		                       "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3",
+		                       -1, &stmt, NULL) != HW_SQLITE_OK) {
+			tx_ok = 0;
+		} else {
+			for (size_t i = 0; i < ids.count; i++) {
+				st->sql.reset(stmt);
+				st->sql.clear_bindings(stmt);
+				st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, ids.items[i], -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) {
+					tx_ok = 0;
+					break;
+				}
+				if (st->sql.changes(st->db) > 0) any_changed = 1;
+			}
+			st->sql.finalize(stmt);
+		}
+		if (tx_ok) {
+			if (any_changed) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+			if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+		}
+		if (!tx_ok) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	free(ids.items);
+
+	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
+	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 4, NULL);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_ciphers_bulk_hard_delete(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                           const vault_claims *claims) {
+	id_list ids;
+	if (parse_bulk_ids(req, &ids) != 0) {
+		return vault_resp_err(resp, 400, "Invalid cipher ids") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	int tx_ok = 1;
+	int any_changed = 0;
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		tx_ok = 0;
+	} else {
+		for (size_t i = 0; i < ids.count; i++) {
+			sqlite3_stmt *chk = NULL;
+			int owned = 0;
+			if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk,
+			                       NULL) != HW_SQLITE_OK) {
+				tx_ok = 0;
+				break;
+			}
+			st->sql.bind_text(chk, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
+			st->sql.finalize(chk);
+			if (!owned) continue;
+
+			exec_delete_by_cipher_locked(st, "DELETE FROM favorites WHERE cipher_uuid = ?1", ids.items[i]);
+			exec_delete_by_cipher_locked(st, "DELETE FROM folders_ciphers WHERE cipher_uuid = ?1", ids.items[i]);
+			exec_delete_by_cipher_locked(st, "DELETE FROM archives WHERE cipher_uuid = ?1", ids.items[i]);
+			exec_delete_by_cipher_locked(st, "DELETE FROM attachments WHERE cipher_uuid = ?1", ids.items[i]);
+
+			sqlite3_stmt *del = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &del, NULL) !=
+			    HW_SQLITE_OK) {
+				tx_ok = 0;
+				break;
+			}
+			st->sql.bind_text(del, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(del, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(del) != HW_SQLITE_DONE) {
+				st->sql.finalize(del);
+				tx_ok = 0;
+				break;
+			}
+			if (st->sql.changes(st->db) > 0) any_changed = 1;
+			st->sql.finalize(del);
+		}
+		if (tx_ok) {
+			if (any_changed) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+			if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+		}
+		if (!tx_ok) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	free(ids.items);
+
+	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
+	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 4, NULL);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_ciphers_bulk_restore(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                       const vault_claims *claims) {
+	id_list ids;
+	if (parse_bulk_ids(req, &ids) != 0) {
+		return vault_resp_err(resp, 400, "Invalid cipher ids") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{\"data\":[") != 0) {
+		hw_buf_free(&out);
+		free(ids.items);
+		return -1;
+	}
+
+	int tx_ok = 1;
+	int any_changed = 0;
+	int first = 1;
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		tx_ok = 0;
+	} else {
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(
+		        st->db, "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3", -1,
+		        &stmt, NULL) != HW_SQLITE_OK) {
+			tx_ok = 0;
+		} else {
+			for (size_t i = 0; i < ids.count; i++) {
+				st->sql.reset(stmt);
+				st->sql.clear_bindings(stmt);
+				st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, ids.items[i], -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) {
+					tx_ok = 0;
+					break;
+				}
+				if (st->sql.changes(st->db) > 0) {
+					any_changed = 1;
+					if (!first && buf_append_lit(&out, ",") != 0) {
+						tx_ok = 0;
+						break;
+					}
+					first = 0;
+					if (fetch_single_cipher_json_locked(st, claims->user_uuid, ids.items[i], &out) != 1) {
+						tx_ok = 0;
+						break;
+					}
+				}
+			}
+			st->sql.finalize(stmt);
+		}
+		if (tx_ok) {
+			if (any_changed) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+			if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+		}
+		if (!tx_ok) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	free(ids.items);
+
+	if (!tx_ok || buf_append_lit(&out, "],\"object\":\"list\",\"continuationToken\":null}") != 0) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 500, "Failed to restore ciphers") == 0 ? 1 : -1;
+	}
+	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 4, NULL);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                 const vault_claims *claims) {
+	const char *body = (const char *)req->body;
+	size_t blen = req->body_len;
+	if (!body || blen == 0) {
+		return vault_resp_err(resp, 400, "Empty import body") == 0 ? 1 : -1;
+	}
+
+	size_t folders_len = 0;
+	char *folders_raw = vault_json_get_raw(body, blen, "folders", &folders_len);
+	size_t ciphers_len = 0;
+	char *ciphers_raw = vault_json_get_raw(body, blen, "ciphers", &ciphers_len);
+	size_t rels_len = 0;
+	char *rels_raw = vault_json_get_raw(body, blen, "folderRelationships", &rels_len);
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+
+	uuid_list folder_ids = {NULL, 0, 0};
+	uuid_list cipher_ids = {NULL, 0, 0};
+	int tx_ok = 1;
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		free(folders_raw);
+		free(ciphers_raw);
+		free(rels_raw);
+		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
+	}
+
+	// 1. Import folders
+	if (folders_raw && folders_len >= 2 && folders_raw[0] == '[') {
+		const char *p = folders_raw + 1;
+		const char *end = folders_raw + folders_len;
+		const char *elem = NULL;
+		size_t elen = 0;
+		while (tx_ok && json_array_next(&p, end, &elem, &elen)) {
+			if (folder_ids.count >= VAULT_IMPORT_MAX_ITEMS) {
+				tx_ok = 0;
+				break;
+			}
+			char fname[2048] = "";
+			if (vault_json_get_str(elem, elen, "name", fname, sizeof(fname)) != 0) {
+				tx_ok = 0;
+				break;
+			}
+			char fuuid[37];
+			vault_uuid_v4(fuuid);
+			sqlite3_stmt *stmt = NULL;
+			if (st->sql.prepare_v2(
+			        st->db,
+			        "INSERT INTO folders (uuid, created_at, updated_at, user_uuid, name) VALUES (?1, ?2, ?3, ?4, ?5)",
+			        -1, &stmt, NULL) != HW_SQLITE_OK) {
+				tx_ok = 0;
+				break;
+			}
+			st->sql.bind_text(stmt, 1, fuuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, now_sql, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, now_sql, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 4, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 5, fname, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) tx_ok = 0;
+			st->sql.finalize(stmt);
+			if (tx_ok && uuid_list_push(&folder_ids, fuuid) != 0) tx_ok = 0;
+		}
+	}
+
+	// 2. Import ciphers
+	if (tx_ok && ciphers_raw && ciphers_len >= 2 && ciphers_raw[0] == '[') {
+		const char *p = ciphers_raw + 1;
+		const char *end = ciphers_raw + ciphers_len;
+		const char *elem = NULL;
+		size_t elen = 0;
+		while (tx_ok && json_array_next(&p, end, &elem, &elen)) {
+			if (cipher_ids.count >= VAULT_IMPORT_MAX_ITEMS) {
+				tx_ok = 0;
+				break;
+			}
+			cipher_input in;
+			if (parse_cipher_input(elem, elen, &in) != 0) {
+				tx_ok = 0;
+				break;
+			}
+			char cuuid[37];
+			if (insert_cipher_locked(st, claims->user_uuid, &in, now_sql, cuuid) != 0) {
+				tx_ok = 0;
+			}
+			cipher_input_free(&in);
+			if (tx_ok && uuid_list_push(&cipher_ids, cuuid) != 0) tx_ok = 0;
+		}
+	}
+
+	// 3. Apply folderRelationships: [{"key": cipher_idx, "value": folder_idx}, ...]
+	if (tx_ok && rels_raw && rels_len >= 2 && rels_raw[0] == '[') {
+		const char *p = rels_raw + 1;
+		const char *end = rels_raw + rels_len;
+		const char *elem = NULL;
+		size_t elen = 0;
+		while (tx_ok && json_array_next(&p, end, &elem, &elen)) {
+			int64_t cidx = -1;
+			int64_t fidx = -1;
+			if (vault_json_get_int(elem, elen, "key", &cidx) == 0 &&
+			    vault_json_get_int(elem, elen, "value", &fidx) == 0 && cidx >= 0 && (size_t)cidx < cipher_ids.count &&
+			    fidx >= 0 && (size_t)fidx < folder_ids.count) {
+				sqlite3_stmt *stmt = NULL;
+				if (st->sql.prepare_v2(
+				        st->db, "INSERT OR IGNORE INTO folders_ciphers (cipher_uuid, folder_uuid) VALUES (?1, ?2)", -1,
+				        &stmt, NULL) != HW_SQLITE_OK) {
+					tx_ok = 0;
+					break;
+				}
+				st->sql.bind_text(stmt, 1, cipher_ids.items[cidx], -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, folder_ids.items[fidx], -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) tx_ok = 0;
+				st->sql.finalize(stmt);
+				if (!tx_ok) break;
+			}
+		}
+	}
+
+	if (tx_ok) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+	}
+	if (!tx_ok) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	free(folder_ids.items);
+	free(cipher_ids.items);
+	free(folders_raw);
+	free(ciphers_raw);
+	free(rels_raw);
+
+	if (!tx_ok) {
+		return vault_resp_err(resp, 500, "Import failed") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 5, NULL);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+// ---- Folders CRUD -----------------------------------------------------------------------------
+
+static int handle_folders_list(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims) {
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{\"data\":[") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db,
+	                       "SELECT uuid, name, updated_at FROM folders WHERE user_uuid = ?1 ORDER BY created_at", -1,
+	                       &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		int first = 1;
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			if (!first && buf_append_lit(&out, ",") != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+			first = 0;
+			if (build_folder_json(st, stmt, &out) != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (buf_append_lit(&out, "],\"object\":\"list\",\"continuationToken\":null}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_folder_get(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                             const char *folder_id) {
+	hw_buf out;
+	hw_buf_init(&out);
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	int found = 0;
+	if (st->sql.prepare_v2(st->db, "SELECT uuid, name, updated_at FROM folders WHERE uuid = ?1 AND user_uuid = ?2", -1,
+	                       &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, folder_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			if (build_folder_json(st, stmt, &out) == 0) found = 1;
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!found) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Folder not found") == 0 ? 1 : -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_folder_create(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                const vault_claims *claims) {
+	char name[2048] = "";
+	if (!req->body || vault_json_get_str((const char *)req->body, req->body_len, "name", name, sizeof(name)) != 0 ||
+	    !name[0]) {
+		return vault_resp_err(resp, 400, "Folder name is required") == 0 ? 1 : -1;
+	}
+
+	char fuuid[37];
+	vault_uuid_v4(fuuid);
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	char rev_iso[40];
+	vault_sqlite_to_iso8601(now_sql, rev_iso);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	int ok = 0;
+	if (st->sql.prepare_v2(
+	        st->db, "INSERT INTO folders (uuid, created_at, updated_at, user_uuid, name) VALUES (?1, ?2, ?3, ?4, ?5)",
+	        -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, fuuid, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, now_sql, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 3, now_sql, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 4, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 5, name, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) ok = 1;
+		st->sql.finalize(stmt);
+	}
+	if (ok) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) return vault_resp_err(resp, 500, "Failed to create folder") == 0 ? 1 : -1;
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{") != 0 || vault_json_kv_str(&out, "id", fuuid, 0) != 0 ||
+	    vault_json_kv_str(&out, "name", name, 1) != 0 || vault_json_kv_str(&out, "revisionDate", rev_iso, 1) != 0 ||
+	    vault_json_kv_str(&out, "object", "folder", 1) != 0 || buf_append_lit(&out, "}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 7, fuuid);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_folder_update(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                const vault_claims *claims, const char *folder_id) {
+	char name[2048] = "";
+	if (!req->body || vault_json_get_str((const char *)req->body, req->body_len, "name", name, sizeof(name)) != 0 ||
+	    !name[0]) {
+		return vault_resp_err(resp, 400, "Folder name is required") == 0 ? 1 : -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	char rev_iso[40];
+	vault_sqlite_to_iso8601(now_sql, rev_iso);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	int changed = 0;
+	if (st->sql.prepare_v2(st->db, "UPDATE folders SET name = ?1, updated_at = ?2 WHERE uuid = ?3 AND user_uuid = ?4",
+	                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, name, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, now_sql, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 3, folder_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 4, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) changed = st->sql.changes(st->db);
+		st->sql.finalize(stmt);
+	}
+	if (changed > 0) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (changed == 0) return vault_resp_err(resp, 404, "Folder not found") == 0 ? 1 : -1;
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{") != 0 || vault_json_kv_str(&out, "id", folder_id, 0) != 0 ||
+	    vault_json_kv_str(&out, "name", name, 1) != 0 || vault_json_kv_str(&out, "revisionDate", rev_iso, 1) != 0 ||
+	    vault_json_kv_str(&out, "object", "folder", 1) != 0 || buf_append_lit(&out, "}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 8, folder_id);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_folder_delete(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                                const char *folder_id) {
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
+	}
+
+	sqlite3_stmt *chk = NULL;
+	int owned = 0;
+	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM folders WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(chk, 1, folder_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		owned = (st->sql.step(chk) == HW_SQLITE_ROW);
+		st->sql.finalize(chk);
+	}
+	if (!owned) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		pthread_mutex_unlock(&st->db_mu);
+		return vault_resp_err(resp, 404, "Folder not found") == 0 ? 1 : -1;
+	}
+
+	int tx_ok = 0;
+	sqlite3_stmt *fc = NULL;
+	if (st->sql.prepare_v2(st->db, "DELETE FROM folders_ciphers WHERE folder_uuid = ?1", -1, &fc, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(fc, 1, folder_id, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(fc) == HW_SQLITE_DONE) tx_ok = 1;
+		st->sql.finalize(fc);
+	}
+
+	int changed = 0;
+	if (tx_ok) {
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "DELETE FROM folders WHERE uuid = ?1 AND user_uuid = ?2", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, folder_id, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_DONE) {
+				changed = st->sql.changes(st->db);
+			} else {
+				tx_ok = 0;
+			}
+			st->sql.finalize(stmt);
+		} else {
+			tx_ok = 0;
+		}
+	}
+
+	if (tx_ok && changed > 0) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) tx_ok = 0;
+	}
+	if (!tx_ok || changed == 0) {
+		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete folder") == 0 ? 1 : -1;
+	if (changed == 0) return vault_resp_err(resp, 404, "Folder not found") == 0 ? 1 : -1;
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 3, folder_id);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+// ---- Sends CRUD & Public Access ---------------------------------------------------------------
+
+static int handle_sends_list(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims) {
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_append_lit(&out, "{\"data\":[") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, SEND_SELECT_COLS "WHERE user_uuid = ?1 ORDER BY creation_date", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		int first = 1;
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			if (!first && buf_append_lit(&out, ",") != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+			first = 0;
+			if (build_send_json(st, stmt, &out) != 0) {
+				st->sql.finalize(stmt);
+				pthread_mutex_unlock(&st->db_mu);
+				hw_buf_free(&out);
+				return -1;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (buf_append_lit(&out, "],\"object\":\"list\",\"continuationToken\":null}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int fetch_single_send_json_locked(vault_state *st, const char *user_uuid, const char *send_id, hw_buf *out) {
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, SEND_SELECT_COLS "WHERE uuid = ?1 AND user_uuid = ?2", -1, &stmt, NULL) !=
+	    HW_SQLITE_OK) {
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, send_id, -1, HW_SQLITE_TRANSIENT);
+	st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
+	int rc = st->sql.step(stmt);
+	if (rc != HW_SQLITE_ROW) {
+		st->sql.finalize(stmt);
+		return 0;
+	}
+	int brc = build_send_json(st, stmt, out);
+	st->sql.finalize(stmt);
+	return brc == 0 ? 1 : -1;
+}
+
+static int handle_send_get(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims, const char *send_id) {
+	hw_buf out;
+	hw_buf_init(&out);
+	pthread_mutex_lock(&st->db_mu);
+	int r = fetch_single_send_json_locked(st, claims->user_uuid, send_id, &out);
+	pthread_mutex_unlock(&st->db_mu);
+	if (r < 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	if (r == 0) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Send not found") == 0 ? 1 : -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_send_create(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                              const vault_claims *claims) {
+	const char *body = (const char *)req->body;
+	size_t blen = req->body_len;
+	if (!body || blen == 0) return vault_resp_err(resp, 400, "Empty send body") == 0 ? 1 : -1;
+
+	int64_t atype = 0;
+	(void)vault_json_get_int(body, blen, "type", &atype);
+	char name[2048] = "";
+	(void)vault_json_get_str(body, blen, "name", name, sizeof(name));
+	char notes[4096] = "";
+	int has_notes = (vault_json_get_str(body, blen, "notes", notes, sizeof(notes)) == 0 && notes[0]);
+	char akey[2048] = "";
+	(void)vault_json_get_str(body, blen, "key", akey, sizeof(akey));
+
+	char pw[512] = "";
+	int has_pw = (vault_json_get_str(body, blen, "password", pw, sizeof(pw)) == 0 && pw[0]);
+	uint8_t pw_salt[32];
+	uint8_t pw_hash[32];
+	uint32_t pw_iter = 100000;
+	if (has_pw) {
+		if (vault_random_bytes(pw_salt, sizeof(pw_salt)) != 0) {
+			return vault_resp_err(resp, 500, "Failed to generate password salt") == 0 ? 1 : -1;
+		}
+		if (vault_pbkdf2_sha256(pw, strlen(pw), pw_salt, sizeof(pw_salt), pw_iter, pw_hash) != 0) {
+			return vault_resp_err(resp, 500, "Failed to hash send password") == 0 ? 1 : -1;
+		}
+	}
+
+	int64_t max_access = 0;
+	int has_max = (vault_json_get_int(body, blen, "maxAccessCount", &max_access) == 0 && max_access > 0);
+	int disabled = 0;
+	(void)vault_json_get_bool(body, blen, "disabled", &disabled);
+	int hide_email = 0;
+	(void)vault_json_get_bool(body, blen, "hideEmail", &hide_email);
+
+	char exp_iso[64] = "";
+	char exp_sql[32] = "";
+	if (vault_json_get_str(body, blen, "expirationDate", exp_iso, sizeof(exp_iso)) == 0 && exp_iso[0]) {
+		iso8601_to_sqlite(exp_iso, exp_sql);
+	}
+	char del_iso[64] = "";
+	char del_sql[32] = "";
+	if (vault_json_get_str(body, blen, "deletionDate", del_iso, sizeof(del_iso)) == 0 && del_iso[0]) {
+		iso8601_to_sqlite(del_iso, del_sql);
+	}
+
+	size_t dlen = 0;
+	char *data = vault_json_get_raw(body, blen, (atype == 1) ? "file" : "text", &dlen);
+	if (!data || dlen == 0 || strcmp(data, "null") == 0) {
+		free(data);
+		data = strdup("{}");
+		if (!data) return -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	if (!del_sql[0]) {
+		// Default deletionDate: 7 days from now.
+		time_t t = time(NULL) + 7 * 86400;
+		struct tm g;
+		gmtime_r(&t, &g);
+		strftime(del_sql, sizeof(del_sql), "%Y-%m-%d %H:%M:%S.000000", &g);
+	}
+
+	char suuid[37];
+	vault_uuid_v4(suuid);
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "INSERT INTO sends (uuid, user_uuid, organization_uuid, name, notes, atype, data, akey, "
+	                  "password_hash, password_salt, password_iter, max_access_count, access_count, "
+	                  "creation_date, revision_date, expiration_date, deletion_date, disabled, hide_email) "
+	                  "VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?12, ?13, ?14, ?15, ?16)";
+	int ok = 0;
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, suuid, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 3, name, -1, HW_SQLITE_TRANSIENT);
+		if (has_notes) {
+			st->sql.bind_text(stmt, 4, notes, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 4);
+		}
+		st->sql.bind_int(stmt, 5, (int)atype);
+		st->sql.bind_text(stmt, 6, data, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 7, akey, -1, HW_SQLITE_TRANSIENT);
+		if (has_pw) {
+			st->sql.bind_blob(stmt, 8, pw_hash, (int)sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+			st->sql.bind_blob(stmt, 9, pw_salt, (int)sizeof(pw_salt), HW_SQLITE_TRANSIENT);
+			st->sql.bind_int(stmt, 10, (int)pw_iter);
+		} else {
+			st->sql.bind_null(stmt, 8);
+			st->sql.bind_null(stmt, 9);
+			st->sql.bind_null(stmt, 10);
+		}
+		if (has_max) {
+			st->sql.bind_int(stmt, 11, (int)max_access);
+		} else {
+			st->sql.bind_null(stmt, 11);
+		}
+		st->sql.bind_text(stmt, 12, now_sql, -1, HW_SQLITE_TRANSIENT);
+		if (exp_sql[0]) {
+			st->sql.bind_text(stmt, 13, exp_sql, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 13);
+		}
+		st->sql.bind_text(stmt, 14, del_sql, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_int(stmt, 15, disabled);
+		st->sql.bind_int(stmt, 16, hide_email);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) ok = 1;
+		st->sql.finalize(stmt);
+	}
+	if (ok) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		if (fetch_single_send_json_locked(st, claims->user_uuid, suuid, &out) != 1) ok = 0;
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	free(data);
+
+	if (!ok) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 500, "Failed to create send") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 12, suuid);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_send_update(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                              const vault_claims *claims, const char *send_id) {
+	const char *body = (const char *)req->body;
+	size_t blen = req->body_len;
+	if (!body || blen == 0) return vault_resp_err(resp, 400, "Empty send body") == 0 ? 1 : -1;
+
+	int64_t atype = 0;
+	(void)vault_json_get_int(body, blen, "type", &atype);
+	char name[2048] = "";
+	(void)vault_json_get_str(body, blen, "name", name, sizeof(name));
+	char notes[4096] = "";
+	int has_notes = (vault_json_get_str(body, blen, "notes", notes, sizeof(notes)) == 0 && notes[0]);
+	char akey[2048] = "";
+	(void)vault_json_get_str(body, blen, "key", akey, sizeof(akey));
+	int64_t max_access = 0;
+	int has_max = (vault_json_get_int(body, blen, "maxAccessCount", &max_access) == 0 && max_access > 0);
+	int disabled = 0;
+	(void)vault_json_get_bool(body, blen, "disabled", &disabled);
+	int hide_email = 0;
+	(void)vault_json_get_bool(body, blen, "hideEmail", &hide_email);
+
+	char exp_iso[64] = "";
+	char exp_sql[32] = "";
+	if (vault_json_get_str(body, blen, "expirationDate", exp_iso, sizeof(exp_iso)) == 0 && exp_iso[0]) {
+		iso8601_to_sqlite(exp_iso, exp_sql);
+	}
+	char del_iso[64] = "";
+	char del_sql[32] = "";
+	if (vault_json_get_str(body, blen, "deletionDate", del_iso, sizeof(del_iso)) == 0 && del_iso[0]) {
+		iso8601_to_sqlite(del_iso, del_sql);
+	}
+
+	size_t dlen = 0;
+	char *data = vault_json_get_raw(body, blen, (atype == 1) ? "file" : "text", &dlen);
+	if (!data || dlen == 0 || strcmp(data, "null") == 0) {
+		free(data);
+		data = strdup("{}");
+		if (!data) return -1;
+	}
+
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	hw_buf out;
+	hw_buf_init(&out);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "UPDATE sends SET name = ?1, notes = ?2, data = ?3, akey = ?4, max_access_count = ?5, "
+	                  "revision_date = ?6, expiration_date = ?7, deletion_date = COALESCE(?8, deletion_date), "
+	                  "disabled = ?9, hide_email = ?10 WHERE uuid = ?11 AND user_uuid = ?12";
+	int changed = 0;
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, name, -1, HW_SQLITE_TRANSIENT);
+		if (has_notes) {
+			st->sql.bind_text(stmt, 2, notes, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 2);
+		}
+		st->sql.bind_text(stmt, 3, data, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 4, akey, -1, HW_SQLITE_TRANSIENT);
+		if (has_max) {
+			st->sql.bind_int(stmt, 5, (int)max_access);
+		} else {
+			st->sql.bind_null(stmt, 5);
+		}
+		st->sql.bind_text(stmt, 6, now_sql, -1, HW_SQLITE_TRANSIENT);
+		if (exp_sql[0]) {
+			st->sql.bind_text(stmt, 7, exp_sql, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 7);
+		}
+		if (del_sql[0]) {
+			st->sql.bind_text(stmt, 8, del_sql, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 8);
+		}
+		st->sql.bind_int(stmt, 9, disabled);
+		st->sql.bind_int(stmt, 10, hide_email);
+		st->sql.bind_text(stmt, 11, send_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 12, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) changed = st->sql.changes(st->db);
+		st->sql.finalize(stmt);
+	}
+	int fr = 0;
+	if (changed > 0) {
+		touch_user_updated_locked(st, claims->user_uuid, now_sql);
+		fr = fetch_single_send_json_locked(st, claims->user_uuid, send_id, &out);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	free(data);
+
+	if (changed == 0 || fr != 1) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 404, "Send not found") == 0 ? 1 : -1;
+	}
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 13, send_id);
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_send_delete(vault_state *st, hw_app_http_resp *resp, const vault_claims *claims,
+                              const char *send_id) {
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	int changed = 0;
+	if (st->sql.prepare_v2(st->db, "DELETE FROM sends WHERE uuid = ?1 AND user_uuid = ?2", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, send_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) changed = st->sql.changes(st->db);
+		st->sql.finalize(stmt);
+	}
+	if (changed > 0) touch_user_updated_locked(st, claims->user_uuid, now_sql);
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (changed == 0) return vault_resp_err(resp, 404, "Send not found") == 0 ? 1 : -1;
+	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, 14, send_id);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_send_access(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                              const char *access_id) {
+	char send_uuid[64] = "";
+	if (access_id_to_uuid(access_id, send_uuid) != 0) {
+		snprintf(send_uuid, sizeof(send_uuid), "%s", access_id);
+	}
+
+	int64_t now_ms = (int64_t)time(NULL) * 1000LL;
+	int status_err = 0;
+	const char *err_msg = NULL;
+
+	char uuid_copy[64] = "";
+	int atype = 0;
+	char *name_copy = NULL;
+	char *data_copy = NULL;
+	int need_pw = 0;
+	uint8_t pw_hash_copy[32];
+	uint8_t pw_salt_copy[128];
+	size_t pw_salt_len = 0;
+	uint32_t pw_iters = 100000u;
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "SELECT uuid, atype, name, data, password_hash, password_salt, password_iter, "
+	                  "max_access_count, access_count, expiration_date, deletion_date, disabled "
+	                  "FROM sends WHERE uuid = ?1";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) != HW_SQLITE_OK) {
+		pthread_mutex_unlock(&st->db_mu);
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, send_uuid, -1, HW_SQLITE_TRANSIENT);
+	if (st->sql.step(stmt) != HW_SQLITE_ROW) {
+		st->sql.finalize(stmt);
+		pthread_mutex_unlock(&st->db_mu);
+		return vault_resp_err(resp, 404, "Send not found") == 0 ? 1 : -1;
+	}
+
+	const char *uuid = col_text_or_null(st, stmt, 0);
+	atype = st->sql.column_int(stmt, 1);
+	const char *name = col_text_or_null(st, stmt, 2);
+	const char *data = col_text_or_null(st, stmt, 3);
+	const void *pw_hash = st->sql.column_blob(stmt, 4);
+	int pw_hash_len = st->sql.column_bytes(stmt, 4);
+	const void *pw_salt = st->sql.column_blob(stmt, 5);
+	int pw_salt_bytes = st->sql.column_bytes(stmt, 5);
+	int pw_iter = st->sql.column_int(stmt, 6);
+	int has_max = (st->sql.column_type(stmt, 7) != HW_SQLITE_NULL);
+	int max_access = has_max ? st->sql.column_int(stmt, 7) : 0;
+	int access_count = st->sql.column_int(stmt, 8);
+	const char *exp_at = col_text_or_null(st, stmt, 9);
+	const char *del_at = col_text_or_null(st, stmt, 10);
+	int disabled = st->sql.column_int(stmt, 11) != 0;
+
+	if (disabled) {
+		status_err = 404;
+		err_msg = "Send not found";
+	} else if (exp_at && *exp_at && vault_sqlite_to_epoch_ms(exp_at) <= now_ms) {
+		status_err = 404;
+		err_msg = "Send has expired";
+	} else if (del_at && *del_at && vault_sqlite_to_epoch_ms(del_at) <= now_ms) {
+		status_err = 404;
+		err_msg = "Send has expired";
+	} else if (has_max && access_count >= max_access) {
+		status_err = 404;
+		err_msg = "Send max access count reached";
+	} else {
+		if (uuid) snprintf(uuid_copy, sizeof(uuid_copy), "%s", uuid);
+		if (name) {
+			name_copy = strdup(name);
+			if (!name_copy) status_err = 500;
+		}
+		if (status_err == 0 && data && *data && strcmp(data, "null") != 0) {
+			data_copy = strdup(data);
+			if (!data_copy) status_err = 500;
+		}
+		if (status_err == 0 && pw_hash && pw_hash_len == 32 && pw_salt && pw_salt_bytes > 0) {
+			if ((size_t)pw_salt_bytes > sizeof(pw_salt_copy)) {
+				status_err = 500;
+			} else {
+				need_pw = 1;
+				memcpy(pw_hash_copy, pw_hash, 32);
+				memcpy(pw_salt_copy, pw_salt, (size_t)pw_salt_bytes);
+				pw_salt_len = (size_t)pw_salt_bytes;
+				pw_iters = pw_iter > 0 ? (uint32_t)pw_iter : 100000u;
+			}
+		}
+	}
+	st->sql.finalize(stmt);
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (status_err == 0 && need_pw) {
+		char provided[512] = "";
+		if (!req->body ||
+		    vault_json_get_str((const char *)req->body, req->body_len, "password", provided, sizeof(provided)) != 0 ||
+		    !provided[0]) {
+			status_err = 401;
+			err_msg = "Password not provided";
+		} else {
+			uint8_t calc[32];
+			if (vault_pbkdf2_sha256(provided, strlen(provided), pw_salt_copy, pw_salt_len, pw_iters, calc) != 0 ||
+			    !vault_ct_equal(calc, pw_hash_copy, 32)) {
+				status_err = 401;
+				err_msg = "Invalid password";
+			}
+		}
+	}
+
+	if (status_err == 0) {
+		pthread_mutex_lock(&st->db_mu);
+		sqlite3_stmt *upd = NULL;
+		int updated = 0;
+		const char *upd_sql = "UPDATE sends SET access_count = access_count + 1 "
+		                      "WHERE uuid = ?1 AND disabled = 0 "
+		                      "AND (max_access_count IS NULL OR access_count < max_access_count)";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &upd, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(upd, 1, send_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(upd) == HW_SQLITE_DONE && st->sql.changes(st->db) == 1) {
+				updated = 1;
+			}
+			st->sql.finalize(upd);
+		}
+		pthread_mutex_unlock(&st->db_mu);
+		if (!updated) {
+			status_err = 404;
+			err_msg = "Send max access count reached";
+		}
+	}
+
+	if (status_err != 0) {
+		free(name_copy);
+		free(data_copy);
+		if (status_err == 500) return -1;
+		return vault_resp_err(resp, status_err, err_msg) == 0 ? 1 : -1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int ok = 1;
+	ok = ok && (buf_append_lit(&out, "{") == 0);
+	ok = ok && (vault_json_kv_str(&out, "id", uuid_copy, 0) == 0);
+	ok = ok && (vault_json_kv_int(&out, "type", atype, 1) == 0);
+	ok = ok && (vault_json_kv_str(&out, "name", name_copy ? name_copy : "", 1) == 0);
+	ok = ok && (buf_append_lit(&out, ",\"text\":") == 0);
+	if (ok && atype == 0 && data_copy) {
+		ok = (vault_json_append_camel(&out, data_copy) == 0);
+	} else if (ok) {
+		ok = (buf_append_lit(&out, "null") == 0);
+	}
+	ok = ok && (buf_append_lit(&out, ",\"file\":") == 0);
+	if (ok && atype == 1 && data_copy) {
+		ok = (vault_json_append_camel(&out, data_copy) == 0);
+	} else if (ok) {
+		ok = (buf_append_lit(&out, "null") == 0);
+	}
+	ok = ok && (buf_append_lit(&out, ",\"creatorIdentifier\":null,\"object\":\"send-access\"}") == 0);
+	free(name_copy);
+	free(data_copy);
+
+	if (!ok) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+// ---- Route dispatcher -------------------------------------------------------------------------
+
+int vault_handle_api_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (!st || !req || !req->path || !req->method || !resp) return 0;
+	const char *p = req->path;
+	const char *m = req->method;
+
+	// Unauthenticated health/time endpoints
+	if (strcmp(m, "GET") == 0 && (strcmp(p, "/alive") == 0 || strcmp(p, "/api/now") == 0)) {
+		char now_sql[32];
+		char iso[40];
+		vault_now_sqlite(now_sql);
+		vault_sqlite_to_iso8601(now_sql, iso);
+		char json[64];
+		int n = snprintf(json, sizeof(json), "\"%s\"", iso);
+		if (n < 0 || (size_t)n >= sizeof(json)) return -1;
+		return vault_resp_json(resp, 200, json, (size_t)n) == 0 ? 1 : -1;
+	}
+
+	// Unauthenticated Send access: POST /api/sends/access/{accessId}
+	if (strcmp(m, "POST") == 0 && strncmp(p, "/api/sends/access/", 18) == 0) {
+		const char *aid = p + 18;
+		size_t alen = strlen(aid);
+		if (!valid_id_segment(aid, alen)) {
+			return vault_resp_err(resp, 400, "Invalid accessId") == 0 ? 1 : -1;
+		}
+		return handle_send_access(st, req, resp, aid);
+	}
+
+	// All remaining /api/* endpoints handled here require Bearer JWT authentication.
+	int is_sync = (strcmp(p, "/api/sync") == 0);
+	int is_ciphers = (strcmp(p, "/api/ciphers") == 0 || strncmp(p, "/api/ciphers/", 13) == 0);
+	int is_folders = (strcmp(p, "/api/folders") == 0 || strncmp(p, "/api/folders/", 13) == 0);
+	int is_sends = (strcmp(p, "/api/sends") == 0 || strncmp(p, "/api/sends/", 11) == 0);
+	if (!is_sync && !is_ciphers && !is_folders && !is_sends) return 0;
+
+	vault_claims claims;
+	memset(&claims, 0, sizeof(claims));
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		return vault_resp_err(resp, 401, "Unauthorized") == 0 ? 1 : -1;
+	}
+
+	if (is_sync) {
+		if (strcmp(m, "GET") != 0) return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		return handle_sync(st, req, resp, &claims);
+	}
+
+	if (is_ciphers) {
+		if (strcmp(p, "/api/ciphers") == 0) {
+			if (strcmp(m, "GET") == 0) return handle_ciphers_list(st, resp, &claims);
+			if (strcmp(m, "POST") == 0) return handle_cipher_create(st, req, resp, &claims, 0);
+			if (strcmp(m, "DELETE") == 0) return handle_ciphers_bulk_hard_delete(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(p, "/api/ciphers/create") == 0) {
+			if (strcmp(m, "POST") == 0) return handle_cipher_create(st, req, resp, &claims, 1);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(p, "/api/ciphers/delete") == 0) {
+			if (strcmp(m, "PUT") == 0) return handle_ciphers_bulk_soft_delete(st, req, resp, &claims);
+			if (strcmp(m, "POST") == 0) return handle_ciphers_bulk_hard_delete(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(p, "/api/ciphers/restore") == 0) {
+			if (strcmp(m, "PUT") == 0) return handle_ciphers_bulk_restore(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(p, "/api/ciphers/import") == 0) {
+			if (strcmp(m, "POST") == 0) return handle_ciphers_import(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+
+		// /api/ciphers/{id}[/{sub}]
+		const char *rest = p + 13;
+		const char *slash = strchr(rest, '/');
+		size_t id_len = slash ? (size_t)(slash - rest) : strlen(rest);
+		if (!valid_id_segment(rest, id_len)) {
+			return vault_resp_err(resp, 400, "Invalid cipher id") == 0 ? 1 : -1;
+		}
+		char cid[64];
+		memcpy(cid, rest, id_len);
+		cid[id_len] = '\0';
+
+		if (!slash) {
+			if (strcmp(m, "GET") == 0) return handle_cipher_get(st, resp, &claims, cid);
+			if (strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) {
+				return handle_cipher_update(st, req, resp, &claims, cid);
+			}
+			if (strcmp(m, "DELETE") == 0) return handle_cipher_hard_delete(st, resp, &claims, cid);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		const char *sub = slash + 1;
+		if (strcmp(sub, "details") == 0 && strcmp(m, "GET") == 0) {
+			return handle_cipher_get(st, resp, &claims, cid);
+		}
+		if (strcmp(sub, "delete") == 0) {
+			if (strcmp(m, "PUT") == 0) return handle_cipher_soft_delete(st, resp, &claims, cid);
+			if (strcmp(m, "POST") == 0) return handle_cipher_hard_delete(st, resp, &claims, cid);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(sub, "restore") == 0 && strcmp(m, "PUT") == 0) {
+			return handle_cipher_restore(st, resp, &claims, cid);
+		}
+		return 0;
+	}
+
+	if (is_folders) {
+		if (strcmp(p, "/api/folders") == 0) {
+			if (strcmp(m, "GET") == 0) return handle_folders_list(st, resp, &claims);
+			if (strcmp(m, "POST") == 0) return handle_folder_create(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		const char *rest = p + 13;
+		const char *slash = strchr(rest, '/');
+		size_t id_len = slash ? (size_t)(slash - rest) : strlen(rest);
+		if (!valid_id_segment(rest, id_len)) {
+			return vault_resp_err(resp, 400, "Invalid folder id") == 0 ? 1 : -1;
+		}
+		char fid[64];
+		memcpy(fid, rest, id_len);
+		fid[id_len] = '\0';
+
+		if (!slash) {
+			if (strcmp(m, "GET") == 0) return handle_folder_get(st, resp, &claims, fid);
+			if (strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) {
+				return handle_folder_update(st, req, resp, &claims, fid);
+			}
+			if (strcmp(m, "DELETE") == 0) return handle_folder_delete(st, resp, &claims, fid);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		if (strcmp(slash + 1, "delete") == 0 && strcmp(m, "POST") == 0) {
+			return handle_folder_delete(st, resp, &claims, fid);
+		}
+		return 0;
+	}
+
+	if (is_sends) {
+		if (strcmp(p, "/api/sends") == 0) {
+			if (strcmp(m, "GET") == 0) return handle_sends_list(st, resp, &claims);
+			if (strcmp(m, "POST") == 0) return handle_send_create(st, req, resp, &claims);
+			return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+		}
+		const char *rest = p + 11;
+		size_t id_len = strlen(rest);
+		if (!valid_id_segment(rest, id_len)) {
+			return vault_resp_err(resp, 400, "Invalid send id") == 0 ? 1 : -1;
+		}
+		char sid[64];
+		memcpy(sid, rest, id_len);
+		sid[id_len] = '\0';
+
+		if (strcmp(m, "GET") == 0) return handle_send_get(st, resp, &claims, sid);
+		if (strcmp(m, "PUT") == 0) return handle_send_update(st, req, resp, &claims, sid);
+		if (strcmp(m, "DELETE") == 0) return handle_send_delete(st, resp, &claims, sid);
+		return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+	}
+
+	return 0;
+}

@@ -614,7 +614,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -787,7 +787,16 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	}
 	// Dispatch in-process C11 app modules (`use wispbaby;`, `use stomp;`, `use holyunblocker;`,
 	// etc.) over HTTP/3 before static file lookup, with verified QUIC peer IP in `client_ip`.
+	// Non-GET/HEAD requests (POST/PUT/DELETE carrying headers/bodies) return 0 so HTTP/3 emits
+	// 421 Misdirected Request + alt-svc: clear and clients retry over TCP with full headers/bodies.
 	if (site->apps && hw_app_registry_count(site->apps) > 0 && req->path) {
+		if ((req->method && strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) ||
+		    strncmp(req->path, "/identity/", 10) == 0 || strncmp(req->path, "/notifications/", 15) == 0 ||
+		    strncmp(req->path, "/api/sync", 9) == 0 || strncmp(req->path, "/api/ciphers", 12) == 0 ||
+		    strncmp(req->path, "/api/folders", 12) == 0 || strncmp(req->path, "/api/accounts", 13) == 0 ||
+		    strncmp(req->path, "/api/sends", 10) == 0) {
+			return 0;
+		}
 		char path_buf[512];
 		const char *qmark = strchr(req->path, '?');
 		const char *app_path = req->path;
