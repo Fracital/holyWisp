@@ -295,8 +295,8 @@ static int prev_allows_expr(const tsx_sb *out) {
 		while (start > 0 && is_ident_cont(out->data[start - 1])) start--;
 		const char *tok = out->data + start;
 		size_t n = k - start;
-		static const char *const kws[] = {"return", "case", "throw", "in", "of",    "typeof", "void",
-		                                  "delete", "new",  "else",  "do", "yield", "await",  "default"};
+		static const char *const kws[] = {"return", "case", "throw", "in",    "of",    "typeof",  "void", "delete",
+		                                  "new",    "else", "do",    "yield", "await", "default", "async"};
 		for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
 			if (tok_eq(tok, n, kws[i])) return 1;
 		}
@@ -492,7 +492,7 @@ static int is_ts_generic_call(const tsx_ctx *c, size_t start) {
 
 // Skip a TypeScript type annotation starting AFTER `:` or `as` or `satisfies`.
 // Stops before `,`, `)`, `]`, `}`, `;`, `=`, `{` (for function body), `=>`, or newline when complete.
-static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
+static void skip_ts_type_ex(tsx_ctx *c, int stop_at_brace, int stop_at_eq, int stop_at_arrow) {
 	int paren = 0, brack = 0, angle = 0;
 	int expect_atom = 1;
 	while (c->pos < c->len) {
@@ -512,7 +512,7 @@ static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
 					continue;
 				}
 				// Could be a function type return `(a: number) => void` vs arrow function body `): void => {`
-				if (stop_at_brace) {
+				if (stop_at_arrow) {
 					c->pos = before;
 					break;
 				}
@@ -539,6 +539,11 @@ static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
 			}
 		}
 
+		if (ch == '=' && c->pos + 1 < c->len && c->src[c->pos + 1] == '>') {
+			c->pos += 2;
+			expect_atom = 1;
+			continue;
+		}
 		if (ch == '\'' || ch == '"' || ch == '`') {
 			copy_string_or_template(c, NULL);
 			expect_atom = 0;
@@ -615,6 +620,10 @@ static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
 		c->pos++;
 		expect_atom = 0;
 	}
+}
+
+static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
+	skip_ts_type_ex(c, stop_at_brace, stop_at_eq, stop_at_brace);
 }
 
 // ---- TypeScript statement handlers (import type, type/interface, enum, namespace) ------------
@@ -1341,7 +1350,7 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 
 // ---- Main recursive JS/TS/JSX transformer ----------------------------------------------------
 
-static void transform_param_list(tsx_ctx *c, tsx_sb *out, int is_ctor) {
+static void transform_param_list_ex(tsx_ctx *c, tsx_sb *out, int is_ctor, int is_arrow) {
 	// c->pos is right at '('
 	sb_putc(out, c->src[c->pos++]);
 	int depth = 1;
@@ -1467,9 +1476,13 @@ static void transform_param_list(tsx_ctx *c, tsx_sb *out, int is_ctor) {
 		size_t nxt = peek_ws(c, c->pos);
 		if (nxt < c->len && c->src[nxt] == ':') {
 			c->pos = nxt + 1;
-			skip_ts_type(c, 1, 1);
+			skip_ts_type_ex(c, 1, 1, is_arrow);
 		}
 	}
+}
+
+static void transform_param_list(tsx_ctx *c, tsx_sb *out, int is_ctor) {
+	transform_param_list_ex(c, out, is_ctor, 0);
 }
 
 static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_depth_stop) {
@@ -1542,11 +1555,11 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 
 		// Handle `<` : TS generic arrow, TS generic call, JSX element, or `<` comparison
 		if (ch == '<') {
-			if (is_ts_generic_arrow(c, c->pos)) {
+			if ((!out || prev_allows_expr(out)) && is_ts_generic_arrow(c, c->pos)) {
 				(void)try_skip_angle_type(c);
 				skip_ws_and_comments(c, NULL);
 				if (c->pos < c->len && c->src[c->pos] == '(') {
-					transform_param_list(c, out, 0);
+					transform_param_list_ex(c, out, 0, 1);
 				}
 				continue;
 			}
@@ -1633,7 +1646,7 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 					if (nxt2 + 1 < c->len && c->src[nxt2] == '=' && c->src[nxt2 + 1] == '>') is_arrow = 1;
 				}
 				if (is_arrow) {
-					transform_param_list(c, out, 0);
+					transform_param_list_ex(c, out, 0, 1);
 					continue;
 				}
 			}
@@ -1702,8 +1715,9 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 			if (c->is_ts && (tok_eq(kw, klen, "as") || tok_eq(kw, klen, "satisfies")) && out &&
 			    !prev_allows_expr(out)) {
 				size_t nxt = peek_ws(c, c->pos);
-				if (nxt < c->len && (is_ident_start(c->src[nxt]) || c->src[nxt] == '{' || c->src[nxt] == '[' ||
-				                     c->src[nxt] == '(' || c->src[nxt] == '\'' || c->src[nxt] == '"')) {
+				if (nxt < c->len &&
+				    (is_ident_start(c->src[nxt]) || c->src[nxt] == '{' || c->src[nxt] == '[' || c->src[nxt] == '(' ||
+				     c->src[nxt] == '\'' || c->src[nxt] == '"' || c->src[nxt] == '`')) {
 					skip_ts_type(c, 1, 1);
 					continue;
 				}
@@ -1719,7 +1733,17 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 					is_decl = 1;
 				} else if (tok_eq(kw, klen, "type") && nxt < c->len && is_ident_start(c->src[nxt])) {
 					// Distinguish `type Foo = ...` from `const type = ...` or `obj.type`
-					if (!out || prev_allows_expr(out)) {
+					int at_stmt_start = (!out || prev_allows_expr(out));
+					if (!at_stmt_start) {
+						size_t k = ks;
+						int saw_nl = 0;
+						while (k > 0 && is_ws(c->src[k - 1])) {
+							if (c->src[k - 1] == '\n') saw_nl = 1;
+							k--;
+						}
+						if (saw_nl && (k == 0 || c->src[k - 1] != '.')) at_stmt_start = 1;
+					}
+					if (at_stmt_start) {
 						size_t e = nxt;
 						while (e < c->len && is_ident_cont(c->src[e])) e++;
 						size_t after = peek_ws(c, e);
@@ -1817,8 +1841,11 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 
 			// Standalone `enum` / `const enum` / `namespace`
 			if (c->is_ts && tok_eq(kw, klen, "enum")) {
-				if (out) handle_enum(c, out, 0);
-				continue;
+				size_t nxt = peek_ws(c, c->pos);
+				if (nxt < c->len && is_ident_start(c->src[nxt])) {
+					if (out) handle_enum(c, out, 0);
+					continue;
+				}
 			}
 			if (c->is_ts && tok_eq(kw, klen, "namespace")) {
 				if (out) handle_namespace(c, out, 0);
@@ -1875,7 +1902,10 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 
 			// `class Foo<T> extends Bar<U> implements Baz { ... }`
 			if (tok_eq(kw, klen, "class")) {
+				size_t cnxt = peek_ws(c, c->pos);
+				int is_class_prop = (cnxt < c->len && c->src[cnxt] == ':') || (ks > 0 && c->src[ks - 1] == '.');
 				if (out) sb_append(out, kw, klen);
+				if (is_class_prop) continue;
 				skip_ws_and_comments(c, out);
 				if (c->pos < c->len && is_ident_start(c->src[c->pos])) {
 					size_t ns = c->pos;
@@ -1958,17 +1988,20 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 				continue;
 			}
 
-			// Regular identifier (also handle class method `methodName(a: T): R {`)
+			// Regular identifier (also handle class/object method `methodName(a: T): R {`)
 			if (out) sb_append(out, kw, klen);
-			if (c->is_ts && in_class_body > 0) {
+			if (c->is_ts && out && !tok_eq(kw, klen, "if") && !tok_eq(kw, klen, "for") && !tok_eq(kw, klen, "while") &&
+			    !tok_eq(kw, klen, "switch") && !tok_eq(kw, klen, "catch") && !tok_eq(kw, klen, "with") &&
+			    !tok_eq(kw, klen, "return") && !tok_eq(kw, klen, "new")) {
 				size_t nxt = peek_ws(c, c->pos);
+				tsx_ctx gprobe = *c;
+				int has_generic = 0;
 				if (nxt < c->len && c->src[nxt] == '<') {
-					tsx_ctx probe = *c;
-					probe.pos = nxt;
-					if (try_skip_angle_type(&probe)) {
-						size_t a = peek_ws(&probe, probe.pos);
+					gprobe.pos = nxt;
+					if (try_skip_angle_type(&gprobe)) {
+						size_t a = peek_ws(&gprobe, gprobe.pos);
 						if (a < c->len && c->src[a] == '(') {
-							c->pos = probe.pos;
+							has_generic = 1;
 							nxt = a;
 						}
 					}
@@ -1979,7 +2012,17 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 					probe.pos = nxt;
 					skip_balanced(&probe, '(', ')');
 					size_t after = peek_ws(&probe, probe.pos);
-					if (after < c->len && (c->src[after] == ':' || c->src[after] == '{')) {
+					int is_method = 0;
+					if (after < c->len && c->src[after] == '{') {
+						is_method = 1;
+					} else if (after < c->len && c->src[after] == ':') {
+						probe.pos = after + 1;
+						skip_ts_type_ex(&probe, 1, 1, 0);
+						size_t after2 = peek_ws(&probe, probe.pos);
+						if (after2 < c->len && c->src[after2] == '{') is_method = 1;
+					}
+					if (is_method) {
+						if (has_generic) c->pos = gprobe.pos;
 						c->pos = nxt;
 						if (out) transform_param_list(c, out, 0);
 					}

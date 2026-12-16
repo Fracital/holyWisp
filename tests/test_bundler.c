@@ -614,6 +614,47 @@ static void test_nm_cache_live_reuse(void) {
 	CHECK(strstr(link_target, key1) != NULL, "symlink points to cached key slot");
 }
 
+static void test_tsx_abstract_v2_constructs(void) {
+	const char *src = "import { useRef } from 'react'\n"
+	                  "type Model = { id: string; name: string }\n"
+	                  "export function onChange(cb: () => void): () => void {\n"
+	                  "  const cleanups: Array<() => void> = [];\n"
+	                  "  const save = async (val: number): Promise<void> => { cleanups.push(cb); void val; };\n"
+	                  "  const id = ('a-b') as `${string}-${string}`;\n"
+	                  "  const schema = { mode: { type: 'string', enum: ['sync', 'async'], class: 'x' } };\n"
+	                  "  const m = useRef(new Map<number, string>(id ? [[1, id]] : []));\n"
+	                  "  const api = { query(x: number): number { return x + 1; } };\n"
+	                  "  void save; void schema; void m; void api;\n"
+	                  "  return () => {};\n"
+	                  "}\n"
+	                  "export class Player {\n"
+	                  "  stop() { if (true) { return; } }\n"
+	                  "  playList(tracks: string[], start = 0) { return tracks[start]; }\n"
+	                  "}\n";
+	hw_tsx_opts opts;
+	hw_tsx_opts_defaults(&opts);
+	opts.filename = "abstract_v2.tsx";
+	char *out = NULL;
+	size_t out_len = 0;
+	char err[256] = "";
+	CHECK_EQ(hw_tsx_transform(src, strlen(src), &opts, &out, &out_len, err, sizeof(err)), 0);
+	CHECK(strstr(out, "type Model") == NULL, "semicolon-less unexported type alias stripped");
+	CHECK(strstr(out, "export function onChange(cb)") != NULL && strstr(out, "=> void") == NULL,
+	      "function return type () => void stripped");
+	CHECK(strstr(out, "const cleanups") != NULL && strstr(out, "Array<") == NULL,
+	      "Array<() => void> arrow inside angle type stripped");
+	CHECK(strstr(out, "const save = async (val)") != NULL && strstr(out, "Promise<void>") == NULL,
+	      "async arrow param and return type stripped");
+	CHECK(strstr(out, "as `") == NULL, "template literal type after as stripped");
+	CHECK(strstr(out, "enum: ['sync', 'async'], class: 'x'") != NULL, "enum and class object keys preserved");
+	CHECK(strstr(out, "new Map(id ? [[1, id]] : [])") != NULL, "generic constructor with ternary preserved");
+	CHECK(strstr(out, "query(x)") != NULL && strstr(out, "x: number") == NULL,
+	      "object shorthand method param and return type stripped");
+	CHECK(strstr(out, "playList(tracks, start = 0)") != NULL && strstr(out, "string[]") == NULL,
+	      "second class method param types stripped");
+	free(out);
+}
+
 int main(void) {
 	RUN(test_minify_css_and_js);
 	RUN(test_minify_js_regex_and_html);
@@ -625,6 +666,7 @@ int main(void) {
 	RUN(test_tsx_react19_exotic_and_fast_refresh);
 	RUN(test_css_modules_and_tsx_bundle_build);
 	RUN(test_nm_cache_live_reuse);
+	RUN(test_tsx_abstract_v2_constructs);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
