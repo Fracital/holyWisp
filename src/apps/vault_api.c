@@ -540,6 +540,179 @@ static int prepare_cipher_select_locked(vault_state *st, const char *where_claus
 	return st->sql.prepare_v2(st->db, sql, -1, stmt_out, NULL) == HW_SQLITE_OK ? 0 : -1;
 }
 
+static int append_filtered_pw_history(hw_buf *out, const char *pw_hist) {
+	if (!pw_hist || !*pw_hist) return buf_append_lit(out, "null");
+	const char *end = pw_hist + strlen(pw_hist);
+	const char *p = skip_ws(pw_hist, end);
+	if (p >= end || *p != '[') return buf_append_lit(out, "null");
+	p++;
+
+	size_t count = 0;
+	const char *elem = NULL;
+	size_t elen = 0;
+	while (json_array_next(&p, end, &elem, &elen)) {
+		char *pw = NULL;
+		int rc = vault_json_get_str_alloc(elem, elen, "password", &pw, NULL);
+		free(pw);
+		if (rc != 0) continue;
+
+		char *copy = malloc(elen + 1);
+		if (!copy) return -1;
+		memcpy(copy, elem, elen);
+		copy[elen] = '\0';
+
+		if (buf_append_lit(out, count == 0 ? "[" : ",") != 0 || vault_json_append_camel(out, copy) != 0) {
+			free(copy);
+			return -1;
+		}
+		free(copy);
+		count++;
+	}
+	if (count == 0) return buf_append_lit(out, "null");
+	return buf_append_lit(out, "]");
+}
+
+static int append_login_json(hw_buf *out, const char *d) {
+	static const char fallback[] = "{\"uris\":null,\"uri\":null,\"username\":null,\"password\":null,\"totp\":null}";
+	if (!d || !*d) return buf_append_lit(out, fallback);
+
+	size_t dlen = strlen(d);
+	const char *p = skip_ws(d, d + dlen);
+	if (p >= d + dlen || *p != '{') return buf_append_lit(out, fallback);
+
+	hw_buf lbuf;
+	hw_buf_init(&lbuf);
+	if (vault_json_append_camel(&lbuf, d) != 0) {
+		hw_buf_free(&lbuf);
+		return -1;
+	}
+	const char *lb = (const char *)hw_buf_head(&lbuf);
+	size_t llen = hw_buf_avail(&lbuf);
+	if (llen < 2 || lb[0] != '{' || lb[llen - 1] != '}') {
+		hw_buf_free(&lbuf);
+		return buf_append_lit(out, fallback);
+	}
+
+	// Synthesize legacy top-level "uri" from uris[0].uri when absent or null.
+	char *synth_uri = NULL;
+	char *existing_uri = NULL;
+	int uri_rc = vault_json_get_str_alloc(lb, llen, "uri", &existing_uri, NULL);
+	free(existing_uri);
+	if (uri_rc == 1) {
+		size_t uris_len = 0;
+		char *uris_raw = vault_json_get_raw(lb, llen, "uris", &uris_len);
+		if (uris_raw && uris_len >= 2 && uris_raw[0] == '[') {
+			const char *up = uris_raw + 1;
+			const char *uend = uris_raw + uris_len;
+			const char *elem = NULL;
+			size_t elen = 0;
+			if (json_array_next(&up, uend, &elem, &elen)) {
+				char *first_uri = NULL;
+				if (vault_json_get_str_alloc(elem, elen, "uri", &first_uri, NULL) == 0 && first_uri) {
+					synth_uri = first_uri;
+				} else {
+					free(first_uri);
+				}
+			}
+		}
+		free(uris_raw);
+	}
+
+	int rc = 0;
+	if (!synth_uri) {
+		rc = hw_buf_append(out, lb, llen);
+	} else {
+		// Replace an existing top-level "uri":null in-place to avoid duplicate keys.
+		size_t null_start = 0;
+		size_t null_end = 0;
+		int found_null = 0;
+		size_t pos = 1;
+		while (pos < llen - 1) {
+			while (pos < llen - 1 &&
+			       (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n' || lb[pos] == ',')) {
+				pos++;
+			}
+			if (pos >= llen - 1 || lb[pos] != '"') break;
+			size_t kstart = pos + 1;
+			pos++;
+			while (pos < llen - 1) {
+				if (lb[pos] == '\\' && pos + 1 < llen - 1) {
+					pos += 2;
+					continue;
+				}
+				if (lb[pos] == '"') break;
+				pos++;
+			}
+			if (pos >= llen - 1) break;
+			size_t klen = pos - kstart;
+			pos++;
+			while (pos < llen - 1 && (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n')) pos++;
+			if (pos >= llen - 1 || lb[pos] != ':') break;
+			pos++;
+			while (pos < llen - 1 && (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n')) pos++;
+			size_t vstart = pos;
+			int depth = 0;
+			int in_str = 0;
+			while (pos < llen - 1) {
+				char c = lb[pos];
+				if (in_str) {
+					if (c == '\\' && pos + 1 < llen - 1) {
+						pos += 2;
+						continue;
+					}
+					if (c == '"') in_str = 0;
+					pos++;
+					continue;
+				}
+				if (c == '"') {
+					in_str = 1;
+					pos++;
+					continue;
+				}
+				if (c == '{' || c == '[') {
+					depth++;
+					pos++;
+					continue;
+				}
+				if (c == '}' || c == ']') {
+					if (depth == 0) break;
+					depth--;
+					pos++;
+					if (depth == 0) break;
+					continue;
+				}
+				if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
+				pos++;
+			}
+			size_t vend = pos;
+			if (klen == 3 && memcmp(lb + kstart, "uri", 3) == 0 && vend - vstart == 4 &&
+			    memcmp(lb + vstart, "null", 4) == 0) {
+				null_start = vstart;
+				null_end = vend;
+				found_null = 1;
+				break;
+			}
+		}
+
+		if (found_null) {
+			if (hw_buf_append(out, lb, null_start) != 0 || vault_json_str(out, synth_uri) != 0 ||
+			    hw_buf_append(out, lb + null_end, llen - null_end) != 0) {
+				rc = -1;
+			}
+		} else {
+			int empty_obj = (llen == 2);
+			if (hw_buf_append(out, lb, llen - 1) != 0 ||
+			    vault_json_kv_str(out, "uri", synth_uri, empty_obj ? 0 : 1) != 0 || buf_append_lit(out, "}") != 0) {
+				rc = -1;
+			}
+		}
+	}
+
+	free(synth_uri);
+	hw_buf_free(&lbuf);
+	return rc;
+}
+
 static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const char *user_uuid, hw_buf *out) {
 	(void)user_uuid;
 	const char *uuid = col_text_or_null(st, stmt, 0);
@@ -635,11 +808,7 @@ static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const ch
 		if (buf_append_lit(out, "null") != 0) return -1;
 	}
 	if (buf_append_lit(out, ",\"passwordHistory\":") != 0) return -1;
-	if (pw_hist && *pw_hist && strcmp(pw_hist, "null") != 0) {
-		if (vault_json_append_camel(out, pw_hist) != 0) return -1;
-	} else {
-		if (buf_append_lit(out, "null") != 0) return -1;
-	}
+	if (append_filtered_pw_history(out, pw_hist) != 0) return -1;
 
 	const char *d = (data && *data && strcmp(data, "null") != 0) ? data : NULL;
 	static const char *const slot_names[5] = {"login", "secureNote", "card", "identity", "sshKey"};
@@ -649,8 +818,15 @@ static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const ch
 			return -1;
 		}
 		if (atype == t) {
-			if (t == 2 && (!d || strcmp(d, "{}") == 0)) {
-				if (buf_append_lit(out, "{\"type\":0}") != 0) return -1;
+			if (t == 1) {
+				if (append_login_json(out, d) != 0) return -1;
+			} else if (t == 2) {
+				int64_t note_type = 0;
+				if (d) (void)vault_json_get_int(d, strlen(d), "type", &note_type);
+				if (buf_append_lit(out, "{") != 0 || vault_json_kv_int(out, "type", note_type, 0) != 0 ||
+				    buf_append_lit(out, "}") != 0) {
+					return -1;
+				}
 			} else if (d) {
 				if (vault_json_append_camel(out, d) != 0) return -1;
 			} else {
@@ -1048,20 +1224,7 @@ static int handle_sync(vault_state *st, const hw_app_http_req *req, hw_app_http_
 	if (exclude_domains) {
 		if (buf_append_lit(&out, "null") != 0) goto fail_locked;
 	} else {
-		sqlite3_stmt *stmt = NULL;
-		const char *equiv = "[]";
-		if (st->sql.prepare_v2(st->db, "SELECT equivalent_domains FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
-		    HW_SQLITE_OK) {
-			st->sql.bind_text(stmt, 1, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
-				const char *v = col_text_or_null(st, stmt, 0);
-				if (v && v[0] == '[') equiv = v;
-			}
-		}
-		int ok = (buf_append_lit(&out, "{\"equivalentDomains\":") == 0 && buf_append_lit(&out, equiv) == 0 &&
-		          buf_append_lit(&out, ",\"globalEquivalentDomains\":[],\"object\":\"domains\"}") == 0);
-		if (stmt) st->sql.finalize(stmt);
-		if (!ok) goto fail_locked;
+		if (vault_append_domains_json_locked(st, claims->user_uuid, &out) != 0) goto fail_locked;
 	}
 
 	// Sends
@@ -1240,6 +1403,17 @@ static int handle_cipher_update(vault_state *st, const hw_app_http_req *req, hw_
 		return vault_resp_err(resp, 400, "Organization ciphers are not supported") == 0 ? 1 : -1;
 	}
 
+	char last_known_iso[64] = "";
+	int64_t client_ms = 0;
+	if (req->body && req->body_len > 0 &&
+	    vault_json_get_str((const char *)req->body, req->body_len, "lastKnownRevisionDate", last_known_iso,
+	                       sizeof(last_known_iso)) == 0 &&
+	    last_known_iso[0]) {
+		char last_known_sql[32];
+		iso8601_to_sqlite(last_known_iso, last_known_sql);
+		client_ms = vault_sqlite_to_epoch_ms(last_known_sql);
+	}
+
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
 	hw_buf out;
@@ -1251,6 +1425,37 @@ static int handle_cipher_update(vault_state *st, const hw_app_http_req *req, hw_
 		cipher_input_free(&in);
 		hw_buf_free(&out);
 		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
+	}
+	if (client_ms > 0) {
+		sqlite3_stmt *chk = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT updated_at FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk,
+		                       NULL) != HW_SQLITE_OK) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+			pthread_mutex_unlock(&st->db_mu);
+			cipher_input_free(&in);
+			hw_buf_free(&out);
+			return -1;
+		}
+		st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
+		int64_t db_ms = 0;
+		if (st->sql.step(chk) == HW_SQLITE_ROW) {
+			const char *db_updated = col_text_or_null(st, chk, 0);
+			if (db_updated) db_ms = vault_sqlite_to_epoch_ms(db_updated);
+		}
+		st->sql.finalize(chk);
+		if (db_ms > client_ms + 1000) {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+			pthread_mutex_unlock(&st->db_mu);
+			cipher_input_free(&in);
+			hw_buf_free(&out);
+			return vault_resp_err(
+			           resp, 400,
+			           "The cipher you are updating is out of date. Please save your work, sync your vault, and try again.") ==
+			               0
+			           ? 1
+			           : -1;
+		}
 	}
 	sqlite3_stmt *stmt = NULL;
 	const char *sql = "UPDATE ciphers SET updated_at = ?1, organization_uuid = ?2, atype = ?3, name = ?4, notes = ?5, "
@@ -1472,7 +1677,7 @@ static int uuid_list_push(uuid_list *l, const char uuid[37]) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char (*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
+		char(*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;
@@ -1492,7 +1697,7 @@ static int id_list_push(id_list *l, const char *id, size_t len) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char (*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
+		char(*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;
@@ -2538,12 +2743,22 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
+static int json_raw_is_null_or_array(const char *raw, size_t len) {
+	if (!raw) return 1;
+	if (len == 4 && memcmp(raw, "null", 4) == 0) return 1;
+	return (len >= 2 && raw[0] == '[' && raw[len - 1] == ']');
+}
+
 static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                  const vault_claims *claims) {
 	const char *body = (const char *)req->body;
 	size_t blen = req->body_len;
 	if (!body || blen == 0) {
 		return vault_resp_err(resp, 400, "Empty import body") == 0 ? 1 : -1;
+	}
+	const char *bp = skip_ws(body, body + blen);
+	if (bp >= body + blen || *bp != '{') {
+		return vault_resp_err(resp, 400, "Invalid import payload") == 0 ? 1 : -1;
 	}
 
 	size_t folders_len = 0;
@@ -2553,12 +2768,21 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 	size_t rels_len = 0;
 	char *rels_raw = vault_json_get_raw(body, blen, "folderRelationships", &rels_len);
 
+	if (!json_raw_is_null_or_array(folders_raw, folders_len) || !json_raw_is_null_or_array(ciphers_raw, ciphers_len) ||
+	    !json_raw_is_null_or_array(rels_raw, rels_len)) {
+		free(folders_raw);
+		free(ciphers_raw);
+		free(rels_raw);
+		return vault_resp_err(resp, 400, "Invalid import payload") == 0 ? 1 : -1;
+	}
+
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
 
 	uuid_list folder_ids = {NULL, 0, 0};
 	uuid_list cipher_ids = {NULL, 0, 0};
 	int tx_ok = 1;
+	const char *bad_msg = NULL;
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
@@ -2577,11 +2801,15 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 		size_t elen = 0;
 		while (tx_ok && json_array_next(&p, end, &elem, &elen)) {
 			if (folder_ids.count >= VAULT_IMPORT_MAX_ITEMS) {
+				bad_msg = "Import exceeds maximum item limit";
 				tx_ok = 0;
 				break;
 			}
-			char fname[2048] = "";
-			if (vault_json_get_str(elem, elen, "name", fname, sizeof(fname)) != 0) {
+			char *fname = NULL;
+			if (elen < 2 || elem[0] != '{' || vault_json_get_str_alloc(elem, elen, "name", &fname, NULL) != 0 ||
+			    !fname) {
+				free(fname);
+				bad_msg = "Invalid folder in import payload";
 				tx_ok = 0;
 				break;
 			}
@@ -2592,6 +2820,7 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 			        st->db,
 			        "INSERT INTO folders (uuid, created_at, updated_at, user_uuid, name) VALUES (?1, ?2, ?3, ?4, ?5)",
 			        -1, &stmt, NULL) != HW_SQLITE_OK) {
+				free(fname);
 				tx_ok = 0;
 				break;
 			}
@@ -2600,6 +2829,7 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 			st->sql.bind_text(stmt, 3, now_sql, -1, HW_SQLITE_TRANSIENT);
 			st->sql.bind_text(stmt, 4, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 			st->sql.bind_text(stmt, 5, fname, -1, HW_SQLITE_TRANSIENT);
+			free(fname);
 			if (st->sql.step(stmt) != HW_SQLITE_DONE) tx_ok = 0;
 			st->sql.finalize(stmt);
 			if (tx_ok && uuid_list_push(&folder_ids, fuuid) != 0) tx_ok = 0;
@@ -2614,11 +2844,13 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 		size_t elen = 0;
 		while (tx_ok && json_array_next(&p, end, &elem, &elen)) {
 			if (cipher_ids.count >= VAULT_IMPORT_MAX_ITEMS) {
+				bad_msg = "Import exceeds maximum item limit";
 				tx_ok = 0;
 				break;
 			}
 			cipher_input in;
-			if (parse_cipher_input(elem, elen, &in) != 0) {
+			if (elen < 2 || elem[0] != '{' || parse_cipher_input(elem, elen, &in) != 0) {
+				bad_msg = "Invalid cipher in import payload";
 				tx_ok = 0;
 				break;
 			}
@@ -2675,6 +2907,7 @@ static int handle_ciphers_import(vault_state *st, const hw_app_http_req *req, hw
 	free(rels_raw);
 
 	if (!tx_ok) {
+		if (bad_msg) return vault_resp_err(resp, 400, bad_msg) == 0 ? 1 : -1;
 		return vault_resp_err(resp, 500, "Import failed") == 0 ? 1 : -1;
 	}
 	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_VAULT, NULL);

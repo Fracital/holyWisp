@@ -118,6 +118,66 @@ static size_t normalize_recovery_code(const char *src, char *dst, size_t dst_cap
 	return j;
 }
 
+static int valid_id_segment(const char *s, size_t len) {
+	if (!s || len == 0 || len >= 64) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!isalnum(c) && c != '-' && c != '_') return 0;
+	}
+	return 1;
+}
+
+static const char *auth_skip_ws(const char *p, const char *end) {
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	return p;
+}
+
+static int auth_json_array_next(const char **pos, const char *end, const char **elem_start, size_t *elem_len) {
+	const char *p = auth_skip_ws(*pos, end);
+	if (p >= end || *p == ']') return 0;
+	if (*p == ',') p = auth_skip_ws(p + 1, end);
+	if (p >= end || *p == ']') return 0;
+
+	const char *start = p;
+	int depth = 0;
+	int in_str = 0;
+	while (p < end) {
+		char c = *p;
+		if (in_str) {
+			if (c == '\\' && p + 1 < end) {
+				p += 2;
+				continue;
+			}
+			if (c == '"') in_str = 0;
+			p++;
+			continue;
+		}
+		if (c == '"') {
+			in_str = 1;
+			p++;
+			continue;
+		}
+		if (c == '{' || c == '[') {
+			depth++;
+			p++;
+			continue;
+		}
+		if (c == '}' || c == ']') {
+			if (depth == 0) break;
+			depth--;
+			p++;
+			if (depth == 0) break;
+			continue;
+		}
+		if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
+		p++;
+	}
+	*elem_start = start;
+	*elem_len = (size_t)(p - start);
+	*pos = p;
+	return *elem_len > 0 ? 1 : 0;
+}
+
 // ---- RSA key management -----------------------------------------------------------------------
 
 int vault_rsa_load_or_create(vault_state *st, char *err, size_t err_cap) {
@@ -663,8 +723,10 @@ int vault_build_user_decryption_json(vault_state *st, const char *user_uuid, hw_
 	int rc = -1;
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
-	const char *sql = "SELECT email, akey, client_kdf_type, client_kdf_iter, client_kdf_memory, client_kdf_parallelism "
-	                  "FROM users WHERE uuid = ?1";
+	const char *sql =
+	    "SELECT email, akey, client_kdf_type, client_kdf_iter, client_kdf_memory, client_kdf_parallelism, "
+	    "CASE WHEN length(password_hash) > 0 THEN 1 ELSE 0 END "
+	    "FROM users WHERE uuid = ?1";
 	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
 		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
@@ -677,17 +739,27 @@ int vault_build_user_decryption_json(vault_state *st, const char *user_uuid, hw_
 			int64_t kdf_mem = mem_null ? 0 : st->sql.column_int64(stmt, 4);
 			int par_null = st->sql.column_type(stmt, 5) == HW_SQLITE_NULL;
 			int64_t kdf_par = par_null ? 0 : st->sql.column_int64(stmt, 5);
+			int has_mp = st->sql.column_int(stmt, 6) != 0 ? 1 : 0;
 
-			if (buf_puts(out, "{\"hasMasterPassword\":true,\"masterPasswordUnlock\":{\"kdf\":{") == 0 &&
-			    vault_json_kv_int(out, "kdfType", kdf_type, 0) == 0 &&
-			    vault_json_kv_int(out, "iterations", kdf_iter, 1) == 0 &&
-			    json_kv_int_or_null(out, "memory", mem_null, kdf_mem, 1) == 0 &&
-			    json_kv_int_or_null(out, "parallelism", par_null, kdf_par, 1) == 0 && hw_buf_append_u8(out, '}') == 0 &&
-			    vault_json_kv_str(out, "masterKeyEncryptedUserKey", akey, 1) == 0 &&
-			    vault_json_kv_str(out, "masterKeyWrappedUserKey", akey, 1) == 0 &&
-			    vault_json_kv_str(out, "salt", email_lower, 1) == 0 &&
-			    vault_json_kv_str_or_null(out, "containedKeyId", NULL, 1) == 0 && hw_buf_append_u8(out, '}') == 0 &&
-			    vault_json_kv_str(out, "object", "userDecryptionOptions", 1) == 0 && hw_buf_append_u8(out, '}') == 0) {
+			int ok_dec = (hw_buf_append_u8(out, '{') == 0 &&
+			              vault_json_kv_bool(out, "hasMasterPassword", has_mp, 0) == 0);
+			if (ok_dec && has_mp) {
+				ok_dec = (buf_puts(out, ",\"masterPasswordUnlock\":{\"kdf\":{") == 0 &&
+				          vault_json_kv_int(out, "kdfType", kdf_type, 0) == 0 &&
+				          vault_json_kv_int(out, "iterations", kdf_iter, 1) == 0 &&
+				          json_kv_int_or_null(out, "memory", mem_null, kdf_mem, 1) == 0 &&
+				          json_kv_int_or_null(out, "parallelism", par_null, kdf_par, 1) == 0 &&
+				          hw_buf_append_u8(out, '}') == 0 &&
+				          vault_json_kv_str(out, "masterKeyEncryptedUserKey", akey, 1) == 0 &&
+				          vault_json_kv_str(out, "masterKeyWrappedUserKey", akey, 1) == 0 &&
+				          vault_json_kv_str(out, "salt", email_lower, 1) == 0 &&
+				          vault_json_kv_str_or_null(out, "containedKeyId", NULL, 1) == 0 &&
+				          hw_buf_append_u8(out, '}') == 0);
+			} else if (ok_dec) {
+				ok_dec = (buf_puts(out, ",\"masterPasswordUnlock\":null") == 0);
+			}
+			if (ok_dec && vault_json_kv_str(out, "object", "userDecryptionOptions", 1) == 0 &&
+			    hw_buf_append_u8(out, '}') == 0) {
 				rc = 0;
 			}
 		}
@@ -1332,7 +1404,6 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			}
 		}
 
-		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 		(void)vault_auth_rate_check(st, em_key, -1, NULL);
 
 		user_token_row u;
@@ -1423,8 +1494,6 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			hw_buf_free(&err_buf);
 			return 1;
 		}
-
-		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 
 		user_token_row u;
 		if (load_user_token_row(st, user_uuid, &u) != 0) {
@@ -1590,7 +1659,6 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 
-		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 		(void)vault_auth_rate_check(st, api_rl_key, -1, NULL);
 
 		if (form_get_field(body, body_len, "deviceIdentifier", device_uuid, sizeof(device_uuid)) != 0 ||
@@ -2200,7 +2268,6 @@ static int handle_twofactor_get_auth(vault_state *st, const hw_app_http_req *req
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
-	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 
 	char key[128] = {0};
@@ -2345,6 +2412,15 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 		vault_resp_err(resp, 401, "Unauthorized");
 		return 1;
 	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
 	if (!req->body || req->body_len == 0) {
 		vault_resp_err(resp, 400, "Missing request body.");
 		return 1;
@@ -2356,9 +2432,12 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 	int64_t atype = 0;
 	if (vault_json_get_str(body, body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
 	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 	(void)vault_json_get_int(body, body_len, "type", &atype);
 
 	char now_ts[32];
@@ -2372,6 +2451,17 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 		st->sql.bind_int(stmt, 2, (int)atype);
 		if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
 		st->sql.finalize(stmt);
+	}
+	if (saved && atype == 7) {
+		stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "DELETE FROM hw_webauthn_2fa WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) saved = 0;
+			st->sql.finalize(stmt);
+		} else {
+			saved = 0;
+		}
 	}
 	int remaining_2fa = 0;
 	if (saved) {
@@ -2555,7 +2645,6 @@ static int handle_twofactor_recover(vault_state *st, const hw_app_http_req *req,
 		return 1;
 	}
 
-	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 	(void)vault_auth_rate_check(st, em_key, -1, NULL);
 
 	char new_stamp[37];
@@ -2653,7 +2742,6 @@ static int handle_verify_password(vault_state *st, const hw_app_http_req *req, h
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
-	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
 	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 	static const char ok[] = "{\"masterPasswordPolicy\":{\"object\":\"masterPasswordPolicy\"}}";
 	return vault_resp_json(resp, 200, ok, sizeof(ok) - 1) == 0 ? 1 : -1;
@@ -3150,6 +3238,88 @@ static int handle_devices_list(vault_state *st, const hw_app_http_req *req, hw_a
 	return 1;
 }
 
+typedef struct vault_global_domain_group {
+	int type;
+	const char *domains_json;
+} vault_global_domain_group;
+
+static const vault_global_domain_group k_global_equiv_domains[] = {
+    {0, "[\"apple.com\",\"icloud.com\",\"me.com\"]"},
+    {1, "[\"google.com\",\"gmail.com\",\"youtube.com\",\"android.com\"]"},
+    {2, "[\"microsoft.com\",\"live.com\",\"outlook.com\",\"hotmail.com\",\"xbox.com\",\"office.com\"]"},
+    {3, "[\"amazon.com\",\"amazon.co.uk\",\"amazon.de\",\"amazon.ca\",\"amazon.jp\",\"audible.com\"]"},
+    {4, "[\"yahoo.com\",\"ymail.com\",\"rocketmail.com\",\"aol.com\"]"},
+    {5, "[\"steampowered.com\",\"steamcommunity.com\"]"},
+    {6, "[\"dropbox.com\",\"dropboxusercontent.com\"]"},
+    {7, "[\"facebook.com\",\"fb.com\",\"messenger.com\",\"instagram.com\",\"meta.com\"]"},
+    {8, "[\"reddit.com\",\"redd.it\",\"old.reddit.com\"]"},
+    {9, "[\"github.com\",\"github.io\",\"githubusercontent.com\"]"},
+    {10, "[\"paypal.com\",\"paypal.me\",\"venmo.com\"]"},
+    {11, "[\"ebay.com\",\"ebay.co.uk\",\"ebay.de\",\"ebay.ca\",\"ebay.com.au\"]"},
+    {12, "[\"netflix.com\",\"nflxext.com\"]"},
+    {13, "[\"spotify.com\",\"spoti.fi\"]"},
+    {14, "[\"discord.com\",\"discordapp.com\",\"discord.gg\"]"},
+    {15, "[\"proton.me\",\"protonmail.com\",\"protonvpn.com\"]"},
+    {16, "[\"cloudflare.com\",\"dash.cloudflare.com\"]"},
+    {17, "[\"twitch.tv\",\"twitch.com\"]"},
+    {18, "[\"adobe.com\",\"behance.net\",\"creativecloud.adobe.com\"]"},
+    {19, "[\"sony.com\",\"playstation.com\",\"sonyentertainmentnetwork.com\"]"},
+    {20, "[\"nintendo.com\",\"nintendo.co.uk\",\"nintendo.co.jp\"]"},
+    {21, "[\"epicgames.com\",\"unrealengine.com\",\"fortnite.com\"]"},
+    {22, "[\"blizzard.com\",\"battle.net\"]"},
+    {23, "[\"twitter.com\",\"x.com\"]"},
+    {24, "[\"linkedin.com\",\"lnkd.in\"]"},
+};
+
+int vault_append_domains_json_locked(vault_state *st, const char *user_uuid, hw_buf *out) {
+	if (!st || !user_uuid || !out) return -1;
+
+	uint64_t excluded_mask = 0;
+	sqlite3_stmt *stmt = NULL;
+	const char *eq_emit = "[]";
+	int ok = 1;
+
+	if (st->sql.prepare_v2(st->db, "SELECT equivalent_domains, excluded_globals FROM users WHERE uuid = ?1", -1, &stmt,
+	                       NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *d = col_str_or_null(st, stmt, 0);
+			if (d && d[0] == '[') eq_emit = d;
+			const char *ex = col_str_or_null(st, stmt, 1);
+			if (ex && ex[0] == '[') {
+				const char *ep = ex + 1;
+				while (*ep && *ep != ']') {
+					while (*ep && (*ep == ' ' || *ep == '\t' || *ep == '\r' || *ep == '\n' || *ep == ',')) ep++;
+					if (!*ep || *ep == ']') break;
+					char *endp = NULL;
+					long id = strtol(ep, &endp, 10);
+					if (endp == ep) break;
+					if (id >= 0 && id < 64) excluded_mask |= (1ULL << (unsigned)id);
+					ep = endp;
+				}
+			}
+		}
+		if (buf_puts(out, "{\"equivalentDomains\":") != 0 || buf_puts(out, eq_emit) != 0) ok = 0;
+		st->sql.finalize(stmt);
+	} else {
+		if (buf_puts(out, "{\"equivalentDomains\":[]") != 0) ok = 0;
+	}
+
+	if (!ok || buf_puts(out, ",\"globalEquivalentDomains\":[") != 0) return -1;
+	for (size_t i = 0; i < sizeof(k_global_equiv_domains) / sizeof(k_global_equiv_domains[0]); i++) {
+		int gid = k_global_equiv_domains[i].type;
+		int is_excl = (gid >= 0 && gid < 64 && ((excluded_mask & (1ULL << (unsigned)gid)) != 0)) ? 1 : 0;
+		if (i > 0 && hw_buf_append_u8(out, ',') != 0) return -1;
+		if (hw_buf_append_u8(out, '{') != 0 || vault_json_kv_int(out, "type", gid, 0) != 0 ||
+		    buf_puts(out, ",\"domains\":") != 0 || buf_puts(out, k_global_equiv_domains[i].domains_json) != 0 ||
+		    vault_json_kv_bool(out, "excluded", is_excl, 1) != 0 || hw_buf_append_u8(out, '}') != 0) {
+			return -1;
+		}
+	}
+	if (buf_puts(out, "],\"object\":\"domains\"}") != 0) return -1;
+	return 0;
+}
+
 static int handle_settings_domains(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_claims claims;
 	if (vault_jwt_verify_request(st, req, &claims) != 0) {
@@ -3221,30 +3391,10 @@ static int handle_settings_domains(vault_state *st, const hw_app_http_req *req, 
 
 	hw_buf out;
 	hw_buf_init(&out);
-	if (buf_puts(&out, "{\"equivalentDomains\":") != 0) {
-		hw_buf_free(&out);
-		return -1;
-	}
-
-	int ok = 1;
 	pthread_mutex_lock(&st->db_mu);
-	sqlite3_stmt *stmt = NULL;
-	const char *eq_emit = "[]";
-	if (st->sql.prepare_v2(st->db, "SELECT equivalent_domains FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
-	    HW_SQLITE_OK) {
-		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
-		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
-			const char *d = col_str_or_null(st, stmt, 0);
-			if (d && d[0] == '[') eq_emit = d;
-		}
-		if (buf_puts(&out, eq_emit) != 0) ok = 0;
-		st->sql.finalize(stmt);
-	} else {
-		if (buf_puts(&out, "[]") != 0) ok = 0;
-	}
+	int dom_rc = vault_append_domains_json_locked(st, claims.user_uuid, &out);
 	pthread_mutex_unlock(&st->db_mu);
-
-	if (!ok || buf_puts(&out, ",\"globalEquivalentDomains\":[],\"object\":\"domains\"}") != 0) {
+	if (dom_rc != 0) {
 		hw_buf_free(&out);
 		return -1;
 	}
@@ -3285,6 +3435,935 @@ static int handle_device_obj(vault_state *st, const hw_app_http_req *req, hw_app
 	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return rc == 0 ? 1 : -1;
+}
+
+static int handle_user_public_key(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                  const char *user_id) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	if (!user_id || !valid_id_segment(user_id, strlen(user_id))) {
+		vault_resp_err(resp, 400, "Invalid user ID.");
+		return 1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int found = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT uuid, public_key FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, user_id, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *uid = col_str_or_empty(st, stmt, 0);
+			const char *pub = col_str_or_null(st, stmt, 1);
+			if (pub && *pub) {
+				if (hw_buf_append_u8(&out, '{') == 0 && vault_json_kv_str(&out, "userId", uid, 0) == 0 &&
+				    vault_json_kv_str(&out, "publicKey", pub, 1) == 0 &&
+				    vault_json_kv_str(&out, "object", "userKey", 1) == 0 && hw_buf_append_u8(&out, '}') == 0) {
+					found = 1;
+				}
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!found) {
+		hw_buf_free(&out);
+		vault_resp_err(resp, 404, "User public key not found.");
+		return 1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_accounts_email_token(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char pw[512] = {0};
+	char new_email_raw[256] = {0};
+	char new_email[256] = {0};
+	if (vault_json_get_str(body, body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
+
+	if (vault_json_get_str(body, body_len, "newEmail", new_email_raw, sizeof(new_email_raw)) != 0) {
+		vault_resp_err(resp, 400, "newEmail is required.");
+		return 1;
+	}
+	str_trim_lower(new_email_raw, new_email, sizeof(new_email));
+	if (new_email[0] == '\0' || strchr(new_email, '@') == NULL) {
+		vault_resp_err(resp, 400, "Invalid email address.");
+		return 1;
+	}
+
+	char token[8] = {0};
+	if (gen_random_chars(token, 6, "0123456789") != 0) {
+		vault_resp_err(resp, 500, "Failed to generate email token.");
+		return 1;
+	}
+	char now_ts[32];
+	vault_now_sqlite(now_ts);
+
+	int dup = 0;
+	int saved = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *chk = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE lower(email) = ?1", -1, &chk, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(chk, 1, new_email, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(chk) == HW_SQLITE_ROW) dup = 1;
+		st->sql.finalize(chk);
+	}
+	if (!dup) {
+		sqlite3_stmt *stmt = NULL;
+		const char *upd_sql = "UPDATE users SET email_new = ?1, email_new_token = ?2, updated_at = ?3 WHERE uuid = ?4";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, new_email, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, token, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 4, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
+			st->sql.finalize(stmt);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (dup) {
+		vault_resp_err(resp, 400, "Email already in use.");
+		return 1;
+	}
+	if (!saved) {
+		vault_resp_err(resp, 500, "Failed to save email change token.");
+		return 1;
+	}
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_email(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char cur_pw[512] = {0};
+	char new_pw[512] = {0};
+	char akey[1024] = {0};
+	char new_email_raw[256] = {0};
+	char new_email[256] = {0};
+	if (vault_json_get_str(body, body_len, "masterPasswordHash", cur_pw, sizeof(cur_pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, cur_pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
+
+	if (vault_json_get_str(body, body_len, "newMasterPasswordHash", new_pw, sizeof(new_pw)) != 0 || new_pw[0] == '\0' ||
+	    vault_json_get_str(body, body_len, "key", akey, sizeof(akey)) != 0 || akey[0] == '\0' ||
+	    vault_json_get_str(body, body_len, "newEmail", new_email_raw, sizeof(new_email_raw)) != 0) {
+		vault_resp_err(resp, 400, "newMasterPasswordHash, key and newEmail are required.");
+		return 1;
+	}
+	str_trim_lower(new_email_raw, new_email, sizeof(new_email));
+	if (new_email[0] == '\0' || strchr(new_email, '@') == NULL) {
+		vault_resp_err(resp, 400, "Invalid email address.");
+		return 1;
+	}
+
+	uint8_t salt[64];
+	uint8_t pw_hash[32];
+	if (vault_random_bytes(salt, sizeof(salt)) != 0 ||
+	    vault_pbkdf2_sha256(new_pw, strlen(new_pw), salt, sizeof(salt), VAULT_SERVER_KDF_ITER, pw_hash) != 0) {
+		vault_resp_err(resp, 500, "Failed to hash password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int dup = 0;
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE lower(email) = ?1 AND uuid != ?2", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, new_email, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				dup = 1;
+				step_ok = 0;
+			}
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+		if (step_ok) {
+			stmt = NULL;
+			const char *upd_sql =
+			    "UPDATE users SET email = ?1, password_hash = ?2, salt = ?3, password_iterations = ?4, akey = ?5, "
+			    "security_stamp = ?6, email_new = NULL, email_new_token = NULL, updated_at = ?7 WHERE uuid = ?8";
+			if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, new_email, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_blob(stmt, 2, pw_hash, sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+				st->sql.bind_blob(stmt, 3, salt, sizeof(salt), HW_SQLITE_TRANSIENT);
+				st->sql.bind_int(stmt, 4, (int)VAULT_SERVER_KDF_ITER);
+				st->sql.bind_text(stmt, 5, akey, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 6, new_stamp, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 7, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 8, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM devices WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (dup) {
+		vault_resp_err(resp, 400, "Email already in use.");
+		return 1;
+	}
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to update email.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_key_rotation_data(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_puts(&out, "{\"webAuthnKeys\":[") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+
+	int first = 1;
+	int ok = 1;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql =
+	    "SELECT id, name, encrypted_user_key, encrypted_public_key, encrypted_private_key, prf_status "
+	    "FROM hw_webauthn_passkeys WHERE user_uuid = ?1 AND encrypted_user_key IS NOT NULL ORDER BY created_at ASC";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *pid = col_str_or_empty(st, stmt, 0);
+			const char *pname = col_str_or_empty(st, stmt, 1);
+			const char *euk = col_str_or_empty(st, stmt, 2);
+			const char *epub = col_str_or_null(st, stmt, 3);
+			const char *epriv = col_str_or_null(st, stmt, 4);
+			int64_t prf_status = st->sql.column_int64(stmt, 5);
+			int supports_prf = (prf_status != 2);
+
+			if (!first && hw_buf_append_u8(&out, ',') != 0) {
+				ok = 0;
+				break;
+			}
+			first = 0;
+			if (hw_buf_append_u8(&out, '{') != 0 || vault_json_kv_str(&out, "id", pid, 0) != 0 ||
+			    vault_json_kv_str(&out, "name", pname, 1) != 0 ||
+			    vault_json_kv_str(&out, "encryptedUserKey", euk, 1) != 0 ||
+			    vault_json_kv_str_or_null(&out, "encryptedPublicKey", epub, 1) != 0 ||
+			    vault_json_kv_str_or_null(&out, "encryptedPrivateKey", epriv, 1) != 0 ||
+			    vault_json_kv_int(&out, "prfStatus", prf_status, 1) != 0 ||
+			    vault_json_kv_bool(&out, "supportsPrf", supports_prf, 1) != 0 ||
+			    vault_json_kv_str(&out, "object", "webauthnCredential", 1) != 0 || hw_buf_append_u8(&out, '}') != 0) {
+				ok = 0;
+				break;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok ||
+	    buf_puts(&out, "],\"emergencyAccessGrants\":[],\"orgResetPasswordKeys\":[],\"object\":\"keyRotationData\"}") !=
+	        0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return rc == 0 ? 1 : -1;
+}
+
+static int handle_accounts_rotate_keys(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char old_pw[512] = {0};
+	if (vault_json_get_str(body, body_len, "oldMasterKeyAuthenticationHash", old_pw, sizeof(old_pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, old_pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
+
+	size_t aud_len = 0;
+	char *aud_raw = vault_json_get_raw(body, body_len, "accountUnlockData", &aud_len);
+	size_t mpud_len = 0;
+	char *mpud_raw = aud_raw ? vault_json_get_raw(aud_raw, aud_len, "masterPasswordUnlockData", &mpud_len) : NULL;
+	free(aud_raw);
+	if (!mpud_raw || mpud_len == 0 || mpud_raw[0] != '{') {
+		free(mpud_raw);
+		vault_resp_err(resp, 400, "accountUnlockData.masterPasswordUnlockData is required.");
+		return 1;
+	}
+
+	char new_pw[512] = {0};
+	char new_akey[1024] = {0};
+	int has_new_pw = (vault_json_get_str(mpud_raw, mpud_len, "masterKeyAuthenticationHash", new_pw, sizeof(new_pw)) ==
+	                      0 &&
+	                  new_pw[0] != '\0');
+	int has_new_akey =
+	    ((vault_json_get_str(mpud_raw, mpud_len, "masterKeyEncryptedUserKey", new_akey, sizeof(new_akey)) == 0 ||
+	      vault_json_get_str(mpud_raw, mpud_len, "masterKeyWrappedUserKey", new_akey, sizeof(new_akey)) == 0) &&
+	     new_akey[0] != '\0');
+	if (!has_new_pw || !has_new_akey) {
+		free(mpud_raw);
+		vault_resp_err(resp, 400, "masterKeyAuthenticationHash and masterKeyEncryptedUserKey are required.");
+		return 1;
+	}
+
+	int64_t kdf_type = 0;
+	int64_t kdf_iter = (int64_t)VAULT_SERVER_KDF_ITER;
+	int64_t kdf_mem = 0;
+	int64_t kdf_par = 0;
+	if (vault_json_get_int(mpud_raw, mpud_len, "kdfType", &kdf_type) != 0) {
+		(void)vault_json_get_int(mpud_raw, mpud_len, "kdf", &kdf_type);
+	}
+	int has_iter = (vault_json_get_int(mpud_raw, mpud_len, "kdfIterations", &kdf_iter) == 0 ||
+	                vault_json_get_int(mpud_raw, mpud_len, "iterations", &kdf_iter) == 0);
+	int has_mem = (vault_json_get_int(mpud_raw, mpud_len, "kdfMemory", &kdf_mem) == 0 ||
+	               vault_json_get_int(mpud_raw, mpud_len, "memory", &kdf_mem) == 0);
+	int has_par = (vault_json_get_int(mpud_raw, mpud_len, "kdfParallelism", &kdf_par) == 0 ||
+	               vault_json_get_int(mpud_raw, mpud_len, "parallelism", &kdf_par) == 0);
+	free(mpud_raw);
+
+	if (kdf_type == 0) {
+		if (!has_iter) kdf_iter = (int64_t)VAULT_SERVER_KDF_ITER;
+		if (kdf_iter < 100000 || kdf_iter > 2000000) {
+			vault_resp_err(resp, 400, "Invalid PBKDF2 iterations.");
+			return 1;
+		}
+		has_mem = 0;
+		has_par = 0;
+	} else if (kdf_type == 1) {
+		if (!has_iter || kdf_iter < 2 || kdf_iter > 10 || !has_mem || kdf_mem < 15 || kdf_mem > 1024 || !has_par ||
+		    kdf_par < 1 || kdf_par > 16) {
+			vault_resp_err(resp, 400, "Invalid Argon2id KDF parameters.");
+			return 1;
+		}
+	} else {
+		vault_resp_err(resp, 400, "Unsupported KDF type.");
+		return 1;
+	}
+
+	char new_priv[8192] = {0};
+	char new_pub[4096] = {0};
+	int has_priv = 0;
+	int has_pub = 0;
+	size_t ak_len = 0;
+	char *ak_raw = vault_json_get_raw(body, body_len, "accountKeys", &ak_len);
+	if (ak_raw && ak_len > 0 && ak_raw[0] == '{') {
+		if ((vault_json_get_str(ak_raw, ak_len, "userKeyEncryptedAccountPrivateKey", new_priv, sizeof(new_priv)) == 0 ||
+		     vault_json_get_str(ak_raw, ak_len, "encryptedPrivateKey", new_priv, sizeof(new_priv)) == 0) &&
+		    new_priv[0] != '\0') {
+			has_priv = 1;
+		}
+		if ((vault_json_get_str(ak_raw, ak_len, "accountPublicKey", new_pub, sizeof(new_pub)) == 0 ||
+		     vault_json_get_str(ak_raw, ak_len, "publicKey", new_pub, sizeof(new_pub)) == 0) &&
+		    new_pub[0] != '\0') {
+			has_pub = 1;
+		}
+	}
+	free(ak_raw);
+
+	size_t ciphers_len = 0;
+	char *ciphers_raw = vault_json_get_raw(body, body_len, "ciphers", &ciphers_len);
+	size_t folders_len = 0;
+	char *folders_raw = vault_json_get_raw(body, body_len, "folders", &folders_len);
+	size_t sends_len = 0;
+	char *sends_raw = vault_json_get_raw(body, body_len, "sends", &sends_len);
+
+	uint8_t salt[64];
+	uint8_t pw_hash[32];
+	if (vault_random_bytes(salt, sizeof(salt)) != 0 ||
+	    vault_pbkdf2_sha256(new_pw, strlen(new_pw), salt, sizeof(salt), VAULT_SERVER_KDF_ITER, pw_hash) != 0) {
+		free(ciphers_raw);
+		free(folders_raw);
+		free(sends_raw);
+		vault_resp_err(resp, 500, "Failed to hash password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		sqlite3_stmt *stmt = NULL;
+		const char *upd_user =
+		    "UPDATE users SET password_hash = ?1, salt = ?2, password_iterations = ?3, akey = ?4, "
+		    "private_key = COALESCE(?5, private_key), public_key = COALESCE(?6, public_key), "
+		    "client_kdf_type = ?7, client_kdf_iter = ?8, client_kdf_memory = ?9, client_kdf_parallelism = ?10, "
+		    "security_stamp = ?11, updated_at = ?12 WHERE uuid = ?13";
+		if (st->sql.prepare_v2(st->db, upd_user, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_blob(stmt, 1, pw_hash, sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+			st->sql.bind_blob(stmt, 2, salt, sizeof(salt), HW_SQLITE_TRANSIENT);
+			st->sql.bind_int(stmt, 3, (int)VAULT_SERVER_KDF_ITER);
+			st->sql.bind_text(stmt, 4, new_akey, -1, HW_SQLITE_TRANSIENT);
+			if (has_priv) {
+				st->sql.bind_text(stmt, 5, new_priv, -1, HW_SQLITE_TRANSIENT);
+			} else {
+				st->sql.bind_null(stmt, 5);
+			}
+			if (has_pub) {
+				st->sql.bind_text(stmt, 6, new_pub, -1, HW_SQLITE_TRANSIENT);
+			} else {
+				st->sql.bind_null(stmt, 6);
+			}
+			st->sql.bind_int(stmt, 7, (int)kdf_type);
+			st->sql.bind_int(stmt, 8, (int)kdf_iter);
+			if (has_mem) {
+				st->sql.bind_int64(stmt, 9, kdf_mem);
+			} else {
+				st->sql.bind_null(stmt, 9);
+			}
+			if (has_par) {
+				st->sql.bind_int64(stmt, 10, kdf_par);
+			} else {
+				st->sql.bind_null(stmt, 10);
+			}
+			st->sql.bind_text(stmt, 11, new_stamp, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 12, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 13, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+
+		// Update rotated folders
+		if (step_ok && folders_raw && folders_len >= 2 && folders_raw[0] == '[') {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db,
+			                       "UPDATE folders SET name = ?1, updated_at = ?2 WHERE uuid = ?3 AND user_uuid = ?4",
+			                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+				const char *fp = folders_raw + 1;
+				const char *fend = folders_raw + folders_len;
+				const char *felem = NULL;
+				size_t felen = 0;
+				size_t fcount = 0;
+				while (step_ok && auth_json_array_next(&fp, fend, &felem, &felen)) {
+					if (++fcount > 10000u) {
+						step_ok = 0;
+						break;
+					}
+					char fid[64] = {0};
+					char *fname = NULL;
+					if (vault_json_get_str(felem, felen, "id", fid, sizeof(fid)) != 0 ||
+					    !valid_id_segment(fid, strlen(fid)) ||
+					    vault_json_get_str_alloc(felem, felen, "name", &fname, NULL) != 0 || !fname) {
+						free(fname);
+						step_ok = 0;
+						break;
+					}
+					st->sql.reset(stmt);
+					st->sql.clear_bindings(stmt);
+					st->sql.bind_text(stmt, 1, fname, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 3, fid, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 4, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+					free(fname);
+				}
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+
+		// Update rotated personal ciphers
+		if (step_ok && ciphers_raw && ciphers_len >= 2 && ciphers_raw[0] == '[') {
+			stmt = NULL;
+			const char *upd_c =
+			    "UPDATE ciphers SET atype = COALESCE(?1, atype), name = COALESCE(?2, name), notes = ?3, "
+			    "fields = ?4, data = COALESCE(?5, data), password_history = ?6, \"key\" = ?7, updated_at = ?8 "
+			    "WHERE uuid = ?9 AND user_uuid = ?10 AND organization_uuid IS NULL";
+			if (st->sql.prepare_v2(st->db, upd_c, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				static const char *const type_keys[5] = {"login", "secureNote", "card", "identity", "sshKey"};
+				const char *cp = ciphers_raw + 1;
+				const char *cend = ciphers_raw + ciphers_len;
+				const char *celem = NULL;
+				size_t celen = 0;
+				size_t ccount = 0;
+				while (step_ok && auth_json_array_next(&cp, cend, &celem, &celen)) {
+					if (++ccount > 10000u) {
+						step_ok = 0;
+						break;
+					}
+					char cid[64] = {0};
+					if (vault_json_get_str(celem, celen, "id", cid, sizeof(cid)) != 0 ||
+					    !valid_id_segment(cid, strlen(cid))) {
+						step_ok = 0;
+						break;
+					}
+					int64_t ctype = 0;
+					int has_ctype = (vault_json_get_int(celem, celen, "type", &ctype) == 0 && ctype >= 1 && ctype <= 5);
+					char *cname = NULL;
+					char *cnotes = NULL;
+					char *ckey = NULL;
+					if (vault_json_get_str_alloc(celem, celen, "name", &cname, NULL) < 0 ||
+					    vault_json_get_str_alloc(celem, celen, "notes", &cnotes, NULL) < 0 ||
+					    vault_json_get_str_alloc(celem, celen, "key", &ckey, NULL) < 0) {
+						free(cname);
+						free(cnotes);
+						free(ckey);
+						step_ok = 0;
+						break;
+					}
+					size_t cflen = 0;
+					char *cfields = vault_json_get_raw(celem, celen, "fields", &cflen);
+					if (cfields && (cflen == 0 || strcmp(cfields, "null") == 0)) {
+						free(cfields);
+						cfields = NULL;
+					}
+					size_t cplen = 0;
+					char *cpw_hist = vault_json_get_raw(celem, celen, "passwordHistory", &cplen);
+					if (cpw_hist && (cplen == 0 || strcmp(cpw_hist, "null") == 0)) {
+						free(cpw_hist);
+						cpw_hist = NULL;
+					}
+					char *cdata = NULL;
+					size_t cdlen = 0;
+					if (has_ctype) {
+						cdata = vault_json_get_raw(celem, celen, type_keys[ctype - 1], &cdlen);
+						if (cdata && (cdlen == 0 || strcmp(cdata, "null") == 0)) {
+							free(cdata);
+							cdata = NULL;
+						}
+					} else {
+						for (int t = 0; t < 5 && !cdata; t++) {
+							cdata = vault_json_get_raw(celem, celen, type_keys[t], &cdlen);
+							if (cdata && (cdlen == 0 || strcmp(cdata, "null") == 0)) {
+								free(cdata);
+								cdata = NULL;
+							}
+						}
+					}
+
+					st->sql.reset(stmt);
+					st->sql.clear_bindings(stmt);
+					if (has_ctype) {
+						st->sql.bind_int(stmt, 1, (int)ctype);
+					} else {
+						st->sql.bind_null(stmt, 1);
+					}
+					if (cname) {
+						st->sql.bind_text(stmt, 2, cname, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 2);
+					}
+					if (cnotes && cnotes[0]) {
+						st->sql.bind_text(stmt, 3, cnotes, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 3);
+					}
+					if (cfields) {
+						st->sql.bind_text(stmt, 4, cfields, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 4);
+					}
+					if (cdata) {
+						st->sql.bind_text(stmt, 5, cdata, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 5);
+					}
+					if (cpw_hist) {
+						st->sql.bind_text(stmt, 6, cpw_hist, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 6);
+					}
+					if (ckey && ckey[0]) {
+						st->sql.bind_text(stmt, 7, ckey, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 7);
+					}
+					st->sql.bind_text(stmt, 8, now_ts, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 9, cid, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 10, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+
+					free(cname);
+					free(cnotes);
+					free(ckey);
+					free(cfields);
+					free(cpw_hist);
+					free(cdata);
+				}
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+
+		// Update rotated sends
+		if (step_ok && sends_raw && sends_len >= 2 && sends_raw[0] == '[') {
+			stmt = NULL;
+			const char *upd_s = "UPDATE sends SET akey = ?1, name = COALESCE(?2, name), notes = COALESCE(?3, notes), "
+			                    "data = COALESCE(?4, data), revision_date = ?5 WHERE uuid = ?6 AND user_uuid = ?7";
+			if (st->sql.prepare_v2(st->db, upd_s, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				const char *sp = sends_raw + 1;
+				const char *send_end = sends_raw + sends_len;
+				const char *selem = NULL;
+				size_t selen = 0;
+				size_t scount = 0;
+				while (step_ok && auth_json_array_next(&sp, send_end, &selem, &selen)) {
+					if (++scount > 10000u) {
+						step_ok = 0;
+						break;
+					}
+					char sid[64] = {0};
+					char *skey = NULL;
+					char *sname = NULL;
+					char *snotes = NULL;
+					if (vault_json_get_str(selem, selen, "id", sid, sizeof(sid)) != 0 ||
+					    !valid_id_segment(sid, strlen(sid)) ||
+					    vault_json_get_str_alloc(selem, selen, "key", &skey, NULL) != 0 || !skey || !skey[0]) {
+						free(skey);
+						step_ok = 0;
+						break;
+					}
+					if (vault_json_get_str_alloc(selem, selen, "name", &sname, NULL) < 0 ||
+					    vault_json_get_str_alloc(selem, selen, "notes", &snotes, NULL) < 0) {
+						free(skey);
+						free(sname);
+						free(snotes);
+						step_ok = 0;
+						break;
+					}
+					size_t sdlen = 0;
+					char *sdata = vault_json_get_raw(selem, selen, "text", &sdlen);
+					if (!sdata || sdlen == 0 || strcmp(sdata, "null") == 0) {
+						free(sdata);
+						sdata = vault_json_get_raw(selem, selen, "file", &sdlen);
+						if (sdata && (sdlen == 0 || strcmp(sdata, "null") == 0)) {
+							free(sdata);
+							sdata = NULL;
+						}
+					}
+
+					st->sql.reset(stmt);
+					st->sql.clear_bindings(stmt);
+					st->sql.bind_text(stmt, 1, skey, -1, HW_SQLITE_TRANSIENT);
+					if (sname) {
+						st->sql.bind_text(stmt, 2, sname, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 2);
+					}
+					if (snotes) {
+						st->sql.bind_text(stmt, 3, snotes, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 3);
+					}
+					if (sdata) {
+						st->sql.bind_text(stmt, 4, sdata, -1, HW_SQLITE_TRANSIENT);
+					} else {
+						st->sql.bind_null(stmt, 4);
+					}
+					st->sql.bind_text(stmt, 5, now_ts, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 6, sid, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 7, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+
+					free(skey);
+					free(sname);
+					free(snotes);
+					free(sdata);
+				}
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM devices WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	free(ciphers_raw);
+	free(folders_raw);
+	free(sends_raw);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to rotate user account keys.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_set_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char new_pw[512] = {0};
+	char akey[1024] = {0};
+	char hint[256] = {0};
+	char pub_key[4096] = {0};
+	char priv_key[8192] = {0};
+	int has_hint = 0;
+	int has_pub = 0;
+	int has_priv = 0;
+
+	if (vault_json_get_str(body, body_len, "masterPasswordHash", new_pw, sizeof(new_pw)) != 0 || new_pw[0] == '\0') {
+		vault_resp_err(resp, 400, "masterPasswordHash is required.");
+		return 1;
+	}
+	if ((vault_json_get_str(body, body_len, "key", akey, sizeof(akey)) != 0 &&
+	     vault_json_get_str(body, body_len, "userSymmetricKey", akey, sizeof(akey)) != 0) ||
+	    akey[0] == '\0') {
+		vault_resp_err(resp, 400, "key is required.");
+		return 1;
+	}
+	if (vault_json_get_str(body, body_len, "masterPasswordHint", hint, sizeof(hint)) == 0 && hint[0] != '\0') {
+		has_hint = 1;
+	}
+
+	size_t keys_len = 0;
+	char *keys_raw = vault_json_get_raw(body, body_len, "keys", &keys_len);
+	if (keys_raw && keys_len > 0 && keys_raw[0] == '{') {
+		if (vault_json_get_str(keys_raw, keys_len, "publicKey", pub_key, sizeof(pub_key)) == 0 && pub_key[0] != '\0') {
+			has_pub = 1;
+		}
+		if (vault_json_get_str(keys_raw, keys_len, "encryptedPrivateKey", priv_key, sizeof(priv_key)) == 0 &&
+		    priv_key[0] != '\0') {
+			has_priv = 1;
+		}
+	}
+	free(keys_raw);
+
+	int64_t kdf_type = 0;
+	int64_t kdf_iter = (int64_t)VAULT_SERVER_KDF_ITER;
+	int64_t kdf_mem = 0;
+	int64_t kdf_par = 0;
+	if (vault_json_get_int(body, body_len, "kdf", &kdf_type) != 0) {
+		(void)vault_json_get_int(body, body_len, "kdfType", &kdf_type);
+	}
+	int has_iter = vault_json_get_int(body, body_len, "kdfIterations", &kdf_iter) == 0;
+	int has_mem = vault_json_get_int(body, body_len, "kdfMemory", &kdf_mem) == 0;
+	int has_par = vault_json_get_int(body, body_len, "kdfParallelism", &kdf_par) == 0;
+	if (kdf_type == 0) {
+		if (!has_iter) kdf_iter = (int64_t)VAULT_SERVER_KDF_ITER;
+		if (kdf_iter < 100000 || kdf_iter > 2000000) {
+			vault_resp_err(resp, 400, "Invalid PBKDF2 iterations.");
+			return 1;
+		}
+		has_mem = 0;
+		has_par = 0;
+	} else if (kdf_type == 1) {
+		if (!has_iter || kdf_iter < 2 || kdf_iter > 10 || !has_mem || kdf_mem < 15 || kdf_mem > 1024 || !has_par ||
+		    kdf_par < 1 || kdf_par > 16) {
+			vault_resp_err(resp, 400, "Invalid Argon2id KDF parameters.");
+			return 1;
+		}
+	} else {
+		vault_resp_err(resp, 400, "Unsupported KDF type.");
+		return 1;
+	}
+
+	uint8_t salt[64];
+	uint8_t pw_hash[32];
+	if (vault_random_bytes(salt, sizeof(salt)) != 0 ||
+	    vault_pbkdf2_sha256(new_pw, strlen(new_pw), salt, sizeof(salt), VAULT_SERVER_KDF_ITER, pw_hash) != 0) {
+		vault_resp_err(resp, 500, "Failed to hash password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int updated = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *upd_sql =
+	    "UPDATE users SET password_hash = ?1, salt = ?2, password_iterations = ?3, akey = ?4, "
+	    "client_kdf_type = ?5, client_kdf_iter = ?6, client_kdf_memory = ?7, client_kdf_parallelism = ?8, "
+	    "password_hint = COALESCE(?9, password_hint), public_key = COALESCE(?10, public_key), "
+	    "private_key = COALESCE(?11, private_key), security_stamp = ?12, updated_at = ?13 WHERE uuid = ?14";
+	if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_blob(stmt, 1, pw_hash, sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+		st->sql.bind_blob(stmt, 2, salt, sizeof(salt), HW_SQLITE_TRANSIENT);
+		st->sql.bind_int(stmt, 3, (int)VAULT_SERVER_KDF_ITER);
+		st->sql.bind_text(stmt, 4, akey, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_int(stmt, 5, (int)kdf_type);
+		st->sql.bind_int(stmt, 6, (int)kdf_iter);
+		if (has_mem) {
+			st->sql.bind_int64(stmt, 7, kdf_mem);
+		} else {
+			st->sql.bind_null(stmt, 7);
+		}
+		if (has_par) {
+			st->sql.bind_int64(stmt, 8, kdf_par);
+		} else {
+			st->sql.bind_null(stmt, 8);
+		}
+		if (has_hint) {
+			st->sql.bind_text(stmt, 9, hint, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 9);
+		}
+		if (has_pub) {
+			st->sql.bind_text(stmt, 10, pub_key, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 10);
+		}
+		if (has_priv) {
+			st->sql.bind_text(stmt, 11, priv_key, -1, HW_SQLITE_TRANSIENT);
+		} else {
+			st->sql.bind_null(stmt, 11);
+		}
+		st->sql.bind_text(stmt, 12, new_stamp, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 13, now_ts, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 14, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) updated = 1;
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!updated) {
+		vault_resp_err(resp, 500, "Failed to set password.");
+		return 1;
+	}
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
 static int handle_now(hw_app_http_resp *resp) {
@@ -3348,6 +4427,21 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	                               strcmp(p, "/api/devices/untrust") == 0 || strcmp(p, "/api/events/collect") == 0)) {
 		return handle_device_token_noop(st, req, resp);
 	}
+	if (strcmp(m, "GET") == 0 && strncmp(p, "/api/users/", 11) == 0) {
+		const char *rest = p + 11;
+		const char *slash = strchr(rest, '/');
+		if (slash && strcmp(slash + 1, "public-key") == 0) {
+			size_t id_len = (size_t)(slash - rest);
+			if (valid_id_segment(rest, id_len)) {
+				char target_id[64];
+				memcpy(target_id, rest, id_len);
+				target_id[id_len] = '\0';
+				return handle_user_public_key(st, req, resp, target_id);
+			}
+			vault_resp_err(resp, 400, "Invalid user ID.");
+			return 1;
+		}
+	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/password-hint") == 0) {
 		return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 	}
@@ -3356,6 +4450,21 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/password") == 0) {
 		return handle_accounts_password(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/set-password") == 0) {
+		return handle_accounts_set_password(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/email-token") == 0) {
+		return handle_accounts_email_token(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/email") == 0) {
+		return handle_accounts_email(st, req, resp);
+	}
+	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/accounts/key-management/key-rotation-data") == 0) {
+		return handle_accounts_key_rotation_data(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/key-management/rotate-user-account-keys") == 0) {
+		return handle_accounts_rotate_keys(st, req, resp);
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/kdf") == 0) {
 		return handle_accounts_kdf(st, req, resp);

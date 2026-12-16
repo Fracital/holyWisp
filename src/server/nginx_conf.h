@@ -213,7 +213,7 @@ typedef struct hw_nginx_location {
 
 typedef struct hw_nginx_use {
 	char name[64];
-	char arg[256];
+	char arg[1024];
 } hw_nginx_use;
 
 typedef struct hw_nginx_krunk_raw_udp {

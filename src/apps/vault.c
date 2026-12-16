@@ -108,12 +108,37 @@ static int vault_origin_valid(const char *origin) {
 	return len > 0;
 }
 
+int vault_origin_in_cors_list(const vault_state *st, const char *origin) {
+	if (!st || !st->cors_origins[0] || !origin || !*origin) return 0;
+
+	const char *os = origin;
+	while (*os && isspace((unsigned char)*os)) os++;
+	size_t olen = strlen(os);
+	while (olen > 0 && isspace((unsigned char)os[olen - 1])) olen--;
+	while (olen > 0 && os[olen - 1] == '/') olen--;
+	if (olen == 0) return 0;
+
+	const char *p = st->cors_origins;
+	while (*p) {
+		const char *comma = strchr(p, ',');
+		const char *end = comma ? comma : p + strlen(p);
+		const char *es = p;
+		while (es < end && isspace((unsigned char)*es)) es++;
+		size_t elen = (size_t)(end - es);
+		while (elen > 0 && isspace((unsigned char)es[elen - 1])) elen--;
+		while (elen > 0 && es[elen - 1] == '/') elen--;
+		if (elen == olen && strncasecmp(es, os, olen) == 0) {
+			return 1;
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	return 0;
+}
+
 static void vault_apply_std_headers(const vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	const char *origin = vault_req_hdr(req, "Origin");
 	if (vault_origin_valid(origin)) {
-		char hdr[HW_APP_MAX_HDR_LINE];
-		snprintf(hdr, sizeof(hdr), "Access-Control-Allow-Origin: %s", origin);
-		vault_add_hdr(resp, hdr);
 		int allow_creds = 0;
 		if (strcasecmp(origin, "null") != 0) {
 			char expected[256];
@@ -121,14 +146,26 @@ static void vault_apply_std_headers(const vault_state *st, const hw_app_http_req
 			vault_req_origin(st, req, expected);
 			if ((expected[0] && strcasecmp(origin, expected) == 0) || strncmp(origin, "chrome-extension://", 19) == 0 ||
 			    strncmp(origin, "moz-extension://", 16) == 0 || strncmp(origin, "safari-web-extension://", 23) == 0 ||
-			    strncmp(origin, "app://", 6) == 0 || strncmp(origin, "file://", 7) == 0) {
+			    strncmp(origin, "app://", 6) == 0 || strncmp(origin, "file://", 7) == 0 ||
+			    vault_origin_in_cors_list(st, origin)) {
 				allow_creds = 1;
 			}
 		}
 		if (allow_creds) {
+			char hdr[HW_APP_MAX_HDR_LINE];
+			snprintf(hdr, sizeof(hdr), "Access-Control-Allow-Origin: %s", origin);
+			vault_add_hdr(resp, hdr);
 			vault_add_hdr(resp, "Access-Control-Allow-Credentials: true");
+			vault_add_hdr(resp, "Vary: Origin");
+		} else if (st && st->cors_origins[0]) {
+			vault_add_hdr(resp, "Access-Control-Allow-Origin: *");
+			vault_add_hdr(resp, "Vary: Origin");
+		} else {
+			char hdr[HW_APP_MAX_HDR_LINE];
+			snprintf(hdr, sizeof(hdr), "Access-Control-Allow-Origin: %s", origin);
+			vault_add_hdr(resp, hdr);
+			vault_add_hdr(resp, "Vary: Origin");
 		}
-		vault_add_hdr(resp, "Vary: Origin");
 	} else {
 		vault_add_hdr(resp, "Access-Control-Allow-Origin: *");
 	}
@@ -151,6 +188,7 @@ int vault_auth_rate_check(vault_state *st, const char *key, int record_fail, int
 	vault_rl_slot *empty = NULL;
 	vault_rl_slot *expired = NULL;
 	vault_rl_slot *oldest = &st->rl_slots[0];
+	vault_rl_slot *oldest_unblocked = NULL;
 
 	for (size_t i = 0; i < VAULT_MAX_RL_SLOTS; i++) {
 		vault_rl_slot *s = &st->rl_slots[i];
@@ -167,6 +205,9 @@ int vault_auth_rate_check(vault_state *st, const char *key, int record_fail, int
 		}
 		if (s->window_start < oldest->window_start) {
 			oldest = s;
+		}
+		if (s->fails < max_fails && (!oldest_unblocked || s->window_start < oldest_unblocked->window_start)) {
+			oldest_unblocked = s;
 		}
 	}
 
@@ -185,7 +226,7 @@ int vault_auth_rate_check(vault_state *st, const char *key, int record_fail, int
 			retry_after = (int)rem;
 		}
 	} else if (record_fail > 0) {
-		vault_rl_slot *dst = empty ? empty : (expired ? expired : oldest);
+		vault_rl_slot *dst = empty ? empty : (expired ? expired : (oldest_unblocked ? oldest_unblocked : oldest));
 		memset(dst, 0, sizeof(*dst));
 		snprintf(dst->key, sizeof(dst->key), "%s", key);
 		dst->window_start = now;
@@ -433,10 +474,11 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 
 	const char *dir = NULL;
 	char dir_buf[512] = {0};
-	int reg_override = -1; // -1 = inherit env, 0 = allow_register, 1 = no_register
+	int reg_override = -1; // -1 = inherit env (legacy) or allow (multi-tenant), 0 = allow_register, 1 = no_register
+	int has_arg = (host && host->arg && host->arg[0] != '\0');
 
-	if (host && host->arg && host->arg[0]) {
-		char arg_copy[512];
+	if (has_arg) {
+		char arg_copy[1024];
 		snprintf(arg_copy, sizeof(arg_copy), "%s", host->arg);
 		char *saveptr = NULL;
 		for (char *tok = strtok_r(arg_copy, " \t", &saveptr); tok; tok = strtok_r(NULL, " \t", &saveptr)) {
@@ -446,6 +488,8 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 				reg_override = 0;
 			} else if (strncmp(tok, "namespace=", 10) == 0) {
 				snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", tok + 10);
+			} else if (strncmp(tok, "cors_origins=", 13) == 0) {
+				snprintf(st->cors_origins, sizeof(st->cors_origins), "%s", tok + 13);
 			} else if (strncmp(tok, "domain=", 7) == 0) {
 				size_t n = strlen(tok + 7);
 				while (n > 0 && tok[7 + n - 1] == '/') n--;
@@ -476,23 +520,29 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	snprintf(st->rsa_key_path, sizeof(st->rsa_key_path), "%s/rsa_key.pem", st->data_dir);
 	snprintf(st->attachments_dir, sizeof(st->attachments_dir), "%s/attachments", st->data_dir);
 
-	if (!st->domain_origin[0]) {
-		const char *dom = getenv("VAULT_DOMAIN");
-		if (dom && *dom) {
-			size_t n = strlen(dom);
-			while (n > 0 && dom[n - 1] == '/') n--;
-			if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
-			memcpy(st->domain_origin, dom, n);
-			st->domain_origin[n] = '\0';
+	// Only fall back to process env vars in single-instance legacy mode (`use vault;` with no args)
+	// so multi-tenant vhosts never inherit another instance's VAULT_DOMAIN or registration flags.
+	if (!has_arg) {
+		if (!st->domain_origin[0]) {
+			const char *dom = getenv("VAULT_DOMAIN");
+			if (dom && *dom) {
+				size_t n = strlen(dom);
+				while (n > 0 && dom[n - 1] == '/') n--;
+				if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
+				memcpy(st->domain_origin, dom, n);
+				st->domain_origin[n] = '\0';
+			}
 		}
-	}
-	if (!st->account_namespace[0]) {
-		const char *ns = getenv("VAULT_NAMESPACE");
-		if (ns && *ns) {
-			snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", ns);
+		if (!st->account_namespace[0]) {
+			const char *ns = getenv("VAULT_NAMESPACE");
+			if (ns && *ns) {
+				snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", ns);
+			}
 		}
+		st->disable_registration = reg_override >= 0 ? reg_override : env_truthy(getenv("VAULT_DISABLE_REGISTRATION"));
+	} else {
+		st->disable_registration = reg_override > 0 ? 1 : 0;
 	}
-	st->disable_registration = reg_override >= 0 ? reg_override : env_truthy(getenv("VAULT_DISABLE_REGISTRATION"));
 
 	if (vault_db_open(st, err, err_cap) != 0) goto fail;
 	if (vault_db_init_schema(st, err, err_cap) != 0) goto fail;
@@ -549,14 +599,14 @@ static int vault_handle_negotiate(const hw_app_http_req *req, hw_app_http_resp *
 	return vault_resp_json(resp, 200, json, (size_t)n) == 0 ? 1 : -1;
 }
 
-// Serves the Vaultwarden Web Vault compatibility stylesheet so SSO/passkey/unsupported
+// Serves the Vaultwarden Web Vault compatibility stylesheet so SSO/unsupported
 // elements (and the signup link when registration is disabled) are hidden cleanly and the
 // hidden .vw-email-sso input does not overlap "Remember email" or trigger autofocus loops.
 static int vault_handle_css(const vault_state *st, hw_app_http_resp *resp) {
 	static const char k_base_css[] = ".vw-hide,head,"
 	                                 "bit-nav-item[route=\"settings/subscription\"],"
 	                                 "a[href$=\"/settings/sponsored-families\"],"
-	                                 ".vw-email-sso,.vw-sso-login,.vw-other-login,"
+	                                 ".vw-email-sso,.vw-sso-login,"
 	                                 "app-organization-plans>form>bit-section:nth-child(2),"
 	                                 "app-user-layout app-danger-zone button:nth-child(1),"
 	                                 "bit-nav-logo bit-nav-item .bwi-shield,"
@@ -706,7 +756,8 @@ static int bytes_contain(const uint8_t *hay, size_t hay_len, const char *needle)
 static int vault_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
 	vault_state *st = state;
 	if (!st || !conn || !frame) return 0;
-	if (!conn->path || strncmp(conn->path, "/notifications/hub", 18) != 0) {
+	if (!conn->path || strncmp(conn->path, "/notifications/hub", 18) != 0 ||
+	    (conn->path[18] != '\0' && conn->path[18] != '/')) {
 		if (frame->opcode == HW_APP_WS_OPEN) {
 			if (conn->close) conn->close(conn, 1008, "Unsupported path");
 			return 1;

@@ -220,6 +220,10 @@ static int wa_origin_allowed(const vault_state *st, const char *req_origin, cons
 	    "chrome-extension://jbkfoedolllekgbhcbcoahefnbanhhlh",
 	    "chrome-extension://ccnckbpmaceehanjmeomladnmlffdjgn",
 	};
+	static const char *const bw_android_hashes[] = {
+	    "android:apk-key-hash:dUGFzUzf3lmHSLBDBIv+WaFyZMI",
+	    "android:apk-key-hash:dUGFzUzf3lmHSLBDBIv-WaFyZMI",
+	};
 	if (!client_origin || !client_origin[0]) return 0;
 
 	char norm_client[256];
@@ -235,8 +239,16 @@ static int wa_origin_allowed(const vault_state *st, const char *req_origin, cons
 		if (strcasecmp(norm_client, norm_dom) == 0) return 1;
 	}
 
+	if (vault_origin_in_cors_list(st, norm_client)) return 1;
+
 	for (size_t i = 0; i < sizeof(bw_exts) / sizeof(bw_exts[0]); i++) {
 		if (strcasecmp(norm_client, bw_exts[i]) == 0) return 1;
+	}
+
+	if (strncmp(norm_client, "android:apk-key-hash:", 21) == 0) {
+		for (size_t i = 0; i < sizeof(bw_android_hashes) / sizeof(bw_android_hashes[0]); i++) {
+			if (strcmp(norm_client, bw_android_hashes[i]) == 0) return 1;
+		}
 	}
 	return 0;
 }
@@ -265,21 +277,45 @@ static int wa_challenge_create(vault_state *st, int scope, const char *user_uuid
 
 	pthread_mutex_lock(&st->wa_mu);
 	size_t slot = VAULT_MAX_WA_CHALLENGES;
-	size_t oldest = 0;
-	int64_t oldest_ms = INT64_MAX;
+	size_t oldest_same = VAULT_MAX_WA_CHALLENGES;
+	int64_t oldest_same_ms = INT64_MAX;
+	size_t oldest_auth = VAULT_MAX_WA_CHALLENGES;
+	int64_t oldest_auth_ms = INT64_MAX;
+	size_t auth_count = 0;
 
 	for (size_t i = 0; i < VAULT_MAX_WA_CHALLENGES; i++) {
 		vault_wa_challenge *c = &st->wa_challenges[i];
 		if (!c->active || c->used || c->exp_sec <= now_sec) {
-			slot = i;
-			break;
+			if (slot == VAULT_MAX_WA_CHALLENGES) slot = i;
+			continue;
 		}
-		if (c->issued_ms < oldest_ms) {
-			oldest_ms = c->issued_ms;
-			oldest = i;
+		if (c->scope == VAULT_WA_SCOPE_AUTH) {
+			auth_count++;
+			if (c->issued_ms < oldest_auth_ms) {
+				oldest_auth_ms = c->issued_ms;
+				oldest_auth = i;
+			}
+		}
+		if (c->scope == scope && c->issued_ms < oldest_same_ms) {
+			oldest_same_ms = c->issued_ms;
+			oldest_same = i;
 		}
 	}
-	if (slot == VAULT_MAX_WA_CHALLENGES) slot = oldest;
+	// Cap unauthenticated login challenges at half the table so GET floods never evict or starve authenticated flows.
+	if (scope == VAULT_WA_SCOPE_AUTH && auth_count >= VAULT_MAX_WA_CHALLENGES / 2U &&
+	    oldest_auth != VAULT_MAX_WA_CHALLENGES) {
+		slot = oldest_auth;
+	}
+	if (slot == VAULT_MAX_WA_CHALLENGES) {
+		if (oldest_same != VAULT_MAX_WA_CHALLENGES) {
+			slot = oldest_same;
+		} else if (scope != VAULT_WA_SCOPE_AUTH && oldest_auth != VAULT_MAX_WA_CHALLENGES) {
+			slot = oldest_auth;
+		} else {
+			pthread_mutex_unlock(&st->wa_mu);
+			return -1;
+		}
+	}
 
 	vault_wa_challenge *dst = &st->wa_challenges[slot];
 	memset(dst, 0, sizeof(*dst));
@@ -540,6 +576,18 @@ static int wa_parse_attestation_object(const uint8_t *att_obj, size_t att_len, c
 	return (*auth_data_out != NULL && *auth_data_len_out >= 37U) ? 0 : -1;
 }
 
+static int wa_copy_p256_coord(const uint8_t *src, size_t len, uint8_t dst[32]) {
+	if (!src || len == 0 || len > 33U) return -1;
+	if (len == 33U) {
+		if (src[0] != 0x00u) return -1;
+		memcpy(dst, src + 1, 32U);
+		return 0;
+	}
+	memset(dst, 0, 32U);
+	memcpy(dst + (32U - len), src, len);
+	return 0;
+}
+
 static int wa_parse_cose_key(const uint8_t *cbor, size_t cbor_len, int *alg_out, char *pub_hex_out,
                              size_t pub_hex_cap) {
 	cbor_reader r = {cbor, cbor_len, 0};
@@ -598,11 +646,11 @@ static int wa_parse_cose_key(const uint8_t *cbor, size_t cbor_len, int *alg_out,
 
 	// ES256: kty=2 (EC2), alg=-7, crv=1 (P-256), -2=X(32B), -3=Y(32B)
 	if (kty == 2 && alg == -7 && has_crv && crv == 1) {
-		if (!p_x_or_e || !p_y || x_or_e_len != 32U || y_len != 32U) return -1;
 		uint8_t pub[65];
 		pub[0] = 0x04u;
-		memcpy(pub + 1, p_x_or_e, 32U);
-		memcpy(pub + 33, p_y, 32U);
+		if (wa_copy_p256_coord(p_x_or_e, x_or_e_len, pub + 1) != 0 || wa_copy_p256_coord(p_y, y_len, pub + 33) != 0) {
+			return -1;
+		}
 		if (wa_hex_encode(pub, sizeof(pub), pub_hex_out, pub_hex_cap) != 0) return -1;
 		*alg_out = -7;
 		return 0;
@@ -787,6 +835,10 @@ static int wa_verify_client_data(const vault_state *st, const char *req_origin, 
 		return -1;
 	}
 	if (strcmp(cd_type, expected_type) != 0) return -1;
+	int cross_origin = 0;
+	if (vault_json_get_bool((const char *)cd_json, cd_len, "crossOrigin", &cross_origin) == 0 && cross_origin == 1) {
+		return -1;
+	}
 	if (!wa_origin_allowed(st, req_origin, cd_origin)) return -1;
 	size_t clen = strlen(cd_chal);
 	while (clen > 0 && cd_chal[clen - 1] == '=') cd_chal[--clen] = '\0';
@@ -806,7 +858,7 @@ typedef struct wa_attestation_result {
 // matching clientDataJSON.challenge under consume_scope / consume_user_uuid.
 static int wa_verify_attestation(vault_state *st, const hw_app_http_req *req, const char *dev_resp, size_t dev_resp_len,
                                  const char *expected_chal, int consume_scope, const char *consume_user_uuid,
-                                 wa_attestation_result *out, char *err_out, size_t err_cap) {
+                                 int require_uv, wa_attestation_result *out, char *err_out, size_t err_cap) {
 	memset(out, 0, sizeof(*out));
 
 	size_t resp_obj_len = 0;
@@ -884,6 +936,11 @@ static int wa_verify_attestation(vault_state *st, const hw_app_http_req *req, co
 		wa_set_err(err_out, err_cap, "Authenticator flags missing UP or AT.");
 		return -1;
 	}
+	if (require_uv && (flags & 0x04u) == 0) {
+		free(att_bin);
+		wa_set_err(err_out, err_cap, "User Verification flag not set.");
+		return -1;
+	}
 
 	out->sign_count = ((uint32_t)ad[33] << 24) | ((uint32_t)ad[34] << 16) | ((uint32_t)ad[35] << 8) | (uint32_t)ad[36];
 
@@ -937,8 +994,8 @@ static void wa_assertion_free(wa_assertion_parsed *a) {
 
 static int wa_parse_and_check_assertion(vault_state *st, const hw_app_http_req *req, const char *dev_resp,
                                         size_t dev_resp_len, const char *expected_chal, int consume_scope,
-                                        const char *consume_user_uuid, wa_assertion_parsed *out, char *err_out,
-                                        size_t err_cap) {
+                                        const char *consume_user_uuid, int require_uv, wa_assertion_parsed *out,
+                                        char *err_out, size_t err_cap) {
 	memset(out, 0, sizeof(*out));
 
 	char raw_id[1500] = {0};
@@ -1025,6 +1082,11 @@ static int wa_parse_and_check_assertion(vault_state *st, const hw_app_http_req *
 		wa_set_err(err_out, err_cap, "User Present flag not set.");
 		return -1;
 	}
+	if (require_uv && (out->auth_data[32] & 0x04u) == 0) {
+		wa_assertion_free(out);
+		wa_set_err(err_out, err_cap, "User Verification flag not set.");
+		return -1;
+	}
 	out->sign_count = ((uint32_t)out->auth_data[33] << 24) | ((uint32_t)out->auth_data[34] << 16) |
 	                  ((uint32_t)out->auth_data[35] << 8) | (uint32_t)out->auth_data[36];
 	return 0;
@@ -1039,10 +1101,33 @@ static int wa_check_sign_count(uint32_t stored, uint32_t incoming) {
 
 // ---- Password verification & DB query helpers -------------------------------------------------
 
+static void wa_format_rl_ip(const hw_app_http_req *req, char out[128]) {
+	const char *ip = (req && req->client_ip && req->client_ip[0]) ? req->client_ip : "unknown";
+	snprintf(out, 128, "ip:%.120s", ip);
+}
+
+static int wa_resp_rate_limited(hw_app_http_resp *resp, int retry_after) {
+	if (retry_after < 1) retry_after = 60;
+	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Retry-After: %d", retry_after);
+	}
+	vault_resp_err(resp, 429, "Too many requests. Please try again later.");
+	return 1;
+}
+
 static int wa_require_auth_and_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                         vault_claims *claims_out) {
 	if (vault_jwt_verify_request(st, req, claims_out) != 0) {
 		vault_resp_err(resp, 401, "Unauthorized");
+		return -1;
+	}
+	char ip_key[128], u_key[128];
+	wa_format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims_out->user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		(void)wa_resp_rate_limited(resp, retry_after);
 		return -1;
 	}
 	if (!req->body || req->body_len == 0) {
@@ -1059,9 +1144,12 @@ static int wa_require_auth_and_password(vault_state *st, const hw_app_http_req *
 		}
 	}
 	if (!vault_verify_user_password(st, claims_out->user_uuid, pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
 		vault_resp_err(resp, 400, "Invalid password.");
 		return -1;
 	}
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 	return 0;
 }
 
@@ -1263,7 +1351,7 @@ static int handle_passkeys_attestation_options(vault_state *st, const hw_app_htt
 	                               claims.user_uuid, &out) != 0 ||
 	    wa_buf_puts(&out, ",\"authenticatorSelection\":{\"residentKey\":\"required\","
 	                      "\"requireResidentKey\":true,\"userVerification\":\"required\"},"
-	                      "\"attestation\":\"none\",\"extensions\":null}") != 0 ||
+	                      "\"attestation\":\"none\",\"extensions\":{}}") != 0 ||
 	    vault_json_kv_str(&out, "token", tok, 1) != 0 ||
 	    vault_json_kv_str(&out, "object", "webauthnCredentialCreateOptions", 1) != 0 ||
 	    hw_buf_append_u8(&out, '}') != 0) {
@@ -1351,7 +1439,7 @@ static int handle_passkeys_create(vault_state *st, const hw_app_http_req *req, h
 
 	wa_attestation_result att;
 	char err_msg[256] = {0};
-	if (wa_verify_attestation(st, req, dev_resp, dev_resp_len, expected_chal, 0, NULL, &att, err_msg,
+	if (wa_verify_attestation(st, req, dev_resp, dev_resp_len, expected_chal, 0, NULL, 1, &att, err_msg,
 	                          sizeof(err_msg)) != 0) {
 		free(dev_resp);
 		free(enc_user_key);
@@ -1374,38 +1462,51 @@ static int handle_passkeys_create(vault_state *st, const hw_app_http_req *req, h
 	vault_now_sqlite(now_ts);
 
 	int inserted = 0;
+	int limit_reached = 0;
 	pthread_mutex_lock(&st->db_mu);
+	int64_t cur_count = 0;
 	sqlite3_stmt *stmt = NULL;
-	const char *ins_sql = "INSERT INTO hw_webauthn_passkeys "
-	                      "(id, user_uuid, name, credential_id, alg, pub_hex, sign_count, prf_status, "
-	                      "encrypted_user_key, encrypted_public_key, encrypted_private_key, "
-	                      "last_challenge_issued_at, created_at, updated_at) "
-	                      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13)";
-	if (st->sql.prepare_v2(st->db, ins_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_text(stmt, 1, id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 3, name, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 4, att.cred_id_b64, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_int(stmt, 5, att.alg);
-		st->sql.bind_text(stmt, 6, att.pub_hex, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_int64(stmt, 7, (int64_t)att.sign_count);
-		st->sql.bind_int(stmt, 8, prf_status);
-		if (enc_user_key && enc_user_key[0])
-			st->sql.bind_text(stmt, 9, enc_user_key, -1, HW_SQLITE_TRANSIENT);
-		else
-			st->sql.bind_null(stmt, 9);
-		if (enc_pub_key && enc_pub_key[0])
-			st->sql.bind_text(stmt, 10, enc_pub_key, -1, HW_SQLITE_TRANSIENT);
-		else
-			st->sql.bind_null(stmt, 10);
-		if (enc_priv_key && enc_priv_key[0])
-			st->sql.bind_text(stmt, 11, enc_priv_key, -1, HW_SQLITE_TRANSIENT);
-		else
-			st->sql.bind_null(stmt, 11);
-		st->sql.bind_text(stmt, 12, now_ts, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 13, now_ts, -1, HW_SQLITE_TRANSIENT);
-		if (st->sql.step(stmt) == HW_SQLITE_DONE) inserted = 1;
+	if (st->sql.prepare_v2(st->db, "SELECT COUNT(*) FROM hw_webauthn_passkeys WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) cur_count = st->sql.column_int64(stmt, 0);
 		st->sql.finalize(stmt);
+	}
+	if (cur_count >= WA_MAX_PASSKEYS) {
+		limit_reached = 1;
+	} else {
+		stmt = NULL;
+		const char *ins_sql = "INSERT INTO hw_webauthn_passkeys "
+		                      "(id, user_uuid, name, credential_id, alg, pub_hex, sign_count, prf_status, "
+		                      "encrypted_user_key, encrypted_public_key, encrypted_private_key, "
+		                      "last_challenge_issued_at, created_at, updated_at) "
+		                      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13)";
+		if (st->sql.prepare_v2(st->db, ins_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, id, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, name, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 4, att.cred_id_b64, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_int(stmt, 5, att.alg);
+			st->sql.bind_text(stmt, 6, att.pub_hex, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_int64(stmt, 7, (int64_t)att.sign_count);
+			st->sql.bind_int(stmt, 8, prf_status);
+			if (enc_user_key && enc_user_key[0])
+				st->sql.bind_text(stmt, 9, enc_user_key, -1, HW_SQLITE_TRANSIENT);
+			else
+				st->sql.bind_null(stmt, 9);
+			if (enc_pub_key && enc_pub_key[0])
+				st->sql.bind_text(stmt, 10, enc_pub_key, -1, HW_SQLITE_TRANSIENT);
+			else
+				st->sql.bind_null(stmt, 10);
+			if (enc_priv_key && enc_priv_key[0])
+				st->sql.bind_text(stmt, 11, enc_priv_key, -1, HW_SQLITE_TRANSIENT);
+			else
+				st->sql.bind_null(stmt, 11);
+			st->sql.bind_text(stmt, 12, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 13, now_ts, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_DONE) inserted = 1;
+			st->sql.finalize(stmt);
+		}
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
@@ -1413,6 +1514,10 @@ static int handle_passkeys_create(vault_state *st, const hw_app_http_req *req, h
 	free(enc_pub_key);
 	free(enc_priv_key);
 
+	if (limit_reached) {
+		vault_resp_err(resp, 400, "Maximum of 5 passkeys allowed.");
+		return 1;
+	}
 	if (!inserted) {
 		vault_resp_err(resp, 400, "Failed to save passkey (credential may already exist).");
 		return 1;
@@ -1440,7 +1545,7 @@ static int handle_passkeys_assertion_options_auth(vault_state *st, const hw_app_
 	    wa_buf_puts(&out, ",\"allowCredentials\":") != 0 ||
 	    wa_append_cred_descriptors(st, "SELECT credential_id FROM hw_webauthn_passkeys WHERE user_uuid = ?1",
 	                               claims.user_uuid, &out) != 0 ||
-	    wa_buf_puts(&out, ",\"userVerification\":\"required\",\"extensions\":null}") != 0 ||
+	    wa_buf_puts(&out, ",\"userVerification\":\"required\",\"extensions\":{}}") != 0 ||
 	    vault_json_kv_str(&out, "token", tok, 1) != 0 ||
 	    vault_json_kv_str(&out, "object", "webAuthnLoginAssertionOptions", 1) != 0 ||
 	    hw_buf_append_u8(&out, '}') != 0) {
@@ -1488,7 +1593,7 @@ static int handle_passkeys_update(vault_state *st, const hw_app_http_req *req, h
 
 	wa_assertion_parsed asrt;
 	char err_msg[256] = {0};
-	if (wa_parse_and_check_assertion(st, req, dev_resp, dev_resp_len, expected_chal, 0, NULL, &asrt, err_msg,
+	if (wa_parse_and_check_assertion(st, req, dev_resp, dev_resp_len, expected_chal, 0, NULL, 1, &asrt, err_msg,
 	                                 sizeof(err_msg)) != 0) {
 		free(dev_resp);
 		vault_resp_err(resp, 400, err_msg[0] ? err_msg : "WebAuthn assertion failed.");
@@ -1500,13 +1605,12 @@ static int handle_passkeys_update(vault_state *st, const hw_app_http_req *req, h
 	int alg = 0;
 	char pub_hex[WA_PUB_HEX_CAP] = {0};
 	uint32_t stored_sc = 0;
-	int64_t last_issued = 0;
 	int found = 0;
 
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
 	if (st->sql.prepare_v2(st->db,
-	                       "SELECT id, alg, pub_hex, sign_count, last_challenge_issued_at "
+	                       "SELECT id, alg, pub_hex, sign_count "
 	                       "FROM hw_webauthn_passkeys WHERE credential_id = ?1 AND user_uuid = ?2",
 	                       -1, &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, asrt.cred_id_b64, -1, HW_SQLITE_TRANSIENT);
@@ -1516,14 +1620,13 @@ static int handle_passkeys_update(vault_state *st, const hw_app_http_req *req, h
 			alg = st->sql.column_int(stmt, 1);
 			snprintf(pub_hex, sizeof(pub_hex), "%s", wa_col_str(st, stmt, 2));
 			stored_sc = (uint32_t)st->sql.column_int64(stmt, 3);
-			last_issued = st->sql.column_int64(stmt, 4);
 			found = 1;
 		}
 		st->sql.finalize(stmt);
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (!found || last_issued >= issued_ms || wa_check_sign_count(stored_sc, asrt.sign_count) != 0 ||
+	if (!found || wa_check_sign_count(stored_sc, asrt.sign_count) != 0 ||
 	    wa_verify_signature(alg, pub_hex, asrt.auth_data, asrt.auth_data_len, asrt.client_hash, asrt.sig,
 	                        asrt.sig_len) != 0) {
 		wa_assertion_free(&asrt);
@@ -1619,6 +1722,13 @@ static int handle_passkeys_delete(vault_state *st, const hw_app_http_req *req, h
 }
 
 static int handle_login_assertion_options(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	char ip_key[128];
+	wa_format_rl_ip(req, ip_key);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0) {
+		return wa_resp_rate_limited(resp, retry_after);
+	}
+
 	char req_origin[256], rp_id[256];
 	wa_get_origin_and_rp_id(st, req, req_origin, rp_id);
 
@@ -1632,7 +1742,7 @@ static int handle_login_assertion_options(vault_state *st, const hw_app_http_req
 	hw_buf_init(&out);
 	if (wa_buf_puts(&out, "{\"options\":{") != 0 || vault_json_kv_str(&out, "challenge", chal, 0) != 0 ||
 	    vault_json_kv_int(&out, "timeout", WA_TIMEOUT_MS, 1) != 0 || vault_json_kv_str(&out, "rpId", rp_id, 1) != 0 ||
-	    wa_buf_puts(&out, ",\"allowCredentials\":[],\"userVerification\":\"required\",\"extensions\":null}") != 0 ||
+	    wa_buf_puts(&out, ",\"allowCredentials\":[],\"userVerification\":\"required\",\"extensions\":{}}") != 0 ||
 	    vault_json_kv_str(&out, "token", tok, 1) != 0 ||
 	    vault_json_kv_str(&out, "object", "webAuthnLoginAssertionOptions", 1) != 0 ||
 	    hw_buf_append_u8(&out, '}') != 0) {
@@ -1743,7 +1853,7 @@ static int handle_2fa_put_webauthn(vault_state *st, const hw_app_http_req *req, 
 
 	wa_attestation_result att;
 	char err_msg[256] = {0};
-	if (wa_verify_attestation(st, req, dev_resp, dev_resp_len, NULL, VAULT_WA_SCOPE_2FA_REG, claims.user_uuid, &att,
+	if (wa_verify_attestation(st, req, dev_resp, dev_resp_len, NULL, VAULT_WA_SCOPE_2FA_REG, claims.user_uuid, 0, &att,
 	                          err_msg, sizeof(err_msg)) != 0) {
 		free(dev_resp);
 		vault_resp_err(resp, 400, err_msg[0] ? err_msg : "WebAuthn 2FA attestation failed.");
@@ -1834,6 +1944,10 @@ static int handle_2fa_delete_webauthn(vault_state *st, const hw_app_http_req *re
 		}
 	}
 
+	char now_ts[32];
+	vault_now_sqlite(now_ts);
+	int committed = 0;
+
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
 		int step_ok = 1;
@@ -1880,15 +1994,57 @@ static int handle_2fa_delete_webauthn(vault_state *st, const hw_app_http_req *re
 			} else {
 				step_ok = 0;
 			}
+
+			int64_t remaining_2fa = 0;
+			if (step_ok) {
+				stmt = NULL;
+				if (st->sql.prepare_v2(st->db, "SELECT COUNT(*) FROM twofactor WHERE user_uuid = ?1 AND enabled != 0",
+				                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) == HW_SQLITE_ROW) remaining_2fa = st->sql.column_int64(stmt, 0);
+					st->sql.finalize(stmt);
+				} else {
+					step_ok = 0;
+				}
+			}
+
+			if (step_ok && remaining_2fa == 0) {
+				stmt = NULL;
+				if (st->sql.prepare_v2(st->db, "UPDATE users SET totp_recover = NULL, updated_at = ?1 WHERE uuid = ?2",
+				                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, now_ts, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+					st->sql.finalize(stmt);
+				} else {
+					step_ok = 0;
+				}
+			}
+
+			if (step_ok && remaining_2fa == 0) {
+				stmt = NULL;
+				if (st->sql.prepare_v2(st->db, "UPDATE devices SET twofactor_remember = NULL WHERE user_uuid = ?1", -1,
+				                       &stmt, NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+					st->sql.finalize(stmt);
+				} else {
+					step_ok = 0;
+				}
+			}
 		}
 
-		if (step_ok) {
-			(void)st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL);
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			committed = 1;
 		} else {
 			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
 		}
 	}
 	pthread_mutex_unlock(&st->db_mu);
+
+	if (committed) {
+		vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
+	}
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -1980,8 +2136,8 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 	}
 
 	wa_assertion_parsed asrt;
-	if (wa_parse_and_check_assertion(st, req, device_response, strlen(device_response), expected_chal, 0, NULL, &asrt,
-	                                 err_out, err_cap) != 0) {
+	if (wa_parse_and_check_assertion(st, req, device_response, strlen(device_response), expected_chal, 0, NULL, 1,
+	                                 &asrt, err_out, err_cap) != 0) {
 		return -1;
 	}
 
@@ -1990,15 +2146,14 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 	int alg = 0;
 	char pub_hex[WA_PUB_HEX_CAP] = {0};
 	uint32_t stored_sc = 0;
-	int64_t last_issued = 0;
 	char *enc_user_key = NULL;
 	char *enc_priv_key = NULL;
 	int found = 0;
 
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
-	const char *sel_sql = "SELECT id, user_uuid, alg, pub_hex, sign_count, encrypted_user_key, encrypted_private_key, "
-	                      "last_challenge_issued_at FROM hw_webauthn_passkeys WHERE credential_id = ?1";
+	const char *sel_sql = "SELECT id, user_uuid, alg, pub_hex, sign_count, encrypted_user_key, encrypted_private_key "
+	                      "FROM hw_webauthn_passkeys WHERE credential_id = ?1";
 	if (st->sql.prepare_v2(st->db, sel_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, asrt.cred_id_b64, -1, HW_SQLITE_TRANSIENT);
 		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
@@ -2011,7 +2166,6 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 			const char *pk = wa_col_str_or_null(st, stmt, 6);
 			if (uk && uk[0]) enc_user_key = wa_strdup(uk);
 			if (pk && pk[0]) enc_priv_key = wa_strdup(pk);
-			last_issued = st->sql.column_int64(stmt, 7);
 			found = 1;
 		}
 		st->sql.finalize(stmt);
@@ -2023,13 +2177,6 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 		free(enc_priv_key);
 		wa_assertion_free(&asrt);
 		wa_set_err(err_out, err_cap, "Unknown WebAuthn passkey.");
-		return -1;
-	}
-	if (last_issued >= issued_ms) {
-		free(enc_user_key);
-		free(enc_priv_key);
-		wa_assertion_free(&asrt);
-		wa_set_err(err_out, err_cap, "WebAuthn challenge replay detected.");
 		return -1;
 	}
 	if (wa_check_sign_count(stored_sc, asrt.sign_count) != 0) {
@@ -2128,7 +2275,7 @@ int vault_webauthn_verify_2fa(vault_state *st, const hw_app_http_req *req, const
 
 	wa_assertion_parsed asrt;
 	if (wa_parse_and_check_assertion(st, req, device_response_json, strlen(device_response_json), NULL,
-	                                 VAULT_WA_SCOPE_2FA_AUTH, user_uuid, &asrt, NULL, 0) != 0) {
+	                                 VAULT_WA_SCOPE_2FA_AUTH, user_uuid, 0, &asrt, NULL, 0) != 0) {
 		return -1;
 	}
 
