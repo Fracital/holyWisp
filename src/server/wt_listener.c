@@ -41,8 +41,10 @@
 
 #include "acme_client.h"
 #include "byod_router.h"
+#include "dev_hmr.h"
 #include "dos_shield.h"
 #include "internal.h"
+#include "nextjs.h"
 #include "knet_bridge.h"
 #include "redis_cert.h"
 #include "site.h"
@@ -827,6 +829,63 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		}
 		hw_app_http_resp_free(&aresp);
 	}
+	hw_static_target target;
+	const char *accept_enc = req->range ? NULL : req->accept_encoding;
+	if (site->mode == HW_SITE_NEXTJS && site->nextjs) {
+		const char *qmark = strchr(req->path, '?');
+		hw_js_request jreq;
+		memset(&jreq, 0, sizeof(jreq));
+		jreq.method = req->method;
+		jreq.path = req->path;
+		jreq.query = qmark ? qmark + 1 : NULL;
+		jreq.host = req->authority;
+		jreq.client_ip = s->ip;
+
+		hw_js_response jresp;
+		hw_js_response_init(&jresp);
+		char nj_err[256] = "";
+		int nj_rc = hw_nextjs_handle_http(site->nextjs, &jreq, accept_enc, &target, &jresp, nj_err, sizeof(nj_err));
+		if (nj_rc == HW_NEXTJS_BAD_PATH) {
+			hw_js_response_free(&jresp);
+			hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
+			session_touch(s);
+			return 1;
+		}
+		if (nj_rc == HW_NEXTJS_ERROR) {
+			hw_js_response_free(&jresp);
+			hw_wt_h3_respond(s->wt, stream_id, 500, hnames, hvals, nh,
+			                 (const uint8_t *)"{\"error\":\"nextjs runtime error\"}\n", 33);
+			session_touch(s);
+			return 1;
+		}
+		if (nj_rc == HW_NEXTJS_DYNAMIC) {
+			char extra_names[HW_JS_MAX_HEADERS][64];
+			if (jresp.content_type[0]) H3_PUSH("content-type", jresp.content_type);
+			if (jresp.cache_control[0]) H3_PUSH("cache-control", jresp.cache_control);
+			for (size_t i = 0; i < jresp.extra_header_count; i++) {
+				size_t nl = strlen(jresp.extra_headers[i].name);
+				if (nl == 0 || nl >= sizeof(extra_names[0])) continue;
+				for (size_t k = 0; k < nl; k++) {
+					extra_names[i][k] = (char)tolower((unsigned char)jresp.extra_headers[i].name[k]);
+				}
+				extra_names[i][nl] = '\0';
+				H3_PUSH(extra_names[i], jresp.extra_headers[i].value);
+			}
+			hw_wt_h3_respond(s->wt, stream_id, jresp.status, hnames, hvals, nh, is_head ? NULL : jresp.body,
+			                 is_head ? 0 : jresp.body_len);
+			hw_js_response_free(&jresp);
+			session_touch(s);
+			return 1;
+		}
+		hw_js_response_free(&jresp);
+		if (nj_rc == HW_NEXTJS_NOT_FOUND || target.fd < 0) {
+			H3_PUSH("content-type", "text/plain; charset=utf-8");
+			hw_wt_h3_respond(s->wt, stream_id, 404, hnames, hvals, nh, (const uint8_t *)"not found\n", 10);
+			session_touch(s);
+			return 1;
+		}
+		goto serve_h3_static;
+	}
 	if (!is_head && strcmp(req->method, "GET") != 0) {
 		H3_PUSH("allow", "GET, HEAD, OPTIONS");
 		hw_wt_h3_respond(s->wt, stream_id, 405, hnames, hvals, nh, (const uint8_t *)"method not allowed\n", 19);
@@ -834,14 +893,13 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		return 1;
 	}
 
-	hw_static_target target;
 	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
-	const char *accept_enc = req->range ? NULL : req->accept_encoding;
 	if (hw_site_resolve_file(site, subroot, req->path, accept_enc, route ? route->cache_control : NULL, &target) != 0) {
 		hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
 		session_touch(s);
 		return 1;
 	}
+serve_h3_static:
 	if (target.fd < 0) {
 		H3_PUSH("content-type", "text/plain; charset=utf-8");
 		hw_wt_h3_respond(s->wt, stream_id, 404, hnames, hvals, nh, (const uint8_t *)"not found\n", 10);

@@ -12,6 +12,7 @@
 
 #include "app_pools.h"
 #include "knet_bridge.h"
+#include "nextjs.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -2237,11 +2238,24 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			if (strcmp(srv->site_spec.preset, "astro") == 0) {
 				site->mode = HW_SITE_ASTRO;
 				site->mode_cfg = HW_SITE_ASTRO;
+			} else if (strcmp(srv->site_spec.preset, "nextjs") == 0 || strcmp(srv->site_spec.preset, "next") == 0) {
+				site->mode = HW_SITE_NEXTJS;
+				site->mode_cfg = HW_SITE_NEXTJS;
 			} else if (strcmp(srv->site_spec.preset, "vite-spa") == 0) {
 				site->mode = HW_SITE_SPA;
 				site->mode_cfg = HW_SITE_SPA;
 			} else if (strcmp(srv->site_spec.preset, "auto") == 0) {
 				site->mode_cfg = HW_SITE_AUTO;
+				if (site->root[0] && hw_nextjs_detect_dir(site->root, NULL, 0)) {
+					site->mode = HW_SITE_NEXTJS;
+				}
+			}
+			if (site->mode == HW_SITE_NEXTJS && site->root[0]) {
+				char nj_err[256] = "";
+				site->nextjs = hw_nextjs_new(site->root, NULL, nj_err, sizeof(nj_err));
+				if (!site->nextjs) {
+					hw_log(HW_LOG_WARN, "nginx_conf: nextjs init failed for %s: %s", site->root, nj_err);
+				}
 			}
 			site->prebake_lightningcss = srv->site_spec.prebake_lightningcss;
 			site->prebake_minify = srv->site_spec.prebake_minify;

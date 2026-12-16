@@ -221,6 +221,7 @@ add_library(holywisp-server STATIC
   src/server/git_sync.c
   src/server/hdr_norm.c
   src/server/knet_bridge.c
+  src/server/nextjs.c
   src/server/nginx_conf.c
   src/server/redis_cert.c
   src/server/reviq.c
@@ -276,6 +277,9 @@ if(HW_TRANSPARENT_CURL)
       endif()
     endif()
   endif()
+endif()
+if(CMAKE_DL_LIBS AND NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
+  target_link_libraries(holywisp-server PUBLIC ${CMAKE_DL_LIBS})
 endif()
 target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
@@ -347,6 +351,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_config)
   if(NOT WIN32)
     hw_test(test_site)
+    hw_test(test_nextjs_hmr)
     hw_test(test_bundler)
     hw_test(test_git_sync_byod)
     hw_test(test_nginx_conf)

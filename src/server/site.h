@@ -23,8 +23,12 @@ enum hw_site_mode {
 	HW_SITE_AUTO = 0,
 	HW_SITE_ASTRO,
 	HW_SITE_SPA,
-	HW_SITE_STATIC
+	HW_SITE_STATIC,
+	HW_SITE_NEXTJS
 };
+
+struct hw_nextjs_app;
+struct hw_dev_hmr;
 
 enum hw_route_match {
 	HW_ROUTE_PREFIX = 0,
@@ -67,7 +71,7 @@ typedef struct hw_site {
 	int catch_all; // 1 when "host = *" is set
 	char root[512];
 	enum hw_site_mode mode_cfg;
-	enum hw_site_mode mode; // resolved: ASTRO, SPA or STATIC
+	enum hw_site_mode mode; // resolved: NEXTJS, ASTRO, SPA or STATIC
 	hw_site_route routes[HW_SITE_MAX_ROUTES];
 	int route_count;
 	// First-party security and CORS response header rules.
@@ -100,6 +104,15 @@ typedef struct hw_site {
 	int prebake_compress;
 	// Mounted in-process C11 app modules (`use wispbaby;`, `use powermouse;`, `use estrogen_gate;`).
 	hw_app_registry *apps;
+	// Next.js backend runtime (`mode = nextjs` or auto-detected `.next/`), full-site HMR, and CI git-sync.
+	char js_runtime[256];
+	int hmr_enabled;
+	char git_sync_url[512];
+	char git_sync_branch[128];
+	char git_sync_secret[256];
+	uint32_t git_sync_poll_s;
+	struct hw_nextjs_app *nextjs;
+	struct hw_dev_hmr *hmr;
 } hw_site;
 
 // Immutable, reference-counted table of loaded sites shared across workers without locks.

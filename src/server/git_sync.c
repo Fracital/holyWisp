@@ -16,6 +16,8 @@
 #include "holywisp/sys.h"
 
 #include "bake.h"
+#include "dev_hmr.h"
+#include "nextjs.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +47,13 @@ struct hw_git_sync {
 	_Atomic int stop;
 	int wake_fds[2];
 	pthread_t thread;
+
+	// Optional CI hot-update targets (reloaded after atomic git pull + bake).
+	struct hw_nextjs_app *nextjs;
+	struct hw_dev_hmr *hmr;
+	char site_name[64];
+	hw_git_sync_update_cb update_cb;
+	void *update_ud;
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) HW_PRINTF(3, 4);
@@ -533,7 +542,30 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 
 	memcpy(s->last_sha, remote_sha, HW_GIT_SHA_LEN + 1);
 	s->last_sync_ms = hw_now_ms();
+
+	// Snapshot hot-update targets under lock, then invoke outside `s->mu` to avoid lock ordering cycles.
+	struct hw_nextjs_app *nextjs = s->nextjs;
+	struct hw_dev_hmr *hmr = s->hmr;
+	hw_git_sync_update_cb update_cb = s->update_cb;
+	void *update_ud = s->update_ud;
+	char site_name[64];
+	char local_dir[512];
+	snprintf(site_name, sizeof(site_name), "%s", s->site_name[0] ? s->site_name : "default");
+	snprintf(local_dir, sizeof(local_dir), "%s", s->cfg.local_dir);
 	pthread_mutex_unlock(&s->mu);
+
+	if (nextjs) {
+		char nj_err[256] = "";
+		if (hw_nextjs_reload(nextjs, nj_err, sizeof(nj_err)) != 0) {
+			hw_log(HW_LOG_WARN, "git_sync: nextjs atomic reload failed for %s: %s", site_name, nj_err);
+		}
+	}
+	if (hmr) {
+		(void)hw_hmr_broadcast_reload(hmr, site_name, "ci", remote_sha);
+	}
+	if (update_cb) {
+		update_cb(local_dir, remote_sha, update_ud);
+	}
 	return HW_GIT_SYNC_UPDATED;
 }
 
@@ -628,6 +660,22 @@ void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]) {
 	pthread_mutex_unlock(&s->mu);
 }
 
+void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs, struct hw_dev_hmr *hmr,
+                                   const char *site_name, hw_git_sync_update_cb cb, void *ud) {
+	if (!s) return;
+	pthread_mutex_lock(&s->mu);
+	s->nextjs = nextjs;
+	s->hmr = hmr;
+	if (site_name && *site_name) {
+		snprintf(s->site_name, sizeof(s->site_name), "%s", site_name);
+	} else {
+		s->site_name[0] = '\0';
+	}
+	s->update_cb = cb;
+	s->update_ud = ud;
+	pthread_mutex_unlock(&s->mu);
+}
+
 #else
 
 void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
@@ -706,6 +754,16 @@ void hw_git_sync_stop(hw_git_sync *s) {
 void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]) {
 	(void)s;
 	if (sha_out) sha_out[0] = '\0';
+}
+
+void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs, struct hw_dev_hmr *hmr,
+                                   const char *site_name, hw_git_sync_update_cb cb, void *ud) {
+	(void)s;
+	(void)nextjs;
+	(void)hmr;
+	(void)site_name;
+	(void)cb;
+	(void)ud;
 }
 
 #endif

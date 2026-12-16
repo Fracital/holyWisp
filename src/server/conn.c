@@ -17,10 +17,12 @@
 
 #include "byod_router.h"
 #include "cf_ips.h"
+#include "dev_hmr.h"
 #include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
 #include "knet_bridge.h"
+#include "nextjs.h"
 #include "rproxy.h"
 #include "runtime_ctrl.h"
 #include "site.h"
@@ -2253,7 +2255,101 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		hw_app_http_resp_free(&aresp);
 	}
 
+	// Full-site HMR endpoints (active only when `hmr = on` on this site).
+	if (site->hmr_enabled && site->hmr && strcmp(req->method, "GET") == 0) {
+		if (strcmp(req->path, "/__holywisp_hmr.js") == 0) {
+			size_t jlen = 0;
+			const char *js = hw_dev_hmr_client_js(&jlen);
+			char extra[2560];
+			snprintf(extra, sizeof(extra), "Cache-Control: no-store\r\n%s", sec_hdrs);
+			http_reply_x(c, 200, "OK", "application/javascript; charset=utf-8", extra, js, jlen);
+			return;
+		}
+		if (strcmp(req->path, "/__holywisp_hmr") == 0 || strncmp(req->path, "/__holywisp_hmr?", 16) == 0) {
+			char ev[1024];
+			size_t ev_len = hw_dev_hmr_format_event(site->hmr, site->name, ev, sizeof(ev));
+			char extra[2560];
+			snprintf(extra, sizeof(extra), "Cache-Control: no-cache\r\n%s", sec_hdrs);
+			http_reply_x(c, 200, "OK", "text/event-stream; charset=utf-8", extra, ev, ev_len);
+			return;
+		}
+	}
+
 	int is_head = strcmp(req->method, "HEAD") == 0;
+	hw_static_target target;
+	const char *range_hdr = hw_http_header_get(req, "Range");
+	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
+	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
+
+	// Native Next.js backend mode (HW_SITE_NEXTJS): serves /_next/static/*, /_next/data/<BUILD_ID>/*.json,
+	// pre-rendered HTML/RSC, and dynamic SSR/API routes via pluggable hw_js_runtime_v1.
+	if (site->mode == HW_SITE_NEXTJS && site->nextjs) {
+		(void)resolve_real_ip(c, req);
+		const char *qmark = strchr(req->path, '?');
+		hw_js_kv jhdrs[HW_JS_MAX_HEADERS];
+		size_t jhc = 0;
+		for (int i = 0; i < req->header_count && jhc < HW_JS_MAX_HEADERS; i++) {
+			jhdrs[jhc].key = req->headers[i].name;
+			jhdrs[jhc].value = req->headers[i].value;
+			jhc++;
+		}
+		hw_js_request jreq;
+		memset(&jreq, 0, sizeof(jreq));
+		jreq.method = req->method;
+		jreq.path = req->path;
+		jreq.query = qmark ? qmark + 1 : NULL;
+		jreq.host = hw_http_header_get(req, "Host");
+		jreq.client_ip = c->ip;
+		jreq.headers = jhdrs;
+		jreq.header_count = jhc;
+		jreq.body = hw_buf_head(&c->rbuf);
+		jreq.body_len = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
+
+		hw_js_response jresp;
+		hw_js_response_init(&jresp);
+		char nj_err[256] = "";
+		int nj_rc = hw_nextjs_handle_http(site->nextjs, &jreq, accept_enc, &target, &jresp, nj_err, sizeof(nj_err));
+		if (nj_rc == HW_NEXTJS_BAD_PATH) {
+			hw_js_response_free(&jresp);
+			http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
+			return;
+		}
+		if (nj_rc == HW_NEXTJS_ERROR) {
+			hw_js_response_free(&jresp);
+			http_reply_x(c, 500, "Internal Server Error", "application/json; charset=utf-8", sec_hdrs,
+			             "{\"error\":\"nextjs runtime error\"}\n", 33);
+			return;
+		}
+		if (nj_rc == HW_NEXTJS_DYNAMIC) {
+			char extra[4096];
+			size_t pos = 0;
+			if (sec_hdrs[0]) {
+				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
+				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
+			}
+			if (jresp.cache_control[0] && pos + 32 < sizeof(extra)) {
+				int cn = snprintf(extra + pos, sizeof(extra) - pos, "Cache-Control: %s\r\n", jresp.cache_control);
+				if (cn > 0 && pos + (size_t)cn < sizeof(extra)) pos += (size_t)cn;
+			}
+			for (size_t i = 0; i < jresp.extra_header_count && pos + 8 < sizeof(extra); i++) {
+				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s: %s\r\n", jresp.extra_headers[i].name,
+				                  jresp.extra_headers[i].value);
+				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
+			}
+			const char *ct = jresp.content_type[0] ? jresp.content_type : "text/html; charset=utf-8";
+			http_reply_x(c, jresp.status, http_status_reason(jresp.status), ct, extra,
+			             is_head ? "" : (jresp.body ? (const char *)jresp.body : ""), is_head ? 0 : jresp.body_len);
+			hw_js_response_free(&jresp);
+			return;
+		}
+		hw_js_response_free(&jresp);
+		if (nj_rc == HW_NEXTJS_NOT_FOUND || target.fd < 0) {
+			http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
+			return;
+		}
+		goto serve_static_target;
+	}
+
 	if (!is_head && strcmp(req->method, "GET") != 0) {
 		char extra[2560];
 		snprintf(extra, sizeof(extra), "Allow: GET, HEAD, OPTIONS\r\n%s", sec_hdrs);
@@ -2261,7 +2357,6 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 
-	hw_static_target target;
 	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
 	const char *req_path = req->path;
 	char stripped_path[4096];
@@ -2274,13 +2369,11 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		}
 	}
 	const char *cache_ov = route ? route->cache_control : NULL;
-	const char *range_hdr = hw_http_header_get(req, "Range");
-	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
-	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
 	if (hw_site_resolve_file(site, subroot, req_path, accept_enc, cache_ov, &target) != 0) {
 		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
 		return;
 	}
+serve_static_target:
 	if (target.fd < 0) {
 		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
 		return;

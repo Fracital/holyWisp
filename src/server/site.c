@@ -10,6 +10,8 @@
 #include "holywisp/sys.h"
 
 #include "app_pools.h"
+#include "dev_hmr.h"
+#include "nextjs.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -84,8 +86,10 @@ static int file_exists(const char *path) {
 	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-// Detect Astro vs Vite/SPA vs plain static from the mounted root directory.
+// Detect Next.js vs Astro vs Vite/SPA vs plain static from the mounted root directory.
 static enum hw_site_mode detect_site_mode(const char *root) {
+	if (hw_nextjs_detect_dir(root, NULL, 0)) return HW_SITE_NEXTJS;
+
 	char probe[PATH_MAX];
 	int n = snprintf(probe, sizeof(probe), "%s/_astro", root);
 	if (n > 0 && (size_t)n < sizeof(probe) && dir_exists(probe)) return HW_SITE_ASTRO;
@@ -240,8 +244,10 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 			site->mode_cfg = HW_SITE_SPA;
 		} else if (!strcmp(val, "static")) {
 			site->mode_cfg = HW_SITE_STATIC;
+		} else if (!strcmp(val, "nextjs") || !strcmp(val, "next")) {
+			site->mode_cfg = HW_SITE_NEXTJS;
 		} else {
-			snprintf(err, err_cap, "unknown mode '%s' (expected auto, astro, spa or static)", val);
+			snprintf(err, err_cap, "unknown mode '%s' (expected auto, nextjs, astro, spa or static)", val);
 			return -1;
 		}
 		return 0;
@@ -326,6 +332,21 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 	if (!strcmp(key, "prebake-estrogen")) return parse_bool_str(val, &site->prebake_estrogen);
 	if (!strcmp(key, "prebake-minify") || !strcmp(key, "minify")) return parse_bool_str(val, &site->prebake_minify);
 	if (!strcmp(key, "prebake-compress")) return parse_bool_str(val, &site->prebake_compress);
+	if (!strcmp(key, "js-runtime")) return set_safe_str(site->js_runtime, sizeof(site->js_runtime), val);
+	if (!strcmp(key, "hmr")) return parse_bool_str(val, &site->hmr_enabled);
+	if (!strcmp(key, "git-sync-url")) return set_safe_str(site->git_sync_url, sizeof(site->git_sync_url), val);
+	if (!strcmp(key, "git-sync-branch")) return set_safe_str(site->git_sync_branch, sizeof(site->git_sync_branch), val);
+	if (!strcmp(key, "git-sync-secret")) return set_safe_str(site->git_sync_secret, sizeof(site->git_sync_secret), val);
+	if (!strcmp(key, "git-sync-poll")) {
+		char *end = NULL;
+		unsigned long sec = strtoul(val, &end, 10);
+		if (end == val || *end != '\0' || sec > 86400UL) {
+			snprintf(err, err_cap, "invalid git-sync-poll seconds");
+			return -1;
+		}
+		site->git_sync_poll_s = (uint32_t)sec;
+		return 0;
+	}
 
 	snprintf(err, err_cap, "unknown site key '%s'", key);
 	return -1;
@@ -485,11 +506,24 @@ hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t
 		}
 		for (int i = 0; i < npaths; i++) {
 			if (hw_site_load_file(paths[i], &t->sites[i], err, err_cap) != 0) {
-				free(t->sites);
-				free(t);
+				hw_site_table_unref(t);
 				goto fail;
 			}
 			t->count++;
+			if (t->sites[i].hmr_enabled) {
+				t->sites[i].hmr = hw_dev_hmr_new();
+			}
+			if (t->sites[i].mode == HW_SITE_NEXTJS && t->sites[i].root[0]) {
+				const char *rt_spec = t->sites[i].js_runtime[0] ? t->sites[i].js_runtime : NULL;
+				t->sites[i].nextjs = hw_nextjs_new(t->sites[i].root, rt_spec, err, err_cap);
+				if (!t->sites[i].nextjs) {
+					hw_site_table_unref(t);
+					goto fail;
+				}
+				if (t->sites[i].hmr) {
+					hw_nextjs_attach_hmr(t->sites[i].nextjs, t->sites[i].hmr, t->sites[i].name);
+				}
+			}
 		}
 	}
 	for (int i = 0; i < npaths; i++) free(paths[i]);
@@ -506,6 +540,8 @@ void hw_site_table_unref(hw_site_table *t) {
 	if (!t) return;
 	if (atomic_fetch_sub(&t->refs, 1) == 1) {
 		for (int i = 0; i < t->count; i++) {
+			if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
+			if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
 			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
 		}
 		if (t->shared_redis) hw_app_redis_adapter_free(t->shared_redis);
@@ -912,6 +948,7 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 }
 
 static int path_is_immutable(const hw_site *site, const char *clean_path) {
+	if (site->mode == HW_SITE_NEXTJS && strncmp(clean_path, "/_next/static/", 14) == 0) return 1;
 	if (site->mode == HW_SITE_ASTRO && strncmp(clean_path, "/_astro/", 8) == 0) return 1;
 	if (site->mode == HW_SITE_SPA && strncmp(clean_path, "/assets/", 8) == 0) return 1;
 	return 0;

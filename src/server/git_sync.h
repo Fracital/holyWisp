@@ -31,6 +31,11 @@ enum hw_git_sync_result {
 };
 
 typedef struct hw_git_sync hw_git_sync;
+struct hw_nextjs_app;
+struct hw_dev_hmr;
+
+// Optional callback invoked after an atomic git sync + bake completes.
+typedef void (*hw_git_sync_update_cb)(const char *local_dir, const char *sha, void *ud);
 
 void hw_git_repo_config_defaults(hw_git_repo_config *cfg);
 
@@ -70,5 +75,11 @@ void hw_git_sync_stop(hw_git_sync *s);
 
 // Copy the last synced 40-char commit SHA (or empty string if none) into `sha_out`. Thread-safe.
 void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]);
+
+// Attach CI hot-update targets to a git_sync controller. After each successful update
+// (pull/clone + optional bake), triggers hw_nextjs_reload() (if non-NULL), broadcasts a
+// full-site HMR reload (if `hmr` is non-NULL), and invokes `cb` (if non-NULL). Thread-safe.
+void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs, struct hw_dev_hmr *hmr,
+                                   const char *site_name, hw_git_sync_update_cb cb, void *ud);
 
 #endif
