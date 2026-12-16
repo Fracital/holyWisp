@@ -142,41 +142,38 @@ static void create_nextjs_fixture(const char *root, const char *build_id) {
 	write_file_str(p, build_id);
 
 	snprintf(p, sizeof(p), "%s/.next/routes-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"version\": 3,\n"
-	               "  \"basePath\": \"\",\n"
-	               "  \"staticRoutes\": [\n"
-	               "    {\"page\": \"/\"},\n"
-	               "    {\"page\": \"/about\"}\n"
-	               "  ],\n"
-	               "  \"dynamicRoutes\": [\n"
-	               "    {\"page\": \"/blog/[slug]\"},\n"
-	               "    {\"page\": \"/docs/[...path]\"},\n"
-	               "    {\"page\": \"/shop/[[...opt]]\"}\n"
-	               "  ]\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"version\": 3,\n"
+	                  "  \"basePath\": \"\",\n"
+	                  "  \"staticRoutes\": [\n"
+	                  "    {\"page\": \"/\"},\n"
+	                  "    {\"page\": \"/about\"}\n"
+	                  "  ],\n"
+	                  "  \"dynamicRoutes\": [\n"
+	                  "    {\"page\": \"/blog/[slug]\"},\n"
+	                  "    {\"page\": \"/docs/[...path]\"},\n"
+	                  "    {\"page\": \"/shop/[[...opt]]\"}\n"
+	                  "  ]\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/prerender-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"version\": 4,\n"
-	               "  \"routes\": {\n"
-	               "    \"/\": {\"dataRoute\": \"/_next/data/index.json\"},\n"
-	               "    \"/about\": {\"dataRoute\": \"/_next/data/about.json\"}\n"
-	               "  },\n"
-	               "  \"dynamicRoutes\": {\n"
-	               "    \"/blog/[slug]\": {\"routeRegex\": \"^/blog/([^/]+)$\"}\n"
-	               "  }\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"version\": 4,\n"
+	                  "  \"routes\": {\n"
+	                  "    \"/\": {\"dataRoute\": \"/_next/data/index.json\"},\n"
+	                  "    \"/about\": {\"dataRoute\": \"/_next/data/about.json\"}\n"
+	                  "  },\n"
+	                  "  \"dynamicRoutes\": {\n"
+	                  "    \"/blog/[slug]\": {\"routeRegex\": \"^/blog/([^/]+)$\"}\n"
+	                  "  }\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/app-path-routes-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"/page\": \"/\",\n"
-	               "  \"/api/ping/route\": \"/api/ping\",\n"
-	               "  \"/api/items/route\": \"/api/items\"\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"/page\": \"/\",\n"
+	                  "  \"/api/ping/route\": \"/api/ping\",\n"
+	                  "  \"/api/items/route\": \"/api/items\"\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/static/chunks/main.js", root);
 	write_file_str(p, "console.log('next-chunk');");
@@ -469,27 +466,52 @@ static void test_git_sync_ci_hot_update(void) {
 	snprintf(seed_dir, sizeof(seed_dir), "%s/seed", tmpdir);
 	snprintf(work_dir, sizeof(work_dir), "%s/live", tmpdir);
 
-	char *init_bare[] = {exec_arg("git"), exec_arg("init"), exec_arg("--bare"), exec_arg("-b"), exec_arg("main"),
-	                     exec_arg(bare_dir), NULL};
+	char *init_bare[] = {exec_arg("git"),
+	                     exec_arg("init"),
+	                     exec_arg("--bare"),
+	                     exec_arg("-b"),
+	                     exec_arg("main"),
+	                     exec_arg(bare_dir),
+	                     NULL};
 	run_git_checked(init_bare);
 
 	char *clone_seed[] = {exec_arg("git"), exec_arg("clone"), exec_arg(bare_dir), exec_arg(seed_dir), NULL};
 	run_git_checked(clone_seed);
 
-	char *cfg_name[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("config"), exec_arg("user.name"),
-	                    exec_arg("CI Bot"), NULL};
-	char *cfg_mail[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("config"), exec_arg("user.email"),
-	                    exec_arg("ci@local"), NULL};
+	char *cfg_name[] = {exec_arg("git"),
+	                    exec_arg("-C"),
+	                    exec_arg(seed_dir),
+	                    exec_arg("config"),
+	                    exec_arg("user.name"),
+	                    exec_arg("CI Bot"),
+	                    NULL};
+	char *cfg_mail[] = {exec_arg("git"),
+	                    exec_arg("-C"),
+	                    exec_arg(seed_dir),
+	                    exec_arg("config"),
+	                    exec_arg("user.email"),
+	                    exec_arg("ci@local"),
+	                    NULL};
 	run_git_checked(cfg_name);
 	run_git_checked(cfg_mail);
 
 	// Commit v1 Next.js build output.
 	create_nextjs_fixture(seed_dir, "ci-build-v1");
 	char *add_all[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("add"), exec_arg("-A"), NULL};
-	char *commit_v1[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("commit"), exec_arg("-m"),
-	                     exec_arg("build v1"), NULL};
-	char *push_main[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("push"), exec_arg("origin"),
-	                     exec_arg("HEAD:main"), NULL};
+	char *commit_v1[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("commit"),
+	                     exec_arg("-m"),
+	                     exec_arg("build v1"),
+	                     NULL};
+	char *push_main[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("push"),
+	                     exec_arg("origin"),
+	                     exec_arg("HEAD:main"),
+	                     NULL};
 	run_git_checked(add_all);
 	run_git_checked(commit_v1);
 	run_git_checked(push_main);
@@ -520,8 +542,13 @@ static void test_git_sync_ci_hot_update(void) {
 	snprintf(p, sizeof(p), "%s/.next/BUILD_ID", seed_dir);
 	write_file_str(p, "ci-build-v2");
 	run_git_checked(add_all);
-	char *commit_v2[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("commit"), exec_arg("-m"),
-	                     exec_arg("build v2"), NULL};
+	char *commit_v2[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("commit"),
+	                     exec_arg("-m"),
+	                     exec_arg("build v2"),
+	                     NULL};
 	run_git_checked(commit_v2);
 	run_git_checked(push_main);
 
@@ -600,24 +627,21 @@ static void test_nextjs_site_e2e(void) {
 	CHECK(strstr(resp, "\"home\":\"e2e-v1\"") != NULL, "RSC payload");
 
 	// 3. /_next/static/* immutable caching
-	CHECK(http_raw(port,
-	               "GET /_next/static/chunks/main.js HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/static/chunks/main.js HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET /_next/static");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 on static chunk");
 	CHECK(strstr(resp, "max-age=31536000, immutable") != NULL, "immutable header");
 
 	// 4. Path traversal rejection
-	CHECK(http_raw(port,
-	               "GET /_next/static/%2e%2e/BUILD_ID HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/static/%2e%2e/BUILD_ID HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET traversal");
 	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request") != NULL, "400 on traversal");
 
 	// 5. /_next/data/<BUILD_ID>/about.json
-	CHECK(http_raw(port,
-	               "GET /_next/data/e2e-v1/about.json HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/data/e2e-v1/about.json HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET _next/data");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 on _next/data");
 	CHECK(strstr(resp, "\"build\":\"e2e-v1\"") != NULL, "_next/data JSON body");

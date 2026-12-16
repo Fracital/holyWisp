@@ -150,11 +150,20 @@ static size_t html_esc_str(const char *src, char *dst, size_t cap) {
 	for (const char *p = src; *p && o + 6 < cap; p++) {
 		const char *rep = NULL;
 		switch (*p) {
-		case '&': rep = "&amp;"; break;
-		case '<': rep = "&lt;"; break;
-		case '>': rep = "&gt;"; break;
-		case '"': rep = "&quot;"; break;
-		default: break;
+		case '&':
+			rep = "&amp;";
+			break;
+		case '<':
+			rep = "&lt;";
+			break;
+		case '>':
+			rep = "&gt;";
+			break;
+		case '"':
+			rep = "&quot;";
+			break;
+		default:
+			break;
 		}
 		if (rep) {
 			size_t rl = strlen(rep);
@@ -217,8 +226,7 @@ static int render_template_with_params(const char *tmpl, size_t tmpl_len, const 
 					val = req->path ? req->path : "/";
 				} else {
 					for (size_t p = 0; p < req->param_count; p++) {
-						if (strlen(req->params[p].key) == klen &&
-						    memcmp(req->params[p].key, tmpl + i + 2, klen) == 0) {
+						if (strlen(req->params[p].key) == klen && memcmp(req->params[p].key, tmpl + i + 2, klen) == 0) {
 							val = req->params[p].value;
 							break;
 						}
@@ -344,8 +352,7 @@ static int builtin_render_ssr(void *vctx, const hw_js_request *req, hw_js_respon
 		json_esc_str(req->route_pattern ? req->route_pattern : "/", eroute, sizeof(eroute));
 		json_esc_str(req->build_id ? req->build_id : "", ebid, sizeof(ebid));
 		char rsc[2048];
-		int n = snprintf(rsc, sizeof(rsc),
-		                 "0:{\"buildId\":\"%s\",\"route\":\"%s\",\"path\":\"%s\",\"params\":%s}\n",
+		int n = snprintf(rsc, sizeof(rsc), "0:{\"buildId\":\"%s\",\"route\":\"%s\",\"path\":\"%s\",\"params\":%s}\n",
 		                 ebid, eroute, epath, params_json);
 		if (n <= 0 || (size_t)n >= sizeof(rsc)) return -1;
 		resp->status = 200;
@@ -743,11 +750,11 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 // ---- Snapshot & route table structures -------------------------------------------------------
 
 typedef struct nextjs_route {
-	char pattern[256];     // e.g. "/blog/[slug]" or "/api/hello"
-	char module_rel[256];  // relative path under .next/server/ (e.g. "app/blog/[slug]/page.js")
-	int is_api;            // 1 for API routes (/api/* or App Router .../route)
-	int is_app_router;     // 1 for App Router, 0 for Pages Router
-	int is_prerendered;    // 1 if listed in prerender-manifest.json
+	char pattern[256];    // e.g. "/blog/[slug]" or "/api/hello"
+	char module_rel[256]; // relative path under .next/server/ (e.g. "app/blog/[slug]/page.js")
+	int is_api;           // 1 for API routes (/api/* or App Router .../route)
+	int is_app_router;    // 1 for App Router, 0 for Pages Router
+	int is_prerendered;   // 1 if listed in prerender-manifest.json
 } nextjs_route;
 
 typedef struct hw_nextjs_snapshot {
@@ -839,13 +846,27 @@ static const char *parse_json_str(const char *p, char *out, size_t cap) {
 		if (ch == '\\' && *p) {
 			char esc = *p++;
 			switch (esc) {
-			case '"': ch = '"'; break;
-			case '\\': ch = '\\'; break;
-			case '/': ch = '/'; break;
-			case 'n': ch = '\n'; break;
-			case 'r': ch = '\r'; break;
-			case 't': ch = '\t'; break;
-			default: ch = esc; break;
+			case '"':
+				ch = '"';
+				break;
+			case '\\':
+				ch = '\\';
+				break;
+			case '/':
+				ch = '/';
+				break;
+			case 'n':
+				ch = '\n';
+				break;
+			case 'r':
+				ch = '\r';
+				break;
+			case 't':
+				ch = '\t';
+				break;
+			default:
+				ch = esc;
+				break;
 			}
 		}
 		if (out && o + 1 < cap) out[o++] = ch;
@@ -875,8 +896,10 @@ static const char *skip_json_value(const char *p) {
 				p = end;
 				continue;
 			}
-			if (*p == open) depth++;
-			else if (*p == close) depth--;
+			if (*p == open)
+				depth++;
+			else if (*p == close)
+				depth--;
 			p++;
 		}
 		return p;
@@ -1500,8 +1523,8 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			snapshot_unref(snap);
 			return HW_NEXTJS_NOT_FOUND;
 		}
-		if (fill_static_target(snap->static_dir, rel, NULL, "public, max-age=31536000, immutable", 200,
-		                       static_out) == 0) {
+		if (fill_static_target(snap->static_dir, rel, NULL, "public, max-age=31536000, immutable", 200, static_out) ==
+		    0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
@@ -1656,8 +1679,8 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		snprintf(server_dir, sizeof(server_dir), "%s/server", snap->next_dir);
 		if (fill_static_target(server_dir, "app/_not-found.html", "text/html; charset=utf-8", "no-store", 404,
 		                       static_out) == 0 ||
-		    fill_static_target(server_dir, "pages/404.html", "text/html; charset=utf-8", "no-store", 404,
-		                       static_out) == 0) {
+		    fill_static_target(server_dir, "pages/404.html", "text/html; charset=utf-8", "no-store", 404, static_out) ==
+		        0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}

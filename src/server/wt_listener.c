@@ -44,8 +44,8 @@
 #include "dev_hmr.h"
 #include "dos_shield.h"
 #include "internal.h"
-#include "nextjs.h"
 #include "knet_bridge.h"
+#include "nextjs.h"
 #include "redis_cert.h"
 #include "site.h"
 

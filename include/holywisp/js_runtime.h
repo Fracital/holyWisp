@@ -44,11 +44,11 @@ typedef struct hw_js_request {
 	const char *client_ip;     // Verified client IP (may be NULL)
 	const hw_js_kv *headers;
 	size_t header_count;
-	const hw_js_kv *params;    // Captured dynamic route parameters
+	const hw_js_kv *params; // Captured dynamic route parameters
 	size_t param_count;
 	const uint8_t *body;
 	size_t body_len;
-	int is_rsc;                // 1 when RSC: 1 header or _rsc query is present
+	int is_rsc; // 1 when RSC: 1 header or _rsc query is present
 } hw_js_request;
 
 typedef struct hw_js_response {

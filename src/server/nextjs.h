@@ -58,8 +58,7 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 hw_nextjs_app *hw_nextjs_new(const char *site_root, const char *runtime_spec, char *err, size_t err_cap);
 
 // Create a Next.js app instance with an explicit hw_js_runtime_v1 vtable (e.g. mock or embedded plugin).
-hw_nextjs_app *hw_nextjs_new_with_runtime(const char *site_root, const hw_js_runtime_v1 *rt, char *err,
-                                          size_t err_cap);
+hw_nextjs_app *hw_nextjs_new_with_runtime(const char *site_root, const hw_js_runtime_v1 *rt, char *err, size_t err_cap);
 
 void hw_nextjs_free(hw_nextjs_app *app);
 

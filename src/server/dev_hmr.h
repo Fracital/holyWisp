@@ -27,9 +27,9 @@ typedef struct hw_dev_hmr_listener {
 typedef struct hw_dev_site_rev {
 	char site[64];
 	uint64_t gen;
-	char kind[16];        // "css", "full", "sw", "module", "nextjs", "ci"
+	char kind[16];         // "css", "full", "sw", "module", "nextjs", "ci"
 	char target_path[256]; // updated asset/module/route path (when applicable)
-	char build_id[64];    // updated Next.js BUILD_ID or commit SHA (when applicable)
+	char build_id[64];     // updated Next.js BUILD_ID or commit SHA (when applicable)
 	uint64_t updated_ms;
 } hw_dev_site_rev;
 
