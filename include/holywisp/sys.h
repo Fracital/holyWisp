@@ -305,4 +305,9 @@ int hw_sys_crash_thread(pthread_t th);
 // with errno (ENOENT: no cgroup v2; ENOTSUP: macOS, Windows).
 int hw_sys_memory(uint64_t *current, uint64_t *max);
 
+// Enumerate every public IPv4 address (network byte order) on UP non-loopback interfaces, excluding
+// the host's primary outbound IPv4 (probed via UDP connect). Used by `egress-source-pool = auto`.
+// Returns the number of addresses written to out[0..cap), or -1 on error (0 when none found).
+int hw_sys_list_public_ipv4(uint32_t *out, int cap);
+
 #endif

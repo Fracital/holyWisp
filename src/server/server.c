@@ -18,6 +18,7 @@
 #include "acme_client.h"
 #include "byod_router.h"
 #include "config.h"
+#include "dos_shield.h"
 #include "edge_dispatch.h"
 #include "internal.h"
 #include "nginx_conf.h"
@@ -37,6 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -252,7 +254,56 @@ int hw_server_config_add_internal_route(hw_server_config *cfg, const char *spec)
 	return 0;
 }
 
+// "203.0.113.10,203.0.113.11" -> network-order IPv4 addresses. "auto" -> every public IPv4 on UP
+// non-loopback interfaces except the host's primary outbound IPv4. Empty clears it.
+static int egress_pool_parse(const char *spec, uint32_t out[HW_MAX_EGRESS_SOURCES], int *count_out, char *err,
+                             size_t err_cap) {
+	int count = 0;
+	if (count_out) *count_out = 0;
+	if (!spec || !spec[0]) return 0;
+	if (strcmp(spec, "auto") == 0) {
+		int n = hw_sys_list_public_ipv4(out, HW_MAX_EGRESS_SOURCES);
+		if (n < 0) {
+			snprintf(err, err_cap, "egress-source-pool = auto: cannot list interfaces");
+			return -1;
+		}
+		if (n == 0) {
+			snprintf(err, err_cap, "egress-source-pool = auto found no public IPv4 besides the primary");
+			return -1;
+		}
+		if (count_out) *count_out = n;
+		return 0;
+	}
+	char buf[256];
+	snprintf(buf, sizeof(buf), "%s", spec);
+	for (char *p = buf; p && *p;) {
+		char *comma = strchr(p, ',');
+		if (comma) *comma = '\0';
+		while (*p == ' ' || *p == '\t') p++;
+		char *end = p + strlen(p);
+		while (end > p && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+		if (*p) {
+			struct in_addr a;
+			if (inet_pton(AF_INET, p, &a) != 1) {
+				snprintf(err, err_cap, "egress-source-pool: \"%s\" is not an IPv4 address", p);
+				return -1;
+			}
+			if (count >= HW_MAX_EGRESS_SOURCES) {
+				snprintf(err, err_cap, "egress-source-pool holds at most %d addresses", HW_MAX_EGRESS_SOURCES);
+				return -1;
+			}
+			out[count++] = a.s_addr;
+		}
+		p = comma ? comma + 1 : NULL;
+	}
+	if (count_out) *count_out = count;
+	return 0;
+}
+
 int hw_server_config_validate(const hw_server_config *cfg, char *err, size_t err_cap) {
+	uint32_t egress_tmp[HW_MAX_EGRESS_SOURCES];
+	int egress_cnt = 0;
+	if (egress_pool_parse(cfg->egress_source_pool, egress_tmp, &egress_cnt, err, err_cap) != 0) return -1;
 	if (cfg->vlan) {
 		uint32_t net;
 		int len;
@@ -1745,6 +1796,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	hw_server *s = calloc(1, sizeof(*s));
 	if (!s) return NULL;
 	s->cfg = *cfg;
+	if (egress_pool_parse(s->cfg.egress_source_pool, s->cfg.egress_sources, &s->cfg.egress_source_count, err,
+	                      sizeof(err)) != 0) {
+		free(s);
+		errno = EINVAL;
+		return NULL;
+	}
 	s->self_addr_count = 0;
 	for (int i = 0; i < cfg->self_ip_count && s->self_addr_count < HW_MAX_SELF_IPS; i++) {
 		socklen_t sl = 0;
@@ -1835,6 +1892,10 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 					hw_byod_config bcfg;
 					hw_byod_config_defaults(&bcfg);
 					s->edge_byod = hw_byod_router_new(s->edge_redis, &bcfg);
+				}
+				if (rssl->acme) {
+					// Dedicated Redis handle for background ACME so ACME locks never block TLS SNI / BYOD.
+					s->edge_acme_redis = hw_redis_new(&rc);
 				}
 			}
 			if (rssl->acme) {
@@ -1954,6 +2015,10 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	}
 	// Unified C11 edge listeners (TCP :80 HTTP/ACME, TCP :443 TLS 1.2/1.3 SNI, TCP :8080 SNI split).
 	if (cfg->http_port > 0 || cfg->https_port > 0) {
+		hw_dos_config dc;
+		hw_dos_config_defaults(&dc);
+		dc.enabled = 1;
+		s->edge_dos = hw_dos_shield_new(&dc);
 		s->edge_cdn = hw_cdn_cache_new(64ULL * 1024ULL * 1024ULL, 4096);
 		s->edge_disp = calloc(1, sizeof(*s->edge_disp));
 		if (s->edge_disp) {
@@ -1986,7 +2051,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			if (acme_dir[0]) snprintf(ac.directory_url, sizeof(ac.directory_url), "%s", acme_dir);
 			if (acme_email[0]) snprintf(ac.contact_email, sizeof(ac.contact_email), "%s", acme_email);
 			ac.cert_cache = s->edge_cert_cache;
-			ac.redis = s->edge_redis;
+			ac.redis = s->edge_acme_redis ? s->edge_acme_redis : s->edge_redis;
 			ac.sites = s->sites_cur;
 			ac.tls_ctx = s->edge_tls_ctx;
 			if (s->wt_sni_cache) {
@@ -2009,6 +2074,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		bc.backend_port = s->port;
 		bc.tls_ctx = s->edge_tls_ctx;
 		bc.disp = s->edge_disp;
+		bc.dos = s->edge_dos;
 		s->edge_bridge = hw_tls_edge_bridge_start(&bc);
 		if (!s->edge_bridge) {
 			HW_ERROR("edge", "failed to start TCP HTTP/HTTPS edge bridge");
@@ -2091,7 +2157,9 @@ fail: {
 	hw_reputation_free(s->reputation);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_tls_edge_bridge_stop(s->edge_bridge);
+	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
+	hw_redis_free(s->edge_acme_redis);
 	hw_wt_sni_cache_free(s->wt_sni_cache);
 	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
 	free(s->edge_disp);
@@ -2158,6 +2226,21 @@ int hw_server_start(hw_server *s) {
 	HW_INFO("server", "listening on %s:%u with %d worker%s%s%s", s->cfg.host[0] ? s->cfg.host : "*", s->port,
 	        s->nworkers, s->nworkers == 1 ? "" : "s", s->cfg.flood.enabled ? ", flood protection on" : "",
 	        s->reputation ? ", reputation on" : "");
+	if (s->cfg.egress_source_count > 0) {
+		char list[320];
+		size_t at = 0;
+		list[0] = '\0';
+		for (int i = 0; i < s->cfg.egress_source_count && at + 20 < sizeof(list); i++) {
+			struct in_addr a;
+			a.s_addr = s->cfg.egress_sources[i];
+			char ipbuf[INET_ADDRSTRLEN] = "";
+			(void)inet_ntop(AF_INET, &a, ipbuf, sizeof(ipbuf));
+			int w = snprintf(list + at, sizeof(list) - at, "%s%s", i ? "," : "", ipbuf);
+			if (w > 0) at += (size_t)w;
+		}
+		HW_INFO("server", "egress source pinned per connection, %d address%s: %s", s->cfg.egress_source_count,
+		        s->cfg.egress_source_count == 1 ? "" : "es", list);
+	}
 	return 0;
 }
 
@@ -2232,7 +2315,9 @@ void hw_server_free(hw_server *s) {
 	wt_hosts_unref(s->wt_hosts_cur);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_tls_edge_bridge_stop(s->edge_bridge);
+	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
+	hw_redis_free(s->edge_acme_redis);
 	hw_wt_sni_cache_free(s->wt_sni_cache);
 	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
 	free(s->edge_disp);

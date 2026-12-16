@@ -1047,6 +1047,14 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 			last_errno = errno;
 			continue;
 		}
+		// Pinned source: every stream of this connection leaves from one address. A pinned source is
+		// IPv4, so a v6 destination keeps the kernel's choice rather than failing the dial.
+		if (c->egress_src && sa->sa_family == AF_INET && hw_bind_src_v4(s->fd, c->egress_src) != 0) {
+			last_errno = errno;
+			close(s->fd);
+			s->fd = -1;
+			continue;
+		}
 		int mark = s->type == HW_STREAM_UDP ? srv->warp_on : !proxying && srv->cfg.tcp_warp;
 		if (mark && stream_warp_mark(s, sa) != 0) {
 			close(s->fd);
@@ -1560,12 +1568,19 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 			s->t_us = hw_loop_now_us(c->w->loop);
 			int use_edge = hw_loop_has_edge();
 			int from_pool = 0;
-			if (use_edge && c->w->tcp_pool_n > 0 && cfg->socket_buffer_size == 0 && !conn_stream_paused(c, s)) {
+			// A pooled fd was bound for whichever connection left it, so a pinned connection must not
+			// take one: it needs a fresh socket it can bind itself.
+			if (use_edge && !c->egress_src && c->w->tcp_pool_n > 0 && cfg->socket_buffer_size == 0 &&
+			    !conn_stream_paused(c, s)) {
 				s->fd = c->w->tcp_pool[--c->w->tcp_pool_n];
 				from_pool = 1;
 			} else {
 				s->fd = hw_sys_socket(AF_INET, SOCK_STREAM, 0, 1);
 				if (s->fd < 0) {
+					stream_close(s, map_errno(errno), 1);
+					return;
+				}
+				if (c->egress_src && hw_bind_src_v4(s->fd, c->egress_src) != 0) {
 					stream_close(s, map_errno(errno), 1);
 					return;
 				}

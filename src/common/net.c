@@ -98,6 +98,17 @@ int hw_listen_tcp(const char *host, uint16_t port, int reuseport, int backlog, u
 #define CONNECT_LIVE_MAX   8
 #define CONNECT_ADDRS_MAX  32
 
+int hw_bind_src_v4(int fd, uint32_t src) {
+	if (!src) return 0;
+	struct sockaddr_in local;
+	memset(&local, 0, sizeof(local));
+	local.sin_family = AF_INET;
+	local.sin_addr.s_addr = src;
+	local.sin_port = 0; // any: the kernel still picks a free port
+	if (bind(fd, (struct sockaddr *)&local, sizeof(local)) != 0) return -1;
+	return 0;
+}
+
 int hw_connect_tcp_list(const struct addrinfo *list, int timeout_ms) {
 	struct pollfd live[CONNECT_LIVE_MAX];
 	size_t nlive = 0;

@@ -409,6 +409,8 @@ struct hw_server {
 	struct hw_tls_tcp_ctx *edge_tls_ctx;
 	struct hw_edge_dispatcher *edge_disp;
 	struct hw_tls_edge_bridge *edge_bridge;
+	struct hw_dos_shield *edge_dos;
+	struct hw_redis *edge_acme_redis;
 	struct hw_stream_sni *edge_stream_sni;
 	struct hw_acme_client *edge_acme;
 	struct hw_wt_sni_cache *wt_sni_cache;
@@ -563,6 +565,9 @@ typedef struct hw_conn {
 	struct hw_knet_raw_session *knet_raw;
 	// Active in-process hw_app_module_v1 WebSocket session (`use <app>;` on_ws).
 	struct hw_app_ws_state *app_ws;
+	// Pinned outbound IPv4 source for every stream of this connection (egress-source-pool), network order.
+	// 0 = not pinned: the kernel picks a source per socket.
+	uint32_t egress_src;
 
 	hw_buf rbuf; // bytes from the client not yet parsed
 	hw_buf wbuf; // frames to the client not yet written

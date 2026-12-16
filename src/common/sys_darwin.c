@@ -546,3 +546,52 @@ void *hw_sys_dlsym(void *handle, const char *symbol) {
 void hw_sys_dlclose(void *handle) {
 	if (handle) dlclose(handle);
 }
+
+#include "holywisp/net.h"
+
+#include <ifaddrs.h>
+#include <net/if.h>
+
+#include <arpa/inet.h>
+
+int hw_sys_list_public_ipv4(uint32_t *out, int cap) {
+	if (!out || cap <= 0) return 0;
+	uint32_t primary = 0;
+	int probe = socket(AF_INET, SOCK_DGRAM, 0);
+	if (probe >= 0) {
+		struct sockaddr_in dst;
+		memset(&dst, 0, sizeof(dst));
+		dst.sin_family = AF_INET;
+		dst.sin_port = htons(53);
+		(void)inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+		if (connect(probe, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+			struct sockaddr_in me;
+			memset(&me, 0, sizeof(me));
+			socklen_t me_len = sizeof(me);
+			if (getsockname(probe, (struct sockaddr *)&me, &me_len) == 0) primary = me.sin_addr.s_addr;
+		}
+		close(probe);
+	}
+	struct ifaddrs *ifs = NULL;
+	if (getifaddrs(&ifs) != 0) return -1;
+	int count = 0;
+	for (struct ifaddrs *i = ifs; i; i = i->ifa_next) {
+		if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+		if (!(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+		uint32_t a = ((const struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr;
+		if (!a || a == primary) continue;
+		if (hw_addr_classify(i->ifa_addr) != HW_ADDR_PUBLIC) continue;
+		int dup = 0;
+		for (int k = 0; k < count; k++) {
+			if (out[k] == a) {
+				dup = 1;
+				break;
+			}
+		}
+		if (dup) continue;
+		if (count >= cap) break;
+		out[count++] = a;
+	}
+	freeifaddrs(ifs);
+	return count;
+}

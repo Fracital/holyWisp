@@ -454,3 +454,10 @@ void *hw_sys_dlsym(void *handle, const char *symbol) {
 void hw_sys_dlclose(void *handle) {
 	(void)handle;
 }
+
+int hw_sys_list_public_ipv4(uint32_t *out, int cap) {
+	(void)out;
+	(void)cap;
+	errno = ENOTSUP;
+	return -1;
+}

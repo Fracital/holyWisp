@@ -21,6 +21,7 @@
 #define HW_MAX_ORIGINS         32
 #define HW_MAX_WT_PATHS        32
 #define HW_MAX_DNS_SERVERS     8
+#define HW_MAX_EGRESS_SOURCES  16
 #define HW_MAX_INTERNAL_ROUTES 64
 #define HW_MAX_SELF_IPS        16
 
@@ -288,7 +289,14 @@ typedef struct hw_server_config {
 	int vlan_room_list;
 	int vlan_room_idle_s;
 	char vlan_id_secret[128]; // the key of player ids and of vIP choice; random per start when empty
-	                          // Edge site/app mounts (vhost + route table + static/Astro/SPA host).
+	// Outbound source pinning: when set, every stream of ONE client connection leaves from the same
+	// local IPv4 address, chosen round-robin from this list. Parsed from `egress-source-pool` by
+	// hw_server_config_validate() / hw_server_new(). Empty = kernel picks a source per socket.
+	char egress_source_pool[256];
+	int egress_source_count;
+	uint32_t
+	    egress_sources[HW_MAX_EGRESS_SOURCES]; // network order, as in_addr.s_addr
+	                                           // Edge site/app mounts (vhost + route table + static/Astro/SPA host).
 #define HW_MAX_SITES 64
 	char site_configs[HW_MAX_SITES][256];
 	int site_config_count;

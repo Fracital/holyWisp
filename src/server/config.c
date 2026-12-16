@@ -161,6 +161,7 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("udp-warp-state-max-age-s", udp_warp_state_max_age_s, 0, 86400)
 	STR_KEY("trusted-proxy-secret", trusted_proxy_secret)
 	STR_KEY("policy-file", policy_file)
+	STR_KEY("egress-source-pool", egress_source_pool)
 	INT_KEY("buffer-remaining", buffer_remaining, 1, 1 << 24)
 	INT_KEY("max-message-size", max_message_size, 1024, 1LL << 30)
 	INT_KEY("ws-write-high-water", ws_write_high_water, 4096, 1LL << 31)

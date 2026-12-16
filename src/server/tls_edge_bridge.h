@@ -10,6 +10,7 @@
 #ifndef HOLYWISP_SERVER_TLS_EDGE_BRIDGE_H
 #define HOLYWISP_SERVER_TLS_EDGE_BRIDGE_H
 
+#include "dos_shield.h"
 #include "edge_dispatch.h"
 #include "tls_tcp.h"
 
@@ -19,11 +20,17 @@ typedef struct hw_tls_edge_bridge hw_tls_edge_bridge;
 
 typedef struct hw_tls_edge_bridge_config {
 	char bind_host[64];
-	uint16_t http_port;       // 0 = disabled (typically 80)
-	uint16_t https_port;      // 0 = disabled (typically 443)
-	uint16_t backend_port;    // local holyWisp plain-HTTP/Wisp port (e.g. 6001)
-	hw_tls_tcp_ctx *tls_ctx;  // non-owning; required if https_port > 0
-	hw_edge_dispatcher *disp; // non-owning; optional for http_port > 0
+	uint16_t http_port;        // 0 = disabled (typically 80)
+	uint16_t https_port;       // 0 = disabled (typically 443)
+	uint16_t backend_port;     // local holyWisp plain-HTTP/Wisp port (e.g. 6001)
+	hw_tls_tcp_ctx *tls_ctx;   // non-owning; required if https_port > 0
+	hw_edge_dispatcher *disp;  // non-owning; optional for http_port > 0
+	hw_dos_shield *dos;        // non-owning; optional shared DoS shield for fast-path bans
+	int max_conns_per_ip;      // 0 = default (64) for non-Cloudflare/non-loopback peers
+	int max_conns_total;       // 0 = default (8192)
+	int handshake_timeout_ms;  // 0 = default (10000 ms) for TLS handshake / HTTP-80 head
+	int half_close_timeout_ms; // 0 = default (10000 ms) max CLOSE-WAIT / half-closed drain
+	int idle_timeout_ms;       // 0 = default (180000 ms) for non-upgraded connections
 } hw_tls_edge_bridge_config;
 
 hw_tls_edge_bridge *hw_tls_edge_bridge_start(const hw_tls_edge_bridge_config *cfg);

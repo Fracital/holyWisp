@@ -160,6 +160,13 @@ static void conn_head_done(hw_conn *c) {
 	c->head_slot = 0;
 }
 
+static uint32_t conn_pick_egress_src(const hw_server *srv) {
+	if (!srv || srv->cfg.egress_source_count <= 0) return 0;
+	static _Atomic uint32_t rr;
+	uint32_t n = (uint32_t)srv->cfg.egress_source_count;
+	return srv->cfg.egress_sources[atomic_fetch_add(&rr, 1u) % n];
+}
+
 void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	hw_conn *c = calloc(1, sizeof(*c));
 	if (!c) {
@@ -171,6 +178,9 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	c->fd = fd;
 	c->file_fd = -1;
 	c->state = CONN_HTTP;
+	// One source address for the whole connection, so a service that binds a session to the address
+	// that created it sees the same one for every stream on this connection.
+	c->egress_src = conn_pick_egress_src(w->server);
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
 	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);
@@ -3530,6 +3540,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->fd = -1;
 	c->file_fd = -1;
 	c->state = CONN_HTTP;
+	c->egress_src = conn_pick_egress_src(w->server);
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
 	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);

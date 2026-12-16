@@ -16,6 +16,10 @@
 
 // Non-blocking, close-on-exec socket(2) / accept(2). -1 with errno on failure.
 int hw_socket_nb(int domain, int type, int protocol);
+// Bind an outbound IPv4 socket to a fixed local address (network order, as in_addr.s_addr) before it
+// connects, so every stream of one client connection leaves from the same address. 0 = not pinned,
+// which leaves the source to the kernel. A pinned IPv6 destination is left to the kernel too.
+int hw_bind_src_v4(int fd, uint32_t src);
 int hw_accept_nb(int listen_fd, struct sockaddr_storage *addr, socklen_t *addr_len);
 
 // Bind + listen a TCP socket. host NULL or "" means every interface (dual-stack when possible).

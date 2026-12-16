@@ -699,9 +699,9 @@ void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->fallback_cn = "localhost";
 	cfg->redis_key_pattern = "auto-ssl:%s:latest";
-	cfg->sni_cache_max = 1024;
-	cfg->sni_cache_ttl_s = 300;
-	cfg->sni_neg_ttl_s = 30;
+	cfg->sni_cache_max = 2048;
+	cfg->sni_cache_ttl_s = 1800;
+	cfg->sni_neg_ttl_s = 120;
 	cfg->min_proto_version = TLS1_2_VERSION;
 	cfg->alpn_protos = "http/1.1";
 	cfg->client_verify = 0;

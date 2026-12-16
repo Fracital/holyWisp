@@ -7,8 +7,11 @@
 #include "../src/server/app_pools.h"
 #include "test.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef struct mock_holt_state {
 	int reloads;
@@ -380,6 +383,198 @@ static void test_wispbaby_builtin_module(void) {
 	hw_app_registry_free(reg);
 }
 
+typedef struct mock_wb_redis {
+	const char *live_key;
+	const char *live_val;
+	const char *hist_key;
+	const char *hist_val;
+	_Atomic int live_calls;
+	_Atomic int hist_calls;
+} mock_wb_redis;
+
+static int mock_wb_redis_get(void *impl, const char *key, char **val_out, size_t *len_out) {
+	mock_wb_redis *m = impl;
+	*val_out = NULL;
+	*len_out = 0;
+	const char *val = NULL;
+	if (m->live_key && strcmp(key, m->live_key) == 0) {
+		atomic_fetch_add(&m->live_calls, 1);
+		val = m->live_val;
+	} else if (m->hist_key && strcmp(key, m->hist_key) == 0) {
+		atomic_fetch_add(&m->hist_calls, 1);
+		val = m->hist_val;
+	}
+	if (!val) return 0;
+	size_t n = strlen(val);
+	char *cp = calloc(n + 1, 1);
+	if (!cp) return -1;
+	memcpy(cp, val, n + 1);
+	*val_out = cp;
+	*len_out = n;
+	return 1;
+}
+
+typedef struct mock_wb_clock {
+	_Atomic int64_t sec;
+} mock_wb_clock;
+
+static int64_t mock_wb_wall_sec(void *ud) {
+	mock_wb_clock *c = ud;
+	return atomic_load(&c->sec);
+}
+
+static void test_wispbaby_redis_history_and_snapshot(void) {
+	// 1. Redis mock returning 1 for wispbaby:live and wispbaby:history is served from cache.
+	mock_wb_redis mrd;
+	memset(&mrd, 0, sizeof(mrd));
+	mrd.live_key = "wispbaby:live";
+	mrd.live_val = "{\"v\":1,\"ts\":1700000000000,\"now\":{\"downBps\":123456,\"upBps\":65432}}";
+	mrd.hist_key = "wispbaby:history";
+	mrd.hist_val =
+	    "{\"v\":1,\"ts\":1700000000000,\"m10\":{\"step\":2000,\"t0\":1700000000000,\"sites\":{\"mia\":[999]}}}";
+
+	hw_app_redis_ops rd_ops;
+	memset(&rd_ops, 0, sizeof(rd_ops));
+	rd_ops.get = mock_wb_redis_get;
+
+	hw_app_redis rd;
+	memset(&rd, 0, sizeof(rd));
+	rd.impl = &mrd;
+	rd.ops = &rd_ops;
+
+	mock_wb_clock clk;
+	atomic_init(&clk.sec, 1700000000LL);
+
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "mia";
+	host.redis = &rd;
+	host.wall_sec = mock_wb_wall_sec;
+	host.clock_ud = &clk;
+
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+
+	// Wait briefly for the background thread's initial Redis cache warm.
+	struct timespec nap = {.tv_sec = 0, .tv_nsec = 2000000L};
+	for (int i = 0; i < 250; i++) {
+		if (atomic_load(&mrd.live_calls) > 0 && atomic_load(&mrd.hist_calls) > 0) break;
+		nanosleep(&nap, NULL);
+	}
+	CHECK(atomic_load(&mrd.live_calls) > 0, "background thread fetched wispbaby:live");
+	CHECK(atomic_load(&mrd.hist_calls) > 0, "background thread fetched wispbaby:history");
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.client_ip = "203.0.113.10";
+
+	hw_app_http_resp resp;
+	req.path = "/live";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"stale\":false") != NULL, "live fresh from redis");
+	CHECK(strstr((const char *)resp.body, "\"downBps\":123456") != NULL, "live payload from redis");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/live/history";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"sites\":{\"mia\":[999]}") != NULL, "history payload from redis");
+	hw_app_http_resp_free(&resp);
+
+	// Advance clock past 10s staleness threshold: cached blob stays served with stale=true.
+	atomic_store(&clk.sec, 1700000015LL);
+	req.path = "/live";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"stale\":true") != NULL, "live marks stale after 10s");
+	CHECK(strstr((const char *)resp.body, "\"downBps\":123456") != NULL, "stale live keeps cached payload");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+
+	// 2. Local /live/history (m10, h24, d7) and snapshot persistence across destroy + init.
+	char snap_path[128];
+	snprintf(snap_path, sizeof(snap_path), "/tmp/test_wispbaby_snap_%ld.bin", (long)getpid());
+	(void)remove(snap_path);
+	CHECK_EQ(setenv("WISPBABY_STATE_FILE", snap_path, 1), 0);
+
+	atomic_store(&clk.sec, 1700000100LL);
+	reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc 2");
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "edge-iad";
+	host.wall_sec = mock_wb_wall_sec;
+	host.clock_ud = &clk;
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+
+	req.method = "GET";
+	req.path = "/speedtest/down";
+	req.query = "bytes=8192";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const uint8_t up_buf[1024] = {0};
+	req.method = "POST";
+	req.path = "/speedtest/up";
+	req.query = NULL;
+	req.body = up_buf;
+	req.body_len = sizeof(up_buf);
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.path = "/live/history";
+	req.body = NULL;
+	req.body_len = 0;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"m10\":{\"step\":2000,") != NULL, "history has m10 block");
+	CHECK(strstr((const char *)resp.body, "\"h24\":{\"step\":300000,") != NULL, "history has h24 block");
+	CHECK(strstr((const char *)resp.body, "\"d7\":{\"step\":3600000,") != NULL, "history has d7 block");
+	CHECK(strstr((const char *)resp.body, "\"domainLabels\":[]") != NULL, "history has domainLabels");
+	hw_app_http_resp_free(&resp);
+
+	// Destroy flushes pending sample and writes snapshot atomically.
+	hw_app_registry_free(reg);
+
+	// Re-init from the saved snapshot and verify both totals and m10 sample survived.
+	reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc 3");
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+
+	req.path = "/live";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"speedtestBytes\":9216") != NULL, "snapshot preserved speedtestBytes");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/live/history";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"edge-iad\":[36864]") != NULL, "snapshot preserved m10 sample");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+	unsetenv("WISPBABY_STATE_FILE");
+	(void)remove(snap_path);
+}
+
 static void test_stomp_and_holyunblocker_modules(void) {
 	hw_app_registry *reg = hw_app_registry_new();
 	CHECK(reg != NULL, "registry alloc");
@@ -532,6 +727,7 @@ int main(void) {
 	RUN(test_powermouse_builtin_module);
 	RUN(test_estrogen_gate_builtin_module);
 	RUN(test_wispbaby_builtin_module);
+	RUN(test_wispbaby_redis_history_and_snapshot);
 	RUN(test_stomp_and_holyunblocker_modules);
 	RUN(test_app_redteam_and_abi_hardening);
 	printf("all %d checks passed\n", g_checks);

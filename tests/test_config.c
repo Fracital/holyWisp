@@ -654,6 +654,30 @@ static void test_internal_route_keys(void) {
 	CHECK_EQ(cfg.block_adult_hosts.count, 1);
 }
 
+static void test_egress_source_pool(void) {
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	char err[256] = "";
+	CHECK_STR(cfg.egress_source_pool, "");
+	CHECK_EQ(hw_server_config_validate(&cfg, err, sizeof(err)), 0);
+
+	CHECK_EQ(hw_config_set(&cfg, "egress-source-pool", "127.0.0.2, 127.0.0.3", err, sizeof(err)), 0);
+	CHECK_EQ(hw_server_config_validate(&cfg, err, sizeof(err)), 0);
+
+	CHECK_EQ(hw_config_set(&cfg, "egress-source-pool", "not-an-ip", err, sizeof(err)), 0);
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "reject invalid IPv4");
+	CHECK(strstr(err, "egress-source-pool") != NULL, "error names egress-source-pool: %s", err);
+
+	// More than HW_MAX_EGRESS_SOURCES (16) addresses must fail validation.
+	CHECK_EQ(hw_config_set(&cfg, "egress-source-pool",
+	                       "127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5,127.0.0.6,127.0.0.7,127.0.0.8,127.0.0.9,"
+	                       "127.0.0.10,127.0.0.11,127.0.0.12,127.0.0.13,127.0.0.14,127.0.0.15,127.0.0.16,"
+	                       "127.0.0.17,127.0.0.18",
+	                       err, sizeof(err)),
+	         0);
+	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "reject >16 addresses");
+}
+
 int main(void) {
 	RUN(test_inline_comments_and_quotes);
 	RUN(test_bad_value_reports_line);
@@ -675,5 +699,6 @@ int main(void) {
 	RUN(test_config_long_lines);
 	RUN(test_shipped_configs);
 	RUN(test_internal_route_keys);
+	RUN(test_egress_source_pool);
 	return 0;
 }
