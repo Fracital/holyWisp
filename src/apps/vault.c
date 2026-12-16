@@ -114,8 +114,6 @@ static void vault_apply_std_headers(const vault_state *st, const hw_app_http_req
 	} else {
 		vault_add_hdr(resp, "Access-Control-Allow-Origin: *");
 	}
-	vault_add_hdr(resp, "Cache-Control: no-store");
-	vault_add_hdr(resp, "X-Content-Type-Options: nosniff");
 }
 
 // ---- SignalR MessagePack encoder & WS push broadcaster ----------------------------------------
@@ -289,11 +287,33 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	st->started_sec = (int64_t)time(NULL);
 
 	const char *dir = NULL;
+	char dir_buf[512] = {0};
+	int reg_override = -1; // -1 = inherit env, 0 = allow_register, 1 = no_register
+
 	if (host && host->arg && host->arg[0]) {
-		dir = host->arg;
-	} else {
-		dir = getenv("VAULT_DATA_DIR");
+		char arg_copy[512];
+		snprintf(arg_copy, sizeof(arg_copy), "%s", host->arg);
+		char *saveptr = NULL;
+		for (char *tok = strtok_r(arg_copy, " \t", &saveptr); tok; tok = strtok_r(NULL, " \t", &saveptr)) {
+			if (strcmp(tok, "no_register") == 0 || strcmp(tok, "disable_registration") == 0) {
+				reg_override = 1;
+			} else if (strcmp(tok, "allow_register") == 0 || strcmp(tok, "enable_registration") == 0) {
+				reg_override = 0;
+			} else if (strncmp(tok, "namespace=", 10) == 0) {
+				snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", tok + 10);
+			} else if (strncmp(tok, "domain=", 7) == 0) {
+				size_t n = strlen(tok + 7);
+				while (n > 0 && tok[7 + n - 1] == '/') n--;
+				if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
+				memcpy(st->domain_origin, tok + 7, n);
+				st->domain_origin[n] = '\0';
+			} else if (!dir_buf[0]) {
+				snprintf(dir_buf, sizeof(dir_buf), "%s", tok);
+				dir = dir_buf;
+			}
+		}
 	}
+	if (!dir || !*dir) dir = getenv("VAULT_DATA_DIR");
 	if (!dir || !*dir) dir = "/var/lib/vaultwarden/data";
 
 	size_t dlen = strlen(dir);
@@ -311,19 +331,23 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	snprintf(st->rsa_key_path, sizeof(st->rsa_key_path), "%s/rsa_key.pem", st->data_dir);
 	snprintf(st->attachments_dir, sizeof(st->attachments_dir), "%s/attachments", st->data_dir);
 
-	const char *dom = getenv("VAULT_DOMAIN");
-	if (dom && *dom) {
-		size_t n = strlen(dom);
-		while (n > 0 && dom[n - 1] == '/') n--;
-		if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
-		memcpy(st->domain_origin, dom, n);
-		st->domain_origin[n] = '\0';
+	if (!st->domain_origin[0]) {
+		const char *dom = getenv("VAULT_DOMAIN");
+		if (dom && *dom) {
+			size_t n = strlen(dom);
+			while (n > 0 && dom[n - 1] == '/') n--;
+			if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
+			memcpy(st->domain_origin, dom, n);
+			st->domain_origin[n] = '\0';
+		}
 	}
-	const char *ns = getenv("VAULT_NAMESPACE");
-	if (ns && *ns) {
-		snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", ns);
+	if (!st->account_namespace[0]) {
+		const char *ns = getenv("VAULT_NAMESPACE");
+		if (ns && *ns) {
+			snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", ns);
+		}
 	}
-	st->disable_registration = env_truthy(getenv("VAULT_DISABLE_REGISTRATION"));
+	st->disable_registration = reg_override >= 0 ? reg_override : env_truthy(getenv("VAULT_DISABLE_REGISTRATION"));
 
 	if (vault_db_open(st, err, err_cap) != 0) goto fail;
 	if (vault_db_init_schema(st, err, err_cap) != 0) goto fail;
@@ -376,9 +400,55 @@ static int vault_handle_negotiate(const hw_app_http_req *req, hw_app_http_resp *
 	return vault_resp_json(resp, 200, json, (size_t)n) == 0 ? 1 : -1;
 }
 
+// Serves the Vaultwarden Web Vault compatibility stylesheet so SSO/passkey/unsupported
+// elements (and the signup link when registration is disabled) are hidden cleanly and the
+// hidden .vw-email-sso input does not overlap "Remember email" or trigger autofocus loops.
+static int vault_handle_css(const vault_state *st, hw_app_http_resp *resp) {
+	static const char k_base_css[] = ".vw-hide,head,"
+	                                 "bit-nav-item[route=\"settings/subscription\"],"
+	                                 "a[href$=\"/settings/sponsored-families\"],"
+	                                 ".vw-email-sso,.vw-sso-login,.vw-passkey-login,.vw-or-text,.vw-other-login,"
+	                                 "app-user-layout app-password-settings app-webauthn-login-settings,"
+	                                 "bit-nav-item[route=\"settings/two-factor\"],a[href$=\"/settings/two-factor\"],"
+	                                 "app-organization-plans>form>bit-section:nth-child(2),"
+	                                 "app-security>app-two-factor-setup>form,"
+	                                 "app-user-layout app-danger-zone button:nth-child(1),"
+	                                 "bit-nav-logo bit-nav-item .bwi-shield,"
+	                                 ".providers-2fa-1,.providers-2fa-3,.providers-2fa-7,"
+	                                 "bit-nav-item[route=\"settings/emergency-access\"]"
+	                                 "{display:none !important;}\n"
+	                                 "bit-nav-logo bit-nav-item a:before{"
+	                                 "content:\"\";background-image:url(\"../images/icon-white.svg\");"
+	                                 "background-repeat:no-repeat;background-position:center center;"
+	                                 "height:32px;display:block;}\n";
+	static const char k_noreg_css[] = "app-root a[routerlink=\"/signup\"],.vw-signup-link{display:none !important;}\n";
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, k_base_css, sizeof(k_base_css) - 1) != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	if (st->disable_registration && hw_buf_append(&b, k_noreg_css, sizeof(k_noreg_css) - 1) != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/css; charset=utf-8");
+	vault_add_hdr(resp, "Cache-Control: public, max-age=300");
+	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return rc == 0 ? 1 : -1;
+}
+
 static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
+
+	if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/css/vaultwarden.css") == 0) {
+		atomic_fetch_add(&st->requests, 1);
+		return vault_handle_css(st, resp);
+	}
 
 	if (strcmp(req->method, "OPTIONS") == 0) {
 		atomic_fetch_add(&st->requests, 1);
@@ -524,8 +594,8 @@ static int vault_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 static const hw_app_module g_vault_mod = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "vault",
-    .default_mounts = {"/identity", "/api", "/notifications", "/alive", "/sends"},
-    .default_mount_count = 5,
+    .default_mounts = {"/identity", "/api", "/notifications", "/alive", "/sends", "/css/vaultwarden.css"},
+    .default_mount_count = 6,
     .init = vault_init,
     .on_http = vault_on_http,
     .on_ws = vault_on_ws,

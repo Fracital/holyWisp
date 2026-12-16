@@ -889,11 +889,10 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	char origin[256];
 	vault_req_origin(st, req, origin);
 
-	char api_url[300], id_url[300], notif_url[300], sso_url[300];
+	char api_url[300], id_url[300], notif_url[300];
 	snprintf(api_url, sizeof(api_url), "%s/api", origin);
 	snprintf(id_url, sizeof(id_url), "%s/identity", origin);
 	snprintf(notif_url, sizeof(notif_url), "%s/notifications", origin);
-	snprintf(sso_url, sizeof(sso_url), "%s/sso", origin);
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -902,8 +901,12 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	    vault_json_kv_str(&b, "name", "holyWisp Vault", 0) != 0 || vault_json_kv_str(&b, "url", origin, 1) != 0 ||
 	    buf_puts(&b, "},\"environment\":{") != 0 || vault_json_kv_str(&b, "vault", origin, 0) != 0 ||
 	    vault_json_kv_str(&b, "api", api_url, 1) != 0 || vault_json_kv_str(&b, "identity", id_url, 1) != 0 ||
-	    vault_json_kv_str(&b, "notifications", notif_url, 1) != 0 || vault_json_kv_str(&b, "sso", sso_url, 1) != 0 ||
-	    buf_puts(&b, "},\"featureStates\":{\"ssh-key-vault-item\":true,\"ssh-agent\":true}") != 0 ||
+	    vault_json_kv_str(&b, "notifications", notif_url, 1) != 0 || vault_json_kv_str(&b, "sso", "", 1) != 0 ||
+	    buf_puts(&b, "},\"settings\":{") != 0 ||
+	    vault_json_kv_bool(&b, "disableUserRegistration", st->disable_registration ? 1 : 0, 0) != 0 ||
+	    vault_json_kv_bool(&b, "suppressOnboardingInterstitials", 1, 1) != 0 ||
+	    buf_puts(&b, "},\"push\":{\"pushTechnology\":0,\"vapidPublicKey\":null}"
+	                 ",\"featureStates\":{\"ssh-key-vault-item\":true,\"ssh-agent\":true}") != 0 ||
 	    vault_json_kv_str(&b, "object", "config", 1) != 0 || hw_buf_append_u8(&b, '}') != 0) {
 		hw_buf_free(&b);
 		return -1;
@@ -1345,8 +1348,67 @@ static int handle_register(vault_state *st, const hw_app_http_req *req, hw_app_h
 		vault_resp_err(resp, 500, "Failed to create user.");
 		return 1;
 	}
-	vault_resp_json(resp, 200, "{}", 2);
+	static const char ok_json[] = "{\"captchaBypassToken\":\"\"}";
+	vault_resp_json(resp, 200, ok_json, sizeof(ok_json) - 1);
 	return 1;
+}
+
+static int handle_register_send_verification(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (st->disable_registration) {
+		vault_resp_err(resp, 400, "Registration not allowed.");
+		return 1;
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Empty request body.");
+		return 1;
+	}
+	char email_raw[256] = {0};
+	char email[256] = {0};
+	if (vault_json_get_str((const char *)req->body, req->body_len, "email", email_raw, sizeof(email_raw)) != 0) {
+		vault_resp_err(resp, 400, "Email is required.");
+		return 1;
+	}
+	str_trim_lower(email_raw, email, sizeof(email));
+	if (email[0] == '\0' || strchr(email, '@') == NULL) {
+		vault_resp_err(resp, 400, "Invalid email address.");
+		return 1;
+	}
+	int dup = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *chk = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE lower(email) = ?1", -1, &chk, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(chk, 1, email, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(chk) == HW_SQLITE_ROW) dup = 1;
+		st->sql.finalize(chk);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	if (dup) {
+		vault_resp_err(resp, 400, "User already exists.");
+		return 1;
+	}
+
+	// Return a direct verification token string so Web Vault 2026.x proceeds immediately
+	// to the master-password step without requiring outbound SMTP.
+	uint8_t rnd[24];
+	if (vault_random_bytes(rnd, sizeof(rnd)) != 0) {
+		vault_resp_err(resp, 500, "Failed to generate verification token.");
+		return 1;
+	}
+	char tok[48];
+	(void)vault_b64url_encode(rnd, sizeof(rnd), tok, sizeof(tok));
+	char json[64];
+	int n = snprintf(json, sizeof(json), "\"%s\"", tok);
+	if (n < 0 || (size_t)n >= sizeof(json)) return -1;
+	return vault_resp_json(resp, 200, json, (size_t)n) == 0 ? 1 : -1;
+}
+
+static int handle_register_email_clicked(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	(void)req;
+	if (st->disable_registration) {
+		vault_resp_err(resp, 400, "Registration not allowed.");
+		return 1;
+	}
+	return vault_resp_json(resp, 200, "null", 4) == 0 ? 1 : -1;
 }
 
 static int handle_profile(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1790,6 +1852,63 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 	return 1;
 }
 
+static int handle_verify_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char pw[512] = {0};
+	if (!req->body || req->body_len == 0 ||
+	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !verify_user_password(st, claims.user_uuid, pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	static const char ok[] = "{\"masterPasswordPolicy\":{\"object\":\"masterPasswordPolicy\"}}";
+	return vault_resp_json(resp, 200, ok, sizeof(ok) - 1) == 0 ? 1 : -1;
+}
+
+static int handle_empty_auth_list(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	static const char empty_list[] = "{\"data\":[],\"continuationToken\":null,\"object\":\"list\"}";
+	return vault_resp_json(resp, 200, empty_list, sizeof(empty_list) - 1) == 0 ? 1 : -1;
+}
+
+static int handle_settings_domains(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	static const char doms[] = "{\"equivalentDomains\":[],\"globalEquivalentDomains\":[],\"object\":\"domains\"}";
+	return vault_resp_json(resp, 200, doms, sizeof(doms) - 1) == 0 ? 1 : -1;
+}
+
+static int handle_device_token_noop(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_now(hw_app_http_resp *resp) {
+	char now_sql[32];
+	char now_iso[40];
+	vault_now_sqlite(now_sql);
+	vault_sqlite_to_iso8601(now_sql, now_iso);
+	char json[64];
+	int n = snprintf(json, sizeof(json), "\"%s\"", now_iso);
+	if (n < 0 || (size_t)n >= sizeof(json)) return -1;
+	return vault_resp_json(resp, 200, json, (size_t)n) == 0 ? 1 : -1;
+}
+
 // ---- Auth HTTP router -------------------------------------------------------------------------
 
 int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1801,12 +1920,40 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/config") == 0) {
 		return handle_config(st, req, resp);
 	}
+	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/now") == 0) {
+		return handle_now(resp);
+	}
+	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/devices/knowndevice") == 0) {
+		return vault_resp_json(resp, 200, "false", 5) == 0 ? 1 : -1;
+	}
+	if (strcmp(m, "GET") == 0 &&
+	    (strcmp(p, "/api/auth-requests/pending") == 0 || strcmp(p, "/api/auth-requests") == 0 ||
+	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/devices") == 0)) {
+		return handle_empty_auth_list(st, req, resp);
+	}
+	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/settings/domains") == 0) {
+		return handle_settings_domains(st, req, resp);
+	}
+	if ((strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) && strncmp(p, "/api/devices/identifier/", 24) == 0) {
+		return handle_device_token_noop(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/verify-password") == 0) {
+		return handle_verify_password(st, req, resp);
+	}
 	if (strcmp(m, "POST") == 0 &&
 	    (strcmp(p, "/identity/accounts/prelogin") == 0 || strcmp(p, "/api/accounts/prelogin") == 0)) {
 		return handle_prelogin(st, req, resp);
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/identity/connect/token") == 0) {
 		return handle_connect_token(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && (strcmp(p, "/identity/accounts/register/send-verification-email") == 0 ||
+	                               strcmp(p, "/api/accounts/register/send-verification-email") == 0)) {
+		return handle_register_send_verification(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && (strcmp(p, "/identity/accounts/register/verification-email-clicked") == 0 ||
+	                               strcmp(p, "/api/accounts/register/verification-email-clicked") == 0)) {
+		return handle_register_email_clicked(st, req, resp);
 	}
 	if (strcmp(m, "POST") == 0 &&
 	    (strcmp(p, "/api/accounts/register") == 0 || strcmp(p, "/identity/accounts/register") == 0 ||

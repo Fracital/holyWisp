@@ -359,7 +359,95 @@ static void test_vault_full_lifecycle_and_idor(void) {
 	(void)rm_rc;
 }
 
+static void test_vault_web_ui_css_and_2step_registration(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_ui_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	CHECK(mod != NULL, "vault module exported");
+
+	// 1. allow_register mode (e.g. powermouse / fracital password-manager mount)
+	char arg_allow[320];
+	snprintf(arg_allow, sizeof(arg_allow), "%s allow_register", dir);
+	hw_app_host_ctx host = {.arg = arg_allow};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init allow_register");
+
+	hw_app_http_resp resp;
+	CHECK_EQ(call_http(mod, st, "GET", "/css/vaultwarden.css", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr(resp.content_type, "text/css") != NULL, "vaultwarden.css content-type");
+	CHECK(strstr((const char *)resp.body, ".vw-email-sso") != NULL, "hides vw-email-sso");
+	CHECK(strstr((const char *)resp.body, "routerlink=\"/signup\"") == NULL, "signup visible in allow_register");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/config", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"disableUserRegistration\":false") != NULL,
+	      "config disableUserRegistration false");
+	CHECK(strstr((const char *)resp.body, "\"sso\":\"\"") != NULL, "config sso empty");
+	hw_app_http_resp_free(&resp);
+
+	// 2-step Web Vault 2026.2.0 registration: send-verification-email -> finish
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/register/send-verification-email", NULL, NULL,
+	                   "application/json", "{\"email\":\"newuser@example.com\",\"name\":\"New User\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(resp.body_len > 4 && resp.body[0] == '"' && resp.body[resp.body_len - 1] == '"',
+	      "send-verification-email returns JSON string token");
+	hw_app_http_resp_free(&resp);
+
+	const char *fin = "{\"email\":\"newuser@example.com\",\"name\":\"New User\","
+	                  "\"masterPasswordHash\":\"hash_new_user_123456\","
+	                  "\"userSymmetricKey\":\"2.symkey==\","
+	                  "\"userAsymmetricKeys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	                  "\"kdf\":0,\"kdfIterations\":600000,\"kdfMemory\":null,\"kdfParallelism\":null}";
+	CHECK_EQ(
+	    call_http(mod, st, "POST", "/identity/accounts/register/finish", NULL, NULL, "application/json", fin, &resp),
+	    1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "captchaBypassToken") != NULL, "register finish returns ok json");
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	// 2. no_register mode (v.eli.gift default)
+	char arg_noreg[320];
+	snprintf(arg_noreg, sizeof(arg_noreg), "%s no_register", dir);
+	host.arg = arg_noreg;
+	st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init no_register");
+
+	CHECK_EQ(call_http(mod, st, "GET", "/css/vaultwarden.css", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, ".vw-email-sso") != NULL, "hides vw-email-sso");
+	CHECK(strstr((const char *)resp.body, "routerlink=\"/signup\"") != NULL, "hides signup link in no_register");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/config", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"disableUserRegistration\":true") != NULL,
+	      "config disableUserRegistration true");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/register/send-verification-email", NULL, NULL,
+	                   "application/json", "{\"email\":\"blocked@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
+	RUN(test_vault_web_ui_css_and_2step_registration);
 	return 0;
 }

@@ -794,7 +794,9 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		    strncmp(req->path, "/identity/", 10) == 0 || strncmp(req->path, "/notifications/", 15) == 0 ||
 		    strncmp(req->path, "/api/sync", 9) == 0 || strncmp(req->path, "/api/ciphers", 12) == 0 ||
 		    strncmp(req->path, "/api/folders", 12) == 0 || strncmp(req->path, "/api/accounts", 13) == 0 ||
-		    strncmp(req->path, "/api/sends", 10) == 0) {
+		    strncmp(req->path, "/api/sends", 10) == 0 || strncmp(req->path, "/api/auth-requests", 18) == 0 ||
+		    strncmp(req->path, "/api/devices", 12) == 0 || strncmp(req->path, "/api/webauthn", 13) == 0 ||
+		    strncmp(req->path, "/api/settings/", 14) == 0 || strncmp(req->path, "/api/two-factor", 15) == 0) {
 			return 0;
 		}
 		char path_buf[512];

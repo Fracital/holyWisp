@@ -1724,17 +1724,19 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
                          const void *body, size_t blen) {
 	int has_nosniff = extra && (strstr(extra, "X-Content-Type-Options:") != NULL ||
 	                            strstr(extra, "x-content-type-options:") != NULL);
+	int has_cc = extra && (strstr(extra, "Cache-Control:") != NULL || strstr(extra, "cache-control:") != NULL);
 	char head[4096];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
 	                 "Content-Type: %s\r\n"
 	                 "Content-Length: %zu\r\n"
-	                 "Cache-Control: no-store\r\n"
+	                 "%s"
 	                 "%s"
 	                 "%s"
 	                 "Connection: close\r\n"
 	                 "\r\n",
-	                 status, reason, ctype, blen, has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra);
+	                 status, reason, ctype, blen, has_cc ? "" : "Cache-Control: no-store\r\n",
+	                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra);
 	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0 ||
 	    hw_buf_append(&c->wbuf, body, blen) != 0) {
 		conn_close(c);
