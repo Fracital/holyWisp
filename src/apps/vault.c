@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,10 +22,10 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
-#include <sys/time.h>
 
 #if defined(HW_HAVE_OPENSSL)
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #endif
 
 // ---- HTTP header / origin / response helpers --------------------------------------------------
@@ -403,17 +404,26 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
                          const char *entity_id) {
 	if (!st || !org_uuid || !*org_uuid || !st->db) return;
 
-	char members[64][64];
+	char(*members)[64] = NULL;
 	size_t n_members = 0;
+	size_t cap_members = 0;
 
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
 	if (st->sql.prepare_v2(st->db, "SELECT user_uuid FROM users_organizations WHERE org_uuid = ?1 AND status = 2", -1,
 	                       &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, org_uuid, -1, HW_SQLITE_TRANSIENT);
-		while (n_members < 64 && st->sql.step(stmt) == HW_SQLITE_ROW) {
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
 			const unsigned char *u = st->sql.column_text(stmt, 0);
 			if (u && *u) {
+				if (n_members == cap_members) {
+					size_t new_cap = cap_members ? cap_members * 2 : 64;
+					if (new_cap < cap_members || new_cap > SIZE_MAX / sizeof(*members)) break;
+					char(*grown)[64] = realloc(members, new_cap * sizeof(*members));
+					if (!grown) break;
+					members = grown;
+					cap_members = new_cap;
+				}
 				snprintf(members[n_members], sizeof(members[n_members]), "%s", (const char *)u);
 				n_members++;
 			}
@@ -422,11 +432,15 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (n_members == 0) return;
+	if (n_members == 0) {
+		free(members);
+		return;
+	}
 
 	hw_buf frame;
 	hw_buf jf;
 	if (vault_ws_build_notify_frames(NULL, device_uuid, update_type, entity_id, org_uuid, &frame, &jf) != 0) {
+		free(members);
 		return;
 	}
 
@@ -465,6 +479,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
 
 	hw_buf_free(&frame);
 	hw_buf_free(&jf);
+	free(members);
 }
 
 void vault_ws_close_user(vault_state *st, const char *user_uuid) {
@@ -1000,30 +1015,181 @@ static int vault_icon_parse_redirect(const char *loc, char host[256], char path[
 	return 0;
 }
 
+#define VAULT_ICON_FETCH_TIMEOUT_MS 5000
+#define VAULT_ICON_POLL_SLICE_MS    200
+
+static int64_t vault_icon_now_ms(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+	return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static int vault_icon_should_stop(vault_icon_fetcher *f) {
+	pthread_mutex_lock(&f->mu);
+	int stop = f->stop;
+	pthread_mutex_unlock(&f->mu);
+	return stop;
+}
+
+// Wait for fd readiness in 200 ms poll slices so shutdown and the 5 s fetch deadline abort promptly.
+// Returns 1 when ready, 0 on stop or deadline expiry, -1 on poll error.
+static int vault_icon_wait_fd(vault_icon_fetcher *f, int fd, short events, int64_t deadline_ms) {
+	for (;;) {
+		if (vault_icon_should_stop(f)) return 0;
+		int64_t now_ms = vault_icon_now_ms();
+		if (now_ms >= deadline_ms) return 0;
+		int64_t rem = deadline_ms - now_ms;
+		int slice = rem > VAULT_ICON_POLL_SLICE_MS ? VAULT_ICON_POLL_SLICE_MS : (int)rem;
+		if (slice <= 0) slice = 1;
+
+		struct pollfd pfd;
+		pfd.fd = fd;
+		pfd.events = events;
+		pfd.revents = 0;
+		int rc = poll(&pfd, 1, slice);
+		if (rc > 0) {
+			if (pfd.revents & POLLNVAL) return -1;
+			return 1;
+		}
+		if (rc < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+	}
+}
+
+static int vault_icon_connect_nb(vault_icon_fetcher *f, const struct addrinfo *ai, int64_t deadline_ms) {
+	if (vault_icon_should_stop(f) || vault_icon_now_ms() >= deadline_ms) return -1;
+
+	int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	if (fd < 0) return -1;
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+	int flags = fcntl(fd, F_GETFL, 0);
+	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+		close(fd);
+		return -1;
+	}
+
+	int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+	if (rc == 0) return fd;
+	if (errno != EINPROGRESS && errno != EINTR) {
+		close(fd);
+		return -1;
+	}
+
+	if (vault_icon_wait_fd(f, fd, POLLOUT, deadline_ms) != 1) {
+		close(fd);
+		return -1;
+	}
+
+	int so_err = 0;
+	socklen_t so_len = sizeof(so_err);
+	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0 || so_err != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int vault_icon_ssl_connect(vault_icon_fetcher *f, SSL *ssl, int fd, int64_t deadline_ms) {
+	for (;;) {
+		if (vault_icon_should_stop(f) || vault_icon_now_ms() >= deadline_ms) return -1;
+		int rc = SSL_connect(ssl);
+		if (rc == 1) return 0;
+		int err = SSL_get_error(ssl, rc);
+		if (err == SSL_ERROR_WANT_READ) {
+			if (vault_icon_wait_fd(f, fd, POLLIN, deadline_ms) != 1) return -1;
+		} else if (err == SSL_ERROR_WANT_WRITE) {
+			if (vault_icon_wait_fd(f, fd, POLLOUT, deadline_ms) != 1) return -1;
+		} else {
+			return -1;
+		}
+	}
+}
+
+static int vault_icon_ssl_write_all(vault_icon_fetcher *f, SSL *ssl, int fd, const void *buf, size_t len,
+                                    int64_t deadline_ms) {
+	const uint8_t *p = (const uint8_t *)buf;
+	size_t off = 0;
+	while (off < len) {
+		if (vault_icon_should_stop(f) || vault_icon_now_ms() >= deadline_ms) return -1;
+		int w = SSL_write(ssl, p + off, (int)(len - off));
+		if (w > 0) {
+			off += (size_t)w;
+			continue;
+		}
+		int err = SSL_get_error(ssl, w);
+		if (err == SSL_ERROR_WANT_READ) {
+			if (vault_icon_wait_fd(f, fd, POLLIN, deadline_ms) != 1) return -1;
+		} else if (err == SSL_ERROR_WANT_WRITE) {
+			if (vault_icon_wait_fd(f, fd, POLLOUT, deadline_ms) != 1) return -1;
+		} else {
+			return -1;
+		}
+	}
+	return 0;
+}
+
+// Non-blocking SSL_read bounded by deadline_ms and f->stop.
+// Returns > 0 bytes read, 0 on EOF, or -1 on error, timeout, or shutdown.
+static int vault_icon_ssl_read(vault_icon_fetcher *f, SSL *ssl, int fd, void *buf, size_t cap, int64_t deadline_ms) {
+	if (cap == 0) return 0;
+	for (;;) {
+		if (vault_icon_should_stop(f) || vault_icon_now_ms() >= deadline_ms) return -1;
+		errno = 0;
+		int r = SSL_read(ssl, buf, (int)cap);
+		if (r > 0) return r;
+		int err = SSL_get_error(ssl, r);
+		if (err == SSL_ERROR_WANT_READ) {
+			if (vault_icon_wait_fd(f, fd, POLLIN, deadline_ms) != 1) return -1;
+		} else if (err == SSL_ERROR_WANT_WRITE) {
+			if (vault_icon_wait_fd(f, fd, POLLOUT, deadline_ms) != 1) return -1;
+		} else if (err == SSL_ERROR_ZERO_RETURN || (err == SSL_ERROR_SYSCALL && errno == 0)) {
+			return 0;
+		} else {
+			return -1;
+		}
+	}
+}
+
 static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char *dom) {
 	if (!st || !ctx || !dom || !*dom) return;
 
-	// Skip if already freshly cached on disk.
+	vault_icon_fetcher *f = &st->icon_fetcher;
+	if (vault_icon_should_stop(f)) return;
+
+	// Skip if already freshly cached on disk (hit or recent miss).
 	{
-		char icon_path[1024];
+		char cache_path[1024];
 		struct stat sb;
-		int n = snprintf(icon_path, sizeof(icon_path), "%s/%s.icon", st->icon_fetcher.cache_dir, dom);
 		time_t now = time(NULL);
-		if (n > 0 && (size_t)n < sizeof(icon_path) && stat(icon_path, &sb) == 0 && S_ISREG(sb.st_mode) &&
+		int n = snprintf(cache_path, sizeof(cache_path), "%s/%s.icon", f->cache_dir, dom);
+		if (n > 0 && (size_t)n < sizeof(cache_path) && stat(cache_path, &sb) == 0 && S_ISREG(sb.st_mode) &&
 		    sb.st_size > 0 && (size_t)sb.st_size <= VAULT_ICON_MAX_BYTES && now >= sb.st_mtime &&
 		    (now - sb.st_mtime) < VAULT_ICON_HIT_TTL_SEC) {
 			return;
 		}
+		n = snprintf(cache_path, sizeof(cache_path), "%s/%s.miss", f->cache_dir, dom);
+		if (n > 0 && (size_t)n < sizeof(cache_path) && stat(cache_path, &sb) == 0 && S_ISREG(sb.st_mode) &&
+		    now >= sb.st_mtime && (now - sb.st_mtime) < VAULT_ICON_MISS_TTL_SEC) {
+			return;
+		}
 	}
 
+	int64_t deadline_ms = vault_icon_now_ms() + VAULT_ICON_FETCH_TIMEOUT_MS;
 	char cur_host[256];
 	char cur_path[512];
 	snprintf(cur_host, sizeof(cur_host), "%s", dom);
 	snprintf(cur_path, sizeof(cur_path), "/favicon.ico");
 
 	for (int hop = 0; hop <= 3; hop++) {
+		if (vault_icon_should_stop(f)) return;
+		if (vault_icon_now_ms() >= deadline_ms) {
+			vault_icon_touch_miss(f->cache_dir, dom);
+			return;
+		}
 		if (!vault_icon_domain_valid(cur_host, strlen(cur_host))) {
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1033,62 +1199,71 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 		hints.ai_socktype = SOCK_STREAM;
 		struct addrinfo *res = NULL;
 		if (getaddrinfo(cur_host, "443", &hints, &res) != 0 || !res) {
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
+			return;
+		}
+
+		if (vault_icon_should_stop(f)) {
+			freeaddrinfo(res);
 			return;
 		}
 
 		// Strict SSRF check: EVERY returned address must be public unicast.
 		int all_public = 1;
-		const struct addrinfo *first_ok = NULL;
+		size_t addr_count = 0;
 		for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
 			if (!ai->ai_addr || hw_addr_classify(ai->ai_addr) != HW_ADDR_PUBLIC) {
 				all_public = 0;
 				break;
 			}
-			if (!first_ok) first_ok = ai;
+			addr_count++;
 		}
-		if (!all_public || !first_ok) {
+		if (!all_public || addr_count == 0) {
 			freeaddrinfo(res);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
-		int fd = socket(first_ok->ai_family, first_ok->ai_socktype, first_ok->ai_protocol);
-		if (fd < 0) {
-			freeaddrinfo(res);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
-			return;
-		}
-		(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-		struct timeval tv;
-		tv.tv_sec = 3;
-		tv.tv_usec = 0;
-		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-		(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
-		if (connect(fd, first_ok->ai_addr, first_ok->ai_addrlen) != 0) {
-			close(fd);
-			freeaddrinfo(res);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
-			return;
+		// Try up to 4 validated addresses until one connects (avoids IPv6-first failures on
+		// IPv4-only hosts).
+		int fd = -1;
+		size_t tried = 0;
+		for (const struct addrinfo *ai = res; ai && tried < 4; ai = ai->ai_next, tried++) {
+			if (vault_icon_should_stop(f)) break;
+			int64_t now_ms = vault_icon_now_ms();
+			if (now_ms >= deadline_ms) break;
+			int64_t attempt_deadline = deadline_ms;
+			if (ai->ai_next && tried + 1 < 4 && now_ms + 2000 < attempt_deadline) {
+				attempt_deadline = now_ms + 2000;
+			}
+			fd = vault_icon_connect_nb(f, ai, attempt_deadline);
+			if (fd >= 0) break;
 		}
 		freeaddrinfo(res);
+		if (fd < 0) {
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
+			return;
+		}
 
 		SSL *ssl = SSL_new(ctx);
 		if (!ssl) {
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
-		(void)SSL_set_tlsext_host_name(ssl, cur_host);
-		(void)SSL_set1_host(ssl, cur_host);
-		SSL_set_fd(ssl, fd);
-
-		if (SSL_connect(ssl) != 1) {
+		SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+		if (SSL_set_tlsext_host_name(ssl, cur_host) != 1 || SSL_set1_host(ssl, cur_host) != 1 ||
+		    SSL_set_fd(ssl, fd) != 1) {
 			SSL_free(ssl);
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
+			return;
+		}
+
+		if (vault_icon_ssl_connect(f, ssl, fd, deadline_ms) != 0) {
+			SSL_free(ssl);
+			close(fd);
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1101,28 +1276,18 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 		                       "Connection: close\r\n\r\n",
 		                       cur_path, cur_host);
 		if (req_len < 0 || (size_t)req_len >= sizeof(req_buf)) {
-			SSL_shutdown(ssl);
+			(void)SSL_shutdown(ssl);
 			SSL_free(ssl);
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
-		int write_ok = 1;
-		size_t woff = 0;
-		while (woff < (size_t)req_len) {
-			int w = SSL_write(ssl, req_buf + woff, (int)((size_t)req_len - woff));
-			if (w <= 0) {
-				write_ok = 0;
-				break;
-			}
-			woff += (size_t)w;
-		}
-		if (!write_ok) {
-			SSL_shutdown(ssl);
+		if (vault_icon_ssl_write_all(f, ssl, fd, req_buf, (size_t)req_len, deadline_ms) != 0) {
+			(void)SSL_shutdown(ssl);
 			SSL_free(ssl);
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1132,7 +1297,7 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 		size_t hdr_end = 0;
 		int found_hdr_end = 0;
 		while (hdr_have < sizeof(hdr_buf)) {
-			int r = SSL_read(ssl, hdr_buf + hdr_have, (int)(sizeof(hdr_buf) - hdr_have));
+			int r = vault_icon_ssl_read(f, ssl, fd, hdr_buf + hdr_have, sizeof(hdr_buf) - hdr_have, deadline_ms);
 			if (r <= 0) break;
 			hdr_have += (size_t)r;
 			for (size_t i = 0; i + 3 < hdr_have; i++) {
@@ -1145,10 +1310,10 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 			if (found_hdr_end) break;
 		}
 		if (!found_hdr_end) {
-			SSL_shutdown(ssl);
+			(void)SSL_shutdown(ssl);
 			SSL_free(ssl);
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1216,21 +1381,21 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 		}
 
 		if (status == 301 || status == 302 || status == 307 || status == 308) {
-			SSL_shutdown(ssl);
+			(void)SSL_shutdown(ssl);
 			SSL_free(ssl);
 			close(fd);
 			if (hop == 3 || !location[0] || vault_icon_parse_redirect(location, cur_host, cur_path) != 0) {
-				vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+				vault_icon_touch_miss(f->cache_dir, dom);
 				return;
 			}
 			continue;
 		}
 
 		if (status != 200 || oversize) {
-			SSL_shutdown(ssl);
+			(void)SSL_shutdown(ssl);
 			SSL_free(ssl);
 			close(fd);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1247,8 +1412,12 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 		}
 		while (read_ok) {
 			uint8_t chunk[8192];
-			int r = SSL_read(ssl, chunk, (int)sizeof(chunk));
-			if (r <= 0) break;
+			int r = vault_icon_ssl_read(f, ssl, fd, chunk, sizeof(chunk), deadline_ms);
+			if (r == 0) break;
+			if (r < 0) {
+				read_ok = 0;
+				break;
+			}
 			if (hw_buf_avail(&raw_body) + (size_t)r > raw_limit) {
 				read_ok = 0;
 				break;
@@ -1258,13 +1427,13 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 				break;
 			}
 		}
-		SSL_shutdown(ssl);
+		(void)SSL_shutdown(ssl);
 		SSL_free(ssl);
 		close(fd);
 
 		if (!read_ok) {
 			hw_buf_free(&raw_body);
-			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			if (!vault_icon_should_stop(f)) vault_icon_touch_miss(f->cache_dir, dom);
 			return;
 		}
 
@@ -1285,7 +1454,7 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 
 		if (img_data && img_len > 0 && img_len <= VAULT_ICON_MAX_BYTES &&
 		    vault_icon_detect_mime(img_data, img_len) != NULL &&
-		    vault_icon_write_atomic(st->icon_fetcher.cache_dir, dom, img_data, img_len) == 0) {
+		    vault_icon_write_atomic(f->cache_dir, dom, img_data, img_len) == 0) {
 			hw_buf_free(&decoded);
 			hw_buf_free(&raw_body);
 			return;
@@ -1293,7 +1462,7 @@ static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char
 
 		hw_buf_free(&decoded);
 		hw_buf_free(&raw_body);
-		vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+		vault_icon_touch_miss(f->cache_dir, dom);
 		return;
 	}
 }
@@ -1306,9 +1475,12 @@ static void *vault_icon_worker(void *arg) {
 #if defined(HW_HAVE_OPENSSL)
 	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
 	if (ctx) {
-		(void)SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-		(void)SSL_CTX_set_default_verify_paths(ctx);
-		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+		if (SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) != 1 || SSL_CTX_set_default_verify_paths(ctx) != 1) {
+			SSL_CTX_free(ctx);
+			ctx = NULL;
+		} else {
+			SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+		}
 	}
 #endif
 
@@ -1396,44 +1568,46 @@ static int vault_handle_icon(vault_state *st, const hw_app_http_req *req, hw_app
 		char path[1024];
 		struct stat sb;
 		int n = snprintf(path, sizeof(path), "%s/%s.icon", st->icon_fetcher.cache_dir, dom);
-		if (n > 0 && (size_t)n < sizeof(path) && stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0 &&
-		    (size_t)sb.st_size <= VAULT_ICON_MAX_BYTES && now >= sb.st_mtime &&
-		    (now - sb.st_mtime) < VAULT_ICON_HIT_TTL_SEC) {
+		if (n > 0 && (size_t)n < sizeof(path)) {
 			int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 			if (fd >= 0) {
-				size_t sz = (size_t)sb.st_size;
-				uint8_t *buf = malloc(sz);
-				if (buf) {
-					size_t got = 0;
-					while (got < sz) {
-						ssize_t r = read(fd, buf + got, sz - got);
-						if (r < 0) {
-							if (errno == EINTR) continue;
-							got = 0;
-							break;
+				if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0 &&
+				    (size_t)sb.st_size <= VAULT_ICON_MAX_BYTES && now >= sb.st_mtime &&
+				    (now - sb.st_mtime) < VAULT_ICON_HIT_TTL_SEC) {
+					size_t sz = (size_t)sb.st_size;
+					uint8_t *buf = malloc(sz);
+					if (buf) {
+						size_t got = 0;
+						while (got < sz) {
+							ssize_t r = read(fd, buf + got, sz - got);
+							if (r < 0) {
+								if (errno == EINTR) continue;
+								got = 0;
+								break;
+							}
+							if (r == 0) break;
+							got += (size_t)r;
 						}
-						if (r == 0) break;
-						got += (size_t)r;
-					}
-					close(fd);
-					const char *mime = vault_icon_detect_mime(buf, got);
-					if (mime) {
-						resp->status = 200;
-						snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
-						vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
-						if (is_head) {
-							resp->body_len = 0;
+						close(fd);
+						fd = -1;
+						const char *mime = (got == sz) ? vault_icon_detect_mime(buf, got) : NULL;
+						if (mime) {
+							resp->status = 200;
+							snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
+							vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
+							if (is_head) {
+								resp->body_len = 0;
+								free(buf);
+								return 1;
+							}
+							int rc = hw_app_http_resp_set_body(resp, buf, got);
 							free(buf);
-							return 1;
+							return rc == 0 ? 1 : -1;
 						}
-						int rc = hw_app_http_resp_set_body(resp, buf, got);
 						free(buf);
-						return rc == 0 ? 1 : -1;
 					}
-					free(buf);
-				} else {
-					close(fd);
 				}
+				if (fd >= 0) close(fd);
 			}
 		}
 

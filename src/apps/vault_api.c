@@ -512,24 +512,22 @@ static int json_array_next(const char **pos, const char *end, const char **elem_
 #define CIPHER_SELECT_COLS_ARCHIVES                                                                     \
 	"SELECT c.uuid, c.created_at, c.updated_at, c.user_uuid, c.organization_uuid, "                     \
 	"c.atype, c.name, c.notes, c.fields, c.data, c.password_history, c.deleted_at, c.reprompt, c.key, " \
-	"f.uuid AS folder_uuid, "                                                                           \
+	"(SELECT fc.folder_uuid FROM folders_ciphers fc JOIN folders f ON f.uuid = fc.folder_uuid "         \
+	"WHERE fc.cipher_uuid = c.uuid AND f.user_uuid = ?1 LIMIT 1) AS folder_uuid, "                      \
 	"CASE WHEN fav.cipher_uuid IS NOT NULL THEN 1 ELSE 0 END AS is_fav, "                               \
 	"a.archived_at AS archived_at "                                                                     \
 	"FROM ciphers c "                                                                                   \
-	"LEFT JOIN folders_ciphers fc ON fc.cipher_uuid = c.uuid "                                          \
-	"LEFT JOIN folders f ON f.uuid = fc.folder_uuid AND f.user_uuid = ?1 "                              \
 	"LEFT JOIN favorites fav ON fav.cipher_uuid = c.uuid AND fav.user_uuid = ?1 "                       \
 	"LEFT JOIN archives a ON a.cipher_uuid = c.uuid AND a.user_uuid = ?1 "
 
 #define CIPHER_SELECT_COLS_NO_ARCHIVES                                                                  \
 	"SELECT c.uuid, c.created_at, c.updated_at, c.user_uuid, c.organization_uuid, "                     \
 	"c.atype, c.name, c.notes, c.fields, c.data, c.password_history, c.deleted_at, c.reprompt, c.key, " \
-	"f.uuid AS folder_uuid, "                                                                           \
+	"(SELECT fc.folder_uuid FROM folders_ciphers fc JOIN folders f ON f.uuid = fc.folder_uuid "         \
+	"WHERE fc.cipher_uuid = c.uuid AND f.user_uuid = ?1 LIMIT 1) AS folder_uuid, "                      \
 	"CASE WHEN fav.cipher_uuid IS NOT NULL THEN 1 ELSE 0 END AS is_fav, "                               \
 	"NULL AS archived_at "                                                                              \
 	"FROM ciphers c "                                                                                   \
-	"LEFT JOIN folders_ciphers fc ON fc.cipher_uuid = c.uuid "                                          \
-	"LEFT JOIN folders f ON f.uuid = fc.folder_uuid AND f.user_uuid = ?1 "                              \
 	"LEFT JOIN favorites fav ON fav.cipher_uuid = c.uuid AND fav.user_uuid = ?1 "
 
 #define CIPHER_VISIBLE_WHERE                                                                                     \
@@ -773,7 +771,10 @@ static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const ch
 	if (vault_json_kv_bool(out, "favorite", favorite, 1) != 0) return -1;
 	if (vault_json_kv_bool(out, "edit", can_edit, 1) != 0) return -1;
 	if (vault_json_kv_bool(out, "viewPassword", can_view_pw, 1) != 0) return -1;
-	if (buf_append_lit(out, ",\"permissions\":{\"delete\":true,\"restore\":true}") != 0) return -1;
+	if (buf_append_lit(out, ",\"permissions\":{") != 0 || vault_json_kv_bool(out, "delete", can_edit, 0) != 0 ||
+	    vault_json_kv_bool(out, "restore", can_edit, 1) != 0 || buf_append_lit(out, "}") != 0) {
+		return -1;
+	}
 	if (vault_json_kv_str_or_null(out, "key", (key && *key) ? key : NULL, 1) != 0) return -1;
 	// Attachments
 	{
@@ -973,6 +974,14 @@ static int id_list_push(id_list *l, const char *id, size_t len) {
 	l->items[l->count][len] = '\0';
 	l->count++;
 	return 0;
+}
+
+static int id_list_push_unique(id_list *l, const char *id) {
+	if (!id || !id[0]) return 0;
+	for (size_t i = 0; i < l->count; i++) {
+		if (strcmp(l->items[i], id) == 0) return 0;
+	}
+	return id_list_push(l, id, strlen(id));
 }
 
 static int parse_optional_id_array(const char *json, size_t len, const char *key, id_list *out, int *found_out) {
@@ -1239,6 +1248,45 @@ static int fetch_single_cipher_json_locked(vault_state *st, const char *user_uui
 	int brc = vault_build_cipher_json(st, stmt, user_uuid, out);
 	st->sql.finalize(stmt);
 	return brc == 0 ? 1 : -1;
+}
+
+static int check_cipher_access_locked(vault_state *st, const char *user_uuid, const char *cipher_id, int require_edit,
+                                      char org_uuid_out[64]) {
+	if (org_uuid_out) org_uuid_out[0] = '\0';
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT user_uuid, organization_uuid FROM ciphers WHERE uuid = ?1", -1, &stmt,
+	                       NULL) != HW_SQLITE_OK) {
+		return -1;
+	}
+	st->sql.bind_text(stmt, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
+	if (st->sql.step(stmt) != HW_SQLITE_ROW) {
+		st->sql.finalize(stmt);
+		return -1;
+	}
+	char row_user[64] = "";
+	char row_org[64] = "";
+	const char *cu = col_text_or_null(st, stmt, 0);
+	const char *co = col_text_or_null(st, stmt, 1);
+	if (cu) snprintf(row_user, sizeof(row_user), "%s", cu);
+	if (co) snprintf(row_org, sizeof(row_org), "%s", co);
+	st->sql.finalize(stmt);
+
+	if (row_user[0] && strcmp(row_user, user_uuid) == 0) {
+		return 0;
+	}
+	if (row_org[0]) {
+		int can_edit = 0;
+		int can_view_pw = 0;
+		if (vault_org_cipher_access_locked(st, user_uuid, row_org, cipher_id, &can_edit, &can_view_pw) != 0) {
+			return -2;
+		}
+		if (require_edit && !can_edit) {
+			return -2;
+		}
+		if (org_uuid_out) snprintf(org_uuid_out, 64, "%s", row_org);
+		return 0;
+	}
+	return -1;
 }
 
 // ---- GET /api/sync ----------------------------------------------------------------------------
@@ -1772,18 +1820,25 @@ static int handle_cipher_soft_delete(vault_state *st, hw_app_http_resp *resp, co
                                      const char *cipher_id) {
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
+	char org_uuid[64] = "";
 
 	pthread_mutex_lock(&st->db_mu);
+	int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, org_uuid);
+	if (acc != 0) {
+		pthread_mutex_unlock(&st->db_mu);
+		if (acc == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to delete this cipher") == 0 ? 1 : -1;
+		}
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
 	sqlite3_stmt *stmt = NULL;
-	if (st->sql.prepare_v2(st->db,
-	                       "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3", -1,
-	                       &stmt, NULL) != HW_SQLITE_OK) {
+	if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2", -1, &stmt,
+	                       NULL) != HW_SQLITE_OK) {
 		pthread_mutex_unlock(&st->db_mu);
 		return -1;
 	}
 	st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 	st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-	st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 	int rc = st->sql.step(stmt);
 	int changed = st->sql.changes(st->db);
 	st->sql.finalize(stmt);
@@ -1793,7 +1848,11 @@ static int handle_cipher_soft_delete(vault_state *st, hw_app_http_resp *resp, co
 	if (rc != HW_SQLITE_DONE || changed == 0) {
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
-	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	if (org_uuid[0]) {
+		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	} else {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
@@ -1810,25 +1869,21 @@ static int handle_cipher_hard_delete(vault_state *st, hw_app_http_resp *resp, co
                                      const char *cipher_id) {
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
+	char org_uuid[64] = "";
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		pthread_mutex_unlock(&st->db_mu);
 		return vault_resp_err(resp, 500, "Database transaction error") == 0 ? 1 : -1;
 	}
-	// Verify ownership before removing dependent rows.
-	sqlite3_stmt *chk = NULL;
-	int owned = 0;
-	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
-	    HW_SQLITE_OK) {
-		st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-		owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-		st->sql.finalize(chk);
-	}
-	if (!owned) {
+	// Verify ownership or org edit access before removing dependent rows.
+	int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, org_uuid);
+	if (acc != 0) {
 		(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
 		pthread_mutex_unlock(&st->db_mu);
+		if (acc == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to delete this cipher") == 0 ? 1 : -1;
+		}
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
 
@@ -1841,10 +1896,8 @@ static int handle_cipher_hard_delete(vault_state *st, hw_app_http_resp *resp, co
 
 	int tx_ok = 0;
 	sqlite3_stmt *del = NULL;
-	if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &del, NULL) ==
-	    HW_SQLITE_OK) {
+	if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1", -1, &del, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(del, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(del, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 		if (st->sql.step(del) == HW_SQLITE_DONE) tx_ok = 1;
 		st->sql.finalize(del);
 	}
@@ -1858,7 +1911,11 @@ static int handle_cipher_hard_delete(vault_state *st, hw_app_http_resp *resp, co
 	pthread_mutex_unlock(&st->db_mu);
 
 	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete cipher") == 0 ? 1 : -1;
-	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_DELETE, cipher_id);
+	if (org_uuid[0]) {
+		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_DELETE, cipher_id);
+	} else {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_DELETE, cipher_id);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
@@ -1866,21 +1923,29 @@ static int handle_cipher_restore(vault_state *st, hw_app_http_resp *resp, const 
                                  const char *cipher_id) {
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
+	char org_uuid[64] = "";
 	hw_buf out;
 	hw_buf_init(&out);
 
 	pthread_mutex_lock(&st->db_mu);
+	int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, org_uuid);
+	if (acc != 0) {
+		pthread_mutex_unlock(&st->db_mu);
+		hw_buf_free(&out);
+		if (acc == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to restore this cipher") == 0 ? 1 : -1;
+		}
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
 	sqlite3_stmt *stmt = NULL;
-	if (st->sql.prepare_v2(st->db,
-	                       "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3",
-	                       -1, &stmt, NULL) != HW_SQLITE_OK) {
+	if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2", -1, &stmt,
+	                       NULL) != HW_SQLITE_OK) {
 		pthread_mutex_unlock(&st->db_mu);
 		hw_buf_free(&out);
 		return -1;
 	}
 	st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 	st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-	st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 	int rc = st->sql.step(stmt);
 	int changed = st->sql.changes(st->db);
 	st->sql.finalize(stmt);
@@ -1896,7 +1961,11 @@ static int handle_cipher_restore(vault_state *st, hw_app_http_resp *resp, const 
 		hw_buf_free(&out);
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
-	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	if (org_uuid[0]) {
+		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	} else {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	}
 	int r = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return r == 0 ? 1 : -1;
@@ -1973,28 +2042,37 @@ static int handle_ciphers_bulk_soft_delete(vault_state *st, const hw_app_http_re
 	vault_now_sqlite(now_sql);
 	int tx_ok = 1;
 	int any_changed = 0;
+	int any_user_changed = 0;
+	id_list notify_orgs = {NULL, 0, 0};
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
 		sqlite3_stmt *stmt = NULL;
-		if (st->sql.prepare_v2(st->db,
-		                       "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3",
-		                       -1, &stmt, NULL) != HW_SQLITE_OK) {
+		if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET deleted_at = ?1, updated_at = ?1 WHERE uuid = ?2", -1, &stmt,
+		                       NULL) != HW_SQLITE_OK) {
 			tx_ok = 0;
 		} else {
 			for (size_t i = 0; i < ids.count; i++) {
+				char org_uuid[64] = "";
+				if (check_cipher_access_locked(st, claims->user_uuid, ids.items[i], 1, org_uuid) != 0) continue;
 				st->sql.reset(stmt);
 				st->sql.clear_bindings(stmt);
 				st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 				st->sql.bind_text(stmt, 2, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-				st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 				if (st->sql.step(stmt) != HW_SQLITE_DONE) {
 					tx_ok = 0;
 					break;
 				}
-				if (st->sql.changes(st->db) > 0) any_changed = 1;
+				if (st->sql.changes(st->db) > 0) {
+					any_changed = 1;
+					if (org_uuid[0]) {
+						(void)id_list_push_unique(&notify_orgs, org_uuid);
+					} else {
+						any_user_changed = 1;
+					}
+				}
 			}
 			st->sql.finalize(stmt);
 		}
@@ -2009,8 +2087,17 @@ static int handle_ciphers_bulk_soft_delete(vault_state *st, const hw_app_http_re
 	pthread_mutex_unlock(&st->db_mu);
 	free(ids.items);
 
-	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
-	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	if (!tx_ok) {
+		free(notify_orgs.items);
+		return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
+	}
+	for (size_t i = 0; i < notify_orgs.count; i++) {
+		vault_ws_notify_org(st, notify_orgs.items[i], claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
+	free(notify_orgs.items);
+	if (any_user_changed) {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
@@ -2025,24 +2112,16 @@ static int handle_ciphers_bulk_hard_delete(vault_state *st, const hw_app_http_re
 	vault_now_sqlite(now_sql);
 	int tx_ok = 1;
 	int any_changed = 0;
+	int any_user_changed = 0;
+	id_list notify_orgs = {NULL, 0, 0};
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
 		for (size_t i = 0; i < ids.count; i++) {
-			sqlite3_stmt *chk = NULL;
-			int owned = 0;
-			if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk,
-			                       NULL) != HW_SQLITE_OK) {
-				tx_ok = 0;
-				break;
-			}
-			st->sql.bind_text(chk, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-			if (!owned) continue;
+			char org_uuid[64] = "";
+			if (check_cipher_access_locked(st, claims->user_uuid, ids.items[i], 1, org_uuid) != 0) continue;
 
 			exec_delete_by_cipher_locked(st, "DELETE FROM favorites WHERE cipher_uuid = ?1", ids.items[i]);
 			exec_delete_by_cipher_locked(st, "DELETE FROM folders_ciphers WHERE cipher_uuid = ?1", ids.items[i]);
@@ -2052,19 +2131,24 @@ static int handle_ciphers_bulk_hard_delete(vault_state *st, const hw_app_http_re
 			exec_delete_by_cipher_locked(st, "DELETE FROM attachments WHERE cipher_uuid = ?1", ids.items[i]);
 
 			sqlite3_stmt *del = NULL;
-			if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &del, NULL) !=
-			    HW_SQLITE_OK) {
+			if (st->sql.prepare_v2(st->db, "DELETE FROM ciphers WHERE uuid = ?1", -1, &del, NULL) != HW_SQLITE_OK) {
 				tx_ok = 0;
 				break;
 			}
 			st->sql.bind_text(del, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(del, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 			if (st->sql.step(del) != HW_SQLITE_DONE) {
 				st->sql.finalize(del);
 				tx_ok = 0;
 				break;
 			}
-			if (st->sql.changes(st->db) > 0) any_changed = 1;
+			if (st->sql.changes(st->db) > 0) {
+				any_changed = 1;
+				if (org_uuid[0]) {
+					(void)id_list_push_unique(&notify_orgs, org_uuid);
+				} else {
+					any_user_changed = 1;
+				}
+			}
 			st->sql.finalize(del);
 		}
 		if (tx_ok) {
@@ -2078,8 +2162,17 @@ static int handle_ciphers_bulk_hard_delete(vault_state *st, const hw_app_http_re
 	pthread_mutex_unlock(&st->db_mu);
 	free(ids.items);
 
-	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
-	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	if (!tx_ok) {
+		free(notify_orgs.items);
+		return vault_resp_err(resp, 500, "Failed to delete ciphers") == 0 ? 1 : -1;
+	}
+	for (size_t i = 0; i < notify_orgs.count; i++) {
+		vault_ws_notify_org(st, notify_orgs.items[i], claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
+	free(notify_orgs.items);
+	if (any_user_changed) {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
@@ -2102,30 +2195,37 @@ static int handle_ciphers_bulk_restore(vault_state *st, const hw_app_http_req *r
 
 	int tx_ok = 1;
 	int any_changed = 0;
+	int any_user_changed = 0;
 	int first = 1;
+	id_list notify_orgs = {NULL, 0, 0};
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
 		sqlite3_stmt *stmt = NULL;
-		if (st->sql.prepare_v2(
-		        st->db, "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3", -1,
-		        &stmt, NULL) != HW_SQLITE_OK) {
+		if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET deleted_at = NULL, updated_at = ?1 WHERE uuid = ?2", -1,
+		                       &stmt, NULL) != HW_SQLITE_OK) {
 			tx_ok = 0;
 		} else {
 			for (size_t i = 0; i < ids.count; i++) {
+				char org_uuid[64] = "";
+				if (check_cipher_access_locked(st, claims->user_uuid, ids.items[i], 1, org_uuid) != 0) continue;
 				st->sql.reset(stmt);
 				st->sql.clear_bindings(stmt);
 				st->sql.bind_text(stmt, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 				st->sql.bind_text(stmt, 2, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-				st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 				if (st->sql.step(stmt) != HW_SQLITE_DONE) {
 					tx_ok = 0;
 					break;
 				}
 				if (st->sql.changes(st->db) > 0) {
 					any_changed = 1;
+					if (org_uuid[0]) {
+						(void)id_list_push_unique(&notify_orgs, org_uuid);
+					} else {
+						any_user_changed = 1;
+					}
 					if (!first && buf_append_lit(&out, ",") != 0) {
 						tx_ok = 0;
 						break;
@@ -2151,10 +2251,17 @@ static int handle_ciphers_bulk_restore(vault_state *st, const hw_app_http_req *r
 	free(ids.items);
 
 	if (!tx_ok || buf_append_lit(&out, "],\"object\":\"list\",\"continuationToken\":null}") != 0) {
+		free(notify_orgs.items);
 		hw_buf_free(&out);
 		return vault_resp_err(resp, 500, "Failed to restore ciphers") == 0 ? 1 : -1;
 	}
-	if (any_changed) vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	for (size_t i = 0; i < notify_orgs.count; i++) {
+		vault_ws_notify_org(st, notify_orgs.items[i], claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
+	free(notify_orgs.items);
+	if (any_user_changed) {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_SYNC_CIPHERS, NULL);
+	}
 	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return rc == 0 ? 1 : -1;
@@ -2202,18 +2309,7 @@ static int handle_ciphers_move(vault_state *st, const hw_app_http_req *req, hw_a
 		}
 
 		for (size_t i = 0; tx_ok && i < ids.count; i++) {
-			sqlite3_stmt *chk = NULL;
-			int owned = 0;
-			if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk,
-			                       NULL) != HW_SQLITE_OK) {
-				tx_ok = 0;
-				break;
-			}
-			st->sql.bind_text(chk, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-			if (!owned) continue;
+			if (check_cipher_access_locked(st, claims->user_uuid, ids.items[i], 0, NULL) != 0) continue;
 
 			sqlite3_stmt *del = NULL;
 			if (st->sql.prepare_v2(st->db,
@@ -2369,24 +2465,16 @@ static int handle_cipher_partial(vault_state *st, const hw_app_http_req *req, hw
 	vault_now_sqlite(now_sql);
 	hw_buf out;
 	hw_buf_init(&out);
-	int not_found = 0;
+	int access_err = 0;
 	int tx_ok = 1;
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
-		sqlite3_stmt *chk = NULL;
-		int owned = 0;
-		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
-		    HW_SQLITE_OK) {
-			st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-		}
-		if (!owned) {
-			not_found = 1;
+		int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 0, NULL);
+		if (acc != 0) {
+			access_err = acc;
 			tx_ok = 0;
 		} else {
 			if (has_folder_key) {
@@ -2444,8 +2532,11 @@ static int handle_cipher_partial(vault_state *st, const hw_app_http_req *req, hw
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (not_found) {
+	if (access_err != 0) {
 		hw_buf_free(&out);
+		if (access_err == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to access this cipher") == 0 ? 1 : -1;
+		}
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
 	if (!tx_ok) {
@@ -2464,24 +2555,16 @@ static int handle_cipher_archive_single(vault_state *st, hw_app_http_resp *resp,
 	vault_now_sqlite(now_sql);
 	hw_buf out;
 	hw_buf_init(&out);
-	int not_found = 0;
+	int access_err = 0;
 	int tx_ok = 1;
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
-		sqlite3_stmt *chk = NULL;
-		int owned = 0;
-		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
-		    HW_SQLITE_OK) {
-			st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-		}
-		if (!owned) {
-			not_found = 1;
+		int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 0, NULL);
+		if (acc != 0) {
+			access_err = acc;
 			tx_ok = 0;
 		} else {
 			sqlite3_stmt *astmt = NULL;
@@ -2528,8 +2611,11 @@ static int handle_cipher_archive_single(vault_state *st, hw_app_http_resp *resp,
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (not_found) {
+	if (access_err != 0) {
 		hw_buf_free(&out);
+		if (access_err == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to access this cipher") == 0 ? 1 : -1;
+		}
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
 	if (!tx_ok) {
@@ -2568,18 +2654,7 @@ static int handle_ciphers_archive_bulk(vault_state *st, const hw_app_http_req *r
 		tx_ok = 0;
 	} else {
 		for (size_t i = 0; tx_ok && i < ids.count; i++) {
-			sqlite3_stmt *chk = NULL;
-			int owned = 0;
-			if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk,
-			                       NULL) != HW_SQLITE_OK) {
-				tx_ok = 0;
-				break;
-			}
-			st->sql.bind_text(chk, 1, ids.items[i], -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-			if (!owned) continue;
+			if (check_cipher_access_locked(st, claims->user_uuid, ids.items[i], 0, NULL) != 0) continue;
 
 			sqlite3_stmt *astmt = NULL;
 			if (archive) {
@@ -2679,24 +2754,16 @@ static int handle_attachment_create_v2(vault_state *st, const hw_app_http_req *r
 
 	hw_buf cipher_buf;
 	hw_buf_init(&cipher_buf);
-	int not_found = 0;
+	int access_err = 0;
 	int tx_ok = 1;
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
-		sqlite3_stmt *chk = NULL;
-		int owned = 0;
-		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
-		    HW_SQLITE_OK) {
-			st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-		}
-		if (!owned) {
-			not_found = 1;
+		int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, NULL);
+		if (acc != 0) {
+			access_err = acc;
 			tx_ok = 0;
 		} else {
 			sqlite3_stmt *ins = NULL;
@@ -2729,8 +2796,11 @@ static int handle_attachment_create_v2(vault_state *st, const hw_app_http_req *r
 	free(file_name);
 	free(akey);
 
-	if (not_found) {
+	if (access_err != 0) {
 		hw_buf_free(&cipher_buf);
+		if (access_err == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to edit this cipher") == 0 ? 1 : -1;
+		}
 		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
 	}
 	if (!tx_ok) {
@@ -2763,21 +2833,25 @@ static int handle_attachment_create_v2(vault_state *st, const hw_app_http_req *r
 
 static int handle_attachment_upload(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                     const vault_claims *claims, const char *cipher_id, const char *aid) {
+	char org_uuid[64] = "";
+	int att_exists = 0;
 	pthread_mutex_lock(&st->db_mu);
-	sqlite3_stmt *chk = NULL;
-	int owned = 0;
-	if (st->sql.prepare_v2(st->db,
-	                       "SELECT 1 FROM attachments a JOIN ciphers c ON c.uuid = a.cipher_uuid "
-	                       "WHERE a.id = ?1 AND a.cipher_uuid = ?2 AND c.user_uuid = ?3",
-	                       -1, &chk, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_text(chk, 1, aid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(chk, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(chk, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-		owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-		st->sql.finalize(chk);
+	int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, org_uuid);
+	if (acc == 0) {
+		sqlite3_stmt *chk = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM attachments WHERE id = ?1 AND cipher_uuid = ?2", -1, &chk,
+		                       NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(chk, 1, aid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(chk, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
+			att_exists = (st->sql.step(chk) == HW_SQLITE_ROW);
+			st->sql.finalize(chk);
+		}
 	}
 	pthread_mutex_unlock(&st->db_mu);
-	if (!owned) {
+	if (acc == -2) {
+		return vault_resp_err(resp, 403, "You do not have permission to edit this cipher") == 0 ? 1 : -1;
+	}
+	if (acc != 0 || !att_exists) {
 		return vault_resp_err(resp, 404, "Attachment doesn't exist") == 0 ? 1 : -1;
 	}
 
@@ -2804,11 +2878,10 @@ static int handle_attachment_upload(vault_state *st, const hw_app_http_req *req,
 			st->sql.finalize(u1);
 		}
 		sqlite3_stmt *u2 = NULL;
-		if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3", -1, &u2,
-		                       NULL) == HW_SQLITE_OK) {
+		if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET updated_at = ?1 WHERE uuid = ?2", -1, &u2, NULL) ==
+		    HW_SQLITE_OK) {
 			st->sql.bind_text(u2, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 			st->sql.bind_text(u2, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(u2, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 			(void)st->sql.step(u2);
 			st->sql.finalize(u2);
 		}
@@ -2817,7 +2890,11 @@ static int handle_attachment_upload(vault_state *st, const hw_app_http_req *req,
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	if (org_uuid[0]) {
+		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	} else {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
@@ -2828,27 +2905,32 @@ static int handle_attachment_get(vault_state *st, hw_app_http_resp *resp, const 
 	int found = 0;
 
 	pthread_mutex_lock(&st->db_mu);
-	sqlite3_stmt *stmt = NULL;
-	if (st->sql.prepare_v2(st->db,
-	                       "SELECT a.id, a.file_name, a.file_size, a.akey "
-	                       "FROM attachments a JOIN ciphers c ON c.uuid = a.cipher_uuid "
-	                       "WHERE a.id = ?1 AND a.cipher_uuid = ?2 AND c.user_uuid = ?3",
-	                       -1, &stmt, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_text(stmt, 1, aid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
-			const char *id_col = col_text_or_null(st, stmt, 0);
-			const char *fname = col_text_or_null(st, stmt, 1);
-			int64_t fsize = st->sql.column_int64(stmt, 2);
-			const char *akey = col_text_or_null(st, stmt, 3);
-			if (build_attachment_json(st, &out, cipher_id, id_col, fname, fsize, akey) == 0) found = 1;
+	int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 0, NULL);
+	if (acc == 0) {
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db,
+		                       "SELECT id, file_name, file_size, akey FROM attachments "
+		                       "WHERE id = ?1 AND cipher_uuid = ?2",
+		                       -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, aid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				const char *id_col = col_text_or_null(st, stmt, 0);
+				const char *fname = col_text_or_null(st, stmt, 1);
+				int64_t fsize = st->sql.column_int64(stmt, 2);
+				const char *akey = col_text_or_null(st, stmt, 3);
+				if (build_attachment_json(st, &out, cipher_id, id_col, fname, fsize, akey) == 0) found = 1;
+			}
+			st->sql.finalize(stmt);
 		}
-		st->sql.finalize(stmt);
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (!found) {
+	if (acc == -2) {
+		hw_buf_free(&out);
+		return vault_resp_err(resp, 403, "You do not have permission to access this cipher") == 0 ? 1 : -1;
+	}
+	if (acc != 0 || !found) {
 		hw_buf_free(&out);
 		return vault_resp_err(resp, 404, "Attachment doesn't exist") == 0 ? 1 : -1;
 	}
@@ -2872,21 +2954,24 @@ static int handle_attachment_download(vault_state *st, const hw_app_http_req *re
 		return vault_resp_err(resp, 401, "Unauthorized") == 0 ? 1 : -1;
 	}
 
+	int att_exists = 0;
 	pthread_mutex_lock(&st->db_mu);
-	sqlite3_stmt *chk = NULL;
-	int owned = 0;
-	if (st->sql.prepare_v2(st->db,
-	                       "SELECT 1 FROM attachments a JOIN ciphers c ON c.uuid = a.cipher_uuid "
-	                       "WHERE a.id = ?1 AND a.cipher_uuid = ?2 AND c.user_uuid = ?3",
-	                       -1, &chk, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_text(chk, 1, aid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(chk, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(chk, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
-		owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-		st->sql.finalize(chk);
+	int acc = check_cipher_access_locked(st, claims.user_uuid, cipher_id, 0, NULL);
+	if (acc == 0) {
+		sqlite3_stmt *chk = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM attachments WHERE id = ?1 AND cipher_uuid = ?2", -1, &chk,
+		                       NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(chk, 1, aid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(chk, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
+			att_exists = (st->sql.step(chk) == HW_SQLITE_ROW);
+			st->sql.finalize(chk);
+		}
 	}
 	pthread_mutex_unlock(&st->db_mu);
-	if (!owned) {
+	if (acc == -2) {
+		return vault_resp_err(resp, 403, "You do not have permission to access this cipher") == 0 ? 1 : -1;
+	}
+	if (acc != 0 || !att_exists) {
 		return vault_resp_err(resp, 404, "Attachment doesn't exist") == 0 ? 1 : -1;
 	}
 
@@ -2902,23 +2987,20 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
                                     const char *cipher_id, const char *aid) {
 	char now_sql[32];
 	vault_now_sqlite(now_sql);
+	char org_uuid[64] = "";
 	int deleted = 0;
+	int access_err = 0;
 	int tx_ok = 1;
 
 	pthread_mutex_lock(&st->db_mu);
 	if (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != HW_SQLITE_OK) {
 		tx_ok = 0;
 	} else {
-		sqlite3_stmt *chk = NULL;
-		int owned = 0;
-		if (st->sql.prepare_v2(st->db, "SELECT 1 FROM ciphers WHERE uuid = ?1 AND user_uuid = ?2", -1, &chk, NULL) ==
-		    HW_SQLITE_OK) {
-			st->sql.bind_text(chk, 1, cipher_id, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(chk, 2, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
-			owned = (st->sql.step(chk) == HW_SQLITE_ROW);
-			st->sql.finalize(chk);
-		}
-		if (owned) {
+		int acc = check_cipher_access_locked(st, claims->user_uuid, cipher_id, 1, org_uuid);
+		if (acc != 0) {
+			access_err = acc;
+			tx_ok = 0;
+		} else {
 			sqlite3_stmt *del = NULL;
 			if (st->sql.prepare_v2(st->db, "DELETE FROM attachments WHERE id = ?1 AND cipher_uuid = ?2", -1, &del,
 			                       NULL) == HW_SQLITE_OK) {
@@ -2929,11 +3011,10 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
 			}
 			if (deleted > 0) {
 				sqlite3_stmt *upd = NULL;
-				if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET updated_at = ?1 WHERE uuid = ?2 AND user_uuid = ?3",
-				                       -1, &upd, NULL) == HW_SQLITE_OK) {
+				if (st->sql.prepare_v2(st->db, "UPDATE ciphers SET updated_at = ?1 WHERE uuid = ?2", -1, &upd, NULL) ==
+				    HW_SQLITE_OK) {
 					st->sql.bind_text(upd, 1, now_sql, -1, HW_SQLITE_TRANSIENT);
 					st->sql.bind_text(upd, 2, cipher_id, -1, HW_SQLITE_TRANSIENT);
-					st->sql.bind_text(upd, 3, claims->user_uuid, -1, HW_SQLITE_TRANSIENT);
 					(void)st->sql.step(upd);
 					st->sql.finalize(upd);
 				}
@@ -2945,6 +3026,12 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
+	if (access_err != 0) {
+		if (access_err == -2) {
+			return vault_resp_err(resp, 403, "You do not have permission to edit this cipher") == 0 ? 1 : -1;
+		}
+		return vault_resp_err(resp, 404, "Cipher doesn't exist") == 0 ? 1 : -1;
+	}
 	if (!tx_ok) return vault_resp_err(resp, 500, "Failed to delete attachment") == 0 ? 1 : -1;
 	if (deleted == 0) return vault_resp_err(resp, 404, "Attachment doesn't exist") == 0 ? 1 : -1;
 
@@ -2952,7 +3039,11 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
 	int fn = snprintf(fpath, sizeof(fpath), "%s/%s/%s", st->attachments_dir, cipher_id, aid);
 	if (fn > 0 && (size_t)fn < sizeof(fpath)) (void)unlink(fpath);
 
-	vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	if (org_uuid[0]) {
+		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	} else {
+		vault_ws_notify_user(st, claims->user_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
+	}
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
