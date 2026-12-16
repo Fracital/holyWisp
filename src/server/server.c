@@ -56,6 +56,7 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->stream_credit = 1;
 	cfg->upload_credit = 1;
 	cfg->transparent_timeout_ms = 30000;
+	snprintf(cfg->transparent_ad_origin, sizeof(cfg->transparent_ad_origin), "https://fracit.al");
 	cfg->parse_real_ip = 1;
 	// One header by default, and the one every proxy rewrites. A header a proxy passes through
 	// untouched (CF-Connecting-IP behind anything but Cloudflare) would let the client name itself.

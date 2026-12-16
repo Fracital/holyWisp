@@ -17,6 +17,7 @@
 #include "holywisp/wisp.h"
 
 #include "internal.h"
+#include "reviq.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -233,6 +234,7 @@ struct hw_thttp {
 	int in_flight; // pending + active + awaiting final worker delivery, guarded by lock
 
 	char backend[256];
+	char ad_origin[128];
 	char proxy_secret[128];
 	int insecure;
 	int allow_udp;
@@ -1381,6 +1383,12 @@ hw_thttp *thttp_new(const hw_server_config *cfg) {
 	pthread_mutex_init(&t->lock, NULL);
 	pthread_cond_init(&t->cond, NULL);
 	snprintf(t->backend, sizeof(t->backend), "%s", cfg->transparent_backend);
+	if (cfg->transparent_ad_origin[0] && strcasecmp(cfg->transparent_ad_origin, "off") != 0 &&
+	    strcasecmp(cfg->transparent_ad_origin, "none") != 0) {
+		snprintf(t->ad_origin, sizeof(t->ad_origin), "%s", cfg->transparent_ad_origin);
+		size_t alen = strlen(t->ad_origin);
+		while (alen > 0 && t->ad_origin[alen - 1] == '/') t->ad_origin[--alen] = '\0';
+	}
 	snprintf(t->proxy_secret, sizeof(t->proxy_secret), "%s", cfg->trusted_proxy_secret);
 	t->insecure = cfg->transparent_insecure;
 	t->allow_udp = cfg->allow_udp;
@@ -1475,8 +1483,10 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	memcpy(req->path, head->path, head->path_len);
 	req->path[head->path_len] = '\0';
 
-	// Copy sanitized client headers + stamp verified X-Real-IP, X-Forwarded-For, and X-Forwarded-Proto.
-	size_t cap = head->header_count + 3;
+	// Copy sanitized client headers + stamp verified X-Real-IP, X-Forwarded-For, X-Forwarded-Proto,
+	// and spoof Origin/Referer to transparent_ad_origin (default https://fracit.al) for ad-network domains.
+	int spoof_ad = t->ad_origin[0] && hw_reviq_is_ad_domain(req->host, strlen(req->host));
+	size_t cap = head->header_count + (spoof_ad ? 5 : 3);
 	req->hdrs = calloc(cap, sizeof(*req->hdrs));
 	if (!req->hdrs) {
 		req_free_engine(req);
@@ -1485,6 +1495,10 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	int has_xfp = 0;
 	for (size_t i = 0; i < head->header_count; i++) {
 		if (hw_thttp_header_stripped(head->headers[i].name, head->headers[i].name_len)) continue;
+		if (spoof_ad && ((head->headers[i].name_len == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
+		                 (head->headers[i].name_len == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
+			continue;
+		}
 		if (head->headers[i].name_len == 17 && strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) {
 			has_xfp = 1;
 		}
@@ -1503,6 +1517,25 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 		req->hdrs[req->hdr_count].name = nc;
 		req->hdrs[req->hdr_count].val = vc;
 		req->hdr_count++;
+	}
+	if (spoof_ad) {
+		char ref_val[136];
+		snprintf(ref_val, sizeof(ref_val), "%s/", t->ad_origin);
+		const char *ad_names[2] = {"Origin", "Referer"};
+		const char *ad_vals[2] = {t->ad_origin, ref_val};
+		for (int k = 0; k < 2; k++) {
+			char *nc = strdup(ad_names[k]);
+			char *vc = strdup(ad_vals[k]);
+			if (!nc || !vc) {
+				free(nc);
+				free(vc);
+				req_free_engine(req);
+				return NULL;
+			}
+			req->hdrs[req->hdr_count].name = nc;
+			req->hdrs[req->hdr_count].val = vc;
+			req->hdr_count++;
+		}
 	}
 	if (req->client_ip[0]) {
 		static const char *const ip_hdrs[2] = {"X-Real-IP", "X-Forwarded-For"};

@@ -39,6 +39,9 @@ typedef struct hw_reviq_cfg {
 // Returns 0 on success, -1 on error (NULL dst or hostlist capacity exceeded).
 int hw_reviq_apply_default_domains(hw_hostlist *dst);
 
+// Returns 1 if host matches any ad-network domain in REVIQ_DEFAULT_DOMAINS (excludes diagnostic httpbin.org).
+int hw_reviq_is_ad_domain(const char *host, size_t host_len);
+
 // Initialize cfg with defaults (disabled, empty default_site_id, default script_base).
 void hw_reviq_cfg_defaults(hw_reviq_cfg *cfg);
 

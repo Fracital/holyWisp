@@ -238,6 +238,14 @@ static void test_reviq_default_domains(void) {
 	CHECK_EQ(hw_hostlist_allows(&list, "c.amazon-adsystem.com", 21), 1);
 	CHECK_EQ(hw_hostlist_allows(&list, "httpbin.org", 11), 1);
 	CHECK_EQ(hw_hostlist_allows(&list, "example.com", 11), 0);
+
+	// hw_reviq_is_ad_domain matches ad networks (for Origin/Referer spoofing) and excludes httpbin.org/example.com.
+	CHECK_EQ(hw_reviq_is_ad_domain("cdn.rev.iq", 10), 1);
+	CHECK_EQ(hw_reviq_is_ad_domain("securepubads.g.doubleclick.net", 30), 1);
+	CHECK_EQ(hw_reviq_is_ad_domain("pagead2.googlesyndication.com", 29), 1);
+	CHECK_EQ(hw_reviq_is_ad_domain("ib.adnxs.com", 12), 1);
+	CHECK_EQ(hw_reviq_is_ad_domain("httpbin.org", 11), 0);
+	CHECK_EQ(hw_reviq_is_ad_domain("example.com", 11), 0);
 }
 
 static void test_reviq_head_injection_and_idempotency(void) {

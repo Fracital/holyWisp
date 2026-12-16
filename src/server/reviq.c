@@ -81,6 +81,29 @@ int hw_reviq_apply_default_domains(hw_hostlist *dst) {
 	return 0;
 }
 
+int hw_reviq_is_ad_domain(const char *host, size_t host_len) {
+	if (!host || host_len == 0) return 0;
+	while (host_len > 0 && host[host_len - 1] == '.') host_len--;
+	if (host_len == 0) return 0;
+	for (int i = 0; i < HW_REVIQ_DEFAULT_DOMAIN_COUNT; i++) {
+		const char *pat = REVIQ_DEFAULT_DOMAINS[i];
+		if (strcmp(pat, "httpbin.org") == 0) continue;
+		if (pat[0] == '*' && pat[1] == '.') {
+			const char *suf = pat + 2;
+			size_t slen = strlen(suf);
+			if (host_len == slen && strncasecmp(host, suf, slen) == 0) return 1;
+			if (host_len > slen + 1 && host[host_len - slen - 1] == '.' &&
+			    strncasecmp(host + host_len - slen, suf, slen) == 0) {
+				return 1;
+			}
+		} else {
+			size_t plen = strlen(pat);
+			if (host_len == plen && strncasecmp(host, pat, plen) == 0) return 1;
+		}
+	}
+	return 0;
+}
+
 void hw_reviq_cfg_defaults(hw_reviq_cfg *cfg) {
 	if (!cfg) return;
 	memset(cfg, 0, sizeof(*cfg));
