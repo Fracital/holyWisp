@@ -77,6 +77,20 @@ void hw_stomp_edge_set_global(hw_stomp_edge_mgr *mgr) {
 	atomic_store_explicit(&g_stomp_edge_mgr, mgr, memory_order_release);
 }
 
+void hw_stomp_edge_set_redis(hw_stomp_edge_mgr *mgr, hw_app_redis *shared_redis) {
+	if (!mgr) return;
+	pthread_mutex_lock(&mgr->mu);
+	mgr->redis = shared_redis;
+	pthread_mutex_unlock(&mgr->mu);
+}
+
+void hw_stomp_edge_clear_redis_if(hw_stomp_edge_mgr *mgr, hw_app_redis *expected) {
+	if (!mgr || !expected) return;
+	pthread_mutex_lock(&mgr->mu);
+	if (mgr->redis == expected) mgr->redis = NULL;
+	pthread_mutex_unlock(&mgr->mu);
+}
+
 // ---- Refcounted generation lifecycle (zero-drop HMR) ------------------------------------------
 
 static void gen_ref(stomp_edge_gen *g) {
@@ -124,14 +138,37 @@ static int host_egress_check_addr(void *host_ctx, const char *ip_str) {
 
 static int host_redis_get(void *host_ctx, const char *key, char **val_out, size_t *len_out) {
 	hw_stomp_edge_mgr *mgr = (hw_stomp_edge_mgr *)host_ctx;
-	if (!mgr || !mgr->redis || !mgr->redis->ops || !mgr->redis->ops->get) return -1;
-	return mgr->redis->ops->get(mgr->redis->impl, key, val_out, len_out);
+	if (!mgr || !key || !val_out || !len_out) return -1;
+	*val_out = NULL;
+	*len_out = 0;
+	pthread_mutex_lock(&mgr->mu);
+	hw_app_redis *r = mgr->redis;
+	if (!r || !r->ops || !r->ops->get) {
+		pthread_mutex_unlock(&mgr->mu);
+		return -1;
+	}
+	// app_pools.c ar_get() returns 1 on hit, 0 on miss, -1 on error; stomp_edge.h expects 0 on hit, -1 on miss/error.
+	int rc = r->ops->get(r->impl, key, val_out, len_out);
+	pthread_mutex_unlock(&mgr->mu);
+	if (rc == 1 && *val_out) return 0;
+	free(*val_out);
+	*val_out = NULL;
+	*len_out = 0;
+	return -1;
 }
 
 static int host_redis_set(void *host_ctx, const char *key, const void *val, size_t len, uint64_t ttl_ms) {
 	hw_stomp_edge_mgr *mgr = (hw_stomp_edge_mgr *)host_ctx;
-	if (!mgr || !mgr->redis || !mgr->redis->ops || !mgr->redis->ops->set) return -1;
-	return mgr->redis->ops->set(mgr->redis->impl, key, val, len, ttl_ms);
+	if (!mgr || !key) return -1;
+	pthread_mutex_lock(&mgr->mu);
+	hw_app_redis *r = mgr->redis;
+	if (!r || !r->ops || !r->ops->set) {
+		pthread_mutex_unlock(&mgr->mu);
+		return -1;
+	}
+	int rc = r->ops->set(r->impl, key, val, len, ttl_ms);
+	pthread_mutex_unlock(&mgr->mu);
+	return rc;
 }
 
 static void host_free_buf(void *ptr) {

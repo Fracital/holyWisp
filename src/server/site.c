@@ -14,6 +14,7 @@
 #include "git_sync.h"
 #include "js_host.h"
 #include "nextjs.h"
+#include "stomp_edge.h"
 #include "worktree_watch.h"
 
 #include <ctype.h>
@@ -577,7 +578,10 @@ void hw_site_table_unref(hw_site_table *t) {
 			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
 		}
 		if (t->js_host) hw_js_host_free(t->js_host);
-		if (t->shared_redis) hw_app_redis_adapter_free(t->shared_redis);
+		if (t->shared_redis) {
+			hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
+			hw_app_redis_adapter_free(t->shared_redis);
+		}
 		if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
 		free(t->sites);
 		free(t);

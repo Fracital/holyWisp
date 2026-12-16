@@ -49,5 +49,7 @@ int hw_stomp_edge_submit(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, size_t 
 // Process-wide active manager shared between Wisp workers and the built-in STomp HTTP app (`use stomp;`).
 hw_stomp_edge_mgr *hw_stomp_edge_global(void);
 void hw_stomp_edge_set_global(hw_stomp_edge_mgr *mgr);
+void hw_stomp_edge_set_redis(hw_stomp_edge_mgr *mgr, hw_app_redis *shared_redis);
+void hw_stomp_edge_clear_redis_if(hw_stomp_edge_mgr *mgr, hw_app_redis *expected);
 
 #endif

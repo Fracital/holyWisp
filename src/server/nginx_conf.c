@@ -2542,6 +2542,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			if (!pb) {
 				pb = hw_stomp_edge_new(st->shared_redis, 4);
 				if (pb) hw_stomp_edge_set_global(pb);
+			} else {
+				hw_stomp_edge_set_redis(pb, st->shared_redis);
 			}
 			if (pb) {
 				char pb_err[256] = "";
