@@ -1564,6 +1564,27 @@ int hw_sys_list_public_ipv4(uint32_t *out, int cap) {
 	return count;
 }
 
+const char *hw_sys_hosts_path(char *buf, size_t cap) {
+	if (buf && cap > 0) snprintf(buf, cap, "/etc/hosts");
+	return "/etc/hosts";
+}
+
+int hw_sys_runtime_dir(char *buf, size_t cap) {
+	if (!buf || cap < 32) return -1;
+	const char *xdg = getenv("XDG_RUNTIME_DIR");
+	if (xdg && xdg[0] == '/') {
+		int n = snprintf(buf, cap, "%s/holywisp", xdg);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	const char *home = getenv("HOME");
+	if (home && home[0] == '/') {
+		int n = snprintf(buf, cap, "%s/.local/state/holywisp", home);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	int n = snprintf(buf, cap, "/run/holywisp");
+	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
 #ifdef __GLIBC__
 // Cap glibc malloc arenas so multi-worker + resolver + curl threads do not bloat virtual memory
 // and RSS with up to 8*NCPU arenas. Respect an explicit MALLOC_ARENA_MAX environment override.

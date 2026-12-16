@@ -11,6 +11,7 @@
  * that was closed alone: a function that can do that (stream_flush, stream_connected,
  * signature_record) reports it in its result, and its caller tests the result, never s->state.
  */
+#include "holywisp/hosts.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
@@ -19,6 +20,7 @@
 #include "holywisp/wisp.h"
 
 #include "internal.h"
+#include "runtime_ctrl.h"
 #include "site.h"
 
 #include <errno.h>
@@ -1641,6 +1643,12 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	struct sockaddr_storage ss;
 	socklen_t sl = 0;
 	int literal = hw_addr_parse(d->host, port, &ss, &sl);
+	if (literal == 0 && srv->runtime_ctrl) {
+		char mapped_ip[64];
+		if (hw_hosts_lookup(hw_runtime_ctrl_hosts(srv->runtime_ctrl), d->host, mapped_ip)) {
+			literal = hw_addr_parse(mapped_ip, port, &ss, &sl);
+		}
+	}
 	if (literal < 0) {
 		stream_close(s, HW_CLOSE_INVALID_INFO, 1);
 		return;

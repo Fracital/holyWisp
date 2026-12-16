@@ -411,6 +411,7 @@ struct hw_server {
 	struct hw_tls_edge_bridge *edge_bridge;
 	struct hw_dos_shield *edge_dos;
 	struct hw_redis *edge_acme_redis;
+	struct hw_runtime_ctrl *runtime_ctrl;
 	struct hw_stream_sni *edge_stream_sni;
 	struct hw_acme_client *edge_acme;
 	struct hw_wt_sni_cache *wt_sni_cache;

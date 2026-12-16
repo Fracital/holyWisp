@@ -193,6 +193,7 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	BOOL_KEY("serve-webclient", serve_webclient)
 	STR_KEY("webclient-wisp-url", webclient_wisp_url)
 	BOOL_KEY("stop-on-stdin-eof", stop_on_stdin_eof)
+	BOOL_KEY("local-runtime", local_runtime)
 	// WebTransport.
 	BOOL_KEY("webtransport", webtransport)
 	STR_KEY("webtransport-host", webtransport_host)

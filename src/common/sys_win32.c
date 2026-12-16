@@ -461,3 +461,26 @@ int hw_sys_list_public_ipv4(uint32_t *out, int cap) {
 	errno = ENOTSUP;
 	return -1;
 }
+
+const char *hw_sys_hosts_path(char *buf, size_t cap) {
+	const char *root = getenv("SystemRoot");
+	if (!root || !root[0]) root = "C:\\Windows";
+	if (buf && cap > 0) {
+		snprintf(buf, cap, "%s\\System32\\drivers\\etc\\hosts", root);
+		return buf;
+	}
+	return "C:\\Windows\\System32\\drivers\\etc\\hosts";
+}
+
+int hw_sys_runtime_dir(char *buf, size_t cap) {
+	if (!buf || cap < 32) return -1;
+	const char *lad = getenv("LOCALAPPDATA");
+	if (lad && lad[0]) {
+		int n = snprintf(buf, cap, "%s\\holywisp", lad);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	const char *tmp = getenv("TEMP");
+	if (!tmp || !tmp[0]) tmp = "C:\\Temp";
+	int n = snprintf(buf, cap, "%s\\holywisp", tmp);
+	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}

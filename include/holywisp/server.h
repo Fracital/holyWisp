@@ -308,6 +308,10 @@ typedef struct hw_server_config {
 	char stream_sni_default[128];   // Default host:port for stream_sni_port (e.g. "172.16.5.48:8080")
 	char stream_sni_routes[8][192]; // Repeatable "sni=host:port" entries for stream_sni_port
 	int stream_sni_route_count;
+	// Opt-in local desktop / vibeOS runtime discovery (writes runtime.json and enables loopback-only
+	// Bearer-authenticated /_hw/* control API + unified OS/vibeOS/dynamic hosts table). Strictly off
+	// by default on public edge relays.
+	int local_runtime;
 } hw_server_config;
 
 // What udp-warp-state means at the maintenance thread's last look (hw_server_stats.warp_state).

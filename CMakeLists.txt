@@ -154,6 +154,7 @@ add_library(holywisp STATIC
   src/common/resolver.c
   src/common/sha1.c
   src/common/smap.c
+  src/common/hosts.c
   src/common/thttp.c
   src/common/warp.c
   src/common/wisp.c
@@ -203,6 +204,7 @@ add_library(holywisp-server STATIC
   src/server/acme_client.c
   src/server/app_registry.c
   src/server/app_pools.c
+  src/server/runtime_ctrl.c
   src/server/asset_cache.c
   src/server/auth.c
   src/server/bake.c
@@ -353,6 +355,7 @@ if(HW_BUILD_TESTS)
     hw_test(test_vendor_assets)
   endif()
   hw_test(test_app_framework)
+  hw_test(test_runtime_ctrl)
   hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
   hw_test(test_edge_dispatch)

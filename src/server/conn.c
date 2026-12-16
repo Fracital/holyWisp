@@ -22,6 +22,7 @@
 #include "internal.h"
 #include "knet_bridge.h"
 #include "rproxy.h"
+#include "runtime_ctrl.h"
 #include "site.h"
 
 #include <errno.h>
@@ -2546,6 +2547,20 @@ static int http_process(hw_conn *c) {
 			stats_reply(c);
 		} else if (!exact_override && c->w->wt && path_is(req.path, "/webtransport.json")) {
 			wt_json_reply(c);
+		} else if (srv->runtime_ctrl && strncmp(req.path, "/_hw/", 5) == 0) {
+			if (hw_addr_classify((const struct sockaddr *)&c->peer_addr) != HW_ADDR_LOOPBACK) {
+				http_reply(c, 403, "Forbidden", "application/json", "{\"error\":\"loopback only\"}\n");
+			} else {
+				int st = 500;
+				char *out = NULL;
+				size_t olen = 0;
+				const uint8_t *bp = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
+				(void)hw_runtime_ctrl_handle_http(srv->runtime_ctrl, &req, bp, body_len, &st, &out, &olen);
+				http_reply_n(c, st, http_status_reason(st), "application/json; charset=utf-8",
+				             out ? out : "{\"error\":\"internal\"}\n", out ? olen : 21);
+				free(out);
+			}
+			if (body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) hw_buf_consume(&c->rbuf, body_len);
 		} else if (site) {
 			http_serve_site(c, &req, site, route, body_len);
 			if (body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) hw_buf_consume(&c->rbuf, body_len);

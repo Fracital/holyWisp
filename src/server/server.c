@@ -23,6 +23,7 @@
 #include "internal.h"
 #include "nginx_conf.h"
 #include "redis_cert.h"
+#include "runtime_ctrl.h"
 #include "site.h"
 #include "stream_sni.h"
 #include "tls_edge_bridge.h"
@@ -2142,6 +2143,15 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			goto fail;
 		}
 	}
+	if (cfg->local_runtime || (getenv("HOLYWISP_LOCAL_RUNTIME") && getenv("HOLYWISP_LOCAL_RUNTIME")[0] == '1')) {
+		hw_runtime_ctrl_cfg rcc;
+		memset(&rcc, 0, sizeof(rcc));
+		rcc.http_port = s->port;
+		rcc.wt_port = s->wt_port;
+		rcc.has_vlan = s->vlan != NULL;
+		rcc.has_thttp = s->thttp != NULL;
+		s->runtime_ctrl = hw_runtime_ctrl_new(&rcc);
+	}
 	return s;
 fail: {
 	int saved = errno;
@@ -2162,6 +2172,7 @@ fail: {
 	hw_budget_free(s->udp_buffer_budget);
 	hw_reputation_free(s->reputation);
 	hw_stream_sni_stop(s->edge_stream_sni);
+	hw_runtime_ctrl_free(s->runtime_ctrl);
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
@@ -2320,6 +2331,7 @@ void hw_server_free(hw_server *s) {
 	wt_cert_free(s->wt_cert_cur);
 	wt_hosts_unref(s->wt_hosts_cur);
 	hw_stream_sni_stop(s->edge_stream_sni);
+	hw_runtime_ctrl_free(s->runtime_ctrl);
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);

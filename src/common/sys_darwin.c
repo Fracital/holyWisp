@@ -595,3 +595,19 @@ int hw_sys_list_public_ipv4(uint32_t *out, int cap) {
 	freeifaddrs(ifs);
 	return count;
 }
+
+const char *hw_sys_hosts_path(char *buf, size_t cap) {
+	if (buf && cap > 0) snprintf(buf, cap, "/etc/hosts");
+	return "/etc/hosts";
+}
+
+int hw_sys_runtime_dir(char *buf, size_t cap) {
+	if (!buf || cap < 32) return -1;
+	const char *home = getenv("HOME");
+	if (home && home[0] == '/') {
+		int n = snprintf(buf, cap, "%s/Library/Application Support/holywisp", home);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	int n = snprintf(buf, cap, "/tmp/holywisp");
+	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}

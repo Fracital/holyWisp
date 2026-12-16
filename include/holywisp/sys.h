@@ -310,4 +310,12 @@ int hw_sys_memory(uint64_t *current, uint64_t *max);
 // Returns the number of addresses written to out[0..cap), or -1 on error (0 when none found).
 int hw_sys_list_public_ipv4(uint32_t *out, int cap);
 
+// Platform path to the OS hosts file ("/etc/hosts" on POSIX, "%SystemRoot%\System32\drivers\etc\hosts" on Windows).
+const char *hw_sys_hosts_path(char *buf, size_t cap);
+
+// Platform directory for user-level runtime manifests (e.g. $XDG_RUNTIME_DIR/holywisp on Linux,
+// ~/Library/Application Support/holywisp on macOS, %LOCALAPPDATA%\holywisp on Windows).
+// Returns 0 on success with `buf` populated, -1 if unavailable.
+int hw_sys_runtime_dir(char *buf, size_t cap);
+
 #endif
