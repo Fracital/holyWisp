@@ -11,22 +11,63 @@
 #include <strings.h>
 
 static const char *const REVIQ_DEFAULT_DOMAINS[HW_REVIQ_DEFAULT_DOMAIN_COUNT] = {
+    // Rev.IQ
     "*.rev.iq",
     "rev.iq",
+    // Google Ad Manager / AdSense / DoubleClick / GPT / GA4
     "*.doubleclick.net",
+    "doubleclick.net",
     "*.googlesyndication.com",
+    "googlesyndication.com",
     "*.googleadservices.com",
+    "*.googletagmanager.com",
+    "*.google-analytics.com",
+    "*.analytics.google.com",
+    "*.2mdn.net",
+    "*.ampproject.org",
+    // Header bidding / SSPs / Exchanges / Identity
     "*.adnxs.com",
     "*.pubmatic.com",
     "*.rubiconproject.com",
     "*.openx.net",
     "*.criteo.com",
+    "*.criteo.net",
     "*.amazon-adsystem.com",
+    "*.casalemedia.com",
+    "*.indexww.com",
+    "*.33across.com",
+    "*.smartadserver.com",
+    "*.sharethrough.com",
+    "*.triplelift.com",
+    "*.yieldmo.com",
+    "*.lijit.com",
+    "*.sonobi.com",
+    "*.gumgum.com",
+    "*.media.net",
+    "*.taboola.com",
+    "*.outbrain.com",
+    "*.teads.tv",
+    "*.magnite.com",
+    "*.bidswitch.net",
+    "*.id5-sync.com",
+    "*.rlcdn.com",
+    "*.adsrvr.org",
+    "*.kargo.com",
+    // Diagnostic
     "httpbin.org",
 };
 
 #define REVIQ_MAX_FILE_BYTES (256u * 1024u)
 #define REVIQ_TAG_MAX        1024
+
+static int hostlist_contains_exact(const hw_hostlist *dst, const char *pat) {
+	const char *cmp = (pat[0] == '*' && pat[1] == '.') ? pat + 1 : pat;
+	size_t clen = strlen(cmp);
+	for (int i = 0; i < dst->count; i++) {
+		if (dst->len[i] == clen && strncasecmp(dst->pool + dst->off[i], cmp, clen) == 0) return 1;
+	}
+	return 0;
+}
 
 int hw_reviq_apply_default_domains(hw_hostlist *dst) {
 	if (!dst) {
@@ -34,6 +75,7 @@ int hw_reviq_apply_default_domains(hw_hostlist *dst) {
 		return -1;
 	}
 	for (int i = 0; i < HW_REVIQ_DEFAULT_DOMAIN_COUNT; i++) {
+		if (hostlist_contains_exact(dst, REVIQ_DEFAULT_DOMAINS[i])) continue;
 		if (hw_hostlist_add(dst, REVIQ_DEFAULT_DOMAINS[i]) != 0) return -1;
 	}
 	return 0;

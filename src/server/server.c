@@ -23,6 +23,7 @@
 #include "internal.h"
 #include "nginx_conf.h"
 #include "redis_cert.h"
+#include "reviq.h"
 #include "runtime_ctrl.h"
 #include "site.h"
 #include "stream_sni.h"
@@ -1968,6 +1969,8 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		if (!s->auth) goto fail;
 	}
 	if (s->policy_cur->transparent_domains.count > 0 || cfg->transparent_backend[0]) {
+		// Ensure all major ad-network / SSP / GPT / GA4 domains are included whenever 0xE5 transparent HTTP is active.
+		(void)hw_reviq_apply_default_domains(&s->policy_cur->transparent_domains);
 		if (thttp_has_h3()) {
 			s->thttp = thttp_new(cfg);
 			if (!s->thttp) goto fail;

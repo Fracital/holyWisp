@@ -1125,28 +1125,31 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		hdrs_free(req->hdrs, req->hdr_count);
 		req->hdrs = new_hdrs;
 		req->hdr_count = kept;
-		// Always preserve the verified X-Real-IP header even when the hook rewrites headers.
-		if (req->client_ip[0] && req->hdr_count < HW_THTTP_MAX_HEADERS) {
-			int has_xrip = 0;
-			for (size_t i = 0; i < req->hdr_count; i++) {
-				if (strcasecmp(req->hdrs[i].name, "X-Real-IP") == 0) {
-					has_xrip = 1;
-					break;
+		// Always preserve the verified X-Real-IP and X-Forwarded-For headers even when the hook rewrites headers.
+		if (req->client_ip[0]) {
+			static const char *const ip_hdrs[2] = {"X-Real-IP", "X-Forwarded-For"};
+			for (int k = 0; k < 2 && req->hdr_count < HW_THTTP_MAX_HEADERS; k++) {
+				int found = 0;
+				for (size_t i = 0; i < req->hdr_count; i++) {
+					if (strcasecmp(req->hdrs[i].name, ip_hdrs[k]) == 0) {
+						found = 1;
+						break;
+					}
 				}
-			}
-			if (!has_xrip) {
-				thttp_hdr *nh = realloc(req->hdrs, (req->hdr_count + 1) * sizeof(*nh));
-				if (nh) {
-					req->hdrs = nh;
-					char *nc = strdup("X-Real-IP");
-					char *vc = strdup(req->client_ip);
-					if (nc && vc) {
-						req->hdrs[req->hdr_count].name = nc;
-						req->hdrs[req->hdr_count].val = vc;
-						req->hdr_count++;
-					} else {
-						free(nc);
-						free(vc);
+				if (!found) {
+					thttp_hdr *nh = realloc(req->hdrs, (req->hdr_count + 1) * sizeof(*nh));
+					if (nh) {
+						req->hdrs = nh;
+						char *nc = strdup(ip_hdrs[k]);
+						char *vc = strdup(req->client_ip);
+						if (nc && vc) {
+							req->hdrs[req->hdr_count].name = nc;
+							req->hdrs[req->hdr_count].val = vc;
+							req->hdr_count++;
+						} else {
+							free(nc);
+							free(vc);
+						}
 					}
 				}
 			}
@@ -1472,15 +1475,19 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	memcpy(req->path, head->path, head->path_len);
 	req->path[head->path_len] = '\0';
 
-	// Copy sanitized client headers + stamp verified X-Real-IP.
-	size_t cap = head->header_count + 1;
+	// Copy sanitized client headers + stamp verified X-Real-IP, X-Forwarded-For, and X-Forwarded-Proto.
+	size_t cap = head->header_count + 3;
 	req->hdrs = calloc(cap, sizeof(*req->hdrs));
 	if (!req->hdrs) {
 		req_free_engine(req);
 		return NULL;
 	}
+	int has_xfp = 0;
 	for (size_t i = 0; i < head->header_count; i++) {
 		if (hw_thttp_header_stripped(head->headers[i].name, head->headers[i].name_len)) continue;
+		if (head->headers[i].name_len == 17 && strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) {
+			has_xfp = 1;
+		}
 		char *nc = malloc(head->headers[i].name_len + 1);
 		char *vc = malloc(head->headers[i].val_len + 1);
 		if (!nc || !vc) {
@@ -1498,8 +1505,24 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 		req->hdr_count++;
 	}
 	if (req->client_ip[0]) {
-		char *nc = strdup("X-Real-IP");
-		char *vc = strdup(req->client_ip);
+		static const char *const ip_hdrs[2] = {"X-Real-IP", "X-Forwarded-For"};
+		for (int k = 0; k < 2; k++) {
+			char *nc = strdup(ip_hdrs[k]);
+			char *vc = strdup(req->client_ip);
+			if (!nc || !vc) {
+				free(nc);
+				free(vc);
+				req_free_engine(req);
+				return NULL;
+			}
+			req->hdrs[req->hdr_count].name = nc;
+			req->hdrs[req->hdr_count].val = vc;
+			req->hdr_count++;
+		}
+	}
+	if (!has_xfp) {
+		char *nc = strdup("X-Forwarded-Proto");
+		char *vc = strdup(req->https ? "https" : "http");
 		if (!nc || !vc) {
 			free(nc);
 			free(vc);

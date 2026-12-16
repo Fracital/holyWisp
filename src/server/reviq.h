@@ -18,7 +18,7 @@
 #define HW_REVIQ_HOST_LEN             256
 #define HW_REVIQ_SITE_ID_LEN          128
 #define HW_REVIQ_SCRIPT_BASE_LEN      256
-#define HW_REVIQ_DEFAULT_DOMAIN_COUNT 12
+#define HW_REVIQ_DEFAULT_DOMAIN_COUNT 40
 #define HW_REVIQ_DEFAULT_SCRIPT_BASE  "https://cdn.rev.iq/tag.js"
 
 typedef struct hw_reviq_host_entry {

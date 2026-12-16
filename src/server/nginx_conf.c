@@ -16,6 +16,7 @@
 #include "js_host.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
+#include "reviq.h"
 #include "stomp_edge.h"
 
 #include <ctype.h>
@@ -2513,6 +2514,29 @@ static int compile_tables(nx_parse_ctx *ctx) {
 				site->mode = hw_site_detect_mode(site->root);
 			}
 		}
+		// Wire wisp { transparent_http on; domains ...; } into site->transparent_domains with default ad networks.
+		for (int wi = 0; wi < srv->wisp_count; wi++) {
+			const hw_nginx_wisp *ws = &srv->wisps[wi];
+			if (!ws->transparent_http && !ws->domains[0]) continue;
+			if (ws->transparent_http) (void)hw_reviq_apply_default_domains(&site->transparent_domains);
+			if (ws->domains[0]) {
+				char dbuf[sizeof(ws->domains)];
+				copy_str(dbuf, sizeof(dbuf), ws->domains);
+				char *tok = dbuf;
+				while (*tok) {
+					while (*tok == ' ' || *tok == '\t' || *tok == ',') tok++;
+					if (!*tok) break;
+					char *end = tok;
+					while (*end && *end != ' ' && *end != '\t' && *end != ',') end++;
+					char saved = *end;
+					*end = '\0';
+					(void)hw_hostlist_add(&site->transparent_domains, tok);
+					if (!saved) break;
+					tok = end + 1;
+				}
+			}
+		}
+
 		if (srv->stomp_edge_so[0]) {
 			hw_stomp_edge_mgr *pb = hw_stomp_edge_global();
 			if (!pb) {
