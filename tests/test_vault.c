@@ -977,11 +977,94 @@ static void test_vault_orgs_collections_and_icons(void) {
 	(void)rm_rc;
 }
 
+static void test_vault_invite_code_flow(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_inv_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	// 1. Mint a 1-use invite for "snoot" via CLI helper
+	extern int hw_vault_invite_cli(int argc, char **argv);
+	char a0[] = "vault-invite", a2[] = "--name", a3[] = "snoot", a4[] = "--uses", a5[] = "1", a6[] = "--origin",
+	     a7[] = "https://v.eli.gift";
+	char *cli_argv[] = {a0, dir, a2, a3, a4, a5, a6, a7};
+	CHECK_EQ(hw_vault_invite_cli(8, cli_argv), 0);
+
+	// 2. Init vault in no_register mode
+	const hw_app_module *mod = hw_app_vault_v1();
+	char arg[320];
+	snprintf(arg, sizeof(arg), "%s no_register no_fetch_icons", dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	vault_state *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init no_register");
+
+	// Read the generated code from hw_vault_invites
+	char code[128] = {0};
+	sqlite3_stmt *q = NULL;
+	CHECK_EQ(st->sql.prepare_v2(st->db, "SELECT code FROM hw_vault_invites LIMIT 1", -1, &q, NULL), HW_SQLITE_OK);
+	CHECK_EQ(st->sql.step(q), HW_SQLITE_ROW);
+	snprintf(code, sizeof(code), "%s", (const char *)st->sql.column_text(q, 0));
+	st->sql.finalize(q);
+	CHECK(strlen(code) >= 16, "invite code minted");
+
+	// 3. GET /invite/<code> -> 200 HTML with prefilled "snoot" and Set-Cookie
+	hw_app_http_resp resp;
+	char inv_path[192];
+	snprintf(inv_path, sizeof(inv_path), "/invite/%s", code);
+	CHECK_EQ(call_http(mod, st, "GET", inv_path, NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "value=\"snoot\"") != NULL, "prefills snoot");
+	int saw_cookie = 0;
+	for (size_t i = 0; i < resp.extra_header_count; i++) {
+		if (strstr(resp.extra_headers[i], "hw_vault_invite=") != NULL) saw_cookie = 1;
+	}
+	CHECK(saw_cookie == 1, "sets hw_vault_invite cookie");
+	hw_app_http_resp_free(&resp);
+
+	// 4. Register using invite cookie (leaving name blank -> auto-fills "snoot")
+	char cookie_hdr[192];
+	snprintf(cookie_hdr, sizeof(cookie_hdr), "hw_vault_invite=%s", code);
+	hw_app_header hdrs[2] = {{"Cookie", cookie_hdr}, {"Content-Type", "application/json"}};
+	const char *fin = "{\"email\":\"snoot@example.com\",\"masterPasswordHash\":\"pw_snoot_123456\","
+	                  "\"userSymmetricKey\":\"2.sym==\",\"kdf\":0,\"kdfIterations\":600000}";
+	hw_app_http_req req = {.method = "POST",
+	                       .path = "/identity/accounts/register/finish",
+	                       .host = "v.eli.gift",
+	                       .client_ip = "127.0.0.1",
+	                       .headers = hdrs,
+	                       .header_count = 2,
+	                       .body = (const uint8_t *)fin,
+	                       .body_len = strlen(fin)};
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(mod->on_http(st, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 5. Verify user name was auto-filled to "snoot" and code is now spent (404 on /invite/<code>)
+	CHECK_EQ(st->sql.prepare_v2(st->db, "SELECT name FROM users WHERE email = 'snoot@example.com'", -1, &q, NULL),
+	         HW_SQLITE_OK);
+	CHECK_EQ(st->sql.step(q), HW_SQLITE_ROW);
+	CHECK(strcmp((const char *)st->sql.column_text(q, 0), "snoot") == 0, "user name filled to snoot");
+	st->sql.finalize(q);
+
+	CHECK_EQ(call_http(mod, st, "GET", inv_path, NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
 	RUN(test_vault_web_ui_css_and_2step_registration);
 	RUN(test_vault_2026_parity_and_security);
 	RUN(test_vault_orgs_collections_and_icons);
+	RUN(test_vault_invite_code_flow);
 #if defined(HW_HAVE_OPENSSL)
 	RUN(test_vault_webauthn_passkey_e2e);
 #endif

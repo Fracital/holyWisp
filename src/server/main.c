@@ -14,6 +14,8 @@
 #include "nginx_conf.h"
 #include "vendor_assets.h"
 
+int hw_vault_invite_cli(int argc, char **argv);
+
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -212,6 +214,9 @@ static int handle_subcommand(int argc, char **argv) {
 		}
 		printf("holywisp bake: %s ok\n", argv[2]);
 		return 0;
+	}
+	if (argc >= 2 && strcmp(argv[1], "vault-invite") == 0) {
+		return hw_vault_invite_cli(argc - 1, argv + 1);
 	}
 	if (argc >= 3 && (strcmp(argv[1], "enable") == 0 || strcmp(argv[1], "disable") == 0)) {
 		const char *name = argv[2];

@@ -1081,6 +1081,13 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	snprintf(notif_url, sizeof(notif_url), "%s/notifications", origin);
 	snprintf(icons_url, sizeof(icons_url), "%s/icons", origin);
 
+	char inv_code[128] = {0};
+	int reg_disabled = st->disable_registration ? 1 : 0;
+	if (reg_disabled && vault_invite_extract_cookie(req, inv_code) == 0 &&
+	    vault_invite_peek_valid(st, inv_code, NULL, NULL) == 0) {
+		reg_disabled = 0;
+	}
+
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append_u8(&b, '{') != 0 || vault_json_kv_str(&b, "version", "2026.6.0", 0) != 0 ||
@@ -1091,7 +1098,7 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	    vault_json_kv_str(&b, "notifications", notif_url, 1) != 0 ||
 	    vault_json_kv_str(&b, "icons", icons_url, 1) != 0 || vault_json_kv_str(&b, "sso", "", 1) != 0 ||
 	    buf_puts(&b, "},\"settings\":{") != 0 ||
-	    vault_json_kv_bool(&b, "disableUserRegistration", st->disable_registration ? 1 : 0, 0) != 0 ||
+	    vault_json_kv_bool(&b, "disableUserRegistration", reg_disabled, 0) != 0 ||
 	    vault_json_kv_bool(&b, "suppressOnboardingInterstitials", 1, 1) != 0 ||
 	    buf_puts(&b, "},\"push\":{\"pushTechnology\":0,\"vapidPublicKey\":null}"
 	                 ",\"featureStates\":{\"ssh-key-vault-item\":true,\"ssh-agent\":true}") != 0 ||
@@ -1689,16 +1696,27 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 }
 
 static int handle_register(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
-	if (st->disable_registration) {
-		vault_resp_err(resp, 400, "Registration not allowed.");
-		return 1;
-	}
 	if (!req->body || req->body_len == 0) {
 		vault_resp_err(resp, 400, "Empty registration body.");
 		return 1;
 	}
 	const char *body = (const char *)req->body;
 	size_t body_len = req->body_len;
+
+	char inv_code[128] = {0};
+	int using_invite = 0;
+	if (vault_invite_extract_cookie(req, inv_code) != 0) {
+		(void)vault_json_get_str(body, body_len, "inviteCode", inv_code, sizeof(inv_code));
+	}
+	if (st->disable_registration) {
+		if (!inv_code[0] || vault_invite_peek_valid(st, inv_code, NULL, NULL) != 0) {
+			vault_resp_err(resp, 400, "Registration not allowed.");
+			return 1;
+		}
+		using_invite = 1;
+	} else if (inv_code[0] && vault_invite_peek_valid(st, inv_code, NULL, NULL) == 0) {
+		using_invite = 1;
+	}
 
 	char email_raw[256] = {0};
 	char email[256] = {0};
@@ -1796,15 +1814,26 @@ static int handle_register(vault_state *st, const hw_app_http_req *req, hw_app_h
 	vault_now_sqlite(now_ts);
 
 	int dup = 0;
+	int inv_bad = 0;
 	int inserted = 0;
 	pthread_mutex_lock(&st->db_mu);
+	int in_tx = (st->sql.exec(st->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == HW_SQLITE_OK);
 	sqlite3_stmt *chk = NULL;
-	if (st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE lower(email) = ?1", -1, &chk, NULL) == HW_SQLITE_OK) {
+	if (in_tx &&
+	    st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE lower(email) = ?1", -1, &chk, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(chk, 1, email, -1, HW_SQLITE_TRANSIENT);
 		if (st->sql.step(chk) == HW_SQLITE_ROW) dup = 1;
 		st->sql.finalize(chk);
 	}
-	if (!dup) {
+	if (in_tx && !dup && using_invite) {
+		char inv_name[256] = {0};
+		if (vault_invite_consume_locked(st, inv_code, inv_name) != 0) {
+			inv_bad = 1;
+		} else if (name[0] == '\0' && inv_name[0] != '\0') {
+			snprintf(name, sizeof(name), "%s", inv_name);
+		}
+	}
+	if (in_tx && !dup && !inv_bad) {
 		sqlite3_stmt *ins = NULL;
 		const char *ins_sql =
 		    "INSERT INTO users (uuid, created_at, updated_at, email, name, password_hash, salt, "
@@ -1853,15 +1882,33 @@ static int handle_register(vault_state *st, const hw_app_http_req *req, hw_app_h
 			st->sql.finalize(ins);
 		}
 	}
+	if (in_tx) {
+		if (inserted) {
+			if (st->sql.exec(st->db, "COMMIT", NULL, NULL, NULL) != HW_SQLITE_OK) {
+				inserted = 0;
+				(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+			}
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK", NULL, NULL, NULL);
+		}
+	}
 	pthread_mutex_unlock(&st->db_mu);
 
 	if (dup) {
 		vault_resp_err(resp, 400, "User already exists.");
 		return 1;
 	}
+	if (inv_bad) {
+		vault_resp_err(resp, 400, "Invite code is invalid or has already been used.");
+		return 1;
+	}
 	if (!inserted) {
 		vault_resp_err(resp, 500, "Failed to create user.");
 		return 1;
+	}
+	if (using_invite && resp->extra_header_count < HW_APP_MAX_HEADERS) {
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Set-Cookie: hw_vault_invite=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
 	}
 	static const char ok_json[] = "{\"captchaBypassToken\":\"\"}";
 	vault_resp_json(resp, 200, ok_json, sizeof(ok_json) - 1);
@@ -1869,19 +1916,32 @@ static int handle_register(vault_state *st, const hw_app_http_req *req, hw_app_h
 }
 
 static int handle_register_send_verification(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
-	if (st->disable_registration) {
-		vault_resp_err(resp, 400, "Registration not allowed.");
-		return 1;
-	}
 	if (!req->body || req->body_len == 0) {
 		vault_resp_err(resp, 400, "Empty request body.");
 		return 1;
 	}
+	char inv_code[128] = {0};
+	int has_invite = 0;
+	if (vault_invite_extract_cookie(req, inv_code) != 0) {
+		(void)vault_json_get_str((const char *)req->body, req->body_len, "inviteCode", inv_code, sizeof(inv_code));
+	}
+	if (inv_code[0] && vault_invite_peek_valid(st, inv_code, NULL, NULL) == 0) {
+		has_invite = 1;
+	}
+	if (st->disable_registration && !has_invite) {
+		vault_resp_err(resp, 400, "Registration not allowed.");
+		return 1;
+	}
 	char email_raw[256] = {0};
 	char email[256] = {0};
+	char name_in[256] = {0};
 	if (vault_json_get_str((const char *)req->body, req->body_len, "email", email_raw, sizeof(email_raw)) != 0) {
 		vault_resp_err(resp, 400, "Email is required.");
 		return 1;
+	}
+	(void)vault_json_get_str((const char *)req->body, req->body_len, "name", name_in, sizeof(name_in));
+	if (has_invite && name_in[0] != '\0') {
+		(void)vault_invite_update_name(st, inv_code, name_in);
 	}
 	str_trim_lower(email_raw, email, sizeof(email));
 	if (email[0] == '\0' || strchr(email, '@') == NULL) {
@@ -1918,8 +1978,10 @@ static int handle_register_send_verification(vault_state *st, const hw_app_http_
 }
 
 static int handle_register_email_clicked(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
-	(void)req;
-	if (st->disable_registration) {
+	char inv_code[128] = {0};
+	int has_invite = (vault_invite_extract_cookie(req, inv_code) == 0 &&
+	                  vault_invite_peek_valid(st, inv_code, NULL, NULL) == 0);
+	if (st->disable_registration && !has_invite) {
 		vault_resp_err(resp, 400, "Registration not allowed.");
 		return 1;
 	}

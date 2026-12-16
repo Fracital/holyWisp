@@ -614,7 +614,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -794,7 +794,8 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		    strncmp(req->path, "/api/", 5) == 0 || strncmp(req->path, "/identity", 9) == 0 ||
 		    strncmp(req->path, "/notifications", 14) == 0 || strncmp(req->path, "/alive", 6) == 0 ||
 		    strncmp(req->path, "/sends", 6) == 0 || strncmp(req->path, "/icons/", 7) == 0 ||
-		    strncmp(req->path, "/attachments/", 13) == 0 || strncmp(req->path, "/css/vaultwarden.css", 20) == 0) {
+		    strncmp(req->path, "/attachments/", 13) == 0 || strncmp(req->path, "/invite", 7) == 0 ||
+		    strncmp(req->path, "/css/vaultwarden.css", 20) == 0) {
 			return 0;
 		}
 		char path_buf[512];

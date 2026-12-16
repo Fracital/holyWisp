@@ -299,4 +299,11 @@ const char *vault_req_hdr(const hw_app_http_req *req, const char *name);
 int vault_resp_json(hw_app_http_resp *resp, int status, const char *json, size_t len);
 int vault_resp_err(hw_app_http_resp *resp, int status, const char *message);
 
+// Single-use / bounded registration invite codes (allows private invites when no_register is on).
+int vault_invite_extract_cookie(const hw_app_http_req *req, char out[128]);
+int vault_invite_peek_valid(vault_state *st, const char *code, char prefill_name[256], char prefill_email[256]);
+int vault_invite_update_name(vault_state *st, const char *code, const char *name);
+int vault_invite_consume_locked(vault_state *st, const char *code, char prefill_name[256]);
+int vault_invite_handle_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
+
 #endif

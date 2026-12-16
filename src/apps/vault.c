@@ -741,7 +741,7 @@ static int vault_handle_negotiate(const hw_app_http_req *req, hw_app_http_resp *
 // Serves the Vaultwarden Web Vault compatibility stylesheet so SSO/unsupported
 // elements (and the signup link when registration is disabled) are hidden cleanly and the
 // hidden .vw-email-sso input does not overlap "Remember email" or trigger autofocus loops.
-static int vault_handle_css(const vault_state *st, hw_app_http_resp *resp) {
+static int vault_handle_css(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	static const char k_base_css[] = ".vw-hide,head,"
 	                                 "bit-nav-item[route=\"settings/subscription\"],"
 	                                 "a[href$=\"/settings/sponsored-families\"],"
@@ -758,19 +758,30 @@ static int vault_handle_css(const vault_state *st, hw_app_http_resp *resp) {
 	                                 "height:32px;display:block;}\n";
 	static const char k_noreg_css[] = "app-root a[routerlink=\"/signup\"],.vw-signup-link{display:none !important;}\n";
 
+	char inv_code[128] = {0};
+	int has_valid_invite = 0;
+	if (st->disable_registration && vault_invite_extract_cookie(req, inv_code) == 0 &&
+	    vault_invite_peek_valid(st, inv_code, NULL, NULL) == 0) {
+		has_valid_invite = 1;
+	}
+
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_buf_append(&b, k_base_css, sizeof(k_base_css) - 1) != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
-	if (st->disable_registration && hw_buf_append(&b, k_noreg_css, sizeof(k_noreg_css) - 1) != 0) {
+	if (st->disable_registration && !has_valid_invite && hw_buf_append(&b, k_noreg_css, sizeof(k_noreg_css) - 1) != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "text/css; charset=utf-8");
-	vault_add_hdr(resp, "Cache-Control: public, max-age=300");
+	if (has_valid_invite) {
+		vault_add_hdr(resp, "Cache-Control: private, no-store");
+	} else {
+		vault_add_hdr(resp, "Cache-Control: public, max-age=300");
+	}
 	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return rc == 0 ? 1 : -1;
@@ -1640,13 +1651,373 @@ static int vault_handle_icon(vault_state *st, const hw_app_http_req *req, hw_app
 	return hw_app_http_resp_set_body(resp, k_default_icon_png, sizeof(k_default_icon_png)) == 0 ? 1 : -1;
 }
 
+// ---- Registration Invite Codes (/invite/<code> + holywisp vault-invite CLI) -------------------
+
+static int vault_invite_code_valid_chars(const char *code) {
+	if (!code || !*code) return 0;
+	size_t n = strlen(code);
+	if (n < 8 || n > 96) return 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)code[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int vault_invite_extract_cookie(const hw_app_http_req *req, char out[128]) {
+	if (out) out[0] = '\0';
+	if (!req || !out) return -1;
+	const char *cookie = vault_req_hdr(req, "Cookie");
+	if (!cookie || !*cookie) return -1;
+	static const char k_name[] = "hw_vault_invite=";
+	const size_t nlen = sizeof(k_name) - 1;
+	const char *p = cookie;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ';') p++;
+		if (!*p) break;
+		if (strncmp(p, k_name, nlen) == 0) {
+			p += nlen;
+			const char *end = p;
+			while (*end && *end != ';' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n') end++;
+			size_t len = (size_t)(end - p);
+			if (len >= 8 && len < 128) {
+				memcpy(out, p, len);
+				out[len] = '\0';
+				if (vault_invite_code_valid_chars(out)) return 0;
+				out[0] = '\0';
+			}
+			return -1;
+		}
+		while (*p && *p != ';') p++;
+	}
+	return -1;
+}
+
+int vault_invite_peek_valid(vault_state *st, const char *code, char prefill_name[256], char prefill_email[256]) {
+	if (prefill_name) prefill_name[0] = '\0';
+	if (prefill_email) prefill_email[0] = '\0';
+	if (!st || !st->db || !vault_invite_code_valid_chars(code)) return -1;
+
+	int64_t now = (int64_t)time(NULL);
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "SELECT prefill_name, prefill_email FROM hw_vault_invites "
+	                  "WHERE code = ?1 AND uses < max_uses AND (expires_at = 0 OR expires_at > ?2)";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, code, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_int64(stmt, 2, now);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const unsigned char *nm = st->sql.column_text(stmt, 0);
+			const unsigned char *em = st->sql.column_text(stmt, 1);
+			if (prefill_name && nm) snprintf(prefill_name, 256, "%s", (const char *)nm);
+			if (prefill_email && em) snprintf(prefill_email, 256, "%s", (const char *)em);
+			ok = 1;
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	return ok ? 0 : -1;
+}
+
+int vault_invite_update_name(vault_state *st, const char *code, const char *name) {
+	if (!st || !st->db || !vault_invite_code_valid_chars(code) || !name || !*name) return -1;
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "UPDATE hw_vault_invites SET prefill_name = ?1 WHERE code = ?2 AND uses < max_uses";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, name, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 2, code, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) ok = 1;
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	return ok ? 0 : -1;
+}
+
+int vault_invite_consume_locked(vault_state *st, const char *code, char prefill_name[256]) {
+	if (prefill_name) prefill_name[0] = '\0';
+	if (!st || !st->db || !vault_invite_code_valid_chars(code)) return -1;
+	int64_t now = (int64_t)time(NULL);
+	if (prefill_name) {
+		sqlite3_stmt *q = NULL;
+		if (st->sql.prepare_v2(st->db,
+		                       "SELECT prefill_name FROM hw_vault_invites "
+		                       "WHERE code = ?1 AND uses < max_uses AND (expires_at = 0 OR expires_at > ?2)",
+		                       -1, &q, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(q, 1, code, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_int64(q, 2, now);
+			if (st->sql.step(q) == HW_SQLITE_ROW) {
+				const unsigned char *nm = st->sql.column_text(q, 0);
+				if (nm) snprintf(prefill_name, 256, "%s", (const char *)nm);
+			}
+			st->sql.finalize(q);
+		}
+	}
+	int consumed = 0;
+	sqlite3_stmt *upd = NULL;
+	const char *sql = "UPDATE hw_vault_invites SET uses = uses + 1 "
+	                  "WHERE code = ?1 AND uses < max_uses AND (expires_at = 0 OR expires_at > ?2)";
+	if (st->sql.prepare_v2(st->db, sql, -1, &upd, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(upd, 1, code, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_int64(upd, 2, now);
+		if (st->sql.step(upd) == HW_SQLITE_DONE && st->sql.changes(st->db) == 1) consumed = 1;
+		st->sql.finalize(upd);
+	}
+	return consumed ? 0 : -1;
+}
+
+static void html_escape_append(hw_buf *b, const char *s) {
+	if (!s) return;
+	for (; *s; s++) {
+		switch (*s) {
+		case '&':
+			(void)hw_buf_append(b, "&amp;", 5);
+			break;
+		case '<':
+			(void)hw_buf_append(b, "&lt;", 4);
+			break;
+		case '>':
+			(void)hw_buf_append(b, "&gt;", 4);
+			break;
+		case '"':
+			(void)hw_buf_append(b, "&quot;", 6);
+			break;
+		case '\'':
+			(void)hw_buf_append(b, "&#39;", 5);
+			break;
+		default:
+			(void)hw_buf_append_u8(b, (uint8_t)*s);
+			break;
+		}
+	}
+}
+
+int vault_invite_handle_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (!st || !req || !req->path || strncmp(req->path, "/invite/", 8) != 0) return 0;
+	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+		return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+	}
+	const char *code = req->path + 8;
+	char prefill_name[256] = {0};
+	char prefill_email[256] = {0};
+	int valid = (vault_invite_peek_valid(st, code, prefill_name, prefill_email) == 0);
+
+	char origin[256];
+	vault_req_origin(st, req, origin);
+	int is_https = (strncmp(origin, "https://", 8) == 0);
+
+	hw_buf h;
+	hw_buf_init(&h);
+	static const char k_head[] =
+	    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+	    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+	    "<title>Create account | Vaultwarden Web</title>"
+	    "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/images/favicon-32x32.png\">"
+	    "<style>"
+	    "*,*::before,*::after{box-sizing:border-box}"
+	    "html,body{margin:0;height:100%;background:#0c1118;color:#eef2f7;"
+	    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
+	    "font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}"
+	    "body{display:flex;align-items:center;justify-content:center;padding:24px}"
+	    ".wrap{width:100%;max-width:416px;text-align:center}"
+	    ".logo{width:56px;height:56px;margin:0 auto 14px;display:block}"
+	    "h1{margin:0 0 22px;font-size:26px;font-weight:600;color:#ffffff;letter-spacing:-0.01em}"
+	    ".card{background:#151b26;border:1px solid #2b3547;border-radius:12px;padding:24px;text-align:left}"
+	    ".field{margin-bottom:16px}"
+	    "label{display:block;font-size:12px;font-weight:600;color:#9aa6ba;margin-bottom:6px}"
+	    "label .req{font-weight:400;color:#7c889e}"
+	    "input{width:100%;height:44px;padding:0 12px;background:#10151f;color:#eef2f7;"
+	    "border:1px solid #39465c;border-radius:6px;font-size:14px;outline:none}"
+	    "input:focus{border-color:#6aa4ff;box-shadow:0 0 0 1px #6aa4ff}"
+	    "button{width:100%;height:42px;margin-top:6px;background:#6aa4ff;color:#0b1320;"
+	    "border:0;border-radius:9999px;font-size:15px;font-weight:600;cursor:pointer}"
+	    "button:hover{background:#82b3ff}"
+	    "button:disabled{opacity:0.6;cursor:default}"
+	    ".err{display:none;margin-bottom:14px;padding:10px 12px;border-radius:6px;"
+	    "background:#2a1419;border:1px solid #7f2938;color:#ffb4c0;font-size:13px}"
+	    ".msg{color:#b4bfcf;font-size:14px;margin:0 0 18px;line-height:1.5}"
+	    ".foot{margin-top:20px;font-size:13px;color:#8e9ab0}"
+	    "a{color:#6aa4ff;text-decoration:none;font-weight:600}"
+	    "a:hover{text-decoration:underline}"
+	    "</style></head><body><main class=\"wrap\">"
+	    "<img class=\"logo\" src=\"/images/icon-white.svg\" alt=\"Vault\">";
+	(void)hw_buf_append(&h, k_head, sizeof(k_head) - 1);
+
+	if (!valid) {
+		static const char k_inv[] =
+		    "<h1>Invite unavailable</h1>"
+		    "<div class=\"card\">"
+		    "<p class=\"msg\">This registration link is invalid, expired, or has already been used.</p>"
+		    "<a href=\"/\">Return to log in</a>"
+		    "</div></main></body></html>";
+		(void)hw_buf_append(&h, k_inv, sizeof(k_inv) - 1);
+		resp->status = 404;
+		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+		vault_add_hdr(resp, "Cache-Control: no-store");
+		int rc = hw_app_http_resp_set_body(resp, strcmp(req->method, "HEAD") == 0 ? "" : (const char *)hw_buf_head(&h),
+		                                   strcmp(req->method, "HEAD") == 0 ? 0 : hw_buf_avail(&h));
+		hw_buf_free(&h);
+		return rc == 0 ? 1 : -1;
+	}
+
+	static const char k_form_a[] =
+	    "<h1>Create account</h1>"
+	    "<div class=\"card\">"
+	    "<div id=\"err\" class=\"err\" role=\"alert\"></div>"
+	    "<form id=\"f\">"
+	    "<div class=\"field\"><label for=\"email\">Email address <span class=\"req\">(required)</span></label>"
+	    "<input id=\"email\" name=\"email\" type=\"email\" required autocomplete=\"email\" autofocus value=\"";
+	static const char k_form_b[] = "\"></div>"
+	                               "<div class=\"field\"><label for=\"name\">Name</label>"
+	                               "<input id=\"name\" name=\"name\" type=\"text\" autocomplete=\"name\" value=\"";
+	static const char k_form_c[] =
+	    "\"></div>"
+	    "<button id=\"btn\" type=\"submit\">Continue</button>"
+	    "</form></div>"
+	    "<div class=\"foot\">Already have an account? <a href=\"/#/login\">Log in</a></div>"
+	    "</main>"
+	    "<script>"
+	    "document.getElementById('f').addEventListener('submit',async function(e){"
+	    "e.preventDefault();"
+	    "var err=document.getElementById('err'),btn=document.getElementById('btn');"
+	    "err.style.display='none';btn.disabled=true;"
+	    "var email=document.getElementById('email').value.trim();"
+	    "var name=document.getElementById('name').value.trim();"
+	    "try{"
+	    "var r=await fetch('/identity/accounts/register/send-verification-email',{"
+	    "method:'POST',credentials:'same-origin',"
+	    "headers:{'Content-Type':'application/json'},"
+	    "body:JSON.stringify({email:email,name:name,receiveMarketingEmails:false})});"
+	    "var d=await r.json().catch(function(){return null;});"
+	    "if(!r.ok||typeof d!=='string'||!d){"
+	    "err.textContent=(d&&d.message)?d.message:'Unable to continue registration.';"
+	    "err.style.display='block';btn.disabled=false;return;}"
+	    "window.location.href='/#/finish-signup?token='+encodeURIComponent(d)+'&email='+encodeURIComponent(email);"
+	    "}catch(ex){err.textContent='Network error. Please try again.';err.style.display='block';btn.disabled=false;}"
+	    "});"
+	    "</script></body></html>";
+
+	(void)hw_buf_append(&h, k_form_a, sizeof(k_form_a) - 1);
+	html_escape_append(&h, prefill_email);
+	(void)hw_buf_append(&h, k_form_b, sizeof(k_form_b) - 1);
+	html_escape_append(&h, prefill_name);
+	(void)hw_buf_append(&h, k_form_c, sizeof(k_form_c) - 1);
+
+	char cookie_hdr[256];
+	snprintf(cookie_hdr, sizeof(cookie_hdr),
+	         "Set-Cookie: hw_vault_invite=%s; Path=/; HttpOnly; %sSameSite=Lax; Max-Age=3600", code,
+	         is_https ? "Secure; " : "");
+	vault_add_hdr(resp, cookie_hdr);
+	vault_add_hdr(resp, "Cache-Control: private, no-store");
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	int rc = hw_app_http_resp_set_body(resp, strcmp(req->method, "HEAD") == 0 ? "" : (const char *)hw_buf_head(&h),
+	                                   strcmp(req->method, "HEAD") == 0 ? 0 : hw_buf_avail(&h));
+	hw_buf_free(&h);
+	return rc == 0 ? 1 : -1;
+}
+
+int hw_vault_invite_cli(int argc, char **argv);
+
+int hw_vault_invite_cli(int argc, char **argv) {
+	const char *data_dir = "/var/lib/vaultwarden/data";
+	const char *prefill_name = "";
+	const char *prefill_email = "";
+	const char *origin = "https://v.eli.gift";
+	int max_uses = 1;
+	int ttl_hours = 168; // 7 days default
+
+	int i = 1;
+	if (i < argc && argv[i][0] != '-') {
+		data_dir = argv[i++];
+	}
+	for (; i < argc; i++) {
+		if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+			prefill_name = argv[++i];
+		} else if (strcmp(argv[i], "--email") == 0 && i + 1 < argc) {
+			prefill_email = argv[++i];
+		} else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) {
+			origin = argv[++i];
+		} else if (strcmp(argv[i], "--uses") == 0 && i + 1 < argc) {
+			max_uses = atoi(argv[++i]);
+			if (max_uses < 1) max_uses = 1;
+		} else if (strcmp(argv[i], "--ttl-hours") == 0 && i + 1 < argc) {
+			ttl_hours = atoi(argv[++i]);
+			if (ttl_hours < 0) ttl_hours = 0;
+		} else {
+			fprintf(stderr,
+			        "usage: holywisp vault-invite [data_dir] [--name NAME] [--email EMAIL] [--uses N] [--ttl-hours H] "
+			        "[--origin URL]\n");
+			return 2;
+		}
+	}
+
+	vault_state st;
+	memset(&st, 0, sizeof(st));
+	snprintf(st.data_dir, sizeof(st.data_dir), "%s", data_dir);
+	snprintf(st.db_path, sizeof(st.db_path), "%s/db.sqlite3", st.data_dir);
+	char err[256] = {0};
+	if (vault_db_open(&st, err, sizeof(err)) != 0 || vault_db_init_schema(&st, err, sizeof(err)) != 0) {
+		fprintf(stderr, "holywisp vault-invite: %s\n", err[0] ? err : "failed to open vault database");
+		vault_db_close(&st);
+		return 1;
+	}
+
+	uint8_t rnd[18];
+	if (vault_random_bytes(rnd, sizeof(rnd)) != 0) {
+		fprintf(stderr, "holywisp vault-invite: random bytes failed\n");
+		vault_db_close(&st);
+		return 1;
+	}
+	char code[48] = {0};
+	(void)vault_b64url_encode(rnd, sizeof(rnd), code, sizeof(code));
+	char now_sql[32];
+	vault_now_sqlite(now_sql);
+	int64_t exp = ttl_hours > 0 ? ((int64_t)time(NULL) + (int64_t)ttl_hours * 3600) : 0;
+
+	int saved = 0;
+	sqlite3_stmt *stmt = NULL;
+	const char *sql =
+	    "INSERT INTO hw_vault_invites (code, prefill_name, prefill_email, max_uses, uses, expires_at, created_at) "
+	    "VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)";
+	if (st.sql.prepare_v2(st.db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st.sql.bind_text(stmt, 1, code, -1, HW_SQLITE_TRANSIENT);
+		st.sql.bind_text(stmt, 2, prefill_name, -1, HW_SQLITE_TRANSIENT);
+		st.sql.bind_text(stmt, 3, prefill_email, -1, HW_SQLITE_TRANSIENT);
+		st.sql.bind_int(stmt, 4, max_uses);
+		st.sql.bind_int64(stmt, 5, exp);
+		st.sql.bind_text(stmt, 6, now_sql, -1, HW_SQLITE_TRANSIENT);
+		if (st.sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
+		st.sql.finalize(stmt);
+	}
+	vault_db_close(&st);
+	if (!saved) {
+		fprintf(stderr, "holywisp vault-invite: failed to insert invite\n");
+		return 1;
+	}
+
+	size_t olen = strlen(origin);
+	while (olen > 0 && origin[olen - 1] == '/') olen--;
+	printf("CODE=%s\nURL=%.*s/invite/%s\n", code, (int)olen, origin, code);
+	return 0;
+}
+
 static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
 
 	if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/css/vaultwarden.css") == 0) {
 		atomic_fetch_add(&st->requests, 1);
-		return vault_handle_css(st, resp);
+		return vault_handle_css(st, req, resp);
+	}
+
+	if (strncmp(req->path, "/invite/", 8) == 0) {
+		atomic_fetch_add(&st->requests, 1);
+		return vault_invite_handle_http(st, req, resp);
 	}
 
 	if (strcmp(req->method, "OPTIONS") == 0) {
@@ -1850,8 +2221,8 @@ static const hw_app_module g_vault_mod = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "vault",
     .default_mounts = {"/identity", "/api", "/notifications", "/alive", "/sends", "/css/vaultwarden.css", "/icons",
-                       "/attachments"},
-    .default_mount_count = 8,
+                       "/attachments", "/invite"},
+    .default_mount_count = 9,
     .init = vault_init,
     .on_http = vault_on_http,
     .on_ws = vault_on_ws,

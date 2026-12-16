@@ -331,6 +331,16 @@ int vault_db_init_schema(vault_state *st, char *err, size_t err_cap) {
 	    "PRIMARY KEY (user_uuid, slot_id)"
 	    ");",
 
+	    "CREATE TABLE IF NOT EXISTS hw_vault_invites ("
+	    "code TEXT NOT NULL PRIMARY KEY,"
+	    "prefill_name TEXT NOT NULL DEFAULT '',"
+	    "prefill_email TEXT NOT NULL DEFAULT '',"
+	    "max_uses INTEGER NOT NULL DEFAULT 1,"
+	    "uses INTEGER NOT NULL DEFAULT 0,"
+	    "expires_at INTEGER NOT NULL DEFAULT 0,"
+	    "created_at TEXT NOT NULL"
+	    ");",
+
 	    "CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));",
 	    "CREATE INDEX IF NOT EXISTS idx_devices_refresh_token ON devices(refresh_token);",
 	    "CREATE INDEX IF NOT EXISTS idx_ciphers_user_uuid ON ciphers(user_uuid);",
