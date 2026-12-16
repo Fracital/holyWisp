@@ -635,15 +635,14 @@ const hw_site *hw_site_match_explicit_host(const hw_site_table *t, const char *h
 	char norm[256];
 	if (hw_hostname_normalize(norm, sizeof(norm), host, host_len) != 0) return NULL;
 	size_t nlen = strlen(norm);
-	const hw_site *wild_match = NULL;
+	// Match exact hostnames only (rank == 2); never hijack arbitrary wildcard subdomains
+	// (*.fracit.al, *.wisp.baby) that may be hosted externally (e.g. Cloudflare Pages).
 	for (int i = 0; i < t->count; i++) {
 		const hw_site *s = &t->sites[i];
 		if (s->catch_all) continue;
-		int rank = site_host_match_rank(&s->hosts, norm, nlen);
-		if (rank == 2) return s;
-		if (rank == 1 && !wild_match) wild_match = s;
+		if (site_host_match_rank(&s->hosts, norm, nlen) == 2) return s;
 	}
-	return wild_match;
+	return NULL;
 }
 
 int hw_site_glob_match(const char *pattern, const char *str) {

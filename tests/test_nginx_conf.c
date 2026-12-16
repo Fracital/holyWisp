@@ -588,7 +588,7 @@ static void test_krunk_7_vhosts_and_edge_headers(void) {
 	hw_nginx_config *cfg = hw_nginx_config_load_file("deploy/etc/holywisp/sites-available/krunk.io.conf", err,
 	                                                 sizeof(err));
 	CHECK(cfg != NULL, "krunk.io.conf parsed: %s", err);
-	CHECK_EQ(cfg->server_count, 7);
+	CHECK_EQ(cfg->server_count, 6);
 	CHECK(cfg->upstreams != NULL && cfg->upstreams->count >= 4, "krunk upstreams loaded");
 
 	// 1. krunk.io has COOP/COEP enabled
@@ -620,17 +620,9 @@ static void test_krunk_7_vhosts_and_edge_headers(void) {
 	CHECK(hw_nginx_match_location(s_play, "/rtc") == NULL, "legacy /rtc route retired");
 	CHECK(hw_nginx_match_location(s_play, "/native") == NULL, "legacy /native route retired");
 
-	// 5. assets.krunk.io has CORS * and CORP cross-origin
-	const hw_nginx_server *s_assets = hw_nginx_match_server(cfg, "assets.krunk.io", 443);
-	CHECK(s_assets != NULL, "assets.krunk.io matched");
-	int has_corp = 0;
-	for (int i = 0; i < s_assets->add_header_count; i++) {
-		if (strcasecmp(s_assets->add_headers[i].name, "Cross-Origin-Resource-Policy") == 0 &&
-		    strcmp(s_assets->add_headers[i].value, "cross-origin") == 0) {
-			has_corp = 1;
-		}
-	}
-	CHECK_EQ(has_corp, 1);
+	// 5. assets.krunk.io is hosted on Cloudflare Pages (not edge)
+	CHECK(hw_site_match_explicit_host(cfg->sites, "assets.krunk.io", 15) == NULL,
+	      "assets.krunk.io not explicitly served by edge");
 
 	// 6. dl.krunk.io (no COEP)
 	const hw_nginx_server *s_dl = hw_nginx_match_server(cfg, "dl.krunk.io", 443);
@@ -789,8 +781,8 @@ static void test_oneline_site_and_framework_autodetect(void) {
 	CHECK(scfg != NULL, "snootyrecords.conf parsed: %s", err);
 	CHECK_EQ(scfg->server_count, 1);
 	CHECK(scfg->sites != NULL && scfg->sites->count == 1, "snootyrecords site compiled");
-	const hw_site *sn = hw_site_match_host(scfg->sites, "snootyrecords.com");
-	CHECK(sn != NULL, "snootyrecords.com matched");
+	const hw_site *sn = hw_site_match_host(scfg->sites, "snootyrecords.fracit.al");
+	CHECK(sn != NULL, "snootyrecords.fracit.al matched");
 	CHECK_STR(sn->git_sync_url, "https://github.com/Fracital/snootyrecords");
 	CHECK_STR(sn->git_sync_branch, "main");
 	CHECK_STR(sn->git_sync_secret, "test-ci-secret-123");

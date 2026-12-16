@@ -1485,11 +1485,11 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;
 	}
-	// Tier 1 (zero DNS, instant): if host matches any explicit (non-catch-all) vhost served by
-	// this holyWisp instance and port matches an active HTTP/HTTPS listener port owned by this
-	// instance, short-circuit to 127.0.0.1:<port> directly, bypassing WARP, DNS, upstream proxy,
-	// and NAT hairpin.
-	if (type == HW_STREAM_TCP && c->w->sites &&
+	// Tier 1 (pre-DNS local-only fallback): when no edge self-IPs are configured, exact
+	// (non-wildcard, non-catch-all) vhosts short-circuit to 127.0.0.1:<port>. When self_addrs
+	// ARE configured (production edge), defer to Tier 2 (post-DNS self-IP verification) so
+	// externally-hosted or Cloudflare-proxied hostnames are never hijacked to loopback.
+	if (type == HW_STREAM_TCP && c->w->sites && srv->self_addr_count == 0 &&
 	    ((cfg->http_port != 0 && port == cfg->http_port) || (cfg->https_port != 0 && port == cfg->https_port)) &&
 	    hw_site_match_explicit_host(c->w->sites, host, host_len) != NULL) {
 		struct sockaddr_storage ss;
