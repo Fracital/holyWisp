@@ -7,6 +7,7 @@
 #include "holywisp/ecc.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/smap.h"
 #include "holywisp/sys.h"
 
 #include <ctype.h>
@@ -530,20 +531,24 @@ static int redis_handshake(int fd, hw_buf *rx, const hw_redis_config *cfg) {
 		argv[argc++] = cfg->password;
 		if (hw_resp_encode_cmd(&tx, argc, argv, NULL) != 0 ||
 		    send_all_timeout(fd, hw_buf_head(&tx), hw_buf_avail(&tx), io_ms) != 0) {
+			hw_memzero(tx.data, tx.cap);
 			hw_buf_free(&tx);
 			return -1;
 		}
 		hw_resp_value rep;
 		if (recv_one_resp(fd, rx, io_ms, &rep) != 0) {
+			hw_memzero(tx.data, tx.cap);
 			hw_buf_free(&tx);
 			return -1;
 		}
 		int ok = (rep.type != HW_RESP_ERROR);
 		hw_resp_value_free(&rep);
 		if (!ok) {
+			hw_memzero(tx.data, tx.cap);
 			hw_buf_free(&tx);
 			return -1;
 		}
+		hw_memzero(tx.data, tx.cap);
 		hw_buf_clear(&tx);
 	}
 
@@ -578,6 +583,8 @@ static void redis_close_locked(hw_redis *r) {
 		close(r->fd);
 		r->fd = -1;
 	}
+	hw_memzero(r->rx.data, r->rx.cap);
+	hw_memzero(r->tx.data, r->tx.cap);
 	hw_buf_clear(&r->rx);
 	hw_buf_clear(&r->tx);
 }
@@ -619,6 +626,8 @@ hw_redis *hw_redis_new(const hw_redis_config *cfg) {
 	if (!r) return NULL;
 	r->cfg = *cfg;
 	if (r->cfg.url[0] && hw_redis_parse_url(r->cfg.url, &r->cfg) != 0) {
+		hw_memzero(r->cfg.password, sizeof(r->cfg.password));
+		hw_memzero(r->cfg.url, sizeof(r->cfg.url));
 		free(r);
 		return NULL;
 	}
@@ -638,9 +647,13 @@ void hw_redis_free(hw_redis *r) {
 	pthread_mutex_lock(&r->mu);
 	redis_close_locked(r);
 	pthread_mutex_unlock(&r->mu);
+	hw_memzero(r->rx.data, r->rx.cap);
+	hw_memzero(r->tx.data, r->tx.cap);
 	hw_buf_free(&r->rx);
 	hw_buf_free(&r->tx);
 	pthread_mutex_destroy(&r->mu);
+	hw_memzero(r->cfg.password, sizeof(r->cfg.password));
+	hw_memzero(r->cfg.url, sizeof(r->cfg.url));
 	free(r);
 }
 
@@ -948,6 +961,8 @@ static void *redis_sub_thread(void *arg) {
 			if (pr == 0) continue;
 			if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
 			if (pfds[0].revents & POLLIN) {
+				// Cap pub/sub RX buffer at 2 MiB (matching recv_one_resp) and reconnect on overflow.
+				if (hw_buf_avail(&rx) >= (2U * 1024U * 1024U)) break;
 				if (hw_buf_reserve(&rx, 4096) != 0) break;
 				ssize_t r = hw_sys_recv(fd, hw_buf_tail(&rx), hw_buf_room(&rx), 0);
 				if (r > 0) {
@@ -960,6 +975,8 @@ static void *redis_sub_thread(void *arg) {
 		close(fd);
 	}
 
+	hw_memzero(rx.data, rx.cap);
+	hw_memzero(tx.data, tx.cap);
 	hw_buf_free(&rx);
 	hw_buf_free(&tx);
 	hw_sys_thread_end(tstack);
@@ -972,6 +989,8 @@ hw_redis_sub *hw_redis_sub_start(const hw_redis_config *cfg, const char *channel
 	if (!sub) return NULL;
 	sub->cfg = *cfg;
 	if (sub->cfg.url[0] && hw_redis_parse_url(sub->cfg.url, &sub->cfg) != 0) {
+		hw_memzero(sub->cfg.password, sizeof(sub->cfg.password));
+		hw_memzero(sub->cfg.url, sizeof(sub->cfg.url));
 		free(sub);
 		return NULL;
 	}
@@ -983,6 +1002,8 @@ hw_redis_sub *hw_redis_sub_start(const hw_redis_config *cfg, const char *channel
 	sub->cb = cb;
 	sub->ud = ud;
 	if (pipe(sub->wake_fds) != 0) {
+		hw_memzero(sub->cfg.password, sizeof(sub->cfg.password));
+		hw_memzero(sub->cfg.url, sizeof(sub->cfg.url));
 		free(sub);
 		return NULL;
 	}
@@ -993,6 +1014,8 @@ hw_redis_sub *hw_redis_sub_start(const hw_redis_config *cfg, const char *channel
 	if (pthread_create(&sub->th, NULL, redis_sub_thread, sub) != 0) {
 		close(sub->wake_fds[0]);
 		close(sub->wake_fds[1]);
+		hw_memzero(sub->cfg.password, sizeof(sub->cfg.password));
+		hw_memzero(sub->cfg.url, sizeof(sub->cfg.url));
 		free(sub);
 		return NULL;
 	}
@@ -1009,6 +1032,8 @@ void hw_redis_sub_stop(hw_redis_sub *sub) {
 	if (sub->started) pthread_join(sub->th, NULL);
 	close(sub->wake_fds[0]);
 	close(sub->wake_fds[1]);
+	hw_memzero(sub->cfg.password, sizeof(sub->cfg.password));
+	hw_memzero(sub->cfg.url, sizeof(sub->cfg.url));
 	free(sub);
 }
 
@@ -1022,7 +1047,7 @@ void hw_cached_cert_unref(hw_cached_cert *cert) {
 	if (!cert) return;
 	if (atomic_fetch_sub_explicit(&cert->refs, 1, memory_order_acq_rel) == 1) {
 		for (size_t i = 0; i < cert->chain_len; i++) hw_der_free(&cert->chain[i]);
-		memset(cert->priv_key, 0, sizeof(cert->priv_key));
+		hw_memzero(cert->priv_key, sizeof(cert->priv_key));
 		free(cert);
 	}
 }
@@ -1135,6 +1160,7 @@ hw_cached_cert *hw_cert_parse_blob(const char *blob, size_t len) {
 
 		hw_cached_cert *cc = NULL;
 		if (cert_pem && key_pem) cc = parse_pem_pair(cert_pem, cert_len, key_pem, key_len);
+		hw_memzero(key_pem, key_len);
 		free(cert_pem);
 		free(key_pem);
 		return cc;
@@ -1177,12 +1203,7 @@ struct hw_cert_cache {
 };
 
 static uint64_t fnv1a_str(const char *s) {
-	uint64_t h = 14695981039346656037ULL;
-	for (; *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 1099511628211ULL;
-	}
-	return h;
+	return hw_hash_bytes(s, strlen(s));
 }
 
 // Strict RFC 1035/6066 DNS hostname normalization: prevents Redis keyspace injection via ':', '*',
@@ -1330,6 +1351,8 @@ hw_cert_cache *hw_cert_cache_new(const hw_cert_cache_config *cfg) {
 
 	c->redis = hw_redis_new(&c->cfg.redis);
 	if (!c->redis) {
+		hw_memzero(c->cfg.redis.password, sizeof(c->cfg.redis.password));
+		hw_memzero(c->cfg.redis.url, sizeof(c->cfg.redis.url));
 		free(c);
 		return NULL;
 	}
@@ -1337,6 +1360,8 @@ hw_cert_cache *hw_cert_cache_new(const hw_cert_cache_config *cfg) {
 	c->buckets = calloc(c->bucket_count, sizeof(*c->buckets));
 	if (!c->buckets) {
 		hw_redis_free(c->redis);
+		hw_memzero(c->cfg.redis.password, sizeof(c->cfg.redis.password));
+		hw_memzero(c->cfg.redis.url, sizeof(c->cfg.redis.url));
 		free(c);
 		return NULL;
 	}
@@ -1357,6 +1382,8 @@ void hw_cert_cache_free(hw_cert_cache *c) {
 	pthread_mutex_destroy(&c->mu);
 	free(c->buckets);
 	hw_redis_free(c->redis);
+	hw_memzero(c->cfg.redis.password, sizeof(c->cfg.redis.password));
+	hw_memzero(c->cfg.redis.url, sizeof(c->cfg.redis.url));
 	free(c);
 }
 
@@ -1386,6 +1413,7 @@ static int fetch_cert_from_redis(hw_cert_cache *c, const char *sni, hw_cached_ce
 		if (rc < 0) return -1;
 		if (rc == 0) continue;
 		hw_cached_cert *cc = hw_cert_parse_blob(val, vlen);
+		hw_memzero(val, vlen);
 		free(val);
 		if (cc) {
 			*out = cc;

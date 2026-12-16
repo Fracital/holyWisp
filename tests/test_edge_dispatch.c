@@ -305,6 +305,7 @@ static void test_http80_redirects_and_acme_forwards(void) {
 	CHECK_EQ(out_len, strlen(out));
 	CHECK_STR(out, "HTTP/1.1 301 Moved Permanently\r\n"
 	               "Location: https://wisp.baby/speed?q=1\r\n"
+	               "X-Content-Type-Options: nosniff\r\n"
 	               "Content-Length: 0\r\n"
 	               "Connection: close\r\n"
 	               "\r\n");
@@ -313,6 +314,7 @@ static void test_http80_redirects_and_acme_forwards(void) {
 	CHECK_EQ(hw_edge_handle_http80(&disp, "DIVIDE.ELI.GIFT", "/", "/#v1:0:18", out, sizeof(out), &out_len), 1);
 	CHECK_STR(out, "HTTP/1.1 301 Moved Permanently\r\n"
 	               "Location: https://divide.eli.gift:8006/#v1:0:18\r\n"
+	               "X-Content-Type-Options: nosniff\r\n"
 	               "Content-Length: 0\r\n"
 	               "Connection: close\r\n"
 	               "\r\n");
@@ -331,9 +333,31 @@ static void test_http80_redirects_and_acme_forwards(void) {
 	         1);
 	CHECK(strstr(out, "HTTP/1.1 404 Not Found\r\n") == out, "missing acme token 404");
 
-	// CR/LF header injection in host or req_uri must be rejected.
+	// CR/LF header injection, open redirects, control chars, and invalid Host chars must be rejected.
 	CHECK_EQ(hw_edge_handle_http80(&disp, "evil.com\r\nX-Inject: 1", "/", "/", out, sizeof(out), &out_len), -1);
 	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby", "/", "/\r\nSet-Cookie: pwn=1", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby", "//evil.com", "//evil.com", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby", "/\\evil.com", "/\\evil.com", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(
+	    hw_edge_handle_http80(&disp, "wisp.baby", "http://evil.com", "http://evil.com", out, sizeof(out), &out_len),
+	    -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby", "/", "/bad\x7furi", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "evil.com@wisp.baby", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby/evil", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby?q=1", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby#frag", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby:99999", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby:0", "/", "/", out, sizeof(out), &out_len), -1);
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby:abc", "/", "/", out, sizeof(out), &out_len), -1);
+	// Bracketed IPv6 host with valid port is accepted.
+	CHECK_EQ(hw_edge_handle_http80(&disp, "[::1]:80", "/", "/", out, sizeof(out), &out_len), 1);
+	CHECK(strstr(out, "Location: https://[::1]/\r\n") != NULL, "ipv6 redirect");
+	// ACME traversal token returns 404 with nosniff.
+	CHECK_EQ(hw_edge_handle_http80(&disp, "wisp.baby", "/.well-known/acme-challenge/..%2fetc",
+	                               "/.well-known/acme-challenge/..%2fetc", out, sizeof(out), &out_len),
+	         1);
+	CHECK(strstr(out, "HTTP/1.1 404 Not Found\r\n") == out, "bad acme token 404");
+	CHECK(strstr(out, "X-Content-Type-Options: nosniff\r\n") != NULL, "404 nosniff");
 }
 
 static void test_http80_acme_redis_lookup(void) {
@@ -361,6 +385,7 @@ static void test_http80_acme_redis_lookup(void) {
 	CHECK_EQ(out_len, strlen(out));
 	CHECK_STR(out, "HTTP/1.1 200 OK\r\n"
 	               "Content-Type: text/plain\r\n"
+	               "X-Content-Type-Options: nosniff\r\n"
 	               "Content-Length: 30\r\n"
 	               "Connection: close\r\n"
 	               "\r\n"
@@ -416,6 +441,16 @@ static void test_byod_resolution_and_fallback(void) {
 
 	// Unregistered domain falls back to "fracital".
 	CHECK_EQ(hw_edge_resolve_byod(&disp, "totally-new-domain.org", site, sizeof(site)), 0);
+	CHECK_STR(site, "fracital");
+
+	// Invalid :port suffixes are rejected and fall back to default site instead of matching abstract.edu.
+	CHECK_EQ(hw_edge_resolve_byod(&disp, "abstract.edu:0", site, sizeof(site)), 0);
+	CHECK_STR(site, "fracital");
+	CHECK_EQ(hw_edge_resolve_byod(&disp, "abstract.edu:65536", site, sizeof(site)), 0);
+	CHECK_STR(site, "fracital");
+	CHECK_EQ(hw_edge_resolve_byod(&disp, "abstract.edu:abc", site, sizeof(site)), 0);
+	CHECK_STR(site, "fracital");
+	CHECK_EQ(hw_edge_resolve_byod(&disp, "abstract.edu:", site, sizeof(site)), 0);
 	CHECK_STR(site, "fracital");
 
 	hw_byod_router_free(byod);
@@ -507,6 +542,38 @@ static void test_hdr_norm_and_cdn_cache_roundtrip(void) {
 	                                  out, sizeof(out), &out_len),
 	         0);
 	CHECK_EQ(hw_edge_lookup_cache(&disp, &k_404, out, sizeof(out), &out_len), 0);
+
+	// Vary: * and Vary on unsupported headers (e.g. Cookie, User-Agent) must not be cached.
+	hw_cdn_key k_vstar = {"wisp.baby", "/vary-star", "identity", NULL};
+	CHECK_EQ(hw_edge_prepare_response(&disp, &k_vstar, 200, "Vary: *\r\nCache-Control: public, max-age=60\r\n",
+	                                  (const uint8_t *)"v", 1, out, sizeof(out), &out_len),
+	         0);
+	CHECK_EQ(hw_edge_lookup_cache(&disp, &k_vstar, out, sizeof(out), &out_len), 0);
+
+	hw_cdn_key k_vcookie = {"wisp.baby", "/vary-cookie", "identity", NULL};
+	CHECK_EQ(hw_edge_prepare_response(&disp, &k_vcookie, 200,
+	                                  "Vary: Accept-Encoding, Cookie\r\nCache-Control: public, max-age=60\r\n",
+	                                  (const uint8_t *)"v", 1, out, sizeof(out), &out_len),
+	         0);
+	CHECK_EQ(hw_edge_lookup_cache(&disp, &k_vcookie, out, sizeof(out), &out_len), 0);
+
+	// Surrogate-Key, Cache-Tag, and X-Tags are stripped from client responses but still indexed for purge.
+	hw_cdn_key k_tags = {"wisp.baby", "/tagged", "identity", NULL};
+	CHECK_EQ(hw_edge_prepare_response(&disp, &k_tags, 200,
+	                                  "Content-Type: text/plain\r\n"
+	                                  "Cache-Control: public, max-age=60\r\n"
+	                                  "Surrogate-Key: secret-tag\r\n"
+	                                  "Cache-Tag: internal-ct\r\n"
+	                                  "X-Tags: internal-xt\r\n",
+	                                  (const uint8_t *)"tagged", 6, out, sizeof(out), &out_len),
+	         0);
+	out[out_len] = '\0';
+	CHECK(strstr((const char *)out, "Surrogate-Key") == NULL, "Surrogate-Key stripped");
+	CHECK(strstr((const char *)out, "Cache-Tag") == NULL, "Cache-Tag stripped");
+	CHECK(strstr((const char *)out, "X-Tags") == NULL, "X-Tags stripped");
+	CHECK_EQ(hw_edge_lookup_cache(&disp, &k_tags, out, sizeof(out), &out_len), 1);
+	CHECK_EQ(hw_cdn_cache_purge_tag(cdn, "secret-tag"), 1);
+	CHECK_EQ(hw_edge_lookup_cache(&disp, &k_tags, out, sizeof(out), &out_len), 0);
 
 	hw_cdn_cache_free(cdn);
 }

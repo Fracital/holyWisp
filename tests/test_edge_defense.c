@@ -1,8 +1,21 @@
+#include "holywisp/smap.h"
+
 #include "server/asset_cache.h"
 #include "server/dos_shield.h"
+#include "server/edge_dispatch.h"
+#include "server/tls_edge_bridge.h"
+#include "server/tls_tcp.h"
 #include "test.h"
 
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 static void test_asset_cache_l1_and_l2(void) {
 	hw_asset_cache *c = hw_asset_cache_new(8192, 5000);
@@ -119,8 +132,178 @@ static void test_dos_shield(void) {
 	hw_dos_shield_free(d);
 }
 
+static void test_keyed_siphash_bytes(void) {
+	uint64_t h1 = hw_hash_bytes("203.0.113.42", 12);
+	uint64_t h2 = hw_hash_bytes("203.0.113.42", 12);
+	uint64_t h3 = hw_hash_bytes("203.0.113.43", 12);
+	uint64_t he = hw_hash_bytes("", 0);
+	CHECK_EQ(h1, h2);
+	CHECK(h1 != h3, "distinct inputs hash differently");
+	CHECK(he != h1, "empty input hashes differently");
+}
+
+#if defined(__linux__) && defined(HW_HAVE_OPENSSL)
+typedef struct mock_backend {
+	int listen_fd;
+	uint16_t port;
+	pthread_t thr;
+	char req_buf[4096];
+	size_t req_len;
+	const char *reply;
+} mock_backend;
+
+static void *mock_backend_thr(void *arg) {
+	mock_backend *mb = (mock_backend *)arg;
+	struct pollfd pfd = {.fd = mb->listen_fd, .events = POLLIN};
+	if (poll(&pfd, 1, 3000) <= 0) return NULL;
+	int cfd = accept(mb->listen_fd, NULL, NULL);
+	if (cfd < 0) return NULL;
+	struct pollfd cpfd = {.fd = cfd, .events = POLLIN};
+	while (mb->req_len < sizeof(mb->req_buf) - 1) {
+		if (poll(&cpfd, 1, 1000) <= 0) break;
+		ssize_t n = recv(cfd, mb->req_buf + mb->req_len, sizeof(mb->req_buf) - 1 - mb->req_len, 0);
+		if (n <= 0) break;
+		mb->req_len += (size_t)n;
+		mb->req_buf[mb->req_len] = '\0';
+		if (strstr(mb->req_buf, "\r\n\r\n")) break;
+	}
+	const char *rep = mb->reply ? mb->reply : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+	(void)send(cfd, rep, strlen(rep), MSG_NOSIGNAL);
+	close(cfd);
+	return NULL;
+}
+
+static void mock_backend_start(mock_backend *mb, const char *reply) {
+	memset(mb, 0, sizeof(*mb));
+	mb->reply = reply;
+	mb->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(mb->listen_fd >= 0, "backend socket");
+	int one = 1;
+	setsockopt(mb->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(mb->listen_fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(listen(mb->listen_fd, 4), 0);
+	socklen_t sl = sizeof(sin);
+	CHECK_EQ(getsockname(mb->listen_fd, (struct sockaddr *)&sin, &sl), 0);
+	mb->port = ntohs(sin.sin_port);
+	CHECK_EQ(pthread_create(&mb->thr, NULL, mock_backend_thr, mb), 0);
+}
+
+static void mock_backend_stop(mock_backend *mb) {
+	pthread_join(mb->thr, NULL);
+	close(mb->listen_fd);
+}
+
+static int tcp_connect_loopback(uint16_t port) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(port);
+	if (connect(fd, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static size_t tcp_read_all(int fd, char *buf, size_t cap) {
+	size_t off = 0;
+	struct pollfd pfd = {.fd = fd, .events = POLLIN};
+	while (off + 1 < cap) {
+		if (poll(&pfd, 1, 2000) <= 0) break;
+		ssize_t n = recv(fd, buf + off, cap - 1 - off, 0);
+		if (n <= 0) break;
+		off += (size_t)n;
+	}
+	buf[off] = '\0';
+	return off;
+}
+
+static void test_tls_edge_bridge_http80_hardening(void) {
+	mock_backend mb;
+	mock_backend_start(&mb, NULL);
+
+	hw_edge_dispatcher disp;
+	hw_edge_dispatcher_init(&disp);
+
+	hw_tls_edge_bridge_config cfg;
+	memset(&cfg, 0, sizeof(cfg));
+	snprintf(cfg.bind_host, sizeof(cfg.bind_host), "127.0.0.1");
+	cfg.http_port = 0;
+	// Bind an ephemeral HTTP :80 listener by picking a free port first.
+	int probe = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(probe >= 0, "probe socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(probe, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	socklen_t sl = sizeof(sin);
+	CHECK_EQ(getsockname(probe, (struct sockaddr *)&sin, &sl), 0);
+	uint16_t http_port = ntohs(sin.sin_port);
+	close(probe);
+
+	cfg.http_port = http_port;
+	cfg.backend_port = mb.port;
+	cfg.disp = &disp;
+
+	hw_tls_edge_bridge *b = hw_tls_edge_bridge_start(&cfg);
+	CHECK(b != NULL, "bridge start");
+
+	// 1. Open-redirect URI (//evil.com) -> static 400 Bad Request with nosniff.
+	int fd = tcp_connect_loopback(http_port);
+	CHECK(fd >= 0, "connect http80");
+	const char bad_redir[] = "GET //evil.com HTTP/1.1\r\nHost: wisp.baby\r\n\r\n";
+	CHECK_EQ(send(fd, bad_redir, sizeof(bad_redir) - 1, MSG_NOSIGNAL), (ssize_t)(sizeof(bad_redir) - 1));
+	char resp[1024];
+	tcp_read_all(fd, resp, sizeof(resp));
+	close(fd);
+	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request\r\n") == resp, "open redirect yields 400");
+	CHECK(strstr(resp, "X-Content-Type-Options: nosniff\r\n") != NULL, "400 has nosniff");
+	CHECK(strstr(resp, "evil.com") == NULL, "400 does not echo raw input");
+
+	// 2. Bare LF in request line -> static 400 Bad Request.
+	fd = tcp_connect_loopback(http_port);
+	CHECK(fd >= 0, "connect http80 bare lf");
+	const char bare_lf[] = "GET /ok HTTP/1.1\nHost: wisp.baby\r\n\r\n";
+	CHECK_EQ(send(fd, bare_lf, sizeof(bare_lf) - 1, MSG_NOSIGNAL), (ssize_t)(sizeof(bare_lf) - 1));
+	tcp_read_all(fd, resp, sizeof(resp));
+	close(fd);
+	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request\r\n") == resp, "bare LF yields 400");
+
+	// 3. /speedtest/ strips client-supplied X-Real-IP and injects peer IP (127.0.0.1).
+	fd = tcp_connect_loopback(http_port);
+	CHECK(fd >= 0, "connect http80 speedtest");
+	const char st_req[] = "GET /speedtest/range/1 HTTP/1.1\r\n"
+	                      "Host: 1.2.3.4\r\n"
+	                      "X-Real-IP: 9.9.9.9\r\n"
+	                      "\r\n";
+	CHECK_EQ(send(fd, st_req, sizeof(st_req) - 1, MSG_NOSIGNAL), (ssize_t)(sizeof(st_req) - 1));
+	tcp_read_all(fd, resp, sizeof(resp));
+	close(fd);
+	CHECK(strstr(resp, "HTTP/1.1 200 OK\r\n") == resp, "speedtest bridged");
+
+	mock_backend_stop(&mb);
+	CHECK(strstr(mb.req_buf, "X-Real-IP: 9.9.9.9") == NULL, "spoofed X-Real-IP stripped");
+	CHECK(strstr(mb.req_buf, "X-Real-IP: 127.0.0.1\r\n") != NULL, "peer X-Real-IP injected");
+	CHECK(strstr(mb.req_buf, "Host: wisp.baby\r\n") != NULL, "Host rewritten to wisp.baby");
+
+	hw_tls_edge_bridge_stop(b);
+}
+#endif
+
 int main(void) {
 	RUN(test_asset_cache_l1_and_l2);
 	RUN(test_dos_shield);
+	RUN(test_keyed_siphash_bytes);
+#if defined(__linux__) && defined(HW_HAVE_OPENSSL)
+	RUN(test_tls_edge_bridge_http80_hardening);
+#endif
 	return 0;
 }

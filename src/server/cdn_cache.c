@@ -9,6 +9,8 @@
 
 #include "cdn_cache.h"
 
+#include "holywisp/smap.h"
+
 #include <ctype.h>
 #include <limits.h>
 #include <pthread.h>
@@ -85,30 +87,30 @@ static uint64_t cache_now_ms(const hw_cdn_cache *c) {
 	return monotonic_ms();
 }
 
-static uint64_t fnv1a_init(void) {
-	return UINT64_C(14695981039346656037);
+static uint64_t hash_str(const char *s) {
+	return hw_hash_bytes(s, strlen(s));
 }
 
-static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
-	const unsigned char *p = (const unsigned char *)data;
-	for (size_t i = 0; i < len; i++) {
-		h ^= p[i];
-		h *= UINT64_C(1099511628211);
+static uint64_t hash_lower_str(const char *s) {
+	size_t n = strlen(s);
+	if (n <= 256) {
+		char tmp[256];
+		for (size_t i = 0; i < n; i++) {
+			unsigned char ch = (unsigned char)s[i];
+			if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+			tmp[i] = (char)ch;
+		}
+		return hw_hash_bytes(tmp, n);
 	}
-	return h;
-}
-
-static uint64_t fnv1a_str(const char *s) {
-	return fnv1a_bytes(fnv1a_init(), s, strlen(s));
-}
-
-static uint64_t fnv1a_lower_str(uint64_t h, const char *s) {
-	for (; *s; s++) {
-		unsigned char ch = (unsigned char)*s;
+	char *tmp = malloc(n);
+	if (!tmp) return hw_hash_bytes(s, n);
+	for (size_t i = 0; i < n; i++) {
+		unsigned char ch = (unsigned char)s[i];
 		if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
-		h ^= ch;
-		h *= UINT64_C(1099511628211);
+		tmp[i] = (char)ch;
 	}
+	uint64_t h = hw_hash_bytes(tmp, n);
+	free(tmp);
 	return h;
 }
 
@@ -159,16 +161,13 @@ static void normalize_encoding(const char *enc, char out[16]) {
 }
 
 static uint64_t key_hash(const char *host, const char *path, const char *encoding, const char *origin) {
-	static const unsigned char sep = 0xff;
-	uint64_t h = fnv1a_init();
-	h = fnv1a_lower_str(h, host);
-	h = fnv1a_bytes(h, &sep, 1);
-	h = fnv1a_bytes(h, path, strlen(path));
-	h = fnv1a_bytes(h, &sep, 1);
-	h = fnv1a_lower_str(h, encoding);
-	h = fnv1a_bytes(h, &sep, 1);
-	h = fnv1a_bytes(h, origin, strlen(origin));
-	return h;
+	uint64_t parts[4] = {
+	    hash_lower_str(host),
+	    hash_str(path),
+	    hash_lower_str(encoding),
+	    hash_str(origin),
+	};
+	return hw_hash_bytes(parts, sizeof(parts));
 }
 
 static int slot_matches_key(const cdn_slot *s, const char *host, const char *path, const char *encoding,
@@ -231,7 +230,7 @@ static cdn_tag_bucket *tag_bucket_find(hw_cdn_cache *c, const char *tag, uint64_
 }
 
 static cdn_tag_bucket *tag_bucket_get_or_create(hw_cdn_cache *c, const char *tag) {
-	uint64_t h = fnv1a_str(tag);
+	uint64_t h = hash_str(tag);
 	cdn_tag_bucket *b = tag_bucket_find(c, tag, h);
 	if (b) return b;
 	b = calloc(1, sizeof(*b));
@@ -530,7 +529,7 @@ hw_cdn_entry *hw_cdn_cache_get(hw_cdn_cache *c, const hw_cdn_key *key, enum hw_c
 
 	uint64_t now = cache_now_ms(c);
 	hw_cdn_entry *e = s->entry;
-	if (e->expires_ms == 0 || now < e->expires_ms) {
+	if (e->expires_ms > 0 && now < e->expires_ms) {
 		lru_unlink(c, s);
 		lru_push_front(c, s);
 		hw_cdn_entry_ref(e);
@@ -621,7 +620,7 @@ size_t hw_cdn_cache_purge_tag(hw_cdn_cache *c, const char *tag) {
 	if (!c || !tag || !*tag) return 0;
 
 	pthread_mutex_lock(&c->lock);
-	uint64_t h = fnv1a_str(tag);
+	uint64_t h = hash_str(tag);
 	cdn_tag_bucket *b = tag_bucket_find(c, tag, h);
 	if (!b) {
 		pthread_mutex_unlock(&c->lock);

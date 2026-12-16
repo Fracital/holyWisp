@@ -90,7 +90,17 @@ int hw_git_validate_url(const char *url) {
 		return 1;
 	}
 	if (strncmp(url, "ssh://", 6) == 0) {
-		if (url[6] == '-' || url[6] == '\0') return 0;
+		const char *auth = url + 6;
+		if (*auth == '\0' || *auth == '-' || *auth == '/') return 0;
+		const char *slash = strchr(auth, '/');
+		size_t auth_len = slash ? (size_t)(slash - auth) : strlen(auth);
+		// Reject '-' at the start of hostname after '@' (CVE-2017-1000117).
+		for (size_t i = 0; i < auth_len; i++) {
+			if (auth[i] == '@') {
+				const char *host = auth + i + 1;
+				if (host >= auth + auth_len || *host == '-') return 0;
+			}
+		}
 		return 1;
 	}
 	if (url[0] == '/') return 1;

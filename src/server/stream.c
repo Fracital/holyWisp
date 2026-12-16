@@ -1325,7 +1325,8 @@ static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, voi
 	// target port is a local HTTP/HTTPS edge listener, short-circuit straight to 127.0.0.1:<port>
 	// instead of hairpinning out through WARP/public NAT.
 	if (s->type == HW_STREAM_TCP && srv->self_addr_count > 0 &&
-	    (s->port == 80 || s->port == 443 || s->port == srv->cfg.http_port || s->port == srv->cfg.https_port)) {
+	    ((srv->cfg.http_port != 0 && s->port == srv->cfg.http_port) ||
+	     (srv->cfg.https_port != 0 && s->port == srv->cfg.https_port))) {
 		int is_self = 0;
 		for (int i = 0; i < res->count && !is_self; i++) {
 			const struct sockaddr *sa = (const struct sockaddr *)&res->addrs[i];
@@ -1475,11 +1476,19 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		begin_dial(s);
 		return;
 	}
+	if (filter_ok(c->w->policy, host, host_len, port) != 0 ||
+	    (cfg->block_adult_hosts.count > 0 && hw_hostlist_blocks(&cfg->block_adult_hosts, host, host_len))) {
+		HW_INFO_LIMITED("filter", "%s: blocked %.*s:%u", c->ip, (int)host_len, host, port);
+		HW_STAT_INC(srv, blocked_filter);
+		conn_send_close(c, id, HW_CLOSE_BLOCKED);
+		return;
+	}
 	// Tier 1 (zero DNS, instant): if host matches any explicit (non-catch-all) vhost served by
-	// this holyWisp instance and port is an edge HTTP/HTTPS listener port, short-circuit to
-	// 127.0.0.1:<port> directly, bypassing WARP, DNS, upstream proxy, and NAT hairpin.
+	// this holyWisp instance and port matches an active HTTP/HTTPS listener port owned by this
+	// instance, short-circuit to 127.0.0.1:<port> directly, bypassing WARP, DNS, upstream proxy,
+	// and NAT hairpin.
 	if (type == HW_STREAM_TCP && c->w->sites &&
-	    (port == 80 || port == 443 || port == cfg->http_port || port == cfg->https_port) &&
+	    ((cfg->http_port != 0 && port == cfg->http_port) || (cfg->https_port != 0 && port == cfg->https_port)) &&
 	    hw_site_match_explicit_host(c->w->sites, host, host_len) != NULL) {
 		struct sockaddr_storage ss;
 		socklen_t sl = 0;
@@ -1498,13 +1507,6 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	if (type == HW_STREAM_UDP && srv->proxy.kind != PROXY_NONE && !cfg->proxy_udp_direct) {
 		// SOCKS5 UDP associate is not implemented; refuse rather than leak around the proxy unless
 		// the operator asked for exactly that (proxy-udp = direct).
-		conn_send_close(c, id, HW_CLOSE_BLOCKED);
-		return;
-	}
-	if (filter_ok(c->w->policy, host, host_len, port) != 0 ||
-	    (cfg->block_adult_hosts.count > 0 && hw_hostlist_blocks(&cfg->block_adult_hosts, host, host_len))) {
-		HW_INFO_LIMITED("filter", "%s: blocked %.*s:%u", c->ip, (int)host_len, host, port);
-		HW_STAT_INC(srv, blocked_filter);
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;
 	}

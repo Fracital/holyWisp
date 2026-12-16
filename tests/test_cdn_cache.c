@@ -285,6 +285,13 @@ static void test_ttl_swr_and_conditional(void) {
 	CHECK_EQ(stats.misses, 1);
 	CHECK_EQ(stats.entries, 0);
 
+	// Zero TTL (without SWR) must not be a permanent HIT.
+	hw_cdn_key k_zero = {"pages.eli.gift", "/zero-ttl", "identity", NULL};
+	hw_cdn_put_opts o_zero = make_opts("ephemeral", "text/plain", "identity", NULL, NULL, 0, 0);
+	CHECK_EQ(hw_cdn_cache_put(c, &k_zero, &o_zero), 0);
+	e = hw_cdn_cache_get(c, &k_zero, &st);
+	CHECK(e == NULL && st == HW_CDN_MISS, "0 TTL must not be permanent HIT");
+
 	hw_cdn_cache_free(c);
 }
 

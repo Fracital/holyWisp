@@ -8,6 +8,7 @@
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/net.h"
+#include "holywisp/smap.h"
 #include "holywisp/sys.h"
 
 #include "cf_ips.h"
@@ -41,6 +42,7 @@
 #define EB_VIOL_BAN_THRESH 16
 #define EB_VIOL_WINDOW_MS  10000
 #define EB_AUTO_BAN_TTL_MS 60000
+#define EB_IP_TOMB         '\x01'
 
 typedef struct eb_ip_slot {
 	char ip[64];
@@ -90,6 +92,9 @@ struct eb_conn {
 	int counted_ip;
 	int is_upgraded;
 	int ip_injected;
+	int resp_checked;
+	uint8_t resp_head[12];
+	size_t resp_head_len;
 	uint64_t created_ms;
 	uint64_t last_active_ms;
 	uint64_t half_closed_ms;
@@ -118,12 +123,7 @@ struct hw_tls_edge_bridge {
 };
 
 static uint32_t eb_ip_hash(const char *ip) {
-	uint32_t h = 2166136261u;
-	for (const unsigned char *p = (const unsigned char *)ip; *p; p++) {
-		h ^= *p;
-		h *= 16777619u;
-	}
-	return h;
+	return (uint32_t)hw_hash_bytes(ip, strlen(ip));
 }
 
 static int eb_is_loopback_ip(const char *ip) {
@@ -140,6 +140,10 @@ static eb_ip_slot *eb_ip_find(hw_tls_edge_bridge *b, const char *ip, int create)
 		if (s->ip[0] == '\0') {
 			if (!empty) empty = s;
 			break;
+		}
+		if (s->ip[0] == EB_IP_TOMB) {
+			if (!empty) empty = s;
+			continue;
 		}
 		if (strcmp(s->ip, ip) == 0) return s;
 		if (!empty && s->active == 0 && s->violations == 0) empty = s;
@@ -196,11 +200,12 @@ static int eb_admit_peer(hw_tls_edge_bridge *b, const struct sockaddr *peer, cha
 		}
 		int max_per_ip = b->cfg.max_conns_per_ip > 0 ? b->cfg.max_conns_per_ip : EB_DEF_MAX_PER_IP;
 		eb_ip_slot *slot = eb_ip_find(b, peer_ip, 1);
-		if (slot && slot->active >= max_per_ip) {
+		if (!slot) return 0;
+		if (slot->active >= max_per_ip) {
 			eb_ip_note_violation(b, peer_ip, now_ms, "per-ip connection flood");
 			return 0;
 		}
-		if (slot) slot->active++;
+		slot->active++;
 	}
 	b->active_conns++;
 	return 1;
@@ -275,7 +280,7 @@ static void eb_mark_dead(eb_conn *c) {
 		eb_ip_slot *slot = eb_ip_find(b, c->peer_ip, 0);
 		if (slot && slot->active > 0) {
 			slot->active--;
-			if (slot->active == 0 && slot->violations == 0) slot->ip[0] = '\0';
+			if (slot->active == 0 && slot->violations == 0) slot->ip[0] = EB_IP_TOMB;
 		}
 	}
 	if (c->client_fd >= 0) {
@@ -331,7 +336,7 @@ static void eb_update_https_events(eb_conn *c) {
 			bev = EPOLLOUT;
 		} else {
 			if (!c->backend_eof && c->b2c_len < EB_BUF_CAP) bev |= EPOLLIN;
-			if (c->c2b_len > 0) bev |= EPOLLOUT;
+			if (c->ip_injected && c->c2b_len > 0) bev |= EPOLLOUT;
 		}
 		memset(&ev, 0, sizeof(ev));
 		ev.events = bev;
@@ -436,9 +441,6 @@ static void eb_drive_https(eb_conn *c) {
 				if (!nl) break;
 				size_t ll = (size_t)(nl - p);
 				if (ll > 0 && p[ll - 1] == '\r') ll--;
-				if (ll >= 8 && strncasecmp(p, "Upgrade:", 8) == 0) {
-					c->is_upgraded = 1;
-				}
 				if (c->is_cf && ll > 17 && strncasecmp(p, "CF-Connecting-IP:", 17) == 0) {
 					const char *v = p + 17;
 					size_t vl = ll - 17;
@@ -450,7 +452,11 @@ static void eb_drive_https(eb_conn *c) {
 					if (vl > 0 && vl < sizeof(cf_ip)) {
 						memcpy(cf_ip, v, vl);
 						cf_ip[vl] = '\0';
-						use_ip = cf_ip;
+						struct in_addr v4;
+						struct in6_addr v6;
+						if (inet_pton(AF_INET, cf_ip, &v4) == 1 || inet_pton(AF_INET6, cf_ip, &v6) == 1) {
+							use_ip = cf_ip;
+						}
 					}
 				}
 				p = nl + 1;
@@ -488,27 +494,41 @@ static void eb_drive_https(eb_conn *c) {
 				}
 			}
 			if (use_ip[0]) {
-				const uint8_t *eol = memchr(buf, '\n', (size_t)(head_end - buf));
-				if (eol) {
-					char hdr[96];
-					int hlen = snprintf(hdr, sizeof(hdr), "X-Real-IP: %s\r\n", use_ip);
-					if (hlen > 0 && c->c2b_len + (size_t)hlen <= EB_BUF_CAP) {
-						if (c->c2b_off > 0) {
-							memmove(c->c2b_buf, c->c2b_buf + c->c2b_off, c->c2b_len);
-							c->c2b_off = 0;
-						}
-						size_t ins = (size_t)(eol - buf) + 1;
-						memmove(c->c2b_buf + ins + (size_t)hlen, c->c2b_buf + ins, c->c2b_len - ins);
-						memcpy(c->c2b_buf + ins, hdr, (size_t)hlen);
-						c->c2b_len += (size_t)hlen;
-					}
+				const uint8_t *eol = head_end > buf ? memchr(buf, '\n', (size_t)(head_end - buf) + 2) : NULL;
+				if (!eol) {
+					eb_mark_dead(c);
+					return;
 				}
+				char hdr[96];
+				int hlen = snprintf(hdr, sizeof(hdr), "X-Real-IP: %s\r\n", use_ip);
+				if (hlen <= 0 || (size_t)hlen >= sizeof(hdr) || c->c2b_len + (size_t)hlen > EB_BUF_CAP) {
+					eb_mark_dead(c);
+					return;
+				}
+				if (c->c2b_off > 0) {
+					memmove(c->c2b_buf, c->c2b_buf + c->c2b_off, c->c2b_len);
+					c->c2b_off = 0;
+				}
+				size_t ins = (size_t)(eol - buf) + 1;
+				memmove(c->c2b_buf + ins + (size_t)hlen, c->c2b_buf + ins, c->c2b_len - ins);
+				memcpy(c->c2b_buf + ins, hdr, (size_t)hlen);
+				c->c2b_len += (size_t)hlen;
 			}
+		} else if (c->c2b_len == EB_BUF_CAP) {
+			if (!c->is_loopback && !c->is_cf) {
+				eb_ip_note_violation(c->bridge, c->peer_ip, now_ms, "oversize http head");
+			}
+			eb_mark_dead(c);
+			return;
 		}
+	}
+	if (c->client_eof && !c->ip_injected) {
+		eb_mark_dead(c);
+		return;
 	}
 
 	// c2b_buf -> backend_fd
-	while (!c->backend_connecting && c->backend_fd >= 0 && c->c2b_len > 0) {
+	while (c->ip_injected && !c->backend_connecting && c->backend_fd >= 0 && c->c2b_len > 0) {
 		ssize_t n = send(c->backend_fd, c->c2b_buf + c->c2b_off, c->c2b_len, MSG_NOSIGNAL | MSG_DONTWAIT);
 		if (n > 0) {
 			c->c2b_off += (size_t)n;
@@ -534,6 +554,18 @@ static void eb_drive_https(eb_conn *c) {
 		}
 		ssize_t n = recv(c->backend_fd, c->b2c_buf + c->b2c_len, EB_BUF_CAP - c->b2c_len, MSG_DONTWAIT);
 		if (n > 0) {
+			if (!c->resp_checked) {
+				size_t need = sizeof(c->resp_head) - c->resp_head_len;
+				size_t take = (size_t)n < need ? (size_t)n : need;
+				memcpy(c->resp_head + c->resp_head_len, c->b2c_buf + c->b2c_len, take);
+				c->resp_head_len += take;
+				if (c->resp_head_len == sizeof(c->resp_head)) {
+					c->resp_checked = 1;
+					if (memcmp(c->resp_head, "HTTP/1.1 101", 12) == 0) {
+						c->is_upgraded = 1;
+					}
+				}
+			}
 			c->b2c_len += (size_t)n;
 			c->last_active_ms = now_ms;
 		} else if (n == 0) {
@@ -572,28 +604,37 @@ static void eb_drive_https(eb_conn *c) {
 	eb_update_https_events(c);
 }
 
-static void eb_parse_http_head(const char *req, size_t len, char *host, size_t host_cap, char *uri, size_t uri_cap) {
+static int eb_parse_http_head(const char *req, size_t len, char *host, size_t host_cap, char *uri, size_t uri_cap) {
 	host[0] = '\0';
-	snprintf(uri, uri_cap, "/");
-	const char *sp1 = memchr(req, ' ', len);
-	if (sp1) {
-		const char *u = sp1 + 1;
-		size_t rem = len - (size_t)(u - req);
-		const char *sp2 = memchr(u, ' ', rem);
-		if (sp2 && sp2 > u) {
-			size_t ul = (size_t)(sp2 - u);
-			if (ul >= uri_cap) ul = uri_cap - 1;
-			memcpy(uri, u, ul);
-			uri[ul] = '\0';
-		}
-	}
-	const char *p = req;
+	if (uri_cap == 0 || host_cap == 0) return -1;
+	uri[0] = '\0';
+	if (memchr(req, '\0', len) != NULL) return -1;
+
+	// Request line must end with CRLF (reject bare LF and embedded CR).
+	const char *first_nl = memchr(req, '\n', len);
+	if (!first_nl || first_nl == req || first_nl[-1] != '\r') return -1;
+	size_t req_line_len = (size_t)(first_nl - 1 - req);
+	if (memchr(req, '\r', req_line_len) != NULL) return -1;
+
+	const char *sp1 = memchr(req, ' ', req_line_len);
+	if (!sp1 || sp1 == req) return -1;
+	const char *u = sp1 + 1;
+	size_t rem = req_line_len - (size_t)(u - req);
+	const char *sp2 = memchr(u, ' ', rem);
+	if (!sp2 || sp2 == u) return -1;
+	size_t ul = (size_t)(sp2 - u);
+	if (ul >= uri_cap) return -1;
+	memcpy(uri, u, ul);
+	uri[ul] = '\0';
+
+	const char *p = first_nl + 1;
 	const char *end = req + len;
 	while (p < end) {
 		const char *nl = memchr(p, '\n', (size_t)(end - p));
-		if (!nl) break;
-		size_t ll = (size_t)(nl - p);
-		if (ll > 0 && p[ll - 1] == '\r') ll--;
+		if (!nl || nl == p || nl[-1] != '\r') return -1;
+		size_t ll = (size_t)(nl - 1 - p);
+		if (memchr(p, '\r', ll) != NULL) return -1;
+		if (ll == 0) break; // end of headers
 		if (ll > 5 && strncasecmp(p, "Host:", 5) == 0) {
 			const char *v = p + 5;
 			size_t vl = ll - 5;
@@ -601,13 +642,28 @@ static void eb_parse_http_head(const char *req, size_t len, char *host, size_t h
 				v++;
 				vl--;
 			}
-			if (vl >= host_cap) vl = host_cap - 1;
+			while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+			if (vl >= host_cap) return -1;
 			memcpy(host, v, vl);
 			host[vl] = '\0';
-			break;
 		}
 		p = nl + 1;
 	}
+	return 0;
+}
+
+static void eb_set_http80_bad_request(eb_conn *c) {
+	static const char bad_req[] = "HTTP/1.1 400 Bad Request\r\n"
+	                              "Content-Type: text/plain\r\n"
+	                              "X-Content-Type-Options: nosniff\r\n"
+	                              "Content-Length: 11\r\n"
+	                              "Connection: close\r\n"
+	                              "\r\n"
+	                              "Bad Request";
+	size_t blen = sizeof(bad_req) - 1;
+	memcpy(c->http_resp, bad_req, blen);
+	c->http_resp_len = blen;
+	c->http_resp_off = 0;
 }
 
 static void eb_drive_http80(eb_conn *c) {
@@ -626,18 +682,27 @@ static void eb_drive_http80(eb_conn *c) {
 				return;
 			}
 		}
-		if (!strstr(c->http_req, "\r\n\r\n")) {
+		if (memchr(c->http_req, '\0', c->http_req_len) != NULL) {
+			eb_set_http80_bad_request(c);
+			goto send_resp;
+		}
+		const char *head_end = strstr(c->http_req, "\r\n\r\n");
+		if (!head_end) {
 			if (c->http_req_len >= EB_HTTP_REQ_CAP - 1) eb_mark_dead(c);
 			return;
 		}
+		size_t head_len = (size_t)(head_end - c->http_req) + 4;
 		char host[256], uri[1024], path[1024];
-		eb_parse_http_head(c->http_req, c->http_req_len, host, sizeof(host), uri, sizeof(uri));
+		if (eb_parse_http_head(c->http_req, head_len, host, sizeof(host), uri, sizeof(uri)) != 0) {
+			eb_set_http80_bad_request(c);
+			goto send_resp;
+		}
 		snprintf(path, sizeof(path), "%s", uri);
 		char *q = strchr(path, '?');
 		if (q) *q = '\0';
 
 		// Plain HTTP /speedtest/ requests (wisp.baby gcore speedtest dials http://<ip>:80/speedtest/range/...)
-		// bridge directly to the local holywisp backend with Host rewritten to wisp.baby.
+		// bridge directly to the local holywisp backend with Host rewritten to wisp.baby and X-Real-IP stamped.
 		if (strncmp(path, "/speedtest/", 11) == 0 && c->bridge->cfg.backend_port > 0) {
 			int in_prog = 0;
 			int bfd = eb_connect_loopback(c->bridge->cfg.backend_port, &in_prog);
@@ -645,13 +710,17 @@ static void eb_drive_http80(eb_conn *c) {
 				size_t out_n = 0;
 				const char *p = c->http_req;
 				const char *end = c->http_req + c->http_req_len;
-				const char *head_end = strstr(c->http_req, "\r\n\r\n");
-				const char *hlim = head_end ? head_end + 4 : end;
+				const char *hlim = head_end + 2; // end of last header line, before final "\r\n"
 				int host_seen = 0;
+				int first_line = 1;
 				while (p < hlim && out_n < EB_BUF_CAP) {
 					const char *nl = memchr(p, '\n', (size_t)(hlim - p));
 					size_t ll = nl ? (size_t)(nl - p) + 1 : (size_t)(hlim - p);
-					if (ll > 5 && strncasecmp(p, "Host:", 5) == 0) {
+					if (!first_line && ll >= 10 && strncasecmp(p, "X-Real-IP:", 10) == 0) {
+						p += ll;
+						continue;
+					}
+					if (!first_line && ll > 5 && strncasecmp(p, "Host:", 5) == 0) {
 						static const char wb[] = "Host: wisp.baby\r\n";
 						if (out_n + sizeof(wb) - 1 <= EB_BUF_CAP) {
 							memcpy(c->c2b_buf + out_n, wb, sizeof(wb) - 1);
@@ -662,16 +731,32 @@ static void eb_drive_http80(eb_conn *c) {
 						memcpy(c->c2b_buf + out_n, p, ll);
 						out_n += ll;
 					}
+					if (first_line) {
+						first_line = 0;
+						if (c->peer_ip[0]) {
+							char xrip[96];
+							int xn = snprintf(xrip, sizeof(xrip), "X-Real-IP: %s\r\n", c->peer_ip);
+							if (xn > 0 && (size_t)xn < sizeof(xrip) && out_n + (size_t)xn <= EB_BUF_CAP) {
+								memcpy(c->c2b_buf + out_n, xrip, (size_t)xn);
+								out_n += (size_t)xn;
+							}
+						}
+					}
 					p += ll;
 				}
 				if (!host_seen && out_n + 17 <= EB_BUF_CAP) {
 					memcpy(c->c2b_buf + out_n, "Host: wisp.baby\r\n", 17);
 					out_n += 17;
 				}
-				if (hlim < end) {
-					size_t rem = (size_t)(end - hlim);
+				if (out_n + 2 <= EB_BUF_CAP) {
+					memcpy(c->c2b_buf + out_n, "\r\n", 2);
+					out_n += 2;
+				}
+				const char *body_start = head_end + 4;
+				if (body_start < end) {
+					size_t rem = (size_t)(end - body_start);
 					if (out_n + rem > EB_BUF_CAP) rem = EB_BUF_CAP - out_n;
-					memcpy(c->c2b_buf + out_n, hlim, rem);
+					memcpy(c->c2b_buf + out_n, body_start, rem);
 					out_n += rem;
 				}
 				c->c2b_off = 0;
@@ -693,14 +778,27 @@ static void eb_drive_http80(eb_conn *c) {
 		}
 		size_t rlen = 0;
 		int rc = hw_edge_handle_http80(c->bridge->cfg.disp, host, path, uri, c->http_resp, sizeof(c->http_resp), &rlen);
-		if (rc <= 0 || rlen == 0) {
-			rlen = (size_t)snprintf(c->http_resp, sizeof(c->http_resp),
-			                        "HTTP/1.1 301 Moved Permanently\r\nLocation: https://%s%s\r\n"
-			                        "Content-Length: 0\r\nConnection: close\r\n\r\n",
-			                        host[0] ? host : "localhost", uri);
+		if (rc < 0) {
+			eb_set_http80_bad_request(c);
+		} else if (rc == 0 || rlen == 0) {
+			int n = snprintf(c->http_resp, sizeof(c->http_resp),
+			                 "HTTP/1.1 301 Moved Permanently\r\n"
+			                 "Location: https://%s%s\r\n"
+			                 "X-Content-Type-Options: nosniff\r\n"
+			                 "Content-Length: 0\r\n"
+			                 "Connection: close\r\n\r\n",
+			                 host[0] ? host : "localhost", uri);
+			if (n < 0 || (size_t)n >= sizeof(c->http_resp)) {
+				eb_set_http80_bad_request(c);
+			} else {
+				c->http_resp_len = (size_t)n;
+				c->http_resp_off = 0;
+			}
+		} else {
+			c->http_resp_len = rlen;
+			c->http_resp_off = 0;
 		}
-		c->http_resp_len = rlen;
-		c->http_resp_off = 0;
+	send_resp:;
 		struct epoll_event ev;
 		memset(&ev, 0, sizeof(ev));
 		ev.events = EPOLLOUT;
@@ -750,7 +848,10 @@ static void eb_accept_https(hw_tls_edge_bridge *b) {
 			if (b->active_conns > 0) b->active_conns--;
 			if (!is_lb && !is_cf && peer_ip[0]) {
 				eb_ip_slot *slot = eb_ip_find(b, peer_ip, 0);
-				if (slot && slot->active > 0) slot->active--;
+				if (slot && slot->active > 0) {
+					slot->active--;
+					if (slot->active == 0 && slot->violations == 0) slot->ip[0] = EB_IP_TOMB;
+				}
 			}
 			close(cfd);
 			continue;
@@ -803,7 +904,10 @@ static void eb_accept_http80(hw_tls_edge_bridge *b) {
 			if (b->active_conns > 0) b->active_conns--;
 			if (!is_lb && !is_cf && peer_ip[0]) {
 				eb_ip_slot *slot = eb_ip_find(b, peer_ip, 0);
-				if (slot && slot->active > 0) slot->active--;
+				if (slot && slot->active > 0) {
+					slot->active--;
+					if (slot->active == 0 && slot->violations == 0) slot->ip[0] = EB_IP_TOMB;
+				}
 			}
 			close(cfd);
 			continue;
@@ -841,8 +945,12 @@ static void eb_sweep_timeouts(hw_tls_edge_bridge *b, uint64_t now_ms) {
 			c = next;
 			continue;
 		}
-		if (c->tls && !hw_tls_tcp_is_handshake_done(c->tls) && now_ms - c->created_ms > hs_tmo) {
-			if (!c->is_loopback && !c->is_cf) eb_ip_note_violation(b, c->peer_ip, now_ms, "tls handshake timeout");
+		if (c->tls && (!hw_tls_tcp_is_handshake_done(c->tls) || !c->ip_injected) && now_ms - c->created_ms > hs_tmo) {
+			if (!c->is_loopback && !c->is_cf) {
+				const char *why = !hw_tls_tcp_is_handshake_done(c->tls) ? "tls handshake timeout"
+				                                                        : "https slowloris timeout";
+				eb_ip_note_violation(b, c->peer_ip, now_ms, why);
+			}
 			eb_mark_dead(c);
 		} else if (c->client_tag.role == EB_ROLE_HTTP80 && c->http_resp_len == 0 && now_ms - c->created_ms > hs_tmo) {
 			if (!c->is_loopback && !c->is_cf) eb_ip_note_violation(b, c->peer_ip, now_ms, "http80 slowloris timeout");

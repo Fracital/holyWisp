@@ -9,6 +9,7 @@
 #include "holywisp/ecc.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/smap.h"
 
 #include "acme_client.h"
 
@@ -78,13 +79,8 @@ struct hw_tls_tcp_conn {
 
 // ---- Helpers ---------------------------------------------------------------------------------
 
-static uint64_t fnv1a_str(const char *s) {
-	uint64_t h = 14695981039346656037ULL;
-	for (; *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 1099511628211ULL;
-	}
-	return h;
+static uint64_t sni_hash(const char *s) {
+	return hw_hash_bytes(s, strlen(s));
 }
 
 static size_t next_pow2(size_t n) {
@@ -316,7 +312,7 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 static int configure_server_ssl_ctx(hw_tls_tcp_ctx *ctx, SSL_CTX *sctx) {
 	int min_ver = ctx->min_proto_version ? ctx->min_proto_version : TLS1_2_VERSION;
 	if (!SSL_CTX_set_min_proto_version(sctx, min_ver)) return -1;
-	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_RENEGOTIATION);
 	SSL_CTX_set_mode(sctx,
 	                 SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
 	if (ctx->alpn_wire_len > 0) {
@@ -545,7 +541,7 @@ static void sni_lru_push_front(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 
 static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	sni_lru_unlink(ctx, e);
-	size_t idx = (size_t)(fnv1a_str(e->sni) & (ctx->bucket_count - 1));
+	size_t idx = (size_t)(sni_hash(e->sni) & (ctx->bucket_count - 1));
 	sni_ctx_entry **pp = &ctx->buckets[idx];
 	while (*pp) {
 		if (*pp == e) {
@@ -560,7 +556,7 @@ static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 }
 
 static sni_ctx_entry *sni_entry_find_locked(hw_tls_tcp_ctx *ctx, const char *sni) {
-	size_t idx = (size_t)(fnv1a_str(sni) & (ctx->bucket_count - 1));
+	size_t idx = (size_t)(sni_hash(sni) & (ctx->bucket_count - 1));
 	for (sni_ctx_entry *e = ctx->buckets[idx]; e; e = e->hash_next) {
 		if (strcmp(e->sni, sni) == 0) return e;
 	}
@@ -583,7 +579,7 @@ static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_
 	snprintf(ne->sni, sizeof(ne->sni), "%s", norm_sni);
 	ne->ssl_ctx = sctx; // cache takes ownership of sctx's ref
 	ne->expires_at_ms = expires_at_ms;
-	size_t idx = (size_t)(fnv1a_str(ne->sni) & (ctx->bucket_count - 1));
+	size_t idx = (size_t)(sni_hash(ne->sni) & (ctx->bucket_count - 1));
 	ne->hash_next = ctx->buckets[idx];
 	ctx->buckets[idx] = ne;
 	sni_lru_push_front(ctx, ne);
@@ -606,7 +602,6 @@ static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
 			SSL_CTX *hit = e->ssl_ctx;
 			if (hit) SSL_CTX_up_ref(hit);
 			pthread_mutex_unlock(&ctx->mu);
-			if (!hit && acme) (void)hw_acme_client_enqueue(acme, norm);
 			return hit;
 		}
 		sni_entry_remove_locked(ctx, e);

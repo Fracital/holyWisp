@@ -94,9 +94,13 @@ static uint64_t siphash13(const uint8_t *in, size_t len, uint64_t k0, uint64_t k
 	return v[0] ^ v[1] ^ v[2] ^ v[3];
 }
 
-uint32_t hw_str_hash(const char *s) {
+uint64_t hw_hash_bytes(const void *data, size_t len) {
 	if (!atomic_load_explicit(&g_key_ready, memory_order_acquire)) pthread_once(&g_key_once, key_init);
-	uint64_t h = siphash13((const uint8_t *)s, strlen(s), g_key[0], g_key[1]);
+	return siphash13((const uint8_t *)data, len, g_key[0], g_key[1]);
+}
+
+uint32_t hw_str_hash(const char *s) {
+	uint64_t h = hw_hash_bytes(s, strlen(s));
 	uint32_t folded = (uint32_t)(h ^ h >> 32);
 	return folded ? folded : 1;
 }

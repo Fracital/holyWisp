@@ -153,6 +153,12 @@ static void test_webhook_hmac(void) {
 static void test_git_validation(void) {
 	CHECK_EQ(hw_git_validate_url("https://github.com/example/repo.git"), 1);
 	CHECK_EQ(hw_git_validate_url("file:///tmp/repo.git"), 1);
+	CHECK_EQ(hw_git_validate_url("ssh://git@github.com/example/repo.git"), 1);
+	CHECK_EQ(hw_git_validate_url("ssh://github.com/example/repo.git"), 1);
+	CHECK_EQ(hw_git_validate_url("ssh://-oProxyCommand=id/repo"), 0);
+	CHECK_EQ(hw_git_validate_url("ssh://user@-oProxyCommand=id/repo"), 0);
+	CHECK_EQ(hw_git_validate_url("ssh://-user@github.com/example/repo.git"), 0);
+	CHECK_EQ(hw_git_validate_url("ssh://user@/repo"), 0);
 	CHECK_EQ(hw_git_validate_url("--upload-pack=sh -c id"), 0);
 	CHECK_EQ(hw_git_validate_url("-u"), 0);
 	CHECK_EQ(hw_git_validate_url("https://example.com/repo with space"), 0);

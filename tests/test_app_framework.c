@@ -613,7 +613,67 @@ static void test_stomp_and_holyunblocker_modules(void) {
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 200);
+	CHECK_STR(resp.content_type, "text/javascript");
+	int saw_nosniff = 0;
+	for (size_t i = 0; i < resp.extra_header_count; i++) {
+		if (strcmp(resp.extra_headers[i], "X-Content-Type-Options: nosniff") == 0) saw_nosniff = 1;
+	}
+	CHECK(saw_nosniff == 1, "stomp held emits X-Content-Type-Options: nosniff");
 	CHECK(strstr((const char *)resp.body, "console.log('held');") != NULL, "stomp held read back");
+	hw_app_http_resp_free(&resp);
+
+	// Disallowed Content-Type (stored XSS vector like text/html) is downgraded to application/octet-stream.
+	const char *xss_payload = "<script>alert(1)</script>";
+	const hw_app_header xss_hdr[] = {{"Content-Type", "text/html; charset=utf-8"}};
+	req.method = "POST";
+	req.path = "/stomp/sync-relay/held/xss12345";
+	req.headers = xss_hdr;
+	req.header_count = 1;
+	req.body = (const uint8_t *)xss_payload;
+	req.body_len = strlen(xss_payload);
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 204);
+	hw_app_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.headers = NULL;
+	req.header_count = 0;
+	req.body = NULL;
+	req.body_len = 0;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_STR(resp.content_type, "application/octet-stream");
+	saw_nosniff = 0;
+	for (size_t i = 0; i < resp.extra_header_count; i++) {
+		if (strcmp(resp.extra_headers[i], "X-Content-Type-Options: nosniff") == 0) saw_nosniff = 1;
+	}
+	CHECK(saw_nosniff == 1, "stomp held xss response emits nosniff");
+	hw_app_http_resp_free(&resp);
+
+	// Allowlisted type with parameters (text/javascript; charset=utf-8) is normalized to canonical type.
+	const hw_app_header param_hdr[] = {{"Content-Type", "application/javascript; charset=utf-8"}};
+	req.method = "POST";
+	req.path = "/stomp/sync-relay/held/js123456";
+	req.headers = param_hdr;
+	req.header_count = 1;
+	req.body = (const uint8_t *)payload;
+	req.body_len = strlen(payload);
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 204);
+	hw_app_http_resp_free(&resp);
+
+	req.method = "GET";
+	req.headers = NULL;
+	req.header_count = 0;
+	req.body = NULL;
+	req.body_len = 0;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_STR(resp.content_type, "application/javascript");
 	hw_app_http_resp_free(&resp);
 
 	// Invalid token returns 404.

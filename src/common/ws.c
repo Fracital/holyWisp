@@ -435,7 +435,7 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 	// Every header goes into the table as it was sent, or the head is refused. What the table
 	// drops, cuts or folds is what a client uses to hide the header its proxy wrote, or to pass
 	// off one of its own: a proxy and this parser must never disagree on what a header says.
-	int upgrade = 0, connection = 0, version13 = 0;
+	int upgrade = 0, connection = 0, version13 = 0, host_count = 0;
 	p = eol + 1;
 	while (p < end) {
 		eol = memchr(p, '\n', (size_t)(end - p));
@@ -467,6 +467,7 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 		const char *val = h->value;
 
 		if (name_len == 4 && strncasecmp(p, "Host", 4) == 0) {
+			if (++host_count > 1) return HW_ERR_PROTOCOL;
 			copy_trimmed(req->host, sizeof(req->host), val, strlen(val));
 		} else if (name_len == 7 && strncasecmp(p, "Upgrade", 7) == 0) {
 			upgrade = token_list_has(val, "websocket");

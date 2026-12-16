@@ -12,6 +12,7 @@
 #include "holywisp/cert.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/net.h"
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
@@ -388,9 +389,11 @@ int hw_acme_validate_domain(const char *domain, char out[256]) {
 	norm[n] = '\0';
 
 	// Require at least two labels (reject single-label names like "localhost") and reject IP
-	// literals (all-numeric TLD catches dotted IPv4 and hex/octal IP forms; inet_pton catches
-	// any IPv4/IPv6 literal).
+	// literals (all-numeric TLD or 0x-prefixed final label catches dotted IPv4 and hex/octal IP
+	// forms; inet_pton catches any IPv4/IPv6 literal).
 	if (label_count < 2 || last_label_all_digits) return -1;
+	const char *last_label = norm + n - label_len;
+	if (label_len >= 2 && last_label[0] == '0' && last_label[1] == 'x') return -1;
 
 	struct in_addr v4;
 	struct in6_addr v6;
@@ -413,7 +416,9 @@ static int site_table_allows_domain(const hw_site_table *st, const char *norm) {
 }
 
 static int is_internal_hostname(const char *norm) {
-	static const char *const suffixes[] = {".internal", ".local", ".localhost", ".lan", ".invalid"};
+	static const char *const suffixes[] = {
+	    ".internal", ".local", ".localhost", ".lan", ".invalid", ".arpa", ".localdomain", ".test", ".example", ".corp",
+	};
 	size_t nlen = strlen(norm);
 	for (size_t i = 0; i < HW_ARRAY_LEN(suffixes); i++) {
 		size_t slen = strlen(suffixes[i]);
@@ -506,6 +511,11 @@ static void acme_http_resp_free(acme_http_resp *r) {
 static int parse_http_url(const char *url, int *use_tls, char *host, size_t host_cap, char *port, size_t port_cap,
                           char *host_hdr, size_t hdr_cap, char *path, size_t path_cap) {
 	if (!url || !*url) return -1;
+	// Reject control bytes, whitespace (including CR/LF), and non-ASCII anywhere in the URL.
+	for (const char *u = url; *u; u++) {
+		unsigned char ch = (unsigned char)*u;
+		if (ch <= 0x20 || ch >= 0x7f) return -1;
+	}
 	const char *p = NULL;
 	if (strncmp(url, "https://", 8) == 0) {
 		*use_tls = 1;
@@ -589,7 +599,17 @@ static int poll_wait_deadline(int fd, short events, uint64_t deadline_ms) {
 	}
 }
 
-static int dial_tcp_timeout(const char *host, const char *port, uint64_t deadline_ms) {
+static int acme_directory_is_loopback(const char *dir_url) {
+	int use_tls = 0;
+	char host[256], port[16], host_hdr[300], path[512];
+	if (parse_http_url(dir_url, &use_tls, host, sizeof(host), port, sizeof(port), host_hdr, sizeof(host_hdr), path,
+	                   sizeof(path)) != 0) {
+		return 0;
+	}
+	return strcmp(host, "127.0.0.1") == 0 || strcasecmp(host, "localhost") == 0 || strcmp(host, "::1") == 0;
+}
+
+static int dial_tcp_timeout(const char *host, const char *port, uint64_t deadline_ms, int require_public) {
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
@@ -599,6 +619,7 @@ static int dial_tcp_timeout(const char *host, const char *port, uint64_t deadlin
 
 	int fd = -1;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+		if (require_public && hw_addr_classify(ai->ai_addr) != HW_ADDR_PUBLIC) continue;
 		int s = hw_sys_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, 1);
 		if (s < 0) continue;
 		int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
@@ -747,11 +768,14 @@ static int acme_http_request(hw_acme_client *c, const char *method, const char *
 	                   sizeof(path)) != 0) {
 		return -1;
 	}
+	// Prevent HTTPS-to-HTTP downgrade when the configured ACME directory uses HTTPS.
+	if (strncmp(c->cfg.directory_url, "https://", 8) == 0 && !use_tls) return -1;
 
 	uint64_t timeout_ms = c->cfg.http_timeout_ms ? c->cfg.http_timeout_ms : HW_ACME_DEFAULT_HTTP_TIMEOUT_MS;
 	uint64_t deadline_ms = hw_now_ms() + timeout_ms;
 
-	int fd = dial_tcp_timeout(host, port, deadline_ms);
+	int require_public = !acme_directory_is_loopback(c->cfg.directory_url);
+	int fd = dial_tcp_timeout(host, port, deadline_ms, require_public);
 	if (fd < 0) return -1;
 
 	SSL *ssl = NULL;
@@ -1047,7 +1071,7 @@ static int acme_ensure_account_key_locked(hw_acme_client *c) {
 				pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
 				BIO_free(bio);
 			}
-			memset(pem, 0, plen);
+			hw_memzero(pem, plen);
 			free(pem);
 		}
 	}
@@ -1063,6 +1087,7 @@ static int acme_ensure_account_key_locked(hw_acme_client *c) {
 					long pem_len = BIO_get_mem_data(bio, &pem_data);
 					if (pem_data && pem_len > 0) {
 						(void)hw_redis_set(c->redis, c->cfg.account_key_redis, pem_data, (size_t)pem_len, 0);
+						hw_memzero(pem_data, (size_t)pem_len);
 					}
 				}
 				BIO_free(bio);
@@ -1419,6 +1444,7 @@ static int check_existing_redis_cert(hw_acme_client *c, const char *domain, int6
 	if (rc <= 0) return rc;
 
 	hw_cached_cert *cc = hw_cert_parse_blob(blob, blen);
+	hw_memzero(blob, blen);
 	free(blob);
 	if (!cc) return 0;
 	*not_after_out = cc->not_after;
@@ -1713,15 +1739,18 @@ static int acme_issue_order_locked(hw_acme_client *c, const char *domain, int64_
 	            buf_append_str(&json_blob, ",\"privkey_pem\":") == 0 &&
 	            buf_append_json_str(&json_blob, key_pem, (size_t)key_len_l) == 0 &&
 	            hw_buf_append_u8(&json_blob, '}') == 0);
+	hw_memzero(key_pem, (size_t)key_len_l);
 	BIO_free(kbio);
 	acme_http_resp_free(&cert_resp);
 	if (!j_ok) {
+		hw_memzero(json_blob.data, json_blob.cap);
 		hw_buf_free(&json_blob);
 		return -1;
 	}
 
 	hw_cached_cert *parsed = hw_cert_parse_blob((const char *)hw_buf_head(&json_blob), hw_buf_avail(&json_blob));
 	if (!parsed) {
+		hw_memzero(json_blob.data, json_blob.cap);
 		hw_buf_free(&json_blob);
 		return -1;
 	}
@@ -1733,6 +1762,7 @@ static int acme_issue_order_locked(hw_acme_client *c, const char *domain, int64_
 	if (c->redis && format_cert_redis_key(c->cfg.redis_cert_pattern, domain, rkey, sizeof(rkey)) == 0) {
 		if (hw_redis_set(c->redis, rkey, hw_buf_head(&json_blob), hw_buf_avail(&json_blob), 0) == 0) stored = 1;
 	}
+	hw_memzero(json_blob.data, json_blob.cap);
 	hw_buf_free(&json_blob);
 	return stored ? 0 : -1;
 }
@@ -1961,7 +1991,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 
 	// Snapshot tracked domains eligible for a renewal check outside the lock.
 	size_t cap = 0;
-	char (*list)[256] = NULL;
+	char(*list)[256] = NULL;
 	uint64_t now = hw_now_ms();
 
 	pthread_mutex_lock(&c->mu);
@@ -2092,6 +2122,7 @@ hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
 
 	c->http_ssl_ctx = SSL_CTX_new(TLS_client_method());
 	if (!c->http_ssl_ctx) {
+		hw_memzero(c->cfg.account_key_pem, sizeof(c->cfg.account_key_pem));
 		free(c);
 		return NULL;
 	}
@@ -2100,6 +2131,7 @@ hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
 		if (c->cfg.ca_file && c->cfg.ca_file[0]) {
 			if (SSL_CTX_load_verify_locations(c->http_ssl_ctx, c->cfg.ca_file, NULL) != 1) {
 				SSL_CTX_free(c->http_ssl_ctx);
+				hw_memzero(c->cfg.account_key_pem, sizeof(c->cfg.account_key_pem));
 				free(c);
 				return NULL;
 			}
@@ -2166,6 +2198,7 @@ void hw_acme_client_free(hw_acme_client *c) {
 	pthread_mutex_destroy(&c->wire_mu);
 	pthread_mutex_destroy(&c->chal_mu);
 	pthread_mutex_destroy(&c->work_mu);
+	hw_memzero(c->cfg.account_key_pem, sizeof(c->cfg.account_key_pem));
 	free(c);
 }
 

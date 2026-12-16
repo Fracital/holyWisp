@@ -41,6 +41,7 @@
 
 #include "acme_client.h"
 #include "byod_router.h"
+#include "dos_shield.h"
 #include "internal.h"
 #include "knet_bridge.h"
 #include "redis_cert.h"
@@ -610,7 +611,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -1244,6 +1245,11 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	}
 	char ip[HW_IP_STR_LEN];
 	hw_addr_ip_str(from, ip, sizeof(ip));
+	if (srv->edge_dos && hw_addr_classify(from) != HW_ADDR_LOOPBACK &&
+	    !hw_dos_allow_quic_initial(srv->edge_dos, ip, now)) {
+		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+		return;
+	}
 	uintptr_t counts = (uintptr_t)hw_smap_get(&ww->hs_addr, ip);
 	uintptr_t mine = validated ? counts >> 16 : counts & 0xffff;
 	// An address is a claim until it returns a token: a client past the worker's threshold or its
@@ -1361,14 +1367,19 @@ static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
 		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		return;
 	}
+	// Drop undersized long-header datagrams before Version Negotiation to prevent UDP amplification
+	// (RFC 9000 Section 6 & 14.1).
+	if (d->len < HW_QUIC_MIN_DGRAM) {
+		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
+		return;
+	}
 	if (h.version != HW_QUIC_VERSION_1) {
 		hw_sys_dgram *t = tx_slot(ww);
 		size_t n = t ? hw_quic_version_negotiation(&h, t->buf, HW_QUIC_MAX_DGRAM) : 0;
 		if (n > 0) tx_commit(ww, n, from, d->addr_len);
 		return;
 	}
-	// Only an Initial in a full-sized datagram may begin a connection (RFC 9000 14.1).
-	if (h.type != 0 || d->len < HW_QUIC_MIN_DGRAM) {
+	if (h.type != 0) {
 		HW_WSTAT_ADD(ww->w->st.wt_dropped, 1);
 		return;
 	}
@@ -1782,12 +1793,7 @@ struct hw_wt_sni_cache {
 };
 
 static uint64_t wt_sni_fnv1a(const char *s) {
-	uint64_t h = 14695981039346656037ULL;
-	for (; *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 1099511628211ULL;
-	}
-	return h;
+	return hw_hash_bytes(s, strlen(s));
 }
 
 static size_t wt_sni_next_pow2(size_t n) {
@@ -1976,7 +1982,6 @@ int wt_select_cert(hw_wt_sni_cache *sni_cache, hw_cert_cache *cert_cache, hw_acm
 					if (!held_out) hw_cached_cert_unref(hit);
 					return 1;
 				}
-				if (acme) (void)hw_acme_client_enqueue(acme, name);
 				return 0;
 			}
 			wt_sni_remove_locked(sni_cache, e);

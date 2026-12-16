@@ -448,6 +448,24 @@ static int is_spoofable_or_hop_header(const char *name) {
 	return 0;
 }
 
+// Check whether `name` is nominated as a hop-by-hop header in any Connection header of `req` (RFC 9110 Section 7.6.1).
+static int is_connection_nominated(const hw_http_request *req, const char *name) {
+	size_t nlen = strlen(name);
+	for (int i = 0; i < req->header_count; i++) {
+		if (strcasecmp(req->headers[i].name, "Connection") != 0) continue;
+		const char *p = req->headers[i].value;
+		while (*p) {
+			while (*p == ' ' || *p == '\t' || *p == ',') p++;
+			const char *start = p;
+			while (*p && *p != ',') p++;
+			const char *end = p;
+			while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+			if ((size_t)(end - start) == nlen && strncasecmp(start, name, nlen) == 0) return 1;
+		}
+	}
+	return 0;
+}
+
 static int has_override(const hw_proxy_header *set_headers, int count, const char *name) {
 	for (int i = 0; i < count; i++) {
 		if (strcasecmp(set_headers[i].name, name) == 0) return 1;
@@ -591,6 +609,7 @@ size_t hw_upstream_format_request(const hw_http_request *req, const char *upstre
 	for (int i = 0; i < req->header_count; i++) {
 		const hw_http_header *h = &req->headers[i];
 		if (is_spoofable_or_hop_header(h->name)) continue;
+		if (is_connection_nominated(req, h->name)) continue;
 		if (has_override(set_headers, set_header_count, h->name)) continue;
 		if (strcasecmp(h->name, "Host") == 0) saw_host = 1;
 		if (buf_append_hdr(out, cap, &pos, h->name, h->value) != 0) return 0;

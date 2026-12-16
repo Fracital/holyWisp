@@ -204,9 +204,6 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 			} else if (c == '\r') {
 				cs->state = CHUNK_SIZE_LF;
 				i++;
-			} else if (c == '\n') {
-				cs->state = (cs->rem == 0) ? CHUNK_TRAILER_START : CHUNK_DATA;
-				i++;
 			} else {
 				cs->state = CHUNK_ERR;
 				return i;
@@ -217,7 +214,8 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 			if (c == '\r') {
 				cs->state = CHUNK_SIZE_LF;
 			} else if (c == '\n') {
-				cs->state = (cs->rem == 0) ? CHUNK_TRAILER_START : CHUNK_DATA;
+				cs->state = CHUNK_ERR;
+				return i;
 			}
 			i++;
 			break;
@@ -241,9 +239,6 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 			if (c == '\r') {
 				cs->state = CHUNK_DATA_LF;
 				i++;
-			} else if (c == '\n') {
-				cs->state = CHUNK_SIZE_START;
-				i++;
 			} else {
 				cs->state = CHUNK_ERR;
 				return i;
@@ -262,8 +257,8 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 				cs->state = CHUNK_TRAILER_FINAL_LF;
 				i++;
 			} else if (c == '\n') {
-				cs->state = CHUNK_DONE;
-				i++;
+				cs->state = CHUNK_ERR;
+				return i;
 			} else {
 				cs->state = CHUNK_TRAILER_LINE;
 				i++;
@@ -273,7 +268,8 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 			if (c == '\r') {
 				cs->state = CHUNK_TRAILER_LINE_LF;
 			} else if (c == '\n') {
-				cs->state = CHUNK_TRAILER_START;
+				cs->state = CHUNK_ERR;
+				return i;
 			}
 			i++;
 			break;
@@ -439,6 +435,7 @@ static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 	int rlen = snprintf(resp, sizeof(resp),
 	                    "HTTP/1.1 %d %s\r\n"
 	                    "Content-Type: text/plain; charset=utf-8\r\n"
+	                    "X-Content-Type-Options: nosniff\r\n"
 	                    "Content-Length: %d\r\n"
 	                    "Connection: close\r\n"
 	                    "\r\n%s",
@@ -537,6 +534,7 @@ static int rproxy_parse_resp_head(hw_rproxy *rp, const uint8_t *head, size_t len
 	int conn_close = 0;
 	int conn_ka = 0;
 	int chunked = 0;
+	int has_te = 0;
 	int has_cl = 0;
 	uint64_t cl = 0;
 
@@ -563,16 +561,23 @@ static int rproxy_parse_resp_head(hw_rproxy *rp, const uint8_t *head, size_t len
 				if (token_list_has(val, vlen, "close")) conn_close = 1;
 				if (token_list_has(val, vlen, "keep-alive")) conn_ka = 1;
 			} else if (nlen == 17 && strncasecmp(p, "Transfer-Encoding", 17) == 0) {
+				has_te = 1;
 				if (token_list_has(val, vlen, "chunked")) chunked = 1;
 			} else if (nlen == 14 && strncasecmp(p, "Content-Length", 14) == 0) {
 				uint64_t parsed = 0;
-				if (parse_u64_strict(val, vlen, &parsed) == 0) {
-					has_cl = 1;
-					cl = parsed;
+				if (parse_u64_strict(val, vlen, &parsed) != 0 || has_cl) {
+					rp->up_keepalive = 0;
+					return -1;
 				}
+				has_cl = 1;
+				cl = parsed;
 			}
 		}
 		p = eol + 1;
+	}
+	if (has_te && has_cl) {
+		rp->up_keepalive = 0;
+		return -1;
 	}
 
 	rp->resp_status = status;
@@ -813,8 +818,13 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					size_t norm_len = 0;
 					const uint8_t *emit_ptr = raw_ptr;
 					size_t emit_len = raw_len;
-					if (pr == 0 && !rp->upgraded &&
-					    hw_hdr_normalize_http1_head(raw_ptr, raw_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
+					if (pr == 0 && !rp->upgraded) {
+						if (hw_hdr_normalize_http1_head(raw_ptr, raw_len, norm_head, sizeof(norm_head), &norm_len) !=
+						    0) {
+							rp->up_keepalive = 0;
+							rproxy_send_error(rp, 502, "Bad Gateway");
+							return 1;
+						}
 						emit_ptr = norm_head;
 						emit_len = norm_len;
 					}

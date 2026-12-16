@@ -585,6 +585,7 @@ typedef struct hw_conn {
 	int pri_mid;    // a frame of pri is half sent
 	int pipes_held; // streams of this connection that hold a relay pipe (conn_sweep looks at those)
 	int frag_active;
+	uint16_t frag_count;
 	int is_v2;
 	int handshake_done; // v2: client INFO received; v1: always
 	int stream_confirm; // v2 extension: CONTINUE a stream once it connects

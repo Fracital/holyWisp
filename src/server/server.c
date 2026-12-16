@@ -2096,6 +2096,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		s->edge_acme = hw_acme_client_new(&ac);
 		if (!s->edge_acme) HW_WARN("acme", "failed to initialize ACME v2 HTTP-01 client");
 	}
+	if (cfg->webtransport && !s->edge_dos) {
+		hw_dos_config dc;
+		hw_dos_config_defaults(&dc);
+		dc.enabled = 1;
+		s->edge_dos = hw_dos_shield_new(&dc);
+	}
 	if (cfg->stream_sni_port > 0) {
 		hw_stream_sni_config sc;
 		hw_stream_sni_config_defaults(&sc);

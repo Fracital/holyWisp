@@ -872,7 +872,7 @@ static void test_domain_validation_and_eligibility_gate(void) {
 	const char *nx_str = "http {\n"
 	                     "    server {\n"
 	                     "        listen 443 ssl default_server;\n"
-	                     "        server_name configured.example.test *.wild.example.test _;\n"
+	                     "        server_name configured.example.org *.wild.example.org _;\n"
 	                     "        root /tmp;\n"
 	                     "    }\n"
 	                     "}\n";
@@ -896,9 +896,11 @@ static void test_domain_validation_and_eligibility_gate(void) {
 	CHECK(acme != NULL, "acme_client_new");
 
 	// Configured server_name + wildcard server_name are eligible.
-	CHECK_EQ(hw_acme_domain_eligible(acme, "Configured.Example.TEST.", norm), 1);
-	CHECK_STR(norm, "configured.example.test");
-	CHECK_EQ(hw_acme_domain_eligible(acme, "sub.wild.example.test", norm), 1);
+	CHECK_EQ(hw_acme_domain_eligible(acme, "Configured.Example.ORG.", norm), 1);
+	CHECK_STR(norm, "configured.example.org");
+	CHECK_EQ(hw_acme_domain_eligible(acme, "sub.wild.example.org", norm), 1);
+	// RFC 2606 .test TLD is rejected as internal.
+	CHECK_EQ(hw_acme_domain_eligible(acme, "configured.example.test", norm), 0);
 
 	// Redis linkroute:v1 (and parent suffix subdomains, including www.) are eligible.
 	CHECK_EQ(hw_acme_domain_eligible(acme, "byod.example.com", norm), 1);

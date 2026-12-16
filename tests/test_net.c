@@ -151,7 +151,10 @@ static void test_classify_v4(void) {
 	CHECK_EQ(classify("172.32.0.1"), HW_ADDR_PUBLIC);
 	CHECK_EQ(classify("192.168.0.1"), HW_ADDR_PRIVATE);
 	CHECK_EQ(classify("100.64.0.1"), HW_ADDR_PRIVATE);
-	CHECK_EQ(classify("169.254.169.254"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("169.254.1.1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("169.254.169.254"), HW_ADDR_RESERVED);
+	CHECK_EQ(classify("169.254.170.2"), HW_ADDR_RESERVED);
+	CHECK_EQ(classify("100.100.100.200"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("0.0.0.0"), HW_ADDR_UNSPECIFIED);
 	CHECK_EQ(classify("224.0.0.1"), HW_ADDR_MULTICAST);
 	CHECK_EQ(classify("255.255.255.255"), HW_ADDR_MULTICAST);
@@ -168,8 +171,11 @@ static void test_classify_v6(void) {
 	CHECK_EQ(classify("::1"), HW_ADDR_LOOPBACK);
 	CHECK_EQ(classify("::"), HW_ADDR_UNSPECIFIED);
 	CHECK_EQ(classify("fd00::1"), HW_ADDR_PRIVATE);
+	CHECK_EQ(classify("fd00:ec2::1"), HW_ADDR_PRIVATE);
+	CHECK_EQ(classify("fd00:ec2::254"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("fc00::1"), HW_ADDR_PRIVATE);
 	CHECK_EQ(classify("fe80::1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("fe80::a9fe:a9fe"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("ff02::1"), HW_ADDR_MULTICAST);
 	CHECK_EQ(classify("2001:db8::1"), HW_ADDR_RESERVED);
 	// Wrapped IPv4 is classified as the IPv4 it wraps.
@@ -186,13 +192,15 @@ static void test_classify_v6_wrapped(void) {
 	// IPv4-translated, ::ffff:0:a.b.c.d (RFC 2765).
 	CHECK_EQ(classify("::ffff:0:127.0.0.1"), HW_ADDR_LOOPBACK);
 	CHECK_EQ(classify("::ffff:0:7f00:1"), HW_ADDR_LOOPBACK);
-	CHECK_EQ(classify("::ffff:0:a9fe:a9fe"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("::ffff:0:a9fe:0101"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("::ffff:0:a9fe:a9fe"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("::ffff:0:10.0.0.1"), HW_ADDR_PRIVATE);
 	CHECK_EQ(classify("::ffff:0:8.8.8.8"), HW_ADDR_RESERVED);
 	// An ISATAP interface id under a global, a link-local and a private prefix.
 	CHECK_EQ(classify("2001:470:1:1:0:5efe:127.0.0.1"), HW_ADDR_LOOPBACK);
 	CHECK_EQ(classify("2001:470:1:1:0:5efe:10.0.0.1"), HW_ADDR_PRIVATE);
-	CHECK_EQ(classify("2001:470:1:1:200:5efe:169.254.169.254"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("2001:470:1:1:200:5efe:169.254.1.1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("2001:470:1:1:200:5efe:169.254.169.254"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("2001:470:1:1:200:5efe:192.168.1.1"), HW_ADDR_PRIVATE);
 	CHECK_EQ(classify("2001:470:1:1:0:5efe:8.8.8.8"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("fe80::5efe:127.0.0.1"), HW_ADDR_LOOPBACK);
@@ -207,13 +215,18 @@ static void test_classify_v6_wrapped(void) {
 	CHECK_EQ(classify("64:ff9b:1:7f00:1::"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("64:ff9b:1::8.8.8.8"), HW_ADDR_RESERVED);
 	// The forms that were already unwrapped still are.
-	CHECK_EQ(classify("64:ff9b::a9fe:a9fe"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("64:ff9b::a9fe:0101"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("64:ff9b::a9fe:a9fe"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("64:ff9b::8.8.8.8"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("::127.0.0.1"), HW_ADDR_LOOPBACK);
 	CHECK_EQ(classify("::10.0.0.1"), HW_ADDR_PRIVATE);
-	CHECK_EQ(classify("2002:a9fe:a9fe::1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("2002:a9fe:0101::1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("2002:a9fe:a9fe::1"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("2002:0a00:0001::1"), HW_ADDR_PRIVATE);
-	CHECK_EQ(classify("::ffff:169.254.169.254"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("::ffff:169.254.1.1"), HW_ADDR_LINK_LOCAL);
+	CHECK_EQ(classify("::ffff:169.254.169.254"), HW_ADDR_RESERVED);
+	CHECK_EQ(classify("::ffff:169.254.170.2"), HW_ADDR_RESERVED);
+	CHECK_EQ(classify("::ffff:100.100.100.200"), HW_ADDR_RESERVED);
 	CHECK_EQ(classify("::ffff:192.88.99.1"), HW_ADDR_RESERVED);
 }
 
@@ -381,7 +394,19 @@ static void test_connect_moves_past_a_silent_address(void) {
 	close(lfd);
 }
 
+static void test_memzero(void) {
+	uint8_t secret[32];
+	memset(secret, 0xA5, sizeof(secret));
+	hw_memzero(secret, sizeof(secret));
+	for (size_t i = 0; i < sizeof(secret); i++) {
+		CHECK_EQ(secret[i], 0);
+	}
+	hw_memzero(NULL, 16);
+	hw_memzero(secret, 0);
+}
+
 int main(void) {
+	RUN(test_memzero);
 	RUN(test_parse_literals);
 	RUN(test_parse_endpoint);
 	RUN(test_parse_numeric_names);

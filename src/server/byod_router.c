@@ -5,6 +5,7 @@
 #include "byod_router.h"
 
 #include "holywisp/hw.h"
+#include "holywisp/smap.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -35,13 +36,8 @@ struct hw_byod_router {
 	size_t count;
 };
 
-static uint32_t fnv1a(const char *s) {
-	uint32_t h = 2166136261u;
-	for (; *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 16777619u;
-	}
-	return h;
+static uint32_t byod_hash(const char *s) {
+	return (uint32_t)hw_hash_bytes(s, strlen(s));
 }
 
 void hw_byod_config_defaults(hw_byod_config *cfg) {
@@ -107,7 +103,7 @@ static void lru_push_front(hw_byod_router *r, byod_entry *e) {
 }
 
 static void hash_remove(hw_byod_router *r, byod_entry *e) {
-	uint32_t b = fnv1a(e->host) & (BYOD_BUCKETS - 1);
+	uint32_t b = byod_hash(e->host) & (BYOD_BUCKETS - 1);
 	byod_entry **pp = &r->buckets[b];
 	while (*pp) {
 		if (*pp == e) {
@@ -120,7 +116,7 @@ static void hash_remove(hw_byod_router *r, byod_entry *e) {
 }
 
 static byod_entry *cache_find(hw_byod_router *r, const char *host) {
-	uint32_t b = fnv1a(host) & (BYOD_BUCKETS - 1);
+	uint32_t b = byod_hash(host) & (BYOD_BUCKETS - 1);
 	for (byod_entry *e = r->buckets[b]; e; e = e->hash_next) {
 		if (strcmp(e->host, host) == 0) return e;
 	}
@@ -153,7 +149,7 @@ static void cache_put(hw_byod_router *r, const char *host, const char *site, uin
 	e->fresh_until_ms = now_ms + r->cfg.fresh_ttl_ms;
 	e->stale_until_ms = now_ms + r->cfg.stale_ttl_ms;
 
-	uint32_t b = fnv1a(e->host) & (BYOD_BUCKETS - 1);
+	uint32_t b = byod_hash(e->host) & (BYOD_BUCKETS - 1);
 	e->hash_next = r->buckets[b];
 	r->buckets[b] = e;
 	lru_push_front(r, e);
@@ -191,10 +187,22 @@ static int normalize_host(const char *host_hdr, char out[HW_BYOD_HOST_MAX]) {
 
 	size_t len = strlen(host_hdr);
 	while (len > 0 && (host_hdr[len - 1] == ' ' || host_hdr[len - 1] == '\t')) len--;
+	while (len > 0 && host_hdr[len - 1] == '.') len--;
 
-	// Strip :port if present.
+	// Strip :port if present, rejecting invalid port suffixes.
 	const char *colon = memchr(host_hdr, ':', len);
-	if (colon) len = (size_t)(colon - host_hdr);
+	if (colon) {
+		const char *port = colon + 1;
+		size_t plen = len - (size_t)(port - host_hdr);
+		if (plen == 0 || plen > 5) return 0;
+		unsigned pval = 0;
+		for (size_t i = 0; i < plen; i++) {
+			if (port[i] < '0' || port[i] > '9') return 0;
+			pval = pval * 10u + (unsigned)(port[i] - '0');
+		}
+		if (pval == 0 || pval > 65535u) return 0;
+		len = (size_t)(colon - host_hdr);
+	}
 
 	// Strip trailing dots.
 	while (len > 0 && host_hdr[len - 1] == '.') len--;

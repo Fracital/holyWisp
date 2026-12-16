@@ -27,6 +27,9 @@ typedef struct hw_smap {
 	size_t used;
 } hw_smap;
 
+// Keyed SipHash-1-3 of an arbitrary byte slice under the process-random key. Thread-safe.
+uint64_t hw_hash_bytes(const void *data, size_t len);
+
 // The map's hash of a string, never 0. The same string hashes the same for the life of the
 // process and differently in the next one (the key is random), so it is good for tables in
 // memory and for nothing that is stored or sent. Thread-safe.

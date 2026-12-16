@@ -42,4 +42,11 @@ uint64_t hw_now_us(void);
 int hw_set_nonblock(int fd);
 int hw_set_cloexec(int fd);
 
+// Zero sensitive memory (keys, passwords, PEM blobs) without dead-store elimination.
+static inline void hw_memzero(void *p, size_t n) {
+	if (!p || n == 0) return;
+	volatile uint8_t *vp = (volatile uint8_t *)p;
+	while (n--) *vp++ = 0;
+}
+
 #endif

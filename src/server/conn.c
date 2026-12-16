@@ -16,6 +16,7 @@
 #include "holywisp/ws.h"
 
 #include "byod_router.h"
+#include "cf_ips.h"
 #include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
@@ -30,6 +31,8 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+
+#include <arpa/inet.h>
 
 #ifndef CONN_MAX_READ_PER_EVENT
 #define CONN_MAX_READ_PER_EVENT (1024 * 1024)
@@ -1687,6 +1690,8 @@ static void ws_fail(hw_conn *c, uint16_t code) {
 // `extra` is zero or more complete header lines, each ending in CRLF.
 static void http_reply_x(hw_conn *c, int status, const char *reason, const char *ctype, const char *extra,
                          const void *body, size_t blen) {
+	int has_nosniff = extra && (strstr(extra, "X-Content-Type-Options:") != NULL ||
+	                            strstr(extra, "x-content-type-options:") != NULL);
 	char head[4096];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
@@ -1694,9 +1699,10 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 	                 "Content-Length: %zu\r\n"
 	                 "Cache-Control: no-store\r\n"
 	                 "%s"
+	                 "%s"
 	                 "Connection: close\r\n"
 	                 "\r\n",
-	                 status, reason, ctype, blen, extra);
+	                 status, reason, ctype, blen, has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra);
 	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0 ||
 	    hw_buf_append(&c->wbuf, body, blen) != 0) {
 		conn_close(c);
@@ -1734,7 +1740,22 @@ static int ct_equal(const char *a, const char *b, size_t n);
 // the request cannot be believed either way and is to be refused.
 static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
 	const hw_server_config *cfg = &c->w->server->cfg;
-	if (!cfg->parse_real_ip || cfg->trusted_proxy_count == 0) return 0;
+	if (!cfg->parse_real_ip) return 0;
+	const struct sockaddr *peer = (const struct sockaddr *)&c->peer_addr;
+	int is_cf = hw_cf_is_cloudflare_ip(peer);
+	if (is_cf) {
+		const char *cf_ip = hw_http_header_get(req, "CF-Connecting-IP");
+		if (cf_ip && *cf_ip) {
+			struct in_addr v4;
+			struct in6_addr v6;
+			if (inet_pton(AF_INET, cf_ip, &v4) == 1) {
+				if (inet_ntop(AF_INET, &v4, c->ip, sizeof(c->ip))) return 0;
+			} else if (inet_pton(AF_INET6, cf_ip, &v6) == 1) {
+				if (inet_ntop(AF_INET6, &v6, c->ip, sizeof(c->ip))) return 0;
+			}
+		}
+	}
+	if (cfg->trusted_proxy_count == 0) return 0;
 	if (cfg->trusted_proxy_secret[0]) {
 		// The proxy's address alone is not proof (see trusted_proxy_secret): without the secret the
 		// request is treated as coming from the peer itself.
@@ -1742,16 +1763,19 @@ static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
 		size_t want = strlen(cfg->trusted_proxy_secret);
 		if (!got || strlen(got) != want || !ct_equal(got, cfg->trusted_proxy_secret, want)) return 0;
 	}
-	int from_proxy = hw_cidr_any_contains(cfg->trusted_proxies, cfg->trusted_proxy_count,
-	                                      (const struct sockaddr *)&c->peer_addr);
+	int from_proxy = hw_cidr_any_contains(cfg->trusted_proxies, cfg->trusted_proxy_count, peer);
 	// Every instance of each trusted header, in the order of the request: a proxy that appends
 	// its own line after the client's must be read last, not dropped for the client's first one.
 	const char *values[HW_MAX_TRUSTED_HEADERS][HW_HTTP_MAX_HEADERS];
 	hw_real_ip_header headers[HW_MAX_TRUSTED_HEADERS];
+	int hcount = 0;
 	for (int i = 0; i < cfg->trusted_header_count; i++) {
+		// Never accept CF-Connecting-IP from non-Cloudflare peers.
+		if (!is_cf && strcasecmp(cfg->trusted_headers[i], "CF-Connecting-IP") == 0) continue;
 		int cut = 0;
-		headers[i].values = values[i];
-		headers[i].count = hw_http_header_all(req, cfg->trusted_headers[i], values[i], HW_HTTP_MAX_HEADERS, &cut);
+		headers[hcount].values = values[hcount];
+		headers[hcount].count = hw_http_header_all(req, cfg->trusted_headers[i], values[hcount], HW_HTTP_MAX_HEADERS,
+		                                           &cut);
 		// A trusted header with a cut value has lost its end, and the end is where the proxy wrote
 		// the real address: what is left is the client's own text. From a trusted proxy that is a
 		// request whose client cannot be known, and counting it as the proxy itself would give it
@@ -1759,9 +1783,9 @@ static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
 		// means nothing anyway.
 		if (cut && from_proxy) return -1;
 		if (cut) return 0;
+		hcount++;
 	}
-	hw_real_ip((const struct sockaddr *)&c->peer_addr, cfg->trusted_proxies, cfg->trusted_proxy_count, headers,
-	           cfg->trusted_header_count, c->ip);
+	hw_real_ip(peer, cfg->trusted_proxies, cfg->trusted_proxy_count, headers, hcount, c->ip);
 	return 0;
 }
 
@@ -2117,8 +2141,18 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	}
 	if (route && route->action == HW_ACTION_REDIRECT) {
 		char loc_buf[2048];
-		const char *proto = hw_http_header_get(req, "X-Forwarded-Proto");
-		const char *scheme = (proto && *proto) ? proto : "https";
+		const hw_server_config *cfg = &c->w->server->cfg;
+		const struct sockaddr *peer = (const struct sockaddr *)&c->peer_addr;
+		int trusted_peer = hw_cf_is_cloudflare_ip(peer) ||
+		                   (cfg->trusted_proxy_count > 0 &&
+		                    hw_cidr_any_contains(cfg->trusted_proxies, cfg->trusted_proxy_count, peer));
+		const char *scheme = "https";
+		if (trusted_peer) {
+			const char *proto = hw_http_header_get(req, "X-Forwarded-Proto");
+			if (proto && (strcasecmp(proto, "http") == 0 || strcasecmp(proto, "https") == 0)) {
+				scheme = strcasecmp(proto, "http") == 0 ? "http" : "https";
+			}
+		}
 		if (hw_site_expand_redirect(route->target, req->host, req->path, scheme, loc_buf, sizeof(loc_buf)) != 0) {
 			http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid redirect target\n");
 			return;
@@ -2399,37 +2433,6 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 
-	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation: wait until the full
-	// body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST timeout protection).
-	size_t body_len = 0;
-	if (!req.is_websocket) {
-		const char *cl_hdr = hw_http_header_get(&req, "Content-Length");
-		if (cl_hdr && cl_hdr[0]) {
-			char *ep = NULL;
-			errno = 0;
-			unsigned long long cl = strtoull(cl_hdr, &ep, 10);
-			if (errno != 0 || !ep || ep == cl_hdr || *ep != '\0' || cl_hdr[0] == '-') {
-				conn_head_done(c);
-				http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
-				return 0;
-			}
-			if (cl > HW_APP_MAX_BODY) {
-				conn_head_done(c);
-				http_reply(c, 413, "Payload Too Large", "text/plain; charset=utf-8", "payload too large\n");
-				return 0;
-			}
-			body_len = (size_t)cl;
-			size_t need = (size_t)r + body_len;
-			if (avail < need) {
-				if (hw_buf_reserve(&c->rbuf, need - avail) != 0) conn_close(c);
-				return 0;
-			}
-		}
-	}
-
-	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
-	hw_buf_consume(&c->rbuf, (size_t)r);
-
 	// Strip any client-supplied internal routing header before BYOD dispatch.
 	for (int hi = 0; hi < req.header_count;) {
 		if (strcasecmp(req.headers[hi].name, "X-FRX-App") == 0) {
@@ -2476,6 +2479,64 @@ static int http_process(hw_conn *c) {
 		}
 	}
 	const hw_site_route *route = site ? hw_site_match_route(site, req.path) : NULL;
+
+	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation for non-proxy routes:
+	// wait until the full body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST
+	// timeout protection), growing rbuf incrementally instead of pre-allocating on untrusted CL.
+	size_t body_len = 0;
+	if (!req.is_websocket && !(route && route->action == HW_ACTION_PROXY)) {
+		const char *cl_hdr = NULL;
+		int cl_count = 0;
+		for (int hi = 0; hi < req.header_count; hi++) {
+			const hw_http_header *h = &req.headers[hi];
+			if (strcasecmp(h->name, "Transfer-Encoding") == 0) {
+				conn_head_done(c);
+				http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "transfer-encoding not supported\n");
+				return 0;
+			}
+			if (strcasecmp(h->name, "Content-Length") == 0) {
+				if (h->cut || ++cl_count > 1) {
+					conn_head_done(c);
+					http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+					return 0;
+				}
+				cl_hdr = h->value;
+			}
+		}
+		if (cl_hdr) {
+			if (!cl_hdr[0]) {
+				conn_head_done(c);
+				http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+				return 0;
+			}
+			uint64_t cl = 0;
+			for (const char *p = cl_hdr; *p; p++) {
+				if (*p < '0' || *p > '9') {
+					conn_head_done(c);
+					http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+					return 0;
+				}
+				uint64_t d = (uint64_t)(*p - '0');
+				if (cl > (UINT64_MAX - d) / 10ULL) {
+					conn_head_done(c);
+					http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+					return 0;
+				}
+				cl = cl * 10ULL + d;
+			}
+			if (cl > HW_APP_MAX_BODY) {
+				conn_head_done(c);
+				http_reply(c, 413, "Payload Too Large", "text/plain; charset=utf-8", "payload too large\n");
+				return 0;
+			}
+			body_len = (size_t)cl;
+			size_t need = (size_t)r + body_len;
+			if (avail < need) return 0;
+		}
+	}
+
+	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
+	hw_buf_consume(&c->rbuf, (size_t)r);
 
 	if (!req.is_websocket) {
 		int exact_override = route && route->match == HW_ROUTE_EXACT;
@@ -3358,12 +3419,17 @@ static int ws_frames(hw_conn *c) {
 				handle_message(c, payload, len);
 			} else {
 				c->frag_active = 1;
+				c->frag_count = 0;
 				if (hw_buf_append(&c->frag, payload, len) != 0) conn_close(c);
 			}
 			break;
 		case HW_WS_CONTINUATION:
 			if (!c->frag_active) {
 				ws_fail(c, 1002);
+				return 0;
+			}
+			if (++c->frag_count > 128) {
+				ws_fail(c, 1009);
 				return 0;
 			}
 			if (hw_buf_avail(&c->frag) + len > cfg->max_message_size) {
@@ -3376,6 +3442,7 @@ static int ws_frames(hw_conn *c) {
 			}
 			if (f.fin) {
 				c->frag_active = 0;
+				c->frag_count = 0;
 				handle_message(c, hw_buf_head(&c->frag), hw_buf_avail(&c->frag));
 				stream_batch_flush(c->w); // the payload lives in frag, which is about to be reused
 				hw_buf_clear(&c->frag);
@@ -3392,7 +3459,15 @@ static int ws_frames(hw_conn *c) {
 				ws_fail(c, 1002);
 				return 0;
 			}
-			if (len >= 2) code = (uint16_t)(payload[0] << 8 | payload[1]);
+			if (len >= 2) {
+				code = (uint16_t)(payload[0] << 8 | payload[1]);
+				int valid = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) ||
+				            (code >= 3000 && code <= 4999);
+				if (!valid) {
+					ws_fail(c, 1002);
+					return 0;
+				}
+			}
 			ws_fail(c, code);
 			return 0;
 		}
@@ -3407,6 +3482,7 @@ static int ws_frames(hw_conn *c) {
 					handle_message(c, payload, len);
 				} else {
 					c->frag_active = 1;
+					c->frag_count = 0;
 					c->app_ws->frag_is_text = 1;
 					if (hw_buf_append(&c->frag, payload, len) != 0) conn_close(c);
 				}

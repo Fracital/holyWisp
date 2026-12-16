@@ -264,6 +264,9 @@ static void test_http_header_table(void) {
 	CHECK_EQ(parse(plain, &r), (int)strlen(plain));
 	CHECK_STR(hw_http_header_get(&r, "X-Empty"), "");
 	CHECK_STR(hw_http_header_get(&r, "X-Pad"), "padded");
+	// Duplicate Host headers are rejected (RFC 9112 Section 3.2).
+	CHECK_EQ(parse("GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\n\r\n", &r), HW_ERR_PROTOCOL);
+	CHECK_EQ(parse("GET / HTTP/1.1\r\nHost: a.example\r\nhost: a.example\r\n\r\n", &r), HW_ERR_PROTOCOL);
 }
 
 // The client writes host and path into the head: neither may carry a line of its own.

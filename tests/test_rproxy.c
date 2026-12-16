@@ -188,6 +188,26 @@ static void handle_backend_conn(mock_backend *mb, int cfd) {
 			continue;
 		}
 
+		// Smuggling regression endpoints: duplicate CL and TE+CL responses.
+		if (strcmp(req.path, "/dup-cl") == 0) {
+			const char *bad = "HTTP/1.1 200 OK\r\n"
+			                  "Content-Length: 2\r\n"
+			                  "Content-Length: 4\r\n"
+			                  "Connection: keep-alive\r\n"
+			                  "\r\nok";
+			(void)send_all(cfd, bad, strlen(bad));
+			break;
+		}
+		if (strcmp(req.path, "/te-cl") == 0) {
+			const char *bad = "HTTP/1.1 200 OK\r\n"
+			                  "Transfer-Encoding: chunked\r\n"
+			                  "Content-Length: 2\r\n"
+			                  "Connection: keep-alive\r\n"
+			                  "\r\n0\r\n\r\n";
+			(void)send_all(cfd, bad, strlen(bad));
+			break;
+		}
+
 		// Default GET handler: echo back verified X-Real-IP, X-Forwarded-For, Host, and path.
 		const char *xrip = hw_http_header_get(&req, "X-Real-IP");
 		const char *xff = hw_http_header_get(&req, "X-Forwarded-For");
@@ -742,12 +762,129 @@ static void test_post_body_and_limit(void) {
 	mock_backend_stop(&mb);
 }
 
+// ---- Test 6: HTTP/1.1 smuggling & hop-by-hop stripping defenses -------------------------------
+
+static void test_smuggling_and_hop_headers(void) {
+	// Part A: Connection-nominated hop-by-hop headers are stripped while holyWisp's own
+	// X-Real-IP / X-Forwarded-For / X-Forwarded-Proto are stamped after stripping.
+	const char *raw_hop = "GET /api HTTP/1.1\r\n"
+	                      "Host: app.example.com\r\n"
+	                      "Connection: keep-alive, X-Drop-Me, X-Forwarded-For\r\n"
+	                      "X-Drop-Me: secret\r\n"
+	                      "X-Keep-Me: ok\r\n"
+	                      "\r\n";
+	hw_http_request req;
+	CHECK(hw_http_parse_request((const uint8_t *)raw_hop, strlen(raw_hop), &req) > 0, "parse hop req");
+	char formatted[2048];
+	size_t flen = hw_upstream_format_request(&req, NULL, "203.0.113.7", "https", NULL, 0, 1, formatted,
+	                                         sizeof(formatted));
+	CHECK(flen > 0, "format hop req");
+	CHECK(strstr(formatted, "X-Drop-Me:") == NULL, "Connection-nominated header stripped: %s", formatted);
+	CHECK(strstr(formatted, "X-Keep-Me: ok\r\n") != NULL, "normal header preserved: %s", formatted);
+	CHECK(strstr(formatted, "X-Forwarded-For: 203.0.113.7\r\n") != NULL, "XFF stamped after strip: %s", formatted);
+	CHECK(strstr(formatted, "X-Real-IP: 203.0.113.7\r\n") != NULL, "X-Real-IP stamped: %s", formatted);
+	CHECK(strstr(formatted, "X-Forwarded-Proto: https\r\n") != NULL, "XFP stamped: %s", formatted);
+
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "smug");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 5, 10, 0) == 0, "add backend");
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	// Part B: Duplicate Content-Length and TE+CL upstream responses fail with 502 + nosniff.
+	const char *bad_paths[] = {"/dup-cl", "/te-cl"};
+	for (size_t i = 0; i < 2; i++) {
+		char raw_bad[256];
+		snprintf(raw_bad, sizeof(raw_bad), "GET %s HTTP/1.1\r\nHost: smug.example.com\r\n\r\n", bad_paths[i]);
+		CHECK(hw_http_parse_request((const uint8_t *)raw_bad, strlen(raw_bad), &req) > 0, "parse bad path req");
+		int sv[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+		CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock");
+		done_state ds = {0, 0};
+		hw_rproxy_opts opts;
+		memset(&opts, 0, sizeof(opts));
+		opts.loop = loop;
+		opts.pool = &pool;
+		opts.ka_pool = &ka;
+		opts.client_fd = sv[0];
+		opts.req = &req;
+		opts.client_ip = "203.0.113.10";
+		opts.on_done = on_rproxy_done;
+		opts.ud = &ds;
+
+		hw_rproxy *rp = hw_rproxy_start(&opts);
+		CHECK(rp != NULL, "rproxy_start bad resp");
+		drive_until_done(loop, &ds, 3000);
+		CHECK_EQ(hw_rproxy_status_code(rp), 502);
+		CHECK_EQ(ka.count, 0);
+
+		char resp[512];
+		ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+		CHECK(n > 0, "recv 502 resp");
+		resp[n] = '\0';
+		CHECK(strstr(resp, "HTTP/1.1 502 Bad Gateway") != NULL, "502 status: %s", resp);
+		CHECK(strstr(resp, "X-Content-Type-Options: nosniff\r\n") != NULL, "nosniff on 502: %s", resp);
+
+		hw_rproxy_free(rp);
+		close(sv[0]);
+		close(sv[1]);
+	}
+
+	// Part C: Bare LF in client chunked body is rejected with 400 + nosniff.
+	const char *raw_chunk = "POST /echo HTTP/1.1\r\n"
+	                        "Host: smug.example.com\r\n"
+	                        "Transfer-Encoding: chunked\r\n"
+	                        "\r\n";
+	CHECK(hw_http_parse_request((const uint8_t *)raw_chunk, strlen(raw_chunk), &req) > 0, "parse chunk req");
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair chunk");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock chunk");
+	const char *bad_chunk_body = "4\nTEST\n0\n\n";
+	done_state ds = {0, 0};
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = loop;
+	opts.pool = &pool;
+	opts.ka_pool = &ka;
+	opts.client_fd = sv[0];
+	opts.req = &req;
+	opts.initial_body = (const uint8_t *)bad_chunk_body;
+	opts.initial_body_len = strlen(bad_chunk_body);
+	opts.client_ip = "203.0.113.11";
+	opts.on_done = on_rproxy_done;
+	opts.ud = &ds;
+
+	hw_rproxy *rp = hw_rproxy_start(&opts);
+	CHECK(rp != NULL, "rproxy_start bare-lf chunk");
+	drive_until_done(loop, &ds, 3000);
+	CHECK_EQ(hw_rproxy_status_code(rp), 400);
+
+	char resp[512];
+	ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+	CHECK(n > 0, "recv 400 resp");
+	resp[n] = '\0';
+	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request") != NULL, "400 status: %s", resp);
+	CHECK(strstr(resp, "X-Content-Type-Options: nosniff\r\n") != NULL, "nosniff on 400: %s", resp);
+
+	hw_rproxy_free(rp);
+	close(sv[0]);
+	close(sv[1]);
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
 int main(void) {
 	RUN(test_http_get_and_keepalive);
 	RUN(test_range_streaming);
 	RUN(test_websocket_hmr_passthrough);
 	RUN(test_failover_dead_to_healthy);
 	RUN(test_post_body_and_limit);
+	RUN(test_smuggling_and_hop_headers);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

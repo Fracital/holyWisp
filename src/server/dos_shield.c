@@ -3,6 +3,8 @@
  */
 #include "dos_shield.h"
 
+#include "holywisp/smap.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,12 +12,7 @@
 #include <arpa/inet.h>
 
 static uint32_t ban_hash(const char *s) {
-	uint32_t h = 2166136261u;
-	for (; *s; s++) {
-		h ^= (unsigned char)*s;
-		h *= 16777619u;
-	}
-	return h;
+	return (uint32_t)hw_hash_bytes(s, strlen(s));
 }
 
 void hw_dos_config_defaults(hw_dos_config *cfg) {

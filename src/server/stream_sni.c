@@ -405,24 +405,29 @@ static void conn_start_upstream(hw_stream_sni *s, sni_conn *c, const char *sni) 
 }
 
 static void conn_on_peek(hw_stream_sni *s, sni_conn *c) {
-	uint8_t peek_buf[STREAM_SNI_PEEK_MAX];
-	ssize_t n = recv(c->client_fd, peek_buf, sizeof(peek_buf), MSG_PEEK | MSG_DONTWAIT);
-	if (n < 0) {
-		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
-		conn_close(s, c);
-		return;
+	size_t cap = STREAM_SNI_PEEK_MAX < STREAM_SNI_BUF_SIZE ? STREAM_SNI_PEEK_MAX : STREAM_SNI_BUF_SIZE;
+	while (c->c2u_len < cap) {
+		ssize_t n = recv(c->client_fd, c->c2u + c->c2u_len, cap - c->c2u_len, MSG_DONTWAIT);
+		if (n > 0) {
+			c->c2u_len += (size_t)n;
+		} else if (n == 0) {
+			conn_close(s, c);
+			return;
+		} else {
+			if (errno == EINTR) continue;
+			if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+			conn_close(s, c);
+			return;
+		}
 	}
-	if (n == 0) {
-		conn_close(s, c);
-		return;
-	}
+	if (c->c2u_len == 0) return;
 
 	char sni[256];
-	int rc = hw_stream_sni_parse_client_hello(peek_buf, (size_t)n, sni, sizeof(sni));
+	int rc = hw_stream_sni_parse_client_hello(c->c2u, c->c2u_len, sni, sizeof(sni));
 	if (rc == 1) {
 		conn_start_upstream(s, c, sni);
-	} else if (rc == 0 && (size_t)n < sizeof(peek_buf)) {
-		// Incomplete ClientHello; keep waiting for more bytes until peek_timeout_ms.
+	} else if (rc == 0 && c->c2u_len < cap) {
+		// Incomplete ClientHello; wait for more bytes until peek_timeout_ms.
 		return;
 	} else {
 		// Non-TLS, missing SNI, or ClientHello larger than peek buffer: route to default target.
@@ -563,12 +568,7 @@ static void sweep_timeouts(hw_stream_sni *s, uint64_t now) {
 	while (c) {
 		sni_conn *next = c->next;
 		if (now >= c->deadline_ms) {
-			if (c->state == SNI_STATE_PEEKING) {
-				// Peek timed out: fall back to default upstream if configured, else close.
-				conn_start_upstream(s, c, NULL);
-			} else {
-				conn_close(s, c);
-			}
+			conn_close(s, c);
 		}
 		c = next;
 	}

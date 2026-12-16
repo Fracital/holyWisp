@@ -413,6 +413,9 @@ static enum hw_addr_class classify_v4(uint32_t a) {
 	if (a == 0xFFFFFFFFu) return HW_ADDR_MULTICAST; // limited broadcast
 	if (b0 == 0) return HW_ADDR_UNSPECIFIED;
 	if (b0 == 127) return HW_ADDR_LOOPBACK;
+	// Cloud metadata (IMDS) endpoints are always reserved so allow-private and allow-link-local
+	// cannot expose instance credentials (169.254.169.254, 169.254.170.2, 100.100.100.200).
+	if (a == 0xA9FEA9FEu || a == 0xA9FEAA02u || a == 0x646464C8u) return HW_ADDR_RESERVED;
 	if (b0 == 10) return HW_ADDR_PRIVATE;
 	if (b0 == 172 && (b1 & 0xF0) == 16) return HW_ADDR_PRIVATE;
 	if (b0 == 192 && b1 == 168) return HW_ADDR_PRIVATE;
@@ -463,6 +466,10 @@ enum hw_addr_class hw_addr_classify(const struct sockaddr *sa) {
 	// prefix, link-local and private ones included: a host with such an interface tunnels the
 	// packet to the IPv4 address, so that address decides before the prefix does.
 	if ((a[8] & 0xfd) == 0 && a[9] == 0 && a[10] == 0x5e && a[11] == 0xfe) return classify_wrapped(a + 12);
+	// IPv6 cloud IMDS endpoints (AWS EC2 fd00:ec2::254, link-local fe80::a9fe:a9fe) are always reserved.
+	static const uint8_t aws_imds_v6[16] = {0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
+	static const uint8_t ll_imds_v6[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa9, 0xfe, 0xa9, 0xfe};
+	if (memcmp(a, aws_imds_v6, 16) == 0 || memcmp(a, ll_imds_v6, 16) == 0) return HW_ADDR_RESERVED;
 	if ((a[0] & 0xfe) == 0xfc) return HW_ADDR_PRIVATE;                    // fc00::/7 ULA
 	if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return HW_ADDR_LINK_LOCAL; // fe80::/10
 	// Global unicast is 2000::/3 and nothing else. What is left outside it is unassigned or set

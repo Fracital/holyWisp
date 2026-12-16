@@ -1228,6 +1228,10 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 
 	const char *h = host ? host : "";
 	size_t h_raw_len = strlen(h);
+	for (size_t i = 0; i < h_raw_len; i++) {
+		unsigned char ch = (unsigned char)h[i];
+		if (ch <= 0x20 || ch == 0x7f || ch == '@' || ch == '/' || ch == '\\') return -1;
+	}
 	size_t h_bare_len = h_raw_len;
 	if (h_raw_len > 0 && h[0] == '[') {
 		const char *rb = strchr(h, ']');
@@ -1244,6 +1248,7 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 	size_t args_len = strlen(args);
 	const char *is_args = args_len > 0 ? "?" : "";
 	const char *sch = (scheme && *scheme) ? scheme : "https";
+	if (strcasecmp(sch, "http") != 0 && strcasecmp(sch, "https") != 0) return -1;
 
 	size_t off = 0;
 	for (const char *p = tmpl; *p;) {

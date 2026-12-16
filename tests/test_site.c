@@ -497,6 +497,14 @@ static void test_redirect_expansion(void) {
 	CHECK_EQ(
 	    hw_site_expand_redirect("https://krunk.io$request_uri", "krunk.io", "/bad\nX: 1", "https", out, sizeof(out)),
 	    -1);
+	// Reject unsafe schemes and authority-splitting / whitespace / CTL characters in host.
+	CHECK_EQ(hw_site_expand_redirect("$scheme://$host/", "example.com", "/", "javascript", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("$scheme://$host/", "example.com", "/", "ftp", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com@evil.com", "/", "https", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com/evil", "/", "https", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com\\evil", "/", "https", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com evil", "/", "https", out, sizeof(out)), -1);
+	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com\t", "/", "https", out, sizeof(out)), -1);
 }
 
 int main(void) {

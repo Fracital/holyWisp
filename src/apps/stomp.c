@@ -64,6 +64,25 @@ static int valid_held_token(const char *tok) {
 	return 1;
 }
 
+// Restrict stored Content-Type to a safe allowlist to prevent stored XSS (e.g. text/html, image/svg+xml).
+static const char *sanitize_held_content_type(const char *ct) {
+	if (!ct || !*ct) return "application/octet-stream";
+	while (*ct == ' ' || *ct == '\t') ct++;
+	const char *semi = strchr(ct, ';');
+	size_t len = semi ? (size_t)(semi - ct) : strlen(ct);
+	while (len > 0 && (ct[len - 1] == ' ' || ct[len - 1] == '\t')) len--;
+	static const char *const allowed[] = {
+	    "text/javascript",
+	    "application/javascript",
+	    "text/plain",
+	    "application/octet-stream",
+	};
+	for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+		if (len == strlen(allowed[i]) && strncasecmp(ct, allowed[i], len) == 0) return allowed[i];
+	}
+	return "application/octet-stream";
+}
+
 static void expire_held_locked(stomp_state *st, int64_t now) {
 	for (size_t i = 0; i < STOMP_HELD_MAX; i++) {
 		if (st->held[i].used && st->held[i].expires_sec <= now) {
@@ -114,6 +133,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 	if (strncmp(req->path, "/stomp/sync-relay/held/", 23) == 0) {
 		atomic_fetch_add(&st->requests, 1);
 		add_hdr(resp, "Cache-Control: no-store");
+		add_hdr(resp, "X-Content-Type-Options: nosniff");
 		const char *token = req->path + 23;
 		if (!valid_held_token(token)) {
 			resp->status = 404;
@@ -152,8 +172,8 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 				memcpy(copy, req->body, req->body_len);
 			}
 			snprintf(empty->token, sizeof(empty->token), "%s", token);
-			const char *ct = req_hdr(req, "Content-Type");
-			snprintf(empty->content_type, sizeof(empty->content_type), "%s", (ct && *ct) ? ct : "text/javascript");
+			const char *ct = sanitize_held_content_type(req_hdr(req, "Content-Type"));
+			snprintf(empty->content_type, sizeof(empty->content_type), "%s", ct);
 			empty->body = copy;
 			empty->body_len = req->body_len;
 			empty->expires_sec = now + STOMP_HELD_TTL_SEC;
