@@ -71,6 +71,53 @@ static int json_kv_int_or_null(hw_buf *b, const char *k, int is_null, int64_t v,
 	return vault_json_kv_int(b, k, v, comma);
 }
 
+static int gen_random_chars(char *out, size_t len, const char *alphabet) {
+	size_t alpha_len = strlen(alphabet);
+	if (!out || alpha_len == 0 || alpha_len > 256) return -1;
+	size_t limit = 256 - (256 % alpha_len);
+	size_t produced = 0;
+	while (produced < len) {
+		uint8_t buf[64];
+		if (vault_random_bytes(buf, sizeof(buf)) != 0) return -1;
+		for (size_t i = 0; i < sizeof(buf) && produced < len; i++) {
+			if ((size_t)buf[i] < limit) {
+				out[produced++] = alphabet[buf[i] % alpha_len];
+			}
+		}
+	}
+	out[len] = '\0';
+	return 0;
+}
+
+static void format_rl_ip(const hw_app_http_req *req, char out[128]) {
+	const char *ip = (req && req->client_ip && req->client_ip[0]) ? req->client_ip : "unknown";
+	snprintf(out, 128, "ip:%.120s", ip);
+}
+
+static int vault_resp_rate_limited(hw_app_http_resp *resp, int retry_after) {
+	if (retry_after < 1) retry_after = 60;
+	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Retry-After: %d", retry_after);
+	}
+	vault_resp_err(resp, 429, "Too many requests. Please try again later.");
+	return 1;
+}
+
+static size_t normalize_recovery_code(const char *src, char *dst, size_t dst_cap) {
+	if (!dst || dst_cap == 0) return 0;
+	if (!src) {
+		dst[0] = '\0';
+		return 0;
+	}
+	size_t j = 0;
+	for (const unsigned char *p = (const unsigned char *)src; *p && j + 1 < dst_cap; p++) {
+		if (*p == '-' || isspace(*p)) continue;
+		dst[j++] = (char)toupper(*p);
+	}
+	dst[j] = '\0';
+	return j;
+}
+
 // ---- RSA key management -----------------------------------------------------------------------
 
 int vault_rsa_load_or_create(vault_state *st, char *err, size_t err_cap) {
@@ -449,10 +496,12 @@ int vault_jwt_verify_token(vault_state *st, const char *token, vault_claims *out
 			free(pay_json);
 			return -1;
 		}
+		size_t dom_len = strlen(st->domain_origin);
+		while (dom_len > 0 && st->domain_origin[dom_len - 1] == '/') dom_len--;
 		char exp_iss1[320];
 		char exp_iss2[320];
-		snprintf(exp_iss1, sizeof(exp_iss1), "%s/identity", st->domain_origin);
-		snprintf(exp_iss2, sizeof(exp_iss2), "%s|login", st->domain_origin);
+		snprintf(exp_iss1, sizeof(exp_iss1), "%.*s/identity", (int)dom_len, st->domain_origin);
+		snprintf(exp_iss2, sizeof(exp_iss2), "%.*s|login", (int)dom_len, st->domain_origin);
 		if (strcmp(iss, exp_iss1) != 0 && strcmp(iss, exp_iss2) != 0) {
 			free(pay_json);
 			return -1;
@@ -650,8 +699,8 @@ int vault_build_user_decryption_json(vault_state *st, const char *user_uuid, hw_
 
 // ---- Password verification & form URL decoding ------------------------------------------------
 
-static int verify_user_password(vault_state *st, const char *user_uuid, const char *pw_utf8) {
-	if (!st || !user_uuid || !pw_utf8) return 0;
+int vault_verify_user_password(vault_state *st, const char *user_uuid, const char *pw_hash_in) {
+	if (!st || !user_uuid || !pw_hash_in) return 0;
 	uint8_t db_hash[64];
 	uint8_t db_salt[128];
 	size_t hash_len = 0;
@@ -685,7 +734,7 @@ static int verify_user_password(vault_state *st, const char *user_uuid, const ch
 
 	if (!found || hash_len != 32) return 0;
 	uint8_t derived[32];
-	if (vault_pbkdf2_sha256(pw_utf8, strlen(pw_utf8), db_salt, salt_len, iters, derived) != 0) return 0;
+	if (vault_pbkdf2_sha256(pw_hash_in, strlen(pw_hash_in), db_salt, salt_len, iters, derived) != 0) return 0;
 	return vault_ct_equal(derived, db_hash, 32);
 }
 
@@ -806,7 +855,8 @@ static int load_user_token_row(vault_state *st, const char *user_uuid, user_toke
 
 static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                        const user_token_row *u, const char *device_uuid, const char *device_name,
-                                       int device_type, const char *client_id) {
+                                       int device_type, const char *client_id, int issue_refresh,
+                                       const char *pre_rotated_refresh, const char *tf_remember_tok) {
 	char origin[256];
 	vault_req_origin(st, req, origin);
 	char iss[300];
@@ -814,6 +864,9 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 
 	int64_t now = (int64_t)time(NULL);
 	int64_t access_exp = now + VAULT_ACCESS_TTL_SEC;
+	const char *scope_arr = issue_refresh ? ",\"scope\":[\"api\",\"offline_access\"],\"amr\":[\"Application\"]"
+	                                      : ",\"scope\":[\"api\"],\"amr\":[\"Application\"]";
+	const char *scope_str = issue_refresh ? "api offline_access" : "api";
 
 	hw_buf apay;
 	hw_buf_init(&apay);
@@ -823,8 +876,7 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	    vault_json_kv_str(&apay, "name", u->name, 1) != 0 || vault_json_kv_str(&apay, "email", u->email, 1) != 0 ||
 	    vault_json_kv_bool(&apay, "email_verified", 1, 1) != 0 ||
 	    vault_json_kv_str(&apay, "sstamp", u->sstamp, 1) != 0 ||
-	    vault_json_kv_str(&apay, "device", device_uuid, 1) != 0 ||
-	    buf_puts(&apay, ",\"scope\":[\"api\",\"offline_access\"],\"amr\":[\"Application\"]") != 0 ||
+	    vault_json_kv_str(&apay, "device", device_uuid, 1) != 0 || buf_puts(&apay, scope_arr) != 0 ||
 	    vault_json_kv_str(&apay, "client_id", client_id, 1) != 0 || hw_buf_append_u8(&apay, '}') != 0) {
 		hw_buf_free(&apay);
 		return vault_resp_err(resp, 500, "Failed to build access JWT");
@@ -838,41 +890,58 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	}
 	hw_buf_free(&apay);
 
-	// Vaultwarden 1.37.1 uses a 32-byte random opaque base64url refresh_token stored in devices.refresh_token.
-	uint8_t refresh_raw[32];
-	if (vault_random_bytes(refresh_raw, sizeof(refresh_raw)) != 0) {
-		return vault_resp_err(resp, 500, "Failed to generate refresh token");
-	}
-	char refresh_tok[64];
-	if (vault_b64url_encode(refresh_raw, sizeof(refresh_raw), refresh_tok, sizeof(refresh_tok)) == 0) {
-		return vault_resp_err(resp, 500, "Failed to encode refresh token");
-	}
+	char refresh_tok[64] = {0};
+	if (issue_refresh) {
+		if (pre_rotated_refresh && *pre_rotated_refresh) {
+			snprintf(refresh_tok, sizeof(refresh_tok), "%s", pre_rotated_refresh);
+		} else {
+			// Vaultwarden 1.37.1 uses a 32-byte random opaque base64url refresh_token stored in devices.refresh_token.
+			uint8_t refresh_raw[32];
+			if (vault_random_bytes(refresh_raw, sizeof(refresh_raw)) != 0) {
+				return vault_resp_err(resp, 500, "Failed to generate refresh token");
+			}
+			if (vault_b64url_encode(refresh_raw, sizeof(refresh_raw), refresh_tok, sizeof(refresh_tok)) == 0) {
+				return vault_resp_err(resp, 500, "Failed to encode refresh token");
+			}
 
-	// Upsert device row with the new refresh token.
-	char now_ts[32];
-	vault_now_sqlite(now_ts);
-	int dev_saved = 0;
-	pthread_mutex_lock(&st->db_mu);
-	sqlite3_stmt *stmt = NULL;
-	const char *upsert_sql =
-	    "INSERT INTO devices (uuid, created_at, updated_at, user_uuid, name, atype, refresh_token) "
-	    "VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6) "
-	    "ON CONFLICT(uuid, user_uuid) DO UPDATE SET "
-	    "updated_at = excluded.updated_at, name = excluded.name, atype = excluded.atype, "
-	    "refresh_token = excluded.refresh_token";
-	if (st->sql.prepare_v2(st->db, upsert_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_text(stmt, 1, device_uuid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 3, u->uuid, -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_text(stmt, 4, device_name && *device_name ? device_name : "Unknown", -1, HW_SQLITE_TRANSIENT);
-		st->sql.bind_int(stmt, 5, device_type);
-		st->sql.bind_text(stmt, 6, refresh_tok, -1, HW_SQLITE_TRANSIENT);
-		if (st->sql.step(stmt) == HW_SQLITE_DONE) dev_saved = 1;
-		st->sql.finalize(stmt);
-	}
-	pthread_mutex_unlock(&st->db_mu);
-	if (!dev_saved) {
-		return vault_resp_err(resp, 500, "Failed to persist device session");
+			// Upsert device row with the new refresh token (and optional twofactor_remember token).
+			char now_ts[32];
+			vault_now_sqlite(now_ts);
+			int dev_saved = 0;
+			int set_rem = (tf_remember_tok && *tf_remember_tok) ? 1 : 0;
+			pthread_mutex_lock(&st->db_mu);
+			sqlite3_stmt *stmt = NULL;
+			const char *upsert_sql =
+			    set_rem ? "INSERT INTO devices (uuid, created_at, updated_at, user_uuid, name, atype, refresh_token, "
+			              "twofactor_remember) "
+			              "VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7) "
+			              "ON CONFLICT(uuid, user_uuid) DO UPDATE SET "
+			              "updated_at = excluded.updated_at, name = excluded.name, atype = excluded.atype, "
+			              "refresh_token = excluded.refresh_token, twofactor_remember = excluded.twofactor_remember"
+			            : "INSERT INTO devices (uuid, created_at, updated_at, user_uuid, name, atype, refresh_token) "
+			              "VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6) "
+			              "ON CONFLICT(uuid, user_uuid) DO UPDATE SET "
+			              "updated_at = excluded.updated_at, name = excluded.name, atype = excluded.atype, "
+			              "refresh_token = excluded.refresh_token";
+			if (st->sql.prepare_v2(st->db, upsert_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, device_uuid, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, u->uuid, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 4, device_name && *device_name ? device_name : "Unknown", -1,
+				                  HW_SQLITE_TRANSIENT);
+				st->sql.bind_int(stmt, 5, device_type);
+				st->sql.bind_text(stmt, 6, refresh_tok, -1, HW_SQLITE_TRANSIENT);
+				if (set_rem) {
+					st->sql.bind_text(stmt, 7, tf_remember_tok, -1, HW_SQLITE_TRANSIENT);
+				}
+				if (st->sql.step(stmt) == HW_SQLITE_DONE) dev_saved = 1;
+				st->sql.finalize(stmt);
+			}
+			pthread_mutex_unlock(&st->db_mu);
+			if (!dev_saved) {
+				return vault_resp_err(resp, 500, "Failed to persist device session");
+			}
+		}
 	}
 
 	hw_buf dec;
@@ -885,11 +954,16 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	hw_buf out;
 	hw_buf_init(&out);
 	int rc = -1;
-	if (hw_buf_append_u8(&out, '{') == 0 && vault_json_kv_str(&out, "access_token", access_jwt, 0) == 0 &&
-	    vault_json_kv_int(&out, "expires_in", VAULT_ACCESS_TTL_SEC, 1) == 0 &&
-	    vault_json_kv_str(&out, "token_type", "Bearer", 1) == 0 &&
-	    vault_json_kv_str(&out, "refresh_token", refresh_tok, 1) == 0 &&
-	    vault_json_kv_str(&out, "Key", u->akey, 1) == 0 &&
+	int ok = (hw_buf_append_u8(&out, '{') == 0 && vault_json_kv_str(&out, "access_token", access_jwt, 0) == 0 &&
+	          vault_json_kv_int(&out, "expires_in", VAULT_ACCESS_TTL_SEC, 1) == 0 &&
+	          vault_json_kv_str(&out, "token_type", "Bearer", 1) == 0);
+	if (ok && issue_refresh) {
+		ok = (vault_json_kv_str(&out, "refresh_token", refresh_tok, 1) == 0);
+	}
+	if (ok && tf_remember_tok && *tf_remember_tok) {
+		ok = (vault_json_kv_str(&out, "TwoFactorToken", tf_remember_tok, 1) == 0);
+	}
+	if (ok && vault_json_kv_str(&out, "Key", u->akey, 1) == 0 &&
 	    vault_json_kv_str_or_null(&out, "PrivateKey", u->has_private_key ? u->private_key : NULL, 1) == 0 &&
 	    vault_json_kv_int(&out, "Kdf", u->kdf_type, 1) == 0 &&
 	    vault_json_kv_int(&out, "KdfIterations", u->kdf_iter, 1) == 0 &&
@@ -898,7 +972,7 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	    vault_json_kv_bool(&out, "ForcePasswordReset", 0, 1) == 0 &&
 	    vault_json_kv_bool(&out, "ResetMasterPassword", 0, 1) == 0 &&
 	    buf_puts(&out, ",\"MasterPasswordPolicy\":{\"Object\":\"masterPasswordPolicy\"}") == 0 &&
-	    vault_json_kv_str(&out, "scope", "api offline_access", 1) == 0 && buf_puts(&out, ",\"AccountKeys\":") == 0 &&
+	    vault_json_kv_str(&out, "scope", scope_str, 1) == 0 && buf_puts(&out, ",\"AccountKeys\":") == 0 &&
 	    vault_append_account_keys_json(&out, u->has_private_key ? u->private_key : NULL,
 	                                   u->has_public_key ? u->public_key : NULL) == 0 &&
 	    buf_puts(&out, ",\"UserDecryptionOptions\":") == 0 &&
@@ -916,10 +990,11 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	char origin[256];
 	vault_req_origin(st, req, origin);
 
-	char api_url[300], id_url[300], notif_url[300];
+	char api_url[300], id_url[300], notif_url[300], icons_url[300];
 	snprintf(api_url, sizeof(api_url), "%s/api", origin);
 	snprintf(id_url, sizeof(id_url), "%s/identity", origin);
 	snprintf(notif_url, sizeof(notif_url), "%s/notifications", origin);
+	snprintf(icons_url, sizeof(icons_url), "%s/icons", origin);
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -928,7 +1003,8 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	    vault_json_kv_str(&b, "name", "holyWisp Vault", 0) != 0 || vault_json_kv_str(&b, "url", origin, 1) != 0 ||
 	    buf_puts(&b, "},\"environment\":{") != 0 || vault_json_kv_str(&b, "vault", origin, 0) != 0 ||
 	    vault_json_kv_str(&b, "api", api_url, 1) != 0 || vault_json_kv_str(&b, "identity", id_url, 1) != 0 ||
-	    vault_json_kv_str(&b, "notifications", notif_url, 1) != 0 || vault_json_kv_str(&b, "sso", "", 1) != 0 ||
+	    vault_json_kv_str(&b, "notifications", notif_url, 1) != 0 ||
+	    vault_json_kv_str(&b, "icons", icons_url, 1) != 0 || vault_json_kv_str(&b, "sso", "", 1) != 0 ||
 	    buf_puts(&b, "},\"settings\":{") != 0 ||
 	    vault_json_kv_bool(&b, "disableUserRegistration", st->disable_registration ? 1 : 0, 0) != 0 ||
 	    vault_json_kv_bool(&b, "suppressOnboardingInterstitials", 1, 1) != 0 ||
@@ -983,7 +1059,11 @@ static int handle_prelogin(vault_state *st, const hw_app_http_req *req, hw_app_h
 	if (hw_buf_append_u8(&b, '{') != 0 || vault_json_kv_int(&b, "kdf", kdf_type, 0) != 0 ||
 	    vault_json_kv_int(&b, "kdfIterations", kdf_iter, 1) != 0 ||
 	    json_kv_int_or_null(&b, "kdfMemory", mem_null, kdf_mem, 1) != 0 ||
-	    json_kv_int_or_null(&b, "kdfParallelism", par_null, kdf_par, 1) != 0 || hw_buf_append_u8(&b, '}') != 0) {
+	    json_kv_int_or_null(&b, "kdfParallelism", par_null, kdf_par, 1) != 0 ||
+	    buf_puts(&b, ",\"kdfSettings\":{") != 0 || vault_json_kv_int(&b, "kdfType", kdf_type, 0) != 0 ||
+	    vault_json_kv_int(&b, "iterations", kdf_iter, 1) != 0 ||
+	    json_kv_int_or_null(&b, "memory", mem_null, kdf_mem, 1) != 0 ||
+	    json_kv_int_or_null(&b, "parallelism", par_null, kdf_par, 1) != 0 || buf_puts(&b, "},\"salt\":null}") != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
@@ -1018,6 +1098,7 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 		char client_id[64] = {0};
 		char tf_provider[32] = {0};
 		char tf_token[128] = {0};
+		char tf_remember_s[16] = {0};
 
 		if (form_get_field(body, body_len, "username", username_raw, sizeof(username_raw)) != 0 ||
 		    form_get_field(body, body_len, "password", password, sizeof(password)) != 0) {
@@ -1026,6 +1107,16 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 		str_trim_lower(username_raw, email, sizeof(email));
+
+		char ip_key[128];
+		char em_key[128];
+		format_rl_ip(req, ip_key);
+		snprintf(em_key, sizeof(em_key), "em:%.120s", email);
+		int retry_after = 0;
+		if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+		    vault_auth_rate_check(st, em_key, 0, &retry_after) != 0) {
+			return vault_resp_rate_limited(resp, retry_after);
+		}
 
 		if (form_get_field(body, body_len, "deviceIdentifier", device_uuid, sizeof(device_uuid)) != 0 ||
 		    device_uuid[0] == '\0') {
@@ -1045,6 +1136,8 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 		}
 		(void)form_get_field(body, body_len, "twoFactorProvider", tf_provider, sizeof(tf_provider));
 		(void)form_get_field(body, body_len, "twoFactorToken", tf_token, sizeof(tf_token));
+		(void)form_get_field(body, body_len, "twoFactorRemember", tf_remember_s, sizeof(tf_remember_s));
+		int tf_remember = (strcmp(tf_remember_s, "1") == 0 || strcasecmp(tf_remember_s, "true") == 0);
 
 		char user_uuid[64] = {0};
 		pthread_mutex_lock(&st->db_mu);
@@ -1061,7 +1154,7 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 
 		int pw_ok = 0;
 		if (user_uuid[0] != '\0') {
-			pw_ok = verify_user_password(st, user_uuid, password);
+			pw_ok = vault_verify_user_password(st, user_uuid, password);
 		} else {
 			// Run a dummy PBKDF2 derivation so nonexistent or disabled emails match the timing of a real check.
 			static const uint8_t dummy_salt[32] = "holywisp-vault-dummy-salt-00000";
@@ -1070,6 +1163,8 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			                          dummy_out);
 		}
 		if (!pw_ok) {
+			(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+			(void)vault_auth_rate_check(st, em_key, 1, NULL);
 			const char *msg =
 			    "{\"error\":\"invalid_grant\",\"error_description\":\"invalid_username_or_password\","
 			    "\"ErrorModel\":{\"Message\":\"Username or password is incorrect. Try again.\",\"Object\":\"error\"}}";
@@ -1104,38 +1199,75 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 
-		if (has_any_2fa && !has_totp) {
-			const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\"}";
-			vault_resp_json(resp, 400, msg, strlen(msg));
-			return 1;
-		}
-
-		if (has_totp) {
+		char new_tf_rem[64] = {0};
+		if (has_any_2fa) {
 			int tf_ok = 0;
-			int64_t matched_step = 0;
-			if (strcmp(tf_provider, "0") == 0 && tf_token[0] != '\0' &&
-			    vault_totp_verify(totp_secret, tf_token, (int64_t)time(NULL), &matched_step)) {
+			if (strcmp(tf_provider, "5") == 0 && tf_token[0] != '\0') {
+				char db_rem[128] = {0};
 				pthread_mutex_lock(&st->db_mu);
 				stmt = NULL;
-				const char *upd_sql = "UPDATE twofactor SET last_used = ?1 "
-				                      "WHERE user_uuid = ?2 AND atype = 0 AND enabled != 0 AND last_used < ?1";
-				if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
-					st->sql.bind_int64(stmt, 1, matched_step);
+				if (st->sql.prepare_v2(st->db,
+				                       "SELECT twofactor_remember FROM devices WHERE uuid = ?1 AND user_uuid = ?2", -1,
+				                       &stmt, NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, device_uuid, -1, HW_SQLITE_TRANSIENT);
 					st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
-					if (st->sql.step(stmt) == HW_SQLITE_DONE && st->sql.changes(st->db) == 1) {
-						tf_ok = 1;
+					if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+						const char *r = col_str_or_null(st, stmt, 0);
+						if (r && *r) snprintf(db_rem, sizeof(db_rem), "%s", r);
 					}
 					st->sql.finalize(stmt);
 				}
 				pthread_mutex_unlock(&st->db_mu);
+				size_t rlen = strlen(db_rem);
+				if (rlen > 0 && rlen == strlen(tf_token) &&
+				    vault_ct_equal((const uint8_t *)db_rem, (const uint8_t *)tf_token, rlen)) {
+					tf_ok = 1;
+				}
+			} else if (has_totp && strcmp(tf_provider, "0") == 0 && tf_token[0] != '\0') {
+				int64_t matched_step = 0;
+				if (vault_totp_verify(totp_secret, tf_token, (int64_t)time(NULL), &matched_step)) {
+					pthread_mutex_lock(&st->db_mu);
+					stmt = NULL;
+					const char *upd_sql = "UPDATE twofactor SET last_used = ?1 "
+					                      "WHERE user_uuid = ?2 AND atype = 0 AND enabled != 0 AND last_used < ?1";
+					if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+						st->sql.bind_int64(stmt, 1, matched_step);
+						st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
+						if (st->sql.step(stmt) == HW_SQLITE_DONE && st->sql.changes(st->db) == 1) {
+							tf_ok = 1;
+						}
+						st->sql.finalize(stmt);
+					}
+					pthread_mutex_unlock(&st->db_mu);
+				}
 			}
 			if (!tf_ok) {
-				const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\","
-				                  "\"TwoFactorProviders\":[\"0\"],\"TwoFactorProviders2\":{\"0\":null}}";
-				vault_resp_json(resp, 400, msg, strlen(msg));
+				if (tf_token[0] != '\0') {
+					(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+					(void)vault_auth_rate_check(st, em_key, 1, NULL);
+				}
+				if (has_totp) {
+					const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\","
+					                  "\"TwoFactorProviders\":[\"0\"],\"TwoFactorProviders2\":{\"0\":null}}";
+					vault_resp_json(resp, 400, msg, strlen(msg));
+				} else {
+					const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\"}";
+					vault_resp_json(resp, 400, msg, strlen(msg));
+				}
 				return 1;
 			}
+			if (tf_remember) {
+				uint8_t rem_raw[32];
+				if (vault_random_bytes(rem_raw, sizeof(rem_raw)) != 0 ||
+				    vault_b64url_encode(rem_raw, sizeof(rem_raw), new_tf_rem, sizeof(new_tf_rem)) == 0) {
+					vault_resp_err(resp, 500, "Failed to generate two-factor remember token.");
+					return 1;
+				}
+			}
 		}
+
+		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+		(void)vault_auth_rate_check(st, em_key, -1, NULL);
 
 		user_token_row u;
 		if (load_user_token_row(st, user_uuid, &u) != 0) {
@@ -1143,7 +1275,8 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			vault_resp_json(resp, 400, msg, strlen(msg));
 			return 1;
 		}
-		return mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id);
+		return mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id, 1, NULL,
+		                                   new_tf_rem[0] ? new_tf_rem : NULL);
 	}
 
 	if (strcmp(grant_type, "refresh_token") == 0) {
@@ -1155,28 +1288,78 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 
+		uint8_t new_ref_raw[32];
+		char new_refresh_tok[64] = {0};
+		if (vault_random_bytes(new_ref_raw, sizeof(new_ref_raw)) != 0 ||
+		    vault_b64url_encode(new_ref_raw, sizeof(new_ref_raw), new_refresh_tok, sizeof(new_refresh_tok)) == 0) {
+			return vault_resp_err(resp, 500, "Failed to generate refresh token");
+		}
+		char now_ts[32];
+		vault_now_sqlite(now_ts);
+
 		char dev_uuid[64] = {0};
 		char dev_user_uuid[64] = {0};
 		char dev_name[128] = {0};
 		int dev_type = 14;
-		int dev_found = 0;
+		int rotated = 0;
+
 		pthread_mutex_lock(&st->db_mu);
-		sqlite3_stmt *stmt = NULL;
-		const char *sql = "SELECT uuid, user_uuid, name, atype FROM devices WHERE refresh_token = ?1";
-		if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
-			st->sql.bind_text(stmt, 1, refresh_tok, -1, HW_SQLITE_TRANSIENT);
-			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
-				snprintf(dev_uuid, sizeof(dev_uuid), "%s", col_str_or_empty(st, stmt, 0));
-				snprintf(dev_user_uuid, sizeof(dev_user_uuid), "%s", col_str_or_empty(st, stmt, 1));
-				snprintf(dev_name, sizeof(dev_name), "%s", col_str_or_empty(st, stmt, 2));
-				dev_type = st->sql.column_int(stmt, 3);
-				dev_found = 1;
+		if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			int dev_found = 0;
+			sqlite3_stmt *stmt = NULL;
+			const char *sql = "SELECT uuid, user_uuid, name, atype FROM devices WHERE refresh_token = ?1";
+			if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, refresh_tok, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+					snprintf(dev_uuid, sizeof(dev_uuid), "%s", col_str_or_empty(st, stmt, 0));
+					snprintf(dev_user_uuid, sizeof(dev_user_uuid), "%s", col_str_or_empty(st, stmt, 1));
+					snprintf(dev_name, sizeof(dev_name), "%s", col_str_or_empty(st, stmt, 2));
+					dev_type = st->sql.column_int(stmt, 3);
+					dev_found = 1;
+				}
+				st->sql.finalize(stmt);
 			}
-			st->sql.finalize(stmt);
+
+			int user_enabled = 0;
+			if (dev_found && dev_user_uuid[0] != '\0') {
+				stmt = NULL;
+				if (st->sql.prepare_v2(st->db, "SELECT 1 FROM users WHERE uuid = ?1 AND enabled != 0", -1, &stmt,
+				                       NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, dev_user_uuid, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) == HW_SQLITE_ROW) user_enabled = 1;
+					st->sql.finalize(stmt);
+				}
+			}
+
+			if (user_enabled) {
+				stmt = NULL;
+				const char *upd_sql = "UPDATE devices SET refresh_token = ?1, updated_at = ?2 "
+				                      "WHERE uuid = ?3 AND user_uuid = ?4 AND refresh_token = ?5";
+				if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+					st->sql.bind_text(stmt, 1, new_refresh_tok, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 3, dev_uuid, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 4, dev_user_uuid, -1, HW_SQLITE_TRANSIENT);
+					st->sql.bind_text(stmt, 5, refresh_tok, -1, HW_SQLITE_TRANSIENT);
+					if (st->sql.step(stmt) == HW_SQLITE_DONE && st->sql.changes(st->db) == 1) {
+						rotated = 1;
+					}
+					st->sql.finalize(stmt);
+				}
+			}
+
+			if (rotated) {
+				if (st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) != HW_SQLITE_OK) {
+					rotated = 0;
+					(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+				}
+			} else {
+				(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+			}
 		}
 		pthread_mutex_unlock(&st->db_mu);
 
-		if (!dev_found || dev_user_uuid[0] == '\0') {
+		if (!rotated) {
 			const char *msg = "{\"error\":\"invalid_grant\"}";
 			vault_resp_json(resp, 400, msg, strlen(msg));
 			return 1;
@@ -1192,7 +1375,85 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 		if (form_get_field(body, body_len, "client_id", cid, sizeof(cid)) != 0 || cid[0] == '\0') {
 			snprintf(cid, sizeof(cid), "web");
 		}
-		return mint_token_pair_and_respond(st, req, resp, &u, dev_uuid, dev_name, dev_type, cid);
+		return mint_token_pair_and_respond(st, req, resp, &u, dev_uuid, dev_name, dev_type, cid, 1, new_refresh_tok,
+		                                   NULL);
+	}
+
+	if (strcmp(grant_type, "client_credentials") == 0) {
+		char client_id[128] = {0};
+		char client_secret[256] = {0};
+		char device_uuid[64] = {0};
+		char device_name[128] = {0};
+		char device_type_s[16] = {0};
+
+		if (form_get_field(body, body_len, "client_id", client_id, sizeof(client_id)) != 0 ||
+		    form_get_field(body, body_len, "client_secret", client_secret, sizeof(client_secret)) != 0 ||
+		    strncmp(client_id, "user.", 5) != 0 || client_id[5] == '\0' || client_secret[0] == '\0') {
+			const char *msg = "{\"error\":\"invalid_client\"}";
+			vault_resp_json(resp, 400, msg, strlen(msg));
+			return 1;
+		}
+
+		char ip_key[128];
+		char api_rl_key[128];
+		format_rl_ip(req, ip_key);
+		snprintf(api_rl_key, sizeof(api_rl_key), "api:%.120s", client_id);
+		int retry_after = 0;
+		if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+		    vault_auth_rate_check(st, api_rl_key, 0, &retry_after) != 0) {
+			return vault_resp_rate_limited(resp, retry_after);
+		}
+
+		const char *user_uuid = client_id + 5;
+		char db_api_key[256] = {0};
+		pthread_mutex_lock(&st->db_mu);
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT api_key FROM users WHERE uuid = ?1 AND enabled != 0", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				const char *ak = col_str_or_null(st, stmt, 0);
+				if (ak && *ak) snprintf(db_api_key, sizeof(db_api_key), "%s", ak);
+			}
+			st->sql.finalize(stmt);
+		}
+		pthread_mutex_unlock(&st->db_mu);
+
+		size_t ak_len = strlen(db_api_key);
+		if (ak_len == 0 || ak_len != strlen(client_secret) ||
+		    !vault_ct_equal((const uint8_t *)db_api_key, (const uint8_t *)client_secret, ak_len)) {
+			(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+			(void)vault_auth_rate_check(st, api_rl_key, 1, NULL);
+			const char *msg = "{\"error\":\"invalid_client\"}";
+			vault_resp_json(resp, 400, msg, strlen(msg));
+			return 1;
+		}
+
+		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+		(void)vault_auth_rate_check(st, api_rl_key, -1, NULL);
+
+		if (form_get_field(body, body_len, "deviceIdentifier", device_uuid, sizeof(device_uuid)) != 0 ||
+		    device_uuid[0] == '\0') {
+			vault_uuid_v4(device_uuid);
+		}
+		if (form_get_field(body, body_len, "deviceName", device_name, sizeof(device_name)) != 0 ||
+		    device_name[0] == '\0') {
+			snprintf(device_name, sizeof(device_name), "CLI");
+		}
+		int device_type = 14;
+		if (form_get_field(body, body_len, "deviceType", device_type_s, sizeof(device_type_s)) == 0 &&
+		    device_type_s[0] != '\0') {
+			device_type = (int)strtol(device_type_s, NULL, 10);
+		}
+
+		user_token_row u;
+		if (load_user_token_row(st, user_uuid, &u) != 0) {
+			const char *msg = "{\"error\":\"invalid_client\"}";
+			vault_resp_json(resp, 400, msg, strlen(msg));
+			return 1;
+		}
+		return mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id, 0, NULL,
+		                                   NULL);
 	}
 
 	const char *msg = "{\"error\":\"unsupported_grant_type\"}";
@@ -1450,18 +1711,32 @@ static int handle_profile(vault_state *st, const hw_app_http_req *req, hw_app_ht
 		char avatar[64] = {0};
 		int has_name = 0;
 		int has_avatar = 0;
+		int avatar_clear = 0;
 		if (req->body && req->body_len > 0) {
-			has_name = vault_json_get_str((const char *)req->body, req->body_len, "name", name, sizeof(name)) == 0;
-			has_avatar = vault_json_get_str((const char *)req->body, req->body_len, "avatarColor", avatar,
-			                                sizeof(avatar)) == 0;
+			const char *body = (const char *)req->body;
+			has_name = vault_json_get_str(body, req->body_len, "name", name, sizeof(name)) == 0;
+			size_t av_raw_len = 0;
+			char *av_raw = vault_json_get_raw(body, req->body_len, "avatarColor", &av_raw_len);
+			if (av_raw) {
+				has_avatar = 1;
+				if ((av_raw_len == 4 && memcmp(av_raw, "null", 4) == 0) ||
+				    (av_raw_len == 2 && memcmp(av_raw, "\"\"", 2) == 0)) {
+					avatar_clear = 1;
+				} else if (vault_json_get_str(body, req->body_len, "avatarColor", avatar, sizeof(avatar)) != 0 ||
+				           avatar[0] == '\0') {
+					avatar_clear = 1;
+				}
+				free(av_raw);
+			}
 		}
 		char now_ts[32];
 		vault_now_sqlite(now_ts);
 		int updated = 0;
 		pthread_mutex_lock(&st->db_mu);
 		sqlite3_stmt *stmt = NULL;
-		const char *sql = "UPDATE users SET name = COALESCE(?1, name), avatar_color = COALESCE(?2, avatar_color), "
-		                  "updated_at = ?3 WHERE uuid = ?4";
+		const char *sql = has_avatar ? "UPDATE users SET name = COALESCE(?1, name), avatar_color = ?2, "
+		                               "updated_at = ?3 WHERE uuid = ?4"
+		                             : "UPDATE users SET name = COALESCE(?1, name), updated_at = ?2 WHERE uuid = ?3";
 		if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 			if (has_name) {
 				st->sql.bind_text(stmt, 1, name, -1, HW_SQLITE_TRANSIENT);
@@ -1469,12 +1744,17 @@ static int handle_profile(vault_state *st, const hw_app_http_req *req, hw_app_ht
 				st->sql.bind_null(stmt, 1);
 			}
 			if (has_avatar) {
-				st->sql.bind_text(stmt, 2, avatar, -1, HW_SQLITE_TRANSIENT);
+				if (avatar_clear) {
+					st->sql.bind_null(stmt, 2);
+				} else {
+					st->sql.bind_text(stmt, 2, avatar, -1, HW_SQLITE_TRANSIENT);
+				}
+				st->sql.bind_text(stmt, 3, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 4, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
 			} else {
-				st->sql.bind_null(stmt, 2);
+				st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
 			}
-			st->sql.bind_text(stmt, 3, now_ts, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(stmt, 4, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
 			if (st->sql.step(stmt) == HW_SQLITE_DONE) updated = 1;
 			st->sql.finalize(stmt);
 		}
@@ -1483,7 +1763,68 @@ static int handle_profile(vault_state *st, const hw_app_http_req *req, hw_app_ht
 			vault_resp_err(resp, 500, "Failed to update profile");
 			return 1;
 		}
+		vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
 	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (vault_build_profile_json(st, claims.user_uuid, &out) != 0) {
+		hw_buf_free(&out);
+		vault_resp_err(resp, 404, "User not found");
+		return 1;
+	}
+	vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
+}
+
+static int handle_accounts_avatar(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+
+	char avatar[64] = {0};
+	int avatar_clear = 1;
+	if (req->body && req->body_len > 0) {
+		const char *body = (const char *)req->body;
+		size_t av_raw_len = 0;
+		char *av_raw = vault_json_get_raw(body, req->body_len, "avatarColor", &av_raw_len);
+		if (av_raw) {
+			if (!(av_raw_len == 4 && memcmp(av_raw, "null", 4) == 0) &&
+			    !(av_raw_len == 2 && memcmp(av_raw, "\"\"", 2) == 0) &&
+			    vault_json_get_str(body, req->body_len, "avatarColor", avatar, sizeof(avatar)) == 0 &&
+			    avatar[0] != '\0') {
+				avatar_clear = 0;
+			}
+			free(av_raw);
+		}
+	}
+
+	char now_ts[32];
+	vault_now_sqlite(now_ts);
+	int updated = 0;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "UPDATE users SET avatar_color = ?1, updated_at = ?2 WHERE uuid = ?3", -1, &stmt,
+	                       NULL) == HW_SQLITE_OK) {
+		if (avatar_clear) {
+			st->sql.bind_null(stmt, 1);
+		} else {
+			st->sql.bind_text(stmt, 1, avatar, -1, HW_SQLITE_TRANSIENT);
+		}
+		st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+		st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_DONE) updated = 1;
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+	if (!updated) {
+		vault_resp_err(resp, 500, "Failed to update avatar");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -1679,13 +2020,27 @@ static int handle_twofactor_get_auth(vault_state *st, const hw_app_http_req *req
 		vault_resp_err(resp, 401, "Unauthorized");
 		return 1;
 	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+
 	char pw[512] = {0};
 	if (!req->body || req->body_len == 0 ||
 	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
-	    !verify_user_password(st, claims.user_uuid, pw)) {
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
+	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 
 	char key[128] = {0};
 	int enabled = 0;
@@ -1744,7 +2099,7 @@ static int handle_twofactor_put_auth(vault_state *st, const hw_app_http_req *req
 	char key[128] = {0};
 	char token[32] = {0};
 	if (vault_json_get_str(body, body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
-	    !verify_user_password(st, claims.user_uuid, pw)) {
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
@@ -1767,8 +2122,13 @@ static int handle_twofactor_put_auth(vault_state *st, const hw_app_http_req *req
 
 	char tf_uuid[37];
 	char now_ts[32];
+	char new_recover[33];
 	vault_uuid_v4(tf_uuid);
 	vault_now_sqlite(now_ts);
+	if (gen_random_chars(new_recover, 32, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != 0) {
+		vault_resp_err(resp, 500, "Failed to generate recovery code.");
+		return 1;
+	}
 
 	int saved = 0;
 	pthread_mutex_lock(&st->db_mu);
@@ -1788,10 +2148,12 @@ static int handle_twofactor_put_auth(vault_state *st, const hw_app_http_req *req
 	if (saved) {
 		saved = 0;
 		stmt = NULL;
-		if (st->sql.prepare_v2(st->db, "UPDATE users SET updated_at = ?1 WHERE uuid = ?2", -1, &stmt, NULL) ==
-		    HW_SQLITE_OK) {
+		const char *upd_user = "UPDATE users SET updated_at = ?1, "
+		                       "totp_recover = COALESCE(NULLIF(totp_recover, ''), ?2) WHERE uuid = ?3";
+		if (st->sql.prepare_v2(st->db, upd_user, -1, &stmt, NULL) == HW_SQLITE_OK) {
 			st->sql.bind_text(stmt, 1, now_ts, -1, HW_SQLITE_TRANSIENT);
-			st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, new_recover, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
 			if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
 			st->sql.finalize(stmt);
 		}
@@ -1801,6 +2163,7 @@ static int handle_twofactor_put_auth(vault_state *st, const hw_app_http_req *req
 		vault_resp_err(resp, 500, "Failed to save two-factor settings.");
 		return 1;
 	}
+	vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -1831,7 +2194,7 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 	char pw[512] = {0};
 	int64_t atype = 0;
 	if (vault_json_get_str(body, body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
-	    !verify_user_password(st, claims.user_uuid, pw)) {
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
@@ -1849,15 +2212,36 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 		if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
 		st->sql.finalize(stmt);
 	}
+	int remaining_2fa = 0;
 	if (saved) {
+		stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT COUNT(*) FROM twofactor WHERE user_uuid = ?1 AND enabled != 0", -1,
+		                       &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				remaining_2fa = st->sql.column_int(stmt, 0);
+			}
+			st->sql.finalize(stmt);
+		}
 		saved = 0;
 		stmt = NULL;
-		if (st->sql.prepare_v2(st->db, "UPDATE users SET updated_at = ?1 WHERE uuid = ?2", -1, &stmt, NULL) ==
-		    HW_SQLITE_OK) {
+		const char *upd_sql = remaining_2fa == 0
+		                          ? "UPDATE users SET totp_recover = NULL, updated_at = ?1 WHERE uuid = ?2"
+		                          : "UPDATE users SET updated_at = ?1 WHERE uuid = ?2";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 			st->sql.bind_text(stmt, 1, now_ts, -1, HW_SQLITE_TRANSIENT);
 			st->sql.bind_text(stmt, 2, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
 			if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
 			st->sql.finalize(stmt);
+		}
+		if (saved && remaining_2fa == 0) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "UPDATE devices SET twofactor_remember = NULL WHERE user_uuid = ?1", -1,
+			                       &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				(void)st->sql.step(stmt);
+				st->sql.finalize(stmt);
+			}
 		}
 	}
 	pthread_mutex_unlock(&st->db_mu);
@@ -1865,6 +2249,7 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 		vault_resp_err(resp, 500, "Failed to disable two-factor method.");
 		return 1;
 	}
+	vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -1879,7 +2264,7 @@ static int handle_twofactor_disable(vault_state *st, const hw_app_http_req *req,
 	return 1;
 }
 
-static int handle_verify_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+static int handle_twofactor_get_recover(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_claims claims;
 	if (vault_jwt_verify_request(st, req, &claims) != 0) {
 		vault_resp_err(resp, 401, "Unauthorized");
@@ -1888,12 +2273,640 @@ static int handle_verify_password(vault_state *st, const hw_app_http_req *req, h
 	char pw[512] = {0};
 	if (!req->body || req->body_len == 0 ||
 	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
-	    !verify_user_password(st, claims.user_uuid, pw)) {
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
 		vault_resp_err(resp, 400, "Invalid password.");
 		return 1;
 	}
+
+	char code[64] = {0};
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT totp_recover FROM users WHERE uuid = ?1", -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *c = col_str_or_null(st, stmt, 0);
+			if (c && *c) snprintf(code, sizeof(code), "%s", c);
+		}
+		st->sql.finalize(stmt);
+	}
+	if (code[0] == '\0') {
+		if (gen_random_chars(code, 32, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == 0) {
+			char now_ts[32];
+			vault_now_sqlite(now_ts);
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "UPDATE users SET totp_recover = ?1, updated_at = ?2 WHERE uuid = ?3", -1,
+			                       &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, code, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) code[0] = '\0';
+				st->sql.finalize(stmt);
+			} else {
+				code[0] = '\0';
+			}
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (code[0] == '\0') {
+		vault_resp_err(resp, 500, "Failed to retrieve recovery code.");
+		return 1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (hw_buf_append_u8(&out, '{') != 0 || vault_json_kv_str(&out, "code", code, 0) != 0 ||
+	    vault_json_kv_str(&out, "object", "twoFactorRecover", 1) != 0 || hw_buf_append_u8(&out, '}') != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
+}
+
+static int handle_twofactor_recover(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char email_raw[256] = {0};
+	char email[256] = {0};
+	char pw[512] = {0};
+	char rec_raw[128] = {0};
+	if (vault_json_get_str(body, body_len, "email", email_raw, sizeof(email_raw)) != 0 ||
+	    vault_json_get_str(body, body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    vault_json_get_str(body, body_len, "recoveryCode", rec_raw, sizeof(rec_raw)) != 0) {
+		vault_resp_err(resp, 400, "email, masterPasswordHash and recoveryCode are required.");
+		return 1;
+	}
+	str_trim_lower(email_raw, email, sizeof(email));
+
+	char ip_key[128];
+	char em_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(em_key, sizeof(em_key), "em:%.120s", email);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, em_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+
+	char user_uuid[64] = {0};
+	char db_rec_raw[128] = {0};
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT uuid, totp_recover FROM users WHERE lower(email) = ?1 AND enabled != 0", -1,
+	                       &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, email, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			snprintf(user_uuid, sizeof(user_uuid), "%s", col_str_or_empty(st, stmt, 0));
+			const char *r = col_str_or_null(st, stmt, 1);
+			if (r && *r) snprintf(db_rec_raw, sizeof(db_rec_raw), "%s", r);
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	int pw_ok = 0;
+	if (user_uuid[0] != '\0') {
+		pw_ok = vault_verify_user_password(st, user_uuid, pw);
+	} else {
+		static const uint8_t dummy_salt[32] = "holywisp-vault-dummy-salt-00000";
+		uint8_t dummy_out[32];
+		(void)vault_pbkdf2_sha256(pw, strlen(pw), dummy_salt, sizeof(dummy_salt), VAULT_SERVER_KDF_ITER, dummy_out);
+	}
+
+	char sub_norm[128];
+	char db_norm[128];
+	size_t sub_len = normalize_recovery_code(rec_raw, sub_norm, sizeof(sub_norm));
+	size_t db_len = normalize_recovery_code(db_rec_raw, db_norm, sizeof(db_norm));
+	int rec_ok = (db_len > 0 && sub_len == db_len &&
+	              vault_ct_equal((const uint8_t *)db_norm, (const uint8_t *)sub_norm, db_len));
+
+	if (!pw_ok || !rec_ok) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, em_key, 1, NULL);
+		vault_resp_err(resp, 400, "Invalid recovery code or password.");
+		return 1;
+	}
+
+	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+	(void)vault_auth_rate_check(st, em_key, -1, NULL);
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "DELETE FROM twofactor WHERE user_uuid = ?1", -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "UPDATE devices SET twofactor_remember = NULL WHERE user_uuid = ?1", -1,
+			                       &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok) {
+			stmt = NULL;
+			const char *upd_u = "UPDATE users SET totp_recover = NULL, security_stamp = ?1, updated_at = ?2 "
+			                    "WHERE uuid = ?3";
+			if (st->sql.prepare_v2(st->db, upd_u, -1, &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, new_stamp, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to recover two-factor settings.");
+		return 1;
+	}
+	vault_ws_notify_user(st, user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_verify_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char ip_key[128];
+	char u_key[128];
+	format_rl_ip(req, ip_key);
+	snprintf(u_key, sizeof(u_key), "u:%.120s", claims.user_uuid);
+	int retry_after = 0;
+	if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0 ||
+	    vault_auth_rate_check(st, u_key, 0, &retry_after) != 0) {
+		return vault_resp_rate_limited(resp, retry_after);
+	}
+
+	char pw[512] = {0};
+	if (!req->body || req->body_len == 0 ||
+	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+		(void)vault_auth_rate_check(st, u_key, 1, NULL);
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+	(void)vault_auth_rate_check(st, u_key, -1, NULL);
 	static const char ok[] = "{\"masterPasswordPolicy\":{\"object\":\"masterPasswordPolicy\"}}";
 	return vault_resp_json(resp, 200, ok, sizeof(ok) - 1) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_password(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char cur_pw[512] = {0};
+	char new_pw[512] = {0};
+	char akey[1024] = {0};
+	char hint[256] = {0};
+	if (vault_json_get_str(body, body_len, "masterPasswordHash", cur_pw, sizeof(cur_pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, cur_pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	if (vault_json_get_str(body, body_len, "newMasterPasswordHash", new_pw, sizeof(new_pw)) != 0 || new_pw[0] == '\0' ||
+	    vault_json_get_str(body, body_len, "key", akey, sizeof(akey)) != 0 || akey[0] == '\0') {
+		vault_resp_err(resp, 400, "newMasterPasswordHash and key are required.");
+		return 1;
+	}
+	int has_hint = (vault_json_get_str(body, body_len, "masterPasswordHint", hint, sizeof(hint)) == 0 &&
+	                hint[0] != '\0');
+
+	uint8_t salt[64];
+	uint8_t pw_hash[32];
+	if (vault_random_bytes(salt, sizeof(salt)) != 0 ||
+	    vault_pbkdf2_sha256(new_pw, strlen(new_pw), salt, sizeof(salt), VAULT_SERVER_KDF_ITER, pw_hash) != 0) {
+		vault_resp_err(resp, 500, "Failed to hash password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		sqlite3_stmt *stmt = NULL;
+		const char *upd_sql = "UPDATE users SET password_hash = ?1, salt = ?2, password_iterations = ?3, akey = ?4, "
+		                      "password_hint = ?5, security_stamp = ?6, updated_at = ?7 WHERE uuid = ?8";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_blob(stmt, 1, pw_hash, sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+			st->sql.bind_blob(stmt, 2, salt, sizeof(salt), HW_SQLITE_TRANSIENT);
+			st->sql.bind_int(stmt, 3, (int)VAULT_SERVER_KDF_ITER);
+			st->sql.bind_text(stmt, 4, akey, -1, HW_SQLITE_TRANSIENT);
+			if (has_hint) {
+				st->sql.bind_text(stmt, 5, hint, -1, HW_SQLITE_TRANSIENT);
+			} else {
+				st->sql.bind_null(stmt, 5);
+			}
+			st->sql.bind_text(stmt, 6, new_stamp, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 7, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 8, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM devices WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to update password.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_kdf(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	if (!req->body || req->body_len == 0) {
+		vault_resp_err(resp, 400, "Missing request body.");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char cur_pw[512] = {0};
+	char new_pw[512] = {0};
+	char akey[1024] = {0};
+	if (vault_json_get_str(body, body_len, "masterPasswordHash", cur_pw, sizeof(cur_pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, cur_pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+	if (vault_json_get_str(body, body_len, "newMasterPasswordHash", new_pw, sizeof(new_pw)) != 0 || new_pw[0] == '\0' ||
+	    vault_json_get_str(body, body_len, "key", akey, sizeof(akey)) != 0 || akey[0] == '\0') {
+		vault_resp_err(resp, 400, "newMasterPasswordHash and key are required.");
+		return 1;
+	}
+
+	int64_t kdf_type = 0;
+	int64_t kdf_iter = 0;
+	int64_t kdf_mem = 0;
+	int64_t kdf_par = 0;
+	if (vault_json_get_int(body, body_len, "kdf", &kdf_type) != 0) {
+		vault_resp_err(resp, 400, "kdf is required.");
+		return 1;
+	}
+	int has_iter = vault_json_get_int(body, body_len, "kdfIterations", &kdf_iter) == 0;
+	int has_mem = vault_json_get_int(body, body_len, "kdfMemory", &kdf_mem) == 0;
+	int has_par = vault_json_get_int(body, body_len, "kdfParallelism", &kdf_par) == 0;
+	if (kdf_type == 0) {
+		if (!has_iter || kdf_iter < 100000 || kdf_iter > 2000000) {
+			vault_resp_err(resp, 400, "Invalid PBKDF2 iterations.");
+			return 1;
+		}
+		has_mem = 0;
+		has_par = 0;
+	} else if (kdf_type == 1) {
+		if (!has_iter || kdf_iter < 2 || kdf_iter > 10 || !has_mem || kdf_mem < 15 || kdf_mem > 1024 || !has_par ||
+		    kdf_par < 1 || kdf_par > 16) {
+			vault_resp_err(resp, 400, "Invalid Argon2id KDF parameters.");
+			return 1;
+		}
+	} else {
+		vault_resp_err(resp, 400, "Unsupported KDF type.");
+		return 1;
+	}
+
+	uint8_t salt[64];
+	uint8_t pw_hash[32];
+	if (vault_random_bytes(salt, sizeof(salt)) != 0 ||
+	    vault_pbkdf2_sha256(new_pw, strlen(new_pw), salt, sizeof(salt), VAULT_SERVER_KDF_ITER, pw_hash) != 0) {
+		vault_resp_err(resp, 500, "Failed to hash password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		sqlite3_stmt *stmt = NULL;
+		const char *upd_sql =
+		    "UPDATE users SET client_kdf_type = ?1, client_kdf_iter = ?2, client_kdf_memory = ?3, "
+		    "client_kdf_parallelism = ?4, password_hash = ?5, salt = ?6, password_iterations = ?7, akey = ?8, "
+		    "security_stamp = ?9, updated_at = ?10 WHERE uuid = ?11";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_int(stmt, 1, (int)kdf_type);
+			st->sql.bind_int(stmt, 2, (int)kdf_iter);
+			if (has_mem) {
+				st->sql.bind_int64(stmt, 3, kdf_mem);
+			} else {
+				st->sql.bind_null(stmt, 3);
+			}
+			if (has_par) {
+				st->sql.bind_int64(stmt, 4, kdf_par);
+			} else {
+				st->sql.bind_null(stmt, 4);
+			}
+			st->sql.bind_blob(stmt, 5, pw_hash, sizeof(pw_hash), HW_SQLITE_TRANSIENT);
+			st->sql.bind_blob(stmt, 6, salt, sizeof(salt), HW_SQLITE_TRANSIENT);
+			st->sql.bind_int(stmt, 7, (int)VAULT_SERVER_KDF_ITER);
+			st->sql.bind_text(stmt, 8, akey, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 9, new_stamp, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 10, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 11, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM devices WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to update KDF settings.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_security_stamp(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char pw[512] = {0};
+	if (!req->body || req->body_len == 0 ||
+	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+
+	char new_stamp[37];
+	char now_ts[32];
+	vault_uuid_v4(new_stamp);
+	vault_now_sqlite(now_ts);
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "UPDATE users SET security_stamp = ?1, updated_at = ?2 WHERE uuid = ?3", -1,
+		                       &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, new_stamp, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+			st->sql.finalize(stmt);
+		} else {
+			step_ok = 0;
+		}
+		if (step_ok) {
+			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM devices WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to rotate security stamp.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_delete(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char pw[512] = {0};
+	if (!req->body || req->body_len == 0 ||
+	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+
+	static const char *const del_sqls[] = {
+	    "DELETE FROM favorites WHERE user_uuid = ?1 OR cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
+	    "DELETE FROM folders_ciphers WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1) "
+	    "OR folder_uuid IN (SELECT uuid FROM folders WHERE user_uuid = ?1)",
+	    "DELETE FROM archives WHERE user_uuid = ?1 OR cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
+	    "DELETE FROM attachments WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
+	    "DELETE FROM ciphers_collections WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
+	    "DELETE FROM users_collections WHERE user_uuid = ?1",
+	    "DELETE FROM users_organizations WHERE user_uuid = ?1",
+	    "DELETE FROM ciphers WHERE user_uuid = ?1",
+	    "DELETE FROM folders WHERE user_uuid = ?1",
+	    "DELETE FROM sends WHERE user_uuid = ?1",
+	    "DELETE FROM twofactor WHERE user_uuid = ?1",
+	    "DELETE FROM devices WHERE user_uuid = ?1",
+	    "DELETE FROM users WHERE uuid = ?1",
+	};
+
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (st->sql.exec(st->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+		int step_ok = 1;
+		for (size_t i = 0; i < sizeof(del_sqls) / sizeof(del_sqls[0]) && step_ok; i++) {
+			sqlite3_stmt *stmt = NULL;
+			if (st->sql.prepare_v2(st->db, del_sqls[i], -1, &stmt, NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok && st->sql.exec(st->db, "COMMIT;", NULL, NULL, NULL) == HW_SQLITE_OK) {
+			ok = 1;
+		} else {
+			(void)st->sql.exec(st->db, "ROLLBACK;", NULL, NULL, NULL);
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to delete account.");
+		return 1;
+	}
+	vault_ws_notify_user(st, claims.user_uuid, NULL, VAULT_UPD_LOG_OUT, NULL);
+	vault_ws_close_user(st, claims.user_uuid);
+	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
+}
+
+static int handle_accounts_api_key(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int rotate) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char pw[512] = {0};
+	if (!req->body || req->body_len == 0 ||
+	    vault_json_get_str((const char *)req->body, req->body_len, "masterPasswordHash", pw, sizeof(pw)) != 0 ||
+	    !vault_verify_user_password(st, claims.user_uuid, pw)) {
+		vault_resp_err(resp, 400, "Invalid password.");
+		return 1;
+	}
+
+	char api_key[64] = {0};
+	char rev_sql[40] = {0};
+	int ok = 0;
+	pthread_mutex_lock(&st->db_mu);
+	if (!rotate) {
+		sqlite3_stmt *stmt = NULL;
+		if (st->sql.prepare_v2(st->db, "SELECT api_key, updated_at FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
+		    HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+				const char *ak = col_str_or_null(st, stmt, 0);
+				if (ak && *ak) {
+					snprintf(api_key, sizeof(api_key), "%s", ak);
+					snprintf(rev_sql, sizeof(rev_sql), "%s", col_str_or_empty(st, stmt, 1));
+					ok = 1;
+				}
+			}
+			st->sql.finalize(stmt);
+		}
+	}
+	if (!ok) {
+		static const char k_alnum[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+		if (gen_random_chars(api_key, 30, k_alnum) == 0) {
+			vault_now_sqlite(rev_sql);
+			sqlite3_stmt *stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "UPDATE users SET api_key = ?1, updated_at = ?2 WHERE uuid = ?3", -1, &stmt,
+			                       NULL) == HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, api_key, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 2, rev_sql, -1, HW_SQLITE_TRANSIENT);
+				st->sql.bind_text(stmt, 3, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) == HW_SQLITE_DONE) ok = 1;
+				st->sql.finalize(stmt);
+			}
+		}
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok) {
+		vault_resp_err(resp, 500, "Failed to update API key.");
+		return 1;
+	}
+
+	char rev_iso[40];
+	vault_sqlite_to_iso8601(rev_sql, rev_iso);
+	hw_buf out;
+	hw_buf_init(&out);
+	if (hw_buf_append_u8(&out, '{') != 0 || vault_json_kv_str(&out, "apiKey", api_key, 0) != 0 ||
+	    vault_json_kv_str(&out, "revisionDate", rev_iso, 1) != 0 ||
+	    vault_json_kv_str(&out, "object", "apiKey", 1) != 0 || hw_buf_append_u8(&out, '}') != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
 }
 
 static int handle_empty_auth_list(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1906,14 +2919,164 @@ static int handle_empty_auth_list(vault_state *st, const hw_app_http_req *req, h
 	return vault_resp_json(resp, 200, empty_list, sizeof(empty_list) - 1) == 0 ? 1 : -1;
 }
 
+static int handle_devices_list(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_puts(&out, "{\"data\":[") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+
+	int first = 1;
+	int ok = 1;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "SELECT uuid, name, atype, created_at FROM devices WHERE user_uuid = ?1 ORDER BY updated_at DESC";
+	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		while (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *duuid = col_str_or_empty(st, stmt, 0);
+			const char *dname = col_str_or_empty(st, stmt, 1);
+			int dtype = st->sql.column_int(stmt, 2);
+			char created_iso[40];
+			vault_sqlite_to_iso8601(col_str_or_empty(st, stmt, 3), created_iso);
+
+			if (!first && hw_buf_append_u8(&out, ',') != 0) {
+				ok = 0;
+				break;
+			}
+			first = 0;
+			if (hw_buf_append_u8(&out, '{') != 0 || vault_json_kv_str(&out, "id", duuid, 0) != 0 ||
+			    vault_json_kv_str(&out, "identifier", duuid, 1) != 0 ||
+			    vault_json_kv_str(&out, "name", dname, 1) != 0 || vault_json_kv_int(&out, "type", dtype, 1) != 0 ||
+			    vault_json_kv_str(&out, "creationDate", created_iso, 1) != 0 ||
+			    buf_puts(&out, ",\"encryptedUserKey\":null,\"encryptedPublicKey\":null,\"encryptedPrivateKey\":null") !=
+			        0 ||
+			    vault_json_kv_str(&out, "object", "device", 1) != 0 || hw_buf_append_u8(&out, '}') != 0) {
+				ok = 0;
+				break;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok || buf_puts(&out, "],\"continuationToken\":null,\"object\":\"list\"}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
+}
+
 static int handle_settings_domains(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_claims claims;
 	if (vault_jwt_verify_request(st, req, &claims) != 0) {
 		vault_resp_err(resp, 401, "Unauthorized");
 		return 1;
 	}
-	static const char doms[] = "{\"equivalentDomains\":[],\"globalEquivalentDomains\":[],\"object\":\"domains\"}";
-	return vault_resp_json(resp, 200, doms, sizeof(doms) - 1) == 0 ? 1 : -1;
+
+	if (strcmp(req->method, "PUT") == 0 || strcmp(req->method, "POST") == 0) {
+		char *eq_raw = NULL;
+		char *ex_raw = NULL;
+		size_t eq_len = 0;
+		size_t ex_len = 0;
+		if (req->body && req->body_len > 0) {
+			eq_raw = vault_json_get_raw((const char *)req->body, req->body_len, "equivalentDomains", &eq_len);
+			ex_raw = vault_json_get_raw((const char *)req->body, req->body_len, "excludedGlobalEquivalentDomains",
+			                            &ex_len);
+		}
+		const char *eq_val = "[]";
+		const char *ex_val = "[]";
+		if (eq_raw) {
+			if (eq_len == 4 && memcmp(eq_raw, "null", 4) == 0) {
+				eq_val = "[]";
+			} else if (eq_raw[0] == '[') {
+				eq_val = eq_raw;
+			} else {
+				free(eq_raw);
+				free(ex_raw);
+				vault_resp_err(resp, 400, "equivalentDomains must be a JSON array.");
+				return 1;
+			}
+		}
+		if (ex_raw) {
+			if (ex_len == 4 && memcmp(ex_raw, "null", 4) == 0) {
+				ex_val = "[]";
+			} else if (ex_raw[0] == '[') {
+				ex_val = ex_raw;
+			} else {
+				free(eq_raw);
+				free(ex_raw);
+				vault_resp_err(resp, 400, "excludedGlobalEquivalentDomains must be a JSON array.");
+				return 1;
+			}
+		}
+
+		char now_ts[32];
+		vault_now_sqlite(now_ts);
+		int saved = 0;
+		pthread_mutex_lock(&st->db_mu);
+		sqlite3_stmt *stmt = NULL;
+		const char *upd_sql =
+		    "UPDATE users SET equivalent_domains = ?1, excluded_globals = ?2, updated_at = ?3 WHERE uuid = ?4";
+		if (st->sql.prepare_v2(st->db, upd_sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
+			st->sql.bind_text(stmt, 1, eq_val, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 2, ex_val, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 3, now_ts, -1, HW_SQLITE_TRANSIENT);
+			st->sql.bind_text(stmt, 4, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+			if (st->sql.step(stmt) == HW_SQLITE_DONE) saved = 1;
+			st->sql.finalize(stmt);
+		}
+		pthread_mutex_unlock(&st->db_mu);
+		free(eq_raw);
+		free(ex_raw);
+		if (!saved) {
+			vault_resp_err(resp, 500, "Failed to update equivalent domains.");
+			return 1;
+		}
+		vault_ws_notify_user(st, claims.user_uuid, claims.device_uuid, VAULT_UPD_SYNC_SETTINGS, NULL);
+	}
+
+	hw_buf out;
+	hw_buf_init(&out);
+	if (buf_puts(&out, "{\"equivalentDomains\":") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+
+	int ok = 1;
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	const char *eq_emit = "[]";
+	if (st->sql.prepare_v2(st->db, "SELECT equivalent_domains FROM users WHERE uuid = ?1", -1, &stmt, NULL) ==
+	    HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, claims.user_uuid, -1, HW_SQLITE_TRANSIENT);
+		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const char *d = col_str_or_null(st, stmt, 0);
+			if (d && d[0] == '[') eq_emit = d;
+		}
+		if (buf_puts(&out, eq_emit) != 0) ok = 0;
+		st->sql.finalize(stmt);
+	} else {
+		if (buf_puts(&out, "[]") != 0) ok = 0;
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (!ok || buf_puts(&out, ",\"globalEquivalentDomains\":[],\"object\":\"domains\"}") != 0) {
+		hw_buf_free(&out);
+		return -1;
+	}
+	vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	hw_buf_free(&out);
+	return 1;
 }
 
 static int handle_device_token_noop(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -1978,12 +3141,16 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/devices/knowndevice") == 0) {
 		return vault_resp_json(resp, 200, "false", 5) == 0 ? 1 : -1;
 	}
+	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/devices") == 0) {
+		return handle_devices_list(st, req, resp);
+	}
 	if (strcmp(m, "GET") == 0 &&
 	    (strcmp(p, "/api/auth-requests/pending") == 0 || strcmp(p, "/api/auth-requests") == 0 ||
-	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/devices") == 0 || strcmp(p, "/api/tasks") == 0)) {
+	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/tasks") == 0)) {
 		return handle_empty_auth_list(st, req, resp);
 	}
-	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/settings/domains") == 0) {
+	if ((strcmp(m, "GET") == 0 || strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) &&
+	    strcmp(p, "/api/settings/domains") == 0) {
 		return handle_settings_domains(st, req, resp);
 	}
 	if (strcmp(m, "GET") == 0 && strncmp(p, "/api/devices/identifier/", 24) == 0) {
@@ -2013,6 +3180,28 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/verify-password") == 0) {
 		return handle_verify_password(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/password") == 0) {
+		return handle_accounts_password(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/kdf") == 0) {
+		return handle_accounts_kdf(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/security-stamp") == 0) {
+		return handle_accounts_security_stamp(st, req, resp);
+	}
+	if ((strcmp(m, "DELETE") == 0 && strcmp(p, "/api/accounts") == 0) ||
+	    (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/delete") == 0)) {
+		return handle_accounts_delete(st, req, resp);
+	}
+	if (strcmp(m, "PUT") == 0 && strcmp(p, "/api/accounts/avatar") == 0) {
+		return handle_accounts_avatar(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/api-key") == 0) {
+		return handle_accounts_api_key(st, req, resp, 0);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/rotate-api-key") == 0) {
+		return handle_accounts_api_key(st, req, resp, 1);
 	}
 	if (strcmp(m, "POST") == 0 &&
 	    (strcmp(p, "/identity/accounts/prelogin") == 0 || strcmp(p, "/identity/accounts/prelogin/password") == 0 ||
@@ -2056,6 +3245,12 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if ((strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) && strcmp(p, "/api/two-factor/disable") == 0) {
 		return handle_twofactor_disable(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/two-factor/get-recover") == 0) {
+		return handle_twofactor_get_recover(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/two-factor/recover") == 0) {
+		return handle_twofactor_recover(st, req, resp);
 	}
 	return 0;
 }

@@ -614,7 +614,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -791,13 +791,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	// 421 Misdirected Request + alt-svc: clear and clients retry over TCP with full headers/bodies.
 	if (site->apps && hw_app_registry_count(site->apps) > 0 && req->path) {
 		if ((req->method && strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) ||
-		    strncmp(req->path, "/identity/", 10) == 0 || strncmp(req->path, "/notifications/", 15) == 0 ||
-		    strncmp(req->path, "/api/sync", 9) == 0 || strncmp(req->path, "/api/ciphers", 12) == 0 ||
-		    strncmp(req->path, "/api/folders", 12) == 0 || strncmp(req->path, "/api/accounts", 13) == 0 ||
-		    strncmp(req->path, "/api/sends", 10) == 0 || strncmp(req->path, "/api/auth-requests", 18) == 0 ||
-		    strncmp(req->path, "/api/devices", 12) == 0 || strncmp(req->path, "/api/webauthn", 13) == 0 ||
-		    strncmp(req->path, "/api/settings/", 14) == 0 || strncmp(req->path, "/api/two-factor", 15) == 0 ||
-		    strncmp(req->path, "/api/tasks", 10) == 0) {
+		    strncmp(req->path, "/api/", 5) == 0 || strncmp(req->path, "/identity", 9) == 0 ||
+		    strncmp(req->path, "/notifications", 14) == 0 || strncmp(req->path, "/alive", 6) == 0 ||
+		    strncmp(req->path, "/sends", 6) == 0 || strncmp(req->path, "/icons/", 7) == 0 ||
+		    strncmp(req->path, "/attachments/", 13) == 0 || strncmp(req->path, "/css/vaultwarden.css", 20) == 0) {
 			return 0;
 		}
 		char path_buf[512];

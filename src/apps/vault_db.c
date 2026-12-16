@@ -694,10 +694,13 @@ static int camel_object(hw_buf *b, const char *s, size_t len, size_t *pos, int d
 		if (!first && hw_buf_append_u8(b, ',') != 0) return -1;
 		first = 0;
 
-		// Lowercase only the first ASCII uppercase letter of the object key.
+		// Lowercase only the first ASCII uppercase letter of the object key,
+		// except exact "SSN" -> "ssn" for Identity type-4 ciphers.
 		if (hw_buf_append_u8(b, '"') != 0) return -1;
 		size_t inner_len = key_end - key_start - 2;
-		if (inner_len > 0) {
+		if (inner_len == 3 && memcmp(s + key_start + 1, "SSN", 3) == 0) {
+			if (hw_buf_append(b, "ssn", 3) != 0) return -1;
+		} else if (inner_len > 0) {
 			unsigned char c0 = (unsigned char)s[key_start + 1];
 			if (c0 >= 'A' && c0 <= 'Z') c0 = (unsigned char)(c0 - 'A' + 'a');
 			if (hw_buf_append_u8(b, c0) != 0) return -1;
@@ -836,7 +839,7 @@ static int emit_utf8(uint32_t cp, char *out, size_t out_cap, size_t *j) {
 	return 0;
 }
 
-static int json_unescape_str(const char *s, size_t len, char *out, size_t out_cap) {
+static int json_unescape_str_len(const char *s, size_t len, char *out, size_t out_cap, size_t *len_out) {
 	if (len < 2 || s[0] != '"' || s[len - 1] != '"' || !out || out_cap == 0) return -1;
 	size_t i = 1;
 	size_t end = len - 1;
@@ -898,7 +901,12 @@ static int json_unescape_str(const char *s, size_t len, char *out, size_t out_ca
 		}
 	}
 	out[j] = '\0';
+	if (len_out) *len_out = j;
 	return 0;
+}
+
+static int json_unescape_str(const char *s, size_t len, char *out, size_t out_cap) {
+	return json_unescape_str_len(s, len, out, out_cap, NULL);
 }
 
 static int scan_value_end(const char *s, size_t len, size_t start, size_t *end_out) {
@@ -990,6 +998,33 @@ int vault_json_get_str(const char *json, size_t json_len, const char *key, char 
 	if (json_find_value(json, json_len, key, &val, &vlen) != 0) return -1;
 	if (vlen < 2 || val[0] != '"') return -1;
 	return json_unescape_str(val, vlen, out, out_cap);
+}
+
+int vault_json_get_str_alloc(const char *json, size_t json_len, const char *key, char **out_str, size_t *out_len) {
+	if (!out_str) return -1;
+	*out_str = NULL;
+	if (out_len) *out_len = 0;
+	if (!key) return -1;
+	if (!json || json_len == 0) return 1;
+
+	const char *val = NULL;
+	size_t vlen = 0;
+	if (json_find_value(json, json_len, key, &val, &vlen) != 0) return 1;
+	if (vlen == 4 && memcmp(val, "null", 4) == 0) return 1;
+	if (vlen < 2 || val[0] != '"' || val[vlen - 1] != '"') return -1;
+
+	size_t raw_inner = vlen - 2;
+	if (raw_inner > (16u * 1024u * 1024u)) return -1;
+	char *buf = malloc(raw_inner + 1);
+	if (!buf) return -1;
+	size_t ulen = 0;
+	if (json_unescape_str_len(val, vlen, buf, raw_inner + 1, &ulen) != 0) {
+		free(buf);
+		return -1;
+	}
+	*out_str = buf;
+	if (out_len) *out_len = ulen;
+	return 0;
 }
 
 int vault_json_get_int(const char *json, size_t json_len, const char *key, int64_t *out) {

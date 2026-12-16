@@ -482,8 +482,155 @@ static void test_vault_web_ui_css_and_2step_registration(void) {
 	(void)rm_rc;
 }
 
+static void test_vault_2026_parity_and_security(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_p26_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	// 1. SSN special-case in camelCase normalizer
+	hw_buf cb;
+	hw_buf_init(&cb);
+	CHECK_EQ(vault_json_append_camel(&cb, "{\"SSN\":\"2.enc_ssn\",\"FirstName\":\"2.enc_fn\"}"), 0);
+	CHECK(strstr((const char *)hw_buf_head(&cb), "\"ssn\":\"2.enc_ssn\"") != NULL, "SSN lowercased to ssn");
+	CHECK(strstr((const char *)hw_buf_head(&cb), "\"firstName\":\"2.enc_fn\"") != NULL, "FirstName -> firstName");
+	hw_buf_free(&cb);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	char arg[320];
+	snprintf(arg, sizeof(arg), "%s allow_register", dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init");
+
+	hw_app_http_resp resp;
+	// 2. Icons endpoint + traversal rejection
+	CHECK_EQ(call_http(mod, st, "GET", "/icons/example.com/icon.png", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr(resp.content_type, "image/png") != NULL, "icon content-type png");
+	CHECK(resp.body_len > 16, "icon PNG non-empty");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/icons/../etc/icon.png", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	// 3. Register user + prelogin kdfSettings check
+	const char *reg = "{\"email\":\"p26@example.com\",\"name\":\"P26\",\"masterPasswordHash\":\"pw_hash_p26_12345\","
+	                  "\"key\":\"2.sym==\",\"keys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	                  "\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/register", NULL, NULL, "application/json", reg, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/prelogin", NULL, NULL, "application/json",
+	                   "{\"email\":\"p26@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"kdfSettings\"") != NULL, "prelogin has kdfSettings");
+	CHECK(strstr((const char *)resp.body, "\"kdfType\":0") != NULL, "prelogin kdfSettings has kdfType");
+	CHECK(strstr((const char *)resp.body, "\"salt\":null") != NULL, "prelogin has salt:null");
+	hw_app_http_resp_free(&resp);
+
+	// 4. Login + AccountKeys check
+	const char *tok_req = "grant_type=password&username=p26%40example.com&password=pw_hash_p26_12345"
+	                      "&scope=api%20offline_access&client_id=desktop&deviceType=6"
+	                      "&deviceIdentifier=22222222-2222-4222-8222-222222222222&deviceName=linux";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   tok_req, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"AccountKeys\"") != NULL, "token has AccountKeys");
+	char jwt[2048] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", jwt, sizeof(jwt)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth[2100];
+	snprintf(auth, sizeof(auth), "Bearer %s", jwt);
+
+	// 5. Equivalent domains PUT + GET
+	CHECK_EQ(call_http(mod, st, "PUT", "/api/settings/domains", NULL, auth, "application/json",
+	                   "{\"equivalentDomains\":[[\"a.com\",\"b.com\"]],\"excludedGlobalEquivalentDomains\":[0]}",
+	                   &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "a.com") != NULL, "domains persisted");
+	hw_app_http_resp_free(&resp);
+
+	// 6. Avatar set and clear to null
+	CHECK_EQ(call_http(mod, st, "PUT", "/api/accounts/avatar", NULL, auth, "application/json",
+	                   "{\"avatarColor\":\"#ff00aa\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"avatarColor\":\"#ff00aa\"") != NULL, "avatar set");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "PUT", "/api/accounts/avatar", NULL, auth, "application/json", "{\"avatarColor\":null}",
+	                   &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"avatarColor\":null") != NULL, "avatar cleared to null");
+	hw_app_http_resp_free(&resp);
+
+	// 7. Large note (>10 KiB) not truncated + Attachment v2 upload/download/delete
+	char big_note[12000];
+	memset(big_note, 'A', 10500);
+	big_note[10500] = '\0';
+	char big_cipher[13000];
+	snprintf(big_cipher, sizeof(big_cipher),
+	         "{\"type\":2,\"name\":\"2.BigNote\",\"notes\":\"%s\",\"secureNote\":{\"type\":0}}", big_note);
+	CHECK_EQ(call_http(mod, st, "POST", "/api/ciphers", NULL, auth, "application/json", big_cipher, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(resp.body_len > 10500, "large note preserved without 8KB truncation");
+	char cid[64] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", cid, sizeof(cid)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char att_path[256];
+	snprintf(att_path, sizeof(att_path), "/api/ciphers/%s/attachment/v2", cid);
+	CHECK_EQ(call_http(mod, st, "POST", att_path, NULL, auth, "application/json",
+	                   "{\"fileName\":\"2.enc.txt\",\"key\":\"2.attkey\",\"fileSize\":5}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char aid[64] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "attachmentId", aid, sizeof(aid)), 0);
+	hw_app_http_resp_free(&resp);
+
+	snprintf(att_path, sizeof(att_path), "/api/ciphers/%s/attachment/%s", cid, aid);
+	CHECK_EQ(call_http(mod, st, "POST", att_path, NULL, auth, "application/octet-stream", "hello", &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	char dl_path[256];
+	snprintf(dl_path, sizeof(dl_path), "/attachments/%s/%s", cid, aid);
+	CHECK_EQ(call_http(mod, st, "GET", dl_path, NULL, auth, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_EQ(resp.body_len, 5);
+	CHECK(memcmp(resp.body, "hello", 5) == 0, "attachment bytes match");
+	hw_app_http_resp_free(&resp);
+
+	// 8. Security stamp rotation invalidates old JWT immediately
+	CHECK_EQ(call_http(mod, st, "POST", "/api/accounts/security-stamp", NULL, auth, "application/json",
+	                   "{\"masterPasswordHash\":\"pw_hash_p26_12345\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/sync", NULL, auth, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 401);
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
 	RUN(test_vault_web_ui_css_and_2step_registration);
+	RUN(test_vault_2026_parity_and_security);
 	return 0;
 }

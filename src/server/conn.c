@@ -1725,7 +1725,7 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 	int has_nosniff = extra && (strstr(extra, "X-Content-Type-Options:") != NULL ||
 	                            strstr(extra, "x-content-type-options:") != NULL);
 	int has_cc = extra && (strstr(extra, "Cache-Control:") != NULL || strstr(extra, "cache-control:") != NULL);
-	char head[4096];
+	char head[6144];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
 	                 "Content-Type: %s\r\n"
@@ -2359,17 +2359,26 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		}
 		if (handled == 1) {
 			char extra[4096];
+			extra[0] = '\0';
 			size_t pos = 0;
 			if (sec_hdrs[0]) {
 				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
-				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
+				if (sn > 0 && (size_t)sn < sizeof(extra)) {
+					pos = (size_t)sn;
+				} else {
+					extra[0] = '\0';
+				}
 			}
 			for (size_t i = 0; i < aresp.extra_header_count && pos + 4 < sizeof(extra); i++) {
 				const char *hline = aresp.extra_headers[i];
 				// Guard against CRLF response splitting or malformed header lines from app modules.
 				if (!strchr(hline, ':') || strchr(hline, '\r') || strchr(hline, '\n')) continue;
 				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", hline);
-				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
+				if (hn < 0 || pos + (size_t)hn >= sizeof(extra)) {
+					extra[pos] = '\0';
+					break;
+				}
+				pos += (size_t)hn;
 			}
 			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
 			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "application/octet-stream";

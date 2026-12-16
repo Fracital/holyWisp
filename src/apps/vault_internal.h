@@ -65,9 +65,38 @@ typedef struct vault_ws_peer {
 	uint64_t conn_id;
 	char user_uuid[64];
 	char device_uuid[64];
+	char sstamp[64];
+	int64_t exp;
 	int handshake_done;
+	int is_msgpack;
 	hw_app_ws_conn *conn;
 } vault_ws_peer;
+
+// ---- Per-IP / per-email auth rate limiter -----------------------------------------------------
+
+#define VAULT_MAX_RL_SLOTS 512
+
+typedef struct vault_rl_slot {
+	char key[128];
+	int64_t window_start;
+	int fails;
+} vault_rl_slot;
+
+// Canonical Bitwarden 2026 SignalR UpdateType codes.
+#define VAULT_UPD_CIPHER_UPDATE 0
+#define VAULT_UPD_CIPHER_CREATE 1
+#define VAULT_UPD_LOGIN_DELETE  2
+#define VAULT_UPD_FOLDER_DELETE 3
+#define VAULT_UPD_SYNC_CIPHERS  4
+#define VAULT_UPD_SYNC_VAULT    5
+#define VAULT_UPD_FOLDER_CREATE 7
+#define VAULT_UPD_FOLDER_UPDATE 8
+#define VAULT_UPD_CIPHER_DELETE 11
+#define VAULT_UPD_SYNC_SETTINGS 12
+#define VAULT_UPD_LOG_OUT       13
+#define VAULT_UPD_SEND_CREATE   14
+#define VAULT_UPD_SEND_UPDATE   15
+#define VAULT_UPD_SEND_DELETE   16
 
 // ---- Vault server state -----------------------------------------------------------------------
 
@@ -91,6 +120,10 @@ typedef struct vault_state {
 	// SignalR WebSocket peers for live encrypted sync notifications.
 	pthread_mutex_t ws_mu;
 	vault_ws_peer ws_peers[VAULT_MAX_WS_PEERS];
+
+	// Sliding-window auth failure rate limiter (protects PBKDF2/TOTP/Send endpoints).
+	pthread_mutex_t rl_mu;
+	vault_rl_slot rl_slots[VAULT_MAX_RL_SLOTS];
 
 	_Atomic uint64_t requests;
 	int64_t started_sec;
@@ -138,6 +171,8 @@ int vault_json_append_camel(hw_buf *b, const char *raw_json);
 
 // Minimal JSON object field extractors (case-insensitive key match for Bitwarden PascalCase/camelCase inputs).
 int vault_json_get_str(const char *json, size_t json_len, const char *key, char *out, size_t out_cap);
+// Heap-allocating variant (returns 0 if found, 1 if absent/null, -1 on error). Caller frees *out_str.
+int vault_json_get_str_alloc(const char *json, size_t json_len, const char *key, char **out_str, size_t *out_len);
 int vault_json_get_int(const char *json, size_t json_len, const char *key, int64_t *out);
 int vault_json_get_bool(const char *json, size_t json_len, const char *key, int *out);
 // Extract raw JSON value substring (object/array/string/number/bool/null) into malloc'd buffer.
@@ -154,6 +189,7 @@ int vault_totp_verify(const char *base32_secret, const char *code6, int64_t now_
 
 int vault_jwt_verify_request(vault_state *st, const hw_app_http_req *req, vault_claims *out);
 int vault_jwt_verify_token(vault_state *st, const char *token, vault_claims *out);
+int vault_verify_user_password(vault_state *st, const char *user_uuid, const char *pw_hash_in);
 
 // Auth/Account/Config HTTP handlers (return 1 if handled, 0 if not matched).
 int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
@@ -168,11 +204,13 @@ int vault_handle_api_http(vault_state *st, const hw_app_http_req *req, hw_app_ht
 
 // ---- vault.c: SignalR push notification broadcaster -------------------------------------------
 
-// Push a SignalR MessagePack sync notification to all active WS peers for user_uuid.
-// update_type: 0=CipherUpdate, 1=CipherCreate, 2=LoginDelete, 3=FolderDelete, 4=SyncCiphers,
-// 5=SyncVault, 7=FolderCreate, 8=FolderUpdate, 12=SendCreate, 13=SendUpdate, 14=SendDelete.
+// Push a SignalR sync notification (MessagePack or JSON depending on peer) to active WS peers.
 void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *device_uuid, int update_type,
                           const char *entity_id);
+// Immediately disconnect all active SignalR WS peers for user_uuid (e.g. password/stamp change).
+void vault_ws_close_user(vault_state *st, const char *user_uuid);
+// Auth rate limiter: returns 1 if blocked (sets *retry_after_out), 0 if allowed.
+int vault_auth_rate_check(vault_state *st, const char *key, int record_fail, int *retry_after_out);
 
 // Helper to get request origin ("https://<host>") for /api/config and JWT iss.
 void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char out[256]);
