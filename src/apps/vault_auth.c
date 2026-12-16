@@ -537,14 +537,29 @@ int vault_jwt_verify_request(vault_state *st, const hw_app_http_req *req, vault_
 
 // ---- Profile & UserDecryptionOptions JSON builders --------------------------------------------
 
+static int vault_append_account_keys_json(hw_buf *out, const char *priv, const char *pub) {
+	if (!priv || !*priv) {
+		return buf_puts(out, "null");
+	}
+	if (buf_puts(out, "{\"publicKeyEncryptionKeyPair\":{") != 0 ||
+	    vault_json_kv_str(out, "wrappedPrivateKey", priv, 0) != 0 ||
+	    vault_json_kv_str_or_null(out, "publicKey", pub, 1) != 0 ||
+	    vault_json_kv_str_or_null(out, "signedPublicKey", NULL, 1) != 0 ||
+	    vault_json_kv_str(out, "object", "publicKeyEncryptionKeyPair", 1) != 0 ||
+	    buf_puts(out, "},\"securityState\":null,\"signatureKeyPair\":null,\"object\":\"privateKeys\"}") != 0) {
+		return -1;
+	}
+	return 0;
+}
+
 int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out) {
 	if (!st || !user_uuid || !out) return -1;
 	int rc = -1;
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
 	const char *sql =
-	    "SELECT uuid, name, email, akey, private_key, security_stamp, avatar_color, created_at, password_hint, "
-	    "(SELECT COUNT(*) FROM twofactor WHERE user_uuid = users.uuid AND enabled != 0) "
+	    "SELECT uuid, name, email, akey, private_key, public_key, security_stamp, avatar_color, created_at, "
+	    "password_hint, (SELECT COUNT(*) FROM twofactor WHERE user_uuid = users.uuid AND enabled != 0) "
 	    "FROM users WHERE uuid = ?1";
 	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
@@ -554,11 +569,12 @@ int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out
 			const char *email = col_str_or_empty(st, stmt, 2);
 			const char *akey = col_str_or_empty(st, stmt, 3);
 			const char *priv = col_str_or_null(st, stmt, 4);
-			const char *sstamp = col_str_or_empty(st, stmt, 5);
-			const char *avatar = col_str_or_null(st, stmt, 6);
-			const char *created_raw = col_str_or_empty(st, stmt, 7);
-			const char *hint = col_str_or_null(st, stmt, 8);
-			int tf_enabled = st->sql.column_int(stmt, 9) > 0 ? 1 : 0;
+			const char *pub = col_str_or_null(st, stmt, 5);
+			const char *sstamp = col_str_or_empty(st, stmt, 6);
+			const char *avatar = col_str_or_null(st, stmt, 7);
+			const char *created_raw = col_str_or_empty(st, stmt, 8);
+			const char *hint = col_str_or_null(st, stmt, 9);
+			int tf_enabled = st->sql.column_int(stmt, 10) > 0 ? 1 : 0;
 
 			char created_iso[40];
 			vault_sqlite_to_iso8601(created_raw, created_iso);
@@ -572,7 +588,8 @@ int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out
 			    vault_json_kv_str(out, "culture", "en-US", 1) == 0 &&
 			    vault_json_kv_bool(out, "twoFactorEnabled", tf_enabled, 1) == 0 &&
 			    vault_json_kv_str(out, "key", akey, 1) == 0 &&
-			    vault_json_kv_str_or_null(out, "privateKey", priv, 1) == 0 &&
+			    vault_json_kv_str_or_null(out, "privateKey", priv, 1) == 0 && buf_puts(out, ",\"accountKeys\":") == 0 &&
+			    vault_append_account_keys_json(out, priv, pub) == 0 &&
 			    vault_json_kv_str(out, "securityStamp", sstamp, 1) == 0 &&
 			    buf_puts(
 			        out,
@@ -736,6 +753,8 @@ typedef struct user_token_row {
 	char akey[1024];
 	char private_key[8192];
 	int has_private_key;
+	char public_key[4096];
+	int has_public_key;
 	char sstamp[64];
 	int kdf_type;
 	int kdf_iter;
@@ -750,8 +769,9 @@ static int load_user_token_row(vault_state *st, const char *user_uuid, user_toke
 	int found = 0;
 	pthread_mutex_lock(&st->db_mu);
 	sqlite3_stmt *stmt = NULL;
-	const char *sql = "SELECT uuid, email, name, akey, private_key, security_stamp, client_kdf_type, client_kdf_iter, "
-	                  "client_kdf_memory, client_kdf_parallelism FROM users WHERE uuid = ?1 AND enabled != 0";
+	const char *sql = "SELECT uuid, email, name, akey, private_key, public_key, security_stamp, client_kdf_type, "
+	                  "client_kdf_iter, client_kdf_memory, client_kdf_parallelism FROM users "
+	                  "WHERE uuid = ?1 AND enabled != 0";
 	if (st->sql.prepare_v2(st->db, sql, -1, &stmt, NULL) == HW_SQLITE_OK) {
 		st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
 		if (st->sql.step(stmt) == HW_SQLITE_ROW) {
@@ -764,13 +784,18 @@ static int load_user_token_row(vault_state *st, const char *user_uuid, user_toke
 				u->has_private_key = 1;
 				snprintf(u->private_key, sizeof(u->private_key), "%s", pk);
 			}
-			snprintf(u->sstamp, sizeof(u->sstamp), "%s", col_str_or_empty(st, stmt, 5));
-			u->kdf_type = st->sql.column_int(stmt, 6);
-			u->kdf_iter = st->sql.column_int(stmt, 7);
-			u->mem_null = st->sql.column_type(stmt, 8) == HW_SQLITE_NULL;
-			u->kdf_mem = u->mem_null ? 0 : st->sql.column_int64(stmt, 8);
-			u->par_null = st->sql.column_type(stmt, 9) == HW_SQLITE_NULL;
-			u->kdf_par = u->par_null ? 0 : st->sql.column_int64(stmt, 9);
+			const char *pub = col_str_or_null(st, stmt, 5);
+			if (pub) {
+				u->has_public_key = 1;
+				snprintf(u->public_key, sizeof(u->public_key), "%s", pub);
+			}
+			snprintf(u->sstamp, sizeof(u->sstamp), "%s", col_str_or_empty(st, stmt, 6));
+			u->kdf_type = st->sql.column_int(stmt, 7);
+			u->kdf_iter = st->sql.column_int(stmt, 8);
+			u->mem_null = st->sql.column_type(stmt, 9) == HW_SQLITE_NULL;
+			u->kdf_mem = u->mem_null ? 0 : st->sql.column_int64(stmt, 9);
+			u->par_null = st->sql.column_type(stmt, 10) == HW_SQLITE_NULL;
+			u->kdf_par = u->par_null ? 0 : st->sql.column_int64(stmt, 10);
 			found = 1;
 		}
 		st->sql.finalize(stmt);
@@ -873,7 +898,9 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	    vault_json_kv_bool(&out, "ForcePasswordReset", 0, 1) == 0 &&
 	    vault_json_kv_bool(&out, "ResetMasterPassword", 0, 1) == 0 &&
 	    buf_puts(&out, ",\"MasterPasswordPolicy\":{\"Object\":\"masterPasswordPolicy\"}") == 0 &&
-	    vault_json_kv_str(&out, "scope", "api offline_access", 1) == 0 &&
+	    vault_json_kv_str(&out, "scope", "api offline_access", 1) == 0 && buf_puts(&out, ",\"AccountKeys\":") == 0 &&
+	    vault_append_account_keys_json(&out, u->has_private_key ? u->private_key : NULL,
+	                                   u->has_public_key ? u->public_key : NULL) == 0 &&
 	    buf_puts(&out, ",\"UserDecryptionOptions\":") == 0 &&
 	    hw_buf_append(&out, hw_buf_head(&dec), hw_buf_avail(&dec)) == 0 && hw_buf_append_u8(&out, '}') == 0) {
 		rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
