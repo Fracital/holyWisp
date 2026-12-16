@@ -574,6 +574,23 @@ void hw_site_table_unref(hw_site_table *t) {
 	}
 }
 
+// Return 2 for an exact hostname match, 1 for a wildcard suffix match, 0 for no match.
+// Mirrors Nginx server_name precedence so exact hosts beat earlier wildcard blocks like *.fracit.al.
+static int site_host_match_rank(const hw_hostlist *l, const char *host, size_t len) {
+	if (!l || l->count == 0 || len == 0) return 0;
+	int best = 0;
+	for (int i = 0; i < l->count; i++) {
+		const char *e = l->pool + l->off[i];
+		size_t el = l->len[i];
+		if (e[0] == '.') {
+			if (len > el && memcmp(host + len - el, e, el) == 0 && best < 1) best = 1;
+		} else if (len == el && memcmp(host, e, el) == 0) {
+			return 2;
+		}
+	}
+	return best;
+}
+
 const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr) {
 	if (!t || t->count == 0) return NULL;
 	char host[256];
@@ -589,26 +606,36 @@ const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr) 
 		}
 		if (len >= sizeof(host)) len = sizeof(host) - 1;
 		for (size_t i = 0; i < len; i++) host[i] = (char)tolower((unsigned char)host_hdr[i]);
+		while (len > 0 && host[len - 1] == '.') len--;
 	}
 	host[len] = '\0';
 
+	const hw_site *wild_match = NULL;
 	const hw_site *fallback = NULL;
 	for (int i = 0; i < t->count; i++) {
 		const hw_site *s = &t->sites[i];
-		if (len > 0 && s->hosts.count > 0 && hw_hostlist_allows(&s->hosts, host, len)) return s;
+		int rank = site_host_match_rank(&s->hosts, host, len);
+		if (rank == 2) return s;
+		if (rank == 1 && !wild_match) wild_match = s;
 		if (!fallback && s->catch_all) fallback = s;
 	}
-	return fallback;
+	return wild_match ? wild_match : fallback;
 }
 
 const hw_site *hw_site_match_explicit_host(const hw_site_table *t, const char *host, size_t host_len) {
 	if (!t || t->count == 0 || !host || host_len == 0) return NULL;
+	char norm[256];
+	if (hw_hostname_normalize(norm, sizeof(norm), host, host_len) != 0) return NULL;
+	size_t nlen = strlen(norm);
+	const hw_site *wild_match = NULL;
 	for (int i = 0; i < t->count; i++) {
 		const hw_site *s = &t->sites[i];
 		if (s->catch_all) continue;
-		if (s->hosts.count > 0 && hw_hostlist_allows(&s->hosts, host, host_len)) return s;
+		int rank = site_host_match_rank(&s->hosts, norm, nlen);
+		if (rank == 2) return s;
+		if (rank == 1 && !wild_match) wild_match = s;
 	}
-	return NULL;
+	return wild_match;
 }
 
 int hw_site_glob_match(const char *pattern, const char *str) {
