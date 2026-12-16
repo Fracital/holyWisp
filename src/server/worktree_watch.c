@@ -645,7 +645,8 @@ void hw_worktree_watch_stop(hw_worktree_watch *w) {
 	atomic_store(&w->stopping, 1);
 	if (w->wake_pipe[1] >= 0) {
 		char b = 1;
-		(void)write(w->wake_pipe[1], &b, 1);
+		ssize_t wn = write(w->wake_pipe[1], &b, 1);
+		(void)wn;
 	}
 	pthread_t thr = w->thr;
 	w->started = 0;
