@@ -14,6 +14,11 @@
 
 #include <sys/stat.h>
 
+#if defined(HW_HAVE_OPENSSL)
+#include <openssl/evp.h>
+#include <openssl/sha.h>
+#endif
+
 static int call_http(const hw_app_module *mod, void *st, const char *method, const char *path, const char *query,
                      const char *auth, const char *ct, const char *body, hw_app_http_resp *resp) {
 	hw_app_header hdrs[4];
@@ -628,9 +633,250 @@ static void test_vault_2026_parity_and_security(void) {
 	(void)rm_rc;
 }
 
+#if defined(HW_HAVE_OPENSSL)
+static void test_vault_webauthn_passkey_e2e(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_wa_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	char arg[320];
+	snprintf(arg, sizeof(arg), "%s allow_register domain=https://v.eli.gift", dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init webauthn");
+
+	hw_app_http_resp resp;
+	const char *reg = "{\"email\":\"wa@example.com\",\"name\":\"WA\",\"masterPasswordHash\":\"pw_wa_12345678\","
+	                  "\"key\":\"2.sym==\",\"keys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	                  "\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/register", NULL, NULL, "application/json", reg, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const char *tok_req = "grant_type=password&username=wa%40example.com&password=pw_wa_12345678"
+	                      "&scope=api%20offline_access&client_id=web&deviceType=9"
+	                      "&deviceIdentifier=33333333-3333-4333-8333-333333333333&deviceName=chrome";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   tok_req, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char jwt[2048] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", jwt, sizeof(jwt)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth[2100];
+	snprintf(auth, sizeof(auth), "Bearer %s", jwt);
+
+	// 1. Request passkey attestation options
+	CHECK_EQ(call_http(mod, st, "POST", "/api/webauthn/attestation-options", NULL, auth, "application/json",
+	                   "{\"masterPasswordHash\":\"pw_wa_12345678\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char reg_tok[128] = {0}, reg_chal[128] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "token", reg_tok, sizeof(reg_tok)), 0);
+	size_t opts_len = 0;
+	char *opts_raw = vault_json_get_raw((const char *)resp.body, resp.body_len, "options", &opts_len);
+	CHECK(opts_raw != NULL, "attestation options present");
+	CHECK_EQ(vault_json_get_str(opts_raw, opts_len, "challenge", reg_chal, sizeof(reg_chal)), 0);
+	free(opts_raw);
+	hw_app_http_resp_free(&resp);
+
+	// 2. Generate real Ed25519 keypair + CBOR attestationObject
+	EVP_PKEY *pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+	CHECK(pkey != NULL, "generate Ed25519 key");
+	uint8_t pub[32];
+	size_t pub_len = sizeof(pub);
+	CHECK_EQ(EVP_PKEY_get_raw_public_key(pkey, pub, &pub_len), 1);
+
+	uint8_t rpid_hash[32];
+	SHA256((const uint8_t *)"v.eli.gift", 10, rpid_hash);
+
+	uint8_t cred_id[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	char cred_id_b64[32] = {0};
+	vault_b64url_encode(cred_id, sizeof(cred_id), cred_id_b64, sizeof(cred_id_b64));
+
+	// COSE_Key map(4): {1: 1 (OKP), 3: -8 (EdDSA), -1: 6 (Ed25519), -2: bstr(32)}
+	uint8_t cose[45];
+	size_t cl = 0;
+	cose[cl++] = 0xa4; // map(4)
+	cose[cl++] = 0x01;
+	cose[cl++] = 0x01; // 1: 1
+	cose[cl++] = 0x03;
+	cose[cl++] = 0x27; // 3: -8
+	cose[cl++] = 0x20;
+	cose[cl++] = 0x06; // -1: 6
+	cose[cl++] = 0x21;
+	cose[cl++] = 0x58;
+	cose[cl++] = 0x20; // -2: bstr(32)
+	memcpy(cose + cl, pub, 32);
+	cl += 32;
+
+	// authData = rpIdHash(32) || flags(0x45) || signCount(0) || aaguid(16) || credIdLen(16) || credId(16) || cose
+	uint8_t auth_data[128];
+	size_t adl = 0;
+	memcpy(auth_data + adl, rpid_hash, 32);
+	adl += 32;
+	auth_data[adl++] = 0x45; // UP | UV | AT
+	memset(auth_data + adl, 0, 4);
+	adl += 4;
+	memset(auth_data + adl, 0, 16);
+	adl += 16;
+	auth_data[adl++] = 0x00;
+	auth_data[adl++] = 0x10;
+	memcpy(auth_data + adl, cred_id, 16);
+	adl += 16;
+	memcpy(auth_data + adl, cose, cl);
+	adl += cl;
+
+	// CBOR attestationObject: {"fmt": "none", "attStmt": {}, "authData": bstr(adl)}
+	uint8_t att_obj[200];
+	size_t aol = 0;
+	att_obj[aol++] = 0xa3; // map(3)
+	att_obj[aol++] = 0x63;
+	memcpy(att_obj + aol, "fmt", 3);
+	aol += 3;
+	att_obj[aol++] = 0x64;
+	memcpy(att_obj + aol, "none", 4);
+	aol += 4;
+	att_obj[aol++] = 0x67;
+	memcpy(att_obj + aol, "attStmt", 7);
+	aol += 7;
+	att_obj[aol++] = 0xa0;
+	att_obj[aol++] = 0x68;
+	memcpy(att_obj + aol, "authData", 8);
+	aol += 8;
+	att_obj[aol++] = 0x58;
+	att_obj[aol++] = (uint8_t)adl;
+	memcpy(att_obj + aol, auth_data, adl);
+	aol += adl;
+
+	char att_b64[320] = {0};
+	vault_b64url_encode(att_obj, aol, att_b64, sizeof(att_b64));
+
+	char cd_reg[512];
+	snprintf(cd_reg, sizeof(cd_reg),
+	         "{\"type\":\"webauthn.create\",\"challenge\":\"%s\",\"origin\":\"https://v.eli.gift\"}", reg_chal);
+	char cd_reg_b64[700] = {0};
+	vault_b64url_encode((const uint8_t *)cd_reg, strlen(cd_reg), cd_reg_b64, sizeof(cd_reg_b64));
+
+	char post_wa[2048];
+	snprintf(
+	    post_wa, sizeof(post_wa),
+	    "{\"token\":\"%s\",\"name\":\"My YubiKey\",\"supportsPrf\":true,"
+	    "\"encryptedUserKey\":\"2.prf_uk\",\"encryptedPublicKey\":\"2.prf_pk\",\"encryptedPrivateKey\":\"2.prf_sk\","
+	    "\"deviceResponse\":{\"id\":\"%s\",\"rawId\":\"%s\",\"type\":\"public-key\","
+	    "\"response\":{\"clientDataJSON\":\"%s\",\"attestationObject\":\"%s\"}}}",
+	    reg_tok, cred_id_b64, cred_id_b64, cd_reg_b64, att_b64);
+	CHECK_EQ(call_http(mod, st, "POST", "/api/webauthn", NULL, auth, "application/json", post_wa, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 3. List registered passkeys
+	CHECK_EQ(call_http(mod, st, "GET", "/api/webauthn", NULL, auth, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"My YubiKey\"") != NULL, "passkey listed");
+	hw_app_http_resp_free(&resp);
+
+	// 4. Request login assertion options & sign with real Ed25519 key
+	CHECK_EQ(call_http(mod, st, "GET", "/identity/accounts/webauthn/assertion-options", NULL, NULL, NULL, NULL, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char auth_tok[128] = {0}, auth_chal[128] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "token", auth_tok, sizeof(auth_tok)), 0);
+	opts_raw = vault_json_get_raw((const char *)resp.body, resp.body_len, "options", &opts_len);
+	CHECK(opts_raw != NULL, "assertion options present");
+	CHECK_EQ(vault_json_get_str(opts_raw, opts_len, "challenge", auth_chal, sizeof(auth_chal)), 0);
+	free(opts_raw);
+	hw_app_http_resp_free(&resp);
+
+	char cd_auth[512];
+	snprintf(cd_auth, sizeof(cd_auth),
+	         "{\"type\":\"webauthn.get\",\"challenge\":\"%s\",\"origin\":\"https://v.eli.gift\"}", auth_chal);
+	uint8_t cd_hash[32];
+	SHA256((const uint8_t *)cd_auth, strlen(cd_auth), cd_hash);
+	uint8_t assert_ad[37];
+	memcpy(assert_ad, rpid_hash, 32);
+	assert_ad[32] = 0x05; // UP | UV
+	assert_ad[33] = 0;
+	assert_ad[34] = 0;
+	assert_ad[35] = 0;
+	assert_ad[36] = 1; // signCount = 1
+
+	uint8_t to_sign[69];
+	memcpy(to_sign, assert_ad, 37);
+	memcpy(to_sign + 37, cd_hash, 32);
+	uint8_t sig[64];
+	size_t sig_len = sizeof(sig);
+	EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+	CHECK(mctx != NULL, "EVP_MD_CTX_new");
+	CHECK_EQ(EVP_DigestSignInit(mctx, NULL, NULL, NULL, pkey), 1);
+	CHECK_EQ(EVP_DigestSign(mctx, sig, &sig_len, to_sign, sizeof(to_sign)), 1);
+	EVP_MD_CTX_free(mctx);
+	EVP_PKEY_free(pkey);
+
+	char cd_auth_b64[700] = {0}, ad_b64[64] = {0}, sig_b64[128] = {0};
+	vault_b64url_encode((const uint8_t *)cd_auth, strlen(cd_auth), cd_auth_b64, sizeof(cd_auth_b64));
+	vault_b64url_encode(assert_ad, sizeof(assert_ad), ad_b64, sizeof(ad_b64));
+	vault_b64url_encode(sig, sig_len, sig_b64, sizeof(sig_b64));
+
+	char dev_resp[2048];
+	snprintf(dev_resp, sizeof(dev_resp),
+	         "{\"id\":\"%s\",\"rawId\":\"%s\",\"type\":\"public-key\","
+	         "\"response\":{\"clientDataJSON\":\"%s\",\"authenticatorData\":\"%s\",\"signature\":\"%s\"}}",
+	         cred_id_b64, cred_id_b64, cd_auth_b64, ad_b64, sig_b64);
+
+	char wa_form[3072];
+	snprintf(wa_form, sizeof(wa_form),
+	         "grant_type=webauthn&token=%s&deviceResponse=%s&client_id=web&scope=api%%20offline_access"
+	         "&deviceType=9&deviceIdentifier=33333333-3333-4333-8333-333333333333&deviceName=chrome",
+	         auth_tok, dev_resp);
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   wa_form, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"access_token\"") != NULL, "passkey login minted access_token");
+	CHECK(strstr((const char *)resp.body, "\"WebAuthnPrfOption\"") != NULL, "passkey login returned PRF option");
+	hw_app_http_resp_free(&resp);
+
+	// 5. Replaying same single-use assertion token must fail (400)
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded",
+	                   wa_form, &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	// 6. WebAuthn 2FA challenge endpoint
+	CHECK_EQ(call_http(mod, st, "POST", "/api/two-factor/get-webauthn", NULL, auth, "application/json",
+	                   "{\"masterPasswordHash\":\"pw_wa_12345678\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"twoFactorWebAuthn\"") != NULL, "get-webauthn 2FA ok");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "POST", "/api/two-factor/get-webauthn-challenge", NULL, auth, "application/json",
+	                   "{\"masterPasswordHash\":\"pw_wa_12345678\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"challenge\"") != NULL, "get-webauthn-challenge ok");
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+#endif
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
 	RUN(test_vault_web_ui_css_and_2step_registration);
 	RUN(test_vault_2026_parity_and_security);
+#if defined(HW_HAVE_OPENSSL)
+	RUN(test_vault_webauthn_passkey_e2e);
+#endif
 	return 0;
 }

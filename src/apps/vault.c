@@ -421,6 +421,7 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	pthread_mutex_init(&st->db_mu, NULL);
 	pthread_mutex_init(&st->jwt_mu, NULL);
 	pthread_mutex_init(&st->rl_mu, NULL);
+	pthread_mutex_init(&st->wa_mu, NULL);
 	{
 		pthread_mutexattr_t ws_attr;
 		pthread_mutexattr_init(&ws_attr);
@@ -501,6 +502,7 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 fail:
 	vault_rsa_free(st);
 	vault_db_close(st);
+	pthread_mutex_destroy(&st->wa_mu);
 	pthread_mutex_destroy(&st->rl_mu);
 	pthread_mutex_destroy(&st->ws_mu);
 	pthread_mutex_destroy(&st->jwt_mu);
@@ -514,6 +516,7 @@ static void vault_destroy(void *state) {
 	if (!st) return;
 	vault_rsa_free(st);
 	vault_db_close(st);
+	pthread_mutex_destroy(&st->wa_mu);
 	pthread_mutex_destroy(&st->rl_mu);
 	pthread_mutex_destroy(&st->ws_mu);
 	pthread_mutex_destroy(&st->jwt_mu);
@@ -553,12 +556,11 @@ static int vault_handle_css(const vault_state *st, hw_app_http_resp *resp) {
 	static const char k_base_css[] = ".vw-hide,head,"
 	                                 "bit-nav-item[route=\"settings/subscription\"],"
 	                                 "a[href$=\"/settings/sponsored-families\"],"
-	                                 ".vw-email-sso,.vw-sso-login,.vw-passkey-login,.vw-or-text,.vw-other-login,"
-	                                 "app-user-layout app-password-settings app-webauthn-login-settings,"
+	                                 ".vw-email-sso,.vw-sso-login,.vw-other-login,"
 	                                 "app-organization-plans>form>bit-section:nth-child(2),"
 	                                 "app-user-layout app-danger-zone button:nth-child(1),"
 	                                 "bit-nav-logo bit-nav-item .bwi-shield,"
-	                                 ".providers-2fa-1,.providers-2fa-3,.providers-2fa-7,"
+	                                 ".providers-2fa-1,.providers-2fa-3,"
 	                                 "bit-nav-item[route=\"settings/emergency-access\"]"
 	                                 "{display:none !important;}\n"
 	                                 "bit-nav-logo bit-nav-item a:before{"
@@ -665,7 +667,14 @@ static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		return vault_handle_negotiate(req, resp);
 	}
 
-	int r = vault_handle_auth_http(st, req, resp);
+	int r = vault_handle_webauthn_http(st, req, resp);
+	if (r != 0) {
+		atomic_fetch_add(&st->requests, 1);
+		vault_apply_std_headers(st, req, resp);
+		return r;
+	}
+
+	r = vault_handle_auth_http(st, req, resp);
 	if (r != 0) {
 		atomic_fetch_add(&st->requests, 1);
 		vault_apply_std_headers(st, req, resp);
@@ -679,7 +688,7 @@ static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		return r;
 	}
 
-	hw_log(HW_LOG_WARN, "vault: unhandled %s %s", req->method, req->path);
+	hw_log(HW_LOG_WARN, "vault", "unhandled %s %s", req->method, req->path);
 	return 0;
 }
 

@@ -82,6 +82,26 @@ typedef struct vault_rl_slot {
 	int fails;
 } vault_rl_slot;
 
+// ---- WebAuthn / FIDO2 challenge store ---------------------------------------------------------
+
+#define VAULT_MAX_WA_CHALLENGES 64
+#define VAULT_WA_SCOPE_REG      1
+#define VAULT_WA_SCOPE_AUTH     2
+#define VAULT_WA_SCOPE_UPDATE   3
+#define VAULT_WA_SCOPE_2FA_REG  4
+#define VAULT_WA_SCOPE_2FA_AUTH 5
+
+typedef struct vault_wa_challenge {
+	int active;
+	int used;
+	int scope;
+	char token[64];
+	char challenge_b64url[64];
+	char user_uuid[64];
+	int64_t issued_ms;
+	int64_t exp_sec;
+} vault_wa_challenge;
+
 // Canonical Bitwarden 2026 SignalR UpdateType codes.
 #define VAULT_UPD_CIPHER_UPDATE 0
 #define VAULT_UPD_CIPHER_CREATE 1
@@ -124,6 +144,10 @@ typedef struct vault_state {
 	// Sliding-window auth failure rate limiter (protects PBKDF2/TOTP/Send endpoints).
 	pthread_mutex_t rl_mu;
 	vault_rl_slot rl_slots[VAULT_MAX_RL_SLOTS];
+
+	// Single-use WebAuthn challenge ring buffer (passkey registration/login & 2FA).
+	pthread_mutex_t wa_mu;
+	vault_wa_challenge wa_challenges[VAULT_MAX_WA_CHALLENGES];
 
 	_Atomic uint64_t requests;
 	int64_t started_sec;
@@ -197,6 +221,21 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 // Shared profile JSON builder (used by /api/accounts/profile and /api/sync).
 int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out);
 int vault_build_user_decryption_json(vault_state *st, const char *user_uuid, hw_buf *out);
+
+// ---- vault_webauthn.c: Pure-C11 CBOR/COSE WebAuthn passkey login & WebAuthn 2FA ---------------
+
+// Handles /api/webauthn*, /identity/accounts/webauthn/assertion-options, /api/two-factor/*webauthn*.
+int vault_handle_webauthn_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
+// Verifies grant_type=webauthn assertion; outputs matched user_uuid + optional PRF JSON object.
+int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, const char *token,
+                                const char *device_response, char user_uuid_out[64], hw_buf *prf_json_out,
+                                char *err_out, size_t err_cap);
+// Builds WebAuthn 2FA assertion options JSON for TwoFactorProviders2["7"] if user has WebAuthn 2FA.
+int vault_webauthn_build_2fa_challenge(vault_state *st, const hw_app_http_req *req, const char *user_uuid,
+                                       hw_buf *out_json);
+// Verifies twoFactorProvider=7 assertion token JSON during password login.
+int vault_webauthn_verify_2fa(vault_state *st, const hw_app_http_req *req, const char *user_uuid,
+                              const char *device_response_json);
 
 // ---- vault_api.c: Sync, Ciphers, Folders, Sends, Import ---------------------------------------
 

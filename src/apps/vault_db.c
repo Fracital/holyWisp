@@ -302,12 +302,42 @@ int vault_db_init_schema(vault_state *st, char *err, size_t err_cap) {
 	    "PRIMARY KEY (user_uuid, collection_uuid)"
 	    ");",
 
+	    "CREATE TABLE IF NOT EXISTS hw_webauthn_passkeys ("
+	    "id TEXT NOT NULL PRIMARY KEY,"
+	    "user_uuid TEXT NOT NULL REFERENCES users(uuid),"
+	    "name TEXT NOT NULL,"
+	    "credential_id TEXT NOT NULL UNIQUE,"
+	    "alg INTEGER NOT NULL,"
+	    "pub_hex TEXT NOT NULL,"
+	    "sign_count INTEGER NOT NULL DEFAULT 0,"
+	    "prf_status INTEGER NOT NULL DEFAULT 0,"
+	    "encrypted_user_key TEXT,"
+	    "encrypted_public_key TEXT,"
+	    "encrypted_private_key TEXT,"
+	    "last_challenge_issued_at INTEGER NOT NULL DEFAULT 0,"
+	    "created_at TEXT NOT NULL,"
+	    "updated_at TEXT NOT NULL"
+	    ");",
+
+	    "CREATE TABLE IF NOT EXISTS hw_webauthn_2fa ("
+	    "user_uuid TEXT NOT NULL REFERENCES users(uuid),"
+	    "slot_id INTEGER NOT NULL,"
+	    "name TEXT NOT NULL,"
+	    "credential_id TEXT NOT NULL,"
+	    "alg INTEGER NOT NULL,"
+	    "pub_hex TEXT NOT NULL,"
+	    "sign_count INTEGER NOT NULL DEFAULT 0,"
+	    "created_at TEXT NOT NULL,"
+	    "PRIMARY KEY (user_uuid, slot_id)"
+	    ");",
+
 	    "CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(lower(email));",
 	    "CREATE INDEX IF NOT EXISTS idx_devices_refresh_token ON devices(refresh_token);",
 	    "CREATE INDEX IF NOT EXISTS idx_ciphers_user_uuid ON ciphers(user_uuid);",
 	    "CREATE INDEX IF NOT EXISTS idx_folders_user_uuid ON folders(user_uuid);",
 	    "CREATE INDEX IF NOT EXISTS idx_sends_user_uuid ON sends(user_uuid);",
 	    "CREATE INDEX IF NOT EXISTS idx_folders_ciphers_folder_uuid ON folders_ciphers(folder_uuid);",
+	    "CREATE INDEX IF NOT EXISTS idx_hw_webauthn_passkeys_user ON hw_webauthn_passkeys(user_uuid);",
 	};
 
 	for (size_t i = 0; i < sizeof(stmts) / sizeof(stmts[0]); i++) {

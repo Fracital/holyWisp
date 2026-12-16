@@ -856,7 +856,8 @@ static int load_user_token_row(vault_state *st, const char *user_uuid, user_toke
 static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
                                        const user_token_row *u, const char *device_uuid, const char *device_name,
                                        int device_type, const char *client_id, int issue_refresh,
-                                       const char *pre_rotated_refresh, const char *tf_remember_tok) {
+                                       const char *pre_rotated_refresh, const char *tf_remember_tok,
+                                       const hw_buf *prf_json) {
 	char origin[256];
 	vault_req_origin(st, req, origin);
 	char iss[300];
@@ -975,9 +976,23 @@ static int mint_token_pair_and_respond(vault_state *st, const hw_app_http_req *r
 	    vault_json_kv_str(&out, "scope", scope_str, 1) == 0 && buf_puts(&out, ",\"AccountKeys\":") == 0 &&
 	    vault_append_account_keys_json(&out, u->has_private_key ? u->private_key : NULL,
 	                                   u->has_public_key ? u->public_key : NULL) == 0 &&
-	    buf_puts(&out, ",\"UserDecryptionOptions\":") == 0 &&
-	    hw_buf_append(&out, hw_buf_head(&dec), hw_buf_avail(&dec)) == 0 && hw_buf_append_u8(&out, '}') == 0) {
-		rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+	    buf_puts(&out, ",\"UserDecryptionOptions\":") == 0) {
+		const char *dec_ptr = (const char *)hw_buf_head(&dec);
+		size_t dec_len = hw_buf_avail(&dec);
+		int dec_ok = 0;
+		if (prf_json && hw_buf_avail(prf_json) > 0 && dec_len > 1 && dec_ptr[dec_len - 1] == '}') {
+			dec_ok = (hw_buf_append(&out, dec_ptr, dec_len - 1) == 0 &&
+			          buf_puts(&out, ",\"webAuthnPrfOption\":") == 0 &&
+			          hw_buf_append(&out, hw_buf_head(prf_json), hw_buf_avail(prf_json)) == 0 &&
+			          buf_puts(&out, ",\"WebAuthnPrfOption\":") == 0 &&
+			          hw_buf_append(&out, hw_buf_head(prf_json), hw_buf_avail(prf_json)) == 0 &&
+			          hw_buf_append_u8(&out, '}') == 0);
+		} else {
+			dec_ok = (hw_buf_append(&out, dec_ptr, dec_len) == 0);
+		}
+		if (dec_ok && hw_buf_append_u8(&out, '}') == 0) {
+			rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&out), hw_buf_avail(&out));
+		}
 	}
 	hw_buf_free(&dec);
 	hw_buf_free(&out);
@@ -1097,7 +1112,7 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 		char device_type_s[16] = {0};
 		char client_id[64] = {0};
 		char tf_provider[32] = {0};
-		char tf_token[128] = {0};
+		char tf_token[8192] = {0};
 		char tf_remember_s[16] = {0};
 
 		if (form_get_field(body, body_len, "username", username_raw, sizeof(username_raw)) != 0 ||
@@ -1172,10 +1187,11 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 
-		// Check all enabled twofactor methods so non-TOTP 2FA fails closed.
+		// Check all enabled twofactor methods so unsupported 2FA fails closed.
 		char totp_secret[256] = {0};
 		int has_any_2fa = 0;
 		int has_totp = 0;
+		int has_webauthn_2fa = 0;
 		int tf_query_ok = 0;
 		pthread_mutex_lock(&st->db_mu);
 		stmt = NULL;
@@ -1185,9 +1201,12 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			int step_rc = HW_SQLITE_DONE;
 			while ((step_rc = st->sql.step(stmt)) == HW_SQLITE_ROW) {
 				has_any_2fa = 1;
-				if (st->sql.column_int(stmt, 0) == 0) {
+				int atype = st->sql.column_int(stmt, 0);
+				if (atype == 0) {
 					snprintf(totp_secret, sizeof(totp_secret), "%s", col_str_or_empty(st, stmt, 1));
 					has_totp = 1;
+				} else if (atype == 7) {
+					has_webauthn_2fa = 1;
 				}
 			}
 			if (step_rc == HW_SQLITE_DONE) tf_query_ok = 1;
@@ -1240,20 +1259,67 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 					}
 					pthread_mutex_unlock(&st->db_mu);
 				}
+			} else if (has_webauthn_2fa && strcmp(tf_provider, "7") == 0 && tf_token[0] != '\0') {
+				if (vault_webauthn_verify_2fa(st, req, user_uuid, tf_token) == 0) {
+					tf_ok = 1;
+				}
 			}
 			if (!tf_ok) {
 				if (tf_token[0] != '\0') {
 					(void)vault_auth_rate_check(st, ip_key, 1, NULL);
 					(void)vault_auth_rate_check(st, em_key, 1, NULL);
 				}
-				if (has_totp) {
-					const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\","
-					                  "\"TwoFactorProviders\":[\"0\"],\"TwoFactorProviders2\":{\"0\":null}}";
-					vault_resp_json(resp, 400, msg, strlen(msg));
+				hw_buf wa2fa_chal;
+				hw_buf_init(&wa2fa_chal);
+				int have_wa2fa_chal = 0;
+				if (has_webauthn_2fa && vault_webauthn_build_2fa_challenge(st, req, user_uuid, &wa2fa_chal) == 0 &&
+				    hw_buf_avail(&wa2fa_chal) > 0) {
+					have_wa2fa_chal = 1;
+				}
+				if (has_totp || have_wa2fa_chal) {
+					hw_buf tf_resp;
+					hw_buf_init(&tf_resp);
+					int tf_ok_buf =
+					    (buf_puts(&tf_resp,
+					              "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\","
+					              "\"TwoFactorProviders\":[") == 0);
+					int first_p = 1;
+					if (tf_ok_buf && has_totp) {
+						tf_ok_buf = (buf_puts(&tf_resp, "\"0\"") == 0);
+						first_p = 0;
+					}
+					if (tf_ok_buf && have_wa2fa_chal) {
+						if (!first_p) tf_ok_buf = (hw_buf_append_u8(&tf_resp, ',') == 0);
+						if (tf_ok_buf) tf_ok_buf = (buf_puts(&tf_resp, "\"7\"") == 0);
+					}
+					if (tf_ok_buf) tf_ok_buf = (buf_puts(&tf_resp, "],\"TwoFactorProviders2\":{") == 0);
+					first_p = 1;
+					if (tf_ok_buf && has_totp) {
+						tf_ok_buf = (buf_puts(&tf_resp, "\"0\":null") == 0);
+						first_p = 0;
+					}
+					if (tf_ok_buf && have_wa2fa_chal) {
+						if (!first_p) tf_ok_buf = (hw_buf_append_u8(&tf_resp, ',') == 0);
+						if (tf_ok_buf) {
+							tf_ok_buf = (buf_puts(&tf_resp, "\"7\":") == 0 &&
+							             hw_buf_append(&tf_resp, hw_buf_head(&wa2fa_chal), hw_buf_avail(&wa2fa_chal)) ==
+							                 0);
+						}
+					}
+					if (tf_ok_buf) tf_ok_buf = (buf_puts(&tf_resp, "}}") == 0);
+					if (tf_ok_buf) {
+						vault_resp_json(resp, 400, (const char *)hw_buf_head(&tf_resp), hw_buf_avail(&tf_resp));
+					} else {
+						const char *msg =
+						    "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\"}";
+						vault_resp_json(resp, 400, msg, strlen(msg));
+					}
+					hw_buf_free(&tf_resp);
 				} else {
 					const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\"}";
 					vault_resp_json(resp, 400, msg, strlen(msg));
 				}
+				hw_buf_free(&wa2fa_chal);
 				return 1;
 			}
 			if (tf_remember) {
@@ -1276,7 +1342,102 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 		return mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id, 1, NULL,
-		                                   new_tf_rem[0] ? new_tf_rem : NULL);
+		                                   new_tf_rem[0] ? new_tf_rem : NULL, NULL);
+	}
+
+	if (strcmp(grant_type, "webauthn") == 0) {
+		char ip_key[128];
+		format_rl_ip(req, ip_key);
+		int retry_after = 0;
+		if (vault_auth_rate_check(st, ip_key, 0, &retry_after) != 0) {
+			return vault_resp_rate_limited(resp, retry_after);
+		}
+
+		char wa_token[128] = {0};
+		char device_uuid[64] = {0};
+		char device_name[128] = {0};
+		char device_type_s[16] = {0};
+		char client_id[64] = {0};
+
+		size_t wa_resp_cap = body_len + 1;
+		char *wa_resp = malloc(wa_resp_cap);
+		if (!wa_resp) {
+			vault_resp_err(resp, 500, "Out of memory");
+			return 1;
+		}
+		wa_resp[0] = '\0';
+
+		int has_tok = (form_get_field(body, body_len, "token", wa_token, sizeof(wa_token)) == 0 && wa_token[0] != '\0');
+		int has_resp = (form_get_field(body, body_len, "deviceResponse", wa_resp, wa_resp_cap) == 0 &&
+		                wa_resp[0] != '\0');
+		if (!has_tok || !has_resp) {
+			free(wa_resp);
+			(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+			const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"invalid_credential\","
+			                  "\"ErrorModel\":{\"Message\":\"Invalid WebAuthn login request.\",\"Object\":\"error\"}}";
+			vault_resp_json(resp, 400, msg, strlen(msg));
+			return 1;
+		}
+
+		if (form_get_field(body, body_len, "deviceIdentifier", device_uuid, sizeof(device_uuid)) != 0 ||
+		    device_uuid[0] == '\0') {
+			vault_uuid_v4(device_uuid);
+		}
+		if (form_get_field(body, body_len, "deviceName", device_name, sizeof(device_name)) != 0 ||
+		    device_name[0] == '\0') {
+			snprintf(device_name, sizeof(device_name), "Unknown");
+		}
+		int device_type = 14;
+		if (form_get_field(body, body_len, "deviceType", device_type_s, sizeof(device_type_s)) == 0 &&
+		    device_type_s[0] != '\0') {
+			device_type = (int)strtol(device_type_s, NULL, 10);
+		}
+		if (form_get_field(body, body_len, "client_id", client_id, sizeof(client_id)) != 0 || client_id[0] == '\0') {
+			snprintf(client_id, sizeof(client_id), "web");
+		}
+
+		char user_uuid[64] = {0};
+		char wa_err[256] = {0};
+		hw_buf prf_json;
+		hw_buf_init(&prf_json);
+		int wa_rc = vault_webauthn_assert_login(st, req, wa_token, wa_resp, user_uuid, &prf_json, wa_err,
+		                                        sizeof(wa_err));
+		free(wa_resp);
+		if (wa_rc != 0 || user_uuid[0] == '\0') {
+			hw_buf_free(&prf_json);
+			(void)vault_auth_rate_check(st, ip_key, 1, NULL);
+			hw_buf err_buf;
+			hw_buf_init(&err_buf);
+			const char *em = wa_err[0] ? wa_err : "WebAuthn authentication failed.";
+			if (buf_puts(
+			        &err_buf,
+			        "{\"error\":\"invalid_grant\",\"error_description\":\"invalid_credential\",\"ErrorModel\":{") ==
+			        0 &&
+			    vault_json_kv_str(&err_buf, "Message", em, 0) == 0 &&
+			    vault_json_kv_str(&err_buf, "Object", "error", 1) == 0 && buf_puts(&err_buf, "}}") == 0) {
+				vault_resp_json(resp, 400, (const char *)hw_buf_head(&err_buf), hw_buf_avail(&err_buf));
+			} else {
+				const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"invalid_credential\"}";
+				vault_resp_json(resp, 400, msg, strlen(msg));
+			}
+			hw_buf_free(&err_buf);
+			return 1;
+		}
+
+		(void)vault_auth_rate_check(st, ip_key, -1, NULL);
+
+		user_token_row u;
+		if (load_user_token_row(st, user_uuid, &u) != 0) {
+			hw_buf_free(&prf_json);
+			const char *msg = "{\"error\":\"invalid_grant\",\"error_description\":\"invalid_credential\","
+			                  "\"ErrorModel\":{\"Message\":\"User not found or disabled.\",\"Object\":\"error\"}}";
+			vault_resp_json(resp, 400, msg, strlen(msg));
+			return 1;
+		}
+		int rc = mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id, 1,
+		                                     NULL, NULL, hw_buf_avail(&prf_json) > 0 ? &prf_json : NULL);
+		hw_buf_free(&prf_json);
+		return rc;
 	}
 
 	if (strcmp(grant_type, "refresh_token") == 0) {
@@ -1376,7 +1537,7 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			snprintf(cid, sizeof(cid), "web");
 		}
 		return mint_token_pair_and_respond(st, req, resp, &u, dev_uuid, dev_name, dev_type, cid, 1, new_refresh_tok,
-		                                   NULL);
+		                                   NULL, NULL);
 	}
 
 	if (strcmp(grant_type, "client_credentials") == 0) {
@@ -1453,7 +1614,7 @@ static int handle_connect_token(vault_state *st, const hw_app_http_req *req, hw_
 			return 1;
 		}
 		return mint_token_pair_and_respond(st, req, resp, &u, device_uuid, device_name, device_type, client_id, 0, NULL,
-		                                   NULL);
+		                                   NULL, NULL);
 	}
 
 	const char *msg = "{\"error\":\"unsupported_grant_type\"}";
@@ -2416,6 +2577,17 @@ static int handle_twofactor_recover(vault_state *st, const hw_app_http_req *req,
 		}
 		if (step_ok) {
 			stmt = NULL;
+			if (st->sql.prepare_v2(st->db, "DELETE FROM hw_webauthn_2fa WHERE user_uuid = ?1", -1, &stmt, NULL) ==
+			    HW_SQLITE_OK) {
+				st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
+				if (st->sql.step(stmt) != HW_SQLITE_DONE) step_ok = 0;
+				st->sql.finalize(stmt);
+			} else {
+				step_ok = 0;
+			}
+		}
+		if (step_ok) {
+			stmt = NULL;
 			if (st->sql.prepare_v2(st->db, "UPDATE devices SET twofactor_remember = NULL WHERE user_uuid = ?1", -1,
 			                       &stmt, NULL) == HW_SQLITE_OK) {
 				st->sql.bind_text(stmt, 1, user_uuid, -1, HW_SQLITE_TRANSIENT);
@@ -2803,6 +2975,8 @@ static int handle_accounts_delete(vault_state *st, const hw_app_http_req *req, h
 	    "DELETE FROM folders WHERE user_uuid = ?1",
 	    "DELETE FROM sends WHERE user_uuid = ?1",
 	    "DELETE FROM twofactor WHERE user_uuid = ?1",
+	    "DELETE FROM hw_webauthn_passkeys WHERE user_uuid = ?1",
+	    "DELETE FROM hw_webauthn_2fa WHERE user_uuid = ?1",
 	    "DELETE FROM devices WHERE user_uuid = ?1",
 	    "DELETE FROM users WHERE uuid = ?1",
 	};
@@ -3144,9 +3318,8 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/devices") == 0) {
 		return handle_devices_list(st, req, resp);
 	}
-	if (strcmp(m, "GET") == 0 &&
-	    (strcmp(p, "/api/auth-requests/pending") == 0 || strcmp(p, "/api/auth-requests") == 0 ||
-	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/tasks") == 0)) {
+	if (strcmp(m, "GET") == 0 && (strcmp(p, "/api/auth-requests/pending") == 0 ||
+	                              strcmp(p, "/api/auth-requests") == 0 || strcmp(p, "/api/tasks") == 0)) {
 		return handle_empty_auth_list(st, req, resp);
 	}
 	if ((strcmp(m, "GET") == 0 || strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) &&
