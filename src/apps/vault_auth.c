@@ -699,11 +699,9 @@ int vault_build_profile_json(vault_state *st, const char *user_uuid, hw_buf *out
 			    vault_json_kv_str(out, "key", akey, 1) == 0 &&
 			    vault_json_kv_str_or_null(out, "privateKey", priv, 1) == 0 && buf_puts(out, ",\"accountKeys\":") == 0 &&
 			    vault_append_account_keys_json(out, priv, pub) == 0 &&
-			    vault_json_kv_str(out, "securityStamp", sstamp, 1) == 0 &&
-			    buf_puts(
-			        out,
-			        ",\"organizations\":[],\"organizationsNew\":[],\"providers\":[],\"providerOrganizations\":[]") ==
-			        0 &&
+			    vault_json_kv_str(out, "securityStamp", sstamp, 1) == 0 && buf_puts(out, ",\"organizations\":[") == 0 &&
+			    vault_org_append_profile_orgs_locked(st, user_uuid, out) == 0 &&
+			    buf_puts(out, "],\"organizationsNew\":[],\"providers\":[],\"providerOrganizations\":[]") == 0 &&
 			    vault_json_kv_bool(out, "forcePasswordReset", 0, 1) == 0 &&
 			    vault_json_kv_str_or_null(out, "avatarColor", avatar, 1) == 0 &&
 			    vault_json_kv_bool(out, "usesKeyConnector", 0, 1) == 0 &&

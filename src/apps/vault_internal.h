@@ -118,6 +118,23 @@ typedef struct vault_wa_challenge {
 #define VAULT_UPD_SEND_UPDATE   15
 #define VAULT_UPD_SEND_DELETE   16
 
+// ---- Async SSRF-safe favicon fetcher queue ----------------------------------------------------
+
+#define VAULT_ICON_QUEUE_CAP 64
+
+typedef struct vault_icon_fetcher {
+	int enabled;
+	int running;
+	int stop;
+	char cache_dir[640];
+	pthread_t tid;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	char queue[VAULT_ICON_QUEUE_CAP][256];
+	size_t head;
+	size_t count;
+} vault_icon_fetcher;
+
 // ---- Vault server state -----------------------------------------------------------------------
 
 typedef struct vault_state {
@@ -149,6 +166,9 @@ typedef struct vault_state {
 	// Single-use WebAuthn challenge ring buffer (passkey registration/login & 2FA).
 	pthread_mutex_t wa_mu;
 	vault_wa_challenge wa_challenges[VAULT_MAX_WA_CHALLENGES];
+
+	// Non-blocking background SSRF-safe favicon fetcher.
+	vault_icon_fetcher icon_fetcher;
 
 	_Atomic uint64_t requests;
 	int64_t started_sec;
@@ -239,6 +259,22 @@ int vault_webauthn_build_2fa_challenge(vault_state *st, const hw_app_http_req *r
 int vault_webauthn_verify_2fa(vault_state *st, const hw_app_http_req *req, const char *user_uuid,
                               const char *device_response_json);
 
+// ---- vault_org.c: Organizations, Collections, and Cipher Sharing ------------------------------
+
+int vault_handle_org_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
+// Append JSON array elements (without outer [ ]) for profile.organizations. Caller holds st->db_mu.
+int vault_org_append_profile_orgs_locked(vault_state *st, const char *user_uuid, hw_buf *out);
+// Append JSON array elements (without outer [ ]) for sync.collections. Caller holds st->db_mu.
+int vault_org_append_sync_collections_locked(vault_state *st, const char *user_uuid, hw_buf *out);
+// Append JSON array elements (without outer [ ]) for cipher.collectionIds. Caller holds st->db_mu.
+int vault_org_append_cipher_cols_locked(vault_state *st, const char *cipher_uuid, hw_buf *out);
+// Check user's access to an org cipher. Caller holds st->db_mu. Returns 0 if readable, -1 if denied.
+int vault_org_cipher_access_locked(vault_state *st, const char *user_uuid, const char *org_uuid,
+                                   const char *cipher_uuid, int *can_edit, int *can_view_pw);
+// Verify user can write to org_uuid (and every collection in col_ids if count > 0). Caller holds st->db_mu.
+int vault_org_can_write_locked(vault_state *st, const char *user_uuid, const char *org_uuid, const char *const *col_ids,
+                               size_t col_count);
+
 // ---- vault_api.c: Sync, Ciphers, Folders, Sends, Import ---------------------------------------
 
 int vault_handle_api_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp);
@@ -248,6 +284,9 @@ int vault_handle_api_http(vault_state *st, const hw_app_http_req *req, hw_app_ht
 // Push a SignalR sync notification (MessagePack or JSON depending on peer) to active WS peers.
 void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *device_uuid, int update_type,
                           const char *entity_id);
+// Push a SignalR sync notification to all confirmed members of org_uuid with OrganizationId set.
+void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *device_uuid, int update_type,
+                         const char *entity_id);
 // Immediately disconnect all active SignalR WS peers for user_uuid (e.g. password/stamp change).
 void vault_ws_close_user(vault_state *st, const char *user_uuid);
 // Auth rate limiter: returns 1 if blocked (sets *retry_after_out), 0 if allowed.

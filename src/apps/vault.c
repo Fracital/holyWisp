@@ -6,18 +6,26 @@
  * first-party app module ABI.
  */
 #include "holywisp/log.h"
+#include "holywisp/net.h"
 
 #include "vault_internal.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/time.h>
+
+#if defined(HW_HAVE_OPENSSL)
+#include <openssl/ssl.h>
+#endif
 
 // ---- HTTP header / origin / response helpers --------------------------------------------------
 
@@ -281,9 +289,11 @@ static int mp_write_int(hw_buf *b, int v) {
 	return hw_buf_append(b, hdr, 5);
 }
 
-void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *device_uuid, int update_type,
-                          const char *entity_id) {
-	if (!st || !user_uuid || !*user_uuid) return;
+static int vault_ws_build_notify_frames(const char *user_uuid, const char *device_uuid, int update_type,
+                                        const char *entity_id, const char *org_uuid, hw_buf *mp_frame,
+                                        hw_buf *json_frame) {
+	hw_buf_init(mp_frame);
+	hw_buf_init(json_frame);
 
 	char now_sql[32];
 	char now_iso[40];
@@ -292,7 +302,7 @@ void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *de
 
 	// SignalR MessagePack Invocation:
 	// [1, {}, nil, "ReceiveMessage", [{"ContextId": device_uuid, "Type": update_type,
-	//   "Payload": {"Id": entity_id, "UserId": user_uuid, "OrganizationId": nil, "RevisionDate": now_iso}}]]
+	//   "Payload": {"Id": entity_id, "UserId": user_uuid, "OrganizationId": org_uuid, "RevisionDate": now_iso}}]]
 	hw_buf mp;
 	hw_buf_init(&mp);
 	int ok = 1;
@@ -314,45 +324,49 @@ void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *de
 	ok = ok && (mp_write_str(&mp, "UserId") == 0);
 	ok = ok && (mp_write_str(&mp, user_uuid) == 0);
 	ok = ok && (mp_write_str(&mp, "OrganizationId") == 0);
-	ok = ok && (hw_buf_append_u8(&mp, 0xc0u) == 0); // nil
+	ok = ok && (mp_write_str(&mp, org_uuid) == 0);
 	ok = ok && (mp_write_str(&mp, "RevisionDate") == 0);
 	ok = ok && (mp_write_str(&mp, now_iso) == 0);
-	if (!ok) {
+	if (!ok || mp_write_varint(mp_frame, hw_buf_avail(&mp)) != 0 ||
+	    hw_buf_append(mp_frame, hw_buf_head(&mp), hw_buf_avail(&mp)) != 0) {
 		hw_buf_free(&mp);
-		return;
-	}
-
-	hw_buf frame;
-	hw_buf_init(&frame);
-	if (mp_write_varint(&frame, hw_buf_avail(&mp)) != 0 ||
-	    hw_buf_append(&frame, hw_buf_head(&mp), hw_buf_avail(&mp)) != 0) {
-		hw_buf_free(&mp);
-		hw_buf_free(&frame);
-		return;
+		hw_buf_free(mp_frame);
+		return -1;
 	}
 	hw_buf_free(&mp);
 
 	// SignalR JSON Invocation (terminated by 0x1e record separator).
 	static const char k_jhead[] = "{\"type\":1,\"target\":\"ReceiveMessage\",\"arguments\":[{";
 	static const char k_jpay[] = ",\"Payload\":{";
-	static const char k_jorg[] = ",\"OrganizationId\":null";
 	static const char k_jtail[] = "}}]}\x1e";
-	hw_buf jf;
-	hw_buf_init(&jf);
 	int jok = 1;
-	jok = jok && (hw_buf_append(&jf, k_jhead, sizeof(k_jhead) - 1) == 0);
+	jok = jok && (hw_buf_append(json_frame, k_jhead, sizeof(k_jhead) - 1) == 0);
+	jok = jok && (vault_json_kv_str_or_null(json_frame, "ContextId", (device_uuid && *device_uuid) ? device_uuid : NULL,
+	                                        0) == 0);
+	jok = jok && (vault_json_kv_int(json_frame, "Type", update_type, 1) == 0);
+	jok = jok && (hw_buf_append(json_frame, k_jpay, sizeof(k_jpay) - 1) == 0);
+	jok = jok && (vault_json_kv_str_or_null(json_frame, "Id", (entity_id && *entity_id) ? entity_id : NULL, 0) == 0);
 	jok = jok &&
-	      (vault_json_kv_str_or_null(&jf, "ContextId", (device_uuid && *device_uuid) ? device_uuid : NULL, 0) == 0);
-	jok = jok && (vault_json_kv_int(&jf, "Type", update_type, 1) == 0);
-	jok = jok && (hw_buf_append(&jf, k_jpay, sizeof(k_jpay) - 1) == 0);
-	jok = jok && (vault_json_kv_str_or_null(&jf, "Id", (entity_id && *entity_id) ? entity_id : NULL, 0) == 0);
-	jok = jok && (vault_json_kv_str(&jf, "UserId", user_uuid, 1) == 0);
-	jok = jok && (hw_buf_append(&jf, k_jorg, sizeof(k_jorg) - 1) == 0);
-	jok = jok && (vault_json_kv_str(&jf, "RevisionDate", now_iso, 1) == 0);
-	jok = jok && (hw_buf_append(&jf, k_jtail, sizeof(k_jtail) - 1) == 0);
+	      (vault_json_kv_str_or_null(json_frame, "UserId", (user_uuid && *user_uuid) ? user_uuid : NULL, 1) == 0);
+	jok = jok &&
+	      (vault_json_kv_str_or_null(json_frame, "OrganizationId", (org_uuid && *org_uuid) ? org_uuid : NULL, 1) == 0);
+	jok = jok && (vault_json_kv_str(json_frame, "RevisionDate", now_iso, 1) == 0);
+	jok = jok && (hw_buf_append(json_frame, k_jtail, sizeof(k_jtail) - 1) == 0);
 	if (!jok) {
-		hw_buf_free(&frame);
-		hw_buf_free(&jf);
+		hw_buf_free(mp_frame);
+		hw_buf_free(json_frame);
+		return -1;
+	}
+	return 0;
+}
+
+void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *device_uuid, int update_type,
+                          const char *entity_id) {
+	if (!st || !user_uuid || !*user_uuid) return;
+
+	hw_buf frame;
+	hw_buf jf;
+	if (vault_ws_build_notify_frames(user_uuid, device_uuid, update_type, entity_id, NULL, &frame, &jf) != 0) {
 		return;
 	}
 
@@ -366,6 +380,74 @@ void vault_ws_notify_user(vault_state *st, const char *user_uuid, const char *de
 	for (size_t i = 0; i < VAULT_MAX_WS_PEERS; i++) {
 		vault_ws_peer *p = &st->ws_peers[i];
 		if (!p->active || strcmp(p->user_uuid, user_uuid) != 0) continue;
+		if (p->exp > 0 && p->exp < now) {
+			hw_app_ws_conn *c = p->conn;
+			memset(p, 0, sizeof(*p));
+			if (c && c->close) c->close(c, 1008, "Token expired");
+			continue;
+		}
+		if (!p->handshake_done || !p->conn || !p->conn->send) continue;
+		if (p->is_msgpack) {
+			(void)p->conn->send(p->conn, HW_APP_WS_BINARY, mp_data, mp_len);
+		} else {
+			(void)p->conn->send(p->conn, HW_APP_WS_TEXT, j_data, j_len);
+		}
+	}
+	pthread_mutex_unlock(&st->ws_mu);
+
+	hw_buf_free(&frame);
+	hw_buf_free(&jf);
+}
+
+void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *device_uuid, int update_type,
+                         const char *entity_id) {
+	if (!st || !org_uuid || !*org_uuid || !st->db) return;
+
+	char members[64][64];
+	size_t n_members = 0;
+
+	pthread_mutex_lock(&st->db_mu);
+	sqlite3_stmt *stmt = NULL;
+	if (st->sql.prepare_v2(st->db, "SELECT user_uuid FROM users_organizations WHERE org_uuid = ?1 AND status = 2", -1,
+	                       &stmt, NULL) == HW_SQLITE_OK) {
+		st->sql.bind_text(stmt, 1, org_uuid, -1, HW_SQLITE_TRANSIENT);
+		while (n_members < 64 && st->sql.step(stmt) == HW_SQLITE_ROW) {
+			const unsigned char *u = st->sql.column_text(stmt, 0);
+			if (u && *u) {
+				snprintf(members[n_members], sizeof(members[n_members]), "%s", (const char *)u);
+				n_members++;
+			}
+		}
+		st->sql.finalize(stmt);
+	}
+	pthread_mutex_unlock(&st->db_mu);
+
+	if (n_members == 0) return;
+
+	hw_buf frame;
+	hw_buf jf;
+	if (vault_ws_build_notify_frames(NULL, device_uuid, update_type, entity_id, org_uuid, &frame, &jf) != 0) {
+		return;
+	}
+
+	const uint8_t *mp_data = hw_buf_head(&frame);
+	size_t mp_len = hw_buf_avail(&frame);
+	const uint8_t *j_data = hw_buf_head(&jf);
+	size_t j_len = hw_buf_avail(&jf);
+	int64_t now = (int64_t)time(NULL);
+
+	pthread_mutex_lock(&st->ws_mu);
+	for (size_t i = 0; i < VAULT_MAX_WS_PEERS; i++) {
+		vault_ws_peer *p = &st->ws_peers[i];
+		if (!p->active) continue;
+		int is_member = 0;
+		for (size_t m = 0; m < n_members; m++) {
+			if (strcmp(p->user_uuid, members[m]) == 0) {
+				is_member = 1;
+				break;
+			}
+		}
+		if (!is_member) continue;
 		if (p->exp > 0 && p->exp < now) {
 			hw_app_ws_conn *c = p->conn;
 			memset(p, 0, sizeof(*p));
@@ -448,9 +530,16 @@ static int query_get_param(const char *query, const char *key, char *out, size_t
 
 // ---- Lifecycle: init / destroy ----------------------------------------------------------------
 
+static void *vault_icon_worker(void *arg);
+
 static int env_truthy(const char *val) {
 	if (!val || !*val) return 0;
 	return strcmp(val, "1") == 0 || strcasecmp(val, "true") == 0 || strcasecmp(val, "yes") == 0;
+}
+
+static int env_falsy(const char *val) {
+	if (!val || !*val) return 0;
+	return strcmp(val, "0") == 0 || strcasecmp(val, "false") == 0 || strcasecmp(val, "no") == 0;
 }
 
 static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
@@ -463,6 +552,8 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	pthread_mutex_init(&st->jwt_mu, NULL);
 	pthread_mutex_init(&st->rl_mu, NULL);
 	pthread_mutex_init(&st->wa_mu, NULL);
+	pthread_mutex_init(&st->icon_fetcher.mu, NULL);
+	pthread_cond_init(&st->icon_fetcher.cv, NULL);
 	{
 		pthread_mutexattr_t ws_attr;
 		pthread_mutexattr_init(&ws_attr);
@@ -474,7 +565,8 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 
 	const char *dir = NULL;
 	char dir_buf[512] = {0};
-	int reg_override = -1; // -1 = inherit env (legacy) or allow (multi-tenant), 0 = allow_register, 1 = no_register
+	int reg_override = -1;  // -1 = inherit env (legacy) or allow (multi-tenant), 0 = allow_register, 1 = no_register
+	int icon_override = -1; // -1 = default/env, 0 = no_fetch_icons, 1 = fetch_icons
 	int has_arg = (host && host->arg && host->arg[0] != '\0');
 
 	if (has_arg) {
@@ -486,6 +578,10 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 				reg_override = 1;
 			} else if (strcmp(tok, "allow_register") == 0 || strcmp(tok, "enable_registration") == 0) {
 				reg_override = 0;
+			} else if (strcmp(tok, "no_fetch_icons") == 0) {
+				icon_override = 0;
+			} else if (strcmp(tok, "fetch_icons") == 0) {
+				icon_override = 1;
 			} else if (strncmp(tok, "namespace=", 10) == 0) {
 				snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", tok + 10);
 			} else if (strncmp(tok, "cors_origins=", 13) == 0) {
@@ -519,6 +615,14 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	snprintf(st->db_path, sizeof(st->db_path), "%s/db.sqlite3", st->data_dir);
 	snprintf(st->rsa_key_path, sizeof(st->rsa_key_path), "%s/rsa_key.pem", st->data_dir);
 	snprintf(st->attachments_dir, sizeof(st->attachments_dir), "%s/attachments", st->data_dir);
+	snprintf(st->icon_fetcher.cache_dir, sizeof(st->icon_fetcher.cache_dir), "%s/icon_cache", st->data_dir);
+	(void)mkdir(st->icon_fetcher.cache_dir, 0750);
+
+	if (icon_override >= 0) {
+		st->icon_fetcher.enabled = icon_override;
+	} else {
+		st->icon_fetcher.enabled = env_falsy(getenv("VAULT_FETCH_ICONS")) ? 0 : 1;
+	}
 
 	// Only fall back to process env vars in single-instance legacy mode (`use vault;` with no args)
 	// so multi-tenant vhosts never inherit another instance's VAULT_DOMAIN or registration flags.
@@ -547,11 +651,21 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	if (vault_db_open(st, err, err_cap) != 0) goto fail;
 	if (vault_db_init_schema(st, err, err_cap) != 0) goto fail;
 	if (vault_rsa_load_or_create(st, err, err_cap) != 0) goto fail;
+
+	if (st->icon_fetcher.enabled) {
+		if (pthread_create(&st->icon_fetcher.tid, NULL, vault_icon_worker, st) == 0) {
+			st->icon_fetcher.running = 1;
+		} else {
+			st->icon_fetcher.enabled = 0;
+		}
+	}
 	return st;
 
 fail:
 	vault_rsa_free(st);
 	vault_db_close(st);
+	pthread_cond_destroy(&st->icon_fetcher.cv);
+	pthread_mutex_destroy(&st->icon_fetcher.mu);
 	pthread_mutex_destroy(&st->wa_mu);
 	pthread_mutex_destroy(&st->rl_mu);
 	pthread_mutex_destroy(&st->ws_mu);
@@ -564,6 +678,16 @@ fail:
 static void vault_destroy(void *state) {
 	vault_state *st = state;
 	if (!st) return;
+	if (st->icon_fetcher.running) {
+		pthread_mutex_lock(&st->icon_fetcher.mu);
+		st->icon_fetcher.stop = 1;
+		pthread_cond_signal(&st->icon_fetcher.cv);
+		pthread_mutex_unlock(&st->icon_fetcher.mu);
+		pthread_join(st->icon_fetcher.tid, NULL);
+		st->icon_fetcher.running = 0;
+	}
+	pthread_cond_destroy(&st->icon_fetcher.cv);
+	pthread_mutex_destroy(&st->icon_fetcher.mu);
 	vault_rsa_free(st);
 	vault_db_close(st);
 	pthread_mutex_destroy(&st->wa_mu);
@@ -651,17 +775,598 @@ static const uint8_t k_default_icon_png[145] = {
     0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u,
 };
 
+#define VAULT_ICON_MAX_BYTES    (256u * 1024u)
+#define VAULT_ICON_HIT_TTL_SEC  (7 * 24 * 3600)
+#define VAULT_ICON_MISS_TTL_SEC (24 * 3600)
+
+static const char *vault_icon_detect_mime(const uint8_t *data, size_t len) {
+	if (!data || len < 4) return NULL;
+	if (len >= 8 && data[0] == 0x89u && data[1] == 0x50u && data[2] == 0x4eu && data[3] == 0x47u && data[4] == 0x0du &&
+	    data[5] == 0x0au && data[6] == 0x1au && data[7] == 0x0au) {
+		return "image/png";
+	}
+	if (data[0] == 0x00u && data[1] == 0x00u && data[2] == 0x01u && data[3] == 0x00u) {
+		return "image/x-icon";
+	}
+	if (data[0] == 0xffu && data[1] == 0xd8u && data[2] == 0xffu) {
+		return "image/jpeg";
+	}
+	if (len >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
+	    (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
+		return "image/gif";
+	}
+	if (len >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' && data[8] == 'W' &&
+	    data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
+		return "image/webp";
+	}
+	return NULL;
+}
+
 static int vault_icon_domain_valid(const char *dom, size_t len) {
 	if (!dom || len < 1 || len > 253) return 0;
+	if (dom[0] == '.' || dom[len - 1] == '.' || dom[0] == '-' || dom[len - 1] == '-') return 0;
+
+	size_t label_len = 0;
+	int has_dot = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)dom[i];
-		if (c < 0x21u || c > 0x7eu || c == '/' || c == '\\') return 0;
-		if (c == '.' && i + 1 < len && dom[i + 1] == '.') return 0;
+		if (c == '.') {
+			if (label_len == 0 || dom[i - 1] == '-') return 0;
+			label_len = 0;
+			has_dot = 1;
+		} else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			if (c == '-' && label_len == 0) return 0;
+			label_len++;
+			if (label_len > 63) return 0;
+		} else {
+			return 0;
+		}
 	}
+	if (!has_dot || label_len == 0) return 0;
+
+	char buf[256];
+	memcpy(buf, dom, len);
+	buf[len] = '\0';
+
+	struct sockaddr_storage ss;
+	socklen_t slen = 0;
+	if (hw_addr_parse(buf, 80, &ss, &slen) != 0) return 0;
 	return 1;
 }
 
-static int vault_handle_icon(const vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+static void vault_icon_touch_miss(const char *cache_dir, const char *dom) {
+	char path[1024];
+	int n = snprintf(path, sizeof(path), "%s/%s.miss", cache_dir, dom);
+	if (n < 0 || (size_t)n >= sizeof(path)) return;
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
+	if (fd >= 0) close(fd);
+}
+
+#if defined(HW_HAVE_OPENSSL)
+static int vault_icon_ci_contains(const char *hay, size_t hay_len, const char *needle) {
+	size_t nlen = strlen(needle);
+	if (nlen == 0 || hay_len < nlen) return 0;
+	for (size_t i = 0; i + nlen <= hay_len; i++) {
+		if (strncasecmp(hay + i, needle, nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int vault_icon_write_atomic(const char *cache_dir, const char *dom, const uint8_t *data, size_t len) {
+	char tmp_path[1024];
+	char dst_path[1024];
+	char miss_path[1024];
+	int nt = snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", cache_dir, dom);
+	int nd = snprintf(dst_path, sizeof(dst_path), "%s/%s.icon", cache_dir, dom);
+	int nm = snprintf(miss_path, sizeof(miss_path), "%s/%s.miss", cache_dir, dom);
+	if (nt < 0 || (size_t)nt >= sizeof(tmp_path) || nd < 0 || (size_t)nd >= sizeof(dst_path)) return -1;
+
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
+	if (fd < 0) return -1;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t w = write(fd, data + off, len - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			(void)unlink(tmp_path);
+			return -1;
+		}
+		off += (size_t)w;
+	}
+	if (close(fd) != 0) {
+		(void)unlink(tmp_path);
+		return -1;
+	}
+	if (rename(tmp_path, dst_path) != 0) {
+		(void)unlink(tmp_path);
+		return -1;
+	}
+	if (nm > 0 && (size_t)nm < sizeof(miss_path)) {
+		(void)unlink(miss_path);
+	}
+	return 0;
+}
+
+static int vault_icon_decode_chunked(const uint8_t *raw, size_t raw_len, hw_buf *out, size_t max_bytes) {
+	size_t pos = 0;
+	for (;;) {
+		const uint8_t *line = raw + pos;
+		size_t rem = raw_len - pos;
+		const uint8_t *crlf = NULL;
+		for (size_t i = 0; i + 1 < rem; i++) {
+			if (line[i] == '\r' && line[i + 1] == '\n') {
+				crlf = line + i;
+				break;
+			}
+		}
+		if (!crlf) return -1;
+
+		size_t line_len = (size_t)(crlf - line);
+		if (line_len == 0) return -1;
+
+		size_t chunk_sz = 0;
+		size_t digits = 0;
+		for (size_t i = 0; i < line_len; i++) {
+			char c = (char)line[i];
+			if (c == ';' || c == ' ' || c == '\t') break;
+			int hv = hex_val(c);
+			if (hv < 0) return -1;
+			if (chunk_sz > (max_bytes >> 4)) return -1;
+			chunk_sz = (chunk_sz << 4) | (size_t)hv;
+			digits++;
+		}
+		if (digits == 0) return -1;
+
+		pos = (size_t)(crlf - raw) + 2;
+		if (chunk_sz == 0) return 0;
+		if (chunk_sz > raw_len - pos) return -1;
+		if (hw_buf_avail(out) + chunk_sz > max_bytes) return -1;
+		if (hw_buf_append(out, raw + pos, chunk_sz) != 0) return -1;
+		pos += chunk_sz;
+		if (pos + 2 > raw_len || raw[pos] != '\r' || raw[pos + 1] != '\n') return -1;
+		pos += 2;
+	}
+}
+
+static int vault_icon_parse_redirect(const char *loc, char host[256], char path[512]) {
+	if (!loc || !*loc) return -1;
+	while (*loc == ' ' || *loc == '\t') loc++;
+	size_t len = strlen(loc);
+	while (len > 0 && (loc[len - 1] == ' ' || loc[len - 1] == '\t' || loc[len - 1] == '\r' || loc[len - 1] == '\n')) {
+		len--;
+	}
+	if (len == 0) return -1;
+
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)loc[i];
+		if (c < 0x21u || c > 0x7eu) return -1;
+	}
+
+	const char *authority = NULL;
+	if (len > 8 && strncasecmp(loc, "https://", 8) == 0) {
+		authority = loc + 8;
+	} else if (len > 2 && loc[0] == '/' && loc[1] == '/') {
+		authority = loc + 2;
+	} else if (loc[0] == '/') {
+		if (len >= 512) return -1;
+		memcpy(path, loc, len);
+		path[len] = '\0';
+		char *hash = strchr(path, '#');
+		if (hash) *hash = '\0';
+		if (!path[0]) snprintf(path, 512, "/");
+		return 0;
+	} else {
+		return -1;
+	}
+
+	const char *end = loc + len;
+	const char *slash = memchr(authority, '/', (size_t)(end - authority));
+	const char *qmark = memchr(authority, '?', (size_t)(end - authority));
+	const char *hash_in = memchr(authority, '#', (size_t)(end - authority));
+	const char *host_end = end;
+	if (slash && slash < host_end) host_end = slash;
+	if (qmark && qmark < host_end) host_end = qmark;
+	if (hash_in && hash_in < host_end) host_end = hash_in;
+
+	size_t hlen = (size_t)(host_end - authority);
+	if (hlen == 0 || hlen > 253) return -1;
+	if (memchr(authority, '@', hlen) != NULL || memchr(authority, ':', hlen) != NULL) return -1;
+
+	for (size_t i = 0; i < hlen; i++) {
+		host[i] = (char)tolower((unsigned char)authority[i]);
+	}
+	host[hlen] = '\0';
+
+	if (host_end < end && *host_end != '#') {
+		if (*host_end == '/') {
+			size_t plen = (size_t)(end - host_end);
+			if (plen >= 512) return -1;
+			memcpy(path, host_end, plen);
+			path[plen] = '\0';
+		} else {
+			size_t plen = (size_t)(end - host_end);
+			if (plen + 1 >= 512) return -1;
+			path[0] = '/';
+			memcpy(path + 1, host_end, plen);
+			path[plen + 1] = '\0';
+		}
+		char *hash = strchr(path, '#');
+		if (hash) *hash = '\0';
+		if (!path[0]) snprintf(path, 512, "/");
+	} else {
+		snprintf(path, 512, "/");
+	}
+	return 0;
+}
+
+static void vault_icon_fetch_and_cache(vault_state *st, SSL_CTX *ctx, const char *dom) {
+	if (!st || !ctx || !dom || !*dom) return;
+
+	// Skip if already freshly cached on disk.
+	{
+		char icon_path[1024];
+		struct stat sb;
+		int n = snprintf(icon_path, sizeof(icon_path), "%s/%s.icon", st->icon_fetcher.cache_dir, dom);
+		time_t now = time(NULL);
+		if (n > 0 && (size_t)n < sizeof(icon_path) && stat(icon_path, &sb) == 0 && S_ISREG(sb.st_mode) &&
+		    sb.st_size > 0 && (size_t)sb.st_size <= VAULT_ICON_MAX_BYTES && now >= sb.st_mtime &&
+		    (now - sb.st_mtime) < VAULT_ICON_HIT_TTL_SEC) {
+			return;
+		}
+	}
+
+	char cur_host[256];
+	char cur_path[512];
+	snprintf(cur_host, sizeof(cur_host), "%s", dom);
+	snprintf(cur_path, sizeof(cur_path), "/favicon.ico");
+
+	for (int hop = 0; hop <= 3; hop++) {
+		if (!vault_icon_domain_valid(cur_host, strlen(cur_host))) {
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		struct addrinfo hints;
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_family = AF_UNSPEC;
+		hints.ai_socktype = SOCK_STREAM;
+		struct addrinfo *res = NULL;
+		if (getaddrinfo(cur_host, "443", &hints, &res) != 0 || !res) {
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		// Strict SSRF check: EVERY returned address must be public unicast.
+		int all_public = 1;
+		const struct addrinfo *first_ok = NULL;
+		for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+			if (!ai->ai_addr || hw_addr_classify(ai->ai_addr) != HW_ADDR_PUBLIC) {
+				all_public = 0;
+				break;
+			}
+			if (!first_ok) first_ok = ai;
+		}
+		if (!all_public || !first_ok) {
+			freeaddrinfo(res);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		int fd = socket(first_ok->ai_family, first_ok->ai_socktype, first_ok->ai_protocol);
+		if (fd < 0) {
+			freeaddrinfo(res);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+		(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+		struct timeval tv;
+		tv.tv_sec = 3;
+		tv.tv_usec = 0;
+		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+		if (connect(fd, first_ok->ai_addr, first_ok->ai_addrlen) != 0) {
+			close(fd);
+			freeaddrinfo(res);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+		freeaddrinfo(res);
+
+		SSL *ssl = SSL_new(ctx);
+		if (!ssl) {
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+		(void)SSL_set_tlsext_host_name(ssl, cur_host);
+		(void)SSL_set1_host(ssl, cur_host);
+		SSL_set_fd(ssl, fd);
+
+		if (SSL_connect(ssl) != 1) {
+			SSL_free(ssl);
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		char req_buf[1024];
+		int req_len = snprintf(req_buf, sizeof(req_buf),
+		                       "GET %s HTTP/1.1\r\n"
+		                       "Host: %s\r\n"
+		                       "User-Agent: holyWisp/1.0\r\n"
+		                       "Accept: image/*\r\n"
+		                       "Connection: close\r\n\r\n",
+		                       cur_path, cur_host);
+		if (req_len < 0 || (size_t)req_len >= sizeof(req_buf)) {
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		int write_ok = 1;
+		size_t woff = 0;
+		while (woff < (size_t)req_len) {
+			int w = SSL_write(ssl, req_buf + woff, (int)((size_t)req_len - woff));
+			if (w <= 0) {
+				write_ok = 0;
+				break;
+			}
+			woff += (size_t)w;
+		}
+		if (!write_ok) {
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		// Read HTTP response headers (up to 16 KiB).
+		uint8_t hdr_buf[16384];
+		size_t hdr_have = 0;
+		size_t hdr_end = 0;
+		int found_hdr_end = 0;
+		while (hdr_have < sizeof(hdr_buf)) {
+			int r = SSL_read(ssl, hdr_buf + hdr_have, (int)(sizeof(hdr_buf) - hdr_have));
+			if (r <= 0) break;
+			hdr_have += (size_t)r;
+			for (size_t i = 0; i + 3 < hdr_have; i++) {
+				if (hdr_buf[i] == '\r' && hdr_buf[i + 1] == '\n' && hdr_buf[i + 2] == '\r' && hdr_buf[i + 3] == '\n') {
+					hdr_end = i;
+					found_hdr_end = 1;
+					break;
+				}
+			}
+			if (found_hdr_end) break;
+		}
+		if (!found_hdr_end) {
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		// Parse status line.
+		int status = 0;
+		size_t line_end = 0;
+		for (size_t i = 0; i + 1 < hdr_end; i++) {
+			if (hdr_buf[i] == '\r' && hdr_buf[i + 1] == '\n') {
+				line_end = i;
+				break;
+			}
+		}
+		if (line_end == 0) line_end = hdr_end;
+		if (line_end >= 12 && strncasecmp((const char *)hdr_buf, "HTTP/1.", 7) == 0) {
+			const char *sp = memchr(hdr_buf, ' ', line_end);
+			if (sp && (size_t)(sp - (const char *)hdr_buf) + 4 <= line_end && isdigit((unsigned char)sp[1]) &&
+			    isdigit((unsigned char)sp[2]) && isdigit((unsigned char)sp[3])) {
+				status = (sp[1] - '0') * 100 + (sp[2] - '0') * 10 + (sp[3] - '0');
+			}
+		}
+
+		int is_chunked = 0;
+		int oversize = 0;
+		char location[768];
+		location[0] = '\0';
+
+		size_t pos = line_end + 2;
+		while (pos < hdr_end) {
+			size_t next = hdr_end;
+			for (size_t i = pos; i + 1 < hdr_end; i++) {
+				if (hdr_buf[i] == '\r' && hdr_buf[i + 1] == '\n') {
+					next = i;
+					break;
+				}
+			}
+			const char *line = (const char *)(hdr_buf + pos);
+			size_t llen = next - pos;
+			const char *colon = memchr(line, ':', llen);
+			if (colon) {
+				size_t klen = (size_t)(colon - line);
+				const char *val = colon + 1;
+				size_t vlen = llen - klen - 1;
+				while (vlen > 0 && (*val == ' ' || *val == '\t')) {
+					val++;
+					vlen--;
+				}
+				while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+				if (klen == 8 && strncasecmp(line, "Location", 8) == 0 && vlen > 0 && vlen < sizeof(location)) {
+					memcpy(location, val, vlen);
+					location[vlen] = '\0';
+				} else if (klen == 17 && strncasecmp(line, "Transfer-Encoding", 17) == 0) {
+					if (vault_icon_ci_contains(val, vlen, "chunked")) is_chunked = 1;
+				} else if (klen == 14 && strncasecmp(line, "Content-Length", 14) == 0 && vlen > 0 && vlen < 20) {
+					char cl_str[24];
+					memcpy(cl_str, val, vlen);
+					cl_str[vlen] = '\0';
+					char *endp = NULL;
+					unsigned long long cl = strtoull(cl_str, &endp, 10);
+					if (endp && *endp == '\0' && cl > VAULT_ICON_MAX_BYTES) {
+						oversize = 1;
+					}
+				}
+			}
+			pos = next + 2;
+		}
+
+		if (status == 301 || status == 302 || status == 307 || status == 308) {
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			close(fd);
+			if (hop == 3 || !location[0] || vault_icon_parse_redirect(location, cur_host, cur_path) != 0) {
+				vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+				return;
+			}
+			continue;
+		}
+
+		if (status != 200 || oversize) {
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			close(fd);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		size_t raw_limit = is_chunked ? (VAULT_ICON_MAX_BYTES + 16384u) : VAULT_ICON_MAX_BYTES;
+		hw_buf raw_body;
+		hw_buf_init(&raw_body);
+		size_t body_start = hdr_end + 4;
+		int read_ok = 1;
+		if (hdr_have > body_start) {
+			size_t init_len = hdr_have - body_start;
+			if (init_len > raw_limit || hw_buf_append(&raw_body, hdr_buf + body_start, init_len) != 0) {
+				read_ok = 0;
+			}
+		}
+		while (read_ok) {
+			uint8_t chunk[8192];
+			int r = SSL_read(ssl, chunk, (int)sizeof(chunk));
+			if (r <= 0) break;
+			if (hw_buf_avail(&raw_body) + (size_t)r > raw_limit) {
+				read_ok = 0;
+				break;
+			}
+			if (hw_buf_append(&raw_body, chunk, (size_t)r) != 0) {
+				read_ok = 0;
+				break;
+			}
+		}
+		SSL_shutdown(ssl);
+		SSL_free(ssl);
+		close(fd);
+
+		if (!read_ok) {
+			hw_buf_free(&raw_body);
+			vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+			return;
+		}
+
+		hw_buf decoded;
+		hw_buf_init(&decoded);
+		const uint8_t *img_data = NULL;
+		size_t img_len = 0;
+		if (is_chunked) {
+			if (vault_icon_decode_chunked(hw_buf_head(&raw_body), hw_buf_avail(&raw_body), &decoded,
+			                              VAULT_ICON_MAX_BYTES) == 0) {
+				img_data = hw_buf_head(&decoded);
+				img_len = hw_buf_avail(&decoded);
+			}
+		} else {
+			img_data = hw_buf_head(&raw_body);
+			img_len = hw_buf_avail(&raw_body);
+		}
+
+		if (img_data && img_len > 0 && img_len <= VAULT_ICON_MAX_BYTES &&
+		    vault_icon_detect_mime(img_data, img_len) != NULL &&
+		    vault_icon_write_atomic(st->icon_fetcher.cache_dir, dom, img_data, img_len) == 0) {
+			hw_buf_free(&decoded);
+			hw_buf_free(&raw_body);
+			return;
+		}
+
+		hw_buf_free(&decoded);
+		hw_buf_free(&raw_body);
+		vault_icon_touch_miss(st->icon_fetcher.cache_dir, dom);
+		return;
+	}
+}
+#endif
+
+static void *vault_icon_worker(void *arg) {
+	vault_state *st = arg;
+	vault_icon_fetcher *f = &st->icon_fetcher;
+
+#if defined(HW_HAVE_OPENSSL)
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	if (ctx) {
+		(void)SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+		(void)SSL_CTX_set_default_verify_paths(ctx);
+		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+	}
+#endif
+
+	for (;;) {
+		char dom[256];
+		pthread_mutex_lock(&f->mu);
+		while (!f->stop && f->count == 0) {
+			pthread_cond_wait(&f->cv, &f->mu);
+		}
+		if (f->stop) {
+			pthread_mutex_unlock(&f->mu);
+			break;
+		}
+		snprintf(dom, sizeof(dom), "%s", f->queue[f->head]);
+		f->head = (f->head + 1) % VAULT_ICON_QUEUE_CAP;
+		f->count--;
+		pthread_mutex_unlock(&f->mu);
+
+#if defined(HW_HAVE_OPENSSL)
+		if (ctx) {
+			vault_icon_fetch_and_cache(st, ctx, dom);
+		} else {
+			vault_icon_touch_miss(f->cache_dir, dom);
+		}
+#else
+		vault_icon_touch_miss(f->cache_dir, dom);
+#endif
+	}
+
+#if defined(HW_HAVE_OPENSSL)
+	if (ctx) SSL_CTX_free(ctx);
+#endif
+	return NULL;
+}
+
+static void vault_icon_enqueue(vault_state *st, const char *dom) {
+	vault_icon_fetcher *f = &st->icon_fetcher;
+	pthread_mutex_lock(&f->mu);
+	if (!f->stop && f->count < VAULT_ICON_QUEUE_CAP) {
+		int is_dup = 0;
+		for (size_t i = 0; i < f->count; i++) {
+			size_t idx = (f->head + i) % VAULT_ICON_QUEUE_CAP;
+			if (strcmp(f->queue[idx], dom) == 0) {
+				is_dup = 1;
+				break;
+			}
+		}
+		if (!is_dup) {
+			size_t tail = (f->head + f->count) % VAULT_ICON_QUEUE_CAP;
+			snprintf(f->queue[tail], sizeof(f->queue[tail]), "%s", dom);
+			f->count++;
+			pthread_cond_signal(&f->cv);
+		}
+	}
+	pthread_mutex_unlock(&f->mu);
+}
+
+static int vault_handle_icon(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_apply_std_headers(st, req, resp);
 	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
 		return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
@@ -672,13 +1377,89 @@ static int vault_handle_icon(const vault_state *st, const hw_app_http_req *req, 
 		return vault_resp_err(resp, 404, "Not found") == 0 ? 1 : -1;
 	}
 	size_t dlen = rlen - 9;
-	if (!vault_icon_domain_valid(rest, dlen)) {
+	if (dlen < 1 || dlen > 253) {
 		return vault_resp_err(resp, 400, "Invalid domain") == 0 ? 1 : -1;
+	}
+	char dom[256];
+	for (size_t i = 0; i < dlen; i++) {
+		dom[i] = (char)tolower((unsigned char)rest[i]);
+	}
+	dom[dlen] = '\0';
+	if (!vault_icon_domain_valid(dom, dlen)) {
+		return vault_resp_err(resp, 400, "Invalid domain") == 0 ? 1 : -1;
+	}
+
+	int is_head = (strcmp(req->method, "HEAD") == 0);
+	time_t now = time(NULL);
+
+	if (st->icon_fetcher.cache_dir[0]) {
+		char path[1024];
+		struct stat sb;
+		int n = snprintf(path, sizeof(path), "%s/%s.icon", st->icon_fetcher.cache_dir, dom);
+		if (n > 0 && (size_t)n < sizeof(path) && stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0 &&
+		    (size_t)sb.st_size <= VAULT_ICON_MAX_BYTES && now >= sb.st_mtime &&
+		    (now - sb.st_mtime) < VAULT_ICON_HIT_TTL_SEC) {
+			int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+			if (fd >= 0) {
+				size_t sz = (size_t)sb.st_size;
+				uint8_t *buf = malloc(sz);
+				if (buf) {
+					size_t got = 0;
+					while (got < sz) {
+						ssize_t r = read(fd, buf + got, sz - got);
+						if (r < 0) {
+							if (errno == EINTR) continue;
+							got = 0;
+							break;
+						}
+						if (r == 0) break;
+						got += (size_t)r;
+					}
+					close(fd);
+					const char *mime = vault_icon_detect_mime(buf, got);
+					if (mime) {
+						resp->status = 200;
+						snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
+						vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
+						if (is_head) {
+							resp->body_len = 0;
+							free(buf);
+							return 1;
+						}
+						int rc = hw_app_http_resp_set_body(resp, buf, got);
+						free(buf);
+						return rc == 0 ? 1 : -1;
+					}
+					free(buf);
+				} else {
+					close(fd);
+				}
+			}
+		}
+
+		n = snprintf(path, sizeof(path), "%s/%s.miss", st->icon_fetcher.cache_dir, dom);
+		if (n > 0 && (size_t)n < sizeof(path) && stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && now >= sb.st_mtime &&
+		    (now - sb.st_mtime) < VAULT_ICON_MISS_TTL_SEC) {
+			resp->status = 200;
+			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			vault_add_hdr(resp, "Cache-Control: public, max-age=3600");
+			if (is_head) {
+				resp->body_len = 0;
+				return 1;
+			}
+			return hw_app_http_resp_set_body(resp, k_default_icon_png, sizeof(k_default_icon_png)) == 0 ? 1 : -1;
+		}
+	}
+
+	if (st->icon_fetcher.enabled && st->icon_fetcher.running) {
+		vault_icon_enqueue(st, dom);
+		vault_add_hdr(resp, "Cache-Control: public, max-age=60");
+	} else {
+		vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
 	}
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
-	vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
-	if (strcmp(req->method, "HEAD") == 0) {
+	if (is_head) {
 		resp->body_len = 0;
 		return 1;
 	}
@@ -718,6 +1499,13 @@ static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 	}
 
 	int r = vault_handle_webauthn_http(st, req, resp);
+	if (r != 0) {
+		atomic_fetch_add(&st->requests, 1);
+		vault_apply_std_headers(st, req, resp);
+		return r;
+	}
+
+	r = vault_handle_org_http(st, req, resp);
 	if (r != 0) {
 		atomic_fetch_add(&st->requests, 1);
 		vault_apply_std_headers(st, req, resp);

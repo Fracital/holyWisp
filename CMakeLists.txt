@@ -204,6 +204,7 @@ add_library(holywisp-server STATIC
   src/apps/vault_api.c
   src/apps/vault_auth.c
   src/apps/vault_webauthn.c
+  src/apps/vault_org.c
   src/apps/vault_db.c
   src/apps/wispbaby.c
   src/server/acme_client.c

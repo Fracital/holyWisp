@@ -265,12 +265,12 @@ static void test_vault_full_lifecycle_and_idor(void) {
 	CHECK_EQ(resp.status, 200);
 	hw_app_http_resp_free(&resp);
 
-	// 11. Reject unauthorized organizationId on cipher create (400)
+	// 11. Reject unauthorized organizationId on cipher create (403)
 	CHECK_EQ(call_http(mod, st, "POST", "/api/ciphers", NULL, auth_a, "application/json",
 	                   "{\"type\":2,\"name\":\"2.org\",\"organizationId\":\"99999999-9999-4999-8999-999999999999\"}",
 	                   &resp),
 	         1);
-	CHECK_EQ(resp.status, 400);
+	CHECK_EQ(resp.status, 403);
 	hw_app_http_resp_free(&resp);
 
 	// 12. Bulk soft-delete -> Bulk restore -> Single soft-delete -> Restore -> Hard-delete
@@ -871,10 +871,117 @@ static void test_vault_webauthn_passkey_e2e(void) {
 }
 #endif
 
+static void test_vault_orgs_collections_and_icons(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_org_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	char arg[320];
+	snprintf(arg, sizeof(arg), "%s allow_register no_fetch_icons", dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init orgs");
+
+	hw_app_http_resp resp;
+	// 1. Icon SSRF domain validation: reject IP literal, loopback, traversal
+	CHECK_EQ(call_http(mod, st, "GET", "/icons/127.0.0.1/icon.png", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+	CHECK_EQ(call_http(mod, st, "GET", "/icons/169.254.169.254/icon.png", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+	CHECK_EQ(call_http(mod, st, "GET", "/icons/github.com/icon.png", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 2. Register user + login
+	const char *reg =
+	    "{\"email\":\"orgowner@example.com\",\"name\":\"Owner\",\"masterPasswordHash\":\"pw_org_12345678\","
+	    "\"key\":\"2.sym==\",\"keys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	    "\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/register", NULL, NULL, "application/json", reg, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const char *tok = "grant_type=password&username=orgowner%40example.com&password=pw_org_12345678"
+	                  "&scope=api%20offline_access&client_id=web&deviceType=9"
+	                  "&deviceIdentifier=44444444-4444-4444-8444-444444444444&deviceName=chrome";
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/connect/token", NULL, NULL, "application/x-www-form-urlencoded", tok,
+	                   &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char jwt[2048] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", jwt, sizeof(jwt)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth[2100];
+	snprintf(auth, sizeof(auth), "Bearer %s", jwt);
+
+	// 3. Create organization -> creates default collection
+	const char *org_body = "{\"name\":\"Fracital Team\",\"billingEmail\":\"orgowner@example.com\","
+	                       "\"key\":\"2.orgkey\",\"collectionName\":\"2.DefaultCol\"}";
+	CHECK_EQ(call_http(mod, st, "POST", "/api/organizations", NULL, auth, "application/json", org_body, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	char org_id[64] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", org_id, sizeof(org_id)), 0);
+	hw_app_http_resp_free(&resp);
+
+	// 4. Create second collection + verify in /api/sync
+	char col_path[128];
+	snprintf(col_path, sizeof(col_path), "/api/organizations/%s/collections", org_id);
+	CHECK_EQ(call_http(mod, st, "POST", col_path, NULL, auth, "application/json", "{\"name\":\"2.SharedCol\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char col_id[64] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", col_id, sizeof(col_id)), 0);
+	hw_app_http_resp_free(&resp);
+
+	// 5. Create personal cipher -> share to org + collection -> verify in /api/sync
+	CHECK_EQ(
+	    call_http(mod, st, "POST", "/api/ciphers", NULL, auth, "application/json",
+	              "{\"type\":1,\"name\":\"2.SharedLogin\",\"login\":{\"uris\":[{\"uri\":\"2.https://example.com\"}]}}",
+	              &resp),
+	    1);
+	CHECK_EQ(resp.status, 200);
+	char cid[64] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "id", cid, sizeof(cid)), 0);
+	CHECK(strstr((const char *)resp.body, "\"uri\":\"2.https://example.com\"") != NULL,
+	      "legacy login.uri synthesized from uris[0]");
+	hw_app_http_resp_free(&resp);
+
+	char share_path[128], share_body[512];
+	snprintf(share_path, sizeof(share_path), "/api/ciphers/%s/share", cid);
+	snprintf(share_body, sizeof(share_body),
+	         "{\"cipher\":{\"type\":1,\"name\":\"2.SharedLoginOrg\",\"organizationId\":\"%s\"},"
+	         "\"collectionIds\":[\"%s\"]}",
+	         org_id, col_id);
+	CHECK_EQ(call_http(mod, st, "PUT", share_path, NULL, auth, "application/json", share_body, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/sync", NULL, auth, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"Fracital Team\"") != NULL, "org in sync profile");
+	CHECK(strstr((const char *)resp.body, "2.SharedCol") != NULL, "collection in sync");
+	CHECK(strstr((const char *)resp.body, "2.SharedLoginOrg") != NULL, "shared org cipher in sync");
+	CHECK(strstr((const char *)resp.body, "\"apple.com\"") != NULL, "global equivalent domains in sync");
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
 	RUN(test_vault_web_ui_css_and_2step_registration);
 	RUN(test_vault_2026_parity_and_security);
+	RUN(test_vault_orgs_collections_and_icons);
 #if defined(HW_HAVE_OPENSSL)
 	RUN(test_vault_webauthn_passkey_e2e);
 #endif
