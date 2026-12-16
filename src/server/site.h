@@ -29,6 +29,8 @@ enum hw_site_mode {
 
 struct hw_nextjs_app;
 struct hw_dev_hmr;
+struct hw_git_sync;
+struct hw_worktree_watch;
 
 enum hw_route_match {
 	HW_ROUTE_PREFIX = 0,
@@ -113,6 +115,7 @@ typedef struct hw_site {
 	uint32_t git_sync_poll_s;
 	struct hw_nextjs_app *nextjs;
 	struct hw_dev_hmr *hmr;
+	struct hw_git_sync *git_sync;
 } hw_site;
 
 // Immutable, reference-counted table of loaded sites shared across workers without locks.
@@ -124,6 +127,8 @@ typedef struct hw_site_table {
 	// freed in hw_site_table_unref() AFTER every module's destroy() has run.
 	hw_app_redis *shared_redis;
 	hw_app_pg_pool *shared_pg;
+	// Background worktree/bind-mount watcher owned by this table; stopped BEFORE site->nextjs/hmr free.
+	struct hw_worktree_watch *watcher;
 } hw_site_table;
 
 typedef struct hw_static_target {
@@ -138,12 +143,18 @@ typedef struct hw_static_target {
 	int vary_encoding;
 } hw_static_target;
 
+// Detect Next.js vs Astro vs Vite/SPA vs plain static from a site root directory.
+enum hw_site_mode hw_site_detect_mode(const char *root);
+
 // Load all configured site-config files and site-dir/*.conf manifests. Returns an empty table when
 // none are configured, or NULL with a message in err on parse/validation failure.
 hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t err_cap);
 // Load a single site manifest file into `out`. 0 on success, -1 with message in err.
 int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap);
 void hw_site_table_unref(hw_site_table *t);
+// Start / stop background git_sync pollers and worktree watchers owned by a loaded site table.
+void hw_site_table_start_watchers(hw_site_table *t);
+void hw_site_table_stop_watchers(hw_site_table *t);
 
 // Match a Host header value (optional :port stripped, case-insensitive) against the table.
 // Exact/wildcard matches take priority over catch-all ("*") sites. NULL when no site matches.

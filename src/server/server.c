@@ -1590,8 +1590,10 @@ static void server_reload_tick(hw_server *s) {
 	}
 
 	if (next_sites) {
+		hw_site_table_stop_watchers(s->sites_cur);
 		hw_site_table_unref(s->sites_cur);
 		s->sites_cur = next_sites;
+		hw_site_table_start_watchers(s->sites_cur);
 		if (s->edge_acme) hw_acme_client_set_sites(s->edge_acme, next_sites);
 	}
 	if (next_ups) {
@@ -2240,6 +2242,7 @@ int hw_server_start(hw_server *s) {
 		w->thread_started = 1;
 	}
 	if (have_wattr) pthread_attr_destroy(&wattr);
+	hw_site_table_start_watchers(s->sites_cur);
 	HW_INFO("server", "listening on %s:%u with %d worker%s%s%s", s->cfg.host[0] ? s->cfg.host : "*", s->port,
 	        s->nworkers, s->nworkers == 1 ? "" : "s", s->cfg.flood.enabled ? ", flood protection on" : "",
 	        s->reputation ? ", reputation on" : "");
@@ -2280,6 +2283,7 @@ int hw_server_run(hw_server *s) {
 
 void hw_server_stop(hw_server *s) {
 	if (atomic_exchange(&s->stopped, 1)) return;
+	hw_site_table_stop_watchers(s->sites_cur);
 	for (int i = 0; i < s->nworkers; i++) hw_loop_stop(s->workers[i].loop);
 	pthread_mutex_lock(&s->maint_lock);
 	s->maint_stop = 1;

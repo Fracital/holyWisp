@@ -11,7 +11,9 @@
 
 #include "app_pools.h"
 #include "dev_hmr.h"
+#include "git_sync.h"
 #include "nextjs.h"
+#include "worktree_watch.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -87,7 +89,7 @@ static int file_exists(const char *path) {
 }
 
 // Detect Next.js vs Astro vs Vite/SPA vs plain static from the mounted root directory.
-static enum hw_site_mode detect_site_mode(const char *root) {
+enum hw_site_mode hw_site_detect_mode(const char *root) {
 	if (hw_nextjs_detect_dir(root, NULL, 0)) return HW_SITE_NEXTJS;
 
 	char probe[PATH_MAX];
@@ -436,7 +438,7 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 			return -1;
 		}
 		memcpy(out->root, resolved, res_len + 1);
-		out->mode = out->mode_cfg == HW_SITE_AUTO ? detect_site_mode(out->root) : out->mode_cfg;
+		out->mode = out->mode_cfg == HW_SITE_AUTO ? hw_site_detect_mode(out->root) : out->mode_cfg;
 	} else {
 		out->mode = out->mode_cfg == HW_SITE_AUTO ? HW_SITE_STATIC : out->mode_cfg;
 	}
@@ -536,9 +538,30 @@ fail:
 	return NULL;
 }
 
+void hw_site_table_start_watchers(hw_site_table *t) {
+	if (!t) return;
+	for (int i = 0; i < t->count; i++) {
+		if (t->sites[i].git_sync) (void)hw_git_sync_start(t->sites[i].git_sync);
+	}
+	if (t->watcher) (void)hw_worktree_watch_start(t->watcher);
+}
+
+void hw_site_table_stop_watchers(hw_site_table *t) {
+	if (!t) return;
+	if (t->watcher) hw_worktree_watch_stop(t->watcher);
+	for (int i = 0; i < t->count; i++) {
+		if (t->sites[i].git_sync) hw_git_sync_stop(t->sites[i].git_sync);
+	}
+}
+
 void hw_site_table_unref(hw_site_table *t) {
 	if (!t) return;
 	if (atomic_fetch_sub(&t->refs, 1) == 1) {
+		// Stop and destroy watchers/git_sync FIRST so no background thread touches nextjs/hmr during teardown.
+		if (t->watcher) hw_worktree_watch_free(t->watcher);
+		for (int i = 0; i < t->count; i++) {
+			if (t->sites[i].git_sync) hw_git_sync_free(t->sites[i].git_sync);
+		}
 		for (int i = 0; i < t->count; i++) {
 			if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
 			if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);

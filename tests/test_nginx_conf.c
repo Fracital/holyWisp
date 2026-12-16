@@ -714,6 +714,92 @@ static void test_reviq_directive_and_ads_txt_route(void) {
 	hw_nginx_config_free(cfg);
 }
 
+static void test_oneline_site_and_framework_autodetect(void) {
+	char tmp[128];
+	snprintf(tmp, sizeof(tmp), "/tmp/hw_fw_auto_%d", (int)getpid());
+	char d_next[256], d_astro[256], d_spa[256], sub[300];
+	snprintf(d_next, sizeof(d_next), "%s/next", tmp);
+	snprintf(d_astro, sizeof(d_astro), "%s/astro", tmp);
+	snprintf(d_spa, sizeof(d_spa), "%s/spa", tmp);
+	mkdir(tmp, 0755);
+	mkdir(d_next, 0755);
+	snprintf(sub, sizeof(sub), "%s/.next", d_next);
+	mkdir(sub, 0755);
+	snprintf(sub, sizeof(sub), "%s/.next/BUILD_ID", d_next);
+	FILE *f = fopen(sub, "wb");
+	if (f) {
+		fputs("auto1", f);
+		fclose(f);
+	}
+	mkdir(d_astro, 0755);
+	snprintf(sub, sizeof(sub), "%s/_astro", d_astro);
+	mkdir(sub, 0755);
+	mkdir(d_spa, 0755);
+	snprintf(sub, sizeof(sub), "%s/assets", d_spa);
+	mkdir(sub, 0755);
+	snprintf(sub, sizeof(sub), "%s/index.html", d_spa);
+	f = fopen(sub, "wb");
+	if (f) {
+		fputs("<html></html>", f);
+		fclose(f);
+	}
+
+	char conf[2048];
+	snprintf(conf, sizeof(conf),
+	         "http {\n"
+	         "  server { listen 80; server_name next.test; site %s; }\n"
+	         "  server { listen 80; server_name astro.test; site %s; }\n"
+	         "  server { listen 80; server_name spa.test; root %s; }\n"
+	         "}\n",
+	         d_next, d_astro, d_spa);
+
+	char err[256] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_parse_str(conf, "fw_auto.conf", NULL, err, sizeof(err));
+	CHECK(cfg != NULL, "fw_auto.conf parsed: %s", err);
+	CHECK(cfg->sites != NULL && cfg->sites->count == 3, "3 sites compiled");
+
+	const hw_site *s_next = hw_site_match_host(cfg->sites, "next.test");
+	CHECK(s_next != NULL && s_next->mode == HW_SITE_NEXTJS && s_next->nextjs != NULL,
+	      "one-line site auto-detects Next.js");
+	const hw_site *s_astro = hw_site_match_host(cfg->sites, "astro.test");
+	CHECK(s_astro != NULL && s_astro->mode == HW_SITE_ASTRO, "one-line site auto-detects Astro");
+	const hw_site *s_spa = hw_site_match_host(cfg->sites, "spa.test");
+	CHECK(s_spa != NULL && s_spa->mode == HW_SITE_SPA, "plain root auto-detects Vite/SPA");
+
+	hw_nginx_config_free(cfg);
+	// Verify shipped 1-line GitHub repo site config (snootyrecords.conf).
+	setenv("SNOOTY_WEBHOOK_SECRET", "test-ci-secret-123", 1);
+	hw_nginx_config *scfg = hw_nginx_config_load_file("deploy/etc/holywisp/sites-available/snootyrecords.conf", err,
+	                                                  sizeof(err));
+	CHECK(scfg != NULL, "snootyrecords.conf parsed: %s", err);
+	CHECK_EQ(scfg->server_count, 1);
+	CHECK(scfg->sites != NULL && scfg->sites->count == 1, "snootyrecords site compiled");
+	const hw_site *sn = hw_site_match_host(scfg->sites, "snootyrecords.com");
+	CHECK(sn != NULL, "snootyrecords.com matched");
+	CHECK_STR(sn->git_sync_url, "https://github.com/Fracital/snootyrecords");
+	CHECK_STR(sn->git_sync_branch, "main");
+	CHECK_STR(sn->git_sync_secret, "test-ci-secret-123");
+	CHECK(sn->git_sync != NULL, "git_sync controller created");
+	CHECK(scfg->sites->watcher != NULL, "real-time worktree watcher attached");
+	hw_nginx_config_free(scfg);
+
+	// Cleanup temp files
+	snprintf(sub, sizeof(sub), "%s/.next/BUILD_ID", d_next);
+	unlink(sub);
+	snprintf(sub, sizeof(sub), "%s/.next", d_next);
+	rmdir(sub);
+	rmdir(d_next);
+	snprintf(sub, sizeof(sub), "%s/_astro", d_astro);
+	rmdir(sub);
+	rmdir(d_astro);
+	snprintf(sub, sizeof(sub), "%s/index.html", d_spa);
+	unlink(sub);
+	snprintf(sub, sizeof(sub), "%s/assets", d_spa);
+	rmdir(sub);
+	rmdir(d_spa);
+	rmdir(tmp);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -725,5 +811,6 @@ int main(void) {
 	RUN(test_upstream_format_request_x_real_ip_and_ws);
 	RUN(test_krunk_7_vhosts_and_edge_headers);
 	RUN(test_reviq_directive_and_ads_txt_route);
+	RUN(test_oneline_site_and_framework_autodetect);
 	return 0;
 }

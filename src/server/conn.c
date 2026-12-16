@@ -18,6 +18,7 @@
 #include "byod_router.h"
 #include "cf_ips.h"
 #include "dev_hmr.h"
+#include "git_sync.h"
 #include "hdr_norm.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
@@ -2255,6 +2256,23 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		hw_app_http_resp_free(&aresp);
 	}
 
+	// Real-time CI webhook endpoint (`POST /_hw/webhook`) for 1-line GitHub repo sites.
+	// Verifies X-Hub-Signature-256 in constant time and wakes the background git_sync thread (non-blocking!).
+	if (site->git_sync && strcmp(req->method, "POST") == 0 &&
+	    (strcmp(req->path, "/_hw/webhook") == 0 || strncmp(req->path, "/_hw/webhook?", 12) == 0)) {
+		const char *sig = hw_http_header_get(req, "X-Hub-Signature-256");
+		const uint8_t *wbody = hw_buf_head(&c->rbuf);
+		size_t wlen = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
+		if (!sig || !hw_git_verify_webhook(site->git_sync_secret, wbody, wlen, sig)) {
+			http_reply_x(c, 403, "Forbidden", "application/json; charset=utf-8", sec_hdrs,
+			             "{\"error\":\"invalid webhook signature\"}\n", 38);
+			return;
+		}
+		hw_git_sync_trigger(site->git_sync);
+		http_reply_x(c, 202, "Accepted", "application/json; charset=utf-8", sec_hdrs, "{\"status\":\"queued\"}\n", 20);
+		return;
+	}
+
 	// Full-site HMR endpoints (active only when `hmr = on` on this site).
 	if (site->hmr_enabled && site->hmr && strcmp(req->method, "GET") == 0) {
 		if (strcmp(req->path, "/__holywisp_hmr.js") == 0) {
@@ -2327,16 +2345,23 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
 				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
 			}
-			if (jresp.cache_control[0] && pos + 32 < sizeof(extra)) {
+			if (jresp.cache_control[0] && !strchr(jresp.cache_control, '\r') && !strchr(jresp.cache_control, '\n') &&
+			    pos + 32 < sizeof(extra)) {
 				int cn = snprintf(extra + pos, sizeof(extra) - pos, "Cache-Control: %s\r\n", jresp.cache_control);
 				if (cn > 0 && pos + (size_t)cn < sizeof(extra)) pos += (size_t)cn;
 			}
 			for (size_t i = 0; i < jresp.extra_header_count && pos + 8 < sizeof(extra); i++) {
-				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s: %s\r\n", jresp.extra_headers[i].name,
-				                  jresp.extra_headers[i].value);
+				const char *hn_s = jresp.extra_headers[i].name;
+				const char *hv_s = jresp.extra_headers[i].value;
+				if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
+				    strchr(hv_s, '\n')) {
+					continue;
+				}
+				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s: %s\r\n", hn_s, hv_s);
 				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
 			}
 			const char *ct = jresp.content_type[0] ? jresp.content_type : "text/html; charset=utf-8";
+			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "text/html; charset=utf-8";
 			http_reply_x(c, jresp.status, http_status_reason(jresp.status), ct, extra,
 			             is_head ? "" : (jresp.body ? (const char *)jresp.body : ""), is_head ? 0 : jresp.body_len);
 			hw_js_response_free(&jresp);

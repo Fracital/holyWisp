@@ -1,0 +1,38 @@
+# GitHub Actions CI deploy workflow for Fracital/snootyrecords -> holyWisp.
+# Drop into Fracital/snootyrecords/.github/workflows/deploy.yml and set repository secret
+# HOLYWISP_WEBHOOK_SECRET to the same value as SNOOTY_WEBHOOK_SECRET on the holyWisp host.
+name: Deploy to holyWisp
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install and verify Next.js production build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Trigger real-time holyWisp reload via signed webhook
+        env:
+          WEBHOOK_URL: ${{ vars.HOLYWISP_WEBHOOK_URL || 'https://snootyrecords.com/_hw/webhook' }}
+          WEBHOOK_SECRET: ${{ secrets.HOLYWISP_WEBHOOK_SECRET }}
+        run: |
+          BODY="{\"ref\":\"refs/heads/main\",\"after\":\"${GITHUB_SHA}\"}"
+          SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $NF}')"
+          curl -fsS -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-Hub-Signature-256: ${SIG}" \
+            -d "$BODY" \
+            "$WEBHOOK_URL"

@@ -113,9 +113,18 @@ int hw_git_validate_url(const char *url) {
 		return 1;
 	}
 	if (url[0] == '/') return 1;
-	const char *at = strchr(url, '@');
 	const char *colon = strchr(url, ':');
-	if (at && colon && at < colon && at[1] != '-' && at[1] != ':') return 1;
+	if (colon && colon > url) {
+		// SCP-style [user@]host:path — check EVERY '@' before ':' (Git splits on the last '@', CVE-2017-1000117).
+		const char *last_at = NULL;
+		for (const char *p = url; p < colon; p++) {
+			if (*p == '@') {
+				last_at = p;
+				if (p + 1 >= colon || p[1] == '-' || p[1] == ':') return 0;
+			}
+		}
+		if (last_at) return 1;
+	}
 	return 0;
 }
 
@@ -635,6 +644,13 @@ int hw_git_sync_start(hw_git_sync *s) {
 	return 0;
 }
 
+void hw_git_sync_trigger(hw_git_sync *s) {
+	if (!s || !s->running || s->wake_fds[1] < 0) return;
+	char b = 1;
+	ssize_t ignored = write(s->wake_fds[1], &b, 1);
+	(void)ignored;
+}
+
 void hw_git_sync_stop(hw_git_sync *s) {
 	if (!s || !s->running) return;
 	atomic_store_explicit(&s->stop, 1, memory_order_release);
@@ -745,6 +761,13 @@ int hw_git_sync_webhook(hw_git_sync *s, const void *body, size_t body_len, const
 int hw_git_sync_start(hw_git_sync *s) {
 	(void)s;
 	return -1;
+}
+
+void hw_git_sync_trigger(hw_git_sync *s) {
+	if (!s || !s->running || s->wake_fds[1] < 0) return;
+	char b = 1;
+	ssize_t ignored = write(s->wake_fds[1], &b, 1);
+	(void)ignored;
 }
 
 void hw_git_sync_stop(hw_git_sync *s) {

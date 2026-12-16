@@ -69,9 +69,10 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap);
 int hw_git_sync_webhook(hw_git_sync *s, const void *body, size_t body_len, const char *sig_header, char *err,
                         size_t err_cap);
 
-// Start/stop the optional background polling thread.
+// Start/stop the optional background polling thread, or wake it immediately (non-blocking, safe on epoll loop).
 int hw_git_sync_start(hw_git_sync *s);
 void hw_git_sync_stop(hw_git_sync *s);
+void hw_git_sync_trigger(hw_git_sync *s);
 
 // Copy the last synced 40-char commit SHA (or empty string if none) into `sha_out`. Thread-safe.
 void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]);

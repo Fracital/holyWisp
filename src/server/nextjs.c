@@ -47,9 +47,13 @@
 
 void hw_js_response_init(hw_js_response *resp) {
 	if (!resp) return;
-	memset(resp, 0, sizeof(*resp));
+	// Scalar init (~40 B) instead of memset(19.2 KiB) on every Next.js static/dynamic request.
 	resp->status = 200;
+	resp->content_type[0] = '\0';
+	resp->cache_control[0] = '\0';
+	resp->extra_header_count = 0;
 	resp->body = resp->inline_body;
+	resp->body_len = 0;
 	resp->body_cap = HW_JS_INLINE_BODY_CAP;
 }
 
@@ -132,6 +136,11 @@ static size_t json_esc_str(const char *src, char *dst, size_t cap) {
 		} else if (c == '\t') {
 			dst[o++] = '\\';
 			dst[o++] = 't';
+		} else if (c == '<' || c == '>' || c == '&') {
+			// Script-safe JSON escaping prevents </script> XSS breakout inside __NEXT_DATA__.
+			if (o + 6 >= cap) break;
+			snprintf(dst + o, cap - o, "\\u00%02x", (unsigned)c);
+			o += 6;
 		} else if (c >= 0x20 && c < 0x7f) {
 			dst[o++] = (char)c;
 		}
@@ -150,11 +159,20 @@ static size_t html_esc_str(const char *src, char *dst, size_t cap) {
 	for (const char *p = src; *p && o + 6 < cap; p++) {
 		const char *rep = NULL;
 		switch (*p) {
-		case '&': rep = "&amp;"; break;
-		case '<': rep = "&lt;"; break;
-		case '>': rep = "&gt;"; break;
-		case '"': rep = "&quot;"; break;
-		default: break;
+		case '&':
+			rep = "&amp;";
+			break;
+		case '<':
+			rep = "&lt;";
+			break;
+		case '>':
+			rep = "&gt;";
+			break;
+		case '"':
+			rep = "&quot;";
+			break;
+		default:
+			break;
 		}
 		if (rep) {
 			size_t rl = strlen(rep);
@@ -217,8 +235,7 @@ static int render_template_with_params(const char *tmpl, size_t tmpl_len, const 
 					val = req->path ? req->path : "/";
 				} else {
 					for (size_t p = 0; p < req->param_count; p++) {
-						if (strlen(req->params[p].key) == klen &&
-						    memcmp(req->params[p].key, tmpl + i + 2, klen) == 0) {
+						if (strlen(req->params[p].key) == klen && memcmp(req->params[p].key, tmpl + i + 2, klen) == 0) {
 							val = req->params[p].value;
 							break;
 						}
@@ -344,8 +361,7 @@ static int builtin_render_ssr(void *vctx, const hw_js_request *req, hw_js_respon
 		json_esc_str(req->route_pattern ? req->route_pattern : "/", eroute, sizeof(eroute));
 		json_esc_str(req->build_id ? req->build_id : "", ebid, sizeof(ebid));
 		char rsc[2048];
-		int n = snprintf(rsc, sizeof(rsc),
-		                 "0:{\"buildId\":\"%s\",\"route\":\"%s\",\"path\":\"%s\",\"params\":%s}\n",
+		int n = snprintf(rsc, sizeof(rsc), "0:{\"buildId\":\"%s\",\"route\":\"%s\",\"path\":\"%s\",\"params\":%s}\n",
 		                 ebid, eroute, epath, params_json);
 		if (n <= 0 || (size_t)n >= sizeof(rsc)) return -1;
 		resp->status = 200;
@@ -614,6 +630,20 @@ int hw_nextjs_detect_dir(const char *root, char *next_dir_out, size_t out_cap) {
 			return 1;
 		}
 	}
+
+	// Next.js `output: 'export'` static export under <root>/out/_next/static
+	n = snprintf(probe, sizeof(probe), "%s/out/_next/static", root);
+	if (n > 0 && (size_t)n < sizeof(probe) && nj_dir_exists(probe)) {
+		if (next_dir_out && out_cap > 0) snprintf(next_dir_out, out_cap, "%s/out", root);
+		return 1;
+	}
+
+	// Direct static export mount: <root>/_next/static
+	n = snprintf(probe, sizeof(probe), "%s/_next/static", root);
+	if (n > 0 && (size_t)n < sizeof(probe) && nj_dir_exists(probe)) {
+		if (next_dir_out && out_cap > 0) snprintf(next_dir_out, out_cap, "%s", root);
+		return 1;
+	}
 	return 0;
 }
 
@@ -650,7 +680,7 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 	size_t un = split_segments(path, usegs, 32);
 
 	hw_nextjs_match local;
-	memset(&local, 0, sizeof(local));
+	local.param_count = 0;
 	local.priority = 3; // start as exact; downgraded by dynamic segments
 
 	size_t pi = 0, ui = 0;
@@ -743,24 +773,42 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 // ---- Snapshot & route table structures -------------------------------------------------------
 
 typedef struct nextjs_route {
-	char pattern[256];     // e.g. "/blog/[slug]" or "/api/hello"
-	char module_rel[256];  // relative path under .next/server/ (e.g. "app/blog/[slug]/page.js")
-	int is_api;            // 1 for API routes (/api/* or App Router .../route)
-	int is_app_router;     // 1 for App Router, 0 for Pages Router
-	int is_prerendered;    // 1 if listed in prerender-manifest.json
+	char pattern[256];    // e.g. "/blog/[slug]" or "/api/hello"
+	char module_rel[256]; // relative path under .next/server/ (e.g. "app/blog/[slug]/page.js")
+	int is_api;           // 1 for API routes (/api/* or App Router .../route)
+	int is_app_router;    // 1 for App Router, 0 for Pages Router
+	int is_prerendered;   // 1 if listed in prerender-manifest.json
 } nextjs_route;
+
+#define HW_NEXTJS_MAX_REDIRECTS 64
+
+typedef struct nextjs_redirect {
+	char source[256];      // exact static source path (e.g. "/old-blog")
+	char destination[512]; // redirect Location target
+	int status_code;       // 301, 302, 307, or 308
+} nextjs_redirect;
 
 typedef struct hw_nextjs_snapshot {
 	_Atomic int refs;
 	uint64_t generation;
+	int is_static_export;  // 1 when serving Next.js `output: 'export'` (out/_next/static)
+	int has_public_dir;    // cached stat() of public_dir
+	int has_app_dir;       // cached stat() of .next/server/app
+	int has_pages_dir;     // cached stat() of .next/server/pages
+	int has_not_found_app; // cached stat() of .next/server/app/_not-found.html
+	int has_not_found_pages;
+	int has_not_found_export;
 	char site_root[PATH_MAX];
 	char next_dir[PATH_MAX];
+	char server_dir[PATH_MAX];
 	char static_dir[PATH_MAX];
 	char public_dir[PATH_MAX];
 	char build_id[64];
 	char base_path[128];
 	nextjs_route routes[HW_NEXTJS_MAX_ROUTES];
 	int route_count;
+	nextjs_redirect redirects[HW_NEXTJS_MAX_REDIRECTS];
+	int redirect_count;
 } hw_nextjs_snapshot;
 
 struct hw_nextjs_app {
@@ -839,13 +887,27 @@ static const char *parse_json_str(const char *p, char *out, size_t cap) {
 		if (ch == '\\' && *p) {
 			char esc = *p++;
 			switch (esc) {
-			case '"': ch = '"'; break;
-			case '\\': ch = '\\'; break;
-			case '/': ch = '/'; break;
-			case 'n': ch = '\n'; break;
-			case 'r': ch = '\r'; break;
-			case 't': ch = '\t'; break;
-			default: ch = esc; break;
+			case '"':
+				ch = '"';
+				break;
+			case '\\':
+				ch = '\\';
+				break;
+			case '/':
+				ch = '/';
+				break;
+			case 'n':
+				ch = '\n';
+				break;
+			case 'r':
+				ch = '\r';
+				break;
+			case 't':
+				ch = '\t';
+				break;
+			default:
+				ch = esc;
+				break;
 			}
 		}
 		if (out && o + 1 < cap) out[o++] = ch;
@@ -875,8 +937,10 @@ static const char *skip_json_value(const char *p) {
 				p = end;
 				continue;
 			}
-			if (*p == open) depth++;
-			else if (*p == close) depth--;
+			if (*p == open)
+				depth++;
+			else if (*p == close)
+				depth--;
 			p++;
 		}
 		return p;
@@ -934,6 +998,46 @@ static void parse_routes_array(hw_nextjs_snapshot *snap, const char *arr) {
 	}
 }
 
+static void parse_redirects_array(hw_nextjs_snapshot *snap, const char *arr) {
+	const char *p = skip_ws(arr);
+	if (*p != '[') return;
+	p++;
+	while (*p && snap->redirect_count < HW_NEXTJS_MAX_REDIRECTS) {
+		p = skip_ws(p);
+		if (*p == ']' || !*p) break;
+		if (*p == ',') {
+			p++;
+			continue;
+		}
+		if (*p == '{') {
+			const char *src_val = find_json_obj_field(p, "source");
+			const char *dst_val = find_json_obj_field(p, "destination");
+			if (src_val && *src_val == '"' && dst_val && *dst_val == '"') {
+				char src[256], dst[512];
+				if (parse_json_str(src_val, src, sizeof(src)) && parse_json_str(dst_val, dst, sizeof(dst)) &&
+				    src[0] == '/' && !strchr(src, ':') && !strchr(src, '*') && !strchr(src, '(') &&
+				    !strchr(dst, '\r') && !strchr(dst, '\n')) {
+					// Skip Next.js internal trailing-slash redirects (handled natively).
+					int code = 308;
+					const char *sc_val = find_json_obj_field(p, "statusCode");
+					if (sc_val) {
+						long parsed = strtol(sc_val, NULL, 10);
+						if (parsed == 301 || parsed == 302 || parsed == 307 || parsed == 308) code = (int)parsed;
+					} else {
+						const char *perm_val = find_json_obj_field(p, "permanent");
+						if (perm_val && strncmp(perm_val, "false", 5) == 0) code = 307;
+					}
+					nextjs_redirect *rd = &snap->redirects[snap->redirect_count++];
+					snprintf(rd->source, sizeof(rd->source), "%s", src);
+					snprintf(rd->destination, sizeof(rd->destination), "%s", dst);
+					rd->status_code = code;
+				}
+			}
+		}
+		p = skip_json_value(p);
+	}
+}
+
 static void parse_routes_manifest(hw_nextjs_snapshot *snap) {
 	char path[PATH_MAX];
 	int n = snprintf(path, sizeof(path), "%s/routes-manifest.json", snap->next_dir);
@@ -944,11 +1048,17 @@ static void parse_routes_manifest(hw_nextjs_snapshot *snap) {
 	const char *bp = find_json_obj_field(json, "basePath");
 	if (bp && *bp == '"') {
 		parse_json_str(bp, snap->base_path, sizeof(snap->base_path));
+		// Normalize trailing slash on basePath.
+		size_t bplen = strlen(snap->base_path);
+		while (bplen > 1 && snap->base_path[bplen - 1] == '/') snap->base_path[--bplen] = '\0';
+		if (strcmp(snap->base_path, "/") == 0) snap->base_path[0] = '\0';
 	}
 	const char *sr = find_json_obj_field(json, "staticRoutes");
 	if (sr) parse_routes_array(snap, sr);
 	const char *dr = find_json_obj_field(json, "dynamicRoutes");
 	if (dr) parse_routes_array(snap, dr);
+	const char *rd = find_json_obj_field(json, "redirects");
+	if (rd) parse_redirects_array(snap, rd);
 	free(json);
 }
 
@@ -1022,7 +1132,8 @@ static void parse_app_path_routes_manifest(hw_nextjs_snapshot *snap) {
 				int is_route_handler = (klen >= 6 && strcmp(app_key + klen - 6, "/route") == 0);
 				int is_api = is_route_handler || strncmp(route_val, "/api/", 5) == 0 || strcmp(route_val, "/api") == 0;
 				char mod_rel[256];
-				snprintf(mod_rel, sizeof(mod_rel), "app%s.js", app_key);
+				int mn = snprintf(mod_rel, sizeof(mod_rel), "app%s.js", app_key);
+				if (mn <= 0 || (size_t)mn >= sizeof(mod_rel)) mod_rel[0] = '\0';
 				add_route(snap, route_val, mod_rel, is_api, 1, 0);
 			} else {
 				p = skip_json_value(p);
@@ -1048,8 +1159,44 @@ static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generat
 	snap->generation = generation;
 	snprintf(snap->site_root, sizeof(snap->site_root), "%s", site_root);
 	snprintf(snap->next_dir, sizeof(snap->next_dir), "%s", next_dir);
-	snprintf(snap->static_dir, sizeof(snap->static_dir), "%s/static", next_dir);
-	snprintf(snap->public_dir, sizeof(snap->public_dir), "%s/public", site_root);
+
+	// Detect static export layout (`<next_dir>/_next/static`) vs standard `.next` layout.
+	char export_probe[PATH_MAX];
+	if (snprintf(export_probe, sizeof(export_probe), "%s/_next/static", next_dir) > 0 && nj_dir_exists(export_probe)) {
+		snap->is_static_export = 1;
+		snprintf(snap->static_dir, sizeof(snap->static_dir), "%s", export_probe);
+		snprintf(snap->server_dir, sizeof(snap->server_dir), "%s", next_dir);
+		snprintf(snap->public_dir, sizeof(snap->public_dir), "%s", next_dir);
+		snap->has_public_dir = 1;
+		char nf[PATH_MAX];
+		if (snprintf(nf, sizeof(nf), "%s/404.html", next_dir) > 0 && nj_file_exists(nf)) {
+			snap->has_not_found_export = 1;
+		}
+		snprintf(snap->build_id, sizeof(snap->build_id), "export");
+		return snap;
+	}
+
+	if (snprintf(snap->server_dir, sizeof(snap->server_dir), "%s/server", next_dir) >= (int)sizeof(snap->server_dir) ||
+	    snprintf(snap->static_dir, sizeof(snap->static_dir), "%s/static", next_dir) >= (int)sizeof(snap->static_dir) ||
+	    snprintf(snap->public_dir, sizeof(snap->public_dir), "%s/public", site_root) >= (int)sizeof(snap->public_dir)) {
+		free(snap);
+		if (err && err_cap) snprintf(err, err_cap, "Next.js path too long");
+		return NULL;
+	}
+	snap->has_public_dir = nj_dir_exists(snap->public_dir);
+	{
+		char nf[PATH_MAX];
+		if (snprintf(nf, sizeof(nf), "%s/app", snap->server_dir) > 0 && nj_dir_exists(nf)) snap->has_app_dir = 1;
+		if (snprintf(nf, sizeof(nf), "%s/pages", snap->server_dir) > 0 && nj_dir_exists(nf)) snap->has_pages_dir = 1;
+		if (snap->has_app_dir && snprintf(nf, sizeof(nf), "%s/app/_not-found.html", snap->server_dir) > 0 &&
+		    nj_file_exists(nf)) {
+			snap->has_not_found_app = 1;
+		}
+		if (snap->has_pages_dir && snprintf(nf, sizeof(nf), "%s/pages/404.html", snap->server_dir) > 0 &&
+		    nj_file_exists(nf)) {
+			snap->has_not_found_pages = 1;
+		}
+	}
 
 	// Read .next/BUILD_ID (optional if only manifests exist, default "dev").
 	char bid_path[PATH_MAX];
@@ -1112,6 +1259,8 @@ static int decode_clean_next_path(const char *target, char *out, size_t cap) {
 		const char *next = strchr(seg, '/');
 		size_t slen = next ? (size_t)(next - seg) : strlen(seg);
 		if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.')) return -1;
+		// Block hidden dotfiles (.env, .git, .DS_Store, etc.) except /.well-known/.
+		if (slen > 0 && seg[0] == '.' && !(slen == 11 && memcmp(seg, ".well-known", 11) == 0)) return -1;
 		if (!next) break;
 		seg = next + 1;
 	}
@@ -1190,11 +1339,98 @@ static int open_contained_next_file(const char *root, const char *rel_path, stru
 	return fd;
 }
 
-static int fill_static_target(const char *root, const char *rel_path, const char *content_type_override,
-                              const char *cache_ctrl, int status, hw_static_target *out) {
+// Strict Accept-Encoding token matcher (respects ;q=0; Safari-safe: zstd only when explicitly listed).
+static int nj_accepts_encoding(const char *hdr, const char *tok) {
+	if (!hdr || !*hdr || !tok || !*tok) return 0;
+	size_t tlen = strlen(tok);
+	const char *p = hdr;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ';') p++;
+		const char *end = p;
+		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+		int rejected = 0;
+		if (*p == ';') {
+			const char *q = strstr(p, "q=");
+			const char *comma = strchr(p, ',');
+			if (q && (!comma || q < comma)) {
+				const char *qv = q + 2;
+				while (*qv == ' ' || *qv == '\t') qv++;
+				if (*qv == '0') {
+					qv++;
+					int nonzero = 0;
+					if (*qv == '.') {
+						qv++;
+						while (*qv >= '0' && *qv <= '9') {
+							if (*qv != '0') nonzero = 1;
+							qv++;
+						}
+					}
+					if (!nonzero) rejected = 1;
+				}
+			}
+			p = comma ? comma + 1 : p + strlen(p);
+		}
+		if (!rejected && (size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return 1;
+	}
+	return 0;
+}
+
+// Skip sidecar probes for extensions that are already compressed (avoids 3 wasted openat walks).
+static int nj_already_compressed(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot) return 0;
+	dot++;
+	return strcasecmp(dot, "png") == 0 || strcasecmp(dot, "jpg") == 0 || strcasecmp(dot, "jpeg") == 0 ||
+	       strcasecmp(dot, "webp") == 0 || strcasecmp(dot, "avif") == 0 || strcasecmp(dot, "gif") == 0 ||
+	       strcasecmp(dot, "woff2") == 0 || strcasecmp(dot, "woff") == 0 || strcasecmp(dot, "m4a") == 0 ||
+	       strcasecmp(dot, "mp3") == 0 || strcasecmp(dot, "mp4") == 0 || strcasecmp(dot, "webm") == 0 ||
+	       strcasecmp(dot, "ogg") == 0 || strcasecmp(dot, "gz") == 0 || strcasecmp(dot, "br") == 0 ||
+	       strcasecmp(dot, "zst") == 0 || strcasecmp(dot, "zip") == 0;
+}
+
+static unsigned nj_parse_enc_mask(const char *accept_encoding) {
+	if (!accept_encoding || !*accept_encoding) return 0;
+	unsigned m = 0;
+	if (nj_accepts_encoding(accept_encoding, "zstd")) m |= 1u;
+	if (nj_accepts_encoding(accept_encoding, "br")) m |= 2u;
+	if (nj_accepts_encoding(accept_encoding, "gzip")) m |= 4u;
+	return m;
+}
+
+static int fill_static_target(const char *root, const char *rel_path, unsigned enc_mask,
+                              const char *content_type_override, const char *cache_ctrl, int status,
+                              hw_static_target *out) {
 	struct stat st;
-	int fd = open_contained_next_file(root, rel_path, &st);
-	if (fd < 0) return -1;
+	int fd = -1;
+	const char *chosen_enc = NULL;
+
+	// Negotiate precompressed sidecars (.zst -> .br -> .gz -> raw) for compressible assets only.
+	if (enc_mask && !nj_already_compressed(rel_path)) {
+		static const struct {
+			unsigned bit;
+			const char *tok;
+			const char *ext;
+		} encs[] = {{1u, "zstd", ".zst"}, {2u, "br", ".br"}, {4u, "gzip", ".gz"}};
+		char enc_rel[PATH_MAX];
+		for (size_t i = 0; i < sizeof(encs) / sizeof(encs[0]); i++) {
+			if (!(enc_mask & encs[i].bit)) continue;
+			int en = snprintf(enc_rel, sizeof(enc_rel), "%s%s", rel_path, encs[i].ext);
+			if (en > 0 && (size_t)en < sizeof(enc_rel)) {
+				fd = open_contained_next_file(root, enc_rel, &st);
+				if (fd >= 0) {
+					chosen_enc = encs[i].tok;
+					break;
+				}
+			}
+		}
+	}
+	if (fd < 0) {
+		fd = open_contained_next_file(root, rel_path, &st);
+		if (fd < 0) return -1;
+	}
 	memset(out, 0, sizeof(*out));
 	out->status = status;
 	out->fd = fd;
@@ -1203,7 +1439,7 @@ static int fill_static_target(const char *root, const char *rel_path, const char
 	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
 	         (unsigned long long)out->mtime);
 	out->content_type = content_type_override ? content_type_override : hw_mime_type(rel_path);
-	out->content_encoding = NULL;
+	out->content_encoding = chosen_enc;
 	out->cache_control = cache_ctrl;
 	out->vary_encoding = 1;
 	return 0;
@@ -1222,53 +1458,86 @@ static int is_rsc_request(const hw_js_request *req) {
 	return 0;
 }
 
-// Try serving a pre-rendered HTML or RSC file from `.next/server/app` or `.next/server/pages`.
-static int try_prerendered_file(const hw_nextjs_snapshot *snap, const char *clean_path, int want_rsc,
+// Try serving a pre-rendered HTML, RSC, or App Router `.body` metadata file.
+static int try_prerendered_file(const hw_nextjs_snapshot *snap, const char *clean_path, unsigned enc_mask, int want_rsc,
                                 hw_static_target *out) {
-	char server_dir[PATH_MAX];
-	int sn = snprintf(server_dir, sizeof(server_dir), "%s/server", snap->next_dir);
-	if (sn <= 0 || (size_t)sn >= sizeof(server_dir)) return -1;
-
+	char trimmed_buf[512];
 	const char *trimmed = clean_path;
-	if (strcmp(trimmed, "/") == 0) {
+	if (strcmp(clean_path, "/") == 0) {
 		trimmed = "/index";
 	} else {
-		size_t len = strlen(trimmed);
-		if (len > 1 && trimmed[len - 1] == '/') {
-			// Handled via candidate formatting below.
+		size_t len = strlen(clean_path);
+		if (len > 1 && clean_path[len - 1] == '/') {
+			if (len >= sizeof(trimmed_buf)) len = sizeof(trimmed_buf) - 1;
+			memcpy(trimmed_buf, clean_path, len - 1);
+			trimmed_buf[len - 1] = '\0';
+			trimmed = trimmed_buf;
 		}
 	}
 
 	char rel[PATH_MAX];
 	const char *cc = "public, max-age=0, must-revalidate";
-	if (want_rsc) {
-		// App Router RSC payload: .next/server/app/<path>.rsc
-		if (snprintf(rel, sizeof(rel), "app%s.rsc", trimmed) > 0 &&
-		    fill_static_target(server_dir, rel, "text/x-component; charset=utf-8", cc, 200, out) == 0) {
+
+	// Static export (`output: 'export'`): files live directly in snap->server_dir (out/).
+	if (snap->is_static_export) {
+		if (want_rsc) {
+			if (snprintf(rel, sizeof(rel), "%s.txt", trimmed) > 0 &&
+			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
+			        0) {
+				return 0;
+			}
+		}
+		if (snprintf(rel, sizeof(rel), "%s.html", trimmed) > 0 &&
+		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
 			return 0;
 		}
-		if (strcmp(clean_path, "/") != 0 && snprintf(rel, sizeof(rel), "app%s/index.rsc", clean_path) > 0 &&
-		    fill_static_target(server_dir, rel, "text/x-component; charset=utf-8", cc, 200, out) == 0) {
+		if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "%s/index.html", trimmed) > 0 &&
+		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
 			return 0;
+		}
+		return -1;
+	}
+
+	if (snap->has_app_dir) {
+		if (want_rsc) {
+			// App Router RSC payload: .next/server/app/<path>.rsc
+			if (snprintf(rel, sizeof(rel), "app%s.rsc", trimmed) > 0 &&
+			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
+			        0) {
+				return 0;
+			}
+			if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "app%s/index.rsc", trimmed) > 0 &&
+			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
+			        0) {
+				return 0;
+			}
+		}
+		if (snprintf(rel, sizeof(rel), "app%s.html", trimmed) > 0 &&
+		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+			return 0;
+		}
+		if (strcmp(trimmed, "/index") != 0) {
+			if (snprintf(rel, sizeof(rel), "app%s/index.html", trimmed) > 0 &&
+			    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+				return 0;
+			}
+			// Next.js 15 App Router static metadata/route files (.next/server/app/<name>.body):
+			// favicon.ico, icon.png, apple-icon.png, robots.txt, sitemap.xml, opengraph-image.png, etc.
+			if (!want_rsc && snprintf(rel, sizeof(rel), "app%s.body", trimmed) > 0 &&
+			    fill_static_target(snap->server_dir, rel, enc_mask, hw_mime_type(trimmed), "public, max-age=86400", 200,
+			                       out) == 0) {
+				return 0;
+			}
 		}
 	}
 
-	// Pre-rendered HTML under .next/server/app and .next/server/pages.
-	if (snprintf(rel, sizeof(rel), "app%s.html", trimmed) > 0 &&
-	    fill_static_target(server_dir, rel, "text/html; charset=utf-8", cc, 200, out) == 0) {
-		return 0;
-	}
-	if (snprintf(rel, sizeof(rel), "pages%s.html", trimmed) > 0 &&
-	    fill_static_target(server_dir, rel, "text/html; charset=utf-8", cc, 200, out) == 0) {
-		return 0;
-	}
-	if (strcmp(clean_path, "/") != 0) {
-		if (snprintf(rel, sizeof(rel), "app%s/index.html", clean_path) > 0 &&
-		    fill_static_target(server_dir, rel, "text/html; charset=utf-8", cc, 200, out) == 0) {
+	if (snap->has_pages_dir) {
+		if (snprintf(rel, sizeof(rel), "pages%s.html", trimmed) > 0 &&
+		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
 			return 0;
 		}
-		if (snprintf(rel, sizeof(rel), "pages%s/index.html", clean_path) > 0 &&
-		    fill_static_target(server_dir, rel, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "pages%s/index.html", trimmed) > 0 &&
+		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
 			return 0;
 		}
 	}
@@ -1473,34 +1742,85 @@ const char *hw_nextjs_runtime_name(const hw_nextjs_app *app) {
 	return (app && app->rt) ? app->rt->name : "none";
 }
 
+// Extract a query parameter value from `query` (e.g. "url=%2Fimg.png&w=640"), stopping at '&'.
+static int extract_query_param(const char *query, const char *name, char *out, size_t cap) {
+	if (!query || !*query || !name || !*name || !out || cap == 0) return -1;
+	size_t nlen = strlen(name);
+	const char *p = query;
+	while (*p) {
+		const char *amp = strchr(p, '&');
+		size_t seg_len = amp ? (size_t)(amp - p) : strlen(p);
+		if (seg_len > nlen && strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
+			const char *val = p + nlen + 1;
+			size_t vlen = seg_len - nlen - 1;
+			if (vlen >= cap) return -1;
+			memcpy(out, val, vlen);
+			out[vlen] = '\0';
+			return 0;
+		}
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return -1;
+}
+
 int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const char *accept_encoding,
                           hw_static_target *static_out, hw_js_response *resp_out, char *err, size_t err_cap) {
-	(void)accept_encoding;
 	if (!app || !req || !req->path || !static_out || !resp_out) return HW_NEXTJS_ERROR;
 
 	memset(static_out, 0, sizeof(*static_out));
 	static_out->fd = -1;
 	static_out->status = 404;
 
-	char clean[512];
-	if (decode_clean_next_path(req->path, clean, sizeof(clean)) != 0) {
+	char clean_raw[512];
+	if (decode_clean_next_path(req->path, clean_raw, sizeof(clean_raw)) != 0) {
 		return HW_NEXTJS_BAD_PATH;
 	}
 
 	hw_nextjs_snapshot *snap = snapshot_acquire(app);
 	if (!snap) return HW_NEXTJS_NOT_FOUND;
 
+	// Strip configured Next.js basePath (e.g. "/docs") if present.
+	const char *clean = clean_raw;
+	if (snap->base_path[0]) {
+		size_t bplen = strlen(snap->base_path);
+		if (strcmp(clean_raw, snap->base_path) == 0) {
+			clean = "/";
+		} else if (strncmp(clean_raw, snap->base_path, bplen) == 0 && clean_raw[bplen] == '/') {
+			clean = clean_raw + bplen;
+		} else {
+			snapshot_unref(snap);
+			return HW_NEXTJS_NOT_FOUND;
+		}
+	}
+
 	int is_get_or_head = (!req->method || strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0);
 	int want_rsc = is_rsc_request(req);
+	unsigned enc_mask = nj_parse_enc_mask(accept_encoding);
 
-	// 1. `/_next/static/*` -> `.next/static/*` with immutable caching.
+	// 0. Static redirects from routes-manifest.json.
+	if (is_get_or_head && snap->redirect_count > 0) {
+		for (int i = 0; i < snap->redirect_count; i++) {
+			if (strcmp(snap->redirects[i].source, clean) == 0) {
+				hw_js_response_init(resp_out);
+				resp_out->status = snap->redirects[i].status_code;
+				snprintf(resp_out->content_type, sizeof(resp_out->content_type), "text/plain; charset=utf-8");
+				snprintf(resp_out->cache_control, sizeof(resp_out->cache_control), "no-store");
+				(void)hw_js_response_add_header(resp_out, "Location", snap->redirects[i].destination);
+				snapshot_unref(snap);
+				return HW_NEXTJS_DYNAMIC;
+			}
+		}
+	}
+
+	// 1. `/_next/static/*` -> `.next/static/*` (or `out/_next/static/*`) with immutable caching.
 	if (strncmp(clean, "/_next/static/", 14) == 0) {
 		const char *rel = clean + 14;
 		if (!*rel || !is_get_or_head) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_NOT_FOUND;
 		}
-		if (fill_static_target(snap->static_dir, rel, NULL, "public, max-age=31536000, immutable", 200,
+		if (fill_static_target(snap->static_dir, rel, enc_mask, NULL, "public, max-age=31536000, immutable", 200,
 		                       static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
@@ -1509,8 +1829,56 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		return HW_NEXTJS_NOT_FOUND;
 	}
 
+	// 1b. Safe local `/_next/image?url=%2F...` serving from public/ (strictly rejects remote URLs / SSRF).
+	if (strcmp(clean, "/_next/image") == 0 && is_get_or_head && snap->has_public_dir) {
+		const char *q = req->query;
+		if (!q) {
+			const char *qm = strchr(req->path, '?');
+			if (qm) q = qm + 1;
+		}
+		char raw_url[512];
+		char clean_img[512];
+		if (extract_query_param(q, "url", raw_url, sizeof(raw_url)) == 0) {
+			// Decode percent-encoding once (decode_clean_next_path requires leading '/' and blocks traversal/dotfiles).
+			char decoded_once[512];
+			size_t o = 0;
+			int ok = 1;
+			for (const char *p = raw_url; *p; p++) {
+				char ch = *p;
+				if (ch == '%') {
+					int hi = p[1] ? hex_nibble_nj(p[1]) : -1;
+					int lo = hi >= 0 && p[2] ? hex_nibble_nj(p[2]) : -1;
+					if (hi < 0 || lo < 0) {
+						ok = 0;
+						break;
+					}
+					ch = (char)((hi << 4) | lo);
+					p += 2;
+				}
+				if (ch == '\0' || o + 1 >= sizeof(decoded_once)) {
+					ok = 0;
+					break;
+				}
+				decoded_once[o++] = ch;
+			}
+			decoded_once[o] = '\0';
+			// Reject protocol-relative "//..." and external "http(s)://..." URLs to prevent SSRF.
+			if (ok && decoded_once[0] == '/' && decoded_once[1] != '/' &&
+			    decode_clean_next_path(decoded_once, clean_img, sizeof(clean_img)) == 0 &&
+			    strcmp(clean_img, "/") != 0) {
+				if (fill_static_target(snap->public_dir, clean_img, enc_mask, NULL, "public, max-age=86400", 200,
+				                       static_out) == 0) {
+					snapshot_unref(snap);
+					return HW_NEXTJS_STATIC;
+				}
+			}
+		}
+		snapshot_unref(snap);
+		return HW_NEXTJS_NOT_FOUND;
+	}
+
 	// 2. `/_next/data/<BUILD_ID>/*.json` -> Pages Router data endpoint.
-	if (strncmp(clean, "/_next/data/", 12) == 0) {
+	if (!snap->is_static_export && strncmp(clean, "/_next/data/", 12) == 0) {
 		const char *after = clean + 12;
 		size_t bid_len = strlen(snap->build_id);
 		if (bid_len == 0 || strncmp(after, snap->build_id, bid_len) != 0 || after[bid_len] != '/') {
@@ -1524,23 +1892,21 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			snapshot_unref(snap);
 			return HW_NEXTJS_NOT_FOUND;
 		}
-		char server_dir[PATH_MAX];
-		snprintf(server_dir, sizeof(server_dir), "%s/server", snap->next_dir);
 		char cand[PATH_MAX];
-		if (snprintf(cand, sizeof(cand), "pages/%s", data_rel) > 0 &&
-		    fill_static_target(server_dir, cand, "application/json; charset=utf-8",
+		if (snap->has_pages_dir && snprintf(cand, sizeof(cand), "pages/%s", data_rel) > 0 &&
+		    fill_static_target(snap->server_dir, cand, enc_mask, "application/json; charset=utf-8",
 		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
-		if (snprintf(cand, sizeof(cand), "app/%s", data_rel) > 0 &&
-		    fill_static_target(server_dir, cand, "application/json; charset=utf-8",
+		if (snap->has_app_dir && snprintf(cand, sizeof(cand), "app/%s", data_rel) > 0 &&
+		    fill_static_target(snap->server_dir, cand, enc_mask, "application/json; charset=utf-8",
 		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
 		if (snprintf(cand, sizeof(cand), "data/%s/%s", snap->build_id, data_rel) > 0 &&
-		    fill_static_target(snap->next_dir, cand, "application/json; charset=utf-8",
+		    fill_static_target(snap->next_dir, cand, enc_mask, "application/json; charset=utf-8",
 		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
@@ -1592,24 +1958,24 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		return HW_NEXTJS_NOT_FOUND;
 	}
 
-	// 3. Static files under `<site_root>/public/*` (e.g. favicon.ico, robots.txt, images).
-	if (is_get_or_head && strcmp(clean, "/") != 0 && nj_dir_exists(snap->public_dir)) {
-		if (fill_static_target(snap->public_dir, clean, NULL, "public, max-age=3600", 200, static_out) == 0) {
+	// 3. Static files under `<site_root>/public/*` (or `<export_dir>/*` for static exports).
+	if (is_get_or_head && strcmp(clean, "/") != 0 && snap->has_public_dir) {
+		if (fill_static_target(snap->public_dir, clean, enc_mask, NULL, "public, max-age=3600", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
 	}
 
-	// 4. Pre-rendered static/ISR HTML or RSC files under `.next/server/app` & `.next/server/pages`.
-	if (is_get_or_head && try_prerendered_file(snap, clean, want_rsc, static_out) == 0) {
+	// 4. Pre-rendered static/ISR HTML, RSC, or App Router `.body` metadata files.
+	if (is_get_or_head && try_prerendered_file(snap, clean, enc_mask, want_rsc, static_out) == 0) {
 		snapshot_unref(snap);
 		return HW_NEXTJS_STATIC;
 	}
 
-	// 5. Match against loaded Next.js static + dynamic route table (highest priority wins).
+	// 5. Match against loaded Next.js static + dynamic route table (highest priority wins; early exit on exact).
 	int best_idx = -1;
 	hw_nextjs_match best_match;
-	memset(&best_match, 0, sizeof(best_match));
+	best_match.param_count = 0;
 	best_match.priority = -1;
 	for (int i = 0; i < snap->route_count; i++) {
 		hw_nextjs_match m;
@@ -1617,6 +1983,7 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			if (m.priority > best_match.priority) {
 				best_match = m;
 				best_idx = i;
+				if (best_match.priority == 3) break;
 			}
 		}
 	}
@@ -1650,14 +2017,23 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		return rc < 0 ? HW_NEXTJS_ERROR : HW_NEXTJS_NOT_FOUND;
 	}
 
-	// 6. Custom Next.js 404 page if present in `.next/server/pages/404.html` or `.next/server/app/_not-found.html`.
+	// 6. Custom Next.js 404 page if present in `.next/server/app/_not-found.html`, `pages/404.html`, or `out/404.html`.
 	if (is_get_or_head) {
-		char server_dir[PATH_MAX];
-		snprintf(server_dir, sizeof(server_dir), "%s/server", snap->next_dir);
-		if (fill_static_target(server_dir, "app/_not-found.html", "text/html; charset=utf-8", "no-store", 404,
-		                       static_out) == 0 ||
-		    fill_static_target(server_dir, "pages/404.html", "text/html; charset=utf-8", "no-store", 404,
+		if (snap->has_not_found_export &&
+		    fill_static_target(snap->server_dir, "404.html", enc_mask, "text/html; charset=utf-8", "no-store", 404,
 		                       static_out) == 0) {
+			snapshot_unref(snap);
+			return HW_NEXTJS_STATIC;
+		}
+		if (snap->has_not_found_app &&
+		    fill_static_target(snap->server_dir, "app/_not-found.html", enc_mask, "text/html; charset=utf-8",
+		                       "no-store", 404, static_out) == 0) {
+			snapshot_unref(snap);
+			return HW_NEXTJS_STATIC;
+		}
+		if (snap->has_not_found_pages &&
+		    fill_static_target(snap->server_dir, "pages/404.html", enc_mask, "text/html; charset=utf-8", "no-store",
+		                       404, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}

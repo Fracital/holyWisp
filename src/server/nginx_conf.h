@@ -8,6 +8,7 @@
 
 #include "site.h"
 #include "upstream.h"
+#include "worktree_watch.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -154,11 +155,15 @@ typedef struct hw_nginx_wisp {
 	char krunk_udp[128];
 } hw_nginx_wisp;
 
-// First-class `site <root_path> { ... }` directive.
+// First-class `site <root_path_or_git_url> [options...] { ... }` directive.
 typedef struct hw_nginx_site_spec {
 	int configured;
 	char root[512];
-	char preset[32]; // auto, astro, vite-spa, static, singlefile
+	char preset[32]; // auto, astro, vite-spa, static, singlefile, nextjs
+	char git_url[512];
+	char git_branch[128];
+	char git_webhook_secret[256];
+	uint32_t git_interval_s;
 	int prebake_astro;
 	int prebake_lightningcss;
 	int prebake_minify;
@@ -219,7 +224,8 @@ typedef struct hw_nginx_krunk_raw_udp {
 	uint16_t port_hi;
 } hw_nginx_krunk_raw_udp;
 
-#define HW_NGINX_MAX_USES 16
+#define HW_NGINX_MAX_USES    16
+#define HW_NGINX_MAX_WATCHES 8
 
 typedef struct hw_nginx_server {
 	hw_nginx_listen listens[HW_NGINX_MAX_LISTENS];
@@ -251,6 +257,8 @@ typedef struct hw_nginx_server {
 	int wisp_count;
 	hw_nginx_use uses[HW_NGINX_MAX_USES];
 	int use_count;
+	hw_watch_target_cfg watches[HW_NGINX_MAX_WATCHES];
+	int watch_count;
 	hw_nginx_krunk_raw_udp krunk_raw_udp;
 	int coop_coep;
 	int cors_enabled;

@@ -142,41 +142,38 @@ static void create_nextjs_fixture(const char *root, const char *build_id) {
 	write_file_str(p, build_id);
 
 	snprintf(p, sizeof(p), "%s/.next/routes-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"version\": 3,\n"
-	               "  \"basePath\": \"\",\n"
-	               "  \"staticRoutes\": [\n"
-	               "    {\"page\": \"/\"},\n"
-	               "    {\"page\": \"/about\"}\n"
-	               "  ],\n"
-	               "  \"dynamicRoutes\": [\n"
-	               "    {\"page\": \"/blog/[slug]\"},\n"
-	               "    {\"page\": \"/docs/[...path]\"},\n"
-	               "    {\"page\": \"/shop/[[...opt]]\"}\n"
-	               "  ]\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"version\": 3,\n"
+	                  "  \"basePath\": \"\",\n"
+	                  "  \"staticRoutes\": [\n"
+	                  "    {\"page\": \"/\"},\n"
+	                  "    {\"page\": \"/about\"}\n"
+	                  "  ],\n"
+	                  "  \"dynamicRoutes\": [\n"
+	                  "    {\"page\": \"/blog/[slug]\"},\n"
+	                  "    {\"page\": \"/docs/[...path]\"},\n"
+	                  "    {\"page\": \"/shop/[[...opt]]\"}\n"
+	                  "  ]\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/prerender-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"version\": 4,\n"
-	               "  \"routes\": {\n"
-	               "    \"/\": {\"dataRoute\": \"/_next/data/index.json\"},\n"
-	               "    \"/about\": {\"dataRoute\": \"/_next/data/about.json\"}\n"
-	               "  },\n"
-	               "  \"dynamicRoutes\": {\n"
-	               "    \"/blog/[slug]\": {\"routeRegex\": \"^/blog/([^/]+)$\"}\n"
-	               "  }\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"version\": 4,\n"
+	                  "  \"routes\": {\n"
+	                  "    \"/\": {\"dataRoute\": \"/_next/data/index.json\"},\n"
+	                  "    \"/about\": {\"dataRoute\": \"/_next/data/about.json\"}\n"
+	                  "  },\n"
+	                  "  \"dynamicRoutes\": {\n"
+	                  "    \"/blog/[slug]\": {\"routeRegex\": \"^/blog/([^/]+)$\"}\n"
+	                  "  }\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/app-path-routes-manifest.json", root);
-	write_file_str(p,
-	               "{\n"
-	               "  \"/page\": \"/\",\n"
-	               "  \"/api/ping/route\": \"/api/ping\",\n"
-	               "  \"/api/items/route\": \"/api/items\"\n"
-	               "}\n");
+	write_file_str(p, "{\n"
+	                  "  \"/page\": \"/\",\n"
+	                  "  \"/api/ping/route\": \"/api/ping\",\n"
+	                  "  \"/api/items/route\": \"/api/items\"\n"
+	                  "}\n");
 
 	snprintf(p, sizeof(p), "%s/.next/static/chunks/main.js", root);
 	write_file_str(p, "console.log('next-chunk');");
@@ -469,27 +466,52 @@ static void test_git_sync_ci_hot_update(void) {
 	snprintf(seed_dir, sizeof(seed_dir), "%s/seed", tmpdir);
 	snprintf(work_dir, sizeof(work_dir), "%s/live", tmpdir);
 
-	char *init_bare[] = {exec_arg("git"), exec_arg("init"), exec_arg("--bare"), exec_arg("-b"), exec_arg("main"),
-	                     exec_arg(bare_dir), NULL};
+	char *init_bare[] = {exec_arg("git"),
+	                     exec_arg("init"),
+	                     exec_arg("--bare"),
+	                     exec_arg("-b"),
+	                     exec_arg("main"),
+	                     exec_arg(bare_dir),
+	                     NULL};
 	run_git_checked(init_bare);
 
 	char *clone_seed[] = {exec_arg("git"), exec_arg("clone"), exec_arg(bare_dir), exec_arg(seed_dir), NULL};
 	run_git_checked(clone_seed);
 
-	char *cfg_name[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("config"), exec_arg("user.name"),
-	                    exec_arg("CI Bot"), NULL};
-	char *cfg_mail[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("config"), exec_arg("user.email"),
-	                    exec_arg("ci@local"), NULL};
+	char *cfg_name[] = {exec_arg("git"),
+	                    exec_arg("-C"),
+	                    exec_arg(seed_dir),
+	                    exec_arg("config"),
+	                    exec_arg("user.name"),
+	                    exec_arg("CI Bot"),
+	                    NULL};
+	char *cfg_mail[] = {exec_arg("git"),
+	                    exec_arg("-C"),
+	                    exec_arg(seed_dir),
+	                    exec_arg("config"),
+	                    exec_arg("user.email"),
+	                    exec_arg("ci@local"),
+	                    NULL};
 	run_git_checked(cfg_name);
 	run_git_checked(cfg_mail);
 
 	// Commit v1 Next.js build output.
 	create_nextjs_fixture(seed_dir, "ci-build-v1");
 	char *add_all[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("add"), exec_arg("-A"), NULL};
-	char *commit_v1[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("commit"), exec_arg("-m"),
-	                     exec_arg("build v1"), NULL};
-	char *push_main[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("push"), exec_arg("origin"),
-	                     exec_arg("HEAD:main"), NULL};
+	char *commit_v1[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("commit"),
+	                     exec_arg("-m"),
+	                     exec_arg("build v1"),
+	                     NULL};
+	char *push_main[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("push"),
+	                     exec_arg("origin"),
+	                     exec_arg("HEAD:main"),
+	                     NULL};
 	run_git_checked(add_all);
 	run_git_checked(commit_v1);
 	run_git_checked(push_main);
@@ -520,8 +542,13 @@ static void test_git_sync_ci_hot_update(void) {
 	snprintf(p, sizeof(p), "%s/.next/BUILD_ID", seed_dir);
 	write_file_str(p, "ci-build-v2");
 	run_git_checked(add_all);
-	char *commit_v2[] = {exec_arg("git"), exec_arg("-C"), exec_arg(seed_dir), exec_arg("commit"), exec_arg("-m"),
-	                     exec_arg("build v2"), NULL};
+	char *commit_v2[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     exec_arg(seed_dir),
+	                     exec_arg("commit"),
+	                     exec_arg("-m"),
+	                     exec_arg("build v2"),
+	                     NULL};
 	run_git_checked(commit_v2);
 	run_git_checked(push_main);
 
@@ -548,7 +575,7 @@ static void test_nextjs_site_e2e(void) {
 	rm_rf(tmpdir);
 	mk_dir(tmpdir);
 
-	char next_root[256], next_conf[300];
+	char next_root[220], next_conf[256];
 	snprintf(next_root, sizeof(next_root), "%s/nextapp", tmpdir);
 	create_nextjs_fixture(next_root, "e2e-v1");
 
@@ -600,24 +627,21 @@ static void test_nextjs_site_e2e(void) {
 	CHECK(strstr(resp, "\"home\":\"e2e-v1\"") != NULL, "RSC payload");
 
 	// 3. /_next/static/* immutable caching
-	CHECK(http_raw(port,
-	               "GET /_next/static/chunks/main.js HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/static/chunks/main.js HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET /_next/static");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 on static chunk");
 	CHECK(strstr(resp, "max-age=31536000, immutable") != NULL, "immutable header");
 
 	// 4. Path traversal rejection
-	CHECK(http_raw(port,
-	               "GET /_next/static/%2e%2e/BUILD_ID HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/static/%2e%2e/BUILD_ID HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET traversal");
 	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request") != NULL, "400 on traversal");
 
 	// 5. /_next/data/<BUILD_ID>/about.json
-	CHECK(http_raw(port,
-	               "GET /_next/data/e2e-v1/about.json HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /_next/data/e2e-v1/about.json HTTP/1.1\r\nHost: next.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET _next/data");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 on _next/data");
 	CHECK(strstr(resp, "\"build\":\"e2e-v1\"") != NULL, "_next/data JSON body");
@@ -662,11 +686,211 @@ static void test_nextjs_site_e2e(void) {
 	rm_rf(tmpdir);
 }
 
+static void test_nextjs_edge_cases_and_static_export(void) {
+	char tmpdir[128];
+	snprintf(tmpdir, sizeof(tmpdir), "/tmp/holywisp_nextjs_edge_%d", (int)getpid());
+	rm_rf(tmpdir);
+	mk_dir(tmpdir);
+
+	// 1. Standard Next.js 15 app with .body metadata, basePath, redirects, precompressed sidecars, public images.
+	char app_root[256];
+	snprintf(app_root, sizeof(app_root), "%s/app15", tmpdir);
+	create_nextjs_fixture(app_root, "v15-edge");
+
+	char p[512];
+	snprintf(p, sizeof(p), "%s/.next/server/app/artists.html", app_root);
+	write_file_str(p, "<html><body>Artists Page</body></html>");
+	snprintf(p, sizeof(p), "%s/.next/server/app/artists.rsc", app_root);
+	write_file_str(p, "1:I[\"artists-rsc\"]\n");
+	snprintf(p, sizeof(p), "%s/.next/server/app/favicon.ico.body", app_root);
+	write_file_str(p, "ICO-BINARY-DATA");
+	snprintf(p, sizeof(p), "%s/.next/static/chunks/main.js.br", app_root);
+	write_file_str(p, "BROTLI-CHUNK");
+	snprintf(p, sizeof(p), "%s/.next/static/chunks/main.js.zst", app_root);
+	write_file_str(p, "ZSTD-CHUNK");
+	snprintf(p, sizeof(p), "%s/public/cover.jpg", app_root);
+	write_file_str(p, "JPEG-BYTES");
+	snprintf(p, sizeof(p), "%s/public/.env", app_root);
+	write_file_str(p, "SECRET=1");
+	snprintf(p, sizeof(p), "%s/public/.well-known", app_root);
+	mk_dir(p);
+	snprintf(p, sizeof(p), "%s/public/.well-known/health.txt", app_root);
+	write_file_str(p, "ok");
+
+	// Write routes-manifest.json with basePath + static redirect.
+	snprintf(p, sizeof(p), "%s/.next/routes-manifest.json", app_root);
+	write_file_str(p, "{"
+	                  "\"basePath\":\"/docs\","
+	                  "\"staticRoutes\":[{\"page\":\"/\"},{\"page\":\"/artists\"}],"
+	                  "\"dynamicRoutes\":[{\"page\":\"/blog/[slug]\"}],"
+	                  "\"redirects\":[{\"source\":\"/old-home\",\"destination\":\"/docs/artists\",\"statusCode\":308}]"
+	                  "}");
+
+	char err[256] = "";
+	hw_nextjs_app *app = hw_nextjs_new(app_root, NULL, err, sizeof(err));
+	CHECK(app != NULL, "hw_nextjs_new app15 failed: %s", err);
+
+	hw_js_request req;
+	hw_static_target st;
+	hw_js_response resp;
+
+	// basePath enforcement: outside /docs -> 404
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/artists";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_NOT_FOUND);
+	hw_js_response_free(&resp);
+
+	// basePath + trailing slash -> app/artists.html
+	req.path = "/docs/artists/";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_STR(st.content_type, "text/html; charset=utf-8");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	// basePath + trailing slash + RSC -> app/artists.rsc
+	req.is_rsc = 1;
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_STR(st.content_type, "text/x-component; charset=utf-8");
+	close(st.fd);
+	hw_js_response_free(&resp);
+	req.is_rsc = 0;
+
+	// Next.js 15 App Router .body metadata route (/docs/favicon.ico -> image/x-icon)
+	req.path = "/docs/favicon.ico";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_STR(st.content_type, "image/x-icon");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	// Precompressed sidecar negotiation: Safari ("gzip, deflate, br") gets br, NOT zstd!
+	req.path = "/docs/_next/static/chunks/main.js";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, "gzip, deflate, br", &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK(st.content_encoding != NULL && strcmp(st.content_encoding, "br") == 0, "safari gets br, not zstd");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	// Client advertising zstd gets zstd
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, "zstd, br, gzip", &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK(st.content_encoding != NULL && strcmp(st.content_encoding, "zstd") == 0, "zstd client gets zstd");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	// Static redirect from routes-manifest.json
+	req.path = "/docs/old-home";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_DYNAMIC);
+	CHECK_EQ(resp.status, 308);
+	CHECK(resp.extra_header_count == 1 && strcmp(resp.extra_headers[0].name, "Location") == 0 &&
+	          strcmp(resp.extra_headers[0].value, "/docs/artists") == 0,
+	      "redirect Location matches");
+	hw_js_response_free(&resp);
+
+	// Local /_next/image works; external SSRF and protocol-relative URLs rejected!
+	req.path = "/docs/_next/image";
+	req.query = "url=%2Fcover.jpg&w=640&q=75";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_STR(st.content_type, "image/jpeg");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	req.query = "url=http%3A%2F%2F169.254.169.254%2Flatest&w=640&q=75";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_NOT_FOUND);
+	hw_js_response_free(&resp);
+
+	req.query = "url=%2F%2Fevil.example%2Fx.jpg&w=640&q=75";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_NOT_FOUND);
+	hw_js_response_free(&resp);
+	req.query = NULL;
+
+	// Dotfile blocked, /.well-known/ allowed
+	req.path = "/docs/.env";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_BAD_PATH);
+	hw_js_response_free(&resp);
+
+	req.path = "/docs/.well-known/health.txt";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	hw_nextjs_free(app);
+
+	// 2. Next.js `output: 'export'` static export (out/_next/static + out/index.html + out/about.html + out/404.html)
+	char exp_root[256];
+	snprintf(exp_root, sizeof(exp_root), "%s/exported", tmpdir);
+	mk_dir(exp_root);
+	snprintf(p, sizeof(p), "%s/out", exp_root);
+	mk_dir(p);
+	snprintf(p, sizeof(p), "%s/out/_next", exp_root);
+	mk_dir(p);
+	snprintf(p, sizeof(p), "%s/out/_next/static", exp_root);
+	mk_dir(p);
+	snprintf(p, sizeof(p), "%s/out/_next/static/app.js", exp_root);
+	write_file_str(p, "console.log('export');");
+	snprintf(p, sizeof(p), "%s/out/index.html", exp_root);
+	write_file_str(p, "<html>Export Home</html>");
+	snprintf(p, sizeof(p), "%s/out/about.html", exp_root);
+	write_file_str(p, "<html>Export About</html>");
+	snprintf(p, sizeof(p), "%s/out/about.txt", exp_root);
+	write_file_str(p, "0:[\"export-rsc\"]\n");
+	snprintf(p, sizeof(p), "%s/out/404.html", exp_root);
+	write_file_str(p, "<html>Export 404</html>");
+
+	CHECK_EQ(hw_nextjs_detect_dir(exp_root, NULL, 0), 1);
+	hw_nextjs_app *eapp = hw_nextjs_new(exp_root, NULL, err, sizeof(err));
+	CHECK(eapp != NULL, "hw_nextjs_new static export failed: %s", err);
+
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(eapp, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_EQ(st.status, 200);
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	req.path = "/about/";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(eapp, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_EQ(st.status, 200);
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	req.path = "/_next/static/app.js";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(eapp, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK(strstr(st.cache_control, "immutable") != NULL, "static export _next/static immutable");
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	req.path = "/missing-export-page";
+	hw_js_response_init(&resp);
+	CHECK_EQ(hw_nextjs_handle_http(eapp, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_STATIC);
+	CHECK_EQ(st.status, 404);
+	close(st.fd);
+	hw_js_response_free(&resp);
+
+	hw_nextjs_free(eapp);
+	rm_rf(tmpdir);
+}
+
 int main(void) {
 	hw_log_set_level(HW_LOG_ERROR);
 	test_dynamic_route_matching();
 	test_nextjs_core_reload_and_mock_plugin();
 	test_git_sync_ci_hot_update();
 	test_nextjs_site_e2e();
+	test_nextjs_edge_cases_and_static_export();
 	return 0;
 }

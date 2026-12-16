@@ -11,6 +11,8 @@
 #include "holywisp/loop.h"
 
 #include "app_pools.h"
+#include "dev_hmr.h"
+#include "git_sync.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
 
@@ -1001,6 +1003,53 @@ static int parse_wisp_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *path, h
 }
 
 // Parse `site <root_path> { preset ...; prebake { ... } safari_compat on|off; }`.
+// Check whether a `site` argument is a Git repository URL (for 1-line GitHub/Git integration).
+static int is_git_repo_url(const char *s) {
+	if (!s || !*s) return 0;
+	return strncmp(s, "https://", 8) == 0 || strncmp(s, "http://", 7) == 0 || strncmp(s, "git@", 4) == 0 ||
+	       strncmp(s, "ssh://", 6) == 0 || strncmp(s, "git://", 6) == 0;
+}
+
+// Derive a deterministic local cache directory from a Git URL:
+//   "https://github.com/Fracital/snootyrecords" ->
+//   "${HOLYWISP_REPO_CACHE_DIR:-/var/cache/holywisp/repos}/Fracital-snootyrecords"
+static void derive_repo_cache_dir(const char *url, char *out, size_t cap) {
+	const char *base = getenv("HOLYWISP_REPO_CACHE_DIR");
+	if (!base || base[0] != '/') base = "/var/cache/holywisp/repos";
+
+	// Strip trailing ".git" and trailing '/'
+	size_t ulen = strlen(url);
+	while (ulen > 0 && url[ulen - 1] == '/') ulen--;
+	if (ulen > 4 && memcmp(url + ulen - 4, ".git", 4) == 0) ulen -= 4;
+
+	// Extract up to the last two path segments ("owner/repo") for collision-free slugs.
+	const char *end = url + ulen;
+	const char *seg2 = end;
+	while (seg2 > url && seg2[-1] != '/' && seg2[-1] != ':') seg2--;
+	const char *seg1 = seg2;
+	if (seg1 > url && (seg1[-1] == '/' || seg1[-1] == ':')) {
+		seg1--;
+		while (seg1 > url && seg1[-1] != '/' && seg1[-1] != ':') seg1--;
+	}
+
+	char slug[128];
+	size_t sl = 0;
+	for (const char *p = seg1; p < end && sl + 1 < sizeof(slug); p++) {
+		unsigned char c = (unsigned char)*p;
+		if (isalnum(c) || c == '-' || c == '_' || c == '.') {
+			slug[sl++] = (char)c;
+		} else if (c == '/' || c == ':') {
+			if (sl > 0 && slug[sl - 1] != '-') slug[sl++] = '-';
+		}
+	}
+	if (sl == 0) {
+		snprintf(slug, sizeof(slug), "repo");
+	} else {
+		slug[sl] = '\0';
+	}
+	snprintf(out, cap, "%s/%s", base, slug);
+}
+
 static int parse_site_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *root_path, hw_nginx_site_spec *out) {
 	out->configured = 1;
 	copy_str(out->root, sizeof(out->root), root_path);
@@ -1417,6 +1466,99 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			for (int i = 0; i < argc && loc->try_file_count < HW_NGINX_MAX_TRY_FILES; i++) {
 				copy_str(loc->try_files[loc->try_file_count++], sizeof(loc->try_files[0]), args[i]);
 			}
+		} else if (strcmp(t.val, "site") == 0 && argc >= 1) {
+			// One-line shorthand: `site /path/to/app;` or `site https://github.com/org/repo [branch=main]
+			// [interval=30s] [webhook_secret=...] [dir=...];`
+			srv->site_spec.configured = 1;
+			snprintf(srv->site_spec.preset, sizeof(srv->site_spec.preset), "auto");
+			srv->site_spec.prebake_lightningcss = 1;
+			srv->site_spec.prebake_minify = 1;
+			srv->site_spec.safari_compat = 1;
+			srv->safari_compat = 1;
+			if (is_git_repo_url(args[0])) {
+				if (!hw_git_validate_url(args[0])) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid git repository URL '%s'", lx->file, t.line,
+					         args[0]);
+					return -1;
+				}
+				copy_str(srv->site_spec.git_url, sizeof(srv->site_spec.git_url), args[0]);
+				snprintf(srv->site_spec.git_branch, sizeof(srv->site_spec.git_branch), "main");
+				srv->site_spec.git_interval_s = 30;
+				derive_repo_cache_dir(args[0], srv->site_spec.root, sizeof(srv->site_spec.root));
+				for (int si = 1; si < argc; si++) {
+					if (strncmp(args[si], "branch=", 7) == 0) {
+						if (!hw_git_validate_branch(args[si] + 7)) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid git branch '%s'", lx->file, t.line,
+							         args[si] + 7);
+							return -1;
+						}
+						copy_str(srv->site_spec.git_branch, sizeof(srv->site_spec.git_branch), args[si] + 7);
+					} else if (strncmp(args[si], "interval=", 9) == 0) {
+						long v = strtol(args[si] + 9, NULL, 10);
+						if (v > 0 && v <= 86400) srv->site_spec.git_interval_s = (uint32_t)v;
+					} else if (strncmp(args[si], "webhook_secret=", 15) == 0) {
+						const char *ws = args[si] + 15;
+						size_t wslen = strlen(ws);
+						if (wslen > 3 && ws[0] == '$' && ws[1] == '{' && ws[wslen - 1] == '}') {
+							char ename[128];
+							size_t elen = wslen - 3;
+							if (elen < sizeof(ename)) {
+								memcpy(ename, ws + 2, elen);
+								ename[elen] = '\0';
+								const char *ev = getenv(ename);
+								copy_str(srv->site_spec.git_webhook_secret, sizeof(srv->site_spec.git_webhook_secret),
+								         ev ? ev : "");
+							}
+						} else {
+							copy_str(srv->site_spec.git_webhook_secret, sizeof(srv->site_spec.git_webhook_secret), ws);
+						}
+					} else if (strncmp(args[si], "dir=", 4) == 0) {
+						if (!hw_git_validate_path(args[si] + 4)) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid site dir '%s'", lx->file, t.line,
+							         args[si] + 4);
+							return -1;
+						}
+						copy_str(srv->site_spec.root, sizeof(srv->site_spec.root), args[si] + 4);
+					}
+				}
+			} else {
+				copy_str(srv->site_spec.root, sizeof(srv->site_spec.root), args[0]);
+			}
+			copy_str(srv->root, sizeof(srv->root), srv->site_spec.root);
+		} else if (strcmp(t.val, "watch_worktree") == 0 && argc >= 1) {
+			if (srv->watch_count >= HW_NGINX_MAX_WATCHES) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: too many watch_worktree directives in server", lx->file,
+				         t.line);
+				return -1;
+			}
+			hw_watch_target_cfg wc;
+			if (hw_watch_parse_spec(args[0], &wc) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid watch_worktree target '%s'", lx->file, t.line,
+				         args[0]);
+				return -1;
+			}
+			for (int wi = 1; wi < argc; wi++) {
+				if (strncmp(args[wi], "to=", 3) == 0) {
+					if (!hw_watch_validate_path(args[wi] + 3)) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid watch_worktree destination '%s'", lx->file,
+						         t.line, args[wi] + 3);
+						return -1;
+					}
+					copy_str(wc.local_dest, sizeof(wc.local_dest), args[wi] + 3);
+				} else if (strncmp(args[wi], "debounce=", 9) == 0) {
+					long v = strtol(args[wi] + 9, NULL, 10);
+					if (v > 0 && v <= 60000) wc.debounce_ms = (uint32_t)v;
+				} else if (strncmp(args[wi], "interval=", 9) == 0) {
+					const char *iv = args[wi] + 9;
+					char *ep = NULL;
+					long v = strtol(iv, &ep, 10);
+					if (v > 0) {
+						if (ep && (*ep == 's' || *ep == 'S') && ep[1] == '\0') v *= 1000;
+						if (v <= 3600000) wc.interval_ms = (uint32_t)v;
+					}
+				}
+			}
+			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(loc->root, sizeof(loc->root), args[0]);
 		} else if (strcmp(t.val, "alias") == 0 && argc >= 1) {
@@ -1644,6 +1786,99 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			if (parse_listen_directive(srv, args, argc, lx->file, t.line, ctx->err, ctx->err_cap) != 0) return -1;
 		} else if (strcmp(t.val, "server_name") == 0) {
 			for (int i = 0; i < argc; i++) add_server_name_entry(srv, args[i]);
+		} else if (strcmp(t.val, "site") == 0 && argc >= 1) {
+			// One-line shorthand: `site /path/to/app;` or `site https://github.com/org/repo [branch=main]
+			// [interval=30s] [webhook_secret=...] [dir=...];`
+			srv->site_spec.configured = 1;
+			snprintf(srv->site_spec.preset, sizeof(srv->site_spec.preset), "auto");
+			srv->site_spec.prebake_lightningcss = 1;
+			srv->site_spec.prebake_minify = 1;
+			srv->site_spec.safari_compat = 1;
+			srv->safari_compat = 1;
+			if (is_git_repo_url(args[0])) {
+				if (!hw_git_validate_url(args[0])) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid git repository URL '%s'", lx->file, t.line,
+					         args[0]);
+					return -1;
+				}
+				copy_str(srv->site_spec.git_url, sizeof(srv->site_spec.git_url), args[0]);
+				snprintf(srv->site_spec.git_branch, sizeof(srv->site_spec.git_branch), "main");
+				srv->site_spec.git_interval_s = 30;
+				derive_repo_cache_dir(args[0], srv->site_spec.root, sizeof(srv->site_spec.root));
+				for (int si = 1; si < argc; si++) {
+					if (strncmp(args[si], "branch=", 7) == 0) {
+						if (!hw_git_validate_branch(args[si] + 7)) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid git branch '%s'", lx->file, t.line,
+							         args[si] + 7);
+							return -1;
+						}
+						copy_str(srv->site_spec.git_branch, sizeof(srv->site_spec.git_branch), args[si] + 7);
+					} else if (strncmp(args[si], "interval=", 9) == 0) {
+						long v = strtol(args[si] + 9, NULL, 10);
+						if (v > 0 && v <= 86400) srv->site_spec.git_interval_s = (uint32_t)v;
+					} else if (strncmp(args[si], "webhook_secret=", 15) == 0) {
+						const char *ws = args[si] + 15;
+						size_t wslen = strlen(ws);
+						if (wslen > 3 && ws[0] == '$' && ws[1] == '{' && ws[wslen - 1] == '}') {
+							char ename[128];
+							size_t elen = wslen - 3;
+							if (elen < sizeof(ename)) {
+								memcpy(ename, ws + 2, elen);
+								ename[elen] = '\0';
+								const char *ev = getenv(ename);
+								copy_str(srv->site_spec.git_webhook_secret, sizeof(srv->site_spec.git_webhook_secret),
+								         ev ? ev : "");
+							}
+						} else {
+							copy_str(srv->site_spec.git_webhook_secret, sizeof(srv->site_spec.git_webhook_secret), ws);
+						}
+					} else if (strncmp(args[si], "dir=", 4) == 0) {
+						if (!hw_git_validate_path(args[si] + 4)) {
+							snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid site dir '%s'", lx->file, t.line,
+							         args[si] + 4);
+							return -1;
+						}
+						copy_str(srv->site_spec.root, sizeof(srv->site_spec.root), args[si] + 4);
+					}
+				}
+			} else {
+				copy_str(srv->site_spec.root, sizeof(srv->site_spec.root), args[0]);
+			}
+			copy_str(srv->root, sizeof(srv->root), srv->site_spec.root);
+		} else if (strcmp(t.val, "watch_worktree") == 0 && argc >= 1) {
+			if (srv->watch_count >= HW_NGINX_MAX_WATCHES) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: too many watch_worktree directives in server", lx->file,
+				         t.line);
+				return -1;
+			}
+			hw_watch_target_cfg wc;
+			if (hw_watch_parse_spec(args[0], &wc) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid watch_worktree target '%s'", lx->file, t.line,
+				         args[0]);
+				return -1;
+			}
+			for (int wi = 1; wi < argc; wi++) {
+				if (strncmp(args[wi], "to=", 3) == 0) {
+					if (!hw_watch_validate_path(args[wi] + 3)) {
+						snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid watch_worktree destination '%s'", lx->file,
+						         t.line, args[wi] + 3);
+						return -1;
+					}
+					copy_str(wc.local_dest, sizeof(wc.local_dest), args[wi] + 3);
+				} else if (strncmp(args[wi], "debounce=", 9) == 0) {
+					long v = strtol(args[wi] + 9, NULL, 10);
+					if (v > 0 && v <= 60000) wc.debounce_ms = (uint32_t)v;
+				} else if (strncmp(args[wi], "interval=", 9) == 0) {
+					const char *iv = args[wi] + 9;
+					char *ep = NULL;
+					long v = strtol(iv, &ep, 10);
+					if (v > 0) {
+						if (ep && (*ep == 's' || *ep == 'S') && ep[1] == '\0') v *= 1000;
+						if (v <= 3600000) wc.interval_ms = (uint32_t)v;
+					}
+				}
+			}
+			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(srv->root, sizeof(srv->root), args[0]);
 		} else if (strcmp(t.val, "ssl_certificate") == 0 && argc >= 1) {
@@ -2231,7 +2466,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 
 		if (srv->root[0]) copy_str(site->root, sizeof(site->root), srv->root);
 
-		// Mode from site_spec preset or SPA try_files heuristic.
+		// Mode from site_spec preset, SPA try_files heuristic, or automatic directory detection.
 		site->mode = HW_SITE_STATIC;
 		site->mode_cfg = HW_SITE_STATIC;
 		if (srv->site_spec.configured) {
@@ -2246,28 +2481,73 @@ static int compile_tables(nx_parse_ctx *ctx) {
 				site->mode_cfg = HW_SITE_SPA;
 			} else if (strcmp(srv->site_spec.preset, "auto") == 0) {
 				site->mode_cfg = HW_SITE_AUTO;
-				if (site->root[0] && hw_nextjs_detect_dir(site->root, NULL, 0)) {
-					site->mode = HW_SITE_NEXTJS;
-				}
-			}
-			if (site->mode == HW_SITE_NEXTJS && site->root[0]) {
-				char nj_err[256] = "";
-				site->nextjs = hw_nextjs_new(site->root, NULL, nj_err, sizeof(nj_err));
-				if (!site->nextjs) {
-					hw_log(HW_LOG_WARN, "nginx_conf: nextjs init failed for %s: %s", site->root, nj_err);
-				}
+				if (site->root[0]) site->mode = hw_site_detect_mode(site->root);
 			}
 			site->prebake_lightningcss = srv->site_spec.prebake_lightningcss;
 			site->prebake_minify = srv->site_spec.prebake_minify;
 			site->prebake_estrogen = srv->site_spec.prebake_estrogen[0] ? 1 : 0;
 		} else {
+			int explicit_spa = 0;
 			for (int j = 0; j < srv->location_count; j++) {
 				const hw_nginx_location *loc = &srv->locations[j];
 				for (int k = 0; k < loc->try_file_count; k++) {
 					if (strcmp(loc->try_files[k], "/index.html") == 0) {
 						site->mode = HW_SITE_SPA;
 						site->mode_cfg = HW_SITE_SPA;
+						explicit_spa = 1;
 					}
+				}
+			}
+			if (!explicit_spa && site->root[0]) {
+				site->mode_cfg = HW_SITE_AUTO;
+				site->mode = hw_site_detect_mode(site->root);
+			}
+		}
+		if (site->mode == HW_SITE_NEXTJS && site->root[0]) {
+			char nj_err[256] = "";
+			site->nextjs = hw_nextjs_new(site->root, NULL, nj_err, sizeof(nj_err));
+			if (!site->nextjs) {
+				HW_WARN("nginx", "nextjs init failed for %s: %s", site->root, nj_err);
+			}
+		}
+
+		// Wire 1-line GitHub/Git repo sync (`site https://github.com/org/repo;`) + real-time watcher.
+		if (srv->site_spec.git_url[0]) {
+			copy_str(site->git_sync_url, sizeof(site->git_sync_url), srv->site_spec.git_url);
+			copy_str(site->git_sync_branch, sizeof(site->git_sync_branch),
+			         srv->site_spec.git_branch[0] ? srv->site_spec.git_branch : "main");
+			copy_str(site->git_sync_secret, sizeof(site->git_sync_secret), srv->site_spec.git_webhook_secret);
+			site->git_sync_poll_s = srv->site_spec.git_interval_s ? srv->site_spec.git_interval_s : 30;
+
+			hw_git_repo_config gcfg;
+			hw_git_repo_config_defaults(&gcfg);
+			copy_str(gcfg.url, sizeof(gcfg.url), site->git_sync_url);
+			copy_str(gcfg.branch, sizeof(gcfg.branch), site->git_sync_branch);
+			copy_str(gcfg.local_dir, sizeof(gcfg.local_dir), site->root);
+			copy_str(gcfg.webhook_secret, sizeof(gcfg.webhook_secret), site->git_sync_secret);
+			gcfg.poll_interval_s = site->git_sync_poll_s;
+			site->git_sync = hw_git_sync_new(&gcfg);
+			if (site->git_sync) {
+				hw_git_sync_attach_hot_update(site->git_sync, site->nextjs, site->hmr, site->name, NULL, NULL);
+			}
+			// Also attach a local inotify watch on the checkout directory for instant local/CI rebuilds.
+			if (!st->watcher) st->watcher = hw_worktree_watch_new();
+			if (st->watcher && site->root[0]) {
+				hw_watch_target_cfg wc;
+				if (hw_watch_parse_spec(site->root, &wc) == 0) {
+					copy_str(wc.name, sizeof(wc.name), site->name);
+					(void)hw_worktree_watch_add(st->watcher, &wc, site->nextjs, site->hmr, NULL, NULL);
+				}
+			}
+		}
+		// Wire explicit `watch_worktree` directives into this table's shared watcher.
+		if (srv->watch_count > 0) {
+			if (!st->watcher) st->watcher = hw_worktree_watch_new();
+			if (st->watcher) {
+				for (int wi = 0; wi < srv->watch_count; wi++) {
+					hw_watch_target_cfg wc = srv->watches[wi];
+					if (!wc.name[0]) copy_str(wc.name, sizeof(wc.name), site->name);
+					(void)hw_worktree_watch_add(st->watcher, &wc, site->nextjs, site->hmr, NULL, NULL);
 				}
 			}
 		}

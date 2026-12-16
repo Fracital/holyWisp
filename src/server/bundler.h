@@ -54,7 +54,17 @@ int hw_bundle_build(const hw_bundle_opts *opts, hw_bundle_result *res, char *err
 int hw_bundle_preview(const hw_bundle_opts *opts, char *err, size_t err_cap);
 
 // Run `holywisp dev` with inotify/mtime watch + live /__hmr reload on `127.0.0.1:opts->port`.
+// Automatically links/populates a content-addressed node_modules cache when package.json is present.
 // Blocks until SIGINT/SIGTERM. Returns 0 on clean exit, -1 on error.
 int hw_bundle_dev(const hw_bundle_opts *opts, char *err, size_t err_cap);
+
+// Content-addressed live node_modules cache keyed by SHA-256 of the project's lockfile
+// (package-lock.json / pnpm-lock.yaml / yarn.lock / bun.lock / package.json).
+// On cache hit, symlinks `<project_dir>/node_modules` to `<cache_root>/<hash16>/node_modules` in <1ms.
+// If `allow_install` is non-zero and cache misses, runs `npm ci` / `npm install` via fork/execvp.
+// Returns 0 on success (with `*cache_hit_out` set to 1 on cache reuse, 0 on fresh install/no package.json), -1 on
+// error.
+int hw_nm_cache_ensure(const char *project_dir, const char *cache_root, int allow_install, char *key_out,
+                       size_t key_cap, int *cache_hit_out, char *err, size_t err_cap);
 
 #endif

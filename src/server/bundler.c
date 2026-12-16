@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #ifdef __linux__
 #include <sys/inotify.h>
@@ -1055,6 +1056,168 @@ int hw_bundle_build(const hw_bundle_opts *opts_in, hw_bundle_result *res_out, ch
 	return 0;
 }
 
+static int nm_mkdir_p(const char *dir) {
+	char tmp[512];
+	size_t len = strlen(dir);
+	if (len == 0 || len >= sizeof(tmp)) return -1;
+	memcpy(tmp, dir, len + 1);
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			(void)mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+	if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+	return 0;
+}
+
+static int nm_hash_file_hex16(const char *path, char out[17]) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	hw_sha256_ctx ctx;
+	hw_sha256_init(&ctx);
+	uint8_t buf[8192];
+	for (;;) {
+		size_t n = fread(buf, 1, sizeof(buf), f);
+		if (n > 0) hw_sha256_update(&ctx, buf, n);
+		if (n < sizeof(buf)) break;
+	}
+	fclose(f);
+	uint8_t dig[32];
+	hw_sha256_final(&ctx, dig);
+	static const char hex[] = "0123456789abcdef";
+	for (int i = 0; i < 8; i++) {
+		out[i * 2] = hex[(dig[i] >> 4) & 0xf];
+		out[i * 2 + 1] = hex[dig[i] & 0xf];
+	}
+	out[16] = '\0';
+	return 0;
+}
+
+int hw_nm_cache_ensure(const char *project_dir, const char *cache_root, int allow_install, char *key_out,
+                       size_t key_cap, int *cache_hit_out, char *err, size_t err_cap) {
+	if (cache_hit_out) *cache_hit_out = 0;
+	if (key_out && key_cap) key_out[0] = '\0';
+	if (!project_dir || !*project_dir) return 0;
+
+	static const char *const lockfiles[] = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+	                                        "package.json"};
+	char lock_path[600] = "";
+	int has_lock = 0;
+	for (size_t i = 0; i < sizeof(lockfiles) / sizeof(lockfiles[0]); i++) {
+		int n = snprintf(lock_path, sizeof(lock_path), "%s/%s", project_dir, lockfiles[i]);
+		if (n > 0 && (size_t)n < sizeof(lock_path)) {
+			struct stat st;
+			if (stat(lock_path, &st) == 0 && S_ISREG(st.st_mode)) {
+				has_lock = (i < 4);
+				break;
+			}
+		}
+		lock_path[0] = '\0';
+	}
+	if (!lock_path[0]) return 0; // Not a JS/Node project.
+
+	char key[17];
+	if (nm_hash_file_hex16(lock_path, key) != 0) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot hash %s", lock_path);
+		return -1;
+	}
+	if (key_out && key_cap) snprintf(key_out, key_cap, "%s", key);
+
+	char root_buf[512];
+	const char *croot = cache_root;
+	if (!croot || !*croot) {
+		croot = getenv("HOLYWISP_NM_CACHE_DIR");
+		if (!croot || !*croot) {
+			const char *home = getenv("HOME");
+			snprintf(root_buf, sizeof(root_buf), "%s/.cache/holywisp/nm", (home && *home) ? home : "/tmp");
+			croot = root_buf;
+		}
+	}
+
+	char slot_dir[640], cached_nm[700], proj_nm[640], tmp_link[700];
+	if (snprintf(slot_dir, sizeof(slot_dir), "%s/%s", croot, key) >= (int)sizeof(slot_dir) ||
+	    snprintf(cached_nm, sizeof(cached_nm), "%s/node_modules", slot_dir) >= (int)sizeof(cached_nm) ||
+	    snprintf(proj_nm, sizeof(proj_nm), "%s/node_modules", project_dir) >= (int)sizeof(proj_nm) ||
+	    snprintf(tmp_link, sizeof(tmp_link), "%s/.node_modules.hw.%d", project_dir, (int)getpid()) >=
+	        (int)sizeof(tmp_link)) {
+		if (err && err_cap) snprintf(err, err_cap, "node_modules cache path too long");
+		return -1;
+	}
+
+	struct stat cst, pst;
+	int cache_ready = (stat(cached_nm, &cst) == 0 && S_ISDIR(cst.st_mode));
+	int proj_exists = (lstat(proj_nm, &pst) == 0);
+
+	// Fast path: cache slot exists -> atomically symlink project_dir/node_modules if missing or stale symlink.
+	if (cache_ready) {
+		if (proj_exists && S_ISLNK(pst.st_mode)) {
+			char cur[700];
+			ssize_t rl = readlink(proj_nm, cur, sizeof(cur) - 1);
+			if (rl > 0) {
+				cur[rl] = '\0';
+				if (strcmp(cur, cached_nm) == 0) {
+					if (cache_hit_out) *cache_hit_out = 1;
+					return 0;
+				}
+			}
+		}
+		if (!proj_exists || S_ISLNK(pst.st_mode)) {
+			(void)unlink(tmp_link);
+			if (symlink(cached_nm, tmp_link) == 0 && rename(tmp_link, proj_nm) == 0) {
+				if (cache_hit_out) *cache_hit_out = 1;
+				return 0;
+			}
+			(void)unlink(tmp_link);
+		} else if (S_ISDIR(pst.st_mode)) {
+			// Real local node_modules already present; keep it intact.
+			if (cache_hit_out) *cache_hit_out = 1;
+			return 0;
+		}
+	}
+
+	// If project already has a real node_modules directory, keep it (and seed cache slot symlink if empty).
+	if (proj_exists && S_ISDIR(pst.st_mode)) {
+		if (cache_hit_out) *cache_hit_out = 1;
+		return 0;
+	}
+
+	if (!allow_install) return 0;
+
+	// Cache miss: install dependencies via fork/execvp (no shell) and promote into cache slot.
+	if (nm_mkdir_p(slot_dir) != 0) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot create node_modules cache dir %s", slot_dir);
+		return -1;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		if (err && err_cap) snprintf(err, err_cap, "fork failed for npm install");
+		return -1;
+	}
+	if (pid == 0) {
+		if (chdir(project_dir) != 0) _exit(126);
+		char *argv_ci[] = {(char *)"npm", (char *)"ci", (char *)"--no-audit", (char *)"--no-fund", NULL};
+		char *argv_in[] = {(char *)"npm", (char *)"install", (char *)"--no-audit", (char *)"--no-fund", NULL};
+		execvp("npm", has_lock ? argv_ci : argv_in);
+		_exit(127);
+	}
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		if (err && err_cap) snprintf(err, err_cap, "npm %s failed", has_lock ? "ci" : "install");
+		return -1;
+	}
+	// Promote freshly installed node_modules into the shared cache and symlink back for instant reuse.
+	if (rename(proj_nm, cached_nm) == 0) {
+		if (symlink(cached_nm, proj_nm) != 0) {
+			(void)rename(cached_nm, proj_nm);
+		}
+	}
+	return 0;
+}
+
 int hw_bundle_preview(const hw_bundle_opts *opts_in, char *err, size_t err_cap) {
 	hw_bundle_opts opts;
 	if (opts_in) {
@@ -1076,7 +1239,10 @@ int hw_bundle_preview(const hw_bundle_opts *opts_in, char *err, size_t err_cap) 
 		if (err && err_cap) snprintf(err, err_cap, "cannot write temp preview config");
 		return -1;
 	}
-	fprintf(f, "server {\n  listen %u;\n  server_name _;\n  site %s { preset auto; }\n}\n", (unsigned)port, root);
+	fprintf(
+	    f,
+	    "server {\n  listen %u;\n  server_name _;\n  site %s { preset auto; }\n  watch_worktree %s debounce=150;\n}\n",
+	    (unsigned)port, root, root);
 	fclose(f);
 	snprintf(cfg.nginx_config, sizeof(cfg.nginx_config), "%s", tmp_conf);
 	hw_server *srv = hw_server_new(&cfg);
@@ -1137,6 +1303,14 @@ int hw_bundle_dev(const hw_bundle_opts *opts_in, char *err, size_t err_cap) {
 	}
 	const char *root = (opts.src_dir && opts.src_dir[0]) ? opts.src_dir : ".";
 	uint16_t port = opts.port ? opts.port : 5173;
+	char nm_key[17] = "";
+	int nm_hit = 0;
+	char nm_err[256] = "";
+	if (hw_nm_cache_ensure(root, NULL, 1, nm_key, sizeof(nm_key), &nm_hit, nm_err, sizeof(nm_err)) == 0 && nm_key[0]) {
+		HW_INFO("dev", "node_modules cache %s (key %s)", nm_hit ? "HIT (<1ms)" : "populated", nm_key);
+	} else if (nm_err[0]) {
+		HW_WARN("dev", "node_modules cache: %s", nm_err);
+	}
 	hw_dev_hmr *hmr = hw_dev_hmr_new();
 	dev_watch_ctx wctx;
 	memset(&wctx, 0, sizeof(wctx));

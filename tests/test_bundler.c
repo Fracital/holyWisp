@@ -562,6 +562,58 @@ static void test_css_modules_and_tsx_bundle_build(void) {
 	CHECK(strstr(jbuf, "_jsx(\"button\"") != NULL, "JSX compiled inside App.<h>.js");
 }
 
+static void test_nm_cache_live_reuse(void) {
+	char tmp[] = "/tmp/hw_nmcache_XXXXXX";
+	CHECK(mkdtemp(tmp) != NULL, "mkdtemp nmcache");
+
+	char cache_root[256], proj1[256], proj2[256], path[512];
+	snprintf(cache_root, sizeof(cache_root), "%s/cache", tmp);
+	snprintf(proj1, sizeof(proj1), "%s/proj1", tmp);
+	snprintf(proj2, sizeof(proj2), "%s/proj2", tmp);
+	CHECK_EQ(mkdir(cache_root, 0755), 0);
+	CHECK_EQ(mkdir(proj1, 0755), 0);
+	CHECK_EQ(mkdir(proj2, 0755), 0);
+
+	// Write identical lockfile to proj1 and proj2.
+	snprintf(path, sizeof(path), "%s/package-lock.json", proj1);
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "write lock1");
+	fputs("{\"name\":\"snooty\",\"lockfileVersion\":3}\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/package-lock.json", proj2);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write lock2");
+	fputs("{\"name\":\"snooty\",\"lockfileVersion\":3}\n", f);
+	fclose(f);
+
+	// First call computes the deterministic 16-hex SHA-256 key (allow_install=0 so no npm call in unit test).
+	char key1[17] = "", err[256] = "";
+	int hit = 0;
+	CHECK_EQ(hw_nm_cache_ensure(proj1, cache_root, 0, key1, sizeof(key1), &hit, err, sizeof(err)), 0);
+	CHECK_EQ((int)strlen(key1), 16);
+	CHECK_EQ(hit, 0);
+
+	// Populate the cache slot manually as if npm ci finished.
+	snprintf(path, sizeof(path), "%s/%s", cache_root, key1);
+	CHECK_EQ(mkdir(path, 0755), 0);
+	snprintf(path, sizeof(path), "%s/%s/node_modules", cache_root, key1);
+	CHECK_EQ(mkdir(path, 0755), 0);
+
+	// Second project with identical lockfile gets an instant <1ms symlink cache HIT!
+	char key2[17] = "";
+	CHECK_EQ(hw_nm_cache_ensure(proj2, cache_root, 0, key2, sizeof(key2), &hit, err, sizeof(err)), 0);
+	CHECK_STR(key1, key2);
+	CHECK_EQ(hit, 1);
+
+	char link_target[512];
+	snprintf(path, sizeof(path), "%s/node_modules", proj2);
+	ssize_t rl = readlink(path, link_target, sizeof(link_target) - 1);
+	CHECK(rl > 0, "proj2/node_modules is a symlink");
+	link_target[rl] = '\0';
+	CHECK(strstr(link_target, key1) != NULL, "symlink points to cached key slot");
+}
+
 int main(void) {
 	RUN(test_minify_css_and_js);
 	RUN(test_minify_js_regex_and_html);
@@ -572,6 +624,7 @@ int main(void) {
 	RUN(test_tsx_typescript_and_generic_disambiguation);
 	RUN(test_tsx_react19_exotic_and_fast_refresh);
 	RUN(test_css_modules_and_tsx_bundle_build);
+	RUN(test_nm_cache_live_reuse);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
