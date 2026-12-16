@@ -31,6 +31,7 @@ struct hw_nextjs_app;
 struct hw_dev_hmr;
 struct hw_git_sync;
 struct hw_worktree_watch;
+struct hw_js_host_ctx;
 
 enum hw_route_match {
 	HW_ROUTE_PREFIX = 0,
@@ -129,6 +130,8 @@ typedef struct hw_site_table {
 	hw_app_pg_pool *shared_pg;
 	// Background worktree/bind-mount watcher owned by this table; stopped BEFORE site->nextjs/hmr free.
 	struct hw_worktree_watch *watcher;
+	// Shared JS host services context (fetch, Redis, PG, crypto, KrunkNative RPC).
+	struct hw_js_host_ctx *js_host;
 } hw_site_table;
 
 typedef struct hw_static_target {

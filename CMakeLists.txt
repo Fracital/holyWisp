@@ -222,6 +222,7 @@ add_library(holywisp-server STATIC
   src/server/hdr_norm.c
   src/server/knet_bridge.c
   src/server/nextjs.c
+  src/server/js_host.c
   src/server/worktree_watch.c
   src/server/nginx_conf.c
   src/server/redis_cert.c
@@ -285,7 +286,7 @@ endif()
 target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 add_executable(holywisp-bin src/server/main.c)
-set_target_properties(holywisp-bin PROPERTIES OUTPUT_NAME holywisp)
+set_target_properties(holywisp-bin PROPERTIES OUTPUT_NAME holywisp ENABLE_EXPORTS ON)
 target_link_libraries(holywisp-bin PRIVATE holywisp-server)
 
 # libholywisp-client + CLI ------------------------------------------------------------------
@@ -353,6 +354,7 @@ if(HW_BUILD_TESTS)
   if(NOT WIN32)
     hw_test(test_site)
     hw_test(test_nextjs_hmr)
+    hw_test(test_js_host)
     hw_test(test_worktree_watch)
     hw_test(test_bundler)
     hw_test(test_git_sync_byod)

@@ -13,6 +13,7 @@
 #include "app_pools.h"
 #include "dev_hmr.h"
 #include "git_sync.h"
+#include "js_host.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
 
@@ -1559,6 +1560,8 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 				}
 			}
 			srv->watches[srv->watch_count++] = wc;
+		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
+			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(loc->root, sizeof(loc->root), args[0]);
 		} else if (strcmp(t.val, "alias") == 0 && argc >= 1) {
@@ -1879,6 +1882,8 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				}
 			}
 			srv->watches[srv->watch_count++] = wc;
+		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
+			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(srv->root, sizeof(srv->root), args[0]);
 		} else if (strcmp(t.val, "ssl_certificate") == 0 && argc >= 1) {
@@ -2503,11 +2508,16 @@ static int compile_tables(nx_parse_ctx *ctx) {
 				site->mode = hw_site_detect_mode(site->root);
 			}
 		}
+		if (srv->js_runtime[0]) copy_str(site->js_runtime, sizeof(site->js_runtime), srv->js_runtime);
 		if (site->mode == HW_SITE_NEXTJS && site->root[0]) {
 			char nj_err[256] = "";
-			site->nextjs = hw_nextjs_new(site->root, NULL, nj_err, sizeof(nj_err));
+			const char *rt_spec = site->js_runtime[0] ? site->js_runtime : NULL;
+			site->nextjs = hw_nextjs_new(site->root, rt_spec, nj_err, sizeof(nj_err));
 			if (!site->nextjs) {
 				HW_WARN("nginx", "nextjs init failed for %s: %s", site->root, nj_err);
+			} else {
+				if (!st->js_host) st->js_host = hw_js_host_new(st->shared_redis, st->shared_pg, 0);
+				if (st->js_host) hw_nextjs_set_host(site->nextjs, hw_js_host_vtable(st->js_host));
 			}
 		}
 

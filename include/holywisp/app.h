@@ -37,6 +37,9 @@ typedef struct hw_app_redis_ops {
 	int (*subscribe)(void *impl, const char *channel, hw_app_redis_pubsub_cb cb, void *ud, void **sub_out);
 	void (*unsubscribe)(void *impl, void *sub);
 	void (*destroy)(void *impl);
+	// Optional generic RESP command returning JSON-encoded reply (EVAL, GETDEL, SET NX, MGET, SCAN, INCR, EXPIRE, TTL).
+	int (*cmd_json)(void *impl, int argc, const char *const *argv, const size_t *lens, char *out_json, size_t out_cap,
+	                size_t *out_len);
 } hw_app_redis_ops;
 
 typedef struct hw_app_redis {
@@ -63,6 +66,11 @@ typedef struct hw_app_pg_ops {
 	int (*exec_params)(void *impl, const char *sql, int nparams, const char *const *params, hw_app_pg_result *out);
 	void (*stats)(void *impl, size_t *active_out, size_t *idle_out, size_t *max_out);
 	void (*destroy)(void *impl);
+	// Optional pinned-connection ops for multi-statement ACID transactions (BEGIN / SAVEPOINT / COMMIT).
+	void *(*acquire_conn)(void *impl);
+	int (*exec_params_conn)(void *impl, void *conn, const char *sql, int nparams, const char *const *params,
+	                        hw_app_pg_result *out);
+	void (*release_conn)(void *impl, void *conn);
 } hw_app_pg_ops;
 
 typedef struct hw_app_pg_pool {

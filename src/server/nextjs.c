@@ -1655,6 +1655,15 @@ void hw_nextjs_free(hw_nextjs_app *app) {
 	free(app);
 }
 
+void hw_nextjs_set_host(hw_nextjs_app *app, const hw_js_host_v1 *host) {
+	if (!app || !host) return;
+	pthread_mutex_lock(&app->reload_mu);
+	if (app->rt && app->rt->set_host && app->rt_ctx) {
+		app->rt->set_host(app->rt_ctx, host);
+	}
+	pthread_mutex_unlock(&app->reload_mu);
+}
+
 void hw_nextjs_attach_hmr(hw_nextjs_app *app, struct hw_dev_hmr *hmr, const char *site_name) {
 	if (!app) return;
 	pthread_mutex_lock(&app->reload_mu);

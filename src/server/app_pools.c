@@ -146,6 +146,104 @@ static int ar_publish(void *impl, const char *channel, const void *msg, size_t l
 	return ok ? 0 : -1;
 }
 
+static int resp_to_json(const hw_resp_value *v, char *dst, size_t *pos_io, size_t cap, int depth) {
+	size_t pos = *pos_io;
+	if (!v || depth > 8 || pos + 2 >= cap) return -1;
+	switch (v->type) {
+	case HW_RESP_NULL:
+		if (pos + 4 >= cap) return -1;
+		memcpy(dst + pos, "null", 4);
+		pos += 4;
+		break;
+	case HW_RESP_INTEGER: {
+		int n = snprintf(dst + pos, cap - pos, "%lld", (long long)v->integer);
+		if (n <= 0 || pos + (size_t)n >= cap) return -1;
+		pos += (size_t)n;
+		break;
+	}
+	case HW_RESP_SIMPLE_STRING:
+	case HW_RESP_BULK_STRING:
+		if (pos + 2 >= cap) return -1;
+		dst[pos++] = '"';
+		if (v->str) {
+			for (size_t i = 0; i < v->len; i++) {
+				unsigned char ch = (unsigned char)v->str[i];
+				if (ch == '"' || ch == '\\') {
+					if (pos + 2 >= cap) return -1;
+					dst[pos++] = '\\';
+					dst[pos++] = (char)ch;
+				} else if (ch == '\n') {
+					if (pos + 2 >= cap) return -1;
+					dst[pos++] = '\\';
+					dst[pos++] = 'n';
+				} else if (ch == '\r') {
+					if (pos + 2 >= cap) return -1;
+					dst[pos++] = '\\';
+					dst[pos++] = 'r';
+				} else if (ch == '\t') {
+					if (pos + 2 >= cap) return -1;
+					dst[pos++] = '\\';
+					dst[pos++] = 't';
+				} else if (ch < 0x20) {
+					if (pos + 6 >= cap) return -1;
+					snprintf(dst + pos, cap - pos, "\\u00%02x", (unsigned)ch);
+					pos += 6;
+				} else {
+					if (pos + 1 >= cap) return -1;
+					dst[pos++] = (char)ch;
+				}
+			}
+		}
+		if (pos + 1 >= cap) return -1;
+		dst[pos++] = '"';
+		break;
+	case HW_RESP_ARRAY:
+		if (pos + 2 >= cap) return -1;
+		dst[pos++] = '[';
+		if (v->elems) {
+			for (size_t i = 0; i < v->count; i++) {
+				if (i > 0) {
+					if (pos + 1 >= cap) return -1;
+					dst[pos++] = ',';
+				}
+				*pos_io = pos;
+				if (resp_to_json(&v->elems[i], dst, pos_io, cap, depth + 1) != 0) return -1;
+				pos = *pos_io;
+			}
+		}
+		if (pos + 1 >= cap) return -1;
+		dst[pos++] = ']';
+		break;
+	default:
+		if (pos + 4 >= cap) return -1;
+		memcpy(dst + pos, "null", 4);
+		pos += 4;
+		break;
+	}
+	*pos_io = pos;
+	return 0;
+}
+
+static int ar_cmd_json(void *impl, int argc, const char *const *argv, const size_t *lens, char *out_json,
+                       size_t out_cap, size_t *out_len) {
+	app_redis_impl *ar = impl;
+	if (!ar || !ar->rc || argc <= 0 || !argv || !out_json || out_cap < 2) return -1;
+	hw_resp_value reply;
+	memset(&reply, 0, sizeof(reply));
+	int r = hw_redis_cmd(ar->rc, argc, argv, lens, &reply);
+	if (r != 0 || reply.type == HW_RESP_ERROR) {
+		hw_resp_value_free(&reply);
+		return -1;
+	}
+	size_t pos = 0;
+	int jrc = resp_to_json(&reply, out_json, &pos, out_cap, 0);
+	hw_resp_value_free(&reply);
+	if (jrc != 0 || pos >= out_cap) return -1;
+	out_json[pos] = '\0';
+	if (out_len) *out_len = pos;
+	return 0;
+}
+
 static void ar_destroy(void *impl) {
 	app_redis_impl *ar = impl;
 	if (!ar) return;
@@ -162,6 +260,7 @@ static const hw_app_redis_ops K_APP_REDIS_OPS = {
     .subscribe = NULL,
     .unsubscribe = NULL,
     .destroy = ar_destroy,
+    .cmd_json = ar_cmd_json,
 };
 
 hw_app_redis *hw_app_redis_adapter_new(const char *url) {
@@ -297,20 +396,14 @@ static void pg_release(app_pg_impl *pg, pg_conn_opaque *c) {
 	pg->finish(c);
 }
 
-static int ap_exec_params(void *impl, const char *sql, int nparams, const char *const *params, hw_app_pg_result *out) {
-	app_pg_impl *pg = impl;
-	if (!pg || !sql || !out) return -1;
+static int ap_exec_params_on_conn(app_pg_impl *pg, pg_conn_opaque *c, const char *sql, int nparams,
+                                  const char *const *params, hw_app_pg_result *out) {
+	if (!pg || !c || !sql || !out) return -1;
 	memset(out, 0, sizeof(*out));
-	pg_conn_opaque *c = pg_acquire(pg);
-	if (!c) {
-		snprintf(out->err, sizeof(out->err), "postgres pool exhausted or connect failed");
-		return -1;
-	}
 	pg_res_opaque *res = pg->exec_params(c, sql, nparams, NULL, params, NULL, NULL, 0);
 	if (!res) {
 		const char *em = pg->error_msg(c);
 		snprintf(out->err, sizeof(out->err), "%s", em ? em : "PQexecParams failed");
-		pg_release(pg, c);
 		return -1;
 	}
 	int st = pg->result_status(res);
@@ -318,7 +411,6 @@ static int ap_exec_params(void *impl, const char *sql, int nparams, const char *
 		const char *em = pg->error_msg(c);
 		snprintf(out->err, sizeof(out->err), "%s", em ? em : "postgres query failed");
 		pg->clear(res);
-		pg_release(pg, c);
 		return -1;
 	}
 	int nrows = pg->ntuples(res);
@@ -327,7 +419,6 @@ static int ap_exec_params(void *impl, const char *sql, int nparams, const char *
 		out->rows = calloc((size_t)nrows, sizeof(*out->rows));
 		if (!out->rows) {
 			pg->clear(res);
-			pg_release(pg, c);
 			return -1;
 		}
 		out->row_count = (size_t)nrows;
@@ -350,8 +441,34 @@ static int ap_exec_params(void *impl, const char *sql, int nparams, const char *
 		}
 	}
 	pg->clear(res);
-	pg_release(pg, c);
 	return 0;
+}
+
+static void *ap_acquire_conn(void *impl) {
+	return pg_acquire((app_pg_impl *)impl);
+}
+
+static int ap_exec_params_conn(void *impl, void *conn, const char *sql, int nparams, const char *const *params,
+                               hw_app_pg_result *out) {
+	return ap_exec_params_on_conn((app_pg_impl *)impl, (pg_conn_opaque *)conn, sql, nparams, params, out);
+}
+
+static void ap_release_conn(void *impl, void *conn) {
+	pg_release((app_pg_impl *)impl, (pg_conn_opaque *)conn);
+}
+
+static int ap_exec_params(void *impl, const char *sql, int nparams, const char *const *params, hw_app_pg_result *out) {
+	app_pg_impl *pg = impl;
+	if (!pg || !sql || !out) return -1;
+	memset(out, 0, sizeof(*out));
+	pg_conn_opaque *c = pg_acquire(pg);
+	if (!c) {
+		snprintf(out->err, sizeof(out->err), "postgres pool exhausted or connect failed");
+		return -1;
+	}
+	int rc = ap_exec_params_on_conn(pg, c, sql, nparams, params, out);
+	pg_release(pg, c);
+	return rc;
 }
 
 static void ap_stats(void *impl, size_t *active_out, size_t *idle_out, size_t *max_out) {
@@ -382,6 +499,9 @@ static const hw_app_pg_ops K_APP_PG_OPS = {
     .exec_params = ap_exec_params,
     .stats = ap_stats,
     .destroy = ap_destroy,
+    .acquire_conn = ap_acquire_conn,
+    .exec_params_conn = ap_exec_params_conn,
+    .release_conn = ap_release_conn,
 };
 
 hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {

@@ -143,6 +143,111 @@ int hw_knet_bridge_unregister(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_kn
 	return 0;
 }
 
+#define HW_KNET_MAX_CONN_TX 4096
+
+typedef struct hw_knet_conn_tx_slot {
+	uint64_t conn_id;
+	hw_knet_conn_tx_fn fn;
+	void *ud;
+	int in_flight;
+	int closing;
+} hw_knet_conn_tx_slot;
+
+static pthread_once_t g_knet_once = PTHREAD_ONCE_INIT;
+static hw_knet_bridge g_knet_global;
+static pthread_mutex_t g_knet_tx_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_knet_tx_cv = PTHREAD_COND_INITIALIZER;
+static hw_knet_conn_tx_slot g_knet_tx[HW_KNET_MAX_CONN_TX];
+static size_t g_knet_tx_count = 0;
+
+static void init_global_knet_bridge(void) {
+	hw_knet_bridge_init(&g_knet_global);
+}
+
+hw_knet_bridge *hw_knet_bridge_global(void) {
+	pthread_once(&g_knet_once, init_global_knet_bridge);
+	return &g_knet_global;
+}
+
+int hw_knet_bridge_bind_conn_tx(uint64_t conn_id, hw_knet_conn_tx_fn tx_fn, void *ud) {
+	if (conn_id == 0 || !tx_fn) return -1;
+	pthread_mutex_lock(&g_knet_tx_mu);
+	for (size_t i = 0; i < g_knet_tx_count; i++) {
+		if (g_knet_tx[i].conn_id == conn_id && !g_knet_tx[i].closing) {
+			g_knet_tx[i].fn = tx_fn;
+			g_knet_tx[i].ud = ud;
+			pthread_mutex_unlock(&g_knet_tx_mu);
+			return 0;
+		}
+	}
+	if (g_knet_tx_count >= HW_KNET_MAX_CONN_TX) {
+		pthread_mutex_unlock(&g_knet_tx_mu);
+		return -1;
+	}
+	hw_knet_conn_tx_slot *sl = &g_knet_tx[g_knet_tx_count++];
+	sl->conn_id = conn_id;
+	sl->fn = tx_fn;
+	sl->ud = ud;
+	sl->in_flight = 0;
+	sl->closing = 0;
+	pthread_mutex_unlock(&g_knet_tx_mu);
+	return 0;
+}
+
+void hw_knet_bridge_unbind_conn_tx(uint64_t conn_id) {
+	if (conn_id == 0) return;
+	pthread_mutex_lock(&g_knet_tx_mu);
+	for (size_t i = 0; i < g_knet_tx_count; i++) {
+		if (g_knet_tx[i].conn_id == conn_id) {
+			g_knet_tx[i].closing = 1;
+			// Wait for any in-flight send_to_conn callback to finish before caller frees ud (zero UAF).
+			while (g_knet_tx[i].in_flight > 0) {
+				pthread_cond_wait(&g_knet_tx_cv, &g_knet_tx_mu);
+				// Re-find slot index in case another unbind compacted the array while waiting.
+				for (i = 0; i < g_knet_tx_count; i++) {
+					if (g_knet_tx[i].conn_id == conn_id) break;
+				}
+				if (i >= g_knet_tx_count) {
+					pthread_mutex_unlock(&g_knet_tx_mu);
+					return;
+				}
+			}
+			g_knet_tx[i] = g_knet_tx[g_knet_tx_count - 1];
+			g_knet_tx_count--;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_knet_tx_mu);
+}
+
+int hw_knet_bridge_send_to_conn(uint64_t conn_id, uint32_t stream_id, const uint8_t *data, size_t len) {
+	if (conn_id == 0 || !data || len == 0) return -1;
+	hw_knet_conn_tx_fn fn = NULL;
+	void *ud = NULL;
+	pthread_mutex_lock(&g_knet_tx_mu);
+	for (size_t i = 0; i < g_knet_tx_count; i++) {
+		if (g_knet_tx[i].conn_id == conn_id && !g_knet_tx[i].closing) {
+			fn = g_knet_tx[i].fn;
+			ud = g_knet_tx[i].ud;
+			g_knet_tx[i].in_flight++;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_knet_tx_mu);
+	if (!fn) return -1;
+	int rc = fn(conn_id, stream_id, data, len, ud);
+	pthread_mutex_lock(&g_knet_tx_mu);
+	for (size_t i = 0; i < g_knet_tx_count; i++) {
+		if (g_knet_tx[i].conn_id == conn_id) {
+			if (g_knet_tx[i].in_flight > 0) g_knet_tx[i].in_flight--;
+			if (g_knet_tx[i].closing && g_knet_tx[i].in_flight == 0) pthread_cond_broadcast(&g_knet_tx_cv);
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_knet_tx_mu);
+	return rc;
+}
+
 int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream_id, uint16_t target_port,
                             const char *client_ip, const uint8_t *data, size_t len) {
 	if (!b || !data || target_port == 0) return 0;
@@ -163,6 +268,22 @@ int hw_knet_bridge_dispatch(hw_knet_bridge *b, uint64_t conn_id, uint32_t stream
 		}
 	}
 	pthread_mutex_unlock(&b->mu);
+
+	// Fall back to process-wide global bridge (e.g. libkrunknative_hw.so) after b's port allowlist passed.
+	if (!fn) {
+		hw_knet_bridge *gb = hw_knet_bridge_global();
+		if (gb != b) {
+			pthread_mutex_lock(&gb->mu);
+			for (size_t i = 0; i < gb->handler_count; i++) {
+				if (target_port >= gb->handlers[i].lo && target_port <= gb->handlers[i].hi) {
+					fn = gb->handlers[i].fn;
+					ud = gb->handlers[i].ud;
+					break;
+				}
+			}
+			pthread_mutex_unlock(&gb->mu);
+		}
+	}
 
 	if (!fn) return 0;
 

@@ -12,6 +12,7 @@
 #include "app_pools.h"
 #include "dev_hmr.h"
 #include "git_sync.h"
+#include "js_host.h"
 #include "nextjs.h"
 #include "worktree_watch.h"
 
@@ -575,6 +576,7 @@ void hw_site_table_unref(hw_site_table *t) {
 			if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
 			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
 		}
+		if (t->js_host) hw_js_host_free(t->js_host);
 		if (t->shared_redis) hw_app_redis_adapter_free(t->shared_redis);
 		if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
 		free(t->sites);

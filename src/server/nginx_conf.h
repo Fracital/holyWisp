@@ -265,6 +265,7 @@ typedef struct hw_nginx_server {
 	char cors_origin[128];
 	int safari_compat;
 	int reviq;
+	char js_runtime[256];
 	unsigned lua_hooks;
 } hw_nginx_server;
 

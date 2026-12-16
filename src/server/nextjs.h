@@ -62,6 +62,9 @@ hw_nextjs_app *hw_nextjs_new_with_runtime(const char *site_root, const hw_js_run
 
 void hw_nextjs_free(hw_nextjs_app *app);
 
+// Attach holyWisp's C11 host services vtable (fetch, Redis, PG, crypto, KrunkNative RPC) to the runtime.
+void hw_nextjs_set_host(hw_nextjs_app *app, const hw_js_host_v1 *host);
+
 // Attach an HMR hub so atomic reloads broadcast full-site / module invalidation events.
 void hw_nextjs_attach_hmr(hw_nextjs_app *app, struct hw_dev_hmr *hmr, const char *site_name);
 

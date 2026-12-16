@@ -74,6 +74,19 @@ int hw_knet_bridge_allow_range(hw_knet_bridge *b, uint16_t lo, uint16_t hi);
 // Check whether `port` is in the bridge's allowlist. Returns 1 if allowed, 0 otherwise.
 int hw_knet_bridge_port_allowed(hw_knet_bridge *b, uint16_t port);
 
+// Process-wide global bridge for dlopen()-loaded modules (e.g. libkrunknative_hw.so).
+// Any handler registered here receives 0-copy datagrams from all /knet/ WebTransport and WS
+// sessions whose per-route port allowlist permits target_port.
+hw_knet_bridge *hw_knet_bridge_global(void);
+
+// Optional server->client TX hook registered by active /knet/ transports (WT/WS) per conn_id.
+typedef int (*hw_knet_conn_tx_fn)(uint64_t conn_id, uint32_t stream_id, const uint8_t *data, size_t len, void *ud);
+int hw_knet_bridge_bind_conn_tx(uint64_t conn_id, hw_knet_conn_tx_fn tx_fn, void *ud);
+void hw_knet_bridge_unbind_conn_tx(uint64_t conn_id);
+
+// Push a server->client datagram back to an active /knet/ conn_id (0 on success, -1 if gone).
+int hw_knet_bridge_send_to_conn(uint64_t conn_id, uint32_t stream_id, const uint8_t *data, size_t len);
+
 // Register a local UDP callback for ports in [lo, hi] (use lo=1, hi=65535 for catch-all).
 // Returns 0 on success, -1 if full or invalid.
 int hw_knet_bridge_register(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_knet_local_udp_fn fn, void *ud);
