@@ -350,6 +350,18 @@ static void test_vault_full_lifecycle_and_idor(void) {
 	// Clean up WS peer & destroy
 	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
 	CHECK_EQ(mod->on_ws(st, &wconn, &f_close), 1);
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/prelogin/password", NULL, NULL, "application/json",
+	                   "{\"email\":\"newuser@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"kdfIterations\":600000") != NULL, "prelogin/password returns kdf");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/devices/knowndevice", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strcmp((const char *)resp.body, "false") == 0, "knowndevice returns false");
+	hw_app_http_resp_free(&resp);
+
 	mod->destroy(st);
 
 	// Remove temp dir files
@@ -411,6 +423,18 @@ static void test_vault_web_ui_css_and_2step_registration(void) {
 	CHECK(strstr((const char *)resp.body, "captchaBypassToken") != NULL, "register finish returns ok json");
 	hw_app_http_resp_free(&resp);
 
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/prelogin/password", NULL, NULL, "application/json",
+	                   "{\"email\":\"newuser@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"kdfIterations\":600000") != NULL, "prelogin/password returns kdf");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/devices/knowndevice", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strcmp((const char *)resp.body, "false") == 0, "knowndevice returns false");
+	hw_app_http_resp_free(&resp);
+
 	mod->destroy(st);
 
 	// 2. no_register mode (v.eli.gift default)
@@ -436,6 +460,18 @@ static void test_vault_web_ui_css_and_2step_registration(void) {
 	                   "application/json", "{\"email\":\"blocked@example.com\"}", &resp),
 	         1);
 	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "POST", "/identity/accounts/prelogin/password", NULL, NULL, "application/json",
+	                   "{\"email\":\"newuser@example.com\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"kdfIterations\":600000") != NULL, "prelogin/password returns kdf");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http(mod, st, "GET", "/api/devices/knowndevice", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strcmp((const char *)resp.body, "false") == 0, "knowndevice returns false");
 	hw_app_http_resp_free(&resp);
 
 	mod->destroy(st);

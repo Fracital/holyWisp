@@ -5,6 +5,8 @@
  * MessagePack push notifications, and wires vault_db / vault_auth / vault_api into holyWisp's
  * first-party app module ABI.
  */
+#include "holywisp/log.h"
+
 #include "vault_internal.h"
 
 #include <ctype.h>
@@ -482,6 +484,7 @@ static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		return r;
 	}
 
+	hw_log(HW_LOG_WARN, "vault: unhandled %s %s", req->method, req->path);
 	return 0;
 }
 

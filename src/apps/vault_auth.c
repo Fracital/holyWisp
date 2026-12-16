@@ -1898,6 +1898,31 @@ static int handle_device_token_noop(vault_state *st, const hw_app_http_req *req,
 	return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 }
 
+static int handle_device_obj(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, const char *dev_id) {
+	vault_claims claims;
+	if (vault_jwt_verify_request(st, req, &claims) != 0) {
+		vault_resp_err(resp, 401, "Unauthorized");
+		return 1;
+	}
+	char now_sql[32], now_iso[40];
+	vault_now_sqlite(now_sql);
+	vault_sqlite_to_iso8601(now_sql, now_iso);
+	const char *id = (dev_id && *dev_id) ? dev_id : claims.device_uuid;
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append_u8(&b, '{') != 0 || vault_json_kv_str(&b, "id", id, 0) != 0 ||
+	    vault_json_kv_str(&b, "identifier", id, 1) != 0 || vault_json_kv_str(&b, "name", "Device", 1) != 0 ||
+	    vault_json_kv_int(&b, "type", 0, 1) != 0 || vault_json_kv_str(&b, "creationDate", now_iso, 1) != 0 ||
+	    buf_puts(&b, ",\"encryptedUserKey\":null,\"encryptedPublicKey\":null,\"encryptedPrivateKey\":null") != 0 ||
+	    vault_json_kv_str(&b, "object", "device", 1) != 0 || hw_buf_append_u8(&b, '}') != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return rc == 0 ? 1 : -1;
+}
+
 static int handle_now(hw_app_http_resp *resp) {
 	char now_sql[32];
 	char now_iso[40];
@@ -1928,20 +1953,43 @@ int vault_handle_auth_http(vault_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (strcmp(m, "GET") == 0 &&
 	    (strcmp(p, "/api/auth-requests/pending") == 0 || strcmp(p, "/api/auth-requests") == 0 ||
-	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/devices") == 0)) {
+	     strcmp(p, "/api/webauthn") == 0 || strcmp(p, "/api/devices") == 0 || strcmp(p, "/api/tasks") == 0)) {
 		return handle_empty_auth_list(st, req, resp);
 	}
 	if (strcmp(m, "GET") == 0 && strcmp(p, "/api/settings/domains") == 0) {
 		return handle_settings_domains(st, req, resp);
 	}
+	if (strcmp(m, "GET") == 0 && strncmp(p, "/api/devices/identifier/", 24) == 0) {
+		return handle_device_obj(st, req, resp, p + 24);
+	}
 	if ((strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) && strncmp(p, "/api/devices/identifier/", 24) == 0) {
 		return handle_device_token_noop(st, req, resp);
+	}
+	if (strcmp(m, "PUT") == 0 && strncmp(p, "/api/devices/", 13) == 0) {
+		const char *rest = p + 13;
+		const char *slash = strchr(rest, '/');
+		if (slash && strcmp(slash + 1, "keys") == 0) {
+			char dev_id[64];
+			size_t n = (size_t)(slash - rest);
+			if (n >= sizeof(dev_id)) n = sizeof(dev_id) - 1;
+			memcpy(dev_id, rest, n);
+			dev_id[n] = '\0';
+			return handle_device_obj(st, req, resp, dev_id);
+		}
+	}
+	if (strcmp(m, "POST") == 0 && (strcmp(p, "/api/devices/lost-trust") == 0 ||
+	                               strcmp(p, "/api/devices/untrust") == 0 || strcmp(p, "/api/events/collect") == 0)) {
+		return handle_device_token_noop(st, req, resp);
+	}
+	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/password-hint") == 0) {
+		return vault_resp_json(resp, 200, "", 0) == 0 ? 1 : -1;
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/api/accounts/verify-password") == 0) {
 		return handle_verify_password(st, req, resp);
 	}
 	if (strcmp(m, "POST") == 0 &&
-	    (strcmp(p, "/identity/accounts/prelogin") == 0 || strcmp(p, "/api/accounts/prelogin") == 0)) {
+	    (strcmp(p, "/identity/accounts/prelogin") == 0 || strcmp(p, "/identity/accounts/prelogin/password") == 0 ||
+	     strcmp(p, "/api/accounts/prelogin") == 0 || strcmp(p, "/api/accounts/prelogin/password") == 0)) {
 		return handle_prelogin(st, req, resp);
 	}
 	if (strcmp(m, "POST") == 0 && strcmp(p, "/identity/connect/token") == 0) {
