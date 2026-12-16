@@ -635,6 +635,8 @@ typedef struct hw_conn {
 	// once the client's INFO names 0xE5 back.
 	int thttp_offered;
 	int thttp_negotiated;
+	int pb_offered;
+	int pb_negotiated;
 	int heard;      // a read from the client since the worker's last sweep
 	int stream_cap; // effective max streams (reputation THROTTLE tier lowers it)
 	enum hw_rep_tier tier;
@@ -714,6 +716,7 @@ typedef struct hw_stream {
 	uint8_t ka_list;           // see ka_prev
 	uint8_t thttp_head_seen;   // HW_STREAM_HTTP: REQ_HEAD already processed
 	uint8_t thttp_req_done;    // HW_STREAM_HTTP: request body complete
+	uint8_t pb_submitted;      // HW_STREAM_PAGE_BUNDLE: request submitted to stomp_edge worker pool
 	uint8_t udp_burst;         // UDP: 1 when receiving bursts (use recvmmsg batch), 0 for single-dgram zero-copy recv
 	uint8_t udp_single_streak; // consecutive single-dgram recvmmsg wakes before decaying udp_burst
 	uint8_t edge;              // socket registered with HW_EV_EDGE (EPOLLET)
@@ -749,6 +752,7 @@ typedef struct hw_stream {
 	hw_resolve_req *resolve;
 	hw_timer *connect_timer;
 	hw_thttp_req *thttp_req;
+	void *pb_job;          // HW_STREAM_PAGE_BUNDLE: refcounted async job handle
 	pid_t pid;             // Twisp
 	struct vlan_end *vlan; // a stream between two vLAN members: no socket, its other leg is a stream (vlan.c)
 } hw_stream;

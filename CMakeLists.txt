@@ -223,6 +223,7 @@ add_library(holywisp-server STATIC
   src/server/knet_bridge.c
   src/server/nextjs.c
   src/server/js_host.c
+  src/server/stomp_edge.c
   src/server/worktree_watch.c
   src/server/nginx_conf.c
   src/server/redis_cert.c
@@ -355,6 +356,7 @@ if(HW_BUILD_TESTS)
     hw_test(test_site)
     hw_test(test_nextjs_hmr)
     hw_test(test_js_host)
+    hw_test(test_stomp_edge)
     hw_test(test_worktree_watch)
     hw_test(test_bundler)
     hw_test(test_git_sync_byod)

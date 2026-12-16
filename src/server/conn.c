@@ -27,6 +27,7 @@
 #include "rproxy.h"
 #include "runtime_ctrl.h"
 #include "site.h"
+#include "stomp_edge.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1860,6 +1861,11 @@ static void send_server_info(hw_conn *c) {
 		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_VLAN, meta, sizeof(meta));
 		c->vlan_offered = 1;
 	}
+	if (hw_stomp_edge_is_loaded(hw_stomp_edge_global()) && n + 5 + 2 <= sizeof(pkt)) {
+		uint8_t meta[2] = {HW_PB_EXT_VERSION, HW_PB_FLAG_COMPRESS | HW_PB_FLAG_STREAMING};
+		n += hw_wisp_build_extension(pkt + n, sizeof(pkt) - n, HW_EXT_PAGE_BUNDLE, meta, sizeof(meta));
+		c->pb_offered = 1;
+	}
 	conn_send_packet(c, pkt, n);
 }
 
@@ -3050,6 +3056,7 @@ static void handle_info(hw_conn *c, const hw_wisp_packet *p) {
 	// Upload credit likewise: the client's meta is empty, and the window is the server's.
 	if (c->up_offered && info.has_upload_credit) c->up_window = c->w->server->upload_credit_window;
 	if (c->thttp_offered && info.has_transparent_http) c->thttp_negotiated = 1;
+	if (c->pb_offered && info.has_page_bundle) c->pb_negotiated = 1;
 	// The virtual LAN is paced by both credits in bytes, so it takes all three in the same INFO.
 	if (c->vlan_offered && info.has_vlan && info.vlan_version == HW_VLAN_VERSION && c->credit_window && c->up_window) {
 		vlan_conn_start(c, info.vlan_flags);
@@ -3189,6 +3196,20 @@ static void handle_connect(hw_conn *c, const hw_wisp_packet *p) {
 		}
 		if (!connect_rate_ok(c, p->stream_id)) return;
 		stream_open(c, p->stream_id, HW_STREAM_HTTP, req.host, req.host_len, req.port);
+		return;
+	}
+
+	if (req.stream_type == HW_STREAM_PAGE_BUNDLE) {
+		if (!hw_stomp_edge_is_loaded(hw_stomp_edge_global())) {
+			conn_send_close(c, p->stream_id, HW_CLOSE_BLOCKED);
+			return;
+		}
+		if (!c->is_v2 || !c->pb_negotiated) {
+			conn_send_close(c, p->stream_id, HW_CLOSE_INVALID_INFO);
+			return;
+		}
+		if (!connect_rate_ok(c, p->stream_id)) return;
+		stream_open(c, p->stream_id, HW_STREAM_PAGE_BUNDLE, req.host, req.host_len, req.port);
 		return;
 	}
 

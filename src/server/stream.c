@@ -22,6 +22,7 @@
 #include "internal.h"
 #include "runtime_ctrl.h"
 #include "site.h"
+#include "stomp_edge.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -526,6 +527,158 @@ void stream_keepalive_sweep(hw_worker *w) {
 	w->keepalive_cur = older; // empty now, so it takes the streams that open before the next sweep
 }
 
+// ---- HW_STREAM_PAGE_BUNDLE (0x05): STomp 1-RTT server-side page bundler offload ---------------
+
+typedef struct pb_stream_job {
+	hw_stream *s;
+	hw_loop *loop;
+	_Atomic int cancelled;
+	_Atomic int refs;
+} pb_stream_job;
+
+typedef struct pb_chunk_msg {
+	pb_stream_job *job;
+	uint8_t *data;
+	size_t len;
+	int is_final;
+	int is_done;
+	int rc;
+} pb_chunk_msg;
+
+static void pb_job_ref(pb_stream_job *j) {
+	atomic_fetch_add_explicit(&j->refs, 1, memory_order_relaxed);
+}
+
+static void pb_job_unref(pb_stream_job *j) {
+	if (atomic_fetch_sub_explicit(&j->refs, 1, memory_order_acq_rel) == 1) free(j);
+}
+
+static void pb_cancel_stream(hw_stream *s) {
+	pb_stream_job *j = (pb_stream_job *)s->pb_job;
+	if (!j) return;
+	atomic_store_explicit(&j->cancelled, 1, memory_order_release);
+	j->s = NULL;
+	s->pb_job = NULL;
+	pb_job_unref(j);
+}
+
+static void pb_deliver_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	pb_chunk_msg *m = (pb_chunk_msg *)ud;
+	pb_stream_job *j = m->job;
+	if (!atomic_load_explicit(&j->cancelled, memory_order_acquire) && j->s && j->s->state == STREAM_OPEN) {
+		hw_stream *s = j->s;
+		if (!m->is_done) {
+			if (m->data && m->len > 0) (void)conn_send_data(s->conn, s, m->data, m->len);
+			if (m->is_final && s->state == STREAM_OPEN) {
+				pb_cancel_stream(s);
+				stream_close(s, HW_CLOSE_VOLUNTARY, 1);
+			}
+		} else if (s->state == STREAM_OPEN) {
+			uint8_t reason = m->rc == 0 ? HW_CLOSE_VOLUNTARY : HW_CLOSE_NETWORK_ERROR;
+			pb_cancel_stream(s);
+			stream_close(s, reason, 1);
+		}
+	}
+	free(m->data);
+	free(m);
+	pb_job_unref(j);
+}
+
+static int pb_emit_cb(void *ud, const uint8_t *chunk, size_t len, int is_final) {
+	pb_stream_job *j = (pb_stream_job *)ud;
+	if (atomic_load_explicit(&j->cancelled, memory_order_acquire)) return -1;
+	pb_chunk_msg *m = calloc(1, sizeof(*m));
+	if (!m) return -1;
+	if (chunk && len > 0) {
+		m->data = malloc(len);
+		if (!m->data) {
+			free(m);
+			return -1;
+		}
+		memcpy(m->data, chunk, len);
+		m->len = len;
+	}
+	m->job = j;
+	m->is_final = is_final;
+	pb_job_ref(j);
+	if (hw_loop_post(j->loop, pb_deliver_cb, m) != 0) {
+		free(m->data);
+		free(m);
+		pb_job_unref(j);
+		return -1;
+	}
+	return 0;
+}
+
+static void pb_done_cb(void *ud, int rc, const char *err) {
+	(void)err;
+	pb_stream_job *j = (pb_stream_job *)ud;
+	pb_chunk_msg *m = calloc(1, sizeof(*m));
+	if (m) {
+		m->job = j;
+		m->is_done = 1;
+		m->rc = rc;
+		pb_job_ref(j);
+		if (hw_loop_post(j->loop, pb_deliver_cb, m) != 0) {
+			free(m);
+			pb_job_unref(j);
+		}
+	}
+	pb_job_unref(j); // Drop worker thread's ref.
+}
+
+static int stream_pb_on_data(hw_stream *s, const uint8_t *data, size_t len) {
+	if (s->pb_submitted) return 0;
+	if (hw_buf_avail(&s->out) + len > HW_PB_MAX_REQ_BYTES) {
+		stream_close(s, HW_CLOSE_THROTTLED, 1);
+		return -1;
+	}
+	if (len > 0) {
+		if (hw_buf_append(&s->out, data, len) != 0) {
+			stream_close(s, HW_CLOSE_UNKNOWN, 1);
+			return -1;
+		}
+		conn_queue_add(s->conn, len);
+	}
+	size_t req_len = 0;
+	int ready = hw_stomp_edge_req_complete(hw_buf_head(&s->out), hw_buf_avail(&s->out), &req_len);
+	if (ready < 0) {
+		stream_close(s, HW_CLOSE_INVALID_INFO, 1);
+		return -1;
+	}
+	if (ready == 0) return 0;
+
+	hw_stomp_edge_mgr *mgr = hw_stomp_edge_global();
+	if (!hw_stomp_edge_is_loaded(mgr)) {
+		stream_close(s, HW_CLOSE_BLOCKED, 1);
+		return -1;
+	}
+	pb_stream_job *j = calloc(1, sizeof(*j));
+	if (!j) {
+		stream_close(s, HW_CLOSE_UNKNOWN, 1);
+		return -1;
+	}
+	j->s = s;
+	j->loop = s->conn->w->loop;
+	atomic_init(&j->cancelled, 0);
+	atomic_init(&j->refs, 2); // 1 for stream, 1 for stomp_edge worker thread
+	s->pb_job = j;
+	s->pb_submitted = 1;
+
+	int rc = hw_stomp_edge_submit(mgr, hw_buf_head(&s->out), req_len, s->conn->ip, pb_emit_cb, pb_done_cb, j);
+	size_t avail = hw_buf_avail(&s->out);
+	hw_buf_consume(&s->out, avail);
+	conn_queue_sub(s->conn, avail);
+	if (rc != 0) {
+		pb_cancel_stream(s);
+		pb_job_unref(j); // Drop unsubmitted worker ref
+		stream_close(s, HW_CLOSE_THROTTLED, 1);
+		return -1;
+	}
+	return 0;
+}
+
 void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	hw_conn *c = s->conn;
 	if (s->state == STREAM_CLOSED) return;
@@ -547,6 +700,7 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 		thttp_cancel(s->thttp_req);
 		s->thttp_req = NULL;
 	}
+	if (s->pb_job) pb_cancel_stream(s);
 	if (s->vlan) vlan_stream_gone(s, reason, send_close);
 	if (s->fd >= 0) {
 		hw_worker *w = c->w;
@@ -597,6 +751,7 @@ void stream_pause(hw_stream *s) {
 		if (s->thttp_req) thttp_set_paused(s->thttp_req, 1);
 		return;
 	}
+	if (s->type == HW_STREAM_PAGE_BUNDLE) return;
 	if (!s->read_armed) return;
 	s->read_armed = 0;
 	stream_update_events(s);
@@ -614,6 +769,7 @@ void stream_resume(hw_stream *s) {
 		if (s->thttp_req) thttp_set_paused(s->thttp_req, 0);
 		return;
 	}
+	if (s->type == HW_STREAM_PAGE_BUNDLE) return;
 	if (s->read_armed) return;
 	s->read_armed = 1;
 	stream_update_events(s);
@@ -1453,6 +1609,13 @@ static const hw_internal_route *match_internal_route(const hw_server_config *cfg
 void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port) {
 	hw_server *srv = c->w->server;
 	const hw_server_config *cfg = &srv->cfg;
+	if (type == HW_STREAM_PAGE_BUNDLE) {
+		hw_stream *s = stream_new(c, id, HW_STREAM_PAGE_BUNDLE, "pb", 2, 0);
+		if (!s) return;
+		s->state = STREAM_OPEN;
+		if (c->stream_confirm) conn_send_continue(c, s->id, s->remaining);
+		return;
+	}
 	if (port == 0) {
 		conn_send_close(c, id, HW_CLOSE_INVALID_INFO);
 		return;
@@ -1985,6 +2148,19 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 
 	if (s->type == HW_STREAM_HTTP && s->state == STREAM_OPEN) {
 		if (stream_thttp_on_data(s, data, len) != 0) return;
+		if (s->up_limit) {
+			stream_upload_grant(s);
+			return;
+		}
+		if (final && --s->remaining == 0) {
+			s->remaining = conn_window(c, s);
+			conn_send_continue(c, s->id, s->remaining);
+		}
+		return;
+	}
+
+	if (s->type == HW_STREAM_PAGE_BUNDLE && s->state == STREAM_OPEN) {
+		if (stream_pb_on_data(s, data, len) != 0) return;
 		if (s->up_limit) {
 			stream_upload_grant(s);
 			return;

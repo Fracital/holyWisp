@@ -25,8 +25,9 @@ enum hw_wisp_type {
 enum hw_stream_type {
 	HW_STREAM_TCP = 0x01,
 	HW_STREAM_UDP = 0x02,
-	HW_STREAM_TERM = 0x03, // Twisp: a PTY running the command named in the hostname field
-	HW_STREAM_HTTP = 0x04  // Transparent HTTP/S: structured HTTP over a Wisp v2 stream (ext 0xE5)
+	HW_STREAM_TERM = 0x03,       // Twisp: a PTY running the command named in the hostname field
+	HW_STREAM_HTTP = 0x04,       // Transparent HTTP/S: structured HTTP over a Wisp v2 stream (ext 0xE5)
+	HW_STREAM_PAGE_BUNDLE = 0x05 // STomp server-side 1-RTT page bundle over a Wisp v2 stream (ext 0xE7)
 };
 
 // The longest host a CONNECT for a TCP or UDP stream may name (a DNS name's limit).
@@ -136,12 +137,20 @@ enum hw_wisp_extension {
 	// Virtual LAN (docs/extensions.md). Off unless vlan is on. Server -> client: meta version(u8),
 	// flags(u8), prefix(4, network order), prefix_len(u8). Client -> server: version(u8), flags(u8).
 	// Further bytes are reserved; a meta shorter than its fields is as if the extension were absent.
-	HW_EXT_VLAN = 0xE6
+	HW_EXT_VLAN = 0xE6,
+	// STomp server-side 1-RTT Page Bundle (libstomp_edge.so). Off unless stomp-edge-so is loaded.
+	// Server -> client: meta version(u8)=1, flags(u8) (bit 0: zstd/br compression, bit 1: streaming
+	// entries); further bytes are reserved. Client -> server: meta empty.
+	HW_EXT_PAGE_BUNDLE = 0xE7
 };
 
 #define HW_THTTP_EXT_VERSION    1
 #define HW_THTTP_FLAG_H3        0x01
 #define HW_THTTP_FLAG_STREAMING 0x02
+
+#define HW_PB_EXT_VERSION    1
+#define HW_PB_FLAG_COMPRESS  0x01
+#define HW_PB_FLAG_STREAMING 0x02
 
 typedef struct hw_wisp_packet {
 	uint8_t type;
@@ -190,6 +199,9 @@ typedef struct hw_wisp_info {
 	int has_vlan_prefix;  // ... and (server->client) the prefix, 7 bytes of meta or more
 	uint32_t vlan_prefix; // host byte order
 	uint8_t vlan_prefix_len;
+	int has_page_bundle;       // HW_EXT_PAGE_BUNDLE (0xE7) present
+	uint8_t page_bundle_ver;   // server->client version byte (0 when absent)
+	uint8_t page_bundle_flags; // server->client capability flags (0 when absent)
 } hw_wisp_info;
 
 static inline uint32_t hw_le32(const uint8_t *p) {

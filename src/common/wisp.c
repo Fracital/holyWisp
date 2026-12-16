@@ -112,6 +112,12 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 				out->vlan_prefix_len = meta[6];
 			}
 			break;
+		case HW_EXT_PAGE_BUNDLE:
+			// The client's is empty; the server's starts with version(u8) and flags(u8).
+			out->has_page_bundle = 1;
+			if (meta_len >= 1) out->page_bundle_ver = meta[0];
+			if (meta_len >= 2) out->page_bundle_flags = meta[1];
+			break;
 		default:
 			// Unknown extensions are skipped by design (spec: "ignore extensions you don't know").
 			break;

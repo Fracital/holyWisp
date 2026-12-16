@@ -266,6 +266,7 @@ typedef struct hw_nginx_server {
 	int safari_compat;
 	int reviq;
 	char js_runtime[256];
+	char stomp_edge_so[256];
 	unsigned lua_hooks;
 } hw_nginx_server;
 

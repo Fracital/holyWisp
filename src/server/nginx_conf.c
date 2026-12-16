@@ -16,6 +16,7 @@
 #include "js_host.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
+#include "stomp_edge.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1562,6 +1563,8 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
 			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
+		} else if (strcmp(t.val, "stomp_edge") == 0 && argc >= 1) {
+			copy_str(srv->stomp_edge_so, sizeof(srv->stomp_edge_so), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(loc->root, sizeof(loc->root), args[0]);
 		} else if (strcmp(t.val, "alias") == 0 && argc >= 1) {
@@ -1884,6 +1887,8 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
 			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
+		} else if (strcmp(t.val, "stomp_edge") == 0 && argc >= 1) {
+			copy_str(srv->stomp_edge_so, sizeof(srv->stomp_edge_so), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
 			copy_str(srv->root, sizeof(srv->root), args[0]);
 		} else if (strcmp(t.val, "ssl_certificate") == 0 && argc >= 1) {
@@ -2506,6 +2511,19 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			if (!explicit_spa && site->root[0]) {
 				site->mode_cfg = HW_SITE_AUTO;
 				site->mode = hw_site_detect_mode(site->root);
+			}
+		}
+		if (srv->stomp_edge_so[0]) {
+			hw_stomp_edge_mgr *pb = hw_stomp_edge_global();
+			if (!pb) {
+				pb = hw_stomp_edge_new(st->shared_redis, 4);
+				if (pb) hw_stomp_edge_set_global(pb);
+			}
+			if (pb) {
+				char pb_err[256] = "";
+				if (hw_stomp_edge_load(pb, srv->stomp_edge_so, "{}", pb_err, sizeof(pb_err)) != 0) {
+					HW_WARN("nginx", "stomp_edge load '%s' failed: %s", srv->stomp_edge_so, pb_err);
+				}
 			}
 		}
 		if (srv->js_runtime[0]) copy_str(site->js_runtime, sizeof(site->js_runtime), srv->js_runtime);

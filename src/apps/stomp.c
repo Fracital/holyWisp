@@ -9,6 +9,8 @@
  */
 #include "holywisp/app.h"
 
+#include "../server/stomp_edge.h"
+
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -104,6 +106,32 @@ static void *stomp_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	return st;
 }
 
+typedef struct pb_http_acc_s {
+	uint8_t *buf;
+	size_t len;
+	size_t cap;
+} pb_http_acc_s;
+
+static int pb_http_collect_chunk(void *ud, const uint8_t *chunk, size_t len, int is_final) {
+	(void)is_final;
+	pb_http_acc_s *a = (pb_http_acc_s *)ud;
+	if (!a) return -1;
+	if (!chunk || len == 0) return 0;
+	if (a->len + len > STOMP_MAX_PAYLOAD) return -1;
+	if (a->len + len > a->cap) {
+		size_t ncap = a->cap ? a->cap * 2 : 16384;
+		while (ncap < a->len + len) ncap *= 2;
+		if (ncap > STOMP_MAX_PAYLOAD) ncap = STOMP_MAX_PAYLOAD;
+		uint8_t *nb = realloc(a->buf, ncap);
+		if (!nb) return -1;
+		a->buf = nb;
+		a->cap = ncap;
+	}
+	memcpy(a->buf + a->len, chunk, len);
+	a->len += len;
+	return 0;
+}
+
 static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	stomp_state *st = state;
 	if (!st || !req || !req->path || !resp) return 0;
@@ -120,12 +148,51 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		}
 		pthread_mutex_unlock(&st->mu);
 		int64_t up = now - st->started_sec;
-		char json[256];
+		hw_stomp_edge_mgr *pb_mgr = hw_stomp_edge_global();
+		int pb_on = hw_stomp_edge_is_loaded(pb_mgr);
+		uint64_t pb_gen = hw_stomp_edge_generation(pb_mgr);
+		char json[320];
 		snprintf(json, sizeof(json),
 		         "{\"ok\":true,\"app\":\"stomp\",\"engine\":\"holywisp-c11\",\"held\":%zu,\"uptime\":%lld,"
-		         "\"requests\":%llu}\n",
-		         active, (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests));
+		         "\"requests\":%llu,\"page_bundle\":%s,\"pb_gen\":%llu}\n",
+		         active, (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
+		         pb_on ? "true" : "false", (unsigned long long)pb_gen);
 		hw_app_http_resp_set_json(resp, 200, json);
+		return 1;
+	}
+
+	// Obscured HTTP/3 / H2 / H1.1 Page Bundle POST bridge (same binary wire format as Wisp stream 0x05).
+	if (strcmp(req->path, "/stomp/pb") == 0 || strcmp(req->path, "/_pb") == 0) {
+		atomic_fetch_add(&st->requests, 1);
+		add_hdr(resp, "Cache-Control: no-store");
+		add_hdr(resp, "X-Content-Type-Options: nosniff");
+		if (strcmp(req->method, "POST") != 0) {
+			resp->status = 405;
+			return 1;
+		}
+		hw_stomp_edge_mgr *pb_mgr = hw_stomp_edge_global();
+		if (!hw_stomp_edge_is_loaded(pb_mgr)) {
+			resp->status = 503;
+			return 1;
+		}
+		size_t req_len = 0;
+		if (!req->body || hw_stomp_edge_req_complete(req->body, req->body_len, &req_len) != 1) {
+			resp->status = 400;
+			return 1;
+		}
+		pb_http_acc_s acc = {NULL, 0, 0};
+		char perr[256] = "";
+		int rc = hw_stomp_edge_bundle_sync(pb_mgr, req->body, req_len, req->client_ip, pb_http_collect_chunk, &acc,
+		                                   perr, sizeof(perr));
+		if (rc != 0) {
+			free(acc.buf);
+			resp->status = 502;
+			return 1;
+		}
+		resp->status = 200;
+		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+		if (acc.buf && acc.len > 0) (void)hw_app_http_resp_set_body(resp, acc.buf, acc.len);
+		free(acc.buf);
 		return 1;
 	}
 
@@ -210,6 +277,15 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 	return 0;
 }
 
+static int stomp_on_reload(void *state, char *err, size_t err_cap) {
+	(void)state;
+	hw_stomp_edge_mgr *mgr = hw_stomp_edge_global();
+	if (mgr && hw_stomp_edge_is_loaded(mgr)) {
+		return hw_stomp_edge_reload(mgr, err, err_cap);
+	}
+	return 0;
+}
+
 static void stomp_destroy(void *state) {
 	stomp_state *st = state;
 	if (!st) return;
@@ -221,13 +297,13 @@ static void stomp_destroy(void *state) {
 static const hw_app_module K_STOMP_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "stomp",
-    .default_mounts = {"/stomp/sync-relay", "/stomp/health", "/api/status"},
-    .default_mount_count = 3,
+    .default_mounts = {"/stomp/sync-relay", "/stomp/health", "/api/status", "/stomp/pb", "/_pb"},
+    .default_mount_count = 5,
     .init = stomp_init,
     .on_http = stomp_on_http,
     .on_ws = NULL,
     .allow_domain = NULL,
-    .on_reload = NULL,
+    .on_reload = stomp_on_reload,
     .destroy = stomp_destroy,
 };
 
