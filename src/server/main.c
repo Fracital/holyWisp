@@ -175,6 +175,12 @@ static int handle_subcommand(int argc, char **argv) {
 		}
 		printf("holywisp build: %zu files (%zu hashed), %llu -> %llu bytes (%s)\n", bres.files_processed,
 		       bres.files_hashed, (unsigned long long)bres.bytes_in, (unsigned long long)bres.bytes_out, bo.out_dir);
+		if (bres.bare_specifiers > 0 && !bres.importmap_injected) {
+			fprintf(stderr,
+			        "holywisp build: note: %zu bare npm specifier(s) detected (add importmap.json or see "
+			        "%s/manifest.json)\n",
+			        bres.bare_specifiers, bo.out_dir);
+		}
 		return 0;
 	}
 	if (argc >= 2 && (strcmp(argv[1], "dev") == 0 || strcmp(argv[1], "preview") == 0)) {

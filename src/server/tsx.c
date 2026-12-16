@@ -276,9 +276,54 @@ static void copy_string_or_template(tsx_ctx *c, tsx_sb *out) {
 	}
 }
 
+static size_t prev_skip_ws_and_comments(const char *buf, size_t len) {
+	size_t k = len;
+	for (;;) {
+		while (k > 0 && is_ws(buf[k - 1])) k--;
+		if (k == 0) return 0;
+		if (k >= 2 && buf[k - 2] == '*' && buf[k - 1] == '/') {
+			size_t j = k - 2;
+			while (j >= 2 && !(buf[j - 2] == '/' && buf[j - 1] == '*')) j--;
+			if (j >= 2) {
+				k = j - 2;
+				continue;
+			}
+		}
+		size_t ls = k;
+		while (ls > 0 && buf[ls - 1] != '\n') ls--;
+		size_t comment_pos = k;
+		char in_str = 0;
+		for (size_t p = ls; p < k; p++) {
+			char ch = buf[p];
+			if (in_str) {
+				if (ch == '\\' && p + 1 < k) {
+					p++;
+				} else if (ch == in_str) {
+					in_str = 0;
+				}
+				continue;
+			}
+			if (ch == '\'' || ch == '"' || ch == '`') {
+				in_str = ch;
+			} else if (ch == '/' && p + 1 < k && buf[p + 1] == '/') {
+				comment_pos = p;
+				break;
+			} else if (ch == '/' && p + 1 < k && buf[p + 1] == '*') {
+				p += 2;
+				while (p + 1 < k && !(buf[p] == '*' && buf[p + 1] == '/')) p++;
+				if (p + 1 < k) p++;
+			}
+		}
+		if (comment_pos < k) {
+			k = comment_pos;
+			continue;
+		}
+		return k;
+	}
+}
+
 static int prev_allows_expr(const tsx_sb *out) {
-	size_t k = out->len;
-	while (k > 0 && is_ws(out->data[k - 1])) k--;
+	size_t k = prev_skip_ws_and_comments(out->data, out->len);
 	if (k == 0) return 1;
 	char last = out->data[k - 1];
 	if (last == '(' || last == '[' || last == '{' || last == ',' || last == ';' || last == ':' || last == '=' ||
@@ -495,6 +540,8 @@ static int is_ts_generic_call(const tsx_ctx *c, size_t start) {
 static void skip_ts_type_ex(tsx_ctx *c, int stop_at_brace, int stop_at_eq, int stop_at_arrow) {
 	int paren = 0, brack = 0, angle = 0;
 	int expect_atom = 1;
+	int saw_extends = 0;
+	int cond_depth = 0;
 	while (c->pos < c->len) {
 		size_t before = c->pos;
 		skip_ws_and_comments(c, NULL);
@@ -520,16 +567,43 @@ static void skip_ts_type_ex(tsx_ctx *c, int stop_at_brace, int stop_at_eq, int s
 				expect_atom = 1;
 				continue;
 			}
+			// Conditional type `?` / `:` at depth 0 only applies after `extends`
+			if (ch == '?') {
+				if (!expect_atom && saw_extends > 0) {
+					saw_extends--;
+					cond_depth++;
+					c->pos++;
+					expect_atom = 1;
+					continue;
+				}
+				c->pos = before;
+				break;
+			}
+			if (ch == ':') {
+				if (!expect_atom && cond_depth > 0) {
+					cond_depth--;
+					c->pos++;
+					expect_atom = 1;
+					continue;
+				}
+				c->pos = before;
+				break;
+			}
 			// If we already parsed a type atom and see a non-continuation token, stop.
-			if (!expect_atom && ch != '|' && ch != '&' && ch != '.' && ch != '[' && ch != '<' && ch != '?' &&
-			    ch != ':') {
+			if (!expect_atom && ch != '|' && ch != '&' && ch != '.' && ch != '[' && ch != '<') {
 				if (is_ident_start(ch)) {
 					size_t s = c->pos;
 					size_t e = s;
 					while (e < c->len && is_ident_cont(c->src[e])) e++;
-					// `is`, `extends`, `keyof`, `typeof`, `infer`, `readonly`, `asserts`, `as`, `satisfies`
-					if (tok_eq(c->src + s, e - s, "is") || tok_eq(c->src + s, e - s, "extends")) {
+					// `is`, `extends`
+					if (tok_eq(c->src + s, e - s, "is")) {
 						c->pos = e;
+						expect_atom = 1;
+						continue;
+					}
+					if (tok_eq(c->src + s, e - s, "extends")) {
+						c->pos = e;
+						saw_extends++;
 						expect_atom = 1;
 						continue;
 					}
@@ -604,7 +678,8 @@ static void skip_ts_type_ex(tsx_ctx *c, int stop_at_brace, int stop_at_eq, int s
 			size_t n = c->pos - s;
 			if (tok_eq(c->src + s, n, "keyof") || tok_eq(c->src + s, n, "typeof") ||
 			    tok_eq(c->src + s, n, "readonly") || tok_eq(c->src + s, n, "infer") ||
-			    tok_eq(c->src + s, n, "unique") || tok_eq(c->src + s, n, "asserts")) {
+			    tok_eq(c->src + s, n, "unique") || tok_eq(c->src + s, n, "asserts") || tok_eq(c->src + s, n, "new") ||
+			    tok_eq(c->src + s, n, "abstract") || tok_eq(c->src + s, n, "import")) {
 				expect_atom = 1;
 			} else {
 				expect_atom = 0;
@@ -630,7 +705,12 @@ static void skip_ts_type(tsx_ctx *c, int stop_at_brace, int stop_at_eq) {
 
 static void handle_import(tsx_ctx *c, tsx_sb *out, size_t kw_start) {
 	size_t p = peek_ws(c, c->pos);
-	// `import type ...` -> strip entire import statement
+	// Dynamic `import(...)` or `import.meta`: not an import declaration.
+	if (p < c->len && (c->src[p] == '(' || c->src[p] == '.')) {
+		sb_append(out, c->src + kw_start, c->pos - kw_start);
+		return;
+	}
+	// `import type ...` -> strip entire import statement (including multiline `{ ... } from '...'`)
 	if (c->is_ts && p < c->len && is_ident_start(c->src[p])) {
 		size_t e = p;
 		while (e < c->len && is_ident_cont(c->src[e])) e++;
@@ -642,12 +722,25 @@ static void handle_import(tsx_ctx *c, tsx_sb *out, size_t kw_start) {
 				size_t e2 = after;
 				while (e2 < c->len && is_ident_cont(c->src[e2])) e2++;
 				if (!tok_eq(c->src + after, e2 - after, "from")) {
-					while (c->pos < c->len && c->src[c->pos] != ';' && c->src[c->pos] != '\n') {
+					c->pos = after;
+					if (c->src[c->pos] == '{') {
+						skip_balanced(c, '{', '}');
+						skip_ws_and_comments(c, NULL);
+					}
+					while (c->pos < c->len && c->src[c->pos] != ';') {
+						if (c->src[c->pos] == '{') {
+							skip_balanced(c, '{', '}');
+							continue;
+						}
 						if (c->src[c->pos] == '\'' || c->src[c->pos] == '"') {
 							copy_string_or_template(c, NULL);
-						} else {
-							c->pos++;
+							// Module specifier string ends the import statement
+							size_t semi = peek_ws(c, c->pos);
+							if (semi < c->len && c->src[semi] == ';') c->pos = semi + 1;
+							return;
 						}
+						if (c->src[c->pos] == '\n') c->line++;
+						c->pos++;
 					}
 					if (c->pos < c->len && c->src[c->pos] == ';') c->pos++;
 					return;
@@ -1076,6 +1169,10 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 		}
 		memcpy(tag, c->src + ts, tag_len);
 		tag[tag_len] = '\0';
+		// Strip TypeScript generic type arguments on JSX elements: `<Select<V> ... />`
+		if (c->is_ts && c->pos < c->len && c->src[c->pos] == '<') {
+			(void)try_skip_angle_type(c);
+		}
 	}
 
 	tsx_sb props;
@@ -1450,8 +1547,26 @@ static void transform_param_list_ex(tsx_ctx *c, tsx_sb *out, int is_ctor, int is
 					copy_string_or_template(c, out);
 					continue;
 				}
+				if (dch == '<' && c->is_ts && !prev_allows_expr(out) && is_ts_generic_call(c, c->pos)) {
+					(void)try_skip_angle_type(c);
+					continue;
+				}
 				if (dch == '<' && is_jsx_tag_start(c, c->pos) && prev_allows_expr(out)) {
 					parse_jsx_element(c, out);
+					continue;
+				}
+				if (c->is_ts && is_ident_start(dch)) {
+					size_t ds = c->pos;
+					size_t de = ds;
+					while (de < c->len && is_ident_cont(c->src[de])) de++;
+					if ((tok_eq(c->src + ds, de - ds, "as") || tok_eq(c->src + ds, de - ds, "satisfies")) &&
+					    !prev_allows_expr(out)) {
+						c->pos = de;
+						skip_ts_type_ex(c, 1, 1, 0);
+						continue;
+					}
+					sb_append(out, c->src + ds, de - ds);
+					c->pos = de;
 					continue;
 				}
 				sb_putc(out, c->src[c->pos++]);
@@ -1488,7 +1603,10 @@ static void transform_param_list(tsx_ctx *c, tsx_sb *out, int is_ctor) {
 static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_depth_stop) {
 	int nested = 0;
 	int ternary_depth = 0;
-	int in_class_body = 0;
+	int brace_depth = 0;
+	int expect_class_brace = 0;
+	int class_depths[32];
+	int class_depth_top = 0;
 
 	while (c->pos < c->len && !c->failed) {
 		char ch = c->src[c->pos];
@@ -1578,12 +1696,19 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 
 		// Track ternary `?` so `a ? b : c` is never confused with a TS type annotation `:`
 		if (ch == '?') {
+			// Nullish coalescing `??` / `??=` must consume both `?` so the second `?` does not bump ternary_depth
+			if (c->pos + 1 < c->len && c->src[c->pos + 1] == '?') {
+				if (out) sb_puts(out, "??");
+				c->pos += 2;
+				continue;
+			}
+			int at_class_member = (class_depth_top > 0 && brace_depth == class_depths[class_depth_top - 1]);
 			// Optional parameter/property `foo?: Type`
 			if (c->is_ts && out && !prev_allows_expr(out)) {
 				size_t nxt = peek_ws(c, c->pos + 1);
 				if (nxt < c->len && c->src[nxt] == ':') {
 					// Only strip `?:` if it's a class field or parameter (not `a?.b` or `a ? b : c`)
-					if (in_class_body) {
+					if (at_class_member) {
 						c->pos = nxt + 1;
 						skip_ts_type(c, 0, 1);
 						continue;
@@ -1609,6 +1734,11 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 		if (ch == '{') {
 			if (out) sb_putc(out, ch);
 			c->pos++;
+			brace_depth++;
+			if (expect_class_brace) {
+				expect_class_brace = 0;
+				if (class_depth_top < 32) class_depths[class_depth_top++] = brace_depth;
+			}
 			if (c->ctor_prop_count > 0 && out) {
 				sb_putc(out, ' ');
 				for (int i = 0; i < c->ctor_prop_count; i++) {
@@ -1625,7 +1755,8 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 		}
 		if (ch == '}') {
 			if (stop_ch == '}' && nested > 0) nested--;
-			if (in_class_body > 0) in_class_body--;
+			if (class_depth_top > 0 && brace_depth == class_depths[class_depth_top - 1]) class_depth_top--;
+			if (brace_depth > 0) brace_depth--;
 			if (out) sb_putc(out, ch);
 			c->pos++;
 			continue;
@@ -1676,13 +1807,14 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 
 		// TypeScript `:` on class fields (`count: number = 0;`)
 		if (ch == ':') {
+			int at_class_member = (class_depth_top > 0 && brace_depth == class_depths[class_depth_top - 1]);
 			if (ternary_depth > 0) {
 				ternary_depth--;
 				if (out) sb_putc(out, ch);
 				c->pos++;
 				continue;
 			}
-			if (c->is_ts && in_class_body > 0 && out && !prev_allows_expr(out)) {
+			if (c->is_ts && at_class_member && out && !prev_allows_expr(out)) {
 				c->pos++;
 				skip_ts_type(c, 0, 1);
 				continue;
@@ -1711,14 +1843,14 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 				continue;
 			}
 
-			// TypeScript `as Type` / `satisfies Type`
+			// TypeScript `as Type` / `satisfies Type` (not property access `obj.as`)
 			if (c->is_ts && (tok_eq(kw, klen, "as") || tok_eq(kw, klen, "satisfies")) && out &&
-			    !prev_allows_expr(out)) {
+			    !(ks > 0 && c->src[ks - 1] == '.') && !prev_allows_expr(out)) {
 				size_t nxt = peek_ws(c, c->pos);
-				if (nxt < c->len &&
-				    (is_ident_start(c->src[nxt]) || c->src[nxt] == '{' || c->src[nxt] == '[' || c->src[nxt] == '(' ||
-				     c->src[nxt] == '\'' || c->src[nxt] == '"' || c->src[nxt] == '`')) {
-					skip_ts_type(c, 1, 1);
+				if (nxt < c->len && (is_ident_start(c->src[nxt]) || c->src[nxt] == '{' || c->src[nxt] == '[' ||
+				                     c->src[nxt] == '(' || c->src[nxt] == '\'' || c->src[nxt] == '"' ||
+				                     c->src[nxt] == '`' || c->src[nxt] == '|' || c->src[nxt] == '&')) {
+					skip_ts_type_ex(c, 1, 1, 0);
 					continue;
 				}
 			}
@@ -1741,7 +1873,8 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 							if (c->src[k - 1] == '\n') saw_nl = 1;
 							k--;
 						}
-						if (saw_nl && (k == 0 || c->src[k - 1] != '.')) at_stmt_start = 1;
+						size_t k2 = prev_skip_ws_and_comments(c->src, ks);
+						if (saw_nl && (k2 == 0 || c->src[k2 - 1] != '.')) at_stmt_start = 1;
 					}
 					if (at_stmt_start) {
 						size_t e = nxt;
@@ -1755,21 +1888,41 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 						while (c->pos < c->len && c->src[c->pos] != '{') c->pos++;
 						if (c->pos < c->len) skip_balanced(c, '{', '}');
 					} else if (tok_eq(kw, klen, "declare")) {
-						while (c->pos < c->len && c->src[c->pos] != ';' && c->src[c->pos] != '{') {
-							if (c->src[c->pos] == '\n') c->line++;
-							c->pos++;
-						}
-						if (c->pos < c->len && c->src[c->pos] == '{') {
-							skip_balanced(c, '{', '}');
-						} else if (c->pos < c->len && c->src[c->pos] == ';') {
-							c->pos++;
+						skip_ws_and_comments(c, NULL);
+						size_t dk = c->pos;
+						while (c->pos < c->len && is_ident_cont(c->src[c->pos])) c->pos++;
+						size_t dkl = c->pos - dk;
+						if (tok_eq(c->src + dk, dkl, "const") || tok_eq(c->src + dk, dkl, "let") ||
+						    tok_eq(c->src + dk, dkl, "var")) {
+							skip_ws_and_comments(c, NULL);
+							while (c->pos < c->len && is_ident_cont(c->src[c->pos])) c->pos++;
+							size_t col = peek_ws(c, c->pos);
+							if (col < c->len && c->src[col] == ':') {
+								c->pos = col + 1;
+								skip_ts_type_ex(c, 0, 0, 0);
+							}
+							if (c->pos < c->len && c->src[c->pos] == ';') c->pos++;
+						} else {
+							while (c->pos < c->len && c->src[c->pos] != ';' && c->src[c->pos] != '{') {
+								if (c->src[c->pos] == '\n') c->line++;
+								c->pos++;
+							}
+							if (c->pos < c->len && c->src[c->pos] == '{') {
+								skip_balanced(c, '{', '}');
+							} else if (c->pos < c->len && c->src[c->pos] == ';') {
+								c->pos++;
+							}
 						}
 					} else {
-						// `type Foo<T> = ...;`
+						// `type Foo<T = Default> = ...;`
+						skip_ws_and_comments(c, NULL);
+						while (c->pos < c->len && is_ident_cont(c->src[c->pos])) c->pos++;
+						skip_ws_and_comments(c, NULL);
+						if (c->pos < c->len && c->src[c->pos] == '<') (void)try_skip_angle_type(c);
 						while (c->pos < c->len && c->src[c->pos] != '=') c->pos++;
 						if (c->pos < c->len) {
 							c->pos++;
-							skip_ts_type(c, 0, 0);
+							skip_ts_type_ex(c, 0, 0, 0);
 							if (c->pos < c->len && c->src[c->pos] == ';') c->pos++;
 						}
 					}
@@ -1801,12 +1954,16 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 						if (c->pos < c->len && c->src[c->pos] == ';') c->pos++;
 						continue;
 					}
-					// `export type Foo = ...;`
+					// `export type Foo<T = Default> = ...;`
 					c->pos = e;
+					skip_ws_and_comments(c, NULL);
+					while (c->pos < c->len && is_ident_cont(c->src[c->pos])) c->pos++;
+					skip_ws_and_comments(c, NULL);
+					if (c->pos < c->len && c->src[c->pos] == '<') (void)try_skip_angle_type(c);
 					while (c->pos < c->len && c->src[c->pos] != '=') c->pos++;
 					if (c->pos < c->len) {
 						c->pos++;
-						skip_ts_type(c, 0, 0);
+						skip_ts_type_ex(c, 0, 0, 0);
 						if (c->pos < c->len && c->src[c->pos] == ';') c->pos++;
 					}
 					continue;
@@ -1866,15 +2023,19 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 			if (c->is_ts &&
 			    (tok_eq(kw, klen, "public") || tok_eq(kw, klen, "private") || tok_eq(kw, klen, "protected") ||
 			     tok_eq(kw, klen, "readonly") || tok_eq(kw, klen, "override") || tok_eq(kw, klen, "abstract"))) {
+				int at_class_member = (class_depth_top > 0 && brace_depth == class_depths[class_depth_top - 1]);
 				size_t nxt = peek_ws(c, c->pos);
 				if (nxt < c->len && (is_ident_start(c->src[nxt]) || c->src[nxt] == '[')) {
-					if (in_class_body > 0 || tok_eq(kw, klen, "abstract")) continue;
+					if (at_class_member || tok_eq(kw, klen, "abstract")) continue;
 				}
 			}
 
 			// `function foo<T>(a: A): R`
 			if (tok_eq(kw, klen, "function")) {
+				size_t fnxt = peek_ws(c, c->pos);
+				int is_fn_prop = (ks > 0 && c->src[ks - 1] == '.') || (fnxt < c->len && c->src[fnxt] == ':');
 				if (out) sb_append(out, kw, klen);
+				if (is_fn_prop) continue;
 				skip_ws_and_comments(c, out);
 				if (c->pos < c->len && c->src[c->pos] == '*') {
 					if (out) sb_putc(out, c->src[c->pos++]);
@@ -1948,12 +2109,13 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 						break;
 					}
 				}
-				in_class_body++;
+				expect_class_brace = 1;
 				continue;
 			}
 
 			// Class `constructor(...)` or method `foo<T>(a: A): R {`
-			if (in_class_body > 0 && tok_eq(kw, klen, "constructor")) {
+			if (class_depth_top > 0 && brace_depth == class_depths[class_depth_top - 1] &&
+			    tok_eq(kw, klen, "constructor")) {
 				if (out) sb_append(out, kw, klen);
 				skip_ws_and_comments(c, out);
 				if (c->pos < c->len && c->src[c->pos] == '(' && out) {
@@ -1992,7 +2154,7 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 			if (out) sb_append(out, kw, klen);
 			if (c->is_ts && out && !tok_eq(kw, klen, "if") && !tok_eq(kw, klen, "for") && !tok_eq(kw, klen, "while") &&
 			    !tok_eq(kw, klen, "switch") && !tok_eq(kw, klen, "catch") && !tok_eq(kw, klen, "with") &&
-			    !tok_eq(kw, klen, "return") && !tok_eq(kw, klen, "new")) {
+			    !tok_eq(kw, klen, "return") && !tok_eq(kw, klen, "new") && !tok_eq(kw, klen, "await")) {
 				size_t nxt = peek_ws(c, c->pos);
 				tsx_ctx gprobe = *c;
 				int has_generic = 0;

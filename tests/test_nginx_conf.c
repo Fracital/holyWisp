@@ -695,6 +695,21 @@ static void test_reviq_directive_and_ads_txt_route(void) {
 	CHECK_EQ(r_ads->action, HW_ACTION_REDIRECT);
 	CHECK_EQ(r_ads->status_code, 302);
 	CHECK_STR(r_ads->target, "https://rev.iq/$host/ads.txt");
+	CHECK(s0->coep[0] == '\0', "reviq on does not inject COEP header");
+
+	// Verify /ads.txt redirect expansion across fleet + BYOD + FQDN trailing dot + explicit :port.
+	char loc[256];
+	CHECK_EQ(hw_site_expand_redirect(r_ads->target, "fracit.al", "/ads.txt", "https", loc, sizeof(loc)), 0);
+	CHECK_STR(loc, "https://rev.iq/fracit.al/ads.txt");
+	CHECK_EQ(hw_site_expand_redirect(r_ads->target, "fracit.al.", "/ads.txt", "https", loc, sizeof(loc)), 0);
+	CHECK_STR(loc, "https://rev.iq/fracit.al/ads.txt");
+	CHECK_EQ(hw_site_expand_redirect(r_ads->target, "abstracteducation.loan", "/ads.txt", "https", loc, sizeof(loc)),
+	         0);
+	CHECK_STR(loc, "https://rev.iq/abstracteducation.loan/ads.txt");
+	CHECK_EQ(hw_site_expand_redirect(r_ads->target, "holyunb.locker", "/ads.txt", "https", loc, sizeof(loc)), 0);
+	CHECK_STR(loc, "https://rev.iq/holyunb.locker/ads.txt");
+	CHECK_EQ(hw_site_expand_redirect(r_ads->target, "byod.example.org:443", "/ads.txt", "https", loc, sizeof(loc)), 0);
+	CHECK_STR(loc, "https://rev.iq/byod.example.org/ads.txt");
 
 	const hw_site *s1 = hw_site_match_host(cfg->sites, "override.example");
 	CHECK(s1 != NULL, "override.example site compiled");

@@ -354,7 +354,7 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 	return -1;
 }
 
-int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap) {
+int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap) {
 	memset(out, 0, sizeof(*out));
 	snprintf(out->x_content_type_options, sizeof(out->x_content_type_options), "nosniff");
 	snprintf(out->cors_methods, sizeof(out->cors_methods), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
@@ -429,8 +429,12 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 		while (rlen > 1 && out->root[rlen - 1] == '/') out->root[--rlen] = '\0';
 		char resolved[PATH_MAX];
 		if (!hw_sys_realpath(out->root, resolved, sizeof(resolved)) || !dir_exists(resolved)) {
-			snprintf(err, err_cap, "%s: root directory '%s' does not exist", path, out->root);
-			return -1;
+			if (!allow_missing_root) {
+				snprintf(err, err_cap, "%s: root directory '%s' does not exist", path, out->root);
+				return -1;
+			}
+			out->mode = out->mode_cfg == HW_SITE_AUTO ? HW_SITE_STATIC : out->mode_cfg;
+			return 0;
 		}
 		size_t res_len = strlen(resolved);
 		if (res_len >= sizeof(out->root)) {
@@ -443,6 +447,10 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 		out->mode = out->mode_cfg == HW_SITE_AUTO ? HW_SITE_STATIC : out->mode_cfg;
 	}
 	return 0;
+}
+
+int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap) {
+	return hw_site_load_file_ex(path, out, 0, err, err_cap);
 }
 
 static int cmp_str_ptr(const void *a, const void *b) {
@@ -1326,6 +1334,7 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 	} else {
 		const char *colon = strchr(h, ':');
 		if (colon) h_bare_len = (size_t)(colon - h);
+		while (h_bare_len > 0 && h[h_bare_len - 1] == '.') h_bare_len--;
 	}
 
 	const char *ruri = (request_uri && *request_uri) ? request_uri : "/";

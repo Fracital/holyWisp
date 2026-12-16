@@ -78,8 +78,25 @@ static int normalize_host_pattern(const char *in, char out[HW_REVIQ_HOST_LEN], i
 		wildcard = 1;
 		p += 2;
 	}
-	if (!hw_reviq_valid_token(p)) return -1;
 	size_t plen = strlen(p);
+	// Incoming HTTP Host headers may carry an explicit `:port` (e.g. `fracit.al:443`).
+	if (!allow_wildcard) {
+		const char *colon = strrchr(p, ':');
+		if (colon && colon > p && colon[1] != '\0') {
+			int all_digits = 1;
+			for (const char *d = colon + 1; *d; d++) {
+				if (*d < '0' || *d > '9') {
+					all_digits = 0;
+					break;
+				}
+			}
+			if (all_digits) plen = (size_t)(colon - p);
+		}
+	}
+	if (plen == 0) return -1;
+	for (size_t i = 0; i < plen; i++) {
+		if (!is_token_char((unsigned char)p[i])) return -1;
+	}
 	size_t total = plen + (wildcard ? 2u : 0u);
 	if (total == 0 || total >= HW_REVIQ_HOST_LEN) return -1;
 	size_t pos = 0;
@@ -344,8 +361,12 @@ int hw_reviq_resolve_site_id(const hw_reviq_cfg *cfg, const char *host, char *ou
 static int mem_icontains(const uint8_t *hay, size_t hay_len, const char *needle) {
 	size_t nlen = strlen(needle);
 	if (nlen == 0 || nlen > hay_len) return 0;
-	for (size_t i = 0; i + nlen <= hay_len; i++) {
-		size_t j = 0;
+	unsigned char f_lo = (unsigned char)tolower((unsigned char)needle[0]);
+	unsigned char f_hi = (unsigned char)toupper((unsigned char)needle[0]);
+	size_t limit = hay_len - nlen;
+	for (size_t i = 0; i <= limit; i++) {
+		if (hay[i] != f_lo && hay[i] != f_hi) continue;
+		size_t j = 1;
 		while (j < nlen && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
 		if (j == nlen) return 1;
 	}

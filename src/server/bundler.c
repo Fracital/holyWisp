@@ -752,12 +752,20 @@ static int resolve_rel_path(const char *base_dir, const char *spec, char *out, s
 	return 0;
 }
 
+static const bundle_map_entry *find_any_entry(const bundle_map_entry *entries, size_t count, const char *rel) {
+	for (size_t i = 0; i < count; i++) {
+		if (strcmp(entries[i].orig, rel) == 0) return &entries[i];
+	}
+	return NULL;
+}
+
 static const bundle_map_entry *find_hashed_entry(const bundle_map_entry *entries, size_t count, const char *rel) {
 	for (size_t i = 0; i < count; i++) {
 		if (entries[i].is_hashed && strcmp(entries[i].orig, rel) == 0) return &entries[i];
 	}
 	// Extensionless TypeScript/React import fallback (e.g. `./App` -> `App.tsx`, `App.ts`, `App.jsx`, `App.js`)
-	static const char *const exts[] = {".tsx", ".ts", ".jsx", ".js", ".mjs"};
+	static const char *const exts[] = {".tsx",       ".ts",       ".jsx",       ".js",      ".mjs",
+	                                   "/index.tsx", "/index.ts", "/index.jsx", "/index.js"};
 	for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
 		char cand[600];
 		int n = snprintf(cand, sizeof(cand), "%s%s", rel, exts[k]);
@@ -833,10 +841,72 @@ static int format_rewritten_spec(const char *base_dir, const char *target, int k
 	return 0;
 }
 
-// Rewrite quoted relative/root-relative ES module specifiers ('./x.js', '../y.mjs', '/z.js')
-// inside JS/MJS/CJS files against the hashed entry table.
+#define BUNDLE_MAX_BARE_SPECS 128
+
+typedef struct bare_spec_list {
+	char items[BUNDLE_MAX_BARE_SPECS][128];
+	size_t count;
+} bare_spec_list;
+
+static int is_bare_npm_spec(const char *s, size_t len) {
+	if (len == 0 || len >= 128) return 0;
+	if (s[0] == '.' || s[0] == '/' || s[0] == '#') return 0;
+	if ((len >= 5 && memcmp(s, "http:", 5) == 0) || (len >= 6 && memcmp(s, "https:", 6) == 0) ||
+	    (len >= 5 && memcmp(s, "data:", 5) == 0) || (len >= 5 && memcmp(s, "blob:", 5) == 0) ||
+	    (len >= 5 && memcmp(s, "node:", 5) == 0) || (len >= 5 && memcmp(s, "file:", 5) == 0)) {
+		return 0;
+	}
+	if (!(s[0] == '@' || (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '@' || c == '/' ||
+		      c == '-' || c == '_' || c == '.')) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static void bare_spec_add(bare_spec_list *list, const char *s, size_t len) {
+	if (!list || !is_bare_npm_spec(s, len)) return;
+	for (size_t i = 0; i < list->count; i++) {
+		if (strlen(list->items[i]) == len && memcmp(list->items[i], s, len) == 0) return;
+	}
+	if (list->count < BUNDLE_MAX_BARE_SPECS) {
+		memcpy(list->items[list->count], s, len);
+		list->items[list->count][len] = '\0';
+		list->count++;
+	}
+}
+
+static int out_ensure(char **out, size_t *cap, size_t need) {
+	if (need <= *cap) return 0;
+	size_t ncap = (*cap > 0 ? *cap : 256) * 2;
+	while (ncap < need) ncap *= 2;
+	char *nb = realloc(*out, ncap);
+	if (!nb) return -1;
+	*out = nb;
+	*cap = ncap;
+	return 0;
+}
+
+// Check if `src[0..pos)` ends with keyword `kw` at a word boundary (not preceded by `.` or ident char).
+static int preceded_by_kw(const char *src, size_t pos, const char *kw) {
+	size_t k = pos;
+	while (k > 0 && (src[k - 1] == ' ' || src[k - 1] == '\t' || src[k - 1] == '\r' || src[k - 1] == '\n')) k--;
+	size_t kwlen = strlen(kw);
+	if (k < kwlen || memcmp(src + k - kwlen, kw, kwlen) != 0) return 0;
+	if (k > kwlen) {
+		unsigned char prev = (unsigned char)src[k - kwlen - 1];
+		if (js_is_ident_char(prev) || prev == '.') return 0;
+	}
+	return 1;
+}
+
+// Rewrite quoted relative/root-relative ES module specifiers ('./x.js', '../y.mjs', '/z.js'),
+// side-effect CSS ESM imports (`import './foo.css'`), and record bare npm specifiers.
 static char *rewrite_js_imports(const char *src, size_t src_len, const char *base_dir, const bundle_map_entry *entries,
-                                size_t count, size_t *out_len) {
+                                size_t count, bare_spec_list *bare, size_t *css_rewritten_out, size_t *out_len) {
 	size_t cap = src_len + 256;
 	char *out = calloc(cap, 1);
 	if (!out) return NULL;
@@ -844,6 +914,70 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 	size_t i = 0;
 	while (i < src_len) {
 		char c = src[i];
+		// Side-effect CSS ESM import: `import './foo.css'` (not `.module.css`)
+		if (c == 'i' && i + 6 <= src_len && memcmp(src + i, "import", 6) == 0 &&
+		    (i == 0 || (!js_is_ident_char((uint8_t)src[i - 1]) && src[i - 1] != '.'))) {
+			size_t k = i + 6;
+			if (k < src_len && !js_is_ident_char((uint8_t)src[k])) {
+				while (k < src_len && (src[k] == ' ' || src[k] == '\t')) k++;
+				if (k < src_len && (src[k] == '\'' || src[k] == '"')) {
+					char q = src[k];
+					size_t sstart = k + 1;
+					size_t send = sstart;
+					while (send < src_len && src[send] != q && src[send] != '\n' && src[send] != '\r') send++;
+					if (send < src_len && src[send] == q) {
+						size_t slen = send - sstart;
+						if (slen >= 5 && slen < 512 &&
+						    (src[sstart] == '/' || (src[sstart] == '.' && src[sstart + 1] == '/') ||
+						     (src[sstart] == '.' && src[sstart + 1] == '.' && src[sstart + 2] == '/'))) {
+							char spec[512];
+							memcpy(spec, src + sstart, slen);
+							spec[slen] = '\0';
+							char *qmark = strpbrk(spec, "?#");
+							char suffix[256] = "";
+							if (qmark) {
+								snprintf(suffix, sizeof(suffix), "%s", qmark);
+								*qmark = '\0';
+							}
+							if (has_ext(spec, ".css") && !has_ext(spec, ".module.css")) {
+								char resolved[1024];
+								if (resolve_rel_path(base_dir, spec, resolved, sizeof(resolved)) == 0) {
+									const bundle_map_entry *hit = find_any_entry(entries, count, resolved);
+									char rewritten[1024];
+									const char *target = hit ? hit->hashed : resolved;
+									if (format_rewritten_spec(base_dir, target, spec[0] == '/', rewritten,
+									                          sizeof(rewritten)) == 0) {
+										char inject[1536];
+										int in = snprintf(
+										    inject, sizeof(inject),
+										    "((u)=>{if(typeof document!==\"undefined\"&&"
+										    "!document.querySelector('link[rel=\"stylesheet\"][href=\"'+u+'\"]')){"
+										    "const l=document.createElement(\"link\");l.rel=\"stylesheet\";"
+										    "l.href=u;document.head.appendChild(l);}})"
+										    "(new URL(\"%s%s\",import.meta.url).href);",
+										    rewritten, suffix);
+										if (in > 0 && (size_t)in < sizeof(inject)) {
+											if (out_ensure(&out, &cap, o + (size_t)in + 2) != 0) {
+												free(out);
+												return NULL;
+											}
+											memcpy(out + o, inject, (size_t)in);
+											o += (size_t)in;
+											i = send + 1;
+											if (i < src_len && src[i] == ';') i++;
+											if (css_rewritten_out) (*css_rewritten_out)++;
+											continue;
+										}
+									}
+								}
+							}
+						} else if (is_bare_npm_spec(src + sstart, slen)) {
+							bare_spec_add(bare, src + sstart, slen);
+						}
+					}
+				}
+			}
+		}
 		if (c == '\'' || c == '"') {
 			char q = c;
 			size_t start = i + 1;
@@ -857,6 +991,10 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 			}
 			if (j < src_len && src[j] == q) {
 				size_t slen = j - start;
+				if (bare && is_bare_npm_spec(src + start, slen) &&
+				    (preceded_by_kw(src, i, "from") || preceded_by_kw(src, i, "import"))) {
+					bare_spec_add(bare, src + start, slen);
+				}
 				if (slen >= 3 && slen < 512 &&
 				    (src[start] == '/' || (src[start] == '.' && src[start + 1] == '/') ||
 				     (src[start] == '.' && src[start + 1] == '.' && src[start + 2] == '/'))) {
@@ -880,15 +1018,9 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 								size_t rlen = strlen(rewritten);
 								size_t suflen = strlen(suffix);
 								size_t need = o + 1 + rlen + suflen + 1 + 1;
-								if (need > cap) {
-									size_t ncap = need * 2;
-									char *nb = realloc(out, ncap);
-									if (!nb) {
-										free(out);
-										return NULL;
-									}
-									out = nb;
-									cap = ncap;
+								if (out_ensure(&out, &cap, need) != 0) {
+									free(out);
+									return NULL;
 								}
 								out[o++] = q;
 								memcpy(out + o, rewritten, rlen);
@@ -906,15 +1038,9 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 				}
 				// Copy quoted literal verbatim.
 				size_t lit_len = (j + 1) - i;
-				if (o + lit_len + 1 > cap) {
-					size_t ncap = (o + lit_len + 256) * 2;
-					char *nb = realloc(out, ncap);
-					if (!nb) {
-						free(out);
-						return NULL;
-					}
-					out = nb;
-					cap = ncap;
+				if (out_ensure(&out, &cap, o + lit_len + 2) != 0) {
+					free(out);
+					return NULL;
 				}
 				memcpy(out + o, src + i, lit_len);
 				o += lit_len;
@@ -922,15 +1048,9 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 				continue;
 			}
 		}
-		if (o + 2 > cap) {
-			size_t ncap = cap * 2;
-			char *nb = realloc(out, ncap);
-			if (!nb) {
-				free(out);
-				return NULL;
-			}
-			out = nb;
-			cap = ncap;
+		if (out_ensure(&out, &cap, o + 2) != 0) {
+			free(out);
+			return NULL;
 		}
 		out[o++] = src[i++];
 	}
@@ -939,7 +1059,53 @@ static char *rewrite_js_imports(const char *src, size_t src_len, const char *bas
 	return out;
 }
 
-static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, size_t count) {
+static char *inject_html_importmap(char *html, const char *importmap_json, size_t importmap_len, int *injected_out) {
+	if (!html || !importmap_json || importmap_len == 0) return html;
+	if (strstr(html, "type=\"importmap\"") || strstr(html, "type='importmap'")) return html;
+	// Insert right after <head ...> or before first <script
+	size_t hlen = strlen(html);
+	size_t pos = 0;
+	int found = 0;
+	for (size_t i = 0; i + 5 < hlen; i++) {
+		if (html[i] == '<' && ascii_lower((uint8_t)html[i + 1]) == 'h' && ascii_lower((uint8_t)html[i + 2]) == 'e' &&
+		    ascii_lower((uint8_t)html[i + 3]) == 'a' && ascii_lower((uint8_t)html[i + 4]) == 'd' &&
+		    (html[i + 5] == '>' || html_is_ws((uint8_t)html[i + 5]))) {
+			size_t j = i + 5;
+			while (j < hlen && html[j] != '>') j++;
+			if (j < hlen) {
+				pos = j + 1;
+				found = 1;
+				break;
+			}
+		}
+	}
+	if (!found) {
+		const char *sc = strstr(html, "<script");
+		if (sc) {
+			pos = (size_t)(sc - html);
+			found = 1;
+		}
+	}
+	if (!found) return html;
+	static const char pre[] = "<script type=\"importmap\">";
+	static const char suf[] = "</script>";
+	size_t pre_len = sizeof(pre) - 1;
+	size_t suf_len = sizeof(suf) - 1;
+	char *next = calloc(hlen + pre_len + importmap_len + suf_len + 1, 1);
+	if (!next) return html;
+	memcpy(next, html, pos);
+	memcpy(next + pos, pre, pre_len);
+	memcpy(next + pos + pre_len, importmap_json, importmap_len);
+	memcpy(next + pos + pre_len + importmap_len, suf, suf_len);
+	memcpy(next + pos + pre_len + importmap_len + suf_len, html + pos, hlen - pos + 1);
+	free(html);
+	if (injected_out) *injected_out = 1;
+	return next;
+}
+
+static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, size_t count,
+                                const char *importmap_json, size_t importmap_len, bare_spec_list *bare,
+                                hw_bundle_result *res) {
 	for (size_t i = 0; i < count; i++) {
 		int is_html = has_ext(entries[i].hashed, ".html") || has_ext(entries[i].hashed, ".htm");
 		int is_js = has_ext(entries[i].hashed, ".js") || has_ext(entries[i].hashed, ".mjs") ||
@@ -961,16 +1127,19 @@ static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, 
 				base_dir[dlen] = '\0';
 			}
 			size_t new_len = 0;
-			char *rewritten = rewrite_js_imports((const char *)buf, len, base_dir, entries, count, &new_len);
-			free(buf);
+			size_t css_rew = 0;
+			char *rewritten = rewrite_js_imports((const char *)buf, len, base_dir, entries, count, bare, &css_rew,
+			                                     &new_len);
+			if (res) res->css_imports_rewritten += css_rew;
 			if (rewritten) {
-				if (new_len != len || memcmp(rewritten, "", 0) == 0) {
+				if (new_len != len || memcmp(rewritten, buf, len) != 0) {
 					(void)write_entire_file(path, (const uint8_t *)rewritten, new_len);
 					entries[i].size = new_len;
 					sha256_hex((const uint8_t *)rewritten, new_len, entries[i].sha256_hex);
 				}
 				free(rewritten);
 			}
+			free(buf);
 			continue;
 		}
 
@@ -980,6 +1149,7 @@ static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, 
 			if (!entries[j].is_hashed) continue;
 			const char *needle = entries[j].orig;
 			const char *repl = entries[j].hashed;
+			if (strcmp(needle, repl) == 0) continue;
 			size_t nlen = strlen(needle), rlen = strlen(repl);
 			size_t search_off = 0;
 			for (;;) {
@@ -997,6 +1167,11 @@ static void rewrite_hashed_refs(const char *out_dir, bundle_map_entry *entries, 
 				cur = next;
 				search_off = pre + rlen;
 			}
+		}
+		if (importmap_json && importmap_len > 0) {
+			int inj = 0;
+			cur = inject_html_importmap(cur, importmap_json, importmap_len, &inj);
+			if (inj && res) res->importmap_injected = 1;
 		}
 		size_t final_len = strlen(cur);
 		(void)write_entire_file(path, (const uint8_t *)cur, final_len);
@@ -1032,7 +1207,18 @@ int hw_bundle_build(const hw_bundle_opts *opts_in, hw_bundle_result *res_out, ch
 		if (err && err_cap) snprintf(err, err_cap, "cannot read src_dir '%s'", opts.src_dir);
 		return -1;
 	}
-	if (opts.hash_assets) rewrite_hashed_refs(opts.out_dir, entries, count);
+	// Optional <src_dir>/importmap.json injected into HTML entrypoints.
+	uint8_t *importmap_buf = NULL;
+	size_t importmap_len = 0;
+	char im_path[1024];
+	snprintf(im_path, sizeof(im_path), "%s/importmap.json", opts.src_dir);
+	(void)read_entire_file(im_path, &importmap_buf, &importmap_len);
+
+	bare_spec_list bare;
+	memset(&bare, 0, sizeof(bare));
+	rewrite_hashed_refs(opts.out_dir, entries, count, (const char *)importmap_buf, importmap_len, &bare, &res);
+	res.bare_specifiers = bare.count;
+	free(importmap_buf);
 
 	// Emit deterministic manifest.json.
 	char mpath[1024];
@@ -1048,7 +1234,15 @@ int hw_bundle_build(const hw_bundle_opts *opts_in, hw_bundle_result *res_out, ch
 			fprintf(mf, "%s\"%s\":{\"sha256\":\"%s\",\"size\":%zu,\"immutable\":%s}", i ? "," : "", entries[i].hashed,
 			        entries[i].sha256_hex, entries[i].size, entries[i].is_hashed ? "true" : "false");
 		}
-		fprintf(mf, "}}\n");
+		fprintf(mf, "}");
+		if (bare.count > 0) {
+			fprintf(mf, ",\"bare_specifiers\":[");
+			for (size_t i = 0; i < bare.count; i++) {
+				fprintf(mf, "%s\"%s\"", i ? "," : "", bare.items[i]);
+			}
+			fprintf(mf, "]");
+		}
+		fprintf(mf, "}\n");
 		fclose(mf);
 	}
 	free(entries);

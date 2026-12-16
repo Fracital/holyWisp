@@ -151,6 +151,9 @@ enum hw_site_mode hw_site_detect_mode(const char *root);
 hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t err_cap);
 // Load a single site manifest file into `out`. 0 on success, -1 with message in err.
 int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap);
+// Like hw_site_load_file, optionally allowing a missing `root` directory (used by `holywisp bake`
+// before `prebake-cmd` creates `<prebake-out>/current`).
+int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap);
 void hw_site_table_unref(hw_site_table *t);
 // Start / stop background git_sync pollers and worktree watchers owned by a loaded site table.
 void hw_site_table_start_watchers(hw_site_table *t);

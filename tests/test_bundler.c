@@ -655,6 +655,210 @@ static void test_tsx_abstract_v2_constructs(void) {
 	free(out);
 }
 
+static void test_tsx_edge_cases_and_100pct_abulxt(void) {
+	const char *src = "import type {\n"
+	                  "  Alpha,\n"
+	                  "  Beta,\n"
+	                  "} from 'discord.js'\n"
+	                  "// Comment ending with a period.\n"
+	                  "type Usage = { plan: string; used: number }\n"
+	                  "type Ctor = new (opts: Record<string, unknown>) => Usage\n"
+	                  "export type Decision<T = Usage> =\n"
+	                  "  | { kind: 'new'; val: T }\n"
+	                  "  | { kind: 'old' }\n"
+	                  "declare const __BUILD_VER__: string | undefined\n"
+	                  "const VER = __BUILD_VER__ ?? 'dev'\n"
+	                  "function sendJson(res: import('node:http').ServerResponse, seen = new Set<string>()) {\n"
+	                  "  const d = VER ? JSON.parse(VER) as Record<string, unknown> : {}\n"
+	                  "  const fn = (d.function as Record<string, unknown>) || {}\n"
+	                  "  const asn = d.as\n"
+	                  "  const loader = fn.load as () => Promise<{ default: unknown }>\n"
+	                  "  const mod = import('./dyn.js') as Promise<{ default?: unknown }>\n"
+	                  "  const row = fn as\n"
+	                  "    | { id: string }\n"
+	                  "    | undefined\n"
+	                  "  void res; void seen; void asn; void loader; void mod; void row;\n"
+	                  "}\n"
+	                  "class Cache<T> {\n"
+	                  "  private map = new Map<string, T>()\n"
+	                  "  private readonly ttlMs: number\n"
+	                  "  constructor(ttl: number) { this.ttlMs = ttl }\n"
+	                  "  first() { return this.map.size }\n"
+	                  "  private async refresh(): Promise<void> {\n"
+	                  "    for await (const x of ([] as AsyncGenerator<T>)) { void x }\n"
+	                  "  }\n"
+	                  "}\n"
+	                  "export function View({ ok }: { ok: boolean }) {\n"
+	                  "  return (\n"
+	                  "    <div>\n"
+	                  "      {ok ? (\n"
+	                  "        // Comment before JSX element.\n"
+	                  "        <span>hi</span>\n"
+	                  "      ) : (\n"
+	                  "        <Select<string> value=\"a\" />\n"
+	                  "      )}\n"
+	                  "    </div>\n"
+	                  "  )\n"
+	                  "}\n";
+	hw_tsx_opts opts;
+	hw_tsx_opts_defaults(&opts);
+	opts.filename = "edge_cases.tsx";
+	char *out = NULL;
+	size_t out_len = 0;
+	char err[256] = "";
+	CHECK_EQ(hw_tsx_transform(src, strlen(src), &opts, &out, &out_len, err, sizeof(err)), 0);
+	CHECK(strstr(out, "discord.js") == NULL, "multiline import type stripped");
+	CHECK(strstr(out, "type Usage") == NULL, "type after period-ending comment stripped");
+	CHECK(strstr(out, "type Ctor") == NULL && strstr(out, "opts: Record") == NULL, "new (...) => ... type stripped");
+	CHECK(strstr(out, "Decision") == NULL && strstr(out, "kind: 'new'") == NULL,
+	      "generic type with default param stripped");
+	CHECK(strstr(out, "declare const") == NULL, "semicolon-less declare const stripped");
+	CHECK(strstr(out, "const VER = __BUILD_VER__ ?? 'dev'") != NULL, "nullish coalescing preserved");
+	CHECK(strstr(out, "function sendJson(res, seen = new Set())") != NULL,
+	      "import() param type and generic default arg stripped");
+	CHECK(strstr(out, "JSON.parse(VER)  : {}") != NULL || strstr(out, "JSON.parse(VER) : {}") != NULL,
+	      "ternary as-cast preserves else branch");
+	CHECK(strstr(out, "d.function") != NULL && strstr(out, "as Record") == NULL,
+	      "property .function followed by as-cast stripped");
+	CHECK(strstr(out, "const asn = d.as") != NULL, "property .as preserved");
+	CHECK(strstr(out, "as () =>") == NULL, "as function-type stripped");
+	CHECK(strstr(out, "import('./dyn.js')") != NULL && strstr(out, "as Promise") == NULL,
+	      "dynamic import() followed by as-cast preserved");
+	CHECK(strstr(out, "ttlMs: number") == NULL, "class field type after ?? stripped");
+	CHECK(strstr(out, "private async") == NULL && strstr(out, "async refresh()") != NULL,
+	      "private modifier after first class method stripped");
+	CHECK(strstr(out, "AsyncGenerator") == NULL, "for await as-cast stripped");
+	CHECK(strstr(out, "<span>") == NULL && strstr(out, "_jsx(\"span\"") != NULL, "JSX after line comment transformed");
+	CHECK(strstr(out, "<Select") == NULL && strstr(out, "_jsx(Select, { value: \"a\" })") != NULL,
+	      "generic JSX tag <Select<string>> transformed");
+	free(out);
+}
+
+static void test_bundle_css_esm_and_importmap(void) {
+	char tmp[] = "/tmp/hw_css_im_XXXXXX";
+	CHECK(mkdtemp(tmp) != NULL, "mkdtemp css_im");
+	char src_dir[256], out_dir[256], path[512];
+	snprintf(src_dir, sizeof(src_dir), "%s/src", tmp);
+	snprintf(out_dir, sizeof(out_dir), "%s/dist", tmp);
+	CHECK_EQ(mkdir(src_dir, 0755), 0);
+
+	snprintf(path, sizeof(path), "%s/app.css", src_dir);
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "write app.css");
+	fputs("body { color: #eee; }\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/main.tsx", src_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write main.tsx");
+	fputs("import React from 'react';\nimport './app.css';\nexport const App = () => <div>{React.version}</div>;\n", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/importmap.json", src_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write importmap.json");
+	fputs("{\"imports\":{\"react\":\"/vendor/react.js\"}}", f);
+	fclose(f);
+
+	snprintf(path, sizeof(path), "%s/index.html", src_dir);
+	f = fopen(path, "wb");
+	CHECK(f != NULL, "write index.html");
+	fputs("<!doctype html><html><head><title>App</title></head><body><script type=\"module\" "
+	      "src=\"/main.tsx\"></script></body></html>\n",
+	      f);
+	fclose(f);
+
+	hw_bundle_opts opts;
+	hw_bundle_opts_defaults(&opts);
+	opts.src_dir = src_dir;
+	opts.out_dir = out_dir;
+	hw_bundle_result res;
+	char err[256] = "";
+	CHECK_EQ(hw_bundle_build(&opts, &res, err, sizeof(err)), 0);
+	CHECK_EQ(res.css_imports_rewritten, 1u);
+	CHECK(res.bare_specifiers >= 1u, "bare specifier 'react' detected");
+	CHECK_EQ(res.importmap_injected, 1);
+
+	snprintf(path, sizeof(path), "%s/index.html", out_dir);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "read built index.html");
+	char hbuf[2048] = "";
+	size_t hn = fread(hbuf, 1, sizeof(hbuf) - 1, f);
+	fclose(f);
+	hbuf[hn] = '\0';
+	CHECK(strstr(hbuf, "<script type=\"importmap\">{\"imports\":{\"react\":\"/vendor/react.js\"}}</script>") != NULL,
+	      "importmap injected into index.html");
+
+	snprintf(path, sizeof(path), "%s/manifest.json", out_dir);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "read manifest.json");
+	char mbuf[4096] = "";
+	size_t mn = fread(mbuf, 1, sizeof(mbuf) - 1, f);
+	fclose(f);
+	mbuf[mn] = '\0';
+	CHECK(strstr(mbuf, "\"bare_specifiers\":[") != NULL && strstr(mbuf, "\"react\"") != NULL,
+	      "manifest lists bare_specifiers");
+
+	// Verify emitted main.<hash>.js replaced `import './app.css'` with a DOM stylesheet loader.
+	const char *mp = strstr(mbuf, "\"main.tsx\":\"");
+	CHECK(mp != NULL, "main.tsx in manifest");
+	mp += strlen("\"main.tsx\":\"");
+	const char *mq = strchr(mp, '"');
+	CHECK(mq != NULL, "main.tsx closing quote");
+	char main_hashed[128];
+	snprintf(main_hashed, sizeof(main_hashed), "%.*s", (int)(mq - mp), mp);
+	snprintf(path, sizeof(path), "%s/%s", out_dir, main_hashed);
+	f = fopen(path, "rb");
+	CHECK(f != NULL, "read built main.js");
+	char jbuf[4096] = "";
+	size_t jn = fread(jbuf, 1, sizeof(jbuf) - 1, f);
+	fclose(f);
+	jbuf[jn] = '\0';
+	CHECK(strstr(jbuf, "import './app.css'") == NULL, "raw CSS ESM import removed");
+	CHECK(strstr(jbuf, "link[rel=\"stylesheet\"]") != NULL && strstr(jbuf, "import.meta.url") != NULL,
+	      "DOM stylesheet loader injected for CSS ESM import");
+}
+
+static void test_bake_missing_root_before_prebake(void) {
+	char tmp[] = "/tmp/hw_bake_noroot_XXXXXX";
+	CHECK(mkdtemp(tmp) != NULL, "mkdtemp bake noroot");
+	char src_dir[256], out_dir[256], cur_dir[280], conf_path[256], fpath[320];
+	snprintf(src_dir, sizeof(src_dir), "%s/src", tmp);
+	snprintf(out_dir, sizeof(out_dir), "%s/out", tmp);
+	snprintf(cur_dir, sizeof(cur_dir), "%s/current", out_dir);
+	snprintf(conf_path, sizeof(conf_path), "%s/site.conf", tmp);
+	CHECK_EQ(mkdir(src_dir, 0755), 0);
+
+	// `cur_dir` (`<prebake-out>/current`) does NOT exist on disk yet!
+	snprintf(fpath, sizeof(fpath), "%s/index.html", src_dir);
+	FILE *f = fopen(fpath, "wb");
+	CHECK(f != NULL, "write index.html");
+	fputs("<h1>baked</h1>\n", f);
+	fclose(f);
+
+	f = fopen(conf_path, "wb");
+	CHECK(f != NULL, "write site.conf");
+	fprintf(f,
+	        "name = bake-missing-root\n"
+	        "host = fresh.local\n"
+	        "root = %s\n"
+	        "prebake-src = %s\n"
+	        "prebake-out = %s\n"
+	        "prebake-lightningcss = off\n"
+	        "prebake-compress = off\n",
+	        cur_dir, src_dir, out_dir);
+	fclose(f);
+
+	char err[256] = "";
+	int brc = hw_bake_run(conf_path, err, sizeof(err));
+	CHECK(brc == 0, "hw_bake_run with non-existent root/current succeeded: %s", err);
+
+	snprintf(fpath, sizeof(fpath), "%s/index.html", cur_dir);
+	f = fopen(fpath, "rb");
+	CHECK(f != NULL, "current/index.html created after bake");
+	fclose(f);
+}
+
 int main(void) {
 	RUN(test_minify_css_and_js);
 	RUN(test_minify_js_regex_and_html);
@@ -667,6 +871,9 @@ int main(void) {
 	RUN(test_css_modules_and_tsx_bundle_build);
 	RUN(test_nm_cache_live_reuse);
 	RUN(test_tsx_abstract_v2_constructs);
+	RUN(test_tsx_edge_cases_and_100pct_abulxt);
+	RUN(test_bundle_css_esm_and_importmap);
+	RUN(test_bake_missing_root_before_prebake);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

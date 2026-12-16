@@ -511,7 +511,7 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	}
 
 	hw_site site;
-	if (hw_site_load_file(manifest_path, &site, err, err_cap) != 0) return -1;
+	if (hw_site_load_file_ex(manifest_path, &site, 1, err, err_cap) != 0) return -1;
 
 	const char *out_base = site.prebake_out[0] ? site.prebake_out : site.root;
 	if (!out_base[0]) {

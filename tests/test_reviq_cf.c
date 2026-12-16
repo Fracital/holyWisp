@@ -348,6 +348,8 @@ static void test_reviq_sanitization_and_kv_reload(void) {
 	char site[HW_REVIQ_SITE_ID_LEN];
 	CHECK_EQ(hw_reviq_resolve_site_id(&cfg, "sub.fracit.al", site, sizeof(site)), 1);
 	CHECK_STR(site, "fracital_id");
+	CHECK_EQ(hw_reviq_resolve_site_id(&cfg, "sub.fracit.al:443", site, sizeof(site)), 1);
+	CHECK_STR(site, "fracital_id");
 	CHECK_EQ(hw_reviq_resolve_site_id(&cfg, "disabled.fracit.al", site, sizeof(site)), 0);
 	CHECK_EQ(hw_reviq_resolve_site_id(&cfg, "other.org", site, sizeof(site)), 1);
 	CHECK_STR(site, "global_v2");

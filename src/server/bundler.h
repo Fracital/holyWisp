@@ -26,6 +26,9 @@ typedef struct hw_bundle_opts {
 typedef struct hw_bundle_result {
 	size_t files_processed;
 	size_t files_hashed;
+	size_t css_imports_rewritten;
+	size_t bare_specifiers;
+	int importmap_injected;
 	uint64_t bytes_in;
 	uint64_t bytes_out;
 } hw_bundle_result;
