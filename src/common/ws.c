@@ -428,6 +428,7 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 	    (strncmp(sp2 + 1, "HTTP/1.1", 8) != 0 && strncmp(sp2 + 1, "HTTP/1.0", 8) != 0)) {
 		return HW_ERR_PROTOCOL;
 	}
+	req->http_minor = (sp2[8] == '1') ? 1 : 0;
 	copy_trimmed(req->method, sizeof(req->method), p, (size_t)(sp1 - p));
 	copy_trimmed(req->path, sizeof(req->path), sp1 + 1, (size_t)(sp2 - sp1 - 1));
 	if (!req->method[0] || !req->path[0]) return HW_ERR_PROTOCOL;
@@ -472,7 +473,9 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 		} else if (name_len == 7 && strncasecmp(p, "Upgrade", 7) == 0) {
 			upgrade = token_list_has(val, "websocket");
 		} else if (name_len == 10 && strncasecmp(p, "Connection", 10) == 0) {
-			connection = token_list_has(val, "upgrade");
+			if (token_list_has(val, "upgrade")) connection = 1;
+			if (token_list_has(val, "close")) req->conn_close = 1;
+			if (token_list_has(val, "keep-alive")) req->conn_keepalive = 1;
 		} else if (name_len == 17 && strncasecmp(p, "Sec-WebSocket-Key", 17) == 0) {
 			copy_trimmed(req->ws_key, sizeof(req->ws_key), val, strlen(val));
 		} else if (name_len == 21 && strncasecmp(p, "Sec-WebSocket-Version", 21) == 0) {

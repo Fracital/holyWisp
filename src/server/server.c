@@ -21,6 +21,7 @@
 #include "dos_shield.h"
 #include "edge_dispatch.h"
 #include "internal.h"
+#include "nextjs.h"
 #include "nginx_conf.h"
 #include "redis_cert.h"
 #include "reviq.h"
@@ -1562,11 +1563,33 @@ static void sites_swap_task(hw_loop *loop, void *ud) {
 
 static void server_reload_tick(hw_server *s) {
 	if (!atomic_exchange(&s->reload_req, 0)) return;
+	uint64_t t0_us = hw_now_us();
 	hw_site_table *next_sites = NULL;
 	hw_upstream_table *next_ups = NULL;
 	char rerr[512];
+	wt_file_id cur_cfg;
+	memset(&cur_cfg, 0, sizeof(cur_cfg));
 
 	if (s->cfg.nginx_config[0]) {
+		cur_cfg = policy_file_id(s->cfg.nginx_config);
+		if (cur_cfg.ok && s->config_seen.ok && policy_file_id_same(&cur_cfg, &s->config_seen) && s->sites_cur) {
+			// Fast path: config file itself did not change; reload V8/JS bundles in-place
+			// without tearing down hw_site_table, Redis/PG pools, or C11 apps.
+			int reloaded = 0, failed = 0;
+			for (int i = 0; i < s->sites_cur->count; i++) {
+				if (s->sites_cur->sites[i].nextjs) {
+					if (hw_nextjs_reload_bundles(s->sites_cur->sites[i].nextjs) == 0) {
+						reloaded++;
+					} else {
+						failed++;
+					}
+				}
+			}
+			uint64_t dt_us = hw_now_us() - t0_us;
+			HW_INFO("reload", "fast bundle reload: %d isolate%s updated, %d kept previous (%.2f ms)", reloaded,
+			        reloaded == 1 ? "" : "s", failed, (double)dt_us / 1000.0);
+			return;
+		}
 		hw_nginx_config *nc = hw_nginx_config_load_file(s->cfg.nginx_config, rerr, sizeof(rerr));
 		if (!nc) {
 			HW_ERROR("reload", "nginx-config reload refused: %s", rerr);
@@ -1580,6 +1603,7 @@ static void server_reload_tick(hw_server *s) {
 			next_ups = hw_upstream_table_ref(nc->upstreams);
 		}
 		hw_nginx_config_free(nc);
+		s->config_seen = cur_cfg;
 	} else if (s->cfg.site_config_count > 0 || s->cfg.site_dir[0]) {
 		next_sites = hw_site_table_load(&s->cfg, rerr, sizeof(rerr));
 		if (!next_sites) {
@@ -1593,10 +1617,12 @@ static void server_reload_tick(hw_server *s) {
 
 	if (next_sites) {
 		hw_site_table_stop_watchers(s->sites_cur);
-		hw_site_table_unref(s->sites_cur);
+		hw_site_table *old_sites = s->sites_cur;
 		s->sites_cur = next_sites;
-		hw_site_table_start_watchers(s->sites_cur);
+		if (s->edge_disp) s->edge_disp->sites = s->sites_cur;
 		if (s->edge_acme) hw_acme_client_set_sites(s->edge_acme, next_sites);
+		hw_site_table_unref(old_sites);
+		hw_site_table_start_watchers(s->sites_cur);
 	}
 	if (next_ups) {
 		hw_upstream_table_unref(s->upstreams_cur);
@@ -1634,7 +1660,7 @@ static void *maint_main(void *arg) {
 	for (;;) {
 		atomic_store(&s->maint_beat_ms, hw_now_ms());
 		pthread_mutex_lock(&s->maint_lock);
-		if (!s->maint_stop) {
+		if (!s->maint_stop && !atomic_load(&s->reload_req)) {
 			struct timespec ts;
 			clock_gettime(CLOCK_REALTIME, &ts);
 			ts.tv_sec += 1;
@@ -1847,6 +1873,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	char acme_dir[256] = {0};
 	char acme_email[128] = {0};
 	if (cfg->nginx_config[0]) {
+		s->config_seen = policy_file_id(cfg->nginx_config);
 		char nerr[512];
 		hw_nginx_config *nc = hw_nginx_config_load_file(cfg->nginx_config, nerr, sizeof(nerr));
 		if (!nc) {
@@ -2298,6 +2325,9 @@ void hw_server_stop(hw_server *s) {
 void hw_server_reload(hw_server *s) {
 	if (!s) return;
 	atomic_store(&s->reload_req, 1);
+	pthread_mutex_lock(&s->maint_lock);
+	pthread_cond_signal(&s->maint_cond);
+	pthread_mutex_unlock(&s->maint_lock);
 }
 
 void hw_server_free(hw_server *s) {

@@ -125,7 +125,14 @@ struct hw_rproxy {
 	uint64_t resp_bytes_sent;
 	int up_keepalive;
 	int up_reused;
+	int up_force_fresh;
+	int stale_ka_retried;
 	int upgraded;
+	int client_keepalive;
+	int client_keepalive_sent;
+	int sent_error;
+	int client_trailing_lost;
+	size_t initial_body_consumed;
 
 	// EOF / error flags.
 	int client_eof;
@@ -452,6 +459,8 @@ static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 	}
 
 	rp->resp_status = code;
+	rp->sent_error = 1;
+	rp->client_keepalive_sent = 0;
 	rp->state = RPROXY_DRAIN_CLIENT;
 	rproxy_arm_timer(rp, rp->io_timeout_ms);
 
@@ -687,6 +696,18 @@ static int rproxy_retry_or_fail(hw_rproxy *rp, int timed_out) {
 	if (b && !was_reused) hw_upstream_mark_fail(b);
 
 	int can_retry = (rp->resp_bytes_received == 0 && rp->resp_bytes_sent == 0 && rp->body_bytes_sent == 0);
+	if (was_reused && !rp->stale_ka_retried && can_retry) {
+		rp->stale_ka_retried = 1;
+		rp->up_force_fresh = 1;
+		if (rp->attempts > 0) rp->attempts--;
+		rp->req_head_off = 0;
+		rp->head_scanned = 0;
+		hw_buf_clear(&rp->head_buf);
+		rp->up_err = 0;
+		rp->up_eof = 0;
+		rproxy_connect_next(rp);
+		return 1;
+	}
 	if (can_retry && rp->attempts < rp->max_attempts) {
 		rp->req_head_off = 0;
 		rp->head_scanned = 0;
@@ -766,6 +787,60 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 
 // ---- Upstream & client read handlers ----------------------------------------------------------
 
+// Strip hop-by-hop Connection / Keep-Alive headers from an upstream HTTP/1.x response head,
+// append optional site headers and our own Connection header for the client leg.
+static size_t rproxy_rewrite_resp_head(const uint8_t *raw, size_t len, const char *extra_hdrs, int keep_client,
+                                       uint8_t *out, size_t out_cap) {
+	const char *p = (const char *)raw;
+	const char *end = p + len;
+	const char *eol = memchr(p, '\n', len);
+	if (!eol) return 0;
+	size_t pos = 0;
+	size_t status_len = (size_t)(eol - p + 1);
+	if (status_len > out_cap) return 0;
+	memcpy(out, p, status_len);
+	pos += status_len;
+	p = eol + 1;
+
+	while (p < end) {
+		eol = memchr(p, '\n', (size_t)(end - p));
+		if (!eol) break;
+		size_t line_raw_len = (size_t)(eol - p + 1);
+		size_t line_len = (size_t)(eol - p);
+		if (line_len > 0 && p[line_len - 1] == '\r') line_len--;
+		if (line_len == 0) break;
+
+		const char *colon = memchr(p, ':', line_len);
+		if (colon) {
+			size_t nlen = (size_t)(colon - p);
+			if (nlen == 10 && (strncasecmp(p, "Connection", 10) == 0 || strncasecmp(p, "Keep-Alive", 10) == 0)) {
+				p = eol + 1;
+				continue;
+			}
+		}
+		if (pos + line_raw_len > out_cap) return 0;
+		memcpy(out + pos, p, line_raw_len);
+		pos += line_raw_len;
+		p = eol + 1;
+	}
+
+	if (extra_hdrs && extra_hdrs[0]) {
+		size_t elen = strlen(extra_hdrs);
+		if (pos + elen > out_cap) return 0;
+		memcpy(out + pos, extra_hdrs, elen);
+		pos += elen;
+	}
+
+	const char *conn_hdr = keep_client ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
+	size_t clen = strlen(conn_hdr);
+	if (pos + clen + 2 > out_cap) return 0;
+	memcpy(out + pos, conn_hdr, clen);
+	pos += clen;
+	out[pos++] = '\r';
+	out[pos++] = '\n';
+	return pos;
+}
+
 // Returns 1 if rp finished or retried (caller must return immediately), 0 otherwise.
 static int rproxy_up_read(hw_rproxy *rp) {
 	if (!rp->resp_head_done) {
@@ -797,30 +872,24 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					if (pr < 0) {
 						return rproxy_retry_or_fail(rp, 0);
 					}
-					// Splice site security/CORS headers before normalization so singletons like
-					// Access-Control-Allow-Origin are deduplicated (last-writer-wins) and never duplicated.
-					uint8_t combined_head[RPROXY_MAX_RESP_HEAD];
-					const uint8_t *raw_ptr = hw_buf_head(&rp->head_buf);
-					size_t raw_len = end;
-					if (pr == 0 && !rp->upgraded && rp->extra_resp_headers && rp->extra_resp_headers[0] && end >= 2 &&
-					    raw_ptr[end - 2] == '\r' && raw_ptr[end - 1] == '\n') {
-						size_t elen = strlen(rp->extra_resp_headers);
-						if (end + elen <= sizeof(combined_head)) {
-							memcpy(combined_head, raw_ptr, end - 2);
-							memcpy(combined_head + (end - 2), rp->extra_resp_headers, elen);
-							combined_head[end - 2 + elen] = '\r';
-							combined_head[end - 1 + elen] = '\n';
-							raw_ptr = combined_head;
-							raw_len = end + elen;
-						}
-					}
-					uint8_t norm_head[RPROXY_MAX_RESP_HEAD];
-					size_t norm_len = 0;
-					const uint8_t *emit_ptr = raw_ptr;
-					size_t emit_len = raw_len;
+					// Strip hop-by-hop Connection/Keep-Alive, splice site headers, emit client Connection,
+					// and normalize so singletons like Access-Control-Allow-Origin are never duplicated.
+					uint8_t combined_head[RPROXY_MAX_RESP_HEAD + 256];
+					uint8_t norm_head[RPROXY_MAX_RESP_HEAD + 256];
+					const uint8_t *emit_ptr = hw_buf_head(&rp->head_buf);
+					size_t emit_len = end;
+					int keep_client = 0;
 					if (pr == 0 && !rp->upgraded) {
-						if (hw_hdr_normalize_http1_head(raw_ptr, raw_len, norm_head, sizeof(norm_head), &norm_len) !=
-						    0) {
+						keep_client = (rp->client_keepalive && rp->resp_body_mode != BODY_EOF && !rp->client_eof &&
+						               !rp->resp_extra_bytes && !rp->client_trailing_lost)
+						                  ? 1
+						                  : 0;
+						size_t rewritten_len = rproxy_rewrite_resp_head(hw_buf_head(&rp->head_buf), end,
+						                                                rp->extra_resp_headers, keep_client,
+						                                                combined_head, sizeof(combined_head));
+						size_t norm_len = 0;
+						if (rewritten_len == 0 || hw_hdr_normalize_http1_head(combined_head, rewritten_len, norm_head,
+						                                                      sizeof(norm_head), &norm_len) != 0) {
 							rp->up_keepalive = 0;
 							rproxy_send_error(rp, 502, "Bad Gateway");
 							return 1;
@@ -832,6 +901,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 						rproxy_finish(rp, HW_ERR_NOMEM);
 						return 1;
 					}
+					if (pr == 0 && !rp->upgraded) rp->client_keepalive_sent = keep_client;
 					hw_buf_consume(&rp->head_buf, end);
 					rp->head_scanned = 0;
 
@@ -999,6 +1069,7 @@ static int rproxy_client_read(hw_rproxy *rp) {
 							n = (ssize_t)used;
 							rp->disable_keepalive = 1;
 							rp->client_read_paused = 1;
+							rp->client_trailing_lost = 1;
 						}
 					} else if (rp->req_chunk.state == CHUNK_ERR) {
 						rproxy_send_error(rp, 400, "Bad Request");
@@ -1177,7 +1248,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 
 		// Try reusing a warm idle keepalive fd for non-upgrade HTTP/1.1 requests.
 		int fd = -1;
-		if (!rp->disable_keepalive && !rp->req_is_upgrade && rp->ka_pool) {
+		if (!rp->disable_keepalive && !rp->req_is_upgrade && !rp->up_force_fresh && rp->ka_pool) {
 			fd = hw_up_keepalive_get(rp->ka_pool, (const struct sockaddr *)&b->addr, b->addr_len);
 		}
 
@@ -1321,6 +1392,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 
 	rp->req_is_head = (strcasecmp(opts->req->method, "HEAD") == 0);
 	rp->req_is_upgrade = opts->req->is_websocket ? 1 : 0;
+	rp->client_keepalive = (opts->client_keepalive && !rp->req_is_upgrade) ? 1 : 0;
 
 	// Format upstream HTTP/1.1 request head.
 	rp->req_head = malloc(RPROXY_REQ_HEAD_CAP);
@@ -1437,6 +1509,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 				rproxy_detach_client(rp);
 				goto fail;
 			}
+			rp->initial_body_consumed = take;
 		}
 	}
 
@@ -1499,4 +1572,16 @@ uint64_t hw_rproxy_bytes_out(const hw_rproxy *rp) {
 
 int hw_rproxy_retries(const hw_rproxy *rp) {
 	return rp ? rp->retries : 0;
+}
+
+int hw_rproxy_client_reusable(const hw_rproxy *rp) {
+	if (!rp) return 0;
+	return rp->state == RPROXY_DONE && rp->done_status == 0 && rp->client_keepalive_sent && !rp->sent_error &&
+	       !rp->upgraded && rp->req_body_done && rp->resp_head_done && rp->resp_body_done &&
+	       rp->resp_body_mode != BODY_EOF && !rp->client_eof && !rp->resp_extra_bytes && !rp->client_trailing_lost &&
+	       hw_buf_avail(&rp->u2c) == 0;
+}
+
+size_t hw_rproxy_initial_consumed(const hw_rproxy *rp) {
+	return rp ? rp->initial_body_consumed : 0;
 }

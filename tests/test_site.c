@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 static void write_file_str(const char *path, const char *data) {
 	FILE *f = fopen(path, "wb");
@@ -63,6 +64,31 @@ static int http_raw(uint16_t port, const char *req, char *resp, size_t cap) {
 	resp[off] = '\0';
 	close(fd);
 	return (int)off;
+}
+
+static int recv_http_cl_response(int fd, char *resp, size_t cap) {
+	if (!resp || cap == 0) return -1;
+	size_t off = 0;
+	size_t need = 0;
+	while (off + 1 < cap) {
+		ssize_t n = recv(fd, resp + off, cap - 1 - off, 0);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) break;
+		off += (size_t)n;
+		resp[off] = '\0';
+		if (need == 0) {
+			const char *hend = strstr(resp, "\r\n\r\n");
+			if (hend) {
+				size_t hlen = (size_t)(hend - resp) + 4;
+				const char *cl = strstr(resp, "Content-Length: ");
+				size_t blen = (cl && cl < hend) ? (size_t)strtoull(cl + 16, NULL, 10) : 0;
+				need = hlen + blen;
+			}
+		}
+		if (need > 0 && off >= need) break;
+	}
+	resp[off] = '\0';
+	return (need > 0 && off >= need) ? (int)off : -1;
 }
 
 static void test_glob_and_mime(void) {
@@ -231,7 +257,8 @@ static void test_site_e2e(void) {
 	char resp[4096];
 
 	// 1. Astro root + security headers.
-	CHECK(http_raw(port, "GET / HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /");
+	CHECK(http_raw(port, "GET / HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 OK: %s", resp);
 	CHECK(strstr(resp, "Cross-Origin-Opener-Policy: same-origin") != NULL, "COOP header");
 	CHECK(strstr(resp, "Cross-Origin-Embedder-Policy: require-corp") != NULL, "COEP header");
@@ -240,14 +267,19 @@ static void test_site_e2e(void) {
 	CHECK(strstr(resp, "<h1>astro home</h1>") != NULL, "astro index body");
 
 	// 2. Astro clean URL /about -> /about/index.html.
-	CHECK(http_raw(port, "GET /about HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /about");
+	CHECK(http_raw(port, "GET /about HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) >
+	          0,
+	      "GET /about");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "about 200");
 	CHECK(strstr(resp, "<h1>about page</h1>") != NULL, "about body");
 
 	// 3. Precompressed .zst negotiation + immutable Cache-Control + ETag -> 304.
-	CHECK(http_raw(port, "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, zstd\r\n\r\n",
-	               resp, sizeof(resp)) > 0,
-	      "GET zst asset");
+	CHECK(
+	    http_raw(
+	        port,
+	        "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, zstd\r\nConnection: close\r\n\r\n",
+	        resp, sizeof(resp)) > 0,
+	    "GET zst asset");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "asset 200");
 	CHECK(strstr(resp, "Content-Encoding: zstd") != NULL, "zstd selected");
 	CHECK(strstr(resp, "Cache-Control: public, max-age=31536000, immutable") != NULL, "immutable cache");
@@ -263,58 +295,70 @@ static void test_site_e2e(void) {
 	char inm_req[512];
 	snprintf(
 	    inm_req, sizeof(inm_req),
-	    "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd\r\nIf-None-Match: %s\r\n\r\n",
+	    "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd\r\nIf-None-Match: %s\r\nConnection: close\r\n\r\n",
 	    etag);
 	CHECK(http_raw(port, inm_req, resp, sizeof(resp)) > 0, "GET 304");
 	CHECK(strstr(resp, "HTTP/1.1 304 Not Modified") != NULL, "304 Not Modified: %s", resp);
 
 	// 4. Astro custom 404.html.
-	CHECK(http_raw(port, "GET /nope HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET 404");
+	CHECK(http_raw(port, "GET /nope HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) >
+	          0,
+	      "GET 404");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "404 status");
 	CHECK(strstr(resp, "<h1>custom astro 404</h1>") != NULL, "custom 404 body");
 
 	// 5. Redirect route.
-	CHECK(http_raw(port, "GET /old HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /old");
+	CHECK(http_raw(port, "GET /old HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) > 0,
+	      "GET /old");
 	CHECK(strstr(resp, "HTTP/1.1 301 Moved Permanently") != NULL, "301 status");
 	CHECK(strstr(resp, "Location: /about") != NULL, "301 Location");
 
 	// 6. CORS preflight.
-	CHECK(http_raw(port, "OPTIONS / HTTP/1.1\r\nHost: astro.local\r\nOrigin: https://example.com\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
-	      "OPTIONS");
+	CHECK(
+	    http_raw(port,
+	             "OPTIONS / HTTP/1.1\r\nHost: astro.local\r\nOrigin: https://example.com\r\nConnection: close\r\n\r\n",
+	             resp, sizeof(resp)) > 0,
+	    "OPTIONS");
 	CHECK(strstr(resp, "HTTP/1.1 204 No Content") != NULL, "204 preflight");
 	CHECK(strstr(resp, "Access-Control-Allow-Origin: *") != NULL, "CORS allow origin");
 
 	// 7. SPA fallback on second vhost + 404 for missing /assets/ file.
-	CHECK(http_raw(port, "GET /dashboard/settings HTTP/1.1\r\nHost: spa.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /dashboard/settings HTTP/1.1\r\nHost: spa.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "SPA route");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "SPA fallback 200");
 	CHECK(strstr(resp, "<div id=app>spa</div>") != NULL, "SPA index body");
 
-	CHECK(http_raw(port, "GET /assets/missing.js HTTP/1.1\r\nHost: spa.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /assets/missing.js HTTP/1.1\r\nHost: spa.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "SPA missing asset");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "SPA missing asset 404");
 
 	// 8. Built-in /health still works.
-	CHECK(http_raw(port, "GET /health HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /health");
+	CHECK(http_raw(port, "GET /health HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) >
+	          0,
+	      "GET /health");
 	CHECK(strstr(resp, "{\"status\":\"ok\"}") != NULL, "health ok");
 
 	// 9. Path traversal rejected with 400.
-	CHECK(http_raw(port, "GET /%2e%2e/astro.conf HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /%2e%2e/astro.conf HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "traversal");
 	CHECK(strstr(resp, "HTTP/1.1 400 Bad Request") != NULL, "traversal 400: %s", resp);
 
 	// 10. Safari Accept-Encoding ("gzip, deflate, br") never gets zstd, falls back to .br.
-	CHECK(http_raw(port,
-	               "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n",
-	               resp, sizeof(resp)) > 0,
-	      "Safari br");
+	CHECK(
+	    http_raw(
+	        port,
+	        "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: close\r\n\r\n",
+	        resp, sizeof(resp)) > 0,
+	    "Safari br");
 	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "Safari gets br: %s", resp);
 	CHECK(strstr(resp, "BROTLI_PAYLOAD") != NULL, "Safari br body");
 
 	// 11. Safari media Range requests: Accept-Ranges: bytes, 206 Partial Content, suffix range, and 416.
-	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=0-3\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "Range 0-3");
 	CHECK(strstr(resp, "HTTP/1.1 206 Partial Content") != NULL, "206 status: %s", resp);
 	CHECK(strstr(resp, "Accept-Ranges: bytes") != NULL, "Accept-Ranges header");
@@ -322,85 +366,131 @@ static void test_site_e2e(void) {
 	CHECK(strstr(resp, "Content-Length: 4") != NULL, "Content-Length 4");
 	CHECK(strstr(resp, "\r\n\r\n0123") != NULL, "Range 0-3 body");
 
-	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=-4\r\n\r\n", resp, sizeof(resp)) >
-	          0,
+	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=-4\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "Range suffix -4");
 	CHECK(strstr(resp, "HTTP/1.1 206 Partial Content") != NULL, "206 suffix status");
 	CHECK(strstr(resp, "Content-Range: bytes 12-15/16") != NULL, "Content-Range 12-15/16");
 	CHECK(strstr(resp, "\r\n\r\nCDEF") != NULL, "Range suffix body");
 
-	CHECK(http_raw(port, "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=999-\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port,
+	               "GET /clip.mp4 HTTP/1.1\r\nHost: astro.local\r\nRange: bytes=999-\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "Range 416");
 	CHECK(strstr(resp, "HTTP/1.1 416 Range Not Satisfiable") != NULL, "416 status");
 	CHECK(strstr(resp, "Content-Range: bytes */16") != NULL, "416 Content-Range");
 
 	// 12. Strict dotfile blocking (/.git/HEAD, /.env, /dir/.secret -> 404), except /.well-known/.
-	CHECK(http_raw(port, "GET /.git/HEAD HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /.git/HEAD HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "GET /.git/HEAD");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, ".git/HEAD 404: %s", resp);
 	CHECK(strstr(resp, "refs/heads/master") == NULL, ".git/HEAD body not leaked");
 
-	CHECK(http_raw(port, "GET /.env HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0, "GET /.env");
+	CHECK(http_raw(port, "GET /.env HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp, sizeof(resp)) >
+	          0,
+	      "GET /.env");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, ".env 404: %s", resp);
 	CHECK(strstr(resp, "SECRET=1") == NULL, ".env body not leaked");
 
-	CHECK(http_raw(port, "GET /dir/.secret HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /dir/.secret HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "GET /dir/.secret");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "dir/.secret 404: %s", resp);
 	CHECK(strstr(resp, "TOP_SECRET") == NULL, "dir/.secret body not leaked");
 
-	CHECK(http_raw(port, "GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp,
-	               sizeof(resp)) > 0,
+	CHECK(http_raw(port,
+	               "GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n",
+	               resp, sizeof(resp)) > 0,
 	      "GET /.well-known/acme-challenge/tok");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "well-known 200: %s", resp);
 	CHECK(strstr(resp, "ACME_TOKEN_OK") != NULL, "well-known body");
 
 	// 13. Symlink in intermediate directory rejected by openat(O_NOFOLLOW | O_DIRECTORY).
-	CHECK(http_raw(port, "GET /linkdir/secret.txt HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /linkdir/secret.txt HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "GET /linkdir/secret.txt");
 	CHECK(strstr(resp, "HTTP/1.1 404 Not Found") != NULL, "symlink dir escape 404: %s", resp);
 	CHECK(strstr(resp, "OUTSIDE_SECRET") == NULL, "symlink dir body not leaked");
 
 	// 14. Accept-Encoding q=0 respected: "br;q=0, gzip" selects .gz and not .br.
-	CHECK(http_raw(port,
-	               "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: br;q=0, gzip\r\n\r\n",
-	               resp, sizeof(resp)) > 0,
-	      "Accept-Encoding br;q=0, gzip");
+	CHECK(
+	    http_raw(
+	        port,
+	        "GET /_astro/app.abc.js HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: br;q=0, gzip\r\nConnection: close\r\n\r\n",
+	        resp, sizeof(resp)) > 0,
+	    "Accept-Encoding br;q=0, gzip");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "q=0 200: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding: gzip") != NULL, "q=0 selects gzip: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding: br") == NULL, "q=0 does not select br");
 	CHECK(strstr(resp, "GZIP_PAYLOAD") != NULL, "q=0 gzip body");
 
 	// 15. Raw .vds.br served without Content-Encoding: br and without sidecar lookup.
-	CHECK(http_raw(port, "GET /disk.vds.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\n\r\n",
-	               resp, sizeof(resp)) > 0,
-	      "GET /disk.vds.br");
+	CHECK(
+	    http_raw(
+	        port,
+	        "GET /disk.vds.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\nConnection: close\r\n\r\n",
+	        resp, sizeof(resp)) > 0,
+	    "GET /disk.vds.br");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "vds.br 200: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding:") == NULL, "vds.br has no Content-Encoding: %s", resp);
 	CHECK(strstr(resp, "RAW_VDS_BROTLI_BYTES") != NULL, "vds.br raw body");
 
 	// 16. Unity WebGL precompressed .js.br/.wasm.br/.data.br served with Content-Encoding: br and inner MIME.
-	CHECK(http_raw(port,
-	               "GET /game.framework.js.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\n\r\n",
-	               resp, sizeof(resp)) > 0,
-	      "GET /game.framework.js.br");
+	CHECK(
+	    http_raw(
+	        port,
+	        "GET /game.framework.js.br HTTP/1.1\r\nHost: astro.local\r\nAccept-Encoding: zstd, br, gzip\r\nConnection: close\r\n\r\n",
+	        resp, sizeof(resp)) > 0,
+	    "GET /game.framework.js.br");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity js.br 200: %s", resp);
 	CHECK(strstr(resp, "Content-Type: application/javascript; charset=utf-8") != NULL, "unity js.br mime: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity js.br encoding: %s", resp);
 	CHECK(strstr(resp, "UNITY_JS_BR") != NULL, "unity js.br body");
 
-	CHECK(http_raw(port, "GET /game.wasm.br HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /game.wasm.br HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "GET /game.wasm.br");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity wasm.br 200: %s", resp);
 	CHECK(strstr(resp, "Content-Type: application/wasm") != NULL, "unity wasm.br mime: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity wasm.br encoding: %s", resp);
 
-	CHECK(http_raw(port, "GET /game.data.br HTTP/1.1\r\nHost: astro.local\r\n\r\n", resp, sizeof(resp)) > 0,
+	CHECK(http_raw(port, "GET /game.data.br HTTP/1.1\r\nHost: astro.local\r\nConnection: close\r\n\r\n", resp,
+	               sizeof(resp)) > 0,
 	      "GET /game.data.br");
 	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "unity data.br 200: %s", resp);
 	CHECK(strstr(resp, "Content-Type: application/octet-stream") != NULL, "unity data.br mime: %s", resp);
 	CHECK(strstr(resp, "Content-Encoding: br") != NULL, "unity data.br encoding: %s", resp);
+
+	// 17. HTTP/1.1 keep-alive: two requests over one TCP socket both return 200 with Connection: keep-alive.
+	{
+		int ka_fd = socket(AF_INET, SOCK_STREAM, 0);
+		CHECK(ka_fd >= 0, "ka socket");
+		struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+		setsockopt(ka_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		struct sockaddr_in sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sin_family = AF_INET;
+		sa.sin_port = htons(port);
+		inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+		CHECK_EQ(connect(ka_fd, (struct sockaddr *)&sa, sizeof(sa)), 0);
+
+		const char *req1 = "GET / HTTP/1.1\r\nHost: astro.local\r\n\r\n";
+		CHECK_EQ(send(ka_fd, req1, strlen(req1), 0), (ssize_t)strlen(req1));
+		CHECK(recv_http_cl_response(ka_fd, resp, sizeof(resp)) > 0, "ka req1 resp");
+		CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "ka req1 200: %s", resp);
+		CHECK(strstr(resp, "Connection: keep-alive\r\n") != NULL, "ka req1 keep-alive: %s", resp);
+		CHECK(strstr(resp, "<h1>astro home</h1>") != NULL, "ka req1 body");
+
+		const char *req2 = "GET /about HTTP/1.1\r\nHost: astro.local\r\n\r\n";
+		CHECK_EQ(send(ka_fd, req2, strlen(req2), 0), (ssize_t)strlen(req2));
+		CHECK(recv_http_cl_response(ka_fd, resp, sizeof(resp)) > 0, "ka req2 resp");
+		CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "ka req2 200: %s", resp);
+		CHECK(strstr(resp, "Connection: keep-alive\r\n") != NULL, "ka req2 keep-alive: %s", resp);
+		CHECK(strstr(resp, "<h1>about page</h1>") != NULL, "ka req2 body");
+
+		close(ka_fd);
+	}
 
 	hw_server_free(srv);
 

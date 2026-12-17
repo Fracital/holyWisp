@@ -68,6 +68,9 @@ typedef struct hw_http_request {
 	char ws_key[64];
 	char ws_protocol[64]; // first Sec-WebSocket-Protocol token, verbatim (it is echoed as sent)
 	int is_websocket;     // Upgrade: websocket + Connection: upgrade + Sec-WebSocket-Version: 13 + key
+	uint8_t http_minor;
+	uint8_t conn_close;
+	uint8_t conn_keepalive;
 	hw_http_header headers[HW_HTTP_MAX_HEADERS];
 	int header_count; // every header of the head, in the order they were sent
 } hw_http_request;

@@ -454,7 +454,7 @@ static int take_signals(void (*fn)(int which), int a, int b, const char *name) {
 	u->name = name;
 	sigemptyset(&u->set);
 	sigaddset(&u->set, a);
-	sigaddset(&u->set, b);
+	if (b > 0) sigaddset(&u->set, b);
 	sigset_t old;
 	int e = pthread_sigmask(SIG_BLOCK, &u->set, &old);
 	pthread_t th;
@@ -477,6 +477,10 @@ int hw_sys_user_signals(void (*fn)(int which)) {
 
 int hw_sys_stop_signals(void (*fn)(int which)) {
 	return take_signals(fn, SIGTERM, SIGINT, "hw-stop-signals");
+}
+
+int hw_sys_reload_signal(void (*fn)(int which)) {
+	return take_signals(fn, SIGHUP, 0, "hw-hup-signal");
 }
 
 // A development port: threads are named (macOS names only the calling thread), and a crash is

@@ -878,6 +878,89 @@ static void test_smuggling_and_hop_headers(void) {
 	mock_backend_stop(&mb);
 }
 
+// ---- Test 7: 1-backend stale keep-alive retry + client keep-alive framing ---------------------
+
+static void test_stale_keepalive_single_backend(void) {
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "single");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 1, 10, 0) == 0, "add backend");
+	CHECK_EQ(hw_upstream_backend_resolve(&pool.backends[0]), 0);
+
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	// Park a live socketpair fd under the backend's address; closing the peer right after
+	// hw_rproxy_start() simulates an upstream closing an idle keepalive connection mid-write.
+	int stale_sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, stale_sv) == 0, "stale socketpair");
+	CHECK(hw_set_nonblock(stale_sv[0]) == 0, "stale nonblock");
+	CHECK_EQ(hw_up_keepalive_put(&ka, stale_sv[0], (const struct sockaddr *)&pool.backends[0].addr,
+	                             pool.backends[0].addr_len),
+	         0);
+	CHECK_EQ(ka.count, 1);
+
+	const char *raw_req = "GET /stale-retry HTTP/1.1\r\n"
+	                      "Host: single.example.com\r\n"
+	                      "\r\n";
+	hw_http_request req;
+	CHECK(hw_http_parse_request((const uint8_t *)raw_req, strlen(raw_req), &req) > 0, "parse req");
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "client socketpair");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "client nonblock");
+
+	done_state ds = {0, 0};
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = loop;
+	opts.pool = &pool;
+	opts.ka_pool = &ka;
+	opts.client_fd = sv[0];
+	opts.req = &req;
+	opts.client_ip = "203.0.113.77";
+	opts.client_keepalive = 1;
+	opts.on_done = on_rproxy_done;
+	opts.ud = &ds;
+
+	hw_rproxy *rp = hw_rproxy_start(&opts);
+	CHECK(rp != NULL, "rproxy_start stale");
+	CHECK_EQ(ka.count, 0);
+
+	// Drop the peer end of the reused idle socket so rproxy gets EOF with 0 response bytes.
+	close(stale_sv[1]);
+
+	drive_until_done(loop, &ds, 3000);
+	CHECK_EQ(ds.status, 0);
+	CHECK_EQ(hw_rproxy_status_code(rp), 200);
+	CHECK_EQ(hw_rproxy_client_reusable(rp), 1);
+	CHECK_EQ(atomic_load(&mb.accepted_conns), 1);
+	CHECK_EQ(atomic_load(&mb.requests_handled), 1);
+	CHECK_EQ(atomic_load(&pool.backends[0].healthy), 1);
+	CHECK_EQ(atomic_load(&pool.backends[0].active_conns), 0);
+	CHECK_EQ(ka.count, 1);
+
+	char resp[1024];
+	ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+	CHECK(n > 0, "recv retry resp");
+	resp[n] = '\0';
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 after stale retry: %s", resp);
+	CHECK(strstr(resp, "Connection: keep-alive\r\n") != NULL, "client keep-alive header: %s", resp);
+	CHECK(strstr(resp, "path=/stale-retry;") != NULL, "body after stale retry: %s", resp);
+
+	hw_rproxy_free(rp);
+	close(sv[0]);
+	close(sv[1]);
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
 int main(void) {
 	RUN(test_http_get_and_keepalive);
 	RUN(test_range_streaming);
@@ -885,6 +968,7 @@ int main(void) {
 	RUN(test_failover_dead_to_healthy);
 	RUN(test_post_body_and_limit);
 	RUN(test_smuggling_and_hop_headers);
+	RUN(test_stale_keepalive_single_backend);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

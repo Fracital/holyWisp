@@ -417,6 +417,7 @@ struct hw_server {
 	struct hw_wt_sni_cache *wt_sni_cache;
 	wt_file_id policy_seen;
 	wt_file_id policy_tried;
+	wt_file_id config_seen;
 	uint64_t policy_rescan_ms;
 
 	// Parsed edge self-IPs (from `self-ip = <ip>`) for Tier 2 zero-hairpin short-circuiting.
@@ -645,6 +646,10 @@ typedef struct hw_conn {
 	int vlan_offered; // Virtual LAN offered in the server's INFO
 	int file_fd;      // >= 0 while sendfile bytes remain for CONN_HTTP_REPLY
 	int knet_raw_mode;
+	uint32_t http_reqs;      // HTTP requests completed on this TCP connection
+	uint8_t http_keepalive;  // 1 if current CONN_HTTP_REPLY / CONN_RPROXY keeps socket open
+	uint8_t ip_pinned;       // 1 once request #1 from loopback tls_edge_bridge pinned c->ip
+	uint8_t in_http_process; // re-entrancy guard while inside http_process()
 
 	uint8_t pt_mask[4];
 	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""

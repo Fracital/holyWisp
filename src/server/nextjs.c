@@ -526,10 +526,19 @@ const hw_js_runtime_v1 *hw_js_runtime_find(const char *name) {
 	return found;
 }
 
+#define HW_JS_PLUGIN_CACHE_MAX 16
+
 struct hw_js_plugin {
+	char so_path[PATH_MAX];
 	void *dl_handle;
 	const hw_js_runtime_v1 *vtable;
 };
+
+#ifdef HW_HAVE_DLOPEN
+static pthread_mutex_t g_js_plugins_mu = PTHREAD_MUTEX_INITIALIZER;
+static hw_js_plugin g_js_plugins[HW_JS_PLUGIN_CACHE_MAX];
+static int g_js_plugin_count = 0;
+#endif
 
 hw_js_plugin *hw_js_plugin_load(const char *so_path, char *err, size_t err_cap) {
 #ifdef HW_HAVE_DLOPEN
@@ -537,33 +546,46 @@ hw_js_plugin *hw_js_plugin_load(const char *so_path, char *err, size_t err_cap) 
 		if (err && err_cap) snprintf(err, err_cap, "empty js runtime plugin path");
 		return NULL;
 	}
+	pthread_mutex_lock(&g_js_plugins_mu);
+	for (int i = 0; i < g_js_plugin_count; i++) {
+		if (strcmp(g_js_plugins[i].so_path, so_path) == 0) {
+			hw_js_plugin *cached = &g_js_plugins[i];
+			pthread_mutex_unlock(&g_js_plugins_mu);
+			return cached;
+		}
+	}
+	if (g_js_plugin_count >= HW_JS_PLUGIN_CACHE_MAX) {
+		pthread_mutex_unlock(&g_js_plugins_mu);
+		if (err && err_cap) snprintf(err, err_cap, "too many js runtime plugins loaded");
+		return NULL;
+	}
 	void *handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
 	if (!handle) {
 		if (err && err_cap) snprintf(err, err_cap, "dlopen(%s): %s", so_path, dlerror());
+		pthread_mutex_unlock(&g_js_plugins_mu);
 		return NULL;
 	}
 	void *sym = dlsym(handle, HW_JS_RUNTIME_ENTRY_SYMBOL);
 	if (!sym) {
-		if (err && err_cap) snprintf(err, err_cap, "missing symbol %s in %s", HW_JS_RUNTIME_ENTRY_SYMBOL, so_path);
 		dlclose(handle);
+		pthread_mutex_unlock(&g_js_plugins_mu);
+		if (err && err_cap) snprintf(err, err_cap, "missing symbol %s in %s", HW_JS_RUNTIME_ENTRY_SYMBOL, so_path);
 		return NULL;
 	}
 	hw_js_runtime_entry_fn entry = NULL;
 	memcpy(&entry, &sym, sizeof(entry));
 	const hw_js_runtime_v1 *vt = entry();
 	if (!validate_runtime_vtable(vt)) {
+		dlclose(handle);
+		pthread_mutex_unlock(&g_js_plugins_mu);
 		if (err && err_cap) snprintf(err, err_cap, "invalid hw_js_runtime_v1 ABI in %s", so_path);
-		dlclose(handle);
 		return NULL;
 	}
-	hw_js_plugin *p = calloc(1, sizeof(*p));
-	if (!p) {
-		dlclose(handle);
-		if (err && err_cap) snprintf(err, err_cap, "out of memory");
-		return NULL;
-	}
+	hw_js_plugin *p = &g_js_plugins[g_js_plugin_count++];
+	snprintf(p->so_path, sizeof(p->so_path), "%s", so_path);
 	p->dl_handle = handle;
 	p->vtable = vt;
+	pthread_mutex_unlock(&g_js_plugins_mu);
 	return p;
 #else
 	(void)so_path;
@@ -577,11 +599,9 @@ const hw_js_runtime_v1 *hw_js_plugin_vtable(const hw_js_plugin *p) {
 }
 
 void hw_js_plugin_unload(hw_js_plugin *p) {
-	if (!p) return;
-#ifdef HW_HAVE_DLOPEN
-	if (p->dl_handle) dlclose(p->dl_handle);
-#endif
-	free(p);
+	// Cached process-wide in g_js_plugins: V8's platform is process-global, so calling dlclose()
+	// mid-process during hot-reload is unsafe and re-dlopen wastes ~20ms.
+	(void)p;
 }
 
 // ==============================================================================================
@@ -1728,6 +1748,24 @@ int hw_nextjs_invalidate_module(hw_nextjs_app *app, const char *module_path) {
 	pthread_mutex_unlock(&app->reload_mu);
 	if (hmr) {
 		(void)hw_hmr_invalidate_module(hmr, sname, module_path ? module_path : "*");
+	}
+	return rc;
+}
+
+int hw_nextjs_reload_bundles(hw_nextjs_app *app) {
+	if (!app) return -1;
+	uint64_t next_gen = atomic_fetch_add(&app->generation, 1) + 1;
+	int rc = 0;
+	if (app->rt && app->rt->invalidate_module && app->rt_ctx) {
+		rc = app->rt->invalidate_module(app->rt_ctx, NULL, next_gen);
+	}
+	pthread_mutex_lock(&app->reload_mu);
+	struct hw_dev_hmr *hmr = app->hmr;
+	char sname[64];
+	snprintf(sname, sizeof(sname), "%s", app->site_name);
+	pthread_mutex_unlock(&app->reload_mu);
+	if (hmr) {
+		(void)hw_hmr_invalidate_module(hmr, sname, "*");
 	}
 	return rc;
 }

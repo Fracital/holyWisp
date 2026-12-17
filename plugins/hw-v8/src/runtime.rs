@@ -689,15 +689,60 @@ fn isolate_thread_main(
                 reply,
             } => {
                 _active_generation = generation;
-                match module_path {
-                    Some(mp) => {
-                        module_cache.remove(&mp);
+                let rc = {
+                    v8::scope_with_context!(let scope, &mut isolate, &global_context);
+                    match module_path {
+                        Some(mp) => {
+                            let full = resolve_module_path(&site_root, &mp);
+                            match load_module_exports(scope, &full) {
+                                Ok(exp) => {
+                                    let g = v8::Global::new(scope, exp);
+                                    module_cache.insert(mp, g);
+                                    0
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "[hw-v8] hot-reload failed for {} (keeping previous module): {}",
+                                        full.display(),
+                                        e
+                                    );
+                                    -1
+                                }
+                            }
+                        }
+                        None => {
+                            let keys: Vec<String> = module_cache.keys().cloned().collect();
+                            let mut had_err = false;
+                            for key in keys {
+                                let full = resolve_module_path(&site_root, &key);
+                                if !full.exists() {
+                                    module_cache.remove(&key);
+                                    continue;
+                                }
+                                match load_module_exports(scope, &full) {
+                                    Ok(exp) => {
+                                        let g = v8::Global::new(scope, exp);
+                                        module_cache.insert(key, g);
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[hw-v8] hot-reload failed for {} (keeping previous module): {}",
+                                            full.display(),
+                                            e
+                                        );
+                                        had_err = true;
+                                    }
+                                }
+                            }
+                            if had_err {
+                                -1
+                            } else {
+                                0
+                            }
+                        }
                     }
-                    None => {
-                        module_cache.clear();
-                    }
-                }
-                let _ = reply.send(0);
+                };
+                let _ = reply.send(rc);
             }
             Command::Exec { req, reply } => {
                 let res = {

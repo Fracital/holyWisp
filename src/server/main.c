@@ -39,12 +39,14 @@ static void on_signal(int signo) {
 	if (g_server) hw_server_stop(g_server);
 }
 
-#ifdef SIGHUP
-static void on_hup_signal(int signo) {
-	(void)signo;
+// SIGHUP, on a thread of its own (hw_sys_reload_signal), so it may lock g_server_lock and wake
+// the maintenance thread immediately via pthread_cond_signal.
+static void on_hup_signal(int which) {
+	(void)which;
+	pthread_mutex_lock(&g_server_lock);
 	if (g_server) hw_server_reload(g_server);
+	pthread_mutex_unlock(&g_server_lock);
 }
-#endif
 
 #if defined(__linux__) || defined(__APPLE__)
 static int signal_running_pid(int sig) {
@@ -356,6 +358,11 @@ int main(int argc, char **argv) {
 		HW_WARN("server", "cannot take SIGTERM/SIGINT on a thread (%s); they stop the server without a drain",
 		        strerror(errno));
 	}
+	int reload_thread = hw_sys_reload_signal(on_hup_signal) == 0;
+	int reload_enotsup = (!reload_thread && errno == ENOTSUP);
+	if (!reload_thread && !reload_enotsup) {
+		HW_WARN("server", "cannot take SIGHUP on a thread (%s)", strerror(errno));
+	}
 
 	hw_server *server = hw_server_new(&cfg);
 	if (!server) {
@@ -379,8 +386,9 @@ int main(int argc, char **argv) {
 		sigaction(SIGINT, &sa, NULL);
 		sigaction(SIGTERM, &sa, NULL);
 	}
+	(void)reload_enotsup;
 #ifdef SIGHUP
-	{
+	if (reload_enotsup) {
 		struct sigaction hup;
 		memset(&hup, 0, sizeof(hup));
 		hup.sa_handler = on_hup_signal;

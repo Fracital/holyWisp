@@ -72,6 +72,7 @@ struct hw_tls_tcp_conn {
 	int fd;
 	int is_client;
 	int handshake_done;
+	int fatal_err;
 	int want_read;
 	int want_write;
 	char sni[256];
@@ -933,6 +934,7 @@ int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
 		c->want_write = 1;
 		return 0;
 	}
+	c->fatal_err = 1;
 	ERR_clear_error();
 	return -1;
 }
@@ -966,6 +968,7 @@ ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len) {
 	}
 	if (err == SSL_ERROR_SYSCALL && rc == 0 && errno == 0) return 0;
 	if (err != SSL_ERROR_SYSCALL || errno == 0) errno = EIO;
+	c->fatal_err = 1;
 	ERR_clear_error();
 	return -1;
 }
@@ -997,6 +1000,7 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 		return -1;
 	}
 	if (err != SSL_ERROR_SYSCALL || errno == 0) errno = EIO;
+	c->fatal_err = 1;
 	ERR_clear_error();
 	return -1;
 }
@@ -1019,7 +1023,7 @@ const char *hw_tls_tcp_sni(const hw_tls_tcp_conn *c) {
 }
 
 int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
-	if (!c || !c->ssl) return -1;
+	if (!c || !c->ssl || !c->handshake_done || c->fatal_err) return -1;
 	c->want_read = 0;
 	c->want_write = 0;
 	ERR_clear_error();
@@ -1035,13 +1039,20 @@ int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
 		c->want_write = 1;
 		return 0;
 	}
+	c->fatal_err = 1;
 	ERR_clear_error();
 	return -1;
 }
 
 void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
 	if (!c) return;
-	if (c->ssl) SSL_free(c->ssl);
+	if (c->ssl) {
+		if (c->handshake_done && !c->fatal_err && !(SSL_get_shutdown(c->ssl) & SSL_SENT_SHUTDOWN)) {
+			(void)SSL_shutdown(c->ssl);
+			ERR_clear_error();
+		}
+		SSL_free(c->ssl);
+	}
 	free(c);
 }
 

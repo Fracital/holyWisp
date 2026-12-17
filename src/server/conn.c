@@ -74,7 +74,9 @@
 // the loop's batch and leave in one send (conn_kick). Anything larger is worth its own write.
 #define CONN_DEFER_MAX (64 * 1024)
 
-#define HW_APP_MAX_BODY (32u * 1024u * 1024u)
+#define HW_APP_MAX_BODY        (32u * 1024u * 1024u)
+#define CONN_HTTP_MAX_REQS     1000u
+#define CONN_HTTP_KEEPALIVE_MS 65000ULL
 
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
@@ -114,6 +116,8 @@ static void app_ws_unref(hw_app_ws_state *aws) {
 }
 
 static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud);
+static void conn_process(hw_conn *c);
+static void conn_http_reset(hw_conn *c, int from_rproxy);
 static void marks_free(hw_conn *c);
 
 // ---------------------------------------------------------------------------------- lifecycle
@@ -923,6 +927,11 @@ void conn_drain(hw_worker *w, int final) {
 			}
 			continue;
 		}
+		if (c->state == CONN_HTTP && c->http_reqs > 0 && hw_buf_avail(&c->rbuf) == 0) {
+			HW_DEBUG("conn", "%s: draining, closing idle keep-alive http", c->peer);
+			conn_close(c);
+			continue;
+		}
 		if (c->state == CONN_WS && c->knet_raw_mode) {
 			HW_DEBUG("conn", "%s: draining, closing raw knet ws", c->peer);
 			ws_fail(c, 1012);
@@ -1117,6 +1126,7 @@ void conn_flush(hw_conn *c) {
 				continue;
 			}
 			if (n == 0) {
+				if (c->file_rem > 0) c->http_keepalive = 0;
 				close(c->file_fd);
 				c->file_fd = -1;
 				c->file_rem = 0;
@@ -1142,7 +1152,13 @@ void conn_flush(hw_conn *c) {
 	    hw_buf_avail(&c->pri) > 0) {
 		conn_backpressure(c);
 	}
-	if (c->state == CONN_HTTP_REPLY && c->file_fd < 0) conn_close(c);
+	if (c->state == CONN_HTTP_REPLY && c->file_fd < 0) {
+		if (c->http_keepalive) {
+			conn_http_reset(c, 0);
+		} else {
+			conn_close(c);
+		}
+	}
 }
 
 static void conn_kick(hw_conn *c) {
@@ -1719,9 +1735,40 @@ static void ws_fail(hw_conn *c, uint16_t code) {
 
 // ---------------------------------------------------------------------------------- HTTP
 
+static void conn_http_reset(hw_conn *c, int from_rproxy) {
+	if (c->closing || c->fd < 0) return;
+	c->state = CONN_HTTP;
+	c->http_keepalive = 0;
+	c->http_reqs++;
+	c->head_scanned = 0;
+	c->wsent = 0;
+	c->fr_end = 0;
+	c->file_fd = -1;
+	c->file_off = 0;
+	c->file_rem = 0;
+	c->write_armed = 0;
+	if (c->handshake_timer) {
+		hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+		c->handshake_timer = NULL;
+	}
+	c->handshake_timer = hw_loop_add_timer(c->w->loop, CONN_HTTP_KEEPALIVE_MS, 0, handshake_timeout_cb, c);
+	if (from_rproxy) {
+		unsigned init_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : HW_EV_READ;
+		if (hw_loop_add_fd(c->w->loop, c->fd, init_ev, conn_io_cb, c) != 0) {
+			conn_close(c);
+			return;
+		}
+		if (hw_loop_has_edge()) hw_loop_defer_fd(c->w->loop, c->fd, HW_EV_READ);
+	} else {
+		conn_apply_events(c);
+	}
+	if (!c->in_http_process && hw_buf_avail(&c->rbuf) > 0) conn_process(c);
+}
+
 // `extra` is zero or more complete header lines, each ending in CRLF.
 static void http_reply_x(hw_conn *c, int status, const char *reason, const char *ctype, const char *extra,
                          const void *body, size_t blen) {
+	if (status >= 400) c->http_keepalive = 0;
 	int has_nosniff = extra && (strstr(extra, "X-Content-Type-Options:") != NULL ||
 	                            strstr(extra, "x-content-type-options:") != NULL);
 	int has_cc = extra && (strstr(extra, "Cache-Control:") != NULL || strstr(extra, "cache-control:") != NULL);
@@ -1733,10 +1780,11 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 	                 "%s"
 	                 "%s"
 	                 "%s"
-	                 "Connection: close\r\n"
+	                 "Connection: %s\r\n"
 	                 "\r\n",
 	                 status, reason, ctype, blen, has_cc ? "" : "Cache-Control: no-store\r\n",
-	                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra);
+	                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra,
+	                 c->http_keepalive ? "keep-alive" : "close");
 	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0 ||
 	    hw_buf_append(&c->wbuf, body, blen) != 0) {
 		conn_close(c);
@@ -1773,6 +1821,7 @@ static int ct_equal(const char *a, const char *b, size_t n);
 // Who the client is, from the trusted headers when a trusted proxy sent the request. 0, or -1 when
 // the request cannot be believed either way and is to be refused.
 static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
+	if (c->ip_pinned) return 0;
 	const hw_server_config *cfg = &c->w->server->cfg;
 	if (!cfg->parse_real_ip) return 0;
 	const struct sockaddr *peer = (const struct sockaddr *)&c->peer_addr;
@@ -1820,6 +1869,7 @@ static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
 		hcount++;
 	}
 	hw_real_ip(peer, cfg->trusted_proxies, cfg->trusted_proxy_count, headers, hcount, c->ip);
+	if (from_proxy && hw_addr_classify(peer) == HW_ADDR_LOOPBACK) c->ip_pinned = 1;
 	return 0;
 }
 
@@ -2160,8 +2210,13 @@ static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
 	(void)status;
 	hw_conn *c = ud;
 	if (c->rproxy == rp) c->rproxy = NULL;
+	int reuse = (!c->closing && c->http_keepalive && hw_rproxy_client_reusable(rp));
 	hw_rproxy_free(rp);
-	conn_close(c);
+	if (reuse) {
+		conn_http_reset(c, 1);
+	} else {
+		conn_close(c);
+	}
 }
 
 static void knet_raw_udp_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
@@ -2227,6 +2282,7 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	}
 	opts.tls_ctx = c->w->server->edge_tls_ctx;
 	if (sec_hdrs && *sec_hdrs) opts.extra_resp_headers = sec_hdrs;
+	opts.client_keepalive = (!req->is_websocket && c->http_keepalive) ? 1 : 0;
 	if (req->is_websocket) {
 		// Long-lived WebSocket / Vite HMR tunnels stay open for 30 minutes idle.
 		opts.read_timeout_ms = 1800000ULL;
@@ -2236,10 +2292,15 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	opts.ud = c;
 
 	c->rproxy = hw_rproxy_start(&opts);
-	hw_buf_clear(&c->rbuf);
 	if (!c->rproxy) {
+		hw_buf_clear(&c->rbuf);
 		conn_close(c);
 		return;
+	}
+	size_t consumed = hw_rproxy_initial_consumed(c->rproxy);
+	if (consumed > 0) {
+		if (consumed > hw_buf_avail(&c->rbuf)) consumed = hw_buf_avail(&c->rbuf);
+		hw_buf_consume(&c->rbuf, consumed);
 	}
 	atomic_fetch_add(&c->w->server->http_replies, 1);
 }
@@ -2345,8 +2406,8 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		areq.client_ip = c->ip;
 		areq.headers = hdrs;
 		areq.header_count = hc;
-		areq.body = hw_buf_head(&c->rbuf);
-		areq.body_len = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
+		areq.body = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
+		areq.body_len = body_len;
 
 		hw_app_http_resp aresp;
 		hw_app_http_resp_init(&aresp);
@@ -2395,8 +2456,8 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	if (site->git_sync && strcmp(req->method, "POST") == 0 &&
 	    (strcmp(req->path, "/_hw/webhook") == 0 || strncmp(req->path, "/_hw/webhook?", 12) == 0)) {
 		const char *sig = hw_http_header_get(req, "X-Hub-Signature-256");
-		const uint8_t *wbody = hw_buf_head(&c->rbuf);
-		size_t wlen = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
+		const uint8_t *wbody = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
+		size_t wlen = body_len;
 		if (!sig || !hw_git_verify_webhook(site->git_sync_secret, wbody, wlen, sig)) {
 			http_reply_x(c, 403, "Forbidden", "application/json; charset=utf-8", sec_hdrs,
 			             "{\"error\":\"invalid webhook signature\"}\n", 38);
@@ -2454,8 +2515,8 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		jreq.client_ip = c->ip;
 		jreq.headers = jhdrs;
 		jreq.header_count = jhc;
-		jreq.body = hw_buf_head(&c->rbuf);
-		jreq.body_len = body_len > 0 ? body_len : hw_buf_avail(&c->rbuf);
+		jreq.body = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
+		jreq.body_len = body_len;
 
 		hw_js_response jresp;
 		hw_js_response_init(&jresp);
@@ -2564,10 +2625,10 @@ serve_static_target:
 		                 "Cache-Control: %s\r\n"
 		                 "Vary: Accept-Encoding\r\n"
 		                 "%s"
-		                 "Connection: close\r\n"
+		                 "Connection: %s\r\n"
 		                 "\r\n",
 		                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0",
-		                 sec_hdrs);
+		                 sec_hdrs, c->http_keepalive ? "keep-alive" : "close");
 		uint8_t norm304[3072];
 		size_t norm304_len = 0;
 		const void *out304 = head;
@@ -2622,6 +2683,7 @@ serve_static_target:
 	if (c->w->server->wt_port > 0) {
 		snprintf(alt_hdr, sizeof(alt_hdr), "Alt-Svc: h3=\":%u\"; ma=86400\r\n", c->w->server->wt_port);
 	}
+	if (status >= 400) c->http_keepalive = 0;
 	char head[3584];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
@@ -2636,11 +2698,11 @@ serve_static_target:
 	                 "Vary: Accept-Encoding\r\n"
 	                 "%s"
 	                 "%s"
-	                 "Connection: close\r\n"
+	                 "Connection: %s\r\n"
 	                 "\r\n",
 	                 status, http_status_reason(status), target.content_type, (unsigned long long)send_len, crange_hdr,
 	                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0", enc_hdr,
-	                 alt_hdr, sec_hdrs);
+	                 alt_hdr, sec_hdrs, c->http_keepalive ? "keep-alive" : "close");
 	uint8_t norm_head[3584];
 	size_t norm_len = 0;
 	const void *out_head = head;
@@ -2783,7 +2845,21 @@ static int http_process(hw_conn *c) {
 	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
+	if (resolve_real_ip(c, &req) != 0) {
+		c->http_keepalive = 0;
+		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "forwarding header too long\n");
+		return 0;
+	}
+
+	int cf_on_loopback = (hw_http_header_get(&req, "CF-Connecting-IP") != NULL &&
+	                      hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
+	c->http_keepalive = (!req.is_websocket && !req.conn_close && (req.http_minor >= 1 || req.conn_keepalive) &&
+	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback)
+	                        ? 1
+	                        : 0;
+
 	if (!req.is_websocket) {
+		c->in_http_process = 1;
 		int exact_override = route && route->match == HW_ROUTE_EXACT;
 		if (!exact_override && path_is(req.path, "/health")) {
 			http_reply(c, 200, "OK", "application/json", "{\"status\":\"ok\"}\n");
@@ -2804,10 +2880,8 @@ static int http_process(hw_conn *c) {
 				             out ? out : "{\"error\":\"internal\"}\n", out ? olen : 21);
 				free(out);
 			}
-			if (body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) hw_buf_consume(&c->rbuf, body_len);
 		} else if (site) {
 			http_serve_site(c, &req, site, route, body_len);
-			if (body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) hw_buf_consume(&c->rbuf, body_len);
 		} else if (cfg->serve_webclient && path_is(req.path, "/")) {
 			// Visiting the server in a browser shows the built-in web client (serve-webclient).
 			if (srv->webclient_page) {
@@ -2820,7 +2894,11 @@ static int http_process(hw_conn *c) {
 		} else {
 			http_reply(c, 426, "Upgrade Required", "text/plain; charset=utf-8", "websocket upgrade required\n");
 		}
-		return 0;
+		if (c->state != CONN_RPROXY && !c->closing && body_len > 0 && hw_buf_avail(&c->rbuf) >= body_len) {
+			hw_buf_consume(&c->rbuf, body_len);
+		}
+		c->in_http_process = 0;
+		return (c->state == CONN_HTTP && !c->closing && hw_buf_avail(&c->rbuf) > 0) ? 1 : 0;
 	}
 
 	if (route && route->action == HW_ACTION_STATUS) {
@@ -2832,11 +2910,6 @@ static int http_process(hw_conn *c) {
 
 	if (!origin_allowed(c->w->policy, hw_http_header_get(&req, "Origin"))) {
 		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "origin not allowed\n");
-		return 0;
-	}
-
-	if (resolve_real_ip(c, &req) != 0) {
-		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "forwarding header too long\n");
 		return 0;
 	}
 
@@ -3433,7 +3506,6 @@ static int conn_rehome_due(hw_conn *c, const hw_wisp_packet *p, const uint8_t *d
 }
 
 static void handle_message(hw_conn *c, const uint8_t *data, size_t len);
-static void conn_process(hw_conn *c);
 
 // Loop thread of the worker the connection now belongs to: the CONNECT it was moved for, then
 // whatever the client sent behind it.

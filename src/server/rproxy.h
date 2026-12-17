@@ -59,6 +59,7 @@ typedef struct hw_rproxy_opts {
 	size_t buf_high_water;          // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
 	int max_retries;                // 0 = auto (pool->backend_count, capped at 4)
 	int disable_keepalive;          // 1 = send Connection: close upstream and never park fd
+	int client_keepalive;           // 1 = emit Connection: keep-alive when response framing permits reuse
 	int use_tls;                    // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
 	const char *tls_sni;            // optional SNI hostname for upstream TLS
 	struct hw_tls_tcp_ctx *tls_ctx; // optional shared TLS client context
@@ -84,5 +85,7 @@ int hw_rproxy_upgraded(const hw_rproxy *rp);
 uint64_t hw_rproxy_bytes_in(const hw_rproxy *rp);
 uint64_t hw_rproxy_bytes_out(const hw_rproxy *rp);
 int hw_rproxy_retries(const hw_rproxy *rp);
+int hw_rproxy_client_reusable(const hw_rproxy *rp);
+size_t hw_rproxy_initial_consumed(const hw_rproxy *rp);
 
 #endif

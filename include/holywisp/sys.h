@@ -273,6 +273,10 @@ int hw_sys_user_signals(void (*fn)(int which));
 // lock what it needs. The same rules as hw_sys_user_signals: once, before any other thread. 0, or
 // -1 with errno (ENOTSUP: Windows, where the caller's own handlers stay the way to stop).
 int hw_sys_stop_signals(void (*fn)(int which));
+// SIGHUP, on a thread of its own (as hw_sys_stop_signals): fn(1) for each SIGHUP, so the reload
+// hook may lock what it needs and wake the maintenance thread immediately. Call once, before any
+// other thread exists. 0, or -1 with errno (ENOTSUP: Windows).
+int hw_sys_reload_signal(void (*fn)(int which));
 
 // Thread names and crash reports. The library names the threads it makes; only the server binary
 // turns the reports on (hw_sys_crash_init), so a program that links the library keeps its own.

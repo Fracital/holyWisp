@@ -75,6 +75,7 @@ int hw_nextjs_reload(hw_nextjs_app *app, char *err, size_t err_cap);
 
 // Notify the attached JS runtime to invalidate a single module (or NULL for all) on HMR.
 int hw_nextjs_invalidate_module(hw_nextjs_app *app, const char *module_path);
+int hw_nextjs_reload_bundles(hw_nextjs_app *app);
 
 // Inspect current snapshot generation and BUILD_ID (thread-safe).
 uint64_t hw_nextjs_generation(const hw_nextjs_app *app);

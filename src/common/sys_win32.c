@@ -390,6 +390,12 @@ int hw_sys_stop_signals(void (*fn)(int which)) {
 	return -1;
 }
 
+int hw_sys_reload_signal(void (*fn)(int which)) {
+	(void)fn;
+	errno = ENOTSUP;
+	return -1;
+}
+
 // Not named (SetThreadDescription is not in every MinGW), and no crash report: a port for
 // development machines, where a debugger is the report.
 void *hw_sys_thread_begin(const char *name) {

@@ -935,7 +935,7 @@ static void test_v2_password_auth(void) {
 static void test_plain_http(void) {
 	int fd = hw_connect_tcp("127.0.0.1", hw_server_port(g_server), 2000);
 	CHECK(fd >= 0, "connect");
-	const char *req = "GET /health HTTP/1.1\r\nHost: x\r\n\r\n";
+	const char *req = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 	CHECK_EQ(write(fd, req, strlen(req)), (ssize_t)strlen(req));
 	char buf[1024];
 	size_t n = 0;
@@ -968,7 +968,7 @@ static size_t http_get_path(hw_server *s, const char *path, char *buf, size_t ca
 	int fd = hw_connect_tcp("127.0.0.1", hw_server_port(s), 2000);
 	CHECK(fd >= 0, "connect");
 	char req[256];
-	int len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", path);
+	int len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", path);
 	CHECK_EQ(write(fd, req, (size_t)len), len);
 	size_t n = 0;
 	for (;;) {
@@ -1316,7 +1316,7 @@ static void test_drain_deadline(void) {
 static size_t http_get_root(hw_server *s, char *buf, size_t cap) {
 	int fd = hw_connect_tcp("127.0.0.1", hw_server_port(s), 2000);
 	CHECK(fd >= 0, "connect");
-	const char *req = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+	const char *req = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 	CHECK_EQ(write(fd, req, strlen(req)), (ssize_t)strlen(req));
 	size_t n = 0;
 	for (;;) {
