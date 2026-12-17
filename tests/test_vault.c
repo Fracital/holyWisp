@@ -1007,18 +1007,20 @@ static void test_vault_invite_code_flow(void) {
 	st->sql.finalize(q);
 	CHECK(strlen(code) >= 16, "invite code minted");
 
-	// 3. GET /invite/<code> -> 200 HTML with prefilled "snoot" and Set-Cookie
+	// 3. GET /invite/<code> -> 302 redirect to /#/signup with Set-Cookie
 	hw_app_http_resp resp;
 	char inv_path[192];
 	snprintf(inv_path, sizeof(inv_path), "/invite/%s", code);
 	CHECK_EQ(call_http(mod, st, "GET", inv_path, NULL, NULL, NULL, NULL, &resp), 1);
-	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "value=\"snoot\"") != NULL, "prefills snoot");
+	CHECK_EQ(resp.status, 302);
 	int saw_cookie = 0;
+	int saw_loc = 0;
 	for (size_t i = 0; i < resp.extra_header_count; i++) {
 		if (strstr(resp.extra_headers[i], "hw_vault_invite=") != NULL) saw_cookie = 1;
+		if (strstr(resp.extra_headers[i], "Location: /#/signup") != NULL) saw_loc = 1;
 	}
 	CHECK(saw_cookie == 1, "sets hw_vault_invite cookie");
+	CHECK(saw_loc == 1, "redirects to native /#/signup");
 	hw_app_http_resp_free(&resp);
 
 	// 4. Register using invite cookie (leaving name blank -> auto-fills "snoot")

@@ -404,7 +404,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
                          const char *entity_id) {
 	if (!st || !org_uuid || !*org_uuid || !st->db) return;
 
-	char (*members)[64] = NULL;
+	char(*members)[64] = NULL;
 	size_t n_members = 0;
 	size_t cap_members = 0;
 
@@ -419,7 +419,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
 				if (n_members == cap_members) {
 					size_t new_cap = cap_members ? cap_members * 2 : 64;
 					if (new_cap < cap_members || new_cap > SIZE_MAX / sizeof(*members)) break;
-					char (*grown)[64] = realloc(members, new_cap * sizeof(*members));
+					char(*grown)[64] = realloc(members, new_cap * sizeof(*members));
 					if (!grown) break;
 					members = grown;
 					cap_members = new_cap;
@@ -1770,32 +1770,6 @@ int vault_invite_consume_locked(vault_state *st, const char *code, char prefill_
 	return consumed ? 0 : -1;
 }
 
-static void html_escape_append(hw_buf *b, const char *s) {
-	if (!s) return;
-	for (; *s; s++) {
-		switch (*s) {
-		case '&':
-			(void)hw_buf_append(b, "&amp;", 5);
-			break;
-		case '<':
-			(void)hw_buf_append(b, "&lt;", 4);
-			break;
-		case '>':
-			(void)hw_buf_append(b, "&gt;", 4);
-			break;
-		case '"':
-			(void)hw_buf_append(b, "&quot;", 6);
-			break;
-		case '\'':
-			(void)hw_buf_append(b, "&#39;", 5);
-			break;
-		default:
-			(void)hw_buf_append_u8(b, (uint8_t)*s);
-			break;
-		}
-	}
-}
-
 int vault_invite_handle_http(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!st || !req || !req->path || strncmp(req->path, "/invite/", 8) != 0) return 0;
 	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
@@ -1806,119 +1780,36 @@ int vault_invite_handle_http(vault_state *st, const hw_app_http_req *req, hw_app
 	char prefill_email[256] = {0};
 	int valid = (vault_invite_peek_valid(st, code, prefill_name, prefill_email) == 0);
 
+	if (!valid) {
+		vault_add_hdr(resp, "Cache-Control: private, no-store");
+		return vault_resp_err(resp, 404, "This invite link is invalid, expired, or has already been used.") == 0 ? 1
+		                                                                                                         : -1;
+	}
+
 	char origin[256];
 	vault_req_origin(st, req, origin);
 	int is_https = (strncmp(origin, "https://", 8) == 0);
 
-	hw_buf h;
-	hw_buf_init(&h);
-	static const char k_head[] =
-	    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-	    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	    "<title>Create account | Vaultwarden Web</title>"
-	    "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/images/favicon-32x32.png\">"
-	    "<style>"
-	    "*,*::before,*::after{box-sizing:border-box}"
-	    "html,body{margin:0;height:100%;background:#0c1118;color:#eef2f7;"
-	    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
-	    "font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}"
-	    "body{display:flex;align-items:center;justify-content:center;padding:24px}"
-	    ".wrap{width:100%;max-width:416px;text-align:center}"
-	    ".logo{width:56px;height:56px;margin:0 auto 14px;display:block}"
-	    "h1{margin:0 0 22px;font-size:26px;font-weight:600;color:#ffffff;letter-spacing:-0.01em}"
-	    ".card{background:#151b26;border:1px solid #2b3547;border-radius:12px;padding:24px;text-align:left}"
-	    ".field{margin-bottom:16px}"
-	    "label{display:block;font-size:12px;font-weight:600;color:#9aa6ba;margin-bottom:6px}"
-	    "label .req{font-weight:400;color:#7c889e}"
-	    "input{width:100%;height:44px;padding:0 12px;background:#10151f;color:#eef2f7;"
-	    "border:1px solid #39465c;border-radius:6px;font-size:14px;outline:none}"
-	    "input:focus{border-color:#6aa4ff;box-shadow:0 0 0 1px #6aa4ff}"
-	    "button{width:100%;height:42px;margin-top:6px;background:#6aa4ff;color:#0b1320;"
-	    "border:0;border-radius:9999px;font-size:15px;font-weight:600;cursor:pointer}"
-	    "button:hover{background:#82b3ff}"
-	    "button:disabled{opacity:0.6;cursor:default}"
-	    ".err{display:none;margin-bottom:14px;padding:10px 12px;border-radius:6px;"
-	    "background:#2a1419;border:1px solid #7f2938;color:#ffb4c0;font-size:13px}"
-	    ".msg{color:#b4bfcf;font-size:14px;margin:0 0 18px;line-height:1.5}"
-	    ".foot{margin-top:20px;font-size:13px;color:#8e9ab0}"
-	    "a{color:#6aa4ff;text-decoration:none;font-weight:600}"
-	    "a:hover{text-decoration:underline}"
-	    "</style></head><body><main class=\"wrap\">"
-	    "<img class=\"logo\" src=\"/images/icon-white.svg\" alt=\"Vault\">";
-	(void)hw_buf_append(&h, k_head, sizeof(k_head) - 1);
-
-	if (!valid) {
-		static const char k_inv[] =
-		    "<h1>Invite unavailable</h1>"
-		    "<div class=\"card\">"
-		    "<p class=\"msg\">This registration link is invalid, expired, or has already been used.</p>"
-		    "<a href=\"/\">Return to log in</a>"
-		    "</div></main></body></html>";
-		(void)hw_buf_append(&h, k_inv, sizeof(k_inv) - 1);
-		resp->status = 404;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
-		vault_add_hdr(resp, "Cache-Control: no-store");
-		int rc = hw_app_http_resp_set_body(resp, strcmp(req->method, "HEAD") == 0 ? "" : (const char *)hw_buf_head(&h),
-		                                   strcmp(req->method, "HEAD") == 0 ? 0 : hw_buf_avail(&h));
-		hw_buf_free(&h);
-		return rc == 0 ? 1 : -1;
-	}
-
-	static const char k_form_a[] =
-	    "<h1>Create account</h1>"
-	    "<div class=\"card\">"
-	    "<div id=\"err\" class=\"err\" role=\"alert\"></div>"
-	    "<form id=\"f\">"
-	    "<div class=\"field\"><label for=\"email\">Email address <span class=\"req\">(required)</span></label>"
-	    "<input id=\"email\" name=\"email\" type=\"email\" required autocomplete=\"email\" autofocus value=\"";
-	static const char k_form_b[] = "\"></div>"
-	                               "<div class=\"field\"><label for=\"name\">Name</label>"
-	                               "<input id=\"name\" name=\"name\" type=\"text\" autocomplete=\"name\" value=\"";
-	static const char k_form_c[] =
-	    "\"></div>"
-	    "<button id=\"btn\" type=\"submit\">Continue</button>"
-	    "</form></div>"
-	    "<div class=\"foot\">Already have an account? <a href=\"/#/login\">Log in</a></div>"
-	    "</main>"
-	    "<script>"
-	    "document.getElementById('f').addEventListener('submit',async function(e){"
-	    "e.preventDefault();"
-	    "var err=document.getElementById('err'),btn=document.getElementById('btn');"
-	    "err.style.display='none';btn.disabled=true;"
-	    "var email=document.getElementById('email').value.trim();"
-	    "var name=document.getElementById('name').value.trim();"
-	    "try{"
-	    "var r=await fetch('/identity/accounts/register/send-verification-email',{"
-	    "method:'POST',credentials:'same-origin',"
-	    "headers:{'Content-Type':'application/json'},"
-	    "body:JSON.stringify({email:email,name:name,receiveMarketingEmails:false})});"
-	    "var d=await r.json().catch(function(){return null;});"
-	    "if(!r.ok||typeof d!=='string'||!d){"
-	    "err.textContent=(d&&d.message)?d.message:'Unable to continue registration.';"
-	    "err.style.display='block';btn.disabled=false;return;}"
-	    "window.location.href='/#/finish-signup?token='+encodeURIComponent(d)+'&email='+encodeURIComponent(email);"
-	    "}catch(ex){err.textContent='Network error. Please try again.';err.style.display='block';btn.disabled=false;}"
-	    "});"
-	    "</script></body></html>";
-
-	(void)hw_buf_append(&h, k_form_a, sizeof(k_form_a) - 1);
-	html_escape_append(&h, prefill_email);
-	(void)hw_buf_append(&h, k_form_b, sizeof(k_form_b) - 1);
-	html_escape_append(&h, prefill_name);
-	(void)hw_buf_append(&h, k_form_c, sizeof(k_form_c) - 1);
-
+	// Set the HttpOnly invite cookie and redirect straight into Bitwarden Web Vault's native
+	// /#/signup screen so fonts, theme, layout, and WebCrypto are 100% genuine Bitwarden.
 	char cookie_hdr[256];
 	snprintf(cookie_hdr, sizeof(cookie_hdr),
 	         "Set-Cookie: hw_vault_invite=%s; Path=/; HttpOnly; %sSameSite=Lax; Max-Age=3600", code,
 	         is_https ? "Secure; " : "");
 	vault_add_hdr(resp, cookie_hdr);
+
+	char loc_hdr[512];
+	if (prefill_email[0]) {
+		snprintf(loc_hdr, sizeof(loc_hdr), "Location: /#/signup?email=%.255s", prefill_email);
+	} else {
+		snprintf(loc_hdr, sizeof(loc_hdr), "Location: /#/signup");
+	}
+	vault_add_hdr(resp, loc_hdr);
 	vault_add_hdr(resp, "Cache-Control: private, no-store");
-	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
-	int rc = hw_app_http_resp_set_body(resp, strcmp(req->method, "HEAD") == 0 ? "" : (const char *)hw_buf_head(&h),
-	                                   strcmp(req->method, "HEAD") == 0 ? 0 : hw_buf_avail(&h));
-	hw_buf_free(&h);
-	return rc == 0 ? 1 : -1;
+	resp->status = 302;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	resp->body_len = 0;
+	return 1;
 }
 
 int hw_vault_invite_cli(int argc, char **argv);
