@@ -404,7 +404,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
                          const char *entity_id) {
 	if (!st || !org_uuid || !*org_uuid || !st->db) return;
 
-	char(*members)[64] = NULL;
+	char (*members)[64] = NULL;
 	size_t n_members = 0;
 	size_t cap_members = 0;
 
@@ -419,7 +419,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
 				if (n_members == cap_members) {
 					size_t new_cap = cap_members ? cap_members * 2 : 64;
 					if (new_cap < cap_members || new_cap > SIZE_MAX / sizeof(*members)) break;
-					char(*grown)[64] = realloc(members, new_cap * sizeof(*members));
+					char (*grown)[64] = realloc(members, new_cap * sizeof(*members));
 					if (!grown) break;
 					members = grown;
 					cap_members = new_cap;
