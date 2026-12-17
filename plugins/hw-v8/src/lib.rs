@@ -119,6 +119,59 @@ static VTABLE: HwJsRuntimeV1 = HwJsRuntimeV1 {
     set_host: Some(v8_set_host),
 };
 
+/// Build a serialized V8 startup heap snapshot (SHIMS_JS + optional extra UTF-8 script).
+/// Caller frees `*out_buf` via `hw_v8_free_snapshot_v1(*out_buf, *out_len)`.
+#[no_mangle]
+pub unsafe extern "C" fn hw_v8_create_snapshot_v1(
+    script_utf8: *const c_char,
+    script_len: size_t,
+    out_buf: *mut *mut u8,
+    out_len: *mut size_t,
+    err: *mut c_char,
+    err_cap: size_t,
+) -> c_int {
+    if out_buf.is_null() || out_len.is_null() {
+        write_c_err(err, err_cap, "null out_buf/out_len");
+        return -1;
+    }
+    *out_buf = ptr::null_mut();
+    *out_len = 0;
+    let extra = if !script_utf8.is_null() && script_len > 0 {
+        let slice = std::slice::from_raw_parts(script_utf8 as *const u8, script_len);
+        match std::str::from_utf8(slice) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                write_c_err(err, err_cap, "snapshot script is not valid UTF-8");
+                return -1;
+            }
+        }
+    } else {
+        None
+    };
+    match runtime::create_heap_snapshot(extra) {
+        Ok(mut bytes) => {
+            bytes.shrink_to_fit();
+            let len = bytes.len();
+            let ptr = bytes.as_mut_ptr();
+            std::mem::forget(bytes);
+            *out_buf = ptr;
+            *out_len = len;
+            0
+        }
+        Err(msg) => {
+            write_c_err(err, err_cap, &msg);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hw_v8_free_snapshot_v1(buf: *mut u8, len: size_t) {
+    if !buf.is_null() && len > 0 {
+        drop(Vec::from_raw_parts(buf, len, len));
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn hw_js_runtime_v1_entry() -> *const HwJsRuntimeV1 {
     &VTABLE as *const HwJsRuntimeV1
@@ -396,5 +449,97 @@ mod tests {
             assert_eq!((vt.invalidate_module.unwrap())(ctx, ptr::null(), 1), 0);
             (vt.destroy.unwrap())(ctx);
         }
+    }
+
+    #[test]
+    fn test_v8_custom_heap_snapshot() {
+        let snap_script = r#"
+            globalThis.__SNAP_MAGIC = 42;
+            globalThis.__hw_handle = (req) => ({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ snap: globalThis.__SNAP_MAGIC, path: req.path })
+            });
+        "#;
+        let mut out_ptr: *mut u8 = ptr::null_mut();
+        let mut out_len: size_t = 0;
+        let mut err_buf = [0 as c_char; 512];
+        let rc = unsafe {
+            hw_v8_create_snapshot_v1(
+                snap_script.as_ptr() as *const c_char,
+                snap_script.len(),
+                &mut out_ptr,
+                &mut out_len,
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
+        };
+        assert_eq!(rc, 0, "snapshot failed: {}", unsafe { c_buf_to_str(&err_buf) });
+        assert!(!out_ptr.is_null() && out_len > 1024);
+
+        let snap_path = format!("/tmp/hw_v8_test_snap_{}.bin", std::process::id());
+        let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+        std::fs::write(&snap_path, bytes).unwrap();
+        unsafe { hw_v8_free_snapshot_v1(out_ptr, out_len) };
+
+        let vt = unsafe { &*hw_js_runtime_v1_entry() };
+        let cfg = serde_json::json!({ "snapshot_path": snap_path }).to_string();
+        let c_root = CString::new("/tmp").unwrap();
+        let c_cfg = CString::new(cfg).unwrap();
+        let ctx = unsafe {
+            (vt.create.unwrap())(
+                c_root.as_ptr(),
+                c_cfg.as_ptr(),
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
+        };
+        assert!(!ctx.is_null(), "create from snapshot failed: {}", unsafe {
+            c_buf_to_str(&err_buf)
+        });
+        let host = empty_host();
+        unsafe { (vt.set_host.unwrap())(ctx, &host as *const HwJsHostV1) };
+
+        let c_method = CString::new("GET").unwrap();
+        let c_path = CString::new("/snap-test").unwrap();
+        let req = HwJsRequest {
+            method: c_method.as_ptr(),
+            path: c_path.as_ptr(),
+            query: ptr::null(),
+            route_pattern: ptr::null(),
+            module_path: ptr::null(),
+            build_id: ptr::null(),
+            host: ptr::null(),
+            client_ip: ptr::null(),
+            headers: ptr::null(),
+            header_count: 0,
+            params: ptr::null(),
+            param_count: 0,
+            body: ptr::null(),
+            body_len: 0,
+            is_rsc: 0,
+        };
+        let mut resp_uninit = MaybeUninit::<HwJsResponse>::uninit();
+        let resp = unsafe {
+            let r = &mut *resp_uninit.as_mut_ptr();
+            resp_init(r);
+            r
+        };
+        let erc = unsafe {
+            (vt.exec_api.unwrap())(ctx, &req, resp, err_buf.as_mut_ptr(), err_buf.len())
+        };
+        assert_eq!(erc, 1, "exec_api from snapshot failed: {}", unsafe {
+            c_buf_to_str(&err_buf)
+        });
+        let body_bytes = unsafe { std::slice::from_raw_parts(resp.body, resp.body_len) };
+        let val: serde_json::Value = serde_json::from_slice(body_bytes).unwrap();
+        assert_eq!(val["snap"], 42);
+        assert_eq!(val["path"], "/snap-test");
+
+        unsafe {
+            resp_free(resp);
+            (vt.destroy.unwrap())(ctx);
+        }
+        let _ = std::fs::remove_file(&snap_path);
     }
 }

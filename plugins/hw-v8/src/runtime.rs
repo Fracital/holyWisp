@@ -8,10 +8,11 @@ use crate::host_bindings::{install_host_bindings, HostSlot};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::thread::{self, JoinHandle};
 
 static V8_INIT: Once = Once::new();
+static SNAPSHOT_MU: Mutex<()> = Mutex::new(());
 const SHIMS_JS: &str = include_str!("shims.js");
 
 fn ensure_v8_init() {
@@ -20,6 +21,29 @@ fn ensure_v8_init() {
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
     });
+}
+
+/// Build a serialized V8 heap snapshot pre-loaded with `SHIMS_JS` plus optional `extra_script`.
+pub fn create_heap_snapshot(extra_script: Option<&str>) -> Result<Vec<u8>, String> {
+    ensure_v8_init();
+    let _guard = SNAPSHOT_MU.lock().map_err(|_| "snapshot mutex poisoned")?;
+    let mut creator = v8::Isolate::snapshot_creator(None, None);
+    {
+        v8::scope!(let handle_scope, &mut creator);
+        let context = v8::Context::new(handle_scope, Default::default());
+        let scope = &mut v8::ContextScope::new(handle_scope, context);
+        eval_script(scope, SHIMS_JS, "<hw-v8:shims.js>")?;
+        if let Some(src) = extra_script {
+            if !src.trim().is_empty() {
+                eval_script(scope, src, "<hw-v8:snapshot-bootstrap>")?;
+            }
+        }
+        scope.set_default_context(context);
+    }
+    let blob = creator
+        .create_blob(v8::FunctionCodeHandling::Keep)
+        .ok_or_else(|| "V8 SnapshotCreator::create_blob returned None".to_string())?;
+    Ok(blob.to_vec())
 }
 
 #[derive(Clone, Copy)]
@@ -628,7 +652,24 @@ fn isolate_thread_main(
     rx: mpsc::Receiver<Command>,
     ready_tx: Sender<Result<(), String>>,
 ) {
-    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    // Optional pre-baked V8 heap snapshot from config_json.snapshot_path.
+    let custom_snap: Option<Vec<u8>> = config_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| {
+            v.get("snapshot_path")
+                .and_then(|p| p.as_str())
+                .map(|p| resolve_module_path(&site_root, p))
+        })
+        .and_then(|p| std::fs::read(&p).ok());
+
+    let (params, from_snapshot) = if let Some(bytes) = custom_snap {
+        (v8::CreateParams::default().snapshot_blob(bytes.into()), true)
+    } else {
+        (v8::CreateParams::default(), false)
+    };
+
+    let mut isolate = v8::Isolate::new(params);
     isolate.set_slot(host_slot);
 
     let global_context: v8::Global<v8::Context> = {
@@ -638,9 +679,11 @@ fn isolate_thread_main(
 
         install_host_bindings(scope);
 
-        if let Err(e) = eval_script(scope, SHIMS_JS, "<hw-v8:shims.js>") {
-            let _ = ready_tx.send(Err(format!("shims init failed: {}", e)));
-            return;
+        if !from_snapshot {
+            if let Err(e) = eval_script(scope, SHIMS_JS, "<hw-v8:shims.js>") {
+                let _ = ready_tx.send(Err(format!("shims init failed: {}", e)));
+                return;
+            }
         }
 
         // Optional bootstrap script or entry file from config_json.
