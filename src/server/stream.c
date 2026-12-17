@@ -392,7 +392,8 @@ hw_stream *stream_new_vlan(hw_conn *c, uint32_t id, uint8_t type, int lane) {
 // may still be holding bytes for the destination. A stream the remote ended, or one the server
 // closes for a reason of its own, is closed in the ordinary way.
 static int stream_may_reset(const hw_stream *s, int send_close) {
-	return !send_close && s->type == HW_STREAM_TCP && s->heard && hw_buf_avail(&s->out) == 0 && !stream_uses_proxy(s);
+	return !send_close && s->type == HW_STREAM_TCP && !s->is_ws_handoff && s->heard && hw_buf_avail(&s->out) == 0 &&
+	       !stream_uses_proxy(s);
 }
 
 // Why the stream ended, for /stats: the reason the server sends, before or after the stream opened,
@@ -719,6 +720,10 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 		}
 		s->fd = -1;
 	}
+	if (s->stomp_gen) {
+		hw_stomp_edge_ws_release(s->stomp_gen);
+		s->stomp_gen = NULL;
+	}
 	if (c->scache_ptr[s->id & 63u] == s) c->scache_ptr[s->id & 63u] = NULL;
 	hw_map_remove(&c->streams, s->id);
 	HW_WSTAT_ADD(c->w->st.streams_closed, 1);
@@ -934,7 +939,7 @@ int stream_connected(hw_stream *s) {
 	}
 	s->state = STREAM_OPEN;
 	stream_time_open(s);
-	if (s->type == HW_STREAM_TCP) {
+	if (s->type == HW_STREAM_TCP && !s->is_ws_handoff) {
 		const hw_server_config *cfg = &c->w->server->cfg;
 		if (cfg->tcp_quickack || cfg->socket_buffer_size > 0) {
 			server_tune_socket(c->w->server, s->fd, 1);
@@ -1284,6 +1289,10 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 		close(s->fd);
 		s->fd = -1;
 	}
+	if (s->stomp_gen) {
+		hw_stomp_edge_ws_release(s->stomp_gen);
+		s->stomp_gen = NULL;
+	}
 	if (s->denied) {
 		// Nothing was dialled after the policy refused an address: that refusal is the answer.
 		stream_close(s, s->denied, 1);
@@ -1618,6 +1627,70 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	}
 	if (port == 0) {
 		conn_send_close(c, id, HW_CLOSE_INVALID_INFO);
+		return;
+	}
+	// Pre-connected multi-channel handoffs from libstomp_edge.so:
+	//   <32-hex>.(ws|media|rtc|wasm|snap|worker)-handoff.stomp.internal
+	// Intercept before internal routes, filters, DNS, and egress so tokens never leak to DNS.
+	static const char handoff_base[] = "-handoff.stomp.internal";
+	const size_t handoff_base_len = sizeof(handoff_base) - 1;
+	if (host_len > handoff_base_len &&
+	    strncasecmp(host + host_len - handoff_base_len, handoff_base, handoff_base_len) == 0) {
+		uint32_t hkind = 0;
+		size_t kind_len = 0;
+		const char *tail = host + 32;
+		if (host_len > 33 && host[32] == '.') {
+			const char *k = tail + 1;
+			size_t klen = host_len - 33 - handoff_base_len;
+			if (klen == 2 && strncasecmp(k, "ws", 2) == 0) {
+				hkind = HW_STOMP_HANDOFF_WS;
+			} else if (klen == 5 && strncasecmp(k, "media", 5) == 0) {
+				hkind = HW_STOMP_HANDOFF_MEDIA;
+			} else if (klen == 3 && strncasecmp(k, "rtc", 3) == 0) {
+				hkind = HW_STOMP_HANDOFF_WEBRTC;
+			} else if (klen == 4 && strncasecmp(k, "wasm", 4) == 0) {
+				hkind = HW_STOMP_HANDOFF_WASM;
+			} else if (klen == 4 && strncasecmp(k, "snap", 4) == 0) {
+				hkind = HW_STOMP_HANDOFF_SNAPSHOT;
+			} else if (klen == 6 && strncasecmp(k, "worker", 6) == 0) {
+				hkind = HW_STOMP_HANDOFF_WORKER;
+			}
+			kind_len = klen;
+		}
+		int type_ok = (type == HW_STREAM_TCP) || (type == HW_STREAM_UDP && hkind == HW_STOMP_HANDOFF_WEBRTC);
+		if (hkind == 0 || kind_len == 0 || !type_ok) {
+			conn_send_close(c, id, HW_CLOSE_UNREACHABLE);
+			return;
+		}
+		char token[33];
+		memcpy(token, host, 32);
+		token[32] = '\0';
+		int handoff_fd = -1;
+		uint32_t hflags = 0;
+		void *handoff_gen = NULL;
+		if (hw_stomp_edge_handoff_take(hw_stomp_edge_global(), hkind, token, NULL, &handoff_fd, &hflags, NULL, 0,
+		                               &handoff_gen) != 0) {
+			conn_send_close(c, id, HW_CLOSE_UNREACHABLE);
+			return;
+		}
+		int is_dgram = (hflags & HW_STOMP_HANDOFF_FLAG_DGRAM) != 0;
+		if ((type == HW_STREAM_UDP) != is_dgram) {
+			close(handoff_fd);
+			hw_stomp_edge_ws_release(handoff_gen);
+			conn_send_close(c, id, HW_CLOSE_UNREACHABLE);
+			return;
+		}
+		hw_stream *s = stream_new(c, id, type, host, host_len, port);
+		if (!s) {
+			close(handoff_fd);
+			hw_stomp_edge_ws_release(handoff_gen);
+			return;
+		}
+		s->stomp_gen = handoff_gen;
+		s->is_ws_handoff = 1;
+		s->nodelay_set = 1;
+		s->t_us = hw_loop_now_us(c->w->loop);
+		stream_adopt(s, handoff_fd);
 		return;
 	}
 	// Zero-hop internal/local shortcut (e.g. krunk.io -> 172.16.5.47, 10.77.0.1 -> 127.0.0.1):
@@ -2539,7 +2612,7 @@ static int stream_read(hw_stream *s, unsigned events) {
 		// A WebTransport session copies into QUIC packets: there is no pipe to relay through.
 		// Engage bulk splice at 48 KiB so 50 KiB wisp-js payloads splice from the very first packet.
 		size_t bulk_on = 48 * 1024;
-		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt && !s->bulk) {
+		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt && !s->bulk && !s->is_ws_handoff) {
 			s->bulk = 1;
 			// Lazily enlarge remote TCP socket buffers once a stream proves it is bulk: zero
 			// syscalls and zero kernel memory on short-lived churn streams, while keeping

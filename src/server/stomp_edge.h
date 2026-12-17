@@ -52,4 +52,16 @@ void hw_stomp_edge_set_global(hw_stomp_edge_mgr *mgr);
 void hw_stomp_edge_set_redis(hw_stomp_edge_mgr *mgr, hw_app_redis *shared_redis);
 void hw_stomp_edge_clear_redis_if(hw_stomp_edge_mgr *mgr, hw_app_redis *expected);
 
+// Claim a pre-connected WebSocket handoff fd by 32-hex lowercase token.
+// On success returns 0, sets *out_fd to a non-blocking socketpair fd, and sets *gen_ref_out to a
+// pinned generation handle that the caller must pass to hw_stomp_edge_ws_release() after closing *out_fd.
+int hw_stomp_edge_ws_take(hw_stomp_edge_mgr *mgr, const char *token, int *out_fd, void **gen_ref_out);
+void hw_stomp_edge_ws_release(void *gen_ref);
+
+// Generalized multi-channel handoff (WS, MEDIA, WEBRTC, WASM, SNAPSHOT, WORKER).
+// Falls back to hw_stomp_edge_ws_take_v1 when kind == HW_STOMP_HANDOFF_WS.
+int hw_stomp_edge_handoff_take(hw_stomp_edge_mgr *mgr, uint32_t kind, const char *token, const char *range_hdr,
+                               int *out_fd, uint32_t *out_flags, char *out_meta_json, size_t meta_cap,
+                               void **gen_ref_out);
+
 #endif

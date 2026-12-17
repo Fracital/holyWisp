@@ -32,6 +32,8 @@ typedef struct stomp_edge_gen {
 	uint64_t generation;
 	void *dl_handle;
 	const hw_stomp_edge_v1 *vt;
+	hw_stomp_edge_ws_take_fn ws_take;
+	hw_stomp_edge_handoff_take_fn handoff_take;
 	void *state;
 	_Atomic uint32_t refs;
 } stomp_edge_gen;
@@ -380,6 +382,11 @@ int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *
 		return -1;
 	}
 
+	hw_stomp_edge_ws_take_fn ws_take = NULL;
+	*(void **)&ws_take = dlsym(dl, "hw_stomp_edge_ws_take_v1");
+	hw_stomp_edge_handoff_take_fn handoff_take = NULL;
+	*(void **)&handoff_take = dlsym(dl, "hw_stomp_edge_handoff_take_v1");
+
 	stomp_edge_gen *g = calloc(1, sizeof(*g));
 	if (!g) {
 		if (vt->destroy) vt->destroy(state);
@@ -389,6 +396,8 @@ int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *
 	g->generation = gen_id;
 	g->dl_handle = dl;
 	g->vt = vt;
+	g->ws_take = ws_take;
+	g->handoff_take = handoff_take;
 	g->state = state;
 	atomic_init(&g->refs, 1);
 
@@ -456,6 +465,56 @@ int hw_stomp_edge_bundle_sync(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, si
 	                            err_cap);
 	gen_unref(g);
 	return rc;
+}
+
+static int valid_ws_token(const char *token) {
+	if (!token) return 0;
+	for (size_t i = 0; i < 32; i++) {
+		char ch = token[i];
+		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return 0;
+	}
+	return token[32] == '\0';
+}
+
+int hw_stomp_edge_handoff_take(hw_stomp_edge_mgr *mgr, uint32_t kind, const char *token, const char *range_hdr,
+                               int *out_fd, uint32_t *out_flags, char *out_meta_json, size_t meta_cap,
+                               void **gen_ref_out) {
+	if (!mgr || !out_fd || !gen_ref_out || !valid_ws_token(token)) return -1;
+	if (kind < HW_STOMP_HANDOFF_WS || kind > HW_STOMP_HANDOFF_WORKER) return -1;
+	*out_fd = -1;
+	*gen_ref_out = NULL;
+	if (out_flags) *out_flags = 0;
+	if (out_meta_json && meta_cap) out_meta_json[0] = '\0';
+	stomp_edge_gen *g = mgr_acquire_active(mgr);
+	if (!g) return -1;
+	int fd = -1;
+	uint32_t flags = 0;
+	if (g->handoff_take) {
+		if (g->handoff_take(g->state, kind, token, range_hdr, &fd, &flags, out_meta_json, meta_cap) == 0 && fd >= 0) {
+			*out_fd = fd;
+			if (out_flags) *out_flags = flags;
+			*gen_ref_out = g;
+			return 0;
+		}
+	}
+	// Backwards-compatible fallback to hw_stomp_edge_ws_take_v1 for WS handoffs.
+	if (kind == HW_STOMP_HANDOFF_WS && g->ws_take) {
+		if (g->ws_take(g->state, token, &fd) == 0 && fd >= 0) {
+			*out_fd = fd;
+			*gen_ref_out = g;
+			return 0;
+		}
+	}
+	gen_unref(g);
+	return -1;
+}
+
+int hw_stomp_edge_ws_take(hw_stomp_edge_mgr *mgr, const char *token, int *out_fd, void **gen_ref_out) {
+	return hw_stomp_edge_handoff_take(mgr, HW_STOMP_HANDOFF_WS, token, NULL, out_fd, NULL, NULL, 0, gen_ref_out);
+}
+
+void hw_stomp_edge_ws_release(void *gen_ref) {
+	gen_unref((stomp_edge_gen *)gen_ref);
 }
 
 static void *stomp_worker_main(void *arg) {

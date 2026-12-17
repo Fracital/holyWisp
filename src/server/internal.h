@@ -729,6 +729,7 @@ typedef struct hw_stream {
 	uint8_t wrote_once;        // TCP: at least one send() already ran on this socket
 	uint8_t nodelay_set;       // TCP: TCP_NODELAY already applied lazily
 	uint8_t internal_direct;   // matched internal-route: bypass WARP, proxy, and private-IP egress block
+	uint8_t is_ws_handoff;     // AF_UNIX socketpair handed off from libstomp_edge.so (not a TCP socket)
 	// Stream credit: DATA payload bytes queued toward the client so far, and the most the client
 	// lets it have (raised by CREDIT, never lowered). UINT64_MAX for a stream that is not counted
 	// (UDP, or credit off), which therefore never reaches it.
@@ -758,6 +759,7 @@ typedef struct hw_stream {
 	hw_timer *connect_timer;
 	hw_thttp_req *thttp_req;
 	void *pb_job;          // HW_STREAM_PAGE_BUNDLE: refcounted async job handle
+	void *stomp_gen;       // pinned stomp_edge_gen handle for is_ws_handoff streams
 	pid_t pid;             // Twisp
 	struct vlan_end *vlan; // a stream between two vLAN members: no socket, its other leg is a stream (vlan.c)
 } hw_stream;

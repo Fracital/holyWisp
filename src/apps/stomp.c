@@ -11,6 +11,8 @@
 
 #include "../server/stomp_edge.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -18,6 +20,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #define STOMP_HELD_MAX     512
 #define STOMP_HELD_TTL_SEC 30
@@ -83,6 +86,124 @@ static const char *sanitize_held_content_type(const char *ct) {
 		if (len == strlen(allowed[i]) && strncasecmp(ct, allowed[i], len) == 0) return allowed[i];
 	}
 	return "application/octet-stream";
+}
+
+// Safe allowlist for HTTP handoff Content-Type (prevents stored XSS like text/html or image/svg+xml).
+static const char *sanitize_handoff_ct(const char *ct, uint32_t kind) {
+	if (ct && *ct) {
+		while (*ct == ' ' || *ct == '\t') ct++;
+		const char *semi = strchr(ct, ';');
+		size_t len = semi ? (size_t)(semi - ct) : strlen(ct);
+		while (len > 0 && (ct[len - 1] == ' ' || ct[len - 1] == '\t')) len--;
+		if ((len > 6 && strncasecmp(ct, "video/", 6) == 0) || (len > 6 && strncasecmp(ct, "audio/", 6) == 0)) {
+			// Verify no CR/LF/control chars.
+			int ok = 1;
+			for (size_t i = 0; i < len; i++) {
+				unsigned char ch = (unsigned char)ct[i];
+				if (ch < 0x21 || ch > 0x7e) {
+					ok = 0;
+					break;
+				}
+			}
+			if (ok) return ct;
+		}
+		static const char *const allowed[] = {
+		    "application/wasm",         "application/javascript",        "text/javascript",
+		    "application/octet-stream", "application/vnd.apple.mpegurl", "application/dash+xml",
+		};
+		for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+			if (len == strlen(allowed[i]) && strncasecmp(ct, allowed[i], len) == 0) return allowed[i];
+		}
+	}
+	switch (kind) {
+	case HW_STOMP_HANDOFF_WASM:
+		return "application/wasm";
+	case HW_STOMP_HANDOFF_WORKER:
+		return "application/javascript; charset=utf-8";
+	default:
+		return "application/octet-stream";
+	}
+}
+
+// Extract a flat JSON string field `"key":"value"` from small handoff metadata JSON.
+static int meta_json_str(const char *json, const char *key, char *out, size_t cap) {
+	if (!json || !*json || !key || !out || cap < 2) return 0;
+	char pat[64];
+	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return 0;
+	const char *p = strstr(json, pat);
+	if (!p) return 0;
+	p += pn;
+	while (*p == ' ' || *p == '\t' || *p == ':') p++;
+	if (*p != '"') return 0;
+	p++;
+	size_t n = 0;
+	while (*p && *p != '"' && n + 1 < cap) {
+		if (*p == '\\' && p[1]) p++;
+		unsigned char ch = (unsigned char)*p++;
+		if (ch < 0x20 || ch == 0x7f) return 0; // reject header-injection chars
+		out[n++] = (char)ch;
+	}
+	if (*p != '"') return 0;
+	out[n] = '\0';
+	return n > 0;
+}
+
+static int drain_handoff_fd(int fd, uint8_t **out_buf, size_t *out_len) {
+	*out_buf = NULL;
+	*out_len = 0;
+	uint8_t *buf = NULL;
+	size_t len = 0, cap = 0;
+	struct timespec ts_start;
+	clock_gettime(CLOCK_MONOTONIC, &ts_start);
+	for (;;) {
+		uint8_t tmp[16384];
+		ssize_t n = read(fd, tmp, sizeof(tmp));
+		if (n > 0) {
+			if (len + (size_t)n > STOMP_MAX_PAYLOAD) {
+				free(buf);
+				return -1;
+			}
+			if (len + (size_t)n > cap) {
+				size_t ncap = cap ? cap * 2 : 32768;
+				while (ncap < len + (size_t)n) ncap *= 2;
+				if (ncap > STOMP_MAX_PAYLOAD) ncap = STOMP_MAX_PAYLOAD;
+				uint8_t *nb = realloc(buf, ncap);
+				if (!nb) {
+					free(buf);
+					return -1;
+				}
+				buf = nb;
+				cap = ncap;
+			}
+			memcpy(buf + len, tmp, (size_t)n);
+			len += (size_t)n;
+			continue;
+		}
+		if (n == 0) break;
+		if (errno == EINTR) continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			struct timespec now;
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			int64_t elapsed_ms = (now.tv_sec - ts_start.tv_sec) * 1000 + (now.tv_nsec - ts_start.tv_nsec) / 1000000;
+			if (elapsed_ms >= 5000) {
+				free(buf);
+				return -1;
+			}
+			struct pollfd pfd = {.fd = fd, .events = POLLIN};
+			int pr = poll(&pfd, 1, (int)(5000 - elapsed_ms));
+			if (pr <= 0) {
+				free(buf);
+				return -1;
+			}
+			continue;
+		}
+		free(buf);
+		return -1;
+	}
+	*out_buf = buf;
+	*out_len = len;
+	return 0;
 }
 
 static void expire_held_locked(stomp_state *st, int64_t now) {
@@ -151,10 +272,11 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		hw_stomp_edge_mgr *pb_mgr = hw_stomp_edge_global();
 		int pb_on = hw_stomp_edge_is_loaded(pb_mgr);
 		uint64_t pb_gen = hw_stomp_edge_generation(pb_mgr);
-		char json[320];
+		char json[384];
 		snprintf(json, sizeof(json),
 		         "{\"ok\":true,\"app\":\"stomp\",\"engine\":\"holywisp-c11\",\"held\":%zu,\"uptime\":%lld,"
-		         "\"requests\":%llu,\"page_bundle\":%s,\"pb_gen\":%llu}\n",
+		         "\"requests\":%llu,\"page_bundle\":%s,\"pb_gen\":%llu,"
+		         "\"handoffs\":[\"ws\",\"media\",\"rtc\",\"wasm\",\"snap\",\"worker\"]}\n",
 		         active, (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
 		         pb_on ? "true" : "false", (unsigned long long)pb_gen);
 		hw_app_http_resp_set_json(resp, 200, json);
@@ -193,6 +315,93 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 		if (acc.buf && acc.len > 0) (void)hw_app_http_resp_set_body(resp, acc.buf, acc.len);
 		free(acc.buf);
+		return 1;
+	}
+
+	// Direct HTTP/3 / H2 / H1.1 handoff pull for partial media buffers (206 Range),
+	// WebAssembly.compileStreaming (.wasm), V8/JS heap snapshots, and Web Worker bundles:
+	//   GET/HEAD /stomp/handoff/<kind>/<32-hex-token>  (or short alias /_ho/<kind>/<token>)
+	const char *ho_rest = NULL;
+	if (strncmp(req->path, "/stomp/handoff/", 15) == 0) {
+		ho_rest = req->path + 15;
+	} else if (strncmp(req->path, "/_ho/", 5) == 0) {
+		ho_rest = req->path + 5;
+	}
+	if (ho_rest) {
+		atomic_fetch_add(&st->requests, 1);
+		add_hdr(resp, "Cache-Control: private, no-store");
+		add_hdr(resp, "X-Content-Type-Options: nosniff");
+		add_hdr(resp, "Cross-Origin-Resource-Policy: same-origin");
+		add_hdr(resp, "Accept-Ranges: bytes");
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+			resp->status = 405;
+			return 1;
+		}
+		const char *slash = strchr(ho_rest, '/');
+		if (!slash || slash == ho_rest) {
+			resp->status = 404;
+			return 1;
+		}
+		size_t klen = (size_t)(slash - ho_rest);
+		uint32_t hkind = 0;
+		if (klen == 5 && strncmp(ho_rest, "media", 5) == 0) {
+			hkind = HW_STOMP_HANDOFF_MEDIA;
+		} else if (klen == 4 && strncmp(ho_rest, "wasm", 4) == 0) {
+			hkind = HW_STOMP_HANDOFF_WASM;
+		} else if (klen == 4 && strncmp(ho_rest, "snap", 4) == 0) {
+			hkind = HW_STOMP_HANDOFF_SNAPSHOT;
+		} else if (klen == 6 && strncmp(ho_rest, "worker", 6) == 0) {
+			hkind = HW_STOMP_HANDOFF_WORKER;
+		} else {
+			resp->status = 404;
+			return 1;
+		}
+		const char *token = slash + 1;
+		int hfd = -1;
+		uint32_t hflags = 0;
+		char meta[512] = "";
+		void *hgen = NULL;
+		const char *range_hdr = req_hdr(req, "Range");
+		if (hw_stomp_edge_handoff_take(hw_stomp_edge_global(), hkind, token, range_hdr, &hfd, &hflags, meta,
+		                               sizeof(meta), &hgen) != 0) {
+			resp->status = 404;
+			return 1;
+		}
+		uint8_t *body = NULL;
+		size_t body_len = 0;
+		int drc = drain_handoff_fd(hfd, &body, &body_len);
+		close(hfd);
+		hw_stomp_edge_ws_release(hgen);
+		if (drc != 0) {
+			free(body);
+			resp->status = 502;
+			return 1;
+		}
+		char meta_ct[128] = "";
+		(void)meta_json_str(meta, "content_type", meta_ct, sizeof(meta_ct));
+		const char *safe_ct = sanitize_handoff_ct(meta_ct, hkind);
+		snprintf(resp->content_type, sizeof(resp->content_type), "%s", safe_ct);
+
+		char meta_cr[128] = "";
+		if ((hflags & HW_STOMP_HANDOFF_FLAG_PARTIAL) &&
+		    meta_json_str(meta, "content_range", meta_cr, sizeof(meta_cr))) {
+			char cr_line[160];
+			snprintf(cr_line, sizeof(cr_line), "Content-Range: %s", meta_cr);
+			add_hdr(resp, cr_line);
+			resp->status = 206;
+		} else {
+			resp->status = 200;
+		}
+		char meta_etag[128] = "";
+		if (meta_json_str(meta, "etag", meta_etag, sizeof(meta_etag))) {
+			char et_line[160];
+			snprintf(et_line, sizeof(et_line), "ETag: %s", meta_etag);
+			add_hdr(resp, et_line);
+		}
+		if (strcmp(req->method, "GET") == 0 && body && body_len > 0) {
+			(void)hw_app_http_resp_set_body(resp, body, body_len);
+		}
+		free(body);
 		return 1;
 	}
 
