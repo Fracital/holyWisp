@@ -39,6 +39,22 @@ import {
   siteToggle,
 } from "./lib/edge.mjs";
 import { JobManager } from "./lib/jobs.mjs";
+import {
+  rbacKeyAdd,
+  rbacKeyRemove,
+  rbacLogs,
+  rbacReload,
+  rbacSiteDelete,
+  rbacSiteList,
+  rbacSiteRead,
+  rbacSiteToggle,
+  rbacSiteUpsert,
+  rbacStats,
+  rbacUserGrant,
+  rbacUserList,
+  rbacUserRevoke,
+  rbacWhoami,
+} from "./lib/rbac.mjs";
 import { listAllServicesSummary } from "./lib/registry.mjs";
 import { discoverSuites, runSingleTest, runTestSuite } from "./lib/test_runner.mjs";
 import {
@@ -666,6 +682,62 @@ export const HOLYWISP_TOOLS = [
       },
     },
   },
+  {
+    name: "hw_rbac",
+    description:
+      "Tiered edge RBAC control plane client (/usr/local/sbin/holywisp-rbac-exec): inspect caller permissions (whoami), manage scoped tenant sites, view filtered logs/stats, reload edge, or grant/revoke delegated tenant users and SSH keys.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [
+            "whoami",
+            "user_list",
+            "user_grant",
+            "user_revoke",
+            "key_add",
+            "key_remove",
+            "site_list",
+            "site_read",
+            "site_upsert",
+            "site_delete",
+            "site_toggle",
+            "logs",
+            "stats",
+            "reload",
+          ],
+          description: "RBAC operation (default whoami).",
+        },
+        host: { type: "string", description: "Optional SSH target (e.g. edge or deploy-rhw@172.16.5.10)." },
+        identityFile: { type: "string", description: "Optional SSH private key path." },
+        principal: { type: "string", description: "Target principal name for user_grant/user_revoke/key_add/key_remove." },
+        role: { type: "string", enum: ["admin", "tenant_admin", "tenant", "ci_deploy"], description: "Principal role." },
+        sites: { type: "array", items: { type: "string" }, description: "Explicit site names owned by principal." },
+        sitePrefixes: { type: "array", items: { type: "string" }, description: "Allowed new site name prefixes." },
+        maxSites: { type: "integer", description: "Maximum number of sites principal may create." },
+        allowedUpstreams: { type: "array", items: { type: "string" }, description: "Allowed upstream IPs/hosts for proxy_pass." },
+        allowedStaticRoots: { type: "array", items: { type: "string" }, description: "Allowed filesystem root prefixes for static sites." },
+        allowedDomains: { type: "array", items: { type: "string" }, description: "Allowed server_name patterns." },
+        allowCustomDomains: { type: "boolean", description: "Allow unclaimed custom domains (tenant_admin)." },
+        permissions: { type: "array", items: { type: "string" }, description: "Explicit permission list." },
+        pubkey: { type: "string", description: "SSH public key line for user_grant or key_add." },
+        keyId: { type: "string", description: "Key ID for key_add or key_remove." },
+        site: { type: "string", description: "Site name (without .conf)." },
+        content: { type: "string", description: "Full server{} site config for site_upsert." },
+        serverNames: { type: "array", items: { type: "string" }, description: "Domain names for structured site_upsert." },
+        proxyPass: { type: "string", description: "Upstream URL for structured site_upsert." },
+        root: { type: "string", description: "Static root for structured site_upsert." },
+        preset: { type: "string", description: "Static preset (auto, vite-spa, astro)." },
+        enabled: { type: "boolean", description: "Enable/disable flag for site_toggle." },
+        enable: { type: "boolean", description: "Enable after site_upsert (default true)." },
+        reload: { type: "boolean", description: "SIGHUP reload holyWisp after change (default true)." },
+        dryRun: { type: "boolean", description: "Validate without saving." },
+        purge: { type: "boolean", description: "Remove .prev backup on delete." },
+        lines: { type: "integer", description: "Journal lines to return for logs (default 80)." },
+      },
+    },
+  },
 ];
 
 export async function executeTool(name, args = {}, ctx = {}) {
@@ -858,6 +930,42 @@ export async function executeTool(name, args = {}, ctx = {}) {
       return { data: await queryRuntimeApi(args) };
     case "hw_diagnose_error":
       return { data: parseDiagnostics(args.output, { category: args.category }) };
+    case "hw_rbac": {
+      const action = args.action || "whoami";
+      const opts = { host: args.host || null, identityFile: args.identityFile || null };
+      switch (action) {
+        case "whoami":
+          return { data: await rbacWhoami(opts) };
+        case "user_list":
+          return { data: await rbacUserList(opts) };
+        case "user_grant":
+          return { data: await rbacUserGrant({ ...args, ...opts }) };
+        case "user_revoke":
+          return { data: await rbacUserRevoke({ ...args, ...opts }) };
+        case "key_add":
+          return { data: await rbacKeyAdd({ ...args, ...opts }) };
+        case "key_remove":
+          return { data: await rbacKeyRemove({ ...args, ...opts }) };
+        case "site_list":
+          return { data: await rbacSiteList(opts) };
+        case "site_read":
+          return { data: await rbacSiteRead({ ...args, ...opts }) };
+        case "site_upsert":
+          return { data: await rbacSiteUpsert({ ...args, ...opts }) };
+        case "site_delete":
+          return { data: await rbacSiteDelete({ ...args, ...opts }) };
+        case "site_toggle":
+          return { data: await rbacSiteToggle({ ...args, ...opts }) };
+        case "logs":
+          return { data: await rbacLogs({ ...args, ...opts }) };
+        case "stats":
+          return { data: await rbacStats(opts) };
+        case "reload":
+          return { data: await rbacReload(opts) };
+        default:
+          throw new Error(`Unknown hw_rbac action: ${action}`);
+      }
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

@@ -3158,6 +3158,22 @@ static int http_process(hw_conn *c) {
 				mapped_host = "abstracteducation.loan";
 			} else if (strcmp(target, "splash") == 0) {
 				mapped_host = "splash.internal";
+			} else if (strcmp(target, "achroma") == 0) {
+				mapped_host = "achromaon.top";
+			}
+			char internal_fallback[80];
+			if (!mapped_host) {
+				size_t tlen = strlen(target);
+				int safe_target = tlen > 0 && tlen <= 64;
+				for (size_t ti = 0; ti < tlen && safe_target; ti++) {
+					char ch = target[ti];
+					if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) {
+						safe_target = 0;
+					}
+				}
+				if (safe_target && snprintf(internal_fallback, sizeof(internal_fallback), "%s.internal", target) > 0) {
+					mapped_host = internal_fallback;
+				}
 			}
 			if (mapped_host) {
 				const hw_site *byod_site = hw_site_match_host(c->w->sites, mapped_host);

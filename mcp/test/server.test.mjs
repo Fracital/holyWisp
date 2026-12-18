@@ -20,12 +20,13 @@ test("MCP initialize and tools/list expose all 41 tools", async () => {
   assert.equal(init.result.serverInfo.name, "holywisp-mcp");
 
   const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
-  assert.equal(list.result.tools.length, 41);
-  assert.equal(HOLYWISP_TOOLS.length, 41);
+  assert.equal(list.result.tools.length, 42);
+  assert.equal(HOLYWISP_TOOLS.length, 42);
   const names = new Set(list.result.tools.map((t) => t.name));
   for (const required of [
     "hw_list",
     "hw_stats",
+    "hw_rbac",
     "hw_service_control",
     "hw_service_add",
     "hw_service_delete",

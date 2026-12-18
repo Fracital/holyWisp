@@ -711,6 +711,12 @@ static void test_byod_cname_auto_resolve(void) {
 	CHECK_EQ(hw_byod_match_cname_target("byod.splash.best", site, sizeof(site)), 1);
 	CHECK_STR(site, "splash");
 
+	CHECK_EQ(hw_byod_match_cname_target("byod.achromaon.top", site, sizeof(site)), 1);
+	CHECK_STR(site, "achroma");
+
+	CHECK_EQ(hw_byod_match_cname_target("achromaon.top", site, sizeof(site)), 1);
+	CHECK_STR(site, "achroma");
+
 	CHECK_EQ(hw_byod_match_cname_target("byod.holyunb.locker", site, sizeof(site)), 1);
 	CHECK_STR(site, "holy");
 

@@ -23,6 +23,22 @@ import { inspectLoadedLibsHealth } from "./lib/backbone_ops.mjs";
 import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchWispStats, listBackboneServices } from "./lib/edge.mjs";
+import {
+  rbacDeployStatic,
+  rbacKeyAdd,
+  rbacKeyRemove,
+  rbacLogs,
+  rbacReload,
+  rbacSiteDelete,
+  rbacSiteList,
+  rbacSiteRead,
+  rbacSiteToggle,
+  rbacSiteUpsert,
+  rbacUserGrant,
+  rbacUserList,
+  rbacUserRevoke,
+  rbacWhoami,
+} from "./lib/rbac.mjs";
 import { discoverSuites, NAMED_SUITES, runSingleTest, runTestSuite } from "./lib/test_runner.mjs";
 import { checkAndUpdate, getInstallPaths, maybeTriggerBackgroundUpdate, readInstallState } from "./lib/updater.mjs";
 
@@ -58,6 +74,10 @@ function printUsage(stream = process.stdout) {
       "  holywisp anomalies [--since EXPR] [--persist] [--json]",
       "  holywisp libs [--no-probe] [--json]",
       "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
+      "  holywisp whoami [--host H] [-i KEY] [--json]",
+      "  holywisp site <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]",
+      "  holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]",
+      "  holywisp rbac <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]",
       "  holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]",
       "  holywisp version [--json]",
       "  holywisp completion [bash | install [--dir DIR] [--json]]",
@@ -418,6 +438,151 @@ function runMcp() {
   process.exit(res.status ?? 0);
 }
 
+async function runWhoami() {
+  const host = getOpt("--host", null);
+  const identityFile = getOpt("-i", getOpt("--identity", null));
+  const res = await rbacWhoami({ host, identityFile });
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
+async function runSiteCmd() {
+  const op = args[1] || "list";
+  const host = getOpt("--host", null);
+  const identityFile = getOpt("-i", getOpt("--identity", null));
+  const opts = { host, identityFile };
+  let res;
+
+  if (op === "list") {
+    res = await rbacSiteList(opts);
+  } else if (op === "read") {
+    res = await rbacSiteRead({ site: args[2], ...opts });
+  } else if (op === "create" || op === "update") {
+    const site = args[2];
+    const filePath = getOpt("--file", null);
+    const content = filePath ? fs.readFileSync(filePath, "utf8") : getOpt("--content", null);
+    const domainRaw = getOpt("--domains", getOpt("--domain", null));
+    const serverNames = domainRaw
+      ? domainRaw.split(",").map((s) => s.trim()).filter(Boolean)
+      : null;
+    res = await rbacSiteUpsert({
+      site,
+      content,
+      serverNames,
+      proxyPass: getOpt("--proxy", null),
+      root: getOpt("--root", null),
+      preset: getOpt("--preset", "auto"),
+      dryRun: hasFlag("--dry-run"),
+      enable: !hasFlag("--disable"),
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "delete") {
+    res = await rbacSiteDelete({
+      site: args[2],
+      purge: hasFlag("--purge"),
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "enable" || op === "disable") {
+    res = await rbacSiteToggle({
+      site: args[2],
+      enabled: op === "enable",
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "logs") {
+    res = await rbacLogs({
+      site: args[2] && !args[2].startsWith("-") ? args[2] : getOpt("--site", null),
+      lines: Number.parseInt(getOpt("--lines", "80"), 10) || 80,
+      ...opts,
+    });
+  } else if (op === "reload") {
+    res = await rbacReload(opts);
+  } else {
+    process.stderr.write(`holywisp site: unknown op '${op}'\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
+async function runDeployStaticCmd() {
+  const site = args[1];
+  const dir = args[2];
+  if (!site || !dir) {
+    process.stderr.write("Usage: holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]\n");
+    process.exit(1);
+  }
+  const res = await rbacDeployStatic({
+    site,
+    dir,
+    host: getOpt("--host", null),
+    identityFile: getOpt("-i", getOpt("--identity", null)),
+  });
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
+async function runRbacCmd() {
+  const op = args[1] || "list";
+  const host = getOpt("--host", null);
+  const identityFile = getOpt("-i", getOpt("--identity", null));
+  const opts = { host, identityFile };
+  const csv = (flag) => {
+    const val = getOpt(flag, null);
+    return val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  };
+  let res;
+
+  if (op === "list") {
+    res = await rbacUserList(opts);
+  } else if (op === "grant") {
+    const pubkeyFile = getOpt("--pubkey-file", null);
+    const pubkey = pubkeyFile ? fs.readFileSync(pubkeyFile, "utf8").trim() : getOpt("--pubkey", null);
+    const maxSitesRaw = getOpt("--max-sites", null);
+    const perms = getOpt("--perms", null);
+    res = await rbacUserGrant({
+      principal: args[2],
+      role: getOpt("--role", "tenant"),
+      sites: csv("--sites"),
+      sitePrefixes: csv("--prefixes"),
+      maxSites: maxSitesRaw ? Number.parseInt(maxSitesRaw, 10) : null,
+      allowedUpstreams: csv("--upstreams"),
+      allowedStaticRoots: csv("--roots"),
+      allowedDomains: csv("--domains"),
+      allowCustomDomains: hasFlag("--allow-custom-domains"),
+      permissions: perms ? perms.split(",").map((s) => s.trim()).filter(Boolean) : null,
+      pubkey,
+      ...opts,
+    });
+  } else if (op === "revoke") {
+    res = await rbacUserRevoke({ principal: args[2], ...opts });
+  } else if (op === "add-key") {
+    const pubkeyFile = getOpt("--pubkey-file", null);
+    const pubkey = pubkeyFile ? fs.readFileSync(pubkeyFile, "utf8").trim() : getOpt("--pubkey", null);
+    res = await rbacKeyAdd({
+      principal: getOpt("--principal", args[2] && !args[2].startsWith("ssh-") ? args[2] : null),
+      pubkey: pubkey || (args[2] && args[2].startsWith("ssh-") ? args[2] : getOpt("--pubkey", null)),
+      keyId: getOpt("--key-id", null),
+      ...opts,
+    });
+  } else if (op === "remove-key") {
+    res = await rbacKeyRemove({
+      principal: getOpt("--principal", null),
+      keyId: getOpt("--key-id", args[2]),
+      ...opts,
+    });
+  } else {
+    process.stderr.write(`holywisp rbac: unknown op '${op}'\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
 tryNativePassthrough(args);
 
 maybeTriggerBackgroundUpdate({ cliPath: THIS_FILE, args });
@@ -434,6 +599,14 @@ if (sub === "list") {
   void runLibs();
 } else if (sub === "test") {
   void runTest();
+} else if (sub === "whoami") {
+  void runWhoami();
+} else if (sub === "site") {
+  void runSiteCmd();
+} else if (sub === "deploy-static") {
+  void runDeployStaticCmd();
+} else if (sub === "rbac") {
+  void runRbacCmd();
 } else if (sub === "update") {
   void runUpdate();
 } else if (sub === "version") {

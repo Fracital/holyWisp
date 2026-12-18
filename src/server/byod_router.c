@@ -414,6 +414,8 @@ int hw_byod_match_cname_target(const char *cname, char *site_out, size_t cap) {
 		site = "abstract";
 	} else if (strcmp(norm, "byod.splash.best") == 0 || strcmp(norm, "splash.best") == 0) {
 		site = "splash";
+	} else if (strcmp(norm, "byod.achromaon.top") == 0 || strcmp(norm, "achromaon.top") == 0) {
+		site = "achroma";
 	} else if (strcmp(norm, "byod.holyunb.locker") == 0 || strcmp(norm, "holyunb.locker") == 0) {
 		site = "holy";
 	} else if (strcmp(norm, "byod.stomp.fracit.al") == 0 || strcmp(norm, "stomp.fracit.al") == 0 ||

@@ -9,6 +9,16 @@ import { recordEdgeAudit } from "./audit.mjs";
 import { formatFailureReport, parseDiagnostics, tailLines } from "./diagnostics.mjs";
 import { runCommand } from "./exec.mjs";
 import {
+  isRbacClientMode,
+  rbacLogs,
+  rbacReload,
+  rbacSiteDelete,
+  rbacSiteList,
+  rbacSiteRead,
+  rbacSiteToggle,
+  rbacSiteUpsert,
+} from "./rbac.mjs";
+import {
   AMPH_HOST,
   CORE_EDGE_UNITS,
   deleteCustomService,
@@ -1137,6 +1147,16 @@ export async function configTest({ target = "edge", configPath } = {}) {
 }
 
 export async function configRead({ file } = {}) {
+  if (isRbacClientMode()) {
+    if (!file) {
+      return rbacSiteList();
+    }
+    const clean = validateEdgeRelPath(file);
+    if (!clean.startsWith("sites-available/")) {
+      return { ok: false, error: "RBAC tenant mode can only read sites-available/<site>.conf" };
+    }
+    return rbacSiteRead({ site: path.basename(clean, ".conf") });
+  }
   if (!file) {
     const res = await sshRun(
       EDGE_HOST,
@@ -1171,6 +1191,18 @@ export async function configApply({ file, content, dryRun = false, enable = null
     throw new Error("`content` must be a non-empty config string.");
   }
   const rel = validateEdgeRelPath(file);
+  if (isRbacClientMode()) {
+    if (!rel.startsWith("sites-available/")) {
+      return { ok: false, error: "RBAC tenant mode can only modify sites-available/<site>.conf" };
+    }
+    return rbacSiteUpsert({
+      site: path.basename(rel, ".conf"),
+      content,
+      dryRun,
+      enable: enable ?? true,
+      reload,
+    });
+  }
   const dest = `/etc/holywisp/${rel}`;
 
   if (dryRun) {
@@ -1516,6 +1548,9 @@ export async function configDelete({ file, force = false, purge = false, reload 
 }
 
 export async function siteToggle({ site, enabled }) {
+  if (isRbacClientMode()) {
+    return rbacSiteToggle({ site, enabled });
+  }
   const clean = String(site || "").replace(/\.conf$/, "");
   if (!clean || !SAFE_SITE_RE.test(clean)) {
     throw new Error(`Invalid site name '${site}'.`);
@@ -1548,6 +1583,12 @@ export async function siteToggle({ site, enabled }) {
 }
 
 export async function edgeReload({ action = "reload", validateFirst = true } = {}) {
+  if (isRbacClientMode()) {
+    if (action !== "reload") {
+      return { ok: false, action, error: "RBAC tenant mode only allows edge reload (not restart)." };
+    }
+    return rbacReload();
+  }
   return serviceControl({
     service: "abulxt-edge-wisp.service",
     action: action === "restart" ? "restart" : "reload",
@@ -2134,6 +2175,10 @@ export async function pullServiceLogs({
     }
   }
 
+  if (isRbacClientMode()) {
+    return rbacLogs({ lines, since, until, priority, site: service });
+  }
+
   const target = resolveServiceLogTarget(service);
   const clampedLines = Math.max(1, Math.min(2000, Number(lines) || 80));
   const jArgs = ["journalctl", "-u", target.unit, "-n", String(clampedLines), "--no-pager", "-o", "short-iso"];
@@ -2380,6 +2425,19 @@ export async function serviceAdd(opts = {}) {
     if (!SAFE_SITE_RE.test(clean)) {
       throw new Error(`Invalid site name '${name}'.`);
     }
+    if (isRbacClientMode()) {
+      return rbacSiteUpsert({
+        site: clean,
+        content: opts.rawConfig ? String(opts.rawConfig) : null,
+        serverNames: opts.serverNames || null,
+        proxyPass: opts.proxyPass || null,
+        root: opts.root || null,
+        preset: opts.preset || "auto",
+        dryRun: Boolean(opts.dryRun),
+        enable: opts.enable ?? true,
+        reload: opts.reload ?? true,
+      });
+    }
     const content = opts.rawConfig
       ? String(opts.rawConfig)
       : buildSiteConfigFromOpts({
@@ -2541,6 +2599,9 @@ export async function serviceDelete(opts = {}) {
     const clean = name.replace(/\.conf$/, "");
     if (!SAFE_SITE_RE.test(clean)) {
       throw new Error(`Invalid site name '${name}'.`);
+    }
+    if (isRbacClientMode()) {
+      return rbacSiteDelete({ site: clean, purge, reload: opts.reload ?? true });
     }
     if (PROTECTED_CORE_SITES.has(clean) && !force) {
       return {
