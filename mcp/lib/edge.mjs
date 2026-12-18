@@ -12,6 +12,16 @@ import { recordEdgeAudit } from "./audit.mjs";
 import { formatFailureReport, parseDiagnostics, tailLines } from "./diagnostics.mjs";
 import { runCommand } from "./exec.mjs";
 import {
+  createTheme,
+  getTermWidth,
+  renderBar,
+  renderBox,
+  renderHorizontalBarChart,
+  renderResponsiveTable,
+  renderSparkline,
+  shouldUseColor,
+} from "./tui.mjs";
+import {
   isRbacClientMode,
   rbacLogs,
   rbacReload,
@@ -342,26 +352,332 @@ function padCell(str, width, align = "left") {
   return align === "right" ? `${pad}${s}` : `${s}${pad}`;
 }
 
-export function renderPm2Table(rows) {
-  const cols = [
-    { key: "id", title: "id", align: "right" },
-    { key: "name", title: "name", align: "left" },
-    { key: "scope", title: "scope", align: "left" },
-    { key: "mode", title: "mode", align: "left" },
-    { key: "pid", title: "pid", align: "right" },
-    { key: "uptime", title: "uptime", align: "left" },
-    { key: "restarts", title: "↺", align: "right" },
-    { key: "status", title: "status", align: "left" },
-    { key: "cpuStr", title: "cpu", align: "right" },
-    { key: "memStr", title: "mem", align: "right" },
-    { key: "endpoint", title: "target", align: "left" },
-  ];
+function fmtMemMb(mb) {
+  const val = Number(mb);
+  if (!Number.isFinite(val)) return "-";
+  return val >= 1024 ? `${(val / 1024).toFixed(2)} GB` : `${val.toFixed(1)} MB`;
+}
 
-  const fmtMem = (mb) => {
-    const val = Number(mb);
-    if (!Number.isFinite(val)) return "-";
-    return val >= 1024 ? `${(val / 1024).toFixed(2)} GB` : `${val.toFixed(1)} MB`;
-  };
+function fmtMbps(mbps) {
+  const val = Number(mbps);
+  if (!Number.isFinite(val) || val < 0) return "-";
+  if (val === 0) return "0.00";
+  if (val >= 1000) return `${(val / 1000).toFixed(2)}G`;
+  if (val >= 100) return `${val.toFixed(0)}M`;
+  return `${val.toFixed(2)}M`;
+}
+
+function fmtDiskRate(mbs) {
+  const val = Number(mbs);
+  if (!Number.isFinite(val) || val < 0) return "-";
+  if (val === 0) return "0.0";
+  if (val < 0.01) return "<0.01";
+  if (val >= 100) return `${val.toFixed(0)}`;
+  return val.toFixed(2);
+}
+
+function fmtRtt(ms) {
+  const val = Number(ms);
+  if (!Number.isFinite(val) || val <= 0) return "-";
+  if (val < 1) return `${val.toFixed(2)}ms`;
+  if (val < 10) return `${val.toFixed(1)}ms`;
+  return `${val.toFixed(0)}ms`;
+}
+
+function fmtIoDelay(ms) {
+  const val = Number(ms);
+  if (!Number.isFinite(val) || val < 0) return "-";
+  if (val === 0) return "0ms";
+  return val < 10 ? `${val.toFixed(1)}ms` : `${Math.round(val)}ms`;
+}
+
+function bottleneckTone(label) {
+  const s = String(label || "ok").toLowerCase();
+  if (s === "ok" || s === "healthy") return "green";
+  if (s === "down" || s === "stopped" || s === "disk-full" || s === "mem-high" || s === "io-psi") return "red";
+  if (s === "io-wait" || s === "cpu-hot" || s === "cpu-sat" || s === "fd-high" || s === "high-rtt") return "yellow";
+  return "gray";
+}
+
+const CT_SERVICES_MAP = {
+  "201": "holywisp, vault, kewl, krunk, wisp.baby",
+  "213": "abulxt, abstract, holt, mailcow",
+  "219": "terp.db (pg, maria, redis)",
+  "223": "splash v3",
+  "224": "achroma, sweep",
+  "208": "github runners (ci)",
+  "218": "devbox",
+  "222": "snootbox",
+};
+
+function fmtAgeShort(isoStr) {
+  if (!isoStr) return "-";
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return "-";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+function fmtBytesCompact(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "-";
+  const units = ["B", "K", "M", "G", "T"];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)}${units[idx]}`;
+}
+
+function matchServiceStorageBytes(name, storageGroups) {
+  if (!storageGroups || !name) return null;
+  const low = String(name).toLowerCase();
+  if (low.includes("abulxt-edge") || low.includes("holywisp")) return storageGroups.holywisp ?? null;
+  if (low.includes("kewl")) return storageGroups.kewl ?? null;
+  if (low.includes("kn-") || low.includes("krunk")) return storageGroups.krunknative ?? null;
+  if (low.includes("vibeos")) return storageGroups.vibeos ?? null;
+  if (low.includes("systemya")) return storageGroups.systemya ?? null;
+  if (low.includes("snooty")) return storageGroups.snootyrecords ?? null;
+  if (low.includes("wispbaby")) return storageGroups.wispbaby ?? null;
+  if (low.includes("blockshooter")) return storageGroups.blockshooter ?? null;
+  return null;
+}
+
+export function renderDivideContainersTable(ctMetrics, backupStatus = null, serviceStorage = null, opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
+  const sections = [];
+
+  if (ctMetrics && Array.isArray(ctMetrics.containerList) && ctMetrics.containerList.length > 0) {
+    const bContainers = backupStatus?.containers || {};
+    const bLastAge = fmtAgeShort(backupStatus?.finishedAt);
+    const bGlobalSnap = backupStatus?.snapshotId ? String(backupStatus.snapshotId).slice(0, 8) : null;
+    const h = ctMetrics.host || {};
+    const hostTitle = `Divide Containers  [${ctMetrics.node || "divide"}]`;
+    const hostSub = h.memTotalMB
+      ? `CPU ${Number(h.cpuPct ?? 0).toFixed(1)}%  Mem ${(Number(h.memUsedMB || 0) / 1024).toFixed(1)}/${(Number(h.memTotalMB || 0) / 1024).toFixed(1)}G  Root ${Number(h.rootUsedGB ?? 0).toFixed(0)}/${Number(h.rootTotalGB ?? 0).toFixed(0)}G`
+      : "";
+
+    const ctRows = ctMetrics.containerList.map((ct) => {
+      const id = String(ct.vmid);
+      const bInfo = bContainers[id] || null;
+      const memPct = ct.memMaxMB > 0 ? (Number(ct.memUsedMB || 0) / Number(ct.memMaxMB)) * 100 : 0;
+      const diskPct = ct.diskMaxGB > 0 ? (Number(ct.diskUsedGB || 0) / Number(ct.diskMaxGB)) * 100 : 0;
+      const psiIo = Number(ct.psi?.ioSome ?? 0);
+      const psiCpu = Number(ct.psi?.cpuSome ?? 0);
+      const bLabel = bInfo
+        ? `${bInfo.status || "?"}${bInfo.stagedBytes ? ` ${fmtBytesCompact(bInfo.stagedBytes)}` : ""}`
+        : backupStatus
+          ? "-"
+          : "pending";
+      return {
+        vmid: id,
+        name: ct.name || id,
+        services: CT_SERVICES_MAP[id] || (Array.isArray(ct.tags) ? ct.tags.slice(0, 3).join(", ") : "-"),
+        status: ct.status || "unknown",
+        cpuPct: Number(ct.cpuPct ?? 0),
+        cpuStr: `${Number(ct.cpuPct ?? 0).toFixed(1)}%`,
+        memPct,
+        memStr: `${(Number(ct.memUsedMB || 0) / 1024).toFixed(1)}/${(Number(ct.memMaxMB || 0) / 1024).toFixed(0)}G`,
+        diskPct,
+        diskStr: `${Number(ct.diskUsedGB || 0).toFixed(1)}/${Number(ct.diskMaxGB || 0).toFixed(0)}G`,
+        psiIo,
+        psiCpu,
+        psiStr: `${psiIo.toFixed(1)}/${psiCpu.toFixed(1)}`,
+        backupStatus: bInfo?.status || null,
+        backupStr: bLabel,
+        uptime: ct.uptimeSec != null ? formatDurationSeconds(ct.uptimeSec) : "-",
+      };
+    });
+
+    const columns = [
+      { key: "vmid", title: "ct", align: "right", priority: 1 },
+      {
+        key: "name",
+        title: "name",
+        align: "left",
+        priority: 1,
+        format: (v, r, t) => (r.status === "running" ? t.cyan(v) : t.gray(v)),
+      },
+      { key: "services", title: "services", align: "left", priority: 3, maxWidth: 26 },
+      {
+        key: "status",
+        title: "state",
+        align: "left",
+        priority: 2,
+        format: (v, _r, t) => (v === "running" ? t.green(v) : t.red(v)),
+      },
+      {
+        key: "cpuStr",
+        title: "cpu",
+        align: "right",
+        priority: 1,
+        format: (v, r, t) => t.pctColor(r.cpuPct, 60, 85)(v),
+      },
+      {
+        key: "memStr",
+        title: "mem",
+        align: "right",
+        priority: 1,
+        format: (v, r, t) => t.pctColor(r.memPct, 75, 90)(v),
+      },
+      {
+        key: "diskStr",
+        title: "disk",
+        align: "right",
+        priority: 1,
+        format: (v, r, t) => t.pctColor(r.diskPct, 75, 90)(v),
+      },
+      {
+        key: "psiStr",
+        title: "psi io/c",
+        align: "right",
+        priority: 2,
+        format: (v, r, t) => (r.psiIo >= 5 || r.psiCpu >= 15 ? t.red(v) : r.psiIo >= 1 ? t.yellow(v) : t.gray(v)),
+      },
+      {
+        key: "backupStr",
+        title: "backup",
+        align: "left",
+        priority: 2,
+        format: (v, r, t) => {
+          if (r.backupStatus === "ok") return t.green(v);
+          if (r.backupStatus === "warning") return t.yellow(v);
+          if (r.backupStatus === "error") return t.red(v);
+          return t.gray(v);
+        },
+      },
+      { key: "uptime", title: "uptime", align: "left", priority: 3 },
+    ];
+
+    const footerLines = [];
+    if (backupStatus) {
+      const bTone = backupStatus.status === "ok" ? "ok" : backupStatus.status === "warning" ? "warn" : "gray";
+      const snapStr = bGlobalSnap ? ` snap=${bGlobalSnap}` : "";
+      const countStr = backupStatus.snapshotCount != null ? ` (${backupStatus.snapshotCount} snaps)` : "";
+      footerLines.push(
+        `Backup: ${theme.badge(String(backupStatus.status || "unknown").toUpperCase(), bTone)} last=${bLastAge}${snapStr}${countStr} ${theme.gray(backupStatus.nextRunHint || "")}`,
+      );
+    } else {
+      footerLines.push(`Backup: ${theme.gray("awaiting /var/lib/holywisp/backup-status.json from divide-backup.timer")}`);
+    }
+    const ctTable = renderResponsiveTable({ columns, rows: ctRows, width, theme });
+    sections.push(`${theme.bold(theme.cyan(hostTitle))}${hostSub ? `  ${theme.gray(hostSub)}` : ""}\n${ctTable}\n${footerLines.join("\n")}`);
+  }
+
+  if (serviceStorage && serviceStorage.groups && Number(serviceStorage.totalBytes || 0) > 0) {
+    const entries = Object.entries(serviceStorage.groups)
+      .filter(([, b]) => Number(b) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
+    const items = entries.map(([name, bytes], idx) => ({
+      label: name,
+      value: Number(bytes),
+      valueLabel: formatBytes(bytes),
+      colorFn: theme.seriesPalette[idx % theme.seriesPalette.length],
+    }));
+    sections.push(
+      renderBox({
+        title: "Edge Service Storage",
+        subtitle: `total ${formatBytes(serviceStorage.totalBytes)}`,
+        lines: renderHorizontalBarChart({ items, width: width - 4, theme }),
+        width,
+        theme,
+        tone: "blue",
+      }),
+    );
+  }
+
+  return sections.join("\n");
+}
+
+function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme, backupStatus = null) {
+  const lines = [];
+  const upStr = serverUptime?.edge?.formatted || "n/a";
+  const bneck = edgeHost?.bottleneck || (edgeHost ? "HEALTHY" : "UNKNOWN");
+  const bTone = bottleneckTone(bneck);
+  const title = `holyWisp Backbone  [${EDGE_HOST}]`;
+  const bAge = backupStatus?.finishedAt ? `  bak ${fmtAgeShort(backupStatus.finishedAt)}` : "";
+  const subtitle = `uptime ${upStr}  ${bneck}${bAge}`;
+  const barW = width >= 110 ? 16 : width >= 82 ? 12 : 8;
+
+  if (edgeHost) {
+    const cpuPct = Number(edgeHost.cpuPct ?? 0);
+    const iowait = Number(edgeHost.iowaitPct ?? 0);
+    const loadStr = Array.isArray(edgeHost.loadAvg) ? edgeHost.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
+    const cpuLine =
+      `${theme.cyan("CPU")} ${renderBar(cpuPct, barW, theme)} ${theme.pctColor(cpuPct)(`${cpuPct.toFixed(1)}%`)} ` +
+      theme.gray(`(${edgeHost.cores ?? "?"}c load ${loadStr} iowait ${iowait.toFixed(1)}%)`);
+    lines.push(cpuLine);
+
+    const memPct = Number(edgeHost.memPct ?? 0);
+    const diskPct = Number(edgeHost.diskPct ?? 0);
+    if (width >= 96 && edgeHost.diskTotalBytes > 0) {
+      lines.push(
+        `${theme.magenta("MEM")} ${renderBar(memPct, barW, theme)} ${theme.pctColor(memPct)(`${memPct.toFixed(1)}%`)} ` +
+          theme.gray(`${formatBytes(edgeHost.memUsedBytes)}/${formatBytes(edgeHost.memTotalBytes)}`) +
+          `   ${theme.blue("DSK")} ${renderBar(diskPct, Math.max(6, barW - 2), theme)} ${theme.pctColor(diskPct)(`${diskPct.toFixed(1)}%`)} ` +
+          theme.gray(`${formatBytes(edgeHost.diskUsedBytes)}/${formatBytes(edgeHost.diskTotalBytes)}`),
+      );
+    } else {
+      lines.push(
+        `${theme.magenta("MEM")} ${renderBar(memPct, barW, theme)} ${theme.pctColor(memPct)(`${memPct.toFixed(1)}%`)} ` +
+          theme.gray(`${formatBytes(edgeHost.memUsedBytes)}/${formatBytes(edgeHost.memTotalBytes)}`),
+      );
+      if (edgeHost.diskTotalBytes > 0) {
+        lines.push(
+          `${theme.blue("DSK")} ${renderBar(diskPct, barW, theme)} ${theme.pctColor(diskPct)(`${diskPct.toFixed(1)}%`)} ` +
+            theme.gray(`${formatBytes(edgeHost.diskUsedBytes)}/${formatBytes(edgeHost.diskTotalBytes)}`),
+        );
+      }
+    }
+
+    const net = edgeHost.net || {};
+    const dio = edgeHost.diskIo || {};
+    const psi = edgeHost.psi || {};
+    const netPart = `${theme.cyan("NET")} ↓${theme.green(`${Number(net.rxMbps ?? 0).toFixed(1)}`)} ↑${theme.blue(`${Number(net.txMbps ?? 0).toFixed(1)}`)} Mbps` +
+      (net.iface ? theme.gray(` (${net.iface})`) : "") +
+      (Number(net.dropsPerSec || 0) > 0 ? theme.yellow(` drop ${Number(net.dropsPerSec).toFixed(1)}/s`) : "");
+    const dioPart = `${theme.blue("IO")} R${Number(dio.readMBs ?? 0).toFixed(2)} W${Number(dio.writeMBs ?? 0).toFixed(2)} MB/s` +
+      theme.gray(` (${Math.round(Number(dio.iops ?? 0))} IOPS${dio.busyPct != null ? ` ${Number(dio.busyPct).toFixed(0)}%` : ""})`);
+    const psiStr = `PSI c=${Number(psi.cpu ?? 0).toFixed(2)} io=${Number(psi.io ?? 0).toFixed(2)} m=${Number(psi.memory ?? 0).toFixed(2)}`;
+    const psiTone = Number(psi.io ?? 0) >= 5 || Number(psi.cpu ?? 0) >= 15 || Number(psi.memory ?? 0) >= 5 ? theme.red : Number(psi.io ?? 0) >= 1 ? theme.yellow : theme.gray;
+
+    if (width >= 104) {
+      lines.push(`${netPart}   ${dioPart}`);
+      const ping = edgeHost.ping || {};
+      const pingParts = [];
+      if (clientPingMs != null) pingParts.push(`edge ${theme.rttColor(clientPingMs)(fmtRtt(clientPingMs))}`);
+      if (ping.dbMs != null) pingParts.push(`db ${theme.rttColor(ping.dbMs)(fmtRtt(ping.dbMs))}`);
+      if (ping.amphMs != null) pingParts.push(`amph ${theme.rttColor(ping.amphMs)(fmtRtt(ping.amphMs))}`);
+      if (ping.wanMs != null) pingParts.push(`1.1.1.1 ${theme.rttColor(ping.wanMs)(fmtRtt(ping.wanMs))}`);
+      lines.push(`${psiStr ? psiTone(psiStr) : ""}${pingParts.length ? `   ${theme.gray("PING")} ${pingParts.join("  ")}` : ""}`);
+    } else {
+      lines.push(netPart);
+      lines.push(dioPart);
+      lines.push(psiTone(psiStr));
+      const ping = edgeHost.ping || {};
+      const pingParts = [];
+      if (clientPingMs != null) pingParts.push(`edge ${theme.rttColor(clientPingMs)(fmtRtt(clientPingMs))}`);
+      if (ping.dbMs != null) pingParts.push(`db ${theme.rttColor(ping.dbMs)(fmtRtt(ping.dbMs))}`);
+      if (ping.wanMs != null) pingParts.push(`wan ${theme.rttColor(ping.wanMs)(fmtRtt(ping.wanMs))}`);
+      if (pingParts.length) lines.push(`${theme.gray("PING")} ${pingParts.join("  ")}`);
+    }
+  } else {
+    lines.push(theme.gray(`Server Uptime: edge ${upStr}`));
+    if (clientPingMs != null) lines.push(`${theme.gray("PING")} edge ${theme.rttColor(clientPingMs)(fmtRtt(clientPingMs))}`);
+  }
+
+  return renderBox({ title, subtitle, lines, width, theme, tone: bTone });
+}
+
+export function renderPm2Table(rows, opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
 
   const shaped = rows.map((r, idx) => ({
     id: String(r.id ?? idx),
@@ -370,10 +686,26 @@ export function renderPm2Table(rows) {
     mode: r.mode || "-",
     pid: r.pid ? String(r.pid) : "-",
     uptime: r.uptime || "-",
-    restarts: r.restarts != null ? String(r.restarts) : "0",
+    restarts: r.restarts != null ? Number(r.restarts) : 0,
     status: r.status || "unknown",
+    cpuPct: r.cpuPct != null ? Number(r.cpuPct) : null,
     cpuStr: r.cpuPct != null ? `${Number(r.cpuPct).toFixed(1)}%` : "-",
-    memStr: r.memMb != null ? fmtMem(r.memMb) : "-",
+    memMb: r.memMb != null ? Number(r.memMb) : null,
+    memStr: r.memMb != null ? fmtMemMb(r.memMb) : "-",
+    conns: r.conns != null ? Number(r.conns) : null,
+    connsStr: r.conns != null ? String(r.conns) : "-",
+    mbps: r.mbps != null ? Number(r.mbps) : null,
+    mbpsStr: r.mbps != null ? fmtMbps(r.mbps) : "-",
+    diskMBs: r.diskMBs != null ? Number(r.diskMBs) : null,
+    diskStr: r.diskMBs != null ? `${fmtDiskRate(r.diskMBs)}M/s` : "-",
+    ioDelayMs: r.ioDelayMs != null ? Number(r.ioDelayMs) : null,
+    ioDelayStr: r.ioDelayMs != null ? fmtIoDelay(r.ioDelayMs) : "-",
+    rttMs: r.rttMs != null ? Number(r.rttMs) : null,
+    rttStr: r.rttMs != null ? fmtRtt(r.rttMs) : "-",
+    storageBytes: r.storageBytes != null ? Number(r.storageBytes) : null,
+    sizeStr: r.storageBytes != null ? fmtBytesCompact(r.storageBytes) : "-",
+    backupStr: r.backup?.status ? `${r.backup.status}${r.backup.age ? ` ${r.backup.age}` : ""}` : "-",
+    bottleneck: r.bottleneck || (r.status === "online" ? "ok" : "down"),
     endpoint: r.endpoint || "-",
   }));
 
@@ -382,6 +714,10 @@ export function renderPm2Table(rows) {
     const totalCpu = rows.reduce((acc, r) => acc + (Number(r.cpuPct) || 0), 0);
     const totalMemMb = rows.reduce((acc, r) => acc + (Number(r.memMb) || 0), 0);
     const totalRestarts = rows.reduce((acc, r) => acc + (Number(r.restarts) || 0), 0);
+    const totalConns = rows.reduce((acc, r) => acc + (Number(r.conns) || 0), 0);
+    const totalMbps = rows.reduce((acc, r) => acc + (Number(r.mbps) || 0), 0);
+    const totalDisk = rows.reduce((acc, r) => acc + (Number(r.diskMBs) || 0), 0);
+    const totalIoDelay = rows.reduce((acc, r) => acc + (Number(r.ioDelayMs) || 0), 0);
     const onlineCount = rows.filter((r) => r.status === "online").length;
     const scopes = [...new Set(rows.map((r) => r.scope).filter(Boolean))];
     totalRow = {
@@ -391,28 +727,141 @@ export function renderPm2Table(rows) {
       mode: "-",
       pid: "-",
       uptime: "-",
-      restarts: String(totalRestarts),
+      restarts: totalRestarts,
       status: `${onlineCount}/${rows.length}`,
+      cpuPct: totalCpu,
       cpuStr: `${totalCpu.toFixed(1)}%`,
-      memStr: fmtMem(totalMemMb),
+      memMb: totalMemMb,
+      memStr: fmtMemMb(totalMemMb),
+      conns: totalConns,
+      connsStr: String(totalConns),
+      mbps: totalMbps,
+      mbpsStr: fmtMbps(totalMbps),
+      diskMBs: totalDisk,
+      diskStr: `${fmtDiskRate(totalDisk)}M/s`,
+      ioDelayMs: totalIoDelay,
+      ioDelayStr: fmtIoDelay(totalIoDelay),
+      rttMs: null,
+      rttStr: "-",
+      storageBytes: null,
+      sizeStr: "-",
+      backupStr: "-",
+      bottleneck: onlineCount === rows.length ? "ok" : `${rows.length - onlineCount} dn`,
       endpoint: "-",
     };
   }
 
-  const allRows = totalRow ? [...shaped, totalRow] : shaped;
-  const widths = cols.map((c) => Math.max(c.title.length, ...allRows.map((r) => String(r[c.key]).length)));
-  const hLine = (l, m, r) => `${l}${widths.map((w) => "─".repeat(w + 2)).join(m)}${r}`;
-  const fmtRow = (obj) => `│${cols.map((c, i) => ` ${padCell(obj[c.key], widths[i], c.align)} `).join("│")}│`;
+  const columns = [
+    { key: "id", title: "id", align: "right", priority: 2 },
+    {
+      key: "name",
+      title: "service",
+      align: "left",
+      priority: 1,
+      minWidth: 10,
+      maxWidth: 28,
+      format: (v, r, t) => (r.status === "online" ? t.cyan(v) : t.gray(v)),
+      formatTotal: (v, _r, t) => t.white(v),
+    },
+    { key: "scope", title: "scope", align: "left", priority: 3 },
+    { key: "pid", title: "pid", align: "right", priority: 3 },
+    { key: "uptime", title: "uptime", align: "left", priority: 2 },
+    {
+      key: "restarts",
+      title: "↺",
+      align: "right",
+      priority: 3,
+      format: (v, _r, t) => (Number(v) > 3 ? t.yellow(String(v)) : String(v)),
+    },
+    {
+      key: "status",
+      title: "status",
+      align: "left",
+      priority: 1,
+      format: (v, _r, t) => {
+        if (v === "online") return t.green(v);
+        if (v === "stopped" || v === "failed" || v === "inactive") return t.red(v);
+        return t.yellow(v);
+      },
+      formatTotal: (v, _r, t) => t.green(v),
+    },
+    {
+      key: "cpuStr",
+      title: "cpu",
+      align: "right",
+      priority: 1,
+      format: (v, r, t) => (r.cpuPct != null ? t.pctColor(r.cpuPct, 60, 90)(v) : v),
+    },
+    { key: "memStr", title: "mem", align: "right", priority: 1 },
+    {
+      key: "connsStr",
+      title: "conns",
+      align: "right",
+      priority: 1,
+      format: (v, r, t) => (Number(r.conns || 0) > 0 ? t.cyan(v) : t.gray(v)),
+    },
+    {
+      key: "mbpsStr",
+      title: "mbps",
+      align: "right",
+      priority: 1,
+      format: (v, r, t) => (Number(r.mbps || 0) >= 10 ? t.green(v) : Number(r.mbps || 0) > 0 ? t.blue(v) : t.gray(v)),
+    },
+    {
+      key: "diskStr",
+      title: "disk/s",
+      align: "right",
+      priority: 2,
+      format: (v, r, t) => (Number(r.diskMBs || 0) >= 5 ? t.yellow(v) : Number(r.diskMBs || 0) > 0 ? t.white(v) : t.gray(v)),
+    },
+    {
+      key: "ioDelayStr",
+      title: "io-wait",
+      align: "right",
+      priority: 3,
+      format: (v, r, t) => (Number(r.ioDelayMs || 0) >= 20 ? t.red(v) : Number(r.ioDelayMs || 0) > 0 ? t.yellow(v) : t.gray(v)),
+    },
+    {
+      key: "rttStr",
+      title: "ping",
+      align: "right",
+      priority: 2,
+      format: (v, r, t) => (r.rttMs != null ? t.rttColor(r.rttMs)(v) : t.gray(v)),
+    },
+    {
+      key: "sizeStr",
+      title: "size",
+      align: "right",
+      priority: 2,
+      format: (v, r, t) => (Number(r.storageBytes || 0) > 0 ? t.magenta(v) : t.gray(v)),
+    },
+    {
+      key: "bottleneck",
+      title: "health",
+      align: "left",
+      priority: 2,
+      format: (v, _r, t) => t.byTone(bottleneckTone(v))(v),
+    },
+    {
+      key: "backupStr",
+      title: "bak",
+      align: "left",
+      priority: 4,
+      format: (v, _r, t) => (v.startsWith("ok") ? t.green(v) : v.startsWith("warn") ? t.yellow(v) : t.gray(v)),
+    },
+  ];
 
-  const headerObj = Object.fromEntries(cols.map((c) => [c.key, c.title]));
-  return [
-    hLine("┌", "┬", "┐"),
-    fmtRow(headerObj),
-    hLine("├", "┼", "┤"),
-    ...shaped.map(fmtRow),
-    ...(totalRow ? [hLine("├", "┼", "┤"), fmtRow(totalRow)] : []),
-    hLine("└", "┴", "┘"),
-  ].join("\n");
+  const tableStr = renderResponsiveTable({ columns, rows: shaped, totalRow, width, theme });
+  const parts = [];
+  if (opts.edgeHost || opts.serverUptime || opts.clientPingMs != null || opts.backupStatus) {
+    parts.push(formatEdgeHostBanner(opts.edgeHost, opts.serverUptime, opts.clientPingMs, width, theme, opts.backupStatus || null));
+  }
+  parts.push(tableStr);
+  if (opts.ctMetrics || opts.serviceStorage) {
+    const extra = renderDivideContainersTable(opts.ctMetrics || null, opts.backupStatus || null, opts.serviceStorage || null, { width, color: opts.color ?? null });
+    if (extra) parts.push(extra);
+  }
+  return parts.join("\n");
 }
 
 function formatDurationSeconds(sec) {
@@ -427,18 +876,219 @@ function formatDurationSeconds(sec) {
   return `${rem}s`;
 }
 
-const EDGE_HOST_USAGE_PY = `
-import json, os, time
+const EDGE_TELEMETRY_PY = `
+import json, os, re, subprocess, time, urllib.request
+
 def read_cpu():
     with open("/proc/stat") as f:
         p = [int(x) for x in f.readline().split()[1:]]
-    idle = p[3] + (p[4] if len(p) > 4 else 0)
-    return idle, sum(p)
-i1, t1 = read_cpu()
-time.sleep(0.12)
-i2, t2 = read_cpu()
-dt = t2 - t1
-cpu_pct = round(((dt - (i2 - i1)) / dt) * 100.0, 1) if dt > 0 else 0.0
+    iowait = p[4] if len(p) > 4 else 0
+    idle = p[3] + iowait
+    return idle, iowait, sum(p)
+
+def read_psi(kind):
+    some_v = None
+    full_v = None
+    try:
+        with open("/proc/pressure/" + kind) as f:
+            for line in f:
+                if line.startswith("some ") or line.startswith("full "):
+                    for tok in line.split():
+                        if tok.startswith("avg10="):
+                            v = float(tok.split("=", 1)[1])
+                            if line.startswith("some "):
+                                some_v = v
+                            else:
+                                full_v = v
+    except Exception:
+        pass
+    return some_v, full_v
+
+def read_net():
+    out = {}
+    try:
+        with open("/proc/net/dev") as f:
+            for line in f.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                name, rest = line.split(":", 1)
+                name = name.strip()
+                if name == "lo" or name.startswith(("veth", "docker", "br-")):
+                    continue
+                cols = rest.split()
+                if len(cols) >= 12:
+                    out[name] = (int(cols[0]), int(cols[8]), int(cols[3]) + int(cols[11]))
+    except Exception:
+        pass
+    return out
+
+def read_diskstats():
+    out = {}
+    try:
+        with open("/proc/diskstats") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 10:
+                    name = p[2]
+                    rd_ops = int(p[3])
+                    rd_sec = int(p[5])
+                    wr_ops = int(p[7])
+                    wr_sec = int(p[9])
+                    io_ms = int(p[12]) if len(p) >= 13 else 0
+                    out[name] = (rd_ops, rd_sec, wr_ops, wr_sec, io_ms)
+    except Exception:
+        pass
+    return out
+
+def read_rt_stats():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:6001/stats", timeout=1.5) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+def read_proc_io(pids):
+    data = {}
+    for pid in pids:
+        try:
+            rc = wc = rb = wb = 0
+            with open("/proc/%d/io" % pid) as f:
+                for line in f:
+                    if line.startswith("rchar:"):
+                        rc = int(line.split()[1])
+                    elif line.startswith("wchar:"):
+                        wc = int(line.split()[1])
+                    elif line.startswith("read_bytes:"):
+                        rb = int(line.split()[1])
+                    elif line.startswith("write_bytes:"):
+                        wb = int(line.split()[1])
+            data[pid] = (rc, wc, rb, wb)
+        except Exception:
+            pass
+    return data
+
+def read_proc_blkio(pids):
+    data = {}
+    for pid in pids:
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                txt = f.read()
+            rp = txt.rfind(")")
+            if rp == -1:
+                continue
+            fields = txt[rp + 2:].split()
+            if len(fields) >= 40:
+                data[pid] = int(fields[39])
+        except Exception:
+            pass
+    return data
+
+def start_ping(ip):
+    try:
+        return subprocess.Popen(
+            ["ping", "-n", "-c", "1", "-W", "1", ip],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+        )
+    except Exception:
+        return None
+
+def finish_ping(proc):
+    if proc is None:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=1.4)
+        m = re.search(r"time=([0-9.]+)\\s*ms", out or "")
+        return round(float(m.group(1)), 2) if m else None
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return None
+
+want_procs = os.environ.get("HW_WANT_PROCS", "1") == "1"
+want_pings = os.environ.get("HW_WANT_PINGS", "1") == "1"
+want_storage = os.environ.get("HW_WANT_STORAGE", "0") == "1"
+clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"]) if hasattr(os, "sysconf") else 100
+
+ping_procs = {}
+if want_pings:
+    for key, ip in (("dbMs", "172.16.5.65"), ("amphMs", "172.16.5.3"), ("wanMs", "1.1.1.1")):
+        ping_procs[key] = start_ping(ip)
+
+target_pids = []
+if want_procs:
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            target_pids.append(int(entry))
+
+t0 = time.monotonic()
+i1, w1, tot1 = read_cpu()
+n1 = read_net()
+d1 = read_diskstats()
+rt1 = read_rt_stats()
+pio1 = read_proc_io(target_pids) if want_procs else {}
+pblk1 = read_proc_blkio(target_pids) if want_procs else {}
+
+time.sleep(0.25)
+
+t1 = time.monotonic()
+dt = max(0.05, t1 - t0)
+i2, w2, tot2 = read_cpu()
+n2 = read_net()
+d2 = read_diskstats()
+rt2 = read_rt_stats()
+pio2 = read_proc_io(target_pids) if want_procs else {}
+pblk2 = read_proc_blkio(target_pids) if want_procs else {}
+
+dtot = tot2 - tot1
+cpu_pct = round(((dtot - (i2 - i1)) / dtot) * 100.0, 1) if dtot > 0 else 0.0
+iowait_pct = round(((w2 - w1) / dtot) * 100.0, 1) if dtot > 0 else 0.0
+
+rx_bps = tx_bps = drops_ps = 0.0
+best_iface = None
+best_delta = -1
+for iface, (r2, t_2, dr2) in n2.items():
+    if iface not in n1:
+        continue
+    r1, t_1, dr1 = n1[iface]
+    drx = max(0, r2 - r1)
+    dtx = max(0, t_2 - t_1)
+    ddrop = max(0, dr2 - dr1)
+    rx_bps += (drx * 8.0) / dt
+    tx_bps += (dtx * 8.0) / dt
+    drops_ps += ddrop / dt
+    if drx + dtx > best_delta:
+        best_delta = drx + dtx
+        best_iface = iface
+
+phys_re = re.compile(r"^(sd[a-z]+|vd[a-z]+|nvme\\d+n\\d+|xvd[a-z]+|mmcblk\\d+)$")
+def calc_disk(use_phys):
+    r_sec = w_sec = ops = io_ms = 0
+    for name, (ro2, rs2, wo2, ws2, ms2) in d2.items():
+        if name not in d1:
+            continue
+        if use_phys and not phys_re.match(name):
+            continue
+        if not use_phys and name.startswith("ram"):
+            continue
+        ro1, rs1, wo1, ws1, ms1 = d1[name]
+        r_sec += max(0, rs2 - rs1)
+        w_sec += max(0, ws2 - ws1)
+        ops += max(0, (ro2 - ro1) + (wo2 - wo1))
+        io_ms += max(0, ms2 - ms1)
+    return r_sec, w_sec, ops, io_ms
+
+r_sec, w_sec, d_ops, d_ms = calc_disk(True)
+if r_sec == 0 and w_sec == 0 and d_ops == 0:
+    r_sec, w_sec, d_ops, d_ms = calc_disk(False)
+disk_read_mbs = round((r_sec * 512.0) / (1024.0 * 1024.0 * dt), 2)
+disk_write_mbs = round((w_sec * 512.0) / (1024.0 * 1024.0 * dt), 2)
+disk_iops = round(d_ops / dt, 1)
+disk_busy_pct = round(min(100.0, (d_ms / (dt * 1000.0)) * 100.0), 1)
+
+with open("/proc/uptime") as f:
+    up_sec = int(float(f.read().split()[0]))
 mi = {}
 with open("/proc/meminfo") as f:
     for line in f:
@@ -448,30 +1098,305 @@ mem_total = mi.get("MemTotal", 0)
 mem_avail = mi.get("MemAvailable", mi.get("MemFree", 0))
 mem_used = max(0, mem_total - mem_avail)
 mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
+swap_total = mi.get("SwapTotal", 0)
+swap_used = max(0, swap_total - mi.get("SwapFree", 0))
 sv = os.statvfs("/")
 d_total = sv.f_blocks * sv.f_frsize
 d_used = max(0, (sv.f_blocks - sv.f_bavail) * sv.f_frsize)
 d_pct = round((d_used / d_total) * 100.0, 1) if d_total > 0 else 0.0
+
+cpu_s, cpu_f = read_psi("cpu")
+io_s, io_f = read_psi("io")
+mem_s, mem_f = read_psi("memory")
+pings = {k: finish_ping(p) for k, p in ping_procs.items()} if want_pings else {}
+
+bottleneck = "HEALTHY"
+if d_pct >= 92:
+    bottleneck = "DISK-FULL"
+elif mem_pct >= 90 or (mem_s or 0) >= 5:
+    bottleneck = "MEM-HIGH"
+elif (io_s or 0) >= 5:
+    bottleneck = "IO-PSI"
+elif iowait_pct >= 12 or (io_s or 0) >= 1.5:
+    bottleneck = "IO-WAIT"
+elif cpu_pct >= 88 or (cpu_s or 0) >= 15:
+    bottleneck = "CPU-SAT"
+
+rt_live_mbps = None
+if rt1 and rt2:
+    b1 = (rt1.get("bytes") or {})
+    b2 = (rt2.get("bytes") or {})
+    din = max(0, int(b2.get("in", 0)) - int(b1.get("in", 0)))
+    dout = max(0, int(b2.get("out", 0)) - int(b1.get("out", 0)))
+    rt_live_mbps = round(((din + dout) * 8.0) / (1e6 * dt), 2)
+
+procs_out = {}
+if want_procs:
+    conns_map = {}
+    rtts_map = {}
+    pid_re = re.compile(r"pid=(\\d+)")
+    rtt_re = re.compile(r"rtt:([0-9.]+)/")
+    try:
+        ss_tcp = subprocess.check_output(["ss", "-Htnpi"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+        cur_pids = []
+        for line in ss_tcp.splitlines():
+            if line and not line[0].isspace():
+                cur_pids = [int(x) for x in set(pid_re.findall(line))]
+                for pid in cur_pids:
+                    conns_map[pid] = conns_map.get(pid, 0) + 1
+            elif cur_pids:
+                m = rtt_re.search(line)
+                if m:
+                    rv = float(m.group(1))
+                    for pid in cur_pids:
+                        rtts_map.setdefault(pid, []).append(rv)
+    except Exception:
+        pass
+    try:
+        ss_udp = subprocess.check_output(["ss", "-Hunp"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        for line in ss_udp.splitlines():
+            for pid in set(int(x) for x in pid_re.findall(line)):
+                conns_map[pid] = conns_map.get(pid, 0) + 1
+    except Exception:
+        pass
+
+    for pid in target_pids:
+        c = conns_map.get(pid, 0)
+        rs = rtts_map.get(pid)
+        rtt_med = None
+        if rs:
+            rs.sort()
+            rtt_med = round(rs[len(rs) // 2], 2)
+        disk_mbs = 0.0
+        net_mbps = 0.0
+        if pid in pio1 and pid in pio2:
+            rc1, wc1, rb1, wb1 = pio1[pid]
+            rc2, wc2, rb2, wb2 = pio2[pid]
+            d_disk = max(0, (rb2 - rb1) + (wb2 - wb1))
+            d_char = max(0, (rc2 - rc1) + (wc2 - wc1))
+            disk_mbs = round(d_disk / (1024.0 * 1024.0 * dt), 2)
+            net_bytes = max(0, d_char - d_disk)
+            net_mbps = round((net_bytes * 8.0) / (1e6 * dt), 2)
+        io_delay_ms = 0.0
+        if pid in pblk1 and pid in pblk2:
+            d_ticks = max(0, pblk2[pid] - pblk1[pid])
+            io_delay_ms = round((d_ticks * 1000.0) / max(1, clk_tck), 1)
+        fds = None
+        try:
+            fds = len(os.listdir("/proc/%d/fd" % pid))
+        except Exception:
+            pass
+        if c or rtt_med is not None or disk_mbs > 0 or net_mbps > 0 or io_delay_ms > 0 or fds is not None:
+            procs_out[str(pid)] = {
+                "conns": c,
+                "rttMs": rtt_med,
+                "diskMBs": disk_mbs,
+                "mbps": net_mbps,
+                "ioDelayMs": io_delay_ms,
+                "fds": fds,
+            }
+
+proc_info = None
+try:
+    sc = subprocess.check_output(
+        ["systemctl", "show", "abulxt-edge-wisp.service", "-p", "MainPID", "-p", "MemoryCurrent", "--value"],
+        text=True,
+    ).strip().splitlines()
+    mpid = int(sc[0]) if len(sc) > 0 and sc[0].isdigit() else 0
+    cg_mem = int(sc[1]) if len(sc) > 1 and sc[1].isdigit() and int(sc[1]) < (1 << 60) else None
+    if mpid > 0:
+        ps_out = subprocess.check_output(["ps", "-o", "etimes=,pcpu=,rss=,nlwp=", "-p", str(mpid)], text=True).strip().split()
+        extra = procs_out.get(str(mpid), {})
+        fds = extra.get("fds")
+        if fds is None:
+            try:
+                fds = len(os.listdir("/proc/%d/fd" % mpid))
+            except Exception:
+                pass
+        proc_info = {
+            "pid": mpid,
+            "uptimeSec": int(ps_out[0]) if len(ps_out) > 0 else None,
+            "cpuPct": float(ps_out[1]) if len(ps_out) > 1 else None,
+            "rssBytes": int(ps_out[2]) * 1024 if len(ps_out) > 2 else None,
+            "threads": int(ps_out[3]) if len(ps_out) > 3 else None,
+            "cgroupBytes": cg_mem,
+            "fds": fds,
+            "conns": extra.get("conns"),
+            "rttMs": extra.get("rttMs"),
+            "diskMBs": extra.get("diskMBs"),
+            "ioDelayMs": extra.get("ioDelayMs"),
+            "mbps": rt_live_mbps if rt_live_mbps is not None else extra.get("mbps"),
+        }
+except Exception:
+    pass
+
+def read_json_file(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+ct_metrics = read_json_file("/var/lib/holywisp/ct-metrics.json")
+backup_status = read_json_file("/var/lib/holywisp/backup-status.json")
+service_storage = None
+if want_storage:
+    storage_map = {
+        "vibeos": ["/var/cache/holywisp/vibeos"],
+        "systemya": ["/var/www/systemya"],
+        "kewl": ["/var/www/kewl", "/var/www/kewl-admin", "/opt/kewl-bundles", "/opt/kewl-staging"],
+        "krunknative": ["/opt/krunkbox", "/opt/krunknative-ai", "/opt/krunknative-brain", "/opt/krunknative-pages", "/opt/krunknative-svc", "/opt/krunknative-updates", "/opt/krunknative-web"],
+        "snootyrecords": ["/var/www/snootyrecords"],
+        "blockshooter": ["/var/www/blockshooter"],
+        "wispbaby": ["/var/www/wispbaby", "/var/www/wispbaby-dist", "/var/cache/holywisp/wispbaby-history.bin"],
+        "holywisp": ["/var/lib/holywisp", "/opt/abulxt-wisp"],
+    }
+    all_paths = [p for ps in storage_map.values() for p in ps if os.path.exists(p)]
+    path_bytes = {}
+    if all_paths:
+        try:
+            du_out = subprocess.check_output(["du", "-sb"] + all_paths, text=True, stderr=subprocess.DEVNULL, timeout=4)
+            for line in du_out.splitlines():
+                parts = line.split("\\t", 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    path_bytes[parts[1]] = int(parts[0])
+        except Exception:
+            pass
+    groups = {}
+    total_b = 0
+    for grp, paths in storage_map.items():
+        s = sum(path_bytes.get(p, 0) for p in paths)
+        if s > 0:
+            groups[grp] = s
+            total_b += s
+    service_storage = {"groups": groups, "totalBytes": total_b}
+
 print(json.dumps({
-    "cpuPct": cpu_pct,
-    "cores": os.cpu_count() or 1,
-    "loadAvg": [round(x, 2) for x in os.getloadavg()],
-    "memTotalBytes": mem_total,
-    "memUsedBytes": mem_used,
-    "memPct": mem_pct,
-    "diskTotalBytes": d_total,
-    "diskUsedBytes": d_used,
-    "diskPct": d_pct,
+    "serverUptimeSec": up_sec,
+    "system": {
+        "cpuPct": cpu_pct,
+        "iowaitPct": iowait_pct,
+        "cores": os.cpu_count() or 1,
+        "loadAvg": [round(x, 2) for x in os.getloadavg()],
+        "memTotalBytes": mem_total,
+        "memUsedBytes": mem_used,
+        "memAvailBytes": mem_avail,
+        "memPct": mem_pct,
+        "swapTotalBytes": swap_total,
+        "swapUsedBytes": swap_used,
+        "diskTotalBytes": d_total,
+        "diskUsedBytes": d_used,
+        "diskPct": d_pct,
+        "psi": {"cpu": cpu_s, "io": io_s, "memory": mem_s, "cpuFull": cpu_f, "ioFull": io_f, "memFull": mem_f},
+        "net": {
+            "rxMbps": round(rx_bps / 1e6, 2),
+            "txMbps": round(tx_bps / 1e6, 2),
+            "iface": best_iface,
+            "dropsPerSec": round(drops_ps, 1),
+        },
+        "diskIo": {
+            "readMBs": disk_read_mbs,
+            "writeMBs": disk_write_mbs,
+            "iops": disk_iops,
+            "busyPct": disk_busy_pct,
+        },
+        "ping": pings,
+        "bottleneck": bottleneck,
+    },
+    "process": proc_info,
+    "runtime": rt2,
+    "runtimeLiveMbps": rt_live_mbps,
+    "procs": procs_out if want_procs else None,
+    "ctMetrics": ct_metrics,
+    "backupStatus": backup_status,
+    "serviceStorage": service_storage,
 }))
 `.trim();
 
-export async function listBackboneServices({ includeLocal = true, includeRemote = true, devManager = null } = {}) {
+function measureTcpRttMs(host = "wisp.baby", port = 443, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    const sock = net.connect(port, host);
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        sock.destroy();
+      } catch {}
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref();
+    sock.once("connect", () => finish(Number((performance.now() - t0).toFixed(2))));
+    sock.once("error", () => finish(null));
+  });
+}
+
+export async function fetchEdgeTelemetry({ wantProcs = false, wantPings = true, wantStorage = false, timeoutMs = 8000 } = {}) {
+  const envPrefix = `HW_WANT_PROCS=${wantProcs ? 1 : 0} HW_WANT_PINGS=${wantPings ? 1 : 0} HW_WANT_STORAGE=${wantStorage ? 1 : 0}`;
+  const [sshRes, clientPingMs] = await Promise.all([
+    sshRun(EDGE_HOST, `${envPrefix} python3 -c ${shQuote(EDGE_TELEMETRY_PY)}`, timeoutMs).catch((err) => ({
+      ok: false,
+      stderr: err?.message || String(err),
+    })),
+    measureTcpRttMs("wisp.baby", 443, 1500).catch(() => null),
+  ]);
+  if (!sshRes?.ok || !sshRes.stdout?.trim()) {
+    return {
+      ok: false,
+      error: sshRes?.stderr || sshRes?.stdout || "Failed to fetch edge telemetry",
+      clientPingMs,
+    };
+  }
+  try {
+    const parsed = JSON.parse(sshRes.stdout.trim());
+    return {
+      ok: true,
+      clientPingMs,
+      serverUptime: Number.isFinite(parsed.serverUptimeSec)
+        ? { seconds: parsed.serverUptimeSec, formatted: formatDurationSeconds(parsed.serverUptimeSec) }
+        : null,
+      system: parsed.system || null,
+      process: parsed.process || null,
+      runtime: parsed.runtime || null,
+      runtimeLiveMbps: parsed.runtimeLiveMbps ?? null,
+      procs: parsed.procs || {},
+      ctMetrics: parsed.ctMetrics || null,
+      backupStatus: parsed.backupStatus || null,
+      serviceStorage: parsed.serviceStorage || null,
+    };
+  } catch (err) {
+    return { ok: false, error: `Invalid telemetry JSON: ${err.message}`, clientPingMs };
+  }
+}
+
+function classifyServiceBottleneck({ status, cpuPct, memMb, edgeMemTotalBytes, ioDelayMs, rttMs, fds }) {
+  if (status !== "online") return "down";
+  if (Number(ioDelayMs || 0) >= 20) return "io-wait";
+  if (Number(cpuPct || 0) >= 90) return "cpu-hot";
+  if (edgeMemTotalBytes > 0 && (Number(memMb || 0) * 1024 * 1024) / edgeMemTotalBytes >= 0.45) return "mem-high";
+  if (Number(fds || 0) >= 40000) return "fd-high";
+  if (Number(rttMs || 0) >= 180) return "high-rtt";
+  return "ok";
+}
+
+export async function listBackboneServices({
+  includeLocal = true,
+  includeRemote = true,
+  devManager = null,
+  width = null,
+  color = null,
+} = {}) {
   const rows = [];
   let rowId = 0;
-  const localUptimeSec = Math.floor(os.uptime());
   let edgeUptimeSec = null;
   let edgeHost = null;
-  const localHostPromise = includeLocal ? sampleLocalHostMetrics().catch(() => null) : Promise.resolve(null);
+  let clientPingMs = null;
+  let ctMetrics = null;
+  let backupStatus = null;
+  let serviceStorage = null;
 
   if (includeLocal) {
     const devList = devManager ? devManager.list({ includeStopped: true }) : [];
@@ -508,6 +1433,7 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
               /^holywisp(\.exe)?$/i.test(comm) &&
               !cmdline.includes(" list") &&
               !cmdline.includes(" stats") &&
+              !cmdline.includes(" graph") &&
               !cmdline.includes(" mcp")
             ) {
               const portMatch = /--port(?:=|\s+)(\d+)/.exec(cmdline);
@@ -522,6 +1448,13 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
                 status: "online",
                 cpuPct: 0,
                 memMb: Number(memMb.toFixed(1)),
+                conns: null,
+                mbps: null,
+                diskMBs: null,
+                ioDelayMs: null,
+                rttMs: null,
+                fds: null,
+                bottleneck: "ok",
                 endpoint: portMatch ? `127.0.0.1:${portMatch[1]}` : "local",
               });
             }
@@ -548,7 +1481,14 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
           const cmdline = m[6];
           procByPid.set(pid, { pid, cpuPct, memMb, uptime, comm, cmdline });
 
-          if (!seenPids.has(pid) && comm === "holywisp" && !cmdline.includes(" list") && !cmdline.includes(" stats") && !cmdline.includes(" mcp")) {
+          if (
+            !seenPids.has(pid) &&
+            comm === "holywisp" &&
+            !cmdline.includes(" list") &&
+            !cmdline.includes(" stats") &&
+            !cmdline.includes(" graph") &&
+            !cmdline.includes(" mcp")
+          ) {
             const portMatch = /--port(?:=|\s+)(\d+)/.exec(cmdline);
             rows.push({
               id: rowId++,
@@ -561,6 +1501,13 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
               status: "online",
               cpuPct: Number(cpuPct.toFixed(1)),
               memMb: Number(memMb.toFixed(1)),
+              conns: null,
+              mbps: null,
+              diskMBs: null,
+              ioDelayMs: null,
+              rttMs: null,
+              fds: null,
+              bottleneck: "ok",
               endpoint: portMatch ? `127.0.0.1:${portMatch[1]}` : "local",
             });
           }
@@ -570,6 +1517,7 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
 
     for (const d of devList) {
       const p = d.pid ? procByPid.get(Number(d.pid)) : null;
+      const status = d.running ? "online" : "stopped";
       rows.push({
         id: rowId++,
         name: d.id,
@@ -578,9 +1526,16 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
         pid: d.running ? d.pid : null,
         uptime: p?.uptime || (d.running ? "0s" : "-"),
         restarts: 0,
-        status: d.running ? "online" : "stopped",
+        status,
         cpuPct: p ? Number(p.cpuPct.toFixed(1)) : 0,
         memMb: p ? Number(p.memMb.toFixed(1)) : 0,
+        conns: null,
+        mbps: null,
+        diskMBs: null,
+        ioDelayMs: null,
+        rttMs: null,
+        fds: null,
+        bottleneck: status === "online" ? "ok" : "down",
         endpoint: d.url || `127.0.0.1:${d.port}`,
         project: d.project,
         cwd: d.cwd,
@@ -596,33 +1551,55 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
     const extraUnitsArg = customUnits.map(shQuote).join(" ");
     const remoteScript = [
       "MANAGED=$(grep -l '^# managed-by: holywisp-mcp$' /etc/systemd/system/*.service 2>/dev/null | xargs -r -n1 basename || true)",
-      `UNITS=$( (systemctl list-units --type=service --all --no-legend --no-pager 'abulxt-*' 'cloudflared-*' 'edge-mail*' 'kewl-*' 'kn-*' 'hw-*' ${extraUnitsArg} | awk '{print $1}'; printf '%s\\n' $MANAGED) | awk 'NF && !seen[$0]++' )`,
+      `UNITS=$( (systemctl list-units --type=service --all --no-legend --no-pager 'abulxt-*' 'cloudflared-*' 'edge-mail*' 'kewl-*' 'kn-*' 'hw-*' ${extraUnitsArg} | awk '{if ($1 ~ /\\.service$/) print $1}'; printf '%s\\n' $MANAGED) | awk 'NF && !seen[$0]++' )`,
       "for u in $UNITS; do",
       "  systemctl show \"$u\" --no-pager -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts",
       "  echo '---UNIT---'",
       "done",
       "echo '===PS==='",
       "ps -eo pid=,pcpu=,rss=,etime=",
-      "echo '===UPTIME==='",
-      "awk '{print int($1)}' /proc/uptime",
-      "echo '===HOST==='",
-      `python3 -c ${shQuote(EDGE_HOST_USAGE_PY)} 2>/dev/null || true`,
+      "echo '===TELE==='",
+      `HW_WANT_PROCS=1 HW_WANT_PINGS=1 HW_WANT_STORAGE=1 python3 -c ${shQuote(EDGE_TELEMETRY_PY)} 2>/dev/null || true`,
     ].join("\n");
 
-    const sshRes = await sshRun(EDGE_HOST, remoteScript, 10_000);
+    const [sshRes, pingMs] = await Promise.all([
+      sshRun(EDGE_HOST, remoteScript, 12_000),
+      measureTcpRttMs("wisp.baby", 443, 1500).catch(() => null),
+    ]);
+    clientPingMs = pingMs;
     if (!sshRes.ok) {
       remoteError = sshRes.stderr || sshRes.stdout || "Failed to query edge units over SSH";
     } else {
-      const [unitPart = "", psAndUp = ""] = sshRes.stdout.split("===PS===\n");
-      const [psLines = "", upAndHost = ""] = psAndUp.split("===UPTIME===\n");
-      const [upPart = "", hostPart = ""] = upAndHost.split("===HOST===\n");
-      const parsedUp = Number.parseInt(upPart.trim(), 10);
-      if (Number.isFinite(parsedUp)) edgeUptimeSec = parsedUp;
-      if (hostPart.trim()) {
+      const [unitPart = "", psAndTele = ""] = sshRes.stdout.split("===PS===\n");
+      const [psLines = "", telePart = ""] = psAndTele.split("===TELE===\n");
+      let tele = null;
+      if (telePart.trim()) {
         try {
-          edgeHost = JSON.parse(hostPart.trim());
+          tele = JSON.parse(telePart.trim());
         } catch {}
       }
+      if (tele && Number.isFinite(tele.serverUptimeSec)) {
+        edgeUptimeSec = tele.serverUptimeSec;
+      }
+      edgeHost = tele?.system || null;
+      ctMetrics = tele?.ctMetrics || null;
+      backupStatus = tele?.backupStatus || null;
+      serviceStorage = tele?.serviceStorage || null;
+      const edgeBakCt = backupStatus?.containers?.["201"] || null;
+      const edgeBackupObj = edgeBakCt
+        ? {
+            status: edgeBakCt.status || backupStatus?.status || null,
+            stagedBytes: edgeBakCt.stagedBytes ?? null,
+            finishedAt: backupStatus?.finishedAt || null,
+            snapshotId: backupStatus?.snapshotId || null,
+            age: fmtAgeShort(backupStatus?.finishedAt),
+          }
+        : null;
+      const procsTele = tele?.procs || {};
+      const rtConnsActive = tele?.runtime?.connections?.active ?? null;
+      const rtLiveMbps = tele?.runtimeLiveMbps ?? null;
+      const edgeMemTotalBytes = Number(edgeHost?.memTotalBytes || 0);
+
       const procMap = new Map();
       for (const l of psLines.split("\n")) {
         const m = /^\s*(\d+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s*$/.exec(l);
@@ -647,15 +1624,35 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
         const subState = props.SubState || "unknown";
         const mainPid = Number.parseInt(props.MainPID, 10) || 0;
         const proc = mainPid > 0 ? procMap.get(mainPid) : null;
+        const pTele = mainPid > 0 ? procsTele[String(mainPid)] || {} : {};
         let memMb = proc ? proc.memMb : 0;
         const memCur = Number(props.MemoryCurrent);
         if (!memMb && Number.isFinite(memCur) && memCur > 0 && memCur < 1e14) {
           memMb = memCur / (1024 * 1024);
         }
         const status = activeState === "active" ? (subState === "running" ? "online" : subState) : activeState || "stopped";
+        const name = unitId.replace(/\.service$/, "");
+        const isEdgeWisp = unitId === "abulxt-edge-wisp.service" || unitId === "abulxt-edge-router.service";
+        const conns = isEdgeWisp && rtConnsActive != null ? Math.max(rtConnsActive, Number(pTele.conns || 0)) : (pTele.conns ?? 0);
+        const mbps = isEdgeWisp && rtLiveMbps != null ? rtLiveMbps : (pTele.mbps ?? 0);
+        const cpuPct = proc ? Number(proc.cpuPct.toFixed(1)) : 0;
+        const diskMBs = pTele.diskMBs ?? 0;
+        const ioDelayMs = pTele.ioDelayMs ?? 0;
+        const rttMs = pTele.rttMs ?? null;
+        const fds = pTele.fds ?? null;
+        const bottleneck = classifyServiceBottleneck({
+          status,
+          cpuPct,
+          memMb,
+          edgeMemTotalBytes,
+          ioDelayMs,
+          rttMs,
+          fds,
+        });
+
         rows.push({
           id: rowId++,
-          name: unitId.replace(/\.service$/, ""),
+          name,
           unit: unitId,
           scope: EDGE_HOST,
           mode: "systemd",
@@ -663,29 +1660,41 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
           uptime: proc?.etime || (activeState === "active" ? "up" : "-"),
           restarts: Number.parseInt(props.NRestarts, 10) || 0,
           status,
-          cpuPct: proc ? Number(proc.cpuPct.toFixed(1)) : 0,
+          cpuPct,
           memMb: Number(memMb.toFixed(1)),
+          conns,
+          mbps,
+          diskMBs,
+          ioDelayMs,
+          rttMs,
+          fds,
+          ctId: "201",
+          storageBytes: matchServiceStorageBytes(name, serviceStorage?.groups),
+          backup: edgeBackupObj,
+          bottleneck,
           endpoint: EDGE_HOST,
         });
       }
     }
   }
 
-  const localHostMetrics = await localHostPromise;
-  const localHost = localHostMetrics?.system || null;
   const serverUptime = {
-    local: { seconds: localUptimeSec, formatted: formatDurationSeconds(localUptimeSec) },
     edge: edgeUptimeSec !== null ? { seconds: edgeUptimeSec, formatted: formatDurationSeconds(edgeUptimeSec) } : null,
   };
   const onlineCount = rows.filter((r) => r.status === "online").length;
   const byScope = {};
   for (const r of rows) {
     const sc = r.scope || "unknown";
-    if (!byScope[sc]) byScope[sc] = { services: 0, online: 0, cpuPct: 0, memMb: 0, restarts: 0 };
+    if (!byScope[sc]) {
+      byScope[sc] = { services: 0, online: 0, cpuPct: 0, memMb: 0, conns: 0, mbps: 0, diskMBs: 0, restarts: 0 };
+    }
     byScope[sc].services += 1;
     if (r.status === "online") byScope[sc].online += 1;
     byScope[sc].cpuPct = Number((byScope[sc].cpuPct + (Number(r.cpuPct) || 0)).toFixed(1));
     byScope[sc].memMb = Number((byScope[sc].memMb + (Number(r.memMb) || 0)).toFixed(1));
+    byScope[sc].conns += Number(r.conns) || 0;
+    byScope[sc].mbps = Number((byScope[sc].mbps + (Number(r.mbps) || 0)).toFixed(2));
+    byScope[sc].diskMBs = Number((byScope[sc].diskMBs + (Number(r.diskMBs) || 0)).toFixed(2));
     byScope[sc].restarts += Number(r.restarts) || 0;
   }
   const totals = {
@@ -694,31 +1703,26 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
     stopped: rows.length - onlineCount,
     cpuPct: Number(rows.reduce((acc, r) => acc + (Number(r.cpuPct) || 0), 0).toFixed(1)),
     memMb: Number(rows.reduce((acc, r) => acc + (Number(r.memMb) || 0), 0).toFixed(1)),
+    conns: rows.reduce((acc, r) => acc + (Number(r.conns) || 0), 0),
+    mbps: Number(rows.reduce((acc, r) => acc + (Number(r.mbps) || 0), 0).toFixed(2)),
+    diskMBs: Number(rows.reduce((acc, r) => acc + (Number(r.diskMBs) || 0), 0).toFixed(2)),
     restarts: rows.reduce((acc, r) => acc + (Number(r.restarts) || 0), 0),
     byScope,
   };
-  const hostUsage = { edge: edgeHost, local: localHost };
-  const bannerLines = [`Server Uptime: edge ${serverUptime.edge?.formatted || "n/a"} | local ${serverUptime.local.formatted}`];
-  const fmtHostLine = (label, h) => {
-    const loadStr = Array.isArray(h.loadAvg) ? h.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
-    let line = `${label} CPU ${Number(h.cpuPct ?? 0).toFixed(1)}% (${h.cores ?? "?"} cores, load ${loadStr}) | Mem ${formatBytes(h.memUsedBytes)} / ${formatBytes(h.memTotalBytes)} (${Number(h.memPct ?? 0).toFixed(1)}%)`;
-    if (h.diskTotalBytes > 0) {
-      line += ` | Disk /: ${formatBytes(h.diskUsedBytes)} / ${formatBytes(h.diskTotalBytes)} (${Number(h.diskPct ?? 0).toFixed(1)}%)`;
-    }
-    return line;
-  };
-  if (edgeHost) bannerLines.push(fmtHostLine("Edge Host:    ", edgeHost));
-  if (localHost) bannerLines.push(fmtHostLine("Local Host:   ", localHost));
 
   return {
     ok: !remoteError || rows.length > 0,
     count: rows.length,
     remoteError,
     serverUptime,
-    hostUsage,
+    clientPingMs,
+    hostUsage: { edge: edgeHost },
+    ctMetrics,
+    backupStatus,
+    serviceStorage,
     totals,
     rows,
-    table: `${bannerLines.join("\n")}\n${renderPm2Table(rows)}`,
+    table: renderPm2Table(rows, { width, color, edgeHost, serverUptime, clientPingMs, ctMetrics, backupStatus, serviceStorage }),
   };
 }
 
@@ -826,6 +1830,8 @@ function buildOverallSummary(data, runtime) {
 }
 
 export function renderStatsDashboard(data, meta = {}) {
+  const width = getTermWidth(meta.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: meta.color ?? null }));
   const now = data.now || {};
   const peak = data.peak24h || {};
   const totals = data.totals || {};
@@ -833,57 +1839,96 @@ export function renderStatsDashboard(data, meta = {}) {
   const sys = meta.system || null;
   const proc = meta.process || null;
   const rt = meta.runtime || (data.connections || data.streams || data.bytes ? data : null);
-  const lines = [
-    "holyWisp Backbone Telemetry (wisp.baby parity)",
-    "─".repeat(68),
-  ];
+  const barW = width >= 110 ? 16 : width >= 82 ? 12 : 8;
+
+  const headerLines = [];
   if (meta.serverUptime || meta.serviceUptime) {
-    lines.push(
-      `Server Uptime: ${meta.serverUptime?.formatted || "n/a"} | holyWisp Service Uptime: ${meta.serviceUptime?.formatted || "n/a"}`,
+    headerLines.push(
+      `${theme.gray("Server Uptime:")} ${theme.white(meta.serverUptime?.formatted || "n/a")}  ${theme.darkGray("│")}  ${theme.gray("holyWisp Service Uptime:")} ${theme.cyan(meta.serviceUptime?.formatted || "n/a")}`,
     );
   }
-  if (sys || proc) {
-    if (sys) {
-      const loadStr = Array.isArray(sys.loadAvg) ? sys.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
-      let cpuLine = `Host CPU:  ${Number(sys.cpuPct ?? 0).toFixed(1)}% (${sys.cores ?? "?"} cores, load ${loadStr})`;
-      if (sys.psi) {
-        cpuLine += ` | PSI cpu=${Number(sys.psi.cpu ?? 0).toFixed(2)} io=${Number(sys.psi.io ?? 0).toFixed(2)} mem=${Number(sys.psi.memory ?? 0).toFixed(2)}`;
-      }
-      lines.push(cpuLine);
-
-      let memLine = `Host Mem:  ${formatBytes(sys.memUsedBytes)} / ${formatBytes(sys.memTotalBytes)} (${Number(sys.memPct ?? 0).toFixed(1)}%)`;
-      if (sys.swapTotalBytes > 0) {
-        memLine += ` | Swap ${formatBytes(sys.swapUsedBytes)}/${formatBytes(sys.swapTotalBytes)}`;
-      }
-      if (sys.diskTotalBytes > 0) {
-        memLine += ` | Disk /: ${formatBytes(sys.diskUsedBytes)}/${formatBytes(sys.diskTotalBytes)} (${Number(sys.diskPct ?? 0).toFixed(1)}%)`;
-      }
-      lines.push(memLine);
+  if (sys) {
+    const cpuPct = Number(sys.cpuPct ?? 0);
+    const loadStr = Array.isArray(sys.loadAvg) ? sys.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
+    let cpuLine = `Host CPU:  ${renderBar(cpuPct, barW, theme)} ${theme.pctColor(cpuPct)(`${cpuPct.toFixed(1)}%`)} ${theme.gray(`(${sys.cores ?? "?"} cores, load ${loadStr})`)}`;
+    if (sys.psi) {
+      cpuLine += ` ${theme.darkGray("|")} PSI cpu=${Number(sys.psi.cpu ?? 0).toFixed(2)} io=${Number(sys.psi.io ?? 0).toFixed(2)} mem=${Number(sys.psi.memory ?? 0).toFixed(2)}`;
     }
-    if (proc) {
-      const memParts = [];
-      if (proc.rssBytes != null) memParts.push(`${formatBytes(proc.rssBytes)} RSS`);
-      if (proc.cgroupBytes != null) memParts.push(`${formatBytes(proc.cgroupBytes)} cgroup`);
-      const memStr = memParts.length > 0 ? memParts.join(" / ") : "n/a";
+    headerLines.push(cpuLine);
+
+    const memPct = Number(sys.memPct ?? 0);
+    let memLine = `Host Mem:  ${renderBar(memPct, barW, theme)} ${theme.pctColor(memPct)(`${memPct.toFixed(1)}%`)} ${theme.gray(`${formatBytes(sys.memUsedBytes)} / ${formatBytes(sys.memTotalBytes)}`)}`;
+    if (sys.swapTotalBytes > 0) {
+      memLine += ` ${theme.darkGray("|")} Swap ${formatBytes(sys.swapUsedBytes)}/${formatBytes(sys.swapTotalBytes)}`;
+    }
+    if (sys.diskTotalBytes > 0) {
+      memLine += ` ${theme.darkGray("|")} Disk /: ${formatBytes(sys.diskUsedBytes)}/${formatBytes(sys.diskTotalBytes)} (${Number(sys.diskPct ?? 0).toFixed(1)}%)`;
+    }
+    headerLines.push(memLine);
+
+    if (sys.net || sys.diskIo || sys.ping) {
       const extras = [];
-      if (proc.threads != null) extras.push(`Threads ${proc.threads}`);
-      if (proc.fds != null) extras.push(`FDs ${proc.fds}`);
-      lines.push(
-        `holyWisp:  CPU ${Number(proc.cpuPct ?? 0).toFixed(1)}% | Mem ${memStr}${extras.length ? ` | ${extras.join(" | ")}` : ""}`,
-      );
+      if (sys.net) {
+        extras.push(`Net ↓${Number(sys.net.rxMbps ?? 0).toFixed(1)} ↑${Number(sys.net.txMbps ?? 0).toFixed(1)} Mbps`);
+      }
+      if (sys.diskIo) {
+        extras.push(`IO R${Number(sys.diskIo.readMBs ?? 0).toFixed(1)} W${Number(sys.diskIo.writeMBs ?? 0).toFixed(1)} MB/s (${Math.round(Number(sys.diskIo.iops ?? 0))} IOPS)`);
+      }
+      const p = sys.ping || {};
+      const pParts = [];
+      if (meta.clientPingMs != null) pParts.push(`edge ${fmtRtt(meta.clientPingMs)}`);
+      if (p.dbMs != null) pParts.push(`db ${fmtRtt(p.dbMs)}`);
+      if (p.wanMs != null) pParts.push(`wan ${fmtRtt(p.wanMs)}`);
+      if (pParts.length) extras.push(`Ping ${pParts.join(" ")}`);
+      if (extras.length) headerLines.push(theme.gray(extras.join("  |  ")));
     }
   }
+  if (proc) {
+    const memParts = [];
+    if (proc.rssBytes != null) memParts.push(`${formatBytes(proc.rssBytes)} RSS`);
+    if (proc.cgroupBytes != null) memParts.push(`${formatBytes(proc.cgroupBytes)} cgroup`);
+    const memStr = memParts.length > 0 ? memParts.join(" / ") : "n/a";
+    const extras = [];
+    if (proc.threads != null) extras.push(`Threads ${proc.threads}`);
+    if (proc.fds != null) extras.push(`FDs ${proc.fds}`);
+    if (proc.rttMs != null) extras.push(`Ping ${fmtRtt(proc.rttMs)}`);
+    headerLines.push(
+      `holyWisp:  CPU ${theme.pctColor(Number(proc.cpuPct ?? 0), 80, 150)(`${Number(proc.cpuPct ?? 0).toFixed(1)}%`)} ${theme.darkGray("|")} Mem ${theme.white(memStr)}${extras.length ? ` ${theme.darkGray("|")} ${theme.gray(extras.join(" | "))}` : ""}`,
+    );
+  }
+
+  const sections = [
+    renderBox({
+      title: "holyWisp Backbone Telemetry (wisp.baby parity)",
+      subtitle: sys?.bottleneck || "",
+      lines: headerLines,
+      width,
+      theme,
+      tone: sys?.bottleneck ? bottleneckTone(sys.bottleneck) : "cyan",
+    }),
+  ];
 
   if (data.now || data.totals) {
     const combinedBps = Number(now.downBps || 0) + Number(now.upBps || 0);
     const speedtestBytes = data.speedtest?.all ?? data.speedtestBytes ?? 0;
-    lines.push("");
-    lines.push("Overall Traffic:");
-    lines.push(
-      `  Down: ${formatBps(now.downBps)} | Up: ${formatBps(now.upBps)} | Combined: ${formatBps(combinedBps)} | Sessions: ${now.sessionsActive ?? 0} | Streams: ${now.streamsActive ?? 0}`,
-      `  24h Peak: ${formatBps(peak.bps)} | BYOD Domains: ${data.byodDomains ?? 0} | Clients (today/30d): ${clients.today ?? 0}/${clients.d30 ?? 0} | Speedtest: ${formatBytes(speedtestBytes)}`,
-      `  Totals: 5h ${formatBytes(totals.h5?.bytes)} (${totals.h5?.sessions ?? 0} sess) | 7d ${formatBytes(totals.d7?.bytes)} (${totals.d7?.sessions ?? 0} sess) | 30d ${formatBytes(totals.d30?.bytes)} (${totals.d30?.sessions ?? 0} sess) | All ${formatBytes(totals.all?.bytes)} (${totals.all?.sessions ?? 0} sess)`,
-    );
+    const tLines = [
+      `Down: ${theme.green(formatBps(now.downBps))}  ${theme.darkGray("|")}  Up: ${theme.blue(formatBps(now.upBps))}  ${theme.darkGray("|")}  Combined: ${theme.bold(theme.cyan(formatBps(combinedBps)))}  ${theme.darkGray("|")}  Sessions: ${theme.white(now.sessionsActive ?? 0)}  ${theme.darkGray("|")}  Streams: ${theme.white(now.streamsActive ?? 0)}`,
+      `24h Peak: ${theme.magenta(formatBps(peak.bps))}  ${theme.darkGray("|")}  BYOD Domains: ${theme.white(data.byodDomains ?? 0)}  ${theme.darkGray("|")}  Clients (today/30d): ${clients.today ?? 0}/${clients.d30 ?? 0}  ${theme.darkGray("|")}  Speedtest: ${formatBytes(speedtestBytes)}`,
+      `Totals: 5h ${formatBytes(totals.h5?.bytes)} (${totals.h5?.sessions ?? 0} sess) | 7d ${formatBytes(totals.d7?.bytes)} (${totals.d7?.sessions ?? 0} sess) | 30d ${formatBytes(totals.d30?.bytes)} (${totals.d30?.sessions ?? 0} sess) | All ${formatBytes(totals.all?.bytes)} (${totals.all?.sessions ?? 0} sess)`,
+    ];
+    const edgeTail = data.tail?.sites?.edge;
+    const tailArr = Array.isArray(edgeTail)
+      ? edgeTail
+      : Array.isArray(edgeTail?.bps)
+        ? edgeTail.bps
+        : Array.isArray(edgeTail?.downBps)
+          ? edgeTail.downBps
+          : null;
+    if (tailArr && tailArr.length >= 2) {
+      const sparkW = Math.max(16, Math.min(64, width - 20));
+      tLines.push(`Live Trend: ${renderSparkline(tailArr, sparkW, theme, { colorFn: theme.cyan })}`);
+    }
+    sections.push(renderBox({ title: "Overall Traffic", lines: tLines, width, theme, tone: "green" }));
   }
 
   if (rt) {
@@ -899,132 +1944,57 @@ export function renderStatsDashboard(data, meta = {}) {
     const refSum = Number(ref.connectionRate || 0) + Number(ref.connectionLimit || 0) + Number(ref.reputation || 0);
     const blkSum = Number(blk.filter || 0) + Number(blk.egress || 0);
     const thrSum = Number(thr.source || 0) + Number(thr.dest || 0) + Number(thr.syns || 0) + Number(thr.lookups || 0);
-    lines.push("");
-    lines.push("Overall Runtime (since service start):");
-    lines.push(
-      `  Conns:   ${c.active ?? 0} active / ${c.total ?? 0} total (WS ${ws.active ?? 0}/${ws.total ?? 0}, WT ${wt.active ?? 0}/${wt.total ?? 0}) | HTTP Replies: ${c.httpReplies ?? 0}`,
-      `  Streams: ${st.active ?? 0} active / ${st.total ?? 0} total | Bytes: in ${formatBytes(b.in)} / out ${formatBytes(b.out)} (total ${formatBytes(Number(b.in || 0) + Number(b.out || 0))})`,
-      `  Defense: refused ${refSum} (rate ${ref.connectionRate ?? 0}, lim ${ref.connectionLimit ?? 0}, rep ${ref.reputation ?? 0}) | blocked ${blkSum} (filter ${blk.filter ?? 0}, egress ${blk.egress ?? 0}) | throttled ${thrSum} | pauses ${qb.pauses ?? 0}`,
-    );
+    const defTone = refSum > 50 || blkSum > 100 || thrSum > 50 ? theme.yellow : theme.green;
+    const rLines = [
+      `Conns:   ${theme.cyan(`${c.active ?? 0}`)} active / ${c.total ?? 0} total (WS ${ws.active ?? 0}/${ws.total ?? 0}, WT ${wt.active ?? 0}/${wt.total ?? 0}) | HTTP Replies: ${c.httpReplies ?? 0}`,
+      `Streams: ${theme.magenta(`${st.active ?? 0}`)} active / ${st.total ?? 0} total | Bytes: in ${formatBytes(b.in)} / out ${formatBytes(b.out)} (total ${formatBytes(Number(b.in || 0) + Number(b.out || 0))})`,
+      `Defense: ${defTone(`refused ${refSum}`)} (rate ${ref.connectionRate ?? 0}, lim ${ref.connectionLimit ?? 0}, rep ${ref.reputation ?? 0}) | blocked ${blkSum} (filter ${blk.filter ?? 0}, egress ${blk.egress ?? 0}) | throttled ${thrSum} | pauses ${qb.pauses ?? 0}`,
+    ];
+    sections.push(renderBox({ title: "Overall Runtime (since service start)", lines: rLines, width, theme, tone: "blue" }));
   }
 
   if (Array.isArray(data.sites) && data.sites.length > 0) {
-    lines.push("");
-    lines.push("Sites:");
-    for (const s of data.sites) {
-      lines.push(
-        `  ${s.site} (${s.city || "-"}, ${s.country || "-"}) [${s.up ? "UP" : "DOWN"}] down=${formatBps(s.downBps)} up=${formatBps(s.upBps)} sess=${s.sessionsActive ?? 0} streams=${s.streamsActive ?? 0}`,
-      );
-    }
+    const sLines = data.sites.map((s) => {
+      const badge = s.up ? theme.badge("UP", "ok") : theme.badge("DOWN", "error");
+      return `${theme.bold(s.site)} (${s.city || "-"}, ${s.country || "-"}) ${badge} down=${theme.green(formatBps(s.downBps))} up=${theme.blue(formatBps(s.upBps))} sess=${s.sessionsActive ?? 0} streams=${s.streamsActive ?? 0}`;
+    });
+    sections.push(renderBox({ title: "Sites", lines: sLines, width, theme, tone: "cyan" }));
   }
 
   if (Array.isArray(data.domains) && data.domains.length > 0) {
-    lines.push("");
-    lines.push("Domains:");
     const dTotals = data.domainTotals || {};
-    for (const d of data.domains) {
+    const items = data.domains.map((d, idx) => {
       const tot = dTotals[d.key]?.all?.bytes ?? dTotals[d.key]?.d30?.bytes ?? 0;
-      lines.push(
-        `  ${padCell(d.label || d.key, 16)} sess=${padCell(String(d.sessionsActive ?? 0), 4, "right")} down=${padCell(formatBps(d.downBps), 12, "right")} up=${padCell(formatBps(d.upBps), 12, "right")} total=${formatBytes(tot)}`,
-      );
-    }
+      const comb = Number(d.downBps || 0) + Number(d.upBps || 0);
+      return {
+        label: d.label || d.key,
+        value: comb,
+        valueLabel: formatBps(comb),
+        colorFn: theme.seriesPalette[idx % theme.seriesPalette.length],
+        extra: width >= 92 ? theme.gray(`sess=${d.sessionsActive ?? 0} tot=${formatBytes(tot)}`) : theme.gray(`s=${d.sessionsActive ?? 0}`),
+      };
+    });
+    sections.push(
+      renderBox({
+        title: "Domains",
+        lines: renderHorizontalBarChart({ items, width: width - 4, theme }),
+        width,
+        theme,
+        tone: "magenta",
+      }),
+    );
   }
 
-  return lines.join("\n");
+  return sections.join("\n");
 }
 
-const EDGE_TELEMETRY_PY = `
-import json, os, subprocess, time, urllib.request
-def read_cpu():
-    with open("/proc/stat") as f:
-        p = [int(x) for x in f.readline().split()[1:]]
-    idle = p[3] + (p[4] if len(p) > 4 else 0)
-    return idle, sum(p)
-def read_psi(kind):
-    try:
-        with open("/proc/pressure/" + kind) as f:
-            for line in f:
-                if line.startswith("some "):
-                    for tok in line.split():
-                        if tok.startswith("avg10="):
-                            return float(tok.split("=", 1)[1])
-    except Exception:
-        return None
-    return None
-i1, t1 = read_cpu()
-time.sleep(0.15)
-i2, t2 = read_cpu()
-dt = t2 - t1
-cpu_pct = round(((dt - (i2 - i1)) / dt) * 100.0, 1) if dt > 0 else 0.0
-with open("/proc/uptime") as f:
-    up_sec = int(float(f.read().split()[0]))
-mi = {}
-with open("/proc/meminfo") as f:
-    for line in f:
-        k, v = line.split(":", 1)
-        mi[k] = int(v.strip().split()[0]) * 1024
-mem_total = mi.get("MemTotal", 0)
-mem_avail = mi.get("MemAvailable", mi.get("MemFree", 0))
-mem_used = max(0, mem_total - mem_avail)
-mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
-swap_total = mi.get("SwapTotal", 0)
-swap_used = max(0, swap_total - mi.get("SwapFree", 0))
-sv = os.statvfs("/")
-d_total = sv.f_blocks * sv.f_frsize
-d_used = max(0, (sv.f_blocks - sv.f_bavail) * sv.f_frsize)
-d_pct = round((d_used / d_total) * 100.0, 1) if d_total > 0 else 0.0
-proc_info = None
-try:
-    sc = subprocess.check_output(["systemctl", "show", "abulxt-edge-wisp.service", "-p", "MainPID", "-p", "MemoryCurrent", "--value"], text=True).strip().splitlines()
-    mpid = int(sc[0]) if len(sc) > 0 and sc[0].isdigit() else 0
-    cg_mem = int(sc[1]) if len(sc) > 1 and sc[1].isdigit() and int(sc[1]) < (1 << 60) else None
-    if mpid > 0:
-        ps_out = subprocess.check_output(["ps", "-o", "etimes=,pcpu=,rss=,nlwp=", "-p", str(mpid)], text=True).strip().split()
-        fds = None
-        try:
-            fds = len(os.listdir("/proc/" + str(mpid) + "/fd"))
-        except Exception:
-            pass
-        proc_info = {
-            "pid": mpid,
-            "uptimeSec": int(ps_out[0]) if len(ps_out) > 0 else None,
-            "cpuPct": float(ps_out[1]) if len(ps_out) > 1 else None,
-            "rssBytes": int(ps_out[2]) * 1024 if len(ps_out) > 2 else None,
-            "threads": int(ps_out[3]) if len(ps_out) > 3 else None,
-            "cgroupBytes": cg_mem,
-            "fds": fds,
-        }
-except Exception:
-    pass
-runtime = None
-try:
-    with urllib.request.urlopen("http://127.0.0.1:6001/stats", timeout=2) as r:
-        runtime = json.loads(r.read().decode("utf-8"))
-except Exception:
-    pass
-print(json.dumps({
-    "serverUptimeSec": up_sec,
-    "system": {
-        "cpuPct": cpu_pct,
-        "cores": os.cpu_count() or 1,
-        "loadAvg": [round(x, 2) for x in os.getloadavg()],
-        "memTotalBytes": mem_total,
-        "memUsedBytes": mem_used,
-        "memAvailBytes": mem_avail,
-        "memPct": mem_pct,
-        "swapTotalBytes": swap_total,
-        "swapUsedBytes": swap_used,
-        "diskTotalBytes": d_total,
-        "diskUsedBytes": d_used,
-        "diskPct": d_pct,
-        "psi": {"cpu": read_psi("cpu"), "io": read_psi("io"), "memory": read_psi("memory")},
-    },
-    "process": proc_info,
-    "runtime": runtime,
-}))
-`.trim();
-
-export async function fetchWispStats({ url = "https://wisp.baby/live", localPort = null, timeoutMs = 8000 } = {}) {
+export async function fetchWispStats({
+  url = "https://wisp.baby/live",
+  localPort = null,
+  timeoutMs = 8000,
+  width = null,
+  color = null,
+} = {}) {
   const targetUrl = localPort ? `http://127.0.0.1:${Number(localPort)}/stats` : url;
   const t0 = Date.now();
   try {
@@ -1032,7 +2002,7 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
       fetch(targetUrl, { signal: AbortSignal.timeout(timeoutMs) }),
       localPort
         ? sampleLocalHostMetrics().catch(() => null)
-        : sshRun(EDGE_HOST, `python3 -c ${shQuote(EDGE_TELEMETRY_PY)}`, 6000).catch(() => ({ ok: false })),
+        : fetchEdgeTelemetry({ wantProcs: false, wantPings: true, timeoutMs: 8000 }),
     ]);
     const raw = await resp.text();
     if (!resp.ok) {
@@ -1044,6 +2014,7 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
     let system = null;
     let procStats = null;
     let runtime = !data.now && (data.connections || data.streams || data.bytes) ? data : null;
+    let clientPingMs = null;
 
     if (localPort && teleRes) {
       if (Number.isFinite(teleRes.uptimeSec)) {
@@ -1054,20 +2025,16 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
         const sSec = Math.floor(Number(data.uptimeSeconds));
         if (Number.isFinite(sSec)) serviceUptime = { seconds: sSec, formatted: formatDurationSeconds(sSec) };
       }
-    } else if (teleRes?.ok && teleRes.stdout?.trim()) {
-      try {
-        const parsed = JSON.parse(teleRes.stdout.trim());
-        if (Number.isFinite(parsed.serverUptimeSec)) {
-          serverUptime = { seconds: parsed.serverUptimeSec, formatted: formatDurationSeconds(parsed.serverUptimeSec) };
-        }
-        system = parsed.system || null;
-        procStats = parsed.process || null;
-        if (parsed.runtime) runtime = parsed.runtime;
-        const svcSec = procStats?.uptimeSec ?? runtime?.uptimeSeconds;
-        if (Number.isFinite(svcSec)) {
-          serviceUptime = { seconds: Math.floor(svcSec), formatted: formatDurationSeconds(svcSec) };
-        }
-      } catch {}
+    } else if (teleRes?.ok) {
+      serverUptime = teleRes.serverUptime || null;
+      system = teleRes.system || null;
+      procStats = teleRes.process || null;
+      clientPingMs = teleRes.clientPingMs ?? null;
+      if (teleRes.runtime) runtime = teleRes.runtime;
+      const svcSec = procStats?.uptimeSec ?? runtime?.uptimeSeconds;
+      if (Number.isFinite(svcSec)) {
+        serviceUptime = { seconds: Math.floor(svcSec), formatted: formatDurationSeconds(svcSec) };
+      }
     }
 
     const overall = buildOverallSummary(data, runtime);
@@ -1075,6 +2042,7 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
       ok: true,
       url: targetUrl,
       latencyMs: Date.now() - t0,
+      clientPingMs,
       serverUptime,
       serviceUptime,
       system,
@@ -1088,6 +2056,9 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
         system,
         process: procStats,
         runtime,
+        clientPingMs,
+        width,
+        color,
       }),
     };
   } catch (err) {

@@ -38,6 +38,7 @@ import {
   serviceDelete,
   siteToggle,
 } from "./lib/edge.mjs";
+import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
 import { JobManager } from "./lib/jobs.mjs";
 import {
   rbacDomainAdd,
@@ -100,6 +101,21 @@ export const HOLYWISP_TOOLS = [
       properties: {
         url: { type: "string", description: "Stats endpoint URL (default https://wisp.baby/live)." },
         localPort: { type: "integer", description: "Query local http://127.0.0.1:<port>/stats instead of remote URL." },
+      },
+    },
+  },
+  {
+    name: "hw_graph",
+    description:
+      "Render Unicode/Braille throughput graphs (10m/24h/7d), domain traffic bars + sparklines, and edge/divide system, disk IO, PSI bottleneck, and ping RTT telemetry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: { type: "string", description: "Graph mode: all, traffic, domains, or system (default all)." },
+        window: { type: "string", description: "History window: 10m, 24h, or 7d (default 10m)." },
+        url: { type: "string", description: "Stats endpoint URL (default https://wisp.baby/live)." },
+        width: { type: "integer", description: "Optional chart width in columns (default 120)." },
+        height: { type: "integer", description: "Optional chart height in rows (default 32)." },
       },
     },
   },
@@ -787,6 +803,28 @@ export async function executeTool(name, args = {}, ctx = {}) {
       return {
         data: res,
         content: [{ type: "text", text: res.ok ? `${res.formatted}\n\n${JSON.stringify(res.data, null, 2)}` : JSON.stringify(res, null, 2) }],
+      };
+    }
+    case "hw_graph": {
+      const mode = args.mode || "all";
+      const win = args.window || "10m";
+      const res = await fetchGraphData({
+        mode,
+        window: win,
+        url: args.url || "https://wisp.baby/live",
+      });
+      const rendered = res.ok
+        ? renderGraphDashboard(res, {
+            mode,
+            window: win,
+            width: args.width ?? 120,
+            height: args.height ?? 32,
+            color: false,
+          })
+        : "";
+      return {
+        data: { ...res, formatted: rendered },
+        content: [{ type: "text", text: res.ok ? `${rendered}\n\n${JSON.stringify({ ...res, traffic: { ...res.traffic, seriesMbps: undefined } }, null, 2)}` : JSON.stringify(res, null, 2) }],
       };
     }
     case "hw_services_list":

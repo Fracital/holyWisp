@@ -13,6 +13,7 @@ import { formatFailureReport, tailLines } from "./diagnostics.mjs";
 import { configTest, edgeStatus } from "./edge.mjs";
 import { runCommand } from "./exec.mjs";
 import { getMergedProjects, HOLYWISP_RELEASE_BIN, HOLYWISP_REPO, resolveProject } from "./registry.mjs";
+import { createTheme, getTermWidth, renderResponsiveTable, shouldUseColor } from "./tui.mjs";
 
 export const BACKBONE_SUITES = ["config-edge", "config-infra", "edge-smoke", "libs-health", "anomalies"];
 
@@ -434,17 +435,36 @@ function pad(s, w, right = false) {
   return right ? `${spaces}${str}` : `${str}${spaces}`;
 }
 
-export function renderTestSuiteTable(results = []) {
-  const cols = [
-    { key: "label", title: "suite", right: false },
-    { key: "runner", title: "runner", right: false },
-    { key: "status", title: "status", right: false },
-    { key: "passed", title: "pass", right: true },
-    { key: "failed", title: "fail", right: true },
-    { key: "ms", title: "time", right: true },
-    { key: "summary", title: "summary", right: false },
+export function renderTestSuiteTable(results = [], opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
+  const columns = [
+    { key: "label", title: "suite", priority: 1, format: (v, _r, t) => t.cyan(v) },
+    { key: "runner", title: "runner", priority: 2 },
+    {
+      key: "status",
+      title: "status",
+      priority: 1,
+      format: (v, _r, t) => (v === "PASS" ? t.green(v) : t.red(v)),
+    },
+    {
+      key: "passed",
+      title: "pass",
+      align: "right",
+      priority: 1,
+      format: (v, _r, t) => (Number(v) > 0 ? t.green(v) : t.gray(v)),
+    },
+    {
+      key: "failed",
+      title: "fail",
+      align: "right",
+      priority: 1,
+      format: (v, _r, t) => (Number(v) > 0 ? t.red(v) : t.gray(v)),
+    },
+    { key: "ms", title: "time", align: "right", priority: 2 },
+    { key: "summary", title: "summary", priority: 3, maxWidth: 50 },
   ];
-  const shaped = results.map((r) => ({
+  const rows = results.map((r) => ({
     label: r.label || `${r.project}:${r.suite}`,
     runner: r.runner || "-",
     status: r.ok ? "PASS" : "FAIL",
@@ -453,17 +473,7 @@ export function renderTestSuiteTable(results = []) {
     ms: `${r.durationMs ?? 0}ms`,
     summary: String(r.summary || "-").slice(0, 60),
   }));
-  const widths = cols.map((c) => Math.max(c.title.length, ...shaped.map((r) => String(r[c.key]).length)));
-  const hLine = (l, m, r) => `${l}${widths.map((w) => "─".repeat(w + 2)).join(m)}${r}`;
-  const fmtRow = (obj) => `│${cols.map((c, i) => ` ${pad(obj[c.key], widths[i], c.right)} `).join("│")}│`;
-  const hdr = Object.fromEntries(cols.map((c) => [c.key, c.title]));
-  return [
-    hLine("┌", "┬", "┐"),
-    fmtRow(hdr),
-    hLine("├", "┼", "┤"),
-    ...shaped.map(fmtRow),
-    hLine("└", "┴", "┘"),
-  ].join("\n");
+  return renderResponsiveTable({ columns, rows, width, theme });
 }
 
 export async function runTestSuite({

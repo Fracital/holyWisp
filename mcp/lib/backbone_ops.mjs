@@ -11,6 +11,7 @@ import { recordEdgeAudit } from "./audit.mjs";
 import { formatFailureReport, tailLines } from "./diagnostics.mjs";
 import { configApply, configRead, probeUrls, serviceAdd, serviceControl, serviceDelete } from "./edge.mjs";
 import { runCommand } from "./exec.mjs";
+import { createTheme, getTermWidth, renderResponsiveTable, shouldUseColor } from "./tui.mjs";
 import {
   isRbacClientMode,
   rbacDomainAdd,
@@ -678,22 +679,39 @@ PY`;
   };
 }
 
-function pad(s, w) {
-  const str = String(s ?? "-");
-  return str.length >= w ? str.slice(0, w) : str + " ".repeat(w - str.length);
-}
-
-export function renderLibsHealthTable(libs = []) {
-  const cols = [
-    { key: "file", title: "library" },
-    { key: "loaded", title: "mapped" },
-    { key: "abi", title: "abi" },
-    { key: "status", title: "status" },
-    { key: "http", title: "http" },
-    { key: "size", title: "size" },
-    { key: "endpoint", title: "endpoint" },
+export function renderLibsHealthTable(libs = [], opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
+  const columns = [
+    { key: "file", title: "library", priority: 1, format: (v, _r, t) => t.cyan(v) },
+    {
+      key: "loaded",
+      title: "mapped",
+      priority: 1,
+      format: (v, _r, t) => (v === "yes" ? t.green(v) : v === "STALE" ? t.yellow(v) : t.gray(v)),
+    },
+    { key: "abi", title: "abi", priority: 2 },
+    {
+      key: "status",
+      title: "status",
+      priority: 1,
+      format: (v, _r, t) => (v === "healthy" || v === "ok" ? t.green(v) : v === "stale" ? t.yellow(v) : v === "-" ? t.gray(v) : t.red(v)),
+    },
+    {
+      key: "http",
+      title: "http",
+      align: "right",
+      priority: 2,
+      format: (v, _r, t) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n === 0) return t.gray(v);
+        return n < 300 ? t.green(v) : n < 500 ? t.yellow(v) : t.red(v);
+      },
+    },
+    { key: "size", title: "size", align: "right", priority: 2 },
+    { key: "endpoint", title: "endpoint", priority: 3, maxWidth: 40 },
   ];
-  const shaped = libs.map((l) => ({
+  const rows = libs.map((l) => ({
     file: l.file,
     loaded: l.loadedInProcess ? (l.staleDeletedMapping ? "STALE" : "yes") : "no",
     abi: l.hasHealthV1 ? "v1+health" : l.hasAbiV1 ? "v1" : "aux",
@@ -702,15 +720,5 @@ export function renderLibsHealthTable(libs = []) {
     size: `${(Number(l.sizeBytes || 0) / 1024).toFixed(0)} KB`,
     endpoint: l.healthEndpoint || "-",
   }));
-  const widths = cols.map((c) => Math.max(c.title.length, ...shaped.map((r) => String(r[c.key]).length)));
-  const hLine = (l, m, r) => `${l}${widths.map((w) => "─".repeat(w + 2)).join(m)}${r}`;
-  const fmtRow = (obj) => `│${cols.map((c, i) => ` ${pad(obj[c.key], widths[i])} `).join("│")}│`;
-  const hdr = Object.fromEntries(cols.map((c) => [c.key, c.title]));
-  return [
-    hLine("┌", "┬", "┐"),
-    fmtRow(hdr),
-    hLine("├", "┼", "┤"),
-    ...shaped.map(fmtRow),
-    hLine("└", "┴", "┘"),
-  ].join("\n");
+  return renderResponsiveTable({ columns, rows, width, theme });
 }

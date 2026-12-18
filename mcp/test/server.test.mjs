@@ -10,12 +10,14 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
 import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
+import { createTheme, renderBrailleChart, renderResponsiveTable, renderSparkline, visibleWidth } from "../lib/tui.mjs";
 import { createRuntime, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
 
-test("MCP initialize and tools/list expose all 41 tools", async () => {
+test("MCP initialize and tools/list expose all 43 tools", async () => {
   const notifications = [];
   const runtime = createRuntime((method, params) => notifications.push({ method, params }));
 
@@ -23,12 +25,13 @@ test("MCP initialize and tools/list expose all 41 tools", async () => {
   assert.equal(init.result.serverInfo.name, "holywisp-mcp");
 
   const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
-  assert.equal(list.result.tools.length, 42);
-  assert.equal(HOLYWISP_TOOLS.length, 42);
+  assert.equal(list.result.tools.length, 43);
+  assert.equal(HOLYWISP_TOOLS.length, 43);
   const names = new Set(list.result.tools.map((t) => t.name));
   for (const required of [
     "hw_list",
     "hw_stats",
+    "hw_graph",
     "hw_rbac",
     "hw_service_control",
     "hw_service_add",
@@ -550,4 +553,172 @@ test("vibeos targeted modes, rsync-release dry-run, and verifyDeployProfile chec
   const nativeProfile = await verifyDeployProfile("vibeos-native", { baseUrl });
   assert.equal(nativeProfile.ok, true);
   assert.equal(nativeProfile.checks.length, 2);
+});
+
+test("tui widgets, responsive widths, list/containers, and graph dashboard render cleanly", () => {
+  const plainTheme = createTheme(false);
+  const colorTheme = createTheme(true);
+
+  const spark = renderSparkline([1, 3, 7, 2, 9, 4, 6], 12, plainTheme);
+  assert.equal(visibleWidth(spark), 12);
+
+  const brailleLines = renderBrailleChart({
+    series: [
+      { label: "edge", values: [10, 25, 40, 22, 68, 55, 80, 45], colorFn: colorTheme.cyan },
+      { label: "wisp.baby", values: [5, 10, 14, 9, 20, 18, 28, 12], colorFn: colorTheme.magenta },
+    ],
+    width: 72,
+    height: 6,
+    yFormat: (v) => `${v.toFixed(0)}M`,
+    xLabels: ["-10m", "-5m", "now"],
+    theme: colorTheme,
+  });
+  assert.ok(brailleLines.length >= 8);
+  assert.ok(brailleLines.some((l) => l.includes("\x1b[")));
+
+  const sampleRows = [
+    {
+      id: 0,
+      name: "abulxt-edge-router",
+      scope: "edge",
+      pid: 775560,
+      uptime: "1d 4h",
+      restarts: 0,
+      status: "online",
+      cpuPct: 12.4,
+      memMb: 420.5,
+      conns: 142,
+      mbps: 88.25,
+      diskMBs: 1.4,
+      ioDelayMs: 2.3,
+      rttMs: 14.2,
+      storageBytes: 24 * 1024 * 1024,
+      bottleneck: "ok",
+    },
+    {
+      id: 1,
+      name: "kn-gameserver@1",
+      scope: "edge",
+      pid: 12345,
+      uptime: "12h",
+      restarts: 1,
+      status: "online",
+      cpuPct: 4.1,
+      memMb: 128.0,
+      conns: 18,
+      mbps: 3.1,
+      diskMBs: 0.0,
+      ioDelayMs: 0.0,
+      rttMs: 2.1,
+      storageBytes: 150 * 1024 * 1024,
+      bottleneck: "ok",
+    },
+  ];
+  for (const w of [60, 100, 150]) {
+    const tbl = renderPm2Table(sampleRows, { width: w, color: false });
+    assert.ok(!/Local Host:/i.test(tbl), "Local Host banner should be removed");
+    for (const line of tbl.split("\n")) {
+      assert.ok(visibleWidth(line) <= w, `line exceeded width ${w}: ${visibleWidth(line)} '${line}'`);
+    }
+  }
+  const colorTbl = renderPm2Table(sampleRows, { width: 140, color: true });
+  assert.ok(colorTbl.includes("\x1b["));
+
+  const respTbl = renderResponsiveTable({
+    columns: [
+      { key: "a", title: "name", priority: 1 },
+      { key: "b", title: "metric", priority: 1 },
+      { key: "c", title: "secondary", priority: 2 },
+      { key: "d", title: "detail-very-long-col", priority: 3 },
+    ],
+    rows: [{ a: "svc-one", b: "99%", c: "12ms", d: "extra-info-string" }],
+    width: 60,
+    theme: plainTheme,
+  });
+  for (const line of respTbl.split("\n")) {
+    assert.ok(visibleWidth(line) <= 60);
+  }
+
+  const ctMetrics = {
+    node: "divide",
+    host: { cpuPct: 8.5, memUsedMB: 48000, memTotalMB: 128000, rootUsedGB: 595, rootTotalGB: 842 },
+    containerList: [
+      { vmid: 201, name: "edge", status: "running", cpuPct: 5.2, memUsedMB: 1200, memMaxMB: 14336, diskUsedGB: 6.0, diskMaxGB: 19.5, uptimeSec: 86400, psi: { ioSome: "0.10", cpuSome: "0.20" } },
+      { vmid: 224, name: "achroma", status: "running", cpuPct: 1.0, memUsedMB: 512, memMaxMB: 4096, diskUsedGB: 3.1, diskMaxGB: 20.0, uptimeSec: 3600, psi: { ioSome: "0.00", cpuSome: "0.00" } },
+    ],
+  };
+  const backupStatus = {
+    status: "ok",
+    snapshotId: "ac0a4082beef",
+    snapshotCount: 14,
+    finishedAt: new Date(Date.now() - 120_000).toISOString(),
+    nextRunHint: "nightly 03:45 UTC",
+    containers: {
+      "201": { status: "ok", stagedBytes: 512 * 1024 * 1024 },
+      "224": { status: "ok", stagedBytes: 128 * 1024 * 1024 },
+    },
+  };
+  const serviceStorage = {
+    groups: { vibeos: 1.8 * 1024 ** 3, krunknative: 320 * 1024 ** 2, systemya: 290 * 1024 ** 2 },
+    totalBytes: 2.4 * 1024 ** 3,
+  };
+  const ctRendered = renderDivideContainersTable(ctMetrics, backupStatus, serviceStorage, { width: 120, color: false });
+  assert.match(ctRendered, /Divide Containers/);
+  assert.match(ctRendered, /ac0a4082/);
+  assert.match(ctRendered, /achroma/);
+  assert.match(ctRendered, /Edge Service Storage/);
+  assert.match(ctRendered, /vibeos/);
+
+  const graphData = {
+    mode: "all",
+    window: "10m",
+    xLabels: ["-10m", "-5m", "now"],
+    traffic: {
+      seriesMbps: [20, 35, 60, 48, 92, 74, 85, 50],
+      liveNowMbps: 50,
+      summary: { now: 50, avg: 58, p95: 92, max: 92, min: 20, count: 8 },
+      sessionsActive: 47,
+      streamsActive: 285,
+      peak24hMbps: 180,
+    },
+    domains: [
+      { key: "wispbaby", label: "wisp.baby", liveMbps: 12.5, avgMbps: 10, peakMbps: 22, sharePct: 62, sessionsActive: 8, seriesMbps: [8, 12, 18, 11, 14] },
+      { key: "abstract", label: "Abstract", liveMbps: 7.5, avgMbps: 6, peakMbps: 14, sharePct: 38, sessionsActive: 6, seriesMbps: [4, 7, 10, 8, 9] },
+    ],
+    system: {
+      serverUptime: { formatted: "2d 3h" },
+      clientPingMs: 8.4,
+      host: {
+        cpuPct: 18.2,
+        iowaitPct: 0.4,
+        loadAvg: [1.1, 0.9, 0.7],
+        memUsedBytes: 2 * 1024 ** 3,
+        memTotalBytes: 14 * 1024 ** 3,
+        memPct: 14.3,
+        diskUsedBytes: 6 * 1024 ** 3,
+        diskTotalBytes: 20 * 1024 ** 3,
+        diskPct: 30.0,
+        psi: { cpu: 0.1, io: 0.05, memory: 0.0 },
+        net: { rxMbps: 42.1, txMbps: 39.8, iface: "eth0", dropsPerSec: 0 },
+        diskIo: { readMBs: 0.4, writeMBs: 1.2, iops: 45, busyPct: 2.0 },
+        ping: { dbMs: 0.08, amphMs: 0.15, wanMs: 1.8 },
+        bottleneck: "HEALTHY",
+      },
+      ctMetrics,
+      backupStatus,
+    },
+  };
+  for (const m of ["all", "traffic", "domains", "system"]) {
+    const out = renderGraphDashboard(graphData, { mode: m, window: "10m", width: 100, height: 30, color: false });
+    assert.ok(out.length > 40, `graph mode ${m} should render non-empty dashboard`);
+  }
+  const watchOut = renderGraphDashboard(graphData, {
+    mode: "system",
+    width: 96,
+    height: 30,
+    color: true,
+    historyBuffer: { cpu: [12, 18, 22], mem: [14, 14, 15], ioPsi: [0.05, 0.2, 0.1], netMbps: [40, 82, 65] },
+  });
+  assert.match(watchOut, /CPU %/);
+  assert.match(watchOut, /Edge Net Mbps/);
 });

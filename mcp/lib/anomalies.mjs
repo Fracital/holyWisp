@@ -5,6 +5,7 @@
 import { recordEdgeAudit } from "./audit.mjs";
 import { runCommand } from "./exec.mjs";
 import { EDGE_HOST } from "./registry.mjs";
+import { createTheme, getTermWidth, renderBox, shouldUseColor, wrapPlain } from "./tui.mjs";
 
 const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
 
@@ -333,23 +334,34 @@ PY`;
   return report;
 }
 
-export function renderAnomaliesReport(report) {
+export function renderAnomaliesReport(report, opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
   const sys = report.system || {};
   const wb = report.wispBaby || {};
   const lg = report.logs || {};
+  const sev = String(report.severity || "ok").toUpperCase();
+  const sevTone = sev === "CRITICAL" ? "critical" : sev === "WARNING" || sev === "WARN" ? "warn" : "ok";
+  const innerW = Math.max(36, width - 4);
   const lines = [
-    `holyWisp Anomaly & Health Scan [${String(report.severity || "ok").toUpperCase()}]`,
-    "─".repeat(64),
-    `Summary: ${report.summary}`,
-    `Edge System: ssh=${sys.sshLatencyMs ?? "-"}ms | load1=${sys.load1 ?? "-"} (${sys.nproc ?? "?"} cores) | PSI(avg10) io=${sys.ioPsiAvg10 ?? "-"} cpu=${sys.cpuPsiAvg10 ?? "-"} mem=${sys.memPsiAvg10 ?? "-"} | availRAM=${sys.memAvailPct ?? "-"}% | maxDisk=${sys.maxDiskPct ?? "-"}%`,
-    `wisp.baby:   now=${wb.nowTotalMbps ?? 0} Mbps (median=${wb.trailingMedianMbps ?? 0} Mbps) | sess=${wb.sessionsActive ?? 0} | streams=${wb.streamsActive ?? 0} | fetch=${wb.latencyMs ?? "-"}ms | stale=${wb.stale}`,
-    `Log Window (${report.since}): scanned=${lg.totalScanned ?? 0} | attacks=${lg.attackCount ?? 0} | auth/tls=${lg.authTlsCount ?? 0} | errors=${lg.errorCount ?? 0}`,
+    ...wrapPlain(`Summary: ${report.summary}`, innerW).map((l) => theme.white(l)),
+    `Edge System: ssh=${theme.rttColor(sys.sshLatencyMs)(`${sys.sshLatencyMs ?? "-"}ms`)} | load1=${sys.load1 ?? "-"} (${sys.nproc ?? "?"}c) | PSI io=${sys.ioPsiAvg10 ?? "-"} cpu=${sys.cpuPsiAvg10 ?? "-"} mem=${sys.memPsiAvg10 ?? "-"} | availRAM=${sys.memAvailPct ?? "-"}% | maxDisk=${sys.maxDiskPct ?? "-"}%`,
+    `wisp.baby:   now=${theme.cyan(`${wb.nowTotalMbps ?? 0} Mbps`)} (med=${wb.trailingMedianMbps ?? 0} Mbps) | sess=${wb.sessionsActive ?? 0} | streams=${wb.streamsActive ?? 0} | fetch=${wb.latencyMs ?? "-"}ms | stale=${wb.stale ? theme.yellow("true") : theme.green("false")}`,
+    `Logs (${report.since}): scanned=${lg.totalScanned ?? 0} | attacks=${Number(lg.attackCount || 0) > 0 ? theme.red(lg.attackCount) : theme.green(0)} | auth/tls=${Number(lg.authTlsCount || 0) > 0 ? theme.yellow(lg.authTlsCount) : 0} | errors=${Number(lg.errorCount || 0) > 0 ? theme.red(lg.errorCount) : theme.green(0)}`,
   ];
   if (report.findings?.length > 0) {
-    lines.push("", "Findings:");
+    lines.push("", theme.bold("Findings:"));
     for (const f of report.findings) {
-      lines.push(`  [${f.severity}] ${f.kind}: ${f.message}`);
+      const fTone = String(f.severity || "").toLowerCase() === "critical" ? "crit" : String(f.severity || "").toLowerCase().startsWith("warn") ? "warn" : "info";
+      lines.push(`  ${theme.badge(String(f.severity || "info").toUpperCase(), fTone)} ${theme.bold(f.kind)}: ${f.message}`);
     }
   }
-  return lines.join("\n");
+  return renderBox({
+    title: "holyWisp Anomaly & Health Scan",
+    subtitle: sev,
+    lines,
+    width,
+    theme,
+    tone: sevTone,
+  });
 }

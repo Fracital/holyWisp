@@ -8,6 +8,7 @@
 import os from "node:os";
 import { runCommand } from "./exec.mjs";
 import { EDGE_HOST } from "./registry.mjs";
+import { createTheme, getTermWidth, renderResponsiveTable, shouldUseColor } from "./tui.mjs";
 
 const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
 const AUDIT_FILE = "/var/log/holywisp/audit.jsonl";
@@ -194,19 +195,26 @@ function padCell(s, w) {
   return str.length >= w ? str.slice(0, w) : str + " ".repeat(w - str.length);
 }
 
-export function renderAuditTable(entries = []) {
-  if (!entries.length) return "(no audit entries matching filter)";
-  const cols = [
-    { key: "ts", title: "timestamp" },
-    { key: "action", title: "action" },
-    { key: "target", title: "target" },
-    { key: "status", title: "ok" },
-    { key: "requestIp", title: "request_ip" },
-    { key: "actor", title: "user@host" },
-    { key: "desktop", title: "desktop" },
-    { key: "summary", title: "summary" },
+export function renderAuditTable(entries = [], opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
+  if (!entries.length) return theme.gray("(no audit entries matching filter)");
+  const columns = [
+    { key: "ts", title: "timestamp", priority: 1, format: (v, _r, t) => t.gray(v) },
+    { key: "action", title: "action", priority: 1, format: (v, _r, t) => t.cyan(v) },
+    { key: "target", title: "target", priority: 1, maxWidth: 28 },
+    {
+      key: "status",
+      title: "ok",
+      priority: 1,
+      format: (v, _r, t) => (v === "ok" ? t.green(v) : t.red(v)),
+    },
+    { key: "requestIp", title: "request_ip", priority: 2 },
+    { key: "actor", title: "user@host", priority: 2 },
+    { key: "desktop", title: "desktop", priority: 3 },
+    { key: "summary", title: "summary", priority: 3, maxWidth: 48 },
   ];
-  const shaped = entries.map((e) => ({
+  const rows = entries.map((e) => ({
     ts: String(e.ts || "-").replace("T", " ").replace("Z", ""),
     action: e.action || "-",
     target: e.target || "-",
@@ -216,15 +224,5 @@ export function renderAuditTable(entries = []) {
     desktop: e.desktop || "-",
     summary: String(e.summary || "-").slice(0, 64),
   }));
-  const widths = cols.map((c) => Math.max(c.title.length, ...shaped.map((r) => String(r[c.key]).length)));
-  const hLine = (l, m, r) => `${l}${widths.map((w) => "─".repeat(w + 2)).join(m)}${r}`;
-  const fmtRow = (obj) => `│${cols.map((c, i) => ` ${padCell(obj[c.key], widths[i])} `).join("│")}│`;
-  const hdr = Object.fromEntries(cols.map((c) => [c.key, c.title]));
-  return [
-    hLine("┌", "┬", "┐"),
-    fmtRow(hdr),
-    hLine("├", "┼", "┤"),
-    ...shaped.map(fmtRow),
-    hLine("└", "┴", "┘"),
-  ].join("\n");
+  return renderResponsiveTable({ columns, rows, width, theme });
 }

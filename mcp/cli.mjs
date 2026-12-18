@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Cross-platform holyWisp CLI frontend:
- *   holywisp list [--json] [--local-only] [--remote-only]
- *   holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]
+ *   holywisp list [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]
+ *   holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]
+ *   holywisp graph [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]
  *   holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]
  *   holywisp anomalies [--since EXPR] [--persist] [--json]
  *   holywisp libs [--no-probe] [--json]
@@ -17,12 +18,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { scanBackboneAnomalies } from "./lib/anomalies.mjs";
-import { readEdgeAudit } from "./lib/audit.mjs";
-import { inspectLoadedLibsHealth } from "./lib/backbone_ops.mjs";
+import { renderAnomaliesReport, scanBackboneAnomalies } from "./lib/anomalies.mjs";
+import { readEdgeAudit, renderAuditTable } from "./lib/audit.mjs";
+import { inspectLoadedLibsHealth, renderLibsHealthTable } from "./lib/backbone_ops.mjs";
 import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
-import { fetchWispStats, listBackboneServices } from "./lib/edge.mjs";
+import { fetchWispStats, listBackboneServices, renderPm2Table, renderStatsDashboard } from "./lib/edge.mjs";
+import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
+import { createTheme, shouldUseColor } from "./lib/tui.mjs";
 import {
   autoDetectAuth,
   clearAuthCache,
@@ -72,33 +75,65 @@ const NATIVE_PASSTHROUGH_CMDS = new Set([
   "vendor-update",
 ]);
 
+function parseColorOpt() {
+  if (hasFlag("--no-color")) return false;
+  if (hasFlag("--color")) return true;
+  return null;
+}
+
+function parseWidthOpt() {
+  const raw = getOpt("--width", null);
+  if (raw == null) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseHeightOpt() {
+  const raw = getOpt("--height", null);
+  if (raw == null) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseWatchSec() {
+  const watchIdx = args.indexOf("--watch");
+  if (watchIdx === -1) return 0;
+  const next = args[watchIdx + 1];
+  const parsed = next && !next.startsWith("-") ? Number.parseInt(next, 10) : 2;
+  return Math.max(1, Number.isFinite(parsed) && parsed > 0 ? parsed : 2);
+}
+
 function printUsage(stream = process.stdout) {
+  const theme = createTheme(shouldUseColor({ color: parseColorOpt(), isTTY: Boolean(stream.isTTY) }));
   stream.write(
     [
-      "Usage:",
-      "  holywisp list [--json] [--local-only] [--remote-only]",
-      "  holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]",
-      "  holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]",
-      "  holywisp anomalies [--since EXPR] [--persist] [--json]",
-      "  holywisp libs [--no-probe] [--json]",
-      "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
-      "  holywisp auth [--reset] [--host H] [-i KEY] [--json]",
-      "  holywisp whoami [--host H] [-i KEY] [--json]",
-      "  holywisp site <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]",
-      "  holywisp domain <list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]",
-      "  holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]",
-      "  holywisp rbac <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]",
-      "  holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]",
-      "  holywisp version [--json]",
-      "  holywisp completion [bash | install [--dir DIR] [--json]]",
-      "  holywisp mcp",
-      "  holywisp help",
+      `${theme.accent("holyWisp CLI")}`,
+      `${theme.bold("Usage:")}`,
+      `  ${theme.cyan("holywisp list")} [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]`,
+      `  ${theme.cyan("holywisp stats")} [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]`,
+      `  ${theme.cyan("holywisp graph")} [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp audit")} [--lines N] [--action ACT] [--user USER] [--days N] [--width N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp anomalies")} [--since EXPR] [--persist] [--width N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp libs")} [--no-probe] [--width N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp test")} [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--width N] [--color|--no-color] [--json]]`,
+      `  ${theme.cyan("holywisp auth")} [--reset] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp whoami")} [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp site")} <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp domain")} <list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp deploy-static")} <site> <dir> [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp rbac")} <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp update")} [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]`,
+      `  ${theme.cyan("holywisp version")} [--json]`,
+      `  ${theme.cyan("holywisp completion")} [bash | install [--dir DIR] [--json]]`,
+      `  ${theme.cyan("holywisp mcp")}`,
+      `  ${theme.cyan("holywisp help")}`,
       "",
-      "Environment:",
-      "  HOLYWISP_NO_AUTO_UPDATE=1   disable background update check on CLI startup",
-      "  HOLYWISP_HOME=<dir>         standalone CLI home (default: ~/.holywisp)",
-      "  HOLYWISP_EDGE_HOST=<host>   SSH host for edge commands (default: edge)",
-      "  HOLYWISP_BIN=<path>         native holywisp binary for server/C flags",
+      `${theme.bold("Environment:")}`,
+      `  ${theme.gray("HOLYWISP_NO_AUTO_UPDATE=1")}   disable background update check on CLI startup`,
+      `  ${theme.gray("HOLYWISP_HOME=<dir>")}         standalone CLI home (default: ~/.holywisp)`,
+      `  ${theme.gray("HOLYWISP_EDGE_HOST=<host>")}   SSH host for edge commands (default: edge)`,
+      `  ${theme.gray("HOLYWISP_BIN=<path>")}         native holywisp binary for server/C flags`,
+      `  ${theme.gray("NO_COLOR=1 / FORCE_COLOR=1")}  override automatic ANSI color detection`,
       "",
     ].join("\n"),
   );
@@ -161,45 +196,97 @@ async function runList() {
   const json = hasFlag("--json");
   const localOnly = hasFlag("--local-only");
   const remoteOnly = hasFlag("--remote-only");
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
+  const watchSec = parseWatchSec();
   const devManager = new DevServerManager();
-  const res = await listBackboneServices({
-    includeLocal: !remoteOnly,
-    includeRemote: !localOnly,
-    devManager,
-  });
-  if (json) {
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-  } else {
-    process.stdout.write(`${res.table}\n`);
+  let lastRes = null;
+
+  const paint = (res) => {
+    if (watchSec > 0) process.stdout.write("\x1b[2J\x1b[H");
+    const rendered = renderPm2Table(res.rows, {
+      width,
+      color,
+      edgeHost: res.hostUsage?.edge || null,
+      serverUptime: res.serverUptime || null,
+      clientPingMs: res.clientPingMs ?? null,
+      ctMetrics: res.ctMetrics || null,
+      backupStatus: res.backupStatus || null,
+      serviceStorage: res.serviceStorage || null,
+    });
+    process.stdout.write(`${rendered}\n`);
     if (res.remoteError) {
       process.stderr.write(`warning: remote edge query: ${res.remoteError}\n`);
     }
+  };
+
+  const printOnce = async () => {
+    const res = await listBackboneServices({
+      includeLocal: !remoteOnly,
+      includeRemote: !localOnly,
+      devManager,
+      width,
+      color,
+    });
+    lastRes = res;
+    if (json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      paint(res);
+    }
+    return res.ok;
+  };
+
+  const ok = await printOnce();
+  if (!watchSec) {
+    process.exit(ok ? 0 : 1);
   }
-  process.exit(res.ok ? 0 : 1);
+  if (!json) {
+    process.stdout.on("resize", () => {
+      if (lastRes) paint(lastRes);
+    });
+  }
+  setInterval(() => {
+    void printOnce();
+  }, watchSec * 1000);
 }
 
 async function runStats() {
   const json = hasFlag("--json");
   const url = getOpt("--url", "https://wisp.baby/live");
   const localPort = getOpt("--local", null);
-  const watchIdx = args.indexOf("--watch");
-  const watchSec =
-    watchIdx !== -1
-      ? Math.max(1, Number.parseInt(args[watchIdx + 1] || "2", 10) || 2)
-      : 0;
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
+  const watchSec = parseWatchSec();
+  let lastRes = null;
+
+  const paint = (res) => {
+    if (watchSec > 0) process.stdout.write("\x1b[2J\x1b[H");
+    const formatted = renderStatsDashboard(res.data, {
+      serverUptime: res.serverUptime,
+      serviceUptime: res.serviceUptime,
+      system: res.system,
+      process: res.process,
+      runtime: res.runtime,
+      clientPingMs: res.clientPingMs ?? null,
+      width,
+      color,
+    });
+    process.stdout.write(`${formatted}\n`);
+  };
 
   const printOnce = async () => {
-    const res = await fetchWispStats({ url, localPort });
+    const res = await fetchWispStats({ url, localPort, width, color });
     if (!res.ok) {
       if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
       else process.stderr.write(`holywisp stats: ${res.error}\n`);
       return false;
     }
+    lastRes = res;
     if (json) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
-      if (watchSec > 0) process.stdout.write("\x1b[2J\x1b[H");
-      process.stdout.write(`${res.formatted}\n`);
+      paint(res);
     }
     return true;
   };
@@ -207,6 +294,90 @@ async function runStats() {
   const ok = await printOnce();
   if (!watchSec) {
     process.exit(ok ? 0 : 1);
+  }
+  if (!json) {
+    process.stdout.on("resize", () => {
+      if (lastRes) paint(lastRes);
+    });
+  }
+  setInterval(() => {
+    void printOnce();
+  }, watchSec * 1000);
+}
+
+async function runGraph() {
+  const json = hasFlag("--json");
+  const url = getOpt("--url", "https://wisp.baby/live");
+  const win = getOpt("--window", "10m");
+  const width = parseWidthOpt();
+  const height = parseHeightOpt();
+  const color = parseColorOpt();
+  const watchSec = parseWatchSec();
+
+  const valFlags = new Set(["--url", "--window", "--width", "--height", "--watch"]);
+  let mode = "all";
+  for (let i = 1; i < args.length; i++) {
+    if (valFlags.has(args[i])) {
+      i++;
+      continue;
+    }
+    if (!args[i].startsWith("-")) {
+      mode = args[i];
+      break;
+    }
+  }
+
+  const historyBuffer = { cpu: [], mem: [], ioPsi: [], netMbps: [] };
+  const MAX_HIST = 120;
+  let lastData = null;
+
+  const paint = (data) => {
+    if (watchSec > 0) process.stdout.write("\x1b[2J\x1b[H");
+    const rendered = renderGraphDashboard(data, {
+      mode,
+      window: win,
+      width,
+      height,
+      color,
+      historyBuffer: watchSec > 0 ? historyBuffer : null,
+    });
+    process.stdout.write(`${rendered}\n`);
+  };
+
+  const printOnce = async () => {
+    const res = await fetchGraphData({ mode, window: win, url });
+    if (!res.ok) {
+      if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      else process.stderr.write(`holywisp graph: failed (${res.liveError || res.historyError || res.systemError || "no data"})\n`);
+      return false;
+    }
+    const h = res.system?.host;
+    if (h) {
+      historyBuffer.cpu.push(Number(h.cpuPct || 0));
+      historyBuffer.mem.push(Number(h.memPct || 0));
+      historyBuffer.ioPsi.push(Number(h.psi?.io || 0));
+      historyBuffer.netMbps.push(Number(h.net?.rxMbps || 0) + Number(h.net?.txMbps || 0));
+      for (const arr of Object.values(historyBuffer)) {
+        if (arr.length > MAX_HIST) arr.splice(0, arr.length - MAX_HIST);
+      }
+    }
+    lastData = res;
+    if (json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      paint(res);
+    }
+    return true;
+  };
+
+  const ok = await printOnce();
+  if (!watchSec) {
+    process.exit(ok ? 0 : 1);
+  }
+  if (!json) {
+    process.stdout.on("resize", () => {
+      if (lastData) paint(lastData);
+    });
   }
   setInterval(() => {
     void printOnce();
@@ -219,11 +390,14 @@ async function runAudit() {
   const action = getOpt("--action", null);
   const user = getOpt("--user", null);
   const sinceDays = Number(getOpt("--days", "7")) || 7;
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
   const res = await readEdgeAudit({ lines, action, user, sinceDays });
   if (json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else if (res.ok) {
-    process.stdout.write(`Audit Log (${res.auditFile}, retention=${res.retentionDays}d, matched=${res.totalMatched}):\n${res.table}\n`);
+    const tbl = renderAuditTable(res.entries || [], { width, color });
+    process.stdout.write(`Audit Log (${res.auditFile}, retention=${res.retentionDays}d, matched=${res.totalMatched}):\n${tbl}\n`);
   } else {
     process.stderr.write(`holywisp audit: ${res.error}\n`);
   }
@@ -234,11 +408,13 @@ async function runAnomalies() {
   const json = hasFlag("--json");
   const since = getOpt("--since", "15 min ago");
   const persistAudit = hasFlag("--persist");
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
   const res = await scanBackboneAnomalies({ since, persistAudit });
   if (json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {
-    process.stdout.write(`${res.formatted}\n`);
+    process.stdout.write(`${renderAnomaliesReport(res, { width, color })}\n`);
   }
   process.exit(res.severity === "critical" ? 2 : 0);
 }
@@ -246,11 +422,14 @@ async function runAnomalies() {
 async function runLibs() {
   const json = hasFlag("--json");
   const checkEndpoints = !hasFlag("--no-probe");
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
   const res = await inspectLoadedLibsHealth({ checkEndpoints });
   if (json) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else if (res.ok) {
-    process.stdout.write(`Loaded App Libraries on ${res.host} (PID ${res.mainPid ?? "-"}):\n${res.table}\n`);
+    const tbl = renderLibsHealthTable(res.libs || [], { width, color });
+    process.stdout.write(`Loaded App Libraries on ${res.host} (PID ${res.mainPid ?? "-"}):\n${tbl}\n`);
   } else {
     process.stderr.write(`holywisp libs: ${res.summary || "failed"}\n`);
   }
@@ -670,6 +849,8 @@ if (sub === "list") {
   void runList();
 } else if (sub === "stats") {
   void runStats();
+} else if (sub === "graph") {
+  void runGraph();
 } else if (sub === "audit") {
   void runAudit();
 } else if (sub === "anomalies") {
