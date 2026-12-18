@@ -21,7 +21,7 @@ irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
 node install.mjs --source /path/to/holyWisp
 ```
 
-The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), writes shell/PowerShell shims in `~/.local/bin` (`%USERPROFILE%\.holywisp\bin` on Windows), verifies GitHub git blob SHA-1 checksums before swapping files atomically, and spawns a detached background update check every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it). Run `holywisp update` (`--check`, `--force`, `--source DIR`) or `holywisp version` manually at any time.
+The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), writes shell/PowerShell shims in `~/.local/bin` (`%USERPROFILE%\.holywisp\bin` on Windows), verifies GitHub git blob SHA-1 checksums before swapping files atomically, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary (`holywisp-bin` / `holywisp-bin.exe`) for Linux, macOS, and Windows (`--no-binary` skips it), and spawns a detached background update check every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it). Run `holywisp update` (`--check`, `--force`, `--source DIR`) or `holywisp version` manually at any time.
 
 ## Entry points
 

@@ -392,6 +392,26 @@ test("anomaly detector, audit table, libs table, and protected config delete che
   assert.equal(classified.authTlsCount, 1);
   assert.equal(classified.errorCount, 1);
 
+  const benignRouterDisconnect = classifyLogLines([
+    "2026-12-18T06:36:46+00:00 edge python3[13843]: 2026-12-18 06:36:46,101 edge-router INFO connect pogothere.xyz:443 (shady) failed:",
+  ]);
+  assert.equal(benignRouterDisconnect.attackCount, 0);
+  assert.deepEqual(benignRouterDisconnect.attackSamples, []);
+
+  const attackFiltered = classifyLogLines([
+    "2026-12-18T06:36:46+00:00 edge python3[13843]: 2026-12-18 06:36:46,101 edge-router INFO connect pogothere.xyz:443 (shady) failed:",
+    "2026-12-18T06:36:46+00:00 edge python3[13843]: 2026-12-18 06:36:46,101 edge-router INFO connect example.com:443 (flood) failed:",
+    "[warn] flood: burst from 1.2.3.4",
+    "[warn] rate-limit hit for 1.2.3.4",
+    "HTTP/1.1 429 Too Many Requests",
+    "[warn] egress deny 10.0.0.1:443",
+  ]);
+  assert.equal(attackFiltered.attackCount, 4);
+  assert.equal(
+    attackFiltered.attackSamples.some((line) => line.includes("edge-router INFO connect")),
+    false,
+  );
+
   const actor = getClientIdentity();
   assert.ok(actor.user && actor.hostname);
   const auditTbl = renderAuditTable([

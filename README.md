@@ -33,7 +33,7 @@ What changed in each release is in [CHANGELOG.md](CHANGELOG.md), and running it 
 
 ## Quickstart
 
-**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows; requires Node.js >= 20). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, and checks for updates in the background every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp update` runs on demand):
+**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows; requires Node.js >= 20). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary for Linux, macOS, and Windows into `~/.holywisp/bin` (`--no-binary` skips it), and checks for updates in the background every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp update` runs on demand):
 
 ```sh
 # Linux / macOS

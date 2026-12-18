@@ -8,13 +8,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import { getBashCompletionPath, installBashCompletion } from "./completion.mjs";
 
 export const DEFAULT_REPO = "Fracital/holyWisp";
 export const DEFAULT_BRANCH = "master";
 export const DEFAULT_API_BASE = "https://api.github.com";
 export const DEFAULT_RAW_BASE = "https://raw.githubusercontent.com";
+export const DEFAULT_RELEASE_BASE = "https://github.com";
 export const DEFAULT_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+export const NATIVE_TARGETS = Object.freeze({
+  "linux-x64": "package/bin/linux-x64/holywisp",
+  "linux-arm64": "package/bin/linux-arm64/holywisp",
+  "darwin-x64": "package/bin/darwin-x64/holywisp",
+  "darwin-arm64": "package/bin/darwin-arm64/holywisp",
+  "win32-x64": "package/bin/win32-x64/holywisp.exe",
+  "win32-arm64": "package/bin/win32-arm64/holywisp.exe",
+});
 
 export function getInstallPaths(overrides = {}) {
   const platform = overrides.platform || process.platform;
@@ -156,6 +167,262 @@ function setPosixPermissions(mcpDir, platform) {
       } catch {}
     }
   }
+}
+
+function readTarString(buf, start, length) {
+  const slice = buf.subarray(start, start + length);
+  const nul = slice.indexOf(0);
+  return slice.subarray(0, nul === -1 ? slice.length : nul).toString("utf8");
+}
+
+function parseTarOctal(buf, start, length) {
+  if (length > 0 && (buf[start] & 0x80) !== 0) {
+    let val = BigInt(buf[start] & 0x7f);
+    for (let i = 1; i < length; i++) {
+      val = (val << 8n) | BigInt(buf[start + i]);
+    }
+    return Number(val);
+  }
+  const raw = readTarString(buf, start, length).trim();
+  if (!raw) return 0;
+  if (!/^[0-7]+$/.test(raw)) {
+    throw new Error(`Invalid tar octal field: '${raw}'`);
+  }
+  return Number.parseInt(raw, 8);
+}
+
+function verifyTarChecksum(header) {
+  const chksumRaw = readTarString(header, 148, 8).trim();
+  if (!chksumRaw) return;
+  if (!/^[0-7]+$/.test(chksumRaw)) {
+    throw new Error(`Invalid tar header checksum field: '${chksumRaw}'`);
+  }
+  const expected = Number.parseInt(chksumRaw, 8);
+  let unsignedSum = 0;
+  let signedSum = 0;
+  for (let i = 0; i < 512; i++) {
+    const b = i >= 148 && i < 156 ? 0x20 : header[i];
+    unsignedSum += b;
+    signedSum += b < 128 ? b : b - 256;
+  }
+  if (expected !== unsignedSum && expected !== signedSum) {
+    throw new Error(`Invalid tar header checksum: expected ${expected}, got ${unsignedSum}`);
+  }
+}
+
+function parsePaxRecords(buf) {
+  const out = { path: null, size: null };
+  let pos = 0;
+  while (pos < buf.length) {
+    const spaceIdx = buf.indexOf(0x20, pos);
+    if (spaceIdx === -1) break;
+    const lenStr = buf.subarray(pos, spaceIdx).toString("ascii");
+    const recLen = Number.parseInt(lenStr, 10);
+    if (!Number.isFinite(recLen) || recLen <= 0 || pos + recLen > buf.length) break;
+    const rec = buf.subarray(spaceIdx + 1, pos + recLen).toString("utf8").replace(/\n$/, "");
+    const eqIdx = rec.indexOf("=");
+    if (eqIdx !== -1) {
+      const key = rec.slice(0, eqIdx);
+      const val = rec.slice(eqIdx + 1);
+      if (key === "path") out.path = val;
+      else if (key === "size") {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed) && parsed >= 0) out.size = parsed;
+      }
+    }
+    pos += recLen;
+  }
+  return out;
+}
+
+export function extractTarGzSingleFile(tgzBuffer, targetEntryPath) {
+  const tar = zlib.gunzipSync(tgzBuffer);
+  const wanted = String(targetEntryPath || "").replace(/^\.\//, "");
+  if (!wanted) throw new Error("Missing target entry path for tar extraction");
+
+  let offset = 0;
+  let nextLongName = null;
+  let nextPaxPath = null;
+  let nextPaxSize = null;
+
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    verifyTarChecksum(header);
+
+    const name = readTarString(header, 0, 100);
+    const size = parseTarOctal(header, 124, 12);
+    const typeByte = header[156];
+    const typeflag = typeByte === 0 ? "0" : String.fromCharCode(typeByte);
+    const prefix = readTarString(header, 345, 155);
+
+    const effectiveSize = nextPaxSize !== null ? nextPaxSize : size;
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + effectiveSize;
+    if (dataEnd > tar.length) {
+      throw new Error(`Truncated tar archive while reading '${name}'`);
+    }
+    const nextOffset = dataStart + Math.ceil(effectiveSize / 512) * 512;
+
+    if (typeflag === "L") {
+      nextLongName = tar.subarray(dataStart, dataEnd).toString("utf8").replace(/\0+$/, "");
+      offset = nextOffset;
+      continue;
+    }
+    if (typeflag === "K") {
+      offset = nextOffset;
+      continue;
+    }
+    if (typeflag === "x") {
+      const pax = parsePaxRecords(tar.subarray(dataStart, dataEnd));
+      if (pax.path !== null) nextPaxPath = pax.path;
+      if (pax.size !== null) nextPaxSize = pax.size;
+      offset = nextOffset;
+      continue;
+    }
+    if (typeflag === "g") {
+      offset = nextOffset;
+      continue;
+    }
+
+    const ustarPath = prefix ? `${prefix.replace(/\/+$/, "")}/${name}` : name;
+    const entryPath = (nextPaxPath ?? nextLongName ?? ustarPath).replace(/^\.\//, "");
+    nextLongName = null;
+    nextPaxPath = null;
+    nextPaxSize = null;
+
+    if (typeflag === "0" && entryPath === wanted) {
+      return Buffer.from(tar.subarray(dataStart, dataEnd));
+    }
+
+    offset = nextOffset;
+  }
+
+  throw new Error(`Archive does not contain expected entry '${wanted}'`);
+}
+
+export function parseSha256SumsTgz(text) {
+  let fallback = null;
+  for (const rawLine of String(text || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([a-f0-9]{64})\s+\*?([^\s]+\.tgz)$/i.exec(line);
+    if (!match) continue;
+    const assetName = match[2];
+    if (assetName.includes("/") || assetName.includes("\\") || assetName === "." || assetName === "..") {
+      continue;
+    }
+    const entry = { sha256: match[1].toLowerCase(), assetName };
+    if (/^holywisp-.*\.tgz$/i.test(assetName)) return entry;
+    if (!fallback) fallback = entry;
+  }
+  return fallback;
+}
+
+export async function syncNativeBinaryFromRelease({
+  repo = DEFAULT_REPO,
+  releaseBaseUrl = DEFAULT_RELEASE_BASE,
+  homeDir,
+  platform = process.platform,
+  arch = process.arch,
+  currentSha256 = null,
+  force = false,
+  timeoutMs = 60_000,
+} = {}) {
+  const target = `${platform}-${arch}`;
+  const entryPath = NATIVE_TARGETS[target];
+  if (!entryPath) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "unsupported-platform",
+      target,
+      binaryPath: null,
+    };
+  }
+
+  const binaryName = platform === "win32" ? "holywisp-bin.exe" : "holywisp-bin";
+  const binaryDir = path.join(homeDir, "bin");
+  const binaryPath = path.join(binaryDir, binaryName);
+
+  const base = releaseBaseUrl.replace(/\/+$/, "");
+  const sumsUrl = `${base}/${repo}/releases/download/latest/SHA256SUMS`;
+  const sumsRes = await fetchWithTimeout(sumsUrl, {}, timeoutMs);
+  if (!sumsRes.ok) {
+    const err = new Error(`Release SHA256SUMS lookup failed (${sumsRes.status} ${sumsRes.statusText}) at ${sumsUrl}`);
+    err.status = sumsRes.status;
+    throw err;
+  }
+
+  const parsed = parseSha256SumsTgz(await sumsRes.text());
+  if (!parsed) {
+    throw new Error(`No holywisp-*.tgz entry found in ${sumsUrl}`);
+  }
+
+  if (!force && currentSha256 && currentSha256.toLowerCase() === parsed.sha256 && fs.existsSync(binaryPath)) {
+    return {
+      ok: true,
+      updated: false,
+      upToDate: true,
+      target,
+      binaryAsset: parsed.assetName,
+      binarySha256: parsed.sha256,
+      binaryPath,
+    };
+  }
+
+  const tgzUrl = `${base}/${repo}/releases/download/latest/${encodeURIComponent(parsed.assetName)}`;
+  const tgzRes = await fetchWithTimeout(tgzUrl, {}, timeoutMs);
+  if (!tgzRes.ok) {
+    const err = new Error(`Failed downloading ${parsed.assetName} (${tgzRes.status} ${tgzRes.statusText}) at ${tgzUrl}`);
+    err.status = tgzRes.status;
+    throw err;
+  }
+
+  const tgzBuf = Buffer.from(await tgzRes.arrayBuffer());
+  const actualSha256 = crypto.createHash("sha256").update(tgzBuf).digest("hex").toLowerCase();
+  if (actualSha256 !== parsed.sha256) {
+    const err = new Error(
+      `SHA-256 mismatch for ${parsed.assetName}: expected ${parsed.sha256}, got ${actualSha256}`,
+    );
+    err.code = "ERR_SHA256_MISMATCH";
+    err.isTamperError = true;
+    throw err;
+  }
+
+  const binBuf = extractTarGzSingleFile(tgzBuf, entryPath);
+  fs.mkdirSync(binaryDir, { recursive: true });
+  const tmpPath = path.join(binaryDir, `.holywisp-bin.tmp-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(tmpPath, binBuf, platform === "win32" ? undefined : { mode: 0o755 });
+    if (platform !== "win32") {
+      fs.chmodSync(tmpPath, 0o755);
+    }
+    fs.renameSync(tmpPath, binaryPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {}
+    throw err;
+  }
+
+  return {
+    ok: true,
+    updated: true,
+    target,
+    binaryAsset: parsed.assetName,
+    binarySha256: parsed.sha256,
+    binaryPath,
+    size: binBuf.length,
+  };
 }
 
 export async function syncMcpFromGithub({
@@ -378,8 +645,13 @@ export async function checkAndUpdate(opts = {}) {
   const branch = opts.branch || process.env.HOLYWISP_BRANCH || DEFAULT_BRANCH;
   const apiBaseUrl = opts.apiBaseUrl || process.env.HOLYWISP_GITHUB_API || DEFAULT_API_BASE;
   const rawBaseUrl = opts.rawBaseUrl || process.env.HOLYWISP_GITHUB_RAW || DEFAULT_RAW_BASE;
+  const releaseBaseUrl = opts.releaseBaseUrl || process.env.HOLYWISP_GITHUB_RELEASE_BASE || DEFAULT_RELEASE_BASE;
   const checkOnly = Boolean(opts.checkOnly);
   const force = Boolean(opts.force);
+  const noBinary = Boolean(opts.noBinary);
+  const withBinary = Boolean(opts.withBinary);
+  const binaryStrict = Boolean(opts.binaryStrict);
+  const arch = opts.arch || process.arch;
   const sourceDir = opts.sourceDir ? path.resolve(opts.sourceDir) : null;
 
   const paths = getInstallPaths({
@@ -427,6 +699,9 @@ export async function checkAndUpdate(opts = {}) {
       sha: localSha,
       source: candidateMcp,
       fileCount,
+      ...(state.binaryAsset ? { binaryAsset: state.binaryAsset } : {}),
+      ...(state.binarySha256 ? { binarySha256: state.binarySha256 } : {}),
+      ...(state.binaryPath ? { binaryPath: state.binaryPath } : {}),
       installedAt: state.installedAt || new Date(now).toISOString(),
       updatedAt: new Date(now).toISOString(),
       lastCheckAt: now,
@@ -451,7 +726,84 @@ export async function checkAndUpdate(opts = {}) {
     lastCheckAt: now,
   };
 
-  if (state.sha && state.sha === latest.sha && fs.existsSync(path.join(paths.mcpDir, "cli.mjs")) && !force) {
+  const mcpUpToDate = Boolean(
+    state.sha && state.sha === latest.sha && fs.existsSync(path.join(paths.mcpDir, "cli.mjs")) && !force,
+  );
+
+  if (checkOnly) {
+    if (fs.existsSync(paths.homeDir)) {
+      writeInstallState(paths.versionFile, nextCheckState);
+    }
+    if (mcpUpToDate) {
+      return {
+        ok: true,
+        updated: false,
+        upToDate: true,
+        sha: latest.sha,
+        date: latest.date,
+        message: latest.message,
+        ...paths,
+      };
+    }
+    return {
+      ok: true,
+      updated: false,
+      updateAvailable: true,
+      currentSha: state.sha || null,
+      latestSha: latest.sha,
+      date: latest.date,
+      message: latest.message,
+      ...paths,
+    };
+  }
+
+  async function trySyncBinary() {
+    if (noBinary) return { skipped: true, reason: "no-binary" };
+    try {
+      return await syncNativeBinaryFromRelease({
+        repo,
+        releaseBaseUrl,
+        homeDir: paths.homeDir,
+        platform: paths.platform,
+        arch,
+        currentSha256: state.binarySha256 || null,
+        force: Boolean(force || withBinary),
+      });
+    } catch (err) {
+      if (err.isTamperError || binaryStrict) {
+        throw err;
+      }
+      return { ok: false, error: err.message };
+    }
+  }
+
+  if (mcpUpToDate) {
+    const binRes = await trySyncBinary();
+    if (binRes.updated) {
+      const updatedState = {
+        ...nextCheckState,
+        binaryAsset: binRes.binaryAsset,
+        binarySha256: binRes.binarySha256,
+        binaryPath: binRes.binaryPath,
+        updatedAt: new Date(now).toISOString(),
+      };
+      writeInstallState(paths.versionFile, updatedState);
+      return {
+        ok: true,
+        updated: true,
+        binaryUpdated: true,
+        previousSha: state.sha || null,
+        sha: latest.sha,
+        date: latest.date,
+        message: latest.message,
+        fileCount: state.fileCount ?? 0,
+        binaryAsset: binRes.binaryAsset,
+        binarySha256: binRes.binarySha256,
+        binaryPath: binRes.binaryPath,
+        ...paths,
+      };
+    }
+
     if (fs.existsSync(paths.homeDir)) {
       writeInstallState(paths.versionFile, nextCheckState);
     }
@@ -462,22 +814,10 @@ export async function checkAndUpdate(opts = {}) {
       sha: latest.sha,
       date: latest.date,
       message: latest.message,
-      ...paths,
-    };
-  }
-
-  if (checkOnly) {
-    if (fs.existsSync(paths.homeDir)) {
-      writeInstallState(paths.versionFile, nextCheckState);
-    }
-    return {
-      ok: true,
-      updated: false,
-      updateAvailable: true,
-      currentSha: state.sha || null,
-      latestSha: latest.sha,
-      date: latest.date,
-      message: latest.message,
+      ...(binRes.binaryAsset ? { binaryAsset: binRes.binaryAsset } : {}),
+      ...(binRes.binarySha256 ? { binarySha256: binRes.binarySha256 } : {}),
+      ...(binRes.binaryPath ? { binaryPath: binRes.binaryPath } : {}),
+      ...(binRes.error ? { binaryError: binRes.error } : {}),
       ...paths,
     };
   }
@@ -497,6 +837,11 @@ export async function checkAndUpdate(opts = {}) {
     platform: paths.platform,
     completionDir: opts.completionDir || null,
   });
+  const binRes = await trySyncBinary();
+  const binaryAsset = binRes.binaryAsset || state.binaryAsset || null;
+  const binarySha256 = binRes.binarySha256 || state.binarySha256 || null;
+  const binaryPath = binRes.binaryPath || state.binaryPath || null;
+
   writeInstallState(paths.versionFile, {
     repo,
     branch,
@@ -504,6 +849,9 @@ export async function checkAndUpdate(opts = {}) {
     commitDate: latest.date,
     commitMessage: latest.message,
     fileCount,
+    ...(binaryAsset ? { binaryAsset } : {}),
+    ...(binarySha256 ? { binarySha256 } : {}),
+    ...(binaryPath ? { binaryPath } : {}),
     installedAt: state.installedAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
     lastCheckAt: now,
@@ -518,6 +866,11 @@ export async function checkAndUpdate(opts = {}) {
     message: latest.message,
     fileCount,
     shims,
+    ...(binRes.updated ? { binaryUpdated: true } : {}),
+    ...(binaryAsset ? { binaryAsset } : {}),
+    ...(binarySha256 ? { binarySha256 } : {}),
+    ...(binaryPath ? { binaryPath } : {}),
+    ...(binRes.error ? { binaryError: binRes.error } : {}),
     ...paths,
   };
 }

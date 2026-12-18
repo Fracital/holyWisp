@@ -9,7 +9,7 @@ import { EDGE_HOST } from "./registry.mjs";
 const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
 
 const RE_ATTACK =
-  /(flood|syn[-_ ]?flood|rate[-_ ]?limit|reputation|violation|429 Too Many|blocked dial|egress deny|shady|portscan|ddos|brute)/i;
+  /(flood|syn[-_ ]?flood|rate[-_ ]?limit|reputation|violation|429 Too Many|blocked dial|egress deny|portscan|ddos|brute)/i;
 const RE_AUTH_TLS = /(tls|handshake|certificate|auth fail|unauthorized|1002|1009|ECONNRESET)/i;
 const RE_ERROR = /(\[error\]|fatal|panic|segfault|out of memory|oom|502 Bad|503 Service|504 Gateway|timed out|refused)/i;
 
@@ -26,7 +26,7 @@ export function classifyLogLines(lines = []) {
   const errors = [];
   for (const line of lines) {
     if (!line) continue;
-    if (RE_ATTACK.test(line)) attacks.push(line);
+    if (!/\bedge-router\b.*\bINFO connect\b.*\bfailed:/i.test(line) && RE_ATTACK.test(line)) attacks.push(line);
     else if (RE_AUTH_TLS.test(line)) authTls.push(line);
     else if (RE_ERROR.test(line)) errors.push(line);
   }

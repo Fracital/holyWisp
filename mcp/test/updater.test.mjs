@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { checkAndUpdate, gitBlobSha1, readInstallState, writeShims } from "../lib/updater.mjs";
+import zlib from "node:zlib";
+import {
+  checkAndUpdate,
+  extractTarGzSingleFile,
+  gitBlobSha1,
+  NATIVE_TARGETS,
+  readInstallState,
+  syncNativeBinaryFromRelease,
+  writeShims,
+} from "../lib/updater.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const MCP_ROOT = path.resolve(import.meta.dirname, "..");
@@ -53,12 +63,91 @@ function collectMcpFiles(overrides = {}) {
   return files;
 }
 
+function sha256Hex(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function writeTarOctal(buf, offset, length, value) {
+  const oct = value.toString(8).padStart(length - 1, "0");
+  buf.write(`${oct}\0`, offset, length, "ascii");
+}
+
+function buildUstarHeader({ name, prefix = "", size = 0, mode = 0o755, typeflag = "0" }) {
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, Math.min(name.length, 100), "utf8");
+  writeTarOctal(header, 100, 8, mode);
+  writeTarOctal(header, 108, 8, 0);
+  writeTarOctal(header, 116, 8, 0);
+  writeTarOctal(header, 124, 12, size);
+  writeTarOctal(header, 136, 12, 1700000000);
+  header.fill(0x20, 148, 156);
+  header.write(typeflag, 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  if (prefix) {
+    header.write(prefix, 345, Math.min(prefix.length, 155), "utf8");
+  }
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += header[i];
+  const sumStr = sum.toString(8).padStart(6, "0");
+  header.write(`${sumStr}\0 `, 148, 8, "ascii");
+  return header;
+}
+
+function buildUstarTarGz(entries) {
+  const chunks = [];
+  for (const entry of entries) {
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || "");
+    const header = buildUstarHeader({
+      name: entry.name,
+      prefix: entry.prefix || "",
+      size: data.length,
+      mode: entry.mode ?? 0o755,
+      typeflag: entry.typeflag || "0",
+    });
+    chunks.push(header);
+    if (data.length > 0) {
+      chunks.push(data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad > 0) chunks.push(Buffer.alloc(pad, 0));
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+function buildReleaseTgz(entryPath, binaryBuf) {
+  return buildUstarTarGz([
+    { name: "package/package.json", data: Buffer.from('{"name":"holywisp","version":"0.5.5"}\n'), mode: 0o644 },
+    { name: entryPath, data: binaryBuf, mode: 0o755 },
+  ]);
+}
+
 async function startMockGithubServer() {
+  const target = `${process.platform}-${process.arch}`;
+  const targetEntry = NATIVE_TARGETS[target] || `package/bin/${target}/holywisp`;
+  const initialBinary = Buffer.from("#!/bin/sh\necho holywisp-mock-v1\n");
+  const initialTgz = buildReleaseTgz(targetEntry, initialBinary);
+
   const state = {
     sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     files: collectMcpFiles(),
     tamperSha: false,
+    releaseTgzName: "holywisp-0.5.5.tgz",
+    releaseBinary: initialBinary,
+    releaseTgz: initialTgz,
+    releaseSha256: sha256Hex(initialTgz),
+    tamperReleaseSha: false,
+    tamperReleaseTgz: false,
+    releaseMissing: false,
   };
+
+  function setReleaseBinary(buf, tgzName = state.releaseTgzName) {
+    state.releaseBinary = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    state.releaseTgzName = tgzName;
+    state.releaseTgz = buildReleaseTgz(targetEntry, state.releaseBinary);
+    state.releaseSha256 = sha256Hex(state.releaseTgz);
+  }
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
@@ -104,6 +193,35 @@ async function startMockGithubServer() {
       return;
     }
 
+    if (url.pathname === "/Fracital/holyWisp/releases/download/latest/SHA256SUMS") {
+      if (state.releaseMissing) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      const sum = state.tamperReleaseSha ? "f".repeat(64) : state.releaseSha256;
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(
+        [
+          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  holywisp-linux-x64.tar.gz",
+          `${sum}  ${state.releaseTgzName}`,
+          "",
+        ].join("\n"),
+      );
+      return;
+    }
+
+    if (url.pathname === `/Fracital/holyWisp/releases/download/latest/${state.releaseTgzName}`) {
+      if (state.releaseMissing) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(state.tamperReleaseTgz ? Buffer.from("corrupted-tarball") : state.releaseTgz);
+      return;
+    }
+
     res.writeHead(404);
     res.end("not found");
   });
@@ -113,6 +231,8 @@ async function startMockGithubServer() {
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
     state,
+    targetEntry,
+    setReleaseBinary,
     close: () =>
       new Promise((resolve) => {
         if (typeof server.closeAllConnections === "function") server.closeAllConnections();
@@ -129,7 +249,7 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
   const winBinDir = path.join(tmpRoot, "winbin");
 
   try {
-    // 1. Fresh install from install.mjs against mock GitHub HTTP server.
+    // 1. Fresh install from install.mjs against mock GitHub HTTP server (including native binary).
     const inst = await runAsync(process.execPath, [
       path.join(REPO_ROOT, "install.mjs"),
       "--home",
@@ -139,6 +259,8 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
       "--api-base",
       mock.baseUrl,
       "--raw-base",
+      mock.baseUrl,
+      "--release-base",
       mock.baseUrl,
       "--no-path",
       "--json",
@@ -153,6 +275,19 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
     assert.ok(fs.existsSync(path.join(binDir, "holywisp")));
     assert.ok(fs.existsSync(path.join(binDir, "holywisp-mcp")));
     assert.ok(fs.existsSync(instJson.bashCompletion));
+
+    const nativeBinName = process.platform === "win32" ? "holywisp-bin.exe" : "holywisp-bin";
+    const nativeBinPath = path.join(homeDir, "bin", nativeBinName);
+    assert.ok(fs.existsSync(nativeBinPath));
+    assert.deepEqual(fs.readFileSync(nativeBinPath), mock.state.releaseBinary);
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(nativeBinPath).mode & 0o777;
+      assert.equal(mode & 0o111, 0o111);
+    }
+    const instState = readInstallState(path.join(homeDir, "version.json"));
+    assert.equal(instState.binarySha256, mock.state.releaseSha256);
+    assert.equal(instState.binaryAsset, mock.state.releaseTgzName);
+    assert.equal(instState.binaryPath, nativeBinPath);
 
     // Verify Windows shim generation output.
     const winShims = writeShims({
@@ -187,32 +322,51 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
           binDir,
           apiBaseUrl: mock.baseUrl,
           rawBaseUrl: mock.baseUrl,
+          releaseBaseUrl: mock.baseUrl,
         }),
       /SHA-1 mismatch/,
     );
     assert.equal(readInstallState(path.join(homeDir, "version.json")).sha, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-    // 4. Advance commit SHA cleanly & run installed `<binDir>/holywisp update --json`.
+    // 4. Advance commit SHA & release binary cleanly & run installed `<binDir>/holywisp update --json`.
     mock.state.tamperSha = false;
-    const upd = await runAsync(cliShim, [
-      "update",
-      "--json",
-      "--api-base",
-      mock.baseUrl,
-      "--raw-base",
-      mock.baseUrl,
-    ]);
+    const v2Binary = Buffer.from("#!/bin/sh\necho holywisp-mock-v2\n");
+    mock.setReleaseBinary(v2Binary, "holywisp-0.5.6.tgz");
+    const upd = await runAsync(
+      cliShim,
+      [
+        "update",
+        "--json",
+        "--api-base",
+        mock.baseUrl,
+        "--raw-base",
+        mock.baseUrl,
+      ],
+      {
+        env: {
+          ...process.env,
+          HOLYWISP_GITHUB_RELEASE_BASE: mock.baseUrl,
+        },
+      },
+    );
     assert.equal(upd.status, 0, upd.stderr);
     const updJson = JSON.parse(upd.stdout);
     assert.equal(updJson.ok, true);
     assert.equal(updJson.updated, true);
     assert.equal(updJson.previousSha, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     assert.equal(updJson.sha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    assert.equal(updJson.binaryAsset, "holywisp-0.5.6.tgz");
+    assert.equal(updJson.binarySha256, mock.state.releaseSha256);
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v2Binary);
 
     const leftovers = fs
       .readdirSync(homeDir)
       .filter((name) => name.startsWith(".mcp-prev-") || name.startsWith(".mcp-staging-"));
     assert.deepEqual(leftovers, []);
+    const binLeftovers = fs
+      .readdirSync(path.join(homeDir, "bin"))
+      .filter((name) => name.startsWith(".holywisp-bin.tmp-"));
+    assert.deepEqual(binLeftovers, []);
 
     // 5. Background auto-update: stale lastCheckAt triggers detached update without corrupting --json output.
     const thirdSha = "cccccccccccccccccccccccccccccccccccccccc";
@@ -230,6 +384,7 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
         HOLYWISP_UPDATE_INTERVAL_MS: "1",
         HOLYWISP_GITHUB_API: mock.baseUrl,
         HOLYWISP_GITHUB_RAW: mock.baseUrl,
+        HOLYWISP_GITHUB_RELEASE_BASE: mock.baseUrl,
       },
     });
     assert.equal(listRun.status, 0, listRun.stderr);
@@ -329,6 +484,222 @@ test("bash completion script, CLI subcommand, and installer --completion-dir wor
     assert.equal(srcInstJson.bashCompletion, path.join(srcInstDir, "holywisp"));
     assert.ok(fs.existsSync(srcInstJson.bashCompletion));
   } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("pure-Node ustar tar+gzip extractor handles prefix, PAX x/g, and GNU longname L", () => {
+  const paxPayload = "16 path=ignored\n";
+  const tgz = buildUstarTarGz([
+    { name: "PaxHeader", data: Buffer.from("30 comment=global\n"), typeflag: "g", mode: 0o644 },
+    { name: "PaxHeader", data: Buffer.from(paxPayload), typeflag: "x", mode: 0o644 },
+    { name: "placeholder", data: Buffer.from("pax-body"), mode: 0o644 },
+    {
+      name: "holywisp",
+      prefix: "package/bin/linux-x64",
+      data: Buffer.from("binary-via-prefix"),
+      mode: 0o755,
+    },
+    {
+      name: "././@LongLink",
+      data: Buffer.from("package/bin/darwin-arm64/holywisp\0"),
+      typeflag: "L",
+      mode: 0o644,
+    },
+    {
+      name: "truncated-name",
+      data: Buffer.from("binary-via-longname"),
+      mode: 0o755,
+    },
+  ]);
+
+  assert.equal(extractTarGzSingleFile(tgz, "package/bin/linux-x64/holywisp").toString("utf8"), "binary-via-prefix");
+  assert.equal(extractTarGzSingleFile(tgz, "package/bin/darwin-arm64/holywisp").toString("utf8"), "binary-via-longname");
+  assert.equal(extractTarGzSingleFile(tgz, "ignored").toString("utf8"), "pax-body");
+  assert.throws(() => extractTarGzSingleFile(tgz, "package/bin/missing"), /does not contain/);
+});
+
+test("native binary SHA-256 tamper guard, binary-only updates, --no-binary, and 404 soft-warn", async () => {
+  const mock = await startMockGithubServer();
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hw-native-bin-test-"));
+  const homeDir = path.join(tmpRoot, "home");
+  const binDir = path.join(tmpRoot, "bin");
+  const nativeBinName = process.platform === "win32" ? "holywisp-bin.exe" : "holywisp-bin";
+  const nativeBinPath = path.join(homeDir, "bin", nativeBinName);
+
+  try {
+    // 1. Install v1 binary cleanly.
+    const inst = await runAsync(process.execPath, [
+      path.join(REPO_ROOT, "install.mjs"),
+      "--home",
+      homeDir,
+      "--bin-dir",
+      binDir,
+      "--api-base",
+      mock.baseUrl,
+      "--raw-base",
+      mock.baseUrl,
+      "--release-base",
+      mock.baseUrl,
+      "--no-path",
+      "--json",
+    ]);
+    assert.equal(inst.status, 0, inst.stderr);
+    const v1Binary = Buffer.from(mock.state.releaseBinary);
+    const v1Sha256 = mock.state.releaseSha256;
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v1Binary);
+
+    // 2. Tampered SHA256SUMS rejects without overwriting existing native binary.
+    mock.state.tamperReleaseSha = true;
+    await assert.rejects(
+      () =>
+        syncNativeBinaryFromRelease({
+          homeDir,
+          releaseBaseUrl: mock.baseUrl,
+        }),
+      /SHA-256 mismatch/,
+    );
+    await assert.rejects(
+      () =>
+        checkAndUpdate({
+          homeDir,
+          binDir,
+          apiBaseUrl: mock.baseUrl,
+          rawBaseUrl: mock.baseUrl,
+          releaseBaseUrl: mock.baseUrl,
+        }),
+      /SHA-256 mismatch/,
+    );
+    const tamperedInstall = await runAsync(process.execPath, [
+      path.join(REPO_ROOT, "install.mjs"),
+      "--home",
+      homeDir,
+      "--bin-dir",
+      binDir,
+      "--api-base",
+      mock.baseUrl,
+      "--raw-base",
+      mock.baseUrl,
+      "--release-base",
+      mock.baseUrl,
+      "--no-path",
+      "--json",
+    ]);
+    assert.notEqual(tamperedInstall.status, 0);
+    assert.match(tamperedInstall.stderr, /SHA-256 mismatch/);
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v1Binary);
+    assert.equal(readInstallState(path.join(homeDir, "version.json")).binarySha256, v1Sha256);
+
+    // 3. Tampered .tgz payload rejects without overwriting existing native binary.
+    mock.state.tamperReleaseSha = false;
+    mock.state.tamperReleaseTgz = true;
+    await assert.rejects(
+      () =>
+        checkAndUpdate({
+          homeDir,
+          binDir,
+          apiBaseUrl: mock.baseUrl,
+          rawBaseUrl: mock.baseUrl,
+          releaseBaseUrl: mock.baseUrl,
+          withBinary: true,
+        }),
+      /SHA-256 mismatch/,
+    );
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v1Binary);
+
+    // 4. Advance release binary WITHOUT advancing commit SHA -> checkAndUpdate updates binary atomically.
+    mock.state.tamperReleaseTgz = false;
+    const v2Binary = Buffer.from("#!/bin/sh\necho holywisp-mock-release-only-v2\n");
+    mock.setReleaseBinary(v2Binary, "holywisp-0.5.7.tgz");
+    const binUpd = await checkAndUpdate({
+      homeDir,
+      binDir,
+      apiBaseUrl: mock.baseUrl,
+      rawBaseUrl: mock.baseUrl,
+      releaseBaseUrl: mock.baseUrl,
+    });
+    assert.equal(binUpd.ok, true);
+    assert.equal(binUpd.updated, true);
+    assert.equal(binUpd.binaryUpdated, true);
+    assert.equal(binUpd.binaryAsset, "holywisp-0.5.7.tgz");
+    assert.equal(binUpd.binarySha256, mock.state.releaseSha256);
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v2Binary);
+
+    // 5. Missing binary on disk is restored even when binarySha256 matches version.json.
+    fs.rmSync(nativeBinPath);
+    const restored = await checkAndUpdate({
+      homeDir,
+      binDir,
+      apiBaseUrl: mock.baseUrl,
+      rawBaseUrl: mock.baseUrl,
+      releaseBaseUrl: mock.baseUrl,
+    });
+    assert.equal(restored.updated, true);
+    assert.equal(restored.binaryUpdated, true);
+    assert.deepEqual(fs.readFileSync(nativeBinPath), v2Binary);
+
+    // 6. Release 404 soft-warns on install.mjs without failing CLI/shim install, and --no-binary skips release fetch.
+    const softHome = path.join(tmpRoot, "soft-home");
+    const softBin = path.join(tmpRoot, "soft-bin");
+    mock.state.releaseMissing = true;
+    const softInst = await runAsync(process.execPath, [
+      path.join(REPO_ROOT, "install.mjs"),
+      "--home",
+      softHome,
+      "--bin-dir",
+      softBin,
+      "--api-base",
+      mock.baseUrl,
+      "--raw-base",
+      mock.baseUrl,
+      "--release-base",
+      mock.baseUrl,
+      "--no-path",
+      "--json",
+    ]);
+    assert.equal(softInst.status, 0, softInst.stderr);
+    const softJson = JSON.parse(softInst.stdout);
+    assert.equal(softJson.ok, true);
+    assert.match(softJson.binaryError, /404/);
+    assert.ok(fs.existsSync(path.join(softHome, "mcp", "cli.mjs")));
+    assert.ok(fs.existsSync(path.join(softBin, "holywisp")));
+    assert.equal(fs.existsSync(path.join(softHome, "bin", nativeBinName)), false);
+
+    const noBinHome = path.join(tmpRoot, "nobin-home");
+    const noBinBin = path.join(tmpRoot, "nobin-bin");
+    const noBinInst = await runAsync(process.execPath, [
+      path.join(REPO_ROOT, "install.mjs"),
+      "--home",
+      noBinHome,
+      "--bin-dir",
+      noBinBin,
+      "--api-base",
+      mock.baseUrl,
+      "--raw-base",
+      mock.baseUrl,
+      "--release-base",
+      mock.baseUrl,
+      "--no-binary",
+      "--no-path",
+      "--json",
+    ]);
+    assert.equal(noBinInst.status, 0, noBinInst.stderr);
+    const noBinJson = JSON.parse(noBinInst.stdout);
+    assert.equal(noBinJson.ok, true);
+    assert.equal(noBinJson.binaryError, undefined);
+    assert.equal(fs.existsSync(path.join(noBinHome, "bin", nativeBinName)), false);
+
+    // 7. Unsupported platform returns skipped: true without throwing.
+    const unsupRes = await syncNativeBinaryFromRelease({
+      homeDir,
+      releaseBaseUrl: mock.baseUrl,
+      platform: "freebsd",
+      arch: "x64",
+    });
+    assert.equal(unsupRes.skipped, true);
+    assert.equal(unsupRes.reason, "unsupported-platform");
+  } finally {
+    await mock.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

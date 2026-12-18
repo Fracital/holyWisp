@@ -1886,12 +1886,15 @@ static acme_domain_state *get_or_add_domain_locked(hw_acme_client *c, const char
 	return d;
 }
 
-static void record_domain_outcome(hw_acme_client *c, const char *norm, int outcome, int64_t not_after) {
+static void record_domain_outcome(hw_acme_client *c, const char *norm, int outcome, int64_t not_after,
+                                  uint32_t *failures_out, uint64_t *wait_ms_out) {
 	uint64_t now = hw_now_ms();
 	uint32_t bmin = c->cfg.backoff_min_ms ? c->cfg.backoff_min_ms : HW_ACME_DEFAULT_BACKOFF_MIN_MS;
 	uint32_t bmax = c->cfg.backoff_max_ms ? c->cfg.backoff_max_ms : HW_ACME_DEFAULT_BACKOFF_MAX_MS;
 	uint32_t renew_iv_ms =
 	    (c->cfg.renew_check_interval_s ? c->cfg.renew_check_interval_s : HW_ACME_DEFAULT_RENEW_INTERVAL_S) * 1000U;
+	uint32_t failures = 0;
+	uint64_t wait_ms = 0;
 
 	pthread_mutex_lock(&c->mu);
 	acme_domain_state *d = get_or_add_domain_locked(c, norm);
@@ -1910,9 +1913,14 @@ static void record_domain_outcome(hw_acme_client *c, const char *norm, int outco
 			if (wait > bmax) wait = bmax;
 			d->backoff_until_ms = now + wait;
 			d->next_check_ms = d->backoff_until_ms;
+			failures = d->failures;
+			wait_ms = wait;
 		}
 	}
 	pthread_mutex_unlock(&c->mu);
+
+	if (failures_out) *failures_out = failures;
+	if (wait_ms_out) *wait_ms_out = wait_ms;
 }
 
 static void invalidate_all_sni_caches(hw_acme_client *c, const char *norm) {
@@ -1942,7 +1950,7 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 		return 0;
 	}
 	if (elig < 0) {
-		if (hw_acme_validate_domain(domain, norm) == 0) record_domain_outcome(c, norm, -1, 0);
+		if (hw_acme_validate_domain(domain, norm) == 0) record_domain_outcome(c, norm, -1, 0, NULL, NULL);
 		return -1;
 	}
 
@@ -1953,11 +1961,11 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 	int64_t existing_exp = 0;
 	int ex_rc = check_existing_redis_cert(c, norm, &existing_exp);
 	if (ex_rc < 0) {
-		record_domain_outcome(c, norm, -1, 0);
+		record_domain_outcome(c, norm, -1, 0, NULL, NULL);
 		return -1;
 	}
 	if (ex_rc == 1 && !cert_needs_renewal(c, existing_exp)) {
-		record_domain_outcome(c, norm, 0, existing_exp);
+		record_domain_outcome(c, norm, 0, existing_exp, NULL, NULL);
 		return 0;
 	}
 
@@ -1966,11 +1974,11 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 		int lrc = hw_cert_cache_lock_acquire(c->cfg.cert_cache, norm, c->instance_token, HW_ACME_DEFAULT_LOCK_TTL_MS);
 		if (lrc == 0) {
 			// Another node holds the renewal lock; back off briefly without erroring.
-			record_domain_outcome(c, norm, 0, existing_exp);
+			record_domain_outcome(c, norm, 0, existing_exp, NULL, NULL);
 			return 0;
 		}
 		if (lrc < 0) {
-			record_domain_outcome(c, norm, -1, 0);
+			record_domain_outcome(c, norm, -1, 0, NULL, NULL);
 			return -1;
 		}
 		locked = 1;
@@ -1982,7 +1990,7 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 	if (al_rc == 1 && !cert_needs_renewal(c, after_lock_exp)) {
 		if (locked) (void)hw_cert_cache_lock_release(c->cfg.cert_cache, norm, c->instance_token);
 		invalidate_all_sni_caches(c, norm);
-		record_domain_outcome(c, norm, 0, after_lock_exp);
+		record_domain_outcome(c, norm, 0, after_lock_exp, NULL, NULL);
 		return 0;
 	}
 
@@ -1994,13 +2002,16 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 	if (locked) (void)hw_cert_cache_lock_release(c->cfg.cert_cache, norm, c->instance_token);
 
 	if (irc != 0) {
-		HW_WARN(ACME_TAG, "certificate issuance failed for %s", norm);
-		record_domain_outcome(c, norm, -1, 0);
+		uint32_t fails = 0;
+		uint64_t wait_ms = 0;
+		record_domain_outcome(c, norm, -1, 0, &fails, &wait_ms);
+		HW_WARN(ACME_TAG, "certificate issuance failed for %s (attempt %u, retry in %llus)", norm, fails,
+		        (unsigned long long)(wait_ms / 1000));
 		return -1;
 	}
 
 	invalidate_all_sni_caches(c, norm);
-	record_domain_outcome(c, norm, 1, issued_exp);
+	record_domain_outcome(c, norm, 1, issued_exp, NULL, NULL);
 	HW_INFO(ACME_TAG, "issued certificate for %s", norm);
 	return 1;
 }
@@ -2076,7 +2087,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 
 	// Snapshot tracked domains eligible for a renewal check outside the lock.
 	size_t cap = 0;
-	char (*list)[256] = NULL;
+	char(*list)[256] = NULL;
 	uint64_t now = hw_now_ms();
 
 	pthread_mutex_lock(&c->mu);
