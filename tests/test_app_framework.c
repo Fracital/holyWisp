@@ -572,11 +572,48 @@ static void test_wispbaby_redis_history_and_snapshot(void) {
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 200);
 	CHECK(strstr((const char *)resp.body, "\"edge-iad\":[36864]") != NULL, "snapshot preserved m10 sample");
+	const char *h24_sec = strstr((const char *)resp.body, "\"h24\":");
+	const char *d7_sec = strstr((const char *)resp.body, "\"d7\":");
+	CHECK(h24_sec != NULL && strstr(h24_sec, "\"edge-iad\":[36864]") != NULL, "h24 emits partial accumulator sample");
+	CHECK(d7_sec != NULL && strstr(d7_sec, "\"edge-iad\":[36864]") != NULL, "d7 emits partial accumulator sample");
 	hw_app_http_resp_free(&resp);
 
 	hw_app_registry_free(reg);
+
+	// 3. Split-brain snapshot load picks whichever of state_file / fallback has newer saved_ms.
+	char fallback_path[128];
+	snprintf(fallback_path, sizeof(fallback_path), "/tmp/test_wispbaby_fb_%ld.bin", (long)getpid());
+	(void)remove(fallback_path);
+	CHECK(rename(snap_path, fallback_path) == 0, "move fresh snapshot to fallback path");
+
+	// Seed an older snapshot at snap_path (t = 1700000050, speedtestBytes = 0).
+	atomic_store(&clk.sec, 1700000050LL);
+	CHECK_EQ(setenv("WISPBABY_STATE_FILE", snap_path, 1), 0);
+	unsetenv("WISPBABY_FALLBACK_STATE_FILE");
+	reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc older");
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+	hw_app_registry_free(reg);
+
+	// Now expose both snap_path (older) and fallback_path (newer); fallback must win.
+	atomic_store(&clk.sec, 1700000105LL);
+	CHECK_EQ(setenv("WISPBABY_FALLBACK_STATE_FILE", fallback_path, 1), 0);
+	reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc split-brain");
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+	req.path = "/live";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"speedtestBytes\":9216") != NULL,
+	      "split-brain picked newer fallback snapshot");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+	unsetenv("WISPBABY_FALLBACK_STATE_FILE");
 	unsetenv("WISPBABY_STATE_FILE");
 	(void)remove(snap_path);
+	(void)remove(fallback_path);
 }
 
 static void test_stomp_and_holyunblocker_modules(void) {

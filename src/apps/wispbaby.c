@@ -347,7 +347,7 @@ static void wb_ring_gap_fill_all(uint64_t *site_buf, uint64_t *dom_flat, size_t 
 	}
 	uint64_t zeros[HW_WBDOM_COUNT] = {0};
 	for (int64_t i = 0; i < missed; i++) {
-		wb_ring_push_all(site_buf, (uint64_t (*)[WB_M10_SLOTS])dom_flat, cap, step_ms, t0_ms, head, count, now_ms, 0,
+		wb_ring_push_all(site_buf, (uint64_t(*)[WB_M10_SLOTS])dom_flat, cap, step_ms, t0_ms, head, count, now_ms, 0,
 		                 zeros, dom_stride);
 	}
 }
@@ -385,7 +385,7 @@ static void wb_record_sample_locked(wb_state *st, int64_t now_ms, uint64_t down_
 		}
 		st->h24_accum_sum = 0;
 		st->h24_accum_n = 0;
-		wb_ring_push_all(st->h24_bps, (uint64_t (*)[WB_M10_SLOTS])st->h24_dom_bps, WB_H24_SLOTS, WB_H24_STEP_MS,
+		wb_ring_push_all(st->h24_bps, (uint64_t(*)[WB_M10_SLOTS])st->h24_dom_bps, WB_H24_SLOTS, WB_H24_STEP_MS,
 		                 &st->h24_t0_ms, &st->h24_head, &st->h24_count, now_ms, avg_5m, dom_avg_5m, WB_H24_SLOTS);
 
 		st->d7_accum_sum += avg_5m;
@@ -400,7 +400,7 @@ static void wb_record_sample_locked(wb_state *st, int64_t now_ms, uint64_t down_
 			}
 			st->d7_accum_sum = 0;
 			st->d7_accum_n = 0;
-			wb_ring_push_all(st->d7_bps, (uint64_t (*)[WB_M10_SLOTS])st->d7_dom_bps, WB_D7_SLOTS, WB_D7_STEP_MS,
+			wb_ring_push_all(st->d7_bps, (uint64_t(*)[WB_M10_SLOTS])st->d7_dom_bps, WB_D7_SLOTS, WB_D7_STEP_MS,
 			                 &st->d7_t0_ms, &st->d7_head, &st->d7_count, now_ms, avg_1h, dom_avg_1h, WB_D7_SLOTS);
 		}
 	}
@@ -627,6 +627,28 @@ static int wb_write_snapshot_file(const char *path, const wb_snapshot *snap) {
 	return -1;
 }
 
+static const char *wb_fallback_state_path(const wb_state *st) {
+	const char *env_fb = getenv("WISPBABY_FALLBACK_STATE_FILE");
+	if (env_fb && *env_fb) return env_fb;
+	if (strcmp(st->state_file, WB_DEFAULT_STATE_FILE) == 0) return WB_FALLBACK_STATE_FILE;
+	return NULL;
+}
+
+static int wb_read_valid_snapshot(const char *path, wb_snapshot *out) {
+	if (!path || !*path) return -1;
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	size_t nread = fread(out, sizeof(*out), 1, f);
+	fclose(f);
+	if (nread != 1 || out->magic != WB_SNAP_MAGIC || out->version != WB_SNAP_VERSION || out->m10_count > WB_M10_SLOTS ||
+	    out->m10_head >= WB_M10_SLOTS || out->h24_count > WB_H24_SLOTS || out->h24_head >= WB_H24_SLOTS ||
+	    out->d7_count > WB_D7_SLOTS || out->d7_head >= WB_D7_SLOTS || out->h24_accum_n >= WB_H24_ACCUM_TICKS ||
+	    out->d7_accum_n >= WB_D7_ACCUM_BUCKETS) {
+		return -1;
+	}
+	return 0;
+}
+
 static void wb_snapshot_save(wb_state *st) {
 	if (!st->state_file[0]) return;
 
@@ -682,10 +704,10 @@ static void wb_snapshot_save(wb_state *st) {
 
 	if (wb_write_snapshot_file(st->state_file, snap) != 0) {
 		int saved_err = errno;
-		if ((saved_err == EACCES || saved_err == ENOENT || saved_err == EROFS) &&
-		    strcmp(st->state_file, WB_DEFAULT_STATE_FILE) == 0) {
-			if (wb_write_snapshot_file(WB_FALLBACK_STATE_FILE, snap) == 0) {
-				snprintf(st->state_file, sizeof(st->state_file), "%s", WB_FALLBACK_STATE_FILE);
+		const char *fb = wb_fallback_state_path(st);
+		if ((saved_err == EACCES || saved_err == ENOENT || saved_err == EROFS) && fb) {
+			if (wb_write_snapshot_file(fb, snap) == 0) {
+				snprintf(st->state_file, sizeof(st->state_file), "%s", fb);
 			}
 		}
 	}
@@ -694,23 +716,24 @@ static void wb_snapshot_save(wb_state *st) {
 
 static void wb_snapshot_load(wb_state *st) {
 	if (!st->state_file[0]) return;
-	FILE *f = fopen(st->state_file, "rb");
-	if (!f && strcmp(st->state_file, WB_DEFAULT_STATE_FILE) == 0) {
-		f = fopen(WB_FALLBACK_STATE_FILE, "rb");
-	}
-	if (!f) return;
-
 	wb_snapshot *snap = calloc(1, sizeof(*snap));
-	if (!snap) {
-		fclose(f);
+	wb_snapshot *cand = calloc(1, sizeof(*cand));
+	if (!snap || !cand) {
+		free(snap);
+		free(cand);
 		return;
 	}
-	size_t nread = fread(snap, sizeof(*snap), 1, f);
-	fclose(f);
-	if (nread != 1 || snap->magic != WB_SNAP_MAGIC || snap->version != WB_SNAP_VERSION ||
-	    snap->m10_count > WB_M10_SLOTS || snap->m10_head >= WB_M10_SLOTS || snap->h24_count > WB_H24_SLOTS ||
-	    snap->h24_head >= WB_H24_SLOTS || snap->d7_count > WB_D7_SLOTS || snap->d7_head >= WB_D7_SLOTS ||
-	    snap->h24_accum_n >= WB_H24_ACCUM_TICKS || snap->d7_accum_n >= WB_D7_ACCUM_BUCKETS) {
+
+	int have_best = (wb_read_valid_snapshot(st->state_file, snap) == 0);
+	const char *fb = wb_fallback_state_path(st);
+	if (fb && strcmp(fb, st->state_file) != 0 && wb_read_valid_snapshot(fb, cand) == 0) {
+		if (!have_best || cand->saved_ms >= snap->saved_ms) {
+			memcpy(snap, cand, sizeof(*snap));
+			have_best = 1;
+		}
+	}
+	free(cand);
+	if (!have_best) {
 		free(snap);
 		return;
 	}
@@ -1037,27 +1060,39 @@ static void wb_buf_append_ring_block(wb_buf *b, const char *site_esc, int64_t st
 	int64_t block_t0 = count > 0 ? t0_ms : (now_ms / step_ms) * step_ms;
 	wb_buf_appendf(b, "{\"step\":%lld,\"t0\":%lld,\"sites\":{\"%s\":[", (long long)step_ms, (long long)block_t0,
 	               site_esc);
-	if (count == 0) {
-		wb_buf_appendf(b, "0");
-	} else {
-		for (uint32_t i = 0; i < count; i++) {
-			wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)site_vals[i]);
-		}
+	for (uint32_t i = 0; i < count; i++) {
+		wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)site_vals[i]);
 	}
 	wb_buf_appendf(b, "]},\"domains\":{");
 	for (int d = 0; d < HW_WBDOM_COUNT; d++) {
 		wb_buf_appendf(b, "%s\"%s\":[", d ? "," : "", WB_DOM_KEYS[d]);
-		if (count == 0) {
-			wb_buf_appendf(b, "0");
-		} else {
-			const uint64_t *dv = dom_flat + (size_t)d * dom_stride;
-			for (uint32_t i = 0; i < count; i++) {
-				wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)dv[i]);
-			}
+		const uint64_t *dv = dom_flat + (size_t)d * dom_stride;
+		for (uint32_t i = 0; i < count; i++) {
+			wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)dv[i]);
 		}
 		wb_buf_appendf(b, "]");
 	}
 	wb_buf_appendf(b, "}}");
+}
+
+static void wb_append_partial_to_copy(uint64_t *site_copy, uint64_t *dom_flat, size_t dom_stride, uint32_t cap,
+                                      int64_t step_ms, int64_t *t0_ms, uint32_t *count, uint64_t partial_site,
+                                      const uint64_t partial_dom[HW_WBDOM_COUNT], int64_t now_ms) {
+	if (*count == 0) *t0_ms = (now_ms / step_ms) * step_ms;
+	if (*count >= cap) {
+		memmove(site_copy, site_copy + 1, (cap - 1) * sizeof(uint64_t));
+		for (int d = 0; d < HW_WBDOM_COUNT; d++) {
+			uint64_t *dv = dom_flat + (size_t)d * dom_stride;
+			memmove(dv, dv + 1, (cap - 1) * sizeof(uint64_t));
+		}
+		*t0_ms += step_ms;
+		*count = cap - 1;
+	}
+	site_copy[*count] = partial_site;
+	for (int d = 0; d < HW_WBDOM_COUNT; d++) {
+		(dom_flat + (size_t)d * dom_stride)[*count] = partial_dom[d];
+	}
+	(*count)++;
 }
 
 // ---------------------------------------------------------------------------------- Server hooks
@@ -1408,9 +1443,44 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			wb_copy_ring(st->h24_dom_bps[d], WB_H24_SLOTS, st->h24_head, h24_n, h24_dom_copy[d]);
 			wb_copy_ring(st->d7_dom_bps[d], WB_D7_SLOTS, st->d7_head, d7_n, d7_dom_copy[d]);
 		}
+		uint64_t h24_accum_sum = st->h24_accum_sum;
+		uint32_t h24_accum_n = st->h24_accum_n;
+		uint64_t h24_dom_accum[HW_WBDOM_COUNT];
+		memcpy(h24_dom_accum, st->h24_dom_accum_sum, sizeof(h24_dom_accum));
+		uint64_t d7_accum_sum = st->d7_accum_sum;
+		uint32_t d7_accum_n = st->d7_accum_n;
+		uint64_t d7_dom_accum[HW_WBDOM_COUNT];
+		memcpy(d7_dom_accum, st->d7_dom_accum_sum, sizeof(d7_dom_accum));
 		pthread_mutex_unlock(&st->stats_mu);
 
 		int64_t now_ms = wb_now_sec(st) * 1000LL;
+		if (h24_accum_n > 0) {
+			uint64_t h24_part_site = h24_accum_sum / h24_accum_n;
+			uint64_t h24_part_dom[HW_WBDOM_COUNT];
+			for (int d = 0; d < HW_WBDOM_COUNT; d++) h24_part_dom[d] = h24_dom_accum[d] / h24_accum_n;
+			wb_append_partial_to_copy(h24_copy, &h24_dom_copy[0][0], WB_H24_SLOTS, WB_H24_SLOTS, WB_H24_STEP_MS,
+			                          &h24_t0, &h24_n, h24_part_site, h24_part_dom, now_ms);
+		}
+		if (d7_accum_n > 0 || h24_accum_n > 0) {
+			uint64_t cur_5m_site = h24_accum_n > 0 ? (h24_accum_sum / h24_accum_n) : 0;
+			uint64_t d7_part_site = 0;
+			uint64_t d7_part_dom[HW_WBDOM_COUNT];
+			if (d7_accum_n > 0) {
+				uint32_t denom = d7_accum_n + (h24_accum_n > 0 ? 1u : 0u);
+				d7_part_site = (d7_accum_sum + cur_5m_site) / denom;
+				for (int d = 0; d < HW_WBDOM_COUNT; d++) {
+					uint64_t cur_5m_dom = h24_accum_n > 0 ? (h24_dom_accum[d] / h24_accum_n) : 0;
+					d7_part_dom[d] = (d7_dom_accum[d] + cur_5m_dom) / denom;
+				}
+			} else {
+				d7_part_site = cur_5m_site;
+				for (int d = 0; d < HW_WBDOM_COUNT; d++) {
+					d7_part_dom[d] = h24_dom_accum[d] / h24_accum_n;
+				}
+			}
+			wb_append_partial_to_copy(d7_copy, &d7_dom_copy[0][0], WB_D7_SLOTS, WB_D7_SLOTS, WB_D7_STEP_MS, &d7_t0,
+			                          &d7_n, d7_part_site, d7_part_dom, now_ms);
+		}
 		char site_esc[128];
 		json_escape(st->site, site_esc, sizeof(site_esc));
 
