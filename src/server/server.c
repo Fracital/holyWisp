@@ -1724,8 +1724,8 @@ static void server_reload_tick(hw_server *s) {
 					if (hw_app_registry_reload_all(s->sites_cur->sites[i].apps, aerr, sizeof(aerr)) == 0) {
 						reloaded++;
 					} else {
-						HW_ERROR("reload", "app registry reload failed for site '%s': %s",
-						         s->sites_cur->sites[i].name, aerr[0] ? aerr : "unknown error");
+						HW_ERROR("reload", "app registry reload failed for site '%s': %s", s->sites_cur->sites[i].name,
+						         aerr[0] ? aerr : "unknown error");
 						failed++;
 					}
 				}
