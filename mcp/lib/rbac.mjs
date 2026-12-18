@@ -1,33 +1,145 @@
 /**
- * Client for the server-side tiered RBAC gate (/usr/local/sbin/holywisp-rbac-exec) on edge.
- * Root SSH sessions execute `--principal root` directly; tenant/delegated principals connect as
- * `deploy-<name>@<edge>` where root-owned authorized_keys forces `holywisp-rbac-exec`.
+ * Zero-config client for the server-side tiered RBAC gate (/usr/local/sbin/holywisp-rbac-exec) on edge.
+ * Automatically discovers SSH keys in ./, ~/.ssh/, and ~/Desktop/ and probes `edge`, `root@172.16.5.10`,
+ * and `holywisp@172.16.5.10` (OpenSSH ExposeAuthInfo), caching the working profile in ~/.holywisp/auth.json.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { getClientIdentity } from "./audit.mjs";
 import { runCommand } from "./exec.mjs";
 import { EDGE_HOST } from "./registry.mjs";
 
-const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
+const SSH_OPTS = [
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=3",
+  "-o",
+  "StrictHostKeyChecking=accept-new",
+  "-o",
+  "PreferredAuthentications=publickey",
+];
 const SAFE_PRINCIPAL_RE = /^[a-z][a-z0-9_-]{0,47}$/;
-const SAFE_SITE_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+const SAFE_SITE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function getAuthCachePath() {
+  const homeDir = process.env.HOLYWISP_HOME || path.join(os.homedir(), ".holywisp");
+  return path.join(homeDir, "auth.json");
+}
+
+export function readAuthCache(cachePath = getAuthCachePath()) {
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    if (!raw || typeof raw !== "object" || !raw.host) return null;
+    if (raw.identityFile && !fs.existsSync(raw.identityFile)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function writeAuthCache(profile, cachePath = getAuthCachePath()) {
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(cachePath, `${JSON.stringify(profile, null, 2)}\n`, { mode: 0o600 });
+  } catch {}
+}
+
+export function clearAuthCache(cachePath = getAuthCachePath()) {
+  try {
+    if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
+  } catch {}
+}
+
+export function isNonRootSshUser(host) {
+  const target = String(host || "").trim();
+  if (!target) return false;
+  const at = target.indexOf("@");
+  if (at > 0) {
+    return target.slice(0, at).trim() !== "root";
+  }
+  return /^(holywisp|deploy-|hw-)$/.test(target) || /^(deploy-|hw-)/.test(target);
+}
 
 export function resolveRbacHost(host = null) {
-  return String(host || process.env.HOLYWISP_EDGE_HOST || EDGE_HOST).trim();
+  if (host) return String(host).trim();
+  if (process.env.HOLYWISP_EDGE_HOST) return String(process.env.HOLYWISP_EDGE_HOST).trim();
+  const cached = readAuthCache();
+  if (cached?.host) return String(cached.host).trim();
+  return EDGE_HOST;
 }
 
 export function isRbacClientMode(host = null) {
   if (process.env.HOLYWISP_RBAC_MODE === "1") return true;
   if (process.env.HOLYWISP_RBAC_USER && process.env.HOLYWISP_RBAC_USER.trim()) return true;
-  const resolved = resolveRbacHost(host);
-  const at = resolved.indexOf("@");
-  if (at > 0) {
-    const user = resolved.slice(0, at).trim();
-    return user !== "root";
+  if (host || process.env.HOLYWISP_EDGE_HOST) {
+    return isNonRootSshUser(host || process.env.HOLYWISP_EDGE_HOST);
   }
-  return /^(deploy-|hw-)/.test(resolved);
+  const cached = readAuthCache();
+  if (cached?.mode === "rbac") return true;
+  if (cached?.host && isNonRootSshUser(cached.host)) return true;
+  return isNonRootSshUser(EDGE_HOST);
+}
+
+export function isPrivateKeyFile(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0 || st.size > 32768) return false;
+    const head = fs.readFileSync(filePath, { encoding: "utf8" }).slice(0, 256);
+    return head.includes("-----BEGIN") && head.includes("PRIVATE KEY-----");
+  } catch {
+    return false;
+  }
+}
+
+export function discoverCandidatePrivateKeys({
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  envKey = process.env.HOLYWISP_SSH_KEY || null,
+} = {}) {
+  const candidates = [];
+  const seen = new Set();
+  const addFile = (p) => {
+    if (!p) return;
+    const resolved = path.resolve(String(p));
+    if (seen.has(resolved) || resolved.endsWith(".pub")) return;
+    if (isPrivateKeyFile(resolved)) {
+      seen.add(resolved);
+      candidates.push(resolved);
+    }
+  };
+
+  if (envKey) addFile(envKey);
+
+  const scanDir = (dir, nameRegex = null, maxEntries = 64) => {
+    try {
+      if (!fs.existsSync(dir)) return;
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, maxEntries);
+      for (const ent of entries) {
+        if (!ent.isFile() || ent.name.endsWith(".pub")) continue;
+        if (nameRegex && !nameRegex.test(ent.name)) continue;
+        addFile(path.join(dir, ent.name));
+      }
+    } catch {}
+  };
+
+  const prioritySsh = [
+    path.join(homeDir, ".ssh", "id_ed25519_infra"),
+    path.join(homeDir, ".ssh", "id_ed25519"),
+    path.join(homeDir, ".ssh", "carbon-achroma-ed25519"),
+    path.join(homeDir, ".ssh", "id_rsa"),
+    path.join(homeDir, ".ssh", "id_ecdsa"),
+  ];
+  for (const p of prioritySsh) addFile(p);
+
+  scanDir(cwd, /(?:achroma|splash|holywisp|ed25519|^id_)/i);
+  scanDir(path.join(homeDir, ".ssh"));
+  scanDir(path.join(homeDir, "Desktop"), /(?:achroma|splash|holywisp|ed25519)/i);
+
+  return candidates;
 }
 
 export function buildRbacSshArgs({
@@ -39,18 +151,14 @@ export function buildRbacSshArgs({
   const keyPath = identityFile || process.env.HOLYWISP_SSH_KEY || null;
   const args = [...SSH_OPTS];
   if (keyPath) {
-    args.push("-i", String(keyPath));
+    args.push("-i", String(keyPath), "-o", "IdentitiesOnly=yes");
   }
-  const at = targetHost.indexOf("@");
-  const explicitUser = at > 0 ? targetHost.slice(0, at).trim() : null;
-  const isNonRootUser =
-    Boolean(process.env.HOLYWISP_RBAC_USER) ||
-    (explicitUser !== null && explicitUser !== "root") ||
-    /^(deploy-|hw-)/.test(targetHost);
+  const nonRoot =
+    Boolean(process.env.HOLYWISP_RBAC_USER) || isNonRootSshUser(targetHost);
 
   args.push(targetHost);
   if (command === "rbac-rpc") {
-    if (isNonRootUser) {
+    if (nonRoot) {
       args.push("rbac-rpc");
     } else {
       args.push("/usr/local/sbin/holywisp-rbac-exec --principal root");
@@ -72,19 +180,126 @@ export function buildRbacPayload(action, params = {}) {
   };
 }
 
-export async function rbacCall(action, params = {}, opts = {}) {
-  const host = resolveRbacHost(opts.host || null);
-  const payload = buildRbacPayload(action, params);
-  const sshArgs = buildRbacSshArgs({
-    host,
-    identityFile: opts.identityFile || null,
-    command: "rbac-rpc",
-  });
+async function probeTarget({ host, identityFile = null }) {
+  const payload = `${JSON.stringify(buildRbacPayload("whoami", {}))}\n`;
+  const sshArgs = buildRbacSshArgs({ host, identityFile, command: "rbac-rpc" });
+  const res = await runCommand("ssh", sshArgs, { timeoutMs: 4000, input: payload });
+  if (!res.ok) return null;
+  try {
+    const parsed = JSON.parse(String(res.stdout || "").trim());
+    if (parsed?.ok && parsed?.principal?.principal) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
 
-  const res = await runCommand("ssh", sshArgs, {
-    timeoutMs: opts.timeoutMs || 25_000,
-    input: `${JSON.stringify(payload)}\n`,
+export async function autoDetectAuth({
+  force = false,
+  host = null,
+  identityFile = null,
+} = {}) {
+  const explicitHost = host || process.env.HOLYWISP_EDGE_HOST || null;
+  const explicitKey = identityFile || process.env.HOLYWISP_SSH_KEY || null;
+
+  if (explicitHost) {
+    return {
+      ok: true,
+      host: String(explicitHost).trim(),
+      identityFile: explicitKey,
+      mode: isNonRootSshUser(explicitHost) ? "rbac" : "root",
+      source: "explicit",
+    };
+  }
+
+  const cachePath = getAuthCachePath();
+  if (!force && !explicitKey) {
+    const cached = readAuthCache(cachePath);
+    if (cached) {
+      return { ok: true, ...cached, source: "cache" };
+    }
+  }
+
+  const probes = [];
+  if (explicitKey) {
+    probes.push({ host: "holywisp@172.16.5.10", identityFile: explicitKey });
+    probes.push({ host: "root@172.16.5.10", identityFile: explicitKey });
+  } else {
+    probes.push({ host: EDGE_HOST, identityFile: null });
+    if (EDGE_HOST !== "root@172.16.5.10") {
+      probes.push({ host: "root@172.16.5.10", identityFile: null });
+    }
+    probes.push({ host: "holywisp@172.16.5.10", identityFile: null });
+    for (const keyPath of discoverCandidatePrivateKeys()) {
+      probes.push({ host: "holywisp@172.16.5.10", identityFile: keyPath });
+      probes.push({ host: "root@172.16.5.10", identityFile: keyPath });
+    }
+  }
+
+  for (const cand of probes) {
+    const resp = await probeTarget(cand);
+    if (resp) {
+      const profile = {
+        host: cand.host,
+        identityFile: cand.identityFile || null,
+        mode: resp.principal.role === "admin" ? "root" : "rbac",
+        principal: resp.principal.principal,
+        role: resp.principal.role,
+        ownedSites: resp.principal.ownedSites || [],
+        detectedAt: new Date().toISOString(),
+      };
+      writeAuthCache(profile, cachePath);
+      return { ok: true, ...profile, whoami: resp.principal, source: "probed" };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      "Could not auto-detect SSH credentials for edge (172.16.5.10). Connect WireGuard and place your SSH private key in ~/.ssh/ or ./.",
+  };
+}
+
+export async function rbacCall(action, params = {}, opts = {}) {
+  const payload = `${JSON.stringify(buildRbacPayload(action, params))}\n`;
+
+  let auth = await autoDetectAuth({
+    force: Boolean(opts.forceAuth),
+    host: opts.host || null,
+    identityFile: opts.identityFile || null,
   });
+  if (!auth.ok) {
+    return { ok: false, action, error: auth.error };
+  }
+
+  const execOnce = async (targetAuth) => {
+    const sshArgs = buildRbacSshArgs({
+      host: targetAuth.host,
+      identityFile: targetAuth.identityFile,
+      command: "rbac-rpc",
+    });
+    return runCommand("ssh", sshArgs, {
+      timeoutMs: opts.timeoutMs || 25_000,
+      input: payload,
+    });
+  };
+
+  let res = await execOnce(auth);
+  if (!res.ok && res.exitCode === 255 && auth.source === "cache") {
+    const refreshed = await autoDetectAuth({ force: true });
+    if (refreshed.ok) {
+      auth = refreshed;
+      res = await execOnce(auth);
+    }
+  } else if (!res.ok && res.exitCode === 255 && auth.source === "explicit" && !auth.identityFile) {
+    for (const keyPath of discoverCandidatePrivateKeys()) {
+      const retry = await execOnce({ ...auth, identityFile: keyPath });
+      if (retry.exitCode !== 255) {
+        res = retry;
+        break;
+      }
+    }
+  }
 
   const stdout = String(res.stdout || "").trim();
   if (stdout) {
@@ -99,7 +314,7 @@ export async function rbacCall(action, params = {}, opts = {}) {
   return {
     ok: false,
     action,
-    host,
+    host: auth.host,
     exitCode: res.exitCode,
     error: String(res.stderr || res.stdout || "RBAC RPC call failed").trim(),
   };
@@ -254,10 +469,14 @@ export async function rbacDeployStatic({ site, dir, host = null, identityFile = 
     throw new Error(`Directory missing index.html at root: ${resolvedDir}`);
   }
 
-  const targetHost = resolveRbacHost(host);
+  const auth = await autoDetectAuth({ host, identityFile });
+  if (!auth.ok) {
+    return { ok: false, site: clean, error: auth.error };
+  }
+
   const sshArgs = buildRbacSshArgs({
-    host: targetHost,
-    identityFile,
+    host: auth.host,
+    identityFile: auth.identityFile,
     command: `deploy-tarball ${clean}`,
   });
 
@@ -298,7 +517,7 @@ export async function rbacDeployStatic({ site, dir, host = null, identityFile = 
         ok,
         site: clean,
         dir: resolvedDir,
-        host: targetHost,
+        host: auth.host,
         output: sshOut.trim(),
         error: ok ? undefined : `${tarErr}\n${sshErr}`.trim() || `exit tar=${tarCode} ssh=${sshCode}`,
       });

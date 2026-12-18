@@ -24,6 +24,8 @@ import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs"
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchWispStats, listBackboneServices } from "./lib/edge.mjs";
 import {
+  autoDetectAuth,
+  clearAuthCache,
   rbacDeployStatic,
   rbacKeyAdd,
   rbacKeyRemove,
@@ -74,6 +76,7 @@ function printUsage(stream = process.stdout) {
       "  holywisp anomalies [--since EXPR] [--persist] [--json]",
       "  holywisp libs [--no-probe] [--json]",
       "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
+      "  holywisp auth [--reset] [--host H] [-i KEY] [--json]",
       "  holywisp whoami [--host H] [-i KEY] [--json]",
       "  holywisp site <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]",
       "  holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]",
@@ -438,6 +441,19 @@ function runMcp() {
   process.exit(res.status ?? 0);
 }
 
+async function runAuth() {
+  if (hasFlag("--reset")) {
+    clearAuthCache();
+  }
+  const res = await autoDetectAuth({
+    force: true,
+    host: getOpt("--host", null),
+    identityFile: getOpt("-i", getOpt("--identity", null)),
+  });
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
 async function runWhoami() {
   const host = getOpt("--host", null);
   const identityFile = getOpt("-i", getOpt("--identity", null));
@@ -599,6 +615,8 @@ if (sub === "list") {
   void runLibs();
 } else if (sub === "test") {
   void runTest();
+} else if (sub === "auth") {
+  void runAuth();
 } else if (sub === "whoami") {
   void runWhoami();
 } else if (sub === "site") {
