@@ -2,9 +2,12 @@
  * Edge & backbone deployment, systemd service control, config inspection/validation/application,
  * service logs, pm2-style backbone listing, and wisp.baby stats dashboard.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { recordEdgeAudit } from "./audit.mjs";
 import { formatFailureReport, parseDiagnostics, tailLines } from "./diagnostics.mjs";
 import { runCommand } from "./exec.mjs";
@@ -136,6 +139,172 @@ export async function probeUrls(urls = [], { retries = 6, retryDelayMs = 500 } =
     results.push(last);
   }
   return results;
+}
+
+export function probeWsUpgrade(urlStr, protocols = ["wisp-v2"], timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch (err) {
+      resolve({ url: urlStr, ok: false, status: 0, error: err.message, latencyMs: 0 });
+      return;
+    }
+    const isTls = parsed.protocol === "wss:" || parsed.protocol === "https:";
+    const port = Number(parsed.port) || (isTls ? 443 : 80);
+    const key = crypto.randomBytes(16).toString("base64");
+    const protoLine = Array.isArray(protocols) && protocols.length > 0
+      ? `Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n`
+      : "";
+    const reqHead =
+      `GET ${parsed.pathname}${parsed.search} HTTP/1.1\r\n` +
+      `Host: ${parsed.host}\r\n` +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Key: ${key}\r\n` +
+      "Sec-WebSocket-Version: 13\r\n" +
+      protoLine +
+      "\r\n";
+
+    let done = false;
+    let buf = Buffer.alloc(0);
+    const sock = isTls
+      ? tls.connect(port, parsed.hostname, { servername: parsed.hostname, ALPNProtocols: ["http/1.1"] })
+      : net.connect(port, parsed.hostname);
+
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        sock.destroy();
+      } catch {}
+      resolve({ url: urlStr, ...res, latencyMs: Date.now() - t0 });
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, status: 0, error: `WebSocket handshake timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+    timer.unref();
+
+    const connectEvt = isTls ? "secureConnect" : "connect";
+    sock.on(connectEvt, () => sock.write(reqHead));
+    sock.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf("\r\n\r\n");
+      if (idx === -1) return;
+      const head = buf.subarray(0, idx).toString("utf8");
+      const firstLine = head.split("\r\n")[0] || "";
+      const m = /^HTTP\/\d+\.\d+\s+(\d+)/.exec(firstLine);
+      const status = m ? Number(m[1]) : 0;
+      const protoMatch = /^Sec-WebSocket-Protocol:\s*(.+)$/im.exec(head);
+      finish({
+        ok: status === 101,
+        status,
+        protocol: protoMatch ? protoMatch[1].trim() : null,
+        error: status === 101 ? undefined : `Unexpected status '${firstLine}'`,
+      });
+    });
+    sock.on("error", (err) => finish({ ok: false, status: 0, error: err.message }));
+    sock.on("close", () => finish({ ok: false, status: 0, error: "Connection closed before 101 headers" }));
+  });
+}
+
+async function fetchProfileJson(url, timeoutMs) {
+  const t0 = Date.now();
+  try {
+    const resp = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    if (!resp.ok) {
+      return { url, ok: false, status: resp.status, error: `HTTP ${resp.status}`, latencyMs: Date.now() - t0 };
+    }
+    const text = await resp.text();
+    const data = JSON.parse(text);
+    return { url, ok: true, status: resp.status, bytes: text.length, data, latencyMs: Date.now() - t0 };
+  } catch (err) {
+    return { url, ok: false, status: 0, error: err?.message || String(err), latencyMs: Date.now() - t0 };
+  }
+}
+
+async function fetchProfileAsset(url, timeoutMs) {
+  const t0 = Date.now();
+  try {
+    const resp = await fetch(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    if (!resp.ok) {
+      return { url, ok: false, status: resp.status, error: `HTTP ${resp.status}`, latencyMs: Date.now() - t0 };
+    }
+    const lenHdr = resp.headers.get("content-length");
+    const bytes = lenHdr !== null ? Number(lenHdr) : null;
+    if (bytes !== null && (!Number.isFinite(bytes) || bytes <= 0)) {
+      return { url, ok: false, status: resp.status, bytes, error: "Empty asset (Content-Length <= 0)", latencyMs: Date.now() - t0 };
+    }
+    return { url, ok: true, status: resp.status, bytes, latencyMs: Date.now() - t0 };
+  } catch (err) {
+    return { url, ok: false, status: 0, error: err?.message || String(err), latencyMs: Date.now() - t0 };
+  }
+}
+
+async function checkDocIsolationHeaders(url, timeoutMs) {
+  const t0 = Date.now();
+  try {
+    const resp = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    await resp.arrayBuffer();
+    const coop = (resp.headers.get("cross-origin-opener-policy") || "").toLowerCase();
+    const coep = (resp.headers.get("cross-origin-embedder-policy") || "").toLowerCase();
+    const problems = [];
+    if (!resp.ok) problems.push(`HTTP ${resp.status}`);
+    if (coop !== "same-origin") problems.push(`COOP='${coop || "missing"}' (expected same-origin)`);
+    if (coep !== "credentialless") problems.push(`COEP='${coep || "missing"}' (expected credentialless)`);
+    return {
+      url,
+      ok: problems.length === 0,
+      status: resp.status,
+      coop,
+      coep,
+      error: problems.length ? problems.join("; ") : undefined,
+      latencyMs: Date.now() - t0,
+    };
+  } catch (err) {
+    return { url, ok: false, status: 0, error: err?.message || String(err), latencyMs: Date.now() - t0 };
+  }
+}
+
+export async function verifyDeployProfile(profile, { baseUrl = "https://vibeos.fracit.al", timeoutMs = 6000 } = {}) {
+  if (!profile) return { ok: true, profile: null, checks: [] };
+  const origin = String(baseUrl).replace(/\/+$/, "");
+  const wsOrigin = origin.replace(/^http/i, "ws");
+  const checks = [];
+
+  if (profile === "vibeos") {
+    checks.push(await checkDocIsolationHeaders(`${origin}/`, timeoutMs));
+    checks.push(await fetchProfileJson(`${origin}/vibebox/manifest.json`, timeoutMs));
+    checks.push(await fetchProfileAsset(`${origin}/vibedos-wasm/vibe-core.wasm`, timeoutMs));
+    const sess = await fetchProfileJson(`${origin}/native/session.json`, timeoutMs);
+    checks.push(sess);
+    if (sess.ok && typeof sess.data?.base === "string" && sess.data.base.startsWith("/")) {
+      const catPath = `${sess.data.base.replace(/\/+$/, "")}/apps-catalog.json`;
+      checks.push(await fetchProfileJson(`${origin}${catPath}`, timeoutMs));
+    }
+    checks.push(await probeWsUpgrade(`${wsOrigin}/wisp/`, ["wisp-v2"], timeoutMs));
+  } else if (profile === "vibeos-wasm") {
+    checks.push(await checkDocIsolationHeaders(`${origin}/`, timeoutMs));
+    checks.push(await fetchProfileAsset(`${origin}/vibedos-wasm/vibe-core.wasm`, timeoutMs));
+  } else if (profile === "vibeos-cli") {
+    const sess = await fetchProfileJson(`${origin}/native/session.json`, timeoutMs);
+    checks.push(sess);
+    if (sess.ok && typeof sess.data?.base === "string" && sess.data.base.startsWith("/")) {
+      const catPath = `${sess.data.base.replace(/\/+$/, "")}/apps-catalog.json`;
+      checks.push(await fetchProfileJson(`${origin}${catPath}`, timeoutMs));
+    }
+  } else if (profile === "vibeos-snapshots") {
+    checks.push(await fetchProfileJson(`${origin}/vibedos-states/manifest.json`, timeoutMs));
+  }
+
+  return {
+    ok: checks.every((c) => c.ok),
+    profile,
+    checks,
+  };
 }
 
 function formatBytes(bytes) {
@@ -1596,7 +1765,7 @@ export async function edgeReload({ action = "reload", validateFirst = true } = {
   });
 }
 
-export async function runProjectBuild({ project, repoPath, mode, progressCb = null }) {
+export async function runProjectBuild({ project, repoPath, mode, offloadHost = null, progressCb = null }) {
   const proj = resolveProject(project || repoPath);
   const root = repoPath ? path.resolve(repoPath) : proj?.repo;
   if (!proj && !root) {
@@ -1614,7 +1783,7 @@ export async function runProjectBuild({ project, repoPath, mode, progressCb = nu
     const stepResults = [];
     let parsedWarnings = 0;
     for (const subMode of spec.steps) {
-      const subRes = await runProjectBuild({ project: proj.name, repoPath: root, mode: subMode, progressCb });
+      const subRes = await runProjectBuild({ project: proj.name, repoPath: root, mode: subMode, offloadHost, progressCb });
       if (!subRes.ok) {
         return { ...subRes, mode: `${buildMode}:${subMode}`, completedSteps: stepResults };
       }
@@ -1634,6 +1803,98 @@ export async function runProjectBuild({ project, repoPath, mode, progressCb = nu
   }
   const cwd = spec.cwdSubdir ? path.join(root, spec.cwdSubdir) : root;
   const [cmd, ...args] = spec.cmd;
+
+  if (offloadHost) {
+    if (!SAFE_SITE_RE.test(String(offloadHost))) {
+      throw new Error(`Unsafe offloadHost '${offloadHost}'`);
+    }
+    const t0 = Date.now();
+    const remoteBase = `hw-offload/${proj?.name || path.basename(root)}`;
+    const remoteCwd = spec.cwdSubdir ? `${remoteBase}/${spec.cwdSubdir}` : remoteBase;
+    await sshRun(offloadHost, `mkdir -p ${shQuote(remoteBase)}`, 10_000);
+    const pushSync = await runCommand(
+      "rsync",
+      [
+        "-a",
+        "--delete",
+        "--no-compress",
+        "--exclude", ".git",
+        "--exclude", "target",
+        "--exclude", "dist",
+        "--exclude", "dist-lite",
+        "--exclude", "node_modules",
+        `${root}/`,
+        `${offloadHost}:${remoteBase}/`,
+      ],
+      { timeoutMs: 120_000 },
+    );
+    if (!pushSync.ok) {
+      return formatFailureReport({
+        stage: "offload-push",
+        command: `rsync -> ${offloadHost}:${remoteBase}`,
+        exitCode: pushSync.exitCode,
+        durationMs: pushSync.durationMs,
+        stdout: pushSync.stdout,
+        stderr: pushSync.stderr,
+      });
+    }
+    const quotedCmd = [cmd, ...args].map((a) => shQuote(a)).join(" ");
+    const remoteScript = [
+      "set -euo pipefail",
+      'export PATH="$HOME/.cargo/bin:/usr/local/bin:$PATH"',
+      "export CARGO_BUILD_JOBS=14",
+      'export NODE_OPTIONS="--max-old-space-size=8192"',
+      `cd "$HOME/${remoteCwd}"`,
+      'if [ -f package.json ]; then LOCK_HASH=$(sha256sum package-lock.json 2>/dev/null | cut -d" " -f1 || echo none); CUR_HASH=$(cat node_modules/.hw-lock-hash 2>/dev/null || echo ""); if [ ! -d node_modules ] || [ "$LOCK_HASH" != "$CUR_HASH" ]; then npm ci --prefer-offline || npm install; mkdir -p node_modules && printf "%s" "$LOCK_HASH" > node_modules/.hw-lock-hash; fi; fi',
+      quotedCmd,
+    ].join("\n");
+    const remRes = await sshRun(offloadHost, remoteScript, 600_000, {
+      onLine: progressCb ? (line, stream) => progressCb(line, stream) : null,
+    });
+    if (!remRes.ok) {
+      return formatFailureReport({
+        stage: "build",
+        command: `[${offloadHost}] ${cmd} ${args.join(" ")}`,
+        exitCode: remRes.exitCode,
+        signal: remRes.signal,
+        durationMs: remRes.durationMs,
+        stdout: remRes.stdout,
+        stderr: remRes.stderr,
+      });
+    }
+    if (spec.artifact) {
+      const localArt = path.join(root, spec.artifact);
+      fs.mkdirSync(path.dirname(localArt), { recursive: true });
+      const pullArgs = fs.existsSync(localArt) && !fs.statSync(localArt).isDirectory()
+        ? ["-a", "--no-compress", `${offloadHost}:${remoteBase}/${spec.artifact}`, localArt]
+        : ["-a", "--delete", "--no-compress", `${offloadHost}:${remoteBase}/${spec.artifact}/`, `${localArt}/`];
+      if (pullArgs[pullArgs.length - 1].endsWith("/")) {
+        fs.mkdirSync(localArt, { recursive: true });
+      }
+      const pullRes = await runCommand("rsync", pullArgs, { timeoutMs: 120_000 });
+      if (!pullRes.ok) {
+        return formatFailureReport({
+          stage: "offload-pull",
+          command: ["rsync", ...pullArgs],
+          exitCode: pullRes.exitCode,
+          durationMs: pullRes.durationMs,
+          stdout: pullRes.stdout,
+          stderr: pullRes.stderr,
+        });
+      }
+    }
+    return {
+      ok: true,
+      project: proj.name,
+      mode: buildMode,
+      offloadHost,
+      cwd,
+      artifact: path.join(root, spec.artifact),
+      durationMs: Date.now() - t0,
+      parsedWarnings: parseDiagnostics(`${remRes.stdout}\n${remRes.stderr}`).warningCount,
+      stdoutTail: tailLines(remRes.stdout, 15),
+    };
+  }
   const res = await runCommand(cmd, args, {
     cwd,
     timeoutMs: 600_000,
@@ -1772,6 +2033,160 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
     };
   }
 
+  if (stepSpec.kind === "rsync-release") {
+    const localDir = path.join(sourceRoot, stepSpec.localDir);
+    if (!fs.existsSync(localDir)) {
+      return {
+        ok: false,
+        stage: "backup-and-sync",
+        category: "deploy",
+        summary: `Missing dist directory: ${localDir}. Run hw_build or pass build=true.`,
+      };
+    }
+    if (!dryRun && stepSpec.optionalPreScript) {
+      const preScriptPath = path.join(sourceRoot, stepSpec.optionalPreScript);
+      if (fs.existsSync(preScriptPath)) {
+        const preRes = await runCommand("node", [preScriptPath, "--dir", localDir], { cwd: sourceRoot, timeoutMs: 120_000 });
+        if (!preRes.ok) {
+          return formatFailureReport({
+            stage: "precompress",
+            command: ["node", preScriptPath, "--dir", localDir],
+            exitCode: preRes.exitCode,
+            durationMs: preRes.durationMs,
+            stdout: preRes.stdout,
+            stderr: preRes.stderr,
+            category: "deploy",
+          });
+        }
+      }
+    }
+    if (dryRun) {
+      const args = [...RSYNC_OPTS, "--dry-run", "--itemize-changes", `${localDir}/`, `${stepSpec.host}:${stepSpec.releaseBase}/current/`];
+      const syncRes = await runCommand("rsync", args, { timeoutMs: 120_000 });
+      if (!syncRes.ok) {
+        return formatFailureReport({
+          stage: "rsync-release-dry-run",
+          command: ["rsync", ...args],
+          exitCode: syncRes.exitCode,
+          durationMs: syncRes.durationMs,
+          stdout: syncRes.stdout,
+          stderr: syncRes.stderr,
+          category: "deploy",
+        });
+      }
+      return {
+        ok: true,
+        kind: "rsync-release",
+        dryRun: true,
+        localDir,
+        releaseBase: `${stepSpec.host}:${stepSpec.releaseBase}`,
+        keepReleases: stepSpec.keepReleases || 3,
+        reloaded: false,
+        changesPreview: tailLines(syncRes.stdout, 30),
+      };
+    }
+
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const releaseBase = stepSpec.releaseBase;
+    const releaseDir = `${releaseBase}/releases/${ts}`;
+    const keep = Math.max(2, Number(stepSpec.keepReleases || 3));
+    const prepScript = [
+      "set -euo pipefail",
+      `BASE=${shQuote(releaseBase)}`,
+      `TS=${shQuote(ts)}`,
+      'mkdir -p "$BASE/releases"',
+      'if [ -d "$BASE/current" ] && [ ! -L "$BASE/current" ]; then',
+      '  PRE_TS="pre-${TS}"',
+      '  mv "$BASE/current" "$BASE/releases/$PRE_TS"',
+      '  ln -sfn "releases/$PRE_TS" "$BASE/current"',
+      "fi",
+      'mkdir -p "$BASE/releases/$TS"',
+      'if [ -L "$BASE/current" ]; then readlink -f "$BASE/current"; fi',
+    ].join("\n");
+    const prepRes = await sshRun(stepSpec.host, prepScript, 15_000);
+    if (!prepRes.ok) {
+      return formatFailureReport({
+        stage: "release-prep",
+        command: `prepare ${releaseDir}`,
+        exitCode: prepRes.exitCode,
+        durationMs: prepRes.durationMs,
+        stdout: prepRes.stdout,
+        stderr: prepRes.stderr,
+        category: "deploy",
+      });
+    }
+    const prevTarget = prepRes.stdout.trim().split(/\r?\n/).pop() || "";
+    const rsyncArgs = [
+      ...RSYNC_OPTS,
+      "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r",
+      ...(prevTarget ? [`--link-dest=${prevTarget}`] : []),
+      `${localDir}/`,
+      `${stepSpec.host}:${releaseDir}/`,
+    ];
+    const syncRes = await runCommand("rsync", rsyncArgs, { timeoutMs: 180_000 });
+    if (!syncRes.ok) {
+      await sshRun(stepSpec.host, `rm -rf ${shQuote(releaseDir)}`, 10_000);
+      return formatFailureReport({
+        stage: "rsync-release",
+        command: ["rsync", ...rsyncArgs],
+        exitCode: syncRes.exitCode,
+        durationMs: syncRes.durationMs,
+        stdout: syncRes.stdout,
+        stderr: syncRes.stderr,
+        category: "deploy",
+      });
+    }
+
+    const swapScript = [
+      "set -euo pipefail",
+      `BASE=${shQuote(releaseBase)}`,
+      `TS=${shQuote(ts)}`,
+      `KEEP=${keep}`,
+      'PREV_REL=""',
+      'if [ -L "$BASE/current" ]; then PREV_REL=$(basename "$(readlink -f "$BASE/current")"); printf "%s" "$PREV_REL" > "$BASE/.prev_release"; fi',
+      'ln -sfn "releases/$TS" "$BASE/current.new"',
+      'mv -Tf "$BASE/current.new" "$BASE/current"',
+      'CUR_REL=$(basename "$(readlink -f "$BASE/current")")',
+      'if [ -d "$BASE/releases" ]; then',
+      '  COUNT=0',
+      '  for d in $(ls -1dt "$BASE/releases"/* 2>/dev/null || true); do',
+      '    b=$(basename "$d")',
+      '    if [ "$b" = "$CUR_REL" ] || [ "$b" = "$PREV_REL" ]; then COUNT=$((COUNT + 1)); continue; fi',
+      '    COUNT=$((COUNT + 1))',
+      '    if [ "$COUNT" -gt "$KEEP" ]; then rm -rf -- "$d"; fi',
+      "  done",
+      "fi",
+      ...(stepSpec.reloadUnit
+        ? [
+            `systemctl kill -s ${stepSpec.reloadSignal || "HUP"} ${shQuote(stepSpec.reloadUnit)}`,
+            `systemctl is-active --quiet ${shQuote(stepSpec.reloadUnit)}`,
+          ]
+        : []),
+    ].join("\n");
+    const swapRes = await sshRun(stepSpec.host, swapScript, 20_000);
+    if (!swapRes.ok) {
+      return formatFailureReport({
+        stage: "release-swap",
+        command: `swap ${releaseBase}/current -> releases/${ts}`,
+        exitCode: swapRes.exitCode,
+        durationMs: swapRes.durationMs,
+        stdout: swapRes.stdout,
+        stderr: swapRes.stderr,
+        category: "deploy",
+      });
+    }
+    return {
+      ok: true,
+      kind: "rsync-release",
+      dryRun: false,
+      localDir,
+      releaseId: ts,
+      remoteDir: `${stepSpec.host}:${releaseBase}/current`,
+      releaseDir: `${stepSpec.host}:${releaseDir}`,
+      reloaded: Boolean(stepSpec.reloadUnit),
+    };
+  }
+
   if (stepSpec.kind === "rsync" || stepSpec.kind === "rsync-domain" || stepSpec.kind === "holt-web") {
     let localRel = stepSpec.localDir;
     let remoteDir = stepSpec.remoteDir;
@@ -1790,6 +2205,24 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         category: "deploy",
         summary: `Missing dist directory: ${localDir}. Run hw_build or pass build=true.`,
       };
+    }
+
+    if (!dryRun && stepSpec.optionalPreScript) {
+      const preScriptPath = path.join(sourceRoot, stepSpec.optionalPreScript);
+      if (fs.existsSync(preScriptPath)) {
+        const preRes = await runCommand("node", [preScriptPath, "--dir", localDir], { cwd: sourceRoot, timeoutMs: 120_000 });
+        if (!preRes.ok) {
+          return formatFailureReport({
+            stage: "precompress",
+            command: ["node", preScriptPath, "--dir", localDir],
+            exitCode: preRes.exitCode,
+            durationMs: preRes.durationMs,
+            stdout: preRes.stdout,
+            stderr: preRes.stderr,
+            category: "deploy",
+          });
+        }
+      }
     }
 
     if (stepSpec.mkdir && !dryRun) {
@@ -1928,8 +2361,54 @@ export async function rollbackTarget({ target, mode }) {
       spec = proj.deploy.modes[binStep];
     }
   }
-  if (!spec || spec.kind !== "remote-binary") {
-    throw new Error(`Rollback via .prev is supported for binary/.so targets (e.g. holywisp, powermouse/so, kewl/so, holt/so, fg/so).`);
+  if (!spec || (spec.kind !== "remote-binary" && spec.kind !== "rsync-release")) {
+    throw new Error(`Rollback is supported for remote-binary and rsync-release targets (e.g. holywisp, powermouse/so, vibeos/web).`);
+  }
+  if (spec.kind === "rsync-release") {
+    const cmd = [
+      "set -euo pipefail",
+      `BASE=${shQuote(spec.releaseBase)}`,
+      'test -f "$BASE/.prev_release"',
+      'PREV_REL=$(cat "$BASE/.prev_release")',
+      'test -n "$PREV_REL" && test -d "$BASE/releases/$PREV_REL"',
+      'if [ -L "$BASE/current" ]; then basename "$(readlink -f "$BASE/current")" > "$BASE/.prev_release.next"; fi',
+      'ln -sfn "releases/$PREV_REL" "$BASE/current.new"',
+      'mv -Tf "$BASE/current.new" "$BASE/current"',
+      'if [ -f "$BASE/.prev_release.next" ]; then mv "$BASE/.prev_release.next" "$BASE/.prev_release"; fi',
+      ...(spec.reloadUnit
+        ? [
+            `systemctl kill -s ${spec.reloadSignal || "HUP"} ${shQuote(spec.reloadUnit)}`,
+            `systemctl is-active --quiet ${shQuote(spec.reloadUnit)}`,
+          ]
+        : []),
+      'printf "%s" "$PREV_REL"',
+    ].join("\n");
+    const res = await sshRun(spec.host, cmd, 25_000);
+    if (!res.ok) {
+      return formatFailureReport({
+        stage: "rollback",
+        command: `rollback ${spec.releaseBase}/current`,
+        exitCode: res.exitCode,
+        durationMs: res.durationMs,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        category: "deploy",
+      });
+    }
+    const healthChecks = await probeUrls(spec.healthUrls || []);
+    const verifyCheck = spec.verifyProfile
+      ? await verifyDeployProfile(spec.verifyProfile, {
+          baseUrl: spec.healthUrls?.[0] ? new URL(spec.healthUrls[0]).origin : "https://vibeos.fracit.al",
+        })
+      : null;
+    return {
+      ok: true,
+      target: proj.name,
+      mode: dMode,
+      restoredFrom: `${spec.releaseBase}/releases/${res.stdout.trim()}`,
+      healthChecks,
+      verifyCheck,
+    };
   }
   const cmd = [
     "set -euo pipefail",
@@ -1970,6 +2449,7 @@ export async function deploySingleCall({
   checkConfig = false,
   dryRun = false,
   autoRollback = true,
+  offloadHost = null,
   callbackAgent = null,
   callbackUrl = null,
   callbackOnStage = false,
@@ -2019,6 +2499,7 @@ export async function deploySingleCall({
           project: proj.name,
           repoPath: sourceRoot,
           mode: buildMode,
+          offloadHost,
           progressCb: (line, s) => jobManager.appendLog(job.jobId, line, s),
         });
         if (!bRes.ok) {
@@ -2072,30 +2553,42 @@ export async function deploySingleCall({
       }
 
       let healthChecks = [];
+      let verifyCheck = null;
       let rolledBack = false;
       const urls = spec.healthUrls || proj.healthUrls || [];
-      if (!dryRun && urls.length > 0) {
-        await jobManager.updateStage(job.jobId, "verify", 90, 100, `Verifying ${urls.join(", ")}`);
-        healthChecks = await probeUrls(urls);
-        const failed = healthChecks.filter((h) => !h.ok);
+      if (!dryRun && (urls.length > 0 || spec.verifyProfile)) {
+        await jobManager.updateStage(job.jobId, "verify", 90, 100, `Verifying ${urls.join(", ") || spec.verifyProfile}`);
+        healthChecks = urls.length > 0 ? await probeUrls(urls) : [];
+        if (spec.verifyProfile) {
+          const baseOrigin = urls[0] ? new URL(urls[0]).origin : proj.healthUrls?.[0] ? new URL(proj.healthUrls[0]).origin : "https://vibeos.fracit.al";
+          verifyCheck = await verifyDeployProfile(spec.verifyProfile, { baseUrl: baseOrigin });
+        }
+        const failed = [
+          ...healthChecks.filter((h) => !h.ok),
+          ...(verifyCheck && !verifyCheck.ok ? verifyCheck.checks.filter((c) => !c.ok) : []),
+        ];
         if (failed.length > 0) {
-          const binaryRollbackMode =
-            spec.kind === "remote-binary"
+          const rollbackMode =
+            spec.kind === "remote-binary" || spec.kind === "rsync-release"
               ? deployMode
               : spec.kind === "multi"
-                ? spec.steps.find((s) => proj.deploy.modes?.[s]?.kind === "remote-binary") || null
+                ? spec.steps.find((s) => {
+                    const sk = proj.deploy.modes?.[s]?.kind;
+                    return sk === "remote-binary" || sk === "rsync-release";
+                  }) || null
                 : null;
-          if (autoRollback && binaryRollbackMode) {
-            await jobManager.updateStage(job.jobId, "rollback", 95, 100, `Health check failed (${failed[0].url}); rolling back to .prev`);
-            await rollbackTarget({ target: proj.name, mode: binaryRollbackMode });
+          if (autoRollback && rollbackMode) {
+            await jobManager.updateStage(job.jobId, "rollback", 95, 100, `Verification failed (${failed[0].url}); rolling back`);
+            await rollbackTarget({ target: proj.name, mode: rollbackMode });
             rolledBack = true;
           }
           const errPayload = {
             ok: false,
             stage: "verify",
             category: "healthcheck",
-            summary: `Health check failed for ${failed.map((f) => `${f.url} (${f.status || f.error})`).join(", ")}${rolledBack ? " (auto-rolled back to .prev)" : ""}`,
+            summary: `Health/verify failed for ${failed.map((f) => `${f.url} (${f.status || f.error})`).join(", ")}${rolledBack ? " (auto-rolled back)" : ""}`,
             healthChecks,
+            verifyCheck,
             rolledBack,
             sync: syncOutcome,
           };
@@ -2113,6 +2606,7 @@ export async function deploySingleCall({
         sourceRoot,
         sync: syncOutcome,
         healthChecks,
+        verifyCheck,
         rolledBack,
         message: `${proj.name} (${deployMode}) ${dryRun ? "dry-run" : "deployed"} successfully`,
       };

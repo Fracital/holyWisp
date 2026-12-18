@@ -261,7 +261,8 @@ export const HOLYWISP_TOOLS = [
       properties: {
         project: { type: "string", description: "Project name (holywisp, powermouse, vibeos, fracital, holt, fg, kewl, abstractv2)." },
         worktreePath: { type: "string", description: "Optional git worktree path to build instead of the primary checkout." },
-        mode: { type: "string", description: "Build mode (e.g. release, debug, so, default, lite, web)." },
+        mode: { type: "string", description: "Build mode (e.g. release, debug, so, default, lite, web, wasm, cli, snapshots, quick, precompress)." },
+        offloadHost: { type: "string", description: "Optional SSH host (e.g. host-bench) to run heavy builds off devbox under capped concurrency/RAM." },
       },
       required: ["project"],
     },
@@ -325,10 +326,11 @@ export const HOLYWISP_TOOLS = [
           type: "string",
           description: "Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2.",
         },
-        mode: { type: "string", description: "Deploy mode (e.g. binary, so, web, bundles, all, lite, spa, singlefile, canvas)." },
+        mode: { type: "string", description: "Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas)." },
         domain: { type: "string", description: "Domain name when target is cloaks-fracital." },
         worktreePath: { type: "string", description: "Optional worktree path to build and deploy from." },
         build: { type: "boolean", description: "Run build step before deploying (default false)." },
+        offloadHost: { type: "string", description: "Optional SSH build host (e.g. host-bench) when build=true." },
         test: { type: "boolean", description: "Run test suite before deploying (default false)." },
         checkConfig: { type: "boolean", description: "Run edge config validation before deploying (default true for holywisp)." },
         dryRun: { type: "boolean", description: "Preview transfer and stages without modifying edge (default false)." },
@@ -858,6 +860,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
           project: args.project,
           repoPath: args.worktreePath,
           mode: args.mode,
+          offloadHost: args.offloadHost || null,
         }),
       };
     case "hw_test":
@@ -900,6 +903,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
           domain: args.domain,
           worktreePath: args.worktreePath,
           build: Boolean(args.build),
+          offloadHost: args.offloadHost || null,
           test: Boolean(args.test),
           checkConfig: Boolean(args.checkConfig),
           dryRun: Boolean(args.dryRun),

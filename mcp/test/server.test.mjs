@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,7 +10,8 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { renderPm2Table, renderStatsDashboard } from "../lib/edge.mjs";
+import { renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { PROJECTS } from "../lib/registry.mjs";
 import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
 import { createRuntime, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
 
@@ -448,4 +451,93 @@ test("anomaly detector, audit table, libs table, and protected config delete che
   const suiteList = discoverSuites({ project: "holywisp" });
   assert.equal(suiteList.ok, true);
   assert.ok(suiteList.projects[0].suites.some((s) => s.name === "mcp"));
+});
+
+test("vibeos targeted modes, rsync-release dry-run, and verifyDeployProfile checks", async (t) => {
+  const vibe = PROJECTS.vibeos;
+  for (const bMode of ["wasm", "cli", "snapshots", "precompress", "quick", "web"]) {
+    assert.ok(vibe.builds[bMode], `Missing vibeos build mode '${bMode}'`);
+  }
+  assert.ok(vibe.dev.native, "Missing vibeos.dev.native");
+  assert.equal(vibe.deploy.modes.web.kind, "rsync-release");
+  assert.equal(vibe.deploy.modes.quick.kind, "rsync-release");
+  for (const dMode of ["web", "quick", "wasm", "cli", "snapshots"]) {
+    assert.ok(vibe.deploy.modes[dMode], `Missing vibeos deploy mode '${dMode}'`);
+  }
+
+  // Exercise hw_deploy dryRun across targeted vibeos modes against a temp tree
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "hw-vibeos-dry-"));
+  t.after(() => fs.rmSync(tmpRepo, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmpRepo, "dist/vibedos-wasm"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "dist/native"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "dist/vibedos-states"), { recursive: true });
+  fs.writeFileSync(path.join(tmpRepo, "dist/index.html"), "<html>ok</html>\n");
+  fs.writeFileSync(path.join(tmpRepo, "dist/vibedos-wasm/vibe-core.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  fs.writeFileSync(path.join(tmpRepo, "dist/native/session.json"), '{"base":"/native/v/test/"}');
+  fs.writeFileSync(path.join(tmpRepo, "dist/vibedos-states/manifest.json"), "{}");
+
+  const runtime = createRuntime(() => {});
+  for (const mode of ["web", "quick", "wasm", "cli", "snapshots"]) {
+    const res = await handleRpcMessage(
+      {
+        jsonrpc: "2.0",
+        id: `dry-${mode}`,
+        method: "tools/call",
+        params: { name: "hw_deploy", arguments: { target: "vibeos", mode, worktreePath: tmpRepo, dryRun: true } },
+      },
+      runtime,
+    );
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.ok, true, `hw_deploy dryRun failed for vibeos:${mode}: ${res.result.content[0].text}`);
+    assert.equal(parsed.dryRun, true);
+  }
+
+  // Exercise verifyDeployProfile("vibeos") pass + COOP/COEP fail cases
+  let coopVal = "same-origin";
+  const srv = http.createServer((req, res) => {
+    res.setHeader("Cross-Origin-Opener-Policy", coopVal);
+    res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+    if (req.url === "/") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html>ok</html>");
+    } else if (req.url === "/vibebox/manifest.json" || req.url === "/native/v/abc/apps-catalog.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true}');
+    } else if (req.url === "/native/session.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"base":"/native/v/abc/"}');
+    } else if (req.url === "/vibedos-wasm/vibe-core.wasm") {
+      res.writeHead(200, { "Content-Type": "application/wasm", "Content-Length": "4" });
+      if (req.method !== "HEAD") res.write(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+      res.end();
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  srv.on("upgrade", (req, socket) => {
+    const key = req.headers["sec-websocket-key"];
+    const accept = crypto.createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n` +
+        "Sec-WebSocket-Protocol: wisp-v2\r\n\r\n",
+    );
+    socket.destroy();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const passProfile = await verifyDeployProfile("vibeos", { baseUrl });
+  assert.equal(passProfile.ok, true, `verifyDeployProfile should pass: ${JSON.stringify(passProfile)}`);
+  assert.equal(passProfile.checks.length, 6);
+
+  coopVal = "unsafe-none";
+  const failProfile = await verifyDeployProfile("vibeos", { baseUrl });
+  assert.equal(failProfile.ok, false);
+  assert.match(failProfile.checks[0].error, /COOP=/);
 });
