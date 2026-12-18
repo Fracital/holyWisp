@@ -1,7 +1,7 @@
 /**
  * Local dev server lifecycle manager across projects, holyWisp static previews, and git worktrees.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -397,12 +397,22 @@ export class DevServerManager {
         await new Promise((r) => setTimeout(r, 100));
       }
       if (isPidAlive(meta.pid)) {
-        try {
-          process.kill(-meta.pid, "SIGKILL");
-        } catch {
+        if (process.platform === "win32") {
           try {
-            process.kill(meta.pid, "SIGKILL");
+            spawnSync("taskkill", ["/PID", String(meta.pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            });
           } catch {}
+        }
+        if (isPidAlive(meta.pid)) {
+          try {
+            process.kill(-meta.pid, "SIGKILL");
+          } catch {
+            try {
+              process.kill(meta.pid, "SIGKILL");
+            } catch {}
+          }
         }
       }
     }

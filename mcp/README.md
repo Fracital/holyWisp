@@ -2,6 +2,27 @@
 
 Zero-dependency Node.js (v24+) stdio MCP server and CLI companion for managing holyWisp builds, local dev servers, git worktrees, live edge deployments, service lifecycle, config updates, and telemetry.
 
+## Cross-platform CLI install and auto-update
+
+Install the standalone CLI (`holywisp`) and MCP stdio server (`holywisp-mcp`) on Linux, macOS, or Windows (requires Node.js >= 20):
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
+```
+
+```sh
+# Universal Node bootstrap (any OS)
+node install.mjs --source /path/to/holyWisp
+```
+
+The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), writes shell/PowerShell shims in `~/.local/bin` (`%USERPROFILE%\.holywisp\bin` on Windows), verifies GitHub git blob SHA-1 checksums before swapping files atomically, and spawns a detached background update check every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it). Run `holywisp update` (`--check`, `--force`, `--source DIR`) or `holywisp version` manually at any time.
+
 ## Entry points
 
 - MCP stdio server: `/home/dev/src/holyWisp/mcp/server.mjs` (symlinked at `/home/dev/.local/bin/holywisp-mcp`, or `holywisp mcp`)

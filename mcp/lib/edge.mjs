@@ -213,41 +213,89 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
       if (d.pid) seenPids.add(Number(d.pid));
     }
 
-    const psRes = await runCommand(
-      "ps",
-      ["-eo", "pid=,pcpu=,rss=,etime=,comm=,args="],
-      { timeoutMs: 5000 },
-    );
     const procByPid = new Map();
-    if (psRes.ok) {
-      for (const rawLine of psRes.stdout.split("\n")) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        const m = /^(\d+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
-        if (!m) continue;
-        const pid = Number(m[1]);
-        const cpuPct = Number(m[2]);
-        const memMb = Number(m[3]) / 1024;
-        const uptime = m[4];
-        const comm = m[5];
-        const cmdline = m[6];
-        procByPid.set(pid, { pid, cpuPct, memMb, uptime, comm, cmdline });
+    if (process.platform === "win32") {
+      const psWin = await runCommand(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Process | Select-Object ProcessId,WorkingSetSize,Name,CommandLine | ConvertTo-Json -Compress",
+        ],
+        { timeoutMs: 5000 },
+      );
+      if (psWin.ok && psWin.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(psWin.stdout);
+          const items = Array.isArray(parsed) ? parsed : [parsed];
+          for (const item of items) {
+            if (!item?.ProcessId) continue;
+            const pid = Number(item.ProcessId);
+            const memMb = Number(item.WorkingSetSize || 0) / (1024 * 1024);
+            const comm = String(item.Name || "");
+            const cmdline = String(item.CommandLine || "");
+            procByPid.set(pid, { pid, cpuPct: 0, memMb, uptime: "-", comm, cmdline });
+            if (
+              !seenPids.has(pid) &&
+              /^holywisp(\.exe)?$/i.test(comm) &&
+              !cmdline.includes(" list") &&
+              !cmdline.includes(" stats") &&
+              !cmdline.includes(" mcp")
+            ) {
+              const portMatch = /--port(?:=|\s+)(\d+)/.exec(cmdline);
+              rows.push({
+                id: rowId++,
+                name: "holywisp-local",
+                scope: "local",
+                mode: "fork",
+                pid,
+                uptime: "-",
+                restarts: 0,
+                status: "online",
+                cpuPct: 0,
+                memMb: Number(memMb.toFixed(1)),
+                endpoint: portMatch ? `127.0.0.1:${portMatch[1]}` : "local",
+              });
+            }
+          }
+        } catch {}
+      }
+    } else {
+      const psArgs =
+        process.platform === "darwin"
+          ? ["-eo", "pid=,pcpu=,rss=,etime=,comm=,command="]
+          : ["-eo", "pid=,pcpu=,rss=,etime=,comm=,args="];
+      const psRes = await runCommand("ps", psArgs, { timeoutMs: 5000 });
+      if (psRes.ok) {
+        for (const rawLine of psRes.stdout.split("\n")) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const m = /^(\d+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+          if (!m) continue;
+          const pid = Number(m[1]);
+          const cpuPct = Number(m[2]);
+          const memMb = Number(m[3]) / 1024;
+          const uptime = m[4];
+          const comm = m[5];
+          const cmdline = m[6];
+          procByPid.set(pid, { pid, cpuPct, memMb, uptime, comm, cmdline });
 
-        if (!seenPids.has(pid) && comm === "holywisp" && !cmdline.includes(" list") && !cmdline.includes(" stats") && !cmdline.includes(" mcp")) {
-          const portMatch = /--port(?:=|\s+)(\d+)/.exec(cmdline);
-          rows.push({
-            id: rowId++,
-            name: "holywisp-local",
-            scope: "local",
-            mode: "fork",
-            pid,
-            uptime,
-            restarts: 0,
-            status: "online",
-            cpuPct: Number(cpuPct.toFixed(1)),
-            memMb: Number(memMb.toFixed(1)),
-            endpoint: portMatch ? `127.0.0.1:${portMatch[1]}` : "local",
-          });
+          if (!seenPids.has(pid) && comm === "holywisp" && !cmdline.includes(" list") && !cmdline.includes(" stats") && !cmdline.includes(" mcp")) {
+            const portMatch = /--port(?:=|\s+)(\d+)/.exec(cmdline);
+            rows.push({
+              id: rowId++,
+              name: "holywisp-local",
+              scope: "local",
+              mode: "fork",
+              pid,
+              uptime,
+              restarts: 0,
+              status: "online",
+              cpuPct: Number(cpuPct.toFixed(1)),
+              memMb: Number(memMb.toFixed(1)),
+              endpoint: portMatch ? `127.0.0.1:${portMatch[1]}` : "local",
+            });
+          }
         }
       }
     }

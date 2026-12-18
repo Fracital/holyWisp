@@ -33,6 +33,18 @@ What changed in each release is in [CHANGELOG.md](CHANGELOG.md), and running it 
 
 ## Quickstart
 
+**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows; requires Node.js >= 20). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, and checks for updates in the background every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp update` runs on demand):
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
+```
+
 **Install the package** (Debian 12+ / Ubuntu 22.04+, or Fedora 41+). This creates the isolated
 `wisp` user and installs a hardened systemd service listening on `127.0.0.1:6001`. The `.deb`
 enables and starts it; the `.rpm` follows Fedora's presets, which leave a new service disabled, so

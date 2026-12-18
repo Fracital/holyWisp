@@ -133,6 +133,7 @@ static void *stdin_watch(void *arg) {
 //   anomalies              attack/error logs, wisp.baby influxes, and IO/resource bogs
 //   libs                   loaded .so app library ABI & per-module health table
 //   test                   run single-repo or multi-project test suites cleanly
+//   update                 update the standalone CLI and MCP server from GitHub
 //   mcp                    run the holywisp-mcp stdio server
 //   bake <manifest>        run Astro/Vite + LightningCSS + estrogen prebake + atomic swap
 //   enable|disable <site>  symlink/unlink /etc/holywisp/sites-enabled/<site>.conf
@@ -205,9 +206,9 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 }
 
 static int handle_subcommand(int argc, char **argv) {
-	if (argc >= 2 &&
-	    (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "stats") == 0 || strcmp(argv[1], "audit") == 0 ||
-	     strcmp(argv[1], "anomalies") == 0 || strcmp(argv[1], "libs") == 0 || strcmp(argv[1], "test") == 0)) {
+	if (argc >= 2 && (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "stats") == 0 || strcmp(argv[1], "audit") == 0 ||
+	                  strcmp(argv[1], "anomalies") == 0 || strcmp(argv[1], "libs") == 0 ||
+	                  strcmp(argv[1], "test") == 0 || strcmp(argv[1], "update") == 0)) {
 		return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
 	}
 	if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {

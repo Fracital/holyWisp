@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const CPU_JOBS = String(Math.max(1, os.cpus().length));
 const DEFAULT_SERVICES_FILE = path.join(os.homedir(), ".config", "holywisp-mcp", "services.json");
@@ -11,14 +12,17 @@ export function getServicesFilePath() {
   return process.env.HOLYWISP_MCP_SERVICES_FILE || DEFAULT_SERVICES_FILE;
 }
 
-export const HOLYWISP_REPO = "/home/dev/src/holyWisp";
-export const HOLYWISP_RELEASE_BIN = `${HOLYWISP_REPO}/build/release/holywisp`;
-export const HOLYWISP_DEBUG_BIN = `${HOLYWISP_REPO}/build/debug/holywisp`;
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const HOLYWISP_REPO =
+  process.env.HOLYWISP_REPO || (fs.existsSync("/home/dev/src/holyWisp") ? "/home/dev/src/holyWisp" : PACKAGE_ROOT);
+const EXE_NAME = process.platform === "win32" ? "holywisp.exe" : "holywisp";
+export const HOLYWISP_RELEASE_BIN = path.join(HOLYWISP_REPO, "build", "release", EXE_NAME);
+export const HOLYWISP_DEBUG_BIN = path.join(HOLYWISP_REPO, "build", "debug", EXE_NAME);
 export const INFRA_REPO = "/home/dev/src/infra";
 export const EDGE_HOST = process.env.HOLYWISP_EDGE_HOST || "edge";
 export const AMPH_HOST = process.env.HOLYWISP_AMPH_HOST || "amph";
 export const AGY_AGENTS_BIN = "/home/dev/.local/share/fuck/agy-agents";
-export const STATE_ROOT = process.env.HOLYWISP_MCP_STATE_DIR || "/tmp/holywisp-mcp";
+export const STATE_ROOT = process.env.HOLYWISP_MCP_STATE_DIR || path.join(os.tmpdir(), "holywisp-mcp");
 
 export const CORE_EDGE_UNITS = [
   "abulxt-edge-wisp.service",

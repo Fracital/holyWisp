@@ -27,10 +27,13 @@ export function runCommand(cmd, args = [], options = {}) {
     let settled = false;
     let timedOut = false;
 
-    const child = spawn(cmd, args, {
+    const spawnCmd =
+      process.platform === "win32" && /^(npm|npx|pnpm)$/i.test(cmd) ? `${cmd}.cmd` : cmd;
+    const child = spawn(spawnCmd, args, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     const timer = timeoutMs > 0

@@ -1,20 +1,32 @@
 #!/usr/bin/env node
 /**
- * CLI frontend for:
+ * Cross-platform holyWisp CLI frontend:
  *   holywisp list [--json] [--local-only] [--remote-only]
  *   holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]
  *   holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]
  *   holywisp anomalies [--since EXPR] [--persist] [--json]
  *   holywisp libs [--no-probe] [--json]
  *   holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]
+ *   holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]
+ *   holywisp version [--json]
+ *   holywisp mcp
+ *   holywisp help
  */
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { scanBackboneAnomalies } from "./lib/anomalies.mjs";
 import { readEdgeAudit } from "./lib/audit.mjs";
 import { inspectLoadedLibsHealth } from "./lib/backbone_ops.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchWispStats, listBackboneServices } from "./lib/edge.mjs";
 import { discoverSuites, NAMED_SUITES, runSingleTest, runTestSuite } from "./lib/test_runner.mjs";
+import { checkAndUpdate, getInstallPaths, maybeTriggerBackgroundUpdate, readInstallState } from "./lib/updater.mjs";
 
+const THIS_FILE = path.resolve(fileURLToPath(import.meta.url));
+const MCP_DIR = path.dirname(THIS_FILE);
 const args = process.argv.slice(2);
 const sub = args[0];
 
@@ -23,6 +35,95 @@ const getOpt = (name, fallback = null) => {
   const idx = args.indexOf(name);
   return idx !== -1 && args[idx + 1] != null ? args[idx + 1] : fallback;
 };
+
+const NATIVE_PASSTHROUGH_CMDS = new Set([
+  "bake",
+  "build",
+  "dev",
+  "preview",
+  "vault-invite",
+  "enable",
+  "disable",
+  "vendor-update",
+]);
+
+function printUsage(stream = process.stdout) {
+  stream.write(
+    [
+      "Usage:",
+      "  holywisp list [--json] [--local-only] [--remote-only]",
+      "  holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]",
+      "  holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]",
+      "  holywisp anomalies [--since EXPR] [--persist] [--json]",
+      "  holywisp libs [--no-probe] [--json]",
+      "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
+      "  holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]",
+      "  holywisp version [--json]",
+      "  holywisp mcp",
+      "  holywisp help",
+      "",
+      "Environment:",
+      "  HOLYWISP_NO_AUTO_UPDATE=1   disable background update check on CLI startup",
+      "  HOLYWISP_HOME=<dir>         standalone CLI home (default: ~/.holywisp)",
+      "  HOLYWISP_EDGE_HOST=<host>   SSH host for edge commands (default: edge)",
+      "  HOLYWISP_BIN=<path>         native holywisp binary for server/C flags",
+      "",
+    ].join("\n"),
+  );
+}
+
+function findNativeBinary() {
+  const exe = process.platform === "win32" ? "holywisp.exe" : "holywisp";
+  const exeAlt = process.platform === "win32" ? "holywisp-bin.exe" : "holywisp-bin";
+  const paths = getInstallPaths();
+  const candidates = [
+    process.env.HOLYWISP_BIN,
+    path.join(paths.homeDir, "bin", exeAlt),
+    path.join(paths.binDir, exeAlt),
+    path.join(MCP_DIR, "..", "build", "release", exe),
+    path.join(MCP_DIR, "..", "build", "debug", exe),
+    fs.existsSync("/home/dev/src/holyWisp/build/release/holywisp")
+      ? "/home/dev/src/holyWisp/build/release/holywisp"
+      : null,
+  ].filter(Boolean);
+
+  for (const cand of candidates) {
+    try {
+      const resolved = fs.realpathSync(cand);
+      if (resolved === THIS_FILE) continue;
+      if (!fs.statSync(resolved).isFile()) continue;
+      // Avoid recursing back into a shell/Node shim wrapping cli.mjs.
+      const head = fs.readFileSync(resolved, { encoding: "utf8", flag: "r" }).slice(0, 256);
+      if (head.includes("cli.mjs") || head.startsWith("#!/usr/bin/env node")) continue;
+      return resolved;
+    } catch {}
+  }
+  return null;
+}
+
+function tryNativePassthrough(rawArgs) {
+  if (!rawArgs.length) return false;
+  const first = rawArgs[0];
+  if (!first.startsWith("-") && !NATIVE_PASSTHROUGH_CMDS.has(first)) {
+    return false;
+  }
+  if (first === "--help" || first === "-h" || first === "-help") {
+    return false;
+  }
+  const bin = findNativeBinary();
+  if (!bin) {
+    process.stderr.write(
+      `holywisp: '${first}' requires the native holywisp server binary (set HOLYWISP_BIN or build from source).\n`,
+    );
+    process.exit(1);
+  }
+  const res = spawnSync(bin, rawArgs, { stdio: "inherit", windowsHide: false });
+  if (res.error) {
+    process.stderr.write(`holywisp: failed executing ${bin}: ${res.error.message}\n`);
+    process.exit(1);
+  }
+  process.exit(res.status ?? 1);
+}
 
 async function runList() {
   const json = hasFlag("--json");
@@ -193,6 +294,105 @@ async function runTest() {
   process.exit(res.ok ? 0 : 1);
 }
 
+async function runUpdate() {
+  const json = hasFlag("--json");
+  const quiet = hasFlag("--quiet");
+  const background = hasFlag("--background");
+  try {
+    const res = await checkAndUpdate({
+      checkOnly: hasFlag("--check"),
+      force: hasFlag("--force"),
+      quiet,
+      sourceDir: getOpt("--source", null),
+      repo: getOpt("--repo", null),
+      branch: getOpt("--branch", null),
+      homeDir: getOpt("--home", null),
+      binDir: getOpt("--bin-dir", null),
+      apiBaseUrl: getOpt("--api-base", null),
+      rawBaseUrl: getOpt("--raw-base", null),
+    });
+    if (!quiet) {
+      if (json) {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else if (res.skipped) {
+        process.stdout.write(`holywisp update: skipped (${res.message})\n`);
+      } else if (res.upToDate) {
+        process.stdout.write(`holywisp is up to date (${res.sha.slice(0, 12)})\n`);
+      } else if (res.updateAvailable) {
+        process.stdout.write(
+          `holywisp update available: ${res.currentSha ? res.currentSha.slice(0, 12) : "none"} -> ${res.latestSha.slice(0, 12)}\n`,
+        );
+      } else if (res.updated) {
+        process.stdout.write(
+          `holywisp updated: ${res.previousSha ? res.previousSha.slice(0, 12) : "fresh"} -> ${String(res.sha).slice(0, 12)} (${res.fileCount} files -> ${res.mcpDir})\n`,
+        );
+      }
+    }
+    process.exit(res.ok ? 0 : 1);
+  } catch (err) {
+    if (!background) {
+      if (json) {
+        process.stdout.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+      } else {
+        process.stderr.write(`holywisp update failed: ${err.message}\n`);
+      }
+    }
+    process.exit(1);
+  }
+}
+
+function runVersion() {
+  const json = hasFlag("--json");
+  const paths = getInstallPaths({
+    homeDir: getOpt("--home", null),
+    binDir: getOpt("--bin-dir", null),
+  });
+  const state = readInstallState(paths.versionFile);
+  const info = {
+    ok: true,
+    mode: paths.isGitCheckout ? "git-checkout" : "standalone",
+    sha: state?.sha || null,
+    repo: state?.repo || null,
+    branch: state?.branch || null,
+    homeDir: paths.homeDir,
+    mcpDir: paths.mcpDir,
+    runningMcpDir: paths.runningMcpDir,
+    binDir: paths.binDir,
+    updatedAt: state?.updatedAt || null,
+    lastCheckAt: state?.lastCheckAt ? new Date(state.lastCheckAt).toISOString() : null,
+    node: process.version,
+    platform: os.platform(),
+    arch: os.arch(),
+  };
+  if (json) {
+    process.stdout.write(`${JSON.stringify(info, null, 2)}\n`);
+  } else {
+    const shaLabel = info.sha ? info.sha.slice(0, 12) : info.mode;
+    process.stdout.write(
+      `holywisp-cli (${shaLabel}, ${info.mode}) node ${info.node} on ${info.platform}/${info.arch}\n` +
+        `mcpDir: ${info.runningMcpDir}\n`,
+    );
+  }
+  process.exit(0);
+}
+
+function runMcp() {
+  const serverPath = path.join(MCP_DIR, "server.mjs");
+  const res = spawnSync(process.execPath, [serverPath, ...args.slice(1)], {
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  if (res.error) {
+    process.stderr.write(`holywisp mcp: ${res.error.message}\n`);
+    process.exit(1);
+  }
+  process.exit(res.status ?? 0);
+}
+
+tryNativePassthrough(args);
+
+maybeTriggerBackgroundUpdate({ cliPath: THIS_FILE, args });
+
 if (sub === "list") {
   void runList();
 } else if (sub === "stats") {
@@ -205,18 +405,17 @@ if (sub === "list") {
   void runLibs();
 } else if (sub === "test") {
   void runTest();
+} else if (sub === "update") {
+  void runUpdate();
+} else if (sub === "version") {
+  runVersion();
+} else if (sub === "mcp") {
+  runMcp();
+} else if (!sub || sub === "help" || sub === "--help" || sub === "-h" || sub === "-help") {
+  printUsage(process.stdout);
+  process.exit(0);
 } else {
-  process.stderr.write(
-    [
-      "Usage:",
-      "  holywisp list [--json] [--local-only] [--remote-only]",
-      "  holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]",
-      "  holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]",
-      "  holywisp anomalies [--since EXPR] [--persist] [--json]",
-      "  holywisp libs [--no-probe] [--json]",
-      "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
-      "",
-    ].join("\n"),
-  );
+  process.stderr.write(`holywisp: unknown subcommand '${sub}'\n\n`);
+  printUsage(process.stderr);
   process.exit(1);
 }

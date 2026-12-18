@@ -21,14 +21,20 @@ export function getClientIdentity() {
   const sudoUser = process.env.SUDO_USER || null;
   const hostname = os.hostname();
   const desktop =
-    process.env.XDG_CURRENT_DESKTOP ||
-    process.env.DESKTOP_SESSION ||
-    process.env.TERM_PROGRAM ||
-    (process.env.WAYLAND_DISPLAY
-      ? "Wayland"
-      : process.env.DISPLAY
-        ? "X11"
-        : "headless");
+    process.platform === "win32"
+      ? process.env.WT_SESSION
+        ? "Windows Terminal"
+        : "Windows Desktop"
+      : process.platform === "darwin"
+        ? process.env.TERM_PROGRAM || "macOS"
+        : process.env.XDG_CURRENT_DESKTOP ||
+          process.env.DESKTOP_SESSION ||
+          process.env.TERM_PROGRAM ||
+          (process.env.WAYLAND_DISPLAY
+            ? "Wayland"
+            : process.env.DISPLAY
+              ? "X11"
+              : "headless");
   const osInfo = `${os.type()} ${os.release()} (${os.arch()})`;
   return {
     user: sudoUser && sudoUser !== username ? `${sudoUser}(${username})` : username,
