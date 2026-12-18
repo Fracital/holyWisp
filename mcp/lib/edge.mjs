@@ -93,20 +93,37 @@ function resolveServiceLogTarget(service) {
   throw new Error(`Unknown service '${service}'. Call hw_services_list to see valid service names.`);
 }
 
-export async function probeUrls(urls = []) {
+export async function probeUrls(urls = [], { retries = 6, retryDelayMs = 500 } = {}) {
   const results = [];
   for (const url of urls) {
     const t0 = Date.now();
-    try {
-      const resp = await fetch(url, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(6000),
-      });
-      const ok = resp.status >= 200 && resp.status < 400;
-      results.push({ url, ok, status: resp.status, latencyMs: Date.now() - t0 });
-    } catch (err) {
-      results.push({ url, ok: false, status: 0, error: err?.message || String(err), latencyMs: Date.now() - t0 });
+    let last = null;
+    for (let attempt = 1; attempt <= Math.max(1, retries); attempt++) {
+      try {
+        const resp = await fetch(url, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(6000),
+        });
+        const ok = resp.status >= 200 && resp.status < 400;
+        last = { url, ok, status: resp.status, latencyMs: Date.now() - t0, attempts: attempt };
+        if (ok || resp.status < 500) break;
+      } catch (err) {
+        const cause = err?.cause?.code || err?.cause?.message;
+        const msg = err?.message || String(err);
+        last = {
+          url,
+          ok: false,
+          status: 0,
+          error: cause ? `${msg} (${cause})` : msg,
+          latencyMs: Date.now() - t0,
+          attempts: attempt,
+        };
+      }
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+      }
     }
+    results.push(last);
   }
   return results;
 }
