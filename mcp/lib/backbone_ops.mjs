@@ -11,6 +11,15 @@ import { recordEdgeAudit } from "./audit.mjs";
 import { formatFailureReport, tailLines } from "./diagnostics.mjs";
 import { configApply, configRead, probeUrls, serviceAdd, serviceControl, serviceDelete } from "./edge.mjs";
 import { runCommand } from "./exec.mjs";
+import {
+  isRbacClientMode,
+  rbacDomainAdd,
+  rbacDomainList,
+  rbacDomainRemove,
+  rbacDomainSwitch,
+  rbacDomainTransfer,
+  rbacDomainVerify,
+} from "./rbac.mjs";
 import { EDGE_HOST } from "./registry.mjs";
 
 const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
@@ -297,6 +306,53 @@ export async function manageCloaks(opts = {}, devManager = null) {
 
 export async function manageDomains(opts = {}) {
   const action = opts.action || "list";
+
+  if (isRbacClientMode()) {
+    if (action === "list") return rbacDomainList();
+    if (action === "add") {
+      return rbacDomainAdd({
+        domain: opts.domain,
+        site: opts.site || opts.siteName || null,
+        proxyPass: opts.proxyPass || null,
+        root: opts.root || null,
+        preset: opts.preset || "auto",
+        byod: Boolean(opts.byod),
+        reload: opts.reload ?? true,
+        dryRun: Boolean(opts.dryRun),
+      });
+    }
+    if (action === "switch_frontend" || action === "switch") {
+      return rbacDomainSwitch({
+        domain: opts.domain || null,
+        site: opts.site || null,
+        proxyPass: opts.proxyPass || null,
+        root: opts.root || null,
+        preset: opts.preset || "auto",
+        reload: opts.reload ?? true,
+        dryRun: Boolean(opts.dryRun),
+      });
+    }
+    if (action === "delete" || action === "remove") {
+      return rbacDomainRemove({
+        domain: opts.domain,
+        site: opts.site || null,
+        reload: opts.reload ?? true,
+      });
+    }
+    if (action === "verify") {
+      return rbacDomainVerify({ domain: opts.domain });
+    }
+    if (action === "transfer") {
+      return rbacDomainTransfer({ domain: opts.domain, toPrincipal: opts.toPrincipal });
+    }
+  }
+
+  if (action === "verify") {
+    return rbacDomainVerify({ domain: opts.domain });
+  }
+  if (action === "transfer") {
+    return rbacDomainTransfer({ domain: opts.domain, toPrincipal: opts.toPrincipal });
+  }
 
   if (action === "list") {
     const remotePy = `python3 - <<'PY'

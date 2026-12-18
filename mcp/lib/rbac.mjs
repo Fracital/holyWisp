@@ -456,6 +456,89 @@ export async function rbacKeyRemove({ principal = null, keyId, ...opts } = {}) {
   return rbacCall("key.remove", { principal, keyId }, opts);
 }
 
+export async function rbacDomainList(opts = {}) {
+  return rbacCall("domain.list", {}, opts);
+}
+
+export async function rbacDomainAdd({
+  domain,
+  site = null,
+  proxyPass = null,
+  root = null,
+  preset = "auto",
+  byod = false,
+  reload = true,
+  dryRun = false,
+  ...opts
+} = {}) {
+  return rbacCall(
+    "domain.add",
+    {
+      domain: String(domain || "").trim().toLowerCase(),
+      site: site ? String(site).replace(/\.conf$/, "").trim() : null,
+      proxyPass,
+      root,
+      preset,
+      byod: Boolean(byod),
+      reload: Boolean(reload),
+      dryRun: Boolean(dryRun),
+    },
+    opts,
+  );
+}
+
+export async function rbacDomainRemove({ domain, site = null, reload = true, ...opts } = {}) {
+  return rbacCall(
+    "domain.remove",
+    {
+      domain: String(domain || "").trim().toLowerCase(),
+      site: site ? String(site).replace(/\.conf$/, "").trim() : null,
+      reload: Boolean(reload),
+    },
+    opts,
+  );
+}
+
+export async function rbacDomainSwitch({
+  domain = null,
+  site = null,
+  proxyPass = null,
+  root = null,
+  preset = "auto",
+  reload = true,
+  dryRun = false,
+  ...opts
+} = {}) {
+  return rbacCall(
+    "domain.switch",
+    {
+      domain: domain ? String(domain).trim().toLowerCase() : null,
+      site: site ? String(site).replace(/\.conf$/, "").trim() : null,
+      proxyPass,
+      root,
+      preset,
+      reload: Boolean(reload),
+      dryRun: Boolean(dryRun),
+    },
+    opts,
+  );
+}
+
+export async function rbacDomainVerify({ domain, ...opts } = {}) {
+  return rbacCall("domain.verify", { domain: String(domain || "").trim().toLowerCase() }, opts);
+}
+
+export async function rbacDomainTransfer({ domain, toPrincipal, ...opts } = {}) {
+  return rbacCall(
+    "domain.transfer",
+    {
+      domain: String(domain || "").trim().toLowerCase(),
+      toPrincipal: String(toPrincipal || "").trim().toLowerCase(),
+    },
+    opts,
+  );
+}
+
 export async function rbacDeployStatic({ site, dir, host = null, identityFile = null } = {}) {
   const clean = String(site || "").replace(/\.conf$/, "");
   if (!clean || !SAFE_SITE_NAME_RE.test(clean)) {

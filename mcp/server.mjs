@@ -40,6 +40,12 @@ import {
 } from "./lib/edge.mjs";
 import { JobManager } from "./lib/jobs.mjs";
 import {
+  rbacDomainAdd,
+  rbacDomainList,
+  rbacDomainRemove,
+  rbacDomainSwitch,
+  rbacDomainTransfer,
+  rbacDomainVerify,
   rbacKeyAdd,
   rbacKeyRemove,
   rbacLogs,
@@ -642,8 +648,10 @@ export const HOLYWISP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "add", "switch_frontend", "delete"], description: "Domain routing action (default list)." },
-        domain: { type: "string", description: "Hostname to bind, switch, or remove (e.g. play.example.com)." },
+        action: { type: "string", enum: ["list", "add", "switch_frontend", "delete", "verify", "transfer"], description: "Domain routing action (default list)." },
+        domain: { type: "string", description: "Hostname to bind, switch, verify, transfer, or remove (e.g. play.example.com)." },
+        byod: { type: "boolean", description: "For add: register as dynamic linkroute:v1 BYOD domain instead of editing server_name." },
+        toPrincipal: { type: "string", description: "For transfer: target principal name." },
         site: { type: "string", description: "Target existing site config name (without .conf, e.g. fracital, vibeos)." },
         siteName: { type: "string", description: "Optional explicit new config name when adding a standalone domain." },
         frontend: { type: "string", description: "Frontend preset (fracital, vibeos, wispbaby, kewl, fg, abstract, or cloak:<domain>)." },
@@ -703,6 +711,12 @@ export const HOLYWISP_TOOLS = [
             "site_upsert",
             "site_delete",
             "site_toggle",
+            "domain_list",
+            "domain_add",
+            "domain_remove",
+            "domain_switch",
+            "domain_verify",
+            "domain_transfer",
             "logs",
             "stats",
             "reload",
@@ -711,6 +725,9 @@ export const HOLYWISP_TOOLS = [
         },
         host: { type: "string", description: "Optional SSH target (e.g. edge or deploy-rhw@172.16.5.10)." },
         identityFile: { type: "string", description: "Optional SSH private key path." },
+        domain: { type: "string", description: "Domain name for domain_* actions." },
+        byod: { type: "boolean", description: "Register as BYOD domain in linkroute:v1 for domain_add." },
+        toPrincipal: { type: "string", description: "Target principal for domain_transfer." },
         principal: { type: "string", description: "Target principal name for user_grant/user_revoke/key_add/key_remove." },
         role: { type: "string", enum: ["admin", "tenant_admin", "tenant", "ci_deploy"], description: "Principal role." },
         sites: { type: "array", items: { type: "string" }, description: "Explicit site names owned by principal." },
@@ -956,6 +973,18 @@ export async function executeTool(name, args = {}, ctx = {}) {
           return { data: await rbacSiteDelete({ ...args, ...opts }) };
         case "site_toggle":
           return { data: await rbacSiteToggle({ ...args, ...opts }) };
+        case "domain_list":
+          return { data: await rbacDomainList(opts) };
+        case "domain_add":
+          return { data: await rbacDomainAdd({ ...args, ...opts }) };
+        case "domain_remove":
+          return { data: await rbacDomainRemove({ ...args, ...opts }) };
+        case "domain_switch":
+          return { data: await rbacDomainSwitch({ ...args, ...opts }) };
+        case "domain_verify":
+          return { data: await rbacDomainVerify({ ...args, ...opts }) };
+        case "domain_transfer":
+          return { data: await rbacDomainTransfer({ ...args, ...opts }) };
         case "logs":
           return { data: await rbacLogs({ ...args, ...opts }) };
         case "stats":

@@ -27,6 +27,12 @@ import {
   autoDetectAuth,
   clearAuthCache,
   rbacDeployStatic,
+  rbacDomainAdd,
+  rbacDomainList,
+  rbacDomainRemove,
+  rbacDomainSwitch,
+  rbacDomainTransfer,
+  rbacDomainVerify,
   rbacKeyAdd,
   rbacKeyRemove,
   rbacLogs,
@@ -79,6 +85,7 @@ function printUsage(stream = process.stdout) {
       "  holywisp auth [--reset] [--host H] [-i KEY] [--json]",
       "  holywisp whoami [--host H] [-i KEY] [--json]",
       "  holywisp site <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]",
+      "  holywisp domain <list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]",
       "  holywisp deploy-static <site> <dir> [--host H] [-i KEY] [--json]",
       "  holywisp rbac <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]",
       "  holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]",
@@ -524,6 +531,62 @@ async function runSiteCmd() {
   process.exit(res.ok ? 0 : 1);
 }
 
+async function runDomainCmd() {
+  const op = args[1] || "list";
+  const host = getOpt("--host", null);
+  const identityFile = getOpt("-i", getOpt("--identity", null));
+  const opts = { host, identityFile };
+  let res;
+
+  if (op === "list") {
+    res = await rbacDomainList(opts);
+  } else if (op === "add") {
+    res = await rbacDomainAdd({
+      domain: args[2],
+      site: getOpt("--site", null),
+      proxyPass: getOpt("--proxy", null),
+      root: getOpt("--root", null),
+      preset: getOpt("--preset", "auto"),
+      byod: hasFlag("--byod"),
+      dryRun: hasFlag("--dry-run"),
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "remove" || op === "delete") {
+    res = await rbacDomainRemove({
+      domain: args[2],
+      site: getOpt("--site", null),
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "switch") {
+    res = await rbacDomainSwitch({
+      domain: args[2] && !args[2].startsWith("-") ? args[2] : getOpt("--domain", null),
+      site: getOpt("--site", null),
+      proxyPass: getOpt("--proxy", null),
+      root: getOpt("--root", null),
+      preset: getOpt("--preset", "auto"),
+      dryRun: hasFlag("--dry-run"),
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "verify") {
+    res = await rbacDomainVerify({ domain: args[2], ...opts });
+  } else if (op === "transfer") {
+    res = await rbacDomainTransfer({
+      domain: args[2],
+      toPrincipal: getOpt("--to", args[3]),
+      ...opts,
+    });
+  } else {
+    process.stderr.write(`holywisp domain: unknown op '${op}'\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  process.exit(res.ok ? 0 : 1);
+}
+
 async function runDeployStaticCmd() {
   const site = args[1];
   const dir = args[2];
@@ -621,6 +684,8 @@ if (sub === "list") {
   void runWhoami();
 } else if (sub === "site") {
   void runSiteCmd();
+} else if (sub === "domain") {
+  void runDomainCmd();
 } else if (sub === "deploy-static") {
   void runDeployStaticCmd();
 } else if (sub === "rbac") {
