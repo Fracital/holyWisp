@@ -461,23 +461,25 @@ test("vibeos targeted modes, rsync-release dry-run, and verifyDeployProfile chec
   assert.ok(vibe.dev.native, "Missing vibeos.dev.native");
   assert.equal(vibe.deploy.modes.web.kind, "rsync-release");
   assert.equal(vibe.deploy.modes.quick.kind, "rsync-release");
-  for (const dMode of ["web", "quick", "wasm", "cli", "snapshots"]) {
+  for (const dMode of ["web", "quick", "wasm", "cli", "native", "snapshots"]) {
     assert.ok(vibe.deploy.modes[dMode], `Missing vibeos deploy mode '${dMode}'`);
   }
 
   // Exercise hw_deploy dryRun across targeted vibeos modes against a temp tree
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "hw-vibeos-dry-"));
   t.after(() => fs.rmSync(tmpRepo, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(tmpRepo, "dist/vibedos-wasm"), { recursive: true });
   fs.mkdirSync(path.join(tmpRepo, "dist/native"), { recursive: true });
-  fs.mkdirSync(path.join(tmpRepo, "dist/vibedos-states"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "public/vibedos-wasm"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "public/vibebox"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "public/vibedos-states"), { recursive: true });
   fs.writeFileSync(path.join(tmpRepo, "dist/index.html"), "<html>ok</html>\n");
-  fs.writeFileSync(path.join(tmpRepo, "dist/vibedos-wasm/vibe-core.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
   fs.writeFileSync(path.join(tmpRepo, "dist/native/session.json"), '{"base":"/native/v/test/"}');
-  fs.writeFileSync(path.join(tmpRepo, "dist/vibedos-states/manifest.json"), "{}");
+  fs.writeFileSync(path.join(tmpRepo, "public/vibedos-wasm/vibe-core.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  fs.writeFileSync(path.join(tmpRepo, "public/vibebox/manifest.json"), '{"name":"vibebox"}');
+  fs.writeFileSync(path.join(tmpRepo, "public/vibedos-states/manifest.json"), "{}");
 
   const runtime = createRuntime(() => {});
-  for (const mode of ["web", "quick", "wasm", "cli", "snapshots"]) {
+  for (const mode of ["web", "quick", "wasm", "cli", "native", "snapshots"]) {
     const res = await handleRpcMessage(
       {
         jsonrpc: "2.0",
@@ -540,4 +542,12 @@ test("vibeos targeted modes, rsync-release dry-run, and verifyDeployProfile chec
   const failProfile = await verifyDeployProfile("vibeos", { baseUrl });
   assert.equal(failProfile.ok, false);
   assert.match(failProfile.checks[0].error, /COOP=/);
+
+  const cliProfile = await verifyDeployProfile("vibeos-cli", { baseUrl });
+  assert.equal(cliProfile.ok, true);
+  assert.equal(cliProfile.checks.length, 1);
+
+  const nativeProfile = await verifyDeployProfile("vibeos-native", { baseUrl });
+  assert.equal(nativeProfile.ok, true);
+  assert.equal(nativeProfile.checks.length, 2);
 });

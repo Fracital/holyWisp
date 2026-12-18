@@ -290,6 +290,8 @@ export async function verifyDeployProfile(profile, { baseUrl = "https://vibeos.f
     checks.push(await checkDocIsolationHeaders(`${origin}/`, timeoutMs));
     checks.push(await fetchProfileAsset(`${origin}/vibedos-wasm/vibe-core.wasm`, timeoutMs));
   } else if (profile === "vibeos-cli") {
+    checks.push(await fetchProfileJson(`${origin}/vibebox/manifest.json`, timeoutMs));
+  } else if (profile === "vibeos-native") {
     const sess = await fetchProfileJson(`${origin}/native/session.json`, timeoutMs);
     checks.push(sess);
     if (sess.ok && typeof sess.data?.base === "string" && sess.data.base.startsWith("/")) {
