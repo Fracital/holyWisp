@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { scanBackboneAnomalies } from "./lib/anomalies.mjs";
 import { readEdgeAudit } from "./lib/audit.mjs";
 import { inspectLoadedLibsHealth } from "./lib/backbone_ops.mjs";
+import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchWispStats, listBackboneServices } from "./lib/edge.mjs";
 import { discoverSuites, NAMED_SUITES, runSingleTest, runTestSuite } from "./lib/test_runner.mjs";
@@ -59,6 +60,7 @@ function printUsage(stream = process.stdout) {
       "  holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]",
       "  holywisp update [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]",
       "  holywisp version [--json]",
+      "  holywisp completion [bash | install [--dir DIR] [--json]]",
       "  holywisp mcp",
       "  holywisp help",
       "",
@@ -376,6 +378,33 @@ function runVersion() {
   process.exit(0);
 }
 
+function runCompletion() {
+  const mode = args[1] && !args[1].startsWith("-") ? args[1] : "bash";
+  if (mode === "bash") {
+    process.stdout.write(readBashCompletion(MCP_DIR));
+    process.exit(0);
+  }
+  if (mode === "install") {
+    const json = hasFlag("--json");
+    const targetDir = getOpt("--dir", null);
+    const homeDir = getOpt("--home", null);
+    const res = installBashCompletion({ mcpDir: MCP_DIR, targetDir, homeDir });
+    if (json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else if (res.skipped) {
+      process.stdout.write(`holywisp completion install: skipped (${res.reason})\n`);
+    } else {
+      process.stdout.write(
+        `Installed bash completion to ${res.path}\nOpen a new shell or run: source '${res.path}'\n`,
+      );
+    }
+    process.exit(0);
+  }
+  process.stderr.write(`holywisp completion: unknown target '${mode}' (expected 'bash' or 'install')\n\n`);
+  printUsage(process.stderr);
+  process.exit(1);
+}
+
 function runMcp() {
   const serverPath = path.join(MCP_DIR, "server.mjs");
   const res = spawnSync(process.execPath, [serverPath, ...args.slice(1)], {
@@ -409,6 +438,8 @@ if (sub === "list") {
   void runUpdate();
 } else if (sub === "version") {
   runVersion();
+} else if (sub === "completion") {
+  runCompletion();
 } else if (sub === "mcp") {
   runMcp();
 } else if (!sub || sub === "help" || sub === "--help" || sub === "-h" || sub === "-help") {

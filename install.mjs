@@ -24,6 +24,8 @@ function parseArgs(argv) {
     repo: process.env.HOLYWISP_REPO_SLUG || DEFAULT_REPO,
     branch: process.env.HOLYWISP_BRANCH || DEFAULT_BRANCH,
     sourceDir: null,
+    completionDir: null,
+    noCompletion: false,
     apiBaseUrl: process.env.HOLYWISP_GITHUB_API || DEFAULT_API_BASE,
     rawBaseUrl: process.env.HOLYWISP_GITHUB_RAW || DEFAULT_RAW_BASE,
     noPath: false,
@@ -38,6 +40,8 @@ function parseArgs(argv) {
     else if (arg === "--repo" && argv[i + 1]) opts.repo = argv[++i];
     else if (arg === "--branch" && argv[i + 1]) opts.branch = argv[++i];
     else if (arg === "--source" && argv[i + 1]) opts.sourceDir = argv[++i];
+    else if (arg === "--completion-dir" && argv[i + 1]) opts.completionDir = argv[++i];
+    else if (arg === "--no-completion") opts.noCompletion = true;
     else if (arg === "--api-base" && argv[i + 1]) opts.apiBaseUrl = argv[++i];
     else if (arg === "--raw-base" && argv[i + 1]) opts.rawBaseUrl = argv[++i];
     else if (arg === "--no-path") opts.noPath = true;
@@ -53,7 +57,36 @@ function parseArgs(argv) {
         : path.join(os.homedir(), ".local", "bin")),
   );
   if (opts.sourceDir) opts.sourceDir = path.resolve(opts.sourceDir);
+  if (opts.completionDir) opts.completionDir = path.resolve(opts.completionDir);
   return opts;
+}
+
+function resolveDefaultCompletionDir(homeDir) {
+  if (process.env.BASH_COMPLETION_USER_DIR) {
+    return path.join(path.resolve(process.env.BASH_COMPLETION_USER_DIR), "completions");
+  }
+  if (process.env.XDG_DATA_HOME) {
+    return path.join(path.resolve(process.env.XDG_DATA_HOME), "bash-completion", "completions");
+  }
+  const defaultHome = path.resolve(process.env.HOLYWISP_HOME || path.join(os.homedir(), ".holywisp"));
+  if (path.resolve(homeDir) !== defaultHome) {
+    return path.join(path.resolve(homeDir), "completions");
+  }
+  return path.join(os.homedir(), ".local", "share", "bash-completion", "completions");
+}
+
+function installPosixBashCompletion({ homeDir, mcpDir, completionDir }) {
+  if (process.platform === "win32") return null;
+  const srcPath = path.join(mcpDir, "completions", "holywisp.bash");
+  if (!fs.existsSync(srcPath)) return null;
+  const dir = path.resolve(completionDir || resolveDefaultCompletionDir(homeDir));
+  fs.mkdirSync(dir, { recursive: true });
+  const destPath = path.join(dir, "holywisp");
+  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, fs.readFileSync(srcPath, "utf8"), { encoding: "utf8", mode: 0o644 });
+  fs.chmodSync(tmpPath, 0o644);
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
 }
 
 function checkNodeVersion() {
@@ -353,8 +386,9 @@ async function main() {
         "holyWisp CLI installer (Linux, macOS, Windows)",
         "",
         "Usage:",
-        "  node install.mjs [--home DIR] [--bin-dir DIR] [--repo OWNER/REPO] [--branch BRANCH]",
-        "                   [--source DIR] [--api-base URL] [--raw-base URL] [--no-path] [--json]",
+        "  node install.mjs [--home DIR] [--bin-dir DIR] [--completion-dir DIR] [--no-completion]",
+        "                   [--repo OWNER/REPO] [--branch BRANCH] [--source DIR]",
+        "                   [--api-base URL] [--raw-base URL] [--no-path] [--json]",
         "",
       ].join("\n"),
     );
@@ -390,6 +424,17 @@ async function main() {
     mcpDir,
   });
 
+  let bashCompletion = null;
+  if (!opts.noCompletion) {
+    try {
+      bashCompletion = installPosixBashCompletion({
+        homeDir: opts.homeDir,
+        mcpDir,
+        completionDir: opts.completionDir,
+      });
+    } catch {}
+  }
+
   const state = {
     repo: opts.repo,
     branch: opts.branch,
@@ -415,6 +460,7 @@ async function main() {
     mcpDir,
     binDir: opts.binDir,
     shims,
+    bashCompletion,
     onPath,
     autoUpdateIntervalHours: 6,
   };
@@ -430,6 +476,7 @@ async function main() {
       `  Home:  ${opts.homeDir}`,
       `  Bin:   ${opts.binDir}`,
       `  Shims: ${shims.map((s) => path.basename(s)).join(", ")}`,
+      ...(bashCompletion ? [`  Bash:  ${bashCompletion}`] : []),
       onPath
         ? "Run 'holywisp help' or 'holywisp version' to start."
         : `Add ${opts.binDir} to PATH, then run 'holywisp help'.`,

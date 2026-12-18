@@ -208,7 +208,8 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 static int handle_subcommand(int argc, char **argv) {
 	if (argc >= 2 && (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "stats") == 0 || strcmp(argv[1], "audit") == 0 ||
 	                  strcmp(argv[1], "anomalies") == 0 || strcmp(argv[1], "libs") == 0 ||
-	                  strcmp(argv[1], "test") == 0 || strcmp(argv[1], "update") == 0)) {
+	                  strcmp(argv[1], "test") == 0 || strcmp(argv[1], "update") == 0 ||
+	                  strcmp(argv[1], "version") == 0 || strcmp(argv[1], "completion") == 0)) {
 		return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
 	}
 	if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {

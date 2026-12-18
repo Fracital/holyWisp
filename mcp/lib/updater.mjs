@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getBashCompletionPath, installBashCompletion } from "./completion.mjs";
 
 export const DEFAULT_REPO = "Fracital/holyWisp";
 export const DEFAULT_BRANCH = "master";
@@ -276,7 +277,13 @@ export function syncMcpFromLocal({ sourceMcpDir, targetMcpDir, platform = proces
   return counter;
 }
 
-export function writeShims({ homeDir, binDir, mcpDir, platform = process.platform }) {
+export function writeShims({
+  homeDir,
+  binDir,
+  mcpDir,
+  platform = process.platform,
+  completionDir = null,
+} = {}) {
   fs.mkdirSync(binDir, { recursive: true });
   const cliScript = path.join(mcpDir, "cli.mjs");
   const serverScript = path.join(mcpDir, "server.mjs");
@@ -337,6 +344,19 @@ export function writeShims({ homeDir, binDir, mcpDir, platform = process.platfor
     fs.writeFileSync(mcpBin, mkSh(serverScript), { mode: 0o755 });
     fs.chmodSync(mcpBin, 0o755);
     written.push(cliBin, mcpBin);
+    if (fs.existsSync(getBashCompletionPath(mcpDir))) {
+      try {
+        const comp = installBashCompletion({
+          mcpDir,
+          targetDir: completionDir,
+          homeDir,
+          platform,
+        });
+        if (comp.installed && comp.path) {
+          written.push(comp.path);
+        }
+      } catch {}
+    }
   }
 
   return written;
@@ -399,6 +419,7 @@ export async function checkAndUpdate(opts = {}) {
       binDir: paths.binDir,
       mcpDir: paths.mcpDir,
       platform: paths.platform,
+      completionDir: opts.completionDir || null,
     });
     const nextState = {
       repo,
@@ -474,6 +495,7 @@ export async function checkAndUpdate(opts = {}) {
     binDir: paths.binDir,
     mcpDir: paths.mcpDir,
     platform: paths.platform,
+    completionDir: opts.completionDir || null,
   });
   writeInstallState(paths.versionFile, {
     repo,
@@ -510,6 +532,7 @@ export function maybeTriggerBackgroundUpdate({ cliPath, args = [] } = {}) {
       sub === "update" ||
       sub === "mcp" ||
       sub === "version" ||
+      sub === "completion" ||
       sub === "help" ||
       sub === "--help" ||
       sub === "-h" ||

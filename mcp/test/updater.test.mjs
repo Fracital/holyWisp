@@ -148,9 +148,11 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
     assert.equal(instJson.ok, true);
     assert.equal(instJson.sha, mock.state.sha);
     assert.ok(fs.existsSync(path.join(homeDir, "mcp", "cli.mjs")));
+    assert.ok(fs.existsSync(path.join(homeDir, "mcp", "completions", "holywisp.bash")));
     assert.ok(fs.existsSync(path.join(homeDir, "version.json")));
     assert.ok(fs.existsSync(path.join(binDir, "holywisp")));
     assert.ok(fs.existsSync(path.join(binDir, "holywisp-mcp")));
+    assert.ok(fs.existsSync(instJson.bashCompletion));
 
     // Verify Windows shim generation output.
     const winShims = writeShims({
@@ -242,6 +244,91 @@ test("install.mjs, shims, tampered-blob guard, explicit update, and background a
     assert.equal(readInstallState(vPath)?.sha, thirdSha);
   } finally {
     await mock.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("bash completion script, CLI subcommand, and installer --completion-dir work", async () => {
+  const compPath = path.join(MCP_ROOT, "completions", "holywisp.bash");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hw-comp-test-"));
+  const compDir = path.join(tmpRoot, "completions");
+  const homeDir = path.join(tmpRoot, "home");
+  const binDir = path.join(tmpRoot, "bin");
+
+  try {
+    // 1. Valid bash syntax.
+    const syntax = await runAsync("bash", ["-n", compPath]);
+    assert.equal(syntax.status, 0, syntax.stderr);
+
+    // 2. CLI `completion bash` prints script cleanly.
+    const out = await runAsync(process.execPath, [path.join(MCP_ROOT, "cli.mjs"), "completion", "bash"]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.ok(out.stdout.includes("_holywisp_complete"));
+    assert.ok(out.stdout.includes("complete -F _holywisp_complete holywisp"));
+
+    // 3. CLI `completion install --dir <tmp> --json` installs script with mode 0644.
+    const instCli = await runAsync(process.execPath, [
+      path.join(MCP_ROOT, "cli.mjs"),
+      "completion",
+      "install",
+      "--dir",
+      compDir,
+      "--json",
+    ]);
+    assert.equal(instCli.status, 0, instCli.stderr);
+    const instCliJson = JSON.parse(instCli.stdout);
+    assert.equal(instCliJson.ok, true);
+    assert.equal(instCliJson.installed, true);
+    assert.equal(instCliJson.path, path.join(compDir, "holywisp"));
+    assert.ok(fs.existsSync(instCliJson.path));
+
+    // 4. Real bash completion invocations.
+    const probe = await runAsync("bash", [
+      "-c",
+      [
+        `source "${instCliJson.path}"`,
+        "check_comp() {",
+        "  local words=(\"$@\")",
+        "  local cword=$(( ${#words[@]} - 1 ))",
+        "  COMP_WORDS=(\"${words[@]}\")",
+        "  COMP_CWORD=$cword",
+        "  _holywisp_complete",
+        "  printf '%s\\n' \"${COMPREPLY[*]}\"",
+        "}",
+        "check_comp holywisp li",
+        "check_comp holywisp lis",
+        "check_comp holywisp test q",
+        "check_comp holywisp test --su",
+        "check_comp holywisp -s r",
+        "check_comp holywisp completion i",
+        "check_comp holywisp test h",
+        "check_comp holywisp test --suite d",
+      ].join("\n"),
+    ]);
+    assert.equal(probe.status, 0, probe.stderr);
+    const lines = probe.stdout.trim().split("\n");
+    assert.deepEqual(lines, ["list libs", "list", "quick", "--suite", "reload", "install", "holywisp holt", "default"]);
+
+    // 5. install.mjs --source ... --completion-dir installs completion alongside shims.
+    const srcInstDir = path.join(tmpRoot, "src-comp");
+    const srcInst = await runAsync(process.execPath, [
+      path.join(REPO_ROOT, "install.mjs"),
+      "--source",
+      REPO_ROOT,
+      "--home",
+      homeDir,
+      "--bin-dir",
+      binDir,
+      "--completion-dir",
+      srcInstDir,
+      "--no-path",
+      "--json",
+    ]);
+    assert.equal(srcInst.status, 0, srcInst.stderr);
+    const srcInstJson = JSON.parse(srcInst.stdout);
+    assert.equal(srcInstJson.bashCompletion, path.join(srcInstDir, "holywisp"));
+    assert.ok(fs.existsSync(srcInstJson.bashCompletion));
+  } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
