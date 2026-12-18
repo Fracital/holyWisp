@@ -5,6 +5,7 @@
 #include "holywisp/sha256.h"
 
 #include "../src/server/app_pools.h"
+#include "../src/server/internal.h"
 #include "test.h"
 
 #include <stdatomic.h>
@@ -545,7 +546,10 @@ static void test_wispbaby_redis_history_and_snapshot(void) {
 	CHECK(strstr((const char *)resp.body, "\"m10\":{\"step\":2000,") != NULL, "history has m10 block");
 	CHECK(strstr((const char *)resp.body, "\"h24\":{\"step\":300000,") != NULL, "history has h24 block");
 	CHECK(strstr((const char *)resp.body, "\"d7\":{\"step\":3600000,") != NULL, "history has d7 block");
-	CHECK(strstr((const char *)resp.body, "\"domainLabels\":[]") != NULL, "history has domainLabels");
+	CHECK(strstr((const char *)resp.body, "\"domainLabels\":[{\"key\":\"wispbaby\",\"label\":\"wisp.baby\"") != NULL,
+	      "history has canonical domainLabels");
+	CHECK(strstr((const char *)resp.body, "{\"key\":\"other\",\"label\":\"Other\"}]") != NULL,
+	      "history has other domainLabel last");
 	hw_app_http_resp_free(&resp);
 
 	// Destroy flushes pending sample and writes snapshot atomically.
@@ -782,12 +786,131 @@ static void test_app_redteam_and_abi_hardening(void) {
 	hw_app_pg_pool_free(pg);
 }
 
+static void test_wispbaby_live_relay_and_domains(void) {
+	// 1. Verify host classification across all 6 canonical buckets.
+	CHECK_EQ(hw_wb_classify_host(NULL, "wisp.baby"), HW_WBDOM_WISPBABY);
+	CHECK_EQ(hw_wb_classify_host(NULL, "mia.wisp.baby:443"), HW_WBDOM_WISPBABY);
+	CHECK_EQ(hw_wb_classify_host(NULL, "stomp.fracit.al"), HW_WBDOM_STOMP);
+	CHECK_EQ(hw_wb_classify_host(NULL, "fracit.al"), HW_WBDOM_FRACITAL);
+	CHECK_EQ(hw_wb_classify_host(NULL, "abstract.lol"), HW_WBDOM_ABSTRACT);
+	CHECK_EQ(hw_wb_classify_host(NULL, "holyunb.locker"), HW_WBDOM_HOLYUNB);
+	CHECK_EQ(hw_wb_classify_host(NULL, "custom-byod.example"), HW_WBDOM_OTHER);
+
+	// 2. Bind a real hw_server and verify live per-worker / per-domain sampling.
+	char snap_path[128];
+	snprintf(snap_path, sizeof(snap_path), "/tmp/hw_wb_live_%d.bin", (int)getpid());
+	(void)remove(snap_path);
+	setenv("WISPBABY_STATE_FILE", snap_path, 1);
+
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.workers = 1;
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new for wispbaby live stats");
+
+	mock_wb_clock clk;
+	atomic_init(&clk.sec, 1796800000LL);
+
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.arg = "mia";
+	host.wall_sec = mock_wb_wall_sec;
+	host.clock_ud = &clk;
+	char err[256] = "";
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_wispbaby_v1(), &host, err, sizeof(err)), 0);
+
+	// Simulate real worker relay traffic across Fracital and STomp.
+	hw_worker *w = &srv->workers[0];
+	HW_WSTAT_ADD(w->bytes_out, 100000);
+	HW_WSTAT_ADD(w->bytes_in, 25000);
+	HW_WSTAT_ADD(w->st.wb_dom_bytes_out[HW_WBDOM_FRACITAL], 80000);
+	HW_WSTAT_ADD(w->st.wb_dom_bytes_out[HW_WBDOM_STOMP], 20000);
+	HW_WSTAT_ADD(w->st.wb_dom_bytes_in[HW_WBDOM_STOMP], 25000);
+	HW_WSTAT_ADD(w->st.wb_dom_sessions_opened[HW_WBDOM_FRACITAL], 3);
+	HW_WSTAT_ADD(w->st.wb_dom_sessions_closed[HW_WBDOM_FRACITAL], 1);
+	HW_WSTAT_ADD(w->st.wb_dom_sessions_opened[HW_WBDOM_STOMP], 1);
+	HW_WSTAT_ADD(w->st.streams_opened, 7);
+	HW_WSTAT_ADD(w->st.streams_closed, 2);
+
+	hw_wispbaby_record_client("198.51.100.42", 4096, 1);
+	hw_wispbaby_record_byod_host("my-byod.example", 15);
+	hw_wispbaby_sample_now(2000);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/live";
+	req.client_ip = "198.51.100.42";
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	const char *body = (const char *)resp.body;
+	// 100000 bytes / 2s = 400000 bps down, 25000 bytes / 2s = 100000 bps up.
+	CHECK(strstr(body, "\"downBps\":400000,\"upBps\":100000,\"sessionsActive\":3,\"streamsActive\":5") != NULL,
+	      "live now matches real worker counters");
+	CHECK(strstr(body, "\"peak24h\":{\"bps\":500000,") != NULL, "live has peak24h");
+	CHECK(strstr(body, "\"totals\":{\"h5\":{\"bytes\":125000,\"sessions\":4}") != NULL, "live has totals.h5");
+	CHECK(strstr(body, "\"speedtest\":{\"h5\":0,\"d7\":0,\"d30\":0,\"all\":0}") != NULL, "live has speedtest windows");
+	CHECK(strstr(body, "\"clients\":{\"today\":1,\"d30\":1,\"ipDays30\":1}") != NULL, "live has HLL clients");
+	CHECK(strstr(body, "\"byodDomains\":1") != NULL, "live has byodDomains");
+	CHECK(strstr(body,
+	             "{\"key\":\"fracital\",\"label\":\"Fracital\",\"downBps\":320000,\"upBps\":0,\"sessionsActive\":2}") !=
+	          NULL,
+	      "live has fracital domain stats");
+	CHECK(strstr(body,
+	             "{\"key\":\"stomp\",\"label\":\"STomp\",\"downBps\":80000,\"upBps\":100000,\"sessionsActive\":1}") !=
+	          NULL,
+	      "live has stomp domain stats");
+	CHECK(strstr(body, "\"domainTotals\":{") != NULL, "live has domainTotals");
+	CHECK(strstr(body, "\"tail\":{\"step\":2000,") != NULL, "live has tail");
+	CHECK(strstr(body, "\"fracital\":[320000]") != NULL, "live tail has fracital series");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/live/history";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"mia\":[500000]") != NULL, "history m10 has site bps");
+	CHECK(strstr((const char *)resp.body, "\"stomp\":[180000]") != NULL, "history m10 has domain bps");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/you";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"openSessions\":1") != NULL, "you reports openSessions=1");
+	hw_app_http_resp_free(&resp);
+
+	hw_wispbaby_record_client_close("198.51.100.42");
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"openSessions\":0") != NULL, "you reports openSessions=0 after close");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/where";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"speedPort\":80") != NULL, "where reports speedPort");
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+	hw_server_free(srv);
+	unsetenv("WISPBABY_STATE_FILE");
+	(void)remove(snap_path);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
 	RUN(test_estrogen_gate_builtin_module);
 	RUN(test_wispbaby_builtin_module);
 	RUN(test_wispbaby_redis_history_and_snapshot);
+	RUN(test_wispbaby_live_relay_and_domains);
 	RUN(test_stomp_and_holyunblocker_modules);
 	RUN(test_app_redteam_and_abi_hardening);
 	printf("all %d checks passed\n", g_checks);

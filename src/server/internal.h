@@ -118,6 +118,8 @@ typedef void (*hw_auth_cb)(hw_loop *loop, int ok, void *ud);
 // thttp.c: transparent HTTP/S upstream engine (HTTP/3, HTTP/2, HTTP/1.1) on a thread of its own.
 typedef struct hw_thttp hw_thttp;
 typedef struct hw_thttp_req hw_thttp_req;
+struct hw_tls_tcp_conn;
+struct hw_rproxy;
 typedef void (*hw_thttp_data_cb)(hw_loop *loop, const uint8_t *data, size_t len, void *ud);
 typedef void (*hw_thttp_done_cb)(hw_loop *loop, uint8_t close_reason, void *ud);
 
@@ -133,6 +135,17 @@ typedef struct hw_whist {
 	_Atomic uint64_t n[HW_STATS_HIST_BUCKETS];
 	_Atomic uint64_t sum_us;
 } hw_whist;
+
+// Canonical wisp.baby domain buckets (order matches wisp.baby/site/relay-graph.js, "other" last).
+enum hw_wb_domain {
+	HW_WBDOM_WISPBABY = 0, // "wispbaby" -> "wisp.baby"
+	HW_WBDOM_ABSTRACT = 1, // "abstract" -> "Abstract"
+	HW_WBDOM_FRACITAL = 2, // "fracital" -> "Fracital"
+	HW_WBDOM_STOMP = 3,    // "stomp"    -> "STomp"
+	HW_WBDOM_HOLYUNB = 4,  // "holyunb"  -> "Holy Unblocker"
+	HW_WBDOM_OTHER = 5,    // "other"    -> "Other"
+	HW_WBDOM_COUNT = 6
+};
 
 // The counters a worker keeps for /stats. Bumped once per session or stream, never per packet.
 typedef struct hw_worker_stats {
@@ -164,12 +177,44 @@ typedef struct hw_worker_stats {
 	_Atomic uint64_t quic_packets_sent, quic_packets_received, quic_packets_lost, quic_spurious_lost;
 	_Atomic uint64_t quic_bytes_sent, quic_bytes_received;
 	_Atomic uint64_t quic_congestion_events, quic_ptos, quic_srtt_us;
+	// Per-domain Wisp relay counters for wisp.baby /live and /live/history (relaxed per-worker).
+	_Atomic uint64_t wb_dom_bytes_in[HW_WBDOM_COUNT];
+	_Atomic uint64_t wb_dom_bytes_out[HW_WBDOM_COUNT];
+	_Atomic uint64_t wb_dom_sessions_opened[HW_WBDOM_COUNT];
+	_Atomic uint64_t wb_dom_sessions_closed[HW_WBDOM_COUNT];
+	_Atomic uint64_t http_replies;
 } hw_worker_stats;
+
+#define HW_OPEN_FILE_CACHE_SLOTS 16
+#define HW_ASSET_L0_SLOTS        32
+
+struct hw_asset_entry;
+
+typedef struct hw_open_file_slot {
+	char key[512];
+	int fd;
+	int in_use;
+	uint8_t stale;
+	uint64_t size;
+	int64_t mtime;
+	uint64_t expires_ms;
+	char etag[64];
+	char lm_date[40];
+	char content_type[96];
+	char content_encoding[16];
+	char cache_control[128];
+} hw_open_file_slot;
+
+typedef struct hw_asset_l0_slot {
+	uint64_t hash;
+	struct hw_asset_entry *entry;
+} hw_asset_l0_slot;
 
 typedef struct hw_worker {
 	hw_server *server;
 	hw_loop *loop;
 	int listen_fd;
+	int tls_listen_fd;
 	int index;
 	pthread_t thread;
 	int thread_started;
@@ -184,7 +229,11 @@ typedef struct hw_worker {
 	struct hw_site_table *sites;  // this worker's reference to the live vhost/site table (NULL when none)
 	hw_upstream_table *upstreams; // this worker's reference to the live upstream pool table (NULL when none)
 	hw_up_keepalive_pool ka_pool; // per-worker idle upstream keepalive fds for hw_rproxy
-	struct hw_conn *conns;        // every live connection on this worker, for shutdown cleanup
+	struct hw_rproxy *rproxy_pool;
+	int rproxy_pool_n;
+	hw_open_file_slot open_files[HW_OPEN_FILE_CACHE_SLOTS];
+	hw_asset_l0_slot l0_assets[HW_ASSET_L0_SLOTS];
+	struct hw_conn *conns; // every live connection on this worker, for shutdown cleanup
 	// Ingress batch (stream_on_data / stream_batch_flush): DATA payloads for idle TCP or UDP
 	// streams, still sitting in the connection's read buffer, waiting to go out in one vectored
 	// write per stream (TCP) or one batch of datagrams per stream (UDP, hw_sys_send_batch). The
@@ -494,7 +543,8 @@ struct hw_server {
 	int self_addr_count;
 
 	uint16_t port;
-	uint16_t wt_port; // bound UDP port, 0 when off
+	uint16_t https_port_bound; // bound native TLS port when https_port > 0
+	uint16_t wt_port;          // bound UDP port, 0 when off
 
 	// WebTransport keys: Retry tokens are sealed with the first and stateless reset tokens derived
 	// from the second, so any worker can answer for any other's connection IDs.
@@ -560,8 +610,13 @@ typedef struct hw_conn {
 	// Static file streaming (sendfile) for CONN_HTTP_REPLY.
 	uint64_t file_off;
 	uint64_t file_rem;
+	int file_cache_slot; // >= 0 when file_fd is borrowed from w->open_files[slot]
+	uint64_t http_ka_deadline_ms;
+	size_t tls_wpend_len;
 	// Active reverse proxy session when state == CONN_RPROXY.
 	struct hw_rproxy *rproxy;
+	// Native server-side TLS state when accepted on worker->tls_listen_fd.
+	struct hw_tls_tcp_conn *tls;
 	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
 	struct hw_knet_bridge *knet_br;
 	struct hw_knet_raw_session *knet_raw;
@@ -646,10 +701,16 @@ typedef struct hw_conn {
 	int vlan_offered; // Virtual LAN offered in the server's INFO
 	int file_fd;      // >= 0 while sendfile bytes remain for CONN_HTTP_REPLY
 	int knet_raw_mode;
-	uint32_t http_reqs;      // HTTP requests completed on this TCP connection
+	uint32_t http_reqs; // HTTP requests completed on this TCP connection
+	uint64_t wb_unflushed_bytes;
 	uint8_t http_keepalive;  // 1 if current CONN_HTTP_REPLY / CONN_RPROXY keeps socket open
 	uint8_t ip_pinned;       // 1 once request #1 from loopback tls_edge_bridge pinned c->ip
 	uint8_t in_http_process; // re-entrancy guard while inside http_process()
+	uint8_t wb_dom;          // enum hw_wb_domain
+	uint8_t wb_counted;      // 1 if counted in wb_dom_sessions_opened (Wisp WS or WT session, NOT app_ws)
+	uint8_t read_edge_missed;
+	uint8_t is_cf;
+	uint8_t rproxy_rd_truncated;
 
 	uint8_t pt_mask[4];
 	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
@@ -796,6 +857,7 @@ static inline int conn_stream_paused(const hw_conn *c, const hw_stream *s) {
 
 // conn.c
 void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer);
+void conn_accept_tls(hw_worker *w, int fd, const struct sockaddr *peer);
 // Loop thread of w: a connection another worker re-homed here (server_hand_conn) arrives.
 void conn_arrive(hw_worker *w, hw_conn *c);
 
@@ -1138,5 +1200,14 @@ void thttp_cancel(hw_thttp_req *req);
 
 // server.c
 void server_tune_socket(const hw_server *s, int fd, int is_tcp);
+enum hw_wb_domain hw_wb_classify_host(const hw_worker *w, const char *host);
+
+// apps/wispbaby.c
+void hw_wispbaby_bind_server(const hw_server *s);
+void hw_wispbaby_unbind_server(const hw_server *s);
+void hw_wispbaby_record_client(const char *ip, uint64_t bytes, uint64_t sessions);
+void hw_wispbaby_record_client_close(const char *ip);
+void hw_wispbaby_record_byod_host(const char *host, size_t len);
+void hw_wispbaby_sample_now(int64_t dt_ms);
 
 #endif

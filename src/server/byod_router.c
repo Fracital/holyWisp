@@ -6,6 +6,7 @@
 
 #include "holywisp/hw.h"
 #include "holywisp/smap.h"
+#include "holywisp/sys.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -469,7 +470,8 @@ static int dns_read_name(const uint8_t *pkt, size_t pkt_len, size_t pos, char *o
 static int dns_query_cname_once(const char *resolver_ip, const char *qname, char *cname_out, size_t cap) {
 	uint8_t req[512];
 	memset(req, 0, 12);
-	uint16_t txid = (uint16_t)((hw_now_ms() ^ (uint64_t)(uintptr_t)qname) & 0xFFFFu);
+	uint16_t txid = 0;
+	if (hw_sys_random(&txid, sizeof(txid)) != 0) return 0;
 	req[0] = (uint8_t)(txid >> 8);
 	req[1] = (uint8_t)(txid & 0xFFu);
 	req[2] = 0x01; // RD=1
@@ -504,7 +506,12 @@ static int dns_query_cname_once(const char *resolver_ip, const char *qname, char
 		return 0;
 	}
 
-	ssize_t sent = sendto(fd, req, off, 0, (struct sockaddr *)&dst, sizeof(dst));
+	if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) != 0) {
+		close(fd);
+		return 0;
+	}
+
+	ssize_t sent = send(fd, req, off, 0);
 	if (sent != (ssize_t)off) {
 		close(fd);
 		return 0;
@@ -524,6 +531,7 @@ static int dns_query_cname_once(const char *resolver_ip, const char *qname, char
 	close(fd);
 	if (rlen < 12) return 0;
 	if (resp[0] != req[0] || resp[1] != req[1]) return 0;
+	if ((resp[2] & 0x80u) == 0) return 0; // QR must be 1 (response)
 	if ((resp[3] & 0x0Fu) != 0) return 0; // RCODE != NOERROR
 
 	uint16_t qdcount = (uint16_t)((resp[4] << 8) | resp[5]);

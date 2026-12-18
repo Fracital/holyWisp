@@ -30,6 +30,7 @@
 
 typedef struct hw_rproxy hw_rproxy;
 struct hw_tls_tcp_ctx;
+struct hw_tls_tcp_conn;
 
 // Invoked once on the loop thread when the proxy session finishes or fails.
 // All fds and timers owned by rp are already detached before this callback runs, so the caller
@@ -52,18 +53,25 @@ typedef struct hw_rproxy_opts {
 	const char *scheme;        // "http" or "https" (NULL = "http")
 	const hw_proxy_header *set_headers;
 	int set_header_count;
-	uint64_t max_body_size;         // 0 = HW_RPROXY_DEFAULT_MAX_BODY (64 MiB)
-	uint64_t connect_timeout_ms;    // 0 = HW_RPROXY_DEFAULT_CONNECT_MS
-	uint64_t read_timeout_ms;       // 0 = HW_RPROXY_DEFAULT_READ_MS
-	uint64_t write_timeout_ms;      // 0 = HW_RPROXY_DEFAULT_WRITE_MS
-	size_t buf_high_water;          // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
-	int max_retries;                // 0 = auto (pool->backend_count, capped at 4)
-	int disable_keepalive;          // 1 = send Connection: close upstream and never park fd
-	int client_keepalive;           // 1 = emit Connection: keep-alive when response framing permits reuse
-	int use_tls;                    // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
-	const char *tls_sni;            // optional SNI hostname for upstream TLS
-	struct hw_tls_tcp_ctx *tls_ctx; // optional shared TLS client context
-	const char *extra_resp_headers; // optional pre-formatted "Name: Value\r\n" response headers
+	uint64_t max_body_size;             // 0 = HW_RPROXY_DEFAULT_MAX_BODY (64 MiB)
+	uint64_t connect_timeout_ms;        // 0 = HW_RPROXY_DEFAULT_CONNECT_MS
+	uint64_t read_timeout_ms;           // 0 = HW_RPROXY_DEFAULT_READ_MS
+	uint64_t write_timeout_ms;          // 0 = HW_RPROXY_DEFAULT_WRITE_MS
+	size_t buf_high_water;              // 0 = HW_RPROXY_DEFAULT_BUF_HIGH
+	int max_retries;                    // 0 = auto (pool->backend_count, capped at 4)
+	int disable_keepalive;              // 1 = send Connection: close upstream and never park fd
+	int client_keepalive;               // 1 = emit Connection: keep-alive when response framing permits reuse
+	int use_tls;                        // 1 = wrap upstream TCP socket in TLS (proxy_pass https://...)
+	const char *tls_sni;                // optional SNI hostname for upstream TLS
+	struct hw_tls_tcp_ctx *tls_ctx;     // optional shared TLS client context
+	const char *extra_resp_headers;     // optional pre-formatted "Name: Value\r\n" response headers
+	struct hw_tls_tcp_conn *client_tls; // optional server-side TLS state owning client_fd
+	int external_client_fd;             // 1: caller keeps client_fd registered on loop and forwards events via
+	                                    // hw_rproxy_on_client_event
+	unsigned initial_client_events;     // initial loop mask already armed on client_fd when external_client_fd=1
+	int external_timeout;               // 1: caller polls hw_rproxy_check_timeout() periodically (skips heap timer)
+	struct hw_rproxy **freelist;        // optional per-worker object freelist
+	int *freelist_n;
 	hw_rproxy_done_cb on_done;
 	void *ud;
 } hw_rproxy_opts;
@@ -73,11 +81,23 @@ typedef struct hw_rproxy_opts {
 // on_done is never invoked synchronously before hw_rproxy_start returns.
 hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts);
 
+// Deliver a loop event for client_fd when opts->external_client_fd was set.
+void hw_rproxy_on_client_event(hw_rproxy *rp, unsigned events);
+
 // Immediately tear down all loop watchers, timers, and upstream sockets without invoking on_done.
 void hw_rproxy_abort(hw_rproxy *rp);
 
 // Abort if still active and release all memory owned by rp. Safe with NULL.
 void hw_rproxy_free(hw_rproxy *rp);
+
+// Release all pooled hw_rproxy objects linked via opts->freelist on worker shutdown.
+void hw_rproxy_freelist_drain(hw_rproxy *head);
+
+// Periodic idle timeout check when opts->external_timeout is set.
+void hw_rproxy_check_timeout(hw_rproxy *rp, uint64_t now_ms);
+
+// Nonzero if rp paused reading from client_fd (e.g. pipelined bytes or TLS).
+int hw_rproxy_client_read_paused(const hw_rproxy *rp);
 
 // Session inspection helpers (valid until hw_rproxy_free).
 int hw_rproxy_status_code(const hw_rproxy *rp);

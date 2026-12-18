@@ -1101,7 +1101,8 @@ static int handle_config(vault_state *st, const hw_app_http_req *req, hw_app_htt
 	    vault_json_kv_bool(&b, "disableUserRegistration", reg_disabled, 0) != 0 ||
 	    vault_json_kv_bool(&b, "suppressOnboardingInterstitials", 1, 1) != 0 ||
 	    buf_puts(&b, "},\"push\":{\"pushTechnology\":0,\"vapidPublicKey\":null}"
-	                 ",\"featureStates\":{\"ssh-key-vault-item\":true,\"ssh-agent\":true}") != 0 ||
+	                 ",\"featureStates\":{\"fido2-vault-credentials\":true,"
+	                 "\"ssh-key-vault-item\":true,\"ssh-agent\":true}") != 0 ||
 	    vault_json_kv_str(&b, "object", "config", 1) != 0 || hw_buf_append_u8(&b, '}') != 0) {
 		hw_buf_free(&b);
 		return -1;

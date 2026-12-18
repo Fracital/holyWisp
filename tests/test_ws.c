@@ -187,8 +187,9 @@ static void test_http_header_table(void) {
 	int cut = -1;
 
 	// Exactly as many headers as the table holds are all kept, in order.
-	size_t o = (size_t)snprintf(head, sizeof(head), "GET / HTTP/1.1\r\n");
-	for (int i = 0; i < HW_HTTP_MAX_HEADERS - 1; i++) {
+	// HTTP/1.1 needs a Host (RFC 9112 3.2), which takes one of the table's slots.
+	size_t o = (size_t)snprintf(head, sizeof(head), "GET / HTTP/1.1\r\nHost: x\r\n");
+	for (int i = 0; i < HW_HTTP_MAX_HEADERS - 2; i++) {
 		o += (size_t)snprintf(head + o, sizeof(head) - o, "X-J%d: %d\r\n", i, i);
 	}
 	size_t full = o;
@@ -196,7 +197,7 @@ static void test_http_header_table(void) {
 	CHECK_EQ(parse(head, &r), (int)o);
 	CHECK_EQ(r.header_count, HW_HTTP_MAX_HEADERS);
 	CHECK_STR(hw_http_header_get(&r, "x-forwarded-for"), "203.0.113.9");
-	CHECK_STR(hw_http_header_get(&r, "X-J46"), "46");
+	CHECK_STR(hw_http_header_get(&r, "X-J45"), "45");
 	// One more and the head is refused: a proxy's header after 48 of the client's was dropped.
 	snprintf(head + full, sizeof(head) - full, "X-J: 1\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n");
 	CHECK_EQ(parse(head, &r), HW_ERR_PROTOCOL);
@@ -223,7 +224,7 @@ static void test_http_header_table(void) {
 	size_t pad = sizeof(r.headers[0].value) - 10;
 	memset(head + o, 'a', pad);
 	o += pad;
-	o += (size_t)snprintf(head + o, sizeof(head) - o, ", 203.0.113.9\r\nX-Forwarded-For: 10.0.0.1\r\n\r\n");
+	o += (size_t)snprintf(head + o, sizeof(head) - o, ", 203.0.113.9\r\nX-Forwarded-For: 10.0.0.1\r\nHost: x\r\n\r\n");
 	CHECK_EQ(parse(head, &r), (int)o);
 	CHECK_EQ(hw_http_header_all(&r, "X-Forwarded-For", values, 4, &cut), 2);
 	CHECK_EQ(cut, 1);
@@ -235,7 +236,7 @@ static void test_http_header_table(void) {
 	o = (size_t)snprintf(head, sizeof(head), "GET / HTTP/1.1\r\nCookie: ");
 	memset(head + o, 'c', sizeof(r.headers[0].value) - 1);
 	o += sizeof(r.headers[0].value) - 1;
-	o += (size_t)snprintf(head + o, sizeof(head) - o, "\r\n\r\n");
+	o += (size_t)snprintf(head + o, sizeof(head) - o, "\r\nHost: x\r\n\r\n");
 	CHECK_EQ(parse(head, &r), (int)o);
 	CHECK_EQ(hw_http_header_all(&r, "Cookie", values, 4, &cut), 1);
 	CHECK_EQ(cut, 0);
@@ -260,7 +261,7 @@ static void test_http_header_table(void) {
 	const char nul[] = "GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6\0, 203.0.113.9\r\n\r\n";
 	CHECK_EQ(hw_http_parse_request((const uint8_t *)nul, sizeof(nul) - 1, &r), HW_ERR_PROTOCOL);
 	// A value may be empty, and the whitespace around one is not part of it.
-	const char *plain = "GET / HTTP/1.1\r\nX-Empty:\r\nX-Pad: \t padded \t\r\n\r\n";
+	const char *plain = "GET / HTTP/1.1\r\nX-Empty:\r\nX-Pad: \t padded \t\r\nHost: x\r\n\r\n";
 	CHECK_EQ(parse(plain, &r), (int)strlen(plain));
 	CHECK_STR(hw_http_header_get(&r, "X-Empty"), "");
 	CHECK_STR(hw_http_header_get(&r, "X-Pad"), "padded");

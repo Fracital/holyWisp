@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,10 +24,12 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 
-#define RPROXY_REQ_HEAD_CAP  16384U
-#define RPROXY_MAX_RESP_HEAD 16384U
-#define RPROXY_READ_CHUNK    (32U * 1024U)
-#define RPROXY_MAX_RETRIES   4
+#define RPROXY_REQ_HEAD_INLINE  2048U
+#define RPROXY_EXTRA_HDR_INLINE 512U
+#define RPROXY_REQ_HEAD_CAP     16384U
+#define RPROXY_MAX_RESP_HEAD    16384U
+#define RPROXY_READ_CHUNK       (32U * 1024U)
+#define RPROXY_MAX_RETRIES      4
 
 enum rproxy_state {
 	RPROXY_INIT = 0,
@@ -68,6 +71,9 @@ typedef struct chunk_scanner {
 
 struct hw_rproxy {
 	hw_loop *loop;
+	struct hw_rproxy *pool_next;
+	struct hw_rproxy **freelist;
+	int *freelist_n;
 	hw_upstream_table *upstreams_ref; // holds pool/backend alive across live SIGHUP reload
 	hw_upstream_pool *pool;
 	hw_up_keepalive_pool *ka_pool;
@@ -75,7 +81,9 @@ struct hw_rproxy {
 
 	int client_fd;
 	int client_registered;
+	int external_client_fd;
 	unsigned client_events;
+	hw_tls_tcp_conn *client_tls;
 
 	int up_fd;
 	int up_registered;
@@ -83,7 +91,6 @@ struct hw_rproxy {
 	hw_tls_tcp_conn *up_tls;
 	hw_tls_tcp_ctx *tls_ctx;
 	int use_tls;
-	char tls_sni[256];
 	char *extra_resp_headers;
 
 	enum rproxy_state state;
@@ -94,8 +101,9 @@ struct hw_rproxy {
 	size_t req_head_len;
 	size_t req_head_off;
 
-	// Client identity for backend pick/failover.
-	char client_ip[64];
+	// Staged pipelined bytes for an upgrade request, held until upstream confirms 101.
+	uint8_t *upgrade_buf;
+	size_t upgrade_len;
 
 	// Streaming buffers (bounded by buf_high_water for proxy_buffering off).
 	hw_buf c2u;      // client -> upstream body/tunnel bytes
@@ -137,6 +145,7 @@ struct hw_rproxy {
 	// EOF / error flags.
 	int client_eof;
 	int client_read_paused;
+	int up_read_paused;
 	int up_eof;
 	int up_err;
 	int last_fail_timeout;
@@ -145,11 +154,13 @@ struct hw_rproxy {
 	uint64_t max_body_size;
 	uint64_t connect_timeout_ms;
 	uint64_t io_timeout_ms;
+	uint64_t active_timeout_ms;
 	size_t buf_high_water;
 	int max_attempts;
 	int attempts;
 	int retries;
 	int disable_keepalive;
+	int external_timeout;
 
 	// Timers.
 	uint64_t last_activity_ms;
@@ -161,6 +172,12 @@ struct hw_rproxy {
 	void *ud;
 	int done_status;
 	int done_called;
+
+	// Inline buffers kept at the end so hw_rproxy_start avoids zeroing them per request.
+	char req_head_inline[RPROXY_REQ_HEAD_INLINE];
+	char extra_resp_inline[RPROXY_EXTRA_HDR_INLINE];
+	char tls_sni[256];
+	char client_ip[64];
 };
 
 // Forward declarations for mutual recursion between event callbacks and state transitions.
@@ -341,7 +358,16 @@ static int token_list_has(const char *val, size_t len, const char *tok) {
 
 // ---- Resource & lifecycle management ----------------------------------------------------------
 
+static inline uint64_t rproxy_now_ms(const hw_rproxy *rp) {
+	if (rp && rp->loop) {
+		uint64_t us = hw_loop_now_us(rp->loop);
+		if (us > 0) return us / 1000ULL;
+	}
+	return hw_now_ms();
+}
+
 static void rproxy_cancel_timer(hw_rproxy *rp) {
+	rp->active_timeout_ms = 0;
 	if (rp->timer) {
 		hw_loop_cancel_timer(rp->loop, rp->timer);
 		rp->timer = NULL;
@@ -351,12 +377,27 @@ static void rproxy_cancel_timer(hw_rproxy *rp) {
 static void rproxy_arm_timer(hw_rproxy *rp, uint64_t delay_ms) {
 	rproxy_cancel_timer(rp);
 	if (delay_ms == 0) return;
+	if (rp->external_timeout && delay_ms >= 10000ULL &&
+	    (rp->state == RPROXY_PROXYING || rp->state == RPROXY_TUNNEL || rp->state == RPROXY_DRAIN_CLIENT)) {
+		rp->active_timeout_ms = delay_ms;
+		return;
+	}
 	rp->timer = hw_loop_add_timer(rp->loop, delay_ms, 0, rproxy_timer_cb, rp);
+}
+
+static inline ssize_t rproxy_client_send(hw_rproxy *rp, const void *buf, size_t len) {
+	if (rp->client_tls) return hw_tls_tcp_write(rp->client_tls, buf, len);
+	return hw_sys_send(rp->client_fd, buf, len, HW_MSG_NOSIGNAL);
+}
+
+static inline ssize_t rproxy_client_recv(hw_rproxy *rp, void *buf, size_t len, int flags) {
+	if (rp->client_tls) return hw_tls_tcp_read(rp->client_tls, buf, len);
+	return hw_sys_recv(rp->client_fd, buf, len, flags);
 }
 
 static void rproxy_detach_client(hw_rproxy *rp) {
 	if (rp->client_registered && rp->client_fd >= 0) {
-		hw_loop_del_fd(rp->loop, rp->client_fd);
+		if (!rp->external_client_fd) hw_loop_del_fd(rp->loop, rp->client_fd);
 		rp->client_registered = 0;
 		rp->client_events = 0;
 	}
@@ -364,26 +405,36 @@ static void rproxy_detach_client(hw_rproxy *rp) {
 
 // Detach and either park (when park_keepalive != 0 and eligible) or close up_fd.
 static void rproxy_release_upstream(hw_rproxy *rp, int park_keepalive) {
-	if (rp->up_registered && rp->up_fd >= 0) {
-		hw_loop_del_fd(rp->loop, rp->up_fd);
-		rp->up_registered = 0;
-		rp->up_events = 0;
-	}
-
 	int fd = rp->up_fd;
 	rp->up_fd = -1;
 
-	if (rp->up_tls) {
-		hw_tls_tcp_free(rp->up_tls);
-		rp->up_tls = NULL;
-	}
+	hw_tls_tcp_conn *up_tls = rp->up_tls;
+	rp->up_tls = NULL;
+	if (up_tls) hw_tls_tcp_free(up_tls);
 
 	hw_upstream_backend *b = rp->backend;
 	rp->backend = NULL;
 
+	int will_park = (fd >= 0 && park_keepalive && rp->ka_pool && b && b->resolved && rp->up_keepalive &&
+	                 !rp->disable_keepalive && !rp->req_is_upgrade && !rp->upgraded && rp->req_body_done &&
+	                 !rp->up_err && !rp->up_eof && !rp->resp_extra_bytes);
+	int pooled_loop = (will_park && rp->ka_pool->loop == rp->loop && rp->up_registered);
+
+	if (rp->up_registered && fd >= 0) {
+		if (pooled_loop) {
+			if (!hw_loop_has_edge() && rp->up_events != HW_EV_READ) hw_loop_mod_fd(rp->loop, fd, HW_EV_READ);
+		} else if (will_park) {
+			hw_loop_del_fd(rp->loop, fd);
+		} else {
+			hw_loop_forget_fd(rp->loop, fd);
+		}
+		rp->up_registered = 0;
+		rp->up_events = 0;
+		rp->up_read_paused = 0;
+	}
+
 	if (fd >= 0) {
-		if (park_keepalive && rp->ka_pool && b && b->resolved && rp->up_keepalive && !rp->disable_keepalive &&
-		    !rp->upgraded && rp->req_body_done && !rp->up_err && !rp->up_eof && !rp->resp_extra_bytes) {
+		if (will_park) {
 			hw_up_keepalive_put(rp->ka_pool, fd, (const struct sockaddr *)&b->addr, b->addr_len);
 		} else {
 			close(fd);
@@ -466,7 +517,7 @@ static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 
 	// Try immediate flush; if it completes, finish cleanly.
 	while (hw_buf_avail(&rp->u2c) > 0) {
-		ssize_t n = hw_sys_send(rp->client_fd, hw_buf_head(&rp->u2c), hw_buf_avail(&rp->u2c), HW_MSG_NOSIGNAL);
+		ssize_t n = rproxy_client_send(rp, hw_buf_head(&rp->u2c), hw_buf_avail(&rp->u2c));
 		if (n > 0) {
 			hw_buf_consume(&rp->u2c, (size_t)n);
 			rp->resp_bytes_sent += (uint64_t)n;
@@ -490,35 +541,62 @@ static void rproxy_sync_events(hw_rproxy *rp) {
 	if (rp->state == RPROXY_DONE) return;
 
 	if (rp->client_registered && rp->client_fd >= 0) {
-		unsigned want = 0;
-		if (hw_buf_avail(&rp->u2c) > 0) want |= HW_EV_WRITE;
-		if (rp->state != RPROXY_DRAIN_CLIENT && !rp->client_eof && !rp->client_read_paused &&
-		    hw_buf_avail(&rp->c2u) < rp->buf_high_water) {
-			want |= HW_EV_READ;
-		}
-		if (want != rp->client_events) {
-			rp->client_events = want;
-			hw_loop_mod_fd(rp->loop, rp->client_fd, want);
+		if (rp->external_client_fd && hw_loop_has_edge()) {
+			// Caller keeps HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE armed on client_fd: zero epoll_ctl needed.
+			int want_rd = (rp->state != RPROXY_DRAIN_CLIENT && !rp->client_eof && !rp->client_read_paused &&
+			               !(rp->req_is_upgrade && !rp->upgraded) && hw_buf_avail(&rp->c2u) < rp->buf_high_water);
+			if (!want_rd) {
+				rp->client_events &= ~HW_EV_READ;
+			} else if (!(rp->client_events & HW_EV_READ)) {
+				rp->client_events |= HW_EV_READ;
+				hw_loop_defer_fd(rp->loop, rp->client_fd, HW_EV_READ);
+			}
+		} else {
+			unsigned want = rp->external_client_fd ? HW_EV_EDGE : 0U;
+			if (!hw_loop_has_edge() || !rp->external_client_fd) want = 0U;
+			if (hw_buf_avail(&rp->u2c) > 0) want |= HW_EV_WRITE;
+			if (rp->state != RPROXY_DRAIN_CLIENT && !rp->client_eof && !rp->client_read_paused &&
+			    !(rp->req_is_upgrade && !rp->upgraded) && hw_buf_avail(&rp->c2u) < rp->buf_high_water) {
+				want |= HW_EV_READ;
+			}
+			if (rp->client_tls && hw_tls_tcp_want_write(rp->client_tls)) want |= HW_EV_WRITE;
+			if (want != rp->client_events) {
+				rp->client_events = want;
+				hw_loop_mod_fd(rp->loop, rp->client_fd, want);
+			}
 		}
 	}
 
 	if (rp->up_registered && rp->up_fd >= 0) {
-		unsigned want = 0;
-		if (rp->state == RPROXY_CONNECTING) {
-			want = HW_EV_WRITE;
-		} else if (rp->state == RPROXY_TLS_HANDSHAKE) {
-			want = (rp->up_tls && hw_tls_tcp_want_write(rp->up_tls)) ? HW_EV_WRITE : HW_EV_READ;
-		} else if (rp->state == RPROXY_PROXYING || rp->state == RPROXY_TUNNEL) {
-			if (rp->req_head_off < rp->req_head_len || hw_buf_avail(&rp->c2u) > 0) want |= HW_EV_WRITE;
-			if (!rp->up_eof && !rp->resp_body_done && hw_buf_avail(&rp->u2c) < rp->buf_high_water) want |= HW_EV_READ;
-			if (rp->up_tls) {
-				if (hw_tls_tcp_want_write(rp->up_tls)) want |= HW_EV_WRITE;
-				if (hw_tls_tcp_want_read(rp->up_tls)) want |= HW_EV_READ;
+		if (hw_loop_has_edge()) {
+			int backpressured = ((rp->state == RPROXY_PROXYING || rp->state == RPROXY_TUNNEL) && !rp->up_eof &&
+			                     !rp->resp_body_done && hw_buf_avail(&rp->u2c) >= rp->buf_high_water);
+			if (backpressured) {
+				rp->up_read_paused = 1;
+			} else if (rp->up_read_paused && !rp->up_eof && !rp->resp_body_done) {
+				rp->up_read_paused = 0;
+				hw_loop_defer_fd(rp->loop, rp->up_fd, HW_EV_READ);
 			}
-		}
-		if (want != rp->up_events) {
-			rp->up_events = want;
-			hw_loop_mod_fd(rp->loop, rp->up_fd, want);
+		} else {
+			unsigned want = 0;
+			if (rp->state == RPROXY_CONNECTING) {
+				want = HW_EV_WRITE;
+			} else if (rp->state == RPROXY_TLS_HANDSHAKE) {
+				want = (rp->up_tls && hw_tls_tcp_want_write(rp->up_tls)) ? HW_EV_WRITE : HW_EV_READ;
+			} else if (rp->state == RPROXY_PROXYING || rp->state == RPROXY_TUNNEL) {
+				if (rp->req_head_off < rp->req_head_len || hw_buf_avail(&rp->c2u) > 0) want |= HW_EV_WRITE;
+				if (!rp->up_eof && !rp->resp_body_done && hw_buf_avail(&rp->u2c) < rp->buf_high_water) {
+					want |= HW_EV_READ;
+				}
+				if (rp->up_tls) {
+					if (hw_tls_tcp_want_write(rp->up_tls)) want |= HW_EV_WRITE;
+					if (hw_tls_tcp_want_read(rp->up_tls)) want |= HW_EV_READ;
+				}
+			}
+			if (want != rp->up_events) {
+				rp->up_events = want;
+				hw_loop_mod_fd(rp->loop, rp->up_fd, want);
+			}
 		}
 	}
 }
@@ -625,27 +703,40 @@ static int rproxy_parse_resp_head(hw_rproxy *rp, const uint8_t *head, size_t len
 	return 0;
 }
 
-static void rproxy_track_resp_body(hw_rproxy *rp, const uint8_t *data, size_t len) {
-	if (rp->state == RPROXY_TUNNEL || rp->resp_body_done || len == 0) return;
+static size_t rproxy_track_resp_body(hw_rproxy *rp, const uint8_t *data, size_t len) {
+	if (len == 0) return 0;
+	if (rp->state == RPROXY_TUNNEL) return len;
+	if (rp->resp_body_done) {
+		rp->resp_extra_bytes = 1;
+		return 0;
+	}
 
 	if (rp->resp_body_mode == BODY_CL) {
 		if ((uint64_t)len >= rp->resp_body_rem) {
+			size_t keep = (size_t)rp->resp_body_rem;
 			if ((uint64_t)len > rp->resp_body_rem) rp->resp_extra_bytes = 1;
 			rp->resp_body_rem = 0;
 			rp->resp_body_done = 1;
-		} else {
-			rp->resp_body_rem -= (uint64_t)len;
+			return keep;
 		}
-	} else if (rp->resp_body_mode == BODY_CHUNKED) {
+		rp->resp_body_rem -= (uint64_t)len;
+		return len;
+	}
+	if (rp->resp_body_mode == BODY_CHUNKED) {
 		size_t used = chunk_scan(&rp->resp_chunk, data, len);
 		if (rp->resp_chunk.state == CHUNK_DONE) {
 			rp->resp_body_done = 1;
 			if (used < len) rp->resp_extra_bytes = 1;
-		} else if (rp->resp_chunk.state == CHUNK_ERR) {
+			return used;
+		}
+		if (rp->resp_chunk.state == CHUNK_ERR) {
 			rp->up_keepalive = 0;
 			rp->resp_body_mode = BODY_EOF;
+			return len;
 		}
+		return used;
 	}
+	return len;
 }
 
 // ---- Flushing helpers -------------------------------------------------------------------------
@@ -653,11 +744,11 @@ static void rproxy_track_resp_body(hw_rproxy *rp, const uint8_t *data, size_t le
 // Returns 1 if rp finished (caller must return immediately), 0 otherwise.
 static int rproxy_flush_client(hw_rproxy *rp) {
 	while (hw_buf_avail(&rp->u2c) > 0) {
-		ssize_t n = hw_sys_send(rp->client_fd, hw_buf_head(&rp->u2c), hw_buf_avail(&rp->u2c), HW_MSG_NOSIGNAL);
+		ssize_t n = rproxy_client_send(rp, hw_buf_head(&rp->u2c), hw_buf_avail(&rp->u2c));
 		if (n > 0) {
 			hw_buf_consume(&rp->u2c, (size_t)n);
 			rp->resp_bytes_sent += (uint64_t)n;
-			rp->last_activity_ms = hw_now_ms();
+			rp->last_activity_ms = rproxy_now_ms(rp);
 		} else if (n < 0 && errno == EINTR) {
 			continue;
 		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -751,7 +842,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 		ssize_t n = rproxy_up_send(rp, rp->req_head + rp->req_head_off, rem);
 		if (n > 0) {
 			rp->req_head_off += (size_t)n;
-			rp->last_activity_ms = hw_now_ms();
+			rp->last_activity_ms = rproxy_now_ms(rp);
 		} else if (n < 0 && errno == EINTR) {
 			continue;
 		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -767,7 +858,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 		if (n > 0) {
 			hw_buf_consume(&rp->c2u, (size_t)n);
 			rp->body_bytes_sent += (uint64_t)n;
-			rp->last_activity_ms = hw_now_ms();
+			rp->last_activity_ms = rproxy_now_ms(rp);
 		} else if (n < 0 && errno == EINTR) {
 			continue;
 		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -841,24 +932,166 @@ static size_t rproxy_rewrite_resp_head(const uint8_t *raw, size_t len, const cha
 	return pos;
 }
 
+static void rproxy_apply_head_meta(hw_rproxy *rp, const hw_rproxy_head_meta *meta) {
+	rp->resp_status = meta->status;
+	rp->up_keepalive = meta->up_keepalive;
+	rp->client_keepalive_sent = meta->client_keepalive;
+	if (rp->req_is_head || meta->status == 204 || meta->status == 304) {
+		rp->resp_body_mode = BODY_NONE;
+		rp->resp_body_done = 1;
+	} else if (meta->te_chunked) {
+		rp->resp_body_mode = BODY_CHUNKED;
+		memset(&rp->resp_chunk, 0, sizeof(rp->resp_chunk));
+		rp->resp_chunk.state = CHUNK_SIZE_START;
+	} else if (meta->has_cl) {
+		rp->resp_body_mode = BODY_CL;
+		rp->resp_body_rem = meta->cl;
+		if (meta->cl == 0) rp->resp_body_done = 1;
+	} else {
+		rp->resp_body_mode = BODY_EOF;
+		rp->up_keepalive = 0;
+	}
+}
+
 // Returns 1 if rp finished or retried (caller must return immediately), 0 otherwise.
 static int rproxy_up_read(hw_rproxy *rp) {
-	if (!rp->resp_head_done) {
-		for (;;) {
-			if (hw_buf_avail(&rp->head_buf) >= RPROXY_MAX_RESP_HEAD) {
-				return rproxy_retry_or_fail(rp, 0);
+	// Zero-alloc stack fast-path for typical HTTP/1.1 keep-alive backend responses (<= 4 KiB).
+	if (!rp->resp_head_done && hw_buf_avail(&rp->head_buf) == 0 && !rp->use_tls) {
+		uint8_t rx[4096];
+		ssize_t n = rproxy_up_recv(rp, rx, sizeof(rx));
+		if (n > 0) {
+			rp->resp_bytes_received += (uint64_t)n;
+			rp->last_activity_ms = rproxy_now_ms(rp);
+			size_t end = hw_http_head_end(rx, (size_t)n, 0);
+			if (end > 0 && end <= 2048 && (size_t)n - end <= 2048) {
+				hw_rproxy_head_meta meta;
+				int bad_framing = 0;
+				size_t norm_len = 0;
+				uint8_t out[4096];
+				int keep_client_ok =
+				    (rp->client_keepalive && !rp->client_eof && !rp->resp_extra_bytes && !rp->client_trailing_lost) ? 1
+				                                                                                                    : 0;
+				int hrc = hw_hdr_rewrite_rproxy_head(rx, end, rp->extra_resp_headers, rp->req_is_head,
+				                                     rp->req_is_upgrade, keep_client_ok, out, sizeof(out), &norm_len,
+				                                     &meta, &bad_framing);
+				if (hrc < 0 && bad_framing) return rproxy_retry_or_fail(rp, 0);
+				if (hrc < 0 && !bad_framing) {
+					rp->up_keepalive = 0;
+					rproxy_send_error(rp, 502, "Bad Gateway");
+					return 1;
+				}
+				if (hrc == 0) {
+					rproxy_apply_head_meta(rp, &meta);
+					rp->resp_head_done = 1;
+					if (rp->backend) hw_upstream_mark_ok(rp->backend);
+					size_t tail = (size_t)n - end;
+					size_t keep = 0;
+					if (tail > 0) {
+						if (rp->resp_body_done) {
+							rp->resp_extra_bytes = 1;
+						} else {
+							keep = rproxy_track_resp_body(rp, rx + end, tail);
+						}
+					}
+					if (norm_len + keep <= sizeof(out)) {
+						if (keep > 0) memcpy(out + norm_len, rx + end, keep);
+						size_t total = norm_len + keep;
+						size_t off = 0;
+						while (off < total) {
+							ssize_t sent = rproxy_client_send(rp, out + off, total - off);
+							if (sent > 0) {
+								off += (size_t)sent;
+								rp->resp_bytes_sent += (uint64_t)sent;
+								continue;
+							}
+							if (sent < 0 && errno == EINTR) continue;
+							if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+							rproxy_finish(rp, HW_ERR_IO);
+							return 1;
+						}
+						if (off == total) {
+							if (rp->resp_body_done) {
+								rproxy_release_upstream(rp, 1);
+								rproxy_finish(rp, 0);
+								return 1;
+							}
+							goto after_head_fast;
+						}
+						if (hw_buf_append(&rp->u2c, out + off, total - off) != 0) {
+							rproxy_finish(rp, HW_ERR_NOMEM);
+							return 1;
+						}
+						if (rp->resp_body_done) {
+							rproxy_release_upstream(rp, 1);
+							rp->state = RPROXY_DRAIN_CLIENT;
+							return 0;
+						}
+						goto after_head_fast;
+					}
+					if (hw_buf_append(&rp->u2c, out, norm_len) != 0 ||
+					    (keep > 0 && hw_buf_append(&rp->u2c, rx + end, keep) != 0)) {
+						rproxy_finish(rp, HW_ERR_NOMEM);
+						return 1;
+					}
+					if (rproxy_flush_client(rp)) return 1;
+					if (rp->resp_body_done) {
+						rproxy_release_upstream(rp, 1);
+						rp->state = RPROXY_DRAIN_CLIENT;
+						if (hw_buf_avail(&rp->u2c) == 0) {
+							rproxy_finish(rp, 0);
+							return 1;
+						}
+						return 0;
+					}
+					goto after_head_fast;
+				}
 			}
-			size_t room = RPROXY_MAX_RESP_HEAD - hw_buf_avail(&rp->head_buf);
-			if (room > 4096U) room = 4096U;
-			if (hw_buf_reserve(&rp->head_buf, room) != 0) {
+			// Fallback to general loop for partial heads, >2 KiB heads/bodies, 1xx, or 101 upgrades.
+			if (hw_buf_append(&rp->head_buf, rx, (size_t)n) != 0) {
 				rproxy_finish(rp, HW_ERR_NOMEM);
 				return 1;
 			}
-			ssize_t n = rproxy_up_recv(rp, hw_buf_tail(&rp->head_buf), room);
-			if (n > 0) {
-				hw_buf_commit(&rp->head_buf, (size_t)n);
-				rp->resp_bytes_received += (uint64_t)n;
-				rp->last_activity_ms = hw_now_ms();
+		} else if (n == 0) {
+			rp->up_eof = 1;
+			return rproxy_retry_or_fail(rp, 0);
+		} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			return 0;
+		} else if (errno != EINTR) {
+			return rproxy_retry_or_fail(rp, 0);
+		}
+	}
+
+	if (!rp->resp_head_done) {
+		for (;;) {
+			if (hw_buf_avail(&rp->head_buf) == 0) {
+				if (hw_buf_reserve(&rp->head_buf, 4096U) != 0) {
+					rproxy_finish(rp, HW_ERR_NOMEM);
+					return 1;
+				}
+			} else if (hw_buf_avail(&rp->head_buf) >= RPROXY_MAX_RESP_HEAD) {
+				return rproxy_retry_or_fail(rp, 0);
+			}
+			// Fall through directly if head_buf was already seeded with a complete 1xx/101 head.
+			size_t seeded_avail = hw_buf_avail(&rp->head_buf);
+			ssize_t n = 0;
+			int skip_recv = 0;
+			if (seeded_avail > 0 && hw_http_head_end(hw_buf_head(&rp->head_buf), seeded_avail, 0) > 0) {
+				skip_recv = 1;
+			} else {
+				size_t room = RPROXY_MAX_RESP_HEAD - seeded_avail;
+				if (room > 4096U) room = 4096U;
+				if (hw_buf_reserve(&rp->head_buf, room) != 0) {
+					rproxy_finish(rp, HW_ERR_NOMEM);
+					return 1;
+				}
+				n = rproxy_up_recv(rp, hw_buf_tail(&rp->head_buf), room);
+			}
+			if (skip_recv || n > 0) {
+				if (!skip_recv) {
+					hw_buf_commit(&rp->head_buf, (size_t)n);
+					rp->resp_bytes_received += (uint64_t)n;
+					rp->last_activity_ms = rproxy_now_ms(rp);
+				}
 
 				// Check if one or more complete heads arrived (handles 100 Continue + final head).
 				while (!rp->resp_head_done) {
@@ -913,7 +1146,19 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					// Final head (or 101 Switching Protocols) received.
 					rp->resp_head_done = 1;
 					if (rp->backend) hw_upstream_mark_ok(rp->backend);
-					if (rp->upgraded) rp->state = RPROXY_TUNNEL;
+					if (rp->upgraded) {
+						rp->state = RPROXY_TUNNEL;
+						rp->client_read_paused = 0;
+						if (rp->upgrade_buf && rp->upgrade_len > 0) {
+							if (hw_buf_append(&rp->c2u, rp->upgrade_buf, rp->upgrade_len) != 0) {
+								rproxy_finish(rp, HW_ERR_NOMEM);
+								return 1;
+							}
+							free(rp->upgrade_buf);
+							rp->upgrade_buf = NULL;
+							rp->upgrade_len = 0;
+						}
+					}
 
 					// Forward any body or WebSocket frame bytes that arrived right behind the head.
 					size_t tail = hw_buf_avail(&rp->head_buf);
@@ -922,8 +1167,9 @@ static int rproxy_up_read(hw_rproxy *rp) {
 							// Extra bytes behind HEAD/204/304/CL:0: do not forward or reuse socket.
 							rp->resp_extra_bytes = 1;
 						} else {
-							if (!rp->upgraded) rproxy_track_resp_body(rp, hw_buf_head(&rp->head_buf), tail);
-							if (hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), tail) != 0) {
+							size_t keep = rp->upgraded ? tail
+							                           : rproxy_track_resp_body(rp, hw_buf_head(&rp->head_buf), tail);
+							if (keep > 0 && hw_buf_append(&rp->u2c, hw_buf_head(&rp->head_buf), keep) != 0) {
 								rproxy_finish(rp, HW_ERR_NOMEM);
 								return 1;
 							}
@@ -933,6 +1179,9 @@ static int rproxy_up_read(hw_rproxy *rp) {
 				}
 
 				if (rproxy_flush_client(rp)) return 1;
+				if (rp->upgraded && hw_buf_avail(&rp->c2u) > 0) {
+					if (rproxy_flush_up(rp)) return 1;
+				}
 
 				if (rp->resp_head_done && rp->resp_body_done) {
 					rproxy_release_upstream(rp, 1);
@@ -957,6 +1206,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 		}
 	}
 
+after_head_fast:
 	// Body or upgraded WebSocket/HMR tunnel streaming (proxy_buffering off).
 	while (!rp->resp_body_done && !rp->up_eof && hw_buf_avail(&rp->u2c) < rp->buf_high_water) {
 		size_t want = rp->buf_high_water - hw_buf_avail(&rp->u2c);
@@ -968,11 +1218,11 @@ static int rproxy_up_read(hw_rproxy *rp) {
 		uint8_t *dst = hw_buf_tail(&rp->u2c);
 		ssize_t n = rproxy_up_recv(rp, dst, want);
 		if (n > 0) {
-			hw_buf_commit(&rp->u2c, (size_t)n);
 			rp->resp_bytes_received += (uint64_t)n;
-			rp->last_activity_ms = hw_now_ms();
+			rp->last_activity_ms = rproxy_now_ms(rp);
 
-			if (rp->state != RPROXY_TUNNEL) rproxy_track_resp_body(rp, dst, (size_t)n);
+			size_t keep = (rp->state != RPROXY_TUNNEL) ? rproxy_track_resp_body(rp, dst, (size_t)n) : (size_t)n;
+			if (keep > 0) hw_buf_commit(&rp->u2c, keep);
 
 			if (rproxy_flush_client(rp)) return 1;
 
@@ -1015,11 +1265,17 @@ static int rproxy_up_read(hw_rproxy *rp) {
 
 // Returns 1 if rp finished (caller must return immediately), 0 otherwise.
 static int rproxy_client_read(hw_rproxy *rp) {
-	while (!rp->client_eof && !rp->client_read_paused && hw_buf_avail(&rp->c2u) < rp->buf_high_water) {
+	while (!rp->client_eof && !rp->client_read_paused && !(rp->req_is_upgrade && !rp->upgraded) &&
+	       hw_buf_avail(&rp->c2u) < rp->buf_high_water) {
 		size_t want = rp->buf_high_water - hw_buf_avail(&rp->c2u);
 		if (want > RPROXY_READ_CHUNK) want = RPROXY_READ_CHUNK;
 
 		if (rp->state != RPROXY_TUNNEL && rp->req_body_done && !rp->req_is_upgrade) {
+			if (rp->client_tls) {
+				// SSL_read cannot peek without consuming buffered records; pause client reads until reset.
+				rp->client_read_paused = 1;
+				return 0;
+			}
 			// Request body is complete; probe with a 1-byte peek only to detect client disconnect.
 			uint8_t probe = 0;
 			ssize_t pn = hw_sys_recv(rp->client_fd, &probe, 1, MSG_PEEK);
@@ -1031,6 +1287,9 @@ static int rproxy_client_read(hw_rproxy *rp) {
 			if (pn > 0) {
 				// Pipelined bytes for a subsequent request: pause client reads until done.
 				rp->client_read_paused = 1;
+			} else if (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				rproxy_finish(rp, HW_ERR_IO);
+				return 1;
 			}
 			return 0;
 		}
@@ -1048,9 +1307,9 @@ static int rproxy_client_read(hw_rproxy *rp) {
 			return 1;
 		}
 		uint8_t *dst = hw_buf_tail(&rp->c2u);
-		ssize_t n = hw_sys_recv(rp->client_fd, dst, want, 0);
+		ssize_t n = rproxy_client_recv(rp, dst, want, 0);
 		if (n > 0) {
-			rp->last_activity_ms = hw_now_ms();
+			rp->last_activity_ms = rproxy_now_ms(rp);
 			if (rp->state != RPROXY_TUNNEL && !rp->req_is_upgrade) {
 				rp->req_body_received += (uint64_t)n;
 				if (rp->req_body_received > rp->max_body_size) {
@@ -1120,6 +1379,11 @@ static void rproxy_client_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	rproxy_sync_events(rp);
 }
 
+void hw_rproxy_on_client_event(hw_rproxy *rp, unsigned events) {
+	if (!rp || rp->state == RPROXY_DONE) return;
+	rproxy_client_cb(rp->loop, rp->client_fd, events, rp);
+}
+
 static int rproxy_drive_tls_handshake(hw_rproxy *rp) {
 	if (!rp->up_tls) {
 		rp->up_tls = hw_tls_tcp_client_connect(rp->tls_ctx, rp->up_fd, rp->tls_sni[0] ? rp->tls_sni : NULL);
@@ -1131,7 +1395,7 @@ static int rproxy_drive_tls_handshake(hw_rproxy *rp) {
 	int hrc = hw_tls_tcp_handshake(rp->up_tls);
 	if (hrc == 1) {
 		rp->state = RPROXY_PROXYING;
-		rp->last_activity_ms = hw_now_ms();
+		rp->last_activity_ms = rproxy_now_ms(rp);
 		rproxy_arm_timer(rp, rp->io_timeout_ms);
 		if (rproxy_flush_up(rp)) return 1;
 		rproxy_sync_events(rp);
@@ -1167,7 +1431,7 @@ static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 			return;
 		}
 		rp->state = RPROXY_PROXYING;
-		rp->last_activity_ms = hw_now_ms();
+		rp->last_activity_ms = rproxy_now_ms(rp);
 		rproxy_arm_timer(rp, rp->io_timeout_ms);
 
 		if (rproxy_flush_up(rp)) return;
@@ -1214,7 +1478,7 @@ static void rproxy_timer_cb(hw_loop *loop, void *ud) {
 		return;
 	}
 
-	uint64_t now = hw_now_ms();
+	uint64_t now = rproxy_now_ms(rp);
 	uint64_t deadline = rp->last_activity_ms + rp->io_timeout_ms;
 	if (now < deadline) {
 		rproxy_arm_timer(rp, deadline - now);
@@ -1226,6 +1490,21 @@ static void rproxy_timer_cb(hw_loop *loop, void *ud) {
 	} else {
 		rproxy_finish(rp, HW_ERR_TIMEOUT);
 	}
+}
+
+void hw_rproxy_check_timeout(hw_rproxy *rp, uint64_t now_ms) {
+	if (!rp || rp->state == RPROXY_DONE || !rp->external_timeout || rp->timer || rp->active_timeout_ms == 0) return;
+	uint64_t deadline = rp->last_activity_ms + rp->active_timeout_ms;
+	if (now_ms < deadline) return;
+	if (rp->resp_bytes_sent == 0 && rp->state != RPROXY_DRAIN_CLIENT) {
+		rproxy_send_error(rp, 504, "Gateway Timeout");
+	} else {
+		rproxy_finish(rp, HW_ERR_TIMEOUT);
+	}
+}
+
+int hw_rproxy_client_read_paused(const hw_rproxy *rp) {
+	return rp ? rp->client_read_paused : 0;
 }
 
 // ---- Backend selection & connect with automatic failover --------------------------------------
@@ -1253,19 +1532,31 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 		}
 
 		if (fd >= 0) {
+			int pooled_loop = (rp->ka_pool && rp->ka_pool->loop == rp->loop);
+			unsigned up_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : HW_EV_READ;
 			rp->up_fd = fd;
 			rp->up_reused = 1;
 			rp->state = RPROXY_PROXYING;
-			rp->last_activity_ms = hw_now_ms();
-			if (hw_loop_add_fd(rp->loop, fd, HW_EV_READ | HW_EV_WRITE, rproxy_up_cb, rp) != 0) {
-				rproxy_release_upstream(rp, 0);
-				rproxy_send_error(rp, 502, "Bad Gateway");
-				return -1;
+			rp->last_activity_ms = rproxy_now_ms(rp);
+			if (pooled_loop) {
+				hw_loop_rebind_fd(rp->loop, fd, rproxy_up_cb, rp);
+				rp->up_registered = 1;
+				rp->up_events = up_ev;
 			}
-			rp->up_registered = 1;
-			rp->up_events = HW_EV_READ | HW_EV_WRITE;
-			rproxy_arm_timer(rp, rp->io_timeout_ms);
 			if (rproxy_flush_up(rp)) return 0;
+			if (!pooled_loop) {
+				if (!hw_loop_has_edge() && (rp->req_head_off < rp->req_head_len || hw_buf_avail(&rp->c2u) > 0)) {
+					up_ev |= HW_EV_WRITE;
+				}
+				if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
+					rproxy_release_upstream(rp, 0);
+					rproxy_send_error(rp, 502, "Bad Gateway");
+					return -1;
+				}
+				rp->up_registered = 1;
+				rp->up_events = up_ev;
+			}
+			rproxy_arm_timer(rp, rp->io_timeout_ms);
 			rproxy_sync_events(rp);
 			return 0;
 		}
@@ -1282,17 +1573,18 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 
 		int rc = hw_sys_connect(fd, (const struct sockaddr *)&b->addr, b->addr_len);
 		if (rc == 0) {
+			unsigned up_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : (HW_EV_READ | HW_EV_WRITE);
 			rp->up_fd = fd;
 			rp->up_reused = 0;
 			hw_upstream_mark_ok(b);
-			rp->last_activity_ms = hw_now_ms();
-			if (hw_loop_add_fd(rp->loop, fd, HW_EV_READ | HW_EV_WRITE, rproxy_up_cb, rp) != 0) {
+			rp->last_activity_ms = rproxy_now_ms(rp);
+			if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
 				rproxy_release_upstream(rp, 0);
 				rproxy_send_error(rp, 502, "Bad Gateway");
 				return -1;
 			}
 			rp->up_registered = 1;
-			rp->up_events = HW_EV_READ | HW_EV_WRITE;
+			rp->up_events = up_ev;
 			if (rp->use_tls) {
 				rproxy_arm_timer(rp, rp->connect_timeout_ms);
 				rproxy_drive_tls_handshake(rp);
@@ -1306,16 +1598,17 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 		}
 
 		if (errno == EINPROGRESS) {
+			unsigned up_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : HW_EV_WRITE;
 			rp->up_fd = fd;
 			rp->up_reused = 0;
 			rp->state = RPROXY_CONNECTING;
-			if (hw_loop_add_fd(rp->loop, fd, HW_EV_WRITE, rproxy_up_cb, rp) != 0) {
+			if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
 				rproxy_release_upstream(rp, 0);
 				rproxy_send_error(rp, 502, "Bad Gateway");
 				return -1;
 			}
 			rp->up_registered = 1;
-			rp->up_events = HW_EV_WRITE;
+			rp->up_events = up_ev;
 			rproxy_arm_timer(rp, rp->connect_timeout_ms);
 			rproxy_sync_events(rp);
 			return 0;
@@ -1342,14 +1635,29 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	if (!opts || !opts->loop || !opts->pool || opts->client_fd < 0 || !opts->req) return NULL;
 
-	hw_rproxy *rp = calloc(1, sizeof(*rp));
-	if (!rp) return NULL;
+	hw_rproxy *rp = NULL;
+	if (opts->freelist && *opts->freelist) {
+		rp = *opts->freelist;
+		*opts->freelist = rp->pool_next;
+		if (opts->freelist_n && *opts->freelist_n > 0) (*opts->freelist_n)--;
+	} else {
+		rp = malloc(sizeof(*rp));
+		if (!rp) return NULL;
+	}
+	memset(rp, 0, offsetof(hw_rproxy, req_head_inline));
+	rp->tls_sni[0] = '\0';
+	rp->client_ip[0] = '\0';
 
 	rp->loop = opts->loop;
+	rp->freelist = opts->freelist;
+	rp->freelist_n = opts->freelist_n;
+	rp->external_timeout = opts->external_timeout ? 1 : 0;
 	rp->upstreams_ref = opts->upstreams ? hw_upstream_table_ref(opts->upstreams) : NULL;
 	rp->pool = opts->pool;
 	rp->ka_pool = opts->ka_pool;
 	rp->client_fd = opts->client_fd;
+	rp->external_client_fd = opts->external_client_fd ? 1 : 0;
+	rp->client_tls = opts->client_tls;
 	rp->up_fd = -1;
 	rp->on_done = opts->on_done;
 	rp->ud = opts->ud;
@@ -1361,8 +1669,12 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	}
 	if (opts->extra_resp_headers && *opts->extra_resp_headers) {
 		size_t elen = strlen(opts->extra_resp_headers);
-		rp->extra_resp_headers = malloc(elen + 1);
-		if (!rp->extra_resp_headers) goto fail;
+		if (elen < sizeof(rp->extra_resp_inline)) {
+			rp->extra_resp_headers = rp->extra_resp_inline;
+		} else {
+			rp->extra_resp_headers = malloc(elen + 1);
+			if (!rp->extra_resp_headers) goto fail;
+		}
 		memcpy(rp->extra_resp_headers, opts->extra_resp_headers, elen + 1);
 	}
 	if (rp->use_tls) {
@@ -1394,15 +1706,20 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	rp->req_is_upgrade = opts->req->is_websocket ? 1 : 0;
 	rp->client_keepalive = (opts->client_keepalive && !rp->req_is_upgrade) ? 1 : 0;
 
-	// Format upstream HTTP/1.1 request head.
-	rp->req_head = malloc(RPROXY_REQ_HEAD_CAP);
-	if (!rp->req_head) goto fail;
-
+	// Format upstream HTTP/1.1 request head (inline buffer for typical heads, malloc for larger).
 	int want_ka = (!rp->disable_keepalive && !rp->req_is_upgrade);
+	rp->req_head = rp->req_head_inline;
 	rp->req_head_len = hw_upstream_format_request(opts->req, opts->upstream_path, opts->client_ip, opts->scheme,
 	                                              opts->set_headers, opts->set_header_count, want_ka, rp->req_head,
-	                                              RPROXY_REQ_HEAD_CAP);
-	if (rp->req_head_len == 0) goto fail;
+	                                              sizeof(rp->req_head_inline));
+	if (rp->req_head_len == 0) {
+		rp->req_head = malloc(RPROXY_REQ_HEAD_CAP);
+		if (!rp->req_head) goto fail;
+		rp->req_head_len = hw_upstream_format_request(opts->req, opts->upstream_path, opts->client_ip, opts->scheme,
+		                                              opts->set_headers, opts->set_header_count, want_ka, rp->req_head,
+		                                              RPROXY_REQ_HEAD_CAP);
+		if (rp->req_head_len == 0) goto fail;
+	}
 
 	// Determine client request body framing strictly (RFC 9112 smuggling defense).
 	int te_count = 0, cl_count = 0;
@@ -1430,6 +1747,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 		}
 	}
 	if (te_count > 0 && cl_count > 0) bad_cl = 1;
+	if (rp->req_is_upgrade && (te_count > 0 || cl_count > 0)) bad_cl = 1;
 
 	if (!bad_cl && te_chunked) {
 		rp->req_body_mode = BODY_CHUNKED;
@@ -1452,13 +1770,22 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 		rp->req_body_done = 1;
 	}
 
-	// Register client_fd on the event loop.
-	if (hw_loop_add_fd(rp->loop, rp->client_fd, HW_EV_READ, rproxy_client_cb, rp) != 0) goto fail;
-	rp->client_registered = 1;
-	rp->client_events = HW_EV_READ;
+	// Hold client reads on upgrade requests until upstream confirms 101 Switching Protocols.
+	if (rp->req_is_upgrade) rp->client_read_paused = 1;
+
+	// Register client_fd on the event loop unless the caller owns the loop registration.
+	unsigned init_client_ev = rp->client_read_paused ? 0U : HW_EV_READ;
+	if (rp->external_client_fd) {
+		rp->client_registered = 1;
+		rp->client_events = opts->initial_client_events;
+	} else {
+		if (hw_loop_add_fd(rp->loop, rp->client_fd, init_client_ev, rproxy_client_cb, rp) != 0) goto fail;
+		rp->client_registered = 1;
+		rp->client_events = init_client_ev;
+	}
 
 	rp->starting = 1;
-	rp->last_activity_ms = hw_now_ms();
+	rp->last_activity_ms = rproxy_now_ms(rp);
 
 	if (bad_cl) {
 		rproxy_send_error(rp, 400, "Bad Request");
@@ -1473,43 +1800,53 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 
 	// Stage any initial body or pipelined WebSocket bytes read past the request head.
 	if (opts->initial_body && opts->initial_body_len > 0) {
-		size_t take = opts->initial_body_len;
-		if (!rp->req_is_upgrade && rp->req_body_mode == BODY_CL) {
-			if ((uint64_t)take > rp->req_body_rem) take = (size_t)rp->req_body_rem;
-			rp->req_body_rem -= (uint64_t)take;
-			if (rp->req_body_rem == 0) rp->req_body_done = 1;
-		} else if (!rp->req_is_upgrade && rp->req_body_mode == BODY_CHUNKED) {
-			size_t used = chunk_scan(&rp->req_chunk, opts->initial_body, take);
-			if (rp->req_chunk.state == CHUNK_DONE) {
-				rp->req_body_done = 1;
-				if (used < take) {
-					take = used;
-					rp->disable_keepalive = 1;
-					rp->client_read_paused = 1;
-				}
-			} else if (rp->req_chunk.state == CHUNK_ERR) {
-				rproxy_send_error(rp, 400, "Bad Request");
-				rp->starting = 0;
-				return rp;
+		if (rp->req_is_upgrade) {
+			// Hold pipelined tunnel bytes until upstream confirms 101 Switching Protocols.
+			rp->upgrade_buf = malloc(opts->initial_body_len);
+			if (!rp->upgrade_buf) {
+				rproxy_detach_client(rp);
+				goto fail;
 			}
-		} else if (!rp->req_is_upgrade && rp->req_body_mode == BODY_NONE) {
-			take = 0;
-		}
+			memcpy(rp->upgrade_buf, opts->initial_body, opts->initial_body_len);
+			rp->upgrade_len = opts->initial_body_len;
+			rp->initial_body_consumed = opts->initial_body_len;
+		} else {
+			size_t take = opts->initial_body_len;
+			if (rp->req_body_mode == BODY_CL) {
+				if ((uint64_t)take > rp->req_body_rem) take = (size_t)rp->req_body_rem;
+				rp->req_body_rem -= (uint64_t)take;
+				if (rp->req_body_rem == 0) rp->req_body_done = 1;
+			} else if (rp->req_body_mode == BODY_CHUNKED) {
+				size_t used = chunk_scan(&rp->req_chunk, opts->initial_body, take);
+				if (rp->req_chunk.state == CHUNK_DONE) {
+					rp->req_body_done = 1;
+					if (used < take) {
+						take = used;
+						rp->disable_keepalive = 1;
+						rp->client_read_paused = 1;
+					}
+				} else if (rp->req_chunk.state == CHUNK_ERR) {
+					rproxy_send_error(rp, 400, "Bad Request");
+					rp->starting = 0;
+					return rp;
+				}
+			} else if (rp->req_body_mode == BODY_NONE) {
+				take = 0;
+			}
 
-		if (take > 0) {
-			if (!rp->req_is_upgrade) {
+			if (take > 0) {
 				rp->req_body_received += (uint64_t)take;
 				if (rp->req_body_received > rp->max_body_size) {
 					rproxy_send_error(rp, 413, "Content Too Large");
 					rp->starting = 0;
 					return rp;
 				}
+				if (hw_buf_append(&rp->c2u, opts->initial_body, take) != 0) {
+					rproxy_detach_client(rp);
+					goto fail;
+				}
+				rp->initial_body_consumed = take;
 			}
-			if (hw_buf_append(&rp->c2u, opts->initial_body, take) != 0) {
-				rproxy_detach_client(rp);
-				goto fail;
-			}
-			rp->initial_body_consumed = take;
 		}
 	}
 
@@ -1519,8 +1856,9 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 
 fail:
 	hw_upstream_table_unref(rp->upstreams_ref);
-	free(rp->req_head);
-	free(rp->extra_resp_headers);
+	if (rp->req_head && rp->req_head != rp->req_head_inline) free(rp->req_head);
+	free(rp->upgrade_buf);
+	if (rp->extra_resp_headers && rp->extra_resp_headers != rp->extra_resp_inline) free(rp->extra_resp_headers);
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);
 	hw_buf_free(&rp->head_buf);
@@ -1546,12 +1884,30 @@ void hw_rproxy_free(hw_rproxy *rp) {
 	hw_rproxy_abort(rp);
 	hw_upstream_table_unref(rp->upstreams_ref);
 	rp->upstreams_ref = NULL;
-	free(rp->req_head);
-	free(rp->extra_resp_headers);
+	if (rp->req_head && rp->req_head != rp->req_head_inline) free(rp->req_head);
+	rp->req_head = NULL;
+	free(rp->upgrade_buf);
+	rp->upgrade_buf = NULL;
+	if (rp->extra_resp_headers && rp->extra_resp_headers != rp->extra_resp_inline) free(rp->extra_resp_headers);
+	rp->extra_resp_headers = NULL;
 	hw_buf_free(&rp->c2u);
 	hw_buf_free(&rp->u2c);
 	hw_buf_free(&rp->head_buf);
+	if (rp->freelist && rp->freelist_n && *rp->freelist_n < 64) {
+		rp->pool_next = *rp->freelist;
+		*rp->freelist = rp;
+		(*rp->freelist_n)++;
+		return;
+	}
 	free(rp);
+}
+
+void hw_rproxy_freelist_drain(hw_rproxy *head) {
+	while (head) {
+		hw_rproxy *next = head->pool_next;
+		free(head);
+		head = next;
+	}
 }
 
 int hw_rproxy_status_code(const hw_rproxy *rp) {

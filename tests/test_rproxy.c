@@ -207,6 +207,41 @@ static void handle_backend_conn(mock_backend *mb, int cfd) {
 			(void)send_all(cfd, bad, strlen(bad));
 			break;
 		}
+		if (strcmp(req.path, "/ws-reject") == 0) {
+			// Reject upgrade with 403 + Connection: keep-alive; must never receive pipelined bytes or be parked.
+			const char *rej = "HTTP/1.1 403 Forbidden\r\n"
+			                  "Content-Length: 6\r\n"
+			                  "Connection: keep-alive\r\n"
+			                  "\r\ndenied";
+			(void)send_all(cfd, rej, strlen(rej));
+			break;
+		}
+		if (strcmp(req.path, "/extra-cl-inline") == 0) {
+			const char *resp = "HTTP/1.1 200 OK\r\n"
+			                   "Content-Length: 4\r\n"
+			                   "Connection: keep-alive\r\n"
+			                   "\r\nABCDEXTRA_SMUGGLED";
+			(void)send_all(cfd, resp, strlen(resp));
+			break;
+		}
+		if (strcmp(req.path, "/extra-cl-split") == 0) {
+			const char *hdr = "HTTP/1.1 200 OK\r\n"
+			                  "Content-Length: 4\r\n"
+			                  "Connection: keep-alive\r\n"
+			                  "\r\n";
+			if (send_all(cfd, hdr, strlen(hdr)) != 0) break;
+			usleep(10000);
+			(void)send_all(cfd, "ABCDEXTRA_SMUGGLED", 18);
+			break;
+		}
+		if (strcmp(req.path, "/extra-chunked") == 0) {
+			const char *resp = "HTTP/1.1 200 OK\r\n"
+			                   "Transfer-Encoding: chunked\r\n"
+			                   "Connection: keep-alive\r\n"
+			                   "\r\n4\r\nABCD\r\n0\r\n\r\nEXTRA_SMUGGLED";
+			(void)send_all(cfd, resp, strlen(resp));
+			break;
+		}
 
 		// Default GET handler: echo back verified X-Real-IP, X-Forwarded-For, Host, and path.
 		const char *xrip = hw_http_header_get(&req, "X-Real-IP");
@@ -961,6 +996,197 @@ static void test_stale_keepalive_single_backend(void) {
 	mock_backend_stop(&mb);
 }
 
+// ---- Test 8: Protected end-to-end headers, upgrade smuggling, and trailing response bytes -----
+
+static void test_security_batch_b(void) {
+	// Part A: Connection: Content-Length / Transfer-Encoding / Host must NOT strip those headers.
+	{
+		const char *raw_cl = "POST /submit HTTP/1.1\r\n"
+		                     "Host: app.example.com\r\n"
+		                     "Connection: Content-Length, Host, X-Drop-Me\r\n"
+		                     "Content-Length: 5\r\n"
+		                     "X-Drop-Me: gone\r\n"
+		                     "\r\n";
+		hw_http_request req;
+		CHECK(hw_http_parse_request((const uint8_t *)raw_cl, strlen(raw_cl), &req) > 0, "parse cl conn");
+		char out[2048];
+		size_t n = hw_upstream_format_request(&req, NULL, "203.0.113.1", "https", NULL, 0, 1, out, sizeof(out));
+		CHECK(n > 0, "format cl conn");
+		CHECK(strstr(out, "Host: app.example.com\r\n") != NULL, "Host preserved: %s", out);
+		CHECK(strstr(out, "Content-Length: 5\r\n") != NULL, "Content-Length preserved: %s", out);
+		CHECK(strstr(out, "X-Drop-Me:") == NULL, "X-Drop-Me stripped: %s", out);
+
+		const char *raw_te = "POST /stream HTTP/1.1\r\n"
+		                     "Host: app.example.com\r\n"
+		                     "Connection: Transfer-Encoding, Host\r\n"
+		                     "Transfer-Encoding: chunked\r\n"
+		                     "\r\n";
+		CHECK(hw_http_parse_request((const uint8_t *)raw_te, strlen(raw_te), &req) > 0, "parse te conn");
+		n = hw_upstream_format_request(&req, NULL, "203.0.113.1", "https", NULL, 0, 1, out, sizeof(out));
+		CHECK(n > 0, "format te conn");
+		CHECK(strstr(out, "Host: app.example.com\r\n") != NULL, "Host preserved on TE: %s", out);
+		CHECK(strstr(out, "Transfer-Encoding: chunked\r\n") != NULL, "Transfer-Encoding preserved: %s", out);
+	}
+
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "secb");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 5, 10, 0) == 0, "add backend");
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	// Part B: Upgrade request carrying Content-Length or Transfer-Encoding is rejected with 400.
+	{
+		const char *bad_upgrades[] = {
+		    "GET /@vite/client HTTP/1.1\r\n"
+		    "Host: dev.example.com\r\n"
+		    "Upgrade: websocket\r\n"
+		    "Connection: Upgrade\r\n"
+		    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+		    "Sec-WebSocket-Version: 13\r\n"
+		    "Content-Length: 4\r\n"
+		    "\r\n",
+		    "GET /@vite/client HTTP/1.1\r\n"
+		    "Host: dev.example.com\r\n"
+		    "Upgrade: websocket\r\n"
+		    "Connection: Upgrade\r\n"
+		    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+		    "Sec-WebSocket-Version: 13\r\n"
+		    "Transfer-Encoding: chunked\r\n"
+		    "\r\n",
+		};
+		for (size_t i = 0; i < 2; i++) {
+			hw_http_request req;
+			CHECK(hw_http_parse_request((const uint8_t *)bad_upgrades[i], strlen(bad_upgrades[i]), &req) > 0,
+			      "parse bad upgrade");
+			int sv[2];
+			CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+			CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock");
+			done_state ds = {0, 0};
+			hw_rproxy_opts opts;
+			memset(&opts, 0, sizeof(opts));
+			opts.loop = loop;
+			opts.pool = &pool;
+			opts.ka_pool = &ka;
+			opts.client_fd = sv[0];
+			opts.req = &req;
+			opts.client_ip = "203.0.113.20";
+			opts.on_done = on_rproxy_done;
+			opts.ud = &ds;
+
+			hw_rproxy *rp = hw_rproxy_start(&opts);
+			CHECK(rp != NULL, "rproxy_start bad upgrade");
+			drive_until_done(loop, &ds, 3000);
+			CHECK_EQ(hw_rproxy_status_code(rp), 400);
+			CHECK_EQ(ka.count, 0);
+			hw_rproxy_free(rp);
+			close(sv[0]);
+			close(sv[1]);
+		}
+	}
+
+	// Part C: Rejected WebSocket upgrade must NOT forward pipelined bytes and must NOT park upstream fd.
+	{
+		const char *raw_rej = "GET /ws-reject HTTP/1.1\r\n"
+		                      "Host: dev.example.com\r\n"
+		                      "Upgrade: websocket\r\n"
+		                      "Connection: Upgrade\r\n"
+		                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+		                      "Sec-WebSocket-Version: 13\r\n"
+		                      "\r\n";
+		hw_http_request req;
+		CHECK(hw_http_parse_request((const uint8_t *)raw_rej, strlen(raw_rej), &req) > 0, "parse ws reject");
+		int sv[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+		CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock");
+		const char *pipelined = "SMUGGLED_TUNNEL_BYTES";
+		done_state ds = {0, 0};
+		hw_rproxy_opts opts;
+		memset(&opts, 0, sizeof(opts));
+		opts.loop = loop;
+		opts.pool = &pool;
+		opts.ka_pool = &ka;
+		opts.client_fd = sv[0];
+		opts.req = &req;
+		opts.initial_body = (const uint8_t *)pipelined;
+		opts.initial_body_len = strlen(pipelined);
+		opts.client_ip = "203.0.113.21";
+		opts.on_done = on_rproxy_done;
+		opts.ud = &ds;
+
+		hw_rproxy *rp = hw_rproxy_start(&opts);
+		CHECK(rp != NULL, "rproxy_start ws reject");
+		drive_until_done(loop, &ds, 3000);
+		CHECK_EQ(ds.status, 0);
+		CHECK_EQ(hw_rproxy_status_code(rp), 403);
+		CHECK_EQ(hw_rproxy_upgraded(rp), 0);
+		CHECK_EQ(hw_rproxy_bytes_in(rp), 0);
+		CHECK_EQ(ka.count, 0);
+
+		char resp[512];
+		ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+		CHECK(n > 0, "recv 403");
+		resp[n] = '\0';
+		CHECK(strstr(resp, "HTTP/1.1 403 Forbidden") != NULL, "403 status: %s", resp);
+		CHECK(strstr(resp, "\r\n\r\ndenied") != NULL, "403 body: %s", resp);
+
+		hw_rproxy_free(rp);
+		close(sv[0]);
+		close(sv[1]);
+	}
+
+	// Part D: Extra trailing bytes past Content-Length or chunked terminator are NOT forwarded.
+	{
+		const char *extra_paths[] = {"/extra-cl-inline", "/extra-cl-split", "/extra-chunked"};
+		for (size_t i = 0; i < 3; i++) {
+			char raw[256];
+			snprintf(raw, sizeof(raw), "GET %s HTTP/1.1\r\nHost: smug.example.com\r\n\r\n", extra_paths[i]);
+			hw_http_request req;
+			CHECK(hw_http_parse_request((const uint8_t *)raw, strlen(raw), &req) > 0, "parse extra req");
+			int sv[2];
+			CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+			CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock");
+			done_state ds = {0, 0};
+			hw_rproxy_opts opts;
+			memset(&opts, 0, sizeof(opts));
+			opts.loop = loop;
+			opts.pool = &pool;
+			opts.ka_pool = &ka;
+			opts.client_fd = sv[0];
+			opts.req = &req;
+			opts.client_ip = "203.0.113.22";
+			opts.client_keepalive = 1;
+			opts.on_done = on_rproxy_done;
+			opts.ud = &ds;
+
+			hw_rproxy *rp = hw_rproxy_start(&opts);
+			CHECK(rp != NULL, "rproxy_start extra");
+			drive_until_done(loop, &ds, 3000);
+			CHECK_EQ(ds.status, 0);
+			CHECK_EQ(hw_rproxy_status_code(rp), 200);
+			CHECK_EQ(ka.count, 0);
+
+			char resp[512];
+			ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+			CHECK(n > 0, "recv extra resp");
+			resp[n] = '\0';
+			CHECK(strstr(resp, "ABCD") != NULL, "framed body present: %s", resp);
+			CHECK(strstr(resp, "EXTRA_SMUGGLED") == NULL, "trailing unframed bytes stripped: %s", resp);
+
+			hw_rproxy_free(rp);
+			close(sv[0]);
+			close(sv[1]);
+		}
+	}
+
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
 int main(void) {
 	RUN(test_http_get_and_keepalive);
 	RUN(test_range_streaming);
@@ -969,6 +1195,7 @@ int main(void) {
 	RUN(test_post_body_and_limit);
 	RUN(test_smuggling_and_hop_headers);
 	RUN(test_stale_keepalive_single_backend);
+	RUN(test_security_batch_b);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

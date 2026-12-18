@@ -97,6 +97,8 @@ size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from);
 // token (so no whitespace before the colon), a continuation line (obs-fold) and a NUL or a bare
 // CR inside a value. A value that is too long is kept, cut, and marked (hw_http_header.cut).
 int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req);
+// Variant when hw_http_head_end already located `head_len`.
+int hw_http_parse_request_head(const uint8_t *data, size_t head_len, hw_http_request *req);
 
 // Client side: write the upgrade request. extra is NULL or raw "Name: value\r\n" lines appended
 // verbatim. Returns bytes written, 0 when cap is too small, and 0 when host, path or protocol

@@ -72,12 +72,15 @@ typedef struct hw_up_ka_slot {
 	uint64_t idle_since_ms;
 } hw_up_ka_slot;
 
+typedef struct hw_loop hw_loop;
+
 // Single-threaded per-worker pool of idle keepalive connections to upstream backends.
 typedef struct hw_up_keepalive_pool {
 	hw_up_ka_slot slots[HW_UPSTREAM_KA_MAX];
 	int count;
 	int max_idle;
 	uint64_t idle_ttl_ms;
+	hw_loop *loop;
 } hw_up_keepalive_pool;
 
 void hw_upstream_pool_init(hw_upstream_pool *pool, const char *name);
@@ -105,6 +108,7 @@ void hw_upstream_conn_release(hw_upstream_backend *b);
 
 // Per-worker idle keepalive fd pool.
 void hw_up_keepalive_init(hw_up_keepalive_pool *kp, int max_idle, uint64_t idle_ttl_ms);
+void hw_up_keepalive_set_loop(hw_up_keepalive_pool *kp, hw_loop *loop);
 // Pop a live idle fd connected to `addr`, or return -1 on miss. Evicts expired or closed fds.
 int hw_up_keepalive_get(hw_up_keepalive_pool *kp, const struct sockaddr *addr, socklen_t addr_len);
 // Park an idle fd connected to `addr`. Evicts the oldest slot if full; closes `fd` on error.

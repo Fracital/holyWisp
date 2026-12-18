@@ -220,34 +220,66 @@ static int wa_origin_allowed(const vault_state *st, const char *req_origin, cons
 	    "chrome-extension://jbkfoedolllekgbhcbcoahefnbanhhlh",
 	    "chrome-extension://ccnckbpmaceehanjmeomladnmlffdjgn",
 	};
+	// Normalized base64url (no '=', '+' -> '-', '/' -> '_') Android APK key hashes:
+	// - Play & GitHub SHA-256 (Android Credential Manager / WebAuthn Level 3)
+	// - F-Droid SHA-256 (Android Credential Manager / WebAuthn Level 3)
+	// - Legacy Play & GitHub SHA-1 (FIDO U2F)
+	// - Legacy F-Droid SHA-1 (FIDO U2F)
 	static const char *const bw_android_hashes[] = {
-	    "android:apk-key-hash:dUGFzUzf3lmHSLBDBIv+WaFyZMI",
+	    "android:apk-key-hash:JOBsBMIIBI8Z8cmTtN2kQw6osG24N16g43uDRpa5rDo",
+	    "android:apk-key-hash:3m7JFDFVeZUpe_PmW8gDSbxgOgRwgWBhjIa8mZQXHJA",
 	    "android:apk-key-hash:dUGFzUzf3lmHSLBDBIv-WaFyZMI",
+	    "android:apk-key-hash:bocBdl788-U6W6E2xRR_Q7keKMI",
 	};
 	if (!client_origin || !client_origin[0]) return 0;
 
 	char norm_client[256];
-	snprintf(norm_client, sizeof(norm_client), "%s", client_origin);
-	wa_strip_trailing_slash(norm_client);
+	vault_normalize_origin_token(client_origin, strlen(client_origin), norm_client, sizeof(norm_client));
+	if (!norm_client[0]) return 0;
 
-	if (req_origin && req_origin[0] && strcasecmp(norm_client, req_origin) == 0) return 1;
-
-	if (st && st->domain_origin[0]) {
-		char norm_dom[256];
-		snprintf(norm_dom, sizeof(norm_dom), "%s", st->domain_origin);
-		wa_strip_trailing_slash(norm_dom);
-		if (strcasecmp(norm_client, norm_dom) == 0) return 1;
-	}
-
-	if (vault_origin_in_cors_list(st, norm_client)) return 1;
-
-	for (size_t i = 0; i < sizeof(bw_exts) / sizeof(bw_exts[0]); i++) {
-		if (strcasecmp(norm_client, bw_exts[i]) == 0) return 1;
-	}
-
-	if (strncmp(norm_client, "android:apk-key-hash:", 21) == 0) {
+	int is_apk_hash = (strncmp(norm_client, "android:apk-key-hash:", 21) == 0);
+	if (is_apk_hash) {
 		for (size_t i = 0; i < sizeof(bw_android_hashes) / sizeof(bw_android_hashes[0]); i++) {
 			if (strcmp(norm_client, bw_android_hashes[i]) == 0) return 1;
+		}
+	} else {
+		if (strcasecmp(norm_client, "ios:bundle-id:com.8bit.bitwarden") == 0) return 1;
+
+		if (req_origin && req_origin[0]) {
+			char norm_req[256];
+			vault_normalize_origin_token(req_origin, strlen(req_origin), norm_req, sizeof(norm_req));
+			if (norm_req[0] && strcasecmp(norm_client, norm_req) == 0) return 1;
+		}
+
+		if (st && st->domain_origin[0]) {
+			char norm_dom[256];
+			vault_normalize_origin_token(st->domain_origin, strlen(st->domain_origin), norm_dom, sizeof(norm_dom));
+			if (norm_dom[0] && strcasecmp(norm_client, norm_dom) == 0) return 1;
+		}
+
+		if (vault_origin_in_cors_list(st, norm_client)) return 1;
+
+		for (size_t i = 0; i < sizeof(bw_exts) / sizeof(bw_exts[0]); i++) {
+			if (strcasecmp(norm_client, bw_exts[i]) == 0) return 1;
+		}
+	}
+
+	if (st && st->extra_origins[0]) {
+		const char *p = st->extra_origins;
+		while (*p) {
+			const char *comma = strchr(p, ',');
+			size_t len = comma ? (size_t)(comma - p) : strlen(p);
+			char norm_extra[256];
+			vault_normalize_origin_token(p, len, norm_extra, sizeof(norm_extra));
+			if (norm_extra[0]) {
+				if (is_apk_hash) {
+					if (strcmp(norm_client, norm_extra) == 0) return 1;
+				} else {
+					if (strcasecmp(norm_client, norm_extra) == 0) return 1;
+				}
+			}
+			if (!comma) break;
+			p = comma + 1;
 		}
 	}
 	return 0;
@@ -842,6 +874,13 @@ static int wa_verify_client_data(const vault_state *st, const char *req_origin, 
 	if (!wa_origin_allowed(st, req_origin, cd_origin)) return -1;
 	size_t clen = strlen(cd_chal);
 	while (clen > 0 && cd_chal[clen - 1] == '=') cd_chal[--clen] = '\0';
+	for (size_t i = 0; i < clen; i++) {
+		if (cd_chal[i] == '+') {
+			cd_chal[i] = '-';
+		} else if (cd_chal[i] == '/') {
+			cd_chal[i] = '_';
+		}
+	}
 	if (expected_chal && !wa_ct_streq(cd_chal, expected_chal)) return -1;
 	if (chal_out) snprintf(chal_out, 64, "%.63s", cd_chal);
 	return 0;
@@ -1092,9 +1131,16 @@ static int wa_parse_and_check_assertion(vault_state *st, const hw_app_http_req *
 	return 0;
 }
 
-static int wa_check_sign_count(uint32_t stored, uint32_t incoming) {
-	if (stored > 0 || incoming > 0) {
-		if (incoming <= stored) return -1;
+// Multi-device synced passkeys (BE flag 0x08 in authData[32], e.g. Google Password Manager / iCloud Keychain)
+// and software authenticators reporting signCount == 0 do not maintain a monotonic cross-device counter.
+// Enforce strict monotonic increase only for hardware-bound authenticators ((flags & 0x08) == 0) with non-zero counts.
+static int wa_check_sign_count(uint8_t flags, uint32_t stored, uint32_t incoming, uint32_t *next_out) {
+	int backup_eligible = (flags & 0x08u) != 0;
+	if (!backup_eligible && stored > 0 && incoming > 0 && incoming <= stored) {
+		return -1;
+	}
+	if (next_out) {
+		*next_out = incoming > stored ? incoming : stored;
 	}
 	return 0;
 }
@@ -1351,7 +1397,7 @@ static int handle_passkeys_attestation_options(vault_state *st, const hw_app_htt
 	                               claims.user_uuid, &out) != 0 ||
 	    wa_buf_puts(&out, ",\"authenticatorSelection\":{\"residentKey\":\"required\","
 	                      "\"requireResidentKey\":true,\"userVerification\":\"required\"},"
-	                      "\"attestation\":\"none\",\"extensions\":{}}") != 0 ||
+	                      "\"attestation\":\"none\",\"extensions\":{\"credProps\":true}}") != 0 ||
 	    vault_json_kv_str(&out, "token", tok, 1) != 0 ||
 	    vault_json_kv_str(&out, "object", "webauthnCredentialCreateOptions", 1) != 0 ||
 	    hw_buf_append_u8(&out, '}') != 0) {
@@ -1626,14 +1672,14 @@ static int handle_passkeys_update(vault_state *st, const hw_app_http_req *req, h
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (!found || wa_check_sign_count(stored_sc, asrt.sign_count) != 0 ||
+	uint32_t new_sc = stored_sc;
+	if (!found || wa_check_sign_count(asrt.auth_data[32], stored_sc, asrt.sign_count, &new_sc) != 0 ||
 	    wa_verify_signature(alg, pub_hex, asrt.auth_data, asrt.auth_data_len, asrt.client_hash, asrt.sig,
 	                        asrt.sig_len) != 0) {
 		wa_assertion_free(&asrt);
 		vault_resp_err(resp, 400, "WebAuthn assertion verification failed.");
 		return 1;
 	}
-	uint32_t new_sc = asrt.sign_count;
 	wa_assertion_free(&asrt);
 
 	int supports_prf = 0;
@@ -2179,7 +2225,8 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 		wa_set_err(err_out, err_cap, "Unknown WebAuthn passkey.");
 		return -1;
 	}
-	if (wa_check_sign_count(stored_sc, asrt.sign_count) != 0) {
+	uint32_t new_sc = stored_sc;
+	if (wa_check_sign_count(asrt.auth_data[32], stored_sc, asrt.sign_count, &new_sc) != 0) {
 		free(enc_user_key);
 		free(enc_priv_key);
 		wa_assertion_free(&asrt);
@@ -2204,7 +2251,7 @@ int vault_webauthn_assert_login(vault_state *st, const hw_app_http_req *req, con
 	        "UPDATE hw_webauthn_passkeys SET sign_count = ?1, last_challenge_issued_at = ?2, updated_at = ?3 "
 	        "WHERE id = ?4",
 	        -1, &stmt, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_int64(stmt, 1, (int64_t)asrt.sign_count);
+		st->sql.bind_int64(stmt, 1, (int64_t)new_sc);
 		st->sql.bind_int64(stmt, 2, issued_ms);
 		st->sql.bind_text(stmt, 3, now_ts, -1, HW_SQLITE_TRANSIENT);
 		st->sql.bind_text(stmt, 4, passkey_id, -1, HW_SQLITE_TRANSIENT);
@@ -2304,7 +2351,8 @@ int vault_webauthn_verify_2fa(vault_state *st, const hw_app_http_req *req, const
 	}
 	pthread_mutex_unlock(&st->db_mu);
 
-	if (!found || wa_check_sign_count(stored_sc, asrt.sign_count) != 0 ||
+	uint32_t new_sc = stored_sc;
+	if (!found || wa_check_sign_count(asrt.auth_data[32], stored_sc, asrt.sign_count, &new_sc) != 0 ||
 	    wa_verify_signature(alg, pub_hex, asrt.auth_data, asrt.auth_data_len, asrt.client_hash, asrt.sig,
 	                        asrt.sig_len) != 0) {
 		wa_assertion_free(&asrt);
@@ -2315,7 +2363,7 @@ int vault_webauthn_verify_2fa(vault_state *st, const hw_app_http_req *req, const
 	stmt = NULL;
 	if (st->sql.prepare_v2(st->db, "UPDATE hw_webauthn_2fa SET sign_count = ?1 WHERE user_uuid = ?2 AND slot_id = ?3",
 	                       -1, &stmt, NULL) == HW_SQLITE_OK) {
-		st->sql.bind_int64(stmt, 1, (int64_t)asrt.sign_count);
+		st->sql.bind_int64(stmt, 1, (int64_t)new_sc);
 		st->sql.bind_text(stmt, 2, user_uuid, -1, HW_SQLITE_TRANSIENT);
 		st->sql.bind_int64(stmt, 3, slot_id);
 		(void)st->sql.step(stmt);

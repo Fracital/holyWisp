@@ -40,6 +40,7 @@
 #include "holywisp/wisp.h"
 
 #include "acme_client.h"
+#include "asset_cache.h"
 #include "byod_router.h"
 #include "dev_hmr.h"
 #include "dos_shield.h"
@@ -614,7 +615,7 @@ static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	}
 	if (s->ncids == s->cids_cap) {
 		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
+		uint8_t(*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
 		if (!p) return; // not findable by this one: its datagrams get a stateless reset
 		s->cids = p;
 		s->cids_cap = cap;
@@ -652,34 +653,66 @@ static int wt_route_ok(const hw_server_config *cfg, const char *authority, const
 	return 0;
 }
 
+static int wt_path_is(const char *target, const char *path) {
+	if (!target) return 0;
+	size_t n = strlen(path);
+	return strncmp(target, path, n) == 0 && (target[n] == '\0' || target[n] == '?');
+}
+
 static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *req) {
 	wt_session *s = ud;
 	hw_worker *w = s->ww->w;
-	if (!w->sites || w->sites->count == 0) return 0;
-	const hw_site *site = hw_site_match_host(w->sites, req->authority);
-	if (w->server->edge_byod && req->authority && req->authority[0] && (!site || site->catch_all)) {
-		char target[HW_BYOD_SITE_MAX];
-		if (hw_byod_resolve(w->server->edge_byod, req->authority, target, sizeof(target)) == 0) {
-			const char *mapped_host = NULL;
-			if (strcmp(target, "fracital") == 0) {
-				mapped_host = "fracit.al";
-			} else if (strcmp(target, "stomp") == 0) {
-				mapped_host = "stomp.fracit.al";
-			} else if (strcmp(target, "holy") == 0) {
-				mapped_host = "holyunb.locker";
-			} else if (strcmp(target, "abstract") == 0) {
-				mapped_host = "abstracteducation.loan";
-			} else if (strcmp(target, "splash") == 0) {
-				mapped_host = "splash.internal";
+	const hw_site *site = NULL;
+	const hw_site_route *route = NULL;
+	if (w->sites && w->sites->count > 0) {
+		site = hw_site_match_host(w->sites, req->authority);
+		if (w->server->edge_byod && req->authority && req->authority[0] && (!site || site->catch_all)) {
+			char target[HW_BYOD_SITE_MAX];
+			if (hw_byod_resolve(w->server->edge_byod, req->authority, target, sizeof(target)) == 0) {
+				const char *mapped_host = NULL;
+				if (strcmp(target, "fracital") == 0) {
+					mapped_host = "fracit.al";
+				} else if (strcmp(target, "stomp") == 0) {
+					mapped_host = "stomp.fracit.al";
+				} else if (strcmp(target, "holy") == 0) {
+					mapped_host = "holyunb.locker";
+				} else if (strcmp(target, "abstract") == 0) {
+					mapped_host = "abstracteducation.loan";
+				} else if (strcmp(target, "splash") == 0) {
+					mapped_host = "splash.internal";
+				}
+				if (mapped_host) {
+					const hw_site *byod_site = hw_site_match_host(w->sites, mapped_host);
+					if (byod_site && !byod_site->catch_all) site = byod_site;
+				}
 			}
-			if (mapped_host) {
-				const hw_site *byod_site = hw_site_match_host(w->sites, mapped_host);
-				if (byod_site && !byod_site->catch_all) site = byod_site;
-			}
+		}
+		if (site) route = hw_site_match_route(site, req->path);
+	}
+	int exact_override = (route && route->match == HW_ROUTE_EXACT);
+	if (!exact_override && req->method && (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0)) {
+		int is_head_req = strcmp(req->method, "HEAD") == 0;
+		if (wt_path_is(req->path, "/webtransport.json")) {
+			char body[512];
+			size_t n = wt_json(w, body, sizeof(body));
+			const char *hn[] = {"content-type", "cache-control", "access-control-allow-origin"};
+			const char *hv[] = {"application/json", "no-store", "*"};
+			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 3, is_head_req ? NULL : (const uint8_t *)body,
+			                 is_head_req ? 0 : n);
+			session_touch(s);
+			return 1;
+		}
+		if (wt_path_is(req->path, "/health")) {
+			static const char ok[] = "{\"status\":\"ok\"}\n";
+			const char *hn[] = {"content-type"};
+			const char *hv[] = {"application/json"};
+			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 1, is_head_req ? NULL : (const uint8_t *)ok,
+			                 is_head_req ? 0 : sizeof(ok) - 1);
+			session_touch(s);
+			return 1;
 		}
 	}
 	if (!site) return 0;
-	const hw_site_route *route = hw_site_match_route(site, req->path);
 	if (route && route->action == HW_ACTION_PROXY) {
 		// HTTP/3 does not reverse-proxy upstream HTTP; returning 0 makes webtransport.c
 		// answer 421 Misdirected Request + alt-svc: clear so browsers retry over TCP.
@@ -860,6 +893,11 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		hw_app_http_resp_free(&aresp);
 	}
 	hw_static_target target;
+	hw_asset_cache *ac = NULL;
+	hw_asset_entry *cached = NULL;
+	char cache_key[512] = "";
+	size_t cache_key_len = 0;
+	uint64_t cache_now_ms = 0;
 	const char *accept_enc = req->range ? NULL : req->accept_encoding;
 	if (site->mode == HW_SITE_NEXTJS && site->nextjs) {
 		const char *qmark = strchr(req->path, '?');
@@ -923,21 +961,45 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		return 1;
 	}
 
-	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
-	if (hw_site_resolve_file(site, subroot, req->path, accept_enc, route ? route->cache_control : NULL, &target) != 0) {
-		hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
-		session_touch(s);
-		return 1;
+	ac = w->sites ? hw_site_table_asset_cache(w->sites) : NULL;
+	if (ac && req->path) {
+		const char *enc_pref = hw_site_enc_pref(accept_enc);
+		cache_key_len = hw_asset_normalize_key(site->name, req->path, enc_pref, cache_key, sizeof(cache_key));
+		if (cache_key_len > 0) {
+			cache_now_ms = hw_loop_now_us(w->loop) / 1000;
+			cached = hw_asset_cache_get(ac, cache_key, cache_now_ms);
+		}
+	}
+	if (cached) {
+		memset(&target, 0, sizeof(target));
+		target.status = 200;
+		target.fd = -1;
+		target.size = cached->len;
+		target.mtime = cached->mtime;
+		snprintf(target.etag, sizeof(target.etag), "%s", cached->etag);
+		target.content_type = cached->content_type;
+		target.content_encoding = cached->content_encoding[0] ? cached->content_encoding : NULL;
+		target.cache_control = cached->cache_control[0] ? cached->cache_control : NULL;
+		target.vary_encoding = 1;
+	} else {
+		const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
+		if (hw_site_resolve_file(site, subroot, req->path, accept_enc, route ? route->cache_control : NULL, &target) !=
+		    0) {
+			hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
+			session_touch(s);
+			return 1;
+		}
 	}
 serve_h3_static:
-	if (target.fd < 0) {
+	if (!cached && target.fd < 0) {
 		H3_PUSH("content-type", "text/plain; charset=utf-8");
 		hw_wt_h3_respond(s->wt, stream_id, 404, hnames, hvals, nh, (const uint8_t *)"not found\n", 10);
 		session_touch(s);
 		return 1;
 	}
 	if (target.status == 200 && hw_etag_matches(req->if_none_match, target.etag)) {
-		close(target.fd);
+		if (target.fd >= 0) close(target.fd);
+		hw_asset_entry_unref(cached);
 		H3_PUSH("etag", target.etag);
 		H3_PUSH("cache-control", target.cache_control ? target.cache_control : "public, max-age=0");
 		H3_PUSH("vary", "Accept-Encoding");
@@ -952,7 +1014,8 @@ serve_h3_static:
 		uint64_t rstart = 0, rend = 0;
 		int rr = hw_parse_byte_range(req->range, target.size, &rstart, &rend);
 		if (rr < 0) {
-			close(target.fd);
+			if (target.fd >= 0) close(target.fd);
+			hw_asset_entry_unref(cached);
 			snprintf(crange_buf, sizeof(crange_buf), "bytes */%llu", (unsigned long long)target.size);
 			H3_PUSH("content-range", crange_buf);
 			hw_wt_h3_respond(s->wt, stream_id, 416, hnames, hvals, nh, NULL, 0);
@@ -979,6 +1042,16 @@ serve_h3_static:
 	H3_PUSH("vary", "Accept-Encoding");
 #undef H3_PUSH
 
+	if (cached) {
+		const uint8_t *cbody = (!is_head && len > 0) ? (cached->data + off) : NULL;
+		size_t cblen = (!is_head && len > 0) ? (size_t)len : 0;
+		hw_wt_h3_respond(s->wt, stream_id, status, hnames, hvals, nh, cbody, cblen);
+		hw_asset_entry_unref(cached);
+		HW_WSTAT_ADD(w->st.http_replies, 1);
+		session_touch(s);
+		return 1;
+	}
+
 	uint8_t *body = NULL;
 	size_t blen = 0;
 	if (!is_head && len > 0) {
@@ -998,16 +1071,29 @@ serve_h3_static:
 		size_t got = 0;
 		while (got < (size_t)len) {
 			ssize_t nr = read(target.fd, body + got, (size_t)len - got);
+			if (nr < 0 && errno == EINTR) continue;
 			if (nr <= 0) break;
 			got += (size_t)nr;
 		}
 		blen = got;
 		snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)blen);
+		if (ac && cache_key_len > 0 && target.status == 200 && off == 0 && blen == target.size &&
+		    target.size <= (256u * 1024u)) {
+			(void)hw_asset_cache_put(ac, cache_key, body, blen, target.etag, target.content_type,
+			                         target.content_encoding ? target.content_encoding : "",
+			                         target.cache_control ? target.cache_control : "public, max-age=0", target.mtime,
+			                         cache_now_ms);
+		}
+	} else if (!is_head && ac && cache_key_len > 0 && target.status == 200 && target.size == 0) {
+		(void)hw_asset_cache_put(ac, cache_key, NULL, 0, target.etag, target.content_type,
+		                         target.content_encoding ? target.content_encoding : "",
+		                         target.cache_control ? target.cache_control : "public, max-age=0", target.mtime,
+		                         cache_now_ms);
 	}
 	close(target.fd);
 	hw_wt_h3_respond(s->wt, stream_id, status, hnames, hvals, nh, body, blen);
 	free(body);
-	atomic_fetch_add(&w->server->http_replies, 1);
+	HW_WSTAT_ADD(w->st.http_replies, 1);
 	session_touch(s);
 	return 1;
 }
@@ -1111,6 +1197,10 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 	}
 	s->counted = 1;
 	HW_WSTAT_ADD(s->ww->w->st.wt_sessions_opened, 1);
+	c->wb_dom = (uint8_t)hw_wb_classify_host(s->ww->w, req->authority);
+	c->wb_counted = 1;
+	HW_WSTAT_ADD(s->ww->w->st.wb_dom_sessions_opened[c->wb_dom], 1);
+	hw_wispbaby_record_client(c->ip, 0, 1);
 	session_touch(s);
 	return 200;
 }

@@ -8,8 +8,11 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
+#include "server/asset_cache.h"
+#include "server/bake.h"
 #include "server/byod_router.h"
 #include "server/git_sync.h"
+#include "server/nginx_conf.h"
 #include "server/redis_cert.h"
 #include "test.h"
 
@@ -718,10 +721,204 @@ static void test_byod_cname_auto_resolve(void) {
 	CHECK_EQ(hw_byod_match_cname_target("evil-byod.fracit.al.attacker.com", site, sizeof(site)), 0);
 }
 
+static void test_git_sync_autobake_blox_and_env(void) {
+	char tmp_dir[256];
+	hw_test_tmp(tmp_dir, sizeof(tmp_dir), "hw-autobake");
+	CHECK(mkdtemp(tmp_dir) != NULL, "mkdtemp failed");
+
+	char bare_dir[320];
+	char work_dir[320];
+	char repo_dir[320];
+	char bake_dir[320];
+	char env_path[320];
+	char bad_env_path[320];
+	char marker_path[320];
+	char repo_url[384];
+
+	snprintf(bare_dir, sizeof(bare_dir), "%s/bare.git", tmp_dir);
+	snprintf(work_dir, sizeof(work_dir), "%s/work", tmp_dir);
+	snprintf(repo_dir, sizeof(repo_dir), "%s/checkout", tmp_dir);
+	snprintf(bake_dir, sizeof(bake_dir), "%s/baked", tmp_dir);
+	snprintf(env_path, sizeof(env_path), "%s/abstract.env", tmp_dir);
+	snprintf(bad_env_path, sizeof(bad_env_path), "%s/bad.env", tmp_dir);
+	snprintf(marker_path, sizeof(marker_path), "%s/injected_marker", tmp_dir);
+	snprintf(repo_url, sizeof(repo_url), "file://%s", bare_dir);
+
+	// 1. Validate safe env_file parser rejects LD_PRELOAD and does not expand shell command substitutions.
+	char env_err[256] = {0};
+	write_text_file(bad_env_path, "LD_PRELOAD=/tmp/evil.so\n");
+	CHECK_EQ(hw_bake_parse_env_file(bad_env_path, NULL, NULL, env_err, sizeof(env_err)), -1);
+
+	char env_contents[512];
+	snprintf(env_contents, sizeof(env_contents),
+	         "# Build variables for Vite\n"
+	         "VITE_WISP_KEY=\"wisp_live_key_v1\"\n"
+	         "export VITE_WISP_URL=wss://abstracteducation.loan/wisp/\n"
+	         "VITE_LITERAL='$(touch %s)'\n",
+	         marker_path);
+	write_text_file(env_path, env_contents);
+	CHECK_EQ(hw_bake_parse_env_file(env_path, NULL, NULL, env_err, sizeof(env_err)), 3);
+
+	// 2. Initialize bare remote + working tree mimicking abstractsvg/abstract (package.json + blox/blox.html).
+	char *init_bare[] = {exec_arg("git"), exec_arg("init"), exec_arg("--bare"), bare_dir, NULL};
+	run_git_checked(init_bare);
+
+	char *init_work[] = {exec_arg("git"), exec_arg("init"), work_dir, NULL};
+	run_git_checked(init_work);
+
+	char *cfg_email[] = {exec_arg("git"),
+	                     exec_arg("-C"),
+	                     work_dir,
+	                     exec_arg("config"),
+	                     exec_arg("user.email"),
+	                     exec_arg("test@holywisp.local"),
+	                     NULL};
+	run_git_checked(cfg_email);
+
+	char *cfg_name[] = {exec_arg("git"),
+	                    exec_arg("-C"),
+	                    work_dir,
+	                    exec_arg("config"),
+	                    exec_arg("user.name"),
+	                    exec_arg("holyWisp Test"),
+	                    NULL};
+	run_git_checked(cfg_name);
+
+	char pkg_path[384], build_sh[384], blox_dir[384], blox_html[384];
+	snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", work_dir);
+	snprintf(build_sh, sizeof(build_sh), "%s/build.sh", work_dir);
+	snprintf(blox_dir, sizeof(blox_dir), "%s/blox", work_dir);
+	snprintf(blox_html, sizeof(blox_html), "%s/blox/blox.html", work_dir);
+
+	CHECK(mkdir(blox_dir, 0755) == 0, "mkdir blox");
+	write_text_file(pkg_path,
+	                "{\n  \"name\": \"abstract-mock\",\n  \"scripts\": {\n    \"build\": \"sh ./build.sh\"\n  }\n}\n");
+	write_text_file(build_sh,
+	                "#!/bin/sh\n"
+	                "set -eu\n"
+	                "mkdir -p dist/api\n"
+	                "printf '<html>v1 key=%s url=%s</html>' \"$VITE_WISP_KEY\" \"$VITE_WISP_URL\" > dist/index.html\n"
+	                "printf 'self.__SCRAMJET_SW__=1;' > dist/api/worker.js\n");
+	write_text_file(blox_html, "<html><body>Refract Blox v1</body></html>");
+
+	char *add1[] = {exec_arg("git"), exec_arg("-C"), work_dir, exec_arg("add"), exec_arg("."), NULL};
+	run_git_checked(add1);
+	char *commit1[] = {exec_arg("git"), exec_arg("-C"), work_dir, exec_arg("commit"),
+	                   exec_arg("-m"),  exec_arg("v1"), NULL};
+	run_git_checked(commit1);
+	char *branch_main[] = {exec_arg("git"), exec_arg("-C"),   work_dir, exec_arg("branch"),
+	                       exec_arg("-M"),  exec_arg("main"), NULL};
+	run_git_checked(branch_main);
+	char *remote_add[] = {exec_arg("git"), exec_arg("-C"),     work_dir, exec_arg("remote"),
+	                      exec_arg("add"), exec_arg("origin"), repo_url, NULL};
+	run_git_checked(remote_add);
+	char *push1[] = {exec_arg("git"),    exec_arg("-C"),   work_dir, exec_arg("push"),
+	                 exec_arg("origin"), exec_arg("main"), NULL};
+	run_git_checked(push1);
+
+	// 3. Parse 1-line `site <git-url> branch=main auto_bake=on ...` via nginx_conf.
+	char conf[2048];
+	snprintf(conf, sizeof(conf),
+	         "server {\n"
+	         "    listen 80;\n"
+	         "    server_name abstract.test;\n"
+	         "    site %s branch=main auto_bake=on dir=%s bake_dir=%s build=\"sh ./build.sh\" env_file=%s;\n"
+	         "}\n",
+	         repo_url, repo_dir, bake_dir, env_path);
+
+	char err[512] = {0};
+	hw_nginx_config *ncfg = hw_nginx_config_parse_str(conf, "autobake.conf", NULL, err, sizeof(err));
+	CHECK(ncfg != NULL, "nginx_conf parse failed: %s", err);
+
+	const hw_site *site = hw_site_match_host(ncfg->sites, "abstract.test");
+	CHECK(site != NULL && site->git_sync != NULL, "abstract.test site + git_sync wired");
+
+	char expected_root[384];
+	snprintf(expected_root, sizeof(expected_root), "%s/current", bake_dir);
+	CHECK_STR(site->root, expected_root);
+
+	// Bootstrap `<bake_dir>/current` must exist BEFORE initial clone so site init never sees ENOENT.
+	struct stat st;
+	CHECK(stat(site->root, &st) == 0 && S_ISDIR(st.st_mode), "bootstrap current dir exists before initial sync");
+
+	// Seed an L1 asset cache entry for abstract.test and attach cache to git_sync.
+	hw_asset_cache *ac = hw_asset_cache_new(65536, 60000);
+	CHECK(ac != NULL, "hw_asset_cache_new");
+	CHECK_EQ(hw_asset_cache_put(ac, "abstract.test:/index.html:raw", (const uint8_t *)"stale", 5, "W/\"0\"",
+	                            "text/html", "", "no-cache", 1, 1000),
+	         0);
+	hw_asset_entry *cached_before = hw_asset_cache_get(ac, "abstract.test:/index.html:raw", 1001);
+	CHECK(cached_before != NULL, "L1 entry present before sync");
+	hw_asset_entry_unref(cached_before);
+	hw_git_sync_attach_asset_cache(site->git_sync, ac);
+
+	// 4. Trigger initial clone + auto-bake.
+	int rc = hw_git_sync_check(site->git_sync, 0, err, sizeof(err));
+	CHECK(rc == HW_GIT_SYNC_UPDATED, "initial auto-bake sync failed: rc=%d err=%s", rc, err);
+
+	// Shell command substitution inside env_file must NOT have executed.
+	CHECK(stat(marker_path, &st) != 0, "env_file value was passed without shell injection");
+
+	// L1 asset cache for abstract.test must have been purged automatically on atomic swap.
+	CHECK(hw_asset_cache_get(ac, "abstract.test:/index.html:raw", 1002) == NULL,
+	      "L1 asset cache purged on atomic swap");
+
+	char cur_target_v1[256] = {0};
+	ssize_t rl1 = readlink(site->root, cur_target_v1, sizeof(cur_target_v1) - 1);
+	CHECK(rl1 > 0, "current is a symlink after bake v1");
+	cur_target_v1[rl1] = '\0';
+	CHECK(strncmp(cur_target_v1, ".build-", 7) == 0, "current points to versioned .build-* dir: %s", cur_target_v1);
+
+	char idx_path[600], sw_path[600], staged_blox[600], buf[512];
+	snprintf(idx_path, sizeof(idx_path), "%s/index.html", site->root);
+	snprintf(sw_path, sizeof(sw_path), "%s/api/worker.js", site->root);
+	snprintf(staged_blox, sizeof(staged_blox), "%s/blox/blox.html", site->root);
+
+	read_text_file(idx_path, buf, sizeof(buf));
+	CHECK(strstr(buf, "key=wisp_live_key_v1") != NULL, "VITE_WISP_KEY baked into dist/index.html: %s", buf);
+	CHECK(strstr(buf, "url=wss://abstracteducation.loan/wisp/") != NULL, "VITE_WISP_URL baked into dist/index.html: %s",
+	      buf);
+
+	read_text_file(sw_path, buf, sizeof(buf));
+	CHECK(strstr(buf, "__SCRAMJET_SW__") != NULL, "dist/api/worker.js staged: %s", buf);
+
+	read_text_file(staged_blox, buf, sizeof(buf));
+	CHECK(strstr(buf, "Refract Blox v1") != NULL, "top-level blox/blox.html staged into current/blox/: %s", buf);
+
+	// 5. Push a second commit (v2) and verify atomic `current` symlink flip to a new versioned directory.
+	write_text_file(blox_html, "<html><body>Refract Blox v2</body></html>");
+	char *add2[] = {exec_arg("git"), exec_arg("-C"), work_dir, exec_arg("add"), exec_arg("blox/blox.html"), NULL};
+	run_git_checked(add2);
+	char *commit2[] = {exec_arg("git"), exec_arg("-C"), work_dir, exec_arg("commit"),
+	                   exec_arg("-m"),  exec_arg("v2"), NULL};
+	run_git_checked(commit2);
+	char *push2[] = {exec_arg("git"),    exec_arg("-C"),   work_dir, exec_arg("push"),
+	                 exec_arg("origin"), exec_arg("main"), NULL};
+	run_git_checked(push2);
+
+	rc = hw_git_sync_check(site->git_sync, 0, err, sizeof(err));
+	CHECK(rc == HW_GIT_SYNC_UPDATED, "v2 auto-bake sync failed: rc=%d err=%s", rc, err);
+
+	char cur_target_v2[256] = {0};
+	ssize_t rl2 = readlink(site->root, cur_target_v2, sizeof(cur_target_v2) - 1);
+	CHECK(rl2 > 0, "current is a symlink after bake v2");
+	cur_target_v2[rl2] = '\0';
+	CHECK(strcmp(cur_target_v1, cur_target_v2) != 0, "atomic current symlink flipped (%s -> %s)", cur_target_v1,
+	      cur_target_v2);
+
+	read_text_file(staged_blox, buf, sizeof(buf));
+	CHECK(strstr(buf, "Refract Blox v2") != NULL, "updated blox/blox.html served after atomic flip: %s", buf);
+
+	hw_nginx_config_free(ncfg);
+	hw_asset_cache_free(ac);
+	rm_rf(tmp_dir);
+}
+
 int main(void) {
 	RUN(test_webhook_hmac);
 	RUN(test_git_validation);
 	RUN(test_git_sync_local_repo);
+	RUN(test_git_sync_autobake_blox_and_env);
 	RUN(test_byod_router);
 	RUN(test_byod_cname_auto_resolve);
 	RUN(test_sw_generate);

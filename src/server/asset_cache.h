@@ -23,10 +23,14 @@ enum hw_obf_rotate {
 
 typedef struct hw_asset_entry {
 	_Atomic int refs;
+	_Atomic uint8_t stale;
 	char key[512]; // "<site_name>:<clean_path>:<enc>"
 	uint8_t *data;
 	size_t len;
+	uint8_t *wire_ka; // optional contiguous HTTP/1.1 200 keep-alive wire buffer (headers + body)
+	size_t wire_ka_len;
 	char etag[64];
+	char last_modified[40];
 	char content_type[96];
 	char content_encoding[16]; // "", "br", "gzip", "zstd"
 	char cache_control[128];
@@ -71,6 +75,10 @@ hw_asset_entry *hw_asset_cache_get(hw_asset_cache *c, const char *key, uint64_t 
 int hw_asset_cache_put(hw_asset_cache *c, const char *key, const uint8_t *data, size_t len, const char *etag,
                        const char *content_type, const char *content_encoding, const char *cache_control, int64_t mtime,
                        uint64_t now_ms);
+
+int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *data, size_t len, const char *etag,
+                            const char *content_type, const char *content_encoding, const char *cache_control,
+                            int64_t mtime, uint64_t now_ms, const uint8_t *wire_hdr, size_t wire_hdr_len);
 
 void hw_asset_entry_unref(hw_asset_entry *e);
 

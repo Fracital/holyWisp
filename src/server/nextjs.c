@@ -1567,24 +1567,25 @@ static int try_prerendered_file(const hw_nextjs_snapshot *snap, const char *clea
 static void resolve_module_abs(const hw_nextjs_snapshot *snap, const nextjs_route *rt, int want_rsc, char *out,
                                size_t cap) {
 	out[0] = '\0';
+	int n;
 	if (rt->module_rel[0]) {
-		snprintf(out, cap, "%s/server/%s", snap->next_dir, rt->module_rel);
-		if (nj_file_exists(out)) return;
+		n = snprintf(out, cap, "%s/server/%s", snap->next_dir, rt->module_rel);
+		if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
 	}
 	const char *sub = rt->is_app_router ? "app" : "pages";
 	const char *pat = strcmp(rt->pattern, "/") == 0 ? "/index" : rt->pattern;
 	if (want_rsc) {
-		snprintf(out, cap, "%s/server/app%s.rsc", snap->next_dir, pat);
-		if (nj_file_exists(out)) return;
+		n = snprintf(out, cap, "%s/server/app%s.rsc", snap->next_dir, pat);
+		if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
 	}
-	snprintf(out, cap, "%s/server/%s%s.html", snap->next_dir, sub, pat);
-	if (nj_file_exists(out)) return;
-	snprintf(out, cap, "%s/server/%s%s/route.js", snap->next_dir, sub, pat);
-	if (nj_file_exists(out)) return;
-	snprintf(out, cap, "%s/server/%s%s/page.js", snap->next_dir, sub, pat);
-	if (nj_file_exists(out)) return;
-	snprintf(out, cap, "%s/server/%s%s.js", snap->next_dir, sub, pat);
-	if (nj_file_exists(out)) return;
+	n = snprintf(out, cap, "%s/server/%s%s.html", snap->next_dir, sub, pat);
+	if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
+	n = snprintf(out, cap, "%s/server/%s%s/route.js", snap->next_dir, sub, pat);
+	if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
+	n = snprintf(out, cap, "%s/server/%s%s/page.js", snap->next_dir, sub, pat);
+	if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
+	n = snprintf(out, cap, "%s/server/%s%s.js", snap->next_dir, sub, pat);
+	if (n > 0 && (size_t)n < cap && nj_file_exists(out)) return;
 	out[0] = '\0';
 }
 

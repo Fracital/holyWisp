@@ -28,9 +28,12 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <arpa/inet.h>
 
 #define TLS_TCP_TAG "tls-tcp"
 
@@ -65,6 +68,8 @@ struct hw_tls_tcp_ctx {
 	sni_ctx_entry *lru_head;
 	sni_ctx_entry *lru_tail;
 	size_t count;
+	_Atomic size_t atomic_count;
+	_Atomic int acme_set;
 };
 
 struct hw_tls_tcp_conn {
@@ -75,6 +80,8 @@ struct hw_tls_tcp_conn {
 	int fatal_err;
 	int want_read;
 	int want_write;
+	int read_want_write;
+	int write_want_read;
 	char sni[256];
 };
 
@@ -313,9 +320,19 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 static int configure_server_ssl_ctx(hw_tls_tcp_ctx *ctx, SSL_CTX *sctx) {
 	int min_ver = ctx->min_proto_version ? ctx->min_proto_version : TLS1_2_VERSION;
 	if (!SSL_CTX_set_min_proto_version(sctx, min_ver)) return -1;
+	if (!SSL_CTX_set_cipher_list(
+	        sctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"
+	              "ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305")) {
+		return -1;
+	}
+	if (!SSL_CTX_set_ciphersuites(sctx, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384")) {
+		return -1;
+	}
 	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_RENEGOTIATION);
-	SSL_CTX_set_mode(sctx,
-	                 SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
+	SSL_CTX_set_mode(sctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+	SSL_CTX_set_read_ahead(sctx, 1);
+	SSL_CTX_set_session_cache_mode(sctx, SSL_SESS_CACHE_SERVER | SSL_SESS_CACHE_NO_INTERNAL);
+	(void)SSL_CTX_set_num_tickets(sctx, 1);
 	if (ctx->alpn_wire_len > 0) {
 		SSL_CTX_set_alpn_select_cb(sctx, alpn_select_cb, ctx);
 	}
@@ -554,6 +571,7 @@ static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	if (e->ssl_ctx) SSL_CTX_free(e->ssl_ctx);
 	free(e);
 	ctx->count--;
+	atomic_store_explicit(&ctx->atomic_count, ctx->count, memory_order_relaxed);
 }
 
 static sni_ctx_entry *sni_entry_find_locked(hw_tls_tcp_ctx *ctx, const char *sni) {
@@ -585,10 +603,15 @@ static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_
 	ctx->buckets[idx] = ne;
 	sni_lru_push_front(ctx, ne);
 	ctx->count++;
+	atomic_store_explicit(&ctx->atomic_count, ctx->count, memory_order_relaxed);
 }
 
 // Fetch a per-SNI SSL_CTX (returns a ref-counted SSL_CTX that caller must SSL_CTX_free, or NULL).
 static SSL_CTX *sni_lookup_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni) {
+	if (!ctx->redis && !ctx->cert_cache && atomic_load_explicit(&ctx->acme_set, memory_order_relaxed) == 0 &&
+	    atomic_load_explicit(&ctx->atomic_count, memory_order_relaxed) == 0) {
+		return NULL;
+	}
 	char norm[256];
 	if (normalize_sni(raw_sni, norm) != 0) return NULL;
 
@@ -700,7 +723,7 @@ void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 	cfg->sni_neg_ttl_s = 120;
 	cfg->min_proto_version = TLS1_2_VERSION;
 	cfg->alpn_protos = "http/1.1";
-	cfg->client_verify = 0;
+	cfg->client_verify = 1;
 }
 
 hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
@@ -717,6 +740,7 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 	ctx->cert_cache = cfg.cert_cache;
 	ctx->redis = cfg.redis;
 	ctx->acme = cfg.acme;
+	atomic_store_explicit(&ctx->acme_set, cfg.acme != NULL ? 1 : 0, memory_order_relaxed);
 	const char *pat = (cfg.redis_key_pattern && cfg.redis_key_pattern[0]) ? cfg.redis_key_pattern
 	                                                                      : "auto-ssl:%s:latest";
 	snprintf(ctx->redis_key_pattern, sizeof(ctx->redis_key_pattern), "%s", pat);
@@ -769,8 +793,7 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 		return NULL;
 	}
 	(void)SSL_CTX_set_min_proto_version(ctx->client_ctx, ctx->min_proto_version);
-	SSL_CTX_set_mode(ctx->client_ctx,
-	                 SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
+	SSL_CTX_set_mode(ctx->client_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 	if (ctx->client_verify) {
 		(void)SSL_CTX_set_default_verify_paths(ctx->client_ctx);
 		SSL_CTX_set_verify(ctx->client_ctx, SSL_VERIFY_PEER, NULL);
@@ -828,6 +851,7 @@ void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme) {
 	if (!ctx) return;
 	pthread_mutex_lock(&ctx->mu);
 	ctx->acme = acme;
+	atomic_store_explicit(&ctx->acme_set, acme != NULL ? 1 : 0, memory_order_release);
 	pthread_mutex_unlock(&ctx->mu);
 }
 
@@ -861,16 +885,19 @@ hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const ch
 	if (fd < 0) return NULL;
 	SSL_CTX *cctx = NULL;
 	int own_cctx = 0;
+	int verify_peer = 1;
 	if (ctx && ctx->client_ctx) {
 		cctx = ctx->client_ctx;
+		verify_peer = ctx->client_verify;
 	} else {
 		cctx = SSL_CTX_new(TLS_client_method());
 		if (!cctx) return NULL;
 		(void)SSL_CTX_set_min_proto_version(cctx, TLS1_2_VERSION);
-		SSL_CTX_set_mode(cctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
-		                           SSL_MODE_RELEASE_BUFFERS);
-		SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+		SSL_CTX_set_mode(cctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+		(void)SSL_CTX_set_default_verify_paths(cctx);
+		SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
 		own_cctx = 1;
+		verify_peer = 1;
 	}
 
 	hw_tls_tcp_conn *c = calloc(1, sizeof(*c));
@@ -890,14 +917,23 @@ hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const ch
 		return NULL;
 	}
 	if (sni && *sni) {
-		if (SSL_set_tlsext_host_name(c->ssl, sni) != 1) {
+		struct in_addr v4;
+		struct in6_addr v6;
+		int is_ip = (inet_pton(AF_INET, sni, &v4) == 1 || inet_pton(AF_INET6, sni, &v6) == 1);
+		if (!is_ip && SSL_set_tlsext_host_name(c->ssl, sni) != 1) {
 			SSL_free(c->ssl);
 			free(c);
 			return NULL;
 		}
-		if (ctx && ctx->client_verify) {
+		if (verify_peer) {
 			X509_VERIFY_PARAM *vp = SSL_get0_param(c->ssl);
-			if (vp) (void)X509_VERIFY_PARAM_set1_host(vp, sni, 0);
+			if (vp) {
+				if (is_ip) {
+					(void)X509_VERIFY_PARAM_set1_ip_asc(vp, sni);
+				} else {
+					(void)X509_VERIFY_PARAM_set1_host(vp, sni, 0);
+				}
+			}
 		}
 		snprintf(c->sni, sizeof(c->sni), "%s", sni);
 	}
@@ -913,6 +949,8 @@ int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
 
 	c->want_read = 0;
 	c->want_write = 0;
+	c->read_want_write = 0;
+	c->write_want_read = 0;
 	ERR_clear_error();
 
 	int rc = SSL_do_handshake(c->ssl);
@@ -947,8 +985,7 @@ ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len) {
 	if (len == 0) return 0;
 
 	c->want_read = 0;
-	c->want_write = 0;
-	ERR_clear_error();
+	c->read_want_write = 0;
 
 	int n = (len > (size_t)INT_MAX) ? INT_MAX : (int)len;
 	int rc = SSL_read(c->ssl, buf, n);
@@ -962,7 +999,7 @@ ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len) {
 		return -1;
 	}
 	if (err == SSL_ERROR_WANT_WRITE) {
-		c->want_write = 1;
+		c->read_want_write = 1;
 		errno = EAGAIN;
 		return -1;
 	}
@@ -980,9 +1017,8 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 	}
 	if (len == 0) return 0;
 
-	c->want_read = 0;
+	c->write_want_read = 0;
 	c->want_write = 0;
-	ERR_clear_error();
 
 	int n = (len > (size_t)INT_MAX) ? INT_MAX : (int)len;
 	int rc = SSL_write(c->ssl, buf, n);
@@ -990,7 +1026,7 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 
 	int err = SSL_get_error(c->ssl, rc);
 	if (err == SSL_ERROR_WANT_READ) {
-		c->want_read = 1;
+		c->write_want_read = 1;
 		errno = EAGAIN;
 		return -1;
 	}
@@ -1006,11 +1042,23 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 }
 
 int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c) {
-	return c ? c->want_write : 0;
+	return c ? (c->want_write || c->read_want_write) : 0;
 }
 
 int hw_tls_tcp_want_read(const hw_tls_tcp_conn *c) {
-	return c ? c->want_read : 0;
+	return c ? (c->want_read || c->write_want_read) : 0;
+}
+
+int hw_tls_tcp_read_want_write(const hw_tls_tcp_conn *c) {
+	return c ? c->read_want_write : 0;
+}
+
+int hw_tls_tcp_write_want_read(const hw_tls_tcp_conn *c) {
+	return c ? c->write_want_read : 0;
+}
+
+int hw_tls_tcp_has_pending(const hw_tls_tcp_conn *c) {
+	return (c && c->ssl) ? (SSL_has_pending(c->ssl) > 0) : 0;
 }
 
 int hw_tls_tcp_is_handshake_done(const hw_tls_tcp_conn *c) {
@@ -1026,6 +1074,8 @@ int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
 	if (!c || !c->ssl || !c->handshake_done || c->fatal_err) return -1;
 	c->want_read = 0;
 	c->want_write = 0;
+	c->read_want_write = 0;
+	c->write_want_read = 0;
 	ERR_clear_error();
 	int rc = SSL_shutdown(c->ssl);
 	if (rc == 1) return 1;
@@ -1064,6 +1114,7 @@ void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
 void hw_tls_tcp_config_defaults(hw_tls_tcp_config *cfg) {
 	if (!cfg) return;
 	memset(cfg, 0, sizeof(*cfg));
+	cfg->client_verify = 1;
 }
 
 hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg) {
@@ -1141,6 +1192,21 @@ int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c) {
 }
 
 int hw_tls_tcp_want_read(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+int hw_tls_tcp_read_want_write(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+int hw_tls_tcp_write_want_read(const hw_tls_tcp_conn *c) {
+	(void)c;
+	return 0;
+}
+
+int hw_tls_tcp_has_pending(const hw_tls_tcp_conn *c) {
 	(void)c;
 	return 0;
 }

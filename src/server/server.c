@@ -16,6 +16,7 @@
 #include "holywisp/wisp.h"
 
 #include "acme_client.h"
+#include "asset_cache.h"
 #include "byod_router.h"
 #include "config.h"
 #include "dos_shield.h"
@@ -25,6 +26,7 @@
 #include "nginx_conf.h"
 #include "redis_cert.h"
 #include "reviq.h"
+#include "rproxy.h"
 #include "runtime_ctrl.h"
 #include "site.h"
 #include "stream_sni.h"
@@ -653,6 +655,60 @@ void server_tune_socket(const hw_server *s, int fd, int is_tcp) {
 	}
 }
 
+static int wb_host_is_or_sub(const char *h, size_t hlen, const char *dom) {
+	size_t dlen = strlen(dom);
+	if (hlen == dlen && memcmp(h, dom, dlen) == 0) return 1;
+	if (hlen > dlen && h[hlen - dlen - 1] == '.' && memcmp(h + hlen - dlen, dom, dlen) == 0) return 1;
+	return 0;
+}
+
+enum hw_wb_domain hw_wb_classify_host(const hw_worker *w, const char *host) {
+	if (!host || !host[0] || host[0] == '[') return HW_WBDOM_OTHER;
+	char h[256];
+	size_t hlen = 0;
+	for (const char *p = host; *p && *p != ':' && hlen + 1 < sizeof(h); p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+		h[hlen++] = (char)ch;
+	}
+	while (hlen > 0 && h[hlen - 1] == '.') hlen--;
+	h[hlen] = '\0';
+	if (hlen == 0) return HW_WBDOM_OTHER;
+
+	if (wb_host_is_or_sub(h, hlen, "wisp.baby")) return HW_WBDOM_WISPBABY;
+	if (wb_host_is_or_sub(h, hlen, "stomp.fracit.al")) return HW_WBDOM_STOMP;
+	if (wb_host_is_or_sub(h, hlen, "abstract.fracit.al") || wb_host_is_or_sub(h, hlen, "abstracteducation.loan") ||
+	    strncmp(h, "abstract", 8) == 0 || strstr(h, ".abstract") != NULL) {
+		return HW_WBDOM_ABSTRACT;
+	}
+	if (wb_host_is_or_sub(h, hlen, "fracit.al")) return HW_WBDOM_FRACITAL;
+	if (wb_host_is_or_sub(h, hlen, "holyunb.locker") || strncmp(h, "holyunblocker.", 14) == 0 ||
+	    strstr(h, ".holyunblocker.") != NULL) {
+		return HW_WBDOM_HOLYUNB;
+	}
+
+	int has_dot = 0, has_alpha = 0;
+	for (size_t i = 0; i < hlen; i++) {
+		if (h[i] == '.') has_dot = 1;
+		if (h[i] >= 'a' && h[i] <= 'z') has_alpha = 1;
+	}
+	if (w && w->server && w->server->edge_byod) {
+		char target[HW_BYOD_SITE_MAX];
+		if (hw_byod_resolve(w->server->edge_byod, h, target, sizeof(target)) == 0) {
+			if (has_dot && has_alpha) hw_wispbaby_record_byod_host(h, hlen);
+			if (strcmp(target, "abstract") == 0) return HW_WBDOM_ABSTRACT;
+			if (strcmp(target, "fracital") == 0) return HW_WBDOM_FRACITAL;
+			if (strcmp(target, "stomp") == 0) return HW_WBDOM_STOMP;
+			if (strcmp(target, "holy") == 0) return HW_WBDOM_HOLYUNB;
+			return HW_WBDOM_OTHER;
+		}
+	}
+	if (has_dot && has_alpha && strcmp(h, "localhost") != 0) {
+		hw_wispbaby_record_byod_host(h, hlen);
+	}
+	return HW_WBDOM_OTHER;
+}
+
 // ---------------------------------------------------------------------------------- workers
 
 #define ACCEPT_RETRY_MS 100  // how long a listener rests after accept ran out of descriptors
@@ -662,6 +718,7 @@ void server_tune_socket(const hw_server *s, int fd, int is_tcp) {
 static void accept_resume_cb(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
 	if (w->listen_fd >= 0) hw_loop_mod_fd(loop, w->listen_fd, HW_EV_READ); // closed meanwhile by a drain
+	if (w->tls_listen_fd >= 0) hw_loop_mod_fd(loop, w->tls_listen_fd, HW_EV_READ);
 }
 
 static void sweep_cb(hw_loop *loop, void *ud) {
@@ -763,6 +820,7 @@ static void beat_cb(hw_loop *loop, void *ud) {
 typedef struct hw_handoff {
 	struct hw_handoff *next;
 	int fd;
+	uint8_t is_tls;
 	struct sockaddr_storage peer;
 	hw_conn *conn; // a connection re-homed here, or NULL for a descriptor just accepted
 } hw_handoff;
@@ -778,6 +836,8 @@ static void inbox_task(hw_loop *loop, void *ud) {
 		hw_handoff *next = h->next;
 		if (h->conn) {
 			conn_arrive(w, h->conn);
+		} else if (h->is_tls) {
+			conn_accept_tls(w, h->fd, (struct sockaddr *)&h->peer);
 		} else {
 			conn_accept(w, h->fd, (struct sockaddr *)&h->peer);
 		}
@@ -843,10 +903,11 @@ static int inbox_push(hw_worker *to, hw_handoff *h) {
 }
 
 // 1 when `to` has the connection (its load already counts it), 0 when it could not be given.
-static int hand_off(hw_worker *to, int fd, const struct sockaddr_storage *peer) {
+static int hand_off(hw_worker *to, int fd, const struct sockaddr_storage *peer, int is_tls) {
 	hw_handoff *h = malloc(sizeof(*h));
 	if (!h) return 0;
 	h->fd = fd;
+	h->is_tls = (uint8_t)(is_tls ? 1 : 0);
 	h->peer = *peer;
 	h->conn = NULL;
 	return inbox_push(to, h);
@@ -908,8 +969,7 @@ static hw_worker *least_loaded(hw_worker *self) {
 	return best;
 }
 
-static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
-	hw_worker *w = ud;
+static void accept_cb_impl(hw_loop *loop, int fd, hw_worker *w, int is_tls) {
 	for (;;) {
 		struct sockaddr_storage ss;
 		socklen_t sl = sizeof(ss);
@@ -936,13 +996,27 @@ static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		// that may have drained already.
 		hw_worker *to = atomic_load(&w->server->draining) ? w : least_loaded(w);
 		atomic_fetch_add(&to->placement, HW_WORKER_LOAD_ONE);
-		if (to != w && hand_off(to, cfd, &ss)) continue;
+		if (to != w && hand_off(to, cfd, &ss, is_tls)) continue;
 		if (to != w) {
 			atomic_fetch_sub(&to->placement, HW_WORKER_LOAD_ONE);
 			atomic_fetch_add(&w->placement, HW_WORKER_LOAD_ONE);
 		}
-		conn_accept(w, cfd, (struct sockaddr *)&ss);
+		if (is_tls) {
+			conn_accept_tls(w, cfd, (struct sockaddr *)&ss);
+		} else {
+			conn_accept(w, cfd, (struct sockaddr *)&ss);
+		}
 	}
+}
+
+static void accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+	(void)events;
+	accept_cb_impl(loop, fd, ud, 0);
+}
+
+static void tls_accept_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+	(void)events;
+	accept_cb_impl(loop, fd, ud, 1);
 }
 
 static void *worker_main(void *arg) {
@@ -978,24 +1052,31 @@ static void *worker_main(void *arg) {
 // first, and the port counts as taken when it cannot be. That leaves the few calls between the two
 // for a server started at the same moment. Port 0 needs no look: the kernel never picks a port
 // that is in use.
-static int listen_first(hw_server *s, uint16_t port) {
+static int listen_first_port(hw_server *s, uint16_t port, uint16_t *bound_out) {
 	if (port != 0) {
 		int probe = hw_listen_tcp(s->cfg.host, port, 0, 1, NULL);
 		if (probe < 0) return -1;
 		close(probe);
 	}
-	return hw_listen_tcp(s->cfg.host, port, 1, s->cfg.listen_backlog, &s->port);
+	return hw_listen_tcp(s->cfg.host, port, 1, s->cfg.listen_backlog, bound_out);
+}
+
+static int listen_first(hw_server *s, uint16_t port) {
+	return listen_first_port(s, port, &s->port);
 }
 
 static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	w->server = s;
 	w->index = index;
 	w->listen_fd = -1;
+	w->tls_listen_fd = -1;
+	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) w->open_files[i].fd = -1;
 	hw_up_keepalive_init(&w->ka_pool, 64, 60000);
 	pthread_mutex_init(&w->inbox_lock, NULL);
 	w->loop = hw_loop_new();
 	w->frame_max = HW_FRAME_MAX;
 	if (!w->loop) return -1;
+	hw_up_keepalive_set_loop(&w->ka_pool, w->loop);
 	hw_loop_set_batch_end(w->loop, conn_batch_end, w);
 	hw_loop_set_busy_poll(w->loop, (unsigned)s->cfg.busy_poll_us);
 	// The first worker binds the address; the rest get a listener of their own for it.
@@ -1003,6 +1084,15 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	                          : hw_sys_listen_more(s->workers[0].listen_fd, s->cfg.host, port, s->cfg.listen_backlog);
 	if (w->listen_fd < 0) return -1;
 	if (hw_loop_add_fd(w->loop, w->listen_fd, HW_EV_READ, accept_cb, w) != 0) return -1;
+	if (s->cfg.https_port > 0 && s->edge_tls_ctx != NULL) {
+		w->tls_listen_fd = index == 0
+		                       ? listen_first_port(s, s->cfg.https_port, &s->https_port_bound)
+		                       : hw_sys_listen_more(s->workers[0].tls_listen_fd, s->cfg.host,
+		                                            s->https_port_bound ? s->https_port_bound : s->cfg.https_port,
+		                                            s->cfg.listen_backlog);
+		if (w->tls_listen_fd < 0) return -1;
+		if (hw_loop_add_fd(w->loop, w->tls_listen_fd, HW_EV_READ, tls_accept_cb, w) != 0) return -1;
+	}
 	// Half the shorter of the two timeouts, so that a timeout is never late by more than half of
 	// itself, and no more often than a few times a second. With neither, the sweep still gives
 	// idle streams' relay pipes back and new streams keepalive, every SWEEP_MS.
@@ -1059,6 +1149,12 @@ static void drain_task(hw_loop *loop, void *ud) {
 		close(w->listen_fd);
 		w->listen_fd = -1;
 	}
+	if (w->tls_listen_fd >= 0) {
+		tls_accept_cb(loop, w->tls_listen_fd, HW_EV_READ, w);
+		hw_loop_del_fd(loop, w->tls_listen_fd);
+		close(w->tls_listen_fd);
+		w->tls_listen_fd = -1;
+	}
 	atomic_store(&w->state, HW_WORKER_DRAINING);
 	w->drain_tmr = hw_loop_add_timer(loop, DRAIN_TICK_MS, DRAIN_TICK_MS, drain_tick, w);
 	if (!w->drain_tmr) {
@@ -1090,10 +1186,43 @@ void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
 	}
 }
 
+static void worker_l0_drain(hw_worker *w) {
+	for (int i = 0; i < HW_ASSET_L0_SLOTS; i++) {
+		if (w->l0_assets[i].entry) {
+			hw_asset_entry_unref(w->l0_assets[i].entry);
+			w->l0_assets[i].entry = NULL;
+			w->l0_assets[i].hash = 0;
+		}
+	}
+}
+
+static void worker_open_files_invalidate(hw_worker *w, int final) {
+	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
+		hw_open_file_slot *sf = &w->open_files[i];
+		if (sf->fd < 0) continue;
+		if (sf->in_use == 0 || final) {
+			close(sf->fd);
+			sf->fd = -1;
+			sf->stale = 0;
+			sf->in_use = 0;
+			sf->key[0] = '\0';
+		} else {
+			sf->stale = 1;
+		}
+	}
+}
+
 static void worker_destroy(hw_worker *w) {
 	inbox_drop(w);
 	pthread_mutex_destroy(&w->inbox_lock);
 	if (w->listen_fd >= 0) close(w->listen_fd);
+	if (w->tls_listen_fd >= 0) close(w->tls_listen_fd);
+	hw_up_keepalive_drain(&w->ka_pool);
+	hw_rproxy_freelist_drain(w->rproxy_pool);
+	w->rproxy_pool = NULL;
+	w->rproxy_pool_n = 0;
+	worker_l0_drain(w);
+	worker_open_files_invalidate(w, 1);
 	hw_loop_free(w->loop); // runs any swap still posted, so the last copy is the one to free
 	free(w->warp);
 	w->warp = NULL;
@@ -1103,7 +1232,6 @@ static void worker_destroy(hw_worker *w) {
 	w->sites = NULL;
 	hw_upstream_table_unref(w->upstreams);
 	w->upstreams = NULL;
-	hw_up_keepalive_drain(&w->ka_pool);
 	free(w->scratch);
 	hw_sys_udp_rx_free(w->udp_rx);
 	stream_pools_free(w);
@@ -1551,6 +1679,8 @@ static void sites_swap_task(hw_loop *loop, void *ud) {
 	sites_swap_msg *m = ud;
 	hw_worker *w = m->w;
 	if (m->swap_sites) {
+		worker_l0_drain(w);
+		worker_open_files_invalidate(w, 0);
 		hw_site_table_unref(w->sites);
 		w->sites = m->sites;
 	}
@@ -1577,6 +1707,9 @@ static void server_reload_tick(hw_server *s) {
 			// without tearing down hw_site_table, Redis/PG pools, or C11 apps.
 			int reloaded = 0, failed = 0;
 			for (int i = 0; i < s->sites_cur->count; i++) {
+				if (s->sites_cur->asset_cache && s->sites_cur->sites[i].name[0]) {
+					hw_asset_cache_purge_site(s->sites_cur->asset_cache, s->sites_cur->sites[i].name);
+				}
 				if (s->sites_cur->sites[i].nextjs) {
 					if (hw_nextjs_reload_bundles(s->sites_cur->sites[i].nextjs) == 0) {
 						reloaded++;
@@ -1619,7 +1752,7 @@ static void server_reload_tick(hw_server *s) {
 		hw_site_table_stop_watchers(s->sites_cur);
 		hw_site_table *old_sites = s->sites_cur;
 		s->sites_cur = next_sites;
-		if (s->edge_disp) s->edge_disp->sites = s->sites_cur;
+		if (s->edge_disp) __atomic_store_n(&s->edge_disp->sites, s->sites_cur, __ATOMIC_RELEASE);
 		if (s->edge_acme) hw_acme_client_set_sites(s->edge_acme, next_sites);
 		hw_site_table_unref(old_sites);
 		hw_site_table_start_watchers(s->sites_cur);
@@ -1633,8 +1766,8 @@ static void server_reload_tick(hw_server *s) {
 		sites_swap_msg *m = calloc(1, sizeof(*m));
 		if (!m) continue;
 		m->w = &s->workers[i];
-		m->swap_sites = 1;
-		m->swap_upstreams = 1;
+		m->swap_sites = (next_sites != NULL);
+		m->swap_upstreams = (next_ups != NULL);
 		if (next_sites) {
 			atomic_fetch_add(&next_sites->refs, 1);
 			m->sites = next_sites;
@@ -2012,7 +2145,26 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		if (!s->vlan) goto fail;
 	}
 
+	if (cfg->https_port > 0) {
+		hw_tls_tcp_config tc;
+		hw_tls_tcp_config_defaults(&tc);
+		tc.cert_cache = s->edge_cert_cache;
+		tc.redis = s->edge_redis;
+		tc.redis_key_pattern = "auto-ssl:%s:latest";
+		if (cfg->webtransport_cert[0] && cfg->webtransport_key[0]) {
+			tc.cert_file = cfg->webtransport_cert;
+			tc.key_file = cfg->webtransport_key;
+		}
+		s->edge_tls_ctx = hw_tls_tcp_ctx_new(&tc);
+		if (!s->edge_tls_ctx) {
+			HW_ERROR("edge", "failed to initialize OpenSSL TCP TLS context");
+			errno = EINVAL;
+			goto fail;
+		}
+	}
+
 	s->port = cfg->port;
+	s->https_port_bound = cfg->https_port;
 	for (int i = 0; i < s->nworkers; i++) {
 		// The first worker may pick an ephemeral port; the rest join it with SO_REUSEPORT.
 		if (worker_init(s, &s->workers[i], i, s->port) != 0) {
@@ -2062,23 +2214,6 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			s->edge_disp->cdn = s->edge_cdn;
 			s->edge_disp->byod = s->edge_byod;
 		}
-		if (cfg->https_port > 0) {
-			hw_tls_tcp_config tc;
-			hw_tls_tcp_config_defaults(&tc);
-			tc.cert_cache = s->edge_cert_cache;
-			tc.redis = s->edge_redis;
-			tc.redis_key_pattern = "auto-ssl:%s:latest";
-			if (cfg->webtransport_cert[0] && cfg->webtransport_key[0]) {
-				tc.cert_file = cfg->webtransport_cert;
-				tc.key_file = cfg->webtransport_key;
-			}
-			s->edge_tls_ctx = hw_tls_tcp_ctx_new(&tc);
-			if (!s->edge_tls_ctx) {
-				HW_ERROR("edge", "failed to initialize OpenSSL TCP TLS context");
-				errno = EINVAL;
-				goto fail;
-			}
-		}
 		if (acme_enabled && s->edge_cert_cache) {
 			hw_acme_config ac;
 			hw_acme_config_defaults(&ac);
@@ -2100,20 +2235,22 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 				if (s->edge_tls_ctx) hw_tls_tcp_ctx_set_acme(s->edge_tls_ctx, s->edge_acme);
 			}
 		}
-		hw_tls_edge_bridge_config bc;
-		memset(&bc, 0, sizeof(bc));
-		snprintf(bc.bind_host, sizeof(bc.bind_host), "%.*s", (int)(sizeof(bc.bind_host) - 1), cfg->host);
-		bc.http_port = cfg->http_port;
-		bc.https_port = cfg->https_port;
-		bc.backend_port = s->port;
-		bc.tls_ctx = s->edge_tls_ctx;
-		bc.disp = s->edge_disp;
-		bc.dos = s->edge_dos;
-		s->edge_bridge = hw_tls_edge_bridge_start(&bc);
-		if (!s->edge_bridge) {
-			HW_ERROR("edge", "failed to start TCP HTTP/HTTPS edge bridge");
-			errno = EADDRINUSE;
-			goto fail;
+		if (cfg->http_port > 0) {
+			hw_tls_edge_bridge_config bc;
+			memset(&bc, 0, sizeof(bc));
+			snprintf(bc.bind_host, sizeof(bc.bind_host), "%.*s", (int)(sizeof(bc.bind_host) - 1), cfg->host);
+			bc.http_port = cfg->http_port;
+			bc.https_port = 0; // handled natively per-worker via w->tls_listen_fd
+			bc.backend_port = s->port;
+			bc.tls_ctx = s->edge_tls_ctx;
+			bc.disp = s->edge_disp;
+			bc.dos = s->edge_dos;
+			s->edge_bridge = hw_tls_edge_bridge_start(&bc);
+			if (!s->edge_bridge) {
+				HW_ERROR("edge", "failed to start TCP HTTP/80 edge bridge");
+				errno = EADDRINUSE;
+				goto fail;
+			}
 		}
 	} else if (acme_enabled && s->edge_cert_cache) {
 		hw_acme_config ac;
@@ -2185,6 +2322,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		rcc.has_thttp = s->thttp != NULL;
 		s->runtime_ctrl = hw_runtime_ctrl_new(&rcc);
 	}
+	hw_wispbaby_bind_server(s);
 	return s;
 fail: {
 	int saved = errno;
@@ -2252,6 +2390,7 @@ hw_reputation *hw_server_reputation(const hw_server *s) {
 
 int hw_server_start(hw_server *s) {
 	if (s->started) return 0;
+	hw_wispbaby_bind_server(s);
 	signal(SIGPIPE, SIG_IGN);
 	s->started = 1;
 	if (pthread_create(&s->maint_thread, NULL, maint_main, s) == 0) s->maint_started = 1;
@@ -2344,6 +2483,7 @@ void hw_server_free(hw_server *s) {
 		inbox_reclaim(&s->workers[i]);
 		while (s->workers[i].conns) conn_shutdown_free(s->workers[i].conns);
 	}
+	hw_wispbaby_unbind_server(s);
 	hw_resolver_free(s->resolver);
 	auth_free(s->auth);
 	thttp_free(s->thttp);
@@ -2414,6 +2554,7 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 		out->bytes_in += atomic_load(&s->workers[i].bytes_in);
 		out->bytes_out += atomic_load(&s->workers[i].bytes_out);
 		const hw_worker_stats *ws = &s->workers[i].st;
+		out->http_replies += atomic_load_explicit(&ws->http_replies, memory_order_relaxed);
 		out->streams_total += atomic_load_explicit(&ws->streams_opened, memory_order_relaxed);
 		streams_closed += atomic_load_explicit(&ws->streams_closed, memory_order_relaxed);
 		out->tcp_proxied += atomic_load_explicit(&ws->tcp_proxied, memory_order_relaxed);

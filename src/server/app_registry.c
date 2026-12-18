@@ -40,16 +40,41 @@ static int valid_mod_name(const char *s) {
 	return n > 0 && n < 64;
 }
 
-// Normalize `//` and reject any `..` traversal segments before mount matching.
+static int hex_val(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+// Percent-decode (%XX), collapse `//`, skip `.`, and reject invalid encodings, control bytes,
+// backslashes, or any `..` traversal segments before mount matching and module dispatch.
 static int normalize_app_path(const char *path, char *out, size_t cap) {
-	if (!path || path[0] != '/') return -1;
+	if (!path || path[0] != '/' || cap < 2) return -1;
+	char dec[1024];
+	size_t d = 0;
+	for (const char *p = path; *p && *p != '?'; p++) {
+		char ch = *p;
+		if (ch == '%') {
+			int hi = p[1] ? hex_val(p[1]) : -1;
+			int lo = (hi >= 0 && p[2]) ? hex_val(p[2]) : -1;
+			if (hi < 0 || lo < 0) return -1;
+			ch = (char)((hi << 4) | lo);
+			p += 2;
+		}
+		if (ch == '\0' || ch == '\\' || (unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return -1;
+		if (d + 1 >= sizeof(dec)) return -1;
+		dec[d++] = ch;
+	}
+	dec[d] = '\0';
+
 	size_t o = 0;
-	const char *p = path;
-	while (*p && *p != '?') {
+	const char *p = dec;
+	while (*p) {
 		while (*p == '/') p++;
-		if (!*p || *p == '?') break;
+		if (!*p) break;
 		const char *s = p;
-		while (*p && *p != '/' && *p != '?') p++;
+		while (*p && *p != '/') p++;
 		size_t slen = (size_t)(p - s);
 		if (slen == 1 && s[0] == '.') continue;
 		if (slen == 2 && s[0] == '.' && s[1] == '.') return -1;
@@ -58,18 +83,12 @@ static int normalize_app_path(const char *path, char *out, size_t cap) {
 		memcpy(out + o, s, slen);
 		o += slen;
 	}
-	if (o == 0) {
-		if (cap < 2) return -1;
-		out[o++] = '/';
-	}
+	if (o == 0) out[o++] = '/';
 	out[o] = '\0';
 	return 0;
 }
 
-static int path_matches_mounts(const app_instance *inst, const char *path) {
-	if (!path) return 0;
-	char norm[512];
-	if (normalize_app_path(path, norm, sizeof(norm)) != 0) return 0;
+static int norm_path_matches_mounts(const app_instance *inst, const char *norm) {
 	const hw_app_module *mod = inst->mod;
 	if (mod->default_mount_count == 0) return 1;
 	for (size_t i = 0; i < mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
@@ -82,6 +101,13 @@ static int path_matches_mounts(const app_instance *inst, const char *path) {
 		// Match trailing-slash mount "/_holt/" against normalized "/_holt" too? No, exact prefix only.
 	}
 	return 0;
+}
+
+static int path_matches_mounts(const app_instance *inst, const char *path) {
+	if (!path) return 0;
+	char norm[1024];
+	if (normalize_app_path(path, norm, sizeof(norm)) != 0) return 0;
+	return norm_path_matches_mounts(inst, norm);
 }
 
 hw_app_registry *hw_app_registry_new(void) {
@@ -209,12 +235,16 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 }
 
 int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_req *req, hw_app_http_resp *resp) {
-	if (!reg || !req || !resp) return -1;
+	if (!reg || !req || !resp || !req->path) return -1;
+	char norm[1024];
+	if (normalize_app_path(req->path, norm, sizeof(norm)) != 0) return 0;
+	hw_app_http_req canon_req = *req;
+	canon_req.path = norm;
 	for (size_t i = 0; i < reg->count; i++) {
 		const app_instance *inst = &reg->items[i];
 		if (!inst->mod || !inst->mod->on_http) continue;
-		if (!path_matches_mounts(inst, req->path)) continue;
-		int r = inst->mod->on_http(inst->state, req, resp);
+		if (!norm_path_matches_mounts(inst, norm)) continue;
+		int r = inst->mod->on_http(inst->state, &canon_req, resp);
 		if (r != 0) return r;
 	}
 	return 0;

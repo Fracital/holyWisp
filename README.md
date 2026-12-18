@@ -8,7 +8,9 @@
 </div>
 
 A [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) server in C11 with no dependencies
-beyond libc and pthreads, plus a C client library and CLI. Wisp v1 and v2 over WebSocket, TCP and
+beyond libc and pthreads, plus a C client library and CLI. The same binary is an nginx-compatible
+web server (HTTP/1.1, HTTPS, HTTP/3, static sites, reverse proxy, automatic certificates; see
+[Web server](#web-server)) that needs OpenSSL only when TCP TLS is on. Wisp v1 and v2 over WebSocket, TCP and
 UDP relay, and the full wispurr-style security suite: flood protection, per-IP rate and bandwidth
 limits, IP reputation, a default-deny egress policy, host and port filters, an optional upstream
 proxy, and optional PTY terminal streams.
@@ -183,7 +185,9 @@ Every limit is configurable and most are on by default, matching wispurr's shipp
   compromise of the process does not become a foothold on the host. `systemd-analyze security`
   rates it ~1.3 ("OK"). See `deploy/systemd/holywisp.service`.
 
-TLS is not built in: terminate `wss://` at a reverse proxy (nginx, Caddy, Cloudflare).
+The Wisp relay listener has no TLS of its own: terminate `wss://` at a reverse proxy (nginx, Caddy,
+Cloudflare) or at the built-in edge (`https-port`, see [Web server](#web-server)). WebTransport
+carries its own TLS 1.3.
 
 ## Configuration
 
@@ -344,9 +348,37 @@ waits up to that long for them to finish (keep the unit's `TimeoutStopSec`, 90 s
 above it). With `worker-watchdog-s` (60 in the packaged config), a server that is alive but has a
 wedged worker ends itself with a crash report and `Restart=on-failure` restarts it.
 
-The config is read once, and there is no reload (`systemctl reload` is refused): a change takes a
-restart. The log level is the exception: `sudo systemctl kill -s USR1 holywisp` makes the log one
+`holywisp -s reload` (SIGHUP) re-reads the nginx-style config, site manifests and app modules and
+swaps them in without dropping a client. Other `KEY = VALUE` changes take a restart. The log level
+has its own signals: `sudo systemctl kill -s USR1 holywisp` makes the log one
 level more verbose, `-s USR2` one level less, without dropping a client.
+
+## Web server
+
+`--nginx-config FILE` turns the process into an edge web server: `server`, `location`,
+`upstream`, `proxy_pass`, `try_files`, `rewrite`, `return`, `map`, `limit_req` and `add_header`
+parse as in nginx, plus holyWisp directives for one-line sites and in-process apps.
+
+```
+server {
+    server_name example.com;
+    site https://github.com/owner/repo auto_bake=on;   # clone, build, serve, redeploy on push
+}
+server {
+    server_name app.example.com;
+    site /srv/app { preset vite-spa; }
+    location /api/ { proxy_pass http://127.0.0.1:6969; }
+    use vault;
+}
+```
+
+What is in it: static hosting with precompressed `.zst`/`.br`/`.gz` sidecars, ETag, Range and an
+in-memory asset cache; a reverse proxy with keep-alive pools, failover and WebSocket/HMR
+pass-through; TLS 1.2/1.3 with ACME HTTP-01 and Redis-shared certificates; HTTP/3; a CDN cache;
+Cloudflare real-IP trust; a bring-your-own-domain router; a DoS shield; a frontend build pipeline
+(Astro, Vite, Next.js, LightningCSS); and fused app modules (`use <app>;`) such as a
+Bitwarden-compatible vault. Request smuggling, forwarded-header spoofing and path escapes are
+closed by default. The reference is [docs/webserver.md](docs/webserver.md).
 
 ## Terminal streams (Twisp)
 
@@ -541,6 +573,52 @@ seals at 15.97 GB/s per core on the same Ryzen 9 7950X.
   <img alt="Round-trip latency percentiles for each server" src="bench/charts/latency.png">
 </picture>
 
+### Web server
+
+`bench/http_bench.py` serves the same files and proxies to the same epoll upstream from holyWisp,
+[nginx](https://nginx.org) 1.26.3 (`sendfile`, `open_file_cache`, `gzip_static`, `reuseport`) and
+[Caddy](https://caddyserver.com) 2.6.2 (`file_server` with `precompressed`), and drives each with
+`wrk` (8 threads, 128 connections, 64 for the 1 MiB file). Medians of three rotated 5 s rounds on
+2026-12-17, loopback, 8 workers per server, on the shared devbox (Ryzen 9 7950X, 28 threads, load
+average 12 at the start and 18 at the end, so absolute numbers are under background load and the
+comparison is paired). Requests per second; the best server in each row in bold.
+
+| Workload | holyWisp | nginx | Caddy |
+| --- | --- | --- | --- |
+| HTTP/1.1 static 4 KiB | **727,896** | 604,781 | 129,908 |
+| HTTP/1.1 precompressed `.gz` 64 KiB | **768,902** | 623,998 | 144,004 |
+| HTTP/1.1 reverse proxy, keep-alive | **493,411** | 427,376 | 95,680 |
+| HTTPS (TLS 1.3) static 4 KiB | **554,153** | 490,624 | 130,874 |
+| p99 latency, static 4 KiB (ms) | **1.56** | 1.75 | 7.16 |
+| p99 latency, reverse proxy (ms) | **0.89** | 0.98 | 4.70 |
+| Steady-state RSS (MiB) | **22.3** | 89.2 | 56.9 |
+| Binary size (MiB) | 2.35 | **1.42** | 38.49 |
+
+holyWisp leads nginx across all five HTTP and HTTPS workloads (+20% on 4 KiB static files with a
+per-worker L0 cache and pre-built keep-alive wire buffers, +23% on precompressed `.gz`, +15% on the
+HTTP/1.1 reverse proxy with zero-`epoll_ctl` keep-alive socket rebinding and single-pass header
+normalization, and +13% on native TLS 1.3) and is 4 to 5.6 times ahead of Caddy, while holding 22.3
+MiB RSS across 8 workers (4.0x smaller than nginx's 89.2 MiB and 2.5x smaller than Caddy's 56.9
+MiB). On the 1 MiB `sendfile` loopback workload (`static_1m`), holyWisp reaches 21,981 req/s (22.0
+GiB/s, 3.15 ms p99) ahead of nginx (21,525 req/s, 21.5 GiB/s, 3.20 ms p99), while Caddy's
+multi-threaded Go runtime reaches 24,485 req/s. Full numbers are in
+`bench/results/http/results.json`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/charts/http-rps-dark.png">
+  <img alt="Requests per second for holyWisp, nginx and Caddy" src="bench/charts/http-rps.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/charts/http-latency-dark.png">
+  <img alt="p99 latency for holyWisp, nginx and Caddy" src="bench/charts/http-latency.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/charts/http-footprint-dark.png">
+  <img alt="Memory and binary size for holyWisp, nginx and Caddy" src="bench/charts/http-footprint.png">
+</picture>
+
 ## Layout
 
 ```
@@ -549,7 +627,10 @@ src/common/         buffers, logging, event loop (epoll, kqueue, select), resolv
                     limiters, reputation, string/int maps, filters, WebSocket + Wisp codecs
 src/compat/win32/   Windows only: the POSIX socket calls over Winsock, under their POSIX names
 src/server/         holywisp: config, workers, connections, streams, egress, upstream proxy, twisp,
-                    the WebTransport listener
+                    the WebTransport listener, and the web server (nginx config, sites, TLS/ACME,
+                    reverse proxy, CDN cache, bake and git sync)
+src/apps/           fused app modules (vault, wispbaby, stomp, powermouse, holyunblocker, ...)
+plugins/hw-v8/      out-of-tree Rust plugin: V8 isolates with warm heap snapshots
 src/quic/           TLS 1.3, QUIC, HTTP/3 and WebTransport, sans-IO, for the WebTransport listener
 src/client/         libholywisp-client and the holywisp-client CLI
 tests/              one binary per module plus the end-to-end and security suites, run by ctest

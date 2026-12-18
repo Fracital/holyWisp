@@ -142,9 +142,11 @@ typedef struct vault_state {
 	char db_path[640];
 	char rsa_key_path[640];
 	char attachments_dir[640];
-	char domain_origin[256];    // e.g. "https://v.eli.gift" (derived from Host or VAULT_DOMAIN)
-	char cors_origins[512];     // Optional comma-separated allowlisted cross-origin web app origins
-	char account_namespace[64]; // Optional namespace isolation (e.g. "stomp", "systemya", "")
+	char domain_origin[256];  // e.g. "https://v.eli.gift" (derived from Host or VAULT_DOMAIN)
+	char cors_origins[512];   // Optional comma-separated allowlisted cross-origin web app origins
+	char extra_origins[1024]; // Optional comma-separated extra WebAuthn origins (https:// or android:apk-key-hash:)
+	char android_assetlinks_extra[1024]; // Optional comma-separated "<pkg>|<SHA256_FP>" entries for assetlinks.json
+	char account_namespace[64];          // Optional namespace isolation (e.g. "stomp", "systemya", "")
 	int disable_registration;
 
 	vault_sqlite_api sql;
@@ -294,6 +296,7 @@ int vault_auth_rate_check(vault_state *st, const char *key, int record_fail, int
 
 // Helper to get request origin ("https://<host>") for /api/config and JWT iss.
 void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char out[256]);
+void vault_normalize_origin_token(const char *in, size_t in_len, char *out, size_t out_cap);
 int vault_origin_in_cors_list(const vault_state *st, const char *origin);
 const char *vault_req_hdr(const hw_app_http_req *req, const char *name);
 int vault_resp_json(hw_app_http_resp *resp, int status, const char *json, size_t len);

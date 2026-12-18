@@ -47,9 +47,16 @@
 #define ACME_TAG           "acme"
 #define ACME_QUEUE_CAP     1024
 #define ACME_DOMAINS_MAX   4096
+#define ACME_NEG_CAP       512
+#define ACME_NEG_TTL_MS    60000ULL
 #define ACME_CHAL_MAX      64
 #define ACME_HTTP_MAX_BODY (1024u * 1024u)
 #define ACME_HTTP_MAX_HDR  (64u * 1024u)
+
+typedef struct acme_neg_entry {
+	char domain[256];
+	uint64_t expires_at_ms;
+} acme_neg_entry;
 
 typedef struct acme_domain_state {
 	char domain[256];
@@ -83,6 +90,9 @@ struct hw_acme_client {
 	acme_domain_state *domains;
 	size_t domain_count;
 	size_t domain_cap;
+	acme_neg_entry neg_cache[ACME_NEG_CAP];
+	size_t neg_count;
+	size_t neg_cursor;
 	int stop;
 	int started;
 	pthread_t th;
@@ -1782,6 +1792,65 @@ static acme_domain_state *find_domain_locked(hw_acme_client *c, const char *norm
 	return NULL;
 }
 
+static void remove_domain_locked(hw_acme_client *c, const char *norm) {
+	for (size_t i = 0; i < c->domain_count; i++) {
+		if (strcmp(c->domains[i].domain, norm) == 0) {
+			if (i + 1 < c->domain_count) c->domains[i] = c->domains[c->domain_count - 1];
+			c->domain_count--;
+			return;
+		}
+	}
+}
+
+static int neg_cache_hit_locked(const hw_acme_client *c, const char *norm, uint64_t now) {
+	for (size_t i = 0; i < c->neg_count; i++) {
+		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+			return now < c->neg_cache[i].expires_at_ms ? 1 : 0;
+		}
+	}
+	return 0;
+}
+
+static void neg_cache_put_locked(hw_acme_client *c, const char *norm, uint64_t now) {
+	size_t free_slot = ACME_NEG_CAP;
+	for (size_t i = 0; i < c->neg_count; i++) {
+		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+			c->neg_cache[i].expires_at_ms = now + ACME_NEG_TTL_MS;
+			return;
+		}
+		if (free_slot == ACME_NEG_CAP && now >= c->neg_cache[i].expires_at_ms) free_slot = i;
+	}
+	size_t slot = free_slot;
+	if (slot == ACME_NEG_CAP) {
+		if (c->neg_count < ACME_NEG_CAP) {
+			slot = c->neg_count++;
+		} else {
+			slot = c->neg_cursor;
+			c->neg_cursor = (c->neg_cursor + 1) % ACME_NEG_CAP;
+		}
+	}
+	snprintf(c->neg_cache[slot].domain, sizeof(c->neg_cache[slot].domain), "%s", norm);
+	c->neg_cache[slot].expires_at_ms = now + ACME_NEG_TTL_MS;
+}
+
+static void neg_cache_del_locked(hw_acme_client *c, const char *norm) {
+	for (size_t i = 0; i < c->neg_count; i++) {
+		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+			if (i + 1 < c->neg_count) c->neg_cache[i] = c->neg_cache[c->neg_count - 1];
+			c->neg_count--;
+			return;
+		}
+	}
+}
+
+static int queue_contains_locked(const hw_acme_client *c, const char *norm) {
+	for (size_t i = 0; i < c->q_count; i++) {
+		size_t idx = (c->q_head + i) % ACME_QUEUE_CAP;
+		if (strcmp(c->queue[idx], norm) == 0) return 1;
+	}
+	return 0;
+}
+
 static acme_domain_state *get_or_add_domain_locked(hw_acme_client *c, const char *norm) {
 	acme_domain_state *d = find_domain_locked(c, norm);
 	if (d) return d;
@@ -1864,13 +1933,22 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 	char norm[256];
 	int elig = hw_acme_domain_eligible(c, domain, norm);
 	if (elig == 0) {
-		if (hw_acme_validate_domain(domain, norm) == 0) record_domain_outcome(c, norm, 0, 0);
+		if (hw_acme_validate_domain(domain, norm) == 0) {
+			pthread_mutex_lock(&c->mu);
+			neg_cache_put_locked(c, norm, hw_now_ms());
+			remove_domain_locked(c, norm);
+			pthread_mutex_unlock(&c->mu);
+		}
 		return 0;
 	}
 	if (elig < 0) {
 		if (hw_acme_validate_domain(domain, norm) == 0) record_domain_outcome(c, norm, -1, 0);
 		return -1;
 	}
+
+	pthread_mutex_lock(&c->mu);
+	neg_cache_del_locked(c, norm);
+	pthread_mutex_unlock(&c->mu);
 
 	int64_t existing_exp = 0;
 	int ex_rc = check_existing_redis_cert(c, norm, &existing_exp);
@@ -1934,25 +2012,26 @@ int hw_acme_client_enqueue(hw_acme_client *c, const char *domain) {
 
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&c->mu);
-	if (c->stop) {
+	if (c->stop || neg_cache_hit_locked(c, norm, now)) {
 		pthread_mutex_unlock(&c->mu);
 		return 0;
 	}
-	acme_domain_state *d = get_or_add_domain_locked(c, norm);
-	if (!d) {
-		pthread_mutex_unlock(&c->mu);
-		return 0;
-	}
-	d->last_touch_ms = now;
-	if (d->queued || d->in_flight) {
-		pthread_mutex_unlock(&c->mu);
-		return 0;
-	}
-	if (d->backoff_until_ms > 0 && now < d->backoff_until_ms) {
-		pthread_mutex_unlock(&c->mu);
-		return 0;
-	}
-	if (d->cert_not_after > 0 && !cert_needs_renewal(c, d->cert_not_after)) {
+	acme_domain_state *d = find_domain_locked(c, norm);
+	if (d) {
+		d->last_touch_ms = now;
+		if (d->queued || d->in_flight) {
+			pthread_mutex_unlock(&c->mu);
+			return 0;
+		}
+		if (d->backoff_until_ms > 0 && now < d->backoff_until_ms) {
+			pthread_mutex_unlock(&c->mu);
+			return 0;
+		}
+		if (d->cert_not_after > 0 && !cert_needs_renewal(c, d->cert_not_after)) {
+			pthread_mutex_unlock(&c->mu);
+			return 0;
+		}
+	} else if (queue_contains_locked(c, norm)) {
 		pthread_mutex_unlock(&c->mu);
 		return 0;
 	}
@@ -1964,7 +2043,7 @@ int hw_acme_client_enqueue(hw_acme_client *c, const char *domain) {
 	snprintf(c->queue[c->q_tail], sizeof(c->queue[c->q_tail]), "%s", norm);
 	c->q_tail = (c->q_tail + 1) % ACME_QUEUE_CAP;
 	c->q_count++;
-	d->queued = 1;
+	if (d) d->queued = 1;
 	pthread_cond_signal(&c->cond);
 	pthread_mutex_unlock(&c->mu);
 	return 0;
@@ -1997,7 +2076,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 
 	// Snapshot tracked domains eligible for a renewal check outside the lock.
 	size_t cap = 0;
-	char (*list)[256] = NULL;
+	char(*list)[256] = NULL;
 	uint64_t now = hw_now_ms();
 
 	pthread_mutex_lock(&c->mu);
@@ -2215,6 +2294,10 @@ void hw_acme_client_set_sites(hw_acme_client *c, hw_site_table *sites) {
 	hw_site_table *old = c->sites;
 	c->sites = sites;
 	pthread_mutex_unlock(&c->wire_mu);
+	pthread_mutex_lock(&c->mu);
+	c->neg_count = 0;
+	c->neg_cursor = 0;
+	pthread_mutex_unlock(&c->mu);
 	hw_site_table_unref(old);
 }
 

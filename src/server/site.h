@@ -32,6 +32,7 @@ struct hw_dev_hmr;
 struct hw_git_sync;
 struct hw_worktree_watch;
 struct hw_js_host_ctx;
+struct hw_asset_cache;
 
 enum hw_route_match {
 	HW_ROUTE_PREFIX = 0,
@@ -58,6 +59,7 @@ typedef struct hw_site_route {
 	enum hw_route_action action;
 	int status_code;
 	char pattern[256];
+	size_t pattern_len;
 	char target[256];
 	char cache_control[128];
 	int proxy_tls;
@@ -73,6 +75,8 @@ typedef struct hw_site {
 	hw_hostlist hosts;
 	int catch_all; // 1 when "host = *" is set
 	char root[512];
+	int root_fd;         // open O_RDONLY | O_DIRECTORY | O_CLOEXEC fd for `root` when has_root_fd == 1
+	uint8_t has_root_fd; // 1 when root_fd is owned by this hw_site (safe against zero-initialized structs)
 	enum hw_site_mode mode_cfg;
 	enum hw_site_mode mode; // resolved: NEXTJS, ASTRO, SPA or STATIC
 	hw_site_route routes[HW_SITE_MAX_ROUTES];
@@ -132,6 +136,8 @@ typedef struct hw_site_table {
 	struct hw_worktree_watch *watcher;
 	// Shared JS host services context (fetch, Redis, PG, crypto, KrunkNative RPC).
 	struct hw_js_host_ctx *js_host;
+	// Sharded L1 in-memory static asset cache shared across workers (lazily created on first static hit).
+	_Atomic(struct hw_asset_cache *) asset_cache;
 } hw_site_table;
 
 typedef struct hw_static_target {
@@ -158,6 +164,10 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 // before `prebake-cmd` creates `<prebake-out>/current`).
 int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap);
 void hw_site_table_unref(hw_site_table *t);
+// Lazily initialize and return the sharded L1 static asset cache owned by `t`.
+struct hw_asset_cache *hw_site_table_asset_cache(hw_site_table *t);
+// Canonical Accept-Encoding preference tag ("zbg", "bg", "g", "raw", ...) for L1 cache keys.
+const char *hw_site_enc_pref(const char *accept_encoding);
 // Start / stop background git_sync pollers and worktree watchers owned by a loaded site table.
 void hw_site_table_start_watchers(hw_site_table *t);
 void hw_site_table_stop_watchers(hw_site_table *t);

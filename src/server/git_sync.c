@@ -15,11 +15,13 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
+#include "asset_cache.h"
 #include "bake.h"
 #include "dev_hmr.h"
 #include "nextjs.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -51,6 +53,7 @@ struct hw_git_sync {
 	// Optional CI hot-update targets (reloaded after atomic git pull + bake).
 	struct hw_nextjs_app *nextjs;
 	struct hw_dev_hmr *hmr;
+	struct hw_asset_cache *asset_cache;
 	char site_name[64];
 	hw_git_sync_update_cb update_cb;
 	void *update_ud;
@@ -452,12 +455,26 @@ int hw_git_ls_remote(const char *url, const char *branch, uint32_t timeout_s, ch
 	return 0;
 }
 
+static int validate_build_cmd(const char *cmd) {
+	if (!cmd) return 0;
+	size_t len = strlen(cmd);
+	if (len >= 512) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)cmd[i];
+		if ((c < 0x20 && c != '\t') || c == 0x7f) return 0;
+	}
+	return 1;
+}
+
 hw_git_sync *hw_git_sync_new(const hw_git_repo_config *cfg) {
 	if (!cfg) return NULL;
 	if (!hw_git_validate_url(cfg->url)) return NULL;
 	if (!hw_git_validate_branch(cfg->branch)) return NULL;
 	if (!hw_git_validate_path(cfg->local_dir)) return NULL;
 	if (cfg->manifest_path[0] != '\0' && !hw_git_validate_path(cfg->manifest_path)) return NULL;
+	if (cfg->bake_out_dir[0] != '\0' && !hw_git_validate_path(cfg->bake_out_dir)) return NULL;
+	if (cfg->env_file[0] != '\0' && !hw_git_validate_path(cfg->env_file)) return NULL;
+	if (cfg->build_cmd[0] != '\0' && !validate_build_cmd(cfg->build_cmd)) return NULL;
 
 	hw_git_sync *s = calloc(1, sizeof(*s));
 	if (!s) return NULL;
@@ -467,6 +484,9 @@ hw_git_sync *hw_git_sync_new(const hw_git_repo_config *cfg) {
 	s->wake_fds[0] = -1;
 	s->wake_fds[1] = -1;
 	pthread_mutex_init(&s->mu, NULL);
+	if (s->cfg.bake_out_dir[0] != '\0') {
+		(void)hw_bake_ensure_bootstrap(s->cfg.bake_out_dir, NULL, 0);
+	}
 	return s;
 }
 
@@ -483,6 +503,142 @@ static int dir_has_git(const char *local_dir) {
 	if (n <= 0 || (size_t)n >= sizeof(git_dir)) return 0;
 	struct stat st;
 	return stat(git_dir, &st) == 0;
+}
+
+static int dir_is_nonempty(const char *path) {
+	DIR *d = opendir(path);
+	if (!d) return 0;
+	struct dirent *ent;
+	int nonempty = 0;
+	while ((ent = readdir(d)) != NULL) {
+		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		nonempty = 1;
+		break;
+	}
+	closedir(d);
+	return nonempty;
+}
+
+static size_t json_skip_ws(const char *s, size_t len, size_t pos) {
+	while (pos < len && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) pos++;
+	return pos;
+}
+
+static int json_read_str(const char *s, size_t len, size_t *pos_io, char *out, size_t cap) {
+	size_t p = *pos_io;
+	if (p >= len || s[p] != '"') return -1;
+	p++;
+	size_t o = 0;
+	while (p < len) {
+		char c = s[p++];
+		if (c == '"') {
+			if (out && cap > 0) out[o] = '\0';
+			*pos_io = p;
+			return (int)o;
+		}
+		if (c == '\\' && p < len) {
+			c = s[p++];
+		}
+		if (out && o + 1 < cap) out[o++] = c;
+	}
+	return -1;
+}
+
+// Inspect `<local_dir>/package.json` for a non-empty `"scripts"."build"` entry, Vite/Astro presence,
+// and pre-built `.next/BUILD_ID` presence without executing any external process.
+static void inspect_package_json(const char *local_dir, int *has_pkg, int *has_build_script, int *has_vite_or_astro,
+                                 int *has_prebuilt_next) {
+	*has_pkg = 0;
+	*has_build_script = 0;
+	*has_vite_or_astro = 0;
+	*has_prebuilt_next = 0;
+
+	char next_id[640];
+	int nn = snprintf(next_id, sizeof(next_id), "%s/.next/BUILD_ID", local_dir);
+	struct stat st;
+	if (nn > 0 && (size_t)nn < sizeof(next_id) && stat(next_id, &st) == 0 && S_ISREG(st.st_mode)) {
+		*has_prebuilt_next = 1;
+	}
+
+	static const char *const cfg_files[] = {"vite.config.ts",   "vite.config.js",  "vite.config.mjs",
+	                                        "astro.config.mjs", "astro.config.ts", "astro.config.js"};
+	for (size_t i = 0; i < sizeof(cfg_files) / sizeof(cfg_files[0]); i++) {
+		char cp[640];
+		int cn = snprintf(cp, sizeof(cp), "%s/%s", local_dir, cfg_files[i]);
+		if (cn > 0 && (size_t)cn < sizeof(cp) && stat(cp, &st) == 0 && S_ISREG(st.st_mode)) {
+			*has_vite_or_astro = 1;
+			break;
+		}
+	}
+
+	char pkg_path[640];
+	int pn = snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", local_dir);
+	if (pn <= 0 || (size_t)pn >= sizeof(pkg_path)) return;
+	FILE *fp = fopen(pkg_path, "rb");
+	if (!fp) return;
+
+	*has_pkg = 1;
+	char *buf = calloc(256 * 1024 + 1, 1);
+	if (!buf) {
+		fclose(fp);
+		return;
+	}
+	size_t n = fread(buf, 1, 256 * 1024, fp);
+	fclose(fp);
+	buf[n] = '\0';
+
+	if (strstr(buf, "\"vite\"") != NULL || strstr(buf, "\"astro\"") != NULL) {
+		*has_vite_or_astro = 1;
+	}
+
+	int depth = 0;
+	int in_scripts = 0;
+	size_t pos = 0;
+	while (pos < n) {
+		pos = json_skip_ws(buf, n, pos);
+		if (pos >= n) break;
+		char c = buf[pos];
+		if (c == '{') {
+			depth++;
+			pos++;
+			continue;
+		}
+		if (c == '}') {
+			if (in_scripts && depth == 2) in_scripts = 0;
+			if (depth > 0) depth--;
+			pos++;
+			continue;
+		}
+		if (c == '"') {
+			char tok[64];
+			int slen = json_read_str(buf, n, &pos, tok, sizeof(tok));
+			if (slen < 0) break;
+			size_t after = json_skip_ws(buf, n, pos);
+			if (after < n && buf[after] == ':') {
+				size_t vpos = json_skip_ws(buf, n, after + 1);
+				if (depth == 1 && strcmp(tok, "scripts") == 0 && vpos < n && buf[vpos] == '{') {
+					in_scripts = 1;
+					depth = 2;
+					pos = vpos + 1;
+					continue;
+				}
+				if (in_scripts && depth == 2 && strcmp(tok, "build") == 0 && vpos < n && buf[vpos] == '"') {
+					char cmd_val[128];
+					int vlen = json_read_str(buf, n, &vpos, cmd_val, sizeof(cmd_val));
+					if (vlen > 0) {
+						*has_build_script = 1;
+						break;
+					}
+					pos = vpos;
+					continue;
+				}
+			}
+			continue;
+		}
+		pos++;
+	}
+
+	free(buf);
 }
 
 int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
@@ -505,21 +661,49 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 	}
 
 	if (!dir_has_git(s->cfg.local_dir)) {
-		char *clone_argv[] = {
-		    exec_arg("git"),
-		    exec_arg("clone"),
-		    exec_arg("--depth"),
-		    exec_arg("1"),
-		    exec_arg("--branch"),
-		    exec_arg(s->cfg.branch),
-		    exec_arg("--"),
-		    exec_arg(s->cfg.url),
-		    exec_arg(s->cfg.local_dir),
-		    NULL,
-		};
-		if (run_git_cmd(clone_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
-			pthread_mutex_unlock(&s->mu);
-			return HW_GIT_SYNC_ERR;
+		if (!dir_is_nonempty(s->cfg.local_dir)) {
+			char *clone_argv[] = {
+			    exec_arg("git"),
+			    exec_arg("clone"),
+			    exec_arg("--depth"),
+			    exec_arg("1"),
+			    exec_arg("--branch"),
+			    exec_arg(s->cfg.branch),
+			    exec_arg("--"),
+			    exec_arg(s->cfg.url),
+			    exec_arg(s->cfg.local_dir),
+			    NULL,
+			};
+			if (run_git_cmd(clone_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
+				pthread_mutex_unlock(&s->mu);
+				return HW_GIT_SYNC_ERR;
+			}
+		} else {
+			char *init_argv[] = {exec_arg("git"), exec_arg("init"), exec_arg("--"), exec_arg(s->cfg.local_dir), NULL};
+			char *rem_argv[] = {exec_arg("git"),    exec_arg("-C"),       exec_arg(s->cfg.local_dir),
+			                    exec_arg("remote"), exec_arg("add"),      exec_arg("origin"),
+			                    exec_arg("--"),     exec_arg(s->cfg.url), NULL};
+			char *fetch_argv[] = {
+			    exec_arg("git"),         exec_arg("-C"), exec_arg(s->cfg.local_dir), exec_arg("fetch"),
+			    exec_arg("--depth"),     exec_arg("1"),  exec_arg("origin"),         exec_arg("--"),
+			    exec_arg(s->cfg.branch), NULL,
+			};
+			char *reset_argv[] = {
+			    exec_arg("git"),
+			    exec_arg("-C"),
+			    exec_arg(s->cfg.local_dir),
+			    exec_arg("reset"),
+			    exec_arg("--hard"),
+			    exec_arg("FETCH_HEAD"),
+			    NULL,
+			};
+			if (run_git_cmd(init_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0 ||
+			    run_git_cmd(rem_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0 ||
+			    run_git_cmd(fetch_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0 ||
+			    run_git_cmd(reset_argv, s->cfg.cmd_timeout_s, NULL, err, err_cap) != 0) {
+				pthread_mutex_unlock(&s->mu);
+				return HW_GIT_SYNC_ERR;
+			}
 		}
 	} else {
 		char *fetch_argv[] = {
@@ -547,6 +731,52 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 			pthread_mutex_unlock(&s->mu);
 			return HW_GIT_SYNC_ERR;
 		}
+	} else {
+		char auto_manifest[640];
+		int mn = snprintf(auto_manifest, sizeof(auto_manifest), "%s/holywisp-site.toml", s->cfg.local_dir);
+		struct stat mst;
+		if (mn > 0 && (size_t)mn < sizeof(auto_manifest) && stat(auto_manifest, &mst) == 0 && S_ISREG(mst.st_mode)) {
+			if (hw_bake_run(auto_manifest, err, err_cap) != 0) {
+				pthread_mutex_unlock(&s->mu);
+				return HW_GIT_SYNC_ERR;
+			}
+		} else {
+			int has_pkg = 0, has_build_script = 0, has_vite_or_astro = 0, has_prebuilt_next = 0;
+			inspect_package_json(s->cfg.local_dir, &has_pkg, &has_build_script, &has_vite_or_astro, &has_prebuilt_next);
+			int explicit_bake = (s->cfg.auto_bake != 0 || s->cfg.build_cmd[0] != '\0' ||
+			                     s->cfg.bake_out_dir[0] != '\0');
+			int auto_detect_bake = (has_pkg && has_build_script && !(has_prebuilt_next && !has_vite_or_astro));
+			if (explicit_bake || auto_detect_bake) {
+				char default_bake_out[640];
+				const char *out_dir = s->cfg.bake_out_dir;
+				if (!out_dir[0]) {
+					int bn = snprintf(default_bake_out, sizeof(default_bake_out), "%s/.hw-baked", s->cfg.local_dir);
+					if (bn <= 0 || (size_t)bn >= sizeof(default_bake_out)) {
+						set_err(err, err_cap, "default bake output path too long");
+						pthread_mutex_unlock(&s->mu);
+						return HW_GIT_SYNC_ERR;
+					}
+					out_dir = default_bake_out;
+				}
+				hw_bake_spec bspec;
+				hw_bake_spec_defaults(&bspec);
+				bspec.src_dir = s->cfg.local_dir;
+				bspec.out_dir = out_dir;
+				if (s->cfg.build_cmd[0] != '\0') {
+					bspec.build_cmd = s->cfg.build_cmd;
+				} else if (has_pkg && has_build_script) {
+					bspec.build_cmd = "npm run build";
+				} else {
+					bspec.build_cmd = NULL;
+				}
+				bspec.env_file = s->cfg.env_file[0] != '\0' ? s->cfg.env_file : NULL;
+				bspec.ensure_node_modules = has_pkg ? 1 : 0;
+				if (hw_bake_site_dir(&bspec, err, err_cap) != 0) {
+					pthread_mutex_unlock(&s->mu);
+					return HW_GIT_SYNC_ERR;
+				}
+			}
+		}
 	}
 
 	memcpy(s->last_sha, remote_sha, HW_GIT_SHA_LEN + 1);
@@ -555,6 +785,7 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 	// Snapshot hot-update targets under lock, then invoke outside `s->mu` to avoid lock ordering cycles.
 	struct hw_nextjs_app *nextjs = s->nextjs;
 	struct hw_dev_hmr *hmr = s->hmr;
+	struct hw_asset_cache *asset_cache = s->asset_cache;
 	hw_git_sync_update_cb update_cb = s->update_cb;
 	void *update_ud = s->update_ud;
 	char site_name[64];
@@ -563,6 +794,9 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 	snprintf(local_dir, sizeof(local_dir), "%s", s->cfg.local_dir);
 	pthread_mutex_unlock(&s->mu);
 
+	if (asset_cache) {
+		hw_asset_cache_purge_site(asset_cache, site_name);
+	}
 	if (nextjs) {
 		char nj_err[256] = "";
 		if (hw_nextjs_reload(nextjs, nj_err, sizeof(nj_err)) != 0) {
@@ -692,6 +926,13 @@ void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs,
 	pthread_mutex_unlock(&s->mu);
 }
 
+void hw_git_sync_attach_asset_cache(hw_git_sync *s, struct hw_asset_cache *cache) {
+	if (!s) return;
+	pthread_mutex_lock(&s->mu);
+	s->asset_cache = cache;
+	pthread_mutex_unlock(&s->mu);
+}
+
 #else
 
 void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
@@ -787,6 +1028,11 @@ void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs,
 	(void)site_name;
 	(void)cb;
 	(void)ud;
+}
+
+void hw_git_sync_attach_asset_cache(hw_git_sync *s, struct hw_asset_cache *cache) {
+	(void)s;
+	(void)cache;
 }
 
 #endif

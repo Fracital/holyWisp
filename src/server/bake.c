@@ -4,9 +4,20 @@
 #include "bake.h"
 
 #include <stdio.h>
+#include <string.h>
+
+void hw_bake_spec_defaults(hw_bake_spec *spec) {
+	if (!spec) return;
+	memset(spec, 0, sizeof(*spec));
+	spec->ensure_node_modules = 1;
+	spec->lightningcss = 1;
+	spec->minify = 1;
+	spec->compress = 1;
+}
 
 #if defined(__linux__) || defined(__APPLE__)
 
+#include "holywisp/hw.h"
 #include "holywisp/log.h"
 
 #include "bundler.h"
@@ -18,8 +29,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +40,10 @@
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
+
+static _Atomic unsigned long g_bake_seq = 0;
+
+static void set_err(char *err, size_t cap, const char *fmt, ...) HW_PRINTF(3, 4);
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
 	if (!err || cap == 0) return;
@@ -175,6 +190,10 @@ static int copy_tree_depth(const char *src, const char *dst, int depth) {
 	int rc = 0;
 	while ((ent = readdir(d)) != NULL) {
 		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		if (depth == 0 && (!strcmp(ent->d_name, ".git") || !strcmp(ent->d_name, "node_modules") ||
+		                   !strcmp(ent->d_name, ".hw-baked"))) {
+			continue;
+		}
 		char s_child[PATH_MAX];
 		char d_child[PATH_MAX];
 		int sn = snprintf(s_child, sizeof(s_child), "%s/%s", src, ent->d_name);
@@ -210,9 +229,230 @@ static int dir_is_empty(const char *path) {
 	return empty;
 }
 
-static int run_exec(const char *cwd, const char *env_out, const char *env_src, char *const argv[], char *err,
-                    size_t err_cap) {
-#if defined(__linux__) || defined(__APPLE__)
+#define BAKE_MAX_ENV_VARS 128
+
+typedef struct bake_env_kv {
+	char key[128];
+	char val[1024];
+} bake_env_kv;
+
+typedef struct bake_env_list {
+	bake_env_kv items[BAKE_MAX_ENV_VARS];
+	size_t count;
+} bake_env_list;
+
+static int is_forbidden_env_key(const char *k) {
+	if (strncmp(k, "LD_", 3) == 0 || strncmp(k, "DYLD_", 5) == 0) return 1;
+	if (!strcmp(k, "IFS") || !strcmp(k, "BASH_ENV") || !strcmp(k, "ENV") || !strcmp(k, "CDPATH") ||
+	    !strcmp(k, "SHELLOPTS") || !strcmp(k, "BASHOPTS")) {
+		return 1;
+	}
+	return 0;
+}
+
+int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, char *err, size_t err_cap) {
+	if (!env_file || !*env_file) {
+		set_err(err, err_cap, "env_file path is empty");
+		return -1;
+	}
+	FILE *fp = fopen(env_file, "rb");
+	if (!fp) {
+		set_err(err, err_cap, "open(%s) failed: %s", env_file, strerror(errno));
+		return -1;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		set_err(err, err_cap, "fseek(%s) failed", env_file);
+		return -1;
+	}
+	long sz = ftell(fp);
+	if (sz < 0 || sz > 256 * 1024) {
+		fclose(fp);
+		set_err(err, err_cap, "env_file %s is unreadable or exceeds 256 KiB", env_file);
+		return -1;
+	}
+	if (fseek(fp, 0, SEEK_SET) != 0) {
+		fclose(fp);
+		set_err(err, err_cap, "fseek(%s) failed", env_file);
+		return -1;
+	}
+	char *buf = calloc((size_t)sz + 1, 1);
+	if (!buf) {
+		fclose(fp);
+		set_err(err, err_cap, "out of memory reading env_file %s", env_file);
+		return -1;
+	}
+	size_t nread = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0;
+	int ferr = ferror(fp);
+	fclose(fp);
+	if (ferr || nread != (size_t)sz) {
+		free(buf);
+		set_err(err, err_cap, "read(%s) failed", env_file);
+		return -1;
+	}
+	for (size_t i = 0; i < nread; i++) {
+		if (buf[i] == '\0') {
+			free(buf);
+			set_err(err, err_cap, "env_file %s contains embedded NUL byte", env_file);
+			return -1;
+		}
+	}
+
+	int count = 0;
+	int line_no = 0;
+	size_t pos = 0;
+	while (pos < nread) {
+		line_no++;
+		size_t ls = pos;
+		while (pos < nread && buf[pos] != '\n') pos++;
+		size_t le = pos;
+		if (pos < nread && buf[pos] == '\n') pos++;
+		if (le > ls && buf[le - 1] == '\r') le--;
+
+		while (ls < le && (buf[ls] == ' ' || buf[ls] == '\t')) ls++;
+		if (ls >= le || buf[ls] == '#') continue;
+
+		if (le - ls > 7 && memcmp(buf + ls, "export", 6) == 0 && (buf[ls + 6] == ' ' || buf[ls + 6] == '\t')) {
+			ls += 7;
+			while (ls < le && (buf[ls] == ' ' || buf[ls] == '\t')) ls++;
+		}
+
+		size_t eq = ls;
+		while (eq < le && buf[eq] != '=') eq++;
+		if (eq >= le) {
+			free(buf);
+			set_err(err, err_cap, "%s:%d: missing '=' in env assignment", env_file, line_no);
+			return -1;
+		}
+
+		size_t ke = eq;
+		while (ke > ls && (buf[ke - 1] == ' ' || buf[ke - 1] == '\t')) ke--;
+		size_t klen = ke - ls;
+		if (klen == 0 || klen >= 128) {
+			free(buf);
+			set_err(err, err_cap, "%s:%d: invalid env variable name", env_file, line_no);
+			return -1;
+		}
+		char key[128];
+		for (size_t i = 0; i < klen; i++) {
+			unsigned char c = (unsigned char)buf[ls + i];
+			int ok = (i == 0) ? (isalpha(c) || c == '_') : (isalnum(c) || c == '_');
+			if (!ok) {
+				free(buf);
+				set_err(err, err_cap, "%s:%d: invalid character in env variable name", env_file, line_no);
+				return -1;
+			}
+			key[i] = (char)c;
+		}
+		key[klen] = '\0';
+		if (is_forbidden_env_key(key)) {
+			free(buf);
+			set_err(err, err_cap, "%s:%d: forbidden env variable '%s'", env_file, line_no, key);
+			return -1;
+		}
+
+		size_t vs = eq + 1;
+		while (vs < le && (buf[vs] == ' ' || buf[vs] == '\t')) vs++;
+		char val[1024];
+		size_t vlen = 0;
+		if (vs < le && (buf[vs] == '"' || buf[vs] == '\'')) {
+			char q = buf[vs++];
+			int closed = 0;
+			while (vs < le) {
+				char ch = buf[vs++];
+				if (ch == q) {
+					closed = 1;
+					break;
+				}
+				if (q == '"' && ch == '\\' && vs < le) {
+					char esc = buf[vs++];
+					if (esc == 'n') {
+						ch = '\n';
+					} else if (esc == 'r') {
+						ch = '\r';
+					} else if (esc == 't') {
+						ch = '\t';
+					} else {
+						ch = esc;
+					}
+				}
+				if ((unsigned char)ch < 0x20 && ch != '\t' && ch != '\n') {
+					free(buf);
+					set_err(err, err_cap, "%s:%d: control character in env value", env_file, line_no);
+					return -1;
+				}
+				if (vlen + 1 >= sizeof(val)) {
+					free(buf);
+					set_err(err, err_cap, "%s:%d: env value for '%s' exceeds 1023 bytes", env_file, line_no, key);
+					return -1;
+				}
+				val[vlen++] = ch;
+			}
+			if (!closed) {
+				free(buf);
+				set_err(err, err_cap, "%s:%d: unterminated quoted env value", env_file, line_no);
+				return -1;
+			}
+			while (vs < le && (buf[vs] == ' ' || buf[vs] == '\t')) vs++;
+			if (vs < le && buf[vs] != '#') {
+				free(buf);
+				set_err(err, err_cap, "%s:%d: trailing characters after quoted env value", env_file, line_no);
+				return -1;
+			}
+		} else {
+			size_t ve = le;
+			for (size_t i = vs; i < le; i++) {
+				if (buf[i] == '#' && i > vs && (buf[i - 1] == ' ' || buf[i - 1] == '\t')) {
+					ve = i;
+					break;
+				}
+			}
+			while (ve > vs && (buf[ve - 1] == ' ' || buf[ve - 1] == '\t')) ve--;
+			if (ve - vs >= sizeof(val)) {
+				free(buf);
+				set_err(err, err_cap, "%s:%d: env value for '%s' exceeds 1023 bytes", env_file, line_no, key);
+				return -1;
+			}
+			for (size_t i = vs; i < ve; i++) {
+				unsigned char c = (unsigned char)buf[i];
+				if (c < 0x20 && c != '\t') {
+					free(buf);
+					set_err(err, err_cap, "%s:%d: control character in env value", env_file, line_no);
+					return -1;
+				}
+				val[vlen++] = (char)c;
+			}
+		}
+		val[vlen] = '\0';
+		if (cb && cb(key, val, ud) != 0) {
+			free(buf);
+			set_err(err, err_cap, "%s:%d: too many env entries", env_file, line_no);
+			return -1;
+		}
+		count++;
+	}
+
+	free(buf);
+	return count;
+}
+
+static int collect_env_cb(const char *key, const char *val, void *ud) {
+	bake_env_list *list = (bake_env_list *)ud;
+	for (size_t i = 0; i < list->count; i++) {
+		if (strcmp(list->items[i].key, key) == 0) {
+			snprintf(list->items[i].val, sizeof(list->items[i].val), "%s", val);
+			return 0;
+		}
+	}
+	if (list->count >= BAKE_MAX_ENV_VARS) return -1;
+	snprintf(list->items[list->count].key, sizeof(list->items[list->count].key), "%s", key);
+	snprintf(list->items[list->count].val, sizeof(list->items[list->count].val), "%s", val);
+	list->count++;
+	return 0;
+}
+
+static int run_exec_env(const char *cwd, const char *env_out, const char *env_src, const bake_env_list *extra_env,
+                        char *const argv[], char *err, size_t err_cap) {
 	pid_t pid = fork();
 	if (pid < 0) {
 		set_err(err, err_cap, "fork failed for %s: %s", argv[0], strerror(errno));
@@ -222,6 +462,11 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 		if (cwd && *cwd && chdir(cwd) != 0) _exit(126);
 		if (env_out && *env_out) setenv("HOLYWISP_BAKE_OUT", env_out, 1);
 		if (env_src && *env_src) setenv("HOLYWISP_BAKE_SRC", env_src, 1);
+		if (extra_env) {
+			for (size_t i = 0; i < extra_env->count; i++) {
+				setenv(extra_env->items[i].key, extra_env->items[i].val, 1);
+			}
+		}
 		// Operator-configured build tool from validated manifest file (not network input).
 		execvp(argv[0], argv); // NOLINT(clang-analyzer-optin.taint.GenericTaint)
 		_exit(127);
@@ -243,14 +488,11 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 		return -1;
 	}
 	return 0;
-#else
-	(void)cwd;
-	(void)env_out;
-	(void)env_src;
-	(void)argv;
-	set_err(err, err_cap, "holywisp bake is not supported on this platform");
-	return -1;
-#endif
+}
+
+static int run_exec(const char *cwd, const char *env_out, const char *env_src, char *const argv[], char *err,
+                    size_t err_cap) {
+	return run_exec_env(cwd, env_out, env_src, NULL, argv, err, err_cap);
 }
 
 static int has_ext_ci(const char *path, const char *ext) {
@@ -504,78 +746,246 @@ static int compress_file_cb(const char *path, void *ud, char *err, size_t err_ca
 	return 0;
 }
 
-int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
-	if (!manifest_path || !*manifest_path) {
-		set_err(err, err_cap, "manifest path is empty");
+static int pkg_needs_node_modules(const char *src_dir) {
+	static const char *const locks[] = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"};
+	for (size_t i = 0; i < sizeof(locks) / sizeof(locks[0]); i++) {
+		char lp[PATH_MAX];
+		int n = snprintf(lp, sizeof(lp), "%s/%s", src_dir, locks[i]);
+		struct stat st;
+		if (n > 0 && (size_t)n < sizeof(lp) && stat(lp, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+	}
+
+	char pkg_path[PATH_MAX];
+	int pn = snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", src_dir);
+	if (pn <= 0 || (size_t)pn >= sizeof(pkg_path)) return 0;
+	FILE *fp = fopen(pkg_path, "rb");
+	if (!fp) return 0;
+	char *buf = calloc(65536, 1);
+	if (!buf) {
+		fclose(fp);
+		return 0;
+	}
+	size_t n = fread(buf, 1, 65535, fp);
+	fclose(fp);
+	buf[n] = '\0';
+	int has_deps = (strstr(buf, "\"dependencies\"") != NULL || strstr(buf, "\"devDependencies\"") != NULL);
+	free(buf);
+	return has_deps;
+}
+
+static int ensure_project_node_modules(const char *src_dir, char *err, size_t err_cap) {
+	if (!src_dir || !*src_dir) return 0;
+	if (!pkg_needs_node_modules(src_dir)) return 0;
+
+	char nm_key[32] = "";
+	int nm_hit = 0;
+	char nm_err[256] = "";
+	if (hw_nm_cache_ensure(src_dir, NULL, 1, nm_key, sizeof(nm_key), &nm_hit, nm_err, sizeof(nm_err)) == 0) {
+		return 0;
+	}
+
+	char npm_bin[PATH_MAX];
+	if (!hw_bake_find_in_path("npm", npm_bin, sizeof(npm_bin))) {
+		set_err(err, err_cap, "node_modules install failed (%s) and npm is not on PATH",
+		        nm_err[0] ? nm_err : "cache miss");
+		return -1;
+	}
+	char a_in[] = "install";
+	char a_off[] = "--prefer-offline";
+	char a_aud[] = "--no-audit";
+	char a_fnd[] = "--no-fund";
+	char *argv[] = {npm_bin, a_in, a_off, a_aud, a_fnd, NULL};
+	return run_exec(src_dir, NULL, src_dir, argv, err, err_cap);
+}
+
+int hw_bake_ensure_bootstrap(const char *out_dir, char *err, size_t err_cap) {
+	if (!out_dir || !*out_dir) {
+		set_err(err, err_cap, "bake output directory is empty");
+		return -1;
+	}
+	if (mkdir_p(out_dir) != 0) {
+		set_err(err, err_cap, "mkdir_p(%s) failed: %s", out_dir, strerror(errno));
+		return -1;
+	}
+	char cur_link[PATH_MAX];
+	int cn = snprintf(cur_link, sizeof(cur_link), "%s/current", out_dir);
+	if (cn <= 0 || (size_t)cn >= sizeof(cur_link)) {
+		set_err(err, err_cap, "bootstrap current symlink path too long");
+		return -1;
+	}
+	struct stat st;
+	if (stat(cur_link, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+
+	char boot_dir[PATH_MAX];
+	int bn = snprintf(boot_dir, sizeof(boot_dir), "%s/.bootstrap", out_dir);
+	if (bn <= 0 || (size_t)bn >= sizeof(boot_dir)) {
+		set_err(err, err_cap, "bootstrap directory path too long");
+		return -1;
+	}
+	if (mkdir(boot_dir, 0755) != 0 && errno != EEXIST) {
+		set_err(err, err_cap, "mkdir(%s) failed: %s", boot_dir, strerror(errno));
 		return -1;
 	}
 
-	hw_site site;
-	if (hw_site_load_file_ex(manifest_path, &site, 1, err, err_cap) != 0) return -1;
-
-	const char *out_base = site.prebake_out[0] ? site.prebake_out : site.root;
-	if (!out_base[0]) {
-		set_err(err, err_cap, "manifest has neither prebake-out nor root");
+	unsigned long seq = atomic_fetch_add_explicit(&g_bake_seq, 1, memory_order_relaxed);
+	char tmp_link[PATH_MAX];
+	int tn = snprintf(tmp_link, sizeof(tmp_link), "%s/.bootstrap-tmp-%lld-%lu", out_dir, (long long)getpid(), seq);
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp_link)) {
+		set_err(err, err_cap, "bootstrap temp symlink path too long");
 		return -1;
+	}
+	unlink(tmp_link);
+	if (symlink(".bootstrap", tmp_link) != 0) {
+		set_err(err, err_cap, "symlink(%s -> .bootstrap) failed: %s", tmp_link, strerror(errno));
+		return -1;
+	}
+	if (rename(tmp_link, cur_link) != 0) {
+		set_err(err, err_cap, "rename(%s -> %s) failed: %s", tmp_link, cur_link, strerror(errno));
+		unlink(tmp_link);
+		return -1;
+	}
+	return 0;
+}
+
+static int stage_extra_subdirs(const char *src_dir, const char *build_dir, char *err, size_t err_cap) {
+	if (!src_dir || !*src_dir) return 0;
+	// Abstract Refract Roblox sub-app: stage top-level `<src_dir>/blox` -> `<build_dir>/blox`
+	// whenever `<src_dir>/blox/blox.html` exists and was not already emitted into `dist/blox/`.
+	char blox_html[PATH_MAX];
+	int hn = snprintf(blox_html, sizeof(blox_html), "%s/blox/blox.html", src_dir);
+	struct stat st;
+	if (hn > 0 && (size_t)hn < sizeof(blox_html) && stat(blox_html, &st) == 0 && S_ISREG(st.st_mode)) {
+		char dst_blox_html[PATH_MAX];
+		int dhn = snprintf(dst_blox_html, sizeof(dst_blox_html), "%s/blox/blox.html", build_dir);
+		if (dhn > 0 && (size_t)dhn < sizeof(dst_blox_html) && stat(dst_blox_html, &st) != 0) {
+			char src_blox[PATH_MAX];
+			char dst_blox[PATH_MAX];
+			int sn = snprintf(src_blox, sizeof(src_blox), "%s/blox", src_dir);
+			int dn = snprintf(dst_blox, sizeof(dst_blox), "%s/blox", build_dir);
+			if (sn <= 0 || (size_t)sn >= sizeof(src_blox) || dn <= 0 || (size_t)dn >= sizeof(dst_blox)) {
+				set_err(err, err_cap, "blox staging path too long");
+				return -1;
+			}
+			if (copy_tree(src_blox, dst_blox) != 0) {
+				set_err(err, err_cap, "failed to copy %s into %s: %s", src_blox, dst_blox, strerror(errno));
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int bake_execute(const hw_bake_spec *spec, int prefer_dist_without_cmd, char *err, size_t err_cap) {
+	if (!spec || !spec->out_dir || !spec->out_dir[0]) {
+		set_err(err, err_cap, "bake output directory is empty");
+		return -1;
+	}
+
+	const char *out_base = spec->out_dir;
+	const char *src_dir = (spec->src_dir && spec->src_dir[0]) ? spec->src_dir : NULL;
+
+	bake_env_list *extra_env = NULL;
+	if (spec->env_file && spec->env_file[0]) {
+		extra_env = calloc(1, sizeof(*extra_env));
+		if (!extra_env) {
+			set_err(err, err_cap, "out of memory allocating bake env table");
+			return -1;
+		}
+		if (hw_bake_parse_env_file(spec->env_file, collect_env_cb, extra_env, err, err_cap) < 0) {
+			free(extra_env);
+			return -1;
+		}
 	}
 
 	if (mkdir_p(out_base) != 0) {
+		free(extra_env);
 		set_err(err, err_cap, "failed to create output directory %s: %s", out_base, strerror(errno));
 		return -1;
 	}
 
+	if (spec->ensure_node_modules && src_dir) {
+		if (ensure_project_node_modules(src_dir, err, err_cap) != 0) {
+			free(extra_env);
+			return -1;
+		}
+	}
+
 	long long epoch = (long long)time(NULL);
 	long long pid = (long long)getpid();
+	unsigned long seq = atomic_fetch_add_explicit(&g_bake_seq, 1, memory_order_relaxed);
 	char rel_build[128];
-	snprintf(rel_build, sizeof(rel_build), ".build-%lld-%lld", epoch, pid);
+	snprintf(rel_build, sizeof(rel_build), ".build-%lld-%lld-%lu", epoch, pid, seq);
 
 	char build_dir[PATH_MAX];
 	int bn = snprintf(build_dir, sizeof(build_dir), "%s/%s", out_base, rel_build);
 	if (bn <= 0 || (size_t)bn >= sizeof(build_dir)) {
+		free(extra_env);
 		set_err(err, err_cap, "build directory path too long");
 		return -1;
 	}
 	if (mkdir(build_dir, 0755) != 0) {
+		free(extra_env);
 		set_err(err, err_cap, "mkdir(%s) failed: %s", build_dir, strerror(errno));
 		return -1;
 	}
 
-	// Step 1: run prebake-cmd in prebake-src (or copy prebake-src when no command is set).
-	if (site.prebake_cmd[0]) {
+	// Step 1: run build_cmd in src_dir (or copy src_dir/dist / src_dir when no command is set).
+	if (spec->build_cmd && spec->build_cmd[0]) {
 		char sh[] = "/bin/sh";
 		char flag_c[] = "-c";
 		char cmd_copy[512];
-		snprintf(cmd_copy, sizeof(cmd_copy), "%s", site.prebake_cmd);
+		snprintf(cmd_copy, sizeof(cmd_copy), "%s", spec->build_cmd);
 		char *argv[] = {sh, flag_c, cmd_copy, NULL};
-		if (run_exec(site.prebake_src[0] ? site.prebake_src : NULL, build_dir,
-		             site.prebake_src[0] ? site.prebake_src : NULL, argv, err, err_cap) != 0) {
+		if (run_exec_env(src_dir, build_dir, src_dir, extra_env, argv, err, err_cap) != 0) {
+			free(extra_env);
 			rm_rf(build_dir);
 			return -1;
 		}
-		// If the build tool emitted into <prebake-src>/dist rather than $HOLYWISP_BAKE_OUT,
+		// If the build tool emitted into <src_dir>/dist (or build/ or out/) rather than $HOLYWISP_BAKE_OUT,
 		// copy that output into the versioned build directory.
-		if (dir_is_empty(build_dir) && site.prebake_src[0]) {
-			char dist_dir[PATH_MAX];
-			int dn = snprintf(dist_dir, sizeof(dist_dir), "%s/dist", site.prebake_src);
-			struct stat st;
-			if (dn > 0 && (size_t)dn < sizeof(dist_dir) && stat(dist_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
-				if (copy_tree(dist_dir, build_dir) != 0) {
-					set_err(err, err_cap, "failed to copy %s into %s: %s", dist_dir, build_dir, strerror(errno));
-					rm_rf(build_dir);
-					return -1;
+		if (dir_is_empty(build_dir) && src_dir) {
+			static const char *const out_cands[] = {"dist", "build", "out"};
+			for (size_t ci = 0; ci < sizeof(out_cands) / sizeof(out_cands[0]); ci++) {
+				char cand_dir[PATH_MAX];
+				int dn = snprintf(cand_dir, sizeof(cand_dir), "%s/%s", src_dir, out_cands[ci]);
+				struct stat st;
+				if (dn > 0 && (size_t)dn < sizeof(cand_dir) && stat(cand_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+					if (copy_tree(cand_dir, build_dir) != 0) {
+						free(extra_env);
+						set_err(err, err_cap, "failed to copy %s into %s: %s", cand_dir, build_dir, strerror(errno));
+						rm_rf(build_dir);
+						return -1;
+					}
+					break;
 				}
 			}
 		}
-	} else if (site.prebake_src[0]) {
-		if (copy_tree(site.prebake_src, build_dir) != 0) {
-			set_err(err, err_cap, "failed to copy %s into %s: %s", site.prebake_src, build_dir, strerror(errno));
+	} else if (src_dir) {
+		const char *copy_src = src_dir;
+		char dist_dir[PATH_MAX];
+		if (prefer_dist_without_cmd) {
+			int dn = snprintf(dist_dir, sizeof(dist_dir), "%s/dist", src_dir);
+			struct stat st;
+			if (dn > 0 && (size_t)dn < sizeof(dist_dir) && stat(dist_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+				copy_src = dist_dir;
+			}
+		}
+		if (copy_tree(copy_src, build_dir) != 0) {
+			free(extra_env);
+			set_err(err, err_cap, "failed to copy %s into %s: %s", copy_src, build_dir, strerror(errno));
 			rm_rf(build_dir);
 			return -1;
 		}
 	}
+	free(extra_env);
+
+	if (stage_extra_subdirs(src_dir, build_dir, err, err_cap) != 0) {
+		rm_rf(build_dir);
+		return -1;
+	}
 
 	// Step 2: optional lightningcss pass targeting Safari >= 15 / iOS Safari >= 15.
-	if (site.prebake_lightningcss) {
+	if (spec->lightningcss) {
 		struct lcss_ctx lctx;
 		if (hw_bake_find_in_path("lightningcss", lctx.bin, sizeof(lctx.bin))) {
 			if (walk_dir(build_dir, run_lightningcss_file, &lctx, err, err_cap) != 0) {
@@ -588,11 +998,11 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	}
 
 	// Step 3: optional @sysce/estrogen obfuscation pass.
-	if (site.prebake_estrogen) {
+	if (spec->estrogen) {
 		char est_bin[PATH_MAX];
 		if (hw_bake_find_in_path("estrogen", est_bin, sizeof(est_bin))) {
 			char *argv[] = {est_bin, build_dir, NULL};
-			if (run_exec(NULL, build_dir, site.prebake_src[0] ? site.prebake_src : NULL, argv, err, err_cap) != 0) {
+			if (run_exec(NULL, build_dir, src_dir, argv, err, err_cap) != 0) {
 				rm_rf(build_dir);
 				return -1;
 			}
@@ -602,7 +1012,7 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	}
 
 	// Step 3.5: native C11 HTML/JS/CSS minification (default-on before precompression).
-	if (site.prebake_minify) {
+	if (spec->minify) {
 		if (walk_dir(build_dir, minify_file_cb, NULL, err, err_cap) != 0) {
 			rm_rf(build_dir);
 			return -1;
@@ -610,7 +1020,7 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	}
 
 	// Step 4: optional precompression sidecars (.zst, .br, .gz).
-	if (site.prebake_compress) {
+	if (spec->compress) {
 		struct compress_ctx cctx;
 		memset(&cctx, 0, sizeof(cctx));
 		cctx.has_zstd = hw_bake_find_in_path("zstd", cctx.zstd_bin, sizeof(cctx.zstd_bin));
@@ -627,7 +1037,7 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	// Step 5: atomically swap <out>/current symlink via temporary symlink + rename(2).
 	char tmp_link[PATH_MAX];
 	char cur_link[PATH_MAX];
-	int tn = snprintf(tmp_link, sizeof(tmp_link), "%s/.current-tmp-%lld-%lld", out_base, epoch, pid);
+	int tn = snprintf(tmp_link, sizeof(tmp_link), "%s/.current-tmp-%lld-%lld-%lu", out_base, epoch, pid, seq);
 	int cn = snprintf(cur_link, sizeof(cur_link), "%s/current", out_base);
 	if (tn <= 0 || (size_t)tn >= sizeof(tmp_link) || cn <= 0 || (size_t)cn >= sizeof(cur_link)) {
 		set_err(err, err_cap, "symlink path too long");
@@ -650,7 +1060,59 @@ int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
 	return 0;
 }
 
+int hw_bake_site_dir(const hw_bake_spec *spec, char *err, size_t err_cap) {
+	return bake_execute(spec, 1, err, err_cap);
+}
+
+int hw_bake_run(const char *manifest_path, char *err, size_t err_cap) {
+	if (!manifest_path || !*manifest_path) {
+		set_err(err, err_cap, "manifest path is empty");
+		return -1;
+	}
+
+	hw_site site;
+	if (hw_site_load_file_ex(manifest_path, &site, 1, err, err_cap) != 0) return -1;
+
+	const char *out_base = site.prebake_out[0] ? site.prebake_out : site.root;
+	if (!out_base[0]) {
+		set_err(err, err_cap, "manifest has neither prebake-out nor root");
+		return -1;
+	}
+
+	hw_bake_spec spec;
+	hw_bake_spec_defaults(&spec);
+	spec.src_dir = site.prebake_src[0] ? site.prebake_src : NULL;
+	spec.out_dir = out_base;
+	spec.build_cmd = site.prebake_cmd[0] ? site.prebake_cmd : NULL;
+	spec.ensure_node_modules = 0;
+	spec.lightningcss = site.prebake_lightningcss;
+	spec.estrogen = site.prebake_estrogen;
+	spec.minify = site.prebake_minify;
+	spec.compress = site.prebake_compress;
+	return bake_execute(&spec, 0, err, err_cap);
+}
+
 #else
+
+int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, char *err, size_t err_cap) {
+	(void)env_file;
+	(void)cb;
+	(void)ud;
+	if (err && err_cap > 0) snprintf(err, err_cap, "holywisp bake is not supported on this platform");
+	return -1;
+}
+
+int hw_bake_ensure_bootstrap(const char *out_dir, char *err, size_t err_cap) {
+	(void)out_dir;
+	if (err && err_cap > 0) snprintf(err, err_cap, "holywisp bake is not supported on this platform");
+	return -1;
+}
+
+int hw_bake_site_dir(const hw_bake_spec *spec, char *err, size_t err_cap) {
+	(void)spec;
+	if (err && err_cap > 0) snprintf(err, err_cap, "holywisp bake is not supported on this platform");
+	return -1;
+}
 
 int hw_bake_find_in_path(const char *tool, char *out, size_t cap) {
 	(void)tool;

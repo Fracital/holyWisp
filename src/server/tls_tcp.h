@@ -101,6 +101,11 @@ int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c);
 // Returns 1 if the last TLS operation returned SSL_ERROR_WANT_READ, else 0.
 int hw_tls_tcp_want_read(const hw_tls_tcp_conn *c);
 
+// Separate steady-state read/write cross-direction interest flags and pending read buffer check.
+int hw_tls_tcp_read_want_write(const hw_tls_tcp_conn *c);
+int hw_tls_tcp_write_want_read(const hw_tls_tcp_conn *c);
+int hw_tls_tcp_has_pending(const hw_tls_tcp_conn *c);
+
 // Returns 1 if the handshake has completed, else 0.
 int hw_tls_tcp_is_handshake_done(const hw_tls_tcp_conn *c);
 

@@ -92,13 +92,15 @@ Reference material that shaped the design. These are sibling checkouts, read-onl
 
 ### Dependencies and the build
 
-- **No third-party code.** No vendored libraries, no `FetchContent`, no `pkg-config` lookups.
-  SHA-1 and Base64 exist in-tree only because the WebSocket handshake needs them. TLS 1.3, QUIC
-  and the HTTP/3 that WebTransport needs exist in-tree for the WebTransport listener alone: the
-  owner decided so on 2026-11-18, because nothing can terminate QUIC in front of the server and
-  hand it Wisp (docs/webtransport.md). The WebSocket path still has no TLS, and a reverse proxy
-  still does it better there; do not add a `wss://` listener on the strength of this. If a
-  change seems to need a library, it needs a design conversation first.
+- **Dependencies.** The core Wisp relay, C client and sans-IO WebTransport stack (`src/common/`,
+  `src/quic/`, `src/client/`) have no third-party dependencies beyond libc and pthreads (no
+  vendored libraries, no `FetchContent`, no `pkg-config` lookups). SHA-1 and Base64 exist in-tree
+  for the WebSocket handshake; TLS 1.3, QUIC and HTTP/3 exist in-tree for the WebTransport
+  listener (docs/webtransport.md). The edge web server adds three optional integrations: OpenSSL
+  (`HW_HAVE_OPENSSL`) for TCP TLS 1.2/1.3 and ACME HTTP-01, runtime `dlopen` of libcurl (0xE5
+  transparent HTTP/S) and libsqlite3 (the `vault` app), and out-of-tree plugins (`plugins/hw-v8`,
+  `libstomp_edge.so`). A build without them still compiles and runs the relay, plain HTTP and
+  static sites. If a new feature seems to need a hard library dependency, discuss it first.
 - Linux is the platform, by design: epoll, `accept4`, `eventfd`, `SO_REUSEPORT`, `splice`. macOS
   and Windows are ports for development machines (they are what lets the npm package run on a Mac
   or a PC), not production targets and not tuned: both copy where Linux splices and have their
@@ -1125,6 +1127,46 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
   key the old one had: `webtransport-reset-key-file` (0600, one per server, never logged or
   shared) keeps it (`test_reset_key_file`).
 
+## Web server and edge platform (do not regress)
+
+The edge web server is documented in `docs/webserver.md`. Keep these invariants intact:
+
+- **HTTP/1.1 parser and headers (`src/common/ws.c`, `src/server/hdr_norm.c`).** `hw_http_parse_request`
+  initializes only scalar/head fields (never `memset` over the 271 KiB header table), rejects
+  control bytes (`< 0x20` or `0x7f`) and truncation on the request line, validates method tokens
+  via LUT, and requires `Host` on HTTP/1.1 (RFC 9112 Section 3.2). `hw_hdr_normalize_http1_head`
+  slices pointers into `raw_head` without a large stack table and strips `Server` and duplicate
+  singletons.
+- **Static sites, L1 asset cache, prebake and git-sync (`site.c`, `asset_cache.c`, `bake.c`,
+  `git_sync.c`).** `site.c` keeps `root_fd` open, enforces `openat` + `O_NOFOLLOW` containment,
+  blocks dotfiles except top-level `/.well-known/`, and checks `deny_globs` case-insensitively on
+  the final resolved `rel_path` inside `open_with_precompress` (after `/index.html` and `.html`
+  clean-URL expansion). `hw_asset_cache` is 16-way sharded and wired into both HTTP/1.1 (`conn.c`)
+  and HTTP/3 (`wt_listener.c`) for files up to 256 KiB, purged by `git_sync` on deploy. `conn.c`
+  calls `conn_flush` before `conn_apply_events` on synchronous HTTP replies and sets `HW_MSG_MORE`
+  before `sendfile()`.
+- **Reverse proxy framing and pooling (`rproxy.c`, `upstream.c`).** `hw_upstream_format_request`
+  never strips `Content-Length`, `Transfer-Encoding` or `Host` even when nominated in `Connection:`.
+  Upgrade requests carrying `Content-Length` or `Transfer-Encoding` are rejected with 400, client
+  bytes are held until upstream confirms `101 Switching Protocols`, and upgrade fds are never
+  returned to `ka_pool`. `rproxy_track_resp_body` returns the exact framed byte count so trailing
+  unframed bytes past `Content-Length` or `0\r\n\r\n` are never forwarded onto keep-alive clients.
+- **TLS bridge, ACME and BYOD (`tls_edge_bridge.c`, `tls_tcp.c`, `acme_client.c`,
+  `byod_router.c`).** `tls_edge_bridge` runs multi-worker `SO_REUSEPORT` epoll threads, caches
+  event masks, strips client `X-Real-IP`, `X-Forwarded-For`, `Forwarded`, `True-Client-IP` and
+  (for non-Cloudflare peers) `CF-Connecting-IP`, and stamps verified `X-Real-IP` + `X-Forwarded-For`.
+  Port 80 `/speedtest/` rejects `..`/`%2e`/`%2f`/`\\` and forces `Connection: close`. `tls_tcp.c`
+  enforces `client_verify = 1` by default on outbound HTTPS upstreams and restricts TLS 1.2 to
+  ECDHE+AEAD suites. `byod_router.c` uses `hw_sys_random()` DNS TXIDs on a connected UDP socket,
+  and `acme_client.c` caches ineligible SNIs in a bounded negative cache so floods cannot evict
+  valid domains.
+- **Fused app modules, V8 host and `/_hw/` control API (`app_registry.c`, `src/apps/*`,
+  `stomp_edge.c`, `js_host.c`, `plugins/hw-v8`, `runtime_ctrl.c`).** `app_registry.c` percent-decodes
+  and canonicalizes paths before mount matching and `mod->on_http`. Built-in modules (`vault`,
+  `wispbaby`, `stomp`, `powermouse`, `holyunblocker`, `estrogen_gate`) and `libhw_<name>.so`
+  plugins share the server's Redis/Postgres pools. `/_hw/` requires both loopback `peer_addr` and
+  loopback `c->ip` with no forwarding headers present, plus the Bearer token.
+
 ## Verification before you hand work off
 
 - `make test` (Debug, ASan + UBSan) and `make test-release` both pass. If your machine's GCC has
@@ -1209,8 +1251,10 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
   file from the start, and the server would stop as soon as it was up.
 - Release builds carry `HW_HARDEN` (stack protector everywhere but Windows; FORTIFY, PIE and
   full RELRO on Linux). It is off under the sanitizers and must not cost the data path: if a
-  bench row moves, find the flag, do not drop the option. The unit has no `ExecReload` on
-  purpose: the server has no SIGHUP handler, so a reload would stop it. SIGUSR1 and SIGUSR2 move
+  bench row moves, find the flag, do not drop the option. `holywisp -s reload` sends SIGHUP, which
+  re-reads the nginx-style config, site manifests, app modules and V8 isolates and swaps them in
+  without dropping active connections; other `KEY = VALUE` changes take a restart. SIGUSR1 and
+  SIGUSR2 move
   the log level one step (`on_user_signal` in `main.c`); they are taken by `sigwait` on a thread
   of their own (`hw_sys_user_signals`), blocked before `hw_server_new` makes any other thread, so
   no thread is ever interrupted for them and a Twisp command gets them unblocked again. SIGTERM
@@ -1255,7 +1299,13 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 | `src/server/proxy.c` | Upstream SOCKS5 / HTTP CONNECT handshake, driven on the stream socket. |
 | `src/server/auth.c` | Hashed-password checks on two threads of their own, answered on the loop that asked. |
 | `src/server/twisp.c` | PTY terminal streams: shell-split the command, `hw_sys_pty_spawn`, relay the master. |
-| `src/server/wt_listener.c` | The WebTransport listener: steered UDP sockets, Retry and the handshake caps, sessions on the worker loops and their `hw_conn`, the rotating certificate and `/webtransport.json`. |
+| `src/server/wt_listener.c` | The WebTransport listener: steered UDP sockets, Retry and the handshake caps, sessions on the worker loops and their `hw_conn`, HTTP/3 static/app serving, the rotating certificate and `/webtransport.json`. |
+| `src/server/nginx_conf.c`, `site.c`, `asset_cache.c`, `cdn_cache.c`, `hdr_norm.c` | Nginx/OpenResty config parser, static site serving (`openat` containment, precompressed sidecars, `deny_globs`), 16-shard L1 asset cache, CDN cache and pointer-slice header normalization. |
+| `src/server/rproxy.c`, `upstream.c`, `tls_tcp.c`, `tls_edge_bridge.c`, `redis_cert.c`, `acme_client.c`, `stream_sni.c` | Reverse proxy with keep-alive pooling and HMR pass-through, OpenSSL TLS 1.2/1.3 SNI context, multi-worker `SO_REUSEPORT` TCP edge bridge, Redis cert cache, ACME HTTP-01 client and SNI passthrough. |
+| `src/server/bake.c`, `bundler.c`, `tsx.c`, `git_sync.c`, `worktree_watch.c`, `nextjs.c`, `js_host.c` | Frontend prebake pipeline, native TS/JSX/CSS bundler, 1-line GitHub/Git auto-bake sync, worktree watcher, Next.js runtime and V8 plugin host. |
+| `src/server/cf_ips.c`, `byod_router.c`, `dos_shield.c`, `reviq.c`, `vendor_assets.c`, `stomp_edge.c`, `runtime_ctrl.c`, `app_registry.c`, `app_pools.c` | Cloudflare real-IP trust, BYOD `linkroute:v1` router, DoS shield, Rev.IQ injection, vendored proxy assets, `stomp-edge` C-ABI v1 handoffs, `/_hw/` control plane and fused app registry. |
+| `src/apps/` | Built-in fused C11 app modules (`use <app>;`): `vault` (Bitwarden/WebAuthn/Orgs/SignalR), `wispbaby`, `stomp`, `powermouse`, `holyunblocker`, `estrogen_gate`. |
+| `plugins/hw-v8/` | Out-of-tree Rust V8 isolate plugin (`libhw_v8.so`) with pre-baked warm startup heap snapshots. |
 | `src/server/config.c`, `config.h` | `key = value` file and `--flag` parsing, `--help`, validation. |
 | `src/server/main.c` | The `holywisp` binary: parse, run, drain or stop on SIGINT/SIGTERM, or (`stop-on-stdin-eof`) stop when stdin closes; SIGUSR1/SIGUSR2 move the log level; crash reports on. |
 | `include/holywisp/limits.h`, `src/common/limits.c` | Fixed-window rate counter, semaphore, per-key gauge, token-bucket bandwidth, SYN-signature ring. |
@@ -1278,7 +1328,7 @@ branch in `conn.c`; the client library's is `src/client/wt_client.c`.
 | `node/src/vite.ts`, `logger.ts`, `path.ts` | Vite plugin, log relay, where the platform's binary lives. |
 | `node/scripts/build.mjs` | `make npm`: static binaries per platform via zig, `tsc`, licence copy. A prerelease in `package.json`'s version becomes the suffix `holywisp --version` prints. |
 | `node/scripts/nightly-version.mjs` | The version a nightly of HEAD publishes as. |
-| `bench/` | The comparison harness (`run.py`, `charts.py`, `echo.c`, `pump.c`, `configs/`), its published results (`RESULTS.md`) and `charts/`; `make bench`. |
+| `bench/` | The Wisp relay harness (`run.py`, `charts.py`, `echo.c`, `pump.c`, `configs/`), the HTTP/HTTPS web server harness (`http_bench.py`, `http_charts.py`), published results (`RESULTS.md`, `results/http/results.json`) and light/dark `charts/`; `make bench`. |
 | `examples/wisp-webclient.html` | The browser client, embedded into the server at build time (`CMakeLists.txt`) and served on `GET /` with `serve-webclient`. |
 | `node/tests/` | `node --test` suites: option mapping, and the wrapper against the real server. |
 | `cmake/zig-toolchain.cmake` | CMake toolchain for `zig cc` cross builds (Linux musl static, macOS, Windows). |

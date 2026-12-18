@@ -1061,14 +1061,505 @@ static void test_vault_invite_code_flow(void) {
 	(void)rm_rc;
 }
 
+static int call_http_host(const hw_app_module *mod, void *st, const char *host_hdr, const char *method,
+                          const char *path, const char *query, const char *auth, const char *ct, const char *body,
+                          hw_app_http_resp *resp) {
+	hw_app_header hdrs[4];
+	size_t hc = 0;
+	if (host_hdr) {
+		hdrs[hc].name = "Host";
+		hdrs[hc].value = host_hdr;
+		hc++;
+	}
+	if (auth) {
+		hdrs[hc].name = "Authorization";
+		hdrs[hc].value = auth;
+		hc++;
+	}
+	if (ct) {
+		hdrs[hc].name = "Content-Type";
+		hdrs[hc].value = ct;
+		hc++;
+	}
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = method;
+	req.path = path;
+	req.query = query;
+	req.host = host_hdr ? host_hdr : "v.eli.gift";
+	req.client_ip = "203.0.113.77";
+	req.headers = hdrs;
+	req.header_count = hc;
+	req.body = (const uint8_t *)body;
+	req.body_len = body ? strlen(body) : 0;
+
+	hw_app_http_resp_init(resp);
+	return mod->on_http(st, &req, resp);
+}
+
+static void test_vault_android_assetlinks_and_fido2_ciphers(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_android_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	const hw_app_module *mod = hw_app_vault_v1();
+	CHECK_EQ(mod->default_mount_count, 11u);
+	int has_wk = 0, has_appid = 0;
+	for (size_t i = 0; i < mod->default_mount_count; i++) {
+		if (strcmp(mod->default_mounts[i], "/.well-known") == 0) has_wk = 1;
+		if (strcmp(mod->default_mounts[i], "/app-id.json") == 0) has_appid = 1;
+	}
+	CHECK(has_wk == 1, "/.well-known mounted on vault");
+	CHECK(has_appid == 1, "/app-id.json mounted on vault");
+
+	char arg[640];
+	snprintf(arg, sizeof(arg),
+	         "%s allow_register no_fetch_icons "
+	         "apk_sha256=com.custom.bw:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:"
+	         "11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00",
+	         dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init android config");
+
+	hw_app_http_resp resp;
+
+	// 1. GET /.well-known/assetlinks.json + ACME passthrough check
+	CHECK_EQ(
+	    call_http_host(mod, st, "v.eli.gift:443", "GET", "/.well-known/assetlinks.json", NULL, NULL, NULL, NULL, &resp),
+	    1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr(resp.content_type, "application/json") != NULL, "assetlinks json content-type");
+	CHECK(strstr((const char *)resp.body, "delegate_permission/common.get_login_creds") != NULL,
+	      "assetlinks has get_login_creds");
+	CHECK(strstr((const char *)resp.body, "delegate_permission/common.handle_all_urls") != NULL,
+	      "assetlinks has handle_all_urls");
+	CHECK(strstr((const char *)resp.body, "\"com.x8bit.bitwarden\"") != NULL, "assetlinks has com.x8bit.bitwarden");
+	CHECK(strstr((const char *)resp.body,
+	             "24:E0:6C:04:C2:08:04:8F:19:F1:C9:93:B4:DD:A4:43:0E:A8:B0:6D:B8:37:5E:A0:E3:7B:83:46:96:B9:AC:3A") !=
+	          NULL,
+	      "assetlinks has Play/GitHub SHA-256");
+	CHECK(strstr((const char *)resp.body,
+	             "DE:6E:C9:14:31:55:79:95:29:7B:F3:E6:5B:C8:03:49:BC:60:3A:04:70:81:60:61:8C:86:BC:99:94:17:1C:90") !=
+	          NULL,
+	      "assetlinks has F-Droid SHA-256");
+	CHECK(strstr((const char *)resp.body, "\"com.custom.bw\"") != NULL, "assetlinks has custom apk_sha256 pkg");
+	CHECK(strstr((const char *)resp.body,
+	             "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00") !=
+	          NULL,
+	      "assetlinks has custom apk_sha256 fingerprint");
+	hw_app_http_resp_free(&resp);
+
+	// Unrecognized /.well-known/* paths (like ACME HTTP-01 challenges) MUST return 0!
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/.well-known/acme-challenge/test", NULL, NULL, NULL,
+	                        NULL, &resp),
+	         0);
+	hw_app_http_resp_free(&resp);
+
+	// 2. GET /app-id.json + :443 default port stripping check
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/app-id.json", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr(resp.content_type, "application/fido.trusted-apps+json") != NULL, "app-id.json content-type");
+	CHECK(strstr((const char *)resp.body, "\"trustedFacets\"") != NULL, "app-id.json trustedFacets");
+	CHECK(strstr((const char *)resp.body, "\"https://v.eli.gift\"") != NULL, "app-id.json stripped :443");
+	CHECK(strstr((const char *)resp.body, "android:apk-key-hash:JOBsBMIIBI8Z8cmTtN2kQw6osG24N16g43uDRpa5rDo") != NULL,
+	      "app-id.json has Play SHA-256 hash");
+	hw_app_http_resp_free(&resp);
+
+	// 3. GET /api/config featureStates fido2-vault-credentials + Host: v.eli.gift:443 + IPv6 [2001:db8::1]:443
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/api/config", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"fido2-vault-credentials\":true") != NULL,
+	      "config enables fido2-vault-credentials");
+	CHECK(strstr((const char *)resp.body, "\"url\":\"https://v.eli.gift\"") != NULL, "config strips :443 from Host");
+	CHECK(strstr((const char *)resp.body, "v.eli.gift:443") == NULL, "no :443 leak in config URLs");
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(call_http_host(mod, st, "[2001:db8::1]:443", "GET", "/api/config", NULL, NULL, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"url\":\"https://[2001:db8::1]\"") != NULL,
+	      "config strips :443 from IPv6 Host");
+	hw_app_http_resp_free(&resp);
+
+	// 4. Register + Login + FIDO2 cipher fido2Credentials normalization tests
+	const char *reg =
+	    "{\"email\":\"fido2@example.com\",\"name\":\"Fido2\",\"masterPasswordHash\":\"pw_fido2_12345678\","
+	    "\"key\":\"2.sym==\",\"keys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	    "\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/accounts/register", NULL, NULL,
+	                        "application/json", reg, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const char *tok_req = "grant_type=password&username=fido2%40example.com&password=pw_fido2_12345678"
+	                      "&scope=api%20offline_access&client_id=mobile&deviceType=0"
+	                      "&deviceIdentifier=55555555-5555-4555-8555-555555555555&deviceName=pixel";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/connect/token", NULL, NULL,
+	                        "application/x-www-form-urlencoded", tok_req, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char jwt[2048] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", jwt, sizeof(jwt)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth[2100];
+	snprintf(auth, sizeof(auth), "Bearer %s", jwt);
+
+	// 4a. Login cipher WITHOUT fido2Credentials -> must include "fido2Credentials":null
+	const char *plain_login =
+	    "{\"type\":1,\"name\":\"2.plainLogin\",\"login\":{\"username\":\"2.user\",\"password\":\"2.pass\"}}";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/api/ciphers", NULL, auth, "application/json",
+	                        plain_login, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"fido2Credentials\":null") != NULL,
+	      "login without passkey emits fido2Credentials:null");
+	hw_app_http_resp_free(&resp);
+
+	// 4b. Login cipher WITH PascalCase Fido2Credentials + omitted/null CreationDate
+	const char *fido_cipher =
+	    "{\"type\":1,\"name\":\"2.passkeyItem\",\"login\":{\"username\":\"2.u\","
+	    "\"Fido2Credentials\":["
+	    "{\"CredentialId\":\"2.cid1\",\"KeyType\":\"2.kt\",\"KeyAlgorithm\":\"2.ka\",\"KeyCurve\":\"2.kc\","
+	    "\"KeyValue\":\"2.kv\",\"RpId\":\"2.github.com\",\"UserHandle\":\"2.uh\",\"UserName\":\"2.un\","
+	    "\"Counter\":\"2.0\",\"RpName\":\"2.GitHub\",\"UserDisplayName\":\"2.Alice\",\"Discoverable\":\"2.true\"},"
+	    "{\"CredentialId\":\"2.cid2\",\"RpId\":\"2.google.com\",\"CreationDate\":null}"
+	    "]}}";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/api/ciphers", NULL, auth, "application/json",
+	                        fido_cipher, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"fido2Credentials\":[") != NULL, "Fido2Credentials -> fido2Credentials");
+	CHECK(strstr((const char *)resp.body, "\"credentialId\":\"2.cid1\"") != NULL, "credentialId preserved");
+	CHECK(strstr((const char *)resp.body, "\"keyType\":\"2.kt\"") != NULL, "keyType preserved");
+	CHECK(strstr((const char *)resp.body, "\"keyAlgorithm\":\"2.ka\"") != NULL, "keyAlgorithm preserved");
+	CHECK(strstr((const char *)resp.body, "\"keyCurve\":\"2.kc\"") != NULL, "keyCurve preserved");
+	CHECK(strstr((const char *)resp.body, "\"keyValue\":\"2.kv\"") != NULL, "keyValue preserved");
+	CHECK(strstr((const char *)resp.body, "\"rpId\":\"2.github.com\"") != NULL, "rpId preserved");
+	CHECK(strstr((const char *)resp.body, "\"userHandle\":\"2.uh\"") != NULL, "userHandle preserved");
+	CHECK(strstr((const char *)resp.body, "\"userName\":\"2.un\"") != NULL, "userName preserved");
+	CHECK(strstr((const char *)resp.body, "\"counter\":\"2.0\"") != NULL, "counter preserved");
+	CHECK(strstr((const char *)resp.body, "\"rpName\":\"2.GitHub\"") != NULL, "rpName preserved");
+	CHECK(strstr((const char *)resp.body, "\"userDisplayName\":\"2.Alice\"") != NULL, "userDisplayName preserved");
+	CHECK(strstr((const char *)resp.body, "\"discoverable\":\"2.true\"") != NULL, "discoverable preserved");
+	CHECK(strstr((const char *)resp.body, "\"creationDate\":null") == NULL, "null creationDate replaced");
+	CHECK(strstr((const char *)resp.body, "\"creationDate\":\"20") != NULL, "ISO-8601 creationDate synthesized");
+	hw_app_http_resp_free(&resp);
+
+	// 4c. Verify GET /api/sync preserves normalized fido2Credentials & non-null creationDate
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/api/sync", NULL, auth, NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"fido2Credentials\":null") != NULL, "sync has fido2Credentials:null");
+	CHECK(strstr((const char *)resp.body, "\"credentialId\":\"2.cid1\"") != NULL, "sync has cid1");
+	CHECK(strstr((const char *)resp.body, "\"credentialId\":\"2.cid2\"") != NULL, "sync has cid2");
+	CHECK(strstr((const char *)resp.body, "\"creationDate\":null") == NULL, "sync has no null creationDate");
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+
+#if defined(HW_HAVE_OPENSSL)
+static void test_vault_android_webauthn_passkey_e2e(void) {
+	char dir[256];
+	snprintf(dir, sizeof(dir), "/tmp/hw_vault_awa_%d", (int)getpid());
+	(void)mkdir(dir, 0750);
+
+	// Intentionally omit `domain=` so Host: v.eli.gift:443 default-port stripping is exercised end-to-end.
+	const hw_app_module *mod = hw_app_vault_v1();
+	char arg[320];
+	snprintf(arg, sizeof(arg), "%s allow_register no_fetch_icons", dir);
+	hw_app_host_ctx host = {.arg = arg};
+	char err[256] = {0};
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "vault init android webauthn");
+
+	hw_app_http_resp resp;
+	const char *reg = "{\"email\":\"pixel@example.com\",\"name\":\"Pixel\",\"masterPasswordHash\":\"pw_pixel_123456\","
+	                  "\"key\":\"2.sym==\",\"keys\":{\"publicKey\":\"pub==\",\"encryptedPrivateKey\":\"2.priv==\"},"
+	                  "\"kdf\":0,\"kdfIterations\":600000}";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/accounts/register", NULL, NULL,
+	                        "application/json", reg, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	const char *tok_req = "grant_type=password&username=pixel%40example.com&password=pw_pixel_123456"
+	                      "&scope=api%20offline_access&client_id=mobile&deviceType=0"
+	                      "&deviceIdentifier=66666666-6666-4666-8666-666666666666&deviceName=pixel9";
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/connect/token", NULL, NULL,
+	                        "application/x-www-form-urlencoded", tok_req, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char jwt[2048] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "access_token", jwt, sizeof(jwt)), 0);
+	hw_app_http_resp_free(&resp);
+
+	char auth[2100];
+	snprintf(auth, sizeof(auth), "Bearer %s", jwt);
+
+	// 1. Request passkey attestation options with Host: v.eli.gift:443 -> rp.id must be "v.eli.gift" and credProps:true
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/api/webauthn/attestation-options", NULL, auth,
+	                        "application/json", "{\"masterPasswordHash\":\"pw_pixel_123456\"}", &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"id\":\"v.eli.gift\"") != NULL, "rp.id is v.eli.gift");
+	CHECK(strstr((const char *)resp.body, "\"credProps\":true") != NULL, "attestation options include credProps:true");
+	char reg_tok[128] = {0}, reg_chal[128] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "token", reg_tok, sizeof(reg_tok)), 0);
+	size_t opts_len = 0;
+	char *opts_raw = vault_json_get_raw((const char *)resp.body, resp.body_len, "options", &opts_len);
+	CHECK(opts_raw != NULL, "attestation options present");
+	CHECK_EQ(vault_json_get_str(opts_raw, opts_len, "challenge", reg_chal, sizeof(reg_chal)), 0);
+	free(opts_raw);
+	hw_app_http_resp_free(&resp);
+
+	// 2. Register synced Android passkey (android:apk-key-hash:JOBs..., BE|BS|AT|UV|UP = 0x5d, initial signCount = 1)
+	EVP_PKEY *pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+	CHECK(pkey != NULL, "generate Ed25519 key");
+	uint8_t pub[32];
+	size_t pub_len = sizeof(pub);
+	CHECK_EQ(EVP_PKEY_get_raw_public_key(pkey, pub, &pub_len), 1);
+
+	uint8_t rpid_hash[32];
+	SHA256((const uint8_t *)"v.eli.gift", 10, rpid_hash);
+
+	uint8_t cred_id[16] = {0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
+	                       0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+	char cred_id_b64[32] = {0};
+	vault_b64url_encode(cred_id, sizeof(cred_id), cred_id_b64, sizeof(cred_id_b64));
+
+	uint8_t cose[45];
+	size_t cl = 0;
+	cose[cl++] = 0xa4;
+	cose[cl++] = 0x01;
+	cose[cl++] = 0x01;
+	cose[cl++] = 0x03;
+	cose[cl++] = 0x27;
+	cose[cl++] = 0x20;
+	cose[cl++] = 0x06;
+	cose[cl++] = 0x21;
+	cose[cl++] = 0x58;
+	cose[cl++] = 0x20;
+	memcpy(cose + cl, pub, 32);
+	cl += 32;
+
+	uint8_t auth_data[128];
+	size_t adl = 0;
+	memcpy(auth_data + adl, rpid_hash, 32);
+	adl += 32;
+	auth_data[adl++] = 0x5d; // UP(0x01) | UV(0x04) | BE(0x08) | BS(0x10) | AT(0x40)
+	auth_data[adl++] = 0x00;
+	auth_data[adl++] = 0x00;
+	auth_data[adl++] = 0x00;
+	auth_data[adl++] = 0x01; // initial signCount = 1
+	memset(auth_data + adl, 0, 16);
+	adl += 16;
+	auth_data[adl++] = 0x00;
+	auth_data[adl++] = 0x10;
+	memcpy(auth_data + adl, cred_id, 16);
+	adl += 16;
+	memcpy(auth_data + adl, cose, cl);
+	adl += cl;
+
+	uint8_t att_obj[200];
+	size_t aol = 0;
+	att_obj[aol++] = 0xa3;
+	att_obj[aol++] = 0x63;
+	memcpy(att_obj + aol, "fmt", 3);
+	aol += 3;
+	att_obj[aol++] = 0x64;
+	memcpy(att_obj + aol, "none", 4);
+	aol += 4;
+	att_obj[aol++] = 0x67;
+	memcpy(att_obj + aol, "attStmt", 7);
+	aol += 7;
+	att_obj[aol++] = 0xa0;
+	att_obj[aol++] = 0x68;
+	memcpy(att_obj + aol, "authData", 8);
+	aol += 8;
+	att_obj[aol++] = 0x58;
+	att_obj[aol++] = (uint8_t)adl;
+	memcpy(att_obj + aol, auth_data, adl);
+	aol += adl;
+
+	char att_b64[320] = {0};
+	vault_b64url_encode(att_obj, aol, att_b64, sizeof(att_b64));
+
+	char cd_reg[512];
+	snprintf(cd_reg, sizeof(cd_reg),
+	         "{\"type\":\"webauthn.create\",\"challenge\":\"%s\","
+	         "\"origin\":\"android:apk-key-hash:JOBsBMIIBI8Z8cmTtN2kQw6osG24N16g43uDRpa5rDo\","
+	         "\"androidPackageName\":\"com.x8bit.bitwarden\",\"crossOrigin\":false}",
+	         reg_chal);
+	char cd_reg_b64[700] = {0};
+	vault_b64url_encode((const uint8_t *)cd_reg, strlen(cd_reg), cd_reg_b64, sizeof(cd_reg_b64));
+
+	char post_wa[2048];
+	snprintf(post_wa, sizeof(post_wa),
+	         "{\"token\":\"%s\",\"name\":\"Google Password Manager\",\"supportsPrf\":true,"
+	         "\"deviceResponse\":{\"id\":\"%s\",\"rawId\":\"%s\",\"type\":\"public-key\","
+	         "\"response\":{\"clientDataJSON\":\"%s\",\"attestationObject\":\"%s\"}}}",
+	         reg_tok, cred_id_b64, cred_id_b64, cd_reg_b64, att_b64);
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/api/webauthn", NULL, auth, "application/json", post_wa,
+	                        &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	hw_app_http_resp_free(&resp);
+
+	// 3. Perform TWO consecutive passwordless logins with BE|BS flags 0x1d and non-incrementing signCount = 1 -> 1
+	//    (first from Play APK SHA-256 origin, second from F-Droid APK SHA-256 origin with standard b64 '/' & '=').
+	const char *origins[2] = {
+	    "android:apk-key-hash:JOBsBMIIBI8Z8cmTtN2kQw6osG24N16g43uDRpa5rDo",
+	    "android:apk-key-hash:3m7JFDFVeZUpe/PmW8gDSbxgOgRwgWBhjIa8mZQXHJA=",
+	};
+	for (int round = 0; round < 2; round++) {
+		CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/identity/accounts/webauthn/assertion-options", NULL,
+		                        NULL, NULL, NULL, &resp),
+		         1);
+		CHECK_EQ(resp.status, 200);
+		char auth_tok[128] = {0}, auth_chal[128] = {0};
+		CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "token", auth_tok, sizeof(auth_tok)), 0);
+		opts_raw = vault_json_get_raw((const char *)resp.body, resp.body_len, "options", &opts_len);
+		CHECK(opts_raw != NULL, "assertion options present");
+		CHECK_EQ(vault_json_get_str(opts_raw, opts_len, "challenge", auth_chal, sizeof(auth_chal)), 0);
+		free(opts_raw);
+		hw_app_http_resp_free(&resp);
+
+		char cd_auth[512];
+		snprintf(cd_auth, sizeof(cd_auth),
+		         "{\"type\":\"webauthn.get\",\"challenge\":\"%s\",\"origin\":\"%s\","
+		         "\"androidPackageName\":\"com.x8bit.bitwarden\",\"crossOrigin\":false}",
+		         auth_chal, origins[round]);
+		uint8_t cd_hash[32];
+		SHA256((const uint8_t *)cd_auth, strlen(cd_auth), cd_hash);
+
+		uint8_t assert_ad[37];
+		memcpy(assert_ad, rpid_hash, 32);
+		assert_ad[32] = 0x1d; // UP(0x01) | UV(0x04) | BE(0x08) | BS(0x10)
+		assert_ad[33] = 0;
+		assert_ad[34] = 0;
+		assert_ad[35] = 0;
+		assert_ad[36] = 1; // non-incrementing synced signCount = 1 -> 1
+
+		uint8_t to_sign[69];
+		memcpy(to_sign, assert_ad, 37);
+		memcpy(to_sign + 37, cd_hash, 32);
+		uint8_t sig[64];
+		size_t sig_len = sizeof(sig);
+		EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+		CHECK(mctx != NULL, "EVP_MD_CTX_new");
+		CHECK_EQ(EVP_DigestSignInit(mctx, NULL, NULL, NULL, pkey), 1);
+		CHECK_EQ(EVP_DigestSign(mctx, sig, &sig_len, to_sign, sizeof(to_sign)), 1);
+		EVP_MD_CTX_free(mctx);
+
+		char cd_auth_b64[700] = {0}, ad_b64[64] = {0}, sig_b64[128] = {0};
+		vault_b64url_encode((const uint8_t *)cd_auth, strlen(cd_auth), cd_auth_b64, sizeof(cd_auth_b64));
+		vault_b64url_encode(assert_ad, sizeof(assert_ad), ad_b64, sizeof(ad_b64));
+		vault_b64url_encode(sig, sig_len, sig_b64, sizeof(sig_b64));
+
+		char dev_resp[2048];
+		snprintf(dev_resp, sizeof(dev_resp),
+		         "{\"id\":\"%s\",\"rawId\":\"%s\",\"type\":\"public-key\","
+		         "\"response\":{\"clientDataJSON\":\"%s\",\"authenticatorData\":\"%s\",\"signature\":\"%s\"}}",
+		         cred_id_b64, cred_id_b64, cd_auth_b64, ad_b64, sig_b64);
+
+		char wa_form[3072];
+		snprintf(wa_form, sizeof(wa_form),
+		         "grant_type=webauthn&token=%s&deviceResponse=%s&client_id=mobile&scope=api%%20offline_access"
+		         "&deviceType=0&deviceIdentifier=66666666-6666-4666-8666-666666666666&deviceName=pixel9",
+		         auth_tok, dev_resp);
+		CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/connect/token", NULL, NULL,
+		                        "application/x-www-form-urlencoded", wa_form, &resp),
+		         1);
+		CHECK_EQ(resp.status, 200);
+		CHECK(strstr((const char *)resp.body, "\"access_token\"") != NULL, "Android synced passkey login succeeded");
+		hw_app_http_resp_free(&resp);
+	}
+
+	// 4. Verify hardware-bound assertion (BE == 0, flags 0x05) with non-incrementing signCount = 1 <= 1 is REJECTED!
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "GET", "/identity/accounts/webauthn/assertion-options", NULL,
+	                        NULL, NULL, NULL, &resp),
+	         1);
+	CHECK_EQ(resp.status, 200);
+	char hw_tok[128] = {0}, hw_chal[128] = {0};
+	CHECK_EQ(vault_json_get_str((const char *)resp.body, resp.body_len, "token", hw_tok, sizeof(hw_tok)), 0);
+	opts_raw = vault_json_get_raw((const char *)resp.body, resp.body_len, "options", &opts_len);
+	CHECK_EQ(vault_json_get_str(opts_raw, opts_len, "challenge", hw_chal, sizeof(hw_chal)), 0);
+	free(opts_raw);
+	hw_app_http_resp_free(&resp);
+
+	char cd_hw[512];
+	snprintf(cd_hw, sizeof(cd_hw), "{\"type\":\"webauthn.get\",\"challenge\":\"%s\",\"origin\":\"https://v.eli.gift\"}",
+	         hw_chal);
+	uint8_t cd_hw_hash[32];
+	SHA256((const uint8_t *)cd_hw, strlen(cd_hw), cd_hw_hash);
+	uint8_t hw_ad[37];
+	memcpy(hw_ad, rpid_hash, 32);
+	hw_ad[32] = 0x05; // UP | UV only (BE == 0)
+	hw_ad[33] = 0;
+	hw_ad[34] = 0;
+	hw_ad[35] = 0;
+	hw_ad[36] = 1; // signCount = 1 <= stored 1 -> must fail rollback check!
+
+	uint8_t hw_to_sign[69];
+	memcpy(hw_to_sign, hw_ad, 37);
+	memcpy(hw_to_sign + 37, cd_hw_hash, 32);
+	uint8_t hw_sig[64];
+	size_t hw_sig_len = sizeof(hw_sig);
+	EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+	CHECK_EQ(EVP_DigestSignInit(mctx, NULL, NULL, NULL, pkey), 1);
+	CHECK_EQ(EVP_DigestSign(mctx, hw_sig, &hw_sig_len, hw_to_sign, sizeof(hw_to_sign)), 1);
+	EVP_MD_CTX_free(mctx);
+	EVP_PKEY_free(pkey);
+
+	char cd_hw_b64[700] = {0}, hw_ad_b64[64] = {0}, hw_sig_b64[128] = {0};
+	vault_b64url_encode((const uint8_t *)cd_hw, strlen(cd_hw), cd_hw_b64, sizeof(cd_hw_b64));
+	vault_b64url_encode(hw_ad, sizeof(hw_ad), hw_ad_b64, sizeof(hw_ad_b64));
+	vault_b64url_encode(hw_sig, hw_sig_len, hw_sig_b64, sizeof(hw_sig_b64));
+
+	char hw_dev_resp[2048];
+	snprintf(hw_dev_resp, sizeof(hw_dev_resp),
+	         "{\"id\":\"%s\",\"rawId\":\"%s\",\"type\":\"public-key\","
+	         "\"response\":{\"clientDataJSON\":\"%s\",\"authenticatorData\":\"%s\",\"signature\":\"%s\"}}",
+	         cred_id_b64, cred_id_b64, cd_hw_b64, hw_ad_b64, hw_sig_b64);
+	char hw_form[3072];
+	snprintf(hw_form, sizeof(hw_form),
+	         "grant_type=webauthn&token=%s&deviceResponse=%s&client_id=web&scope=api%%20offline_access"
+	         "&deviceType=9&deviceIdentifier=66666666-6666-4666-8666-666666666666&deviceName=chrome",
+	         hw_tok, hw_dev_resp);
+	CHECK_EQ(call_http_host(mod, st, "v.eli.gift:443", "POST", "/identity/connect/token", NULL, NULL,
+	                        "application/x-www-form-urlencoded", hw_form, &resp),
+	         1);
+	CHECK_EQ(resp.status, 400);
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+
+	char rm_cmd[320];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", dir);
+	int rm_rc = system(rm_cmd);
+	(void)rm_rc;
+}
+#endif
+
 int main(void) {
 	RUN(test_vault_full_lifecycle_and_idor);
 	RUN(test_vault_web_ui_css_and_2step_registration);
 	RUN(test_vault_2026_parity_and_security);
 	RUN(test_vault_orgs_collections_and_icons);
 	RUN(test_vault_invite_code_flow);
+	RUN(test_vault_android_assetlinks_and_fido2_ciphers);
 #if defined(HW_HAVE_OPENSSL)
 	RUN(test_vault_webauthn_passkey_e2e);
+	RUN(test_vault_android_webauthn_passkey_e2e);
 #endif
 	return 0;
 }

@@ -22,6 +22,10 @@ typedef struct hw_git_repo_config {
 	uint32_t poll_interval_s; // background poll interval in seconds (default 60)
 	uint32_t cmd_timeout_s;   // per-git-command timeout in seconds (default 60)
 	char webhook_secret[256]; // optional GitHub webhook HMAC-SHA256 secret
+	int auto_bake;            // optional; when 1, builds/stages into <bake_out_dir>/current
+	char bake_out_dir[512];   // optional; versioned bake output dir (defaults to <local_dir>/.hw-baked)
+	char build_cmd[512]; // optional; override build command (defaults to "npm run build" when package.json has build)
+	char env_file[512];  // optional; KEY=VALUE file loaded safely into build environment
 } hw_git_repo_config;
 
 enum hw_git_sync_result {
@@ -33,6 +37,7 @@ enum hw_git_sync_result {
 typedef struct hw_git_sync hw_git_sync;
 struct hw_nextjs_app;
 struct hw_dev_hmr;
+struct hw_asset_cache;
 
 // Optional callback invoked after an atomic git sync + bake completes.
 typedef void (*hw_git_sync_update_cb)(const char *local_dir, const char *sha, void *ud);
@@ -82,5 +87,8 @@ void hw_git_sync_last_sha(hw_git_sync *s, char sha_out[HW_GIT_SHA_LEN + 1]);
 // full-site HMR reload (if `hmr` is non-NULL), and invokes `cb` (if non-NULL). Thread-safe.
 void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs, struct hw_dev_hmr *hmr,
                                    const char *site_name, hw_git_sync_update_cb cb, void *ud);
+
+// Attach an L1 in-memory asset cache to purge (`hw_asset_cache_purge_site`) on every atomic update.
+void hw_git_sync_attach_asset_cache(hw_git_sync *s, struct hw_asset_cache *cache);
 
 #endif

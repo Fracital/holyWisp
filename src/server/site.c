@@ -10,6 +10,7 @@
 #include "holywisp/sys.h"
 
 #include "app_pools.h"
+#include "asset_cache.h"
 #include "dev_hmr.h"
 #include "git_sync.h"
 #include "js_host.h"
@@ -140,6 +141,7 @@ static int parse_route_line(hw_site *site, const char *val, char *err, size_t er
 	}
 	memcpy(rt->pattern, p, plen);
 	rt->pattern[plen] = '\0';
+	rt->pattern_len = plen;
 
 	const char *act = sp1 + strspn(sp1, " \t");
 	if (!*act) {
@@ -358,6 +360,8 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 
 int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap) {
 	memset(out, 0, sizeof(*out));
+	out->root_fd = -1;
+	out->has_root_fd = 0;
 	snprintf(out->x_content_type_options, sizeof(out->x_content_type_options), "nosniff");
 	snprintf(out->cors_methods, sizeof(out->cors_methods), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
 	snprintf(out->cors_headers, sizeof(out->cors_headers), "Content-Type, Authorization");
@@ -445,6 +449,17 @@ int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root,
 		}
 		memcpy(out->root, resolved, res_len + 1);
 		out->mode = out->mode_cfg == HW_SITE_AUTO ? hw_site_detect_mode(out->root) : out->mode_cfg;
+#if defined(O_DIRECTORY)
+		int dir_flags = O_RDONLY | O_DIRECTORY;
+#ifdef O_CLOEXEC
+		dir_flags |= O_CLOEXEC;
+#endif
+		int rfd = open(out->root, dir_flags);
+		if (rfd >= 0) {
+			out->root_fd = rfd;
+			out->has_root_fd = 1;
+		}
+#endif
 	} else {
 		out->mode = out->mode_cfg == HW_SITE_AUTO ? HW_SITE_STATIC : out->mode_cfg;
 	}
@@ -576,7 +591,14 @@ void hw_site_table_unref(hw_site_table *t) {
 			if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
 			if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
 			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
+			if (t->sites[i].has_root_fd && t->sites[i].root_fd >= 0) {
+				close(t->sites[i].root_fd);
+				t->sites[i].root_fd = -1;
+				t->sites[i].has_root_fd = 0;
+			}
 		}
+		hw_asset_cache *ac = atomic_load_explicit(&t->asset_cache, memory_order_relaxed);
+		if (ac) hw_asset_cache_free(ac);
 		if (t->js_host) hw_js_host_free(t->js_host);
 		if (t->shared_redis) {
 			hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
@@ -675,8 +697,8 @@ int hw_site_glob_match(const char *pattern, const char *str) {
 static int decode_clean_path(const char *target, char *out, size_t cap);
 
 const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_target) {
-	if (!site || !req_target) return NULL;
-	char path[512];
+	if (!site || !req_target || site->route_count <= 0) return NULL;
+	char path[4096];
 	// Match routes against the percent-decoded, slash-collapsed path so "//admin" or "/%61dmin"
 	// cannot bypass a route rule and fall through to static file serving.
 	if (decode_clean_path(req_target, path, sizeof(path)) != 0) return NULL;
@@ -686,7 +708,7 @@ const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_ta
 		if (rt->match == HW_ROUTE_EXACT) {
 			if (strcmp(path, rt->pattern) == 0) return rt;
 		} else if (rt->match == HW_ROUTE_PREFIX) {
-			size_t n = strlen(rt->pattern);
+			size_t n = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
 			if (strncmp(path, rt->pattern, n) == 0) {
 				// "/api" matches "/api" and "/api/foo", not "/apiv2"; "/" matches everything.
 				if (n == 1 || rt->pattern[n - 1] == '/' || path[n] == '\0' || path[n] == '/') return rt;
@@ -895,6 +917,72 @@ static int accepts_encoding(const char *ae, const char *tok) {
 	return 0;
 }
 
+const char *hw_site_enc_pref(const char *accept_encoding) {
+	static const char *const TAGS[8] = {"raw", "g", "b", "bg", "z", "zg", "zb", "zbg"};
+	if (!accept_encoding || !*accept_encoding) return "raw";
+	unsigned mask = 0;
+	if (accepts_encoding(accept_encoding, "gzip")) mask |= 1u;
+	if (accepts_encoding(accept_encoding, "br")) mask |= 2u;
+	if (accepts_encoding(accept_encoding, "zstd")) mask |= 4u;
+	return TAGS[mask];
+}
+
+hw_asset_cache *hw_site_table_asset_cache(hw_site_table *t) {
+	if (!t) return NULL;
+	hw_asset_cache *c = atomic_load_explicit(&t->asset_cache, memory_order_acquire);
+	if (c) return c;
+	hw_asset_cache *fresh = hw_asset_cache_new(0, 0);
+	if (!fresh) return NULL;
+	hw_asset_cache *expected = NULL;
+	if (!atomic_compare_exchange_strong_explicit(&t->asset_cache, &expected, fresh, memory_order_acq_rel,
+	                                             memory_order_acquire)) {
+		hw_asset_cache_free(fresh);
+		return expected;
+	}
+	return fresh;
+}
+
+static int glob_match_ci(const char *pattern, const char *str) {
+	const char *p = pattern, *s = str;
+	const char *star = NULL, *ss = NULL;
+	while (*s) {
+		if (*p == '?' || tolower((unsigned char)*p) == tolower((unsigned char)*s)) {
+			p++;
+			s++;
+		} else if (*p == '*') {
+			star = p++;
+			ss = s;
+		} else if (star) {
+			p = star + 1;
+			s = ++ss;
+		} else {
+			return 0;
+		}
+	}
+	while (*p == '*') p++;
+	return *p == '\0';
+}
+
+static int path_is_denied(const hw_site *site, const char *rel_path) {
+	if (!site || site->deny_glob_count <= 0 || !rel_path || !*rel_path) return 0;
+	char norm[PATH_MAX];
+	int n = rel_path[0] == '/' ? snprintf(norm, sizeof(norm), "%s", rel_path)
+	                           : snprintf(norm, sizeof(norm), "/%s", rel_path);
+	if (n <= 0 || (size_t)n >= sizeof(norm)) return 1;
+	char base[PATH_MAX];
+	memcpy(base, norm, (size_t)n + 1);
+	size_t blen = (size_t)n;
+	if (blen > 4 && strcasecmp(base + blen - 4, ".zst") == 0) {
+		base[blen - 4] = '\0';
+	} else if (blen > 3 && (strcasecmp(base + blen - 3, ".br") == 0 || strcasecmp(base + blen - 3, ".gz") == 0)) {
+		base[blen - 3] = '\0';
+	}
+	for (int i = 0; i < site->deny_glob_count; i++) {
+		if (glob_match_ci(site->deny_globs[i], norm) || glob_match_ci(site->deny_globs[i], base)) return 1;
+	}
+	return 0;
+}
+
 // Skip precompressed sidecar lookups for formats that are already compressed (including raw
 // JS-decoded .vds.br / .vpack.br / .vext.br / .wasm.br assets that end in .br).
 static int path_is_already_compressed(const char *path) {
@@ -929,9 +1017,10 @@ static int path_is_already_compressed(const char *path) {
 }
 
 // Open `rel_path` strictly inside `root` without a realpath()+open() TOCTOU window: on POSIX,
-// open `root` once and walk each component with openat(..., O_NOFOLLOW | O_DIRECTORY) so no
-// symlink, FIFO or traversal component can escape `root` or block the worker.
-static int open_contained_file(const char *root, const char *rel_path, struct stat *st_out) {
+// reuse the site's pinned `root_fd` (or open `root` once) and walk each component with
+// openat(..., O_NOFOLLOW | O_DIRECTORY) so no symlink, FIFO or traversal component can escape
+// `root` or block the worker.
+static int open_contained_file(int root_fd, const char *root, const char *rel_path, struct stat *st_out) {
 	const char *p = rel_path;
 	while (*p == '/') p++;
 	if (!*p) return -1;
@@ -941,8 +1030,13 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 #ifdef O_CLOEXEC
 	dir_flags |= O_CLOEXEC;
 #endif
-	int dirfd = open(root, dir_flags);
-	if (dirfd < 0) return -1;
+	int own_dirfd = 0;
+	int dirfd = root_fd;
+	if (dirfd < 0) {
+		dirfd = open(root, dir_flags);
+		if (dirfd < 0) return -1;
+		own_dirfd = 1;
+	}
 
 	int fd = -1;
 	char comp[NAME_MAX + 1];
@@ -951,7 +1045,7 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 		size_t clen = slash ? (size_t)(slash - p) : strlen(p);
 		if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
 		    (clen == 2 && p[0] == '.' && p[1] == '.')) {
-			close(dirfd);
+			if (own_dirfd) close(dirfd);
 			return -1;
 		}
 		memcpy(comp, p, clen);
@@ -959,9 +1053,10 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 
 		if (slash) {
 			int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
-			close(dirfd);
+			if (own_dirfd) close(dirfd);
 			if (next < 0) return -1;
 			dirfd = next;
+			own_dirfd = 1;
 			p = slash + 1;
 			if (!*p) {
 				close(dirfd);
@@ -976,14 +1071,16 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 			file_flags |= O_CLOEXEC;
 #endif
 			fd = openat(dirfd, comp, file_flags);
-			close(dirfd);
+			if (own_dirfd) close(dirfd);
+			own_dirfd = 0;
 			dirfd = -1;
 			break;
 		}
 	}
-	if (dirfd >= 0) close(dirfd);
+	if (own_dirfd && dirfd >= 0) close(dirfd);
 	if (fd < 0) return -1;
 #else
+	(void)root_fd;
 	char candidate[PATH_MAX];
 	int cn = snprintf(candidate, sizeof(candidate), "%s/%s", strcmp(root, "/") == 0 ? "" : root, p);
 	if (cn <= 0 || (size_t)cn >= sizeof(candidate)) return -1;
@@ -1003,7 +1100,7 @@ static int open_contained_file(const char *root, const char *rel_path, struct st
 	if (fd < 0) return -1;
 #endif
 
-	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode)) {
+	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode) || st_out->st_size < 0) {
 		close(fd);
 		return -1;
 	}
@@ -1054,8 +1151,13 @@ static int unity_precompressed_type(const char *path, const char **mime_out, con
 	return 0;
 }
 
-static int open_with_precompress(const char *root, const char *rel_path, const char *accept_encoding,
-                                 const char *mime_path, const char *cache_ctrl, int status, hw_static_target *out) {
+static int open_with_precompress(const hw_site *site, int root_fd, const char *root, const char *rel_path,
+                                 const char *accept_encoding, const char *mime_path, const char *cache_ctrl, int status,
+                                 hw_static_target *out) {
+	// Enforce deny-globs on the resolved path so clean-URL expansion (/secret -> /secret.html or
+	// /admin -> /admin/index.html) cannot bypass deny rules.
+	if (site && path_is_denied(site, rel_path)) return -1;
+
 	static const struct {
 		const char *ext;
 		const char *enc;
@@ -1074,14 +1176,14 @@ static int open_with_precompress(const char *root, const char *rel_path, const c
 			if (!accepts_encoding(accept_encoding, encs[i].enc)) continue;
 			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", rel_path, encs[i].ext);
 			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
-			fd = open_contained_file(root, sidecar, &st);
+			fd = open_contained_file(root_fd, root, sidecar, &st);
 			if (fd >= 0) {
 				chosen_enc = encs[i].enc;
 				break;
 			}
 		}
 	}
-	if (fd < 0) fd = open_contained_file(root, rel_path, &st);
+	if (fd < 0) fd = open_contained_file(root_fd, root, rel_path, &st);
 	if (fd < 0) return -1;
 
 	out->status = status;
@@ -1110,7 +1212,7 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	out->fd = -1;
 	out->status = 404;
 
-	char clean[512];
+	char clean[4096];
 	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
 
 	if (path_has_hidden_segment(clean)) {
@@ -1119,30 +1221,20 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 		return 0;
 	}
 
-	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem,
-	// also stripping .zst/.br/.gz sidecar suffixes so /app.js.map.gz cannot bypass *.map.
-	char base_clean[512];
-	snprintf(base_clean, sizeof(base_clean), "%s", clean);
-	size_t blen = strlen(base_clean);
-	if (blen > 4 && strcasecmp(base_clean + blen - 4, ".zst") == 0) {
-		base_clean[blen - 4] = '\0';
-	} else if (blen > 3 &&
-	           (strcasecmp(base_clean + blen - 3, ".br") == 0 || strcasecmp(base_clean + blen - 3, ".gz") == 0)) {
-		base_clean[blen - 3] = '\0';
-	}
-	for (int i = 0; i < site->deny_glob_count; i++) {
-		if (hw_site_glob_match(site->deny_globs[i], clean) || hw_site_glob_match(site->deny_globs[i], base_clean)) {
-			out->status = 404;
-			out->fd = -1;
-			return 0;
-		}
+	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem.
+	if (path_is_denied(site, clean)) {
+		out->status = 404;
+		out->fd = -1;
+		return 0;
 	}
 
 	char sub_real[PATH_MAX];
 	const char *root = site->root;
+	int root_fd = (site->has_root_fd && site->root_fd >= 0) ? site->root_fd : -1;
 	if (subroot && *subroot) {
 		if (!hw_sys_realpath(subroot, sub_real, sizeof(sub_real))) return 0;
 		root = sub_real;
+		root_fd = -1;
 	}
 	if (!root || !*root) return 0;
 
@@ -1157,26 +1249,28 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 		int n = snprintf(rel, sizeof(rel), "%sindex.html", clean);
 		if (n > 0 && (size_t)n < sizeof(rel)) {
 			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(root, rel, accept_encoding, rel, cc, 200, out) == 0) return 0;
+			if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, cc, 200, out) == 0) return 0;
 		}
 	} else {
 		const char *mime = hw_mime_type(clean);
 		const char *cc = cache_ctrl                           ? cache_ctrl
 		                 : strncmp(mime, "text/html", 9) == 0 ? "public, max-age=0, must-revalidate"
 		                                                      : "public, max-age=3600";
-		if (open_with_precompress(root, clean, accept_encoding, clean, cc, 200, out) == 0) return 0;
+		if (open_with_precompress(site, root_fd, root, clean, accept_encoding, clean, cc, 200, out) == 0) return 0;
 
 		// 2. Clean URL resolution: /foo -> /foo/index.html (all modes), then /foo.html (Astro).
 		int n = snprintf(rel, sizeof(rel), "%s/index.html", clean);
 		if (n > 0 && (size_t)n < sizeof(rel)) {
 			const char *dir_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(root, rel, accept_encoding, rel, dir_cc, 200, out) == 0) return 0;
+			if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, dir_cc, 200, out) == 0) return 0;
 		}
 		if (site->mode == HW_SITE_ASTRO && !path_has_extension(clean)) {
 			n = snprintf(rel, sizeof(rel), "%s.html", clean);
 			if (n > 0 && (size_t)n < sizeof(rel)) {
 				const char *html_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-				if (open_with_precompress(root, rel, accept_encoding, rel, html_cc, 200, out) == 0) return 0;
+				if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, html_cc, 200, out) == 0) {
+					return 0;
+				}
 			}
 		}
 	}
@@ -1184,12 +1278,16 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	// 3. SPA fallback: non-asset routes fall back to /index.html with 200 OK.
 	if (site->mode == HW_SITE_SPA && !path_has_extension(clean) && strncmp(clean, "/assets/", 8) != 0) {
 		const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-		if (open_with_precompress(root, "/index.html", accept_encoding, "/index.html", cc, 200, out) == 0) return 0;
+		if (open_with_precompress(site, root_fd, root, "/index.html", accept_encoding, "/index.html", cc, 200, out) ==
+		    0) {
+			return 0;
+		}
 	}
 
 	// 4. Custom 404 page (e.g. Astro's 404.html) if present under root.
 	if (site->error_404[0]) {
-		if (open_with_precompress(root, site->error_404, accept_encoding, site->error_404, "no-store", 404, out) == 0) {
+		if (open_with_precompress(site, root_fd, root, site->error_404, accept_encoding, site->error_404, "no-store",
+		                          404, out) == 0) {
 			return 0;
 		}
 	}
@@ -1314,7 +1412,7 @@ static int append_clean(char *out, size_t cap, size_t *off, const char *src, siz
 	if (*off + len >= cap) return -1;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char ch = (unsigned char)src[i];
-		if (ch == '\r' || ch == '\n' || ch == '\0') return -1;
+		if (ch < 0x20 || ch == 0x7f) return -1;
 		out[(*off)++] = lower ? (char)tolower(ch) : (char)ch;
 	}
 	out[*off] = '\0';

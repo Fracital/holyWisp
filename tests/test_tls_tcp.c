@@ -209,8 +209,40 @@ static void drive_handshake(hw_tls_tcp_conn *srv, hw_tls_tcp_conn *cli) {
 }
 
 static void test_tls_tcp_loopback_handshake(void) {
-	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(NULL);
-	CHECK(ctx != NULL, "hw_tls_tcp_ctx_new(NULL) failed");
+	// Default client_verify=1 must reject a self-signed fallback certificate.
+	hw_tls_tcp_ctx *strict_ctx = hw_tls_tcp_ctx_new(NULL);
+	CHECK(strict_ctx != NULL, "hw_tls_tcp_ctx_new(NULL) failed");
+	int sfds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sfds) == 0, "socketpair failed");
+	set_nonblock_fd(sfds[0]);
+	set_nonblock_fd(sfds[1]);
+	hw_tls_tcp_conn *ssrv = hw_tls_tcp_conn_new(strict_ctx, sfds[0]);
+	hw_tls_tcp_conn *scli = hw_tls_tcp_client_connect(strict_ctx, sfds[1], "example.test");
+	CHECK(ssrv != NULL && scli != NULL, "strict conn creation failed");
+	int scli_failed = 0;
+	for (int iter = 0; iter < 500; iter++) {
+		int crc = hw_tls_tcp_handshake(scli);
+		if (crc < 0) {
+			scli_failed = 1;
+			break;
+		}
+		(void)hw_tls_tcp_handshake(ssrv);
+		if (crc == 1) break;
+		usleep(1000);
+	}
+	CHECK_EQ(scli_failed, 1);
+	hw_tls_tcp_free(ssrv);
+	hw_tls_tcp_free(scli);
+	close(sfds[0]);
+	close(sfds[1]);
+	hw_tls_tcp_ctx_free(strict_ctx);
+
+	hw_tls_tcp_config cfg;
+	hw_tls_tcp_config_defaults(&cfg);
+	CHECK_EQ(cfg.client_verify, 1);
+	cfg.client_verify = 0; // self-signed loopback test
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(&cfg);
+	CHECK(ctx != NULL, "hw_tls_tcp_ctx_new(&cfg) failed");
 
 	int fds[2];
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair failed");
@@ -323,7 +355,10 @@ static void make_pem_selfsigned(const char *cn, char *cert_out, size_t cert_cap,
 }
 
 static void test_tls_tcp_dynamic_sni_switch(void) {
-	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(NULL);
+	hw_tls_tcp_config cfg;
+	hw_tls_tcp_config_defaults(&cfg);
+	cfg.client_verify = 0; // self-signed loopback test
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(&cfg);
 	CHECK(ctx != NULL, "ctx_new failed");
 
 	char cert_pem[4096];

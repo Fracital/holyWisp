@@ -390,9 +390,20 @@ static void first_token(char *dst, size_t cap, const char *list) {
 	dst[n] = '\0';
 }
 
-// A header name is a token (RFC 9110): letters, digits and these marks, nothing else.
-static int is_token_char(unsigned char c) {
-	return isalnum(c) || (c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != NULL);
+// A header name or method is a token (RFC 9110): letters, digits and these marks, nothing else.
+static const uint8_t TCHAR_TBL[256] = {
+    ['!'] = 1, ['#'] = 1, ['$'] = 1, ['%'] = 1, ['&'] = 1, ['\''] = 1, ['*'] = 1, ['+'] = 1, ['-'] = 1, ['.'] = 1,
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1,  ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1,  ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1,  ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,  ['^'] = 1, ['_'] = 1, ['`'] = 1, ['a'] = 1,
+    ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1,  ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1,
+    ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1,  ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1,
+    ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1, ['|'] = 1,  ['~'] = 1,
+};
+
+static inline int is_token_char(unsigned char c) {
+	return TCHAR_TBL[c];
 }
 
 // Copy a header value without the whitespace around it. Returns 1 when it did not fit and was cut.
@@ -409,29 +420,53 @@ static int copy_value(char *dst, size_t cap, const char *src, size_t n) {
 	return cut;
 }
 
-int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req) {
-	size_t head = find_head_end(data, len);
-	if (head == 0) return len >= HW_HTTP_MAX_REQUEST ? HW_ERR_PROTOCOL : HW_ERR_AGAIN;
+int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request *req) {
+	if (head == 0) return HW_ERR_PROTOCOL;
 	if (head > HW_HTTP_MAX_REQUEST) return HW_ERR_PROTOCOL;
-	memset(req, 0, sizeof(*req));
+	// Initialize only scalar/string-start fields instead of zeroing the ~271 KiB headers table.
+	req->method[0] = '\0';
+	req->path[0] = '\0';
+	req->host[0] = '\0';
+	req->ws_key[0] = '\0';
+	req->ws_protocol[0] = '\0';
+	req->is_websocket = 0;
+	req->http_minor = 0;
+	req->conn_close = 0;
+	req->conn_keepalive = 0;
+	req->header_count = 0;
 
 	const char *p = (const char *)data;
 	const char *end = p + head;
 	// Request line: METHOD SP PATH SP HTTP/1.1 CRLF
 	const char *eol = memchr(p, '\n', (size_t)(end - p));
 	if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-	const char *sp1 = memchr(p, ' ', (size_t)(eol - p));
+	size_t rline_len = (size_t)(eol - 1 - p);
+	for (size_t i = 0; i < rline_len; i++) {
+		unsigned char c = (unsigned char)p[i];
+		if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
+	}
+	const char *sp1 = memchr(p, ' ', rline_len);
 	if (!sp1) return HW_ERR_PROTOCOL;
-	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)(eol - sp1 - 1));
+	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)((p + rline_len) - (sp1 + 1)));
 	if (!sp2) return HW_ERR_PROTOCOL;
-	if ((size_t)(eol - 1 - (sp2 + 1)) != 8 ||
+	if ((size_t)((p + rline_len) - (sp2 + 1)) != 8 ||
 	    (strncmp(sp2 + 1, "HTTP/1.1", 8) != 0 && strncmp(sp2 + 1, "HTTP/1.0", 8) != 0)) {
 		return HW_ERR_PROTOCOL;
 	}
 	req->http_minor = (sp2[8] == '1') ? 1 : 0;
-	copy_trimmed(req->method, sizeof(req->method), p, (size_t)(sp1 - p));
-	copy_trimmed(req->path, sizeof(req->path), sp1 + 1, (size_t)(sp2 - sp1 - 1));
-	if (!req->method[0] || !req->path[0]) return HW_ERR_PROTOCOL;
+
+	size_t mlen = (size_t)(sp1 - p);
+	if (mlen == 0 || mlen >= sizeof(req->method)) return HW_ERR_PROTOCOL;
+	for (size_t i = 0; i < mlen; i++) {
+		if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
+	}
+	memcpy(req->method, p, mlen);
+	req->method[mlen] = '\0';
+
+	size_t plen = (size_t)(sp2 - (sp1 + 1));
+	if (plen == 0 || plen >= sizeof(req->path)) return HW_ERR_PROTOCOL;
+	memcpy(req->path, sp1 + 1, plen);
+	req->path[plen] = '\0';
 
 	// Every header goes into the table as it was sent, or the head is refused. What the table
 	// drops, cuts or folds is what a client uses to hide the header its proxy wrote, or to pass
@@ -469,7 +504,9 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 
 		if (name_len == 4 && strncasecmp(p, "Host", 4) == 0) {
 			if (++host_count > 1) return HW_ERR_PROTOCOL;
-			copy_trimmed(req->host, sizeof(req->host), val, strlen(val));
+			size_t hlen = strlen(val);
+			if (h->cut || hlen >= sizeof(req->host)) return HW_ERR_PROTOCOL;
+			memcpy(req->host, val, hlen + 1);
 		} else if (name_len == 7 && strncasecmp(p, "Upgrade", 7) == 0) {
 			upgrade = token_list_has(val, "websocket");
 		} else if (name_len == 10 && strncasecmp(p, "Connection", 10) == 0) {
@@ -485,8 +522,15 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 		}
 		p = eol + 1;
 	}
+	if (req->http_minor >= 1 && host_count == 0) return HW_ERR_PROTOCOL;
 	req->is_websocket = upgrade && connection && version13 && req->ws_key[0] && strcmp(req->method, "GET") == 0;
 	return (int)head;
+}
+
+int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req) {
+	size_t head = find_head_end(data, len);
+	if (head == 0) return len >= HW_HTTP_MAX_REQUEST ? HW_ERR_PROTOCOL : HW_ERR_AGAIN;
+	return hw_http_parse_request_head(data, head, req);
 }
 
 const char *hw_http_header_get(const hw_http_request *req, const char *name) {

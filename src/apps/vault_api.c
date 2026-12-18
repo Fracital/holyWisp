@@ -579,8 +579,122 @@ static int append_filtered_pw_history(hw_buf *out, const char *pw_hist) {
 	return buf_append_lit(out, "]");
 }
 
-static int append_login_json(hw_buf *out, const char *d) {
-	static const char fallback[] = "{\"uris\":null,\"uri\":null,\"username\":null,\"password\":null,\"totp\":null}";
+// Scan top-level keys of a JSON object `{...}` to locate `target_key` (case-insensitive) and count total keys.
+static int json_obj_find_key_span(const char *obj, size_t olen, const char *target_key, size_t *vstart_out,
+                                  size_t *vend_out, size_t *key_count_out) {
+	if (vstart_out) *vstart_out = 0;
+	if (vend_out) *vend_out = 0;
+	if (key_count_out) *key_count_out = 0;
+	if (!obj || olen < 2 || obj[0] != '{' || obj[olen - 1] != '}') return 0;
+
+	size_t tlen = target_key ? strlen(target_key) : 0;
+	int found = 0;
+	size_t count = 0;
+	size_t pos = 1;
+
+	while (pos < olen - 1) {
+		while (pos < olen - 1 &&
+		       (obj[pos] == ' ' || obj[pos] == '\t' || obj[pos] == '\r' || obj[pos] == '\n' || obj[pos] == ',')) {
+			pos++;
+		}
+		if (pos >= olen - 1 || obj[pos] != '"') break;
+		size_t kstart = pos + 1;
+		pos++;
+		while (pos < olen - 1) {
+			if (obj[pos] == '\\' && pos + 1 < olen - 1) {
+				pos += 2;
+				continue;
+			}
+			if (obj[pos] == '"') break;
+			pos++;
+		}
+		if (pos >= olen - 1) break;
+		size_t klen = pos - kstart;
+		pos++;
+		while (pos < olen - 1 && (obj[pos] == ' ' || obj[pos] == '\t' || obj[pos] == '\r' || obj[pos] == '\n')) pos++;
+		if (pos >= olen - 1 || obj[pos] != ':') break;
+		pos++;
+		while (pos < olen - 1 && (obj[pos] == ' ' || obj[pos] == '\t' || obj[pos] == '\r' || obj[pos] == '\n')) pos++;
+
+		size_t vstart = pos;
+		int depth = 0;
+		int in_str = 0;
+		while (pos < olen - 1) {
+			char c = obj[pos];
+			if (in_str) {
+				if (c == '\\' && pos + 1 < olen - 1) {
+					pos += 2;
+					continue;
+				}
+				if (c == '"') in_str = 0;
+				pos++;
+				continue;
+			}
+			if (c == '"') {
+				in_str = 1;
+				pos++;
+				continue;
+			}
+			if (c == '{' || c == '[') {
+				depth++;
+				pos++;
+				continue;
+			}
+			if (c == '}' || c == ']') {
+				if (depth == 0) break;
+				depth--;
+				pos++;
+				if (depth == 0) break;
+				continue;
+			}
+			if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
+			pos++;
+		}
+		size_t vend = pos;
+		count++;
+		if (!found && target_key && klen == tlen && strncasecmp(obj + kstart, target_key, tlen) == 0) {
+			if (vstart_out) *vstart_out = vstart;
+			if (vend_out) *vend_out = vend;
+			found = 1;
+		}
+	}
+	if (key_count_out) *key_count_out = count;
+	return found;
+}
+
+static int append_fido2_cred_elem(hw_buf *out, const char *elem, size_t elen, const char *fallback_iso) {
+	if (elen < 2 || elem[0] != '{' || elem[elen - 1] != '}') {
+		return hw_buf_append(out, elem, elen);
+	}
+	char *existing_cd = NULL;
+	int cd_rc = vault_json_get_str_alloc(elem, elen, "creationDate", &existing_cd, NULL);
+	int valid_cd = (cd_rc == 0 && existing_cd && existing_cd[0] != '\0');
+	free(existing_cd);
+	if (valid_cd) {
+		return hw_buf_append(out, elem, elen);
+	}
+
+	const char *iso = (fallback_iso && fallback_iso[0]) ? fallback_iso : "1970-01-01T00:00:00.000000Z";
+	size_t val_start = 0;
+	size_t val_end = 0;
+	size_t key_count = 0;
+	if (json_obj_find_key_span(elem, elen, "creationDate", &val_start, &val_end, &key_count)) {
+		if (hw_buf_append(out, elem, val_start) != 0 || vault_json_str(out, iso) != 0 ||
+		    hw_buf_append(out, elem + val_end, elen - val_end) != 0) {
+			return -1;
+		}
+		return 0;
+	}
+	if (hw_buf_append(out, elem, elen - 1) != 0 ||
+	    vault_json_kv_str(out, "creationDate", iso, key_count > 0 ? 1 : 0) != 0 || buf_append_lit(out, "}") != 0) {
+		return -1;
+	}
+	return 0;
+}
+
+static int append_login_json(hw_buf *out, const char *d, const char *fallback_iso) {
+	static const char fallback[] =
+	    "{\"uris\":null,\"uri\":null,\"username\":null,\"password\":null,\"totp\":null,\"fido2Credentials\":null}";
 	if (!d || !*d) return buf_append_lit(out, fallback);
 
 	size_t dlen = strlen(d);
@@ -625,97 +739,73 @@ static int append_login_json(hw_buf *out, const char *d) {
 		free(uris_raw);
 	}
 
+	hw_buf sbuf;
+	hw_buf_init(&sbuf);
 	int rc = 0;
-	if (!synth_uri) {
-		rc = hw_buf_append(out, lb, llen);
-	} else {
-		// Replace an existing top-level "uri":null in-place to avoid duplicate keys.
-		size_t null_start = 0;
-		size_t null_end = 0;
-		int found_null = 0;
-		size_t pos = 1;
-		while (pos < llen - 1) {
-			while (pos < llen - 1 &&
-			       (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n' || lb[pos] == ',')) {
-				pos++;
-			}
-			if (pos >= llen - 1 || lb[pos] != '"') break;
-			size_t kstart = pos + 1;
-			pos++;
-			while (pos < llen - 1) {
-				if (lb[pos] == '\\' && pos + 1 < llen - 1) {
-					pos += 2;
-					continue;
-				}
-				if (lb[pos] == '"') break;
-				pos++;
-			}
-			if (pos >= llen - 1) break;
-			size_t klen = pos - kstart;
-			pos++;
-			while (pos < llen - 1 && (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n')) pos++;
-			if (pos >= llen - 1 || lb[pos] != ':') break;
-			pos++;
-			while (pos < llen - 1 && (lb[pos] == ' ' || lb[pos] == '\t' || lb[pos] == '\r' || lb[pos] == '\n')) pos++;
-			size_t vstart = pos;
-			int depth = 0;
-			int in_str = 0;
-			while (pos < llen - 1) {
-				char c = lb[pos];
-				if (in_str) {
-					if (c == '\\' && pos + 1 < llen - 1) {
-						pos += 2;
-						continue;
-					}
-					if (c == '"') in_str = 0;
-					pos++;
-					continue;
-				}
-				if (c == '"') {
-					in_str = 1;
-					pos++;
-					continue;
-				}
-				if (c == '{' || c == '[') {
-					depth++;
-					pos++;
-					continue;
-				}
-				if (c == '}' || c == ']') {
-					if (depth == 0) break;
-					depth--;
-					pos++;
-					if (depth == 0) break;
-					continue;
-				}
-				if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
-				pos++;
-			}
-			size_t vend = pos;
-			if (klen == 3 && memcmp(lb + kstart, "uri", 3) == 0 && vend - vstart == 4 &&
-			    memcmp(lb + vstart, "null", 4) == 0) {
-				null_start = vstart;
-				null_end = vend;
-				found_null = 1;
-				break;
-			}
-		}
+	const char *sb = lb;
+	size_t slen = llen;
 
-		if (found_null) {
-			if (hw_buf_append(out, lb, null_start) != 0 || vault_json_str(out, synth_uri) != 0 ||
-			    hw_buf_append(out, lb + null_end, llen - null_end) != 0) {
+	if (synth_uri) {
+		size_t u_vs = 0;
+		size_t u_ve = 0;
+		size_t u_kcnt = 0;
+		if (json_obj_find_key_span(lb, llen, "uri", &u_vs, &u_ve, &u_kcnt) && u_ve - u_vs == 4 &&
+		    memcmp(lb + u_vs, "null", 4) == 0) {
+			if (hw_buf_append(&sbuf, lb, u_vs) != 0 || vault_json_str(&sbuf, synth_uri) != 0 ||
+			    hw_buf_append(&sbuf, lb + u_ve, llen - u_ve) != 0) {
 				rc = -1;
 			}
 		} else {
-			int empty_obj = (llen == 2);
-			if (hw_buf_append(out, lb, llen - 1) != 0 ||
-			    vault_json_kv_str(out, "uri", synth_uri, empty_obj ? 0 : 1) != 0 || buf_append_lit(out, "}") != 0) {
+			if (hw_buf_append(&sbuf, lb, llen - 1) != 0 ||
+			    vault_json_kv_str(&sbuf, "uri", synth_uri, u_kcnt > 0 ? 1 : 0) != 0 ||
+			    buf_append_lit(&sbuf, "}") != 0) {
 				rc = -1;
 			}
 		}
+		sb = (const char *)hw_buf_head(&sbuf);
+		slen = hw_buf_avail(&sbuf);
+	}
+	free(synth_uri);
+
+	if (rc == 0) {
+		size_t f_vs = 0;
+		size_t f_ve = 0;
+		size_t s_kcnt = 0;
+		if (!json_obj_find_key_span(sb, slen, "fido2Credentials", &f_vs, &f_ve, &s_kcnt)) {
+			const char *suffix = s_kcnt > 0 ? ",\"fido2Credentials\":null}" : "\"fido2Credentials\":null}";
+			if (hw_buf_append(out, sb, slen - 1) != 0 || buf_append_lit(out, suffix) != 0) {
+				rc = -1;
+			}
+		} else if (f_ve - f_vs >= 2 && sb[f_vs] == '[' && sb[f_ve - 1] == ']') {
+			if (hw_buf_append(out, sb, f_vs) != 0 || buf_append_lit(out, "[") != 0) {
+				rc = -1;
+			} else {
+				const char *ap = sb + f_vs + 1;
+				const char *aend = sb + f_ve;
+				const char *felem = NULL;
+				size_t felen = 0;
+				size_t fidx = 0;
+				while (rc == 0 && json_array_next(&ap, aend, &felem, &felen)) {
+					if (fidx > 0 && buf_append_lit(out, ",") != 0) {
+						rc = -1;
+						break;
+					}
+					if (append_fido2_cred_elem(out, felem, felen, fallback_iso) != 0) {
+						rc = -1;
+						break;
+					}
+					fidx++;
+				}
+				if (rc == 0 && (buf_append_lit(out, "]") != 0 || hw_buf_append(out, sb + f_ve, slen - f_ve) != 0)) {
+					rc = -1;
+				}
+			}
+		} else {
+			rc = hw_buf_append(out, sb, slen);
+		}
 	}
 
-	free(synth_uri);
+	hw_buf_free(&sbuf);
 	hw_buf_free(&lbuf);
 	return rc;
 }
@@ -844,7 +934,7 @@ static int vault_build_cipher_json(vault_state *st, sqlite3_stmt *stmt, const ch
 		}
 		if (atype == t) {
 			if (t == 1) {
-				if (append_login_json(out, d) != 0) return -1;
+				if (append_login_json(out, d, created_iso[0] ? created_iso : updated_iso) != 0) return -1;
 			} else if (t == 2) {
 				int64_t note_type = 0;
 				if (d) (void)vault_json_get_int(d, strlen(d), "type", &note_type);
@@ -965,7 +1055,7 @@ static int id_list_push(id_list *l, const char *id, size_t len) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char (*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
+		char(*ni)[64] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;
@@ -1981,7 +2071,7 @@ static int uuid_list_push(uuid_list *l, const char uuid[37]) {
 	if (l->count >= l->cap) {
 		if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) return -1;
 		size_t ncap = l->cap ? l->cap * 2 : 16;
-		char (*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
+		char(*ni)[37] = realloc(l->items, ncap * sizeof(*ni));
 		if (!ni) return -1;
 		l->items = ni;
 		l->cap = ncap;

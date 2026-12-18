@@ -42,6 +42,26 @@ int hw_hdr_list_format(const hw_hdr_list *hl, char *out, size_t cap, size_t *len
 // Returns 0 on success, -1 on malformed input, injection attempt, or insufficient capacity.
 int hw_hdr_normalize_http1_head(const uint8_t *raw_head, size_t raw_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
+typedef struct hw_rproxy_head_meta {
+	int status;
+	int up_keepalive;
+	int client_keepalive;
+	int has_cl;
+	uint64_t cl;
+	int has_te;
+	int te_chunked;
+	int is_1xx_or_101;
+} hw_rproxy_head_meta;
+
+// Single-pass parse + framing check + Connection/Keep-Alive/Strip + extra_hdrs splice + normalization.
+// Returns:
+//   0  final response rewritten & normalized into out[0..*out_len)
+//   1  1xx interim or 101 Switching Protocols (meta filled, nothing written to out)
+//  -1  malformed/smuggled framing (*bad_framing = 1) or malformed headers / out_cap too small (*bad_framing = 0).
+int hw_hdr_rewrite_rproxy_head(const uint8_t *raw_head, size_t raw_len, const char *extra_hdrs, int req_is_head,
+                               int req_is_upgrade, int client_keepalive_ok, uint8_t *out, size_t out_cap,
+                               size_t *out_len, hw_rproxy_head_meta *meta, int *bad_framing);
+
 // Format `unix_sec` as an RFC 9110 IMF-fixdate (e.g. "Mon, 14 Dec 2026 22:57:06 GMT") using
 // thread-safe gmtime_r. Requires `cap >= 30`. Returns 0 on success, -1 on failure.
 int hw_http_format_date(int64_t unix_sec, char *out, size_t cap);

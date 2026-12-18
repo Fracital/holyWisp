@@ -15,6 +15,7 @@
 #include "holywisp/wisp.h"
 #include "holywisp/ws.h"
 
+#include "asset_cache.h"
 #include "byod_router.h"
 #include "cf_ips.h"
 #include "dev_hmr.h"
@@ -28,6 +29,7 @@
 #include "runtime_ctrl.h"
 #include "site.h"
 #include "stomp_edge.h"
+#include "tls_tcp.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -75,8 +77,27 @@
 #define CONN_DEFER_MAX (64 * 1024)
 
 #define HW_APP_MAX_BODY        (32u * 1024u * 1024u)
-#define CONN_HTTP_MAX_REQS     1000u
+#define CONN_HTTP_MAX_REQS     100000u
 #define CONN_HTTP_KEEPALIVE_MS 65000ULL
+#define CONN_ASSET_CACHE_MAX   (256u * 1024u)
+
+static inline void conn_release_file_fd(hw_conn *c) {
+	if (c->file_fd < 0) return;
+	if (c->file_cache_slot >= 0 && c->file_cache_slot < HW_OPEN_FILE_CACHE_SLOTS) {
+		hw_open_file_slot *sf = &c->w->open_files[c->file_cache_slot];
+		if (sf->in_use > 0) sf->in_use--;
+		if (sf->stale && sf->in_use == 0 && sf->fd >= 0) {
+			close(sf->fd);
+			sf->fd = -1;
+			sf->stale = 0;
+			sf->key[0] = '\0';
+		}
+	} else {
+		close(c->file_fd);
+	}
+	c->file_fd = -1;
+	c->file_cache_slot = -1;
+}
 
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
@@ -139,6 +160,10 @@ static void conn_unlink(hw_conn *c) {
 
 static void conn_release(hw_conn *c) {
 	atomic_fetch_sub(&c->w->placement, HW_WORKER_LOAD_ONE | (c->udp_counted ? HW_WORKER_UDP_ONE : 0));
+	if (c->tls) {
+		hw_tls_tcp_free(c->tls);
+		c->tls = NULL;
+	}
 	free(c->move_pkt);
 	hw_buf_free(&c->rbuf);
 	hw_buf_free(&c->wbuf);
@@ -205,7 +230,7 @@ static uint32_t conn_pick_egress_src(const hw_server *srv) {
 	return srv->cfg.egress_sources[atomic_fetch_add(&rr, 1u) % n];
 }
 
-void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
+static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, int is_tls) {
 	hw_conn *c = calloc(1, sizeof(*c));
 	if (!c) {
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
@@ -215,6 +240,7 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	c->w = w;
 	c->fd = fd;
 	c->file_fd = -1;
+	c->file_cache_slot = -1;
 	c->state = CONN_HTTP;
 	// One source address for the whole connection, so a service that binds a session to the address
 	// that created it sees the same one for every stream on this connection.
@@ -228,13 +254,17 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	hw_map_init(&c->streams);
 	hw_smap_init(&c->sigdets);
 	memcpy(&c->peer_addr, peer, peer->sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6));
+	c->is_cf = hw_cf_is_cloudflare_ip((const struct sockaddr *)&c->peer_addr) ? 1 : 0;
 	hw_addr_str(peer, c->peer, sizeof(c->peer));
 	// Policy IP defaults to the socket peer; the upgrade may replace it from a trusted header.
 	hw_addr_ip_str(peer, c->ip, sizeof(c->ip));
 	if (!conn_head_admit(c)) {
-		static const char busy[] = "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-		ssize_t r = send(fd, busy, sizeof(busy) - 1, HW_MSG_NOSIGNAL | MSG_DONTWAIT); // best effort
-		(void)r;
+		if (!is_tls) {
+			static const char busy[] =
+			    "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+			ssize_t r = send(fd, busy, sizeof(busy) - 1, HW_MSG_NOSIGNAL | MSG_DONTWAIT); // best effort
+			(void)r;
+		}
 		HW_DEBUG("conn", "%s: refused, too many connections still in their HTTP head", c->peer);
 		HW_STAT_INC(w->server, refused_connection_limit);
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
@@ -252,9 +282,20 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 #ifdef TCP_QUICKACK
 	setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
 #endif
+	if (is_tls) {
+		c->tls = hw_tls_tcp_conn_new(w->server->edge_tls_ctx, fd);
+		if (!c->tls) {
+			conn_head_done(c);
+			atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
+			close(fd);
+			free(c);
+			return;
+		}
+	}
 	unsigned init_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : HW_EV_READ;
 	if (hw_loop_add_fd(w->loop, fd, init_ev, conn_io_cb, c) != 0) {
 		HW_WARN("conn", "%s: cannot watch fd: %s", c->peer, strerror(errno));
+		if (c->tls) hw_tls_tcp_free(c->tls);
 		conn_head_done(c);
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
@@ -268,7 +309,43 @@ void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
 	w->conns = c;
 	atomic_fetch_add(&w->server->connections_total, 1);
 	atomic_fetch_add(&w->server->connections_active, 1);
-	HW_DEBUG("conn", "%s: accepted on worker %d", c->peer, w->index);
+	HW_DEBUG("conn", "%s: accepted on worker %d%s", c->peer, w->index, is_tls ? " (tls)" : "");
+}
+
+void conn_accept(hw_worker *w, int fd, const struct sockaddr *peer) {
+	conn_accept_impl(w, fd, peer, 0);
+}
+
+void conn_accept_tls(hw_worker *w, int fd, const struct sockaddr *peer) {
+	conn_accept_impl(w, fd, peer, 1);
+}
+
+#define HW_WB_FLUSH_BYTES (1024ULL * 1024ULL)
+
+static inline void conn_wb_add_out(hw_conn *c, uint64_t n) {
+	HW_WSTAT_ADD(c->w->bytes_out, n);
+	if (c->wb_counted && n > 0) {
+		HW_WSTAT_ADD(c->w->st.wb_dom_bytes_out[c->wb_dom], n);
+		c->wb_unflushed_bytes += n;
+		if (c->wb_unflushed_bytes >= HW_WB_FLUSH_BYTES) {
+			uint64_t flushed = c->wb_unflushed_bytes;
+			c->wb_unflushed_bytes = 0;
+			hw_wispbaby_record_client(c->ip, flushed, 0);
+		}
+	}
+}
+
+static inline void conn_wb_add_in(hw_conn *c, uint64_t n) {
+	HW_WSTAT_ADD(c->w->bytes_in, n);
+	if (c->wb_counted && n > 0) {
+		HW_WSTAT_ADD(c->w->st.wb_dom_bytes_in[c->wb_dom], n);
+		c->wb_unflushed_bytes += n;
+		if (c->wb_unflushed_bytes >= HW_WB_FLUSH_BYTES) {
+			uint64_t flushed = c->wb_unflushed_bytes;
+			c->wb_unflushed_bytes = 0;
+			hw_wispbaby_record_client(c->ip, flushed, 0);
+		}
+	}
 }
 
 static int close_stream_visit(uint32_t key, void *value, void *ud) {
@@ -316,16 +393,17 @@ void conn_close(hw_conn *c) {
 		aws->conn.transport_ud = NULL;
 		app_ws_unref(aws);
 	}
+	if (c->tls) {
+		hw_tls_tcp_free(c->tls);
+		c->tls = NULL;
+	}
 	if (c->fd >= 0) {
 		hw_loop_forget_fd(c->w->loop, c->fd);
 		close(c->fd);
 		c->fd = -1;
 	}
-	if (c->file_fd >= 0) {
-		close(c->file_fd);
-		c->file_fd = -1;
-		c->file_rem = 0;
-	}
+	conn_release_file_fd(c);
+	c->file_rem = 0;
 	vlan_conn_close(c); // out of the room first, so nothing new is routed to it while its streams close
 	hw_map_each(&c->streams, close_stream_visit, NULL);
 	vlan_conn_free(c);
@@ -351,6 +429,16 @@ void conn_close(hw_conn *c) {
 	}
 	atomic_fetch_sub(&c->w->server->connections_active, 1);
 	if (c->ws_counted) atomic_fetch_sub(&c->w->server->ws_connections_active, 1);
+	if (c->wb_counted) {
+		if (c->wb_unflushed_bytes > 0) {
+			uint64_t flushed = c->wb_unflushed_bytes;
+			c->wb_unflushed_bytes = 0;
+			hw_wispbaby_record_client(c->ip, flushed, 0);
+		}
+		hw_wispbaby_record_client_close(c->ip);
+		HW_WSTAT_ADD(c->w->st.wb_dom_sessions_closed[c->wb_dom], 1);
+		c->wb_counted = 0;
+	}
 	HW_DEBUG("conn", "%s: closed", c->peer);
 	hw_loop_post(c->w->loop, conn_free_task, c);
 }
@@ -413,12 +501,16 @@ static void conn_apply_events(hw_conn *c) {
 	int edge = hw_loop_has_edge();
 	unsigned ev = edge ? (HW_EV_WRITE | HW_EV_EDGE) : (c->write_armed ? HW_EV_WRITE : 0);
 	int reading = !conn_reads_stopped(c);
-	if (reading) ev |= HW_EV_READ;
+	if (reading || (edge && c->state == CONN_HTTP_REPLY) || (c->tls && hw_tls_tcp_write_want_read(c->tls))) {
+		ev |= HW_EV_READ;
+	}
+	if (!edge && c->tls && (hw_tls_tcp_want_write(c->tls) || hw_tls_tcp_read_want_write(c->tls))) ev |= HW_EV_WRITE;
 	hw_loop_mod_fd(c->w->loop, c->fd, ev);
-	// Edge-triggered, an edge that came while reads were stopped was spent on a conn_read that
-	// returned at once, and when the mask had not changed yet the MOD above is skipped: the bytes
-	// waiting would sit until the client sent more. A deferred read takes them.
-	if (edge && reading) hw_loop_defer_fd(c->w->loop, c->fd, HW_EV_READ);
+	// Edge-triggered, defer a read if an edge arrived while reads were paused (or always on WS resume).
+	if (edge && reading && (c->state == CONN_WS || c->read_edge_missed)) {
+		c->read_edge_missed = 0;
+		hw_loop_defer_fd(c->w->loop, c->fd, HW_EV_READ);
+	}
 }
 
 static int pause_visit(uint32_t key, void *value, void *ud) {
@@ -864,13 +956,23 @@ static void ws_fail(hw_conn *c, uint16_t code);
 
 void conn_sweep(hw_worker *w) {
 	const hw_server_config *cfg = &w->server->cfg;
-	uint64_t now = hw_now_ms();
+	uint64_t now = hw_loop_now_us(w->loop) / 1000ULL;
+	if (now == 0) now = hw_now_ms();
 	uint64_t write_ms = (uint64_t)cfg->client_write_timeout_s * 1000;
 	uint64_t idle_ms = (uint64_t)cfg->idle_timeout_s * 1000;
 	hw_conn *next;
 	for (hw_conn *c = w->conns; c; c = next) {
 		next = c->lnext; // conn_close leaves the list alone: the connection is unlinked when it is freed
 		if (c->closing) continue;
+		if (c->state == CONN_HTTP && c->http_ka_deadline_ms > 0 && now >= c->http_ka_deadline_ms) {
+			HW_DEBUG("conn", "%s: keep-alive timeout", c->peer);
+			conn_close(c);
+			continue;
+		}
+		if (c->state == CONN_RPROXY && c->rproxy) {
+			hw_rproxy_check_timeout(c->rproxy, now);
+			if (c->closing) continue;
+		}
 		int idle_sweep = !c->heard && !c->wrote;
 		if (c->heard || c->active_ms == 0) c->active_ms = now;
 		c->heard = 0;
@@ -951,8 +1053,10 @@ void conn_worker_stop(hw_worker *w) {
 	frame[hlen + 1] = (uint8_t)1012;
 	for (hw_conn *c = w->conns; c; c = c->lnext) {
 		if (c->closing || c->wt || c->state != CONN_WS || c->fd < 0) continue;
-		ssize_t r = hw_sys_send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		ssize_t r = c->tls ? hw_tls_tcp_write(c->tls, frame, hlen + 2)
+		                   : hw_sys_send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 		(void)r;
+		if (c->tls) (void)hw_tls_tcp_shutdown(c->tls);
 		shutdown(c->fd, SHUT_WR);
 	}
 }
@@ -1041,30 +1145,42 @@ void conn_flush(hw_conn *c) {
 		hw_pipe_mark *m = c->mark_count ? &c->marks[c->mark_head] : NULL;
 		size_t ahead = hw_buf_avail(&c->pri);
 		ssize_t n;
-		if (ahead > 0 && (c->pri_mid || (!(m && m->at == c->wsent) && (c->fr_end <= c->wsent || avail == 0)))) {
-			// pri, and behind it in the same call what wbuf holds up to its head mark: what goes
-			// ahead costs no syscall of its own. (The casts: iovec is not const, sendmsg only reads.)
-			struct iovec iov[2] = {{.iov_base = (void *)(uintptr_t)hw_buf_head(&c->pri), .iov_len = ahead}};
-			size_t more = avail;
-			if (m && m->at - c->wsent < more) more = (size_t)(m->at - c->wsent);
-			iov[1].iov_base = (void *)(uintptr_t)hw_buf_head(&c->wbuf);
-			iov[1].iov_len = more;
-			struct msghdr mh = {.msg_iov = iov, .msg_iovlen = more > 0 ? 2 : 1};
-			int flags = HW_MSG_NOSIGNAL | MSG_DONTWAIT;
-			if (more > 0 && m && m->at - c->wsent == more) flags |= HW_MSG_MORE;
-			n = hw_sys_sendmsg(c->fd, &mh, flags);
-			if (n > 0) {
-				size_t took = (size_t)n < ahead ? (size_t)n : ahead;
-				hw_buf_consume(&c->pri, took);
-				c->pri_mid = took < ahead;
-				size_t rest = (size_t)n - took;
-				if (rest > 0) {
-					conn_frames_walk(c, rest);
-					hw_buf_consume(&c->wbuf, rest);
-					c->wsent += (uint64_t)rest;
+		if (!c->tls_wpend_len && ahead > 0 &&
+		    (c->pri_mid || (!(m && m->at == c->wsent) && (c->fr_end <= c->wsent || avail == 0)))) {
+			if (c->tls) {
+				n = hw_tls_tcp_write(c->tls, hw_buf_head(&c->pri), ahead);
+				if (n > 0) {
+					size_t took = (size_t)n;
+					hw_buf_consume(&c->pri, took);
+					c->pri_mid = took < ahead;
+					c->wrote = 1;
+					continue;
 				}
-				c->wrote = 1;
-				continue;
+			} else {
+				// pri, and behind it in the same call what wbuf holds up to its head mark: what goes
+				// ahead costs no syscall of its own. (The casts: iovec is not const, sendmsg only reads.)
+				struct iovec iov[2] = {{.iov_base = (void *)(uintptr_t)hw_buf_head(&c->pri), .iov_len = ahead}};
+				size_t more = avail;
+				if (m && m->at - c->wsent < more) more = (size_t)(m->at - c->wsent);
+				iov[1].iov_base = (void *)(uintptr_t)hw_buf_head(&c->wbuf);
+				iov[1].iov_len = more;
+				struct msghdr mh = {.msg_iov = iov, .msg_iovlen = more > 0 ? 2 : 1};
+				int flags = HW_MSG_NOSIGNAL | MSG_DONTWAIT;
+				if (more > 0 && m && m->at - c->wsent == more) flags |= HW_MSG_MORE;
+				n = hw_sys_sendmsg(c->fd, &mh, flags);
+				if (n > 0) {
+					size_t took = (size_t)n < ahead ? (size_t)n : ahead;
+					hw_buf_consume(&c->pri, took);
+					c->pri_mid = took < ahead;
+					size_t rest = (size_t)n - took;
+					if (rest > 0) {
+						conn_frames_walk(c, rest);
+						hw_buf_consume(&c->wbuf, rest);
+						c->wsent += (uint64_t)rest;
+					}
+					c->wrote = 1;
+					continue;
+				}
 			}
 		} else if (m && m->at == c->wsent) {
 			// With a frame behind this payload, the payload's last partial segment waits for it
@@ -1098,8 +1214,16 @@ void conn_flush(hw_conn *c) {
 				want = (size_t)(c->fr_end - c->wsent); // to the end of this frame: pri goes next
 				flags &= ~HW_MSG_MORE;
 			}
-			n = hw_sys_send(c->fd, hw_buf_head(&c->wbuf), want, flags);
+			if (c->tls && c->tls_wpend_len > 0 && c->tls_wpend_len <= avail) {
+				want = c->tls_wpend_len;
+				flags &= ~HW_MSG_MORE;
+			} else if (c->file_fd >= 0 && c->file_rem > 0) {
+				flags |= HW_MSG_MORE;
+			}
+			n = c->tls ? hw_tls_tcp_write(c->tls, hw_buf_head(&c->wbuf), want)
+			           : hw_sys_send(c->fd, hw_buf_head(&c->wbuf), want, flags);
 			if (n > 0) {
+				c->tls_wpend_len = 0;
 				if ((size_t)n == avail && ahead == 0 && !m && c->file_fd < 0) {
 					hw_buf_consume(&c->wbuf, (size_t)n);
 					c->wsent += (uint64_t)n;
@@ -1114,21 +1238,39 @@ void conn_flush(hw_conn *c) {
 				continue;
 			}
 		} else if (c->file_fd >= 0 && c->file_rem > 0) {
-			n = hw_sys_sendfile(c->fd, c->file_fd, &c->file_off, (size_t)c->file_rem);
+			if (c->tls) {
+				if (!c->w->scratch) {
+					c->w->scratch = malloc(HW_READ_CHUNK);
+					if (!c->w->scratch) {
+						conn_close(c);
+						return;
+					}
+				}
+				size_t chunk = c->file_rem > HW_READ_CHUNK ? HW_READ_CHUNK : (size_t)c->file_rem;
+				ssize_t nr = pread(c->file_fd, c->w->scratch, chunk, (off_t)c->file_off);
+				if (nr > 0) {
+					n = hw_tls_tcp_write(c->tls, c->w->scratch, (size_t)nr);
+					if (n > 0) c->file_off += (uint64_t)n;
+				} else if (nr < 0 && errno == EINTR) {
+					continue;
+				} else {
+					n = 0;
+				}
+			} else {
+				n = hw_sys_sendfile(c->fd, c->file_fd, &c->file_off, (size_t)c->file_rem);
+			}
 			if (n > 0) {
 				c->file_rem -= (uint64_t)n;
 				c->wrote = 1;
 				if (c->file_rem == 0) {
-					close(c->file_fd);
-					c->file_fd = -1;
+					conn_release_file_fd(c);
 					break;
 				}
 				continue;
 			}
 			if (n == 0) {
 				if (c->file_rem > 0) c->http_keepalive = 0;
-				close(c->file_fd);
-				c->file_fd = -1;
+				conn_release_file_fd(c);
 				c->file_rem = 0;
 				break;
 			}
@@ -1137,6 +1279,14 @@ void conn_flush(hw_conn *c) {
 		}
 		if (n < 0 && errno == EINTR) continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (c->tls && avail > 0 && c->tls_wpend_len == 0 && !(ahead > 0 && c->pri_mid) &&
+			    !(m && m->at == c->wsent)) {
+				// Recompute `want` would be messy; preserve OpenSSL's exact wpend size via c->tls_wpend_len.
+				size_t pwant = avail;
+				if (m && m->at - c->wsent <= pwant) pwant = (size_t)(m->at - c->wsent);
+				if (ahead > 0 && c->fr_end - c->wsent < pwant) pwant = (size_t)(c->fr_end - c->wsent);
+				c->tls_wpend_len = pwant;
+			}
 			arm_write(c, 1);
 			conn_backpressure(c);
 			return;
@@ -1252,7 +1402,7 @@ static size_t frame_payload_max(const hw_conn *c) {
 }
 
 ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
-	if (c->throttled || c->wt) return -2; // a session's bytes are copied into QUIC packets, never spliced
+	if (c->throttled || c->wt || c->tls) return -2; // a TLS/WT session's bytes are copied, never spliced
 	hw_spipe *p = s->pipe;
 	if (!p) {
 		p = s->pipe = spipe_open(c->w, s);
@@ -1294,7 +1444,7 @@ ssize_t conn_splice_data(hw_conn *c, hw_stream *s, size_t max) {
 		return (ssize_t)got;
 	}
 	s->q_end = conn_wbuf_end(c); // the mark's position: the payload is owed there
-	HW_WSTAT_ADD(c->w->bytes_out, (uint64_t)got);
+	conn_wb_add_out(c, (uint64_t)got);
 	conn_charge_bandwidth(c, got);
 	conn_kick(c);
 	return (ssize_t)got;
@@ -1341,7 +1491,7 @@ ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max) {
 		hw_buf_commit(&c->wbuf, 4 + plen);
 	}
 	s->q_end = conn_wbuf_end(c);
-	HW_WSTAT_ADD(c->w->bytes_out, (uint64_t)n);
+	conn_wb_add_out(c, (uint64_t)n);
 	conn_charge_bandwidth(c, (size_t)n);
 	conn_kick(c);
 	return n;
@@ -1417,7 +1567,7 @@ static int conn_wt_send_data(hw_conn *c, uint32_t stream_id, const uint8_t *data
 		data += n;
 		len -= n;
 	} while (len > 0);
-	HW_WSTAT_ADD(c->w->bytes_out, total);
+	conn_wb_add_out(c, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
@@ -1440,7 +1590,7 @@ int conn_send_data(hw_conn *c, hw_stream *s, const uint8_t *data, size_t len) {
 		len -= n;
 	} while (len > 0);
 	s->q_end = conn_wbuf_end(c);
-	HW_WSTAT_ADD(c->w->bytes_out, total);
+	conn_wb_add_out(c, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
@@ -1461,8 +1611,8 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 	// Zero-copy scatter-gather fast path: when the client socket has no queued writes and each
 	// datagram buffer has 16 bytes of headroom, stamp the WS+Wisp header directly in front of each
 	// datagram and send the whole batch in one sendmsg() without copying through c->wbuf.
-	if (has_headroom && count <= HW_SYS_BATCH_MAX && hw_buf_avail(&c->wbuf) == 0 && hw_buf_avail(&c->pri) == 0 &&
-	    c->mark_count == 0) {
+	if (has_headroom && !c->tls && count <= HW_SYS_BATCH_MAX && hw_buf_avail(&c->wbuf) == 0 &&
+	    hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
 		int single_frame = 1;
 		for (int i = 0; i < count; i++) {
 			if (lens[i] > max) {
@@ -1529,7 +1679,7 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 			}
 			if (sent == total_wire) {
 				s->q_end = c->wsent;
-				HW_WSTAT_ADD(c->w->bytes_out, total_payload);
+				conn_wb_add_out(c, total_payload);
 				conn_charge_bandwidth(c, total_payload);
 				return 0;
 			}
@@ -1553,7 +1703,7 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 			}
 			hw_buf_commit(&c->wbuf, rem);
 			s->q_end = conn_wbuf_end(c);
-			HW_WSTAT_ADD(c->w->bytes_out, total_payload);
+			conn_wb_add_out(c, total_payload);
 			conn_charge_bandwidth(c, total_payload);
 			conn_kick(c);
 			return c->closing ? -1 : 0;
@@ -1608,7 +1758,7 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 	}
 	hw_buf_commit(&c->wbuf, (size_t)(cur - dst));
 	s->q_end = conn_wbuf_end(c);
-	HW_WSTAT_ADD(c->w->bytes_out, total);
+	conn_wb_add_out(c, total);
 	conn_charge_bandwidth(c, total);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
@@ -1728,7 +1878,8 @@ static void ws_fail(hw_conn *c, uint16_t code) {
 	uint8_t frame[HW_WS_MAX_HEADER + 2];
 	size_t hlen = hw_ws_write_header(frame, 1, HW_WS_CLOSE, 2, NULL);
 	memcpy(frame + hlen, payload, 2);
-	ssize_t r = send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+	ssize_t r = c->tls ? hw_tls_tcp_write(c->tls, frame, hlen + 2)
+	                   : send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 	(void)r;
 	conn_close(c);
 }
@@ -1743,15 +1894,18 @@ static void conn_http_reset(hw_conn *c, int from_rproxy) {
 	c->head_scanned = 0;
 	c->wsent = 0;
 	c->fr_end = 0;
-	c->file_fd = -1;
+	conn_release_file_fd(c);
 	c->file_off = 0;
 	c->file_rem = 0;
 	c->write_armed = 0;
+	c->tls_wpend_len = 0;
 	if (c->handshake_timer) {
 		hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
 		c->handshake_timer = NULL;
 	}
-	c->handshake_timer = hw_loop_add_timer(c->w->loop, CONN_HTTP_KEEPALIVE_MS, 0, handshake_timeout_cb, c);
+	uint64_t now_ka = hw_loop_now_us(c->w->loop) / 1000ULL;
+	if (now_ka == 0) now_ka = hw_now_ms();
+	c->http_ka_deadline_ms = now_ka + CONN_HTTP_KEEPALIVE_MS;
 	if (from_rproxy) {
 		unsigned init_ev = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE) : HW_EV_READ;
 		if (hw_loop_add_fd(c->w->loop, c->fd, init_ev, conn_io_cb, c) != 0) {
@@ -1759,7 +1913,7 @@ static void conn_http_reset(hw_conn *c, int from_rproxy) {
 			return;
 		}
 		if (hw_loop_has_edge()) hw_loop_defer_fd(c->w->loop, c->fd, HW_EV_READ);
-	} else {
+	} else if (!c->in_http_process || !hw_loop_has_edge() || c->read_edge_missed) {
 		conn_apply_events(c);
 	}
 	if (!c->in_http_process && hw_buf_avail(&c->rbuf) > 0) conn_process(c);
@@ -1791,9 +1945,9 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 		return;
 	}
 	c->state = CONN_HTTP_REPLY;
-	atomic_fetch_add(&c->w->server->http_replies, 1);
-	conn_apply_events(c); // nothing more is read from this client (conn_reads_stopped)
+	HW_WSTAT_ADD(c->w->st.http_replies, 1);
 	conn_flush(c);
+	if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 }
 
 static void http_reply_n(hw_conn *c, int status, const char *reason, const char *ctype, const void *body, size_t blen) {
@@ -1825,7 +1979,7 @@ static int resolve_real_ip(hw_conn *c, const hw_http_request *req) {
 	const hw_server_config *cfg = &c->w->server->cfg;
 	if (!cfg->parse_real_ip) return 0;
 	const struct sockaddr *peer = (const struct sockaddr *)&c->peer_addr;
-	int is_cf = hw_cf_is_cloudflare_ip(peer);
+	int is_cf = c->is_cf;
 	if (is_cf) {
 		const char *cf_ip = hw_http_header_get(req, "CF-Connecting-IP");
 		if (cf_ip && *cf_ip) {
@@ -2211,9 +2365,12 @@ static void conn_rproxy_done_cb(hw_rproxy *rp, int status, void *ud) {
 	hw_conn *c = ud;
 	if (c->rproxy == rp) c->rproxy = NULL;
 	int reuse = (!c->closing && c->http_keepalive && hw_rproxy_client_reusable(rp));
+	int need_rd_kick = (hw_rproxy_client_read_paused(rp) || c->rproxy_rd_truncated) ? 1 : 0;
+	c->rproxy_rd_truncated = 0;
 	hw_rproxy_free(rp);
 	if (reuse) {
-		conn_http_reset(c, 1);
+		if (need_rd_kick) c->read_edge_missed = 1;
+		conn_http_reset(c, 0);
 	} else {
 		conn_close(c);
 	}
@@ -2239,11 +2396,6 @@ static void knet_raw_udp_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 
 static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_site_route *route,
                               const char *sec_hdrs) {
-	if (resolve_real_ip(c, req) != 0) {
-		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs ? sec_hdrs : "",
-		             "forwarding header too long\n", 27);
-		return;
-	}
 	hw_upstream_pool *pool = (c->w->upstreams && route && route->target[0])
 	                             ? hw_upstream_table_find(c->w->upstreams, route->target)
 	                             : NULL;
@@ -2252,12 +2404,12 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 		             "no upstream pool configured\n", 28);
 		return;
 	}
+	c->http_ka_deadline_ms = 0;
 	if (c->handshake_timer) {
 		hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
 		c->handshake_timer = NULL;
 	}
-	// Hand client_fd event registration over to hw_rproxy; conn_close still owns close(c->fd).
-	hw_loop_del_fd(c->w->loop, c->fd);
+	// Keep c->fd registered on conn_io_cb and forward events directly to hw_rproxy (zero epoll_ctl).
 	c->state = CONN_RPROXY;
 
 	hw_rproxy_opts opts;
@@ -2266,12 +2418,20 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	opts.upstreams = c->w->upstreams;
 	opts.pool = pool;
 	opts.ka_pool = &c->w->ka_pool;
+	opts.freelist = &c->w->rproxy_pool;
+	opts.freelist_n = &c->w->rproxy_pool_n;
+	opts.external_timeout = 1;
 	opts.client_fd = c->fd;
+	opts.client_tls = c->tls;
+	opts.external_client_fd = 1;
+	opts.initial_client_events = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE)
+	                                                : (HW_EV_READ | (c->write_armed ? HW_EV_WRITE : 0));
 	opts.req = req;
 	opts.initial_body = hw_buf_head(&c->rbuf);
 	opts.initial_body_len = hw_buf_avail(&c->rbuf);
 	opts.client_ip = c->ip;
-	opts.scheme = "https";
+	opts.scheme = (c->tls || hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK) ? "https"
+	                                                                                                       : "http";
 	if (route) {
 		opts.use_tls = route->proxy_tls;
 		if (route->proxy_sni[0]) opts.tls_sni = route->proxy_sni;
@@ -2302,7 +2462,84 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 		if (consumed > hw_buf_avail(&c->rbuf)) consumed = hw_buf_avail(&c->rbuf);
 		hw_buf_consume(&c->rbuf, consumed);
 	}
-	atomic_fetch_add(&c->w->server->http_replies, 1);
+	HW_WSTAT_ADD(c->w->st.http_replies, 1);
+}
+
+static inline uint64_t l0_hash_str(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (unsigned char)s[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static hw_asset_entry *worker_l0_get(hw_worker *w, hw_asset_cache *ac, const char *key, size_t klen, uint64_t now_ms) {
+	uint64_t h = l0_hash_str(key, klen);
+	hw_asset_l0_slot *slot = &w->l0_assets[h & (HW_ASSET_L0_SLOTS - 1u)];
+	hw_asset_entry *e = slot->entry;
+	if (e && slot->hash == h && !atomic_load_explicit(&e->stale, memory_order_acquire) &&
+	    (e->expires_ms == 0 || now_ms < e->expires_ms) && strcmp(e->key, key) == 0) {
+		return e;
+	}
+	hw_asset_entry *fresh = hw_asset_cache_get(ac, key, now_ms);
+	if (!fresh) return NULL;
+	if (slot->entry) hw_asset_entry_unref(slot->entry);
+	slot->entry = fresh;
+	slot->hash = h;
+	return fresh;
+}
+
+static int worker_open_file_find(hw_worker *w, const char *key, uint64_t now_ms) {
+	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
+		hw_open_file_slot *sf = &w->open_files[i];
+		if (sf->fd < 0 || sf->stale) continue;
+		if (sf->expires_ms > 0 && now_ms >= sf->expires_ms) {
+			if (sf->in_use == 0) {
+				close(sf->fd);
+				sf->fd = -1;
+				sf->key[0] = '\0';
+			} else {
+				sf->stale = 1;
+			}
+			continue;
+		}
+		if (strcmp(sf->key, key) == 0) return i;
+	}
+	return -1;
+}
+
+static int worker_open_file_put(hw_worker *w, const char *key, size_t klen, const hw_static_target *t,
+                                const char *lm_date, uint64_t now_ms) {
+	if (!w || !key || klen == 0 || klen >= sizeof(w->open_files[0].key) || t->fd < 0) return -1;
+	int chosen = -1;
+	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
+		hw_open_file_slot *sf = &w->open_files[i];
+		if (sf->fd < 0) {
+			chosen = i;
+			break;
+		}
+		if (sf->in_use == 0) {
+			if (chosen < 0 || sf->expires_ms < w->open_files[chosen].expires_ms) chosen = i;
+		}
+	}
+	if (chosen < 0) return -1;
+	hw_open_file_slot *sf = &w->open_files[chosen];
+	if (sf->fd >= 0) close(sf->fd);
+	memset(sf, 0, sizeof(*sf));
+	sf->fd = t->fd;
+	sf->in_use = 0;
+	sf->stale = 0;
+	memcpy(sf->key, key, klen + 1);
+	sf->size = t->size;
+	sf->mtime = t->mtime;
+	sf->expires_ms = now_ms + 5000ULL;
+	snprintf(sf->etag, sizeof(sf->etag), "%s", t->etag);
+	if (lm_date && lm_date[0]) snprintf(sf->lm_date, sizeof(sf->lm_date), "%s", lm_date);
+	if (t->content_type) snprintf(sf->content_type, sizeof(sf->content_type), "%s", t->content_type);
+	if (t->content_encoding) snprintf(sf->content_encoding, sizeof(sf->content_encoding), "%s", t->content_encoding);
+	if (t->cache_control) snprintf(sf->cache_control, sizeof(sf->cache_control), "%s", t->cache_control);
+	return chosen;
 }
 
 static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route,
@@ -2377,7 +2614,6 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	// before static file lookup so mounted endpoints (/live, /you, /where, /speedtest/*, etc.)
 	// run in the same address space with zero proxy hop.
 	if (site->apps && hw_app_registry_count(site->apps) > 0) {
-		(void)resolve_real_ip(c, req);
 		char path_buf[512];
 		const char *qmark = strchr(req->path, '?');
 		const char *app_path = req->path;
@@ -2490,6 +2726,11 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 
 	int is_head = strcmp(req->method, "HEAD") == 0;
 	hw_static_target target;
+	hw_asset_cache *ac = NULL;
+	hw_asset_entry *cached = NULL;
+	char cache_key[512] = "";
+	size_t cache_key_len = 0;
+	uint64_t cache_now_ms = 0;
 	const char *range_hdr = hw_http_header_get(req, "Range");
 	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
 	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
@@ -2497,7 +2738,6 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	// Native Next.js backend mode (HW_SITE_NEXTJS): serves /_next/static/*, /_next/data/<BUILD_ID>/*.json,
 	// pre-rendered HTML/RSC, and dynamic SSR/API routes via pluggable hw_js_runtime_v1.
 	if (site->mode == HW_SITE_NEXTJS && site->nextjs) {
-		(void)resolve_real_ip(c, req);
 		const char *qmark = strchr(req->path, '?');
 		hw_js_kv jhdrs[HW_JS_MAX_HEADERS];
 		size_t jhc = 0;
@@ -2577,32 +2817,82 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		return;
 	}
 
-	const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
-	const char *req_path = req->path;
-	char stripped_path[4096];
-	if (subroot && route->pattern[0] && strcmp(route->pattern, "/") != 0) {
-		size_t plen = strlen(route->pattern);
-		if (strncmp(req->path, route->pattern, plen) == 0) {
-			const char *rest = req->path + plen;
-			int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
-			if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+	ac = c->w->sites ? hw_site_table_asset_cache(c->w->sites) : NULL;
+	const char *enc_pref = hw_site_enc_pref(accept_enc);
+	int can_open_cache = (site->mode != HW_SITE_NEXTJS && (!route || route->action == HW_ACTION_STATIC) && !range_hdr &&
+	                      cache_key_len == 0);
+	if (ac || can_open_cache) {
+		cache_key_len = hw_asset_normalize_key(site->name, req->path, enc_pref, cache_key, sizeof(cache_key));
+		if (cache_key_len > 0) {
+			cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
+			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
 		}
 	}
-	const char *cache_ov = route ? route->cache_control : NULL;
-	if (hw_site_resolve_file(site, subroot, req_path, accept_enc, cache_ov, &target) != 0) {
-		http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
-		return;
+	int open_cache_slot = -1;
+	const char *cached_lm_date = NULL;
+	if (cached) {
+		memset(&target, 0, sizeof(target));
+		target.status = 200;
+		target.fd = -1;
+		target.size = cached->len;
+		target.mtime = cached->mtime;
+		snprintf(target.etag, sizeof(target.etag), "%s", cached->etag);
+		target.content_type = cached->content_type;
+		target.content_encoding = cached->content_encoding[0] ? cached->content_encoding : NULL;
+		target.cache_control = cached->cache_control[0] ? cached->cache_control : NULL;
+		target.vary_encoding = 1;
+		cached_lm_date = cached->last_modified[0] ? cached->last_modified : NULL;
+	} else {
+		if (cache_key_len > 0 && (!route || route->action == HW_ACTION_STATIC) && !range_hdr) {
+			if (cache_now_ms == 0) cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
+			open_cache_slot = worker_open_file_find(c->w, cache_key, cache_now_ms);
+		}
+		if (open_cache_slot >= 0) {
+			const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
+			memset(&target, 0, sizeof(target));
+			target.status = 200;
+			target.fd = sf->fd;
+			target.size = sf->size;
+			target.mtime = sf->mtime;
+			snprintf(target.etag, sizeof(target.etag), "%s", sf->etag);
+			target.content_type = sf->content_type;
+			target.content_encoding = sf->content_encoding[0] ? sf->content_encoding : NULL;
+			target.cache_control = sf->cache_control[0] ? sf->cache_control : NULL;
+			target.vary_encoding = 1;
+			cached_lm_date = sf->lm_date[0] ? sf->lm_date : NULL;
+		} else {
+			const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target
+			                                                                                       : NULL;
+			const char *req_path = req->path;
+			char stripped_path[4096];
+			if (subroot && route->pattern[0] && strcmp(route->pattern, "/") != 0) {
+				size_t plen = route->pattern_len ? route->pattern_len : strlen(route->pattern);
+				if (strncmp(req->path, route->pattern, plen) == 0) {
+					const char *rest = req->path + plen;
+					int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
+					if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+				}
+			}
+			const char *cache_ov = route ? route->cache_control : NULL;
+			if (hw_site_resolve_file(site, subroot, req_path, accept_enc, cache_ov, &target) != 0) {
+				http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
+				return;
+			}
+		}
 	}
 serve_static_target:
-	if (target.fd < 0) {
+	if (!cached && target.fd < 0) {
 		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
 		return;
 	}
+	int need_norm = site->header_count > 0 || strstr(sec_hdrs, "Vary:") != NULL;
+	char lm_date_buf[40] = "";
 	char lm_hdr[64] = "";
-	if (target.mtime > 0) {
-		char lm_date[40];
-		if (hw_http_format_date(target.mtime, lm_date, sizeof(lm_date)) == 0) {
-			snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", lm_date);
+	if (cached_lm_date) {
+		snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", cached_lm_date);
+	} else if (target.mtime > 0) {
+		if (hw_http_format_date(target.mtime, lm_date_buf, sizeof(lm_date_buf)) == 0) {
+			snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", lm_date_buf);
 		}
 	}
 	const char *inm = hw_http_header_get(req, "If-None-Match");
@@ -2616,7 +2906,7 @@ serve_static_target:
 		}
 	}
 	if (not_modified) {
-		close(target.fd);
+		if (open_cache_slot < 0 && target.fd >= 0) close(target.fd);
 		char head[3072];
 		int n = snprintf(head, sizeof(head),
 		                 "HTTP/1.1 304 Not Modified\r\n"
@@ -2633,8 +2923,9 @@ serve_static_target:
 		size_t norm304_len = 0;
 		const void *out304 = head;
 		size_t out304_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
-		if (out304_len > 0 && hw_hdr_normalize_http1_head((const uint8_t *)head, out304_len, norm304, sizeof(norm304),
-		                                                  &norm304_len) == 0) {
+		if (need_norm && out304_len > 0 &&
+		    hw_hdr_normalize_http1_head((const uint8_t *)head, out304_len, norm304, sizeof(norm304), &norm304_len) ==
+		        0) {
 			out304 = norm304;
 			out304_len = norm304_len;
 		}
@@ -2643,9 +2934,9 @@ serve_static_target:
 			return;
 		}
 		c->state = CONN_HTTP_REPLY;
-		atomic_fetch_add(&c->w->server->http_replies, 1);
-		conn_apply_events(c);
+		HW_WSTAT_ADD(c->w->st.http_replies, 1);
 		conn_flush(c);
+		if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 		return;
 	}
 
@@ -2659,7 +2950,7 @@ serve_static_target:
 		uint64_t rstart = 0, rend = 0;
 		int rr = hw_parse_byte_range(range_hdr, target.size, &rstart, &rend);
 		if (rr < 0) {
-			close(target.fd);
+			if (open_cache_slot < 0 && target.fd >= 0) close(target.fd);
 			char extra[2560];
 			snprintf(extra, sizeof(extra), "Content-Range: bytes */%llu\r\n%s", (unsigned long long)target.size,
 			         sec_hdrs);
@@ -2673,6 +2964,43 @@ serve_static_target:
 			snprintf(crange_hdr, sizeof(crange_hdr), "Content-Range: bytes %llu-%llu/%llu\r\n",
 			         (unsigned long long)rstart, (unsigned long long)rend, (unsigned long long)target.size);
 		}
+	}
+
+	// Zero-copy pre-built wire response fast path for hot L0/L1 static hits.
+	if (cached && cached->wire_ka && !is_head && status == 200 && send_off == 0 && send_len == cached->len &&
+	    c->http_keepalive && hw_buf_avail(&c->wbuf) == 0 && hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
+		c->state = CONN_HTTP_REPLY;
+		HW_WSTAT_ADD(c->w->st.http_replies, 1);
+		size_t woff = 0, wlen = cached->wire_ka_len;
+		while (woff < wlen) {
+			ssize_t sn = c->tls
+			                 ? hw_tls_tcp_write(c->tls, cached->wire_ka + woff, wlen - woff)
+			                 : hw_sys_send(c->fd, cached->wire_ka + woff, wlen - woff, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+			if (sn > 0) {
+				c->tls_wpend_len = 0;
+				woff += (size_t)sn;
+				c->wrote = 1;
+				continue;
+			}
+			if (sn < 0 && errno == EINTR) continue;
+			if (sn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				if (hw_buf_append(&c->wbuf, cached->wire_ka + woff, wlen - woff) != 0) {
+					conn_close(c);
+					return;
+				}
+				if (c->tls && woff == 0) c->tls_wpend_len = wlen;
+				arm_write(c, 1);
+				conn_backpressure(c);
+				conn_apply_events(c);
+				return;
+			}
+			conn_close(c);
+			return;
+		}
+		hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
+		hw_buf_shrink(&c->pri, CONN_DEFER_MAX);
+		conn_http_reset(c, 0);
+		return;
 	}
 
 	char enc_hdr[64] = "";
@@ -2707,27 +3035,80 @@ serve_static_target:
 	size_t norm_len = 0;
 	const void *out_head = head;
 	size_t out_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
-	if (out_len > 0 &&
+	if (need_norm && out_len > 0 &&
 	    hw_hdr_normalize_http1_head((const uint8_t *)head, out_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
 		out_head = norm_head;
 		out_len = norm_len;
 	}
+
+	// Populate L1 asset cache (with prebuilt keep-alive wire buffer) on miss for small files (<= 256 KiB).
+	uint8_t *loaded_body = NULL;
+	if (!cached && !is_head && ac && cache_key_len > 0 && target.status == 200 && target.fd >= 0 &&
+	    target.size <= CONN_ASSET_CACHE_MAX) {
+		size_t flen = (size_t)target.size;
+		uint8_t *buf = flen > 0 ? malloc(flen) : NULL;
+		if (flen == 0 || buf != NULL) {
+			size_t got = 0;
+			while (got < flen) {
+				ssize_t nr = read(target.fd, buf + got, flen - got);
+				if (nr < 0 && errno == EINTR) continue;
+				if (nr <= 0) break;
+				got += (size_t)nr;
+			}
+			if (got == flen) {
+				close(target.fd);
+				target.fd = -1;
+				int wire_ok = (status == 200 && !range_hdr && c->http_keepalive && out_len > 0 &&
+				               strcmp(site->cors_origin, "reflect") != 0);
+				(void)hw_asset_cache_put_wire(ac, cache_key, buf, flen, target.etag, target.content_type,
+				                              target.content_encoding ? target.content_encoding : "",
+				                              target.cache_control ? target.cache_control : "public, max-age=0",
+				                              target.mtime, cache_now_ms, wire_ok ? (const uint8_t *)out_head : NULL,
+				                              wire_ok ? out_len : 0);
+				loaded_body = buf;
+			} else {
+				free(buf);
+				(void)lseek(target.fd, 0, SEEK_SET);
+			}
+		}
+	} else if (!cached && !is_head && open_cache_slot < 0 && target.status == 200 && target.fd >= 0 &&
+	           target.size > CONN_ASSET_CACHE_MAX && cache_key_len > 0 && !range_hdr &&
+	           (!route || route->action == HW_ACTION_STATIC) && site->mode != HW_SITE_NEXTJS) {
+		if (cache_now_ms == 0) cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
+		open_cache_slot = worker_open_file_put(c->w, cache_key, cache_key_len, &target, lm_date_buf, cache_now_ms);
+	}
+
 	if (out_len == 0 || hw_buf_append(&c->wbuf, out_head, out_len) != 0) {
-		close(target.fd);
+		if (open_cache_slot < 0 && target.fd >= 0) close(target.fd);
+		free(loaded_body);
 		conn_close(c);
 		return;
 	}
-	if (!is_head && send_len > 0) {
+	if (cached) {
+		if (!is_head && send_len > 0 && hw_buf_append(&c->wbuf, cached->data + send_off, (size_t)send_len) != 0) {
+			conn_close(c);
+			return;
+		}
+	} else if (loaded_body) {
+		if (!is_head && send_len > 0 && hw_buf_append(&c->wbuf, loaded_body + send_off, (size_t)send_len) != 0) {
+			free(loaded_body);
+			conn_close(c);
+			return;
+		}
+		free(loaded_body);
+	} else if (!is_head && send_len > 0) {
 		c->file_fd = target.fd;
 		c->file_off = send_off;
 		c->file_rem = send_len;
-	} else {
+		c->file_cache_slot = open_cache_slot;
+		if (open_cache_slot >= 0) c->w->open_files[open_cache_slot].in_use++;
+	} else if (open_cache_slot < 0 && target.fd >= 0) {
 		close(target.fd);
 	}
 	c->state = CONN_HTTP_REPLY;
-	atomic_fetch_add(&c->w->server->http_replies, 1);
-	conn_apply_events(c);
+	HW_WSTAT_ADD(c->w->st.http_replies, 1);
 	conn_flush(c);
+	if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 }
 
 static int http_process(hw_conn *c) {
@@ -2741,7 +3122,8 @@ static int http_process(hw_conn *c) {
 		c->head_scanned = avail;
 		return 0;
 	}
-	int r = hw_http_parse_request(hw_buf_head(&c->rbuf), end ? end : avail, &req);
+	int r = end > 0 ? hw_http_parse_request_head(hw_buf_head(&c->rbuf), end, &req)
+	                : hw_http_parse_request(hw_buf_head(&c->rbuf), avail, &req);
 	if (r < 0) { // HW_ERR_AGAIN cannot be: the head is whole, or too long to ever be
 		conn_head_done(c);
 		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "bad request\n");
@@ -2868,7 +3250,12 @@ static int http_process(hw_conn *c) {
 		} else if (!exact_override && c->w->wt && path_is(req.path, "/webtransport.json")) {
 			wt_json_reply(c);
 		} else if (srv->runtime_ctrl && strncmp(req.path, "/_hw/", 5) == 0) {
-			if (hw_addr_classify((const struct sockaddr *)&c->peer_addr) != HW_ADDR_LOOPBACK) {
+			int peer_loop = hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK;
+			int ip_loop = strcmp(c->ip, "127.0.0.1") == 0 || strcmp(c->ip, "::1") == 0;
+			int has_fwd = hw_http_header_get(&req, "X-Real-IP") != NULL ||
+			              hw_http_header_get(&req, "X-Forwarded-For") != NULL ||
+			              hw_http_header_get(&req, "CF-Connecting-IP") != NULL;
+			if (!peer_loop || !ip_loop || has_fwd) {
 				http_reply(c, 403, "Forbidden", "application/json", "{\"error\":\"loopback only\"}\n");
 			} else {
 				int st = 500;
@@ -3126,6 +3513,10 @@ static int http_process(hw_conn *c) {
 	c->ws_counted = 1;
 	atomic_fetch_add(&srv->ws_connections_total, 1);
 	atomic_fetch_add(&srv->ws_connections_active, 1);
+	c->wb_dom = (uint8_t)hw_wb_classify_host(c->w, req.host);
+	c->wb_counted = 1;
+	HW_WSTAT_ADD(c->w->st.wb_dom_sessions_opened[c->wb_dom], 1);
+	hw_wispbaby_record_client(c->ip, 0, 1);
 	// c->ip is no address only for a peer that is none (a Unix socket): it then has no key.
 	if (cfg->proxy_client_key) {
 		hw_warp_client_key(srv->client_key_secret, srv->client_key_secret_len, c->ip, c->client_key);
@@ -3598,7 +3989,7 @@ static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 	case HW_WISP_DATA: {
 		hw_stream *s = conn_find_stream(c, p.stream_id);
 		if (!s) return; // raced with our CLOSE
-		HW_WSTAT_ADD(c->w->bytes_in, p.payload_len);
+		conn_wb_add_in(c, p.payload_len);
 		conn_charge_bandwidth(c, p.payload_len);
 		c->pkt_avg = c->pkt_avg ? (c->pkt_avg * 7 + p.payload_len) / 8 : p.payload_len;
 		s->pkt_avg = s->pkt_avg ? (s->pkt_avg * 7 + p.payload_len) / 8 : p.payload_len;
@@ -3648,7 +4039,7 @@ static int ws_frames(hw_conn *c) {
 			c->pt_left -= n;
 			hw_stream *s = conn_find_stream(c, c->pt_stream);
 			if (s) { // otherwise it closed mid-frame and the rest is dropped, like a late packet
-				HW_WSTAT_ADD(c->w->bytes_in, n);
+				conn_wb_add_in(c, n);
 				conn_charge_bandwidth(c, n);
 				stream_on_data_part(s, p, n, c->pt_left == 0);
 				if (c->closing) return 0;
@@ -3885,7 +4276,8 @@ static void conn_read(hw_conn *c, unsigned events) {
 			return;
 		}
 		size_t room = hw_buf_room(&c->rbuf);
-		ssize_t n = hw_sys_recv(c->fd, hw_buf_tail(&c->rbuf), room, MSG_DONTWAIT);
+		ssize_t n = c->tls ? hw_tls_tcp_read(c->tls, hw_buf_tail(&c->rbuf), room)
+		                   : hw_sys_recv(c->fd, hw_buf_tail(&c->rbuf), room, MSG_DONTWAIT);
 		if (n == 0) {
 			conn_close(c);
 			return;
@@ -3904,10 +4296,15 @@ static void conn_read(hw_conn *c, unsigned events) {
 		c->heard = 1;
 		conn_process(c);
 		if (c->closing) return;
+		if (c->state == CONN_RPROXY) {
+			if ((size_t)n == room || (c->tls && hw_tls_tcp_has_pending(c->tls))) c->rproxy_rd_truncated = 1;
+			return;
+		}
 		if (c->move_to) {
 			conn_rehome(c);
 			return;
 		}
+		if (c->tls && hw_tls_tcp_has_pending(c->tls)) continue;
 		if (head && (size_t)n == room) continue; // more of the head, or frames behind it
 		if ((size_t)n == room) {
 			// The client is sending faster than one read takes: offer more room next time, so a
@@ -3938,16 +4335,40 @@ static void conn_read(hw_conn *c, unsigned events) {
 static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	hw_conn *c = ud;
 	if (c->closing) return;
-	if (events & HW_EV_WRITE) conn_flush(c);
+	if (c->state == CONN_RPROXY && c->rproxy) {
+		hw_rproxy_on_client_event(c->rproxy, events);
+		return;
+	}
+	int hs_just_done = 0;
+	if (c->tls && !hw_tls_tcp_is_handshake_done(c->tls)) {
+		int hs = hw_tls_tcp_handshake(c->tls);
+		if (hs < 0) {
+			conn_close(c);
+			return;
+		}
+		if (hs == 0) {
+			arm_write(c, hw_tls_tcp_want_write(c->tls));
+			return;
+		}
+		arm_write(c, 0);
+		hs_just_done = 1;
+	}
+	if ((events & HW_EV_WRITE) || (c->tls && (events & HW_EV_READ) && hw_tls_tcp_write_want_read(c->tls))) {
+		conn_flush(c);
+	}
 	if (c->closing) return;
-	if (!(events & (HW_EV_READ | HW_EV_HUP | HW_EV_ERROR))) return;
+	int tls_rww = c->tls && (events & HW_EV_WRITE) && hw_tls_tcp_read_want_write(c->tls);
+	if (!hs_just_done && !tls_rww && !(events & (HW_EV_READ | HW_EV_HUP | HW_EV_ERROR))) return;
 	if (!conn_reads_stopped(c)) {
 		conn_read(c, events);
-	} else if (events & (HW_EV_HUP | HW_EV_ERROR)) {
-		// The client's socket is dead while its reads are paused. Nothing can clear that
-		// level-triggered condition but closing, and there is no one left to relay for.
-		HW_DEBUG("conn", "%s: hung up while paused", c->peer);
-		conn_close(c);
+	} else {
+		if (events & HW_EV_READ) c->read_edge_missed = 1;
+		if (events & (HW_EV_HUP | HW_EV_ERROR)) {
+			// The client's socket is dead while its reads are paused. Nothing can clear that
+			// level-triggered condition but closing, and there is no one left to relay for.
+			HW_DEBUG("conn", "%s: hung up while paused", c->peer);
+			conn_close(c);
+		}
 	}
 }
 
@@ -3965,6 +4386,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->wt = s;
 	c->fd = -1;
 	c->file_fd = -1;
+	c->file_cache_slot = -1;
 	c->state = CONN_HTTP;
 	c->egress_src = conn_pick_egress_src(w->server);
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
@@ -3976,6 +4398,7 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	hw_map_init(&c->streams);
 	hw_smap_init(&c->sigdets);
 	memcpy(&c->peer_addr, peer, peer->sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6));
+	c->is_cf = hw_cf_is_cloudflare_ip((const struct sockaddr *)&c->peer_addr) ? 1 : 0;
 	hw_addr_str(peer, c->peer, sizeof(c->peer));
 	// The UDP peer is the client: there is no proxy in front of this listener, and no header of
 	// the CONNECT is ever taken for an address.

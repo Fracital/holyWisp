@@ -6,6 +6,7 @@
 #include "upstream.h"
 
 #include "holywisp/hw.h"
+#include "holywisp/loop.h"
 
 #include <ctype.h>
 #include <netdb.h>
@@ -304,6 +305,10 @@ static hw_upstream_backend *pick_from_tier(hw_upstream_pool *pool, const char *c
 
 hw_upstream_backend *hw_upstream_pick(hw_upstream_pool *pool, const char *client_ip) {
 	if (!pool || pool->backend_count <= 0) return NULL;
+	if (pool->backend_count == 1) {
+		hw_upstream_backend *b = &pool->backends[0];
+		if (!b->backup && atomic_load_explicit(&b->healthy, memory_order_relaxed)) return b;
+	}
 	uint64_t now = hw_now_ms();
 	hw_upstream_backend *b = pick_from_tier(pool, client_ip, 0, now);
 	if (b) return b;
@@ -335,12 +340,34 @@ static void ka_remove_at(hw_up_keepalive_pool *kp, int idx) {
 	kp->count--;
 }
 
+static void ka_close_fd(hw_up_keepalive_pool *kp, int fd) {
+	if (fd < 0) return;
+	if (kp && kp->loop) hw_loop_forget_fd(kp->loop, fd);
+	close(fd);
+}
+
+static void ka_idle_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
+	hw_up_keepalive_pool *kp = ud;
+	if (!(events & (HW_EV_READ | HW_EV_HUP | HW_EV_RDHUP | HW_EV_ERROR))) return;
+	hw_loop_forget_fd(loop, fd);
+	close(fd);
+	if (!kp) return;
+	for (int i = 0; i < kp->count; i++) {
+		if (kp->slots[i].fd == fd) {
+			ka_remove_at(kp, i);
+			break;
+		}
+	}
+}
+
 static void ka_evict_expired(hw_up_keepalive_pool *kp, uint64_t now) {
-	if (kp->idle_ttl_ms == 0) return;
+	if (kp->idle_ttl_ms == 0 || kp->count == 0) return;
+	// slots[] is append-ordered oldest-first: skip full scan when the oldest slot is still fresh.
+	if (now >= kp->slots[0].idle_since_ms && (now - kp->slots[0].idle_since_ms) < kp->idle_ttl_ms) return;
 	int dst = 0;
 	for (int i = 0; i < kp->count; i++) {
 		if (now >= kp->slots[i].idle_since_ms && (now - kp->slots[i].idle_since_ms) >= kp->idle_ttl_ms) {
-			close(kp->slots[i].fd);
+			ka_close_fd(kp, kp->slots[i].fd);
 		} else {
 			if (dst != i) kp->slots[dst] = kp->slots[i];
 			dst++;
@@ -369,9 +396,13 @@ void hw_up_keepalive_init(hw_up_keepalive_pool *kp, int max_idle, uint64_t idle_
 	kp->idle_ttl_ms = idle_ttl_ms > 0 ? idle_ttl_ms : 60000ULL;
 }
 
+void hw_up_keepalive_set_loop(hw_up_keepalive_pool *kp, hw_loop *loop) {
+	if (kp) kp->loop = loop;
+}
+
 int hw_up_keepalive_get(hw_up_keepalive_pool *kp, const struct sockaddr *addr, socklen_t addr_len) {
 	if (!kp || !addr || addr_len == 0) return -1;
-	uint64_t now = hw_now_ms();
+	uint64_t now = kp->loop ? (hw_loop_now_us(kp->loop) / 1000) : hw_now_ms();
 	ka_evict_expired(kp, now);
 
 	// LIFO: most recently parked socket is warmest.
@@ -380,9 +411,11 @@ int hw_up_keepalive_get(hw_up_keepalive_pool *kp, const struct sockaddr *addr, s
 			continue;
 		}
 		int fd = kp->slots[i].fd;
+		uint64_t idle_since = kp->slots[i].idle_since_ms;
 		ka_remove_at(kp, i);
-		if (fd_is_idle_alive(fd)) return fd;
-		close(fd);
+		// Skip poll() liveness probe for sockets parked < 100 ms (and ka_idle_cb watches parked fds on loop).
+		if ((now >= idle_since && (now - idle_since) < 100ULL) || fd_is_idle_alive(fd)) return fd;
+		ka_close_fd(kp, fd);
 	}
 	return -1;
 }
@@ -390,16 +423,17 @@ int hw_up_keepalive_get(hw_up_keepalive_pool *kp, const struct sockaddr *addr, s
 int hw_up_keepalive_put(hw_up_keepalive_pool *kp, int fd, const struct sockaddr *addr, socklen_t addr_len) {
 	if (fd < 0) return -1;
 	if (!kp || !addr || addr_len == 0 || addr_len > (socklen_t)sizeof(kp->slots[0].addr) || kp->max_idle <= 0) {
-		close(fd);
+		ka_close_fd(kp, fd);
 		return -1;
 	}
-	uint64_t now = hw_now_ms();
+	uint64_t now = kp->loop ? (hw_loop_now_us(kp->loop) / 1000) : hw_now_ms();
 	ka_evict_expired(kp, now);
 
 	if (kp->count >= kp->max_idle) {
-		close(kp->slots[0].fd);
+		ka_close_fd(kp, kp->slots[0].fd);
 		ka_remove_at(kp, 0);
 	}
+	if (kp->loop) hw_loop_rebind_fd(kp->loop, fd, ka_idle_cb, kp);
 	hw_up_ka_slot *s = &kp->slots[kp->count++];
 	s->fd = fd;
 	memset(&s->addr, 0, sizeof(s->addr));
@@ -411,7 +445,7 @@ int hw_up_keepalive_put(hw_up_keepalive_pool *kp, int fd, const struct sockaddr 
 
 void hw_up_keepalive_drain(hw_up_keepalive_pool *kp) {
 	if (!kp) return;
-	for (int i = 0; i < kp->count; i++) close(kp->slots[i].fd);
+	for (int i = 0; i < kp->count; i++) ka_close_fd(kp, kp->slots[i].fd);
 	kp->count = 0;
 }
 
@@ -436,16 +470,33 @@ static int str_safe_token(const char *s) {
 }
 
 static int is_spoofable_or_hop_header(const char *name) {
-	static const char *const drop[] = {
-	    "X-Real-IP", "X-Forwarded-For",  "X-Forwarded-Proto",  "X-Forwarded-Host",
-	    "Forwarded", "Connection",       "Keep-Alive",         "Proxy-Connection",
-	    "TE",        "Trailer",          "Proxy-Authenticate", "Proxy-Authorization",
-	    "Upgrade",   "CF-Connecting-IP", "True-Client-IP",     "X-BYOD-Token",
-	};
-	for (size_t i = 0; i < HW_ARRAY_LEN(drop); i++) {
-		if (strcasecmp(name, drop[i]) == 0) return 1;
+	switch ((unsigned char)name[0] | 0x20) {
+	case 'c':
+		return strcasecmp(name, "Connection") == 0 || strcasecmp(name, "CF-Connecting-IP") == 0;
+	case 'f':
+		return strcasecmp(name, "Forwarded") == 0;
+	case 'k':
+		return strcasecmp(name, "Keep-Alive") == 0;
+	case 'p':
+		return strcasecmp(name, "Proxy-Connection") == 0 || strcasecmp(name, "Proxy-Authenticate") == 0 ||
+		       strcasecmp(name, "Proxy-Authorization") == 0;
+	case 't':
+		return strcasecmp(name, "TE") == 0 || strcasecmp(name, "Trailer") == 0 ||
+		       strcasecmp(name, "True-Client-IP") == 0;
+	case 'u':
+		return strcasecmp(name, "Upgrade") == 0;
+	case 'x':
+		return strcasecmp(name, "X-Real-IP") == 0 || strcasecmp(name, "X-Forwarded-For") == 0 ||
+		       strcasecmp(name, "X-Forwarded-Proto") == 0 || strcasecmp(name, "X-Forwarded-Host") == 0 ||
+		       strcasecmp(name, "X-BYOD-Token") == 0;
+	default:
+		return 0;
 	}
-	return 0;
+}
+
+static int is_protected_end_to_end(const char *name) {
+	return strcasecmp(name, "Content-Length") == 0 || strcasecmp(name, "Transfer-Encoding") == 0 ||
+	       strcasecmp(name, "Host") == 0;
 }
 
 // Check whether `name` is nominated as a hop-by-hop header in any Connection header of `req` (RFC 9110 Section 7.6.1).
@@ -605,11 +656,22 @@ size_t hw_upstream_format_request(const hw_http_request *req, const char *upstre
 		return 0;
 	}
 
+	int need_conn_scan = 0;
+	for (int i = 0; i < req->header_count; i++) {
+		if (strcasecmp(req->headers[i].name, "Connection") == 0) {
+			const char *cv = req->headers[i].value;
+			if (strcasecmp(cv, "keep-alive") != 0 && strcasecmp(cv, "close") != 0) {
+				need_conn_scan = 1;
+				break;
+			}
+		}
+	}
+
 	int saw_host = 0;
 	for (int i = 0; i < req->header_count; i++) {
 		const hw_http_header *h = &req->headers[i];
 		if (is_spoofable_or_hop_header(h->name)) continue;
-		if (is_connection_nominated(req, h->name)) continue;
+		if (need_conn_scan && !is_protected_end_to_end(h->name) && is_connection_nominated(req, h->name)) continue;
 		if (has_override(set_headers, set_header_count, h->name)) continue;
 		if (strcasecmp(h->name, "Host") == 0) saw_host = 1;
 		if (buf_append_hdr(out, cap, &pos, h->name, h->value) != 0) return 0;

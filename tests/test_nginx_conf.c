@@ -528,8 +528,10 @@ static void test_keepalive_fd_pool(void) {
 	close(got);
 	close(pair2[1]);
 
-	// Closing peer end of pair1 makes pair1[0] readable (EOF), so get must discard it and return -1
+	// Closing peer end of pair1 makes pair1[0] readable (EOF). Backdate idle_since_ms past the
+	// 100 ms fast-path window so get runs poll() and discards the dead socket.
 	close(pair1[1]);
+	kp.slots[0].idle_since_ms -= 200;
 	got = hw_up_keepalive_get(&kp, (const struct sockaddr *)&sa, sizeof(sa));
 	CHECK_EQ(got, -1);
 
@@ -807,6 +809,125 @@ static void test_oneline_site_and_framework_autodetect(void) {
 	rmdir(tmp);
 }
 
+static void test_abstract_conf_topology_and_git_autobake_parse(void) {
+	char err[512] = {0};
+	hw_nginx_config *cfg = hw_nginx_config_load_file("deploy/etc/holywisp/sites-available/abstract.conf", err,
+	                                                 sizeof(err));
+	CHECK(cfg != NULL, "abstract.conf parsed cleanly: %s", err);
+	CHECK_EQ(cfg->server_count, 1);
+	CHECK(cfg->sites != NULL && cfg->sites->count == 1, "abstract site compiled");
+
+	// All 4 canonical + wildcard server_name entries resolve to Abstract.
+	const hw_nginx_server *srv = hw_nginx_match_server(cfg, "abstracteducation.loan", 443);
+	CHECK(srv != NULL, "abstracteducation.loan matched");
+	CHECK(hw_nginx_match_server(cfg, "sub.abstracteducation.loan", 443) == srv, "*.abstracteducation.loan matched");
+	CHECK(hw_nginx_match_server(cfg, "abstract.fracit.al", 443) == srv, "abstract.fracit.al matched");
+	CHECK(hw_nginx_match_server(cfg, "play.abstract.fracit.al", 443) == srv, "*.abstract.fracit.al matched");
+
+	const hw_site *site = hw_site_match_host(cfg->sites, "abstracteducation.loan");
+	CHECK(site != NULL, "hw_site_match_host abstracteducation.loan");
+	CHECK(hw_site_match_host(cfg->sites, "abstract.fracit.al") == site, "hw_site_match_host abstract.fracit.al");
+
+	// Global COEP must NOT be forced on / (would break Rev.IQ ads and cross-origin game iframes).
+	CHECK_EQ(srv->coop_coep, 0);
+	CHECK_STR(site->coep, "");
+	CHECK_STR(site->coop, "");
+
+	// Scramjet SW static files under /api/ must resolve to static site root, NOT abstract_api proxy.
+	static const char *const sw_files[] = {"/api/worker.js", "/api/handler.js", "/api/inject.js"};
+	for (size_t i = 0; i < sizeof(sw_files) / sizeof(sw_files[0]); i++) {
+		const hw_site_route *rt_sw = hw_site_match_route(site, sw_files[i]);
+		CHECK(rt_sw != NULL, "matched route for %s", sw_files[i]);
+		CHECK_EQ(rt_sw->match, HW_ROUTE_EXACT);
+		CHECK_EQ(rt_sw->action, HW_ACTION_STATIC);
+		CHECK_STR(rt_sw->target, "");
+
+		const hw_nginx_location *loc_sw = hw_nginx_match_location(srv, sw_files[i]);
+		CHECK(loc_sw != NULL && loc_sw->match == HW_LOC_EXACT && loc_sw->proxy_pass[0] == '\0',
+		      "nginx location %s is exact static", sw_files[i]);
+	}
+
+	// Dynamic companion API routes under /api/ still route to abstract_api.
+	const hw_site_route *rt_ping = hw_site_match_route(site, "/api/ping");
+	CHECK(rt_ping != NULL && rt_ping->action == HW_ACTION_PROXY, "/api/ping proxies");
+	CHECK_STR(rt_ping->target, "abstract_api");
+
+	const hw_site_route *rt_rooms = hw_site_match_route(site, "/api/chat/rooms");
+	CHECK(rt_rooms != NULL && rt_rooms->action == HW_ACTION_PROXY, "/api/chat/rooms proxies");
+	CHECK_STR(rt_rooms->target, "abstract_api");
+
+	// Per-city Mullvad SOCKS5 Wisp & stream routes proxy to abstract_api with WebSocket upgrade headers.
+	const hw_site_route *rt_mwisp = hw_site_match_route(site, "/mwisp/us-nyc");
+	CHECK(rt_mwisp != NULL && rt_mwisp->action == HW_ACTION_PROXY, "/mwisp/ proxies");
+	CHECK_STR(rt_mwisp->target, "abstract_api");
+
+	const hw_site_route *rt_stream = hw_site_match_route(site, "/api/stream/se-mma");
+	CHECK(rt_stream != NULL && rt_stream->action == HW_ACTION_PROXY, "/api/stream/ proxies");
+	CHECK_STR(rt_stream->target, "abstract_api");
+
+	// All 3 native Wisp endpoints (/wisp/, /api/ws/, /fairs/) are mounted as HW_ACTION_WISP.
+	CHECK_EQ(srv->wisp_count, 3);
+	static const char *const wisp_paths[] = {"/wisp/", "/api/ws/", "/fairs/"};
+	for (size_t i = 0; i < sizeof(wisp_paths) / sizeof(wisp_paths[0]); i++) {
+		const hw_site_route *rt_w = hw_site_match_route(site, wisp_paths[i]);
+		CHECK(rt_w != NULL && rt_w->action == HW_ACTION_WISP, "wisp route mounted at %s", wisp_paths[i]);
+		const hw_nginx_location *loc_w = hw_nginx_match_location(srv, wisp_paths[i]);
+		CHECK(loc_w != NULL && loc_w->is_wisp == 1, "nginx wisp location at %s", wisp_paths[i]);
+	}
+
+	// /blox/ sets Document-Isolation-Policy: isolate-and-require-corp without global COEP.
+	const hw_nginx_location *loc_blox = hw_nginx_match_location(srv, "/blox/blox.html");
+	CHECK(loc_blox != NULL && loc_blox->match == HW_LOC_PREFIX_STOP, "/blox/ ^~ location matched");
+	int found_dip = 0;
+	for (int i = 0; i < loc_blox->add_header_count; i++) {
+		if (strcasecmp(loc_blox->add_headers[i].name, "Document-Isolation-Policy") == 0 &&
+		    strcmp(loc_blox->add_headers[i].value, "isolate-and-require-corp") == 0) {
+			found_dip = 1;
+		}
+	}
+	CHECK_EQ(found_dip, 1);
+
+	const hw_site_route *rt_blox = hw_site_match_route(site, "/blox/blox.html");
+	CHECK(rt_blox != NULL && rt_blox->action == HW_ACTION_STATIC, "/blox/blox.html served statically");
+
+	hw_nginx_config_free(cfg);
+
+	// Also verify 1-line and block `site <git-url> ... auto_bake=on build="..." env_file="..."` parsing.
+	const char *git_conf = "http {\n"
+	                       "  server {\n"
+	                       "    listen 443;\n"
+	                       "    server_name abstract-one.test;\n"
+	                       "    site git@github.com:abstractsvg/abstract.git branch=main interval=45s auto_bake=on "
+	                       "build=\"npm run build\" env_file=\"/etc/holywisp/abstract.env\";\n"
+	                       "  }\n"
+	                       "  server {\n"
+	                       "    listen 443;\n"
+	                       "    server_name abstract-block.test;\n"
+	                       "    site https://github.com/abstractsvg/abstract branch=main {\n"
+	                       "      preset vite-spa;\n"
+	                       "      auto_bake on;\n"
+	                       "      build \"npm run build\";\n"
+	                       "    }\n"
+	                       "  }\n"
+	                       "}\n";
+	err[0] = '\0';
+	hw_nginx_config *gcfg = hw_nginx_config_parse_str(git_conf, "git_autobake.conf", NULL, err, sizeof(err));
+	CHECK(gcfg != NULL, "git_autobake.conf parsed: %s", err);
+	const hw_site *gs1 = hw_site_match_host(gcfg->sites, "abstract-one.test");
+	CHECK(gs1 != NULL && gs1->git_sync != NULL, "1-line git auto_bake site compiled");
+	CHECK_STR(gs1->git_sync_url, "git@github.com:abstractsvg/abstract.git");
+	CHECK_STR(gs1->git_sync_branch, "main");
+	CHECK_EQ(gs1->git_sync_poll_s, 45u);
+	CHECK(strstr(gs1->root, "abstractsvg-abstract/current") != NULL, "auto_bake root points to .../current: %s",
+	      gs1->root);
+
+	const hw_site *gs2 = hw_site_match_host(gcfg->sites, "abstract-block.test");
+	CHECK(gs2 != NULL && gs2->git_sync != NULL && gs2->mode == HW_SITE_SPA, "block git auto_bake site compiled");
+	CHECK(strstr(gs2->root, "abstractsvg-abstract/current") != NULL, "block auto_bake root points to .../current: %s",
+	      gs2->root);
+	hw_nginx_config_free(gcfg);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -819,5 +940,6 @@ int main(void) {
 	RUN(test_krunk_7_vhosts_and_edge_headers);
 	RUN(test_reviq_directive_and_ads_txt_route);
 	RUN(test_oneline_site_and_framework_autodetect);
+	RUN(test_abstract_conf_topology_and_git_autobake_parse);
 	return 0;
 }

@@ -47,19 +47,111 @@ const char *vault_req_hdr(const hw_app_http_req *req, const char *name) {
 	return NULL;
 }
 
+static size_t strip_default_port_len(const char *proto, const char *host, size_t hlen) {
+	while (hlen > 0 && (host[hlen - 1] == '/' || isspace((unsigned char)host[hlen - 1]))) hlen--;
+	if (hlen == 0 || !proto) return hlen;
+
+	size_t host_part_len = hlen;
+	const char *port = NULL;
+	size_t port_len = 0;
+
+	if (host[0] == '[') {
+		const char *rb = memchr(host, ']', hlen);
+		if (rb) {
+			size_t rb_idx = (size_t)(rb - host);
+			if (rb_idx + 1 < hlen && host[rb_idx + 1] == ':') {
+				host_part_len = rb_idx + 1;
+				port = host + rb_idx + 2;
+				port_len = hlen - (rb_idx + 2);
+			}
+		}
+	} else {
+		const char *first_colon = memchr(host, ':', hlen);
+		if (first_colon) {
+			size_t c_idx = (size_t)(first_colon - host);
+			if (memchr(first_colon + 1, ':', hlen - (c_idx + 1)) == NULL) {
+				host_part_len = c_idx;
+				port = first_colon + 1;
+				port_len = hlen - (c_idx + 1);
+			}
+		}
+	}
+
+	if (port && port_len > 0) {
+		if (strcasecmp(proto, "https") == 0 && port_len == 3 && memcmp(port, "443", 3) == 0) {
+			return host_part_len;
+		}
+		if (strcasecmp(proto, "http") == 0 && port_len == 2 && memcmp(port, "80", 2) == 0) {
+			return host_part_len;
+		}
+	}
+	return hlen;
+}
+
+void vault_normalize_origin_token(const char *in, size_t in_len, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	if (!in || in_len == 0) return;
+
+	size_t s = 0;
+	while (s < in_len && isspace((unsigned char)in[s])) s++;
+	size_t e = in_len;
+	while (e > s && isspace((unsigned char)in[e - 1])) e--;
+	if (e <= s) return;
+
+	const char *tok = in + s;
+	size_t tlen = e - s;
+
+	if (tlen >= 21 && strncasecmp(tok, "android:apk-key-hash:", 21) == 0) {
+		static const char pfx[] = "android:apk-key-hash:";
+		if (out_cap <= sizeof(pfx)) return;
+		memcpy(out, pfx, sizeof(pfx) - 1);
+		size_t o = sizeof(pfx) - 1;
+		for (size_t i = 21; i < tlen && o + 1 < out_cap; i++) {
+			char c = tok[i];
+			if (isspace((unsigned char)c)) continue;
+			if (c == '+') {
+				c = '-';
+			} else if (c == '/') {
+				c = '_';
+			}
+			out[o++] = c;
+		}
+		while (o > sizeof(pfx) - 1 && out[o - 1] == '=') o--;
+		if (o == sizeof(pfx) - 1) {
+			out[0] = '\0';
+			return;
+		}
+		out[o] = '\0';
+		return;
+	}
+
+	while (tlen > 0 && tok[tlen - 1] == '/') tlen--;
+	if (tlen > 8 && strncasecmp(tok, "https://", 8) == 0) {
+		size_t hlen = strip_default_port_len("https", tok + 8, tlen - 8);
+		snprintf(out, out_cap, "https://%.*s", (int)hlen, tok + 8);
+		return;
+	}
+	if (tlen > 7 && strncasecmp(tok, "http://", 7) == 0) {
+		size_t hlen = strip_default_port_len("http", tok + 7, tlen - 7);
+		snprintf(out, out_cap, "http://%.*s", (int)hlen, tok + 7);
+		return;
+	}
+	if (tlen >= out_cap) tlen = out_cap - 1;
+	memcpy(out, tok, tlen);
+	out[tlen] = '\0';
+}
+
 void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char out[256]) {
 	if (!out) return;
 	if (st && st->domain_origin[0]) {
-		size_t n = strlen(st->domain_origin);
-		while (n > 0 && st->domain_origin[n - 1] == '/') n--;
-		if (n >= 256) n = 255;
-		memcpy(out, st->domain_origin, n);
-		out[n] = '\0';
+		vault_normalize_origin_token(st->domain_origin, strlen(st->domain_origin), out, 256);
 		return;
 	}
 	const char *host = vault_req_hdr(req, "Host");
 	if ((!host || !*host) && req && req->host && req->host[0]) host = req->host;
 	if (!host || !*host) host = "localhost";
+	while (*host && isspace((unsigned char)*host)) host++;
 
 	const char *hdr_proto = vault_req_hdr(req, "X-Forwarded-Proto");
 	const char *proto = NULL;
@@ -73,7 +165,9 @@ void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char ou
 	} else {
 		proto = "https";
 	}
-	snprintf(out, 256, "%s://%.240s", proto, host);
+	size_t hlen = strip_default_port_len(proto, host, strlen(host));
+	if (hlen > 240) hlen = 240;
+	snprintf(out, 256, "%s://%.*s", proto, (int)hlen, host);
 }
 
 int vault_resp_json(hw_app_http_resp *resp, int status, const char *json, size_t len) {
@@ -404,7 +498,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
                          const char *entity_id) {
 	if (!st || !org_uuid || !*org_uuid || !st->db) return;
 
-	char (*members)[64] = NULL;
+	char(*members)[64] = NULL;
 	size_t n_members = 0;
 	size_t cap_members = 0;
 
@@ -419,7 +513,7 @@ void vault_ws_notify_org(vault_state *st, const char *org_uuid, const char *devi
 				if (n_members == cap_members) {
 					size_t new_cap = cap_members ? cap_members * 2 : 64;
 					if (new_cap < cap_members || new_cap > SIZE_MAX / sizeof(*members)) break;
-					char (*grown)[64] = realloc(members, new_cap * sizeof(*members));
+					char(*grown)[64] = realloc(members, new_cap * sizeof(*members));
 					if (!grown) break;
 					members = grown;
 					cap_members = new_cap;
@@ -557,6 +651,134 @@ static int env_falsy(const char *val) {
 	return strcmp(val, "0") == 0 || strcasecmp(val, "false") == 0 || strcasecmp(val, "no") == 0;
 }
 
+static void append_csv_unique(char *dst, size_t dst_cap, const char *item) {
+	if (!dst || dst_cap == 0 || !item || !item[0]) return;
+	size_t ilen = strlen(item);
+	const char *p = dst;
+	while (*p) {
+		const char *comma = strchr(p, ',');
+		size_t elen = comma ? (size_t)(comma - p) : strlen(p);
+		if (elen == ilen && memcmp(p, item, ilen) == 0) return;
+		if (!comma) break;
+		p = comma + 1;
+	}
+	size_t cur = strlen(dst);
+	size_t need = cur + (cur > 0 ? 1 : 0) + ilen + 1;
+	if (need > dst_cap) return;
+	if (cur > 0) dst[cur++] = ',';
+	memcpy(dst + cur, item, ilen + 1);
+}
+
+static void vault_add_extra_origins_csv(vault_state *st, const char *csv) {
+	if (!st || !csv || !csv[0]) return;
+	const char *p = csv;
+	while (*p) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		char norm[256];
+		vault_normalize_origin_token(p, len, norm, sizeof(norm));
+		if (norm[0]) {
+			append_csv_unique(st->extra_origins, sizeof(st->extra_origins), norm);
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+}
+
+static int valid_android_pkg_name(const char *pkg, size_t len) {
+	if (!pkg || len < 3 || len >= 128) return 0;
+	if (!isalpha((unsigned char)pkg[0])) return 0;
+	int has_dot = 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)pkg[i];
+		if (c == '.') {
+			if (i == 0 || i + 1 == len || pkg[i - 1] == '.') return 0;
+			has_dot = 1;
+		} else if (!isalnum(c) && c != '_') {
+			return 0;
+		}
+	}
+	return has_dot;
+}
+
+static void vault_add_apk_sha256_item(vault_state *st, const char *raw, size_t raw_len) {
+	if (!st || !raw || raw_len == 0) return;
+	size_t s = 0;
+	while (s < raw_len && isspace((unsigned char)raw[s])) s++;
+	size_t e = raw_len;
+	while (e > s && isspace((unsigned char)raw[e - 1])) e--;
+	if (e <= s) return;
+
+	const char *item = raw + s;
+	size_t len = e - s;
+
+	char pkg[128];
+	const char *fp_str = item;
+	size_t fp_len = len;
+
+	const char *colon = memchr(item, ':', len);
+	if (colon) {
+		size_t cpos = (size_t)(colon - item);
+		if (cpos != 2 || hex_val(item[0]) < 0 || hex_val(item[1]) < 0) {
+			if (!valid_android_pkg_name(item, cpos)) return;
+			memcpy(pkg, item, cpos);
+			pkg[cpos] = '\0';
+			fp_str = colon + 1;
+			fp_len = len - (cpos + 1);
+		} else {
+			snprintf(pkg, sizeof(pkg), "com.x8bit.bitwarden");
+		}
+	} else {
+		snprintf(pkg, sizeof(pkg), "com.x8bit.bitwarden");
+	}
+
+	uint8_t digest[32];
+	size_t fi = 0;
+	for (size_t b = 0; b < 32; b++) {
+		if (b > 0 && fi < fp_len && (fp_str[fi] == ':' || fp_str[fi] == '-')) fi++;
+		if (fi + 2 > fp_len) return;
+		int hi = hex_val(fp_str[fi]);
+		int lo = hex_val(fp_str[fi + 1]);
+		if (hi < 0 || lo < 0) return;
+		digest[b] = (uint8_t)((hi << 4) | lo);
+		fi += 2;
+	}
+	if (fi != fp_len) return;
+
+	static const char uhex[] = "0123456789ABCDEF";
+	char fp_upper[96];
+	size_t o = 0;
+	for (size_t b = 0; b < 32; b++) {
+		if (b > 0) fp_upper[o++] = ':';
+		fp_upper[o++] = uhex[(digest[b] >> 4) & 0x0fu];
+		fp_upper[o++] = uhex[digest[b] & 0x0fu];
+	}
+	fp_upper[o] = '\0';
+
+	char b64[64];
+	if (vault_b64url_encode(digest, sizeof(digest), b64, sizeof(b64)) == 0) return;
+
+	char apk_origin[128];
+	snprintf(apk_origin, sizeof(apk_origin), "android:apk-key-hash:%s", b64);
+	append_csv_unique(st->extra_origins, sizeof(st->extra_origins), apk_origin);
+
+	char al_entry[256];
+	snprintf(al_entry, sizeof(al_entry), "%s|%s", pkg, fp_upper);
+	append_csv_unique(st->android_assetlinks_extra, sizeof(st->android_assetlinks_extra), al_entry);
+}
+
+static void vault_add_apk_sha256_csv(vault_state *st, const char *csv) {
+	if (!st || !csv || !csv[0]) return;
+	const char *p = csv;
+	while (*p) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		vault_add_apk_sha256_item(st, p, len);
+		if (!comma) break;
+		p = comma + 1;
+	}
+}
+
 static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	vault_state *st = calloc(1, sizeof(*st));
 	if (!st) {
@@ -578,6 +800,10 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	}
 	st->started_sec = (int64_t)time(NULL);
 
+	vault_add_extra_origins_csv(st, getenv("PASSKEY_LOGIN_EXTRA_ORIGINS"));
+	vault_add_extra_origins_csv(st, getenv("VAULT_EXTRA_ORIGINS"));
+	vault_add_apk_sha256_csv(st, getenv("VAULT_ANDROID_APK_SHA256"));
+
 	const char *dir = NULL;
 	char dir_buf[512] = {0};
 	int reg_override = -1;  // -1 = inherit env (legacy) or allow (multi-tenant), 0 = allow_register, 1 = no_register
@@ -585,7 +811,7 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	int has_arg = (host && host->arg && host->arg[0] != '\0');
 
 	if (has_arg) {
-		char arg_copy[1024];
+		char arg_copy[2048];
 		snprintf(arg_copy, sizeof(arg_copy), "%s", host->arg);
 		char *saveptr = NULL;
 		for (char *tok = strtok_r(arg_copy, " \t", &saveptr); tok; tok = strtok_r(NULL, " \t", &saveptr)) {
@@ -601,12 +827,12 @@ static void *vault_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 				snprintf(st->account_namespace, sizeof(st->account_namespace), "%s", tok + 10);
 			} else if (strncmp(tok, "cors_origins=", 13) == 0) {
 				snprintf(st->cors_origins, sizeof(st->cors_origins), "%s", tok + 13);
+			} else if (strncmp(tok, "extra_origins=", 14) == 0) {
+				vault_add_extra_origins_csv(st, tok + 14);
+			} else if (strncmp(tok, "apk_sha256=", 11) == 0) {
+				vault_add_apk_sha256_csv(st, tok + 11);
 			} else if (strncmp(tok, "domain=", 7) == 0) {
-				size_t n = strlen(tok + 7);
-				while (n > 0 && tok[7 + n - 1] == '/') n--;
-				if (n >= sizeof(st->domain_origin)) n = sizeof(st->domain_origin) - 1;
-				memcpy(st->domain_origin, tok + 7, n);
-				st->domain_origin[n] = '\0';
+				vault_normalize_origin_token(tok + 7, strlen(tok + 7), st->domain_origin, sizeof(st->domain_origin));
 			} else if (!dir_buf[0]) {
 				snprintf(dir_buf, sizeof(dir_buf), "%s", tok);
 				dir = dir_buf;
@@ -1897,9 +2123,152 @@ int hw_vault_invite_cli(int argc, char **argv) {
 	return 0;
 }
 
+static int vault_handle_assetlinks(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+		return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+	}
+	static const char k_base[] =
+	    "[{\"relation\":[\"delegate_permission/common.handle_all_urls\","
+	    "\"delegate_permission/common.get_login_creds\"],"
+	    "\"target\":{\"namespace\":\"android_app\",\"package_name\":\"com.x8bit.bitwarden\","
+	    "\"sha256_cert_fingerprints\":["
+	    "\"24:E0:6C:04:C2:08:04:8F:19:F1:C9:93:B4:DD:A4:43:0E:A8:B0:6D:B8:37:5E:A0:E3:7B:83:46:96:B9:AC:3A\","
+	    "\"DE:6E:C9:14:31:55:79:95:29:7B:F3:E6:5B:C8:03:49:BC:60:3A:04:70:81:60:61:8C:86:BC:99:94:17:1C:90\""
+	    "]}},"
+	    "{\"relation\":[\"delegate_permission/common.handle_all_urls\","
+	    "\"delegate_permission/common.get_login_creds\"],"
+	    "\"target\":{\"namespace\":\"android_app\",\"package_name\":\"com.x8bit.bitwarden.beta\","
+	    "\"sha256_cert_fingerprints\":["
+	    "\"24:E0:6C:04:C2:08:04:8F:19:F1:C9:93:B4:DD:A4:43:0E:A8:B0:6D:B8:37:5E:A0:E3:7B:83:46:96:B9:AC:3A\""
+	    "]}},"
+	    "{\"relation\":[\"delegate_permission/common.handle_all_urls\","
+	    "\"delegate_permission/common.get_login_creds\"],"
+	    "\"target\":{\"namespace\":\"android_app\",\"package_name\":\"com.x8bit.bitwarden.dev\","
+	    "\"sha256_cert_fingerprints\":["
+	    "\"24:E0:6C:04:C2:08:04:8F:19:F1:C9:93:B4:DD:A4:43:0E:A8:B0:6D:B8:37:5E:A0:E3:7B:83:46:96:B9:AC:3A\""
+	    "]}}";
+	static const char k_item_pfx[] = ",{\"relation\":[\"delegate_permission/common.handle_all_urls\","
+	                                 "\"delegate_permission/common.get_login_creds\"],"
+	                                 "\"target\":{\"namespace\":\"android_app\",\"package_name\":";
+	static const char k_item_mid[] = ",\"sha256_cert_fingerprints\":[";
+	static const char k_item_sfx[] = "]}}";
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, k_base, sizeof(k_base) - 1) != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	if (st && st->android_assetlinks_extra[0]) {
+		const char *p = st->android_assetlinks_extra;
+		while (*p) {
+			const char *comma = strchr(p, ',');
+			size_t len = comma ? (size_t)(comma - p) : strlen(p);
+			const char *bar = memchr(p, '|', len);
+			if (bar && bar > p && (size_t)(bar - p) + 1 < len) {
+				char pkg[128];
+				char fp[128];
+				size_t plen = (size_t)(bar - p);
+				size_t flen = len - plen - 1;
+				if (plen < sizeof(pkg) && flen < sizeof(fp)) {
+					memcpy(pkg, p, plen);
+					pkg[plen] = '\0';
+					memcpy(fp, bar + 1, flen);
+					fp[flen] = '\0';
+					if (hw_buf_append(&b, k_item_pfx, sizeof(k_item_pfx) - 1) != 0 || vault_json_str(&b, pkg) != 0 ||
+					    hw_buf_append(&b, k_item_mid, sizeof(k_item_mid) - 1) != 0 || vault_json_str(&b, fp) != 0 ||
+					    hw_buf_append(&b, k_item_sfx, sizeof(k_item_sfx) - 1) != 0) {
+						hw_buf_free(&b);
+						return -1;
+					}
+				}
+			}
+			if (!comma) break;
+			p = comma + 1;
+		}
+	}
+	if (hw_buf_append_u8(&b, ']') != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	vault_add_hdr(resp, "Cache-Control: public, max-age=3600");
+	int rc = vault_resp_json(resp, 200, (const char *)hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return rc == 0 ? 1 : -1;
+}
+
+static int vault_handle_app_id(vault_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+		return vault_resp_err(resp, 405, "Method not allowed") == 0 ? 1 : -1;
+	}
+	char req_orig[256];
+	vault_req_origin(st, req, req_orig);
+
+	static const char k_head[] = "{\"trustedFacets\":[{\"version\":{\"major\":1,\"minor\":0},\"ids\":[";
+	static const char k_std_ids[] = ",\"ios:bundle-id:com.8bit.bitwarden\","
+	                                "\"android:apk-key-hash:dUGFzUzf3lmHSLBDBIv+WaFyZMI\","
+	                                "\"android:apk-key-hash:JOBsBMIIBI8Z8cmTtN2kQw6osG24N16g43uDRpa5rDo\","
+	                                "\"android:apk-key-hash:3m7JFDFVeZUpe_PmW8gDSbxgOgRwgWBhjIa8mZQXHJA\"";
+	static const char k_tail[] = "]}]}";
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (hw_buf_append(&b, k_head, sizeof(k_head) - 1) != 0 || vault_json_str(&b, req_orig) != 0 ||
+	    hw_buf_append(&b, k_std_ids, sizeof(k_std_ids) - 1) != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	if (st && st->extra_origins[0]) {
+		const char *p = st->extra_origins;
+		while (*p) {
+			const char *comma = strchr(p, ',');
+			size_t len = comma ? (size_t)(comma - p) : strlen(p);
+			if (len > 0 && len < 256) {
+				char extra_item[256];
+				memcpy(extra_item, p, len);
+				extra_item[len] = '\0';
+				if (hw_buf_append_u8(&b, ',') != 0 || vault_json_str(&b, extra_item) != 0) {
+					hw_buf_free(&b);
+					return -1;
+				}
+			}
+			if (!comma) break;
+			p = comma + 1;
+		}
+	}
+	if (hw_buf_append(&b, k_tail, sizeof(k_tail) - 1) != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/fido.trusted-apps+json");
+	vault_add_hdr(resp, "Cache-Control: public, max-age=3600");
+	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return rc == 0 ? 1 : -1;
+}
+
 static int vault_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	vault_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
+
+	if (strncmp(req->path, "/.well-known", 12) == 0 && (req->path[12] == '\0' || req->path[12] == '/')) {
+		if (strcmp(req->path, "/.well-known/assetlinks.json") != 0) {
+			return 0;
+		}
+		if (strcmp(req->method, "OPTIONS") != 0) {
+			atomic_fetch_add(&st->requests, 1);
+			vault_apply_std_headers(st, req, resp);
+			return vault_handle_assetlinks(st, req, resp);
+		}
+	}
+
+	if (strcmp(req->path, "/app-id.json") == 0 && strcmp(req->method, "OPTIONS") != 0) {
+		atomic_fetch_add(&st->requests, 1);
+		vault_apply_std_headers(st, req, resp);
+		return vault_handle_app_id(st, req, resp);
+	}
 
 	if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/css/vaultwarden.css") == 0) {
 		atomic_fetch_add(&st->requests, 1);
@@ -2112,8 +2481,8 @@ static const hw_app_module g_vault_mod = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "vault",
     .default_mounts = {"/identity", "/api", "/notifications", "/alive", "/sends", "/css/vaultwarden.css", "/icons",
-                       "/attachments", "/invite"},
-    .default_mount_count = 9,
+                       "/attachments", "/invite", "/.well-known", "/app-id.json"},
+    .default_mount_count = 11,
     .init = vault_init,
     .on_http = vault_on_http,
     .on_ws = vault_on_ws,
