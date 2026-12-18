@@ -1719,6 +1719,16 @@ static void server_reload_tick(hw_server *s) {
 						failed++;
 					}
 				}
+				if (s->sites_cur->sites[i].apps && hw_app_registry_count(s->sites_cur->sites[i].apps) > 0) {
+					char aerr[256] = "";
+					if (hw_app_registry_reload_all(s->sites_cur->sites[i].apps, aerr, sizeof(aerr)) == 0) {
+						reloaded++;
+					} else {
+						HW_ERROR("reload", "app registry reload failed for site '%s': %s",
+						         s->sites_cur->sites[i].name, aerr[0] ? aerr : "unknown error");
+						failed++;
+					}
+				}
 			}
 			uint64_t dt_us = hw_now_us() - t0_us;
 			HW_INFO("reload", "fast bundle reload: %d isolate%s updated, %d kept previous (%.2f ms)", reloaded,

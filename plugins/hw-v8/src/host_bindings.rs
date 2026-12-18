@@ -119,6 +119,28 @@ fn extract_string_array<'s, 'i>(
     out
 }
 
+fn extract_nullable_string_array<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    val: v8::Local<'s, v8::Value>,
+) -> Vec<Option<CString>> {
+    let mut out = Vec::new();
+    if let Ok(arr) = v8::Local::<v8::Array>::try_from(val) {
+        let len = arr.length();
+        for i in 0..len {
+            if let Some(item) = arr.get_index(scope, i) {
+                if item.is_null_or_undefined() {
+                    out.push(None);
+                } else {
+                    out.push(CString::new(item.to_rust_string_lossy(scope)).ok());
+                }
+            } else {
+                out.push(None);
+            }
+        }
+    }
+    out
+}
+
 fn set_fn<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     obj: v8::Local<'s, v8::Object>,
@@ -781,8 +803,11 @@ fn cb_pg_query<'s, 'i>(
         Ok(c) => c,
         Err(_) => return throw_err(scope, "invalid sql"),
     };
-    let params_cs = extract_string_array(scope, args.get(1));
-    let param_ptrs: Vec<*const c_char> = params_cs.iter().map(|c| c.as_ptr()).collect();
+    let params_cs = extract_nullable_string_array(scope, args.get(1));
+    let param_ptrs: Vec<*const c_char> = params_cs
+        .iter()
+        .map(|o| o.as_ref().map_or(ptr::null(), |c| c.as_ptr()))
+        .collect();
     let mut out = vec![0 as c_char; 512 * 1024];
     let mut out_len: size_t = 0;
     let mut err_buf = [0 as c_char; 512];
@@ -832,8 +857,11 @@ fn cb_pg_query_role<'s, 'i>(
         Ok(c) => c,
         Err(_) => return throw_err(scope, "invalid sql"),
     };
-    let params_cs = extract_string_array(scope, args.get(2));
-    let param_ptrs: Vec<*const c_char> = params_cs.iter().map(|c| c.as_ptr()).collect();
+    let params_cs = extract_nullable_string_array(scope, args.get(2));
+    let param_ptrs: Vec<*const c_char> = params_cs
+        .iter()
+        .map(|o| o.as_ref().map_or(ptr::null(), |c| c.as_ptr()))
+        .collect();
     let mut out = vec![0 as c_char; 512 * 1024];
     let mut out_len: size_t = 0;
     let mut err_buf = [0 as c_char; 512];
@@ -923,8 +951,11 @@ fn cb_pg_tx_query<'s, 'i>(
         Ok(c) => c,
         Err(_) => return throw_err(scope, "invalid sql"),
     };
-    let params_cs = extract_string_array(scope, args.get(2));
-    let param_ptrs: Vec<*const c_char> = params_cs.iter().map(|c| c.as_ptr()).collect();
+    let params_cs = extract_nullable_string_array(scope, args.get(2));
+    let param_ptrs: Vec<*const c_char> = params_cs
+        .iter()
+        .map(|o| o.as_ref().map_or(ptr::null(), |c| c.as_ptr()))
+        .collect();
     let mut out = vec![0 as c_char; 512 * 1024];
     let mut out_len: size_t = 0;
     let mut err_buf = [0 as c_char; 512];

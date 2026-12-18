@@ -458,7 +458,18 @@ export const PROJECTS = {
           localDir: "apps/web/dist",
           remoteDir: "/var/www/kewl",
           mkdir: true,
-          reloadUnit: null,
+          reloadUnit: "abulxt-edge-wisp.service",
+          reloadSignal: "HUP",
+          healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
+        },
+        "web-admin": {
+          kind: "rsync",
+          host: EDGE_HOST,
+          localDir: "apps/web/dist-admin",
+          remoteDir: "/var/www/kewl-admin",
+          mkdir: true,
+          reloadUnit: "abulxt-edge-wisp.service",
+          reloadSignal: "HUP",
           healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
         },
         bundles: {
@@ -477,7 +488,7 @@ export const PROJECTS = {
         },
         all: {
           kind: "multi",
-          steps: ["bundles", "web", "so"],
+          steps: ["bundles", "web", "web-admin", "so"],
           healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
         },
       },
