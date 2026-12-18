@@ -28,7 +28,7 @@ export function runCommand(cmd, args = [], options = {}) {
     let timedOut = false;
 
     const spawnCmd =
-      process.platform === "win32" && /^(npm|npx|pnpm)$/i.test(cmd) ? `${cmd}.cmd` : cmd;
+      process.platform === "win32" && /^(npm|npx|pnpm|corepack)$/i.test(cmd) ? `${cmd}.cmd` : cmd;
     const child = spawn(spawnCmd, args, {
       cwd,
       env,

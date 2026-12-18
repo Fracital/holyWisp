@@ -90,15 +90,52 @@ test("pm2 table and stats dashboard render expected sections", () => {
   assert.match(table, /38\.5 MB/);
   assert.match(table, /4\.2%/);
 
-  const stats = renderStatsDashboard({
-    now: { downBps: 41677680, upBps: 859724, sessionsActive: 96, streamsActive: 391 },
-    peak24h: { bps: 2758836176 },
-    totals: { h5: { bytes: 1024 * 1024 * 1024, sessions: 313 }, d7: { bytes: 2e9 }, d30: { bytes: 3e9 }, all: { bytes: 4e9 } },
-    clients: { today: 93, d30: 93 },
-    byodDomains: 18,
-    sites: [{ site: "edge", city: "Ashburn", country: "US", up: true, downBps: 1000, upBps: 500, sessionsActive: 10, streamsActive: 20 }],
-    domains: [{ key: "wispbaby", label: "wisp.baby", downBps: 1000, upBps: 200, sessionsActive: 5 }],
-  });
+  const stats = renderStatsDashboard(
+    {
+      now: { downBps: 41677680, upBps: 859724, sessionsActive: 96, streamsActive: 391 },
+      peak24h: { bps: 2758836176 },
+      totals: { h5: { bytes: 1024 * 1024 * 1024, sessions: 313 }, d7: { bytes: 2e9, sessions: 500 }, d30: { bytes: 3e9, sessions: 900 }, all: { bytes: 4e9, sessions: 1200 } },
+      clients: { today: 93, d30: 93 },
+      byodDomains: 18,
+      sites: [{ site: "edge", city: "Ashburn", country: "US", up: true, downBps: 1000, upBps: 500, sessionsActive: 10, streamsActive: 20 }],
+      domains: [{ key: "wispbaby", label: "wisp.baby", downBps: 1000, upBps: 200, sessionsActive: 5 }],
+    },
+    {
+      serverUptime: { seconds: 86400, formatted: "1d 0h 0m" },
+      serviceUptime: { seconds: 3600, formatted: "1h 0m 0s" },
+      system: {
+        cpuPct: 14.2,
+        cores: 16,
+        loadAvg: [1.1, 0.9, 0.7],
+        memTotalBytes: 32 * 1024 ** 3,
+        memUsedBytes: 8 * 1024 ** 3,
+        memPct: 25.0,
+        swapTotalBytes: 0,
+        swapUsedBytes: 0,
+        diskTotalBytes: 100 * 1024 ** 3,
+        diskUsedBytes: 40 * 1024 ** 3,
+        diskPct: 40.0,
+        psi: { cpu: 0.1, io: 0.02, memory: 0.0 },
+      },
+      process: { pid: 4242, cpuPct: 21.5, rssBytes: 128 * 1024 ** 2, cgroupBytes: 150 * 1024 ** 2, threads: 18, fds: 256 },
+      runtime: {
+        connections: { active: 80, total: 4000, webSocket: { active: 40, total: 90 }, webTransport: { active: 6, total: 13 }, httpReplies: 6100 },
+        streams: { active: 180, total: 1700 },
+        bytes: { in: 1024 * 1024, out: 10 * 1024 * 1024 },
+        refused: { connectionRate: 0, connectionLimit: 0, reputation: 0 },
+        blocked: { filter: 1, egress: 2 },
+        throttled: { source: 0, dest: 0, syns: 0, lookups: 0 },
+        queueBudget: { pauses: 0 },
+      },
+    },
+  );
+  assert.match(stats, /Host CPU:/);
+  assert.match(stats, /Host Mem:/);
+  assert.match(stats, /holyWisp:/);
+  assert.match(stats, /Combined:/);
+  assert.match(stats, /Overall Runtime/);
+  assert.match(stats, /Conns:/);
+  assert.match(stats, /Defense:/);
   assert.match(stats, /Sessions: 96/);
   assert.match(stats, /wisp\.baby/);
 });

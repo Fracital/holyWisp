@@ -297,23 +297,76 @@ export const PROJECTS = {
 
   kewl: {
     name: "kewl",
-    aliases: [],
+    aliases: ["holywisp-kewl", "kewl-hw"],
     repo: "/home/dev/src/kewl",
-    description: "kewl web dist + V8 adapter bundles on https://k.eli.gift/.",
-    buildDirHint: ["apps/web/dist", "packages/hw-v8-adapter/dist"],
-    defaultMode: "default",
+    description: "kewl native module (libhw_kewl.so), V8 bundles, grand-floor map, and web dist on https://k.eli.gift/.",
+    buildDirHint: ["apps/web/dist", "packages/hw-v8-adapter/dist", "apps/holywisp-kewl/build"],
+    defaultMode: "all",
     builds: {
-      default: {
-        cmd: ["pnpm", "build"],
+      so: {
+        cmd: [
+          "bash",
+          "-lc",
+          `cmake -S apps/holywisp-kewl -B apps/holywisp-kewl/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/holywisp-kewl/build -j${CPU_JOBS}`,
+        ],
+        artifact: "apps/holywisp-kewl/build/libhw_kewl.so",
+      },
+      maps: {
+        cwdSubdir: "packages/kn-maps",
+        cmd: [
+          "corepack",
+          "pnpm",
+          "exec",
+          "tsx",
+          "-e",
+          "import { writeFileSync } from 'node:fs'; import { KN_MGM2 } from './src/index.ts'; writeFileSync('../../apps/holywisp-kewl/grand-floor.json', KN_MGM2.json);",
+        ],
+        artifact: "apps/holywisp-kewl/grand-floor.json",
+      },
+      bundles: {
+        cmd: ["corepack", "pnpm", "--filter", "@app/hw-v8-adapter", "build:bundles"],
+        artifact: "packages/hw-v8-adapter/dist/api.mjs",
+      },
+      web: {
+        cmd: ["corepack", "pnpm", "--filter", "@app/web", "build"],
         artifact: "apps/web/dist",
+      },
+      default: {
+        cmd: ["corepack", "pnpm", "--filter", "@app/web", "build"],
+        artifact: "apps/web/dist",
+      },
+      all: {
+        steps: ["so", "maps", "bundles", "web"],
+        artifact: "apps/holywisp-kewl/build/libhw_kewl.so",
       },
     },
     tests: {
-      default: ["pnpm", "test"],
+      default: ["corepack", "pnpm", "test"],
+      so: ["ctest", "--test-dir", "apps/holywisp-kewl/build", "--output-on-failure"],
+      maps: ["corepack", "pnpm", "--filter", "@app/kn-maps", "test"],
+      bundles: ["corepack", "pnpm", "--filter", "@app/hw-v8-adapter", "test"],
     },
     dev: {},
     deploy: {
       modes: {
+        so: {
+          kind: "remote-binary",
+          host: EDGE_HOST,
+          localPath: "apps/holywisp-kewl/build/libhw_kewl.so",
+          remotePath: "/usr/lib/holywisp/apps/libhw_kewl.so",
+          chmod: "0755",
+          restartUnit: "abulxt-edge-wisp.service",
+          healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
+        },
+        maps: {
+          kind: "scp-files",
+          host: EDGE_HOST,
+          files: ["apps/holywisp-kewl/grand-floor.json"],
+          remoteDir: "/opt/kewl-bundles",
+          reloadUnit: "abulxt-edge-wisp.service",
+          reloadSignal: "HUP",
+          healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
+        },
         web: {
           kind: "rsync",
           host: EDGE_HOST,
@@ -339,11 +392,11 @@ export const PROJECTS = {
         },
         all: {
           kind: "multi",
-          steps: ["bundles", "web"],
+          steps: ["bundles", "web", "so"],
           healthUrls: ["https://k.eli.gift/", "https://k.eli.gift/_kewl/health"],
         },
       },
-      defaultMode: "web",
+      defaultMode: "all",
       configCheck: "none",
     },
     site: "kewl.conf",

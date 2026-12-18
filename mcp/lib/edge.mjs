@@ -427,25 +427,191 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
   };
 }
 
+async function sampleLocalHostMetrics() {
+  const snap = () =>
+    os.cpus().map((c) => {
+      const t = c.times;
+      const idle = t.idle;
+      const total = t.user + t.nice + t.sys + t.idle + t.irq;
+      return { idle, total };
+    });
+  const s1 = snap();
+  await new Promise((r) => setTimeout(r, 150));
+  const s2 = snap();
+  let dIdle = 0;
+  let dTotal = 0;
+  for (let i = 0; i < Math.min(s1.length, s2.length); i++) {
+    dIdle += Math.max(0, s2[i].idle - s1[i].idle);
+    dTotal += Math.max(0, s2[i].total - s1[i].total);
+  }
+  const cpuPct = dTotal > 0 ? Number((((dTotal - dIdle) / dTotal) * 100).toFixed(1)) : 0;
+  const memTotalBytes = os.totalmem();
+  const memAvailBytes = os.freemem();
+  const memUsedBytes = Math.max(0, memTotalBytes - memAvailBytes);
+  const memPct = memTotalBytes > 0 ? Number(((memUsedBytes / memTotalBytes) * 100).toFixed(1)) : 0;
+  return {
+    uptimeSec: Math.floor(os.uptime()),
+    system: {
+      cpuPct,
+      cores: s2.length || 1,
+      loadAvg: os.loadavg().map((v) => Number(v.toFixed(2))),
+      memTotalBytes,
+      memUsedBytes,
+      memAvailBytes,
+      memPct,
+      swapTotalBytes: 0,
+      swapUsedBytes: 0,
+      diskTotalBytes: null,
+      diskUsedBytes: null,
+      diskPct: null,
+      psi: null,
+    },
+  };
+}
+
+function buildOverallSummary(data, runtime) {
+  const now = data?.now || {};
+  const peak = data?.peak24h || {};
+  const totals = data?.totals || {};
+  const clients = data?.clients || {};
+  const downBps = Number(now.downBps || 0);
+  const upBps = Number(now.upBps || 0);
+  const rtConns = runtime?.connections || {};
+  const rtStreams = runtime?.streams || {};
+  const rtBytes = runtime?.bytes || {};
+  const rtRef = runtime?.refused || {};
+  const rtBlk = runtime?.blocked || {};
+  const rtThr = runtime?.throttled || {};
+  return {
+    downBps,
+    upBps,
+    combinedBps: downBps + upBps,
+    activeSessions: now.sessionsActive ?? rtConns.active ?? 0,
+    activeStreams: now.streamsActive ?? rtStreams.active ?? 0,
+    peak24hBps: Number(peak.bps || 0),
+    byodDomains: data?.byodDomains ?? 0,
+    clientsToday: clients.today ?? 0,
+    clients30d: clients.d30 ?? 0,
+    speedtestAllBytes: data?.speedtest?.all ?? data?.speedtestBytes ?? 0,
+    totals: {
+      h5Bytes: Number(totals.h5?.bytes || 0),
+      h5Sessions: Number(totals.h5?.sessions || 0),
+      d7Bytes: Number(totals.d7?.bytes || 0),
+      d7Sessions: Number(totals.d7?.sessions || 0),
+      d30Bytes: Number(totals.d30?.bytes || 0),
+      d30Sessions: Number(totals.d30?.sessions || 0),
+      allBytes: Number(totals.all?.bytes || 0),
+      allSessions: Number(totals.all?.sessions || 0),
+    },
+    runtime: runtime
+      ? {
+          uptimeSeconds: runtime.uptimeSeconds ?? null,
+          connectionsActive: rtConns.active ?? 0,
+          connectionsTotal: rtConns.total ?? 0,
+          streamsActive: rtStreams.active ?? 0,
+          streamsTotal: rtStreams.total ?? 0,
+          bytesIn: rtBytes.in ?? 0,
+          bytesOut: rtBytes.out ?? 0,
+          bytesTotal: Number(rtBytes.in || 0) + Number(rtBytes.out || 0),
+          httpReplies: rtConns.httpReplies ?? 0,
+          refusedTotal:
+            Number(rtRef.connectionRate || 0) +
+            Number(rtRef.connectionLimit || 0) +
+            Number(rtRef.reputation || 0),
+          blockedTotal: Number(rtBlk.filter || 0) + Number(rtBlk.egress || 0),
+          throttledTotal:
+            Number(rtThr.source || 0) +
+            Number(rtThr.dest || 0) +
+            Number(rtThr.syns || 0) +
+            Number(rtThr.lookups || 0),
+          queuePauses: Number(runtime?.queueBudget?.pauses || 0),
+        }
+      : null,
+  };
+}
+
 export function renderStatsDashboard(data, meta = {}) {
   const now = data.now || {};
   const peak = data.peak24h || {};
   const totals = data.totals || {};
   const clients = data.clients || {};
+  const sys = meta.system || null;
+  const proc = meta.process || null;
+  const rt = meta.runtime || (data.connections || data.streams || data.bytes ? data : null);
   const lines = [
     "holyWisp Backbone Telemetry (wisp.baby parity)",
-    "─".repeat(62),
+    "─".repeat(68),
   ];
   if (meta.serverUptime || meta.serviceUptime) {
     lines.push(
       `Server Uptime: ${meta.serverUptime?.formatted || "n/a"} | holyWisp Service Uptime: ${meta.serviceUptime?.formatted || "n/a"}`,
     );
   }
-  lines.push(
-    `Down: ${formatBps(now.downBps)} | Up: ${formatBps(now.upBps)} | Sessions: ${now.sessionsActive ?? 0} | Streams: ${now.streamsActive ?? 0}`,
-    `24h Peak: ${formatBps(peak.bps)} | BYOD Domains: ${data.byodDomains ?? 0} | Clients (today/30d): ${clients.today ?? 0}/${clients.d30 ?? 0}`,
-    `Totals: 5h ${formatBytes(totals.h5?.bytes)} (${totals.h5?.sessions ?? 0} sess) | 7d ${formatBytes(totals.d7?.bytes)} | 30d ${formatBytes(totals.d30?.bytes)} | All ${formatBytes(totals.all?.bytes)}`,
-  );
+  if (sys || proc) {
+    if (sys) {
+      const loadStr = Array.isArray(sys.loadAvg) ? sys.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
+      let cpuLine = `Host CPU:  ${Number(sys.cpuPct ?? 0).toFixed(1)}% (${sys.cores ?? "?"} cores, load ${loadStr})`;
+      if (sys.psi) {
+        cpuLine += ` | PSI cpu=${Number(sys.psi.cpu ?? 0).toFixed(2)} io=${Number(sys.psi.io ?? 0).toFixed(2)} mem=${Number(sys.psi.memory ?? 0).toFixed(2)}`;
+      }
+      lines.push(cpuLine);
+
+      let memLine = `Host Mem:  ${formatBytes(sys.memUsedBytes)} / ${formatBytes(sys.memTotalBytes)} (${Number(sys.memPct ?? 0).toFixed(1)}%)`;
+      if (sys.swapTotalBytes > 0) {
+        memLine += ` | Swap ${formatBytes(sys.swapUsedBytes)}/${formatBytes(sys.swapTotalBytes)}`;
+      }
+      if (sys.diskTotalBytes > 0) {
+        memLine += ` | Disk /: ${formatBytes(sys.diskUsedBytes)}/${formatBytes(sys.diskTotalBytes)} (${Number(sys.diskPct ?? 0).toFixed(1)}%)`;
+      }
+      lines.push(memLine);
+    }
+    if (proc) {
+      const memParts = [];
+      if (proc.rssBytes != null) memParts.push(`${formatBytes(proc.rssBytes)} RSS`);
+      if (proc.cgroupBytes != null) memParts.push(`${formatBytes(proc.cgroupBytes)} cgroup`);
+      const memStr = memParts.length > 0 ? memParts.join(" / ") : "n/a";
+      const extras = [];
+      if (proc.threads != null) extras.push(`Threads ${proc.threads}`);
+      if (proc.fds != null) extras.push(`FDs ${proc.fds}`);
+      lines.push(
+        `holyWisp:  CPU ${Number(proc.cpuPct ?? 0).toFixed(1)}% | Mem ${memStr}${extras.length ? ` | ${extras.join(" | ")}` : ""}`,
+      );
+    }
+  }
+
+  if (data.now || data.totals) {
+    const combinedBps = Number(now.downBps || 0) + Number(now.upBps || 0);
+    const speedtestBytes = data.speedtest?.all ?? data.speedtestBytes ?? 0;
+    lines.push("");
+    lines.push("Overall Traffic:");
+    lines.push(
+      `  Down: ${formatBps(now.downBps)} | Up: ${formatBps(now.upBps)} | Combined: ${formatBps(combinedBps)} | Sessions: ${now.sessionsActive ?? 0} | Streams: ${now.streamsActive ?? 0}`,
+      `  24h Peak: ${formatBps(peak.bps)} | BYOD Domains: ${data.byodDomains ?? 0} | Clients (today/30d): ${clients.today ?? 0}/${clients.d30 ?? 0} | Speedtest: ${formatBytes(speedtestBytes)}`,
+      `  Totals: 5h ${formatBytes(totals.h5?.bytes)} (${totals.h5?.sessions ?? 0} sess) | 7d ${formatBytes(totals.d7?.bytes)} (${totals.d7?.sessions ?? 0} sess) | 30d ${formatBytes(totals.d30?.bytes)} (${totals.d30?.sessions ?? 0} sess) | All ${formatBytes(totals.all?.bytes)} (${totals.all?.sessions ?? 0} sess)`,
+    );
+  }
+
+  if (rt) {
+    const c = rt.connections || {};
+    const ws = c.webSocket || {};
+    const wt = c.webTransport || {};
+    const st = rt.streams || {};
+    const b = rt.bytes || {};
+    const ref = rt.refused || {};
+    const blk = rt.blocked || {};
+    const thr = rt.throttled || {};
+    const qb = rt.queueBudget || {};
+    const refSum = Number(ref.connectionRate || 0) + Number(ref.connectionLimit || 0) + Number(ref.reputation || 0);
+    const blkSum = Number(blk.filter || 0) + Number(blk.egress || 0);
+    const thrSum = Number(thr.source || 0) + Number(thr.dest || 0) + Number(thr.syns || 0) + Number(thr.lookups || 0);
+    lines.push("");
+    lines.push("Overall Runtime (since service start):");
+    lines.push(
+      `  Conns:   ${c.active ?? 0} active / ${c.total ?? 0} total (WS ${ws.active ?? 0}/${ws.total ?? 0}, WT ${wt.active ?? 0}/${wt.total ?? 0}) | HTTP Replies: ${c.httpReplies ?? 0}`,
+      `  Streams: ${st.active ?? 0} active / ${st.total ?? 0} total | Bytes: in ${formatBytes(b.in)} / out ${formatBytes(b.out)} (total ${formatBytes(Number(b.in || 0) + Number(b.out || 0))})`,
+      `  Defense: refused ${refSum} (rate ${ref.connectionRate ?? 0}, lim ${ref.connectionLimit ?? 0}, rep ${ref.reputation ?? 0}) | blocked ${blkSum} (filter ${blk.filter ?? 0}, egress ${blk.egress ?? 0}) | throttled ${thrSum} | pauses ${qb.pauses ?? 0}`,
+    );
+  }
 
   if (Array.isArray(data.sites) && data.sites.length > 0) {
     lines.push("");
@@ -472,17 +638,106 @@ export function renderStatsDashboard(data, meta = {}) {
   return lines.join("\n");
 }
 
+const EDGE_TELEMETRY_PY = `
+import json, os, subprocess, time, urllib.request
+def read_cpu():
+    with open("/proc/stat") as f:
+        p = [int(x) for x in f.readline().split()[1:]]
+    idle = p[3] + (p[4] if len(p) > 4 else 0)
+    return idle, sum(p)
+def read_psi(kind):
+    try:
+        with open("/proc/pressure/" + kind) as f:
+            for line in f:
+                if line.startswith("some "):
+                    for tok in line.split():
+                        if tok.startswith("avg10="):
+                            return float(tok.split("=", 1)[1])
+    except Exception:
+        return None
+    return None
+i1, t1 = read_cpu()
+time.sleep(0.15)
+i2, t2 = read_cpu()
+dt = t2 - t1
+cpu_pct = round(((dt - (i2 - i1)) / dt) * 100.0, 1) if dt > 0 else 0.0
+with open("/proc/uptime") as f:
+    up_sec = int(float(f.read().split()[0]))
+mi = {}
+with open("/proc/meminfo") as f:
+    for line in f:
+        k, v = line.split(":", 1)
+        mi[k] = int(v.strip().split()[0]) * 1024
+mem_total = mi.get("MemTotal", 0)
+mem_avail = mi.get("MemAvailable", mi.get("MemFree", 0))
+mem_used = max(0, mem_total - mem_avail)
+mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
+swap_total = mi.get("SwapTotal", 0)
+swap_used = max(0, swap_total - mi.get("SwapFree", 0))
+sv = os.statvfs("/")
+d_total = sv.f_blocks * sv.f_frsize
+d_used = max(0, (sv.f_blocks - sv.f_bavail) * sv.f_frsize)
+d_pct = round((d_used / d_total) * 100.0, 1) if d_total > 0 else 0.0
+proc_info = None
+try:
+    sc = subprocess.check_output(["systemctl", "show", "abulxt-edge-wisp.service", "-p", "MainPID", "-p", "MemoryCurrent", "--value"], text=True).strip().splitlines()
+    mpid = int(sc[0]) if len(sc) > 0 and sc[0].isdigit() else 0
+    cg_mem = int(sc[1]) if len(sc) > 1 and sc[1].isdigit() and int(sc[1]) < (1 << 60) else None
+    if mpid > 0:
+        ps_out = subprocess.check_output(["ps", "-o", "etimes=,pcpu=,rss=,nlwp=", "-p", str(mpid)], text=True).strip().split()
+        fds = None
+        try:
+            fds = len(os.listdir("/proc/" + str(mpid) + "/fd"))
+        except Exception:
+            pass
+        proc_info = {
+            "pid": mpid,
+            "uptimeSec": int(ps_out[0]) if len(ps_out) > 0 else None,
+            "cpuPct": float(ps_out[1]) if len(ps_out) > 1 else None,
+            "rssBytes": int(ps_out[2]) * 1024 if len(ps_out) > 2 else None,
+            "threads": int(ps_out[3]) if len(ps_out) > 3 else None,
+            "cgroupBytes": cg_mem,
+            "fds": fds,
+        }
+except Exception:
+    pass
+runtime = None
+try:
+    with urllib.request.urlopen("http://127.0.0.1:6001/stats", timeout=2) as r:
+        runtime = json.loads(r.read().decode("utf-8"))
+except Exception:
+    pass
+print(json.dumps({
+    "serverUptimeSec": up_sec,
+    "system": {
+        "cpuPct": cpu_pct,
+        "cores": os.cpu_count() or 1,
+        "loadAvg": [round(x, 2) for x in os.getloadavg()],
+        "memTotalBytes": mem_total,
+        "memUsedBytes": mem_used,
+        "memAvailBytes": mem_avail,
+        "memPct": mem_pct,
+        "swapTotalBytes": swap_total,
+        "swapUsedBytes": swap_used,
+        "diskTotalBytes": d_total,
+        "diskUsedBytes": d_used,
+        "diskPct": d_pct,
+        "psi": {"cpu": read_psi("cpu"), "io": read_psi("io"), "memory": read_psi("memory")},
+    },
+    "process": proc_info,
+    "runtime": runtime,
+}))
+`.trim();
+
 export async function fetchWispStats({ url = "https://wisp.baby/live", localPort = null, timeoutMs = 8000 } = {}) {
   const targetUrl = localPort ? `http://127.0.0.1:${Number(localPort)}/stats` : url;
   const t0 = Date.now();
   try {
-    const [resp, upRes] = await Promise.all([
+    const [resp, teleRes] = await Promise.all([
       fetch(targetUrl, { signal: AbortSignal.timeout(timeoutMs) }),
-      sshRun(
-        EDGE_HOST,
-        "SYS=$(awk '{print int($1)}' /proc/uptime); MPID=$(systemctl show -p MainPID --value abulxt-edge-wisp.service 2>/dev/null || echo 0); SVC=$([ \"$MPID\" -gt 0 ] 2>/dev/null && ps -o etimes= -p \"$MPID\" | tr -d ' ' || echo ''); echo \"${SYS}|${SVC}\"",
-        4000,
-      ).catch(() => ({ ok: false })),
+      localPort
+        ? sampleLocalHostMetrics().catch(() => null)
+        : sshRun(EDGE_HOST, `python3 -c ${shQuote(EDGE_TELEMETRY_PY)}`, 6000).catch(() => ({ ok: false })),
     ]);
     const raw = await resp.text();
     if (!resp.ok) {
@@ -491,21 +746,54 @@ export async function fetchWispStats({ url = "https://wisp.baby/live", localPort
     const data = JSON.parse(raw);
     let serverUptime = null;
     let serviceUptime = null;
-    if (upRes?.ok) {
-      const [sysStr, svcStr] = upRes.stdout.trim().split("|");
-      const sysSec = Number.parseInt(sysStr, 10);
-      const svcSec = Number.parseInt(svcStr, 10);
-      if (Number.isFinite(sysSec)) serverUptime = { seconds: sysSec, formatted: formatDurationSeconds(sysSec) };
-      if (Number.isFinite(svcSec)) serviceUptime = { seconds: svcSec, formatted: formatDurationSeconds(svcSec) };
+    let system = null;
+    let procStats = null;
+    let runtime = !data.now && (data.connections || data.streams || data.bytes) ? data : null;
+
+    if (localPort && teleRes) {
+      if (Number.isFinite(teleRes.uptimeSec)) {
+        serverUptime = { seconds: teleRes.uptimeSec, formatted: formatDurationSeconds(teleRes.uptimeSec) };
+      }
+      system = teleRes.system || null;
+      if (data.uptimeSeconds != null) {
+        const sSec = Math.floor(Number(data.uptimeSeconds));
+        if (Number.isFinite(sSec)) serviceUptime = { seconds: sSec, formatted: formatDurationSeconds(sSec) };
+      }
+    } else if (teleRes?.ok && teleRes.stdout?.trim()) {
+      try {
+        const parsed = JSON.parse(teleRes.stdout.trim());
+        if (Number.isFinite(parsed.serverUptimeSec)) {
+          serverUptime = { seconds: parsed.serverUptimeSec, formatted: formatDurationSeconds(parsed.serverUptimeSec) };
+        }
+        system = parsed.system || null;
+        procStats = parsed.process || null;
+        if (parsed.runtime) runtime = parsed.runtime;
+        const svcSec = procStats?.uptimeSec ?? runtime?.uptimeSeconds;
+        if (Number.isFinite(svcSec)) {
+          serviceUptime = { seconds: Math.floor(svcSec), formatted: formatDurationSeconds(svcSec) };
+        }
+      } catch {}
     }
+
+    const overall = buildOverallSummary(data, runtime);
     return {
       ok: true,
       url: targetUrl,
       latencyMs: Date.now() - t0,
       serverUptime,
       serviceUptime,
+      system,
+      process: procStats,
+      runtime,
+      overall,
       data,
-      formatted: renderStatsDashboard(data, { serverUptime, serviceUptime }),
+      formatted: renderStatsDashboard(data, {
+        serverUptime,
+        serviceUptime,
+        system,
+        process: procStats,
+        runtime,
+      }),
     };
   } catch (err) {
     return {
@@ -1166,6 +1454,29 @@ export async function runProjectBuild({ project, repoPath, mode, progressCb = nu
       `No build mode '${buildMode}' for '${proj?.name || root}'. Available: ${Object.keys(proj?.builds || {}).join(", ") || "none"}`,
     );
   }
+  if (Array.isArray(spec.steps)) {
+    const t0 = Date.now();
+    const stepResults = [];
+    let parsedWarnings = 0;
+    for (const subMode of spec.steps) {
+      const subRes = await runProjectBuild({ project: proj.name, repoPath: root, mode: subMode, progressCb });
+      if (!subRes.ok) {
+        return { ...subRes, mode: `${buildMode}:${subMode}`, completedSteps: stepResults };
+      }
+      parsedWarnings += subRes.parsedWarnings || 0;
+      stepResults.push({ mode: subMode, durationMs: subRes.durationMs, artifact: subRes.artifact });
+    }
+    return {
+      ok: true,
+      project: proj.name,
+      mode: buildMode,
+      cwd: root,
+      steps: stepResults,
+      artifact: spec.artifact ? path.join(root, spec.artifact) : stepResults[stepResults.length - 1]?.artifact || root,
+      durationMs: Date.now() - t0,
+      parsedWarnings,
+    };
+  }
   const cwd = spec.cwdSubdir ? path.join(root, spec.cwdSubdir) : root;
   const [cmd, ...args] = spec.cmd;
   const res = await runCommand(cmd, args, {
@@ -1453,10 +1764,17 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
 export async function rollbackTarget({ target, mode }) {
   const proj = resolveProject(target);
   if (!proj) throw new Error(`Unknown project '${target}'.`);
-  const dMode = mode || proj.deploy?.defaultMode;
-  const spec = proj.deploy?.modes?.[dMode];
+  let dMode = mode || proj.deploy?.defaultMode;
+  let spec = proj.deploy?.modes?.[dMode];
+  if (spec?.kind === "multi") {
+    const binStep = spec.steps.find((s) => proj.deploy?.modes?.[s]?.kind === "remote-binary");
+    if (binStep) {
+      dMode = binStep;
+      spec = proj.deploy.modes[binStep];
+    }
+  }
   if (!spec || spec.kind !== "remote-binary") {
-    throw new Error(`Rollback via .prev is supported for binary/.so targets (e.g. holywisp, powermouse/so, holt/so, fg/so).`);
+    throw new Error(`Rollback via .prev is supported for binary/.so targets (e.g. holywisp, powermouse/so, kewl/so, holt/so, fg/so).`);
   }
   const cmd = [
     "set -euo pipefail",
@@ -1606,9 +1924,15 @@ export async function deploySingleCall({
         healthChecks = await probeUrls(urls);
         const failed = healthChecks.filter((h) => !h.ok);
         if (failed.length > 0) {
-          if (autoRollback && spec.kind === "remote-binary") {
+          const binaryRollbackMode =
+            spec.kind === "remote-binary"
+              ? deployMode
+              : spec.kind === "multi"
+                ? spec.steps.find((s) => proj.deploy.modes?.[s]?.kind === "remote-binary") || null
+                : null;
+          if (autoRollback && binaryRollbackMode) {
             await jobManager.updateStage(job.jobId, "rollback", 95, 100, `Health check failed (${failed[0].url}); rolling back to .prev`);
-            await rollbackTarget({ target: proj.name, mode: deployMode });
+            await rollbackTarget({ target: proj.name, mode: binaryRollbackMode });
             rolledBack = true;
           }
           const errPayload = {
