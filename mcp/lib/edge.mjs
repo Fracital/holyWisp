@@ -2046,11 +2046,12 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
     if (!dryRun && stepSpec.optionalPreScript) {
       const preScriptPath = path.join(sourceRoot, stepSpec.optionalPreScript);
       if (fs.existsSync(preScriptPath)) {
-        const preRes = await runCommand("node", [preScriptPath, "--dir", localDir], { cwd: sourceRoot, timeoutMs: 120_000 });
+        const preTarget = stepSpec.preScriptDir ? path.join(sourceRoot, stepSpec.preScriptDir) : localDir;
+        const preRes = await runCommand("node", [preScriptPath, preTarget], { cwd: sourceRoot, timeoutMs: 120_000 });
         if (!preRes.ok) {
           return formatFailureReport({
             stage: "precompress",
-            command: ["node", preScriptPath, "--dir", localDir],
+            command: ["node", preScriptPath, preTarget],
             exitCode: preRes.exitCode,
             durationMs: preRes.durationMs,
             stdout: preRes.stdout,
@@ -2210,11 +2211,12 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
     if (!dryRun && stepSpec.optionalPreScript) {
       const preScriptPath = path.join(sourceRoot, stepSpec.optionalPreScript);
       if (fs.existsSync(preScriptPath)) {
-        const preRes = await runCommand("node", [preScriptPath, "--dir", localDir], { cwd: sourceRoot, timeoutMs: 120_000 });
+        const preTarget = stepSpec.preScriptDir ? path.join(sourceRoot, stepSpec.preScriptDir) : localDir;
+        const preRes = await runCommand("node", [preScriptPath, preTarget], { cwd: sourceRoot, timeoutMs: 120_000 });
         if (!preRes.ok) {
           return formatFailureReport({
             stage: "precompress",
-            command: ["node", preScriptPath, "--dir", localDir],
+            command: ["node", preScriptPath, preTarget],
             exitCode: preRes.exitCode,
             durationMs: preRes.durationMs,
             stdout: preRes.stdout,

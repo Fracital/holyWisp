@@ -181,7 +181,7 @@ export const PROJECTS = {
         artifact: "dist/vibedos-states",
       },
       precompress: {
-        cmd: ["node", "tooling/precompress-dist.mjs", "--dir", "dist"],
+        cmd: ["node", "tooling/precompress-dist.mjs", "dist"],
         artifact: "dist",
       },
       quick: {
@@ -249,6 +249,7 @@ export const PROJECTS = {
           remoteDir: "/var/cache/holywisp/vibeos/current/vibedos-wasm",
           mkdir: true,
           optionalPreScript: "tooling/precompress-dist.mjs",
+          preScriptDir: "dist",
           reloadUnit: null,
           verifyProfile: "vibeos-wasm",
           healthUrls: ["https://vibeos.fracit.al/vibedos-wasm/vibe-core.wasm"],
@@ -260,6 +261,7 @@ export const PROJECTS = {
           remoteDir: "/var/cache/holywisp/vibeos/current/native",
           mkdir: true,
           optionalPreScript: "tooling/precompress-dist.mjs",
+          preScriptDir: "dist",
           reloadUnit: null,
           verifyProfile: "vibeos-cli",
           healthUrls: ["https://vibeos.fracit.al/native/session.json"],
