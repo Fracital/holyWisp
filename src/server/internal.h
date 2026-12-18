@@ -425,8 +425,9 @@ struct hw_server {
 	pthread_t maint_thread;
 	pthread_mutex_t maint_lock;
 	pthread_cond_t maint_cond;
-	uint64_t maint_last_slow; // last eviction/decay pass (ms)
-	uint64_t maint_last_save; // last reputation save (ms)
+	uint64_t maint_last_slow;      // last eviction/decay pass (ms)
+	uint64_t maint_last_save;      // last reputation save (ms)
+	uint64_t maint_last_log_prune; // last persisted log pruning pass (ms)
 	// UDP on WARP. The state file as last read (its identity, and what it held or NULL when it was
 	// unusable), and what the workers were last given.
 	int64_t warp_mtime;              // its identity at that look: rewritten atomically, it is a new

@@ -181,6 +181,11 @@ typedef struct hw_app_module {
 //   const hw_app_module *hw_app_module_v1(void);
 typedef const hw_app_module *(*hw_app_module_entry_fn)(void);
 
+// Optional dynamic health probe exported by `.so` modules alongside hw_app_module_v1:
+//   int hw_app_health_v1(void *state, char *detail, size_t detail_cap);
+// Return 0 = healthy, 1 = degraded, -1 = unhealthy.
+typedef int (*hw_app_health_fn)(void *state, char *detail, size_t detail_cap);
+
 // ---- Registry API -----------------------------------------------------------------------------
 
 typedef struct hw_app_registry hw_app_registry;
@@ -195,6 +200,10 @@ int hw_app_registry_register(hw_app_registry *reg, const hw_app_module *mod, con
 // Load a dynamic `.so` module from `module_dir/<name>.so` (strictly validated name: [a-z0-9_-]).
 int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const char *name, const hw_app_host_ctx *host,
                             char *err, size_t err_cap);
+
+// Serialize health and ABI metadata for every loaded module into a JSON array.
+// Returns bytes written (excluding NUL), or -1 on buffer error.
+int hw_app_registry_health_json(const hw_app_registry *reg, char *out, size_t cap);
 
 // Dispatch HTTP / WebSocket / domain-approval across mounted modules.
 // Returns 1 if a module handled the request, 0 if none matched, -1 on error.

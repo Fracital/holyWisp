@@ -7,7 +7,11 @@
 #include "server/config.h"
 #include "test.h"
 
+#include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 #define CAPTURE_MAX 8192
 
@@ -243,6 +247,83 @@ static void test_proxy_never_logged(void) {
 	hw_log_set_level(before);
 }
 
+static void test_log_prune_dir(void) {
+	char dir[512];
+	hw_test_tmp(dir, sizeof(dir), "hw-log-prune");
+	CHECK(mkdir(dir, 0700) == 0, "mkdir tmp log dir");
+
+	char old_f[560], new_f[560], dot_f[560];
+	snprintf(old_f, sizeof(old_f), "%s/old.log", dir);
+	snprintf(new_f, sizeof(new_f), "%s/fresh.log", dir);
+	snprintf(dot_f, sizeof(dot_f), "%s/.keep", dir);
+
+	FILE *f1 = fopen(old_f, "wb");
+	CHECK(f1 != NULL, "create old.log");
+	fclose(f1);
+	FILE *f2 = fopen(new_f, "wb");
+	CHECK(f2 != NULL, "create fresh.log");
+	fclose(f2);
+	FILE *f3 = fopen(dot_f, "wb");
+	CHECK(f3 != NULL, "create .keep");
+	fclose(f3);
+
+	time_t now = time(NULL);
+	struct timespec times_old[2] = {{now - 8 * 86400, 0}, {now - 8 * 86400, 0}};
+	struct timespec times_new[2] = {{now - 86400, 0}, {now - 86400, 0}};
+	CHECK(utimensat(AT_FDCWD, old_f, times_old, 0) == 0, "backdate old.log");
+	CHECK(utimensat(AT_FDCWD, new_f, times_new, 0) == 0, "set fresh.log");
+	CHECK(utimensat(AT_FDCWD, dot_f, times_old, 0) == 0, "backdate .keep");
+
+	CHECK_EQ(hw_log_prune_dir(dir, 7), 1);
+	CHECK(access(old_f, F_OK) != 0, "old.log was unlinked");
+	CHECK(access(new_f, F_OK) == 0, "fresh.log kept");
+	CHECK(access(dot_f, F_OK) == 0, "dotfile kept");
+
+	unlink(new_f);
+	unlink(dot_f);
+	rmdir(dir);
+}
+
+static void test_event_log_sink(void) {
+	char dir[512];
+	hw_test_tmp(dir, sizeof(dir), "hw-log-evt");
+	CHECK(mkdir(dir, 0700) == 0, "mkdir event log dir");
+
+	int before = hw_log_get_level();
+	hw_log_set_level(HW_LOG_INFO);
+	hw_log_set_event_dir(dir);
+
+	HW_INFO("conn", "ordinary connection message");
+	HW_INFO("flood", "exceeded max-connects-per-source from test");
+	HW_WARN("io_stall", "resource bog test io_psi_avg10=22.50");
+	HW_ERROR("auth", "bad credentials test");
+
+	hw_log_set_event_dir(NULL);
+	hw_log_set_level(before);
+
+	time_t now = time(NULL);
+	struct tm tm;
+	gmtime_r(&now, &tm);
+	char logfile[560];
+	snprintf(logfile, sizeof(logfile), "%s/attacks-errors-%04d-%02d-%02d.log", dir, tm.tm_year + 1900, tm.tm_mon + 1,
+	         tm.tm_mday);
+
+	FILE *f = fopen(logfile, "rb");
+	CHECK(f != NULL, "event log file created");
+	static char buf[8192];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+
+	CHECK(strstr(buf, "ordinary connection message") == NULL, "ordinary info excluded");
+	CHECK(strstr(buf, "flood: exceeded max-connects-per-source") != NULL, "flood attack tag persisted");
+	CHECK(strstr(buf, "io_stall: resource bog test") != NULL, "io_stall warning persisted");
+	CHECK(strstr(buf, "auth: bad credentials test") != NULL, "error persisted");
+
+	unlink(logfile);
+	rmdir(dir);
+}
+
 int main(void) {
 	RUN(test_plain_line);
 	RUN(test_no_forged_line);
@@ -251,5 +332,7 @@ int main(void) {
 	RUN(test_levels);
 	RUN(test_limit);
 	RUN(test_proxy_never_logged);
+	RUN(test_log_prune_dir);
+	RUN(test_event_log_sink);
 	return 0;
 }

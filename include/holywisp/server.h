@@ -238,6 +238,8 @@ typedef struct hw_server_config {
 	// window.HOLYWISP_CONFIG.wisp; a value that cannot go into a script string is rejected.
 	char webclient_wisp_url[256];
 	int log_level;
+	char log_dir[256];      // directory of persisted log/audit files pruned by log_retention_days
+	int log_retention_days; // remove regular files older than this many days (default 7; 0 = off)
 	// WebTransport (docs/webtransport.md): Wisp over HTTP/3 and QUIC, on a UDP port beside the TCP
 	// listener, with TLS 1.3 in-tree for this listener alone.
 	int webtransport;

@@ -97,6 +97,8 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->tcp_nodelay = 1;
 	cfg->tcp_quickack = 0;
 	cfg->listen_backlog = 1024;
+	snprintf(cfg->log_dir, sizeof(cfg->log_dir), "/var/log/holywisp");
+	cfg->log_retention_days = 7;
 
 	// Flood protection on by default, matching wispurr's shipped numbers.
 	cfg->flood.enabled = 1;
@@ -1787,9 +1789,28 @@ static void server_reload_tick(hw_server *s) {
 	        s->nworkers == 1 ? "" : "s");
 }
 
+#ifdef __linux__
+static double read_psi_some_avg10(const char *path) {
+	FILE *f = fopen(path, "r");
+	if (!f) return -1.0;
+	char buf[256];
+	double val = -1.0;
+	while (fgets(buf, sizeof(buf), f)) {
+		if (strncmp(buf, "some ", 5) == 0) {
+			const char *p = strstr(buf, "avg10=");
+			if (p) val = strtod(p + 6, NULL);
+			break;
+		}
+	}
+	fclose(f);
+	return val;
+}
+#endif
+
 static void *maint_main(void *arg) {
 	hw_server *s = arg;
 	void *stack = hw_sys_thread_begin("hw-maint");
+	if (s->cfg.log_dir[0]) hw_log_set_event_dir(s->cfg.log_dir);
 	for (;;) {
 		atomic_store(&s->maint_beat_ms, hw_now_ms());
 		pthread_mutex_lock(&s->maint_lock);
@@ -1815,6 +1836,14 @@ static void *maint_main(void *arg) {
 				hw_reputation_decay(s->reputation);
 				hw_reputation_evict(s->reputation);
 			}
+#ifdef __linux__
+			double io_psi = read_psi_some_avg10("/proc/pressure/io");
+			double mem_psi = read_psi_some_avg10("/proc/pressure/memory");
+			if (io_psi >= 15.0 || mem_psi >= 15.0) {
+				HW_WARN("io_stall", "resource bog detected: io_psi_avg10=%.2f mem_psi_avg10=%.2f",
+				        io_psi >= 0 ? io_psi : 0.0, mem_psi >= 0 ? mem_psi : 0.0);
+			}
+#endif
 		}
 		// Reputation save on its own cadence.
 		if (s->reputation && s->cfg.reputation.save_interval_s > 0) {
@@ -1823,6 +1852,16 @@ static void *maint_main(void *arg) {
 				if (hw_reputation_save(s->reputation) != 0) {
 					HW_WARN("reputation", "save to %s: %s", s->cfg.reputation.store_path, strerror(errno));
 				}
+			}
+		}
+		// Prune expired log files once per hour (and on startup) so old logs never fill disk.
+		if (!stop && s->cfg.log_retention_days > 0 &&
+		    (s->maint_last_log_prune == 0 || now - s->maint_last_log_prune >= 3600000ULL)) {
+			s->maint_last_log_prune = now;
+			int pruned = hw_log_prune_dir(s->cfg.log_dir, s->cfg.log_retention_days);
+			if (pruned > 0) {
+				HW_INFO("log", "pruned %d expired log file(s) older than %d day(s) in %s", pruned,
+				        s->cfg.log_retention_days, s->cfg.log_dir);
 			}
 		}
 		if (s->warp_on && !stop) server_warp_refresh(s, 1);

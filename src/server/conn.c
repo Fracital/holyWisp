@@ -2734,6 +2734,8 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	const char *range_hdr = hw_http_header_get(req, "Range");
 	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
 	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
+	int open_cache_slot = -1;
+	const char *cached_lm_date = NULL;
 
 	// Native Next.js backend mode (HW_SITE_NEXTJS): serves /_next/static/*, /_next/data/<BUILD_ID>/*.json,
 	// pre-rendered HTML/RSC, and dynamic SSR/API routes via pluggable hw_js_runtime_v1.
@@ -2828,8 +2830,6 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
 		}
 	}
-	int open_cache_slot = -1;
-	const char *cached_lm_date = NULL;
 	if (cached) {
 		memset(&target, 0, sizeof(target));
 		target.status = 200;

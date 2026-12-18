@@ -4,6 +4,10 @@
  */
 #include "holywisp/log.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -12,10 +16,60 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
+
 #define LOG_LINE_MAX 1024
 
 _Atomic int g_hw_log_level = HW_LOG_INFO;
 static const char *const LEVEL_NAMES[] = {"debug", "info", "warn", "error", "none"};
+static pthread_mutex_t g_event_dir_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_event_dir[256];
+static _Atomic int g_event_dir_on = 0;
+
+void hw_log_set_event_dir(const char *dir) {
+	pthread_mutex_lock(&g_event_dir_lock);
+	if (dir && *dir && strlen(dir) < sizeof(g_event_dir)) {
+		snprintf(g_event_dir, sizeof(g_event_dir), "%s", dir);
+		atomic_store_explicit(&g_event_dir_on, 1, memory_order_release);
+	} else {
+		g_event_dir[0] = '\0';
+		atomic_store_explicit(&g_event_dir_on, 0, memory_order_release);
+	}
+	pthread_mutex_unlock(&g_event_dir_lock);
+}
+
+static int is_security_event_tag(const char *tag) {
+	if (!tag || !*tag) return 0;
+	static const char *const tags[] = {"flood",  "abuse", "reputation",   "syn",     "auth",
+	                                   "filter", "ddos",  "edge_defense", "io_stall"};
+	for (size_t i = 0; i < HW_ARRAY_LEN(tags); i++) {
+		if (strcasecmp(tag, tags[i]) == 0) return 1;
+	}
+	return 0;
+}
+
+static void write_event_line(const struct tm *tm, const char *line, size_t off) {
+#if defined(__linux__) || defined(__APPLE__)
+	char dir[256];
+	pthread_mutex_lock(&g_event_dir_lock);
+	snprintf(dir, sizeof(dir), "%s", g_event_dir);
+	pthread_mutex_unlock(&g_event_dir_lock);
+	if (!dir[0]) return;
+	char path[512];
+	int n = snprintf(path, sizeof(path), "%s/attacks-errors-%04d-%02d-%02d.log", dir, tm->tm_year + 1900,
+	                 tm->tm_mon + 1, tm->tm_mday);
+	if (n < 0 || (size_t)n >= sizeof(path)) return;
+	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
+	if (fd < 0) return;
+	ssize_t wr = write(fd, line, off);
+	(void)wr;
+	close(fd);
+#else
+	(void)tm;
+	(void)line;
+	(void)off;
+#endif
+}
 
 void hw_log_set_level(int level) {
 	if (level < HW_LOG_DEBUG) level = HW_LOG_DEBUG;
@@ -105,4 +159,37 @@ void hw_log(int level, const char *tag, const char *fmt, ...) {
 	line[off++] = '\n';
 	ssize_t r = write(STDERR_FILENO, line, off);
 	(void)r;
+	if (atomic_load_explicit(&g_event_dir_on, memory_order_acquire) &&
+	    (level >= HW_LOG_WARN || is_security_event_tag(tag))) {
+		write_event_line(&tm, line, off);
+	}
+}
+
+int hw_log_prune_dir(const char *dir, int max_age_days) {
+	if (!dir || !*dir || max_age_days <= 0) return 0;
+#if defined(__linux__) || defined(__APPLE__)
+	DIR *d = opendir(dir);
+	if (!d) return (errno == ENOENT) ? 0 : -1;
+	time_t now = time(NULL);
+	time_t max_age = (time_t)max_age_days * 86400;
+	time_t cutoff = (now > max_age) ? (now - max_age) : 0;
+	int removed = 0;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		if (ent->d_name[0] == '.') continue;
+		char full[512];
+		int n = snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
+		if (n < 0 || (size_t)n >= sizeof(full)) continue;
+		struct stat st;
+		if (lstat(full, &st) != 0) continue;
+		if (!S_ISREG(st.st_mode)) continue;
+		if (st.st_mtime < cutoff && unlink(full) == 0) removed++;
+	}
+	closedir(d);
+	return removed;
+#else
+	(void)dir;
+	(void)max_age_days;
+	return 0;
+#endif
 }

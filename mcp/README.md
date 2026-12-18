@@ -1,0 +1,69 @@
+# holywisp-mcp
+
+Zero-dependency Node.js (v24+) stdio MCP server and CLI companion for managing holyWisp builds, local dev servers, git worktrees, live edge deployments, service lifecycle, config updates, and telemetry.
+
+## Entry points
+
+- MCP stdio server: `/home/dev/src/holyWisp/mcp/server.mjs` (symlinked at `/home/dev/.local/bin/holywisp-mcp`, or `holywisp mcp`)
+- CLI commands:
+  - `holywisp list [--json] [--local-only] [--remote-only]`: pm2-style table of local dev/forked holyWisp processes and remote `edge` systemd units with server + per-service uptime, PID, status, restarts, CPU%, and memory MB.
+  - `holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]`: live telemetry dashboard matching `https://wisp.baby/live` with edge server + holyWisp uptime, throughput, active sessions/streams, 24h peak, totals, and per-site/per-domain breakdown.
+  - `holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]`: SSH-secured server-side audit log (`/var/log/holywisp/audit.jsonl`, 7-day retention) with server-verified request IP, username, hostname, and desktop.
+  - `holywisp anomalies [--since EXPR] [--persist] [--json]`: scan attack/error logs, detect `wisp.baby` influxes/inconsistencies, and flag PSI/IO/CPU/memory/connectivity bogs.
+  - `holywisp libs [--no-probe] [--json]`: inspect loaded `.so` modules, ABI symbols, `/proc/<pid>/maps` status, and per-library health endpoints.
+  - `holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]`: drive CTest, Cargo, `node --test`, npm/pnpm/vitest/playwright, config tests, or composite suites (`quick`, `core`, `edge`, `apps`, `web`, `mcp`, `all`).
+
+## Tools (41)
+
+### Backbone and telemetry
+
+- `hw_list`: pm2-style local + edge service table with server + per-service uptime, CPU%, and memory MB.
+- `hw_stats`: `wisp.baby`-parity live telemetry plus edge server & holyWisp service uptime.
+- `hw_services_list`: catalog of managed repos, build/test/dev/deploy modes, edge units, and hosted services.
+- `hw_edge_status`: edge SSH latency, holyWisp version, systemd unit states, enabled sites, and live HTTPS checks.
+- `hw_service_control`: start, stop, restart, SIGHUP-reload, or inspect any edge systemd service (`holywisp`, `edge-router`, `cloudflared`, `edge-mail`, `kewl-tunnel`, `kn-coord`, `kn-finder`, `kn-rentd`, or `*.service`). Runs `holywisp -t` before restarting/reloading holyWisp.
+- `hw_service_add`, `hw_service_delete`: create/enable or remove edge site configs (`kind: "site"` with `holywisp -t` validation and auto-rollback), edge systemd units (`kind: "systemd"`), or persistent custom project definitions in `~/.config/holywisp-mcp/services.json` (`kind: "registry"`). Core sites/units require `force: true` to delete.
+- `hw_edge_reload`: validate `/etc/holywisp/holywisp.conf` and reload/restart `abulxt-edge-wisp.service`.
+- `hw_site_toggle`: enable or disable `/etc/holywisp/sites-enabled/<site>.conf`, validate, and reload live.
+- `hw_cloak`: list, create, build, run local dev servers, deploy/enable, or delete cloaks (`~/src/cloaks-fracital` <-> `edge:/opt/cloaks-fracital`).
+- `hw_domain`: list edge vhost routes, add domains to existing or standalone sites, switch active site frontends (`fracital`, `vibeos`, `wispbaby`, `kewl`, `fg`, `abstract`, `cloak:<domain>`, custom root/proxy), or delete domains with `holywisp -t` validation.
+- `hw_linkbot`: inspect mapped `libhw_fracital_bot.so` + `libfracital_bot_features.so` status or trigger SIGHUP/hard reset.
+- `hw_libs_health`: inspect `/usr/lib/holywisp/apps/*.so` ABI symbols (`hw_app_module_v1`, `hw_app_health_v1`), live `/proc/<pid>/maps` state, and HTTP health endpoints.
+- `hw_audit`, `hw_anomalies`: view the SSH-secured 7-day action audit log (`requestIp`, `user@hostname`, `desktop`) and scan attack/error logs, `wisp.baby` influxes, and PSI/IO/resource bogs.
+
+### Config validation and atomic updates
+
+- `hw_config_test`: validate `edge`, `local`, or `infra` (`~/src/infra/scripts/check-holywisp-configs.sh`) configs and return structured errors.
+- `hw_config_read`: list files in `/etc/holywisp/` or read a specific config file (including `/etc/abulxt/holywisp.conf`).
+- `hw_config_apply`, `hw_config_edit`, `hw_config_delete`: dry-run stage or atomically write/edit (search-and-replace pairs) or safely delete configs under `/etc/holywisp/` (plus `/etc/abulxt/holywisp.conf` edits) with `.prev` backup, auto-rollback on `holywisp -t` failure, live `SIGHUP` reload, and audit logging. Core configs require `force: true` to delete.
+
+### Build, test, and error diagnostics
+
+- `hw_build`: build a project or `worktreePath` and extract structured GCC/Clang, Rust/Cargo, `tsc`, CMake, and Vite/esbuild errors.
+- `hw_test`: run any project's suite (`ctest`, `cargo`, `node --test`, `npm`/`pnpm` scripts, backbone `config-edge`/`edge-smoke`/`libs-health`/`anomalies`, or `powermouse` accelerated native-holywisp mode) with parsed pass/fail counts.
+- `hw_test_list`, `hw_test_suite`: auto-discover runnable suites across repos (`browserSuites` included) and execute multi-project or custom `targets[]` suites in parallel with live progress and summary tables.
+- `hw_diagnose_error`: parse arbitrary compiler/bundler/config/SSH log text into `{ tool, severity, file, line, col, code, message }`.
+
+### Single-call deploys and callbacks
+
+- `hw_deploy`: run `preflight -> build -> test -> config-check -> backup .prev & swap/rsync -> HTTP verify` in one call. Emits MCP `notifications/progress` and `notifications/message` events when `_meta.progressToken` is supplied, and optionally notifies `callbackAgent` via `/home/dev/.local/share/fuck/agy-agents send` or posts JSON to `callbackUrl`. Automatically restores `.prev` if a binary or `.so` health check fails (`autoRollback: true`).
+- `hw_deploy_status`, `hw_deploy_list`: inspect running or completed deploy jobs and tail `/tmp/holywisp-mcp/jobs/<jobId>.log`.
+- `hw_deploy_rollback`: restore `.prev` for `holywisp`, `powermouse` (`libstomp_edge.so`), `holt` (`libhw_holt.so`), or `fg` (`libhw_flyinggorilla.so`), restart `abulxt-edge-wisp.service`, and verify HTTPS.
+
+### Local dev servers (worktree-safe)
+
+- `hw_dev_start`: start an isolated dev server (`holywisp`, `powermouse`, `vibeos`, `fracital`, `wispbaby`, `static`, or custom `command`) on a free ephemeral `127.0.0.1` port inside any `worktreePath`.
+- `hw_dev_stop`, `hw_dev_restart`, `hw_dev_list`, `hw_dev_logs`: manage process-group-isolated dev servers and parse their logs for errors.
+
+### Agentic git worktrees
+
+- `hw_worktree_list`: list worktrees with dirty/conflict counts, ahead/behind, heavy build dir MB usage, active dev servers, and free disk on devbox.
+- `hw_worktree_create`: create a worktree cleanly, rejecting `github2` origins and warning when `>= 3` worktrees exist or free disk drops below 25G.
+- `hw_worktree_status`: inspect branch, uncommitted changes, rebase/merge conflicts, origin remote, and build dir sizes.
+- `hw_worktree_sync`: run `fetch`, `ff`, or `rebase` with explicit conflict reporting.
+- `hw_worktree_cleanup`: refuse dirty worktrees unless `force: true`, stop dev servers inside the worktree, remove heavy build dirs (`target/`, `build/`, `dist/`, `.astro/`), prune git metadata, and report freed MB.
+
+### Logs and local runtime control
+
+- `hw_logs`: pull systemd `journalctl` logs over SSH for any edge unit or vhost (`holywisp`, `powermouse`, `vibeos`, `fracital`, `vault`, `wispbaby`, `kewl`, `holt`, `fg`, `snootyrecords`, `krunk`, `kn-coord`, `kn-finder`, `kn-rentd`, `edge-router`, `cloudflared`, `edge-mail`, `pages`, `holyunblocker`, `splash`) or a managed local dev server ID.
+- `hw_runtime_api`: query loopback `http://127.0.0.1:<port>/_hw/*` endpoints.

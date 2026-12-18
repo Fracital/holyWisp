@@ -30,6 +30,14 @@ int hw_log_level_parse(const char *name);
 const char *hw_log_level_name(int level);
 void hw_log(int level, const char *tag, const char *fmt, ...) HW_PRINTF(3, 4);
 
+// Set a directory where warnings, errors, and security/attack events are appended daily as
+// `attacks-errors-YYYY-MM-DD.log` (automatically aged out by hw_log_prune_dir). NULL disables.
+void hw_log_set_event_dir(const char *dir);
+
+// Remove regular non-dot files in `dir` whose mtime is strictly older than `max_age_days`
+// (<= 0 disables). Returns number of files unlinked, 0 when dir does not exist, or -1 on error.
+int hw_log_prune_dir(const char *dir, int max_age_days);
+
 #define HW_LOG_AT(level, tag, ...)                                                  \
 	do {                                                                            \
 		if ((level) >= atomic_load_explicit(&g_hw_log_level, memory_order_relaxed)) \

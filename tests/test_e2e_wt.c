@@ -254,7 +254,7 @@ static size_t http_get(hw_server *s, const char *path, char *buf, size_t cap) {
 	int fd = hw_connect_tcp("127.0.0.1", hw_server_port(s), 2000);
 	CHECK(fd >= 0, "connect");
 	char req[256];
-	int n = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", path);
+	int n = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", path);
 	CHECK_EQ(write(fd, req, (size_t)n), n);
 	size_t got = 0;
 	for (;;) {

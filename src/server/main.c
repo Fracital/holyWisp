@@ -127,9 +127,92 @@ static void *stdin_watch(void *arg) {
 // OpenResty/Nginx-style CLI subcommands and short flags:
 //   -t                     same as --check-config (validate syntax, routes, site roots)
 //   -s reload|stop         send SIGHUP / SIGTERM to /run/holywisp/holywisp.pid
+//   list                   pm2-style table of local + remote services with CPU/RAM usage
+//   stats                  wisp.baby live telemetry summary
+//   audit                  server-verified action audit log over SSH
+//   anomalies              attack/error logs, wisp.baby influxes, and IO/resource bogs
+//   libs                   loaded .so app library ABI & per-module health table
+//   test                   run single-repo or multi-project test suites cleanly
+//   mcp                    run the holywisp-mcp stdio server
 //   bake <manifest>        run Astro/Vite + LightningCSS + estrogen prebake + atomic swap
 //   enable|disable <site>  symlink/unlink /etc/holywisp/sites-enabled/<site>.conf
+static int dispatch_mcp_script(const char *script_name, const char *arg0, int argc, char **argv) {
+#if defined(__linux__) || defined(__APPLE__)
+	char exe_dir[PATH_MAX];
+	char script_path[PATH_MAX];
+	const char *env_dir = getenv("HOLYWISP_MCP_DIR");
+	int found = 0;
+
+	if (env_dir && *env_dir) {
+		int n = snprintf(script_path, sizeof(script_path), "%s/%s", env_dir, script_name);
+		if (n > 0 && (size_t)n < sizeof(script_path) && access(script_path, R_OK) == 0) found = 1;
+	}
+	if (!found) {
+		char *rp = realpath(arg0, exe_dir);
+		if (rp) {
+			char *slash = strrchr(exe_dir, '/');
+			if (slash) *slash = '\0';
+			const char *rel_bases[] = {"mcp", "../mcp", "../../mcp"};
+			for (size_t i = 0; i < sizeof(rel_bases) / sizeof(rel_bases[0]); i++) {
+				int n = snprintf(script_path, sizeof(script_path), "%s/%s/%s", exe_dir, rel_bases[i], script_name);
+				if (n > 0 && (size_t)n < sizeof(script_path) && access(script_path, R_OK) == 0) {
+					found = 1;
+					break;
+				}
+			}
+		}
+	}
+	if (!found) {
+		int n = snprintf(script_path, sizeof(script_path), "/home/dev/src/holyWisp/mcp/%s", script_name);
+		if (n > 0 && (size_t)n < sizeof(script_path) && access(script_path, R_OK) == 0) found = 1;
+	}
+	if (!found) {
+		fprintf(stderr, "holywisp: could not locate mcp/%s (set HOLYWISP_MCP_DIR)\n", script_name);
+		return 1;
+	}
+
+	const char *node_bin = getenv("HOLYWISP_NODE_BIN");
+	const char *fallback_node = "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node";
+	if (!node_bin || !*node_bin) {
+		node_bin = (access(fallback_node, X_OK) == 0) ? fallback_node : "node";
+	}
+
+	int extra = (strcmp(script_name, "cli.mjs") == 0) ? 3 : 2;
+	char **nargv = calloc((size_t)(argc + extra + 1), sizeof(char *));
+	if (!nargv) return 1;
+	int idx = 0;
+	nargv[idx++] = (char *)node_bin;
+	nargv[idx++] = script_path;
+	if (strcmp(script_name, "cli.mjs") == 0) {
+		nargv[idx++] = argv[1];
+	}
+	for (int i = 2; i < argc; i++) {
+		nargv[idx++] = argv[i];
+	}
+	nargv[idx] = NULL;
+	execvp(node_bin, nargv);
+	fprintf(stderr, "holywisp: exec %s failed: %s\n", node_bin, strerror(errno));
+	free(nargv);
+	return 1;
+#else
+	(void)script_name;
+	(void)arg0;
+	(void)argc;
+	(void)argv;
+	fprintf(stderr, "holywisp: subcommand not supported on this platform\n");
+	return 1;
+#endif
+}
+
 static int handle_subcommand(int argc, char **argv) {
+	if (argc >= 2 &&
+	    (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "stats") == 0 || strcmp(argv[1], "audit") == 0 ||
+	     strcmp(argv[1], "anomalies") == 0 || strcmp(argv[1], "libs") == 0 || strcmp(argv[1], "test") == 0)) {
+		return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
+	}
+	if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
+		return dispatch_mcp_script("server.mjs", argv[0], argc, argv);
+	}
 	if (argc >= 2 && strcmp(argv[1], "-T") == 0) {
 		const char *path = (argc >= 3) ? argv[2] : "/etc/holywisp/holywisp.conf";
 		char nerr[512];

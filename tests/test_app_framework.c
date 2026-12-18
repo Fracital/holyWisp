@@ -784,6 +784,20 @@ static void test_app_redteam_and_abi_hardening(void) {
 	hw_app_pg_pool *pg = hw_app_pg_pool_new("postgres://127.0.0.1:5432/test", 4);
 	// pg may be NULL if libpq.so.5 is not installed on the test host; free handles NULL safely.
 	hw_app_pg_pool_free(pg);
+
+	// 6. Module health JSON serialization.
+	reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry alloc for health json");
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	CHECK_EQ(hw_app_registry_register(reg, &K_MOCK_HOLT, &host, err, sizeof(err)), 0);
+	char hjson[2048];
+	int hlen = hw_app_registry_health_json(reg, hjson, sizeof(hjson));
+	CHECK(hlen > 0, "health json serialized");
+	CHECK(strstr(hjson, "\"name\":\"holt\"") != NULL, "health json contains holt");
+	CHECK(strstr(hjson, "\"health_status\":\"healthy\"") != NULL, "health json contains healthy status");
+	CHECK(strstr(hjson, "\"/_holt/\"") != NULL, "health json lists mounts");
+	hw_app_registry_free(reg);
 }
 
 static void test_wispbaby_live_relay_and_domains(void) {

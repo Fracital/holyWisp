@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { analyzeWispData, classifyLogLines } from "../lib/anomalies.mjs";
+import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
+import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
+import { parseDiagnostics } from "../lib/diagnostics.mjs";
+import { runCommand } from "../lib/exec.mjs";
+import { renderPm2Table, renderStatsDashboard } from "../lib/edge.mjs";
+import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
+import { createRuntime, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
+
+test("MCP initialize and tools/list expose all 41 tools", async () => {
+  const notifications = [];
+  const runtime = createRuntime((method, params) => notifications.push({ method, params }));
+
+  const init = await handleRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, runtime);
+  assert.equal(init.result.serverInfo.name, "holywisp-mcp");
+
+  const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
+  assert.equal(list.result.tools.length, 41);
+  assert.equal(HOLYWISP_TOOLS.length, 41);
+  const names = new Set(list.result.tools.map((t) => t.name));
+  for (const required of [
+    "hw_list",
+    "hw_stats",
+    "hw_service_control",
+    "hw_service_add",
+    "hw_service_delete",
+    "hw_config_read",
+    "hw_config_apply",
+    "hw_config_edit",
+    "hw_config_delete",
+    "hw_audit",
+    "hw_anomalies",
+    "hw_cloak",
+    "hw_domain",
+    "hw_linkbot",
+    "hw_libs_health",
+    "hw_test",
+    "hw_test_list",
+    "hw_test_suite",
+    "hw_deploy",
+    "hw_dev_start",
+    "hw_worktree_create",
+    "hw_worktree_cleanup",
+    "hw_logs",
+  ]) {
+    assert.ok(names.has(required), `missing tool ${required}`);
+  }
+});
+
+test("diagnostics parser extracts GCC, Cargo, tsc, CMake, Vite, and holyWisp errors", () => {
+  const gcc = parseDiagnostics("src/server/main.c:42:9: error: expected ';' before 'return'");
+  assert.equal(gcc.category, "compile");
+  assert.equal(gcc.errorCount, 1);
+  assert.equal(gcc.diagnostics[0].file, "src/server/main.c");
+  assert.equal(gcc.diagnostics[0].line, 42);
+
+  const cargo = parseDiagnostics("error[E0308]: mismatched types\n  --> src/ready.rs:19:5");
+  assert.equal(cargo.category, "compile");
+  assert.equal(cargo.diagnostics[0].code, "E0308");
+  assert.equal(cargo.diagnostics[0].file, "src/ready.rs");
+  assert.equal(cargo.diagnostics[0].line, 19);
+
+  const tsc = parseDiagnostics("src/app.ts(10,3): error TS2322: Type 'string' is not assignable to type 'number'.");
+  assert.equal(tsc.category, "typecheck");
+  assert.equal(tsc.diagnostics[0].code, "TS2322");
+
+  const cmake = parseDiagnostics("CMake Error at CMakeLists.txt:15 (add_executable):\n  Cannot find source file");
+  assert.equal(cmake.category, "compile");
+  assert.equal(cmake.diagnostics[0].file, "CMakeLists.txt");
+
+  const vite = parseDiagnostics("Unexpected token\nfile: /tmp/src/App.tsx:7:12");
+  assert.equal(vite.category, "bundler");
+  assert.equal(vite.diagnostics[0].file, "/tmp/src/App.tsx");
+
+  const hw = parseDiagnostics("holywisp -t: unknown directive 'foo' in /tmp/site.conf:8");
+  assert.equal(hw.category, "config");
+  assert.equal(hw.diagnostics[0].line, 8);
+});
+
+test("pm2 table and stats dashboard render expected sections", () => {
+  const table = renderPm2Table([
+    { id: 0, name: "abulxt-edge-wisp", scope: "edge", mode: "systemd", pid: 1234, uptime: "02:10", restarts: 1, status: "online", cpuPct: 4.2, memMb: 38.5, endpoint: "edge" },
+  ]);
+  assert.match(table, /abulxt-edge-wisp/);
+  assert.match(table, /38\.5 MB/);
+  assert.match(table, /4\.2%/);
+
+  const stats = renderStatsDashboard({
+    now: { downBps: 41677680, upBps: 859724, sessionsActive: 96, streamsActive: 391 },
+    peak24h: { bps: 2758836176 },
+    totals: { h5: { bytes: 1024 * 1024 * 1024, sessions: 313 }, d7: { bytes: 2e9 }, d30: { bytes: 3e9 }, all: { bytes: 4e9 } },
+    clients: { today: 93, d30: 93 },
+    byodDomains: 18,
+    sites: [{ site: "edge", city: "Ashburn", country: "US", up: true, downBps: 1000, upBps: 500, sessionsActive: 10, streamsActive: 20 }],
+    domains: [{ key: "wispbaby", label: "wisp.baby", downBps: 1000, upBps: 200, sessionsActive: 5 }],
+  });
+  assert.match(stats, /Sessions: 96/);
+  assert.match(stats, /wisp\.baby/);
+});
+
+test("hw_dev_start serves static directory via holywisp and hw_dev_stop cleans up", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hw-mcp-dev-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(tmp, "index.html"), "<h1>holywisp-mcp-ok</h1>\n");
+
+  const notifications = [];
+  const runtime = createRuntime((method, params) => notifications.push({ method, params }));
+
+  const started = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "hw_dev_start", arguments: { project: "static", rootDir: tmp, readyPath: "/" } },
+    },
+    runtime,
+  );
+  const startPayload = JSON.parse(started.result.content[0].text);
+  assert.equal(startPayload.ok, true, `hw_dev_start failed: ${started.result.content[0].text}`);
+
+  t.after(async () => {
+    await runtime.devManager.stop(startPayload.id);
+    for (const ext of [".json", ".log"]) {
+      try {
+        fs.unlinkSync(`/tmp/holywisp-mcp/dev/${startPayload.id}${ext}`);
+      } catch {}
+    }
+  });
+
+  const resp = await fetch(`${startPayload.url}/`);
+  assert.equal(resp.status, 200);
+  const html = await resp.text();
+  assert.match(html, /holywisp-mcp-ok/);
+
+  const logs = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "hw_dev_logs", arguments: { id: startPayload.id } } },
+    runtime,
+  );
+  assert.equal(logs.result.isError, false);
+
+  const stopped = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "hw_dev_stop", arguments: { id: startPayload.id } } },
+    runtime,
+  );
+  const stopPayload = JSON.parse(stopped.result.content[0].text);
+  assert.equal(stopPayload.ok, true);
+  assert.equal(stopPayload.stopped, true);
+});
+
+test("worktree lifecycle handles create, list, dirty refusal, and forced cleanup", async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "hw-mcp-wt-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  await runCommand("git", ["init", "-b", "master", repo]);
+  await runCommand("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+  await runCommand("git", ["-C", repo, "config", "user.name", "Test"]);
+  await runCommand("git", ["-C", repo, "remote", "add", "origin", "git@github.com:Fracital/test-repo.git"]);
+  fs.writeFileSync(path.join(repo, "README.md"), "init\n");
+  await runCommand("git", ["-C", repo, "add", "README.md"]);
+  await runCommand("git", ["-C", repo, "commit", "-m", "init"]);
+
+  const runtime = createRuntime(() => {});
+
+  const created = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/call",
+      params: { name: "hw_worktree_create", arguments: { repoPath: repo, name: "feat-alpha" } },
+    },
+    runtime,
+  );
+  const createdJson = JSON.parse(created.result.content[0].text);
+  assert.equal(createdJson.ok, true);
+  assert.ok(fs.existsSync(createdJson.path));
+
+  fs.writeFileSync(path.join(createdJson.path, "dirty.txt"), "uncommitted\n");
+  fs.mkdirSync(path.join(createdJson.path, "target"), { recursive: true });
+  fs.writeFileSync(path.join(createdJson.path, "target", "artifact.bin"), "x");
+
+  const listed = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "hw_worktree_list", arguments: { repoPath: repo } } },
+    runtime,
+  );
+  const listedJson = JSON.parse(listed.result.content[0].text);
+  assert.equal(listedJson.count, 2);
+
+  const refusedCleanup = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "hw_worktree_cleanup", arguments: { path: createdJson.path } } },
+    runtime,
+  );
+  assert.equal(refusedCleanup.result.isError, true);
+
+  const forcedCleanup = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 23,
+      method: "tools/call",
+      params: { name: "hw_worktree_cleanup", arguments: { path: createdJson.path, force: true, removeBranch: true } },
+    },
+    runtime,
+  );
+  const forcedJson = JSON.parse(forcedCleanup.result.content[0].text);
+  assert.equal(forcedJson.ok, true);
+  assert.equal(forcedJson.branchDeleted, true);
+  assert.equal(fs.existsSync(createdJson.path), false);
+});
+
+test("hw_deploy dryRun emits MCP progress notifications", async () => {
+  const notifications = [];
+  const runtime = createRuntime((method, params) => notifications.push({ method, params }));
+
+  const res = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: {
+        _meta: { progressToken: "tok-1" },
+        name: "hw_deploy",
+        arguments: { target: "vibeos", dryRun: true },
+      },
+    },
+    runtime,
+  );
+  const payload = JSON.parse(res.result.content[0].text);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.dryRun, true);
+  const progressEvents = notifications.filter((n) => n.method === "notifications/progress");
+  assert.ok(progressEvents.length >= 3, `expected >=3 progress events, got ${progressEvents.length}`);
+  assert.equal(progressEvents[0].params.progressToken, "tok-1");
+});
+
+test("hw_service_add and hw_service_delete manage custom registry services and validate dryRuns", async (t) => {
+  const tmpSvcFile = path.join(os.tmpdir(), `hw-mcp-services-${process.pid}.json`);
+  const prevEnv = process.env.HOLYWISP_MCP_SERVICES_FILE;
+  process.env.HOLYWISP_MCP_SERVICES_FILE = tmpSvcFile;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.HOLYWISP_MCP_SERVICES_FILE;
+    else process.env.HOLYWISP_MCP_SERVICES_FILE = prevEnv;
+    try {
+      fs.unlinkSync(tmpSvcFile);
+    } catch {}
+  });
+
+  const runtime = createRuntime(() => {});
+
+  const addReg = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: {
+        name: "hw_service_add",
+        arguments: {
+          kind: "registry",
+          name: "qa-custom-app",
+          repo: "/tmp/qa-custom-app",
+          description: "QA test custom registry service",
+          healthUrls: ["https://qa.example.com/health"],
+        },
+      },
+    },
+    runtime,
+  );
+  assert.equal(addReg.result.isError, false);
+
+  const listSvc = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: "hw_services_list", arguments: {} } },
+    runtime,
+  );
+  const summary = JSON.parse(listSvc.result.content[0].text);
+  assert.ok(summary.projects.some((p) => p.name === "qa-custom-app" && p.custom === true));
+
+  const delReg = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 42,
+      method: "tools/call",
+      params: { name: "hw_service_delete", arguments: { kind: "registry", name: "qa-custom-app" } },
+    },
+    runtime,
+  );
+  assert.equal(delReg.result.isError, false);
+
+  const dryUnit = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 43,
+      method: "tools/call",
+      params: {
+        name: "hw_service_add",
+        arguments: {
+          kind: "systemd",
+          name: "hw-qa-dry",
+          execStart: "/bin/true",
+          dryRun: true,
+        },
+      },
+    },
+    runtime,
+  );
+  const dryUnitJson = JSON.parse(dryUnit.result.content[0].text);
+  assert.equal(dryUnitJson.ok, true);
+  assert.match(dryUnitJson.unitContent, /# managed-by: holywisp-mcp/);
+
+  const refuseCore = await handleRpcMessage(
+    {
+      jsonrpc: "2.0",
+      id: 44,
+      method: "tools/call",
+      params: { name: "hw_service_delete", arguments: { kind: "systemd", name: "abulxt-edge-wisp.service" } },
+    },
+    runtime,
+  );
+  assert.equal(refuseCore.result.isError, true);
+});
+
+test("anomaly detector, audit table, libs table, and protected config delete checks work", async () => {
+  const wispRes = analyzeWispData(
+    {
+      stale: true,
+      ts: Date.now() - 90_000,
+      now: { downBps: 500_000_000, upBps: 10_000_000, sessionsActive: 600, streamsActive: 18000 },
+      peak24h: { bps: 550_000_000 },
+      totals: { h5: { bytes: 500 }, d7: { bytes: 400 }, d30: { bytes: 1000 } },
+      sites: [{ site: "edge", up: true }],
+      domains: [{ key: "fracital", downBps: 100_000_000, sessionsActive: 10 }],
+      tail: { sites: { edge: [10_000_000, 12_000_000, 11_000_000] } },
+    },
+    2200,
+  );
+  const kinds = new Set(wispRes.findings.map((f) => f.kind));
+  assert.ok(kinds.has("wisp_stale_sample"));
+  assert.ok(kinds.has("traffic_influx"));
+  assert.ok(kinds.has("wisp_data_inconsistency"));
+  assert.ok(kinds.has("wisp_totals_inconsistency"));
+  assert.ok(kinds.has("slow_connectivity"));
+
+  const classified = classifyLogLines([
+    "[warn] flood: limit exceeded for 1.2.3.4",
+    "[error] tls handshake failed",
+    "[error] upstream 502 Bad Gateway",
+  ]);
+  assert.equal(classified.attackCount, 1);
+  assert.equal(classified.authTlsCount, 1);
+  assert.equal(classified.errorCount, 1);
+
+  const actor = getClientIdentity();
+  assert.ok(actor.user && actor.hostname);
+  const auditTbl = renderAuditTable([
+    { ts: "2026-12-18T05:00:00Z", action: "config_edit", target: "vibeos.conf", ok: true, requestIp: "172.16.5.20", user: "dev", hostname: "devbox", desktop: "headless", summary: "ok" },
+  ]);
+  assert.match(auditTbl, /172\.16\.5\.20/);
+
+  const libsTbl = renderLibsHealthTable([
+    { file: "libhw_holt.so", loadedInProcess: true, staleDeletedMapping: false, hasAbiV1: true, hasHealthV1: false, status: "healthy", httpStatus: 200, sizeBytes: 189416, healthEndpoint: "https://fracit.al/_holt/health" },
+  ]);
+  assert.match(libsTbl, /libhw_holt\.so/);
+
+  const runtime = createRuntime(() => {});
+  const refusedDel = await handleRpcMessage(
+    { jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "hw_config_delete", arguments: { file: "holywisp.conf" } } },
+    runtime,
+  );
+  assert.equal(refusedDel.result.isError, true);
+
+  const ctestSum = parseTestSummary("ctest", "100% tests passed, 0 tests failed out of 42");
+  assert.equal(ctestSum.passed, 42);
+  assert.equal(ctestSum.failed, 0);
+
+  const nodeSum = parseTestSummary("node-test", "ℹ pass 9\nℹ fail 1\n✖ bad case (1.2ms)\n");
+  assert.equal(nodeSum.passed, 9);
+  assert.equal(nodeSum.failed, 1);
+  assert.deepEqual(nodeSum.failedTests, ["bad case"]);
+
+  const cargoSum = parseTestSummary("cargo", "test result: ok. 14 passed; 0 failed; 2 ignored;");
+  assert.equal(cargoSum.passed, 14);
+  assert.equal(cargoSum.skipped, 2);
+
+  const suiteList = discoverSuites({ project: "holywisp" });
+  assert.equal(suiteList.ok, true);
+  assert.ok(suiteList.projects[0].suites.some((s) => s.name === "mcp"));
+});

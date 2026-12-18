@@ -21,6 +21,7 @@ typedef struct app_instance {
 	const hw_app_module *mod;
 	void *state;
 	void *dl_handle;
+	hw_app_health_fn health_fn;
 	size_t mount_lens[HW_APP_MAX_MOUNTS];
 	char name[64];
 } app_instance;
@@ -230,6 +231,12 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		return -1;
 	}
 	reg->items[reg->count - 1].dl_handle = dl;
+	void *hsym = dlsym(dl, "hw_app_health_v1");
+	if (hsym) {
+		hw_app_health_fn hfn;
+		memcpy(&hfn, &hsym, sizeof(hfn));
+		reg->items[reg->count - 1].health_fn = hfn;
+	}
 	return 0;
 #endif
 }
@@ -295,6 +302,80 @@ int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap) 
 
 size_t hw_app_registry_count(const hw_app_registry *reg) {
 	return reg ? reg->count : 0;
+}
+
+static int json_append(char *out, size_t cap, size_t *off, const char *s) {
+	size_t n = strlen(s);
+	if (*off + n >= cap) return -1;
+	memcpy(out + *off, s, n);
+	*off += n;
+	out[*off] = '\0';
+	return 0;
+}
+
+static int json_append_escaped(char *out, size_t cap, size_t *off, const char *s) {
+	if (json_append(out, cap, off, "\"") != 0) return -1;
+	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+		char esc[8];
+		if (*p == '"' || *p == '\\') {
+			esc[0] = '\\';
+			esc[1] = (char)*p;
+			esc[2] = '\0';
+			if (json_append(out, cap, off, esc) != 0) return -1;
+		} else if (*p < 0x20 || *p == 0x7f) {
+			snprintf(esc, sizeof(esc), "\\u%04x", *p);
+			if (json_append(out, cap, off, esc) != 0) return -1;
+		} else {
+			if (*off + 1 >= cap) return -1;
+			out[(*off)++] = (char)*p;
+			out[*off] = '\0';
+		}
+	}
+	return json_append(out, cap, off, "\"");
+}
+
+int hw_app_registry_health_json(const hw_app_registry *reg, char *out, size_t cap) {
+	if (!out || cap < 4) return -1;
+	size_t off = 0;
+	out[0] = '\0';
+	if (json_append(out, cap, &off, "[") != 0) return -1;
+	size_t n = reg ? reg->count : 0;
+	for (size_t i = 0; i < n; i++) {
+		const app_instance *inst = &reg->items[i];
+		const hw_app_module *mod = inst->mod;
+		if (i > 0 && json_append(out, cap, &off, ",") != 0) return -1;
+		char detail[256] = "";
+		const char *status_str = "healthy";
+		if (inst->health_fn) {
+			int rc = inst->health_fn(inst->state, detail, sizeof(detail));
+			if (rc < 0)
+				status_str = "unhealthy";
+			else if (rc > 0)
+				status_str = "degraded";
+		} else {
+			snprintf(detail, sizeof(detail), "loaded");
+		}
+		char head[256];
+		if (json_append(out, cap, &off, "{\"name\":") != 0) return -1;
+		if (json_append_escaped(out, cap, &off, inst->name) != 0) return -1;
+		snprintf(
+		    head, sizeof(head),
+		    ",\"abi_version\":%u,\"source\":\"%s\",\"has_http\":%s,\"has_ws\":%s,\"has_reload\":%s,\"health_status\":\"%s\",\"detail\":",
+		    mod ? mod->abi_version : 0, inst->dl_handle ? "so" : "builtin", (mod && mod->on_http) ? "true" : "false",
+		    (mod && mod->on_ws) ? "true" : "false", (mod && mod->on_reload) ? "true" : "false", status_str);
+		if (json_append(out, cap, &off, head) != 0) return -1;
+		if (json_append_escaped(out, cap, &off, detail) != 0) return -1;
+		if (json_append(out, cap, &off, ",\"mounts\":[") != 0) return -1;
+		if (mod) {
+			for (size_t m = 0; m < mod->default_mount_count && m < HW_APP_MAX_MOUNTS; m++) {
+				if (m > 0 && json_append(out, cap, &off, ",") != 0) return -1;
+				if (json_append_escaped(out, cap, &off, mod->default_mounts[m]) != 0) return -1;
+			}
+		}
+		if (json_append(out, cap, &off, "]}") != 0) return -1;
+	}
+	if (json_append(out, cap, &off, "]") != 0) return -1;
+	return (int)off;
 }
 
 void hw_app_http_resp_init(hw_app_http_resp *resp) {
