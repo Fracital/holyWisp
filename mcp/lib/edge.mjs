@@ -176,6 +176,12 @@ export function renderPm2Table(rows) {
     { key: "endpoint", title: "target", align: "left" },
   ];
 
+  const fmtMem = (mb) => {
+    const val = Number(mb);
+    if (!Number.isFinite(val)) return "-";
+    return val >= 1024 ? `${(val / 1024).toFixed(2)} GB` : `${val.toFixed(1)} MB`;
+  };
+
   const shaped = rows.map((r, idx) => ({
     id: String(r.id ?? idx),
     name: r.name || "-",
@@ -186,11 +192,34 @@ export function renderPm2Table(rows) {
     restarts: r.restarts != null ? String(r.restarts) : "0",
     status: r.status || "unknown",
     cpuStr: r.cpuPct != null ? `${Number(r.cpuPct).toFixed(1)}%` : "-",
-    memStr: r.memMb != null ? `${Number(r.memMb).toFixed(1)} MB` : "-",
+    memStr: r.memMb != null ? fmtMem(r.memMb) : "-",
     endpoint: r.endpoint || "-",
   }));
 
-  const widths = cols.map((c) => Math.max(c.title.length, ...shaped.map((r) => String(r[c.key]).length)));
+  let totalRow = null;
+  if (rows.length > 0) {
+    const totalCpu = rows.reduce((acc, r) => acc + (Number(r.cpuPct) || 0), 0);
+    const totalMemMb = rows.reduce((acc, r) => acc + (Number(r.memMb) || 0), 0);
+    const totalRestarts = rows.reduce((acc, r) => acc + (Number(r.restarts) || 0), 0);
+    const onlineCount = rows.filter((r) => r.status === "online").length;
+    const scopes = [...new Set(rows.map((r) => r.scope).filter(Boolean))];
+    totalRow = {
+      id: "Σ",
+      name: `TOTAL (${rows.length} svc)`,
+      scope: scopes.length === 1 ? scopes[0] : "all",
+      mode: "-",
+      pid: "-",
+      uptime: "-",
+      restarts: String(totalRestarts),
+      status: `${onlineCount}/${rows.length}`,
+      cpuStr: `${totalCpu.toFixed(1)}%`,
+      memStr: fmtMem(totalMemMb),
+      endpoint: "-",
+    };
+  }
+
+  const allRows = totalRow ? [...shaped, totalRow] : shaped;
+  const widths = cols.map((c) => Math.max(c.title.length, ...allRows.map((r) => String(r[c.key]).length)));
   const hLine = (l, m, r) => `${l}${widths.map((w) => "─".repeat(w + 2)).join(m)}${r}`;
   const fmtRow = (obj) => `│${cols.map((c, i) => ` ${padCell(obj[c.key], widths[i], c.align)} `).join("│")}│`;
 
@@ -200,6 +229,7 @@ export function renderPm2Table(rows) {
     fmtRow(headerObj),
     hLine("├", "┼", "┤"),
     ...shaped.map(fmtRow),
+    ...(totalRow ? [hLine("├", "┼", "┤"), fmtRow(totalRow)] : []),
     hLine("└", "┴", "┘"),
   ].join("\n");
 }
@@ -216,11 +246,51 @@ function formatDurationSeconds(sec) {
   return `${rem}s`;
 }
 
+const EDGE_HOST_USAGE_PY = `
+import json, os, time
+def read_cpu():
+    with open("/proc/stat") as f:
+        p = [int(x) for x in f.readline().split()[1:]]
+    idle = p[3] + (p[4] if len(p) > 4 else 0)
+    return idle, sum(p)
+i1, t1 = read_cpu()
+time.sleep(0.12)
+i2, t2 = read_cpu()
+dt = t2 - t1
+cpu_pct = round(((dt - (i2 - i1)) / dt) * 100.0, 1) if dt > 0 else 0.0
+mi = {}
+with open("/proc/meminfo") as f:
+    for line in f:
+        k, v = line.split(":", 1)
+        mi[k] = int(v.strip().split()[0]) * 1024
+mem_total = mi.get("MemTotal", 0)
+mem_avail = mi.get("MemAvailable", mi.get("MemFree", 0))
+mem_used = max(0, mem_total - mem_avail)
+mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
+sv = os.statvfs("/")
+d_total = sv.f_blocks * sv.f_frsize
+d_used = max(0, (sv.f_blocks - sv.f_bavail) * sv.f_frsize)
+d_pct = round((d_used / d_total) * 100.0, 1) if d_total > 0 else 0.0
+print(json.dumps({
+    "cpuPct": cpu_pct,
+    "cores": os.cpu_count() or 1,
+    "loadAvg": [round(x, 2) for x in os.getloadavg()],
+    "memTotalBytes": mem_total,
+    "memUsedBytes": mem_used,
+    "memPct": mem_pct,
+    "diskTotalBytes": d_total,
+    "diskUsedBytes": d_used,
+    "diskPct": d_pct,
+}))
+`.trim();
+
 export async function listBackboneServices({ includeLocal = true, includeRemote = true, devManager = null } = {}) {
   const rows = [];
   let rowId = 0;
   const localUptimeSec = Math.floor(os.uptime());
   let edgeUptimeSec = null;
+  let edgeHost = null;
+  const localHostPromise = includeLocal ? sampleLocalHostMetrics().catch(() => null) : Promise.resolve(null);
 
   if (includeLocal) {
     const devList = devManager ? devManager.list({ includeStopped: true }) : [];
@@ -354,6 +424,8 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
       "ps -eo pid=,pcpu=,rss=,etime=",
       "echo '===UPTIME==='",
       "awk '{print int($1)}' /proc/uptime",
+      "echo '===HOST==='",
+      `python3 -c ${shQuote(EDGE_HOST_USAGE_PY)} 2>/dev/null || true`,
     ].join("\n");
 
     const sshRes = await sshRun(EDGE_HOST, remoteScript, 10_000);
@@ -361,9 +433,15 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
       remoteError = sshRes.stderr || sshRes.stdout || "Failed to query edge units over SSH";
     } else {
       const [unitPart = "", psAndUp = ""] = sshRes.stdout.split("===PS===\n");
-      const [psLines = "", upPart = ""] = psAndUp.split("===UPTIME===\n");
+      const [psLines = "", upAndHost = ""] = psAndUp.split("===UPTIME===\n");
+      const [upPart = "", hostPart = ""] = upAndHost.split("===HOST===\n");
       const parsedUp = Number.parseInt(upPart.trim(), 10);
       if (Number.isFinite(parsedUp)) edgeUptimeSec = parsedUp;
+      if (hostPart.trim()) {
+        try {
+          edgeHost = JSON.parse(hostPart.trim());
+        } catch {}
+      }
       const procMap = new Map();
       for (const l of psLines.split("\n")) {
         const m = /^\s*(\d+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s*$/.exec(l);
@@ -412,18 +490,54 @@ export async function listBackboneServices({ includeLocal = true, includeRemote 
     }
   }
 
+  const localHostMetrics = await localHostPromise;
+  const localHost = localHostMetrics?.system || null;
   const serverUptime = {
     local: { seconds: localUptimeSec, formatted: formatDurationSeconds(localUptimeSec) },
     edge: edgeUptimeSec !== null ? { seconds: edgeUptimeSec, formatted: formatDurationSeconds(edgeUptimeSec) } : null,
   };
-  const uptimeBanner = `Server Uptime: edge ${serverUptime.edge?.formatted || "n/a"} | local ${serverUptime.local.formatted}`;
+  const onlineCount = rows.filter((r) => r.status === "online").length;
+  const byScope = {};
+  for (const r of rows) {
+    const sc = r.scope || "unknown";
+    if (!byScope[sc]) byScope[sc] = { services: 0, online: 0, cpuPct: 0, memMb: 0, restarts: 0 };
+    byScope[sc].services += 1;
+    if (r.status === "online") byScope[sc].online += 1;
+    byScope[sc].cpuPct = Number((byScope[sc].cpuPct + (Number(r.cpuPct) || 0)).toFixed(1));
+    byScope[sc].memMb = Number((byScope[sc].memMb + (Number(r.memMb) || 0)).toFixed(1));
+    byScope[sc].restarts += Number(r.restarts) || 0;
+  }
+  const totals = {
+    services: rows.length,
+    online: onlineCount,
+    stopped: rows.length - onlineCount,
+    cpuPct: Number(rows.reduce((acc, r) => acc + (Number(r.cpuPct) || 0), 0).toFixed(1)),
+    memMb: Number(rows.reduce((acc, r) => acc + (Number(r.memMb) || 0), 0).toFixed(1)),
+    restarts: rows.reduce((acc, r) => acc + (Number(r.restarts) || 0), 0),
+    byScope,
+  };
+  const hostUsage = { edge: edgeHost, local: localHost };
+  const bannerLines = [`Server Uptime: edge ${serverUptime.edge?.formatted || "n/a"} | local ${serverUptime.local.formatted}`];
+  const fmtHostLine = (label, h) => {
+    const loadStr = Array.isArray(h.loadAvg) ? h.loadAvg.map((v) => Number(v).toFixed(2)).join("/") : "n/a";
+    let line = `${label} CPU ${Number(h.cpuPct ?? 0).toFixed(1)}% (${h.cores ?? "?"} cores, load ${loadStr}) | Mem ${formatBytes(h.memUsedBytes)} / ${formatBytes(h.memTotalBytes)} (${Number(h.memPct ?? 0).toFixed(1)}%)`;
+    if (h.diskTotalBytes > 0) {
+      line += ` | Disk /: ${formatBytes(h.diskUsedBytes)} / ${formatBytes(h.diskTotalBytes)} (${Number(h.diskPct ?? 0).toFixed(1)}%)`;
+    }
+    return line;
+  };
+  if (edgeHost) bannerLines.push(fmtHostLine("Edge Host:    ", edgeHost));
+  if (localHost) bannerLines.push(fmtHostLine("Local Host:   ", localHost));
+
   return {
     ok: !remoteError || rows.length > 0,
     count: rows.length,
     remoteError,
     serverUptime,
+    hostUsage,
+    totals,
     rows,
-    table: `${uptimeBanner}\n${renderPm2Table(rows)}`,
+    table: `${bannerLines.join("\n")}\n${renderPm2Table(rows)}`,
   };
 }
 

@@ -85,10 +85,14 @@ test("diagnostics parser extracts GCC, Cargo, tsc, CMake, Vite, and holyWisp err
 test("pm2 table and stats dashboard render expected sections", () => {
   const table = renderPm2Table([
     { id: 0, name: "abulxt-edge-wisp", scope: "edge", mode: "systemd", pid: 1234, uptime: "02:10", restarts: 1, status: "online", cpuPct: 4.2, memMb: 38.5, endpoint: "edge" },
+    { id: 1, name: "kn-rentd", scope: "edge", mode: "systemd", pid: 1235, uptime: "02:10", restarts: 0, status: "online", cpuPct: 1.3, memMb: 11.5, endpoint: "edge" },
   ]);
   assert.match(table, /abulxt-edge-wisp/);
   assert.match(table, /38\.5 MB/);
   assert.match(table, /4\.2%/);
+  assert.match(table, /TOTAL \(2 svc\)/);
+  assert.match(table, /5\.5%/);
+  assert.match(table, /50\.0 MB/);
 
   const stats = renderStatsDashboard(
     {
