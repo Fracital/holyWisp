@@ -1715,7 +1715,27 @@ static void server_reload_tick(hw_server *s) {
 
 	if (s->cfg.nginx_config[0]) {
 		cur_cfg = policy_file_id(s->cfg.nginx_config);
-		if (cur_cfg.ok && s->config_seen.ok && policy_file_id_same(&cur_cfg, &s->config_seen) && s->sites_cur) {
+		int roots_changed = 0;
+		if (s->sites_cur) {
+			for (int i = 0; i < s->sites_cur->count; i++) {
+				const hw_site *cs = &s->sites_cur->sites[i];
+				if (!cs->root[0]) continue;
+				if (strstr(cs->root, "/releases/") != NULL) {
+					roots_changed = 1;
+					break;
+				}
+				if (cs->has_root_fd && cs->root_fd >= 0) {
+					struct stat fd_st, path_st;
+					if (fstat(cs->root_fd, &fd_st) != 0 || stat(cs->root, &path_st) != 0 ||
+					    fd_st.st_dev != path_st.st_dev || fd_st.st_ino != path_st.st_ino) {
+						roots_changed = 1;
+						break;
+					}
+				}
+			}
+		}
+		if (!roots_changed && cur_cfg.ok && s->config_seen.ok && policy_file_id_same(&cur_cfg, &s->config_seen) &&
+		    s->sites_cur) {
 			// Fast path: config file itself did not change; reload V8/JS bundles in-place
 			// without tearing down hw_site_table, Redis/PG pools, or C11 apps.
 			int reloaded = 0, failed = 0;
