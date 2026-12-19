@@ -1798,7 +1798,6 @@ static void server_reload_tick(hw_server *s) {
 		if (s->edge_disp) __atomic_store_n(&s->edge_disp->sites, s->sites_cur, __ATOMIC_RELEASE);
 		if (s->edge_acme) {
 			hw_acme_client_set_sites(s->edge_acme, next_sites);
-			(void)hw_acme_client_check_renewals(s->edge_acme);
 		}
 		hw_site_table_unref(old_sites);
 		hw_site_table_start_watchers(s->sites_cur);
@@ -1831,6 +1830,10 @@ static void server_reload_tick(hw_server *s) {
 	        next_sites ? next_sites->count : 0, (next_sites && next_sites->count == 1) ? "" : "s",
 	        next_ups ? next_ups->count : 0, (next_ups && next_ups->count == 1) ? "" : "s", s->nworkers,
 	        s->nworkers == 1 ? "" : "s");
+	// Run ACME renewal checks after posting worker swaps so failing domains never stall reload.
+	if (next_sites && s->edge_acme) {
+		(void)hw_acme_client_check_renewals(s->edge_acme);
+	}
 }
 
 #ifdef __linux__
