@@ -18,6 +18,7 @@
 #include "stomp_edge.h"
 #include "worktree_watch.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -612,6 +613,86 @@ void hw_site_table_unref(hw_site_table *t) {
 
 // Return 2 for an exact hostname match, 1 for a wildcard suffix match, 0 for no match.
 // Mirrors Nginx server_name precedence so exact hosts beat earlier wildcard blocks like *.fracit.al.
+int hw_site_parse_cidr(const char *s, hw_site_cidr *out) {
+	if (!s || !*s || !out) return -1;
+	memset(out, 0, sizeof(*out));
+	char buf[128];
+	const char *slash = strchr(s, '/');
+	int has_prefix = (slash != NULL);
+	size_t alen = has_prefix ? (size_t)(slash - s) : strlen(s);
+	if (alen == 0 || alen >= sizeof(buf)) return -1;
+	memcpy(buf, s, alen);
+	buf[alen] = '\0';
+
+	long max_bits = 32;
+	if (inet_pton(AF_INET, buf, out->addr) == 1) {
+		out->family = AF_INET;
+		max_bits = 32;
+	} else if (inet_pton(AF_INET6, buf, out->addr) == 1) {
+		out->family = AF_INET6;
+		max_bits = 128;
+	} else {
+		return -1;
+	}
+
+	if (!has_prefix) {
+		out->prefix = (uint8_t)max_bits;
+		return 0;
+	}
+	const char *p = slash + 1;
+	if (!*p) return -1;
+	char *end = NULL;
+	errno = 0;
+	long bits = strtol(p, &end, 10);
+	if (errno != 0 || !end || *end != '\0' || bits < 0 || bits > max_bits) return -1;
+	out->prefix = (uint8_t)bits;
+	return 0;
+}
+
+static int cidr_match_bytes(const hw_site_cidr *c, int family, const uint8_t *addr) {
+	if (c->family != family) return 0;
+	uint8_t full_bytes = (uint8_t)(c->prefix / 8);
+	uint8_t rem_bits = (uint8_t)(c->prefix % 8);
+	if (full_bytes > 0 && memcmp(c->addr, addr, full_bytes) != 0) return 0;
+	if (rem_bits > 0) {
+		uint8_t mask = (uint8_t)(0xffu << (8u - rem_bits));
+		if ((c->addr[full_bytes] & mask) != (addr[full_bytes] & mask)) return 0;
+	}
+	return 1;
+}
+
+int hw_site_ip_allowed(const hw_site *site, const struct sockaddr *peer) {
+	if (!site || (!site->ip_deny_all && site->ip_allow_count == 0)) return 1;
+	if (!peer) return 0;
+
+	int family = 0;
+	uint8_t bytes[16];
+	memset(bytes, 0, sizeof(bytes));
+	if (peer->sa_family == AF_INET) {
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)peer;
+		family = AF_INET;
+		memcpy(bytes, &sin->sin_addr, 4);
+	} else if (peer->sa_family == AF_INET6) {
+		const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)peer;
+		static const uint8_t v4mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+		if (memcmp(sin6->sin6_addr.s6_addr, v4mapped, 12) == 0) {
+			// Unwrap ::ffff:a.b.c.d so IPv4 ACLs match dual-stack sockets.
+			family = AF_INET;
+			memcpy(bytes, sin6->sin6_addr.s6_addr + 12, 4);
+		} else {
+			family = AF_INET6;
+			memcpy(bytes, sin6->sin6_addr.s6_addr, 16);
+		}
+	} else {
+		return 0;
+	}
+
+	for (int i = 0; i < site->ip_allow_count; i++) {
+		if (cidr_match_bytes(&site->ip_allows[i], family, bytes)) return 1;
+	}
+	return site->ip_deny_all ? 0 : 1;
+}
+
 static int site_host_match_rank(const hw_hostlist *l, const char *host, size_t len) {
 	if (!l || l->count == 0 || len == 0) return 0;
 	int best = 0;

@@ -268,6 +268,9 @@ typedef struct hw_nginx_server {
 	char js_runtime[256];
 	char stomp_edge_so[256];
 	unsigned lua_hooks;
+	hw_site_cidr ip_allows[HW_SITE_MAX_IP_ALLOWS];
+	int ip_allow_count;
+	int ip_deny_all;
 } hw_nginx_server;
 
 typedef struct hw_nginx_config {

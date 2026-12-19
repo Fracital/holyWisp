@@ -203,13 +203,14 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_service_add",
     description:
-      "Create and enable a new service: kind='site' writes /etc/holywisp/sites-available/<name>.conf, validates with holywisp -t (rolling back on error), enables symlink, and reloads; kind='systemd' installs and starts a /etc/systemd/system/<name>.service unit on edge; kind='registry' registers a custom deployable project in ~/.config/holywisp-mcp/services.json.",
+      "Create and enable a new service: kind='site' writes /etc/holywisp/sites-available/<name>.conf, validates with holywisp -t (rolling back on error), enables symlink, and reloads. When serverNames is omitted, defaults to <name>.int.eli.gift (wildcard A record -> 91.199.82.174, private by default to wgop/divide and blocked from Wisp clients); pass visibility='public' to expose publicly. Responses include liveUrl and `live at:` summary. kind='systemd' installs and starts a /etc/systemd/system/<name>.service unit on edge; kind='registry' registers a custom deployable project in ~/.config/holywisp-mcp/services.json.",
     inputSchema: {
       type: "object",
       properties: {
         kind: { type: "string", enum: ["site", "systemd", "registry"], description: "Type of service to add (default site)." },
         name: { type: "string", description: "Site name (without .conf), systemd unit name, or custom project key." },
-        serverNames: { type: "array", items: { type: "string" }, description: "For site: server_name hostnames (e.g. ['app.fracit.al'])." },
+        serverNames: { type: "array", items: { type: "string" }, description: "For site: server_name hostnames (defaults to ['<name>.int.eli.gift'])." },
+        visibility: { type: "string", enum: ["private", "public"], description: "For site: defaults to 'private' (wgop/divide IP ACL, blocked from Wisp clients) for *.int.eli.gift, or 'public' for other domains. Set 'public' to expose a *.int.eli.gift site publicly." },
         root: { type: "string", description: "For site: static root or site directory on edge." },
         proxyPass: { type: "string", description: "For site: upstream proxy_pass URL (e.g. http://127.0.0.1:8080)." },
         preset: { type: "string", description: "For site with root: holyWisp site preset (default auto)." },

@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { buildBlueGreenReplaceCmd, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -961,4 +961,27 @@ test("renderBrailleChart preserves distinct colors for overlapping multi-site se
   assert.ok(plotOnly.includes("\x1b[38;5;45m"), "primary cyan curve should be visible");
   assert.ok(plotOnly.includes("\x1b[38;5;177m"), "magenta site curve should be visible");
   assert.ok(plotOnly.includes("\x1b[38;5;84m"), "green site curve should be visible");
+});
+
+test("buildSiteConfigTemplate defaults *.int.eli.gift to private ACL and allows opt-in public", () => {
+  const privCfg = buildSiteConfigTemplate({ name: "mytest", proxyPass: "http://172.16.5.218:3000" });
+  assert.match(privCfg, /server_name mytest\.int\.eli\.gift;/);
+  assert.match(privCfg, /allow 172\.16\.8\.0\/24;/);
+  assert.match(privCfg, /allow 172\.16\.5\.0\/24;/);
+  assert.match(privCfg, /deny all;/);
+
+  const pubOverride = buildSiteConfigTemplate({
+    name: "mytest",
+    proxyPass: "http://172.16.5.218:3000",
+    visibility: "public",
+  });
+  assert.match(pubOverride, /server_name mytest\.int\.eli\.gift;/);
+  assert.ok(!pubOverride.includes("deny all;"));
+
+  const normalPub = buildSiteConfigTemplate({
+    name: "demo",
+    serverNames: ["demo.fracit.al"],
+    proxyPass: "http://127.0.0.1:8080",
+  });
+  assert.ok(!normalPub.includes("deny all;"));
 });

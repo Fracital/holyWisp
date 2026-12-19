@@ -597,9 +597,55 @@ static void test_redirect_expansion(void) {
 	CHECK_EQ(hw_site_expand_redirect("https://$host/", "good.com\t", "/", "https", out, sizeof(out)), -1);
 }
 
+static void test_ip_acl(void) {
+	hw_site site;
+	memset(&site, 0, sizeof(site));
+	site.ip_deny_all = 1;
+	CHECK_EQ(hw_site_parse_cidr("172.16.8.0/24", &site.ip_allows[0]), 0);
+	CHECK_EQ(hw_site_parse_cidr("fd4a:67bb:666b::/64", &site.ip_allows[1]), 0);
+	CHECK_EQ(hw_site_parse_cidr("172.16.5.10", &site.ip_allows[2]), 0);
+	site.ip_allow_count = 3;
+
+	CHECK_EQ(hw_site_parse_cidr("not-an-ip/24", &site.ip_allows[3]), -1);
+	CHECK_EQ(hw_site_parse_cidr("172.16.8.0/33", &site.ip_allows[3]), -1);
+
+	struct sockaddr_in v4;
+	memset(&v4, 0, sizeof(v4));
+	v4.sin_family = AF_INET;
+	inet_pton(AF_INET, "172.16.8.42", &v4.sin_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v4), 1);
+
+	inet_pton(AF_INET, "172.16.5.10", &v4.sin_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v4), 1);
+
+	inet_pton(AF_INET, "172.16.6.2", &v4.sin_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v4), 0);
+
+	inet_pton(AF_INET, "1.2.3.4", &v4.sin_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v4), 0);
+
+	struct sockaddr_in6 v6;
+	memset(&v6, 0, sizeof(v6));
+	v6.sin6_family = AF_INET6;
+	inet_pton(AF_INET6, "fd4a:67bb:666b::42", &v6.sin6_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v6), 1);
+
+	// Dual-stack IPv4-mapped IPv6 peer must match the IPv4 allow rule.
+	inet_pton(AF_INET6, "::ffff:172.16.8.7", &v6.sin6_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v6), 1);
+
+	inet_pton(AF_INET6, "::ffff:8.8.8.8", &v6.sin6_addr);
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v6), 0);
+
+	site.ip_deny_all = 0;
+	site.ip_allow_count = 0;
+	CHECK_EQ(hw_site_ip_allowed(&site, (const struct sockaddr *)&v6), 1);
+}
+
 int main(void) {
 	RUN(test_glob_and_mime);
 	RUN(test_site_e2e);
 	RUN(test_redirect_expansion);
+	RUN(test_ip_acl);
 	return 0;
 }

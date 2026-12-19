@@ -2151,6 +2151,26 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			memset(u, 0, sizeof(*u));
 			copy_str(u->name, sizeof(u->name), args[0]);
 			if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
+		} else if (strcmp(t.val, "allow") == 0 && argc >= 1) {
+			if (strcmp(args[0], "all") == 0) {
+				srv->ip_deny_all = 0;
+				srv->ip_allow_count = 0;
+			} else if (srv->ip_allow_count >= HW_SITE_MAX_IP_ALLOWS) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: too many allow directives", lx->file, t.line);
+				return -1;
+			} else if (hw_site_parse_cidr(args[0], &srv->ip_allows[srv->ip_allow_count]) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: invalid allow address/CIDR '%s'", lx->file, t.line, args[0]);
+				return -1;
+			} else {
+				srv->ip_allow_count++;
+			}
+		} else if (strcmp(t.val, "deny") == 0 && argc >= 1) {
+			if (strcmp(args[0], "all") == 0) {
+				srv->ip_deny_all = 1;
+			} else {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: deny only supports 'all'", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
 			if (strcmp(args[0], "credentialless") == 0) {
 				srv->coop_coep = 2;
@@ -2653,6 +2673,11 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		}
 		if (srv->default_server) site->catch_all = 1;
 		if (!site->name[0]) snprintf(site->name, sizeof(site->name), "server_%d", i);
+		site->ip_deny_all = srv->ip_deny_all;
+		site->ip_allow_count = srv->ip_allow_count;
+		if (srv->ip_allow_count > 0) {
+			memcpy(site->ip_allows, srv->ip_allows, (size_t)srv->ip_allow_count * sizeof(site->ip_allows[0]));
+		}
 
 		if (srv->root[0]) {
 			copy_str(site->root, sizeof(site->root), srv->root);

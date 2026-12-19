@@ -1092,6 +1092,7 @@ export function buildBlueGreenReplaceCmd({
     '  BLUE_ACT=0; GREEN_ACT=0',
     '  systemctl is-active --quiet "$BLUE" && BLUE_ACT=1 || true',
     '  systemctl is-active --quiet "$GREEN" && GREEN_ACT=1 || true',
+    '  if [ "$BLUE_ACT" -eq 1 ] && [ "$GREEN_ACT" -eq 1 ]; then systemctl stop "$GREEN" || true; GREEN_ACT=0; fi',
     '  if [ "$BLUE_ACT" -eq 1 ] && [ "$GREEN_ACT" -eq 0 ]; then',
     '    OLD_UNIT="$BLUE"; NEW_UNIT="$GREEN"; NEW_READY="/run/holywisp/ready-green.pid"; OLD_READY="/run/holywisp/ready-blue.pid"',
     '  else',
@@ -4082,6 +4083,14 @@ export async function deploySingleCall({
         }
       }
 
+      const primaryHealthUrl = urls[0] || null;
+      const internalSlug = String(proj.name || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      const internalUrl = internalSlug ? `https://${internalSlug}.${INT_WILDCARD_DOMAIN}/` : null;
+      const liveAt = primaryHealthUrl
+        ? `live at: ${primaryHealthUrl}${internalUrl ? ` (internal: ${internalUrl})` : ""}`
+        : internalUrl
+          ? `live at: ${internalUrl} (private: wgop/divide only)`
+          : null;
       const finalPayload = {
         ok: true,
         jobId: job.jobId,
@@ -4093,7 +4102,8 @@ export async function deploySingleCall({
         healthChecks,
         verifyCheck,
         rolledBack,
-        message: `${proj.name} (${deployMode}) ${dryRun ? "dry-run" : "deployed"} successfully`,
+        liveAt,
+        message: `${proj.name} (${deployMode}) ${dryRun ? "dry-run" : "deployed"} successfully${liveAt ? ` - ${liveAt}` : ""}`,
       };
       await jobManager.finishJob(job.jobId, true, finalPayload);
       if (!dryRun) {
@@ -4324,7 +4334,24 @@ function assertNoControlChars(value, field) {
   }
 }
 
-function buildSiteConfigFromOpts({
+export const INT_WILDCARD_DOMAIN = "int.eli.gift";
+export const INT_WILDCARD_PUBLIC_IP = "91.199.82.174";
+export const INT_PRIVATE_ACL_LINES = [
+  "allow 172.16.8.0/24;",
+  "allow fd4a:67bb:666b::/64;",
+  "allow 172.16.5.0/24;",
+  "allow fd42:172:16:5::/64;",
+  "allow 127.0.0.1/8;",
+  "allow ::1/128;",
+  "deny all;",
+];
+
+function isIntWildcardHost(host) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  return h === INT_WILDCARD_DOMAIN || h.endsWith(`.${INT_WILDCARD_DOMAIN}`);
+}
+
+export function buildSiteConfigTemplate({
   name,
   serverNames,
   root,
@@ -4332,8 +4359,9 @@ function buildSiteConfigFromOpts({
   preset = "auto",
   coopCoep = false,
   listenPort = 443,
+  visibility = null,
 }) {
-  const names = (Array.isArray(serverNames) && serverNames.length > 0 ? serverNames : [`${name}.internal`])
+  const names = (Array.isArray(serverNames) && serverNames.length > 0 ? serverNames : [`${name}.${INT_WILDCARD_DOMAIN}`])
     .map((s) => String(s).trim())
     .filter(Boolean);
   for (const s of names) assertNoControlChars(s, "serverNames");
@@ -4341,12 +4369,25 @@ function buildSiteConfigFromOpts({
   if (proxyPass) assertNoControlChars(proxyPass, "proxyPass");
   assertNoControlChars(preset, "preset");
 
+  const hasIntHost = names.some((s) => isIntWildcardHost(s));
+  const resolvedVisibility =
+    visibility === "public" || visibility === "private"
+      ? visibility
+      : hasIntHost
+        ? "private"
+        : "public";
+
   const lines = [
-    `# managed-by: holywisp-mcp (${name})`,
+    `# managed-by: holywisp-mcp (${name}) [${resolvedVisibility}]`,
     "server {",
     `    listen ${Number(listenPort) || 443};`,
     `    server_name ${names.join(" ")};`,
   ];
+  if (resolvedVisibility === "private") {
+    for (const acl of INT_PRIVATE_ACL_LINES) {
+      lines.push(`    ${acl}`);
+    }
+  }
   if (coopCoep) {
     lines.push('    add_header Cross-Origin-Opener-Policy "same-origin" always;');
     lines.push('    add_header Cross-Origin-Embedder-Policy "require-corp" always;');
@@ -4368,6 +4409,10 @@ function buildSiteConfigFromOpts({
   }
   lines.push("}", "");
   return lines.join("\n");
+}
+
+function buildSiteConfigFromOpts(opts) {
+  return buildSiteConfigTemplate(opts);
 }
 
 function buildSystemdUnitFromOpts({
@@ -4458,16 +4503,38 @@ export async function serviceAdd(opts = {}) {
         reload: opts.reload ?? true,
       });
     }
+    const resolvedNames = (
+      Array.isArray(opts.serverNames) && opts.serverNames.length > 0
+        ? opts.serverNames
+        : [`${clean}.${INT_WILDCARD_DOMAIN}`]
+    )
+      .map((s) => String(s).trim())
+      .filter(Boolean);
+    const hasIntHost = resolvedNames.some((s) => isIntWildcardHost(s));
+    const resolvedVisibility =
+      opts.visibility === "public" || opts.visibility === "private"
+        ? opts.visibility
+        : hasIntHost
+          ? "private"
+          : "public";
+    const primaryHost = resolvedNames[0] || `${clean}.${INT_WILDCARD_DOMAIN}`;
+    const liveUrl = `https://${primaryHost}/`;
+    const liveAt =
+      resolvedVisibility === "private"
+        ? `live at: ${liveUrl} (private: wgop/divide only)`
+        : `live at: ${liveUrl} (public)`;
+
     const content = opts.rawConfig
       ? String(opts.rawConfig)
       : buildSiteConfigFromOpts({
           name: clean,
-          serverNames: opts.serverNames,
+          serverNames: resolvedNames,
           root: opts.root,
           proxyPass: opts.proxyPass,
           preset: opts.preset,
           coopCoep: Boolean(opts.coopCoep),
           listenPort: opts.listenPort,
+          visibility: resolvedVisibility,
         });
 
     if (opts.mkdirRoot && opts.root && !opts.dryRun) {
@@ -4507,6 +4574,9 @@ export async function serviceAdd(opts = {}) {
       ...applied,
       kind: "site",
       site: clean,
+      visibility: resolvedVisibility,
+      liveUrl,
+      liveAt,
       renderedConfig: opts.dryRun ? content : undefined,
     };
   }

@@ -3184,6 +3184,15 @@ static int http_process(hw_conn *c) {
 		}
 	}
 	const hw_site_route *route = site ? hw_site_match_route(site, req.path) : NULL;
+	// Enforce server-level IP CIDR ACL (`allow`/`deny all`) before serving private sites.
+	// Keep ACME HTTP-01 challenges reachable so automatic Let's Encrypt issuance still works.
+	if (site && strncmp(req.path, "/.well-known/acme-challenge/", 28) != 0 &&
+	    !hw_site_ip_allowed(site, (const struct sockaddr *)&c->peer_addr)) {
+		conn_head_done(c);
+		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8",
+		           "forbidden: private service (wireguard/lan only)\n");
+		return 0;
+	}
 
 	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation for non-proxy routes:
 	// wait until the full body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST

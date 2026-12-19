@@ -15,9 +15,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HW_SITE_MAX_ROUTES  64
-#define HW_SITE_MAX_HEADERS 32
-#define HW_SITE_MAX_DENY    16
+#define HW_SITE_MAX_ROUTES     64
+#define HW_SITE_MAX_HEADERS    32
+#define HW_SITE_MAX_DENY       16
+#define HW_SITE_MAX_IP_ALLOWS  16
+
+typedef struct hw_site_cidr {
+	int family; // AF_INET or AF_INET6
+	uint8_t addr[16];
+	uint8_t prefix;
+} hw_site_cidr;
+
+struct sockaddr;
 
 enum hw_site_mode {
 	HW_SITE_AUTO = 0,
@@ -99,6 +108,10 @@ typedef struct hw_site {
 	char cloaks_dir[512]; // optional per-host decoy directory (<cloaks_dir>/<host>/dist)
 	char deny_globs[HW_SITE_MAX_DENY][128];
 	int deny_glob_count;
+	// Optional server-level IP CIDR ACL (`allow <cidr|all>;` / `deny all;`).
+	hw_site_cidr ip_allows[HW_SITE_MAX_IP_ALLOWS];
+	int ip_allow_count;
+	int ip_deny_all;
 	// Optional transparent HTTP domains declared by this app manifest.
 	hw_hostlist transparent_domains;
 	// Declarative prebake pipeline fields (consumed by `holywisp bake`).
@@ -184,6 +197,11 @@ const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_ta
 
 // Portable O(N*M) bounded glob matcher supporting '*' and '?'. Returns 1 on match, 0 otherwise.
 int hw_site_glob_match(const char *pattern, const char *str);
+
+// Parse an IPv4/IPv6 address or CIDR block (e.g. "172.16.8.0/24", "fd4a::/64"). 0 on success.
+int hw_site_parse_cidr(const char *s, hw_site_cidr *out);
+// Return 1 if `peer` is permitted by `site`'s allow/deny ACL, 0 if denied.
+int hw_site_ip_allowed(const hw_site *site, const struct sockaddr *peer);
 
 // MIME type for a filename or path based on its extension.
 const char *hw_mime_type(const char *path);

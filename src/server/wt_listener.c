@@ -706,6 +706,18 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		}
 		if (site) route = hw_site_match_route(site, req->path);
 	}
+	if (site && req->path && strncmp(req->path, "/.well-known/acme-challenge/", 28) != 0) {
+		socklen_t acl_pl = 0;
+		const struct sockaddr *acl_peer = hw_quic_peer(s->q, &acl_pl);
+		if (!hw_site_ip_allowed(site, acl_peer)) {
+			static const char body[] = "forbidden: private service (wireguard/lan only)\n";
+			const char *hn[] = {"content-type", "cache-control"};
+			const char *hv[] = {"text/plain; charset=utf-8", "no-store"};
+			hw_wt_h3_respond(s->wt, stream_id, 403, hn, hv, 2, (const uint8_t *)body, sizeof(body) - 1);
+			session_touch(s);
+			return 1;
+		}
+	}
 	int exact_override = (route && route->match == HW_ROUTE_EXACT);
 	if (!exact_override && req->method && (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0)) {
 		int is_head_req = strcmp(req->method, "HEAD") == 0;

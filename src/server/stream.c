@@ -1505,6 +1505,12 @@ static void resolve_cb(hw_loop *loop, int gai_err, const hw_dns_result *res, voi
 			}
 		}
 		if (is_self) {
+			const hw_site *t2_site = c->w->sites ? hw_site_match_host(c->w->sites, d->host) : NULL;
+			if (t2_site && (t2_site->ip_deny_all || t2_site->ip_allow_count > 0)) {
+				HW_STAT_INC(c->w->server, blocked_filter);
+				stream_close(s, HW_CLOSE_BLOCKED, 1);
+				return;
+			}
 			struct sockaddr_storage lo;
 			socklen_t lolen = 0;
 			if (hw_addr_parse("127.0.0.1", s->port, &lo, &lolen) == 1) {
@@ -1725,9 +1731,12 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	// (non-wildcard, non-catch-all) vhosts short-circuit to 127.0.0.1:<port>. When self_addrs
 	// ARE configured (production edge), defer to Tier 2 (post-DNS self-IP verification) so
 	// externally-hosted or Cloudflare-proxied hostnames are never hijacked to loopback.
-	if (type == HW_STREAM_TCP && c->w->sites && srv->self_addr_count == 0 &&
-	    ((cfg->http_port != 0 && port == cfg->http_port) || (cfg->https_port != 0 && port == cfg->https_port)) &&
-	    hw_site_match_explicit_host(c->w->sites, host, host_len) != NULL) {
+	const hw_site *t1_site =
+	    (type == HW_STREAM_TCP && c->w->sites && srv->self_addr_count == 0 &&
+	     ((cfg->http_port != 0 && port == cfg->http_port) || (cfg->https_port != 0 && port == cfg->https_port)))
+	        ? hw_site_match_explicit_host(c->w->sites, host, host_len)
+	        : NULL;
+	if (t1_site != NULL && !t1_site->ip_deny_all && t1_site->ip_allow_count == 0) {
 		struct sockaddr_storage ss;
 		socklen_t sl = 0;
 		if (hw_addr_parse("127.0.0.1", port, &ss, &sl) == 1) {
