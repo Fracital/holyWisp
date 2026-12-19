@@ -41,8 +41,11 @@ import {
   rbacLogs,
   rbacReload,
   rbacSiteDelete,
+  rbacSiteEdit,
   rbacSiteList,
   rbacSiteRead,
+  rbacSiteRestart,
+  rbacSiteRollback,
   rbacSiteToggle,
   rbacSiteUpsert,
   rbacUserGrant,
@@ -118,7 +121,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp test")} [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--width N] [--color|--no-color] [--json]]`,
       `  ${theme.cyan("holywisp auth")} [--reset] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp whoami")} [--host H] [-i KEY] [--json]`,
-      `  ${theme.cyan("holywisp site")} <list|read|create|update|delete|enable|disable|logs|reload> [ARGS] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp site")} <list|read|create|update|edit|rollback|delete|enable|disable|logs|reload|restart> [ARGS] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp domain")} <list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp deploy-static")} <site> <dir> [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp rbac")} <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]`,
@@ -679,6 +682,65 @@ async function runSiteCmd() {
       dryRun: hasFlag("--dry-run"),
       enable: !hasFlag("--disable"),
       reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "edit") {
+    const site = args[2];
+    const findStr = getOpt("--find", null);
+    const replaceStr = getOpt("--replace", null);
+    const dryRun = hasFlag("--dry-run");
+    const reload = !hasFlag("--no-reload");
+    if (findStr != null && replaceStr != null) {
+      res = await rbacSiteEdit({
+        site,
+        edits: [{ target: findStr, replacement: replaceStr }],
+        dryRun,
+        reload,
+        ...opts,
+      });
+    } else {
+      const cur = await rbacSiteRead({ site, ...opts });
+      if (!cur?.ok) {
+        res = cur;
+      } else {
+        const tmpFile = path.join(os.tmpdir(), `holywisp-site-${site}-${process.pid}.conf`);
+        fs.writeFileSync(tmpFile, cur.content || "", "utf8");
+        const editor = process.env.EDITOR || process.env.VISUAL || (fs.existsSync("/usr/bin/nano") ? "nano" : "vi");
+        try {
+          const edRes = spawnSync(editor, [tmpFile], { stdio: "inherit" });
+          if (edRes.status !== 0) {
+            res = { ok: false, site, error: `Editor '${editor}' exited with status ${edRes.status}` };
+          } else {
+            const nextContent = fs.readFileSync(tmpFile, "utf8");
+            if (nextContent === cur.content) {
+              res = { ok: true, site, unchanged: true };
+            } else {
+              res = await rbacSiteUpsert({
+                site,
+                content: nextContent,
+                enable: cur.enabled !== false,
+                dryRun,
+                reload,
+                ...opts,
+              });
+            }
+          }
+        } finally {
+          try {
+            fs.unlinkSync(tmpFile);
+          } catch {}
+        }
+      }
+    }
+  } else if (op === "rollback") {
+    res = await rbacSiteRollback({
+      site: args[2],
+      reload: !hasFlag("--no-reload"),
+      ...opts,
+    });
+  } else if (op === "restart") {
+    res = await rbacSiteRestart({
+      site: args[2] && !args[2].startsWith("-") ? args[2] : null,
       ...opts,
     });
   } else if (op === "delete") {

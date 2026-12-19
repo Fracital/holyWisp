@@ -14,6 +14,9 @@ import {
   isRbacClientMode,
   isRbacUserName,
   parseSshConfigOutput,
+  rbacSiteEdit,
+  rbacSiteRestart,
+  rbacSiteRollback,
   readAuthCache,
   writeAuthCache,
 } from "../lib/rbac.mjs";
@@ -142,4 +145,27 @@ test("expandHome, isRbacUserName, parseSshConfigOutput, and nonRoot override wor
   });
   assert.equal(missingKey.ok, false);
   assert.match(missingKey.error, /not found/i);
+});
+
+test("rbacSiteEdit, rbacSiteRollback, and rbacSiteRestart validate inputs and build payloads", async () => {
+  await assert.rejects(() => rbacSiteEdit({ site: "../bad", edits: [{ target: "a", replacement: "b" }] }), /Invalid site name/);
+  await assert.rejects(() => rbacSiteEdit({ site: "achroma", edits: [] }), /edits/);
+  await assert.rejects(() => rbacSiteRollback({ site: "bad/site" }), /Invalid site name/);
+  await assert.rejects(() => rbacSiteRestart({ site: "bad/site" }), /Invalid site name/);
+
+  const editPayload = buildRbacPayload("site.edit", {
+    site: "achroma",
+    edits: [{ target: "8080", replacement: "8081" }],
+    dryRun: true,
+  });
+  assert.equal(editPayload.action, "site.edit");
+  assert.equal(editPayload.params.edits[0].replacement, "8081");
+
+  const rbPayload = buildRbacPayload("site.rollback", { site: "splash", reload: true });
+  assert.equal(rbPayload.action, "site.rollback");
+  assert.equal(rbPayload.params.site, "splash");
+
+  const rsPayload = buildRbacPayload("site.restart", { site: "splash" });
+  assert.equal(rsPayload.action, "site.restart");
+  assert.equal(rsPayload.params.site, "splash");
 });

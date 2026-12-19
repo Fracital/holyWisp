@@ -124,6 +124,14 @@ _holywisp_complete() {
       fi
       return 0
       ;;
+    site)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "list read create update edit rollback delete enable disable logs reload restart" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "--file --content --find --replace --domains --domain --proxy --root --preset --dry-run --disable --no-reload --purge --lines --host -i --json" -- "$cur"))
+      fi
+      return 0
+      ;;
     update)
       COMPREPLY=($(compgen -W "--check --force --quiet --json --source --repo --branch --home --bin-dir" -- "$cur"))
       return 0

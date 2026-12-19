@@ -552,6 +552,48 @@ export async function rbacSiteToggle({ site, enabled, reload = true, ...opts } =
   return rbacCall("site.toggle", { site: clean, enabled: Boolean(enabled), reload: Boolean(reload) }, opts);
 }
 
+export async function rbacSiteEdit({
+  site,
+  edits = [],
+  reload = true,
+  dryRun = false,
+  ...opts
+} = {}) {
+  const clean = String(site || "").replace(/\.conf$/, "");
+  if (!clean || !SAFE_SITE_NAME_RE.test(clean)) {
+    throw new Error(`Invalid site name '${site || ""}'.`);
+  }
+  if (!Array.isArray(edits) || edits.length === 0) {
+    throw new Error("Provide a non-empty `edits` array of { target, replacement } objects.");
+  }
+  return rbacCall(
+    "site.edit",
+    {
+      site: clean,
+      edits,
+      reload: Boolean(reload),
+      dryRun: Boolean(dryRun),
+    },
+    opts,
+  );
+}
+
+export async function rbacSiteRollback({ site, reload = true, ...opts } = {}) {
+  const clean = String(site || "").replace(/\.conf$/, "");
+  if (!clean || !SAFE_SITE_NAME_RE.test(clean)) {
+    throw new Error(`Invalid site name '${site || ""}'.`);
+  }
+  return rbacCall("site.rollback", { site: clean, reload: Boolean(reload) }, opts);
+}
+
+export async function rbacSiteRestart({ site = null, ...opts } = {}) {
+  const clean = site ? String(site).replace(/\.conf$/, "").trim() : null;
+  if (clean && !SAFE_SITE_NAME_RE.test(clean)) {
+    throw new Error(`Invalid site name '${site}'.`);
+  }
+  return rbacCall("site.restart", clean ? { site: clean } : {}, opts);
+}
+
 export async function rbacLogs({ lines = 80, since = null, until = null, priority = null, site = null, ...opts } = {}) {
   return rbacCall("logs.read", { lines, since, until, priority, site }, opts);
 }

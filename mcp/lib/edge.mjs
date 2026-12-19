@@ -28,8 +28,10 @@ import {
   rbacSiteDelete,
   rbacSiteList,
   rbacSiteRead,
+  rbacSiteRestart,
   rbacSiteToggle,
   rbacSiteUpsert,
+  rbacStats,
 } from "./rbac.mjs";
 import {
   AMPH_HOST,
@@ -1543,6 +1545,70 @@ export async function listBackboneServices({
     }
   }
 
+  if (includeRemote && isRbacClientMode()) {
+    const [siteRes, statsRes] = await Promise.all([rbacSiteList(), rbacStats()]);
+    if (siteRes?.ok && Array.isArray(siteRes.sites)) {
+      const svcActive = Boolean(statsRes?.serviceActive);
+      for (const s of siteRes.sites) {
+        rows.push({
+          id: rowId++,
+          name: s.site,
+          scope: `${siteRes.principal || "rbac"}`,
+          mode: "rbac-site",
+          pid: null,
+          uptime: svcActive ? "active" : "-",
+          restarts: 0,
+          status: s.enabled ? (svcActive ? "online" : "enabled") : "disabled",
+          cpuPct: null,
+          memMb: null,
+          conns: null,
+          mbps: null,
+          diskMBs: null,
+          ioDelayMs: null,
+          rttMs: null,
+          bottleneck: s.enabled ? "ok" : "down",
+          endpoint: EDGE_HOST,
+        });
+      }
+      return {
+        ok: true,
+        rbac: true,
+        principal: siteRes.principal || null,
+        role: siteRes.role || null,
+        count: rows.length,
+        remoteError: null,
+        serverUptime: { edge: null },
+        clientPingMs: null,
+        hostUsage: { edge: null },
+        ctMetrics: null,
+        backupStatus: null,
+        serviceStorage: null,
+        totals: {
+          services: rows.length,
+          online: rows.filter((r) => r.status === "online").length,
+          stopped: rows.filter((r) => r.status !== "online").length,
+          cpuPct: 0,
+          memMb: 0,
+          conns: 0,
+          mbps: 0,
+          diskMBs: 0,
+          restarts: 0,
+          byScope: {},
+        },
+        rows,
+        table: renderPm2Table(rows, { width, color }),
+      };
+    }
+    return {
+      ok: false,
+      rbac: true,
+      count: rows.length,
+      remoteError: siteRes?.error || "RBAC site.list failed",
+      rows,
+      table: renderPm2Table(rows, { width, color }),
+    };
+  }
+
   let remoteError = null;
   if (includeRemote) {
     const customUnits = Object.values(getMergedProjects())
@@ -2144,6 +2210,19 @@ export async function serviceControl({ service, action = "status", validateFirst
   }
   const unit = resolveUnitName(service);
 
+  if (isRbacClientMode()) {
+    if (unit !== "abulxt-edge-wisp.service" && unit !== "abulxt-edge-router.service") {
+      return { ok: false, unit, action, error: `RBAC tenant mode only supports status/reload/restart for holywisp (not '${unit}').` };
+    }
+    if (action === "status") {
+      return rbacStats();
+    }
+    if (action === "reload" || action === "restart") {
+      return rbacSiteRestart();
+    }
+    return { ok: false, unit, action, error: `RBAC tenant mode does not allow '${action}' on holywisp.` };
+  }
+
   if (unit === "abulxt-edge-wisp.service" && validateFirst && (action === "restart" || action === "reload")) {
     const check = await configTest({ target: "edge" });
     if (!check.ok) {
@@ -2605,6 +2684,12 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
 
 export async function configDelete({ file, force = false, purge = false, reload = true } = {}) {
   const rel = validateEdgeRelPath(file);
+  if (isRbacClientMode()) {
+    if (!rel.startsWith("sites-available/")) {
+      return { ok: false, stage: "config-delete", targetPath: `/etc/holywisp/${rel}`, error: "RBAC tenant mode can only delete sites-available/<site>.conf." };
+    }
+    return rbacSiteDelete({ site: path.basename(rel, ".conf"), purge, reload });
+  }
   if (PROTECTED_CORE_CONFIGS.has(rel) && !force) {
     return {
       ok: false,
@@ -2726,8 +2811,8 @@ export async function siteToggle({ site, enabled }) {
 
 export async function edgeReload({ action = "reload", validateFirst = true } = {}) {
   if (isRbacClientMode()) {
-    if (action !== "reload") {
-      return { ok: false, action, error: "RBAC tenant mode only allows edge reload (not restart)." };
+    if (action === "restart") {
+      return rbacSiteRestart();
     }
     return rbacReload();
   }
