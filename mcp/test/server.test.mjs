@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { deploySingleCall, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { computeBackupAge, deploySingleCall, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -798,4 +798,103 @@ test("filter renderers and 22 vendor slugs match Holt Filter API schema", () => 
 
   const extOut = renderFilterExtensions({ count: 0, extensions: [] }, { width: 80, color: false });
   assert.match(extOut, /0 loaded/);
+});
+
+test("computeBackupAge and backup age rendering cover fresh, aging, stale, and error states", () => {
+  const nowMs = Date.parse("2026-12-19T02:30:48Z");
+
+  const fresh = computeBackupAge({ status: "ok", finishedAt: "2026-12-18T23:50:48Z" }, nowMs);
+  assert.equal(fresh.ageShort, "2h40m");
+  assert.equal(fresh.ageDetailed, "2h 40m ago");
+  assert.equal(fresh.finishedUtc, "2026-12-18 23:50 UTC");
+  assert.equal(fresh.freshness, "fresh");
+  assert.equal(fresh.tone, "green");
+
+  const aging = computeBackupAge({ status: "ok", finishedAt: "2026-12-17T20:30:48Z" }, nowMs);
+  assert.equal(aging.ageShort, "1d6h");
+  assert.equal(aging.ageDetailed, "1d 6h ago");
+  assert.equal(aging.freshness, "aging");
+  assert.equal(aging.tone, "yellow");
+
+  const stale = computeBackupAge({ status: "ok", finishedAt: "2026-12-16T02:30:48Z" }, nowMs);
+  assert.equal(stale.ageShort, "3d");
+  assert.equal(stale.ageDetailed, "3d ago");
+  assert.equal(stale.freshness, "stale");
+  assert.equal(stale.tone, "red");
+
+  const errored = computeBackupAge({ status: "error", finishedAt: "2026-12-18T23:50:48Z" }, nowMs);
+  assert.equal(errored.freshness, "stale");
+  assert.equal(errored.tone, "red");
+
+  const backupStatus = {
+    status: "ok",
+    snapshotId: "ac0a4082beef",
+    snapshotCount: 3,
+    finishedAt: "2026-12-18T23:50:48Z",
+    nextRunHint: "nightly 03:45 UTC (divide-backup.timer)",
+    terpdb: { status: "ok", bytes: 2503605266 },
+    containers: {
+      "201": { status: "ok", stagedBytes: 340 * 1024 * 1024 },
+    },
+  };
+  const ctMetrics = {
+    node: "divide",
+    host: { cpuPct: 4.0, memUsedMB: 16000, memTotalMB: 64000, rootUsedGB: 100, rootTotalGB: 500 },
+    containerList: [
+      { vmid: 201, name: "edge", status: "running", cpuPct: 2.0, memUsedMB: 1024, memMaxMB: 8192, diskUsedGB: 5.0, diskMaxGB: 20.0, uptimeSec: 7200, psi: { ioSome: 0, cpuSome: 0 } },
+    ],
+  };
+
+  const ctWide = renderDivideContainersTable(ctMetrics, backupStatus, null, { width: 110, color: false, nowMs });
+  assert.match(ctWide, /ok 2h40m \(340M\)/);
+  assert.match(ctWide, /\[OK\] 2h 40m ago/);
+  assert.match(ctWide, /2026-12-18 23:50 UTC/);
+  assert.match(ctWide, /snap=ac0a4082 \(3 snaps\)/);
+  assert.match(ctWide, /db=ok 2\.3G/);
+
+  const ctNarrow = renderDivideContainersTable(ctMetrics, backupStatus, null, { width: 70, color: false, nowMs });
+  assert.match(ctNarrow, /2h 40m ago/);
+  assert.match(ctNarrow, /2026-12-18 23:50 UTC/);
+
+  const pm2Color = renderPm2Table(
+    [
+      {
+        id: 0,
+        name: "abulxt-edge-wisp",
+        scope: "edge",
+        status: "online",
+        backup: { status: "ok", age: "3d", freshness: "stale" },
+      },
+    ],
+    { width: 160, color: true, backupStatus },
+  );
+  assert.ok(pm2Color.includes(createTheme(true).red("ok 3d"))); // stale red ANSI
+  assert.match(pm2Color, /BAK/);
+
+  const pm2Narrow = renderPm2Table(
+    [{ id: 0, name: "abulxt-edge-wisp", scope: "edge", status: "online" }],
+    { width: 70, color: false, backupStatus },
+  );
+  assert.match(pm2Narrow, /BAK \[OK\]/);
+
+  const statsOut = renderStatsDashboard(
+    { now: { downBps: 1e6, upBps: 5e5, sessionsActive: 1, streamsActive: 2 } },
+    { backupStatus, width: 100, color: false },
+  );
+  assert.match(statsOut, /Backup: \[OK\]/);
+  assert.match(statsOut, /2026-12-18 23:50 UTC/);
+
+  const graphOut = renderGraphDashboard(
+    {
+      mode: "system",
+      window: "10m",
+      system: {
+        host: { cpuPct: 10, memPct: 20, memUsedBytes: 1e9, memTotalBytes: 5e9, psi: { cpu: 0, io: 0, memory: 0 } },
+        backupStatus,
+      },
+    },
+    { mode: "system", width: 100, color: false },
+  );
+  assert.match(graphOut, /BAK \[OK\]/);
+  assert.match(graphOut, /snap ac0a4082/);
 });

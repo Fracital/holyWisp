@@ -413,15 +413,140 @@ const CT_SERVICES_MAP = {
   "222": "snootbox",
 };
 
-function fmtAgeShort(isoStr) {
-  if (!isoStr) return "-";
+export function computeBackupAge(backupStatus, nowMs = Date.now(), isoOverride = null) {
+  const isoStr = isoOverride || backupStatus?.finishedAt || backupStatus?.startedAt || null;
+  if (!isoStr) {
+    return {
+      finishedAt: null,
+      finishedUtc: null,
+      ageSeconds: null,
+      ageShort: "-",
+      ageDetailed: "unknown",
+      freshness: "unknown",
+      tone: "gray",
+      badgeTone: "gray",
+    };
+  }
   const ts = Date.parse(isoStr);
-  if (!Number.isFinite(ts)) return "-";
-  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (sec < 60) return `${sec}s ago`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
-  return `${Math.floor(sec / 86400)}d ago`;
+  if (!Number.isFinite(ts)) {
+    return {
+      finishedAt: null,
+      finishedUtc: null,
+      ageSeconds: null,
+      ageShort: "-",
+      ageDetailed: "unknown",
+      freshness: "unknown",
+      tone: "gray",
+      badgeTone: "gray",
+    };
+  }
+  const ageSeconds = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  const days = Math.floor(ageSeconds / 86400);
+  const hrs = Math.floor((ageSeconds % 86400) / 3600);
+  const mins = Math.floor((ageSeconds % 3600) / 60);
+
+  let ageShort;
+  let ageDetailed;
+  if (ageSeconds < 60) {
+    ageShort = `${ageSeconds}s`;
+    ageDetailed = `${ageSeconds}s ago`;
+  } else if (ageSeconds < 3600) {
+    ageShort = `${mins}m`;
+    ageDetailed = `${mins}m ago`;
+  } else if (ageSeconds < 86400) {
+    ageShort = `${hrs}h${mins > 0 ? `${mins}m` : ""}`;
+    ageDetailed = `${hrs}h${mins > 0 ? ` ${mins}m` : ""} ago`;
+  } else {
+    ageShort = `${days}d${hrs > 0 ? `${hrs}h` : ""}`;
+    ageDetailed = `${days}d${hrs > 0 ? ` ${hrs}h` : ""} ago`;
+  }
+
+  const finishedUtc = `${new Date(ts).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const rawStatus = String(backupStatus?.status || "").toLowerCase();
+
+  let freshness;
+  let tone;
+  let badgeTone;
+  if (rawStatus === "error" || rawStatus === "failed" || ageSeconds > 48 * 3600) {
+    freshness = "stale";
+    tone = "red";
+    badgeTone = "error";
+  } else if (rawStatus === "warning" || ageSeconds > 26 * 3600) {
+    freshness = "aging";
+    tone = "yellow";
+    badgeTone = "warn";
+  } else {
+    freshness = "fresh";
+    tone = "green";
+    badgeTone = "ok";
+  }
+
+  return {
+    finishedAt: isoStr,
+    finishedUtc,
+    ageSeconds,
+    ageShort,
+    ageDetailed,
+    freshness,
+    tone,
+    badgeTone,
+  };
+}
+
+function fmtAgeShort(isoStr, nowMs = Date.now()) {
+  if (!isoStr) return "-";
+  const info = computeBackupAge(null, nowMs, isoStr);
+  return info.ageSeconds == null ? "-" : info.ageDetailed;
+}
+
+function enrichBackupStatus(backupStatus, nowMs = Date.now()) {
+  if (!backupStatus || typeof backupStatus !== "object") return null;
+  const age = computeBackupAge(backupStatus, nowMs);
+  return {
+    ...backupStatus,
+    ageSeconds: age.ageSeconds,
+    ageFormatted: age.ageDetailed,
+    ageShort: age.ageShort,
+    finishedUtc: age.finishedUtc,
+    freshness: age.freshness,
+  };
+}
+
+export function formatBackupSummaryLine(backupStatus, theme, { width = 100, compact = false, nowMs = Date.now() } = {}) {
+  const label = compact ? theme.cyan("BAK") : "Backup:";
+  if (!backupStatus || typeof backupStatus !== "object") {
+    return `${label} ${theme.gray("awaiting /var/lib/holywisp/backup-status.json")}`;
+  }
+  const age = computeBackupAge(backupStatus, nowMs);
+  const rawStatus = String(backupStatus.status || "").toLowerCase();
+  const badgeText =
+    rawStatus === "error" || rawStatus === "failed"
+      ? "ERR"
+      : age.freshness === "stale"
+        ? "STALE"
+        : age.freshness === "aging"
+          ? "AGING"
+          : age.freshness === "fresh"
+            ? "OK"
+            : String(backupStatus.status || "UNKNOWN").toUpperCase();
+  const ageColor = theme[age.tone] || theme.gray;
+  const parts = [`${label} ${theme.badge(badgeText, age.badgeTone)} ${ageColor(age.ageDetailed)}`];
+  if (age.finishedUtc && (width >= 76 || !compact)) {
+    parts.push(theme.gray(`(${age.finishedUtc})`));
+  }
+  const snapId = backupStatus.snapshotId ? String(backupStatus.snapshotId).slice(0, 8) : null;
+  if (snapId) {
+    const countPart = width >= 96 && backupStatus.snapshotCount != null ? ` (${backupStatus.snapshotCount} snaps)` : "";
+    parts.push(theme.gray(`snap ${snapId}${countPart}`));
+  }
+  const db = backupStatus.terpdb;
+  if (db && typeof db === "object" && width >= 96) {
+    const dbSt = String(db.status || "?").toLowerCase();
+    const dbSize = db.bytes ? ` ${fmtBytesCompact(db.bytes)}` : "";
+    const dbColor = dbSt === "ok" ? theme.green : dbSt === "warning" ? theme.yellow : theme.red;
+    parts.push(dbColor(`db ${dbSt}${dbSize}`));
+  }
+  return parts.join("  ");
 }
 
 function fmtBytesCompact(bytes) {
@@ -457,8 +582,9 @@ export function renderDivideContainersTable(ctMetrics, backupStatus = null, serv
   const sections = [];
 
   if (ctMetrics && Array.isArray(ctMetrics.containerList) && ctMetrics.containerList.length > 0) {
+    const nowMs = opts.nowMs ?? Date.now();
     const bContainers = backupStatus?.containers || {};
-    const bLastAge = fmtAgeShort(backupStatus?.finishedAt);
+    const globalAge = computeBackupAge(backupStatus, nowMs);
     const bGlobalSnap = backupStatus?.snapshotId ? String(backupStatus.snapshotId).slice(0, 8) : null;
     const h = ctMetrics.host || {};
     const hostTitle = `Divide Containers  [${ctMetrics.node || "divide"}]`;
@@ -473,8 +599,18 @@ export function renderDivideContainersTable(ctMetrics, backupStatus = null, serv
       const diskPct = ct.diskMaxGB > 0 ? (Number(ct.diskUsedGB || 0) / Number(ct.diskMaxGB)) * 100 : 0;
       const psiIo = Number(ct.psi?.ioSome ?? 0);
       const psiCpu = Number(ct.psi?.cpuSome ?? 0);
+      const ctAge = bInfo
+        ? computeBackupAge(
+            {
+              status: bInfo.status || backupStatus?.status,
+              finishedAt: bInfo.finishedAt || backupStatus?.finishedAt,
+              startedAt: bInfo.startedAt || backupStatus?.startedAt,
+            },
+            nowMs,
+          )
+        : null;
       const bLabel = bInfo
-        ? `${bInfo.status || "?"}${bInfo.stagedBytes ? ` ${fmtBytesCompact(bInfo.stagedBytes)}` : ""}`
+        ? `${bInfo.status || "?"} ${ctAge.ageShort}${bInfo.stagedBytes && width >= 92 ? ` (${fmtBytesCompact(bInfo.stagedBytes)})` : ""}`
         : backupStatus
           ? "-"
           : "pending";
@@ -493,6 +629,7 @@ export function renderDivideContainersTable(ctMetrics, backupStatus = null, serv
         psiCpu,
         psiStr: `${psiIo.toFixed(1)}/${psiCpu.toFixed(1)}`,
         backupStatus: bInfo?.status || null,
+        backupTone: ctAge?.tone || "gray",
         backupStr: bLabel,
         uptime: ct.uptimeSec != null ? formatDurationSeconds(ct.uptimeSec) : "-",
       };
@@ -548,23 +685,35 @@ export function renderDivideContainersTable(ctMetrics, backupStatus = null, serv
         title: "backup",
         align: "left",
         priority: 2,
-        format: (v, r, t) => {
-          if (r.backupStatus === "ok") return t.green(v);
-          if (r.backupStatus === "warning") return t.yellow(v);
-          if (r.backupStatus === "error") return t.red(v);
-          return t.gray(v);
-        },
+        format: (v, r, t) => (t[r.backupTone] ? t[r.backupTone](v) : t.gray(v)),
       },
       { key: "uptime", title: "uptime", align: "left", priority: 3 },
     ];
 
     const footerLines = [];
     if (backupStatus) {
-      const bTone = backupStatus.status === "ok" ? "ok" : backupStatus.status === "warning" ? "warn" : "gray";
+      const rawStatus = String(backupStatus.status || "").toLowerCase();
+      const bBadgeText =
+        rawStatus === "error" || rawStatus === "failed"
+          ? "ERR"
+          : globalAge.freshness === "stale"
+            ? "STALE"
+            : globalAge.freshness === "aging"
+              ? "AGING"
+              : globalAge.freshness === "fresh"
+                ? "OK"
+                : String(backupStatus.status || "UNKNOWN").toUpperCase();
+      const ageColor = theme[globalAge.tone] || theme.gray;
+      const tsStr = globalAge.finishedUtc ? ` ${theme.gray(`(${globalAge.finishedUtc})`)}` : "";
       const snapStr = bGlobalSnap ? ` snap=${bGlobalSnap}` : "";
       const countStr = backupStatus.snapshotCount != null ? ` (${backupStatus.snapshotCount} snaps)` : "";
+      const db = backupStatus.terpdb;
+      const dbStr =
+        db && typeof db === "object"
+          ? ` db=${db.status || "?"}${db.bytes ? ` ${fmtBytesCompact(db.bytes)}` : ""}`
+          : "";
       footerLines.push(
-        `Backup: ${theme.badge(String(backupStatus.status || "unknown").toUpperCase(), bTone)} last=${bLastAge}${snapStr}${countStr} ${theme.gray(backupStatus.nextRunHint || "")}`,
+        `Backup: ${theme.badge(bBadgeText, globalAge.badgeTone)} ${ageColor(globalAge.ageDetailed)}${tsStr}${snapStr}${countStr}${dbStr} ${theme.gray(backupStatus.nextRunHint || "")}`.trimEnd(),
       );
     } else {
       footerLines.push(`Backup: ${theme.gray("awaiting /var/lib/holywisp/backup-status.json from divide-backup.timer")}`);
@@ -604,8 +753,7 @@ function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme
   const bneck = edgeHost?.bottleneck || (edgeHost ? "HEALTHY" : "UNKNOWN");
   const bTone = bottleneckTone(bneck);
   const title = `holyWisp Backbone  [${EDGE_HOST}]`;
-  const bAge = backupStatus?.finishedAt ? `  bak ${fmtAgeShort(backupStatus.finishedAt)}` : "";
-  const subtitle = `uptime ${upStr}  ${bneck}${bAge}`;
+  const subtitle = `uptime ${upStr}  ${bneck}`;
   const barW = width >= 110 ? 16 : width >= 82 ? 12 : 8;
 
   if (edgeHost) {
@@ -675,6 +823,10 @@ function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme
     if (clientPingMs != null) lines.push(`${theme.gray("PING")} edge ${theme.rttColor(clientPingMs)(fmtRtt(clientPingMs))}`);
   }
 
+  if (backupStatus) {
+    lines.push(formatBackupSummaryLine(backupStatus, theme, { width, compact: true }));
+  }
+
   return renderBox({ title, subtitle, lines, width, theme, tone: bTone });
 }
 
@@ -708,6 +860,20 @@ export function renderPm2Table(rows, opts = {}) {
     storageBytes: r.storageBytes != null ? Number(r.storageBytes) : null,
     sizeStr: r.storageBytes != null ? fmtBytesCompact(r.storageBytes) : "-",
     backupStr: r.backup?.status ? `${r.backup.status}${r.backup.age ? ` ${r.backup.age}` : ""}` : "-",
+    backupTone:
+      r.backup?.freshness === "stale"
+        ? "red"
+        : r.backup?.freshness === "aging"
+          ? "yellow"
+          : r.backup?.freshness === "fresh"
+            ? "green"
+            : r.backup?.status === "ok"
+              ? "green"
+              : r.backup?.status === "warning"
+                ? "yellow"
+                : r.backup?.status === "error" || r.backup?.status === "failed"
+                  ? "red"
+                  : "gray",
     bottleneck: r.bottleneck || (r.status === "online" ? "ok" : "down"),
     endpoint: r.endpoint || "-",
   }));
@@ -749,6 +915,7 @@ export function renderPm2Table(rows, opts = {}) {
       storageBytes: null,
       sizeStr: "-",
       backupStr: "-",
+      backupTone: "gray",
       bottleneck: onlineCount === rows.length ? "ok" : `${rows.length - onlineCount} dn`,
       endpoint: "-",
     };
@@ -850,7 +1017,7 @@ export function renderPm2Table(rows, opts = {}) {
       title: "bak",
       align: "left",
       priority: 4,
-      format: (v, _r, t) => (v.startsWith("ok") ? t.green(v) : v.startsWith("warn") ? t.yellow(v) : t.gray(v)),
+      format: (v, r, t) => (t[r.backupTone] ? t[r.backupTone](v) : t.gray(v)),
     },
   ];
 
@@ -1367,7 +1534,7 @@ export async function fetchEdgeTelemetry({ wantProcs = false, wantPings = true, 
       runtimeLiveMbps: parsed.runtimeLiveMbps ?? null,
       procs: parsed.procs || {},
       ctMetrics: parsed.ctMetrics || null,
-      backupStatus: parsed.backupStatus || null,
+      backupStatus: enrichBackupStatus(parsed.backupStatus),
       serviceStorage: parsed.serviceStorage || null,
     };
   } catch (err) {
@@ -1650,16 +1817,27 @@ export async function listBackboneServices({
       }
       edgeHost = tele?.system || null;
       ctMetrics = tele?.ctMetrics || null;
-      backupStatus = tele?.backupStatus || null;
+      backupStatus = enrichBackupStatus(tele?.backupStatus);
       serviceStorage = tele?.serviceStorage || null;
       const edgeBakCt = backupStatus?.containers?.["201"] || null;
+      const edgeBackupAge = edgeBakCt
+        ? computeBackupAge({
+            status: edgeBakCt.status || backupStatus?.status,
+            finishedAt: edgeBakCt.finishedAt || backupStatus?.finishedAt,
+            startedAt: edgeBakCt.startedAt || backupStatus?.startedAt,
+          })
+        : null;
       const edgeBackupObj = edgeBakCt
         ? {
             status: edgeBakCt.status || backupStatus?.status || null,
             stagedBytes: edgeBakCt.stagedBytes ?? null,
-            finishedAt: backupStatus?.finishedAt || null,
+            finishedAt: edgeBakCt.finishedAt || backupStatus?.finishedAt || null,
+            finishedUtc: edgeBackupAge.finishedUtc,
             snapshotId: backupStatus?.snapshotId || null,
-            age: fmtAgeShort(backupStatus?.finishedAt),
+            age: edgeBackupAge.ageShort,
+            ageDetailed: edgeBackupAge.ageDetailed,
+            ageSeconds: edgeBackupAge.ageSeconds,
+            freshness: edgeBackupAge.freshness,
           }
         : null;
       const procsTele = tele?.procs || {};
@@ -1963,6 +2141,9 @@ export function renderStatsDashboard(data, meta = {}) {
       `holyWisp:  CPU ${theme.pctColor(Number(proc.cpuPct ?? 0), 80, 150)(`${Number(proc.cpuPct ?? 0).toFixed(1)}%`)} ${theme.darkGray("|")} Mem ${theme.white(memStr)}${extras.length ? ` ${theme.darkGray("|")} ${theme.gray(extras.join(" | "))}` : ""}`,
     );
   }
+  if (meta.backupStatus) {
+    headerLines.push(formatBackupSummaryLine(meta.backupStatus, theme, { width, compact: false }));
+  }
 
   const sections = [
     renderBox({
@@ -2082,6 +2263,7 @@ export async function fetchWispStats({
     let procStats = null;
     let runtime = !data.now && (data.connections || data.streams || data.bytes) ? data : null;
     let clientPingMs = null;
+    let backupStatus = null;
 
     if (localPort && teleRes) {
       if (Number.isFinite(teleRes.uptimeSec)) {
@@ -2097,6 +2279,7 @@ export async function fetchWispStats({
       system = teleRes.system || null;
       procStats = teleRes.process || null;
       clientPingMs = teleRes.clientPingMs ?? null;
+      backupStatus = teleRes.backupStatus || null;
       if (teleRes.runtime) runtime = teleRes.runtime;
       const svcSec = procStats?.uptimeSec ?? runtime?.uptimeSeconds;
       if (Number.isFinite(svcSec)) {
@@ -2115,6 +2298,7 @@ export async function fetchWispStats({
       system,
       process: procStats,
       runtime,
+      backupStatus,
       overall,
       data,
       formatted: renderStatsDashboard(data, {
@@ -2124,6 +2308,7 @@ export async function fetchWispStats({
         process: procStats,
         runtime,
         clientPingMs,
+        backupStatus,
         width,
         color,
       }),

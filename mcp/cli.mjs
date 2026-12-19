@@ -286,6 +286,7 @@ async function runStats() {
       process: res.process,
       runtime: res.runtime,
       clientPingMs: res.clientPingMs ?? null,
+      backupStatus: res.backupStatus || null,
       width,
       color,
     });

@@ -3,7 +3,7 @@
  * Fetches wisp.baby /live + /live/history and edge/divide system telemetry, then renders
  * colorized, terminal-width-aware charts.
  */
-import { fetchEdgeTelemetry } from "./edge.mjs";
+import { fetchEdgeTelemetry, formatBackupSummaryLine } from "./edge.mjs";
 import {
   createTheme,
   getTermHeight,
@@ -346,6 +346,9 @@ export function renderGraphDashboard(graphData, opts = {}) {
     sLines.push(
       `PSI  cpu=${Number(psi.cpu ?? 0).toFixed(2)}  io=${Number(psi.io ?? 0).toFixed(2)}  mem=${Number(psi.memory ?? 0).toFixed(2)}   ${theme.gray("│")}   ${theme.badge(h.bottleneck || "HEALTHY", bottleneckTone(h.bottleneck))}`,
     );
+    if (sys.backupStatus) {
+      sLines.push(formatBackupSummaryLine(sys.backupStatus, theme, { width: innerW, compact: true }));
+    }
 
     const pingItems = [];
     const p = h.ping || {};
