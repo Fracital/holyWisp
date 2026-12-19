@@ -2499,8 +2499,8 @@ static int udp_bind(const char *host, uint16_t port, int reuseport, uint16_t *bo
 // listener's is (listen_first in server.c): a socket of the same user may join such a group, and a
 // second server's sockets would take some of this one's datagrams and replace its steering
 // program. A socket without SO_REUSEPORT cannot bind where any socket holds the port.
-static int udp_bind_first(const char *host, uint16_t port, int reuseport, uint16_t *bound) {
-	if (reuseport && port != 0) {
+static int udp_bind_first(const char *host, uint16_t port, int reuseport, int skip_probe, uint16_t *bound) {
+	if (reuseport && !skip_probe && port != 0) {
 		int probe = udp_bind(host, port, 0, NULL);
 		if (probe < 0) return -1;
 		close(probe);
@@ -2681,7 +2681,8 @@ int wt_listener_init(hw_server *s) {
 	if (n > (int)HW_ARRAY_LEN(fds)) n = (int)HW_ARRAY_LEN(fds); // a CID's first byte names at most 256
 	uint16_t bound = 0;
 	for (int i = 0; i < n; i++) {
-		fds[i] = i == 0 ? udp_bind_first(host, port, steer, &bound) : udp_bind(host, bound, steer, NULL);
+		fds[i] =
+		    i == 0 ? udp_bind_first(host, port, steer, cfg->reuseport_replace, &bound) : udp_bind(host, bound, steer, NULL);
 		// An ephemeral TCP port (port 0, as tests ask) promises nothing about the UDP port of the
 		// same number, which another socket may hold: then any UDP port will do.
 		if (fds[i] < 0 && i == 0 && errno == EADDRINUSE && !cfg->port && !cfg->webtransport_port) {

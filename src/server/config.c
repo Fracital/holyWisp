@@ -184,6 +184,8 @@ int hw_config_set(hw_server_config *cfg, const char *key, const char *value, cha
 	INT_KEY("client-write-timeout-s", client_write_timeout_s, 0, 86400)
 	INT_KEY("idle-timeout-s", idle_timeout_s, 0, 86400 * 30)
 	INT_KEY("drain-timeout-s", drain_timeout_s, 0, 3600)
+	BOOL_KEY("reuseport-replace", reuseport_replace)
+	STR_KEY("ready-file", ready_file)
 	INT_KEY("worker-watchdog-s", worker_watchdog_s, 0, 3600)
 	INT_KEY("resolver-threads", resolver_threads, 1, 256)
 	INT_KEY("busy-poll-us", busy_poll_us, 0, 10000)

@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { computeBackupAge, deploySingleCall, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { buildBlueGreenReplaceCmd, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -897,4 +897,50 @@ test("computeBackupAge and backup age rendering cover fresh, aging, stale, and e
   );
   assert.match(graphOut, /BAK \[OK\]/);
   assert.match(graphOut, /snap ac0a4082/);
+});
+
+test("buildBlueGreenReplaceCmd and filterStandbyEdgeUnits enforce zero-downtime replacement", () => {
+  const binCmd = buildBlueGreenReplaceCmd({
+    remotePath: "/opt/abulxt-wisp/holywisp",
+    remoteTmp: "/opt/abulxt-wisp/holywisp.new",
+    remotePrev: "/opt/abulxt-wisp/holywisp.prev",
+    chmod: "0755",
+    isBinary: true,
+  });
+  assert.match(binCmd, /"\$TMP" -t --config/);
+  assert.match(binCmd, /abulxt-edge-wisp-green\.service/);
+  assert.match(binCmd, /ready-green\.pid/);
+  assert.match(binCmd, /http:\/\/127\.0\.0\.1:6001\/health/);
+  assert.match(binCmd, /systemctl stop "\$OLD_UNIT"/);
+  assert.match(binCmd, /mv "\$PREV" "\$DEST"/);
+
+  const soCmd = buildBlueGreenReplaceCmd({
+    remotePath: "/usr/lib/holywisp/apps/libhw_holt.so",
+    remoteTmp: "/usr/lib/holywisp/apps/libhw_holt.so.new",
+    remotePrev: "/usr/lib/holywisp/apps/libhw_holt.so.prev",
+    chmod: "0755",
+    isSo: true,
+  });
+  assert.match(soCmd, /readelf -h "\$TMP"/);
+  assert.match(soCmd, /\/opt\/abulxt-wisp\/holywisp.*-t --config/);
+
+  const blueOnline = [
+    { unit: "abulxt-edge-wisp.service", status: "online" },
+    { unit: "abulxt-edge-wisp-green.service", status: "inactive" },
+    { unit: "abulxt-edge-router.service", status: "online" },
+  ];
+  assert.deepEqual(
+    filterStandbyEdgeUnits(blueOnline).map((r) => r.unit),
+    ["abulxt-edge-wisp.service", "abulxt-edge-router.service"],
+  );
+
+  const greenOnline = [
+    { unit: "abulxt-edge-wisp.service", status: "inactive" },
+    { unit: "abulxt-edge-wisp-green.service", status: "online" },
+    { unit: "abulxt-edge-router.service", status: "online" },
+  ];
+  assert.deepEqual(
+    filterStandbyEdgeUnits(greenOnline).map((r) => r.unit),
+    ["abulxt-edge-wisp-green.service", "abulxt-edge-router.service"],
+  );
 });

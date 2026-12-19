@@ -1046,6 +1046,118 @@ function formatDurationSeconds(sec) {
   return `${rem}s`;
 }
 
+export function buildBlueGreenReplaceCmd({
+  remotePath = null,
+  remoteTmp = null,
+  remotePrev = null,
+  chmod = "0755",
+  isBinary = false,
+  isSo = false,
+  configPath = "/etc/abulxt/holywisp.conf",
+  swapOnly = false,
+} = {}) {
+  const lines = ["set -euo pipefail"];
+  if (remotePath && remoteTmp && remotePrev) {
+    lines.push(
+      `TMP=${shQuote(remoteTmp)}`,
+      `DEST=${shQuote(remotePath)}`,
+      `PREV=${shQuote(remotePrev)}`,
+      `chmod ${chmod} "$TMP"`,
+    );
+    if (isBinary) {
+      lines.push(`"$TMP" -t --config ${shQuote(configPath)} >/dev/null`);
+    } else if (isSo) {
+      lines.push(
+        `if command -v readelf >/dev/null 2>&1; then readelf -h "$TMP" | grep -q 'Type:[[:space:]]*DYN'; fi`,
+        `${shQuote(EDGE_HOLYWISP_BIN)} -t --config ${shQuote(configPath)} >/dev/null`,
+      );
+    }
+    lines.push(
+      'if [ -f "$DEST" ]; then cp -a "$DEST" "$PREV"; fi',
+      'mv "$TMP" "$DEST"',
+    );
+  } else if (swapOnly && remotePath && remotePrev) {
+    lines.push(
+      `PREV=${shQuote(remotePrev)}`,
+      `DEST=${shQuote(remotePath)}`,
+      'test -f "$PREV"',
+      'mv "$PREV" "$DEST"',
+    );
+  }
+
+  lines.push(
+    'BLUE="abulxt-edge-wisp.service"',
+    'GREEN="abulxt-edge-wisp-green.service"',
+    'if [ -f "/etc/systemd/system/$GREEN" ]; then',
+    '  BLUE_ACT=0; GREEN_ACT=0',
+    '  systemctl is-active --quiet "$BLUE" && BLUE_ACT=1 || true',
+    '  systemctl is-active --quiet "$GREEN" && GREEN_ACT=1 || true',
+    '  if [ "$BLUE_ACT" -eq 1 ] && [ "$GREEN_ACT" -eq 0 ]; then',
+    '    OLD_UNIT="$BLUE"; NEW_UNIT="$GREEN"; NEW_READY="/run/holywisp/ready-green.pid"; OLD_READY="/run/holywisp/ready-blue.pid"',
+    '  else',
+    '    OLD_UNIT="$GREEN"; NEW_UNIT="$BLUE"; NEW_READY="/run/holywisp/ready-blue.pid"; OLD_READY="/run/holywisp/ready-green.pid"',
+    '  fi',
+    '  rm -f "$NEW_READY"',
+    '  systemctl start "$NEW_UNIT"',
+    '  READY_OK=0',
+    '  NEW_PID=""',
+    '  for _i in $(seq 1 80); do',
+    '    if systemctl is-active --quiet "$NEW_UNIT"; then',
+    '      NEW_PID=$(systemctl show "$NEW_UNIT" -p MainPID --value 2>/dev/null || true)',
+    '      if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "0" ] && [ -f "$NEW_READY" ] && [ "$(cat "$NEW_READY" 2>/dev/null || true)" = "$NEW_PID" ]; then',
+    '        LISTEN_6001=0; LISTEN_443=0',
+    '        ss -tlnp 2>/dev/null | grep -E "pid=$NEW_PID(,|\\))" | grep -q ":6001 " && LISTEN_6001=1 || true',
+    '        ss -tlnp 2>/dev/null | grep -E "pid=$NEW_PID(,|\\))" | grep -q ":443 " && LISTEN_443=1 || true',
+    '        if [ "$LISTEN_6001" -eq 1 ] && [ "$LISTEN_443" -eq 1 ] && curl -sf --max-time 3 http://127.0.0.1:6001/health >/dev/null; then',
+    '          READY_OK=1',
+    '          break',
+    '        fi',
+    '      fi',
+    '    else',
+    '      break',
+    '    fi',
+    '    sleep 0.25',
+    '  done',
+    '  if [ "$READY_OK" -ne 1 ]; then',
+    '    echo "blue/green replace failed: $NEW_UNIT did not become ready" >&2',
+    '    journalctl -u "$NEW_UNIT" -n 25 --no-pager >&2 || true',
+    '    systemctl stop "$NEW_UNIT" || true',
+    '    if [ -n "${PREV:-}" ] && [ -f "${PREV:-}" ] && [ -n "${DEST:-}" ]; then mv "$PREV" "$DEST"; fi',
+    '    exit 1',
+    '  fi',
+    '  printf "%s\\n" "$NEW_PID" > /run/holywisp/holywisp.pid.tmp',
+    '  chmod 0644 /run/holywisp/holywisp.pid.tmp',
+    '  mv /run/holywisp/holywisp.pid.tmp /run/holywisp/holywisp.pid',
+    '  if [ "$OLD_UNIT" != "$NEW_UNIT" ] && systemctl is-active --quiet "$OLD_UNIT"; then',
+    '    systemctl stop "$OLD_UNIT"',
+    '  fi',
+    '  rm -f "$OLD_READY"',
+    '  systemctl show "$NEW_UNIT" -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts',
+    'else',
+    '  systemctl restart "$BLUE"',
+    '  systemctl is-active --quiet "$BLUE"',
+    '  systemctl show "$BLUE" -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts',
+    'fi',
+  );
+  return lines.join("\n");
+}
+
+export function filterStandbyEdgeUnits(unitRows) {
+  const list = Array.isArray(unitRows) ? unitRows : [];
+  const blue = list.find((r) => r.unit === "abulxt-edge-wisp.service");
+  const green = list.find((r) => r.unit === "abulxt-edge-wisp-green.service");
+  if (!blue || !green) return list;
+  const greenActive = green.status === "online";
+  const blueActive = blue.status === "online";
+  if (greenActive && !blueActive) {
+    return list.filter((r) => r.unit !== "abulxt-edge-wisp.service");
+  }
+  if (blueActive && !greenActive) {
+    return list.filter((r) => r.unit !== "abulxt-edge-wisp-green.service");
+  }
+  return list;
+}
+
 const EDGE_TELEMETRY_PY = `
 import json, os, re, subprocess, time, urllib.request
 
@@ -1368,8 +1480,14 @@ if want_procs:
 
 proc_info = None
 try:
+    active_unit = "abulxt-edge-wisp.service"
+    for cand in ("abulxt-edge-wisp.service", "abulxt-edge-wisp-green.service"):
+        st = subprocess.run(["systemctl", "is-active", "--quiet", cand]).returncode
+        if st == 0:
+            active_unit = cand
+            break
     sc = subprocess.check_output(
-        ["systemctl", "show", "abulxt-edge-wisp.service", "-p", "MainPID", "-p", "MemoryCurrent", "--value"],
+        ["systemctl", "show", active_unit, "-p", "MainPID", "-p", "MemoryCurrent", "--value"],
         text=True,
     ).strip().splitlines()
     mpid = int(sc[0]) if len(sc) > 0 and sc[0].isdigit() else 0
@@ -1877,7 +1995,10 @@ export async function listBackboneServices({
         }
         const status = activeState === "active" ? (subState === "running" ? "online" : subState) : activeState || "stopped";
         const name = unitId.replace(/\.service$/, "");
-        const isEdgeWisp = unitId === "abulxt-edge-wisp.service" || unitId === "abulxt-edge-router.service";
+        const isEdgeWisp =
+          unitId === "abulxt-edge-wisp.service" ||
+          unitId === "abulxt-edge-wisp-green.service" ||
+          unitId === "abulxt-edge-router.service";
         const conns = isEdgeWisp && rtConnsActive != null ? Math.max(rtConnsActive, Number(pTele.conns || 0)) : (pTele.conns ?? 0);
         const mbps = isEdgeWisp && rtLiveMbps != null ? rtLiveMbps : (pTele.mbps ?? 0);
         const cpuPct = proc ? Number(proc.cpuPct.toFixed(1)) : 0;
@@ -1921,6 +2042,15 @@ export async function listBackboneServices({
         });
       }
     }
+  }
+
+  const visibleRows = filterStandbyEdgeUnits(rows);
+  if (visibleRows.length !== rows.length) {
+    rows.length = 0;
+    visibleRows.forEach((r, idx) => {
+      r.id = idx;
+      rows.push(r);
+    });
   }
 
   const serverUptime = {
@@ -2327,7 +2457,12 @@ export async function edgeStatus({ includeSites = true, checkUrls = true } = {})
   const t0 = Date.now();
   const cmd = [
     "echo '===UNITS==='",
-    ...CORE_EDGE_UNITS.map((u) => `echo "${u}:$(systemctl is-active ${u} 2>/dev/null || true)"`),
+    ...CORE_EDGE_UNITS.map((u) => {
+      if (u === "abulxt-edge-wisp.service") {
+        return `if systemctl is-active --quiet abulxt-edge-wisp-green.service && ! systemctl is-active --quiet abulxt-edge-wisp.service; then echo "${u}:active"; else echo "${u}:$(systemctl is-active ${u} 2>/dev/null || true)"; fi`;
+      }
+      return `echo "${u}:$(systemctl is-active ${u} 2>/dev/null || true)"`;
+    }),
     "echo '===VERSION==='",
     `${EDGE_HOLYWISP_BIN} --version 2>&1 || true`,
     ...(includeSites ? ["echo '===SITES==='", "ls -1 /etc/holywisp/sites-enabled/ 2>/dev/null || true"] : []),
@@ -2425,14 +2560,19 @@ export async function serviceControl({ service, action = "status", validateFirst
 
   let remoteCmd;
   if (action === "status") {
-    remoteCmd = `systemctl show ${shQuote(unit)} -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`;
+    remoteCmd =
+      unit === "abulxt-edge-wisp.service"
+        ? `TARGET=${shQuote(unit)}; if systemctl is-active --quiet abulxt-edge-wisp-green.service && ! systemctl is-active --quiet abulxt-edge-wisp.service; then TARGET="abulxt-edge-wisp-green.service"; fi; systemctl show "$TARGET" -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`
+        : `systemctl show ${shQuote(unit)} -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`;
   } else if (action === "reload" && unit === "abulxt-edge-wisp.service") {
-    remoteCmd = `systemctl kill -s HUP ${shQuote(unit)} && systemctl show ${shQuote(unit)} -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`;
+    remoteCmd = `TARGET=${shQuote(unit)}; if systemctl is-active --quiet abulxt-edge-wisp-green.service && ! systemctl is-active --quiet abulxt-edge-wisp.service; then TARGET="abulxt-edge-wisp-green.service"; fi; systemctl kill -s HUP "$TARGET" && systemctl show "$TARGET" -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`;
+  } else if (action === "restart" && unit === "abulxt-edge-wisp.service") {
+    remoteCmd = buildBlueGreenReplaceCmd({});
   } else {
     remoteCmd = `systemctl ${action} ${shQuote(unit)} && systemctl show ${shQuote(unit)} -p Id -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts`;
   }
 
-  const res = await sshRun(EDGE_HOST, remoteCmd, 20_000);
+  const res = await sshRun(EDGE_HOST, remoteCmd, 45_000);
   if (!res.ok) {
     const logTailRes = await sshRun(EDGE_HOST, `journalctl -u ${shQuote(unit)} -n 25 --no-pager`, 8000);
     const fail = {
@@ -3247,19 +3387,29 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         category: "deploy",
       });
     }
-    const swapCmd = [
-      "set -euo pipefail",
-      `if [ -f ${shQuote(stepSpec.remotePath)} ]; then cp -a ${shQuote(stepSpec.remotePath)} ${shQuote(remotePrev)}; fi`,
-      `chmod ${stepSpec.chmod || "0755"} ${shQuote(remoteTmp)}`,
-      `mv ${shQuote(remoteTmp)} ${shQuote(stepSpec.remotePath)}`,
-      ...(stepSpec.restartUnit
-        ? [
-            `systemctl restart ${shQuote(stepSpec.restartUnit)}`,
-            `systemctl is-active --quiet ${shQuote(stepSpec.restartUnit)}`,
-          ]
-        : []),
-    ].join("\n");
-    const swapRes = await sshRun(stepSpec.host, swapCmd, 30_000);
+    const isEdgeWispUnit = stepSpec.restartUnit === "abulxt-edge-wisp.service";
+    const swapCmd = isEdgeWispUnit
+      ? buildBlueGreenReplaceCmd({
+          remotePath: stepSpec.remotePath,
+          remoteTmp,
+          remotePrev,
+          chmod: stepSpec.chmod || "0755",
+          isBinary: stepSpec.remotePath === EDGE_HOLYWISP_BIN,
+          isSo: stepSpec.remotePath.endsWith(".so"),
+        })
+      : [
+          "set -euo pipefail",
+          `if [ -f ${shQuote(stepSpec.remotePath)} ]; then cp -a ${shQuote(stepSpec.remotePath)} ${shQuote(remotePrev)}; fi`,
+          `chmod ${stepSpec.chmod || "0755"} ${shQuote(remoteTmp)}`,
+          `mv ${shQuote(remoteTmp)} ${shQuote(stepSpec.remotePath)}`,
+          ...(stepSpec.restartUnit
+            ? [
+                `systemctl restart ${shQuote(stepSpec.restartUnit)}`,
+                `systemctl is-active --quiet ${shQuote(stepSpec.restartUnit)}`,
+              ]
+            : []),
+        ].join("\n");
+    const swapRes = await sshRun(stepSpec.host, swapCmd, isEdgeWispUnit ? 60_000 : 30_000);
     if (!swapRes.ok) {
       return formatFailureReport({
         stage: "atomic-swap",
@@ -3660,20 +3810,27 @@ export async function rollbackTarget({ target, mode }) {
       verifyCheck,
     };
   }
-  const cmd = [
-    "set -euo pipefail",
-    `PREV=${shQuote(`${spec.remotePath}.prev`)}`,
-    `DEST=${shQuote(spec.remotePath)}`,
-    'test -f "$PREV"',
-    'mv "$PREV" "$DEST"',
-    ...(spec.restartUnit
-      ? [
-          `systemctl restart ${shQuote(spec.restartUnit)}`,
-          `systemctl is-active --quiet ${shQuote(spec.restartUnit)}`,
-        ]
-      : []),
-  ].join("\n");
-  const res = await sshRun(spec.host, cmd, 25_000);
+  const isEdgeWispUnit = spec.restartUnit === "abulxt-edge-wisp.service";
+  const cmd = isEdgeWispUnit
+    ? buildBlueGreenReplaceCmd({
+        remotePath: spec.remotePath,
+        remotePrev: `${spec.remotePath}.prev`,
+        swapOnly: true,
+      })
+    : [
+        "set -euo pipefail",
+        `PREV=${shQuote(`${spec.remotePath}.prev`)}`,
+        `DEST=${shQuote(spec.remotePath)}`,
+        'test -f "$PREV"',
+        'mv "$PREV" "$DEST"',
+        ...(spec.restartUnit
+          ? [
+              `systemctl restart ${shQuote(spec.restartUnit)}`,
+              `systemctl is-active --quiet ${shQuote(spec.restartUnit)}`,
+            ]
+          : []),
+      ].join("\n");
+  const res = await sshRun(spec.host, cmd, isEdgeWispUnit ? 60_000 : 25_000);
   if (!res.ok) {
     return formatFailureReport({
       stage: "rollback",

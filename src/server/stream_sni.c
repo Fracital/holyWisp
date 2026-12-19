@@ -660,6 +660,7 @@ static int bind_listener(const char *host, uint16_t port, uint16_t *bound_port_o
 
 	int one = 1;
 	(void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	(void)setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
 	if (ss.ss_family == AF_INET6 && strcmp(host, "::") == 0) {
 		int zero = 0;
 		(void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));

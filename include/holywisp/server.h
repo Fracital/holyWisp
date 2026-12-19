@@ -220,6 +220,11 @@ typedef struct hw_server_config {
 	// for the streams that are open before it stops as hw_server_stop does. 0 = no drain, stop at
 	// once (default).
 	int drain_timeout_s;
+	// Allow binding SO_REUSEPORT listeners beside an already-running holywisp instance (skip the
+	// exclusive probe bind) for zero-downtime blue/green replacement.
+	int reuseport_replace;
+	// Optional path where the server atomically writes its PID once all listeners and apps are up.
+	char ready_file[256];
 	// A worker whose loop has not come round for this long has stopped (a callback that never
 	// returns, a deadlock): the process is ended with that thread's crash report, and a service
 	// manager's Restart= starts it again. 0 = never (default).

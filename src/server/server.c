@@ -1056,7 +1056,7 @@ static void *worker_main(void *arg) {
 // for a server started at the same moment. Port 0 needs no look: the kernel never picks a port
 // that is in use.
 static int listen_first_port(hw_server *s, uint16_t port, uint16_t *bound_out) {
-	if (port != 0) {
+	if (port != 0 && !s->cfg.reuseport_replace) {
 		int probe = hw_listen_tcp(s->cfg.host, port, 0, 1, NULL);
 		if (probe < 0) return -1;
 		close(probe);
@@ -1178,6 +1178,16 @@ void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
 	uint64_t zero = 0;
 	atomic_compare_exchange_strong(&s->drain_deadline_ms, &zero, hw_now_ms() + timeout_ms);
 	if (atomic_exchange(&s->draining, 1)) return;
+	// Stop auxiliary TCP listeners immediately so new :80 / :8080 connections route to the
+	// replacement instance while workers drain existing relay/HTTPS streams.
+	if (s->edge_stream_sni) {
+		hw_stream_sni_stop(s->edge_stream_sni);
+		s->edge_stream_sni = NULL;
+	}
+	if (s->edge_bridge) {
+		hw_tls_edge_bridge_stop(s->edge_bridge);
+		s->edge_bridge = NULL;
+	}
 	HW_INFO("server", "draining: no new clients, stopping when the %llu open connections have closed, or in %llu s",
 	        (unsigned long long)atomic_load(&s->connections_active), (unsigned long long)(timeout_ms + 999) / 1000);
 	for (int i = 0; i < s->nworkers; i++) {

@@ -23,6 +23,7 @@ int hw_vault_invite_cli(int argc, char **argv);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static hw_server *g_server;
@@ -400,13 +401,70 @@ static int take_check_flag(int *argc, char **argv) {
 	return found;
 }
 
+static void take_replace_flags(int *argc, char **argv, int *reuseport_replace, char *ready_file, size_t ready_cap) {
+	int out = 1;
+	for (int i = 1; i < *argc; i++) {
+		if (argv[i] && !strcmp(argv[i], "--reuseport-replace")) {
+			if (reuseport_replace) *reuseport_replace = 1;
+			continue;
+		}
+		if (argv[i] && !strcmp(argv[i], "--ready-file") && i + 1 < *argc && argv[i + 1]) {
+			if (ready_file && ready_cap > 0) snprintf(ready_file, ready_cap, "%s", argv[i + 1]);
+			i++;
+			continue;
+		}
+		argv[out++] = argv[i];
+	}
+	argv[out] = NULL;
+	*argc = out;
+}
+
+static void write_ready_file(const char *path) {
+	if (!path || !path[0]) return;
+	char tmp[320];
+	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	if (tn < 0 || (size_t)tn >= sizeof(tmp)) return;
+	FILE *f = fopen(tmp, "w");
+	if (!f) {
+		HW_WARN("server", "ready-file: cannot open %s: %s", tmp, strerror(errno));
+		return;
+	}
+	fprintf(f, "%ld\n", (long)getpid());
+	if (fclose(f) != 0) {
+		unlink(tmp);
+		HW_WARN("server", "ready-file: cannot write %s: %s", tmp, strerror(errno));
+		return;
+	}
+#ifndef _WIN32
+	(void)chmod(tmp, 0644);
+#endif
+	if (rename(tmp, path) != 0) {
+		unlink(tmp);
+		HW_WARN("server", "ready-file: cannot rename %s -> %s: %s", tmp, path, strerror(errno));
+	}
+}
+
+static void remove_ready_file_if_mine(const char *path) {
+	if (!path || !path[0]) return;
+	FILE *f = fopen(path, "r");
+	if (!f) return;
+	char buf[64];
+	long pid = 0;
+	if (fgets(buf, sizeof(buf), f)) pid = strtol(buf, NULL, 10);
+	fclose(f);
+	if (pid == (long)getpid()) unlink(path);
+}
+
 int main(int argc, char **argv) {
 	int sub = handle_subcommand(argc, argv);
 	if (sub >= 0) return sub;
 	hw_server_config cfg;
 	hw_server_config_defaults(&cfg);
 	char err[512];
+	int cli_replace = 0;
+	char cli_ready[256] = "";
 	int check = take_check_flag(&argc, argv);
+	take_replace_flags(&argc, argv, &cli_replace, cli_ready, sizeof(cli_ready));
 	int r = hw_config_parse_args(&cfg, argc, argv, err, sizeof(err));
 	if (r > 0) return 0;
 	if (r < 0) {
@@ -415,6 +473,14 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "try '%s --help'\n", argv[0]);
 		return 2;
 	}
+	if (cli_replace) cfg.reuseport_replace = 1;
+	if (cli_ready[0]) snprintf(cfg.ready_file, sizeof(cfg.ready_file), "%s", cli_ready);
+	const char *env_rep = getenv("HOLYWISP_REUSEPORT_REPLACE");
+	if (env_rep && (env_rep[0] == '1' || !strcmp(env_rep, "true") || !strcmp(env_rep, "on"))) {
+		cfg.reuseport_replace = 1;
+	}
+	const char *env_ready = getenv("HOLYWISP_READY_FILE");
+	if (env_ready && env_ready[0]) snprintf(cfg.ready_file, sizeof(cfg.ready_file), "%s", env_ready);
 	hw_log_set_level(cfg.log_level);
 	// A fatal signal says what it was, which thread took it (the workers are named) and where. A
 	// signal a sanitizer already handles is left to it.
@@ -492,7 +558,9 @@ int main(int argc, char **argv) {
 	}
 
 	HW_INFO("server", "holywisp %s starting", HW_VERSION);
+	write_ready_file(cfg.ready_file);
 	r = hw_server_run(g_server);
+	remove_ready_file_if_mine(cfg.ready_file);
 	HW_INFO("server", "shutting down");
 	pthread_mutex_lock(&g_server_lock);
 	g_server = NULL;
