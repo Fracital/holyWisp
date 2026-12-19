@@ -1776,7 +1776,10 @@ static void server_reload_tick(hw_server *s) {
 		hw_site_table *old_sites = s->sites_cur;
 		s->sites_cur = next_sites;
 		if (s->edge_disp) __atomic_store_n(&s->edge_disp->sites, s->sites_cur, __ATOMIC_RELEASE);
-		if (s->edge_acme) hw_acme_client_set_sites(s->edge_acme, next_sites);
+		if (s->edge_acme) {
+			hw_acme_client_set_sites(s->edge_acme, next_sites);
+			(void)hw_acme_client_check_renewals(s->edge_acme);
+		}
 		hw_site_table_unref(old_sites);
 		hw_site_table_start_watchers(s->sites_cur);
 	}
