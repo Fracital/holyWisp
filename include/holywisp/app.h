@@ -156,6 +156,11 @@ typedef struct hw_app_host_ctx {
 	int64_t (*wall_sec)(void *clock_ud);
 	void *clock_ud;
 	const char *arg; // Optional one-line argument from `use <name> <arg>;`
+	// Optional WARP egress hook backed by holyWisp's live hw_warp_state and rendezvous hashing.
+	// Returns the applied SO_MARK (>0), 0 when no healthy tunnel is active, or -1 on error.
+	// Appended at the end to preserve v1 ABI field offsets.
+	int (*warp_mark_socket)(void *warp_ud, int fd, int v6, const char *host);
+	void *warp_ud;
 } hw_app_host_ctx;
 
 typedef struct hw_app_module {

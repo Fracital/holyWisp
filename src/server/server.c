@@ -9,6 +9,7 @@
  * table and the DNS cache are process-wide and lock internally. One maintenance thread does the
  * periodic evictions, reputation decay and saves, and DNS cache expiry.
  */
+#include "holywisp/ext_runtime.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
@@ -1468,6 +1469,7 @@ static void warp_swap_task(hw_loop *loop, void *ud) {
 // Every worker its own copy of st (NULL: unmarked): in place before the workers run, by a posted
 // task after. 0, or -1 when a copy or a post failed, and the next look tries again.
 static int warp_publish(hw_server *s, const hw_warp_state *st, int running) {
+	hw_warp_global_set(st);
 	int rc = 0;
 	for (int i = 0; i < s->nworkers; i++) {
 		hw_worker *w = &s->workers[i];
@@ -2393,6 +2395,7 @@ fail: {
 	hw_reputation_free(s->reputation);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_runtime_ctrl_free(s->runtime_ctrl);
+	hw_ext_global_registry_shutdown();
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
@@ -2559,6 +2562,7 @@ void hw_server_free(hw_server *s) {
 	wt_hosts_unref(s->wt_hosts_cur);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_runtime_ctrl_free(s->runtime_ctrl);
+	hw_ext_global_registry_shutdown();
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);

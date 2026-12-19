@@ -7,9 +7,11 @@
 
 #include "holywisp/blake2b.h"
 #include "holywisp/net.h"
+#include "holywisp/sys.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -425,4 +427,45 @@ int hw_warp_marks_parse(const char *text, uint32_t *marks, int cap) {
 		if (*p != ',') return -1;
 		p++;
 	}
+}
+
+static pthread_rwlock_t g_warp_mu = PTHREAD_RWLOCK_INITIALIZER;
+static hw_warp_state g_warp_state;
+static int g_warp_valid;
+
+void hw_warp_global_set(const hw_warp_state *st) {
+	pthread_rwlock_wrlock(&g_warp_mu);
+	if (st) {
+		g_warp_state = *st;
+		g_warp_valid = 1;
+	} else {
+		memset(&g_warp_state, 0, sizeof(g_warp_state));
+		g_warp_valid = 0;
+	}
+	pthread_rwlock_unlock(&g_warp_mu);
+}
+
+int hw_warp_global_pick(int v6, const char *host, hw_warp_tunnel *out) {
+	if (!host || !host[0] || !out) return -1;
+	char site[256];
+	if (hw_warp_site_key(host, site, sizeof(site)) != 0 || site[0] == '\0') return -1;
+	int rc = -1;
+	pthread_rwlock_rdlock(&g_warp_mu);
+	if (g_warp_valid) {
+		const hw_warp_tunnel *t = hw_warp_pick(&g_warp_state, v6, site);
+		if (t) {
+			*out = *t;
+			rc = 0;
+		}
+	}
+	pthread_rwlock_unlock(&g_warp_mu);
+	return rc;
+}
+
+int hw_warp_mark_socket(int fd, int v6, const char *host) {
+	if (fd < 0 || !host || !host[0]) return -1;
+	hw_warp_tunnel tun;
+	if (hw_warp_global_pick(v6, host, &tun) != 0) return 0;
+	if (hw_sys_set_mark(fd, tun.mark) != 0) return -1;
+	return (int)tun.mark;
 }

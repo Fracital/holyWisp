@@ -256,6 +256,31 @@ static void test_stream_key(void) {
 	for (int i = 0; i < 4; i++) CHECK(seen[i] > 0, "%s never picked over 64 clients", names[i]);
 }
 
+static void test_global_pick_and_mark(void) {
+	hw_warp_global_set(NULL);
+	hw_warp_tunnel tun;
+	CHECK_EQ(hw_warp_global_pick(0, "example.org", &tun), -1);
+	CHECK_EQ(hw_warp_mark_socket(0, 0, "example.org"), 0);
+	CHECK_EQ(hw_warp_mark_socket(-1, 0, "example.org"), -1);
+	CHECK_EQ(hw_warp_mark_socket(0, 0, ""), -1);
+
+	hw_warp_state st;
+	memset(&st, 0, sizeof(st));
+	snprintf(st.v4[0].name, sizeof(st.v4[0].name), "warp2");
+	st.v4[0].mark = 30467;
+	snprintf(st.v4[1].name, sizeof(st.v4[1].name), "warp3");
+	st.v4[1].mark = 30468;
+	st.n4 = 2;
+
+	hw_warp_global_set(&st);
+	CHECK_EQ(hw_warp_global_pick(0, "sub.example.org", &tun), 0);
+	const hw_warp_tunnel *direct = hw_warp_pick(&st, 0, "example.org");
+	CHECK(direct != NULL, "direct pick");
+	CHECK_EQ(tun.mark, direct->mark);
+	CHECK_EQ(hw_warp_global_pick(1, "sub.example.org", &tun), -1);
+	hw_warp_global_set(NULL);
+}
+
 int main(void) {
 	RUN(test_blake2b);
 	RUN(test_site_key_vectors);
@@ -266,5 +291,6 @@ int main(void) {
 	RUN(test_marks_parse);
 	RUN(test_client_key);
 	RUN(test_stream_key);
+	RUN(test_global_pick_and_mark);
 	return 0;
 }

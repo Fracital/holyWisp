@@ -10,6 +10,7 @@
 #include "holywisp/log.h"
 #include "holywisp/loop.h"
 #include "holywisp/sys.h"
+#include "holywisp/warp.h"
 
 #include "app_pools.h"
 #include "asset_cache.h"
@@ -41,6 +42,11 @@
 static uint64_t app_host_now_ms(void *ud) {
 	(void)ud;
 	return hw_now_us() / 1000u;
+}
+
+static int app_host_warp_mark_socket(void *ud, int fd, int v6, const char *host) {
+	(void)ud;
+	return hw_warp_mark_socket(fd, v6, host);
 }
 
 static int64_t app_host_wall_sec(void *ud) {
@@ -2912,6 +2918,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 					host.now_ms = app_host_now_ms;
 					host.wall_sec = app_host_wall_sec;
 					host.arg = u->arg[0] ? u->arg : NULL;
+					host.warp_mark_socket = app_host_warp_mark_socket;
+					host.warp_ud = NULL;
 					char aerr[256] = "";
 					const hw_app_module *mod = NULL;
 					if (strcmp(u->name, "wispbaby") == 0) {

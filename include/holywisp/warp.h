@@ -75,4 +75,15 @@ int hw_warp_state_restrict(hw_warp_state *st, const uint32_t *marks, int n);
 // or -1 when the list is empty, malformed, repeats a mark or holds more than cap.
 int hw_warp_marks_parse(const char *text, uint32_t *marks, int cap);
 
+// Publish a process-wide copy of the live WARP tunnel state for in-process plugins (NULL clears it).
+void hw_warp_global_set(const hw_warp_state *st);
+
+// Pick a healthy tunnel from the process-wide WARP state using site-key rendezvous hashing.
+// Returns 0 and fills *out when a tunnel is selected, or -1 when none is available.
+int hw_warp_global_pick(int v6, const char *host, hw_warp_tunnel *out);
+
+// Mark socket fd with SO_MARK for the tunnel selected from holyWisp's live hw_warp_state for host.
+// Returns the applied mark (>0), 0 when no tunnel/WARP state is active, or -1 on error.
+int hw_warp_mark_socket(int fd, int v6, const char *host);
+
 #endif
