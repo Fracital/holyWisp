@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { deploySingleCall, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
 import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
@@ -721,4 +721,37 @@ test("tui widgets, responsive widths, list/containers, and graph dashboard rende
   });
   assert.match(watchOut, /CPU %/);
   assert.match(watchOut, /Edge Net Mbps/);
+});
+
+test("holt healthAcceptStatuses, holywisp fast tier, probeUrls, and waitMs auto-detach work", async (t) => {
+  assert.deepEqual(PROJECTS.holt.deploy.modes.so.healthAcceptStatuses, [200, 403]);
+  assert.deepEqual(PROJECTS.holt.deploy.modes.web.healthAcceptStatuses, [200, 403]);
+  assert.ok(Array.isArray(PROJECTS.holywisp.tests.fast) && PROJECTS.holywisp.tests.fast.includes("-E"));
+
+  const srv = http.createServer((_req, res) => {
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.end("forbidden");
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => srv.close());
+  const url = `http://127.0.0.1:${srv.address().port}/_holt/health`;
+
+  const strict = await probeUrls([url], { retries: 1, retryDelayMs: 10 });
+  assert.equal(strict[0].ok, false);
+  assert.equal(strict[0].status, 403);
+
+  const accepted = await probeUrls([url], { retries: 1, retryDelayMs: 10, acceptStatuses: [200, 403] });
+  assert.equal(accepted[0].ok, true);
+  assert.equal(accepted[0].status, 403);
+
+  const runtime = createRuntime(() => {});
+  const detached = await deploySingleCall({
+    target: "holywisp",
+    mode: "binary",
+    dryRun: true,
+    waitMs: 5,
+    jobManager: runtime.jobManager,
+  });
+  assert.equal(detached.ok, true);
+  assert.ok(detached.jobId);
 });

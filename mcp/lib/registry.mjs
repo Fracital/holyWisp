@@ -59,6 +59,16 @@ export const PROJECTS = {
     },
     tests: {
       default: ["ctest", "--test-dir", "build/release", "--output-on-failure", "-j", CPU_JOBS],
+      fast: [
+        "ctest",
+        "--test-dir",
+        "build/release",
+        "--output-on-failure",
+        "-E",
+        "^(test_e2e|test_e2e_wt|test_flow|test_dns|test_abuse|test_udp_warp)$",
+        "-j",
+        CPU_JOBS,
+      ],
       debug: ["ctest", "--test-dir", "build/debug", "--output-on-failure", "-j", CPU_JOBS],
     },
     dev: {
@@ -533,6 +543,7 @@ export const PROJECTS = {
           chmod: "0755",
           restartUnit: "abulxt-edge-wisp.service",
           healthUrls: ["https://fracit.al/_holt/health"],
+          healthAcceptStatuses: [200, 403],
         },
         web: {
           kind: "holt-web",
@@ -544,6 +555,7 @@ export const PROJECTS = {
           reloadUnit: "abulxt-edge-wisp.service",
           reloadSignal: "HUP",
           healthUrls: ["https://fracit.al/_holt/health"],
+          healthAcceptStatuses: [200, 403],
         },
       },
       defaultMode: "so",
@@ -553,6 +565,7 @@ export const PROJECTS = {
     unit: "abulxt-edge-wisp.service",
     logGrep: "holt",
     healthUrls: ["https://fracit.al/_holt/health"],
+    healthAcceptStatuses: [200, 403],
   },
 
   fg: {

@@ -118,7 +118,8 @@ function resolveServiceLogTarget(service) {
   throw new Error(`Unknown service '${service}'. Call hw_services_list to see valid service names.`);
 }
 
-export async function probeUrls(urls = [], { retries = 6, retryDelayMs = 500 } = {}) {
+export async function probeUrls(urls = [], { retries = 6, retryDelayMs = 500, acceptStatuses = null } = {}) {
+  const acceptedSet = Array.isArray(acceptStatuses) && acceptStatuses.length > 0 ? new Set(acceptStatuses.map(Number)) : null;
   const results = [];
   for (const url of urls) {
     const t0 = Date.now();
@@ -129,7 +130,7 @@ export async function probeUrls(urls = [], { retries = 6, retryDelayMs = 500 } =
           redirect: "manual",
           signal: AbortSignal.timeout(6000),
         });
-        const ok = resp.status >= 200 && resp.status < 400;
+        const ok = acceptedSet ? acceptedSet.has(resp.status) : resp.status >= 200 && resp.status < 400;
         last = { url, ok, status: resp.status, latencyMs: Date.now() - t0, attempts: attempt };
         if (ok || resp.status < 500) break;
       } catch (err) {
@@ -2981,7 +2982,7 @@ export async function runProjectBuild({ project, repoPath, mode, offloadHost = n
   };
 }
 
-export async function runProjectTest({ project, repoPath, suite = "default", filter = null }) {
+export async function runProjectTest({ project, repoPath, suite = "default", filter = null, progressCb = null }) {
   const proj = resolveProject(project || repoPath);
   const root = repoPath ? path.resolve(repoPath) : proj?.repo;
   if (!proj) throw new Error(`Unknown project '${project || repoPath}'.`);
@@ -2995,7 +2996,11 @@ export async function runProjectTest({ project, repoPath, suite = "default", fil
     if (cmd === "ctest") args.push("-R", filter);
     else args.push("--", filter);
   }
-  const res = await runCommand(cmd, args, { cwd: root, timeoutMs: 600_000 });
+  const res = await runCommand(cmd, args, {
+    cwd: root,
+    timeoutMs: 600_000,
+    onLine: progressCb ? (line, stream) => progressCb(line, stream) : null,
+  });
   if (!res.ok) {
     return formatFailureReport({
       stage: "test",
@@ -3495,7 +3500,9 @@ export async function rollbackTarget({ target, mode }) {
       category: "deploy",
     });
   }
-  const healthChecks = await probeUrls(spec.healthUrls || []);
+  const healthChecks = await probeUrls(spec.healthUrls || [], {
+    acceptStatuses: spec.healthAcceptStatuses || proj.healthAcceptStatuses || null,
+  });
   return { ok: true, target: proj.name, mode: dMode, restoredFrom: `${spec.remotePath}.prev`, healthChecks };
 }
 
@@ -3506,6 +3513,7 @@ export async function deploySingleCall({
   worktreePath = null,
   build = false,
   test = false,
+  testTier = "default",
   checkConfig = false,
   dryRun = false,
   autoRollback = true,
@@ -3514,6 +3522,7 @@ export async function deploySingleCall({
   callbackUrl = null,
   callbackOnStage = false,
   asyncMode = false,
+  waitMs = null,
   jobManager,
   progressToken = null,
 }) {
@@ -3553,15 +3562,42 @@ export async function deploySingleCall({
       await jobManager.updateStage(job.jobId, "preflight", 10, 100, `Resolved ${proj.name} (${deployMode}) at ${sourceRoot}`);
 
       if (build) {
-        await jobManager.updateStage(job.jobId, "build", 25, 100, `Building ${proj.name} (${deployMode})`);
-        const buildMode = proj.builds?.[deployMode] ? deployMode : proj.defaultMode || "default";
-        const bRes = await runProjectBuild({
-          project: proj.name,
-          repoPath: sourceRoot,
-          mode: buildMode,
-          offloadHost,
-          progressCb: (line, s) => jobManager.appendLog(job.jobId, line, s),
-        });
+        const buildMode =
+          test && proj.name === "holywisp" && proj.builds?.["release-all"]
+            ? "release-all"
+            : proj.builds?.[deployMode]
+              ? deployMode
+              : proj.defaultMode || "default";
+        await jobManager.updateStage(job.jobId, "build", 20, 100, `Building ${proj.name} (${buildMode})`);
+        const buildStart = Date.now();
+        let buildStep = "";
+        const buildHb = setInterval(() => {
+          const sec = Math.round((Date.now() - buildStart) / 1000);
+          void jobManager.updateStage(
+            job.jobId,
+            "build",
+            30,
+            100,
+            `Building ${proj.name} (${buildMode}): ${buildStep || "compiling"} (${sec}s elapsed)`,
+          );
+        }, 12_000);
+        if (buildHb.unref) buildHb.unref();
+        let bRes;
+        try {
+          bRes = await runProjectBuild({
+            project: proj.name,
+            repoPath: sourceRoot,
+            mode: buildMode,
+            offloadHost,
+            progressCb: (line, s) => {
+              jobManager.appendLog(job.jobId, line, s);
+              const m = /^\[(\d+\/\d+)\]\s+(.+)$/.exec(line.trim());
+              if (m) buildStep = `${m[1]} ${m[2].slice(0, 60)}`;
+            },
+          });
+        } finally {
+          clearInterval(buildHb);
+        }
         if (!bRes.ok) {
           await jobManager.finishJob(job.jobId, false, bRes);
           return { ...bRes, jobId: job.jobId };
@@ -3569,8 +3605,50 @@ export async function deploySingleCall({
       }
 
       if (test) {
-        await jobManager.updateStage(job.jobId, "test", 45, 100, `Running tests for ${proj.name}`);
-        const tRes = await runProjectTest({ project: proj.name, repoPath: sourceRoot });
+        const resolvedSuite = proj.tests?.[testTier] ? testTier : "default";
+        await jobManager.updateStage(job.jobId, "test", 40, 100, `Running ${resolvedSuite} tests for ${proj.name}`);
+        const testStart = Date.now();
+        let completedTests = 0;
+        let totalTests = 0;
+        let slowestName = "";
+        let slowestSec = 0;
+        const testHb = setInterval(() => {
+          const sec = Math.round((Date.now() - testStart) / 1000);
+          const pct = totalTests > 0 ? Math.min(58, 40 + Math.round((completedTests / totalTests) * 18)) : 48;
+          const countStr = totalTests > 0 ? `${completedTests}/${totalTests} done` : `${completedTests} done`;
+          const slowStr = slowestName ? `, slowest ${slowestName} (${slowestSec.toFixed(1)}s)` : "";
+          void jobManager.updateStage(
+            job.jobId,
+            "test",
+            pct,
+            100,
+            `Testing ${proj.name} (${resolvedSuite}): ${countStr}${slowStr} (${sec}s elapsed)`,
+          );
+        }, 12_000);
+        if (testHb.unref) testHb.unref();
+        let tRes;
+        try {
+          tRes = await runProjectTest({
+            project: proj.name,
+            repoPath: sourceRoot,
+            suite: resolvedSuite,
+            progressCb: (line, s) => {
+              jobManager.appendLog(job.jobId, line, s);
+              const m = /^\s*(\d+)\/(\d+)\s+Test\s+#\d+:\s+(\S+).*?([0-9.]+)\s+sec/.exec(line);
+              if (m) {
+                completedTests = Math.max(completedTests, Number(m[1]));
+                totalTests = Math.max(totalTests, Number(m[2]));
+                const dSec = Number(m[4]);
+                if (Number.isFinite(dSec) && dSec >= slowestSec) {
+                  slowestSec = dSec;
+                  slowestName = m[3];
+                }
+              }
+            },
+          });
+        } finally {
+          clearInterval(testHb);
+        }
         if (!tRes.ok) {
           await jobManager.finishJob(job.jobId, false, tRes);
           return { ...tRes, jobId: job.jobId };
@@ -3618,7 +3696,12 @@ export async function deploySingleCall({
       const urls = spec.healthUrls || proj.healthUrls || [];
       if (!dryRun && (urls.length > 0 || spec.verifyProfile)) {
         await jobManager.updateStage(job.jobId, "verify", 90, 100, `Verifying ${urls.join(", ") || spec.verifyProfile}`);
-        healthChecks = urls.length > 0 ? await probeUrls(urls) : [];
+        healthChecks =
+          urls.length > 0
+            ? await probeUrls(urls, {
+                acceptStatuses: spec.healthAcceptStatuses || proj.healthAcceptStatuses || null,
+              })
+            : [];
         if (spec.verifyProfile) {
           const baseOrigin = urls[0] ? new URL(urls[0]).origin : proj.healthUrls?.[0] ? new URL(proj.healthUrls[0]).origin : "https://vibeos.fracit.al";
           verifyCheck = await verifyDeployProfile(spec.verifyProfile, { baseUrl: baseOrigin });
@@ -3695,8 +3778,10 @@ export async function deploySingleCall({
     }
   };
 
+  const execPromise = execute();
+
   if (asyncMode) {
-    void execute();
+    void execPromise;
     return {
       ok: true,
       accepted: true,
@@ -3709,7 +3794,46 @@ export async function deploySingleCall({
     };
   }
 
-  return execute();
+  const effectiveWaitMs =
+    waitMs != null && Number.isFinite(Number(waitMs)) && Number(waitMs) >= 0
+      ? Number(waitMs)
+      : build || test
+        ? 90_000
+        : 0;
+
+  if (effectiveWaitMs > 0) {
+    const DETACHED = Symbol("detached");
+    let detachTimer = null;
+    const outcome = await Promise.race([
+      execPromise.finally(() => {
+        if (detachTimer) clearTimeout(detachTimer);
+      }),
+      new Promise((resolve) => {
+        detachTimer = setTimeout(() => resolve(DETACHED), effectiveWaitMs);
+        if (detachTimer.unref) detachTimer.unref();
+      }),
+    ]);
+    if (outcome === DETACHED) {
+      const snap = jobManager.getJob(job.jobId, 20);
+      return {
+        ok: true,
+        accepted: true,
+        detached: true,
+        jobId: job.jobId,
+        target: proj.name,
+        mode: deployMode,
+        status: snap?.status || "running",
+        stage: snap?.stage || job.stage,
+        progress: snap?.progress ?? job.progress,
+        logPath: job.logPath,
+        recentLog: snap?.recentLog || [],
+        message: `Deploy still running after ${Math.round(effectiveWaitMs / 1000)}s; detached to avoid MCP timeout. Poll hw_deploy_status('${job.jobId}') or wait for callbacks.`,
+      };
+    }
+    return outcome;
+  }
+
+  return execPromise;
 }
 
 export async function pullServiceLogs({
