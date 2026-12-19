@@ -41,11 +41,11 @@
 #define WB_M10_STEP_MS         2000LL   // 2 seconds
 #define WB_H24_STEP_MS         300000LL // 5 minutes
 #define WB_D7_STEP_MS          3600000LL
-#define WB_H24_ACCUM_TICKS     150u    // 150 x 2s = 5 min
-#define WB_D7_ACCUM_BUCKETS    12u     // 12 x 5m = 1 hour
-#define WB_HISTORY_EVERY       15u     // 15 x 2s = 30s
-#define WB_SNAPSHOT_EVERY      30u     // 30 x 2s = 60s
-#define WB_REDIS_STALE_MS      10000LL // 10s staleness threshold for /live
+#define WB_H24_ACCUM_TICKS     150u           // 150 x 2s = 5 min
+#define WB_D7_ACCUM_BUCKETS    12u            // 12 x 5m = 1 hour
+#define WB_HISTORY_EVERY       15u            // 15 x 2s = 30s
+#define WB_SNAPSHOT_EVERY      30u            // 30 x 2s = 60s
+#define WB_REDIS_STALE_MS      10000LL        // 10s staleness threshold for /live
 #define WB_MAX_PLAUSIBLE_BPS   25000000000ULL // 25 Gbps ceiling filters counter-baseline spikes
 #define WB_SNAP_MAGIC          0x57424832U
 #define WB_SNAP_VERSION        2U
