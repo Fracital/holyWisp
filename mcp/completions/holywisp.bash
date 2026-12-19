@@ -43,7 +43,8 @@ _holywisp_complete() {
     fi
   fi
 
-  local top_cmds="list stats graph audit anomalies libs test update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
+  local top_cmds="list stats graph filter audit anomalies libs test update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
+  local filter_vendors="all goguardian lightspeed securly contentkeeper linewize cisco iboss fortiguard lanschool palo blocksi blocksiai aristotlek12 senso gaggle dnsfilter symantec smoothwall sophos deledao drewcotech-horizon zscaler"
   local server_flags="-c --config -t --check-config -T -s -V --version -h --help --host --port --workers --nginx-config --site-config --site-dir --allow-tcp --allow-udp --allow-direct-ip --allow-private --allow-loopback --allow-host --block-host --allow-port --block-port --enable-v2 --enable-twisp --policy-file --flood-protection --reputation --proxy --proxy-udp --webtransport-cert-dir --webtransport-path --vlan --transparent-domain --transparent-backend"
   local test_suites="default fast so full quick core edge apps web mcp all config-edge config-infra edge-smoke libs-health anomalies"
   local test_targets="quick core edge apps web mcp all config-edge config-infra edge-smoke libs-health anomalies holywisp powermouse vibeos fracital cloaks-fracital kewl holt fg wispbaby abstractv2"
@@ -85,7 +86,15 @@ _holywisp_complete() {
         return 0
       fi
       ;;
-    --action|--user|--since|--url|--local|--watch|--window|--width|--height|--lines|--days|--filter|--repo|--branch|--parallel|--concurrency|--port|-p|--name|--email|--origin|--uses|--ttl-hours|--host|--workers|--allow-host|--block-host|--allow-port|--block-port|--proxy|--webtransport-path|--transparent-domain|--transparent-backend)
+    --vendor)
+      COMPREPLY=($(compgen -W "$filter_vendors" -- "$cur"))
+      return 0
+      ;;
+    --format)
+      COMPREPLY=($(compgen -W "json discord" -- "$cur"))
+      return 0
+      ;;
+    --action|--user|--since|--url|--urls|--local|--watch|--window|--width|--height|--lines|--days|--filter|--repo|--branch|--parallel|--concurrency|--port|-p|--name|--email|--origin|--uses|--ttl-hours|--host|--workers|--allow-host|--block-host|--allow-port|--block-port|--proxy|--webtransport-path|--transparent-domain|--transparent-backend|--page|--page-size|--api-base)
       return 0
       ;;
   esac
@@ -102,6 +111,14 @@ _holywisp_complete() {
       ;;
     graph)
       COMPREPLY=($(compgen -W "all traffic domains system --window --url --watch --width --height --color --no-color --json" -- "$cur"))
+      return 0
+      ;;
+    filter)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "check bulkcheck vendors extensions" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "--vendor --url --urls --page --page-size --nocache --expanded --no-ms --format --api-base --width --color --no-color --json" -- "$cur"))
+      fi
       return 0
       ;;
     audit)

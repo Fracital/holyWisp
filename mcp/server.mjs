@@ -38,6 +38,14 @@ import {
   serviceDelete,
   siteToggle,
 } from "./lib/edge.mjs";
+import {
+  bulkCheckFilterUrls,
+  checkFilterUrl,
+  fetchFilterVendors,
+  renderFilterBulkCheck,
+  renderFilterCheck,
+  renderFilterVendors,
+} from "./lib/filter.mjs";
 import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
 import { JobManager } from "./lib/jobs.mjs";
 import {
@@ -118,6 +126,47 @@ export const HOLYWISP_TOOLS = [
         height: { type: "integer", description: "Optional chart height in rows (default 32)." },
       },
     },
+  },
+  {
+    name: "hw_filter_check",
+    description:
+      "Check a URL against one or all 22 web filter vendors via Holt's public REST API (https://fracit.al/_holt/api/filter/check). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Domain or URL to check (e.g. example.org)." },
+        vendor: { type: "string", description: "Vendor slug or 'all' (default 'all')." },
+        nocache: { type: "boolean", description: "Bypass L1/L2 caches (default false)." },
+        showms: { type: "boolean", description: "Include elapsedMs per vendor (default true)." },
+        expanded: { type: "boolean", description: "Include source and roleWeight per vendor (default false)." },
+        format: { type: "string", description: "Output format: 'json' or 'discord' (default 'json')." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "hw_filter_bulkcheck",
+    description:
+      "Check multiple comma/newline-separated URLs against Holt's 22 web filter vendors with pagination (https://fracit.al/_holt/api/filter/bulkcheck). For full Discord API v10 and Holt admin control, use holt-mcp.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        urls: { type: "string", description: "Comma, space, or newline-separated URLs." },
+        page: { type: "integer", description: "1-based page number (default 1)." },
+        pageSize: { type: "integer", description: "URLs per page (default 5)." },
+        nocache: { type: "boolean", description: "Bypass L1/L2 caches (default false)." },
+        showms: { type: "boolean", description: "Include elapsedMs per vendor (default true)." },
+        expanded: { type: "boolean", description: "Include source and roleWeight per vendor (default false)." },
+        format: { type: "string", description: "Output format: 'json' or 'discord' (default 'json')." },
+      },
+      required: ["urls"],
+    },
+  },
+  {
+    name: "hw_filter_vendors",
+    description:
+      "List all 22 web filter vendors supported by Holt's public filter API (https://fracit.al/_holt/api/filter/vendors). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "hw_services_list",
@@ -828,6 +877,44 @@ export async function executeTool(name, args = {}, ctx = {}) {
         data: { ...res, formatted: rendered },
         content: [{ type: "text", text: res.ok ? `${rendered}\n\n${JSON.stringify({ ...res, traffic: { ...res.traffic, seriesMbps: undefined } }, null, 2)}` : JSON.stringify(res, null, 2) }],
       };
+    }
+    case "hw_filter_check": {
+      const res = await checkFilterUrl({
+        url: args.url,
+        vendor: args.vendor || "all",
+        nocache: Boolean(args.nocache),
+        showms: args.showms ?? true,
+        expanded: Boolean(args.expanded),
+        format: args.format || "json",
+      });
+      const text =
+        res.ok && (args.format || "json") === "json"
+          ? `${renderFilterCheck(res.data, { color: false, width: 110 })}\n\n${JSON.stringify(res.data, null, 2)}`
+          : JSON.stringify(res.ok ? res.data : res, null, 2);
+      return { data: res, content: [{ type: "text", text }] };
+    }
+    case "hw_filter_bulkcheck": {
+      const res = await bulkCheckFilterUrls({
+        urls: args.urls,
+        page: args.page ?? 1,
+        pageSize: args.pageSize ?? 5,
+        nocache: Boolean(args.nocache),
+        showms: args.showms ?? true,
+        expanded: Boolean(args.expanded),
+        format: args.format || "json",
+      });
+      const text =
+        res.ok && (args.format || "json") === "json"
+          ? `${renderFilterBulkCheck(res.data, { color: false, width: 110 })}\n\n${JSON.stringify(res.data, null, 2)}`
+          : JSON.stringify(res.ok ? res.data : res, null, 2);
+      return { data: res, content: [{ type: "text", text }] };
+    }
+    case "hw_filter_vendors": {
+      const res = await fetchFilterVendors();
+      const text = res.ok
+        ? `${renderFilterVendors(res.data, { color: false, width: 110 })}\n\n${JSON.stringify(res.data, null, 2)}`
+        : JSON.stringify(res, null, 2);
+      return { data: res, content: [{ type: "text", text }] };
     }
     case "hw_services_list":
       return { data: listAllServicesSummary() };

@@ -11,13 +11,14 @@ import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
 import { deploySingleCall, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
 import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
 import { createTheme, renderBrailleChart, renderResponsiveTable, renderSparkline, visibleWidth } from "../lib/tui.mjs";
 import { createRuntime, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
 
-test("MCP initialize and tools/list expose all 43 tools", async () => {
+test("MCP initialize and tools/list expose all 46 tools", async () => {
   const notifications = [];
   const runtime = createRuntime((method, params) => notifications.push({ method, params }));
 
@@ -25,13 +26,16 @@ test("MCP initialize and tools/list expose all 43 tools", async () => {
   assert.equal(init.result.serverInfo.name, "holywisp-mcp");
 
   const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
-  assert.equal(list.result.tools.length, 43);
-  assert.equal(HOLYWISP_TOOLS.length, 43);
+  assert.equal(list.result.tools.length, 46);
+  assert.equal(HOLYWISP_TOOLS.length, 46);
   const names = new Set(list.result.tools.map((t) => t.name));
   for (const required of [
     "hw_list",
     "hw_stats",
     "hw_graph",
+    "hw_filter_check",
+    "hw_filter_bulkcheck",
+    "hw_filter_vendors",
     "hw_rbac",
     "hw_service_control",
     "hw_service_add",
@@ -754,4 +758,44 @@ test("holt healthAcceptStatuses, holywisp fast tier, probeUrls, and waitMs auto-
   });
   assert.equal(detached.ok, true);
   assert.ok(detached.jobId);
+});
+
+test("filter renderers and 22 vendor slugs match Holt Filter API schema", () => {
+  assert.equal(FILTER_VENDOR_SLUGS.length, 22);
+  assert.ok(FILTER_VENDOR_SLUGS.includes("goguardian"));
+  assert.ok(FILTER_VENDOR_SLUGS.includes("drewcotech-horizon"));
+  assert.ok(FILTER_VENDOR_SLUGS.includes("zscaler"));
+
+  const sampleCheck = {
+    inputUrl: "example.org",
+    canonicalUrl: "https://example.org/",
+    host: "example.org",
+    cached: false,
+    blocked: 1,
+    total: 2,
+    roleScore: 97,
+    maxRoleScore: 585,
+    classification: "yellow",
+    results: [
+      { vendor: "goguardian", displayName: "GoGuardian", verdict: "allow", category: "Education", elapsedMs: 12, source: "probe", roleWeight: 189 },
+      { vendor: "securly", displayName: "Securly", verdict: "block", category: "Proxy", elapsedMs: 8, source: "cache", roleWeight: 97 },
+    ],
+  };
+  const checkOut = renderFilterCheck(sampleCheck, { width: 100, color: false });
+  assert.match(checkOut, /Holt Filter Check/);
+  assert.match(checkOut, /GoGuardian/);
+  assert.match(checkOut, /Securly/);
+  assert.match(checkOut, /1\/2 blocked/);
+
+  const bulkOut = renderFilterBulkCheck({ totalUrls: 1, page: 1, pageSize: 1, totalPages: 1, items: [sampleCheck] }, { width: 100, color: false });
+  assert.match(bulkOut, /Holt Bulk Filter Check/);
+
+  const vendorsOut = renderFilterVendors(
+    { count: 1, vendors: [{ slug: "securly", displayName: "Securly", roleWeight: 97, defaultEnabled: true, description: "Check against Securly" }] },
+    { width: 100, color: false },
+  );
+  assert.match(vendorsOut, /securly/);
+
+  const extOut = renderFilterExtensions({ count: 0, extensions: [] }, { width: 80, color: false });
+  assert.match(extOut, /0 loaded/);
 });

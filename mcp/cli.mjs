@@ -4,6 +4,7 @@
  *   holywisp list [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]
  *   holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]
  *   holywisp graph [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]
+ *   holywisp filter <check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] [--format json|discord] [--width N] [--color|--no-color] [--json]
  *   holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]
  *   holywisp anomalies [--since EXPR] [--persist] [--json]
  *   holywisp libs [--no-probe] [--json]
@@ -24,6 +25,17 @@ import { inspectLoadedLibsHealth, renderLibsHealthTable } from "./lib/backbone_o
 import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchWispStats, listBackboneServices, renderPm2Table, renderStatsDashboard } from "./lib/edge.mjs";
+import {
+  bulkCheckFilterUrls,
+  checkFilterUrl,
+  DEFAULT_FILTER_API_BASE,
+  fetchFilterExtensions,
+  fetchFilterVendors,
+  renderFilterBulkCheck,
+  renderFilterCheck,
+  renderFilterExtensions,
+  renderFilterVendors,
+} from "./lib/filter.mjs";
 import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
 import { createTheme, shouldUseColor } from "./lib/tui.mjs";
 import {
@@ -115,6 +127,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp list")} [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]`,
       `  ${theme.cyan("holywisp stats")} [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]`,
       `  ${theme.cyan("holywisp graph")} [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp filter")} <check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] [--format json|discord] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp audit")} [--lines N] [--action ACT] [--user USER] [--days N] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp anomalies")} [--since EXPR] [--persist] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp libs")} [--no-probe] [--width N] [--color|--no-color] [--json]`,
@@ -386,6 +399,74 @@ async function runGraph() {
   setInterval(() => {
     void printOnce();
   }, watchSec * 1000);
+}
+
+async function runFilterCmd() {
+  const op = (args[1] || "vendors").toLowerCase();
+  const json = hasFlag("--json");
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
+  const baseUrl = getOpt("--api-base", DEFAULT_FILTER_API_BASE);
+  const nocache = hasFlag("--nocache");
+  const expanded = hasFlag("--expanded");
+  const showms = !hasFlag("--no-ms");
+  const format = getOpt("--format", "json");
+
+  if (op === "vendors") {
+    const res = await fetchFilterVendors({ baseUrl });
+    if (json || !res.ok) {
+      process.stdout.write(`${JSON.stringify(res.ok ? res.data : res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${renderFilterVendors(res.data, { width, color })}\n`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (op === "extensions") {
+    const res = await fetchFilterExtensions({ baseUrl });
+    if (json || !res.ok) {
+      process.stdout.write(`${JSON.stringify(res.ok ? res.data : res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${renderFilterExtensions(res.data, { width, color })}\n`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (op === "check") {
+    const targetUrl = args[2] && !args[2].startsWith("-") ? args[2] : getOpt("--url", null);
+    if (!targetUrl) {
+      process.stderr.write("Usage: holywisp filter check <url> [--vendor SLUG|all] [--nocache] [--expanded] [--format json|discord] [--json]\n");
+      process.exit(1);
+    }
+    const vendor = getOpt("--vendor", "all");
+    const res = await checkFilterUrl({ url: targetUrl, vendor, nocache, showms, expanded, format, baseUrl });
+    if (json || format === "discord" || !res.ok) {
+      process.stdout.write(`${JSON.stringify(res.ok ? res.data : res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${renderFilterCheck(res.data, { width, color })}\n`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (op === "bulkcheck") {
+    const rawUrls = args[2] && !args[2].startsWith("-") ? args[2] : getOpt("--urls", null);
+    if (!rawUrls) {
+      process.stderr.write("Usage: holywisp filter bulkcheck <url1,url2,...> [--page N] [--page-size N] [--nocache] [--expanded] [--format json|discord] [--json]\n");
+      process.exit(1);
+    }
+    const page = Number.parseInt(getOpt("--page", "1"), 10) || 1;
+    const pageSize = Number.parseInt(getOpt("--page-size", "5"), 10) || 5;
+    const res = await bulkCheckFilterUrls({ urls: rawUrls, page, pageSize, nocache, showms, expanded, format, baseUrl });
+    if (json || format === "discord" || !res.ok) {
+      process.stdout.write(`${JSON.stringify(res.ok ? res.data : res, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${renderFilterBulkCheck(res.data, { width, color })}\n`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  process.stderr.write(`holywisp filter: unknown subcommand '${op}' (expected check, bulkcheck, vendors, or extensions)\n`);
+  process.exit(1);
 }
 
 async function runAudit() {
@@ -915,6 +996,8 @@ if (sub === "list") {
   void runStats();
 } else if (sub === "graph") {
   void runGraph();
+} else if (sub === "filter") {
+  void runFilterCmd();
 } else if (sub === "audit") {
   void runAudit();
 } else if (sub === "anomalies") {
