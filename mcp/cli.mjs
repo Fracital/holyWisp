@@ -132,6 +132,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.gray("HOLYWISP_NO_AUTO_UPDATE=1")}   disable background update check on CLI startup`,
       `  ${theme.gray("HOLYWISP_HOME=<dir>")}         standalone CLI home (default: ~/.holywisp)`,
       `  ${theme.gray("HOLYWISP_EDGE_HOST=<host>")}   SSH host for edge commands (default: edge)`,
+      `  ${theme.gray("HOLYWISP_SSH_KEY=<path>")}     SSH private key path for edge RBAC auth`,
       `  ${theme.gray("HOLYWISP_BIN=<path>")}         native holywisp binary for server/C flags`,
       `  ${theme.gray("NO_COLOR=1 / FORCE_COLOR=1")}  override automatic ANSI color detection`,
       "",
@@ -633,6 +634,7 @@ async function runAuth() {
   }
   const res = await autoDetectAuth({
     force: true,
+    verifyExplicit: true,
     host: getOpt("--host", null),
     identityFile: getOpt("-i", getOpt("--identity", null)),
   });

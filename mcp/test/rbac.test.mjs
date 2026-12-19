@@ -4,12 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  autoDetectAuth,
   buildRbacPayload,
   buildRbacSshArgs,
   clearAuthCache,
   discoverCandidatePrivateKeys,
+  expandHome,
   isNonRootSshUser,
   isRbacClientMode,
+  isRbacUserName,
+  parseSshConfigOutput,
   readAuthCache,
   writeAuthCache,
 } from "../lib/rbac.mjs";
@@ -107,4 +111,35 @@ test("buildRbacPayload wraps action, params, and client metadata", () => {
   assert.equal(payload.action, "site.upsert");
   assert.deepEqual(payload.params, { site: "achroma" });
   assert.equal(typeof payload.client.hostname, "string");
+});
+
+test("expandHome, isRbacUserName, parseSshConfigOutput, and nonRoot override work", async () => {
+  assert.equal(expandHome("~/keys/id_ed25519", "/home/alice"), "/home/alice/keys/id_ed25519");
+  assert.equal(expandHome("~", "/home/alice"), "/home/alice");
+  assert.equal(expandHome("/abs/key", "/home/alice"), "/abs/key");
+
+  assert.equal(isRbacUserName("holywisp"), true);
+  assert.equal(isRbacUserName("deploy-carbon"), true);
+  assert.equal(isRbacUserName("hw-tenant"), true);
+  assert.equal(isRbacUserName("root"), false);
+  assert.equal(isRbacUserName("carbon"), false);
+
+  const parsed = parseSshConfigOutput(
+    "user deploy-carbon\nhostname 172.16.5.10\nidentityfile ~/.ssh/carbon-achroma-ed25519\n",
+  );
+  assert.equal(parsed.user, "deploy-carbon");
+  assert.equal(parsed.hostname, "172.16.5.10");
+  assert.equal(parsed.identityFiles.length, 1);
+  assert.ok(parsed.identityFiles[0].endsWith(".ssh/carbon-achroma-ed25519"));
+
+  const aliasRbacArgs = buildRbacSshArgs({ host: "edge", nonRoot: true });
+  assert.equal(aliasRbacArgs.at(-2), "edge");
+  assert.equal(aliasRbacArgs.at(-1), "rbac-rpc");
+
+  const missingKey = await autoDetectAuth({
+    host: "deploy-carbon@172.16.5.10",
+    identityFile: "/nonexistent/holywisp-missing-key-test",
+  });
+  assert.equal(missingKey.ok, false);
+  assert.match(missingKey.error, /not found/i);
 });

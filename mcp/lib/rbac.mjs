@@ -54,6 +54,61 @@ export function clearAuthCache(cachePath = getAuthCachePath()) {
   } catch {}
 }
 
+export function expandHome(filePath, homeDir = os.homedir()) {
+  const raw = String(filePath || "").trim();
+  if (!raw) return raw;
+  if (raw === "~") return homeDir;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.join(homeDir, raw.slice(2));
+  }
+  return raw;
+}
+
+export function isRbacUserName(user) {
+  const name = String(user || "").trim();
+  if (!name) return false;
+  return name === "holywisp" || name.startsWith("deploy-") || name.startsWith("hw-");
+}
+
+export function parseSshConfigOutput(output) {
+  const info = { user: null, hostname: null, identityFiles: [] };
+  for (const line of String(output || "").split(/\r?\n/)) {
+    const sp = line.search(/\s/);
+    if (sp <= 0) continue;
+    const key = line.slice(0, sp).toLowerCase();
+    const val = line.slice(sp).trim();
+    if (!val) continue;
+    if (key === "user" && !info.user) info.user = val;
+    else if (key === "hostname" && !info.hostname) info.hostname = val;
+    else if (key === "identityfile") info.identityFiles.push(expandHome(val));
+  }
+  return info;
+}
+
+const sshConfigCache = new Map();
+
+export async function resolveSshConfig(host) {
+  const target = String(host || "").trim();
+  if (!target || target.includes("@")) return { user: null, hostname: null, identityFiles: [] };
+  if (sshConfigCache.has(target)) return sshConfigCache.get(target);
+  const res = await runCommand("ssh", ["-G", target], { timeoutMs: 2000 });
+  const parsed = res.ok
+    ? parseSshConfigOutput(res.stdout)
+    : { user: null, hostname: null, identityFiles: [] };
+  sshConfigCache.set(target, parsed);
+  return parsed;
+}
+
+export async function resolveEffectiveNonRoot(host) {
+  if (process.env.HOLYWISP_RBAC_USER && process.env.HOLYWISP_RBAC_USER.trim()) return true;
+  const target = String(host || "").trim();
+  if (!target) return false;
+  if (isNonRootSshUser(target)) return true;
+  if (target.includes("@")) return false;
+  const cfg = await resolveSshConfig(target);
+  return isRbacUserName(cfg.user);
+}
+
 export function isNonRootSshUser(host) {
   const target = String(host || "").trim();
   if (!target) return false;
@@ -61,7 +116,7 @@ export function isNonRootSshUser(host) {
   if (at > 0) {
     return target.slice(0, at).trim() !== "root";
   }
-  return /^(holywisp|deploy-|hw-)$/.test(target) || /^(deploy-|hw-)/.test(target);
+  return isRbacUserName(target);
 }
 
 export function resolveRbacHost(host = null) {
@@ -104,7 +159,7 @@ export function discoverCandidatePrivateKeys({
   const seen = new Set();
   const addFile = (p) => {
     if (!p) return;
-    const resolved = path.resolve(String(p));
+    const resolved = path.resolve(expandHome(p, homeDir));
     if (seen.has(resolved) || resolved.endsWith(".pub")) return;
     if (isPrivateKeyFile(resolved)) {
       seen.add(resolved);
@@ -146,19 +201,23 @@ export function buildRbacSshArgs({
   host = null,
   identityFile = null,
   command = "rbac-rpc",
+  nonRoot = undefined,
 } = {}) {
   const targetHost = resolveRbacHost(host);
-  const keyPath = identityFile || process.env.HOLYWISP_SSH_KEY || null;
+  const rawKey = identityFile || process.env.HOLYWISP_SSH_KEY || null;
+  const keyPath = rawKey ? expandHome(rawKey) : null;
   const args = [...SSH_OPTS];
   if (keyPath) {
     args.push("-i", String(keyPath), "-o", "IdentitiesOnly=yes");
   }
-  const nonRoot =
-    Boolean(process.env.HOLYWISP_RBAC_USER) || isNonRootSshUser(targetHost);
+  const useNonRoot =
+    typeof nonRoot === "boolean"
+      ? nonRoot
+      : Boolean(process.env.HOLYWISP_RBAC_USER) || isNonRootSshUser(targetHost);
 
   args.push(targetHost);
   if (command === "rbac-rpc") {
-    if (nonRoot) {
+    if (useNonRoot) {
       args.push("rbac-rpc");
     } else {
       args.push("/usr/local/sbin/holywisp-rbac-exec --principal root");
@@ -180,39 +239,102 @@ export function buildRbacPayload(action, params = {}) {
   };
 }
 
-async function probeTarget({ host, identityFile = null }) {
+async function probeTarget({ host, identityFile = null, nonRoot = undefined }) {
   const payload = `${JSON.stringify(buildRbacPayload("whoami", {}))}\n`;
-  const sshArgs = buildRbacSshArgs({ host, identityFile, command: "rbac-rpc" });
+  const sshArgs = buildRbacSshArgs({ host, identityFile, command: "rbac-rpc", nonRoot });
   const res = await runCommand("ssh", sshArgs, { timeoutMs: 4000, input: payload });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    return {
+      ok: false,
+      exitCode: res.exitCode,
+      stderr: String(res.stderr || "").trim(),
+      stdout: String(res.stdout || "").trim(),
+    };
+  }
   try {
     const parsed = JSON.parse(String(res.stdout || "").trim());
     if (parsed?.ok && parsed?.principal?.principal) {
-      return parsed;
+      return { ok: true, data: parsed };
     }
   } catch {}
-  return null;
+  return {
+    ok: false,
+    exitCode: res.exitCode,
+    stderr: String(res.stderr || "").trim(),
+    stdout: String(res.stdout || "").trim(),
+  };
 }
 
 export async function autoDetectAuth({
   force = false,
   host = null,
   identityFile = null,
+  verifyExplicit = false,
 } = {}) {
   const explicitHost = host || process.env.HOLYWISP_EDGE_HOST || null;
-  const explicitKey = identityFile || process.env.HOLYWISP_SSH_KEY || null;
-
-  if (explicitHost) {
-    return {
-      ok: true,
-      host: String(explicitHost).trim(),
-      identityFile: explicitKey,
-      mode: isNonRootSshUser(explicitHost) ? "rbac" : "root",
-      source: "explicit",
-    };
+  const rawExplicitKey = identityFile || process.env.HOLYWISP_SSH_KEY || null;
+  let explicitKey = null;
+  if (rawExplicitKey) {
+    explicitKey = path.resolve(expandHome(rawExplicitKey));
+    if (!fs.existsSync(explicitKey)) {
+      return {
+        ok: false,
+        error: `SSH private key not found: ${explicitKey}`,
+      };
+    }
   }
 
   const cachePath = getAuthCachePath();
+
+  if (explicitHost) {
+    const trimmedHost = String(explicitHost).trim();
+    const nonRoot = await resolveEffectiveNonRoot(trimmedHost);
+    if (!verifyExplicit) {
+      return {
+        ok: true,
+        host: trimmedHost,
+        identityFile: explicitKey,
+        mode: nonRoot ? "rbac" : "root",
+        nonRoot,
+        source: "explicit",
+      };
+    }
+    const explicitProbes = [];
+    if (explicitKey) {
+      explicitProbes.push({ host: trimmedHost, identityFile: explicitKey, nonRoot });
+    } else {
+      explicitProbes.push({ host: trimmedHost, identityFile: null, nonRoot });
+      for (const keyPath of discoverCandidatePrivateKeys()) {
+        explicitProbes.push({ host: trimmedHost, identityFile: keyPath, nonRoot });
+      }
+    }
+    let lastErr = "";
+    for (const cand of explicitProbes) {
+      const probe = await probeTarget(cand);
+      if (probe.ok) {
+        const resp = probe.data;
+        const profile = {
+          host: cand.host,
+          identityFile: cand.identityFile || null,
+          mode: resp.principal.role === "admin" ? "root" : "rbac",
+          nonRoot: cand.nonRoot,
+          principal: resp.principal.principal,
+          role: resp.principal.role,
+          ownedSites: resp.principal.ownedSites || [],
+          detectedAt: new Date().toISOString(),
+        };
+        writeAuthCache(profile, cachePath);
+        return { ok: true, ...profile, whoami: resp.principal, source: "probed" };
+      }
+      lastErr = probe.stderr || probe.stdout || lastErr;
+    }
+    return {
+      ok: false,
+      host: trimmedHost,
+      error: lastErr || `SSH authentication failed for ${trimmedHost}.`,
+    };
+  }
+
   if (!force && !explicitKey) {
     const cached = readAuthCache(cachePath);
     if (cached) {
@@ -221,28 +343,48 @@ export async function autoDetectAuth({
   }
 
   const probes = [];
+  const seenProbe = new Set();
+  const addProbe = (p) => {
+    const key = `${p.host}\0${p.identityFile || ""}\0${p.nonRoot ? "1" : "0"}`;
+    if (seenProbe.has(key)) return;
+    seenProbe.add(key);
+    probes.push(p);
+  };
+
   if (explicitKey) {
-    probes.push({ host: "holywisp@172.16.5.10", identityFile: explicitKey });
-    probes.push({ host: "root@172.16.5.10", identityFile: explicitKey });
-  } else {
-    probes.push({ host: EDGE_HOST, identityFile: null });
-    if (EDGE_HOST !== "root@172.16.5.10") {
-      probes.push({ host: "root@172.16.5.10", identityFile: null });
+    addProbe({ host: "holywisp@172.16.5.10", identityFile: explicitKey, nonRoot: true });
+    addProbe({ host: "root@172.16.5.10", identityFile: explicitKey, nonRoot: false });
+    if (EDGE_HOST !== "holywisp@172.16.5.10" && EDGE_HOST !== "root@172.16.5.10") {
+      const edgeNonRoot = await resolveEffectiveNonRoot(EDGE_HOST);
+      addProbe({ host: EDGE_HOST, identityFile: explicitKey, nonRoot: edgeNonRoot });
     }
-    probes.push({ host: "holywisp@172.16.5.10", identityFile: null });
+  } else {
+    const edgeNonRoot = await resolveEffectiveNonRoot(EDGE_HOST);
+    addProbe({ host: EDGE_HOST, identityFile: null, nonRoot: edgeNonRoot });
+    if (EDGE_HOST !== "root@172.16.5.10") {
+      addProbe({ host: "root@172.16.5.10", identityFile: null, nonRoot: false });
+    }
+    addProbe({ host: "holywisp@172.16.5.10", identityFile: null, nonRoot: true });
     for (const keyPath of discoverCandidatePrivateKeys()) {
-      probes.push({ host: "holywisp@172.16.5.10", identityFile: keyPath });
-      probes.push({ host: "root@172.16.5.10", identityFile: keyPath });
+      addProbe({ host: "holywisp@172.16.5.10", identityFile: keyPath, nonRoot: true });
+      addProbe({ host: "root@172.16.5.10", identityFile: keyPath, nonRoot: false });
     }
   }
 
+  let sawPermissionDenied = false;
+  let sawUnreachable = false;
+  const triedKeys = new Set();
+
   for (const cand of probes) {
-    const resp = await probeTarget(cand);
-    if (resp) {
+    if (cand.identityFile) triedKeys.add(cand.identityFile);
+    const probe = await probeTarget(cand);
+    if (probe.ok) {
+      const resp = probe.data;
       const profile = {
         host: cand.host,
         identityFile: cand.identityFile || null,
         mode: resp.principal.role === "admin" ? "root" : "rbac",
+        nonRoot: cand.nonRoot,
         principal: resp.principal.principal,
         role: resp.principal.role,
         ownedSites: resp.principal.ownedSites || [],
@@ -251,8 +393,26 @@ export async function autoDetectAuth({
       writeAuthCache(profile, cachePath);
       return { ok: true, ...profile, whoami: resp.principal, source: "probed" };
     }
+    const errText = `${probe.stderr} ${probe.stdout}`;
+    if (/permission denied/i.test(errText)) sawPermissionDenied = true;
+    if (/timed out|no route|unreachable|connection refused|could not resolve/i.test(errText)) {
+      sawUnreachable = true;
+    }
   }
 
+  if (sawPermissionDenied) {
+    return {
+      ok: false,
+      error: `Edge (172.16.5.10) is reachable, but SSH authentication failed (tried ${triedKeys.size} key file(s)). Confirm your key is registered in /etc/holywisp/rbac.json or pass -i <key_path>.`,
+    };
+  }
+  if (sawUnreachable) {
+    return {
+      ok: false,
+      error:
+        "Could not reach edge (172.16.5.10:22). Connect WireGuard and verify access to 172.16.5.10.",
+    };
+  }
   return {
     ok: false,
     error:
@@ -273,10 +433,15 @@ export async function rbacCall(action, params = {}, opts = {}) {
   }
 
   const execOnce = async (targetAuth) => {
+    const nonRoot =
+      typeof targetAuth.nonRoot === "boolean"
+        ? targetAuth.nonRoot
+        : await resolveEffectiveNonRoot(targetAuth.host);
     const sshArgs = buildRbacSshArgs({
       host: targetAuth.host,
       identityFile: targetAuth.identityFile,
       command: "rbac-rpc",
+      nonRoot,
     });
     return runCommand("ssh", sshArgs, {
       timeoutMs: opts.timeoutMs || 25_000,
@@ -557,10 +722,13 @@ export async function rbacDeployStatic({ site, dir, host = null, identityFile = 
     return { ok: false, site: clean, error: auth.error };
   }
 
+  const nonRoot =
+    typeof auth.nonRoot === "boolean" ? auth.nonRoot : await resolveEffectiveNonRoot(auth.host);
   const sshArgs = buildRbacSshArgs({
     host: auth.host,
     identityFile: auth.identityFile,
     command: `deploy-tarball ${clean}`,
+    nonRoot,
   });
 
   return new Promise((resolve) => {
