@@ -44,7 +44,7 @@ _holywisp_complete() {
   fi
 
   local top_cmds="list stats graph links urls filter audit anomalies libs test auth whoami site domain deploy-static rbac backup backups update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
-  local int_services="holywisp wispbaby fracital stomp vibeos holyunb abstract vault kewl krunk kru pages fg snooty systemya achroma splash blockshooter divide dev"
+  local int_services="holywisp wispbaby fracital stomp powermouse vibeos holyunb abstract vault kewl krunk kru pages fg flyinggorilla pop poppytroppy snooty snootyrecords systemya achroma splash blockshooter mcpanel mc mcnode mail2 coordinator matchmaker play dl krunker-party divide dev"
   local filter_vendors="all goguardian lightspeed securly contentkeeper linewize cisco iboss fortiguard lanschool palo blocksi blocksiai aristotlek12 senso gaggle dnsfilter symantec smoothwall sophos deledao drewcotech-horizon zscaler"
   local server_flags="-c --config -t --check-config -T -s -V --version -h --help --host --port --workers --nginx-config --site-config --site-dir --allow-tcp --allow-udp --allow-direct-ip --allow-private --allow-loopback --allow-host --block-host --allow-port --block-port --enable-v2 --enable-twisp --policy-file --flood-protection --reputation --proxy --proxy-udp --webtransport-cert-dir --webtransport-path --vlan --transparent-domain --transparent-backend"
   local test_suites="default fast so full quick core edge apps web mcp all config-edge config-infra edge-smoke libs-health anomalies"

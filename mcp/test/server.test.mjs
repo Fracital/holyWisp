@@ -1043,4 +1043,30 @@ test("parseSiteLinksFromConfigs and renderSiteLinksTable pair internal and publi
   assert.match(rendered, /\[PRIVATE\]/);
   assert.match(rendered, /\[PUBLIC\]/);
   assert.match(rendered, /https:\/\/fracit\.al\//);
+
+  const fgLinks = parseSiteLinksFromConfigs([
+    {
+      file: "int.eli.gift.conf",
+      content: [
+        "server {",
+        "    listen 443;",
+        "    server_name fg.int.eli.gift flyinggorilla.int.eli.gift;",
+        "    # public-url: https://pages.eli.gift/fg/",
+        "    deny all;",
+        "    location / {",
+        "        proxy_pass https://127.0.0.1:443;",
+        "        proxy_ssl_name fg.fracit.al;",
+        "    }",
+        "}",
+      ].join("\n"),
+    },
+  ]);
+  assert.equal(fgLinks[0].publicUrl, "https://pages.eli.gift/fg/");
+  const missingDnsOut = renderSiteLinksTable(fgLinks, {
+    width: 110,
+    color: false,
+    wildcardDns: { ok: false, ips: [], expected: "91.199.82.174" },
+  });
+  assert.match(missingDnsOut, /\[MISSING\]/);
+  assert.match(missingDnsOut, /'\*\.int' A 91\.199\.82\.174/);
 });

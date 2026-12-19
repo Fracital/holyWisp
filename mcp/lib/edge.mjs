@@ -3,6 +3,7 @@
  * service logs, pm2-style backbone listing, and wisp.baby stats dashboard.
  */
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -4447,6 +4448,7 @@ export function parseSiteLinksFromConfigs(confEntries = []) {
       const proxyMatch = /^\s*proxy_pass\s+([^;\s]+)\s*;/m.exec(body);
       const sslNameMatch = /^\s*proxy_ssl_name\s+([^;\s]+)\s*;/m.exec(body);
       const hostHdrMatch = /^\s*proxy_set_header\s+Host\s+([^;\s]+)\s*;/m.exec(body);
+      const publicUrlOverride = /^\s*#\s*public-url:\s*(https?:\/\/\S+)/m.exec(body)?.[1] || null;
       const proxyTarget = proxyMatch ? proxyMatch[1] : null;
       const proxiedHost = sslNameMatch?.[1] || (hostHdrMatch?.[1] && hostHdrMatch[1] !== "$host" ? hostHdrMatch[1] : null);
 
@@ -4458,7 +4460,7 @@ export function parseSiteLinksFromConfigs(confEntries = []) {
         const sub = isRootInt ? "* (catch-all)" : host.slice(0, -(INT_WILDCARD_DOMAIN.length + 1));
         const internalUrl = `https://${host}/`;
         const isLoopbackProxy = proxyTarget && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/.test(proxyTarget);
-        const publicUrl = isLoopbackProxy && proxiedHost ? `https://${proxiedHost}/` : null;
+        const publicUrl = publicUrlOverride || (isLoopbackProxy && proxiedHost ? `https://${proxiedHost}/` : null);
         byInternal.set(isRootInt ? "*" : sub, {
           name: sub,
           internalUrl: isRootInt ? `https://*.${INT_WILDCARD_DOMAIN}/` : internalUrl,
@@ -4471,18 +4473,27 @@ export function parseSiteLinksFromConfigs(confEntries = []) {
         byInternal.set("*", {
           name: "* (catch-all)",
           internalUrl: `https://*.${INT_WILDCARD_DOMAIN}/`,
-          publicUrl: null,
+          publicUrl: publicUrlOverride,
           visibility: isPrivate ? "private" : "public",
           target: proxyTarget || "-",
           siteFile: file,
         });
       } else {
         const primary = names.find((n) => !n.startsWith("*.")) || names[0];
-        if (primary.startsWith("*.")) continue;
+        if (
+          primary.startsWith("*.") ||
+          primary.startsWith("www.") ||
+          primary.startsWith("discord.") ||
+          primary.endsWith(".internal") ||
+          primary === "krunker.zip" ||
+          primary === "fg.fracit.al"
+        ) {
+          continue;
+        }
         publicOnly.push({
           name: file.replace(/\.conf$/, ""),
           internalUrl: null,
-          publicUrl: `https://${primary}/`,
+          publicUrl: publicUrlOverride || `https://${primary}/`,
           visibility: isPrivate ? "private" : "public",
           target: proxyTarget || "edge",
           siteFile: file,
@@ -4518,6 +4529,20 @@ export function renderSiteLinksTable(links = [], opts = {}) {
     `Wildcard: ${theme.cyan(`*.${INT_WILDCARD_DOMAIN}`)} -> ${theme.white(INT_WILDCARD_PUBLIC_IP)} ${theme.gray("(DNS-only / grey cloud)")}`,
     `Totals:   ${theme.white(rows.length)} links (${theme.yellow(`${privCount} private`)}, ${theme.green(`${pubCount} public`)}) ${theme.gray("| private = wgop/divide only, blocked from Wisp")}`,
   ];
+  if (opts.wildcardDns) {
+    const wd = opts.wildcardDns;
+    if (wd.ok && Array.isArray(wd.ips) && wd.ips.includes(INT_WILDCARD_PUBLIC_IP)) {
+      headerLines.push(`DNS:      ${theme.badge("OK", "ok")} ${theme.green(`*.${INT_WILDCARD_DOMAIN} -> ${wd.ips.join(", ")}`)}`);
+    } else if (wd.ok && Array.isArray(wd.ips) && wd.ips.length > 0) {
+      headerLines.push(
+        `DNS:      ${theme.badge("WARN", "warn")} ${theme.yellow(`*.${INT_WILDCARD_DOMAIN} resolved to ${wd.ips.join(", ")} (expected ${INT_WILDCARD_PUBLIC_IP})`)}`,
+      );
+    } else {
+      headerLines.push(
+        `DNS:      ${theme.badge("MISSING", "warn")} ${theme.yellow(`add '*.int' A ${INT_WILDCARD_PUBLIC_IP} (DNS-only) in Cloudflare (eli.gift)`)}`,
+      );
+    }
+  }
   const header = renderBox({
     title: "holyWisp Edge Links",
     subtitle: `*.${INT_WILDCARD_DOMAIN}`,
@@ -4591,7 +4616,18 @@ export async function fetchEdgeSiteLinks({ width = null, color = null, filter = 
     "        pass",
     "print(json.dumps(items))",
   ].join("\n");
-  const sshRes = await sshRun(EDGE_HOST, `python3 -c ${shQuote(py)}`, 10_000);
+  const [sshRes, wildcardDns] = await Promise.all([
+    sshRun(EDGE_HOST, `python3 -c ${shQuote(py)}`, 10_000),
+    Promise.race([
+      dns
+        .resolve4(`probe.${INT_WILDCARD_DOMAIN}`)
+        .then((ips) => ({ ok: ips.length > 0, ips, expected: INT_WILDCARD_PUBLIC_IP }))
+        .catch((err) => ({ ok: false, ips: [], expected: INT_WILDCARD_PUBLIC_IP, error: err?.code || String(err) })),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ ok: false, ips: [], expected: INT_WILDCARD_PUBLIC_IP, error: "TIMEOUT" }), 1500).unref(),
+      ),
+    ]),
+  ]);
   if (!sshRes.ok) {
     return {
       ok: false,
@@ -4622,9 +4658,10 @@ export async function fetchEdgeSiteLinks({ width = null, color = null, filter = 
     ok: true,
     wildcardDomain: INT_WILDCARD_DOMAIN,
     wildcardIp: INT_WILDCARD_PUBLIC_IP,
+    wildcardDns,
     count: links.length,
     links,
-    formatted: renderSiteLinksTable(links, { width, color }),
+    formatted: renderSiteLinksTable(links, { width, color, wildcardDns }),
   };
 }
 
