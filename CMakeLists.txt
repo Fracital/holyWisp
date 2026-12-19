@@ -245,6 +245,7 @@ add_library(holywisp-server STATIC
   src/server/egress.c
   src/server/proxy.c
   src/server/server.c
+  src/server/holt_guard.c
   src/server/site.c
   src/server/stats.c
   src/server/stream.c
@@ -360,6 +361,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_config)
   if(NOT WIN32)
     hw_test(test_site)
+    hw_test(test_holt_guard)
     hw_test(test_nextjs_hmr)
     hw_test(test_js_host)
     hw_test(test_stomp_edge)

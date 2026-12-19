@@ -49,6 +49,7 @@
 #include "knet_bridge.h"
 #include "nextjs.h"
 #include "redis_cert.h"
+#include "holt_guard.h"
 #include "site.h"
 
 #include <ctype.h>
@@ -1187,6 +1188,31 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 		s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
 		session_touch(s);
 		return 404;
+	}
+	if (s->ww->w->sites && req->authority && req->path) {
+		const hw_site *wsite = hw_site_match_host(s->ww->w->sites, req->authority);
+		if (wsite && wsite->holt_wisp_ticket) {
+			const char *hg_secret = hw_holt_resolve_secret(wsite->holt_guard_secret);
+			if (hg_secret) {
+				char ticket[300];
+				hw_holt_ticket_result tres;
+				if (!hw_holt_extract_wisp_ticket(req->path, ticket, sizeof(ticket))) {
+					s->refused = 1;
+					s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
+					session_touch(s);
+					return 403;
+				}
+				/* hw_wt_request does not carry User-Agent; pass NULL to skip UA binding on WT CONNECT. */
+				hw_holt_verify_wisp_ticket(ticket, hg_secret, NULL, s->ip, wsite->holt_wisp_check_ip, 0, &tres);
+				if (!tres.ok) {
+					HW_DEBUG("wt", "%s: holt wisp ticket rejected: %s", s->ip, tres.reason);
+					s->refused = 1;
+					s->refuse_at = hw_now_ms() + WT_REFUSE_MS;
+					session_touch(s);
+					return 403;
+				}
+			}
+		}
 	}
 	socklen_t pl = 0;
 	const struct sockaddr *peer = hw_quic_peer(s->q, &pl);

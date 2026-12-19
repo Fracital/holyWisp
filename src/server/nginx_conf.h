@@ -271,6 +271,11 @@ typedef struct hw_nginx_server {
 	hw_site_cidr ip_allows[HW_SITE_MAX_IP_ALLOWS];
 	int ip_allow_count;
 	int ip_deny_all;
+	int holt_guard;
+	char holt_guard_mount[128];
+	char holt_guard_secret[256];
+	int holt_wisp_ticket;
+	int holt_wisp_check_ip;
 } hw_nginx_server;
 
 typedef struct hw_nginx_config {

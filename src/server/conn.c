@@ -27,6 +27,7 @@
 #include "nextjs.h"
 #include "rproxy.h"
 #include "runtime_ctrl.h"
+#include "holt_guard.h"
 #include "site.h"
 #include "stomp_edge.h"
 #include "tls_tcp.h"
@@ -3193,6 +3194,41 @@ static int http_process(hw_conn *c) {
 		           "forbidden: private service (wireguard/lan only)\n");
 		return 0;
 	}
+	// Native Holt client guard (_cv cookie v0x03, cover/gate/scraper/referer checks) for HTML navigations.
+	if (!req.is_websocket && site && site->holt_guard &&
+	    (strcmp(req.method, "GET") == 0 || strcmp(req.method, "HEAD") == 0) &&
+	    !hw_holt_is_bypass_path(req.path)) {
+		const char *hg_secret = hw_holt_resolve_secret(site->holt_guard_secret);
+		if (hg_secret) {
+			const char *hg_ua = hw_http_header_get(&req, "User-Agent");
+			const char *hg_cookie = hw_http_header_get(&req, "Cookie");
+			const char *hg_referer = hw_http_header_get(&req, "Referer");
+			char cv_val[128];
+			hw_holt_cv_result cv_res;
+			int cv_ok = (hg_cookie && hw_holt_read_cv_cookie(hg_cookie, cv_val, sizeof(cv_val)) == 0 &&
+			             hw_holt_open_cv_cookie(hg_secret, cv_val, hg_ua, 0, &cv_res) == 0);
+			if (cv_ok && cv_res.kind == HW_HOLT_CV_PASS) {
+				/* Verified pass cookie; continue to normal site/app dispatch. */
+			} else if ((cv_ok && (cv_res.kind == HW_HOLT_CV_DTEMP || cv_res.kind == HW_HOLT_CV_DPERM)) ||
+			           hw_holt_is_filter_vendor_referer(hg_referer) || hw_holt_is_obvious_scraper_ua(hg_ua)) {
+				char cover_html[1024];
+				int hlen = hw_holt_render_cover_html(cover_html, sizeof(cover_html));
+				conn_head_done(c);
+				http_reply_x(c, 200, "OK", "text/html; charset=utf-8",
+				             "X-Holt-Guard: cover\r\nCache-Control: no-store\r\n",
+				             hlen > 0 ? cover_html : "", hlen > 0 ? (size_t)hlen : 0);
+				return 0;
+			} else {
+				char gate_html[1024];
+				int hlen = hw_holt_render_gate_html(site->holt_guard_mount, gate_html, sizeof(gate_html));
+				conn_head_done(c);
+				http_reply_x(c, 200, "OK", "text/html; charset=utf-8",
+				             "X-Holt-Guard: gate\r\nCache-Control: no-store\r\n",
+				             hlen > 0 ? gate_html : "", hlen > 0 ? (size_t)hlen : 0);
+				return 0;
+			}
+		}
+	}
 
 	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation for non-proxy routes:
 	// wait until the full body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST
@@ -3504,6 +3540,27 @@ static int http_process(hw_conn *c) {
 			hw_app_ws_frame of = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
 			(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &of);
 			return !c->closing;
+		}
+	}
+
+	// Stateless Holt Wisp handshake ticket verification (/s/<ticket>, holt-wisp-v1).
+	if (site && site->holt_wisp_ticket) {
+		const char *hg_secret = hw_holt_resolve_secret(site->holt_guard_secret);
+		if (hg_secret) {
+			char ticket[300];
+			hw_holt_ticket_result tres;
+			if (!hw_holt_extract_wisp_ticket(req.path, ticket, sizeof(ticket))) {
+				http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "wisp ticket rejected: missing\n");
+				return 0;
+			}
+			hw_holt_verify_wisp_ticket(ticket, hg_secret, hw_http_header_get(&req, "User-Agent"), c->ip,
+			                           site->holt_wisp_check_ip, 0, &tres);
+			if (!tres.ok) {
+				char msg[96];
+				snprintf(msg, sizeof(msg), "wisp ticket rejected: %s\n", tres.reason[0] ? tres.reason : "invalid");
+				http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", msg);
+				return 0;
+			}
 		}
 	}
 

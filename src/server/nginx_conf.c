@@ -834,6 +834,8 @@ static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
 	int idx = cfg->server_count++;
 	hw_nginx_server *s = &cfg->servers[idx];
 	memset(s, 0, sizeof(*s));
+	s->holt_wisp_check_ip = 1;
+	copy_str(s->holt_guard_mount, sizeof(s->holt_guard_mount), "/_holt/api/t");
 	memset(&ctx->server_git_opts[idx], 0, sizeof(ctx->server_git_opts[idx]));
 	return s;
 }
@@ -2171,6 +2173,25 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: deny only supports 'all'", lx->file, t.line);
 				return -1;
 			}
+		} else if (strcmp(t.val, "holt_guard") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->holt_guard) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: holt_guard expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "holt_guard_mount") == 0 && argc >= 1) {
+			copy_str(srv->holt_guard_mount, sizeof(srv->holt_guard_mount), args[0]);
+		} else if (strcmp(t.val, "holt_guard_secret") == 0 && argc >= 1) {
+			copy_str(srv->holt_guard_secret, sizeof(srv->holt_guard_secret), args[0]);
+		} else if (strcmp(t.val, "holt_wisp_ticket") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->holt_wisp_ticket) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: holt_wisp_ticket expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "holt_wisp_check_ip") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->holt_wisp_check_ip) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: holt_wisp_check_ip expects on|off", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
 			if (strcmp(args[0], "credentialless") == 0) {
 				srv->coop_coep = 2;
@@ -2678,6 +2699,12 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		if (srv->ip_allow_count > 0) {
 			memcpy(site->ip_allows, srv->ip_allows, (size_t)srv->ip_allow_count * sizeof(site->ip_allows[0]));
 		}
+		site->holt_guard = srv->holt_guard;
+		copy_str(site->holt_guard_mount, sizeof(site->holt_guard_mount),
+		         srv->holt_guard_mount[0] ? srv->holt_guard_mount : "/_holt/api/t");
+		copy_str(site->holt_guard_secret, sizeof(site->holt_guard_secret), srv->holt_guard_secret);
+		site->holt_wisp_ticket = srv->holt_wisp_ticket;
+		site->holt_wisp_check_ip = srv->holt_wisp_check_ip;
 
 		if (srv->root[0]) {
 			copy_str(site->root, sizeof(site->root), srv->root);
