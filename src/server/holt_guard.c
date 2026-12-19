@@ -108,20 +108,20 @@ const char *hw_holt_resolve_secret(const char *site_secret) {
 int hw_holt_ua_family(const char *ua, char *out, size_t cap) {
 	if (!out || cap < 16) return -1;
 	const char *s = ua ? ua : "";
-	const char *browser = strcasestr_ascii(s, "Edg/")                                       ? "edge"
-	                      : strcasestr_ascii(s, "OPR/")                                     ? "opera"
-	                      : strcasestr_ascii(s, "Firefox/")                                 ? "ff"
+	const char *browser = strcasestr_ascii(s, "Edg/")                                         ? "edge"
+	                      : strcasestr_ascii(s, "OPR/")                                       ? "opera"
+	                      : strcasestr_ascii(s, "Firefox/")                                   ? "ff"
 	                      : (strcasestr_ascii(s, "Chrome/") || strcasestr_ascii(s, "CriOS/")) ? "cr"
-	                      : strcasestr_ascii(s, "Safari/")                                  ? "sf"
-	                                                                                        : "other";
+	                      : strcasestr_ascii(s, "Safari/")                                    ? "sf"
+	                                                                                          : "other";
 	const char *os = strcasestr_ascii(s, "CrOS") ? "cros"
 	                 : (strcasestr_ascii(s, "iPhone") || strcasestr_ascii(s, "iPad") || strcasestr_ascii(s, "iPod"))
 	                     ? "ios"
-	                 : strcasestr_ascii(s, "Android")                                       ? "and"
-	                 : strcasestr_ascii(s, "Windows")                                       ? "win"
+	                 : strcasestr_ascii(s, "Android")                                        ? "and"
+	                 : strcasestr_ascii(s, "Windows")                                        ? "win"
 	                 : (strcasestr_ascii(s, "Macintosh") || strcasestr_ascii(s, "Mac OS X")) ? "mac"
-	                 : strcasestr_ascii(s, "Linux")                                         ? "lin"
-	                                                                                        : "other";
+	                 : strcasestr_ascii(s, "Linux")                                          ? "lin"
+	                                                                                         : "other";
 	int n = snprintf(out, cap, "%s|%s", browser, os);
 	return (n >= 0 && (size_t)n < cap) ? 0 : -1;
 }
@@ -164,34 +164,62 @@ static int host_matches_domain(const char *host, const char *domain) {
 }
 
 static const char *FILTER_VENDOR_DOMAINS[] = {
-    "securly.com",          "securly.io",
-    "goguardian.com",       "lightspeedsystems.com",
-    "lsfilter.com",         "relay.school",
-    "catchon.com",          "lsclassroom.com",
-    "lsrelayaccess.com",    "lsaccess.me",
-    "lsurl.me",             "bark.us",
-    "gaggle.net",           "linewize.net",
-    "linewize.com",         "familyzone.com",
-    "contentkeeper.com",    "blocksi.net",
-    "appcontext.app",       "iboss.com",
-    "ibosscloud.com",       "ibossgov.com",
-    "myiboss.net",          "ibosstest.com",
-    "hapara.com",           "lanschool.com",
-    "lenovosoftware.com",   "stone-ware.com",
-    "deledao.com",          "aristotleinsight.com",
-    "smoothwall.com",       "fortiguard.com",
-    "fortinet.net",         "brightcloud.com",
-    "zscaler.com",          "cisco.com",
-    "opendns.com",          "opendnstest.com",
-    "checkumbrella.com",    "internetbadguys.com",
-    "umbrella.com",         "paloaltonetworks.com",
-    "classifier.talon-sec.com", "classifier-auf.talon-sec.com",
-    "studentontask.com",    "imperosoftware.com",
-    "imtlazarus.com",       "interclasscloud.com",
-    "loilonote.app",        "loilo.tv",
-    "mobileguardian.com",   "classroom.cloud",
-    "netsupportsoftware.com", "analytics-events.apis.classlink.com",
-    "analytics-log.classlink.io", "site.com",
+    "securly.com",
+    "securly.io",
+    "goguardian.com",
+    "lightspeedsystems.com",
+    "lsfilter.com",
+    "relay.school",
+    "catchon.com",
+    "lsclassroom.com",
+    "lsrelayaccess.com",
+    "lsaccess.me",
+    "lsurl.me",
+    "bark.us",
+    "gaggle.net",
+    "linewize.net",
+    "linewize.com",
+    "familyzone.com",
+    "contentkeeper.com",
+    "blocksi.net",
+    "appcontext.app",
+    "iboss.com",
+    "ibosscloud.com",
+    "ibossgov.com",
+    "myiboss.net",
+    "ibosstest.com",
+    "hapara.com",
+    "lanschool.com",
+    "lenovosoftware.com",
+    "stone-ware.com",
+    "deledao.com",
+    "aristotleinsight.com",
+    "smoothwall.com",
+    "fortiguard.com",
+    "fortinet.net",
+    "brightcloud.com",
+    "zscaler.com",
+    "cisco.com",
+    "opendns.com",
+    "opendnstest.com",
+    "checkumbrella.com",
+    "internetbadguys.com",
+    "umbrella.com",
+    "paloaltonetworks.com",
+    "classifier.talon-sec.com",
+    "classifier-auf.talon-sec.com",
+    "studentontask.com",
+    "imperosoftware.com",
+    "imtlazarus.com",
+    "interclasscloud.com",
+    "loilonote.app",
+    "loilo.tv",
+    "mobileguardian.com",
+    "classroom.cloud",
+    "netsupportsoftware.com",
+    "analytics-events.apis.classlink.com",
+    "analytics-log.classlink.io",
+    "site.com",
 };
 
 int hw_holt_is_filter_vendor_referer(const char *referer) {
@@ -205,15 +233,51 @@ int hw_holt_is_filter_vendor_referer(const char *referer) {
 }
 
 static const char *SCRAPER_UA_TOKENS[] = {
-    "curl",         "wget",           "python-requests", "python-urllib",   "aiohttp",
-    "httpx",        "go-http-client", "java/",           "okhttp",          "axios",
-    "node-fetch",   "undici",         "got/",            "libwww-perl",     "scrapy",
-    "headlesschrome", "phantomjs",    "slimerjs",        "playwright",      "puppeteer",
-    "selenium",     "webdriver",      "cypress",         "electron/",       "ahrefsbot",
-    "semrushbot",   "mj12bot",        "dotbot",          "petalbot",        "bytespider",
-    "gptbot",       "claudebot",      "ccbot",           "facebookexternalhit", "twitterbot",
-    "discordbot",   "slackbot",       "whatsapp",        "telegrambot",     "mediapartners-google",
-    "googlebot",    "bingbot",        "yandexbot",       "baiduspider",     "duckduckbot",
+    "curl",
+    "wget",
+    "python-requests",
+    "python-urllib",
+    "aiohttp",
+    "httpx",
+    "go-http-client",
+    "java/",
+    "okhttp",
+    "axios",
+    "node-fetch",
+    "undici",
+    "got/",
+    "libwww-perl",
+    "scrapy",
+    "headlesschrome",
+    "phantomjs",
+    "slimerjs",
+    "playwright",
+    "puppeteer",
+    "selenium",
+    "webdriver",
+    "cypress",
+    "electron/",
+    "ahrefsbot",
+    "semrushbot",
+    "mj12bot",
+    "dotbot",
+    "petalbot",
+    "bytespider",
+    "gptbot",
+    "claudebot",
+    "ccbot",
+    "facebookexternalhit",
+    "twitterbot",
+    "discordbot",
+    "slackbot",
+    "whatsapp",
+    "telegrambot",
+    "mediapartners-google",
+    "googlebot",
+    "bingbot",
+    "yandexbot",
+    "baiduspider",
+    "duckduckbot",
 };
 
 int hw_holt_is_obvious_scraper_ua(const char *ua) {
@@ -246,8 +310,8 @@ int hw_holt_is_bypass_path(const char *path) {
 	if (!dot || (slash && dot < slash)) return 0;
 	size_t elen = (size_t)((path + plen) - dot);
 	static const char *const EXTS[] = {
-	    ".js",   ".mjs",  ".css",  ".png",  ".jpg",  ".jpeg", ".gif",  ".webp",
-	    ".svg",  ".ico",  ".woff", ".woff2", ".ttf", ".wasm", ".map",  ".json",
+	    ".js",  ".mjs", ".css",  ".png",   ".jpg", ".jpeg", ".gif", ".webp",
+	    ".svg", ".ico", ".woff", ".woff2", ".ttf", ".wasm", ".map", ".json",
 	};
 	for (size_t i = 0; i < sizeof(EXTS) / sizeof(EXTS[0]); i++) {
 		if (strlen(EXTS[i]) == elen && strncasecmp(dot, EXTS[i], elen) == 0) return 1;
@@ -640,19 +704,18 @@ int hw_holt_render_cover_html(char *buf, size_t cap) {
 
 int hw_holt_render_gate_html(const char *mount_prefix, char *buf, size_t cap) {
 	const char *mp = (mount_prefix && *mount_prefix) ? mount_prefix : "/_holt/api/t";
-	int n = snprintf(
-	    buf, cap,
-	    "<!doctype html><html lang=\"en\" data-hg-g=\"1\"><head><meta charset=\"utf-8\">"
-	    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	    "<title>Checking browser</title>"
-	    "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:3rem auto;"
-	    "padding:0 1.25rem;color:#1e293b;background:#f8fafc}"
-	    ".card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:1.5rem}"
-	    "p{color:#475569;line-height:1.6}</style></head>"
-	    "<body><div class=\"card\"><h1>Checking browser</h1>"
-	    "<p id=\"hg-s\">Please wait while your browser is verified.</p>"
-	    "<noscript><p>Enable JavaScript to continue.</p></noscript></div>"
-	    "<script src=\"%s/rt.js\"></script></body></html>",
-	    mp);
+	int n = snprintf(buf, cap,
+	                 "<!doctype html><html lang=\"en\" data-hg-g=\"1\"><head><meta charset=\"utf-8\">"
+	                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+	                 "<title>Checking browser</title>"
+	                 "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:3rem auto;"
+	                 "padding:0 1.25rem;color:#1e293b;background:#f8fafc}"
+	                 ".card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:1.5rem}"
+	                 "p{color:#475569;line-height:1.6}</style></head>"
+	                 "<body><div class=\"card\"><h1>Checking browser</h1>"
+	                 "<p id=\"hg-s\">Please wait while your browser is verified.</p>"
+	                 "<noscript><p>Enable JavaScript to continue.</p></noscript></div>"
+	                 "<script src=\"%s/rt.js\"></script></body></html>",
+	                 mp);
 	return (n >= 0 && (size_t)n < cap) ? n : -1;
 }
