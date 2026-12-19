@@ -462,7 +462,7 @@ test("bash completion script, CLI subcommand, and installer --completion-dir wor
     ]);
     assert.equal(probe.status, 0, probe.stderr);
     const lines = probe.stdout.trim().split("\n");
-    assert.deepEqual(lines, ["list libs", "list", "quick", "--suite", "reload", "install", "holywisp holt", "default"]);
+    assert.deepEqual(lines, ["list links libs", "list", "quick", "--suite", "reload", "install", "holywisp holt", "default"]);
 
     // 5. install.mjs --source ... --completion-dir installs completion alongside shims.
     const srcInstDir = path.join(tmpRoot, "src-comp");

@@ -43,7 +43,8 @@ _holywisp_complete() {
     fi
   fi
 
-  local top_cmds="list stats graph filter audit anomalies libs test update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
+  local top_cmds="list stats graph links urls filter audit anomalies libs test auth whoami site domain deploy-static rbac backup backups update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
+  local int_services="holywisp wispbaby fracital stomp vibeos holyunb abstract vault kewl krunk kru pages fg snooty systemya achroma splash blockshooter divide dev"
   local filter_vendors="all goguardian lightspeed securly contentkeeper linewize cisco iboss fortiguard lanschool palo blocksi blocksiai aristotlek12 senso gaggle dnsfilter symantec smoothwall sophos deledao drewcotech-horizon zscaler"
   local server_flags="-c --config -t --check-config -T -s -V --version -h --help --host --port --workers --nginx-config --site-config --site-dir --allow-tcp --allow-udp --allow-direct-ip --allow-private --allow-loopback --allow-host --block-host --allow-port --block-port --enable-v2 --enable-twisp --policy-file --flood-protection --reputation --proxy --proxy-udp --webtransport-cert-dir --webtransport-path --vlan --transparent-domain --transparent-backend"
   local test_suites="default fast so full quick core edge apps web mcp all config-edge config-infra edge-smoke libs-health anomalies"
@@ -94,7 +95,15 @@ _holywisp_complete() {
       COMPREPLY=($(compgen -W "json discord" -- "$cur"))
       return 0
       ;;
-    --action|--user|--since|--url|--urls|--local|--watch|--window|--width|--height|--lines|--days|--filter|--repo|--branch|--parallel|--concurrency|--port|-p|--name|--email|--origin|--uses|--ttl-hours|--host|--workers|--allow-host|--block-host|--allow-port|--block-port|--proxy|--webtransport-path|--transparent-domain|--transparent-backend|--page|--page-size|--api-base)
+    --visibility)
+      COMPREPLY=($(compgen -W "private public" -- "$cur"))
+      return 0
+      ;;
+    -i|--identity|--file|--content|--bind)
+      _holywisp_complete_files "$cur"
+      return 0
+      ;;
+    --action|--user|--since|--url|--urls|--local|--watch|--window|--width|--height|--lines|--days|--filter|--repo|--branch|--parallel|--concurrency|--port|-p|--name|--email|--origin|--uses|--ttl-hours|--host|--workers|--allow-host|--block-host|--allow-port|--block-port|--proxy|--webtransport-path|--transparent-domain|--transparent-backend|--page|--page-size|--api-base|--domains|--domain|--root|--preset|--find|--replace)
       return 0
       ;;
   esac
@@ -111,6 +120,14 @@ _holywisp_complete() {
       ;;
     graph)
       COMPREPLY=($(compgen -W "all traffic domains system --window --url --watch --width --height --color --no-color --json" -- "$cur"))
+      return 0
+      ;;
+    links|urls)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--private --public --width --color --no-color --json" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "$int_services" -- "$cur"))
+      fi
       return 0
       ;;
     filter)
@@ -141,11 +158,51 @@ _holywisp_complete() {
       fi
       return 0
       ;;
+    auth)
+      COMPREPLY=($(compgen -W "--reset --host -i --identity --json" -- "$cur"))
+      return 0
+      ;;
+    whoami)
+      COMPREPLY=($(compgen -W "--host -i --identity --json" -- "$cur"))
+      return 0
+      ;;
     site)
       if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
         COMPREPLY=($(compgen -W "list read create update edit rollback delete enable disable logs reload restart" -- "$cur"))
       else
-        COMPREPLY=($(compgen -W "--file --content --find --replace --domains --domain --proxy --root --preset --dry-run --disable --no-reload --purge --lines --host -i --json" -- "$cur"))
+        COMPREPLY=($(compgen -W "--file --content --find --replace --domains --domain --proxy --root --preset --visibility --dry-run --disable --no-reload --purge --lines --host -i --identity --json" -- "$cur"))
+      fi
+      return 0
+      ;;
+    domain)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "list add remove switch verify transfer" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "--host -i --identity --json" -- "$cur"))
+      fi
+      return 0
+      ;;
+    deploy-static)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--host -i --identity --json" -- "$cur"))
+      elif [ "$cword" -ge 3 ]; then
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    rbac)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "list grant revoke add-key remove-key" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "--host -i --identity --json" -- "$cur"))
+      fi
+      return 0
+      ;;
+    backup|backups)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "explore status snapshots ls find cat pull check" -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W "--host -i --identity --port --bind --local --json" -- "$cur"))
       fi
       return 0
       ;;

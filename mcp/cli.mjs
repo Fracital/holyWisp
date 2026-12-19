@@ -4,6 +4,7 @@
  *   holywisp list [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]
  *   holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]
  *   holywisp graph [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]
+ *   holywisp links [FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]
  *   holywisp filter <check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] [--format json|discord] [--width N] [--color|--no-color] [--json]
  *   holywisp audit [--lines N] [--action ACT] [--user USER] [--days N] [--json]
  *   holywisp anomalies [--since EXPR] [--persist] [--json]
@@ -22,9 +23,19 @@ import { fileURLToPath } from "node:url";
 import { renderAnomaliesReport, scanBackboneAnomalies } from "./lib/anomalies.mjs";
 import { readEdgeAudit, renderAuditTable } from "./lib/audit.mjs";
 import { inspectLoadedLibsHealth, renderLibsHealthTable } from "./lib/backbone_ops.mjs";
+import {
+  createBackupClient,
+  DEFAULT_BACKUP_HOST,
+  DEFAULT_EXPLORER_BIND,
+  DEFAULT_EXPLORER_PORT,
+  formatBytes,
+  renderBackupStatusText,
+  renderSnapshotsText,
+  startBackupExplorerServer,
+} from "./lib/backup.mjs";
 import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
-import { fetchWispStats, listBackboneServices, renderPm2Table, renderStatsDashboard } from "./lib/edge.mjs";
+import { fetchEdgeSiteLinks, fetchWispStats, listBackboneServices, renderPm2Table, renderStatsDashboard } from "./lib/edge.mjs";
 import {
   bulkCheckFilterUrls,
   checkFilterUrl,
@@ -127,6 +138,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp list")} [--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]`,
       `  ${theme.cyan("holywisp stats")} [--json] [--url URL] [--local PORT] [--watch [SEC]] [--width N] [--color|--no-color]`,
       `  ${theme.cyan("holywisp graph")} [all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] [--height N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp links")} [FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp filter")} <check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] [--format json|discord] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp audit")} [--lines N] [--action ACT] [--user USER] [--days N] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp anomalies")} [--since EXPR] [--persist] [--width N] [--color|--no-color] [--json]`,
@@ -138,6 +150,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp domain")} <list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp deploy-static")} <site> <dir> [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp rbac")} <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]`,
+      `  ${theme.cyan("holywisp backup")} [explore|status|snapshots|ls|find|cat|pull|check] [ARGS] [--host H] [-i KEY] [--port N] [--bind ADDR] [--local] [--json]`,
       `  ${theme.cyan("holywisp update")} [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]`,
       `  ${theme.cyan("holywisp version")} [--json]`,
       `  ${theme.cyan("holywisp completion")} [bash | install [--dir DIR] [--json]]`,
@@ -987,9 +1000,172 @@ async function runRbacCmd() {
   process.exit(res.ok ? 0 : 1);
 }
 
+async function runBackupCmd() {
+  const op = args[1] && !args[1].startsWith("-") ? args[1] : "explore";
+  const host = getOpt("--host", null);
+  const sshKey = getOpt("-i", null);
+  const local = args.includes("--local");
+  const asJson = args.includes("--json");
+  const client = createBackupClient({ host, local, sshKey });
+
+  const positional = [];
+  for (let i = 2; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "--host" || a === "-i" || a === "--port" || a === "--bind" || a === "--snapshot" || a === "--read-data-subset") {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    positional.push(a);
+  }
+
+  try {
+    if (op === "explore" || op === "ui") {
+      const portRaw = getOpt("--port", String(DEFAULT_EXPLORER_PORT));
+      const port = Number.parseInt(portRaw, 10);
+      const bind = getOpt("--bind", DEFAULT_EXPLORER_BIND);
+      const srv = await startBackupExplorerServer({
+        port: Number.isFinite(port) && port >= 0 ? port : DEFAULT_EXPLORER_PORT,
+        bind,
+        client,
+      });
+      process.stdout.write(`holyWisp Backup Explorer running at ${srv.url}\n`);
+      process.stdout.write(`  Backend : ${local ? "local restic" : `auto SSH (${host || "divide / wisp.baby"})`}\n`);
+      if (bind === "127.0.0.1" || bind === "localhost") {
+        process.stdout.write(`  Tunnel  : ssh -L ${srv.port}:127.0.0.1:${srv.port} wisp.baby\n`);
+      }
+      const stop = () => {
+        void srv.close().finally(() => process.exit(0));
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      return;
+    }
+
+    if (op === "status") {
+      const st = await client.getStatus();
+      process.stdout.write(asJson ? `${JSON.stringify(st, null, 2)}\n` : renderBackupStatusText(st));
+      process.exit(0);
+    }
+
+    if (op === "snapshots") {
+      const snaps = await client.listSnapshots({ force: true });
+      process.stdout.write(asJson ? `${JSON.stringify(snaps, null, 2)}\n` : renderSnapshotsText(snaps));
+      process.exit(0);
+    }
+
+    if (op === "ls") {
+      const snap = positional[0] || "latest";
+      const dirPath = positional[1] || "/";
+      const data = await client.listDir(snap, dirPath, { force: true });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+      } else {
+        for (const e of data.entries) {
+          const kind = e.type === "dir" ? "d" : "-";
+          const sz = e.type === "dir" ? "-" : formatBytes(e.size);
+          process.stdout.write(`${kind}  ${sz.padStart(9)}  ${e.path}\n`);
+        }
+      }
+      process.exit(0);
+    }
+
+    if (op === "find") {
+      const pattern = positional[0];
+      const snap = getOpt("--snapshot", "latest");
+      const data = await client.findFiles(snap, pattern);
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+      } else {
+        for (const m of data.matches) {
+          process.stdout.write(`${formatBytes(m.size).padStart(9)}  ${m.path}\n`);
+        }
+      }
+      process.exit(0);
+    }
+
+    if (op === "cat") {
+      const snap = positional.length >= 2 ? positional[0] : "latest";
+      const filePath = positional.length >= 2 ? positional[1] : positional[0];
+      if (!filePath) {
+        throw new Error("Usage: holywisp backup cat [snapshot] <path>");
+      }
+      const child = client.streamFile(snap, filePath);
+      child.stdout.pipe(process.stdout);
+      let stderrBuf = "";
+      child.stderr.on("data", (chunk) => {
+        stderrBuf += chunk.toString("utf8");
+      });
+      await new Promise((resolve, reject) => {
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code !== 0) reject(new Error(stderrBuf.trim() || `restic dump exited ${code}`));
+          else resolve();
+        });
+      });
+      process.exit(0);
+    }
+
+    if (op === "pull") {
+      const [snap, targetPath, destPath] = positional;
+      if (!snap || !targetPath || !destPath) {
+        throw new Error("Usage: holywisp backup pull <snapshot> <path> <dest>");
+      }
+      const res = await client.pullPath(snap, targetPath, destPath);
+      process.stdout.write(
+        asJson
+          ? `${JSON.stringify(res, null, 2)}\n`
+          : `Pulled ${res.path} (${formatBytes(res.bytes)}) -> ${res.dest}\n`,
+      );
+      process.exit(0);
+    }
+
+    if (op === "check") {
+      const subset = getOpt("--read-data-subset", "");
+      const res = await client.checkRepo({ readDataSubset: subset });
+      process.stdout.write(asJson ? `${JSON.stringify(res, null, 2)}\n` : `${res.output}\n`);
+      process.exit(0);
+    }
+
+    process.stderr.write(`holywisp backup: unknown subcommand '${op}'\n`);
+    process.exit(1);
+  } catch (err) {
+    process.stderr.write(`holywisp backup: ${err?.message || err}\n`);
+    process.exit(1);
+  }
+}
+
 tryNativePassthrough(args);
 
 maybeTriggerBackgroundUpdate({ cliPath: THIS_FILE, args });
+
+async function runLinks() {
+  const json = hasFlag("--json");
+  const width = parseWidthOpt();
+  const color = parseColorOpt();
+  const visibility = hasFlag("--private") ? "private" : hasFlag("--public") ? "public" : null;
+  const valueFlags = new Set(["--width"]);
+  let filter = null;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if (valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) {
+      filter = a;
+      break;
+    }
+  }
+  const res = await fetchEdgeSiteLinks({ width, color, filter, visibility });
+  if (!res.ok) {
+    if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    else process.stderr.write(`holywisp links: ${res.error}\n`);
+    process.exit(1);
+  }
+  if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  else process.stdout.write(`${res.formatted}\n`);
+}
 
 if (sub === "list") {
   void runList();
@@ -997,6 +1173,8 @@ if (sub === "list") {
   void runStats();
 } else if (sub === "graph") {
   void runGraph();
+} else if (sub === "links" || sub === "urls") {
+  void runLinks();
 } else if (sub === "filter") {
   void runFilterCmd();
 } else if (sub === "audit") {
@@ -1019,6 +1197,8 @@ if (sub === "list") {
   void runDeployStaticCmd();
 } else if (sub === "rbac") {
   void runRbacCmd();
+} else if (sub === "backup" || sub === "backups") {
+  void runBackupCmd();
 } else if (sub === "update") {
   void runUpdate();
 } else if (sub === "version") {

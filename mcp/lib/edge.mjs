@@ -20,6 +20,7 @@ import {
   renderResponsiveTable,
   renderSparkline,
   shouldUseColor,
+  truncateVisible,
 } from "./tui.mjs";
 import {
   isRbacClientMode,
@@ -1030,6 +1031,13 @@ export function renderPm2Table(rows, opts = {}) {
   if (opts.ctMetrics || opts.serviceStorage) {
     const extra = renderDivideContainersTable(opts.ctMetrics || null, opts.backupStatus || null, opts.serviceStorage || null, { width, color: opts.color ?? null });
     if (extra) parts.push(extra);
+  }
+  if (rows.some((r) => r.scope === EDGE_HOST)) {
+    const linkHint =
+      width >= 116
+        ? `Links: https://holywisp.${INT_WILDCARD_DOMAIN}/  https://wispbaby.${INT_WILDCARD_DOMAIN}/  https://dev.${INT_WILDCARD_DOMAIN}/  ('holywisp links' for all)`
+        : `Links: *.${INT_WILDCARD_DOMAIN} -> ${INT_WILDCARD_PUBLIC_IP} (run 'holywisp links')`;
+    parts.push(theme.gray(truncateVisible(linkHint, width)));
   }
   return parts.join("\n");
 }
@@ -4413,6 +4421,211 @@ export function buildSiteConfigTemplate({
 
 function buildSiteConfigFromOpts(opts) {
   return buildSiteConfigTemplate(opts);
+}
+
+export function parseSiteLinksFromConfigs(confEntries = []) {
+  const byInternal = new Map();
+  const publicOnly = [];
+  const blockRe = /server\s*\{([\s\S]*?)\n\}/g;
+
+  for (const entry of confEntries) {
+    const file = entry?.file || "unknown.conf";
+    const text = String(entry?.content || "");
+    const blocks = [...text.matchAll(blockRe)].map((m) => m[1]);
+    if (blocks.length === 0) continue;
+
+    for (const body of blocks) {
+      const snMatch = /^\s*server_name\s+([^;]+);/m.exec(body);
+      if (!snMatch) continue;
+      const names = snMatch[1]
+        .trim()
+        .split(/\s+/)
+        .filter((n) => n && n !== "_");
+      if (names.length === 0) continue;
+
+      const isPrivate = /^\s*deny\s+all\s*;/m.test(body);
+      const proxyMatch = /^\s*proxy_pass\s+([^;\s]+)\s*;/m.exec(body);
+      const sslNameMatch = /^\s*proxy_ssl_name\s+([^;\s]+)\s*;/m.exec(body);
+      const hostHdrMatch = /^\s*proxy_set_header\s+Host\s+([^;\s]+)\s*;/m.exec(body);
+      const proxyTarget = proxyMatch ? proxyMatch[1] : null;
+      const proxiedHost = sslNameMatch?.[1] || (hostHdrMatch?.[1] && hostHdrMatch[1] !== "$host" ? hostHdrMatch[1] : null);
+
+      const intNames = names.filter((n) => isIntWildcardHost(n) && !n.startsWith("*."));
+      const wildInt = names.find((n) => n === `*.${INT_WILDCARD_DOMAIN}`);
+      if (intNames.length > 0) {
+        const host = intNames[0];
+        const isRootInt = host === INT_WILDCARD_DOMAIN;
+        const sub = isRootInt ? "* (catch-all)" : host.slice(0, -(INT_WILDCARD_DOMAIN.length + 1));
+        const internalUrl = `https://${host}/`;
+        const isLoopbackProxy = proxyTarget && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/.test(proxyTarget);
+        const publicUrl = isLoopbackProxy && proxiedHost ? `https://${proxiedHost}/` : null;
+        byInternal.set(isRootInt ? "*" : sub, {
+          name: sub,
+          internalUrl: isRootInt ? `https://*.${INT_WILDCARD_DOMAIN}/` : internalUrl,
+          publicUrl,
+          visibility: isPrivate ? "private" : "public",
+          target: proxyTarget || (proxiedHost ? `https://${proxiedHost}` : "-"),
+          siteFile: file,
+        });
+      } else if (wildInt) {
+        byInternal.set("*", {
+          name: "* (catch-all)",
+          internalUrl: `https://*.${INT_WILDCARD_DOMAIN}/`,
+          publicUrl: null,
+          visibility: isPrivate ? "private" : "public",
+          target: proxyTarget || "-",
+          siteFile: file,
+        });
+      } else {
+        const primary = names.find((n) => !n.startsWith("*.")) || names[0];
+        if (primary.startsWith("*.")) continue;
+        publicOnly.push({
+          name: file.replace(/\.conf$/, ""),
+          internalUrl: null,
+          publicUrl: `https://${primary}/`,
+          visibility: isPrivate ? "private" : "public",
+          target: proxyTarget || "edge",
+          siteFile: file,
+        });
+      }
+    }
+  }
+
+  const out = [...byInternal.values()].sort((a, b) => {
+    if (a.name.startsWith("*")) return 1;
+    if (b.name.startsWith("*")) return -1;
+    return a.name.localeCompare(b.name);
+  });
+
+  const knownPublic = new Set(out.map((r) => r.publicUrl).filter(Boolean));
+  for (const p of publicOnly) {
+    if (!knownPublic.has(p.publicUrl)) {
+      knownPublic.add(p.publicUrl);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+export function renderSiteLinksTable(links = [], opts = {}) {
+  const width = getTermWidth(opts.width ?? null);
+  const theme = createTheme(shouldUseColor({ color: opts.color ?? null }));
+  const rows = Array.isArray(links) ? links : [];
+  const privCount = rows.filter((r) => r.visibility === "private").length;
+  const pubCount = rows.length - privCount;
+
+  const headerLines = [
+    `Wildcard: ${theme.cyan(`*.${INT_WILDCARD_DOMAIN}`)} -> ${theme.white(INT_WILDCARD_PUBLIC_IP)} ${theme.gray("(DNS-only / grey cloud)")}`,
+    `Totals:   ${theme.white(rows.length)} links (${theme.yellow(`${privCount} private`)}, ${theme.green(`${pubCount} public`)}) ${theme.gray("| private = wgop/divide only, blocked from Wisp")}`,
+  ];
+  const header = renderBox({
+    title: "holyWisp Edge Links",
+    subtitle: `*.${INT_WILDCARD_DOMAIN}`,
+    lines: headerLines,
+    width,
+    theme,
+    tone: "cyan",
+  });
+
+  if (rows.length === 0) {
+    return `${header}\n${theme.gray("(no matching links)")}`;
+  }
+
+  const columns = [
+    {
+      key: "name",
+      title: "service",
+      align: "left",
+      priority: 1,
+      format: (v, _r, t) => t.cyan(v),
+    },
+    {
+      key: "visibility",
+      title: "vis",
+      align: "left",
+      priority: 1,
+      format: (v, _r, t) => (v === "private" ? t.badge("PRIVATE", "warn") : t.badge("PUBLIC", "ok")),
+    },
+    {
+      key: "internalUrl",
+      title: "internal",
+      align: "left",
+      priority: 1,
+      format: (v, _r, t) => (v && v !== "-" ? t.white(v) : t.gray("-")),
+    },
+    {
+      key: "publicUrl",
+      title: "public",
+      align: "left",
+      priority: 2,
+      format: (v, _r, t) => (v && v !== "-" ? t.green(v) : t.gray("-")),
+    },
+    {
+      key: "target",
+      title: "target",
+      align: "left",
+      priority: 3,
+      format: (v, _r, t) => t.gray(v || "-"),
+    },
+  ];
+
+  const tableRows = rows.map((r) => ({
+    ...r,
+    internalUrl: r.internalUrl || "-",
+    publicUrl: r.publicUrl || "-",
+    target: r.target || "-",
+  }));
+  const tableStr = renderResponsiveTable({ columns, rows: tableRows, width, theme });
+  return `${header}\n${tableStr}`;
+}
+
+export async function fetchEdgeSiteLinks({ width = null, color = null, filter = null, visibility = null } = {}) {
+  const py = [
+    "import glob, json, os",
+    "items = []",
+    'for p in sorted(glob.glob("/etc/holywisp/sites-enabled/*.conf")):',
+    "    try:",
+    "        with open(p, 'r', encoding='utf-8', errors='replace') as f:",
+    "            items.append({'file': os.path.basename(p), 'content': f.read()})",
+    "    except Exception:",
+    "        pass",
+    "print(json.dumps(items))",
+  ].join("\n");
+  const sshRes = await sshRun(EDGE_HOST, `python3 -c ${shQuote(py)}`, 10_000);
+  if (!sshRes.ok) {
+    return {
+      ok: false,
+      error: sshRes.stderr || sshRes.stdout || "Failed to read edge site configs",
+    };
+  }
+  let entries = [];
+  try {
+    entries = JSON.parse(sshRes.stdout.trim() || "[]");
+  } catch (err) {
+    return { ok: false, error: `Invalid site config JSON: ${err.message}` };
+  }
+  let links = parseSiteLinksFromConfigs(entries);
+  if (visibility === "private" || visibility === "public") {
+    links = links.filter((r) => r.visibility === visibility);
+  }
+  if (filter) {
+    const q = String(filter).trim().toLowerCase();
+    links = links.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        (r.internalUrl || "").toLowerCase().includes(q) ||
+        (r.publicUrl || "").toLowerCase().includes(q) ||
+        (r.target || "").toLowerCase().includes(q),
+    );
+  }
+  return {
+    ok: true,
+    wildcardDomain: INT_WILDCARD_DOMAIN,
+    wildcardIp: INT_WILDCARD_PUBLIC_IP,
+    count: links.length,
+    links,
+    formatted: renderSiteLinksTable(links, { width, color }),
+  };
 }
 
 function buildSystemdUnitFromOpts({

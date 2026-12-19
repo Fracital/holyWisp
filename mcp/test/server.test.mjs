@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, probeUrls, renderDivideContainersTable, renderPm2Table, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, parseSiteLinksFromConfigs, probeUrls, renderDivideContainersTable, renderPm2Table, renderSiteLinksTable, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -984,4 +984,63 @@ test("buildSiteConfigTemplate defaults *.int.eli.gift to private ACL and allows 
     proxyPass: "http://127.0.0.1:8080",
   });
   assert.ok(!normalPub.includes("deny all;"));
+});
+
+test("parseSiteLinksFromConfigs and renderSiteLinksTable pair internal and public URLs", () => {
+  const entries = [
+    {
+      file: "int.eli.gift.conf",
+      content: [
+        "server {",
+        "    listen 443;",
+        "    server_name vault.int.eli.gift;",
+        "    allow 172.16.8.0/24;",
+        "    deny all;",
+        "    location / {",
+        "        proxy_pass https://127.0.0.1:443;",
+        "        proxy_ssl_name v.eli.gift;",
+        "        proxy_set_header Host v.eli.gift;",
+        "    }",
+        "}",
+        "server {",
+        "    listen 443;",
+        "    server_name dev.int.eli.gift;",
+        "    deny all;",
+        "    location / {",
+        "        proxy_pass http://172.16.5.218:3000;",
+        "    }",
+        "}",
+        "server {",
+        "    listen 443;",
+        "    server_name int.eli.gift *.int.eli.gift;",
+        "    deny all;",
+        "    location / {",
+        "        proxy_pass http://172.16.5.218:3000;",
+        "    }",
+        "}",
+      ].join("\n"),
+    },
+    {
+      file: "vault.conf",
+      content: "server {\n    listen 443;\n    server_name v.eli.gift;\n}\n",
+    },
+    {
+      file: "fracital.conf",
+      content: "server {\n    listen 443;\n    server_name fracit.al www.fracit.al;\n}\n",
+    },
+  ];
+  const links = parseSiteLinksFromConfigs(entries);
+  const vault = links.find((l) => l.name === "vault");
+  assert.equal(vault.internalUrl, "https://vault.int.eli.gift/");
+  assert.equal(vault.publicUrl, "https://v.eli.gift/");
+  assert.equal(vault.visibility, "private");
+  const frac = links.find((l) => l.publicUrl === "https://fracit.al/");
+  assert.equal(frac.visibility, "public");
+
+  const rendered = renderSiteLinksTable(links, { width: 120, color: false });
+  assert.match(rendered, /holyWisp Edge Links/);
+  assert.match(rendered, /https:\/\/vault\.int\.eli\.gift\//);
+  assert.match(rendered, /\[PRIVATE\]/);
+  assert.match(rendered, /\[PUBLIC\]/);
+  assert.match(rendered, /https:\/\/fracit\.al\//);
 });
