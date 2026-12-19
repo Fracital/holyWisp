@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, parseSiteLinksFromConfigs, probeUrls, renderDivideContainersTable, renderPm2Table, renderSiteLinksTable, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { buildActiveSlotReloadLines, buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, parseSiteLinksFromConfigs, probeUrls, renderDivideContainersTable, renderPm2Table, renderSiteLinksTable, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -1069,4 +1069,29 @@ test("parseSiteLinksFromConfigs and renderSiteLinksTable pair internal and publi
   });
   assert.match(missingDnsOut, /\[MISSING\]/);
   assert.match(missingDnsOut, /'\*\.int' A 91\.199\.82\.174/);
+});
+
+test("buildActiveSlotReloadLines resolves blue/green slots and fails loudly when neither is active", () => {
+  const edgeLines = buildActiveSlotReloadLines("abulxt-edge-wisp.service", "HUP").join("\n");
+  assert.match(edgeLines, /abulxt-edge-wisp-green\.service/);
+  assert.match(edgeLines, /abulxt-edge-wisp\.service/);
+  assert.match(edgeLines, /neither abulxt-edge-wisp\.service nor abulxt-edge-wisp-green\.service is active/);
+  assert.match(edgeLines, /exit 1/);
+  assert.match(edgeLines, /systemctl kill -s HUP "\$TARGET_UNIT"/);
+  assert.match(edgeLines, /systemctl is-active --quiet "\$TARGET_UNIT"/);
+
+  const otherLines = buildActiveSlotReloadLines("custom-app.service", "USR1").join("\n");
+  assert.match(otherLines, /systemctl kill -s USR1 'custom-app\.service'/);
+  assert.match(otherLines, /systemctl is-active --quiet 'custom-app\.service'/);
+});
+
+test("registry configures vibeos SIGHUP reload and powermouse web/so/all deploy modes", () => {
+  assert.equal(PROJECTS.vibeos.deploy.modes.web.reloadUnit, "abulxt-edge-wisp.service");
+  assert.equal(PROJECTS.vibeos.deploy.modes.quick.reloadUnit, "abulxt-edge-wisp.service");
+  assert.ok(PROJECTS.powermouse.builds.web);
+  assert.equal(PROJECTS.powermouse.deploy.modes.web.kind, "rsync");
+  assert.equal(PROJECTS.powermouse.deploy.modes.web.remoteDir, "/var/www/powermouse");
+  assert.equal(PROJECTS.powermouse.deploy.modes.web.reloadUnit, "abulxt-edge-wisp.service");
+  assert.equal(PROJECTS.powermouse.deploy.modes.all.kind, "multi");
+  assert.deepEqual(PROJECTS.powermouse.deploy.modes.all.steps, ["so", "web"]);
 });

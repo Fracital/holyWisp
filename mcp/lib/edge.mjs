@@ -1055,6 +1055,51 @@ function formatDurationSeconds(sec) {
   return `${rem}s`;
 }
 
+export function buildActiveSlotReloadLines(unit, sig = "HUP") {
+  const signal = sig || "HUP";
+  if (unit === "abulxt-edge-wisp.service" || unit === "abulxt-edge-wisp-green.service") {
+    return [
+      'if systemctl is-active --quiet abulxt-edge-wisp-green.service; then',
+      '  TARGET_UNIT="abulxt-edge-wisp-green.service"',
+      'elif systemctl is-active --quiet abulxt-edge-wisp.service; then',
+      '  TARGET_UNIT="abulxt-edge-wisp.service"',
+      "else",
+      '  echo "ERROR: neither abulxt-edge-wisp.service nor abulxt-edge-wisp-green.service is active" >&2',
+      "  exit 1",
+      "fi",
+      `systemctl kill -s ${signal} "$TARGET_UNIT"`,
+      'systemctl is-active --quiet "$TARGET_UNIT"',
+    ];
+  }
+  return [
+    `systemctl kill -s ${signal} ${shQuote(unit)}`,
+    `systemctl is-active --quiet ${shQuote(unit)}`,
+  ];
+}
+
+export async function checkStaleDistWarning(sourceRoot, localDir) {
+  const idxPath = path.join(localDir, "index.html");
+  if (!fs.existsSync(idxPath)) return null;
+  let indexMtimeSec = 0;
+  try {
+    indexMtimeSec = Math.floor(fs.statSync(idxPath).mtimeMs / 1000);
+  } catch {
+    return null;
+  }
+  const gitRes = await runCommand("git", ["-C", sourceRoot, "log", "-1", "--format=%ct %h"], { timeoutMs: 5000 });
+  if (!gitRes.ok) return null;
+  const [tsRaw, shaRaw] = gitRes.stdout.trim().split(/\s+/);
+  const headCommitTs = Number(tsRaw);
+  const headSha = shaRaw || "HEAD";
+  if (!Number.isFinite(headCommitTs) || headCommitTs <= 0) return null;
+  if (indexMtimeSec < headCommitTs) {
+    const idxIso = new Date(indexMtimeSec * 1000).toISOString();
+    const headIso = new Date(headCommitTs * 1000).toISOString();
+    return `stale build warning: ${idxPath} (${idxIso}) predates commit ${headSha} (${headIso})`;
+  }
+  return null;
+}
+
 export function buildBlueGreenReplaceCmd({
   remotePath = null,
   remoteTmp = null,
@@ -2845,12 +2890,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
     "  exit $RC",
     "fi",
     'echo "$OUT"',
-    ...(reload
-      ? [
-          "systemctl kill -s HUP abulxt-edge-wisp.service",
-          "systemctl is-active --quiet abulxt-edge-wisp.service",
-        ]
-      : []),
+    ...(reload ? buildActiveSlotReloadLines("abulxt-edge-wisp.service", "HUP") : []),
   ]
     .filter(Boolean)
     .join("\n");
@@ -3566,11 +3606,15 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
       "  done",
       "fi",
       ...(stepSpec.reloadUnit
-        ? [
-            `systemctl kill -s ${stepSpec.reloadSignal || "HUP"} ${shQuote(stepSpec.reloadUnit)}`,
-            `systemctl is-active --quiet ${shQuote(stepSpec.reloadUnit)}`,
-          ]
-        : []),
+        ? buildActiveSlotReloadLines(stepSpec.reloadUnit, stepSpec.reloadSignal || "HUP")
+        : stepSpec.host === EDGE_HOST
+          ? [
+              "if ! systemctl is-active --quiet abulxt-edge-wisp-green.service && ! systemctl is-active --quiet abulxt-edge-wisp.service; then",
+              '  echo "ERROR: neither abulxt-edge-wisp.service nor abulxt-edge-wisp-green.service is active" >&2',
+              "  exit 1",
+              "fi",
+            ]
+          : []),
     ].join("\n");
     const swapRes = await sshRun(stepSpec.host, swapScript, 20_000);
     if (!swapRes.ok) {
@@ -3687,11 +3731,12 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
 
     if (stepSpec.reloadUnit && !dryRun) {
       const sig = stepSpec.reloadSignal || "HUP";
-      const relRes = await sshRun(stepSpec.host, `systemctl kill -s ${sig} ${shQuote(stepSpec.reloadUnit)}`, 10_000);
+      const reloadScript = ["set -euo pipefail", ...buildActiveSlotReloadLines(stepSpec.reloadUnit, sig)].join("\n");
+      const relRes = await sshRun(stepSpec.host, reloadScript, 10_000);
       if (!relRes.ok) {
         return formatFailureReport({
           stage: "reload",
-          command: `systemctl kill -s ${sig} ${stepSpec.reloadUnit}`,
+          command: `reload ${stepSpec.reloadUnit} (${sig})`,
           exitCode: relRes.exitCode,
           durationMs: relRes.durationMs,
           stdout: relRes.stdout,
@@ -3745,7 +3790,20 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
       });
     }
     if (stepSpec.reloadUnit) {
-      await sshRun(stepSpec.host, `systemctl kill -s ${stepSpec.reloadSignal || "HUP"} ${shQuote(stepSpec.reloadUnit)}`, 10_000);
+      const sig = stepSpec.reloadSignal || "HUP";
+      const reloadScript = ["set -euo pipefail", ...buildActiveSlotReloadLines(stepSpec.reloadUnit, sig)].join("\n");
+      const relRes = await sshRun(stepSpec.host, reloadScript, 10_000);
+      if (!relRes.ok) {
+        return formatFailureReport({
+          stage: "reload",
+          command: `reload ${stepSpec.reloadUnit} (${sig})`,
+          exitCode: relRes.exitCode,
+          durationMs: relRes.durationMs,
+          stdout: relRes.stdout,
+          stderr: relRes.stderr,
+          category: "systemd",
+        });
+      }
     }
     return {
       ok: true,
@@ -4017,6 +4075,22 @@ export async function deploySingleCall({
       }
 
       await jobManager.updateStage(job.jobId, "backup-and-sync", 75, 100, `${dryRun ? "Dry-run syncing" : "Deploying"} ${proj.name} (${deployMode})`);
+      const staleBuildWarnings = [];
+      if (!build) {
+        const candidateSpecs =
+          spec.kind === "multi"
+            ? spec.steps.map((s) => proj.deploy.modes[s]).filter(Boolean)
+            : [spec];
+        for (const cs of candidateSpecs) {
+          if (cs.localDir && (cs.kind === "rsync-release" || cs.kind === "rsync" || cs.kind === "holt-web")) {
+            const warn = await checkStaleDistWarning(sourceRoot, path.join(sourceRoot, cs.localDir));
+            if (warn) {
+              staleBuildWarnings.push(warn);
+              jobManager.appendLog(job.jobId, warn, "stderr");
+            }
+          }
+        }
+      }
       let syncOutcome;
       if (spec.kind === "multi") {
         const subResults = [];
@@ -4112,7 +4186,8 @@ export async function deploySingleCall({
         verifyCheck,
         rolledBack,
         liveAt,
-        message: `${proj.name} (${deployMode}) ${dryRun ? "dry-run" : "deployed"} successfully${liveAt ? ` - ${liveAt}` : ""}`,
+        ...(staleBuildWarnings.length > 0 ? { staleBuildWarning: staleBuildWarnings.join("; ") } : {}),
+        message: `${proj.name} (${deployMode}) ${dryRun ? "dry-run" : "deployed"} successfully${liveAt ? ` - ${liveAt}` : ""}${staleBuildWarnings.length > 0 ? ` [${staleBuildWarnings.join("; ")}]` : ""}`,
       };
       await jobManager.finishJob(job.jobId, true, finalPayload);
       if (!dryRun) {
