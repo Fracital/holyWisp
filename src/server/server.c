@@ -9,7 +9,6 @@
  * table and the DNS cache are process-wide and lock internally. One maintenance thread does the
  * periodic evictions, reputation decay and saves, and DNS cache expiry.
  */
-#include "holywisp/ext_runtime.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
@@ -2405,7 +2404,6 @@ fail: {
 	hw_reputation_free(s->reputation);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_runtime_ctrl_free(s->runtime_ctrl);
-	hw_ext_global_registry_shutdown();
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
@@ -2572,7 +2570,6 @@ void hw_server_free(hw_server *s) {
 	wt_hosts_unref(s->wt_hosts_cur);
 	hw_stream_sni_stop(s->edge_stream_sni);
 	hw_runtime_ctrl_free(s->runtime_ctrl);
-	hw_ext_global_registry_shutdown();
 	hw_tls_edge_bridge_stop(s->edge_bridge);
 	hw_dos_shield_free(s->edge_dos);
 	hw_acme_client_free(s->edge_acme);
