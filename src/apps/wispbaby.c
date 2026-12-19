@@ -46,6 +46,7 @@
 #define WB_HISTORY_EVERY       15u     // 15 x 2s = 30s
 #define WB_SNAPSHOT_EVERY      30u     // 30 x 2s = 60s
 #define WB_REDIS_STALE_MS      10000LL // 10s staleness threshold for /live
+#define WB_MAX_PLAUSIBLE_BPS   25000000000ULL // 25 Gbps ceiling filters counter-baseline spikes
 #define WB_SNAP_MAGIC          0x57424832U
 #define WB_SNAP_VERSION        2U
 #define WB_DEFAULT_STATE_FILE  "/var/lib/holywisp/wispbaby-history.bin"
@@ -151,6 +152,7 @@ typedef struct wb_state {
 
 	// Protected by stats_mu: multi-resolution rings, rolling totals, and cached Redis blobs.
 	pthread_mutex_t stats_mu;
+	int has_baseline;
 	int64_t last_tick_ms;
 	uint64_t last_down_bytes;
 	uint64_t last_up_bytes;
@@ -462,7 +464,7 @@ static void wb_read_counters(const wb_state *st, wb_raw_counters *out) {
 }
 
 static void wb_sample_tick(wb_state *st, int64_t dt_ms) {
-	if (dt_ms < 1) dt_ms = WB_M10_STEP_MS;
+	if (dt_ms < 250) dt_ms = WB_M10_STEP_MS;
 	int64_t now_sec = wb_now_sec(st);
 	int64_t now_ms = now_sec * 1000LL;
 	int64_t now_hour = now_sec / 3600;
@@ -479,6 +481,23 @@ static void wb_sample_tick(wb_state *st, int64_t dt_ms) {
 
 	uint64_t down_bps = (dd * 8000ULL) / (uint64_t)dt_ms;
 	uint64_t up_bps = (du * 8000ULL) / (uint64_t)dt_ms;
+	if (down_bps > WB_MAX_PLAUSIBLE_BPS || up_bps > WB_MAX_PLAUSIBLE_BPS ||
+	    (down_bps + up_bps) > WB_MAX_PLAUSIBLE_BPS) {
+		st->last_tick_ms = now_ms;
+		st->last_down_bytes = cur.down_bytes;
+		st->last_up_bytes = cur.up_bytes;
+		st->last_speedtest_bytes = cur.speedtest_bytes;
+		st->last_sessions_total = cur.sessions_total;
+		for (int d = 0; d < HW_WBDOM_COUNT; d++) {
+			st->last_dom_down_bytes[d] = cur.dom_down_bytes[d];
+			st->last_dom_up_bytes[d] = cur.dom_up_bytes[d];
+			st->cur_dom_sessions_active[d] = cur.dom_sessions_active[d];
+		}
+		st->cur_sessions_active = cur.sessions_active;
+		st->cur_streams_active = cur.streams_active;
+		pthread_mutex_unlock(&st->stats_mu);
+		return;
+	}
 	uint64_t dom_down_bps[HW_WBDOM_COUNT];
 	uint64_t dom_up_bps[HW_WBDOM_COUNT];
 	uint64_t dom_delta[HW_WBDOM_COUNT];
@@ -753,10 +772,11 @@ static void wb_snapshot_load(wb_state *st) {
 	pthread_mutex_unlock(&st->you_mu);
 
 	pthread_mutex_lock(&st->stats_mu);
+	st->has_baseline = st->bound_server != NULL ? 0 : 1;
 	st->last_tick_ms = now_ms;
-	st->last_down_bytes = snap->total_down_bytes;
-	st->last_up_bytes = snap->total_up_bytes;
-	st->last_speedtest_bytes = snap->total_down_bytes + snap->total_up_bytes;
+	st->last_down_bytes = st->bound_server != NULL ? 0 : snap->total_down_bytes;
+	st->last_up_bytes = st->bound_server != NULL ? 0 : snap->total_up_bytes;
+	st->last_speedtest_bytes = st->bound_server != NULL ? 0 : (snap->total_down_bytes + snap->total_up_bytes);
 	st->all_bytes = snap->all_bytes;
 	st->all_sessions = snap->all_sessions;
 	st->all_speedtest_bytes = snap->all_speedtest_bytes;
@@ -769,9 +789,12 @@ static void wb_snapshot_load(wb_state *st) {
 		memcpy(st->cur_dom_down_bps, snap->cur_dom_down_bps, sizeof(st->cur_dom_down_bps));
 		memcpy(st->cur_dom_up_bps, snap->cur_dom_up_bps, sizeof(st->cur_dom_up_bps));
 	}
-	if ((now_ms - snap->peak24h_at_ms) <= 86400000LL) {
+	if (snap->peak24h_bps <= WB_MAX_PLAUSIBLE_BPS && (now_ms - snap->peak24h_at_ms) <= 86400000LL) {
 		st->peak24h_bps = snap->peak24h_bps;
 		st->peak24h_at_ms = snap->peak24h_at_ms;
+	} else {
+		st->peak24h_bps = 0;
+		st->peak24h_at_ms = 0;
 	}
 
 	st->m10_t0_ms = snap->m10_t0_ms;
@@ -779,12 +802,18 @@ static void wb_snapshot_load(wb_state *st) {
 	st->m10_count = snap->m10_count;
 	memcpy(st->m10_bps, snap->m10_bps, sizeof(st->m10_bps));
 	memcpy(st->m10_dom_bps, snap->m10_dom_bps, sizeof(st->m10_dom_bps));
+	for (uint32_t i = 0; i < WB_M10_SLOTS; i++) {
+		if (st->m10_bps[i] > WB_MAX_PLAUSIBLE_BPS) st->m10_bps[i] = 0;
+	}
 
 	st->h24_t0_ms = snap->h24_t0_ms;
 	st->h24_head = snap->h24_head;
 	st->h24_count = snap->h24_count;
 	memcpy(st->h24_bps, snap->h24_bps, sizeof(st->h24_bps));
 	memcpy(st->h24_dom_bps, snap->h24_dom_bps, sizeof(st->h24_dom_bps));
+	for (uint32_t i = 0; i < WB_H24_SLOTS; i++) {
+		if (st->h24_bps[i] > WB_MAX_PLAUSIBLE_BPS) st->h24_bps[i] = 0;
+	}
 	st->h24_accum_sum = snap->h24_accum_sum;
 	st->h24_accum_n = snap->h24_accum_n;
 	memcpy(st->h24_dom_accum_sum, snap->h24_dom_accum_sum, sizeof(st->h24_dom_accum_sum));
@@ -794,6 +823,9 @@ static void wb_snapshot_load(wb_state *st) {
 	st->d7_count = snap->d7_count;
 	memcpy(st->d7_bps, snap->d7_bps, sizeof(st->d7_bps));
 	memcpy(st->d7_dom_bps, snap->d7_dom_bps, sizeof(st->d7_dom_bps));
+	for (uint32_t i = 0; i < WB_D7_SLOTS; i++) {
+		if (st->d7_bps[i] > WB_MAX_PLAUSIBLE_BPS) st->d7_bps[i] = 0;
+	}
 	st->d7_accum_sum = snap->d7_accum_sum;
 	st->d7_accum_n = snap->d7_accum_n;
 	memcpy(st->d7_dom_accum_sum, snap->d7_dom_accum_sum, sizeof(st->d7_dom_accum_sum));
