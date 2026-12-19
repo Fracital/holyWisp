@@ -239,16 +239,17 @@ export function renderGraphDashboard(graphData, opts = {}) {
   if (mode === "all" || mode === "traffic") {
     const tr = graphData?.traffic || {};
     const sum = tr.summary || { now: 0, avg: 0, p95: 0, max: 0 };
-    const topDomains = (graphData?.domains || []).slice(0, 2);
+    const domainPalette = [theme.magenta, theme.green, theme.yellow, theme.orange, theme.blue, theme.white];
+    const activeDomains = (graphData?.domains || [])
+      .filter((d) => d.seriesMbps && d.seriesMbps.some((v) => v > 0))
+      .slice(0, 6);
     const series = [
       { label: `edge total (${win})`, values: tr.seriesMbps || [], colorFn: theme.cyan },
-      ...topDomains
-        .filter((d) => d.seriesMbps && d.seriesMbps.some((v) => v > 0))
-        .map((d, idx) => ({
-          label: d.label,
-          values: d.seriesMbps,
-          colorFn: idx === 0 ? theme.magenta : theme.green,
-        })),
+      ...activeDomains.map((d, idx) => ({
+        label: d.label,
+        values: d.seriesMbps,
+        colorFn: domainPalette[idx % domainPalette.length],
+      })),
     ];
 
     const headerStats =

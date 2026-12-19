@@ -409,17 +409,17 @@ export function renderBrailleChart({
   const gridBits = Array.from({ length: rows }, () => new Uint8Array(plotCols));
   const gridColor = Array.from({ length: rows }, () => new Int8Array(plotCols).fill(-1));
 
-  const setDot = (px, py, sIdx) => {
+  const setDot = (px, py, sIdx, isFill = false) => {
     if (px < 0 || px >= subW || py < 0 || py >= subH) return;
     const cellX = px >> 1;
     const cellY = py >> 2;
     gridBits[cellY][cellX] |= BRAILLE_DOTS[py & 3][px & 1];
-    if (gridColor[cellY][cellX] === -1 || sIdx === 0) {
+    if (!isFill || gridColor[cellY][cellX] === -1) {
       gridColor[cellY][cellX] = sIdx;
     }
   };
 
-  for (let sIdx = validSeries.length - 1; sIdx >= 0; sIdx--) {
+  for (let sIdx = 0; sIdx < validSeries.length; sIdx++) {
     const s = validSeries[sIdx];
     const samples = resampleSeries(s.values, subW);
     let prevY = null;
@@ -427,17 +427,17 @@ export function renderBrailleChart({
       const val = Math.max(lo, Math.min(niceMax, samples[px]));
       const norm = (val - lo) / Math.max(1e-9, niceMax - lo);
       const py = subH - 1 - Math.round(norm * (subH - 1));
-      setDot(px, py, sIdx);
+      setDot(px, py, sIdx, false);
       if (prevY != null && Math.abs(py - prevY) > 1) {
         const step = py > prevY ? 1 : -1;
         for (let yy = prevY + step; yy !== py; yy += step) {
-          setDot(px, yy, sIdx);
+          setDot(px, yy, sIdx, false);
         }
       }
-      if (fillPrimary && sIdx === 0 && py < subH - 1) {
-        // Subtle vertical fill dots for primary series so peaks read clearly.
+      if (fillPrimary && validSeries.length === 1 && sIdx === 0 && py < subH - 1) {
+        // Subtle vertical fill dots for single-series charts so peaks read clearly.
         for (let yy = py + 2; yy < subH; yy += 2) {
-          setDot(px, yy, sIdx);
+          setDot(px, yy, sIdx, true);
         }
       }
       prevY = py;

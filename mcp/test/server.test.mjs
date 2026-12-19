@@ -944,3 +944,21 @@ test("buildBlueGreenReplaceCmd and filterStandbyEdgeUnits enforce zero-downtime 
     ["abulxt-edge-wisp-green.service", "abulxt-edge-router.service"],
   );
 });
+
+test("renderBrailleChart preserves distinct colors for overlapping multi-site series", () => {
+  const colorTheme = createTheme(true);
+  const lines = renderBrailleChart({
+    series: [
+      { label: "edge total", values: [100, 100, 100, 100, 100, 100], colorFn: colorTheme.cyan },
+      { label: "Fracital", values: [60, 60, 60, 60, 60, 60], colorFn: colorTheme.magenta },
+      { label: "wisp.baby", values: [25, 25, 25, 25, 25, 25], colorFn: colorTheme.green },
+    ],
+    width: 60,
+    height: 8,
+    theme: colorTheme,
+  });
+  const plotOnly = lines.slice(0, 8).join("\n");
+  assert.ok(plotOnly.includes("\x1b[38;5;45m"), "primary cyan curve should be visible");
+  assert.ok(plotOnly.includes("\x1b[38;5;177m"), "magenta site curve should be visible");
+  assert.ok(plotOnly.includes("\x1b[38;5;84m"), "green site curve should be visible");
+});
