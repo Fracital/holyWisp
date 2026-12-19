@@ -15,10 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HW_SITE_MAX_ROUTES     64
-#define HW_SITE_MAX_HEADERS    32
-#define HW_SITE_MAX_DENY       16
-#define HW_SITE_MAX_IP_ALLOWS  16
+#define HW_SITE_MAX_ROUTES    64
+#define HW_SITE_MAX_HEADERS   32
+#define HW_SITE_MAX_DENY      16
+#define HW_SITE_MAX_IP_ALLOWS 16
 
 typedef struct hw_site_cidr {
 	int family; // AF_INET or AF_INET6
