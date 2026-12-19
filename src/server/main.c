@@ -23,8 +23,9 @@ int hw_vault_invite_cli(int argc, char **argv);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 static hw_server *g_server;
 // Held by the stdin watcher and the stop-signal thread while they stop the server and by main

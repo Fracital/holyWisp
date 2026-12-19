@@ -2681,8 +2681,8 @@ int wt_listener_init(hw_server *s) {
 	if (n > (int)HW_ARRAY_LEN(fds)) n = (int)HW_ARRAY_LEN(fds); // a CID's first byte names at most 256
 	uint16_t bound = 0;
 	for (int i = 0; i < n; i++) {
-		fds[i] =
-		    i == 0 ? udp_bind_first(host, port, steer, cfg->reuseport_replace, &bound) : udp_bind(host, bound, steer, NULL);
+		fds[i] = i == 0 ? udp_bind_first(host, port, steer, cfg->reuseport_replace, &bound)
+		                : udp_bind(host, bound, steer, NULL);
 		// An ephemeral TCP port (port 0, as tests ask) promises nothing about the UDP port of the
 		// same number, which another socket may hold: then any UDP port will do.
 		if (fds[i] < 0 && i == 0 && errno == EADDRINUSE && !cfg->port && !cfg->webtransport_port) {
