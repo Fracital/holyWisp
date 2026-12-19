@@ -420,7 +420,7 @@ export function renderGraphDashboard(graphData, opts = {}) {
         tone: bottleneckTone(h.bottleneck),
       }),
     );
-  } else if (mode === "system" && !graphData?.system?.host) {
+  } else if ((mode === "all" || mode === "system") && !graphData?.system?.host) {
     sections.push(
       renderBox({
         title: "Edge System",

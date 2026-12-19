@@ -208,11 +208,17 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 }
 
 static int handle_subcommand(int argc, char **argv) {
-	if (argc >= 2 &&
-	    (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "stats") == 0 || strcmp(argv[1], "audit") == 0 ||
-	     strcmp(argv[1], "anomalies") == 0 || strcmp(argv[1], "libs") == 0 || strcmp(argv[1], "test") == 0 ||
-	     strcmp(argv[1], "update") == 0 || strcmp(argv[1], "version") == 0 || strcmp(argv[1], "completion") == 0)) {
-		return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
+	if (argc >= 2) {
+		static const char *const cli_cmds[] = {
+		    "list",  "stats",  "graph",    "links",         "urls",   "filter",  "audit",
+		    "anomalies", "libs", "test",   "auth",          "whoami", "site",    "domain",
+		    "deploy-static", "rbac", "backup", "backups",   "update", "version", "completion",
+		};
+		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
+			if (strcmp(argv[1], cli_cmds[i]) == 0) {
+				return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
+			}
+		}
 	}
 	if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
 		return dispatch_mcp_script("server.mjs", argv[0], argc, argv);
