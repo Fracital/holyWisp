@@ -18,7 +18,6 @@
 #include "stomp_edge.h"
 #include "worktree_watch.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -29,6 +28,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
 #include <sys/stat.h>
 
 #ifndef PATH_MAX
