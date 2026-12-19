@@ -44,12 +44,12 @@
 #include "byod_router.h"
 #include "dev_hmr.h"
 #include "dos_shield.h"
+#include "holt_guard.h"
 #include "holywisp_webclient.h"
 #include "internal.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
 #include "redis_cert.h"
-#include "holt_guard.h"
 #include "site.h"
 
 #include <ctype.h>

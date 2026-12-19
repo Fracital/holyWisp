@@ -21,13 +21,13 @@
 #include "dev_hmr.h"
 #include "git_sync.h"
 #include "hdr_norm.h"
+#include "holt_guard.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
 #include "rproxy.h"
 #include "runtime_ctrl.h"
-#include "holt_guard.h"
 #include "site.h"
 #include "stomp_edge.h"
 #include "tls_tcp.h"
@@ -3196,8 +3196,7 @@ static int http_process(hw_conn *c) {
 	}
 	// Native Holt client guard (_cv cookie v0x03, cover/gate/scraper/referer checks) for HTML navigations.
 	if (!req.is_websocket && site && site->holt_guard &&
-	    (strcmp(req.method, "GET") == 0 || strcmp(req.method, "HEAD") == 0) &&
-	    !hw_holt_is_bypass_path(req.path)) {
+	    (strcmp(req.method, "GET") == 0 || strcmp(req.method, "HEAD") == 0) && !hw_holt_is_bypass_path(req.path)) {
 		const char *hg_secret = hw_holt_resolve_secret(site->holt_guard_secret);
 		if (hg_secret) {
 			const char *hg_ua = hw_http_header_get(&req, "User-Agent");
@@ -3215,16 +3214,16 @@ static int http_process(hw_conn *c) {
 				int hlen = hw_holt_render_cover_html(cover_html, sizeof(cover_html));
 				conn_head_done(c);
 				http_reply_x(c, 200, "OK", "text/html; charset=utf-8",
-				             "X-Holt-Guard: cover\r\nCache-Control: no-store\r\n",
-				             hlen > 0 ? cover_html : "", hlen > 0 ? (size_t)hlen : 0);
+				             "X-Holt-Guard: cover\r\nCache-Control: no-store\r\n", hlen > 0 ? cover_html : "",
+				             hlen > 0 ? (size_t)hlen : 0);
 				return 0;
 			} else {
 				char gate_html[1024];
 				int hlen = hw_holt_render_gate_html(site->holt_guard_mount, gate_html, sizeof(gate_html));
 				conn_head_done(c);
 				http_reply_x(c, 200, "OK", "text/html; charset=utf-8",
-				             "X-Holt-Guard: gate\r\nCache-Control: no-store\r\n",
-				             hlen > 0 ? gate_html : "", hlen > 0 ? (size_t)hlen : 0);
+				             "X-Holt-Guard: gate\r\nCache-Control: no-store\r\n", hlen > 0 ? gate_html : "",
+				             hlen > 0 ? (size_t)hlen : 0);
 				return 0;
 			}
 		}

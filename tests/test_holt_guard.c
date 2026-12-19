@@ -8,19 +8,19 @@
 
 static void test_ua_family(void) {
 	char out[32];
-	CHECK_EQ(hw_holt_ua_family("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36", out,
-	                           sizeof(out)),
-	         0);
+	CHECK_EQ(
+	    hw_holt_ua_family("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36", out, sizeof(out)),
+	    0);
 	CHECK_STR(out, "cr|win");
 
-	CHECK_EQ(hw_holt_ua_family("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/130.0.0.0 Edg/130.0.0.0", out,
-	                           sizeof(out)),
-	         0);
+	CHECK_EQ(
+	    hw_holt_ua_family("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/130.0.0.0 Edg/130.0.0.0", out, sizeof(out)),
+	    0);
 	CHECK_STR(out, "edge|cros");
 
-	CHECK_EQ(hw_holt_ua_family("Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0", out,
-	                           sizeof(out)),
-	         0);
+	CHECK_EQ(
+	    hw_holt_ua_family("Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0", out, sizeof(out)),
+	    0);
 	CHECK_STR(out, "ff|lin");
 
 	CHECK_EQ(hw_holt_ua_family("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/17.0 Safari/605.1.15", out,
@@ -183,15 +183,14 @@ static void test_classifiers_and_html(void) {
 }
 
 static void test_nginx_conf_directives(void) {
-	const char *conf =
-	    "server {\n"
-	    "    server_name guard.example.com;\n"
-	    "    holt_guard on;\n"
-	    "    holt_guard_mount /_hg/t;\n"
-	    "    holt_guard_secret s3cr3t;\n"
-	    "    holt_wisp_ticket on;\n"
-	    "    holt_wisp_check_ip off;\n"
-	    "}\n";
+	const char *conf = "server {\n"
+	                   "    server_name guard.example.com;\n"
+	                   "    holt_guard on;\n"
+	                   "    holt_guard_mount /_hg/t;\n"
+	                   "    holt_guard_secret s3cr3t;\n"
+	                   "    holt_wisp_ticket on;\n"
+	                   "    holt_wisp_check_ip off;\n"
+	                   "}\n";
 	char err[256] = {0};
 	hw_nginx_config *nc = hw_nginx_config_parse_str(conf, "test.conf", NULL, err, sizeof(err));
 	CHECK(nc != NULL, "parse failed: %s", err);
