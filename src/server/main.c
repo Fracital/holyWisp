@@ -210,9 +210,9 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 static int handle_subcommand(int argc, char **argv) {
 	if (argc >= 2) {
 		static const char *const cli_cmds[] = {
-		    "list",  "stats",  "graph",    "links",         "urls",   "filter",  "audit",
-		    "anomalies", "libs", "test",   "auth",          "whoami", "site",    "domain",
-		    "deploy-static", "rbac", "backup", "backups",   "update", "version", "completion",
+		    "list",          "stats", "graph",  "links",   "urls",   "filter",  "audit",
+		    "anomalies",     "libs",  "test",   "auth",    "whoami", "site",    "domain",
+		    "deploy-static", "rbac",  "backup", "backups", "update", "version", "completion",
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {
