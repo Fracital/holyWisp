@@ -2662,7 +2662,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		append_code_block(&ph, "sh", icmd, strlen(icmd));
 
 		/* Image Grid (Holt-style fullscreen lightbox opens on click). */
-		sb_puts(&ph, "<div class=\"img-grid\">\n");
+		{
+			char gc_buf[64];
+			snprintf(gc_buf, sizeof(gc_buf), "<div class=\"img-grid\" data-count=\"%zu\">\n", gcount);
+			sb_puts(&ph, gc_buf);
+		}
 		for (size_t gi = 0; gi < gcount; gi++) {
 			sb_puts(&ph, "<button type=\"button\" class=\"img-tile\" data-img-src=\"");
 			sb_esc(&ph, gsrcs[gi]);
