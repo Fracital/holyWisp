@@ -43,7 +43,7 @@ _holywisp_complete() {
     fi
   fi
 
-  local top_cmds="list stats graph links urls filter audit anomalies libs test auth whoami site domain deploy-static rbac backup backups update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
+  local top_cmds="list stats graph links urls filter audit anomalies libs test auth whoami site domain deploy-static rbac backup backups pm pm-build pm-verify pm-deploy cf pkg install ci add remove run pack publish self-update update version mcp completion help build dev preview bake enable disable vendor-update vault-invite"
   local int_services="holywisp wispbaby fracital stomp powermouse vibeos holyunb abstract vault kewl krunk kru pages fg flyinggorilla pop poppytroppy snooty snootyrecords systemya achroma splash blockshooter mcpanel mc mcnode mail2 coordinator matchmaker play dl krunker-party divide dev"
   local filter_vendors="all goguardian lightspeed securly contentkeeper linewize cisco iboss fortiguard lanschool palo blocksi blocksiai aristotlek12 senso gaggle dnsfilter symantec smoothwall sophos deledao drewcotech-horizon zscaler"
   local server_flags="-c --config -t --check-config -T -s -V --version -h --help --host --port --workers --nginx-config --site-config --site-dir --allow-tcp --allow-udp --allow-direct-ip --allow-private --allow-loopback --allow-host --block-host --allow-port --block-port --enable-v2 --enable-twisp --policy-file --flood-protection --reputation --proxy --proxy-udp --webtransport-cert-dir --webtransport-path --vlan --transparent-domain --transparent-backend"
@@ -203,6 +203,64 @@ _holywisp_complete() {
         COMPREPLY=($(compgen -W "explore status snapshots ls find cat pull check" -- "$cur"))
       else
         COMPREPLY=($(compgen -W "--host -i --identity --port --bind --local --json" -- "$cur"))
+      fi
+      return 0
+      ;;
+    pm)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "list ls info search browse build verify deploy publish prune" -- "$cur"))
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--json --dry-run --access=public --public --private --tag" -- "$cur"))
+      elif [ "${COMP_WORDS[2]:-}" = "build" ] || [ "${COMP_WORDS[2]:-}" = "verify" ] || [ "${COMP_WORDS[2]:-}" = "deploy" ] || [ "${COMP_WORDS[2]:-}" = "publish" ]; then
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    pm-build|pm-verify|pm-deploy)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--dry-run" -- "$cur"))
+      else
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    pkg)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "browse list info search prune" -- "$cur"))
+      fi
+      return 0
+      ;;
+    cf)
+      if [ "$cword" -eq 2 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "status pages deploy dns cutover sync-creds" -- "$cur"))
+      elif [ "${COMP_WORDS[2]:-}" = "dns" ] && [ "$cword" -eq 3 ] && [[ "$cur" != -* ]]; then
+        COMPREPLY=($(compgen -W "zones list tunnels upsert" -- "$cur"))
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--project --domain --account --branch --dry-run --json --name --content --type --no-proxy --ttl --zone --edge-ip --host --config --dir" -- "$cur"))
+      elif [ "${COMP_WORDS[2]:-}" = "pages" ]; then
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    publish)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--access=public --public --private --tag --dry-run" -- "$cur"))
+      else
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    pack)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--out" -- "$cur"))
+      else
+        _holywisp_complete_dirs "$cur"
+      fi
+      return 0
+      ;;
+    install|ci|add|remove|run|self-update)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "--dry-run --json --allow-scripts" -- "$cur"))
       fi
       return 0
       ;;
