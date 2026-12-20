@@ -1,0 +1,305 @@
+/*
+ * src/npm/resolver.c - Overrides-aware semver resolution using hw_semver_*,
+ * abbreviated install-v1 packument fetches from https://pm.eli.gift/, and direct
+ * GitHub codeload tarball resolution for github:/git+https: specs.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "holywisp/npm_core.h"
+
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HW_NPM_DEFAULT_REGISTRY "https://pm.eli.gift/"
+#define HW_NPM_INSTALL_ACCEPT   "application/vnd.npm.install-v1+json"
+
+int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
+int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrides, const char *pkg_name,
+                            const char *req_range, char *out_range, size_t out_cap);
+int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
+                         size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
+int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
+                            size_t *out_len, long *out_status);
+int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
+                          size_t *out_resp_len, long *out_status);
+
+static int valid_gh_segment(const char *s, size_t len) {
+	if (len == 0 || len > 100) return 0;
+	if (s[0] == '.' || s[0] == '-') return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		         c == '.';
+		if (!ok) return 0;
+	}
+	if (len >= 2 && s[0] == '.' && s[1] == '.') return 0;
+	return 1;
+}
+
+static int valid_gh_ref(const char *s, size_t len) {
+	if (len == 0 || len > 200) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c <= 0x20 || c >= 0x7f || c == '\\' || c == '?' || c == '#') return 0;
+	}
+	if (strstr(s, "..") != NULL) return 0;
+	return 1;
+}
+
+/* Resolve github:owner/repo#ref or git+https://github.com/owner/repo(.git)#ref
+ * to https://codeload.github.com/owner/repo/tar.gz/ref. */
+int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap) {
+	if (!spec || !out_url || out_cap == 0) return -1;
+	const char *p = NULL;
+	if (strncmp(spec, "github:", 7) == 0) {
+		p = spec + 7;
+	} else if (strncmp(spec, "git+https://github.com/", 23) == 0) {
+		p = spec + 23;
+	} else if (strncmp(spec, "https://github.com/", 19) == 0) {
+		p = spec + 19;
+	} else {
+		return -1;
+	}
+
+	const char *slash = strchr(p, '/');
+	if (!slash) return -1;
+	size_t owner_len = (size_t)(slash - p);
+	if (!valid_gh_segment(p, owner_len)) return -1;
+
+	const char *repo = slash + 1;
+	const char *hash = strchr(repo, '#');
+	size_t repo_len = hash ? (size_t)(hash - repo) : strlen(repo);
+	if (repo_len > 4 && memcmp(repo + repo_len - 4, ".git", 4) == 0) repo_len -= 4;
+	if (!valid_gh_segment(repo, repo_len)) return -1;
+
+	const char *ref = hash ? (hash + 1) : "HEAD";
+	size_t ref_len = strlen(ref);
+	if (!valid_gh_ref(ref, ref_len)) return -1;
+
+	int n = snprintf(out_url, out_cap, "https://codeload.github.com/%.*s/%.*s/tar.gz/%.*s", (int)owner_len, p,
+	                 (int)repo_len, repo, (int)ref_len, ref);
+	if (n < 0 || (size_t)n >= out_cap) return -1;
+	return 0;
+}
+
+int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrides, const char *pkg_name,
+                            const char *req_range, char *out_range, size_t out_cap) {
+	if (!pkg_name || !out_range || out_cap == 0) return -1;
+	const char *eff = req_range ? req_range : "*";
+	if (overrides && noverrides > 0) {
+		const char *ov = hw_semver_override_lookup(overrides, noverrides, pkg_name, req_range);
+		if (ov && ov[0]) eff = ov;
+	}
+	int n = snprintf(out_range, out_cap, "%s", eff);
+	if (n < 0 || (size_t)n >= out_cap) return -1;
+	return 0;
+}
+
+int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
+                         size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx) {
+	if (!pkg_name || !versions || nversions == 0 || !out_idx) return -1;
+	char eff[128];
+	if (hw_hnpm_effective_range(overrides, noverrides, pkg_name, req_range, eff, sizeof(eff)) != 0) return -1;
+
+	int found = 0;
+	size_t best_idx = 0;
+	hw_semver best_sv;
+	memset(&best_sv, 0, sizeof(best_sv));
+
+	for (size_t i = 0; i < nversions; i++) {
+		if (!versions[i]) continue;
+		hw_semver sv;
+		if (hw_semver_parse(versions[i], &sv) != 0) continue;
+		if (hw_semver_satisfies(&sv, eff) != 1) continue;
+		if (!found || hw_semver_cmp(&sv, &best_sv) > 0) {
+			found = 1;
+			best_idx = i;
+			best_sv = sv;
+		}
+	}
+	if (!found) return -1;
+	*out_idx = best_idx;
+	return 0;
+}
+
+int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap) {
+	if (!pkg_name || !out_url || out_cap == 0) return -1;
+	const char *base = (registry && registry[0]) ? registry : getenv("HW_NPM_REGISTRY");
+	if (!base || !base[0]) base = HW_NPM_DEFAULT_REGISTRY;
+
+	char canon[HW_NPM_NAME_MAX + 1];
+	if (hw_npm_canon_name(pkg_name, canon, sizeof(canon)) != 0) return -1;
+
+	size_t blen = strlen(base);
+	int trail = (blen > 0 && base[blen - 1] == '/');
+
+	/* Encode '/' in scoped names as %2F for registry URLs. */
+	char enc[HW_NPM_NAME_MAX * 3 + 1];
+	size_t ei = 0;
+	for (size_t i = 0; canon[i]; i++) {
+		if (canon[i] == '/') {
+			if (ei + 3 >= sizeof(enc)) return -1;
+			enc[ei++] = '%';
+			enc[ei++] = '2';
+			enc[ei++] = 'F';
+		} else {
+			if (ei + 1 >= sizeof(enc)) return -1;
+			enc[ei++] = canon[i];
+		}
+	}
+	enc[ei] = '\0';
+
+	int n = snprintf(out_url, out_cap, "%s%s%s", base, trail ? "" : "/", enc);
+	if (n < 0 || (size_t)n >= out_cap) return -1;
+	return 0;
+}
+
+/* ---- Runtime dlopen(libcurl) HTTP transport (zero hard deps) ---- */
+
+typedef struct {
+	uint8_t *data;
+	size_t len;
+	size_t cap;
+} curl_buf;
+
+static size_t curl_write_cb(const char *ptr, size_t size, size_t nmemb, void *userdata) {
+	curl_buf *b = (curl_buf *)userdata;
+	if (nmemb > 0 && size > SIZE_MAX / nmemb) return 0;
+	size_t add = size * nmemb;
+	if (add > 64u * 1024u * 1024u || b->len > 64u * 1024u * 1024u - add) return 0;
+	if (b->len + add + 1 > b->cap) {
+		size_t ncap = b->cap ? b->cap * 2 : 8192;
+		while (ncap < b->len + add + 1) ncap *= 2;
+		uint8_t *nd = realloc(b->data, ncap);
+		if (!nd) return 0;
+		b->data = nd;
+		b->cap = ncap;
+	}
+	memcpy(b->data + b->len, ptr, add);
+	b->len += add;
+	b->data[b->len] = '\0';
+	return add;
+}
+
+struct curl_slist;
+typedef void CURL;
+
+typedef struct {
+	void *dl;
+	CURL *(*easy_init)(void);
+	void (*easy_cleanup)(CURL *);
+	int (*easy_setopt)(CURL *, int, ...);
+	int (*easy_perform)(CURL *);
+	int (*easy_getinfo)(CURL *, int, ...);
+	struct curl_slist *(*slist_append)(struct curl_slist *, const char *);
+	void (*slist_free_all)(struct curl_slist *);
+} hw_curl_api;
+
+#define HW_CURLOPT_URL            10002
+#define HW_CURLOPT_WRITEFUNCTION  20011
+#define HW_CURLOPT_WRITEDATA      10001
+#define HW_CURLOPT_HTTPHEADER     10023
+#define HW_CURLOPT_FOLLOWLOCATION 52
+#define HW_CURLOPT_TIMEOUT        13
+#define HW_CURLOPT_CUSTOMREQUEST  10036
+#define HW_CURLOPT_POSTFIELDS     10015
+#define HW_CURLOPT_POSTFIELDSIZE  60
+#define HW_CURLINFO_RESPONSE_CODE 0x200002
+
+static int load_curl(hw_curl_api *c) {
+	memset(c, 0, sizeof(*c));
+	c->dl = dlopen("libcurl.so.4", RTLD_LAZY);
+	if (!c->dl) c->dl = dlopen("libcurl.so", RTLD_LAZY);
+	if (!c->dl) return -1;
+	*(void **)(&c->easy_init) = dlsym(c->dl, "curl_easy_init");
+	*(void **)(&c->easy_cleanup) = dlsym(c->dl, "curl_easy_cleanup");
+	*(void **)(&c->easy_setopt) = dlsym(c->dl, "curl_easy_setopt");
+	*(void **)(&c->easy_perform) = dlsym(c->dl, "curl_easy_perform");
+	*(void **)(&c->easy_getinfo) = dlsym(c->dl, "curl_easy_getinfo");
+	*(void **)(&c->slist_append) = dlsym(c->dl, "curl_slist_append");
+	*(void **)(&c->slist_free_all) = dlsym(c->dl, "curl_slist_free_all");
+	if (!c->easy_init || !c->easy_cleanup || !c->easy_setopt || !c->easy_perform || !c->easy_getinfo ||
+	    !c->slist_append || !c->slist_free_all) {
+		dlclose(c->dl);
+		memset(c, 0, sizeof(*c));
+		return -1;
+	}
+	return 0;
+}
+
+static int http_do(const char *method, const char *url, const char *accept, const char *bearer, const uint8_t *body,
+                   size_t body_len, uint8_t **out_body, size_t *out_len, long *out_status) {
+	if (!url || !out_body || !out_len) return -1;
+	*out_body = NULL;
+	*out_len = 0;
+	if (out_status) *out_status = 0;
+
+	hw_curl_api c;
+	if (load_curl(&c) != 0) return -1;
+
+	CURL *eh = c.easy_init();
+	if (!eh) {
+		dlclose(c.dl);
+		return -1;
+	}
+
+	curl_buf buf = {NULL, 0, 0};
+	struct curl_slist *hdrs = NULL;
+	char hdr_line[512];
+	if (accept && accept[0]) {
+		snprintf(hdr_line, sizeof(hdr_line), "Accept: %s", accept);
+		hdrs = c.slist_append(hdrs, hdr_line);
+	}
+	if (bearer && bearer[0]) {
+		snprintf(hdr_line, sizeof(hdr_line), "Authorization: Bearer %s", bearer);
+		hdrs = c.slist_append(hdrs, hdr_line);
+	}
+	if (body && body_len > 0) {
+		hdrs = c.slist_append(hdrs, "Content-Type: application/json");
+	}
+
+	c.easy_setopt(eh, HW_CURLOPT_URL, url);
+	c.easy_setopt(eh, HW_CURLOPT_WRITEFUNCTION, curl_write_cb);
+	c.easy_setopt(eh, HW_CURLOPT_WRITEDATA, &buf);
+	c.easy_setopt(eh, HW_CURLOPT_FOLLOWLOCATION, 1L);
+	c.easy_setopt(eh, HW_CURLOPT_TIMEOUT, 120L);
+	if (hdrs) c.easy_setopt(eh, HW_CURLOPT_HTTPHEADER, hdrs);
+	if (method && strcmp(method, "PUT") == 0) {
+		c.easy_setopt(eh, HW_CURLOPT_CUSTOMREQUEST, "PUT");
+		c.easy_setopt(eh, HW_CURLOPT_POSTFIELDS, body ? (const char *)body : "");
+		c.easy_setopt(eh, HW_CURLOPT_POSTFIELDSIZE, (long)body_len);
+	}
+
+	int rc = c.easy_perform(eh);
+	long status = 0;
+	c.easy_getinfo(eh, HW_CURLINFO_RESPONSE_CODE, &status);
+	if (out_status) *out_status = status;
+
+	if (hdrs) c.slist_free_all(hdrs);
+	c.easy_cleanup(eh);
+	dlclose(c.dl);
+
+	if (rc != 0) {
+		free(buf.data);
+		return -1;
+	}
+	*out_body = buf.data;
+	*out_len = buf.len;
+	return 0;
+}
+
+int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
+                            size_t *out_len, long *out_status) {
+	return http_do("GET", url, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, out_body,
+	               out_len, out_status);
+}
+
+int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
+                          size_t *out_resp_len, long *out_status) {
+	return http_do("PUT", url, "application/json", bearer, body, body_len, out_resp, out_resp_len, out_status);
+}

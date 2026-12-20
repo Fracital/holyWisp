@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
@@ -385,11 +386,18 @@ void hw_app_http_resp_init(hw_app_http_resp *resp) {
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 	resp->body = resp->inline_body;
 	resp->body_cap = HW_APP_INLINE_BODY - 1;
+	resp->file_fd = -1;
+	resp->file_size = 0;
 }
 
 void hw_app_http_resp_free(hw_app_http_resp *resp) {
 	if (!resp) return;
 	if (resp->body && resp->body != resp->inline_body) free(resp->body);
+	if (resp->file_fd >= 0) {
+		close(resp->file_fd);
+		resp->file_fd = -1;
+	}
+	resp->file_size = 0;
 	resp->body = NULL;
 	resp->body_len = 0;
 	resp->body_cap = 0;

@@ -1,0 +1,446 @@
+/*
+ * tests/test_hnpm.c - Unit tests for the zero-Node.js holywisp npm engine:
+ *   lock_v3 streaming scanner + hnpm.lock.bin round-trip + byte-drift invalidation,
+ *   semver resolver + overrides + GitHub codeload URLs,
+ *   hardened materialize (tar-slip, dev/FIFO, escaping links, dupes, setuid strip, CAS != /tmp),
+ *   fail-closed --allow-scripts,
+ *   self-update Ed25519 verification + tamper/privilege rejection,
+ *   audit user:device table formatting.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "holywisp/ed25519_verify.h"
+#include "holywisp/npm_core.h"
+#include "holywisp/sha256.h"
+#include "holywisp/sha512.h"
+#include "test.h"
+
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Declarations for sibling src/npm modules */
+typedef struct {
+	char *path;
+	char *name;
+	char *version;
+	char *resolved;
+	char *integrity;
+	uint32_t flags;
+} hw_hnpm_lock_entry;
+
+typedef struct {
+	uint8_t lock_sha256[HW_SHA256_LEN];
+	uint8_t pkg_sha256[HW_SHA256_LEN];
+	char *root_name;
+	char *root_version;
+	uint32_t lockfile_version;
+	hw_hnpm_lock_entry *entries;
+	size_t count;
+	size_t cap;
+} hw_hnpm_lock;
+
+typedef struct {
+	char target[64];
+	char version[64];
+	char url[512];
+	uint8_t sha512[HW_SHA512_LEN];
+	uint8_t sig[HW_ED25519_SIG_LEN];
+} hw_update_manifest;
+
+extern void hw_hnpm_lock_free(hw_hnpm_lock *lk);
+extern int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out);
+extern int hw_hnpm_lock_scan_file(const char *lock_path, const char *pkg_path, hw_hnpm_lock *out);
+extern int hw_hnpm_lock_write_bin(const char *bin_path, const hw_hnpm_lock *lk);
+extern int hw_hnpm_lock_read_bin(const char *bin_path, const uint8_t lock_sha[HW_SHA256_LEN],
+                                  const uint8_t pkg_sha[HW_SHA256_LEN], hw_hnpm_lock *out);
+extern int hw_hnpm_lock_load_cached(const char *lock_path, const char *pkg_path, const char *bin_path,
+                                    hw_hnpm_lock *out, int *out_cache_hit);
+extern int hw_hnpm_lock_write_v3(const char *lock_path, const hw_hnpm_lock *lk);
+
+extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
+extern int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
+                                size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
+extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+
+extern int hw_hnpm_cas_root(char *out, size_t out_cap);
+extern int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_dir, int readonly_mode);
+
+extern int hw_hnpm_script_allowed(const char *pkg_name, const char *const *allowlist, size_t allow_count);
+extern int hw_hnpm_run_lifecycle_script(const char *pkg_name, const char *pkg_dir, const char *cmd,
+                                        const char *const *allowlist, size_t allow_count, int *out_skipped);
+extern int hw_hnpm_parse_allowlist(const char *csv, char **out_items, size_t max_items, size_t *out_count);
+
+extern int hw_hnpm_update_target_valid(const char *target);
+extern int hw_hnpm_update_format_msg(const hw_update_manifest *m, char *out, size_t out_cap);
+extern int hw_hnpm_update_verify_artifact(const hw_update_manifest *m, const uint8_t *artifact, size_t artifact_len,
+                                          const uint8_t pubkey[HW_ED25519_PUB_LEN]);
+extern int hw_hnpm_update_apply_staged(const char *staged_path, const char *dest_path);
+
+extern int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
+
+static void write_tar_hdr(uint8_t *hdr, const char *name, char type, uint64_t mode, uint64_t size,
+                          const char *linkname) {
+	memset(hdr, 0, 512);
+	snprintf((char *)hdr, 100, "%s", name);
+	snprintf((char *)(hdr + 100), 8, "%07llo", (unsigned long long)mode);
+	snprintf((char *)(hdr + 108), 8, "0000000");
+	snprintf((char *)(hdr + 116), 8, "0000000");
+	snprintf((char *)(hdr + 124), 12, "%011llo", (unsigned long long)size);
+	snprintf((char *)(hdr + 136), 12, "00000000000");
+	memset(hdr + 148, ' ', 8);
+	hdr[156] = (uint8_t)type;
+	if (linkname) snprintf((char *)(hdr + 157), 100, "%s", linkname);
+	memcpy(hdr + 257, "ustar", 5);
+	hdr[263] = '0';
+	hdr[264] = '0';
+	unsigned int sum = 0;
+	for (size_t i = 0; i < 512; i++) sum += hdr[i];
+	snprintf((char *)(hdr + 148), 8, "%06o", sum);
+}
+
+static int build_single_tar_gz(const char *name, char type, uint64_t mode, const char *body, const char *linkname,
+                               uint8_t **out_gz, size_t *out_len) {
+	size_t blen = body ? strlen(body) : 0;
+	size_t padded = (blen + 511u) & ~(size_t)511u;
+	size_t tar_len = 512u + padded + 1024u;
+	uint8_t *tar = calloc(1, tar_len);
+	if (!tar) return -1;
+	write_tar_hdr(tar, name, type, mode, blen, linkname);
+	if (blen > 0) memcpy(tar + 512, body, blen);
+	int rc = hw_gz_write_member(tar, tar_len, 0, out_gz, out_len);
+	free(tar);
+	return rc;
+}
+
+static int build_dup_tar_gz(const char *name, uint8_t **out_gz, size_t *out_len) {
+	size_t tar_len = 512u * 4u + 1024u;
+	uint8_t *tar = calloc(1, tar_len);
+	if (!tar) return -1;
+	write_tar_hdr(tar, name, '0', 0644, 1, NULL);
+	tar[512] = 'a';
+	write_tar_hdr(tar + 1024, name, '0', 0644, 1, NULL);
+	tar[1536] = 'b';
+	int rc = hw_gz_write_member(tar, tar_len, 0, out_gz, out_len);
+	free(tar);
+	return rc;
+}
+
+static void test_lock_v3_roundtrip_and_invalidation(void) {
+	char dir_tmpl[128];
+	hw_test_tmp(dir_tmpl, sizeof(dir_tmpl), "hnpm-lk");
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+
+	char lock_path[256], pkg_path[256], bin_path[256], canon_path[256];
+	snprintf(lock_path, sizeof(lock_path), "%s/package-lock.json", dir_tmpl);
+	snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", dir_tmpl);
+	snprintf(bin_path, sizeof(bin_path), "%s/hnpm.lock.bin", dir_tmpl);
+	snprintf(canon_path, sizeof(canon_path), "%s/canon.json", dir_tmpl);
+
+	const char *sample_lock =
+	    "{\n"
+	    "  \"name\": \"demo-app\",\n"
+	    "  \"version\": \"1.2.3\",\n"
+	    "  \"lockfileVersion\": 3,\n"
+	    "  \"requires\": true,\n"
+	    "  \"packages\": {\n"
+	    "    \"\": { \"name\": \"demo-app\", \"version\": \"1.2.3\" },\n"
+	    "    \"node_modules/@scope/foo\": {\n"
+	    "      \"version\": \"2.0.0\",\n"
+	    "      \"resolved\": \"https://pm.eli.gift/@scope/foo/-/foo-2.0.0.tgz\",\n"
+	    "      \"integrity\": \"sha512-abc==\",\n"
+	    "      \"dev\": true,\n"
+	    "      \"hasInstallScript\": true\n"
+	    "    },\n"
+	    "    \"node_modules/bar\": { \"version\": \"0.9.1\" }\n"
+	    "  }\n"
+	    "}\n";
+	const char *sample_pkg = "{\"name\":\"demo-app\",\"version\":\"1.2.3\"}\n";
+
+	FILE *f = fopen(lock_path, "w");
+	CHECK(f != NULL, "open lock");
+	fputs(sample_lock, f);
+	fclose(f);
+	f = fopen(pkg_path, "w");
+	CHECK(f != NULL, "open pkg");
+	fputs(sample_pkg, f);
+	fclose(f);
+
+	hw_hnpm_lock lk;
+	int hit = -1;
+	CHECK_EQ(hw_hnpm_lock_load_cached(lock_path, pkg_path, bin_path, &lk, &hit), 0);
+	CHECK_EQ(hit, 0);
+	CHECK_EQ(lk.count, 2);
+	CHECK_STR(lk.root_name, "demo-app");
+	CHECK_STR(lk.entries[0].name, "@scope/foo");
+	CHECK_STR(lk.entries[0].version, "2.0.0");
+	CHECK_EQ(hw_hnpm_lock_write_v3(canon_path, &lk), 0);
+	hw_hnpm_lock_free(&lk);
+
+	/* Second load must hit hnpm.lock.bin cache. */
+	CHECK_EQ(hw_hnpm_lock_load_cached(lock_path, pkg_path, bin_path, &lk, &hit), 0);
+	CHECK_EQ(hit, 1);
+	CHECK_EQ(lk.count, 2);
+	hw_hnpm_lock_free(&lk);
+
+	/* Single-byte drift in package.json must auto-invalidate hnpm.lock.bin. */
+	f = fopen(pkg_path, "w");
+	CHECK(f != NULL, "open pkg2");
+	fputs("{\"name\":\"demo-app\",\"version\":\"1.2.4\"}\n", f);
+	fclose(f);
+	CHECK_EQ(hw_hnpm_lock_load_cached(lock_path, pkg_path, bin_path, &lk, &hit), 0);
+	CHECK_EQ(hit, 0);
+	hw_hnpm_lock_free(&lk);
+
+	/* Verify canonical writer output re-scans cleanly. */
+	CHECK_EQ(hw_hnpm_lock_scan_file(canon_path, pkg_path, &lk), 0);
+	CHECK_EQ(lk.count, 2);
+	CHECK_STR(lk.entries[0].path, "node_modules/@scope/foo");
+	CHECK_STR(lk.entries[1].path, "node_modules/bar");
+	hw_hnpm_lock_free(&lk);
+
+	/* Also smoke-scan real lockfiles if present on this dev machine. */
+	const char *real_locks[] = {
+	    "/home/dev/src/powermouse/package-lock.json",
+	    "/home/dev/src/Fracital/package-lock.json",
+	    "/home/dev/src/SystemYA/package-lock.json",
+	};
+	for (size_t i = 0; i < 3; i++) {
+		if (access(real_locks[i], R_OK) == 0) {
+			CHECK_EQ(hw_hnpm_lock_scan_file(real_locks[i], NULL, &lk), 0);
+			CHECK(lk.count > 10, "real lock %s should have packages", real_locks[i]);
+			hw_hnpm_lock_free(&lk);
+		}
+	}
+
+	unlink(lock_path);
+	unlink(pkg_path);
+	unlink(bin_path);
+	unlink(canon_path);
+	rmdir(dir_tmpl);
+	printf("ok lock_v3_roundtrip_and_invalidation\n");
+	fflush(stdout);
+}
+
+static void test_resolver_semver_overrides_and_github(void) {
+	char url[256];
+	CHECK_EQ(hw_hnpm_resolve_github_spec("github:Fracital/EpoxyTransport#75741326", url, sizeof(url)), 0);
+	CHECK_STR(url, "https://codeload.github.com/Fracital/EpoxyTransport/tar.gz/75741326");
+
+	CHECK_EQ(hw_hnpm_resolve_github_spec("git+https://github.com/Fracital/EpoxyTransport.git#abc123", url,
+	                                     sizeof(url)),
+	         0);
+	CHECK_STR(url, "https://codeload.github.com/Fracital/EpoxyTransport/tar.gz/abc123");
+
+	CHECK_EQ(hw_hnpm_resolve_github_spec("github:../evil/repo#main", url, sizeof(url)), -1);
+	CHECK_EQ(hw_hnpm_resolve_github_spec("https://evil.example/a/b", url, sizeof(url)), -1);
+
+	const char *vers[] = {"1.0.0", "1.2.0", "1.5.3", "2.0.0"};
+	size_t idx = 99;
+	CHECK_EQ(hw_hnpm_pick_version("lodash", "^1.0.0", NULL, 0, vers, 4, &idx), 0);
+	CHECK_EQ(idx, 2);
+
+	hw_semver_override ov[] = {{"lodash", "^1.0.0", "2.0.0"}};
+	CHECK_EQ(hw_hnpm_pick_version("lodash", "^1.0.0", ov, 1, vers, 4, &idx), 0);
+	CHECK_EQ(idx, 3);
+
+	CHECK_EQ(hw_hnpm_build_packument_url("https://pm.eli.gift/", "@scope/pkg", url, sizeof(url)), 0);
+	CHECK_STR(url, "https://pm.eli.gift/@scope%2Fpkg");
+
+	printf("ok resolver_semver_overrides_and_github\n");
+	fflush(stdout);
+}
+
+static void test_materialize_hardening(void) {
+	char dir_tmpl[128];
+	hw_test_tmp(dir_tmpl, sizeof(dir_tmpl), "hnpm-mat");
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+
+	uint8_t *gz = NULL;
+	size_t gz_len = 0;
+
+	/* Reject tar-slip (..) */
+	CHECK_EQ(build_single_tar_gz("package/../evil.txt", '0', 0644, "pwn", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Reject leading / */
+	CHECK_EQ(build_single_tar_gz("/etc/passwd", '0', 0644, "pwn", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Reject device node ('3') and FIFO ('6') */
+	CHECK_EQ(build_single_tar_gz("package/dev", '3', 0644, NULL, NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+	CHECK_EQ(build_single_tar_gz("package/fifo", '6', 0644, NULL, NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Reject escaping symlink and absolute symlink */
+	CHECK_EQ(build_single_tar_gz("package/link", '2', 0777, NULL, "../../etc/shadow", &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+	CHECK_EQ(build_single_tar_gz("package/abslink", '2', 0777, NULL, "/etc/shadow", &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Reject .holywisp-attest.json as symlink */
+	CHECK_EQ(build_single_tar_gz("package/.holywisp-attest.json", '2', 0777, NULL, "other", &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Reject duplicate member path */
+	CHECK_EQ(build_dup_tar_gz("package/dup.txt", &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), -1);
+	free(gz);
+
+	/* Valid executable with setuid bit -> stripped to 0555 in readonly CAS mode */
+	CHECK_EQ(build_single_tar_gz("package/bin/tool", '0', 04755, "#!/bin/sh\n", NULL, &gz, &gz_len), 0);
+	CHECK_EQ(hw_hnpm_extract_tar_gz(gz, gz_len, dir_tmpl, 1), 0);
+	free(gz);
+
+	char tool_path[256];
+	snprintf(tool_path, sizeof(tool_path), "%s/bin/tool", dir_tmpl);
+	struct stat st;
+	CHECK_EQ(stat(tool_path, &st), 0);
+	CHECK_EQ((st.st_mode & (S_ISUID | S_ISGID | 01000)), 0);
+	CHECK_EQ((st.st_mode & 0777), 0555);
+
+	/* CAS root must never resolve to /tmp */
+	const char *old_home = getenv("HOME");
+	const char *old_xdg = getenv("XDG_CACHE_HOME");
+	char saved_home[256] = "";
+	char saved_xdg[256] = "";
+	if (old_home) snprintf(saved_home, sizeof(saved_home), "%s", old_home);
+	if (old_xdg) snprintf(saved_xdg, sizeof(saved_xdg), "%s", old_xdg);
+	setenv("HOME", "/tmp", 1);
+	unsetenv("XDG_CACHE_HOME");
+	char cas[256];
+	CHECK_EQ(hw_hnpm_cas_root(cas, sizeof(cas)), -1);
+	if (saved_home[0]) setenv("HOME", saved_home, 1);
+	if (saved_xdg[0]) setenv("XDG_CACHE_HOME", saved_xdg, 1);
+
+	chmod(tool_path, 0644);
+	unlink(tool_path);
+	char bin_dir[256];
+	snprintf(bin_dir, sizeof(bin_dir), "%s/bin", dir_tmpl);
+	rmdir(bin_dir);
+	rmdir(dir_tmpl);
+	printf("ok materialize_hardening\n");
+	fflush(stdout);
+}
+
+static void test_scripts_fail_closed(void) {
+	char dir_tmpl[128];
+	hw_test_tmp(dir_tmpl, sizeof(dir_tmpl), "hnpm-scr");
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+
+	char marker[256];
+	snprintf(marker, sizeof(marker), "%s/ran", dir_tmpl);
+	char cmd[300];
+	snprintf(cmd, sizeof(cmd), "echo ok > %s", marker);
+
+	/* Default empty allowlist: must NOT run. */
+	int skipped = 0;
+	CHECK_EQ(hw_hnpm_run_lifecycle_script("evil-pkg", dir_tmpl, cmd, NULL, 0, &skipped), 0);
+	CHECK_EQ(skipped, 1);
+	CHECK(access(marker, F_OK) != 0, "script must not run without allowlist");
+
+	/* Explicit allowlist: runs allowed package only. */
+	char *allow[8];
+	size_t nallow = 0;
+	CHECK_EQ(hw_hnpm_parse_allowlist("esbuild,sharp", allow, 8, &nallow), 0);
+	CHECK_EQ(nallow, 2);
+	CHECK_EQ(hw_hnpm_script_allowed("evil-pkg", (const char *const *)allow, nallow), 0);
+	CHECK_EQ(hw_hnpm_script_allowed("esbuild", (const char *const *)allow, nallow), 1);
+
+	CHECK_EQ(hw_hnpm_run_lifecycle_script("esbuild", dir_tmpl, cmd, (const char *const *)allow, nallow, &skipped), 0);
+	CHECK_EQ(skipped, 0);
+	CHECK_EQ(access(marker, F_OK), 0);
+
+	for (size_t i = 0; i < nallow; i++) free(allow[i]);
+	unlink(marker);
+	rmdir(dir_tmpl);
+	printf("ok scripts_fail_closed\n");
+	fflush(stdout);
+}
+
+static void test_self_update_verify_and_priv_split(void) {
+	CHECK_EQ(hw_hnpm_update_target_valid("holywisp"), 1);
+	CHECK_EQ(hw_hnpm_update_target_valid("vibebox"), 1);
+	CHECK_EQ(hw_hnpm_update_target_valid("vibedos"), 1);
+	CHECK_EQ(hw_hnpm_update_target_valid("vibeos"), 1);
+	CHECK_EQ(hw_hnpm_update_target_valid("../evil"), 0);
+
+	hw_update_manifest m;
+	memset(&m, 0, sizeof(m));
+	snprintf(m.target, sizeof(m.target), "holywisp");
+	snprintf(m.version, sizeof(m.version), "1.0.0");
+	const uint8_t artifact[] = "hello-binary";
+	hw_sha512(artifact, sizeof(artifact) - 1, m.sha512);
+
+	uint8_t dummy_pub[HW_ED25519_PUB_LEN] = {0};
+	/* Bad signature must be rejected. */
+	CHECK_EQ(hw_hnpm_update_verify_artifact(&m, artifact, sizeof(artifact) - 1, dummy_pub), -1);
+
+	/* Tampered artifact must be rejected. */
+	const uint8_t tampered[] = "evil-binary!";
+	CHECK_EQ(hw_hnpm_update_verify_artifact(&m, tampered, sizeof(tampered) - 1, dummy_pub), -1);
+
+	/* Unprivileged apply to /usr/local/bin/holywisp must be refused. */
+	if (geteuid() != 0) {
+		CHECK_EQ(hw_hnpm_update_apply_staged("/nonexistent", "/usr/local/bin/holywisp"), -1);
+	}
+
+	printf("ok self_update_verify_and_priv_split\n");
+	fflush(stdout);
+}
+
+static void test_audit_table_formatting(void) {
+	const char *jsonl =
+	    "{\"ts\":\"2026-12-20T01:00:00Z\",\"user\":\"vida\",\"device\":\"devbox\",\"action\":\"publish\","
+	    "\"pkg\":\"@sysce/stomp\",\"ver\":\"4.2.0\",\"key_id\":\"k-devbox-1\"}\n"
+	    "{\"ts\":\"2026-12-20T01:05:00Z\",\"user_device\":\"snoot:mac\",\"action\":\"tag\","
+	    "\"pkg\":\"holywisp\",\"ver\":\"0.5.7\",\"key_id\":\"k-snoot-2\"}\n";
+
+	char path[128];
+	hw_test_tmp(path, sizeof(path), "hnpm-audit");
+	int fd = mkstemp(path);
+	CHECK(fd >= 0, "mkstemp");
+	FILE *f = fdopen(fd, "w+");
+	CHECK(f != NULL, "fdopen");
+	CHECK_EQ(hw_hnpm_format_audit_table(jsonl, strlen(jsonl), f), 0);
+	fflush(f);
+	rewind(f);
+
+	char buf[2048];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	unlink(path);
+
+	CHECK(strstr(buf, "vida:devbox") != NULL, "missing vida:devbox in audit table");
+	CHECK(strstr(buf, "snoot:mac") != NULL, "missing snoot:mac in audit table");
+	CHECK(strstr(buf, "@sysce/stomp@4.2.0") != NULL, "missing pkg@ver");
+	CHECK(strstr(buf, "(2 audit entries)") != NULL, "missing entry count");
+	printf("ok audit_table_formatting\n");
+	fflush(stdout);
+}
+
+int main(void) {
+	test_lock_v3_roundtrip_and_invalidation();
+	test_resolver_semver_overrides_and_github();
+	test_materialize_hardening();
+	test_scripts_fail_closed();
+	test_self_update_verify_and_priv_split();
+	test_audit_table_formatting();
+	printf("test_hnpm: %d checks passed\n", g_checks);
+	return 0;
+}

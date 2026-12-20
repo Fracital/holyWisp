@@ -77,7 +77,7 @@
 // the loop's batch and leave in one send (conn_kick). Anything larger is worth its own write.
 #define CONN_DEFER_MAX (64 * 1024)
 
-#define HW_APP_MAX_BODY        (32u * 1024u * 1024u)
+#define HW_APP_MAX_BODY        (128u * 1024u * 1024u)
 #define CONN_HTTP_MAX_REQS     100000u
 #define CONN_HTTP_KEEPALIVE_MS 65000ULL
 #define CONN_ASSET_CACHE_MAX   (256u * 1024u)
@@ -1920,13 +1920,26 @@ static void conn_http_reset(hw_conn *c, int from_rproxy) {
 	if (!c->in_http_process && hw_buf_avail(&c->rbuf) > 0) conn_process(c);
 }
 
+// Match a header name strictly at the start of a header line (case-insensitive).
+static int hdr_block_has(const char *extra, const char *name_colon) {
+	if (!extra || !name_colon) return 0;
+	size_t nlen = strlen(name_colon);
+	const char *p = extra;
+	while (*p) {
+		if (strncasecmp(p, name_colon, nlen) == 0) return 1;
+		const char *nl = strchr(p, '\n');
+		if (!nl) break;
+		p = nl + 1;
+	}
+	return 0;
+}
+
 // `extra` is zero or more complete header lines, each ending in CRLF.
 static void http_reply_x(hw_conn *c, int status, const char *reason, const char *ctype, const char *extra,
                          const void *body, size_t blen) {
 	if (status >= 400) c->http_keepalive = 0;
-	int has_nosniff = extra && (strstr(extra, "X-Content-Type-Options:") != NULL ||
-	                            strstr(extra, "x-content-type-options:") != NULL);
-	int has_cc = extra && (strstr(extra, "Cache-Control:") != NULL || strstr(extra, "cache-control:") != NULL);
+	int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
+	int has_cc = hdr_block_has(extra, "Cache-Control:");
 	char head[6144];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 %d %s\r\n"
@@ -2680,6 +2693,46 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			}
 			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
 			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "application/octet-stream";
+			if (aresp.file_fd >= 0) {
+				int is_head = (strcmp(req->method, "HEAD") == 0);
+				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
+				int has_cc = hdr_block_has(extra, "Cache-Control:");
+				if (aresp.status >= 400) c->http_keepalive = 0;
+				char head[6144];
+				int n = snprintf(head, sizeof(head),
+				                 "HTTP/1.1 %d %s\r\n"
+				                 "Content-Type: %s\r\n"
+				                 "Content-Length: %llu\r\n"
+				                 "%s"
+				                 "%s"
+				                 "%s"
+				                 "Connection: %s\r\n"
+				                 "\r\n",
+				                 aresp.status, http_status_reason(aresp.status), ct,
+				                 (unsigned long long)aresp.file_size, has_cc ? "" : "Cache-Control: no-store\r\n",
+				                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra,
+				                 c->http_keepalive ? "keep-alive" : "close");
+				if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+					hw_app_http_resp_free(&aresp);
+					conn_close(c);
+					return;
+				}
+				if (!is_head && aresp.file_size > 0) {
+					conn_release_file_fd(c);
+					off_t cur = lseek(aresp.file_fd, 0, SEEK_CUR);
+					c->file_fd = aresp.file_fd;
+					c->file_off = cur > 0 ? (uint64_t)cur : 0;
+					c->file_rem = aresp.file_size;
+					c->file_cache_slot = -1;
+					aresp.file_fd = -1; // ownership transferred to conn
+				}
+				hw_app_http_resp_free(&aresp);
+				c->state = CONN_HTTP_REPLY;
+				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_flush(c);
+				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
+				return;
+			}
 			http_reply_x(c, aresp.status, http_status_reason(aresp.status), ct, extra,
 			             aresp.body ? (const char *)aresp.body : "", aresp.body_len);
 			hw_app_http_resp_free(&aresp);
@@ -3278,9 +3331,25 @@ static int http_process(hw_conn *c) {
 				http_reply(c, 413, "Payload Too Large", "text/plain; charset=utf-8", "payload too large\n");
 				return 0;
 			}
+			// Guard against pre-auth 128MB PUT buffering DoS before app dispatch runs.
+			if (strcmp(req.method, "PUT") == 0 && cl > (4u * 1024u * 1024u)) {
+				const char *auth_hdr = hw_http_header_get(&req, "Authorization");
+				if (!auth_hdr || strncasecmp(auth_hdr, "Bearer ", 7) != 0) {
+					conn_head_done(c);
+					http_reply(c, 401, "Unauthorized", "text/plain; charset=utf-8", "authentication required\n");
+					return 0;
+				}
+			}
 			body_len = (size_t)cl;
 			size_t need = (size_t)r + body_len;
-			if (avail < need) return 0;
+			if (avail < need) {
+				if (c->handshake_timer) {
+					hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+					c->handshake_timer = hw_loop_add_timer(c->w->loop, (uint64_t)c->w->server->cfg.handshake_timeout_ms,
+					                                       0, handshake_timeout_cb, c);
+				}
+				return 0;
+			}
 		}
 	}
 
@@ -4352,7 +4421,10 @@ static void conn_read(hw_conn *c, unsigned events) {
 	c->rd_backlog = 0;
 	while (!c->closing && !conn_reads_stopped(c) && total < CONN_MAX_READ_PER_EVENT) {
 		int head = c->state == CONN_HTTP; // a head is small: no room for frames until it is in
-		if (hw_buf_reserve(&c->rbuf, head ? CONN_HEAD_CHUNK : c->read_chunk) != 0) {
+		size_t reserve = head ? ((c->head_scanned > 0 || hw_buf_avail(&c->rbuf) >= CONN_HEAD_CHUNK) ? (64u * 1024u)
+		                                                                                            : CONN_HEAD_CHUNK)
+		                      : c->read_chunk;
+		if (hw_buf_reserve(&c->rbuf, reserve) != 0) {
 			conn_close(c);
 			return;
 		}
@@ -4386,6 +4458,8 @@ static void conn_read(hw_conn *c, unsigned events) {
 			return;
 		}
 		if (c->tls && hw_tls_tcp_has_pending(c->tls)) continue;
+		if (c->tls)
+			continue; // SSL_read returns at most one TLS record (~16 KiB) < room; drain until EAGAIN for EPOLLET
 		if (head && (size_t)n == room) continue; // more of the head, or frames behind it
 		if ((size_t)n == room) {
 			// The client is sending faster than one read takes: offer more room next time, so a

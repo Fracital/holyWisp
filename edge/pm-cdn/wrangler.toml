@@ -1,0 +1,15 @@
+name = "pm-cdn"
+account_id = "b8f73a75c87e179944b503ca5450860c"
+main = "worker.ts"
+compatibility_date = "2025-12-01"
+
+routes = [
+  { pattern = "pm.eli.gift/*", zone_name = "eli.gift" }
+]
+
+[[r2_buckets]]
+binding = "PM_TARBALLS"
+bucket_name = "pm-tarballs"
+
+[vars]
+ORIGIN_URL = "https://pm.int.eli.gift"

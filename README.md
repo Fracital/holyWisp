@@ -33,7 +33,7 @@ What changed in each release is in [CHANGELOG.md](CHANGELOG.md), and running it 
 
 ## Quickstart
 
-**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows; requires Node.js >= 20). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary for Linux, macOS, and Windows into `~/.holywisp/bin` (`--no-binary` skips it), and checks for updates in the background every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp update` runs on demand):
+**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary into `~/.holywisp/bin`, and checks for updates before launching (throttled hourly; `HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp self-update` runs on demand):
 
 ```sh
 # Linux / macOS
@@ -44,6 +44,20 @@ curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
 ```
+
+**Use `holywisp` end to end** (native package manager, registry client at `https://pm.eli.gift/`, and zero-wrangler Cloudflare deploys):
+
+```sh
+holywisp install              # zero-Node CAS + hardlink install from package-lock.json v3
+holywisp run build            # run package scripts
+holywisp publish              # pack eStargz + attestation and publish to pm.eli.gift
+holywisp pkg browse           # browse the live registry catalog
+holywisp audit                # inspect authenticated user:device audit log
+holywisp cf deploy            # deploy Cloudflare Workers/R2/routes directly via CF API
+holywisp cf sync-creds        # sync Cloudflare credentials to edge
+```
+
+**Legacy `npm` wrapper** (optional, separate from the native CLI): `npm install holywisp` still provides the Node.js child-process wrapper under `node/`.
 
 **Install the package** (Debian 12+ / Ubuntu 22.04+, or Fedora 41+). This creates the isolated
 `wisp` user and installs a hardened systemd service listening on `127.0.0.1:6001`. The `.deb`

@@ -19,6 +19,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -26,6 +27,8 @@
 // The function itself is in libSystem.
 struct termios;
 pid_t forkpty(int *master, char *name, struct termios *termp, struct winsize *winp);
+// Declared directly so older macOS SDK subsets without <sys/clonefile.h> still compile cleanly.
+int clonefile(const char *src, const char *dst, uint32_t flags);
 
 // No MSG_NOSIGNAL here: the socket carries the property instead.
 static int socket_prepare(int fd, int nonblock) {
@@ -614,4 +617,77 @@ int hw_sys_runtime_dir(char *buf, size_t cap) {
 	}
 	int n = snprintf(buf, cap, "/tmp/holywisp");
 	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+int hw_sys_clone_file(const char *src, const char *dst, mode_t mode) {
+	if (!src || !dst) {
+		errno = EINVAL;
+		return -1;
+	}
+	struct stat st;
+	if (stat(src, &st) != 0) return -1;
+	if (!S_ISREG(st.st_mode)) {
+		errno = EINVAL;
+		return -1;
+	}
+	mode_t want_mode = mode ? (mode & 07777) : (st.st_mode & 07777);
+
+	// True APFS CoW clone; creates a distinct inode so chmod is safe.
+	if (clonefile(src, dst, 0) == 0) {
+		if (want_mode != (st.st_mode & 07777)) (void)chmod(dst, want_mode);
+		return 0;
+	}
+	if (errno == EEXIST) return -1;
+
+	// Fallback: mode-checked hardlink (never chmod shared inode).
+	if ((st.st_mode & 07777) == want_mode && link(src, dst) == 0) return 0;
+	if (errno == EEXIST) return -1;
+
+	// Fallback: plain copy.
+	int src_fd = open(src, O_RDONLY | O_CLOEXEC);
+	if (src_fd < 0) return -1;
+	int dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, want_mode);
+	if (dst_fd < 0) {
+		int saved = errno;
+		close(src_fd);
+		errno = saved;
+		return -1;
+	}
+	uint8_t buf[65536];
+	int rc = 0;
+	for (;;) {
+		ssize_t nr = read(src_fd, buf, sizeof(buf));
+		if (nr < 0) {
+			if (errno == EINTR) continue;
+			rc = -1;
+			break;
+		}
+		if (nr == 0) break;
+		ssize_t off = 0;
+		while (off < nr) {
+			ssize_t nw = write(dst_fd, buf + off, (size_t)(nr - off));
+			if (nw < 0) {
+				if (errno == EINTR) continue;
+				rc = -1;
+				break;
+			}
+			off += nw;
+		}
+		if (rc != 0) break;
+	}
+	int saved = errno;
+	close(src_fd);
+	if (close(dst_fd) != 0 && rc == 0) {
+		rc = -1;
+		saved = errno;
+	}
+	if (rc != 0) {
+		unlink(dst);
+		errno = saved;
+	}
+	return rc;
+}
+
+int hw_sys_sandbox_available(void) {
+	return 0;
 }

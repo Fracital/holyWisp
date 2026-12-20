@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <linux/filter.h>
+#include <linux/fs.h>
 #include <linux/io_uring.h>
 #include <linux/sockios.h>
 #include <netinet/in.h>
@@ -33,6 +34,7 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/sendfile.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -1587,6 +1589,134 @@ int hw_sys_runtime_dir(char *buf, size_t cap) {
 	}
 	int n = snprintf(buf, cap, "/run/holywisp");
 	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+static int copy_fd_contents(int src_fd, int dst_fd, off_t size) {
+	off_t off = 0;
+	int use_cfr = 1;
+	while (off < size) {
+		size_t chunk = (size_t)(size - off);
+		if (chunk > 0x7ffff000u) chunk = 0x7ffff000u;
+		if (use_cfr) {
+			ssize_t n = copy_file_range(src_fd, NULL, dst_fd, NULL, chunk, 0);
+			if (n > 0) {
+				off += n;
+				continue;
+			}
+			if (n == 0) break;
+			if (errno == EINTR) continue;
+			if (errno == EXDEV || errno == ENOSYS || errno == EOPNOTSUPP || errno == EINVAL) {
+				use_cfr = 0;
+				if (lseek(src_fd, off, SEEK_SET) < 0 || lseek(dst_fd, off, SEEK_SET) < 0) return -1;
+			} else {
+				return -1;
+			}
+		}
+		uint8_t buf[65536];
+		size_t want = chunk < sizeof(buf) ? chunk : sizeof(buf);
+		ssize_t nr = read(src_fd, buf, want);
+		if (nr < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (nr == 0) break;
+		ssize_t written = 0;
+		while (written < nr) {
+			ssize_t nw = write(dst_fd, buf + written, (size_t)(nr - written));
+			if (nw < 0) {
+				if (errno == EINTR) continue;
+				return -1;
+			}
+			written += nw;
+		}
+		off += nr;
+	}
+	return 0;
+}
+
+int hw_sys_clone_file(const char *src, const char *dst, mode_t mode) {
+	if (!src || !dst) {
+		errno = EINVAL;
+		return -1;
+	}
+	struct stat st;
+	if (stat(src, &st) != 0) return -1;
+	if (!S_ISREG(st.st_mode)) {
+		errno = EINVAL;
+		return -1;
+	}
+	mode_t want_mode = mode ? (mode & 07777) : (st.st_mode & 07777);
+
+	int src_fd = open(src, O_RDONLY | O_CLOEXEC);
+	if (src_fd < 0) return -1;
+
+	// Attempt FICLONE (true CoW on btrfs/xfs same-fs) first.
+	int dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, want_mode);
+	if (dst_fd < 0) {
+		int saved = errno;
+		close(src_fd);
+		errno = saved;
+		return -1;
+	}
+#ifdef FICLONE
+	if (ioctl(dst_fd, FICLONE, src_fd) == 0) {
+		// Safe to fchmod: FICLONE gives dst its own inode.
+		(void)fchmod(dst_fd, want_mode);
+		close(src_fd);
+		return close(dst_fd) == 0 ? 0 : -1;
+	}
+	int ficlone_err = errno;
+#else
+	int ficlone_err = EOPNOTSUPP;
+#endif
+	// FICLONE unsupported/failed. On same-dev ext4 with matching mode, try a hardlink without
+	// ever chmod-ing the shared inode in place.
+	if (ficlone_err == EOPNOTSUPP || ficlone_err == ENOTTY || ficlone_err == EINVAL || ficlone_err == EXDEV) {
+		if ((st.st_mode & 07777) == want_mode) {
+			struct stat dst_st;
+			if (fstat(dst_fd, &dst_st) == 0 && dst_st.st_dev == st.st_dev) {
+				close(dst_fd);
+				unlink(dst);
+				if (link(src, dst) == 0) {
+					close(src_fd);
+					return 0;
+				}
+				if (errno == EEXIST) {
+					close(src_fd);
+					errno = EEXIST;
+					return -1;
+				}
+				// Hardlink failed (e.g. EXDEV/EPERM/EMLINK): reopen for copy fallback.
+				dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, want_mode);
+				if (dst_fd < 0) {
+					int saved = errno;
+					close(src_fd);
+					errno = saved;
+					return -1;
+				}
+			}
+		}
+	}
+
+	int rc = copy_fd_contents(src_fd, dst_fd, st.st_size);
+	int saved = errno;
+	if (rc == 0) {
+		(void)fchmod(dst_fd, want_mode);
+	}
+	close(src_fd);
+	if (close(dst_fd) != 0 && rc == 0) {
+		rc = -1;
+		saved = errno;
+	}
+	if (rc != 0) {
+		unlink(dst);
+		errno = saved;
+	}
+	return rc;
+}
+
+int hw_sys_sandbox_available(void) {
+	return 1;
 }
 
 #ifdef __GLIBC__

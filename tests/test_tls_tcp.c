@@ -8,6 +8,7 @@
 #endif
 
 #include "holywisp/hw.h"
+#include "holywisp/server.h"
 
 #include "server/stream_sni.h"
 #include "server/tls_tcp.h"
@@ -23,6 +24,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <arpa/inet.h>
@@ -507,6 +509,125 @@ static void test_stream_sni_passthrough_routing(void) {
 }
 #endif
 
+// ---- Test 5: Large (>10 MiB) HTTPS PUT completes without EPOLLET hang -----------------------
+
+#ifdef __linux__
+static uint16_t pick_free_tcp_port(void) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "pick_free_tcp_port socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = 0;
+	CHECK(bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0, "pick_free_tcp_port bind");
+	socklen_t slen = sizeof(sin);
+	CHECK(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0, "pick_free_tcp_port getsockname");
+	uint16_t port = ntohs(sin.sin_port);
+	close(fd);
+	return port;
+}
+
+static uint64_t mono_ms(void) {
+	struct timespec ts;
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &ts) == 0, "clock_gettime");
+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void *run_server_thread(void *arg) {
+	hw_server *srv = (hw_server *)arg;
+	(void)hw_server_run(srv);
+	return NULL;
+}
+
+static void test_tls_large_https_put(void) {
+	uint16_t https_port = pick_free_tcp_port();
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.https_port = https_port;
+	cfg.workers = 1;
+	cfg.handshake_timeout_ms = 2000;
+
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new failed for https_port=%u", (unsigned)https_port);
+
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, run_server_thread, srv) == 0, "pthread_create server");
+
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "client socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(https_port);
+	struct timeval tv;
+	tv.tv_sec = 5;
+	tv.tv_usec = 0;
+	CHECK(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0, "SO_RCVTIMEO");
+	CHECK(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0, "SO_SNDTIMEO");
+	CHECK(connect(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0, "connect https");
+
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	CHECK(ctx != NULL, "SSL_CTX_new");
+	SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+	SSL *ssl = SSL_new(ctx);
+	CHECK(ssl != NULL, "SSL_new");
+	CHECK(SSL_set_fd(ssl, fd) == 1, "SSL_set_fd");
+	CHECK(SSL_connect(ssl) == 1, "SSL_connect");
+
+	const size_t body_len = 12u * 1024u * 1024u;
+	char head[256];
+	int hlen = snprintf(head, sizeof(head),
+	                    "PUT /health HTTP/1.1\r\n"
+	                    "Host: 127.0.0.1\r\n"
+	                    "Authorization: Bearer test-token\r\n"
+	                    "Content-Length: %zu\r\n"
+	                    "Connection: close\r\n\r\n",
+	                    body_len);
+	CHECK(hlen > 0 && (size_t)hlen < sizeof(head), "snprintf head");
+
+	uint64_t t0 = mono_ms();
+	CHECK(SSL_write(ssl, head, hlen) == hlen, "SSL_write head");
+
+	uint8_t chunk[65536];
+	memset(chunk, 'A', sizeof(chunk));
+	size_t sent = 0;
+	while (sent < body_len) {
+		size_t to_send = body_len - sent;
+		if (to_send > sizeof(chunk)) to_send = sizeof(chunk);
+		int wn = SSL_write(ssl, chunk, (int)to_send);
+		CHECK(wn > 0, "SSL_write body failed at %zu/%zu", sent, body_len);
+		sent += (size_t)wn;
+	}
+
+	char resp[512];
+	size_t rpos = 0;
+	while (rpos < sizeof(resp) - 1) {
+		int rn = SSL_read(ssl, resp + rpos, (int)(sizeof(resp) - 1 - rpos));
+		if (rn <= 0) break;
+		rpos += (size_t)rn;
+	}
+	resp[rpos] = '\0';
+	uint64_t elapsed = mono_ms() - t0;
+
+	CHECK(rpos > 0, "empty HTTPS response after 12 MiB PUT (elapsed=%llums)", (unsigned long long)elapsed);
+	CHECK(strstr(resp, "200 OK") != NULL, "expected 200 OK, got: %.80s", resp);
+	CHECK(elapsed < 2000ULL, "12 MiB HTTPS PUT stalled too long: %llums", (unsigned long long)elapsed);
+
+	SSL_shutdown(ssl);
+	SSL_free(ssl);
+	SSL_CTX_free(ctx);
+	close(fd);
+
+	hw_server_stop(srv);
+	pthread_join(th, NULL);
+	hw_server_free(srv);
+}
+#endif
+
 int main(void) {
 	RUN(test_sni_parser_valid);
 	RUN(test_sni_parser_missing_and_malformed);
@@ -514,6 +635,7 @@ int main(void) {
 	RUN(test_tls_tcp_dynamic_sni_switch);
 #ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
+	RUN(test_tls_large_https_put);
 #endif
 	return 0;
 }

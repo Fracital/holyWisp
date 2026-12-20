@@ -322,4 +322,16 @@ const char *hw_sys_hosts_path(char *buf, size_t cap);
 // Returns 0 on success with `buf` populated, -1 if unavailable.
 int hw_sys_runtime_dir(char *buf, size_t cap);
 
+// Clone a regular file from `src` to `dst` with requested `mode` (0 preserves src's mode bits).
+// Linux tries FICLONE (CoW on btrfs/xfs), then mode-checked hardlink on same-dev ext4 (never
+// chmod-ing a shared inode in place), then copy_file_range/read+write fallback on EXDEV.
+// macOS tries APFS clonefile(2), then mode-checked link(2), then copy fallback.
+// Windows uses CopyFileA (failing if `dst` already exists).
+// Returns 0 on success, -1 with errno on failure.
+int hw_sys_clone_file(const char *src, const char *dst, mode_t mode);
+
+// Whether OS-level child sandboxing (hw_sandbox_run_cmd) is available on this platform.
+// Returns 1 on Linux, 0 on macOS/Windows.
+int hw_sys_sandbox_available(void);
+
 #endif

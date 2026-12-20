@@ -33,6 +33,18 @@ import {
   renderSnapshotsText,
   startBackupExplorerServer,
 } from "./lib/backup.mjs";
+import {
+  cutoverTunnelToDirectEdge,
+  DEFAULT_EDGE_IP,
+  deployWorker,
+  findZoneForHostname,
+  getCloudflareStatus,
+  listDnsRecords,
+  listTunnelDnsRecords,
+  listZones,
+  syncCredsToEdge,
+  upsertDnsRecord,
+} from "./lib/cloudflare.mjs";
 import { installBashCompletion, readBashCompletion } from "./lib/completion.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { fetchEdgeSiteLinks, fetchWispStats, listBackboneServices, renderPm2Table, renderStatsDashboard } from "./lib/edge.mjs";
@@ -48,6 +60,16 @@ import {
   renderFilterVendors,
 } from "./lib/filter.mjs";
 import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
+import {
+  DEFAULT_NPM_REGISTRY,
+  fetchPackageInfo,
+  fetchRegistryCatalog,
+  pruneRegistry,
+  publishPackage,
+  renderRegistryBrowseTable,
+  searchRegistry,
+  syncConsumers,
+} from "./lib/npm_registry.mjs";
 import { createTheme, shouldUseColor } from "./lib/tui.mjs";
 import {
   autoDetectAuth,
@@ -151,6 +173,8 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp deploy-static")} <site> <dir> [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp rbac")} <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp backup")} [explore|status|snapshots|ls|find|cat|pull|check] [ARGS] [--host H] [-i KEY] [--port N] [--bind ADDR] [--local] [--json]`,
+      `  ${theme.cyan("holywisp npm")} <browse|list|info|search|publish|sync|prune> [ARGS] [--registry URL] [--tag T] [--channel C] [--keep N] [--dry-run] [--apply] [--width N] [--color|--no-color] [--json]`,
+      `  ${theme.cyan("holywisp cf")} <deploy|dns|cutover|sync-creds|status> [ARGS] [--config FILE] [--edge-ip IP] [--no-proxy] [--dry-run] [--json]`,
       `  ${theme.cyan("holywisp update")} [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]`,
       `  ${theme.cyan("holywisp version")} [--json]`,
       `  ${theme.cyan("holywisp completion")} [bash | install [--dir DIR] [--json]]`,
@@ -1167,6 +1191,238 @@ async function runLinks() {
   else process.stdout.write(`${res.formatted}\n`);
 }
 
+async function runNpmCmd() {
+  const op = args[1] || "browse";
+  const json = hasFlag("--json");
+  const registry = getOpt("--registry", DEFAULT_NPM_REGISTRY);
+  const width = parseWidthOpt() ?? (process.stdout.columns || 100);
+  const color = shouldUseColor({ color: parseColorOpt(), isTTY: Boolean(process.stdout.isTTY) });
+  const dryRun = hasFlag("--dry-run");
+  const apply = hasFlag("--apply");
+
+  const valueFlags = new Set(["--registry", "--width", "--tag", "--channel", "--keep", "--package", "--size"]);
+  const positionals = [];
+  for (let i = 2; i < args.length; i++) {
+    const a = args[i];
+    if (valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) positionals.push(a);
+  }
+
+  try {
+    if (op === "browse" || op === "list") {
+      const res = await fetchRegistryCatalog({ registry });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm ${op}: ${res.error}\n`);
+        process.exit(1);
+      }
+      if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      else process.stdout.write(`${renderRegistryBrowseTable(res, { width, color })}\n`);
+      return;
+    }
+
+    if (op === "info") {
+      const pkgName = positionals[0];
+      if (!pkgName) {
+        process.stderr.write("holywisp npm info: package name is required\n");
+        process.exit(1);
+      }
+      const res = await fetchPackageInfo(pkgName, { registry });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm info: ${res.error}\n`);
+        process.exit(1);
+      }
+      process.stdout.write(`${JSON.stringify(res.package, null, 2)}\n`);
+      return;
+    }
+
+    if (op === "search") {
+      const query = positionals.join(" ");
+      const size = Number.parseInt(getOpt("--size", "20"), 10) || 20;
+      const res = await searchRegistry(query, { registry, size });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm search: ${res.error}\n`);
+        process.exit(1);
+      }
+      if (json) {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else if (!res.objects.length) {
+        process.stdout.write("No packages matched.\n");
+      } else {
+        for (const obj of res.objects) {
+          const p = obj.package || obj;
+          process.stdout.write(`${p.name}@${p.version || "-"}${p.description ? ` - ${p.description}` : ""}\n`);
+        }
+      }
+      return;
+    }
+
+    if (op === "publish") {
+      const dir = positionals[0] || process.cwd();
+      const tag = getOpt("--tag", "nightly");
+      const nightly = !hasFlag("--no-nightly");
+      const res = await publishPackage({ dir, registry, tag, nightly, dryRun });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm publish: ${res.error}\n`);
+        process.exit(1);
+      }
+      if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      else {
+        const prefix = res.dryRun ? "[dry-run] " : "";
+        process.stdout.write(`${prefix}${res.name}@${res.version} (${res.tag}) -> ${res.url}\n`);
+      }
+      return;
+    }
+
+    if (op === "sync") {
+      const channel = getOpt("--channel", "latest");
+      const effectiveDryRun = dryRun || !apply;
+      const res = await syncConsumers({ registry, channel, dryRun: effectiveDryRun, apply });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm sync: ${res.error}\n`);
+        process.exit(1);
+      }
+      if (json) {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `Scanned ${res.projects.length} repos (${res.totalUpdates} updates, channel=${res.channel}, dryRun=${res.dryRun})\n`,
+        );
+        for (const proj of res.projects) {
+          if (!proj.updates?.length) continue;
+          process.stdout.write(`  ${proj.name} (${proj.root}):\n`);
+          for (const u of proj.updates) {
+            process.stdout.write(`    ${u.package}: ${u.from} -> ${u.to}${u.applied ? " [applied]" : ""}\n`);
+          }
+        }
+      }
+      return;
+    }
+
+    if (op === "prune") {
+      const keep = Number.parseInt(getOpt("--keep", "5"), 10) || 5;
+      const packageName = getOpt("--package", positionals[0] || null);
+      const effectiveDryRun = dryRun || !apply;
+      const res = await pruneRegistry({ registry, packageName, keep, dryRun: effectiveDryRun });
+      if (!res.ok) {
+        if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        else process.stderr.write(`holywisp npm prune: ${res.error}\n`);
+        process.exit(1);
+      }
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      return;
+    }
+
+    process.stderr.write(`holywisp npm: unknown subcommand '${op}'\n`);
+    process.exit(1);
+  } catch (err) {
+    process.stderr.write(`holywisp npm: ${err?.message || err}\n`);
+    process.exit(1);
+  }
+}
+
+async function runCfCmd() {
+  const op = args[1] || "status";
+  const dryRun = hasFlag("--dry-run");
+  const json = hasFlag("--json");
+
+  const valueFlags = new Set(["--config", "--dir", "--account-id", "--zone", "--type", "--name", "--content", "--edge-ip", "--host", "--ttl"]);
+  const positionals = [];
+  for (let i = 2; i < args.length; i++) {
+    const a = args[i];
+    if (valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) positionals.push(a);
+  }
+
+  try {
+    let res;
+    if (op === "status") {
+      res = await getCloudflareStatus();
+    } else if (op === "deploy") {
+      res = await deployWorker({
+        configPath: getOpt("--config", positionals[0] || null),
+        dir: getOpt("--dir", null),
+        accountId: getOpt("--account-id", null),
+        dryRun,
+      });
+    } else if (op === "sync-creds") {
+      res = await syncCredsToEdge({
+        dryRun,
+        ...(getOpt("--host", null) ? { host: getOpt("--host", null) } : {}),
+      });
+    } else if (op === "cutover") {
+      const hostname = positionals[0] || getOpt("--name", null);
+      if (!hostname) {
+        process.stderr.write("Usage: holywisp cf cutover <hostname> [--edge-ip IP] [--no-proxy] [--dry-run] [--json]\n");
+        process.exit(1);
+      }
+      res = await cutoverTunnelToDirectEdge({
+        hostname,
+        edgeIp: getOpt("--edge-ip", DEFAULT_EDGE_IP),
+        proxied: !hasFlag("--no-proxy"),
+        dryRun,
+      });
+    } else if (op === "dns") {
+      const subOp = positionals[0] || "list";
+      if (subOp === "zones") {
+        res = await listZones();
+      } else if (subOp === "tunnels") {
+        res = await listTunnelDnsRecords();
+      } else if (subOp === "upsert") {
+        const name = getOpt("--name", positionals[1] || null);
+        const content = getOpt("--content", positionals[2] || null);
+        if (!name || !content) {
+          process.stderr.write("Usage: holywisp cf dns upsert --name HOST --content VALUE [--type A] [--no-proxy] [--json]\n");
+          process.exit(1);
+        }
+        const zoneId = getOpt("--zone", null) || (await findZoneForHostname(name)).id;
+        res = await upsertDnsRecord(zoneId, {
+          type: getOpt("--type", "A"),
+          name,
+          content,
+          proxied: !hasFlag("--no-proxy"),
+          ttl: Number.parseInt(getOpt("--ttl", "1"), 10) || 1,
+        });
+      } else {
+        const name = getOpt("--name", positionals[1] || null);
+        const zoneId = getOpt("--zone", null) || (name ? (await findZoneForHostname(name)).id : null);
+        res = zoneId ? await listDnsRecords(zoneId, { type: getOpt("--type", null), name }) : await listZones();
+      }
+    } else {
+      process.stderr.write(`holywisp cf: unknown subcommand '${op}' (expected deploy, dns, cutover, sync-creds, or status)\n`);
+      process.exit(1);
+    }
+
+    if (json || op !== "status") {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `Cloudflare (${res.authType}, source=${res.source}, zones=${res.zoneCount}, tunnelCnames=${res.tunnelRecords.length})\n`,
+      );
+      for (const z of res.zones) {
+        process.stdout.write(`  zone: ${z.name} (${z.id}) [${z.status}]\n`);
+      }
+      for (const t of res.tunnelRecords) {
+        process.stdout.write(`  tunnel: ${t.name} -> ${t.content}\n`);
+      }
+    }
+    process.exit(res.ok ? 0 : 1);
+  } catch (err) {
+    process.stderr.write(`holywisp cf: ${err?.message || err}\n`);
+    process.exit(1);
+  }
+}
+
 if (sub === "list") {
   void runList();
 } else if (sub === "stats") {
@@ -1199,6 +1455,10 @@ if (sub === "list") {
   void runRbacCmd();
 } else if (sub === "backup" || sub === "backups") {
   void runBackupCmd();
+} else if (sub === "npm") {
+  void runNpmCmd();
+} else if (sub === "cf") {
+  void runCfCmd();
 } else if (sub === "update") {
   void runUpdate();
 } else if (sub === "version") {

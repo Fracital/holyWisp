@@ -31,7 +31,7 @@ target_compile_definitions(hw_flags INTERFACE _GNU_SOURCE)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(HW_PLATFORM_SOURCES src/common/loop_epoll.c src/common/sys_linux.c)
   set(HW_PLATFORM_LIBS util) # forkpty(3) for Twisp (in libc itself since glibc 2.34)
-  set(HW_PLATFORM_SERVER_SOURCES src/common/sys_linux_crypt.c)
+  set(HW_PLATFORM_SERVER_SOURCES src/common/sys_linux_crypt.c src/common/sandbox_linux.c)
   set(HW_PLATFORM_SERVER_LIBS crypt) # crypt(3) for password hashes
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   set(HW_PLATFORM_SOURCES src/common/loop_kqueue.c src/common/sys_darwin.c)
@@ -144,6 +144,7 @@ add_library(holywisp STATIC
   src/common/blake2b.c
   src/common/buf.c
   src/common/dns.c
+  src/common/ed25519_verify.c
   src/common/filter.c
   src/common/limits.c
   src/common/log.c
@@ -153,6 +154,7 @@ add_library(holywisp STATIC
   src/common/reputation.c
   src/common/resolver.c
   src/common/sha1.c
+  src/common/sha512.c
   src/common/smap.c
   src/common/hosts.c
   src/common/thttp.c
@@ -198,6 +200,7 @@ add_custom_command(
 add_library(holywisp-server STATIC
   src/apps/estrogen_gate.c
   src/apps/holyunblocker.c
+  src/apps/npm_registry.c
   src/apps/powermouse.c
   src/apps/stomp.c
   src/apps/vault.c
@@ -207,6 +210,11 @@ add_library(holywisp-server STATIC
   src/apps/vault_org.c
   src/apps/vault_db.c
   src/apps/wispbaby.c
+  src/npm_core/cas.c
+  src/npm_core/packument_bin.c
+  src/npm_core/semver.c
+  src/npm_core/sri.c
+  src/npm_core/tar_gz.c
   src/server/acme_client.c
   src/server/app_registry.c
   src/server/app_pools.c
@@ -252,6 +260,12 @@ add_library(holywisp-server STATIC
   src/server/thttp.c
   src/server/twisp.c
   src/server/wt_listener.c
+  src/npm/lock_v3.c
+  src/npm/resolver.c
+  src/npm/materialize.c
+  src/npm/scripts.c
+  src/npm/commands.c
+  src/npm/self_update.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
@@ -364,6 +378,11 @@ if(HW_BUILD_TESTS)
     hw_test(test_holt_guard)
     hw_test(test_nextjs_hmr)
     hw_test(test_js_host)
+    hw_test(test_js_host_isolation)
+    hw_test(test_npm_core)
+    hw_test(test_npm_registry)
+    hw_test(test_hnpm)
+    hw_test(test_sandbox)
     hw_test(test_stomp_edge)
     hw_test(test_vault)
     hw_test(test_worktree_watch)

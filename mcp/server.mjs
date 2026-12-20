@@ -16,6 +16,17 @@ import {
   manageDomains,
   manageLinkBot,
 } from "./lib/backbone_ops.mjs";
+import {
+  cutoverTunnelToDirectEdge,
+  DEFAULT_EDGE_IP,
+  deployWorker,
+  findZoneForHostname,
+  listDnsRecords,
+  listTunnelDnsRecords,
+  listZones,
+  syncCredsToEdge,
+  upsertDnsRecord,
+} from "./lib/cloudflare.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { parseDiagnostics } from "./lib/diagnostics.mjs";
 import {
@@ -48,6 +59,15 @@ import {
 } from "./lib/filter.mjs";
 import { fetchGraphData, renderGraphDashboard } from "./lib/graph.mjs";
 import { JobManager } from "./lib/jobs.mjs";
+import {
+  DEFAULT_NPM_REGISTRY,
+  fetchPackageInfo,
+  fetchRegistryCatalog,
+  publishPackage,
+  renderRegistryBrowseTable,
+  searchRegistry,
+  syncConsumers,
+} from "./lib/npm_registry.mjs";
 import {
   rbacDomainAdd,
   rbacDomainList,
@@ -825,6 +845,131 @@ export const HOLYWISP_TOOLS = [
       },
     },
   },
+  {
+    name: "hw_npm_browse",
+    description:
+      "Browse the holyWisp npm registry catalog (default https://pm.eli.gift) as a table showing package, latest, nightly, [VERIFIED] badge, size, and updated date.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+        width: { type: "integer", description: "Table width in columns (default 100)." },
+      },
+    },
+  },
+  {
+    name: "hw_npm_info",
+    description: "Fetch metadata, dist-tags, and versions for a package in the holyWisp npm registry.",
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string", description: "Package name (e.g. @holywisp/core or holywisp)." },
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+      },
+    },
+  },
+  {
+    name: "hw_npm_search",
+    description: "Search packages in the holyWisp npm registry.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string", description: "Search query text." },
+        size: { type: "integer", description: "Maximum number of results (default 20)." },
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+      },
+    },
+  },
+  {
+    name: "hw_npm_publish",
+    description:
+      "Publish a package directory to the holyWisp npm registry using non-destructive nightly versioning (<base>-nightly.<YYYYMMDDHHMM>.g<sha>) by default.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: { type: "string", description: "Package directory containing package.json (default cwd)." },
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+        tag: { type: "string", description: "Dist-tag to assign (default nightly)." },
+        nightly: { type: "boolean", description: "Compute nightly version string (default true)." },
+        dryRun: { type: "boolean", description: "Compute version and target URL without publishing (default false)." },
+      },
+    },
+  },
+  {
+    name: "hw_npm_sync",
+    description:
+      "Scan consumer repos for dependencies published in the holyWisp npm registry and report or apply updates.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+        channel: { type: "string", enum: ["latest", "nightly"], description: "Target dist-tag channel (default latest)." },
+        roots: { type: "array", items: { type: "string" }, description: "Optional override list of consumer repo paths." },
+        dryRun: { type: "boolean", description: "Preview updates without modifying package.json (default true)." },
+        apply: { type: "boolean", description: "Write updates when dryRun is false (default false)." },
+      },
+    },
+  },
+  {
+    name: "hw_cf_deploy",
+    description:
+      "Deploy a Cloudflare Worker directly via Cloudflare REST APIs (bypasses wrangler): strips TS, ensures R2 buckets, uploads ESM multipart bundle, and binds custom domains/routes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        configPath: { type: "string", description: "Path to wrangler.toml (default edge/pm-cdn/wrangler.toml)." },
+        dir: { type: "string", description: "Directory containing wrangler.toml." },
+        accountId: { type: "string", description: "Optional Cloudflare account ID override." },
+        dryRun: { type: "boolean", description: "Preview metadata, bindings, and routes without uploading (default false)." },
+      },
+    },
+  },
+  {
+    name: "hw_cf_dns",
+    description:
+      "Inspect Cloudflare zones/DNS records, list .cfargotunnel.com tunnel CNAMEs, or upsert a DNS record via the Cloudflare REST API.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["zones", "list", "tunnels", "upsert"], description: "DNS action (default list)." },
+        zoneId: { type: "string", description: "Cloudflare zone ID (resolved from name if omitted)." },
+        type: { type: "string", description: "DNS record type (A, AAAA, CNAME, TXT, etc.)." },
+        name: { type: "string", description: "DNS record hostname." },
+        content: { type: "string", description: "DNS record content (IP or target hostname) for upsert." },
+        proxied: { type: "boolean", description: "Whether Cloudflare proxies the record (default true)." },
+        ttl: { type: "integer", description: "TTL in seconds (1 = auto)." },
+      },
+    },
+  },
+  {
+    name: "hw_cf_sync_creds",
+    description:
+      "Resolve/refresh local Cloudflare credentials and copy them to edge:/etc/holywisp/cloudflare.toml (0640 root:abulxt-wisp).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dryRun: { type: "boolean", description: "Preview sync without writing to edge (default false)." },
+        host: { type: "string", description: "Target SSH host (default edge)." },
+      },
+    },
+  },
+  {
+    name: "hw_cf_cutover",
+    description:
+      "Cut over a .cfargotunnel.com CNAME hostname to a direct A record pointing to edge (91.199.82.174), deleting the old tunnel CNAME only after the A record upsert succeeds.",
+    inputSchema: {
+      type: "object",
+      required: ["hostname"],
+      properties: {
+        hostname: { type: "string", description: "Hostname to cut over from tunnel CNAME to direct A record." },
+        edgeIp: { type: "string", description: `Target edge IPv4 address (default ${DEFAULT_EDGE_IP}).` },
+        proxied: { type: "boolean", description: "Whether Cloudflare proxies the A record (default true)." },
+        dryRun: { type: "boolean", description: "Preview cutover without modifying DNS (default false)." },
+      },
+    },
+  },
 ];
 
 export async function executeTool(name, args = {}, ctx = {}) {
@@ -1128,6 +1273,123 @@ export async function executeTool(name, args = {}, ctx = {}) {
         default:
           throw new Error(`Unknown hw_rbac action: ${action}`);
       }
+    }
+    case "hw_npm_browse": {
+      const res = await fetchRegistryCatalog({
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      const table = res.ok ? renderRegistryBrowseTable(res, { width: args.width ?? 100, color: false }) : "";
+      return {
+        data: { ...res, formatted: table },
+        content: [
+          {
+            type: "text",
+            text: res.ok ? `${table}\n\n${JSON.stringify(res, null, 2)}` : JSON.stringify(res, null, 2),
+          },
+        ],
+      };
+    }
+    case "hw_npm_info": {
+      const res = await fetchPackageInfo(args.name, {
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_search": {
+      const res = await searchRegistry(args.query, {
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        size: args.size ?? 20,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_publish": {
+      const res = await publishPackage({
+        dir: args.dir || process.cwd(),
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        tag: args.tag || "nightly",
+        nightly: args.nightly ?? true,
+        dryRun: Boolean(args.dryRun),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_sync": {
+      const res = await syncConsumers({
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        channel: args.channel || "latest",
+        roots: args.roots,
+        dryRun: args.dryRun ?? true,
+        apply: Boolean(args.apply),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_cf_deploy": {
+      const res = await deployWorker({
+        configPath: args.configPath || null,
+        dir: args.dir || null,
+        accountId: args.accountId || null,
+        dryRun: Boolean(args.dryRun),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_cf_dns": {
+      const action = args.action || "list";
+      const fetchImpl = ctx.fetchImpl || globalThis.fetch;
+      if (action === "zones") {
+        return { data: await listZones({ fetchImpl }) };
+      }
+      if (action === "tunnels") {
+        return { data: await listTunnelDnsRecords({ fetchImpl }) };
+      }
+      if (action === "upsert") {
+        if (!args.name || !args.content) {
+          throw new Error("hw_cf_dns upsert requires 'name' and 'content'");
+        }
+        const zoneId = args.zoneId || (await findZoneForHostname(args.name, { fetchImpl })).id;
+        return {
+          data: await upsertDnsRecord(
+            zoneId,
+            {
+              type: args.type || "A",
+              name: args.name,
+              content: args.content,
+              proxied: args.proxied ?? true,
+              ttl: args.ttl ?? 1,
+            },
+            { fetchImpl },
+          ),
+        };
+      }
+      const zoneId = args.zoneId || (args.name ? (await findZoneForHostname(args.name, { fetchImpl })).id : null);
+      if (!zoneId) {
+        const zRes = await listZones({ fetchImpl });
+        if (!zRes.ok) return { data: zRes };
+        return { data: zRes };
+      }
+      return { data: await listDnsRecords(zoneId, { type: args.type || null, name: args.name || null, fetchImpl }) };
+    }
+    case "hw_cf_sync_creds": {
+      const res = await syncCredsToEdge({
+        dryRun: Boolean(args.dryRun),
+        ...(args.host ? { host: args.host } : {}),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_cf_cutover": {
+      const res = await cutoverTunnelToDirectEdge({
+        hostname: args.hostname,
+        edgeIp: args.edgeIp || DEFAULT_EDGE_IP,
+        proxied: args.proxied ?? true,
+        dryRun: Boolean(args.dryRun),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
     }
     default:
       throw new Error(`Unknown tool: ${name}`);

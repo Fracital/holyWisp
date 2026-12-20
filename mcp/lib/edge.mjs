@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { recordEdgeAudit } from "./audit.mjs";
+import { deployWorker } from "./cloudflare.mjs";
 import { formatFailureReport, parseDiagnostics, tailLines } from "./diagnostics.mjs";
 import { runCommand } from "./exec.mjs";
 import {
@@ -3399,6 +3400,17 @@ export async function runProjectTest({ project, repoPath, suite = "default", fil
 }
 
 async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
+  if (stepSpec.kind === "cf-worker") {
+    const cfgPath = path.isAbsolute(stepSpec.configPath || "")
+      ? stepSpec.configPath
+      : path.resolve(sourceRoot, stepSpec.configPath || "wrangler.toml");
+    const res = await deployWorker({
+      configPath: cfgPath,
+      accountId: stepSpec.accountId || null,
+      dryRun,
+    });
+    return { kind: "cf-worker", ...res };
+  }
   if (stepSpec.kind === "remote-binary") {
     const localFile = path.join(sourceRoot, stepSpec.localPath);
     if (!fs.existsSync(localFile)) {
@@ -4116,6 +4128,28 @@ export async function deploySingleCall({
         }
       }
 
+      let cfOutcome = null;
+      const linkedCfConfig = spec.kind !== "cf-worker" ? (spec.cfWorker || proj.cfWorker || null) : null;
+      if (linkedCfConfig) {
+        const cfCfgPath = path.isAbsolute(linkedCfConfig)
+          ? linkedCfConfig
+          : path.resolve(sourceRoot, linkedCfConfig);
+        if (fs.existsSync(cfCfgPath)) {
+          await jobManager.updateStage(
+            job.jobId,
+            "cf-worker",
+            85,
+            100,
+            `${dryRun ? "Dry-run deploying" : "Deploying"} linked Cloudflare Worker (${linkedCfConfig})`,
+          );
+          cfOutcome = await deployWorker({ configPath: cfCfgPath, dryRun });
+          if (!cfOutcome.ok) {
+            await jobManager.finishJob(job.jobId, false, { ...cfOutcome, sync: syncOutcome });
+            return { ...cfOutcome, sync: syncOutcome, jobId: job.jobId };
+          }
+        }
+      }
+
       let healthChecks = [];
       let verifyCheck = null;
       let rolledBack = false;
@@ -4166,11 +4200,15 @@ export async function deploySingleCall({
         }
       }
 
-      const primaryHealthUrl = urls[0] || null;
+      const primaryHealthUrl = urls[0] || syncOutcome?.liveUrls?.[0] || cfOutcome?.liveUrls?.[0] || null;
+      const cfLiveUrl = cfOutcome?.liveUrls?.[0] || null;
       const internalSlug = String(proj.name || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
       const internalUrl = internalSlug ? `https://${internalSlug}.${INT_WILDCARD_DOMAIN}/` : null;
+      const liveExtras = [];
+      if (cfLiveUrl && cfLiveUrl !== primaryHealthUrl) liveExtras.push(`cf: ${cfLiveUrl}`);
+      if (internalUrl) liveExtras.push(`internal: ${internalUrl}`);
       const liveAt = primaryHealthUrl
-        ? `live at: ${primaryHealthUrl}${internalUrl ? ` (internal: ${internalUrl})` : ""}`
+        ? `live at: ${primaryHealthUrl}${liveExtras.length > 0 ? ` (${liveExtras.join(", ")})` : ""}`
         : internalUrl
           ? `live at: ${internalUrl} (private: wgop/divide only)`
           : null;
@@ -4182,6 +4220,7 @@ export async function deploySingleCall({
         dryRun: Boolean(dryRun),
         sourceRoot,
         sync: syncOutcome,
+        ...(cfOutcome ? { cfWorker: cfOutcome } : {}),
         healthChecks,
         verifyCheck,
         rolledBack,

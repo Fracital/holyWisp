@@ -15,6 +15,8 @@
 #include "vendor_assets.h"
 
 int hw_vault_invite_cli(int argc, char **argv);
+int hw_hnpm_dispatch(int argc, char **argv);
+void hw_hnpm_maybe_auto_update(const char *subcmd);
 
 #include <errno.h>
 #include <limits.h>
@@ -209,10 +211,19 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 
 static int handle_subcommand(int argc, char **argv) {
 	if (argc >= 2) {
+		hw_hnpm_maybe_auto_update(argv[1]);
+		// Native zero-Node.js package manager / registry / audit / self-update engine.
+		// Intercepted BEFORE cli_cmds[] so none of these ever shell out to cli.mjs.
+		int hnpm_rc = hw_hnpm_dispatch(argc, argv);
+		if (hnpm_rc >= 0) return hnpm_rc;
+		if (strcmp(argv[1], "edge-update") == 0 || strcmp(argv[1], "edge-audit") == 0 ||
+		    strcmp(argv[1], "audit") == 0) {
+			return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
+		}
 		static const char *const cli_cmds[] = {
-		    "list",          "stats", "graph",  "links",   "urls",   "filter",  "audit",
-		    "anomalies",     "libs",  "test",   "auth",    "whoami", "site",    "domain",
-		    "deploy-static", "rbac",  "backup", "backups", "update", "version", "completion",
+		    "list",          "stats", "graph",  "links",   "urls",    "filter",     "cf",
+		    "anomalies",     "libs",  "test",   "auth",    "whoami",  "site",       "domain",
+		    "deploy-static", "rbac",  "backup", "backups", "version", "completion",
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {

@@ -111,6 +111,10 @@ typedef struct hw_app_http_resp {
 	// Inline small-buffer storage (zero malloc/free for responses < HW_APP_INLINE_BODY).
 	// Appended at the end of the struct to preserve v1 ABI field offsets.
 	uint8_t inline_body[HW_APP_INLINE_BODY];
+	// Optional open file descriptor to stream via sendfile (file_fd >= 0 transfers ownership to server).
+	// Appended at the end of the struct to preserve v1 ABI field offsets.
+	int file_fd;
+	uint64_t file_size;
 } hw_app_http_resp;
 
 enum hw_app_ws_opcode {
@@ -233,6 +237,7 @@ const hw_app_module *hw_app_wispbaby_v1(void);
 const hw_app_module *hw_app_stomp_v1(void);
 const hw_app_module *hw_app_holyunblocker_v1(void);
 const hw_app_module *hw_app_vault_v1(void);
+const hw_app_module *hw_app_npm_registry_v1(void);
 
 #ifdef __cplusplus
 }

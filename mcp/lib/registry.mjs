@@ -729,6 +729,36 @@ export const PROJECTS = {
     logGrep: "abstract",
     healthUrls: [],
   },
+
+  "pm-cdn": {
+    name: "pm-cdn",
+    aliases: ["pm", "npm-cdn", "pm.eli.gift"],
+    repo: "/home/dev/src/holyWisp",
+    cfWorker: "edge/pm-cdn/wrangler.toml",
+    description: "Cloudflare Worker + R2 cache serving https://pm.eli.gift/ in front of https://pm.int.eli.gift/.",
+    buildDirHint: [],
+    defaultMode: "worker",
+    builds: {},
+    tests: {
+      default: ["node", "--test", "mcp/test/npm_registry.test.mjs", "mcp/test/cloudflare.test.mjs"],
+    },
+    dev: {},
+    deploy: {
+      modes: {
+        worker: {
+          kind: "cf-worker",
+          configPath: "edge/pm-cdn/wrangler.toml",
+          healthUrls: ["https://pm.eli.gift/"],
+        },
+      },
+      defaultMode: "worker",
+      configCheck: "none",
+    },
+    site: "pm.conf",
+    unit: "abulxt-edge-wisp.service",
+    logGrep: "pm\\.int\\.eli\\.gift|pm\\.eli\\.gift",
+    healthUrls: ["https://pm.eli.gift/"],
+  },
 };
 
 // Services monitored for logs and status even when they do not have a devbox deploy target here.

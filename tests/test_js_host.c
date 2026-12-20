@@ -248,12 +248,12 @@ static void test_redis_extensions_and_ws_ssrf(void) {
 
 	const char *keys[1] = {"world:session:u1"};
 	const char *args[1] = {"seq42"};
-	CHECK_EQ(vt->redis_eval(vt->host_ctx, "return {KEYS[1]}", 1, keys, 1, args, out, sizeof(out), &olen), 0);
-	CHECK(strstr(out, "world:session:u1") != NULL, "redis_eval passed KEYS");
+	// Shared Redis hard-denies Lua eval and global scan for cross-site isolation.
+	CHECK_EQ(vt->redis_eval(vt->host_ctx, "return {KEYS[1]}", 1, keys, 1, args, out, sizeof(out), &olen), -1);
 	CHECK_EQ(vt->redis_set_nx(vt->host_ctx, "lock:roulette", "n1", 2, 5000), 1);
 	CHECK_EQ(vt->redis_getdel(vt->host_ctx, "jti:123", out, sizeof(out), &olen), 0);
 	CHECK_EQ(vt->redis_mget(vt->host_ctx, 1, keys, out, sizeof(out), &olen), 0);
-	CHECK_EQ(vt->redis_scan(vt->host_ctx, "0", "world:position:*", 50, out, sizeof(out), &olen), 0);
+	CHECK_EQ(vt->redis_scan(vt->host_ctx, "0", "world:position:*", 50, out, sizeof(out), &olen), -1);
 	int64_t iv = 0;
 	CHECK_EQ(vt->redis_incr(vt->host_ctx, "rl:u1", &iv), 0);
 	CHECK_EQ(iv, 7);
@@ -351,6 +351,7 @@ static void test_security_audit_regressions(void) {
 	pops.release_conn = mock_release_conn;
 	hw_app_pg_pool pool = {.ops = &pops, .impl = &pm};
 	CHECK_EQ(hw_js_host_add_pg_pool(h, "ledger", &pool), 0);
+	hw_js_host_set_allowed_pg_role(h, "ledger");
 
 	uint64_t tx1 = 0;
 	CHECK_EQ(vt->pg_tx_begin(vt->host_ctx, "ledger", "serializable", &tx1, err, sizeof(err)), 0);

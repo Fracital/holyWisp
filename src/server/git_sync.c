@@ -12,6 +12,7 @@
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/sandbox.h"
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
@@ -762,10 +763,31 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 				hw_bake_spec_defaults(&bspec);
 				bspec.src_dir = s->cfg.local_dir;
 				bspec.out_dir = out_dir;
+				const char *build_cmd = NULL;
 				if (s->cfg.build_cmd[0] != '\0') {
-					bspec.build_cmd = s->cfg.build_cmd;
+					build_cmd = s->cfg.build_cmd;
 				} else if (has_pkg && has_build_script) {
-					bspec.build_cmd = "npm run build";
+					build_cmd = "npm run build";
+				}
+				if (build_cmd) {
+					hw_sandbox_opts sb;
+					hw_sandbox_opts_defaults(&sb, HW_SANDBOX_BUILDER);
+					sb.work_dir = s->cfg.local_dir;
+					sb.limits.timeout_s = s->cfg.cmd_timeout_s;
+					char *sb_argv[] = {exec_arg("/bin/sh"), exec_arg("-c"), exec_arg(build_cmd), NULL};
+					char sb_err_out[1024];
+					hw_sandbox_result sb_res;
+					int sb_rc = hw_sandbox_run_cmd(&sb, sb_argv, NULL, 0, sb_err_out, sizeof(sb_err_out), &sb_res, err,
+					                               err_cap);
+					if (sb_rc == HW_SANDBOX_OK) {
+						bspec.build_cmd = NULL; // already built inside HW_SANDBOX_BUILDER
+					} else if (sb_rc == HW_SANDBOX_UNAVAILABLE) {
+						hw_log(HW_LOG_WARN, "git_sync", "sandbox unavailable, running build_cmd directly");
+						bspec.build_cmd = build_cmd;
+					} else {
+						pthread_mutex_unlock(&s->mu);
+						return HW_GIT_SYNC_ERR;
+					}
 				} else {
 					bspec.build_cmd = NULL;
 				}

@@ -490,3 +490,27 @@ int hw_sys_runtime_dir(char *buf, size_t cap) {
 	int n = snprintf(buf, cap, "%s\\holywisp", tmp);
 	return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
+
+int hw_sys_clone_file(const char *src, const char *dst, mode_t mode) {
+	(void)mode;
+	if (!src || !dst) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (CopyFileA(src, dst, TRUE)) return 0;
+	DWORD err = GetLastError();
+	if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) {
+		errno = EEXIST;
+	} else if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+		errno = ENOENT;
+	} else if (err == ERROR_ACCESS_DENIED) {
+		errno = EACCES;
+	} else {
+		errno = EIO;
+	}
+	return -1;
+}
+
+int hw_sys_sandbox_available(void) {
+	return 0;
+}

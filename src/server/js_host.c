@@ -83,14 +83,16 @@ typedef struct pg_tx_slot {
 static pthread_mutex_t g_krunk_mu = PTHREAD_MUTEX_INITIALIZER;
 static krunk_rpc_slot g_krunk_slots[HW_KRUNK_MAX_RPC];
 static size_t g_krunk_count = 0;
+static _Atomic uint64_t g_redis_site_seq = 0;
 
 struct hw_js_host_ctx {
 	pthread_mutex_t mu;
 	hw_app_redis *redis;
+	char redis_prefix[64]; // mandatory per-site Redis key/channel prefix
 	hw_app_pg_pool *pg;
 	pg_role_slot pg_roles[HW_JS_MAX_PG_ROLES];
 	size_t pg_role_count;
-	char allowed_pg_role[64]; // empty = unrestricted; non-empty = hard role isolation
+	char allowed_pg_role[64]; // empty = deny all PG (fail-closed); "*" = allow all; else pinned role
 	pg_tx_slot txs[HW_JS_MAX_PG_TX];
 	uint64_t next_tx_id;
 	js_ws_client *ws_clients[HW_JS_MAX_WS_CLIENTS];
@@ -411,28 +413,89 @@ static int host_crypto_argon2_verify(const char *encoded, const char *password, 
 
 // ---- Shared Redis bridge ----------------------------------------------------------------------
 
+static int redis_cmd_eq_ci(const char *cmd, size_t cmd_len, const char *name) {
+	size_t nlen = strlen(name);
+	if (cmd_len != nlen) return 0;
+	for (size_t i = 0; i < nlen; i++) {
+		if (toupper((unsigned char)cmd[i]) != (unsigned char)name[i]) return 0;
+	}
+	return 1;
+}
+
+static int redis_cmd_is_denied(const char *cmd, size_t cmd_len) {
+	if (!cmd || cmd_len == 0) return 1;
+	return redis_cmd_eq_ci(cmd, cmd_len, "EVAL") || redis_cmd_eq_ci(cmd, cmd_len, "EVALSHA") ||
+	       redis_cmd_eq_ci(cmd, cmd_len, "KEYS") || redis_cmd_eq_ci(cmd, cmd_len, "SCAN") ||
+	       redis_cmd_eq_ci(cmd, cmd_len, "FLUSHDB") || redis_cmd_eq_ci(cmd, cmd_len, "FLUSHALL") ||
+	       redis_cmd_eq_ci(cmd, cmd_len, "CONFIG") || redis_cmd_eq_ci(cmd, cmd_len, "SCRIPT");
+}
+
+static char *redis_prefix_key(const hw_js_host_ctx *c, const char *key, char *stack_buf, size_t stack_cap,
+                              int *heap_out) {
+	if (heap_out) *heap_out = 0;
+	if (!c || !c->redis_prefix[0] || !key || !key[0]) return NULL;
+	size_t plen = strlen(c->redis_prefix);
+	size_t klen = strlen(key);
+	if (klen > SIZE_MAX - plen - 1) return NULL;
+	size_t need = plen + klen + 1;
+	char *out = stack_buf;
+	if (need > stack_cap) {
+		out = malloc(need);
+		if (!out) return NULL;
+		if (heap_out) *heap_out = 1;
+	}
+	memcpy(out, c->redis_prefix, plen);
+	memcpy(out + plen, key, klen);
+	out[plen + klen] = '\0';
+	return out;
+}
+
 static int host_redis_get(void *host_ctx, const char *key, char **val_out, size_t *len_out) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->get) return -1;
-	return c->redis->ops->get(c->redis->impl, key, val_out, len_out);
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	int rc = c->redis->ops->get(c->redis->impl, pkey, val_out, len_out);
+	if (heap) free(pkey);
+	return rc;
 }
 
 static int host_redis_set(void *host_ctx, const char *key, const void *val, size_t len, uint64_t ttl_ms) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->set) return -1;
-	return c->redis->ops->set(c->redis->impl, key, val, len, ttl_ms);
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	int rc = c->redis->ops->set(c->redis->impl, pkey, val, len, ttl_ms);
+	if (heap) free(pkey);
+	return rc;
 }
 
 static int host_redis_del(void *host_ctx, const char *key) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->del) return -1;
-	return c->redis->ops->del(c->redis->impl, key);
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	int rc = c->redis->ops->del(c->redis->impl, pkey);
+	if (heap) free(pkey);
+	return rc;
 }
 
 static int host_redis_publish(void *host_ctx, const char *channel, const void *msg, size_t len) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->publish) return -1;
-	return c->redis->ops->publish(c->redis->impl, channel, msg, len);
+	char cbuf[256];
+	int heap = 0;
+	char *pchan = redis_prefix_key(c, channel, cbuf, sizeof(cbuf), &heap);
+	if (!pchan) return -1;
+	int rc = c->redis->ops->publish(c->redis->impl, pchan, msg, len);
+	if (heap) free(pchan);
+	return rc;
 }
 
 static int host_redis_subscribe(void *host_ctx, const char *channel,
@@ -440,7 +503,13 @@ static int host_redis_subscribe(void *host_ctx, const char *channel,
                                 void **sub_out) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->subscribe) return -1;
-	return c->redis->ops->subscribe(c->redis->impl, channel, cb, ud, sub_out);
+	char cbuf[256];
+	int heap = 0;
+	char *pchan = redis_prefix_key(c, channel, cbuf, sizeof(cbuf), &heap);
+	if (!pchan) return -1;
+	int rc = c->redis->ops->subscribe(c->redis->impl, pchan, cb, ud, sub_out);
+	if (heap) free(pchan);
+	return rc;
 }
 
 static void host_redis_unsubscribe(void *host_ctx, void *sub) {
@@ -453,41 +522,54 @@ static int host_redis_cmd_json(void *host_ctx, int argc, const char *const *argv
                                size_t out_cap, size_t *out_len) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->cmd_json) return -1;
+	if (argc <= 0 || !argv || !argv[0]) return -1;
+	size_t cmd_len = lens ? lens[0] : strlen(argv[0]);
+	if (redis_cmd_is_denied(argv[0], cmd_len)) return -1;
 	return c->redis->ops->cmd_json(c->redis->impl, argc, argv, lens, out_json, out_cap, out_len);
 }
 
 static int host_redis_eval(void *host_ctx, const char *script, int nkeys, const char *const *keys, int nargs,
                            const char *const *args, char *out_json, size_t out_cap, size_t *out_len) {
-	if (!script || nkeys < 0 || nargs < 0 || nkeys > 128 || nargs > 128 - nkeys) return -1;
-	if ((nkeys > 0 && !keys) || (nargs > 0 && !args)) return -1;
-	const char *argv[132];
-	char nk_buf[16];
-	snprintf(nk_buf, sizeof(nk_buf), "%d", nkeys);
-	int argc = 0;
-	argv[argc++] = "EVAL";
-	argv[argc++] = script;
-	argv[argc++] = nk_buf;
-	for (int i = 0; i < nkeys; i++) argv[argc++] = keys[i] ? keys[i] : "";
-	for (int i = 0; i < nargs; i++) argv[argc++] = args[i] ? args[i] : "";
-	return host_redis_cmd_json(host_ctx, argc, argv, NULL, out_json, out_cap, out_len);
+	(void)host_ctx;
+	(void)script;
+	(void)nkeys;
+	(void)keys;
+	(void)nargs;
+	(void)args;
+	(void)out_json;
+	(void)out_cap;
+	(void)out_len;
+	// Hard-deny EVAL on shared Redis isolates so Lua scripts cannot bypass key prefixing.
+	return -1;
 }
 
 static int host_redis_getdel(void *host_ctx, const char *key, char *out_json, size_t out_cap, size_t *out_len) {
-	if (!key) return -1;
-	const char *argv[2] = {"GETDEL", key};
-	return host_redis_cmd_json(host_ctx, 2, argv, NULL, out_json, out_cap, out_len);
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	const char *argv[2] = {"GETDEL", pkey};
+	int rc = host_redis_cmd_json(host_ctx, 2, argv, NULL, out_json, out_cap, out_len);
+	if (heap) free(pkey);
+	return rc;
 }
 
 static int host_redis_set_nx(void *host_ctx, const char *key, const void *val, size_t len, uint64_t ttl_ms) {
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!key || (!val && len > 0)) return -1;
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
 	const char *argv[6];
 	size_t lens[6];
 	char px_buf[32];
 	int argc = 0;
 	argv[argc] = "SET";
 	lens[argc++] = 3;
-	argv[argc] = key;
-	lens[argc++] = strlen(key);
+	argv[argc] = pkey;
+	lens[argc++] = strlen(pkey);
 	argv[argc] = val ? (const char *)val : "";
 	lens[argc++] = len;
 	argv[argc] = "NX";
@@ -500,61 +582,89 @@ static int host_redis_set_nx(void *host_ctx, const char *key, const void *val, s
 		lens[argc++] = (size_t)pn;
 	}
 	char out[64] = "";
-	if (host_redis_cmd_json(host_ctx, argc, argv, lens, out, sizeof(out), NULL) != 0) return -1;
+	int rc = host_redis_cmd_json(host_ctx, argc, argv, lens, out, sizeof(out), NULL);
+	if (heap) free(pkey);
+	if (rc != 0) return -1;
 	return (strcmp(out, "\"OK\"") == 0) ? 1 : 0;
 }
 
 static int host_redis_mget(void *host_ctx, int nkeys, const char *const *keys, char *out_json, size_t out_cap,
                            size_t *out_len) {
-	if (nkeys <= 0 || nkeys > 128 || !keys) return -1;
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	if (!c || nkeys <= 0 || nkeys > 128 || !keys) return -1;
 	const char *argv[130];
+	char *owned[128];
+	memset(owned, 0, sizeof(owned));
 	argv[0] = "MGET";
-	for (int i = 0; i < nkeys; i++) argv[i + 1] = keys[i] ? keys[i] : "";
-	return host_redis_cmd_json(host_ctx, nkeys + 1, argv, NULL, out_json, out_cap, out_len);
+	for (int i = 0; i < nkeys; i++) {
+		int heap = 1;
+		char *pkey = redis_prefix_key(c, keys[i], NULL, 0, &heap);
+		if (!pkey) {
+			for (int j = 0; j < i; j++) free(owned[j]);
+			return -1;
+		}
+		owned[i] = pkey;
+		argv[i + 1] = pkey;
+	}
+	int rc = host_redis_cmd_json(host_ctx, nkeys + 1, argv, NULL, out_json, out_cap, out_len);
+	for (int i = 0; i < nkeys; i++) free(owned[i]);
+	return rc;
 }
 
 static int host_redis_scan(void *host_ctx, const char *cursor, const char *pattern, int count, char *out_json,
                            size_t out_cap, size_t *out_len) {
-	const char *argv[6];
-	char cnt_buf[16];
-	int argc = 0;
-	argv[argc++] = "SCAN";
-	argv[argc++] = (cursor && cursor[0]) ? cursor : "0";
-	if (pattern && pattern[0]) {
-		argv[argc++] = "MATCH";
-		argv[argc++] = pattern;
-	}
-	if (count > 0) {
-		snprintf(cnt_buf, sizeof(cnt_buf), "%d", count);
-		argv[argc++] = "COUNT";
-		argv[argc++] = cnt_buf;
-	}
-	return host_redis_cmd_json(host_ctx, argc, argv, NULL, out_json, out_cap, out_len);
+	(void)host_ctx;
+	(void)cursor;
+	(void)pattern;
+	(void)count;
+	(void)out_json;
+	(void)out_cap;
+	(void)out_len;
+	// Hard-deny SCAN on shared Redis isolates to prevent cross-tenant key enumeration.
+	return -1;
 }
 
 static int host_redis_incr(void *host_ctx, const char *key, int64_t *val_out) {
-	if (!key) return -1;
-	const char *argv[2] = {"INCR", key};
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	const char *argv[2] = {"INCR", pkey};
 	char out[64] = "";
-	if (host_redis_cmd_json(host_ctx, 2, argv, NULL, out, sizeof(out), NULL) != 0) return -1;
+	int rc = host_redis_cmd_json(host_ctx, 2, argv, NULL, out, sizeof(out), NULL);
+	if (heap) free(pkey);
+	if (rc != 0) return -1;
 	if (val_out) *val_out = (int64_t)strtoll(out, NULL, 10);
 	return 0;
 }
 
 static int host_redis_expire(void *host_ctx, const char *key, uint64_t ttl_s) {
-	if (!key) return -1;
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
 	char tbuf[32];
 	snprintf(tbuf, sizeof(tbuf), "%llu", (unsigned long long)ttl_s);
-	const char *argv[3] = {"EXPIRE", key, tbuf};
+	const char *argv[3] = {"EXPIRE", pkey, tbuf};
 	char out[32] = "";
-	return host_redis_cmd_json(host_ctx, 3, argv, NULL, out, sizeof(out), NULL);
+	int rc = host_redis_cmd_json(host_ctx, 3, argv, NULL, out, sizeof(out), NULL);
+	if (heap) free(pkey);
+	return rc;
 }
 
 static int host_redis_ttl(void *host_ctx, const char *key, int64_t *ttl_out) {
-	if (!key) return -1;
-	const char *argv[2] = {"TTL", key};
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	char kbuf[256];
+	int heap = 0;
+	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
+	if (!pkey) return -1;
+	const char *argv[2] = {"TTL", pkey};
 	char out[64] = "";
-	if (host_redis_cmd_json(host_ctx, 2, argv, NULL, out, sizeof(out), NULL) != 0) return -1;
+	int rc = host_redis_cmd_json(host_ctx, 2, argv, NULL, out, sizeof(out), NULL);
+	if (heap) free(pkey);
+	if (rc != 0) return -1;
 	if (ttl_out) *ttl_out = (int64_t)strtoll(out, NULL, 10);
 	return 0;
 }
@@ -621,13 +731,20 @@ static hw_app_pg_pool *resolve_pg_pool(hw_js_host_ctx *c, const char *role, int 
 	if (!c) return NULL;
 	char eff_role[64] = "";
 	pthread_mutex_lock(&c->mu);
-	if (use_allowed_default && (!role || !role[0]) && c->allowed_pg_role[0]) {
+	// Fail-closed: empty allowed_pg_role denies all PG access unless explicitly set to "*" or a role.
+	if (!c->allowed_pg_role[0]) {
+		pthread_mutex_unlock(&c->mu);
+		if (err && err_cap) snprintf(err, err_cap, "DB access denied: allowed_pg_role is not configured");
+		return NULL;
+	}
+	int allow_all = (strcmp(c->allowed_pg_role, "*") == 0);
+	if (use_allowed_default && (!role || !role[0]) && !allow_all) {
 		snprintf(eff_role, sizeof(eff_role), "%s", c->allowed_pg_role);
 	} else if (role && role[0]) {
 		snprintf(eff_role, sizeof(eff_role), "%s", role);
 	}
-	// Hard role isolation: when allowed_pg_role is pinned on an isolate, reject any other role.
-	if (c->allowed_pg_role[0]) {
+	// Hard role isolation: when allowed_pg_role is pinned (not "*"), reject any other role.
+	if (!allow_all) {
 		if (!eff_role[0] || strcmp(eff_role, c->allowed_pg_role) != 0) {
 			pthread_mutex_unlock(&c->mu);
 			if (err && err_cap)
@@ -991,6 +1108,21 @@ static int fetch_write_all(int fd, void *ssl_ptr, const uint8_t *buf, size_t len
 	return 0;
 }
 
+static int fetch_addrs_allowed(const hw_js_host_ctx *c, const struct addrinfo *res, enum hw_addr_class *blocked_out) {
+	if (!c || !res) {
+		if (blocked_out) *blocked_out = HW_ADDR_RESERVED;
+		return 0;
+	}
+	for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+		enum hw_addr_class cls = hw_addr_classify(ai->ai_addr);
+		if (cls != HW_ADDR_PUBLIC && !(c->allow_loopback_fetch && cls == HW_ADDR_LOOPBACK)) {
+			if (blocked_out) *blocked_out = cls;
+			return 0;
+		}
+	}
+	return 1;
+}
+
 static int host_http_fetch(void *host_ctx, const hw_js_fetch_req *req, hw_js_response *resp_out, char *err,
                            size_t err_cap) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
@@ -1029,9 +1161,9 @@ static int host_http_fetch(void *host_ctx, const hw_js_fetch_req *req, hw_js_res
 		return -1;
 	}
 
-	// SSRF protection: block non-public addresses (RFC1918, IMDS, loopback) unless explicitly allowed.
-	enum hw_addr_class cls = hw_addr_classify(res->ai_addr);
-	if (cls != HW_ADDR_PUBLIC && !(c->allow_loopback_fetch && cls == HW_ADDR_LOOPBACK)) {
+	// SSRF protection: block non-public addresses (RFC1918, CGNAT, link-local, IMDS, loopback) unless explicitly allowed.
+	enum hw_addr_class cls = HW_ADDR_PUBLIC;
+	if (!fetch_addrs_allowed(c, res, &cls)) {
 		freeaddrinfo(res);
 		if (err && err_cap)
 			snprintf(err, err_cap, "fetch target blocked by egress policy (%s)", hw_addr_class_str(cls));
@@ -1412,8 +1544,8 @@ static int host_ws_connect(void *host_ctx, const char *url, const hw_js_kv *head
 	hints.ai_socktype = SOCK_STREAM;
 	if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) return -1;
 
-	enum hw_addr_class cls = hw_addr_classify(res->ai_addr);
-	if (cls != HW_ADDR_PUBLIC && !(c->allow_loopback_fetch && cls == HW_ADDR_LOOPBACK)) {
+	enum hw_addr_class cls = HW_ADDR_PUBLIC;
+	if (!fetch_addrs_allowed(c, res, &cls)) {
 		freeaddrinfo(res);
 		if (err && err_cap) snprintf(err, err_cap, "ws target blocked by egress policy (%s)", hw_addr_class_str(cls));
 		return -1;
@@ -1593,6 +1725,8 @@ hw_js_host_ctx *hw_js_host_new(hw_app_redis *shared_redis, hw_app_pg_pool *share
 	if (!ctx) return NULL;
 	pthread_mutex_init(&ctx->mu, NULL);
 	ctx->redis = shared_redis;
+	uint64_t site_id = atomic_fetch_add_explicit(&g_redis_site_seq, 1, memory_order_relaxed) + 1;
+	snprintf(ctx->redis_prefix, sizeof(ctx->redis_prefix), "hw:site:%llu:", (unsigned long long)site_id);
 	ctx->pg = shared_pg;
 	ctx->allow_loopback_fetch = allow_loopback_fetch;
 	ctx->vtable.abi_version = HW_JS_RUNTIME_ABI_VERSION;
