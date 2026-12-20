@@ -816,6 +816,9 @@ static const char *cf_guess_ctype(const char *rel) {
 	if (strcasecmp(dot, ".png") == 0) return "image/png";
 	if (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0) return "image/jpeg";
 	if (strcasecmp(dot, ".webp") == 0) return "image/webp";
+	if (strcasecmp(dot, ".xml") == 0) return "application/xml; charset=utf-8";
+	if (strcasecmp(dot, ".wasm") == 0) return "application/wasm";
+	if (strcasecmp(dot, ".webmanifest") == 0) return "application/manifest+json; charset=utf-8";
 	if (strcasecmp(dot, ".txt") == 0) return "text/plain; charset=utf-8";
 	return "application/octet-stream";
 }

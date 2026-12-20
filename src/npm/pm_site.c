@@ -1788,6 +1788,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_puts(&cat_out, "\",\"packages\":[");
 
 	sb_puts(&headers_txt, "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n\n"
+	                      "/sitemap.xml\n  Content-Type: application/xml; charset=utf-8\n"
+	                      "  Cache-Control: public, max-age=300\n\n"
+	                      "/assets/rt/*.wasm\n  Content-Type: application/wasm\n\n"
 	                      "/-/v1/catalog\n  Content-Type: application/json; charset=utf-8\n"
 	                      "  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n"
 	                      "/sha512/*\n  Content-Type: application/gzip\n"
