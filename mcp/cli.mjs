@@ -122,6 +122,9 @@ const NATIVE_PASSTHROUGH_CMDS = new Set([
   "enable",
   "disable",
   "vendor-update",
+  "pm-build",
+  "pm-verify",
+  "pm-deploy",
 ]);
 
 function parseColorOpt() {
@@ -174,6 +177,7 @@ function printUsage(stream = process.stdout) {
       `  ${theme.cyan("holywisp deploy-static")} <site> <dir> [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp rbac")} <list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]`,
       `  ${theme.cyan("holywisp backup")} [explore|status|snapshots|ls|find|cat|pull|check] [ARGS] [--host H] [-i KEY] [--port N] [--bind ADDR] [--local] [--json]`,
+      `  ${theme.cyan("holywisp pm")} <list|ls|info|search|build|verify|deploy|publish|sync|prune> [ARGS] [--registry URL] [--tag T] [--dry-run] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp npm")} <browse|list|info|search|publish|sync|prune> [ARGS] [--registry URL] [--tag T] [--channel C] [--keep N] [--dry-run] [--apply] [--width N] [--color|--no-color] [--json]`,
       `  ${theme.cyan("holywisp cf")} <deploy|dns|cutover|sync-creds|status> [ARGS] [--config FILE] [--edge-ip IP] [--no-proxy] [--dry-run] [--json]`,
       `  ${theme.cyan("holywisp update")} [--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]`,
@@ -1329,6 +1333,44 @@ async function runNpmCmd() {
   }
 }
 
+async function runPmCmd() {
+  const op = args[1] || "list";
+  if (op === "build" || op === "verify" || op === "deploy") {
+    const bin = findNativeBinary();
+    if (!bin) {
+      process.stderr.write(
+        `holywisp pm ${op}: requires the native holywisp binary (set HOLYWISP_BIN, run holywisp update, or build from source).\n`,
+      );
+      process.exit(1);
+    }
+    const res = spawnSync(bin, ["pm", op, ...args.slice(2)], { stdio: "inherit", windowsHide: false });
+    if (res.error) {
+      process.stderr.write(`holywisp pm ${op}: failed executing ${bin}: ${res.error.message}\n`);
+      process.exit(1);
+    }
+    process.exit(res.status ?? 1);
+  }
+  if (op === "ls") {
+    args[1] = "list";
+  }
+  if (
+    op === "list" ||
+    op === "ls" ||
+    op === "browse" ||
+    op === "info" ||
+    op === "search" ||
+    op === "publish" ||
+    op === "sync" ||
+    op === "prune"
+  ) {
+    return runNpmCmd();
+  }
+  process.stderr.write(
+    `holywisp pm: unknown subcommand '${op}' (expected list, ls, info, search, build, verify, deploy, or publish)\n`,
+  );
+  process.exit(1);
+}
+
 async function runCfCmd() {
   const op = args[1] || "status";
   const dryRun = hasFlag("--dry-run");
@@ -1471,6 +1513,8 @@ if (sub === "list") {
   void runRbacCmd();
 } else if (sub === "backup" || sub === "backups") {
   void runBackupCmd();
+} else if (sub === "pm" || sub === "pkg") {
+  void runPmCmd();
 } else if (sub === "npm") {
   void runNpmCmd();
 } else if (sub === "cf") {

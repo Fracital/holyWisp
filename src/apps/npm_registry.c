@@ -76,10 +76,10 @@ typedef struct npm_pubkey_entry {
 
 typedef struct npm_state {
 	char storage_dir[PATH_MAX];
-	char meta_dir[PATH_MAX];
-	char cas_dir[PATH_MAX];
-	char acl_path[PATH_MAX];
-	char audit_path[PATH_MAX];
+	char meta_dir[PATH_MAX + 32];
+	char cas_dir[PATH_MAX + 32];
+	char acl_path[PATH_MAX + 32];
+	char audit_path[PATH_MAX + 32];
 	pthread_mutex_t mu;
 	npm_acl_entry acl[NPM_MAX_ACL];
 	size_t acl_count;
@@ -1421,7 +1421,7 @@ static int handle_catalog_or_browser(npm_state *st, const hw_app_http_req *req, 
 		while ((de = readdir(d)) != NULL) {
 			size_t nlen = strlen(de->d_name);
 			if (nlen < 6 || strcmp(de->d_name + nlen - 5, ".json") != 0) continue;
-			char fpath[PATH_MAX];
+			char fpath[PATH_MAX + 300];
 			snprintf(fpath, sizeof(fpath), "%s/%s", st->meta_dir, de->d_name);
 			size_t flen = 0;
 			uint8_t *raw = read_whole_file(fpath, NPM_MAX_META_SIZE, &flen);
@@ -1507,7 +1507,7 @@ static int handle_search(npm_state *st, const hw_app_http_req *req, hw_app_http_
 		while ((de = readdir(d)) != NULL && total < max_size) {
 			size_t nlen = strlen(de->d_name);
 			if (nlen < 6 || strcmp(de->d_name + nlen - 5, ".json") != 0) continue;
-			char fpath[PATH_MAX];
+			char fpath[PATH_MAX + 300];
 			snprintf(fpath, sizeof(fpath), "%s/%s", st->meta_dir, de->d_name);
 			size_t flen = 0;
 			uint8_t *raw = read_whole_file(fpath, NPM_MAX_META_SIZE, &flen);
@@ -1899,7 +1899,7 @@ static int handle_prune(npm_state *st, const hw_app_http_req *req, hw_app_http_r
 		while ((de = readdir(md)) != NULL) {
 			size_t nlen = strlen(de->d_name);
 			if (nlen < 6 || strcmp(de->d_name + nlen - 5, ".json") != 0) continue;
-			char fpath[PATH_MAX];
+			char fpath[PATH_MAX + 300];
 			snprintf(fpath, sizeof(fpath), "%s/%s", st->meta_dir, de->d_name);
 			size_t flen = 0;
 			uint8_t *raw = read_whole_file(fpath, NPM_MAX_META_SIZE, &flen);
@@ -1946,14 +1946,14 @@ static int handle_prune(npm_state *st, const hw_app_http_req *req, hw_app_http_r
 		struct dirent *e1;
 		while ((e1 = readdir(d1)) != NULL) {
 			if (!is_lower_hex_str(e1->d_name, 2)) continue;
-			char p1[PATH_MAX];
+			char p1[PATH_MAX + 300];
 			snprintf(p1, sizeof(p1), "%s/%s", st->cas_dir, e1->d_name);
 			DIR *d2 = opendir(p1);
 			if (!d2) continue;
 			struct dirent *e2;
 			while ((e2 = readdir(d2)) != NULL) {
 				if (!is_lower_hex_str(e2->d_name, 2)) continue;
-				char p2[PATH_MAX];
+				char p2[PATH_MAX + 600];
 				snprintf(p2, sizeof(p2), "%s/%s", p1, e2->d_name);
 				DIR *d3 = opendir(p2);
 				if (!d3) continue;
@@ -1964,7 +1964,7 @@ static int handle_prune(npm_state *st, const hw_app_http_req *req, hw_app_http_r
 					char hex[129];
 					memcpy(hex, e3->d_name, 128);
 					hex[128] = '\0';
-					char tgz[PATH_MAX];
+					char tgz[PATH_MAX + 900];
 					snprintf(tgz, sizeof(tgz), "%s/%s", p2, e3->d_name);
 					struct stat sb;
 					int in_grace = (stat(tgz, &sb) == 0 && (now - sb.st_mtime) < NPM_GRACE_TTL_SEC);
@@ -1974,7 +1974,7 @@ static int handle_prune(npm_state *st, const hw_app_http_req *req, hw_app_http_r
 					}
 					if (unlink(tgz) == 0) {
 						pruned++;
-						char side[PATH_MAX];
+						char side[PATH_MAX + 900];
 						snprintf(side, sizeof(side), "%s/%s.pub", p2, hex);
 						unlink(side);
 						snprintf(side, sizeof(side), "%s/%s.pkg", p2, hex);

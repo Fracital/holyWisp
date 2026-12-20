@@ -347,20 +347,144 @@
     });
   }
 
-  // 5. Dismissable desktop side-rail ads (localStorage persisted + RevIQ/STomp fallback).
-  var rails = document.querySelectorAll("[data-ad-rail]");
-  var dismissed = false;
-  try {
-    dismissed = localStorage.getItem("pm_ads_dismissed") === "1";
-  } catch (e) {}
-  for (var r = 0; r < rails.length; r++) {
-    if (dismissed) rails[r].classList.add("dismissed");
-    var btn = rails[r].querySelector("[data-ad-close]");
-    if (btn) {
-      btn.addEventListener("click", function () {
-        try { localStorage.setItem("pm_ads_dismissed", "1"); } catch (e) {}
-        for (var k = 0; k < rails.length; k++) rails[k].classList.add("dismissed");
-      });
+  // 5. Dismissable desktop side rails (centered Close like Fracital, direct RevIQ + STomp DirectLoader mountShadow fallback).
+  var CLOSE_KEY = "pm_rail_closed_at";
+  var CLOSE_TTL_MS = 10 * 60 * 1000;
+  var TRANSPARENT_DOMAINS = [
+    "rev.iq", "*.rev.iq", "*.r9x.in", "gvl.inth.app", "user.consent.rocks", "*.escalated.io",
+    "googletagmanager.com", "*.googletagmanager.com", "google-analytics.com", "*.google-analytics.com", "analytics.google.com", "*.analytics.google.com",
+    "*.doubleclick.net", "googlesyndication.com", "*.googlesyndication.com", "*.googleadservices.com", "*.googletagservices.com", "*.adtrafficquality.google", "imasdk.googleapis.com", "*.2mdn.net",
+    "*.risecodes.com", "*.onlinemediasolutions.com", "*.pubx.ai", "*.pubmatic.com", "*.openx.net", "*.adnxs.com", "*.adnxs-simple.com", "*.3lift.com", "*.criteo.com", "*.criteo.net", "*.rlcdn.com",
+    "id5-sync.com", "*.id5-sync.com", "*.adsrvr.org", "*.media.net", "*.gumgum.com", "*.inmobi.com", "*.missena.io", "*.sparteo.com", "*.smilewanted.com", "*.trustedstack.com", "*.richaudience.com",
+    "*.nexx360.io", "*.omni-dex.io", "*.servenobids.com", "*.yellowblue.io", "*.dotomi.com", "*.cootlogix.com", "*.marphezis.com", "*.bbvms.com", "bids.ws", "*.bids.ws", "*.genieesspv.jp", "*.gssprt.jp", "*.iionads.com", "*.apester.com",
+    "*.amazon-adsystem.com", "*.rubiconproject.com", "*.casalemedia.com", "*.indexww.com", "*.flashtalking.com", "*.adform.net", "*.serving-sys.com", "*.sharethrough.com", "*.smartadserver.com"
+  ];
+
+  var rails = document.querySelectorAll("[data-pm-rail]");
+  if (rails.length) {
+    var closedAt = 0;
+    try {
+      closedAt = Number(localStorage.getItem(CLOSE_KEY) || "0") || 0;
+    } catch (e) {}
+    var isClosed = closedAt > 0 && Date.now() - closedAt < CLOSE_TTL_MS;
+
+    function hideRails() {
+      for (var k = 0; k < rails.length; k++) rails[k].classList.add("is-hidden");
+    }
+
+    for (var r = 0; r < rails.length; r++) {
+      if (isClosed) rails[r].classList.add("is-hidden");
+      var closeBtn = rails[r].querySelector("[data-pm-close]");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", function () {
+          try { localStorage.setItem(CLOSE_KEY, String(Date.now())); } catch (e) {}
+          hideRails();
+        });
+      }
+    }
+
+    function buildAdFrameHtml(host, slotName, maxW) {
+      return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+        "<base target=\"_blank\">" +
+        "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}" +
+        "#v-wrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}" +
+        "#v-wrap iframe,#v-wrap video{max-width:" + (maxW || 300) + "px;max-height:100%}</style></head>" +
+        "<body><div id=\"v-wrap\"><div data-ad=\"" + slotName + "\"></div></div>" +
+        "<script src=\"https://js.rev.iq/" + host + "\" async></script></body></html>"
+      );
+    }
+
+    function hasVisibleCreative() {
+      for (var i = 0; i < rails.length; i++) {
+        var nodes = rails[i].querySelectorAll("iframe,ins[id^='gpt_unit_']");
+        for (var j = 0; j < nodes.length; j++) {
+          var rect = nodes[j].getBoundingClientRect ? nodes[j].getBoundingClientRect() : null;
+          if (rect && rect.width >= 100 && rect.height >= 40) return true;
+        }
+      }
+      return false;
+    }
+
+    var stompStarted = false;
+    function bootStompFallback(slotName, maxW) {
+      if (stompStarted || isClosed) return;
+      stompStarted = true;
+      for (var i = 0; i < rails.length; i++) {
+        var slotEl = rails[i].querySelector("[data-pm-slot]");
+        if (slotEl) slotEl.innerHTML = "";
+      }
+      Promise.all([import("/assets/rt/c.mjs"), import("/assets/rt/d.mjs")])
+        .then(function (mods) {
+          var createDirectTransport = mods[0].createDirectTransport;
+          var createDirectLoader = mods[1].createDirectLoader;
+          if (typeof createDirectTransport !== "function" || typeof createDirectLoader !== "function") return;
+          return createDirectTransport({
+            worker: "/assets/rt/tw.js",
+            transport: {
+              module: "/assets/rt/hw.mjs",
+              options: [{ wisp: "wss://holywisp.fracit.al/" }],
+              webTransport: true,
+              transparentDomains: TRANSPARENT_DOMAINS
+            }
+          }).then(function (transport) {
+            return createDirectLoader({
+              transport: transport,
+              wasm: "/assets/rt/core.wasm",
+              obfuscateDom: true,
+              frameBridge: "__pmAdBridge",
+              onOpen: function (url) {
+                try { window.open(url, "_blank", "noopener"); } catch (e) {}
+              }
+            });
+          }).then(function (loader) {
+            var html = buildAdFrameHtml("fracit.al", slotName, maxW);
+            var targetUrl = "https://fracit.al/_/v?slot=" + encodeURIComponent(slotName) + "&mw=" + encodeURIComponent(String(maxW));
+            for (var m = 0; m < rails.length; m++) {
+              var slotEl = rails[m].querySelector("[data-pm-slot]");
+              if (!slotEl) continue;
+              try {
+                loader.mountShadow(slotEl, targetUrl, {
+                  html: html,
+                  preload: true,
+                  workerUrl: "/assets/rt/vd.js",
+                  isolation: "ad"
+                }).catch(function () {});
+              } catch (e) {}
+            }
+          });
+        })
+        .catch(function () {});
+    }
+
+    if (!isClosed && window.innerWidth >= 1240) {
+      var slotName = window.innerHeight < 700 ? "left-rail-1" : "left-rail-2";
+      var maxW = window.innerWidth >= 1620 ? 300 : window.innerWidth >= 1420 ? 220 : 168;
+      var revFailed = false;
+
+      for (var s = 0; s < rails.length; s++) {
+        var el = rails[s].querySelector("[data-pm-slot]");
+        if (!el) continue;
+        var slotDiv = document.createElement("div");
+        slotDiv.setAttribute("data-ad", slotName);
+        el.appendChild(slotDiv);
+      }
+
+      var revScript = document.createElement("script");
+      revScript.src = "https://js.rev.iq/fracit.al";
+      revScript.async = true;
+      revScript.onerror = function () {
+        revFailed = true;
+        bootStompFallback(slotName, maxW);
+      };
+      document.head.appendChild(revScript);
+
+      window.setTimeout(function () {
+        if (revFailed || !hasVisibleCreative()) {
+          bootStompFallback(slotName, maxW);
+        }
+      }, 2500);
     }
   }
 })();

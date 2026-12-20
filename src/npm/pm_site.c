@@ -1260,23 +1260,28 @@ static void append_head(sb *out, const char *title, const char *desc, const char
 	    "<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','" PM_DEFAULT_GA4
 	    "');</script>\n");
 	sb_puts(out, PM_AD_SETUP);
-	if (reviq_on) sb_puts(out, "<script src=\"//js.rev.iq/pm.eli.gift\" defer></script>\n");
+	(void)reviq_on;
 	sb_puts(out, "<link rel=\"stylesheet\" href=\"/assets/");
 	sb_esc(out, css_name);
 	sb_puts(out, "\">\n");
 }
 
 static void append_side_rails(sb *out) {
-	sb_puts(
-	    out,
-	    "<aside class=\"ad-rail ad-rail-left\" data-ad-rail aria-label=\"Advertisement\">"
-	    "<div class=\"ad-rail-head\"><span>ad</span><button class=\"ad-rail-close\" type=\"button\" data-ad-close title=\"Dismiss\">x</button></div>"
-	    "<div class=\"ad-fallback\">Sponsor slot (left).<br><a href=\"https://stomp.fracit.al/\" rel=\"noopener\">STomp proxy</a> / <a href=\"https://holywisp.fracit.al/\" rel=\"noopener\">holyWisp</a></div>"
-	    "</aside>\n"
-	    "<aside class=\"ad-rail ad-rail-right\" data-ad-rail aria-label=\"Advertisement\">"
-	    "<div class=\"ad-rail-head\"><span>ad</span><button class=\"ad-rail-close\" type=\"button\" data-ad-close title=\"Dismiss\">x</button></div>"
-	    "<div class=\"ad-fallback\">Sponsor slot (right).<br><a href=\"https://stomp.fracit.al/\" rel=\"noopener\">STomp proxy</a> / <a href=\"https://holywisp.fracit.al/\" rel=\"noopener\">holyWisp</a></div>"
-	    "</aside>\n");
+	sb_puts(out,
+	        "<aside class=\"pm-rail pm-rail-l\" data-pm-rail=\"left\">"
+	        "<div class=\"pm-rail-bar\"><button class=\"pm-rail-close\" type=\"button\" data-pm-close title=\"Close\">"
+	        "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\">"
+	        "<path d=\"M2 2l8 8M10 2l-8 8\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>"
+	        "</svg><span>Close</span></button></div>"
+	        "<div class=\"pm-rail-slot\" data-pm-slot=\"left\"></div>"
+	        "</aside>\n"
+	        "<aside class=\"pm-rail pm-rail-r\" data-pm-rail=\"right\">"
+	        "<div class=\"pm-rail-bar\"><button class=\"pm-rail-close\" type=\"button\" data-pm-close title=\"Close\">"
+	        "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\">"
+	        "<path d=\"M2 2l8 8M10 2l-8 8\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>"
+	        "</svg><span>Close</span></button></div>"
+	        "<div class=\"pm-rail-slot\" data-pm-slot=\"right\"></div>"
+	        "</aside>\n");
 }
 
 static void str_replace_all(sb *out, const char *src, const char *find, const char *rep) {
@@ -1610,6 +1615,31 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	                 "$ holywisp install", 11, 87, 208);
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
 	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
+
+	/* Copy STomp DirectLoader runtime assets under neutral filenames so adblockers do not block fallback slots. */
+	static const char *const rt_assets[][2] = {
+	    {"controller.mjs", "c.mjs"},
+	    {"direct.mjs", "d.mjs"},
+	    {"holywisp.mjs", "hw.mjs"},
+	    {"transportWorker.js", "tw.js"},
+	    {"vdomWorker.js", "vd.js"},
+	    {"core.wasm", "core.wasm"},
+	    {"vdomCore.wasm", "vdomCore.wasm"},
+	    {"holywisp_tls.wasm", "holywisp_tls.wasm"},
+	    {"holywisp_tls.simd.wasm", "holywisp_tls.simd.wasm"},
+	};
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/rt", out_dir);
+	mkdir_p(pbuf);
+	for (size_t ri = 0; ri < sizeof(rt_assets) / sizeof(rt_assets[0]); ri++) {
+		char rsrc[PATH_MAX], rdst[PATH_MAX];
+		snprintf(rsrc, sizeof(rsrc), "/home/dev/src/powermouse/dist/%s", rt_assets[ri][0]);
+		snprintf(rdst, sizeof(rdst), "%s/assets/rt/%s", out_dir, rt_assets[ri][1]);
+		if (access(rsrc, R_OK) == 0) {
+			copy_file_simple(rsrc, rdst);
+		} else {
+			fprintf(stderr, "holywisp pm-build: note: missing STomp runtime asset %s\n", rsrc);
+		}
+	}
 
 	/* Fetch live catalog from origin. */
 	char cat_url[512];
@@ -2280,7 +2310,7 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	}
 	static const char *const req_idx[] = {
 	    "G-CK53145SLH", "twitter:card",     "summary_large_image",        "data-deployed=",
-	    "data-ad-rail", "<link rel=\"icon", "https://github.com/Fracital"};
+	    "data-pm-rail", "<link rel=\"icon", "https://github.com/Fracital"};
 	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
 		if (!strstr((const char *)idx, req_idx[i])) {
 			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);

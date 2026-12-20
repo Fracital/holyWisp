@@ -3113,8 +3113,7 @@ static int handle_accounts_delete(vault_state *st, const hw_app_http_req *req, h
 
 	static const char *const del_sqls[] = {
 	    "DELETE FROM favorites WHERE user_uuid = ?1 OR cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
-	    "DELETE FROM folders_ciphers WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1) "
-	    "OR folder_uuid IN (SELECT uuid FROM folders WHERE user_uuid = ?1)",
+	    "DELETE FROM folders_ciphers WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1) OR folder_uuid IN (SELECT uuid FROM folders WHERE user_uuid = ?1)",
 	    "DELETE FROM archives WHERE user_uuid = ?1 OR cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
 	    "DELETE FROM attachments WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",
 	    "DELETE FROM ciphers_collections WHERE cipher_uuid IN (SELECT uuid FROM ciphers WHERE user_uuid = ?1)",

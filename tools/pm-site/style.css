@@ -383,51 +383,76 @@ th {
 
 .file-list li:last-child { border-bottom: none; }
 
-.ad-rail { display: none; }
+.pm-rail { display: none; }
 
-@media (min-width: 1180px) {
-  .ad-rail {
-    display: block;
+@media (min-width: 1240px) {
+  .pm-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     position: fixed;
-    top: 84px;
-    width: 160px;
+    top: 76px;
+    width: 168px;
     border: 1px solid var(--border);
+    border-radius: 8px;
     background: #fff;
-    padding: 8px;
-    font-size: 11px;
+    padding: 6px;
+    font-size: 12px;
     color: var(--muted);
     z-index: 10;
+    overflow: hidden;
   }
-  .ad-rail-left { left: 16px; }
-  .ad-rail-right { right: 16px; }
-  .ad-rail.dismissed { display: none; }
-  .ad-rail-head {
+  .pm-rail-l { left: 16px; }
+  .pm-rail-r { right: 16px; }
+  .pm-rail.is-hidden { display: none; }
+  .pm-rail-bar {
+    width: 100%;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
+    justify-content: center;
     margin-bottom: 6px;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
   }
-  .ad-rail-close {
-    font: inherit;
-    font-size: 11px;
+  .pm-rail-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 6px;
     background: transparent;
-    border: 1px solid var(--border);
     color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
-    padding: 0 4px;
     line-height: 1.2;
+    transition: background 0.15s ease, color 0.15s ease;
   }
-  .ad-fallback {
-    border: 1px dashed var(--border);
-    padding: 8px;
-    background: var(--panel);
+  .pm-rail-close:hover {
+    background: #f3f4f6;
     color: var(--fg);
-    line-height: 1.4;
   }
-  .ad-fallback a { font-weight: 700; }
+  .pm-rail-slot {
+    width: 100%;
+    min-height: 250px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .pm-rail-slot iframe,
+  .pm-rail-slot video {
+    max-width: 100%;
+  }
+}
+
+@media (min-width: 1420px) {
+  .pm-rail { width: 220px; }
+}
+
+@media (min-width: 1620px) {
+  .pm-rail { width: 300px; }
 }
 
 footer.site-foot {
