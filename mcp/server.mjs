@@ -177,7 +177,7 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_filter_check",
     description:
-      "Check a URL against one or all 22 web filter vendors via Holt's public REST API (https://fracit.al/_holt/api/filter/check). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
+      "Check a URL against one or all 43 web filter vendors via Holt's public REST API (https://fracit.al/_holt/api/filter/check). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
     inputSchema: {
       type: "object",
       properties: {
@@ -194,7 +194,7 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_filter_bulkcheck",
     description:
-      "Check multiple comma/newline-separated URLs against Holt's 22 web filter vendors with pagination (https://fracit.al/_holt/api/filter/bulkcheck). For full Discord API v10 and Holt admin control, use holt-mcp.",
+      "Check multiple comma/newline-separated URLs against Holt's 43 web filter vendors with pagination (https://fracit.al/_holt/api/filter/bulkcheck). For full Discord API v10 and Holt admin control, use holt-mcp.",
     inputSchema: {
       type: "object",
       properties: {
@@ -212,7 +212,7 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_filter_vendors",
     description:
-      "List all 22 web filter vendors supported by Holt's public filter API (https://fracit.al/_holt/api/filter/vendors). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
+      "List all 43 web filter vendors supported by Holt's public filter API (https://fracit.al/_holt/api/filter/vendors). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
     inputSchema: { type: "object", properties: {} },
   },
   {
