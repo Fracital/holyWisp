@@ -1214,8 +1214,55 @@ static void fmt_bytes(size_t n, char *out, size_t cap) {
 		snprintf(out, cap, "%.2f MB", (double)n / (1024.0 * 1024.0));
 }
 
+static void sb_json_esc(sb *out, const char *s) {
+	if (!s) return;
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		switch (c) {
+		case '"':
+			sb_puts(out, "\\\"");
+			break;
+		case '\\':
+			sb_puts(out, "\\\\");
+			break;
+		case '\n':
+			sb_puts(out, "\\n");
+			break;
+		case '\r':
+			sb_puts(out, "\\r");
+			break;
+		case '\t':
+			sb_puts(out, "\\t");
+			break;
+		default:
+			if (c < 0x20) {
+				char buf[8];
+				snprintf(buf, sizeof(buf), "\\u%04x", c);
+				sb_puts(out, buf);
+			} else {
+				sb_putc(out, (char)c);
+			}
+			break;
+		}
+	}
+}
+
+static const char *pkg_theme_color(const char *name) {
+	if (!name || !name[0]) return "#0b57d0";
+	if (strcmp(name, "holywisp") == 0) return "#0f766e";
+	if (strcmp(name, "@sysce/stomp") == 0) return "#1d4ed8";
+	if (strcmp(name, "@sysce/estrogen") == 0) return "#9333ea";
+	if (strcmp(name, "krunknative") == 0) return "#b45309";
+	if (strcmp(name, "tor-js") == 0) return "#7c3aed";
+	if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0) return "#4f46e5";
+	if (strncmp(name, "@mercuryworkshop/", 17) == 0) return "#334155";
+	if (strcmp(name, "@holyunblocker/sdk") == 0) return "#0369a1";
+	return "#0b57d0";
+}
+
 static void append_head(sb *out, const char *title, const char *desc, const char *canon, const char *og_img,
-                        const char *favicon_rel, const char *css_name, int reviq_on) {
+                        const char *favicon_rel, const char *css_name, const char *theme_color, int reviq_on) {
+	const char *tc = (theme_color && theme_color[0]) ? theme_color : "#0b57d0";
 	sb_puts(out, "<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
 	sb_puts(out, "<title>");
 	sb_esc(out, title);
@@ -1229,14 +1276,24 @@ static void append_head(sb *out, const char *title, const char *desc, const char
 		sb_puts(out, "\" href=\"");
 		sb_esc(out, favicon_rel);
 		sb_puts(out, "\">\n");
+		sb_puts(out, "<link rel=\"apple-touch-icon\" href=\"");
+		sb_esc(out, strcmp(ftype, "image/svg+xml") == 0 ? "/assets/favicon.png" : favicon_rel);
+		sb_puts(out, "\">\n");
 	}
-	sb_puts(out, "<meta name=\"description\" content=\"");
+	sb_puts(out, "<meta name=\"robots\" content=\"index, follow, max-image-preview:large, max-snippet:-1\">\n");
+	sb_puts(out, "<meta name=\"theme-color\" content=\"");
+	sb_esc(out, tc);
+	sb_puts(out, "\">\n<meta name=\"description\" content=\"");
 	sb_esc(out, desc);
 	sb_puts(out, "\">\n<link rel=\"canonical\" href=\"");
 	sb_esc(out, canon);
+	sb_puts(out, "\">\n<link rel=\"sitemap\" type=\"application/xml\" title=\"Sitemap\" href=\"/sitemap.xml\">\n");
+	sb_puts(out,
+	        "<link rel=\"alternate\" type=\"application/json\" title=\"Package Catalog\" href=\"/-/v1/catalog\">\n");
 	sb_puts(
 	    out,
-	    "\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:site_name\" content=\"pm.eli.gift\">\n");
+	    "<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:site_name\" content=\"pm.eli.gift\">\n");
+	sb_puts(out, "<meta property=\"og:locale\" content=\"en_US\">\n");
 	sb_puts(out, "<meta property=\"og:title\" content=\"");
 	sb_esc(out, title);
 	sb_puts(out, "\">\n<meta property=\"og:description\" content=\"");
@@ -1245,14 +1302,24 @@ static void append_head(sb *out, const char *title, const char *desc, const char
 	sb_esc(out, canon);
 	sb_puts(out, "\">\n<meta property=\"og:image\" content=\"");
 	sb_esc(out, og_img);
+	sb_puts(out, "\">\n<meta property=\"og:image:secure_url\" content=\"");
+	sb_esc(out, og_img);
 	sb_puts(
 	    out,
-	    "\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n");
-	sb_puts(out,
-	        "<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:title\" content=\"");
+	    "\">\n<meta property=\"og:image:type\" content=\"image/png\">\n"
+	    "<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n");
+	sb_puts(out, "<meta property=\"og:image:alt\" content=\"");
 	sb_esc(out, title);
+	sb_puts(
+	    out,
+	    "\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:title\" content=\"");
+	sb_esc(out, title);
+	sb_puts(out, "\">\n<meta name=\"twitter:description\" content=\"");
+	sb_esc(out, desc);
 	sb_puts(out, "\">\n<meta name=\"twitter:image\" content=\"");
 	sb_esc(out, og_img);
+	sb_puts(out, "\">\n<meta name=\"twitter:image:alt\" content=\"");
+	sb_esc(out, title);
 	sb_puts(out,
 	        "\">\n<script async src=\"https://www.googletagmanager.com/gtag/js?id=" PM_DEFAULT_GA4 "\"></script>\n");
 	sb_puts(
@@ -1649,6 +1716,19 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
 	write_poster_png(pbuf, "pm.eli.gift", "holywisp C11", "Static package registry and product showcase",
 	                 "$ holywisp install", 11, 87, 208);
+	char home_poster_ver[16] = "1";
+	{
+		size_t hplen = 0;
+		uint8_t *hpraw = read_file_bytes(pbuf, 8u * 1024u * 1024u, &hplen);
+		if (hpraw) {
+			char hphex[33];
+			hw_blake3_hex32(hpraw, hplen, hphex);
+			snprintf(home_poster_ver, sizeof(home_poster_ver), "%.8s", hphex);
+			free(hpraw);
+		}
+	}
+	char home_og[512];
+	snprintf(home_og, sizeof(home_og), "%s/assets/poster.png?v=%s", pub, home_poster_ver);
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
 	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
 
@@ -1695,12 +1775,14 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_raw, cat_len);
 
-	sb headers_txt, index_rows, agents_txt, sitemap_xml, cat_out;
+	sb headers_txt, index_rows, agents_txt, llms_txt, sitemap_xml, cat_out, ld_items;
 	sb_init(&headers_txt);
 	sb_init(&index_rows);
 	sb_init(&agents_txt);
+	sb_init(&llms_txt);
 	sb_init(&sitemap_xml);
 	sb_init(&cat_out);
+	sb_init(&ld_items);
 	sb_puts(&cat_out, "{\"deployedAt\":\"");
 	sb_esc(&cat_out, deployed_iso);
 	sb_puts(&cat_out, "\",\"packages\":[");
@@ -1714,10 +1796,24 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_puts(&agents_txt,
 	        "install: curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\n");
 	sb_puts(&agents_txt, "usage: holywisp install\ncatalog: https://pm.eli.gift/-/v1/catalog\n\npackages:\n");
+	sb_puts(&llms_txt, "# pm.eli.gift\n\n");
 	sb_puts(
-	    &sitemap_xml,
-	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
-	sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/</loc></url>\n");
+	    &llms_txt,
+	    "> Fast C11 npm package registry and project index for holyWisp, STomp, Estrogen, KrunkNative, Tor-JS, and MercuryWorkshop transports.\n\n");
+	sb_puts(&llms_txt,
+	        "- Install CLI: `curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh`\n");
+	sb_puts(&llms_txt, "- Usage: `holywisp install`\n");
+	sb_puts(&llms_txt, "- JSON catalog: https://pm.eli.gift/-/v1/catalog\n");
+	sb_puts(&llms_txt, "- Sitemap: https://pm.eli.gift/sitemap.xml\n\n## Packages\n\n");
+	sb_puts(&sitemap_xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	                      "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" "
+	                      "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n");
+	sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/</loc><lastmod>");
+	sb_esc(&sitemap_xml, deployed_iso);
+	sb_puts(&sitemap_xml, "</lastmod><changefreq>hourly</changefreq><priority>1.0</priority>"
+	                      "<image:image><image:loc>");
+	sb_esc(&sitemap_xml, home_og);
+	sb_puts(&sitemap_xml, "</image:loc><image:title>pm.eli.gift</image:title></image:image></url>\n");
 
 	/* Walk public packages from catalog JSON. */
 	size_t built_count = 0;
@@ -1972,8 +2068,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			snprintf(fcanon, sizeof(fcanon), "%s/pkg/%s/files/%s.html", pub, slug, flat);
 			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
 			const char *fav = fav_rel;
+			const char *ptc = pkg_theme_color(name);
 			sb_puts(&vh, "<!doctype html><html lang=\"en\"><head>\n");
-			append_head(&vh, ftitle, files[fi].rel, fcanon, fog, fav, css_name, reviq_on);
+			append_head(&vh, ftitle, files[fi].rel, fcanon, fog, fav, css_name, ptc, reviq_on);
 			sb_puts(&vh, "</head><body>\n");
 			append_side_rails(&vh);
 			sb_puts(
@@ -2017,19 +2114,55 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&file_list_html, "/raw/");
 			sb_esc(&file_list_html, flat);
 			sb_puts(&file_list_html, "\">raw</a></span></li>\n");
+
+			if (strcasecmp(files[fi].rel, "README.md") == 0 || strcasecmp(files[fi].rel, "BENCHMARKS.md") == 0 ||
+			    strcasecmp(files[fi].rel, "AGENTS.md") == 0) {
+				sb_puts(&sitemap_xml, "  <url><loc>");
+				sb_esc(&sitemap_xml, fcanon);
+				sb_puts(&sitemap_xml, "</loc><lastmod>");
+				sb_esc(&sitemap_xml, pkg_iso);
+				sb_puts(&sitemap_xml, "</lastmod><changefreq>weekly</changefreq><priority>0.5</priority></url>\n");
+			}
 		}
 
 		/* Assemble package page. */
 		sb ph;
 		sb_init(&ph);
-		char ptitle[256], pcanon[512], pog[512];
-		snprintf(ptitle, sizeof(ptitle), "%s@%s - pm.eli.gift", name, latest);
+		char ptitle[256], pdesc[640], pcanon[512], pog[512];
+		snprintf(ptitle, sizeof(ptitle), "%s %s - pm.eli.gift", name, latest);
+		snprintf(pdesc, sizeof(pdesc), "%s v%s (%s) - %s Install with holywisp install %s.", name, latest, sz_str, desc,
+		         name);
 		snprintf(pcanon, sizeof(pcanon), "%s/pkg/%s/", pub, slug);
 		snprintf(pog, sizeof(pog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
 		const char *pfav = fav_rel;
+		const char *ptc = pkg_theme_color(name);
 		sb_puts(&ph, "<!doctype html><html lang=\"en\"><head>\n");
-		append_head(&ph, ptitle, desc, pcanon, pog, pfav, css_name, reviq_on);
-		sb_puts(&ph, "</head><body>\n");
+		append_head(&ph, ptitle, pdesc, pcanon, pog, pfav, css_name, ptc, reviq_on);
+		sb_puts(
+		    &ph,
+		    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"SoftwareSourceCode\",\"name\":\"");
+		sb_json_esc(&ph, name);
+		sb_puts(&ph, "\",\"version\":\"");
+		sb_json_esc(&ph, latest);
+		sb_puts(&ph, "\",\"description\":\"");
+		sb_json_esc(&ph, desc);
+		sb_puts(&ph, "\",\"url\":\"");
+		sb_json_esc(&ph, pcanon);
+		if (meta && meta->repo_url && meta->repo_url[0]) {
+			sb_puts(&ph, "\",\"codeRepository\":\"");
+			sb_json_esc(&ph, meta->repo_url);
+		}
+		sb_puts(&ph, "\",\"dateModified\":\"");
+		sb_json_esc(&ph, pkg_iso);
+		sb_puts(&ph, "\",\"image\":\"");
+		sb_json_esc(&ph, pog);
+		sb_puts(
+		    &ph,
+		    "\",\"publisher\":{\"@type\":\"Organization\",\"name\":\"Fracital\"}},{\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"pm.eli.gift\",\"item\":\"https://pm.eli.gift/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"");
+		sb_json_esc(&ph, name);
+		sb_puts(&ph, "\",\"item\":\"");
+		sb_json_esc(&ph, pcanon);
+		sb_puts(&ph, "\"}]}]}</script>\n</head><body>\n");
 		append_side_rails(&ph);
 		sb_puts(&ph, "<div class=\"page-wrap\"><header class=\"site-head\"><div class=\"head-row\"><h1>");
 		if (icon_rel[0]) {
@@ -2176,7 +2309,14 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 
 		sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/pkg/");
 		sb_esc(&sitemap_xml, slug);
-		sb_puts(&sitemap_xml, "/</loc></url>\n");
+		sb_puts(&sitemap_xml, "/</loc><lastmod>");
+		sb_esc(&sitemap_xml, pkg_iso);
+		sb_puts(&sitemap_xml, "</lastmod><changefreq>daily</changefreq><priority>0.9</priority>"
+		                      "<image:image><image:loc>");
+		sb_esc(&sitemap_xml, pog);
+		sb_puts(&sitemap_xml, "</image:loc><image:title>");
+		sb_esc(&sitemap_xml, name);
+		sb_puts(&sitemap_xml, "</image:title></image:image></url>\n");
 		sb_puts(&agents_txt, "- ");
 		sb_puts(&agents_txt, name);
 		sb_puts(&agents_txt, "@");
@@ -2184,6 +2324,30 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&agents_txt, ": https://pm.eli.gift/pkg/");
 		sb_puts(&agents_txt, slug);
 		sb_puts(&agents_txt, "/\n");
+		sb_puts(&llms_txt, "- [");
+		sb_puts(&llms_txt, name);
+		sb_puts(&llms_txt, "](https://pm.eli.gift/pkg/");
+		sb_puts(&llms_txt, slug);
+		sb_puts(&llms_txt, "/) (`");
+		sb_puts(&llms_txt, latest);
+		sb_puts(&llms_txt, "`): ");
+		sb_puts(&llms_txt, desc);
+		if (meta && meta->repo_url && meta->repo_url[0]) {
+			sb_puts(&llms_txt, " (");
+			sb_puts(&llms_txt, meta->repo_url);
+			sb_puts(&llms_txt, ")");
+		}
+		sb_puts(&llms_txt, "\n");
+		if (built_count > 0) sb_putc(&ld_items, ',');
+		char pos_num[32];
+		snprintf(pos_num, sizeof(pos_num), "%zu", built_count + 1);
+		sb_puts(&ld_items, "{\"@type\":\"ListItem\",\"position\":");
+		sb_puts(&ld_items, pos_num);
+		sb_puts(&ld_items, ",\"name\":\"");
+		sb_json_esc(&ld_items, name);
+		sb_puts(&ld_items, "\",\"url\":\"");
+		sb_json_esc(&ld_items, pcanon);
+		sb_puts(&ld_items, "\"}");
 		built_count++;
 	}
 	free(cat_raw);
@@ -2193,14 +2357,27 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_free(&cat_out);
 
 	/* Landing index.html. */
+	const char *home_title = "pm.eli.gift - holyWisp Package Registry & Project Index";
+	const char *home_desc =
+	    "Fast C11 npm package registry and project index for holyWisp, STomp, Estrogen, KrunkNative, Tor-JS, and MercuryWorkshop transports.";
 	sb idx;
 	sb_init(&idx);
 	sb_puts(&idx, "<!doctype html><html lang=\"en\"><head>\n");
-	append_head(&idx, "pm.eli.gift - holyWisp package registry",
-	            "Static package registry and product showcase built natively with holywisp (C11).",
-	            "https://pm.eli.gift/", "https://pm.eli.gift/assets/poster.png", "/assets/favicon.png", css_name,
-	            reviq_on);
-	sb_puts(&idx, "</head><body>\n");
+	append_head(&idx, home_title, home_desc, "https://pm.eli.gift/", home_og, "/assets/favicon.png", css_name,
+	            "#0b57d0", reviq_on);
+	char cnt_num[32];
+	snprintf(cnt_num, sizeof(cnt_num), "%zu", built_count);
+	sb_puts(
+	    &idx,
+	    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"WebSite\",\"name\":\"pm.eli.gift\",\"url\":\"https://pm.eli.gift/\",\"description\":\"");
+	sb_json_esc(&idx, home_desc);
+	sb_puts(
+	    &idx,
+	    "\",\"publisher\":{\"@type\":\"Organization\",\"name\":\"Fracital\"}},{\"@type\":\"ItemList\",\"name\":\"holyWisp Packages\",\"numberOfItems\":");
+	sb_puts(&idx, cnt_num);
+	sb_puts(&idx, ",\"itemListElement\":[");
+	sb_puts(&idx, ld_items.data ? ld_items.data : "");
+	sb_puts(&idx, "]}]}</script>\n</head><body>\n");
 	append_side_rails(&idx);
 	sb_puts(
 	    &idx,
@@ -2232,23 +2409,35 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	write_file_bytes(pbuf, sitemap_xml.data, sitemap_xml.len);
 	snprintf(pbuf, sizeof(pbuf), "%s/agents.txt", out_dir);
 	write_file_bytes(pbuf, agents_txt.data, agents_txt.len);
-	const char *robots = "User-agent: *\nAllow: /\nSitemap: https://pm.eli.gift/sitemap.xml\n";
+	snprintf(pbuf, sizeof(pbuf), "%s/llms.txt", out_dir);
+	write_file_bytes(pbuf, llms_txt.data, llms_txt.len);
+	const char *robots = "User-agent: *\nAllow: /\nDisallow: /assets/rt/\nSitemap: https://pm.eli.gift/sitemap.xml\n";
 	snprintf(pbuf, sizeof(pbuf), "%s/robots.txt", out_dir);
 	write_file_bytes(pbuf, robots, strlen(robots));
 	const char *adstxt = "# Add RevIQ seller lines for pm.eli.gift once approved.\n";
 	snprintf(pbuf, sizeof(pbuf), "%s/ads.txt", out_dir);
 	write_file_bytes(pbuf, adstxt, strlen(adstxt));
-	const char *h404 =
-	    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>404 - pm.eli.gift</title><link rel=\"stylesheet\" href=\"/assets/style.css\"></head><body><div class=\"page-wrap\"><h1>404 Not Found</h1><p><a href=\"/\">back to pm.eli.gift</a></p></div></body></html>\n";
+	sb h404;
+	sb_init(&h404);
+	sb_puts(
+	    &h404,
+	    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>404 - pm.eli.gift</title><link rel=\"stylesheet\" href=\"/assets/");
+	sb_esc(&h404, css_name);
+	sb_puts(
+	    &h404,
+	    "\"></head><body><div class=\"page-wrap\"><h1>404 Not Found</h1><p><a href=\"/\">back to pm.eli.gift</a></p></div></body></html>\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/404.html", out_dir);
-	write_file_bytes(pbuf, h404, strlen(h404));
+	write_file_bytes(pbuf, h404.data, h404.len);
+	sb_free(&h404);
 	snprintf(pbuf, sizeof(pbuf), "%s/_headers", out_dir);
 	write_file_bytes(pbuf, headers_txt.data, headers_txt.len);
 
 	sb_free(&headers_txt);
 	sb_free(&index_rows);
 	sb_free(&agents_txt);
+	sb_free(&llms_txt);
 	sb_free(&sitemap_xml);
+	sb_free(&ld_items);
 
 	printf("holywisp pm-build: built %zu package pages natively in C11 -> %s\n", built_count, out_dir);
 	return 0;
@@ -2336,7 +2525,7 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	}
 
 	char pbuf[PATH_MAX];
-	static const char *const req_root[] = {"index.html",  "404.html", "agents.txt", "robots.txt",
+	static const char *const req_root[] = {"index.html",  "404.html", "agents.txt", "llms.txt",    "robots.txt",
 	                                       "sitemap.xml", "ads.txt",  "_headers",   "-/v1/catalog"};
 	for (size_t i = 0; i < sizeof(req_root) / sizeof(req_root[0]); i++) {
 		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, req_root[i]);
@@ -2353,9 +2542,17 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		fprintf(stderr, "FAIL pm-verify: cannot read index.html\n");
 		return 1;
 	}
-	static const char *const req_idx[] = {
-	    "G-CK53145SLH", "twitter:card",     "summary_large_image",        "data-deployed=",
-	    "data-pm-rail", "<link rel=\"icon", "https://github.com/Fracital"};
+	static const char *const req_idx[] = {"G-CK53145SLH",
+	                                      "twitter:card",
+	                                      "summary_large_image",
+	                                      "twitter:description",
+	                                      "theme-color",
+	                                      "application/ld+json",
+	                                      "og:image:alt",
+	                                      "data-deployed=",
+	                                      "data-pm-rail",
+	                                      "<link rel=\"icon",
+	                                      "https://github.com/Fracital"};
 	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
 		if (!strstr((const char *)idx, req_idx[i])) {
 			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);
@@ -2364,6 +2561,16 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		}
 	}
 	free(idx);
+
+	snprintf(pbuf, sizeof(pbuf), "%s/sitemap.xml", out_dir);
+	size_t smlen = 0;
+	uint8_t *sm = read_file_bytes(pbuf, 4u * 1024u * 1024u, &smlen);
+	if (!sm || !strstr((const char *)sm, "<lastmod>") || !strstr((const char *)sm, "xmlns:image")) {
+		fprintf(stderr, "FAIL pm-verify: sitemap.xml missing <lastmod> or xmlns:image\n");
+		free(sm);
+		return 1;
+	}
+	free(sm);
 
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
 	if (pm_check_png_sig(pbuf) != 0) {
