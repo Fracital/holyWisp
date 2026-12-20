@@ -1050,26 +1050,49 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		    &headers_txt,
 		    "\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n");
 
-		/* Fetch tarball. */
+		/* Fetch ALL tarballs referenced in the packument (multi-version packages). */
+		size_t tsize = 0;
+		const char *tp = rewritten.data;
+		while (tp && (tp = strstr(tp, "\"tarball\"")) != NULL) {
+			tp += 9;
+			while (*tp == ' ' || *tp == '\t' || *tp == '\r' || *tp == '\n') tp++;
+			if (*tp != ':') continue;
+			tp++;
+			while (*tp == ' ' || *tp == '\t' || *tp == '\r' || *tp == '\n') tp++;
+			if (*tp != '"') continue;
+			tp++;
+			char turl_i[512];
+			size_t ti = 0;
+			while (*tp && *tp != '"' && ti + 1 < sizeof(turl_i)) {
+				if (*tp == '\\' && tp[1]) tp++;
+				turl_i[ti++] = *tp++;
+			}
+			turl_i[ti] = '\0';
+			const char *tkey = strstr(turl_i, "/sha512/");
+			if (!tkey) continue;
+			snprintf(pbuf, sizeof(pbuf), "%s%s", out_dir, tkey);
+			struct stat tst_local;
+			if (stat(pbuf, &tst_local) == 0 && S_ISREG(tst_local.st_mode)) {
+				if ((size_t)tst_local.st_size > tsize) tsize = (size_t)tst_local.st_size;
+				continue;
+			}
+			char fetch_t[512];
+			snprintf(fetch_t, sizeof(fetch_t), "%s%s", origin, tkey);
+			uint8_t *traw = NULL;
+			size_t tlen = 0;
+			long tst = 0;
+			if (hw_hnpm_http_get_accept(fetch_t, "application/gzip", NULL, &traw, &tlen, &tst) == 0 && tst == 200) {
+				snprintf(pbuf, sizeof(pbuf), "%s%s", out_dir, tkey);
+				write_file_bytes(pbuf, traw, tlen);
+				if (tlen > tsize) tsize = tlen;
+			} else {
+				fprintf(stderr, "holywisp pm-build: warning: tarball fetch failed %s (HTTP %ld)\n", fetch_t, tst);
+			}
+			free(traw);
+		}
+		/* Keep first tarball URL for the package header download link. */
 		char turl[512] = "";
 		json_get_str(rewritten.data, "tarball", turl, sizeof(turl));
-		size_t tsize = 0;
-		if (turl[0]) {
-			const char *tkey = strstr(turl, "/sha512/");
-			if (tkey) {
-				char fetch_t[512];
-				snprintf(fetch_t, sizeof(fetch_t), "%s%s", origin, tkey);
-				uint8_t *traw = NULL;
-				size_t tlen = 0;
-				long tst = 0;
-				if (hw_hnpm_http_get_accept(fetch_t, "application/gzip", NULL, &traw, &tlen, &tst) == 0 && tst == 200) {
-					snprintf(pbuf, sizeof(pbuf), "%s%s", out_dir, tkey);
-					write_file_bytes(pbuf, traw, tlen);
-					tsize = tlen;
-				}
-				free(traw);
-			}
-		}
 		sb_free(&rewritten);
 
 		char sz_str[32];
