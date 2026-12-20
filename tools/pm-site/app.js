@@ -25,8 +25,50 @@
       }
     }
   }
+  function fmtBytes(n) {
+    if (typeof n !== "number" || isNaN(n)) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function refreshCatalog() {
+    if (!window.fetch || !document.querySelector("tr[data-pkg]")) return;
+    fetch("/-/v1/catalog?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        if (data.deployedAt) {
+          var headTime = document.querySelector(".site-head time[data-deployed]");
+          if (headTime) {
+            headTime.setAttribute("datetime", data.deployedAt);
+            headTime.setAttribute("data-deployed", data.deployedAt);
+          }
+        }
+        var pkgs = Array.isArray(data.packages) ? data.packages : [];
+        for (var i = 0; i < pkgs.length; i++) {
+          var p = pkgs[i];
+          var row = document.querySelector('tr[data-pkg="' + p.name.replace(/"/g, "") + '"]');
+          if (!row) continue;
+          var vEl = row.querySelector("[data-pkg-ver]");
+          if (vEl && p.latest) vEl.textContent = p.latest;
+          var sEl = row.querySelector("[data-pkg-size]");
+          if (sEl && typeof p.size === "number") sEl.textContent = fmtBytes(p.size);
+          var ts = p.publishedAt || p.updated;
+          var tEl = row.querySelector("[data-pkg-deployed] time[data-deployed]");
+          if (tEl && ts) {
+            tEl.setAttribute("datetime", ts);
+            tEl.setAttribute("data-deployed", ts);
+          }
+        }
+        updateDeployTimers();
+      })
+      .catch(function () {});
+  }
+
   updateDeployTimers();
   setInterval(updateDeployTimers, 1000);
+  setInterval(refreshCatalog, 30000);
 
   // 2. Zero-dep syntax highlighter (VibeOS-style bash/sh + C/JS/TS/Rust/JSON/TOML).
   function escHtml(s) {

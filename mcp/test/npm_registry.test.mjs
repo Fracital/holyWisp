@@ -264,7 +264,7 @@ test("renderRegistryBrowseTable formats packages, badges, sizes, and dates", () 
   assert.match(table, /holywisp/);
   assert.match(table, /1\.2\.3/);
   assert.match(table, /\[VERIFIED\]/);
-  assert.match(table, /2026-12-20/);
+  assert.match(table, /(\d+[smhd]|2026-12-20)/);
   assert.match(table, /@scope\/unverified/);
 });
 

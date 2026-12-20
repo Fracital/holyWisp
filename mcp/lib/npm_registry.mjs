@@ -156,7 +156,8 @@ export async function fetchRegistryCatalog({
     ok: true,
     registry: base,
     total: res.data?.total ?? packages.length,
-    updated: res.data?.updated ?? null,
+    deployedAt: res.data?.deployedAt ?? null,
+    updated: res.data?.updated ?? res.data?.deployedAt ?? null,
     packages,
   };
 }
@@ -165,6 +166,11 @@ function formatUpdatedDate(val) {
   if (!val) return "-";
   const d = new Date(val);
   if (Number.isNaN(d.getTime())) return String(val).slice(0, 10);
+  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ${Math.floor((diffSec % 3600) / 60)}m`;
+  if (diffSec < 7 * 86400) return `${Math.floor(diffSec / 86400)}d ${Math.floor((diffSec % 86400) / 3600)}h`;
   return d.toISOString().slice(0, 10);
 }
 
@@ -226,7 +232,7 @@ export function renderRegistryBrowseTable(catalog, { width = 100, color = false 
       parts.push(padVisible(sizeStr, colSize, "right"));
     }
     if (showUpdated) {
-      parts.push(padVisible(formatUpdatedDate(p.updated || p.time?.modified), colUpdated));
+      parts.push(padVisible(formatUpdatedDate(p.publishedAt || p.updated || p.time?.modified), colUpdated));
     }
     rows.push(parts.join(sep));
   }

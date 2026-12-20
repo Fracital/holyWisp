@@ -966,6 +966,17 @@ export const HOLYWISP_TOOLS = [
     },
   },
   {
+    name: "hw_pm_list",
+    description:
+      "List packages on https://pm.eli.gift/ with version, tarball size, visibility, site deployedAt, and per-package last-deployed timestamp/age (prefers native C11 `holywisp pm list`).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+      },
+    },
+  },
+  {
     name: "hw_pm_deploy",
     description:
       "Build, verify, and deploy https://pm.eli.gift/ end-to-end in pure C11 via `holywisp pm-deploy` (pm-build -> pm-verify -> Cloudflare Pages deploy -> cleanup).",
@@ -1444,6 +1455,37 @@ export async function executeTool(name, args = {}, ctx = {}) {
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
       return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
+    }
+    case "hw_pm_list": {
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl && !args.registry ? findNativeHolywispBin() : null;
+      if (nativeBin) {
+        const res = await runCommand(nativeBin, ["pm", "list", "--json"], { timeoutMs: 20_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return {
+            data: {
+              ok: true,
+              engine: "c11",
+              ...parsed,
+              table: renderRegistryBrowseTable(parsed, { width: 110, color: false }),
+              durationMs: Date.now() - started,
+            },
+          };
+        }
+      }
+      const res = await fetchRegistryCatalog({
+        registry: args.registry || DEFAULT_NPM_REGISTRY,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return {
+        data: {
+          ...res,
+          engine: "js",
+          table: renderRegistryBrowseTable(res, { width: 110, color: false }),
+          durationMs: Date.now() - started,
+        },
+      };
     }
     case "hw_pm_deploy": {
       const started = Date.now();

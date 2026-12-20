@@ -1504,6 +1504,72 @@ static void load_repo_benchmarks_md(const md_ctx *ctx, sb *out_html) {
 	    "<p>No recorded benchmarks yet. Add a root <code>BENCHMARKS.md</code> or a <code>## Benchmarks</code> section in <code>README.md</code>.</p>\n");
 }
 
+static void extract_pkg_time_iso(const char *packument, const char *ver, const char *fallback_iso, char *out_iso,
+                                 size_t cap) {
+	snprintf(out_iso, cap, "%s", fallback_iso);
+	if (!packument) return;
+	const char *tp = strstr(packument, "\"time\"");
+	if (!tp) return;
+	tp = strchr(tp + 6, '{');
+	if (!tp) return;
+	const char *end = strchr(tp, '}');
+	if (!end) return;
+
+	long long best = 0;
+	if (ver && ver[0]) {
+		char needle[160];
+		snprintf(needle, sizeof(needle), "\"%s\"", ver);
+		const char *vp = strstr(tp, needle);
+		if (vp && vp < end) {
+			const char *col = strchr(vp + strlen(needle), ':');
+			if (col && col < end) {
+				long long v = strtoll(col + 1, NULL, 10);
+				if (v > 1000000000LL) best = v;
+			}
+		}
+	}
+	if (best == 0) {
+		const char *p = tp + 1;
+		while (p < end) {
+			const char *col = strchr(p, ':');
+			if (!col || col >= end) break;
+			long long v = strtoll(col + 1, NULL, 10);
+			if (v > best && v > 1000000000LL) best = v;
+			p = col + 1;
+		}
+	}
+	if (best > 0) {
+		time_t t = (time_t)best;
+		struct tm gmt;
+		gmtime_r(&t, &gmt);
+		strftime(out_iso, cap, "%Y-%m-%dT%H:%M:%SZ", &gmt);
+	}
+}
+
+static void extract_dist_tag(const char *packument, const char *tag, char *out, size_t cap) {
+	out[0] = '\0';
+	if (!packument || !tag) return;
+	const char *dt = strstr(packument, "\"dist-tags\"");
+	if (!dt) return;
+	dt = strchr(dt + 11, '{');
+	if (!dt) return;
+	const char *end = strchr(dt, '}');
+	if (!end) return;
+	char needle[64];
+	snprintf(needle, sizeof(needle), "\"%s\"", tag);
+	const char *p = strstr(dt, needle);
+	if (!p || p >= end) return;
+	p = strchr(p + strlen(needle), ':');
+	if (!p || p >= end) return;
+	p++;
+	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	if (p >= end || *p != '"') return;
+	p++;
+	size_t o = 0;
+	while (p < end && *p != '"' && o + 1 < cap) out[o++] = *p++;
+	out[o] = '\0';
+}
+
 int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *out_dir = (argc >= 2 && argv[1][0] != '-') ? argv[1] : PM_DEFAULT_OUT;
 	const char *origin = getenv("PM_ORIGIN_URL");
@@ -1559,11 +1625,15 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_raw, cat_len);
 
-	sb headers_txt, index_rows, agents_txt, sitemap_xml;
+	sb headers_txt, index_rows, agents_txt, sitemap_xml, cat_out;
 	sb_init(&headers_txt);
 	sb_init(&index_rows);
 	sb_init(&agents_txt);
 	sb_init(&sitemap_xml);
+	sb_init(&cat_out);
+	sb_puts(&cat_out, "{\"deployedAt\":\"");
+	sb_esc(&cat_out, deployed_iso);
+	sb_puts(&cat_out, "\",\"packages\":[");
 
 	sb_puts(&headers_txt, "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n\n"
 	                      "/-/v1/catalog\n  Content-Type: application/json; charset=utf-8\n"
@@ -1629,6 +1699,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(
 		    &headers_txt,
 		    "\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n");
+
+		char pkg_iso[64] = "";
+		char nightly[64] = "";
+		extract_pkg_time_iso(rewritten.data, latest, deployed_iso, pkg_iso, sizeof(pkg_iso));
+		extract_dist_tag(rewritten.data, "nightly", nightly, sizeof(nightly));
 
 		/* Fetch ALL tarballs referenced in the packument (multi-version packages). */
 		size_t tsize = 0;
@@ -1895,10 +1970,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_esc(&ph, name);
 		sb_puts(&ph, " <small>");
 		sb_esc(&ph, latest);
-		sb_puts(&ph, "</small></h1><span class=\"deploy-meta\">deployed <time datetime=\"");
-		sb_esc(&ph, deployed_iso);
+		sb_puts(&ph, "</small></h1><span class=\"deploy-meta\">published <time datetime=\"");
+		sb_esc(&ph, pkg_iso);
 		sb_puts(&ph, "\" data-deployed=\"");
-		sb_esc(&ph, deployed_iso);
+		sb_esc(&ph, pkg_iso);
 		sb_puts(&ph, "\">just now</time></span></div><p>");
 		sb_esc(&ph, desc);
 		sb_puts(&ph, "</p><div class=\"links-row\"><a href=\"/");
@@ -1982,8 +2057,29 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_free(&agents_html);
 		sb_free(&file_list_html);
 
-		/* Landing row + sitemap + agents.txt. */
-		sb_puts(&index_rows, "<tr><td>");
+		/* Landing row + enriched catalog + sitemap + agents.txt. */
+		if (built_count > 0) sb_putc(&cat_out, ',');
+		char sz_num[32];
+		snprintf(sz_num, sizeof(sz_num), "%zu", tsize);
+		sb_puts(&cat_out, "{\"name\":\"");
+		sb_esc(&cat_out, name);
+		sb_puts(&cat_out, "\",\"latest\":\"");
+		sb_esc(&cat_out, latest);
+		if (nightly[0]) {
+			sb_puts(&cat_out, "\",\"nightly\":\"");
+			sb_esc(&cat_out, nightly);
+		}
+		sb_puts(&cat_out, "\",\"visibility\":\"public\",\"size\":");
+		sb_puts(&cat_out, sz_num);
+		sb_puts(&cat_out, ",\"updated\":\"");
+		sb_esc(&cat_out, pkg_iso);
+		sb_puts(&cat_out, "\",\"publishedAt\":\"");
+		sb_esc(&cat_out, pkg_iso);
+		sb_puts(&cat_out, "\"}");
+
+		sb_puts(&index_rows, "<tr data-pkg=\"");
+		sb_esc(&index_rows, name);
+		sb_puts(&index_rows, "\"><td>");
 		if (icon_rel[0]) {
 			sb_puts(&index_rows, "<img class=\"pkg-icon\" src=\"");
 			sb_esc(&index_rows, icon_rel);
@@ -1993,11 +2089,15 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_esc(&index_rows, slug);
 		sb_puts(&index_rows, "/\">");
 		sb_esc(&index_rows, name);
-		sb_puts(&index_rows, "</a></td><td>");
+		sb_puts(&index_rows, "</a></td><td data-pkg-ver>");
 		sb_esc(&index_rows, latest);
-		sb_puts(&index_rows, "</td><td>");
+		sb_puts(&index_rows, "</td><td data-pkg-size>");
 		sb_esc(&index_rows, sz_str);
-		sb_puts(&index_rows, "</td><td>");
+		sb_puts(&index_rows, "</td><td data-pkg-deployed><time datetime=\"");
+		sb_esc(&index_rows, pkg_iso);
+		sb_puts(&index_rows, "\" data-deployed=\"");
+		sb_esc(&index_rows, pkg_iso);
+		sb_puts(&index_rows, "\">just now</time></td><td>");
 		sb_esc(&index_rows, desc);
 		sb_puts(&index_rows, "</td></tr>\n");
 
@@ -2014,6 +2114,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		built_count++;
 	}
 	free(cat_raw);
+	sb_puts(&cat_out, "]}\n");
+	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
+	write_file_bytes(pbuf, cat_out.data, cat_out.len);
+	sb_free(&cat_out);
 
 	/* Landing index.html. */
 	sb idx;
@@ -2037,7 +2141,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *root_cmd =
 	    "curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\nholywisp install";
 	append_code_block(&idx, "sh", root_cmd, strlen(root_cmd));
-	sb_puts(&idx, "<table><tr><th>Package</th><th>Latest</th><th>Size</th><th>Summary</th></tr>\n");
+	sb_puts(&idx, "<table><tr><th>Package</th><th>Latest</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
 	sb_puts(&idx, index_rows.data ? index_rows.data : "");
 	sb_puts(
 	    &idx,

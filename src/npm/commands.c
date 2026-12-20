@@ -5,6 +5,9 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 
 #include "holywisp/base64.h"
 #include "holywisp/npm_core.h"
@@ -18,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -1134,6 +1138,138 @@ static int cmd_run(int argc, char **argv) {
 	return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
 }
 
+static void pm_fmt_age_iso(const char *iso, char *out, size_t cap) {
+	if (!iso || !iso[0]) {
+		snprintf(out, cap, "-");
+		return;
+	}
+	int Y = 0, M = 0, D = 0, h = 0, m = 0, s = 0;
+	if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &s) != 6) {
+		snprintf(out, cap, "%.19s", iso);
+		return;
+	}
+	struct tm tm;
+	memset(&tm, 0, sizeof(tm));
+	tm.tm_year = Y - 1900;
+	tm.tm_mon = M - 1;
+	tm.tm_mday = D;
+	tm.tm_hour = h;
+	tm.tm_min = m;
+	tm.tm_sec = s;
+	time_t t = timegm(&tm);
+	long diff = (long)(time(NULL) - t);
+	if (diff < 0) diff = 0;
+	if (diff < 60)
+		snprintf(out, cap, "%lds ago", diff);
+	else if (diff < 3600)
+		snprintf(out, cap, "%ldm %lds ago", diff / 60, diff % 60);
+	else if (diff < 86400)
+		snprintf(out, cap, "%ldh %ldm ago", diff / 3600, (diff % 3600) / 60);
+	else
+		snprintf(out, cap, "%ldd %ldh ago", diff / 86400, (diff % 86400) / 3600);
+}
+
+static void pm_fmt_size_bytes(long long b, char *out, size_t cap) {
+	if (b <= 0)
+		snprintf(out, cap, "-");
+	else if (b < 1024)
+		snprintf(out, cap, "%lld B", b);
+	else if (b < 1024 * 1024)
+		snprintf(out, cap, "%.1f KB", (double)b / 1024.0);
+	else
+		snprintf(out, cap, "%.2f MB", (double)b / (1024.0 * 1024.0));
+}
+
+static int cmd_pm_list(int argc, char **argv) {
+	int as_json = 0;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--json") == 0) as_json = 1;
+	}
+	const char *reg = getenv("HW_NPM_REGISTRY");
+	if (!reg || !reg[0]) reg = HW_NPM_DEFAULT_REGISTRY;
+	size_t rlen = strlen(reg);
+	const char *slash = (rlen > 0 && reg[rlen - 1] == '/') ? "" : "/";
+	char url[512];
+	snprintf(url, sizeof(url), "%s%s-/v1/catalog", reg, slash);
+
+	uint8_t *resp = NULL;
+	size_t resp_len = 0;
+	long status = 0;
+	if (hw_hnpm_http_get_accept(url, "application/json", NULL, &resp, &resp_len, &status) != 0 || status < 200 ||
+	    status >= 300) {
+		fprintf(stderr, "holywisp pm list: %s returned HTTP %ld\n", url, status);
+		free(resp);
+		return 1;
+	}
+	if (as_json) {
+		fwrite(resp, 1, resp_len, stdout);
+		if (resp_len == 0 || resp[resp_len - 1] != '\n') putchar('\n');
+		free(resp);
+		return 0;
+	}
+
+	char site_dep[64] = "";
+	(void)extract_json_str((const char *)resp, "deployedAt", site_dep, sizeof(site_dep));
+	char site_age[48] = "-";
+	pm_fmt_age_iso(site_dep, site_age, sizeof(site_age));
+
+	printf("%-36s  %-14s  %9s  %-8s  %s\n", "PACKAGE", "LATEST", "SIZE", "VIS", "LAST DEPLOYED");
+	printf("%-36s  %-14s  %9s  %-8s  %s\n", "------------------------------------", "--------------", "---------",
+	       "--------", "-------------");
+	size_t count = 0;
+	const char *p = (const char *)resp;
+	while ((p = strstr(p, "{\"name\":\"")) != NULL) {
+		const char *end = strchr(p, '}');
+		if (!end) break;
+		char slice[1024];
+		size_t sl = (size_t)(end - p + 1);
+		if (sl >= sizeof(slice)) sl = sizeof(slice) - 1;
+		memcpy(slice, p, sl);
+		slice[sl] = '\0';
+		p = end + 1;
+
+		char name[128] = "", latest[64] = "", vis[24] = "", upd[64] = "";
+		if (extract_json_str(slice, "name", name, sizeof(name)) != 0) continue;
+		(void)extract_json_str(slice, "latest", latest, sizeof(latest));
+		(void)extract_json_str(slice, "visibility", vis, sizeof(vis));
+		if (extract_json_str(slice, "publishedAt", upd, sizeof(upd)) != 0 || !upd[0]) {
+			(void)extract_json_str(slice, "updated", upd, sizeof(upd));
+		}
+		long long sz = 0;
+		const char *sp = strstr(slice, "\"size\":");
+		if (sp) sz = strtoll(sp + 7, NULL, 10);
+		char sz_s[24], age_s[48];
+		pm_fmt_size_bytes(sz, sz_s, sizeof(sz_s));
+		pm_fmt_age_iso(upd, age_s, sizeof(age_s));
+		printf("%-36s  %-14.14s  %9s  %-8s  %s\n", name, latest[0] ? latest : "-", sz_s, vis[0] ? vis : "public",
+		       age_s);
+		count++;
+	}
+	if (site_dep[0])
+		printf("\n%zu packages  |  site deployed: %s (%s)\n", count, site_age, site_dep);
+	else
+		printf("\n%zu packages  |  site deployed: %s\n", count, site_age);
+	free(resp);
+	return 0;
+}
+
+static int cmd_pm(int argc, char **argv) {
+	if (argc < 2 || strcmp(argv[1], "list") == 0 || strcmp(argv[1], "ls") == 0) {
+		return (argc < 2) ? cmd_pm_list(1, argv) : cmd_pm_list(argc - 1, argv + 1);
+	}
+	const char *sub = argv[1];
+	if (strcmp(sub, "build") == 0) return hw_hnpm_pm_build_cli(argc - 1, argv + 1);
+	if (strcmp(sub, "verify") == 0) return hw_hnpm_pm_verify_cli(argc - 1, argv + 1);
+	if (strcmp(sub, "deploy") == 0) return hw_hnpm_pm_deploy_cli(argc - 1, argv + 1);
+	if (strcmp(sub, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
+	if (strcmp(sub, "info") == 0 || strcmp(sub, "search") == 0 || strcmp(sub, "browse") == 0 ||
+	    strcmp(sub, "prune") == 0) {
+		return cmd_pkg(argc - 1, argv + 1);
+	}
+	fprintf(stderr, "usage: holywisp pm <list|ls|info <pkg>|search <q>|build|verify|deploy|publish>\n");
+	return 2;
+}
+
 int hw_hnpm_dispatch(int argc, char **argv) {
 	if (argc < 2) return -1;
 	const char *cmd = argv[1];
@@ -1154,6 +1290,7 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "pack") == 0) return cmd_pack(argc - 1, argv + 1);
 	if (strcmp(cmd, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
 	if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 1, argv + 1);
+	if (strcmp(cmd, "pm") == 0) return cmd_pm(argc - 1, argv + 1);
 	if (strcmp(cmd, "pm-build") == 0) return hw_hnpm_pm_build_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "pm-verify") == 0) return hw_hnpm_pm_verify_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "pm-deploy") == 0) return hw_hnpm_pm_deploy_cli(argc - 1, argv + 1);
