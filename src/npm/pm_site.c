@@ -49,6 +49,20 @@ static const char *PM_TOR_ONION_SVG =
     "<circle cx=\"32\" cy=\"32\" r=\"6\" fill=\"#fff\"/>"
     "</svg>\n";
 
+static const char *PM_UV_SVG =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
+    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#6c5ce7\"/>"
+    "<circle cx=\"32\" cy=\"32\" r=\"18\" fill=\"none\" stroke=\"#fff\" stroke-width=\"4\"/>"
+    "<path d=\"M22 24v10a10 10 0 0 0 20 0V24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"4\" stroke-linecap=\"round\"/>"
+    "</svg>\n";
+
+static const char *PM_EPOXY_SVG =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
+    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#141414\"/>"
+    "<path d=\"M16 20l16-8 16 8v24l-16 8-16-8V20z\" fill=\"none\" stroke=\"#0b57d0\" stroke-width=\"4\" stroke-linejoin=\"round\"/>"
+    "<path d=\"M16 20l16 8 16-8M32 28v24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-linejoin=\"round\"/>"
+    "</svg>\n";
+
 static const char *PM_AD_SETUP =
     "<script data-ad-setup>(function () {\n"
     "window.__reviqRewardedGate = true;\n"
@@ -96,37 +110,37 @@ typedef struct {
 	const char *npm_url;
 	const char *desc;
 	const char *icon_src;
-	int use_tor_svg;
+	const char *inline_svg;
 	const char *accent_rgb;
 } pm_pkg_meta;
 
 static const pm_pkg_meta PM_META[] = {
     {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
      "https://www.npmjs.com/package/holywisp", "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", 0, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", NULL, NULL},
     {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
      "https://www.npmjs.com/package/@sysce/stomp", "STomp service-worker web proxy rewriter and native edge module",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", 0, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", NULL, NULL},
     {"@sysce/estrogen", "/home/dev/src/estrogen", "https://github.com/Fracital/estrogen",
      "https://www.npmjs.com/package/@sysce/estrogen", "Rust/WASM JS/HTML/CSS AST toolchain and bundler",
-     "/home/dev/src/estrogen/docs/assets/estrogen.png", 0, NULL},
+     "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL},
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
      "https://www.npmjs.com/package/krunknative", "Native C/WASM Krunker engine, SDK, and edge bridge",
-     "/home/dev/src/KrunkNative/dist/web/favicon.png", 0, NULL},
+     "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL},
     {"@fracital/systemya", "/home/dev/src/SystemYA", "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@fracital/systemya", "SystemYA web frontend built with Astro and TypeScript",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", 0, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", NULL, NULL},
     {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@holyunblocker/sdk", "Holy Unblocker games catalog SDK",
-     "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", 0, NULL},
+     "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL},
     {"@mercuryworkshop/epoxy-transport", "/home/dev/src/EpoxyTransport", "https://github.com/Fracital/EpoxyTransport",
      "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport",
-     "Fracital fork of Epoxy encrypted proxy transport", NULL, 0, NULL},
+     "Fracital fork of Epoxy encrypted proxy transport", NULL, "epoxy", NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
-     "Fracital fork of Tor-in-JS / WASM transport", NULL, 1, NULL},
+     "Fracital fork of Tor-in-JS / WASM transport", NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
      "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", "Ultraviolet proxy headers package (v3.2.10)",
-     "/home/dev/src/SystemYA/src/icons/ultraviolet_icon.svg", 0, NULL},
+     NULL, "uv", NULL},
 };
 
 /* ---- Dynamic string buffer ---- */
@@ -1059,9 +1073,16 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		write_minimal_poster_png(pbuf, 20, 20, 20);
 
 		char icon_rel[256] = "";
-		if (meta && meta->use_tor_svg) {
+		if (meta && meta->inline_svg) {
+			const char *svg = NULL;
+			if (strcmp(meta->inline_svg, "tor") == 0)
+				svg = PM_TOR_ONION_SVG;
+			else if (strcmp(meta->inline_svg, "uv") == 0)
+				svg = PM_UV_SVG;
+			else if (strcmp(meta->inline_svg, "epoxy") == 0)
+				svg = PM_EPOXY_SVG;
 			snprintf(pbuf, sizeof(pbuf), "%s/icon.svg", asset_dir);
-			if (write_file_bytes(pbuf, PM_TOR_ONION_SVG, strlen(PM_TOR_ONION_SVG)) == 0) {
+			if (svg && write_file_bytes(pbuf, svg, strlen(svg)) == 0) {
 				snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon.svg", slug);
 			}
 		} else if (meta && meta->icon_src && access(meta->icon_src, R_OK) == 0) {

@@ -750,7 +750,7 @@ export function renderDivideContainersTable(ctMetrics, backupStatus = null, serv
   return sections.join("\n");
 }
 
-function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme, backupStatus = null) {
+function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme, backupStatus = null, nowMs = Date.now()) {
   const lines = [];
   const upStr = serverUptime?.edge?.formatted || "n/a";
   const bneck = edgeHost?.bottleneck || (edgeHost ? "HEALTHY" : "UNKNOWN");
@@ -827,7 +827,7 @@ function formatEdgeHostBanner(edgeHost, serverUptime, clientPingMs, width, theme
   }
 
   if (backupStatus) {
-    lines.push(formatBackupSummaryLine(backupStatus, theme, { width, compact: true }));
+    lines.push(formatBackupSummaryLine(backupStatus, theme, { width, compact: true, nowMs }));
   }
 
   return renderBox({ title, subtitle, lines, width, theme, tone: bTone });
@@ -1027,11 +1027,25 @@ export function renderPm2Table(rows, opts = {}) {
   const tableStr = renderResponsiveTable({ columns, rows: shaped, totalRow, width, theme });
   const parts = [];
   if (opts.edgeHost || opts.serverUptime || opts.clientPingMs != null || opts.backupStatus) {
-    parts.push(formatEdgeHostBanner(opts.edgeHost, opts.serverUptime, opts.clientPingMs, width, theme, opts.backupStatus || null));
+    parts.push(
+      formatEdgeHostBanner(
+        opts.edgeHost,
+        opts.serverUptime,
+        opts.clientPingMs,
+        width,
+        theme,
+        opts.backupStatus || null,
+        opts.nowMs ?? Date.now(),
+      ),
+    );
   }
   parts.push(tableStr);
   if (opts.ctMetrics || opts.serviceStorage) {
-    const extra = renderDivideContainersTable(opts.ctMetrics || null, opts.backupStatus || null, opts.serviceStorage || null, { width, color: opts.color ?? null });
+    const extra = renderDivideContainersTable(opts.ctMetrics || null, opts.backupStatus || null, opts.serviceStorage || null, {
+      width,
+      color: opts.color ?? null,
+      nowMs: opts.nowMs ?? Date.now(),
+    });
     if (extra) parts.push(extra);
   }
   if (rows.some((r) => r.scope === EDGE_HOST)) {
@@ -2328,7 +2342,7 @@ export function renderStatsDashboard(data, meta = {}) {
     );
   }
   if (meta.backupStatus) {
-    headerLines.push(formatBackupSummaryLine(meta.backupStatus, theme, { width, compact: false }));
+    headerLines.push(formatBackupSummaryLine(meta.backupStatus, theme, { width, compact: false, nowMs: meta.nowMs ?? Date.now() }));
   }
 
   const sections = [

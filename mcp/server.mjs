@@ -19,8 +19,10 @@ import {
 import {
   cutoverTunnelToDirectEdge,
   DEFAULT_EDGE_IP,
+  deployPages,
   deployWorker,
   findZoneForHostname,
+  getCloudflareStatus,
   listDnsRecords,
   listTunnelDnsRecords,
   listZones,
@@ -29,6 +31,7 @@ import {
 } from "./lib/cloudflare.mjs";
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { parseDiagnostics } from "./lib/diagnostics.mjs";
+import { runCommand } from "./lib/exec.mjs";
 import {
   configApply,
   configDelete,
@@ -106,6 +109,29 @@ const SERVER_INFO = {
 };
 
 const PROTOCOL_VERSION = "2024-11-05";
+
+function findNativeHolywispBin() {
+  const candidates = [
+    "/home/dev/src/holyWisp/build/release/holywisp",
+    "/home/dev/.local/bin/holywisp",
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function parseTrailingJson(stdout) {
+  const text = String(stdout || "").trim();
+  const idx = text.lastIndexOf("\n{");
+  const slice = idx !== -1 ? text.slice(idx + 1) : text.startsWith("{") ? text : "";
+  if (!slice) return null;
+  try {
+    return JSON.parse(slice);
+  } catch {
+    return null;
+  }
+}
 
 export const HOLYWISP_TOOLS = [
   {
@@ -913,6 +939,44 @@ export const HOLYWISP_TOOLS = [
     },
   },
   {
+    name: "hw_cf_status",
+    description:
+      "Check Cloudflare credential source, OAuth refresh state, and API zone connectivity (uses native C11 `holywisp cf status` when available).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "hw_cf_pages",
+    description:
+      "Deploy any static directory directly to Cloudflare Pages via native C11 `holywisp cf pages` (BLAKE3 dedup + multipart upload, bypassing wrangler and Node.js).",
+    inputSchema: {
+      type: "object",
+      required: ["dir", "project"],
+      properties: {
+        dir: { type: "string", description: "Directory of static files to deploy." },
+        project: { type: "string", description: "Cloudflare Pages project name (e.g. pm-eli-gift)." },
+        domain: { type: "string", description: "Optional custom domain to attach (e.g. pm.eli.gift)." },
+        accountId: { type: "string", description: "Optional Cloudflare account ID override." },
+        branch: { type: "string", description: "Production branch name (default main)." },
+        dryRun: { type: "boolean", description: "Hash and build manifest without uploading (default false)." },
+      },
+    },
+  },
+  {
+    name: "hw_pm_deploy",
+    description:
+      "Build, verify, and deploy https://pm.eli.gift/ end-to-end in pure C11 via `holywisp pm-deploy` (pm-build -> pm-verify -> Cloudflare Pages deploy -> cleanup).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outDir: { type: "string", description: "Optional scratch build directory (default /tmp/pm-pages-dist)." },
+        dryRun: { type: "boolean", description: "Build and verify without uploading to Cloudflare Pages (default false)." },
+      },
+    },
+  },
+  {
     name: "hw_cf_deploy",
     description:
       "Deploy a Cloudflare Worker directly via Cloudflare REST APIs (bypasses wrangler): strips TS, ensures R2 buckets, uploads ESM multipart bundle, and binds custom domains/routes.",
@@ -1326,6 +1390,83 @@ export async function executeTool(name, args = {}, ctx = {}) {
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
       return { data: res };
+    }
+    case "hw_cf_status": {
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl ? findNativeHolywispBin() : null;
+      if (nativeBin) {
+        const res = await runCommand(nativeBin, ["cf", "status"], { timeoutMs: 20_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return { data: { ...parsed, durationMs: Date.now() - started } };
+        }
+        if (!res.ok) {
+          return { data: { ok: false, engine: "c11", error: (res.stderr || res.stdout).trim(), durationMs: Date.now() - started } };
+        }
+      }
+      const res = await getCloudflareStatus({ fetchImpl: ctx.fetchImpl || globalThis.fetch });
+      return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
+    }
+    case "hw_cf_pages": {
+      if (!args.dir || !args.project) {
+        throw new Error("hw_cf_pages requires 'dir' and 'project'");
+      }
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl ? findNativeHolywispBin() : null;
+      if (nativeBin) {
+        const argv = ["cf", "pages", String(args.dir), "--project", String(args.project)];
+        if (args.domain) argv.push("--domain", String(args.domain));
+        if (args.accountId) argv.push("--account", String(args.accountId));
+        if (args.branch) argv.push("--branch", String(args.branch));
+        if (args.dryRun) argv.push("--dry-run");
+        const res = await runCommand(nativeBin, argv, { timeoutMs: 180_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return { data: { ...parsed, durationMs: Date.now() - started } };
+        }
+        return {
+          data: {
+            ok: res.ok,
+            engine: "c11",
+            error: (res.stderr || res.stdout).trim(),
+            durationMs: Date.now() - started,
+          },
+        };
+      }
+      const res = await deployPages({
+        dir: args.dir,
+        projectName: args.project,
+        customDomain: args.domain || null,
+        accountId: args.accountId || null,
+        branch: args.branch || "main",
+        dryRun: Boolean(args.dryRun),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
+    }
+    case "hw_pm_deploy": {
+      const started = Date.now();
+      const nativeBin = findNativeHolywispBin();
+      if (!nativeBin) {
+        throw new Error("hw_pm_deploy requires native holywisp binary");
+      }
+      const argv = ["pm-deploy"];
+      if (args.outDir) argv.push(String(args.outDir));
+      if (args.dryRun) argv.push("--dry-run");
+      const res = await runCommand(nativeBin, argv, { timeoutMs: 180_000 });
+      const parsed = parseTrailingJson(res.stdout);
+      if (parsed) {
+        return { data: { ...parsed, durationMs: Date.now() - started } };
+      }
+      return {
+        data: {
+          ok: res.ok,
+          engine: "c11",
+          stdout: res.stdout.trim(),
+          error: res.stderr.trim() || undefined,
+          durationMs: Date.now() - started,
+        },
+      };
     }
     case "hw_cf_deploy": {
       const res = await deployWorker({

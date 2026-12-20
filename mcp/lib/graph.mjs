@@ -348,7 +348,7 @@ export function renderGraphDashboard(graphData, opts = {}) {
       `PSI  cpu=${Number(psi.cpu ?? 0).toFixed(2)}  io=${Number(psi.io ?? 0).toFixed(2)}  mem=${Number(psi.memory ?? 0).toFixed(2)}   ${theme.gray("│")}   ${theme.badge(h.bottleneck || "HEALTHY", bottleneckTone(h.bottleneck))}`,
     );
     if (sys.backupStatus) {
-      sLines.push(formatBackupSummaryLine(sys.backupStatus, theme, { width: innerW, compact: true }));
+      sLines.push(formatBackupSummaryLine(sys.backupStatus, theme, { width: innerW, compact: true, nowMs: opts.nowMs ?? Date.now() }));
     }
 
     const pingItems = [];

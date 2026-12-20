@@ -16,9 +16,9 @@ import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
 import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
 import { createTheme, renderBrailleChart, renderResponsiveTable, renderSparkline, visibleWidth } from "../lib/tui.mjs";
-import { createRuntime, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
+import { createRuntime, executeTool, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
 
-test("MCP initialize and tools/list expose all 55 tools", async () => {
+test("MCP initialize and tools/list expose all 58 tools", async () => {
   const notifications = [];
   const runtime = createRuntime((method, params) => notifications.push({ method, params }));
 
@@ -26,8 +26,8 @@ test("MCP initialize and tools/list expose all 55 tools", async () => {
   assert.equal(init.result.serverInfo.name, "holywisp-mcp");
 
   const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
-  assert.equal(list.result.tools.length, 55);
-  assert.equal(HOLYWISP_TOOLS.length, 55);
+  assert.equal(list.result.tools.length, 58);
+  assert.equal(HOLYWISP_TOOLS.length, 58);
   const names = new Set(list.result.tools.map((t) => t.name));
   for (const required of [
     "hw_list",
@@ -58,6 +58,9 @@ test("MCP initialize and tools/list expose all 55 tools", async () => {
     "hw_worktree_create",
     "hw_worktree_cleanup",
     "hw_logs",
+    "hw_cf_status",
+    "hw_cf_pages",
+    "hw_pm_deploy",
     "hw_cf_deploy",
     "hw_cf_dns",
     "hw_cf_sync_creds",
@@ -870,20 +873,20 @@ test("computeBackupAge and backup age rendering cover fresh, aging, stale, and e
         backup: { status: "ok", age: "3d", freshness: "stale" },
       },
     ],
-    { width: 160, color: true, backupStatus },
+    { width: 160, color: true, backupStatus, nowMs },
   );
   assert.ok(pm2Color.includes(createTheme(true).red("ok 3d"))); // stale red ANSI
   assert.match(pm2Color, /BAK/);
 
   const pm2Narrow = renderPm2Table(
     [{ id: 0, name: "abulxt-edge-wisp", scope: "edge", status: "online" }],
-    { width: 70, color: false, backupStatus },
+    { width: 70, color: false, backupStatus, nowMs },
   );
   assert.match(pm2Narrow, /BAK \[OK\]/);
 
   const statsOut = renderStatsDashboard(
     { now: { downBps: 1e6, upBps: 5e5, sessionsActive: 1, streamsActive: 2 } },
-    { backupStatus, width: 100, color: false },
+    { backupStatus, width: 100, color: false, nowMs },
   );
   assert.match(statsOut, /Backup: \[OK\]/);
   assert.match(statsOut, /2026-12-18 23:50 UTC/);
@@ -897,7 +900,7 @@ test("computeBackupAge and backup age rendering cover fresh, aging, stale, and e
         backupStatus,
       },
     },
-    { mode: "system", width: 100, color: false },
+    { mode: "system", width: 100, color: false, nowMs },
   );
   assert.match(graphOut, /BAK \[OK\]/);
   assert.match(graphOut, /snap ac0a4082/);
@@ -1098,4 +1101,41 @@ test("registry configures vibeos SIGHUP reload and powermouse web/so/all deploy 
   assert.equal(PROJECTS.powermouse.deploy.modes.web.reloadUnit, "abulxt-edge-wisp.service");
   assert.equal(PROJECTS.powermouse.deploy.modes.all.kind, "multi");
   assert.deepEqual(PROJECTS.powermouse.deploy.modes.all.steps, ["so", "web"]);
+});
+
+test("executeTool supports hw_cf_status and hw_cf_pages dryRun via mock fetchImpl", async () => {
+  const prevTok = process.env.CLOUDFLARE_API_TOKEN;
+  process.env.CLOUDFLARE_API_TOKEN = "cf-test-token";
+  try {
+    const mockFetch = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ success: true, result: [{ id: "z1", name: "eli.gift", status: "active" }] }),
+      json: async () => ({ success: true, result: [{ id: "z1", name: "eli.gift", status: "active" }] }),
+    });
+    const statusRes = await executeTool("hw_cf_status", {}, { fetchImpl: mockFetch });
+    assert.equal(statusRes.data.ok, true);
+    assert.equal(statusRes.data.engine, "js");
+    assert.equal(statusRes.data.zoneCount, 1);
+    assert.equal(typeof statusRes.data.durationMs, "number");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hw-cf-pages-"));
+    fs.writeFileSync(path.join(tmpDir, "index.html"), "<h1>ok</h1>");
+    try {
+      const pagesRes = await executeTool(
+        "hw_cf_pages",
+        { dir: tmpDir, project: "pm-eli-gift", domain: "pm.eli.gift", dryRun: true },
+        { fetchImpl: mockFetch },
+      );
+      assert.equal(pagesRes.data.ok, true);
+      assert.equal(pagesRes.data.dryRun, true);
+      assert.equal(pagesRes.data.fileCount, 1);
+      assert.equal(pagesRes.data.liveAt, "https://pm.eli.gift/");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (prevTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = prevTok;
+  }
 });
