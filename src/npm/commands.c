@@ -80,7 +80,7 @@ void hw_hnpm_notify_lil_xan(const char *event, const char *detail) {
 	const char *target = getenv("HW_LIL_XAN_AGENT");
 	if (!target || !target[0]) target = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
 	char msg[512];
-	snprintf(msg, sizeof(msg), "[holywisp-edge-event] %s: %s - please message master.", event ? event : "event",
+	snprintf(msg, sizeof(msg), "[holywisp-edge-event] %s: %s - please text master on Signal.", event ? event : "event",
 	         detail ? detail : "completed");
 	pid_t pid = fork();
 	if (pid < 0) return;

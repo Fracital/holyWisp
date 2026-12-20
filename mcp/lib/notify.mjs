@@ -17,7 +17,7 @@ export function notifyLilXan(eventType, summary, opts = {}) {
     if (!fs.existsSync(AGY_AGENTS_BIN)) return false;
 
     const cleanSummary = String(summary || "completed").replace(/\s+/g, " ").trim().slice(0, 400);
-    const msg = `[holywisp-edge-event] ${eventType}: ${cleanSummary} - please message master.`;
+    const msg = `[holywisp-edge-event] ${eventType}: ${cleanSummary} - please text master on Signal.`;
     const child = spawn(AGY_AGENTS_BIN, ["send", LIL_XAN_AGENT_ID, msg], {
       detached: true,
       stdio: "ignore",
