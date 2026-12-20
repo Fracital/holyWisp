@@ -60,6 +60,7 @@ extern int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const cha
                                                  size_t *out_len, long *out_status, int *out_from_catalog);
 extern int hw_hnpm_cas_root(char *out, size_t out_cap);
 extern int hw_hnpm_self_update_cli(int argc, char **argv);
+extern int hw_hnpm_pm_build_cli(int argc, char **argv);
 extern int hw_hnpm_parse_allowlist(const char *csv, char **out_items, size_t max_items, size_t *out_count);
 
 int hw_hnpm_load_token(char *out, size_t out_cap);
@@ -974,6 +975,7 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "pack") == 0) return cmd_pack(argc - 1, argv + 1);
 	if (strcmp(cmd, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
 	if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 1, argv + 1);
+	if (strcmp(cmd, "pm-build") == 0) return hw_hnpm_pm_build_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "self-update") == 0) return hw_hnpm_self_update_cli(argc - 1, argv + 1);
 
 	return -1;

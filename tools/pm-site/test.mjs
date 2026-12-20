@@ -35,6 +35,8 @@ assert.ok(indexHtml.includes("G-CK53145SLH"), "GA4 ID missing from index.html");
 assert.ok(indexHtml.includes("twitter:card") && indexHtml.includes("summary_large_image"), "Twitter card missing");
 assert.ok(indexHtml.includes("data-deployed="), "deploy ticker missing");
 assert.ok(indexHtml.includes("data-ad-rail"), "side ad rails missing");
+assert.ok(indexHtml.includes('<link rel="icon"'), "favicon missing from index.html");
+assert.ok(indexHtml.includes("https://github.com/Fracital"), "GitHub link missing from index.html");
 
 // Verify every poster PNG has a valid PNG signature.
 const posterRoot = fs.readFileSync(path.join(outDir, "assets/poster.png"));
@@ -47,6 +49,10 @@ for (const slug of pkgSlugs) {
   for (const tab of ["readme", "agents", "files", "commits", "benchmarks"]) {
     assert.ok(html.includes(`data-tab-panel="${tab}"`), `${slug} missing tab ${tab}`);
   }
+  assert.ok(html.includes('<link rel="icon"'), `${slug} missing favicon`);
+  assert.ok(html.includes("img-grid"), `${slug} missing image grid`);
+  assert.ok(html.includes("data-copy"), `${slug} missing copy button`);
+  assert.ok(html.includes("<pre><code"), `${slug} missing native pre/code block`);
   const poster = fs.readFileSync(path.join(outDir, "assets", slug, "poster.png"));
   assert.deepEqual(poster.subarray(0, 8), PNG_SIG, `${slug} poster is not valid PNG`);
 }

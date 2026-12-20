@@ -1,0 +1,1401 @@
+/*
+ * src/npm/pm_site.c - Native C11 static site generator for https://pm.eli.gift/.
+ *
+ * Run via: holywisp pm-build [out_dir]
+ * Zero Node.js required: renders Markdown to semantic HTML with copiable
+ * <pre><code> blocks, emits valid 1200x630 PNG Open Graph posters, auto-detects
+ * repo icons/screenshots, builds an image grid for the Holt-style fullscreen
+ * lightbox, and pulls live public packuments + tarballs from pm.int.eli.gift.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
+                                   size_t *out_len, long *out_status);
+int hw_hnpm_pm_build_cli(int argc, char **argv);
+
+#define PM_DEFAULT_ORIGIN "https://pm.int.eli.gift"
+#define PM_DEFAULT_PUBLIC "https://pm.eli.gift"
+#define PM_DEFAULT_GA4    "G-CK53145SLH"
+#define PM_DEFAULT_OUT    "/tmp/pm-pages-dist"
+#define PM_MAX_FILES_PKG  64
+#define PM_MAX_FILE_BYTES (128u * 1024u)
+
+static const char *PM_TOR_ONION_SVG =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
+    "<circle cx=\"32\" cy=\"32\" r=\"30\" fill=\"#7d4698\"/>"
+    "<circle cx=\"32\" cy=\"32\" r=\"22\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-dasharray=\"69.1 69.1\" transform=\"rotate(-90 32 32)\"/>"
+    "<circle cx=\"32\" cy=\"32\" r=\"14\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-dasharray=\"44 44\" transform=\"rotate(-90 32 32)\"/>"
+    "<circle cx=\"32\" cy=\"32\" r=\"6\" fill=\"#fff\"/>"
+    "</svg>\n";
+
+static const char *PM_AD_SETUP =
+    "<script data-ad-setup>(function () {\n"
+    "window.__reviqRewardedGate = true;\n"
+    "window.addEventListener(\"error\", function (e) {\n"
+    "var t = e && e.target;\n"
+    "if (t && t.tagName === \"SCRIPT\" && t.src && t.src.indexOf(\"rev.iq/\") !== -1) window.__frRevFailed = true;\n"
+    "if (t && t.tagName === \"SCRIPT\" && t.src && t.src.indexOf(\"doubleclick.net/tag/js/gpt.js\") !== -1) window.__frGptFailed = true;\n"
+    "}, true);\n"
+    "var add = EventTarget.prototype.addEventListener;\n"
+    "EventTarget.prototype.addEventListener = function (type, fn, opts) {\n"
+    "if (type === \"click\" && this instanceof Element && this.hasAttribute(\"data-google-rewarded\") && this.getAttribute(\"data-av-rewarded\") !== \"true\") return;\n"
+    "return add.call(this, type, fn, opts);\n"
+    "};\n"
+    "var hold = function (e) {\n"
+    "if (!e || e.__held || typeof e.makeRewardedVisible !== \"function\") return;\n"
+    "e.__held = true;\n"
+    "var show = e.makeRewardedVisible;\n"
+    "e.makeRewardedVisible = function () { return true; };\n"
+    "window.__heldRewarded = { slot: e.slot, show: function () { return show.call(e); } };\n"
+    "window.dispatchEvent(new Event(\"rewarded-held\"));\n"
+    "};\n"
+    "var g = (window.googletag = window.googletag || {});\n"
+    "g.cmd = g.cmd || [];\n"
+    "g.cmd.push(function () {\n"
+    "var p = window.googletag.pubads(), on = p.addEventListener, ds = window.googletag.destroySlots;\n"
+    "if (typeof ds === \"function\") {\n"
+    "window.googletag.destroySlots = function (slots) {\n"
+    "var h = window.__heldRewarded;\n"
+    "if (h && (!slots || slots.indexOf(h.slot) !== -1)) { window.__heldRewarded = null; window.dispatchEvent(new Event(\"rewarded-held\")); }\n"
+    "return ds.apply(this, arguments);\n"
+    "};\n"
+    "}\n"
+    "p.addEventListener = function (type, fn) {\n"
+    "if (type === \"rewardedSlotReady\" && typeof fn === \"function\") return on.call(this, type, function (e) { hold(e); return fn.apply(this, arguments); });\n"
+    "return on.apply(this, arguments);\n"
+    "};\n"
+    "on.call(p, \"rewardedSlotReady\", hold);\n"
+    "});\n"
+    "})();</script>";
+
+typedef struct {
+	const char *name;
+	const char *repo_dir;
+	const char *repo_url;
+	const char *npm_url;
+	const char *desc;
+	const char *icon_src;
+	int use_tor_svg;
+	const char *accent_rgb;
+} pm_pkg_meta;
+
+static const pm_pkg_meta PM_META[] = {
+    {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
+     "https://www.npmjs.com/package/holywisp", "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", 0, NULL},
+    {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
+     "https://www.npmjs.com/package/@sysce/stomp", "STomp service-worker web proxy rewriter and native edge module",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", 0, NULL},
+    {"@sysce/estrogen", "/home/dev/src/estrogen", "https://github.com/Fracital/estrogen",
+     "https://www.npmjs.com/package/@sysce/estrogen", "Rust/WASM JS/HTML/CSS AST toolchain and bundler",
+     "/home/dev/src/estrogen/docs/assets/estrogen.png", 0, NULL},
+    {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
+     "https://www.npmjs.com/package/krunknative", "Native C/WASM Krunker engine, SDK, and edge bridge",
+     "/home/dev/src/KrunkNative/dist/web/favicon.png", 0, NULL},
+    {"@fracital/systemya", "/home/dev/src/SystemYA", "https://github.com/Fracital/SystemYA",
+     "https://www.npmjs.com/package/@fracital/systemya", "SystemYA web frontend built with Astro and TypeScript",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", 0, NULL},
+    {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
+     "https://www.npmjs.com/package/@holyunblocker/sdk", "Holy Unblocker games catalog SDK",
+     "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", 0, NULL},
+    {"@mercuryworkshop/epoxy-transport", "/home/dev/src/EpoxyTransport", "https://github.com/Fracital/EpoxyTransport",
+     "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport",
+     "Fracital fork of Epoxy encrypted proxy transport", NULL, 0, NULL},
+    {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
+     "Fracital fork of Tor-in-JS / WASM transport", NULL, 1, NULL},
+    {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
+     "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", "Ultraviolet proxy headers package (v3.2.10)",
+     "/home/dev/src/SystemYA/src/icons/ultraviolet_icon.svg", 0, NULL},
+};
+
+/* ---- Dynamic string buffer ---- */
+typedef struct {
+	char *data;
+	size_t len;
+	size_t cap;
+} sb;
+
+static void sb_init(sb *b) {
+	b->data = NULL;
+	b->len = 0;
+	b->cap = 0;
+}
+
+static void sb_free(sb *b) {
+	free(b->data);
+	b->data = NULL;
+	b->len = 0;
+	b->cap = 0;
+}
+
+static int sb_reserve(sb *b, size_t add) {
+	size_t need = b->len + add + 1;
+	if (need <= b->cap) return 0;
+	size_t ncap = b->cap ? b->cap : 512;
+	while (ncap < need) ncap *= 2;
+	char *p = realloc(b->data, ncap);
+	if (!p) return -1;
+	b->data = p;
+	b->cap = ncap;
+	return 0;
+}
+
+static void sb_append_n(sb *b, const char *s, size_t n) {
+	if (!s || n == 0) return;
+	if (sb_reserve(b, n) != 0) return;
+	memcpy(b->data + b->len, s, n);
+	b->len += n;
+	b->data[b->len] = '\0';
+}
+
+static void sb_puts(sb *b, const char *s) {
+	if (s) sb_append_n(b, s, strlen(s));
+}
+
+static void sb_putc(sb *b, char c) {
+	sb_append_n(b, &c, 1);
+}
+
+static void sb_esc_n(sb *b, const char *s, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		char c = s[i];
+		if (c == '&')
+			sb_puts(b, "&amp;");
+		else if (c == '<')
+			sb_puts(b, "&lt;");
+		else if (c == '>')
+			sb_puts(b, "&gt;");
+		else if (c == '"')
+			sb_puts(b, "&quot;");
+		else
+			sb_putc(b, c);
+	}
+}
+
+static void sb_esc(sb *b, const char *s) {
+	if (s) sb_esc_n(b, s, strlen(s));
+}
+
+/* ---- Filesystem helpers ---- */
+static int mkdir_p(const char *path) {
+	char tmp[PATH_MAX];
+	size_t n = strlen(path);
+	if (n == 0 || n >= sizeof(tmp)) return -1;
+	memcpy(tmp, path, n + 1);
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+			*p = '/';
+		}
+	}
+	if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+	return 0;
+}
+
+static int write_file_bytes(const char *path, const void *data, size_t len) {
+	char parent[PATH_MAX];
+	snprintf(parent, sizeof(parent), "%s", path);
+	char *slash = strrchr(parent, '/');
+	if (slash && slash != parent) {
+		*slash = '\0';
+		if (mkdir_p(parent) != 0) return -1;
+	}
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return -1;
+	const uint8_t *p = (const uint8_t *)data;
+	size_t left = len;
+	while (left > 0) {
+		ssize_t w = write(fd, p, left);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			return -1;
+		}
+		p += (size_t)w;
+		left -= (size_t)w;
+	}
+	close(fd);
+	return 0;
+}
+
+static uint8_t *read_file_bytes(const char *path, size_t max_bytes, size_t *out_len) {
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return NULL;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+		close(fd);
+		return NULL;
+	}
+	size_t sz = (size_t)st.st_size;
+	uint8_t *buf = malloc(sz + 1);
+	if (!buf) {
+		close(fd);
+		return NULL;
+	}
+	size_t off = 0;
+	while (off < sz) {
+		ssize_t r = read(fd, buf + off, sz - off);
+		if (r <= 0) {
+			if (r < 0 && errno == EINTR) continue;
+			break;
+		}
+		off += (size_t)r;
+	}
+	close(fd);
+	buf[off] = '\0';
+	if (out_len) *out_len = off;
+	return buf;
+}
+
+static int copy_file_simple(const char *src, const char *dst) {
+	size_t len = 0;
+	uint8_t *b = read_file_bytes(src, 16u * 1024u * 1024u, &len);
+	if (!b) return -1;
+	int rc = write_file_bytes(dst, b, len);
+	free(b);
+	return rc;
+}
+
+/* ---- Minimal valid 1200x630 PNG writer (CRC-32 + Adler-32 + stored zlib) ---- */
+static uint32_t pm_crc32(const uint8_t *buf, size_t len) {
+	uint32_t c = 0xffffffffu;
+	for (size_t i = 0; i < len; i++) {
+		c ^= buf[i];
+		for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+	}
+	return c ^ 0xffffffffu;
+}
+
+static uint32_t pm_adler32(const uint8_t *buf, size_t len) {
+	uint32_t s1 = 1, s2 = 0;
+	for (size_t i = 0; i < len; i++) {
+		s1 = (s1 + buf[i]) % 65521u;
+		s2 = (s2 + s1) % 65521u;
+	}
+	return (s2 << 16) | s1;
+}
+
+static void put_be32(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)((v >> 24) & 0xffu);
+	p[1] = (uint8_t)((v >> 16) & 0xffu);
+	p[2] = (uint8_t)((v >> 8) & 0xffu);
+	p[3] = (uint8_t)(v & 0xffu);
+}
+
+static void png_append_chunk(uint8_t **out, size_t *out_len, const char type[4], const uint8_t *data, size_t dlen) {
+	size_t need = 12 + dlen;
+	uint8_t *n = realloc(*out, *out_len + need);
+	if (!n) return;
+	*out = n;
+	uint8_t *p = n + *out_len;
+	put_be32(p, (uint32_t)dlen);
+	memcpy(p + 4, type, 4);
+	if (dlen > 0 && data) memcpy(p + 8, data, dlen);
+	uint32_t crc = pm_crc32(p + 4, 4 + dlen);
+	put_be32(p + 8 + dlen, crc);
+	*out_len += need;
+}
+
+static int write_minimal_poster_png(const char *path, uint8_t r, uint8_t g, uint8_t b) {
+	const uint32_t w = 1200, h = 630;
+	size_t stride = 1 + (size_t)w * 3;
+	size_t raw_len = stride * h;
+	uint8_t *raw = calloc(1, raw_len);
+	if (!raw) return -1;
+	for (uint32_t y = 0; y < h; y++) {
+		uint8_t *row = raw + (size_t)y * stride;
+		row[0] = 0;
+		for (uint32_t x = 0; x < w; x++) {
+			uint8_t cr = 250, cg = 250, cb = 250;
+			if (y >= 48 && y < 56 && x >= 48 && x < w - 48) {
+				cr = r;
+				cg = g;
+				cb = b;
+			} else if (y >= h - 56 && y < h - 48 && x >= 48 && x < w - 48) {
+				cr = 200;
+				cg = 200;
+				cb = 200;
+			}
+			row[1 + x * 3] = cr;
+			row[1 + x * 3 + 1] = cg;
+			row[1 + x * 3 + 2] = cb;
+		}
+	}
+	/* Stored zlib stream: 2-byte header + N * (5 + block) + 4-byte Adler-32. */
+	size_t max_blk = 65535;
+	size_t nblk = (raw_len + max_blk - 1) / max_blk;
+	size_t zlen = 2 + nblk * 5 + raw_len + 4;
+	uint8_t *zbuf = malloc(zlen);
+	if (!zbuf) {
+		free(raw);
+		return -1;
+	}
+	zbuf[0] = 0x78;
+	zbuf[1] = 0x01;
+	size_t zp = 2, rp = 0;
+	while (rp < raw_len) {
+		size_t bl = raw_len - rp;
+		if (bl > max_blk) bl = max_blk;
+		uint8_t bfinal = (rp + bl >= raw_len) ? 1 : 0;
+		zbuf[zp++] = bfinal;
+		zbuf[zp++] = (uint8_t)(bl & 0xffu);
+		zbuf[zp++] = (uint8_t)((bl >> 8) & 0xffu);
+		uint16_t nlen = (uint16_t)(~bl);
+		zbuf[zp++] = (uint8_t)(nlen & 0xffu);
+		zbuf[zp++] = (uint8_t)((nlen >> 8) & 0xffu);
+		memcpy(zbuf + zp, raw + rp, bl);
+		zp += bl;
+		rp += bl;
+	}
+	put_be32(zbuf + zp, pm_adler32(raw, raw_len));
+	zp += 4;
+	free(raw);
+
+	static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+	uint8_t *png = malloc(8);
+	if (!png) {
+		free(zbuf);
+		return -1;
+	}
+	memcpy(png, sig, 8);
+	size_t plen = 8;
+	uint8_t ihdr[13];
+	put_be32(ihdr, w);
+	put_be32(ihdr + 4, h);
+	ihdr[8] = 8;
+	ihdr[9] = 2;
+	ihdr[10] = 0;
+	ihdr[11] = 0;
+	ihdr[12] = 0;
+	png_append_chunk(&png, &plen, "IHDR", ihdr, 13);
+	png_append_chunk(&png, &plen, "IDAT", zbuf, zp);
+	png_append_chunk(&png, &plen, "IEND", NULL, 0);
+	free(zbuf);
+	int rc = write_file_bytes(path, png, plen);
+	free(png);
+	return rc;
+}
+
+/* ---- Native C11 Markdown -> HTML renderer ---- */
+static void md_inline(sb *out, const char *s, size_t len) {
+	size_t i = 0;
+	while (i < len) {
+		if (s[i] == '`') {
+			size_t e = i + 1;
+			while (e < len && s[e] != '`') e++;
+			if (e < len) {
+				sb_puts(out, "<code>");
+				sb_esc_n(out, s + i + 1, e - (i + 1));
+				sb_puts(out, "</code>");
+				i = e + 1;
+				continue;
+			}
+		}
+		if (i + 1 < len && s[i] == '*' && s[i + 1] == '*') {
+			size_t e = i + 2;
+			while (e + 1 < len && !(s[e] == '*' && s[e + 1] == '*')) e++;
+			if (e + 1 < len) {
+				sb_puts(out, "<strong>");
+				sb_esc_n(out, s + i + 2, e - (i + 2));
+				sb_puts(out, "</strong>");
+				i = e + 2;
+				continue;
+			}
+		}
+		if (s[i] == '[') {
+			size_t mid = i + 1;
+			while (mid < len && s[mid] != ']' && s[mid] != '\n') mid++;
+			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
+				size_t endp = mid + 2;
+				while (endp < len && s[endp] != ')' && s[endp] != '\n') endp++;
+				if (endp < len && s[endp] == ')') {
+					size_t ulen = endp - (mid + 2);
+					int safe = (ulen > 0 &&
+					            (strncmp(s + mid + 2, "https://", 8) == 0 || strncmp(s + mid + 2, "http://", 7) == 0 ||
+					             s[mid + 2] == '/' || s[mid + 2] == '#'));
+					if (safe) {
+						sb_puts(out, "<a href=\"");
+						sb_esc_n(out, s + mid + 2, ulen);
+						sb_puts(out, "\" rel=\"noopener\">");
+						sb_esc_n(out, s + i + 1, mid - (i + 1));
+						sb_puts(out, "</a>");
+						i = endp + 1;
+						continue;
+					}
+				}
+			}
+		}
+		sb_esc_n(out, s + i, 1);
+		i++;
+	}
+}
+
+static void append_code_block(sb *out, const char *lang, const char *code, size_t len) {
+	const char *lbl = (lang && lang[0]) ? lang : "text";
+	sb_puts(out, "<div class=\"code-block\"><div class=\"code-head\"><span>");
+	sb_esc(out, lbl);
+	sb_puts(
+	    out,
+	    "</span><button type=\"button\" class=\"copy-btn\" data-copy>Copy</button></div><pre><code class=\"language-");
+	sb_esc(out, lbl);
+	sb_puts(out, "\">");
+	sb_esc_n(out, code, len);
+	sb_puts(out, "</code></pre></div>\n");
+}
+
+static void md_render_html(sb *out, const char *md, size_t md_len) {
+	sb_puts(out, "<div class=\"md-html\">\n");
+	int in_code = 0, in_ul = 0, in_p = 0;
+	char code_lang[64] = "";
+	sb code_buf;
+	sb_init(&code_buf);
+
+	size_t pos = 0;
+	while (pos < md_len) {
+		size_t eol = pos;
+		while (eol < md_len && md[eol] != '\n') eol++;
+		size_t llen = eol - pos;
+		if (llen > 0 && md[pos + llen - 1] == '\r') llen--;
+		const char *line = md + pos;
+		pos = (eol < md_len) ? eol + 1 : md_len;
+
+		if (in_code) {
+			if (llen >= 3 && strncmp(line, "```", 3) == 0) {
+				append_code_block(out, code_lang, code_buf.data ? code_buf.data : "", code_buf.len);
+				sb_free(&code_buf);
+				sb_init(&code_buf);
+				in_code = 0;
+				code_lang[0] = '\0';
+			} else {
+				sb_append_n(&code_buf, line, llen);
+				sb_putc(&code_buf, '\n');
+			}
+			continue;
+		}
+
+		if (llen >= 3 && strncmp(line, "```", 3) == 0) {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			size_t n = llen - 3;
+			if (n >= sizeof(code_lang)) n = sizeof(code_lang) - 1;
+			size_t k = 0;
+			while (k < n && line[3 + k] == ' ') k++;
+			size_t j = 0;
+			while (k < n && !isspace((unsigned char)line[3 + k]) && j + 1 < sizeof(code_lang)) {
+				code_lang[j++] = line[3 + k++];
+			}
+			code_lang[j] = '\0';
+			in_code = 1;
+			continue;
+		}
+
+		if (llen == 0) {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			continue;
+		}
+
+		if (llen >= 3 && (strncmp(line, "---", 3) == 0 || strncmp(line, "***", 3) == 0)) {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			sb_puts(out, "<hr>\n");
+			continue;
+		}
+
+		if (line[0] == '#') {
+			size_t lvl = 0;
+			while (lvl < llen && lvl < 4 && line[lvl] == '#') lvl++;
+			if (lvl > 0 && lvl < llen && line[lvl] == ' ') {
+				if (in_p) {
+					sb_puts(out, "</p>\n");
+					in_p = 0;
+				}
+				if (in_ul) {
+					sb_puts(out, "</ul>\n");
+					in_ul = 0;
+				}
+				char tag[8];
+				snprintf(tag, sizeof(tag), "<h%zu>", lvl);
+				sb_puts(out, tag);
+				md_inline(out, line + lvl + 1, llen - (lvl + 1));
+				snprintf(tag, sizeof(tag), "</h%zu>\n", lvl);
+				sb_puts(out, tag);
+				continue;
+			}
+		}
+
+		if (llen >= 2 && (line[0] == '-' || line[0] == '*') && line[1] == ' ') {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (!in_ul) {
+				sb_puts(out, "<ul>\n");
+				in_ul = 1;
+			}
+			sb_puts(out, "<li>");
+			md_inline(out, line + 2, llen - 2);
+			sb_puts(out, "</li>\n");
+			continue;
+		}
+
+		if (llen >= 2 && line[0] == '>' && line[1] == ' ') {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			sb_puts(out, "<blockquote>");
+			md_inline(out, line + 2, llen - 2);
+			sb_puts(out, "</blockquote>\n");
+			continue;
+		}
+
+		if (in_ul) {
+			sb_puts(out, "</ul>\n");
+			in_ul = 0;
+		}
+		if (!in_p) {
+			sb_puts(out, "<p>");
+			in_p = 1;
+		} else {
+			sb_putc(out, ' ');
+		}
+		md_inline(out, line, llen);
+	}
+	if (in_code) append_code_block(out, code_lang, code_buf.data ? code_buf.data : "", code_buf.len);
+	sb_free(&code_buf);
+	if (in_p) sb_puts(out, "</p>\n");
+	if (in_ul) sb_puts(out, "</ul>\n");
+	sb_puts(out, "</div>\n");
+}
+
+/* ---- Helpers ---- */
+static const pm_pkg_meta *find_meta(const char *name) {
+	for (size_t i = 0; i < sizeof(PM_META) / sizeof(PM_META[0]); i++) {
+		if (strcmp(PM_META[i].name, name) == 0) return &PM_META[i];
+	}
+	return NULL;
+}
+
+static void make_slug(const char *name, char *out, size_t cap) {
+	size_t o = 0;
+	for (const char *p = name; *p && o + 1 < cap; p++) {
+		if (*p == '@') continue;
+		if (*p == '/' || (!isalnum((unsigned char)*p) && *p != '.' && *p != '_' && *p != '-')) {
+			out[o++] = '-';
+		} else {
+			out[o++] = (char)tolower((unsigned char)*p);
+		}
+	}
+	out[o] = '\0';
+}
+
+static void url_encode_pkg(const char *name, char *out, size_t cap) {
+	size_t o = 0;
+	for (const char *p = name; *p && o + 4 < cap; p++) {
+		if (*p == '/') {
+			out[o++] = '%';
+			out[o++] = '2';
+			out[o++] = 'F';
+		} else {
+			out[o++] = *p;
+		}
+	}
+	out[o] = '\0';
+}
+
+static void fmt_bytes(size_t n, char *out, size_t cap) {
+	if (n < 1024)
+		snprintf(out, cap, "%zu B", n);
+	else if (n < 1024 * 1024)
+		snprintf(out, cap, "%.1f KB", (double)n / 1024.0);
+	else
+		snprintf(out, cap, "%.2f MB", (double)n / (1024.0 * 1024.0));
+}
+
+static void append_head(sb *out, const char *title, const char *desc, const char *canon, const char *og_img,
+                        const char *favicon_rel, const char *css_name, int reviq_on) {
+	sb_puts(out, "<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
+	sb_puts(out, "<title>");
+	sb_esc(out, title);
+	sb_puts(out, "</title>\n");
+	if (favicon_rel && favicon_rel[0]) {
+		size_t flen = strlen(favicon_rel);
+		const char *ftype = (flen > 4 && strcasecmp(favicon_rel + flen - 4, ".svg") == 0) ? "image/svg+xml"
+		                                                                                  : "image/png";
+		sb_puts(out, "<link rel=\"icon\" type=\"");
+		sb_puts(out, ftype);
+		sb_puts(out, "\" href=\"");
+		sb_esc(out, favicon_rel);
+		sb_puts(out, "\">\n");
+	}
+	sb_puts(out, "<meta name=\"description\" content=\"");
+	sb_esc(out, desc);
+	sb_puts(out, "\">\n<link rel=\"canonical\" href=\"");
+	sb_esc(out, canon);
+	sb_puts(
+	    out,
+	    "\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:site_name\" content=\"pm.eli.gift\">\n");
+	sb_puts(out, "<meta property=\"og:title\" content=\"");
+	sb_esc(out, title);
+	sb_puts(out, "\">\n<meta property=\"og:description\" content=\"");
+	sb_esc(out, desc);
+	sb_puts(out, "\">\n<meta property=\"og:url\" content=\"");
+	sb_esc(out, canon);
+	sb_puts(out, "\">\n<meta property=\"og:image\" content=\"");
+	sb_esc(out, og_img);
+	sb_puts(
+	    out,
+	    "\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n");
+	sb_puts(out,
+	        "<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:title\" content=\"");
+	sb_esc(out, title);
+	sb_puts(out, "\">\n<meta name=\"twitter:image\" content=\"");
+	sb_esc(out, og_img);
+	sb_puts(out,
+	        "\">\n<script async src=\"https://www.googletagmanager.com/gtag/js?id=" PM_DEFAULT_GA4 "\"></script>\n");
+	sb_puts(
+	    out,
+	    "<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','" PM_DEFAULT_GA4
+	    "');</script>\n");
+	sb_puts(out, PM_AD_SETUP);
+	if (reviq_on) sb_puts(out, "<script src=\"//js.rev.iq/pm.eli.gift\" defer></script>\n");
+	sb_puts(out, "<link rel=\"stylesheet\" href=\"/assets/");
+	sb_esc(out, css_name);
+	sb_puts(out, "\">\n");
+}
+
+static void append_side_rails(sb *out) {
+	sb_puts(
+	    out,
+	    "<aside class=\"ad-rail ad-rail-left\" data-ad-rail aria-label=\"Advertisement\">"
+	    "<div class=\"ad-rail-head\"><span>ad</span><button class=\"ad-rail-close\" type=\"button\" data-ad-close title=\"Dismiss\">x</button></div>"
+	    "<div class=\"ad-fallback\">Sponsor slot (left).<br><a href=\"https://stomp.fracit.al/\" rel=\"noopener\">STomp proxy</a> / <a href=\"https://holywisp.fracit.al/\" rel=\"noopener\">holyWisp</a></div>"
+	    "</aside>\n"
+	    "<aside class=\"ad-rail ad-rail-right\" data-ad-rail aria-label=\"Advertisement\">"
+	    "<div class=\"ad-rail-head\"><span>ad</span><button class=\"ad-rail-close\" type=\"button\" data-ad-close title=\"Dismiss\">x</button></div>"
+	    "<div class=\"ad-fallback\">Sponsor slot (right).<br><a href=\"https://stomp.fracit.al/\" rel=\"noopener\">STomp proxy</a> / <a href=\"https://holywisp.fracit.al/\" rel=\"noopener\">holyWisp</a></div>"
+	    "</aside>\n");
+}
+
+static void str_replace_all(sb *out, const char *src, const char *find, const char *rep) {
+	size_t flen = strlen(find);
+	const char *p = src;
+	while (*p) {
+		const char *hit = strstr(p, find);
+		if (!hit) {
+			sb_puts(out, p);
+			break;
+		}
+		sb_append_n(out, p, (size_t)(hit - p));
+		sb_puts(out, rep);
+		p = hit + flen;
+	}
+}
+
+static int json_get_str(const char *obj, const char *key, char *out, size_t cap) {
+	char needle[128];
+	snprintf(needle, sizeof(needle), "\"%s\"", key);
+	const char *p = strstr(obj, needle);
+	if (!p) return -1;
+	p += strlen(needle);
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != ':') return -1;
+	p++;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != '"') return -1;
+	p++;
+	size_t o = 0;
+	while (*p && *p != '"' && o + 1 < cap) {
+		if (*p == '\\' && p[1]) p++;
+		out[o++] = *p++;
+	}
+	out[o] = '\0';
+	return 0;
+}
+
+static int is_safe_ext(const char *name) {
+	const char *dot = strrchr(name, '.');
+	if (!dot) return (strcmp(name, "README") == 0 || strcmp(name, "LICENSE") == 0);
+	static const char *const exts[] = {".md", ".txt",  ".c",    ".h",  ".js",  ".mjs",
+	                                   ".ts", ".json", ".toml", ".sh", ".css", ".rs"};
+	for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+		if (strcasecmp(dot, exts[i]) == 0) return 1;
+	}
+	return 0;
+}
+
+static int is_forbidden_rel(const char *rel) {
+	static const char *const bad[] = {".git",   "node_modules", "target",   "build",      "dist",
+	                                  ".cache", ".env",         "acl.conf", "audit.jsonl"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		if (strstr(rel, bad[i]) != NULL) return 1;
+	}
+	size_t len = strlen(rel);
+	if (len > 4 && (strcasecmp(rel + len - 4, ".pem") == 0 || strcasecmp(rel + len - 4, ".key") == 0)) return 1;
+	return 0;
+}
+
+typedef struct {
+	char rel[256];
+	char full[PATH_MAX];
+	size_t size;
+} file_ent;
+
+static void scan_safe_files(const char *root, const char *rel, file_ent *arr, size_t *count) {
+	if (*count >= PM_MAX_FILES_PKG) return;
+	char dir[PATH_MAX];
+	if (rel[0])
+		snprintf(dir, sizeof(dir), "%s/%s", root, rel);
+	else
+		snprintf(dir, sizeof(dir), "%s", root);
+	DIR *d = opendir(dir);
+	if (!d) return;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL && *count < PM_MAX_FILES_PKG) {
+		const char *n = ent->d_name;
+		if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+		char nrel[256];
+		int rn = rel[0] ? snprintf(nrel, sizeof(nrel), "%s/%s", rel, n) : snprintf(nrel, sizeof(nrel), "%s", n);
+		if (rn <= 0 || (size_t)rn >= sizeof(nrel)) continue;
+		if (is_forbidden_rel(nrel)) continue;
+		char full[PATH_MAX];
+		int fn = snprintf(full, sizeof(full), "%s/%s", root, nrel);
+		if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
+		struct stat st;
+		if (lstat(full, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			scan_safe_files(root, nrel, arr, count);
+		} else if (S_ISREG(st.st_mode) && is_safe_ext(n) && (size_t)st.st_size <= PM_MAX_FILE_BYTES) {
+			file_ent *fe = &arr[(*count)++];
+			snprintf(fe->rel, sizeof(fe->rel), "%s", nrel);
+			snprintf(fe->full, sizeof(fe->full), "%s", full);
+			fe->size = (size_t)st.st_size;
+		}
+	}
+	closedir(d);
+}
+
+static void append_commits_table(sb *out, const char *repo_dir) {
+	if (!repo_dir) {
+		sb_puts(out, "<p>Source: registry tarball (no local git history).</p>\n");
+		return;
+	}
+	char cmd[PATH_MAX + 128];
+	snprintf(cmd, sizeof(cmd), "git -C '%s' log -n 40 --format='%%h\t%%ad\t%%an\t%%s' --date=short 2>/dev/null",
+	         repo_dir);
+	FILE *fp = popen(cmd, "r");
+	if (!fp) {
+		sb_puts(out, "<p>No git history available.</p>\n");
+		return;
+	}
+	sb_puts(out, "<table><tr><th>Commit</th><th>Date</th><th>Author</th><th>Message</th></tr>\n");
+	char line[1024];
+	int rows = 0;
+	while (fgets(line, sizeof(line), fp)) {
+		size_t l = strlen(line);
+		while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+		char *t1 = strchr(line, '\t');
+		if (!t1) continue;
+		*t1++ = '\0';
+		char *t2 = strchr(t1, '\t');
+		if (!t2) continue;
+		*t2++ = '\0';
+		char *t3 = strchr(t2, '\t');
+		if (!t3) continue;
+		*t3++ = '\0';
+		sb_puts(out, "<tr><td class=\"commit-hash\">");
+		sb_esc(out, line);
+		sb_puts(out, "</td><td>");
+		sb_esc(out, t1);
+		sb_puts(out, "</td><td>");
+		sb_esc(out, t2);
+		sb_puts(out, "</td><td>");
+		sb_esc(out, t3);
+		sb_puts(out, "</td></tr>\n");
+		rows++;
+	}
+	pclose(fp);
+	sb_puts(out, "</table>\n");
+	if (rows == 0) sb_puts(out, "<p>No commits found.</p>\n");
+}
+
+static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir, const char *slug, char srcs[][256],
+                                     char alts[][256], size_t max_imgs) {
+	size_t n = 0;
+	if (!repo_dir) return 0;
+	static const char *const subdirs[] = {"docs/assets", "docs/assets/bench", "public", "dist/web"};
+	for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]) && n < max_imgs; i++) {
+		char dir[PATH_MAX];
+		snprintf(dir, sizeof(dir), "%s/%s", repo_dir, subdirs[i]);
+		DIR *d = opendir(dir);
+		if (!d) continue;
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL && n < max_imgs) {
+			const char *fn = ent->d_name;
+			size_t flen = strlen(fn);
+			if (flen < 5) continue;
+			const char *ext = strrchr(fn, '.');
+			if (!ext ||
+			    (strcasecmp(ext, ".png") != 0 && strcasecmp(ext, ".jpg") != 0 && strcasecmp(ext, ".webp") != 0)) {
+				continue;
+			}
+			char full[PATH_MAX];
+			snprintf(full, sizeof(full), "%s/%s", dir, fn);
+			struct stat st;
+			if (stat(full, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 4 * 1024 * 1024) continue;
+			char dst[PATH_MAX];
+			snprintf(dst, sizeof(dst), "%s/shot-%zu%s", asset_dir, n, ext);
+			if (copy_file_simple(full, dst) == 0) {
+				snprintf(srcs[n], 256, "/assets/%s/shot-%zu%s", slug, n, ext);
+				snprintf(alts[n], 256, "%s/%s", subdirs[i], fn);
+				n++;
+			}
+		}
+		closedir(d);
+	}
+	return n;
+}
+
+int hw_hnpm_pm_build_cli(int argc, char **argv) {
+	const char *out_dir = (argc >= 2 && argv[1][0] != '-') ? argv[1] : PM_DEFAULT_OUT;
+	const char *origin = getenv("PM_ORIGIN_URL");
+	if (!origin || !origin[0]) origin = PM_DEFAULT_ORIGIN;
+	const char *pub = getenv("PM_PUBLIC_URL");
+	if (!pub || !pub[0]) pub = PM_DEFAULT_PUBLIC;
+	const char *rev_env = getenv("PM_REVIQ_ENABLED");
+	int reviq_on = (rev_env && strcmp(rev_env, "1") == 0);
+
+	time_t now = time(NULL);
+	struct tm gmt;
+	gmtime_r(&now, &gmt);
+	char deployed_iso[64];
+	strftime(deployed_iso, sizeof(deployed_iso), "%Y-%m-%dT%H:%M:%SZ", &gmt);
+
+	char cmd_rm[PATH_MAX + 32];
+	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
+	int rm_rc = system(cmd_rm);
+	(void)rm_rc;
+
+	char pbuf[PATH_MAX];
+	snprintf(pbuf, sizeof(pbuf), "%s/-/v1", out_dir);
+	mkdir_p(pbuf);
+	snprintf(pbuf, sizeof(pbuf), "%s/assets", out_dir);
+	mkdir_p(pbuf);
+	snprintf(pbuf, sizeof(pbuf), "%s/pkg", out_dir);
+	mkdir_p(pbuf);
+
+	/* Copy style.css and app.js from tools/pm-site/ into /assets/. */
+	const char *css_name = "style.css";
+	const char *js_name = "app.js";
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
+	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/style.css", pbuf);
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
+	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/app.js", pbuf);
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
+	write_minimal_poster_png(pbuf, 20, 20, 20);
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
+	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
+
+	/* Fetch live catalog from origin. */
+	char cat_url[512];
+	snprintf(cat_url, sizeof(cat_url), "%s/-/v1/catalog", origin);
+	uint8_t *cat_raw = NULL;
+	size_t cat_len = 0;
+	long cat_st = 0;
+	if (hw_hnpm_http_get_accept(cat_url, "application/json", NULL, &cat_raw, &cat_len, &cat_st) != 0 || cat_st != 200) {
+		fprintf(stderr, "holywisp pm-build: failed to fetch %s (HTTP %ld)\n", cat_url, cat_st);
+		free(cat_raw);
+		return 1;
+	}
+	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
+	write_file_bytes(pbuf, cat_raw, cat_len);
+
+	sb headers_txt, index_rows, agents_txt, sitemap_xml;
+	sb_init(&headers_txt);
+	sb_init(&index_rows);
+	sb_init(&agents_txt);
+	sb_init(&sitemap_xml);
+
+	sb_puts(&headers_txt, "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n\n"
+	                      "/-/v1/catalog\n  Content-Type: application/json; charset=utf-8\n"
+	                      "  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n"
+	                      "/sha512/*\n  Content-Type: application/gzip\n"
+	                      "  Cache-Control: public, max-age=31536000, immutable\n  Accept-Ranges: bytes\n\n");
+	sb_puts(&agents_txt, "# pm.eli.gift - holyWisp package registry\n");
+	sb_puts(&agents_txt,
+	        "install: curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\n");
+	sb_puts(&agents_txt, "usage: holywisp install\ncatalog: https://pm.eli.gift/-/v1/catalog\n\npackages:\n");
+	sb_puts(
+	    &sitemap_xml,
+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+	sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/</loc></url>\n");
+
+	/* Walk public packages from catalog JSON. */
+	size_t built_count = 0;
+	const char *cur = (const char *)cat_raw;
+	while ((cur = strstr(cur, "\"name\":\"")) != NULL) {
+		char name[160] = "", latest[64] = "", vis[32] = "";
+		const char *obj_end = strchr(cur, '}');
+		if (!obj_end) break;
+		char slice[512];
+		size_t sl = (size_t)(obj_end - cur + 1);
+		if (sl >= sizeof(slice)) sl = sizeof(slice) - 1;
+		memcpy(slice, cur - 1, sl);
+		slice[sl] = '\0';
+		cur = obj_end + 1;
+		if (json_get_str(slice, "name", name, sizeof(name)) != 0) continue;
+		json_get_str(slice, "latest", latest, sizeof(latest));
+		json_get_str(slice, "visibility", vis, sizeof(vis));
+		if (strcmp(vis, "public") != 0) continue;
+
+		const pm_pkg_meta *meta = find_meta(name);
+		const char *repo_dir = (meta && meta->repo_dir && access(meta->repo_dir, R_OK) == 0) ? meta->repo_dir : NULL;
+		const char *desc = meta ? meta->desc : "";
+		char slug[160], enc[200];
+		make_slug(name, slug, sizeof(slug));
+		url_encode_pkg(name, enc, sizeof(enc));
+
+		/* Fetch & rewrite packument. */
+		char murl[512];
+		snprintf(murl, sizeof(murl), "%s/%s", origin, enc);
+		uint8_t *mraw = NULL;
+		size_t mlen = 0;
+		long mst = 0;
+		if (hw_hnpm_http_get_accept(murl, "application/json", NULL, &mraw, &mlen, &mst) != 0 || mst != 200) {
+			free(mraw);
+			continue;
+		}
+		sb rewritten;
+		sb_init(&rewritten);
+		char find_p[256], rep_p[256];
+		snprintf(find_p, sizeof(find_p), "%s/sha512/", origin);
+		snprintf(rep_p, sizeof(rep_p), "%s/sha512/", pub);
+		str_replace_all(&rewritten, (const char *)mraw, find_p, rep_p);
+		free(mraw);
+		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, name);
+		write_file_bytes(pbuf, rewritten.data, rewritten.len);
+
+		sb_puts(&headers_txt, "/");
+		sb_puts(&headers_txt, name);
+		sb_puts(
+		    &headers_txt,
+		    "\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n");
+
+		/* Fetch tarball. */
+		char turl[512] = "";
+		json_get_str(rewritten.data, "tarball", turl, sizeof(turl));
+		size_t tsize = 0;
+		if (turl[0]) {
+			const char *tkey = strstr(turl, "/sha512/");
+			if (tkey) {
+				char fetch_t[512];
+				snprintf(fetch_t, sizeof(fetch_t), "%s%s", origin, tkey);
+				uint8_t *traw = NULL;
+				size_t tlen = 0;
+				long tst = 0;
+				if (hw_hnpm_http_get_accept(fetch_t, "application/gzip", NULL, &traw, &tlen, &tst) == 0 && tst == 200) {
+					snprintf(pbuf, sizeof(pbuf), "%s%s", out_dir, tkey);
+					write_file_bytes(pbuf, traw, tlen);
+					tsize = tlen;
+				}
+				free(traw);
+			}
+		}
+		sb_free(&rewritten);
+
+		char sz_str[32];
+		fmt_bytes(tsize, sz_str, sizeof(sz_str));
+
+		/* Assets: poster, icon, gallery grid. */
+		char asset_dir[PATH_MAX];
+		snprintf(asset_dir, sizeof(asset_dir), "%s/assets/%s", out_dir, slug);
+		mkdir_p(asset_dir);
+		snprintf(pbuf, sizeof(pbuf), "%s/poster.png", asset_dir);
+		write_minimal_poster_png(pbuf, 20, 20, 20);
+
+		char icon_rel[256] = "";
+		if (meta && meta->use_tor_svg) {
+			snprintf(pbuf, sizeof(pbuf), "%s/icon.svg", asset_dir);
+			if (write_file_bytes(pbuf, PM_TOR_ONION_SVG, strlen(PM_TOR_ONION_SVG)) == 0) {
+				snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon.svg", slug);
+			}
+		} else if (meta && meta->icon_src && access(meta->icon_src, R_OK) == 0) {
+			const char *ext = strrchr(meta->icon_src, '.');
+			if (!ext) ext = ".png";
+			snprintf(pbuf, sizeof(pbuf), "%s/icon%s", asset_dir, ext);
+			if (copy_file_simple(meta->icon_src, pbuf) == 0) {
+				snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon%s", slug, ext);
+			}
+		}
+
+		char gsrcs[8][256];
+		char galts[8][256];
+		size_t gcount = 0;
+		if (strcmp(name, "@sysce/stomp") == 0 || strcmp(name, "@fracital/systemya") == 0) {
+			snprintf(pbuf, sizeof(pbuf), "%s/banner.png", asset_dir);
+			if (copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", pbuf) == 0) {
+				snprintf(gsrcs[gcount], 256, "/assets/%s/banner.png", slug);
+				snprintf(galts[gcount], 256, "%s brand banner", name);
+				gcount++;
+			}
+		}
+		snprintf(gsrcs[gcount], 256, "/assets/%s/poster.png", slug);
+		snprintf(galts[gcount], 256, "%s poster", name);
+		gcount++;
+		gcount += collect_gallery_images(repo_dir, asset_dir, slug, gsrcs + gcount, galts + gcount, 8 - gcount);
+
+		/* README.md & AGENTS.md rendered as native semantic HTML. */
+		sb readme_html, agents_html;
+		sb_init(&readme_html);
+		sb_init(&agents_html);
+		if (repo_dir) {
+			char rpath[PATH_MAX], apath[PATH_MAX];
+			snprintf(rpath, sizeof(rpath), "%s/README.md", repo_dir);
+			snprintf(apath, sizeof(apath), "%s/AGENTS.md", repo_dir);
+			size_t rlen = 0, alen = 0;
+			uint8_t *rb = read_file_bytes(rpath, 96u * 1024u, &rlen);
+			if (rb) {
+				md_render_html(&readme_html, (const char *)rb, rlen);
+				free(rb);
+			} else {
+				md_render_html(&readme_html, desc, strlen(desc));
+			}
+			uint8_t *ab = read_file_bytes(apath, 96u * 1024u, &alen);
+			if (ab) {
+				md_render_html(&agents_html, (const char *)ab, alen);
+				free(ab);
+			} else {
+				sb_puts(&agents_html, "<p>No AGENTS.md present in this repository.</p>\n");
+			}
+		} else {
+			sb_puts(&readme_html, "<p>");
+			sb_esc(&readme_html, desc);
+			sb_puts(&readme_html, "</p><p>Source: registry tarball.</p>\n");
+			sb_puts(&agents_html, "<p>Source: registry tarball.</p>\n");
+		}
+
+		/* Safe files & viewer pages with native copiable <pre><code>. */
+		file_ent files[PM_MAX_FILES_PKG];
+		size_t fcount = 0;
+		if (repo_dir) scan_safe_files(repo_dir, "", files, &fcount);
+		sb file_list_html;
+		sb_init(&file_list_html);
+		for (size_t fi = 0; fi < fcount; fi++) {
+			char flat[300];
+			size_t o = 0;
+			for (const char *c = files[fi].rel; *c && o + 3 < sizeof(flat); c++) {
+				if (*c == '/') {
+					flat[o++] = '_';
+					flat[o++] = '_';
+				} else
+					flat[o++] = *c;
+			}
+			flat[o] = '\0';
+			size_t flen = 0;
+			uint8_t *fraw = read_file_bytes(files[fi].full, PM_MAX_FILE_BYTES, &flen);
+			if (!fraw) continue;
+			snprintf(pbuf, sizeof(pbuf), "%s/pkg/%s/raw/%s", out_dir, slug, flat);
+			write_file_bytes(pbuf, fraw, flen);
+			sb vh;
+			sb_init(&vh);
+			char ftitle[320], fcanon[512], fog[512];
+			snprintf(ftitle, sizeof(ftitle), "%s - %s - pm.eli.gift", files[fi].rel, name);
+			snprintf(fcanon, sizeof(fcanon), "%s/pkg/%s/files/%s.html", pub, slug, flat);
+			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png", pub, slug);
+			const char *fav = icon_rel[0] ? icon_rel : "/assets/favicon.png";
+			sb_puts(&vh, "<!doctype html><html lang=\"en\"><head>\n");
+			append_head(&vh, ftitle, files[fi].rel, fcanon, fog, fav, css_name, reviq_on);
+			sb_puts(&vh, "</head><body>\n");
+			append_side_rails(&vh);
+			sb_puts(
+			    &vh,
+			    "<div class=\"page-wrap\"><header class=\"site-head\"><div class=\"head-row\"><h1><a href=\"/\">pm.eli.gift</a> / <a href=\"/pkg/");
+			sb_esc(&vh, slug);
+			sb_puts(&vh, "/\">");
+			sb_esc(&vh, name);
+			sb_puts(&vh, "</a> / ");
+			sb_esc(&vh, files[fi].rel);
+			sb_puts(&vh, "</h1><a href=\"/pkg/");
+			sb_esc(&vh, slug);
+			sb_puts(&vh, "/raw/");
+			sb_esc(&vh, flat);
+			sb_puts(&vh, "\">raw</a></div></header>\n");
+			const char *dot = strrchr(files[fi].rel, '.');
+			append_code_block(&vh, dot ? dot + 1 : "text", (const char *)fraw, flen);
+			sb_puts(&vh, "<footer class=\"site-foot\"><a href=\"/pkg/");
+			sb_esc(&vh, slug);
+			sb_puts(&vh, "/#files\">back to files</a></footer></div>\n<script src=\"/assets/");
+			sb_esc(&vh, js_name);
+			sb_puts(&vh, "\" defer></script></body></html>\n");
+			snprintf(pbuf, sizeof(pbuf), "%s/pkg/%s/files/%s.html", out_dir, slug, flat);
+			write_file_bytes(pbuf, vh.data, vh.len);
+			sb_free(&vh);
+			free(fraw);
+
+			char fsz[32];
+			fmt_bytes(files[fi].size, fsz, sizeof(fsz));
+			sb_puts(&file_list_html, "<li><a href=\"/pkg/");
+			sb_esc(&file_list_html, slug);
+			sb_puts(&file_list_html, "/files/");
+			sb_esc(&file_list_html, flat);
+			sb_puts(&file_list_html, ".html\">");
+			sb_esc(&file_list_html, files[fi].rel);
+			sb_puts(&file_list_html, "</a><span>");
+			sb_esc(&file_list_html, fsz);
+			sb_puts(&file_list_html, " <a href=\"/pkg/");
+			sb_esc(&file_list_html, slug);
+			sb_puts(&file_list_html, "/raw/");
+			sb_esc(&file_list_html, flat);
+			sb_puts(&file_list_html, "\">raw</a></span></li>\n");
+		}
+
+		/* Assemble package page. */
+		sb ph;
+		sb_init(&ph);
+		char ptitle[256], pcanon[512], pog[512];
+		snprintf(ptitle, sizeof(ptitle), "%s@%s - pm.eli.gift", name, latest);
+		snprintf(pcanon, sizeof(pcanon), "%s/pkg/%s/", pub, slug);
+		snprintf(pog, sizeof(pog), "%s/assets/%s/poster.png", pub, slug);
+		const char *pfav = icon_rel[0] ? icon_rel : "/assets/favicon.png";
+		sb_puts(&ph, "<!doctype html><html lang=\"en\"><head>\n");
+		append_head(&ph, ptitle, desc, pcanon, pog, pfav, css_name, reviq_on);
+		sb_puts(&ph, "</head><body>\n");
+		append_side_rails(&ph);
+		sb_puts(&ph, "<div class=\"page-wrap\"><header class=\"site-head\"><div class=\"head-row\"><h1>");
+		if (icon_rel[0]) {
+			sb_puts(&ph, "<img class=\"pkg-icon-lg\" src=\"");
+			sb_esc(&ph, icon_rel);
+			sb_puts(&ph, "\" alt=\"\">");
+		}
+		sb_puts(&ph, "<a href=\"/\">pm.eli.gift</a> / ");
+		sb_esc(&ph, name);
+		sb_puts(&ph, " <small>");
+		sb_esc(&ph, latest);
+		sb_puts(&ph, "</small></h1><span class=\"deploy-meta\">deployed <time datetime=\"");
+		sb_esc(&ph, deployed_iso);
+		sb_puts(&ph, "\" data-deployed=\"");
+		sb_esc(&ph, deployed_iso);
+		sb_puts(&ph, "\">just now</time></span></div><p>");
+		sb_esc(&ph, desc);
+		sb_puts(&ph, "</p><div class=\"links-row\"><a href=\"/");
+		sb_esc(&ph, name);
+		sb_puts(&ph, "\">packument (JSON)</a>");
+		if (turl[0]) {
+			sb_puts(&ph, " <a href=\"");
+			sb_esc(&ph, turl);
+			sb_puts(&ph, "\">tarball (");
+			sb_esc(&ph, sz_str);
+			sb_puts(&ph, ")</a>");
+		}
+		if (meta && meta->repo_url) {
+			sb_puts(&ph, " <a href=\"");
+			sb_esc(&ph, meta->repo_url);
+			sb_puts(&ph, "\" rel=\"noopener\">repo</a>");
+		}
+		if (meta && meta->npm_url) {
+			sb_puts(&ph, " <a href=\"");
+			sb_esc(&ph, meta->npm_url);
+			sb_puts(&ph, "\" rel=\"noopener\">npm</a>");
+		}
+		sb_puts(&ph, "</div></header>\n");
+
+		char icmd[320];
+		snprintf(
+		    icmd, sizeof(icmd),
+		    "curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\nholywisp add %s",
+		    name);
+		append_code_block(&ph, "sh", icmd, strlen(icmd));
+
+		/* Image Grid (Holt-style fullscreen lightbox opens on click). */
+		sb_puts(&ph, "<div class=\"img-grid\">\n");
+		for (size_t gi = 0; gi < gcount; gi++) {
+			sb_puts(&ph, "<button type=\"button\" class=\"img-tile\" data-img-src=\"");
+			sb_esc(&ph, gsrcs[gi]);
+			sb_puts(&ph, "\" data-img-alt=\"");
+			sb_esc(&ph, galts[gi]);
+			sb_puts(&ph, "\"><img src=\"");
+			sb_esc(&ph, gsrcs[gi]);
+			sb_puts(&ph, "\" alt=\"");
+			sb_esc(&ph, galts[gi]);
+			sb_puts(&ph, "\"><span>");
+			sb_esc(&ph, galts[gi]);
+			sb_puts(&ph, "</span></button>\n");
+		}
+		sb_puts(&ph, "</div>\n");
+
+		sb_puts(&ph, "<nav class=\"tabs\" data-tabs aria-label=\"Package sections\">"
+		             "<a href=\"#readme\" data-tab=\"readme\" class=\"active\">README.md</a>"
+		             "<a href=\"#agents\" data-tab=\"agents\">AGENTS.md</a>"
+		             "<a href=\"#files\" data-tab=\"files\">Files</a>"
+		             "<a href=\"#commits\" data-tab=\"commits\">Commits</a>"
+		             "<a href=\"#benchmarks\" data-tab=\"benchmarks\">Benchmarks</a></nav>\n");
+		sb_puts(&ph, "<section class=\"tab-panel\" id=\"readme\" data-tab-panel=\"readme\">");
+		sb_puts(&ph, readme_html.data ? readme_html.data : "");
+		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"agents\" data-tab-panel=\"agents\">");
+		sb_puts(&ph, agents_html.data ? agents_html.data : "");
+		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"files\" data-tab-panel=\"files\">");
+		if (fcount > 0) {
+			sb_puts(&ph, "<ul class=\"file-list\">\n");
+			sb_puts(&ph, file_list_html.data ? file_list_html.data : "");
+			sb_puts(&ph, "</ul>\n");
+		} else {
+			sb_puts(&ph, "<p>Source: registry tarball.</p>\n");
+		}
+		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"commits\" data-tab-panel=\"commits\">");
+		append_commits_table(&ph, repo_dir);
+		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"benchmarks\" data-tab-panel=\"benchmarks\">");
+		if (strcmp(name, "holywisp") == 0) {
+			sb_puts(&ph, "<table><tr><th>Benchmark</th><th>Result</th></tr>"
+			             "<tr><td>powermouse install (272 pkgs)</td><td>2.07 ms cold / 0.09 ms warm</td></tr>"
+			             "<tr><td>Fracital install (575 pkgs)</td><td>4.34 ms cold / 0.20 ms warm</td></tr>"
+			             "<tr><td>SystemYA install (932 pkgs)</td><td>7.48 ms cold / 0.32 ms warm</td></tr>"
+			             "<tr><td>12 MiB HTTPS PUT (edge TLS)</td><td>0.10 s (zero hang)</td></tr></table>\n");
+		} else {
+			sb_puts(&ph, "<p>No recorded benchmark table yet.</p>\n");
+		}
+		sb_puts(
+		    &ph,
+		    "</section>\n<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+		sb_esc(&ph, js_name);
+		sb_puts(&ph, "\" defer></script></body></html>\n");
+
+		snprintf(pbuf, sizeof(pbuf), "%s/pkg/%s/index.html", out_dir, slug);
+		write_file_bytes(pbuf, ph.data, ph.len);
+		sb_free(&ph);
+		sb_free(&readme_html);
+		sb_free(&agents_html);
+		sb_free(&file_list_html);
+
+		/* Landing row + sitemap + agents.txt. */
+		sb_puts(&index_rows, "<tr><td>");
+		if (icon_rel[0]) {
+			sb_puts(&index_rows, "<img class=\"pkg-icon\" src=\"");
+			sb_esc(&index_rows, icon_rel);
+			sb_puts(&index_rows, "\" alt=\"\">");
+		}
+		sb_puts(&index_rows, "<a href=\"/pkg/");
+		sb_esc(&index_rows, slug);
+		sb_puts(&index_rows, "/\">");
+		sb_esc(&index_rows, name);
+		sb_puts(&index_rows, "</a></td><td>");
+		sb_esc(&index_rows, latest);
+		sb_puts(&index_rows, "</td><td>");
+		sb_esc(&index_rows, sz_str);
+		sb_puts(&index_rows, "</td><td>");
+		sb_esc(&index_rows, desc);
+		sb_puts(&index_rows, "</td></tr>\n");
+
+		sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/pkg/");
+		sb_esc(&sitemap_xml, slug);
+		sb_puts(&sitemap_xml, "/</loc></url>\n");
+		sb_puts(&agents_txt, "- ");
+		sb_puts(&agents_txt, name);
+		sb_puts(&agents_txt, "@");
+		sb_puts(&agents_txt, latest);
+		sb_puts(&agents_txt, ": https://pm.eli.gift/pkg/");
+		sb_puts(&agents_txt, slug);
+		sb_puts(&agents_txt, "/\n");
+		built_count++;
+	}
+	free(cat_raw);
+
+	/* Landing index.html. */
+	sb idx;
+	sb_init(&idx);
+	sb_puts(&idx, "<!doctype html><html lang=\"en\"><head>\n");
+	append_head(&idx, "pm.eli.gift - holyWisp package registry",
+	            "Static package registry and product showcase built natively with holywisp (C11).",
+	            "https://pm.eli.gift/", "https://pm.eli.gift/assets/poster.png", "/assets/favicon.png", css_name,
+	            reviq_on);
+	sb_puts(&idx, "</head><body>\n");
+	append_side_rails(&idx);
+	sb_puts(
+	    &idx,
+	    "<div class=\"page-wrap\"><header class=\"site-head\"><div class=\"head-row\"><h1>pm.eli.gift</h1><span class=\"deploy-meta\">deployed <time datetime=\"");
+	sb_esc(&idx, deployed_iso);
+	sb_puts(&idx, "\" data-deployed=\"");
+	sb_esc(&idx, deployed_iso);
+	sb_puts(
+	    &idx,
+	    "\">just now</time></span></div><div class=\"sub-row\"><span>holyWisp package registry and project index.</span><a href=\"https://github.com/Fracital\" rel=\"noopener\">GitHub</a></div></header>\n");
+	const char *root_cmd =
+	    "curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\nholywisp install";
+	append_code_block(&idx, "sh", root_cmd, strlen(root_cmd));
+	sb_puts(&idx, "<table><tr><th>Package</th><th>Latest</th><th>Size</th><th>Summary</th></tr>\n");
+	sb_puts(&idx, index_rows.data ? index_rows.data : "");
+	sb_puts(
+	    &idx,
+	    "</table>\n<footer class=\"site-foot\"><span><a href=\"/-/v1/catalog\">catalog (JSON)</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/robots.txt\">robots.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+	sb_esc(&idx, js_name);
+	sb_puts(&idx, "\" defer></script></body></html>\n");
+	snprintf(pbuf, sizeof(pbuf), "%s/index.html", out_dir);
+	write_file_bytes(pbuf, idx.data, idx.len);
+	sb_free(&idx);
+
+	sb_puts(&sitemap_xml, "</urlset>\n");
+	snprintf(pbuf, sizeof(pbuf), "%s/sitemap.xml", out_dir);
+	write_file_bytes(pbuf, sitemap_xml.data, sitemap_xml.len);
+	snprintf(pbuf, sizeof(pbuf), "%s/agents.txt", out_dir);
+	write_file_bytes(pbuf, agents_txt.data, agents_txt.len);
+	const char *robots = "User-agent: *\nAllow: /\nSitemap: https://pm.eli.gift/sitemap.xml\n";
+	snprintf(pbuf, sizeof(pbuf), "%s/robots.txt", out_dir);
+	write_file_bytes(pbuf, robots, strlen(robots));
+	const char *adstxt = "# Add RevIQ seller lines for pm.eli.gift once approved.\n";
+	snprintf(pbuf, sizeof(pbuf), "%s/ads.txt", out_dir);
+	write_file_bytes(pbuf, adstxt, strlen(adstxt));
+	const char *h404 =
+	    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>404 - pm.eli.gift</title><link rel=\"stylesheet\" href=\"/assets/style.css\"></head><body><div class=\"page-wrap\"><h1>404 Not Found</h1><p><a href=\"/\">back to pm.eli.gift</a></p></div></body></html>\n";
+	snprintf(pbuf, sizeof(pbuf), "%s/404.html", out_dir);
+	write_file_bytes(pbuf, h404, strlen(h404));
+	snprintf(pbuf, sizeof(pbuf), "%s/_headers", out_dir);
+	write_file_bytes(pbuf, headers_txt.data, headers_txt.len);
+
+	sb_free(&headers_txt);
+	sb_free(&index_rows);
+	sb_free(&agents_txt);
+	sb_free(&sitemap_xml);
+
+	printf("holywisp pm-build: built %zu package pages natively in C11 -> %s\n", built_count, out_dir);
+	return 0;
+}

@@ -28,12 +28,188 @@
   updateDeployTimers();
   setInterval(updateDeployTimers, 1000);
 
-  // 2. Horizontal tab switcher synced to URL hash (#readme, #agents, #files, #commits, #benchmarks).
+  // 2. Zero-dep syntax highlighter (VibeOS-style bash/sh + C/JS/TS/Rust/JSON/TOML).
+  function escHtml(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function spanTok(cls, text) {
+    return '<span class="' + cls + '">' + escHtml(text) + "</span>";
+  }
+
+  function highlightShellLine(line) {
+    var out = "";
+    var i = 0;
+    var n = line.length;
+    var expectCmd = true;
+    while (i < n) {
+      var ch = line[i];
+      if (ch === " " || ch === "\t") {
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
+        out += spanTok("tok-com", line.slice(i));
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        var q = ch;
+        var j = i + 1;
+        while (j < n && line[j] !== q) {
+          if (q === '"' && line[j] === "\\" && j + 1 < n) j++;
+          j++;
+        }
+        if (j < n) j++;
+        out += spanTok("tok-str", line.slice(i, j));
+        i = j;
+        expectCmd = false;
+        continue;
+      }
+      if (ch === "$") {
+        var v = i + 1;
+        if (v < n && line[v] === "{") {
+          while (v < n && line[v] !== "}") v++;
+          if (v < n) v++;
+        } else {
+          while (v < n && /[A-Za-z0-9_?@#*]/.test(line[v])) v++;
+        }
+        out += spanTok("tok-var", line.slice(i, v));
+        i = v;
+        expectCmd = false;
+        continue;
+      }
+      if (ch === "|" || ch === "&" || ch === ">" || ch === "<" || ch === ";") {
+        var opEnd = i + 1;
+        if (opEnd < n && (line[opEnd] === ch || (ch === ">" && line[opEnd] === "&"))) opEnd++;
+        out += spanTok("tok-op", line.slice(i, opEnd));
+        if (ch === "|" || ch === ";" || (ch === "&" && opEnd - i === 2)) expectCmd = true;
+        i = opEnd;
+        continue;
+      }
+      var end = i;
+      while (end < n && !/[\s|&<>;'"#]/.test(line[end])) end++;
+      var word = line.slice(i, end);
+      if (expectCmd) {
+        out += spanTok("tok-cmd", word);
+        expectCmd = false;
+      } else if (/^--?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(word)) {
+        out += spanTok("tok-flag", word);
+      } else if (/^\d+$/.test(word)) {
+        out += spanTok("tok-num", word);
+      } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+        var eq = word.indexOf("=");
+        out += spanTok("tok-var", word.slice(0, eq)) + spanTok("tok-op", "=") + escHtml(word.slice(eq + 1));
+      } else {
+        out += escHtml(word);
+      }
+      i = end;
+    }
+    return out;
+  }
+
+  var CODE_KW = {
+    "if": 1, "else": 1, "for": 1, "while": 1, "do": 1, "switch": 1, "case": 1, "break": 1,
+    "continue": 1, "return": 1, "struct": 1, "typedef": 1, "enum": 1, "const": 1, "static": 1,
+    "extern": 1, "void": 1, "int": 1, "char": 1, "size_t": 1, "uint8_t": 1, "uint32_t": 1,
+    "uint64_t": 1, "function": 1, "var": 1, "let": 1, "async": 1, "await": 1, "import": 1,
+    "export": 1, "from": 1, "fn": 1, "pub": 1, "mut": 1, "true": 1, "false": 1, "null": 1,
+    "NULL": 1, "undefined": 1, "try": 1, "catch": 1, "new": 1, "typeof": 1
+  };
+
+  function highlightGeneric(src, lang) {
+    var isJson = lang === "json";
+    var isToml = lang === "toml";
+    var re = /(\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+    var out = "";
+    var last = 0;
+    var m;
+    while ((m = re.exec(src)) !== null) {
+      out += escHtml(src.slice(last, m.index));
+      var tok = m[0];
+      if (tok.indexOf("/*") === 0 || tok.indexOf("//") === 0 || (tok[0] === "#" && (isToml || lang === "sh" || lang === "bash"))) {
+        out += spanTok("tok-com", tok);
+      } else if (tok[0] === '"' || tok[0] === "'") {
+        if (isJson && /^\s*:/.test(src.slice(re.lastIndex))) {
+          out += spanTok("tok-cmd", tok);
+        } else {
+          out += spanTok("tok-str", tok);
+        }
+      } else if (tok[0] >= "0" && tok[0] <= "9") {
+        out += spanTok("tok-num", tok);
+      } else if (CODE_KW[tok]) {
+        out += spanTok("tok-kw", tok);
+      } else if (isToml && /^\s*=/.test(src.slice(re.lastIndex))) {
+        out += spanTok("tok-cmd", tok);
+      } else {
+        out += escHtml(tok);
+      }
+      last = re.lastIndex;
+    }
+    out += escHtml(src.slice(last));
+    return out;
+  }
+
+  function highlightCodeBlocks() {
+    var nodes = document.querySelectorAll(".code-block pre code");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var cls = el.className || "";
+      var match = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+      var lang = match ? match[1].toLowerCase() : "text";
+      var raw = el.textContent || "";
+      if (!raw || lang === "text" || lang === "txt") continue;
+      if (lang === "sh" || lang === "bash" || lang === "shell" || lang === "zsh") {
+        var lines = raw.split("\n");
+        for (var li = 0; li < lines.length; li++) {
+          lines[li] = highlightShellLine(lines[li]);
+        }
+        el.innerHTML = lines.join("\n");
+      } else if (lang === "c" || lang === "h" || lang === "rs" || lang === "js" || lang === "mjs" || lang === "ts" || lang === "json" || lang === "toml") {
+        el.innerHTML = highlightGeneric(raw, lang);
+      }
+    }
+  }
+  highlightCodeBlocks();
+
+  // 3. One-click copy button on every code block.
+  var copyBtns = document.querySelectorAll("button[data-copy]");
+  for (var b = 0; b < copyBtns.length; b++) {
+    copyBtns[b].addEventListener("click", function () {
+      var btn = this;
+      var block = btn.closest(".code-block");
+      var codeEl = block ? block.querySelector("pre code") : null;
+      var text = codeEl ? codeEl.textContent : "";
+      if (!text) return;
+      function done() {
+        btn.textContent = "Copied";
+        btn.classList.add("copied");
+        setTimeout(function () {
+          btn.textContent = "Copy";
+          btn.classList.remove("copied");
+        }, 1500);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () {});
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); done(); } catch (e) {}
+        document.body.removeChild(ta);
+      }
+    });
+  }
+
+  // 3. Horizontal tab switcher synced to URL hash + auto-scroll into view.
   var tabBar = document.querySelector("[data-tabs]");
   if (tabBar) {
     var tabLinks = tabBar.querySelectorAll("a[data-tab]");
     var panels = document.querySelectorAll("section[data-tab-panel]");
-    function activateTab(id) {
+    function activateTab(id, shouldScroll) {
       var found = false;
       for (var i = 0; i < panels.length; i++) {
         if (panels[i].getAttribute("data-tab-panel") === id) found = true;
@@ -45,6 +221,9 @@
       for (var k = 0; k < panels.length; k++) {
         panels[k].classList.toggle("hidden", panels[k].getAttribute("data-tab-panel") !== target);
       }
+      if (shouldScroll && tabBar.scrollIntoView) {
+        tabBar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
     }
     for (var t = 0; t < tabLinks.length; t++) {
       tabLinks[t].addEventListener("click", function (ev) {
@@ -52,43 +231,81 @@
         if (id) {
           ev.preventDefault();
           history.replaceState(null, "", "#" + id);
-          activateTab(id);
+          activateTab(id, true);
         }
       });
     }
     var initial = (location.hash || "").replace(/^#/, "");
-    activateTab(initial || "readme");
+    activateTab(initial || "readme", Boolean(initial));
     window.addEventListener("hashchange", function () {
-      activateTab((location.hash || "").replace(/^#/, "") || "readme");
+      activateTab((location.hash || "").replace(/^#/, "") || "readme", true);
     });
   }
 
-  // 3. Screenshot & benchmark image carousel.
-  var carousels = document.querySelectorAll("[data-carousel]");
-  for (var c = 0; c < carousels.length; c++) {
-    (function (root) {
-      var imgs = root.querySelectorAll(".carousel-stage img");
-      var caption = root.querySelector("[data-carousel-cap]");
-      var prev = root.querySelector("[data-carousel-prev]");
-      var next = root.querySelector("[data-carousel-next]");
-      if (imgs.length === 0) return;
-      var idx = 0;
-      function show(i) {
-        idx = (i + imgs.length) % imgs.length;
-        for (var j = 0; j < imgs.length; j++) {
-          imgs[j].classList.toggle("active", j === idx);
-        }
-        if (caption) {
-          caption.textContent = (idx + 1) + "/" + imgs.length + " " + (imgs[idx].getAttribute("alt") || "");
-        }
-      }
-      if (prev) prev.addEventListener("click", function () { show(idx - 1); });
-      if (next) next.addEventListener("click", function () { show(idx + 1); });
-      show(0);
-    })(carousels[c]);
+  // 4. Holt-style fullscreen image grid lightbox (black 92% scrim, zoom toggle, ESC, arrows).
+  var tiles = document.querySelectorAll(".img-tile[data-img-src]");
+  if (tiles.length > 0) {
+    var modal = document.createElement("div");
+    modal.className = "lightbox";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.innerHTML =
+      '<button type="button" class="lightbox-btn lightbox-close" data-lb-close>ESC</button>' +
+      '<button type="button" class="lightbox-btn lightbox-prev" data-lb-prev>&lt;</button>' +
+      '<button type="button" class="lightbox-btn lightbox-next" data-lb-next>&gt;</button>' +
+      '<div class="lightbox-stage"><img class="lightbox-img" data-lb-img alt=""></div>' +
+      '<div class="lightbox-meta"><span data-lb-cap></span><a data-lb-orig href="#" target="_blank" rel="noopener">Open in Browser</a></div>';
+    document.body.appendChild(modal);
+
+    var lbImg = modal.querySelector("[data-lb-img]");
+    var lbCap = modal.querySelector("[data-lb-cap]");
+    var lbOrig = modal.querySelector("[data-lb-orig]");
+    var cur = 0;
+
+    function showImg(i) {
+      cur = (i + tiles.length) % tiles.length;
+      var src = tiles[cur].getAttribute("data-img-src") || "";
+      var alt = tiles[cur].getAttribute("data-img-alt") || "";
+      lbImg.classList.remove("zoomed");
+      lbImg.src = src;
+      lbImg.alt = alt;
+      lbCap.textContent = (cur + 1) + "/" + tiles.length + " " + alt;
+      lbOrig.href = src;
+    }
+
+    function openLb(i) {
+      showImg(i);
+      modal.classList.add("open");
+    }
+
+    function closeLb() {
+      modal.classList.remove("open");
+      lbImg.classList.remove("zoomed");
+    }
+
+    for (var ti = 0; ti < tiles.length; ti++) {
+      (function (idx) {
+        tiles[idx].addEventListener("click", function () { openLb(idx); });
+      })(ti);
+    }
+
+    lbImg.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      lbImg.classList.toggle("zoomed");
+    });
+    modal.querySelector("[data-lb-close]").addEventListener("click", closeLb);
+    modal.querySelector("[data-lb-prev]").addEventListener("click", function (ev) { ev.stopPropagation(); showImg(cur - 1); });
+    modal.querySelector("[data-lb-next]").addEventListener("click", function (ev) { ev.stopPropagation(); showImg(cur + 1); });
+    modal.addEventListener("click", function (ev) { if (ev.target === modal) closeLb(); });
+    document.addEventListener("keydown", function (ev) {
+      if (!modal.classList.contains("open")) return;
+      if (ev.key === "Escape") closeLb();
+      else if (ev.key === "ArrowLeft") showImg(cur - 1);
+      else if (ev.key === "ArrowRight") showImg(cur + 1);
+    });
   }
 
-  // 4. Dismissable desktop side-rail ads (localStorage persisted + RevIQ/STomp fallback).
+  // 5. Dismissable desktop side-rail ads (localStorage persisted + RevIQ/STomp fallback).
   var rails = document.querySelectorAll("[data-ad-rail]");
   var dismissed = false;
   try {
