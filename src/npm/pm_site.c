@@ -30,6 +30,8 @@ extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const ch
                                    size_t *out_len, long *out_status);
 extern int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *domain, const char *account_id,
                                    const char *branch, int dry_run);
+extern void hw_hnpm_notify_lil_xan(const char *event, const char *detail);
+extern void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
 int hw_hnpm_pm_build_cli(int argc, char **argv);
 int hw_hnpm_pm_verify_cli(int argc, char **argv);
 int hw_hnpm_pm_deploy_cli(int argc, char **argv);
@@ -47,13 +49,6 @@ static const char *PM_TOR_ONION_SVG =
     "<circle cx=\"32\" cy=\"32\" r=\"22\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-dasharray=\"69.1 69.1\" transform=\"rotate(-90 32 32)\"/>"
     "<circle cx=\"32\" cy=\"32\" r=\"14\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-dasharray=\"44 44\" transform=\"rotate(-90 32 32)\"/>"
     "<circle cx=\"32\" cy=\"32\" r=\"6\" fill=\"#fff\"/>"
-    "</svg>\n";
-
-static const char *PM_UV_SVG =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
-    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#6c5ce7\"/>"
-    "<circle cx=\"32\" cy=\"32\" r=\"18\" fill=\"none\" stroke=\"#fff\" stroke-width=\"4\"/>"
-    "<path d=\"M22 24v10a10 10 0 0 0 20 0V24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"4\" stroke-linecap=\"round\"/>"
     "</svg>\n";
 
 static const char *PM_EPOXY_SVG =
@@ -140,7 +135,22 @@ static const pm_pkg_meta PM_META[] = {
      "Fracital fork of Tor-in-JS / WASM transport", NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
      "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", "Ultraviolet proxy headers package (v3.2.10)",
-     NULL, "uv", NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg", NULL, NULL},
+    {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
+     "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", "Multiplexed Bare transport interface for web proxies",
+     NULL, "epoxy", NULL},
+    {"@mercuryworkshop/scramjet", NULL, "https://github.com/MercuryWorkshop/scramjet",
+     "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter", NULL,
+     "epoxy", NULL},
+    {"@mercuryworkshop/libcurl-transport", NULL, "https://github.com/MercuryWorkshop/libcurl.js",
+     "https://www.npmjs.com/package/@mercuryworkshop/libcurl-transport",
+     "libcurl/WASM encrypted transport for Bare-Mux", NULL, "epoxy", NULL},
+    {"@mercuryworkshop/proxy-transports", NULL, "https://github.com/MercuryWorkshop/proxy-transports",
+     "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", "Shared proxy transport interfaces and helpers",
+     NULL, "epoxy", NULL},
+    {"@mercuryworkshop/scramjet-controller", NULL, "https://github.com/MercuryWorkshop/scramjet",
+     "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller",
+     "Controller library for Scramjet service-worker registration", NULL, "epoxy", NULL},
 };
 
 /* ---- Dynamic string buffer ---- */
@@ -1077,20 +1087,30 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			const char *svg = NULL;
 			if (strcmp(meta->inline_svg, "tor") == 0)
 				svg = PM_TOR_ONION_SVG;
-			else if (strcmp(meta->inline_svg, "uv") == 0)
-				svg = PM_UV_SVG;
 			else if (strcmp(meta->inline_svg, "epoxy") == 0)
 				svg = PM_EPOXY_SVG;
-			snprintf(pbuf, sizeof(pbuf), "%s/icon.svg", asset_dir);
-			if (svg && write_file_bytes(pbuf, svg, strlen(svg)) == 0) {
-				snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon.svg", slug);
+			if (svg) {
+				size_t slen = strlen(svg);
+				char hhex[33];
+				hw_blake3_hex32((const uint8_t *)svg, slen, hhex);
+				snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s.svg", asset_dir, hhex);
+				if (write_file_bytes(pbuf, svg, slen) == 0) {
+					snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon-%.8s.svg", slug, hhex);
+				}
 			}
 		} else if (meta && meta->icon_src && access(meta->icon_src, R_OK) == 0) {
 			const char *ext = strrchr(meta->icon_src, '.');
 			if (!ext) ext = ".png";
-			snprintf(pbuf, sizeof(pbuf), "%s/icon%s", asset_dir, ext);
-			if (copy_file_simple(meta->icon_src, pbuf) == 0) {
-				snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon%s", slug, ext);
+			size_t ilen = 0;
+			uint8_t *ibuf = read_file_bytes(meta->icon_src, 16u * 1024u * 1024u, &ilen);
+			if (ibuf) {
+				char hhex[33];
+				hw_blake3_hex32(ibuf, ilen, hhex);
+				snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s%s", asset_dir, hhex, ext);
+				if (write_file_bytes(pbuf, ibuf, ilen) == 0) {
+					snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon-%.8s%s", slug, hhex, ext);
+				}
+				free(ibuf);
 			}
 		}
 
@@ -1610,6 +1630,9 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv) {
 	if (hw_hnpm_pm_verify_cli(2, v_argv) != 0) return 1;
 	int rc = hw_hnpm_cf_pages_deploy(out_dir, "pm-eli-gift", "pm.eli.gift", "b8f73a75c87e179944b503ca5450860c", "main",
 	                                 dry_run);
+	if (rc == 0 && !dry_run) {
+		hw_hnpm_notify_lil_xan("pm-deploy", "pm.eli.gift rebuilt, verified, and deployed natively in C11");
+	}
 	char cmd_rm[PATH_MAX + 32];
 	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
 	int rm_rc = system(cmd_rm);

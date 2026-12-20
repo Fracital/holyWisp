@@ -68,7 +68,46 @@ extern int hw_hnpm_parse_allowlist(const char *csv, char **out_items, size_t max
 
 int hw_hnpm_load_token(char *out, size_t out_cap);
 int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
+void hw_hnpm_notify_lil_xan(const char *event, const char *detail);
 int hw_hnpm_dispatch(int argc, char **argv);
+
+/* Fire-and-forget edge event ping to lil xan (cc2d7e88-3b3b-467b-84ff-d5587c44944c). */
+void hw_hnpm_notify_lil_xan(const char *event, const char *detail) {
+	const char *dis = getenv("HW_DISABLE_EVENT_NOTIFY");
+	if (dis && strcmp(dis, "1") == 0) return;
+	static const char *const BIN = "/home/dev/.local/share/fuck/agy-agents";
+	if (access(BIN, X_OK) != 0) return;
+	const char *target = getenv("HW_LIL_XAN_AGENT");
+	if (!target || !target[0]) target = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+	char msg[512];
+	snprintf(msg, sizeof(msg), "[holywisp-edge-event] %s: %s - please message master.", event ? event : "event",
+	         detail ? detail : "completed");
+	pid_t pid = fork();
+	if (pid < 0) return;
+	if (pid == 0) {
+		pid_t grand = fork();
+		if (grand < 0) _exit(127);
+		if (grand > 0) _exit(0);
+		(void)setsid();
+		int devnull = open("/dev/null", O_RDWR);
+		if (devnull >= 0) {
+			dup2(devnull, STDIN_FILENO);
+			dup2(devnull, STDOUT_FILENO);
+			dup2(devnull, STDERR_FILENO);
+			if (devnull > 2) close(devnull);
+		}
+		char bin_m[] = "/home/dev/.local/share/fuck/agy-agents";
+		char send_m[] = "send";
+		char target_m[128];
+		snprintf(target_m, sizeof(target_m), "%s", target);
+		char *const argv_m[] = {bin_m, send_m, target_m, msg, NULL};
+		execv(BIN, argv_m);
+		_exit(127);
+	}
+	int st = 0;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+	}
+}
 
 static int extract_json_str(const char *obj, const char *key, char *out, size_t out_cap) {
 	if (!obj || !key || !out || out_cap == 0) return -1;
@@ -467,7 +506,14 @@ static int pack_walk(const char *root, const char *rel, pack_list *pl) {
 				closedir(d);
 				return -1;
 			}
-			if (pack_list_push(pl, nrel, buf, sz, (uint32_t)st.st_mode) != 0) {
+			char pkg_rel[1040];
+			int prn = snprintf(pkg_rel, sizeof(pkg_rel), "package/%s", nrel);
+			if (prn <= 0 || (size_t)prn >= sizeof(pkg_rel)) {
+				free(buf);
+				closedir(d);
+				return -1;
+			}
+			if (pack_list_push(pl, pkg_rel, buf, sz, (uint32_t)st.st_mode) != 0) {
 				free(buf);
 				closedir(d);
 				return -1;
@@ -511,7 +557,7 @@ static int cmd_pack(int argc, char **argv) {
 		return 1;
 	}
 	memcpy(attest_copy, attest_buf, (size_t)alen + 1);
-	if (pack_list_push(&pl, ".holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0) {
+	if (pack_list_push(&pl, "package/.holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0) {
 		free(attest_copy);
 		pack_list_free(&pl);
 		return 1;
@@ -620,6 +666,101 @@ static int json_extract_str_field(const char *json, const char *key, char *out, 
 	return -1;
 }
 
+static const char *skip_json_string(const char *p) {
+	if (*p != '"') return p;
+	p++;
+	while (*p) {
+		if (*p == '\\' && p[1]) {
+			p += 2;
+			continue;
+		}
+		if (*p == '"') return p + 1;
+		p++;
+	}
+	return p;
+}
+
+static const char *skip_json_value(const char *p) {
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p == '"') return skip_json_string(p);
+	if (*p == '{' || *p == '[') {
+		int d = 0;
+		while (*p) {
+			if (*p == '"') {
+				p = skip_json_string(p);
+				continue;
+			}
+			if (*p == '{' || *p == '[') {
+				d++;
+			} else if (*p == '}' || *p == ']') {
+				d--;
+				if (d == 0) return p + 1;
+			}
+			p++;
+		}
+		return p;
+	}
+	while (*p && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+		p++;
+	}
+	return p;
+}
+
+static int json_extract_raw_field(const char *json, const char *key, char **out_val, size_t *out_len) {
+	if (!json || !key || !out_val || !out_len) return -1;
+	*out_val = NULL;
+	*out_len = 0;
+	const char *p = json;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != '{') return -1;
+	p++;
+	size_t klen = strlen(key);
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',') p++;
+		if (*p == '}' || *p == '\0') break;
+		if (*p != '"') return -1;
+		const char *ks = p + 1;
+		const char *ke = skip_json_string(p);
+		if (ke <= ks) return -1;
+		size_t cur_klen = (size_t)(ke - ks - 1);
+		p = ke;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		if (*p != ':') return -1;
+		p++;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		const char *vs = p;
+		const char *ve = skip_json_value(p);
+		if (cur_klen == klen && memcmp(ks, key, klen) == 0) {
+			size_t vlen = (size_t)(ve - vs);
+			if (vlen == 0) return -1;
+			char *buf = malloc(vlen + 1);
+			if (!buf) return -1;
+			memcpy(buf, vs, vlen);
+			buf[vlen] = '\0';
+			*out_val = buf;
+			*out_len = vlen;
+			return 0;
+		}
+		p = ve;
+	}
+	return -1;
+}
+
+static int buf_append_bytes(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
+	if (*len + n + 1 > *cap) {
+		size_t ncap = *cap ? *cap : 512;
+		while (ncap < *len + n + 1) ncap *= 2;
+		char *nb = realloc(*buf, ncap);
+		if (!nb) return -1;
+		*buf = nb;
+		*cap = ncap;
+	}
+	memcpy(*buf + *len, data, n);
+	*len += n;
+	(*buf)[*len] = '\0';
+	return 0;
+}
+
 static int json_extract_bool_field(const char *json, const char *key, int *out_val) {
 	char needle[128];
 	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
@@ -699,6 +840,31 @@ static int cmd_publish(int argc, char **argv) {
 		return 1;
 	}
 	(void)json_extract_bool_field((const char *)pkg_raw, "private", &pkg_private);
+
+	static const char *const meta_keys[] = {
+	    "dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bin", "exports", "main",
+	    "module",       "types",
+	};
+	char *extra_json = NULL;
+	size_t extra_len = 0;
+	size_t extra_cap = 0;
+	for (size_t i = 0; i < sizeof(meta_keys) / sizeof(meta_keys[0]); i++) {
+		char *val = NULL;
+		size_t vlen = 0;
+		if (json_extract_raw_field((const char *)pkg_raw, meta_keys[i], &val, &vlen) == 0 && val && vlen > 0) {
+			size_t klen = strlen(meta_keys[i]);
+			if (buf_append_bytes(&extra_json, &extra_len, &extra_cap, ",\"", 2) != 0 ||
+			    buf_append_bytes(&extra_json, &extra_len, &extra_cap, meta_keys[i], klen) != 0 ||
+			    buf_append_bytes(&extra_json, &extra_len, &extra_cap, "\":", 2) != 0 ||
+			    buf_append_bytes(&extra_json, &extra_len, &extra_cap, val, vlen) != 0) {
+				free(val);
+				free(extra_json);
+				free(pkg_raw);
+				return 1;
+			}
+		}
+		free(val);
+	}
 	free(pkg_raw);
 
 	int is_public = force_private ? 0 : (force_public ? 1 : !pkg_private);
@@ -706,6 +872,7 @@ static int cmd_publish(int argc, char **argv) {
 	pack_list pl;
 	memset(&pl, 0, sizeof(pl));
 	if (pack_walk(dir, "", &pl) != 0 || pl.count == 0) {
+		free(extra_json);
 		pack_list_free(&pl);
 		fprintf(stderr, "holywisp publish: no files found in %s\n", dir);
 		return 1;
@@ -713,6 +880,7 @@ static int cmd_publish(int argc, char **argv) {
 
 	uint8_t tree_sha512[HW_SHA512_LEN];
 	if (hw_npm_tree_hash(pl.tree, pl.count, tree_sha512) != 0) {
+		free(extra_json);
 		pack_list_free(&pl);
 		fprintf(stderr, "holywisp publish: tree hash failed\n");
 		return 1;
@@ -725,12 +893,14 @@ static int cmd_publish(int argc, char **argv) {
 	                    "{\"schema\":\"holywisp-attest-v1\",\"filesTreeSha512\":\"%s\"}\n", tree_hex);
 	uint8_t *attest_copy = malloc((size_t)alen + 1);
 	if (!attest_copy) {
+		free(extra_json);
 		pack_list_free(&pl);
 		return 1;
 	}
 	memcpy(attest_copy, attest_buf, (size_t)alen + 1);
-	if (pack_list_push(&pl, ".holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0) {
+	if (pack_list_push(&pl, "package/.holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0) {
 		free(attest_copy);
+		free(extra_json);
 		pack_list_free(&pl);
 		return 1;
 	}
@@ -742,6 +912,7 @@ static int cmd_publish(int argc, char **argv) {
 	const char *const *cpaths = (const char *const *)pl.paths;
 	const uint8_t *const *ccont = (const uint8_t *const *)pl.contents;
 	if (hw_estargz_build_tar_gz(cpaths, ccont, pl.sizes, pl.count, &tgz, &tgz_len, &idx) != 0) {
+		free(extra_json);
 		pack_list_free(&pl);
 		fprintf(stderr, "holywisp publish: eStargz build failed\n");
 		return 1;
@@ -759,6 +930,7 @@ static int cmd_publish(int argc, char **argv) {
 	size_t b64_cap = HW_BASE64_LEN(tgz_len);
 	char *b64 = malloc(b64_cap);
 	if (!b64) {
+		free(extra_json);
 		hw_estargz_index_clear(&idx);
 		free(tgz);
 		pack_list_free(&pl);
@@ -771,34 +943,35 @@ static int cmd_publish(int argc, char **argv) {
 
 	char *body = NULL;
 	size_t body_len = 0;
+	size_t body_cap = 0;
 	int ok = 1;
-	char hdr[2048];
-	int hlen = snprintf(hdr, sizeof(hdr),
-	                    "{\"name\":\"%s\",\"visibility\":\"%s\",\"dist-tags\":{\"%s\":\"%s\"},"
-	                    "\"versions\":{\"%s\":{\"name\":\"%s\",\"version\":\"%s\","
-	                    "\"dist\":{\"integrity\":\"%s\",\"shasum\":\"%s\"},"
-	                    "\"filesTreeSha512\":\"%s\"}},"
-	                    "\"_attachments\":{\"%s\":{\"content_type\":\"application/octet-stream\","
-	                    "\"data\":\"",
-	                    name, is_public ? "public" : "private", tag, ver, ver, name, ver, sri, sha1_hex, tree_hex,
-	                    att_name);
-	if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) ok = 0;
+	char hdr_a[1024];
+	char hdr_b[1024];
+	int hlen_a = snprintf(hdr_a, sizeof(hdr_a),
+	                      "{\"name\":\"%s\",\"visibility\":\"%s\",\"dist-tags\":{\"%s\":\"%s\"},"
+	                      "\"versions\":{\"%s\":{\"name\":\"%s\",\"version\":\"%s\","
+	                      "\"dist\":{\"integrity\":\"%s\",\"shasum\":\"%s\"},"
+	                      "\"filesTreeSha512\":\"%s\"",
+	                      name, is_public ? "public" : "private", tag, ver, ver, name, ver, sri, sha1_hex, tree_hex);
+	int hlen_b = snprintf(hdr_b, sizeof(hdr_b),
+	                      "}},\"_attachments\":{\"%s\":{\"content_type\":\"application/octet-stream\","
+	                      "\"data\":\"",
+	                      att_name);
+	if (hlen_a <= 0 || (size_t)hlen_a >= sizeof(hdr_a) || hlen_b <= 0 || (size_t)hlen_b >= sizeof(hdr_b)) ok = 0;
 	size_t b64_len = strlen(b64);
 	const char *tail = "\"}}}";
 	size_t tail_len = strlen(tail);
 	if (ok) {
-		size_t total = (size_t)hlen + b64_len + tail_len + 1;
-		char *nb = realloc(body, total);
-		if (!nb) {
+		if (buf_append_bytes(&body, &body_len, &body_cap, hdr_a, (size_t)hlen_a) != 0 ||
+		    (extra_json && extra_len > 0 &&
+		     buf_append_bytes(&body, &body_len, &body_cap, extra_json, extra_len) != 0) ||
+		    buf_append_bytes(&body, &body_len, &body_cap, hdr_b, (size_t)hlen_b) != 0 ||
+		    buf_append_bytes(&body, &body_len, &body_cap, b64, b64_len) != 0 ||
+		    buf_append_bytes(&body, &body_len, &body_cap, tail, tail_len) != 0) {
 			ok = 0;
-		} else {
-			body = nb;
-			memcpy(body, hdr, (size_t)hlen);
-			memcpy(body + hlen, b64, b64_len);
-			memcpy(body + hlen + b64_len, tail, tail_len + 1);
-			body_len = (size_t)hlen + b64_len + tail_len;
 		}
 	}
+	free(extra_json);
 	free(b64);
 	hw_estargz_index_clear(&idx);
 	free(tgz);
@@ -838,6 +1011,9 @@ static int cmd_publish(int argc, char **argv) {
 	}
 	printf("holywisp publish: %s@%s published to %s (%s, %s, HTTP %ld)\n", name, ver, url,
 	       is_public ? "public" : "private", sri, status);
+	char ev[384];
+	snprintf(ev, sizeof(ev), "%s@%s (%s, tag=%s)", name, ver, is_public ? "public" : "private", tag);
+	hw_hnpm_notify_lil_xan("publish", ev);
 	free(resp);
 	return 0;
 }

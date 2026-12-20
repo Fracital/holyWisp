@@ -32,6 +32,7 @@ import {
 import { DevServerManager } from "./lib/dev_manager.mjs";
 import { parseDiagnostics } from "./lib/diagnostics.mjs";
 import { runCommand } from "./lib/exec.mjs";
+import { notifyLilXan } from "./lib/notify.mjs";
 import {
   configApply,
   configDelete,
@@ -1480,49 +1481,113 @@ export async function executeTool(name, args = {}, ctx = {}) {
     }
     case "hw_cf_dns": {
       const action = args.action || "list";
+      if (action === "upsert" && (!args.name || !args.content)) {
+        throw new Error("hw_cf_dns upsert requires 'name' and 'content'");
+      }
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl ? findNativeHolywispBin() : null;
+      if (nativeBin) {
+        const argv = ["cf", "dns", action];
+        if (action === "upsert") {
+          argv.push("--name", String(args.name), "--content", String(args.content));
+          if (args.type) argv.push("--type", String(args.type));
+          if (args.proxied === false) argv.push("--no-proxy");
+          if (args.ttl !== undefined) argv.push("--ttl", String(args.ttl));
+          if (args.zoneId) argv.push("--zone", String(args.zoneId));
+        } else if (action === "list") {
+          if (args.zoneId) argv.push("--zone", String(args.zoneId));
+          if (args.name) argv.push("--name", String(args.name));
+          if (args.type) argv.push("--type", String(args.type));
+        }
+        const res = await runCommand(nativeBin, argv, { timeoutMs: 30_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return { data: { ...parsed, durationMs: Date.now() - started } };
+        }
+        if (!res.ok) {
+          return { data: { ok: false, engine: "c11", error: (res.stderr || res.stdout).trim(), durationMs: Date.now() - started } };
+        }
+      }
       const fetchImpl = ctx.fetchImpl || globalThis.fetch;
       if (action === "zones") {
-        return { data: await listZones({ fetchImpl }) };
+        return { data: { ...(await listZones({ fetchImpl })), engine: "js", durationMs: Date.now() - started } };
       }
       if (action === "tunnels") {
-        return { data: await listTunnelDnsRecords({ fetchImpl }) };
+        return { data: { ...(await listTunnelDnsRecords({ fetchImpl })), engine: "js", durationMs: Date.now() - started } };
       }
       if (action === "upsert") {
-        if (!args.name || !args.content) {
-          throw new Error("hw_cf_dns upsert requires 'name' and 'content'");
-        }
         const zoneId = args.zoneId || (await findZoneForHostname(args.name, { fetchImpl })).id;
         return {
-          data: await upsertDnsRecord(
-            zoneId,
-            {
-              type: args.type || "A",
-              name: args.name,
-              content: args.content,
-              proxied: args.proxied ?? true,
-              ttl: args.ttl ?? 1,
-            },
-            { fetchImpl },
-          ),
+          data: {
+            ...(await upsertDnsRecord(
+              zoneId,
+              {
+                type: args.type || "A",
+                name: args.name,
+                content: args.content,
+                proxied: args.proxied ?? true,
+                ttl: args.ttl ?? 1,
+              },
+              { fetchImpl },
+            )),
+            engine: "js",
+            durationMs: Date.now() - started,
+          },
         };
       }
       const zoneId = args.zoneId || (args.name ? (await findZoneForHostname(args.name, { fetchImpl })).id : null);
       if (!zoneId) {
         const zRes = await listZones({ fetchImpl });
-        if (!zRes.ok) return { data: zRes };
-        return { data: zRes };
+        return { data: { ...zRes, engine: "js", durationMs: Date.now() - started } };
       }
-      return { data: await listDnsRecords(zoneId, { type: args.type || null, name: args.name || null, fetchImpl }) };
+      return {
+        data: {
+          ...(await listDnsRecords(zoneId, { type: args.type || null, name: args.name || null, fetchImpl })),
+          engine: "js",
+          durationMs: Date.now() - started,
+        },
+      };
     }
     case "hw_cf_sync_creds": {
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl ? findNativeHolywispBin() : null;
+      if (nativeBin) {
+        const argv = ["cf", "sync-creds"];
+        if (args.host) argv.push("--host", String(args.host));
+        if (args.dryRun) argv.push("--dry-run");
+        const res = await runCommand(nativeBin, argv, { timeoutMs: 30_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return { data: { ...parsed, durationMs: Date.now() - started } };
+        }
+        if (!res.ok) {
+          return { data: { ok: false, engine: "c11", error: (res.stderr || res.stdout).trim(), durationMs: Date.now() - started } };
+        }
+      }
       const res = await syncCredsToEdge({
         dryRun: Boolean(args.dryRun),
         ...(args.host ? { host: args.host } : {}),
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
-      return { data: res };
+      return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
     }
     case "hw_cf_cutover": {
+      const started = Date.now();
+      const nativeBin = !ctx.fetchImpl ? findNativeHolywispBin() : null;
+      if (nativeBin && args.hostname) {
+        const argv = ["cf", "cutover", String(args.hostname)];
+        if (args.edgeIp) argv.push("--edge-ip", String(args.edgeIp));
+        if (args.proxied === false) argv.push("--no-proxy");
+        if (args.dryRun) argv.push("--dry-run");
+        const res = await runCommand(nativeBin, argv, { timeoutMs: 60_000 });
+        const parsed = parseTrailingJson(res.stdout);
+        if (parsed) {
+          return { data: { ...parsed, durationMs: Date.now() - started } };
+        }
+        if (!res.ok) {
+          return { data: { ok: false, engine: "c11", error: (res.stderr || res.stdout).trim(), durationMs: Date.now() - started } };
+        }
+      }
       const res = await cutoverTunnelToDirectEdge({
         hostname: args.hostname,
         edgeIp: args.edgeIp || DEFAULT_EDGE_IP,
@@ -1530,7 +1595,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
         dryRun: Boolean(args.dryRun),
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
-      return { data: res };
+      return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
@@ -1589,6 +1654,47 @@ export async function handleRpcMessage(msg, runtime) {
       });
       const content = out.content || [{ type: "text", text: JSON.stringify(out.data, null, 2) }];
       const isErr = out.data && out.data.ok === false;
+      const NOTIFY_TOOLS = new Set([
+        "hw_deploy",
+        "hw_deploy_rollback",
+        "hw_service_control",
+        "hw_service_add",
+        "hw_service_delete",
+        "hw_site_toggle",
+        "hw_edge_reload",
+        "hw_config_apply",
+        "hw_config_edit",
+        "hw_config_delete",
+        "hw_cloak",
+        "hw_domain",
+        "hw_linkbot",
+        "hw_npm_publish",
+        "hw_cf_deploy",
+        "hw_cf_pages",
+        "hw_pm_deploy",
+        "hw_cf_dns",
+        "hw_cf_cutover",
+        "hw_cf_sync_creds",
+      ]);
+      if (!isErr && !toolArgs.dryRun && NOTIFY_TOOLS.has(toolName)) {
+        const skipReadOnly =
+          (toolName === "hw_service_control" && toolArgs.action === "status") ||
+          (toolName === "hw_cf_dns" && toolArgs.action !== "upsert") ||
+          (toolName === "hw_cloak" && (!toolArgs.action || toolArgs.action === "list")) ||
+          (toolName === "hw_domain" && (!toolArgs.action || toolArgs.action === "list"));
+        if (!skipReadOnly) {
+          const detail =
+            toolArgs.project ||
+            toolArgs.service ||
+            toolArgs.name ||
+            toolArgs.hostname ||
+            toolArgs.target ||
+            toolArgs.domain ||
+            toolArgs.action ||
+            "updated";
+          notifyLilXan(toolName, String(detail), { dryRun: Boolean(toolArgs.dryRun) });
+        }
+      }
       return {
         jsonrpc: "2.0",
         id,

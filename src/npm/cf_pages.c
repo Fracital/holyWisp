@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,10 +28,12 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 extern int hw_hnpm_http_request(const char *method, const char *url, const char *content_type, const char *accept,
                                 const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body,
                                 size_t *out_len, long *out_status);
+extern void hw_hnpm_notify_lil_xan(const char *event, const char *detail);
 
 void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
 int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *domain, const char *account_id,
@@ -41,6 +44,7 @@ int hw_hnpm_cf_cli(int argc, char **argv);
 #define CF_OAUTH_TOKEN_URL  "https://dash.cloudflare.com/oauth2/token"
 #define CF_OAUTH_CLIENT_ID  "54d11594-84e4-41aa-b438-e81b8fa78ee7"
 #define CF_EDGE_CONFIG      "/etc/holywisp/cloudflare.toml"
+#define CF_DEFAULT_EDGE_IP  "91.199.82.174"
 #define CF_OAUTH_MARGIN_SEC 300
 #define CF_MAX_BATCH_BYTES  (18u * 1024u * 1024u)
 #define CF_MAX_FILE_BYTES   (25u * 1024u * 1024u)
@@ -310,6 +314,177 @@ static int cf_json_get_str(const char *json, const char *key, char *out, size_t 
 	return 0;
 }
 
+/* ---- Lightweight JSON cursor helpers for Cloudflare API objects/arrays ---- */
+static const char *cf_jws(const char *p) {
+	while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	return p;
+}
+
+static const char *cf_jskp(const char *p) {
+	p = cf_jws(p);
+	if (!p || !*p) return p;
+	if (*p == '"') {
+		p++;
+		while (*p) {
+			if (*p == '\\' && p[1]) {
+				p += 2;
+				continue;
+			}
+			if (*p == '"') return p + 1;
+			p++;
+		}
+		return p;
+	}
+	if (*p == '{' || *p == '[') {
+		char open = *p, close = (*p == '{') ? '}' : ']';
+		int depth = 0;
+		while (*p) {
+			if (*p == '"') {
+				p = cf_jskp(p);
+				continue;
+			}
+			if (*p == open)
+				depth++;
+			else if (*p == close) {
+				depth--;
+				if (depth == 0) return p + 1;
+			}
+			p++;
+		}
+		return p;
+	}
+	while (*p && *p != ',' && *p != '}' && *p != ']' && !isspace((unsigned char)*p)) p++;
+	return p;
+}
+
+static const char *cf_jfind(const char *obj, const char *key) {
+	const char *p = cf_jws(obj);
+	if (!p || *p != '{') return NULL;
+	p++;
+	size_t klen = strlen(key);
+	while (*p) {
+		p = cf_jws(p);
+		if (*p == '}' || !*p) return NULL;
+		if (*p == ',') {
+			p++;
+			continue;
+		}
+		if (*p != '"') return NULL;
+		const char *ks = p + 1;
+		const char *ke = cf_jskp(p);
+		if (!ke || ke <= ks || *(ke - 1) != '"') return NULL;
+		size_t slen = (size_t)((ke - 1) - ks);
+		p = cf_jws(ke);
+		if (*p != ':') return NULL;
+		const char *val = cf_jws(p + 1);
+		if (slen == klen && memcmp(ks, key, klen) == 0) return val;
+		p = cf_jskp(val);
+	}
+	return NULL;
+}
+
+static int cf_jstr(const char *obj, const char *key, char *out, size_t cap) {
+	if (!out || cap == 0) return -1;
+	out[0] = '\0';
+	const char *v = cf_jfind(obj, key);
+	if (!v || *v != '"') return -1;
+	v++;
+	size_t o = 0;
+	while (*v && *v != '"' && o + 1 < cap) {
+		if (*v == '\\' && v[1]) {
+			v++;
+			if (*v == 'n')
+				out[o++] = '\n';
+			else if (*v == 'r')
+				out[o++] = '\r';
+			else if (*v == 't')
+				out[o++] = '\t';
+			else
+				out[o++] = *v;
+			v++;
+		} else {
+			out[o++] = *v++;
+		}
+	}
+	out[o] = '\0';
+	return 0;
+}
+
+static int cf_jbool(const char *obj, const char *key, int def) {
+	const char *v = cf_jfind(obj, key);
+	if (!v) return def;
+	if (strncmp(v, "true", 4) == 0) return 1;
+	if (strncmp(v, "false", 5) == 0) return 0;
+	return def;
+}
+
+static int cf_jiter(const char *arr, const char **cursor, const char **out_elem) {
+	const char *p = *cursor ? *cursor : cf_jws(arr);
+	if (!p) return 0;
+	if (*cursor == NULL) {
+		if (*p != '[') return 0;
+		p++;
+	}
+	p = cf_jws(p);
+	while (*p == ',') p = cf_jws(p + 1);
+	if (!*p || *p == ']') return 0;
+	*out_elem = p;
+	*cursor = cf_jskp(p);
+	return 1;
+}
+
+static void cf_sb_json_str(cf_sb *b, const char *s) {
+	cf_sb_puts(b, "\"");
+	cf_sb_json_esc(b, s ? s : "");
+	cf_sb_puts(b, "\"");
+}
+
+static void cf_sb_json_raw(cf_sb *b, const char *val, const char *fallback) {
+	if (!val) {
+		cf_sb_puts(b, fallback);
+		return;
+	}
+	val = cf_jws(val);
+	const char *end = cf_jskp(val);
+	if (!end || end <= val) {
+		cf_sb_puts(b, fallback);
+		return;
+	}
+	cf_sb_append_n(b, val, (size_t)(end - val));
+}
+
+static void cf_json_error(const char *resp, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	out[0] = '\0';
+	if (!resp) return;
+	const char *errs = cf_jfind(resp, "errors");
+	if (errs && *errs == '[') {
+		const char *cur = NULL, *elem = NULL;
+		if (cf_jiter(errs, &cur, &elem) && cf_jstr(elem, "message", out, cap) == 0 && out[0]) return;
+	}
+	size_t n = strlen(resp);
+	if (n > 200) n = 200;
+	if (n >= cap) n = cap - 1;
+	memcpy(out, resp, n);
+	out[n] = '\0';
+}
+
+static int cf_ends_with_ci(const char *s, const char *suffix) {
+	if (!s || !suffix) return 0;
+	size_t sl = strlen(s), xl = strlen(suffix);
+	if (sl < xl) return 0;
+	return strcasecmp(s + sl - xl, suffix) == 0;
+}
+
+static void cf_normalize_host(const char *in, char *out, size_t cap) {
+	size_t o = 0;
+	for (const char *p = in ? in : ""; *p && o + 1 < cap; p++) {
+		out[o++] = (char)tolower((unsigned char)*p);
+	}
+	out[o] = '\0';
+	while (o > 0 && out[o - 1] == '.') out[--o] = '\0';
+}
+
 static uint8_t *cf_read_file(const char *path, size_t max_bytes, size_t *out_len) {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) return NULL;
@@ -576,7 +751,7 @@ static int cf_resolve_creds(cf_creds *out) {
 
 static int cf_api(const char *method, const char *api_path, const char *bearer, const char *content_type,
                   const char *body, size_t body_len, uint8_t **out_body, size_t *out_len, long *out_status) {
-	char url[1024];
+	char url[1536];
 	snprintf(url, sizeof(url), "%s%s", CF_API_BASE, api_path);
 	return hw_hnpm_http_request(method, url, content_type, "application/json", bearer, (const uint8_t *)body, body_len,
 	                            out_body, out_len, out_status);
@@ -1001,8 +1176,676 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	       "}\n",
 	       project, acct, list.count, uploaded, dep_id, dep_url,
 	       (domain && domain[0]) ? domain : (dep_url[0] ? dep_url : project));
+	char ev[384];
+	snprintf(ev, sizeof(ev), "project=%s files=%zu uploaded=%zu id=%s", project, list.count, uploaded, dep_id);
+	hw_hnpm_notify_lil_xan("cf-pages", ev);
 	cf_assets_free(&list);
 	return 0;
+}
+
+/* ---- Cloudflare DNS, tunnel cutover, and credential sync ---- */
+static int cf_fetch_zones(const cf_creds *creds, uint8_t **out_resp, long *out_st, char *err, size_t err_cap) {
+	size_t rlen = 0;
+	long st = 0;
+	uint8_t *resp = NULL;
+	int rc = cf_api("GET", "/zones?per_page=50", creds->token, NULL, NULL, 0, &resp, &rlen, &st);
+	if (out_st) *out_st = st;
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		if (err && err_cap > 0) cf_json_error((const char *)resp, err, err_cap);
+		free(resp);
+		return -1;
+	}
+	*out_resp = resp;
+	return 0;
+}
+
+static int cf_find_zone_for_host(const cf_creds *creds, const char *hostname, char *out_id, size_t id_cap,
+                                 char *out_name, size_t name_cap, char *err, size_t err_cap) {
+	char host[512];
+	cf_normalize_host(hostname, host, sizeof(host));
+	uint8_t *resp = NULL;
+	long st = 0;
+	if (cf_fetch_zones(creds, &resp, &st, err, err_cap) != 0) return -1;
+	const char *res = cf_jfind((const char *)resp, "result");
+	const char *cur = NULL, *elem = NULL;
+	size_t best_len = 0;
+	char best_id[128] = "", best_name[256] = "";
+	while (res && cf_jiter(res, &cur, &elem)) {
+		char zid[128] = "", zraw[256] = "", znorm[256] = "";
+		if (cf_jstr(elem, "id", zid, sizeof(zid)) != 0 || cf_jstr(elem, "name", zraw, sizeof(zraw)) != 0) continue;
+		cf_normalize_host(zraw, znorm, sizeof(znorm));
+		size_t zl = strlen(znorm);
+		int match = 0;
+		if (strcmp(host, znorm) == 0) {
+			match = 1;
+		} else if (strlen(host) > zl + 1 && cf_ends_with_ci(host, znorm) && host[strlen(host) - zl - 1] == '.') {
+			match = 1;
+		}
+		if (match && zl > best_len) {
+			best_len = zl;
+			snprintf(best_id, sizeof(best_id), "%s", zid);
+			snprintf(best_name, sizeof(best_name), "%s", zraw);
+		}
+	}
+	free(resp);
+	if (!best_id[0]) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "No Cloudflare zone found matching hostname '%s'", hostname);
+		return -1;
+	}
+	snprintf(out_id, id_cap, "%s", best_id);
+	if (out_name && name_cap > 0) snprintf(out_name, name_cap, "%s", best_name);
+	return 0;
+}
+
+static int cf_fetch_dns_records(const cf_creds *creds, const char *zone_id, const char *type, const char *name,
+                                uint8_t **out_resp, long *out_st, char *err, size_t err_cap) {
+	char path[1024];
+	int n = snprintf(path, sizeof(path), "/zones/%s/dns_records?per_page=100", zone_id);
+	if (n <= 0 || (size_t)n >= sizeof(path)) return -1;
+	if (type && type[0]) {
+		char enc[128];
+		if (url_encode_form(type, enc, sizeof(enc)) != 0) return -1;
+		n += snprintf(path + n, sizeof(path) - (size_t)n, "&type=%s", enc);
+	}
+	if (name && name[0] && (size_t)n < sizeof(path)) {
+		char enc[512];
+		if (url_encode_form(name, enc, sizeof(enc)) != 0) return -1;
+		n += snprintf(path + n, sizeof(path) - (size_t)n, "&name=%s", enc);
+	}
+	size_t rlen = 0;
+	long st = 0;
+	uint8_t *resp = NULL;
+	int rc = cf_api("GET", path, creds->token, NULL, NULL, 0, &resp, &rlen, &st);
+	if (out_st) *out_st = st;
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		if (err && err_cap > 0) cf_json_error((const char *)resp, err, err_cap);
+		free(resp);
+		return -1;
+	}
+	*out_resp = resp;
+	return 0;
+}
+
+static int cf_dns_zones_cmd(const cf_creds *creds) {
+	uint8_t *resp = NULL;
+	long st = 0;
+	char err[256] = "";
+	if (cf_fetch_zones(creds, &resp, &st, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, ",\"zones\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"zones\":");
+	cf_sb_json_raw(&out, res, "[]");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	return 0;
+}
+
+static int cf_dns_list_cmd(const cf_creds *creds, const char *zone_in, const char *name, const char *type) {
+	if ((!zone_in || !zone_in[0]) && (!name || !name[0])) {
+		return cf_dns_zones_cmd(creds);
+	}
+	char zone_id[128] = "";
+	char err[256] = "";
+	if (zone_in && zone_in[0]) {
+		snprintf(zone_id, sizeof(zone_id), "%s", zone_in);
+	} else if (cf_find_zone_for_host(creds, name, zone_id, sizeof(zone_id), NULL, 0, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, ",\"records\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	uint8_t *resp = NULL;
+	long st = 0;
+	if (cf_fetch_dns_records(creds, zone_id, type, name, &resp, &st, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, ",\"records\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"records\":");
+	cf_sb_json_raw(&out, res, "[]");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	return 0;
+}
+
+static int cf_dns_tunnels_cmd(const cf_creds *creds) {
+	uint8_t *zresp = NULL;
+	long st = 0;
+	char err[256] = "";
+	if (cf_fetch_zones(creds, &zresp, &st, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, ",\"records\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"records\":[");
+	size_t count = 0;
+	const char *zres = cf_jfind((const char *)zresp, "result");
+	const char *zcur = NULL, *zelem = NULL;
+	while (zres && cf_jiter(zres, &zcur, &zelem)) {
+		char zid[128] = "", zname[256] = "";
+		if (cf_jstr(zelem, "id", zid, sizeof(zid)) != 0) continue;
+		cf_jstr(zelem, "name", zname, sizeof(zname));
+		uint8_t *rresp = NULL;
+		long rst = 0;
+		if (cf_fetch_dns_records(creds, zid, "CNAME", NULL, &rresp, &rst, NULL, 0) != 0) continue;
+		const char *rres = cf_jfind((const char *)rresp, "result");
+		const char *rcur = NULL, *relem = NULL;
+		while (rres && cf_jiter(rres, &rcur, &relem)) {
+			char content[512] = "";
+			if (cf_jstr(relem, "content", content, sizeof(content)) != 0) continue;
+			if (!cf_ends_with_ci(content, ".cfargotunnel.com")) continue;
+			char rid[128] = "", rname[512] = "", rtype[32] = "";
+			cf_jstr(relem, "id", rid, sizeof(rid));
+			cf_jstr(relem, "name", rname, sizeof(rname));
+			cf_jstr(relem, "type", rtype, sizeof(rtype));
+			int proxied = cf_jbool(relem, "proxied", 0);
+			if (count++ > 0) cf_sb_puts(&out, ",");
+			cf_sb_puts(&out, "{\"zoneId\":");
+			cf_sb_json_str(&out, zid);
+			cf_sb_puts(&out, ",\"zoneName\":");
+			cf_sb_json_str(&out, zname);
+			cf_sb_puts(&out, ",\"id\":");
+			cf_sb_json_str(&out, rid);
+			cf_sb_puts(&out, ",\"name\":");
+			cf_sb_json_str(&out, rname);
+			cf_sb_puts(&out, ",\"type\":");
+			cf_sb_json_str(&out, rtype);
+			cf_sb_puts(&out, ",\"content\":");
+			cf_sb_json_str(&out, content);
+			cf_sb_puts(&out, proxied ? ",\"proxied\":true}" : ",\"proxied\":false}");
+		}
+		free(rresp);
+	}
+	free(zresp);
+	cf_sb_puts(&out, "]}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	return 0;
+}
+
+static int cf_upsert_dns_record(const cf_creds *creds, const char *zone_id, const char *type_in, const char *name_in,
+                                const char *content, int proxied, long ttl, char *out_action, size_t act_cap,
+                                uint8_t **out_resp, long *out_st, char *err, size_t err_cap) {
+	char type[32] = "";
+	size_t ti = 0;
+	const char *ts = (type_in && type_in[0]) ? type_in : "A";
+	while (ts[ti] && ti + 1 < sizeof(type)) {
+		type[ti] = (char)toupper((unsigned char)ts[ti]);
+		ti++;
+	}
+	type[ti] = '\0';
+
+	char name[512];
+	cf_normalize_host(name_in, name, sizeof(name));
+
+	uint8_t *existing = NULL;
+	long est = 0;
+	if (cf_fetch_dns_records(creds, zone_id, type, name, &existing, &est, err, err_cap) != 0) {
+		if (out_st) *out_st = est;
+		return -1;
+	}
+	char match_id[128] = "";
+	const char *res = cf_jfind((const char *)existing, "result");
+	const char *cur = NULL, *elem = NULL;
+	while (res && cf_jiter(res, &cur, &elem)) {
+		char rn[512] = "", rt[32] = "";
+		cf_jstr(elem, "name", rn, sizeof(rn));
+		cf_jstr(elem, "type", rt, sizeof(rt));
+		if (strcasecmp(rn, name) == 0 && strcmp(rt, type) == 0) {
+			cf_jstr(elem, "id", match_id, sizeof(match_id));
+			break;
+		}
+	}
+	free(existing);
+
+	cf_sb body;
+	cf_sb_init(&body);
+	char ttl_buf[32];
+	snprintf(ttl_buf, sizeof(ttl_buf), "%ld", ttl > 0 ? ttl : 1L);
+	cf_sb_puts(&body, "{\"type\":");
+	cf_sb_json_str(&body, type);
+	cf_sb_puts(&body, ",\"name\":");
+	cf_sb_json_str(&body, name);
+	cf_sb_puts(&body, ",\"content\":");
+	cf_sb_json_str(&body, content);
+	cf_sb_puts(&body, proxied ? ",\"proxied\":true,\"ttl\":" : ",\"proxied\":false,\"ttl\":");
+	cf_sb_puts(&body, ttl_buf);
+	cf_sb_puts(&body, "}");
+
+	char path[512];
+	const char *method;
+	if (match_id[0]) {
+		method = "PATCH";
+		snprintf(path, sizeof(path), "/zones/%s/dns_records/%s", zone_id, match_id);
+		if (out_action && act_cap > 0) snprintf(out_action, act_cap, "updated");
+	} else {
+		method = "POST";
+		snprintf(path, sizeof(path), "/zones/%s/dns_records", zone_id);
+		if (out_action && act_cap > 0) snprintf(out_action, act_cap, "created");
+	}
+
+	uint8_t *resp = NULL;
+	size_t rlen = 0;
+	long st = 0;
+	int rc = cf_api(method, path, creds->token, "application/json", body.data, body.len, &resp, &rlen, &st);
+	cf_sb_free(&body);
+	if (out_st) *out_st = st;
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		if (err && err_cap > 0) cf_json_error((const char *)resp, err, err_cap);
+		free(resp);
+		return -1;
+	}
+	*out_resp = resp;
+	return 0;
+}
+
+static int cf_dns_upsert_cmd(const cf_creds *creds, const char *zone_in, const char *type, const char *name,
+                             const char *content, int proxied, long ttl) {
+	char zone_id[128] = "";
+	char err[256] = "";
+	if (zone_in && zone_in[0]) {
+		snprintf(zone_id, sizeof(zone_id), "%s", zone_in);
+	} else if (cf_find_zone_for_host(creds, name, zone_id, sizeof(zone_id), NULL, 0, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	char action[32] = "";
+	uint8_t *resp = NULL;
+	long st = 0;
+	if (cf_upsert_dns_record(creds, zone_id, type, name, content, proxied, ttl, action, sizeof(action), &resp, &st, err,
+	                         sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"action\":");
+	cf_sb_json_str(&out, action);
+	cf_sb_puts(&out, ",\"record\":");
+	cf_sb_json_raw(&out, res, "{}");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	{
+		char ev[384];
+		snprintf(ev, sizeof(ev), "%s %s %s -> %s", action, type, name, content);
+		hw_hnpm_notify_lil_xan("cf-dns-upsert", ev);
+	}
+	return 0;
+}
+
+typedef struct {
+	char id[128];
+	char name[512];
+	char content[512];
+} cf_cname_item;
+
+static int cf_cutover_cmd(const cf_creds *creds, const char *hostname, const char *edge_ip, int proxied, int dry_run) {
+	char clean_host[512];
+	cf_normalize_host(hostname, clean_host, sizeof(clean_host));
+	char zone_id[128] = "", zone_name[256] = "", err[256] = "";
+	if (cf_find_zone_for_host(creds, clean_host, zone_id, sizeof(zone_id), zone_name, sizeof(zone_name), err,
+	                          sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	uint8_t *rresp = NULL;
+	long rst = 0;
+	if (cf_fetch_dns_records(creds, zone_id, NULL, clean_host, &rresp, &rst, err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+
+	cf_cname_item *cnames = NULL;
+	size_t cname_count = 0, cname_cap = 0;
+	const char *rres = cf_jfind((const char *)rresp, "result");
+	const char *cur = NULL, *elem = NULL;
+	while (rres && cf_jiter(rres, &cur, &elem)) {
+		char rtype[32] = "", rname[512] = "", rcontent[512] = "", rid[128] = "";
+		cf_jstr(elem, "type", rtype, sizeof(rtype));
+		cf_jstr(elem, "name", rname, sizeof(rname));
+		cf_jstr(elem, "content", rcontent, sizeof(rcontent));
+		cf_jstr(elem, "id", rid, sizeof(rid));
+		if (strcmp(rtype, "CNAME") == 0 && strcasecmp(rname, clean_host) == 0 &&
+		    cf_ends_with_ci(rcontent, ".cfargotunnel.com") && rid[0]) {
+			if (cname_count == cname_cap) {
+				size_t ncap = cname_cap ? cname_cap * 2 : 8;
+				cf_cname_item *ni = realloc(cnames, ncap * sizeof(*ni));
+				if (!ni) break;
+				cnames = ni;
+				cname_cap = ncap;
+			}
+			snprintf(cnames[cname_count].id, sizeof(cnames[cname_count].id), "%s", rid);
+			snprintf(cnames[cname_count].name, sizeof(cnames[cname_count].name), "%s", rname);
+			snprintf(cnames[cname_count].content, sizeof(cnames[cname_count].content), "%s", rcontent);
+			cname_count++;
+		}
+	}
+	free(rresp);
+
+	if (dry_run) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"dryRun\":true,\"hostname\":");
+		cf_sb_json_str(&out, clean_host);
+		cf_sb_puts(&out, ",\"zoneId\":");
+		cf_sb_json_str(&out, zone_id);
+		cf_sb_puts(&out, ",\"zoneName\":");
+		cf_sb_json_str(&out, zone_name);
+		cf_sb_puts(&out, ",\"edgeIp\":");
+		cf_sb_json_str(&out, edge_ip);
+		cf_sb_puts(&out, proxied ? ",\"proxied\":true" : ",\"proxied\":false");
+		cf_sb_puts(&out, ",\"tunnelCnamesToDelete\":[");
+		for (size_t i = 0; i < cname_count; i++) {
+			if (i > 0) cf_sb_puts(&out, ",");
+			cf_sb_puts(&out, "{\"id\":");
+			cf_sb_json_str(&out, cnames[i].id);
+			cf_sb_puts(&out, ",\"name\":");
+			cf_sb_json_str(&out, cnames[i].name);
+			cf_sb_puts(&out, ",\"content\":");
+			cf_sb_json_str(&out, cnames[i].content);
+			cf_sb_puts(&out, "}");
+		}
+		cf_sb_puts(&out, "],\"plannedAction\":\"upsert A record -> delete tunnel CNAME(s)\"}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(cnames);
+		return 0;
+	}
+
+	/* Create/update the direct A record FIRST so the hostname never disappears. */
+	char action[32] = "";
+	uint8_t *uresp = NULL;
+	long ust = 0;
+	if (cf_upsert_dns_record(creds, zone_id, "A", clean_host, edge_ip, proxied, 1, action, sizeof(action), &uresp, &ust,
+	                         err, sizeof(err)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"stage\":\"upsert-a-record\",\"hostname\":");
+		cf_sb_json_str(&out, clean_host);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(cnames);
+		return 1;
+	}
+
+	const char *arec = cf_jfind((const char *)uresp, "result");
+	cf_sb del_arr;
+	cf_sb_init(&del_arr);
+	cf_sb_puts(&del_arr, "[");
+	int all_ok = 1;
+	for (size_t i = 0; i < cname_count; i++) {
+		char dpath[512];
+		snprintf(dpath, sizeof(dpath), "/zones/%s/dns_records/%s", zone_id, cnames[i].id);
+		uint8_t *dresp = NULL;
+		size_t drlen = 0;
+		long dst = 0;
+		int drc = cf_api("DELETE", dpath, creds->token, NULL, NULL, 0, &dresp, &drlen, &dst);
+		int dok = (drc == 0 && cf_json_success((const char *)dresp, dst));
+		if (!dok) all_ok = 0;
+		if (i > 0) cf_sb_puts(&del_arr, ",");
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", dst);
+		cf_sb_puts(&del_arr, "{\"id\":");
+		cf_sb_json_str(&del_arr, cnames[i].id);
+		cf_sb_puts(&del_arr, ",\"content\":");
+		cf_sb_json_str(&del_arr, cnames[i].content);
+		cf_sb_puts(&del_arr, dok ? ",\"ok\":true,\"status\":" : ",\"ok\":false,\"status\":");
+		cf_sb_puts(&del_arr, num);
+		if (!dok) {
+			char derr[256] = "";
+			cf_json_error((const char *)dresp, derr, sizeof(derr));
+			cf_sb_puts(&del_arr, ",\"error\":");
+			cf_sb_json_str(&del_arr, derr);
+		}
+		cf_sb_puts(&del_arr, "}");
+		free(dresp);
+	}
+	cf_sb_puts(&del_arr, "]");
+
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, all_ok ? "{\"ok\":true" : "{\"ok\":false");
+	cf_sb_puts(&out, ",\"engine\":\"c11\",\"dryRun\":false,\"hostname\":");
+	cf_sb_json_str(&out, clean_host);
+	cf_sb_puts(&out, ",\"zoneId\":");
+	cf_sb_json_str(&out, zone_id);
+	cf_sb_puts(&out, ",\"zoneName\":");
+	cf_sb_json_str(&out, zone_name);
+	cf_sb_puts(&out, ",\"edgeIp\":");
+	cf_sb_json_str(&out, edge_ip);
+	cf_sb_puts(&out, proxied ? ",\"proxied\":true" : ",\"proxied\":false");
+	cf_sb_puts(&out, ",\"aRecord\":");
+	cf_sb_json_raw(&out, arec, "{}");
+	cf_sb_puts(&out, ",\"aRecordAction\":");
+	cf_sb_json_str(&out, action);
+	cf_sb_puts(&out, ",\"deletedCnames\":");
+	cf_sb_append_n(&out, del_arr.data, del_arr.len);
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	cf_sb_free(&del_arr);
+	free(uresp);
+	free(cnames);
+	if (all_ok) {
+		char ev[384];
+		snprintf(ev, sizeof(ev), "%s -> %s (%s)", clean_host, edge_ip, action);
+		hw_hnpm_notify_lil_xan("cf-cutover", ev);
+	}
+	return all_ok ? 0 : 1;
+}
+
+static int cf_sync_creds_cmd(const cf_creds *creds, const char *host, int dry_run) {
+	cf_sb toml;
+	cf_sb_init(&toml);
+	if (strcmp(creds->auth_type, "api_token") == 0) {
+		cf_sb_puts(&toml, "api_token = \"");
+		cf_sb_json_esc(&toml, creds->token);
+		cf_sb_puts(&toml, "\"\n");
+	} else {
+		cf_sb_puts(&toml, "oauth_token = \"");
+		cf_sb_json_esc(&toml, creds->token);
+		cf_sb_puts(&toml, "\"\n");
+		if (creds->refresh_token[0]) {
+			cf_sb_puts(&toml, "refresh_token = \"");
+			cf_sb_json_esc(&toml, creds->refresh_token);
+			cf_sb_puts(&toml, "\"\n");
+		}
+		if (creds->expiration_time[0]) {
+			cf_sb_puts(&toml, "expiration_time = \"");
+			cf_sb_json_esc(&toml, creds->expiration_time);
+			cf_sb_puts(&toml, "\"\n");
+		}
+	}
+	if (creds->account_id[0]) {
+		cf_sb_puts(&toml, "account_id = \"");
+		cf_sb_json_esc(&toml, creds->account_id);
+		cf_sb_puts(&toml, "\"\n");
+	}
+
+	if (dry_run) {
+		cf_sb out;
+		cf_sb_init(&out);
+		char bnum[32];
+		snprintf(bnum, sizeof(bnum), "%zu", toml.len);
+		cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"dryRun\":true,\"host\":");
+		cf_sb_json_str(&out, host);
+		cf_sb_puts(&out, ",\"remotePath\":\"" CF_EDGE_CONFIG "\",\"authType\":");
+		cf_sb_json_str(&out, creds->auth_type);
+		cf_sb_puts(&out, ",\"source\":");
+		cf_sb_json_str(&out, creds->source);
+		cf_sb_puts(&out, creds->refreshed ? ",\"refreshed\":true,\"bytes\":" : ",\"refreshed\":false,\"bytes\":");
+		cf_sb_puts(&out, bnum);
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		cf_sb_free(&toml);
+		return 0;
+	}
+
+	static const char *REMOTE_CMD = "umask 077 && cat > '/etc/holywisp/cloudflare.toml.tmp' && "
+	                                "chown root:abulxt-wisp '/etc/holywisp/cloudflare.toml.tmp' && "
+	                                "chmod 0640 '/etc/holywisp/cloudflare.toml.tmp' && "
+	                                "mv '/etc/holywisp/cloudflare.toml.tmp' '/etc/holywisp/cloudflare.toml'";
+	int pfd[2];
+	if (pipe(pfd) != 0) {
+		cf_sb_free(&toml);
+		fprintf(stderr, "holywisp cf sync-creds: pipe failed: %s\n", strerror(errno));
+		return 1;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		cf_sb_free(&toml);
+		fprintf(stderr, "holywisp cf sync-creds: fork failed: %s\n", strerror(errno));
+		return 1;
+	}
+	if (pid == 0) {
+		close(pfd[1]);
+		if (dup2(pfd[0], STDIN_FILENO) < 0) _exit(127);
+		close(pfd[0]);
+		char s_ssh[] = "ssh";
+		char s_o1[] = "-o";
+		char s_bm[] = "BatchMode=yes";
+		char s_o2[] = "-o";
+		char s_ct[] = "ConnectTimeout=5";
+		char s_host[256];
+		snprintf(s_host, sizeof(s_host), "%s", host);
+		char s_cmd[512];
+		snprintf(s_cmd, sizeof(s_cmd), "%s", REMOTE_CMD);
+		char *const ssh_argv[] = {s_ssh, s_o1, s_bm, s_o2, s_ct, s_host, s_cmd, NULL};
+		execvp("ssh", ssh_argv);
+		_exit(127);
+	}
+	close(pfd[0]);
+
+	struct sigaction sa_ign, sa_old;
+	memset(&sa_ign, 0, sizeof(sa_ign));
+	sa_ign.sa_handler = SIG_IGN;
+	sigaction(SIGPIPE, &sa_ign, &sa_old);
+
+	size_t off = 0;
+	while (off < toml.len) {
+		ssize_t w = write(pfd[1], toml.data + off, toml.len - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		off += (size_t)w;
+	}
+	close(pfd[1]);
+	sigaction(SIGPIPE, &sa_old, NULL);
+
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	int ok = (off == toml.len && exit_code == 0);
+
+	cf_sb out;
+	cf_sb_init(&out);
+	char bnum[32], ecnum[32];
+	snprintf(bnum, sizeof(bnum), "%zu", toml.len);
+	snprintf(ecnum, sizeof(ecnum), "%d", exit_code);
+	cf_sb_puts(&out, ok ? "{\"ok\":true" : "{\"ok\":false");
+	cf_sb_puts(&out, ",\"engine\":\"c11\",\"dryRun\":false,\"host\":");
+	cf_sb_json_str(&out, host);
+	cf_sb_puts(&out, ",\"remotePath\":\"" CF_EDGE_CONFIG "\",\"authType\":");
+	cf_sb_json_str(&out, creds->auth_type);
+	cf_sb_puts(&out, ",\"source\":");
+	cf_sb_json_str(&out, creds->source);
+	cf_sb_puts(&out, creds->refreshed ? ",\"refreshed\":true,\"bytes\":" : ",\"refreshed\":false,\"bytes\":");
+	cf_sb_puts(&out, bnum);
+	if (!ok) {
+		cf_sb_puts(&out, ",\"exitCode\":");
+		cf_sb_puts(&out, ecnum);
+		cf_sb_puts(&out, ",\"error\":\"ssh credential sync failed\"");
+	}
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	cf_sb_free(&toml);
+	if (ok) {
+		char ev[256];
+		snprintf(ev, sizeof(ev), "synced %s creds to %s", creds->auth_type, host);
+		hw_hnpm_notify_lil_xan("cf-sync-creds", ev);
+	}
+	return ok ? 0 : 1;
 }
 
 int hw_hnpm_cf_cli(int argc, char **argv) {
@@ -1054,6 +1897,90 @@ int hw_hnpm_cf_cli(int argc, char **argv) {
 		return hw_hnpm_cf_pages_deploy(dir, project, domain, account, branch, dry_run);
 	}
 
-	/* Fall through to cli.mjs for remaining cf subcommands (deploy, dns, cutover, sync-creds). */
+	if (strcmp(op, "dns") == 0) {
+		const char *sub = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "list";
+		int start = (argc >= 3 && argv[2][0] != '-') ? 3 : 2;
+		const char *zone = NULL, *name = NULL, *type = NULL, *content = NULL;
+		int proxied = 1;
+		long ttl = 1;
+		for (int i = start; i < argc; i++) {
+			if (strcmp(argv[i], "--zone") == 0 && i + 1 < argc)
+				zone = argv[++i];
+			else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc)
+				name = argv[++i];
+			else if (strcmp(argv[i], "--type") == 0 && i + 1 < argc)
+				type = argv[++i];
+			else if (strcmp(argv[i], "--content") == 0 && i + 1 < argc)
+				content = argv[++i];
+			else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc)
+				ttl = strtol(argv[++i], NULL, 10);
+			else if (strcmp(argv[i], "--no-proxy") == 0)
+				proxied = 0;
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			}
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		if (strcmp(sub, "zones") == 0) return cf_dns_zones_cmd(&creds);
+		if (strcmp(sub, "tunnels") == 0) return cf_dns_tunnels_cmd(&creds);
+		if (strcmp(sub, "upsert") == 0) {
+			if (!name || !content) {
+				fprintf(
+				    stderr,
+				    "Usage: holywisp cf dns upsert --name HOST --content VAL [--type A] [--no-proxy] [--ttl 1] [--zone ID]\n");
+				return 1;
+			}
+			return cf_dns_upsert_cmd(&creds, zone, type ? type : "A", name, content, proxied, ttl);
+		}
+		if (strcmp(sub, "list") == 0) return cf_dns_list_cmd(&creds, zone, name, type);
+		fprintf(stderr, "Usage: holywisp cf dns <zones|list|tunnels|upsert> [options]\n");
+		return 1;
+	}
+
+	if (strcmp(op, "cutover") == 0) {
+		const char *hostname = NULL, *edge_ip = CF_DEFAULT_EDGE_IP;
+		int proxied = 1, dry_run = 0;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--edge-ip") == 0 && i + 1 < argc)
+				edge_ip = argv[++i];
+			else if (strcmp(argv[i], "--no-proxy") == 0)
+				proxied = 0;
+			else if (strcmp(argv[i], "--dry-run") == 0)
+				dry_run = 1;
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			} else if (argv[i][0] != '-' && !hostname) {
+				hostname = argv[i];
+			}
+		}
+		if (!hostname) {
+			fprintf(stderr, "Usage: holywisp cf cutover <hostname> [--edge-ip %s] [--no-proxy] [--dry-run]\n",
+			        CF_DEFAULT_EDGE_IP);
+			return 1;
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		return cf_cutover_cmd(&creds, hostname, edge_ip, proxied, dry_run);
+	}
+
+	if (strcmp(op, "sync-creds") == 0) {
+		const char *host = "edge";
+		int dry_run = 0;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
+				host = argv[++i];
+			else if (strcmp(argv[i], "--dry-run") == 0)
+				dry_run = 1;
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			}
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		return cf_sync_creds_cmd(&creds, host, dry_run);
+	}
+
+	/* Fall through to cli.mjs for remaining cf subcommand (deploy). */
 	return -1;
 }
