@@ -347,6 +347,9 @@ th {
 .md-html h3 { font-size: 14px; border-bottom: none; }
 .md-html p { margin: 0.65em 0; }
 .md-html ul, .md-html ol { margin: 0.6em 0; padding-left: 22px; }
+.md-html strong { font-weight: 700; }
+.md-html em { font-style: italic; }
+.md-html del { text-decoration: line-through; color: var(--muted); }
 .md-html blockquote {
   margin: 0.8em 0;
   padding: 6px 12px;

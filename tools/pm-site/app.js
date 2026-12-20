@@ -390,7 +390,26 @@
         "<base target=\"_blank\">" +
         "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}" +
         "#v-wrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}" +
-        "#v-wrap iframe,#v-wrap video{max-width:" + (maxW || 300) + "px;max-height:100%}</style></head>" +
+        "#v-wrap iframe,#v-wrap video{max-width:" + (maxW || 300) + "px;max-height:100%}</style>" +
+        "<script>(function(){" +
+        "window.__reviqRewardedGate=true;" +
+        "var add=EventTarget.prototype.addEventListener;" +
+        "EventTarget.prototype.addEventListener=function(t,fn,o){" +
+        "if(t===\"click\"&&this instanceof Element&&this.hasAttribute(\"data-google-rewarded\"))return;" +
+        "return add.call(this,t,fn,o);};" +
+        "var g=(window.googletag=window.googletag||{});g.cmd=g.cmd||[];" +
+        "g.cmd.push(function(){" +
+        "var gt=window.googletag,origDef=gt.defineOutOfPageSlot;" +
+        "if(typeof origDef===\"function\"){gt.defineOutOfPageSlot=function(u,f){" +
+        "var oop=gt.enums&&gt.enums.OutOfPageFormat;" +
+        "if(oop&&(f===oop.REWARDED||f===oop.INTERSTITIAL||f===oop.WEB_INTERSTITIAL))return null;" +
+        "return origDef.apply(this,arguments);};}" +
+        "var p=gt.pubads&&gt.pubads();if(!p)return;" +
+        "var on=p.addEventListener;" +
+        "var block=function(e){if(e&&typeof e.makeRewardedVisible===\"function\"){e.makeRewardedVisible=function(){return false;};}};" +
+        "p.addEventListener=function(t,fn){if(t===\"rewardedSlotReady\")return on.call(this,t,block);return on.apply(this,arguments);};" +
+        "on.call(p,\"rewardedSlotReady\",block);" +
+        "});})();<\/script></head>" +
         "<body><div id=\"v-wrap\"><div data-ad=\"" + slotName + "\"></div></div>" +
         "<script src=\"https://js.rev.iq/" + host + "\" async></script></body></html>"
       );

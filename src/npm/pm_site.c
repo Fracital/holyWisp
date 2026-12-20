@@ -820,78 +820,314 @@ static size_t md_emit_safe_html_tag(sb *out, const md_ctx *ctx, const char *s, s
 	return gt + 1;
 }
 
+static int md_is_ascii_punct(unsigned char c) {
+	return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
+}
+
+static int md_is_word_char(unsigned char c) {
+	return isalnum(c) || c == '_';
+}
+
+static size_t md_find_code_span_end(const char *s, size_t len, size_t start, size_t bt_len) {
+	size_t p = start;
+	while (p < len) {
+		if (s[p] == '`') {
+			size_t run = 0;
+			while (p + run < len && s[p + run] == '`') run++;
+			if (run == bt_len) return p;
+			p += run;
+		} else {
+			p++;
+		}
+	}
+	return len;
+}
+
+static size_t md_find_delim_end(const char *s, size_t len, size_t start, const char *delim, size_t dlen,
+                                int word_boundary) {
+	size_t p = start;
+	while (p + dlen <= len) {
+		if (s[p] == '\\' && p + 1 < len) {
+			p += 2;
+			continue;
+		}
+		if (s[p] == '`') {
+			size_t bt = 0;
+			while (p + bt < len && s[p + bt] == '`') bt++;
+			size_t end = md_find_code_span_end(s, len, p + bt, bt);
+			if (end < len) {
+				p = end + bt;
+				continue;
+			}
+			p += bt;
+			continue;
+		}
+		if (memcmp(s + p, delim, dlen) == 0) {
+			/* Reject empty or trailing-whitespace-before-close emphasis spans. */
+			if (p > start && !isspace((unsigned char)s[p - 1])) {
+				int after_ok = 1;
+				if (word_boundary && p + dlen < len && md_is_word_char((unsigned char)s[p + dlen])) {
+					after_ok = 0;
+				}
+				/* Avoid consuming part of a longer run of the same marker for single/double delim. */
+				if (dlen == 1 && p + 1 < len && s[p + 1] == delim[0]) after_ok = 0;
+				if (after_ok) return p;
+			}
+		}
+		p++;
+	}
+	return len;
+}
+
+static int md_parse_link_dest(const char *s, size_t len, size_t start, size_t *url_start, size_t *url_len,
+                              size_t *after_paren) {
+	size_t p = start;
+	while (p < len && (s[p] == ' ' || s[p] == '\t')) p++;
+	if (p >= len) return 0;
+	if (s[p] == '<') {
+		p++;
+		size_t us = p;
+		while (p < len && s[p] != '>' && s[p] != '\n') p++;
+		if (p >= len || s[p] != '>') return 0;
+		*url_start = us;
+		*url_len = p - us;
+		p++;
+	} else {
+		size_t us = p;
+		int depth = 0;
+		while (p < len && s[p] != '\n') {
+			if (s[p] == '\\' && p + 1 < len) {
+				p += 2;
+				continue;
+			}
+			if (s[p] == '(') {
+				depth++;
+			} else if (s[p] == ')') {
+				if (depth == 0) break;
+				depth--;
+			} else if (s[p] == ' ' || s[p] == '\t') {
+				break;
+			}
+			p++;
+		}
+		*url_start = us;
+		*url_len = p - us;
+	}
+	while (p < len && (s[p] == ' ' || s[p] == '\t')) p++;
+	/* Optional "title" or 'title' */
+	if (p < len && (s[p] == '"' || s[p] == '\'')) {
+		char q = s[p++];
+		while (p < len && s[p] != q && s[p] != '\n') {
+			if (s[p] == '\\' && p + 1 < len)
+				p += 2;
+			else
+				p++;
+		}
+		if (p >= len || s[p] != q) return 0;
+		p++;
+		while (p < len && (s[p] == ' ' || s[p] == '\t')) p++;
+	}
+	if (p >= len || s[p] != ')') return 0;
+	*after_paren = p + 1;
+	return 1;
+}
+
+static size_t md_find_link_label_end(const char *s, size_t len, size_t start) {
+	size_t p = start;
+	int depth = 1;
+	while (p < len) {
+		if (s[p] == '\\' && p + 1 < len) {
+			p += 2;
+			continue;
+		}
+		if (s[p] == '`') {
+			size_t bt = 0;
+			while (p + bt < len && s[p + bt] == '`') bt++;
+			size_t end = md_find_code_span_end(s, len, p + bt, bt);
+			if (end < len) {
+				p = end + bt;
+				continue;
+			}
+			p += bt;
+			continue;
+		}
+		if (s[p] == '[') {
+			depth++;
+		} else if (s[p] == ']') {
+			depth--;
+			if (depth == 0) return p;
+		}
+		p++;
+	}
+	return len;
+}
+
 static void md_inline(sb *out, const md_ctx *ctx, const char *s, size_t len) {
 	size_t i = 0;
 	while (i < len) {
+		/* Backslash escape for ASCII punctuation. */
+		if (s[i] == '\\' && i + 1 < len && md_is_ascii_punct((unsigned char)s[i + 1])) {
+			sb_esc_n(out, s + i + 1, 1);
+			i += 2;
+			continue;
+		}
+		/* Inline code spans (1 or more backticks, zero Markdown parsing inside). */
 		if (s[i] == '`') {
-			size_t e = i + 1;
-			while (e < len && s[e] != '`') e++;
+			size_t bt = 0;
+			while (i + bt < len && s[i + bt] == '`') bt++;
+			size_t e = md_find_code_span_end(s, len, i + bt, bt);
 			if (e < len) {
+				size_t cs = i + bt;
+				size_t ce = e;
+				if (ce - cs >= 2 && s[cs] == ' ' && s[ce - 1] == ' ') {
+					int all_space = 1;
+					for (size_t k = cs; k < ce; k++) {
+						if (s[k] != ' ') {
+							all_space = 0;
+							break;
+						}
+					}
+					if (!all_space) {
+						cs++;
+						ce--;
+					}
+				}
 				sb_puts(out, "<code>");
-				sb_esc_n(out, s + i + 1, e - (i + 1));
+				sb_esc_n(out, s + cs, ce - cs);
 				sb_puts(out, "</code>");
+				i = e + bt;
+				continue;
+			}
+			sb_esc_n(out, s + i, bt);
+			i += bt;
+			continue;
+		}
+		/* HTML comments <!-- ... --> */
+		if (i + 3 < len && memcmp(s + i, "<!--", 4) == 0) {
+			size_t p = i + 4;
+			while (p + 2 < len && memcmp(s + p, "-->", 3) != 0) p++;
+			if (p + 2 < len) {
+				i = p + 3;
+				continue;
+			}
+		}
+		/* Autolinks <https://...> or <http://...> */
+		if (s[i] == '<' && ((i + 8 < len && strncasecmp(s + i + 1, "https://", 8) == 0) ||
+		                    (i + 7 < len && strncasecmp(s + i + 1, "http://", 7) == 0))) {
+			size_t p = i + 1;
+			while (p < len && s[p] != '>' && !isspace((unsigned char)s[p])) p++;
+			if (p < len && s[p] == '>') {
+				size_t ulen = p - (i + 1);
+				sb_puts(out, "<a href=\"");
+				sb_esc_n(out, s + i + 1, ulen);
+				sb_puts(out, "\" rel=\"noopener\">");
+				sb_esc_n(out, s + i + 1, ulen);
+				sb_puts(out, "</a>");
+				i = p + 1;
+				continue;
+			}
+		}
+		/* Images ![alt](url "title") */
+		if (s[i] == '!' && i + 1 < len && s[i + 1] == '[') {
+			size_t mid = md_find_link_label_end(s, len, i + 2);
+			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
+				size_t us = 0, ulen = 0, after = 0;
+				if (md_parse_link_dest(s, len, mid + 2, &us, &ulen, &after) && ulen > 0 &&
+				    !md_url_dangerous(s + us, ulen)) {
+					char rew[PATH_MAX];
+					sb_puts(out, "<img src=\"");
+					if (md_rewrite_rel_asset(ctx, s + us, ulen, rew, sizeof(rew))) {
+						sb_esc(out, rew);
+					} else {
+						sb_esc_n(out, s + us, ulen);
+					}
+					sb_puts(out, "\" alt=\"");
+					sb_esc_n(out, s + i + 2, mid - (i + 2));
+					sb_puts(out, "\">");
+					i = after;
+					continue;
+				}
+			}
+		}
+		/* Links [text](url "title") with nested brackets (e.g. badge images). */
+		if (s[i] == '[') {
+			size_t mid = md_find_link_label_end(s, len, i + 1);
+			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
+				size_t us = 0, ulen = 0, after = 0;
+				if (md_parse_link_dest(s, len, mid + 2, &us, &ulen, &after) && ulen > 0 &&
+				    !md_url_dangerous(s + us, ulen)) {
+					sb_puts(out, "<a href=\"");
+					sb_esc_n(out, s + us, ulen);
+					sb_puts(out, "\" rel=\"noopener\">");
+					md_inline(out, ctx, s + i + 1, mid - (i + 1));
+					sb_puts(out, "</a>");
+					i = after;
+					continue;
+				}
+			}
+		}
+		/* Bold + Italic ***text*** or ___text___ */
+		if (i + 2 < len && ((s[i] == '*' && s[i + 1] == '*' && s[i + 2] == '*') ||
+		                    (s[i] == '_' && s[i + 1] == '_' && s[i + 2] == '_' &&
+		                     (i == 0 || !md_is_word_char((unsigned char)s[i - 1]))))) {
+			const char *dm = (s[i] == '*') ? "***" : "___";
+			int wb = (s[i] == '_');
+			if (i + 3 < len && !isspace((unsigned char)s[i + 3])) {
+				size_t e = md_find_delim_end(s, len, i + 3, dm, 3, wb);
+				if (e < len) {
+					sb_puts(out, "<strong><em>");
+					md_inline(out, ctx, s + i + 3, e - (i + 3));
+					sb_puts(out, "</em></strong>");
+					i = e + 3;
+					continue;
+				}
+			}
+		}
+		/* Bold **text** or __text__ (word-boundary guarded for __). */
+		if (i + 1 < len &&
+		    ((s[i] == '*' && s[i + 1] == '*') ||
+		     (s[i] == '_' && s[i + 1] == '_' && (i == 0 || !md_is_word_char((unsigned char)s[i - 1]))))) {
+			const char *dm = (s[i] == '*') ? "**" : "__";
+			int wb = (s[i] == '_');
+			if (i + 2 < len && !isspace((unsigned char)s[i + 2])) {
+				size_t e = md_find_delim_end(s, len, i + 2, dm, 2, wb);
+				if (e < len) {
+					sb_puts(out, "<strong>");
+					md_inline(out, ctx, s + i + 2, e - (i + 2));
+					sb_puts(out, "</strong>");
+					i = e + 2;
+					continue;
+				}
+			}
+		}
+		/* Strikethrough ~~text~~ */
+		if (i + 1 < len && s[i] == '~' && s[i + 1] == '~') {
+			if (i + 2 < len && !isspace((unsigned char)s[i + 2])) {
+				size_t e = md_find_delim_end(s, len, i + 2, "~~", 2, 0);
+				if (e < len) {
+					sb_puts(out, "<del>");
+					md_inline(out, ctx, s + i + 2, e - (i + 2));
+					sb_puts(out, "</del>");
+					i = e + 2;
+					continue;
+				}
+			}
+		}
+		/* Italic *text* or _text_ (word-boundary guarded for _ so foo_bar_baz is untouched). */
+		if ((s[i] == '*' || (s[i] == '_' && (i == 0 || !md_is_word_char((unsigned char)s[i - 1])))) && i + 1 < len &&
+		    s[i + 1] != s[i] && !isspace((unsigned char)s[i + 1])) {
+			const char *dm = (s[i] == '*') ? "*" : "_";
+			int wb = (s[i] == '_');
+			size_t e = md_find_delim_end(s, len, i + 1, dm, 1, wb);
+			if (e < len) {
+				sb_puts(out, "<em>");
+				md_inline(out, ctx, s + i + 1, e - (i + 1));
+				sb_puts(out, "</em>");
 				i = e + 1;
 				continue;
 			}
 		}
-		if (i + 1 < len && s[i] == '*' && s[i + 1] == '*') {
-			size_t e = i + 2;
-			while (e + 1 < len && !(s[e] == '*' && s[e + 1] == '*')) e++;
-			if (e + 1 < len) {
-				sb_puts(out, "<strong>");
-				md_inline(out, ctx, s + i + 2, e - (i + 2));
-				sb_puts(out, "</strong>");
-				i = e + 2;
-				continue;
-			}
-		}
-		if (s[i] == '!' && i + 1 < len && s[i + 1] == '[') {
-			size_t mid = i + 2;
-			while (mid < len && s[mid] != ']' && s[mid] != '\n') mid++;
-			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
-				size_t endp = mid + 2;
-				while (endp < len && s[endp] != ')' && s[endp] != '\n') endp++;
-				if (endp < len && s[endp] == ')') {
-					const char *u = s + mid + 2;
-					size_t ulen = endp - (mid + 2);
-					if (ulen > 0 && !md_url_dangerous(u, ulen)) {
-						char rew[PATH_MAX];
-						sb_puts(out, "<img src=\"");
-						if (md_rewrite_rel_asset(ctx, u, ulen, rew, sizeof(rew))) {
-							sb_esc(out, rew);
-						} else {
-							sb_esc_n(out, u, ulen);
-						}
-						sb_puts(out, "\" alt=\"");
-						sb_esc_n(out, s + i + 2, mid - (i + 2));
-						sb_puts(out, "\">");
-						i = endp + 1;
-						continue;
-					}
-				}
-			}
-		}
-		if (s[i] == '[') {
-			size_t mid = i + 1;
-			while (mid < len && s[mid] != ']' && s[mid] != '\n') mid++;
-			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
-				size_t endp = mid + 2;
-				while (endp < len && s[endp] != ')' && s[endp] != '\n') endp++;
-				if (endp < len && s[endp] == ')') {
-					size_t ulen = endp - (mid + 2);
-					int safe = (ulen > 0 && !md_url_dangerous(s + mid + 2, ulen));
-					if (safe) {
-						sb_puts(out, "<a href=\"");
-						sb_esc_n(out, s + mid + 2, ulen);
-						sb_puts(out, "\" rel=\"noopener\">");
-						md_inline(out, ctx, s + i + 1, mid - (i + 1));
-						sb_puts(out, "</a>");
-						i = endp + 1;
-						continue;
-					}
-				}
-			}
-		}
+		/* Allowlisted inline HTML tags. */
 		if (s[i] == '<') {
 			size_t adv = md_emit_safe_html_tag(out, ctx, s + i, len - i);
 			if (adv > 0) {
@@ -936,12 +1172,26 @@ static void md_emit_table_row(sb *out, const md_ctx *ctx, const char *line, size
 	while (s < e && (line[s] == ' ' || line[s] == '\t')) s++;
 	while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t')) e--;
 	if (s < e && line[s] == '|') s++;
-	if (e > s && line[e - 1] == '|') e--;
+	if (e > s && line[e - 1] == '|' && (e - 1 == s || line[e - 2] != '\\')) e--;
 	sb_puts(out, "<tr>");
 	size_t p = s;
 	while (p <= e) {
 		size_t bar = p;
-		while (bar < e && line[bar] != '|') bar++;
+		while (bar < e) {
+			if (line[bar] == '\\' && bar + 1 < e) {
+				bar += 2;
+				continue;
+			}
+			if (line[bar] == '`') {
+				size_t bt = 0;
+				while (bar + bt < e && line[bar + bt] == '`') bt++;
+				size_t cend = md_find_code_span_end(line, e, bar + bt, bt);
+				bar = (cend < e) ? cend + bt : bar + bt;
+				continue;
+			}
+			if (line[bar] == '|') break;
+			bar++;
+		}
 		size_t cs = p, ce = bar;
 		while (cs < ce && (line[cs] == ' ' || line[cs] == '\t')) cs++;
 		while (ce > cs && (line[ce - 1] == ' ' || line[ce - 1] == '\t')) ce--;
@@ -970,12 +1220,68 @@ static int md_line_starts_html_block(const char *line, size_t llen) {
 	return (nlen > 0 && md_is_block_tag(line + ns, nlen));
 }
 
+static int md_is_hr_line(const char *line, size_t llen) {
+	size_t p = 0;
+	while (p < llen && line[p] == ' ' && p < 3) p++;
+	if (p >= llen || (line[p] != '-' && line[p] != '*' && line[p] != '_')) return 0;
+	char ch = line[p];
+	size_t count = 0;
+	for (; p < llen; p++) {
+		if (line[p] == ch)
+			count++;
+		else if (line[p] != ' ' && line[p] != '\t')
+			return 0;
+	}
+	return count >= 3;
+}
+
+static int md_parse_fence(const char *line, size_t llen, char *fch, size_t *flen, size_t *findent, const char **info,
+                          size_t *info_len) {
+	size_t ind = 0;
+	while (ind < llen && ind < 3 && line[ind] == ' ') ind++;
+	if (ind >= llen || (line[ind] != '`' && line[ind] != '~')) return 0;
+	char ch = line[ind];
+	size_t run = 0;
+	while (ind + run < llen && line[ind + run] == ch) run++;
+	if (run < 3) return 0;
+	if (fch) *fch = ch;
+	if (flen) *flen = run;
+	if (findent) *findent = ind;
+	if (info && info_len) {
+		*info = line + ind + run;
+		*info_len = llen - (ind + run);
+	}
+	return 1;
+}
+
+static void md_flush_para(sb *out, const md_ctx *ctx, sb *p_buf) {
+	if (p_buf->len == 0) return;
+	sb_puts(out, "<p>");
+	md_inline(out, ctx, p_buf->data, p_buf->len);
+	sb_puts(out, "</p>\n");
+	sb_free(p_buf);
+	sb_init(p_buf);
+}
+
+static void md_flush_quote(sb *out, const md_ctx *ctx, sb *q_buf) {
+	if (q_buf->len == 0) return;
+	sb_puts(out, "<blockquote><p>");
+	md_inline(out, ctx, q_buf->data, q_buf->len);
+	sb_puts(out, "</p></blockquote>\n");
+	sb_free(q_buf);
+	sb_init(q_buf);
+}
+
 static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md_len) {
 	sb_puts(out, "<div class=\"md-html\">\n");
-	int in_code = 0, in_ul = 0, in_p = 0, in_table = 0;
+	int in_code = 0, in_comment = 0, in_ul = 0, in_ol = 0, in_table = 0;
+	char fence_char = 0;
+	size_t fence_len = 0, fence_indent = 0;
 	char code_lang[64] = "";
-	sb code_buf;
+	sb code_buf, p_buf, q_buf;
 	sb_init(&code_buf);
+	sb_init(&p_buf);
+	sb_init(&q_buf);
 
 	size_t pos = 0;
 	while (pos < md_len) {
@@ -986,50 +1292,133 @@ static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md
 		const char *line = md + pos;
 		pos = (eol < md_len) ? eol + 1 : md_len;
 
+		/* Strict fenced code block body: never parse Markdown inside. */
 		if (in_code) {
-			if (llen >= 3 && strncmp(line, "```", 3) == 0) {
+			char cch = 0;
+			size_t clen = 0, cind = 0;
+			const char *cinfo = NULL;
+			size_t cinfol = 0;
+			int is_close = 0;
+			if (md_parse_fence(line, llen, &cch, &clen, &cind, &cinfo, &cinfol) && cch == fence_char &&
+			    clen >= fence_len) {
+				is_close = 1;
+				for (size_t k = 0; k < cinfol; k++) {
+					if (cinfo[k] != ' ' && cinfo[k] != '\t') {
+						is_close = 0;
+						break;
+					}
+				}
+			}
+			if (is_close) {
 				append_code_block(out, code_lang, code_buf.data ? code_buf.data : "", code_buf.len);
 				sb_free(&code_buf);
 				sb_init(&code_buf);
 				in_code = 0;
+				fence_char = 0;
+				fence_len = 0;
+				fence_indent = 0;
 				code_lang[0] = '\0';
 			} else {
-				sb_append_n(&code_buf, line, llen);
+				size_t strip = 0;
+				while (strip < fence_indent && strip < llen && line[strip] == ' ') strip++;
+				sb_append_n(&code_buf, line + strip, llen - strip);
 				sb_putc(&code_buf, '\n');
 			}
 			continue;
 		}
 
-		if (llen >= 3 && strncmp(line, "```", 3) == 0) {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
+		/* Multi-line HTML comment skip outside code blocks. */
+		if (in_comment) {
+			const char *endc = NULL;
+			for (size_t k = 0; k + 2 < llen; k++) {
+				if (memcmp(line + k, "-->", 3) == 0) {
+					endc = line + k + 3;
+					break;
+				}
 			}
+			if (endc) {
+				in_comment = 0;
+				size_t rem = (size_t)((line + llen) - endc);
+				while (rem > 0 && (*endc == ' ' || *endc == '\t')) {
+					endc++;
+					rem--;
+				}
+				if (rem == 0) continue;
+				line = endc;
+				llen = rem;
+			} else {
+				continue;
+			}
+		}
+
+		/* Opening fenced code block (``` or ~~~). */
+		char fch = 0;
+		size_t flen = 0, findent = 0, finfol = 0;
+		const char *finfo = NULL;
+		if (md_parse_fence(line, llen, &fch, &flen, &findent, &finfo, &finfol)) {
+			md_flush_para(out, ctx, &p_buf);
+			md_flush_quote(out, ctx, &q_buf);
 			if (in_ul) {
 				sb_puts(out, "</ul>\n");
 				in_ul = 0;
 			}
-			size_t n = llen - 3;
-			if (n >= sizeof(code_lang)) n = sizeof(code_lang) - 1;
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
+			}
+			if (in_table) {
+				sb_puts(out, "</tbody></table>\n");
+				in_table = 0;
+			}
 			size_t k = 0;
-			while (k < n && line[3 + k] == ' ') k++;
+			while (k < finfol && (finfo[k] == ' ' || finfo[k] == '\t')) k++;
 			size_t j = 0;
-			while (k < n && !isspace((unsigned char)line[3 + k]) && j + 1 < sizeof(code_lang)) {
-				code_lang[j++] = line[3 + k++];
+			while (k < finfol && !isspace((unsigned char)finfo[k]) && j + 1 < sizeof(code_lang)) {
+				code_lang[j++] = finfo[k++];
 			}
 			code_lang[j] = '\0';
+			fence_char = fch;
+			fence_len = flen;
+			fence_indent = findent;
 			in_code = 1;
 			continue;
 		}
 
-		if (llen == 0) {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
+		/* Single-line or opening HTML comment at start of line. */
+		size_t lead_sp = 0;
+		while (lead_sp < llen && (line[lead_sp] == ' ' || line[lead_sp] == '\t')) lead_sp++;
+		if (lead_sp + 4 <= llen && memcmp(line + lead_sp, "<!--", 4) == 0) {
+			md_flush_para(out, ctx, &p_buf);
+			md_flush_quote(out, ctx, &q_buf);
+			int closed = 0;
+			for (size_t k = lead_sp + 4; k + 2 < llen; k++) {
+				if (memcmp(line + k, "-->", 3) == 0) {
+					closed = 1;
+					break;
+				}
 			}
+			if (!closed) in_comment = 1;
+			continue;
+		}
+
+		/* Blank line closes open blocks. */
+		int is_blank = 1;
+		for (size_t k = 0; k < llen; k++) {
+			if (line[k] != ' ' && line[k] != '\t') {
+				is_blank = 0;
+				break;
+			}
+		}
+		if (is_blank) {
+			md_flush_para(out, ctx, &p_buf);
+			md_flush_quote(out, ctx, &q_buf);
 			if (in_ul) {
 				sb_puts(out, "</ul>\n");
 				in_ul = 0;
+			}
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
 			}
 			if (in_table) {
 				sb_puts(out, "</tbody></table>\n");
@@ -1038,7 +1427,7 @@ static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md
 			continue;
 		}
 
-		/* GFM pipe table: header row + separator row, followed by body rows. */
+		/* GFM pipe table. */
 		if (in_table) {
 			if (memchr(line, '|', llen) != NULL) {
 				md_emit_table_row(out, ctx, line, llen, "td");
@@ -1052,13 +1441,15 @@ static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md
 			size_t nlen = neol - pos;
 			if (nlen > 0 && md[pos + nlen - 1] == '\r') nlen--;
 			if (md_is_table_sep(md + pos, nlen)) {
-				if (in_p) {
-					sb_puts(out, "</p>\n");
-					in_p = 0;
-				}
+				md_flush_para(out, ctx, &p_buf);
+				md_flush_quote(out, ctx, &q_buf);
 				if (in_ul) {
 					sb_puts(out, "</ul>\n");
 					in_ul = 0;
+				}
+				if (in_ol) {
+					sb_puts(out, "</ol>\n");
+					in_ol = 0;
 				}
 				sb_puts(out, "<table><thead>\n");
 				md_emit_table_row(out, ctx, line, llen, "th");
@@ -1069,103 +1460,161 @@ static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md
 			}
 		}
 
+		/* Allowlisted HTML block lines. */
 		if (md_line_starts_html_block(line, llen)) {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
-			}
+			md_flush_para(out, ctx, &p_buf);
+			md_flush_quote(out, ctx, &q_buf);
 			if (in_ul) {
 				sb_puts(out, "</ul>\n");
 				in_ul = 0;
 			}
-			size_t s0 = 0;
-			while (s0 < llen && (line[s0] == ' ' || line[s0] == '\t')) s0++;
-			md_inline(out, ctx, line + s0, llen - s0);
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
+			}
+			md_inline(out, ctx, line + lead_sp, llen - lead_sp);
 			sb_putc(out, '\n');
 			continue;
 		}
 
-		if (llen >= 3 && (strncmp(line, "---", 3) == 0 || strncmp(line, "***", 3) == 0)) {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
-			}
+		/* Horizontal rule (strict ---, ***, ___). */
+		if (md_is_hr_line(line, llen)) {
+			md_flush_para(out, ctx, &p_buf);
+			md_flush_quote(out, ctx, &q_buf);
 			if (in_ul) {
 				sb_puts(out, "</ul>\n");
 				in_ul = 0;
+			}
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
 			}
 			sb_puts(out, "<hr>\n");
 			continue;
 		}
 
-		if (line[0] == '#') {
+		/* Headings h1..h6 with optional trailing closing hashes. */
+		if (lead_sp < llen && line[lead_sp] == '#') {
 			size_t lvl = 0;
-			while (lvl < llen && lvl < 4 && line[lvl] == '#') lvl++;
-			if (lvl > 0 && lvl < llen && line[lvl] == ' ') {
-				if (in_p) {
-					sb_puts(out, "</p>\n");
-					in_p = 0;
-				}
+			while (lead_sp + lvl < llen && lvl < 6 && line[lead_sp + lvl] == '#') lvl++;
+			if (lvl > 0 && lead_sp + lvl < llen && line[lead_sp + lvl] == ' ') {
+				md_flush_para(out, ctx, &p_buf);
+				md_flush_quote(out, ctx, &q_buf);
 				if (in_ul) {
 					sb_puts(out, "</ul>\n");
 					in_ul = 0;
 				}
+				if (in_ol) {
+					sb_puts(out, "</ol>\n");
+					in_ol = 0;
+				}
+				size_t hs = lead_sp + lvl + 1;
+				while (hs < llen && line[hs] == ' ') hs++;
+				size_t he = llen;
+				while (he > hs && (line[he - 1] == ' ' || line[he - 1] == '\t')) he--;
+				size_t ht = he;
+				while (ht > hs && line[ht - 1] == '#') ht--;
+				if (ht < he && (ht == hs || line[ht - 1] == ' ' || line[ht - 1] == '\t')) {
+					he = ht;
+					while (he > hs && (line[he - 1] == ' ' || line[he - 1] == '\t')) he--;
+				}
 				char tag[8];
 				snprintf(tag, sizeof(tag), "<h%zu>", lvl);
 				sb_puts(out, tag);
-				md_inline(out, ctx, line + lvl + 1, llen - (lvl + 1));
+				md_inline(out, ctx, line + hs, he - hs);
 				snprintf(tag, sizeof(tag), "</h%zu>\n", lvl);
 				sb_puts(out, tag);
 				continue;
 			}
 		}
 
-		if (llen >= 2 && (line[0] == '-' || line[0] == '*') && line[1] == ' ') {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
+		/* Grouped blockquote (> ...). */
+		if (lead_sp < llen && line[lead_sp] == '>') {
+			md_flush_para(out, ctx, &p_buf);
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
+			}
+			size_t qs = lead_sp + 1;
+			if (qs < llen && line[qs] == ' ') qs++;
+			if (q_buf.len > 0) sb_putc(&q_buf, ' ');
+			sb_append_n(&q_buf, line + qs, llen - qs);
+			continue;
+		}
+		md_flush_quote(out, ctx, &q_buf);
+
+		/* Unordered & task list (- , * , + , optionally - [ ] / - [x]). */
+		if (lead_sp <= 4 && lead_sp + 2 <= llen &&
+		    (line[lead_sp] == '-' || line[lead_sp] == '*' || line[lead_sp] == '+') && line[lead_sp + 1] == ' ') {
+			md_flush_para(out, ctx, &p_buf);
+			if (in_ol) {
+				sb_puts(out, "</ol>\n");
+				in_ol = 0;
 			}
 			if (!in_ul) {
 				sb_puts(out, "<ul>\n");
 				in_ul = 1;
 			}
-			sb_puts(out, "<li>");
-			md_inline(out, ctx, line + 2, llen - 2);
+			size_t ls = lead_sp + 2;
+			if (ls + 4 <= llen && line[ls] == '[' &&
+			    (line[ls + 1] == ' ' || line[ls + 1] == 'x' || line[ls + 1] == 'X') && line[ls + 2] == ']' &&
+			    line[ls + 3] == ' ') {
+				int checked = (line[ls + 1] == 'x' || line[ls + 1] == 'X');
+				sb_puts(out, checked ? "<li><input type=\"checkbox\" disabled checked> "
+				                     : "<li><input type=\"checkbox\" disabled> ");
+				ls += 4;
+			} else {
+				sb_puts(out, "<li>");
+			}
+			md_inline(out, ctx, line + ls, llen - ls);
 			sb_puts(out, "</li>\n");
 			continue;
 		}
 
-		if (llen >= 2 && line[0] == '>' && line[1] == ' ') {
-			if (in_p) {
-				sb_puts(out, "</p>\n");
-				in_p = 0;
+		/* Ordered list (1. , 2) ). */
+		if (lead_sp <= 4 && lead_sp < llen && isdigit((unsigned char)line[lead_sp])) {
+			size_t dp = lead_sp;
+			while (dp < llen && dp - lead_sp < 9 && isdigit((unsigned char)line[dp])) dp++;
+			if (dp > lead_sp && dp + 1 < llen && (line[dp] == '.' || line[dp] == ')') && line[dp + 1] == ' ') {
+				md_flush_para(out, ctx, &p_buf);
+				if (in_ul) {
+					sb_puts(out, "</ul>\n");
+					in_ul = 0;
+				}
+				if (!in_ol) {
+					sb_puts(out, "<ol>\n");
+					in_ol = 1;
+				}
+				sb_puts(out, "<li>");
+				md_inline(out, ctx, line + dp + 2, llen - (dp + 2));
+				sb_puts(out, "</li>\n");
+				continue;
 			}
-			if (in_ul) {
-				sb_puts(out, "</ul>\n");
-				in_ul = 0;
-			}
-			sb_puts(out, "<blockquote>");
-			md_inline(out, ctx, line + 2, llen - 2);
-			sb_puts(out, "</blockquote>\n");
-			continue;
 		}
 
 		if (in_ul) {
 			sb_puts(out, "</ul>\n");
 			in_ul = 0;
 		}
-		if (!in_p) {
-			sb_puts(out, "<p>");
-			in_p = 1;
-		} else {
-			sb_putc(out, ' ');
+		if (in_ol) {
+			sb_puts(out, "</ol>\n");
+			in_ol = 0;
 		}
-		md_inline(out, ctx, line, llen);
+		if (p_buf.len > 0) sb_putc(&p_buf, ' ');
+		sb_append_n(&p_buf, line, llen);
 	}
 	if (in_code) append_code_block(out, code_lang, code_buf.data ? code_buf.data : "", code_buf.len);
+	md_flush_para(out, ctx, &p_buf);
+	md_flush_quote(out, ctx, &q_buf);
 	sb_free(&code_buf);
-	if (in_p) sb_puts(out, "</p>\n");
+	sb_free(&p_buf);
+	sb_free(&q_buf);
 	if (in_ul) sb_puts(out, "</ul>\n");
+	if (in_ol) sb_puts(out, "</ol>\n");
 	if (in_table) sb_puts(out, "</tbody></table>\n");
 	sb_puts(out, "</div>\n");
 }
