@@ -355,6 +355,9 @@ th {
   color: var(--muted);
 }
 .md-html hr { border: none; border-top: 1px solid var(--border); margin: 1.2em 0; }
+.md-html img { max-width: 100%; height: auto; vertical-align: middle; }
+.md-html picture img { display: block; margin: 12px auto; }
+.md-html table { margin: 12px 0; }
 
 .commit-hash {
   font-size: 12px;

@@ -116,9 +116,6 @@ static const pm_pkg_meta PM_META[] = {
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
      "https://www.npmjs.com/package/krunknative", "Native C/WASM Krunker engine, SDK, and edge bridge",
      "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL, NULL},
-    {"@fracital/systemya", "/home/dev/src/SystemYA", "https://github.com/Fracital/SystemYA",
-     "https://www.npmjs.com/package/@fracital/systemya", "SystemYA web frontend built with Astro and TypeScript",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", NULL, NULL, NULL},
     {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@holyunblocker/sdk", "Holy Unblocker games catalog SDK",
      "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL, NULL},
@@ -495,10 +492,6 @@ static void pkg_accent_rgb(const char *name, uint8_t *r, uint8_t *g, uint8_t *b)
 		*r = 245;
 		*g = 158;
 		*b = 11;
-	} else if (strcmp(name, "@fracital/systemya") == 0) {
-		*r = 37;
-		*g = 99;
-		*b = 235;
 	} else if (strcmp(name, "@holyunblocker/sdk") == 0) {
 		*r = 16;
 		*g = 185;
@@ -662,8 +655,172 @@ static int find_and_copy_repo_poster(const char *repo_dir, const char *dst_path)
 	return -1;
 }
 
-/* ---- Native C11 Markdown -> HTML renderer ---- */
-static void md_inline(sb *out, const char *s, size_t len) {
+/* ---- Native C11 Markdown -> HTML renderer (with allowlisted HTML + relative asset rewriting) ---- */
+typedef struct {
+	const char *repo_dir;
+	const char *out_dir;
+	const char *slug;
+} md_ctx;
+
+static int md_is_allowed_tag(const char *name, size_t nlen) {
+	static const char *const tags[] = {
+	    "div",   "span", "p",  "br", "hr",      "a",       "img",  "picture", "source", "table",     "thead", "tbody",
+	    "tfoot", "tr",   "th", "td", "details", "summary", "code", "pre",     "strong", "b",         "em",    "i",
+	    "sub",   "sup",  "ul", "ol", "li",      "h1",      "h2",   "h3",      "h4",     "blockquote"};
+	for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+		if (strlen(tags[i]) == nlen && strncasecmp(name, tags[i], nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int md_is_block_tag(const char *name, size_t nlen) {
+	static const char *const tags[] = {"div", "table",   "thead",  "tbody",   "tfoot",   "tr", "th",
+	                                   "td",  "picture", "source", "details", "summary", "p",  "ul",
+	                                   "ol",  "li",      "hr",     "br",      "img",     "a"};
+	for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+		if (strlen(tags[i]) == nlen && strncasecmp(name, tags[i], nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int md_is_allowed_attr(const char *name, size_t nlen) {
+	static const char *const attrs[] = {"href",  "src",    "srcset",  "alt",     "title", "width", "height",
+	                                    "align", "valign", "colspan", "rowspan", "media", "open"};
+	for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+		if (strlen(attrs[i]) == nlen && strncasecmp(name, attrs[i], nlen) == 0) return 1;
+	}
+	return 0;
+}
+
+static int md_url_dangerous(const char *u, size_t ulen) {
+	while (ulen > 0 && isspace((unsigned char)*u)) {
+		u++;
+		ulen--;
+	}
+	if (ulen >= 11 && strncasecmp(u, "javascript:", 11) == 0) return 1;
+	if (ulen >= 5 && strncasecmp(u, "data:", 5) == 0) return 1;
+	if (ulen >= 9 && strncasecmp(u, "vbscript:", 9) == 0) return 1;
+	return 0;
+}
+
+static int md_rewrite_rel_asset(const md_ctx *ctx, const char *rel, size_t rlen, char *out, size_t cap) {
+	if (!ctx || !ctx->repo_dir || !ctx->out_dir || !ctx->slug || rlen == 0 || rlen >= 512) return 0;
+	char clean[512];
+	size_t s = 0;
+	while (s + 1 < rlen && rel[s] == '.' && rel[s + 1] == '/') s += 2;
+	size_t n = rlen - s;
+	if (n == 0 || n >= sizeof(clean)) return 0;
+	memcpy(clean, rel + s, n);
+	clean[n] = '\0';
+	/* Strip query/fragment when reading from disk. */
+	char *q = strpbrk(clean, "?#");
+	if (q) *q = '\0';
+	if (!clean[0] || clean[0] == '/' || strstr(clean, "://") != NULL || strstr(clean, "..") != NULL) return 0;
+
+	char src[PATH_MAX], dst[PATH_MAX];
+	if (snprintf(src, sizeof(src), "%s/%s", ctx->repo_dir, clean) >= (int)sizeof(src)) return 0;
+	if (snprintf(dst, sizeof(dst), "%s/assets/%s/repo/%s", ctx->out_dir, ctx->slug, clean) >= (int)sizeof(dst)) {
+		return 0;
+	}
+	struct stat st_dst;
+	if (stat(dst, &st_dst) != 0) {
+		size_t flen = 0;
+		uint8_t *fb = read_file_bytes(src, 8u * 1024u * 1024u, &flen);
+		if (!fb) return 0;
+		int wrc = write_file_bytes(dst, fb, flen);
+		free(fb);
+		if (wrc != 0) return 0;
+	}
+	if (snprintf(out, cap, "/assets/%s/repo/%s", ctx->slug, clean) >= (int)cap) return 0;
+	return 1;
+}
+
+static size_t md_emit_safe_html_tag(sb *out, const md_ctx *ctx, const char *s, size_t len) {
+	if (len < 3 || s[0] != '<') return 0;
+	size_t gt = 1;
+	int in_q = 0;
+	while (gt < len) {
+		if (in_q) {
+			if (s[gt] == in_q) in_q = 0;
+		} else if (s[gt] == '"' || s[gt] == '\'') {
+			in_q = s[gt];
+		} else if (s[gt] == '>') {
+			break;
+		}
+		gt++;
+	}
+	if (gt >= len || gt > 1024) return 0;
+
+	size_t p = 1;
+	int is_close = 0;
+	if (s[p] == '/') {
+		is_close = 1;
+		p++;
+	}
+	size_t ns = p;
+	while (p < gt && isalnum((unsigned char)s[p])) p++;
+	size_t nlen = p - ns;
+	if (nlen == 0 || !md_is_allowed_tag(s + ns, nlen)) return 0;
+
+	if (is_close) {
+		sb_puts(out, "</");
+		for (size_t k = 0; k < nlen; k++) sb_putc(out, (char)tolower((unsigned char)s[ns + k]));
+		sb_putc(out, '>');
+		return gt + 1;
+	}
+
+	sb_putc(out, '<');
+	for (size_t k = 0; k < nlen; k++) sb_putc(out, (char)tolower((unsigned char)s[ns + k]));
+
+	while (p < gt) {
+		while (p < gt && isspace((unsigned char)s[p])) p++;
+		if (p >= gt || s[p] == '/') break;
+		size_t as = p;
+		while (p < gt && (isalnum((unsigned char)s[p]) || s[p] == '-' || s[p] == '_')) p++;
+		size_t alen = p - as;
+		if (alen == 0) break;
+		while (p < gt && isspace((unsigned char)s[p])) p++;
+		const char *vs = NULL;
+		size_t vlen = 0;
+		if (p < gt && s[p] == '=') {
+			p++;
+			while (p < gt && isspace((unsigned char)s[p])) p++;
+			if (p < gt && (s[p] == '"' || s[p] == '\'')) {
+				char q = s[p++];
+				vs = s + p;
+				while (p < gt && s[p] != q) p++;
+				vlen = (size_t)((s + p) - vs);
+				if (p < gt && s[p] == q) p++;
+			} else {
+				vs = s + p;
+				while (p < gt && !isspace((unsigned char)s[p]) && s[p] != '/') p++;
+				vlen = (size_t)((s + p) - vs);
+			}
+		}
+		if (!md_is_allowed_attr(s + as, alen)) continue;
+		int is_href = (alen == 4 && strncasecmp(s + as, "href", 4) == 0);
+		int is_src = (alen == 3 && strncasecmp(s + as, "src", 3) == 0);
+		int is_srcset = (alen == 6 && strncasecmp(s + as, "srcset", 6) == 0);
+		if (vs && (is_href || is_src || is_srcset) && md_url_dangerous(vs, vlen)) continue;
+
+		sb_putc(out, ' ');
+		for (size_t k = 0; k < alen; k++) sb_putc(out, (char)tolower((unsigned char)s[as + k]));
+		if (vs) {
+			sb_puts(out, "=\"");
+			char rew[PATH_MAX];
+			if ((is_src || is_srcset) && md_rewrite_rel_asset(ctx, vs, vlen, rew, sizeof(rew))) {
+				sb_esc(out, rew);
+			} else {
+				sb_esc_n(out, vs, vlen);
+			}
+			sb_putc(out, '"');
+		}
+	}
+	sb_putc(out, '>');
+	return gt + 1;
+}
+
+static void md_inline(sb *out, const md_ctx *ctx, const char *s, size_t len) {
 	size_t i = 0;
 	while (i < len) {
 		if (s[i] == '`') {
@@ -682,10 +839,36 @@ static void md_inline(sb *out, const char *s, size_t len) {
 			while (e + 1 < len && !(s[e] == '*' && s[e + 1] == '*')) e++;
 			if (e + 1 < len) {
 				sb_puts(out, "<strong>");
-				sb_esc_n(out, s + i + 2, e - (i + 2));
+				md_inline(out, ctx, s + i + 2, e - (i + 2));
 				sb_puts(out, "</strong>");
 				i = e + 2;
 				continue;
+			}
+		}
+		if (s[i] == '!' && i + 1 < len && s[i + 1] == '[') {
+			size_t mid = i + 2;
+			while (mid < len && s[mid] != ']' && s[mid] != '\n') mid++;
+			if (mid + 1 < len && s[mid] == ']' && s[mid + 1] == '(') {
+				size_t endp = mid + 2;
+				while (endp < len && s[endp] != ')' && s[endp] != '\n') endp++;
+				if (endp < len && s[endp] == ')') {
+					const char *u = s + mid + 2;
+					size_t ulen = endp - (mid + 2);
+					if (ulen > 0 && !md_url_dangerous(u, ulen)) {
+						char rew[PATH_MAX];
+						sb_puts(out, "<img src=\"");
+						if (md_rewrite_rel_asset(ctx, u, ulen, rew, sizeof(rew))) {
+							sb_esc(out, rew);
+						} else {
+							sb_esc_n(out, u, ulen);
+						}
+						sb_puts(out, "\" alt=\"");
+						sb_esc_n(out, s + i + 2, mid - (i + 2));
+						sb_puts(out, "\">");
+						i = endp + 1;
+						continue;
+					}
+				}
 			}
 		}
 		if (s[i] == '[') {
@@ -696,19 +879,24 @@ static void md_inline(sb *out, const char *s, size_t len) {
 				while (endp < len && s[endp] != ')' && s[endp] != '\n') endp++;
 				if (endp < len && s[endp] == ')') {
 					size_t ulen = endp - (mid + 2);
-					int safe = (ulen > 0 &&
-					            (strncmp(s + mid + 2, "https://", 8) == 0 || strncmp(s + mid + 2, "http://", 7) == 0 ||
-					             s[mid + 2] == '/' || s[mid + 2] == '#'));
+					int safe = (ulen > 0 && !md_url_dangerous(s + mid + 2, ulen));
 					if (safe) {
 						sb_puts(out, "<a href=\"");
 						sb_esc_n(out, s + mid + 2, ulen);
 						sb_puts(out, "\" rel=\"noopener\">");
-						sb_esc_n(out, s + i + 1, mid - (i + 1));
+						md_inline(out, ctx, s + i + 1, mid - (i + 1));
 						sb_puts(out, "</a>");
 						i = endp + 1;
 						continue;
 					}
 				}
+			}
+		}
+		if (s[i] == '<') {
+			size_t adv = md_emit_safe_html_tag(out, ctx, s + i, len - i);
+			if (adv > 0) {
+				i += adv;
+				continue;
 			}
 		}
 		sb_esc_n(out, s + i, 1);
@@ -743,7 +931,7 @@ static int md_is_table_sep(const char *line, size_t len) {
 	return has_dash && has_pipe;
 }
 
-static void md_emit_table_row(sb *out, const char *line, size_t len, const char *cell_tag) {
+static void md_emit_table_row(sb *out, const md_ctx *ctx, const char *line, size_t len, const char *cell_tag) {
 	size_t s = 0, e = len;
 	while (s < e && (line[s] == ' ' || line[s] == '\t')) s++;
 	while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t')) e--;
@@ -760,7 +948,7 @@ static void md_emit_table_row(sb *out, const char *line, size_t len, const char 
 		sb_puts(out, "<");
 		sb_puts(out, cell_tag);
 		sb_puts(out, ">");
-		md_inline(out, line + cs, ce - cs);
+		md_inline(out, ctx, line + cs, ce - cs);
 		sb_puts(out, "</");
 		sb_puts(out, cell_tag);
 		sb_puts(out, ">");
@@ -770,7 +958,19 @@ static void md_emit_table_row(sb *out, const char *line, size_t len, const char 
 	sb_puts(out, "</tr>\n");
 }
 
-static void md_render_html(sb *out, const char *md, size_t md_len) {
+static int md_line_starts_html_block(const char *line, size_t llen) {
+	size_t s = 0;
+	while (s < llen && (line[s] == ' ' || line[s] == '\t')) s++;
+	if (s + 2 >= llen || line[s] != '<') return 0;
+	size_t p = s + 1;
+	if (line[p] == '/') p++;
+	size_t ns = p;
+	while (p < llen && isalnum((unsigned char)line[p])) p++;
+	size_t nlen = p - ns;
+	return (nlen > 0 && md_is_block_tag(line + ns, nlen));
+}
+
+static void md_render_html(sb *out, const md_ctx *ctx, const char *md, size_t md_len) {
 	sb_puts(out, "<div class=\"md-html\">\n");
 	int in_code = 0, in_ul = 0, in_p = 0, in_table = 0;
 	char code_lang[64] = "";
@@ -841,7 +1041,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 		/* GFM pipe table: header row + separator row, followed by body rows. */
 		if (in_table) {
 			if (memchr(line, '|', llen) != NULL) {
-				md_emit_table_row(out, line, llen, "td");
+				md_emit_table_row(out, ctx, line, llen, "td");
 				continue;
 			}
 			sb_puts(out, "</tbody></table>\n");
@@ -861,12 +1061,28 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 					in_ul = 0;
 				}
 				sb_puts(out, "<table><thead>\n");
-				md_emit_table_row(out, line, llen, "th");
+				md_emit_table_row(out, ctx, line, llen, "th");
 				sb_puts(out, "</thead><tbody>\n");
 				pos = (neol < md_len) ? neol + 1 : md_len;
 				in_table = 1;
 				continue;
 			}
+		}
+
+		if (md_line_starts_html_block(line, llen)) {
+			if (in_p) {
+				sb_puts(out, "</p>\n");
+				in_p = 0;
+			}
+			if (in_ul) {
+				sb_puts(out, "</ul>\n");
+				in_ul = 0;
+			}
+			size_t s0 = 0;
+			while (s0 < llen && (line[s0] == ' ' || line[s0] == '\t')) s0++;
+			md_inline(out, ctx, line + s0, llen - s0);
+			sb_putc(out, '\n');
+			continue;
 		}
 
 		if (llen >= 3 && (strncmp(line, "---", 3) == 0 || strncmp(line, "***", 3) == 0)) {
@@ -897,7 +1113,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 				char tag[8];
 				snprintf(tag, sizeof(tag), "<h%zu>", lvl);
 				sb_puts(out, tag);
-				md_inline(out, line + lvl + 1, llen - (lvl + 1));
+				md_inline(out, ctx, line + lvl + 1, llen - (lvl + 1));
 				snprintf(tag, sizeof(tag), "</h%zu>\n", lvl);
 				sb_puts(out, tag);
 				continue;
@@ -914,7 +1130,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 				in_ul = 1;
 			}
 			sb_puts(out, "<li>");
-			md_inline(out, line + 2, llen - 2);
+			md_inline(out, ctx, line + 2, llen - 2);
 			sb_puts(out, "</li>\n");
 			continue;
 		}
@@ -929,7 +1145,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 				in_ul = 0;
 			}
 			sb_puts(out, "<blockquote>");
-			md_inline(out, line + 2, llen - 2);
+			md_inline(out, ctx, line + 2, llen - 2);
 			sb_puts(out, "</blockquote>\n");
 			continue;
 		}
@@ -944,7 +1160,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 		} else {
 			sb_putc(out, ' ');
 		}
-		md_inline(out, line, llen);
+		md_inline(out, ctx, line, llen);
 	}
 	if (in_code) append_code_block(out, code_lang, code_buf.data ? code_buf.data : "", code_buf.len);
 	sb_free(&code_buf);
@@ -1243,7 +1459,8 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
 	return n;
 }
 
-static void load_repo_benchmarks_md(const char *repo_dir, sb *out_html) {
+static void load_repo_benchmarks_md(const md_ctx *ctx, sb *out_html) {
+	const char *repo_dir = ctx ? ctx->repo_dir : NULL;
 	if (!repo_dir) {
 		sb_puts(
 		    out_html,
@@ -1257,7 +1474,7 @@ static void load_repo_benchmarks_md(const char *repo_dir, sb *out_html) {
 		size_t blen = 0;
 		uint8_t *bb = read_file_bytes(bp, 128u * 1024u, &blen);
 		if (bb && blen > 0) {
-			md_render_html(out_html, (const char *)bb, blen);
+			md_render_html(out_html, ctx, (const char *)bb, blen);
 			free(bb);
 			return;
 		}
@@ -1276,7 +1493,7 @@ static void load_repo_benchmarks_md(const char *repo_dir, sb *out_html) {
 			if (*hit == '\n') hit++;
 			const char *next = strstr(hit + 13, "\n## ");
 			size_t slen = next ? (size_t)(next - hit) : strlen(hit);
-			md_render_html(out_html, hit, slen);
+			md_render_html(out_html, ctx, hit, slen);
 			free(rb);
 			return;
 		}
@@ -1537,7 +1754,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char gsrcs[8][256];
 		char galts[8][256];
 		size_t gcount = 0;
-		if (strcmp(name, "@sysce/stomp") == 0 || strcmp(name, "@fracital/systemya") == 0) {
+		if (strcmp(name, "@sysce/stomp") == 0) {
 			snprintf(pbuf, sizeof(pbuf), "%s/banner.png", asset_dir);
 			if (copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", pbuf) == 0) {
 				snprintf(gsrcs[gcount], 256, "/assets/%s/banner.png", slug);
@@ -1550,6 +1767,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		gcount++;
 		gcount += collect_gallery_images(repo_dir, asset_dir, slug, gsrcs + gcount, galts + gcount, 8 - gcount);
 
+		md_ctx mctx = {repo_dir, out_dir, slug};
 		/* README.md & AGENTS.md rendered as native semantic HTML. */
 		sb readme_html, agents_html;
 		sb_init(&readme_html);
@@ -1561,14 +1779,14 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			size_t rlen = 0, alen = 0;
 			uint8_t *rb = read_file_bytes(rpath, 96u * 1024u, &rlen);
 			if (rb) {
-				md_render_html(&readme_html, (const char *)rb, rlen);
+				md_render_html(&readme_html, &mctx, (const char *)rb, rlen);
 				free(rb);
 			} else {
-				md_render_html(&readme_html, desc, strlen(desc));
+				md_render_html(&readme_html, &mctx, desc, strlen(desc));
 			}
 			uint8_t *ab = read_file_bytes(apath, 96u * 1024u, &alen);
 			if (ab) {
-				md_render_html(&agents_html, (const char *)ab, alen);
+				md_render_html(&agents_html, &mctx, (const char *)ab, alen);
 				free(ab);
 			} else {
 				sb_puts(&agents_html, "<p>No AGENTS.md present in this repository.</p>\n");
@@ -1750,7 +1968,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"commits\" data-tab-panel=\"commits\">");
 		append_commits_table(&ph, repo_dir);
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"benchmarks\" data-tab-panel=\"benchmarks\">");
-		load_repo_benchmarks_md(repo_dir, &ph);
+		load_repo_benchmarks_md(&mctx, &ph);
 		sb_puts(
 		    &ph,
 		    "</section>\n<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
