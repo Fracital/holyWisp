@@ -838,12 +838,18 @@ export async function deployWorker({
       fetchImpl,
       body: { pattern, script: config.name },
     });
+    const rtErr = rtRes.json?.errors?.[0]?.message || rtRes.text.slice(0, 200);
+    const sameWorkerExists =
+      rtRes.status === 409 &&
+      /already exists/i.test(rtErr) &&
+      rtErr.includes(config.name);
     routeResults.push({
       pattern,
       zoneId: zone.id,
-      ok: rtRes.ok,
+      ok: rtRes.ok || sameWorkerExists,
       status: rtRes.status,
-      ...(rtRes.ok ? {} : { error: rtRes.json?.errors?.[0]?.message || rtRes.text.slice(0, 200) }),
+      ...(sameWorkerExists ? { existed: true } : {}),
+      ...(rtRes.ok || sameWorkerExists ? {} : { error: rtErr }),
     });
   }
 
@@ -941,5 +947,380 @@ export async function getCloudflareStatus({ fetchImpl = globalThis.fetch, env = 
     zones: zonesRes.zones.map((z) => ({ id: z.id, name: z.name, status: z.status })),
     tunnelRecords: tunnelsRes.records,
     ...(zonesRes.ok ? {} : { error: zonesRes.error }),
+  };
+}
+
+// ---- Pure-JS BLAKE3 + Zero-Wrangler Cloudflare Pages Direct Upload ----------------
+
+const B3_IV = new Uint32Array([
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+]);
+const B3_MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+const B3_CHUNK_START = 1;
+const B3_CHUNK_END = 2;
+const B3_PARENT = 4;
+const B3_ROOT = 8;
+
+function b3G(s, a, b, c, d, mx, my) {
+  s[a] = (s[a] + s[b] + mx) >>> 0;
+  let t = (s[d] ^ s[a]) >>> 0;
+  s[d] = ((t >>> 16) | (t << 16)) >>> 0;
+  s[c] = (s[c] + s[d]) >>> 0;
+  t = (s[b] ^ s[c]) >>> 0;
+  s[b] = ((t >>> 12) | (t << 20)) >>> 0;
+  s[a] = (s[a] + s[b] + my) >>> 0;
+  t = (s[d] ^ s[a]) >>> 0;
+  s[d] = ((t >>> 8) | (t << 24)) >>> 0;
+  s[c] = (s[c] + s[d]) >>> 0;
+  t = (s[b] ^ s[c]) >>> 0;
+  s[b] = ((t >>> 7) | (t << 25)) >>> 0;
+}
+
+function b3Compress(cv, blockWords, blockLen, counterLo, counterHi, flags) {
+  const m = new Uint32Array(blockWords);
+  const s = new Uint32Array([
+    cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+    B3_IV[0], B3_IV[1], B3_IV[2], B3_IV[3],
+    counterLo >>> 0, counterHi >>> 0, blockLen >>> 0, flags >>> 0,
+  ]);
+  for (let r = 0; r < 7; r++) {
+    b3G(s, 0, 4, 8, 12, m[0], m[1]);
+    b3G(s, 1, 5, 9, 13, m[2], m[3]);
+    b3G(s, 2, 6, 10, 14, m[4], m[5]);
+    b3G(s, 3, 7, 11, 15, m[6], m[7]);
+    b3G(s, 0, 5, 10, 15, m[8], m[9]);
+    b3G(s, 1, 6, 11, 12, m[10], m[11]);
+    b3G(s, 2, 7, 8, 13, m[12], m[13]);
+    b3G(s, 3, 4, 9, 14, m[14], m[15]);
+    if (r < 6) {
+      const next = new Uint32Array(16);
+      for (let i = 0; i < 16; i++) next[i] = m[B3_MSG_PERM[i]];
+      m.set(next);
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    s[i] = (s[i] ^ s[i + 8]) >>> 0;
+    s[i + 8] = (s[i + 8] ^ cv[i]) >>> 0;
+  }
+  return s;
+}
+
+function b3WordsFromBytes(bytes, offset, len) {
+  const w = new Uint32Array(16);
+  for (let i = 0; i < len; i++) {
+    w[i >>> 2] |= (bytes[offset + i] << ((i & 3) * 8)) >>> 0;
+  }
+  return w;
+}
+
+export function blake3Hex32(input) {
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  const stack = [];
+  let offset = 0;
+  let chunkIndex = 0;
+  const totalLen = bytes.length;
+
+  function pushCv(cv, totalChunks) {
+    while ((totalChunks & 1) === 0 && stack.length > 0) {
+      const left = stack.pop();
+      const parentBlock = new Uint32Array(16);
+      parentBlock.set(left, 0);
+      parentBlock.set(cv, 8);
+      const out = b3Compress(B3_IV, parentBlock, 64, 0, 0, B3_PARENT);
+      cv = out.subarray(0, 8);
+      totalChunks >>>= 1;
+    }
+    stack.push(cv);
+  }
+
+  let outputCv = B3_IV;
+  let outputBlock = new Uint32Array(16);
+  let outputBlockLen = 0;
+  let outputCounterLo = 0;
+  let outputCounterHi = 0;
+  let outputFlags = B3_ROOT;
+
+  if (totalLen === 0) {
+    outputCv = B3_IV;
+    outputBlock = new Uint32Array(16);
+    outputBlockLen = 0;
+    outputCounterLo = 0;
+    outputCounterHi = 0;
+    outputFlags = B3_CHUNK_START | B3_CHUNK_END | B3_ROOT;
+  } else {
+    while (offset < totalLen) {
+      const chunkLen = Math.min(1024, totalLen - offset);
+      const isLastChunk = offset + chunkLen >= totalLen;
+      let cv = new Uint32Array(B3_IV);
+      let cOff = 0;
+      const cLo = chunkIndex >>> 0;
+      const cHi = Math.floor(chunkIndex / 0x100000000) >>> 0;
+
+      while (cOff < chunkLen || (chunkLen === 0 && cOff === 0)) {
+        const bLen = Math.min(64, chunkLen - cOff);
+        const words = b3WordsFromBytes(bytes, offset + cOff, bLen);
+        let flags = 0;
+        if (cOff === 0) flags |= B3_CHUNK_START;
+        const isLastBlock = cOff + bLen >= chunkLen;
+        if (isLastBlock) flags |= B3_CHUNK_END;
+
+        if (isLastChunk && isLastBlock) {
+          if (stack.length === 0) {
+            outputCv = cv;
+            outputBlock = words;
+            outputBlockLen = bLen;
+            outputCounterLo = cLo;
+            outputCounterHi = cHi;
+            outputFlags = flags | B3_ROOT;
+          } else {
+            const leafCv = b3Compress(cv, words, bLen, cLo, cHi, flags).subarray(0, 8);
+            let cur = leafCv;
+            while (stack.length > 0) {
+              const left = stack.pop();
+              const parentBlock = new Uint32Array(16);
+              parentBlock.set(left, 0);
+              parentBlock.set(cur, 8);
+              if (stack.length === 0) {
+                outputCv = B3_IV;
+                outputBlock = parentBlock;
+                outputBlockLen = 64;
+                outputCounterLo = 0;
+                outputCounterHi = 0;
+                outputFlags = B3_PARENT | B3_ROOT;
+              } else {
+                cur = b3Compress(B3_IV, parentBlock, 64, 0, 0, B3_PARENT).subarray(0, 8);
+              }
+            }
+          }
+          break;
+        }
+        cv = b3Compress(cv, words, bLen, cLo, cHi, flags).subarray(0, 8);
+        cOff += bLen;
+      }
+      if (!isLastChunk) {
+        chunkIndex++;
+        pushCv(cv, chunkIndex);
+      }
+      offset += chunkLen;
+    }
+  }
+
+  const finalState = b3Compress(outputCv, outputBlock, outputBlockLen, outputCounterLo, outputCounterHi, outputFlags);
+  const out = Buffer.alloc(16);
+  for (let i = 0; i < 4; i++) out.writeUInt32LE(finalState[i], i * 4);
+  return out.toString("hex");
+}
+
+function guessPagesContentType(relPath) {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".tgz") || lower.endsWith(".gz")) return "application/gzip";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html; charset=utf-8";
+  if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".txt") || lower.endsWith("_headers") || lower.endsWith("_redirects")) {
+    return "text/plain; charset=utf-8";
+  }
+  return "application/json; charset=utf-8";
+}
+
+function walkPagesDir(rootDir, rel = "", out = []) {
+  const fullDir = rel ? path.join(rootDir, rel) : rootDir;
+  for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+    const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      walkPagesDir(rootDir, childRel, out);
+    } else if (entry.isFile()) {
+      out.push(childRel);
+    }
+  }
+  return out;
+}
+
+export async function deployPages({
+  dir,
+  projectName,
+  accountId = null,
+  customDomain = null,
+  branch = "main",
+  dryRun = false,
+  fetchImpl = globalThis.fetch,
+  creds = null,
+  env = process.env,
+  configPaths,
+} = {}) {
+  if (!dir || !projectName) throw new Error("deployPages requires dir and projectName");
+  const absDir = path.resolve(dir);
+  const files = walkPagesDir(absDir).sort();
+  const manifest = {};
+  const assetsByHash = new Map();
+
+  for (const rel of files) {
+    const full = path.join(absDir, rel);
+    const buf = fs.readFileSync(full);
+    const b64 = buf.toString("base64");
+    const ext = path.extname(rel).slice(1);
+    const hash = blake3Hex32(Buffer.from(b64 + ext, "utf8"));
+    const webPath = `/${rel.replace(/\\/g, "/")}`;
+    manifest[webPath] = hash;
+    if (!assetsByHash.has(hash)) {
+      assetsByHash.set(hash, {
+        key: hash,
+        value: b64,
+        contentType: guessPagesContentType(rel),
+        size: buf.length,
+        rel,
+      });
+    }
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      projectName,
+      fileCount: files.length,
+      uniqueAssets: assetsByHash.size,
+      customDomain,
+      liveAt: customDomain ? `https://${customDomain}/` : `https://${projectName}.pages.dev/`,
+    };
+  }
+
+  const resolved = creds || (await resolveCloudflareCreds({ env, fetchImpl, configPaths }));
+  const acct = accountId || resolved.account_id || (await resolveAccountId({ fetchImpl, creds: resolved }));
+
+  // 1. Ensure Pages project exists.
+  const projRes = await cfRequest("POST", `/accounts/${acct}/pages/projects`, {
+    creds: resolved,
+    fetchImpl,
+    body: { name: projectName, production_branch: branch },
+  });
+  const projExisted = projRes.status === 409 || projRes.json?.errors?.[0]?.code === 8000002;
+  if (!projRes.ok && !projExisted) {
+    throw new Error(`Failed to create Pages project '${projectName}' (HTTP ${projRes.status}): ${projRes.json?.errors?.[0]?.message || projRes.text.slice(0, 200)}`);
+  }
+
+  // 2. Fetch upload JWT.
+  const tokRes = await cfRequest("GET", `/accounts/${acct}/pages/projects/${projectName}/upload-token`, {
+    creds: resolved,
+    fetchImpl,
+  });
+  const jwt = tokRes.json?.result?.jwt;
+  if (!tokRes.ok || !jwt) {
+    throw new Error(`Failed to fetch Pages upload-token (HTTP ${tokRes.status}): ${tokRes.json?.errors?.[0]?.message || tokRes.text.slice(0, 200)}`);
+  }
+
+  const allHashes = Array.from(assetsByHash.keys());
+  const jwtHeaders = { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" };
+
+  // 3. Check missing hashes.
+  const missResp = await fetchImpl(`${DEFAULT_CF_API_BASE}/pages/assets/check-missing`, {
+    method: "POST",
+    headers: jwtHeaders,
+    body: JSON.stringify({ hashes: allHashes }),
+  });
+  const missJson = await missResp.json();
+  if (!missResp.ok || !missJson?.success) {
+    throw new Error(`Pages check-missing failed (HTTP ${missResp.status}): ${JSON.stringify(missJson?.errors || missJson)}`);
+  }
+  const missingHashes = Array.isArray(missJson.result) ? missJson.result : [];
+
+  // 4. Upload missing assets in <= 18MB base64 batches.
+  const MAX_BATCH_BYTES = 18 * 1024 * 1024;
+  let batch = [];
+  let batchBytes = 0;
+  let uploadedCount = 0;
+
+  async function flushBatch() {
+    if (batch.length === 0) return;
+    const upResp = await fetchImpl(`${DEFAULT_CF_API_BASE}/pages/assets/upload`, {
+      method: "POST",
+      headers: jwtHeaders,
+      body: JSON.stringify(batch),
+    });
+    const upJson = await upResp.json();
+    if (!upResp.ok || !upJson?.success) {
+      throw new Error(`Pages assets/upload failed (HTTP ${upResp.status}): ${JSON.stringify(upJson?.errors || upJson)}`);
+    }
+    uploadedCount += batch.length;
+    batch = [];
+    batchBytes = 0;
+  }
+
+  for (const h of missingHashes) {
+    const item = assetsByHash.get(h);
+    if (!item) continue;
+    const entryLen = item.value.length + 256;
+    if (batch.length > 0 && batchBytes + entryLen > MAX_BATCH_BYTES) {
+      await flushBatch();
+    }
+    batch.push({
+      key: item.key,
+      value: item.value,
+      metadata: { contentType: item.contentType },
+      base64: true,
+    });
+    batchBytes += entryLen;
+  }
+  await flushBatch();
+
+  // 5. Upsert hashes.
+  const upsResp = await fetchImpl(`${DEFAULT_CF_API_BASE}/pages/assets/upsert-hashes`, {
+    method: "POST",
+    headers: jwtHeaders,
+    body: JSON.stringify({ hashes: allHashes }),
+  });
+  const upsJson = await upsResp.json();
+  if (!upsResp.ok || !upsJson?.success) {
+    throw new Error(`Pages upsert-hashes failed (HTTP ${upsResp.status}): ${JSON.stringify(upsJson?.errors || upsJson)}`);
+  }
+
+  // 6. Create deployment.
+  const form = new FormData();
+  form.set("manifest", JSON.stringify(manifest));
+  form.set("branch", branch);
+  const depResp = await fetchImpl(`${DEFAULT_CF_API_BASE}/accounts/${acct}/pages/projects/${projectName}/deployments`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${resolved.token}` },
+    body: form,
+  });
+  const depJson = await depResp.json();
+  if (!depResp.ok || !depJson?.success) {
+    throw new Error(`Pages deployment failed (HTTP ${depResp.status}): ${JSON.stringify(depJson?.errors || depJson)}`);
+  }
+
+  // 7. Attach optional custom domain.
+  let domainResult = null;
+  if (customDomain) {
+    const domRes = await cfRequest("POST", `/accounts/${acct}/pages/projects/${projectName}/domains`, {
+      creds: resolved,
+      fetchImpl,
+      body: { name: customDomain },
+    });
+    const domExisted = domRes.status === 409 || domRes.json?.errors?.[0]?.code === 8000018;
+    domainResult = {
+      name: customDomain,
+      ok: domRes.ok || domExisted,
+      status: domRes.status,
+      ...(domExisted ? { existed: true } : {}),
+      ...(domRes.ok || domExisted ? {} : { error: domRes.json?.errors?.[0]?.message || domRes.text.slice(0, 200) }),
+    };
+  }
+
+  const deploymentUrl = depJson.result?.url || `https://${projectName}.pages.dev/`;
+  return {
+    ok: true,
+    dryRun: false,
+    projectName,
+    accountId: acct,
+    fileCount: files.length,
+    uploadedAssets: uploadedCount,
+    deploymentId: depJson.result?.id || null,
+    deploymentUrl,
+    domain: domainResult,
+    liveAt: customDomain ? `https://${customDomain}/` : deploymentUrl,
   };
 }

@@ -28,7 +28,7 @@ test("parseWranglerToml parses pm-cdn wrangler.toml including routes, r2_buckets
   assert.equal(cfg.name, "pm-cdn");
   assert.equal(cfg.main, "worker.ts");
   assert.equal(cfg.compatibility_date, "2025-12-01");
-  assert.deepEqual(cfg.routes, [{ pattern: "pm.eli.gift", custom_domain: true }]);
+  assert.deepEqual(cfg.routes, [{ pattern: "pm.eli.gift/*", zone_name: "eli.gift" }]);
   assert.deepEqual(cfg.r2_buckets, [{ binding: "PM_TARBALLS", bucket_name: "pm-tarballs" }]);
   assert.equal(cfg.vars.ORIGIN_URL, "https://pm.int.eli.gift");
 });
@@ -114,12 +114,11 @@ test("deployWorker strips TS, creates R2 bucket (ignoring 10004), uploads multip
     if (url.includes("/zones?per_page=50")) {
       return makeJsonResponse({ success: true, result: [{ id: "zone-eli", name: "eli.gift", status: "active" }] });
     }
-    if (url.endsWith("/workers/domains") && init.method === "PUT") {
-      const domBody = JSON.parse(init.body);
-      assert.equal(domBody.hostname, "pm.eli.gift");
-      assert.equal(domBody.service, "pm-cdn");
-      assert.equal(domBody.zone_id, "zone-eli");
-      return makeJsonResponse({ success: true, result: domBody });
+    if (url.endsWith("/workers/routes") && init.method === "POST") {
+      const rtBody = JSON.parse(init.body);
+      assert.equal(rtBody.pattern, "pm.eli.gift/*");
+      assert.equal(rtBody.script, "pm-cdn");
+      return makeJsonResponse({ success: true, result: rtBody });
     }
     return makeJsonResponse({ success: false, errors: [{ message: `unexpected ${init.method} ${url}` }] }, 404);
   };
@@ -134,11 +133,10 @@ test("deployWorker strips TS, creates R2 bucket (ignoring 10004), uploads multip
   assert.equal(res.ok, true);
   assert.equal(res.name, "pm-cdn");
   assert.equal(res.r2Buckets[0].existed, true);
-  assert.equal(res.domains[0].ok, true);
-  assert.equal(res.liveAt, "https://pm.eli.gift/");
+  assert.equal(res.routes[0].ok, true);
   assert.ok(calls.some((c) => c.url.endsWith("/accounts/acct-123/r2/buckets")));
   assert.ok(calls.some((c) => c.url.endsWith("/accounts/acct-123/workers/scripts/pm-cdn")));
-  assert.ok(calls.some((c) => c.url.endsWith("/accounts/acct-123/workers/domains")));
+  assert.ok(calls.some((c) => c.url.endsWith("/zones/zone-eli/workers/routes")));
 });
 
 test("upsertDnsRecord creates missing record and patches existing record", async () => {
@@ -229,5 +227,5 @@ test("hw_cf_* MCP tools are registered and dry-run deploy executes cleanly", asy
   assert.equal(res.data.ok, true);
   assert.equal(res.data.dryRun, true);
   assert.equal(res.data.name, "pm-cdn");
-  assert.equal(res.data.liveAt, "https://pm.eli.gift/");
+  assert.ok(Array.isArray(res.data.routes) && res.data.routes.length === 1);
 });

@@ -36,6 +36,7 @@ import {
 import {
   cutoverTunnelToDirectEdge,
   DEFAULT_EDGE_IP,
+  deployPages,
   deployWorker,
   findZoneForHostname,
   getCloudflareStatus,
@@ -1359,6 +1360,21 @@ async function runCfCmd() {
       res = await syncCredsToEdge({
         dryRun,
         ...(getOpt("--host", null) ? { host: getOpt("--host", null) } : {}),
+      });
+    } else if (op === "pages") {
+      const dir = positionals[0] || getOpt("--dir", null);
+      const projectName = getOpt("--project", null);
+      if (!dir || !projectName) {
+        process.stderr.write("Usage: holywisp cf pages <dir> --project NAME [--domain HOST] [--account ID] [--branch main] [--dry-run] [--json]\n");
+        process.exit(1);
+      }
+      res = await deployPages({
+        dir,
+        projectName,
+        customDomain: getOpt("--domain", null),
+        accountId: getOpt("--account", null),
+        branch: getOpt("--branch", "main"),
+        dryRun: hasFlag("--dry-run"),
       });
     } else if (op === "cutover") {
       const hostname = positionals[0] || getOpt("--name", null);

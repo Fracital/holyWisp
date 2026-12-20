@@ -23,6 +23,7 @@ export interface R2ObjectLike {
   etag?: string;
   httpEtag?: string;
   body?: ReadableStream<Uint8Array> | null;
+  text?(): Promise<string>;
 }
 
 export interface R2PutOptionsLike {
@@ -282,6 +283,102 @@ async function fetchTarballFromOrigin(
   return new Response(upstreamResp.body, { status: upstreamResp.status, headers });
 }
 
+function escapeHtml(s: string): string {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function normalizePkgKey(rawPath: string): string {
+  let decoded = rawPath.slice(1);
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    decoded = rawPath.slice(1);
+  }
+  return `meta/${decoded.replace("/", "%2f")}.json`;
+}
+
+async function readR2Text(bucket: R2BucketLike, key: string): Promise<string | null> {
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+  if (typeof obj.text === "function") return await obj.text();
+  if (obj.body) return await new Response(obj.body).text();
+  return null;
+}
+
+function buildPublicHeaders(contentType: string, cacheControl = PROXY_CACHE_CONTROL): Headers {
+  return new Headers({
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  });
+}
+
+async function serveFromR2Metadata(
+  request: Request,
+  bucket: R2BucketLike,
+  rawPath: string,
+  search: string,
+): Promise<Response | null> {
+  if (rawPath === "/-/v1/catalog") {
+    const raw = await readR2Text(bucket, "meta/_catalog.json");
+    if (!raw) return null;
+    const headers = buildPublicHeaders("application/json; charset=utf-8");
+    return request.method === "HEAD" ? new Response(null, { status: 200, headers }) : new Response(raw, { status: 200, headers });
+  }
+
+  if (rawPath === "/") {
+    const raw = await readR2Text(bucket, "meta/_catalog.json");
+    if (!raw) return null;
+    let pkgs: Array<{ name?: string; latest?: string; visibility?: string }> = [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.packages)) pkgs = parsed.packages;
+    } catch {
+      return null;
+    }
+    const rows = pkgs
+      .map(
+        (p) =>
+          `<tr><td><a href="/${encodeURIComponent(String(p.name || "")).replace(/%40/g, "@")}">${escapeHtml(String(p.name || ""))}</a></td><td>${escapeHtml(String(p.latest || ""))}</td><td>${escapeHtml(String(p.visibility || "public"))}</td></tr>`,
+      )
+      .join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>pm.eli.gift</title><style>body{font-family:monospace;max-width:720px;margin:2em auto;padding:0 1em}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 8px;border-bottom:1px solid #ddd}</style></head><body><h1>pm.eli.gift</h1><p>Served directly from Cloudflare R2 (standalone).</p><table><tr><th>Package</th><th>Latest</th><th>Visibility</th></tr>${rows}</table></body></html>`;
+    const headers = buildPublicHeaders("text/html; charset=utf-8");
+    return request.method === "HEAD" ? new Response(null, { status: 200, headers }) : new Response(html, { status: 200, headers });
+  }
+
+  if (rawPath === "/-/v1/search") {
+    const raw = await readR2Text(bucket, "meta/_catalog.json");
+    if (!raw) return null;
+    let pkgs: Array<{ name?: string; latest?: string; visibility?: string }> = [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.packages)) pkgs = parsed.packages;
+    } catch {
+      return null;
+    }
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const q = (params.get("text") || "").trim().toLowerCase();
+    const objects = pkgs
+      .filter((p) => !q || String(p.name || "").toLowerCase().includes(q))
+      .map((p) => ({ package: { name: p.name, version: p.latest, visibility: p.visibility || "public" } }));
+    const headers = buildPublicHeaders("application/json; charset=utf-8");
+    const body = JSON.stringify({ objects, total: objects.length });
+    return request.method === "HEAD" ? new Response(null, { status: 200, headers }) : new Response(body, { status: 200, headers });
+  }
+
+  const key = normalizePkgKey(rawPath);
+  const raw = await readR2Text(bucket, key);
+  if (!raw) return null;
+  const headers = buildPublicHeaders("application/json; charset=utf-8");
+  return request.method === "HEAD" ? new Response(null, { status: 200, headers }) : new Response(raw, { status: 200, headers });
+}
+
 async function proxyPublicRequest(
   request: Request,
   originBase: string,
@@ -406,8 +503,12 @@ export async function handleRequest(
     return new Response(obj.body ?? null, { status: 200, headers });
   }
 
-  if (originBase && isPublicProxyPath(rawPath)) {
-    return proxyPublicRequest(request, originBase, publicOrigin, rawPath, search);
+  if (isPublicProxyPath(rawPath)) {
+    const r2Resp = await serveFromR2Metadata(request, env.PM_TARBALLS, rawPath, search);
+    if (r2Resp) return r2Resp;
+    if (originBase) {
+      return proxyPublicRequest(request, originBase, publicOrigin, rawPath, search);
+    }
   }
 
   return buildDenyResponse(404, "not found");
