@@ -102,8 +102,8 @@ int hw_gz_write_member(const uint8_t *in, size_t in_len, int use_fixed_huffman, 
 // Build a standard tar.gz made of concatenated gzip members (one per file, tar end blocks,
 // footer index member, and fixed 47-byte gzip trailer member). Caller frees *out and calls
 // hw_estargz_index_clear(out_index). Returns 0 on success, -1 on error.
-int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *contents, const size_t *sizes,
-                            size_t count, uint8_t **out, size_t *out_len, hw_estargz_index *out_index);
+int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *contents, const size_t *sizes, size_t count,
+                            uint8_t **out, size_t *out_len, hw_estargz_index *out_index);
 
 // Read the fixed 47-byte trailer from the tail of an archive built by hw_estargz_build_tar_gz.
 // Returns 0 on success, -1 if invalid.
@@ -219,9 +219,9 @@ int hw_cas_write_atomic(const char *root, const uint8_t sha512[HW_SHA512_LEN], c
 /* ---- Pipeline signing & deterministic tree attestation ---- */
 
 typedef struct {
-	const char *path;     // POSIX relative path
-	uint32_t mode;        // POSIX mode bits (formatted as octal)
-	uint64_t size;        // file byte length
+	const char *path; // POSIX relative path
+	uint32_t mode;    // POSIX mode bits (formatted as octal)
+	uint64_t size;    // file byte length
 	uint8_t sha512[HW_SHA512_LEN];
 } hw_npm_tree_entry;
 

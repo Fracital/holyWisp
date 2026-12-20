@@ -15,6 +15,7 @@
 #include "holywisp/npm_core.h"
 #include "holywisp/sha256.h"
 #include "holywisp/sha512.h"
+
 #include "test.h"
 
 #include <fcntl.h>
@@ -22,8 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 /* Declarations for sibling src/npm modules */
 typedef struct {
@@ -59,7 +61,7 @@ extern int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out
 extern int hw_hnpm_lock_scan_file(const char *lock_path, const char *pkg_path, hw_hnpm_lock *out);
 extern int hw_hnpm_lock_write_bin(const char *bin_path, const hw_hnpm_lock *lk);
 extern int hw_hnpm_lock_read_bin(const char *bin_path, const uint8_t lock_sha[HW_SHA256_LEN],
-                                  const uint8_t pkg_sha[HW_SHA256_LEN], hw_hnpm_lock *out);
+                                 const uint8_t pkg_sha[HW_SHA256_LEN], hw_hnpm_lock *out);
 extern int hw_hnpm_lock_load_cached(const char *lock_path, const char *pkg_path, const char *bin_path,
                                     hw_hnpm_lock *out, int *out_cache_hit);
 extern int hw_hnpm_lock_write_v3(const char *lock_path, const hw_hnpm_lock *lk);
@@ -143,24 +145,23 @@ static void test_lock_v3_roundtrip_and_invalidation(void) {
 	snprintf(bin_path, sizeof(bin_path), "%s/hnpm.lock.bin", dir_tmpl);
 	snprintf(canon_path, sizeof(canon_path), "%s/canon.json", dir_tmpl);
 
-	const char *sample_lock =
-	    "{\n"
-	    "  \"name\": \"demo-app\",\n"
-	    "  \"version\": \"1.2.3\",\n"
-	    "  \"lockfileVersion\": 3,\n"
-	    "  \"requires\": true,\n"
-	    "  \"packages\": {\n"
-	    "    \"\": { \"name\": \"demo-app\", \"version\": \"1.2.3\" },\n"
-	    "    \"node_modules/@scope/foo\": {\n"
-	    "      \"version\": \"2.0.0\",\n"
-	    "      \"resolved\": \"https://pm.eli.gift/@scope/foo/-/foo-2.0.0.tgz\",\n"
-	    "      \"integrity\": \"sha512-abc==\",\n"
-	    "      \"dev\": true,\n"
-	    "      \"hasInstallScript\": true\n"
-	    "    },\n"
-	    "    \"node_modules/bar\": { \"version\": \"0.9.1\" }\n"
-	    "  }\n"
-	    "}\n";
+	const char *sample_lock = "{\n"
+	                          "  \"name\": \"demo-app\",\n"
+	                          "  \"version\": \"1.2.3\",\n"
+	                          "  \"lockfileVersion\": 3,\n"
+	                          "  \"requires\": true,\n"
+	                          "  \"packages\": {\n"
+	                          "    \"\": { \"name\": \"demo-app\", \"version\": \"1.2.3\" },\n"
+	                          "    \"node_modules/@scope/foo\": {\n"
+	                          "      \"version\": \"2.0.0\",\n"
+	                          "      \"resolved\": \"https://pm.eli.gift/@scope/foo/-/foo-2.0.0.tgz\",\n"
+	                          "      \"integrity\": \"sha512-abc==\",\n"
+	                          "      \"dev\": true,\n"
+	                          "      \"hasInstallScript\": true\n"
+	                          "    },\n"
+	                          "    \"node_modules/bar\": { \"version\": \"0.9.1\" }\n"
+	                          "  }\n"
+	                          "}\n";
 	const char *sample_pkg = "{\"name\":\"demo-app\",\"version\":\"1.2.3\"}\n";
 
 	FILE *f = fopen(lock_path, "w");
@@ -233,8 +234,7 @@ static void test_resolver_semver_overrides_and_github(void) {
 	CHECK_EQ(hw_hnpm_resolve_github_spec("github:Fracital/EpoxyTransport#75741326", url, sizeof(url)), 0);
 	CHECK_STR(url, "https://codeload.github.com/Fracital/EpoxyTransport/tar.gz/75741326");
 
-	CHECK_EQ(hw_hnpm_resolve_github_spec("git+https://github.com/Fracital/EpoxyTransport.git#abc123", url,
-	                                     sizeof(url)),
+	CHECK_EQ(hw_hnpm_resolve_github_spec("git+https://github.com/Fracital/EpoxyTransport.git#abc123", url, sizeof(url)),
 	         0);
 	CHECK_STR(url, "https://codeload.github.com/Fracital/EpoxyTransport/tar.gz/abc123");
 

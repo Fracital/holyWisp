@@ -13,9 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
+
+#include <sys/stat.h>
 
 static void hex_encode(const uint8_t *in, size_t n, char *out) {
 	static const char hex[] = "0123456789abcdef";
@@ -196,12 +197,13 @@ static void test_publish_sri_visibility_and_sendfile(const hw_app_registry *reg)
 
 	// 1. SRI mismatch MUST return 422
 	char bad_json[1024];
-	snprintf(bad_json, sizeof(bad_json),
-	         "{\"name\":\"privpkg\",\"dist-tags\":{\"latest\":\"1.0.0\"},"
-	         "\"versions\":{\"1.0.0\":{\"name\":\"privpkg\",\"version\":\"1.0.0\","
-	         "\"dist\":{\"integrity\":\"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\"}}},"
-	         "\"_attachments\":{\"privpkg-1.0.0.tgz\":{\"data\":\"%s\"}}}",
-	         b64);
+	snprintf(
+	    bad_json, sizeof(bad_json),
+	    "{\"name\":\"privpkg\",\"dist-tags\":{\"latest\":\"1.0.0\"},"
+	    "\"versions\":{\"1.0.0\":{\"name\":\"privpkg\",\"version\":\"1.0.0\","
+	    "\"dist\":{\"integrity\":\"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\"}}},"
+	    "\"_attachments\":{\"privpkg-1.0.0.tgz\":{\"data\":\"%s\"}}}",
+	    b64);
 	hw_app_header hjson = {"Content-Type", "application/json"};
 	hw_app_header hp_v[2] = {hv, hjson};
 	CHECK_EQ(dispatch(reg, "PUT", "/privpkg", NULL, hp_v, 2, bad_json, strlen(bad_json), &resp), 1);

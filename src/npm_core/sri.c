@@ -1,10 +1,9 @@
 /*
  * holywisp/npm_core.h - SRI (sha512-<base64>) formatting, parsing and verification.
  */
-#include "holywisp/npm_core.h"
-
 #include "holywisp/base64.h"
 #include "holywisp/ed25519_verify.h"
+#include "holywisp/npm_core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,8 +173,8 @@ int hw_npm_attest_format(const hw_npm_attestation *att, char *out, size_t out_ca
 	hw_cas_hex_sha512(att->tarball_sha512, tb_hex);
 	hw_cas_hex_sha512(att->tree_sha512, tr_hex);
 
-	int n = snprintf(out, out_cap, "holywisp-attest-v1\n%s@%s\n%s\n%s\n%s\n%s\n%llu\n", att->pkg, att->ver,
-	                 tb_hex, tr_hex, att->signer_key_id, att->git_sha, (unsigned long long)att->ts);
+	int n = snprintf(out, out_cap, "holywisp-attest-v1\n%s@%s\n%s\n%s\n%s\n%s\n%llu\n", att->pkg, att->ver, tb_hex,
+	                 tr_hex, att->signer_key_id, att->git_sha, (unsigned long long)att->ts);
 	if (n < 0 || (size_t)n >= out_cap) return -1;
 	return n;
 }

@@ -560,7 +560,7 @@ static int write_stored_blocks(dy_buf *b, const uint8_t *in, size_t in_len) {
 		if (chunk > 65535U) chunk = 65535U;
 		int final = (off + chunk == in_len) ? 1 : 0;
 		uint8_t hdr[5];
-		hdr[0] = (uint8_t)final; // BTYPE=00
+		hdr[0] = (uint8_t) final; // BTYPE=00
 		store_le16(hdr + 1, (uint16_t)chunk);
 		store_le16(hdr + 3, (uint16_t)(~chunk & 0xffffU));
 		if (dy_append(b, hdr, sizeof(hdr)) != 0) return -1;
@@ -595,8 +595,7 @@ int hw_gz_write_member(const uint8_t *in, size_t in_len, int use_fixed_huffman, 
 			size_t best_len = 0;
 			size_t best_dist = 0;
 			if (pos + 3 <= in_len) {
-				uint32_t h = (((uint32_t)in[pos] << 16) | ((uint32_t)in[pos + 1] << 8) | in[pos + 2]) *
-				             2654435761U;
+				uint32_t h = (((uint32_t)in[pos] << 16) | ((uint32_t)in[pos + 1] << 8) | in[pos + 2]) * 2654435761U;
 				size_t slot = (h >> 20) & 4095U;
 				int32_t cand = head[slot];
 				head[slot] = (int32_t)pos;
@@ -707,8 +706,8 @@ static int estargz_path_safe(const char *path) {
 	return 1;
 }
 
-int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *contents, const size_t *sizes,
-                            size_t count, uint8_t **out, size_t *out_len, hw_estargz_index *out_index) {
+int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *contents, const size_t *sizes, size_t count,
+                            uint8_t **out, size_t *out_len, hw_estargz_index *out_index) {
 	if (!out || !out_len || !out_index) return -1;
 	if (count > 0 && (!paths || !contents || !sizes)) return -1;
 	if (count > HW_ESTARGZ_MAX_ENTRIES) return -1;

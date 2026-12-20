@@ -23,9 +23,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
 #include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #ifndef FICLONE
 #define FICLONE _IOW(0x94, 9, int)

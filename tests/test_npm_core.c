@@ -9,6 +9,7 @@
 #include "holywisp/ed25519_verify.h"
 #include "holywisp/npm_core.h"
 #include "holywisp/sha512.h"
+
 #include "test.h"
 
 #include <stdio.h>
@@ -163,8 +164,8 @@ static void test_semver_and_overrides(void) {
 	CHECK_EQ(hw_semver_satisfies_str("1.2.3-beta.2", ">=1.2.3-beta.1"), 1);
 
 	const hw_semver_override rules[] = {
-		{"lodash", "*", "4.17.21"},
-		{"ws", "^7.0.0", "8.18.0"},
+	    {"lodash", "*", "4.17.21"},
+	    {"ws", "^7.0.0", "8.18.0"},
 	};
 	CHECK_STR(hw_semver_override_lookup(rules, 2, "lodash", "^4.0.0"), "4.17.21");
 	CHECK_STR(hw_semver_override_lookup(rules, 2, "ws", "^7.0.0"), "8.18.0");
@@ -249,8 +250,7 @@ static void test_gzip_and_estargz(void) {
 	CHECK_EQ(built.count, 2);
 
 	uint64_t foff = 0, fsz = 0;
-	CHECK_EQ(hw_estargz_read_trailer(tgz + tgz_len - HW_ESTARGZ_TRAILER_LEN, HW_ESTARGZ_TRAILER_LEN, &foff, &fsz),
-	         0);
+	CHECK_EQ(hw_estargz_read_trailer(tgz + tgz_len - HW_ESTARGZ_TRAILER_LEN, HW_ESTARGZ_TRAILER_LEN, &foff, &fsz), 0);
 	CHECK_EQ(foff, built.footer_offset);
 	CHECK_EQ(fsz, built.footer_size);
 
@@ -288,9 +288,9 @@ static void test_hnpk_sidecar(void) {
 
 	uint8_t *buf = NULL;
 	size_t buf_len = 0;
-	CHECK_EQ(hw_hnpk_build("@scope/pkg", HW_HNPK_PUBLIC, vers, 2, tags, 1, (const uint8_t *)ij, strlen(ij), &buf,
-	                       &buf_len),
-	         0);
+	CHECK_EQ(
+	    hw_hnpk_build("@scope/pkg", HW_HNPK_PUBLIC, vers, 2, tags, 1, (const uint8_t *)ij, strlen(ij), &buf, &buf_len),
+	    0);
 
 	char path[256];
 	hw_test_tmp(path, sizeof(path), "hnpk");

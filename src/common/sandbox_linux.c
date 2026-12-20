@@ -661,8 +661,8 @@ int hw_sandbox_run_cmd(const hw_sandbox_opts *opts, char *const argv[], char *st
 				_exit(126);
 			}
 			if (inner == 0) {
-				exec_sandboxed_leaf(opts, argv, meta_pipe[1], ephem_home, ephem_tmp,
-				                    want_overlay ? merged_dir : NULL, &meta);
+				exec_sandboxed_leaf(opts, argv, meta_pipe[1], ephem_home, ephem_tmp, want_overlay ? merged_dir : NULL,
+				                    &meta);
 			}
 			close(meta_pipe[1]);
 			int ist = 0;
@@ -818,8 +818,7 @@ int hw_sandbox_run_cmd(const hw_sandbox_opts *opts, char *const argv[], char *st
 		return HW_SANDBOX_ERR;
 	}
 	if (!WIFEXITED(status)) {
-		set_err(err, err_cap, "sandbox command terminated by signal %d",
-		        WIFSIGNALED(status) ? WTERMSIG(status) : -1);
+		set_err(err, err_cap, "sandbox command terminated by signal %d", WIFSIGNALED(status) ? WTERMSIG(status) : -1);
 		return HW_SANDBOX_ERR;
 	}
 	if (WEXITSTATUS(status) != 0) {

@@ -106,11 +106,8 @@ static void test_pg_fail_closed(void) {
 
 static void test_fetch_egress_blocks_non_public(void) {
 	static const char *const blocked_urls[] = {
-	    "http://127.0.0.1:80/",
-	    "http://10.0.0.1:80/",
-	    "http://169.254.169.254/latest/meta-data/",
-	    "http://192.168.1.1:80/",
-	    "http://100.64.0.1:80/",
+	    "http://127.0.0.1:80/",   "http://10.0.0.1:80/",   "http://169.254.169.254/latest/meta-data/",
+	    "http://192.168.1.1:80/", "http://100.64.0.1:80/",
 	};
 
 	hw_js_host_ctx *h = hw_js_host_new(NULL, NULL, 0);

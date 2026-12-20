@@ -1161,7 +1161,8 @@ static int host_http_fetch(void *host_ctx, const hw_js_fetch_req *req, hw_js_res
 		return -1;
 	}
 
-	// SSRF protection: block non-public addresses (RFC1918, CGNAT, link-local, IMDS, loopback) unless explicitly allowed.
+	// SSRF protection: block non-public addresses (RFC1918, CGNAT, link-local, IMDS, loopback) unless explicitly
+	// allowed.
 	enum hw_addr_class cls = HW_ADDR_PUBLIC;
 	if (!fetch_addrs_allowed(c, res, &cls)) {
 		freeaddrinfo(res);

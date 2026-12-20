@@ -13,8 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 static int is_valid_name_char(unsigned char c) {
 	if (c < 0x21 || c > 0x7e) return 0; // reject control chars, spaces, DEL, non-ASCII

@@ -13,12 +13,12 @@
 #include <stdint.h>
 
 typedef enum hw_sandbox_tier {
-	HW_SANDBOX_STRICT  = 0, // Maximum isolation: strict fs/net/ipc scoping + seccomp deny list
+	HW_SANDBOX_STRICT = 0,  // Maximum isolation: strict fs/net/ipc scoping + seccomp deny list
 	HW_SANDBOX_BUILDER = 1, // Build tier: shared CAS lowerdir + ephemeral upperdir/workdir
 	HW_SANDBOX_TRUSTED = 2, // Minimal isolation: fd scrub, no_new_privs, dumpable=0, env scrub, rlimits
 } hw_sandbox_tier;
 
-#define HW_SANDBOX_OK           0
+#define HW_SANDBOX_OK          0
 #define HW_SANDBOX_ERR         -1
 #define HW_SANDBOX_UNAVAILABLE -2
 
@@ -39,9 +39,9 @@ typedef struct hw_sandbox_opts {
 	const char *const *rw_paths;       // Optional NULL-terminated extra read-write paths for Landlock
 	const uint16_t *allow_tcp_connect; // Optional TCP connect ports for Landlock
 	size_t allow_tcp_connect_count;
-	const uint16_t *allow_tcp_bind;    // Optional TCP bind ports for Landlock
+	const uint16_t *allow_tcp_bind; // Optional TCP bind ports for Landlock
 	size_t allow_tcp_bind_count;
-	int allow_network;                 // 0 = scope TCP via Landlock when supported, 1 = allow outbound TCP
+	int allow_network; // 0 = scope TCP via Landlock when supported, 1 = allow outbound TCP
 	hw_sandbox_limits limits;
 } hw_sandbox_opts;
 
