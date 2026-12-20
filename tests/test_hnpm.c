@@ -86,6 +86,7 @@ extern int hw_hnpm_update_verify_artifact(const hw_update_manifest *m, const uin
 extern int hw_hnpm_update_apply_staged(const char *staged_path, const char *dest_path);
 
 extern int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
+extern void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
 
 static void write_tar_hdr(uint8_t *hdr, const char *name, char type, uint64_t mode, uint64_t size,
                           const char *linkname) {
@@ -434,6 +435,23 @@ static void test_audit_table_formatting(void) {
 	fflush(stdout);
 }
 
+static void test_blake3_vectors(void) {
+	char hex[33];
+	hw_blake3_hex32((const uint8_t *)"", 0, hex);
+	CHECK_STR(hex, "af1349b9f5f9a1a6a0404dea36dcc949");
+
+	hw_blake3_hex32((const uint8_t *)"abc", 3, hex);
+	CHECK_STR(hex, "6437b3ac38465133ffb63b75273a8db5");
+
+	uint8_t big[2500];
+	memset(big, 0x42, sizeof(big));
+	hw_blake3_hex32(big, sizeof(big), hex);
+	CHECK_STR(hex, "79ffe770e549181cbc0a3e60bd1b2b60");
+
+	printf("ok blake3_vectors\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -441,6 +459,7 @@ int main(void) {
 	test_scripts_fail_closed();
 	test_self_update_verify_and_priv_split();
 	test_audit_table_formatting();
+	test_blake3_vectors();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

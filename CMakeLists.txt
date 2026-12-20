@@ -265,6 +265,7 @@ add_library(holywisp-server STATIC
   src/npm/materialize.c
   src/npm/scripts.c
   src/npm/commands.c
+  src/npm/cf_pages.c
   src/npm/pm_site.c
   src/npm/self_update.c
   ${HW_PLATFORM_SERVER_SOURCES}

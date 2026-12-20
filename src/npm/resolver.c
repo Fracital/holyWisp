@@ -24,6 +24,9 @@ int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrid
 int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
                          size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
 int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+int hw_hnpm_http_request(const char *method, const char *url, const char *content_type, const char *accept,
+                         const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
+                         long *out_status);
 int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                             size_t *out_len, long *out_status);
 int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
@@ -235,8 +238,9 @@ static int load_curl(hw_curl_api *c) {
 	return 0;
 }
 
-static int http_do(const char *method, const char *url, const char *accept, const char *bearer, const uint8_t *body,
-                   size_t body_len, uint8_t **out_body, size_t *out_len, long *out_status) {
+static int http_do(const char *method, const char *url, const char *content_type, const char *accept,
+                   const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
+                   long *out_status) {
 	if (!url || !out_body || !out_len) return -1;
 	*out_body = NULL;
 	*out_len = 0;
@@ -253,16 +257,34 @@ static int http_do(const char *method, const char *url, const char *accept, cons
 
 	curl_buf buf = {NULL, 0, 0};
 	struct curl_slist *hdrs = NULL;
-	char hdr_line[512];
 	if (accept && accept[0]) {
-		snprintf(hdr_line, sizeof(hdr_line), "Accept: %s", accept);
-		hdrs = c.slist_append(hdrs, hdr_line);
+		size_t alen = strlen(accept) + 16;
+		char *hline = malloc(alen);
+		if (hline) {
+			snprintf(hline, alen, "Accept: %s", accept);
+			hdrs = c.slist_append(hdrs, hline);
+			free(hline);
+		}
 	}
 	if (bearer && bearer[0]) {
-		snprintf(hdr_line, sizeof(hdr_line), "Authorization: Bearer %s", bearer);
-		hdrs = c.slist_append(hdrs, hdr_line);
+		/* Cloudflare Pages upload JWTs routinely exceed 512 bytes. */
+		size_t blen = strlen(bearer) + 32;
+		char *hline = malloc(blen);
+		if (hline) {
+			snprintf(hline, blen, "Authorization: Bearer %s", bearer);
+			hdrs = c.slist_append(hdrs, hline);
+			free(hline);
+		}
 	}
-	if (body && body_len > 0) {
+	if (content_type && content_type[0]) {
+		size_t clen = strlen(content_type) + 24;
+		char *hline = malloc(clen);
+		if (hline) {
+			snprintf(hline, clen, "Content-Type: %s", content_type);
+			hdrs = c.slist_append(hdrs, hline);
+			free(hline);
+		}
+	} else if (body && body_len > 0) {
 		hdrs = c.slist_append(hdrs, "Content-Type: application/json");
 	}
 
@@ -272,10 +294,12 @@ static int http_do(const char *method, const char *url, const char *accept, cons
 	c.easy_setopt(eh, HW_CURLOPT_FOLLOWLOCATION, 1L);
 	c.easy_setopt(eh, HW_CURLOPT_TIMEOUT, 120L);
 	if (hdrs) c.easy_setopt(eh, HW_CURLOPT_HTTPHEADER, hdrs);
-	if (method && strcmp(method, "PUT") == 0) {
-		c.easy_setopt(eh, HW_CURLOPT_CUSTOMREQUEST, "PUT");
-		c.easy_setopt(eh, HW_CURLOPT_POSTFIELDS, body ? (const char *)body : "");
-		c.easy_setopt(eh, HW_CURLOPT_POSTFIELDSIZE, (long)body_len);
+	if (method && method[0] && strcmp(method, "GET") != 0) {
+		c.easy_setopt(eh, HW_CURLOPT_CUSTOMREQUEST, method);
+		if (body != NULL || strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0) {
+			c.easy_setopt(eh, HW_CURLOPT_POSTFIELDS, body ? (const char *)body : "");
+			c.easy_setopt(eh, HW_CURLOPT_POSTFIELDSIZE, (long)body_len);
+		}
 	}
 
 	int rc = c.easy_perform(eh);
@@ -296,15 +320,22 @@ static int http_do(const char *method, const char *url, const char *accept, cons
 	return 0;
 }
 
+int hw_hnpm_http_request(const char *method, const char *url, const char *content_type, const char *accept,
+                         const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
+                         long *out_status) {
+	return http_do(method, url, content_type, accept, bearer, body, body_len, out_body, out_len, out_status);
+}
+
 int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                             size_t *out_len, long *out_status) {
-	return http_do("GET", url, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, out_body,
+	return http_do("GET", url, NULL, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, out_body,
 	               out_len, out_status);
 }
 
 int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
                           size_t *out_resp_len, long *out_status) {
-	return http_do("PUT", url, "application/json", bearer, body, body_len, out_resp, out_resp_len, out_status);
+	return http_do("PUT", url, "application/json", "application/json", bearer, body, body_len, out_resp, out_resp_len,
+	               out_status);
 }
 
 /*
@@ -324,7 +355,7 @@ int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bear
 		long st = 0;
 		uint8_t *b = NULL;
 		size_t bl = 0;
-		if (http_do("GET", cat_url, HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, &b, &bl, &st) == 0 && st >= 200 &&
+		if (http_do("GET", cat_url, NULL, HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, &b, &bl, &st) == 0 && st >= 200 &&
 		    st < 300) {
 			*out_body = b;
 			*out_len = bl;
@@ -341,5 +372,5 @@ int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bear
 
 	char up_url[512];
 	if (hw_hnpm_build_packument_url(HW_NPM_UPSTREAM_REGISTRY, pkg_name, up_url, sizeof(up_url)) != 0) return -1;
-	return http_do("GET", up_url, HW_NPM_INSTALL_ACCEPT, NULL, NULL, 0, out_body, out_len, out_status);
+	return http_do("GET", up_url, NULL, HW_NPM_INSTALL_ACCEPT, NULL, NULL, 0, out_body, out_len, out_status);
 }

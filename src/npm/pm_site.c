@@ -28,7 +28,11 @@
 
 extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                                    size_t *out_len, long *out_status);
+extern int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *domain, const char *account_id,
+                                   const char *branch, int dry_run);
 int hw_hnpm_pm_build_cli(int argc, char **argv);
+int hw_hnpm_pm_verify_cli(int argc, char **argv);
+int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 
 #define PM_DEFAULT_ORIGIN "https://pm.int.eli.gift"
 #define PM_DEFAULT_PUBLIC "https://pm.eli.gift"
@@ -1398,4 +1402,196 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 
 	printf("holywisp pm-build: built %zu package pages natively in C11 -> %s\n", built_count, out_dir);
 	return 0;
+}
+
+/* ---- Native C11 pm-site verifier (replaces tools/pm-site/test.mjs) ---- */
+static int pm_verify_is_forbidden(const char *rel) {
+	static const char *const bad_names[] = {".env", "acl.conf", "audit.jsonl", ".git", "node_modules"};
+	const char *p = rel;
+	while (*p) {
+		const char *slash = strchr(p, '/');
+		size_t slen = slash ? (size_t)(slash - p) : strlen(p);
+		for (size_t i = 0; i < sizeof(bad_names) / sizeof(bad_names[0]); i++) {
+			if (strlen(bad_names[i]) == slen && strncmp(p, bad_names[i], slen) == 0) return 1;
+		}
+		if (!slash) break;
+		p = slash + 1;
+	}
+	size_t len = strlen(rel);
+	if (len > 4 && (strcasecmp(rel + len - 4, ".pem") == 0 || strcasecmp(rel + len - 4, ".key") == 0)) return 1;
+	return 0;
+}
+
+static int pm_verify_walk(const char *root, const char *rel, size_t *total_files, size_t *max_bytes) {
+	char dir[PATH_MAX];
+	if (rel[0])
+		snprintf(dir, sizeof(dir), "%s/%s", root, rel);
+	else
+		snprintf(dir, sizeof(dir), "%s", root);
+	DIR *d = opendir(dir);
+	if (!d) return -1;
+	struct dirent *ent;
+	int rc = 0;
+	while ((ent = readdir(d)) != NULL) {
+		const char *n = ent->d_name;
+		if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+		char nrel[512];
+		int rn = rel[0] ? snprintf(nrel, sizeof(nrel), "%s/%s", rel, n) : snprintf(nrel, sizeof(nrel), "%s", n);
+		if (rn <= 0 || (size_t)rn >= sizeof(nrel)) continue;
+		if (pm_verify_is_forbidden(nrel)) {
+			fprintf(stderr, "FAIL pm-verify: forbidden file leaked: %s\n", nrel);
+			rc = -1;
+			break;
+		}
+		char full[PATH_MAX];
+		snprintf(full, sizeof(full), "%s/%s", root, nrel);
+		struct stat st;
+		if (lstat(full, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			if (pm_verify_walk(root, nrel, total_files, max_bytes) != 0) {
+				rc = -1;
+				break;
+			}
+		} else if (S_ISREG(st.st_mode)) {
+			(*total_files)++;
+			size_t sz = (size_t)st.st_size;
+			if (sz > *max_bytes) *max_bytes = sz;
+			if (sz > 20u * 1024u * 1024u) {
+				fprintf(stderr, "FAIL pm-verify: file exceeds 20 MiB: %s (%zu bytes)\n", nrel, sz);
+				rc = -1;
+				break;
+			}
+		}
+	}
+	closedir(d);
+	return rc;
+}
+
+static int pm_check_png_sig(const char *path) {
+	static const uint8_t PNG_SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+	size_t len = 0;
+	uint8_t *b = read_file_bytes(path, 16u * 1024u * 1024u, &len);
+	int ok = (b && len >= 8 && memcmp(b, PNG_SIG, 8) == 0);
+	free(b);
+	return ok ? 0 : -1;
+}
+
+int hw_hnpm_pm_verify_cli(int argc, char **argv) {
+	const char *out_dir = (argc >= 2 && argv[1][0] != '-') ? argv[1] : PM_DEFAULT_OUT;
+	size_t total_files = 0, max_bytes = 0;
+	if (pm_verify_walk(out_dir, "", &total_files, &max_bytes) != 0) return 1;
+	if (total_files > 18000u) {
+		fprintf(stderr, "FAIL pm-verify: too many files: %zu\n", total_files);
+		return 1;
+	}
+
+	char pbuf[PATH_MAX];
+	static const char *const req_root[] = {"index.html",  "404.html", "agents.txt", "robots.txt",
+	                                       "sitemap.xml", "ads.txt",  "_headers",   "-/v1/catalog"};
+	for (size_t i = 0; i < sizeof(req_root) / sizeof(req_root[0]); i++) {
+		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, req_root[i]);
+		if (access(pbuf, R_OK) != 0) {
+			fprintf(stderr, "FAIL pm-verify: missing %s\n", req_root[i]);
+			return 1;
+		}
+	}
+
+	snprintf(pbuf, sizeof(pbuf), "%s/index.html", out_dir);
+	size_t ilen = 0;
+	uint8_t *idx = read_file_bytes(pbuf, 4u * 1024u * 1024u, &ilen);
+	if (!idx) {
+		fprintf(stderr, "FAIL pm-verify: cannot read index.html\n");
+		return 1;
+	}
+	static const char *const req_idx[] = {
+	    "G-CK53145SLH", "twitter:card",     "summary_large_image",        "data-deployed=",
+	    "data-ad-rail", "<link rel=\"icon", "https://github.com/Fracital"};
+	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
+		if (!strstr((const char *)idx, req_idx[i])) {
+			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);
+			free(idx);
+			return 1;
+		}
+	}
+	free(idx);
+
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
+	if (pm_check_png_sig(pbuf) != 0) {
+		fprintf(stderr, "FAIL pm-verify: invalid PNG signature on assets/poster.png\n");
+		return 1;
+	}
+
+	snprintf(pbuf, sizeof(pbuf), "%s/pkg", out_dir);
+	DIR *pd = opendir(pbuf);
+	if (!pd) {
+		fprintf(stderr, "FAIL pm-verify: missing pkg/ dir\n");
+		return 1;
+	}
+	size_t pkg_count = 0;
+	struct dirent *ent;
+	while ((ent = readdir(pd)) != NULL) {
+		const char *slug = ent->d_name;
+		if (strcmp(slug, ".") == 0 || strcmp(slug, "..") == 0) continue;
+		char hp[PATH_MAX];
+		snprintf(hp, sizeof(hp), "%s/pkg/%s/index.html", out_dir, slug);
+		size_t hlen = 0;
+		uint8_t *html = read_file_bytes(hp, 4u * 1024u * 1024u, &hlen);
+		if (!html) continue;
+		static const char *const req_pkg[] = {"data-tab-panel=\"readme\"",
+		                                      "data-tab-panel=\"agents\"",
+		                                      "data-tab-panel=\"files\"",
+		                                      "data-tab-panel=\"commits\"",
+		                                      "data-tab-panel=\"benchmarks\"",
+		                                      "<link rel=\"icon",
+		                                      "img-grid",
+		                                      "data-copy",
+		                                      "<pre><code"};
+		for (size_t i = 0; i < sizeof(req_pkg) / sizeof(req_pkg[0]); i++) {
+			if (!strstr((const char *)html, req_pkg[i])) {
+				fprintf(stderr, "FAIL pm-verify: %s missing '%s'\n", slug, req_pkg[i]);
+				free(html);
+				closedir(pd);
+				return 1;
+			}
+		}
+		free(html);
+		char pp[PATH_MAX];
+		snprintf(pp, sizeof(pp), "%s/assets/%s/poster.png", out_dir, slug);
+		if (pm_check_png_sig(pp) != 0) {
+			fprintf(stderr, "FAIL pm-verify: invalid PNG signature on assets/%s/poster.png\n", slug);
+			closedir(pd);
+			return 1;
+		}
+		pkg_count++;
+	}
+	closedir(pd);
+	if (pkg_count < 9) {
+		fprintf(stderr, "FAIL pm-verify: expected >=9 package pages, got %zu\n", pkg_count);
+		return 1;
+	}
+	printf("PASS pm-site verification (C11): %zu package pages, %zu files, max=%zu bytes\n", pkg_count, total_files,
+	       max_bytes);
+	return 0;
+}
+
+int hw_hnpm_pm_deploy_cli(int argc, char **argv) {
+	int dry_run = 0;
+	const char *out_dir = PM_DEFAULT_OUT;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--dry-run") == 0)
+			dry_run = 1;
+		else if (argv[i][0] != '-')
+			out_dir = argv[i];
+	}
+	char *b_argv[2] = {(char *)"pm-build", (char *)out_dir};
+	if (hw_hnpm_pm_build_cli(2, b_argv) != 0) return 1;
+	char *v_argv[2] = {(char *)"pm-verify", (char *)out_dir};
+	if (hw_hnpm_pm_verify_cli(2, v_argv) != 0) return 1;
+	int rc = hw_hnpm_cf_pages_deploy(out_dir, "pm-eli-gift", "pm.eli.gift", "b8f73a75c87e179944b503ca5450860c", "main",
+	                                 dry_run);
+	char cmd_rm[PATH_MAX + 32];
+	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
+	int rm_rc = system(cmd_rm);
+	(void)rm_rc;
+	return rc;
 }
