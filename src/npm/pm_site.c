@@ -1270,18 +1270,29 @@ static void append_side_rails(sb *out) {
 	sb_puts(out,
 	        "<aside class=\"pm-rail pm-rail-l\" data-pm-rail=\"left\">"
 	        "<div class=\"pm-rail-bar\"><button class=\"pm-rail-close\" type=\"button\" data-pm-close title=\"Close\">"
-	        "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\">"
-	        "<path d=\"M2 2l8 8M10 2l-8 8\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>"
+	        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\">"
+	        "<path d=\"M2 2l6 6M8 2l-6 6\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>"
 	        "</svg><span>Close</span></button></div>"
 	        "<div class=\"pm-rail-slot\" data-pm-slot=\"left\"></div>"
 	        "</aside>\n"
 	        "<aside class=\"pm-rail pm-rail-r\" data-pm-rail=\"right\">"
 	        "<div class=\"pm-rail-bar\"><button class=\"pm-rail-close\" type=\"button\" data-pm-close title=\"Close\">"
-	        "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\">"
-	        "<path d=\"M2 2l8 8M10 2l-8 8\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>"
+	        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\">"
+	        "<path d=\"M2 2l6 6M8 2l-6 6\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>"
 	        "</svg><span>Close</span></button></div>"
 	        "<div class=\"pm-rail-slot\" data-pm-slot=\"right\"></div>"
 	        "</aside>\n");
+}
+
+static void append_bottom_leader(sb *out) {
+	sb_puts(out,
+	        "<div class=\"pm-leader\" data-pm-rail=\"bottom\">"
+	        "<div class=\"pm-rail-bar\"><button class=\"pm-rail-close\" type=\"button\" data-pm-close title=\"Close\">"
+	        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\">"
+	        "<path d=\"M2 2l6 6M8 2l-6 6\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>"
+	        "</svg><span>Close</span></button></div>"
+	        "<div class=\"pm-leader-slot\" data-pm-slot=\"bottom\"></div>"
+	        "</div>\n");
 }
 
 static void str_replace_all(sb *out, const char *src, const char *find, const char *rep) {
@@ -1603,13 +1614,38 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/pkg", out_dir);
 	mkdir_p(pbuf);
 
-	/* Copy style.css and app.js from tools/pm-site/ into /assets/. */
-	const char *css_name = "style.css";
-	const char *js_name = "app.js";
-	snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
-	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/style.css", pbuf);
-	snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
-	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/app.js", pbuf);
+	/* Copy and content-hash style.css and app.js from tools/pm-site/ into /assets/ so deploys bust CDN/browser caches
+	 * immediately. */
+	char css_name[64] = "style.css";
+	char js_name[64] = "app.js";
+	{
+		size_t slen = 0;
+		uint8_t *sraw = read_file_bytes("/home/dev/src/holyWisp/tools/pm-site/style.css", 4u * 1024u * 1024u, &slen);
+		if (sraw) {
+			char hhex[33];
+			hw_blake3_hex32(sraw, slen, hhex);
+			snprintf(css_name, sizeof(css_name), "style-%.8s.css", hhex);
+			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
+			write_file_bytes(pbuf, sraw, slen);
+			free(sraw);
+		} else {
+			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
+			copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/style.css", pbuf);
+		}
+		size_t jlen = 0;
+		uint8_t *jraw = read_file_bytes("/home/dev/src/holyWisp/tools/pm-site/app.js", 4u * 1024u * 1024u, &jlen);
+		if (jraw) {
+			char hhex[33];
+			hw_blake3_hex32(jraw, jlen, hhex);
+			snprintf(js_name, sizeof(js_name), "app-%.8s.js", hhex);
+			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
+			write_file_bytes(pbuf, jraw, jlen);
+			free(jraw);
+		} else {
+			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
+			copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/app.js", pbuf);
+		}
+	}
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
 	write_poster_png(pbuf, "pm.eli.gift", "holywisp C11", "Static package registry and product showcase",
 	                 "$ holywisp install", 11, 87, 208);
@@ -1627,6 +1663,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	    {"vdomCore.wasm", "vdomCore.wasm"},
 	    {"holywisp_tls.wasm", "holywisp_tls.wasm"},
 	    {"holywisp_tls.simd.wasm", "holywisp_tls.simd.wasm"},
+	    {"scopedCss.wasm", "scopedCss.wasm"},
+	    {"lowerer.wasm", "lowerer.wasm"},
+	    {"js2wasm.wasm", "js2wasm.wasm"},
+	    {"brotliDec.wasm", "brotliDec.wasm"},
 	};
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/rt", out_dir);
 	mkdir_p(pbuf);
@@ -1951,6 +1991,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&vh, "\">raw</a></div></header>\n");
 			const char *dot = strrchr(files[fi].rel, '.');
 			append_code_block(&vh, dot ? dot + 1 : "text", (const char *)fraw, flen);
+			append_bottom_leader(&vh);
 			sb_puts(&vh, "<footer class=\"site-foot\"><a href=\"/pkg/");
 			sb_esc(&vh, slug);
 			sb_puts(&vh, "/#files\">back to files</a></footer></div>\n<script src=\"/assets/");
@@ -2074,9 +2115,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		append_commits_table(&ph, repo_dir);
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"benchmarks\" data-tab-panel=\"benchmarks\">");
 		load_repo_benchmarks_md(&mctx, &ph);
+		sb_puts(&ph, "</section>\n");
+		append_bottom_leader(&ph);
 		sb_puts(
 		    &ph,
-		    "</section>\n<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+		    "<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
 		sb_esc(&ph, js_name);
 		sb_puts(&ph, "\" defer></script></body></html>\n");
 
@@ -2173,9 +2216,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	append_code_block(&idx, "sh", root_cmd, strlen(root_cmd));
 	sb_puts(&idx, "<table><tr><th>Package</th><th>Latest</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
 	sb_puts(&idx, index_rows.data ? index_rows.data : "");
+	sb_puts(&idx, "</table>\n");
+	append_bottom_leader(&idx);
 	sb_puts(
 	    &idx,
-	    "</table>\n<footer class=\"site-foot\"><span><a href=\"/-/v1/catalog\">catalog (JSON)</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/robots.txt\">robots.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+	    "<footer class=\"site-foot\"><span><a href=\"/-/v1/catalog\">catalog (JSON)</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/robots.txt\">robots.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
 	sb_esc(&idx, js_name);
 	sb_puts(&idx, "\" defer></script></body></html>\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/index.html", out_dir);

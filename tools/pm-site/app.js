@@ -347,7 +347,7 @@
     });
   }
 
-  // 5. Dismissable desktop side rails (centered Close like Fracital, direct RevIQ + STomp DirectLoader mountShadow fallback).
+  // 5. Dismissable full-height side rails + bottom leaderboard (centered compact Close, always-STomp DirectLoader mountShadow).
   var CLOSE_KEY = "pm_rail_closed_at";
   var CLOSE_TTL_MS = 10 * 60 * 1000;
   var TRANSPARENT_DOMAINS = [
@@ -396,25 +396,8 @@
       );
     }
 
-    function hasVisibleCreative() {
-      for (var i = 0; i < rails.length; i++) {
-        var nodes = rails[i].querySelectorAll("iframe,ins[id^='gpt_unit_']");
-        for (var j = 0; j < nodes.length; j++) {
-          var rect = nodes[j].getBoundingClientRect ? nodes[j].getBoundingClientRect() : null;
-          if (rect && rect.width >= 100 && rect.height >= 40) return true;
-        }
-      }
-      return false;
-    }
-
-    var stompStarted = false;
-    function bootStompFallback(slotName, maxW) {
-      if (stompStarted || isClosed) return;
-      stompStarted = true;
-      for (var i = 0; i < rails.length; i++) {
-        var slotEl = rails[i].querySelector("[data-pm-slot]");
-        if (slotEl) slotEl.innerHTML = "";
-      }
+    function bootStompSlots() {
+      if (isClosed) return;
       Promise.all([import("/assets/rt/c.mjs"), import("/assets/rt/d.mjs")])
         .then(function (mods) {
           var createDirectTransport = mods[0].createDirectTransport;
@@ -439,52 +422,68 @@
               }
             });
           }).then(function (loader) {
-            var html = buildAdFrameHtml("fracit.al", slotName, maxW);
-            var targetUrl = "https://fracit.al/_/v?slot=" + encodeURIComponent(slotName) + "&mw=" + encodeURIComponent(String(maxW));
+            try {
+              loader.prefetch([
+                "https://js.rev.iq/fracit.al",
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js"
+              ], "raw").catch(function () {});
+            } catch (e) {}
+
             for (var m = 0; m < rails.length; m++) {
-              var slotEl = rails[m].querySelector("[data-pm-slot]");
+              var railEl = rails[m];
+              var railKind = railEl.getAttribute("data-pm-rail");
+              var slotEl = railEl.querySelector("[data-pm-slot]");
               if (!slotEl) continue;
-              try {
-                loader.mountShadow(slotEl, targetUrl, {
-                  html: html,
-                  preload: true,
-                  workerUrl: "/assets/rt/vd.js",
-                  isolation: "ad"
-                }).catch(function () {});
-              } catch (e) {}
+
+              var items = [];
+              if (railKind === "bottom") {
+                var bw = Math.min(728, Math.max(300, Math.floor(slotEl.clientWidth) || 728));
+                items.push(
+                  bw >= 728
+                    ? { name: "leaderboard-1", w: 728, h: 90 }
+                    : { name: "mobile-unit-bottom", w: 320, h: 50 }
+                );
+              } else {
+                if (window.innerWidth < 1180) continue;
+                var innerW = Math.min(300, Math.max(160, Math.floor(slotEl.clientWidth) || 300));
+                if (window.innerHeight >= 660) {
+                  items.push({ name: "left-rail-2", w: innerW, h: 600 });
+                } else {
+                  items.push({ name: "left-rail-1", w: innerW, h: 250 });
+                }
+                if (window.innerHeight >= 920) {
+                  items.push({ name: "left-rail-1", w: innerW, h: 250 });
+                }
+              }
+
+              for (var i = 0; i < items.length; i++) {
+                var item = items[i];
+                var hostEl = document.createElement("div");
+                hostEl.style.cssText =
+                  "display:block;width:" + item.w + "px;height:" + item.h +
+                  "px;max-width:100%;overflow:hidden;background:transparent;flex:0 0 auto";
+                slotEl.appendChild(hostEl);
+                var html = buildAdFrameHtml("fracit.al", item.name, item.w);
+                var targetUrl =
+                  "https://fracit.al/_/v?slot=" + encodeURIComponent(item.name) +
+                  "&mw=" + encodeURIComponent(String(item.w));
+                try {
+                  loader.mountShadow(hostEl, targetUrl, {
+                    html: html,
+                    preload: true,
+                    workerUrl: "/assets/rt/vd.js",
+                    isolation: "ad"
+                  }).catch(function () {});
+                } catch (e) {}
+              }
             }
           });
         })
         .catch(function () {});
     }
 
-    if (!isClosed && window.innerWidth >= 1240) {
-      var slotName = window.innerHeight < 700 ? "left-rail-1" : "left-rail-2";
-      var maxW = window.innerWidth >= 1620 ? 300 : window.innerWidth >= 1420 ? 220 : 168;
-      var revFailed = false;
-
-      for (var s = 0; s < rails.length; s++) {
-        var el = rails[s].querySelector("[data-pm-slot]");
-        if (!el) continue;
-        var slotDiv = document.createElement("div");
-        slotDiv.setAttribute("data-ad", slotName);
-        el.appendChild(slotDiv);
-      }
-
-      var revScript = document.createElement("script");
-      revScript.src = "https://js.rev.iq/fracit.al";
-      revScript.async = true;
-      revScript.onerror = function () {
-        revFailed = true;
-        bootStompFallback(slotName, maxW);
-      };
-      document.head.appendChild(revScript);
-
-      window.setTimeout(function () {
-        if (revFailed || !hasVisibleCreative()) {
-          bootStompFallback(slotName, maxW);
-        }
-      }, 2500);
+    if (!isClosed) {
+      bootStompSlots();
     }
   }
 })();
