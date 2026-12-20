@@ -51,13 +51,6 @@ static const char *PM_TOR_ONION_SVG =
     "<circle cx=\"32\" cy=\"32\" r=\"6\" fill=\"#fff\"/>"
     "</svg>\n";
 
-static const char *PM_EPOXY_SVG =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
-    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#141414\"/>"
-    "<path d=\"M16 20l16-8 16 8v24l-16 8-16-8V20z\" fill=\"none\" stroke=\"#0b57d0\" stroke-width=\"4\" stroke-linejoin=\"round\"/>"
-    "<path d=\"M16 20l16 8 16-8M32 28v24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3.5\" stroke-linejoin=\"round\"/>"
-    "</svg>\n";
-
 static const char *PM_AD_SETUP =
     "<script data-ad-setup>(function () {\n"
     "window.__reviqRewardedGate = true;\n"
@@ -130,7 +123,8 @@ static const pm_pkg_meta PM_META[] = {
      "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL},
     {"@mercuryworkshop/epoxy-transport", "/home/dev/src/EpoxyTransport", "https://github.com/Fracital/EpoxyTransport",
      "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport",
-     "Fracital fork of Epoxy encrypted proxy transport", NULL, "epoxy", NULL},
+     "Fracital fork of Epoxy encrypted proxy transport",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
      "Fracital fork of Tor-in-JS / WASM transport", NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
@@ -138,19 +132,21 @@ static const pm_pkg_meta PM_META[] = {
      "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg", NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", "Multiplexed Bare transport interface for web proxies",
-     NULL, "epoxy", NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
     {"@mercuryworkshop/scramjet", NULL, "https://github.com/MercuryWorkshop/scramjet",
-     "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter", NULL,
-     "epoxy", NULL},
+     "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
     {"@mercuryworkshop/libcurl-transport", NULL, "https://github.com/MercuryWorkshop/libcurl.js",
      "https://www.npmjs.com/package/@mercuryworkshop/libcurl-transport",
-     "libcurl/WASM encrypted transport for Bare-Mux", NULL, "epoxy", NULL},
+     "libcurl/WASM encrypted transport for Bare-Mux", "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png",
+     NULL, NULL},
     {"@mercuryworkshop/proxy-transports", NULL, "https://github.com/MercuryWorkshop/proxy-transports",
      "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", "Shared proxy transport interfaces and helpers",
-     NULL, "epoxy", NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
     {"@mercuryworkshop/scramjet-controller", NULL, "https://github.com/MercuryWorkshop/scramjet",
      "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller",
-     "Controller library for Scramjet service-worker registration", NULL, "epoxy", NULL},
+     "Controller library for Scramjet service-worker registration",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
 };
 
 /* ---- Dynamic string buffer ---- */
@@ -1108,10 +1104,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char icon_rel[256] = "";
 		if (meta && meta->inline_svg) {
 			const char *svg = NULL;
-			if (strcmp(meta->inline_svg, "tor") == 0)
-				svg = PM_TOR_ONION_SVG;
-			else if (strcmp(meta->inline_svg, "epoxy") == 0)
-				svg = PM_EPOXY_SVG;
+			if (strcmp(meta->inline_svg, "tor") == 0) svg = PM_TOR_ONION_SVG;
 			if (svg) {
 				size_t slen = strlen(svg);
 				char hhex[33];
