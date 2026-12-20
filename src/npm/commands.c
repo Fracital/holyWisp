@@ -56,6 +56,8 @@ extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const ch
                                    size_t *out_len, long *out_status);
 extern int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len,
                                  uint8_t **out_resp, size_t *out_resp_len, long *out_status);
+extern int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bearer, uint8_t **out_body,
+                                                 size_t *out_len, long *out_status, int *out_from_catalog);
 extern int hw_hnpm_cas_root(char *out, size_t out_cap);
 extern int hw_hnpm_self_update_cli(int argc, char **argv);
 extern int hw_hnpm_parse_allowlist(const char *csv, char **out_items, size_t max_items, size_t *out_count);
@@ -857,10 +859,24 @@ static int cmd_pkg(int argc, char **argv) {
 
 	char url[512];
 	if (strcmp(sub, "info") == 0 && argc >= 3) {
-		if (hw_hnpm_build_packument_url(reg, argv[2], url, sizeof(url)) != 0) {
-			fprintf(stderr, "holywisp pkg info: invalid package name '%s'\n", argv[2]);
-			return 2;
+		uint8_t *resp = NULL;
+		size_t resp_len = 0;
+		long status = 0;
+		int from_catalog = 0;
+		if (hw_hnpm_fetch_packument_catalog_first(argv[2], tok[0] ? tok : NULL, &resp, &resp_len, &status,
+		                                          &from_catalog) != 0 ||
+		    status < 200 || status >= 300) {
+			fprintf(stderr, "holywisp pkg info: %s not found in catalog (%s) or npmjs (HTTP %ld)\n", argv[2], reg,
+			        status);
+			free(resp);
+			return 1;
 		}
+		if (resp && resp_len > 0) {
+			fwrite(resp, 1, resp_len, stdout);
+			if (resp[resp_len - 1] != '\n') putchar('\n');
+		}
+		free(resp);
+		return 0;
 	} else if (strcmp(sub, "search") == 0 && argc >= 3) {
 		snprintf(url, sizeof(url), "%s%s-/v1/search?text=%s", reg, slash, argv[2]);
 	} else if (strcmp(sub, "browse") == 0) {

@@ -14,8 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HW_NPM_DEFAULT_REGISTRY "https://pm.eli.gift/"
-#define HW_NPM_INSTALL_ACCEPT   "application/vnd.npm.install-v1+json"
+#define HW_NPM_DEFAULT_REGISTRY  "https://pm.eli.gift/"
+#define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
+#define HW_NPM_INSTALL_ACCEPT    "application/vnd.npm.install-v1+json"
 
 int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
 int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrides, const char *pkg_name,
@@ -27,6 +28,8 @@ int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bea
                             size_t *out_len, long *out_status);
 int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
                           size_t *out_resp_len, long *out_status);
+int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bearer, uint8_t **out_body, size_t *out_len,
+                                          long *out_status, int *out_from_catalog);
 
 static int valid_gh_segment(const char *s, size_t len) {
 	if (len == 0 || len > 100) return 0;
@@ -302,4 +305,41 @@ int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bea
 int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
                           size_t *out_resp_len, long *out_status) {
 	return http_do("PUT", url, "application/json", bearer, body, body_len, out_resp, out_resp_len, out_status);
+}
+
+/*
+ * Always try our own catalog (HW_NPM_REGISTRY, default https://pm.eli.gift/) first.
+ * Fall back to https://registry.npmjs.org/ (without sending our private Bearer token)
+ * only when the catalog returns HTTP 404 or is unreachable (status 0).
+ */
+int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bearer, uint8_t **out_body, size_t *out_len,
+                                          long *out_status, int *out_from_catalog) {
+	if (out_from_catalog) *out_from_catalog = 0;
+	if (!pkg_name || !out_body || !out_len) return -1;
+	*out_body = NULL;
+	*out_len = 0;
+
+	char cat_url[512];
+	if (hw_hnpm_build_packument_url(NULL, pkg_name, cat_url, sizeof(cat_url)) == 0) {
+		long st = 0;
+		uint8_t *b = NULL;
+		size_t bl = 0;
+		if (http_do("GET", cat_url, HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, &b, &bl, &st) == 0 && st >= 200 &&
+		    st < 300) {
+			*out_body = b;
+			*out_len = bl;
+			if (out_status) *out_status = st;
+			if (out_from_catalog) *out_from_catalog = 1;
+			return 0;
+		}
+		free(b);
+		if (st != 0 && st != 404) {
+			if (out_status) *out_status = st;
+			return -1;
+		}
+	}
+
+	char up_url[512];
+	if (hw_hnpm_build_packument_url(HW_NPM_UPSTREAM_REGISTRY, pkg_name, up_url, sizeof(up_url)) != 0) return -1;
+	return http_do("GET", up_url, HW_NPM_INSTALL_ACCEPT, NULL, NULL, 0, out_body, out_len, out_status);
 }
