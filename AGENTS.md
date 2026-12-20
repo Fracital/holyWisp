@@ -1343,6 +1343,12 @@ The edge web server is documented in `docs/webserver.md`. Keep these invariants 
 | `.github/workflows/release.yml` | Rolling `latest` release: prebuilt binaries plus the `.deb`, the `.rpm` and the npm tarball, one build per push; `npm publish` for a `v*` tag, whose release notes are its `CHANGELOG.md` section. |
 | `.github/workflows/nightly.yml` | `holywisp@nightly` on npm, nightly and on dispatch: waits for `Build` on the commit, builds the tarball once, runs it on every platform it carries, publishes that file. Only its `publish` job holds the OIDC identity, and it runs nothing from the tree. |
 
+## Benchmarks mirror rule
+
+- Keep `BENCHMARKS.md` at the repo root mirrored with the `## Benchmarks` section in `README.md`.
+- `holywisp pm-build` automatically reads `<repo>/BENCHMARKS.md` (falling back to `bench/RESULTS.md`, `bench/README.md`, or `README.md`'s `## Benchmarks` section) and collects `bench/charts/*.png` into each package's `#benchmarks` tab and gallery on `https://pm.eli.gift/`.
+- Whenever you add or update benchmark numbers in either file, mirror the change to the other in the same commit.
+
 ## Hand-off
 
 End every piece of work with: what changed (files and behaviour), what you ran and its result

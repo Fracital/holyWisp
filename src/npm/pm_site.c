@@ -98,6 +98,7 @@ typedef struct {
 	const char *npm_url;
 	const char *desc;
 	const char *icon_src;
+	const char *favicon_src;
 	const char *inline_svg;
 	const char *accent_rgb;
 } pm_pkg_meta;
@@ -105,48 +106,49 @@ typedef struct {
 static const pm_pkg_meta PM_META[] = {
     {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
      "https://www.npmjs.com/package/holywisp", "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", NULL, NULL, NULL},
     {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
      "https://www.npmjs.com/package/@sysce/stomp", "STomp service-worker web proxy rewriter and native edge module",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", NULL, NULL, NULL},
     {"@sysce/estrogen", "/home/dev/src/estrogen", "https://github.com/Fracital/estrogen",
      "https://www.npmjs.com/package/@sysce/estrogen", "Rust/WASM JS/HTML/CSS AST toolchain and bundler",
-     "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL},
+     "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL, NULL},
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
      "https://www.npmjs.com/package/krunknative", "Native C/WASM Krunker engine, SDK, and edge bridge",
-     "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL},
+     "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL, NULL},
     {"@fracital/systemya", "/home/dev/src/SystemYA", "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@fracital/systemya", "SystemYA web frontend built with Astro and TypeScript",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/systemya-blue.png", NULL, NULL, NULL},
     {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@holyunblocker/sdk", "Holy Unblocker games catalog SDK",
-     "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL},
+     "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL, NULL},
     {"@mercuryworkshop/epoxy-transport", "/home/dev/src/EpoxyTransport", "https://github.com/Fracital/EpoxyTransport",
      "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport",
      "Fracital fork of Epoxy encrypted proxy transport",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
-     "Fracital fork of Tor-in-JS / WASM transport", NULL, "tor", NULL},
+     "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
      "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", "Ultraviolet proxy headers package (v3.2.10)",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
+     NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", "Multiplexed Bare transport interface for web proxies",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/scramjet", NULL, "https://github.com/MercuryWorkshop/scramjet",
      "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/libcurl-transport", NULL, "https://github.com/MercuryWorkshop/libcurl.js",
      "https://www.npmjs.com/package/@mercuryworkshop/libcurl-transport",
      "libcurl/WASM encrypted transport for Bare-Mux", "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png",
-     NULL, NULL},
+     NULL, NULL, NULL},
     {"@mercuryworkshop/proxy-transports", NULL, "https://github.com/MercuryWorkshop/proxy-transports",
      "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", "Shared proxy transport interfaces and helpers",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/scramjet-controller", NULL, "https://github.com/MercuryWorkshop/scramjet",
      "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller",
      "Controller library for Scramjet service-worker registration",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
 };
 
 /* ---- Dynamic string buffer ---- */
@@ -338,31 +340,253 @@ static void png_append_chunk(uint8_t **out, size_t *out_len, const char type[4],
 	*out_len += need;
 }
 
-static int write_minimal_poster_png(const char *path, uint8_t r, uint8_t g, uint8_t b) {
+/* Compact 5x7 ASCII bitmap font (0x20..0x7E, 5 column bytes per glyph, LSB = top row). */
+static const uint8_t FONT_5X7[95][5] = {
+    {0x00, 0x00, 0x00, 0x00, 0x00}, /* ' ' */
+    {0x00, 0x00, 0x5f, 0x00, 0x00}, /* '!' */
+    {0x00, 0x07, 0x00, 0x07, 0x00}, /* '"' */
+    {0x14, 0x7f, 0x14, 0x7f, 0x14}, /* '#' */
+    {0x24, 0x2a, 0x7f, 0x2a, 0x12}, /* '$' */
+    {0x23, 0x13, 0x08, 0x64, 0x62}, /* '%' */
+    {0x36, 0x49, 0x55, 0x22, 0x50}, /* '&' */
+    {0x00, 0x05, 0x03, 0x00, 0x00}, /* '\'' */
+    {0x00, 0x1c, 0x22, 0x41, 0x00}, /* '(' */
+    {0x00, 0x41, 0x22, 0x1c, 0x00}, /* ')' */
+    {0x14, 0x08, 0x3e, 0x08, 0x14}, /* '*' */
+    {0x08, 0x08, 0x3e, 0x08, 0x08}, /* '+' */
+    {0x00, 0x50, 0x30, 0x00, 0x00}, /* ',' */
+    {0x08, 0x08, 0x08, 0x08, 0x08}, /* '-' */
+    {0x00, 0x60, 0x60, 0x00, 0x00}, /* '.' */
+    {0x20, 0x10, 0x08, 0x04, 0x02}, /* '/' */
+    {0x3e, 0x51, 0x49, 0x45, 0x3e}, /* '0' */
+    {0x00, 0x42, 0x7f, 0x40, 0x00}, /* '1' */
+    {0x42, 0x61, 0x51, 0x49, 0x46}, /* '2' */
+    {0x21, 0x41, 0x45, 0x4b, 0x31}, /* '3' */
+    {0x18, 0x14, 0x12, 0x7f, 0x10}, /* '4' */
+    {0x27, 0x45, 0x45, 0x45, 0x39}, /* '5' */
+    {0x3c, 0x4a, 0x49, 0x49, 0x30}, /* '6' */
+    {0x01, 0x71, 0x09, 0x05, 0x03}, /* '7' */
+    {0x36, 0x49, 0x49, 0x49, 0x36}, /* '8' */
+    {0x06, 0x49, 0x49, 0x29, 0x1e}, /* '9' */
+    {0x00, 0x36, 0x36, 0x00, 0x00}, /* ':' */
+    {0x00, 0x56, 0x36, 0x00, 0x00}, /* ';' */
+    {0x08, 0x14, 0x22, 0x41, 0x00}, /* '<' */
+    {0x14, 0x14, 0x14, 0x14, 0x14}, /* '=' */
+    {0x00, 0x41, 0x22, 0x14, 0x08}, /* '>' */
+    {0x02, 0x01, 0x51, 0x09, 0x06}, /* '?' */
+    {0x32, 0x49, 0x79, 0x41, 0x3e}, /* '@' */
+    {0x7e, 0x11, 0x11, 0x11, 0x7e}, /* 'A' */
+    {0x7f, 0x49, 0x49, 0x49, 0x36}, /* 'B' */
+    {0x3e, 0x41, 0x41, 0x41, 0x22}, /* 'C' */
+    {0x7f, 0x41, 0x41, 0x22, 0x1c}, /* 'D' */
+    {0x7f, 0x49, 0x49, 0x49, 0x41}, /* 'E' */
+    {0x7f, 0x09, 0x09, 0x09, 0x01}, /* 'F' */
+    {0x3e, 0x41, 0x49, 0x49, 0x7a}, /* 'G' */
+    {0x7f, 0x08, 0x08, 0x08, 0x7f}, /* 'H' */
+    {0x00, 0x41, 0x7f, 0x41, 0x00}, /* 'I' */
+    {0x20, 0x40, 0x41, 0x3f, 0x01}, /* 'J' */
+    {0x7f, 0x08, 0x14, 0x22, 0x41}, /* 'K' */
+    {0x7f, 0x40, 0x40, 0x40, 0x40}, /* 'L' */
+    {0x7f, 0x02, 0x0c, 0x02, 0x7f}, /* 'M' */
+    {0x7f, 0x04, 0x08, 0x10, 0x7f}, /* 'N' */
+    {0x3e, 0x41, 0x41, 0x41, 0x3e}, /* 'O' */
+    {0x7f, 0x09, 0x09, 0x09, 0x06}, /* 'P' */
+    {0x3e, 0x41, 0x51, 0x21, 0x5e}, /* 'Q' */
+    {0x7f, 0x09, 0x19, 0x29, 0x46}, /* 'R' */
+    {0x46, 0x49, 0x49, 0x49, 0x31}, /* 'S' */
+    {0x01, 0x01, 0x7f, 0x01, 0x01}, /* 'T' */
+    {0x3f, 0x40, 0x40, 0x40, 0x3f}, /* 'U' */
+    {0x1f, 0x20, 0x40, 0x20, 0x1f}, /* 'V' */
+    {0x3f, 0x40, 0x38, 0x40, 0x3f}, /* 'W' */
+    {0x63, 0x14, 0x08, 0x14, 0x63}, /* 'X' */
+    {0x07, 0x08, 0x70, 0x08, 0x07}, /* 'Y' */
+    {0x61, 0x51, 0x49, 0x45, 0x43}, /* 'Z' */
+    {0x00, 0x7f, 0x41, 0x41, 0x00}, /* '[' */
+    {0x02, 0x04, 0x08, 0x10, 0x20}, /* '\\' */
+    {0x00, 0x41, 0x41, 0x7f, 0x00}, /* ']' */
+    {0x04, 0x02, 0x01, 0x02, 0x04}, /* '^' */
+    {0x40, 0x40, 0x40, 0x40, 0x40}, /* '_' */
+    {0x00, 0x01, 0x02, 0x04, 0x00}, /* '`' */
+    {0x20, 0x54, 0x54, 0x54, 0x78}, /* 'a' */
+    {0x7f, 0x48, 0x44, 0x44, 0x38}, /* 'b' */
+    {0x38, 0x44, 0x44, 0x44, 0x20}, /* 'c' */
+    {0x38, 0x44, 0x44, 0x48, 0x7f}, /* 'd' */
+    {0x38, 0x54, 0x54, 0x54, 0x18}, /* 'e' */
+    {0x08, 0x7e, 0x09, 0x01, 0x02}, /* 'f' */
+    {0x0c, 0x52, 0x52, 0x52, 0x3e}, /* 'g' */
+    {0x7f, 0x08, 0x04, 0x04, 0x78}, /* 'h' */
+    {0x00, 0x44, 0x7d, 0x40, 0x00}, /* 'i' */
+    {0x20, 0x40, 0x44, 0x3d, 0x00}, /* 'j' */
+    {0x7f, 0x10, 0x28, 0x44, 0x00}, /* 'k' */
+    {0x00, 0x41, 0x7f, 0x40, 0x00}, /* 'l' */
+    {0x7c, 0x04, 0x18, 0x04, 0x78}, /* 'm' */
+    {0x7c, 0x08, 0x04, 0x04, 0x78}, /* 'n' */
+    {0x38, 0x44, 0x44, 0x44, 0x38}, /* 'o' */
+    {0x7c, 0x14, 0x14, 0x14, 0x08}, /* 'p' */
+    {0x08, 0x14, 0x14, 0x18, 0x7c}, /* 'q' */
+    {0x7c, 0x08, 0x04, 0x04, 0x08}, /* 'r' */
+    {0x48, 0x54, 0x54, 0x54, 0x20}, /* 's' */
+    {0x04, 0x3f, 0x44, 0x40, 0x20}, /* 't' */
+    {0x3c, 0x40, 0x40, 0x20, 0x7c}, /* 'u' */
+    {0x1c, 0x20, 0x40, 0x20, 0x1c}, /* 'v' */
+    {0x3c, 0x40, 0x30, 0x40, 0x3c}, /* 'w' */
+    {0x44, 0x28, 0x10, 0x28, 0x44}, /* 'x' */
+    {0x0c, 0x50, 0x50, 0x50, 0x3c}, /* 'y' */
+    {0x44, 0x64, 0x54, 0x4c, 0x44}, /* 'z' */
+    {0x00, 0x08, 0x36, 0x41, 0x00}, /* '{' */
+    {0x00, 0x00, 0x7f, 0x00, 0x00}, /* '|' */
+    {0x00, 0x41, 0x36, 0x08, 0x00}, /* '}' */
+    {0x08, 0x04, 0x08, 0x10, 0x08}, /* '~' */
+};
+
+static void fill_rect(uint8_t *raw, size_t stride, uint32_t w, uint32_t h, uint32_t x0, uint32_t y0, uint32_t rw,
+                      uint32_t rh, uint8_t r, uint8_t g, uint8_t b) {
+	uint32_t x1 = (x0 + rw > w) ? w : x0 + rw;
+	uint32_t y1 = (y0 + rh > h) ? h : y0 + rh;
+	for (uint32_t y = y0; y < y1; y++) {
+		uint8_t *row = raw + (size_t)y * stride;
+		for (uint32_t x = x0; x < x1; x++) {
+			row[1 + x * 3] = r;
+			row[1 + x * 3 + 1] = g;
+			row[1 + x * 3 + 2] = b;
+		}
+	}
+}
+
+static void draw_text_5x7(uint8_t *raw, size_t stride, uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t scale,
+                          uint8_t r, uint8_t g, uint8_t b, const char *text) {
+	if (!text || scale == 0) return;
+	uint32_t cx = x;
+	for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+		unsigned char c = *p;
+		if (c < 0x20 || c > 0x7e) c = ' ';
+		const uint8_t *glyph = FONT_5X7[c - 0x20];
+		for (uint32_t col = 0; col < 5; col++) {
+			uint8_t bits = glyph[col];
+			for (uint32_t row = 0; row < 7; row++) {
+				if (bits & (1u << row)) {
+					fill_rect(raw, stride, w, h, cx + col * scale, y + row * scale, scale, scale, r, g, b);
+				}
+			}
+		}
+		cx += 6 * scale;
+		if (cx + 6 * scale >= w - 56) break;
+	}
+}
+
+static void pkg_accent_rgb(const char *name, uint8_t *r, uint8_t *g, uint8_t *b) {
+	*r = 56;
+	*g = 189;
+	*b = 248;
+	if (!name) return;
+	if (strcmp(name, "holywisp") == 0) {
+		*r = 11;
+		*g = 87;
+		*b = 208;
+	} else if (strcmp(name, "@sysce/stomp") == 0) {
+		*r = 59;
+		*g = 130;
+		*b = 246;
+	} else if (strcmp(name, "@sysce/estrogen") == 0) {
+		*r = 244;
+		*g = 114;
+		*b = 182;
+	} else if (strcmp(name, "krunknative") == 0) {
+		*r = 245;
+		*g = 158;
+		*b = 11;
+	} else if (strcmp(name, "@fracital/systemya") == 0) {
+		*r = 37;
+		*g = 99;
+		*b = 235;
+	} else if (strcmp(name, "@holyunblocker/sdk") == 0) {
+		*r = 16;
+		*g = 185;
+		*b = 129;
+	} else if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0) {
+		*r = 108;
+		*g = 92;
+		*b = 231;
+	} else if (strcmp(name, "tor-js") == 0) {
+		*r = 125;
+		*g = 70;
+		*b = 152;
+	}
+}
+
+static int write_poster_png(const char *path, const char *title, const char *version, const char *desc, const char *cmd,
+                            uint8_t ar, uint8_t ag, uint8_t ab) {
 	const uint32_t w = 1200, h = 630;
 	size_t stride = 1 + (size_t)w * 3;
 	size_t raw_len = stride * h;
 	uint8_t *raw = calloc(1, raw_len);
 	if (!raw) return -1;
+	/* Dark-slate background (#14161b) with subtle 40px dot grid. */
 	for (uint32_t y = 0; y < h; y++) {
 		uint8_t *row = raw + (size_t)y * stride;
 		row[0] = 0;
+		int gy = (y % 40 == 0);
 		for (uint32_t x = 0; x < w; x++) {
-			uint8_t cr = 250, cg = 250, cb = 250;
-			if (y >= 48 && y < 56 && x >= 48 && x < w - 48) {
-				cr = r;
-				cg = g;
-				cb = b;
-			} else if (y >= h - 56 && y < h - 48 && x >= 48 && x < w - 48) {
-				cr = 200;
-				cg = 200;
-				cb = 200;
-			}
-			row[1 + x * 3] = cr;
-			row[1 + x * 3 + 1] = cg;
-			row[1 + x * 3 + 2] = cb;
+			int dot = gy && (x % 40 == 0);
+			row[1 + x * 3] = dot ? 42 : 20;
+			row[1 + x * 3 + 1] = dot ? 47 : 22;
+			row[1 + x * 3 + 2] = dot ? 56 : 27;
 		}
 	}
+	/* Outer frame & top accent stripe. */
+	fill_rect(raw, stride, w, h, 40, 40, w - 80, 10, ar, ag, ab);
+	fill_rect(raw, stride, w, h, 40, 50, 2, h - 90, 43, 48, 58);
+	fill_rect(raw, stride, w, h, w - 42, 50, 2, h - 90, 43, 48, 58);
+	fill_rect(raw, stride, w, h, 40, h - 42, w - 80, 2, 43, 48, 58);
+
+	/* Right-side accent geometric bars. */
+	fill_rect(raw, stride, w, h, w - 120, 110, 44, 10, ar, ag, ab);
+	fill_rect(raw, stride, w, h, w - 150, 134, 74, 6, 43, 48, 58);
+
+	/* Kicker. */
+	draw_text_5x7(raw, stride, w, h, 80, 96, 3, 154, 164, 178, "PM.ELI.GIFT  //  HOLYWISP REGISTRY");
+
+	/* Title (auto-scaled so long scoped names fit cleanly). */
+	const char *t = (title && title[0]) ? title : "pm.eli.gift";
+	size_t tlen = strlen(t);
+	uint32_t tscale = (tlen <= 16) ? 8 : (tlen <= 24) ? 6 : 5;
+	draw_text_5x7(raw, stride, w, h, 80, 175, tscale, 245, 247, 250, t);
+
+	/* Version badge line. */
+	char vline[128];
+	snprintf(vline, sizeof(vline), "v%s", (version && version[0]) ? version : "latest");
+	draw_text_5x7(raw, stride, w, h, 80, 265, 4, ar, ag, ab, (version && version[0] == 'v') ? version : vline);
+
+	/* Description wrapped up to 2 lines (max ~54 chars/line at scale 3). */
+	if (desc && desc[0]) {
+		char l1[64] = "", l2[64] = "";
+		size_t dlen = strlen(desc);
+		size_t cut = (dlen > 54) ? 54 : dlen;
+		if (dlen > 54) {
+			while (cut > 20 && desc[cut] != ' ') cut--;
+		}
+		memcpy(l1, desc, cut);
+		l1[cut] = '\0';
+		draw_text_5x7(raw, stride, w, h, 80, 340, 3, 200, 206, 216, l1);
+		if (cut < dlen) {
+			const char *p2 = desc + cut;
+			while (*p2 == ' ') p2++;
+			size_t n2 = strlen(p2);
+			if (n2 > 54) n2 = 54;
+			memcpy(l2, p2, n2);
+			l2[n2] = '\0';
+			draw_text_5x7(raw, stride, w, h, 80, 378, 3, 200, 206, 216, l2);
+		}
+	}
+
+	/* Bottom command box (#1f232b fill, #3c4352 border). */
+	fill_rect(raw, stride, w, h, 80, 468, w - 160, 74, 31, 35, 43);
+	fill_rect(raw, stride, w, h, 80, 468, w - 160, 2, 60, 67, 82);
+	fill_rect(raw, stride, w, h, 80, 540, w - 160, 2, 60, 67, 82);
+	fill_rect(raw, stride, w, h, 80, 468, 2, 74, 60, 67, 82);
+	fill_rect(raw, stride, w, h, w - 82, 468, 2, 74, 60, 67, 82);
+	draw_text_5x7(raw, stride, w, h, 108, 495, 3, 152, 195, 121, (cmd && cmd[0]) ? cmd : "$ holywisp install");
+
 	/* Stored zlib stream: 2-byte header + N * (5 + block) + 4-byte Adler-32. */
 	size_t max_blk = 65535;
 	size_t nblk = (raw_len + max_blk - 1) / max_blk;
@@ -416,6 +640,26 @@ static int write_minimal_poster_png(const char *path, uint8_t r, uint8_t g, uint
 	int rc = write_file_bytes(path, png, plen);
 	free(png);
 	return rc;
+}
+
+static int find_and_copy_repo_poster(const char *repo_dir, const char *dst_path) {
+	if (!repo_dir) return -1;
+	static const uint8_t PNG_SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+	static const char *const cands[] = {"POSTER.png",      "poster.png",        "docs/assets/poster.png",
+	                                    "docs/poster.png", "public/poster.png", "public/og.png"};
+	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+		char src[PATH_MAX];
+		snprintf(src, sizeof(src), "%s/%s", repo_dir, cands[i]);
+		size_t len = 0;
+		uint8_t *b = read_file_bytes(src, 8u * 1024u * 1024u, &len);
+		if (b && len >= 8 && memcmp(b, PNG_SIG, 8) == 0) {
+			int rc = write_file_bytes(dst_path, b, len);
+			free(b);
+			return rc;
+		}
+		free(b);
+	}
+	return -1;
 }
 
 /* ---- Native C11 Markdown -> HTML renderer ---- */
@@ -485,9 +729,50 @@ static void append_code_block(sb *out, const char *lang, const char *code, size_
 	sb_puts(out, "</code></pre></div>\n");
 }
 
+static int md_is_table_sep(const char *line, size_t len) {
+	int has_dash = 0, has_pipe = 0;
+	for (size_t i = 0; i < len; i++) {
+		char c = line[i];
+		if (c == '-')
+			has_dash = 1;
+		else if (c == '|')
+			has_pipe = 1;
+		else if (c != ' ' && c != '\t' && c != ':')
+			return 0;
+	}
+	return has_dash && has_pipe;
+}
+
+static void md_emit_table_row(sb *out, const char *line, size_t len, const char *cell_tag) {
+	size_t s = 0, e = len;
+	while (s < e && (line[s] == ' ' || line[s] == '\t')) s++;
+	while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t')) e--;
+	if (s < e && line[s] == '|') s++;
+	if (e > s && line[e - 1] == '|') e--;
+	sb_puts(out, "<tr>");
+	size_t p = s;
+	while (p <= e) {
+		size_t bar = p;
+		while (bar < e && line[bar] != '|') bar++;
+		size_t cs = p, ce = bar;
+		while (cs < ce && (line[cs] == ' ' || line[cs] == '\t')) cs++;
+		while (ce > cs && (line[ce - 1] == ' ' || line[ce - 1] == '\t')) ce--;
+		sb_puts(out, "<");
+		sb_puts(out, cell_tag);
+		sb_puts(out, ">");
+		md_inline(out, line + cs, ce - cs);
+		sb_puts(out, "</");
+		sb_puts(out, cell_tag);
+		sb_puts(out, ">");
+		if (bar >= e) break;
+		p = bar + 1;
+	}
+	sb_puts(out, "</tr>\n");
+}
+
 static void md_render_html(sb *out, const char *md, size_t md_len) {
 	sb_puts(out, "<div class=\"md-html\">\n");
-	int in_code = 0, in_ul = 0, in_p = 0;
+	int in_code = 0, in_ul = 0, in_p = 0, in_table = 0;
 	char code_lang[64] = "";
 	sb code_buf;
 	sb_init(&code_buf);
@@ -546,7 +831,42 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 				sb_puts(out, "</ul>\n");
 				in_ul = 0;
 			}
+			if (in_table) {
+				sb_puts(out, "</tbody></table>\n");
+				in_table = 0;
+			}
 			continue;
+		}
+
+		/* GFM pipe table: header row + separator row, followed by body rows. */
+		if (in_table) {
+			if (memchr(line, '|', llen) != NULL) {
+				md_emit_table_row(out, line, llen, "td");
+				continue;
+			}
+			sb_puts(out, "</tbody></table>\n");
+			in_table = 0;
+		} else if (memchr(line, '|', llen) != NULL && pos < md_len) {
+			size_t neol = pos;
+			while (neol < md_len && md[neol] != '\n') neol++;
+			size_t nlen = neol - pos;
+			if (nlen > 0 && md[pos + nlen - 1] == '\r') nlen--;
+			if (md_is_table_sep(md + pos, nlen)) {
+				if (in_p) {
+					sb_puts(out, "</p>\n");
+					in_p = 0;
+				}
+				if (in_ul) {
+					sb_puts(out, "</ul>\n");
+					in_ul = 0;
+				}
+				sb_puts(out, "<table><thead>\n");
+				md_emit_table_row(out, line, llen, "th");
+				sb_puts(out, "</thead><tbody>\n");
+				pos = (neol < md_len) ? neol + 1 : md_len;
+				in_table = 1;
+				continue;
+			}
 		}
 
 		if (llen >= 3 && (strncmp(line, "---", 3) == 0 || strncmp(line, "***", 3) == 0)) {
@@ -630,6 +950,7 @@ static void md_render_html(sb *out, const char *md, size_t md_len) {
 	sb_free(&code_buf);
 	if (in_p) sb_puts(out, "</p>\n");
 	if (in_ul) sb_puts(out, "</ul>\n");
+	if (in_table) sb_puts(out, "</tbody></table>\n");
 	sb_puts(out, "</div>\n");
 }
 
@@ -888,7 +1209,8 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
                                      char alts[][256], size_t max_imgs) {
 	size_t n = 0;
 	if (!repo_dir) return 0;
-	static const char *const subdirs[] = {"docs/assets", "docs/assets/bench", "public", "dist/web"};
+	static const char *const subdirs[] = {"docs/assets", "docs/assets/bench", "bench/charts", "bench/results",
+	                                      "public",      "dist/web"};
 	for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]) && n < max_imgs; i++) {
 		char dir[PATH_MAX];
 		snprintf(dir, sizeof(dir), "%s/%s", repo_dir, subdirs[i]);
@@ -919,6 +1241,50 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
 		closedir(d);
 	}
 	return n;
+}
+
+static void load_repo_benchmarks_md(const char *repo_dir, sb *out_html) {
+	if (!repo_dir) {
+		sb_puts(
+		    out_html,
+		    "<p>No recorded benchmarks yet. Add a root <code>BENCHMARKS.md</code> or a <code>## Benchmarks</code> section in <code>README.md</code>.</p>\n");
+		return;
+	}
+	static const char *const cands[] = {"BENCHMARKS.md", "bench/RESULTS.md", "bench/README.md"};
+	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+		char bp[PATH_MAX];
+		snprintf(bp, sizeof(bp), "%s/%s", repo_dir, cands[i]);
+		size_t blen = 0;
+		uint8_t *bb = read_file_bytes(bp, 128u * 1024u, &blen);
+		if (bb && blen > 0) {
+			md_render_html(out_html, (const char *)bb, blen);
+			free(bb);
+			return;
+		}
+		free(bb);
+	}
+	/* Fall back to extracting ## Benchmarks from README.md. */
+	char rp[PATH_MAX];
+	snprintf(rp, sizeof(rp), "%s/README.md", repo_dir);
+	size_t rlen = 0;
+	uint8_t *rb = read_file_bytes(rp, 256u * 1024u, &rlen);
+	if (rb && rlen > 0) {
+		const char *s = (const char *)rb;
+		const char *hit = strstr(s, "\n## Benchmarks");
+		if (!hit && strncmp(s, "## Benchmarks", 13) == 0) hit = s;
+		if (hit) {
+			if (*hit == '\n') hit++;
+			const char *next = strstr(hit + 13, "\n## ");
+			size_t slen = next ? (size_t)(next - hit) : strlen(hit);
+			md_render_html(out_html, hit, slen);
+			free(rb);
+			return;
+		}
+	}
+	free(rb);
+	sb_puts(
+	    out_html,
+	    "<p>No recorded benchmarks yet. Add a root <code>BENCHMARKS.md</code> or a <code>## Benchmarks</code> section in <code>README.md</code>.</p>\n");
 }
 
 int hw_hnpm_pm_build_cli(int argc, char **argv) {
@@ -957,7 +1323,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, js_name);
 	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/app.js", pbuf);
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
-	write_minimal_poster_png(pbuf, 20, 20, 20);
+	write_poster_png(pbuf, "pm.eli.gift", "holywisp C11", "Static package registry and product showcase",
+	                 "$ holywisp install", 11, 87, 208);
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
 	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
 
@@ -1098,8 +1465,25 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char asset_dir[PATH_MAX];
 		snprintf(asset_dir, sizeof(asset_dir), "%s/assets/%s", out_dir, slug);
 		mkdir_p(asset_dir);
-		snprintf(pbuf, sizeof(pbuf), "%s/poster.png", asset_dir);
-		write_minimal_poster_png(pbuf, 20, 20, 20);
+		snprintf(pbuf, sizeof(pbuf), "%s/assets/%s/poster.png", out_dir, slug);
+		if (find_and_copy_repo_poster(repo_dir, pbuf) != 0) {
+			uint8_t ar = 56, ag = 189, ab = 248;
+			pkg_accent_rgb(name, &ar, &ag, &ab);
+			char pcmd[256];
+			snprintf(pcmd, sizeof(pcmd), "$ holywisp add %s", name);
+			write_poster_png(pbuf, name, latest, desc, pcmd, ar, ag, ab);
+		}
+		char poster_ver[16] = "v1";
+		{
+			size_t pl = 0;
+			uint8_t *pb = read_file_bytes(pbuf, 8u * 1024u * 1024u, &pl);
+			if (pb) {
+				char phx[33];
+				hw_blake3_hex32(pb, pl, phx);
+				snprintf(poster_ver, sizeof(poster_ver), "%.8s", phx);
+				free(pb);
+			}
+		}
 
 		char icon_rel[256] = "";
 		if (meta && meta->inline_svg) {
@@ -1130,6 +1514,26 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			}
 		}
 
+		char fav_rel[256] = "";
+		if (meta && meta->favicon_src && access(meta->favicon_src, R_OK) == 0) {
+			const char *ext = strrchr(meta->favicon_src, '.');
+			if (!ext) ext = ".svg";
+			size_t fl = 0;
+			uint8_t *fb = read_file_bytes(meta->favicon_src, 4u * 1024u * 1024u, &fl);
+			if (fb && fl > 0) {
+				char fhhex[33];
+				hw_blake3_hex32(fb, fl, fhhex);
+				snprintf(pbuf, sizeof(pbuf), "%s/favicon-%.8s%s", asset_dir, fhhex, ext);
+				if (write_file_bytes(pbuf, fb, fl) == 0) {
+					snprintf(fav_rel, sizeof(fav_rel), "/assets/%s/favicon-%.8s%s", slug, fhhex, ext);
+				}
+			}
+			free(fb);
+		}
+		if (!fav_rel[0]) {
+			snprintf(fav_rel, sizeof(fav_rel), "%s", icon_rel[0] ? icon_rel : "/assets/favicon.png");
+		}
+
 		char gsrcs[8][256];
 		char galts[8][256];
 		size_t gcount = 0;
@@ -1141,7 +1545,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 				gcount++;
 			}
 		}
-		snprintf(gsrcs[gcount], 256, "/assets/%s/poster.png", slug);
+		snprintf(gsrcs[gcount], 256, "/assets/%s/poster.png?v=%s", slug, poster_ver);
 		snprintf(galts[gcount], 256, "%s poster", name);
 		gcount++;
 		gcount += collect_gallery_images(repo_dir, asset_dir, slug, gsrcs + gcount, galts + gcount, 8 - gcount);
@@ -1203,8 +1607,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			char ftitle[320], fcanon[512], fog[512];
 			snprintf(ftitle, sizeof(ftitle), "%s - %s - pm.eli.gift", files[fi].rel, name);
 			snprintf(fcanon, sizeof(fcanon), "%s/pkg/%s/files/%s.html", pub, slug, flat);
-			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png", pub, slug);
-			const char *fav = icon_rel[0] ? icon_rel : "/assets/favicon.png";
+			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
+			const char *fav = fav_rel;
 			sb_puts(&vh, "<!doctype html><html lang=\"en\"><head>\n");
 			append_head(&vh, ftitle, files[fi].rel, fcanon, fog, fav, css_name, reviq_on);
 			sb_puts(&vh, "</head><body>\n");
@@ -1257,8 +1661,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char ptitle[256], pcanon[512], pog[512];
 		snprintf(ptitle, sizeof(ptitle), "%s@%s - pm.eli.gift", name, latest);
 		snprintf(pcanon, sizeof(pcanon), "%s/pkg/%s/", pub, slug);
-		snprintf(pog, sizeof(pog), "%s/assets/%s/poster.png", pub, slug);
-		const char *pfav = icon_rel[0] ? icon_rel : "/assets/favicon.png";
+		snprintf(pog, sizeof(pog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
+		const char *pfav = fav_rel;
 		sb_puts(&ph, "<!doctype html><html lang=\"en\"><head>\n");
 		append_head(&ph, ptitle, desc, pcanon, pog, pfav, css_name, reviq_on);
 		sb_puts(&ph, "</head><body>\n");
@@ -1346,15 +1750,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"commits\" data-tab-panel=\"commits\">");
 		append_commits_table(&ph, repo_dir);
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"benchmarks\" data-tab-panel=\"benchmarks\">");
-		if (strcmp(name, "holywisp") == 0) {
-			sb_puts(&ph, "<table><tr><th>Benchmark</th><th>Result</th></tr>"
-			             "<tr><td>powermouse install (272 pkgs)</td><td>2.07 ms cold / 0.09 ms warm</td></tr>"
-			             "<tr><td>Fracital install (575 pkgs)</td><td>4.34 ms cold / 0.20 ms warm</td></tr>"
-			             "<tr><td>SystemYA install (932 pkgs)</td><td>7.48 ms cold / 0.32 ms warm</td></tr>"
-			             "<tr><td>12 MiB HTTPS PUT (edge TLS)</td><td>0.10 s (zero hang)</td></tr></table>\n");
-		} else {
-			sb_puts(&ph, "<p>No recorded benchmark table yet.</p>\n");
-		}
+		load_repo_benchmarks_md(repo_dir, &ph);
 		sb_puts(
 		    &ph,
 		    "</section>\n<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");

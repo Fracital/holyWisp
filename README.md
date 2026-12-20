@@ -541,6 +541,8 @@ differs from wispurr. `make npm` builds the package and `make npm-test` runs its
 
 ## Benchmarks
 
+Canonical mirrored table: [BENCHMARKS.md](BENCHMARKS.md). Keep `BENCHMARKS.md` and this section in sync whenever benchmarks are updated (`holywisp pm-build` renders `BENCHMARKS.md` into `https://pm.eli.gift/pkg/holywisp/#benchmarks`).
+
 `bench/` holds a wispmark-style harness that runs holyWisp, finalwisp (`2.0.0`), wispurr C++23,
 wispurr Go and epoxy-server on the same host, through the same echo service, driven by the same
 clients. Full tables and candidate versions are in [bench/RESULTS.md](bench/RESULTS.md); the method
@@ -644,6 +646,22 @@ multi-threaded Go runtime reaches 24,485 req/s. Full numbers are in
   <source media="(prefers-color-scheme: dark)" srcset="bench/charts/http-footprint-dark.png">
   <img alt="Memory and binary size for holyWisp, nginx and Caddy" src="bench/charts/http-footprint.png">
 </picture>
+
+### Native C11 package manager and Cloudflare CLI
+
+Measured on devbox (3 paired rotated rounds on 2026-12-19, load average `8.85` at start and `9.41` at end) comparing the pure C11 `holywisp` binary against Node.js (`mcp/cli.mjs`).
+
+| Benchmark | C11 | Node.js | Speedup |
+| --- | --- | --- | --- |
+| `cf status` (median of 3) | **327.6 ms** | 8,360.8 ms | **25.52x** |
+| `cf pages --dry-run` (725 files, BLAKE3 + base64) | **257.4 ms** | 2,357.7 ms | **9.16x** |
+| `pm-build` (725 files) | **724.1 ms** | n/a | pure C11 |
+| `pm-verify` (725 files) | **12.3 ms** | n/a | pure C11 |
+| Full `pm-deploy` (build -> verify -> Pages upload -> cleanup) | **4.62 s** | n/a | pure C11 |
+| `powermouse` install (272 pkgs) | **2.07 ms cold / 0.09 ms warm** | n/a | pure C11 |
+| `Fracital` install (575 pkgs) | **4.34 ms cold / 0.20 ms warm** | n/a | pure C11 |
+| `SystemYA` install (932 pkgs) | **7.48 ms cold / 0.32 ms warm** | n/a | pure C11 |
+| 12 MiB HTTPS PUT (edge TLS) | **0.10 s** | n/a | pure C11 |
 
 ## Layout
 
