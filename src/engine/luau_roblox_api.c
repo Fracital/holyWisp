@@ -91,6 +91,9 @@ typedef struct roblox_ctx {
 
 	hw_luau_remote_fn remote_cb;
 	void *remote_ctx;
+
+	hw_luau_era era;
+	double wait_default_dt;
 } roblox_ctx;
 
 static roblox_ctx *get_ctx(hw_luau_vm *vm) {
@@ -1383,6 +1386,15 @@ static int noop_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out
 	return 0;
 }
 
+static int hopperbin_toggle_select_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	*out = hw_luau_nil();
+	if (n < 1 || a[0].type != HW_LUAU_TABLE || !a[0].as.t) return 0;
+	hw_luau_val cur = hw_luau_table_get_str(a[0].as.t, "Active");
+	int active = (cur.type == HW_LUAU_BOOL) ? cur.as.b : 0;
+	hw_luau_table_set_str(vm, a[0].as.t, "Active", hw_luau_bool(!active));
+	return 0;
+}
+
 static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const char *name) {
 	roblox_ctx *rc = get_ctx(vm);
 	hw_luau_table *inst = hw_luau_table_new(vm);
@@ -1455,6 +1467,9 @@ static hw_luau_table *make_instance(hw_luau_vm *vm, const char *cls_name, const 
 		hw_luau_table_set_str(vm, inst, "Deactivated", make_signal(vm));
 		hw_luau_table_set_str(vm, inst, "Selected", make_signal(vm));
 		hw_luau_table_set_str(vm, inst, "Deselected", make_signal(vm));
+		if (strcmp(cls_name, "HopperBin") == 0) {
+			hw_luau_table_set_str(vm, inst, "ToggleSelect", hw_luau_cfunc_val(hopperbin_toggle_select_fn));
+		}
 	} else if (class_is_a(cls_name, "BodyMover")) {
 		hw_luau_table_set_str(vm, inst, "Velocity", make_vec3(vm, 0.0, 2.0, 0.0));
 		hw_luau_table_set_str(vm, inst, "Position", make_vec3(vm, 0.0, 50.0, 0.0));
@@ -2822,6 +2837,25 @@ static int rbx_sim_time_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_
 }
 
 static int rbx_wait_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
+	roblox_ctx *rc = get_ctx(vm);
+	double dt = hw_luau_vm_dt(vm);
+	double floor_dt = (rc && rc->wait_default_dt > 0.0) ? rc->wait_default_dt : 0.0;
+	if (dt <= 0.0 && floor_dt > 0.0) dt = floor_dt;
+	if (n >= 1 && a[0].type == HW_LUAU_NUM) {
+		// Mirror Roblox's float32 duration check: NaN/inf/huge yields one step.
+		float f = (float)a[0].as.n;
+		if (f == f && f < 3.4e38f && f > -3.4e38f) {
+			double req = (double)f;
+			if (req > dt) dt = req;
+		}
+	} else if (floor_dt > dt) {
+		dt = floor_dt;
+	}
+	*out = hw_luau_num(dt);
+	return 0;
+}
+
+static int task_wait_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_val *out) {
 	(void)a;
 	(void)n;
 	*out = hw_luau_num(hw_luau_vm_dt(vm));
@@ -3214,11 +3248,81 @@ int hw_luau_roblox_register(hw_luau_vm *vm) {
 	hw_luau_table_set_str(vm, task_lib, "spawn", hw_luau_cfunc_val(task_spawn_fn));
 	hw_luau_table_set_str(vm, task_lib, "defer", hw_luau_cfunc_val(rbx_spawn_fn));
 	hw_luau_table_set_str(vm, task_lib, "delay", hw_luau_cfunc_val(rbx_delay_fn));
-	hw_luau_table_set_str(vm, task_lib, "wait", hw_luau_cfunc_val(rbx_wait_fn));
+	hw_luau_table_set_str(vm, task_lib, "wait", hw_luau_cfunc_val(task_wait_fn));
 	hw_luau_table_set_str(vm, task_lib, "cancel", hw_luau_cfunc_val(noop_fn));
 	hw_luau_vm_set_global(vm, "task", hw_luau_table_val(task_lib));
 
+	// Default to modern era until the host calls hw_luau_roblox_set_era().
+	hw_luau_roblox_set_era(vm, HW_LUAU_ERA_MODERN);
+
 	return hw_luau_vm_status(vm) == HW_LUAU_OK ? 0 : -1;
+}
+
+hw_luau_era hw_luau_era_for_place(uint64_t place_id) {
+	switch (place_id) {
+	// Classic (2006-2012)
+	case 1818u:       // Crossroads
+	case 47324u:      // Sword Fights on the Heights IV
+	case 1215581239u: // Doomspire Brickbattle
+	case 25415u:      // Rocket Arena
+	case 13083893u:   // The Underground War
+		return HW_LUAU_ERA_CLASSIC;
+	// Legacy (2013-2017)
+	case 189707u:    // Natural Disaster Survival
+	case 142823291u: // Murder Mystery 2
+	case 192800u:    // Work at a Pizza Place
+	case 155615604u: // Prison Life
+	case 286090429u: // Arsenal
+		return HW_LUAU_ERA_LEGACY;
+	default:
+		return HW_LUAU_ERA_MODERN;
+	}
+}
+
+void hw_luau_roblox_set_era(hw_luau_vm *vm, hw_luau_era era) {
+	if (!vm) return;
+	roblox_ctx *rc = get_ctx(vm);
+	if (!rc) return;
+
+	if (era != HW_LUAU_ERA_CLASSIC && era != HW_LUAU_ERA_LEGACY && era != HW_LUAU_ERA_MODERN) {
+		era = HW_LUAU_ERA_MODERN;
+	}
+	rc->era = era;
+
+	if (era == HW_LUAU_ERA_CLASSIC) {
+		rc->wait_default_dt = 1.0 / 30.0;
+		if (rc->workspace) hw_luau_table_set_str(vm, rc->workspace, "FilteringEnabled", hw_luau_bool(0));
+		if (hw_luau_vm_get_global(vm, "LoadLibrary").type == HW_LUAU_NIL) {
+			hw_luau_vm_set_global(vm, "LoadLibrary", hw_luau_cfunc_val(rbx_load_library_fn));
+		}
+	} else if (era == HW_LUAU_ERA_LEGACY) {
+		rc->wait_default_dt = 1.0 / 30.0;
+		if (rc->workspace) hw_luau_table_set_str(vm, rc->workspace, "FilteringEnabled", hw_luau_bool(0));
+		if (hw_luau_vm_get_global(vm, "LoadLibrary").type == HW_LUAU_NIL) {
+			hw_luau_vm_set_global(vm, "LoadLibrary", hw_luau_cfunc_val(rbx_load_library_fn));
+		}
+		(void)get_or_create_service(vm, "CollectionService");
+	} else {
+		rc->wait_default_dt = 0.0;
+		if (rc->workspace) hw_luau_table_set_str(vm, rc->workspace, "FilteringEnabled", hw_luau_bool(1));
+		if (hw_luau_vm_get_global(vm, "task").type == HW_LUAU_NIL) {
+			hw_luau_table *task_lib = hw_luau_table_new(vm);
+			if (task_lib) {
+				hw_luau_table_set_str(vm, task_lib, "spawn", hw_luau_cfunc_val(task_spawn_fn));
+				hw_luau_table_set_str(vm, task_lib, "defer", hw_luau_cfunc_val(rbx_spawn_fn));
+				hw_luau_table_set_str(vm, task_lib, "delay", hw_luau_cfunc_val(rbx_delay_fn));
+				hw_luau_table_set_str(vm, task_lib, "wait", hw_luau_cfunc_val(task_wait_fn));
+				hw_luau_table_set_str(vm, task_lib, "cancel", hw_luau_cfunc_val(noop_fn));
+				hw_luau_vm_set_global(vm, "task", hw_luau_table_val(task_lib));
+			}
+		}
+	}
+}
+
+hw_luau_era hw_luau_roblox_get_era(const hw_luau_vm *vm) {
+	if (!vm) return HW_LUAU_ERA_MODERN;
+	const roblox_ctx *rc = (const roblox_ctx *)hw_luau_vm_host_ctx(vm);
+	return rc ? rc->era : HW_LUAU_ERA_MODERN;
 }
 
 hw_luau_err hw_luau_roblox_tick(hw_luau_vm *vm, uint64_t tick, double dt) {

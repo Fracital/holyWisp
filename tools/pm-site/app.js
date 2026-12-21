@@ -575,7 +575,7 @@
                     : { name: "mobile-unit-bottom", w: 320, h: 50 }
                 );
               } else {
-                if (window.innerWidth < 1180) {
+                if (window.innerWidth < 1380) {
                   railEl.classList.add("is-hidden");
                   continue;
                 }
@@ -590,29 +590,49 @@
                 }
               }
 
-              var mountedHosts = [];
-              for (var i = 0; i < items.length; i++) {
-                var item = items[i];
-                var hostEl = document.createElement("div");
-                hostEl.style.cssText =
-                  "display:block;width:" + item.w + "px;height:" + item.h +
-                  "px;max-width:100%;overflow:hidden;background:transparent;flex:0 0 auto";
-                slotEl.appendChild(hostEl);
-                mountedHosts.push(hostEl);
-                var html = buildAdFrameHtml("fracit.al", item.name, item.w);
-                var targetUrl =
-                  "https://fracit.al/_/v?slot=" + encodeURIComponent(item.name) +
-                  "&mw=" + encodeURIComponent(String(item.w));
-                try {
-                  loader.mountShadow(hostEl, targetUrl, {
-                    html: html,
-                    preload: true,
-                    workerUrl: "/assets/rt/vd.js",
-                    isolation: "ad"
-                  }).catch(function () {});
-                } catch (e) {}
-              }
-              watchRailFill(railEl, mountedHosts);
+              (function (targetRail, totalItems) {
+                var failedCount = 0;
+                var resolvedAny = false;
+                for (var i = 0; i < items.length; i++) {
+                  var item = items[i];
+                  var hostEl = document.createElement("div");
+                  hostEl.style.cssText =
+                    "display:block;width:" + item.w + "px;height:" + item.h +
+                    "px;max-width:100%;overflow:hidden;background:transparent;flex:0 0 auto";
+                  slotEl.appendChild(hostEl);
+                  var html = buildAdFrameHtml("fracit.al", item.name, item.w);
+                  var targetUrl =
+                    "https://fracit.al/_/v?slot=" + encodeURIComponent(item.name) +
+                    "&mw=" + encodeURIComponent(String(item.w));
+                  try {
+                    loader.mountShadow(hostEl, targetUrl, {
+                      html: html,
+                      preload: true,
+                      workerUrl: "/assets/rt/vd.js",
+                      isolation: "ad"
+                    }).then(function () {
+                      // Closed shadow roots (obfuscateDom: true) return hostEl.shadowRoot === null,
+                      // so reveal the rail once STomp resolves mountShadow.
+                      resolvedAny = true;
+                      if (!isClosed && !targetRail.classList.contains("is-hidden")) {
+                        targetRail.classList.add("is-filled");
+                      }
+                    }).catch(function () {
+                      failedCount++;
+                      if (!resolvedAny && failedCount >= totalItems) {
+                        targetRail.classList.remove("is-filled");
+                        targetRail.classList.add("is-hidden");
+                      }
+                    });
+                  } catch (e) {
+                    failedCount++;
+                    if (!resolvedAny && failedCount >= totalItems) {
+                      targetRail.classList.remove("is-filled");
+                      targetRail.classList.add("is-hidden");
+                    }
+                  }
+                }
+              })(railEl, items.length);
             }
           });
         })

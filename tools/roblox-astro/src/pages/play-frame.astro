@@ -183,11 +183,43 @@ import '../styles/upstream/loading-overlay.css';
         font-weight: 600;
         cursor: pointer;
       }
+
+      #canvas {
+        position: relative;
+        z-index: 0;
+      }
+
+      #input-container {
+        position: fixed;
+        top: 0;
+        left: 0;
+        z-index: -100;
+        display: flex;
+        align-items: center;
+        box-sizing: border-box;
+      }
+
+      #input-textarea,
+      #input-input {
+        display: none;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: #ffffff;
+        caret-color: #ffffff;
+        resize: none;
+        box-sizing: border-box;
+        overflow: hidden;
+      }
     </style>
   </head>
   <body>
     <div id="play-frame-stage">
-      <div id="input-container" hidden aria-hidden="true">
+      <div id="input-container">
         <textarea id="input-textarea" autocapitalize="off"></textarea>
         <input id="input-input" autocapitalize="off" />
       </div>
@@ -458,19 +490,35 @@ import '../styles/upstream/loading-overlay.css';
         playLeaveBtn?.addEventListener('click', () => notifyParentExit('error_leave'));
 
         // Guard against forcing OS pointer lock on right-click third-person camera orbit.
+        // Track pointerdown/mousedown/mousemove/pointerup/mouseup in capture phase on window so
+        // pointerdown (which fires before mousedown) never slips past the guard.
         let rightButtonDown = false;
+        let lastRightDownMs = 0;
         let shiftLockActive = false;
-        playCanvas?.addEventListener(
-          'mousedown',
-          (ev) => {
-            if (ev.button === 2) rightButtonDown = true;
-          },
-          true,
-        );
+        const onRightDown = (ev) => {
+          if (ev.button === 2 || (ev.buttons & 2)) {
+            rightButtonDown = true;
+            lastRightDownMs = performance.now();
+          }
+        };
+        const onRightUp = (ev) => {
+          if (ev.button === 2 || !(ev.buttons & 2)) {
+            rightButtonDown = false;
+          }
+        };
+        window.addEventListener('pointerdown', onRightDown, true);
+        window.addEventListener('mousedown', onRightDown, true);
+        window.addEventListener('pointerup', onRightUp, true);
+        window.addEventListener('mouseup', onRightUp, true);
         window.addEventListener(
-          'mouseup',
+          'mousemove',
           (ev) => {
-            if (ev.button === 2) rightButtonDown = false;
+            if (ev.buttons & 2) {
+              rightButtonDown = true;
+              lastRightDownMs = performance.now();
+            } else if (rightButtonDown) {
+              rightButtonDown = false;
+            }
           },
           true,
         );
@@ -490,14 +538,17 @@ import '../styles/upstream/loading-overlay.css';
           },
           true,
         );
-        if (typeof Element !== 'undefined' && Element.prototype && typeof Element.prototype.requestPointerLock === 'function') {
-          const origRequestPointerLock = Element.prototype.requestPointerLock;
-          Element.prototype.requestPointerLock = function patchedRequestPointerLock(...args) {
-            if (rightButtonDown && !shiftLockActive && !document.pointerLockElement) {
-              return Promise.resolve();
-            }
-            return origRequestPointerLock.apply(this, args);
-          };
+        if (typeof Element !== 'undefined' && Element.prototype) {
+          for (const method of ['requestPointerLock', 'mozRequestPointerLock', 'webkitRequestPointerLock']) {
+            const origFn = Element.prototype[method];
+            if (typeof origFn !== 'function') continue;
+            Element.prototype[method] = function patchedRequestPointerLock(...args) {
+              if ((rightButtonDown || performance.now() - lastRightDownMs < 180) && !shiftLockActive && !document.pointerLockElement) {
+                return Promise.resolve();
+              }
+              return origFn.apply(this, args);
+            };
+          }
         }
 
         // Right-click context menu suppression WITHOUT blocking mousedown/mousemove/mouseup button===2
@@ -516,9 +567,11 @@ import '../styles/upstream/loading-overlay.css';
         document.addEventListener('pointerlockchange', syncPointerLockState);
         document.addEventListener('pointerlockerror', syncPointerLockState);
 
-        // Focus canvas cleanly on pointer interaction
+        // Focus canvas cleanly on pointer interaction, without stealing focus back from hidden chat text inputs.
         playCanvas?.addEventListener('mousedown', () => {
-          if (document.activeElement !== playCanvas) {
+          const active = document.activeElement;
+          if (active && (active.id === 'input-textarea' || active.id === 'input-input')) return;
+          if (active !== playCanvas) {
             playCanvas.focus({ preventScroll: true });
           }
         });
@@ -857,24 +910,40 @@ import '../styles/upstream/loading-overlay.css';
             }
             if (
               info.pathname.includes('/universal-app-configuration/') ||
-              info.pathname.includes('/player-policy')
+              info.pathname.includes('/guac-v2/') ||
+              info.pathname.includes('/player-policy') ||
+              info.pathname.includes('/policy-api') ||
+              info.pathname.includes('/v1/get-policy-details') ||
+              info.pathname.includes('reminder-of-norms') ||
+              info.pathname.includes('user-compliance') ||
+              info.pathname.includes('/compliance') ||
+              info.pathname.includes('/norms')
             ) {
-              try {
-                const res = await origFetch(nextInput, init);
-                if (res.ok) return res;
-              } catch {
-                // fall through
-              }
               return new Response(
                 JSON.stringify({
                   isSubjectToChinaPolicies: false,
                   IsSubjectToChinaPolicies: false,
                   isLuobuServer: false,
                   IsLuobuServer: false,
+                  UseLuobuDefault: false,
+                  IsChinaPolicy: false,
                   shouldShowLuobuWarning: false,
                   ShouldShowLuobuWarning: false,
                   showLuobuWarningToast: false,
+                  ShowLuobuWarningToast: false,
                   enableLuobu: false,
+                  DisplayCheckboxUpdate: false,
+                  ShouldShowEducationalPopup: false,
+                  shouldShowEducationalPopup: false,
+                  ShouldShowInGameWarning: false,
+                  shouldShowInGameWarning: false,
+                  ShowInGameWarning: false,
+                  showInGameWarning: false,
+                  shouldShow: false,
+                  enabled: false,
+                  reminderEnabled: false,
+                  showReminder: false,
+                  ShouldShowVng: false,
                 }),
                 { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
               );
@@ -972,22 +1041,23 @@ import '../styles/upstream/loading-overlay.css';
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
             }
-          });
-          playCanvas?.addEventListener('pointerdown', (ev) => {
+          }, { capture: true });
+          window.addEventListener('pointerdown', (ev) => {
             if (ev.button !== 0 || !wtCmdChan) return;
+            if (ev.target !== playCanvas && document.pointerLockElement !== playCanvas) return;
             const now = performance.now();
             if (now - lastToolFireMs < 220) return;
             lastToolFireMs = now;
             try {
               wtCmdChan.postMessage({ type: 'tool_activate', slot: activeToolSlot });
             } catch {}
-          });
+          }, { capture: true });
           window.addEventListener('pagehide', () => {
             try { wtCmdChan?.close(); } catch {}
           });
 
           setProgress(85, 'Loading Roblox WebClient engine...');
-          await loadScript('/rbx/cdn/WasmLoader.js?v=8', true);
+          await loadScript('/rbx/cdn/WasmLoader.js?v=10', true);
 
           playCanvas?.focus({ preventScroll: true });
           window.setTimeout(() => {

@@ -24,7 +24,7 @@ a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 .page-wrap {
-  max-width: 840px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 28px 18px 64px;
 }
@@ -144,9 +144,11 @@ table {
 
 th, td {
   text-align: left;
-  padding: 7px 8px;
+  padding: 7px 6px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 table tr:last-child td {
@@ -158,6 +160,7 @@ th {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .pkg-icon {
@@ -593,7 +596,7 @@ a.pkg-dep:hover {
   border: 0;
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 1380px) {
   .pm-rail {
     display: flex;
     flex-direction: column;
@@ -601,7 +604,7 @@ a.pkg-dep:hover {
     position: fixed;
     top: 12px;
     bottom: 12px;
-    width: clamp(172px, calc((100vw - 840px) / 2 - 12px), 316px);
+    width: clamp(160px, calc((100vw - 1040px) / 2 - 12px), 300px);
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;

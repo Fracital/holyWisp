@@ -853,7 +853,7 @@ static int ra_db_migrate(ra_state *st, char *err, size_t err_cap) {
 	    "'{\"headColorId\":194,\"torsoColorId\":194,\"rightArmColorId\":194,\"leftArmColorId\":194,"
 	    "\"rightLegColorId\":194,\"leftLegColorId\":194}', "
 	    "'{\"height\":1.0,\"width\":0.9,\"head\":1.0,\"depth\":0.9,\"proportion\":0.0,\"bodyType\":0.0}', "
-	    "'[{\"id\":62234425,\"name\":\"Chestnut Bun\",\"assetType\":\"HairAccessory\"},"
+	    "'[{\"id\":62724852,\"name\":\"Chestnut Bun\",\"assetType\":\"HairAccessory\"},"
 	    "{\"id\":144076436,\"name\":\"Jean Jacket with White Trim\",\"assetType\":\"Shirt\"},"
 	    "{\"id\":144076511,\"name\":\"Jeans\",\"assetType\":\"Pants\"}]', "
 	    "EXTRACT(EPOCH FROM NOW())::bigint "
@@ -1435,7 +1435,7 @@ static void ra_grant_starter_items(ra_state *st, int64_t account_id) {
 	if (pg_exec(st->pg,
 	            "INSERT INTO roblox_market_ownership (account_id, item_type, place_id, item_key, quantity) "
 	            "SELECT $1::bigint, 'room_item', v.id, v.id::text, 1 "
-	            "FROM (VALUES (62234425::bigint), (144076436::bigint), (144076511::bigint), "
+	            "FROM (VALUES (62724852::bigint), (144076436::bigint), (144076511::bigint), "
 	            "             (63690008::bigint), (144076358::bigint), (144076760::bigint)) AS v(id) "
 	            "ON CONFLICT (account_id, item_type, place_id, item_key) DO NOTHING",
 	            1, params, &res) != 0) {
@@ -1451,7 +1451,7 @@ static void ra_grant_starter_items_all_existing(ra_state *st) {
 	            "INSERT INTO roblox_market_ownership (account_id, item_type, place_id, item_key, quantity) "
 	            "SELECT a.account_id, 'room_item', v.id, v.id::text, 1 "
 	            "FROM roblox_accounts a "
-	            "CROSS JOIN (VALUES (62234425::bigint), (144076436::bigint), (144076511::bigint), "
+	            "CROSS JOIN (VALUES (62724852::bigint), (144076436::bigint), (144076511::bigint), "
 	            "                   (63690008::bigint), (144076358::bigint), (144076760::bigint)) AS v(id) "
 	            "WHERE a.account_id > 0 "
 	            "ON CONFLICT (account_id, item_type, place_id, item_key) DO NOTHING",
@@ -1480,7 +1480,7 @@ static void ra_seed_avatar_for_gender(ra_state *st, int64_t account_id, int gend
 		colors = "{\"headColorId\":194,\"torsoColorId\":194,\"rightArmColorId\":194,"
 		         "\"leftArmColorId\":194,\"rightLegColorId\":194,\"leftLegColorId\":194}";
 		scales = "{\"height\":1.0,\"width\":0.9,\"head\":1.0,\"depth\":0.9,\"proportion\":0.0,\"bodyType\":0.0}";
-		wearing = "[{\"id\":62234425,\"name\":\"Chestnut Bun\",\"assetType\":\"HairAccessory\"},"
+		wearing = "[{\"id\":62724852,\"name\":\"Chestnut Bun\",\"assetType\":\"HairAccessory\"},"
 		          "{\"id\":144076436,\"name\":\"Jean Jacket with White Trim\",\"assetType\":\"Shirt\"},"
 		          "{\"id\":144076511,\"name\":\"Jeans\",\"assetType\":\"Pants\"}]";
 	}

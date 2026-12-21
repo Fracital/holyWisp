@@ -485,7 +485,13 @@ static int serve_contained_file(const char *root_dir, const char *rel_path, cons
 	snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
 	add_security_headers(resp, is_html);
 	if (immutable_cdn) {
-		add_hdr(resp, "Cache-Control: public, max-age=31536000, immutable");
+		const char *base_name = strrchr(serve_path, '/');
+		base_name = base_name ? base_name + 1 : serve_path;
+		int mutable_shim = strcmp(base_name, "WasmLoader.js") == 0 || strcmp(base_name, "WasmPlayer.js") == 0 ||
+		                   strcmp(base_name, "WebClient.js") == 0 || strcmp(base_name, "stub.js") == 0 ||
+		                   strcmp(base_name, "ClientSettings.json") == 0;
+		add_hdr(resp, mutable_shim ? "Cache-Control: public, max-age=60"
+		                           : "Cache-Control: public, max-age=31536000, immutable");
 		add_hdr(resp, "Vary: Accept-Encoding");
 		if (chosen_enc) {
 			char ce[64];
@@ -922,17 +928,29 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		return 1;
 	}
 
-	// Offline guac-v2 policy stub: serve deterministic local policy JSON instead of dialing upstream.
-	if (strcmp(rule->name, "api") == 0 && strncmp(upstream_path, "/guac-v2/", 9) == 0) {
+	// Offline policy stub: serve deterministic local safe policy JSON instead of dialing upstream.
+	if (strcmp(rule->name, "api") == 0 &&
+	    (strncmp(upstream_path, "/guac-v2/", 9) == 0 ||
+	     strncmp(upstream_path, "/universal-app-configuration/", 29) == 0 ||
+	     strncmp(upstream_path, "/player-policy", 14) == 0 || strncmp(upstream_path, "/policy-api", 11) == 0 ||
+	     strcmp(upstream_path, "/v1/get-policy-details") == 0 || strstr(upstream_path, "reminder-of-norms") != NULL ||
+	     strstr(upstream_path, "user-compliance") != NULL || strstr(upstream_path, "/compliance") != NULL ||
+	     strstr(upstream_path, "/norms") != NULL)) {
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
-		add_hdr(resp, "X-Roblox-Local-Stub: guac-v2");
+		add_hdr(resp, "X-Roblox-Local-Stub: policy");
 		hw_app_http_resp_set_json(resp, 200,
 		                          "{\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
 		                          "\"isLuobuServer\":false,\"IsLuobuServer\":false,"
+		                          "\"UseLuobuDefault\":false,\"IsChinaPolicy\":false,"
 		                          "\"shouldShowLuobuWarning\":false,\"ShouldShowLuobuWarning\":false,"
 		                          "\"showLuobuWarningToast\":false,\"ShowLuobuWarningToast\":false,"
 		                          "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false,"
+		                          "\"ShouldShowEducationalPopup\":false,\"shouldShowEducationalPopup\":false,"
+		                          "\"ShouldShowInGameWarning\":false,\"shouldShowInGameWarning\":false,"
+		                          "\"ShowInGameWarning\":false,\"showInGameWarning\":false,"
+		                          "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,"
+		                          "\"showReminder\":false,\"ShouldShowVng\":false,"
 		                          "\"arePaidRandomItemsRestricted\":false,\"isPaidItemTradingAllowed\":true,"
 		                          "\"allowedExternalLinkReferences\":[\"Discord\",\"YouTube\",\"Twitch\",\"Guilded\"],"
 		                          "\"canUseChat\":true,\"canUseVoice\":true}\n");

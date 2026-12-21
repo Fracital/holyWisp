@@ -12,8 +12,21 @@
 
 typedef void (*hw_luau_remote_fn)(void *ctx, const char *event_name, const hw_luau_val *args, int nargs);
 
+typedef enum hw_luau_era {
+	HW_LUAU_ERA_CLASSIC = 0, // 2006-2012: LoadLibrary, FilteringEnabled=false, 1/30s wait(), Tool/HopperBin
+	HW_LUAU_ERA_LEGACY = 1,  // 2013-2017: FilteringEnabled compat, CollectionService basics
+	HW_LUAU_ERA_MODERN = 2   // 2018+: task library, FilteringEnabled=true
+} hw_luau_era;
+
 // Install all Roblox globals and services into vm. Returns 0 on success, -1 on failure.
 int hw_luau_roblox_register(hw_luau_vm *vm);
+
+// Configure place-era globals and compatibility quirks on a registered VM.
+void hw_luau_roblox_set_era(hw_luau_vm *vm, hw_luau_era era);
+hw_luau_era hw_luau_roblox_get_era(const hw_luau_vm *vm);
+
+// Map a numeric Roblox place ID to its default compatibility era.
+hw_luau_era hw_luau_era_for_place(uint64_t place_id);
 
 // Advance deterministic simulation to (tick, dt): resets per-tick step budget, fires due
 // task.delay/spawn callbacks, advances active TweenService tweens, and fires RunService.Stepped

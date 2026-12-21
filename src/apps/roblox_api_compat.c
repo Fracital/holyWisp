@@ -1822,7 +1822,7 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 			avatar_assets = "[{\"id\":8561741,\"name\":\"Guest Shirt\",\"assetType\":{\"id\":11,\"name\":\"Shirt\"}}]";
 		}
 	} else {
-		const char *starter_assets = (gender == 2) ? "[{\"assetId\":62234425,\"assetTypeId\":41},"
+		const char *starter_assets = (gender == 2) ? "[{\"assetId\":62724852,\"assetTypeId\":41},"
 		                                             "{\"assetId\":144076436,\"assetTypeId\":11},"
 		                                             "{\"assetId\":144076511,\"assetTypeId\":12}]"
 		                                           : "[{\"assetId\":63690008,\"assetTypeId\":41},"
@@ -1849,7 +1849,7 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 					atype = 11;
 				else if (aid == 144076511 || aid == 144076760)
 					atype = 12;
-				else if (aid == 62234425 || aid == 63690008 || aid == 48474294)
+				else if (aid == 62724852 || aid == 62234425 || aid == 63690008 || aid == 48474294)
 					atype = 41;
 				else if (aid == 48474313)
 					atype = 8;
@@ -3356,9 +3356,15 @@ static int handle_experience_guidelines(hw_app_http_resp *resp, int is_head) {
 static const char COMPAT_POLICY_SAFE_JSON[] =
     "{\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
     "\"isLuobuServer\":false,\"IsLuobuServer\":false,"
+    "\"UseLuobuDefault\":false,\"IsChinaPolicy\":false,"
     "\"shouldShowLuobuWarning\":false,\"ShouldShowLuobuWarning\":false,"
     "\"showLuobuWarningToast\":false,\"ShowLuobuWarningToast\":false,"
     "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false,"
+    "\"ShouldShowEducationalPopup\":false,\"shouldShowEducationalPopup\":false,"
+    "\"ShouldShowInGameWarning\":false,\"shouldShowInGameWarning\":false,"
+    "\"ShowInGameWarning\":false,\"showInGameWarning\":false,"
+    "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,\"showReminder\":false,"
+    "\"ShouldShowVng\":false,"
     "\"arePaidRandomItemsRestricted\":false,\"isPaidItemTradingAllowed\":true,"
     "\"isEligibleToPurchaseCommerceProduct\":false,\"isEligibleToPurchaseSubscription\":false,"
     "\"isContentSharingAllowed\":true,\"areAdsAllowed\":false,"
@@ -3376,9 +3382,15 @@ static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is
 		    "\"AvatarEditorShowBuyRobuxOnTopBar\":true,"
 		    "\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
 		    "\"isLuobuServer\":false,\"IsLuobuServer\":false,"
+		    "\"UseLuobuDefault\":false,\"IsChinaPolicy\":false,"
 		    "\"shouldShowLuobuWarning\":false,\"ShouldShowLuobuWarning\":false,"
 		    "\"showLuobuWarningToast\":false,\"ShowLuobuWarningToast\":false,"
-		    "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false}";
+		    "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false,"
+		    "\"ShouldShowEducationalPopup\":false,\"shouldShowEducationalPopup\":false,"
+		    "\"ShouldShowInGameWarning\":false,\"shouldShowInGameWarning\":false,"
+		    "\"ShowInGameWarning\":false,\"showInGameWarning\":false,"
+		    "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,\"showReminder\":false,"
+		    "\"ShouldShowVng\":false}";
 		return resp_send_static_json(resp, 200, JSON, is_head);
 	}
 	if (strcmp(bundle, "content-rating-logo") == 0) {
@@ -4041,6 +4053,16 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		                           "\"deleteMyAccountEnabled\":false,\"disableAndroidAccountInfoReturnpage\":false,"
 		                           "\"disableAndroidDeeplink\":false,\"disableAndroidReturnpage\":false}";
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, JSON, is_head);
+	}
+	if (strncmp(path_buf, "/universal-app-configuration/v1/behaviors/", 42) == 0 ||
+	    strncmp(path_buf, "/apis/universal-app-configuration/v1/behaviors/", 47) == 0 ||
+	    strncmp(path_buf, "/player-policy/", 15) == 0 || strcmp(path_buf, "/player-policy") == 0 ||
+	    strncmp(path_buf, "/apis/player-policy/", 20) == 0 || strcmp(path_buf, "/apis/player-policy") == 0 ||
+	    strncmp(path_buf, "/policy-api/", 12) == 0 || strcmp(path_buf, "/policy-api") == 0 ||
+	    strncmp(path_buf, "/apis/policy-api/", 17) == 0 || strcmp(path_buf, "/apis/policy-api") == 0 ||
+	    strcmp(path_buf, "/v1/get-policy-details") == 0 || strcmp(path_buf, "/apis/v1/get-policy-details") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, COMPAT_POLICY_SAFE_JSON, is_head);
 	}
 	if (strncmp(path_buf, "/product-experimentation-platform/v1/projects/", 46) == 0) {
 		const char *rest = path_buf + 46;

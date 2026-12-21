@@ -1432,6 +1432,17 @@
 html[data-ingame="true"],
 html[data-ingame="true"] body {
   overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.rbx-play-stage {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
 html[data-ingame="true"] .rbx-topnav,

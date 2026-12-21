@@ -3,7 +3,7 @@
 (() => {
   // Same-origin WasmLoader for holyWisp Roblox Web.
   // Resolves all engine assets strictly from same-origin /stomp/up/cdn (no outbound *.rbxcdn.com).
-  const PLAYER_SCRIPT = "WasmPlayer.js?v=7";
+  const PLAYER_SCRIPT = "WasmPlayer.js?v=10";
 
   const loaderBase = (() => {
     const tag = document.currentScript;

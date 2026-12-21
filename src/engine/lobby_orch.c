@@ -916,6 +916,7 @@ static void *default_script_init(const hw_lobby_template *tmpl, uint64_t lobby_i
 		free(st);
 		return NULL;
 	}
+	hw_luau_roblox_set_era(st->vm, hw_luau_era_for_place(tmpl ? tmpl->game_id : 0u));
 	st->step_budget = (cfg && cfg->step_budget > 0) ? cfg->step_budget : HW_LUAU_DEFAULT_STEP_BUDGET;
 	return st;
 }

@@ -123,6 +123,12 @@ static const pm_pkg_meta PM_META[] = {
      "https://www.npmjs.com/package/krunknative", "https://krunk.io",
      "Native C/WASM Krunker engine, SDK, and edge bridge", "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL,
      NULL},
+    {"@sysce/vibeos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos",
+     "https://www.npmjs.com/package/@sysce/vibeos", "https://vibeos.fracit.al",
+     "Browser-native retro Windows desktop environment and runtime", NULL, NULL, NULL, NULL},
+    {"@sysce/vibebox", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos",
+     "https://www.npmjs.com/package/@sysce/vibebox", "https://vibeos.fracit.al",
+     "Virtual machine and headless inspection tooling for vibeOS", NULL, NULL, NULL, NULL},
     {"vibeos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibeos",
      "https://vibeos.fracit.al", "Browser-native retro Windows desktop environment and runtime", NULL, NULL, NULL,
      NULL},
@@ -1860,6 +1866,22 @@ static void append_author_chip(sb *out, const char *avatar_rel) {
 	sb_puts(out, "@e9x</a>");
 }
 
+static void append_pkg_maintainer_chip(sb *out, const char *pkg_name, const char *e9x_avatar_rel,
+                                       const char *pkg_icon_rel) {
+	if (pkg_name && strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) {
+		sb_puts(out,
+		        "<a class=\"author-chip\" href=\"https://github.com/MercuryWorkshop\" rel=\"noopener noreferrer\">");
+		if (pkg_icon_rel && pkg_icon_rel[0]) {
+			sb_puts(out, "<img class=\"author-chip-pfp\" src=\"");
+			sb_esc(out, pkg_icon_rel);
+			sb_puts(out, "\" alt=\"\">");
+		}
+		sb_puts(out, "Mercury Workshop</a>");
+		return;
+	}
+	append_author_chip(out, e9x_avatar_rel);
+}
+
 static void write_author_profile_pages(const char *out_dir, const char *pub, const char *css_name, const char *js_name,
                                        const char *avatar_rel, const char *banner_rel, const char *dance_rel,
                                        const char *wasm_rel, const char *poster_ver, const char *pkg_cards_html,
@@ -3492,7 +3514,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&ph, "\" rel=\"noopener\">npm</a>");
 		}
 		sb_puts(&ph, " ");
-		append_author_chip(&ph, e9x_avatar_rel);
+		append_pkg_maintainer_chip(&ph, name, e9x_avatar_rel, icon_rel);
 		sb_puts(&ph, "</div></header>\n");
 
 		/* Rich Package Metadata Panel (always populated for every package). */
@@ -3726,7 +3748,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&index_rows, "</a>");
 		}
 		sb_puts(&index_rows, "</td><td>");
-		append_author_chip(&index_rows, e9x_avatar_rel);
+		append_pkg_maintainer_chip(&index_rows, name, e9x_avatar_rel, icon_rel);
 		sb_puts(&index_rows, "</td><td data-pkg-size>");
 		sb_esc(&index_rows, sz_str);
 		sb_puts(&index_rows, "</td><td data-pkg-deployed><time datetime=\"");
@@ -3853,23 +3875,6 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	    "<table><tr><th>Package</th><th>Latest</th><th>Website</th><th>Maintainer</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
 	sb_puts(&idx, index_rows.data ? index_rows.data : "");
 	sb_puts(&idx, "</table>\n");
-	sb_puts(
-	    &idx,
-	    "<section class=\"services-section\" aria-label=\"Published services and websites\">\n"
-	    "<h2>Published Services &amp; Websites</h2>\n"
-	    "<div class=\"e9x-connections\">\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://holyunb.locker\" rel=\"noopener noreferrer\">holyunb.locker</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://wisp.baby\" rel=\"noopener noreferrer\">wisp.baby</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://holywisp.fracit.al\" rel=\"noopener noreferrer\">holywisp.fracit.al</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://fracit.al\" rel=\"noopener noreferrer\">fracit.al</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://stomp.fracit.al\" rel=\"noopener noreferrer\">stomp.fracit.al</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://estro.help\" rel=\"noopener noreferrer\">estro.help</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://vibeos.fracit.al\" rel=\"noopener noreferrer\">vibeos.fracit.al</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://krunk.io\" rel=\"noopener noreferrer\">krunk.io</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://roblox.in.net\" rel=\"noopener noreferrer\">roblox.in.net</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://fg.fracit.al\" rel=\"noopener noreferrer\">fg.fracit.al</a>\n"
-	    "<a class=\"e9x-conn-pill\" href=\"https://systemya.fracit.al\" rel=\"noopener noreferrer\">systemya.fracit.al</a>\n"
-	    "</div>\n</section>\n");
 	append_bottom_leader(&idx);
 	sb_puts(
 	    &idx,
@@ -4033,7 +4038,7 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	                                      "href=\"/e9x\"",       "https://github.com/Fracital",
 	                                      "<th>Website</th>",    "https://stomp.fracit.al",
 	                                      "https://estro.help",  "https://vibeos.fracit.al",
-	                                      "https://krunk.io",    "https://roblox.in.net"};
+	                                      "https://krunk.io"};
 	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
 		if (!strstr((const char *)idx, req_idx[i])) {
 			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);
@@ -4151,7 +4156,6 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		                                      "SoftwareSourceCode",
 		                                      "sha256:",
 		                                      "<link rel=\"icon",
-		                                      "href=\"/e9x\"",
 		                                      "img-grid",
 		                                      "data-copy",
 		                                      "<pre><code"};
@@ -4162,6 +4166,19 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 				closedir(pd);
 				return 1;
 			}
+		}
+		if (strncmp(slug, "mercuryworkshop-", 16) == 0) {
+			if (!strstr((const char *)html, "https://github.com/MercuryWorkshop")) {
+				fprintf(stderr, "FAIL pm-verify: %s missing 'https://github.com/MercuryWorkshop'\n", slug);
+				free(html);
+				closedir(pd);
+				return 1;
+			}
+		} else if (!strstr((const char *)html, "href=\"/e9x\"")) {
+			fprintf(stderr, "FAIL pm-verify: %s missing 'href=\"/e9x\"'\n", slug);
+			free(html);
+			closedir(pd);
+			return 1;
 		}
 		free(html);
 		char pp[PATH_MAX];
