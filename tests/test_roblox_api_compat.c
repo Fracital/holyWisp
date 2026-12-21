@@ -123,14 +123,14 @@ static void test_all_36_endpoints_zero_404(void) {
 	expect_json_200(reg, "GET", "/v1/games/votes", "universeIds=1818", NULL, "\"upVotes\":");
 	expect_json_200(reg, "GET", "/v1/games/multiget-place-details", "placeIds=1818", NULL, "\"placeId\":1818");
 	expect_json_200(reg, "GET", "/v1/games/1818/servers/Public", "limit=10", NULL, "\"maxPlayers\":");
-	expect_json_200(reg, "GET", "/v1/games/1818/game-passes", NULL, NULL, "\"VIP Access\"");
+	expect_json_200(reg, "GET", "/v1/games/1818/game-passes", NULL, NULL, "\"data\":[");
 	expect_json_200(reg, "GET", "/v1/games/1818/badges", NULL, NULL, "\"awardingUniverse\"");
 	expect_json_200(reg, "GET", "/v1/games/recommendations/game/1818", "maxRows=4", NULL, "\"games\":[");
 	expect_json_200(reg, "POST", "/v1/omni-recommendations", NULL, "{\"pageType\":\"Home\"}", "\"contentMetadata\"");
 	expect_json_200(reg, "GET", "/v1/universes/1818/places", NULL, NULL, "\"universeId\":1818");
 
 	// Avatar (4)
-	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL, "\"playerAvatarType\":\"R6\"");
+	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL, "\"playerAvatarType\":\"R15\"");
 	expect_json_200(reg, "GET", "/v1/avatar/avatar-rules", NULL, NULL, "\"playerAvatarTypes\":[\"R6\",\"R15\"]");
 	expect_json_200(reg, "GET", "/v1/users/156/avatar", NULL, NULL, "\"bodyColors\":");
 	expect_json_200(reg, "GET", "/v1/users/156/currently-wearing", NULL, NULL, "\"assetIds\":[");

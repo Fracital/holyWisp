@@ -124,6 +124,16 @@ import Shell from '../layouts/Shell.astro';
         ))}
       </div>
     </section>
+
+    <section class="rbx-home-section">
+      <div class="rbx-home-section-head">
+        <h2 class="rbx-home-section-title">All Playable Experiences (<span id="home-all-count">0</span>)</h2>
+        <a href="/catalog" class="rbx-home-see-all">See All</a>
+      </div>
+      <div id="home-all-grid" class="rbx-item-grid" style="margin-bottom:20px">
+        <div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading playable experiences...</div>
+      </div>
+    </section>
   </div>
 
   <style is:global>
@@ -385,6 +395,7 @@ import Shell from '../layouts/Shell.astro';
 
   <script>
     import { CatalogApi, RccApi, SocialApi, TrendingApi, Wave3Api, escapeHtml, formatCompact, votePercent } from '../lib/api';
+    import type { RccPlaceEntry } from '../lib/api';
     import type { CatalogEntry, RccRoom, TrendingEntry } from '../lib/api';
     import {
       fetchOmniBundle,
@@ -452,6 +463,8 @@ import Shell from '../layouts/Shell.astro';
     let classic2011: ExpCardData[] = [];
     let allPlayableCache: ExpCardData[] = [];
 
+    const livePlaceKeys = new Set<string>();
+
     function normalizePlaceKey(raw?: string | null): string {
       return (raw || '')
         .replace(/\.rbxlx?$/i, '')
@@ -465,20 +478,29 @@ import Shell from '../layouts/Shell.astro';
     const VERIFIED_PLAYABLE_KEYS = new Set([
       'base wars',
       'baseplate',
+      'building with friends',
       'catalog heaven',
       'chaos canyon',
       'copper factory tycoon',
       'crossroads',
+      'destruction derby',
+      'destruction derby original xml',
       'doomspire brickbattle',
       'flood escape',
       'glass houses',
       'happy home in robloxia',
       'haunted mansion',
+      'hide and seek',
+      'hide and seek lance7',
       'lumber tycoon',
       'natural disaster survival',
       'paintball classic',
+      'pinball wizards',
+      'pirate army hq',
       'prison life',
       'rocket arena',
+      'rocket fight advanced',
+      'roblox city',
       'speed run 4',
       'survive the disasters',
       'sword fights on the heights iv',
@@ -488,8 +510,31 @@ import Shell from '../layouts/Shell.astro';
     function isPlayableCard(card: ExpCardData): boolean {
       const pk = normalizePlaceKey(card.placeFile || '');
       const tk = normalizePlaceKey(card.title || '');
-      if (pk !== '' && pk !== 'baseplate' && VERIFIED_PLAYABLE_KEYS.has(pk)) return true;
-      return tk !== '' && VERIFIED_PLAYABLE_KEYS.has(tk);
+      if (pk !== '' && pk !== 'baseplate') {
+        if (livePlaceKeys.size > 0 && livePlaceKeys.has(pk)) return true;
+        if (VERIFIED_PLAYABLE_KEYS.has(pk)) return true;
+      }
+      if (tk !== '') {
+        if (livePlaceKeys.size > 0 && livePlaceKeys.has(tk)) return true;
+        if (VERIFIED_PLAYABLE_KEYS.has(tk)) return true;
+      }
+      return false;
+    }
+
+    function absorbLivePlaces(places: Array<string | RccPlaceEntry>): void {
+      for (const p of places) {
+        if (typeof p === 'string') {
+          const k = normalizePlaceKey(p);
+          if (k) livePlaceKeys.add(k);
+          continue;
+        }
+        const fileKey = normalizePlaceKey(p.file || p.name || '');
+        if (fileKey) livePlaceKeys.add(fileKey);
+        const stem = normalizePlaceKey((p.name || '').replace(/\.rbxlx?$/i, ''));
+        if (stem) livePlaceKeys.add(stem);
+        const nameKey = normalizePlaceKey((p.name || '').replace(/\.rbxlx?$/i, '').replace(/[_\-]+/g, ' '));
+        if (nameKey) livePlaceKeys.add(nameKey);
+      }
     }
 
     function applyLiveStats(card: ExpCardData): ExpCardData {
@@ -720,6 +765,76 @@ import Shell from '../layouts/Shell.astro';
       return [...cards.slice(n), ...cards.slice(0, n)];
     }
 
+    let allPlayableLoaded = false;
+
+    function renderAllPlayableGrid(): void {
+      if (allPlayableLoaded) return;
+      const grid = document.getElementById('home-all-grid');
+      if (!grid) return;
+      const seen = new Set<string>();
+      const cards: ExpCardData[] = [];
+      for (const card of allPlayableCache) {
+        const key = card.idKey || card.href;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cards.push(card);
+      }
+      const countEl = document.getElementById('home-all-count');
+      if (countEl) countEl.textContent = String(cards.length);
+      if (!cards.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">No playable experiences staged yet.</div>`;
+        return;
+      }
+      grid.innerHTML = cards.map((c) => renderExpCard(c, true)).join('');
+    }
+
+    async function loadAllPlayable(): Promise<void> {
+      const grid = document.getElementById('home-all-grid');
+      if (!grid) return;
+      const staged = new Set<string>();
+      for (const k of livePlaceKeys) staged.add(k);
+      try {
+        let cursor: string | undefined;
+        const collected: CatalogEntry[] = [];
+        for (let page = 0; page < 40; page++) {
+          const res = await CatalogApi.listEntries({ sort: 'updated', limit: 100, cursor });
+          if (!res || !Array.isArray(res.entries)) break;
+          collected.push(...res.entries);
+          if (!res.hasMore || !res.nextCursor) break;
+          cursor = res.nextCursor;
+        }
+        const cards: ExpCardData[] = [];
+        const seen = new Set<string>();
+        for (const entry of collected) {
+          const pk = normalizePlaceKey(entry.placeFile || '');
+          const tk = normalizePlaceKey(entry.title || '');
+          const stagedFile = pk !== '' && pk !== 'baseplate' && staged.has(pk);
+          const stagedTitle = tk !== '' && staged.has(tk);
+          if (!stagedFile && !stagedTitle) continue;
+          if (seen.has(String(entry.placeId))) continue;
+          seen.add(String(entry.placeId));
+          cards.push(fromCatalog(entry));
+        }
+        cards.sort((a, b) => {
+          const ha = a.thumb ? 1 : 0;
+          const hb = b.thumb ? 1 : 0;
+          if (ha !== hb) return hb - ha;
+          if ((b.visits || 0) !== (a.visits || 0)) return (b.visits || 0) - (a.visits || 0);
+          return a.title.localeCompare(b.title);
+        });
+        allPlayableLoaded = true;
+        const countEl = document.getElementById('home-all-count');
+        if (countEl) countEl.textContent = String(cards.length);
+        if (!cards.length) {
+          grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">No playable experiences staged yet.</div>`;
+          return;
+        }
+        grid.innerHTML = cards.map((c) => renderExpCard(c, true)).join('');
+      } catch {
+        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Could not load playable experiences.</div>`;
+      }
+    }
+
     function renderFromOmniBundle(bundle: OmniBundleResponse): void {
       lastOmniBundle = bundle;
       const localEntries = Array.from(localStatsByPlaceId.values()).map(fromCatalog);
@@ -764,6 +879,8 @@ import Shell from '../layouts/Shell.astro';
 
       const upcomingGrid = document.getElementById('home-upcoming-grid');
       if (upcomingGrid) upcomingGrid.innerHTML = upcomingCards.map((c) => renderExpCard(c, true)).join('');
+
+      renderAllPlayableGrid();
     }
 
     async function loadHome(): Promise<void> {
@@ -773,13 +890,19 @@ import Shell from '../layouts/Shell.astro';
         renderFromOmniBundle(warmBundle);
       }
 
-      // Single-round-trip omni-bundle + real catalog stats + live RCC rooms + friends in parallel
-      const [bundleRes, friendsRes, catalogRes, roomsRes] = await Promise.allSettled([
+      // Single-round-trip omni-bundle + real catalog stats + live RCC rooms + friends + staged places in parallel
+      const [bundleRes, friendsRes, catalogRes, roomsRes, placesRes] = await Promise.allSettled([
         fetchOmniBundle({ onUpdate: renderFromOmniBundle }),
         SocialApi.friends(),
         CatalogApi.listEntries({ sort: 'popular', limit: 100 }),
         RccApi.listRooms(),
+        RccApi.listPlaces(),
       ]);
+
+      if (placesRes.status === 'fulfilled') {
+        absorbLivePlaces(placesRes.value.places || []);
+        void loadAllPlayable();
+      }
 
       if (catalogRes.status === 'fulfilled') {
         for (const e of catalogRes.value.entries || []) {

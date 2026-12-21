@@ -61,6 +61,15 @@ EXPLICIT_UNIVERSE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# esz's curated archive filename format:
+#   "<title>, ID <placeId>, Created YYYY-MM-DD, by UserId <userId>"
+ESZ_TITLE_TAIL_RE = re.compile(
+    r",\s*ID\s*(\d{2,18})"
+    r"(?:,\s*Created\s*(\d{4}-\d{1,2}-\d{1,2}))?"
+    r"(?:,\s*by\s*UserId\s*(\d{1,18}))?\s*$",
+    re.IGNORECASE,
+)
+
 # Date / year patterns.
 ISO_DATE_RE = re.compile(r"\b(20[0-2]\d)[-./_](0?[1-9]|1[0-2])(?:[-./_](0?[1-9]|[12]\d|3[01]))?\b")
 SLASH_DATE_RE = re.compile(r"\b(0?[1-9]|1[0-2])[-./](0?[1-9]|[12]\d|3[01])[-./](20[0-2]\d)\b")
@@ -198,6 +207,23 @@ def _parse_int(val: Any) -> int | None:
     return None
 
 
+def parse_esz_title(raw: str) -> tuple[str, int | None, str | None, str | None]:
+    """Split an esz archive title into (clean title, place_id, iso date, user id).
+
+    esz's curated archive names look like
+    ``the santa inn, ID 21281, Created 2006-12-21, by UserId 9523``.
+    """
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    m = ESZ_TITLE_TAIL_RE.search(text)
+    if not m:
+        return text, None, None, None
+    place_id = int(m.group(1))
+    iso = m.group(2)
+    user_id = m.group(3)
+    clean = text[: m.start()].strip(" ,;")
+    return (clean or text), place_id, iso, user_id
+
+
 def extract_ids(row: dict[str, Any]) -> tuple[list[int], list[int]]:
     """Recover (place_ids, universe_ids) from a manifest row."""
     place_ids: set[int] = set()
@@ -244,6 +270,13 @@ def extract_ids(row: dict[str, Any]) -> tuple[list[int], list[int]]:
             val = int(m.group(1))
             if val > 0:
                 universe_ids.add(val)
+
+    # 4. Curated esz titles: "<title>, ID <placeId>, Created <date>, by UserId <uid>"
+    esz = row.get("esz_title")
+    if esz:
+        _, pid, _, _ = parse_esz_title(str(esz))
+        if pid is not None:
+            place_ids.add(pid)
 
     return sorted(place_ids), sorted(universe_ids)
 
@@ -508,7 +541,7 @@ def era_bucket(era: str) -> str:
 
 def classify_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Group manifest rows into canonical game records and compute summary stats."""
-    groups: dict[str, list[tuple[str, dict[str, Any], list[int], list[int]]]] = (
+    groups: dict[str, list[tuple[str, dict[str, Any], list[int], list[int], list[int]]]] = (
         collections.defaultdict(list)
     )
 
@@ -516,9 +549,26 @@ def classify_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
         raw_name = str(row.get("name") or "")
         item = str(row.get("item") or "")
         item_path = str(row.get("item_path") or "")
-        # Prefer curated titles when harvester attaches esz_title or ia_title.
-        preferred_title = str(row.get("esz_title") or row.get("ia_title") or "").strip()
-        title_source = preferred_title if preferred_title else raw_name
+
+        # Curated titles win over raw filenames when harvester attaches them.
+        esz = str(row.get("esz_title") or "").strip()
+        ia_title = str(row.get("ia_title") or "").strip()
+        if esz:
+            clean_title, esz_pid, esz_iso, esz_uid = parse_esz_title(esz)
+            title_source = clean_title
+            if esz_pid is not None:
+                row = {**row, "place_id_guess": row.get("place_id_guess") or esz_pid}
+            if esz_iso:
+                y = int(esz_iso[:4])
+                if _is_valid_year(y):
+                    row = {**row, "year": row.get("year") or y}
+            creator_ids = [int(esz_uid)] if esz_uid and esz_uid.isdigit() else []
+        elif ia_title:
+            title_source = ia_title
+            creator_ids = []
+        else:
+            title_source = raw_name
+            creator_ids = []
 
         stripped = strip_title(title_source, item=item, item_path=item_path)
         key = normalize_key(stripped)
@@ -540,12 +590,14 @@ def classify_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             "sha256": row.get("sha256"),
             "_uncopylocked": uncopy,
         }
+        if creator_ids:
+            variant_rec["creator_user_ids"] = creator_ids
         if row.get("download_error"):
             variant_rec["download_error"] = row["download_error"]
         if place_ids:
             variant_rec["place_id_guess"] = place_ids[0]
 
-        groups[key].append((stripped, variant_rec, place_ids, universe_ids))
+        groups[key].append((stripped, variant_rec, place_ids, universe_ids, creator_ids))
 
     games: list[dict[str, Any]] = []
     used_slugs: dict[str, int] = {}
@@ -554,12 +606,14 @@ def classify_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
         display_title = choose_display_title([e[0] for e in entries])
         all_place_ids: set[int] = set()
         all_universe_ids: set[int] = set()
+        all_creator_ids: set[int] = set()
         variants_internal: list[dict[str, Any]] = []
         has_uncopy = False
 
-        for _, vrec, pids, uids in entries:
+        for _, vrec, pids, uids, cids in entries:
             all_place_ids.update(pids)
             all_universe_ids.update(uids)
+            all_creator_ids.update(cids)
             if vrec["_uncopylocked"]:
                 has_uncopy = True
             variants_internal.append(vrec)
@@ -593,6 +647,7 @@ def classify_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             "era": era,
             "place_ids": sorted(all_place_ids),
             "universe_ids": sorted(all_universe_ids),
+            "creator_user_ids": sorted(all_creator_ids),
             "variants": clean_variants,
             "primary": primary,
             "has_uncopylocked": has_uncopy,

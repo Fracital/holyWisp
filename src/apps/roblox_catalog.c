@@ -22,6 +22,8 @@
 #include "holywisp/buf.h"
 #include "holywisp/log.h"
 
+#include "roblox_archive_seed.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -479,6 +481,207 @@ static int json_get_pg_tags_array(const char *body, size_t len, const char *key,
 
 // ---- Schema & Migrations ----------------------------------------------------------------------
 
+// ---- Archive seed (staged classic places) -----------------------------------------------------
+
+// The archive seed lands in one multi-row INSERT per table, with every value a bound
+// parameter: no title or file name is ever pasted into SQL text. A slug that another row
+// already owns would fail the whole statement, so the seed runs in small batches and a
+// batch that hits a slug clash is retried row by row (the clashing row is skipped, the
+// rest of the archive still lands).
+#define HW_ARCHIVE_SEED_BATCH 64
+
+static const char *const HW_ARCHIVE_SEED_DESC_REAL = "Classic Roblox experience restored from the community archive.";
+static const char *const HW_ARCHIVE_SEED_DESC_SYNTH =
+    "Classic Roblox experience from the community archive (offline copy, not the live Roblox place).";
+
+// One INSERT for one row, used when a batch has to fall back to single rows.
+static int catalog_seed_row(catalog_state *st, const hw_archive_seed_row *row, int synthetic, char *err,
+                            size_t err_cap) {
+	hw_buf sql;
+	hw_buf_init(&sql);
+	const char *params[8];
+	int nparams = 0;
+	char pid_s[24];
+	snprintf(pid_s, sizeof(pid_s), "%lld", (long long)row->place_id);
+	char thumb[128];
+	if (row->has_icon) {
+		snprintf(thumb, sizeof(thumb), "/thumbs/%lld-icon.png", (long long)row->place_id);
+	} else {
+		thumb[0] = '\0';
+	}
+	char pop[24];
+	snprintf(pop, sizeof(pop), "%lld", 200000LL + (long long)(row->place_id % 100000));
+	params[nparams++] = pid_s;
+	params[nparams++] = row->slug;
+	params[nparams++] = row->place_file;
+	params[nparams++] = row->title;
+	params[nparams++] = synthetic ? HW_ARCHIVE_SEED_DESC_SYNTH : HW_ARCHIVE_SEED_DESC_REAL;
+	params[nparams++] = thumb;
+	params[nparams++] = pop;
+	const char *prefix = "INSERT INTO roblox_catalog_entries "
+	                     "(place_id, slug, place_file, title, description, thumbnail_url, tags, genre, "
+	                     "author_account_id, author_username, curated_rank, popularity_score, max_players, "
+	                     "is_published) VALUES ($1::bigint, $2, $3, $4, $5, $6, "
+	                     "ARRAY['trending','2006-2014','classic'], 'classic', 1, 'Roblox Archive', 600, "
+	                     "$7::bigint, 12, TRUE) "
+	                     "ON CONFLICT (place_id) DO UPDATE SET place_file = EXCLUDED.place_file, "
+	                     "title = EXCLUDED.title, thumbnail_url = EXCLUDED.thumbnail_url, "
+	                     "is_published = TRUE, "
+	                     "popularity_score = GREATEST(roblox_catalog_entries.popularity_score, "
+	                     "EXCLUDED.popularity_score), updated_at = NOW();";
+	if (hw_buf_append(&sql, prefix, strlen(prefix)) != 0 || hw_buf_append_u8(&sql, 0) != 0) {
+		hw_buf_free(&sql);
+		return -1;
+	}
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	int rc = pg_exec(st->pg, (const char *)hw_buf_head(&sql), nparams, params, &res);
+	if (rc != 0) {
+		// A slug another row already owns is not a reason to abort the whole seed: the
+		// archive has hundreds of files and two of them can normalise to one slug. Skip
+		// that one file and keep going, so the rest of the archive still lands.
+		if (res.err[0] != '\0' && strstr(res.err, "roblox_catalog_entries_slug_key") != NULL) {
+			HW_WARN_LIMITED("roblox_catalog", "catalog seed %lld skipped (slug %s taken)", (long long)row->place_id,
+			                row->slug);
+			pg_result_free(&res);
+			hw_buf_free(&sql);
+			return 0;
+		}
+		if (err && err_cap > 0) {
+			snprintf(err, err_cap, "catalog seed %lld failed: %s", (long long)row->place_id,
+			         res.err[0] ? res.err : "pg error");
+		}
+		pg_result_free(&res);
+		hw_buf_free(&sql);
+		return -1;
+	}
+	pg_result_free(&res);
+	hw_buf_free(&sql);
+	return 0;
+}
+
+// Insert one batch of rows in a single statement. Returns 0 on success, 1 when the batch
+// hit a slug clash (the caller retries the rows one by one), -1 on a real error.
+static int catalog_seed_batch(catalog_state *st, const hw_archive_seed_row *rows, size_t count, int synthetic,
+                              char *err, size_t err_cap) {
+	if (count == 0) return 0;
+	hw_buf sql;
+	hw_buf_init(&sql);
+	const char *prefix = "INSERT INTO roblox_catalog_entries "
+	                     "(place_id, slug, place_file, title, description, thumbnail_url, tags, genre, "
+	                     "author_account_id, author_username, curated_rank, popularity_score, max_players, "
+	                     "is_published) VALUES";
+	if (hw_buf_append(&sql, prefix, strlen(prefix)) != 0) {
+		hw_buf_free(&sql);
+		return -1;
+	}
+	// Each row needs 7 parameters, so a batch of N needs 7N.
+	const int params_cap = HW_ARCHIVE_SEED_BATCH * 7 + 8;
+	const char **params = (const char **)calloc((size_t)params_cap, sizeof(*params));
+	// The bound values have to outlive the loop, so the three formatted strings per row live
+	// in one arena instead of on the stack.
+	char(*strs)[160] = calloc((size_t)HW_ARCHIVE_SEED_BATCH * 3, sizeof(*strs));
+	if (!params || !strs) {
+		free(params);
+		free(strs);
+		hw_buf_free(&sql);
+		return -1;
+	}
+	int nparams = 0;
+	for (size_t i = 0; i < count; i++) {
+		const hw_archive_seed_row *row = &rows[i];
+		char *pid_s = strs[i * 3];
+		char *thumb = strs[i * 3 + 1];
+		char *pop = strs[i * 3 + 2];
+		snprintf(pid_s, 160, "%lld", (long long)row->place_id);
+		if (row->has_icon) {
+			snprintf(thumb, 160, "/thumbs/%lld-icon.png", (long long)row->place_id);
+		} else {
+			thumb[0] = '\0';
+		}
+		snprintf(pop, 160, "%lld", 200000LL + (long long)(row->place_id % 100000));
+		if (i > 0 && hw_buf_append_u8(&sql, ',') != 0) {
+			free(params);
+			free(strs);
+			hw_buf_free(&sql);
+			return -1;
+		}
+		char tuple[160];
+		snprintf(tuple, sizeof(tuple),
+		         " ($%d::bigint, $%d, $%d, $%d, $%d, $%d, "
+		         "ARRAY['trending','2006-2014','classic'], 'classic', 1, 'Roblox Archive', 600, "
+		         "$%d::bigint, 12, TRUE)",
+		         nparams + 1, nparams + 2, nparams + 3, nparams + 4, nparams + 5, nparams + 6, nparams + 7);
+		if (hw_buf_append(&sql, tuple, strlen(tuple)) != 0) {
+			free(params);
+			free(strs);
+			hw_buf_free(&sql);
+			return -1;
+		}
+		params[nparams++] = pid_s;
+		params[nparams++] = row->slug;
+		params[nparams++] = row->place_file;
+		params[nparams++] = row->title;
+		params[nparams++] = synthetic ? HW_ARCHIVE_SEED_DESC_SYNTH : HW_ARCHIVE_SEED_DESC_REAL;
+		params[nparams++] = thumb;
+		params[nparams++] = pop;
+	}
+	const char *suffix = " ON CONFLICT (place_id) DO UPDATE SET place_file = EXCLUDED.place_file, "
+	                     "title = EXCLUDED.title, thumbnail_url = EXCLUDED.thumbnail_url, "
+	                     "is_published = TRUE, "
+	                     "popularity_score = GREATEST(roblox_catalog_entries.popularity_score, "
+	                     "EXCLUDED.popularity_score), updated_at = NOW();";
+	if (hw_buf_append(&sql, suffix, strlen(suffix)) != 0 || hw_buf_append_u8(&sql, 0) != 0) {
+		free(params);
+		free(strs);
+		hw_buf_free(&sql);
+		return -1;
+	}
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	int rc = pg_exec(st->pg, (const char *)hw_buf_head(&sql), nparams, params, &res);
+	int out = 0;
+	if (rc != 0) {
+		if (res.err[0] != '\0' && strstr(res.err, "roblox_catalog_entries_slug_key") != NULL) {
+			out = 1; // A slug clash: the caller retries the rows one by one.
+		} else {
+			if (err && err_cap > 0) {
+				snprintf(err, err_cap, "catalog seed batch failed: %s", res.err[0] ? res.err : "pg error");
+			}
+			out = -1;
+		}
+	}
+	pg_result_free(&res);
+	free(params);
+	free(strs);
+	hw_buf_free(&sql);
+	return out;
+}
+
+static int catalog_seed_table(catalog_state *st, const hw_archive_seed_row *rows, size_t count, int synthetic,
+                              char *err, size_t err_cap) {
+	for (size_t off = 0; off < count;) {
+		size_t n = count - off;
+		if (n > HW_ARCHIVE_SEED_BATCH) n = HW_ARCHIVE_SEED_BATCH;
+		int rc = catalog_seed_batch(st, &rows[off], n, synthetic, err, err_cap);
+		if (rc < 0) return -1;
+		if (rc > 0) {
+			// Retry the batch row by row so one clashing slug costs one row, not the batch.
+			for (size_t i = 0; i < n; i++) {
+				if (catalog_seed_row(st, &rows[off + i], synthetic, err, err_cap) != 0) return -1;
+			}
+		}
+		off += n;
+	}
+	return 0;
+}
+
+static int catalog_seed_archive_places(catalog_state *st, char *err, size_t err_cap) {
+	if (catalog_seed_table(st, HW_ARCHIVE_SEED_REAL, HW_ARCHIVE_SEED_REAL_COUNT, 0, err, err_cap) != 0) return -1;
+	if (catalog_seed_table(st, HW_ARCHIVE_SEED_SYNTH, HW_ARCHIVE_SEED_SYNTH_COUNT, 1, err, err_cap) != 0) return -1;
+	return 0;
+}
+
 static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 	static const char *const STMTS[] = {
 	    "CREATE TABLE IF NOT EXISTS roblox_schema_migrations ("
@@ -797,6 +1000,9 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 	     "ON CONFLICT (module, version) DO NOTHING;"),
 	};
 
+	// Migration v8: the staged classic places (harvested .rbxl/.rbxlx files on the edge
+	// host) as catalog rows, so /home and the play flow can reach them. Idempotent:
+	// every row is an upsert keyed by place_id.
 	for (size_t i = 0; i < sizeof(STMTS) / sizeof(STMTS[0]); i++) {
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
@@ -809,11 +1015,78 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 		}
 		pg_result_free(&res);
 	}
+
+	// The seed runs after the schema statements, so the table and its columns exist.
+	if (catalog_seed_archive_places(st, err, err_cap) != 0) return -1;
+	{
+		hw_app_pg_result res;
+		memset(&res, 0, sizeof(res));
+		const char *mark = "INSERT INTO roblox_schema_migrations (module, version) VALUES ('roblox_catalog', 8) "
+		                   "ON CONFLICT (module, version) DO NOTHING;";
+		if (pg_exec(st->pg, mark, 0, NULL, &res) != 0) {
+			if (err && err_cap > 0) {
+				snprintf(err, err_cap, "catalog migration 8 failed: %s", res.err[0] ? res.err : "pg error");
+			}
+			pg_result_free(&res);
+			return -1;
+		}
+		pg_result_free(&res);
+	}
+	// Migration v9: switch Natural Disaster Survival (189707) from corrupted Orb V10 .rbxlx dump
+	// to clean binary Natural_Disaster_Survival.rbxl, and reconcile 19 real-id baseplate rows to
+	// their matching staged files on edge:/var/www/roblox/places/.
+	{
+		static const char *const V9_STMTS[] = {
+		    ("UPDATE roblox_catalog_entries SET place_file = 'Natural_Disaster_Survival.rbxl', updated_at = NOW() "
+		     "WHERE place_id = 189707 AND place_file <> 'Natural_Disaster_Survival.rbxl';"),
+		    ("UPDATE roblox_catalog_entries AS e SET place_file = v.pf, updated_at = NOW() "
+		     "FROM (VALUES "
+		     "(83494::bigint, 'Memories.rbxl'), "
+		     "(113678, 'Parkour.rbxl'), "
+		     "(342910, 'Welcome_to_the_Town_of_Robloxia.rbxl'), "
+		     "(495811, 'idk.rbxl'), "
+		     "(548969, 'Zombie_city.rbxl'), "
+		     "(2248174, 'Welcome_to_the_Town_of_Robloxia.rbxl'), "
+		     "(2904861, 'baseplate.rbxl'), "
+		     "(10851597, 'Hole_in_the_Wall.rbxl'), "
+		     "(14375697, 'Sword_Fighting_Tournament.rbxl'), "
+		     "(15820662, 'The_walking_dead.rbxl'), "
+		     "(27013594, 'The_Infection.rbxl'), "
+		     "(30624688, 'R_U_N.rbxl'), "
+		     "(33683478, 'Bloxtable_fm.rbxl'), "
+		     "(34119507, 'Game.rbxl'), "
+		     "(38080329, 'Temple_run.rbxl'), "
+		     "(82360878, 'Build_and_Race.rbxl'), "
+		     "(117461132, 'DeadZone.rbxl'), "
+		     "(160198211, 'Bird_Simulator.rbxl'), "
+		     "(163697604, 'Battlefield.rbxl')"
+		     ") AS v(pid, pf) WHERE e.place_id = v.pid AND e.place_file = 'baseplate';"),
+		    ("INSERT INTO roblox_schema_migrations (module, version) VALUES ('roblox_catalog', 9) "
+		     "ON CONFLICT (module, version) DO NOTHING;"),
+		};
+		for (size_t i = 0; i < sizeof(V9_STMTS) / sizeof(V9_STMTS[0]); i++) {
+			hw_app_pg_result res;
+			memset(&res, 0, sizeof(res));
+			if (pg_exec(st->pg, V9_STMTS[i], 0, NULL, &res) != 0) {
+				if (err && err_cap > 0) {
+					snprintf(err, err_cap, "catalog migration 9.%zu failed: %s", i, res.err[0] ? res.err : "pg error");
+				}
+				pg_result_free(&res);
+				return -1;
+			}
+			pg_result_free(&res);
+		}
+	}
 	st->schema_ready = 1;
 	return 0;
 }
 
 // ---- Entry JSON serialization -----------------------------------------------------------------
+
+// Real on-site interactions heavily outweigh scraped baseline counts.
+#define LOCAL_WEIGHT_EXPR                                                                                      \
+	"(e.local_visits * 1000 + e.local_upvotes * 2500 - e.local_downvotes * 1000 + e.local_favorites * 2000 + " \
+	"e.local_followers * 1500 + FLOOR(LN(GREATEST(e.visits, 1)) * 10)::bigint)"
 
 // Column order for SELECT_ENTRY_COLS:
 // 0:place_id 1:slug 2:place_file 3:title 4:description 5:thumbnail_url 6:tags_json
@@ -822,6 +1095,7 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 // 16:genre 17:upvotes 18:downvotes 19:favorites_count 20:visits 21:max_players 22:is_published
 // 23:followers_count 24:group_id
 // 25:local_visits 26:local_upvotes 27:local_downvotes 28:local_favorites 29:local_followers
+// 30:local_weight
 #define SELECT_ENTRY_COLS                                                                                      \
 	"e.place_id::text, e.slug, e.place_file, e.title, e.description, e.thumbnail_url, "                        \
 	"COALESCE(array_to_json(e.tags)::text, '[]'), e.author_account_id::text, e.author_username, "              \
@@ -832,12 +1106,7 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 	"e.genre, e.upvotes::text, e.downvotes::text, e.favorites_count::text, e.visits::text, "                   \
 	"e.max_players::text, e.is_published::text, e.followers_count::text, COALESCE(e.group_id::text, 'null'), " \
 	"e.local_visits::text, e.local_upvotes::text, e.local_downvotes::text, e.local_favorites::text, "          \
-	"e.local_followers::text"
-
-// Real on-site interactions heavily outweigh scraped baseline counts.
-#define LOCAL_WEIGHT_EXPR                                                                                      \
-	"(e.local_visits * 1000 + e.local_upvotes * 2500 - e.local_downvotes * 1000 + e.local_favorites * 2000 + " \
-	"e.local_followers * 1500 + FLOOR(LN(GREATEST(e.visits, 1)) * 10)::bigint)"
+	"e.local_followers::text, " LOCAL_WEIGHT_EXPR "::text"
 
 static int append_entry_json(hw_buf *b, const catalog_state *st, const hw_app_pg_row *row) {
 	if (!row || row->col_count < 30) return -1;
@@ -1050,40 +1319,73 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 	char limit_str[16];
 	snprintf(limit_str, sizeof(limit_str), "%d", limit + 1);
 
+	char c0[64] = "";
 	char c1[64] = "";
 	char c2[64] = "";
 	char c3[64] = "";
+	int cursor_has_lw = 0;
 	if (has_cursor) {
 		if (sort_mode == SORT_CURATED) {
-			// curated_rank|popularity_score|place_id
+			// lw|curated_rank|popularity_score|place_id (also accept legacy 3-part
+			// curated_rank|popularity_score|place_id)
 			char *s1 = strchr(cursor_buf, '|');
 			char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
-			int64_t r = 0, pop = 0, pid = 0;
+			char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+			int64_t lw = 0, r = 0, pop = 0, pid = 0;
 			if (!s1 || !s2) return resp_err(resp, 400, "malformed curated cursor");
-			*s1 = '\0';
-			*s2 = '\0';
-			if (parse_i64(cursor_buf, &r) != 0 || parse_i64(s1 + 1, &pop) != 0 || parse_i64(s2 + 1, &pid) != 0 ||
-			    pid <= 0) {
-				return resp_err(resp, 400, "malformed curated cursor");
+			if (s3) {
+				*s1 = '\0';
+				*s2 = '\0';
+				*s3 = '\0';
+				if (parse_i64(cursor_buf, &lw) != 0 || parse_i64(s1 + 1, &r) != 0 || parse_i64(s2 + 1, &pop) != 0 ||
+				    parse_i64(s3 + 1, &pid) != 0 || pid <= 0) {
+					return resp_err(resp, 400, "malformed curated cursor");
+				}
+				cursor_has_lw = 1;
+				snprintf(c0, sizeof(c0), "%" PRId64, lw);
+			} else {
+				*s1 = '\0';
+				*s2 = '\0';
+				if (parse_i64(cursor_buf, &r) != 0 || parse_i64(s1 + 1, &pop) != 0 || parse_i64(s2 + 1, &pid) != 0 ||
+				    pid <= 0) {
+					return resp_err(resp, 400, "malformed curated cursor");
+				}
 			}
 			snprintf(c1, sizeof(c1), "%" PRId64, r);
 			snprintf(c2, sizeof(c2), "%" PRId64, pop);
 			snprintf(c3, sizeof(c3), "%" PRId64, pid);
 		} else if (sort_mode == SORT_POPULAR) {
-			// popularity_score|updated_at_iso|place_id
+			// lw|popularity_score|updated_at_iso|place_id (also accept legacy 3-part
+			// popularity_score|updated_at_iso|place_id)
 			char *s1 = strchr(cursor_buf, '|');
 			char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
-			int64_t pop = 0, pid = 0;
+			char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+			int64_t lw = 0, pop = 0, pid = 0;
 			if (!s1 || !s2) return resp_err(resp, 400, "malformed popular cursor");
-			*s1 = '\0';
-			*s2 = '\0';
-			if (parse_i64(cursor_buf, &pop) != 0 || parse_i64(s2 + 1, &pid) != 0 || pid <= 0 || strlen(s1 + 1) < 19 ||
-			    strlen(s1 + 1) > 40) {
-				return resp_err(resp, 400, "malformed popular cursor");
+			if (s3) {
+				*s1 = '\0';
+				*s2 = '\0';
+				*s3 = '\0';
+				if (parse_i64(cursor_buf, &lw) != 0 || parse_i64(s1 + 1, &pop) != 0 || parse_i64(s3 + 1, &pid) != 0 ||
+				    pid <= 0 || strlen(s2 + 1) < 19 || strlen(s2 + 1) > 40) {
+					return resp_err(resp, 400, "malformed popular cursor");
+				}
+				cursor_has_lw = 1;
+				snprintf(c0, sizeof(c0), "%" PRId64, lw);
+				snprintf(c1, sizeof(c1), "%" PRId64, pop);
+				snprintf(c2, sizeof(c2), "%s", s2 + 1);
+				snprintf(c3, sizeof(c3), "%" PRId64, pid);
+			} else {
+				*s1 = '\0';
+				*s2 = '\0';
+				if (parse_i64(cursor_buf, &pop) != 0 || parse_i64(s2 + 1, &pid) != 0 || pid <= 0 ||
+				    strlen(s1 + 1) < 19 || strlen(s1 + 1) > 40) {
+					return resp_err(resp, 400, "malformed popular cursor");
+				}
+				snprintf(c1, sizeof(c1), "%" PRId64, pop);
+				snprintf(c2, sizeof(c2), "%s", s1 + 1);
+				snprintf(c3, sizeof(c3), "%" PRId64, pid);
 			}
-			snprintf(c1, sizeof(c1), "%" PRId64, pop);
-			snprintf(c2, sizeof(c2), "%s", s1 + 1);
-			snprintf(c3, sizeof(c3), "%" PRId64, pid);
 		} else if (sort_mode == SORT_TOP_RATED) {
 			// net_votes|upvotes|place_id
 			char *s1 = strchr(cursor_buf, '|');
@@ -1117,7 +1419,7 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 	hw_buf_init(&sql_buf);
 	const char *params[8];
 	int nparams = 0;
-	char frag[320];
+	char frag[768];
 
 	if (has_group) {
 		// Group-scoped listing backed by idx_roblox_catalog_group.
@@ -1161,27 +1463,73 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 			return -1;
 		}
 		if (has_cursor) {
-			int p1 = ++nparams;
-			params[p1 - 1] = c1;
-			int p2 = ++nparams;
-			params[p2 - 1] = c2;
 			if (sort_mode == SORT_CURATED) {
-				int p3 = ++nparams;
-				params[p3 - 1] = c3;
-				snprintf(frag, sizeof(frag),
-				         " AND (%s.curated_rank < $%d::int OR (%s.curated_rank = $%d::int AND %s.popularity_score < "
-				         "$%d::bigint) OR (%s.curated_rank = $%d::int AND %s.popularity_score = $%d::bigint AND "
-				         "%s.place_id > $%d::bigint))",
-				         tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2, tbl_alias, p3);
+				if (cursor_has_lw) {
+					int p0 = ++nparams;
+					params[p0 - 1] = c0;
+					int p1 = ++nparams;
+					params[p1 - 1] = c1;
+					int p2 = ++nparams;
+					params[p2 - 1] = c2;
+					int p3 = ++nparams;
+					params[p3 - 1] = c3;
+					snprintf(frag, sizeof(frag),
+					         " AND (" LOCAL_WEIGHT_EXPR " < $%d::bigint OR (" LOCAL_WEIGHT_EXPR
+					         " = $%d::bigint AND (%s.curated_rank < $%d::int OR (%s.curated_rank = $%d::int AND "
+					         "%s.popularity_score < $%d::bigint) OR (%s.curated_rank = $%d::int AND "
+					         "%s.popularity_score = $%d::bigint AND %s.place_id > $%d::bigint))))",
+					         p0, p0, tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2,
+					         tbl_alias, p3);
+				} else {
+					int p1 = ++nparams;
+					params[p1 - 1] = c1;
+					int p2 = ++nparams;
+					params[p2 - 1] = c2;
+					int p3 = ++nparams;
+					params[p3 - 1] = c3;
+					snprintf(
+					    frag, sizeof(frag),
+					    " AND (%s.curated_rank < $%d::int OR (%s.curated_rank = $%d::int AND %s.popularity_score < "
+					    "$%d::bigint) OR (%s.curated_rank = $%d::int AND %s.popularity_score = $%d::bigint AND "
+					    "%s.place_id > $%d::bigint))",
+					    tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2, tbl_alias, p3);
+				}
 			} else if (sort_mode == SORT_POPULAR) {
-				int p3 = ++nparams;
-				params[p3 - 1] = c3;
-				snprintf(frag, sizeof(frag),
-				         " AND (%s.popularity_score < $%d::bigint OR (%s.popularity_score = $%d::bigint AND "
-				         "%s.updated_at < $%d::timestamptz) OR (%s.popularity_score = $%d::bigint AND %s.updated_at = "
-				         "$%d::timestamptz AND %s.place_id > $%d::bigint))",
-				         tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2, tbl_alias, p3);
+				if (cursor_has_lw) {
+					int p0 = ++nparams;
+					params[p0 - 1] = c0;
+					int p1 = ++nparams;
+					params[p1 - 1] = c1;
+					int p2 = ++nparams;
+					params[p2 - 1] = c2;
+					int p3 = ++nparams;
+					params[p3 - 1] = c3;
+					snprintf(frag, sizeof(frag),
+					         " AND (" LOCAL_WEIGHT_EXPR " < $%d::bigint OR (" LOCAL_WEIGHT_EXPR
+					         " = $%d::bigint AND (%s.popularity_score < $%d::bigint OR (%s.popularity_score = "
+					         "$%d::bigint AND %s.updated_at < $%d::timestamptz) OR (%s.popularity_score = $%d::bigint "
+					         "AND %s.updated_at = $%d::timestamptz AND %s.place_id > $%d::bigint))))",
+					         p0, p0, tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2,
+					         tbl_alias, p3);
+				} else {
+					int p1 = ++nparams;
+					params[p1 - 1] = c1;
+					int p2 = ++nparams;
+					params[p2 - 1] = c2;
+					int p3 = ++nparams;
+					params[p3 - 1] = c3;
+					snprintf(
+					    frag, sizeof(frag),
+					    " AND (%s.popularity_score < $%d::bigint OR (%s.popularity_score = $%d::bigint AND "
+					    "%s.updated_at < $%d::timestamptz) OR (%s.popularity_score = $%d::bigint AND %s.updated_at = "
+					    "$%d::timestamptz AND %s.place_id > $%d::bigint))",
+					    tbl_alias, p1, tbl_alias, p1, tbl_alias, p2, tbl_alias, p1, tbl_alias, p2, tbl_alias, p3);
+				}
 			} else if (sort_mode == SORT_TOP_RATED) {
+				int p1 = ++nparams;
+				params[p1 - 1] = c1;
+				int p2 = ++nparams;
+				params[p2 - 1] = c2;
 				int p3 = ++nparams;
 				params[p3 - 1] = c3;
 				snprintf(frag, sizeof(frag),
@@ -1190,6 +1538,10 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 				         "$%d::bigint AND e.place_id > $%d::bigint))",
 				         p1, p1, p2, p1, p2, p3);
 			} else {
+				int p1 = ++nparams;
+				params[p1 - 1] = c1;
+				int p2 = ++nparams;
+				params[p2 - 1] = c2;
 				snprintf(
 				    frag, sizeof(frag),
 				    " AND (%s.updated_at < $%d::timestamptz OR (%s.updated_at = $%d::timestamptz AND %s.place_id > "
@@ -1263,11 +1615,15 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 		const hw_app_pg_row *last = &res.rows[emit - 1];
 		char next_cur[160];
 		if (sort_mode == SORT_CURATED) {
-			snprintf(next_cur, sizeof(next_cur), "%s|%s|%s", last->cols[9] ? last->cols[9] : "0",
-			         last->cols[10] ? last->cols[10] : "0", last->cols[0] ? last->cols[0] : "0");
+			snprintf(next_cur, sizeof(next_cur), "%s|%s|%s|%s",
+			         (last->col_count > 30 && last->cols[30]) ? last->cols[30] : "0",
+			         last->cols[9] ? last->cols[9] : "0", last->cols[10] ? last->cols[10] : "0",
+			         last->cols[0] ? last->cols[0] : "0");
 		} else if (sort_mode == SORT_POPULAR) {
-			snprintf(next_cur, sizeof(next_cur), "%s|%s|%s", last->cols[10] ? last->cols[10] : "0",
-			         last->cols[15] ? last->cols[15] : "", last->cols[0] ? last->cols[0] : "0");
+			snprintf(next_cur, sizeof(next_cur), "%s|%s|%s|%s",
+			         (last->col_count > 30 && last->cols[30]) ? last->cols[30] : "0",
+			         last->cols[10] ? last->cols[10] : "0", last->cols[15] ? last->cols[15] : "",
+			         last->cols[0] ? last->cols[0] : "0");
 		} else if (sort_mode == SORT_TOP_RATED) {
 			int64_t up = 0, dn = 0;
 			if (last->cols[17]) (void)parse_i64(last->cols[17], &up);

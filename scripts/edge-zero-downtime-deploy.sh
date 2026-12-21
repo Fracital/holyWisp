@@ -84,15 +84,15 @@ run_check() {
 BLUE="abulxt-edge-wisp.service"
 GREEN="abulxt-edge-wisp-green.service"
 
-# Ensure both blue and green slots have TimeoutStopSec=10s drop-in.
+# Ensure both blue and green slots have TimeoutStopSec=25s drop-in (must exceed drain-timeout-s = 15).
 RELOAD_SYSTEMD=0
 for U in "$BLUE" "$GREEN"; do
   DROP_DIR="/etc/systemd/system/${U}.d"
   DROP_FILE="${DROP_DIR}/10-fast-stop.conf"
   if [ -f "/etc/systemd/system/${U}" ]; then
-    if [ ! -f "$DROP_FILE" ] || ! grep -q "TimeoutStopSec=10s" "$DROP_FILE"; then
+    if [ ! -f "$DROP_FILE" ] || ! grep -q "TimeoutStopSec=25s" "$DROP_FILE"; then
       mkdir -p "$DROP_DIR"
-      printf "[Service]\nTimeoutStopSec=10s\n" > "$DROP_FILE"
+      printf "[Service]\nTimeoutStopSec=25s\n" > "$DROP_FILE"
       RELOAD_SYSTEMD=1
     fi
   fi

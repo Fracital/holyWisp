@@ -5257,6 +5257,20 @@ static const compat_gp_seed
              ".", "Vasok"},
             {163130LL, 82727906LL, 203159941LL, 93250182LL, 0LL, 203367118LL, 0, 1, 56892348LL, "VIP", "VIP", ".",
              "Vasok"},
+            {60455LL, 82643226LL, 135455510LL, 62562583LL, 10LL, 0LL, 1, 1, 0LL, "Tip$", "Tip$", "", "asimo3089"},
+            {77071LL, 3613265905LL, 140758744LL, 65538071LL, 0LL, 0LL, 0, 1, 0LL, "Tips", "Tips", "", "Urbanize"},
+            {349445LL, 82841014LL, 226682729LL, 98485253LL, 25LL, 0LL, 1, 1, 0LL, "Egg Launcher", "Egg Launcher", "",
+             "Maximum_ADHD"},
+            {349360LL, 82840959LL, 226682729LL, 98485253LL, 25LL, 0LL, 1, 1, 0LL, "Egg Tracker", "Egg Tracker", "",
+             "Maximum_ADHD"},
+            {349167LL, 82840849LL, 226682729LL, 98485253LL, 30LL, 0LL, 1, 1, 0LL, "Rare Egg Compass",
+             "Rare Egg Compass", "", "Maximum_ADHD"},
+            {349035LL, 82840760LL, 226682729LL, 98485253LL, 15LL, 0LL, 1, 1, 0LL, "Fabergé Cloner", "Fabergé Cloner",
+             "", "Maximum_ADHD"},
+            {348293LL, 82840340LL, 226682729LL, 98485253LL, 10LL, 0LL, 1, 1, 0LL, "Basic Egg Compass",
+             "Basic Egg Compass", "", "Maximum_ADHD"},
+            {54439LL, 82638092LL, 19138343LL, 25581624LL, 7LL, 0LL, 1, 1, 0LL, "Humble Tip", "Humble Tip", "",
+             "asimo3089"},
 };
 
 static int compat_ensure_gamepass_schema(compat_state *st) {

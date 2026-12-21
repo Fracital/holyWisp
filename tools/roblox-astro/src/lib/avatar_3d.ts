@@ -892,6 +892,7 @@ export function createInteractiveStage(stageOpts: StageOptions): StageController
 
   const snapshotImg = document.createElement('img');
   snapshotImg.alt = 'Avatar 2D snapshot';
+  snapshotImg.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   snapshotImg.draggable = false;
   snapshotImg.style.position = 'absolute';
   snapshotImg.style.inset = '0';
@@ -2046,7 +2047,7 @@ const R15_SIZES = {
 
 const R15_MOTOR6D = {
   waist: { c0: [0.0, 0.196, 0.0] as Vec3, c1: [0.0, -0.784, 0.0] as Vec3 },
-  neck: { c0: [0.0, 0.784, 0.0] as Vec3, c1: [0.0, -0.47, 0.0] as Vec3 },
+  neck: { c0: [0.0, 0.784, 0.0] as Vec3, c1: [0.0, -0.58, 0.0] as Vec3 },
   leftShoulder: { c0: [-0.97, 0.5518, 0.0] as Vec3, c1: [0.5, 0.3864, 0.0] as Vec3 },
   leftElbow: { c0: [0.0005, -0.3274, 0.0] as Vec3, c1: [0.0005, 0.2535, 0.0] as Vec3 },
   leftWrist: { c0: [0.0005, -0.4909, 0.0] as Vec3, c1: [0.0005, 0.1225, 0.0] as Vec3 },

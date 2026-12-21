@@ -1101,7 +1101,6 @@ import '../../styles/avatar-editor.css';
     async function loadAvatarState(): Promise<void> {
       const tryPaths = [
         () => AvatarApi.getMe(),
-        () => apiFetch<AvatarState>('/roblox/account/avatar'),
         () => apiFetch<AvatarState>('/v1/avatar'),
       ];
       for (const fn of tryPaths) {
