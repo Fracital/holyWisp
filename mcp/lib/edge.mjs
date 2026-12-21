@@ -43,6 +43,7 @@ import {
   EDGE_HOST,
   getMergedProjects,
   HOLYWISP_RELEASE_BIN,
+  HOLYWISP_REPO,
   HOSTED_SERVICES,
   INFRA_REPO,
   PROJECTS,
@@ -2885,10 +2886,17 @@ export async function configTest({ target = "edge", configPath } = {}) {
   const t0 = Date.now();
   if (target === "local") {
     const bin = fs.existsSync(HOLYWISP_RELEASE_BIN) ? HOLYWISP_RELEASE_BIN : "holywisp";
-    const cfg = configPath ? path.resolve(configPath) : "/home/dev/src/holyWisp/deploy/etc/holywisp/holywisp.conf";
-    const args = cfg.includes("nginx") || cfg.includes("/etc/holywisp/") || cfg.endsWith(".conf")
-      ? ["-t", "--nginx-config", cfg]
-      : ["-t", "--config", cfg];
+    // The repo ships two layouts: deploy/holywisp.conf is the server config (key = value),
+    // deploy/etc/holywisp/holywisp.nginx.conf is the OpenResty-style edge layout. The nginx
+    // one is the one that exists in the edge layout, so it is the default.
+    const defaultCfg = fs.existsSync(path.join(HOLYWISP_REPO, "deploy/etc/holywisp/holywisp.nginx.conf"))
+      ? path.join(HOLYWISP_REPO, "deploy/etc/holywisp/holywisp.nginx.conf")
+      : path.join(HOLYWISP_REPO, "deploy/holywisp.conf");
+    const cfg = configPath ? path.resolve(configPath) : defaultCfg;
+    // A .conf ending does not say which parser it wants. The nginx layout is the one that
+    // lives under an etc/holywisp path or carries "nginx" in its name.
+    const isNginx = cfg.includes("nginx") || cfg.includes(`${path.sep}etc${path.sep}holywisp${path.sep}`);
+    const args = isNginx ? ["-t", "--nginx-config", cfg] : ["-t", "--config", cfg];
     const res = await runCommand(bin, args, { timeoutMs: 15_000 });
     if (!res.ok) {
       return formatFailureReport({
