@@ -927,8 +927,7 @@ static int valid_icon_or_thumb_url(const char *s) {
 		if (c < 0x20u || c == 0x7fu || c == ' ') return 0;
 	}
 	if (strncmp(s, "/uploads/assets/", 16) == 0 || strncmp(s, "/thumbs/", 8) == 0 ||
-	    strncmp(s, "/rbx/thumb/", 11) == 0 ||
-	    strncmp(s, "/stomp/thumb/", 13) == 0) {
+	    strncmp(s, "/rbx/thumb/", 11) == 0 || strncmp(s, "/stomp/thumb/", 13) == 0) {
 		return 1;
 	}
 	return 0;

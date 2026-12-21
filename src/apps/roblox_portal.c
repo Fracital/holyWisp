@@ -387,8 +387,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 					char ssr_tag[1600];
 					int sn = snprintf(ssr_tag, sizeof(ssr_tag),
 					                  "<script>window.__RBX_SSR_SESSION__={\"userId\":\"%" PRId64
-					                  "\",\"accountId\":%" PRId64
-					                  ",\"username\":\"%s\",\"displayName\":\"%s\","
+					                  "\",\"accountId\":%" PRId64 ",\"username\":\"%s\",\"displayName\":\"%s\","
 					                  "\"thumbnail\":\"%s\",\"isAdmin\":%s};</script>",
 					                  sess.account_id, sess.account_id, e_uname, e_dname, e_thumb,
 					                  sess.is_admin ? "true" : "false");
@@ -800,10 +799,10 @@ static int is_shell_route(const roblox_portal_state *st, const char *path) {
 		return 1;
 	}
 	static const char *const spa_routes[] = {
-	    "/home",         "/charts",    "/discover", "/games",       "/catalog", "/bundles", "/inventory", "/trades",
-	    "/transactions", "/users",     "/my",       "/communities", "/groups",  "/create",  "/login",     "/signup",
-	    "/robux",        "/tix",       "/giftcards","/redeem",      "/download","/support", "/info",      "/search",
-	    "/admin",        "/play-frame","/private-server", "/giveaways",
+	    "/home",    "/charts",       "/discover", "/games", "/catalog",     "/bundles",        "/inventory",
+	    "/trades",  "/transactions", "/users",    "/my",    "/communities", "/groups",         "/create",
+	    "/login",   "/signup",       "/robux",    "/tix",   "/giftcards",   "/redeem",         "/download",
+	    "/support", "/info",         "/search",   "/admin", "/play-frame",  "/private-server", "/giveaways",
 	};
 	for (size_t i = 0; i < sizeof(spa_routes) / sizeof(spa_routes[0]); i++) {
 		if (path_is_prefix_or_exact(path, spa_routes[i])) return 1;
@@ -940,8 +939,8 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	if (!is_trending &&
 	    (strncmp(path, "/rcc/", 5) == 0 || strcmp(path, "/rcc") == 0 || strncmp(path, "/roblox/", 8) == 0 ||
 	     strncmp(path, "/krunk/", 7) == 0 || strcmp(path, "/krunk") == 0 || strncmp(path, "/__estrogen_fw", 14) == 0 ||
-	     strncmp(path, "/rbx/", 5) == 0 || strncmp(path, "/stomp/", 7) == 0 || strcmp(path, "/_pb") == 0 || strncmp(path, "/_ho/", 5) == 0 ||
-	     strcmp(path, "/api/status") == 0)) {
+	     strncmp(path, "/rbx/", 5) == 0 || strncmp(path, "/stomp/", 7) == 0 || strcmp(path, "/_pb") == 0 ||
+	     strncmp(path, "/_ho/", 5) == 0 || strcmp(path, "/api/status") == 0)) {
 		return 0;
 	}
 
@@ -1040,10 +1039,9 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 		}
 		atomic_fetch_add(&st->shell_hits, 1);
 		if (st->cdn_dir[0]) {
-			add_hdr(resp,
-			        "Link: </rbx/clientsettingscdn/ClientSettings.json>; rel=preload; as=fetch; crossorigin, "
-			        "</rbx/cdn/WasmLoader.js>; rel=preload; as=script; crossorigin, "
-			        "</rbx/cdn/WasmPlayer.js>; rel=preload; as=script; crossorigin");
+			add_hdr(resp, "Link: </rbx/clientsettingscdn/ClientSettings.json>; rel=preload; as=fetch; crossorigin, "
+			              "</rbx/cdn/WasmLoader.js>; rel=preload; as=script; crossorigin, "
+			              "</rbx/cdn/WasmPlayer.js>; rel=preload; as=script; crossorigin");
 		}
 		int rc = serve_astro_shell_route(st, path, req, resp);
 		if (rc == 1) return 1;

@@ -3,15 +3,14 @@
 
 #include "ConstantFolding.h"
 
-namespace Luau
-{
+namespace Luau {
 
 class AstNameTable;
 
-namespace Compile
-{
+namespace Compile {
 
-Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, size_t count, bool vectorDoublePrecision);
+Constant foldBuiltin(AstNameTable &stringTable, int bfid, const Constant *args, size_t count,
+                     bool vectorDoublePrecision);
 Constant foldBuiltinMath(AstName index);
 
 } // namespace Compile

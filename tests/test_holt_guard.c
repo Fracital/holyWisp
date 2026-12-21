@@ -1,19 +1,21 @@
 #include "holywisp/app.h"
 #include "holywisp/server.h"
+
 #include "server/holt_guard.h"
 #include "server/internal.h"
 #include "server/nginx_conf.h"
 #include "test.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 static void test_ua_family(void) {
 	char out[32];

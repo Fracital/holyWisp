@@ -3,22 +3,20 @@
 
 #include "Luau/Common.h"
 
-#include <vector>
-#include <string>
-
 #include <stdarg.h>
+#include <string>
+#include <vector>
 
-namespace Luau
-{
+namespace Luau {
 
-std::string format(const char* fmt, ...) LUAU_PRINTF_ATTR(1, 2);
-std::string vformat(const char* fmt, va_list args);
+std::string format(const char *fmt, ...) LUAU_PRINTF_ATTR(1, 2);
+std::string vformat(const char *fmt, va_list args);
 
-void formatAppend(std::string& str, const char* fmt, ...) LUAU_PRINTF_ATTR(2, 3);
-void vformatAppend(std::string& ret, const char* fmt, va_list args);
+void formatAppend(std::string &str, const char *fmt, ...) LUAU_PRINTF_ATTR(2, 3);
+void vformatAppend(std::string &ret, const char *fmt, va_list args);
 
-std::string join(const std::vector<std::string_view>& segments, std::string_view delimiter);
-std::string join(const std::vector<std::string>& segments, std::string_view delimiter);
+std::string join(const std::vector<std::string_view> &segments, std::string_view delimiter);
+std::string join(const std::vector<std::string> &segments, std::string_view delimiter);
 
 std::vector<std::string_view> split(std::string_view s, char delimiter);
 
@@ -29,7 +27,7 @@ size_t editDistance(std::string_view a, std::string_view b);
 bool startsWith(std::string_view haystack, std::string_view needle);
 bool equalsLower(std::string_view lhs, std::string_view rhs);
 
-size_t hashRange(const char* data, size_t size);
+size_t hashRange(const char *data, size_t size);
 
 std::string escape(std::string_view s, bool escapeForInterpString = false);
 bool isIdentifier(std::string_view s);

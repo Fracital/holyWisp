@@ -19,11 +19,11 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
+#include "../engine/lobby_orch.h"
+#include "../engine/luau_vm.h"
 #include "rcc_place_xml.h"
 #include "rcc_rooms_aoi.h"
 #include "roblox_catalog.h"
-#include "../engine/lobby_orch.h"
-#include "../engine/luau_vm.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1780,42 +1780,51 @@ static void brickcolor_rgb(int32_t id, uint8_t rgb[3]) {
 		uint8_t g;
 		uint8_t b;
 	} palette[] = {
-	    {1, 242, 243, 243},   {2, 161, 165, 162},   {3, 249, 233, 153},   {5, 215, 197, 154},   {6, 194, 218, 184},
-	    {9, 232, 186, 200},   {11, 128, 187, 219},  {12, 203, 132, 66},   {18, 204, 142, 105},  {21, 196, 40, 28},
-	    {22, 196, 112, 160},  {23, 13, 105, 172},   {24, 245, 205, 48},   {25, 98, 71, 50},     {26, 27, 42, 53},
-	    {27, 109, 110, 108},  {28, 40, 127, 71},    {29, 161, 196, 140},  {36, 243, 207, 155},  {37, 75, 151, 75},
-	    {38, 160, 95, 53},    {39, 193, 202, 222},  {40, 236, 236, 236},  {41, 205, 84, 75},    {42, 193, 223, 240},
-	    {43, 123, 182, 232},  {44, 247, 241, 141},  {45, 180, 210, 228},  {47, 217, 133, 108},  {48, 132, 182, 141},
-	    {49, 248, 241, 132},  {50, 236, 232, 222},  {100, 238, 196, 182}, {101, 218, 134, 122}, {102, 110, 153, 202},
-	    {103, 199, 193, 183}, {104, 107, 50, 124},  {105, 226, 155, 64},  {106, 218, 133, 65},  {107, 0, 143, 156},
-	    {108, 104, 92, 67},   {110, 67, 84, 147},   {111, 191, 183, 177}, {112, 104, 116, 172}, {113, 229, 173, 200},
-	    {115, 199, 210, 60},  {116, 85, 165, 175},  {118, 183, 215, 213}, {119, 164, 189, 71},  {120, 217, 228, 167},
-	    {121, 231, 172, 88},  {123, 211, 111, 76},  {124, 146, 57, 120},  {125, 234, 184, 146}, {126, 165, 165, 203},
-	    {127, 220, 188, 129}, {128, 174, 122, 89},  {131, 156, 163, 168}, {133, 213, 115, 61},  {134, 216, 221, 86},
-	    {135, 116, 134, 157}, {136, 135, 124, 98},  {137, 224, 152, 100}, {138, 149, 138, 115}, {140, 32, 58, 86},
-	    {141, 39, 70, 45},    {143, 207, 226, 247}, {145, 121, 136, 161}, {146, 149, 142, 163}, {147, 147, 135, 103},
-	    {148, 87, 88, 87},    {149, 22, 29, 50},    {150, 171, 173, 172}, {151, 120, 144, 130}, {153, 149, 121, 119},
-	    {154, 123, 46, 47},   {157, 255, 246, 123}, {158, 225, 164, 194}, {192, 105, 64, 40},   {194, 163, 162, 165},
-	    {199, 99, 95, 98},    {208, 229, 228, 223}, {217, 124, 92, 70},   {226, 253, 234, 141}, {301, 80, 109, 84},
-	    {302, 91, 93, 105},   {303, 0, 16, 176},    {304, 44, 101, 29},   {305, 82, 124, 174},  {306, 51, 88, 130},
-	    {307, 16, 42, 220},   {308, 61, 21, 133},   {309, 52, 142, 64},   {310, 91, 154, 76},   {311, 159, 161, 172},
-	    {312, 89, 34, 89},    {313, 31, 128, 29},   {314, 159, 173, 192}, {315, 9, 137, 207},   {316, 123, 0, 123},
-	    {317, 124, 156, 107}, {318, 138, 171, 133}, {319, 185, 196, 177}, {320, 202, 203, 209}, {321, 167, 94, 155},
-	    {322, 123, 47, 123},  {323, 148, 190, 129}, {324, 168, 189, 153}, {325, 223, 223, 222}, {327, 121, 181, 181},
-	    {328, 201, 201, 201}, {329, 4, 175, 236},   {330, 248, 217, 109}, {331, 255, 148, 148}, {332, 117, 0, 0},
-	    {333, 105, 102, 92},  {334, 86, 66, 54},    {335, 108, 88, 75},   {336, 199, 172, 120}, {337, 215, 169, 75},
-	    {338, 175, 148, 131}, {339, 143, 76, 42},   {340, 218, 134, 122}, {341, 170, 85, 0},    {342, 170, 0, 170},
-	    {343, 170, 0, 0},     {344, 0, 255, 255},   {345, 0, 170, 0},     {346, 0, 0, 170},     {347, 255, 102, 204},
-	    {348, 177, 167, 255}, {349, 180, 128, 255}, {350, 98, 37, 209},   {351, 255, 176, 0},   {352, 255, 89, 89},
-	    {353, 177, 229, 166}, {354, 143, 76, 42},   {355, 110, 153, 202}, {356, 204, 142, 105}, {357, 199, 212, 228},
-	    {358, 180, 210, 228}, {359, 175, 221, 255}, {360, 163, 162, 165}, {361, 86, 36, 36},    {362, 118, 104, 70},
-	    {363, 178, 158, 115}, {364, 90, 76, 66},    {365, 124, 92, 70},   {1001, 248, 248, 248},{1002, 205, 205, 205},
-	    {1003, 17, 17, 17},   {1004, 255, 0, 0},    {1005, 255, 176, 0},  {1006, 180, 128, 255},{1007, 163, 75, 75},
-	    {1008, 193, 190, 66}, {1009, 255, 255, 0},  {1010, 0, 0, 255},    {1011, 0, 32, 96},    {1012, 33, 84, 185},
-	    {1013, 4, 175, 236},  {1014, 170, 85, 0},   {1015, 170, 0, 170},  {1016, 255, 102, 204},{1017, 255, 175, 0},
-	    {1018, 18, 238, 212}, {1019, 0, 255, 255},  {1020, 0, 255, 0},    {1021, 58, 125, 21},  {1022, 127, 142, 100},
-	    {1023, 140, 91, 159}, {1024, 175, 221, 255},{1025, 255, 201, 201},{1026, 177, 167, 255},{1027, 159, 243, 233},
-	    {1028, 204, 255, 204},{1029, 255, 255, 204},{1030, 255, 204, 153},{1031, 98, 37, 209},  {1032, 255, 0, 191},
+	    {1, 242, 243, 243},    {2, 161, 165, 162},    {3, 249, 233, 153},    {5, 215, 197, 154},
+	    {6, 194, 218, 184},    {9, 232, 186, 200},    {11, 128, 187, 219},   {12, 203, 132, 66},
+	    {18, 204, 142, 105},   {21, 196, 40, 28},     {22, 196, 112, 160},   {23, 13, 105, 172},
+	    {24, 245, 205, 48},    {25, 98, 71, 50},      {26, 27, 42, 53},      {27, 109, 110, 108},
+	    {28, 40, 127, 71},     {29, 161, 196, 140},   {36, 243, 207, 155},   {37, 75, 151, 75},
+	    {38, 160, 95, 53},     {39, 193, 202, 222},   {40, 236, 236, 236},   {41, 205, 84, 75},
+	    {42, 193, 223, 240},   {43, 123, 182, 232},   {44, 247, 241, 141},   {45, 180, 210, 228},
+	    {47, 217, 133, 108},   {48, 132, 182, 141},   {49, 248, 241, 132},   {50, 236, 232, 222},
+	    {100, 238, 196, 182},  {101, 218, 134, 122},  {102, 110, 153, 202},  {103, 199, 193, 183},
+	    {104, 107, 50, 124},   {105, 226, 155, 64},   {106, 218, 133, 65},   {107, 0, 143, 156},
+	    {108, 104, 92, 67},    {110, 67, 84, 147},    {111, 191, 183, 177},  {112, 104, 116, 172},
+	    {113, 229, 173, 200},  {115, 199, 210, 60},   {116, 85, 165, 175},   {118, 183, 215, 213},
+	    {119, 164, 189, 71},   {120, 217, 228, 167},  {121, 231, 172, 88},   {123, 211, 111, 76},
+	    {124, 146, 57, 120},   {125, 234, 184, 146},  {126, 165, 165, 203},  {127, 220, 188, 129},
+	    {128, 174, 122, 89},   {131, 156, 163, 168},  {133, 213, 115, 61},   {134, 216, 221, 86},
+	    {135, 116, 134, 157},  {136, 135, 124, 98},   {137, 224, 152, 100},  {138, 149, 138, 115},
+	    {140, 32, 58, 86},     {141, 39, 70, 45},     {143, 207, 226, 247},  {145, 121, 136, 161},
+	    {146, 149, 142, 163},  {147, 147, 135, 103},  {148, 87, 88, 87},     {149, 22, 29, 50},
+	    {150, 171, 173, 172},  {151, 120, 144, 130},  {153, 149, 121, 119},  {154, 123, 46, 47},
+	    {157, 255, 246, 123},  {158, 225, 164, 194},  {192, 105, 64, 40},    {194, 163, 162, 165},
+	    {199, 99, 95, 98},     {208, 229, 228, 223},  {217, 124, 92, 70},    {226, 253, 234, 141},
+	    {301, 80, 109, 84},    {302, 91, 93, 105},    {303, 0, 16, 176},     {304, 44, 101, 29},
+	    {305, 82, 124, 174},   {306, 51, 88, 130},    {307, 16, 42, 220},    {308, 61, 21, 133},
+	    {309, 52, 142, 64},    {310, 91, 154, 76},    {311, 159, 161, 172},  {312, 89, 34, 89},
+	    {313, 31, 128, 29},    {314, 159, 173, 192},  {315, 9, 137, 207},    {316, 123, 0, 123},
+	    {317, 124, 156, 107},  {318, 138, 171, 133},  {319, 185, 196, 177},  {320, 202, 203, 209},
+	    {321, 167, 94, 155},   {322, 123, 47, 123},   {323, 148, 190, 129},  {324, 168, 189, 153},
+	    {325, 223, 223, 222},  {327, 121, 181, 181},  {328, 201, 201, 201},  {329, 4, 175, 236},
+	    {330, 248, 217, 109},  {331, 255, 148, 148},  {332, 117, 0, 0},      {333, 105, 102, 92},
+	    {334, 86, 66, 54},     {335, 108, 88, 75},    {336, 199, 172, 120},  {337, 215, 169, 75},
+	    {338, 175, 148, 131},  {339, 143, 76, 42},    {340, 218, 134, 122},  {341, 170, 85, 0},
+	    {342, 170, 0, 170},    {343, 170, 0, 0},      {344, 0, 255, 255},    {345, 0, 170, 0},
+	    {346, 0, 0, 170},      {347, 255, 102, 204},  {348, 177, 167, 255},  {349, 180, 128, 255},
+	    {350, 98, 37, 209},    {351, 255, 176, 0},    {352, 255, 89, 89},    {353, 177, 229, 166},
+	    {354, 143, 76, 42},    {355, 110, 153, 202},  {356, 204, 142, 105},  {357, 199, 212, 228},
+	    {358, 180, 210, 228},  {359, 175, 221, 255},  {360, 163, 162, 165},  {361, 86, 36, 36},
+	    {362, 118, 104, 70},   {363, 178, 158, 115},  {364, 90, 76, 66},     {365, 124, 92, 70},
+	    {1001, 248, 248, 248}, {1002, 205, 205, 205}, {1003, 17, 17, 17},    {1004, 255, 0, 0},
+	    {1005, 255, 176, 0},   {1006, 180, 128, 255}, {1007, 163, 75, 75},   {1008, 193, 190, 66},
+	    {1009, 255, 255, 0},   {1010, 0, 0, 255},     {1011, 0, 32, 96},     {1012, 33, 84, 185},
+	    {1013, 4, 175, 236},   {1014, 170, 85, 0},    {1015, 170, 0, 170},   {1016, 255, 102, 204},
+	    {1017, 255, 175, 0},   {1018, 18, 238, 212},  {1019, 0, 255, 255},   {1020, 0, 255, 0},
+	    {1021, 58, 125, 21},   {1022, 127, 142, 100}, {1023, 140, 91, 159},  {1024, 175, 221, 255},
+	    {1025, 255, 201, 201}, {1026, 177, 167, 255}, {1027, 159, 243, 233}, {1028, 204, 255, 204},
+	    {1029, 255, 255, 204}, {1030, 255, 204, 153}, {1031, 98, 37, 209},   {1032, 255, 0, 191},
 	};
 	for (size_t i = 0; i < HW_ARRAY_LEN(palette); i++) {
 		if (palette[i].id == id) {
@@ -2081,7 +2090,7 @@ int hw_rcc_replicator_service_props(hw_rcc_replicator *r, const hw_rcc_service_i
 				if (strcmp(pr->name, "FogStart") == 0) {
 					const hw_rcc_prop *fe = hw_rcc_instance_prop(in, "FogEnd");
 					float fend = (fe && fe->type == HW_RCC_PT_FLOAT && fe->raw && fe->raw_len >= 4) ? rd_prop_f32(fe, 0)
-					                                                                                 : 100000.0f;
+					                                                                                : 100000.0f;
 					if (fv >= fend || fv >= 100000.0f) {
 						pr_fix = *pr;
 						memset(fog_zero, 0, sizeof(fog_zero));
@@ -2091,13 +2100,13 @@ int hw_rcc_replicator_service_props(hw_rcc_replicator *r, const hw_rcc_service_i
 					}
 				}
 			}
-			if (which == 0 && strcmp(pr->name, "Ambient") == 0 && pr->type == HW_RCC_PT_COLOR3 &&
-			    pr->raw && pr->raw_len >= 12) {
+			if (which == 0 && strcmp(pr->name, "Ambient") == 0 && pr->type == HW_RCC_PT_COLOR3 && pr->raw &&
+			    pr->raw_len >= 12) {
 				// Skip pure-white Ambient that washes out shadows and textures.
 				if (rd_prop_f32(pr, 0) > 0.9f && rd_prop_f32(pr, 1) > 0.9f && rd_prop_f32(pr, 2) > 0.9f) continue;
 			}
-			if (which == 0 && strcmp(pr->name, "OutdoorAmbient") == 0 && pr->type == HW_RCC_PT_COLOR3 &&
-			    pr->raw && pr->raw_len >= 12) {
+			if (which == 0 && strcmp(pr->name, "OutdoorAmbient") == 0 && pr->type == HW_RCC_PT_COLOR3 && pr->raw &&
+			    pr->raw_len >= 12) {
 				if (rd_prop_f32(pr, 0) > 0.9f && rd_prop_f32(pr, 1) > 0.9f && rd_prop_f32(pr, 2) > 0.9f) continue;
 			}
 			int pi = hw_rcc_schema_prop_index(s, cid, net_prop_name(c->name, pr->name));
@@ -2122,9 +2131,9 @@ int hw_rcc_replicator_service_props(hw_rcc_replicator *r, const hw_rcc_service_i
 	return rc ? -1 : 0;
 }
 
-static const char *const K_CONTENT_SERVICES[] = {"Workspace",       "Lighting",    "ReplicatedStorage",
-                                                 "ReplicatedFirst", "StarterGui",  "StarterPack",
-                                                 "StarterPlayer",   "Teams",       "SoundService"};
+static const char *const K_CONTENT_SERVICES[] = {"Workspace",       "Lighting",   "ReplicatedStorage",
+                                                 "ReplicatedFirst", "StarterGui", "StarterPack",
+                                                 "StarterPlayer",   "Teams",      "SoundService"};
 
 static int content_service(const hw_rcc_place *p, int32_t ref) {
 	const hw_rcc_class *c = hw_rcc_place_class(p, p->instances[ref].class_id);
@@ -2214,8 +2223,7 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 		int is_sp_hopper = 0;
 		if (backpack_id != 0 && strcmp(c->name, "HopperBin") == 0 && in->parent >= 0) {
 			const hw_rcc_class *pc = hw_rcc_place_class(p, p->instances[in->parent].class_id);
-			if (pc && pc->name &&
-			    (strcmp(pc->name, "StarterPack") == 0 || strcmp(pc->name, "Hopper") == 0) &&
+			if (pc && pc->name && (strcmp(pc->name, "StarterPack") == 0 || strcmp(pc->name, "Hopper") == 0) &&
 			    p->instances[in->parent].parent == -1) {
 				is_sp_hopper = 1;
 			}
@@ -2245,15 +2253,16 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 					break;
 				}
 			}
-			if (!wrote_prop && rc == 0 && strcmp(c->name, "Part") == 0 &&
-			    strcmp(sc->props[pi].name, "shape") == 0 && sc->props[pi].type == 7) {
+			if (!wrote_prop && rc == 0 && strcmp(c->name, "Part") == 0 && strcmp(sc->props[pi].name, "shape") == 0 &&
+			    sc->props[pi].type == 7) {
 				// Emit default Part.shape = 1 (Block) in-order so omitted shape never defaults to 0 (Ball).
 				rc |= put_u8(&raw, (uint8_t)pi) | put_u8(&raw, 1);
 			}
 		}
 		rc |= put_u8(&raw, 0xff);
 		uint32_t parent_id = live[in->parent] ? live[in->parent] : new_id[in->parent];
-		if (backpack_id != 0 && (strcmp(c->name, "Tool") == 0 || strcmp(c->name, "HopperBin") == 0) && in->parent >= 0) {
+		if (backpack_id != 0 && (strcmp(c->name, "Tool") == 0 || strcmp(c->name, "HopperBin") == 0) &&
+		    in->parent >= 0) {
 			const hw_rcc_class *pc = hw_rcc_place_class(p, p->instances[in->parent].class_id);
 			if (pc && pc->name && strcmp(pc->name, "StarterPack") == 0 && p->instances[in->parent].parent == -1) {
 				parent_id = backpack_id;
@@ -3101,9 +3110,8 @@ static void place_compute_spawn_info(const hw_rcc_place *place, float spawn_pos_
 						float dx = pos[0] - med_x;
 						float dz = pos[2] - med_z;
 						float d2 = dx * dx + dz * dz;
-						if (d2 <= K_NEAR_RADIUS_SQ &&
-						    (!have_near_med || surf_y > med_best_surf ||
-						     (surf_y == med_best_surf && d2 < med_best_d2))) {
+						if (d2 <= K_NEAR_RADIUS_SQ && (!have_near_med || surf_y > med_best_surf ||
+						                               (surf_y == med_best_surf && d2 < med_best_d2))) {
 							have_near_med = 1;
 							med_best_surf = surf_y;
 							med_best_d2 = d2;
@@ -3158,10 +3166,9 @@ static rcc_place_template *place_template_build(const rcc_rooms_state *st, const
 	                         &tpl->has_fallen_height);
 	// place_compute_spawn_info adds K_SPAWN_CLEARANCE_Y (5.5f) above the surface top.
 	tpl->spawn_surface_y = tpl->spawn_pos[1] - 5.5f;
-	HW_INFO("rcc", "place %s spawn=(%.2f, %.2f, %.2f) source=%s fallen_height=%.2f%s", resolved_path,
-	        tpl->spawn_pos[0], tpl->spawn_pos[1], tpl->spawn_pos[2],
-	        tpl->has_spawn_location ? "SpawnLocation" : "fallback", tpl->fallen_parts_destroy_height,
-	        tpl->has_fallen_height ? "" : " (default)");
+	HW_INFO("rcc", "place %s spawn=(%.2f, %.2f, %.2f) source=%s fallen_height=%.2f%s", resolved_path, tpl->spawn_pos[0],
+	        tpl->spawn_pos[1], tpl->spawn_pos[2], tpl->has_spawn_location ? "SpawnLocation" : "fallback",
+	        tpl->fallen_parts_destroy_height, tpl->has_fallen_height ? "" : " (default)");
 	if (st->schema_loaded) {
 		tpl->replicator = hw_rcc_replicator_new(&tpl->place, &st->schema);
 		if (!tpl->replicator) {
@@ -3689,8 +3696,7 @@ static void session_send_respawn(rcc_session *s) {
 	if (!s || !s->st || !s->ws || !s->room || !s->room->place_tpl) return;
 	if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
 		hw_buf pkt = {0};
-		uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
-		                       (uint8_t)(s->st->template_health_prop_id >> 8)};
+		uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id, (uint8_t)(s->st->template_health_prop_id >> 8)};
 		int rc = put_u8(&pkt, 0xba) | put_u8(&pkt, 0xdd) | put_ref(&pkt, s->st->template_humanoid_id) |
 		         put_bytes(&pkt, hp_id_le, 2) | put_u8(&pkt, 1) | put_f32(&pkt, 100.0f) | put_u8(&pkt, 0x00);
 		if (rc == 0) session_send_bulk(s, &pkt);
@@ -4028,8 +4034,8 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 	int rc = put_u8(out, 0xba);
 	for (size_t i = 0; i < HW_ARRAY_LEN(K_PEER_PARTS) && rc == 0; i++) {
 		rc |= put_u8(out, 0xdd) | put_ref(out, base + K_PEER_PARTS[i].off) | put_bytes(out, cf_id_le, 2) |
-		      put_u8(out, 1) | put_f32(out, pos[0] + K_PEER_PARTS[i].dx) |
-		      put_f32(out, pos[1] + K_PEER_PARTS[i].dy) | put_f32(out, pos[2] + K_PEER_PARTS[i].dz) | put_u8(out, 2);
+		      put_u8(out, 1) | put_f32(out, pos[0] + K_PEER_PARTS[i].dx) | put_f32(out, pos[1] + K_PEER_PARTS[i].dy) |
+		      put_f32(out, pos[2] + K_PEER_PARTS[i].dz) | put_u8(out, 2);
 	}
 	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
@@ -4039,13 +4045,13 @@ static int build_peer_delete_packet(uint32_t slot, hw_buf *out) {
 	if (!out) return 0;
 	uint32_t base = peer_base_id(slot);
 	// Post-join destroy item wire format (local-rcc/tools/items.js:68): 0xb4 <u32> <ref>.
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xb4) | put_u32le(out, 0u) | put_ref(out, base + 1u) |
-	         put_u8(out, 0xb4) | put_u32le(out, 0u) | put_ref(out, base + 2u) | put_u8(out, 0x00);
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xb4) | put_u32le(out, 0u) | put_ref(out, base + 1u) | put_u8(out, 0xb4) |
+	         put_u32le(out, 0u) | put_ref(out, base + 2u) | put_u8(out, 0x00);
 	return rc ? -1 : 1;
 }
 
-static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw_rcc_place *place,
-                                             uint32_t backpack_id, hw_buf *out) {
+static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw_rcc_place *place, uint32_t backpack_id,
+                                             hw_buf *out) {
 	if (!st || !st->schema_loaded || !place || !backpack_id || !out) return 0;
 	int tool_cid = hw_rcc_schema_class_id(&st->schema, "Tool");
 	int part_cid = hw_rcc_schema_class_id(&st->schema, "Part");
@@ -4354,9 +4360,8 @@ static size_t room_collect_other_peers_locked(rcc_rooms_state *st, rcc_room *roo
 		}
 		if (host[0] && peer->account_id != 0) {
 			if (peer->account_id < 0) {
-				snprintf(out[n].char_app, sizeof(out[n].char_app),
-				         "https://%s/v1/avatar-fetch/?userId=%lld&gender=%u", host, (long long)peer->account_id,
-				         (unsigned)peer->guest_gender);
+				snprintf(out[n].char_app, sizeof(out[n].char_app), "https://%s/v1/avatar-fetch/?userId=%lld&gender=%u",
+				         host, (long long)peer->account_id, (unsigned)peer->guest_gender);
 			} else {
 				snprintf(out[n].char_app, sizeof(out[n].char_app), "https://%s/v1/avatar-fetch/?userId=%lld", host,
 				         (long long)peer->account_id);
@@ -4494,7 +4499,8 @@ static int rewrite_replay_player_event(const rcc_rooms_state *st, int64_t target
 	size_t new_varint_len = encode_zigzag_varint(target_uid, new_varint);
 	char new_uid_str[32];
 	int new_uid_str_n = snprintf(new_uid_str, sizeof(new_uid_str), "%lld", (long long)target_uid);
-	size_t new_uid_str_len = (new_uid_str_n > 0 && new_uid_str_n < (int)sizeof(new_uid_str)) ? (size_t)new_uid_str_n : 0;
+	size_t new_uid_str_len = (new_uid_str_n > 0 && new_uid_str_n < (int)sizeof(new_uid_str)) ? (size_t)new_uid_str_n
+	                                                                                         : 0;
 
 	const char *nm = (target_name && target_name[0]) ? target_name : "Guest";
 	size_t new_name_len = strlen(nm);
@@ -4503,13 +4509,12 @@ static int rewrite_replay_player_event(const rcc_rooms_state *st, int64_t target
 	char new_charapp[128] = "";
 	size_t new_charapp_len = 0;
 	if (target_host && target_host[0]) {
-		int cn = target_uid < 0
-		             ? snprintf(new_charapp, sizeof(new_charapp),
-		                        "https://%s/v1/avatar-fetch/?placeId=1818&userId=%lld&gender=0", target_host,
-		                        (long long)target_uid)
-		             : snprintf(new_charapp, sizeof(new_charapp),
-		                        "https://%s/v1/avatar-fetch/?placeId=1818&userId=%lld", target_host,
-		                        (long long)target_uid);
+		int cn = target_uid < 0 ? snprintf(new_charapp, sizeof(new_charapp),
+		                                   "https://%s/v1/avatar-fetch/?placeId=1818&userId=%lld&gender=0", target_host,
+		                                   (long long)target_uid)
+		                        : snprintf(new_charapp, sizeof(new_charapp),
+		                                   "https://%s/v1/avatar-fetch/?placeId=1818&userId=%lld", target_host,
+		                                   (long long)target_uid);
 		if (cn > 0 && cn < 127) new_charapp_len = (size_t)cn;
 	}
 
@@ -4589,8 +4594,8 @@ static void session_send_replay(rcc_session *s) {
 			bytes += e->len;
 		} else {
 			hw_buf rw = {0};
-			if (do_rewrite &&
-			    rewrite_replay_player_event(s->st, s->account_id, target_uname, target_host, e->data, e->len, &rw) > 0) {
+			if (do_rewrite && rewrite_replay_player_event(s->st, s->account_id, target_uname, target_host, e->data,
+			                                              e->len, &rw) > 0) {
 				(void)session_send_frame(s, HW_RCC_T_DATA, session_channel_stream(s, e->hdr), hw_buf_head(&rw),
 				                         hw_buf_avail(&rw));
 				bytes += hw_buf_avail(&rw);
@@ -4624,7 +4629,8 @@ static void session_send_replay(rcc_session *s) {
 		hw_buf_free(&tool_pkt);
 	}
 	if (s->account_id < 0 || strncmp(target_uname, "Guest ", 6) == 0) {
-		// Override template.replay's blue jacket / maroon jeans with Classic Guest outfit (Shirt 8561740 + black/white BodyColors).
+		// Override template.replay's blue jacket / maroon jeans with Classic Guest outfit (Shirt 8561740 + black/white
+		// BodyColors).
 		hw_buf gapp = {0};
 		if (build_guest_appearance_packet(s->st, &gapp) > 0 && hw_buf_avail(&gapp) > 0) {
 			session_send_bulk(s, &gapp);
@@ -5276,7 +5282,8 @@ static void template_index_services(rcc_rooms_state *st) {
 		if (!st->template_has_hrp && st->schema_loaded && st->template_has_cframe_prop && have_player_char_prop_id &&
 		    model_cid >= 0 && model_primary_part_prop >= 0 && model_primary_part_prop < 128 && len >= 24 &&
 		    b[0] == 0xba && b[1] == 0xdd) {
-			// Match Player.Character property assignment: 0xba 0xdd 0x01 <player_ref:4> <char_prop_id:2> 0x01 0x01 <char_ref:4>
+			// Match Player.Character property assignment: 0xba 0xdd 0x01 <player_ref:4> <char_prop_id:2> 0x01 0x01
+			// <char_ref:4>
 			uint8_t cp0 = (uint8_t)player_char_prop_id;
 			uint8_t cp1 = (uint8_t)(player_char_prop_id >> 8);
 			if (b[2] == 0x01 && b[7] == cp0 && b[8] == cp1 && b[9] == 0x01 && b[10] == 0x01) {
@@ -5301,8 +5308,8 @@ static void template_index_services(rcc_rooms_state *st) {
 				}
 			}
 		}
-		if (!st->template_has_player && player_cid >= 0 && player_uid_prop >= 0 && player_uid_prop < 128 &&
-		    len >= 16 && b[0] == 0xba && b[1] == 0xbf && b[2] == 0x01) {
+		if (!st->template_has_player && player_cid >= 0 && player_uid_prop >= 0 && player_uid_prop < 128 && len >= 16 &&
+		    b[0] == 0xba && b[1] == 0xbf && b[2] == 0x01) {
 			int cid = (int)((uint16_t)b[7] | ((uint16_t)b[8] << 8));
 			if (cid == player_cid) {
 				int64_t found_uid = 0;
@@ -5352,8 +5359,8 @@ static void template_index_services(rcc_rooms_state *st) {
 					if (b[k] == (uint8_t)player_uid_prop) {
 						int64_t v = 0;
 						size_t used = 0;
-						if (decode_zigzag_varint(b + k + 1, len - (k + 1), &v, &used) == 0 && v > 1000 &&
-						    used > 0 && used <= sizeof(found_var)) {
+						if (decode_zigzag_varint(b + k + 1, len - (k + 1), &v, &used) == 0 && v > 1000 && used > 0 &&
+						    used <= sizeof(found_var)) {
 							// Confirm the same zigzag varint also appears in CharacterAppearanceId or userId.
 							int dup = 0;
 							for (size_t j = 9; j + used <= len; j++) {
@@ -5379,8 +5386,9 @@ static void template_index_services(rcc_rooms_state *st) {
 					st->template_player_uid_varint_len = found_var_len;
 					int un = snprintf(st->template_player_uid_str, sizeof(st->template_player_uid_str), "%lld",
 					                  (long long)found_uid);
-					st->template_player_uid_str_len =
-					    (un > 0 && un < (int)sizeof(st->template_player_uid_str)) ? (size_t)un : 0;
+					st->template_player_uid_str_len = (un > 0 && un < (int)sizeof(st->template_player_uid_str))
+					                                      ? (size_t)un
+					                                      : 0;
 					if (found_name_len > 0) {
 						memcpy(st->template_player_name, found_name, found_name_len + 1u);
 						st->template_player_name_len = found_name_len;
@@ -6399,7 +6407,8 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 	pthread_mutex_lock(&st->mu);
 	hex_encode_lower(st->ticket_key, sizeof(st->ticket_key), key_hex);
 	char hdr[256];
-	snprintf(hdr, sizeof(hdr), "{\"savedAt\":%lld,\"ticketKeyHex\":\"%s\",\"playerCache\":[", (long long)now_s, key_hex);
+	snprintf(hdr, sizeof(hdr), "{\"savedAt\":%lld,\"ticketKeyHex\":\"%s\",\"playerCache\":[", (long long)now_s,
+	         key_hex);
 	int rc = json_append(&out, hdr);
 	size_t pc_written = 0;
 	for (size_t i = 0; i < 64u && rc == 0; i++) {
@@ -6608,8 +6617,8 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 				if (max_p > HW_RCC_MAX_PLAYERS) max_p = HW_RCC_MAX_PLAYERS;
 				char perr[128] = "";
 				rcc_create_result cres;
-				if (create_room(st, pname, title[0] ? title : NULL, (size_t)max_p, is_priv, owner_id, NULL, &cres,
-				                perr, sizeof(perr)) == 0) {
+				if (create_room(st, pname, title[0] ? title : NULL, (size_t)max_p, is_priv, owner_id, NULL, &cres, perr,
+				                sizeof(perr)) == 0) {
 					pthread_mutex_lock(&st->mu);
 					rcc_room *room = find_room_locked(st, cres.room_id);
 					if (room) {

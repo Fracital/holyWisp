@@ -2,47 +2,43 @@
 #pragma once
 
 #include "Luau/Ast.h"
-#include "Luau/Location.h"
-#include "Luau/DenseHash.h"
 #include "Luau/Common.h"
+#include "Luau/DenseHash.h"
+#include "Luau/Location.h"
 
 #include <vector>
 
-namespace Luau
-{
+namespace Luau {
 
-class Allocator
-{
-public:
-    Allocator();
-    Allocator(Allocator&&);
+class Allocator {
+  public:
+	Allocator();
+	Allocator(Allocator &&);
 
-    Allocator& operator=(Allocator&&) = delete;
+	Allocator &operator=(Allocator &&) = delete;
 
-    ~Allocator();
+	~Allocator();
 
-    void* allocate(size_t size);
+	void *allocate(size_t size);
 
-    template<typename T, typename... Args>
-    T* alloc(Args&&... args)
-    {
-        static_assert(std::is_trivially_destructible<T>::value, "Objects allocated with this allocator will never have their destructors run!");
+	template <typename T, typename... Args> T *alloc(Args &&...args) {
+		static_assert(std::is_trivially_destructible<T>::value,
+		              "Objects allocated with this allocator will never have their destructors run!");
 
-        T* t = static_cast<T*>(allocate(sizeof(T)));
-        new (t) T(std::forward<Args>(args)...);
-        return t;
-    }
+		T *t = static_cast<T *>(allocate(sizeof(T)));
+		new (t) T(std::forward<Args>(args)...);
+		return t;
+	}
 
-private:
-    struct Page
-    {
-        Page* next;
+  private:
+	struct Page {
+		Page *next;
 
-        alignas(8) char data[8192];
-    };
+		alignas(8) char data[8192];
+	};
 
-    Page* root;
-    size_t offset;
+	Page *root;
+	size_t offset;
 };
 
 } // namespace Luau

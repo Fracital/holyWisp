@@ -53,27 +53,40 @@ uint32_t hw_ext_request_method_from_str(const char *name) {
 
 const char *hw_ext_dnr_action_name(enum hw_ext_dnr_action_type action) {
 	switch (action) {
-	case HW_EXT_DNR_ALLOW:              return "allow";
-	case HW_EXT_DNR_ALLOW_ALL_REQUESTS: return "allowAllRequests";
-	case HW_EXT_DNR_BLOCK:              return "block";
-	case HW_EXT_DNR_UPGRADE_SCHEME:     return "upgradeScheme";
-	case HW_EXT_DNR_REDIRECT:           return "redirect";
-	case HW_EXT_DNR_MODIFY_HEADERS:     return "modifyHeaders";
+	case HW_EXT_DNR_ALLOW:
+		return "allow";
+	case HW_EXT_DNR_ALLOW_ALL_REQUESTS:
+		return "allowAllRequests";
+	case HW_EXT_DNR_BLOCK:
+		return "block";
+	case HW_EXT_DNR_UPGRADE_SCHEME:
+		return "upgradeScheme";
+	case HW_EXT_DNR_REDIRECT:
+		return "redirect";
+	case HW_EXT_DNR_MODIFY_HEADERS:
+		return "modifyHeaders";
 	case HW_EXT_DNR_NONE:
-	default:                            return "none";
+	default:
+		return "none";
 	}
 }
 
 int hw_ext_dnr_action_rank(enum hw_ext_dnr_action_type action) {
 	switch (action) {
 	case HW_EXT_DNR_ALLOW:
-	case HW_EXT_DNR_ALLOW_ALL_REQUESTS: return 0;
-	case HW_EXT_DNR_BLOCK:              return 1;
-	case HW_EXT_DNR_UPGRADE_SCHEME:     return 2;
-	case HW_EXT_DNR_REDIRECT:           return 3;
-	case HW_EXT_DNR_MODIFY_HEADERS:     return 4;
+	case HW_EXT_DNR_ALLOW_ALL_REQUESTS:
+		return 0;
+	case HW_EXT_DNR_BLOCK:
+		return 1;
+	case HW_EXT_DNR_UPGRADE_SCHEME:
+		return 2;
+	case HW_EXT_DNR_REDIRECT:
+		return 3;
+	case HW_EXT_DNR_MODIFY_HEADERS:
+		return 4;
 	case HW_EXT_DNR_NONE:
-	default:                            return 99;
+	default:
+		return 99;
 	}
 }
 
@@ -140,8 +153,8 @@ static int host_matches_domain(const char *host, const char *domain) {
 	return host_matches_domain_len(host, strlen(host), domain, strlen(domain));
 }
 
-static int domain_list_matches(const char list[HW_EXT_MAX_RULE_DOMAINS][HW_EXT_MAX_DOMAIN_LEN],
-                               size_t count, const char *host) {
+static int domain_list_matches(const char list[HW_EXT_MAX_RULE_DOMAINS][HW_EXT_MAX_DOMAIN_LEN], size_t count,
+                               const char *host) {
 	for (size_t i = 0; i < count; i++) {
 		if (host_matches_domain(host, list[i])) return 1;
 	}
@@ -223,8 +236,7 @@ int hw_ext_dnr_url_filter_to_ere(const char *filter, char *out, size_t cap) {
 
 // Detect pure domain-anchor patterns (`||domain^` or `||domain` with no `*`, extra `^`,
 // path, or trailing `|`) so matching skips POSIX regcomp/regexec and checks host_matches_domain().
-static int try_extract_fast_domain(const char *filter, char out[HW_EXT_MAX_DOMAIN_LEN],
-                                   size_t *len_out) {
+static int try_extract_fast_domain(const char *filter, char out[HW_EXT_MAX_DOMAIN_LEN], size_t *len_out) {
 	if (!filter || filter[0] != '|' || filter[1] != '|') return 0;
 	const char *p = filter + 2;
 	size_t len = strlen(p);
@@ -246,8 +258,7 @@ static int try_extract_fast_domain(const char *filter, char out[HW_EXT_MAX_DOMAI
 	return 1;
 }
 
-int hw_ext_dnr_compile_rule(const hw_ext_dnr_rule *spec, hw_ext_compiled_rule *out,
-                            char *err, size_t err_cap) {
+int hw_ext_dnr_compile_rule(const hw_ext_dnr_rule *spec, hw_ext_compiled_rule *out, char *err, size_t err_cap) {
 	if (!spec || !out) return -1;
 	memset(out, 0, sizeof(*out));
 	out->spec = *spec;
@@ -301,9 +312,8 @@ void hw_ext_dnr_free_compiled_rule(hw_ext_compiled_rule *cr) {
 	}
 }
 
-int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url,
-                               const char *host, const char *initiator_host,
-                               uint32_t method_mask, uint32_t resource_type) {
+int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url, const char *host,
+                               const char *initiator_host, uint32_t method_mask, uint32_t resource_type) {
 	if (!cr || !url) return 0;
 	const hw_ext_dnr_rule *r = &cr->spec;
 
@@ -318,8 +328,7 @@ int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url,
 	}
 
 	if (cr->has_fast_domain) {
-		if (!host || !*host ||
-		    !host_matches_domain_len(host, strlen(host), cr->fast_domain, cr->fast_domain_len)) {
+		if (!host || !*host || !host_matches_domain_len(host, strlen(host), cr->fast_domain, cr->fast_domain_len)) {
 			return 0;
 		}
 	}
@@ -355,8 +364,7 @@ int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url,
 	return 1;
 }
 
-int hw_ext_dnr_rule_matches(const hw_ext_compiled_rule *cr, const char *url,
-                            const char *host, uint32_t resource_type) {
+int hw_ext_dnr_rule_matches(const hw_ext_compiled_rule *cr, const char *url, const char *host, uint32_t resource_type) {
 	return hw_ext_dnr_rule_matches_ex(cr, url, host, NULL, 0, resource_type);
 }
 

@@ -2,12 +2,11 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #pragma once
 
-#include <limits.h>
-#include <stdint.h>
-
+#include "Luau/Common.h"
 #include "luaconf.h"
 
-#include "Luau/Common.h"
+#include <limits.h>
+#include <stdint.h>
 
 // internal assertions for in-house debugging
 #define check_exp(c, e) (LUAU_ASSERT(c), (e))
@@ -18,8 +17,8 @@
 #endif
 
 #define cast_byte(i) cast_to(uint8_t, (i))
-#define cast_num(i) cast_to(double, (i))
-#define cast_int(i) cast_to(int, (i))
+#define cast_num(i)  cast_to(double, (i))
+#define cast_int(i)  cast_to(int, (i))
 
 /*
 ** type for virtual-machine instructions

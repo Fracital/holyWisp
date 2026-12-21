@@ -985,8 +985,7 @@ static void test_cframe_quat_roundtrip(void) {
 		                (uint8_t)(w >> 8), (uint8_t)(w >> 16),   (uint8_t)(w >> 24)};
 		// Decode back using WebClient.wasm offset-binary LE layout and verify max matrix error < 0.002.
 		uint32_t dc0 = (uint32_t)x[0] | ((uint32_t)x[1] << 8);
-		uint32_t dw =
-		    (uint32_t)x[2] | ((uint32_t)x[3] << 8) | ((uint32_t)x[4] << 16) | ((uint32_t)x[5] << 24);
+		uint32_t dw = (uint32_t)x[2] | ((uint32_t)x[3] << 8) | ((uint32_t)x[4] << 16) | ((uint32_t)x[5] << 24);
 		int dbig = (int)(dw >> 30);
 		uint32_t dc[3] = {dc0, dw & 0x7fffu, (dw >> 15) & 0x7fffu};
 		float dq[4] = {0};
@@ -998,14 +997,10 @@ static void test_cframe_quat_roundtrip(void) {
 		}
 		dq[dbig] = sum_sq < 1.0f ? (float)__builtin_sqrt((double)(1.0f - sum_sq)) : 0.0f;
 		float r2[9] = {
-		    1.0f - 2.0f * (dq[1] * dq[1] + dq[2] * dq[2]),
-		    2.0f * (dq[0] * dq[1] - dq[2] * dq[3]),
-		    2.0f * (dq[0] * dq[2] + dq[1] * dq[3]),
-		    2.0f * (dq[0] * dq[1] + dq[2] * dq[3]),
-		    1.0f - 2.0f * (dq[0] * dq[0] + dq[2] * dq[2]),
-		    2.0f * (dq[1] * dq[2] - dq[0] * dq[3]),
-		    2.0f * (dq[0] * dq[2] - dq[1] * dq[3]),
-		    2.0f * (dq[1] * dq[2] + dq[0] * dq[3]),
+		    1.0f - 2.0f * (dq[1] * dq[1] + dq[2] * dq[2]), 2.0f * (dq[0] * dq[1] - dq[2] * dq[3]),
+		    2.0f * (dq[0] * dq[2] + dq[1] * dq[3]),        2.0f * (dq[0] * dq[1] + dq[2] * dq[3]),
+		    1.0f - 2.0f * (dq[0] * dq[0] + dq[2] * dq[2]), 2.0f * (dq[1] * dq[2] - dq[0] * dq[3]),
+		    2.0f * (dq[0] * dq[2] - dq[1] * dq[3]),        2.0f * (dq[1] * dq[2] + dq[0] * dq[3]),
 		    1.0f - 2.0f * (dq[0] * dq[0] + dq[1] * dq[1]),
 		};
 		float max_err = 0.0f;

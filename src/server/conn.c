@@ -3792,8 +3792,7 @@ static int http_process(hw_conn *c) {
 				conn_head_done(c);
 				http_reply_x(c, 403, "Forbidden", "text/html; charset=utf-8",
 				             "X-Holt-Filter: blocked\r\nCache-Control: no-store\r\n",
-				             blen > 0 ? blocked_html : "Access blocked\n",
-				             blen > 0 ? (size_t)blen : 15u);
+				             blen > 0 ? blocked_html : "Access blocked\n", blen > 0 ? (size_t)blen : 15u);
 				return 0;
 			}
 		}

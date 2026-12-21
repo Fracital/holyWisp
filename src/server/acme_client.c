@@ -2046,11 +2046,11 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 			uint64_t wait_ms = 0;
 			record_domain_outcome_ex(c, norm, -1, 0, dns_bmin, &fails, &wait_ms);
 			if (fails == 1) {
-				HW_WARN(ACME_TAG, "skipping ACME for %s: DNS does not resolve to this edge (retry in %llus)",
-				        norm, (unsigned long long)(wait_ms / 1000));
+				HW_WARN(ACME_TAG, "skipping ACME for %s: DNS does not resolve to this edge (retry in %llus)", norm,
+				        (unsigned long long)(wait_ms / 1000));
 			} else {
-				HW_DEBUG(ACME_TAG, "skipping ACME for %s: DNS mismatch (attempt %u, retry in %llus)", norm,
-				         fails, (unsigned long long)(wait_ms / 1000));
+				HW_DEBUG(ACME_TAG, "skipping ACME for %s: DNS mismatch (attempt %u, retry in %llus)", norm, fails,
+				         (unsigned long long)(wait_ms / 1000));
 			}
 			return 0;
 		}

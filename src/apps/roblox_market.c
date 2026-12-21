@@ -254,8 +254,7 @@ static int valid_thumbnail(const char *s) {
 		if (c == '%' && i + 2 < len && s[i + 1] == '2' && (s[i + 2] == 'e' || s[i + 2] == 'E')) return 0;
 	}
 	return strncmp(s, "/thumbs/", 8) == 0 || strncmp(s, "/uploads/assets/", 16) == 0 ||
-	       strncmp(s, "/rbx/thumb/", 11) == 0 ||
-	       strncmp(s, "/stomp/thumb/", 13) == 0;
+	       strncmp(s, "/rbx/thumb/", 11) == 0 || strncmp(s, "/stomp/thumb/", 13) == 0;
 }
 
 // ---- Default Postgres session lookup (`roblox_sessions`) --------------------------------------

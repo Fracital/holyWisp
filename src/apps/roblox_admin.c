@@ -1107,15 +1107,15 @@ static int handle_overview(roblox_admin_state *st, hw_app_http_resp *resp) {
 		}
 		admin_pg_free(&res);
 
-		if (admin_pg_exec(pg, "SELECT COUNT(*)::text FROM roblox_giveaways WHERE status = 'active'", 0, NULL,
-		                  &res) == 0 &&
+		if (admin_pg_exec(pg, "SELECT COUNT(*)::text FROM roblox_giveaways WHERE status = 'active'", 0, NULL, &res) ==
+		        0 &&
 		    res.row_count > 0) {
 			active_giveaways = pg_col_i64(&res, 0, 0);
 		}
 		admin_pg_free(&res);
 
-		if (admin_pg_exec(pg, "SELECT COUNT(*)::text FROM roblox_vip_servers WHERE active = TRUE", 0, NULL,
-		                  &res) == 0 &&
+		if (admin_pg_exec(pg, "SELECT COUNT(*)::text FROM roblox_vip_servers WHERE active = TRUE", 0, NULL, &res) ==
+		        0 &&
 		    res.row_count > 0) {
 			active_vip = pg_col_i64(&res, 0, 0);
 		}
@@ -1228,10 +1228,9 @@ static int append_pg_user_row(hw_buf *b, const hw_app_pg_result *res, size_t r) 
 	        buf_append_str(b, ",\"lastSeenAt\":") == 0 && buf_append_i64(b, updated_at) == 0 &&
 	        buf_append_str(b, ",\"robuxBalance\":") == 0 && buf_append_i64(b, robux) == 0 &&
 	        buf_append_str(b, ",\"tixBalance\":") == 0 && buf_append_i64(b, tix) == 0 &&
-	        buf_append_str(b, ",\"lastIp\":\"\"") == 0 &&
-	        buf_append_str(b, ",\"noteCount\":") == 0 && buf_append_i64(b, note_cnt) == 0 &&
-	        buf_append_str(b, ",\"historyCount\":") == 0 && buf_append_i64(b, hist_cnt) == 0 &&
-	        buf_append_str(b, "}") == 0)
+	        buf_append_str(b, ",\"lastIp\":\"\"") == 0 && buf_append_str(b, ",\"noteCount\":") == 0 &&
+	        buf_append_i64(b, note_cnt) == 0 && buf_append_str(b, ",\"historyCount\":") == 0 &&
+	        buf_append_i64(b, hist_cnt) == 0 && buf_append_str(b, "}") == 0)
 	           ? 0
 	           : -1;
 }
@@ -1353,8 +1352,7 @@ static int handle_users_search(roblox_admin_state *st, const hw_app_http_req *re
 	return rc;
 }
 
-static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int64_t user_id,
-                                 hw_app_http_resp *resp) {
+static int handle_pg_user_detail(roblox_admin_state *st, hw_app_pg_pool *pg, int64_t user_id, hw_app_http_resp *resp) {
 	char id_s[32];
 	char now_s[32];
 	snprintf(id_s, sizeof(id_s), "%" PRId64, user_id);
@@ -1560,57 +1558,62 @@ static int handle_user_moderate(roblox_admin_state *st, const admin_auth_ctx *au
 		hw_app_pg_result res;
 		if (is_warn) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(pg,
-			                    "UPDATE roblox_accounts SET mod_status='warned', ban_expires_at=0, updated_at=$1::bigint"
-			                    " WHERE account_id=$2::bigint",
-			                    2, p, &res);
+			(void)admin_pg_exec(
+			    pg,
+			    "UPDATE roblox_accounts SET mod_status='warned', ban_expires_at=0, updated_at=$1::bigint"
+			    " WHERE account_id=$2::bigint",
+			    2, p, &res);
 			admin_pg_free(&res);
 		} else if (ban_days > 0) {
 			const char *p[3] = {exp_s, now_s, id_s};
-			(void)admin_pg_exec(
-			    pg,
-			    "UPDATE roblox_accounts SET mod_status='banned', is_poisoned=FALSE,"
-			    " ban_expires_at=$1::bigint, updated_at=$2::bigint WHERE account_id=$3::bigint",
-			    3, p, &res);
+			(void)admin_pg_exec(pg,
+			                    "UPDATE roblox_accounts SET mod_status='banned', is_poisoned=FALSE,"
+			                    " ban_expires_at=$1::bigint, updated_at=$2::bigint WHERE account_id=$3::bigint",
+			                    3, p, &res);
 			admin_pg_free(&res);
 			const char *pl[2] = {now_s, id_s};
-			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
-			                    2, pl, &res);
+			(void)admin_pg_exec(
+			    pg,
+			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
+			    2, pl, &res);
 			admin_pg_free(&res);
 		} else if (is_poison) {
 			const char *p[2] = {now_s, id_s};
+			(void)admin_pg_exec(pg,
+			                    "UPDATE roblox_accounts SET mod_status='terminated', is_poisoned=TRUE,"
+			                    " ban_expires_at=0, enabled=FALSE, updated_at=$1::bigint WHERE account_id=$2::bigint",
+			                    2, p, &res);
+			admin_pg_free(&res);
 			(void)admin_pg_exec(
 			    pg,
-			    "UPDATE roblox_accounts SET mod_status='terminated', is_poisoned=TRUE,"
-			    " ban_expires_at=0, enabled=FALSE, updated_at=$1::bigint WHERE account_id=$2::bigint",
+			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
 			    2, p, &res);
-			admin_pg_free(&res);
-			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
-			                    2, p, &res);
 			admin_pg_free(&res);
 		} else if (is_unban) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(
-			    pg,
-			    "UPDATE roblox_accounts SET mod_status='active', is_poisoned=FALSE,"
-			    " ban_expires_at=0, enabled=TRUE, updated_at=$1::bigint WHERE account_id=$2::bigint",
-			    2, p, &res);
+			(void)admin_pg_exec(pg,
+			                    "UPDATE roblox_accounts SET mod_status='active', is_poisoned=FALSE,"
+			                    " ban_expires_at=0, enabled=TRUE, updated_at=$1::bigint WHERE account_id=$2::bigint",
+			                    2, p, &res);
 			admin_pg_free(&res);
 		} else if (is_force_logout) {
 			const char *p[2] = {now_s, id_s};
-			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
-			                    2, p, &res);
+			(void)admin_pg_exec(
+			    pg,
+			    "UPDATE roblox_sessions SET revoked_at=$1::bigint WHERE account_id=$2::bigint AND revoked_at IS NULL",
+			    2, p, &res);
 			admin_pg_free(&res);
 		} else if (is_grant_admin || is_revoke_admin) {
 			const char *flag = is_grant_admin ? "true" : "false";
 			const char *p[3] = {flag, now_s, id_s};
 			(void)admin_pg_exec(
-			    pg, "UPDATE roblox_accounts SET is_admin=$1::boolean, updated_at=$2::bigint WHERE account_id=$3::bigint",
-			    3, p, &res);
+			    pg,
+			    "UPDATE roblox_accounts SET is_admin=$1::boolean, updated_at=$2::bigint WHERE account_id=$3::bigint", 3,
+			    p, &res);
 			admin_pg_free(&res);
 			const char *ps[2] = {flag, id_s};
-			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET is_admin=$1::boolean WHERE account_id=$2::bigint",
-			                    2, ps, &res);
+			(void)admin_pg_exec(pg, "UPDATE roblox_sessions SET is_admin=$1::boolean WHERE account_id=$2::bigint", 2,
+			                    ps, &res);
 			admin_pg_free(&res);
 		}
 
@@ -1728,13 +1731,12 @@ static int append_pg_asset_row(hw_buf *b, const hw_app_pg_result *res, size_t r)
 	        buf_append_str(b, ",\"creatorId\":") == 0 && buf_append_i64(b, cid) == 0 &&
 	        buf_append_str(b, ",\"creatorName\":") == 0 && buf_append_json_str(b, cname) == 0 &&
 	        buf_append_str(b, ",\"status\":") == 0 && buf_append_json_str(b, status) == 0 &&
-	        buf_append_str(b, ",\"reportCount\":0") == 0 &&
-	        buf_append_str(b, ",\"submittedAt\":") == 0 && buf_append_i64(b, sub_at) == 0 &&
-	        buf_append_str(b, ",\"modNote\":") == 0 && buf_append_json_str(b, note) == 0 &&
-	        buf_append_str(b, ",\"reviewedBy\":") == 0 && buf_append_json_str(b, rev_by) == 0 &&
-	        buf_append_str(b, ",\"reviewedAt\":") == 0 && buf_append_i64(b, rev_at) == 0 &&
-	        buf_append_str(b, ",\"fileUrl\":") == 0 && buf_append_json_str(b, file_url) == 0 &&
-	        buf_append_str(b, "}") == 0)
+	        buf_append_str(b, ",\"reportCount\":0") == 0 && buf_append_str(b, ",\"submittedAt\":") == 0 &&
+	        buf_append_i64(b, sub_at) == 0 && buf_append_str(b, ",\"modNote\":") == 0 &&
+	        buf_append_json_str(b, note) == 0 && buf_append_str(b, ",\"reviewedBy\":") == 0 &&
+	        buf_append_json_str(b, rev_by) == 0 && buf_append_str(b, ",\"reviewedAt\":") == 0 &&
+	        buf_append_i64(b, rev_at) == 0 && buf_append_str(b, ",\"fileUrl\":") == 0 &&
+	        buf_append_json_str(b, file_url) == 0 && buf_append_str(b, "}") == 0)
 	           ? 0
 	           : -1;
 }
@@ -2204,7 +2206,8 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		if (is_tix) {
 			const char *pw[1] = {id_s};
 			(void)admin_pg_exec(
-			    pg, "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
+			    pg,
+			    "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
 			    1, pw, &wres);
 			admin_pg_free(&wres);
 			const char *pu[2] = {delta_s, id_s};
@@ -2219,7 +2222,8 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 		} else {
 			const char *pw[1] = {id_s};
 			(void)admin_pg_exec(
-			    pg, "INSERT INTO roblox_market_balances (account_id, balance_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
+			    pg,
+			    "INSERT INTO roblox_market_balances (account_id, balance_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
 			    1, pw, &wres);
 			admin_pg_free(&wres);
 			const char *pu[2] = {delta_s, id_s};
@@ -2267,8 +2271,8 @@ static int handle_economy_adjust(roblox_admin_state *st, const admin_auth_ctx *a
 
 		char target[96], detail[192];
 		snprintf(target, sizeof(target), "user:%" PRId64 ":%s", user_id, uname);
-		snprintf(detail, sizeof(detail), "currency=%s delta=%" PRId64 " balance=%" PRId64,
-		         is_tix ? "tix" : "robux", delta, bal_after);
+		snprintf(detail, sizeof(detail), "currency=%s delta=%" PRId64 " balance=%" PRId64, is_tix ? "tix" : "robux",
+		         delta, bal_after);
 		pthread_mutex_lock(&st->mu);
 		audit_record_locked(st, auth->actor, delta > 0 ? "economy.grant" : "economy.rollback", target, reason,
 		                    req->client_ip, detail);
@@ -2495,7 +2499,8 @@ static int handle_vip_servers_list(roblox_admin_state *st, hw_app_http_resp *res
 		      buf_append_str(&b, ",\"ownerId\":") == 0 && buf_append_i64(&b, pg_col_i64(&res, i, 2)) == 0 &&
 		      buf_append_str(&b, ",\"ownerName\":") == 0 && buf_append_json_str(&b, pg_col_str(&res, i, 3)) == 0 &&
 		      buf_append_str(&b, ",\"name\":") == 0 && buf_append_json_str(&b, pg_col_str(&res, i, 4)) == 0 &&
-		      buf_append_str(&b, ",\"active\":") == 0 && buf_append_str(&b, pg_col_bool(&res, i, 5) ? "true" : "false") == 0 &&
+		      buf_append_str(&b, ",\"active\":") == 0 &&
+		      buf_append_str(&b, pg_col_bool(&res, i, 5) ? "true" : "false") == 0 &&
 		      buf_append_str(&b, ",\"friendsAllowed\":") == 0 &&
 		      buf_append_str(&b, pg_col_bool(&res, i, 6) ? "true" : "false") == 0 &&
 		      buf_append_str(&b, ",\"subscriptionPrice\":") == 0 && buf_append_i64(&b, pg_col_i64(&res, i, 7)) == 0 &&

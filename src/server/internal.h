@@ -719,8 +719,8 @@ typedef struct hw_conn {
 	uint8_t rproxy_rd_truncated;
 
 	uint8_t pt_mask[4];
-	const struct hw_site *wisp_site;      // site matched at Wisp WS upgrade (for holt_filter enforcement)
-	struct hw_site_table *wisp_sites_ref; // refcount keeping wisp_site alive across SIGHUP reloads
+	const struct hw_site *wisp_site;             // site matched at Wisp WS upgrade (for holt_filter enforcement)
+	struct hw_site_table *wisp_sites_ref;        // refcount keeping wisp_site alive across SIGHUP reloads
 	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
 	char ip[HW_IP_STR_LEN];                      // client IP after trusted-proxy headers, for policy
 	char peer[HW_ADDR_STR_LEN];                  // socket peer, with port, for logs

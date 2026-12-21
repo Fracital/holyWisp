@@ -23,11 +23,7 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -39,7 +35,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 #ifdef HW_HAVE_OPENSSL
 #include <openssl/evp.h>
@@ -47,37 +47,37 @@
 #include <openssl/pem.h>
 #endif
 
-#define RA_MAX_RL_SLOTS      2048
-#define RA_RL_WINDOW_SEC     60
-#define RA_RL_MAX_BURST      20
-#define RA_LOCKOUT_THRESHOLD 5
-#define RA_LOCKOUT_BASE_SEC  300
-#define RA_LOCKOUT_MAX_SEC   3600
-#define RA_MAX_COOKIE_BYTES  4096
-#define RA_MAX_CURL_RESP     (256u * 1024u)
-#define RA_SCHEMA_VERSION    7
-#define RA_TOKEN_BYTES       32
-#define RA_SESSION_ID_BYTES  16
-#define RA_SALT_BYTES        16
-#define RA_MIN_CRED_LEN      8
-#define RA_PRESENCE_TTL_SEC  120
-#define RA_MAX_PRESENCE_IDS  50
-#define RA_MAX_OUTFITS       50
-#define RA_MAX_CHAT_WS       256
-#define RA_MAX_WS_TICKETS    256
-#define RA_WS_TICKET_BYTES   16
-#define RA_WS_TICKET_TTL_SEC 60
-#define RA_MAX_QUICK_SLOTS   256
-#define RA_QUICK_CODE_LEN    6
-#define RA_QUICK_KEY_BYTES   16
-#define RA_QUICK_TTL_SEC     300
-#define RA_MAX_OTP_SLOTS     256
-#define RA_OTP_CODE_LEN      6
-#define RA_OTP_TOKEN_BYTES   16
-#define RA_OTP_TTL_SEC       300
-#define RA_OTP_MAX_ATTEMPTS  5
-#define RA_FRACITAL_CLIENT_ID "roblox-in-net"
-#define RA_MAX_THUMB_DATA_URL 160000u
+#define RA_MAX_RL_SLOTS          2048
+#define RA_RL_WINDOW_SEC         60
+#define RA_RL_MAX_BURST          20
+#define RA_LOCKOUT_THRESHOLD     5
+#define RA_LOCKOUT_BASE_SEC      300
+#define RA_LOCKOUT_MAX_SEC       3600
+#define RA_MAX_COOKIE_BYTES      4096
+#define RA_MAX_CURL_RESP         (256u * 1024u)
+#define RA_SCHEMA_VERSION        7
+#define RA_TOKEN_BYTES           32
+#define RA_SESSION_ID_BYTES      16
+#define RA_SALT_BYTES            16
+#define RA_MIN_CRED_LEN          8
+#define RA_PRESENCE_TTL_SEC      120
+#define RA_MAX_PRESENCE_IDS      50
+#define RA_MAX_OUTFITS           50
+#define RA_MAX_CHAT_WS           256
+#define RA_MAX_WS_TICKETS        256
+#define RA_WS_TICKET_BYTES       16
+#define RA_WS_TICKET_TTL_SEC     60
+#define RA_MAX_QUICK_SLOTS       256
+#define RA_QUICK_CODE_LEN        6
+#define RA_QUICK_KEY_BYTES       16
+#define RA_QUICK_TTL_SEC         300
+#define RA_MAX_OTP_SLOTS         256
+#define RA_OTP_CODE_LEN          6
+#define RA_OTP_TOKEN_BYTES       16
+#define RA_OTP_TTL_SEC           300
+#define RA_OTP_MAX_ATTEMPTS      5
+#define RA_FRACITAL_CLIENT_ID    "roblox-in-net"
+#define RA_MAX_THUMB_DATA_URL    160000u
 #define RA_MAX_AVATAR_BODY_BYTES (192u * 1024u)
 
 #define RA_CURLOPT_URL            10002
@@ -3865,18 +3865,34 @@ static void ra_describe_ua(const char *ua, const char **os_out, const char **bro
 	const char *os = "Unknown OS";
 	const char *br = "Web Browser";
 	const char *dt = "desktop";
-	if (strstr(ua, "iPhone")) { os = "iOS"; dt = "mobile"; }
-	else if (strstr(ua, "iPad")) { os = "iPadOS"; dt = "tablet"; }
-	else if (strstr(ua, "Android")) { os = "Android"; dt = strstr(ua, "Mobile") ? "mobile" : "tablet"; }
-	else if (strstr(ua, "Windows")) { os = "Windows"; }
-	else if (strstr(ua, "Macintosh") || strstr(ua, "Mac OS X")) { os = "macOS"; }
-	else if (strstr(ua, "CrOS")) { os = "ChromeOS"; }
-	else if (strstr(ua, "Linux")) { os = "Linux"; }
-	if (strstr(ua, "Firefox/")) br = "Firefox";
-	else if (strstr(ua, "Edg/")) br = "Edge";
-	else if (strstr(ua, "Brave")) br = "Brave";
-	else if (strstr(ua, "Chrome/")) br = "Chrome";
-	else if (strstr(ua, "Safari/") && !strstr(ua, "Chrome/")) br = "Safari";
+	if (strstr(ua, "iPhone")) {
+		os = "iOS";
+		dt = "mobile";
+	} else if (strstr(ua, "iPad")) {
+		os = "iPadOS";
+		dt = "tablet";
+	} else if (strstr(ua, "Android")) {
+		os = "Android";
+		dt = strstr(ua, "Mobile") ? "mobile" : "tablet";
+	} else if (strstr(ua, "Windows")) {
+		os = "Windows";
+	} else if (strstr(ua, "Macintosh") || strstr(ua, "Mac OS X")) {
+		os = "macOS";
+	} else if (strstr(ua, "CrOS")) {
+		os = "ChromeOS";
+	} else if (strstr(ua, "Linux")) {
+		os = "Linux";
+	}
+	if (strstr(ua, "Firefox/"))
+		br = "Firefox";
+	else if (strstr(ua, "Edg/"))
+		br = "Edge";
+	else if (strstr(ua, "Brave"))
+		br = "Brave";
+	else if (strstr(ua, "Chrome/"))
+		br = "Chrome";
+	else if (strstr(ua, "Safari/") && !strstr(ua, "Chrome/"))
+		br = "Safari";
 	if (os_out) *os_out = os;
 	if (browser_out) *browser_out = br;
 	if (type_out) *type_out = dt;
@@ -3923,8 +3939,10 @@ static int handle_list_sessions(ra_state *st, const hw_app_http_req *req, hw_app
 			ra_describe_ua(cur_ua, &os, &br, &dt);
 		}
 		char dev_name[96];
-		if (is_cur) snprintf(dev_name, sizeof(dev_name), "%s on %s", br, os);
-		else snprintf(dev_name, sizeof(dev_name), "Web session");
+		if (is_cur)
+			snprintf(dev_name, sizeof(dev_name), "%s on %s", br, os);
+		else
+			snprintf(dev_name, sizeof(dev_name), "Web session");
 		char region[64];
 		if (is_cur && cur_cf_country && cur_cf_country[0] && strcasecmp(cur_cf_country, "XX") != 0) {
 			snprintf(region, sizeof(region), "%s", cur_cf_country);
@@ -4699,8 +4717,8 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 
 	hw_app_pg_result ares = {0};
 	const char *thumb_url = "";
-	if (pg_exec(st->pg, "SELECT COALESCE(avatar_url, '') FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
-	            1, params, &ares) == 0 &&
+	if (pg_exec(st->pg, "SELECT COALESCE(avatar_url, '') FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1", 1,
+	            params, &ares) == 0 &&
 	    ares.row_count == 1 && ares.rows[0].col_count >= 1 && ares.rows[0].cols[0]) {
 		thumb_url = ares.rows[0].cols[0];
 	}
@@ -4797,8 +4815,7 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 	int has_wearing = (json_get_raw_container(body, "assets", '[', ']', wearing, sizeof(wearing)) == 0 ||
 	                   json_get_raw_container(body, "wearing", '[', ']', wearing, sizeof(wearing)) == 0);
 	int has_thumb = 0;
-	if (json_get_str(body, "thumbnailDataUrl", thumb_data_url, RA_MAX_THUMB_DATA_URL + 1) == 0 &&
-	    thumb_data_url[0]) {
+	if (json_get_str(body, "thumbnailDataUrl", thumb_data_url, RA_MAX_THUMB_DATA_URL + 1) == 0 && thumb_data_url[0]) {
 		size_t tlen = strlen(thumb_data_url);
 		if (!ra_valid_thumbnail_data_url(thumb_data_url, tlen)) {
 			free(body);
@@ -4968,8 +4985,7 @@ static int handle_avatar_update(ra_state *st, const hw_app_http_req *req, hw_app
 
 		const char *sp[2] = {thumb_data_url, aid_s};
 		hw_app_pg_result sres = {0};
-		(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = $1 WHERE account_id = $2::bigint",
-		              2, sp, &sres);
+		(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = $1 WHERE account_id = $2::bigint", 2, sp, &sres);
 		pg_result_free(&sres);
 	}
 	free(thumb_data_url);
@@ -5033,8 +5049,7 @@ static int handle_avatar_headshot_upload(ra_state *st, const hw_app_http_req *re
 
 	const char *sp[2] = {thumb_data_url, aid_s};
 	hw_app_pg_result sres = {0};
-	(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = $1 WHERE account_id = $2::bigint",
-	              2, sp, &sres);
+	(void)pg_exec(st->pg, "UPDATE roblox_sessions SET avatar_url = $1 WHERE account_id = $2::bigint", 2, sp, &sres);
 	pg_result_free(&sres);
 	free(thumb_data_url);
 
@@ -6593,8 +6608,8 @@ static int handle_chat_ws_ticket(ra_state *st, const hw_app_http_req *req, hw_ap
 	pthread_mutex_unlock(&st->chat_ws_mu);
 
 	char out[256];
-	snprintf(out, sizeof(out), "{\"ticket\":\"%s\",\"expiresIn\":%d,\"wsUrl\":\"/roblox/chat/ws?ticket=%s\"}\n",
-	         ticket, RA_WS_TICKET_TTL_SEC, ticket);
+	snprintf(out, sizeof(out), "{\"ticket\":\"%s\",\"expiresIn\":%d,\"wsUrl\":\"/roblox/chat/ws?ticket=%s\"}\n", ticket,
+	         RA_WS_TICKET_TTL_SEC, ticket);
 	ra_secure_zero(ticket, sizeof(ticket));
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
@@ -7255,18 +7270,19 @@ static int ra_send_email_curl_smtp(const char *to_email, const char *msg, size_t
 	if (!host || !host[0]) return -1;
 	int port = (port_s && port_s[0]) ? atoi(port_s) : 465;
 	if (port <= 0 || port > 65535) port = 465;
-	int is_smtps = (port == 465) ||
-	               (secure_s && (strcasecmp(secure_s, "true") == 0 || strcmp(secure_s, "1") == 0));
+	int is_smtps = (port == 465) || (secure_s && (strcasecmp(secure_s, "true") == 0 || strcmp(secure_s, "1") == 0));
 	char url[320];
 	int un = snprintf(url, sizeof(url), "%s://%s:%d", is_smtps ? "smtps" : "smtp", host, port);
 	if (un <= 0 || (size_t)un >= sizeof(url)) return -1;
 
-	// Prefer 2fa@roblox.in.net as envelope MAIL FROM; if the relay rejects a foreign sender, retry with configured MAIL_FROM / SMTP_USER.
+	// Prefer 2fa@roblox.in.net as envelope MAIL FROM; if the relay rejects a foreign sender, retry with configured
+	// MAIL_FROM / SMTP_USER.
 	if (ra_send_email_curl_smtp_once(url, !is_smtps, user, pass, "2fa@roblox.in.net", to_email, msg, msg_len) == 0) {
 		return 0;
 	}
-	const char *fallback_from = (mail_from && ra_valid_email(mail_from)) ? mail_from
-	                                                                     : ((user && ra_valid_email(user)) ? user : NULL);
+	const char *fallback_from = (mail_from && ra_valid_email(mail_from))
+	                                ? mail_from
+	                                : ((user && ra_valid_email(user)) ? user : NULL);
 	if (fallback_from && strcmp(fallback_from, "2fa@roblox.in.net") != 0) {
 		return ra_send_email_curl_smtp_once(url, !is_smtps, user, pass, fallback_from, to_email, msg, msg_len);
 	}
@@ -7290,8 +7306,8 @@ static int ra_send_email_code(const char *to_email, const char *code, const char
 	unsigned char rbytes[8] = {0};
 	(void)hw_sys_random(rbytes, sizeof(rbytes));
 	char msgid_hdr[128];
-	snprintf(msgid_hdr, sizeof(msgid_hdr), "<%lld.%02x%02x%02x%02x%02x%02x%02x%02x@roblox.in.net>",
-	         (long long)now, rbytes[0], rbytes[1], rbytes[2], rbytes[3], rbytes[4], rbytes[5], rbytes[6], rbytes[7]);
+	snprintf(msgid_hdr, sizeof(msgid_hdr), "<%lld.%02x%02x%02x%02x%02x%02x%02x%02x@roblox.in.net>", (long long)now,
+	         rbytes[0], rbytes[1], rbytes[2], rbytes[3], rbytes[4], rbytes[5], rbytes[6], rbytes[7]);
 
 	char body[512];
 	int bn = snprintf(body, sizeof(body),
@@ -7398,8 +7414,10 @@ static void ra_award_signup_tix(ra_state *st, int64_t account_id, int64_t amount
 
 	const char *p1[1] = {aid_s};
 	hw_app_pg_result r = {0};
-	if (pg_exec(st->pg, "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
-	            1, p1, &r) != 0) {
+	if (pg_exec(
+	        st->pg,
+	        "INSERT INTO roblox_tix_wallets (account_id, tix_units) VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
+	        1, p1, &r) != 0) {
 		pg_result_free(&r);
 		return;
 	}
@@ -7516,13 +7534,11 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		hw_buf pbuf;
 		hw_buf_init(&pbuf);
 		int ok = (hw_buf_append(&pbuf, "{\"grant_type\":\"authorization_code\",\"client_id\":", 47) == 0 &&
-		          json_append_str(&pbuf, client_id) == 0 &&
-		          hw_buf_append(&pbuf, ",\"code\":", 8) == 0 && json_append_str(&pbuf, code) == 0 &&
-		          hw_buf_append(&pbuf, ",\"code_verifier\":", 17) == 0 &&
-		          json_append_str(&pbuf, code_verifier) == 0 &&
-		          hw_buf_append(&pbuf, ",\"redirect_uri\":", 16) == 0 &&
-		          json_append_str(&pbuf, redirect_uri) == 0 &&
-		          hw_buf_append(&pbuf, "}", 1) == 0 && hw_buf_append_u8(&pbuf, 0) == 0);
+		          json_append_str(&pbuf, client_id) == 0 && hw_buf_append(&pbuf, ",\"code\":", 8) == 0 &&
+		          json_append_str(&pbuf, code) == 0 && hw_buf_append(&pbuf, ",\"code_verifier\":", 17) == 0 &&
+		          json_append_str(&pbuf, code_verifier) == 0 && hw_buf_append(&pbuf, ",\"redirect_uri\":", 16) == 0 &&
+		          json_append_str(&pbuf, redirect_uri) == 0 && hw_buf_append(&pbuf, "}", 1) == 0 &&
+		          hw_buf_append_u8(&pbuf, 0) == 0);
 		if (ok) {
 			rc = ra_curl_fracital_req("https://127.0.0.1:443/api/auth/browser/token", NULL,
 			                          (const char *)hw_buf_head(&pbuf), &resp_buf, &status);
@@ -7635,8 +7651,8 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		// If the caller already holds an authenticated (non-guest) session, link Fracital onto it.
 		hw_roblox_account_session cur_sess;
 		char serr[128] = "";
-		if (hw_roblox_accounts_lookup_session(req, st->pg, &cur_sess, serr, sizeof(serr)) == 1 &&
-		    !cur_sess.is_guest && cur_sess.account_id > 0) {
+		if (hw_roblox_accounts_lookup_session(req, st->pg, &cur_sess, serr, sizeof(serr)) == 1 && !cur_sess.is_guest &&
+		    cur_sess.account_id > 0) {
 			account_id = cur_sess.account_id;
 			is_admin = cur_sess.is_admin;
 			prof.user_id = account_id;
@@ -7666,20 +7682,23 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		if (email_p) {
 			const char *ep[1] = {email_p};
 			hw_app_pg_result eres = {0};
-			if (pg_exec(st->pg,
-			            "SELECT account_id::text, account_name, display_name, avatar_url, is_admin::text, enabled::text "
-			            "FROM roblox_accounts WHERE email IS NOT NULL AND LOWER(email) = LOWER($1) "
-			            "AND fracital_user_id IS NULL LIMIT 1",
-			            1, ep, &eres) == 0 &&
+			if (pg_exec(
+			        st->pg,
+			        "SELECT account_id::text, account_name, display_name, avatar_url, is_admin::text, enabled::text "
+			        "FROM roblox_accounts WHERE email IS NOT NULL AND LOWER(email) = LOWER($1) "
+			        "AND fracital_user_id IS NULL LIMIT 1",
+			        1, ep, &eres) == 0 &&
 			    eres.row_count > 0 && eres.rows[0].cols[0]) {
 				int enabled = (eres.rows[0].cols[5] && eres.rows[0].cols[5][0] == 't');
 				if (enabled) {
 					account_id = strtoll(eres.rows[0].cols[0], NULL, 10);
 					prof.user_id = account_id;
-					snprintf(prof.username, sizeof(prof.username), "%s", eres.rows[0].cols[1] ? eres.rows[0].cols[1] : "");
+					snprintf(prof.username, sizeof(prof.username), "%s",
+					         eres.rows[0].cols[1] ? eres.rows[0].cols[1] : "");
 					snprintf(prof.display_name, sizeof(prof.display_name), "%s",
 					         (eres.rows[0].cols[2] && eres.rows[0].cols[2][0]) ? eres.rows[0].cols[2] : prof.username);
-					snprintf(prof.avatar_url, sizeof(prof.avatar_url), "%s", eres.rows[0].cols[3] ? eres.rows[0].cols[3] : "");
+					snprintf(prof.avatar_url, sizeof(prof.avatar_url), "%s",
+					         eres.rows[0].cols[3] ? eres.rows[0].cols[3] : "");
 					is_admin = (eres.rows[0].cols[4] && eres.rows[0].cols[4][0] == 't');
 					char aid_s[32], now_s[32];
 					snprintf(aid_s, sizeof(aid_s), "%" PRId64, account_id);
@@ -7911,7 +7930,8 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 
 	int sent = (ra_send_email_code(email, code, purpose) == 0);
 	ra_secure_zero(code, sizeof(code));
-	ra_audit(st, "email_send_code", sent ? "ok" : "error", sess.account_id, sess.session_id, req_client_ip(req), purpose);
+	ra_audit(st, "email_send_code", sent ? "ok" : "error", sess.account_id, sess.session_id, req_client_ip(req),
+	         purpose);
 	if (!sent) {
 		hw_app_http_resp_set_json(resp, 502, "{\"error\":\"failed to send email\"}\n");
 		return 1;
@@ -8031,8 +8051,9 @@ static int handle_totp_setup(ra_state *st, const hw_app_http_req *req, hw_app_ht
 	pg_result_free(&ures);
 
 	char otpauth[256];
-	snprintf(otpauth, sizeof(otpauth), "otpauth://totp/Roblox:%s?secret=%s&issuer=Roblox&algorithm=SHA1&digits=6&period=30",
-	         sess.username, secret_b32);
+	snprintf(otpauth, sizeof(otpauth),
+	         "otpauth://totp/Roblox:%s?secret=%s&issuer=Roblox&algorithm=SHA1&digits=6&period=30", sess.username,
+	         secret_b32);
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -8395,8 +8416,9 @@ static int handle_passkey_delete(ra_state *st, const hw_app_http_req *req, hw_ap
 	snprintf(pid_s, sizeof(pid_s), "%lld", pid);
 	const char *p_del[2] = {pid_s, aid_s};
 	hw_app_pg_result res = {0};
-	if (pg_exec(st->pg, "DELETE FROM roblox_passkeys WHERE id = $1::bigint AND account_id = $2::bigint RETURNING id::text",
-	            2, p_del, &res) != 0) {
+	if (pg_exec(st->pg,
+	            "DELETE FROM roblox_passkeys WHERE id = $1::bigint AND account_id = $2::bigint RETURNING id::text", 2,
+	            p_del, &res) != 0) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
@@ -8462,8 +8484,7 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	// Bound request body size before parsing (avatar updates allow thumbnail data URLs).
-	size_t max_body = (strcmp(req->path, "/roblox/avatar/me") == 0 ||
-	                   strcmp(req->path, "/roblox/avatar/headshot") == 0)
+	size_t max_body = (strcmp(req->path, "/roblox/avatar/me") == 0 || strcmp(req->path, "/roblox/avatar/headshot") == 0)
 	                      ? RA_MAX_AVATAR_BODY_BYTES
 	                      : (size_t)HW_ROBLOX_MAX_BODY_BYTES;
 	if (req->body_len > max_body) {

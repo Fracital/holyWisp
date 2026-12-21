@@ -256,8 +256,7 @@ static int valid_thumbnail(const char *s) {
 		if (c == '%' && i + 2 < len && s[i + 1] == '2' && (s[i + 2] == 'e' || s[i + 2] == 'E')) return 0;
 	}
 	return strncmp(s, "/thumbs/", 8) == 0 || strncmp(s, "/uploads/assets/", 16) == 0 ||
-	       strncmp(s, "/rbx/thumb/", 11) == 0 ||
-	       strncmp(s, "/stomp/thumb/", 13) == 0;
+	       strncmp(s, "/rbx/thumb/", 11) == 0 || strncmp(s, "/stomp/thumb/", 13) == 0;
 }
 
 static int valid_genre(const char *s) {
@@ -742,7 +741,8 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 	     "ON CONFLICT (module, version) DO NOTHING;"),
 
 	    // Migration v7: idempotent boot seed for classic playable maps with verified thumbnails.
-	    // One statement per row, ON CONFLICT DO NOTHING (place_id or slug), so a pre-existing row never aborts the batch.
+	    // One statement per row, ON CONFLICT DO NOTHING (place_id or slug), so a pre-existing row never aborts the
+	    // batch.
 	    ("INSERT INTO roblox_catalog_entries "
 	     "(place_id, slug, place_file, title, description, thumbnail_url, tags, genre, "
 	     " author_account_id, author_username, curated_rank, popularity_score, max_players, is_published) "
@@ -822,20 +822,20 @@ static int catalog_init_schema(catalog_state *st, char *err, size_t err_cap) {
 // 16:genre 17:upvotes 18:downvotes 19:favorites_count 20:visits 21:max_players 22:is_published
 // 23:followers_count 24:group_id
 // 25:local_visits 26:local_upvotes 27:local_downvotes 28:local_favorites 29:local_followers
-#define SELECT_ENTRY_COLS                                                                            \
-	"e.place_id::text, e.slug, e.place_file, e.title, e.description, e.thumbnail_url, "              \
-	"COALESCE(array_to_json(e.tags)::text, '[]'), e.author_account_id::text, e.author_username, "    \
-	"e.curated_rank::text, e.popularity_score::text, e.active_players::text, e.active_rooms::text, " \
-	"to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "                   \
-	"to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "                   \
-	"to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), "                \
-	"e.genre, e.upvotes::text, e.downvotes::text, e.favorites_count::text, e.visits::text, "         \
+#define SELECT_ENTRY_COLS                                                                                      \
+	"e.place_id::text, e.slug, e.place_file, e.title, e.description, e.thumbnail_url, "                        \
+	"COALESCE(array_to_json(e.tags)::text, '[]'), e.author_account_id::text, e.author_username, "              \
+	"e.curated_rank::text, e.popularity_score::text, e.active_players::text, e.active_rooms::text, "           \
+	"to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "                             \
+	"to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "                             \
+	"to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), "                          \
+	"e.genre, e.upvotes::text, e.downvotes::text, e.favorites_count::text, e.visits::text, "                   \
 	"e.max_players::text, e.is_published::text, e.followers_count::text, COALESCE(e.group_id::text, 'null'), " \
-	"e.local_visits::text, e.local_upvotes::text, e.local_downvotes::text, e.local_favorites::text, " \
+	"e.local_visits::text, e.local_upvotes::text, e.local_downvotes::text, e.local_favorites::text, "          \
 	"e.local_followers::text"
 
 // Real on-site interactions heavily outweigh scraped baseline counts.
-#define LOCAL_WEIGHT_EXPR                                                                                       \
+#define LOCAL_WEIGHT_EXPR                                                                                      \
 	"(e.local_visits * 1000 + e.local_upvotes * 2500 - e.local_downvotes * 1000 + e.local_favorites * 2000 + " \
 	"e.local_followers * 1500 + FLOOR(LN(GREATEST(e.visits, 1)) * 10)::bigint)"
 
@@ -1947,15 +1947,16 @@ static int handle_vote_entry(const catalog_state *st, const hw_app_http_req *req
 		snprintf(ud_str, sizeof(ud_str), "%" PRId64, up_delta);
 		snprintf(dd_str, sizeof(dd_str), "%" PRId64, dn_delta);
 		const char *p_upd[3] = {ud_str, dd_str, pid_str};
-		if (pg_exec_conn(st->pg, conn,
-		                 "UPDATE roblox_catalog_entries SET "
-		                 "upvotes = GREATEST(0, upvotes + $1::bigint), "
-		                 "downvotes = GREATEST(0, downvotes + $2::bigint), "
-		                 "local_upvotes = (SELECT COUNT(*) FROM roblox_catalog_votes WHERE place_id = $3::bigint AND vote = 1), "
-		                 "local_downvotes = (SELECT COUNT(*) FROM roblox_catalog_votes WHERE place_id = $3::bigint AND vote = -1) "
-		                 "WHERE place_id = $3::bigint "
-		                 "RETURNING upvotes::text, downvotes::text, local_upvotes::text, local_downvotes::text",
-		                 3, p_upd, &res) != 0 ||
+		if (pg_exec_conn(
+		        st->pg, conn,
+		        "UPDATE roblox_catalog_entries SET "
+		        "upvotes = GREATEST(0, upvotes + $1::bigint), "
+		        "downvotes = GREATEST(0, downvotes + $2::bigint), "
+		        "local_upvotes = (SELECT COUNT(*) FROM roblox_catalog_votes WHERE place_id = $3::bigint AND vote = 1), "
+		        "local_downvotes = (SELECT COUNT(*) FROM roblox_catalog_votes WHERE place_id = $3::bigint AND vote = -1) "
+		        "WHERE place_id = $3::bigint "
+		        "RETURNING upvotes::text, downvotes::text, local_upvotes::text, local_downvotes::text",
+		        3, p_upd, &res) != 0 ||
 		    res.row_count == 0) {
 			pg_result_free(&res);
 			tx_rollback_and_release(st->pg, conn);
@@ -1978,9 +1979,8 @@ static int handle_vote_entry(const catalog_state *st, const hw_app_http_req *req
 
 	char out[256];
 	snprintf(out, sizeof(out),
-	         "{\"placeId\":%" PRId64 ",\"vote\":%" PRId64 ",\"myVote\":%" PRId64
-	         ",\"upvotes\":%" PRId64 ",\"downvotes\":%" PRId64
-	         ",\"localUpvotes\":%" PRId64 ",\"localDownvotes\":%" PRId64 "}",
+	         "{\"placeId\":%" PRId64 ",\"vote\":%" PRId64 ",\"myVote\":%" PRId64 ",\"upvotes\":%" PRId64
+	         ",\"downvotes\":%" PRId64 ",\"localUpvotes\":%" PRId64 ",\"localDownvotes\":%" PRId64 "}",
 	         place_id, vote, vote, upvotes, downvotes, local_upvotes, local_downvotes);
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
@@ -2093,8 +2093,7 @@ static int handle_favorite_entry(const catalog_state *st, const hw_app_http_req 
 
 	char out[160];
 	snprintf(out, sizeof(out),
-	         "{\"placeId\":%" PRId64 ",\"favorited\":%s,\"favoritesCount\":%" PRId64
-	         ",\"localFavorites\":%" PRId64 "}",
+	         "{\"placeId\":%" PRId64 ",\"favorited\":%s,\"favoritesCount\":%" PRId64 ",\"localFavorites\":%" PRId64 "}",
 	         place_id, add ? "true" : "false", fav_count, local_favs);
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
@@ -2174,9 +2173,8 @@ static int handle_visit_entry(const catalog_state *st, const char *id_str, hw_ap
 		return resp_err(resp, 404, "catalog entry not found");
 	}
 	char out[192];
-	snprintf(out, sizeof(out),
-	         "{\"placeId\":%" PRId64 ",\"visits\":%s,\"popularityScore\":%s,\"localVisits\":%s}", place_id,
-	         res.rows[0].cols[0] ? res.rows[0].cols[0] : "0", res.rows[0].cols[1] ? res.rows[0].cols[1] : "0",
+	snprintf(out, sizeof(out), "{\"placeId\":%" PRId64 ",\"visits\":%s,\"popularityScore\":%s,\"localVisits\":%s}",
+	         place_id, res.rows[0].cols[0] ? res.rows[0].cols[0] : "0", res.rows[0].cols[1] ? res.rows[0].cols[1] : "0",
 	         res.rows[0].cols[2] ? res.rows[0].cols[2] : "0");
 	pg_result_free(&res);
 	hw_app_http_resp_set_json(resp, 200, out);
@@ -2707,8 +2705,8 @@ static int handle_recommendations(const catalog_state *st, const hw_app_http_req
 	const char *sql =
 	    "SELECT " SELECT_ENTRY_COLS " FROM roblox_catalog_entries e "
 	    "WHERE e.is_published = TRUE AND e.place_id <> $1::bigint "
-	    "ORDER BY (e.genre = COALESCE((SELECT genre FROM roblox_catalog_entries WHERE place_id = $1::bigint), 'all')) DESC, "
-	    LOCAL_WEIGHT_EXPR " DESC, e.popularity_score DESC, e.curated_rank DESC, e.place_id ASC LIMIT $2::int";
+	    "ORDER BY (e.genre = COALESCE((SELECT genre FROM roblox_catalog_entries WHERE place_id = $1::bigint), 'all')) DESC, " LOCAL_WEIGHT_EXPR
+	    " DESC, e.popularity_score DESC, e.curated_rank DESC, e.place_id ASC LIMIT $2::int";
 	if (pg_exec(st->pg, sql, 2, params, &res) != 0) {
 		pg_result_free(&res);
 		return resp_err(resp, 500, "recommendations query failed");
@@ -2914,12 +2912,13 @@ static int handle_home_feed(const catalog_state *st, const hw_app_http_req *req,
 
 	// Shelf 3: Top Rated (real local votes first)
 	if (buf_puts(&b, ",{\"topicId\":\"top_rated\",\"topic\":\"Top Rated\",\"entries\":") != 0 ||
-	    append_entries_shelf(&b, st,
-	                         "SELECT " SELECT_ENTRY_COLS
-	                         " FROM roblox_catalog_entries e WHERE e.is_published = TRUE AND e.asset_type = 'place' "
-	                         "ORDER BY (e.local_upvotes - e.local_downvotes) DESC, e.local_upvotes DESC, "
-	                         LOCAL_WEIGHT_EXPR " DESC, (e.upvotes - e.downvotes) DESC, e.place_id ASC LIMIT $1::int",
-	                         1, p_lim) != 0 ||
+	    append_entries_shelf(
+	        &b, st,
+	        "SELECT " SELECT_ENTRY_COLS
+	        " FROM roblox_catalog_entries e WHERE e.is_published = TRUE AND e.asset_type = 'place' "
+	        "ORDER BY (e.local_upvotes - e.local_downvotes) DESC, e.local_upvotes DESC, " LOCAL_WEIGHT_EXPR
+	        " DESC, (e.upvotes - e.downvotes) DESC, e.place_id ASC LIMIT $1::int",
+	        1, p_lim) != 0 ||
 	    buf_putc(&b, '}') != 0) {
 		goto fail;
 	}
@@ -3470,8 +3469,7 @@ static int handle_follow_entry(const catalog_state *st, const hw_app_http_req *r
 
 	char out[160];
 	snprintf(out, sizeof(out),
-	         "{\"placeId\":%" PRId64 ",\"following\":%s,\"followersCount\":%" PRId64
-	         ",\"localFollowers\":%" PRId64 "}",
+	         "{\"placeId\":%" PRId64 ",\"following\":%s,\"followersCount\":%" PRId64 ",\"localFollowers\":%" PRId64 "}",
 	         place_id, add ? "true" : "false", fcount, local_followers);
 	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;

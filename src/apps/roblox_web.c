@@ -1150,8 +1150,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			snprintf(cur_url, sizeof(cur_url), "%s", acc.location);
 			continue;
 		}
-		if (!used_public_fallback && hop < 6 &&
-		    (up_status == 401 || up_status == 403 || up_status == 404) &&
+		if (!used_public_fallback && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
 		    strcmp(rule->name, "assetdelivery") == 0 && req->query) {
 			const char *fb_url = NULL;
 			if (strstr(req->query, "id=17165518166") != NULL) {
@@ -1495,10 +1494,9 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 			return 1;
 		}
 		if (st->cdn_dir[0]) {
-			add_hdr(resp,
-			        "Link: </rbx/clientsettingscdn/ClientSettings.json>; rel=preload; as=fetch; crossorigin, "
-			        "</rbx/cdn/WasmLoader.js>; rel=preload; as=script; crossorigin, "
-			        "</rbx/cdn/WasmPlayer.js>; rel=preload; as=script; crossorigin");
+			add_hdr(resp, "Link: </rbx/clientsettingscdn/ClientSettings.json>; rel=preload; as=fetch; crossorigin, "
+			              "</rbx/cdn/WasmLoader.js>; rel=preload; as=script; crossorigin, "
+			              "</rbx/cdn/WasmPlayer.js>; rel=preload; as=script; crossorigin");
 		}
 		int rc = serve_contained_file(st->static_dir, "index.html", req, resp, 1, 0);
 		if (rc == 1) return 1;

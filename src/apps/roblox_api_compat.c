@@ -143,7 +143,8 @@ static int compat_pg_exec(hw_app_pg_pool *pg, const char *sql, int nparams, cons
 static int compat_lookup_session(compat_state *st, const hw_app_http_req *req, hw_roblox_account_session *out);
 static int handle_game_passes(compat_state *st, const hw_app_http_req *req, int64_t game_id, hw_app_http_resp *resp,
                               int is_head);
-static int handle_gamepass_is_owned(compat_state *st, int64_t uid, int64_t pass_id, hw_app_http_resp *resp, int is_head);
+static int handle_gamepass_is_owned(compat_state *st, int64_t uid, int64_t pass_id, hw_app_http_resp *resp,
+                                    int is_head);
 static int handle_gamepass_purchase(compat_state *st, const hw_app_http_req *req, int64_t pass_id,
                                     hw_app_http_resp *resp, int is_head);
 
@@ -1106,8 +1107,7 @@ static int compat_load_user_by_name_pg(compat_state *st, const char *name, compa
 	return out->id > 0 ? 1 : 0;
 }
 
-static size_t json_extract_str_array(const char *json, size_t len, const char *key,
-                                     char out[][64], size_t max_out) {
+static size_t json_extract_str_array(const char *json, size_t len, const char *key, char out[][64], size_t max_out) {
 	const char *val = NULL;
 	if (!json_find_key_val(json, len, key, &val)) return 0;
 	const char *end = json + len;
@@ -1122,8 +1122,10 @@ static size_t json_extract_str_array(const char *json, size_t len, const char *k
 		if (out[count][0]) count++;
 		val++;
 		while (val < end && *val != '"') {
-			if (*val == '\\' && val + 1 < end) val += 2;
-			else val++;
+			if (*val == '\\' && val + 1 < end)
+				val += 2;
+			else
+				val++;
 		}
 		if (val < end && *val == '"') val++;
 	}
@@ -1134,7 +1136,8 @@ static int handle_usernames_batch(compat_state *st, const hw_app_http_req *req, 
 	char names[COMPAT_MAX_BATCH_IDS][64];
 	size_t count = 0;
 	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
-		count = json_extract_str_array((const char *)req->body, req->body_len, "usernames", names, COMPAT_MAX_BATCH_IDS);
+		count = json_extract_str_array((const char *)req->body, req->body_len, "usernames", names,
+		                               COMPAT_MAX_BATCH_IDS);
 	}
 	hw_buf b;
 	hw_buf_init(&b);
@@ -1177,7 +1180,8 @@ static int handle_usernames_batch(compat_state *st, const hw_app_http_req *req, 
 	return rc;
 }
 
-static int handle_user_profiles_batch(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+static int handle_user_profiles_batch(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                      int is_head) {
 	int64_t ids[COMPAT_MAX_BATCH_IDS];
 	size_t count = 0;
 	if (req->body && req->body_len > 0 && req->body_len <= HW_ROBLOX_API_COMPAT_MAX_BODY_BYTES) {
@@ -1758,9 +1762,8 @@ static int handle_universe_places(int64_t universe_id, hw_app_http_resp *resp, i
 static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int gender_override, hw_buf *b,
                                            int is_fetch_format) {
 	const char *rig = "R15";
-	const char *colors =
-	    "{\"headColorId\":194,\"torsoColorId\":194,\"rightArmColorId\":194,"
-	    "\"leftArmColorId\":194,\"rightLegColorId\":194,\"leftLegColorId\":194}";
+	const char *colors = "{\"headColorId\":194,\"torsoColorId\":194,\"rightArmColorId\":194,"
+	                     "\"leftArmColorId\":194,\"rightLegColorId\":194,\"leftLegColorId\":194}";
 	const char *scales =
 	    "{\"height\":1.0,\"width\":1.0,\"head\":1.0,\"depth\":1.0,\"proportion\":0.0,\"bodyType\":0.0}";
 	const char *wearing = "[]";
@@ -1802,35 +1805,29 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 	parsed_fetch_assets[0] = '\0';
 	if (is_guest) {
 		rig = "R6";
-		colors =
-		    "{\"headColorId\":1,\"torsoColorId\":26,\"rightArmColorId\":26,"
-		    "\"leftArmColorId\":26,\"rightLegColorId\":26,\"leftLegColorId\":26}";
+		colors = "{\"headColorId\":1,\"torsoColorId\":26,\"rightArmColorId\":26,"
+		         "\"leftArmColorId\":26,\"rightLegColorId\":26,\"leftLegColorId\":26}";
 		if (gender == 1) {
-			fetch_assets =
-			    "[{\"assetId\":8561741,\"assetTypeId\":11},{\"assetId\":48474313,\"assetTypeId\":8}]";
+			fetch_assets = "[{\"assetId\":8561741,\"assetTypeId\":11},{\"assetId\":48474313,\"assetTypeId\":8}]";
 			avatar_assets =
 			    "[{\"id\":8561741,\"name\":\"Guest Shirt\",\"assetType\":{\"id\":11,\"name\":\"Shirt\"}},"
 			    "{\"id\":48474313,\"name\":\"ROBLOX 'R' Baseball Cap\",\"assetType\":{\"id\":8,\"name\":\"Hat\"}}]";
 		} else if (gender == 2) {
-			fetch_assets =
-			    "[{\"assetId\":8561741,\"assetTypeId\":11},{\"assetId\":48474294,\"assetTypeId\":41}]";
+			fetch_assets = "[{\"assetId\":8561741,\"assetTypeId\":11},{\"assetId\":48474294,\"assetTypeId\":41}]";
 			avatar_assets =
 			    "[{\"id\":8561741,\"name\":\"Guest Shirt\",\"assetType\":{\"id\":11,\"name\":\"Shirt\"}},"
 			    "{\"id\":48474294,\"name\":\"ROBLOX Girl - Hair\",\"assetType\":{\"id\":41,\"name\":\"HairAccessory\"}}]";
 		} else {
 			fetch_assets = "[{\"assetId\":8561741,\"assetTypeId\":11}]";
-			avatar_assets =
-			    "[{\"id\":8561741,\"name\":\"Guest Shirt\",\"assetType\":{\"id\":11,\"name\":\"Shirt\"}}]";
+			avatar_assets = "[{\"id\":8561741,\"name\":\"Guest Shirt\",\"assetType\":{\"id\":11,\"name\":\"Shirt\"}}]";
 		}
 	} else {
-		const char *starter_assets =
-		    (gender == 2)
-		        ? "[{\"assetId\":62234425,\"assetTypeId\":41},"
-		          "{\"assetId\":144076436,\"assetTypeId\":11},"
-		          "{\"assetId\":144076511,\"assetTypeId\":12}]"
-		        : "[{\"assetId\":63690008,\"assetTypeId\":41},"
-		          "{\"assetId\":144076358,\"assetTypeId\":11},"
-		          "{\"assetId\":144076760,\"assetTypeId\":12}]";
+		const char *starter_assets = (gender == 2) ? "[{\"assetId\":62234425,\"assetTypeId\":41},"
+		                                             "{\"assetId\":144076436,\"assetTypeId\":11},"
+		                                             "{\"assetId\":144076511,\"assetTypeId\":12}]"
+		                                           : "[{\"assetId\":63690008,\"assetTypeId\":41},"
+		                                             "{\"assetId\":144076358,\"assetTypeId\":11},"
+		                                             "{\"assetId\":144076760,\"assetTypeId\":12}]";
 		if (is_fetch_format && wearing && wearing[0] == '[' && strcmp(wearing, "[]") != 0) {
 			size_t out_len = 0;
 			int first = 1;
@@ -1848,19 +1845,27 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 					continue;
 				}
 				int atype = 8;
-				if (aid == 144076436 || aid == 144076358 || aid == 8561741) atype = 11;
-				else if (aid == 144076511 || aid == 144076760) atype = 12;
-				else if (aid == 62234425 || aid == 63690008 || aid == 48474294) atype = 41;
-				else if (aid == 48474313) atype = 8;
+				if (aid == 144076436 || aid == 144076358 || aid == 8561741)
+					atype = 11;
+				else if (aid == 144076511 || aid == 144076760)
+					atype = 12;
+				else if (aid == 62234425 || aid == 63690008 || aid == 48474294)
+					atype = 41;
+				else if (aid == 48474313)
+					atype = 8;
 				else {
 					const char *obj_end = strchr(endp, '}');
 					if (obj_end) {
 						const char *cat = strstr(endp, "\"category\"");
 						if (cat && cat < obj_end) {
-							if (strstr(cat, "shirt") && strstr(cat, "shirt") < obj_end) atype = 11;
-							else if (strstr(cat, "pants") && strstr(cat, "pants") < obj_end) atype = 12;
-							else if (strstr(cat, "hair") && strstr(cat, "hair") < obj_end) atype = 41;
-							else if (strstr(cat, "face") && strstr(cat, "face") < obj_end) atype = 18;
+							if (strstr(cat, "shirt") && strstr(cat, "shirt") < obj_end)
+								atype = 11;
+							else if (strstr(cat, "pants") && strstr(cat, "pants") < obj_end)
+								atype = 12;
+							else if (strstr(cat, "hair") && strstr(cat, "hair") < obj_end)
+								atype = 41;
+							else if (strstr(cat, "face") && strstr(cat, "face") < obj_end)
+								atype = 18;
 						}
 					}
 				}
@@ -1986,7 +1991,8 @@ static int handle_avatar_fetch(compat_state *st, const hw_app_http_req *req, hw_
 	return rc;
 }
 
-static int compat_append_account_avatar_url(compat_state *st, const hw_app_http_req *req, int64_t account_id, hw_buf *out) {
+static int compat_append_account_avatar_url(compat_state *st, const hw_app_http_req *req, int64_t account_id,
+                                            hw_buf *out) {
 	int wrote = 0;
 	int is_guest = (account_id < 0) ? 1 : 0;
 	int guest_gender = 0;
@@ -2032,9 +2038,12 @@ static int compat_append_account_avatar_url(compat_state *st, const hw_app_http_
 	if (!wrote) {
 		const char *fallback = "/thumbs/avatar-default.png";
 		if (is_guest) {
-			if (guest_gender == 1) fallback = "/thumbs/guest-boy.png";
-			else if (guest_gender == 2) fallback = "/thumbs/guest-girl.png";
-			else fallback = "/thumbs/guest-classic.png";
+			if (guest_gender == 1)
+				fallback = "/thumbs/guest-boy.png";
+			else if (guest_gender == 2)
+				fallback = "/thumbs/guest-girl.png";
+			else
+				fallback = "/thumbs/guest-classic.png";
 		}
 		char abs_url[512];
 		compat_abs_thumb_url(req, fallback, abs_url, sizeof(abs_url));
@@ -2060,8 +2069,7 @@ static int handle_thumbnails_user_avatars(compat_state *st, const hw_app_http_re
 			break;
 		}
 		if (buf_printf(&b, "{\"targetId\":%" PRId64 ",\"state\":\"Completed\",\"imageUrl\":", ids[i]) != 0 ||
-		    compat_append_account_avatar_url(st, req, ids[i], &b) != 0 ||
-		    buf_puts(&b, ",\"version\":\"TN3\"}") != 0) {
+		    compat_append_account_avatar_url(st, req, ids[i], &b) != 0 || buf_puts(&b, ",\"version\":\"TN3\"}") != 0) {
 			rc = -1;
 			break;
 		}
@@ -2430,8 +2438,7 @@ static int handle_thumbnails_batch(compat_state *st, const hw_app_http_req *req,
 			break;
 		}
 		int is_avatar = (strcasecmp(treqs[i].type, "AvatarHeadShot") == 0 ||
-		                 strcasecmp(treqs[i].type, "AvatarBust") == 0 ||
-		                 strcasecmp(treqs[i].type, "Avatar") == 0);
+		                 strcasecmp(treqs[i].type, "AvatarBust") == 0 || strcasecmp(treqs[i].type, "Avatar") == 0);
 		if (buf_puts(&b, "{\"requestId\":") != 0 || buf_json_str_empty(&b, treqs[i].request_id) != 0 ||
 		    buf_printf(&b,
 		               ",\"errorCode\":0,\"errorMessage\":\"\",\"targetId\":%" PRId64
@@ -2540,19 +2547,17 @@ static int handle_chat_v2_user_conversations(compat_state *st, const hw_app_http
 	hw_buf b;
 	hw_buf_init(&b);
 	int rc = hw_buf_append_u8(&b, '[');
-	if (rc == 0 &&
-	    compat_pg_exec(
-	        st->pg,
-	        "SELECT c.conversation_id::text, c.title, c.conv_type, c.updated_at::text, "
-	        "EXISTS(SELECT 1 FROM roblox_chat_messages m "
-	        "       WHERE m.conversation_id = c.conversation_id "
-	        "         AND m.sender_id <> $1::bigint "
-	        "         AND m.created_at > p.last_read_at)::text "
-	        "FROM roblox_chat_conversations c "
-	        "JOIN roblox_chat_participants p ON p.conversation_id = c.conversation_id "
-	        "WHERE p.account_id = $1::bigint "
-	        "ORDER BY c.updated_at DESC LIMIT 50",
-	        1, p, &res) == 0) {
+	if (rc == 0 && compat_pg_exec(st->pg,
+	                              "SELECT c.conversation_id::text, c.title, c.conv_type, c.updated_at::text, "
+	                              "EXISTS(SELECT 1 FROM roblox_chat_messages m "
+	                              "       WHERE m.conversation_id = c.conversation_id "
+	                              "         AND m.sender_id <> $1::bigint "
+	                              "         AND m.created_at > p.last_read_at)::text "
+	                              "FROM roblox_chat_conversations c "
+	                              "JOIN roblox_chat_participants p ON p.conversation_id = c.conversation_id "
+	                              "WHERE p.account_id = $1::bigint "
+	                              "ORDER BY c.updated_at DESC LIMIT 50",
+	                              1, p, &res) == 0) {
 		for (size_t i = 0; rc == 0 && i < res.row_count; i++) {
 			int64_t cid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 			const char *title = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
@@ -2565,8 +2570,8 @@ static int handle_chat_v2_user_conversations(compat_state *st, const hw_app_http
 				break;
 			}
 			if (buf_printf(&b, "{\"id\":%" PRId64 ",\"title\":", cid) != 0 || buf_json_str_empty(&b, title) != 0 ||
-			    buf_printf(&b, ",\"conversationType\":\"%s\",\"hasUnreadMessages\":%s,\"participants\":[]}",
-			               ctype, unread ? "true" : "false") != 0) {
+			    buf_printf(&b, ",\"conversationType\":\"%s\",\"hasUnreadMessages\":%s,\"participants\":[]}", ctype,
+			               unread ? "true" : "false") != 0) {
 				rc = -1;
 				break;
 			}
@@ -2605,15 +2610,13 @@ static int handle_chat_v2_get_messages(compat_state *st, const hw_app_http_req *
 	hw_buf b;
 	hw_buf_init(&b);
 	int rc = hw_buf_append_u8(&b, '[');
-	if (rc == 0 &&
-	    compat_pg_exec(
-	        st->pg,
-	        "SELECT m.message_id::text, m.sender_id::text, m.content, m.created_at::text "
-	        "FROM roblox_chat_messages m "
-	        "JOIN roblox_chat_participants p ON p.conversation_id = m.conversation_id "
-	        "WHERE m.conversation_id = $1::bigint AND p.account_id = $2::bigint "
-	        "ORDER BY m.created_at DESC LIMIT $3::int",
-	        3, p, &res) == 0) {
+	if (rc == 0 && compat_pg_exec(st->pg,
+	                              "SELECT m.message_id::text, m.sender_id::text, m.content, m.created_at::text "
+	                              "FROM roblox_chat_messages m "
+	                              "JOIN roblox_chat_participants p ON p.conversation_id = m.conversation_id "
+	                              "WHERE m.conversation_id = $1::bigint AND p.account_id = $2::bigint "
+	                              "ORDER BY m.created_at DESC LIMIT $3::int",
+	                              3, p, &res) == 0) {
 		for (size_t i = 0; rc == 0 && i < res.row_count; i++) {
 			const char *mid = res.rows[i].cols[0] ? res.rows[i].cols[0] : "0";
 			int64_t sid = res.rows[i].cols[1] ? strtoll(res.rows[i].cols[1], NULL, 10) : 0;
@@ -2691,17 +2694,19 @@ static int handle_chat_v2_send_message(compat_state *st, const hw_app_http_req *
 	const char *up_p[2] = {now_s, cid_s};
 	hw_app_pg_result ures;
 	memset(&ures, 0, sizeof(ures));
-	(void)compat_pg_exec(st->pg, "UPDATE roblox_chat_conversations SET updated_at = $1::bigint WHERE conversation_id = $2::bigint",
-	                     2, up_p, &ures);
+	(void)compat_pg_exec(
+	    st->pg, "UPDATE roblox_chat_conversations SET updated_at = $1::bigint WHERE conversation_id = $2::bigint", 2,
+	    up_p, &ures);
 	compat_pg_result_free(&ures);
 
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = (buf_puts(&b, "{\"content\":") == 0 && buf_json_str_empty(&b, msg) == 0 &&
-	          buf_puts(&b, ",\"filteredForReceivers\":false,\"messageId\":") == 0 && buf_json_str_empty(&b, mid_s) == 0 &&
-	          buf_puts(&b, ",\"messageType\":\"PlainText\",\"resultType\":\"Success\",\"statusMessage\":\"Success\"}") == 0)
-	             ? resp_send_json(resp, 200, &b, is_head)
-	             : -1;
+	int rc =
+	    (buf_puts(&b, "{\"content\":") == 0 && buf_json_str_empty(&b, msg) == 0 &&
+	     buf_puts(&b, ",\"filteredForReceivers\":false,\"messageId\":") == 0 && buf_json_str_empty(&b, mid_s) == 0 &&
+	     buf_puts(&b, ",\"messageType\":\"PlainText\",\"resultType\":\"Success\",\"statusMessage\":\"Success\"}") == 0)
+	        ? resp_send_json(resp, 200, &b, is_head)
+	        : -1;
 	hw_buf_free(&b);
 	return rc;
 }
@@ -2734,8 +2739,7 @@ static int handle_chat_v2_unread_count(compat_state *st, const hw_app_http_req *
 	return resp_send_static_json(resp, 200, out, is_head);
 }
 
-static int handle_chat_v2_mark_read(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
-                                    int is_head) {
+static int handle_chat_v2_mark_read(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	hw_roblox_account_session sess;
 	if (!compat_lookup_session(st, req, &sess) || sess.account_id <= 0) {
 		return resp_send_roblox_error(resp, 401, 0, "Authorization has been denied for this request.", 1, 0, NULL,
@@ -2752,11 +2756,10 @@ static int handle_chat_v2_mark_read(compat_state *st, const hw_app_http_req *req
 			const char *p[3] = {now_s, cid_s, aid_s};
 			hw_app_pg_result res;
 			memset(&res, 0, sizeof(res));
-			(void)compat_pg_exec(
-			    st->pg,
-			    "UPDATE roblox_chat_participants SET last_read_at = $1::bigint "
-			    "WHERE conversation_id = $2::bigint AND account_id = $3::bigint",
-			    3, p, &res);
+			(void)compat_pg_exec(st->pg,
+			                     "UPDATE roblox_chat_participants SET last_read_at = $1::bigint "
+			                     "WHERE conversation_id = $2::bigint AND account_id = $3::bigint",
+			                     3, p, &res);
 			compat_pg_result_free(&res);
 		}
 	}
@@ -3546,10 +3549,29 @@ static int handle_rewards_signup_bonus(hw_app_http_resp *resp, int is_head);
 
 static int compat_is_local_stomp_rule(const char *rule) {
 	static const char *const k_local[] = {
-	    "users", "avatar", "thumbnails", "chat", "friends", "presence", "api", "legacyapi",
-	    "economy", "inventory", "groups", "badges", "privatemessages", "notifications", "auth",
-	    "accountsettings", "preset-chat", "apis", "user-profile-api",
-	    "player-policy", "policy-api", "universal-app-configuration", "guac-v2",
+	    "users",
+	    "avatar",
+	    "thumbnails",
+	    "chat",
+	    "friends",
+	    "presence",
+	    "api",
+	    "legacyapi",
+	    "economy",
+	    "inventory",
+	    "groups",
+	    "badges",
+	    "privatemessages",
+	    "notifications",
+	    "auth",
+	    "accountsettings",
+	    "preset-chat",
+	    "apis",
+	    "user-profile-api",
+	    "player-policy",
+	    "policy-api",
+	    "universal-app-configuration",
+	    "guac-v2",
 	};
 	for (size_t i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++) {
 		if (strcmp(rule, k_local[i]) == 0) return 1;
@@ -4505,14 +4527,14 @@ static int handle_ads_txt_redirect(hw_app_http_resp *resp, int is_head) {
 
 // ---- Private Server Manager (Track 3B) & Giveaways / Fracital Discord Gate --------------------
 
-#define FRACITAL_DISCORD_GUILD_ID   "1568402496848666636"
-#define FRACITAL_DISCORD_GUILD_NAME "Fracital Services"
-#define GIVEAWAY_CURLOPT_URL        10002
-#define GIVEAWAY_CURLOPT_HTTPHEADER 10023
-#define GIVEAWAY_CURLOPT_WRITEFUNCTION 20011
-#define GIVEAWAY_CURLOPT_WRITEDATA  10001
+#define FRACITAL_DISCORD_GUILD_ID       "1568402496848666636"
+#define FRACITAL_DISCORD_GUILD_NAME     "Fracital Services"
+#define GIVEAWAY_CURLOPT_URL            10002
+#define GIVEAWAY_CURLOPT_HTTPHEADER     10023
+#define GIVEAWAY_CURLOPT_WRITEFUNCTION  20011
+#define GIVEAWAY_CURLOPT_WRITEDATA      10001
 #define GIVEAWAY_CURLOPT_FOLLOWLOCATION 52
-#define GIVEAWAY_CURLOPT_TIMEOUT    13
+#define GIVEAWAY_CURLOPT_TIMEOUT        13
 #define GIVEAWAY_CURLOPT_SSL_VERIFYPEER 64
 #define GIVEAWAY_CURLOPT_SSL_VERIFYHOST 81
 #define GIVEAWAY_CURLINFO_RESPONSE_CODE 2097154
@@ -4763,162 +4785,478 @@ typedef struct compat_gp_seed {
 	const char *seller;
 } compat_gp_seed;
 
-static const compat_gp_seed GP_SEED[] = {
-    {104539309LL, 3622980917LL, 1818LL, 13058LL, 0LL, 11587927296LL, 0, 1, 1LL, "a", "a", "", "Roblox"},
-    {72385LL, 82653421LL, 189707LL, 65241LL, 95LL, 118764778LL, 1, 1, 80254LL, "Green Balloon", "Green Balloon", "Buying this game pass will get you a green balloon every time you spawn. This balloon can help you stay aloft, taking less fall damage, and allowing you to jump to new heights. Have fun out there!", "Stickmasterluke"},
-    {818778LL, 83119388LL, 189707LL, 65241LL, 95LL, 184766944LL, 1, 1, 80254LL, "Red Apple", "Red Apple", "Buying this game pass will get you a Red Apple every time you spawn. This apple is as tasty as it is healthy. Gain health with every bite you take; it never expires! Have fun out there!", "Stickmasterluke"},
-    {2345734LL, 84021533LL, 189707LL, 65241LL, 95LL, 635760137LL, 1, 1, 80254LL, "Yellow Compass", "Yellow Compass", "Buying this game pass will get you a yellow compass every time you spawn. This compass will let you pick the map, guiding you to the places that you want to explore. Have fun out there!", "Stickmasterluke"},
-    {643697197LL, 1681561053LL, 155615604LL, 73885730LL, 300LL, 15256231510LL, 1, 1, 53537032LL, "Riot Police Access", "Riot Police Access", "Crack down on those prisoners! This pass gives you a riot shield, the M4A1 assault rifle, and full kevlar armor (+40 health) as well as two hats for aesthetic (heh) purposes. - You do not spawn with your items. You must go to the armory fir", "Aesthetical"},
-    {699360089LL, 3521229587LL, 155615604LL, 73885730LL, 250LL, 105797860288119LL, 1, 1, 53537032LL, "Sniper Pass", "Sniper Pass", "Take aim! This pass includes the M700 Rifle, the Revolver, and the Light Vest (+25 HP).", "Aesthetical"},
-    {1443271LL, 3451221376LL, 155615604LL, 73885730LL, 300LL, 103847970337332LL, 1, 1, 53537032LL, "Mafia Pass", "Mafia Pass", "Help liberate the prison! This gamepass grants you the FAL rifle, a bulletproof vest (+50 health) and the C4 explosive!", "Aesthetical"},
-    {147886LL, 82719001LL, 155615604LL, 73885730LL, 0LL, 158816454LL, 0, 1, 53537032LL, "Tips", "Tips", "Like the game\? Support it by buying this pass! Buying this helps funds my game \"budget\" for things like animations, thumbnails, and advertisements. Disclaimer: This pass probably won't do anything.", "Aesthetical"},
-    {140768LL, 82714857LL, 155615604LL, 73885730LL, 0LL, 158563832LL, 0, 1, 53537032LL, "Tips", "Tips", "", "Aesthetical"},
-    {136167LL, 3613285863LL, 155615604LL, 73885730LL, 0LL, 158440861LL, 0, 1, 53537032LL, "Riot Police", "Riot Police", "WIP", "Aesthetical"},
-    {96651LL, 82684225LL, 155615604LL, 73885730LL, 0LL, 15258449437LL, 0, 1, 53537032LL, "(Legacy) Riot Police access", "(Legacy) Riot Police access", "(This gamepass works the same as the new riot gamepass. There is no reason to buy the new riot gamepass if you own this one.) Crack down on those prisoners! This pass gives you a riot shield, the M4A1 assault rifle, and full kevlar armor (+", "Aesthetical"},
-    {1627852399LL, 3478892424LL, 192800LL, 47545LL, 1400LL, 126348148484127LL, 1, 1, 82471LL, "Christmas Cabin", "Christmas Cabin", "Large one-story cabin with lots of building space outside and a large basement", "Dued1"},
-    {58000LL, 82641148LL, 192800LL, 47545LL, 800LL, 4416076616LL, 1, 1, 82471LL, "VIP", "VIP", "* 50% more Moneyz per paycheck * X2 more Moneyz in Daily checks * You can use your paint bucket to change the material of you boat, car, or house. * The manager cannot put you back to work or nominate you for a ban. * Able to invite players", "Dued1"},
-    {7698167LL, 941783306LL, 192800LL, 47545LL, 3200LL, 4509892115LL, 1, 1, 82471LL, "Estate", "Estate", "* Free Jeep vehicle included * Nearly 2X the floor space! * New attic! * Giant garage! * Able to place furniture in the garage! * Able to place furniture on the side of your house", "Dued1"},
-    {809502LL, 83113901LL, 192800LL, 47545LL, 200LL, 4416083984LL, 1, 1, 82471LL, "Pizza Delivery Vehicle", "Pizza Delivery Vehicle", "Cruise around in your sweet pizza delivery vehicle. Click 'X' to turn on your headlights and 'H' to honk.", "Dued1"},
-    {4428831LL, 253653868LL, 192800LL, 47545LL, 1700LL, 4416090923LL, 1, 1, 82471LL, "Mansion", "Mansion", "Can hold 800 furniture pieces! You can put stuff in your front yard! Second balcony! Custom ceiling colors, stair colors, and much more! Wooden backyard fence!", "Dued1"},
-    {52086936LL, 1273907760LL, 192800LL, 47545LL, 200LL, 133075230649020LL, 1, 1, 82471LL, "Animal Morph", "Animal Morph", "Includes - Rat - Gubby - Dog", "Dued1"},
-    {7744290LL, 941463436LL, 192800LL, 47545LL, 300LL, 4509885539LL, 1, 1, 82471LL, "Victorian Bundle", "Victorian Bundle", "Includes 24 unique pieces of furniture", "Dued1"},
-    {649461LL, 83021173LL, 192800LL, 47545LL, 730LL, 176687360LL, 1, 1, 82471LL, "Large House", "Large House", "Three Story House that has a backyard and basement.", "Dued1"},
-    {953263LL, 83197466LL, 192800LL, 47545LL, 149LL, 190452295LL, 1, 1, 82471LL, "Garage", "Garage", "Adds a garage to your house and your own personal car that no other players can steal. The colors you paint your car save.", "Dued1"},
-    {5260189LL, 412056145LL, 192800LL, 47545LL, 120LL, 2481153947LL, 1, 1, 82471LL, "Radio", "Radio", "Show off your taste in music from your car radio to other nearby players", "Dued1"},
-    {86893LL, 82675160LL, 192800LL, 47545LL, 80LL, 4416080958LL, 1, 1, 82471LL, "Manager Teleporter", "Manager Teleporter", "Teleports you to the manager's chair as soon as the manager quits their job.", "Dued1"},
-    {681022199LL, 1722322211LL, 192800LL, 47545LL, 60LL, 16105626857LL, 1, 1, 82471LL, "Golden Pizza Slicer", "Golden Pizza Slicer", "Boosts the value of the sliced pizza more than a normal slicer. Also allows you to cut various things in half.", "Dued1"},
-    {87344LL, 82675510LL, 192800LL, 47545LL, 50LL, 148251041LL, 1, 1, 82471LL, "Hang Glider", "Hang Glider", "See the pizza place from a new perspective. WARNING: Do not attempt to use hang glider while in free fall.", "Dued1"},
-    {850355LL, 83137708LL, 192800LL, 47545LL, 650LL, 282349544LL, 1, 1, 82471LL, "Pontoon Boat", "Pontoon Boat", "Take your friends on trips to different islands. Features a music player and seats up to 11 people.", "Dued1"},
-    {4347329LL, 185515827LL, 192800LL, 47545LL, 55LL, 4416086748LL, 1, 1, 82471LL, "Emoji Pack", "Emoji Pack", "Express yourself with this emote expansion pack! * Disgust * Pass out * Shocked * Evil Laugh", "Dued1"},
-    {951823232LL, 2381505267LL, 192800LL, 47545LL, 0LL, 102686925529943LL, 0, 1, 82471LL, "Halloween Bundle", "Halloween Bundle", "Manor House Upgrade Tempest Speed boat Phantom Car Immortal Dog Pet Legendary Sticker Capsule 15k Coins 5 Halloween Presents 12 Unique pieces of Gothic furniture Gothic Mailbox", "Dued1"},
-    {951615372LL, 2323710712LL, 192800LL, 47545LL, 0LL, 133448903949274LL, 0, 1, 82471LL, "donate 2 me", "donate 2 me", "", "Dued1"},
-    {934600373LL, 1944291409LL, 192800LL, 47545LL, 0LL, 74604451323730LL, 0, 1, 82471LL, "Autumn Bundle", "Autumn Bundle", "1 Autumn Jeep 1 Autumn Mailbox 8 Pieces of Autumn themed furniture 10,000 coin paycheck 1 Brown cat with autumn particle orange eyes 1 Autumn hat for your pet 1 Legendary sticker capsule 1 Autumn Present Note: you will not receive the last ", "Dued1"},
-    {5086663LL, 396836928LL, 192800LL, 47545LL, 0LL, 4416095283LL, 0, 1, 82471LL, "X3 Stickers", "X3 Stickers", "Put up to 3 different stickers on a wall!", "Dued1"},
-    {1035588LL, 3613653115LL, 192800LL, 47545LL, 0LL, 300479826LL, 0, 1, 82471LL, "Pizza Hat", "Pizza Hat", "Earn this hat!", "Dued1"},
-    {648672LL, 83020716LL, 192800LL, 47545LL, 0LL, 176686595LL, 0, 1, 82471LL, "[Offsale] Three Story House", "[Offsale] Three Story House", "You can upgrade from a Two story house to a Three story house for 20,000 Moneyz in-game. This #### ## for players who want to upgrade strait to a three story house and do not own a two story house. Price is : Two story house price + 160 R$(", "Dued1"},
-    {381336LL, 82860173LL, 192800LL, 47545LL, 0LL, 165915270LL, 0, 1, 82471LL, "[Offsale] Paint Bucket", "[Offsale] Paint Bucket", "Paint cars and your furniture any color! Might take around 5 min before the game pass starts working. Car colors reset if you sit in them while wearing your uniform.", "Dued1"},
-    {92268LL, 82680168LL, 192800LL, 47545LL, 0LL, 152873297LL, 0, 1, 82471LL, "Unlimited Moneyz", "Unlimited Moneyz", "Buy all the furniture in the game as many times as you want. Your Moneyz is set to 99,999 every time your enter the game.", "Dued1"},
-    {83469LL, 82671893LL, 192800LL, 47545LL, 0LL, 145977072LL, 0, 1, 82471LL, "[Offsale] Two Story House", "[Offsale] Two Story House", "You can earn the two story house just by playing but it will take you a very long time.", "Dued1"},
-    {83412LL, 82671843LL, 192800LL, 47545LL, 0LL, 145974980LL, 0, 1, 82471LL, "Two Story House", "Two Story House", "Fully upgrades your house. You must re-enter the game for the pass to work.", "Dued1"},
-    {1343332254LL, 3349562010LL, 1215581239LL, 495693931LL, 75LL, 137283695239045LL, 1, 1, 3397136LL, "Stardust Theme", "Stardust Theme", "Purchase this gamepass to unlock the Stardust theme in Doomspire Brickbattle!", "Temple of Brickbattle"},
-    {1343140447LL, 3349561959LL, 1215581239LL, 495693931LL, 50LL, 74734605280695LL, 1, 1, 3397136LL, "Magma Theme", "Magma Theme", "Purchase this gamepass to obtain a magma theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {1231020420LL, 3312987505LL, 1215581239LL, 495693931LL, 50LL, 102633650202050LL, 1, 1, 3397136LL, "Azurium Theme", "Azurium Theme", "Purchase this gamepass to obtain an azurium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons", "Temple of Brickbattle"},
-    {1230688893LL, 3312987422LL, 1215581239LL, 495693931LL, 50LL, 87198691158978LL, 1, 1, 3397136LL, "Infernium Theme", "Infernium Theme", "Purchase this gamepass to obtain an infernium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons", "Temple of Brickbattle"},
-    {1013300339LL, 2681376469LL, 1215581239LL, 495693931LL, 50LL, 75915776773571LL, 1, 1, 3397136LL, "Galaxium Theme", "Galaxium Theme", "Purchase this gamepass to obtain a galaxium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons", "Temple of Brickbattle"},
-    {1012715126LL, 2681376446LL, 1215581239LL, 495693931LL, 50LL, 117775192042968LL, 1, 1, 3397136LL, "Bluenova Theme", "Bluenova Theme", "Purchase this gamepass to obtain a bluenova theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons", "Temple of Brickbattle"},
-    {1011737590LL, 2681376416LL, 1215581239LL, 495693931LL, 50LL, 113952436190958LL, 1, 1, 3397136LL, "Pinknova Theme", "Pinknova Theme", "Purchase this gamepass to obtain a pinknova theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons", "Temple of Brickbattle"},
-    {13367233LL, 1130540016LL, 1215581239LL, 495693931LL, 100LL, 131676689387927LL, 1, 1, 3397136LL, "White Cape", "White Cape", "Purchase this gamepass to obtain a white cape that you can wear in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {13367230LL, 1130540000LL, 1215581239LL, 495693931LL, 100LL, 104349514724034LL, 1, 1, 3397136LL, "Red Cape", "Red Cape", "Purchase this gamepass to obtain a red cape that you can wear in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {4440015LL, 208908162LL, 1215581239LL, 495693931LL, 30LL, 6090571691LL, 1, 1, 3397136LL, "Fire Theme", "Fire Theme", "Purchase this gamepass to obtain a fire theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {4438755LL, 208542839LL, 1215581239LL, 495693931LL, 30LL, 1693526160LL, 1, 1, 3397136LL, "Arctic Haze Theme", "Arctic Haze Theme", "Purchase this gamepass to obtain a cool arctic theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {4432678LL, 206890362LL, 1215581239LL, 495693931LL, 30LL, 1687922203LL, 1, 1, 3397136LL, "Rising Sun Theme", "Rising Sun Theme", "Purchase this gamepass to obtain a bright bombastic theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {4422298LL, 205874735LL, 1215581239LL, 495693931LL, 30LL, 1679047627LL, 1, 1, 3397136LL, "Rainbow Theme", "Rainbow Theme", "Purchase this gamepass to obtain a rainbow theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
-    {1562108554LL, 3683001847LL, 1215581239LL, 495693931LL, 0LL, 127951472160899LL, 0, 1, 3397136LL, "Test3", "Test3", "", "Temple of Brickbattle"},
-    {1562360478LL, 3683013312LL, 1215581239LL, 495693931LL, 0LL, 122169575929114LL, 0, 1, 3397136LL, "Test2", "Test2", "", "Temple of Brickbattle"},
-    {1558346258LL, 3682819116LL, 1215581239LL, 495693931LL, 0LL, 129925775360834LL, 0, 1, 3397136LL, "Test1", "Test1", "", "Temple of Brickbattle"},
-    {1342955005LL, 3667152545LL, 1215581239LL, 495693931LL, 0LL, 87947515455359LL, 0, 1, 3397136LL, "Map Voting", "Map Voting", "Purchase this gamepass to earn the ability to vote for the next round's map.", "Temple of Brickbattle"},
-    {976806268LL, 2663508173LL, 1215581239LL, 495693931LL, 0LL, 82591487758438LL, 0, 1, 3397136LL, "Autumn Cape", "Autumn Cape", "This cape was available during the Thanksgiving 2024 Update for 250 Robux.", "Temple of Brickbattle"},
-    {976176207LL, 2663508152LL, 1215581239LL, 495693931LL, 0LL, 113813333493450LL, 0, 1, 3397136LL, "Autumn Theme", "Autumn Theme", "This theme was available during the Thanksgiving 2024 Update for 50 Robux.", "Temple of Brickbattle"},
-    {953569239LL, 2603179850LL, 1215581239LL, 495693931LL, 0LL, 108241082048504LL, 0, 1, 3397136LL, "Witch Cape", "Witch Cape", "This cape was available during the Halloween 2024 Update for 250 Robux.", "Temple of Brickbattle"},
-    {4438853LL, 208566214LL, 1215581239LL, 495693931LL, 0LL, 1693549896LL, 0, 1, 3397136LL, "N/A", "N/A", "N/A", "Temple of Brickbattle"},
-    {48240LL, 82633200LL, 47324LL, 156639LL, 261LL, 108788787LL, 1, 1, 261LL, "Tip Tanker", "Tip Tanker", "More money than sense\?", "Shedletsky"},
-    {30018LL, 82617532LL, 47324LL, 156639LL, 25LL, 103728207LL, 1, 1, 261LL, "Tip Tank", "Tip Tank", "Because you're so rich it doesn't even matter.", "Shedletsky"},
-    {5918LL, 82593889LL, 47324LL, 156639LL, 5LL, 93066326LL, 1, 1, 261LL, "Original Tip Jar", "Original Tip Jar", "You tipped back before it was cool. You crazy hipster. Do you like SFOTH\? Leave a tip! This pass does nothing in-game.", "Shedletsky"},
-    {1034190LL, 83254012LL, 47324LL, 156639LL, 0LL, 300304488LL, 0, 1, 261LL, "PROTEST", "PROTEST", "PROTEST MY OTHER GAME-BREAKING GAME PASSES BY BUYING THIS GAME PASS. #BLAMEJOHN on twitter @Shedletsky.", "Shedletsky"},
-    {1008243LL, 83239229LL, 47324LL, 156639LL, 0LL, 297351095LL, 0, 1, 261LL, "HACK Sword Fight on the Heights", "HACK Sword Fight on the Heights", "Buy this game pass to hack Sword Fight on the Heights. Why should the exploiters have all the fun\? For all the commands you can use, see http://www.roblox.com/Forum/ShowPost.aspx\?PostID=90112184", "Shedletsky"},
-    {1007931LL, 83239053LL, 47324LL, 156639LL, 0LL, 297362472LL, 0, 1, 261LL, "Thy Lord D4RKN3SS", "Thy Lord D4RKN3SS", "This game pass does absolutely n0thing. BUT IT IS SCARY", "Shedletsky"},
-    {69476LL, 82650988LL, 47324LL, 156639LL, 0LL, 117443308LL, 0, 1, 261LL, "#yoloswagboat2013 Tip Jar", "#yoloswagboat2013 Tip Jar", "Kensai and Kohl didn't know they were posing for a tip jar photo. This pass does nothing. If you're reading this go play Kensai's game - http://www.roblox.com/Kohltastrophes-Realm-READ-DESC-place\?id=106820065. Do you want to sponsor the nex", "Shedletsky"},
-    {980499LL, 83213420LL, 183364845LL, 83858907LL, 800LL, 192230439LL, 1, 1, 41163986LL, "Fly on a Cloud", "Fly on a Cloud", "FLY ON A CLOUD!! You don't even need to run you can just fly til' you reach the sun and burn up!", "Vurse"},
-    {1891588547LL, 3611503638LL, 183364845LL, 83858907LL, 499LL, 97266634820630LL, 1, 1, 41163986LL, "Anime World", "Anime World", "Unlocks the \"Anime\" World.", "Vurse"},
-    {849252667LL, 1914587550LL, 183364845LL, 83858907LL, 599LL, 18939232894LL, 1, 1, 41163986LL, "8x Egg Hatches", "8x Egg Hatches", "Hatch eight eggs at a time.", "Vurse"},
-    {979843LL, 83213033LL, 183364845LL, 83858907LL, 530LL, 192235796LL, 1, 1, 41163986LL, "Gravity Coil", "Gravity Coil", "Immense jumping!", "Vurse"},
-    {980700LL, 83213546LL, 183364845LL, 83858907LL, 170LL, 192236200LL, 1, 1, 41163986LL, "Speed Coil", "Speed Coil", "Immense speed!", "Vurse"},
-    {4599289LL, 263803594LL, 183364845LL, 83858907LL, 999LL, 1880101243LL, 1, 1, 41163986LL, "FINAL DESTINY", "FINAL DESTINY", "Unlocks the Final Destiny world from the top of the winners room", "Vurse"},
-    {849446279LL, 1910122479LL, 183364845LL, 83858907LL, 279LL, 18939131340LL, 1, 1, 41163986LL, "3x Egg Hatches", "3x Egg Hatches", "Hatch three eggs at a time.", "Vurse"},
-    {892953032LL, 1910127472LL, 183364845LL, 83858907LL, 99LL, 18953071276LL, 1, 1, 41163986LL, "2x Luck", "2x Luck", "Grants 2x pet hatching luck.", "Vurse"},
-    {798164730LL, 1818478859LL, 183364845LL, 83858907LL, 599LL, 17323218126LL, 1, 1, 41163986LL, "VIP", "VIP", "Gain access to exclusive event rewards and VIP chat tag.", "Vurse"},
-    {989943LL, 83219155LL, 183364845LL, 83858907LL, 170LL, 1507823513LL, 1, 1, 41163986LL, "Retro Levelpack", "Retro Levelpack", "Unlock a bunch of epic Mario levels! Buy this so that you can venture through the mario Speed Run levels!", "Vurse"},
-    {980684LL, 83213540LL, 183364845LL, 83858907LL, 55LL, 192231483LL, 1, 1, 41163986LL, "Fire Effect!", "Fire Effect!", "Be set aflame with an eternal blaze of intense fire! (It really has a nice effect when you run ye\?)", "Vurse"},
-    {980005LL, 83213124LL, 183364845LL, 83858907LL, 50LL, 192233252LL, 1, 1, 41163986LL, "Sparkles Effect", "Sparkles Effect", "Become consumed by sparkles as you run!", "Vurse"},
-    {892580607LL, 1910128132LL, 183364845LL, 83858907LL, 0LL, 18953161270LL, 0, 1, 41163986LL, "4x Ultra Luck", "4x Ultra Luck", "Grants 4x pet hatching luck.", "Vurse"},
-    {892864067LL, 1910127836LL, 183364845LL, 83858907LL, 0LL, 18953139366LL, 0, 1, 41163986LL, "3x Super Luck", "3x Super Luck", "Grants 3x pet hatching luck.", "Vurse"},
-    {998831LL, 83224579LL, 183364845LL, 83858907LL, 0LL, 196100088LL, 0, 1, 41163986LL, "Christmas Grenade", "Christmas Grenade", "BOOM!! Christmas CARNAGE!!", "Vurse"},
-    {998426LL, 83224321LL, 183364845LL, 83858907LL, 0LL, 196099659LL, 0, 1, 41163986LL, "Flying Sleigh", "Flying Sleigh", "Just like Santa! Try not to drop presents by accident~", "Vurse"},
-    {980408LL, 83213359LL, 183364845LL, 83858907LL, 0LL, 822888045LL, 0, 1, 41163986LL, "8 Bit LevelPack", "8 Bit LevelPack", "Buying this unlocks the 8 Bit levelpack for Speed Run 4", "Vurse"},
-    {979899LL, 83213067LL, 183364845LL, 83858907LL, 0LL, 192229074LL, 0, 0, 41163986LL, "-", "-", "-", "Vurse"},
-    {545458LL, 82959119LL, 183364845LL, 83858907LL, 0LL, 250165519LL, 0, 1, 41163986LL, "Speed Coil (this went on sale by itself\?)", "Speed Coil (this went on sale by itself\?)", "Zoom by fast It's a blast Don't be last", "Vurse"},
-    {545451LL, 82959114LL, 183364845LL, 83858907LL, 0LL, 250165331LL, 0, 1, 41163986LL, "Fire Effect (this went on sale by itself\?)", "Fire Effect (this went on sale by itself\?)", "Be set afire No pants for hire Liar liar", "Vurse"},
-    {545450LL, 82959113LL, 183364845LL, 83858907LL, 0LL, 250165186LL, 0, 1, 41163986LL, "Gravity Coil (this went on sale by itself\?)", "Gravity Coil (this went on sale by itself\?)", "Low gravity Hardly reality This is insanity", "Vurse"},
-    {545447LL, 82959109LL, 183364845LL, 83858907LL, 0LL, 250164749LL, 0, 1, 41163986LL, "Sparkles Effect (this went on sale by itself\?)", "Sparkles Effect (this went on sale by itself\?)", "Sparkle and shine Don't cry or whine Everything's all fine", "Vurse"},
-    {543873LL, 82958166LL, 183364845LL, 83858907LL, 0LL, 250164631LL, 0, 1, 41163986LL, "Fly on a Cloud (this went on sale by itself\?)", "Fly on a Cloud (this went on sale by itself\?)", "Fly up high Like a pie In the sky", "Vurse"},
-    {2345754LL, 84021545LL, 32990482LL, 16600266LL, 150LL, 635489644LL, 1, 1, 247535LL, "Unlimited Map Choice", "Unlimited Map Choice", "Choose as many maps as you want!", "Crazyblox"},
-    {2345646LL, 84021475LL, 32990482LL, 16600266LL, 350LL, 634545321LL, 1, 1, 247535LL, "Permanent Extra Life", "Permanent Extra Life", "Always have an Extra Life when playing in Multiplayer!", "Crazyblox"},
-    {1701578LL, 83665013LL, 32990482LL, 16600266LL, 300LL, 563974830LL, 1, 1, 247535LL, "Priority [Bypass Full]", "Priority [Bypass Full]", "Get access to every lift even if they're full!", "Crazyblox"},
-    {721239LL, 83062169LL, 32990482LL, 16600266LL, 45LL, 179997713LL, 1, 1, 247535LL, "Theme Colors", "Theme Colors", "(Use this pass by going into the Options.) This Gamepass allows you to change the Flooding Waters around you into Lava, Acid and more! It also changes the look for your Menus to the same color!", "Crazyblox"},
-    {159503LL, 82725867LL, 32990482LL, 16600266LL, 30LL, 202994090LL, 1, 1, 247535LL, "Custom Taunt", "Custom Taunt", "Enable Custom Taunts for your character! This enables any sound you choose to play for up to 6 seconds.", "Crazyblox"},
-    {58176LL, 82641327LL, 32990482LL, 16600266LL, 40LL, 113061409LL, 1, 1, 247535LL, "Point Booster", "Point Booster", "Multiply your points at the end of each round by 1.5! Great for trying to get the Rainbow Fire.", "Crazyblox"},
-    {56537LL, 82639900LL, 32990482LL, 16600266LL, 50LL, 113059710LL, 1, 1, 247535LL, "Flood Sword", "Flood Sword", "With this Flood Sword, you'll be able to slice and dice other players harmlessly, or Fight against others in the Flood Gauntlet and perform DYNAMIC ENTRIES!", "Crazyblox"},
-    {26831LL, 82614879LL, 32990482LL, 16600266LL, 100LL, 122759920LL, 1, 1, 247535LL, "*Optional* Unlock Extreme", "*Optional* Unlock Extreme", "For those who don't have 10 wins yet would like to experience Extreme Mode. Its expensive to encourage players to obtain 10 wins, but there as an option anyway.", "Crazyblox"},
-    {2060250LL, 83860051LL, 4723932LL, 568284LL, 20LL, 707228691LL, 1, 1, 450120LL, "Overflame", "Overflame", "A trusty companion that comes swooping in when you need it!By purchasing this pass, you will receive a dragon tool when you spawn into the game. Using the tool will spawn a dragon that will watch over you. If your health drops below 40%, he", "Exeplex"},
-    {319546LL, 82822707LL, 4723932LL, 568284LL, 10LL, 163845542LL, 1, 1, 450120LL, "Telamon Pet", "Telamon Pet", "*Requires level 3 to use* *May need to re-join the game if bought in-game or while in game* Telamon is the first pet to be featured in Undead Nation! He's a tiny guy, but can be deadly with his fried chicken. Telamon fights any type of zomb", "Exeplex"},
-    {103622LL, 82690337LL, 4723932LL, 568284LL, 15LL, 121214615LL, 1, 1, 450120LL, "Chainsaw Access", "Chainsaw Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass --------------------------------------------- This is most likely the FINAL", "Exeplex"},
-    {102077LL, 82688969LL, 4723932LL, 568284LL, 4LL, 120556007LL, 1, 1, 450120LL, "Spider Drones Access", "Spider Drones Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ----------------------------------------------------- These guys are small ", "Exeplex"},
-    {101911LL, 82688874LL, 4723932LL, 568284LL, 1LL, 120610414LL, 1, 1, 450120LL, "Shark Launcher Access", "Shark Launcher Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ----------------------------------------- Always wanted to shoot something ", "Exeplex"},
-    {101685LL, 82688510LL, 4723932LL, 568284LL, 10LL, 119972340LL, 1, 1, 450120LL, "Flamethrower Access", "Flamethrower Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ___________________________ It does not Hurt The Lava Boss/ Fire Zombies. I", "Exeplex"},
-    {100926LL, 82687856LL, 4723932LL, 568284LL, 2LL, 120110056LL, 1, 1, 450120LL, "Frying Pan Access", "Frying Pan Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ______________________________ Once you bash a zombie with this... They wil", "Exeplex"},
-    {73067LL, 82653979LL, 4723932LL, 568284LL, 1LL, 118136011LL, 1, 1, 450120LL, "Katana Pass", "Katana Pass", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ The Katana Is Way Stronger then the Sword! It has a F", "Exeplex"},
-    {71931LL, 82653046LL, 4723932LL, 568284LL, 3LL, 118172393LL, 1, 1, 450120LL, "Health Boost", "Health Boost", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ Need More Health\? Drink This and You will Re-gain Hea", "Exeplex"},
-    {71470LL, 82652685LL, 4723932LL, 568284LL, 35LL, 118121447LL, 1, 1, 450120LL, "Chaingun Access", "Chaingun Access", "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ (Singing) Giggity Giggity Giggity On tho's Zombies Ni", "Exeplex"},
-    {1477699689LL, 3408952673LL, 18164449LL, 29676957LL, 720LL, 98761437288258LL, 1, 1, 581376LL, "[20% OFF] 16YO VIP (Charge-Up Weapons)", "[20% OFF] 16YO VIP (Charge-Up Weapons)", "Original Price: 900 Thanks for supporting. Base wars 16 Years Anniversary VIP Package including: Weapons: - FX-Abyss - Charge-Up Revolver ( Found at 'Revolver' Category ) Has extremely high damage and range, surpassing even the em500c, but ", "d4rk886's Studio"},
-    {919930613LL, 1931993080LL, 18164449LL, 29676957LL, 400LL, 139745575918850LL, 1, 1, 581376LL, "[20% OFF] 15YO VIP (Special Rifle)", "[20% OFF] 15YO VIP (Special Rifle)", "Original Price: 500 Base wars 15 Years Anniversary VIP Package including: Weapons: - Graviton Mode 1: Charge Firing mode, explode on impact Mode 2: 2 Burst firing mode, Hitting both 2 bursts will increase target damage taken for 3 seconds. ", "d4rk886's Studio"},
-    {257879747LL, 1647417727LL, 18164449LL, 29676957LL, 800LL, 14821271046LL, 1, 1, 581376LL, "[20% Off] 14YO VIP (Special Weapon Package)", "[20% Off] 14YO VIP (Special Weapon Package)", "Original Price: 1000 Thanks for supporting. Base wars 14 Years Anniversary VIP Package including: Weapons: - The 14th LMG Effect: On Hit, gain a stack. At 14 stacks, deal increased damage and heal yourself per hit Can deal damage to Vehicle", "d4rk886's Studio"},
-    {85780419LL, 1314871527LL, 18164449LL, 29676957LL, 320LL, 129135113516604LL, 1, 1, 581376LL, "[20% Off] 13YO (Unique Weapon)", "[20% Off] 13YO (Unique Weapon)", "Original Price: 400 Thanks for supporting. Base wars 13 Years Anniversary VIP Package including: Weapons: - 13YO Fireworks (Weapon Type: Grenade Launcher) Create multi bomblets that explode shortly after the firework rocket explode. *There ", "d4rk886's Studio"},
-    {22893876LL, 1207366045LL, 18164449LL, 29676957LL, 480LL, 121674978185303LL, 1, 1, 581376LL, "[20% Off] 12YO (Unique Weapons Package)", "[20% Off] 12YO (Unique Weapons Package)", "Original Price: 600 Thanks for supporting. Base wars 12 Years Anniversary VIP Package including: Weapons: - Merc (Revolvers), a Fan Fire Revolver - Blacklight (Sniper Rifle), 3 Burst Sniper Rifle *There are no refund. All sales are final.", "d4rk886's Studio"},
-    {11941690LL, 1092959405LL, 18164449LL, 29676957LL, 880LL, 127083771881309LL, 1, 1, 581376LL, "[20% Off] 11YO (Unique Equipment Package)", "[20% Off] 11YO (Unique Equipment Package)", "Original Price: 1100 Thanks for supporting. Base wars 11 Years Anniversary VIP Package including: Weapons: Resentment Vigilance - Spin Up LMG Resentment - LMG Armor - Tactical Shield Suit Shielded Armor Suit with higher mobility *There are ", "d4rk886's Studio"},
-    {8916112LL, 972618068LL, 18164449LL, 29676957LL, 429LL, 4880766323LL, 1, 1, 581376LL, "Easter VIP", "Easter VIP", "You can buy this game pass during Easter. You will still have access to the items after the event end. You can test this Game Pass on Test Server, Test before purchase. Weapon: 'Eggplosive Easter' (Grenade Launcher, Deal DoT damage, Can be ", "d4rk886's Studio"},
-    {7185040LL, 770825729LL, 18164449LL, 29676957LL, 640LL, 138453372372123LL, 1, 1, 581376LL, "[20% Off] 10YO VIP (Unique Weapon Package)", "[20% Off] 10YO VIP (Unique Weapon Package)", "Original Price: 800 Thanks for supporting. Base wars 10 Years Anniversary VIP Package including: Weapons: VTJX-12 - (Auto) Shotgun - Underbarrel Rocket, - Ammo Type Switch (Scatter pellets or HEAP) Ultisaw - Melee, Decent DPS *There are no ", "d4rk886's Studio"},
-    {5164253LL, 386851003LL, 18164449LL, 29676957LL, 400LL, 72468831413085LL, 1, 1, 581376LL, "[20% Off] 9YO VIP (Special Weapon Package)", "[20% Off] 9YO VIP (Special Weapon Package)", "Original Price: 500 Thanks for supporting. Base wars 9 Years Anniversary VIP Package including: 1. Crossbow EX (Fire faster and switch bolts faster than standard one.) Normal Bolt: Able to one shot kill Personnel when headshot. If your targ", "d4rk886's Studio"},
-    {3358203LL, 110712803LL, 18164449LL, 29676957LL, 571LL, 2522503762LL, 1, 1, 581376LL, "[20% Off!] Halloween Game Pass", "[20% Off!] Halloween Game Pass", "Original Price: 714 Package including: - UPG30-Halloween (Found in Utility Slot, Grenade Launcher) - Arbalest Crossbow - Halloween Armor ( It acts like Anti-Explode Suit but it is in Halloween theme. ) - Assassin Armor Wraith ( Assassin Arm", "d4rk886's Studio"},
-    {3190463LL, 101345233LL, 18164449LL, 29676957LL, 400LL, 129480058729322LL, 1, 1, 581376LL, "[20% Off] 8YO-IV", "[20% Off] 8YO-IV", "Original Price: 500 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-IV is a package including: DKSG-13 (Category: Pump Shotguns) DKSMG-24 (Category: SMGs) DKP-13 ", "d4rk886's Studio"},
-    {3190462LL, 101345214LL, 18164449LL, 29676957LL, 400LL, 72182399262862LL, 1, 1, 581376LL, "[20% Off] 8YO-III", "[20% Off] 8YO-III", "Original Price: 500 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-III is a package including: DKSR-51 (Category: AR and Carbines), Has underbarrel grenade launc", "d4rk886's Studio"},
-    {3190460LL, 101345078LL, 18164449LL, 29676957LL, 240LL, 88963331856924LL, 1, 1, 581376LL, "[20% Off] 8YO-II", "[20% Off] 8YO-II", "Original Price: 300 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-II is a package including: M16 MKII (Category: AR and Carbines) Sniper MKII (Category: Sniper ", "d4rk886's Studio"},
-    {3190456LL, 101344986LL, 18164449LL, 29676957LL, 160LL, 117666102136659LL, 1, 1, 581376LL, "[20% Off] 8YO-I", "[20% Off] 8YO-I", "Original Price: 200 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-I is a package including: Shotgun MKII (Category: Shotguns) Pistol MKII (Category: Pistols) MP", "d4rk886's Studio"},
-    {1838547LL, 83728257LL, 18164449LL, 29676957LL, 429LL, 583748979LL, 1, 1, 581376LL, "Christmas Game Pass", "Christmas Game Pass", "You can buy this game pass during 12/12 - 01/23. You will still have access to the Snow Cannon after the event end. You can test this Game Pass on Test Server, Test before purchase. Weapon: Snow Cannon (Toy Weapon, Can be found on Pistols C", "d4rk886's Studio"},
-    {1407195LL, 83482989LL, 18164449LL, 29676957LL, 960LL, 129770424251029LL, 1, 1, 581376LL, "[20% Off] 7YOVIP (BW 7YO Weapon Package)", "[20% Off] 7YOVIP (BW 7YO Weapon Package)", "Original Price: 1200 You can test this VIP on Test Server, Test before purchase. 7YO VIP is a weapon package including: 1. Reaper-X - a Plasma SMG - High Mag. Size - Low spreading when firing full auto. - Decent CQC weapon. *Doesn't drop on", "d4rk886's Studio"},
-    {1215289LL, 83363840LL, 18164449LL, 29676957LL, 1680LL, 96617853389192LL, 1, 1, 581376LL, "[20% Off] Extreme VIP - (BW 6YO Weapons Package)", "[20% Off] Extreme VIP - (BW 6YO Weapons Package)", "Original Price: 2100 This is Base wars 6th Year VIP. You can test this VIP on Test Server, Test before purchase. Thanks for supporting. This will allow me to spend more time on developing this game. Extreme VIP is a package including: Armor", "d4rk886's Studio"},
-    {665260LL, 83030122LL, 18164449LL, 29676957LL, 960LL, 74385696798425LL, 1, 1, 581376LL, "[20% Off] Epic VIP (BW 5YO Weapons Package)", "[20% Off] Epic VIP (BW 5YO Weapons Package)", "Original Price: 1200 You can test this VIP on Test Server, Test before purchase. Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: Unlock special Equipment. Stack with your loadouts. (Doesn", "d4rk886's Studio"},
-    {99878LL, 82687040LL, 18164449LL, 29676957LL, 120LL, 139344177828963LL, 1, 1, 581376LL, "[20% Off] Common VIP (-250 Score Req)", "[20% Off] Common VIP (-250 Score Req)", "Original Price: 150 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: 1. 250 Battle Scores discounts for unlocking weapons, Effect Stack with Special VIP. *If you have the old VIP t-shirts,", "d4rk886's Studio"},
-    {91408LL, 82679341LL, 18164449LL, 29676957LL, 800LL, 82715624947685LL, 1, 1, 581376LL, "[20% Off] Special VIP (Cheaper weapons)", "[20% Off] Special VIP (Cheaper weapons)", "Original Price: 1000 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: 1. 25% Battle Score discounts for unlocking weapons. (Example: BWSR1-Flame will cost 93750 Battle Score instead of 125", "d4rk886's Studio"},
-    {90832LL, 82678883LL, 18164449LL, 29676957LL, 240LL, 109009948754471LL, 1, 1, 581376LL, "[20% Off] Mega VIP (Extra C.Points Gain)", "[20% Off] Mega VIP (Extra C.Points Gain)", "Original Price: 300 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: +10% Extra Contribution Points gain. (except when It is a Spawn Kill.) *If you have the old VIP t-shirts, you don't hav", "d4rk886's Studio"},
-    {1838952LL, 3613985904LL, 18164449LL, 29676957LL, 0LL, 583749647LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {1838951LL, 3613985901LL, 18164449LL, 29676957LL, 0LL, 583749514LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {1838949LL, 3613985899LL, 18164449LL, 29676957LL, 0LL, 583749415LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {1838948LL, 3613985897LL, 18164449LL, 29676957LL, 0LL, 583749172LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {1838926LL, 3613985885LL, 18164449LL, 29676957LL, 0LL, 583750880LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {1837963LL, 3613985192LL, 18164449LL, 29676957LL, 0LL, 583751407LL, 0, 1, 581376LL, "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
-    {91709LL, 82679609LL, 18164449LL, 29676957LL, 0LL, 14057939319LL, 0, 1, 581376LL, "Uber VIP (Weapons Package)", "Uber VIP (Weapons Package)", "Original Price: 642 (549) Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: Unlock Uber-named equipment in Customize loadouts. 1. ^Uber Armour - 1300 Health, 16 WalkSpeed (Normal WalkSpeed)", "d4rk886's Studio"},
-    {47913LL, 82632953LL, 18164449LL, 29676957LL, 0LL, 132030723LL, 0, 1, 581376LL, "Stats Reset Access", "Stats Reset Access", "For the player who really really want to reset stats, You have to buy this game pass to make sure that you are going to reset your stats. This game pass will give unlimited times of access to reset your stats at any time.", "d4rk886's Studio"},
-    {1961432LL, 83804887LL, 70501379LL, 26216381LL, 0LL, 434415411LL, 0, 1, 3483236LL, "Zombie Minimap", "Zombie Minimap", "Gives a minimap that shows approximately where zombies and survivors are. Useful for finding that one last survivor hiding behind a dumpster. Was 200 R$", "Merely Studios"},
-    {1960614LL, 83804382LL, 70501379LL, 26216381LL, 0LL, 434415072LL, 0, 1, 3483236LL, "Beta Tester Gun", "Beta Tester Gun", "Don't buy if you were a beta tester for Trade Hangout, you get this gun for free! Useful for pulverizing zombies. Was 150 R$", "Merely Studios"},
-    {112208LL, 82697869LL, 70501379LL, 26216381LL, 0LL, 198255843LL, 0, 1, 3483236LL, "Purple Balloon", "Purple Balloon", "After many months of development, our helium scientists have released this balloon. It floats 20% higher than Blue balloon.", "Merely Studios"},
-    {40619LL, 82626585LL, 70501379LL, 26216381LL, 0LL, 106029395LL, 0, 1, 3483236LL, "Apartment", "Apartment", "Allows you to rent a private apartment in Trade Hangout. Buying this is like burning a $100 bill just to show that you can. You got class, bro.", "Merely Studios"},
-    {3277LL, 82585420LL, 70501379LL, 26216381LL, 0LL, 92992640LL, 0, 1, 3483236LL, "Blue Balloon", "Blue Balloon", "Gives you a nifty blue balloon.", "Merely Studios"},
-    {7944640LL, 945698555LL, 13822889LL, 2471084LL, 720LL, 4578666910LL, 1, 1, 1320922LL, "Super Blueprints", "Super Blueprints", "Tired of all the effort of building\? Super blueprints will let you fill any blueprint instantly with only one tiny unit of wood.", "Defaultio"},
-    {7944692LL, 945698549LL, 13822889LL, 2471084LL, 220LL, 4578688433LL, 1, 1, 1320922LL, "Super Bridge", "Super Bridge", "Bring the bridge down for free every time\?\? For double the amount of time\?\?\?\? Yup.", "Defaultio"},
-    {7944713LL, 945698553LL, 13822889LL, 2471084LL, 390LL, 4578697376LL, 1, 1, 1320922LL, "Super Hoove", "Super Hoove", "Don't tell anybody but maybe Hoove won't notice you haven't bought a ferry ticket\?\?\?", "Defaultio"},
-    {1952835LL, 83799443LL, 4214419LL, 1080539LL, 50LL, 432088287LL, 1, 1, 655039LL, "Radio", "Radio", "This allows you to play your own music in game with the song id. Only You Can Hear It!", "ROBLOX619"},
-    {1952535LL, 83799269LL, 4214419LL, 1080539LL, 100LL, 431807373LL, 1, 1, 655039LL, "Vip Pass", "Vip Pass", "This is VIP for Building With Friends!", "ROBLOX619"},
-    {1952430LL, 3614033236LL, 4214419LL, 1080539LL, 0LL, 431917660LL, 0, 1, 655039LL, "TEST", "TEST", "", "ROBLOX619"},
-    {29340LL, 82616979LL, 19762318LL, 23227722LL, 100LL, 124463635LL, 1, 1, 4026907LL, "Regular VIP", "Regular VIP", "Gives 25 walkspeed, Gives access to Advanced shop and a shop that does not remove your points when bought item.", "Randy_Moss"},
-    {29322LL, 82616965LL, 19762318LL, 23227722LL, 100LL, 124579684LL, 1, 1, 4026907LL, "Ro-torcycle (ON SALE)", "Ro-torcycle (ON SALE)", "If you buy this gamepass it gives you a ro-torcycle.", "Randy_Moss"},
-    {29314LL, 82616960LL, 19762318LL, 23227722LL, 75LL, 124480810LL, 1, 1, 4026907LL, "Staff Of The Woodlands", "Staff Of The Woodlands", "It gives you the staff of the woodlands in game to sneak past the person who is IT.", "Randy_Moss"},
-    {14892LL, 82604786LL, 19762318LL, 23227722LL, 0LL, 98337741LL, 0, 1, 4026907LL, "Tips", "Tips", "Thanks!", "Randy_Moss"},
-    {175965LL, 82735498LL, 203159941LL, 93250182LL, 10LL, 204166840LL, 1, 1, 56892348LL, "Chat Voice", "Chat Voice", "Get access to chat voice! NOTE: WAIT FOR A NEW SERVER FOR THIS TO WORK!", "Vasok"},
-    {175864LL, 82735436LL, 203159941LL, 93250182LL, 5LL, 204172588LL, 1, 1, 56892348LL, "Tips", "Tips", "Thanks :D", "Vasok"},
-    {166109LL, 82729675LL, 203159941LL, 93250182LL, 0LL, 203614709LL, 0, 1, 56892348LL, "Mini VIP", "Mini VIP", "For those who can't afford the other vips", "Vasok"},
-    {163967LL, 82728410LL, 203159941LL, 93250182LL, 0LL, 203367764LL, 0, 1, 56892348LL, "Epic VIP", "Epic VIP", ".", "Vasok"},
-    {163940LL, 82728394LL, 203159941LL, 93250182LL, 0LL, 203367575LL, 0, 1, 56892348LL, "Mega VIP", "Mega VIP", ".", "Vasok"},
-    {163130LL, 82727906LL, 203159941LL, 93250182LL, 0LL, 203367118LL, 0, 1, 56892348LL, "VIP", "VIP", ".", "Vasok"},
+static const compat_gp_seed
+    GP_SEED[] =
+        {
+            {104539309LL, 3622980917LL, 1818LL, 13058LL, 0LL, 11587927296LL, 0, 1, 1LL, "a", "a", "", "Roblox"},
+            {72385LL, 82653421LL, 189707LL, 65241LL, 95LL, 118764778LL, 1, 1, 80254LL, "Green Balloon", "Green Balloon",
+             "Buying this game pass will get you a green balloon every time you spawn. This balloon can help you stay aloft, taking less fall damage, and allowing you to jump to new heights. Have fun out there!",
+             "Stickmasterluke"},
+            {818778LL, 83119388LL, 189707LL, 65241LL, 95LL, 184766944LL, 1, 1, 80254LL, "Red Apple", "Red Apple",
+             "Buying this game pass will get you a Red Apple every time you spawn. This apple is as tasty as it is healthy. Gain health with every bite you take; it never expires! Have fun out there!",
+             "Stickmasterluke"},
+            {2345734LL, 84021533LL, 189707LL, 65241LL, 95LL, 635760137LL, 1, 1, 80254LL, "Yellow Compass",
+             "Yellow Compass",
+             "Buying this game pass will get you a yellow compass every time you spawn. This compass will let you pick the map, guiding you to the places that you want to explore. Have fun out there!",
+             "Stickmasterluke"},
+            {643697197LL, 1681561053LL, 155615604LL, 73885730LL, 300LL, 15256231510LL, 1, 1, 53537032LL,
+             "Riot Police Access", "Riot Police Access",
+             "Crack down on those prisoners! This pass gives you a riot shield, the M4A1 assault rifle, and full kevlar armor (+40 health) as well as two hats for aesthetic (heh) purposes. - You do not spawn with your items. You must go to the armory fir",
+             "Aesthetical"},
+            {699360089LL, 3521229587LL, 155615604LL, 73885730LL, 250LL, 105797860288119LL, 1, 1, 53537032LL,
+             "Sniper Pass", "Sniper Pass",
+             "Take aim! This pass includes the M700 Rifle, the Revolver, and the Light Vest (+25 HP).", "Aesthetical"},
+            {1443271LL, 3451221376LL, 155615604LL, 73885730LL, 300LL, 103847970337332LL, 1, 1, 53537032LL, "Mafia Pass",
+             "Mafia Pass",
+             "Help liberate the prison! This gamepass grants you the FAL rifle, a bulletproof vest (+50 health) and the C4 explosive!",
+             "Aesthetical"},
+            {147886LL, 82719001LL, 155615604LL, 73885730LL, 0LL, 158816454LL, 0, 1, 53537032LL, "Tips", "Tips",
+             "Like the game\? Support it by buying this pass! Buying this helps funds my game \"budget\" for things like animations, thumbnails, and advertisements. Disclaimer: This pass probably won't do anything.",
+             "Aesthetical"},
+            {140768LL, 82714857LL, 155615604LL, 73885730LL, 0LL, 158563832LL, 0, 1, 53537032LL, "Tips", "Tips", "",
+             "Aesthetical"},
+            {136167LL, 3613285863LL, 155615604LL, 73885730LL, 0LL, 158440861LL, 0, 1, 53537032LL, "Riot Police",
+             "Riot Police", "WIP", "Aesthetical"},
+            {96651LL, 82684225LL, 155615604LL, 73885730LL, 0LL, 15258449437LL, 0, 1, 53537032LL,
+             "(Legacy) Riot Police access", "(Legacy) Riot Police access",
+             "(This gamepass works the same as the new riot gamepass. There is no reason to buy the new riot gamepass if you own this one.) Crack down on those prisoners! This pass gives you a riot shield, the M4A1 assault rifle, and full kevlar armor (+",
+             "Aesthetical"},
+            {1627852399LL, 3478892424LL, 192800LL, 47545LL, 1400LL, 126348148484127LL, 1, 1, 82471LL, "Christmas Cabin",
+             "Christmas Cabin", "Large one-story cabin with lots of building space outside and a large basement",
+             "Dued1"},
+            {58000LL, 82641148LL, 192800LL, 47545LL, 800LL, 4416076616LL, 1, 1, 82471LL, "VIP", "VIP",
+             "* 50% more Moneyz per paycheck * X2 more Moneyz in Daily checks * You can use your paint bucket to change the material of you boat, car, or house. * The manager cannot put you back to work or nominate you for a ban. * Able to invite players",
+             "Dued1"},
+            {7698167LL, 941783306LL, 192800LL, 47545LL, 3200LL, 4509892115LL, 1, 1, 82471LL, "Estate", "Estate",
+             "* Free Jeep vehicle included * Nearly 2X the floor space! * New attic! * Giant garage! * Able to place furniture in the garage! * Able to place furniture on the side of your house",
+             "Dued1"},
+            {809502LL, 83113901LL, 192800LL, 47545LL, 200LL, 4416083984LL, 1, 1, 82471LL, "Pizza Delivery Vehicle",
+             "Pizza Delivery Vehicle",
+             "Cruise around in your sweet pizza delivery vehicle. Click 'X' to turn on your headlights and 'H' to honk.",
+             "Dued1"},
+            {4428831LL, 253653868LL, 192800LL, 47545LL, 1700LL, 4416090923LL, 1, 1, 82471LL, "Mansion", "Mansion",
+             "Can hold 800 furniture pieces! You can put stuff in your front yard! Second balcony! Custom ceiling colors, stair colors, and much more! Wooden backyard fence!",
+             "Dued1"},
+            {52086936LL, 1273907760LL, 192800LL, 47545LL, 200LL, 133075230649020LL, 1, 1, 82471LL, "Animal Morph",
+             "Animal Morph", "Includes - Rat - Gubby - Dog", "Dued1"},
+            {7744290LL, 941463436LL, 192800LL, 47545LL, 300LL, 4509885539LL, 1, 1, 82471LL, "Victorian Bundle",
+             "Victorian Bundle", "Includes 24 unique pieces of furniture", "Dued1"},
+            {649461LL, 83021173LL, 192800LL, 47545LL, 730LL, 176687360LL, 1, 1, 82471LL, "Large House", "Large House",
+             "Three Story House that has a backyard and basement.", "Dued1"},
+            {953263LL, 83197466LL, 192800LL, 47545LL, 149LL, 190452295LL, 1, 1, 82471LL, "Garage", "Garage",
+             "Adds a garage to your house and your own personal car that no other players can steal. The colors you paint your car save.",
+             "Dued1"},
+            {5260189LL, 412056145LL, 192800LL, 47545LL, 120LL, 2481153947LL, 1, 1, 82471LL, "Radio", "Radio",
+             "Show off your taste in music from your car radio to other nearby players", "Dued1"},
+            {86893LL, 82675160LL, 192800LL, 47545LL, 80LL, 4416080958LL, 1, 1, 82471LL, "Manager Teleporter",
+             "Manager Teleporter", "Teleports you to the manager's chair as soon as the manager quits their job.",
+             "Dued1"},
+            {681022199LL, 1722322211LL, 192800LL, 47545LL, 60LL, 16105626857LL, 1, 1, 82471LL, "Golden Pizza Slicer",
+             "Golden Pizza Slicer",
+             "Boosts the value of the sliced pizza more than a normal slicer. Also allows you to cut various things in half.",
+             "Dued1"},
+            {87344LL, 82675510LL, 192800LL, 47545LL, 50LL, 148251041LL, 1, 1, 82471LL, "Hang Glider", "Hang Glider",
+             "See the pizza place from a new perspective. WARNING: Do not attempt to use hang glider while in free fall.",
+             "Dued1"},
+            {850355LL, 83137708LL, 192800LL, 47545LL, 650LL, 282349544LL, 1, 1, 82471LL, "Pontoon Boat", "Pontoon Boat",
+             "Take your friends on trips to different islands. Features a music player and seats up to 11 people.",
+             "Dued1"},
+            {4347329LL, 185515827LL, 192800LL, 47545LL, 55LL, 4416086748LL, 1, 1, 82471LL, "Emoji Pack", "Emoji Pack",
+             "Express yourself with this emote expansion pack! * Disgust * Pass out * Shocked * Evil Laugh", "Dued1"},
+            {951823232LL, 2381505267LL, 192800LL, 47545LL, 0LL, 102686925529943LL, 0, 1, 82471LL, "Halloween Bundle",
+             "Halloween Bundle",
+             "Manor House Upgrade Tempest Speed boat Phantom Car Immortal Dog Pet Legendary Sticker Capsule 15k Coins 5 Halloween Presents 12 Unique pieces of Gothic furniture Gothic Mailbox",
+             "Dued1"},
+            {951615372LL, 2323710712LL, 192800LL, 47545LL, 0LL, 133448903949274LL, 0, 1, 82471LL, "donate 2 me",
+             "donate 2 me", "", "Dued1"},
+            {934600373LL, 1944291409LL, 192800LL, 47545LL, 0LL, 74604451323730LL, 0, 1, 82471LL, "Autumn Bundle",
+             "Autumn Bundle",
+             "1 Autumn Jeep 1 Autumn Mailbox 8 Pieces of Autumn themed furniture 10,000 coin paycheck 1 Brown cat with autumn particle orange eyes 1 Autumn hat for your pet 1 Legendary sticker capsule 1 Autumn Present Note: you will not receive the last ",
+             "Dued1"},
+            {5086663LL, 396836928LL, 192800LL, 47545LL, 0LL, 4416095283LL, 0, 1, 82471LL, "X3 Stickers", "X3 Stickers",
+             "Put up to 3 different stickers on a wall!", "Dued1"},
+            {1035588LL, 3613653115LL, 192800LL, 47545LL, 0LL, 300479826LL, 0, 1, 82471LL, "Pizza Hat", "Pizza Hat",
+             "Earn this hat!", "Dued1"},
+            {648672LL, 83020716LL, 192800LL, 47545LL, 0LL, 176686595LL, 0, 1, 82471LL, "[Offsale] Three Story House",
+             "[Offsale] Three Story House",
+             "You can upgrade from a Two story house to a Three story house for 20,000 Moneyz in-game. This #### ## for players who want to upgrade strait to a three story house and do not own a two story house. Price is : Two story house price + 160 R$(",
+             "Dued1"},
+            {381336LL, 82860173LL, 192800LL, 47545LL, 0LL, 165915270LL, 0, 1, 82471LL, "[Offsale] Paint Bucket",
+             "[Offsale] Paint Bucket",
+             "Paint cars and your furniture any color! Might take around 5 min before the game pass starts working. Car colors reset if you sit in them while wearing your uniform.",
+             "Dued1"},
+            {92268LL, 82680168LL, 192800LL, 47545LL, 0LL, 152873297LL, 0, 1, 82471LL, "Unlimited Moneyz",
+             "Unlimited Moneyz",
+             "Buy all the furniture in the game as many times as you want. Your Moneyz is set to 99,999 every time your enter the game.",
+             "Dued1"},
+            {83469LL, 82671893LL, 192800LL, 47545LL, 0LL, 145977072LL, 0, 1, 82471LL, "[Offsale] Two Story House",
+             "[Offsale] Two Story House",
+             "You can earn the two story house just by playing but it will take you a very long time.", "Dued1"},
+            {83412LL, 82671843LL, 192800LL, 47545LL, 0LL, 145974980LL, 0, 1, 82471LL, "Two Story House",
+             "Two Story House", "Fully upgrades your house. You must re-enter the game for the pass to work.", "Dued1"},
+            {1343332254LL, 3349562010LL, 1215581239LL, 495693931LL, 75LL, 137283695239045LL, 1, 1, 3397136LL,
+             "Stardust Theme", "Stardust Theme",
+             "Purchase this gamepass to unlock the Stardust theme in Doomspire Brickbattle!", "Temple of Brickbattle"},
+            {1343140447LL, 3349561959LL, 1215581239LL, 495693931LL, 50LL, 74734605280695LL, 1, 1, 3397136LL,
+             "Magma Theme", "Magma Theme", "Purchase this gamepass to obtain a magma theme in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {1231020420LL, 3312987505LL, 1215581239LL, 495693931LL, 50LL, 102633650202050LL, 1, 1, 3397136LL,
+             "Azurium Theme", "Azurium Theme",
+             "Purchase this gamepass to obtain an azurium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons",
+             "Temple of Brickbattle"},
+            {1230688893LL, 3312987422LL, 1215581239LL, 495693931LL, 50LL, 87198691158978LL, 1, 1, 3397136LL,
+             "Infernium Theme", "Infernium Theme",
+             "Purchase this gamepass to obtain an infernium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons",
+             "Temple of Brickbattle"},
+            {1013300339LL, 2681376469LL, 1215581239LL, 495693931LL, 50LL, 75915776773571LL, 1, 1, 3397136LL,
+             "Galaxium Theme", "Galaxium Theme",
+             "Purchase this gamepass to obtain a galaxium theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons",
+             "Temple of Brickbattle"},
+            {1012715126LL, 2681376446LL, 1215581239LL, 495693931LL, 50LL, 117775192042968LL, 1, 1, 3397136LL,
+             "Bluenova Theme", "Bluenova Theme",
+             "Purchase this gamepass to obtain a bluenova theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons",
+             "Temple of Brickbattle"},
+            {1011737590LL, 2681376416LL, 1215581239LL, 495693931LL, 50LL, 113952436190958LL, 1, 1, 3397136LL,
+             "Pinknova Theme", "Pinknova Theme",
+             "Purchase this gamepass to obtain a pinknova theme in Doomspire Brickbattle. Thumbnail Credit: BroadenHorizons",
+             "Temple of Brickbattle"},
+            {13367233LL, 1130540016LL, 1215581239LL, 495693931LL, 100LL, 131676689387927LL, 1, 1, 3397136LL,
+             "White Cape", "White Cape",
+             "Purchase this gamepass to obtain a white cape that you can wear in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {13367230LL, 1130540000LL, 1215581239LL, 495693931LL, 100LL, 104349514724034LL, 1, 1, 3397136LL, "Red Cape",
+             "Red Cape", "Purchase this gamepass to obtain a red cape that you can wear in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {4440015LL, 208908162LL, 1215581239LL, 495693931LL, 30LL, 6090571691LL, 1, 1, 3397136LL, "Fire Theme",
+             "Fire Theme", "Purchase this gamepass to obtain a fire theme in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {4438755LL, 208542839LL, 1215581239LL, 495693931LL, 30LL, 1693526160LL, 1, 1, 3397136LL,
+             "Arctic Haze Theme", "Arctic Haze Theme",
+             "Purchase this gamepass to obtain a cool arctic theme in Doomspire Brickbattle.", "Temple of Brickbattle"},
+            {4432678LL, 206890362LL, 1215581239LL, 495693931LL, 30LL, 1687922203LL, 1, 1, 3397136LL, "Rising Sun Theme",
+             "Rising Sun Theme", "Purchase this gamepass to obtain a bright bombastic theme in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {4422298LL, 205874735LL, 1215581239LL, 495693931LL, 30LL, 1679047627LL, 1, 1, 3397136LL, "Rainbow Theme",
+             "Rainbow Theme", "Purchase this gamepass to obtain a rainbow theme in Doomspire Brickbattle.",
+             "Temple of Brickbattle"},
+            {1562108554LL, 3683001847LL, 1215581239LL, 495693931LL, 0LL, 127951472160899LL, 0, 1, 3397136LL, "Test3",
+             "Test3", "", "Temple of Brickbattle"},
+            {1562360478LL, 3683013312LL, 1215581239LL, 495693931LL, 0LL, 122169575929114LL, 0, 1, 3397136LL, "Test2",
+             "Test2", "", "Temple of Brickbattle"},
+            {1558346258LL, 3682819116LL, 1215581239LL, 495693931LL, 0LL, 129925775360834LL, 0, 1, 3397136LL, "Test1",
+             "Test1", "", "Temple of Brickbattle"},
+            {1342955005LL, 3667152545LL, 1215581239LL, 495693931LL, 0LL, 87947515455359LL, 0, 1, 3397136LL,
+             "Map Voting", "Map Voting", "Purchase this gamepass to earn the ability to vote for the next round's map.",
+             "Temple of Brickbattle"},
+            {976806268LL, 2663508173LL, 1215581239LL, 495693931LL, 0LL, 82591487758438LL, 0, 1, 3397136LL,
+             "Autumn Cape", "Autumn Cape", "This cape was available during the Thanksgiving 2024 Update for 250 Robux.",
+             "Temple of Brickbattle"},
+            {976176207LL, 2663508152LL, 1215581239LL, 495693931LL, 0LL, 113813333493450LL, 0, 1, 3397136LL,
+             "Autumn Theme", "Autumn Theme",
+             "This theme was available during the Thanksgiving 2024 Update for 50 Robux.", "Temple of Brickbattle"},
+            {953569239LL, 2603179850LL, 1215581239LL, 495693931LL, 0LL, 108241082048504LL, 0, 1, 3397136LL,
+             "Witch Cape", "Witch Cape", "This cape was available during the Halloween 2024 Update for 250 Robux.",
+             "Temple of Brickbattle"},
+            {4438853LL, 208566214LL, 1215581239LL, 495693931LL, 0LL, 1693549896LL, 0, 1, 3397136LL, "N/A", "N/A", "N/A",
+             "Temple of Brickbattle"},
+            {48240LL, 82633200LL, 47324LL, 156639LL, 261LL, 108788787LL, 1, 1, 261LL, "Tip Tanker", "Tip Tanker",
+             "More money than sense\?", "Shedletsky"},
+            {30018LL, 82617532LL, 47324LL, 156639LL, 25LL, 103728207LL, 1, 1, 261LL, "Tip Tank", "Tip Tank",
+             "Because you're so rich it doesn't even matter.", "Shedletsky"},
+            {5918LL, 82593889LL, 47324LL, 156639LL, 5LL, 93066326LL, 1, 1, 261LL, "Original Tip Jar",
+             "Original Tip Jar",
+             "You tipped back before it was cool. You crazy hipster. Do you like SFOTH\? Leave a tip! This pass does nothing in-game.",
+             "Shedletsky"},
+            {1034190LL, 83254012LL, 47324LL, 156639LL, 0LL, 300304488LL, 0, 1, 261LL, "PROTEST", "PROTEST",
+             "PROTEST MY OTHER GAME-BREAKING GAME PASSES BY BUYING THIS GAME PASS. #BLAMEJOHN on twitter @Shedletsky.",
+             "Shedletsky"},
+            {1008243LL, 83239229LL, 47324LL, 156639LL, 0LL, 297351095LL, 0, 1, 261LL, "HACK Sword Fight on the Heights",
+             "HACK Sword Fight on the Heights",
+             "Buy this game pass to hack Sword Fight on the Heights. Why should the exploiters have all the fun\? For all the commands you can use, see http://www.roblox.com/Forum/ShowPost.aspx\?PostID=90112184",
+             "Shedletsky"},
+            {1007931LL, 83239053LL, 47324LL, 156639LL, 0LL, 297362472LL, 0, 1, 261LL, "Thy Lord D4RKN3SS",
+             "Thy Lord D4RKN3SS", "This game pass does absolutely n0thing. BUT IT IS SCARY", "Shedletsky"},
+            {69476LL, 82650988LL, 47324LL, 156639LL, 0LL, 117443308LL, 0, 1, 261LL, "#yoloswagboat2013 Tip Jar",
+             "#yoloswagboat2013 Tip Jar",
+             "Kensai and Kohl didn't know they were posing for a tip jar photo. This pass does nothing. If you're reading this go play Kensai's game - http://www.roblox.com/Kohltastrophes-Realm-READ-DESC-place\?id=106820065. Do you want to sponsor the nex",
+             "Shedletsky"},
+            {980499LL, 83213420LL, 183364845LL, 83858907LL, 800LL, 192230439LL, 1, 1, 41163986LL, "Fly on a Cloud",
+             "Fly on a Cloud",
+             "FLY ON A CLOUD!! You don't even need to run you can just fly til' you reach the sun and burn up!",
+             "Vurse"},
+            {1891588547LL, 3611503638LL, 183364845LL, 83858907LL, 499LL, 97266634820630LL, 1, 1, 41163986LL,
+             "Anime World", "Anime World", "Unlocks the \"Anime\" World.", "Vurse"},
+            {849252667LL, 1914587550LL, 183364845LL, 83858907LL, 599LL, 18939232894LL, 1, 1, 41163986LL,
+             "8x Egg Hatches", "8x Egg Hatches", "Hatch eight eggs at a time.", "Vurse"},
+            {979843LL, 83213033LL, 183364845LL, 83858907LL, 530LL, 192235796LL, 1, 1, 41163986LL, "Gravity Coil",
+             "Gravity Coil", "Immense jumping!", "Vurse"},
+            {980700LL, 83213546LL, 183364845LL, 83858907LL, 170LL, 192236200LL, 1, 1, 41163986LL, "Speed Coil",
+             "Speed Coil", "Immense speed!", "Vurse"},
+            {4599289LL, 263803594LL, 183364845LL, 83858907LL, 999LL, 1880101243LL, 1, 1, 41163986LL, "FINAL DESTINY",
+             "FINAL DESTINY", "Unlocks the Final Destiny world from the top of the winners room", "Vurse"},
+            {849446279LL, 1910122479LL, 183364845LL, 83858907LL, 279LL, 18939131340LL, 1, 1, 41163986LL,
+             "3x Egg Hatches", "3x Egg Hatches", "Hatch three eggs at a time.", "Vurse"},
+            {892953032LL, 1910127472LL, 183364845LL, 83858907LL, 99LL, 18953071276LL, 1, 1, 41163986LL, "2x Luck",
+             "2x Luck", "Grants 2x pet hatching luck.", "Vurse"},
+            {798164730LL, 1818478859LL, 183364845LL, 83858907LL, 599LL, 17323218126LL, 1, 1, 41163986LL, "VIP", "VIP",
+             "Gain access to exclusive event rewards and VIP chat tag.", "Vurse"},
+            {989943LL, 83219155LL, 183364845LL, 83858907LL, 170LL, 1507823513LL, 1, 1, 41163986LL, "Retro Levelpack",
+             "Retro Levelpack",
+             "Unlock a bunch of epic Mario levels! Buy this so that you can venture through the mario Speed Run levels!",
+             "Vurse"},
+            {980684LL, 83213540LL, 183364845LL, 83858907LL, 55LL, 192231483LL, 1, 1, 41163986LL, "Fire Effect!",
+             "Fire Effect!",
+             "Be set aflame with an eternal blaze of intense fire! (It really has a nice effect when you run ye\?)",
+             "Vurse"},
+            {980005LL, 83213124LL, 183364845LL, 83858907LL, 50LL, 192233252LL, 1, 1, 41163986LL, "Sparkles Effect",
+             "Sparkles Effect", "Become consumed by sparkles as you run!", "Vurse"},
+            {892580607LL, 1910128132LL, 183364845LL, 83858907LL, 0LL, 18953161270LL, 0, 1, 41163986LL, "4x Ultra Luck",
+             "4x Ultra Luck", "Grants 4x pet hatching luck.", "Vurse"},
+            {892864067LL, 1910127836LL, 183364845LL, 83858907LL, 0LL, 18953139366LL, 0, 1, 41163986LL, "3x Super Luck",
+             "3x Super Luck", "Grants 3x pet hatching luck.", "Vurse"},
+            {998831LL, 83224579LL, 183364845LL, 83858907LL, 0LL, 196100088LL, 0, 1, 41163986LL, "Christmas Grenade",
+             "Christmas Grenade", "BOOM!! Christmas CARNAGE!!", "Vurse"},
+            {998426LL, 83224321LL, 183364845LL, 83858907LL, 0LL, 196099659LL, 0, 1, 41163986LL, "Flying Sleigh",
+             "Flying Sleigh", "Just like Santa! Try not to drop presents by accident~", "Vurse"},
+            {980408LL, 83213359LL, 183364845LL, 83858907LL, 0LL, 822888045LL, 0, 1, 41163986LL, "8 Bit LevelPack",
+             "8 Bit LevelPack", "Buying this unlocks the 8 Bit levelpack for Speed Run 4", "Vurse"},
+            {979899LL, 83213067LL, 183364845LL, 83858907LL, 0LL, 192229074LL, 0, 0, 41163986LL, "-", "-", "-", "Vurse"},
+            {545458LL, 82959119LL, 183364845LL, 83858907LL, 0LL, 250165519LL, 0, 1, 41163986LL,
+             "Speed Coil (this went on sale by itself\?)", "Speed Coil (this went on sale by itself\?)",
+             "Zoom by fast It's a blast Don't be last", "Vurse"},
+            {545451LL, 82959114LL, 183364845LL, 83858907LL, 0LL, 250165331LL, 0, 1, 41163986LL,
+             "Fire Effect (this went on sale by itself\?)", "Fire Effect (this went on sale by itself\?)",
+             "Be set afire No pants for hire Liar liar", "Vurse"},
+            {545450LL, 82959113LL, 183364845LL, 83858907LL, 0LL, 250165186LL, 0, 1, 41163986LL,
+             "Gravity Coil (this went on sale by itself\?)", "Gravity Coil (this went on sale by itself\?)",
+             "Low gravity Hardly reality This is insanity", "Vurse"},
+            {545447LL, 82959109LL, 183364845LL, 83858907LL, 0LL, 250164749LL, 0, 1, 41163986LL,
+             "Sparkles Effect (this went on sale by itself\?)", "Sparkles Effect (this went on sale by itself\?)",
+             "Sparkle and shine Don't cry or whine Everything's all fine", "Vurse"},
+            {543873LL, 82958166LL, 183364845LL, 83858907LL, 0LL, 250164631LL, 0, 1, 41163986LL,
+             "Fly on a Cloud (this went on sale by itself\?)", "Fly on a Cloud (this went on sale by itself\?)",
+             "Fly up high Like a pie In the sky", "Vurse"},
+            {2345754LL, 84021545LL, 32990482LL, 16600266LL, 150LL, 635489644LL, 1, 1, 247535LL, "Unlimited Map Choice",
+             "Unlimited Map Choice", "Choose as many maps as you want!", "Crazyblox"},
+            {2345646LL, 84021475LL, 32990482LL, 16600266LL, 350LL, 634545321LL, 1, 1, 247535LL, "Permanent Extra Life",
+             "Permanent Extra Life", "Always have an Extra Life when playing in Multiplayer!", "Crazyblox"},
+            {1701578LL, 83665013LL, 32990482LL, 16600266LL, 300LL, 563974830LL, 1, 1, 247535LL,
+             "Priority [Bypass Full]", "Priority [Bypass Full]", "Get access to every lift even if they're full!",
+             "Crazyblox"},
+            {721239LL, 83062169LL, 32990482LL, 16600266LL, 45LL, 179997713LL, 1, 1, 247535LL, "Theme Colors",
+             "Theme Colors",
+             "(Use this pass by going into the Options.) This Gamepass allows you to change the Flooding Waters around you into Lava, Acid and more! It also changes the look for your Menus to the same color!",
+             "Crazyblox"},
+            {159503LL, 82725867LL, 32990482LL, 16600266LL, 30LL, 202994090LL, 1, 1, 247535LL, "Custom Taunt",
+             "Custom Taunt",
+             "Enable Custom Taunts for your character! This enables any sound you choose to play for up to 6 seconds.",
+             "Crazyblox"},
+            {58176LL, 82641327LL, 32990482LL, 16600266LL, 40LL, 113061409LL, 1, 1, 247535LL, "Point Booster",
+             "Point Booster",
+             "Multiply your points at the end of each round by 1.5! Great for trying to get the Rainbow Fire.",
+             "Crazyblox"},
+            {56537LL, 82639900LL, 32990482LL, 16600266LL, 50LL, 113059710LL, 1, 1, 247535LL, "Flood Sword",
+             "Flood Sword",
+             "With this Flood Sword, you'll be able to slice and dice other players harmlessly, or Fight against others in the Flood Gauntlet and perform DYNAMIC ENTRIES!",
+             "Crazyblox"},
+            {26831LL, 82614879LL, 32990482LL, 16600266LL, 100LL, 122759920LL, 1, 1, 247535LL,
+             "*Optional* Unlock Extreme", "*Optional* Unlock Extreme",
+             "For those who don't have 10 wins yet would like to experience Extreme Mode. Its expensive to encourage players to obtain 10 wins, but there as an option anyway.",
+             "Crazyblox"},
+            {2060250LL, 83860051LL, 4723932LL, 568284LL, 20LL, 707228691LL, 1, 1, 450120LL, "Overflame", "Overflame",
+             "A trusty companion that comes swooping in when you need it!By purchasing this pass, you will receive a dragon tool when you spawn into the game. Using the tool will spawn a dragon that will watch over you. If your health drops below 40%, he",
+             "Exeplex"},
+            {319546LL, 82822707LL, 4723932LL,
+             568284LL, 10LL, 163845542LL, 1, 1, 450120LL, "Telamon Pet", "Telamon Pet", "*Requires level 3 to use* *May need to re-join the game if bought in-game or while in game* Telamon is the first pet to be featured in Undead Nation! He's a tiny guy, but can be deadly with his fried chicken. Telamon fights any type of zomb",
+             "Exeplex"},
+            {103622LL, 82690337LL, 4723932LL, 568284LL, 15LL, 121214615LL, 1, 1, 450120LL, "Chainsaw Access",
+             "Chainsaw Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass --------------------------------------------- This is most likely the FINAL",
+             "Exeplex"},
+            {102077LL, 82688969LL, 4723932LL, 568284LL, 4LL, 120556007LL, 1, 1, 450120LL, "Spider Drones Access",
+             "Spider Drones Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ----------------------------------------------------- These guys are small ",
+             "Exeplex"},
+            {101911LL, 82688874LL, 4723932LL, 568284LL, 1LL, 120610414LL, 1, 1, 450120LL, "Shark Launcher Access",
+             "Shark Launcher Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ----------------------------------------- Always wanted to shoot something ",
+             "Exeplex"},
+            {101685LL, 82688510LL, 4723932LL, 568284LL, 10LL, 119972340LL, 1, 1, 450120LL, "Flamethrower Access",
+             "Flamethrower Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ___________________________ It does not Hurt The Lava Boss/ Fire Zombies. I",
+             "Exeplex"},
+            {100926LL, 82687856LL, 4723932LL, 568284LL, 2LL, 120110056LL, 1, 1, 450120LL, "Frying Pan Access",
+             "Frying Pan Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass ______________________________ Once you bash a zombie with this... They wil",
+             "Exeplex"},
+            {73067LL, 82653979LL, 4723932LL, 568284LL, 1LL, 118136011LL, 1, 1, 450120LL, "Katana Pass", "Katana Pass",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ The Katana Is Way Stronger then the Sword! It has a F",
+             "Exeplex"},
+            {71931LL, 82653046LL, 4723932LL, 568284LL, 3LL, 118172393LL, 1, 1, 450120LL, "Health Boost", "Health Boost",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ Need More Health\? Drink This and You will Re-gain Hea",
+             "Exeplex"},
+            {71470LL, 82652685LL, 4723932LL, 568284LL, 35LL, 118121447LL, 1, 1, 450120LL, "Chaingun Access",
+             "Chaingun Access",
+             "* Requires Level 8 To Use * How to enable/use Game Passes: 1: Buy Below 2: Join the game 3: Click \"Create Class\" 4: Click Game Passes. 5: Select purchased game Pass _____________________ (Singing) Giggity Giggity Giggity On tho's Zombies Ni",
+             "Exeplex"},
+            {1477699689LL, 3408952673LL, 18164449LL, 29676957LL, 720LL, 98761437288258LL, 1, 1, 581376LL,
+             "[20% OFF] 16YO VIP (Charge-Up Weapons)", "[20% OFF] 16YO VIP (Charge-Up Weapons)",
+             "Original Price: 900 Thanks for supporting. Base wars 16 Years Anniversary VIP Package including: Weapons: - FX-Abyss - Charge-Up Revolver ( Found at 'Revolver' Category ) Has extremely high damage and range, surpassing even the em500c, but ",
+             "d4rk886's Studio"},
+            {919930613LL, 1931993080LL, 18164449LL, 29676957LL, 400LL, 139745575918850LL, 1, 1, 581376LL,
+             "[20% OFF] 15YO VIP (Special Rifle)", "[20% OFF] 15YO VIP (Special Rifle)",
+             "Original Price: 500 Base wars 15 Years Anniversary VIP Package including: Weapons: - Graviton Mode 1: Charge Firing mode, explode on impact Mode 2: 2 Burst firing mode, Hitting both 2 bursts will increase target damage taken for 3 seconds. ",
+             "d4rk886's Studio"},
+            {257879747LL, 1647417727LL, 18164449LL, 29676957LL, 800LL, 14821271046LL, 1, 1, 581376LL,
+             "[20% Off] 14YO VIP (Special Weapon Package)", "[20% Off] 14YO VIP (Special Weapon Package)",
+             "Original Price: 1000 Thanks for supporting. Base wars 14 Years Anniversary VIP Package including: Weapons: - The 14th LMG Effect: On Hit, gain a stack. At 14 stacks, deal increased damage and heal yourself per hit Can deal damage to Vehicle",
+             "d4rk886's Studio"},
+            {85780419LL, 1314871527LL, 18164449LL, 29676957LL, 320LL, 129135113516604LL, 1, 1, 581376LL,
+             "[20% Off] 13YO (Unique Weapon)", "[20% Off] 13YO (Unique Weapon)",
+             "Original Price: 400 Thanks for supporting. Base wars 13 Years Anniversary VIP Package including: Weapons: - 13YO Fireworks (Weapon Type: Grenade Launcher) Create multi bomblets that explode shortly after the firework rocket explode. *There ",
+             "d4rk886's Studio"},
+            {22893876LL, 1207366045LL, 18164449LL, 29676957LL, 480LL, 121674978185303LL, 1, 1, 581376LL,
+             "[20% Off] 12YO (Unique Weapons Package)", "[20% Off] 12YO (Unique Weapons Package)",
+             "Original Price: 600 Thanks for supporting. Base wars 12 Years Anniversary VIP Package including: Weapons: - Merc (Revolvers), a Fan Fire Revolver - Blacklight (Sniper Rifle), 3 Burst Sniper Rifle *There are no refund. All sales are final.",
+             "d4rk886's Studio"},
+            {11941690LL, 1092959405LL, 18164449LL, 29676957LL, 880LL, 127083771881309LL, 1, 1, 581376LL,
+             "[20% Off] 11YO (Unique Equipment Package)", "[20% Off] 11YO (Unique Equipment Package)",
+             "Original Price: 1100 Thanks for supporting. Base wars 11 Years Anniversary VIP Package including: Weapons: Resentment Vigilance - Spin Up LMG Resentment - LMG Armor - Tactical Shield Suit Shielded Armor Suit with higher mobility *There are ",
+             "d4rk886's Studio"},
+            {8916112LL,
+             972618068LL, 18164449LL, 29676957LL, 429LL, 4880766323LL, 1, 1, 581376LL, "Easter VIP", "Easter VIP", "You can buy this game pass during Easter. You will still have access to the items after the event end. You can test this Game Pass on Test Server, Test before purchase. Weapon: 'Eggplosive Easter' (Grenade Launcher, Deal DoT damage, Can be ",
+             "d4rk886's Studio"},
+            {7185040LL, 770825729LL, 18164449LL, 29676957LL, 640LL, 138453372372123LL, 1, 1, 581376LL,
+             "[20% Off] 10YO VIP (Unique Weapon Package)", "[20% Off] 10YO VIP (Unique Weapon Package)",
+             "Original Price: 800 Thanks for supporting. Base wars 10 Years Anniversary VIP Package including: Weapons: VTJX-12 - (Auto) Shotgun - Underbarrel Rocket, - Ammo Type Switch (Scatter pellets or HEAP) Ultisaw - Melee, Decent DPS *There are no ",
+             "d4rk886's Studio"},
+            {5164253LL, 386851003LL, 18164449LL, 29676957LL, 400LL, 72468831413085LL, 1, 1, 581376LL,
+             "[20% Off] 9YO VIP (Special Weapon Package)", "[20% Off] 9YO VIP (Special Weapon Package)",
+             "Original Price: 500 Thanks for supporting. Base wars 9 Years Anniversary VIP Package including: 1. Crossbow EX (Fire faster and switch bolts faster than standard one.) Normal Bolt: Able to one shot kill Personnel when headshot. If your targ",
+             "d4rk886's Studio"},
+            {3358203LL, 110712803LL, 18164449LL, 29676957LL, 571LL, 2522503762LL, 1, 1, 581376LL,
+             "[20% Off!] Halloween Game Pass", "[20% Off!] Halloween Game Pass",
+             "Original Price: 714 Package including: - UPG30-Halloween (Found in Utility Slot, Grenade Launcher) - Arbalest Crossbow - Halloween Armor ( It acts like Anti-Explode Suit but it is in Halloween theme. ) - Assassin Armor Wraith ( Assassin Arm",
+             "d4rk886's Studio"},
+            {3190463LL, 101345233LL, 18164449LL, 29676957LL, 400LL, 129480058729322LL, 1, 1, 581376LL,
+             "[20% Off] 8YO-IV", "[20% Off] 8YO-IV",
+             "Original Price: 500 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-IV is a package including: DKSG-13 (Category: Pump Shotguns) DKSMG-24 (Category: SMGs) DKP-13 ",
+             "d4rk886's Studio"},
+            {3190462LL, 101345214LL, 18164449LL, 29676957LL, 400LL, 72182399262862LL, 1, 1, 581376LL,
+             "[20% Off] 8YO-III", "[20% Off] 8YO-III",
+             "Original Price: 500 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-III is a package including: DKSR-51 (Category: AR and Carbines), Has underbarrel grenade launc",
+             "d4rk886's Studio"},
+            {3190460LL, 101345078LL, 18164449LL, 29676957LL, 240LL, 88963331856924LL, 1, 1, 581376LL,
+             "[20% Off] 8YO-II", "[20% Off] 8YO-II",
+             "Original Price: 300 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-II is a package including: M16 MKII (Category: AR and Carbines) Sniper MKII (Category: Sniper ",
+             "d4rk886's Studio"},
+            {3190456LL, 101344986LL, 18164449LL, 29676957LL, 160LL, 117666102136659LL, 1, 1, 581376LL,
+             "[20% Off] 8YO-I", "[20% Off] 8YO-I",
+             "Original Price: 200 Happy 8 Year-Old for Base wars. Thanks for supporting. This will allow me to spend more time on developing this game. 8YO VIP-I is a package including: Shotgun MKII (Category: Shotguns) Pistol MKII (Category: Pistols) MP",
+             "d4rk886's Studio"},
+            {1838547LL, 83728257LL, 18164449LL, 29676957LL, 429LL, 583748979LL, 1, 1, 581376LL, "Christmas Game Pass",
+             "Christmas Game Pass",
+             "You can buy this game pass during 12/12 - 01/23. You will still have access to the Snow Cannon after the event end. You can test this Game Pass on Test Server, Test before purchase. Weapon: Snow Cannon (Toy Weapon, Can be found on Pistols C",
+             "d4rk886's Studio"},
+            {1407195LL, 83482989LL, 18164449LL, 29676957LL, 960LL, 129770424251029LL, 1, 1, 581376LL,
+             "[20% Off] 7YOVIP (BW 7YO Weapon Package)", "[20% Off] 7YOVIP (BW 7YO Weapon Package)",
+             "Original Price: 1200 You can test this VIP on Test Server, Test before purchase. 7YO VIP is a weapon package including: 1. Reaper-X - a Plasma SMG - High Mag. Size - Low spreading when firing full auto. - Decent CQC weapon. *Doesn't drop on",
+             "d4rk886's Studio"},
+            {1215289LL, 83363840LL, 18164449LL, 29676957LL, 1680LL, 96617853389192LL, 1, 1, 581376LL,
+             "[20% Off] Extreme VIP - (BW 6YO Weapons Package)", "[20% Off] Extreme VIP - (BW 6YO Weapons Package)",
+             "Original Price: 2100 This is Base wars 6th Year VIP. You can test this VIP on Test Server, Test before purchase. Thanks for supporting. This will allow me to spend more time on developing this game. Extreme VIP is a package including: Armor",
+             "d4rk886's Studio"},
+            {665260LL, 83030122LL, 18164449LL, 29676957LL, 960LL, 74385696798425LL, 1, 1, 581376LL,
+             "[20% Off] Epic VIP (BW 5YO Weapons Package)", "[20% Off] Epic VIP (BW 5YO Weapons Package)",
+             "Original Price: 1200 You can test this VIP on Test Server, Test before purchase. Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: Unlock special Equipment. Stack with your loadouts. (Doesn",
+             "d4rk886's Studio"},
+            {99878LL, 82687040LL, 18164449LL, 29676957LL, 120LL, 139344177828963LL, 1, 1, 581376LL,
+             "[20% Off] Common VIP (-250 Score Req)", "[20% Off] Common VIP (-250 Score Req)",
+             "Original Price: 150 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: 1. 250 Battle Scores discounts for unlocking weapons, Effect Stack with Special VIP. *If you have the old VIP t-shirts,",
+             "d4rk886's Studio"},
+            {91408LL, 82679341LL, 18164449LL, 29676957LL, 800LL, 82715624947685LL, 1, 1, 581376LL,
+             "[20% Off] Special VIP (Cheaper weapons)", "[20% Off] Special VIP (Cheaper weapons)",
+             "Original Price: 1000 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: 1. 25% Battle Score discounts for unlocking weapons. (Example: BWSR1-Flame will cost 93750 Battle Score instead of 125",
+             "d4rk886's Studio"},
+            {90832LL, 82678883LL, 18164449LL, 29676957LL, 240LL, 109009948754471LL, 1, 1, 581376LL,
+             "[20% Off] Mega VIP (Extra C.Points Gain)", "[20% Off] Mega VIP (Extra C.Points Gain)",
+             "Original Price: 300 Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: +10% Extra Contribution Points gain. (except when It is a Spawn Kill.) *If you have the old VIP t-shirts, you don't hav",
+             "d4rk886's Studio"},
+            {1838952LL, 3613985904LL, 18164449LL, 29676957LL, 0LL, 583749647LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {1838951LL, 3613985901LL, 18164449LL, 29676957LL, 0LL, 583749514LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {1838949LL, 3613985899LL, 18164449LL, 29676957LL, 0LL, 583749415LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {1838948LL, 3613985897LL, 18164449LL, 29676957LL, 0LL, 583749172LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {1838926LL, 3613985885LL, 18164449LL, 29676957LL, 0LL, 583750880LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {1837963LL, 3613985192LL, 18164449LL, 29676957LL, 0LL, 583751407LL, 0, 1, 581376LL,
+             "Christmas Limited Game Pass", "Christmas Limited Game Pass", "", "d4rk886's Studio"},
+            {91709LL, 82679609LL, 18164449LL, 29676957LL, 0LL, 14057939319LL, 0, 1, 581376LL,
+             "Uber VIP (Weapons Package)", "Uber VIP (Weapons Package)",
+             "Original Price: 642 (549) Thanks for supporting. This will allow me to spend more time on developing this game. Main Benefits: Unlock Uber-named equipment in Customize loadouts. 1. ^Uber Armour - 1300 Health, 16 WalkSpeed (Normal WalkSpeed)",
+             "d4rk886's Studio"},
+            {47913LL, 82632953LL,
+             18164449LL, 29676957LL, 0LL, 132030723LL, 0, 1, 581376LL, "Stats Reset Access", "Stats Reset Access", "For the player who really really want to reset stats, You have to buy this game pass to make sure that you are going to reset your stats. This game pass will give unlimited times of access to reset your stats at any time.",
+             "d4rk886's Studio"},
+            {1961432LL, 83804887LL, 70501379LL, 26216381LL, 0LL, 434415411LL, 0, 1, 3483236LL, "Zombie Minimap",
+             "Zombie Minimap",
+             "Gives a minimap that shows approximately where zombies and survivors are. Useful for finding that one last survivor hiding behind a dumpster. Was 200 R$",
+             "Merely Studios"},
+            {1960614LL, 83804382LL, 70501379LL, 26216381LL, 0LL, 434415072LL, 0, 1, 3483236LL, "Beta Tester Gun",
+             "Beta Tester Gun",
+             "Don't buy if you were a beta tester for Trade Hangout, you get this gun for free! Useful for pulverizing zombies. Was 150 R$",
+             "Merely Studios"},
+            {112208LL, 82697869LL, 70501379LL, 26216381LL, 0LL, 198255843LL, 0, 1, 3483236LL, "Purple Balloon",
+             "Purple Balloon",
+             "After many months of development, our helium scientists have released this balloon. It floats 20% higher than Blue balloon.",
+             "Merely Studios"},
+            {40619LL, 82626585LL, 70501379LL, 26216381LL, 0LL, 106029395LL, 0, 1, 3483236LL, "Apartment", "Apartment",
+             "Allows you to rent a private apartment in Trade Hangout. Buying this is like burning a $100 bill just to show that you can. You got class, bro.",
+             "Merely Studios"},
+            {3277LL, 82585420LL, 70501379LL, 26216381LL, 0LL, 92992640LL, 0, 1, 3483236LL, "Blue Balloon",
+             "Blue Balloon", "Gives you a nifty blue balloon.", "Merely Studios"},
+            {7944640LL, 945698555LL, 13822889LL, 2471084LL, 720LL, 4578666910LL, 1, 1, 1320922LL, "Super Blueprints",
+             "Super Blueprints",
+             "Tired of all the effort of building\? Super blueprints will let you fill any blueprint instantly with only one tiny unit of wood.",
+             "Defaultio"},
+            {7944692LL, 945698549LL, 13822889LL, 2471084LL, 220LL, 4578688433LL, 1, 1, 1320922LL, "Super Bridge",
+             "Super Bridge", "Bring the bridge down for free every time\?\? For double the amount of time\?\?\?\? Yup.",
+             "Defaultio"},
+            {7944713LL, 945698553LL, 13822889LL, 2471084LL, 390LL, 4578697376LL, 1, 1, 1320922LL, "Super Hoove",
+             "Super Hoove", "Don't tell anybody but maybe Hoove won't notice you haven't bought a ferry ticket\?\?\?",
+             "Defaultio"},
+            {1952835LL, 83799443LL, 4214419LL, 1080539LL, 50LL, 432088287LL, 1, 1, 655039LL, "Radio", "Radio",
+             "This allows you to play your own music in game with the song id. Only You Can Hear It!", "ROBLOX619"},
+            {1952535LL, 83799269LL, 4214419LL, 1080539LL, 100LL, 431807373LL, 1, 1, 655039LL, "Vip Pass", "Vip Pass",
+             "This is VIP for Building With Friends!", "ROBLOX619"},
+            {1952430LL, 3614033236LL, 4214419LL, 1080539LL, 0LL, 431917660LL, 0, 1, 655039LL, "TEST", "TEST", "",
+             "ROBLOX619"},
+            {29340LL, 82616979LL, 19762318LL, 23227722LL, 100LL, 124463635LL, 1, 1, 4026907LL, "Regular VIP",
+             "Regular VIP",
+             "Gives 25 walkspeed, Gives access to Advanced shop and a shop that does not remove your points when bought item.",
+             "Randy_Moss"},
+            {29322LL, 82616965LL, 19762318LL, 23227722LL, 100LL, 124579684LL, 1, 1, 4026907LL, "Ro-torcycle (ON SALE)",
+             "Ro-torcycle (ON SALE)", "If you buy this gamepass it gives you a ro-torcycle.", "Randy_Moss"},
+            {29314LL, 82616960LL, 19762318LL, 23227722LL, 75LL, 124480810LL, 1, 1, 4026907LL, "Staff Of The Woodlands",
+             "Staff Of The Woodlands",
+             "It gives you the staff of the woodlands in game to sneak past the person who is IT.", "Randy_Moss"},
+            {14892LL, 82604786LL, 19762318LL, 23227722LL, 0LL, 98337741LL, 0, 1, 4026907LL, "Tips", "Tips", "Thanks!",
+             "Randy_Moss"},
+            {175965LL, 82735498LL, 203159941LL, 93250182LL, 10LL, 204166840LL, 1, 1, 56892348LL, "Chat Voice",
+             "Chat Voice", "Get access to chat voice! NOTE: WAIT FOR A NEW SERVER FOR THIS TO WORK!", "Vasok"},
+            {175864LL, 82735436LL, 203159941LL, 93250182LL, 5LL, 204172588LL, 1, 1, 56892348LL, "Tips", "Tips",
+             "Thanks :D", "Vasok"},
+            {166109LL, 82729675LL, 203159941LL, 93250182LL, 0LL, 203614709LL, 0, 1, 56892348LL, "Mini VIP", "Mini VIP",
+             "For those who can't afford the other vips", "Vasok"},
+            {163967LL, 82728410LL, 203159941LL, 93250182LL, 0LL, 203367764LL, 0, 1, 56892348LL, "Epic VIP", "Epic VIP",
+             ".", "Vasok"},
+            {163940LL, 82728394LL, 203159941LL, 93250182LL, 0LL, 203367575LL, 0, 1, 56892348LL, "Mega VIP", "Mega VIP",
+             ".", "Vasok"},
+            {163130LL, 82727906LL, 203159941LL, 93250182LL, 0LL, 203367118LL, 0, 1, 56892348LL, "VIP", "VIP", ".",
+             "Vasok"},
 };
 
 static int compat_ensure_gamepass_schema(compat_state *st) {
@@ -4976,16 +5314,17 @@ static int compat_ensure_gamepass_schema(compat_state *st) {
 			snprintf(icon, sizeof(icon), "/thumbs/passes/%" PRId64 ".png", g->id);
 		else
 			icon[0] = '\0';
-		const char *p[13] = {id_s,        prod_s,        place_s, uni_s, g->name, g->display, g->desc,
-		                     price_s,     icon,          asset_s, sale_s, g->seller, seller_s};
+		const char *p[13] = {id_s,    prod_s, place_s, uni_s,  g->name,   g->display, g->desc,
+		                     price_s, icon,   asset_s, sale_s, g->seller, seller_s};
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
-		if (compat_pg_exec(st->pg,
-		                   "INSERT INTO roblox_gamepasses (pass_id, product_id, place_id, universe_id, name, display_name, "
-		                   "description, price_robux, icon_url, icon_asset_id, is_for_sale, seller_name, seller_id) "
-		                   "VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6, $7, $8::bigint, $9, "
-		                   "$10::bigint, $11::boolean, $12, $13::bigint) ON CONFLICT (pass_id) DO NOTHING",
-		                   13, p, &res) != 0)
+		if (compat_pg_exec(
+		        st->pg,
+		        "INSERT INTO roblox_gamepasses (pass_id, product_id, place_id, universe_id, name, display_name, "
+		        "description, price_robux, icon_url, icon_asset_id, is_for_sale, seller_name, seller_id) "
+		        "VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6, $7, $8::bigint, $9, "
+		        "$10::bigint, $11::boolean, $12, $13::bigint) ON CONFLICT (pass_id) DO NOTHING",
+		        13, p, &res) != 0)
 			ok = 0;
 		compat_pg_result_free(&res);
 	}
@@ -5032,10 +5371,10 @@ static int handle_game_passes(compat_state *st, const hw_app_http_req *req, int6
 				    buf_json_str_empty(&b, r->cols[2]) != 0 || buf_puts(&b, ",\"displayName\":") != 0 ||
 				    buf_json_str_empty(&b, r->cols[3]) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
 				    buf_json_str_empty(&b, r->cols[4]) != 0 ||
-				    buf_printf(&b, ",\"productId\":%s,\"price\":%s,\"isForSale\":%s,\"isOwned\":%s,\"iconImageAssetId\":%s,",
-				               r->cols[1] ? r->cols[1] : "0", for_sale && r->cols[5] ? r->cols[5] : "null",
-				               for_sale ? "true" : "false", owned ? "true" : "false",
-				               r->cols[11] ? r->cols[11] : "0") != 0 ||
+				    buf_printf(
+				        &b, ",\"productId\":%s,\"price\":%s,\"isForSale\":%s,\"isOwned\":%s,\"iconImageAssetId\":%s,",
+				        r->cols[1] ? r->cols[1] : "0", for_sale && r->cols[5] ? r->cols[5] : "null",
+				        for_sale ? "true" : "false", owned ? "true" : "false", r->cols[11] ? r->cols[11] : "0") != 0 ||
 				    buf_puts(&b, "\"iconUrl\":") != 0 || buf_json_str_empty(&b, abs_icon) != 0 ||
 				    buf_puts(&b, ",\"sellerName\":") != 0 || buf_json_str_empty(&b, r->cols[8]) != 0 ||
 				    buf_printf(&b, ",\"sellerId\":%s}", r->cols[9] ? r->cols[9] : "0") != 0) {
@@ -5064,9 +5403,10 @@ static int handle_gamepass_is_owned(compat_state *st, int64_t uid, int64_t pass_
 		const char *params[2] = {u_s, p_s};
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
-		if (compat_pg_exec(st->pg,
-		                   "SELECT 1 FROM roblox_gamepass_ownership WHERE account_id = $1::bigint AND pass_id = $2::bigint",
-		                   2, params, &res) == 0 &&
+		if (compat_pg_exec(
+		        st->pg,
+		        "SELECT 1 FROM roblox_gamepass_ownership WHERE account_id = $1::bigint AND pass_id = $2::bigint", 2,
+		        params, &res) == 0 &&
 		    res.row_count > 0)
 			owned = 1;
 		compat_pg_result_free(&res);
@@ -5106,10 +5446,11 @@ static int handle_gamepass_purchase(compat_state *st, const hw_app_http_req *req
 	const char *lp[1] = {pid_s};
 	hw_app_pg_result pr;
 	memset(&pr, 0, sizeof(pr));
-	if (compat_pg_exec_conn(st->pg, conn,
-	                        "SELECT pass_id::text, price_robux::text, is_for_sale::text FROM roblox_gamepasses "
-	                        "WHERE pass_id = $1::bigint OR product_id = $1::bigint ORDER BY (pass_id = $1::bigint) DESC LIMIT 1",
-	                        1, lp, &pr) != 0 ||
+	if (compat_pg_exec_conn(
+	        st->pg, conn,
+	        "SELECT pass_id::text, price_robux::text, is_for_sale::text FROM roblox_gamepasses "
+	        "WHERE pass_id = $1::bigint OR product_id = $1::bigint ORDER BY (pass_id = $1::bigint) DESC LIMIT 1",
+	        1, lp, &pr) != 0 ||
 	    pr.row_count == 0) {
 		compat_pg_result_free(&pr);
 		compat_tx_rollback(st->pg, conn);
@@ -5128,10 +5469,11 @@ static int handle_gamepass_purchase(compat_state *st, const hw_app_http_req *req
 	const char *op[2] = {aid_s, real_id_s};
 	hw_app_pg_result ir;
 	memset(&ir, 0, sizeof(ir));
-	if (compat_pg_exec_conn(st->pg, conn,
-	                        "INSERT INTO roblox_gamepass_ownership (account_id, pass_id) VALUES ($1::bigint, $2::bigint) "
-	                        "ON CONFLICT DO NOTHING RETURNING pass_id::text",
-	                        2, op, &ir) != 0) {
+	if (compat_pg_exec_conn(
+	        st->pg, conn,
+	        "INSERT INTO roblox_gamepass_ownership (account_id, pass_id) VALUES ($1::bigint, $2::bigint) "
+	        "ON CONFLICT DO NOTHING RETURNING pass_id::text",
+	        2, op, &ir) != 0) {
 		compat_pg_result_free(&ir);
 		compat_tx_rollback(st->pg, conn);
 		return resp_send_roblox_error(resp, 500, 0, "Failed to record purchase.", 0, 0, NULL, is_head);
@@ -5161,15 +5503,16 @@ static int handle_gamepass_purchase(compat_state *st, const hw_app_http_req *req
 			compat_pg_result_free(&dr);
 			compat_tx_rollback(st->pg, conn);
 			if (failed)
-				return resp_send_roblox_error(resp, 402, 0, "You do not have enough Robux to purchase this.", 0, 0, NULL,
-				                              is_head);
+				return resp_send_roblox_error(resp, 402, 0, "You do not have enough Robux to purchase this.", 0, 0,
+				                              NULL, is_head);
 			return resp_send_roblox_error(resp, 500, 0, "Failed to debit Robux.", 0, 0, NULL, is_head);
 		}
 		if (dr.rows[0].cols[0]) snprintf(bal_s, sizeof(bal_s), "%s", dr.rows[0].cols[0]);
 		compat_pg_result_free(&dr);
 	} else {
 		const char *bp[1] = {aid_s};
-		if (compat_pg_exec_conn(st->pg, conn, "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint",
+		if (compat_pg_exec_conn(st->pg, conn,
+		                        "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint",
 		                        1, bp, &dr) == 0 &&
 		    dr.row_count > 0 && dr.rows[0].cols[0])
 			snprintf(bal_s, sizeof(bal_s), "%s", dr.rows[0].cols[0]);
@@ -5185,7 +5528,6 @@ static int handle_gamepass_purchase(compat_state *st, const hw_app_http_req *req
 	snprintf(out, sizeof(out), "{\"purchased\":true,\"passId\":%s,\"newBalance\":%s}", real_id_s, bal_s);
 	return resp_send_static_json(resp, 200, out, is_head);
 }
-
 
 static size_t compat_discord_curl_write_cb(const char *ptr, size_t size, size_t nmemb, void *ud) {
 	hw_buf *b = (hw_buf *)ud;
@@ -5203,7 +5545,8 @@ static int compat_load_sym(void *dl, const char *name, void *out) {
 	return 0;
 }
 
-// Returns: 1 = member (HTTP 200), 0 = not in guild (HTTP 404), -1 = check unavailable/error, 2 = no bot token configured.
+// Returns: 1 = member (HTTP 200), 0 = not in guild (HTTP 404), -1 = check unavailable/error, 2 = no bot token
+// configured.
 static int compat_check_discord_guild_member(const char *discord_user_id) {
 	const char *token = getenv("COMMUNITY_DISCORD_BOT_TOKEN");
 	if (!token || !token[0]) token = getenv("DISCORD_BOT_TOKEN");
@@ -5374,14 +5717,14 @@ static int vip_build_server_json(compat_state *st, const hw_app_pg_row *r, hw_bu
 	if (rc == 0) rc = buf_printf(b, ",\"active\":%s,\"permissions\":", active ? "true" : "false");
 	if (rc == 0) rc = vip_append_permissions_json(st, vip_id, friends_allowed, b);
 	if (rc == 0) {
-		rc = buf_printf(b, ",\"subscription\":{\"active\":%s,\"expired\":false,\"expirationDate\":",
-		                sub_active ? "true" : "false");
+		rc = buf_printf(
+		    b, ",\"subscription\":{\"active\":%s,\"expired\":false,\"expirationDate\":", sub_active ? "true" : "false");
 	}
 	if (rc == 0) rc = buf_json_str_empty(b, exp_iso);
 	if (rc == 0) {
-		rc = buf_printf(b, ",\"price\":%" PRId64
-		                   ",\"canRenew\":true,\"hasInsufficientFunds\":false,"
-		                   "\"hasRecurringProfile\":true,\"hasPriceChanged\":false}}",
+		rc = buf_printf(b,
+		                ",\"price\":%" PRId64 ",\"canRenew\":true,\"hasInsufficientFunds\":false,"
+		                "\"hasRecurringProfile\":true,\"hasPriceChanged\":false}}",
 		                sub_price);
 	}
 	return rc;
@@ -5454,9 +5797,9 @@ static int handle_vip_server_create(compat_state *st, int64_t universe_id, const
 		const char *cp[2] = {oid_s, idem};
 		hw_app_pg_result chk;
 		memset(&chk, 0, sizeof(chk));
-		if (compat_pg_exec(st->pg,
-		                   "SELECT id::text FROM roblox_vip_servers WHERE owner_id = $1::bigint AND idempotency_key = $2",
-		                   2, cp, &chk) == 0 &&
+		if (compat_pg_exec(
+		        st->pg, "SELECT id::text FROM roblox_vip_servers WHERE owner_id = $1::bigint AND idempotency_key = $2",
+		        2, cp, &chk) == 0 &&
 		    chk.row_count > 0 && chk.rows[0].cols[0]) {
 			int64_t existing_id = strtoll(chk.rows[0].cols[0], NULL, 10);
 			compat_pg_result_free(&chk);
@@ -5481,13 +5824,12 @@ static int handle_vip_server_create(compat_state *st, int64_t universe_id, const
 	const char *ins_p[7] = {univ_s, place_s, owner_s, name, join_code, price_s, idem[0] ? idem : NULL};
 	hw_app_pg_result ins;
 	memset(&ins, 0, sizeof(ins));
-	int irc = compat_pg_exec(
-	    st->pg,
-	    "INSERT INTO roblox_vip_servers "
-	    "(universe_id, place_id, owner_id, name, join_code, subscription_price, idempotency_key) "
-	    "VALUES ($1::bigint, $2::bigint, $3::bigint, $4, $5, $6::bigint, NULLIF($7, '')) "
-	    "RETURNING id::text",
-	    7, ins_p, &ins);
+	int irc = compat_pg_exec(st->pg,
+	                         "INSERT INTO roblox_vip_servers "
+	                         "(universe_id, place_id, owner_id, name, join_code, subscription_price, idempotency_key) "
+	                         "VALUES ($1::bigint, $2::bigint, $3::bigint, $4, $5, $6::bigint, NULLIF($7, '')) "
+	                         "RETURNING id::text",
+	                         7, ins_p, &ins);
 	if (irc != 0 || ins.row_count == 0 || !ins.rows[0].cols[0]) {
 		compat_pg_result_free(&ins);
 		return resp_send_roblox_error(resp, 500, 0, "Failed to create private server.", 0, 0, NULL, is_head);
@@ -5564,8 +5906,8 @@ static int handle_vip_server_patch(compat_state *st, int64_t vip_id, const hw_ap
 		const char *p[2] = {name, id_s};
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
-		(void)compat_pg_exec(st->pg, "UPDATE roblox_vip_servers SET name = $1, updated_at = NOW() WHERE id = $2::bigint",
-		                     2, p, &res);
+		(void)compat_pg_exec(
+		    st->pg, "UPDATE roblox_vip_servers SET name = $1, updated_at = NOW() WHERE id = $2::bigint", 2, p, &res);
 		compat_pg_result_free(&res);
 	}
 	if (has_active) {
@@ -5583,9 +5925,9 @@ static int handle_vip_server_patch(compat_state *st, int64_t vip_id, const hw_ap
 		const char *p[2] = {code, id_s};
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
-		(void)compat_pg_exec(
-		    st->pg, "UPDATE roblox_vip_servers SET join_code = $1, updated_at = NOW() WHERE id = $2::bigint", 2, p,
-		    &res);
+		(void)compat_pg_exec(st->pg,
+		                     "UPDATE roblox_vip_servers SET join_code = $1, updated_at = NOW() WHERE id = $2::bigint",
+		                     2, p, &res);
 		compat_pg_result_free(&res);
 	}
 	return vip_fetch_and_send(st, vip_id, 200, resp, is_head);
@@ -5639,9 +5981,8 @@ static int handle_vip_server_permissions(compat_state *st, int64_t vip_id, const
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
 		(void)compat_pg_exec(
-		    st->pg,
-		    "DELETE FROM roblox_vip_server_members WHERE vip_server_id = $1::bigint AND user_id = $2::bigint", 2, p,
-		    &res);
+		    st->pg, "DELETE FROM roblox_vip_server_members WHERE vip_server_id = $1::bigint AND user_id = $2::bigint",
+		    2, p, &res);
 		compat_pg_result_free(&res);
 	}
 
@@ -5705,12 +6046,11 @@ static int handle_vip_server_subscription(compat_state *st, int64_t vip_id, cons
 	const char *qp[1] = {id_s};
 	hw_app_pg_result sres;
 	memset(&sres, 0, sizeof(sres));
-	int qrc = compat_pg_exec(
-	    st->pg,
-	    "SELECT subscription_active::text, subscription_price::text, "
-	    "to_char(expiration_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
-	    "FROM roblox_vip_servers WHERE id = $1::bigint",
-	    1, qp, &sres);
+	int qrc = compat_pg_exec(st->pg,
+	                         "SELECT subscription_active::text, subscription_price::text, "
+	                         "to_char(expiration_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+	                         "FROM roblox_vip_servers WHERE id = $1::bigint",
+	                         1, qp, &sres);
 	if (qrc != 0 || sres.row_count == 0) {
 		compat_pg_result_free(&sres);
 		return resp_send_roblox_error(resp, 404, 1, "Private server not found.", 0, 0, NULL, is_head);
@@ -5726,8 +6066,7 @@ static int handle_vip_server_subscription(compat_state *st, int64_t vip_id, cons
 	if (rc == 0) rc = buf_json_str_empty(&b, exp_iso);
 	if (rc == 0) {
 		rc = buf_printf(&b,
-		                ",\"price\":%" PRId64
-		                ",\"canRenew\":true,\"hasInsufficientFunds\":false,"
+		                ",\"price\":%" PRId64 ",\"canRenew\":true,\"hasInsufficientFunds\":false,"
 		                "\"hasRecurringProfile\":true,\"hasPriceChanged\":false}",
 		                price_now);
 	}
@@ -5847,17 +6186,17 @@ static int giveaway_append_row_json(hw_buf *b, const hw_app_pg_row *r) {
 	}
 	if (rc == 0) rc = buf_puts(b, ",\"endsAt\":");
 	if (rc == 0) rc = ends_iso[0] ? buf_json_str_empty(b, ends_iso) : buf_puts(b, "null");
-	if (rc == 0) rc = buf_printf(b, ",\"entryCount\":%" PRId64 ",\"entered\":%s}", entry_count, entered ? "true" : "false");
+	if (rc == 0)
+		rc = buf_printf(b, ",\"entryCount\":%" PRId64 ",\"entered\":%s}", entry_count, entered ? "true" : "false");
 	return rc;
 }
 
 static int handle_giveaways_list(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	if (compat_ensure_giveaway_schema(st) != 0) {
-		return resp_send_static_json(
-		    resp, 200,
-		    "{\"ok\":true,\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID
-		    "\",\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\",\"giveaways\":[]}",
-		    is_head);
+		return resp_send_static_json(resp, 200,
+		                             "{\"ok\":true,\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID
+		                             "\",\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\",\"giveaways\":[]}",
+		                             is_head);
 	}
 	hw_roblox_account_session sess;
 	int authed = compat_lookup_session(st, req, &sess);
@@ -6008,8 +6347,8 @@ static int handle_giveaways_enter(compat_state *st, int64_t giveaway_id, const h
 	hw_roblox_account_session sess;
 	if (!compat_lookup_session(st, req, &sess)) {
 		return resp_send_static_json(
-		    resp, 401,
-		    "{\"ok\":false,\"code\":\"AUTH_REQUIRED\",\"message\":\"Sign in to enter this giveaway.\"}", is_head);
+		    resp, 401, "{\"ok\":false,\"code\":\"AUTH_REQUIRED\",\"message\":\"Sign in to enter this giveaway.\"}",
+		    is_head);
 	}
 	if (sess.is_guest) {
 		return resp_send_static_json(
@@ -6024,12 +6363,11 @@ static int handle_giveaways_enter(compat_state *st, int64_t giveaway_id, const h
 	const char *gp[1] = {gid_s};
 	hw_app_pg_result gres;
 	memset(&gres, 0, sizeof(gres));
-	if (compat_pg_exec(
-	        st->pg,
-	        "SELECT status, require_discord_guild::text, "
-	        "(ends_at IS NOT NULL AND ends_at <= NOW())::text "
-	        "FROM roblox_giveaways WHERE id = $1::bigint",
-	        1, gp, &gres) != 0 ||
+	if (compat_pg_exec(st->pg,
+	                   "SELECT status, require_discord_guild::text, "
+	                   "(ends_at IS NOT NULL AND ends_at <= NOW())::text "
+	                   "FROM roblox_giveaways WHERE id = $1::bigint",
+	                   1, gp, &gres) != 0 ||
 	    gres.row_count == 0) {
 		compat_pg_result_free(&gres);
 		return resp_send_roblox_error(resp, 404, 1, "Giveaway not found.", 0, 0, NULL, is_head);
@@ -6052,20 +6390,20 @@ static int handle_giveaways_enter(compat_state *st, int64_t giveaway_id, const h
 	if (req_discord) {
 		hw_app_pg_result cres;
 		memset(&cres, 0, sizeof(cres));
-		int has_col = (compat_pg_exec(st->pg,
-		                              "SELECT 1 FROM information_schema.columns "
-		                              "WHERE table_name = 'roblox_accounts' AND column_name = 'discord_user_id' LIMIT 1",
-		                              0, NULL, &cres) == 0 &&
-		               cres.row_count > 0);
+		int has_col =
+		    (compat_pg_exec(st->pg,
+		                    "SELECT 1 FROM information_schema.columns "
+		                    "WHERE table_name = 'roblox_accounts' AND column_name = 'discord_user_id' LIMIT 1",
+		                    0, NULL, &cres) == 0 &&
+		     cres.row_count > 0);
 		compat_pg_result_free(&cres);
 		if (!has_col) {
-			return resp_send_static_json(
-			    resp, 403,
-			    "{\"ok\":false,\"code\":\"DISCORD_NOT_LINKED\","
-			    "\"message\":\"Link your Discord account to enter this giveaway.\","
-			    "\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID "\","
-			    "\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\"}",
-			    is_head);
+			return resp_send_static_json(resp, 403,
+			                             "{\"ok\":false,\"code\":\"DISCORD_NOT_LINKED\","
+			                             "\"message\":\"Link your Discord account to enter this giveaway.\","
+			                             "\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID "\","
+			                             "\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\"}",
+			                             is_head);
 		}
 		const char *up[1] = {uid_s};
 		hw_app_pg_result dres;
@@ -6108,12 +6446,11 @@ static int handle_giveaways_enter(compat_state *st, int64_t giveaway_id, const h
 	hw_app_pg_result ires;
 	memset(&ires, 0, sizeof(ires));
 	int inserted = 0;
-	if (compat_pg_exec(
-	        st->pg,
-	        "INSERT INTO roblox_giveaway_entries (giveaway_id, account_id, username, discord_user_id) "
-	        "VALUES ($1::bigint, $2::bigint, $3, $4) "
-	        "ON CONFLICT (giveaway_id, account_id) DO NOTHING RETURNING account_id::text",
-	        4, ip, &ires) == 0) {
+	if (compat_pg_exec(st->pg,
+	                   "INSERT INTO roblox_giveaway_entries (giveaway_id, account_id, username, discord_user_id) "
+	                   "VALUES ($1::bigint, $2::bigint, $3, $4) "
+	                   "ON CONFLICT (giveaway_id, account_id) DO NOTHING RETURNING account_id::text",
+	                   4, ip, &ires) == 0) {
 		inserted = (ires.row_count > 0);
 	}
 	compat_pg_result_free(&ires);
@@ -6193,17 +6530,16 @@ static int handle_giveaways_draw(compat_state *st, int64_t giveaway_id, const hw
 	if (already_drawn) {
 		compat_tx_rollback(st->pg, conn);
 		return resp_send_static_json(
-		    resp, 409, "{\"ok\":false,\"code\":\"ALREADY_DRAWN\",\"message\":\"This giveaway has already been drawn.\"}",
-		    is_head);
+		    resp, 409,
+		    "{\"ok\":false,\"code\":\"ALREADY_DRAWN\",\"message\":\"This giveaway has already been drawn.\"}", is_head);
 	}
 
 	hw_app_pg_result wres;
 	memset(&wres, 0, sizeof(wres));
-	if (compat_pg_exec_conn(
-	        st->pg, conn,
-	        "SELECT account_id::text, username, discord_user_id FROM roblox_giveaway_entries "
-	        "WHERE giveaway_id = $1::bigint ORDER BY random() LIMIT 1",
-	        1, gp, &wres) != 0 ||
+	if (compat_pg_exec_conn(st->pg, conn,
+	                        "SELECT account_id::text, username, discord_user_id FROM roblox_giveaway_entries "
+	                        "WHERE giveaway_id = $1::bigint ORDER BY random() LIMIT 1",
+	                        1, gp, &wres) != 0 ||
 	    wres.row_count == 0) {
 		compat_pg_result_free(&wres);
 		compat_tx_rollback(st->pg, conn);
@@ -6222,11 +6558,10 @@ static int handle_giveaways_draw(compat_state *st, int64_t giveaway_id, const hw
 	const char *up[3] = {wid_s, win_user, gid_s};
 	hw_app_pg_result ures;
 	memset(&ures, 0, sizeof(ures));
-	if (compat_pg_exec_conn(
-	        st->pg, conn,
-	        "UPDATE roblox_giveaways SET status = 'drawn', winner_account_id = $1::bigint, "
-	        "winner_username = $2, drawn_at = NOW() WHERE id = $3::bigint",
-	        3, up, &ures) != 0) {
+	if (compat_pg_exec_conn(st->pg, conn,
+	                        "UPDATE roblox_giveaways SET status = 'drawn', winner_account_id = $1::bigint, "
+	                        "winner_username = $2, drawn_at = NOW() WHERE id = $3::bigint",
+	                        3, up, &ures) != 0) {
 		compat_pg_result_free(&ures);
 		compat_tx_rollback(st->pg, conn);
 		return resp_send_roblox_error(resp, 500, 0, "Failed to save winner.", 0, 0, NULL, is_head);
@@ -6285,8 +6620,9 @@ static int handle_giveaways_draw(compat_state *st, int64_t giveaway_id, const hw
 
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = buf_printf(&b, "{\"ok\":true,\"giveawayId\":%" PRId64 ",\"status\":\"drawn\",\"winner\":{\"accountId\":%" PRId64
-	                        ",\"username\":",
+	int rc = buf_printf(&b,
+	                    "{\"ok\":true,\"giveawayId\":%" PRId64
+	                    ",\"status\":\"drawn\",\"winner\":{\"accountId\":%" PRId64 ",\"username\":",
 	                    giveaway_id, win_id);
 	if (rc == 0) rc = buf_json_str_empty(&b, win_user);
 	if (rc == 0) rc = buf_puts(&b, ",\"discordUserId\":");
@@ -6302,17 +6638,16 @@ static int handle_giveaways_draw(compat_state *st, int64_t giveaway_id, const hw
 }
 
 static int handle_rewards_signup_bonus(hw_app_http_resp *resp, int is_head) {
-	static const char JSON[] =
-	    "{\"ok\":true,\"signupBonusTix\":100,\"dailyGrantTix\":10,"
-	    "\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID "\","
-	    "\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\","
-	    "\"tiers\":["
-	    "{\"day\":1,\"minTix\":10,\"maxTix\":25,\"label\":\"Day 1 Starter\"},"
-	    "{\"day\":3,\"minTix\":25,\"maxTix\":75,\"label\":\"Day 3 Streak\"},"
-	    "{\"day\":7,\"minTix\":75,\"maxTix\":200,\"label\":\"Day 7 Bonus\"},"
-	    "{\"day\":14,\"minTix\":150,\"maxTix\":400,\"label\":\"Day 14 Veteran\"},"
-	    "{\"day\":30,\"minTix\":350,\"maxTix\":1000,\"label\":\"Day 30 Jackpot\"}"
-	    "]}";
+	static const char JSON[] = "{\"ok\":true,\"signupBonusTix\":100,\"dailyGrantTix\":10,"
+	                           "\"discordGuildId\":\"" FRACITAL_DISCORD_GUILD_ID "\","
+	                           "\"discordGuildName\":\"" FRACITAL_DISCORD_GUILD_NAME "\","
+	                           "\"tiers\":["
+	                           "{\"day\":1,\"minTix\":10,\"maxTix\":25,\"label\":\"Day 1 Starter\"},"
+	                           "{\"day\":3,\"minTix\":25,\"maxTix\":75,\"label\":\"Day 3 Streak\"},"
+	                           "{\"day\":7,\"minTix\":75,\"maxTix\":200,\"label\":\"Day 7 Bonus\"},"
+	                           "{\"day\":14,\"minTix\":150,\"maxTix\":400,\"label\":\"Day 14 Veteran\"},"
+	                           "{\"day\":30,\"minTix\":350,\"maxTix\":1000,\"label\":\"Day 30 Jackpot\"}"
+	                           "]}";
 	return resp_send_static_json(resp, 200, JSON, is_head);
 }
 

@@ -19,18 +19,18 @@
 extern "C" {
 #endif
 
-#define HW_EXT_ID_LEN              32
-#define HW_EXT_MAX_NAME            128
-#define HW_EXT_MAX_VERSION         64
-#define HW_EXT_MAX_PATH            512
-#define HW_EXT_MAX_SCRIPTS         16
-#define HW_EXT_MAX_RULE_FILES      16
-#define HW_EXT_MAX_PERMS           64
-#define HW_EXT_MAX_PERM_LEN        128
-#define HW_EXT_MAX_RULE_DOMAINS    16
-#define HW_EXT_MAX_DOMAIN_LEN      128
-#define HW_EXT_MAX_FILTER_LEN      256
-#define HW_EXT_MAX_REDIRECT_LEN    512
+#define HW_EXT_ID_LEN                      32
+#define HW_EXT_MAX_NAME                    128
+#define HW_EXT_MAX_VERSION                 64
+#define HW_EXT_MAX_PATH                    512
+#define HW_EXT_MAX_SCRIPTS                 16
+#define HW_EXT_MAX_RULE_FILES              16
+#define HW_EXT_MAX_PERMS                   64
+#define HW_EXT_MAX_PERM_LEN                128
+#define HW_EXT_MAX_RULE_DOMAINS            16
+#define HW_EXT_MAX_DOMAIN_LEN              128
+#define HW_EXT_MAX_FILTER_LEN              256
+#define HW_EXT_MAX_REDIRECT_LEN            512
 #define HW_EXT_MAX_STORAGE_KEY             128
 #define HW_EXT_MAX_ALARM_NAME              128
 #define HW_EXT_MAX_EXTENSIONS              64
@@ -43,30 +43,30 @@ enum hw_ext_manifest_version {
 
 // Bitmask matching Chrome declarativeNetRequest.ResourceType values.
 enum hw_ext_resource_type {
-	HW_EXT_RES_MAIN_FRAME     = 1u << 0,
-	HW_EXT_RES_SUB_FRAME      = 1u << 1,
-	HW_EXT_RES_STYLESHEET     = 1u << 2,
-	HW_EXT_RES_SCRIPT         = 1u << 3,
-	HW_EXT_RES_IMAGE          = 1u << 4,
-	HW_EXT_RES_FONT           = 1u << 5,
-	HW_EXT_RES_OBJECT         = 1u << 6,
+	HW_EXT_RES_MAIN_FRAME = 1u << 0,
+	HW_EXT_RES_SUB_FRAME = 1u << 1,
+	HW_EXT_RES_STYLESHEET = 1u << 2,
+	HW_EXT_RES_SCRIPT = 1u << 3,
+	HW_EXT_RES_IMAGE = 1u << 4,
+	HW_EXT_RES_FONT = 1u << 5,
+	HW_EXT_RES_OBJECT = 1u << 6,
 	HW_EXT_RES_XMLHTTPREQUEST = 1u << 7,
-	HW_EXT_RES_PING           = 1u << 8,
-	HW_EXT_RES_CSP_REPORT     = 1u << 9,
-	HW_EXT_RES_MEDIA          = 1u << 10,
-	HW_EXT_RES_WEBSOCKET      = 1u << 11,
-	HW_EXT_RES_OTHER          = 1u << 12
+	HW_EXT_RES_PING = 1u << 8,
+	HW_EXT_RES_CSP_REPORT = 1u << 9,
+	HW_EXT_RES_MEDIA = 1u << 10,
+	HW_EXT_RES_WEBSOCKET = 1u << 11,
+	HW_EXT_RES_OTHER = 1u << 12
 };
 #define HW_EXT_RES_ALL 0xFFFFFFFFu
 
 enum hw_ext_request_method {
-	HW_EXT_METHOD_GET     = 1u << 0,
-	HW_EXT_METHOD_POST    = 1u << 1,
-	HW_EXT_METHOD_PUT     = 1u << 2,
-	HW_EXT_METHOD_DELETE  = 1u << 3,
-	HW_EXT_METHOD_HEAD    = 1u << 4,
+	HW_EXT_METHOD_GET = 1u << 0,
+	HW_EXT_METHOD_POST = 1u << 1,
+	HW_EXT_METHOD_PUT = 1u << 2,
+	HW_EXT_METHOD_DELETE = 1u << 3,
+	HW_EXT_METHOD_HEAD = 1u << 4,
 	HW_EXT_METHOD_OPTIONS = 1u << 5,
-	HW_EXT_METHOD_PATCH   = 1u << 6
+	HW_EXT_METHOD_PATCH = 1u << 6
 };
 
 enum hw_ext_dnr_action_type {
@@ -169,16 +169,14 @@ typedef void (*hw_ext_alarm_cb)(const char *ext_id, const hw_ext_alarm *alarm, v
 
 // Invoked after a storage key changes (old_value_json is NULL on insert, new_value_json is NULL on remove/clear).
 // Runs without holding the registry lock so callbacks may safely query the registry.
-typedef void (*hw_ext_storage_on_changed_cb)(const char *ext_id, enum hw_ext_storage_area area,
-                                              const char *key, const char *old_value_json,
-                                              const char *new_value_json, void *ud);
+typedef void (*hw_ext_storage_on_changed_cb)(const char *ext_id, enum hw_ext_storage_area area, const char *key,
+                                             const char *old_value_json, const char *new_value_json, void *ud);
 
 // Optional synchronous webRequest hook for C11 observers or JS engine bridges.
 // Returning HW_EXT_DNR_BLOCK or HW_EXT_DNR_REDIRECT overrides the DNR verdict.
 typedef enum hw_ext_dnr_action_type (*hw_ext_webrequest_hook)(const char *ext_id, const char *url,
-                                                              uint32_t resource_type,
-                                                              char *redirect_out, size_t redirect_cap,
-                                                              void *ud);
+                                                              uint32_t resource_type, char *redirect_out,
+                                                              size_t redirect_cap, void *ud);
 
 // Optional pluggable JS backend vtable so libhw_v8.so (plugins/hw-v8) can execute MV3
 // service workers or MV2 background scripts against this runtime's storage/DNR/alarm state.
@@ -186,13 +184,13 @@ typedef struct hw_ext_registry hw_ext_registry;
 
 typedef struct hw_ext_js_backend {
 	const char *name;
-	void *(*init_ext)(hw_ext_registry *reg, const hw_ext_manifest *manifest, void *backend_ud,
-	                  char *err, size_t err_cap);
+	void *(*init_ext)(hw_ext_registry *reg, const hw_ext_manifest *manifest, void *backend_ud, char *err,
+	                  size_t err_cap);
 	void (*destroy_ext)(void *ext_js_ctx, void *backend_ud);
 	int (*on_alarm)(void *ext_js_ctx, const hw_ext_alarm *alarm, void *backend_ud);
 	int (*on_before_request)(void *ext_js_ctx, const char *url, uint32_t resource_type,
-	                         enum hw_ext_dnr_action_type *action_out,
-	                         char *redirect_out, size_t redirect_cap, void *backend_ud);
+	                         enum hw_ext_dnr_action_type *action_out, char *redirect_out, size_t redirect_cap,
+	                         void *backend_ud);
 	void *backend_ud;
 } hw_ext_js_backend;
 
@@ -238,8 +236,8 @@ typedef struct hw_ext_storage_seed {
 // Same as hw_ext_install_dir, but seeds chrome.storage entries before JS startup scripts run
 // so extensions that read managed or local policy during cold start see the seeded values.
 int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const char *override_id,
-                              const hw_ext_storage_seed *seeds, size_t seed_count,
-                              char id_out[HW_EXT_ID_LEN + 1], char *err, size_t err_cap);
+                              const hw_ext_storage_seed *seeds, size_t seed_count, char id_out[HW_EXT_ID_LEN + 1],
+                              char *err, size_t err_cap);
 
 // Uninstall an extension by ID. Returns 0 on success, -1 if not found.
 int hw_ext_uninstall(hw_ext_registry *reg, const char *ext_id);
@@ -260,17 +258,17 @@ void hw_ext_free_page_scripts(hw_ext_page_script *scripts, size_t count);
 
 // Safe packaged-file read relative to extension root (rejects '..' traversal and absolute paths).
 // Caller frees *data_out with free(). Returns 0 on success, -1 on error.
-int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const char *rel_path,
-                         uint8_t **data_out, size_t *len_out);
+int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const char *rel_path, uint8_t **data_out,
+                         size_t *len_out);
 
 // ---- DNR rule management & URL matching -------------------------------------------------------
 
-int hw_ext_dnr_add_dynamic_rule(hw_ext_registry *reg, const char *ext_id,
-                                const hw_ext_dnr_rule *rule, char *err, size_t err_cap);
+int hw_ext_dnr_add_dynamic_rule(hw_ext_registry *reg, const char *ext_id, const hw_ext_dnr_rule *rule, char *err,
+                                size_t err_cap);
 int hw_ext_dnr_remove_dynamic_rule(hw_ext_registry *reg, const char *ext_id, int32_t rule_id);
 int hw_ext_dnr_clear_dynamic_rules(hw_ext_registry *reg, const char *ext_id);
-int hw_ext_dnr_add_session_rule(hw_ext_registry *reg, const char *ext_id,
-                                const hw_ext_dnr_rule *rule, char *err, size_t err_cap);
+int hw_ext_dnr_add_session_rule(hw_ext_registry *reg, const char *ext_id, const hw_ext_dnr_rule *rule, char *err,
+                                size_t err_cap);
 int hw_ext_dnr_remove_session_rule(hw_ext_registry *reg, const char *ext_id, int32_t rule_id);
 int hw_ext_dnr_clear_session_rules(hw_ext_registry *reg, const char *ext_id);
 size_t hw_ext_dnr_rule_count(const hw_ext_registry *reg, const char *ext_id);
@@ -278,18 +276,17 @@ size_t hw_ext_dnr_rule_count(const hw_ext_registry *reg, const char *ext_id);
 // Evaluate one installed extension against url, optional initiator URL/host, optional HTTP method,
 // and resource_type bitmask.
 // Returns 1 if a rule or hook matched, 0 if no match (out->action = HW_EXT_DNR_NONE), -1 if unknown ext.
-int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const char *url,
-                        const char *initiator, const char *method, uint32_t resource_type,
-                        hw_ext_match_result *out);
+int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const char *url, const char *initiator,
+                        const char *method, uint32_t resource_type, hw_ext_match_result *out);
 
 // Wrapper around hw_ext_match_url_ex with initiator = NULL and method = NULL.
-int hw_ext_match_url(const hw_ext_registry *reg, const char *ext_id, const char *url,
-                     uint32_t resource_type, hw_ext_match_result *out);
+int hw_ext_match_url(const hw_ext_registry *reg, const char *ext_id, const char *url, uint32_t resource_type,
+                     hw_ext_match_result *out);
 
 // Evaluate every installed extension against url. Writes up to cap results into out[].
 // Returns total number of installed extensions evaluated.
-size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t resource_type,
-                        hw_ext_match_result *out, size_t cap);
+size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t resource_type, hw_ext_match_result *out,
+                        size_t cap);
 
 // Chrome match-pattern check (<all_urls>, scheme://*.host/path*). Returns 1 on match, 0 otherwise.
 int hw_ext_url_match_pattern(const char *pattern, const char *url);
@@ -300,41 +297,37 @@ uint32_t hw_ext_resource_type_from_str(const char *name);
 // Convert HTTP method string ("GET", "post", ...) to bitmask flag, or 0 if unknown.
 uint32_t hw_ext_request_method_from_str(const char *name);
 
-// Human-readable action name ("none", "allow", "allowAllRequests", "block", "upgradeScheme", "redirect", "modifyHeaders").
+// Human-readable action name ("none", "allow", "allowAllRequests", "block", "upgradeScheme", "redirect",
+// "modifyHeaders").
 const char *hw_ext_dnr_action_name(enum hw_ext_dnr_action_type action);
 
 // ---- Storage (chrome.storage.{local,sync,session,managed}) ------------------------------------
 
 // Set a value (typically JSON string) in local/sync/session storage.
 // Refuses writes to HW_EXT_STORAGE_MANAGED (returns -1).
-int hw_ext_storage_set(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
-                       const char *key, const char *value_json);
+int hw_ext_storage_set(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
+                       const char *value_json);
 
 // Enterprise-policy seed helper: writes into HW_EXT_STORAGE_MANAGED (allowed only via host API).
-int hw_ext_storage_seed_managed(hw_ext_registry *reg, const char *ext_id,
-                                const char *key, const char *value_json);
+int hw_ext_storage_seed_managed(hw_ext_registry *reg, const char *ext_id, const char *key, const char *value_json);
 
 // Read a key into out[0..cap-1]. Returns 1 if found, 0 if missing, -1 on error/overflow.
-int hw_ext_storage_get(const hw_ext_registry *reg, const char *ext_id,
-                       enum hw_ext_storage_area area, const char *key,
+int hw_ext_storage_get(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
                        char *out, size_t cap);
 
 // Remove a key. Refuses HW_EXT_STORAGE_MANAGED (returns -1).
-int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id,
-                          enum hw_ext_storage_area area, const char *key);
+int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key);
 
 // Clear an area. Refuses HW_EXT_STORAGE_MANAGED (returns -1).
-int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id,
-                         enum hw_ext_storage_area area);
+int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area);
 
 // ---- Virtual alarms (chrome.alarms) -----------------------------------------------------------
 
 // Schedule/replace an alarm on the extension's virtual clock.
 // First fire is delay_minutes if > 0, else period_minutes if > 0, else immediate (0 ms).
-int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *name,
-                         double delay_minutes, double period_minutes);
-int hw_ext_alarms_get(const hw_ext_registry *reg, const char *ext_id, const char *name,
-                      hw_ext_alarm *out);
+int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *name, double delay_minutes,
+                         double period_minutes);
+int hw_ext_alarms_get(const hw_ext_registry *reg, const char *ext_id, const char *name, hw_ext_alarm *out);
 int hw_ext_alarms_clear(hw_ext_registry *reg, const char *ext_id, const char *name);
 int hw_ext_alarms_clear_all(hw_ext_registry *reg, const char *ext_id);
 

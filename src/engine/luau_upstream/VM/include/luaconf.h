@@ -3,25 +3,25 @@
 #pragma once
 
 // When debugging complex issues, consider enabling one of these:
-// This will reallocate the stack very aggressively at every opportunity; use this with asan to catch stale stack pointers
-// #define HARDSTACKTESTS 1
-// This will call GC validation very aggressively at every incremental GC step; use this with caution as it's SLOW
-// #define HARDMEMTESTS 1
-// This will call GC validation very aggressively at every GC opportunity; use this with caution as it's VERY SLOW
-// #define HARDMEMTESTS 2
+// This will reallocate the stack very aggressively at every opportunity; use this with asan to catch stale stack
+// pointers #define HARDSTACKTESTS 1 This will call GC validation very aggressively at every incremental GC step; use
+// this with caution as it's SLOW #define HARDMEMTESTS 1 This will call GC validation very aggressively at every GC
+// opportunity; use this with caution as it's VERY SLOW #define HARDMEMTESTS 2
 
 // To force MSVC2017+ to generate SSE2 code for some stdlib functions we need to locally enable /fp:fast
-// Note that /fp:fast changes the semantics of floating point comparisons so this is only safe to do for functions without ones
+// Note that /fp:fast changes the semantics of floating point comparisons so this is only safe to do for functions
+// without ones
 #if defined(_MSC_VER) && !defined(__clang__)
 #define LUAU_FASTMATH_BEGIN __pragma(float_control(precise, off, push))
-#define LUAU_FASTMATH_END __pragma(float_control(pop))
+#define LUAU_FASTMATH_END   __pragma(float_control(pop))
 #else
 #define LUAU_FASTMATH_BEGIN
 #define LUAU_FASTMATH_END
 #endif
 
 // Some functions like floor/ceil have SSE4.1 equivalents but we currently support systems without SSE4.1
-// Note that we only need to do this when SSE4.1 support is not guaranteed by compiler settings, as otherwise compiler will optimize these for us.
+// Note that we only need to do this when SSE4.1 support is not guaranteed by compiler settings, as otherwise compiler
+// will optimize these for us.
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(__SSE4_1__) && !defined(__AVX__)
 #if defined(_MSC_VER) && !defined(__clang__)
 #define LUAU_TARGET_SSE41

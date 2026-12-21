@@ -136,10 +136,18 @@ static int json_get_str(const char *json, size_t len, const char *key, char *out
 			if (ch == '\\' && c + 1 < end) {
 				c++;
 				switch (*c) {
-				case 'n': ch = '\n'; break;
-				case 'r': ch = '\r'; break;
-				case 't': ch = '\t'; break;
-				default:  ch = *c;   break;
+				case 'n':
+					ch = '\n';
+					break;
+				case 'r':
+					ch = '\r';
+					break;
+				case 't':
+					ch = '\t';
+					break;
+				default:
+					ch = *c;
+					break;
 				}
 			}
 			if (o + 1 < cap) out[o++] = ch;
@@ -357,24 +365,23 @@ static char *dup_str(const char *s, size_t *len_out) {
 
 static void append_match_obj(hw_buf *b, int matched, const hw_ext_match_result *res) {
 	char tail[256];
-	(void)hw_buf_append(b, matched ? "{\"matched\":true,\"extId\":" : "{\"matched\":false,\"extId\":",
-	                    matched ? 24 : 25);
+	(void)hw_buf_append(b,
+	                    matched ? "{\"matched\":true,\"extId\":" : "{\"matched\":false,\"extId\":", matched ? 24 : 25);
 	append_json_escaped(b, res->ext_id);
 	(void)hw_buf_append(b, ",\"extName\":", 11);
 	append_json_escaped(b, res->ext_name);
 	(void)hw_buf_append(b, ",\"action\":", 10);
 	append_json_escaped(b, hw_ext_dnr_action_name(res->action));
-	int tn = snprintf(tail, sizeof(tail),
-	                  ",\"matchedRuleId\":%d,\"priority\":%d,\"isDynamic\":%s,\"isSession\":%s,\"redirectUrl\":",
-	                  res->matched_rule_id, res->priority, res->is_dynamic ? "true" : "false",
-	                  res->is_session ? "true" : "false");
+	int tn = snprintf(
+	    tail, sizeof(tail), ",\"matchedRuleId\":%d,\"priority\":%d,\"isDynamic\":%s,\"isSession\":%s,\"redirectUrl\":",
+	    res->matched_rule_id, res->priority, res->is_dynamic ? "true" : "false", res->is_session ? "true" : "false");
 	if (tn > 0 && (size_t)tn < sizeof(tail)) (void)hw_buf_append(b, tail, (size_t)tn);
 	append_json_escaped(b, res->redirect_url);
 	(void)hw_buf_append(b, "}", 1);
 }
 
-static int handle_ext_http(const char *path, const char *method, const uint8_t *body, size_t body_len,
-                           int *status_out, char **resp_body_out, size_t *resp_len_out) {
+static int handle_ext_http(const char *path, const char *method, const uint8_t *body, size_t body_len, int *status_out,
+                           char **resp_body_out, size_t *resp_len_out) {
 	hw_ext_registry *reg = hw_ext_global_registry();
 	if (!reg) {
 		*status_out = 500;
@@ -411,9 +418,8 @@ static int handle_ext_http(const char *path, const char *method, const uint8_t *
 			                  "\"bgScriptCount\":%zu,\"staticRules\":%zu,\"dynamicRules\":%zu,"
 			                  "\"sessionRules\":%zu,\"virtualNowMs\":%llu}",
 			                  it->manifest_version, it->has_service_worker ? "true" : "false",
-			                  it->has_bg_page ? "true" : "false", it->bg_script_count,
-			                  it->static_rule_count, it->dynamic_rule_count, it->session_rule_count,
-			                  (unsigned long long)it->virtual_now_ms);
+			                  it->has_bg_page ? "true" : "false", it->bg_script_count, it->static_rule_count,
+			                  it->dynamic_rule_count, it->session_rule_count, (unsigned long long)it->virtual_now_ms);
 			if (nn > 0 && (size_t)nn < sizeof(num)) (void)hw_buf_append(&b, num, (size_t)nn);
 		}
 		free(infos);
@@ -424,8 +430,8 @@ static int handle_ext_http(const char *path, const char *method, const uint8_t *
 	if (strcmp(path, "/_hw/ext/install") == 0 && strcmp(method, "POST") == 0) {
 		char dir[HW_EXT_MAX_PATH] = "";
 		char id[HW_EXT_ID_LEN + 1] = "";
-		if (!body || body_len == 0 ||
-		    json_get_str((const char *)body, body_len, "dir", dir, sizeof(dir)) != 0 || dir[0] == '\0') {
+		if (!body || body_len == 0 || json_get_str((const char *)body, body_len, "dir", dir, sizeof(dir)) != 0 ||
+		    dir[0] == '\0') {
 			*status_out = 400;
 			*resp_body_out = dup_str("{\"error\":\"dir required\"}\n", resp_len_out);
 			return 1;
@@ -451,8 +457,8 @@ static int handle_ext_http(const char *path, const char *method, const uint8_t *
 
 	if (strcmp(path, "/_hw/ext/uninstall") == 0 && strcmp(method, "POST") == 0) {
 		char id[HW_EXT_ID_LEN + 1] = "";
-		if (!body || body_len == 0 ||
-		    json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 || id[0] == '\0') {
+		if (!body || body_len == 0 || json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 ||
+		    id[0] == '\0') {
 			*status_out = 400;
 			*resp_body_out = dup_str("{\"error\":\"id required\"}\n", resp_len_out);
 			return 1;
@@ -471,10 +477,9 @@ static int handle_ext_http(const char *path, const char *method, const uint8_t *
 		char id[HW_EXT_ID_LEN + 1] = "";
 		char key[HW_EXT_MAX_STORAGE_KEY] = "";
 		char val[4096] = "";
-		if (!body || body_len == 0 ||
-		    json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 || id[0] == '\0' ||
-		    json_get_str((const char *)body, body_len, "key", key, sizeof(key)) != 0 || key[0] == '\0' ||
-		    json_get_str((const char *)body, body_len, "value", val, sizeof(val)) != 0) {
+		if (!body || body_len == 0 || json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 ||
+		    id[0] == '\0' || json_get_str((const char *)body, body_len, "key", key, sizeof(key)) != 0 ||
+		    key[0] == '\0' || json_get_str((const char *)body, body_len, "value", val, sizeof(val)) != 0) {
 			*status_out = 400;
 			*resp_body_out = dup_str("{\"error\":\"id, key, and value required\"}\n", resp_len_out);
 			return 1;
@@ -499,8 +504,8 @@ static int handle_ext_http(const char *path, const char *method, const uint8_t *
 		char rt_str[64] = "";
 		char initiator[512] = "";
 		char http_method[32] = "";
-		if (!body || body_len == 0 ||
-		    json_get_str((const char *)body, body_len, "url", url, sizeof(url)) != 0 || url[0] == '\0') {
+		if (!body || body_len == 0 || json_get_str((const char *)body, body_len, "url", url, sizeof(url)) != 0 ||
+		    url[0] == '\0') {
 			*status_out = 400;
 			*resp_body_out = dup_str("{\"error\":\"url required\"}\n", resp_len_out);
 			return 1;

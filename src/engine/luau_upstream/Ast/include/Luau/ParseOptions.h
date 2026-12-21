@@ -6,31 +6,27 @@
 
 #include <vector>
 
-namespace Luau
-{
+namespace Luau {
 
-enum class Mode
-{
-    NoCheck,    // Do not perform any inference
-    Nonstrict,  // Unannotated symbols are any
-    Strict,     // Unannotated symbols are inferred
-    Definition, // Type definition module, has special parsing rules
+enum class Mode {
+	NoCheck,    // Do not perform any inference
+	Nonstrict,  // Unannotated symbols are any
+	Strict,     // Unannotated symbols are inferred
+	Definition, // Type definition module, has special parsing rules
 };
 
-struct FragmentParseResumeSettings
-{
-    DenseHashMap<AstName, AstLocal*> localMap;
-    std::vector<AstLocal*> localStack;
-    Position resumePosition;
+struct FragmentParseResumeSettings {
+	DenseHashMap<AstName, AstLocal *> localMap;
+	std::vector<AstLocal *> localStack;
+	Position resumePosition;
 };
 
-struct ParseOptions
-{
-    bool allowDeclarationSyntax = false;
-    bool captureComments = false;
-    std::optional<FragmentParseResumeSettings> parseFragment = std::nullopt;
-    bool storeCstData = false;
-    bool noErrorLimit = false;
+struct ParseOptions {
+	bool allowDeclarationSyntax = false;
+	bool captureComments = false;
+	std::optional<FragmentParseResumeSettings> parseFragment = std::nullopt;
+	bool storeCstData = false;
+	bool noErrorLimit = false;
 };
 
 } // namespace Luau

@@ -2,8 +2,9 @@
  * src/server/ext_runtime.c - Pure C11 Chrome extension host registry, manifest/DNR JSON loader,
  * storage.{local,sync,session,managed}, virtual alarms, and pluggable JS engine bridge.
  */
-#include "ext_internal.h"
 #include "holywisp/sha256.h"
+
+#include "ext_internal.h"
 
 #include <ctype.h>
 #ifndef _WIN32
@@ -22,7 +23,14 @@
 
 // ---- Minimal self-contained C11 JSON AST parser (zero third-party deps) -----------------------
 
-enum jtype { J_NULL = 0, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ };
+enum jtype {
+	J_NULL = 0,
+	J_BOOL,
+	J_NUM,
+	J_STR,
+	J_ARR,
+	J_OBJ
+};
 
 typedef struct jval jval;
 
@@ -44,7 +52,8 @@ struct jval {
 
 static void jval_free(jval *v) {
 	if (!v) return;
-	if (v->type == J_STR) free(v->sval);
+	if (v->type == J_STR)
+		free(v->sval);
 	else if (v->type == J_ARR) {
 		for (size_t i = 0; i < v->count; i++) jval_free(v->items[i]);
 		free(v->items);
@@ -68,8 +77,10 @@ typedef struct jparser {
 static void jskip_ws(jparser *p) {
 	while (p->pos < p->len) {
 		char c = p->s[p->pos];
-		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') p->pos++;
-		else break;
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+			p->pos++;
+		else
+			break;
 	}
 }
 
@@ -89,16 +100,35 @@ static char *jparse_string_raw(jparser *p) {
 			if (p->pos >= p->len) break;
 			char e = p->s[p->pos++];
 			switch (e) {
-			case '"':  c = '"'; break;
-			case '\\': c = '\\'; break;
-			case '/':  c = '/'; break;
-			case 'b':  c = '\b'; break;
-			case 'f':  c = '\f'; break;
-			case 'n':  c = '\n'; break;
-			case 'r':  c = '\r'; break;
-			case 't':  c = '\t'; break;
+			case '"':
+				c = '"';
+				break;
+			case '\\':
+				c = '\\';
+				break;
+			case '/':
+				c = '/';
+				break;
+			case 'b':
+				c = '\b';
+				break;
+			case 'f':
+				c = '\f';
+				break;
+			case 'n':
+				c = '\n';
+				break;
+			case 'r':
+				c = '\r';
+				break;
+			case 't':
+				c = '\t';
+				break;
 			case 'u': {
-				if (p->pos + 4 > p->len) { free(buf); return NULL; }
+				if (p->pos + 4 > p->len) {
+					free(buf);
+					return NULL;
+				}
 				char hex[5];
 				memcpy(hex, p->s + p->pos, 4);
 				hex[4] = '\0';
@@ -107,13 +137,18 @@ static char *jparse_string_raw(jparser *p) {
 				c = (cp < 0x80) ? (char)cp : '?';
 				break;
 			}
-			default: c = e; break;
+			default:
+				c = e;
+				break;
 			}
 		}
 		if (len + 2 > cap) {
 			size_t ncap = cap * 2;
 			char *nb = realloc(buf, ncap);
-			if (!nb) { free(buf); return NULL; }
+			if (!nb) {
+				free(buf);
+				return NULL;
+			}
 			buf = nb;
 			cap = ncap;
 		}
@@ -139,18 +174,31 @@ static jval *jparse_array(jparser *p) {
 	for (;;) {
 		jskip_ws(p);
 		jval *item = jparse_value(p);
-		if (!item) { jval_free(v); return NULL; }
+		if (!item) {
+			jval_free(v);
+			return NULL;
+		}
 		if (v->count == cap) {
 			size_t ncap = cap ? cap * 2 : 4;
 			jval **ni = realloc(v->items, ncap * sizeof(*ni));
-			if (!ni) { jval_free(item); jval_free(v); return NULL; }
+			if (!ni) {
+				jval_free(item);
+				jval_free(v);
+				return NULL;
+			}
 			v->items = ni;
 			cap = ncap;
 		}
 		v->items[v->count++] = item;
 		jskip_ws(p);
-		if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
-		if (p->pos < p->len && p->s[p->pos] == ']') { p->pos++; return v; }
+		if (p->pos < p->len && p->s[p->pos] == ',') {
+			p->pos++;
+			continue;
+		}
+		if (p->pos < p->len && p->s[p->pos] == ']') {
+			p->pos++;
+			return v;
+		}
 		jval_free(v);
 		return NULL;
 	}
@@ -170,7 +218,10 @@ static jval *jparse_object(jparser *p) {
 	for (;;) {
 		jskip_ws(p);
 		char *key = jparse_string_raw(p);
-		if (!key) { jval_free(v); return NULL; }
+		if (!key) {
+			jval_free(v);
+			return NULL;
+		}
 		jskip_ws(p);
 		if (p->pos >= p->len || p->s[p->pos] != ':') {
 			free(key);
@@ -188,7 +239,12 @@ static jval *jparse_object(jparser *p) {
 		if (v->pair_count == cap) {
 			size_t ncap = cap ? cap * 2 : 4;
 			jpair *np = realloc(v->pairs, ncap * sizeof(*np));
-			if (!np) { free(key); jval_free(val); jval_free(v); return NULL; }
+			if (!np) {
+				free(key);
+				jval_free(val);
+				jval_free(v);
+				return NULL;
+			}
 			v->pairs = np;
 			cap = ncap;
 		}
@@ -196,36 +252,59 @@ static jval *jparse_object(jparser *p) {
 		v->pairs[v->pair_count].val = val;
 		v->pair_count++;
 		jskip_ws(p);
-		if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
-		if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; return v; }
+		if (p->pos < p->len && p->s[p->pos] == ',') {
+			p->pos++;
+			continue;
+		}
+		if (p->pos < p->len && p->s[p->pos] == '}') {
+			p->pos++;
+			return v;
+		}
 		jval_free(v);
 		return NULL;
 	}
 }
 
 static jval *jparse_value(jparser *p) {
-	if (++p->depth > 64) { p->depth--; return NULL; }
+	if (++p->depth > 64) {
+		p->depth--;
+		return NULL;
+	}
 	jskip_ws(p);
-	if (p->pos >= p->len) { p->depth--; return NULL; }
+	if (p->pos >= p->len) {
+		p->depth--;
+		return NULL;
+	}
 	char c = p->s[p->pos];
 	jval *v = NULL;
-	if (c == '{') v = jparse_object(p);
-	else if (c == '[') v = jparse_array(p);
+	if (c == '{')
+		v = jparse_object(p);
+	else if (c == '[')
+		v = jparse_array(p);
 	else if (c == '"') {
 		char *str = jparse_string_raw(p);
 		if (str) {
 			v = calloc(1, sizeof(*v));
-			if (v) { v->type = J_STR; v->sval = str; }
-			else free(str);
+			if (v) {
+				v->type = J_STR;
+				v->sval = str;
+			} else
+				free(str);
 		}
 	} else if (c == 't' && p->pos + 4 <= p->len && memcmp(p->s + p->pos, "true", 4) == 0) {
 		p->pos += 4;
 		v = calloc(1, sizeof(*v));
-		if (v) { v->type = J_BOOL; v->bval = 1; }
+		if (v) {
+			v->type = J_BOOL;
+			v->bval = 1;
+		}
 	} else if (c == 'f' && p->pos + 5 <= p->len && memcmp(p->s + p->pos, "false", 5) == 0) {
 		p->pos += 5;
 		v = calloc(1, sizeof(*v));
-		if (v) { v->type = J_BOOL; v->bval = 0; }
+		if (v) {
+			v->type = J_BOOL;
+			v->bval = 0;
+		}
 	} else if (c == 'n' && p->pos + 4 <= p->len && memcmp(p->s + p->pos, "null", 4) == 0) {
 		p->pos += 4;
 		v = calloc(1, sizeof(*v));
@@ -236,7 +315,10 @@ static jval *jparse_value(jparser *p) {
 		if (end && end > p->s + p->pos) {
 			p->pos = (size_t)(end - p->s);
 			v = calloc(1, sizeof(*v));
-			if (v) { v->type = J_NUM; v->nval = d; }
+			if (v) {
+				v->type = J_NUM;
+				v->nval = d;
+			}
 		}
 	}
 	p->depth--;
@@ -244,7 +326,7 @@ static jval *jparse_value(jparser *p) {
 }
 
 static jval *jparse(const char *src, size_t len) {
-	jparser p = { .s = src, .len = len, .pos = 0, .depth = 0 };
+	jparser p = {.s = src, .len = len, .pos = 0, .depth = 0};
 	jval *v = jparse_value(&p);
 	return v;
 }
@@ -295,8 +377,10 @@ static int storage_bag_set_prev(storage_bag *b, const char *key, const char *val
 			char *copy = malloc(vlen + 1);
 			if (!copy) return -1;
 			memcpy(copy, val, vlen + 1);
-			if (old_out) *old_out = b->entries[i].val;
-			else free(b->entries[i].val);
+			if (old_out)
+				*old_out = b->entries[i].val;
+			else
+				free(b->entries[i].val);
 			b->entries[i].val = copy;
 			if (changed_out) *changed_out = 1;
 			return 0;
@@ -308,7 +392,10 @@ static int storage_bag_set_prev(storage_bag *b, const char *key, const char *val
 	if (b->count == b->cap) {
 		size_t ncap = b->cap ? b->cap * 2 : 8;
 		kv_entry *ne = realloc(b->entries, ncap * sizeof(*ne));
-		if (!ne) { free(copy); return -1; }
+		if (!ne) {
+			free(copy);
+			return -1;
+		}
 		b->entries = ne;
 		b->cap = ncap;
 	}
@@ -337,8 +424,10 @@ static int storage_bag_remove_prev(storage_bag *b, const char *key, char **old_o
 	if (!key) return -1;
 	for (size_t i = 0; i < b->count; i++) {
 		if (strcmp(b->entries[i].key, key) == 0) {
-			if (old_out) *old_out = b->entries[i].val;
-			else free(b->entries[i].val);
+			if (old_out)
+				*old_out = b->entries[i].val;
+			else
+				free(b->entries[i].val);
 			b->entries[i] = b->entries[--b->count];
 			return 0;
 		}
@@ -385,22 +474,40 @@ static hw_ext_registry *g_ext_reg = NULL;
 
 static void copy_str(char *dst, size_t cap, const char *src) {
 	if (!dst || cap == 0) return;
-	if (!src) { dst[0] = '\0'; return; }
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
 	snprintf(dst, cap, "%s", src);
 }
 
 static int read_file_all(const char *path, uint8_t **out, size_t *len_out) {
 	FILE *fp = fopen(path, "rb");
 	if (!fp) return -1;
-	if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -1; }
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		return -1;
+	}
 	long sz = ftell(fp);
-	if (sz < 0 || sz > 16 * 1024 * 1024) { fclose(fp); return -1; }
-	if (fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return -1; }
+	if (sz < 0 || sz > 16 * 1024 * 1024) {
+		fclose(fp);
+		return -1;
+	}
+	if (fseek(fp, 0, SEEK_SET) != 0) {
+		fclose(fp);
+		return -1;
+	}
 	uint8_t *buf = malloc((size_t)sz + 1u);
-	if (!buf) { fclose(fp); return -1; }
+	if (!buf) {
+		fclose(fp);
+		return -1;
+	}
 	size_t n = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0;
 	fclose(fp);
-	if (n != (size_t)sz) { free(buf); return -1; }
+	if (n != (size_t)sz) {
+		free(buf);
+		return -1;
+	}
 	buf[n] = '\0';
 	*out = buf;
 	*len_out = n;
@@ -474,8 +581,8 @@ static int compiled_rule_qsort_cmp(const void *pa, const void *pb) {
 	return 0;
 }
 
-static int push_compiled_rule(hw_ext_compiled_rule **arr, size_t *count, size_t *cap,
-                              const hw_ext_dnr_rule *spec, char *err, size_t err_cap) {
+static int push_compiled_rule(hw_ext_compiled_rule **arr, size_t *count, size_t *cap, const hw_ext_dnr_rule *spec,
+                              char *err, size_t err_cap) {
 	hw_ext_compiled_rule cr;
 	if (hw_ext_dnr_compile_rule(spec, &cr, err, err_cap) != 0) return -1;
 	if (*count == *cap) {
@@ -509,8 +616,10 @@ static int insert_compiled_rule_sorted(hw_ext_compiled_rule **arr, size_t *count
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
 		// Place after equal-precedence rules so same-priority appends avoid shifting.
-		if (hw_ext_dnr_rule_cmp(&(*arr)[mid].spec, &cr->spec) <= 0) lo = mid + 1;
-		else hi = mid;
+		if (hw_ext_dnr_rule_cmp(&(*arr)[mid].spec, &cr->spec) <= 0)
+			lo = mid + 1;
+		else
+			hi = mid;
 	}
 	if (lo < *count) {
 		memmove(&(*arr)[lo + 1], &(*arr)[lo], (*count - lo) * sizeof(**arr));
@@ -592,9 +701,12 @@ static int load_dnr_ruleset_file(hw_ext_entry *e, const char *rel_path, char *er
 			}
 			const jval *erd = jobj_get(cond, "excludedRequestDomains");
 			if (erd && erd->type == J_ARR) {
-				for (size_t j = 0; j < erd->count && spec.excluded_request_domain_count < HW_EXT_MAX_RULE_DOMAINS; j++) {
+				for (size_t j = 0; j < erd->count && spec.excluded_request_domain_count < HW_EXT_MAX_RULE_DOMAINS;
+				     j++) {
 					const char *ds = jstr(erd->items[j]);
-					if (ds) copy_str(spec.excluded_request_domains[spec.excluded_request_domain_count++], HW_EXT_MAX_DOMAIN_LEN, ds);
+					if (ds)
+						copy_str(spec.excluded_request_domains[spec.excluded_request_domain_count++],
+						         HW_EXT_MAX_DOMAIN_LEN, ds);
 				}
 			}
 			const jval *id = jobj_get(cond, "initiatorDomains");
@@ -606,9 +718,12 @@ static int load_dnr_ruleset_file(hw_ext_entry *e, const char *rel_path, char *er
 			}
 			const jval *eid = jobj_get(cond, "excludedInitiatorDomains");
 			if (eid && eid->type == J_ARR) {
-				for (size_t j = 0; j < eid->count && spec.excluded_initiator_domain_count < HW_EXT_MAX_RULE_DOMAINS; j++) {
+				for (size_t j = 0; j < eid->count && spec.excluded_initiator_domain_count < HW_EXT_MAX_RULE_DOMAINS;
+				     j++) {
 					const char *ds = jstr(eid->items[j]);
-					if (ds) copy_str(spec.excluded_initiator_domains[spec.excluded_initiator_domain_count++], HW_EXT_MAX_DOMAIN_LEN, ds);
+					if (ds)
+						copy_str(spec.excluded_initiator_domains[spec.excluded_initiator_domain_count++],
+						         HW_EXT_MAX_DOMAIN_LEN, ds);
 				}
 			}
 			const jval *rm = jobj_get(cond, "requestMethods");
@@ -647,7 +762,7 @@ void hw_ext_derive_id(const void *seed, size_t seed_len, char id_out[HW_EXT_ID_L
 	hw_sha256(seed, seed_len, digest);
 	// Chrome encodes the first 16 bytes of SHA-256 as lowercase letters 'a'..'p'.
 	for (size_t i = 0; i < 16; i++) {
-		id_out[i * 2]     = (char)('a' + ((digest[i] >> 4) & 0x0Fu));
+		id_out[i * 2] = (char)('a' + ((digest[i] >> 4) & 0x0Fu));
 		id_out[i * 2 + 1] = (char)('a' + (digest[i] & 0x0Fu));
 	}
 	id_out[HW_EXT_ID_LEN] = '\0';
@@ -720,7 +835,7 @@ static int ext_derive_id_from_manifest(const jval *root, char id_out[HW_EXT_ID_L
 	hw_sha256(der, der_len, digest);
 	free(der);
 	for (size_t i = 0; i < 16; i++) {
-		id_out[i * 2]     = (char)('a' + ((digest[i] >> 4) & 0x0Fu));
+		id_out[i * 2] = (char)('a' + ((digest[i] >> 4) & 0x0Fu));
 		id_out[i * 2 + 1] = (char)('a' + (digest[i] & 0x0Fu));
 	}
 	id_out[HW_EXT_ID_LEN] = '\0';
@@ -859,8 +974,7 @@ static int is_attr_name_char(unsigned char c) {
 static int extract_src_attr(const char *attrs, size_t attrs_len, const char **val_out, size_t *len_out) {
 	size_t i = 0;
 	while (i + 4 <= attrs_len) {
-		if ((i == 0 || !is_attr_name_char((unsigned char)attrs[i - 1])) &&
-		    strncasecmp(attrs + i, "src", 3) == 0 &&
+		if ((i == 0 || !is_attr_name_char((unsigned char)attrs[i - 1])) && strncasecmp(attrs + i, "src", 3) == 0 &&
 		    (attrs[i + 3] == '=' || isspace((unsigned char)attrs[i + 3]))) {
 			size_t j = i + 3;
 			while (j < attrs_len && isspace((unsigned char)attrs[j])) j++;
@@ -1005,8 +1119,8 @@ void hw_ext_free_page_scripts(hw_ext_page_script *scripts, size_t count) {
 }
 
 int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const char *override_id,
-                              const hw_ext_storage_seed *seeds, size_t seed_count,
-                              char id_out[HW_EXT_ID_LEN + 1], char *err, size_t err_cap) {
+                              const hw_ext_storage_seed *seeds, size_t seed_count, char id_out[HW_EXT_ID_LEN + 1],
+                              char *err, size_t err_cap) {
 	if (!reg || !dir_path || !*dir_path) {
 		if (err && err_cap) snprintf(err, err_cap, "invalid registry or dir_path");
 		return -1;
@@ -1056,7 +1170,8 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 	copy_str(e->manifest.name, sizeof(e->manifest.name), name);
 	copy_str(e->manifest.version, sizeof(e->manifest.version), ver);
 	copy_str(e->manifest.root_dir, sizeof(e->manifest.root_dir), dir_path);
-	if (override_id) copy_str(e->manifest.id, sizeof(e->manifest.id), override_id);
+	if (override_id)
+		copy_str(e->manifest.id, sizeof(e->manifest.id), override_id);
 	else if (ext_derive_id_from_manifest(root, e->manifest.id) != 0) {
 		hw_ext_derive_id(dir_path, strlen(dir_path), e->manifest.id);
 	}
@@ -1281,8 +1396,8 @@ int hw_ext_get_manifest(const hw_ext_registry *reg, const char *ext_id, hw_ext_m
 	return e ? 0 : -1;
 }
 
-int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const char *rel_path,
-                         uint8_t **data_out, size_t *len_out) {
+int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const char *rel_path, uint8_t **data_out,
+                         size_t *len_out) {
 	if (!reg || !ext_id || !rel_path || !data_out || !len_out) return -1;
 	char full[HW_EXT_MAX_PATH * 2];
 	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
@@ -1293,8 +1408,7 @@ int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const c
 	return read_file_all(full, data_out, len_out);
 }
 
-static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id,
-                           const hw_ext_dnr_rule *rule, int is_session,
+static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id, const hw_ext_dnr_rule *rule, int is_session,
                            char *err, size_t err_cap) {
 	if (!reg || !ext_id || !rule || rule->action == HW_EXT_DNR_NONE) return -1;
 	hw_ext_dnr_rule copy = *rule;
@@ -1316,8 +1430,7 @@ static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id,
 		pthread_rwlock_unlock(&reg->rwlock);
 		hw_ext_dnr_free_compiled_rule(&cr);
 		if (err && err_cap) {
-			snprintf(err, err_cap, "dynamic and session rule limit (%d) reached",
-			         HW_EXT_DNR_MAX_DYNAMIC_AND_SESSION);
+			snprintf(err, err_cap, "dynamic and session rule limit (%d) reached", HW_EXT_DNR_MAX_DYNAMIC_AND_SESSION);
 		}
 		return -1;
 	}
@@ -1338,8 +1451,8 @@ static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id,
 	return rc;
 }
 
-int hw_ext_dnr_add_dynamic_rule(hw_ext_registry *reg, const char *ext_id,
-                                const hw_ext_dnr_rule *rule, char *err, size_t err_cap) {
+int hw_ext_dnr_add_dynamic_rule(hw_ext_registry *reg, const char *ext_id, const hw_ext_dnr_rule *rule, char *err,
+                                size_t err_cap) {
 	return add_scoped_rule(reg, ext_id, rule, 0, err, err_cap);
 }
 
@@ -1356,15 +1469,18 @@ int hw_ext_dnr_clear_dynamic_rules(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 	for (size_t i = 0; i < e->dynamic_count; i++) hw_ext_dnr_free_compiled_rule(&e->dynamic_rules[i]);
 	e->dynamic_count = 0;
 	pthread_rwlock_unlock(&reg->rwlock);
 	return 0;
 }
 
-int hw_ext_dnr_add_session_rule(hw_ext_registry *reg, const char *ext_id,
-                                const hw_ext_dnr_rule *rule, char *err, size_t err_cap) {
+int hw_ext_dnr_add_session_rule(hw_ext_registry *reg, const char *ext_id, const hw_ext_dnr_rule *rule, char *err,
+                                size_t err_cap) {
 	return add_scoped_rule(reg, ext_id, rule, 1, err, err_cap);
 }
 
@@ -1381,7 +1497,10 @@ int hw_ext_dnr_clear_session_rules(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 	for (size_t i = 0; i < e->session_count; i++) hw_ext_dnr_free_compiled_rule(&e->session_rules[i]);
 	e->session_count = 0;
 	pthread_rwlock_unlock(&reg->rwlock);
@@ -1412,10 +1531,8 @@ static void extract_initiator_host(const char *initiator, char out[256]) {
 	out[len] = '\0';
 }
 
-static int eval_dnr_locked(const hw_ext_entry *e,
-                           const char *url, const char *host, const char *initiator_host,
-                           uint32_t method_mask, uint32_t resource_type,
-                           hw_ext_match_result *out) {
+static int eval_dnr_locked(const hw_ext_entry *e, const char *url, const char *host, const char *initiator_host,
+                           uint32_t method_mask, uint32_t resource_type, hw_ext_match_result *out) {
 	memset(out, 0, sizeof(*out));
 	copy_str(out->ext_id, sizeof(out->ext_id), e->manifest.id);
 	copy_str(out->ext_name, sizeof(out->ext_name), e->manifest.name);
@@ -1467,8 +1584,7 @@ typedef struct match_hook_snap {
 	void *wr_ud;
 } match_hook_snap;
 
-static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url,
-                                uint32_t resource_type, int dnr_matched,
+static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url, uint32_t resource_type, int dnr_matched,
                                 hw_ext_match_result *out) {
 	if (hs->has_js && hs->js.on_before_request && hs->js_ctx) {
 		enum hw_ext_dnr_action_type js_act = HW_EXT_DNR_NONE;
@@ -1483,7 +1599,8 @@ static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url,
 	}
 	if (hs->wr_hook) {
 		char redir[HW_EXT_MAX_REDIRECT_LEN] = {0};
-		enum hw_ext_dnr_action_type hact = hs->wr_hook(out->ext_id, url, resource_type, redir, sizeof(redir), hs->wr_ud);
+		enum hw_ext_dnr_action_type hact = hs->wr_hook(out->ext_id, url, resource_type, redir, sizeof(redir),
+		                                               hs->wr_ud);
 		if (hact == HW_EXT_DNR_BLOCK || hact == HW_EXT_DNR_REDIRECT || hact == HW_EXT_DNR_ALLOW) {
 			out->action = hact;
 			if (redir[0]) copy_str(out->redirect_url, sizeof(out->redirect_url), redir);
@@ -1493,9 +1610,8 @@ static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url,
 	return dnr_matched;
 }
 
-int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const char *url,
-                        const char *initiator, const char *method, uint32_t resource_type,
-                        hw_ext_match_result *out) {
+int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const char *url, const char *initiator,
+                        const char *method, uint32_t resource_type, hw_ext_match_result *out) {
 	if (!reg || !ext_id || !url || !out) return -1;
 	char host[256] = {0};
 	char init_host[256] = {0};
@@ -1534,13 +1650,13 @@ int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const ch
 	return matched;
 }
 
-int hw_ext_match_url(const hw_ext_registry *reg, const char *ext_id, const char *url,
-                     uint32_t resource_type, hw_ext_match_result *out) {
+int hw_ext_match_url(const hw_ext_registry *reg, const char *ext_id, const char *url, uint32_t resource_type,
+                     hw_ext_match_result *out) {
 	return hw_ext_match_url_ex(reg, ext_id, url, NULL, NULL, resource_type, out);
 }
 
-size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t resource_type,
-                        hw_ext_match_result *out, size_t cap) {
+size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t resource_type, hw_ext_match_result *out,
+                        size_t cap) {
 	if (!reg || !url) return 0;
 	char host[256] = {0};
 	(void)hw_ext_extract_host(url, host, sizeof(host));
@@ -1580,8 +1696,8 @@ size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t re
 	return n;
 }
 
-static int storage_set_area(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
-                            const char *key, const char *value_json) {
+static int storage_set_area(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
+                            const char *value_json) {
 	char *old_val = NULL;
 	int changed = 0;
 	hw_ext_storage_on_changed_cb cb = NULL;
@@ -1601,20 +1717,18 @@ static int storage_set_area(hw_ext_registry *reg, const char *ext_id, enum hw_ex
 	return rc;
 }
 
-int hw_ext_storage_set(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
-                       const char *key, const char *value_json) {
+int hw_ext_storage_set(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
+                       const char *value_json) {
 	if (!reg || !ext_id || area == HW_EXT_STORAGE_MANAGED || (int)area < 0 || (int)area > 3) return -1;
 	return storage_set_area(reg, ext_id, area, key, value_json);
 }
 
-int hw_ext_storage_seed_managed(hw_ext_registry *reg, const char *ext_id,
-                                const char *key, const char *value_json) {
+int hw_ext_storage_seed_managed(hw_ext_registry *reg, const char *ext_id, const char *key, const char *value_json) {
 	if (!reg || !ext_id) return -1;
 	return storage_set_area(reg, ext_id, HW_EXT_STORAGE_MANAGED, key, value_json);
 }
 
-int hw_ext_storage_get(const hw_ext_registry *reg, const char *ext_id,
-                       enum hw_ext_storage_area area, const char *key,
+int hw_ext_storage_get(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
                        char *out, size_t cap) {
 	if (!reg || !ext_id || (int)area < 0 || (int)area > 3) return -1;
 	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
@@ -1632,13 +1746,34 @@ static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const cha
 		const char *rep = NULL;
 		size_t rlen = 0;
 		switch (*p) {
-		case '"':  rep = "\\\""; rlen = 2; break;
-		case '\\': rep = "\\\\"; rlen = 2; break;
-		case '\b': rep = "\\b";  rlen = 2; break;
-		case '\f': rep = "\\f";  rlen = 2; break;
-		case '\n': rep = "\\n";  rlen = 2; break;
-		case '\r': rep = "\\r";  rlen = 2; break;
-		case '\t': rep = "\\t";  rlen = 2; break;
+		case '"':
+			rep = "\\\"";
+			rlen = 2;
+			break;
+		case '\\':
+			rep = "\\\\";
+			rlen = 2;
+			break;
+		case '\b':
+			rep = "\\b";
+			rlen = 2;
+			break;
+		case '\f':
+			rep = "\\f";
+			rlen = 2;
+			break;
+		case '\n':
+			rep = "\\n";
+			rlen = 2;
+			break;
+		case '\r':
+			rep = "\\r";
+			rlen = 2;
+			break;
+		case '\t':
+			rep = "\\t";
+			rlen = 2;
+			break;
 		default:
 			if (*p < 0x20) {
 				snprintf(esc, sizeof(esc), "\\u%04x", *p);
@@ -1661,11 +1796,11 @@ static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const cha
 	return 0;
 }
 
-int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id,
-                                enum hw_ext_storage_area area, char *out, size_t cap);
+int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
+                                char *out, size_t cap);
 
-int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id,
-                                enum hw_ext_storage_area area, char *out, size_t cap) {
+int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
+                                char *out, size_t cap) {
 	if (!reg || !ext_id || !out || cap < 3 || (int)area < 0 || (int)area > 3) return -1;
 	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
@@ -1679,11 +1814,20 @@ int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id,
 	int rc = 1;
 	for (size_t i = 0; i < bag->count; i++) {
 		if (i > 0) {
-			if (pos + 1 >= cap) { rc = -1; break; }
+			if (pos + 1 >= cap) {
+				rc = -1;
+				break;
+			}
 			out[pos++] = ',';
 		}
-		if (json_append_escaped_str(out, cap, &pos, bag->entries[i].key) != 0) { rc = -1; break; }
-		if (pos + 1 >= cap) { rc = -1; break; }
+		if (json_append_escaped_str(out, cap, &pos, bag->entries[i].key) != 0) {
+			rc = -1;
+			break;
+		}
+		if (pos + 1 >= cap) {
+			rc = -1;
+			break;
+		}
 		out[pos++] = ':';
 		if (json_append_escaped_str(out, cap, &pos, bag->entries[i].val ? bag->entries[i].val : "null") != 0) {
 			rc = -1;
@@ -1702,8 +1846,7 @@ int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id,
 	return rc;
 }
 
-int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id,
-                          enum hw_ext_storage_area area, const char *key) {
+int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key) {
 	if (!reg || !ext_id || area == HW_EXT_STORAGE_MANAGED || (int)area < 0 || (int)area > 3) return -1;
 	char *old_val = NULL;
 	hw_ext_storage_on_changed_cb cb = NULL;
@@ -1723,8 +1866,7 @@ int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id,
 	return rc;
 }
 
-int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id,
-                         enum hw_ext_storage_area area) {
+int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area) {
 	if (!reg || !ext_id || area == HW_EXT_STORAGE_MANAGED || (int)area < 0 || (int)area > 3) return -1;
 	kv_entry *snap = NULL;
 	size_t snap_count = 0;
@@ -1733,7 +1875,10 @@ int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id,
 
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 	if (reg->storage_cb && e->storage[area].count > 0) {
 		snap = e->storage[area].entries;
 		snap_count = e->storage[area].count;
@@ -1757,14 +1902,17 @@ int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id,
 	return 0;
 }
 
-int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *name,
-                         double delay_minutes, double period_minutes) {
+int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *name, double delay_minutes,
+                         double period_minutes) {
 	if (!reg || !ext_id) return -1;
 	const char *aname = name ? name : "";
 	if (strlen(aname) >= HW_EXT_MAX_ALARM_NAME) return -1;
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 
 	double delay = delay_minutes > 0.0 ? delay_minutes : (period_minutes > 0.0 ? period_minutes : 0.0);
 	uint64_t when = e->virtual_now_ms + (uint64_t)(delay * 60000.0);
@@ -1788,13 +1936,15 @@ int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *n
 	return 0;
 }
 
-int hw_ext_alarms_get(const hw_ext_registry *reg, const char *ext_id, const char *name,
-                      hw_ext_alarm *out) {
+int hw_ext_alarms_get(const hw_ext_registry *reg, const char *ext_id, const char *name, hw_ext_alarm *out) {
 	if (!reg || !ext_id || !out) return -1;
 	const char *aname = name ? name : "";
 	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+		return -1;
+	}
 	for (size_t i = 0; i < e->alarm_count; i++) {
 		if (strcmp(e->alarms[i].name, aname) == 0) {
 			*out = e->alarms[i];
@@ -1811,7 +1961,10 @@ int hw_ext_alarms_clear(hw_ext_registry *reg, const char *ext_id, const char *na
 	const char *aname = name ? name : "";
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 	for (size_t i = 0; i < e->alarm_count; i++) {
 		if (strcmp(e->alarms[i].name, aname) == 0) {
 			e->alarms[i] = e->alarms[--e->alarm_count];
@@ -1827,7 +1980,10 @@ int hw_ext_alarms_clear_all(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
 	pthread_rwlock_wrlock(&reg->rwlock);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	if (!e) { pthread_rwlock_unlock(&reg->rwlock); return -1; }
+	if (!e) {
+		pthread_rwlock_unlock(&reg->rwlock);
+		return -1;
+	}
 	e->alarm_count = 0;
 	pthread_rwlock_unlock(&reg->rwlock);
 	return 0;

@@ -21,13 +21,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HW_ACME_DEFAULT_DIRECTORY        "https://acme-v02.api.letsencrypt.org/directory"
-#define HW_ACME_RENEW_WINDOW_S           (30LL * 86400LL)
-#define HW_ACME_DEFAULT_LOCK_TTL_MS      120000ULL
-#define HW_ACME_DEFAULT_POLL_MS          1000U
-#define HW_ACME_DEFAULT_POLL_TIMEOUT_MS  60000U
-#define HW_ACME_DEFAULT_HTTP_TIMEOUT_MS  10000U
-#define HW_ACME_DEFAULT_RENEW_INTERVAL_S 3600U
+#define HW_ACME_DEFAULT_DIRECTORY          "https://acme-v02.api.letsencrypt.org/directory"
+#define HW_ACME_RENEW_WINDOW_S             (30LL * 86400LL)
+#define HW_ACME_DEFAULT_LOCK_TTL_MS        120000ULL
+#define HW_ACME_DEFAULT_POLL_MS            1000U
+#define HW_ACME_DEFAULT_POLL_TIMEOUT_MS    60000U
+#define HW_ACME_DEFAULT_HTTP_TIMEOUT_MS    10000U
+#define HW_ACME_DEFAULT_RENEW_INTERVAL_S   3600U
 #define HW_ACME_DEFAULT_BACKOFF_MIN_MS     60000U
 #define HW_ACME_DEFAULT_BACKOFF_MAX_MS     86400000U
 #define HW_ACME_DEFAULT_DNS_BACKOFF_MIN_MS 3600000U
@@ -50,14 +50,14 @@ typedef struct hw_acme_config {
 	hw_tls_tcp_ctx *tls_ctx;             // optional non-owning TCP TLS ctx to invalidate on issuance
 	hw_acme_invalidate_cb on_cert_ready; // optional callback (e.g. QUIC SNI cache invalidation)
 	void *on_cert_ready_ud;
-	uint32_t renew_before_s;         // renew certificates expiring within this window (default 30d)
-	uint32_t renew_check_interval_s; // periodic renewal scan interval (default 3600s)
-	uint32_t poll_interval_ms;       // challenge/order poll interval (default 1000ms)
-	uint32_t poll_timeout_ms;        // max wait for challenge/order (default 60000ms)
-	uint32_t http_timeout_ms;        // HTTP request timeout (default 10000ms)
-	uint32_t backoff_min_ms;         // per-domain failure backoff base (default 60000ms)
-	uint32_t backoff_max_ms;         // per-domain failure backoff cap (default 86400000ms / 24h)
-	uint32_t dns_backoff_min_ms;     // DNS preflight mismatch backoff base (default 3600000ms / 1h)
+	uint32_t renew_before_s;                     // renew certificates expiring within this window (default 30d)
+	uint32_t renew_check_interval_s;             // periodic renewal scan interval (default 3600s)
+	uint32_t poll_interval_ms;                   // challenge/order poll interval (default 1000ms)
+	uint32_t poll_timeout_ms;                    // max wait for challenge/order (default 60000ms)
+	uint32_t http_timeout_ms;                    // HTTP request timeout (default 10000ms)
+	uint32_t backoff_min_ms;                     // per-domain failure backoff base (default 60000ms)
+	uint32_t backoff_max_ms;                     // per-domain failure backoff cap (default 86400000ms / 24h)
+	uint32_t dns_backoff_min_ms;                 // DNS preflight mismatch backoff base (default 3600000ms / 1h)
 	char expected_ips[HW_ACME_MAX_SELF_IPS][64]; // optional edge public IPs (from `self-ip`)
 	int expected_ip_count;
 } hw_acme_config;

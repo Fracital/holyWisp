@@ -2,6 +2,7 @@
  * tests/test_ext_runtime.c - Unit tests for holyWisp's C11 Chrome extension runtime.
  */
 #include "holywisp/ext_runtime.h"
+
 #include "server/ext_internal.h"
 #include "server/runtime_ctrl.h"
 #include "test.h"
@@ -11,8 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 static void write_file_str(const char *path, const char *content) {
 	FILE *fp = fopen(path, "wb");
@@ -45,9 +47,8 @@ typedef struct storage_event_log {
 	int read_rc;
 } storage_event_log;
 
-static void on_storage_changed(const char *ext_id, enum hw_ext_storage_area area,
-                               const char *key, const char *old_value_json,
-                               const char *new_value_json, void *ud) {
+static void on_storage_changed(const char *ext_id, enum hw_ext_storage_area area, const char *key,
+                               const char *old_value_json, const char *new_value_json, void *ud) {
 	storage_event_log *log = ud;
 	log->count++;
 	log->last_area = area;
@@ -57,14 +58,11 @@ static void on_storage_changed(const char *ext_id, enum hw_ext_storage_area area
 	log->last_new_is_null = (new_value_json == NULL);
 	snprintf(log->last_new, sizeof(log->last_new), "%s", new_value_json ? new_value_json : "");
 	// Reading inside the callback confirms the registry lock was released before dispatch.
-	log->read_rc = hw_ext_storage_get(log->reg, ext_id, area, key,
-	                                  log->read_inside_cb, sizeof(log->read_inside_cb));
+	log->read_rc = hw_ext_storage_get(log->reg, ext_id, area, key, log->read_inside_cb, sizeof(log->read_inside_cb));
 }
 
-static enum hw_ext_dnr_action_type test_wr_hook(const char *ext_id, const char *url,
-                                                uint32_t resource_type,
-                                                char *redirect_out, size_t redirect_cap,
-                                                void *ud) {
+static enum hw_ext_dnr_action_type test_wr_hook(const char *ext_id, const char *url, uint32_t resource_type,
+                                                char *redirect_out, size_t redirect_cap, void *ud) {
 	(void)ext_id;
 	(void)resource_type;
 	(void)ud;
@@ -88,8 +86,7 @@ typedef struct mock_js_state {
 	int reentrant_req_ok;
 } mock_js_state;
 
-static void *mock_js_init(hw_ext_registry *reg, const hw_ext_manifest *m, void *ud,
-                          char *err, size_t err_cap) {
+static void *mock_js_init(hw_ext_registry *reg, const hw_ext_manifest *m, void *ud, char *err, size_t err_cap) {
 	(void)err;
 	(void)err_cap;
 	mock_js_state *st = ud;
@@ -117,8 +114,7 @@ static int mock_js_alarm(void *ctx, const hw_ext_alarm *alarm, void *ud) {
 	return 0;
 }
 
-static int mock_js_req(void *ctx, const char *url, uint32_t rtype,
-                       enum hw_ext_dnr_action_type *action_out,
+static int mock_js_req(void *ctx, const char *url, uint32_t rtype, enum hw_ext_dnr_action_type *action_out,
                        char *redirect_out, size_t redirect_cap, void *ud) {
 	(void)ctx;
 	(void)rtype;
@@ -142,12 +138,8 @@ static int mock_js_req(void *ctx, const char *url, uint32_t rtype,
 }
 
 static void test_fast_domain_vs_regex(void) {
-	static const char *const fast_patterns[] = {
-		"||blocked.example^",
-		"||blocked.example",
-		"||Sub.Blocked.Example^",
-		"||127.0.0.1^"
-	};
+	static const char *const fast_patterns[] = {"||blocked.example^", "||blocked.example", "||Sub.Blocked.Example^",
+	                                            "||127.0.0.1^"};
 	for (size_t i = 0; i < sizeof(fast_patterns) / sizeof(fast_patterns[0]); i++) {
 		hw_ext_dnr_rule spec;
 		hw_ext_compiled_rule cr;
@@ -164,15 +156,8 @@ static void test_fast_domain_vs_regex(void) {
 	}
 
 	static const char *const regex_patterns[] = {
-		"||blocked.example/path",
-		"||blocked.example/*.js",
-		"||blocked.example^foo^",
-		"||blocked.example|",
-		"||.blocked.example^",
-		"||blocked..example^",
-		"|https://blocked.example",
-		"blocked.example"
-	};
+	    "||blocked.example/path", "||blocked.example/*.js", "||blocked.example^foo^",   "||blocked.example|",
+	    "||.blocked.example^",    "||blocked..example^",    "|https://blocked.example", "blocked.example"};
 	for (size_t i = 0; i < sizeof(regex_patterns) / sizeof(regex_patterns[0]); i++) {
 		hw_ext_dnr_rule spec;
 		hw_ext_compiled_rule cr;
@@ -216,27 +201,24 @@ static void test_fast_domain_vs_regex(void) {
 
 	memset(&re_cr, 0, sizeof(re_cr));
 	re_cr.spec = fspec;
-	CHECK_EQ(regcomp(&re_cr.url_re,
-	                 "^[a-zA-Z-]+://([a-zA-Z0-9-]+\\.)*blocked\\.example([^A-Za-z0-9_.%-]|$)",
+	CHECK_EQ(regcomp(&re_cr.url_re, "^[a-zA-Z-]+://([a-zA-Z0-9-]+\\.)*blocked\\.example([^A-Za-z0-9_.%-]|$)",
 	                 REG_EXTENDED | REG_NOSUB | REG_ICASE),
 	         0);
 	re_cr.has_url_re = 1;
 
-	static const char *const urls[] = {
-		"https://blocked.example/",
-		"http://blocked.example",
-		"https://blocked.example:8443/path?a=1#frag",
-		"https://sub.blocked.example/x",
-		"https://a.b.c.blocked.example/",
-		"HTTPS://SUB.BLOCKED.EXAMPLE/UPPER",
-		"ws://blocked.example/socket",
-		"ftp://blocked.example/file",
-		"https://notblocked.example/",
-		"https://blocked.example.evil.org/",
-		"https://blocked.exampleorg/",
-		"https://other.test/blocked.example",
-		"blocked.example/no-scheme"
-	};
+	static const char *const urls[] = {"https://blocked.example/",
+	                                   "http://blocked.example",
+	                                   "https://blocked.example:8443/path?a=1#frag",
+	                                   "https://sub.blocked.example/x",
+	                                   "https://a.b.c.blocked.example/",
+	                                   "HTTPS://SUB.BLOCKED.EXAMPLE/UPPER",
+	                                   "ws://blocked.example/socket",
+	                                   "ftp://blocked.example/file",
+	                                   "https://notblocked.example/",
+	                                   "https://blocked.example.evil.org/",
+	                                   "https://blocked.exampleorg/",
+	                                   "https://other.test/blocked.example",
+	                                   "blocked.example/no-scheme"};
 	for (size_t i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
 		char host[256] = {0};
 		(void)hw_ext_extract_host(urls[i], host, sizeof(host));
@@ -252,27 +234,26 @@ static void test_fast_domain_vs_regex(void) {
 // "declarative_net_request", so both spellings have to load the same rule set.
 static void test_dnr_manifest_key_spellings(void) {
 	static const char *const manifests[2] = {
-		"{\n"
-		"  \"manifest_version\": 3,\n"
-		"  \"name\": \"SpellTest\",\n"
-		"  \"version\": \"1.0\",\n"
-		"  \"background\": { \"service_worker\": \"sw.js\" },\n"
-		"  \"permissions\": [\"declarativeNetRequest\", \"storage\"],\n"
-		"  \"declarativeNetRequest\": {\n"
-		"    \"rule_resources\": [ { \"id\": \"r1\", \"enabled\": true, \"path\": \"rules.json\" } ]\n"
-		"  }\n"
-		"}\n",
-		"{\n"
-		"  \"manifest_version\": 3,\n"
-		"  \"name\": \"SpellTest\",\n"
-		"  \"version\": \"1.0\",\n"
-		"  \"background\": { \"service_worker\": \"sw.js\" },\n"
-		"  \"permissions\": [\"declarativeNetRequest\", \"storage\"],\n"
-		"  \"declarative_net_request\": {\n"
-		"    \"rule_resources\": [ { \"id\": \"r1\", \"enabled\": true, \"path\": \"rules.json\" } ]\n"
-		"  }\n"
-		"}\n"
-	};
+	    "{\n"
+	    "  \"manifest_version\": 3,\n"
+	    "  \"name\": \"SpellTest\",\n"
+	    "  \"version\": \"1.0\",\n"
+	    "  \"background\": { \"service_worker\": \"sw.js\" },\n"
+	    "  \"permissions\": [\"declarativeNetRequest\", \"storage\"],\n"
+	    "  \"declarativeNetRequest\": {\n"
+	    "    \"rule_resources\": [ { \"id\": \"r1\", \"enabled\": true, \"path\": \"rules.json\" } ]\n"
+	    "  }\n"
+	    "}\n",
+	    "{\n"
+	    "  \"manifest_version\": 3,\n"
+	    "  \"name\": \"SpellTest\",\n"
+	    "  \"version\": \"1.0\",\n"
+	    "  \"background\": { \"service_worker\": \"sw.js\" },\n"
+	    "  \"permissions\": [\"declarativeNetRequest\", \"storage\"],\n"
+	    "  \"declarative_net_request\": {\n"
+	    "    \"rule_resources\": [ { \"id\": \"r1\", \"enabled\": true, \"path\": \"rules.json\" } ]\n"
+	    "  }\n"
+	    "}\n"};
 	const char *const rules =
 	    "[\n"
 	    "  { \"id\": 1, \"priority\": 1,\n"
@@ -301,8 +282,8 @@ static void test_dnr_manifest_key_spellings(void) {
 		char host[256] = {0};
 		(void)hw_ext_extract_host("https://blocked.example/", host, sizeof(host));
 		hw_ext_match_result mres;
-		CHECK_EQ(hw_ext_match_url_ex(reg, id, "https://blocked.example/", host, "GET",
-		                             HW_EXT_RES_MAIN_FRAME, &mres), 1);
+		CHECK_EQ(hw_ext_match_url_ex(reg, id, "https://blocked.example/", host, "GET", HW_EXT_RES_MAIN_FRAME, &mres),
+		         1);
 		CHECK_EQ(mres.action, HW_EXT_DNR_BLOCK);
 
 		hw_ext_registry_free(reg);
@@ -318,25 +299,23 @@ static void test_dnr_manifest_key_spellings(void) {
 // vendor's webstore id.
 static void test_manifest_key_derives_chrome_id(void) {
 	// The imtlazarus bundle's manifest key. Chrome renders it as cgigopjakkeclhggchgnhmpmhghcbnaf.
-	static const char *const KEY =
-	    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAon3swzsw5QNfCi9gTaNv"
-	    "p23lKcg9Y1pKO9UdDmzTcIPUu9QgoBB0Ub4IZsRTlEJR/SLbt5wOKIE+NdMQcBD4"
-	    "0SHvolaM+6cn7pk+slD3xlWKmQJw5isv9njPOOud0j05JvAZA6nNu+zf3OhNobNr"
-	    "ZRoR1MLZewon11/Es39AepKxuYA7MWX+wWN/LMx8szE+lxGQYe50/lm/mScYYViQ"
-	    "5gWRprmEVe9sF9HMnIxyKFPzxhkYiihGntEgx1t0mEynqc8e8l71t0kD/yhRnWgI"
-	    "JrsZHzQwUONWPXvTEgZTGlCjVgnBOqZYf/fqtgwnagNocpfzmQsWFs5MVqXL86Dc"
-	    "1QIDAQAB";
+	static const char *const KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAon3swzsw5QNfCi9gTaNv"
+	                               "p23lKcg9Y1pKO9UdDmzTcIPUu9QgoBB0Ub4IZsRTlEJR/SLbt5wOKIE+NdMQcBD4"
+	                               "0SHvolaM+6cn7pk+slD3xlWKmQJw5isv9njPOOud0j05JvAZA6nNu+zf3OhNobNr"
+	                               "ZRoR1MLZewon11/Es39AepKxuYA7MWX+wWN/LMx8szE+lxGQYe50/lm/mScYYViQ"
+	                               "5gWRprmEVe9sF9HMnIxyKFPzxhkYiihGntEgx1t0mEynqc8e8l71t0kD/yhRnWgI"
+	                               "JrsZHzQwUONWPXvTEgZTGlCjVgnBOqZYf/fqtgwnagNocpfzmQsWFs5MVqXL86Dc"
+	                               "1QIDAQAB";
 
 	char dir[256], mp[512];
 	hw_test_tmp(dir, sizeof(dir), "hw-ext-key");
 	CHECK(mkdtemp(dir) != NULL, "mkdtemp key failed");
 	snprintf(mp, sizeof(mp), "%s/manifest.json", dir);
-	write_file_str(mp,
-	               "{\n"
-	               "  \"manifest_version\": 3,\n"
-	               "  \"name\": \"KeyTest\",\n"
-	               "  \"version\": \"1.0\",\n"
-	               "  \"key\": \"");
+	write_file_str(mp, "{\n"
+	                   "  \"manifest_version\": 3,\n"
+	                   "  \"name\": \"KeyTest\",\n"
+	                   "  \"version\": \"1.0\",\n"
+	                   "  \"key\": \"");
 	{
 		FILE *fp = fopen(mp, "ab");
 		CHECK(fp != NULL, "fopen append failed");
@@ -359,14 +338,13 @@ static void test_manifest_key_derives_chrome_id(void) {
 }
 
 static void test_mv2_app_and_page_scripts(void) {
-	const char *html =
-	    "<!doctype html><html><head>"
-	    "<!-- <script src=\"/commented.js\"></script> -->"
-	    "<script src=\"/vendor/a.js\"></script>"
-	    "<SCRIPT data-src=\"ignore.js\" SRC='js/b.js'></SCRIPT>"
-	    "<script>   \n\t  </script>"
-	    "<script type=\"text/javascript\">window.boot = true;</script>"
-	    "</head><body></body></html>";
+	const char *html = "<!doctype html><html><head>"
+	                   "<!-- <script src=\"/commented.js\"></script> -->"
+	                   "<script src=\"/vendor/a.js\"></script>"
+	                   "<SCRIPT data-src=\"ignore.js\" SRC='js/b.js'></SCRIPT>"
+	                   "<script>   \n\t  </script>"
+	                   "<script type=\"text/javascript\">window.boot = true;</script>"
+	                   "</head><body></body></html>";
 
 	CHECK_EQ(hw_ext_extract_page_scripts(html, NULL, 0), 3u);
 
@@ -391,26 +369,24 @@ static void test_mv2_app_and_page_scripts(void) {
 	hw_test_tmp(dir1, sizeof(dir1), "hw-ext-app");
 	CHECK(mkdtemp(dir1) != NULL, "mkdtemp app failed");
 	snprintf(p1, sizeof(p1), "%s/manifest.json", dir1);
-	write_file_str(p1,
-	               "{\n"
-	               "  \"manifest_version\": 2,\n"
-	               "  \"name\": \"LegacyApp\",\n"
-	               "  \"version\": \"2.0\",\n"
-	               "  \"app\": { \"background\": { \"scripts\": [\"bg1.js\", \"bg2.js\"] } }\n"
-	               "}\n");
+	write_file_str(p1, "{\n"
+	                   "  \"manifest_version\": 2,\n"
+	                   "  \"name\": \"LegacyApp\",\n"
+	                   "  \"version\": \"2.0\",\n"
+	                   "  \"app\": { \"background\": { \"scripts\": [\"bg1.js\", \"bg2.js\"] } }\n"
+	                   "}\n");
 
 	// MV2 background.page HTML extraction during install.
 	hw_test_tmp(dir2, sizeof(dir2), "hw-ext-page");
 	CHECK(mkdtemp(dir2) != NULL, "mkdtemp page failed");
 	snprintf(p2, sizeof(p2), "%s/manifest.json", dir2);
 	snprintf(bg_html, sizeof(bg_html), "%s/bg.html", dir2);
-	write_file_str(p2,
-	               "{\n"
-	               "  \"manifest_version\": 2,\n"
-	               "  \"name\": \"EventPage\",\n"
-	               "  \"version\": \"3.0\",\n"
-	               "  \"background\": { \"page\": \"bg.html\" }\n"
-	               "}\n");
+	write_file_str(p2, "{\n"
+	                   "  \"manifest_version\": 2,\n"
+	                   "  \"name\": \"EventPage\",\n"
+	                   "  \"version\": \"3.0\",\n"
+	                   "  \"background\": { \"page\": \"bg.html\" }\n"
+	                   "}\n");
 	write_file_str(bg_html, "<html><script src=\"/loader.js\"></script><script>var x=1;</script></html>");
 
 	hw_ext_registry *reg = hw_ext_registry_new();
@@ -460,14 +436,14 @@ static void *concurrent_reader(void *arg) {
 	reader_arg *ra = arg;
 	hw_ext_match_result res;
 	for (int i = 0; i < 500; i++) {
-		int m = hw_ext_match_url_ex(ra->reg, ra->ext_id, "https://blocked.example/a",
-		                            "https://app.school.edu/", "GET", HW_EXT_RES_MAIN_FRAME, &res);
+		int m = hw_ext_match_url_ex(ra->reg, ra->ext_id, "https://blocked.example/a", "https://app.school.edu/", "GET",
+		                            HW_EXT_RES_MAIN_FRAME, &res);
 		if (m != 1 || res.action != HW_EXT_DNR_BLOCK) {
 			ra->failed = 1;
 			return NULL;
 		}
-		m = hw_ext_match_url_ex(ra->reg, ra->ext_id, "https://ok.blocked.example/a",
-		                        "https://app.school.edu/", "GET", HW_EXT_RES_MAIN_FRAME, &res);
+		m = hw_ext_match_url_ex(ra->reg, ra->ext_id, "https://ok.blocked.example/a", "https://app.school.edu/", "GET",
+		                        HW_EXT_RES_MAIN_FRAME, &res);
 		if (m != 1 || res.action != HW_EXT_DNR_ALLOW) {
 			ra->failed = 1;
 			return NULL;
@@ -581,8 +557,7 @@ static void test_runtime_ctrl_ext_endpoints(const char *dir) {
 	CHECK_EQ(st, 200);
 	free(out);
 	char sval[128] = {0};
-	CHECK_EQ(hw_ext_storage_get(hw_ext_global_registry(), ext_id, HW_EXT_STORAGE_MANAGED, "tenant",
-	                            sval, sizeof(sval)),
+	CHECK_EQ(hw_ext_storage_get(hw_ext_global_registry(), ext_id, HW_EXT_STORAGE_MANAGED, "tenant", sval, sizeof(sval)),
 	         1);
 	CHECK_STR(sval, "\"district-z\"");
 
@@ -608,7 +583,8 @@ static void test_runtime_ctrl_ext_endpoints(const char *dir) {
 	free(out);
 
 	// Match with unknown extId -> 404.
-	snprintf(mbody, sizeof(mbody), "{\"url\":\"https://blocked.example/\",\"extId\":\"pppppppppppppppppppppppppppppppp\"}");
+	snprintf(mbody, sizeof(mbody),
+	         "{\"url\":\"https://blocked.example/\",\"extId\":\"pppppppppppppppppppppppppppppppp\"}");
 	CHECK_EQ(hw_runtime_ctrl_handle_http(rc, &req, (const uint8_t *)mbody, strlen(mbody), &st, &out, &olen), 1);
 	CHECK_EQ(st, 404);
 	free(out);
@@ -736,8 +712,8 @@ static void test_staged_bundles_id_and_permissions(void) {
 	const char *ns_dir = "/home/dev/.local/share/holt/extensions-staging/netsupport";
 	const char *ic_dir = "/home/dev/.local/share/holt/extensions-staging/interclass";
 
-	if (access(imt_dir, R_OK) != 0 || access(hap_dir, R_OK) != 0 ||
-	    access(ns_dir, R_OK) != 0 || access(ic_dir, R_OK) != 0) {
+	if (access(imt_dir, R_OK) != 0 || access(hap_dir, R_OK) != 0 || access(ns_dir, R_OK) != 0 ||
+	    access(ic_dir, R_OK) != 0) {
 		// Staged bundles are optional in clean CI environments.
 		return;
 	}
@@ -790,55 +766,55 @@ int main(void) {
 	snprintf(rules_path, sizeof(rules_path), "%s/rules.json", dir);
 	snprintf(asset_path, sizeof(asset_path), "%s/policy.txt", dir);
 
-	write_file_str(manifest_path,
-		"{\n"
-		"  \"manifest_version\": 3,\n"
-		"  \"name\": \"MockFilter\",\n"
-		"  \"version\": \"1.2.3\",\n"
-		"  \"background\": { \"service_worker\": \"sw.js\" },\n"
-		"  \"permissions\": [\"declarativeNetRequest\", \"storage\", \"alarms\"],\n"
-		"  \"host_permissions\": [\"<all_urls>\"],\n"
-		"  \"declarativeNetRequest\": {\n"
-		"    \"rule_resources\": [\n"
-		"      { \"id\": \"ruleset_1\", \"enabled\": true, \"path\": \"rules.json\" }\n"
-		"    ]\n"
-		"  }\n"
-		"}\n");
+	write_file_str(manifest_path, "{\n"
+	                              "  \"manifest_version\": 3,\n"
+	                              "  \"name\": \"MockFilter\",\n"
+	                              "  \"version\": \"1.2.3\",\n"
+	                              "  \"background\": { \"service_worker\": \"sw.js\" },\n"
+	                              "  \"permissions\": [\"declarativeNetRequest\", \"storage\", \"alarms\"],\n"
+	                              "  \"host_permissions\": [\"<all_urls>\"],\n"
+	                              "  \"declarativeNetRequest\": {\n"
+	                              "    \"rule_resources\": [\n"
+	                              "      { \"id\": \"ruleset_1\", \"enabled\": true, \"path\": \"rules.json\" }\n"
+	                              "    ]\n"
+	                              "  }\n"
+	                              "}\n");
 
-	write_file_str(rules_path,
-		"[\n"
-		"  {\n"
-		"    \"id\": 1, \"priority\": 1,\n"
-		"    \"action\": { \"type\": \"block\" },\n"
-		"    \"condition\": { \"urlFilter\": \"||blocked.example^\", \"resourceTypes\": [\"main_frame\"] }\n"
-		"  },\n"
-		"  {\n"
-		"    \"id\": 2, \"priority\": 2,\n"
-		"    \"action\": { \"type\": \"allow\" },\n"
-		"    \"condition\": { \"urlFilter\": \"||ok.blocked.example^\" }\n"
-		"  },\n"
-		"  {\n"
-		"    \"id\": 3, \"priority\": 1,\n"
-		"    \"action\": { \"type\": \"block\" },\n"
-		"    \"condition\": { \"regexFilter\": \"^https://evil-[0-9]+\\\\.test/\" }\n"
-		"  },\n"
-		"  {\n"
-		"    \"id\": 4, \"priority\": 1,\n"
-		"    \"action\": { \"type\": \"block\" },\n"
-		"    \"condition\": { \"requestDomains\": [\"games.school\"], \"excludedRequestDomains\": [\"edu.games.school\"] }\n"
-		"  },\n"
-		"  {\n"
-		"    \"id\": 5, \"priority\": 1,\n"
-		"    \"action\": { \"type\": \"block\" },\n"
-		"    \"condition\": {\n"
-		"      \"urlFilter\": \"||api.school.test^\",\n"
-		"      \"initiatorDomains\": [\"school.edu\"],\n"
-		"      \"excludedInitiatorDomains\": [\"admin.school.edu\"],\n"
-		"      \"requestMethods\": [\"post\", \"put\"],\n"
-		"      \"resourceTypes\": [\"xmlhttprequest\"]\n"
-		"    }\n"
-		"  }\n"
-		"]\n");
+	write_file_str(
+	    rules_path,
+	    "[\n"
+	    "  {\n"
+	    "    \"id\": 1, \"priority\": 1,\n"
+	    "    \"action\": { \"type\": \"block\" },\n"
+	    "    \"condition\": { \"urlFilter\": \"||blocked.example^\", \"resourceTypes\": [\"main_frame\"] }\n"
+	    "  },\n"
+	    "  {\n"
+	    "    \"id\": 2, \"priority\": 2,\n"
+	    "    \"action\": { \"type\": \"allow\" },\n"
+	    "    \"condition\": { \"urlFilter\": \"||ok.blocked.example^\" }\n"
+	    "  },\n"
+	    "  {\n"
+	    "    \"id\": 3, \"priority\": 1,\n"
+	    "    \"action\": { \"type\": \"block\" },\n"
+	    "    \"condition\": { \"regexFilter\": \"^https://evil-[0-9]+\\\\.test/\" }\n"
+	    "  },\n"
+	    "  {\n"
+	    "    \"id\": 4, \"priority\": 1,\n"
+	    "    \"action\": { \"type\": \"block\" },\n"
+	    "    \"condition\": { \"requestDomains\": [\"games.school\"], \"excludedRequestDomains\": [\"edu.games.school\"] }\n"
+	    "  },\n"
+	    "  {\n"
+	    "    \"id\": 5, \"priority\": 1,\n"
+	    "    \"action\": { \"type\": \"block\" },\n"
+	    "    \"condition\": {\n"
+	    "      \"urlFilter\": \"||api.school.test^\",\n"
+	    "      \"initiatorDomains\": [\"school.edu\"],\n"
+	    "      \"excludedInitiatorDomains\": [\"admin.school.edu\"],\n"
+	    "      \"requestMethods\": [\"post\", \"put\"],\n"
+	    "      \"resourceTypes\": [\"xmlhttprequest\"]\n"
+	    "    }\n"
+	    "  }\n"
+	    "]\n");
 
 	write_file_str(asset_path, "hello-ext");
 
@@ -847,14 +823,12 @@ int main(void) {
 
 	mock_js_state js_st = {0};
 	js_st.reg = reg;
-	hw_ext_js_backend js_be = {
-		.name = "mock-v8",
-		.init_ext = mock_js_init,
-		.destroy_ext = mock_js_destroy,
-		.on_alarm = mock_js_alarm,
-		.on_before_request = mock_js_req,
-		.backend_ud = &js_st
-	};
+	hw_ext_js_backend js_be = {.name = "mock-v8",
+	                           .init_ext = mock_js_init,
+	                           .destroy_ext = mock_js_destroy,
+	                           .on_alarm = mock_js_alarm,
+	                           .on_before_request = mock_js_req,
+	                           .backend_ud = &js_st};
 	storage_event_log slog;
 	memset(&slog, 0, sizeof(slog));
 	slog.reg = reg;
@@ -914,17 +888,22 @@ int main(void) {
 	CHECK_EQ(hw_ext_match_url(reg, ext_id, "https://edu.games.school/", HW_EXT_RES_MAIN_FRAME, &res), 0);
 
 	// Rule 5: initiatorDomains + excludedInitiatorDomains + requestMethods
-	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1",
-	                             "https://portal.school.edu/app", "POST", HW_EXT_RES_XMLHTTPREQUEST, &res), 1);
+	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1", "https://portal.school.edu/app", "POST",
+	                             HW_EXT_RES_XMLHTTPREQUEST, &res),
+	         1);
 	CHECK_EQ(res.matched_rule_id, 5);
-	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1",
-	                             "school.edu", "put", HW_EXT_RES_XMLHTTPREQUEST, &res), 1);
-	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1",
-	                             "https://admin.school.edu/", "POST", HW_EXT_RES_XMLHTTPREQUEST, &res), 0);
-	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1",
-	                             "https://portal.school.edu/", "GET", HW_EXT_RES_XMLHTTPREQUEST, &res), 0);
-	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1",
-	                             NULL, "POST", HW_EXT_RES_XMLHTTPREQUEST, &res), 0);
+	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1", "school.edu", "put",
+	                             HW_EXT_RES_XMLHTTPREQUEST, &res),
+	         1);
+	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1", "https://admin.school.edu/", "POST",
+	                             HW_EXT_RES_XMLHTTPREQUEST, &res),
+	         0);
+	CHECK_EQ(hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1", "https://portal.school.edu/", "GET",
+	                             HW_EXT_RES_XMLHTTPREQUEST, &res),
+	         0);
+	CHECK_EQ(
+	    hw_ext_match_url_ex(reg, ext_id, "https://api.school.test/v1", NULL, "POST", HW_EXT_RES_XMLHTTPREQUEST, &res),
+	    0);
 	CHECK_EQ(hw_ext_match_url(reg, ext_id, "https://api.school.test/v1", HW_EXT_RES_XMLHTTPREQUEST, &res), 0);
 
 	// webRequest & JS backend hooks

@@ -710,8 +710,7 @@ static int append_game_meta_json(hw_buf *b, const omni_game *g) {
 static bool is_safe_local_thumb_url(const char *s) {
 	if (!s || !*s) return false;
 	if (strncmp(s, "/thumbs/", 8) != 0 && strncmp(s, "/uploads/assets/", 16) != 0 &&
-	    strncmp(s, "/rbx/thumb/", 11) != 0 &&
-	    strncmp(s, "/stomp/thumb/", 13) != 0) {
+	    strncmp(s, "/rbx/thumb/", 11) != 0 && strncmp(s, "/stomp/thumb/", 13) != 0) {
 		return false;
 	}
 	if (strstr(s, "..") != NULL || strstr(s, "//") != NULL || strchr(s, '\\') != NULL) return false;
