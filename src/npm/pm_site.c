@@ -98,6 +98,7 @@ typedef struct {
 	const char *repo_dir;
 	const char *repo_url;
 	const char *npm_url;
+	const char *site_url;
 	const char *desc;
 	const char *icon_src;
 	const char *favicon_src;
@@ -107,46 +108,59 @@ typedef struct {
 
 static const pm_pkg_meta PM_META[] = {
     {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
-     "https://www.npmjs.com/package/holywisp", "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
+     "https://www.npmjs.com/package/holywisp", "https://wisp.baby",
+     "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
      "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", NULL, NULL, NULL},
     {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
-     "https://www.npmjs.com/package/@sysce/stomp", "STomp service-worker web proxy rewriter and native edge module",
+     "https://www.npmjs.com/package/@sysce/stomp", "https://stomp.fracit.al",
+     "STomp service-worker web proxy rewriter and native edge module",
      "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", NULL, NULL, NULL},
     {"@sysce/estrogen", "/home/dev/src/estrogen", "https://github.com/Fracital/estrogen",
-     "https://www.npmjs.com/package/@sysce/estrogen", "Rust/WASM JS/HTML/CSS AST toolchain and bundler",
-     "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL, NULL},
+     "https://www.npmjs.com/package/@sysce/estrogen", "https://estro.help",
+     "Rust/WASM JS/HTML/CSS AST toolchain and bundler", "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL,
+     NULL},
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
-     "https://www.npmjs.com/package/krunknative", "Native C/WASM Krunker engine, SDK, and edge bridge",
-     "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL, NULL},
+     "https://www.npmjs.com/package/krunknative", "https://krunk.io",
+     "Native C/WASM Krunker engine, SDK, and edge bridge", "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL,
+     NULL},
+    {"vibeos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibeos",
+     "https://vibeos.fracit.al", "Browser-native retro Windows desktop environment and runtime", NULL, NULL, NULL,
+     NULL},
+    {"vibedos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibedos",
+     "https://vibeos.fracit.al", "DOS/Win16/Win32 execution and snapshot runtime for vibeOS", NULL, NULL, NULL, NULL},
+    {"vibebox", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibebox",
+     "https://vibeos.fracit.al", "Virtual machine and headless inspection tooling for vibeOS", NULL, NULL, NULL, NULL},
     {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
-     "https://www.npmjs.com/package/@holyunblocker/sdk", "Holy Unblocker games catalog SDK",
+     "https://www.npmjs.com/package/@holyunblocker/sdk", "https://holyunb.locker", "Holy Unblocker games catalog SDK",
      "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL, NULL},
     {"@mercuryworkshop/epoxy-transport", "/home/dev/src/EpoxyTransport", "https://github.com/Fracital/EpoxyTransport",
-     "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport",
+     "https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport", NULL,
      "Fracital fork of Epoxy encrypted proxy transport",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
-     "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
+     NULL, "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
-     "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet",
+     "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", NULL,
      "Highly sophisticated web proxy for evading internet censorship using service workers",
      "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
      NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
-     "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", "Multiplexed Bare transport interface for web proxies",
+     "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", NULL,
+     "Multiplexed Bare transport interface for web proxies",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/scramjet", "/home/dev/src/scramjet", "https://github.com/MercuryWorkshop/scramjet",
-     "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter",
+     "https://www.npmjs.com/package/@mercuryworkshop/scramjet", NULL, "Scramjet service-worker web proxy rewriter",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/libcurl-transport", NULL, "https://github.com/MercuryWorkshop/libcurl.js",
-     "https://www.npmjs.com/package/@mercuryworkshop/libcurl-transport",
+     "https://www.npmjs.com/package/@mercuryworkshop/libcurl-transport", NULL,
      "libcurl/WASM encrypted transport for Bare-Mux", "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png",
      NULL, NULL, NULL},
     {"@mercuryworkshop/proxy-transports", NULL, "https://github.com/MercuryWorkshop/proxy-transports",
-     "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", "Shared proxy transport interfaces and helpers",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
+     "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", NULL,
+     "Shared proxy transport interfaces and helpers", "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png",
+     NULL, NULL, NULL},
     {"@mercuryworkshop/scramjet-controller", "/home/dev/src/scramjet", "https://github.com/MercuryWorkshop/scramjet",
-     "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller",
+     "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller", NULL,
      "Controller library for Scramjet service-worker registration",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
 };
@@ -1874,10 +1888,12 @@ static void write_author_profile_pages(const char *out_dir, const char *pub, con
 	             "\"url\":\"https://pm.eli.gift/e9x\",\"image\":\"");
 	sb_json_esc(&pg, pub);
 	sb_json_esc(&pg, fav);
-	sb_puts(&pg,
-	        "\",\"sameAs\":[\"https://github.com/e9x\",\"https://www.npmjs.com/~e9x\","
-	        "\"https://discord.com/users/431190024596226050\",\"https://holyunb.locker\","
-	        "\"https://wisp.baby\",\"https://fracit.al\",\"https://estro.help\",\"https://pm.eli.gift\"]}</script>\n");
+	sb_puts(&pg, "\",\"sameAs\":[\"https://github.com/e9x\",\"https://www.npmjs.com/~e9x\","
+	             "\"https://discord.com/users/431190024596226050\",\"https://holyunb.locker\","
+	             "\"https://wisp.baby\",\"https://holywisp.fracit.al\",\"https://fracit.al\","
+	             "\"https://stomp.fracit.al\",\"https://estro.help\",\"https://vibeos.fracit.al\","
+	             "\"https://krunk.io\",\"https://roblox.in.net\",\"https://fg.fracit.al\","
+	             "\"https://systemya.fracit.al\",\"https://pm.eli.gift\"]}</script>\n");
 	sb_puts(&pg, "</head><body class=\"e9x-page\">\n"
 	             "<canvas id=\"e9x-stars\" class=\"e9x-stars-canvas\" aria-hidden=\"true\"></canvas>\n");
 	append_side_rails(&pg);
@@ -1965,8 +1981,15 @@ static void write_author_profile_pages(const char *out_dir, const char *pub, con
 	    "<a class=\"e9x-conn-pill\" href=\"https://github.com/e9x\" rel=\"noopener noreferrer\">GitHub</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://holyunb.locker\" rel=\"noopener noreferrer\">holyunb.locker</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://wisp.baby\" rel=\"noopener noreferrer\">wisp.baby</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://holywisp.fracit.al\" rel=\"noopener noreferrer\">holywisp.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://fracit.al\" rel=\"noopener noreferrer\">fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://stomp.fracit.al\" rel=\"noopener noreferrer\">stomp.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://estro.help\" rel=\"noopener noreferrer\">estro.help</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://vibeos.fracit.al\" rel=\"noopener noreferrer\">vibeos.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://krunk.io\" rel=\"noopener noreferrer\">krunk.io</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://roblox.in.net\" rel=\"noopener noreferrer\">roblox.in.net</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://fg.fracit.al\" rel=\"noopener noreferrer\">fg.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://systemya.fracit.al\" rel=\"noopener noreferrer\">systemya.fracit.al</a>\n"
 	    "<a class=\"e9x-conn-pill\" href=\"https://pm.eli.gift\" rel=\"noopener noreferrer\">pm.eli.gift</a>\n"
 	    "</div>\n");
 	sb_puts(&pg, "</div>\n</section>\n");
@@ -2897,7 +2920,18 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_puts(&llms_txt, "- Usage: `holywisp install`\n");
 	sb_puts(&llms_txt, "- Maintainer: [@e9x](https://pm.eli.gift/e9x)\n");
 	sb_puts(&llms_txt, "- JSON catalog: https://pm.eli.gift/-/v1/catalog\n");
-	sb_puts(&llms_txt, "- Sitemap: https://pm.eli.gift/sitemap.xml\n\n## Packages\n\n");
+	sb_puts(&llms_txt, "- Sitemap: https://pm.eli.gift/sitemap.xml\n\n## Services\n\n");
+	sb_puts(&llms_txt, "- [holyunb.locker](https://holyunb.locker)\n"
+	                   "- [wisp.baby](https://wisp.baby)\n"
+	                   "- [holywisp.fracit.al](https://holywisp.fracit.al)\n"
+	                   "- [fracit.al](https://fracit.al)\n"
+	                   "- [stomp.fracit.al](https://stomp.fracit.al)\n"
+	                   "- [estro.help](https://estro.help)\n"
+	                   "- [vibeos.fracit.al](https://vibeos.fracit.al)\n"
+	                   "- [krunk.io](https://krunk.io)\n"
+	                   "- [roblox.in.net](https://roblox.in.net)\n"
+	                   "- [fg.fracit.al](https://fg.fracit.al)\n"
+	                   "- [systemya.fracit.al](https://systemya.fracit.al)\n\n## Packages\n\n");
 	sb_puts(&sitemap_xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	                      "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" "
 	                      "xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n");
@@ -3675,6 +3709,23 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&index_rows, "</a></td><td data-pkg-ver>");
 		sb_esc(&index_rows, latest);
 		sb_puts(&index_rows, "</td><td>");
+		const char *site_url = (meta && meta->site_url && meta->site_url[0]) ? meta->site_url : NULL;
+		if (site_url && (strncmp(site_url, "https://", 8) == 0 || strncmp(site_url, "http://", 7) == 0)) {
+			const char *label = strstr(site_url, "://");
+			label = label ? label + 3 : site_url;
+			size_t llen = strlen(label);
+			while (llen > 0 && label[llen - 1] == '/') llen--;
+			char label_buf[256];
+			if (llen >= sizeof(label_buf)) llen = sizeof(label_buf) - 1;
+			memcpy(label_buf, label, llen);
+			label_buf[llen] = '\0';
+			sb_puts(&index_rows, "<a href=\"");
+			sb_esc(&index_rows, site_url);
+			sb_puts(&index_rows, "\" rel=\"noopener noreferrer\">");
+			sb_esc(&index_rows, label_buf);
+			sb_puts(&index_rows, "</a>");
+		}
+		sb_puts(&index_rows, "</td><td>");
 		append_author_chip(&index_rows, e9x_avatar_rel);
 		sb_puts(&index_rows, "</td><td data-pkg-size>");
 		sb_esc(&index_rows, sz_str);
@@ -3799,9 +3850,26 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	append_code_block(&idx, "sh", root_cmd, strlen(root_cmd));
 	sb_puts(
 	    &idx,
-	    "<table><tr><th>Package</th><th>Latest</th><th>Maintainer</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
+	    "<table><tr><th>Package</th><th>Latest</th><th>Website</th><th>Maintainer</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
 	sb_puts(&idx, index_rows.data ? index_rows.data : "");
 	sb_puts(&idx, "</table>\n");
+	sb_puts(
+	    &idx,
+	    "<section class=\"services-section\" aria-label=\"Published services and websites\">\n"
+	    "<h2>Published Services &amp; Websites</h2>\n"
+	    "<div class=\"e9x-connections\">\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://holyunb.locker\" rel=\"noopener noreferrer\">holyunb.locker</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://wisp.baby\" rel=\"noopener noreferrer\">wisp.baby</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://holywisp.fracit.al\" rel=\"noopener noreferrer\">holywisp.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://fracit.al\" rel=\"noopener noreferrer\">fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://stomp.fracit.al\" rel=\"noopener noreferrer\">stomp.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://estro.help\" rel=\"noopener noreferrer\">estro.help</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://vibeos.fracit.al\" rel=\"noopener noreferrer\">vibeos.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://krunk.io\" rel=\"noopener noreferrer\">krunk.io</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://roblox.in.net\" rel=\"noopener noreferrer\">roblox.in.net</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://fg.fracit.al\" rel=\"noopener noreferrer\">fg.fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://systemya.fracit.al\" rel=\"noopener noreferrer\">systemya.fracit.al</a>\n"
+	    "</div>\n</section>\n");
 	append_bottom_leader(&idx);
 	sb_puts(
 	    &idx,
@@ -3957,10 +4025,15 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		fprintf(stderr, "FAIL pm-verify: cannot read index.html\n");
 		return 1;
 	}
-	static const char *const req_idx[] = {"G-CK53145SLH",        "twitter:card",   "summary_large_image",
-	                                      "twitter:description", "theme-color",    "application/ld+json",
-	                                      "og:image:alt",        "data-deployed=", "data-pm-rail",
-	                                      "<link rel=\"icon",    "href=\"/e9x\"",  "https://github.com/Fracital"};
+	static const char *const req_idx[] = {"G-CK53145SLH",        "twitter:card",
+	                                      "summary_large_image", "twitter:description",
+	                                      "theme-color",         "application/ld+json",
+	                                      "og:image:alt",        "data-deployed=",
+	                                      "data-pm-rail",        "<link rel=\"icon",
+	                                      "href=\"/e9x\"",       "https://github.com/Fracital",
+	                                      "<th>Website</th>",    "https://stomp.fracit.al",
+	                                      "https://estro.help",  "https://vibeos.fracit.al",
+	                                      "https://krunk.io",    "https://roblox.in.net"};
 	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
 		if (!strstr((const char *)idx, req_idx[i])) {
 			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);
@@ -4005,8 +4078,13 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	                                      "https://github.com/e9x",
 	                                      "https://holyunb.locker",
 	                                      "https://wisp.baby",
+	                                      "https://holywisp.fracit.al",
 	                                      "https://fracit.al",
+	                                      "https://stomp.fracit.al",
 	                                      "https://estro.help",
+	                                      "https://vibeos.fracit.al",
+	                                      "https://krunk.io",
+	                                      "https://roblox.in.net",
 	                                      "https://pm.eli.gift",
 	                                      "e9x-pkg-card",
 	                                      "twitter:card",

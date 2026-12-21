@@ -662,6 +662,54 @@ static int sanitize_set_cookie(const char *raw, char *out, size_t cap) {
 	return 0;
 }
 
+static int64_t extract_xml_texture_id(const uint8_t *buf, size_t len) {
+	if (!buf || len < 32 || len > 65536) return 0;
+	if (memcmp(buf, "<roblox", 7) != 0) return 0;
+	char *tmp = malloc(len + 1);
+	if (!tmp) return 0;
+	memcpy(tmp, buf, len);
+	tmp[len] = '\0';
+	int is_tex_xml = strstr(tmp, "<Item class=\"Decal\"") != NULL || strstr(tmp, "<Item class=\"Texture\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"Shirt\"") != NULL || strstr(tmp, "<Item class=\"Pants\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"ShirtGraphic\"") != NULL ||
+	                 strstr(tmp, "<Content name=\"Texture\"") != NULL ||
+	                 strstr(tmp, "<Content name=\"ShirtTemplate\"") != NULL ||
+	                 strstr(tmp, "<Content name=\"PantsTemplate\"") != NULL ||
+	                 strstr(tmp, "<Content name=\"Graphic\"") != NULL ||
+	                 strstr(tmp, "<Content name=\"Image\"") != NULL || strstr(tmp, "<texture>") != NULL;
+	int64_t out_id = 0;
+	if (is_tex_xml) {
+		const char *u = strstr(tmp, "<url>");
+		const char *u_end = u ? strstr(u + 5, "</url>") : NULL;
+		if (!u) {
+			u = strstr(tmp, "<texture>");
+			u_end = u ? strstr(u + 9, "</texture>") : NULL;
+		}
+		if (u) {
+			const char *idp = strstr(u, "id=");
+			if (idp && (!u_end || idp < u_end)) {
+				idp += 3;
+				if (*idp >= '0' && *idp <= '9') {
+					long long v = strtoll(idp, NULL, 10);
+					if (v > 0) out_id = (int64_t)v;
+				}
+			}
+			if (out_id == 0) {
+				const char *ra = strstr(u, "rbxassetid://");
+				if (ra && (!u_end || ra < u_end)) {
+					ra += 13;
+					if (*ra >= '0' && *ra <= '9') {
+						long long v = strtoll(ra, NULL, 10);
+						if (v > 0) out_id = (int64_t)v;
+					}
+				}
+			}
+		}
+	}
+	free(tmp);
+	return out_id;
+}
+
 static int is_allowed_asset_redirect_url(const char *url) {
 	if (!url || strncmp(url, "https://", 8) != 0) return 0;
 	const char *h = url + 8;
@@ -1100,10 +1148,16 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	int cres = RW_CURLE_OK;
 	long up_status = 0;
 	int used_public_fallback = 0;
+	int used_xml_unwrap = 0;
+	int64_t req_asset_id = 0;
+	if (req->query) {
+		const char *idp = strstr(req->query, "id=");
+		if (idp) req_asset_id = strtoll(idp + 3, NULL, 10);
+	}
 	char cur_url[RW_MAX_URL_LEN];
 	snprintf(cur_url, sizeof(cur_url), "%s", url);
 
-	for (int hop = 0; hop <= (allow_asset_redir ? 6 : 0); hop++) {
+	for (int hop = 0; hop <= (allow_asset_redir ? 8 : 0); hop++) {
 		if (hop > 0) {
 			free(acc.buf);
 			memset(&acc, 0, sizeof(acc));
@@ -1149,6 +1203,29 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		    hop < 6 && is_allowed_asset_redirect_url(acc.location)) {
 			snprintf(cur_url, sizeof(cur_url), "%s", acc.location);
 			continue;
+		}
+		if (!used_xml_unwrap && hop < 8 && up_status == 200 && mb == HW_ROBLOX_WEB_METHOD_GET &&
+		    (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && acc.buf &&
+		    acc.len >= 32) {
+			const uint8_t *xml_buf = acc.buf;
+			size_t xml_len = acc.len;
+			uint8_t *inflated = NULL;
+			if (acc.buf[0] == 0x1f && acc.buf[1] == 0x8b && acc.buf[2] == 0x08) {
+				size_t raw_len = 0;
+				hw_gz_limits lim = {16u * 1024u * 1024u, 128u};
+				if (hw_gz_inflate(acc.buf, acc.len, &lim, &inflated, &raw_len) == 0 && inflated && raw_len > 0) {
+					xml_buf = inflated;
+					xml_len = raw_len;
+				}
+			}
+			int64_t inner_id = extract_xml_texture_id(xml_buf, xml_len);
+			free(inflated);
+			if (inner_id > 0 && inner_id != req_asset_id) {
+				used_xml_unwrap = 1;
+				snprintf(cur_url, sizeof(cur_url), "https://assetdelivery.roblox.com/v1/asset/?id=%lld",
+				         (long long)inner_id);
+				continue;
+			}
 		}
 		if (!used_public_fallback && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
 		    strcmp(rule->name, "assetdelivery") == 0 && req->query) {
@@ -1206,7 +1283,9 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	         acc.content_type[0] ? acc.content_type : "application/octet-stream");
 	add_security_headers(resp, 0);
 	add_hdr(resp, "Cache-Control: no-store");
-	if (used_public_fallback && final_status == 200) {
+	if (used_xml_unwrap && final_status == 200) {
+		add_hdr(resp, "X-Roblox-Cache: xml-unwrapped");
+	} else if (used_public_fallback && final_status == 200) {
 		add_hdr(resp, "X-Roblox-Cache: public-fallback");
 	}
 

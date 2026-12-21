@@ -53,6 +53,20 @@
 
       const hashes = (opts.serverCertificateHashes || []).map((h) =>
         b64(h.value instanceof Uint8Array ? h.value : new Uint8Array(h.value.buffer || h.value)));
+      this._toolSeq = 0;
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          this._cmdChan = new BroadcastChannel('rbx-wt-cmd');
+          this._cmdChan.onmessage = (ev) => {
+            const msg = ev && ev.data;
+            if (!msg || msg.type !== 'tool_activate') return;
+            if (this._done || !this._ws || this._ws.readyState !== 1) return;
+            const seq = (++this._toolSeq) & 0xffff;
+            const slot = (Number(msg.slot) || 0) & 0xff;
+            try { this._send(T_DGRAM, 0, new Uint8Array([0x5b, seq & 0xff, (seq >> 8) & 0xff, slot])); } catch {}
+          };
+        } catch {}
+      }
       this._connect(String(url), hashes, 1);
     }
 
@@ -159,6 +173,7 @@
 
     _teardown(err) {
       this._done = true;
+      if (this._cmdChan) { try { this._cmdChan.close(); } catch {} this._cmdChan = null; }
       try { this._dgramCtl.close(); } catch {}
       try { err ? this._inCtl.error(err) : this._inCtl.close(); } catch {}
       for (const ctl of this._incoming.values()) try { err ? ctl.error(err) : ctl.close(); } catch {}

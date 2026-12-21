@@ -4264,6 +4264,30 @@ static int catalog_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 		if (!st->pg) return resp_err(resp, 503, "postgres pool unavailable");
 		return handle_thumbnails_batch(st, req, resp);
 	}
+	if (strncmp(p, "/roblox/thumbnails/GameIcon/", 28) == 0 ||
+	    strncmp(p, "/roblox/thumbnails/GameThumbnail/", 33) == 0) {
+		int is_icon = (strncmp(p, "/roblox/thumbnails/GameIcon/", 28) == 0);
+		const char *id_str = p + (is_icon ? 28 : 33);
+		if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
+			return resp_err(resp, 405, "method not allowed");
+		}
+		size_t id_len = strlen(id_str);
+		int valid = (id_len >= 1 && id_len <= 20);
+		for (size_t i = 0; valid && i < id_len; i++) {
+			if (id_str[i] < '0' || id_str[i] > '9') valid = 0;
+		}
+		if (!valid) return resp_err(resp, 404, "not found");
+		resp->status = 302;
+		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+			         "Location: /thumbs/%s-%s.png", id_str, is_icon ? "icon" : "thumb");
+		}
+		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+			         "Cache-Control: public, max-age=86400");
+		}
+		return 1;
+	}
 
 	static const char PFX[] = "/roblox/catalog";
 	size_t pfx_len = sizeof(PFX) - 1;

@@ -966,7 +966,6 @@ static void test_cframe_quat_roundtrip(void) {
 			q[2] = (r[7] + r[5]) / (2.0f * s);
 			q[3] = (r[2] - r[6]) / (2.0f * s);
 		}
-		static const uint8_t K_QIDX[4][3] = {{3, 1, 2}, {0, 3, 2}, {0, 1, 3}, {0, 1, 2}};
 		int big = 0;
 		for (int k = 1; k < 4; k++) {
 			if (__builtin_fabsf(q[k]) > __builtin_fabsf(q[big])) big = k;
@@ -974,25 +973,27 @@ static void test_cframe_quat_roundtrip(void) {
 		float norm = (float)__builtin_sqrt((double)(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]));
 		float sign = q[big] < 0.0f ? -1.0f : 1.0f;
 		uint32_t c[3] = {0, 0, 0};
-		for (int k = 0; k < 3; k++) {
-			int32_t iv = (int32_t)(sign * q[K_QIDX[big][k]] / norm * 1.41421356f * 16383.0f) + 16383;
-			if (iv < 0) iv = 0;
-			if (iv > 0x7fff) iv = 0x7fff;
-			c[k] = (uint32_t)iv;
+		for (int qi = 0, k = 0; qi < 4; qi++) {
+			if (qi == big) continue;
+			float v = sign * q[qi] / norm * 1.41421356f * 16383.0f;
+			v += v < 0.0f ? -0.5f : 0.5f;
+			c[k++] = (uint32_t)((int32_t)v & 0x7fff);
 		}
-		uint32_t w = ((uint32_t)big << 30) | (c[2] << 15) | c[1];
+		uint32_t w = ((uint32_t)big << 30) | (c[1] << 15) | c[2];
 		uint8_t x[6] = {(uint8_t)c[0],     (uint8_t)(c[0] >> 8), (uint8_t)w,
 		                (uint8_t)(w >> 8), (uint8_t)(w >> 16),   (uint8_t)(w >> 24)};
-		// Decode back using WebClient.wasm offset-binary LE layout and verify max matrix error < 0.002.
+		// Decode back using WebClient.wasm (0x87cc20) signed 15-bit two's-complement LE layout.
+		static const uint8_t K_DEC_IDX[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
 		uint32_t dc0 = (uint32_t)x[0] | ((uint32_t)x[1] << 8);
 		uint32_t dw = (uint32_t)x[2] | ((uint32_t)x[3] << 8) | ((uint32_t)x[4] << 16) | ((uint32_t)x[5] << 24);
 		int dbig = (int)(dw >> 30);
-		uint32_t dc[3] = {dc0, dw & 0x7fffu, (dw >> 15) & 0x7fffu};
+		uint32_t dc[3] = {dc0, (dw >> 15) & 0x7fffu, dw & 0x7fffu};
 		float dq[4] = {0};
 		float sum_sq = 0.0f;
 		for (int k = 0; k < 3; k++) {
-			float v = ((float)((int32_t)dc[k] - 16383)) / (1.41421356f * 16383.0f);
-			dq[K_QIDX[dbig][k]] = v;
+			int32_t sv = (int32_t)(dc[k] << 17) >> 17;
+			float v = ((float)sv) / (1.41421356f * 16383.0f);
+			dq[K_DEC_IDX[dbig][k]] = v;
 			sum_sq += v * v;
 		}
 		dq[dbig] = sum_sq < 1.0f ? (float)__builtin_sqrt((double)(1.0f - sum_sq)) : 0.0f;

@@ -255,6 +255,14 @@ import '../styles/upstream/loading-overlay.css';
           FFlagBuildExperienceSinglePlaytestCard: 'False',
           FFlagBuildExperiencePlaytestCardPublishCta: 'False',
           FFlagConnectionRelaunchBuildPlaytest: 'False',
+          FFlagEnableSquadLobbyBanners: 'False',
+          FFlagIsSquadLobbySessionEnabled: 'False',
+          FFlagLuaAppEnablePlaySquadButton3: 'False',
+          FFlagAppChatInExpConnectIconEnableSquadIndicator2: 'False',
+          FFlagAppChatAddConnectUnibarForActiveSquad: 'False',
+          FFlagIsSquadCoordinationExperienceJoinExperimentExposureEnabled: 'False',
+          FFlagEnableSquadTopBannerWideMode: 'False',
+          FFlagGateEducationalPopupVisibilityViaGUAC: 'False',
         };
 
         const qs = new URLSearchParams(window.location.search);
@@ -847,6 +855,37 @@ import '../styles/upstream/loading-overlay.css';
                 headers: { 'Content-Type': 'application/json; charset=utf-8' },
               });
             }
+            if (
+              info.pathname.includes('/universal-app-configuration/') ||
+              info.pathname.includes('/player-policy')
+            ) {
+              try {
+                const res = await origFetch(nextInput, init);
+                if (res.ok) return res;
+              } catch {
+                // fall through
+              }
+              return new Response(
+                JSON.stringify({
+                  isSubjectToChinaPolicies: false,
+                  IsSubjectToChinaPolicies: false,
+                  isLuobuServer: false,
+                  IsLuobuServer: false,
+                  shouldShowLuobuWarning: false,
+                  ShouldShowLuobuWarning: false,
+                  showLuobuWarningToast: false,
+                  enableLuobu: false,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+              );
+            }
+            if (
+              info.pathname.includes('/marketplace/productinfo') ||
+              info.pathname.includes('/v2/assets/') ||
+              info.pathname.includes('/v2/groups/')
+            ) {
+              return origFetch(nextInput, init);
+            }
             return new Response(null, { status: 204 });
           }
 
@@ -922,6 +961,30 @@ import '../styles/upstream/loading-overlay.css';
           setProgress(55, 'Preparing WebClient runtime...');
           await loadScript('/roblox-web/rewrite.js', false).catch(() => {});
           installWasmKeybindGuard();
+
+          const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
+          let activeToolSlot = 0;
+          let lastToolFireMs = 0;
+          window.addEventListener('keydown', (ev) => {
+            const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+            if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
+            if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
+              const slot = Number(ev.code.slice(5));
+              activeToolSlot = activeToolSlot === slot ? 0 : slot;
+            }
+          });
+          playCanvas?.addEventListener('pointerdown', (ev) => {
+            if (ev.button !== 0 || !wtCmdChan) return;
+            const now = performance.now();
+            if (now - lastToolFireMs < 220) return;
+            lastToolFireMs = now;
+            try {
+              wtCmdChan.postMessage({ type: 'tool_activate', slot: activeToolSlot });
+            } catch {}
+          });
+          window.addEventListener('pagehide', () => {
+            try { wtCmdChan?.close(); } catch {}
+          });
 
           setProgress(85, 'Loading Roblox WebClient engine...');
           await loadScript('/rbx/cdn/WasmLoader.js?v=8', true);

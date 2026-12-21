@@ -3648,8 +3648,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		                  : resp_send_roblox_error(resp, 401, 0, "Authorization has been denied for this request.", 1,
 		                                           0, NULL, is_head);
 	}
-	if (match_id_path(path_buf, "/v1/users/", "/groups/roles", &id) ||
-	    match_id_path(path_buf, "/v2/users/", "/groups/roles", &id)) {
+	if (match_signed_id_path(path_buf, "/v1/users/", "/groups/roles", &id) ||
+	    match_signed_id_path(path_buf, "/v2/users/", "/groups/roles", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_groups_roles(id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/friends", &id)) {
@@ -3830,10 +3830,40 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (match_id_path(path_buf, "/v2/assets/", "/details", &id)) {
 		return is_options ? resp_send_options(resp) : handle_economy_asset_details_v2(id, resp, is_head);
 	}
+	if (strcmp(path_buf, "/marketplace/productinfo") == 0 || strcmp(path_buf, "/marketplace/productinfo/") == 0) {
+		if (is_options) return resp_send_options(resp);
+		int64_t aid = 0;
+		char qbuf[32] = "";
+		if (query_get_param(req->query, "assetId", qbuf, sizeof(qbuf)) ||
+		    query_get_param(req->query, "assetid", qbuf, sizeof(qbuf))) {
+			aid = strtoll(qbuf, NULL, 10);
+		}
+		if (aid <= 0) {
+			return resp_send_roblox_error(resp, 400, 1, "Invalid assetId.", 0, 0, NULL, is_head);
+		}
+		return handle_economy_asset_details_v2(aid, resp, is_head);
+	}
 	if (match_id_path(path_buf, "/v1/assets/", "/resellers", &id)) {
 		return is_options ? resp_send_options(resp)
 		                  : resp_send_roblox_error(resp, 401, 0, "Authorization has been denied for this request.", 1,
 		                                           0, NULL, is_head);
+	}
+	if (strcmp(path_buf, "/marketplace/productdetails") == 0 || strcmp(path_buf, "/marketplace/productdetails/") == 0) {
+		if (is_options) return resp_send_options(resp);
+		int64_t pid = 0;
+		char qbuf[32] = "";
+		if (query_get_param(req->query, "productId", qbuf, sizeof(qbuf)) ||
+		    query_get_param(req->query, "productid", qbuf, sizeof(qbuf)) ||
+		    query_get_param(req->query, "assetId", qbuf, sizeof(qbuf))) {
+			pid = strtoll(qbuf, NULL, 10);
+		}
+		if (pid <= 0) {
+			return resp_send_roblox_error(resp, 400, 1, "Invalid productId.", 0, 0, NULL, is_head);
+		}
+		return handle_economy_asset_details_v2(pid, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v2/groups") == 0 || strcmp(path_buf, "/v2/groups/") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_metadata(resp, is_head);
@@ -4043,8 +4073,29 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/account-security-service/v1/metrics/record") == 0 ||
 	    strcmp(path_buf, "/experience-signals-ingest/public/v1/events/optimized") == 0 ||
 	    strcmp(path_buf, "/experience-signals-ingest/public/v1/events/single") == 0 ||
-	    strcmp(path_buf, "/rotating-client-service/v1/defer/raven") == 0) {
+	    strcmp(path_buf, "/rotating-client-service/v1/defer/raven") == 0 ||
+	    strcmp(path_buf, "/rm3-evidence-filter/v1/upload-screenshot") == 0) {
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/access-management/v1/feature-access") == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(resp, 200, "{\"featureAccessList\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/modals-api/v1/prompts") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"prompts\":[]}", is_head);
+	}
+	if (strncmp(path_buf, "/v1/user-localization-settings/", 31) == 0) {
+		return is_options
+		           ? resp_send_options(resp)
+		           : resp_send_static_json(resp, 200, "{\"isUserChoice\":false,\"localeCode\":\"en_us\"}", is_head);
+	}
+	if (strncmp(path_buf, "/v1/supported-languages/", 24) == 0) {
+		return is_options ? resp_send_options(resp)
+		                  : resp_send_static_json(
+		                        resp, 200,
+		                        "{\"data\":[{\"locale\":{\"id\":1,\"locale\":\"en_us\",\"name\":\"English(US)\","
+		                        "\"nativeName\":\"English\"},\"isEnabledForFullExperience\":true}]}",
+		                        is_head);
 	}
 	if (strcmp(path_buf, "/beacon-api/v1/measurements") == 0) {
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"message\":\"ok\"}", is_head);
