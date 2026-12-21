@@ -1,0 +1,44 @@
+---
+import { getOfficialAsset } from './officialAssets';
+import type { OfficialAssetId } from './officialAssets';
+
+interface Props {
+  id: OfficialAssetId;
+  alt?: string;
+  width?: number;
+  height?: number;
+  loading?: 'lazy' | 'eager';
+  decoding?: 'async' | 'sync' | 'auto';
+  class?: string;
+  style?: string;
+  ariaHidden?: boolean;
+}
+
+const {
+  id,
+  alt = '',
+  width,
+  height,
+  loading = 'lazy',
+  decoding = 'async',
+  class: className = '',
+  style,
+  ariaHidden,
+} = Astro.props;
+
+const asset = getOfficialAsset(id);
+const resolvedWidth = width ?? asset.width ?? undefined;
+const resolvedHeight = height ?? asset.height ?? undefined;
+const isDecorative = ariaHidden ?? alt === '';
+---
+<img
+  src={asset.publicUrl}
+  alt={alt}
+  width={resolvedWidth}
+  height={resolvedHeight}
+  loading={loading}
+  decoding={decoding}
+  class={className || undefined}
+  style={style}
+  aria-hidden={isDecorative ? 'true' : undefined}
+/>

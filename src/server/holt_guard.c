@@ -719,3 +719,61 @@ int hw_holt_render_gate_html(const char *mount_prefix, char *buf, size_t cap) {
 	                 mp);
 	return (n >= 0 && (size_t)n < cap) ? n : -1;
 }
+
+static void html_escape_str(const char *src, char *dst, size_t cap) {
+	if (!dst || cap == 0) return;
+	size_t o = 0;
+	if (src) {
+		for (const char *p = src; *p && o + 6 < cap; p++) {
+			switch (*p) {
+			case '&':
+				memcpy(dst + o, "&amp;", 5);
+				o += 5;
+				break;
+			case '<':
+				memcpy(dst + o, "&lt;", 4);
+				o += 4;
+				break;
+			case '>':
+				memcpy(dst + o, "&gt;", 4);
+				o += 4;
+				break;
+			case '"':
+				memcpy(dst + o, "&quot;", 6);
+				o += 6;
+				break;
+			case '\'':
+				memcpy(dst + o, "&#39;", 5);
+				o += 5;
+				break;
+			default:
+				dst[o++] = *p;
+				break;
+			}
+		}
+	}
+	dst[o] = '\0';
+}
+
+int hw_holt_render_blocked_html(const char *host, const char *category, char *buf, size_t cap) {
+	if (!buf || cap == 0) return -1;
+	char esc_host[256];
+	char esc_cat[256];
+	html_escape_str((host && *host) ? host : "requested site", esc_host, sizeof(esc_host));
+	html_escape_str((category && *category) ? category : "Restricted content", esc_cat, sizeof(esc_cat));
+	int n = snprintf(buf, cap,
+	                 "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+	                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+	                 "<title>Access Blocked</title>"
+	                 "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:4rem auto;"
+	                 "padding:0 1.25rem;color:#0f172a;background:#f8fafc}"
+	                 ".card{background:#fff;border:1px solid #fecaca;border-radius:10px;padding:1.75rem}"
+	                 "h1{margin:0 0 .75rem;color:#b91c1c;font-size:1.35rem}"
+	                 "p{color:#475569;line-height:1.6;margin:.5rem 0}"
+	                 "code{background:#f1f5f9;padding:.15rem .4rem;border-radius:4px;font-size:.9em}</style></head>"
+	                 "<body><div class=\"card\"><h1>Access Blocked</h1>"
+	                 "<p>Access to <code>%s</code> is blocked by the network content filter.</p>"
+	                 "<p>Reason: <code>%s</code></p></div></body></html>",
+	                 esc_host, esc_cat);
+	return (n >= 0 && (size_t)n < cap) ? n : -1;
+}

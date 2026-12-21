@@ -21,6 +21,9 @@
 
 #define CDN_KEY_BUCKETS 1024u
 #define CDN_TAG_BUCKETS 512u
+#define CDN_SHARDS      32u
+#define CDN_SHARD_MIN_B (64u * 1024u)
+#define CDN_SHARD_MIN_E 128u
 
 typedef struct cdn_slot cdn_slot;
 typedef struct cdn_tag_bucket cdn_tag_bucket;
@@ -39,7 +42,7 @@ struct cdn_tag_bucket {
 	struct cdn_tag_bucket *hnext;
 };
 
-// Owned exclusively by hw_cdn_cache under c->lock; entry itself is immutable and refcounted.
+// Owned exclusively by its cdn_shard under sh->lock; entry itself is immutable and refcounted.
 struct cdn_slot {
 	char *host;
 	char *path;
@@ -54,26 +57,35 @@ struct cdn_slot {
 	int tag_link_count;
 };
 
-struct hw_cdn_cache {
-	pthread_mutex_t lock;
+typedef struct cdn_shard {
+	_Alignas(64) pthread_mutex_t lock;
 	cdn_slot **buckets;
 	size_t nbuckets;
 	cdn_tag_bucket **tag_buckets;
 	size_t ntag_buckets;
 	cdn_slot *lru_head; // most recently used
 	cdn_slot *lru_tail; // least recently used
+	size_t bytes_used;
+	size_t bytes_max;
+	size_t entries;
+	size_t entries_max;
+} cdn_shard;
+
+struct hw_cdn_cache {
+	cdn_shard *shards;
+	size_t nshards;
 	size_t max_bytes;
 	size_t max_entries;
-	size_t bytes_used;
-	size_t entries;
-	uint64_t hits;
-	uint64_t misses;
-	uint64_t stale_hits;
-	uint64_t revalidations;
-	uint64_t evictions;
-	uint64_t tag_purges;
-	uint64_t (*now_ms_fn)(void *ctx);
-	void *now_ms_ctx;
+	_Atomic size_t bytes_used;
+	_Atomic size_t entries;
+	_Atomic uint64_t hits;
+	_Atomic uint64_t misses;
+	_Atomic uint64_t stale_hits;
+	_Atomic uint64_t revalidations;
+	_Atomic uint64_t evictions;
+	_Atomic uint64_t tag_purges;
+	_Atomic(uint64_t (*)(void *ctx)) now_ms_fn;
+	_Atomic(void *) now_ms_ctx;
 };
 
 static uint64_t monotonic_ms(void) {
@@ -83,8 +95,13 @@ static uint64_t monotonic_ms(void) {
 }
 
 static uint64_t cache_now_ms(const hw_cdn_cache *c) {
-	if (c->now_ms_fn) return c->now_ms_fn(c->now_ms_ctx);
+	uint64_t (*fn)(void *) = atomic_load_explicit(&c->now_ms_fn, memory_order_acquire);
+	if (fn) return fn(atomic_load_explicit(&c->now_ms_ctx, memory_order_relaxed));
 	return monotonic_ms();
+}
+
+static inline size_t shard_index(const hw_cdn_cache *c, uint64_t h) {
+	return (size_t)((h >> 32) & (c->nshards - 1u));
 }
 
 static uint64_t hash_str(const char *s) {
@@ -180,35 +197,35 @@ static int slot_matches_key(const cdn_slot *s, const char *host, const char *pat
 	return 1;
 }
 
-static void lru_unlink(hw_cdn_cache *c, cdn_slot *s) {
+static void lru_unlink(cdn_shard *sh, cdn_slot *s) {
 	if (s->lru_prev) {
 		s->lru_prev->lru_next = s->lru_next;
-	} else if (c->lru_head == s) {
-		c->lru_head = s->lru_next;
+	} else if (sh->lru_head == s) {
+		sh->lru_head = s->lru_next;
 	}
 	if (s->lru_next) {
 		s->lru_next->lru_prev = s->lru_prev;
-	} else if (c->lru_tail == s) {
-		c->lru_tail = s->lru_prev;
+	} else if (sh->lru_tail == s) {
+		sh->lru_tail = s->lru_prev;
 	}
 	s->lru_prev = NULL;
 	s->lru_next = NULL;
 }
 
-static void lru_push_front(hw_cdn_cache *c, cdn_slot *s) {
+static void lru_push_front(cdn_shard *sh, cdn_slot *s) {
 	s->lru_prev = NULL;
-	s->lru_next = c->lru_head;
-	if (c->lru_head) {
-		c->lru_head->lru_prev = s;
+	s->lru_next = sh->lru_head;
+	if (sh->lru_head) {
+		sh->lru_head->lru_prev = s;
 	} else {
-		c->lru_tail = s;
+		sh->lru_tail = s;
 	}
-	c->lru_head = s;
+	sh->lru_head = s;
 }
 
-static void hash_unlink(hw_cdn_cache *c, cdn_slot *s) {
-	size_t idx = (size_t)(s->hash & (c->nbuckets - 1));
-	cdn_slot **pp = &c->buckets[idx];
+static void hash_unlink(cdn_shard *sh, cdn_slot *s) {
+	size_t idx = (size_t)(s->hash & (sh->nbuckets - 1));
+	cdn_slot **pp = &sh->buckets[idx];
 	while (*pp) {
 		if (*pp == s) {
 			*pp = s->hnext;
@@ -219,9 +236,9 @@ static void hash_unlink(hw_cdn_cache *c, cdn_slot *s) {
 	}
 }
 
-static cdn_tag_bucket *tag_bucket_find(hw_cdn_cache *c, const char *tag, uint64_t h) {
-	size_t idx = (size_t)(h & (c->ntag_buckets - 1));
-	cdn_tag_bucket *b = c->tag_buckets[idx];
+static cdn_tag_bucket *tag_bucket_find(cdn_shard *sh, const char *tag, uint64_t h) {
+	size_t idx = (size_t)(h & (sh->ntag_buckets - 1));
+	cdn_tag_bucket *b = sh->tag_buckets[idx];
 	while (b) {
 		if (b->hash == h && strcmp(b->tag, tag) == 0) return b;
 		b = b->hnext;
@@ -229,24 +246,24 @@ static cdn_tag_bucket *tag_bucket_find(hw_cdn_cache *c, const char *tag, uint64_
 	return NULL;
 }
 
-static cdn_tag_bucket *tag_bucket_get_or_create(hw_cdn_cache *c, const char *tag) {
+static cdn_tag_bucket *tag_bucket_get_or_create(cdn_shard *sh, const char *tag) {
 	uint64_t h = hash_str(tag);
-	cdn_tag_bucket *b = tag_bucket_find(c, tag, h);
+	cdn_tag_bucket *b = tag_bucket_find(sh, tag, h);
 	if (b) return b;
 	b = calloc(1, sizeof(*b));
 	if (!b) return NULL;
 	snprintf(b->tag, sizeof(b->tag), "%s", tag);
 	b->hash = h;
-	size_t idx = (size_t)(h & (c->ntag_buckets - 1));
-	b->hnext = c->tag_buckets[idx];
-	c->tag_buckets[idx] = b;
+	size_t idx = (size_t)(h & (sh->ntag_buckets - 1));
+	b->hnext = sh->tag_buckets[idx];
+	sh->tag_buckets[idx] = b;
 	return b;
 }
 
-static void tag_bucket_free_if_empty(hw_cdn_cache *c, cdn_tag_bucket *b) {
+static void tag_bucket_free_if_empty(cdn_shard *sh, cdn_tag_bucket *b) {
 	if (b->head != NULL) return;
-	size_t idx = (size_t)(b->hash & (c->ntag_buckets - 1));
-	cdn_tag_bucket **pp = &c->tag_buckets[idx];
+	size_t idx = (size_t)(b->hash & (sh->ntag_buckets - 1));
+	cdn_tag_bucket **pp = &sh->tag_buckets[idx];
 	while (*pp) {
 		if (*pp == b) {
 			*pp = b->hnext;
@@ -257,10 +274,10 @@ static void tag_bucket_free_if_empty(hw_cdn_cache *c, cdn_tag_bucket *b) {
 	}
 }
 
-static int slot_index_tags(hw_cdn_cache *c, cdn_slot *s) {
+static int slot_index_tags(cdn_shard *sh, cdn_slot *s) {
 	s->tag_link_count = 0;
 	for (int i = 0; i < s->entry->tag_count; i++) {
-		cdn_tag_bucket *b = tag_bucket_get_or_create(c, s->entry->tags[i]);
+		cdn_tag_bucket *b = tag_bucket_get_or_create(sh, s->entry->tags[i]);
 		if (!b) {
 			// Roll back already linked tags on OOM.
 			for (int j = 0; j < s->tag_link_count; j++) {
@@ -272,7 +289,7 @@ static int slot_index_tags(hw_cdn_cache *c, cdn_slot *s) {
 					ob->head = lnk->next;
 				}
 				if (lnk->next) lnk->next->prev = lnk->prev;
-				tag_bucket_free_if_empty(c, ob);
+				tag_bucket_free_if_empty(sh, ob);
 			}
 			s->tag_link_count = 0;
 			return -1;
@@ -288,7 +305,7 @@ static int slot_index_tags(hw_cdn_cache *c, cdn_slot *s) {
 	return 0;
 }
 
-static void slot_unindex_tags(hw_cdn_cache *c, cdn_slot *s, cdn_tag_bucket *keep_bucket) {
+static void slot_unindex_tags(cdn_shard *sh, cdn_slot *s, cdn_tag_bucket *keep_bucket) {
 	for (int i = 0; i < s->tag_link_count; i++) {
 		cdn_tag_link *lnk = &s->tag_links[i];
 		cdn_tag_bucket *b = lnk->bucket;
@@ -301,7 +318,7 @@ static void slot_unindex_tags(hw_cdn_cache *c, cdn_slot *s, cdn_tag_bucket *keep
 		lnk->prev = NULL;
 		lnk->next = NULL;
 		lnk->bucket = NULL;
-		if (b != keep_bucket) tag_bucket_free_if_empty(c, b);
+		if (b != keep_bucket) tag_bucket_free_if_empty(sh, b);
 	}
 	s->tag_link_count = 0;
 }
@@ -315,24 +332,35 @@ static void slot_free(cdn_slot *s) {
 	free(s);
 }
 
-static void cache_remove_slot(hw_cdn_cache *c, cdn_slot *s, cdn_tag_bucket *keep_bucket) {
-	lru_unlink(c, s);
-	hash_unlink(c, s);
-	slot_unindex_tags(c, s, keep_bucket);
-	c->bytes_used -= s->entry->body_len;
-	c->entries--;
-	slot_free(s);
+static void slot_free_list(cdn_slot *head) {
+	while (head) {
+		cdn_slot *next = head->lru_next;
+		head->lru_next = NULL;
+		slot_free(head);
+		head = next;
+	}
 }
 
-static cdn_slot *cache_find_slot(hw_cdn_cache *c, const hw_cdn_key *key, char enc_out[16], uint64_t *hash_out) {
-	const char *origin = key->vary_origin_val ? key->vary_origin_val : "";
-	normalize_encoding(key->encoding, enc_out);
-	uint64_t h = key_hash(key->host, key->path, enc_out, origin);
-	if (hash_out) *hash_out = h;
-	size_t idx = (size_t)(h & (c->nbuckets - 1));
-	cdn_slot *s = c->buckets[idx];
+static void shard_detach_slot(hw_cdn_cache *c, cdn_shard *sh, cdn_slot *s, cdn_tag_bucket *keep_bucket,
+                              cdn_slot **deferred) {
+	lru_unlink(sh, s);
+	hash_unlink(sh, s);
+	slot_unindex_tags(sh, s, keep_bucket);
+	size_t blen = s->entry->body_len;
+	sh->bytes_used -= blen;
+	sh->entries--;
+	atomic_fetch_sub_explicit(&c->bytes_used, blen, memory_order_relaxed);
+	atomic_fetch_sub_explicit(&c->entries, 1, memory_order_relaxed);
+	s->lru_next = *deferred;
+	*deferred = s;
+}
+
+static cdn_slot *shard_find_slot(cdn_shard *sh, const char *host, const char *path, const char *enc, const char *origin,
+                                 uint64_t h) {
+	size_t idx = (size_t)(h & (sh->nbuckets - 1));
+	cdn_slot *s = sh->buckets[idx];
 	while (s) {
-		if (slot_matches_key(s, key->host, key->path, enc_out, origin, h)) return s;
+		if (slot_matches_key(s, host, path, enc, origin, h)) return s;
 		s = s->hnext;
 	}
 	return NULL;
@@ -355,52 +383,83 @@ void hw_cdn_entry_unref(hw_cdn_entry *e) {
 hw_cdn_cache *hw_cdn_cache_new(size_t max_bytes, size_t max_entries) {
 	hw_cdn_cache *c = calloc(1, sizeof(*c));
 	if (!c) return NULL;
-	c->nbuckets = CDN_KEY_BUCKETS;
-	c->ntag_buckets = CDN_TAG_BUCKETS;
-	c->buckets = calloc(c->nbuckets, sizeof(*c->buckets));
-	c->tag_buckets = calloc(c->ntag_buckets, sizeof(*c->tag_buckets));
-	if (!c->buckets || !c->tag_buckets) goto fail;
-	if (pthread_mutex_init(&c->lock, NULL) != 0) goto fail;
 	c->max_bytes = max_bytes ? max_bytes : HW_CDN_DEFAULT_BYTES;
 	c->max_entries = max_entries ? max_entries : HW_CDN_DEFAULT_ENTRIES;
+	// Keep tiny unit-test caches single-shard for exact global LRU ordering; shard real caches
+	// across CDN_SHARDS cache-line-aligned mutexes to eliminate 28-core lock contention.
+	c->nshards = (c->max_bytes >= CDN_SHARD_MIN_B && c->max_entries >= CDN_SHARD_MIN_E) ? CDN_SHARDS : 1u;
+	c->shards = calloc(c->nshards, sizeof(*c->shards));
+	if (!c->shards) {
+		free(c);
+		return NULL;
+	}
+	size_t nb = c->nshards == 1u ? CDN_KEY_BUCKETS : 64u;
+	size_t ntb = c->nshards == 1u ? CDN_TAG_BUCKETS : 32u;
+	size_t per_b = c->max_bytes / c->nshards;
+	size_t per_e = c->max_entries / c->nshards;
+	if (per_b == 0) per_b = 1;
+	if (per_e == 0) per_e = 1;
+
+	size_t init_done = 0;
+	for (size_t i = 0; i < c->nshards; i++) {
+		cdn_shard *sh = &c->shards[i];
+		sh->nbuckets = nb;
+		sh->ntag_buckets = ntb;
+		sh->bytes_max = per_b;
+		sh->entries_max = per_e;
+		sh->buckets = calloc(nb, sizeof(*sh->buckets));
+		sh->tag_buckets = calloc(ntb, sizeof(*sh->tag_buckets));
+		if (!sh->buckets || !sh->tag_buckets || pthread_mutex_init(&sh->lock, NULL) != 0) {
+			free(sh->buckets);
+			free(sh->tag_buckets);
+			goto fail;
+		}
+		init_done = i + 1;
+	}
 	return c;
 
 fail:
-	free(c->buckets);
-	free(c->tag_buckets);
+	for (size_t i = 0; i < init_done; i++) {
+		pthread_mutex_destroy(&c->shards[i].lock);
+		free(c->shards[i].buckets);
+		free(c->shards[i].tag_buckets);
+	}
+	free(c->shards);
 	free(c);
 	return NULL;
 }
 
 void hw_cdn_cache_free(hw_cdn_cache *c) {
 	if (!c) return;
-	cdn_slot *s = c->lru_head;
-	while (s) {
-		cdn_slot *next = s->lru_next;
-		slot_unindex_tags(c, s, NULL);
-		slot_free(s);
-		s = next;
-	}
-	for (size_t i = 0; i < c->ntag_buckets; i++) {
-		cdn_tag_bucket *b = c->tag_buckets[i];
-		while (b) {
-			cdn_tag_bucket *next = b->hnext;
-			free(b);
-			b = next;
+	for (size_t i = 0; i < c->nshards; i++) {
+		cdn_shard *sh = &c->shards[i];
+		cdn_slot *s = sh->lru_head;
+		while (s) {
+			cdn_slot *next = s->lru_next;
+			slot_unindex_tags(sh, s, NULL);
+			slot_free(s);
+			s = next;
 		}
+		for (size_t j = 0; j < sh->ntag_buckets; j++) {
+			cdn_tag_bucket *b = sh->tag_buckets[j];
+			while (b) {
+				cdn_tag_bucket *next = b->hnext;
+				free(b);
+				b = next;
+			}
+		}
+		pthread_mutex_destroy(&sh->lock);
+		free(sh->buckets);
+		free(sh->tag_buckets);
 	}
-	pthread_mutex_destroy(&c->lock);
-	free(c->buckets);
-	free(c->tag_buckets);
+	free(c->shards);
 	free(c);
 }
 
 void hw_cdn_cache_set_clock(hw_cdn_cache *c, uint64_t (*now_ms_fn)(void *ctx), void *ctx) {
 	if (!c) return;
-	pthread_mutex_lock(&c->lock);
-	c->now_ms_fn = now_ms_fn;
-	c->now_ms_ctx = ctx;
-	pthread_mutex_unlock(&c->lock);
+	atomic_store_explicit(&c->now_ms_ctx, ctx, memory_order_relaxed);
+	atomic_store_explicit(&c->now_ms_fn, now_ms_fn, memory_order_release);
 }
 
 int hw_cdn_parse_tags(const char *header_val, char out[][HW_CDN_TAG_MAX], int max_tags) {
@@ -428,6 +487,35 @@ int hw_cdn_parse_tags(const char *header_val, char out[][HW_CDN_TAG_MAX], int ma
 		count++;
 	}
 	return count;
+}
+
+static void cache_enforce_global_cap(hw_cdn_cache *c, size_t skip_si, cdn_slot **deferred, uint64_t *evicted) {
+	if (c->nshards <= 1u) return;
+	for (int pass = 0; pass < 2; pass++) {
+		if (atomic_load_explicit(&c->bytes_used, memory_order_relaxed) <= c->max_bytes &&
+		    atomic_load_explicit(&c->entries, memory_order_relaxed) <= c->max_entries) {
+			break;
+		}
+		for (size_t k = 1; k < c->nshards; k++) {
+			if (atomic_load_explicit(&c->bytes_used, memory_order_relaxed) <= c->max_bytes &&
+			    atomic_load_explicit(&c->entries, memory_order_relaxed) <= c->max_entries) {
+				break;
+			}
+			cdn_shard *os = &c->shards[(skip_si + k) & (c->nshards - 1u)];
+			if (pass == 0) {
+				if (pthread_mutex_trylock(&os->lock) != 0) continue;
+			} else {
+				pthread_mutex_lock(&os->lock);
+			}
+			while ((atomic_load_explicit(&c->bytes_used, memory_order_relaxed) > c->max_bytes ||
+			        atomic_load_explicit(&c->entries, memory_order_relaxed) > c->max_entries) &&
+			       os->lru_tail) {
+				shard_detach_slot(c, os, os->lru_tail, NULL, deferred);
+				(*evicted)++;
+			}
+			pthread_mutex_unlock(&os->lock);
+		}
+	}
 }
 
 int hw_cdn_cache_put(hw_cdn_cache *c, const hw_cdn_key *key, const hw_cdn_put_opts *opts) {
@@ -478,7 +566,6 @@ int hw_cdn_cache_put(hw_cdn_cache *c, const hw_cdn_key *key, const hw_cdn_put_op
 	}
 	s->hash = key_hash(s->host, s->path, s->encoding, s->origin);
 
-	pthread_mutex_lock(&c->lock);
 	uint64_t now = cache_now_ms(c);
 	if (opts->ttl_ms > 0) {
 		e->expires_ms = now + opts->ttl_ms;
@@ -488,29 +575,42 @@ int hw_cdn_cache_put(hw_cdn_cache *c, const hw_cdn_key *key, const hw_cdn_put_op
 		e->stale_until_ms = now + opts->swr_ms;
 	}
 
-	if (slot_index_tags(c, s) != 0) {
-		pthread_mutex_unlock(&c->lock);
+	size_t si = shard_index(c, s->hash);
+	cdn_shard *sh = &c->shards[si];
+	cdn_slot *deferred = NULL;
+	uint64_t evicted = 0;
+
+	pthread_mutex_lock(&sh->lock);
+	if (slot_index_tags(sh, s) != 0) {
+		pthread_mutex_unlock(&sh->lock);
 		slot_free(s);
 		return -1;
 	}
 
 	// Replace existing slot with the same Vary-aware key before checking eviction budgets.
-	char enc_tmp[16];
-	cdn_slot *old = cache_find_slot(c, key, enc_tmp, NULL);
-	if (old) cache_remove_slot(c, old, NULL);
+	cdn_slot *old = shard_find_slot(sh, s->host, s->path, s->encoding, s->origin, s->hash);
+	if (old) shard_detach_slot(c, sh, old, NULL, &deferred);
 
-	while ((c->bytes_used + e->body_len > c->max_bytes || c->entries >= c->max_entries) && c->lru_tail) {
-		cache_remove_slot(c, c->lru_tail, NULL);
-		c->evictions++;
+	while ((sh->bytes_used + e->body_len > sh->bytes_max || sh->entries >= sh->entries_max) && sh->lru_tail) {
+		shard_detach_slot(c, sh, sh->lru_tail, NULL, &deferred);
+		evicted++;
 	}
 
-	size_t idx = (size_t)(s->hash & (c->nbuckets - 1));
-	s->hnext = c->buckets[idx];
-	c->buckets[idx] = s;
-	lru_push_front(c, s);
-	c->bytes_used += e->body_len;
-	c->entries++;
-	pthread_mutex_unlock(&c->lock);
+	size_t idx = (size_t)(s->hash & (sh->nbuckets - 1));
+	s->hnext = sh->buckets[idx];
+	sh->buckets[idx] = s;
+	lru_push_front(sh, s);
+	sh->bytes_used += e->body_len;
+	sh->entries++;
+	size_t total_b = atomic_fetch_add_explicit(&c->bytes_used, e->body_len, memory_order_relaxed) + e->body_len;
+	size_t total_e = atomic_fetch_add_explicit(&c->entries, 1, memory_order_relaxed) + 1;
+	pthread_mutex_unlock(&sh->lock);
+
+	if (total_b > c->max_bytes || total_e > c->max_entries) {
+		cache_enforce_global_cap(c, si, &deferred, &evicted);
+	}
+	if (evicted > 0) atomic_fetch_add_explicit(&c->evictions, evicted, memory_order_relaxed);
+	slot_free_list(deferred);
 	return 0;
 }
 
@@ -518,40 +618,51 @@ hw_cdn_entry *hw_cdn_cache_get(hw_cdn_cache *c, const hw_cdn_key *key, enum hw_c
 	if (status_out) *status_out = HW_CDN_MISS;
 	if (!c || !key || !key->host || !*key->host || !key->path || !*key->path) return NULL;
 
-	pthread_mutex_lock(&c->lock);
+	const char *origin = key->vary_origin_val ? key->vary_origin_val : "";
 	char enc_tmp[16];
-	cdn_slot *s = cache_find_slot(c, key, enc_tmp, NULL);
+	normalize_encoding(key->encoding, enc_tmp);
+	uint64_t h = key_hash(key->host, key->path, enc_tmp, origin);
+	uint64_t now = cache_now_ms(c);
+	cdn_shard *sh = &c->shards[shard_index(c, h)];
+	cdn_slot *deferred = NULL;
+
+	pthread_mutex_lock(&sh->lock);
+	cdn_slot *s = shard_find_slot(sh, key->host, key->path, enc_tmp, origin, h);
 	if (!s) {
-		c->misses++;
-		pthread_mutex_unlock(&c->lock);
+		pthread_mutex_unlock(&sh->lock);
+		atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
 		return NULL;
 	}
 
-	uint64_t now = cache_now_ms(c);
 	hw_cdn_entry *e = s->entry;
 	if (e->expires_ms > 0 && now < e->expires_ms) {
-		lru_unlink(c, s);
-		lru_push_front(c, s);
+		if (sh->lru_head != s) {
+			lru_unlink(sh, s);
+			lru_push_front(sh, s);
+		}
 		hw_cdn_entry_ref(e);
-		c->hits++;
+		pthread_mutex_unlock(&sh->lock);
+		atomic_fetch_add_explicit(&c->hits, 1, memory_order_relaxed);
 		if (status_out) *status_out = HW_CDN_HIT;
-		pthread_mutex_unlock(&c->lock);
 		return e;
 	}
 	if (now < e->stale_until_ms) {
-		lru_unlink(c, s);
-		lru_push_front(c, s);
+		if (sh->lru_head != s) {
+			lru_unlink(sh, s);
+			lru_push_front(sh, s);
+		}
 		hw_cdn_entry_ref(e);
-		c->stale_hits++;
+		pthread_mutex_unlock(&sh->lock);
+		atomic_fetch_add_explicit(&c->stale_hits, 1, memory_order_relaxed);
 		if (status_out) *status_out = HW_CDN_STALE;
-		pthread_mutex_unlock(&c->lock);
 		return e;
 	}
 
 	// Past stale_until_ms: evict expired slot and report MISS.
-	cache_remove_slot(c, s, NULL);
-	c->misses++;
-	pthread_mutex_unlock(&c->lock);
+	shard_detach_slot(c, sh, s, NULL, &deferred);
+	pthread_mutex_unlock(&sh->lock);
+	slot_free_list(deferred);
+	atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
 	return NULL;
 }
 
@@ -559,18 +670,24 @@ int hw_cdn_cache_revalidate(hw_cdn_cache *c, const hw_cdn_key *key, uint64_t ttl
                             const char *new_etag, int64_t new_last_modified) {
 	if (!c || !key || !key->host || !*key->host || !key->path || !*key->path) return -1;
 
-	pthread_mutex_lock(&c->lock);
+	const char *origin = key->vary_origin_val ? key->vary_origin_val : "";
 	char enc_tmp[16];
-	cdn_slot *s = cache_find_slot(c, key, enc_tmp, NULL);
+	normalize_encoding(key->encoding, enc_tmp);
+	uint64_t h = key_hash(key->host, key->path, enc_tmp, origin);
+	uint64_t now = cache_now_ms(c);
+	cdn_shard *sh = &c->shards[shard_index(c, h)];
+
+	pthread_mutex_lock(&sh->lock);
+	cdn_slot *s = shard_find_slot(sh, key->host, key->path, enc_tmp, origin, h);
 	if (!s) {
-		pthread_mutex_unlock(&c->lock);
+		pthread_mutex_unlock(&sh->lock);
 		return 1;
 	}
 
 	hw_cdn_entry *old = s->entry;
 	hw_cdn_entry *ne = calloc(1, sizeof(*ne));
 	if (!ne) {
-		pthread_mutex_unlock(&c->lock);
+		pthread_mutex_unlock(&sh->lock);
 		return -1;
 	}
 	atomic_init(&ne->refs, 1);
@@ -578,7 +695,7 @@ int hw_cdn_cache_revalidate(hw_cdn_cache *c, const hw_cdn_key *key, uint64_t ttl
 		ne->body = malloc(old->body_len);
 		if (!ne->body) {
 			free(ne);
-			pthread_mutex_unlock(&c->lock);
+			pthread_mutex_unlock(&sh->lock);
 			return -1;
 		}
 		memcpy(ne->body, old->body, old->body_len);
@@ -598,7 +715,6 @@ int hw_cdn_cache_revalidate(hw_cdn_cache *c, const hw_cdn_key *key, uint64_t ttl
 	memcpy(ne->tags, old->tags, sizeof(ne->tags));
 	ne->tag_count = old->tag_count;
 
-	uint64_t now = cache_now_ms(c);
 	if (ttl_ms > 0) {
 		ne->expires_ms = now + ttl_ms;
 		ne->stale_until_ms = swr_ms > 0 ? ne->expires_ms + swr_ms : ne->expires_ms;
@@ -608,53 +724,63 @@ int hw_cdn_cache_revalidate(hw_cdn_cache *c, const hw_cdn_key *key, uint64_t ttl
 	}
 
 	s->entry = ne;
-	lru_unlink(c, s);
-	lru_push_front(c, s);
-	c->revalidations++;
+	if (sh->lru_head != s) {
+		lru_unlink(sh, s);
+		lru_push_front(sh, s);
+	}
+	pthread_mutex_unlock(&sh->lock);
+	atomic_fetch_add_explicit(&c->revalidations, 1, memory_order_relaxed);
 	hw_cdn_entry_unref(old);
-	pthread_mutex_unlock(&c->lock);
 	return 0;
 }
 
 size_t hw_cdn_cache_purge_tag(hw_cdn_cache *c, const char *tag) {
 	if (!c || !tag || !*tag) return 0;
 
-	pthread_mutex_lock(&c->lock);
 	uint64_t h = hash_str(tag);
-	cdn_tag_bucket *b = tag_bucket_find(c, tag, h);
-	if (!b) {
-		pthread_mutex_unlock(&c->lock);
-		return 0;
-	}
-
 	size_t purged = 0;
-	while (b->head) {
-		cdn_slot *s = b->head->slot;
-		// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- slot_unindex_tags unlinks b->head before slot_free(s)
-		cache_remove_slot(c, s, b);
-		purged++;
+	cdn_slot *deferred = NULL;
+
+	for (size_t i = 0; i < c->nshards; i++) {
+		cdn_shard *sh = &c->shards[i];
+		pthread_mutex_lock(&sh->lock);
+		cdn_tag_bucket *b = tag_bucket_find(sh, tag, h);
+		if (b) {
+			while (b->head) {
+				cdn_slot *s = b->head->slot;
+				// NOLINTNEXTLINE(clang-analyzer-unix.Malloc) -- slot_unindex_tags unlinks b->head before free
+				shard_detach_slot(c, sh, s, b, &deferred);
+				purged++;
+			}
+			tag_bucket_free_if_empty(sh, b);
+		}
+		pthread_mutex_unlock(&sh->lock);
 	}
-	tag_bucket_free_if_empty(c, b);
-	c->tag_purges += purged;
-	pthread_mutex_unlock(&c->lock);
+	if (purged > 0) atomic_fetch_add_explicit(&c->tag_purges, purged, memory_order_relaxed);
+	slot_free_list(deferred);
 	return purged;
 }
 
 size_t hw_cdn_cache_purge_host(hw_cdn_cache *c, const char *host) {
 	if (!c || !host || !*host) return 0;
 
-	pthread_mutex_lock(&c->lock);
 	size_t purged = 0;
-	cdn_slot *s = c->lru_head;
-	while (s) {
-		cdn_slot *next = s->lru_next;
-		if (str_eq_lower(s->host, host)) {
-			cache_remove_slot(c, s, NULL);
-			purged++;
+	cdn_slot *deferred = NULL;
+	for (size_t i = 0; i < c->nshards; i++) {
+		cdn_shard *sh = &c->shards[i];
+		pthread_mutex_lock(&sh->lock);
+		cdn_slot *s = sh->lru_head;
+		while (s) {
+			cdn_slot *next = s->lru_next;
+			if (str_eq_lower(s->host, host)) {
+				shard_detach_slot(c, sh, s, NULL, &deferred);
+				purged++;
+			}
+			s = next;
 		}
-		s = next;
+		pthread_mutex_unlock(&sh->lock);
 	}
-	pthread_mutex_unlock(&c->lock);
+	slot_free_list(deferred);
 	return purged;
 }
 
@@ -662,18 +788,23 @@ size_t hw_cdn_cache_purge_prefix(hw_cdn_cache *c, const char *host, const char *
 	if (!c || !host || !*host || !path_prefix) return 0;
 
 	size_t plen = strlen(path_prefix);
-	pthread_mutex_lock(&c->lock);
 	size_t purged = 0;
-	cdn_slot *s = c->lru_head;
-	while (s) {
-		cdn_slot *next = s->lru_next;
-		if (str_eq_lower(s->host, host) && strncmp(s->path, path_prefix, plen) == 0) {
-			cache_remove_slot(c, s, NULL);
-			purged++;
+	cdn_slot *deferred = NULL;
+	for (size_t i = 0; i < c->nshards; i++) {
+		cdn_shard *sh = &c->shards[i];
+		pthread_mutex_lock(&sh->lock);
+		cdn_slot *s = sh->lru_head;
+		while (s) {
+			cdn_slot *next = s->lru_next;
+			if (str_eq_lower(s->host, host) && strncmp(s->path, path_prefix, plen) == 0) {
+				shard_detach_slot(c, sh, s, NULL, &deferred);
+				purged++;
+			}
+			s = next;
 		}
-		s = next;
+		pthread_mutex_unlock(&sh->lock);
 	}
-	pthread_mutex_unlock(&c->lock);
+	slot_free_list(deferred);
 	return purged;
 }
 
@@ -868,14 +999,12 @@ void hw_cdn_cache_stats(hw_cdn_cache *c, hw_cdn_stats *out) {
 	if (!out) return;
 	memset(out, 0, sizeof(*out));
 	if (!c) return;
-	pthread_mutex_lock(&c->lock);
-	out->hits = c->hits;
-	out->misses = c->misses;
-	out->stale_hits = c->stale_hits;
-	out->revalidations = c->revalidations;
-	out->evictions = c->evictions;
-	out->tag_purges = c->tag_purges;
-	out->bytes_used = c->bytes_used;
-	out->entries = c->entries;
-	pthread_mutex_unlock(&c->lock);
+	out->hits = atomic_load_explicit(&c->hits, memory_order_relaxed);
+	out->misses = atomic_load_explicit(&c->misses, memory_order_relaxed);
+	out->stale_hits = atomic_load_explicit(&c->stale_hits, memory_order_relaxed);
+	out->revalidations = atomic_load_explicit(&c->revalidations, memory_order_relaxed);
+	out->evictions = atomic_load_explicit(&c->evictions, memory_order_relaxed);
+	out->tag_purges = atomic_load_explicit(&c->tag_purges, memory_order_relaxed);
+	out->bytes_used = atomic_load_explicit(&c->bytes_used, memory_order_relaxed);
+	out->entries = atomic_load_explicit(&c->entries, memory_order_relaxed);
 }

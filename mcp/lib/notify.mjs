@@ -12,7 +12,8 @@ export const LIL_XAN_AGENT_ID =
 
 export function notifyLilXan(eventType, summary, opts = {}) {
   try {
-    if (process.env.HW_DISABLE_EVENT_NOTIFY === "1") return false;
+    // MCP tool calls are initiated by our own agents; require explicit opt-in so we do not echo self-caused events back to lil xan/Signal.
+    if (process.env.HW_ENABLE_EVENT_NOTIFY !== "1" || process.env.HW_DISABLE_EVENT_NOTIFY === "1") return false;
     if (opts.dryRun || opts.mocked) return false;
     if (!fs.existsSync(AGY_AGENTS_BIN)) return false;
 

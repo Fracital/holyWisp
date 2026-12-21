@@ -1,0 +1,168 @@
+---
+import { formatCompact } from '../lib/api';
+import RobloxIcon from './RobloxIcon.astro';
+
+interface Props {
+  href?: string;
+  title: string;
+  creator?: string;
+  thumbnail?: string;
+  price?: number | null;
+  isFree?: boolean;
+  isLimited?: boolean;
+  isLimitedUnique?: boolean;
+  badge?: string;
+  verified?: boolean;
+}
+
+const {
+  href = '/catalog',
+  title,
+  creator = 'Roblox',
+  thumbnail = '',
+  price = null,
+  isFree = false,
+  isLimited = false,
+  isLimitedUnique = false,
+  badge = '',
+  verified = false,
+} = Astro.props;
+
+const limitedTag = isLimitedUnique ? 'LIMITED U' : isLimited ? 'LIMITED' : badge;
+const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
+---
+<a href={href} class="rbx-ic">
+  <div class="rbx-ic-thumb-wrap">
+    {thumbnail ? (
+      <img src={thumbnail} alt={title} class="rbx-ic-thumb" loading="lazy" />
+    ) : (
+      <div class="rbx-game-thumb-fallback">{title.slice(0, 2).toUpperCase()}</div>
+    )}
+    {limitedTag && (
+      <span class={`rbx-ic-limited${isLimitedUnique ? ' rbx-ic-limited--u' : ''}`}>
+        {limitedTag}
+      </span>
+    )}
+  </div>
+  <h3 class="rbx-ic-title">{title}</h3>
+  <div class="rbx-ic-creator" style="display:inline-flex;align-items:center;gap:4px">
+    <span>By {creator}</span>
+    {verified && <RobloxIcon name="verified" size={13} label="Verified creator" />}
+  </div>
+  <div class="rbx-ic-price">
+    {isFree || price === 0 ? (
+      <span class="rbx-ic-free">Free</span>
+    ) : showRobuxPrice ? (
+      <span class="rbx-ic-robux">
+        <RobloxIcon name="robux" size={15} />
+        <span>{formatCompact(price)}</span>
+      </span>
+    ) : (
+      <span class="rbx-ic-offsale">Offsale</span>
+    )}
+  </div>
+</a>
+
+<style>
+  .rbx-ic {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--rbx-border);
+    border-radius: var(--rbx-radius-md);
+    background: var(--rbx-surface-raised);
+    text-decoration: none;
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .rbx-ic:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--rbx-shadow-sm);
+  }
+
+  .rbx-ic-thumb-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: var(--rbx-radius-sm);
+    overflow: hidden;
+    background: var(--rbx-surface);
+    border: 1px solid var(--rbx-border);
+  }
+
+  .rbx-ic-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.18s ease;
+  }
+
+  .rbx-ic:hover .rbx-ic-thumb {
+    transform: scale(1.03);
+  }
+
+  .rbx-ic-limited {
+    position: absolute;
+    bottom: 6px;
+    left: 6px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: #02b757;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 1.2;
+  }
+
+  .rbx-ic-limited--u {
+    background: #f5b400;
+    color: #191b1d;
+  }
+
+  .rbx-ic-title {
+    margin: 2px 0 0;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 18px;
+    color: var(--rbx-text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .rbx-ic-creator {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--rbx-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rbx-ic-price {
+    margin-top: auto;
+    padding-top: 2px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .rbx-ic-robux {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--rbx-robux);
+  }
+
+  .rbx-ic-free {
+    color: var(--rbx-online);
+  }
+
+  .rbx-ic-offsale {
+    color: var(--rbx-text-muted);
+    font-weight: 500;
+  }
+</style>

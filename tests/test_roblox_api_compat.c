@@ -1,0 +1,255 @@
+/*
+ * tests/test_roblox_api_compat.c - Unit tests for Roblox v1/v2 Web API compatibility router.
+ */
+#include "holywisp/app.h"
+
+#include "apps/roblox_api_compat.h"
+#include "apps/roblox_health.h"
+#include "apps/roblox_trending.h"
+#include "test.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+// ---- Helpers ----------------------------------------------------------------------------------
+
+static int64_t mock_wall_sec(void *ud) {
+	return *(int64_t *)ud;
+}
+
+static int dispatch_req(const hw_app_registry *reg, const char *method, const char *path, const char *query,
+                        const char *body, hw_app_http_resp *resp) {
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = method;
+	req.path = path;
+	req.query = query;
+	if (body) {
+		req.body = (const uint8_t *)body;
+		req.body_len = strlen(body);
+	}
+	hw_app_http_resp_init(resp);
+	return hw_app_registry_dispatch_http(reg, &req, resp);
+}
+
+static hw_app_registry *make_compat_registry(int64_t *wall_clock) {
+	hw_app_registry *reg = hw_app_registry_new();
+	CHECK(reg != NULL, "registry_new");
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.wall_sec = mock_wall_sec;
+	host.clock_ud = wall_clock;
+	char err[128] = {0};
+	CHECK_EQ(hw_app_registry_register(reg, hw_app_roblox_api_compat_v1(), &host, err, sizeof(err)), 0);
+	return reg;
+}
+
+static void expect_json_200(const hw_app_registry *reg, const char *method, const char *path, const char *query,
+                            const char *body, const char *must_contain) {
+	hw_app_http_resp resp;
+	int rc = dispatch_req(reg, method, path, query, body, &resp);
+	CHECK(rc == 1, "%s %s was not handled (rc=%d)", method, path, rc);
+	CHECK(resp.status == 200, "%s %s expected 200, got %d", method, path, resp.status);
+	CHECK(strstr(resp.content_type, "application/json") != NULL, "%s %s content_type=%s", method, path,
+	      resp.content_type);
+	CHECK(resp.body != NULL && resp.body_len > 0, "%s %s empty body", method, path);
+	char *text = malloc(resp.body_len + 1);
+	CHECK(text != NULL, "malloc");
+	memcpy(text, resp.body, resp.body_len);
+	text[resp.body_len] = '\0';
+	CHECK(hw_test_json_valid(text), "%s %s invalid JSON: %s", method, path, text);
+	if (must_contain) {
+		CHECK(strstr(text, must_contain) != NULL, "%s %s missing '%s' in: %s", method, path, must_contain, text);
+	}
+	free(text);
+	hw_app_http_resp_free(&resp);
+}
+
+// ---- Mock providers ---------------------------------------------------------------------------
+
+static size_t mock_rooms_provider(void *ud, int64_t place_id, hw_roblox_compat_room *out, size_t max_out) {
+	(void)ud;
+	if (max_out == 0) return 0;
+	memset(&out[0], 0, sizeof(out[0]));
+	snprintf(out[0].id, sizeof(out[0].id), "live-rcc-%lld-alpha", (long long)place_id);
+	out[0].place_id = place_id;
+	out[0].max_players = 50;
+	out[0].playing = 17;
+	out[0].fps = 59.95;
+	out[0].ping = 18;
+	return 1;
+}
+
+static int mock_session_lookup(const hw_app_http_req *req, hw_app_pg_pool *pg, hw_roblox_account_session *out,
+                               char *err, size_t err_cap) {
+	(void)req;
+	(void)pg;
+	(void)err;
+	(void)err_cap;
+	memset(out, 0, sizeof(*out));
+	out->account_id = 424242;
+	snprintf(out->username, sizeof(out->username), "SessionTester");
+	snprintf(out->display_name, sizeof(out->display_name), "Session Tester");
+	out->is_admin = 1;
+	return 1;
+}
+
+// ---- Test cases -------------------------------------------------------------------------------
+
+static void test_all_36_endpoints_zero_404(void) {
+	hw_roblox_trending_free();
+	hw_roblox_api_compat_set_rooms_provider(NULL, NULL);
+	hw_roblox_api_compat_set_session_lookup(NULL);
+
+	int64_t now = 1770000000;
+	hw_app_registry *reg = make_compat_registry(&now);
+
+	// Users & Social (9)
+	expect_json_200(reg, "GET", "/v1/users/authenticated", NULL, NULL, "\"displayName\"");
+	expect_json_200(reg, "GET", "/v1/users/156", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/users/search", "keyword=Builder&limit=5", NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v2/users/156/groups/roles", NULL, NULL, "\"role\"");
+	expect_json_200(reg, "GET", "/v1/users/1/friends", NULL, NULL, "\"Builderman\"");
+	expect_json_200(reg, "GET", "/v1/users/1/friends/count", NULL, NULL, "\"count\":");
+	expect_json_200(reg, "GET", "/v1/users/1/followers/count", NULL, NULL, "\"count\":");
+	expect_json_200(reg, "GET", "/v1/users/1/followings/count", NULL, NULL, "\"count\":");
+	expect_json_200(reg, "GET", "/v1/users/1/currency", NULL, NULL, "\"robux\":");
+
+	// Games & Omni (9)
+	expect_json_200(reg, "GET", "/v1/games", "universeIds=1818", NULL, "\"Classic: Crossroads\"");
+	expect_json_200(reg, "GET", "/v1/games/votes", "universeIds=1818", NULL, "\"upVotes\":");
+	expect_json_200(reg, "GET", "/v1/games/multiget-place-details", "placeIds=1818", NULL, "\"placeId\":1818");
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/Public", "limit=10", NULL, "\"maxPlayers\":");
+	expect_json_200(reg, "GET", "/v1/games/1818/game-passes", NULL, NULL, "\"VIP Access\"");
+	expect_json_200(reg, "GET", "/v1/games/1818/badges", NULL, NULL, "\"awardingUniverse\"");
+	expect_json_200(reg, "GET", "/v1/games/recommendations/game/1818", "maxRows=4", NULL, "\"games\":[");
+	expect_json_200(reg, "POST", "/v1/omni-recommendations", NULL, "{\"pageType\":\"Home\"}", "\"contentMetadata\"");
+	expect_json_200(reg, "GET", "/v1/universes/1818/places", NULL, NULL, "\"universeId\":1818");
+
+	// Avatar (4)
+	expect_json_200(reg, "GET", "/v1/avatar", NULL, NULL, "\"playerAvatarType\":\"R6\"");
+	expect_json_200(reg, "GET", "/v1/avatar/avatar-rules", NULL, NULL, "\"playerAvatarTypes\":[\"R6\",\"R15\"]");
+	expect_json_200(reg, "GET", "/v1/users/156/avatar", NULL, NULL, "\"bodyColors\":");
+	expect_json_200(reg, "GET", "/v1/users/156/currently-wearing", NULL, NULL, "\"assetIds\":[");
+
+	// Catalog & Groups (4)
+	expect_json_200(reg, "POST", "/v1/catalog/items/details", NULL,
+	                "{\"items\":[{\"itemType\":\"Asset\",\"id\":1028606}]}", "\"Red Baseball Cap\"");
+	expect_json_200(reg, "GET", "/v1/search/items", "keyword=Fedora", NULL, "\"id\":1029025");
+	expect_json_200(reg, "GET", "/v1/groups/1200769", NULL, NULL, "\"Official Group of Roblox\"");
+	expect_json_200(reg, "GET", "/v1/groups/search", "keyword=holyWisp", NULL, "\"holyWisp Revival Hub\"");
+
+	// Presence, Thumbnails, Badges, Events, Trades, Chat, Notifications, Auth (10)
+	expect_json_200(reg, "POST", "/v1/presence/users", NULL, "{\"userIds\":[1,156]}", "\"userPresences\":[");
+	expect_json_200(reg, "POST", "/v1/thumbnails/batch", NULL,
+	                "[{\"requestId\":\"r1\",\"type\":\"GameIcon\",\"targetId\":1818,\"size\":\"150x150\"}]",
+	                "\"state\":\"Completed\"");
+	expect_json_200(reg, "GET", "/v1/badges/2124001818", NULL, NULL, "\"id\":2124001818");
+	expect_json_200(reg, "GET", "/v1/virtual-events/universes/1818", NULL, NULL, "\"eventStatus\":\"active\"");
+	expect_json_200(reg, "GET", "/v1/trades", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/chat/conversations", NULL, NULL, "\"data\":[]");
+	expect_json_200(reg, "GET", "/v1/notifications/unread-count", NULL, NULL, "\"unreadNotifications\":0");
+	expect_json_200(reg, "POST", "/v2/login", NULL, "{\"cvalue\":\"Builderman\",\"password\":\"x\"}", "\"Builderman\"");
+	expect_json_200(reg, "POST", "/v2/signup", NULL, "{\"username\":\"FreshBuilder\",\"password\":\"x\"}",
+	                "\"starterPlaceId\":1818");
+	expect_json_200(reg, "POST", "/v2/logout", NULL, NULL, "{}");
+
+	hw_app_registry_free(reg);
+	printf("ok all_36_endpoints_zero_404\n");
+}
+
+static void test_trending_dataset_backed_games(void) {
+	char tmpl[] = "/tmp/hw_compat_trending_XXXXXX";
+	int fd = mkstemp(tmpl);
+	CHECK(fd >= 0, "mkstemp");
+	static const char TRENDING_JSON[] =
+	    "{\"version\":1,\"generatedAt\":\"2026-12-20T00:00:00Z\",\"charts\":{\"all\":{\"items\":["
+	    "{\"placeId\":777001,\"universeId\":888001,\"canonicalId\":\"p777001\","
+	    "\"title\":\"Skybound Obby Classic\",\"creator\":\"ObbyMaster\",\"creatorUserId\":9001,"
+	    "\"era\":\"2011-2014\",\"year\":2012,\"genre\":\"Adventure\","
+	    "\"description\":\"Climb the floating islands.\",\"visits\":1234567,\"playing\":77,"
+	    "\"upvotes\":54321,\"downvotes\":1234,\"likeRatio\":0.97,\"favoritesCount\":9876,"
+	    "\"maxPlayers\":20,\"iconUrl\":\"https://cdn.example/icon777001.png\","
+	    "\"thumbnailUrl\":\"https://cdn.example/thumb777001.png\",\"variantCount\":1,"
+	    "\"hasUncopylocked\":true,\"source\":\"archive\",\"captureTimestamp\":\"2026-01-01T00:00:00Z\"}"
+	    "],\"rankings\":{\"trending\":[0],\"top_visits\":[0],\"most_playing\":[0],"
+	    "\"top_rated\":[0],\"up_and_coming\":[0]}}}}";
+	ssize_t wr = write(fd, TRENDING_JSON, sizeof(TRENDING_JSON) - 1);
+	CHECK(wr == (ssize_t)(sizeof(TRENDING_JSON) - 1), "write trending fixture");
+	close(fd);
+
+	CHECK_EQ(hw_roblox_trending_load(tmpl), 0);
+	unlink(tmpl);
+
+	int64_t now = 1770000000;
+	hw_app_registry *reg = make_compat_registry(&now);
+
+	expect_json_200(reg, "GET", "/v1/games", "universeIds=888001", NULL, "\"Skybound Obby Classic\"");
+	expect_json_200(reg, "GET", "/v1/games/votes", "universeIds=888001", NULL, "\"upVotes\":54321,\"downVotes\":1234");
+	expect_json_200(reg, "GET", "/v1/games/multiget-place-details", "placeIds=777001", NULL, "\"ObbyMaster\"");
+	expect_json_200(reg, "GET", "/v1/omni-recommendations", NULL, NULL, "\"888001\"");
+	expect_json_200(reg, "POST", "/v1/thumbnails/batch", NULL,
+	                "[{\"requestId\":\"t1\",\"type\":\"GameIcon\",\"targetId\":777001,\"size\":\"150x150\"}]",
+	                "https://cdn.example/icon777001.png");
+
+	hw_app_registry_free(reg);
+	hw_roblox_trending_free();
+	printf("ok trending_dataset_backed_games\n");
+}
+
+static void test_live_rooms_and_auth_session(void) {
+	hw_roblox_api_compat_set_rooms_provider(mock_rooms_provider, NULL);
+	hw_roblox_api_compat_set_session_lookup(NULL);
+
+	int64_t now = 1770000000;
+	hw_app_registry *reg = make_compat_registry(&now);
+
+	// Live rcc_rooms provider
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/Public", "limit=5", NULL, "\"live-rcc-1818-alpha\"");
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/Public", "limit=5", NULL, "\"playing\":17");
+
+	// Fallback to roblox_health metrics when provider is cleared
+	hw_roblox_api_compat_set_rooms_provider(NULL, NULL);
+	hw_roblox_metrics_reset();
+	hw_roblox_metrics_set_rooms(2, 11);
+	expect_json_200(reg, "GET", "/v1/games/1818/servers/Public", NULL, NULL, "\"playing\":11");
+
+	// Live signup -> authenticated -> logout flow
+	expect_json_200(reg, "POST", "/v2/signup", NULL, "{\"username\":\"Bloxxer99\",\"password\":\"pw\"}",
+	                "\"Bloxxer99\"");
+	expect_json_200(reg, "GET", "/v1/users/authenticated", NULL, NULL, "\"Bloxxer99\"");
+	expect_json_200(reg, "POST", "/v2/logout", NULL, NULL, "{}");
+	expect_json_200(reg, "GET", "/v1/users/authenticated", NULL, NULL, "\"Roblox\"");
+
+	// Custom session lookup hook overrides live state
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+	expect_json_200(reg, "GET", "/v1/users/authenticated", NULL, NULL, "\"SessionTester\"");
+	hw_roblox_api_compat_set_session_lookup(NULL);
+
+	// OPTIONS preflight, HEAD, and pass-through for unknown route
+	hw_app_http_resp resp;
+	CHECK_EQ(dispatch_req(reg, "OPTIONS", "/v1/games", NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 204);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_req(reg, "HEAD", "/v1/avatar/avatar-rules", NULL, NULL, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK_EQ(resp.body_len, 0u);
+	hw_app_http_resp_free(&resp);
+
+	CHECK_EQ(dispatch_req(reg, "GET", "/v1/not-a-roblox-endpoint", NULL, NULL, &resp), 0);
+	hw_app_http_resp_free(&resp);
+
+	hw_app_registry_free(reg);
+	printf("ok live_rooms_and_auth_session\n");
+}
+
+int main(void) {
+	test_all_36_endpoints_zero_404();
+	test_trending_dataset_backed_games();
+	test_live_rooms_and_auth_session();
+	return 0;
+}

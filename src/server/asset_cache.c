@@ -16,11 +16,11 @@
 
 #define ASSET_DEFAULT_MAX_BYTES (64u * 1024 * 1024)
 #define ASSET_DEFAULT_TTL_MS    (60u * 1000)
-#define ASSET_SHARDS            16u
-#define ASSET_SHARD_BUCKETS     64u
+#define ASSET_SHARDS            64u
+#define ASSET_SHARD_BUCKETS     32u
 
 typedef struct asset_shard {
-	pthread_mutex_t lock;
+	_Alignas(64) pthread_mutex_t lock;
 	hw_asset_entry *buckets[ASSET_SHARD_BUCKETS];
 	hw_asset_entry *lru_head;
 	hw_asset_entry *lru_tail;
@@ -32,6 +32,10 @@ typedef struct hw_asset_cache_impl {
 	hw_asset_cache pub; // must stay first so hw_asset_cache* casts cleanly
 	asset_shard shards[ASSET_SHARDS];
 } hw_asset_cache_impl;
+
+static inline size_t asset_entry_cost(const hw_asset_entry *e) {
+	return sizeof(*e) + (e->wire_ka ? e->wire_ka_len : e->len);
+}
 
 static uint32_t fnv1a_str(uint32_t seed, const char *s) {
 	uint32_t h = 2166136261u ^ seed;
@@ -47,7 +51,7 @@ static inline size_t shard_index(uint32_t h) {
 }
 
 static inline size_t bucket_index(uint32_t h) {
-	return (h >> 4) & (ASSET_SHARD_BUCKETS - 1u);
+	return (h >> 6) & (ASSET_SHARD_BUCKETS - 1u);
 }
 
 static void lru_unlink(asset_shard *s, hw_asset_entry *e) {
@@ -75,8 +79,7 @@ static void lru_push_front(asset_shard *s, hw_asset_entry *e) {
 	s->lru_head = e;
 }
 
-static void hash_unlink(asset_shard *s, uint32_t hash_seed, hw_asset_entry *e) {
-	size_t bi = bucket_index(fnv1a_str(hash_seed, e->key));
+static void hash_unlink_at(asset_shard *s, size_t bi, hw_asset_entry *e) {
 	hw_asset_entry **pp = &s->buckets[bi];
 	while (*pp) {
 		if (*pp == e) {
@@ -88,11 +91,28 @@ static void hash_unlink(asset_shard *s, uint32_t hash_seed, hw_asset_entry *e) {
 	}
 }
 
+static void hash_unlink(asset_shard *s, uint32_t hash_seed, hw_asset_entry *e) {
+	hash_unlink_at(s, bucket_index(fnv1a_str(hash_seed, e->key)), e);
+}
+
+static void unref_list(hw_asset_entry *head) {
+	while (head) {
+		hw_asset_entry *next = head->next;
+		head->next = NULL;
+		hw_asset_entry_unref(head);
+		head = next;
+	}
+}
+
 void hw_asset_entry_unref(hw_asset_entry *e) {
 	if (!e) return;
-	if (atomic_fetch_sub(&e->refs, 1) == 1) {
-		free(e->wire_ka);
-		free(e->data);
+	if (atomic_fetch_sub_explicit(&e->refs, 1, memory_order_acq_rel) == 1) {
+		// When wire_ka is present, e->data aliases e->wire_ka + wire_hdr_len (single allocation).
+		if (e->wire_ka) {
+			free(e->wire_ka);
+		} else {
+			free(e->data);
+		}
 		free(e);
 	}
 }
@@ -148,24 +168,26 @@ hw_asset_entry *hw_asset_cache_get(hw_asset_cache *c, const char *key, uint64_t 
 	uint32_t h = fnv1a_str(c->hash_seed, key);
 	asset_shard *s = &impl->shards[shard_index(h)];
 	size_t bi = bucket_index(h);
+	hw_asset_entry *expired = NULL;
 
 	pthread_mutex_lock(&s->lock);
 	hw_asset_entry *e = s->buckets[bi];
 	while (e && strcmp(e->key, key) != 0) e = e->hnext;
 	if (!e) {
-		atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
 		pthread_mutex_unlock(&s->lock);
+		atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
 		return NULL;
 	}
 	if (atomic_load_explicit(&e->stale, memory_order_relaxed) || (e->expires_ms > 0 && now_ms >= e->expires_ms)) {
-		size_t ecost = e->len + sizeof(*e);
+		size_t ecost = asset_entry_cost(e);
 		lru_unlink(s, e);
-		hash_unlink(s, c->hash_seed, e);
+		hash_unlink_at(s, bi, e);
 		s->bytes_used -= ecost;
 		__atomic_sub_fetch(&c->bytes_used, ecost, __ATOMIC_RELAXED);
-		hw_asset_entry_unref(e);
-		atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
+		expired = e;
 		pthread_mutex_unlock(&s->lock);
+		hw_asset_entry_unref(expired);
+		atomic_fetch_add_explicit(&c->misses, 1, memory_order_relaxed);
 		return NULL;
 	}
 	if (s->lru_head != e) {
@@ -174,8 +196,8 @@ hw_asset_entry *hw_asset_cache_get(hw_asset_cache *c, const char *key, uint64_t 
 	}
 	e->hits++;
 	atomic_fetch_add_explicit(&e->refs, 1, memory_order_relaxed);
-	atomic_fetch_add_explicit(&c->hits, 1, memory_order_relaxed);
 	pthread_mutex_unlock(&s->lock);
+	atomic_fetch_add_explicit(&c->hits, 1, memory_order_relaxed);
 	return e;
 }
 
@@ -186,11 +208,23 @@ int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *d
 	size_t klen = strlen(key);
 	// Never truncate keys: truncation would cause two distinct long paths to collide in L1.
 	if (klen == 0 || klen >= sizeof(((hw_asset_entry *)0)->key)) return 1;
-	size_t cost = len + sizeof(hw_asset_entry);
-	if (len > c->bytes_max / 4 || cost > c->bytes_max) return 1;
+	size_t hdr_extra = (wire_hdr && wire_hdr_len > 0) ? wire_hdr_len : 0;
+	if (len > c->bytes_max / 4 || len > SIZE_MAX - sizeof(hw_asset_entry) - hdr_extra) return 1;
+	size_t est_cost = len + sizeof(hw_asset_entry) + hdr_extra;
+	if (est_cost > c->bytes_max) return 1;
 	hw_asset_entry *e = calloc(1, sizeof(*e));
 	if (!e) return -1;
-	if (len > 0) {
+	if (hdr_extra > 0) {
+		// Single allocation for headers + body; e->data aliases e->wire_ka + wire_hdr_len.
+		e->wire_ka = malloc(hdr_extra + len);
+		if (e->wire_ka) {
+			memcpy(e->wire_ka, wire_hdr, wire_hdr_len);
+			if (len > 0 && data) memcpy(e->wire_ka + wire_hdr_len, data, len);
+			e->wire_ka_len = wire_hdr_len + len;
+			e->data = e->wire_ka + wire_hdr_len;
+		}
+	}
+	if (!e->wire_ka && len > 0) {
 		e->data = malloc(len);
 		if (!e->data) {
 			free(e);
@@ -198,18 +232,11 @@ int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *d
 		}
 		memcpy(e->data, data, len);
 	}
-	if (wire_hdr && wire_hdr_len > 0) {
-		e->wire_ka = malloc(wire_hdr_len + len);
-		if (e->wire_ka) {
-			memcpy(e->wire_ka, wire_hdr, wire_hdr_len);
-			if (len > 0 && data) memcpy(e->wire_ka + wire_hdr_len, data, len);
-			e->wire_ka_len = wire_hdr_len + len;
-		}
-	}
 	atomic_init(&e->refs, 1);
 	atomic_init(&e->stale, 0);
 	memcpy(e->key, key, klen + 1);
 	e->len = len;
+	size_t cost = asset_entry_cost(e);
 	if (etag) snprintf(e->etag, sizeof(e->etag), "%s", etag);
 	if (mtime > 0) (void)hw_http_format_date(mtime, e->last_modified, sizeof(e->last_modified));
 	if (content_type) snprintf(e->content_type, sizeof(e->content_type), "%s", content_type);
@@ -223,29 +250,33 @@ int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *d
 	size_t si = shard_index(h);
 	size_t bi = bucket_index(h);
 	asset_shard *s = &impl->shards[si];
+	hw_asset_entry *deferred = NULL;
+	uint64_t evicted = 0;
 
 	pthread_mutex_lock(&s->lock);
 	hw_asset_entry *old = s->buckets[bi];
 	while (old && strcmp(old->key, e->key) != 0) old = old->hnext;
 	if (old) {
-		size_t ocost = old->len + sizeof(*old);
+		size_t ocost = asset_entry_cost(old);
 		atomic_store_explicit(&old->stale, 1, memory_order_release);
 		lru_unlink(s, old);
-		hash_unlink(s, c->hash_seed, old);
+		hash_unlink_at(s, bi, old);
 		s->bytes_used -= ocost;
 		__atomic_sub_fetch(&c->bytes_used, ocost, __ATOMIC_RELAXED);
-		hw_asset_entry_unref(old);
+		old->next = deferred;
+		deferred = old;
 	}
 	while (s->bytes_used + cost > s->bytes_max && s->lru_tail) {
 		hw_asset_entry *vic = s->lru_tail;
-		size_t vcost = vic->len + sizeof(*vic);
+		size_t vcost = asset_entry_cost(vic);
 		atomic_store_explicit(&vic->stale, 1, memory_order_release);
 		lru_unlink(s, vic);
 		hash_unlink(s, c->hash_seed, vic);
 		s->bytes_used -= vcost;
 		__atomic_sub_fetch(&c->bytes_used, vcost, __ATOMIC_RELAXED);
-		hw_asset_entry_unref(vic);
-		atomic_fetch_add_explicit(&c->evictions, 1, memory_order_relaxed);
+		vic->next = deferred;
+		deferred = vic;
+		evicted++;
 	}
 	e->hnext = s->buckets[bi];
 	s->buckets[bi] = e;
@@ -256,25 +287,37 @@ int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *d
 
 	// Enforce the global bytes_max cap when shard budgets are smaller than a single entry (e.g.
 	// tiny test caches) or skewed hash distributions temporarily push total past bytes_max.
+	// Sweep with trylock first to avoid blocking behind contended shards; fall back to locking
+	// only if the cache is still above bytes_max.
 	if (total > c->bytes_max) {
-		for (size_t k = 1; k < ASSET_SHARDS; k++) {
+		for (int pass = 0; pass < 2; pass++) {
 			if (__atomic_load_n(&c->bytes_used, __ATOMIC_RELAXED) <= c->bytes_max) break;
-			asset_shard *os = &impl->shards[(si + k) & (ASSET_SHARDS - 1u)];
-			pthread_mutex_lock(&os->lock);
-			while (__atomic_load_n(&c->bytes_used, __ATOMIC_RELAXED) > c->bytes_max && os->lru_tail) {
-				hw_asset_entry *vic = os->lru_tail;
-				size_t vcost = vic->len + sizeof(*vic);
-				atomic_store_explicit(&vic->stale, 1, memory_order_release);
-				lru_unlink(os, vic);
-				hash_unlink(os, c->hash_seed, vic);
-				os->bytes_used -= vcost;
-				__atomic_sub_fetch(&c->bytes_used, vcost, __ATOMIC_RELAXED);
-				hw_asset_entry_unref(vic);
-				atomic_fetch_add_explicit(&c->evictions, 1, memory_order_relaxed);
+			for (size_t k = 1; k < ASSET_SHARDS; k++) {
+				if (__atomic_load_n(&c->bytes_used, __ATOMIC_RELAXED) <= c->bytes_max) break;
+				asset_shard *os = &impl->shards[(si + k) & (ASSET_SHARDS - 1u)];
+				if (pass == 0) {
+					if (pthread_mutex_trylock(&os->lock) != 0) continue;
+				} else {
+					pthread_mutex_lock(&os->lock);
+				}
+				while (__atomic_load_n(&c->bytes_used, __ATOMIC_RELAXED) > c->bytes_max && os->lru_tail) {
+					hw_asset_entry *vic = os->lru_tail;
+					size_t vcost = asset_entry_cost(vic);
+					atomic_store_explicit(&vic->stale, 1, memory_order_release);
+					lru_unlink(os, vic);
+					hash_unlink(os, c->hash_seed, vic);
+					os->bytes_used -= vcost;
+					__atomic_sub_fetch(&c->bytes_used, vcost, __ATOMIC_RELAXED);
+					vic->next = deferred;
+					deferred = vic;
+					evicted++;
+				}
+				pthread_mutex_unlock(&os->lock);
 			}
-			pthread_mutex_unlock(&os->lock);
 		}
 	}
+	if (evicted > 0) atomic_fetch_add_explicit(&c->evictions, evicted, memory_order_relaxed);
+	unref_list(deferred);
 	return 0;
 }
 
@@ -289,6 +332,7 @@ void hw_asset_cache_purge_site(hw_asset_cache *c, const char *site_name) {
 	if (!c || !site_name || !*site_name) return;
 	hw_asset_cache_impl *impl = (hw_asset_cache_impl *)c;
 	size_t slen = strlen(site_name);
+	hw_asset_entry *deferred = NULL;
 	for (size_t i = 0; i < ASSET_SHARDS; i++) {
 		asset_shard *s = &impl->shards[i];
 		pthread_mutex_lock(&s->lock);
@@ -297,17 +341,19 @@ void hw_asset_cache_purge_site(hw_asset_cache *c, const char *site_name) {
 			hw_asset_entry *next = e->next;
 			if (strncmp(e->key, site_name, slen) == 0 && e->key[slen] == ':') {
 				atomic_store_explicit(&e->stale, 1, memory_order_release);
-				size_t ecost = e->len + sizeof(*e);
+				size_t ecost = asset_entry_cost(e);
 				lru_unlink(s, e);
 				hash_unlink(s, c->hash_seed, e);
 				s->bytes_used -= ecost;
 				__atomic_sub_fetch(&c->bytes_used, ecost, __ATOMIC_RELAXED);
-				hw_asset_entry_unref(e);
+				e->next = deferred;
+				deferred = e;
 			}
 			e = next;
 		}
 		pthread_mutex_unlock(&s->lock);
 	}
+	unref_list(deferred);
 }
 
 void hw_prebake_cache_key(const char *tree_hash, const char *config_text, const char *tool_version,

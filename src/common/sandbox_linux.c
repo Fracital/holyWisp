@@ -474,6 +474,20 @@ static void exec_sandboxed_leaf(const hw_sandbox_opts *opts, char *const argv[],
 	(void)setenv("HOME", ephem_home, 1);
 	(void)setenv("TMPDIR", ephem_tmp, 1);
 	(void)setenv("LANG", "C", 1);
+	if (opts->extra_env) {
+		for (size_t i = 0; opts->extra_env[i]; i++) {
+			const char *eq = strchr(opts->extra_env[i], '=');
+			if (eq && eq > opts->extra_env[i]) {
+				size_t klen = (size_t)(eq - opts->extra_env[i]);
+				if (klen < 256) {
+					char key[256];
+					memcpy(key, opts->extra_env[i], klen);
+					key[klen] = '\0';
+					(void)setenv(key, eq + 1, 1);
+				}
+			}
+		}
+	}
 
 	apply_tier_rlimits(opts);
 

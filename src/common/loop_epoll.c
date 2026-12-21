@@ -18,7 +18,7 @@
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
 
-#define EPOLL_BATCH 256
+#define EPOLL_BATCH 512
 
 #if !defined(__SANITIZE_ADDRESS__) && (defined(__x86_64__) || defined(__aarch64__))
 #define HW_RAW_SYSCALL 1

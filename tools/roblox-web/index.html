@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Roblox</title>
+  <script src="/roblox-web/rewrite.js"></script>
+  <link rel="stylesheet" href="/roblox-web/app.css">
+</head>
+<body>
+  <header id="rbx-titlebar" class="topbar">
+    <div class="topbar-left">
+      <button id="rbx-sidebar-toggle" type="button" class="icon-btn" aria-label="Toggle navigation">&#9776;</button>
+      <a href="/home" data-route="/home" class="brand" aria-label="Roblox Home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Roblox</span>
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="/charts" data-route="/charts" class="nav-link">Charts</a>
+        <a href="/catalog" data-route="/catalog" class="nav-link">Marketplace</a>
+        <a href="/create" data-route="/create" class="nav-link">Create</a>
+        <a href="/transactions" data-route="/transactions" class="nav-link">Robux</a>
+      </nav>
+    </div>
+
+    <form id="rbx-search-form" class="search-wrap" role="search">
+      <select id="rbx-search-scope" class="search-scope" aria-label="Search scope">
+        <option value="experiences">Experiences</option>
+        <option value="marketplace">Marketplace</option>
+        <option value="people">People</option>
+        <option value="communities">Communities</option>
+      </select>
+      <input id="rbx-global-search" type="search" placeholder="Search" autocomplete="off">
+    </form>
+
+    <div class="topbar-right">
+      <span id="rbx-vhost-badge" class="pill pill-muted" hidden>roblox.int.eli.gift</span>
+      <span id="rbx-stomp-badge" class="pill pill-muted">STomp</span>
+      <div class="notif-wrap">
+        <button id="rbx-notif-btn" type="button" class="icon-btn" title="Notifications" aria-label="Notifications">
+          &#128276;<span id="rbx-notif-count" class="dot-badge" hidden>0</span>
+        </button>
+        <div id="rbx-notif-popover" class="notif-popover" role="region" aria-label="Notifications" hidden>
+          <div class="card-head">
+            <strong>Notifications</strong>
+            <button id="rbx-notif-refresh" type="button" class="btn-link">Refresh</button>
+          </div>
+          <div id="rbx-notif-list" class="rooms-list">
+            <p class="empty-msg">No notifications.</p>
+          </div>
+        </div>
+      </div>
+      <a id="rbx-robux-pill" href="/transactions" data-route="/transactions" class="pill robux-pill" title="Robux Balance">0 R$</a>
+      <button id="rbx-theme-btn" type="button" class="icon-btn" title="Toggle Dark/Light Theme" aria-label="Toggle Theme">&#9680;</button>
+      <a href="/my/account" data-route="/my/account" class="icon-btn" title="Settings" aria-label="Settings">&#9881;</a>
+      <span id="rbx-account-state" class="account-pill">Not signed in</span>
+      <button id="rbx-signin-btn" type="button" class="btn btn-primary btn-sm">Sign In</button>
+      <button id="rbx-refresh-acct-btn" type="button" class="btn btn-secondary btn-sm" hidden>Refresh</button>
+      <button id="rbx-logout-btn" type="button" class="btn btn-secondary btn-sm" hidden>Log Out</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside id="rbx-sidebar" class="sidebar" aria-label="Sidebar">
+      <a href="/home" data-route="/home" class="side-link">Home</a>
+      <a href="/users/me/profile" data-route="/users/me/profile" class="side-link">Profile</a>
+      <a href="/my/messages" data-route="/my/messages" class="side-link">Messages <span id="rbx-msg-badge" class="side-badge" hidden>0</span></a>
+      <a href="/users/friends" data-route="/users/friends" class="side-link">Friends <span id="rbx-friends-badge" class="side-badge" hidden>0</span></a>
+      <a href="/my/avatar" data-route="/my/avatar" class="side-link">Avatar</a>
+      <a href="/inventory" data-route="/inventory" class="side-link">Inventory</a>
+      <a href="/trades" data-route="/trades" class="side-link">Trade</a>
+      <a href="/communities" data-route="/communities" class="side-link">Communities</a>
+      <a href="/create" data-route="/create" class="side-link">Create</a>
+    </aside>
+
+    <main id="rbx-main" class="main-wrap">
+      <section id="rbx-status-panel" class="status-panel" role="status" aria-live="polite">
+        <div class="status-row">
+          <span class="status-label">Status</span>
+          <span id="rbx-status-text" class="status-text">Ready. Loading configuration...</span>
+        </div>
+        <div id="rbx-error-box" class="error-box" role="alert" hidden>
+          <div class="error-head">
+            <strong id="rbx-error-title">Upstream Error</strong>
+            <button id="rbx-error-dismiss" type="button" class="btn-link">Dismiss</button>
+          </div>
+          <pre id="rbx-error-detail" class="error-detail"></pre>
+        </div>
+      </section>
+
+      <section id="rbx-canvas-stage" class="card canvas-stage" aria-label="Game Canvas" hidden>
+        <div class="card-head">
+          <div>
+            <strong id="rbx-session-title">Game Session</strong>
+            <span id="rbx-session-meta" class="meta"></span>
+          </div>
+          <button id="rbx-leave-btn" type="button" class="btn btn-danger btn-sm">Leave</button>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="canvas" class="emscripten" width="1280" height="720" tabindex="-1"></canvas>
+          <div id="loading-overlay" class="loading-overlay">
+            <div id="rbx-canvas-status" class="canvas-status">Connecting to room...</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="rbx-view-root" class="view-root"></div>
+    </main>
+  </div>
+
+  <div id="rbx-play-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rbx-modal-title" hidden>
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="rbx-modal-title">Play Roblox</h2>
+        <button id="rbx-modal-close-btn" type="button" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div class="modal-meta-row">
+        <span id="rbx-modal-place-id" class="pill">Place: Baseplate</span>
+        <span id="rbx-modal-transport" class="pill pill-ok">Transport: holyWisp WebTransport / WS</span>
+      </div>
+      <div class="field-group">
+        <label for="rbx-modal-room-select">Active Server / Room</label>
+        <select id="rbx-modal-room-select">
+          <option value="__new__">Create new room on holyWisp</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label for="rbx-modal-access-code">Private Server Access Code (optional)</label>
+        <input id="rbx-modal-access-code" type="text" placeholder="Leave blank for public room" autocomplete="off">
+      </div>
+      <div class="modal-account-row">
+        <span id="rbx-modal-account" class="meta">Account: checking</span>
+        <button id="rbx-modal-signin-btn" type="button" class="btn btn-secondary btn-sm" hidden>Sign In</button>
+      </div>
+      <div id="rbx-modal-error" class="error-box" role="alert" hidden>
+        <pre id="rbx-modal-error-detail" class="error-detail"></pre>
+      </div>
+      <div class="actions modal-actions">
+        <button id="rbx-modal-play-btn" type="button" class="btn btn-play">Play Now (holyWisp)</button>
+        <button id="rbx-modal-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rbx-auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rbx-auth-title" hidden>
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="rbx-auth-title">Sign In to Roblox</h2>
+        <button id="rbx-auth-close-btn" type="button" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div class="tabs">
+        <button id="rbx-auth-tab-signin" type="button" class="tab-btn active">Sign In</button>
+        <button id="rbx-auth-tab-signup" type="button" class="tab-btn">Sign Up</button>
+      </div>
+      <form id="rbx-auth-form">
+        <div class="field-group">
+          <label for="rbx-auth-account">Username</label>
+          <input id="rbx-auth-account" type="text" required autocomplete="username" placeholder="builder">
+        </div>
+        <div id="rbx-auth-display-wrap" class="field-group" hidden>
+          <label for="rbx-auth-display">Display Name</label>
+          <input id="rbx-auth-display" type="text" autocomplete="nickname" placeholder="Builder">
+        </div>
+        <div class="field-group">
+          <label for="rbx-auth-credential">Password</label>
+          <input id="rbx-auth-credential" type="password" required autocomplete="current-password" placeholder="Password">
+        </div>
+        <div id="rbx-auth-error" class="error-box" role="alert" hidden>
+          <pre id="rbx-auth-error-detail" class="error-detail"></pre>
+        </div>
+        <div class="actions modal-actions">
+          <button id="rbx-auth-submit-btn" type="submit" class="btn btn-primary">Sign In</button>
+          <button id="rbx-auth-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <aside id="rbx-chat-drawer" class="chat-drawer collapsed" aria-label="Chat">
+    <button id="rbx-chat-toggle" type="button" class="chat-header">
+      <span>Chat</span>
+      <span id="rbx-chat-status" class="meta">0 online</span>
+    </button>
+    <div class="chat-body">
+      <div id="rbx-chat-threads" class="chat-threads">
+        <p class="empty-msg">Sign in to view friends and conversations.</p>
+      </div>
+      <div class="chat-pane">
+        <div id="rbx-chat-messages" class="chat-messages">
+          <p class="empty-msg">Select a conversation.</p>
+        </div>
+        <form id="rbx-chat-form" class="chat-form">
+          <input id="rbx-chat-input" type="text" placeholder="Say something..." autocomplete="off">
+          <button type="submit" class="btn btn-primary btn-sm">Send</button>
+        </form>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/roblox-web/app.js" defer></script>
+</body>
+</html>

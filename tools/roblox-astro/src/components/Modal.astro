@@ -1,0 +1,74 @@
+---
+import RobloxIcon from './RobloxIcon.astro';
+
+interface Props {
+  id: string;
+  title: string;
+  hideHeader?: boolean;
+  maxWidth?: string;
+  class?: string;
+}
+
+const {
+  id,
+  title,
+  hideHeader = false,
+  maxWidth,
+  class: className = '',
+} = Astro.props;
+
+const dialogStyle = maxWidth ? `max-width:${maxWidth}` : undefined;
+---
+<div id={id} class="rbx-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} hidden>
+  <div class={`rbx-modal${hideHeader ? ' rbx-modal-compact' : ''}${className ? ` ${className}` : ''}`} style={dialogStyle}>
+    {hideHeader ? (
+      <button id={`${id}-close`} type="button" class="rbx-icon-btn rbx-modal-float-close" aria-label="Close">
+        <RobloxIcon name="close" size={18} />
+      </button>
+    ) : (
+      <div class="rbx-modal-header">
+        <h2 id={`${id}-title`} class="rbx-modal-title">{title}</h2>
+        <button id={`${id}-close`} type="button" class="rbx-icon-btn" aria-label="Close">
+          <RobloxIcon name="close" size={18} />
+        </button>
+      </div>
+    )}
+    <div class={`rbx-modal-body${hideHeader ? ' rbx-modal-body-compact' : ''}`}>
+      <slot />
+    </div>
+  </div>
+</div>
+
+<style is:global>
+  .rbx-modal.rbx-modal-compact {
+    max-width: 400px;
+    border-radius: 8px;
+    background: #ffffff;
+    border: 1px solid #d9d9d9;
+  }
+
+  html[data-theme='dark'] .rbx-modal.rbx-modal-compact {
+    background: #232527;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .rbx-modal-float-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-modal-float-close:hover {
+    background: var(--rbx-pill-hover);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-modal-body.rbx-modal-body-compact {
+    padding: 24px;
+  }
+</style>

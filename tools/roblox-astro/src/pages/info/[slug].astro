@@ -1,0 +1,215 @@
+---
+import Shell from '../../layouts/Shell.astro';
+
+interface InfoSection {
+  heading: string;
+  body: string;
+}
+
+interface InfoDoc {
+  slug: string;
+  title: string;
+  subtitle: string;
+  updated: string;
+  sections: InfoSection[];
+}
+
+interface InfoNavItem {
+  slug: string;
+  title: string;
+}
+
+export function getStaticPaths() {
+  const docs: InfoDoc[] = [
+    {
+      slug: 'about',
+      title: 'About Roblox',
+      subtitle: 'Bringing people together through play, creation, and shared 3D experiences.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: 'Our Mission',
+          body: 'Roblox is a global platform that brings people together through play, creation, and shared 3D experiences across desktop, mobile, and web.',
+        },
+        {
+          heading: 'Play & Create',
+          body: 'Explore trending and classic experiences, customize your R6 or R15 avatar in interactive 3D, or publish places in the Creator Hub to host live multiplayer rooms.',
+        },
+        {
+          heading: 'Community First',
+          body: 'Join communities, trade collectibles on the Marketplace, and connect with friends anywhere.',
+        },
+      ],
+    },
+    {
+      slug: 'terms',
+      title: 'Terms of Use',
+      subtitle: 'Rules governing your use of the Roblox platform and services.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: '1. Account Responsibility',
+          body: 'You are responsible for keeping your password secure and for all activity conducted under your account. Do not share credentials or attempt to access other accounts.',
+        },
+        {
+          heading: '2. Virtual Items & Local Economy',
+          body: 'Robux balances, Marketplace listings, and trades are virtual items governed by Roblox account rules and are non-transferable outside the platform.',
+        },
+        {
+          heading: '3. User-Created Content',
+          body: 'Creators retain responsibility for places, models, and assets uploaded to the Creator Hub. Content that violates Community Standards or applicable law may be removed.',
+        },
+      ],
+    },
+    {
+      slug: 'privacy',
+      title: 'Privacy Policy',
+      subtitle: 'How Roblox handles account sessions, cookies, and privacy controls.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: 'Zero Third-Party Tracking',
+          body: 'This portal makes zero outbound requests to advertising networks, analytics trackers, or external CDNs. Fonts, thumbnails, and 3D renderers are served 100% same-origin.',
+        },
+        {
+          heading: 'Session Cookies',
+          body: 'Your account uses secure session cookies to keep you signed in. You can inspect and sign out of active sessions anytime in Account Settings.',
+        },
+        {
+          heading: 'Data Stored',
+          body: 'Only the data required to run your account is stored: username, display name, hashed password, avatar configuration, inventory, friendships, and chat messages.',
+        },
+      ],
+    },
+    {
+      slug: 'community-guidelines',
+      title: 'Community Standards',
+      subtitle: 'Keeping experiences welcoming, fair, and safe for every player and creator.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: 'Respect Everyone',
+          body: 'Harassment, hate speech, impersonation, and targeted abuse are prohibited in experiences, group walls, and direct chat.',
+        },
+        {
+          heading: 'Fair Play & Security',
+          body: 'Do not exploit server rooms, automate spam, or attempt to bypass rate limits, authentication gates, or egress policies.',
+        },
+        {
+          heading: 'Safe Creation',
+          body: 'Ensure uploaded `.rbxl` experiences, item titles, and community shouts remain appropriate for all ages.',
+        },
+      ],
+    },
+    {
+      slug: 'parents',
+      title: 'Information for Parents',
+      subtitle: 'Tools and guidance to help families enjoy Roblox safely.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: 'Privacy-First Self-Hosted Environment',
+          body: 'Parents and caregivers can review account settings, help configure safe experiences, and stay involved in their family’s time on Roblox.',
+        },
+        {
+          heading: 'Account & Session Controls',
+          body: 'Parents and guardians can review active login sessions, update passwords, and manage profile bio and theme preferences from /my/account.',
+        },
+        {
+          heading: 'Need Assistance?',
+          body: 'Visit the Support Center to browse safety guides or submit a help request.',
+        },
+      ],
+    },
+    {
+      slug: 'jobs',
+      title: 'Careers & Contributors',
+      subtitle: 'Build high-throughput C11 servers, WebGL renderers, and archival tools.',
+      updated: 'December 2026',
+      sections: [
+        {
+          heading: 'Engineering Culture',
+          body: 'Our engineering teams build real-time 3D rendering, global multiplayer networking, creator tools, and safety systems for millions of players.',
+        },
+        {
+          heading: 'Areas of Contribution',
+          body: 'Core relay performance, RCC place replay compatibility, WebGL avatar & item shaders, archival preservation, and Linux desktop packaging.',
+        },
+        {
+          heading: 'Get Involved',
+          body: 'Check out the live portal, test experiences across desktop and mobile, and share feedback via the Support page.',
+        },
+      ],
+    },
+  ];
+
+  const navLinks: InfoNavItem[] = docs.map((d) => ({ slug: d.slug, title: d.title }));
+  return docs.map((doc) => ({
+    params: { slug: doc.slug },
+    props: { doc, navLinks },
+  }));
+}
+
+interface Props {
+  doc: InfoDoc;
+  navLinks: InfoNavItem[];
+}
+
+const { doc, navLinks } = Astro.props;
+---
+<Shell title={doc.title} activePath={`/info/${doc.slug}`}>
+  <div class="rbx-info-layout">
+    <aside class="rbx-filter-rail">
+      <div class="rbx-filter-group">
+        <h4>Information</h4>
+        {navLinks.map((item) => (
+          <a
+            href={`/info/${item.slug}`}
+            class="rbx-cat-btn"
+            aria-pressed={item.slug === doc.slug ? 'true' : 'false'}
+          >
+            {item.title}
+          </a>
+        ))}
+      </div>
+      <div class="rbx-filter-group">
+        <h4>Quick Links</h4>
+        <a href="/support" class="rbx-cat-btn">Support Center</a>
+        <a href="/download" class="rbx-cat-btn">Download Apps</a>
+        <a href="/home" class="rbx-cat-btn">Back to Home</a>
+      </div>
+    </aside>
+
+    <article class="rbx-panel" style="padding:24px">
+      <div style="font-size:12px;color:var(--rbx-text-muted);margin-bottom:6px">
+        Last Updated: {doc.updated}
+      </div>
+      <h1 class="rbx-page-title" style="margin-bottom:8px">{doc.title}</h1>
+      <p style="margin:0 0 22px;font-size:15px;color:var(--rbx-text-secondary)">{doc.subtitle}</p>
+
+      <div style="display:flex;flex-direction:column;gap:18px">
+        {doc.sections.map((sec) => (
+          <section style="padding-top:14px;border-top:1px solid var(--rbx-border)">
+            <h2 style="margin:0 0 8px;font-size:18px">{sec.heading}</h2>
+            <p style="margin:0;line-height:1.6;color:var(--rbx-text-secondary)">{sec.body}</p>
+          </section>
+        ))}
+      </div>
+    </article>
+  </div>
+
+  <style>
+    .rbx-info-layout {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    @media (max-width: 860px) {
+      .rbx-info-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</Shell>

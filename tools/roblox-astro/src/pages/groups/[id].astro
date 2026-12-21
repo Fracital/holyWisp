@@ -1,0 +1,304 @@
+---
+import Shell from '../../layouts/Shell.astro';
+import TabBar from '../../components/TabBar.astro';
+
+export function getStaticPaths() {
+  return [{ params: { id: '1' } }];
+}
+
+const { id } = Astro.params;
+const groupTabs = [
+  { id: 'about', label: 'About', active: true },
+  { id: 'members', label: 'Members' },
+  { id: 'roles', label: 'Roles' },
+  { id: 'store', label: 'Store' },
+  { id: 'games', label: 'Experiences' },
+  { id: 'wall', label: 'Wall' },
+];
+---
+<Shell title={`Community #${id}`} activePath={`/groups/${id}`}>
+  <div id="group-root" data-default-group-id={id}>
+    <div class="rbx-page-header">
+      <div>
+        <h1 id="grp-name" class="rbx-page-title">Community #{id}</h1>
+        <div id="grp-meta" style="font-size:13px;color:var(--rbx-text-muted)">Loading...</div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button id="grp-join-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join</button>
+        <button id="grp-leave-btn" type="button" class="rbx-btn rbx-btn-sm">Leave</button>
+        <a href="/communities" class="rbx-btn rbx-btn-sm">&larr; All</a>
+      </div>
+    </div>
+
+    <div id="grp-shout-banner" class="rbx-alert rbx-alert-info" hidden></div>
+
+    <TabBar id="group-tabs" tabs={groupTabs} />
+
+    <section id="grp-tab-about">
+      <div class="rbx-panel" style="margin-bottom:16px">
+        <h2 style="margin:0 0 8px;font-size:16px">Description</h2>
+        <p id="grp-desc" style="margin:0;white-space:pre-wrap;color:var(--rbx-text-secondary)">Loading...</p>
+      </div>
+      <div class="rbx-panel">
+        <h3 style="margin:0 0 8px;font-size:15px">Update Shout (Owner / Admin)</h3>
+        <form id="grp-shout-form" style="display:flex;gap:8px">
+          <input id="grp-shout-input" class="rbx-input" placeholder="Post a community shout..." required />
+          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Shout</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="grp-tab-members" hidden>
+      <div id="grp-members-list"></div>
+    </section>
+
+    <section id="grp-tab-roles" hidden>
+      <div id="grp-roles-list"></div>
+    </section>
+
+    <section id="grp-tab-store" hidden>
+      <div id="grp-store-list" class="rbx-item-grid"></div>
+    </section>
+
+    <section id="grp-tab-games" hidden>
+      <div id="grp-games-list" class="rbx-game-grid"></div>
+    </section>
+
+    <section id="grp-tab-wall" hidden>
+      <form id="grp-wall-form" style="display:flex;gap:8px;margin-bottom:14px">
+        <input id="grp-wall-input" class="rbx-input" placeholder="Write a wall post..." required />
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Post</button>
+      </form>
+      <div id="grp-wall-list"></div>
+    </section>
+  </div>
+
+  <script>
+    import { CatalogApi, GroupsApi, MarketApi, Wave3Api, escapeHtml } from '../../lib/api';
+    import { renderEmptyState, renderGameCardHtml } from '../../lib/render';
+
+    const root = document.getElementById('group-root');
+    const match = window.location.pathname.match(/\/groups\/([^/]+)/);
+    const groupId = decodeURIComponent(match?.[1] || root?.dataset.defaultGroupId || '1');
+
+    async function loadDetail(): Promise<void> {
+      try {
+        const g = await GroupsApi.detail(groupId);
+        document.title = `${g.name} - Roblox`;
+        const nameEl = document.getElementById('grp-name');
+        const metaEl = document.getElementById('grp-meta');
+        const descEl = document.getElementById('grp-desc');
+        const shoutEl = document.getElementById('grp-shout-banner');
+        if (nameEl) nameEl.textContent = g.name;
+        if (metaEl) metaEl.textContent = `By ${g.owner?.username || 'Owner'} · ${g.memberCount} member(s)`;
+        if (descEl) descEl.textContent = g.description || 'No description.';
+        if (shoutEl) {
+          if (g.shout?.body) {
+            shoutEl.textContent = `Shout: ${g.shout.body}`;
+            shoutEl.hidden = false;
+          } else {
+            shoutEl.hidden = true;
+          }
+        }
+      } catch {
+        const metaEl = document.getElementById('grp-meta');
+        const descEl = document.getElementById('grp-desc');
+        if (metaEl) metaEl.textContent = 'Community not found';
+        if (descEl) descEl.textContent = `Community #${groupId} could not be found. Browse all communities or create a new one.`;
+      }
+    }
+
+    async function loadRoles(): Promise<void> {
+      const el = document.getElementById('grp-roles-list');
+      if (!el) return;
+      try {
+        const res = await GroupsApi.roles(groupId);
+        const roles = res.roles || res.data || [];
+        el.innerHTML = roles.length
+          ? roles
+              .map(
+                (r) => `<div class="rbx-server-card"><strong>${escapeHtml(r.name)}</strong><span class="rbx-pill">Rank ${r.rank}</span></div>`,
+              )
+              .join('')
+          : renderEmptyState('No roles', 'No custom roles have been configured for this community yet.');
+      } catch (err) {
+        el.innerHTML = renderEmptyState('Roles unavailable', err instanceof Error ? err.message : 'Error');
+      }
+    }
+
+    async function loadMembers(): Promise<void> {
+      const el = document.getElementById('grp-members-list');
+      if (!el) return;
+      try {
+        const res = await Wave3Api.groupMembers(groupId);
+        const members = res.data || res.members || [];
+        el.innerHTML = members.length
+          ? members
+              .map(
+                (m) => `<div class="rbx-server-card">
+                  <div>
+                    <strong>${escapeHtml(m.username || m.name || `User #${m.userId ?? m.accountId}`)}</strong>
+                    <div style="font-size:12px;color:var(--rbx-text-muted)">${escapeHtml(m.roleName || `Role #${m.roleId ?? 1}`)} (Rank ${m.rank ?? 1})</div>
+                  </div>
+                </div>`,
+              )
+              .join('')
+          : renderEmptyState('No members listed', 'No members have joined this community yet.');
+      } catch (err) {
+        el.innerHTML = renderEmptyState('Members unavailable', err instanceof Error ? err.message : 'Error');
+      }
+    }
+
+    async function loadGroupStore(): Promise<void> {
+      const el = document.getElementById('grp-store-list');
+      if (!el) return;
+      const gidNum = Number(groupId);
+      try {
+        const res = await MarketApi.listListings({
+          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
+          limit: 12,
+        });
+        el.innerHTML = res.listings.length
+          ? res.listings
+              .map(
+                (item) => `<div class="rbx-item-card">
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <span style="font-size:12px;color:var(--rbx-text-muted)">R$ ${item.priceUnits}</span>
+                </div>`,
+              )
+              .join('')
+          : `<div style="grid-column:1/-1">${renderEmptyState('No community store items', 'Publish items in Creator Hub.')}</div>`;
+      } catch {
+        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Store unavailable', 'Could not fetch listings.')}</div>`;
+      }
+    }
+
+    async function loadGroupGames(): Promise<void> {
+      const el = document.getElementById('grp-games-list');
+      if (!el) return;
+      const gidNum = Number(groupId);
+      try {
+        const res = await CatalogApi.listEntries({
+          sort: 'updated',
+          group_id: Number.isFinite(gidNum) && gidNum > 0 ? gidNum : undefined,
+          limit: 12,
+        });
+        el.innerHTML = res.entries.length
+          ? res.entries.map((e) => renderGameCardHtml(e)).join('')
+          : `<div style="grid-column:1/-1">${renderEmptyState('No community experiences', 'Publish an experience on /create.')}</div>`;
+      } catch {
+        el.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Experiences unavailable', 'Could not load catalog.')}</div>`;
+      }
+    }
+
+    async function loadWall(): Promise<void> {
+      const el = document.getElementById('grp-wall-list');
+      if (!el) return;
+      try {
+        const res = await GroupsApi.wall(groupId);
+        const posts = res.data || res.posts || [];
+        el.innerHTML = posts.length
+          ? posts
+              .map(
+                (p) => `<div class="rbx-panel" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                  <div>
+                    <strong style="font-size:13px">${escapeHtml(p.poster?.username || 'Member')}</strong>
+                    <p style="margin:4px 0 0;font-size:13px">${escapeHtml(p.body)}</p>
+                  </div>
+                  <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-wall="${p.id}">Delete</button>
+                </div>`,
+              )
+              .join('')
+          : renderEmptyState('No wall posts yet', 'Be the first member to post on the wall.');
+        el.querySelectorAll<HTMLButtonElement>('[data-del-wall]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            try {
+              await Wave3Api.deleteGroupWallPost(groupId, Number(b.dataset.delWall));
+              window.rbxToast?.('Wall post deleted', 'info');
+              void loadWall();
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Delete failed', 'error');
+            }
+          }),
+        );
+      } catch (err) {
+        el.innerHTML = renderEmptyState('Wall unavailable', err instanceof Error ? err.message : 'Error');
+      }
+    }
+
+    document.getElementById('grp-join-btn')?.addEventListener('click', async () => {
+      try {
+        await GroupsApi.join(groupId);
+        window.rbxToast?.('Joined community!', 'success');
+        void loadDetail();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
+      }
+    });
+    document.getElementById('grp-leave-btn')?.addEventListener('click', async () => {
+      try {
+        await GroupsApi.leave(groupId);
+        window.rbxToast?.('Left community', 'info');
+        void loadDetail();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Leave failed', 'error');
+      }
+    });
+
+    document.getElementById('grp-shout-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('grp-shout-input') as HTMLInputElement | null;
+      const msg = (input?.value || '').trim();
+      if (!msg) return;
+      try {
+        await GroupsApi.setShout(groupId, msg);
+        if (input) input.value = '';
+        window.rbxToast?.('Shout updated!', 'success');
+        void loadDetail();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Shout failed', 'error');
+      }
+    });
+
+    document.getElementById('grp-wall-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('grp-wall-input') as HTMLInputElement | null;
+      const body = (input?.value || '').trim();
+      if (!body) return;
+      try {
+        await GroupsApi.postWall(groupId, body);
+        if (input) input.value = '';
+        window.rbxToast?.('Posted to wall!', 'success');
+        void loadWall();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Wall post failed', 'error');
+      }
+    });
+
+    const tabs: Record<string, HTMLElement | null> = {
+      about: document.getElementById('grp-tab-about'),
+      members: document.getElementById('grp-tab-members'),
+      roles: document.getElementById('grp-tab-roles'),
+      store: document.getElementById('grp-tab-store'),
+      games: document.getElementById('grp-tab-games'),
+      wall: document.getElementById('grp-tab-wall'),
+    };
+    document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.tabId || 'about';
+        document.querySelectorAll('#group-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        Object.entries(tabs).forEach(([k, el]) => {
+          if (el) el.hidden = k !== id;
+        });
+        if (id === 'members') void loadMembers();
+        if (id === 'roles') void loadRoles();
+        if (id === 'store') void loadGroupStore();
+        if (id === 'games') void loadGroupGames();
+        if (id === 'wall') void loadWall();
+      });
+    });
+
+    void loadDetail();
+  </script>
+</Shell>

@@ -4,10 +4,108 @@
 #include "holywisp/buf.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define BUF_MIN_CAP 256
+#define BUF_MIN_CAP        256
+#define BUF_SLAB_MIN_SHIFT 8
+#define BUF_SLAB_MAX_SHIFT 19
+#define BUF_SLAB_CLASSES   (BUF_SLAB_MAX_SHIFT - BUF_SLAB_MIN_SHIFT + 1)
+
+// Per-thread power-of-2 freelist limits (256 B .. 512 KiB). Bounded to ~2.18 MiB worst-case per
+// thread when all classes saturate simultaneously; eliminates malloc/free on steady-state relay
+// even when connections shrink drained rbuf/wbuf/pri/out buffers to 0 bytes immediately.
+static const uint8_t BUF_SLAB_LIMITS[BUF_SLAB_CLASSES] = {
+    16, // 256 B
+    16, // 512 B
+    16, // 1 KiB
+    16, // 2 KiB
+    16, // 4 KiB
+    8,  // 8 KiB
+    8,  // 16 KiB
+    4,  // 32 KiB
+    4,  // 64 KiB
+    4,  // 128 KiB
+    2,  // 256 KiB
+    1   // 512 KiB
+};
+
+typedef struct buf_slab_node {
+	struct buf_slab_node *next;
+} buf_slab_node;
+
+typedef struct buf_tls_cache {
+	buf_slab_node *head[BUF_SLAB_CLASSES];
+	uint8_t count[BUF_SLAB_CLASSES];
+	uint8_t registered; // 0: unregistered, 1: active, 2: tearing down
+} buf_tls_cache;
+
+static _Thread_local buf_tls_cache g_buf_tls;
+static pthread_once_t g_buf_tls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_buf_tls_key;
+
+static void buf_tls_drain(buf_tls_cache *c) {
+	c->registered = 2;
+	for (int i = 0; i < BUF_SLAB_CLASSES; i++) {
+		buf_slab_node *n = c->head[i];
+		while (n) {
+			buf_slab_node *next = n->next;
+			free(n);
+			n = next;
+		}
+		c->head[i] = NULL;
+		c->count[i] = 0;
+	}
+}
+
+static void buf_tls_destroy(void *p) {
+	buf_tls_drain((buf_tls_cache *)p);
+}
+
+static void buf_tls_atexit(void) {
+	buf_tls_drain(&g_buf_tls);
+}
+
+static void buf_tls_key_init(void) {
+	(void)pthread_key_create(&g_buf_tls_key, buf_tls_destroy);
+	(void)atexit(buf_tls_atexit);
+}
+
+static inline int buf_slab_class(size_t cap) {
+	if (cap < BUF_MIN_CAP || cap > ((size_t)1 << BUF_SLAB_MAX_SHIFT)) return -1;
+	if ((cap & (cap - 1)) != 0) return -1;
+	return __builtin_ctzll((unsigned long long)cap) - BUF_SLAB_MIN_SHIFT;
+}
+
+static uint8_t *buf_block_alloc(size_t cap) {
+	int cls = buf_slab_class(cap);
+	if (cls >= 0 && g_buf_tls.head[cls]) {
+		buf_slab_node *n = g_buf_tls.head[cls];
+		g_buf_tls.head[cls] = n->next;
+		g_buf_tls.count[cls]--;
+		return (uint8_t *)n;
+	}
+	return malloc(cap);
+}
+
+static void buf_block_free(uint8_t *p, size_t cap) {
+	if (!p) return;
+	int cls = buf_slab_class(cap);
+	if (cls >= 0 && g_buf_tls.registered != 2 && g_buf_tls.count[cls] < BUF_SLAB_LIMITS[cls]) {
+		if (g_buf_tls.registered == 0) {
+			pthread_once(&g_buf_tls_once, buf_tls_key_init);
+			(void)pthread_setspecific(g_buf_tls_key, &g_buf_tls);
+			g_buf_tls.registered = 1;
+		}
+		buf_slab_node *n = (buf_slab_node *)(void *)p;
+		n->next = g_buf_tls.head[cls];
+		g_buf_tls.head[cls] = n;
+		g_buf_tls.count[cls]++;
+		return;
+	}
+	free(p);
+}
 
 void hw_buf_init(hw_buf *b) {
 	b->data = NULL;
@@ -17,7 +115,7 @@ void hw_buf_init(hw_buf *b) {
 }
 
 void hw_buf_free(hw_buf *b) {
-	free(b->data);
+	buf_block_free(b->data, b->cap);
 	hw_buf_init(b);
 }
 
@@ -47,11 +145,11 @@ int hw_buf_reserve(hw_buf *b, size_t extra) {
 		}
 		cap *= 2;
 	}
-	// An empty buffer has nothing worth carrying over: a fresh block spares realloc's copy.
+	// An empty buffer has nothing worth carrying over: a slab/fresh block spares realloc's copy.
 	uint8_t *p;
 	if (b->len == 0) {
-		p = malloc(cap);
-		if (p) free(b->data);
+		p = buf_block_alloc(cap);
+		if (p) buf_block_free(b->data, b->cap);
 	} else {
 		p = realloc(b->data, cap);
 	}
@@ -88,14 +186,14 @@ void hw_buf_shrink(hw_buf *b, size_t keep) {
 	b->off = 0;
 	b->len = 0;
 	if (keep == 0) {
-		free(b->data);
+		buf_block_free(b->data, b->cap);
 		b->data = NULL;
 		b->cap = 0;
 		return;
 	}
-	uint8_t *p = malloc(keep); // empty, so nothing to copy
+	uint8_t *p = buf_block_alloc(keep); // empty, so nothing to copy
 	if (p) {
-		free(b->data);
+		buf_block_free(b->data, b->cap);
 		b->data = p;
 		b->cap = keep;
 	}
@@ -110,10 +208,10 @@ void hw_buf_trim(hw_buf *b, size_t min_cap) {
 	size_t want = avail * 2;
 	if (want < min_cap) want = min_cap;
 	if (b->cap <= want * 4) return;
-	uint8_t *p = malloc(want);
+	uint8_t *p = buf_block_alloc(want);
 	if (!p) return;
 	memcpy(p, b->data + b->off, avail);
-	free(b->data);
+	buf_block_free(b->data, b->cap);
 	b->data = p;
 	b->off = 0;
 	b->len = avail;

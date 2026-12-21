@@ -230,7 +230,7 @@ export async function manageCloaks(opts = {}, devManager = null) {
   }
 
   if (action === "deploy") {
-    if (opts.build) {
+    if (opts.build ?? true) {
       const bRes = await manageCloaks({ action: "build", domain });
       if (!bRes.ok) return bRes;
     }

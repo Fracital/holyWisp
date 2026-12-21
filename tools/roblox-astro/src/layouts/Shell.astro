@@ -1,0 +1,321 @@
+---
+import '../styles/upstream/index.css';
+import '../styles/tokens.css';
+import '../styles/shell.css';
+import '../styles/pages.css';
+import TopNav from '../components/TopNav.astro';
+import Sidebar from '../components/Sidebar.astro';
+import ChatDrawer from '../components/ChatDrawer.astro';
+import SignInModal from '../components/SignInModal.astro';
+import GuestModal from '../components/GuestModal.astro';
+import Toast from '../components/Toast.astro';
+import RobloxFooter from '../components/RobloxFooter.astro';
+import RobloxAdSlot from '../components/RobloxAdSlot.astro';
+
+interface Props {
+  title: string;
+  activePath?: string;
+  hideSidebar?: boolean;
+}
+
+const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.props;
+---
+<!doctype html>
+<html lang="en" data-theme="light" data-auth="guest">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#191b1d" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/icons/roblox/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <title>{title} - Roblox</title>
+    <script is:inline>
+      (function () {
+        try {
+          var t = localStorage.getItem('rbx-theme');
+          if (t === 'dark' || t === 'light') {
+            document.documentElement.dataset.theme = t;
+          }
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <TopNav activePath={activePath} />
+    <script is:inline define:vars={{ activePath }}>
+      (function () {
+        var navList = document.querySelector('.rbx-topnav-links');
+        if (navList && !navList.querySelector('a[href="/tix"]')) {
+          var li = document.createElement('li');
+          var link = document.createElement('a');
+          link.href = '/tix';
+          link.className = 'rbx-topnav-link';
+          link.textContent = 'Tix';
+          if (activePath === '/tix' || activePath.indexOf('/tix/') === 0) {
+            link.setAttribute('aria-current', 'page');
+          }
+          li.appendChild(link);
+          var robuxLink = navList.querySelector('a[href="/transactions"]');
+          var robuxLi = robuxLink ? robuxLink.closest('li') : null;
+          if (robuxLi && robuxLi.parentNode === navList) {
+            navList.insertBefore(li, robuxLi);
+          } else {
+            navList.appendChild(li);
+          }
+        }
+
+        var topnavRight = document.querySelector('.rbx-topnav-right');
+        var robuxPill = topnavRight ? topnavRight.querySelector('.rbx-robux-pill') : null;
+        if (topnavRight && !document.getElementById('rbx-tix-pill')) {
+          var tixPill = document.createElement('a');
+          tixPill.id = 'rbx-tix-pill';
+          tixPill.href = '/tix';
+          tixPill.className = 'rbx-robux-pill rbx-tix-pill';
+          tixPill.title = 'Tix Balance';
+          tixPill.innerHTML =
+            '<img class="rbx-tix-icon" src="/icons/roblox/tix.png" alt="" width="18" height="18" aria-hidden="true" />' +
+            '<span id="rbx-tix-balance">0</span>';
+          if (robuxPill && robuxPill.parentNode === topnavRight) {
+            topnavRight.insertBefore(tixPill, robuxPill);
+          } else {
+            topnavRight.insertBefore(tixPill, topnavRight.firstChild);
+          }
+        }
+      })();
+    </script>
+    {!hideSidebar && <Sidebar activePath={activePath} />}
+    <script is:inline>
+      (function () {
+        var s = window.__RBX_SSR_SESSION__;
+        if (!s || !s.userId) return;
+        document.documentElement.dataset.auth = 'authed';
+        var label = s.displayName || s.username || '';
+        var un = document.getElementById('rbx-nav-username');
+        var sun = document.getElementById('rbx-sidebar-username');
+        if (un && label) un.textContent = label;
+        if (sun && label) sun.textContent = label;
+        var isGuestSess = Boolean(s.isGuest || (typeof s.userId === 'number' && s.userId < 0));
+        var guestGender = Number(s.guestGender || 0);
+        var guestThumb = guestGender === 1
+          ? '/thumbs/guest-boy.png'
+          : guestGender === 2
+            ? '/thumbs/guest-girl.png'
+            : '/thumbs/guest-classic.png';
+        var avSrc = s.thumbnail || (isGuestSess ? guestThumb : '/thumbs/avatar-default.png');
+        if (!s.thumbnail || s.thumbnail.indexOf('avatar-default.png') !== -1) {
+          if (isGuestSess) {
+            avSrc = guestThumb;
+          } else try {
+            var acctKey = 'rbx-avatar-headshot:' + String(s.accountId || s.userId || s.username || '') + ':';
+            var stores = [localStorage, sessionStorage];
+            for (var siIdx = 0; siIdx < stores.length && avSrc.indexOf('data:image/png;base64,') !== 0; siIdx++) {
+              var st = stores[siIdx];
+              for (var i = 0; i < st.length; i++) {
+                var k = st.key(i);
+                if (k && k.indexOf(acctKey) === 0) {
+                  var val = st.getItem(k);
+                  if (val && val.indexOf('data:image/png;base64,') === 0) {
+                    avSrc = val;
+                    break;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        }
+        var navAv = document.getElementById('rbx-nav-avatar');
+        var sideAv = document.getElementById('rbx-sidebar-avatar');
+        if (navAv) {
+          navAv.textContent = '';
+          var ni = document.createElement('img');
+          ni.src = avSrc;
+          ni.alt = label;
+          navAv.appendChild(ni);
+        }
+        if (sideAv) {
+          sideAv.textContent = '';
+          var si = document.createElement('img');
+          si.src = avSrc;
+          si.alt = label;
+          sideAv.appendChild(si);
+        }
+        var href = '/users/' + encodeURIComponent(String(s.userId)) + '/profile';
+        var pl = document.getElementById('rbx-sidebar-profile-link');
+        var spl = document.getElementById('rbx-sidebar-nav-profile');
+        var mpl = document.getElementById('rbx-menu-profile-link');
+        if (pl) { pl.hidden = false; pl.setAttribute('href', href); }
+        if (spl) spl.setAttribute('href', href);
+        if (mpl) mpl.setAttribute('href', href);
+        var aa = document.getElementById('rbx-auth-actions');
+        var uw = document.getElementById('rbx-user-menu-wrap');
+        if (aa) aa.hidden = true;
+        if (uw) uw.hidden = false;
+      })();
+    </script>
+
+    <main
+      id="container-main"
+      class="rbx-shell-main"
+      style={hideSidebar ? 'margin-left:0' : undefined}
+    >
+      <div
+        id="rbx-experimental-banner"
+        class="rbx-experimental-banner"
+        role="status"
+        aria-live="polite"
+        hidden
+      >
+        <div class="rbx-experimental-banner-copy">
+          <span class="rbx-experimental-pill">Experimental preview</span>
+          <span class="rbx-experimental-text">
+            You are testing an early preview player. Some experiences may behave differently.
+          </span>
+          <span id="rbx-experimental-version" class="rbx-experimental-version" hidden></span>
+        </div>
+        <button
+          id="rbx-experimental-disable"
+          type="button"
+          class="rbx-experimental-action"
+        >
+          Switch to standard
+        </button>
+      </div>
+      <div class="rbx-container">
+        <slot />
+        <RobloxAdSlot slotType={1} placement="leaderboard" />
+        <RobloxFooter />
+      </div>
+    </main>
+
+    {!hideSidebar && <ChatDrawer />}
+    <SignInModal />
+    <GuestModal />
+    <Toast />
+
+    <script>
+      import { initShell } from '../lib/shell';
+      import { fetchAccountMe, initGuestModals } from '../lib/guest';
+      import { initExperimentalBanner } from '../lib/experimental';
+      import { initRobloxAdSlots } from '../lib/ads';
+      import { TixApi, formatCompact } from '../lib/api';
+      initShell();
+      initGuestModals();
+      initExperimentalBanner();
+      initRobloxAdSlots();
+
+      async function hydrateTixPill(): Promise<void> {
+        const tixEl = document.getElementById('rbx-tix-balance');
+        if (!tixEl) return;
+        try {
+          const me = await fetchAccountMe();
+          if (!me.authenticated || me.isGuest) return;
+          const bal = await TixApi.balance();
+          tixEl.textContent = formatCompact(bal.tixUnits);
+        } catch {
+          // Keep default when signed out or unavailable.
+        }
+      }
+
+      void hydrateTixPill();
+      window.addEventListener('rbx:account-claimed', () => {
+        void hydrateTixPill();
+      });
+      window.addEventListener('rbx:tix-updated', (ev) => {
+        const detail = (ev as CustomEvent<{ tixUnits?: number; robuxUnits?: number }>).detail;
+        if (!detail) return;
+        if (typeof detail.tixUnits === 'number') {
+          const tixEl = document.getElementById('rbx-tix-balance');
+          if (tixEl) tixEl.textContent = formatCompact(detail.tixUnits);
+        }
+        if (typeof detail.robuxUnits === 'number') {
+          const robuxEl = document.getElementById('rbx-robux-balance');
+          if (robuxEl) robuxEl.textContent = formatCompact(detail.robuxUnits);
+        }
+      });
+
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+        });
+      }
+    </script>
+    <style is:global>
+      .rbx-tix-pill {
+        color: var(--rbx-text-primary);
+      }
+
+      .rbx-tix-icon {
+        display: block;
+        width: 18px;
+        height: 18px;
+        flex: 0 0 18px;
+      }
+    </style>
+    <style>
+      .rbx-experimental-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 8px 16px;
+        background: var(--rbx-surface);
+        border-bottom: 1px solid var(--rbx-border);
+        color: var(--rbx-text-primary);
+        font-size: 13px;
+        line-height: 1.4;
+      }
+
+      .rbx-experimental-banner[hidden] {
+        display: none;
+      }
+
+      .rbx-experimental-banner-copy {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .rbx-experimental-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--rbx-warning);
+        color: #191b1d;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+      }
+
+      .rbx-experimental-text {
+        color: var(--rbx-text-secondary);
+      }
+
+      .rbx-experimental-version {
+        font-family: var(--rbx-font-mono);
+        font-size: 12px;
+        color: var(--rbx-text-muted);
+      }
+
+      .rbx-experimental-action {
+        padding: 4px 10px;
+        border: 1px solid var(--rbx-border-strong);
+        border-radius: var(--rbx-radius-sm);
+        background: var(--rbx-surface-raised);
+        color: var(--rbx-text-primary);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .rbx-experimental-action:hover {
+        background: var(--rbx-pill-hover);
+      }
+    </style>
+  </body>
+</html>

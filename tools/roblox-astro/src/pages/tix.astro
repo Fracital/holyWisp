@@ -1,0 +1,584 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Table from '../components/Table.astro';
+---
+<Shell title="Tix" activePath="/tix">
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title" style="display:flex;align-items:center;gap:8px">
+        <img src="/icons/roblox/tix.png" alt="" width="28" height="28" aria-hidden="true" style="display:block;flex:0 0 28px" />
+        <span>Tix</span>
+      </h1>
+      <p class="rbx-tix-subtitle">
+        Daily grant and Tix-to-Robux exchange.
+      </p>
+    </div>
+
+    <div id="tix-balance-strip" class="rbx-tix-balance-strip" hidden>
+      <div class="rbx-panel rbx-tix-balance-box">
+        <img src="/icons/roblox/tix.png" alt="" width="20" height="20" aria-hidden="true" style="display:block;flex:0 0 20px" />
+        <span class="rbx-tix-balance-label">Tix Balance</span>
+        <strong id="tix-live-balance" class="rbx-tix-balance-val">--</strong>
+      </div>
+      <div class="rbx-panel rbx-tix-balance-box">
+        <span class="rbx-tix-balance-label">Robux Balance</span>
+        <strong id="tix-robux-balance" class="rbx-tix-balance-val">--</strong>
+      </div>
+    </div>
+  </div>
+
+  <div id="tix-signed-out" class="rbx-panel rbx-tix-signed-out" hidden>
+    <p class="rbx-tix-signed-out-text">Sign in to view your Tix balance, claim the daily grant, or exchange Tix for Robux.</p>
+    <a href="/login" class="rbx-btn rbx-btn-primary rbx-btn-sm">Log In</a>
+  </div>
+
+  <div id="tix-authed-content" hidden>
+    <div class="rbx-two-col rbx-section">
+      <section class="rbx-panel rbx-tix-panel" aria-labelledby="tix-daily-heading">
+        <h2 id="tix-daily-heading" class="rbx-tix-panel-title">Daily Grant</h2>
+        <p class="rbx-tix-meta">
+          Daily grant amount: <strong id="tix-daily-amount">--</strong> Tix
+        </p>
+        <div class="rbx-tix-action-row">
+          <button id="tix-claim-btn" type="button" class="rbx-btn rbx-btn-primary">
+            Claim
+          </button>
+        </div>
+        <div id="tix-daily-claimed" class="rbx-tix-note" hidden>
+          <div id="tix-daily-countdown" class="rbx-tix-countdown">Next claim in --:--:--</div>
+          <div id="tix-daily-reset" class="rbx-tix-reset">Reset UTC: --</div>
+        </div>
+        <div id="tix-daily-status" class="rbx-tix-status" role="status" aria-live="polite" hidden></div>
+      </section>
+
+      <section class="rbx-panel rbx-tix-panel" aria-labelledby="tix-exchange-heading">
+        <h2 id="tix-exchange-heading" class="rbx-tix-panel-title">Exchange Tix for Robux</h2>
+        <p id="tix-exchange-rate" class="rbx-tix-meta">
+          Rate: -- Tix = 1 Robux
+        </p>
+        <form id="tix-exchange-form" class="rbx-tix-form" novalidate>
+          <div class="rbx-field">
+            <label for="tix-exchange-input" class="rbx-label">Tix Amount</label>
+            <div class="rbx-tix-input-row">
+              <input
+                id="tix-exchange-input"
+                name="tixUnits"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                step="1"
+                class="rbx-input"
+                placeholder="Enter Tix amount"
+              />
+              <button id="tix-exchange-max" type="button" class="rbx-btn">
+                Max
+              </button>
+            </div>
+          </div>
+          <p id="tix-exchange-preview" class="rbx-tix-preview">
+            Output: 0 Robux
+          </p>
+          <div class="rbx-tix-action-row">
+            <button id="tix-exchange-btn" type="submit" class="rbx-btn rbx-btn-primary">
+              Exchange
+            </button>
+          </div>
+          <div id="tix-exchange-status" class="rbx-tix-status" role="status" aria-live="polite" hidden></div>
+        </form>
+      </section>
+    </div>
+
+    <section class="rbx-section" aria-labelledby="tix-history-heading">
+      <div class="rbx-section-head">
+        <h2 id="tix-history-heading" class="rbx-section-title">History</h2>
+      </div>
+      <div id="tix-history-table-wrap">
+        <Table id="tix-tx-table" headers={['Type', 'Delta (Tix)', 'Balance After', 'Date']}>
+          <tr>
+            <td colspan="4" class="rbx-tix-table-msg">Loading...</td>
+          </tr>
+        </Table>
+      </div>
+      <p id="tix-history-empty" class="rbx-tix-empty-line" hidden>No Tix transactions yet.</p>
+    </section>
+  </div>
+
+  <style>
+    .rbx-tix-subtitle {
+      margin: 4px 0 0;
+      color: var(--rbx-text-muted);
+      font-size: 14px;
+    }
+
+    .rbx-tix-balance-strip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-tix-balance-box {
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-tix-balance-label {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      font-weight: 600;
+    }
+
+    .rbx-tix-balance-val {
+      font-size: 16px;
+    }
+
+    .rbx-tix-signed-out {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+
+    .rbx-tix-signed-out-text {
+      margin: 0;
+      font-size: 14px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-tix-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .rbx-tix-panel-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .rbx-tix-meta {
+      margin: 0;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-tix-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-tix-form .rbx-field {
+      margin-bottom: 0;
+    }
+
+    .rbx-tix-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-tix-preview {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-tix-action-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rbx-tix-note {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+
+    .rbx-tix-countdown {
+      font-weight: 700;
+      font-family: var(--rbx-font-mono);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-tix-reset {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-tix-status {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .rbx-tix-status[data-tone='error'] {
+      color: var(--rbx-danger);
+    }
+
+    .rbx-tix-status[data-tone='success'] {
+      color: var(--rbx-online);
+    }
+
+    .rbx-tix-table-msg {
+      text-align: center;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-tix-empty-line {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+  </style>
+
+  <script>
+    import { ApiError, TixApi, escapeHtml } from '../lib/api';
+    import type { TixBalanceResponse, TixConfigResponse, TixTransactionRow } from '../lib/api';
+
+    const balanceStrip = document.getElementById('tix-balance-strip');
+    const tixBalanceEl = document.getElementById('tix-live-balance');
+    const robuxBalanceEl = document.getElementById('tix-robux-balance');
+    const signedOutEl = document.getElementById('tix-signed-out');
+    const authedContentEl = document.getElementById('tix-authed-content');
+
+    const dailyAmountEl = document.getElementById('tix-daily-amount');
+    const claimBtn = document.getElementById('tix-claim-btn') as HTMLButtonElement | null;
+    const dailyClaimedEl = document.getElementById('tix-daily-claimed');
+    const dailyCountdownEl = document.getElementById('tix-daily-countdown');
+    const dailyResetEl = document.getElementById('tix-daily-reset');
+    const dailyStatusEl = document.getElementById('tix-daily-status');
+
+    const exchangeRateEl = document.getElementById('tix-exchange-rate');
+    const exchangeForm = document.getElementById('tix-exchange-form') as HTMLFormElement | null;
+    const exchangeInput = document.getElementById('tix-exchange-input') as HTMLInputElement | null;
+    const exchangeMaxBtn = document.getElementById('tix-exchange-max') as HTMLButtonElement | null;
+    const exchangePreviewEl = document.getElementById('tix-exchange-preview');
+    const exchangeBtn = document.getElementById('tix-exchange-btn') as HTMLButtonElement | null;
+    const exchangeStatusEl = document.getElementById('tix-exchange-status');
+
+    const historyTableWrap = document.getElementById('tix-history-table-wrap');
+    const historyTbody = document.querySelector('#tix-tx-table tbody');
+    const historyEmptyEl = document.getElementById('tix-history-empty');
+
+    let config: TixConfigResponse | null = null;
+    let currentTixUnits = 0;
+    let currentRobuxUnits = 0;
+    let nextClaimUtc = '';
+    let countdownTimer: number | null = null;
+
+    function setStatus(el: HTMLElement | null, message: string, tone: 'info' | 'success' | 'error' = 'info'): void {
+      if (!el) return;
+      if (!message) {
+        el.hidden = true;
+        el.textContent = '';
+        el.removeAttribute('data-tone');
+        return;
+      }
+      el.textContent = message;
+      el.dataset.tone = tone;
+      el.hidden = false;
+    }
+
+    function updateBalances(tixUnits: number, robuxUnits: number): void {
+      currentTixUnits = tixUnits;
+      currentRobuxUnits = robuxUnits;
+      if (tixBalanceEl) tixBalanceEl.textContent = `${tixUnits.toLocaleString()} Tix`;
+      if (robuxBalanceEl) robuxBalanceEl.textContent = `${robuxUnits.toLocaleString()} R$`;
+      window.dispatchEvent(
+        new CustomEvent('rbx:tix-updated', {
+          detail: { tixUnits, robuxUnits },
+        }),
+      );
+      updateExchangePreview();
+    }
+
+    function clearCountdown(): void {
+      if (countdownTimer !== null) {
+        window.clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    }
+
+    function formatCountdown(msRemaining: number): string {
+      const totalSeconds = Math.max(0, Math.floor(msRemaining / 1000));
+      const hours = Math.floor(totalSeconds / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const seconds = totalSeconds % 60;
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+    }
+
+    function applyDailyState(dailyAvailable: boolean, nextUtc: string): void {
+      nextClaimUtc = nextUtc || '';
+      clearCountdown();
+
+      if (dailyAvailable) {
+        if (claimBtn) {
+          claimBtn.disabled = false;
+          claimBtn.textContent = 'Claim';
+        }
+        if (dailyClaimedEl) dailyClaimedEl.hidden = true;
+        return;
+      }
+
+      if (claimBtn) {
+        claimBtn.disabled = true;
+        claimBtn.textContent = 'Claimed';
+      }
+      if (dailyClaimedEl) dailyClaimedEl.hidden = false;
+      if (dailyResetEl) {
+        dailyResetEl.textContent = nextClaimUtc ? `Reset UTC: ${nextClaimUtc}` : 'Reset UTC: unavailable';
+      }
+
+      const tick = () => {
+        if (!dailyCountdownEl) return;
+        const targetMs = Date.parse(nextClaimUtc);
+        if (!Number.isFinite(targetMs)) {
+          dailyCountdownEl.textContent = 'Already claimed';
+          return;
+        }
+        const remaining = targetMs - Date.now();
+        if (remaining <= 0) {
+          clearCountdown();
+          if (claimBtn) {
+            claimBtn.disabled = false;
+            claimBtn.textContent = 'Claim';
+          }
+          if (dailyClaimedEl) dailyClaimedEl.hidden = true;
+          return;
+        }
+        dailyCountdownEl.textContent = `Next claim in ${formatCountdown(remaining)}`;
+      };
+
+      tick();
+      countdownTimer = window.setInterval(tick, 1000);
+    }
+
+    function applyBalanceResponse(bal: TixBalanceResponse): void {
+      updateBalances(bal.tixUnits, bal.robuxUnits);
+      applyDailyState(bal.dailyAvailable, bal.nextClaimUtc);
+      if (bal.rate && typeof bal.rate.tixPerRobux === 'number' && bal.rate.tixPerRobux > 0) {
+        if (!config) {
+          config = { dailyGrantTix: 0, tixPerRobux: bal.rate.tixPerRobux, minExchangeTix: bal.rate.tixPerRobux };
+        } else {
+          config = { ...config, tixPerRobux: bal.rate.tixPerRobux };
+        }
+        renderConfigMeta();
+      }
+    }
+
+    function renderConfigMeta(): void {
+      if (!config) return;
+      if (dailyAmountEl && config.dailyGrantTix > 0) {
+        dailyAmountEl.textContent = config.dailyGrantTix.toLocaleString();
+      }
+      if (exchangeRateEl && config.tixPerRobux > 0) {
+        exchangeRateEl.textContent = `Rate: ${config.tixPerRobux.toLocaleString()} Tix = 1 Robux (minimum ${config.minExchangeTix.toLocaleString()} Tix)`;
+      }
+      if (exchangeInput && config.minExchangeTix > 0) {
+        exchangeInput.min = String(config.minExchangeTix);
+      }
+      updateExchangePreview();
+    }
+
+    function updateExchangePreview(): void {
+      if (!exchangePreviewEl) return;
+      const rate = config?.tixPerRobux ?? 0;
+      const raw = exchangeInput ? Number(exchangeInput.value) : 0;
+      if (!Number.isFinite(raw) || raw <= 0 || rate <= 0) {
+        exchangePreviewEl.textContent = 'Output: 0 Robux';
+        return;
+      }
+      const amount = Math.floor(raw);
+      const robuxOut = Math.floor(amount / rate);
+      const remainder = amount % rate;
+      if (remainder > 0) {
+        exchangePreviewEl.textContent = `Output: ${robuxOut.toLocaleString()} Robux (${remainder.toLocaleString()} Tix remainder)`;
+      } else {
+        exchangePreviewEl.textContent = `Output: ${robuxOut.toLocaleString()} Robux`;
+      }
+    }
+
+    function formatEntryType(entryType: string): string {
+      switch (entryType.toLowerCase()) {
+        case 'daily_grant':
+          return 'Daily grant';
+        case 'exchange_debit':
+          return 'Exchange debit';
+        case 'exchange_credit':
+          return 'Exchange credit';
+        case 'admin_grant':
+          return 'Admin grant';
+        default:
+          return entryType;
+      }
+    }
+
+    function renderTransactions(rows: TixTransactionRow[]): void {
+      if (!historyTbody || !historyTableWrap || !historyEmptyEl) return;
+      if (!rows.length) {
+        historyTableWrap.hidden = true;
+        historyEmptyEl.hidden = false;
+        historyTbody.innerHTML = '';
+        return;
+      }
+      historyTableWrap.hidden = false;
+      historyEmptyEl.hidden = true;
+      historyTbody.innerHTML = rows
+        .map((row) => {
+          const sign = row.deltaUnits >= 0 ? '+' : '';
+          const color = row.deltaUnits >= 0 ? 'var(--rbx-online)' : 'var(--rbx-danger)';
+          return `
+            <tr>
+              <td><span class="rbx-pill">${escapeHtml(formatEntryType(row.entryType))}</span></td>
+              <td style="font-weight:700;color:${color}">${sign}${row.deltaUnits.toLocaleString()}</td>
+              <td>${row.balanceAfterUnits.toLocaleString()} Tix</td>
+              <td>${escapeHtml(row.createdAt)}</td>
+            </tr>`;
+        })
+        .join('');
+    }
+
+    async function loadTransactions(): Promise<void> {
+      try {
+        const res = await TixApi.transactions(30);
+        renderTransactions(res.rows || []);
+      } catch {
+        if (historyTableWrap) historyTableWrap.hidden = true;
+        if (historyEmptyEl) {
+          historyEmptyEl.textContent = 'Unable to load Tix transactions.';
+          historyEmptyEl.hidden = false;
+        }
+      }
+    }
+
+    function showSignedOut(): void {
+      clearCountdown();
+      if (balanceStrip) balanceStrip.hidden = true;
+      if (authedContentEl) authedContentEl.hidden = true;
+      if (signedOutEl) signedOutEl.hidden = false;
+    }
+
+    function showSignedIn(): void {
+      if (signedOutEl) signedOutEl.hidden = true;
+      if (balanceStrip) balanceStrip.hidden = false;
+      if (authedContentEl) authedContentEl.hidden = false;
+    }
+
+    claimBtn?.addEventListener('click', async () => {
+      if (!claimBtn) return;
+      setStatus(dailyStatusEl, '');
+      claimBtn.disabled = true;
+      try {
+        const bal = await TixApi.claimDaily();
+        applyBalanceResponse(bal);
+        setStatus(dailyStatusEl, 'Daily grant claimed.', 'success');
+        void loadTransactions();
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 409 || err.message === 'already_claimed')) {
+          const body = err.body as { nextClaimUtc?: string } | null;
+          if (body && typeof body.nextClaimUtc === 'string' && body.nextClaimUtc) {
+            applyDailyState(false, body.nextClaimUtc);
+          } else {
+            try {
+              const bal = await TixApi.balance();
+              applyBalanceResponse(bal);
+            } catch {
+              applyDailyState(false, nextClaimUtc);
+            }
+          }
+          return;
+        }
+        claimBtn.disabled = false;
+        setStatus(dailyStatusEl, err instanceof Error ? err.message : 'Unable to claim daily grant.', 'error');
+      }
+    });
+
+    exchangeInput?.addEventListener('input', () => {
+      setStatus(exchangeStatusEl, '');
+      updateExchangePreview();
+    });
+
+    exchangeMaxBtn?.addEventListener('click', () => {
+      if (!exchangeInput) return;
+      exchangeInput.value = String(currentTixUnits);
+      setStatus(exchangeStatusEl, '');
+      updateExchangePreview();
+    });
+
+    exchangeForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (!exchangeInput || !exchangeBtn) return;
+      setStatus(exchangeStatusEl, '');
+
+      const raw = Number(exchangeInput.value);
+      const amount = Number.isFinite(raw) ? Math.floor(raw) : 0;
+      const minExchange = config?.minExchangeTix ?? 1;
+
+      if (!Number.isFinite(raw) || amount < minExchange) {
+        setStatus(exchangeStatusEl, `Minimum exchange is ${minExchange.toLocaleString()} Tix.`, 'error');
+        return;
+      }
+
+      exchangeBtn.disabled = true;
+      try {
+        const res = await TixApi.exchange(amount);
+        updateBalances(res.tixUnits, res.robuxUnits);
+        setStatus(
+          exchangeStatusEl,
+          `Credited ${res.creditedRobuxUnits.toLocaleString()} Robux.`,
+          'success',
+        );
+        exchangeInput.value = '';
+        updateExchangePreview();
+        void loadTransactions();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 402) {
+          const body = err.body as { message?: string; error?: string } | null;
+          const msg =
+            (body && typeof body.message === 'string' && body.message) ||
+            (body && typeof body.error === 'string' && body.error) ||
+            err.message;
+          setStatus(exchangeStatusEl, msg, 'error');
+          return;
+        }
+        setStatus(exchangeStatusEl, err instanceof Error ? err.message : 'Exchange failed.', 'error');
+      } finally {
+        exchangeBtn.disabled = false;
+      }
+    });
+
+    async function initPage(): Promise<void> {
+      try {
+        config = await TixApi.config();
+        renderConfigMeta();
+      } catch {
+        // Config will be filled from balance rate if available.
+      }
+
+      try {
+        const bal = await TixApi.balance();
+        showSignedIn();
+        applyBalanceResponse(bal);
+        await loadTransactions();
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          showSignedOut();
+          return;
+        }
+        showSignedOut();
+      }
+    }
+
+    void initPage();
+  </script>
+</Shell>

@@ -1886,11 +1886,72 @@ static acme_domain_state *get_or_add_domain_locked(hw_acme_client *c, const char
 	return d;
 }
 
-static void record_domain_outcome(hw_acme_client *c, const char *norm, int outcome, int64_t not_after,
-                                  uint32_t *failures_out, uint64_t *wait_ms_out) {
+int hw_acme_dns_preflight(hw_acme_client *c, const char *domain) {
+	if (!c || !domain || !*domain) return 0;
+
+	struct addrinfo hints;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	struct addrinfo *res = NULL;
+	int gai = getaddrinfo(domain, NULL, &hints, &res);
+	if (gai != 0) {
+		if (gai == EAI_AGAIN) return -1;
+		return 0;
+	}
+	if (!res) return 0;
+
+	int matched = 0;
+	if (c->cfg.expected_ip_count > 0) {
+		struct in_addr exp_v4[HW_ACME_MAX_SELF_IPS];
+		struct in6_addr exp_v6[HW_ACME_MAX_SELF_IPS];
+		int n_v4 = 0, n_v6 = 0;
+		for (int i = 0; i < c->cfg.expected_ip_count && i < HW_ACME_MAX_SELF_IPS; i++) {
+			if (inet_pton(AF_INET, c->cfg.expected_ips[i], &exp_v4[n_v4]) == 1) {
+				n_v4++;
+			} else if (inet_pton(AF_INET6, c->cfg.expected_ips[i], &exp_v6[n_v6]) == 1) {
+				n_v6++;
+			}
+		}
+		for (struct addrinfo *ai = res; ai && !matched; ai = ai->ai_next) {
+			if (ai->ai_family == AF_INET && ai->ai_addrlen >= sizeof(struct sockaddr_in)) {
+				const struct sockaddr_in *sin = (const struct sockaddr_in *)ai->ai_addr;
+				for (int i = 0; i < n_v4; i++) {
+					if (memcmp(&sin->sin_addr, &exp_v4[i], sizeof(exp_v4[i])) == 0) {
+						matched = 1;
+						break;
+					}
+				}
+			} else if (ai->ai_family == AF_INET6 && ai->ai_addrlen >= sizeof(struct sockaddr_in6)) {
+				const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ai->ai_addr;
+				for (int i = 0; i < n_v6; i++) {
+					if (memcmp(&sin6->sin6_addr, &exp_v6[i], sizeof(exp_v6[i])) == 0) {
+						matched = 1;
+						break;
+					}
+				}
+			}
+		}
+	} else {
+		for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+			if (hw_addr_classify(ai->ai_addr) == HW_ADDR_PUBLIC) {
+				matched = 1;
+				break;
+			}
+		}
+	}
+
+	freeaddrinfo(res);
+	return matched ? 1 : 0;
+}
+
+static void record_domain_outcome_ex(hw_acme_client *c, const char *norm, int outcome, int64_t not_after,
+                                     uint32_t bmin_override, uint32_t *failures_out, uint64_t *wait_ms_out) {
 	uint64_t now = hw_now_ms();
-	uint32_t bmin = c->cfg.backoff_min_ms ? c->cfg.backoff_min_ms : HW_ACME_DEFAULT_BACKOFF_MIN_MS;
+	uint32_t bmin = bmin_override ? bmin_override
+	                              : (c->cfg.backoff_min_ms ? c->cfg.backoff_min_ms : HW_ACME_DEFAULT_BACKOFF_MIN_MS);
 	uint32_t bmax = c->cfg.backoff_max_ms ? c->cfg.backoff_max_ms : HW_ACME_DEFAULT_BACKOFF_MAX_MS;
+	if (bmax < bmin) bmax = bmin;
 	uint32_t renew_iv_ms =
 	    (c->cfg.renew_check_interval_s ? c->cfg.renew_check_interval_s : HW_ACME_DEFAULT_RENEW_INTERVAL_S) * 1000U;
 	uint32_t failures = 0;
@@ -1921,6 +1982,11 @@ static void record_domain_outcome(hw_acme_client *c, const char *norm, int outco
 
 	if (failures_out) *failures_out = failures;
 	if (wait_ms_out) *wait_ms_out = wait_ms;
+}
+
+static void record_domain_outcome(hw_acme_client *c, const char *norm, int outcome, int64_t not_after,
+                                  uint32_t *failures_out, uint64_t *wait_ms_out) {
+	record_domain_outcome_ex(c, norm, outcome, not_after, 0, failures_out, wait_ms_out);
 }
 
 static void invalidate_all_sni_caches(hw_acme_client *c, const char *norm) {
@@ -1969,6 +2035,31 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 		return 0;
 	}
 
+	// Skip HTTP-01 issuance when DNS does not resolve to this edge (NXDOMAIN, Cloudflare proxy,
+	// or another host). Bypassed for local loopback mock ACME tests unless expected_ips is set.
+	if (!acme_directory_is_loopback(c->cfg.directory_url) || c->cfg.expected_ip_count > 0) {
+		int dns_rc = hw_acme_dns_preflight(c, norm);
+		if (dns_rc == 0) {
+			uint32_t dns_bmin = c->cfg.dns_backoff_min_ms ? c->cfg.dns_backoff_min_ms
+			                                              : HW_ACME_DEFAULT_DNS_BACKOFF_MIN_MS;
+			uint32_t fails = 0;
+			uint64_t wait_ms = 0;
+			record_domain_outcome_ex(c, norm, -1, 0, dns_bmin, &fails, &wait_ms);
+			if (fails == 1) {
+				HW_WARN(ACME_TAG, "skipping ACME for %s: DNS does not resolve to this edge (retry in %llus)",
+				        norm, (unsigned long long)(wait_ms / 1000));
+			} else {
+				HW_DEBUG(ACME_TAG, "skipping ACME for %s: DNS mismatch (attempt %u, retry in %llus)", norm,
+				         fails, (unsigned long long)(wait_ms / 1000));
+			}
+			return 0;
+		}
+		if (dns_rc < 0) {
+			record_domain_outcome(c, norm, -1, 0, NULL, NULL);
+			return -1;
+		}
+	}
+
 	int locked = 0;
 	if (c->cfg.cert_cache) {
 		int lrc = hw_cert_cache_lock_acquire(c->cfg.cert_cache, norm, c->instance_token, HW_ACME_DEFAULT_LOCK_TTL_MS);
@@ -2005,8 +2096,13 @@ int hw_acme_client_process_domain(hw_acme_client *c, const char *domain) {
 		uint32_t fails = 0;
 		uint64_t wait_ms = 0;
 		record_domain_outcome(c, norm, -1, 0, &fails, &wait_ms);
-		HW_WARN(ACME_TAG, "certificate issuance failed for %s (attempt %u, retry in %llus)", norm, fails,
-		        (unsigned long long)(wait_ms / 1000));
+		if (fails <= 3 || (fails % 6) == 0) {
+			HW_WARN(ACME_TAG, "certificate issuance failed for %s (attempt %u, retry in %llus)", norm, fails,
+			        (unsigned long long)(wait_ms / 1000));
+		} else {
+			HW_DEBUG(ACME_TAG, "certificate issuance failed for %s (attempt %u, retry in %llus)", norm, fails,
+			         (unsigned long long)(wait_ms / 1000));
+		}
 		return -1;
 	}
 
@@ -2189,6 +2285,7 @@ void hw_acme_config_defaults(hw_acme_config *cfg) {
 	cfg->http_timeout_ms = HW_ACME_DEFAULT_HTTP_TIMEOUT_MS;
 	cfg->backoff_min_ms = HW_ACME_DEFAULT_BACKOFF_MIN_MS;
 	cfg->backoff_max_ms = HW_ACME_DEFAULT_BACKOFF_MAX_MS;
+	cfg->dns_backoff_min_ms = HW_ACME_DEFAULT_DNS_BACKOFF_MIN_MS;
 }
 
 hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
@@ -2213,6 +2310,7 @@ hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
 	if (c->cfg.http_timeout_ms == 0) c->cfg.http_timeout_ms = HW_ACME_DEFAULT_HTTP_TIMEOUT_MS;
 	if (c->cfg.backoff_min_ms == 0) c->cfg.backoff_min_ms = HW_ACME_DEFAULT_BACKOFF_MIN_MS;
 	if (c->cfg.backoff_max_ms == 0) c->cfg.backoff_max_ms = HW_ACME_DEFAULT_BACKOFF_MAX_MS;
+	if (c->cfg.dns_backoff_min_ms == 0) c->cfg.dns_backoff_min_ms = HW_ACME_DEFAULT_DNS_BACKOFF_MIN_MS;
 
 	c->redis = c->cfg.redis ? c->cfg.redis : hw_cert_cache_redis(c->cfg.cert_cache);
 
@@ -2399,6 +2497,12 @@ int hw_acme_client_challenge_get(hw_acme_client *c, const char *token, char *out
 	(void)out;
 	(void)out_cap;
 	return -1;
+}
+
+int hw_acme_dns_preflight(hw_acme_client *c, const char *domain) {
+	(void)c;
+	(void)domain;
+	return 0;
 }
 
 #endif // HW_HAVE_OPENSSL

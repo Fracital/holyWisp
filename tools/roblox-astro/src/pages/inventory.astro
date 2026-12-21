@@ -1,0 +1,301 @@
+---
+import Shell from '../layouts/Shell.astro';
+import TabBar from '../components/TabBar.astro';
+
+const invTabs = [
+  { id: 'all', label: 'All Items', active: true },
+  { id: 'catalog_place', label: 'Places' },
+  { id: 'room_item', label: 'Accessories & Gear' },
+  { id: 'game_passes', label: 'Passes' },
+];
+---
+<Shell title="Inventory" activePath="/inventory">
+  <div class="rbx-page-header">
+    <h1 class="rbx-page-title">Inventory</h1>
+    <a href="/catalog" class="rbx-btn rbx-btn-sm">Browse Marketplace</a>
+  </div>
+
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+    <TabBar id="inv-tabs" tabs={invTabs} />
+    <div style="display:flex;align-items:center;gap:6px;min-width:220px;max-width:340px;flex:1 1 240px">
+      <input
+        id="inv-search"
+        type="search"
+        placeholder="Search inventory items..."
+        aria-label="Search inventory items"
+        style="width:100%;height:34px;padding:0 10px;border-radius:6px;border:1px solid var(--rbx-border-strong,var(--color-stroke-default));background:var(--rbx-surface,#fff);color:var(--rbx-text-primary,inherit);font-size:13px"
+      />
+      <button id="inv-search-clear" type="button" class="rbx-btn rbx-btn-sm" hidden>Clear</button>
+    </div>
+  </div>
+
+  <div id="inv-grid" class="rbx-item-grid">
+    <div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading owned items...</div>
+  </div>
+
+  <script>
+    import { MarketApi, apiFetch, escapeHtml } from '../lib/api';
+    import type { MarketOwnedItem } from '../lib/api';
+    import { renderEmptyState } from '../lib/render';
+
+    const STARTER_ITEM_INFO: Record<string, { name: string; thumb: string; typeLabel: string }> = {
+      '62234425': { name: 'Chestnut Bun', thumb: '/asset/?id=81504106', typeLabel: 'Hair' },
+      '144076436': { name: 'Jean Jacket with White Trim', thumb: '/asset/?id=144076435', typeLabel: 'Shirt' },
+      '144076511': { name: 'Jeans', thumb: '/asset/?id=144076511', typeLabel: 'Pants' },
+      '63690008': { name: 'Pal Hair', thumb: '/asset/?id=6858317867', typeLabel: 'Hair' },
+      '144076358': { name: 'Blue and Black Motorcycle Shirt', thumb: '/asset/?id=144076357', typeLabel: 'Shirt' },
+      '144076760': { name: 'Dark Green Jeans', thumb: '/asset/?id=144076759', typeLabel: 'Pants' },
+      '8561741': { name: 'Guest Shirt', thumb: '/asset/?id=8561740', typeLabel: 'Shirt' },
+      '48474313': { name: "ROBLOX 'R' Baseball Cap", thumb: '/thumbs/guest-boy.png', typeLabel: 'Hat' },
+      '48474294': { name: 'ROBLOX Girl - Hair', thumb: '/thumbs/guest-girl.png', typeLabel: 'Hair' },
+    };
+
+    const assetThumbCache = new Map<string, string>();
+    const assetThumbInflight = new Map<string, Promise<string | null>>();
+
+    let allItems: MarketOwnedItem[] = [];
+    let filterType = 'all';
+    const params = new URLSearchParams(window.location.search);
+    let searchQuery = (params.get('q') || '').trim();
+
+    const grid = document.getElementById('inv-grid');
+    const searchInput = document.getElementById('inv-search') as HTMLInputElement | null;
+    const clearBtn = document.getElementById('inv-search-clear') as HTMLButtonElement | null;
+
+    if (searchInput && searchQuery) searchInput.value = searchQuery;
+    if (clearBtn) clearBtn.hidden = !searchQuery;
+
+    function itemDisplayInfo(item: MarketOwnedItem): { name: string; thumb: string | null; typeLabel: string } {
+      const key = String(item.itemKey || '').trim();
+      const known = STARTER_ITEM_INFO[key];
+      if (known) return known;
+      if (assetThumbCache.has(key)) {
+        return { name: key, thumb: assetThumbCache.get(key) || null, typeLabel: item.itemType };
+      }
+      return { name: key, thumb: null, typeLabel: item.itemType };
+    }
+
+    function fetchThumb(assetId: string): Promise<string | null> {
+      if (assetThumbCache.has(assetId)) return Promise.resolve(assetThumbCache.get(assetId) || null);
+      const pending = assetThumbInflight.get(assetId);
+      if (pending) return pending;
+      const p = apiFetch<{ data?: Array<{ imageUrl?: string }> }>(
+        `/rbx/thumbnails/v1/assets?assetIds=${encodeURIComponent(assetId)}&size=150x150&format=Png`,
+      )
+        .then((res) => {
+          const url = res?.data?.[0]?.imageUrl || '';
+          if (url && (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://'))) {
+            assetThumbCache.set(assetId, url);
+            return url;
+          }
+          return null;
+        })
+        .catch(() => null)
+        .finally(() => {
+          assetThumbInflight.delete(assetId);
+        });
+      assetThumbInflight.set(assetId, p);
+      return p;
+    }
+
+    function syncUrlQuery(q: string): void {
+      const url = new URL(window.location.href);
+      if (q) url.searchParams.set('q', q);
+      else url.searchParams.delete('q');
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    interface OwnedPass {
+      id: number;
+      name: string;
+      displayName?: string;
+      iconUrl?: string;
+      placeTitle: string;
+    }
+    let ownedPasses: OwnedPass[] = [];
+    let passesLoaded = false;
+
+    function safePassIcon(raw: unknown): string {
+      if (typeof raw !== 'string') return '';
+      const s = raw.trim();
+      if (s.startsWith('/') && !s.startsWith('//')) return s;
+      if (s.startsWith('https://') || s.startsWith('http://')) return s;
+      return '';
+    }
+
+    async function loadOwnedPasses(): Promise<void> {
+      if (passesLoaded) return;
+      passesLoaded = true;
+      const found: OwnedPass[] = [];
+      try {
+        const cat = await fetch('/roblox/catalog?limit=100', { credentials: 'include' });
+        if (!cat.ok) return;
+        const body = (await cat.json()) as { entries?: Array<{ placeId: number; title: string; placeFile?: string }> };
+        const places = (body.entries || []).filter((e) => {
+          const pf = (e.placeFile || '').toLowerCase();
+          return pf && pf !== 'baseplate' && pf !== 'asset';
+        });
+        await Promise.all(
+          places.map(async (pl) => {
+            try {
+              const r = await fetch(`/v1/games/${encodeURIComponent(String(pl.placeId))}/game-passes`, {
+                credentials: 'include',
+              });
+              if (!r.ok) return;
+              const j = (await r.json()) as {
+                data?: Array<{ id: number; name: string; displayName?: string; iconUrl?: string; isOwned?: boolean }>;
+              };
+              for (const p of j.data || []) {
+                if (p.isOwned) {
+                  found.push({
+                    id: p.id,
+                    name: p.name,
+                    displayName: p.displayName,
+                    iconUrl: p.iconUrl,
+                    placeTitle: pl.title,
+                  });
+                }
+              }
+            } catch {
+              // ignore per-place failure
+            }
+          }),
+        );
+      } catch {
+        // ignore
+      }
+      ownedPasses = found;
+    }
+
+    function renderPasses(): void {
+      if (!grid) return;
+      const q = searchQuery.toLowerCase();
+      const list = ownedPasses.filter((p) => {
+        if (!q) return true;
+        return `${p.displayName || p.name} ${p.name} ${p.placeTitle} ${p.id}`.toLowerCase().includes(q);
+      });
+      if (!list.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(q ? `No passes matching "${searchQuery}".` : 'No game passes owned yet.', 'Buy passes from the Store tab of any experience.')}</div>`;
+        return;
+      }
+      grid.innerHTML = list
+        .map((p) => {
+          const icon = safePassIcon(p.iconUrl);
+          const title = p.displayName || p.name;
+          const media = icon
+            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block" />`
+            : '';
+          return `
+          <div class="rbx-item-card">
+            <div class="rbx-game-thumb-wrap" style="background:var(--color-surface-0,#fff)">${media}</div>
+            <strong style="font-size:14px">${escapeHtml(title)}</strong>
+            <div style="font-size:12px;color:var(--rbx-text-muted)">Game Pass - ${escapeHtml(p.placeTitle)}</div>
+          </div>`;
+        })
+        .join('');
+    }
+
+    function render(): void {
+      if (!grid) return;
+      if (filterType === 'game_passes') {
+        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading owned passes...</div>`;
+        void loadOwnedPasses().then(() => {
+          if (filterType === 'game_passes') renderPasses();
+        });
+        return;
+      }
+      const q = searchQuery.toLowerCase();
+      const items = allItems.filter((item) => {
+        if (filterType !== 'all' && item.itemType !== filterType) return false;
+        if (!q) return true;
+        const info = itemDisplayInfo(item);
+        const hay = `${info.name} ${item.itemKey} ${item.placeId || ''} ${item.itemType} ${info.typeLabel}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (!items.length) {
+        const msg = q ? `No items matching "${searchQuery}".` : 'No items found in this category.';
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState(msg, 'Browse the Marketplace to find accessories, gear, and more.')}</div>`;
+        return;
+      }
+      grid.innerHTML = items
+        .map((item) => {
+          const info = itemDisplayInfo(item);
+          const thumbSrc = info.thumb || '/thumbs/avatar-default.png';
+          const safeKey = escapeHtml(item.itemKey);
+          return `
+          <div class="rbx-item-card">
+            <div class="rbx-game-thumb-wrap" style="background:var(--color-surface-0,#fff)">
+              <img
+                src="${escapeHtml(thumbSrc)}"
+                alt="${escapeHtml(info.name)}"
+                data-inv-asset="${safeKey}"
+                loading="lazy"
+                style="width:100%;height:100%;object-fit:cover;display:block"
+              />
+            </div>
+            <strong style="font-size:14px">${escapeHtml(info.name)}</strong>
+            <div style="font-size:12px;color:var(--rbx-text-muted)">
+              ${escapeHtml(info.typeLabel)} · Qty ${item.quantity}
+            </div>
+            <div style="font-size:11px;color:var(--rbx-text-muted)">Updated ${escapeHtml(item.updatedAt.slice(0, 10))}</div>
+          </div>`;
+        })
+        .join('');
+
+      grid.querySelectorAll<HTMLImageElement>('img[data-inv-asset]').forEach((img) => {
+        const key = img.dataset.invAsset || '';
+        if (!key || STARTER_ITEM_INFO[key] || assetThumbCache.has(key) || !/^\d+$/.test(key)) return;
+        void fetchThumb(key).then((url) => {
+          if (url && img.isConnected) img.src = url;
+        });
+      });
+    }
+
+    searchInput?.addEventListener('input', () => {
+      searchQuery = searchInput.value.trim();
+      if (clearBtn) clearBtn.hidden = !searchQuery;
+      syncUrlQuery(searchQuery);
+      render();
+    });
+
+    searchInput?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        searchQuery = searchInput.value.trim();
+        if (clearBtn) clearBtn.hidden = !searchQuery;
+        syncUrlQuery(searchQuery);
+        render();
+      }
+    });
+
+    clearBtn?.addEventListener('click', () => {
+      searchQuery = '';
+      if (searchInput) searchInput.value = '';
+      clearBtn.hidden = true;
+      syncUrlQuery('');
+      render();
+      searchInput?.focus();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('#inv-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#inv-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        filterType = btn.dataset.tabId || 'all';
+        render();
+      });
+    });
+
+    void (async () => {
+      try {
+        const res = await MarketApi.ownershipMe(100);
+        allItems = res.items || [];
+        render();
+      } catch {
+        if (grid) {
+          grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view your inventory.', 'Log in to see your items, accessories, and gear.')}</div>`;
+        }
+      }
+    })();
+  </script>
+</Shell>

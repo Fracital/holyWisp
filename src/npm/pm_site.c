@@ -11,6 +11,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "holywisp/sha256.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -126,13 +128,14 @@ static const pm_pkg_meta PM_META[] = {
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
      "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
-     "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", "Ultraviolet proxy headers package (v3.2.10)",
+     "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet",
+     "Highly sophisticated web proxy for evading internet censorship using service workers",
      "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
      NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", "Multiplexed Bare transport interface for web proxies",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
-    {"@mercuryworkshop/scramjet", NULL, "https://github.com/MercuryWorkshop/scramjet",
+    {"@mercuryworkshop/scramjet", "/home/dev/src/scramjet", "https://github.com/MercuryWorkshop/scramjet",
      "https://www.npmjs.com/package/@mercuryworkshop/scramjet", "Scramjet service-worker web proxy rewriter",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"@mercuryworkshop/libcurl-transport", NULL, "https://github.com/MercuryWorkshop/libcurl.js",
@@ -142,7 +145,7 @@ static const pm_pkg_meta PM_META[] = {
     {"@mercuryworkshop/proxy-transports", NULL, "https://github.com/MercuryWorkshop/proxy-transports",
      "https://www.npmjs.com/package/@mercuryworkshop/proxy-transports", "Shared proxy transport interfaces and helpers",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
-    {"@mercuryworkshop/scramjet-controller", NULL, "https://github.com/MercuryWorkshop/scramjet",
+    {"@mercuryworkshop/scramjet-controller", "/home/dev/src/scramjet", "https://github.com/MercuryWorkshop/scramjet",
      "https://www.npmjs.com/package/@mercuryworkshop/scramjet-controller",
      "Controller library for Scramjet service-worker registration",
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
@@ -1811,6 +1814,201 @@ static void append_bottom_leader(sb *out) {
 	        "</div>\n");
 }
 
+static void copy_hashed_brand_asset(const char *src_path, const char *out_dir, const char *subdir, const char *prefix,
+                                    char *out_rel, size_t out_cap) {
+	out_rel[0] = '\0';
+	if (!src_path || access(src_path, R_OK) != 0) return;
+	const char *ext = strrchr(src_path, '.');
+	if (!ext) ext = ".png";
+	size_t len = 0;
+	uint8_t *buf = read_file_bytes(src_path, 8u * 1024u * 1024u, &len);
+	if (!buf || len == 0) {
+		free(buf);
+		return;
+	}
+	char hhex[33];
+	hw_blake3_hex32(buf, len, hhex);
+	char dst[PATH_MAX];
+	snprintf(dst, sizeof(dst), "%s/assets/%s/%s-%.8s%s", out_dir, subdir, prefix, hhex, ext);
+	if (write_file_bytes(dst, buf, len) == 0) {
+		snprintf(out_rel, out_cap, "/assets/%s/%s-%.8s%s", subdir, prefix, hhex, ext);
+	}
+	free(buf);
+}
+
+static void append_author_chip(sb *out, const char *avatar_rel) {
+	sb_puts(out, "<a class=\"author-chip\" href=\"/e9x\">");
+	if (avatar_rel && avatar_rel[0]) {
+		sb_puts(out, "<img class=\"author-chip-pfp\" src=\"");
+		sb_esc(out, avatar_rel);
+		sb_puts(out, "\" alt=\"\">");
+	}
+	sb_puts(out, "@e9x</a>");
+}
+
+static void write_author_profile_pages(const char *out_dir, const char *pub, const char *css_name, const char *js_name,
+                                       const char *avatar_rel, const char *banner_rel, const char *dance_rel,
+                                       const char *wasm_rel, const char *poster_ver, const char *pkg_cards_html,
+                                       size_t pkg_count, int reviq_on) {
+	const char *title = "vida\xe2\x88\x9e (@e9x) - pm.eli.gift";
+	const char *desc =
+	    "darcy / vida (@e9x) - Holy Unblocker, holyWisp, STomp, and Estrogen. Maintained packages on pm.eli.gift.";
+	char canon[512], og_img[512];
+	snprintf(canon, sizeof(canon), "%s/e9x", pub);
+	snprintf(og_img, sizeof(og_img), "%s/assets/e9x/poster.png?v=%s", pub,
+	         (poster_ver && poster_ver[0]) ? poster_ver : "1");
+	const char *fav = (avatar_rel && avatar_rel[0]) ? avatar_rel : "/assets/favicon.png";
+
+	sb pg;
+	sb_init(&pg);
+	sb_puts(&pg, "<!doctype html><html lang=\"en\"><head>\n");
+	append_head(&pg, title, desc, canon, og_img, fav, css_name, "#0a0a0c", reviq_on);
+	sb_puts(
+	    &pg,
+	    "<meta name=\"referrer\" content=\"no-referrer\">\n"
+	    "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n"
+	    "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n"
+	    "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Catamaran:wght@400;600;700&amp;family=Lato:wght@400;700&amp;family=Montserrat+Alternates:wght@700;800&amp;display=swap\">\n");
+	sb_puts(&pg, "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Person\","
+	             "\"name\":\"vida\\u221e\",\"alternateName\":[\"@e9x\",\"darcy\",\"@darcyfrvr\"],"
+	             "\"url\":\"https://pm.eli.gift/e9x\",\"image\":\"");
+	sb_json_esc(&pg, pub);
+	sb_json_esc(&pg, fav);
+	sb_puts(&pg,
+	        "\",\"sameAs\":[\"https://github.com/e9x\",\"https://www.npmjs.com/~e9x\","
+	        "\"https://discord.com/users/431190024596226050\",\"https://holyunb.locker\","
+	        "\"https://wisp.baby\",\"https://fracit.al\",\"https://estro.help\",\"https://pm.eli.gift\"]}</script>\n");
+	sb_puts(&pg, "</head><body class=\"e9x-page\">\n"
+	             "<canvas id=\"e9x-stars\" class=\"e9x-stars-canvas\" aria-hidden=\"true\"></canvas>\n");
+	append_side_rails(&pg);
+	sb_puts(&pg, "<div class=\"page-wrap\">\n");
+	sb_puts(
+	    &pg,
+	    "<nav class=\"e9x-topbar\" aria-label=\"Breadcrumb\">"
+	    "<span class=\"e9x-topbar-crumb\"><a href=\"/\">pm.eli.gift</a> / <span class=\"e9x-topbar-tag\">e9x</span></span>"
+	    "<a href=\"/\">all packages</a></nav>\n");
+
+	/* Monochrome Twitter Lights-Out profile card with dithered banner + transparent dancing Neco-Arc */
+	sb_puts(&pg, "<section class=\"e9x-card\" aria-label=\"Maintainer profile\">\n");
+	sb_puts(&pg, "<div class=\"e9x-banner-wrap\">");
+	if (banner_rel && banner_rel[0]) {
+		sb_puts(&pg, "<img class=\"e9x-banner-img\" src=\"");
+		sb_esc(&pg, banner_rel);
+		sb_puts(&pg, "\" alt=\"\">");
+	}
+	if (dance_rel && dance_rel[0]) {
+		sb_puts(&pg, "<img class=\"e9x-banner-dance\" src=\"");
+		sb_esc(&pg, dance_rel);
+		sb_puts(&pg, "\" alt=\"Dancing Neco-Arc\">");
+	}
+	sb_puts(&pg, "</div>\n<div class=\"e9x-dither-strip\" aria-hidden=\"true\"></div>\n"
+	             "<div class=\"e9x-card-body\">\n");
+	sb_puts(&pg, "<div class=\"e9x-avatar-row\"><div class=\"e9x-avatar-frame\">");
+	if (avatar_rel && avatar_rel[0]) {
+		sb_puts(&pg, "<img class=\"e9x-avatar-img\" src=\"");
+		sb_esc(&pg, avatar_rel);
+		sb_puts(&pg, "\" alt=\"vida\xe2\x88\x9e avatar\">");
+	}
+	sb_puts(&pg, "</div></div>\n");
+
+	sb_puts(&pg, "<div class=\"e9x-identity\">\n"
+	             "<div class=\"e9x-display-row\"><h2 class=\"e9x-display-name\">vida\xe2\x88\x9e [WASM]</h2>");
+	sb_puts(&pg, "<span class=\"e9x-clan-chip\" title=\"WASM tag\">");
+	if (wasm_rel && wasm_rel[0]) {
+		sb_puts(&pg, "<img class=\"e9x-clan-badge\" src=\"");
+		sb_esc(&pg, wasm_rel);
+		sb_puts(&pg, "\" alt=\"WASM badge\">");
+	}
+	sb_puts(&pg, "<span class=\"e9x-clan-label\">WASM</span></span></div>\n");
+	sb_puts(&pg, "<div class=\"e9x-handle-row\">"
+	             "<span class=\"e9x-handle-mono\">@darcyfrvr</span>"
+	             "<span class=\"e9x-meta-sep\">darcy / vida</span>"
+	             "<span class=\"e9x-pronouns\">she/her</span>"
+	             "</div>\n</div>\n");
+
+	/* Inset panel (About + Member Since) */
+	sb_puts(
+	    &pg,
+	    "<div class=\"e9x-inset\">\n"
+	    "<div class=\"e9x-section-title\">About Me</div>\n"
+	    "<p class=\"e9x-bio\">I make Holy Unblocker, holyWisp, STomp, and Estrogen. "
+	    "Mostly writing C11, Rust/WASM, TypeScript, and Node.js.</p>\n"
+	    "<div class=\"e9x-divider\"></div>\n"
+	    "<div class=\"e9x-section-title\">Member Since</div>\n"
+	    "<div class=\"e9x-since-grid\">\n"
+	    "<a class=\"e9x-since-card\" href=\"https://discord.com/users/431190024596226050\" rel=\"noopener noreferrer\" title=\"Discord account created 2018-04-04\">"
+	    "<span class=\"e9x-since-icon\" aria-hidden=\"true\">"
+	    "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\">"
+	    "<path d=\"M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52.07.07 0 0 0-.08.04c-.21.37-.44.86-.61 1.25a18.27 18.27 0 0 0-5.48 0 12.64 12.64 0 0 0-.62-1.25.08.08 0 0 0-.08-.04A19.74 19.74 0 0 0 3.68 4.37a.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06a.08.08 0 0 0 .03.06 19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.22-2a.08.08 0 0 0-.04-.11 13.1 13.1 0 0 1-1.87-.89.08.08 0 0 1-.01-.13c.13-.09.25-.19.37-.29a.07.07 0 0 1 .08-.01c3.93 1.79 8.18 1.79 12.06 0a.07.07 0 0 1 .08.01c.12.1.25.2.37.29a.08.08 0 0 1-.01.13 12.3 12.3 0 0 1-1.87.89.08.08 0 0 0-.04.11c.36.7.77 1.37 1.22 2a.08.08 0 0 0 .08.03 19.83 19.83 0 0 0 6-3.03.08.08 0 0 0 .03-.06c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42Zm7.97 0c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z\"/></svg>"
+	    "</span><span class=\"e9x-since-body\"><span class=\"e9x-since-label\">Discord</span>"
+	    "<span class=\"e9x-age-ticker\" data-snowflake=\"431190024596226050\">2018-04-04</span></span></a>\n"
+	    "<a class=\"e9x-since-card\" href=\"https://github.com/e9x\" rel=\"noopener noreferrer\" title=\"GitHub joined 2020-12-22\">"
+	    "<span class=\"e9x-since-icon\" aria-hidden=\"true\">"
+	    "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\">"
+	    "<path d=\"M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.08 11.08 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z\"/></svg>"
+	    "</span><span class=\"e9x-since-body\"><span class=\"e9x-since-label\">GitHub</span>"
+	    "<span class=\"e9x-age-ticker\">2020-12-22</span></span></a>\n"
+	    "<a class=\"e9x-since-card\" href=\"https://www.npmjs.com/~e9x\" rel=\"noopener noreferrer\" title=\"npm packages by e9x\">"
+	    "<span class=\"e9x-since-icon\" aria-hidden=\"true\">"
+	    "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\">"
+	    "<path d=\"M0 0v24h24V0H0zm19.2 19.2H12v-9.6H7.2v9.6H4.8V4.8h14.4v14.4z\"/></svg>"
+	    "</span><span class=\"e9x-since-body\"><span class=\"e9x-since-label\">npm</span>"
+	    "<span class=\"e9x-age-ticker\">~e9x</span></span></a>\n"
+	    "</div>\n</div>\n");
+
+	/* Strictly public connections row */
+	sb_puts(
+	    &pg,
+	    "<div class=\"e9x-connections\" aria-label=\"Public connections\">\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://discord.com/users/431190024596226050\" rel=\"noopener noreferrer\">Discord</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://www.npmjs.com/~e9x\" rel=\"noopener noreferrer\">npm</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://github.com/e9x\" rel=\"noopener noreferrer\">GitHub</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://holyunb.locker\" rel=\"noopener noreferrer\">holyunb.locker</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://wisp.baby\" rel=\"noopener noreferrer\">wisp.baby</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://fracit.al\" rel=\"noopener noreferrer\">fracit.al</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://estro.help\" rel=\"noopener noreferrer\">estro.help</a>\n"
+	    "<a class=\"e9x-conn-pill\" href=\"https://pm.eli.gift\" rel=\"noopener noreferrer\">pm.eli.gift</a>\n"
+	    "</div>\n");
+	sb_puts(&pg, "</div>\n</section>\n");
+
+	/* Maintained packages grid */
+	char cnt_buf[64];
+	snprintf(cnt_buf, sizeof(cnt_buf), "%zu packages", pkg_count);
+	sb_puts(&pg, "<section aria-label=\"Maintained packages\">\n<div class=\"e9x-section-head\">"
+	             "<h2>Maintained Packages</h2><span class=\"e9x-section-count\">");
+	sb_esc(&pg, cnt_buf);
+	sb_puts(&pg, "</span></div>\n<div class=\"e9x-pkg-grid\">\n");
+	sb_puts(&pg, pkg_cards_html ? pkg_cards_html : "");
+	sb_puts(&pg, "</div>\n</section>\n");
+
+	append_bottom_leader(&pg);
+	sb_puts(
+	    &pg,
+	    "<footer class=\"site-foot\"><span><a href=\"/\">all packages</a> | <a href=\"/-/v1/catalog\">catalog (JSON)</a> | "
+	    "<a href=\"/agents.txt\">agents.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span>"
+	    "<span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+	sb_esc(&pg, js_name);
+	sb_puts(&pg, "\" defer></script></body></html>\n");
+
+	char dst[PATH_MAX];
+	snprintf(dst, sizeof(dst), "%s/e9x/index.html", out_dir);
+	write_file_bytes(dst, pg.data, pg.len);
+	sb_free(&pg);
+
+	/* Lightweight canonical redirect pages for legacy /@e9x and /u/e9x links. */
+	static const char redir_html[] =
+	    "<!doctype html><html lang=\"en\"><head>\n"
+	    "<meta charset=\"utf-8\">\n"
+	    "<meta http-equiv=\"refresh\" content=\"0; url=/e9x\">\n"
+	    "<link rel=\"canonical\" href=\"https://pm.eli.gift/e9x\">\n"
+	    "<title>Redirecting to /e9x - pm.eli.gift</title>\n"
+	    "</head><body><p>Redirecting to <a href=\"/e9x\">https://pm.eli.gift/e9x</a>...</p></body></html>\n";
+	snprintf(dst, sizeof(dst), "%s/@e9x/index.html", out_dir);
+	write_file_bytes(dst, redir_html, sizeof(redir_html) - 1);
+	snprintf(dst, sizeof(dst), "%s/u/e9x/index.html", out_dir);
+	write_file_bytes(dst, redir_html, sizeof(redir_html) - 1);
+}
+
 static void str_replace_all(sb *out, const char *src, const char *find, const char *rep) {
 	size_t flen = strlen(find);
 	const char *p = src;
@@ -1850,20 +2048,22 @@ static int json_get_str(const char *obj, const char *key, char *out, size_t cap)
 static int is_safe_ext(const char *name) {
 	const char *dot = strrchr(name, '.');
 	if (!dot) return (strcmp(name, "README") == 0 || strcmp(name, "LICENSE") == 0);
-	static const char *const exts[] = {".md", ".txt",  ".c",    ".h",  ".js",  ".mjs",
-	                                   ".ts", ".json", ".toml", ".sh", ".css", ".rs"};
+	static const char *const exts[] = {".md",   ".txt", ".c",   ".h",   ".js",  ".mjs",  ".cjs",
+	                                   ".ts",   ".cts", ".mts", ".jsx", ".tsx", ".json", ".toml",
+	                                   ".yaml", ".yml", ".sh",  ".css", ".rs"};
 	for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
 		if (strcasecmp(dot, exts[i]) == 0) return 1;
 	}
 	return 0;
 }
 
-static int is_forbidden_rel(const char *rel) {
-	static const char *const bad[] = {".git",   "node_modules", "target",   "build",      "dist",
+static int is_forbidden_rel(const char *rel, int allow_dist) {
+	static const char *const bad[] = {".git",   "node_modules", "target",   "build",
 	                                  ".cache", ".env",         "acl.conf", "audit.jsonl"};
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		if (strstr(rel, bad[i]) != NULL) return 1;
 	}
+	if (!allow_dist && strstr(rel, "dist") != NULL) return 1;
 	size_t len = strlen(rel);
 	if (len > 4 && (strcasecmp(rel + len - 4, ".pem") == 0 || strcasecmp(rel + len - 4, ".key") == 0)) return 1;
 	return 0;
@@ -1875,7 +2075,7 @@ typedef struct {
 	size_t size;
 } file_ent;
 
-static void scan_safe_files(const char *root, const char *rel, file_ent *arr, size_t *count) {
+static void scan_safe_files(const char *root, const char *rel, file_ent *arr, size_t *count, int allow_dist) {
 	if (*count >= PM_MAX_FILES_PKG) return;
 	char dir[PATH_MAX];
 	if (rel[0])
@@ -1891,14 +2091,14 @@ static void scan_safe_files(const char *root, const char *rel, file_ent *arr, si
 		char nrel[256];
 		int rn = rel[0] ? snprintf(nrel, sizeof(nrel), "%s/%s", rel, n) : snprintf(nrel, sizeof(nrel), "%s", n);
 		if (rn <= 0 || (size_t)rn >= sizeof(nrel)) continue;
-		if (is_forbidden_rel(nrel)) continue;
+		if (is_forbidden_rel(nrel, allow_dist)) continue;
 		char full[PATH_MAX];
 		int fn = snprintf(full, sizeof(full), "%s/%s", root, nrel);
 		if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
 		struct stat st;
 		if (lstat(full, &st) != 0) continue;
 		if (S_ISDIR(st.st_mode)) {
-			scan_safe_files(root, nrel, arr, count);
+			scan_safe_files(root, nrel, arr, count, allow_dist);
 		} else if (S_ISREG(st.st_mode) && is_safe_ext(n) && (size_t)st.st_size <= PM_MAX_FILE_BYTES) {
 			file_ent *fe = &arr[(*count)++];
 			snprintf(fe->rel, sizeof(fe->rel), "%s", nrel);
@@ -1907,6 +2107,413 @@ static void scan_safe_files(const char *root, const char *rel, file_ent *arr, si
 		}
 	}
 	closedir(d);
+}
+
+typedef struct {
+	char name[128];
+	char ver[64];
+} pkg_dep;
+
+typedef struct {
+	char desc[512];
+	char license[128];
+	char homepage[256];
+	char repository[256];
+	char main_entry[128];
+	char module_type[32];
+	char sha256_hex[65];
+	char integrity[160];
+	char shasum[64];
+	size_t unpacked_size;
+	size_t file_count;
+	char keywords[16][48];
+	size_t kw_count;
+	pkg_dep deps[32];
+	size_t dep_count;
+} pkg_rich_meta;
+
+static const char *json_skip_ws(const char *p) {
+	while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	return p;
+}
+
+static const char *json_skip_string(const char *p) {
+	if (!p || *p != '"') return p;
+	p++;
+	while (*p && *p != '"') {
+		if (*p == '\\' && p[1])
+			p += 2;
+		else
+			p++;
+	}
+	return (*p == '"') ? p + 1 : p;
+}
+
+static const char *json_skip_value(const char *p) {
+	p = json_skip_ws(p);
+	if (!p || !*p) return p;
+	if (*p == '"') return json_skip_string(p);
+	if (*p == '{' || *p == '[') {
+		char open_ch = *p++;
+		char close_ch = (open_ch == '{') ? '}' : ']';
+		int depth = 1;
+		while (*p && depth > 0) {
+			if (*p == '"') {
+				p = json_skip_string(p);
+				continue;
+			}
+			if (*p == open_ch)
+				depth++;
+			else if (*p == close_ch)
+				depth--;
+			p++;
+		}
+		return p;
+	}
+	while (*p && *p != ',' && *p != '}' && *p != ']' && !isspace((unsigned char)*p)) p++;
+	return p;
+}
+
+static int json_read_string_at(const char *p, char *out, size_t cap) {
+	p = json_skip_ws(p);
+	if (!p || *p != '"') return -1;
+	p++;
+	size_t o = 0;
+	while (*p && *p != '"') {
+		if (*p == '\\' && p[1]) {
+			p++;
+			char c = *p++;
+			if (o + 1 < cap) {
+				if (c == 'n')
+					out[o++] = ' ';
+				else if (c == 'r' || c == 't')
+					out[o++] = ' ';
+				else
+					out[o++] = c;
+			}
+		} else {
+			if (o + 1 < cap) out[o++] = *p;
+			p++;
+		}
+	}
+	out[o] = '\0';
+	return (*p == '"') ? 0 : -1;
+}
+
+static const char *json_find_obj_key(const char *obj, const char *key) {
+	if (!obj || !key) return NULL;
+	const char *p = json_skip_ws(obj);
+	if (!p || *p != '{') return NULL;
+	p++;
+	size_t klen = strlen(key);
+	while (*p) {
+		p = json_skip_ws(p);
+		if (*p == '}' || !*p) return NULL;
+		if (*p == ',') {
+			p++;
+			continue;
+		}
+		if (*p != '"') return NULL;
+		const char *ks = p + 1;
+		const char *ke = json_skip_string(p);
+		if (ke <= ks) return NULL;
+		size_t cur_len = (size_t)((ke - 1) - ks);
+		p = json_skip_ws(ke);
+		if (*p != ':') return NULL;
+		p = json_skip_ws(p + 1);
+		if (cur_len == klen && memcmp(ks, key, klen) == 0) return p;
+		p = json_skip_value(p);
+	}
+	return NULL;
+}
+
+static void normalize_repo_url(const char *raw, char *out, size_t cap) {
+	if (!raw || !raw[0] || cap == 0) {
+		if (cap > 0) out[0] = '\0';
+		return;
+	}
+	const char *p = raw;
+	if (strncmp(p, "git+", 4) == 0) p += 4;
+	if (strncmp(p, "git://", 6) == 0) {
+		snprintf(out, cap, "https://%s", p + 6);
+	} else if (strncmp(p, "ssh://git@github.com/", 21) == 0) {
+		snprintf(out, cap, "https://github.com/%s", p + 21);
+	} else if (strncmp(p, "github:", 7) == 0) {
+		snprintf(out, cap, "https://github.com/%s", p + 7);
+	} else {
+		snprintf(out, cap, "%s", p);
+	}
+	size_t n = strlen(out);
+	if (n > 4 && strcmp(out + n - 4, ".git") == 0) out[n - 4] = '\0';
+}
+
+static void parse_package_json_meta(const char *pj, pkg_rich_meta *rm) {
+	if (!pj || !rm) return;
+	const char *v = NULL;
+	if (!rm->desc[0] && (v = json_find_obj_key(pj, "description")) != NULL) {
+		json_read_string_at(v, rm->desc, sizeof(rm->desc));
+	}
+	if (!rm->license[0] && (v = json_find_obj_key(pj, "license")) != NULL) {
+		if (*v == '"') {
+			json_read_string_at(v, rm->license, sizeof(rm->license));
+		} else if (*v == '{') {
+			const char *lt = json_find_obj_key(v, "type");
+			if (lt) json_read_string_at(lt, rm->license, sizeof(rm->license));
+		}
+	}
+	if (!rm->homepage[0] && (v = json_find_obj_key(pj, "homepage")) != NULL) {
+		json_read_string_at(v, rm->homepage, sizeof(rm->homepage));
+	}
+	if (!rm->main_entry[0] && (v = json_find_obj_key(pj, "main")) != NULL) {
+		json_read_string_at(v, rm->main_entry, sizeof(rm->main_entry));
+	}
+	if (!rm->module_type[0] && (v = json_find_obj_key(pj, "type")) != NULL) {
+		json_read_string_at(v, rm->module_type, sizeof(rm->module_type));
+	}
+	if (!rm->repository[0] && (v = json_find_obj_key(pj, "repository")) != NULL) {
+		char raw_repo[256] = "";
+		if (*v == '"') {
+			json_read_string_at(v, raw_repo, sizeof(raw_repo));
+		} else if (*v == '{') {
+			const char *ru = json_find_obj_key(v, "url");
+			if (ru) json_read_string_at(ru, raw_repo, sizeof(raw_repo));
+		}
+		if (raw_repo[0]) normalize_repo_url(raw_repo, rm->repository, sizeof(rm->repository));
+	}
+	if (rm->kw_count == 0 && (v = json_find_obj_key(pj, "keywords")) != NULL && *v == '[') {
+		const char *p = v + 1;
+		while (*p && rm->kw_count < 16) {
+			p = json_skip_ws(p);
+			if (*p == ']' || !*p) break;
+			if (*p == ',') {
+				p++;
+				continue;
+			}
+			if (*p == '"') {
+				if (json_read_string_at(p, rm->keywords[rm->kw_count], sizeof(rm->keywords[0])) == 0 &&
+				    rm->keywords[rm->kw_count][0]) {
+					rm->kw_count++;
+				}
+				p = json_skip_string(p);
+			} else {
+				p = json_skip_value(p);
+			}
+		}
+	}
+	if (rm->dep_count == 0 && (v = json_find_obj_key(pj, "dependencies")) != NULL && *v == '{') {
+		const char *p = v + 1;
+		while (*p && rm->dep_count < 32) {
+			p = json_skip_ws(p);
+			if (*p == '}' || !*p) break;
+			if (*p == ',') {
+				p++;
+				continue;
+			}
+			if (*p != '"') break;
+			char dn[128] = "", dv[64] = "";
+			if (json_read_string_at(p, dn, sizeof(dn)) != 0) break;
+			p = json_skip_ws(json_skip_string(p));
+			if (*p != ':') break;
+			p = json_skip_ws(p + 1);
+			if (*p == '"') {
+				json_read_string_at(p, dv, sizeof(dv));
+				p = json_skip_string(p);
+			} else {
+				p = json_skip_value(p);
+			}
+			if (dn[0]) {
+				snprintf(rm->deps[rm->dep_count].name, sizeof(rm->deps[0].name), "%s", dn);
+				snprintf(rm->deps[rm->dep_count].ver, sizeof(rm->deps[0].ver), "%s", dv[0] ? dv : "*");
+				rm->dep_count++;
+			}
+		}
+	}
+}
+
+static void infer_license_from_file(const char *dir, char *out, size_t cap) {
+	if (!dir || !out || out[0]) return;
+	static const char *const cands[] = {"LICENSE", "LICENSE.md", "LICENSE.txt", "license"};
+	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+		char lp[PATH_MAX];
+		snprintf(lp, sizeof(lp), "%s/%s", dir, cands[i]);
+		size_t ll = 0;
+		uint8_t *lb = read_file_bytes(lp, 64u * 1024u, &ll);
+		if (!lb || ll == 0) {
+			free(lb);
+			continue;
+		}
+		const char *s = (const char *)lb;
+		if (strstr(s, "MIT License") || strstr(s, "Permission is hereby granted, free of charge"))
+			snprintf(out, cap, "MIT");
+		else if (strstr(s, "GNU AFFERO GENERAL PUBLIC LICENSE"))
+			snprintf(out, cap, "AGPL-3.0");
+		else if (strstr(s, "GNU GENERAL PUBLIC LICENSE") && strstr(s, "Version 3"))
+			snprintf(out, cap, "GPL-3.0");
+		else if (strstr(s, "Apache License") && strstr(s, "2.0"))
+			snprintf(out, cap, "Apache-2.0");
+		else if (strstr(s, "ISC License"))
+			snprintf(out, cap, "ISC");
+		else if (strstr(s, "Mozilla Public License") && strstr(s, "2.0"))
+			snprintf(out, cap, "MPL-2.0");
+		else if (strstr(s, "BSD 3-Clause") || strstr(s, "Redistribution and use in source and binary forms"))
+			snprintf(out, cap, "BSD-3-Clause");
+		free(lb);
+		if (out[0]) return;
+	}
+}
+
+static void extract_latest_dist(const char *packument, const char *latest, char *turl, size_t turl_cap, char *integrity,
+                                size_t int_cap, char *shasum, size_t sha_cap) {
+	turl[0] = '\0';
+	integrity[0] = '\0';
+	shasum[0] = '\0';
+	if (!packument) return;
+	const char *dist = NULL;
+	const char *vers = json_find_obj_key(packument, "versions");
+	if (vers && latest && latest[0]) {
+		const char *vobj = json_find_obj_key(vers, latest);
+		if (vobj) dist = json_find_obj_key(vobj, "dist");
+	}
+	if (!dist) {
+		const char *p = strstr(packument, "\"dist\"");
+		if (p) {
+			p = strchr(p + 6, '{');
+			if (p) dist = p;
+		}
+	}
+	if (!dist) return;
+	const char *v = json_find_obj_key(dist, "tarball");
+	if (v) json_read_string_at(v, turl, turl_cap);
+	v = json_find_obj_key(dist, "integrity");
+	if (v) json_read_string_at(v, integrity, int_cap);
+	v = json_find_obj_key(dist, "shasum");
+	if (v) json_read_string_at(v, shasum, sha_cap);
+}
+
+static void sha256_file_hex(const char *path, char out_hex[65]) {
+	out_hex[0] = '\0';
+	if (!path || !path[0]) return;
+	size_t len = 0;
+	uint8_t *buf = read_file_bytes(path, 32u * 1024u * 1024u, &len);
+	if (!buf) return;
+	uint8_t digest[HW_SHA256_LEN];
+	hw_sha256(buf, len, digest);
+	free(buf);
+	static const char hex[] = "0123456789abcdef";
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		out_hex[i * 2] = hex[(digest[i] >> 4) & 0xfu];
+		out_hex[i * 2 + 1] = hex[digest[i] & 0xfu];
+	}
+	out_hex[64] = '\0';
+}
+
+static void walk_dir_stats(const char *dir, size_t *file_count, size_t *unpacked_size) {
+	DIR *d = opendir(dir);
+	if (!d) return;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		const char *n = ent->d_name;
+		if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+		char full[PATH_MAX];
+		int fn = snprintf(full, sizeof(full), "%s/%s", dir, n);
+		if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
+		struct stat st;
+		if (lstat(full, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			walk_dir_stats(full, file_count, unpacked_size);
+		} else if (S_ISREG(st.st_mode)) {
+			(*file_count)++;
+			(*unpacked_size) += (size_t)st.st_size;
+		}
+	}
+	closedir(d);
+}
+
+static int extract_tarball_to_tmp(const char *tgz_path, const char *slug, char *tmp_root, size_t tmp_cap,
+                                  char *pkg_root, size_t root_cap) {
+	tmp_root[0] = '\0';
+	pkg_root[0] = '\0';
+	if (!tgz_path || !tgz_path[0] || access(tgz_path, R_OK) != 0) return -1;
+	snprintf(tmp_root, tmp_cap, "/tmp/pm-pkg-ext-%ld-%s", (long)getpid(), slug);
+	char cmd[PATH_MAX * 2 + 64];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s' && tar -xzf '%s' -C '%s' 2>/dev/null", tmp_root, tmp_root,
+	         tgz_path, tmp_root);
+	if (system(cmd) != 0) {
+		snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp_root);
+		int rc = system(cmd);
+		(void)rc;
+		tmp_root[0] = '\0';
+		return -1;
+	}
+	char probe[PATH_MAX];
+	snprintf(probe, sizeof(probe), "%s/package/package.json", tmp_root);
+	if (access(probe, R_OK) == 0) {
+		snprintf(pkg_root, root_cap, "%s/package", tmp_root);
+	} else {
+		snprintf(pkg_root, root_cap, "%s", tmp_root);
+	}
+	return 0;
+}
+
+static int find_doc_file(const char *dir, const char *const *cands, size_t ncands, char *out, size_t cap) {
+	if (!dir || !dir[0]) return -1;
+	for (size_t i = 0; i < ncands; i++) {
+		char p[PATH_MAX];
+		snprintf(p, sizeof(p), "%s/%s", dir, cands[i]);
+		if (access(p, R_OK) == 0) {
+			snprintf(out, cap, "%s", p);
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static void append_packument_releases_table(sb *out, const char *packument, const char *repo_url) {
+	const char *tp = packument ? json_find_obj_key(packument, "time") : NULL;
+	int rows = 0;
+	if (tp && *tp == '{') {
+		sb_puts(out, "<table><tr><th>Version</th><th>Published (UTC)</th></tr>\n");
+		const char *p = tp + 1;
+		while (*p) {
+			p = json_skip_ws(p);
+			if (*p == '}' || !*p) break;
+			if (*p == ',') {
+				p++;
+				continue;
+			}
+			if (*p != '"') break;
+			char ver[64] = "";
+			if (json_read_string_at(p, ver, sizeof(ver)) != 0) break;
+			p = json_skip_ws(json_skip_string(p));
+			if (*p != ':') break;
+			p = json_skip_ws(p + 1);
+			long long ts = strtoll(p, NULL, 10);
+			p = json_skip_value(p);
+			if (ver[0] && ts > 1000000000LL) {
+				time_t t = (time_t)ts;
+				struct tm gmt;
+				gmtime_r(&t, &gmt);
+				char iso[64];
+				strftime(iso, sizeof(iso), "%Y-%m-%d %H:%M UTC", &gmt);
+				sb_puts(out, "<tr><td class=\"commit-hash\">");
+				sb_esc(out, ver);
+				sb_puts(out, "</td><td>");
+				sb_esc(out, iso);
+				sb_puts(out, "</td></tr>\n");
+				rows++;
+			}
+		}
+		sb_puts(out, "</table>\n");
+	}
+	if (repo_url && repo_url[0]) {
+		sb_puts(out, "<p>Full upstream commit history: <a href=\"");
+		sb_esc(out, repo_url);
+		sb_puts(out, "/commits\" rel=\"noopener\">");
+		sb_esc(out, repo_url);
+		sb_puts(out, "/commits</a></p>\n");
+	} else if (rows == 0) {
+		sb_puts(out, "<p>Source: registry tarball.</p>\n");
+	}
 }
 
 static void append_commits_table(sb *out, const char *repo_dir) {
@@ -1957,7 +2564,7 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
                                      char alts[][256], size_t max_imgs) {
 	size_t n = 0;
 	if (!repo_dir) return 0;
-	static const char *const subdirs[] = {"docs/assets", "docs/assets/bench", "bench/charts", "bench/results",
+	static const char *const subdirs[] = {"docs/assets", "docs/assets/bench", "bench/charts", "bench/results", "assets",
 	                                      "public",      "dist/web"};
 	for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]) && n < max_imgs; i++) {
 		char dir[PATH_MAX];
@@ -1991,46 +2598,45 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
 	return n;
 }
 
-static void load_repo_benchmarks_md(const md_ctx *ctx, sb *out_html) {
-	const char *repo_dir = ctx ? ctx->repo_dir : NULL;
-	if (!repo_dir) {
-		sb_puts(
-		    out_html,
-		    "<p>No recorded benchmarks yet. Add a root <code>BENCHMARKS.md</code> or a <code>## Benchmarks</code> section in <code>README.md</code>.</p>\n");
-		return;
-	}
+static void load_repo_benchmarks_md(const md_ctx *ctx, const char *fallback_dir, sb *out_html) {
+	const char *dirs[2] = {ctx ? ctx->repo_dir : NULL, fallback_dir};
 	static const char *const cands[] = {"BENCHMARKS.md", "bench/RESULTS.md", "bench/README.md"};
-	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
-		char bp[PATH_MAX];
-		snprintf(bp, sizeof(bp), "%s/%s", repo_dir, cands[i]);
-		size_t blen = 0;
-		uint8_t *bb = read_file_bytes(bp, 128u * 1024u, &blen);
-		if (bb && blen > 0) {
-			md_render_html(out_html, ctx, (const char *)bb, blen);
+	for (int di = 0; di < 2; di++) {
+		const char *dir = dirs[di];
+		if (!dir || !dir[0]) continue;
+		md_ctx dctx = {dir, ctx ? ctx->out_dir : NULL, ctx ? ctx->slug : NULL};
+		for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+			char bp[PATH_MAX];
+			snprintf(bp, sizeof(bp), "%s/%s", dir, cands[i]);
+			size_t blen = 0;
+			uint8_t *bb = read_file_bytes(bp, 128u * 1024u, &blen);
+			if (bb && blen > 0) {
+				md_render_html(out_html, &dctx, (const char *)bb, blen);
+				free(bb);
+				return;
+			}
 			free(bb);
-			return;
 		}
-		free(bb);
-	}
-	/* Fall back to extracting ## Benchmarks from README.md. */
-	char rp[PATH_MAX];
-	snprintf(rp, sizeof(rp), "%s/README.md", repo_dir);
-	size_t rlen = 0;
-	uint8_t *rb = read_file_bytes(rp, 256u * 1024u, &rlen);
-	if (rb && rlen > 0) {
-		const char *s = (const char *)rb;
-		const char *hit = strstr(s, "\n## Benchmarks");
-		if (!hit && strncmp(s, "## Benchmarks", 13) == 0) hit = s;
-		if (hit) {
-			if (*hit == '\n') hit++;
-			const char *next = strstr(hit + 13, "\n## ");
-			size_t slen = next ? (size_t)(next - hit) : strlen(hit);
-			md_render_html(out_html, ctx, hit, slen);
-			free(rb);
-			return;
+		/* Fall back to extracting ## Benchmarks from README.md. */
+		char rp[PATH_MAX];
+		snprintf(rp, sizeof(rp), "%s/README.md", dir);
+		size_t rlen = 0;
+		uint8_t *rb = read_file_bytes(rp, 256u * 1024u, &rlen);
+		if (rb && rlen > 0) {
+			const char *s = (const char *)rb;
+			const char *hit = strstr(s, "\n## Benchmarks");
+			if (!hit && strncmp(s, "## Benchmarks", 13) == 0) hit = s;
+			if (hit) {
+				if (*hit == '\n') hit++;
+				const char *next = strstr(hit + 13, "\n## ");
+				size_t slen = next ? (size_t)(next - hit) : strlen(hit);
+				md_render_html(out_html, &dctx, hit, slen);
+				free(rb);
+				return;
+			}
 		}
+		free(rb);
 	}
-	free(rb);
 	sb_puts(
 	    out_html,
 	    "<p>No recorded benchmarks yet. Add a root <code>BENCHMARKS.md</code> or a <code>## Benchmarks</code> section in <code>README.md</code>.</p>\n");
@@ -2181,6 +2787,37 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
 	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
 
+	/* Mirror /e9x profile assets locally into /assets/e9x/ (monochrome banner + transparent dance.gif). */
+	char e9x_avatar_rel[256] = "", e9x_banner_rel[256] = "", e9x_dance_rel[256] = "", e9x_wasm_rel[256] = "";
+	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-avatar.png", out_dir, "e9x", "avatar",
+	                        e9x_avatar_rel, sizeof(e9x_avatar_rel));
+	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/e9x/banner-bg.png", out_dir, "e9x", "banner-bw",
+	                        e9x_banner_rel, sizeof(e9x_banner_rel));
+	if (!e9x_banner_rel[0]) {
+		copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-banner.png", out_dir, "e9x", "banner",
+		                        e9x_banner_rel, sizeof(e9x_banner_rel));
+	}
+	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/e9x/dance-transparent.gif", out_dir, "e9x", "dance",
+	                        e9x_dance_rel, sizeof(e9x_dance_rel));
+	copy_hashed_brand_asset("/home/dev/src/holyWisp/tools/pm-site/brand/e9x-wasm-badge.png", out_dir, "e9x", "wasm",
+	                        e9x_wasm_rel, sizeof(e9x_wasm_rel));
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/e9x/poster.png", out_dir);
+	if (copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/e9x/poster.png", pbuf) != 0) {
+		write_poster_png(pbuf, "vida / e9x", "maintainer", "Holy Unblocker, holyWisp, STomp, Estrogen",
+		                 "https://pm.eli.gift/e9x", 18, 18, 22);
+	}
+	char e9x_poster_ver[16] = "1";
+	{
+		size_t eplen = 0;
+		uint8_t *epraw = read_file_bytes(pbuf, 8u * 1024u * 1024u, &eplen);
+		if (epraw) {
+			char ephex[33];
+			hw_blake3_hex32(epraw, eplen, ephex);
+			snprintf(e9x_poster_ver, sizeof(e9x_poster_ver), "%.8s", ephex);
+			free(epraw);
+		}
+	}
+
 	/* Copy STomp DirectLoader runtime assets under neutral filenames so adblockers do not block fallback slots. */
 	static const char *const rt_assets[][2] = {
 	    {"controller.mjs", "c.mjs"},
@@ -2224,9 +2861,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_raw, cat_len);
 
-	sb headers_txt, index_rows, agents_txt, llms_txt, sitemap_xml, cat_out, ld_items;
+	sb headers_txt, index_rows, e9x_cards, agents_txt, llms_txt, sitemap_xml, cat_out, ld_items;
 	sb_init(&headers_txt);
 	sb_init(&index_rows);
+	sb_init(&e9x_cards);
 	sb_init(&agents_txt);
 	sb_init(&llms_txt);
 	sb_init(&sitemap_xml);
@@ -2247,7 +2885,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_puts(&agents_txt, "# pm.eli.gift - holyWisp package registry\n");
 	sb_puts(&agents_txt,
 	        "install: curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\n");
-	sb_puts(&agents_txt, "usage: holywisp install\ncatalog: https://pm.eli.gift/-/v1/catalog\n\npackages:\n");
+	sb_puts(
+	    &agents_txt,
+	    "usage: holywisp install\ncatalog: https://pm.eli.gift/-/v1/catalog\nmaintainer: https://pm.eli.gift/e9x\n\npackages:\n");
 	sb_puts(&llms_txt, "# pm.eli.gift\n\n");
 	sb_puts(
 	    &llms_txt,
@@ -2255,6 +2895,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_puts(&llms_txt,
 	        "- Install CLI: `curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh`\n");
 	sb_puts(&llms_txt, "- Usage: `holywisp install`\n");
+	sb_puts(&llms_txt, "- Maintainer: [@e9x](https://pm.eli.gift/e9x)\n");
 	sb_puts(&llms_txt, "- JSON catalog: https://pm.eli.gift/-/v1/catalog\n");
 	sb_puts(&llms_txt, "- Sitemap: https://pm.eli.gift/sitemap.xml\n\n## Packages\n\n");
 	sb_puts(&sitemap_xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -2266,6 +2907,14 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	                      "<image:image><image:loc>");
 	sb_esc(&sitemap_xml, home_og);
 	sb_puts(&sitemap_xml, "</image:loc><image:title>pm.eli.gift</image:title></image:image></url>\n");
+	sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/e9x</loc><lastmod>");
+	sb_esc(&sitemap_xml, deployed_iso);
+	sb_puts(&sitemap_xml, "</lastmod><changefreq>weekly</changefreq><priority>0.8</priority>"
+	                      "<image:image><image:loc>");
+	sb_esc(&sitemap_xml, pub);
+	sb_puts(&sitemap_xml, "/assets/e9x/poster.png?v=");
+	sb_esc(&sitemap_xml, e9x_poster_ver);
+	sb_puts(&sitemap_xml, "</image:loc><image:title>vida (@e9x)</image:title></image:image></url>\n");
 
 	/* Walk public packages from catalog JSON. */
 	size_t built_count = 0;
@@ -2363,13 +3012,65 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			}
 			free(traw);
 		}
-		/* Keep first tarball URL for the package header download link. */
+		/* Extract latest version dist metadata + compute SHA-256 + extract tarball for rich metadata. */
+		pkg_rich_meta rm;
+		memset(&rm, 0, sizeof(rm));
 		char turl[512] = "";
-		json_get_str(rewritten.data, "tarball", turl, sizeof(turl));
-		sb_free(&rewritten);
+		extract_latest_dist(rewritten.data, latest, turl, sizeof(turl), rm.integrity, sizeof(rm.integrity), rm.shasum,
+		                    sizeof(rm.shasum));
+		char latest_tgz_path[PATH_MAX] = "";
+		if (turl[0]) {
+			const char *ltkey = strstr(turl, "/sha512/");
+			if (ltkey) {
+				snprintf(latest_tgz_path, sizeof(latest_tgz_path), "%s%s", out_dir, ltkey);
+				struct stat ltst;
+				if (stat(latest_tgz_path, &ltst) == 0 && S_ISREG(ltst.st_mode)) {
+					tsize = (size_t)ltst.st_size;
+					sha256_file_hex(latest_tgz_path, rm.sha256_hex);
+				}
+			}
+		}
 
-		char sz_str[32];
+		char tmp_root[PATH_MAX] = "", pkg_root[PATH_MAX] = "";
+		int has_pkg_root = (latest_tgz_path[0] &&
+		                    extract_tarball_to_tmp(latest_tgz_path, slug, tmp_root, sizeof(tmp_root), pkg_root,
+		                                           sizeof(pkg_root)) == 0);
+		if (has_pkg_root) {
+			walk_dir_stats(pkg_root, &rm.file_count, &rm.unpacked_size);
+			char pjp[PATH_MAX];
+			snprintf(pjp, sizeof(pjp), "%s/package.json", pkg_root);
+			size_t pjlen = 0;
+			uint8_t *pj = read_file_bytes(pjp, 256u * 1024u, &pjlen);
+			if (pj) {
+				parse_package_json_meta((const char *)pj, &rm);
+				free(pj);
+			}
+			infer_license_from_file(pkg_root, rm.license, sizeof(rm.license));
+		}
+		if (repo_dir) {
+			static const char *const rp_cands[] = {"package.json", "node/package.json"};
+			for (size_t ri = 0; ri < 2; ri++) {
+				char pjp[PATH_MAX];
+				snprintf(pjp, sizeof(pjp), "%s/%s", repo_dir, rp_cands[ri]);
+				size_t pjlen = 0;
+				uint8_t *pj = read_file_bytes(pjp, 256u * 1024u, &pjlen);
+				if (pj) {
+					parse_package_json_meta((const char *)pj, &rm);
+					free(pj);
+				}
+			}
+			infer_license_from_file(repo_dir, rm.license, sizeof(rm.license));
+		}
+		if (!rm.desc[0] && meta && meta->desc) snprintf(rm.desc, sizeof(rm.desc), "%s", meta->desc);
+		if (!rm.repository[0] && meta && meta->repo_url)
+			snprintf(rm.repository, sizeof(rm.repository), "%s", meta->repo_url);
+		if (!rm.homepage[0] && rm.repository[0]) snprintf(rm.homepage, sizeof(rm.homepage), "%s", rm.repository);
+		if (!rm.license[0]) snprintf(rm.license, sizeof(rm.license), "See repository");
+		desc = rm.desc;
+
+		char sz_str[32], unpacked_str[32];
 		fmt_bytes(tsize, sz_str, sizeof(sz_str));
+		fmt_bytes(rm.unpacked_size, unpacked_str, sizeof(unpacked_str));
 
 		/* Assets: poster, icon, gallery grid. */
 		char asset_dir[PATH_MAX];
@@ -2459,42 +3160,97 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		snprintf(galts[gcount], 256, "%s poster", name);
 		gcount++;
 		gcount += collect_gallery_images(repo_dir, asset_dir, slug, gsrcs + gcount, galts + gcount, 8 - gcount);
+		if (has_pkg_root && gcount < 8) {
+			gcount += collect_gallery_images(pkg_root, asset_dir, slug, gsrcs + gcount, galts + gcount, 8 - gcount);
+		}
 
-		md_ctx mctx = {repo_dir, out_dir, slug};
-		/* README.md & AGENTS.md rendered as native semantic HTML. */
+		const char *doc_root = repo_dir ? repo_dir : (has_pkg_root ? pkg_root : NULL);
+		md_ctx mctx = {doc_root, out_dir, slug};
+		/* README.md & AGENTS.md rendered as native semantic HTML (repo_dir first, then extracted tarball). */
 		sb readme_html, agents_html;
 		sb_init(&readme_html);
 		sb_init(&agents_html);
-		if (repo_dir) {
-			char rpath[PATH_MAX], apath[PATH_MAX];
-			snprintf(rpath, sizeof(rpath), "%s/README.md", repo_dir);
-			snprintf(apath, sizeof(apath), "%s/AGENTS.md", repo_dir);
-			size_t rlen = 0, alen = 0;
-			uint8_t *rb = read_file_bytes(rpath, 96u * 1024u, &rlen);
-			if (rb) {
-				md_render_html(&readme_html, &mctx, (const char *)rb, rlen);
+		{
+			static const char *const rm_cands[] = {"README.md", "readme.md", "Readme.md", "README.MD", "README"};
+			static const char *const ag_cands[] = {"AGENTS.md", "agents.md", "CLAUDE.md"};
+			char rpath[PATH_MAX] = "", apath[PATH_MAX] = "";
+			const char *rm_base = NULL, *ag_base = NULL;
+			if (repo_dir && find_doc_file(repo_dir, rm_cands, 5, rpath, sizeof(rpath)) == 0)
+				rm_base = repo_dir;
+			else if (has_pkg_root && find_doc_file(pkg_root, rm_cands, 5, rpath, sizeof(rpath)) == 0)
+				rm_base = pkg_root;
+			if (repo_dir && find_doc_file(repo_dir, ag_cands, 3, apath, sizeof(apath)) == 0)
+				ag_base = repo_dir;
+			else if (has_pkg_root && find_doc_file(pkg_root, ag_cands, 3, apath, sizeof(apath)) == 0)
+				ag_base = pkg_root;
+
+			size_t rlen = 0;
+			uint8_t *rb = rm_base ? read_file_bytes(rpath, 128u * 1024u, &rlen) : NULL;
+			if (rb && rlen > 0) {
+				md_ctx rctx = {rm_base, out_dir, slug};
+				md_render_html(&readme_html, &rctx, (const char *)rb, rlen);
 				free(rb);
 			} else {
+				free(rb);
 				md_render_html(&readme_html, &mctx, desc, strlen(desc));
 			}
-			uint8_t *ab = read_file_bytes(apath, 96u * 1024u, &alen);
-			if (ab) {
-				md_render_html(&agents_html, &mctx, (const char *)ab, alen);
+
+			size_t alen = 0;
+			uint8_t *ab = ag_base ? read_file_bytes(apath, 128u * 1024u, &alen) : NULL;
+			if (ab && alen > 0) {
+				md_ctx actx = {ag_base, out_dir, slug};
+				md_render_html(&agents_html, &actx, (const char *)ab, alen);
 				free(ab);
 			} else {
-				sb_puts(&agents_html, "<p>No AGENTS.md present in this repository.</p>\n");
+				free(ab);
+				sb_puts(&agents_html, "<div class=\"md-html\"><h3>Agent Integration Reference</h3><p>");
+				sb_esc(&agents_html, desc);
+				sb_puts(&agents_html, "</p><ul><li><strong>Package:</strong> <code>");
+				sb_esc(&agents_html, name);
+				sb_puts(&agents_html, "@");
+				sb_esc(&agents_html, latest);
+				sb_puts(&agents_html, "</code></li><li><strong>Install:</strong> <code>holywisp add ");
+				sb_esc(&agents_html, name);
+				sb_puts(&agents_html, "</code></li><li><strong>License:</strong> ");
+				sb_esc(&agents_html, rm.license);
+				sb_puts(&agents_html, "</li>");
+				if (rm.main_entry[0]) {
+					sb_puts(&agents_html, "<li><strong>Entry point:</strong> <code>");
+					sb_esc(&agents_html, rm.main_entry);
+					sb_puts(&agents_html, "</code>");
+					if (rm.module_type[0]) {
+						sb_puts(&agents_html, " (<code>");
+						sb_esc(&agents_html, rm.module_type);
+						sb_puts(&agents_html, "</code>)");
+					}
+					sb_puts(&agents_html, "</li>");
+				}
+				if (rm.sha256_hex[0]) {
+					sb_puts(&agents_html, "<li><strong>Tarball SHA-256:</strong> <code>");
+					sb_esc(&agents_html, rm.sha256_hex);
+					sb_puts(&agents_html, "</code></li>");
+				}
+				sb_puts(&agents_html, "<li><strong>Packument:</strong> <a href=\"/");
+				sb_esc(&agents_html, name);
+				sb_puts(&agents_html, "\"><code>https://pm.eli.gift/");
+				sb_esc(&agents_html, name);
+				sb_puts(&agents_html, "</code></a></li>");
+				if (rm.repository[0]) {
+					sb_puts(&agents_html, "<li><strong>Repository:</strong> <a href=\"");
+					sb_esc(&agents_html, rm.repository);
+					sb_puts(&agents_html, "\" rel=\"noopener\">");
+					sb_esc(&agents_html, rm.repository);
+					sb_puts(&agents_html, "</a></li>");
+				}
+				sb_puts(&agents_html, "</ul></div>\n");
 			}
-		} else {
-			sb_puts(&readme_html, "<p>");
-			sb_esc(&readme_html, desc);
-			sb_puts(&readme_html, "</p><p>Source: registry tarball.</p>\n");
-			sb_puts(&agents_html, "<p>Source: registry tarball.</p>\n");
 		}
 
 		/* Safe files & viewer pages with native copiable <pre><code>. */
 		file_ent files[PM_MAX_FILES_PKG];
 		size_t fcount = 0;
-		if (repo_dir) scan_safe_files(repo_dir, "", files, &fcount);
+		if (repo_dir) scan_safe_files(repo_dir, "", files, &fcount, 0);
+		if (fcount == 0 && has_pkg_root) scan_safe_files(pkg_root, "", files, &fcount, 1);
 		sb file_list_html;
 		sb_init(&file_list_html);
 		for (size_t fi = 0; fi < fcount; fi++) {
@@ -2590,6 +3346,15 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		const char *ptc = pkg_theme_color(name);
 		sb_puts(&ph, "<!doctype html><html lang=\"en\"><head>\n");
 		append_head(&ph, ptitle, pdesc, pcanon, pog, pfav, css_name, ptc, reviq_on);
+		sb_puts(&ph, "<meta name=\"author\" content=\"@e9x\">\n");
+		if (rm.kw_count > 0) {
+			sb_puts(&ph, "<meta name=\"keywords\" content=\"");
+			for (size_t ki = 0; ki < rm.kw_count; ki++) {
+				if (ki > 0) sb_puts(&ph, ", ");
+				sb_esc(&ph, rm.keywords[ki]);
+			}
+			sb_puts(&ph, "\">\n");
+		}
 		sb_puts(
 		    &ph,
 		    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"SoftwareSourceCode\",\"name\":\"");
@@ -2600,17 +3365,52 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_json_esc(&ph, desc);
 		sb_puts(&ph, "\",\"url\":\"");
 		sb_json_esc(&ph, pcanon);
-		if (meta && meta->repo_url && meta->repo_url[0]) {
+		if (rm.repository[0]) {
 			sb_puts(&ph, "\",\"codeRepository\":\"");
-			sb_json_esc(&ph, meta->repo_url);
+			sb_json_esc(&ph, rm.repository);
 		}
-		sb_puts(&ph, "\",\"dateModified\":\"");
+		if (rm.homepage[0]) {
+			sb_puts(&ph, "\",\"mainEntityOfPage\":\"");
+			sb_json_esc(&ph, rm.homepage);
+		}
+		if (rm.license[0]) {
+			sb_puts(&ph, "\",\"license\":\"");
+			sb_json_esc(&ph, rm.license);
+		}
+		sb_puts(&ph, "\",\"contentSize\":\"");
+		sb_json_esc(&ph, sz_str);
+		if (rm.kw_count > 0) {
+			sb_puts(&ph, "\",\"keywords\":[");
+			for (size_t ki = 0; ki < rm.kw_count; ki++) {
+				if (ki > 0) sb_putc(&ph, ',');
+				sb_putc(&ph, '"');
+				sb_json_esc(&ph, rm.keywords[ki]);
+				sb_putc(&ph, '"');
+			}
+			sb_puts(&ph, "]");
+		} else {
+			sb_putc(&ph, '"');
+		}
+		if (rm.dep_count > 0) {
+			sb_puts(&ph, ",\"softwareRequirements\":[");
+			for (size_t di = 0; di < rm.dep_count; di++) {
+				if (di > 0) sb_putc(&ph, ',');
+				sb_putc(&ph, '"');
+				sb_json_esc(&ph, rm.deps[di].name);
+				sb_putc(&ph, '@');
+				sb_json_esc(&ph, rm.deps[di].ver);
+				sb_putc(&ph, '"');
+			}
+			sb_putc(&ph, ']');
+		}
+		sb_puts(&ph, ",\"dateModified\":\"");
 		sb_json_esc(&ph, pkg_iso);
 		sb_puts(&ph, "\",\"image\":\"");
 		sb_json_esc(&ph, pog);
 		sb_puts(
 		    &ph,
-		    "\",\"publisher\":{\"@type\":\"Organization\",\"name\":\"Fracital\"}},{\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"pm.eli.gift\",\"item\":\"https://pm.eli.gift/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"");
+		    "\",\"author\":{\"@type\":\"Person\",\"name\":\"@e9x\",\"url\":\"https://pm.eli.gift/e9x\"},"
+		    "\"publisher\":{\"@type\":\"Organization\",\"name\":\"Fracital\"}},{\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"pm.eli.gift\",\"item\":\"https://pm.eli.gift/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"");
 		sb_json_esc(&ph, name);
 		sb_puts(&ph, "\",\"item\":\"");
 		sb_json_esc(&ph, pcanon);
@@ -2642,17 +3442,103 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_esc(&ph, sz_str);
 			sb_puts(&ph, ")</a>");
 		}
-		if (meta && meta->repo_url) {
+		if (rm.repository[0]) {
 			sb_puts(&ph, " <a href=\"");
-			sb_esc(&ph, meta->repo_url);
+			sb_esc(&ph, rm.repository);
 			sb_puts(&ph, "\" rel=\"noopener\">repo</a>");
+		}
+		if (rm.homepage[0] && strcmp(rm.homepage, rm.repository) != 0) {
+			sb_puts(&ph, " <a href=\"");
+			sb_esc(&ph, rm.homepage);
+			sb_puts(&ph, "\" rel=\"noopener\">homepage</a>");
 		}
 		if (meta && meta->npm_url) {
 			sb_puts(&ph, " <a href=\"");
 			sb_esc(&ph, meta->npm_url);
 			sb_puts(&ph, "\" rel=\"noopener\">npm</a>");
 		}
+		sb_puts(&ph, " ");
+		append_author_chip(&ph, e9x_avatar_rel);
 		sb_puts(&ph, "</div></header>\n");
+
+		/* Rich Package Metadata Panel (always populated for every package). */
+		{
+			char fc_buf[32];
+			snprintf(fc_buf, sizeof(fc_buf), "%zu", rm.file_count ? rm.file_count : fcount);
+			sb_puts(&ph, "<section class=\"pkg-meta-grid\" aria-label=\"Package metadata\">\n");
+			sb_puts(
+			    &ph,
+			    "<div class=\"pkg-meta-item\"><span class=\"pkg-meta-k\">Version</span><span class=\"pkg-meta-v\">");
+			sb_esc(&ph, latest);
+			if (nightly[0]) {
+				sb_puts(&ph, " <small>(nightly: ");
+				sb_esc(&ph, nightly);
+				sb_puts(&ph, ")</small>");
+			}
+			sb_puts(&ph, "</span></div>\n");
+			sb_puts(
+			    &ph,
+			    "<div class=\"pkg-meta-item\"><span class=\"pkg-meta-k\">License</span><span class=\"pkg-meta-v\">");
+			sb_esc(&ph, rm.license);
+			sb_puts(&ph, "</span></div>\n");
+			sb_puts(
+			    &ph,
+			    "<div class=\"pkg-meta-item\"><span class=\"pkg-meta-k\">Unpacked Size</span><span class=\"pkg-meta-v\">");
+			sb_esc(&ph, rm.unpacked_size ? unpacked_str : sz_str);
+			sb_puts(&ph, " <small>(tarball ");
+			sb_esc(&ph, sz_str);
+			sb_puts(&ph, ")</small></span></div>\n");
+			sb_puts(
+			    &ph,
+			    "<div class=\"pkg-meta-item\"><span class=\"pkg-meta-k\">Total Files</span><span class=\"pkg-meta-v\">");
+			sb_esc(&ph, fc_buf);
+			sb_puts(&ph, "</span></div>\n");
+			if (rm.sha256_hex[0]) {
+				sb_puts(&ph,
+				        "<div class=\"pkg-meta-item pkg-meta-wide\"><span class=\"pkg-meta-k\">SHA-256 Integrity</span>"
+				        "<span class=\"pkg-meta-v\"><code class=\"pkg-hash\">sha256:");
+				sb_esc(&ph, rm.sha256_hex);
+				sb_puts(&ph, "</code></span></div>\n");
+			}
+			if (rm.kw_count > 0) {
+				sb_puts(&ph, "<div class=\"pkg-meta-item pkg-meta-wide\"><span class=\"pkg-meta-k\">Keywords</span>"
+				             "<div class=\"pkg-tag-list\">");
+				for (size_t ki = 0; ki < rm.kw_count; ki++) {
+					sb_puts(&ph, "<span class=\"pkg-tag\">");
+					sb_esc(&ph, rm.keywords[ki]);
+					sb_puts(&ph, "</span>");
+				}
+				sb_puts(&ph, "</div></div>\n");
+			}
+			if (rm.dep_count > 0) {
+				sb_puts(&ph, "<div class=\"pkg-meta-item pkg-meta-wide\"><span class=\"pkg-meta-k\">Dependencies (");
+				char dc_buf[16];
+				snprintf(dc_buf, sizeof(dc_buf), "%zu", rm.dep_count);
+				sb_puts(&ph, dc_buf);
+				sb_puts(&ph, ")</span><div class=\"pkg-tag-list\">");
+				for (size_t di = 0; di < rm.dep_count; di++) {
+					if (find_meta(rm.deps[di].name) != NULL) {
+						char dslug[160];
+						make_slug(rm.deps[di].name, dslug, sizeof(dslug));
+						sb_puts(&ph, "<a class=\"pkg-dep\" href=\"/pkg/");
+						sb_esc(&ph, dslug);
+						sb_puts(&ph, "/\">");
+						sb_esc(&ph, rm.deps[di].name);
+						sb_puts(&ph, "@");
+						sb_esc(&ph, rm.deps[di].ver);
+						sb_puts(&ph, "</a>");
+					} else {
+						sb_puts(&ph, "<span class=\"pkg-dep\">");
+						sb_esc(&ph, rm.deps[di].name);
+						sb_puts(&ph, "@");
+						sb_esc(&ph, rm.deps[di].ver);
+						sb_puts(&ph, "</span>");
+					}
+				}
+				sb_puts(&ph, "</div></div>\n");
+			}
+			sb_puts(&ph, "</section>\n");
+		}
 
 		char icmd[320];
 		snprintf(
@@ -2701,9 +3587,12 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&ph, "<p>Source: registry tarball.</p>\n");
 		}
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"commits\" data-tab-panel=\"commits\">");
-		append_commits_table(&ph, repo_dir);
+		if (repo_dir)
+			append_commits_table(&ph, repo_dir);
+		else
+			append_packument_releases_table(&ph, rewritten.data, rm.repository);
 		sb_puts(&ph, "</section>\n<section class=\"tab-panel\" id=\"benchmarks\" data-tab-panel=\"benchmarks\">");
-		load_repo_benchmarks_md(&mctx, &ph);
+		load_repo_benchmarks_md(&mctx, has_pkg_root ? pkg_root : NULL, &ph);
 		sb_puts(&ph, "</section>\n");
 		append_bottom_leader(&ph);
 		sb_puts(
@@ -2718,25 +3607,57 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_free(&readme_html);
 		sb_free(&agents_html);
 		sb_free(&file_list_html);
+		sb_free(&rewritten);
+		if (tmp_root[0]) {
+			char cmd_clean[PATH_MAX + 32];
+			snprintf(cmd_clean, sizeof(cmd_clean), "rm -rf '%s'", tmp_root);
+			int crc = system(cmd_clean);
+			(void)crc;
+		}
 
 		/* Landing row + enriched catalog + sitemap + agents.txt. */
 		if (built_count > 0) sb_putc(&cat_out, ',');
-		char sz_num[32];
+		char sz_num[32], usz_num[32], fc_num[32];
 		snprintf(sz_num, sizeof(sz_num), "%zu", tsize);
+		snprintf(usz_num, sizeof(usz_num), "%zu", rm.unpacked_size);
+		snprintf(fc_num, sizeof(fc_num), "%zu", rm.file_count ? rm.file_count : fcount);
 		sb_puts(&cat_out, "{\"name\":\"");
-		sb_esc(&cat_out, name);
+		sb_json_esc(&cat_out, name);
 		sb_puts(&cat_out, "\",\"latest\":\"");
-		sb_esc(&cat_out, latest);
+		sb_json_esc(&cat_out, latest);
 		if (nightly[0]) {
 			sb_puts(&cat_out, "\",\"nightly\":\"");
-			sb_esc(&cat_out, nightly);
+			sb_json_esc(&cat_out, nightly);
 		}
-		sb_puts(&cat_out, "\",\"visibility\":\"public\",\"size\":");
+		sb_puts(&cat_out, "\",\"description\":\"");
+		sb_json_esc(&cat_out, desc);
+		sb_puts(&cat_out, "\",\"license\":\"");
+		sb_json_esc(&cat_out, rm.license);
+		sb_puts(&cat_out, "\",\"maintainer\":\"@e9x\",\"visibility\":\"public\",\"size\":");
 		sb_puts(&cat_out, sz_num);
+		sb_puts(&cat_out, ",\"unpackedSize\":");
+		sb_puts(&cat_out, usz_num);
+		sb_puts(&cat_out, ",\"fileCount\":");
+		sb_puts(&cat_out, fc_num);
+		if (rm.sha256_hex[0]) {
+			sb_puts(&cat_out, ",\"sha256\":\"");
+			sb_json_esc(&cat_out, rm.sha256_hex);
+			sb_putc(&cat_out, '"');
+		}
+		if (rm.repository[0]) {
+			sb_puts(&cat_out, ",\"repository\":\"");
+			sb_json_esc(&cat_out, rm.repository);
+			sb_putc(&cat_out, '"');
+		}
+		if (rm.homepage[0]) {
+			sb_puts(&cat_out, ",\"homepage\":\"");
+			sb_json_esc(&cat_out, rm.homepage);
+			sb_putc(&cat_out, '"');
+		}
 		sb_puts(&cat_out, ",\"updated\":\"");
-		sb_esc(&cat_out, pkg_iso);
+		sb_json_esc(&cat_out, pkg_iso);
 		sb_puts(&cat_out, "\",\"publishedAt\":\"");
-		sb_esc(&cat_out, pkg_iso);
+		sb_json_esc(&cat_out, pkg_iso);
 		sb_puts(&cat_out, "\"}");
 
 		sb_puts(&index_rows, "<tr data-pkg=\"");
@@ -2753,6 +3674,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_esc(&index_rows, name);
 		sb_puts(&index_rows, "</a></td><td data-pkg-ver>");
 		sb_esc(&index_rows, latest);
+		sb_puts(&index_rows, "</td><td>");
+		append_author_chip(&index_rows, e9x_avatar_rel);
 		sb_puts(&index_rows, "</td><td data-pkg-size>");
 		sb_esc(&index_rows, sz_str);
 		sb_puts(&index_rows, "</td><td data-pkg-deployed><time datetime=\"");
@@ -2762,6 +3685,31 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&index_rows, "\">just now</time></td><td>");
 		sb_esc(&index_rows, desc);
 		sb_puts(&index_rows, "</td></tr>\n");
+
+		/* Maintained package card for /e9x profile grid. */
+		sb_puts(&e9x_cards, "<a class=\"e9x-pkg-card\" href=\"/pkg/");
+		sb_esc(&e9x_cards, slug);
+		sb_puts(&e9x_cards, "/\" data-pkg=\"");
+		sb_esc(&e9x_cards, name);
+		sb_puts(&e9x_cards, "\"><div class=\"e9x-pkg-top\"><span class=\"e9x-pkg-title\">");
+		if (icon_rel[0]) {
+			sb_puts(&e9x_cards, "<img class=\"e9x-pkg-icon\" src=\"");
+			sb_esc(&e9x_cards, icon_rel);
+			sb_puts(&e9x_cards, "\" alt=\"\">");
+		}
+		sb_puts(&e9x_cards, "<span>");
+		sb_esc(&e9x_cards, name);
+		sb_puts(&e9x_cards, "</span></span><span class=\"e9x-pkg-ver\" data-pkg-ver>");
+		sb_esc(&e9x_cards, latest);
+		sb_puts(&e9x_cards, "</span></div><p class=\"e9x-pkg-desc\">");
+		sb_esc(&e9x_cards, desc);
+		sb_puts(&e9x_cards, "</p><div class=\"e9x-pkg-meta\"><span data-pkg-size>");
+		sb_esc(&e9x_cards, sz_str);
+		sb_puts(&e9x_cards, "</span><span data-pkg-deployed><time datetime=\"");
+		sb_esc(&e9x_cards, pkg_iso);
+		sb_puts(&e9x_cards, "\" data-deployed=\"");
+		sb_esc(&e9x_cards, pkg_iso);
+		sb_puts(&e9x_cards, "\">just now</time></span></div></a>\n");
 
 		sb_puts(&sitemap_xml, "  <url><loc>https://pm.eli.gift/pkg/");
 		sb_esc(&sitemap_xml, slug);
@@ -2843,22 +3791,31 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_esc(&idx, deployed_iso);
 	sb_puts(
 	    &idx,
-	    "\">just now</time></span></div><div class=\"sub-row\"><span>holyWisp package registry and project index.</span><a href=\"https://github.com/Fracital\" rel=\"noopener\">GitHub</a></div></header>\n");
+	    "\">just now</time></span></div><div class=\"sub-row\"><span>holyWisp package registry and project index.</span><span class=\"sub-links\">");
+	append_author_chip(&idx, e9x_avatar_rel);
+	sb_puts(&idx, "<a href=\"https://github.com/Fracital\" rel=\"noopener\">GitHub</a></span></div></header>\n");
 	const char *root_cmd =
 	    "curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\nholywisp install";
 	append_code_block(&idx, "sh", root_cmd, strlen(root_cmd));
-	sb_puts(&idx, "<table><tr><th>Package</th><th>Latest</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
+	sb_puts(
+	    &idx,
+	    "<table><tr><th>Package</th><th>Latest</th><th>Maintainer</th><th>Size</th><th>Deployed</th><th>Summary</th></tr>\n");
 	sb_puts(&idx, index_rows.data ? index_rows.data : "");
 	sb_puts(&idx, "</table>\n");
 	append_bottom_leader(&idx);
 	sb_puts(
 	    &idx,
-	    "<footer class=\"site-foot\"><span><a href=\"/-/v1/catalog\">catalog (JSON)</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/robots.txt\">robots.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
+	    "<footer class=\"site-foot\"><span><a href=\"/e9x\">@e9x</a> | <a href=\"/-/v1/catalog\">catalog (JSON)</a> | <a href=\"/agents.txt\">agents.txt</a> | <a href=\"/robots.txt\">robots.txt</a> | <a href=\"/sitemap.xml\">sitemap.xml</a></span><span>built by holywisp (C11)</span></footer></div>\n<script src=\"/assets/");
 	sb_esc(&idx, js_name);
 	sb_puts(&idx, "\" defer></script></body></html>\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/index.html", out_dir);
 	write_file_bytes(pbuf, idx.data, idx.len);
 	sb_free(&idx);
+
+	/* Author profile page (/e9x/index.html) and legacy redirects (/@e9x, /u/e9x). */
+	write_author_profile_pages(out_dir, pub, css_name, js_name, e9x_avatar_rel, e9x_banner_rel, e9x_dance_rel,
+	                           e9x_wasm_rel, e9x_poster_ver, e9x_cards.data ? e9x_cards.data : "", built_count,
+	                           reviq_on);
 
 	sb_puts(&sitemap_xml, "</urlset>\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/sitemap.xml", out_dir);
@@ -2890,6 +3847,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 
 	sb_free(&headers_txt);
 	sb_free(&index_rows);
+	sb_free(&e9x_cards);
 	sb_free(&agents_txt);
 	sb_free(&llms_txt);
 	sb_free(&sitemap_xml);
@@ -2981,8 +3939,9 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	}
 
 	char pbuf[PATH_MAX];
-	static const char *const req_root[] = {"index.html",  "404.html", "agents.txt", "llms.txt",    "robots.txt",
-	                                       "sitemap.xml", "ads.txt",  "_headers",   "-/v1/catalog"};
+	static const char *const req_root[] = {"index.html",   "404.html",       "agents.txt",      "llms.txt",
+	                                       "robots.txt",   "sitemap.xml",    "ads.txt",         "_headers",
+	                                       "-/v1/catalog", "e9x/index.html", "@e9x/index.html", "u/e9x/index.html"};
 	for (size_t i = 0; i < sizeof(req_root) / sizeof(req_root[0]); i++) {
 		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, req_root[i]);
 		if (access(pbuf, R_OK) != 0) {
@@ -2998,17 +3957,10 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		fprintf(stderr, "FAIL pm-verify: cannot read index.html\n");
 		return 1;
 	}
-	static const char *const req_idx[] = {"G-CK53145SLH",
-	                                      "twitter:card",
-	                                      "summary_large_image",
-	                                      "twitter:description",
-	                                      "theme-color",
-	                                      "application/ld+json",
-	                                      "og:image:alt",
-	                                      "data-deployed=",
-	                                      "data-pm-rail",
-	                                      "<link rel=\"icon",
-	                                      "https://github.com/Fracital"};
+	static const char *const req_idx[] = {"G-CK53145SLH",        "twitter:card",   "summary_large_image",
+	                                      "twitter:description", "theme-color",    "application/ld+json",
+	                                      "og:image:alt",        "data-deployed=", "data-pm-rail",
+	                                      "<link rel=\"icon",    "href=\"/e9x\"",  "https://github.com/Fracital"};
 	for (size_t i = 0; i < sizeof(req_idx) / sizeof(req_idx[0]); i++) {
 		if (!strstr((const char *)idx, req_idx[i])) {
 			fprintf(stderr, "FAIL pm-verify: index.html missing '%s'\n", req_idx[i]);
@@ -3021,8 +3973,9 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/sitemap.xml", out_dir);
 	size_t smlen = 0;
 	uint8_t *sm = read_file_bytes(pbuf, 4u * 1024u * 1024u, &smlen);
-	if (!sm || !strstr((const char *)sm, "<lastmod>") || !strstr((const char *)sm, "xmlns:image")) {
-		fprintf(stderr, "FAIL pm-verify: sitemap.xml missing <lastmod> or xmlns:image\n");
+	if (!sm || !strstr((const char *)sm, "<lastmod>") || !strstr((const char *)sm, "xmlns:image") ||
+	    !strstr((const char *)sm, "https://pm.eli.gift/e9x")) {
+		fprintf(stderr, "FAIL pm-verify: sitemap.xml missing <lastmod>, xmlns:image, or https://pm.eli.gift/e9x\n");
 		free(sm);
 		return 1;
 	}
@@ -3031,6 +3984,67 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
 	if (pm_check_png_sig(pbuf) != 0) {
 		fprintf(stderr, "FAIL pm-verify: invalid PNG signature on assets/poster.png\n");
+		return 1;
+	}
+
+	/* Verify /e9x profile page & privacy/self-hosting invariants. */
+	snprintf(pbuf, sizeof(pbuf), "%s/e9x/index.html", out_dir);
+	size_t elen = 0;
+	uint8_t *ehtml = read_file_bytes(pbuf, 4u * 1024u * 1024u, &elen);
+	if (!ehtml) {
+		fprintf(stderr, "FAIL pm-verify: cannot read e9x/index.html\n");
+		return 1;
+	}
+	static const char *const req_e9x[] = {"@e9x",
+	                                      "https://pm.eli.gift/e9x",
+	                                      "@darcyfrvr",
+	                                      "she/her",
+	                                      "WASM",
+	                                      "data-snowflake=\"431190024596226050\"",
+	                                      "2018-04-04",
+	                                      "https://github.com/e9x",
+	                                      "https://holyunb.locker",
+	                                      "https://wisp.baby",
+	                                      "https://fracit.al",
+	                                      "https://estro.help",
+	                                      "https://pm.eli.gift",
+	                                      "e9x-pkg-card",
+	                                      "twitter:card",
+	                                      "og:image"};
+	for (size_t i = 0; i < sizeof(req_e9x) / sizeof(req_e9x[0]); i++) {
+		if (!strstr((const char *)ehtml, req_e9x[i])) {
+			fprintf(stderr, "FAIL pm-verify: e9x/index.html missing '%s'\n", req_e9x[i]);
+			free(ehtml);
+			return 1;
+		}
+	}
+	static const char *const bad_e9x[] = {"cdn.discordapp.com", "1568402496848666636", "/home/dev", "GitHub @e9x"};
+	for (size_t i = 0; i < sizeof(bad_e9x) / sizeof(bad_e9x[0]); i++) {
+		if (strstr((const char *)ehtml, bad_e9x[i])) {
+			fprintf(stderr, "FAIL pm-verify: e9x/index.html leaked forbidden token '%s'\n", bad_e9x[i]);
+			free(ehtml);
+			return 1;
+		}
+	}
+	free(ehtml);
+
+	/* Verify legacy /@e9x and /u/e9x redirect stubs. */
+	static const char *const legacy_e9x[] = {"@e9x/index.html", "u/e9x/index.html"};
+	for (size_t i = 0; i < sizeof(legacy_e9x) / sizeof(legacy_e9x[0]); i++) {
+		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, legacy_e9x[i]);
+		size_t rlen = 0;
+		uint8_t *rhtml = read_file_bytes(pbuf, 64u * 1024u, &rlen);
+		if (!rhtml || !strstr((const char *)rhtml, "url=/e9x") ||
+		    !strstr((const char *)rhtml, "https://pm.eli.gift/e9x")) {
+			fprintf(stderr, "FAIL pm-verify: %s missing canonical redirect to /e9x\n", legacy_e9x[i]);
+			free(rhtml);
+			return 1;
+		}
+		free(rhtml);
+	}
+	snprintf(pbuf, sizeof(pbuf), "%s/assets/e9x/poster.png", out_dir);
+	if (pm_check_png_sig(pbuf) != 0) {
+		fprintf(stderr, "FAIL pm-verify: invalid PNG signature on assets/e9x/poster.png\n");
 		return 1;
 	}
 
@@ -3055,7 +4069,11 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 		                                      "data-tab-panel=\"files\"",
 		                                      "data-tab-panel=\"commits\"",
 		                                      "data-tab-panel=\"benchmarks\"",
+		                                      "pkg-meta-grid",
+		                                      "SoftwareSourceCode",
+		                                      "sha256:",
 		                                      "<link rel=\"icon",
+		                                      "href=\"/e9x\"",
 		                                      "img-grid",
 		                                      "data-copy",
 		                                      "<pre><code"};

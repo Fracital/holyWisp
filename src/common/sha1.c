@@ -314,18 +314,16 @@ void hw_sha1(const void *data, size_t len, uint8_t out[HW_SHA1_LEN]) {
 		p += blocks * 64;
 	}
 	size_t remaining = len - blocks * 64;
+	size_t tail_len = remaining + 1 <= 56 ? 64 : 128;
 	uint8_t tail[128];
-	memset(tail, 0, sizeof(tail));
 	if (remaining) memcpy(tail, p, remaining);
 	tail[remaining] = 0x80;
-	size_t tail_len = remaining + 1 <= 56 ? 64 : 128;
-	uint64_t bits = (uint64_t)len * 8;
-	for (int i = 0; i < 8; i++) tail[tail_len - 1 - i] = (uint8_t)(bits >> (8 * i));
+	memset(tail + remaining + 1, 0, tail_len - remaining - 1 - 8);
+	uint64_t bits_be = __builtin_bswap64((uint64_t)len * 8);
+	memcpy(tail + tail_len - 8, &bits_be, 8);
 	sha1_blocks(h, tail, tail_len / 64);
 	for (int i = 0; i < 5; i++) {
-		out[i * 4] = (uint8_t)(h[i] >> 24);
-		out[i * 4 + 1] = (uint8_t)(h[i] >> 16);
-		out[i * 4 + 2] = (uint8_t)(h[i] >> 8);
-		out[i * 4 + 3] = (uint8_t)h[i];
+		uint32_t be = __builtin_bswap32(h[i]);
+		memcpy(out + i * 4, &be, 4);
 	}
 }

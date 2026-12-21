@@ -92,6 +92,25 @@ void hw_sys_keepalive(int fd, int idle_s, int interval_s, int count) {
 	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
+int hw_sys_set_tcp_lowat(int fd, int bytes) {
+	if (fd < 0 || bytes <= 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	return 0;
+}
+
+void hw_sys_tune_tcp_listener(int fd, int qlen) {
+	(void)fd;
+	(void)qlen;
+}
+
+int hw_sys_attach_tcp_reuseport_cpu(int fd, int n) {
+	(void)fd;
+	(void)n;
+	return 0;
+}
+
 int hw_sys_listen_more(int first, const char *host, uint16_t port, int backlog) {
 	// The duplicate shares the listening socket and its non-blocking mode.
 	return fcntl(first, F_DUPFD_CLOEXEC, 0);
@@ -330,6 +349,11 @@ int hw_sys_crypt(const char *key, const char *setting, char *out, size_t out_cap
 int hw_sys_cpu_count(void) {
 	long online = sysconf(_SC_NPROCESSORS_ONLN);
 	return online > 0 && online < INT_MAX ? (int)online : 1;
+}
+
+int hw_sys_pin_worker_cpu(int worker_index) {
+	(void)worker_index;
+	return -1;
 }
 
 int hw_sys_has_pty(void) {

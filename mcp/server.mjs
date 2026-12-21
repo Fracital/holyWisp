@@ -341,22 +341,26 @@ export const HOLYWISP_TOOLS = [
   },
   {
     name: "hw_config_read",
-    description: "List all files under edge /etc/holywisp/ or read a specific config file (e.g. sites-available/vibeos.conf, /etc/abulxt/holywisp.conf).",
+    description:
+      "List all files under edge /etc/holywisp/ or read a specific config file (.conf, .toml, or .env, plus /etc/abulxt/holywisp.conf). Secret values in .env files are redacted while keeping key names visible.",
     inputSchema: {
       type: "object",
       properties: {
-        file: { type: "string", description: "Relative path under /etc/holywisp/ or /etc/abulxt/holywisp.conf. Omit to list files." },
+        file: {
+          type: "string",
+          description: "Relative path under /etc/holywisp/ (.conf, .toml, or .env) or /etc/abulxt/holywisp.conf. Omit to list files.",
+        },
       },
     },
   },
   {
     name: "hw_config_apply",
     description:
-      "Validate and atomically apply a config file update under edge /etc/holywisp/ with .prev backup, automatic rollback if holywisp -t fails, and optional live SIGHUP reload.",
+      "Validate and atomically apply a config file (.conf, .toml, or .env) update under edge /etc/holywisp/ with .prev backup, automatic rollback if holywisp -t fails, and optional live SIGHUP reload.",
     inputSchema: {
       type: "object",
       properties: {
-        file: { type: "string", description: "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf)." },
+        file: { type: "string", description: "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf, cloudflare.toml, fracital.env)." },
         content: { type: "string", description: "Full updated config file contents." },
         dryRun: { type: "boolean", description: "Stage and validate in a temporary copy without modifying live config (default false)." },
         enable: { type: "boolean", description: "If updating sites-available/*.conf, also ensure sites-enabled symlink state." },
@@ -442,7 +446,7 @@ export const HOLYWISP_TOOLS = [
         mode: { type: "string", description: "Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas)." },
         domain: { type: "string", description: "Domain name when target is cloaks-fracital." },
         worktreePath: { type: "string", description: "Optional worktree path to build and deploy from." },
-        build: { type: "boolean", description: "Run build step before deploying (default false)." },
+        build: { type: "boolean", description: "Run build step before deploying (default true; false on dryRun unless explicitly set)." },
         offloadHost: { type: "string", description: "Optional SSH build host (e.g. host-bench) when build=true." },
         test: { type: "boolean", description: "Run test suite before deploying (default false)." },
         testTier: { type: "string", description: "Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp)." },
@@ -674,11 +678,14 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_config_edit",
     description:
-      "Perform targeted search-and-replace edits (or full content update) on an edge config (/etc/holywisp/* or /etc/abulxt/holywisp.conf) with .prev backup, holywisp -t validation, auto-rollback on error, live SIGHUP reload, and SSH audit logging.",
+      "Perform targeted search-and-replace edits (or full content update) on an edge config (/etc/holywisp/*.conf, *.toml, *.env, or /etc/abulxt/holywisp.conf) with .prev backup, holywisp -t validation, auto-rollback on error, live SIGHUP reload, and SSH audit logging.",
     inputSchema: {
       type: "object",
       properties: {
-        file: { type: "string", description: "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf) or /etc/abulxt/holywisp.conf." },
+        file: {
+          type: "string",
+          description: "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf, fracital.env) or /etc/abulxt/holywisp.conf.",
+        },
         edits: {
           type: "array",
           description: "Exact { target, replacement } pairs to apply sequentially.",
@@ -702,11 +709,11 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_config_delete",
     description:
-      "Safely delete a config file under edge /etc/holywisp/ (unlinking sites-enabled symlink if applicable), validating with holywisp -t (rolling back on error), reloading live, and logging to audit. Protected core configs require force=true.",
+      "Safely delete a config file (.conf, .toml, or .env) under edge /etc/holywisp/ (unlinking sites-enabled symlink if applicable), validating with holywisp -t (rolling back on error), reloading live, and logging to audit. Protected core configs require force=true.",
     inputSchema: {
       type: "object",
       properties: {
-        file: { type: "string", description: "Relative path under /etc/holywisp/ (e.g. sites-available/custom.conf)." },
+        file: { type: "string", description: "Relative path under /etc/holywisp/ (e.g. sites-available/custom.conf, custom.env)." },
         purge: { type: "boolean", description: "Remove .prev backup instead of keeping it (default false)." },
         reload: { type: "boolean", description: "Send SIGHUP after deletion (default true)." },
         force: { type: "boolean", description: "Allow deleting protected core config files (default false)." },
@@ -750,7 +757,7 @@ export const HOLYWISP_TOOLS = [
         action: { type: "string", enum: ["list", "create", "build", "dev", "deploy", "delete"], description: "Cloak lifecycle action (default list)." },
         domain: { type: "string", description: "Cloak domain (e.g. catamounthealth.org)." },
         title: { type: "string", description: "For create: page title." },
-        build: { type: "boolean", description: "For deploy: build workspace before syncing (default false)." },
+        build: { type: "boolean", description: "For deploy: build workspace before syncing (default true)." },
         enable: { type: "boolean", description: "For deploy: create/enable cloak-<domain>.conf on edge (default true)." },
         mode: { type: "string", description: "For dev: 'static' (default if astro absent) or 'dev' (astro dev)." },
         port: { type: "integer", description: "For dev: optional local port." },
@@ -1251,7 +1258,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
           mode: args.mode,
           domain: args.domain,
           worktreePath: args.worktreePath,
-          build: Boolean(args.build),
+          build: args.build ?? !Boolean(args.dryRun),
           offloadHost: args.offloadHost || null,
           test: Boolean(args.test),
           testTier: args.testTier || "default",
@@ -1640,6 +1647,8 @@ export async function executeTool(name, args = {}, ctx = {}) {
       return { data: { ...res, engine: "js", durationMs: Date.now() - started } };
     }
     default:
+      if (typeof name === "string" && name.startsWith("captcha_")) return (await import("./captcha/server.mjs")).executeCaptchaTool(name, args, ctx);
+      if (typeof name === "string" && name.startsWith("roblox_api_")) return (await import("./roblox-api/server.mjs")).executeRobloxApiTool(name, args, ctx);
       throw new Error(`Unknown tool: ${name}`);
   }
 }

@@ -1,0 +1,164 @@
+---
+import Shell from '../../layouts/Shell.astro';
+import TabBar from '../../components/TabBar.astro';
+
+const friendTabs = [
+  { id: 'all', label: 'Friends', active: true },
+  { id: 'online', label: 'Online' },
+  { id: 'requests', label: 'Friend Requests' },
+];
+---
+<Shell title="Friends" activePath="/users/friends">
+  <div class="rbx-page-header">
+    <h1 class="rbx-page-title">Friends (<span id="friends-total-count">0</span>)</h1>
+    <form id="friend-add-form" style="display:flex;gap:8px;align-items:center">
+      <input id="friend-target-id" type="number" min="1" class="rbx-input" placeholder="Account ID" style="width:150px" required />
+      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send Request</button>
+    </form>
+  </div>
+
+  <TabBar id="friends-tabs" tabs={friendTabs} />
+
+  <div id="friends-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px"></div>
+
+  <script>
+    import { RccApi, SocialApi, escapeHtml } from '../../lib/api';
+    import { renderEmptyState } from '../../lib/render';
+    import { ensureGuestForPlay } from '../../lib/guest';
+
+    let tab: 'all' | 'online' | 'requests' = 'all';
+    const listEl = document.getElementById('friends-list');
+    const countEl = document.getElementById('friends-total-count');
+
+    async function load(): Promise<void> {
+      if (!listEl) return;
+      listEl.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading...</div>`;
+      try {
+        const cnt = await SocialApi.friendsCount().catch(() => ({ count: 0 }));
+        if (countEl) countEl.textContent = String(cnt.count);
+
+        if (tab === 'requests') {
+          const res = await SocialApi.friendRequests();
+          if (!res.data.length) {
+            listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No pending friend requests', 'Incoming friend requests will appear here.')}</div>`;
+            return;
+          }
+          listEl.innerHTML = res.data
+            .map(
+              (r) => `
+              <div class="rbx-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <div>
+                  <a href="/users/${r.id}/profile" style="font-weight:700">${escapeHtml(r.displayName || r.name)}</a>
+                  <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(r.name)}</div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-accept="${r.id}">Accept</button>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-decline="${r.id}">Decline</button>
+                </div>
+              </div>`,
+            )
+            .join('');
+          listEl.querySelectorAll<HTMLButtonElement>('[data-accept]').forEach((b) =>
+            b.addEventListener('click', async () => {
+              await SocialApi.acceptFriend(Number(b.dataset.accept));
+              window.rbxToast?.('Friend request accepted', 'success');
+              void load();
+            }),
+          );
+          listEl.querySelectorAll<HTMLButtonElement>('[data-decline]').forEach((b) =>
+            b.addEventListener('click', async () => {
+              await SocialApi.declineFriend(Number(b.dataset.decline));
+              window.rbxToast?.('Friend request declined', 'info');
+              void load();
+            }),
+          );
+          return;
+        }
+
+        const res = tab === 'online' ? await SocialApi.onlineFriends() : await SocialApi.friends();
+        const qFilter = (new URLSearchParams(window.location.search).get('q') || '').trim().toLowerCase();
+        const filtered = qFilter
+          ? res.data.filter(
+              (f) =>
+                f.name.toLowerCase().includes(qFilter) ||
+                (f.displayName || '').toLowerCase().includes(qFilter),
+            )
+          : res.data;
+        if (!filtered.length) {
+          listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('No friends to display', tab === 'online' ? 'None of your friends are online right now.' : 'Send a friend request using the Account ID box above.')}</div>`;
+          return;
+        }
+        listEl.innerHTML = filtered
+          .map(
+            (f) => `
+            <div class="rbx-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="rbx-friend-avatar" style="width:52px;height:52px;font-size:18px">
+                  ${escapeHtml((f.displayName || f.name).slice(0, 1).toUpperCase())}
+                </div>
+                <div>
+                  <a href="/users/${f.id}/profile" style="font-weight:700">${escapeHtml(f.displayName || f.name)}</a>
+                  <div style="font-size:12px;color:var(--rbx-text-muted)">
+                    <span class="rbx-status-dot" data-online="${f.isOnline ? 'true' : 'false'}" style="display:inline-block;margin-right:4px"></span>
+                    ${escapeHtml(f.lastLocation || f.presence)}
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px">
+                ${f.roomId ? `<button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-join-friend="${escapeHtml(f.roomId)}">Join</button>` : ''}
+                <button type="button" class="rbx-btn rbx-btn-sm" data-unfriend="${f.id}">Unfriend</button>
+              </div>
+            </div>`,
+          )
+          .join('');
+        listEl.querySelectorAll<HTMLButtonElement>('[data-join-friend]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const ready = await ensureGuestForPlay();
+            if (!ready) return;
+            try {
+              const j = await RccApi.joinRoom(b.dataset.joinFriend || '');
+              window.rbxToast?.(`Joined friend's room ${j.roomId}!`, 'success');
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
+            }
+          }),
+        );
+        listEl.querySelectorAll<HTMLButtonElement>('[data-unfriend]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            await SocialApi.unfriend(Number(b.dataset.unfriend));
+            window.rbxToast?.('Removed friend', 'info');
+            void load();
+          }),
+        );
+      } catch (err) {
+        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to manage friends', err instanceof Error ? err.message : 'Unauthorized')}</div>`;
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('#friends-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#friends-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        tab = (btn.dataset.tabId as 'all' | 'online' | 'requests') || 'all';
+        void load();
+      });
+    });
+
+    const addForm = document.getElementById('friend-add-form') as HTMLFormElement | null;
+    addForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('friend-target-id') as HTMLInputElement | null;
+      const targetId = Number(input?.value || 0);
+      if (!targetId) return;
+      try {
+        await SocialApi.sendFriendRequest(targetId);
+        window.rbxToast?.(`Sent friend request to #${targetId}`, 'success');
+        if (input) input.value = '';
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to send request', 'error');
+      }
+    });
+
+    void load();
+  </script>
+</Shell>

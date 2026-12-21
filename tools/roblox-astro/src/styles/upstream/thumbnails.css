@@ -1,0 +1,78 @@
+/* Upstream Roblox CSS: thumbnails.css
+ * Source: https://css.rbxcdn.com/e5749e9518980cf675ebc73fd291f2e7f7fda1725a5fff9375a3c5c0c9c5564a-Thumbnails.css
+ */
+
+.light-theme.thumbnail-2d-container, .dark-theme.thumbnail-2d-container {
+  background-color:var(--color-common-shimmer);
+  border:0;
+  border-color:var(--color-surface-300)
+}
+
+thumbnail-2d {
+  float:left;
+  display:block;
+  overflow:hidden
+}
+
+.thumbnail-2d-container {
+  float:left;
+  background-size:100%;
+  margin:0;
+  overflow:hidden
+}
+
+.thumbnail-2d-container img {
+  opacity:1;
+  width:100%;
+  height:100%;
+  transition:opacity .5s
+}
+
+.thumbnail-2d-container img.loading {
+  opacity:0
+}
+
+.thumbnail-2d-container.shimmer {
+  width:100%;
+  height:100%;
+  display:block
+}
+
+.thumbnail-2d-container[thumbnail-type=avatarHeadshot] {
+  border:0;
+  padding:0
+}
+
+.thumbnail-2d-container[class*=icon-] {
+  padding-top:100%
+}
+
+.thumbnail-2d-container[class*=icon-blocked] {
+  padding-top:0
+}
+
+.avatar-headshot .thumbnail-2d-container {
+  border-radius:50%
+}
+
+.radius-circle:has(>.thumbnail-2d-container>img[src*=-ProfileFrame]) {
+  background:radial-gradient(circle closest-side,var(--color-shift-200)0 86%,transparent 87%);
+  border-radius:0;
+  overflow:visible
+}
+
+.thumbnail-2d-container:has(img[src*=-ProfileFrame]) {
+  background:radial-gradient(circle closest-side,var(--color-shift-200)0 86%,transparent 87%);
+  border-radius:0;
+  overflow:visible
+}
+
+.thumbnail-2d-container:has(img[src*=-ProfileFrame]) img[src*=-ProfileFrame] {
+  object-fit:contain;
+  background-color:transparent;
+  width:100%;
+  height:100%;
+  display:block
+}
+
+

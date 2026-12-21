@@ -53,6 +53,26 @@ ssize_t hw_sys_sendmsg(int fd, const struct msghdr *msg, int flags);
 // silence, then one every interval_s, and the peer is given up on after `count` unanswered.
 void hw_sys_keepalive(int fd, int idle_s, int interval_s, int count);
 
+// Cap unsent TCP send-queue bytes before the kernel reports the socket writable again
+// (Linux TCP_NOTSENT_LOWAT; clean no-op on macOS/Windows). Callers should pass 64-128 KiB on
+// interactive Wisp/WebSocket streams to prevent BBR send-buffer bloat, and leave bulk HTTP/CDN
+// sendfile sockets at the kernel default so EPOLLOUT does not thrash. Returns 0 on success (or
+// no-op), or -1 with errno on invalid arguments or setsockopt failure.
+int hw_sys_set_tcp_lowat(int fd, int bytes);
+
+// Best-effort tuning on a TCP listening socket: enables TCP_FASTOPEN (bounded queue depth,
+// defaulting to 256 when qlen <= 0) on Linux. Avoids TCP_DEFER_ACCEPT because deferring accept()
+// on silent peers breaks immediate max-handshakes-per-ip 429 rejection. Never fails startup if
+// the kernel disallows the option; clean no-op on macOS/Windows.
+void hw_sys_tune_tcp_listener(int fd, int qlen);
+
+// Attach a classic BPF program (Linux SO_ATTACH_REUSEPORT_CBPF) to a TCP SO_REUSEPORT listener
+// group so incoming connections are steered by SKF_AD_CPU modulo `n` (the listener count),
+// keeping accept() local to the pinned worker on that CPU. Best-effort: falls back cleanly to
+// the kernel's default SO_REUSEPORT hash on error or non-Linux. Returns 0 on success (or no-op
+// when n <= 1 or on macOS/Windows), or -1 with errno on failure.
+int hw_sys_attach_tcp_reuseport_cpu(int fd, int n);
+
 // A listener for one more worker on the address `first` is bound to. Linux binds another
 // SO_REUSEPORT socket and the kernel deals connections out between them. macOS gives every
 // connection to one of such sockets, so there the result is a duplicate of `first` and the
@@ -246,6 +266,12 @@ void hw_sys_dlclose(void *handle);
 // takes the affinity mask (taskset, a container's cpuset) and no more than a cgroup v2 CPU quota
 // allows on the way to the root (cpu.max, rounded up: Docker's --cpus); elsewhere the CPUs online.
 int hw_sys_cpu_count(void);
+
+// Pin the calling worker thread via pthread_setaffinity_np to the (worker_index % allowed_cpus)-th
+// CPU in the process's current sched_getaffinity mask so container/cpuset limits are honored
+// (clean no-op on macOS/Windows). Returns the pinned CPU id (>= 0) on Linux, or -1 if skipped or
+// unsupported.
+int hw_sys_pin_worker_cpu(int worker_index);
 
 // Whether hw_sys_pty_spawn can work at all here.
 int hw_sys_has_pty(void);

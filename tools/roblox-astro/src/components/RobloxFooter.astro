@@ -1,0 +1,99 @@
+---
+import RobloxIcon from './RobloxIcon.astro';
+
+const year = new Date().getFullYear();
+
+const footerLinks = [
+  { label: 'About Us', href: '/info/about' },
+  { label: 'Jobs', href: '/info/jobs' },
+  { label: 'Blog', href: '/info/blog' },
+  { label: 'Parents', href: '/info/parents' },
+  { label: 'Gift Cards', href: '/giftcards' },
+  { label: 'Help', href: '/support' },
+  { label: 'Terms', href: '/info/terms' },
+  { label: 'Accessibility', href: '/info/accessibility' },
+  { label: 'Privacy', href: '/info/privacy' },
+  { label: 'Your Privacy Choices', href: '/info/privacy#choices' },
+];
+---
+<footer id="footer-container" class="rbx-footer" role="contentinfo">
+  <nav class="rbx-footer-links" aria-label="Footer navigation">
+    {footerLinks.map((link) => (
+      <a href={link.href} class="rbx-footer-link">{link.label}</a>
+    ))}
+  </nav>
+
+  <div class="rbx-footer-bottom">
+    <div class="rbx-footer-lang">
+      <RobloxIcon name="globe" size={16} />
+      <span>English</span>
+    </div>
+    <p class="rbx-footer-copy">
+      &copy;{year} Roblox Corporation. Roblox, the Roblox logo and Powering Imagination are among our registered and unregistered trademarks in the U.S. and other countries.
+    </p>
+  </div>
+</footer>
+
+<style>
+  .rbx-footer {
+    margin: 48px auto 0;
+    padding: 24px 0 32px;
+    max-width: var(--rbx-footer-max-w, 970px);
+    min-height: 152px;
+    border-top: 1px solid var(--rbx-border);
+    color: var(--rbx-text-muted);
+    font-size: 12px;
+  }
+
+  .rbx-footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px 24px;
+    margin-bottom: 20px;
+  }
+
+  .rbx-footer-link {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--rbx-text-secondary);
+    transition: color 0.12s ease;
+  }
+
+  .rbx-footer-link:hover {
+    color: var(--rbx-text-primary);
+    text-decoration: underline;
+  }
+
+  .rbx-footer-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--rbx-border);
+  }
+
+  .rbx-footer-lang {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--rbx-border-strong);
+    border-radius: var(--rbx-radius-md);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-footer-copy {
+    margin: 0;
+    max-width: 680px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--rbx-text-muted);
+    text-align: center;
+  }
+</style>

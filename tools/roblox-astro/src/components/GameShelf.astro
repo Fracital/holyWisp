@@ -1,0 +1,52 @@
+---
+interface Props {
+  id?: string;
+  title: string;
+  seeAllHref?: string;
+  seeAllLabel?: string;
+  layout?: 'scroll' | 'grid';
+  gridId?: string;
+}
+
+const {
+  id,
+  title,
+  seeAllHref,
+  seeAllLabel = 'See All',
+  layout = 'scroll',
+  gridId,
+} = Astro.props;
+---
+<section id={id} class="rbx-section rbx-shelf">
+  <div class="rbx-section-head">
+    <h2 class="rbx-section-title">{title}</h2>
+    {seeAllHref && (
+      <a href={seeAllHref} class="rbx-see-all">
+        {seeAllLabel} &rarr;
+      </a>
+    )}
+  </div>
+  <div
+    id={gridId}
+    class={layout === 'grid' ? 'rbx-game-grid' : 'rbx-shelf-track'}
+  >
+    <slot />
+  </div>
+</section>
+
+<style>
+  .rbx-shelf-track {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: var(--rbx-grid-gap, 12px);
+    overflow-x: auto;
+    padding: 2px 0 8px;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+  }
+
+  .rbx-shelf-track > :global(*) {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+  }
+</style>

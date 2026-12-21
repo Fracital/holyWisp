@@ -32,8 +32,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 
 #define TLS_TCP_TAG "tls-tcp"
 
@@ -82,8 +86,41 @@ struct hw_tls_tcp_conn {
 	int want_write;
 	int read_want_write;
 	int write_want_read;
+	int ktls_tx_counted;
 	char sni[256];
 };
+
+static _Atomic uint64_t g_ktls_tx_active = 0;
+static _Atomic int g_ktls_logged_state = 0; // 0 = unlogged, 1 = unavailable, 2 = active
+static _Atomic int g_ktls_available = -1;   // -1 = unprobed, 0 = unavailable, 1 = available
+
+int hw_tls_tcp_ktls_available(void) {
+	int cached = atomic_load_explicit(&g_ktls_available, memory_order_relaxed);
+	if (cached >= 0) return cached;
+	int avail = 0;
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS) && defined(TCP_ULP)
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd >= 0) {
+		int rc = setsockopt(fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls"));
+		// On Linux, tcp_set_ulp() looks up the "tls" ULP (returning ENOENT when tls.ko is
+		// unloaded) before tls_init() checks TCP_ESTABLISHED (returning ENOTCONN on an
+		// unconnected socket). Either 0 or ENOTCONN confirms kernel TLS is loaded.
+		if (rc == 0 || errno == ENOTCONN) avail = 1;
+		close(fd);
+	}
+#endif
+	int expected = -1;
+	if (atomic_compare_exchange_strong_explicit(&g_ktls_available, &expected, avail, memory_order_relaxed,
+	                                            memory_order_relaxed)) {
+		HW_INFO(TLS_TCP_TAG, "kTLS runtime probe: %s (%s)", avail ? "available" : "unavailable",
+		        avail ? "SSL_sendfile enabled when negotiated" : "userspace OpenSSL fallback");
+	}
+	return avail;
+}
+
+uint64_t hw_tls_tcp_ktls_tx_active(void) {
+	return atomic_load_explicit(&g_ktls_tx_active, memory_order_relaxed);
+}
 
 // ---- Helpers ---------------------------------------------------------------------------------
 
@@ -328,7 +365,11 @@ static int configure_server_ssl_ctx(hw_tls_tcp_ctx *ctx, SSL_CTX *sctx) {
 	if (!SSL_CTX_set_ciphersuites(sctx, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384")) {
 		return -1;
 	}
-	SSL_CTX_set_options(sctx, SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_RENEGOTIATION);
+	uint64_t opts = SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_RENEGOTIATION;
+#ifdef SSL_OP_ENABLE_KTLS
+	if (hw_tls_tcp_ktls_available()) opts |= SSL_OP_ENABLE_KTLS;
+#endif
+	SSL_CTX_set_options(sctx, opts);
 	SSL_CTX_set_mode(sctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 	SSL_CTX_set_read_ahead(sctx, 1);
 	SSL_CTX_set_session_cache_mode(sctx, SSL_SESS_CACHE_SERVER | SSL_SESS_CACHE_NO_INTERNAL);
@@ -959,6 +1000,23 @@ int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
 		if (!c->is_client) {
 			const char *peer_sni = SSL_get_servername(c->ssl, TLSEXT_NAMETYPE_host_name);
 			if (peer_sni && *peer_sni) snprintf(c->sni, sizeof(c->sni), "%s", peer_sni);
+			if (hw_tls_tcp_ktls_send(c)) {
+				c->ktls_tx_counted = 1;
+				uint64_t active = atomic_fetch_add_explicit(&g_ktls_tx_active, 1, memory_order_relaxed) + 1;
+				if (atomic_exchange_explicit(&g_ktls_logged_state, 2, memory_order_relaxed) != 2) {
+					HW_INFO(TLS_TCP_TAG, "kTLS TX offload active (SSL_sendfile enabled, cipher=%s, active=%llu)",
+					        SSL_get_cipher_name(c->ssl), (unsigned long long)active);
+				} else {
+					HW_DEBUG(TLS_TCP_TAG, "kTLS TX active on fd=%d (active=%llu)", c->fd, (unsigned long long)active);
+				}
+			} else {
+				int expected = 0;
+				if (atomic_compare_exchange_strong_explicit(&g_ktls_logged_state, &expected, 1, memory_order_relaxed,
+				                                            memory_order_relaxed)) {
+					HW_INFO(TLS_TCP_TAG, "kTLS TX offload unavailable (using userspace TLS, cipher=%s)",
+					        SSL_get_cipher_name(c->ssl));
+				}
+			}
 		}
 		return 1;
 	}
@@ -1041,6 +1099,84 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 	return -1;
 }
 
+int hw_tls_tcp_ktls_send(const hw_tls_tcp_conn *tc) {
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
+	if (!tc || !tc->ssl || !tc->handshake_done || !hw_tls_tcp_ktls_available()) return 0;
+	BIO *wbio = SSL_get_wbio(tc->ssl);
+	return (wbio && BIO_get_ktls_send(wbio) == 1) ? 1 : 0;
+#else
+	(void)tc;
+	return 0;
+#endif
+}
+
+ssize_t hw_tls_tcp_sendfile(hw_tls_tcp_conn *tc, int file_fd, off_t *off, size_t len) {
+#if defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
+	if (!tc || !tc->ssl || file_fd < 0 || !off || *off < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (len == 0) return 0;
+	if (!hw_tls_tcp_ktls_send(tc)) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
+
+	tc->write_want_read = 0;
+	tc->want_write = 0;
+
+	size_t chunk = len > 0x7ffff000u ? 0x7ffff000u : len;
+	ossl_ssize_t rc = SSL_sendfile(tc->ssl, file_fd, *off, chunk, 0);
+	if (rc > 0) {
+		*off += (off_t)rc;
+		return (ssize_t)rc;
+	}
+	if (rc == 0) return 0;
+
+	int err = SSL_get_error(tc->ssl, (int)rc);
+	if (err == SSL_ERROR_WANT_WRITE) {
+		tc->want_write = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err == SSL_ERROR_WANT_READ) {
+		tc->write_want_read = 1;
+		errno = EAGAIN;
+		return -1;
+	}
+	if (err == SSL_ERROR_SYSCALL) {
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			tc->want_write = 1;
+			errno = EAGAIN;
+			return -1;
+		}
+		if (errno == EINTR) return -1;
+		if (errno == EOPNOTSUPP || errno == ENOSYS) {
+			ERR_clear_error();
+			return -1;
+		}
+		if (errno == 0) errno = EIO;
+	} else {
+		if (!hw_tls_tcp_ktls_send(tc)) {
+			ERR_clear_error();
+			errno = EOPNOTSUPP;
+			return -1;
+		}
+		errno = EIO;
+	}
+	tc->fatal_err = 1;
+	ERR_clear_error();
+	return -1;
+#else
+	(void)tc;
+	(void)file_fd;
+	(void)off;
+	(void)len;
+	errno = EOPNOTSUPP;
+	return -1;
+#endif
+}
+
 int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c) {
 	return c ? (c->want_write || c->read_want_write) : 0;
 }
@@ -1096,6 +1232,10 @@ int hw_tls_tcp_shutdown(hw_tls_tcp_conn *c) {
 
 void hw_tls_tcp_free(hw_tls_tcp_conn *c) {
 	if (!c) return;
+	if (c->ktls_tx_counted) {
+		atomic_fetch_sub_explicit(&g_ktls_tx_active, 1, memory_order_relaxed);
+		c->ktls_tx_counted = 0;
+	}
 	if (c->ssl) {
 		if (c->handshake_done && !c->fatal_err && !(SSL_get_shutdown(c->ssl) & SSL_SENT_SHUTDOWN)) {
 			(void)SSL_shutdown(c->ssl);
@@ -1183,6 +1323,28 @@ ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len) {
 	(void)buf;
 	(void)len;
 	errno = ENOSYS;
+	return -1;
+}
+
+int hw_tls_tcp_ktls_available(void) {
+	return 0;
+}
+
+uint64_t hw_tls_tcp_ktls_tx_active(void) {
+	return 0;
+}
+
+int hw_tls_tcp_ktls_send(const hw_tls_tcp_conn *tc) {
+	(void)tc;
+	return 0;
+}
+
+ssize_t hw_tls_tcp_sendfile(hw_tls_tcp_conn *tc, int file_fd, off_t *off, size_t len) {
+	(void)tc;
+	(void)file_fd;
+	(void)off;
+	(void)len;
+	errno = EOPNOTSUPP;
 	return -1;
 }
 

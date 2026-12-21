@@ -1,0 +1,193 @@
+---
+interface Props {
+  id: string;
+  title: string;
+  description?: string;
+  warning?: boolean;
+  maxWidth?: string;
+  checkboxLabel?: string;
+  checkboxId?: string;
+}
+
+const {
+  id,
+  title,
+  description = '',
+  warning = false,
+  maxWidth = '480px',
+  checkboxLabel = '',
+  checkboxId = `${id}-checkbox`,
+} = Astro.props;
+---
+<div
+  id={id}
+  class="rbx-confirm-backdrop"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby={`${id}-title`}
+  hidden
+>
+  <div class={`rbx-confirm-dialog${warning ? ' is-warning' : ''}`} style={`max-width:${maxWidth}`}>
+    <button
+      id={`${id}-close`}
+      type="button"
+      class="rbx-confirm-close"
+      data-dialog-close={id}
+      aria-label="Close"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M18 6L6 18M6 6l12 12" />
+      </svg>
+    </button>
+
+    <div class="rbx-confirm-header">
+      <h2 id={`${id}-title`} class="rbx-confirm-title">{title}</h2>
+      {description && <p class="rbx-confirm-desc">{description}</p>}
+    </div>
+
+    <div class="rbx-confirm-body">
+      <slot />
+      {checkboxLabel && (
+        <label class="rbx-confirm-checkbox-row" for={checkboxId}>
+          <input id={checkboxId} type="checkbox" class="rbx-confirm-checkbox" />
+          <span>{checkboxLabel}</span>
+        </label>
+      )}
+    </div>
+
+    <div class="rbx-confirm-footer">
+      <slot name="footer" />
+    </div>
+  </div>
+</div>
+
+<style is:global>
+  .rbx-confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(18, 18, 21, 0.55);
+  }
+
+  .rbx-confirm-backdrop[hidden] {
+    display: none;
+  }
+
+  .rbx-confirm-dialog {
+    position: relative;
+    width: 100%;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    border-radius: 12px;
+    background: #ffffff;
+    color: rgb(32, 34, 39);
+    border: 1px solid #d9dadb;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+    font-family: "Builder Sans", "Helvetica Neue", Helvetica, Arial, "Lucida Grande", sans-serif;
+    padding: 20px 24px 20px;
+  }
+
+  html[data-theme='dark'] .rbx-confirm-dialog {
+    background: #232527;
+    color: #f7f7f8;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .rbx-confirm-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #606162;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .rbx-confirm-close:hover {
+    background: #f2f2f3;
+    color: rgb(32, 34, 39);
+  }
+
+  html[data-theme='dark'] .rbx-confirm-close:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .rbx-confirm-header {
+    padding-right: 36px;
+    margin-bottom: 12px;
+  }
+
+  .rbx-confirm-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .rbx-confirm-dialog.is-warning .rbx-confirm-title {
+    color: #c62828;
+  }
+
+  html[data-theme='dark'] .rbx-confirm-dialog.is-warning .rbx-confirm-title {
+    color: #f28b82;
+  }
+
+  .rbx-confirm-desc {
+    margin: 6px 0 0;
+    font-size: 14px;
+    line-height: 1.45;
+    color: #606162;
+  }
+
+  html[data-theme='dark'] .rbx-confirm-desc {
+    color: #bdbebe;
+  }
+
+  .rbx-confirm-body {
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .rbx-confirm-checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .rbx-confirm-checkbox {
+    width: 16px;
+    height: 16px;
+  }
+
+  .rbx-confirm-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid #e3e4e5;
+  }
+
+  html[data-theme='dark'] .rbx-confirm-footer {
+    border-top-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .rbx-confirm-footer:empty {
+    display: none;
+  }
+</style>

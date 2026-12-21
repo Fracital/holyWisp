@@ -459,6 +459,10 @@ typedef struct hw_server_stats {
 	// Relay pipes open now (Linux): each is two descriptors and pipe memory the kernel charges to
 	// the user, so a stream gives its pipe back when it stops being bulk or has been idle a sweep.
 	uint64_t relay_pipes;
+	// Kernel TLS (kTLS) TX offload: whether the runtime probe found kernel TLS ("tls" ULP +
+	// OpenSSL kTLS) available, and how many TLS connections currently have kTLS TX active.
+	int ktls_available;
+	uint64_t ktls_tx_active;
 	// Virtual LAN: rooms (empty ones still waiting out vlan-room-idle-s included), members, open
 	// vLAN streams, and datagrams dropped (a full queue, a broadcast past its rate).
 	uint64_t vlan_rooms;

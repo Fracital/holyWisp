@@ -1,0 +1,1080 @@
+/*
+ * tests/test_rcc_faststart.c - Benchmarks and concurrency/correctness tests for RCC lobby
+ * fast-start optimizations in src/apps/rcc_rooms.c:
+ *   - Refcounted parsed-place LRU cache (hw_rcc_place + extracted scripts + pre-baked join batch)
+ *   - Cache invalidation on (path, mtime, size) change and LRU eviction when full
+ *   - O(1) pre-warmed/recycled room slab + AOI pool with minimal mutex hold time
+ *   - Non-blocking coalesced async Postgres presence sync (never stalls HTTP 201 or WS join)
+ *   - Cold vs warm room create + player join latency (< 2 ms warm target)
+ *   - Thread-safe concurrent room creates (cold thundering-herd + warm churn)
+ */
+#include "holywisp/app.h"
+#include "holywisp/buf.h"
+#include "holywisp/sys.h"
+
+#include "apps/rcc_rooms.h"
+#include "test.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+static uint64_t mono_ns(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static double ns_to_ms(uint64_t ns) {
+	return (double)ns / 1000000.0;
+}
+
+static void sleep_ms(unsigned ms) {
+	struct timespec ts;
+	ts.tv_sec = (time_t)(ms / 1000u);
+	ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+	}
+}
+
+static int64_t fixed_wall_sec(void *ud) {
+	(void)ud;
+	return 1760000000LL;
+}
+
+// ---- Mock Postgres pool (fast session lookup + artificially slow presence sync) ---------------
+
+typedef struct mock_pg_state {
+	pthread_mutex_t mu;
+	unsigned presence_delay_ms;
+	size_t presence_calls;
+	int64_t last_place_id;
+	int last_players;
+	int last_rooms;
+} mock_pg_state;
+
+static int mock_pg_exec_params(void *impl, const char *sql, int nparams, const char *const *params,
+                               hw_app_pg_result *out) {
+	mock_pg_state *pg = impl;
+	memset(out, 0, sizeof(*out));
+	if (!sql) return -1;
+
+	if (strstr(sql, "FROM roblox_sessions") != NULL) {
+		// Return one 9-column active session row matching hw_roblox_accounts_lookup_session().
+		static const char *const k_vals[9] = {"sid-faststart-1", "4242",       "fastplayer", "FastPlayer",      "",
+		                                      "1759990000",      "1890000000", "f",          "e3b0c44298fc1c14"};
+		out->rows = calloc(1, sizeof(*out->rows));
+		out->rows[0].cols = calloc(9, sizeof(char *));
+		out->rows[0].col_count = 9;
+		out->row_count = 1;
+		out->col_count = 9;
+		for (size_t i = 0; i < 9; i++) {
+			out->rows[0].cols[i] = strdup(k_vals[i]);
+		}
+		return 0;
+	}
+
+	if (strstr(sql, "UPDATE roblox_catalog_entries") != NULL) {
+		unsigned delay = 0;
+		pthread_mutex_lock(&pg->mu);
+		delay = pg->presence_delay_ms;
+		pthread_mutex_unlock(&pg->mu);
+		if (delay > 0) sleep_ms(delay);
+		pthread_mutex_lock(&pg->mu);
+		pg->presence_calls++;
+		if (nparams >= 3 && params[0] && params[1] && params[2]) {
+			pg->last_players = (int)strtol(params[0], NULL, 10);
+			pg->last_rooms = (int)strtol(params[1], NULL, 10);
+			pg->last_place_id = strtoll(params[2], NULL, 10);
+		}
+		pthread_mutex_unlock(&pg->mu);
+		return 0;
+	}
+	return 0;
+}
+
+static const hw_app_pg_ops K_MOCK_PG_OPS = {
+    .exec_params = mock_pg_exec_params,
+};
+
+// ---- Mock WebSocket connection ----------------------------------------------------------------
+
+typedef struct mock_ws_ctx {
+	size_t send_count;
+	size_t bytes_sent;
+	int closed;
+	uint16_t close_code;
+} mock_ws_ctx;
+
+static int mock_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode, const uint8_t *data, size_t len) {
+	(void)opcode;
+	(void)data;
+	mock_ws_ctx *ctx = conn->transport_ud;
+	ctx->send_count++;
+	ctx->bytes_sent += len;
+	return 0;
+}
+
+static void mock_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *reason) {
+	(void)reason;
+	mock_ws_ctx *ctx = conn->transport_ud;
+	ctx->closed = 1;
+	ctx->close_code = code;
+}
+
+// ---- Test fixture generators (schema.json, template.replay, realistic .rbxlx places) ----------
+
+static void write_file_bytes(const char *path, const void *data, size_t len) {
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL, "fopen %s failed", path);
+	size_t wn = fwrite(data, 1, len, f);
+	CHECK_EQ(wn, len);
+	int frc = fclose(f);
+	CHECK_EQ(frc, 0);
+}
+
+static void write_test_schema(const char *path) {
+	static const char k_schema[] = "{\n"
+	                               "  \"classes\": [\n"
+	                               "    {\"name\": \"Workspace\", \"props\": [\n"
+	                               "      {\"name\": \"Name\", \"type\": 2, \"id\": 1},\n"
+	                               "      {\"name\": \"Gravity\", \"type\": 11, \"id\": 2}\n"
+	                               "    ]},\n"
+	                               "    {\"name\": \"Lighting\", \"props\": [\n"
+	                               "      {\"name\": \"Name\", \"type\": 2, \"id\": 3}\n"
+	                               "    ]},\n"
+	                               "    {\"name\": \"Part\", \"props\": [\n"
+	                               "      {\"name\": \"Name\", \"type\": 2, \"id\": 10},\n"
+	                               "      {\"name\": \"size\", \"type\": 22, \"id\": 11},\n"
+	                               "      {\"name\": \"CFrame\", \"type\": 27, \"id\": 12},\n"
+	                               "      {\"name\": \"Color3uint8\", \"type\": 20, \"id\": 13},\n"
+	                               "      {\"name\": \"Anchored\", \"type\": 9, \"id\": 14}\n"
+	                               "    ]},\n"
+	                               "    {\"name\": \"Script\", \"props\": [\n"
+	                               "      {\"name\": \"Name\", \"type\": 2, \"id\": 20},\n"
+	                               "      {\"name\": \"Disabled\", \"type\": 9, \"id\": 21}\n"
+	                               "    ]}\n"
+	                               "  ]\n"
+	                               "}\n";
+	write_file_bytes(path, k_schema, sizeof(k_schema) - 1u);
+}
+
+static void append_replay_rec(hw_buf *out, uint8_t kind, const uint8_t hdr[7], const uint8_t *body, size_t body_len) {
+	uint8_t rec[12];
+	rec[0] = kind;
+	memcpy(rec + 1, hdr, 7);
+	uint32_t total = (uint32_t)(body_len + 4u);
+	rec[8] = (uint8_t)(total >> 24);
+	rec[9] = (uint8_t)(total >> 16);
+	rec[10] = (uint8_t)(total >> 8);
+	rec[11] = (uint8_t)total;
+	int rc = hw_buf_append(out, rec, sizeof(rec));
+	CHECK_EQ(rc, 0);
+	uint8_t mhdr[4] = {(uint8_t)(body_len >> 24), (uint8_t)(body_len >> 16), (uint8_t)(body_len >> 8),
+	                   (uint8_t)body_len};
+	rc = hw_buf_append(out, mhdr, sizeof(mhdr));
+	CHECK_EQ(rc, 0);
+	if (body_len > 0) {
+		rc = hw_buf_append(out, body, body_len);
+		CHECK_EQ(rc, 0);
+	}
+}
+
+static void write_test_replay(const char *path) {
+	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
+	hw_buf rep = {0};
+
+	// Event 0: 0x81 service table with Workspace (class_id=0, id=100) and Lighting (class_id=1, id=101).
+	uint8_t svc_msg[13 + 1 + 2 * (1 + 8)];
+	memset(svc_msg, 0, sizeof(svc_msg));
+	svc_msg[0] = 0x81;
+	svc_msg[13] = 2; // count = 2
+	// Entry 0: peer=0, id=100, class_id=0
+	svc_msg[14] = 0;
+	svc_msg[15] = 100;
+	svc_msg[19] = 0;
+	// Entry 1: peer=0, id=101, class_id=1
+	svc_msg[23] = 0;
+	svc_msg[24] = 101;
+	svc_msg[28] = 1;
+	append_replay_rec(&rep, 1, k_bulk_hdr, svc_msg, sizeof(svc_msg));
+
+	// Event 1: 0xba 0x16 marker join batch where world injection occurs.
+	static const uint8_t k_batch_marker[4] = {0xba, 0x16, 0x04, 0x00};
+	append_replay_rec(&rep, 1, k_bulk_hdr, k_batch_marker, sizeof(k_batch_marker));
+
+	write_file_bytes(path, hw_buf_head(&rep), hw_buf_avail(&rep));
+	hw_buf_free(&rep);
+}
+
+static void write_test_place_xml(const char *path, size_t num_parts, size_t num_scripts) {
+	hw_buf b = {0};
+	static const char k_head[] = "<roblox version=\"4\">\n"
+	                             "  <Item class=\"Workspace\" referent=\"RBX_WS\">\n"
+	                             "    <Properties>\n"
+	                             "      <string name=\"Name\">Workspace</string>\n"
+	                             "      <float name=\"Gravity\">196.2</float>\n"
+	                             "    </Properties>\n";
+	int rc = hw_buf_append(&b, k_head, sizeof(k_head) - 1u);
+	CHECK_EQ(rc, 0);
+
+	char chunk[512];
+	for (size_t i = 0; i < num_parts; i++) {
+		int n = snprintf(chunk, sizeof(chunk),
+		                 "    <Item class=\"Part\" referent=\"RBX_P%zu\">\n"
+		                 "      <Properties>\n"
+		                 "        <string name=\"Name\">Part_%zu</string>\n"
+		                 "        <Vector3 name=\"Size\"><X>4</X><Y>1</Y><Z>4</Z></Vector3>\n"
+		                 "        <CoordinateFrame name=\"CFrame\"><X>%zu</X><Y>2</Y><Z>%zu</Z>"
+		                 "<R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12>"
+		                 "<R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>\n"
+		                 "        <Color3uint8 name=\"Color3uint8\">4288914085</Color3uint8>\n"
+		                 "        <bool name=\"Anchored\">true</bool>\n"
+		                 "      </Properties>\n"
+		                 "    </Item>\n",
+		                 i, i, (i % 64u) * 4u, (i / 64u) * 4u);
+		CHECK(n > 0 && (size_t)n < sizeof(chunk), "snprintf part failed");
+		rc = hw_buf_append(&b, chunk, (size_t)n);
+		CHECK_EQ(rc, 0);
+	}
+	for (size_t i = 0; i < num_scripts; i++) {
+		const char *cls = (i % 3 == 0) ? "Script" : ((i % 3 == 1) ? "LocalScript" : "ModuleScript");
+		int n = snprintf(chunk, sizeof(chunk),
+		                 "    <Item class=\"%s\" referent=\"RBX_S%zu\">\n"
+		                 "      <Properties>\n"
+		                 "        <string name=\"Name\">Script_%zu</string>\n"
+		                 "        <ProtectedString name=\"Source\">print(\"faststart %zu\")</ProtectedString>\n"
+		                 "        <bool name=\"Disabled\">false</bool>\n"
+		                 "      </Properties>\n"
+		                 "    </Item>\n",
+		                 cls, i, i, i);
+		CHECK(n > 0 && (size_t)n < sizeof(chunk), "snprintf script failed");
+		rc = hw_buf_append(&b, chunk, (size_t)n);
+		CHECK_EQ(rc, 0);
+	}
+	static const char k_tail[] = "  </Item>\n</roblox>\n";
+	rc = hw_buf_append(&b, k_tail, sizeof(k_tail) - 1u);
+	CHECK_EQ(rc, 0);
+
+	write_file_bytes(path, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+}
+
+// ---- HTTP response helpers --------------------------------------------------------------------
+
+static const char *resp_find_hdr(const hw_app_http_resp *resp, const char *prefix) {
+	size_t plen = strlen(prefix);
+	for (size_t i = 0; i < resp->extra_header_count; i++) {
+		if (strncasecmp(resp->extra_headers[i], prefix, plen) == 0) {
+			return resp->extra_headers[i] + plen;
+		}
+	}
+	return NULL;
+}
+
+static int extract_json_str(const char *json, size_t len, const char *key, char *out, size_t cap) {
+	char needle[64];
+	snprintf(needle, sizeof(needle), "\"%s\":\"", key);
+	const char *p = strstr(json, needle);
+	if (!p || (size_t)(p - json) >= len) return -1;
+	p += strlen(needle);
+	const char *end = strchr(p, '"');
+	if (!end) return -1;
+	size_t n = (size_t)(end - p);
+	if (n + 1 > cap) return -1;
+	memcpy(out, p, n);
+	out[n] = '\0';
+	return 0;
+}
+
+static int cmp_double(const void *a, const void *b) {
+	double da = *(const double *)a;
+	double db = *(const double *)b;
+	return (da > db) - (da < db);
+}
+
+static int http_create_room(const hw_app_module *mod, void *st, const char *place, char *room_id_out, size_t id_cap,
+                            int *place_hit_out, int *slab_warm_out) {
+	char body[256];
+	snprintf(body, sizeof(body), "{\"place\":\"%s\",\"title\":\"Bench\",\"maxPlayers\":128}", place);
+	hw_app_http_req req = {
+	    .method = "POST",
+	    .path = "/rcc/rooms",
+	    .host = "localhost",
+	    .client_ip = "127.0.0.1",
+	    .body = (const uint8_t *)body,
+	    .body_len = strlen(body),
+	};
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	int handled = mod->on_http(st, &req, &resp);
+	CHECK_EQ(handled, 1);
+	int status = resp.status;
+	if (status == 201 && room_id_out && id_cap > 0) {
+		int jrc = extract_json_str((const char *)resp.body, resp.body_len, "id", room_id_out, id_cap);
+		CHECK_EQ(jrc, 0);
+	}
+	if (place_hit_out) {
+		const char *h = resp_find_hdr(&resp, "X-RCC-Place-Cache: ");
+		*place_hit_out = (h && strcmp(h, "hit") == 0) ? 1 : 0;
+	}
+	if (slab_warm_out) {
+		const char *h = resp_find_hdr(&resp, "X-RCC-Slab-Pool: ");
+		*slab_warm_out = (h && strcmp(h, "warm") == 0) ? 1 : 0;
+	}
+	hw_app_http_resp_free(&resp);
+	return status;
+}
+
+static int http_join_room(const hw_app_module *mod, void *st, const char *room_id, char *ticket_out,
+                          size_t ticket_cap) {
+	char path[128];
+	snprintf(path, sizeof(path), "/rcc/rooms/%s/join", room_id);
+	hw_app_header hdrs[1] = {{"Cookie", "hw_roblox_sid=test-session-token"}};
+	hw_app_http_req req = {
+	    .method = "POST",
+	    .path = path,
+	    .host = "localhost",
+	    .client_ip = "127.0.0.1",
+	    .headers = hdrs,
+	    .header_count = 1,
+	};
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	int handled = mod->on_http(st, &req, &resp);
+	CHECK_EQ(handled, 1);
+	int status = resp.status;
+	if (status == 200 && ticket_out && ticket_cap > 0) {
+		int jrc = extract_json_str((const char *)resp.body, resp.body_len, "ticket", ticket_out, ticket_cap);
+		CHECK_EQ(jrc, 0);
+	}
+	hw_app_http_resp_free(&resp);
+	return status;
+}
+
+static int http_delete_room(const hw_app_module *mod, void *st, const char *room_id) {
+	char path[128];
+	snprintf(path, sizeof(path), "/rcc/rooms/%s", room_id);
+	hw_app_http_req req = {
+	    .method = "DELETE",
+	    .path = path,
+	    .host = "localhost",
+	    .client_ip = "127.0.0.1",
+	};
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	int handled = mod->on_http(st, &req, &resp);
+	CHECK_EQ(handled, 1);
+	int status = resp.status;
+	hw_app_http_resp_free(&resp);
+	return status;
+}
+
+static void ws_join_replay_and_close(const hw_app_module *mod, void *st, const char *room_id, const char *ticket,
+                                     double *ws_open_ms_out, double *replay_ms_out, size_t *bytes_out) {
+	char path[128];
+	char query[256];
+	snprintf(path, sizeof(path), "/rcc/rooms/%s/ws", room_id);
+	snprintf(query, sizeof(query), "ticket=%s", ticket);
+
+	mock_ws_ctx wctx;
+	memset(&wctx, 0, sizeof(wctx));
+	hw_app_ws_conn conn = {
+	    .conn_id = 1,
+	    .path = path,
+	    .query = query,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &wctx,
+	};
+
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	uint64_t t0 = mono_ns();
+	int wrc = mod->on_ws(st, &conn, &f_open);
+	uint64_t t1 = mono_ns();
+	CHECK_EQ(wrc, 1);
+	CHECK_EQ(wctx.closed, 0);
+	if (ws_open_ms_out) *ws_open_ms_out = ns_to_ms(t1 - t0);
+
+	static const char k_hello[] = "{\"url\":\"ws://localhost/rcc\"}";
+	hw_app_ws_frame f_txt = {.opcode = HW_APP_WS_TEXT, .data = (const uint8_t *)k_hello, .len = sizeof(k_hello) - 1u};
+	wrc = mod->on_ws(st, &conn, &f_txt);
+	CHECK_EQ(wrc, 1);
+	CHECK(wctx.send_count >= 1, "expected ready text frame");
+
+	// Send client bulk channel header frame to trigger template replay + cached world injection.
+	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
+	hw_buf frame = {0};
+	int frc = hw_rcc_frame_encode(&frame, HW_RCC_T_DATA, 0, k_bulk_hdr, sizeof(k_bulk_hdr));
+	CHECK_EQ(frc, 0);
+	hw_app_ws_frame f_bin = {.opcode = HW_APP_WS_BINARY, .data = hw_buf_head(&frame), .len = hw_buf_avail(&frame)};
+	uint64_t t2 = mono_ns();
+	wrc = mod->on_ws(st, &conn, &f_bin);
+	uint64_t t3 = mono_ns();
+	CHECK_EQ(wrc, 1);
+	hw_buf_free(&frame);
+	CHECK(wctx.bytes_sent > 64, "expected world replay payload bytes, got %zu", wctx.bytes_sent);
+	if (replay_ms_out) *replay_ms_out = ns_to_ms(t3 - t2);
+	if (bytes_out) *bytes_out = wctx.bytes_sent;
+
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	wrc = mod->on_ws(st, &conn, &f_close);
+	CHECK_EQ(wrc, 1);
+}
+
+// ---- Test 1: Cold vs Warm latency + non-blocking async Postgres presence sync -----------------
+
+static void test_cold_vs_warm_and_async_presence(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	pg_impl.presence_delay_ms = 50u; // 50 ms slow DB I/O on every presence sync
+
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+	char arg[1024];
+	snprintf(arg, sizeof(arg), "places_dir=%s/places,data_dir=%s/data,max_rooms=64,max_players=128,prewarm_rooms=4",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "rcc_rooms init failed: %s", err);
+
+	// 1) Cold room create + join + WS open + world replay.
+	char room_id[64] = "";
+	char ticket[256] = "";
+	int place_hit = -1;
+	int slab_warm = -1;
+
+	uint64_t t0 = mono_ns();
+	int st_create = http_create_room(mod, st, "100001", room_id, sizeof(room_id), &place_hit, &slab_warm);
+	uint64_t t1 = mono_ns();
+	CHECK_EQ(st_create, 201);
+	double cold_create_ms = ns_to_ms(t1 - t0);
+	CHECK_EQ(place_hit, 0);
+	CHECK_EQ(slab_warm, 1);
+
+	uint64_t t2 = mono_ns();
+	int st_join = http_join_room(mod, st, room_id, ticket, sizeof(ticket));
+	uint64_t t3 = mono_ns();
+	CHECK_EQ(st_join, 200);
+	double cold_join_http_ms = ns_to_ms(t3 - t2);
+
+	double cold_ws_open_ms = 0.0;
+	double cold_replay_ms = 0.0;
+	size_t cold_bytes = 0;
+	ws_join_replay_and_close(mod, st, room_id, ticket, &cold_ws_open_ms, &cold_replay_ms, &cold_bytes);
+
+	// Must NOT have blocked on the 50 ms Postgres presence sync!
+	CHECK(cold_ws_open_ms < 2.0, "cold WS open blocked on presence sync: %.3f ms", cold_ws_open_ms);
+
+	// 2) Warm iterations (24 cycles of create -> join -> WS open -> replay -> close/recycle).
+	enum {
+		WARM_ITERS = 24
+	};
+	double warm_create[WARM_ITERS];
+	double warm_join_http[WARM_ITERS];
+	double warm_ws_open[WARM_ITERS];
+	double warm_replay[WARM_ITERS];
+	double sum_create = 0.0;
+	double sum_join_http = 0.0;
+	double sum_ws_open = 0.0;
+	double sum_replay = 0.0;
+
+	for (int i = 0; i < WARM_ITERS; i++) {
+		uint64_t c0 = mono_ns();
+		int cstatus = http_create_room(mod, st, "100001", room_id, sizeof(room_id), &place_hit, &slab_warm);
+		uint64_t c1 = mono_ns();
+		CHECK_EQ(cstatus, 201);
+		CHECK_EQ(place_hit, 1);
+		CHECK_EQ(slab_warm, 1);
+		warm_create[i] = ns_to_ms(c1 - c0);
+		sum_create += warm_create[i];
+
+		uint64_t j0 = mono_ns();
+		int jstatus = http_join_room(mod, st, room_id, ticket, sizeof(ticket));
+		uint64_t j1 = mono_ns();
+		CHECK_EQ(jstatus, 200);
+		warm_join_http[i] = ns_to_ms(j1 - j0);
+		sum_join_http += warm_join_http[i];
+
+		size_t wbytes = 0;
+		ws_join_replay_and_close(mod, st, room_id, ticket, &warm_ws_open[i], &warm_replay[i], &wbytes);
+		CHECK_EQ(wbytes, cold_bytes);
+		sum_ws_open += warm_ws_open[i];
+		sum_replay += warm_replay[i];
+	}
+
+	qsort(warm_create, WARM_ITERS, sizeof(double), cmp_double);
+	qsort(warm_join_http, WARM_ITERS, sizeof(double), cmp_double);
+	qsort(warm_ws_open, WARM_ITERS, sizeof(double), cmp_double);
+	qsort(warm_replay, WARM_ITERS, sizeof(double), cmp_double);
+
+	double avg_create = sum_create / (double)WARM_ITERS;
+	double p95_create = warm_create[(WARM_ITERS * 95) / 100];
+	double avg_join_http = sum_join_http / (double)WARM_ITERS;
+	double p95_join_http = warm_join_http[(WARM_ITERS * 95) / 100];
+	double avg_ws_open = sum_ws_open / (double)WARM_ITERS;
+	double p95_ws_open = warm_ws_open[(WARM_ITERS * 95) / 100];
+	double avg_replay = sum_replay / (double)WARM_ITERS;
+	double p95_replay = warm_replay[(WARM_ITERS * 95) / 100];
+
+	printf("\n=== RCC Lobby Fast-Start Benchmark (1,500 parts + 20 scripts, 50 ms mock PG) ===\n");
+	printf("  %-26s | %10s | %10s | %10s\n", "Phase", "Cold (ms)", "Warm avg", "Warm p95");
+	printf("  %-26s-+-%10s-+-%10s-+-%10s\n", "--------------------------", "----------", "----------", "----------");
+	printf("  %-26s | %10.3f | %10.3f | %10.3f\n", "POST /rcc/rooms (create)", cold_create_ms, avg_create, p95_create);
+	printf("  %-26s | %10.3f | %10.3f | %10.3f\n", "POST /rcc/rooms/:id/join", cold_join_http_ms, avg_join_http,
+	       p95_join_http);
+	printf("  %-26s | %10.3f | %10.3f | %10.3f\n", "WS_OPEN (player attach)", cold_ws_open_ms, avg_ws_open,
+	       p95_ws_open);
+	printf("  %-26s | %10.3f | %10.3f | %10.3f\n", "World replay (cached zstd)", cold_replay_ms, avg_replay,
+	       p95_replay);
+	printf("  %-26s | %10.3f | %10.3f | %10.3f\n", "Total create + join + WS",
+	       cold_create_ms + cold_join_http_ms + cold_ws_open_ms, avg_create + avg_join_http + avg_ws_open,
+	       p95_create + p95_join_http + p95_ws_open);
+	fflush(stdout);
+
+	CHECK(avg_create < 2.0, "warm create avg %.3f ms >= 2.0 ms target", avg_create);
+	CHECK(p95_create < 2.0, "warm create p95 %.3f ms >= 2.0 ms target", p95_create);
+	CHECK(avg_ws_open < 2.0, "warm WS_OPEN avg %.3f ms >= 2.0 ms target", avg_ws_open);
+	CHECK(p95_ws_open < 2.0, "warm WS_OPEN p95 %.3f ms >= 2.0 ms target", p95_ws_open);
+	CHECK(avg_create + avg_join_http + avg_ws_open < 2.0, "warm total create+join+WS %.3f ms >= 2.0 ms",
+	      avg_create + avg_join_http + avg_ws_open);
+
+	// Wait briefly for background presence worker to flush at least one coalesced update.
+	size_t sync_calls = 0;
+	for (int w = 0; w < 40; w++) {
+		pthread_mutex_lock(&pg_impl.mu);
+		sync_calls = pg_impl.presence_calls;
+		pthread_mutex_unlock(&pg_impl.mu);
+		if (sync_calls > 0) break;
+		sleep_ms(10);
+	}
+	CHECK(sync_calls >= 1, "expected background presence worker to flush >= 1 update");
+	// 25 creates + 25 joins + 25 closes = 75 events must have coalesced into far fewer DB calls!
+	CHECK(sync_calls < 20, "expected coalesced presence syncs (< 20), got %zu", sync_calls);
+	printf("ok cold_vs_warm_and_async_presence (75 presence events coalesced to %zu async PG calls)\n", sync_calls);
+	fflush(stdout);
+
+	mod->destroy(st);
+	pthread_mutex_destroy(&pg_impl.mu);
+}
+
+// ---- Test 2: LRU eviction & (path, mtime, size) invalidation ----------------------------------
+
+static void test_lru_eviction_and_invalidation(const char *base_dir) {
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=2,prewarm_rooms=2",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "init failed: %s", err);
+
+	char rid[64] = "";
+	int hit = -1;
+	int warm = -1;
+
+	// Load 100002 -> miss, delete -> retained in LRU with refcount 0 -> re-create -> hit.
+	int st_rc = http_create_room(mod, st, "100002", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 0);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+	st_rc = http_create_room(mod, st, "100002", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 1);
+	CHECK_EQ(warm, 1);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	// Load 100003 -> miss; cache now [100003 (MRU), 100002 (LRU)].
+	st_rc = http_create_room(mod, st, "100003", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 0);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	// Load 100004 -> miss; evicts LRU tail 100002; cache now [100004 (MRU), 100003 (LRU)].
+	st_rc = http_create_room(mod, st, "100004", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 0);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	// 100003 must still be cached (hit), promoting it to MRU.
+	st_rc = http_create_room(mod, st, "100003", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 1);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	// 100002 was evicted -> must be a miss now.
+	st_rc = http_create_room(mod, st, "100002", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 0);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	// Modify 100002.rbxlx on disk (change size) -> must invalidate cache and re-parse (miss -> hit).
+	char p2[512];
+	snprintf(p2, sizeof(p2), "%s/places/100002.rbxlx", base_dir);
+	write_test_place_xml(p2, 25, 3);
+	st_rc = http_create_room(mod, st, "100002", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 0);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+	st_rc = http_create_room(mod, st, "100002", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(st_rc, 201);
+	CHECK_EQ(hit, 1);
+	st_rc = http_delete_room(mod, st, rid);
+	CHECK_EQ(st_rc, 200);
+
+	mod->destroy(st);
+	printf("ok lru_eviction_and_invalidation\n");
+	fflush(stdout);
+}
+
+// ---- Test 3: Thread-safe concurrent room creates (cold herd + warm churn) ---------------------
+
+typedef struct conc_worker_arg {
+	const hw_app_module *mod;
+	void *st;
+	pthread_barrier_t *barrier;
+	int tid;
+	double max_warm_ms;
+} conc_worker_arg;
+
+static void *conc_worker_fn(void *arg) {
+	conc_worker_arg *w = arg;
+	char rid[64] = "";
+	int hit = 0;
+	int warm = 0;
+
+	// Phase 1: Cold thundering herd on 100001 across all threads simultaneously.
+	pthread_barrier_wait(w->barrier);
+	int rc = http_create_room(w->mod, w->st, "100001", rid, sizeof(rid), &hit, &warm);
+	CHECK_EQ(rc, 201);
+	rc = http_delete_room(w->mod, w->st, rid);
+	CHECK_EQ(rc, 200);
+
+	// Phase 2: Warm concurrent churn (16 creates + deletes per thread = 128 total).
+	pthread_barrier_wait(w->barrier);
+	w->max_warm_ms = 0.0;
+	for (int i = 0; i < 16; i++) {
+		uint64_t t0 = mono_ns();
+		rc = http_create_room(w->mod, w->st, "100001", rid, sizeof(rid), &hit, &warm);
+		uint64_t t1 = mono_ns();
+		CHECK_EQ(rc, 201);
+		CHECK_EQ(hit, 1);
+		double ms = ns_to_ms(t1 - t0);
+		if (ms > w->max_warm_ms) w->max_warm_ms = ms;
+		rc = http_delete_room(w->mod, w->st, rid);
+		CHECK_EQ(rc, 200);
+	}
+	return NULL;
+}
+
+static void test_concurrent_creates(const char *base_dir) {
+	char arg[1024];
+	snprintf(arg, sizeof(arg), "places_dir=%s/places,data_dir=%s/data,max_rooms=64,max_players=64,prewarm_rooms=8",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "init failed: %s", err);
+
+	enum {
+		NTHREADS = 8
+	};
+	pthread_t threads[NTHREADS];
+	conc_worker_arg args[NTHREADS];
+	pthread_barrier_t barrier;
+	int brc = pthread_barrier_init(&barrier, NULL, NTHREADS);
+	CHECK_EQ(brc, 0);
+
+	for (int i = 0; i < NTHREADS; i++) {
+		args[i].mod = mod;
+		args[i].st = st;
+		args[i].barrier = &barrier;
+		args[i].tid = i;
+		args[i].max_warm_ms = 0.0;
+		int prc = pthread_create(&threads[i], NULL, conc_worker_fn, &args[i]);
+		CHECK_EQ(prc, 0);
+	}
+	double worst_ms = 0.0;
+	for (int i = 0; i < NTHREADS; i++) {
+		int jrc = pthread_join(threads[i], NULL);
+		CHECK_EQ(jrc, 0);
+		if (args[i].max_warm_ms > worst_ms) worst_ms = args[i].max_warm_ms;
+	}
+	pthread_barrier_destroy(&barrier);
+	mod->destroy(st);
+
+	CHECK(worst_ms < 5.0, "concurrent warm create worst %.3f ms too high", worst_ms);
+	printf("ok concurrent_creates (8 threads x 16 warm creates, worst=%.3f ms)\n", worst_ms);
+	fflush(stdout);
+}
+
+// ---- Test 4: Checkpoint -> destroy -> re-init -> resume=1 -------------------------------------
+
+static void test_checkpoint_restore_and_resume(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st1 = mod->init(&host, err, sizeof(err));
+	CHECK(st1 != NULL, "checkpoint test init1 failed: %s", err);
+
+	char room_id[64] = "";
+	int hit = 0;
+	int warm = 0;
+	int rc = http_create_room(mod, st1, "100002", room_id, sizeof(room_id), &hit, &warm);
+	CHECK_EQ(rc, 201);
+
+	char ticket[256] = "";
+	rc = http_join_room(mod, st1, room_id, ticket, sizeof(ticket));
+	CHECK_EQ(rc, 200);
+
+	// Connect once (consumes jti), then checkpoint via loopback HTTP while active.
+	mock_ws_ctx cap;
+	memset(&cap, 0, sizeof(cap));
+	char wpath[128];
+	char wquery[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(wquery, sizeof(wquery), "ticket=%s", ticket);
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 101,
+	    .path = wpath,
+	    .query = wquery,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &cap,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	CHECK_EQ(mod->on_ws(st1, &ws1, &f_open), 1);
+	CHECK_EQ(cap.closed, 0);
+
+	// Non-loopback checkpoint must be rejected 403.
+	hw_app_http_req creq_ext = {.method = "POST", .path = "/rcc/internal/checkpoint", .client_ip = "203.0.113.10"};
+	hw_app_http_resp cresp_ext;
+	hw_app_http_resp_init(&cresp_ext);
+	CHECK_EQ(mod->on_http(st1, &creq_ext, &cresp_ext), 1);
+	CHECK_EQ(cresp_ext.status, 403);
+	hw_app_http_resp_free(&cresp_ext);
+
+	// Loopback checkpoint must succeed 200.
+	hw_app_http_req creq = {.method = "POST", .path = "/rcc/internal/checkpoint", .client_ip = "127.0.0.1"};
+	hw_app_http_resp cresp;
+	hw_app_http_resp_init(&cresp);
+	CHECK_EQ(mod->on_http(st1, &creq, &cresp), 1);
+	CHECK_EQ(cresp.status, 200);
+	hw_app_http_resp_free(&cresp);
+
+	// Graceful destroy saves checkpoint and sends WS close 1012.
+	mod->destroy(st1);
+	CHECK_EQ(cap.close_code, 1012);
+
+	// Re-init restores exact room ID + ticket_key.
+	void *st2 = mod->init(&host, err, sizeof(err));
+	CHECK(st2 != NULL, "checkpoint test init2 failed: %s", err);
+
+	// Reconnect with same ticket + resume=1 must succeed on the SAME room ID!
+	mock_ws_ctx cap2;
+	memset(&cap2, 0, sizeof(cap2));
+	char rquery[340];
+	snprintf(rquery, sizeof(rquery), "ticket=%s&resume=1", ticket);
+	hw_app_ws_conn ws2 = {
+	    .conn_id = 102,
+	    .path = wpath,
+	    .query = rquery,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &cap2,
+	};
+	CHECK_EQ(mod->on_ws(st2, &ws2, &f_open), 1);
+	CHECK_EQ(cap2.closed, 0);
+
+	// Clean close & destroy.
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	(void)mod->on_ws(st2, &ws2, &f_close);
+	mod->destroy(st2);
+	printf("ok checkpoint_restore_and_resume (room=%s, close_code=1012, resume=1)\n", room_id);
+	fflush(stdout);
+}
+
+// ---- Test 5: Multi-peer join + disconnect cleanup in same room --------------------------------
+
+static void test_two_peer_join_and_disconnect(const char *base_dir) {
+	mock_pg_state pg_impl;
+	memset(&pg_impl, 0, sizeof(pg_impl));
+	pthread_mutex_init(&pg_impl.mu, NULL);
+	hw_app_pg_pool pg = {.impl = &pg_impl, .ops = &K_MOCK_PG_OPS};
+
+	char arg[1024];
+	snprintf(arg, sizeof(arg),
+	         "places_dir=%s/places,data_dir=%s/data,max_rooms=16,max_players=64,place_cache_max=4,prewarm_rooms=1",
+	         base_dir, base_dir);
+	hw_app_host_ctx host = {
+	    .abi_version = HW_APP_ABI_VERSION,
+	    .pg = &pg,
+	    .wall_sec = fixed_wall_sec,
+	    .arg = arg,
+	};
+	const hw_app_module *mod = hw_app_rcc_rooms_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "two_peer init failed: %s", err);
+
+	char room_id[64] = "";
+	int hit = 0;
+	int warm = 0;
+	CHECK_EQ(http_create_room(mod, st, "100002", room_id, sizeof(room_id), &hit, &warm), 201);
+
+	char t1[256] = "";
+	char t2[256] = "";
+	CHECK_EQ(http_join_room(mod, st, room_id, t1, sizeof(t1)), 200);
+	CHECK_EQ(http_join_room(mod, st, room_id, t2, sizeof(t2)), 200);
+
+	char wpath[128];
+	char q1[320];
+	char q2[320];
+	snprintf(wpath, sizeof(wpath), "/rcc/rooms/%s/ws", room_id);
+	snprintf(q1, sizeof(q1), "ticket=%s", t1);
+	snprintf(q2, sizeof(q2), "ticket=%s", t2);
+
+	mock_ws_ctx c1;
+	mock_ws_ctx c2;
+	memset(&c1, 0, sizeof(c1));
+	memset(&c2, 0, sizeof(c2));
+	hw_app_ws_conn ws1 = {
+	    .conn_id = 201,
+	    .path = wpath,
+	    .query = q1,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c1,
+	};
+	hw_app_ws_conn ws2 = {
+	    .conn_id = 202,
+	    .path = wpath,
+	    .query = q2,
+	    .client_ip = "127.0.0.1",
+	    .send = mock_ws_send,
+	    .close = mock_ws_close,
+	    .transport_ud = &c2,
+	};
+	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN};
+	hw_app_ws_frame f_close = {.opcode = HW_APP_WS_CLOSE};
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_open), 1);
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_open), 1);
+	CHECK_EQ(c1.closed, 0);
+	CHECK_EQ(c2.closed, 0);
+
+	// Close peer 2, then peer 1; room must stay intact for peer 1 and clean up cleanly.
+	CHECK_EQ(mod->on_ws(st, &ws2, &f_close), 1);
+	CHECK_EQ(c1.closed, 0);
+	CHECK_EQ(mod->on_ws(st, &ws1, &f_close), 1);
+	mod->destroy(st);
+	printf("ok two_peer_join_and_disconnect (room=%s)\n", room_id);
+	fflush(stdout);
+}
+
+// ---- Test 6: Non-axis-aligned CFrame quaternion round-trip ------------------------------------
+
+static void test_cframe_quat_roundtrip(void) {
+	// Verify all 4 branches (diag>0, r0>r4&r8, r4<=r8, else) via 30 deg Y and 180 deg axis rotations.
+	static const struct {
+		const char *name;
+		float r[9];
+	} K_ROTS[] = {
+	    {"Y30", {0.8660254f, 0.0f, 0.5f, 0.0f, 1.0f, 0.0f, -0.5f, 0.0f, 0.8660254f}},
+	    {"NDS_wall", {-0.9659f, -0.0670f, 0.2500f, 0.0f, 0.9659f, 0.2588f, -0.2588f, 0.2500f, -0.9330f}},
+	    {"X180", {1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, -1.0f}},
+	    {"Y180", {-1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, -1.0f}},
+	    {"Z180", {-1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f}},
+	};
+	for (size_t i = 0; i < sizeof(K_ROTS) / sizeof(K_ROTS[0]); i++) {
+		const float *r = K_ROTS[i].r;
+		CHECK((hw_rcc_rot_to_id(r) == 0) == (i < 2), "rot_to_id mismatch for %s", K_ROTS[i].name);
+		float q[4];
+		float diag = 1.0f + r[0] + r[4] + r[8];
+		if (diag > 0.0f) {
+			float s = (float)__builtin_sqrt((double)diag);
+			q[0] = (r[7] - r[5]) / (2.0f * s);
+			q[1] = (r[2] - r[6]) / (2.0f * s);
+			q[2] = (r[3] - r[1]) / (2.0f * s);
+			q[3] = s / 2.0f;
+		} else if (r[0] > r[4] && r[0] > r[8]) {
+			float s = -(float)__builtin_sqrt((double)(r[0] - r[4] - r[8] + 1.0f));
+			q[0] = s / 2.0f;
+			q[1] = (r[3] + r[1]) / (2.0f * s);
+			q[2] = (r[6] + r[2]) / (2.0f * s);
+			q[3] = (r[7] - r[5]) / (2.0f * s);
+		} else if (r[4] <= r[8]) {
+			float s = -(float)__builtin_sqrt((double)(r[8] - r[0] - r[4] + 1.0f));
+			q[0] = (r[6] + r[2]) / (2.0f * s);
+			q[1] = (r[7] + r[5]) / (2.0f * s);
+			q[2] = s / 2.0f;
+			q[3] = (r[3] - r[1]) / (2.0f * s);
+		} else {
+			float s = -(float)__builtin_sqrt((double)(r[4] - r[0] - r[8] + 1.0f));
+			q[0] = (r[3] + r[1]) / (2.0f * s);
+			q[1] = s / 2.0f;
+			q[2] = (r[7] + r[5]) / (2.0f * s);
+			q[3] = (r[2] - r[6]) / (2.0f * s);
+		}
+		static const uint8_t K_QIDX[4][3] = {{3, 1, 2}, {0, 3, 2}, {0, 1, 3}, {0, 1, 2}};
+		int big = 0;
+		for (int k = 1; k < 4; k++) {
+			if (__builtin_fabsf(q[k]) > __builtin_fabsf(q[big])) big = k;
+		}
+		float norm = (float)__builtin_sqrt((double)(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]));
+		float sign = q[big] < 0.0f ? -1.0f : 1.0f;
+		uint32_t c[3] = {0, 0, 0};
+		for (int k = 0; k < 3; k++) {
+			int32_t iv = (int32_t)(sign * q[K_QIDX[big][k]] / norm * 1.41421356f * 16383.0f) + 16383;
+			if (iv < 0) iv = 0;
+			if (iv > 0x7fff) iv = 0x7fff;
+			c[k] = (uint32_t)iv;
+		}
+		uint32_t w = ((uint32_t)big << 30) | (c[2] << 15) | c[1];
+		uint8_t x[6] = {(uint8_t)c[0],     (uint8_t)(c[0] >> 8), (uint8_t)w,
+		                (uint8_t)(w >> 8), (uint8_t)(w >> 16),   (uint8_t)(w >> 24)};
+		// Decode back using WebClient.wasm offset-binary LE layout and verify max matrix error < 0.002.
+		uint32_t dc0 = (uint32_t)x[0] | ((uint32_t)x[1] << 8);
+		uint32_t dw =
+		    (uint32_t)x[2] | ((uint32_t)x[3] << 8) | ((uint32_t)x[4] << 16) | ((uint32_t)x[5] << 24);
+		int dbig = (int)(dw >> 30);
+		uint32_t dc[3] = {dc0, dw & 0x7fffu, (dw >> 15) & 0x7fffu};
+		float dq[4] = {0};
+		float sum_sq = 0.0f;
+		for (int k = 0; k < 3; k++) {
+			float v = ((float)((int32_t)dc[k] - 16383)) / (1.41421356f * 16383.0f);
+			dq[K_QIDX[dbig][k]] = v;
+			sum_sq += v * v;
+		}
+		dq[dbig] = sum_sq < 1.0f ? (float)__builtin_sqrt((double)(1.0f - sum_sq)) : 0.0f;
+		float r2[9] = {
+		    1.0f - 2.0f * (dq[1] * dq[1] + dq[2] * dq[2]),
+		    2.0f * (dq[0] * dq[1] - dq[2] * dq[3]),
+		    2.0f * (dq[0] * dq[2] + dq[1] * dq[3]),
+		    2.0f * (dq[0] * dq[1] + dq[2] * dq[3]),
+		    1.0f - 2.0f * (dq[0] * dq[0] + dq[2] * dq[2]),
+		    2.0f * (dq[1] * dq[2] - dq[0] * dq[3]),
+		    2.0f * (dq[0] * dq[2] - dq[1] * dq[3]),
+		    2.0f * (dq[1] * dq[2] + dq[0] * dq[3]),
+		    1.0f - 2.0f * (dq[0] * dq[0] + dq[1] * dq[1]),
+		};
+		float max_err = 0.0f;
+		for (int k = 0; k < 9; k++) {
+			float e = __builtin_fabsf(r[k] - r2[k]);
+			if (e > max_err) max_err = e;
+		}
+		CHECK(max_err < 0.002f, "quat roundtrip failed for %s: err=%.6f", K_ROTS[i].name, (double)max_err);
+	}
+	printf("ok cframe_quat_roundtrip (5 rotations, all 4 branches)\n");
+	fflush(stdout);
+}
+
+int main(void) {
+	char base_dir[256];
+	char places_dir[320];
+	char data_dir[320];
+	char path[384];
+	snprintf(base_dir, sizeof(base_dir), "/tmp/hw_rcc_faststart_%ld", (long)getpid());
+	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
+	snprintf(data_dir, sizeof(data_dir), "%s/data", base_dir);
+	int mrc = mkdir(base_dir, 0700);
+	CHECK_EQ(mrc, 0);
+	mrc = mkdir(places_dir, 0700);
+	CHECK_EQ(mrc, 0);
+	mrc = mkdir(data_dir, 0700);
+	CHECK_EQ(mrc, 0);
+
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	write_test_schema(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	write_test_replay(path);
+
+	// 100001.rbxlx: 1,500 Parts + 20 Scripts (~620 KiB XML) for realistic cold-vs-warm benchmark.
+	snprintf(path, sizeof(path), "%s/100001.rbxlx", places_dir);
+	write_test_place_xml(path, 1500, 20);
+	snprintf(path, sizeof(path), "%s/100002.rbxlx", places_dir);
+	write_test_place_xml(path, 10, 2);
+	snprintf(path, sizeof(path), "%s/100003.rbxlx", places_dir);
+	write_test_place_xml(path, 10, 2);
+	snprintf(path, sizeof(path), "%s/100004.rbxlx", places_dir);
+	write_test_place_xml(path, 10, 2);
+
+	test_cold_vs_warm_and_async_presence(base_dir);
+	test_lru_eviction_and_invalidation(base_dir);
+	test_concurrent_creates(base_dir);
+	test_checkpoint_restore_and_resume(base_dir);
+	test_two_peer_join_and_disconnect(base_dir);
+	test_cframe_quat_roundtrip();
+
+	// Cleanup temporary fixture directory.
+	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/100001.rbxlx", places_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/100002.rbxlx", places_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/100003.rbxlx", places_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/100004.rbxlx", places_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/schema.json", data_dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/template.replay", data_dir);
+	unlink(path);
+	rmdir(places_dir);
+	rmdir(data_dir);
+	rmdir(base_dir);
+
+	printf("ALL RCC FASTSTART TESTS PASSED\n");
+	return 0;
+}

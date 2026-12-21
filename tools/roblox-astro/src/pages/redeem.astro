@@ -1,0 +1,104 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Redeem Roblox Codes" activePath="/redeem">
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title">Redeem Roblox Codes</h1>
+      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
+        Enter your Gift Card PIN, virtual item code, or promotional code below.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a href="/giftcards" class="rbx-btn rbx-btn-sm">Gift Cards</a>
+      <a href="/robux" class="rbx-btn rbx-btn-sm">Buy Robux</a>
+    </div>
+  </div>
+
+  <div class="rbx-two-col">
+    <section class="rbx-panel">
+      <h2 style="margin:0 0 12px;font-size:18px">Enter Your Code</h2>
+
+      <div id="redeem-status" class="rbx-alert" hidden></div>
+
+      <form id="redeem-form">
+        <div class="rbx-field">
+          <label class="rbx-label" for="redeem-code-input">Code</label>
+          <input
+            id="redeem-code-input"
+            name="code"
+            class="rbx-input"
+            placeholder="XXXX-XXXX-XXXX"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+        </div>
+        <p style="margin:0 0 14px;font-size:12px;color:var(--rbx-text-muted)">
+          By redeeming your code, you agree to the{' '}
+          <a href="/info/terms" style="color:var(--color-content-link)">Terms of Use</a>.
+        </p>
+        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Redeem</button>
+      </form>
+    </section>
+
+    <aside style="display:flex;flex-direction:column;gap:16px">
+      <div class="rbx-panel">
+        <h3 style="margin:0 0 8px;font-size:16px">Your Account Balance</h3>
+        <div id="redeem-balance" style="font-size:26px;font-weight:700;margin-bottom:6px">— R$</div>
+        <p style="margin:0 0 12px;font-size:13px;color:var(--rbx-text-muted)">
+          Redeemed items appear directly in your Inventory and Avatar Editor.
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a href="/inventory" class="rbx-btn rbx-btn-sm">Inventory</a>
+          <a href="/my/avatar" class="rbx-btn rbx-btn-sm">Avatar Editor</a>
+          <a href="/transactions" class="rbx-btn rbx-btn-sm">Transactions</a>
+        </div>
+      </div>
+
+      <div class="rbx-panel">
+        <h3 style="margin:0 0 8px;font-size:16px">How to Redeem</h3>
+        <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--rbx-text-secondary)">
+          <li>Sign in to your Roblox account.</li>
+          <li>Enter the code from your gift card or virtual item voucher.</li>
+          <li>Click <strong>Redeem</strong> to apply Robux or items to your account.</li>
+        </ol>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    import { MarketApi } from '../lib/api';
+    import { requireTransactAccount } from '../lib/guest';
+
+    const balEl = document.getElementById('redeem-balance');
+    const form = document.getElementById('redeem-form') as HTMLFormElement | null;
+    const input = document.getElementById('redeem-code-input') as HTMLInputElement | null;
+    const statusEl = document.getElementById('redeem-status');
+
+    (async () => {
+      try {
+        const res = await MarketApi.balanceMe(1);
+        if (balEl) balEl.textContent = `${res.balanceUnits.toLocaleString()} R$`;
+      } catch {
+        if (balEl) balEl.textContent = 'Sign in required';
+      }
+    })();
+
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('redeem a Roblox gift card or promo code')) return;
+      const raw = (input?.value || '').trim().toUpperCase();
+      if (!statusEl) return;
+      if (raw.length < 6) {
+        statusEl.className = 'rbx-alert rbx-alert-error';
+        statusEl.textContent = 'Please enter a valid code (at least 6 characters).';
+        statusEl.hidden = false;
+        return;
+      }
+      statusEl.className = 'rbx-alert rbx-alert-info';
+      statusEl.textContent = `Code "${raw}" checked: external gift-card redemption is not active on this self-hosted instance. Use the local Marketplace & Trading system to earn and spend Robux.`;
+      statusEl.hidden = false;
+    });
+  </script>
+</Shell>

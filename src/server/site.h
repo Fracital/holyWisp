@@ -118,6 +118,9 @@ typedef struct hw_site {
 	char holt_guard_secret[256];
 	int holt_wisp_ticket;
 	int holt_wisp_check_ip;
+	// Optional in-process Holt server-side content filter enforcement (`holt_filter on;`).
+	int holt_filter;
+	char holt_filter_vendor[64];
 	// Optional transparent HTTP domains declared by this app manifest.
 	hw_hostlist transparent_domains;
 	// Declarative prebake pipeline fields (consumed by `holywisp bake`).

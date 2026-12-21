@@ -7,6 +7,7 @@ option(HW_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OF
 option(HW_BUILD_TESTS "Build the test binaries" ON)
 option(HW_HARDEN "Exploit mitigations in optimised builds: a stack protector, and on Linux FORTIFY, PIE and full RELRO" ON)
 option(HW_TRANSPARENT_CURL "Enable libcurl HTTP/3+HTTP/2+HTTP/1.1 engine for transparent HTTP/S streams" ON)
+option(HW_WITH_LUAU_UPSTREAM "Build with Roblox's upstream Luau C++17 compiler and VM" ON)
 set(HW_VERSION_SUFFIX "" CACHE STRING "Appended to the reported version, e.g. +<commit>")
 
 set(CMAKE_C_STANDARD 11)
@@ -184,6 +185,71 @@ target_link_libraries(hw_quic PUBLIC hw_quic_wire hw_tls)
 add_library(hw_wt STATIC src/quic/webtransport.c src/quic/h3.c src/quic/qpack.c)
 target_link_libraries(hw_wt PUBLIC hw_quic)
 
+# Upstream Roblox Luau (luau-lang/luau) C++17 runtime + C11 extern "C" bridge. --------------
+set(HW_LUAU_UPSTREAM_ACTIVE OFF)
+if(HW_WITH_LUAU_UPSTREAM AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/VM/include/lua.h")
+  include(CheckLanguage)
+  check_language(CXX)
+  if(CMAKE_CXX_COMPILER)
+    enable_language(CXX)
+    set(HW_LUAU_UPSTREAM_ACTIVE ON)
+  else()
+    message(STATUS "holyWisp: no C++ compiler found; falling back to C11 Luau-subset VM")
+  endif()
+endif()
+
+if(HW_LUAU_UPSTREAM_ACTIVE)
+  file(GLOB HW_LUAU_UPSTREAM_SOURCES
+    src/engine/luau_upstream/Common/src/*.cpp
+    src/engine/luau_upstream/Ast/src/*.cpp
+    src/engine/luau_upstream/Bytecode/src/*.cpp
+    src/engine/luau_upstream/Compiler/src/*.cpp
+    src/engine/luau_upstream/VM/src/*.cpp
+  )
+  add_library(holywisp-luau-upstream STATIC ${HW_LUAU_UPSTREAM_SOURCES})
+  set_target_properties(holywisp-luau-upstream PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  target_include_directories(holywisp-luau-upstream
+    PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/Common/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/Ast/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/Bytecode/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/Compiler/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/VM/include
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/Compiler/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/luau_upstream/VM/src
+  )
+  # Third-party upstream Luau code: suppress upstream warnings while keeping holyWisp strict.
+  target_compile_options(holywisp-luau-upstream PRIVATE -w)
+  if(HW_SANITIZE)
+    target_compile_options(holywisp-luau-upstream PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  endif()
+
+  add_library(holywisp-luau STATIC src/engine/luau_bridge.cpp)
+  set_target_properties(holywisp-luau PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  target_include_directories(holywisp-luau PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
+  target_link_libraries(holywisp-luau PRIVATE holywisp-luau-upstream)
+  target_compile_options(holywisp-luau PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  if(HW_WERROR)
+    target_compile_options(holywisp-luau PRIVATE -Werror)
+  endif()
+  if(HW_SANITIZE)
+    target_compile_options(holywisp-luau PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(holywisp-luau INTERFACE -fsanitize=address,undefined)
+  endif()
+  set(HW_LUAU_SERVER_SOURCES "")
+else()
+  set(HW_LUAU_SERVER_SOURCES src/engine/luau_vm.c)
+endif()
+
 # libholywisp-server: the server as a library (the binary and the e2e test both link it). ---
 # Embed the browser client (examples/wisp-webclient.html) into the server so it can be served on
 # GET / with no on-disk asset. Regenerated whenever the HTML changes.
@@ -198,10 +264,34 @@ add_custom_command(
   VERBATIM)
 
 add_library(holywisp-server STATIC
+  src/apps/captcha_app.c
+  src/apps/captcha_challenge.c
+  src/apps/captcha_conveyor.c
+  src/apps/captcha_gen.c
   src/apps/estrogen_gate.c
   src/apps/holyunblocker.c
   src/apps/npm_registry.c
   src/apps/powermouse.c
+  src/apps/rcc_place_xml.c
+  src/apps/rcc_rooms.c
+  src/apps/rcc_rooms_aoi.c
+  src/engine/lobby_orch.c
+  src/apps/roblox_accounts.c
+  src/apps/roblox_admin.c
+  src/apps/roblox_archive.c
+  src/apps/roblox_catalog.c
+  src/apps/roblox_creator.c
+  src/apps/roblox_market.c
+  src/apps/roblox_tix.c
+  src/apps/roblox_web.c
+  src/apps/roblox_portal.c
+  src/apps/roblox_trending.c
+  src/apps/roblox_krunk.c
+  src/apps/roblox_hwpk_serve.c
+  src/apps/roblox_health.c
+  src/apps/roblox_api_compat.c
+  src/apps/roblox_omni_bundle.c
+  src/apps/roblox_framework.c
   src/apps/stomp.c
   src/apps/vault.c
   src/apps/vault_api.c
@@ -210,6 +300,10 @@ add_library(holywisp-server STATIC
   src/apps/vault_org.c
   src/apps/vault_db.c
   src/apps/wispbaby.c
+  src/engine/physics.c
+  ${HW_LUAU_SERVER_SOURCES} src/engine/luau_roblox_api.c
+  src/engine/legacy_client.c
+  src/engine/hwpk.c
   src/npm_core/cas.c
   src/npm_core/packument_bin.c
   src/npm_core/semver.c
@@ -231,7 +325,10 @@ add_library(holywisp-server STATIC
   src/server/dev_hmr.c
   src/server/dos_shield.c
   src/server/edge_dispatch.c
+  src/server/ext_dnr.c
+  src/server/ext_runtime.c
   src/server/ffi.c
+  src/server/fingerprint.c
   src/server/git_sync.c
   src/server/hdr_norm.c
   src/server/knet_bridge.c
@@ -268,6 +365,8 @@ add_library(holywisp-server STATIC
   src/npm/cf_pages.c
   src/npm/pm_site.c
   src/npm/self_update.c
+  src/npm/cold_copy.c
+  src/npm/edge_cli.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
@@ -307,11 +406,20 @@ endif()
 if(CMAKE_DL_LIBS AND NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
   target_link_libraries(holywisp-server PUBLIC ${CMAKE_DL_LIBS})
 endif()
+if(HW_LUAU_UPSTREAM_ACTIVE)
+  target_link_libraries(holywisp-server PUBLIC holywisp-luau)
+  target_compile_definitions(holywisp-server PUBLIC HW_WITH_LUAU_UPSTREAM=1)
+endif()
 target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 add_executable(holywisp-bin src/server/main.c)
 set_target_properties(holywisp-bin PROPERTIES OUTPUT_NAME holywisp ENABLE_EXPORTS ON)
 target_link_libraries(holywisp-bin PRIVATE holywisp-server)
+
+add_executable(bench_ext_dnr bench/bench_ext_dnr.c)
+set_target_properties(bench_ext_dnr PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(bench_ext_dnr PRIVATE holywisp-server)
+target_include_directories(bench_ext_dnr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # libholywisp-client + CLI ------------------------------------------------------------------
 add_library(holywisp-client STATIC src/client/client.c src/client/wt_client.c)
@@ -384,6 +492,7 @@ if(HW_BUILD_TESTS)
     hw_test(test_npm_core)
     hw_test(test_npm_registry)
     hw_test(test_hnpm)
+    hw_test(test_cold_copy)
     hw_test(test_sandbox)
     hw_test(test_stomp_edge)
     hw_test(test_vault)
@@ -396,15 +505,43 @@ if(HW_BUILD_TESTS)
     hw_test(test_vendor_assets)
   endif()
   hw_test(test_app_framework)
+  hw_test(test_captcha_app)
+  hw_test(test_captcha_challenge)
+  hw_test(test_captcha_conveyor)
+  hw_test(test_captcha_gen)
+  hw_test(test_ext_runtime)
   hw_test(test_runtime_ctrl)
   hw_test(test_cdn_cache)
   hw_test(test_edge_defense)
   hw_test(test_edge_dispatch)
   hw_test(test_ffi)
+  hw_test(test_fingerprint)
   hw_test(test_hdr_norm)
   hw_test(test_knet_bridge)
+  hw_test(test_physics)
+  hw_test(test_rcc_aoi)
+  hw_test(test_rcc_faststart)
+  hw_test(test_rbxl_universal)
+  hw_test(test_roblox_admin)
+  hw_test(test_roblox_auth)
+  hw_test(test_roblox_archive)
+  hw_test(test_roblox_hwpk_serve)
+  hw_test(test_roblox_trending)
+  hw_test(test_roblox_health)
+  hw_test(test_roblox_api)
+  hw_test(test_roblox_api_compat)
+  hw_test(test_roblox_omni_bundle)
+  hw_test(test_roblox_creator)
+  hw_test(test_roblox_tix)
+  hw_test(test_roblox_framework)
+  hw_test(test_lobby_orch)
+  hw_test(test_luau_vm)
+  hw_test(test_legacy_client)
+  hw_test(test_hwpk)
   hw_test(test_redis_cert)
   hw_test(test_reviq_cf)
+  hw_test(test_pm_cli_ui)
+  hw_test(test_edge_cli)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
     hw_test(test_acme_client)
@@ -437,6 +574,10 @@ if(HW_BUILD_TESTS)
   hw_test(test_client)
   # Measures how long the client waits, against a fake server on its own thread.
   set_tests_properties(test_client PROPERTIES RUN_SERIAL ON)
+  add_executable(test_mem_efficiency tests/test_mem_efficiency.c)
+  target_link_libraries(test_mem_efficiency PRIVATE holywisp-server holywisp-client)
+  target_include_directories(test_mem_efficiency PRIVATE src tests)
+  add_test(NAME test_mem_efficiency COMMAND test_mem_efficiency)
 endif()
 
 install(TARGETS holywisp-bin RUNTIME DESTINATION bin)

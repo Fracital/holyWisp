@@ -1,0 +1,13 @@
+---
+interface Props {
+  height?: string;
+  width?: string;
+  count?: number;
+}
+
+const { height = '18px', width = '100%', count = 1 } = Astro.props;
+const items = Array.from({ length: count });
+---
+{items.map(() => (
+  <span class="rbx-skeleton" style={`height:${height};width:${width};margin-bottom:8px`} aria-hidden="true"></span>
+))}

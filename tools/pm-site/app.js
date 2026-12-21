@@ -33,7 +33,7 @@
   }
 
   function refreshCatalog() {
-    if (!window.fetch || !document.querySelector("tr[data-pkg]")) return;
+    if (!window.fetch || !document.querySelector("[data-pkg]")) return;
     fetch("/-/v1/catalog?t=" + Date.now(), { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
@@ -48,17 +48,20 @@
         var pkgs = Array.isArray(data.packages) ? data.packages : [];
         for (var i = 0; i < pkgs.length; i++) {
           var p = pkgs[i];
-          var row = document.querySelector('tr[data-pkg="' + p.name.replace(/"/g, "") + '"]');
-          if (!row) continue;
-          var vEl = row.querySelector("[data-pkg-ver]");
-          if (vEl && p.latest) vEl.textContent = p.latest;
-          var sEl = row.querySelector("[data-pkg-size]");
-          if (sEl && typeof p.size === "number") sEl.textContent = fmtBytes(p.size);
-          var ts = p.publishedAt || p.updated;
-          var tEl = row.querySelector("[data-pkg-deployed] time[data-deployed]");
-          if (tEl && ts) {
-            tEl.setAttribute("datetime", ts);
-            tEl.setAttribute("data-deployed", ts);
+          var safeName = p.name.replace(/"/g, "");
+          var nodes = document.querySelectorAll('[data-pkg="' + safeName + '"]');
+          for (var n = 0; n < nodes.length; n++) {
+            var row = nodes[n];
+            var vEl = row.querySelector("[data-pkg-ver]");
+            if (vEl && p.latest) vEl.textContent = p.latest;
+            var sEl = row.querySelector("[data-pkg-size]");
+            if (sEl && typeof p.size === "number") sEl.textContent = fmtBytes(p.size);
+            var ts = p.publishedAt || p.updated;
+            var tEl = row.querySelector("[data-pkg-deployed] time[data-deployed]");
+            if (tEl && ts) {
+              tEl.setAttribute("datetime", ts);
+              tEl.setAttribute("data-deployed", ts);
+            }
           }
         }
         updateDeployTimers();
@@ -66,8 +69,44 @@
       .catch(function () {});
   }
 
+  // 1b. Live client-side Discord snowflake account-age ticker (<span data-snowflake="...">).
+  function snowflakeToMs(sf) {
+    if (!sf) return NaN;
+    try {
+      if (typeof BigInt === "function") {
+        return Number((BigInt(sf) >> BigInt(22)) + BigInt(1420070400000));
+      }
+    } catch (e) {}
+    return Date.parse("2018-04-04T00:00:00Z");
+  }
+
+  function updateSnowflakeTimers() {
+    var nodes = document.querySelectorAll("[data-snowflake]");
+    if (!nodes.length) return;
+    var now = Date.now();
+    for (var i = 0; i < nodes.length; i++) {
+      var sf = nodes[i].getAttribute("data-snowflake");
+      var created = snowflakeToMs(sf);
+      if (isNaN(created) || now < created) continue;
+      var totalSec = Math.floor((now - created) / 1000);
+      var years = Math.floor(totalSec / (365.2425 * 86400));
+      var rem = totalSec - Math.floor(years * 365.2425 * 86400);
+      var days = Math.floor(rem / 86400);
+      rem %= 86400;
+      var hrs = Math.floor(rem / 3600);
+      rem %= 3600;
+      var mins = Math.floor(rem / 60);
+      var secs = rem % 60;
+      nodes[i].textContent = "(" + years + "y " + days + "d " + hrs + "h " + mins + "m " + secs + "s)";
+    }
+  }
+
   updateDeployTimers();
-  setInterval(updateDeployTimers, 1000);
+  updateSnowflakeTimers();
+  setInterval(function () {
+    updateDeployTimers();
+    updateSnowflakeTimers();
+  }, 1000);
   setInterval(refreshCatalog, 30000);
 
   // 2. Zero-dep syntax highlighter (VibeOS-style bash/sh + C/JS/TS/Rust/JSON/TOML).
@@ -388,9 +427,9 @@
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
         "<base target=\"_blank\">" +
-        "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}" +
-        "#v-wrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}" +
-        "#v-wrap iframe,#v-wrap video{max-width:" + (maxW || 300) + "px;max-height:100%}</style>" +
+        "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent!important;display:flex;align-items:center;justify-content:center}" +
+        "#v-wrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;background:transparent!important}" +
+        "#v-wrap iframe,#v-wrap video{max-width:" + (maxW || 300) + "px;max-height:100%;background:transparent!important;border:0}</style>" +
         "<script>(function(){" +
         "window.__reviqRewardedGate=true;" +
         "var add=EventTarget.prototype.addEventListener;" +
@@ -415,13 +454,83 @@
       );
     }
 
+    function hasRenderedCreative(root) {
+      if (!root) return false;
+      var nodes = root.querySelectorAll("iframe, img, canvas, video, ins, a > img, [data-google-query-id]");
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (rect && rect.width >= 100 && rect.height >= 30) {
+          if (el.tagName === "IMG" && (!el.complete || el.naturalWidth === 0)) continue;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function watchRailFill(railEl, hosts) {
+      if (!railEl || !hosts || !hosts.length) {
+        if (railEl) railEl.classList.add("is-hidden");
+        return;
+      }
+      var settled = false;
+      var observers = [];
+      function check() {
+        if (settled || railEl.classList.contains("is-hidden")) return true;
+        for (var i = 0; i < hosts.length; i++) {
+          var h = hosts[i];
+          if (hasRenderedCreative(h) || (h.shadowRoot && hasRenderedCreative(h.shadowRoot))) {
+            settled = true;
+            railEl.classList.add("is-filled");
+            cleanup();
+            return true;
+          }
+        }
+        return false;
+      }
+      function cleanup() {
+        clearInterval(pollId);
+        clearTimeout(timeoutId);
+        for (var i = 0; i < observers.length; i++) {
+          try { observers[i].disconnect(); } catch (e) {}
+        }
+        observers.length = 0;
+      }
+      if (typeof MutationObserver === "function") {
+        for (var i = 0; i < hosts.length; i++) {
+          try {
+            var mo = new MutationObserver(check);
+            mo.observe(hosts[i], { childList: true, subtree: true, attributes: true });
+            observers.push(mo);
+            if (hosts[i].shadowRoot) {
+              var smo = new MutationObserver(check);
+              smo.observe(hosts[i].shadowRoot, { childList: true, subtree: true, attributes: true });
+              observers.push(smo);
+            }
+          } catch (e) {}
+        }
+      }
+      var pollId = setInterval(check, 400);
+      var timeoutId = setTimeout(function () {
+        if (!settled && !check()) {
+          settled = true;
+          railEl.classList.remove("is-filled");
+          railEl.classList.add("is-hidden");
+          cleanup();
+        }
+      }, 8000);
+    }
+
     function bootStompSlots() {
       if (isClosed) return;
       Promise.all([import("/assets/rt/c.mjs"), import("/assets/rt/d.mjs")])
         .then(function (mods) {
           var createDirectTransport = mods[0].createDirectTransport;
           var createDirectLoader = mods[1].createDirectLoader;
-          if (typeof createDirectTransport !== "function" || typeof createDirectLoader !== "function") return;
+          if (typeof createDirectTransport !== "function" || typeof createDirectLoader !== "function") {
+            hideRails();
+            return;
+          }
           return createDirectTransport({
             worker: "/assets/rt/tw.js",
             transport: {
@@ -452,7 +561,10 @@
               var railEl = rails[m];
               var railKind = railEl.getAttribute("data-pm-rail");
               var slotEl = railEl.querySelector("[data-pm-slot]");
-              if (!slotEl) continue;
+              if (!slotEl) {
+                railEl.classList.add("is-hidden");
+                continue;
+              }
 
               var items = [];
               if (railKind === "bottom") {
@@ -463,7 +575,10 @@
                     : { name: "mobile-unit-bottom", w: 320, h: 50 }
                 );
               } else {
-                if (window.innerWidth < 1180) continue;
+                if (window.innerWidth < 1180) {
+                  railEl.classList.add("is-hidden");
+                  continue;
+                }
                 var innerW = Math.min(300, Math.max(160, Math.floor(slotEl.clientWidth) || 300));
                 if (window.innerHeight >= 660) {
                   items.push({ name: "left-rail-2", w: innerW, h: 600 });
@@ -475,6 +590,7 @@
                 }
               }
 
+              var mountedHosts = [];
               for (var i = 0; i < items.length; i++) {
                 var item = items[i];
                 var hostEl = document.createElement("div");
@@ -482,6 +598,7 @@
                   "display:block;width:" + item.w + "px;height:" + item.h +
                   "px;max-width:100%;overflow:hidden;background:transparent;flex:0 0 auto";
                 slotEl.appendChild(hostEl);
+                mountedHosts.push(hostEl);
                 var html = buildAdFrameHtml("fracit.al", item.name, item.w);
                 var targetUrl =
                   "https://fracit.al/_/v?slot=" + encodeURIComponent(item.name) +
@@ -495,14 +612,240 @@
                   }).catch(function () {});
                 } catch (e) {}
               }
+              watchRailFill(railEl, mountedHosts);
             }
           });
         })
-        .catch(function () {});
+        .catch(function () {
+          hideRails();
+        });
     }
 
     if (!isClosed) {
       bootStompSlots();
+    }
+  }
+
+  /* HiDPI procedural starry night-sky canvas (palette matched to e9x Discord banner) */
+  var starCanvas = document.getElementById("e9x-stars");
+  if (starCanvas && starCanvas.getContext) {
+    var sctx = starCanvas.getContext("2d");
+    var palette = ["#e8e6f0", "#7b5eb5", "#583888", "#a86b8f", "#6878a8", "#ffffff"];
+    var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var farStars = [];
+    var midStars = [];
+    var heroStars = [];
+    var links = [];
+    var meteor = null;
+    var nextMeteor = 2800 + Math.random() * 4500;
+    var cw = 0;
+    var ch = 0;
+    var dpr = 1;
+    var resizeTimer = 0;
+
+    function hexRgb(h) {
+      var n = parseInt(h.slice(1), 16);
+      return ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255);
+    }
+
+    function seedStars() {
+      cw = window.innerWidth || 1280;
+      ch = window.innerHeight || 720;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      starCanvas.width = Math.round(cw * dpr);
+      starCanvas.height = Math.round(ch * dpr);
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      var area = cw * ch;
+      var farCount = Math.min(280, Math.max(90, Math.round(area / 4500)));
+      var midCount = Math.min(72, Math.max(24, Math.round(area / 18000)));
+      var heroCount = Math.min(20, Math.max(8, Math.round(area / 55000)));
+
+      farStars = [];
+      for (var i = 0; i < farCount; i++) {
+        farStars.push({
+          x: Math.random() * cw,
+          y: Math.random() * ch,
+          r: 0.45 + Math.random() * 0.65,
+          phase: Math.random() * Math.PI * 2,
+          freq: 0.0008 + Math.random() * 0.0014,
+          alpha: 0.25 + Math.random() * 0.55
+        });
+      }
+
+      midStars = [];
+      for (var j = 0; j < midCount; j++) {
+        var col = palette[j % palette.length];
+        midStars.push({
+          x: Math.random() * cw,
+          y: Math.random() * ch,
+          r: 0.9 + Math.random() * 1.1,
+          rgb: hexRgb(col),
+          phase: Math.random() * Math.PI * 2,
+          freq: 0.0012 + Math.random() * 0.0018,
+          vy: 0.018 + Math.random() * 0.032
+        });
+      }
+
+      heroStars = [];
+      for (var k = 0; k < heroCount; k++) {
+        var hcol = k % 3 === 0 ? "#ffffff" : palette[(k + 1) % palette.length];
+        heroStars.push({
+          x: Math.random() * cw,
+          y: Math.random() * ch,
+          arm: 6 + Math.random() * 9,
+          rgb: hexRgb(hcol),
+          phase: Math.random() * Math.PI * 2,
+          freq: 0.001 + Math.random() * 0.0015
+        });
+      }
+
+      links = [];
+      var maxDist = Math.min(135, Math.max(85, cw * 0.095));
+      for (var a = 0; a < midStars.length; a++) {
+        var deg = 0;
+        for (var b = a + 1; b < midStars.length && deg < 2; b++) {
+          var dx = midStars[a].x - midStars[b].x;
+          var dy = midStars[a].y - midStars[b].y;
+          var d = Math.sqrt(dx * dx + dy * dy);
+          if (d < maxDist && d > 28) {
+            links.push([a, b, 1 - d / maxDist]);
+            deg++;
+          }
+        }
+      }
+    }
+
+    function drawSparkle(x, y, arm, rgb, alpha) {
+      var gH = sctx.createLinearGradient(x - arm, y, x + arm, y);
+      gH.addColorStop(0, "rgba(" + rgb + ",0)");
+      gH.addColorStop(0.5, "rgba(" + rgb + "," + (alpha * 0.85).toFixed(3) + ")");
+      gH.addColorStop(1, "rgba(" + rgb + ",0)");
+      sctx.strokeStyle = gH;
+      sctx.lineWidth = 1.1;
+      sctx.beginPath();
+      sctx.moveTo(x - arm, y);
+      sctx.lineTo(x + arm, y);
+      sctx.stroke();
+
+      var gV = sctx.createLinearGradient(x, y - arm, x, y + arm);
+      gV.addColorStop(0, "rgba(" + rgb + ",0)");
+      gV.addColorStop(0.5, "rgba(" + rgb + "," + (alpha * 0.85).toFixed(3) + ")");
+      gV.addColorStop(1, "rgba(" + rgb + ",0)");
+      sctx.strokeStyle = gV;
+      sctx.beginPath();
+      sctx.moveTo(x, y - arm);
+      sctx.lineTo(x, y + arm);
+      sctx.stroke();
+
+      var core = sctx.createRadialGradient(x, y, 0, x, y, 3.2);
+      core.addColorStop(0, "rgba(255,255,255," + Math.min(1, alpha + 0.1).toFixed(3) + ")");
+      core.addColorStop(0.45, "rgba(" + rgb + "," + (alpha * 0.45).toFixed(3) + ")");
+      core.addColorStop(1, "rgba(" + rgb + ",0)");
+      sctx.fillStyle = core;
+      sctx.beginPath();
+      sctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      sctx.fill();
+    }
+
+    function drawFrame(now) {
+      sctx.clearRect(0, 0, cw, ch);
+
+      // Far dust stars
+      for (var i = 0; i < farStars.length; i++) {
+        var f = farStars[i];
+        var ft = reduced ? f.alpha : f.alpha * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now * f.freq + f.phase)));
+        sctx.fillStyle = "rgba(232,238,255," + ft.toFixed(3) + ")";
+        sctx.beginPath();
+        sctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        sctx.fill();
+      }
+
+      // Faint constellation hairlines
+      sctx.lineWidth = 0.65;
+      for (var l = 0; l < links.length; l++) {
+        var p1 = midStars[links[l][0]];
+        var p2 = midStars[links[l][1]];
+        sctx.strokeStyle = "rgba(130,112,168," + (0.06 * links[l][2]).toFixed(3) + ")";
+        sctx.beginPath();
+        sctx.moveTo(p1.x, p1.y);
+        sctx.lineTo(p2.x, p2.y);
+        sctx.stroke();
+      }
+
+      // Mid twinkling colored stars
+      for (var j = 0; j < midStars.length; j++) {
+        var m = midStars[j];
+        if (!reduced) {
+          m.y -= m.vy;
+          if (m.y < -8) m.y = ch + 8;
+        }
+        var mt = reduced ? 0.78 : (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * m.freq + m.phase)));
+        sctx.fillStyle = "rgba(" + m.rgb + "," + mt.toFixed(3) + ")";
+        sctx.beginPath();
+        sctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        sctx.fill();
+      }
+
+      // Hero 4-point optical cross-flare stars
+      for (var k = 0; k < heroStars.length; k++) {
+        var h = heroStars[k];
+        var ht = reduced ? 0.85 : (0.38 + 0.62 * (0.5 + 0.5 * Math.sin(now * h.freq + h.phase)));
+        drawSparkle(h.x, h.y, h.arm * (0.78 + 0.28 * ht), h.rgb, ht);
+      }
+
+      // Rare smooth shooting star
+      if (!reduced) {
+        if (!meteor && now >= nextMeteor) {
+          meteor = {
+            x: cw * (0.15 + Math.random() * 0.65),
+            y: Math.random() * ch * 0.35,
+            vx: 4.8 + Math.random() * 2.2,
+            vy: 2.1 + Math.random() * 1.1,
+            len: 95 + Math.random() * 55,
+            life: 0,
+            maxLife: 48
+          };
+          nextMeteor = now + 5500 + Math.random() * 7500;
+        }
+        if (meteor) {
+          meteor.x += meteor.vx;
+          meteor.y += meteor.vy;
+          meteor.life++;
+          var t = meteor.life / meteor.maxLife;
+          var ma = Math.sin(Math.min(1, t) * Math.PI) * 0.8;
+          var tx = meteor.x - meteor.vx * (meteor.len / 6);
+          var ty = meteor.y - meteor.vy * (meteor.len / 6);
+          var mg = sctx.createLinearGradient(tx, ty, meteor.x, meteor.y);
+          mg.addColorStop(0, "rgba(104,120,168,0)");
+          mg.addColorStop(0.7, "rgba(123,94,181," + (ma * 0.45).toFixed(3) + ")");
+          mg.addColorStop(1, "rgba(232,230,240," + ma.toFixed(3) + ")");
+          sctx.strokeStyle = mg;
+          sctx.lineWidth = 1.4;
+          sctx.beginPath();
+          sctx.moveTo(tx, ty);
+          sctx.lineTo(meteor.x, meteor.y);
+          sctx.stroke();
+          if (meteor.life >= meteor.maxLife || meteor.x > cw + 120 || meteor.y > ch + 120) {
+            meteor = null;
+          }
+        }
+        window.requestAnimationFrame(drawFrame);
+      }
+    }
+
+    seedStars();
+    window.addEventListener("resize", function () {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(function () {
+        seedStars();
+        if (reduced) drawFrame(0);
+      }, 120);
+    });
+    if (reduced) {
+      drawFrame(0);
+    } else {
+      window.requestAnimationFrame(drawFrame);
     }
   }
 })();

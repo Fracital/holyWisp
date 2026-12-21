@@ -642,6 +642,34 @@ static void inspect_package_json(const char *local_dir, int *has_pkg, int *has_b
 	free(buf);
 }
 
+#define GIT_SYNC_MAX_ENV 64
+
+typedef struct git_sync_sb_env {
+	char *items[GIT_SYNC_MAX_ENV + 1];
+	size_t count;
+} git_sync_sb_env;
+
+static int git_sync_collect_env_cb(const char *key, const char *val, void *ud) {
+	git_sync_sb_env *list = ud;
+	if (list->count >= GIT_SYNC_MAX_ENV) return -1;
+	size_t klen = strlen(key);
+	size_t vlen = strlen(val);
+	char *entry = malloc(klen + 1 + vlen + 1);
+	if (!entry) return -1;
+	memcpy(entry, key, klen);
+	entry[klen] = '=';
+	memcpy(entry + klen + 1, val, vlen + 1);
+	list->items[list->count++] = entry;
+	list->items[list->count] = NULL;
+	return 0;
+}
+
+static void git_sync_sb_env_free(git_sync_sb_env *list) {
+	for (size_t i = 0; i < list->count; i++) free(list->items[i]);
+	list->count = 0;
+	list->items[0] = NULL;
+}
+
 int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 	if (!s) {
 		set_err(err, err_cap, "git_sync handle is NULL");
@@ -770,15 +798,27 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 					build_cmd = "npm run build";
 				}
 				if (build_cmd) {
+					git_sync_sb_env sb_env;
+					memset(&sb_env, 0, sizeof(sb_env));
+					if (s->cfg.env_file[0] != '\0') {
+						if (hw_bake_parse_env_file(s->cfg.env_file, git_sync_collect_env_cb, &sb_env, err, err_cap) <
+						    0) {
+							git_sync_sb_env_free(&sb_env);
+							pthread_mutex_unlock(&s->mu);
+							return HW_GIT_SYNC_ERR;
+						}
+					}
 					hw_sandbox_opts sb;
 					hw_sandbox_opts_defaults(&sb, HW_SANDBOX_BUILDER);
 					sb.work_dir = s->cfg.local_dir;
+					sb.extra_env = sb_env.count > 0 ? (const char *const *)sb_env.items : NULL;
 					sb.limits.timeout_s = s->cfg.cmd_timeout_s;
 					char *sb_argv[] = {exec_arg("/bin/sh"), exec_arg("-c"), exec_arg(build_cmd), NULL};
 					char sb_err_out[1024];
 					hw_sandbox_result sb_res;
 					int sb_rc = hw_sandbox_run_cmd(&sb, sb_argv, NULL, 0, sb_err_out, sizeof(sb_err_out), &sb_res, err,
 					                               err_cap);
+					git_sync_sb_env_free(&sb_env);
 					if (sb_rc == HW_SANDBOX_OK) {
 						bspec.build_cmd = NULL; // already built inside HW_SANDBOX_BUILDER
 					} else if (sb_rc == HW_SANDBOX_UNAVAILABLE) {

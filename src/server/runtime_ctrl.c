@@ -5,6 +5,7 @@
 #include "runtime_ctrl.h"
 
 #include "holywisp/buf.h"
+#include "holywisp/ext_runtime.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
@@ -65,6 +66,49 @@ static void json_escape(const char *in, char *out, size_t cap) {
 	out[o] = '\0';
 }
 
+static const char *find_bytes(const char *hay, size_t hay_len, const char *needle, size_t needle_len) {
+	if (needle_len == 0) return hay;
+	if (hay_len < needle_len) return NULL;
+	for (size_t i = 0; i + needle_len <= hay_len; i++) {
+		if (hay[i] == needle[0] && memcmp(hay + i, needle, needle_len) == 0) return hay + i;
+	}
+	return NULL;
+}
+
+static void append_json_escaped(hw_buf *b, const char *in) {
+	(void)hw_buf_append(b, "\"", 1);
+	for (const char *p = in ? in : ""; *p; p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch == '"' || ch == '\\') {
+			char esc[2] = {'\\', (char)ch};
+			(void)hw_buf_append(b, esc, 2);
+		} else if (ch == '\n') {
+			(void)hw_buf_append(b, "\\n", 2);
+		} else if (ch == '\r') {
+			(void)hw_buf_append(b, "\\r", 2);
+		} else if (ch == '\t') {
+			(void)hw_buf_append(b, "\\t", 2);
+		} else if (ch >= 0x20) {
+			(void)hw_buf_append(b, p, 1);
+		}
+	}
+	(void)hw_buf_append(b, "\"", 1);
+}
+
+static int buf_finish_json(hw_buf *b, int status, int *status_out, char **resp_body_out, size_t *resp_len_out) {
+	size_t n = hw_buf_avail(b);
+	char *out = malloc(n + 1);
+	if (out) {
+		if (n > 0) memcpy(out, hw_buf_head(b), n);
+		out[n] = '\0';
+	}
+	hw_buf_free(b);
+	*status_out = out ? status : 500;
+	*resp_body_out = out;
+	if (resp_len_out) *resp_len_out = out ? n : 0;
+	return 1;
+}
+
 // Extract a simple JSON string value for `"key":"value"` from a flat JSON object.
 static int json_get_str(const char *json, size_t len, const char *key, char *out, size_t cap) {
 	if (!json || !key || !out || cap == 0) return -1;
@@ -74,7 +118,7 @@ static int json_get_str(const char *json, size_t len, const char *key, char *out
 	const char *end = json + len;
 	const char *p = json;
 	while (p < end) {
-		const char *hit = strstr(p, pat);
+		const char *hit = find_bytes(p, (size_t)(end - p), pat, (size_t)pn);
 		if (!hit || hit >= end) return -1;
 		const char *c = hit + pn;
 		while (c < end && (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n')) c++;
@@ -88,8 +132,17 @@ static int json_get_str(const char *json, size_t len, const char *key, char *out
 		c++;
 		size_t o = 0;
 		while (c < end && *c != '"') {
-			if (*c == '\\' && c + 1 < end) c++;
-			if (o + 1 < cap) out[o++] = *c;
+			char ch = *c;
+			if (ch == '\\' && c + 1 < end) {
+				c++;
+				switch (*c) {
+				case 'n': ch = '\n'; break;
+				case 'r': ch = '\r'; break;
+				case 't': ch = '\t'; break;
+				default:  ch = *c;   break;
+				}
+			}
+			if (o + 1 < cap) out[o++] = ch;
 			c++;
 		}
 		if (c >= end || *c != '"') return -1;
@@ -105,14 +158,17 @@ static int json_get_u16(const char *json, size_t len, const char *key, uint16_t 
 	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
 	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return -1;
 	const char *end = json + len;
-	const char *hit = strstr(json, pat);
+	const char *hit = find_bytes(json, len, pat, (size_t)pn);
 	if (!hit || hit >= end) return -1;
 	const char *c = hit + pn;
 	while (c < end && (*c == ' ' || *c == '\t' || *c == ':')) c++;
 	if (c >= end || !isdigit((unsigned char)*c)) return -1;
-	char *eptr = NULL;
-	unsigned long v = strtoul(c, &eptr, 10);
-	if (eptr == c || v == 0 || v > 65535) return -1;
+	char num[16];
+	size_t n = 0;
+	while (c < end && isdigit((unsigned char)*c) && n + 1 < sizeof(num)) num[n++] = *c++;
+	num[n] = '\0';
+	unsigned long v = strtoul(num, NULL, 10);
+	if (v == 0 || v > 65535) return -1;
 	*out = (uint16_t)v;
 	return 0;
 }
@@ -297,6 +353,217 @@ static char *dup_str(const char *s, size_t *len_out) {
 	memcpy(cp, s, n + 1);
 	if (len_out) *len_out = n;
 	return cp;
+}
+
+static void append_match_obj(hw_buf *b, int matched, const hw_ext_match_result *res) {
+	char tail[256];
+	(void)hw_buf_append(b, matched ? "{\"matched\":true,\"extId\":" : "{\"matched\":false,\"extId\":",
+	                    matched ? 24 : 25);
+	append_json_escaped(b, res->ext_id);
+	(void)hw_buf_append(b, ",\"extName\":", 11);
+	append_json_escaped(b, res->ext_name);
+	(void)hw_buf_append(b, ",\"action\":", 10);
+	append_json_escaped(b, hw_ext_dnr_action_name(res->action));
+	int tn = snprintf(tail, sizeof(tail),
+	                  ",\"matchedRuleId\":%d,\"priority\":%d,\"isDynamic\":%s,\"isSession\":%s,\"redirectUrl\":",
+	                  res->matched_rule_id, res->priority, res->is_dynamic ? "true" : "false",
+	                  res->is_session ? "true" : "false");
+	if (tn > 0 && (size_t)tn < sizeof(tail)) (void)hw_buf_append(b, tail, (size_t)tn);
+	append_json_escaped(b, res->redirect_url);
+	(void)hw_buf_append(b, "}", 1);
+}
+
+static int handle_ext_http(const char *path, const char *method, const uint8_t *body, size_t body_len,
+                           int *status_out, char **resp_body_out, size_t *resp_len_out) {
+	hw_ext_registry *reg = hw_ext_global_registry();
+	if (!reg) {
+		*status_out = 500;
+		*resp_body_out = dup_str("{\"error\":\"extension registry unavailable\"}\n", resp_len_out);
+		return 1;
+	}
+
+	if (strcmp(path, "/_hw/ext/list") == 0 && strcmp(method, "GET") == 0) {
+		hw_ext_info *infos = calloc(HW_EXT_MAX_EXTENSIONS, sizeof(*infos));
+		if (!infos) {
+			*status_out = 500;
+			*resp_body_out = dup_str("{\"error\":\"out of memory\"}\n", resp_len_out);
+			return 1;
+		}
+		size_t n = hw_ext_list(reg, infos, HW_EXT_MAX_EXTENSIONS);
+		size_t lim = n < HW_EXT_MAX_EXTENSIONS ? n : HW_EXT_MAX_EXTENSIONS;
+		hw_buf b;
+		hw_buf_init(&b);
+		(void)hw_buf_append(&b, "{\"extensions\":[", 15);
+		for (size_t i = 0; i < lim; i++) {
+			const hw_ext_info *it = &infos[i];
+			if (i > 0) (void)hw_buf_append(&b, ",", 1);
+			(void)hw_buf_append(&b, "{\"id\":", 6);
+			append_json_escaped(&b, it->id);
+			(void)hw_buf_append(&b, ",\"name\":", 8);
+			append_json_escaped(&b, it->name);
+			(void)hw_buf_append(&b, ",\"version\":", 11);
+			append_json_escaped(&b, it->version);
+			(void)hw_buf_append(&b, ",\"rootDir\":", 11);
+			append_json_escaped(&b, it->root_dir);
+			char num[256];
+			int nn = snprintf(num, sizeof(num),
+			                  ",\"manifestVersion\":%d,\"hasServiceWorker\":%s,\"hasBgPage\":%s,"
+			                  "\"bgScriptCount\":%zu,\"staticRules\":%zu,\"dynamicRules\":%zu,"
+			                  "\"sessionRules\":%zu,\"virtualNowMs\":%llu}",
+			                  it->manifest_version, it->has_service_worker ? "true" : "false",
+			                  it->has_bg_page ? "true" : "false", it->bg_script_count,
+			                  it->static_rule_count, it->dynamic_rule_count, it->session_rule_count,
+			                  (unsigned long long)it->virtual_now_ms);
+			if (nn > 0 && (size_t)nn < sizeof(num)) (void)hw_buf_append(&b, num, (size_t)nn);
+		}
+		free(infos);
+		(void)hw_buf_append(&b, "]}\n", 3);
+		return buf_finish_json(&b, 200, status_out, resp_body_out, resp_len_out);
+	}
+
+	if (strcmp(path, "/_hw/ext/install") == 0 && strcmp(method, "POST") == 0) {
+		char dir[HW_EXT_MAX_PATH] = "";
+		char id[HW_EXT_ID_LEN + 1] = "";
+		if (!body || body_len == 0 ||
+		    json_get_str((const char *)body, body_len, "dir", dir, sizeof(dir)) != 0 || dir[0] == '\0') {
+			*status_out = 400;
+			*resp_body_out = dup_str("{\"error\":\"dir required\"}\n", resp_len_out);
+			return 1;
+		}
+		(void)json_get_str((const char *)body, body_len, "id", id, sizeof(id));
+		char installed_id[HW_EXT_ID_LEN + 1] = {0};
+		char err[256] = {0};
+		if (hw_ext_install_dir(reg, dir, id[0] ? id : NULL, installed_id, err, sizeof(err)) != 0) {
+			hw_buf b;
+			hw_buf_init(&b);
+			(void)hw_buf_append(&b, "{\"error\":", 9);
+			append_json_escaped(&b, err[0] ? err : "install failed");
+			(void)hw_buf_append(&b, "}\n", 2);
+			return buf_finish_json(&b, 400, status_out, resp_body_out, resp_len_out);
+		}
+		hw_buf b;
+		hw_buf_init(&b);
+		(void)hw_buf_append(&b, "{\"ok\":true,\"id\":", 16);
+		append_json_escaped(&b, installed_id);
+		(void)hw_buf_append(&b, "}\n", 2);
+		return buf_finish_json(&b, 200, status_out, resp_body_out, resp_len_out);
+	}
+
+	if (strcmp(path, "/_hw/ext/uninstall") == 0 && strcmp(method, "POST") == 0) {
+		char id[HW_EXT_ID_LEN + 1] = "";
+		if (!body || body_len == 0 ||
+		    json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 || id[0] == '\0') {
+			*status_out = 400;
+			*resp_body_out = dup_str("{\"error\":\"id required\"}\n", resp_len_out);
+			return 1;
+		}
+		if (hw_ext_uninstall(reg, id) != 0) {
+			*status_out = 404;
+			*resp_body_out = dup_str("{\"error\":\"not found\"}\n", resp_len_out);
+			return 1;
+		}
+		*status_out = 200;
+		*resp_body_out = dup_str("{\"ok\":true}\n", resp_len_out);
+		return 1;
+	}
+
+	if (strcmp(path, "/_hw/ext/policy") == 0 && strcmp(method, "POST") == 0) {
+		char id[HW_EXT_ID_LEN + 1] = "";
+		char key[HW_EXT_MAX_STORAGE_KEY] = "";
+		char val[4096] = "";
+		if (!body || body_len == 0 ||
+		    json_get_str((const char *)body, body_len, "id", id, sizeof(id)) != 0 || id[0] == '\0' ||
+		    json_get_str((const char *)body, body_len, "key", key, sizeof(key)) != 0 || key[0] == '\0' ||
+		    json_get_str((const char *)body, body_len, "value", val, sizeof(val)) != 0) {
+			*status_out = 400;
+			*resp_body_out = dup_str("{\"error\":\"id, key, and value required\"}\n", resp_len_out);
+			return 1;
+		}
+		if (hw_ext_storage_seed_managed(reg, id, key, val) != 0) {
+			hw_ext_info info;
+			int missing = hw_ext_get_info(reg, id, &info) != 0;
+			*status_out = missing ? 404 : 400;
+			*resp_body_out = dup_str(missing ? "{\"error\":\"not found\"}\n"
+			                                 : "{\"error\":\"invalid policy key or value\"}\n",
+			                         resp_len_out);
+			return 1;
+		}
+		*status_out = 200;
+		*resp_body_out = dup_str("{\"ok\":true}\n", resp_len_out);
+		return 1;
+	}
+
+	if (strcmp(path, "/_hw/ext/match") == 0 && strcmp(method, "POST") == 0) {
+		char url[2048] = "";
+		char ext_id[HW_EXT_ID_LEN + 1] = "";
+		char rt_str[64] = "";
+		char initiator[512] = "";
+		char http_method[32] = "";
+		if (!body || body_len == 0 ||
+		    json_get_str((const char *)body, body_len, "url", url, sizeof(url)) != 0 || url[0] == '\0') {
+			*status_out = 400;
+			*resp_body_out = dup_str("{\"error\":\"url required\"}\n", resp_len_out);
+			return 1;
+		}
+		(void)json_get_str((const char *)body, body_len, "extId", ext_id, sizeof(ext_id));
+		(void)json_get_str((const char *)body, body_len, "resourceType", rt_str, sizeof(rt_str));
+		(void)json_get_str((const char *)body, body_len, "initiator", initiator, sizeof(initiator));
+		(void)json_get_str((const char *)body, body_len, "method", http_method, sizeof(http_method));
+
+		uint32_t rtype = HW_EXT_RES_MAIN_FRAME;
+		if (rt_str[0] != '\0') {
+			rtype = hw_ext_resource_type_from_str(rt_str);
+			if (rtype == 0) {
+				*status_out = 400;
+				*resp_body_out = dup_str("{\"error\":\"invalid resourceType\"}\n", resp_len_out);
+				return 1;
+			}
+		}
+
+		const char *init_arg = initiator[0] ? initiator : NULL;
+		const char *meth_arg = http_method[0] ? http_method : NULL;
+		if (ext_id[0] != '\0') {
+			hw_ext_match_result res;
+			int matched = hw_ext_match_url_ex(reg, ext_id, url, init_arg, meth_arg, rtype, &res);
+			if (matched < 0) {
+				*status_out = 404;
+				*resp_body_out = dup_str("{\"error\":\"not found\"}\n", resp_len_out);
+				return 1;
+			}
+			hw_buf b;
+			hw_buf_init(&b);
+			append_match_obj(&b, matched, &res);
+			(void)hw_buf_append(&b, "\n", 1);
+			return buf_finish_json(&b, 200, status_out, resp_body_out, resp_len_out);
+		}
+
+		hw_ext_info *infos = calloc(HW_EXT_MAX_EXTENSIONS, sizeof(*infos));
+		if (!infos) {
+			*status_out = 500;
+			*resp_body_out = dup_str("{\"error\":\"out of memory\"}\n", resp_len_out);
+			return 1;
+		}
+		size_t n = hw_ext_list(reg, infos, HW_EXT_MAX_EXTENSIONS);
+		size_t lim = n < HW_EXT_MAX_EXTENSIONS ? n : HW_EXT_MAX_EXTENSIONS;
+		hw_buf b;
+		hw_buf_init(&b);
+		(void)hw_buf_append(&b, "{\"results\":[", 12);
+		size_t emitted = 0;
+		for (size_t i = 0; i < lim; i++) {
+			hw_ext_match_result res;
+			int matched = hw_ext_match_url_ex(reg, infos[i].id, url, init_arg, meth_arg, rtype, &res);
+			if (matched < 0) continue;
+			if (emitted++ > 0) (void)hw_buf_append(&b, ",", 1);
+			append_match_obj(&b, matched, &res);
+		}
+		free(infos);
+		(void)hw_buf_append(&b, "]}\n", 3);
+		return buf_finish_json(&b, 200, status_out, resp_body_out, resp_len_out);
+	}
+
+	*status_out = 404;
+	*resp_body_out = dup_str("{\"error\":\"not found\"}\n", resp_len_out);
+	return 1;
 }
 
 int hw_runtime_ctrl_handle_http(hw_runtime_ctrl *rc, const hw_http_request *req, const uint8_t *body, size_t body_len,
@@ -516,6 +783,10 @@ int hw_runtime_ctrl_handle_http(hw_runtime_ctrl *rc, const hw_http_request *req,
 		*status_out = removed ? 200 : 404;
 		*resp_body_out = dup_str(removed ? "{\"ok\":true}\n" : "{\"error\":\"not found\"}\n", resp_len_out);
 		return 1;
+	}
+
+	if (strncmp(path, "/_hw/ext/", 9) == 0) {
+		return handle_ext_http(path, req->method, body, body_len, status_out, resp_body_out, resp_len_out);
 	}
 
 	*status_out = 404;

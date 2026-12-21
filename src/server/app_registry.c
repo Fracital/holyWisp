@@ -23,6 +23,7 @@ typedef struct app_instance {
 	void *state;
 	void *dl_handle;
 	hw_app_health_fn health_fn;
+	hw_app_filter_check_fn filter_check_fn;
 	size_t mount_lens[HW_APP_MAX_MOUNTS];
 	char name[64];
 } app_instance;
@@ -238,6 +239,12 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		memcpy(&hfn, &hsym, sizeof(hfn));
 		reg->items[reg->count - 1].health_fn = hfn;
 	}
+	void *fsym = dlsym(dl, "hw_app_filter_check_v1");
+	if (fsym) {
+		hw_app_filter_check_fn ffn;
+		memcpy(&ffn, &fsym, sizeof(ffn));
+		reg->items[reg->count - 1].filter_check_fn = ffn;
+	}
 	return 0;
 #endif
 }
@@ -259,11 +266,13 @@ int hw_app_registry_dispatch_http(const hw_app_registry *reg, const hw_app_http_
 }
 
 int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
-	if (!reg || !conn || !frame) return -1;
+	if (!reg || !conn || !frame || !conn->path) return -1;
+	char norm[1024];
+	if (normalize_app_path(conn->path, norm, sizeof(norm)) != 0) return 0;
 	for (size_t i = 0; i < reg->count; i++) {
 		const app_instance *inst = &reg->items[i];
 		if (!inst->mod || !inst->mod->on_ws) continue;
-		if (!path_matches_mounts(inst, conn->path)) continue;
+		if (!norm_path_matches_mounts(inst, norm)) continue;
 		int r = inst->mod->on_ws(inst->state, conn, frame);
 		if (r != 0) return r;
 	}
@@ -287,6 +296,29 @@ int hw_app_registry_allow_domain(const hw_app_registry *reg, const char *domain)
 		if (!inst->mod || !inst->mod->allow_domain) continue;
 		int r = inst->mod->allow_domain(inst->state, domain);
 		if (r >= 0) return r;
+	}
+	return -1;
+}
+
+int hw_app_registry_set_filter_check(hw_app_registry *reg, const char *name, hw_app_filter_check_fn fn) {
+	if (!reg || !name || !*name) return -1;
+	for (size_t i = 0; i < reg->count; i++) {
+		if (strcmp(reg->items[i].name, name) == 0) {
+			reg->items[i].filter_check_fn = fn;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int hw_app_registry_filter_check(const hw_app_registry *reg, const char *url, const char *vendor_slug,
+                                 char *category_out, size_t category_cap) {
+	if (category_out && category_cap > 0) category_out[0] = '\0';
+	if (!reg || !url || !*url) return -1;
+	for (size_t i = 0; i < reg->count; i++) {
+		const app_instance *inst = &reg->items[i];
+		if (!inst->filter_check_fn) continue;
+		return inst->filter_check_fn(inst->state, url, vendor_slug, category_out, category_cap);
 	}
 	return -1;
 }

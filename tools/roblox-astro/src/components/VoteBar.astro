@@ -1,0 +1,22 @@
+---
+interface Props {
+  upvotes: number;
+  downvotes: number;
+  showCounts?: boolean;
+}
+
+const { upvotes = 0, downvotes = 0, showCounts = false } = Astro.props;
+const total = upvotes + downvotes;
+const pct = total > 0 ? Math.round((upvotes / total) * 100) : 0;
+---
+<div class="rbx-votebar" aria-label={`Rating ${pct}%`}>
+  <div class="rbx-votebar-track">
+    <div class="rbx-votebar-fill" style={`width:${pct}%`}></div>
+  </div>
+  {showCounts && (
+    <div class="rbx-votebar-labels">
+      <span>{pct}% Like ({upvotes})</span>
+      <span>{downvotes} Dislike</span>
+    </div>
+  )}
+</div>

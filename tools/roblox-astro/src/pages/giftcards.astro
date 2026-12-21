@@ -1,0 +1,137 @@
+---
+import Shell from '../layouts/Shell.astro';
+
+const cardTiers = [
+  { value: '$10', robux: '800 Robux', bonus: 'Classic Fedora Virtual Item', grad: 'linear-gradient(135deg,#1d2b64 0%,#335fff 100%)' },
+  { value: '$25', robux: '2,000 Robux', bonus: 'Cosmic Visor Virtual Item', grad: 'linear-gradient(135deg,#0f766e 0%,#14b8a6 100%)' },
+  { value: '$50', robux: '4,500 Robux', bonus: 'Emerald Crown Virtual Item', grad: 'linear-gradient(135deg,#4c1d95 0%,#8b5cf6 100%)' },
+  { value: '$100', robux: '10,000 Robux', bonus: 'Valkyrie Wings Virtual Item', grad: 'linear-gradient(135deg,#9a3412 0%,#f59e0b 100%)' },
+];
+
+const faqs = [
+  {
+    q: 'What can Roblox Gift Cards be used for?',
+    a: 'Gift Card credit can be redeemed for Robux or a Roblox Premium subscription, and each card includes a bonus virtual item for your avatar.',
+  },
+  {
+    q: 'How do I redeem my Gift Card code?',
+    a: 'Visit the Redeem page, sign in to your Roblox account, enter the PIN code, and your Robux balance updates immediately.',
+  },
+  {
+    q: 'Do Gift Cards expire?',
+    a: 'No. Gift Card balances remain on your account until you convert them into Robux or spend them in the Marketplace.',
+  },
+];
+---
+<Shell title="Gift Cards" activePath="/giftcards">
+  <section class="rbx-gc-hero">
+    <div style="max-width:560px">
+      <span class="rbx-pill" style="background:rgba(255,255,255,0.16);color:#fff;margin-bottom:10px;display:inline-block">
+        Digital &amp; Physical Gift Cards
+      </span>
+      <h1 class="rbx-page-title" style="color:#fff;font-size:30px;margin-bottom:10px">
+        Give the Gift of Roblox
+      </h1>
+      <p style="margin:0 0 18px;color:rgba(255,255,255,0.88);font-size:15px">
+        Redeem for Robux, unlock exclusive monthly virtual items, and customize your avatar across every experience.
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a href="/redeem" class="rbx-btn rbx-btn-primary">Redeem a Gift Card</a>
+        <a href="/robux" class="rbx-btn" style="background:rgba(255,255,255,0.14);color:#fff;border-color:rgba(255,255,255,0.3)">
+          View Robux Packages
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="rbx-section">
+    <div class="rbx-section-head">
+      <h2 class="rbx-section-title">Choose a Gift Card Amount</h2>
+      <a href="/redeem" class="rbx-see-all">Already have a code? Redeem &rarr;</a>
+    </div>
+    <div class="rbx-gc-grid">
+      {cardTiers.map((card) => (
+        <article class="rbx-gc-card">
+          <div class="rbx-gc-art" style={`background:${card.grad}`}>
+            <span class="rbx-gc-brand">ROBLOX</span>
+            <strong class="rbx-gc-val">{card.value}</strong>
+          </div>
+          <div class="rbx-gc-body">
+            <h3 style="margin:0 0 4px;font-size:17px">{card.value} Gift Card</h3>
+            <div style="font-size:13px;font-weight:600;color:var(--rbx-text-secondary)">Up to {card.robux}</div>
+            <div style="font-size:12px;color:var(--rbx-text-muted);margin:6px 0 14px">
+              Includes: {card.bonus}
+            </div>
+            <a href="/redeem" class="rbx-btn rbx-btn-primary rbx-btn-sm" style="width:100%">
+              Redeem / Preview
+            </a>
+          </div>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="rbx-section">
+    <h2 class="rbx-section-title" style="margin-bottom:12px">Frequently Asked Questions</h2>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      {faqs.map((item) => (
+        <details class="rbx-panel" style="cursor:pointer">
+          <summary style="font-weight:700;font-size:14px">{item.q}</summary>
+          <p style="margin:10px 0 0;color:var(--rbx-text-secondary);font-size:13px">{item.a}</p>
+        </details>
+      ))}
+    </div>
+  </section>
+
+  <style>
+    .rbx-gc-hero {
+      padding: 32px 28px;
+      border-radius: var(--rbx-radius-lg);
+      background: linear-gradient(135deg, #111827 0%, #1e3a8a 58%, #335fff 100%);
+      margin-bottom: 24px;
+    }
+
+    .rbx-gc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-gc-card {
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      overflow: hidden;
+      background: var(--rbx-surface-raised);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rbx-gc-art {
+      height: 126px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      color: #ffffff;
+    }
+
+    .rbx-gc-brand {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      opacity: 0.9;
+    }
+
+    .rbx-gc-val {
+      font-size: 30px;
+      font-weight: 700;
+    }
+
+    .rbx-gc-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+    }
+  </style>
+</Shell>

@@ -1223,12 +1223,69 @@ static void test_nginx_conf_acme_directives(void) {
 	hw_nginx_config_free(nc);
 }
 
+// ---- Test 5: DNS preflight guard (NXDOMAIN & mismatched expected_ips skip ACME) --------------
+
+static void test_dns_preflight_guard(void) {
+	mock_redis r;
+	mock_redis_start(&r);
+	mock_redis_hset(&r, "nxdomain-acme-guard-test.invalid.example", "fracital");
+
+	hw_cert_cache_config ccfg;
+	hw_cert_cache_config_defaults(&ccfg);
+	snprintf(ccfg.redis.host, sizeof(ccfg.redis.host), "127.0.0.1");
+	ccfg.redis.port = r.port;
+	ccfg.invalidation_channel[0] = '\0';
+	hw_cert_cache *cc = hw_cert_cache_new(&ccfg);
+	CHECK(cc != NULL, "cert_cache");
+
+	mock_acme acme_srv;
+	mock_acme_start(&acme_srv, 0);
+
+	hw_acme_config ac;
+	hw_acme_config_defaults(&ac);
+	snprintf(ac.directory_url, sizeof(ac.directory_url), "http://127.0.0.1:%u/directory", acme_srv.port);
+	ac.cert_cache = cc;
+	ac.poll_interval_ms = 10;
+	ac.poll_timeout_ms = 2000;
+	ac.dns_backoff_min_ms = 5000;
+	snprintf(ac.expected_ips[0], sizeof(ac.expected_ips[0]), "198.51.100.1");
+	ac.expected_ip_count = 1;
+
+	hw_acme_client *acme = hw_acme_client_new(&ac);
+	CHECK(acme != NULL, "acme_client_new");
+
+	// Direct preflight checks: NXDOMAIN returns 0; localhost (127.0.0.1) mismatches 198.51.100.1.
+	CHECK_EQ(hw_acme_dns_preflight(acme, "nxdomain-acme-guard-test.invalid.example"), 0);
+	CHECK_EQ(hw_acme_dns_preflight(acme, "localhost"), 0);
+
+	// Process an eligible NXDOMAIN host: must skip without creating any ACME order and enter backoff.
+	CHECK_EQ(hw_acme_client_process_domain(acme, "nxdomain-acme-guard-test.invalid.example"), 0);
+	CHECK_EQ(atomic_load(&acme_srv.order_count), 0);
+	CHECK_EQ(hw_acme_client_enqueue(acme, "nxdomain-acme-guard-test.invalid.example"), 0);
+	usleep(100000);
+	CHECK_EQ(atomic_load(&acme_srv.order_count), 0);
+
+	hw_acme_client_free(acme);
+
+	// Matching expected_ips (127.0.0.1) passes preflight for localhost.
+	snprintf(ac.expected_ips[0], sizeof(ac.expected_ips[0]), "127.0.0.1");
+	acme = hw_acme_client_new(&ac);
+	CHECK(acme != NULL, "acme_client_new matching");
+	CHECK_EQ(hw_acme_dns_preflight(acme, "localhost"), 1);
+
+	hw_acme_client_free(acme);
+	hw_cert_cache_free(cc);
+	mock_acme_stop(&acme_srv);
+	mock_redis_stop(&r);
+}
+
 int main(void) {
 	signal(SIGPIPE, SIG_IGN);
 	RUN(test_domain_validation_and_eligibility_gate);
 	RUN(test_e2e_http01_issuance_and_tls_sni);
 	RUN(test_lock_backoff_and_renewal);
 	RUN(test_nginx_conf_acme_directives);
+	RUN(test_dns_preflight_guard);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

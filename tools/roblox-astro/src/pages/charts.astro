@@ -1,0 +1,891 @@
+---
+import Shell from '../layouts/Shell.astro';
+
+const sections = [
+  { id: 'trending', title: 'Top Trending', subtitle: '' },
+  { id: 'up_and_coming', title: 'Up-and-Coming', subtitle: '' },
+  { id: 'most_playing', title: 'Top Playing Now', subtitle: 'Results for all devices and locations' },
+  { id: 'top_rated', title: 'Fun with Friends', subtitle: '' },
+  { id: 'top_visits', title: 'Top Revisited', subtitle: '' },
+];
+
+const devices = [
+  { id: 'computer', label: 'Computer' },
+  { id: 'phone', label: 'Phone' },
+  { id: 'tablet', label: 'Tablet' },
+  { id: 'console', label: 'Console' },
+  { id: 'vr', label: 'VR' },
+];
+
+const countries = [
+  { id: 'us', label: 'United States' },
+  { id: 'all', label: 'All Locations' },
+  { id: 'gb', label: 'United Kingdom' },
+  { id: 'ca', label: 'Canada' },
+  { id: 'de', label: 'Germany' },
+  { id: 'jp', label: 'Japan' },
+];
+---
+<Shell title="Charts" activePath="/charts">
+  <div class="rbx-charts-page">
+    <header class="rbx-charts-header">
+      <h1 class="rbx-charts-heading">Charts</h1>
+      <div class="rbx-charts-filters" role="group" aria-label="Chart filters">
+        <div class="rbx-charts-dropdown" data-dropdown="device">
+          <button
+            id="charts-device-btn"
+            type="button"
+            class="rbx-charts-pill"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="charts-device-menu"
+          >
+            <span id="charts-device-label">Computer</span>
+            <svg class="rbx-charts-caret" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4.2 6.2L8 10l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <ul id="charts-device-menu" class="rbx-charts-menu" role="listbox" aria-label="Device" hidden>
+            {devices.map((d) => (
+              <li>
+                <button type="button" class="rbx-charts-menu-item" role="option" data-value={d.id} data-label={d.label} aria-selected={d.id === 'computer' ? 'true' : 'false'}>
+                  {d.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div class="rbx-charts-dropdown" data-dropdown="country">
+          <button
+            id="charts-country-btn"
+            type="button"
+            class="rbx-charts-pill"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="charts-country-menu"
+          >
+            <span id="charts-country-label">United States</span>
+            <svg class="rbx-charts-caret" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4.2 6.2L8 10l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <ul id="charts-country-menu" class="rbx-charts-menu" role="listbox" aria-label="Country" hidden>
+            {countries.map((c) => (
+              <li>
+                <button type="button" class="rbx-charts-menu-item" role="option" data-value={c.id} data-label={c.label} aria-selected={c.id === 'us' ? 'true' : 'false'}>
+                  {c.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </header>
+
+    <div id="charts-carousels" class="rbx-charts-carousels">
+      {sections.map((section) => (
+        <section class="rbx-charts-shelf" data-sort={section.id} aria-labelledby={`charts-heading-${section.id}`}>
+          <div class="rbx-charts-shelf-head">
+            <div class="rbx-charts-shelf-title-wrap">
+              <h2 id={`charts-heading-${section.id}`} class="rbx-charts-shelf-title">{section.title}</h2>
+              <button type="button" class="rbx-charts-info-btn" aria-label={`About ${section.title}`} title={section.title}>
+                <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.75" fill="none" stroke="currentColor" stroke-width="1.35" />
+                  <circle cx="8" cy="5.2" r="0.9" fill="currentColor" />
+                  <path d="M8 7.6v3.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+            <a href={`/charts?sort=${section.id}`} class="rbx-charts-see-all">
+              <span>See All</span>
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 8h9.5M8.5 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </a>
+          </div>
+          {section.subtitle && (
+            <p class="rbx-charts-shelf-subtitle">{section.subtitle}</p>
+          )}
+          <div class="rbx-charts-carousel-wrap">
+            <button type="button" class="rbx-charts-nav rbx-charts-nav--prev" data-dir="-1" aria-label={`Scroll ${section.title} left`}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M10.2 3.2L5.4 8l4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <div class="rbx-charts-track" data-track={section.id}>
+              {Array.from({ length: 8 }).map(() => (
+                <div class="rbx-charts-skeleton-card" aria-hidden="true">
+                  <div class="rbx-charts-skeleton-thumb"></div>
+                  <div class="rbx-charts-skeleton-line"></div>
+                  <div class="rbx-charts-skeleton-line rbx-charts-skeleton-line--short"></div>
+                </div>
+              ))}
+            </div>
+            <button type="button" class="rbx-charts-nav rbx-charts-nav--next" data-dir="1" aria-label={`Scroll ${section.title} right`}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5.8 3.2L10.6 8l-4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+        </section>
+      ))}
+    </div>
+
+    <section id="charts-expanded" class="rbx-charts-expanded" hidden>
+      <div class="rbx-charts-shelf-head">
+        <div class="rbx-charts-shelf-title-wrap">
+          <h2 id="charts-expanded-title" class="rbx-charts-shelf-title">Top Trending</h2>
+        </div>
+        <a href="/charts" class="rbx-charts-see-all">
+          <span>Back to Charts</span>
+        </a>
+      </div>
+      <div id="charts-expanded-grid" class="rbx-charts-expanded-grid"></div>
+      <div class="rbx-charts-load-more-wrap">
+        <button id="charts-load-more" type="button" class="rbx-btn" hidden>Load More</button>
+      </div>
+    </section>
+  </div>
+
+  <style is:global>
+    .rbx-charts-page {
+      width: 100%;
+      padding-top: 4px;
+    }
+
+    .rbx-charts-header {
+      margin-bottom: 20px;
+    }
+
+    .rbx-charts-heading {
+      margin: 0 0 12px;
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.2;
+      color: var(--rbx-text-primary, #202227);
+      letter-spacing: -0.015em;
+    }
+
+    .rbx-charts-filters {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .rbx-charts-dropdown {
+      position: relative;
+      display: inline-flex;
+    }
+
+    .rbx-charts-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 999px;
+      background: rgb(39, 41, 48);
+      color: #ffffff;
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 120ms ease;
+    }
+
+    .rbx-charts-pill:hover {
+      background: rgb(54, 57, 66);
+    }
+
+    .rbx-charts-pill:focus-visible {
+      outline: 2px solid #335fff;
+      outline-offset: 2px;
+    }
+
+    .rbx-charts-caret {
+      flex-shrink: 0;
+    }
+
+    .rbx-charts-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      z-index: 40;
+      min-width: 168px;
+      margin: 0;
+      padding: 6px;
+      list-style: none;
+      background: var(--rbx-bg-elevated, #ffffff);
+      border: 1px solid var(--rbx-border, #e0e2e7);
+      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+
+    .rbx-charts-menu-item {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--rbx-text-primary, #202227);
+      font-size: 14px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .rbx-charts-menu-item:hover {
+      background: var(--rbx-surface, #f2f3f5);
+    }
+
+    .rbx-charts-menu-item[aria-selected='true'] {
+      font-weight: 700;
+      background: var(--rbx-surface, #f2f3f5);
+    }
+
+    .rbx-charts-carousels {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .rbx-charts-shelf {
+      min-width: 0;
+    }
+
+    .rbx-charts-shelf-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .rbx-charts-shelf-title-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .rbx-charts-shelf-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--rbx-text-primary, #202227);
+    }
+
+    .rbx-charts-info-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--rbx-text-muted, #6a6f81);
+      cursor: default;
+    }
+
+    .rbx-charts-shelf-subtitle {
+      margin: -4px 0 10px;
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 1.35;
+      color: var(--rbx-text-muted, #606162);
+    }
+
+    .rbx-charts-see-all {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 15px;
+      font-weight: 500;
+      line-height: 1;
+      color: var(--rbx-text-primary, #202227);
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .rbx-charts-see-all:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-charts-carousel-wrap {
+      position: relative;
+      display: flex;
+      align-items: stretch;
+    }
+
+    .rbx-charts-nav {
+      position: absolute;
+      top: 0;
+      z-index: 5;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 224px;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: rgb(247, 247, 248);
+      color: rgb(32, 34, 39);
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+
+    .rbx-charts-nav:hover {
+      background: rgba(235, 236, 240, 0.96);
+    }
+
+    .rbx-charts-nav--prev {
+      left: 0;
+    }
+
+    .rbx-charts-nav--next {
+      right: 0;
+    }
+
+    .rbx-charts-track {
+      display: flex;
+      flex-direction: row;
+      gap: 12px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scroll-behavior: smooth;
+      scrollbar-width: none;
+      padding: 0 32px 6px;
+      width: 100%;
+    }
+
+    .rbx-charts-track::-webkit-scrollbar {
+      display: none;
+    }
+
+    .rbx-charts-card {
+      flex: 0 0 150px;
+      width: 150px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      color: inherit;
+      text-decoration: none;
+      min-width: 0;
+    }
+
+    .rbx-charts-card:hover .rbx-charts-thumb {
+      opacity: 0.9;
+    }
+
+    .rbx-charts-thumb-box {
+      position: relative;
+      width: 150px;
+      height: 150px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--rbx-surface, #e8eaed);
+      flex-shrink: 0;
+    }
+
+    .rbx-charts-thumb {
+      display: block;
+      width: 150px;
+      height: 150px;
+      object-fit: cover;
+      transition: opacity 150ms ease;
+    }
+
+    .rbx-charts-thumb-fallback {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 150px;
+      height: 150px;
+      color: #ffffff;
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+
+    .rbx-charts-card-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.28;
+      color: var(--rbx-text-primary, #202227);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+      min-height: 38.4px;
+    }
+
+    .rbx-charts-card-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 16px;
+      color: var(--rbx-text-muted, #606162);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .rbx-charts-metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .rbx-charts-metric-sprite {
+      display: inline-block;
+      width: 13px;
+      height: 13px;
+      overflow: hidden;
+      vertical-align: middle;
+      flex-shrink: 0;
+      line-height: 0;
+    }
+
+    .rbx-charts-metric-sprite img {
+      display: block;
+      max-width: none;
+      width: 26px;
+      height: 52px;
+      filter: brightness(0.45);
+    }
+
+    .rbx-charts-skeleton-card {
+      flex: 0 0 150px;
+      width: 150px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .rbx-charts-skeleton-thumb {
+      width: 150px;
+      height: 150px;
+      border-radius: 8px;
+      background: var(--rbx-surface, #e8eaed);
+    }
+
+    .rbx-charts-skeleton-line {
+      height: 14px;
+      width: 88%;
+      border-radius: 4px;
+      background: var(--rbx-surface, #e8eaed);
+    }
+
+    .rbx-charts-skeleton-line--short {
+      width: 55%;
+      height: 12px;
+    }
+
+    .rbx-charts-empty {
+      padding: 20px 0;
+      font-size: 14px;
+      color: var(--rbx-text-muted, #606162);
+    }
+
+    .rbx-charts-expanded-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 150px));
+      gap: 20px 12px;
+    }
+
+    .rbx-charts-load-more-wrap {
+      margin-top: 24px;
+      text-align: center;
+    }
+  </style>
+
+  <script>
+    import { CatalogApi, TrendingApi, formatCompact, votePercent } from '../lib/api';
+    import type { CatalogEntry, TrendingEntry, TrendingSort } from '../lib/api';
+    import { isSafeSameOriginImg } from '../lib/render';
+    import { OFFICIAL_ASSETS, OFFICIAL_SPRITE_ICONS } from '../components/officialAssets';
+
+    interface ChartCardData {
+      placeId: number;
+      title: string;
+      imgSrc: string;
+      ratingPct: number | null;
+      metricLabel: string;
+      metricTitle: string;
+    }
+
+    const SECTION_META: ReadonlyArray<{ id: TrendingSort; title: string; fallbackSort: string }> = [
+      { id: 'trending', title: 'Top Trending', fallbackSort: 'curated' },
+      { id: 'up_and_coming', title: 'Up-and-Coming', fallbackSort: 'updated' },
+      { id: 'most_playing', title: 'Top Playing Now', fallbackSort: 'popular' },
+      { id: 'top_rated', title: 'Fun with Friends', fallbackSort: 'top_rated' },
+      { id: 'top_visits', title: 'Top Revisited', fallbackSort: 'popular' },
+    ];
+
+    const VALID_SORTS = new Set<string>(SECTION_META.map((s) => s.id));
+    const FALLBACK_SORT_MAP = new Map<string, string>(SECTION_META.map((s) => [s.id, s.fallbackSort]));
+    const TITLE_MAP = new Map<string, string>(SECTION_META.map((s) => [s.id, s.title]));
+
+    const CARD_PALETTES: ReadonlyArray<readonly [string, string]> = [
+      ['#1d2b64', '#335fff'],
+      ['#1f2937', '#0f766e'],
+      ['#312e81', '#6d28d9'],
+      ['#1e293b', '#0284c7'],
+      ['#27272a', '#b45309'],
+      ['#1e1b4b', '#be185d'],
+    ];
+
+    function cardGradient(seed: string): string {
+      let h = 2166136261;
+      for (let i = 0; i < seed.length; i++) {
+        h ^= seed.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const pair = CARD_PALETTES[Math.abs(h) % CARD_PALETTES.length]!;
+      return `linear-gradient(135deg,${pair[0]} 0%,${pair[1]} 100%)`;
+    }
+
+    function createFallbackThumb(title: string, placeId: number): HTMLDivElement {
+      const div = document.createElement('div');
+      div.className = 'rbx-charts-thumb-fallback';
+      div.style.background = cardGradient(title || String(placeId));
+      div.textContent = (title || 'EX').slice(0, 2).toUpperCase();
+      return div;
+    }
+
+    function createSpriteIcon(name: 'votes-up' | 'votes-playing'): HTMLSpanElement {
+      const spec = OFFICIAL_SPRITE_ICONS[name];
+      const asset = OFFICIAL_ASSETS[spec.assetId];
+      const size = 13;
+      const span = document.createElement('span');
+      span.className = 'rbx-charts-metric-sprite';
+      span.setAttribute('aria-hidden', 'true');
+
+      const img = document.createElement('img');
+      img.src = asset.publicUrl;
+      img.alt = '';
+      img.width = spec.cols * size;
+      img.height = spec.rows * size;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.style.transform = `translate(${-(spec.col * size)}px,${-(spec.row * size)}px)`;
+
+      span.appendChild(img);
+      return span;
+    }
+
+    function buildChartCard(card: ChartCardData): HTMLAnchorElement {
+      const link = document.createElement('a');
+      link.href = `/games/${encodeURIComponent(String(card.placeId))}`;
+      link.className = 'rbx-charts-card';
+
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'rbx-charts-thumb-box';
+
+      if (card.imgSrc) {
+        const img = document.createElement('img');
+        img.src = card.imgSrc;
+        img.alt = card.title;
+        img.width = 150;
+        img.height = 150;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.className = 'rbx-charts-thumb';
+        img.addEventListener('error', () => {
+          if (img.parentNode === thumbBox) {
+            thumbBox.replaceChild(createFallbackThumb(card.title, card.placeId), img);
+          }
+        }, { once: true });
+        thumbBox.appendChild(img);
+      } else {
+        thumbBox.appendChild(createFallbackThumb(card.title, card.placeId));
+      }
+
+      const titleEl = document.createElement('h3');
+      titleEl.className = 'rbx-charts-card-title';
+      titleEl.title = card.title;
+      titleEl.textContent = card.title;
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'rbx-charts-card-meta';
+
+      if (card.ratingPct !== null) {
+        const ratingSpan = document.createElement('span');
+        ratingSpan.className = 'rbx-charts-metric';
+        ratingSpan.title = 'Rating';
+        ratingSpan.appendChild(createSpriteIcon('votes-up'));
+        const ratingText = document.createElement('span');
+        ratingText.textContent = `${card.ratingPct}%`;
+        ratingSpan.appendChild(ratingText);
+        metaEl.appendChild(ratingSpan);
+      }
+
+      const countSpan = document.createElement('span');
+      countSpan.className = 'rbx-charts-metric';
+      countSpan.title = card.metricTitle;
+      countSpan.appendChild(createSpriteIcon('votes-playing'));
+      const countText = document.createElement('span');
+      countText.textContent = card.metricLabel;
+      countSpan.appendChild(countText);
+      metaEl.appendChild(countSpan);
+
+      link.appendChild(thumbBox);
+      link.appendChild(titleEl);
+      link.appendChild(metaEl);
+      return link;
+    }
+
+    function normalizeTrending(entry: TrendingEntry): ChartCardData {
+      let ratingPct: number | null = null;
+      if (typeof entry.likeRatio === 'number' && Number.isFinite(entry.likeRatio) && entry.likeRatio > 0) {
+        ratingPct = Math.round(entry.likeRatio * 100);
+      } else if ((entry.upvotes ?? 0) + (entry.downvotes ?? 0) > 0) {
+        ratingPct = votePercent(entry.upvotes ?? 0, entry.downvotes ?? 0);
+      }
+      const imgSrc = isSafeSameOriginImg(entry.iconUrl)
+        ? entry.iconUrl!
+        : isSafeSameOriginImg(entry.thumbnailUrl)
+          ? entry.thumbnailUrl!
+          : '';
+      const visits = typeof entry.visits === 'number' && entry.visits > 0 ? entry.visits : 0;
+      const metricLabel = visits > 0 ? formatCompact(visits) : '0';
+      return {
+        placeId: entry.placeId,
+        title: entry.title || 'Experience',
+        imgSrc,
+        ratingPct,
+        metricLabel,
+        metricTitle: 'Total Visits',
+      };
+    }
+
+    function normalizeCatalog(entry: CatalogEntry): ChartCardData {
+      const hasVotes = (entry.upvotes ?? 0) + (entry.downvotes ?? 0) > 0;
+      const ratingPct = hasVotes ? votePercent(entry.upvotes, entry.downvotes) : null;
+      const imgSrc = isSafeSameOriginImg(entry.thumbnail) ? entry.thumbnail : '';
+      const visits = entry.visits > 0 ? entry.visits : 0;
+      const metricLabel = visits > 0 ? formatCompact(visits) : '0';
+      return {
+        placeId: entry.placeId,
+        title: entry.title || 'Experience',
+        imgSrc,
+        ratingPct,
+        metricLabel,
+        metricTitle: 'Total Visits',
+      };
+    }
+
+    function clearAndAppend(container: Element, nodes: Node[]): void {
+      container.replaceChildren(...nodes);
+    }
+
+    function createEmptyMessage(text: string): HTMLDivElement {
+      const div = document.createElement('div');
+      div.className = 'rbx-charts-empty';
+      div.textContent = text;
+      return div;
+    }
+
+    async function fetchSortCards(
+      sort: TrendingSort,
+      page: number,
+      limit: number,
+      cursor: string | null,
+    ): Promise<{ cards: ChartCardData[]; hasMore: boolean; nextCursor: string | null }> {
+      try {
+        const res = await TrendingApi.query({ era: 'all', sort, page, limit });
+        const entries = res.entries || [];
+        if (entries.length > 0 || page > 1) {
+          return {
+            cards: entries.map(normalizeTrending),
+            hasMore: Boolean(res.hasMore && entries.length > 0),
+            nextCursor: null,
+          };
+        }
+      } catch {
+        // Fall through to catalog API
+      }
+
+      const res = await CatalogApi.listEntries({
+        sort: FALLBACK_SORT_MAP.get(sort) || 'curated',
+        limit,
+        cursor: cursor || undefined,
+      });
+      const entries = res.entries || [];
+      return {
+        cards: entries.map(normalizeCatalog),
+        hasMore: Boolean(res.hasMore && entries.length > 0),
+        nextCursor: res.nextCursor,
+      };
+    }
+
+    function initDropdown(
+      wrapperAttr: string,
+      btnId: string,
+      menuId: string,
+      labelId: string,
+      paramKey: string,
+    ): void {
+      const wrapper = document.querySelector<HTMLElement>(`[data-dropdown="${wrapperAttr}"]`);
+      const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+      const menu = document.getElementById(menuId) as HTMLUListElement | null;
+      const label = document.getElementById(labelId);
+      if (!wrapper || !btn || !menu || !label) return;
+
+      const params = new URLSearchParams(window.location.search);
+      const initialVal = params.get(paramKey);
+      if (initialVal) {
+        menu.querySelectorAll<HTMLButtonElement>('[role="option"]').forEach((opt) => {
+          const match = opt.dataset.value === initialVal;
+          opt.setAttribute('aria-selected', match ? 'true' : 'false');
+          if (match && opt.dataset.label) {
+            label.textContent = opt.dataset.label;
+          }
+        });
+      }
+
+      const close = (): void => {
+        menu.hidden = true;
+        btn.setAttribute('aria-expanded', 'false');
+      };
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = !menu.hidden;
+        document.querySelectorAll<HTMLUListElement>('.rbx-charts-menu').forEach((m) => {
+          m.hidden = true;
+        });
+        document.querySelectorAll<HTMLButtonElement>('.rbx-charts-pill').forEach((b) => {
+          b.setAttribute('aria-expanded', 'false');
+        });
+        if (!isOpen) {
+          menu.hidden = false;
+          btn.setAttribute('aria-expanded', 'true');
+        }
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[role="option"]').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          const val = opt.dataset.value || '';
+          const text = opt.dataset.label || opt.textContent || '';
+          label.textContent = text;
+          menu.querySelectorAll<HTMLButtonElement>('[role="option"]').forEach((o) => {
+            o.setAttribute('aria-selected', o === opt ? 'true' : 'false');
+          });
+          const next = new URL(window.location.href);
+          if (val) next.searchParams.set(paramKey, val);
+          window.history.replaceState(null, '', next.toString());
+          close();
+        });
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!wrapper.contains(e.target as Node)) close();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') close();
+      });
+    }
+
+    function wireCarouselButtons(): void {
+      document.querySelectorAll<HTMLButtonElement>('.rbx-charts-nav').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const wrap = btn.closest('.rbx-charts-carousel-wrap');
+          const track = wrap?.querySelector<HTMLElement>('.rbx-charts-track');
+          if (!track) return;
+          const dir = btn.dataset.dir === '-1' ? -1 : 1;
+          const step = Math.max(324, Math.floor(track.clientWidth * 0.78));
+          track.scrollBy({ left: dir * step, behavior: 'smooth' });
+        });
+      });
+    }
+
+    async function loadCarousels(): Promise<void> {
+      await Promise.allSettled(
+        SECTION_META.map(async (section) => {
+          const track = document.querySelector<HTMLElement>(`[data-track="${section.id}"]`);
+          if (!track) return;
+          try {
+            const { cards } = await fetchSortCards(section.id, 1, 24, null);
+            if (cards.length === 0) {
+              clearAndAppend(track, [createEmptyMessage('No experiences available.')]);
+              return;
+            }
+            clearAndAppend(track, cards.map(buildChartCard));
+          } catch {
+            clearAndAppend(track, [createEmptyMessage('Could not load chart.')]);
+          }
+        }),
+      );
+    }
+
+    async function loadExpandedView(sort: TrendingSort): Promise<void> {
+      const carouselsEl = document.getElementById('charts-carousels');
+      const expandedEl = document.getElementById('charts-expanded');
+      const titleEl = document.getElementById('charts-expanded-title');
+      const gridEl = document.getElementById('charts-expanded-grid');
+      const loadMoreBtn = document.getElementById('charts-load-more') as HTMLButtonElement | null;
+      if (!carouselsEl || !expandedEl || !titleEl || !gridEl) return;
+
+      carouselsEl.hidden = true;
+      expandedEl.hidden = false;
+      titleEl.textContent = TITLE_MAP.get(sort) || 'Charts';
+
+      let page = 1;
+      let cursor: string | null = null;
+
+      const fetchPage = async (append: boolean): Promise<void> => {
+        try {
+          const res = await fetchSortCards(sort, page, 36, cursor);
+          cursor = res.nextCursor;
+          const nodes = res.cards.map(buildChartCard);
+          if (append) {
+            gridEl.append(...nodes);
+          } else {
+            clearAndAppend(gridEl, nodes.length > 0 ? nodes : [createEmptyMessage('No experiences available.')]);
+          }
+          if (loadMoreBtn) loadMoreBtn.hidden = !res.hasMore;
+        } catch {
+          if (!append) {
+            clearAndAppend(gridEl, [createEmptyMessage('Could not load chart.')]);
+          }
+          if (loadMoreBtn) loadMoreBtn.hidden = true;
+        }
+      };
+
+      loadMoreBtn?.addEventListener('click', () => {
+        page += 1;
+        void fetchPage(true);
+      });
+
+      await fetchPage(false);
+    }
+
+    initDropdown('device', 'charts-device-btn', 'charts-device-menu', 'charts-device-label', 'device');
+    initDropdown('country', 'charts-country-btn', 'charts-country-menu', 'charts-country-label', 'country');
+    wireCarouselButtons();
+
+    const params = new URLSearchParams(window.location.search);
+    const requestedSort = params.get('sort') || params.get('tab') || '';
+    if (VALID_SORTS.has(requestedSort)) {
+      void loadExpandedView(requestedSort as TrendingSort);
+    } else {
+      void loadCarousels();
+    }
+  </script>
+</Shell>

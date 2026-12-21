@@ -1430,6 +1430,112 @@ static void test_crash_report(void) {
 	}
 }
 
+static void test_tcp_lowat(void) {
+	int client;
+	int afd = tcp_pair(&client);
+	errno = 0;
+	CHECK_EQ(hw_sys_set_tcp_lowat(-1, 65536), -1);
+	CHECK_EQ(errno, EINVAL);
+	errno = 0;
+	CHECK_EQ(hw_sys_set_tcp_lowat(afd, 0), -1);
+	CHECK_EQ(errno, EINVAL);
+	errno = 0;
+	CHECK_EQ(hw_sys_set_tcp_lowat(afd, -1024), -1);
+	CHECK_EQ(errno, EINVAL);
+
+	CHECK_EQ(hw_sys_set_tcp_lowat(afd, 64 * 1024), 0);
+	CHECK_EQ(hw_sys_set_tcp_lowat(afd, 128 * 1024), 0);
+	// Socket remains fully usable for interactive traffic after setting lowat.
+	CHECK_EQ(send(afd, "ping", 4, HW_MSG_NOSIGNAL), 4);
+	char buf[8];
+	CHECK_EQ(read_wait(client, buf, sizeof(buf)), 4);
+	CHECK(memcmp(buf, "ping", 4) == 0, "payload intact");
+	close(afd);
+	close(client);
+}
+
+static void test_tune_tcp_listener_and_reuseport_cpu(void) {
+	// Best-effort no-op on invalid fd / n <= 1.
+	hw_sys_tune_tcp_listener(-1, 0);
+	CHECK_EQ(hw_sys_attach_tcp_reuseport_cpu(-1, 2), 0);
+
+	uint16_t port = 0;
+	int first = hw_listen_tcp("127.0.0.1", 0, 1, 16, &port);
+	CHECK(first >= 0, "first listener");
+	int second = hw_sys_listen_more(first, "127.0.0.1", port, 16);
+	CHECK(second >= 0 && second != first, "second listener");
+
+	hw_sys_tune_tcp_listener(first, 256);
+	hw_sys_tune_tcp_listener(second, 0);
+	CHECK_EQ(hw_sys_attach_tcp_reuseport_cpu(first, 1), 0);
+	CHECK_EQ(hw_sys_attach_tcp_reuseport_cpu(first, 2), 0);
+
+	enum {
+		CONNS = 8
+	};
+	int clients[CONNS];
+	for (int i = 0; i < CONNS; i++) {
+		clients[i] = hw_connect_tcp("127.0.0.1", port, 2000);
+		CHECK(clients[i] >= 0, "connect %d", i);
+		// Send 1 byte so TCP_DEFER_ACCEPT delivers the connection immediately.
+		CHECK_EQ(send(clients[i], "x", 1, HW_MSG_NOSIGNAL), 1);
+	}
+	int accepted = 0;
+	for (int spins = 0; accepted < CONNS && spins < 400; spins++) {
+		struct pollfd pfds[2] = {{.fd = first, .events = POLLIN}, {.fd = second, .events = POLLIN}};
+		if (poll(pfds, 2, 50) <= 0) continue;
+		for (int i = 0; i < 2; i++) {
+			for (;;) {
+				struct sockaddr_storage ss;
+				socklen_t sl = sizeof(ss);
+				int fd = hw_sys_accept(pfds[i].fd, (struct sockaddr *)&ss, &sl);
+				if (fd < 0) break;
+				char b = 0;
+				CHECK_EQ(read_wait(fd, &b, 1), 1);
+				CHECK_EQ(b, 'x');
+				accepted++;
+				close(fd);
+			}
+		}
+	}
+	CHECK_EQ(accepted, CONNS);
+	for (int i = 0; i < CONNS; i++) close(clients[i]);
+	close(first);
+	close(second);
+}
+
+typedef struct {
+	int worker_index;
+	int pinned_cpu;
+} pin_arg;
+
+static void *pin_thread_main(void *ud) {
+	pin_arg *p = ud;
+	p->pinned_cpu = hw_sys_pin_worker_cpu(p->worker_index);
+	return NULL;
+}
+
+static void test_pin_worker_cpu(void) {
+	CHECK_EQ(hw_sys_pin_worker_cpu(-1), -1);
+	int n = hw_sys_cpu_count();
+	pin_arg args[3] = {
+	    {.worker_index = 0, .pinned_cpu = -2},
+	    {.worker_index = 1, .pinned_cpu = -2},
+	    {.worker_index = n + 3, .pinned_cpu = -2},
+	};
+	for (int i = 0; i < 3; i++) {
+		pthread_t th;
+		CHECK_EQ(pthread_create(&th, NULL, pin_thread_main, &args[i]), 0);
+		pthread_join(th, NULL);
+		CHECK(args[i].pinned_cpu >= -1, "pin worker %d returned %d", args[i].worker_index, args[i].pinned_cpu);
+	}
+	// If the platform supports pinning, every valid worker index pins to an allowed CPU.
+	if (args[0].pinned_cpu >= 0) {
+		CHECK(args[1].pinned_cpu >= 0, "worker 1 pinned");
+		CHECK(args[2].pinned_cpu >= 0, "worker n+3 wrapped and pinned");
+	}
+}
+
 int main(int argc, char **argv) {
 	if (argc == 3 && strcmp(argv[1], "--crash") == 0) return crash_child(argv[2]);
 	g_argv0 = argv[0];
@@ -1439,6 +1545,9 @@ int main(int argc, char **argv) {
 	RUN(test_accept_flags_and_no_sigpipe);
 	RUN(test_send_now);
 	RUN(test_keepalive);
+	RUN(test_tcp_lowat);
+	RUN(test_tune_tcp_listener_and_reuseport_cpu);
+	RUN(test_pin_worker_cpu);
 	RUN(test_listen_more);
 	RUN(test_shared_accept_never_blocks);
 	RUN(test_relay_pipe);

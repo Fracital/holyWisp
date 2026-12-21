@@ -1,0 +1,622 @@
+/* ==========================================================================
+   Per-Route Styles for Roblox Web 1:1 Pages
+   ========================================================================== */
+
+.rbx-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+/* ---- Global Compact TabBar Overrides ---- */
+.rbx-tabs {
+  margin-top: 0;
+  margin-bottom: 12px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.rbx-tab {
+  height: 36px;
+  padding: 0 14px;
+}
+
+/* ---- Roblox Charts Filter Pills (1:1 pill geometry & active #272930) ---- */
+.rbx-era-pill {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.rbx-era-pill[aria-pressed='true'] {
+  background: #272930;
+  border-color: #272930;
+  color: #ffffff;
+}
+
+.rbx-page-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.rbx-section {
+  margin-bottom: 28px;
+}
+
+.rbx-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.rbx-section-title {
+  margin: 0;
+  padding: 0 0 5px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 28px;
+}
+
+.rbx-see-all {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--rbx-text-muted);
+  white-space: nowrap;
+}
+
+.rbx-see-all:hover {
+  color: var(--rbx-text-primary);
+  text-decoration: underline;
+}
+
+/* ---- Home Shelves & Exact Real Roblox Card Anatomy ---- */
+.rbx-home-header {
+  margin-bottom: 14px;
+}
+
+.rbx-friends-empty-inline {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  background: var(--rbx-surface);
+  font-size: 13px;
+  color: var(--rbx-text-secondary);
+}
+
+.rbx-home-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.rbx-home-shelf-grid--wide {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px 14px;
+}
+
+.rbx-exp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--rbx-radius-md);
+}
+
+.rbx-exp-card:hover .rbx-exp-thumb {
+  opacity: 0.92;
+}
+
+.rbx-exp-thumb-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--rbx-radius-md);
+  overflow: hidden;
+  background: var(--rbx-surface);
+  border: 1px solid var(--rbx-border);
+}
+
+.rbx-exp-thumb-box--wide {
+  aspect-ratio: 16 / 9;
+}
+
+.rbx-exp-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity var(--time-300, 300ms) var(--ease-linear, cubic-bezier(0, 0, 1, 1));
+}
+
+.rbx-exp-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(17, 19, 23, 0.84);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(4px);
+}
+
+.rbx-exp-badge--live {
+  background: rgba(0, 148, 86, 0.92);
+}
+
+.rbx-exp-title {
+  margin: 0;
+  padding: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22.4px;
+  min-height: 44.8px;
+  color: var(--rbx-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.rbx-exp-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--rbx-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.rbx-exp-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rbx-exp-metric svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: currentColor;
+  opacity: 0.86;
+}
+
+.rbx-exp-creator {
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--rbx-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rbx-charts-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rbx-charts-count {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rbx-text-muted);
+}
+
+.rbx-game-meta-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.rbx-game-era-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--rbx-radius-pill);
+  background: var(--rbx-surface);
+  border: 1px solid var(--rbx-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rbx-text-secondary);
+}
+
+.rbx-game-vote-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rbx-text-muted);
+}
+
+/* ---- Home Friends Strip ---- */
+.rbx-friends-strip {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.rbx-friend-tile {
+  flex: 0 0 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.rbx-friend-avatar {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--rbx-surface);
+  border: 1px solid var(--rbx-border);
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--rbx-text-secondary);
+  overflow: hidden;
+}
+
+.rbx-friend-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rbx-friend-name {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Game Detail (/games/[placeId]) ---- */
+.rbx-game-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 640px) minmax(280px, 1fr);
+  gap: 20px;
+  margin-bottom: 24px;
+}
+
+.rbx-game-banner {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--rbx-radius-md);
+  overflow: hidden;
+  background: var(--rbx-surface);
+  border: 1px solid var(--rbx-border);
+}
+
+.rbx-game-sidebar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.rbx-game-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rbx-game-vote-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rbx-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rbx-border);
+  border-bottom: 1px solid var(--rbx-border);
+  margin: 16px 0;
+}
+
+.rbx-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rbx-stat-label {
+  font-size: 12px;
+  color: var(--rbx-text-muted);
+}
+
+.rbx-stat-val {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.rbx-server-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  background: var(--rbx-surface-raised);
+  margin-bottom: 10px;
+}
+
+/* ---- Catalog / Marketplace (/catalog) ---- */
+.rbx-catalog-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.rbx-filter-rail {
+  background: var(--rbx-surface);
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rbx-filter-group h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.rbx-cat-btn {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--rbx-radius-sm);
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--rbx-text-primary);
+}
+
+.rbx-cat-btn:hover,
+.rbx-cat-btn[aria-pressed='true'] {
+  background: var(--rbx-pill-hover);
+  font-weight: 700;
+}
+
+.rbx-item-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: var(--rbx-grid-gap);
+}
+
+.rbx-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  background: var(--rbx-surface-raised);
+}
+
+.rbx-item-card .rbx-game-thumb-wrap {
+  width: 100%;
+  height: auto;
+  flex: 0 0 auto;
+  aspect-ratio: 1 / 1;
+}
+
+.rbx-item-card-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.rbx-item-card-actions .rbx-btn {
+  height: 32px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---- Two-Column Layouts (Trades, Account, Avatar, Create) ---- */
+.rbx-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.rbx-summary-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.rbx-summary-card {
+  padding: 16px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  background: var(--rbx-surface);
+}
+
+.rbx-summary-card-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rbx-text-muted);
+}
+
+.rbx-summary-card-val {
+  margin-top: 4px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+/* ---- Profile Header (/users/[id]/profile) ---- */
+.rbx-profile-header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-lg);
+  background: var(--rbx-surface);
+  margin-bottom: 20px;
+}
+
+.rbx-profile-avatar-lg {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--rbx-bg);
+  border: 2px solid var(--rbx-border);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  font-size: 36px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+/* ---- Auth Pages (/login, /signup) ---- */
+.rbx-auth-card {
+  max-width: 400px;
+  margin: 36px auto;
+  padding: 24px;
+  border: 1px solid var(--rbx-border);
+  border-radius: var(--rbx-radius-md);
+  background: var(--rbx-surface-raised);
+  box-shadow: var(--rbx-shadow-sm);
+}
+
+.rbx-login-page .rbx-login-base-container,
+.rbx-login-page .rbx-login-section {
+  max-width: 400px;
+}
+
+.rbx-login-page .rbx-login-section {
+  padding: 24px;
+  border-radius: var(--rbx-radius-md);
+}
+
+.rbx-login-page .rbx-login-input {
+  height: 38px;
+  padding: 5px 12px;
+  font-size: 16px;
+  line-height: 22.4px;
+  border-radius: var(--rbx-radius-md);
+}
+
+.rbx-login-page .rbx-login-submit,
+.rbx-login-page .rbx-login-alt-btn {
+  height: 36px;
+  padding: 9px 12px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 16px;
+  border-radius: var(--rbx-radius-md);
+}
+
+.rbx-login-page .rbx-login-divider {
+  margin: 16px 0;
+  border-top: 1px solid var(--rbx-border);
+}
+
+.rbx-auth-card h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.rbx-auth-sub {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--rbx-text-muted);
+}
+
+/* ---- Avatar Editor (/my/avatar) ---- */
+.rbx-avatar-layout {
+  display: grid;
+  grid-template-columns: 277px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.rbx-avatar-aside {
+  width: 277px;
+  padding: 12px;
+}
+
+.rbx-avatar-viewport {
+  width: 100%;
+  height: 352px;
+  border-radius: var(--radius-medium);
+  overflow: hidden;
+  position: relative;
+  background: var(--rbx-surface-raised);
+  border: 1px solid var(--color-stroke-default);
+}
+
+/* ---- Responsive ---- */
+@media (max-width: 900px) {
+  .rbx-game-hero,
+  .rbx-catalog-layout,
+  .rbx-two-col {
+    grid-template-columns: 1fr;
+  }
+
+  .rbx-profile-header {
+    flex-direction: column;
+    text-align: center;
+  }
+}
+
+@media (max-width: 768px) {
+  .rbx-avatar-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .rbx-avatar-aside {
+    width: 100%;
+  }
+}

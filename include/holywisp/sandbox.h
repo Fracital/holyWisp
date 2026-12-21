@@ -37,6 +37,7 @@ typedef struct hw_sandbox_opts {
 	const char *lower_dir;             // Optional read-only shared CAS lowerdir for overlayfs
 	const char *const *ro_paths;       // Optional NULL-terminated extra read-only paths for Landlock
 	const char *const *rw_paths;       // Optional NULL-terminated extra read-write paths for Landlock
+	const char *const *extra_env;      // Optional NULL-terminated "KEY=VALUE" entries applied after env scrub
 	const uint16_t *allow_tcp_connect; // Optional TCP connect ports for Landlock
 	size_t allow_tcp_connect_count;
 	const uint16_t *allow_tcp_bind; // Optional TCP bind ports for Landlock

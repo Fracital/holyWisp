@@ -1,0 +1,3419 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-12-20T21:30:48.281Z",
+  "sourceHost": "https://www.roblox.com/",
+  "mirrorDir": "tools/roblox-astro/public/icons/roblox/official/",
+  "rateLimitPolicy": {
+    "maxRequestsPerSecond": 2,
+    "minIntervalMs": 580,
+    "method": "GET",
+    "auth": false
+  },
+  "pagesInspected": [
+    {
+      "requestedUrl": "https://www.roblox.com/",
+      "finalUrl": "https://www.roblox.com/",
+      "title": "Roblox: Play Free Online Games - Sign Up to Play!"
+    },
+    {
+      "requestedUrl": "https://www.roblox.com/charts",
+      "finalUrl": "https://www.roblox.com/charts?device=computer&country=us",
+      "title": "Top Roblox Games"
+    },
+    {
+      "requestedUrl": "https://www.roblox.com/catalog",
+      "finalUrl": "https://www.roblox.com/catalog?taxonomy=tZsUsd2BqGViQrJ9Vs3Wah&salesTypeFilter=1",
+      "title": "Shop Roblox Catalog, Marketplace & Avatar Store | Roblox"
+    },
+    {
+      "requestedUrl": "https://www.roblox.com/login",
+      "finalUrl": "https://www.roblox.com/login",
+      "title": "Log in to Roblox"
+    },
+    {
+      "requestedUrl": "https://www.roblox.com/users/1/profile",
+      "finalUrl": "https://www.roblox.com/users/1/profile",
+      "title": "Roblox - Roblox"
+    }
+  ],
+  "blockedRoutes": [],
+  "summary": {
+    "totalMirroredAssets": 126,
+    "totalMirroredBytes": 7550557,
+    "byCategory": {
+      "brand": 7,
+      "icon": 35,
+      "favicon": 6,
+      "sprite": 3,
+      "ui-art": 16,
+      "economy": 12,
+      "product-art": 1,
+      "empty-state": 2,
+      "hero-art": 10,
+      "font": 34
+    },
+    "notCapturedCount": 2,
+    "discoveredFontFacesTotal": 64,
+    "discoveredProductAvatarArtUrls": 497
+  },
+  "assets": [
+    {
+      "filename": "roblox-wordmark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-wordmark.svg",
+      "publicUrl": "/icons/roblox/official/roblox-wordmark.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.icon-default-logo%2C.icon-logo",
+      "sha256": "c36c1986f438a3ac0d6a30483b67dd703fc96277cf6382c7aba66143661abf48",
+      "bytes": 1460,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".icon-default-logo,.icon-logo",
+      "variant": "default",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 320 60",
+        "width": "320",
+        "height": "60",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "roblox-wordmark-white.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-wordmark-white.svg",
+      "publicUrl": "/icons/roblox/official/roblox-wordmark-white.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.dark-theme%20.icon-default-logo%2C.dark-theme%20.icon-logo",
+      "sha256": "08aeaccafca25098eaa056f9d5ece597d640b106c0e4b82adf227ba5710ac443",
+      "bytes": 1457,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".dark-theme .icon-default-logo,.dark-theme .icon-logo",
+      "variant": "dark-theme",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 320 60",
+        "width": "320",
+        "height": "60",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "roblox-wordmark-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-wordmark-dark.svg",
+      "publicUrl": "/icons/roblox/official/roblox-wordmark-dark.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.light-theme%20.icon-default-logo%2C.light-theme%20.icon-logo",
+      "sha256": "c36c1986f438a3ac0d6a30483b67dd703fc96277cf6382c7aba66143661abf48",
+      "bytes": 1460,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".light-theme .icon-default-logo,.light-theme .icon-logo",
+      "variant": "light-theme",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 320 60",
+        "width": "320",
+        "height": "60",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "roblox-logo.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-logo.svg",
+      "publicUrl": "/icons/roblox/official/roblox-logo.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.icon-default-logo-r%2C.icon-logo-r",
+      "sha256": "a8e0063fe479fe727152f7905dd78a1e2307c1d7e63fda0c6dc114637c7983d9",
+      "bytes": 225,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".icon-default-logo-r,.icon-logo-r",
+      "variant": "default",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 56 56",
+        "width": "56",
+        "height": "56",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "roblox-logo-white.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-logo-white.svg",
+      "publicUrl": "/icons/roblox/official/roblox-logo-white.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.dark-theme%20.icon-default-logo-r%2C.dark-theme%20.icon-logo-r",
+      "sha256": "cf5f4555aa17fb279d6a432b0b359f60a84d1a9f298a6d0fe210a107a64df4d8",
+      "bytes": 222,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".dark-theme .icon-default-logo-r,.dark-theme .icon-logo-r",
+      "variant": "dark-theme",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 56 56",
+        "width": "56",
+        "height": "56",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "roblox-logo-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-logo-dark.svg",
+      "publicUrl": "/icons/roblox/official/roblox-logo-dark.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.light-theme%20.icon-default-logo-r%2C.light-theme%20.icon-logo-r",
+      "sha256": "a8e0063fe479fe727152f7905dd78a1e2307c1d7e63fda0c6dc114637c7983d9",
+      "bytes": 225,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "cssSelector": ".light-theme .icon-default-logo-r,.light-theme .icon-logo-r",
+      "variant": "light-theme",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 56 56",
+        "width": "56",
+        "height": "56",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "votes-sprite.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/votes-sprite.svg",
+      "publicUrl": "/icons/roblox/official/votes-sprite.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.icon-default-common-sm%2C.icon-currently-playing-sm%2C.light-theme%20.game-card-info%20.info-label.icon-playing-counts-gray%2C.light-theme%20.game-card-info%20.info-label.icon-playing-counts-gray-white-70%2C.dark-theme%20.game-card-info%20.info-label.icon-playing-counts-gray%2C.dark-theme%20.game-card-info%20.info-label.icon-playing-counts-gray-white-70%2C.icon-rating-sm%2C.light-theme%20.game-card-info%20.info-label.icon-votes-gray%2C.light-theme%20.game-card-info%20.info-label.icon-votes-gray-white-70%2C.dark-theme%20.game-card-info%20.info-label.icon-votes-gray%2C.dark-theme%20.game-card-info%20.info-label.icon-votes-gray-white-70%2C.icon-push-right-sm%2C.icon-refresh-sm",
+      "sha256": "5c2c6a7ec07fa2e2c02e6ba6313826641f3b5e5ae8183cc3954aa42e0430357c",
+      "bytes": 1416,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelector": ".icon-default-common-sm,.icon-currently-playing-sm,.light-theme .game-card-info .info-label.icon-playing-counts-gray,.light-theme .game-card-info .info-label.icon-playing-counts-gray-white-70,.dark-theme .game-card-info .info-label.icon-playing-counts-gray,.dark-theme .game-card-info .info-label.icon-playing-counts-gray-white-70,.icon-rating-sm,.light-theme .game-card-info .info-label.icon-votes-gray,.light-theme .game-card-info .info-label.icon-votes-gray-white-70,.dark-theme .game-card-info .info-label.icon-votes-gray,.dark-theme .game-card-info .info-label.icon-votes-gray-white-70,.icon-push-right-sm,.icon-refresh-sm",
+      "variant": "css",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 32 64",
+        "width": "32",
+        "height": "64",
+        "pathCount": 3
+      }
+    },
+    {
+      "filename": "shopping-cart.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/shopping-cart.svg",
+      "publicUrl": "/icons/roblox/official/shopping-cart.svg",
+      "originalUrl": "https://css.rbxcdn.com/c0433565ae749937b265c2e83fbf4942f1f98511ff29e79dd9980bbb169c2c43-Catalog.css#selector=.light-theme%20.shopping-cart-btn%3Afocus%20.shopping-cart-icon%3Anot(.cart-open)",
+      "sha256": "a8cf0bd4619adcd0ea3abbd924ce39e627064af54ce4b25f02731cbf1939abcb",
+      "bytes": 691,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelector": ".light-theme .shopping-cart-btn:focus .shopping-cart-icon:not(.cart-open)",
+      "variant": "css",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 25 22",
+        "width": "25",
+        "height": "22",
+        "pathCount": 2
+      }
+    },
+    {
+      "filename": "filter-menu.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/filter-menu.svg",
+      "publicUrl": "/icons/roblox/official/filter-menu.svg",
+      "originalUrl": "https://css.rbxcdn.com/c0433565ae749937b265c2e83fbf4942f1f98511ff29e79dd9980bbb169c2c43-Catalog.css#selector=.light-theme%20button.btn-generic-menu-black-md%20.icon-filter-menu-black",
+      "sha256": "88f8a10ed489ae6afc1ede19df7db1e8461905851dd854039c3129c007b102bc",
+      "bytes": 368,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelector": ".light-theme button.btn-generic-menu-black-md .icon-filter-menu-black",
+      "variant": "css",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 17 16",
+        "width": "17",
+        "height": "16",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "expand-arrow.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/expand-arrow.svg",
+      "publicUrl": "/icons/roblox/official/expand-arrow.svg",
+      "originalUrl": "https://css.rbxcdn.com/221ade875d1e8b815363ae697e20ceef32c90fffec39186f59d1cdc43f9b25c0-StyleGuide.css#selector=.icon-expand-arrow",
+      "sha256": "9cd94970d90cc950b65a576891a96285c2eece5dda06c7d7cf53f8e37a338348",
+      "bytes": 290,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelector": ".icon-expand-arrow",
+      "variant": "css",
+      "sourceType": "css-data-uri",
+      "svg": {
+        "viewBox": "0 0 16 16",
+        "width": "16",
+        "height": "16",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "favicon-apple-touch-icon.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon-apple-touch-icon.png",
+      "publicUrl": "/icons/roblox/official/favicon-apple-touch-icon.png",
+      "originalUrl": "https://images.rbxcdn.com/905bd722ee0a6ceda3caacde54c0b081.png",
+      "sha256": "7afe92edde27ce7949b0ebea760d2a009eac696db5686a8efe9c7d17ef590af3",
+      "bytes": 4953,
+      "mimeType": "image/png",
+      "category": "favicon",
+      "rel": "apple-touch-icon",
+      "sizes": ""
+    },
+    {
+      "filename": "favicon.ico",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon.ico",
+      "publicUrl": "/icons/roblox/official/favicon.ico",
+      "originalUrl": "https://images.rbxcdn.com/e854eb7b2951ac03edba9a2681032bba.ico",
+      "sha256": "510fe2106fdd687cd441332df36802139e14d114223b59beb63d04764788113f",
+      "bytes": 9662,
+      "mimeType": "image/x-icon",
+      "category": "favicon",
+      "rel": "icon",
+      "sizes": ""
+    },
+    {
+      "filename": "icon-sprite.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/icon-sprite.svg",
+      "publicUrl": "/icons/roblox/official/icon-sprite.svg",
+      "originalUrl": "https://images.rbxcdn.com/424995aeeb54e41f.svg",
+      "sha256": "610357cb29b162d65c2a9c74e4c807e1dd38919b6ccdcd614d60e7658dc9d071",
+      "bytes": 43027,
+      "mimeType": "image/svg+xml",
+      "category": "sprite",
+      "cssSelectors": [
+        ".checkbox input[type=checkbox]:checked+label:before",
+        ".checkbox input[type=checkbox]:checked:disabled+label:before",
+        ".icon-default-generic,.icon-check-selection,.icon-female-white,.icon-male-white,.icon-trash-bin,.icon-password-hide-white,.icon-password-hide,.icon-password-show-white,.icon-password-show,.icon-more-gray-vertical,.icon-pause-fill,.icon-regenerate,.icon-playgame,.icon-viewdetails,.icon-chat-gray,.icon-globe,.icon-logo-win,.icon-logo-apple,.icon-arrow-right-blue,.icon-bigstop-fill,.icon-bigstop,.icon-bigplay-fill,.icon-bigplay,.icon-unlocked,.icon-locked,.icon-copy,.icon-minus,.icon-plus,.icon-checkmark-blue,.icon-menu-black,.icon-first-gray,.icon-last-gray,.icon-left-gray,.icon-right-gray,.icon-notifications,.icon-sandglass,.icon-close-white,.icon-checkmark-white-bold,.icon-checkmark-white,.icon-first-page,.icon-last-page,.icon-pastname,.icon-slideshow,.icon-grid,.icon-clock,.icon-games-carousel-left.hover,.icon-games-carousel-right.hover,.icon-games-carousel-left,.icon-games-carousel-right,.icon-carousel-left,.icon-carousel-right,.icon-additem,.icon-sorting,.icon-more,.icon-close,.icon-checkmark-on,.icon-checkmark,.icon-back,.icon-next,.icon-down,.icon-up,.icon-left,.icon-right,.icon-menu,.icon-pause,.icon-play,.icon-moreinfo,.icon-audio,.icon-brokenpage,.icon-page,.icon-female,.icon-male,.icon-inactive,.icon-edit,.icon-settings,.icon-search,.icon-home",
+        ".icon-default-generic-16x16,.input-group-btn .input-dropdown-btn:hover .icon-down,.input-group-btn .input-dropdown-btn:focus .icon-down,.icon-close-gray-16x16,.icon-red-timer-16x16,.icon-close-16x16,.icon-checkmark-16x16,.icon-down-16x16,.icon-up-16x16,.icon-left-16x16,.icon-right-16x16,.icon-moreinfo-16x16,.icon-edit-16x16,.icon-settings-16x16,.open .input-dropdown-btn .icon-down,.rbx-select-group:hover .icon-down"
+      ],
+      "selectorCount": 4,
+      "svg": {
+        "viewBox": "0 0 56 2212",
+        "width": "56",
+        "height": "2212",
+        "pathCount": 237
+      }
+    },
+    {
+      "filename": "ui-a3f93b5017745e3f.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-a3f93b5017745e3f.png",
+      "publicUrl": "/icons/roblox/official/ui-a3f93b5017745e3f.png",
+      "originalUrl": "https://images.rbxcdn.com/a3f93b5017745e3f.png",
+      "sha256": "b83755972222e7a17697f1a48589a469b13458f9c676b0946e175d312d3a5045",
+      "bytes": 14975,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".phone-number-verification-upsell-image",
+        ".email-verification-upsell-image",
+        ":where(.phone-upsell-dialog) .phone-upsell-image",
+        ".cross-device-login-display-code-modal-image"
+      ]
+    },
+    {
+      "filename": "ui-parent-email-image-light-theme.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-parent-email-image-light-theme.png",
+      "publicUrl": "/icons/roblox/official/ui-parent-email-image-light-theme.png",
+      "originalUrl": "https://images.rbxcdn.com/af45aa0a7fb8a029.png",
+      "sha256": "c54bfd673379d7158642fce064d983569c6d0d79eca34a01fcc86ac2bf098113",
+      "bytes": 66840,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".parent-email-image,.light-theme .parent-email-image"
+      ]
+    },
+    {
+      "filename": "ui-dark-theme-parent-email-image-color-mode-dark.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-dark-theme-parent-email-image-color-mode-dark.png",
+      "publicUrl": "/icons/roblox/official/ui-dark-theme-parent-email-image-color-mode-dark.png",
+      "originalUrl": "https://images.rbxcdn.com/18fc22df4975f378.png",
+      "sha256": "19cd97ed4e1320673f8f82d209d27afabb4ae782a99198d4e9e6c52f597048c2",
+      "bytes": 64921,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".dark-theme .parent-email-image,.color-mode-dark .parent-email-image",
+        ".color-mode-system .parent-email-image"
+      ]
+    },
+    {
+      "filename": "ui-ask-your-parent-lock-light-theme.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-ask-your-parent-lock-light-theme.png",
+      "publicUrl": "/icons/roblox/official/ui-ask-your-parent-lock-light-theme.png",
+      "originalUrl": "https://images.rbxcdn.com/08838c2d801193f2.png",
+      "sha256": "33110dcd5fd4d5ae835b28f9e385eb41097250ddcc8014c9e6b2f03c944d95d1",
+      "bytes": 65943,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".ask-your-parent-lock,.light-theme .ask-your-parent-lock"
+      ]
+    },
+    {
+      "filename": "ui-dark-theme-ask-your-parent-lock-color-mode-dark.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-dark-theme-ask-your-parent-lock-color-mode-dark.png",
+      "publicUrl": "/icons/roblox/official/ui-dark-theme-ask-your-parent-lock-color-mode-dark.png",
+      "originalUrl": "https://images.rbxcdn.com/e507e138a7bacd4d.png",
+      "sha256": "04553b74b9ec9e34ee291f2bd26f6bbcc3170b328880dc7dc64ba025ba24a7b3",
+      "bytes": 63974,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".dark-theme .ask-your-parent-lock,.color-mode-dark .ask-your-parent-lock",
+        ".color-mode-system .ask-your-parent-lock"
+      ]
+    },
+    {
+      "filename": "robux-medium-light.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-medium-light.svg",
+      "publicUrl": "/icons/roblox/official/robux-medium-light.svg",
+      "originalUrl": "https://images.rbxcdn.com/acf70d53171c9eef23d5173c027b8cb1-economy_medium_light.svg",
+      "sha256": "bfe842ab5b3a12902ecbee77522d8f1b6d652818403d91b4f1b5cbdc9c7a8c20",
+      "bytes": 8034,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-default-economy,.icon-robux,.icon-robux-36x36,.icon-robux-gold",
+        ".light-theme .icon-default-economy,.light-theme .icon-robux,.light-theme .icon-robux-36x36,.light-theme .icon-robux-gold"
+      ],
+      "svg": {
+        "viewBox": "0 0 72 144",
+        "width": "72px",
+        "height": "144px",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "robux-medium-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-medium-dark.svg",
+      "publicUrl": "/icons/roblox/official/robux-medium-dark.svg",
+      "originalUrl": "https://images.rbxcdn.com/9a3716f4b327244da4a47a53b0be94fe-economy_medium_dark.svg",
+      "sha256": "83e6bb7054aabd067a22aa1f65980b4dabc6a73b313705ed1cbc0decd23dd16c",
+      "bytes": 8033,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".dark-theme .icon-default-economy,.dark-theme .icon-robux,.dark-theme .icon-robux-36x36,.dark-theme .icon-robux-gold"
+      ],
+      "svg": {
+        "viewBox": "0 0 72 144",
+        "width": "72px",
+        "height": "144px",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "robux.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux.svg",
+      "publicUrl": "/icons/roblox/official/robux.svg",
+      "originalUrl": "https://images.rbxcdn.com/4521c2f80ff092cfe1d678e68b1deaca-economy_small_light.svg",
+      "sha256": "6cfb3d6ffb327ecc6ac47efb8a616c5ca749f87c92c003decb82f5f3134e566a",
+      "bytes": 3568,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-default-economy-small,.icon-robux-16x16,.icon-robux-gold-16x16,.icon-robux-gray-16x16,.icon-robux-white-16x16",
+        ".light-theme .icon-default-economy-small,.light-theme .icon-robux-16x16,.light-theme .icon-robux-gold-16x16,.light-theme .icon-robux-gray-16x16,.light-theme .icon-robux-white-16x16"
+      ],
+      "svg": {
+        "viewBox": "0 0 40 80",
+        "width": "40px",
+        "height": "80px",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "robux-small-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-small-dark.svg",
+      "publicUrl": "/icons/roblox/official/robux-small-dark.svg",
+      "originalUrl": "https://images.rbxcdn.com/e3fed0d20e85a51518b2756e66343a5e-economy_small_dark.svg",
+      "sha256": "e9e719842ce15244c4f165c031966d9206833a99b99bbf9b06b5b82c223232ef",
+      "bytes": 3515,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".dark-theme .icon-default-economy-small,.dark-theme .icon-robux-16x16,.dark-theme .icon-robux-gold-16x16,.dark-theme .icon-robux-gray-16x16,.dark-theme .icon-robux-white-16x16"
+      ],
+      "svg": {
+        "viewBox": "0 0 40 80",
+        "width": "40px",
+        "height": "80px",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "robux-28-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-28-dark.svg",
+      "publicUrl": "/icons/roblox/official/robux-28-dark.svg",
+      "originalUrl": "https://images.rbxcdn.com/e5e40430d74ac9243accf5de8948c537-economy_28x28_dark.svg",
+      "sha256": "1c8eaea8287a3bb89a6e070a20de8cac25c8dc3ed61e01d5d177a9a6ef91da42",
+      "bytes": 6564,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".dark-theme .icon-default-economy-28x28,.dark-theme .icon-robux-28x28,.dark-theme .icon-robux-gold-28x28,.dark-theme .icon-robux-gray,.dark-theme .icon-robux-white",
+        ".light-theme .icon-default-reverse-28x28,.light-theme .icon-robux-reverse"
+      ],
+      "svg": {
+        "viewBox": "0 0 56 84",
+        "width": "56px",
+        "height": "84px",
+        "pathCount": 4
+      }
+    },
+    {
+      "filename": "robux-28-light.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-28-light.svg",
+      "publicUrl": "/icons/roblox/official/robux-28-light.svg",
+      "originalUrl": "https://images.rbxcdn.com/30161bc534c4de1a4fb50063405cf4ee-economy_28x28_light.svg",
+      "sha256": "a74847b93d71d4598e41c3f539dba0b536955d0347b57122ba5abcd90872af2c",
+      "bytes": 6563,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-default-reverse-28x28,.icon-robux-reverse,.light-theme .icon-default-economy-28x28,.light-theme .icon-robux-28x28,.light-theme .icon-robux-gold-28x28,.light-theme .icon-robux-gray,.light-theme .icon-robux-white",
+        ".dark-theme .icon-default-reverse-28x28,.dark-theme .icon-robux-reverse",
+        ".icon-default-economy-28x28,.icon-robux-28x28,.icon-robux-gold-28x28,.icon-robux-gray,.icon-robux-white"
+      ],
+      "svg": {
+        "viewBox": "0 0 56 84",
+        "width": "56px",
+        "height": "84px",
+        "pathCount": 4
+      }
+    },
+    {
+      "filename": "premium-120.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/premium-120.svg",
+      "publicUrl": "/icons/roblox/official/premium-120.svg",
+      "originalUrl": "https://images.rbxcdn.com/bc5f0a53bc666c421d91820f8319254d-premium_120x120.svg",
+      "sha256": "17ddafbdfc87f3605e4a5a2cbfd23fa62d496937893ecb5b490a6f72bd229901",
+      "bytes": 3467,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-premium-120x120"
+      ],
+      "svg": {
+        "viewBox": "0 0 124 124",
+        "width": "124px",
+        "height": "124px",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "robux-130.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-130.svg",
+      "publicUrl": "/icons/roblox/official/robux-130.svg",
+      "originalUrl": "https://images.rbxcdn.com/60bedb6518a319544c9445c519ba8d0e-robux_130x130.svg",
+      "sha256": "fdfa54c7252fe15e90b1062786441cff5e62682a9a7b09a57d6f2bfa3e260d24",
+      "bytes": 3845,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-robux-130x130"
+      ],
+      "svg": {
+        "viewBox": "0 0 130 138",
+        "width": "130px",
+        "height": "138px",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "robux-156x169.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/robux-156x169.png",
+      "publicUrl": "/icons/roblox/official/robux-156x169.png",
+      "originalUrl": "https://images.rbxcdn.com/28cef7d049096fa2b31630f1c094da3e-robux_156x169.png",
+      "sha256": "2f3090b7a7ba6a0da2a62b5088054f6f2b128eeba38a50855e2df22b6d7549fb",
+      "bytes": 55099,
+      "mimeType": "image/png",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-robux-medium,.icon-robux-medium-desktop"
+      ]
+    },
+    {
+      "filename": "trade-icon.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/trade-icon.svg",
+      "publicUrl": "/icons/roblox/official/trade-icon.svg",
+      "originalUrl": "https://images.rbxcdn.com/30dcb238ed97d2fd4ef12d7e54322e88-trade_icon.svg",
+      "sha256": "a320ab5237d41c06461db47d73b07abe3823bd9011f76418b481d19fa60fae30",
+      "bytes": 2842,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-trade-160x160"
+      ],
+      "svg": {
+        "viewBox": "0 0 152 157",
+        "width": "152px",
+        "height": "157px",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "ten-percent-more.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ten-percent-more.svg",
+      "publicUrl": "/icons/roblox/official/ten-percent-more.svg",
+      "originalUrl": "https://images.rbxcdn.com/39e04b356097bbf28154d5d06ba5b21e-ten_percent_more.svg",
+      "sha256": "1722c0d5994bbab480af78d595c03cda1f840e98aa652d2c397980c5ba0057f9",
+      "bytes": 3967,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-ten-percent-more"
+      ],
+      "svg": {
+        "viewBox": "0 0 72 72",
+        "width": "72px",
+        "height": "72px",
+        "pathCount": 3
+      }
+    },
+    {
+      "filename": "glint-vfx.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/glint-vfx.png",
+      "publicUrl": "/icons/roblox/official/glint-vfx.png",
+      "originalUrl": "https://images.rbxcdn.com/a45a2c4db559f443613c4b3ee06cbe7d-glint_vfx.png",
+      "sha256": "e21097267ee2bfcc01178fa3b0894e8ea179f8d78d6cd9c701f668b1788481f7",
+      "bytes": 55897,
+      "mimeType": "image/png",
+      "category": "product-art",
+      "cssSelectors": [
+        ".icon-glint-vfx"
+      ]
+    },
+    {
+      "filename": "premium-seasonal-large.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/premium-seasonal-large.svg",
+      "publicUrl": "/icons/roblox/official/premium-seasonal-large.svg",
+      "originalUrl": "https://images.rbxcdn.com/7848b1fcc93c818196e84dbe20054111-premium_xmas_large.svg",
+      "sha256": "aa28376ca584609e495ac7dd5fe97a139b548700e341758f3556cdac7628f1de",
+      "bytes": 185308,
+      "mimeType": "image/svg+xml",
+      "category": "economy",
+      "cssSelectors": [
+        ".icon-premium-xmas-large"
+      ],
+      "svg": {
+        "viewBox": "0 0 192 213",
+        "width": "192",
+        "height": "213",
+        "pathCount": 141
+      }
+    },
+    {
+      "filename": "empty-state-oof-light.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/empty-state-oof-light.svg",
+      "publicUrl": "/icons/roblox/official/empty-state-oof-light.svg",
+      "originalUrl": "https://images.rbxcdn.com/dd3d182d023f3ac0e7812d7172ba6c6b-oof_92x81_light.svg",
+      "sha256": "46f48d5889feb44414b4cefa25b1b9ea0ceba7f0294a45632af63e0b4ee51885",
+      "bytes": 2250,
+      "mimeType": "image/svg+xml",
+      "category": "empty-state",
+      "cssSelectors": [
+        ".icon-oof",
+        ".light-theme .icon-oof"
+      ],
+      "svg": {
+        "viewBox": "0 0 92 81",
+        "width": "92",
+        "height": "81",
+        "pathCount": 3
+      }
+    },
+    {
+      "filename": "empty-state-oof-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/empty-state-oof-dark.svg",
+      "publicUrl": "/icons/roblox/official/empty-state-oof-dark.svg",
+      "originalUrl": "https://images.rbxcdn.com/9793294d8625131ce8ac16d9b629666f-oof_92x81_dark.svg",
+      "sha256": "eb7ec1955ca9489024420a9e15d243a2620434371b45e2eed2677793d6408eab",
+      "bytes": 2250,
+      "mimeType": "image/svg+xml",
+      "category": "empty-state",
+      "cssSelectors": [
+        ".dark-theme .icon-oof"
+      ],
+      "svg": {
+        "viewBox": "0 0 92 81",
+        "width": "92",
+        "height": "81",
+        "pathCount": 3
+      }
+    },
+    {
+      "filename": "ui-install-instructions-qr-container.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-install-instructions-qr-container.png",
+      "publicUrl": "/icons/roblox/official/ui-install-instructions-qr-container.png",
+      "originalUrl": "https://images.rbxcdn.com/6674b8e189bf79c6.png",
+      "sha256": "d7456104a09da02da33324ea43fdb9354e4eee721991c7c97f7d36dc5319ce8c",
+      "bytes": 20014,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".install-instructions .qr-container .qr-code"
+      ]
+    },
+    {
+      "filename": "sprite-success-icon.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-success-icon.svg",
+      "publicUrl": "/icons/roblox/official/sprite-success-icon.svg",
+      "originalUrl": "https://images.rbxcdn.com/31cd250c9d768fd8.svg",
+      "sha256": "38ac5255bbe13fb8bd5ea77d5b0f0af637e6aea90c39b34e8431f73cf39903be",
+      "bytes": 7781,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".success-icon"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 192 192",
+        "width": "192",
+        "height": "192",
+        "pathCount": 41
+      }
+    },
+    {
+      "filename": "sprite-failure-icon.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-failure-icon.svg",
+      "publicUrl": "/icons/roblox/official/sprite-failure-icon.svg",
+      "originalUrl": "https://images.rbxcdn.com/411336b6c87f038f.svg",
+      "sha256": "2c57292b627545de05ff3b3aba271ba3ff35b81444ce919266ac94aa6a9a137b",
+      "bytes": 8525,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".failure-icon"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 192 192",
+        "width": "192",
+        "height": "192",
+        "pathCount": 41
+      }
+    },
+    {
+      "filename": "lock.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/lock.svg",
+      "publicUrl": "/icons/roblox/official/lock.svg",
+      "originalUrl": "https://images.rbxcdn.com/2b967a925b86540c43b97878bbfc0632-lock.svg",
+      "sha256": "2f9bf7abe7553ee065fd732a92a4a0204132656ab9351f06757ff0b569bd67c5",
+      "bytes": 5317,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".shield-icon"
+      ],
+      "svg": {
+        "viewBox": "0 0 192 192",
+        "width": "192",
+        "height": "192",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "ui-2ce8ff7cb1adf87f.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-2ce8ff7cb1adf87f.png",
+      "publicUrl": "/icons/roblox/official/ui-2ce8ff7cb1adf87f.png",
+      "originalUrl": "https://images.rbxcdn.com/2ce8ff7cb1adf87f.png",
+      "sha256": "b463dd7fb5d0bdd05f4907b8010c675cf4072754b9bb9bba4d2f1900099b20b8",
+      "bytes": 34884,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".email-upsell-image"
+      ]
+    },
+    {
+      "filename": "ui-idv-modal.gif",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-idv-modal.gif",
+      "publicUrl": "/icons/roblox/official/ui-idv-modal.gif",
+      "originalUrl": "https://images.rbxcdn.com/5c1ecc5accbc4762.gif",
+      "sha256": "09d9109c681366a10e206177fc36f1f3f9694ebebe17074e73efecdd81c31f1c",
+      "bytes": 10013,
+      "mimeType": "image/gif",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".idv-modal .spinner-sm",
+        ".light-theme .spinner",
+        ".light-theme .game-update-spinner"
+      ]
+    },
+    {
+      "filename": "ui-color-mode-dark-idv-modal.gif",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-color-mode-dark-idv-modal.gif",
+      "publicUrl": "/icons/roblox/official/ui-color-mode-dark-idv-modal.gif",
+      "originalUrl": "https://images.rbxcdn.com/059b09408c6b199c.gif",
+      "sha256": "3b62b9ae0092be12291d7c0c16e00f10b5c9de9b4bc5060ff61f3037363d64f5",
+      "bytes": 10013,
+      "mimeType": "image/gif",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".color-mode-dark .idv-modal .spinner-sm",
+        ".color-mode-system .idv-modal .spinner-sm",
+        ".dark-theme .spinner",
+        ".dark-theme .game-update-spinner"
+      ]
+    },
+    {
+      "filename": "sprite-checkbox-input-type.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-checkbox-input-type.svg",
+      "publicUrl": "/icons/roblox/official/sprite-checkbox-input-type.svg",
+      "originalUrl": "https://images.rbxcdn.com/3ebc87949bc669c2.svg",
+      "sha256": "3ecbe1caed8197e2431281023b154f64b32f34e4c6780035bf2fa19ea13a4e86",
+      "bytes": 43050,
+      "mimeType": "image/svg+xml",
+      "category": "sprite",
+      "cssSelectors": [
+        ".dark-theme .checkbox input[type=checkbox]:checked+label:before",
+        ".dark-theme .checkbox input[type=checkbox]:checked:disabled+label:before",
+        ".dark-theme .icon-default-generic,.dark-theme .icon-check-selection,.dark-theme .icon-female-white,.dark-theme .icon-male-white,.dark-theme .icon-trash-bin,.dark-theme .icon-password-hide-white,.dark-theme .icon-password-hide,.dark-theme .icon-password-show-white,.dark-theme .icon-password-show,.dark-theme .icon-more-gray-vertical,.dark-theme .icon-pause-fill,.dark-theme .icon-regenerate,.dark-theme .icon-playgame,.dark-theme .icon-viewdetails,.dark-theme .icon-chat-gray,.dark-theme .icon-globe,.dark-theme .icon-logo-win,.dark-theme .icon-logo-apple,.dark-theme .icon-arrow-right-blue,.dark-theme .icon-bigstop-fill,.dark-theme .icon-bigstop,.dark-theme .icon-bigplay-fill,.dark-theme .icon-bigplay,.dark-theme .icon-unlocked,.dark-theme .icon-locked,.dark-theme .icon-copy,.dark-theme .icon-minus,.dark-theme .icon-plus,.dark-theme .icon-checkmark-blue,.dark-theme .icon-menu-black,.dark-theme .icon-first-gray,.dark-theme .icon-last-gray,.dark-theme .icon-left-gray,.dark-theme .icon-right-gray,.dark-theme .icon-notifications,.dark-theme .icon-sandglass,.dark-theme .icon-close-white,.dark-theme .icon-checkmark-white-bold,.dark-theme .icon-checkmark-white,.dark-theme .icon-first-page,.dark-theme .icon-last-page,.dark-theme .icon-pastname,.dark-theme .icon-slideshow,.dark-theme .icon-grid,.dark-theme .icon-clock,.dark-theme .icon-games-carousel-left,.dark-theme .icon-games-carousel-right,.dark-theme .icon-carousel-left,.dark-theme .icon-carousel-right,.dark-theme .icon-additem,.dark-theme .icon-sorting,.dark-theme .icon-more,.dark-theme .icon-close,.dark-theme .icon-checkmark-on,.dark-theme .icon-checkmark,.dark-theme .icon-back,.dark-theme .icon-next,.dark-theme .icon-down,.dark-theme .icon-up,.dark-theme .icon-left,.dark-theme .icon-right,.dark-theme .icon-menu,.dark-theme .icon-pause,.dark-theme .icon-play,.dark-theme .icon-moreinfo,.dark-theme .icon-audio,.dark-theme .icon-brokenpage,.dark-theme .icon-page,.dark-theme .icon-female,.dark-theme .icon-male,.dark-theme .icon-inactive,.dark-theme .icon-edit,.dark-theme .icon-settings,.dark-theme .icon-search,.dark-theme .icon-home",
+        ".dark-theme .icon-default-generic-16x16,.dark-theme .input-group-btn .input-dropdown-btn:hover .icon-down,.input-group-btn .input-dropdown-btn:hover .dark-theme .icon-down,.dark-theme .input-group-btn .input-dropdown-btn:focus .icon-down,.input-group-btn .input-dropdown-btn:focus .dark-theme .icon-down,.dark-theme .icon-close-gray-16x16,.dark-theme .icon-red-timer-16x16,.dark-theme .icon-close-16x16,.dark-theme .icon-checkmark-16x16,.dark-theme .icon-down-16x16,.dark-theme .icon-up-16x16,.dark-theme .icon-left-16x16,.dark-theme .icon-right-16x16,.dark-theme .icon-moreinfo-16x16,.dark-theme .icon-edit-16x16,.dark-theme .icon-settings-16x16,.dark-theme .open .input-dropdown-btn .icon-down,.open .input-dropdown-btn .dark-theme .icon-down,.dark-theme .rbx-select-group:hover .icon-down,.rbx-select-group:hover .dark-theme .icon-down"
+      ],
+      "selectorCount": 4,
+      "svg": {
+        "viewBox": "0 0 56 2240",
+        "width": "56",
+        "height": "2240",
+        "pathCount": 238
+      }
+    },
+    {
+      "filename": "sprite-checkbox-input-type-2.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-checkbox-input-type-2.svg",
+      "publicUrl": "/icons/roblox/official/sprite-checkbox-input-type-2.svg",
+      "originalUrl": "https://images.rbxcdn.com/f6278bdb80b2f24c.svg",
+      "sha256": "cb6620443b6016b487f50a7b1cabcf083692e5b2f86586b627cab17382ea851d",
+      "bytes": 44174,
+      "mimeType": "image/svg+xml",
+      "category": "sprite",
+      "cssSelectors": [
+        ".light-theme .checkbox input[type=checkbox]:checked+label:before",
+        ".light-theme .checkbox input[type=checkbox]:checked:disabled+label:before",
+        ".light-theme .icon-default-generic,.light-theme .icon-check-selection,.light-theme .icon-female-white,.light-theme .icon-male-white,.light-theme .icon-trash-bin,.light-theme .icon-password-hide-white,.light-theme .icon-password-hide,.light-theme .icon-password-show-white,.light-theme .icon-password-show,.light-theme .icon-more-gray-vertical,.light-theme .icon-pause-fill,.light-theme .icon-regenerate,.light-theme .icon-playgame,.light-theme .icon-viewdetails,.light-theme .icon-chat-gray,.light-theme .icon-globe,.light-theme .icon-logo-win,.light-theme .icon-logo-apple,.light-theme .icon-arrow-right-blue,.light-theme .icon-bigstop-fill,.light-theme .icon-bigstop,.light-theme .icon-bigplay-fill,.light-theme .icon-bigplay,.light-theme .icon-unlocked,.light-theme .icon-locked,.light-theme .icon-copy,.light-theme .icon-minus,.light-theme .icon-plus,.light-theme .icon-checkmark-blue,.light-theme .icon-menu-black,.light-theme .icon-first-gray,.light-theme .icon-last-gray,.light-theme .icon-left-gray,.light-theme .icon-right-gray,.light-theme .icon-notifications,.light-theme .icon-sandglass,.light-theme .icon-close-white,.light-theme .icon-checkmark-white-bold,.light-theme .icon-checkmark-white,.light-theme .icon-first-page,.light-theme .icon-last-page,.light-theme .icon-pastname,.light-theme .icon-slideshow,.light-theme .icon-grid,.light-theme .icon-clock,.light-theme .icon-games-carousel-left,.light-theme .icon-games-carousel-right,.light-theme .icon-carousel-left,.light-theme .icon-carousel-right,.light-theme .icon-additem,.light-theme .icon-sorting,.light-theme .icon-more,.light-theme .icon-close,.light-theme .icon-checkmark-on,.light-theme .icon-checkmark,.light-theme .icon-back,.light-theme .icon-next,.light-theme .icon-down,.light-theme .icon-up,.light-theme .icon-left,.light-theme .icon-right,.light-theme .icon-menu,.light-theme .icon-pause,.light-theme .icon-play,.light-theme .icon-moreinfo,.light-theme .icon-audio,.light-theme .icon-brokenpage,.light-theme .icon-page,.light-theme .icon-female,.light-theme .icon-male,.light-theme .icon-inactive,.light-theme .icon-edit,.light-theme .icon-settings,.light-theme .icon-search,.light-theme .icon-home",
+        ".light-theme .icon-default-generic-16x16,.light-theme .input-group-btn .input-dropdown-btn:hover .icon-down,.input-group-btn .input-dropdown-btn:hover .light-theme .icon-down,.light-theme .input-group-btn .input-dropdown-btn:focus .icon-down,.input-group-btn .input-dropdown-btn:focus .light-theme .icon-down,.light-theme .icon-close-gray-16x16,.light-theme .icon-red-timer-16x16,.light-theme .icon-close-16x16,.light-theme .icon-checkmark-16x16,.light-theme .icon-down-16x16,.light-theme .icon-up-16x16,.light-theme .icon-left-16x16,.light-theme .icon-right-16x16,.light-theme .icon-moreinfo-16x16,.light-theme .icon-edit-16x16,.light-theme .icon-settings-16x16,.light-theme .open .input-dropdown-btn .icon-down,.open .input-dropdown-btn .light-theme .icon-down,.light-theme .rbx-select-group:hover .icon-down,.rbx-select-group:hover .light-theme .icon-down"
+      ],
+      "selectorCount": 4,
+      "svg": {
+        "viewBox": "0 0 56 2240",
+        "width": "56",
+        "height": "2240",
+        "pathCount": 239
+      }
+    },
+    {
+      "filename": "sprite-icon-default-branded-icon-notifications-bell-disabled.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-branded-icon-notifications-bell-disabled.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-branded-icon-notifications-bell-disabled.svg",
+      "originalUrl": "https://images.rbxcdn.com/e5588d48a87d54c2.svg",
+      "sha256": "f794b6e135d65baf77ca5fbd2d948cd73fbb09e280cacef80b81a482b08f030f",
+      "bytes": 13141,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-branded,.icon-notifications-bell.disabled,.icon-notifications-bell.followed,.icon-notifications-bell,.icon-follow-game-gray,.icon-follow-game.disabled,.icon-follow-game.followed,.icon-follow-game,.icon-robux-burst-banner,.icon-robux-white,.icon-robux-gray,.icon-robux-gold,.icon-robux-28x28,.icon-robux,.icon-favorite.favorited,.icon-favorite",
+        ".icon-default-branded-16x16,.icon-robux-white-16x16,.icon-robux-gray-16x16,.icon-robux-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 448",
+        "width": "56",
+        "height": "448",
+        "pathCount": 45
+      }
+    },
+    {
+      "filename": "sprite-icon-default-branded-dark-theme-icon-notifications-bell.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-branded-dark-theme-icon-notifications-bell.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-branded-dark-theme-icon-notifications-bell.svg",
+      "originalUrl": "https://images.rbxcdn.com/0bcfca506b32337d.svg",
+      "sha256": "e05e3531180eab02290cc9cd0385c49f34945ef17f5ad2671d881b73bac6673f",
+      "bytes": 13116,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-branded,.dark-theme .icon-notifications-bell,.dark-theme .icon-follow-game-gray,.dark-theme .icon-follow-game,.dark-theme .icon-robux-burst-banner,.dark-theme .icon-robux-white,.dark-theme .icon-robux-gray,.dark-theme .icon-robux-gold,.dark-theme .icon-robux-28x28,.dark-theme .icon-robux,.dark-theme .icon-favorite",
+        ".dark-theme .icon-default-branded-16x16,.dark-theme .icon-robux-white-16x16,.dark-theme .icon-robux-gray-16x16,.dark-theme .icon-robux-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 448",
+        "width": "56",
+        "height": "448",
+        "pathCount": 44
+      }
+    },
+    {
+      "filename": "sprite-icon-default-branded-light-theme-icon-notifications-bell.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-branded-light-theme-icon-notifications-bell.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-branded-light-theme-icon-notifications-bell.svg",
+      "originalUrl": "https://images.rbxcdn.com/f2327451cd5349ff.svg",
+      "sha256": "312e7491207cc0b870ee77608e878ad7664247445c8b455e3e8e46b4d2a9a891",
+      "bytes": 13262,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-branded,.light-theme .icon-notifications-bell,.light-theme .icon-follow-game-gray,.light-theme .icon-follow-game,.light-theme .icon-robux-burst-banner,.light-theme .icon-robux-white,.light-theme .icon-robux-gray,.light-theme .icon-robux-gold,.light-theme .icon-robux-28x28,.light-theme .icon-robux,.light-theme .icon-favorite",
+        ".light-theme .icon-default-branded-16x16,.light-theme .icon-robux-white-16x16,.light-theme .icon-robux-gray-16x16,.light-theme .icon-robux-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 448",
+        "width": "56",
+        "height": "448",
+        "pathCount": 49
+      }
+    },
+    {
+      "filename": "sprite-icon-default-games-icon-playing-counts-gray-white-70-icon-votes-.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-games-icon-playing-counts-gray-white-70-icon-votes-.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-games-icon-playing-counts-gray-white-70-icon-votes-.svg",
+      "originalUrl": "https://images.rbxcdn.com/fb2fc761829d97bd.svg",
+      "sha256": "0fe4aa6af0c0fa5970dc7e798b8f88178d6ee03d82d565488ad798054e76d8b8",
+      "bytes": 16475,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-games,.icon-playing-counts-gray-white-70,.icon-votes-gray-white-70,.icon-playing-counts-gray,.icon-votes-gray,.icon-share-game-to-chat,.icon-experimental-black,.icon-experimental-gray1,.icon-experimental-gray2,.icon-experimental-white,.icon-Transport,.icon-Social,.icon-Building,.icon-Navigation,.icon-Musical,.icon-Explosive,.icon-PowerUp,.icon-Ranged,.icon-Melee,.icon-nogear,.icon-partialgears,.icon-allgears,.icon-privateserver,.icon-publicserver,.icon-nocopylocked,.icon-copylocked,.icon-playaudio,.icon-dislike.selected,.icon-dislike,.icon-like.selected,.icon-like,.icon-catalog,.icon-games,.icon-inventory",
+        ".icon-default-games-16x16,.icon-dislike-gray-16x16.selected,.icon-dislike-gray-16x16,.icon-like-gray-16x16.selected,.icon-like-gray-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 952",
+        "width": "56",
+        "height": "952",
+        "pathCount": 73
+      }
+    },
+    {
+      "filename": "sprite-icon-default-games-dark-theme-icon-playing-counts-gray-white-70.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-games-dark-theme-icon-playing-counts-gray-white-70.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-games-dark-theme-icon-playing-counts-gray-white-70.svg",
+      "originalUrl": "https://images.rbxcdn.com/af78d942d302a0aa.svg",
+      "sha256": "9fbf3867a34e190c3e96b9b7f7b5558f5f70ba4b928946307a30750990943d7b",
+      "bytes": 16276,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-games,.dark-theme .icon-playing-counts-gray-white-70,.dark-theme .icon-votes-gray-white-70,.dark-theme .icon-playing-counts-gray,.dark-theme .icon-votes-gray,.dark-theme .icon-share-game-to-chat,.dark-theme .icon-experimental-black,.dark-theme .icon-experimental-gray1,.dark-theme .icon-experimental-gray2,.dark-theme .icon-experimental-white,.dark-theme .icon-Transport,.dark-theme .icon-Social,.dark-theme .icon-Building,.dark-theme .icon-Navigation,.dark-theme .icon-Musical,.dark-theme .icon-Explosive,.dark-theme .icon-PowerUp,.dark-theme .icon-Ranged,.dark-theme .icon-Melee,.dark-theme .icon-nogear,.dark-theme .icon-partialgears,.dark-theme .icon-allgears,.dark-theme .icon-privateserver,.dark-theme .icon-publicserver,.dark-theme .icon-nocopylocked,.dark-theme .icon-copylocked,.dark-theme .icon-playaudio,.dark-theme .icon-dislike,.dark-theme .icon-like,.dark-theme .icon-catalog,.dark-theme .icon-games,.dark-theme .icon-inventory",
+        ".dark-theme .icon-default-games-16x16,.dark-theme .icon-dislike-gray-16x16,.dark-theme .icon-like-gray-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 952",
+        "width": "56",
+        "height": "952",
+        "pathCount": 73
+      }
+    },
+    {
+      "filename": "sprite-icon-default-games-light-theme-icon-playing-counts-gray-white-70.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-games-light-theme-icon-playing-counts-gray-white-70.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-games-light-theme-icon-playing-counts-gray-white-70.svg",
+      "originalUrl": "https://images.rbxcdn.com/cd6bd52df5b537cc.svg",
+      "sha256": "fb26987ed3e49bf119422c0d0b235c51b889d89c9dfc3f642ac8a5154668ef87",
+      "bytes": 16436,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-games,.light-theme .icon-playing-counts-gray-white-70,.light-theme .icon-votes-gray-white-70,.light-theme .icon-playing-counts-gray,.light-theme .icon-votes-gray,.light-theme .icon-share-game-to-chat,.light-theme .icon-experimental-black,.light-theme .icon-experimental-gray1,.light-theme .icon-experimental-gray2,.light-theme .icon-experimental-white,.light-theme .icon-Transport,.light-theme .icon-Social,.light-theme .icon-Building,.light-theme .icon-Navigation,.light-theme .icon-Musical,.light-theme .icon-Explosive,.light-theme .icon-PowerUp,.light-theme .icon-Ranged,.light-theme .icon-Melee,.light-theme .icon-nogear,.light-theme .icon-partialgears,.light-theme .icon-allgears,.light-theme .icon-privateserver,.light-theme .icon-publicserver,.light-theme .icon-nocopylocked,.light-theme .icon-copylocked,.light-theme .icon-playaudio,.light-theme .icon-dislike,.light-theme .icon-like,.light-theme .icon-catalog,.light-theme .icon-games,.light-theme .icon-inventory",
+        ".light-theme .icon-default-games-16x16,.light-theme .icon-dislike-gray-16x16,.light-theme .icon-like-gray-16x16"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 896",
+        "width": "56",
+        "height": "896",
+        "pathCount": 71
+      }
+    },
+    {
+      "filename": "sprite-icon-default-iconlabels-icon-rthro-limited-label-icon-rthro-labe.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-iconlabels-icon-rthro-limited-label-icon-rthro-labe.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-iconlabels-icon-rthro-limited-label-icon-rthro-labe.svg",
+      "originalUrl": "https://images.rbxcdn.com/3db361bbb7b87ce1.svg",
+      "sha256": "bf0b279edf3dbb115779efa0ea93a9717114be93654d1b0d56144e8ff3d562a9",
+      "bytes": 23882,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-iconlabels,.icon-rthro-limited-label,.icon-rthro-label,.icon-thirteen-plus-limited-unique-obc-label,.icon-thirteen-plus-limited-unique-tbc-label,.icon-thirteen-plus-limited-unique-bc-label,.icon-thirteen-plus-limited-unique-label,.icon-thirteen-plus-limited-obc-label,.icon-thirteen-plus-limited-tbc-label,.icon-thirteen-plus-limited-bc-label,.icon-thirteen-plus-limited-label,.icon-thirteen-plus-obc-label,.icon-thirteen-plus-tbc-label,.icon-thirteen-plus-bc-label,.icon-thirteen-plus-label,.icon-limited-unique-obc-label,.icon-limited-unique-tbc-label,.icon-limited-unique-bc-label,.icon-limited-unique-label,.icon-limited-obc-label,.icon-limited-tbc-label,.icon-limited-bc-label,.icon-limited-label,.icon-obc-label,.icon-tbc-label,.icon-bc-label"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 123 450",
+        "width": "123",
+        "height": "450",
+        "pathCount": 114
+      }
+    },
+    {
+      "filename": "sprite-icon-default-menu-icon-menu-wallet-icon-menu-friends-on.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-menu-icon-menu-wallet-icon-menu-friends-on.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-menu-icon-menu-wallet-icon-menu-friends-on.svg",
+      "originalUrl": "https://images.rbxcdn.com/ca4417fce7c1be96.svg",
+      "sha256": "a2a867614ba98a99f37eb48781340ee3a9172c637c3c017e3252558e866649db",
+      "bytes": 19359,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-menu,.icon-menu-wallet,.icon-menu-friends-on,.icon-menu-document,.icon-menu-memory,.icon-menu-recover,.icon-menu-mobile,.icon-menu-library,.icon-menu-email,.icon-menu-trade,.icon-menu-shop,.icon-menu-profile,.icon-menu-more-on,.icon-menu-more-off,.icon-menu-inventory-on,.icon-menu-inventory-off,.icon-menu-home-on,.icon-menu-home-off,.icon-menu-groups,.icon-menu-giftcard,.icon-menu-games-on,.icon-menu-games-off,.icon-menu-friends,.icon-menu-feed,.icon-menu-customize,.icon-menu-chat-on,.icon-menu-chat-off,.icon-menu-blog,.icon-menu-avatar-on,.icon-menu-avatar-off",
+        ".light-theme .icon-default-menu,.light-theme .icon-menu-wallet,.light-theme .icon-menu-friends-on,.light-theme .icon-menu-document,.light-theme .icon-menu-memory,.light-theme .icon-menu-recover,.light-theme .icon-menu-mobile,.light-theme .icon-menu-library,.light-theme .icon-menu-email,.light-theme .icon-menu-trade,.light-theme .icon-menu-shop,.light-theme .icon-menu-profile,.light-theme .icon-menu-more-on,.light-theme .icon-menu-more-off,.light-theme .icon-menu-inventory-on,.light-theme .icon-menu-inventory-off,.light-theme .icon-menu-home-on,.light-theme .icon-menu-home-off,.light-theme .icon-menu-groups,.light-theme .icon-menu-giftcard,.light-theme .icon-menu-games-on,.light-theme .icon-menu-games-off,.light-theme .icon-menu-friends,.light-theme .icon-menu-feed,.light-theme .icon-menu-customize,.light-theme .icon-menu-chat-on,.light-theme .icon-menu-chat-off,.light-theme .icon-menu-blog,.light-theme .icon-menu-avatar-on,.light-theme .icon-menu-avatar-off"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 812",
+        "width": "56",
+        "height": "812",
+        "pathCount": 11
+      }
+    },
+    {
+      "filename": "sprite-icon-default-menu-dark-theme-icon-menu-wallet.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-menu-dark-theme-icon-menu-wallet.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-menu-dark-theme-icon-menu-wallet.svg",
+      "originalUrl": "https://images.rbxcdn.com/3845f52509127327.svg",
+      "sha256": "cc948dab928c2dcb7ed1073a833c40cfbfe727b802d6648f006fd8305a2ba53f",
+      "bytes": 19330,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-menu,.dark-theme .icon-menu-wallet,.dark-theme .icon-menu-friends-on,.dark-theme .icon-menu-document,.dark-theme .icon-menu-memory,.dark-theme .icon-menu-recover,.dark-theme .icon-menu-mobile,.dark-theme .icon-menu-library,.dark-theme .icon-menu-email,.dark-theme .icon-menu-trade,.dark-theme .icon-menu-shop,.dark-theme .icon-menu-profile,.dark-theme .icon-menu-more-on,.dark-theme .icon-menu-more-off,.dark-theme .icon-menu-inventory-on,.dark-theme .icon-menu-inventory-off,.dark-theme .icon-menu-home-on,.dark-theme .icon-menu-home-off,.dark-theme .icon-menu-groups,.dark-theme .icon-menu-giftcard,.dark-theme .icon-menu-games-on,.dark-theme .icon-menu-games-off,.dark-theme .icon-menu-friends,.dark-theme .icon-menu-feed,.dark-theme .icon-menu-customize,.dark-theme .icon-menu-chat-on,.dark-theme .icon-menu-chat-off,.dark-theme .icon-menu-blog,.dark-theme .icon-menu-avatar-on,.dark-theme .icon-menu-avatar-off"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 812",
+        "width": "56",
+        "height": "812",
+        "pathCount": 11
+      }
+    },
+    {
+      "filename": "sprite-icon-default-navigation-icon-nav-giftcards-icon-nav-my-feed.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-navigation-icon-nav-giftcards-icon-nav-my-feed.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-navigation-icon-nav-giftcards-icon-nav-my-feed.svg",
+      "originalUrl": "https://images.rbxcdn.com/b7639eda12d0857e.svg",
+      "sha256": "22e43440d6c46c3e781adf13f902c7ef38a4d1bd194442e6d8be43be48171e24",
+      "bytes": 19285,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-navigation,.icon-nav-giftcards,.icon-nav-my-feed,.icon-nav-notification-stream,.icon-nav-shop,.icon-nav-search-white,.icon-nav-blog,.icon-nav-group,.icon-nav-trade,.icon-nav-inventory,.icon-nav-charactercustomizer,.icon-nav-friends,.icon-nav-message,.icon-nav-profile,.icon-nav-home,.icon-nav-settings,.icon-nav-robux,.icon-nav-menu"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 504",
+        "width": "56",
+        "height": "504",
+        "pathCount": 63
+      }
+    },
+    {
+      "filename": "sprite-icon-default-navigation-dark-theme-icon-nav-giftcards.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-navigation-dark-theme-icon-nav-giftcards.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-navigation-dark-theme-icon-nav-giftcards.svg",
+      "originalUrl": "https://images.rbxcdn.com/f7fc53c4105dc9eb.svg",
+      "sha256": "6a108188e72186c403c9d2e649d7dd9142b8be12b5f3df2059b4c2bc5f38037c",
+      "bytes": 23911,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-navigation,.dark-theme .icon-nav-giftcards,.dark-theme .icon-nav-my-feed,.dark-theme .icon-nav-notification-stream,.dark-theme .icon-nav-shop,.dark-theme .icon-nav-search-white,.dark-theme .icon-nav-blog,.dark-theme .icon-nav-group,.dark-theme .icon-nav-trade,.dark-theme .icon-nav-inventory,.dark-theme .icon-nav-charactercustomizer,.dark-theme .icon-nav-friends,.dark-theme .icon-nav-message,.dark-theme .icon-nav-profile,.dark-theme .icon-nav-home,.dark-theme .icon-nav-settings,.dark-theme .icon-nav-robux,.dark-theme .icon-nav-menu"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 532",
+        "width": "56",
+        "height": "532",
+        "pathCount": 65
+      }
+    },
+    {
+      "filename": "sprite-icon-default-navigation-light-theme-icon-nav-giftcards.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-navigation-light-theme-icon-nav-giftcards.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-navigation-light-theme-icon-nav-giftcards.svg",
+      "originalUrl": "https://images.rbxcdn.com/4c534716156acb6c.svg",
+      "sha256": "628365ad331c2b61c54160b8f4af24e3508a9f575e95a82fedf4f7f3ed86421c",
+      "bytes": 23932,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-navigation,.light-theme .icon-nav-giftcards,.light-theme .icon-nav-my-feed,.light-theme .icon-nav-notification-stream,.light-theme .icon-nav-shop,.light-theme .icon-nav-search-white,.light-theme .icon-nav-blog,.light-theme .icon-nav-group,.light-theme .icon-nav-trade,.light-theme .icon-nav-inventory,.light-theme .icon-nav-charactercustomizer,.light-theme .icon-nav-friends,.light-theme .icon-nav-message,.light-theme .icon-nav-profile,.light-theme .icon-nav-home,.light-theme .icon-nav-settings,.light-theme .icon-nav-robux,.light-theme .icon-nav-menu"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 532",
+        "width": "56",
+        "height": "532",
+        "pathCount": 65
+      }
+    },
+    {
+      "filename": "sprite-icon-default-social-icon-acceptfriend-icon-share.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-social-icon-acceptfriend-icon-share.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-social-icon-acceptfriend-icon-share.svg",
+      "originalUrl": "https://images.rbxcdn.com/2afc3d05da3db9b1.svg",
+      "sha256": "64e9fa7191086e67e2b738990acc60ce60236edf5a991e1048aacc729ede6674",
+      "bytes": 9989,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-social,.icon-acceptfriend,.icon-share,.icon-chat,.icon-trade,.icon-blog,.icon-forum,.icon-group,.icon-friends,.icon-addfriend,.icon-message"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 280",
+        "width": "56",
+        "height": "280",
+        "pathCount": 34
+      }
+    },
+    {
+      "filename": "sprite-icon-default-social-dark-theme-icon-acceptfriend.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-social-dark-theme-icon-acceptfriend.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-social-dark-theme-icon-acceptfriend.svg",
+      "originalUrl": "https://images.rbxcdn.com/0ae22886dca83e99.svg",
+      "sha256": "779acd7dcc6c7b675b5830f03825f763bca2061d9036af9a2921a5797e5663f1",
+      "bytes": 10118,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-social,.dark-theme .icon-acceptfriend,.dark-theme .icon-share,.dark-theme .icon-chat,.dark-theme .icon-trade,.dark-theme .icon-blog,.dark-theme .icon-forum,.dark-theme .icon-group,.dark-theme .icon-friends,.dark-theme .icon-addfriend,.dark-theme .icon-message"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 280",
+        "width": "56",
+        "height": "280",
+        "pathCount": 34
+      }
+    },
+    {
+      "filename": "sprite-icon-default-social-light-theme-icon-acceptfriend.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-social-light-theme-icon-acceptfriend.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-social-light-theme-icon-acceptfriend.svg",
+      "originalUrl": "https://images.rbxcdn.com/87685ed0b827a94d.svg",
+      "sha256": "6a46d097e0a39d59273a8fb9002252daa6863b0aadd1718f8117f4c98c0a5bae",
+      "bytes": 10479,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-social,.light-theme .icon-acceptfriend,.light-theme .icon-share,.light-theme .icon-chat,.light-theme .icon-trade,.light-theme .icon-blog,.light-theme .icon-forum,.light-theme .icon-group,.light-theme .icon-friends,.light-theme .icon-addfriend,.light-theme .icon-message"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 280",
+        "width": "56",
+        "height": "280",
+        "pathCount": 34
+      }
+    },
+    {
+      "filename": "sprite-icon-default-social-media-icon-social-media-guilded-icon-social-.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-social-media-icon-social-media-guilded-icon-social-.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-social-media-icon-social-media-guilded-icon-social-.svg",
+      "originalUrl": "https://images.rbxcdn.com/851c0bd958784fdf.svg",
+      "sha256": "22db652e73ee2d6e37d08a574043304952692cf70a12a1b8852abc6800a7c069",
+      "bytes": 11721,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-social-media,.icon-social-media-guilded,.icon-social-media-amazon,.icon-social-media-wechat,.icon-social-media-roblox,.icon-social-media-google-plus,.icon-social-media-github,.icon-social-media-facebook,.icon-social-media-twitch,.icon-social-media-twitter,.icon-social-media-youtube,.icon-social-media-discord",
+        ".dark-theme .icon-default-social-media,.dark-theme .icon-social-media-guilded,.dark-theme .icon-social-media-amazon,.dark-theme .icon-social-media-wechat,.dark-theme .icon-social-media-roblox,.dark-theme .icon-social-media-google-plus,.dark-theme .icon-social-media-github,.dark-theme .icon-social-media-facebook,.dark-theme .icon-social-media-twitch,.dark-theme .icon-social-media-twitter,.dark-theme .icon-social-media-youtube,.dark-theme .icon-social-media-discord,.light-theme .icon-default-social-media,.light-theme .icon-social-media-guilded,.light-theme .icon-social-media-amazon,.light-theme .icon-social-media-wechat,.light-theme .icon-social-media-roblox,.light-theme .icon-social-media-google-plus,.light-theme .icon-social-media-github,.light-theme .icon-social-media-facebook,.light-theme .icon-social-media-twitch,.light-theme .icon-social-media-twitter,.light-theme .icon-social-media-youtube,.light-theme .icon-social-media-discord"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 64 704",
+        "width": "64",
+        "height": "704",
+        "pathCount": 36
+      }
+    },
+    {
+      "filename": "sprite-icon-default-spot-icon-spot-success-2xl-icon-spot-error-2xl.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-spot-icon-spot-success-2xl-icon-spot-error-2xl.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-spot-icon-spot-success-2xl-icon-spot-error-2xl.svg",
+      "originalUrl": "https://images.rbxcdn.com/c711a674668c54a5.svg",
+      "sha256": "1accb7c967147767e9f14fa31e472e3c21447cc7f93cf3494ad29eac04de8f6e",
+      "bytes": 15460,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-spot,.icon-spot-success-2xl,.icon-spot-error-2xl",
+        ".dark-theme .icon-default-spot,.dark-theme .icon-spot-success-2xl,.dark-theme .icon-spot-error-2xl,.light-theme .icon-default-spot,.light-theme .icon-spot-success-2xl,.light-theme .icon-spot-error-2xl"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 96 192",
+        "width": "96",
+        "height": "192",
+        "pathCount": 81
+      }
+    },
+    {
+      "filename": "sprite-icon-default-uiblox-common-icon-common-search-icon-common-refres.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-uiblox-common-icon-common-search-icon-common-refres.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-uiblox-common-icon-common-search-icon-common-refres.svg",
+      "originalUrl": "https://images.rbxcdn.com/45cad2c976079683.svg",
+      "sha256": "3c3ab0429c8a321e9946a3ff9184099fa032ed98eaddbaa1657d3b3c550fbb7b",
+      "bytes": 4806,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-uiblox-common,.icon-common-search,.icon-common-refresh,.icon-common-notification-bell,.icon-common-play",
+        ".light-theme .icon-default-uiblox-common,.light-theme .icon-common-search,.light-theme .icon-common-refresh,.light-theme .icon-common-notification-bell,.light-theme .icon-common-play"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 196",
+        "width": "56",
+        "height": "196",
+        "pathCount": 3
+      }
+    },
+    {
+      "filename": "sprite-icon-default-uiblox-common-dark-theme-icon-common-search.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-uiblox-common-dark-theme-icon-common-search.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-uiblox-common-dark-theme-icon-common-search.svg",
+      "originalUrl": "https://images.rbxcdn.com/93b2b986f95cbd3d.svg",
+      "sha256": "c747338013e2bc77752e08550f2de1666f02f8301d7df3049dd0757924febd5b",
+      "bytes": 7935,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-uiblox-common,.dark-theme .icon-common-search,.dark-theme .icon-common-refresh,.dark-theme .icon-common-notification-bell,.dark-theme .icon-common-play"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 196",
+        "width": "56",
+        "height": "196",
+        "pathCount": 5
+      }
+    },
+    {
+      "filename": "sprite-icon-default-voice-icon-voice-mic-muted-icon-voice-mic-unmuted-h.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-voice-icon-voice-mic-muted-icon-voice-mic-unmuted-h.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-voice-icon-voice-mic-muted-icon-voice-mic-unmuted-h.svg",
+      "originalUrl": "https://images.rbxcdn.com/c60e594093a45c3f.svg",
+      "sha256": "b876d433869ad7ae8c5c770affe25f734ee3113bbec1f2b7fa2460847c0d6f3c",
+      "bytes": 7797,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-voice,.icon-voice-mic-muted,.icon-voice-mic-unmuted-hover,.icon-voice-mic-unmuted,.icon-voice-speaker-muted,.icon-voice-speaker-unmuted,.icon-future-chat-leave,.icon-future-chat-call",
+        ".icon-default-voice-16x16,.icon-voice-mic-unmuted-16x16-hover",
+        ".icon-default-voice-16x16-white"
+      ],
+      "selectorCount": 3,
+      "svg": {
+        "viewBox": "0 0 41 121.6",
+        "width": "",
+        "height": "",
+        "pathCount": 25
+      }
+    },
+    {
+      "filename": "sprite-icon-default-voice-dark-theme-icon-voice-mic-muted.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-voice-dark-theme-icon-voice-mic-muted.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-voice-dark-theme-icon-voice-mic-muted.svg",
+      "originalUrl": "https://images.rbxcdn.com/6750a91668ddb26c.svg",
+      "sha256": "b68a2d35e03663a2025b3189b0c0666267d6db289b6e20ad4f10217f5566fc08",
+      "bytes": 6025,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-voice,.dark-theme .icon-voice-mic-muted,.dark-theme .icon-voice-mic-unmuted-hover,.dark-theme .icon-voice-mic-unmuted,.dark-theme .icon-voice-speaker-muted,.dark-theme .icon-voice-speaker-unmuted,.dark-theme .icon-future-chat-leave,.dark-theme .icon-future-chat-call",
+        ".dark-theme .icon-default-voice-16x16,.dark-theme .icon-voice-mic-unmuted-16x16-hover",
+        ".dark-theme .icon-default-voice-16x16-white,.light-theme .icon-default-voice-16x16-white"
+      ],
+      "selectorCount": 3,
+      "svg": {
+        "viewBox": "0 0 56 168",
+        "width": "56",
+        "height": "168",
+        "pathCount": 11
+      }
+    },
+    {
+      "filename": "sprite-icon-default-voice-light-theme-icon-voice-mic-muted.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-voice-light-theme-icon-voice-mic-muted.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-voice-light-theme-icon-voice-mic-muted.svg",
+      "originalUrl": "https://images.rbxcdn.com/ca6ae61edf36db67.svg",
+      "sha256": "7a93fe98120e0cd8b184e494f68d01385b980c162ea6bc05a1e92457be619110",
+      "bytes": 6032,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-voice,.light-theme .icon-voice-mic-muted,.light-theme .icon-voice-mic-unmuted-hover,.light-theme .icon-voice-mic-unmuted,.light-theme .icon-voice-speaker-muted,.light-theme .icon-voice-speaker-unmuted,.light-theme .icon-future-chat-leave,.light-theme .icon-future-chat-call",
+        ".light-theme .icon-default-voice-16x16,.light-theme .icon-voice-mic-unmuted-16x16-hover"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 56 168",
+        "width": "56",
+        "height": "168",
+        "pathCount": 11
+      }
+    },
+    {
+      "filename": "ui-5b162443d27ff099.gif.gif",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-5b162443d27ff099.gif.gif",
+      "publicUrl": "/icons/roblox/official/ui-5b162443d27ff099.gif.gif",
+      "originalUrl": "https://images.rbxcdn.com/5b162443d27ff099.gif",
+      "sha256": "abe5cc7ec81a92de937f9402e5c9b31a55f8d50e984e66a876e05d2d0603cfe3",
+      "bytes": 10529,
+      "mimeType": "image/gif",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".spinner",
+        ".game-update-spinner"
+      ]
+    },
+    {
+      "filename": "ui-3117e2f0d3341d1e.gif.gif",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-3117e2f0d3341d1e.gif.gif",
+      "publicUrl": "/icons/roblox/official/ui-3117e2f0d3341d1e.gif.gif",
+      "originalUrl": "https://images.rbxcdn.com/3117e2f0d3341d1e.gif",
+      "sha256": "fa108a58feeb079fc3d94d6f06a0f8d1bd109cafe2aae328a61b498ab24a0524",
+      "bytes": 6353,
+      "mimeType": "image/gif",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".typing"
+      ]
+    },
+    {
+      "filename": "ui-light-theme.gif",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-light-theme.gif",
+      "publicUrl": "/icons/roblox/official/ui-light-theme.gif",
+      "originalUrl": "https://images.rbxcdn.com/50295f4a00230799.gif",
+      "sha256": "22a704524fd5ed1a0778f636d86115a4827f9004dc85013fb08bb94aaf4c222e",
+      "bytes": 9067,
+      "mimeType": "image/gif",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".light-theme .typing"
+      ]
+    },
+    {
+      "filename": "hero-bg-1.webp",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-1.webp",
+      "publicUrl": "/icons/roblox/official/hero-bg-1.webp",
+      "originalUrl": "https://images.rbxcdn.com/a157d1faf0499409.webp",
+      "sha256": "ecb0df4d02b5767bd22c5ee068c4d6ecd243fabe6eae11650f468eabe6e6a7bf",
+      "bytes": 105542,
+      "mimeType": "image/webp",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".theme-halloween-2026"
+      ]
+    },
+    {
+      "filename": "ui-root.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-root.png",
+      "publicUrl": "/icons/roblox/official/ui-root.png",
+      "originalUrl": "https://images.rbxcdn.com/14f90134de033a4e.png",
+      "sha256": "019b1d477ac48f599957a5ad415e98824ff0073f9f846a609a91b35824821559",
+      "bytes": 87615,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ":root"
+      ]
+    },
+    {
+      "filename": "ui-root-2.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-root-2.png",
+      "publicUrl": "/icons/roblox/official/ui-root-2.png",
+      "originalUrl": "https://images.rbxcdn.com/69e65f4a3990375f.png",
+      "sha256": "7c873460394395ee85e39753adac559998960028cf521692caed73fb93b30293",
+      "bytes": 121820,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ":root"
+      ]
+    },
+    {
+      "filename": "sprite-theme-classic-rbx-header-icon-logo.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-theme-classic-rbx-header-icon-logo.svg",
+      "publicUrl": "/icons/roblox/official/sprite-theme-classic-rbx-header-icon-logo.svg",
+      "originalUrl": "https://images.rbxcdn.com/b48b9cc9bf67813b.svg",
+      "sha256": "ffc934068d22cf0723412735286106ea0dc9a166ed6cbe3bd947e02b795c8088",
+      "bytes": 14191,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".theme-classic .rbx-header .icon-logo"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 570 160",
+        "width": "570",
+        "height": "160",
+        "pathCount": 7
+      }
+    },
+    {
+      "filename": "ui-top-up-container.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-top-up-container.png",
+      "publicUrl": "/icons/roblox/official/ui-top-up-container.png",
+      "originalUrl": "https://images.rbxcdn.com/7954b96cb143df92.png",
+      "sha256": "47dbff2f65234de4b3466d1183e6d9dabf4734942cae038d0fbc87854c353f57",
+      "bytes": 34823,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".top-up-container .top-up-robux"
+      ]
+    },
+    {
+      "filename": "sprite-icon-default-animation-icon-animation-run-icon-animation-walk.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-animation-icon-animation-run-icon-animation-walk.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-animation-icon-animation-run-icon-animation-walk.svg",
+      "originalUrl": "https://images.rbxcdn.com/9fa217abcb507eac.svg",
+      "sha256": "67d0c98a8ceed91487b672add6add7a07c2c0ef85db02c2e08e08f9b4181602c",
+      "bytes": 5576,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-default-animation,.icon-animation-run,.icon-animation-walk,.icon-animation-fall,.icon-animation-jump,.icon-animation-swim,.icon-animation-climb,.icon-animation-idle"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 196",
+        "width": "56",
+        "height": "196",
+        "pathCount": 26
+      }
+    },
+    {
+      "filename": "sprite-icon-default-animation-dark-theme-icon-animation-run.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-animation-dark-theme-icon-animation-run.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-animation-dark-theme-icon-animation-run.svg",
+      "originalUrl": "https://images.rbxcdn.com/d55a8e47f89fbf68.svg",
+      "sha256": "b68686d4b20cb172c78180cd42dbc77c6b500a5b0c6136b43776f40cb6098226",
+      "bytes": 5603,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".dark-theme .icon-default-animation,.dark-theme .icon-animation-run,.dark-theme .icon-animation-walk,.dark-theme .icon-animation-fall,.dark-theme .icon-animation-jump,.dark-theme .icon-animation-swim,.dark-theme .icon-animation-climb,.dark-theme .icon-animation-idle"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 196",
+        "width": "56",
+        "height": "196",
+        "pathCount": 24
+      }
+    },
+    {
+      "filename": "sprite-icon-default-animation-light-theme-icon-animation-run.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-default-animation-light-theme-icon-animation-run.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-default-animation-light-theme-icon-animation-run.svg",
+      "originalUrl": "https://images.rbxcdn.com/d54a1343154a8d07.svg",
+      "sha256": "b52f249e5bcdabd1dcc7604d4c2697785f0d31614dd10e1c573a199238607c52",
+      "bytes": 5606,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".light-theme .icon-default-animation,.light-theme .icon-animation-run,.light-theme .icon-animation-walk,.light-theme .icon-animation-fall,.light-theme .icon-animation-jump,.light-theme .icon-animation-swim,.light-theme .icon-animation-climb,.light-theme .icon-animation-idle"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 56 196",
+        "width": "56",
+        "height": "196",
+        "pathCount": 24
+      }
+    },
+    {
+      "filename": "ui-337e6eb64b8cb7a1.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/ui-337e6eb64b8cb7a1.png",
+      "publicUrl": "/icons/roblox/official/ui-337e6eb64b8cb7a1.png",
+      "originalUrl": "https://images.rbxcdn.com/337e6eb64b8cb7a1.png",
+      "sha256": "bb649e58403ae97bfa6995120a087b22ff21dddcf519af183ca6f2f21682c424",
+      "bytes": 4531,
+      "mimeType": "image/png",
+      "category": "ui-art",
+      "cssSelectors": [
+        ".cross-device-login-ph-avatar-image"
+      ]
+    },
+    {
+      "filename": "hero-bg-2.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-2.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-2.jpg",
+      "originalUrl": "https://images.rbxcdn.com/8db30f604fd9579b.jpg",
+      "sha256": "c45388c0937dde58151ba6f3d2225751b8b89ac001be1ef1f40134c61d391b8e",
+      "bytes": 445602,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.default-background"
+      ]
+    },
+    {
+      "filename": "hero-bg-3.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-3.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-3.jpg",
+      "originalUrl": "https://images.rbxcdn.com/53201279237cccf5.jpg",
+      "sha256": "bdf8a622fc5c1c7f937fe25bf5f642df7cda52080f4a77178cd9be49c533aa2a",
+      "bytes": 379858,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-1"
+      ]
+    },
+    {
+      "filename": "hero-bg-4.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-4.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-4.jpg",
+      "originalUrl": "https://images.rbxcdn.com/de4e698b86f73bc5.jpg",
+      "sha256": "d8d42d76a3b92fe0a123a0dea0f149be77cf10cf8c4b7854d87dc9502bd65554",
+      "bytes": 502357,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-2"
+      ]
+    },
+    {
+      "filename": "hero-bg-5.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-5.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-5.jpg",
+      "originalUrl": "https://images.rbxcdn.com/f1271c1f25d8a2ad.jpg",
+      "sha256": "1f8ff6b5490da2b86d048bc7cf49e396d885655d5818b4b3cd418d220ce85ec5",
+      "bytes": 501884,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-1-localized-id"
+      ]
+    },
+    {
+      "filename": "hero-bg-6.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-6.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-6.jpg",
+      "originalUrl": "https://images.rbxcdn.com/891ff7bc2028dd8c.jpg",
+      "sha256": "957aac7ded89137bd9260790b146db4fdffe03b482d9529c81f5a222cc3085da",
+      "bytes": 494348,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-1-localized-de"
+      ]
+    },
+    {
+      "filename": "hero-bg-7.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-7.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-7.jpg",
+      "originalUrl": "https://images.rbxcdn.com/ad04db0ff2f6536c.jpg",
+      "sha256": "000c2283cfd3c891b4caf5f59e4f88d4524c2d7082079333b6671f4e0812e6b2",
+      "bytes": 512771,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-1-localized-jp"
+      ]
+    },
+    {
+      "filename": "hero-bg-8.jpg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-bg-8.jpg",
+      "publicUrl": "/icons/roblox/official/hero-bg-8.jpg",
+      "originalUrl": "https://images.rbxcdn.com/a96eeb8619c461a2.jpg",
+      "sha256": "8ad74890edec52accb2fc4f5ece5b2db24e79bddfd49017cc6ac25e2589ae9fa",
+      "bytes": 495873,
+      "mimeType": "image/jpeg",
+      "category": "hero-art",
+      "cssSelectors": [
+        ".background-image.marketing-background-1-localized-us"
+      ]
+    },
+    {
+      "filename": "sprite-social-links-type-img.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-social-links-type-img.svg",
+      "publicUrl": "/icons/roblox/official/sprite-social-links-type-img.svg",
+      "originalUrl": "https://images.rbxcdn.com/f6d39fbab06f1ad69f6e6c36ffeff02e-SocialLinkSquareIconsV4.svg",
+      "sha256": "4327d7d554877d6bc1934f03094eb16b693250cecabd91daf25db3031ecb8d8b",
+      "bytes": 19876,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".social-links .type-img",
+        ".social-link-icon-list .social-link-icon"
+      ],
+      "selectorCount": 2,
+      "svg": {
+        "viewBox": "0 0 64 768",
+        "width": "64",
+        "height": "768",
+        "pathCount": 47
+      }
+    },
+    {
+      "filename": "sprite-icon-badge-administrator-icon-badge-ambassador-icon-badge-bloxxe.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/sprite-icon-badge-administrator-icon-badge-ambassador-icon-badge-bloxxe.svg",
+      "publicUrl": "/icons/roblox/official/sprite-icon-badge-administrator-icon-badge-ambassador-icon-badge-bloxxe.svg",
+      "originalUrl": "https://images.rbxcdn.com/5b562400ef0f7642252081c7f1e99a34-badges_05052025.svg",
+      "sha256": "9551fa1432e5f14338053ce705cbfb112b18d67c8e018ef647eed9a4f11cfc1f",
+      "bytes": 43457,
+      "mimeType": "image/svg+xml",
+      "category": "icon",
+      "cssSelectors": [
+        ".icon-badge-administrator,.icon-badge-ambassador,.icon-badge-bloxxer,.icon-badge-bricksmith,.icon-badge-builders-club,.icon-badge-combat-initiation,.icon-badge-friendship,.icon-badge-homestead,.icon-badge-inviter,.icon-badge-official-model-maker,.icon-badge-outrageous-builders-club,.icon-badge-turbo-builders-club,.icon-badge-veteran,.icon-badge-warrior,.icon-badge-welcome-to-the-club,.icon-default-badges"
+      ],
+      "selectorCount": 1,
+      "svg": {
+        "viewBox": "0 0 344 1376",
+        "width": "344",
+        "height": "1376",
+        "pathCount": 196
+      }
+    },
+    {
+      "filename": "hero-landing-1.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-landing-1.png",
+      "publicUrl": "/icons/roblox/official/hero-landing-1.png",
+      "originalUrl": "https://assetdelivery.roblox.com/v1/asset?id=105014709880567",
+      "sha256": "8ab13aff5e505065abd7dff6bb00ca3600ed460c3e518280bef76dbcf540b92c",
+      "bytes": 785518,
+      "mimeType": "image/png",
+      "category": "hero-art",
+      "page": "https://www.roblox.com/",
+      "naturalWidth": 1280,
+      "naturalHeight": 720
+    },
+    {
+      "filename": "hero-landing-2.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/hero-landing-2.png",
+      "publicUrl": "/icons/roblox/official/hero-landing-2.png",
+      "originalUrl": "https://assetdelivery.roblox.com/v1/asset?id=110020872055246",
+      "sha256": "812cb667dd653ef655a616a5fcbede4a7c5cf5b74afc52ded021a3b0241fc027",
+      "bytes": 709627,
+      "mimeType": "image/png",
+      "category": "hero-art",
+      "page": "https://www.roblox.com/",
+      "naturalWidth": 1920,
+      "naturalHeight": 1080
+    },
+    {
+      "filename": "font-builder-sans-100.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-100.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-100.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff2",
+      "sha256": "e9fc01d109d74f3ac903eca3785abacdb6a0cc921a68e7a119e60a15f202ca97",
+      "bytes": 34192,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "100",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-100-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-100-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-100-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ThinItalic.woff2",
+      "sha256": "535b9831a5f4576885eb693b49fe0b4d3ecca43943f5b774e77aab1837fe5dec",
+      "bytes": 35672,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "100",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-300.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-300.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-300.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Light.woff2",
+      "sha256": "a00b35c0a8e4f9dac6b0cef8d51b595fcb105e81a53acf41a9d043e6899386b8",
+      "bytes": 35252,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "300",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-300-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-300-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-300-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-LightItalic.woff2",
+      "sha256": "60b95688d4f99b9f610e5cb918a6113e38fad38098bf730fe37af4a6bd0e2d0d",
+      "bytes": 36980,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "300",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-400.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Regular.woff2",
+      "sha256": "1a5f55a95ecd7bb13261d765c57883366ef18f480746523bd6d1263afa3133e5",
+      "bytes": 34952,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-400-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-400-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-400-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Italic.woff2",
+      "sha256": "e38713294246beb87f2e9ce63c6ed079ff4349ae5987cc71ee7fdb60235f0db0",
+      "bytes": 36804,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "400",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-500.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-500.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-500.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Medium.woff2",
+      "sha256": "76ca78302e0fc0a9c25e4eaa3d5730c57e33432d733b99cca15573d3c1f0bab3",
+      "bytes": 35340,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "500",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-500-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-500-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-500-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-MediumItalic.woff2",
+      "sha256": "9ebf87754d62060eee11d3b42db36a689b5930ff4b1eec713fb63dbdd993abba",
+      "bytes": 37664,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "500",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-600.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-600.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-600.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBold.woff2",
+      "sha256": "e1938cb55e6f1fabd08218dd1876cd4498341dd577cceca1e40e94b295c319a8",
+      "bytes": 35780,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "600",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-600-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-600-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-600-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBoldItalic.woff2",
+      "sha256": "f96da3adc1f0e0f3a048afb6824f2b20162d27a98c714042e0391e19dfb884a0",
+      "bytes": 37732,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "600",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-700.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-700.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-700.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Bold.woff2",
+      "sha256": "95795831365e2d809f5800ac14d191b74cbe34f5b1bc756d2badaffbaece963a",
+      "bytes": 35360,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "700",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-700-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-700-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-700-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-BoldItalic.woff2",
+      "sha256": "647384989c173e7fb89dfff06bb5c3c35976a539b21c1b5be2cf1b580e7167c4",
+      "bytes": 37120,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "700",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-800.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-800.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-800.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBold.woff2",
+      "sha256": "6c1a8146a48d8c7e2a4be85970186467deb69790ba97bca227c2c889260a1507",
+      "bytes": 35200,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "800",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-sans-800-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-sans-800-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-sans-800-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBoldItalic.woff2",
+      "sha256": "04eee1afb7847599b1833b794172a55535d0832dfc8268a87d094f26d21219cf",
+      "bytes": 36632,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Sans",
+      "fontWeight": "800",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-300.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-300.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-300.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Light.woff2",
+      "sha256": "3e5f92279a40ee746efb36ef2f41914adb1953920ca184e3cd6cc45a81e10d83",
+      "bytes": 36100,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "300",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-300-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-300-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-300-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-LightItalic.woff2",
+      "sha256": "9af5620248cbbd2be410ad5507b2d0b6343115fd0191d5ca9475eb37f0274f90",
+      "bytes": 37672,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "300",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-400.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Regular.woff2",
+      "sha256": "bccca9c6ea2f299d5e4e5324802ee84a4139ef1418490ba7b54f6e895458d14d",
+      "bytes": 36680,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-400-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-400-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-400-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Italic.woff2",
+      "sha256": "4a8473ecdb08f97694bd93fc552921bc4cfebbf913901d7a55263e850a3ca13d",
+      "bytes": 38248,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "400",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-600.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-600.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-600.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBold.woff2",
+      "sha256": "4ae70a2ee95a6db3ba3b73bfb9a7481e7e978e5128ff3d57fddf83df7bbf4b2e",
+      "bytes": 36732,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "600",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-600-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-600-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-600-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBoldItalic.woff2",
+      "sha256": "60b0934cefaf269741a5390b53b1182a4eb648159c045ec07802d53878472e61",
+      "bytes": 38316,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "600",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-700.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-700.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-700.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Bold.woff2",
+      "sha256": "725985871fa72c8755e3e625709cfac9e1beb252c7787243c1a2894c3b0c03b2",
+      "bytes": 36944,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "700",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-700-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-700-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-700-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-BoldItalic.woff2",
+      "sha256": "4b890eab329707ae76555272694b76f1777526b0bed9410986b42da28e940f17",
+      "bytes": 38172,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "700",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-800.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-800.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-800.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBold.woff2",
+      "sha256": "4ab8c4c6b2805db43055523c81f944d60a9ed0fc0006922781ada3690ea9e1c1",
+      "bytes": 36216,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "800",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-builder-extended-800-italic.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-extended-800-italic.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-extended-800-italic.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBoldItalic.woff2",
+      "sha256": "050ed5886cfaf93865c6382d5398e1736cc34e4bc80f5a9be31567bf493c2346",
+      "bytes": 37864,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Extended",
+      "fontWeight": "800",
+      "fontStyle": "italic",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-text-security-disc-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-text-security-disc-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-text-security-disc-400.woff2",
+      "originalUrl": "https://css.rbxcdn.com/5dd0242f1370b7ed.woff2",
+      "sha256": "4663ad129604a1e27174423041bcfa82fc00d327e6865ec61a6013df16191c06",
+      "bytes": 5348,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "text-security-disc",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-comic-neue-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-comic-neue-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-comic-neue-400.woff2",
+      "originalUrl": "https://css.rbxcdn.com/7a41d8172d76c558.woff2",
+      "sha256": "d80aa5fa898263bb57a7ab4b74ece6712c13373d14f3a3d7ad6e4a3225c577b8",
+      "bytes": 23476,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Comic Neue",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-comic-neue-700.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-comic-neue-700.woff2",
+      "publicUrl": "/icons/roblox/official/font-comic-neue-700.woff2",
+      "originalUrl": "https://css.rbxcdn.com/7a22b12771b98d4d.woff2",
+      "sha256": "c09507a27e166ba103880cfb7737fb549cea011ea02539576b29483ba6869166",
+      "bytes": 23000,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Comic Neue",
+      "fontWeight": "700",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400.woff2",
+      "originalUrl": "https://css.rbxcdn.com/3e9e21a7c4e96393.woff2",
+      "sha256": "c3cfc330166c7fa8e197cc69866f3f33a81c089d19b9f218257323ec46a03e73",
+      "bytes": 17032,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400-2.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400-2.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400-2.woff2",
+      "originalUrl": "https://css.rbxcdn.com/ad8fc9409e6a1a6d.woff2",
+      "sha256": "c4afc8bd4b1886495a93a274e179a27962732a83176b79f7109608f2d08cb94a",
+      "bytes": 11804,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400-3.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400-3.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400-3.woff2",
+      "originalUrl": "https://css.rbxcdn.com/3f09e25ddb175183.woff2",
+      "sha256": "3572237d9e3224ac894904ef0d13cd97ca38567f4aeb0c08b04e1ff998f0fe5b",
+      "bytes": 9560,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400-4.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400-4.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400-4.woff2",
+      "originalUrl": "https://css.rbxcdn.com/565d5774337f3413.woff2",
+      "sha256": "168207c83e5452f89723647222a3774a53e58a541306c61493027ac772804c70",
+      "bytes": 8012,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400-5.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400-5.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400-5.woff2",
+      "originalUrl": "https://css.rbxcdn.com/244381ffa53596d1.woff2",
+      "sha256": "ca2b9eabacfab99dade007dddad623bb6895c445529d24fd70540c3fcc84eb39",
+      "bytes": 13968,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "font-roboto-condensed-400-6.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-roboto-condensed-400-6.woff2",
+      "publicUrl": "/icons/roblox/official/font-roboto-condensed-400-6.woff2",
+      "originalUrl": "https://css.rbxcdn.com/72760fb21c4adfd6.woff2",
+      "sha256": "543c03fff71d1b39590af102e0852c2dbce46f4dbe4faaebafbef6edc82e78f5",
+      "bytes": 20820,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Roboto Condensed",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    },
+    {
+      "filename": "favicon.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon.svg",
+      "publicUrl": "/icons/roblox/official/favicon.svg",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/roblox-tilt/favicon.svg",
+      "sha256": "9dfc259373c2d5b3aaeb74d307fb6bdc0e242051874ccc853a000675f9165bb5",
+      "bytes": 343,
+      "mimeType": "image/svg+xml",
+      "category": "favicon",
+      "source": "foundation-cdn",
+      "svg": {
+        "viewBox": "0 0 512 512",
+        "width": "512",
+        "height": "512",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "favicon-foundation.ico",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon-foundation.ico",
+      "publicUrl": "/icons/roblox/official/favicon-foundation.ico",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/roblox-tilt/favicon.ico",
+      "sha256": "4d7d8e6364c8ed8ebaa37e0abd68281140abe788fe4a29a368d51eaa2b5b2438",
+      "bytes": 15086,
+      "mimeType": "image/x-icon",
+      "category": "favicon",
+      "source": "foundation-cdn"
+    },
+    {
+      "filename": "favicon-foundation-apple-touch-icon.png",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon-foundation-apple-touch-icon.png",
+      "publicUrl": "/icons/roblox/official/favicon-foundation-apple-touch-icon.png",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/roblox-tilt/apple-touch-icon.png",
+      "sha256": "e5070b9c8ae03d6a8dba84c2a95d78e5bd0103c39e2e65a22133852405b57e9e",
+      "bytes": 2777,
+      "mimeType": "image/png",
+      "category": "favicon",
+      "source": "foundation-cdn"
+    },
+    {
+      "filename": "favicon-next.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/favicon-next.svg",
+      "publicUrl": "/icons/roblox/official/favicon-next.svg",
+      "originalUrl": "https://www-assets.roblox.com/_next/static/media/icon.svg.0rh1lrs3kspfi.svg",
+      "sha256": "e731a2e2d5d831cf8a91cab1fe5e94fbb39f4c09dad1009c260e205320f8f993",
+      "bytes": 734,
+      "mimeType": "image/svg+xml",
+      "category": "favicon",
+      "source": "www-assets",
+      "svg": {
+        "viewBox": "0 0 1024 1024",
+        "width": "1024",
+        "height": "1024",
+        "pathCount": 2
+      }
+    },
+    {
+      "filename": "roblox-wordmark-www-assets-dark.svg",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/roblox-wordmark-www-assets-dark.svg",
+      "publicUrl": "/icons/roblox/official/roblox-wordmark-www-assets-dark.svg",
+      "originalUrl": "https://www-assets.roblox.com/_next/static/media/roblox_logo_text_dark.svg.0.9vpds.u-p.v.svg",
+      "sha256": "08aeaccafca25098eaa056f9d5ece597d640b106c0e4b82adf227ba5710ac443",
+      "bytes": 1457,
+      "mimeType": "image/svg+xml",
+      "category": "brand",
+      "source": "www-assets",
+      "svg": {
+        "viewBox": "0 0 320 60",
+        "width": "320",
+        "height": "60",
+        "pathCount": 1
+      }
+    },
+    {
+      "filename": "font-builder-mono-400.woff2",
+      "localPath": "tools/roblox-astro/public/icons/roblox/official/font-builder-mono-400.woff2",
+      "publicUrl": "/icons/roblox/official/font-builder-mono-400.woff2",
+      "originalUrl": "https://cdn.foundation.roblox.com/current/fonts/builder-mono/BuilderMono-Regular.woff2",
+      "sha256": "c224ca96d2eb83a1bc2edfe775e23739757eec1bed55ccfad03109c7c83f403f",
+      "bytes": 31240,
+      "mimeType": "font/woff2",
+      "category": "font",
+      "fontFamily": "Builder Mono",
+      "fontWeight": "400",
+      "fontStyle": "normal",
+      "fontFormat": "woff2"
+    }
+  ],
+  "notCaptured": [
+    {
+      "url": "https://www.roblox.com/site.webmanifest",
+      "plannedFilename": "site.webmanifest",
+      "category": "manifest",
+      "reason": "HTTP_404"
+    },
+    {
+      "url": "https://www.roblox.com/ (React inline SVG / Foundation Icons bundle)",
+      "plannedFilename": "verified-badge.svg",
+      "category": "badge",
+      "reason": "rendered_by_react_component_not_static_asset_url_on_unauth_routes (verified 1:1 SVG already present at tools/roblox-astro/public/icons/roblox/verified.svg)"
+    }
+  ],
+  "fontFacesDiscovered": [
+    {
+      "family": "Builder Sans",
+      "weight": "100",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "100",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "100",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ThinItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "100",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ThinItalic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "300",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Light.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "300",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Light.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "300",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-LightItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "300",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-LightItalic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Regular.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Regular.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "400",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Italic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "400",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Italic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "500",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Medium.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "500",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Medium.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "500",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-MediumItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "500",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-MediumItalic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "600",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBold.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "600",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBold.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "600",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBoldItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "600",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-SemiBoldItalic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "700",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Bold.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "700",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Bold.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "700",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-BoldItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "700",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-BoldItalic.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "800",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBold.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "800",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBold.woff"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "800",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBoldItalic.woff2"
+    },
+    {
+      "family": "Builder Sans",
+      "weight": "800",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-ExtraBoldItalic.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "300",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Light.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "300",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Light.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "300",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-LightItalic.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "300",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-LightItalic.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Regular.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Regular.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "400",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Italic.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "400",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Italic.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "600",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBold.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "600",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBold.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "600",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBoldItalic.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "600",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-SemiBoldItalic.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "700",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Bold.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "700",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-Bold.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "700",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-BoldItalic.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "700",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-BoldItalic.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "800",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBold.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "800",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBold.woff"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "800",
+      "style": "italic",
+      "format": "woff2",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBoldItalic.woff2"
+    },
+    {
+      "family": "Builder Extended",
+      "weight": "800",
+      "style": "italic",
+      "format": "woff",
+      "url": "https://cdn.foundation.roblox.com/current/fonts/builder-extended/BuilderExtended-ExtraBoldItalic.woff"
+    },
+    {
+      "family": "text-security-disc",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/5dd0242f1370b7ed.woff"
+    },
+    {
+      "family": "text-security-disc",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/5dd0242f1370b7ed.woff2"
+    },
+    {
+      "family": "Comic Neue",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/7a41d8172d76c558.woff2"
+    },
+    {
+      "family": "Comic Neue",
+      "weight": "700",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/7a22b12771b98d4d.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/3e9e21a7c4e96393.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/270e4f93f5d7a3ec.woff"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/ad8fc9409e6a1a6d.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/1b7e4cfca5d99629.woff"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/3f09e25ddb175183.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/1565de5acad52727.woff"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/565d5774337f3413.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/4ab3e4818f2bd6ee.woff"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/244381ffa53596d1.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/44d7919f134d201d.woff"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff2",
+      "url": "https://css.rbxcdn.com/72760fb21c4adfd6.woff2"
+    },
+    {
+      "family": "Roboto Condensed",
+      "weight": "400",
+      "style": "normal",
+      "format": "woff",
+      "url": "https://css.rbxcdn.com/6758afed9dfbf859.woff"
+    }
+  ],
+  "productAvatarArtSample": [
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-5cf5293686e06201bd3e611f57a9976e/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-282a51475c2f53acd3c8b6058fb34fa2/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ee923b1e9ac5564624ee9c484006166c/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-1a60c3e1e95c804d9dc57009b0f6d245/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-85b58ec5987844cb7dd03d90a77a756c/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-72a42cb469c26c80a6d1e7f651cd05e1/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-a078dd645a89b8942a1067944086e943/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-77b3430ced16006f6da18d6a77b95ea0/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-d3badd2fb676c817355951c5fa8525a6/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-b53b028e26aff2e465c3c13061cee13c/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-db27bdc698b088f2d8352327f7dc64f6/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-47d6c85b0441e46d70495fda4016b791/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-764a688f9abdc76b7a900913ff2f877b/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-0614c9b9c19837923262618e825d92cc/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-4dd49861b284da6847facdfe0ce96ed7/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-158fd23777dfe6c686594c6b53d5433d/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-61719c7bc9473c816032cb1d3b48c189/384/216/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-952445fb17deb4323ce1bc43cf94aac1/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-de2185b604e58fa417fce956fd15398b/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-1b86be28ef4d57d7784df5d3e4835887/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ef6bfefb30530c92cb4a9bc654049b88/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-1c9555d86e2b29505404c06df0d9fee9/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ae892e591714e5637ecc2b6ba812036e/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-09168c72b9577b6de6886445f01b890d/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-9f83cc689913bd4a0cb0c4d5e6d12051/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-a17e850a33d940c1eabc984c6ea252fb/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-5ef3e4eadcecfc726785948982ca3ed6/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-681921330db4d4c6c74bbbfb6a96559f/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-68fff4298ed77205ef44f3dff70cbb54/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-4a1ddc214625127ca457d660bd43e61e/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-38970a5f20c3d11427a026785d909800/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ff8b8ef97e44cc04765504e4898a8eda/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-faa505b75be678c7565b5068312cf759/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-0108ba84c270f9cb1f11bf3166ab792b/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-bd556c16c608c5bfc3995547a2593523/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-5adf01a71cdce2d339fb656ffaf2cdf9/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-51b6c9159c24c3c450673abe1a1a612f/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-f9255ec9e75fb58e7ca179edb340b218/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-8bf1ecc97c92287636a3d32b7a78a522/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-4eeaec6009e4c961d8085ef172f3cde5/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-5e45334ae2d50850d6b0536830f75dcb/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-0a43990849ef4d4f52bbfbd1b6ee7d52/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-84ba2697c7533579ae06f847df66aa8b/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-62fa4c371a0575d8b87aa958abf25f37/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-cc298e44cfc9390e6f813e254f481244/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-bf19e702146f644a1e110b3605207d21/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-97c45799ec910fcc8f5f604d93a0237e/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-b4b2aaa45c99d1ce39f5496fc0c4bd20/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-3612db7579e4affa1d1594609b2b13c2/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-95c65292acbb8d78db5c7555a4408a8e/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-a38e3b4c753fcd4c795787afb52b262d/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-d43244fbc917cb816ad6e0a9b03ef869/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-d923d696d1db4ea89fa5e569a9e8e332/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-32f5b7ce8bcb8ec3dc40dd9c2278c67e/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-5a7bf8ee90367ccc969a7f3c68b91ad1/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ad13f455879f9c7868efd662936deb48/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-8f7b05af1b75858b0892157b5a6c1525/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-af8cbd2142a384b959390f43419397dc/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-b15165a01dd07c3648dd47d22d3f2535/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    },
+    {
+      "url": "https://tr.rbxcdn.com/180DAY-ef8449b72b59aa04fcecad3ba350273f/256/256/Image/Webp/noFilter",
+      "mimeType": "image/webp",
+      "page": "https://www.roblox.com/charts"
+    }
+  ],
+  "existingSvgAudit": [
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/avatar.svg",
+      "sha256": "fe88e2cf1839e8c772796b03521d2593f4a35589e8dacf4dcf156ebf252163ec",
+      "bytes": 1755,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/blog.svg",
+      "sha256": "3b2583973acb43272b4ce9224020f9adacce4f7f52fa7d26467b3ac6a69a7647",
+      "bytes": 1513,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/charts-bars.svg",
+      "sha256": "925a43847d84f233e631a46bd78a24df649f14f380313d6e1e1d8837614b24b3",
+      "bytes": 365,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/charts.svg",
+      "sha256": "0edb91847759d55d388e3954afc9c62bb785768487c0062b920190f49a9787cb",
+      "bytes": 2171,
+      "viewBox": "0 0 32 32",
+      "pathCount": 6,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/chat.svg",
+      "sha256": "48d02a4ffbc8dc62065bf21113e862642128c19fec431239b2dc6a5fd126d937",
+      "bytes": 637,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/chevron-left.svg",
+      "sha256": "cf03f1c14a3e7e912183384eb03202c33f611754694742413ed617f12de633a1",
+      "bytes": 442,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/chevron-right.svg",
+      "sha256": "c3150a79d4726fa5d5a9dfba86e7426f2d258a2509e8da9c34dee811faee38e9",
+      "bytes": 442,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/close-filled.svg",
+      "sha256": "0b4e8c753c9e05c653b72c3887d5cba44c035a21b1aa947e10dca9a0b2778e38",
+      "bytes": 635,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/close-white.svg",
+      "sha256": "dd5f6c9ec700b83389fc696ebb7dcb876ee1701c0c0ff4fdea977cdaf870e8a2",
+      "bytes": 630,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/close.svg",
+      "sha256": "98ec2449e6a9cba6d208a60e871250c3e99bc3e759b6b4cb4c17bd0b7ab699e6",
+      "bytes": 635,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/create.svg",
+      "sha256": "0b845e3220146aa459ad812708b5150d20fd346242497e8770849401154d446e",
+      "bytes": 1780,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/expand.svg",
+      "sha256": "fc29ce5915885e55b9881d6d9fbdf1f3462b6917737e65a39569906e48306a40",
+      "bytes": 739,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/external.svg",
+      "sha256": "23069456b9d0403fc96a14241d542414de925df373b8294e772d4d2ddaa4d315",
+      "bytes": 653,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/favicon.svg",
+      "sha256": "cf736d2fef88d5aca4a61ad77dc07b374e1d40b57ffd1975664153648ef91228",
+      "bytes": 864,
+      "viewBox": "0 0 1024 1024",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/female.svg",
+      "sha256": "6302377b744ed5cd77774f88bb9d33930e4a50ca77cf477465b6b1b83623bec2",
+      "bytes": 2557,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/friends-filled.svg",
+      "sha256": "2500795bb283f5f4f20f15d565cdd3f0b085c7b631d7056df789f460ff0573d2",
+      "bytes": 1530,
+      "viewBox": "0 0 32 32",
+      "pathCount": 4,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/friends.svg",
+      "sha256": "971eee904f0c04b0412907ba35e48288c34111080f91ad810da7380eec809b2b",
+      "bytes": 2257,
+      "viewBox": "0 0 32 32",
+      "pathCount": 4,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/giftcards.svg",
+      "sha256": "416ad89a462e2b30313959f61557c2d05292b58f02435d1e69808d464def7a7f",
+      "bytes": 1081,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/globe.svg",
+      "sha256": "b60f136787e4d53cbd4f18d750d8a4ef55383539bb6cabafa6046bb9b568a94e",
+      "bytes": 953,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/groups.svg",
+      "sha256": "9ccf22deac20740fae5d957418f4a1c6cda3efbff144106ae1664c41a8f37744",
+      "bytes": 2832,
+      "viewBox": "0 0 32 32",
+      "pathCount": 6,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/home.svg",
+      "sha256": "6ebaf132a8fe5b4e03ae1e9d757b9e9cd0c21c3a9c6cd55bff228c79b53edffe",
+      "bytes": 1006,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/inventory.svg",
+      "sha256": "1fce6d9c993156537dc3209c30d7b28c02b9fd608f6274a61b3ba579dd0263e7",
+      "bytes": 1396,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/male.svg",
+      "sha256": "71518610cb335bb6799c45f278b8761e1937118a92e72495454aa64794dcba7f",
+      "bytes": 2090,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/marketplace.svg",
+      "sha256": "51c25d7419fd546c8fddd05a0c9b5ada044b78056f8ce5ea3f2e3895dedda714",
+      "bytes": 1330,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/menu.svg",
+      "sha256": "65df3e85a08ad4e930ef42252ef2b246eb1fe1ae2681e2c6b34b0d74d3cbd2b7",
+      "bytes": 474,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/messages.svg",
+      "sha256": "0c61d62183ee2e048ef1a3fe03342276b6eaabd003c8677c957f58153e201608",
+      "bytes": 768,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/minimize.svg",
+      "sha256": "ab38b707984f7935dc8c89c5a16561e5c7bd75c9eae9ec929d07745c648dcc99",
+      "bytes": 162,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/notifications.svg",
+      "sha256": "a034211ae8d9112b33debd69311b5b1fec2136b75d95f1d2aae049db2beff85a",
+      "bytes": 2087,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/pip.svg",
+      "sha256": "10a385ea3bbe9d9dc3d2043250b4ac59fe5a8a3c6e0c10559e3c2dd75d09c9c7",
+      "bytes": 743,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/play.svg",
+      "sha256": "508d74940aefb5d194e0b6c1cb4ea94024ad02e75dc0ae9b2b79eaf6d4f13c55",
+      "bytes": 301,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/playing.svg",
+      "sha256": "36a3814476ba0c120e9911ea9c74baab564544ce036d669d9f72d147f853e7b5",
+      "bytes": 1060,
+      "viewBox": "0 0 32 32",
+      "pathCount": 3,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/premium-filled.svg",
+      "sha256": "0aea10ded2645f92cdfd54e692061d4f2f53565226b1527cf998267375da241a",
+      "bytes": 677,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/premium.svg",
+      "sha256": "0aea10ded2645f92cdfd54e692061d4f2f53565226b1527cf998267375da241a",
+      "bytes": 677,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/profile.svg",
+      "sha256": "a41254bddf898d82525856eb8a8ad946aa82e047af7014e0d1ec2089b6c86c63",
+      "bytes": 1221,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/roblox-logo-r.svg",
+      "sha256": "ddcff1c7080b80bd9dd29ab01f41e73b872dcd5d5cef437ba0c5972b64e9fb9b",
+      "bytes": 231,
+      "viewBox": "0 0 56 56",
+      "pathCount": 1,
+      "matchType": "exact_path_and_viewbox_match",
+      "matchedOfficial": "roblox-logo.svg"
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/roblox-tilt.svg",
+      "sha256": "40c75bb2b83f8ad46b488fde58afe5d295bb4dd6065b784553240e46637f3d1a",
+      "bytes": 257,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/roblox-wordmark-dark.svg",
+      "sha256": "5760527c238423f89530f851ea0bd7b19ae745efd75e47e53e799862f4094772",
+      "bytes": 1461,
+      "viewBox": "0 0 320 60",
+      "pathCount": 1,
+      "matchType": "exact_path_and_viewbox_match",
+      "matchedOfficial": "roblox-wordmark.svg"
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/roblox-wordmark-white.svg",
+      "sha256": "66caec68e88a702f130d7022b40a4c117930a76ecd7b7f5d2fea25abe2aa2fa8",
+      "bytes": 1458,
+      "viewBox": "0 0 320 60",
+      "pathCount": 1,
+      "matchType": "exact_path_and_viewbox_match",
+      "matchedOfficial": "roblox-wordmark.svg"
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/roblox-wordmark.svg",
+      "sha256": "cb66e157dd38ffa23fa2d4e912d0faf8c35d4ddb8841a1be2c78cc3fed4a95e7",
+      "bytes": 1466,
+      "viewBox": "0 0 320 60",
+      "pathCount": 1,
+      "matchType": "exact_path_and_viewbox_match",
+      "matchedOfficial": "roblox-wordmark.svg"
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/robux-filled.svg",
+      "sha256": "beedee8eb67f254e84f1ed854ef09e719374e09147c1f28589b0df776583e53a",
+      "bytes": 1395,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/robux.svg",
+      "sha256": "beedee8eb67f254e84f1ed854ef09e719374e09147c1f28589b0df776583e53a",
+      "bytes": 1395,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/search.svg",
+      "sha256": "340f94fd779857dc95f7f8d6b888bc766cab4ec8affc7475a8fe7c8f49d86b53",
+      "bytes": 611,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/settings.svg",
+      "sha256": "261fb9dd3dc15575d7de295b2496cd40e599b9c0d334a90e14c46b7372dadee6",
+      "bytes": 4355,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/smartphone.svg",
+      "sha256": "f7a19fb1f0847857314251caa3a1a5ef1fbffbefe403ff90695f644e75d5a4ff",
+      "bytes": 373,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/sprite.svg",
+      "sha256": "9371c495be3e84c07afcba2a2cdcb00fc5e0e1f5204cf94599facdd9b1e434e2",
+      "bytes": 55710,
+      "viewBox": "0 0 32 32",
+      "pathCount": 82,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/star-filled.svg",
+      "sha256": "44807756a434fd803f07a2ebede06fa8b2fa27b7a9be36418dc0d01c104fdce8",
+      "bytes": 541,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/star.svg",
+      "sha256": "50a354370b1c59ec04a0b1ad8e1bbb1c275f1ad05a22787951f7e91b3e1cb50b",
+      "bytes": 717,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/store.svg",
+      "sha256": "0c9a250d8f51ddc9d655e9756bd43c1cf3bcb9234fbe0010e7433658a43a2cbd",
+      "bytes": 1012,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/thumb-down-filled.svg",
+      "sha256": "35459d4dee4aca286c4caae391c0a60f73ca97196b5e3342aa6b46f0bf761306",
+      "bytes": 692,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/thumb-down.svg",
+      "sha256": "0cc9e11c74bc445534f2f1c4f8644e817b9af98b87427fc412dcc6aaef13d335",
+      "bytes": 1246,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/thumb-up-filled.svg",
+      "sha256": "75ba25161c4336db34f951120838eeeb5ba75c84d3de05186f6ce38f1f933cfb",
+      "bytes": 1261,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/thumb-up.svg",
+      "sha256": "85fa9774dc5ce8cc359d04dfc9c41653c602f537d47f5f411a186a6c1e8805c7",
+      "bytes": 1277,
+      "viewBox": "0 0 32 32",
+      "pathCount": 1,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/trade.svg",
+      "sha256": "91dd203316e8c696173da5a4d9e0e723bac1fd29bafbcd884e8033f28648744c",
+      "bytes": 1920,
+      "viewBox": "0 0 32 32",
+      "pathCount": 3,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/verified.svg",
+      "sha256": "2c0337f7459ff6983eb44108fbd0f3b172a49d754aafeab0f86d64b80feadf2f",
+      "bytes": 738,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    },
+    {
+      "file": "tools/roblox-astro/public/icons/roblox/wallet.svg",
+      "sha256": "dd9bb061666fc616e7acaa37382650484d9e42b17f7941a9c7915124f992060e",
+      "bytes": 937,
+      "viewBox": "0 0 32 32",
+      "pathCount": 2,
+      "matchType": "roblox_foundation_32px_icon_not_on_public_landing_sprites",
+      "matchedOfficial": null
+    }
+  ]
+}

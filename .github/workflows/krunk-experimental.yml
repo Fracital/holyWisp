@@ -1,0 +1,123 @@
+name: Krunk Experimental
+
+# Experimental build pipeline for the ground-up KrunkNative-based Roblox rewrite.
+#
+# Strict channel isolation:
+#   - Triggers ONLY on `experimental/krunk*` branches or `v0.0.0-experimental.*` tags
+#     (or manual dispatch from those same refs).
+#   - NEVER runs on `master`, `main`, `latest`, or any stable release tag.
+#   - NEVER publishes to npm `latest`, NEVER creates/updates GitHub Releases, and
+#     NEVER deploys to production.
+#   - Blocked by `scripts/krunk-release-gate.sh` (100% boot-phase and pixel-exact
+#     frame parity required before any experimental artifact is uploaded).
+
+on:
+  push:
+    branches:
+      - "experimental/krunk*"
+    tags:
+      - "v0.0.0-experimental.*"
+  workflow_dispatch:
+
+concurrency:
+  group: krunk-experimental-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Experimental Release Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Enforce experimental branch/tag only
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$REF" in
+            refs/heads/experimental/krunk*|refs/tags/v0.0.0-experimental.*)
+              echo "Allowed experimental ref: $REF"
+              ;;
+            *)
+              echo "::error::krunk-experimental.yml may only run on experimental/krunk* branches or v0.0.0-experimental.* tags (got: $REF)"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Compute experimental version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(bash scripts/krunk-experimental-version.sh)"
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check script syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/krunk-experimental-version.sh scripts/krunk-release-gate.sh
+
+      - name: Run frame-parity release gate
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          KRUNK_PARITY_REPORT_DIR: ${{ runner.temp }}/krunk-parity-report
+        run: |
+          set -euo pipefail
+          bash scripts/krunk-release-gate.sh \
+            --ref "$GITHUB_REF" \
+            --report-dir "$KRUNK_PARITY_REPORT_DIR"
+
+  build-experimental-artifact:
+    name: Build Experimental Web Artifact
+    needs: [gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install web dependencies
+        run: |
+          set -euo pipefail
+          npm --prefix tools/roblox-astro ci
+
+      - name: Typecheck web shell
+        run: |
+          set -euo pipefail
+          npx --prefix tools/roblox-astro tsc -p tools/roblox-astro/tsconfig.json --noEmit
+
+      - name: Build experimental web bundle
+        env:
+          PUBLIC_ROBLOX_EXPERIMENTAL: "1"
+          PUBLIC_ROBLOX_EXPERIMENTAL_VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm --prefix tools/roblox-astro run build
+          printf '%s\n' "${{ needs.gate.outputs.version }}" > tools/roblox-astro/dist/EXPERIMENTAL_VERSION
+
+      - name: Upload experimental artifact (isolated channel only)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: krunk-experimental-${{ needs.gate.outputs.version }}
+          path: tools/roblox-astro/dist/
+          retention-days: 14
+          if-no-files-found: error

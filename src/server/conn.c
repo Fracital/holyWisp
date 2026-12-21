@@ -15,6 +15,7 @@
 #include "holywisp/wisp.h"
 #include "holywisp/ws.h"
 
+#include "../apps/rcc_rooms.h"
 #include "asset_cache.h"
 #include "byod_router.h"
 #include "cf_ips.h"
@@ -60,13 +61,18 @@
 // half-megabyte writes per stream went out in more and smaller segments, apparently because they
 // outgrew the remotes' receive windows. A busy connection holds up to about 0.4 MiB more for it
 // (peak RSS at 8 connections x 4 streams: 7 to 10 MiB); an idle one nothing.
+#define CONN_READ_CHUNK_INIT (16 * 1024)
 #define CONN_READ_CHUNK_BASE (256 * 1024)
 #define CONN_READ_CHUNK_MAX  (512 * 1024)
 // A DATA frame at least this large is forwarded piece by piece while it arrives instead of being
 // reassembled first: the stream sees the same bytes sooner and they stay cache-warm.
 #define CONN_PT_MIN        (128 * 1024)
-#define CONN_PT_STREAM_MIN (32 * 1024)  // stream >=32 KiB partial DATA frames in-place (zero c->rbuf memmove)
-#define CONN_WBUF_KEEP     (128 * 1024) // L2: keeps 65539 B conn_recv_data reserves from thrashing 64K <-> 128K
+#define CONN_PT_STREAM_MIN (32 * 1024) // stream >=32 KiB partial DATA frames in-place (zero c->rbuf memmove)
+// Drained wbuf/pri return immediately to buf.c's thread-local slab (0 B held on idle/quiet conns,
+// 0 malloc/free on steady-state reuse); non-empty backlogged wbufs trim down to 4 KiB floor.
+#define CONN_WBUF_KEEP     0
+#define CONN_WBUF_TRIM_MIN (4 * 1024)
+#define CONN_PRI_KEEP      0
 // The most payload one DATA packet toward the client carries, whatever max-message-size allows.
 // A WebSocket message is handed to the application whole, so the client has to hold all of it:
 // megabyte packets (a relay pipe holds that much) made its buffer outgrow its cache and cost the
@@ -100,6 +106,12 @@ static inline void conn_release_file_fd(hw_conn *c) {
 	c->file_cache_slot = -1;
 }
 
+#define APP_WS_PATH_MAX    511u
+#define APP_WS_QUERY_MAX   4095u
+#define APP_WS_BEARER_MAX  4095u
+#define APP_WS_LICENSE_MAX 255u
+#define APP_WS_REASON_MAX  127u
+
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
 	const hw_app_registry *reg;
@@ -109,21 +121,118 @@ typedef struct hw_app_ws_state {
 	_Atomic int refs;
 	_Atomic int closed;
 	int frag_is_text;
-	char path[512];
-	char query[4096];
-	char bearer[4096];
-	char license[256];
+	char str_buf[]; // tightly packed NUL-terminated path, query, bearer, license
 } hw_app_ws_state;
 
 typedef struct app_ws_post_msg {
 	hw_app_ws_state *aws;
-	enum hw_app_ws_opcode op;
-	int do_close;
-	uint16_t close_code;
-	char close_reason[128];
-	uint8_t *data;
 	size_t len;
+	enum hw_app_ws_opcode op;
+	uint16_t close_code;
+	uint8_t do_close;
+	uint8_t payload[]; // data[len] for send, or NUL-terminated close_reason for close
 } app_ws_post_msg;
+
+#define CONN_POOL_MAX  64
+#define SPIPE_POOL_MAX 64
+
+typedef struct conn_tls_pools {
+	hw_conn *conns;
+	hw_spipe *spipes;
+	uint8_t conn_n;
+	uint8_t spipe_n;
+	uint8_t registered; // 0: unregistered, 1: active, 2: tearing down
+} conn_tls_pools;
+
+static _Thread_local conn_tls_pools g_conn_tls;
+static pthread_once_t g_conn_tls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_conn_tls_key;
+
+static void conn_tls_drain(conn_tls_pools *p) {
+	p->registered = 2;
+	while (p->conns) {
+		hw_conn *next = p->conns->lnext;
+		free(p->conns);
+		p->conns = next;
+	}
+	p->conn_n = 0;
+	while (p->spipes) {
+		hw_spipe *next;
+		memcpy(&next, (const void *)p->spipes, sizeof(hw_spipe *));
+		free(p->spipes);
+		p->spipes = next;
+	}
+	p->spipe_n = 0;
+}
+
+static void conn_tls_destroy(void *ud) {
+	conn_tls_drain((conn_tls_pools *)ud);
+}
+
+static void conn_tls_atexit(void) {
+	conn_tls_drain(&g_conn_tls);
+}
+
+static void conn_tls_key_init(void) {
+	(void)pthread_key_create(&g_conn_tls_key, conn_tls_destroy);
+	(void)atexit(conn_tls_atexit);
+}
+
+static inline void conn_tls_register(void) {
+	if (g_conn_tls.registered == 0) {
+		pthread_once(&g_conn_tls_once, conn_tls_key_init);
+		(void)pthread_setspecific(g_conn_tls_key, &g_conn_tls);
+		g_conn_tls.registered = 1;
+	}
+}
+
+static hw_conn *conn_alloc(void) {
+	hw_conn *c = g_conn_tls.conns;
+	if (c) {
+		g_conn_tls.conns = c->lnext;
+		g_conn_tls.conn_n--;
+		memset(c, 0, sizeof(*c));
+		return c;
+	}
+	return calloc(1, sizeof(*c));
+}
+
+static void conn_free_mem(hw_conn *c) {
+	if (!c) return;
+	if (g_conn_tls.registered != 2 && g_conn_tls.conn_n < CONN_POOL_MAX) {
+		conn_tls_register();
+		c->lnext = g_conn_tls.conns;
+		g_conn_tls.conns = c;
+		g_conn_tls.conn_n++;
+		return;
+	}
+	free(c);
+}
+
+static hw_spipe *spipe_alloc(void) {
+	hw_spipe *p = g_conn_tls.spipes;
+	if (p) {
+		hw_spipe *next;
+		memcpy(&next, (const void *)p, sizeof(hw_spipe *));
+		g_conn_tls.spipes = next;
+		g_conn_tls.spipe_n--;
+		memset(p, 0, sizeof(*p));
+		return p;
+	}
+	return calloc(1, sizeof(*p));
+}
+
+static void spipe_free_mem(hw_spipe *p) {
+	if (!p) return;
+	if (g_conn_tls.registered != 2 && g_conn_tls.spipe_n < SPIPE_POOL_MAX) {
+		conn_tls_register();
+		memcpy((void *)p, &g_conn_tls.spipes, sizeof(hw_spipe *));
+		g_conn_tls.spipes = p;
+		g_conn_tls.spipe_n++;
+		return;
+	}
+	free(p);
+}
 
 static void app_ws_ref(hw_app_ws_state *aws) {
 	if (aws) atomic_fetch_add_explicit(&aws->refs, 1, memory_order_relaxed);
@@ -174,7 +283,7 @@ static void conn_release(hw_conn *c) {
 	hw_map_free(&c->streams);
 	hw_smap_each(&c->sigdets, free_sigdet_visit, NULL);
 	hw_smap_free(&c->sigdets);
-	free(c);
+	conn_free_mem(c);
 }
 
 static void conn_free_task(hw_loop *loop, void *ud) {
@@ -232,7 +341,7 @@ static uint32_t conn_pick_egress_src(const hw_server *srv) {
 }
 
 static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, int is_tls) {
-	hw_conn *c = calloc(1, sizeof(*c));
+	hw_conn *c = conn_alloc();
 	if (!c) {
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
@@ -247,7 +356,8 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 	// that created it sees the same one for every stream on this connection.
 	c->egress_src = conn_pick_egress_src(w->server);
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
-	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
+	c->read_chunk =
+	    CONN_READ_CHUNK_INIT; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);
 	hw_buf_init(&c->wbuf);
 	hw_buf_init(&c->frag);
@@ -270,7 +380,7 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 		HW_STAT_INC(w->server, refused_connection_limit);
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
-		free(c);
+		conn_free_mem(c);
 		return;
 	}
 	server_tune_socket(w->server, fd, 1);
@@ -281,7 +391,7 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &w->server->client_rcvbuf, sizeof(w->server->client_rcvbuf));
 	}
 #ifdef TCP_QUICKACK
-	setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+	if (!w->server->cfg.tcp_quickack) setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
 #endif
 	if (is_tls) {
 		c->tls = hw_tls_tcp_conn_new(w->server->edge_tls_ctx, fd);
@@ -289,7 +399,7 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 			conn_head_done(c);
 			atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 			close(fd);
-			free(c);
+			conn_free_mem(c);
 			return;
 		}
 	}
@@ -300,7 +410,7 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 		conn_head_done(c);
 		atomic_fetch_sub(&w->placement, HW_WORKER_LOAD_ONE);
 		close(fd);
-		free(c);
+		conn_free_mem(c);
 		return;
 	}
 	c->handshake_timer = hw_loop_add_timer(w->loop, (uint64_t)w->server->cfg.handshake_timeout_ms, 0,
@@ -393,6 +503,11 @@ void conn_close(hw_conn *c) {
 		(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &cf);
 		aws->conn.transport_ud = NULL;
 		app_ws_unref(aws);
+	}
+	if (c->wisp_sites_ref) {
+		hw_site_table_unref(c->wisp_sites_ref);
+		c->wisp_sites_ref = NULL;
+		c->wisp_site = NULL;
 	}
 	if (c->tls) {
 		hw_tls_tcp_free(c->tls);
@@ -762,9 +877,10 @@ static int arm_write(hw_conn *c, int on) {
 #define PIPE_FILLS     4 // splices per frame: a socket hands a large backlog over in pieces
 
 static hw_spipe *spipe_open(hw_worker *w, hw_stream *s) {
-	uint64_t now = hw_now_ms();
+	uint64_t now = hw_loop_now_us(w->loop) / 1000ULL;
+	if (now == 0) now = hw_now_ms();
 	if (now < w->pipe_retry_ms) return NULL;
-	hw_spipe *p = calloc(1, sizeof(*p));
+	hw_spipe *p = spipe_alloc();
 	if (!p) return NULL;
 	int want = atomic_load_explicit(&w->server->relay_pipes, memory_order_relaxed) < 64 ? PIPE_WANT_BULK : PIPE_WANT;
 	if (hw_sys_relay_pipe(p->fd, want, PIPE_MIN, &p->size) != 0) {
@@ -778,7 +894,7 @@ static hw_spipe *spipe_open(hw_worker *w, hw_stream *s) {
 			HW_DEBUG("server", "worker %d: no relay pipe of %d bytes (%s); copying", w->index, PIPE_MIN,
 			         strerror(errno));
 		}
-		free(p);
+		spipe_free_mem(p);
 		w->pipe_retry_ms = now + PIPE_RETRY_MS;
 		return NULL;
 	}
@@ -790,7 +906,7 @@ static hw_spipe *spipe_open(hw_worker *w, hw_stream *s) {
 static void spipe_free(hw_server *srv, hw_spipe *p) {
 	close(p->fd[0]);
 	close(p->fd[1]);
-	free(p);
+	spipe_free_mem(p);
 	atomic_fetch_sub(&srv->relay_pipes, 1);
 }
 
@@ -989,15 +1105,18 @@ void conn_sweep(hw_worker *w) {
 		}
 		c->wrote = 0;
 		conn_sweep_pipes(c);
-		// Reclaim empty buffers on idle connections so thousands of quiet clients hold ~1.5 KiB
-		// instead of ~196 KiB each; trim active connections' oversized wbufs to L2 size.
-		if (idle_sweep && !c->wt && c->mark_count == 0) {
-			if (hw_buf_avail(&c->rbuf) == 0) hw_buf_free(&c->rbuf);
-			if (hw_buf_avail(&c->wbuf) == 0) hw_buf_free(&c->wbuf);
-			if (hw_buf_avail(&c->pri) == 0) hw_buf_free(&c->pri);
-			if (!c->frag_active && hw_buf_avail(&c->frag) == 0) hw_buf_free(&c->frag);
-		} else if (!c->wt && c->mark_count == 0) {
-			hw_buf_trim(&c->wbuf, CONN_WBUF_KEEP);
+		// Reclaim empty buffers on all drained connections (including lightly active and WT
+		// sessions) so 50k quiet clients hold ~1.5 KiB each; trim oversized backlogged wbufs.
+		if (c->mark_count == 0) {
+			if (hw_buf_avail(&c->rbuf) == 0) hw_buf_shrink(&c->rbuf, 0);
+			if (hw_buf_avail(&c->wbuf) == 0) {
+				hw_buf_shrink(&c->wbuf, 0);
+			} else {
+				hw_buf_trim(&c->wbuf, CONN_WBUF_TRIM_MIN);
+			}
+			if (hw_buf_avail(&c->pri) == 0) hw_buf_shrink(&c->pri, 0);
+			if (!c->frag_active && hw_buf_avail(&c->frag) == 0) hw_buf_shrink(&c->frag, 0);
+			if (idle_sweep && c->read_chunk > CONN_READ_CHUNK_INIT) c->read_chunk = CONN_READ_CHUNK_INIT;
 		}
 		if (idle_ms > 0 && c->state == CONN_WS && hw_map_count(&c->streams) == 0 && now - c->active_ms >= idle_ms) {
 			HW_DEBUG("conn", "%s: idle for %d s with no streams, closing", c->peer, cfg->idle_timeout_s);
@@ -1141,6 +1260,7 @@ void conn_flush(hw_conn *c) {
 		conn_backpressure(c);
 		return;
 	}
+	int ktls_send = -1;
 	for (;;) {
 		size_t avail = hw_buf_avail(&c->wbuf);
 		hw_pipe_mark *m = c->mark_count ? &c->marks[c->mark_head] : NULL;
@@ -1240,22 +1360,38 @@ void conn_flush(hw_conn *c) {
 			}
 		} else if (c->file_fd >= 0 && c->file_rem > 0) {
 			if (c->tls) {
-				if (!c->w->scratch) {
-					c->w->scratch = malloc(HW_READ_CHUNK);
-					if (!c->w->scratch) {
-						conn_close(c);
-						return;
+				int use_pread = 1;
+				if (ktls_send < 0) ktls_send = hw_tls_tcp_ktls_send(c->tls);
+				if (ktls_send) {
+					off_t off = (off_t)c->file_off;
+					n = hw_tls_tcp_sendfile(c->tls, c->file_fd, &off, (size_t)c->file_rem);
+					if (n > 0) {
+						c->file_off = (uint64_t)off;
+						use_pread = 0;
+					} else if (n == 0 || (errno != EOPNOTSUPP && errno != ENOSYS)) {
+						use_pread = 0;
+					} else {
+						ktls_send = 0;
 					}
 				}
-				size_t chunk = c->file_rem > HW_READ_CHUNK ? HW_READ_CHUNK : (size_t)c->file_rem;
-				ssize_t nr = pread(c->file_fd, c->w->scratch, chunk, (off_t)c->file_off);
-				if (nr > 0) {
-					n = hw_tls_tcp_write(c->tls, c->w->scratch, (size_t)nr);
-					if (n > 0) c->file_off += (uint64_t)n;
-				} else if (nr < 0 && errno == EINTR) {
-					continue;
-				} else {
-					n = 0;
+				if (use_pread) {
+					if (!c->w->scratch) {
+						c->w->scratch = malloc(HW_READ_CHUNK);
+						if (!c->w->scratch) {
+							conn_close(c);
+							return;
+						}
+					}
+					size_t chunk = c->file_rem > HW_READ_CHUNK ? HW_READ_CHUNK : (size_t)c->file_rem;
+					ssize_t nr = pread(c->file_fd, c->w->scratch, chunk, (off_t)c->file_off);
+					if (nr > 0) {
+						n = hw_tls_tcp_write(c->tls, c->w->scratch, (size_t)nr);
+						if (n > 0) c->file_off += (uint64_t)n;
+					} else if (nr < 0 && errno == EINTR) {
+						continue;
+					} else {
+						n = 0;
+					}
 				}
 			} else {
 				n = hw_sys_sendfile(c->fd, c->file_fd, &c->file_off, (size_t)c->file_rem);
@@ -1297,8 +1433,8 @@ void conn_flush(hw_conn *c) {
 		return;
 	}
 	arm_write(c, 0);
-	hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
-	hw_buf_shrink(&c->pri, CONN_DEFER_MAX);
+	if (c->wbuf.cap > CONN_WBUF_KEEP) hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
+	if (c->pri.cap > CONN_PRI_KEEP) hw_buf_shrink(&c->pri, CONN_PRI_KEEP);
 	if (c->bp_paused || c->wr_stalled || c->budget_held || c->pipe_bytes > 0 || hw_buf_avail(&c->wbuf) > 0 ||
 	    hw_buf_avail(&c->pri) > 0) {
 		conn_backpressure(c);
@@ -1920,13 +2056,69 @@ static void conn_http_reset(hw_conn *c, int from_rproxy) {
 	if (!c->in_http_process && hw_buf_avail(&c->rbuf) > 0) conn_process(c);
 }
 
+// Lightweight memcpy-based HTTP header formatter (avoids snprintf on hot paths).
+typedef struct hdr_writer {
+	char *buf;
+	size_t cap;
+	size_t len;
+	int err;
+} hdr_writer;
+
+static inline void hw_w_init(hdr_writer *w, char *buf, size_t cap) {
+	w->buf = buf;
+	w->cap = cap;
+	w->len = 0;
+	w->err = 0;
+}
+
+static inline void hw_w_bytes(hdr_writer *w, const void *src, size_t n) {
+	if (w->err || n == 0) return;
+	if (n > w->cap - w->len) {
+		w->err = 1;
+		return;
+	}
+	memcpy(w->buf + w->len, src, n);
+	w->len += n;
+}
+
+static inline void hw_w_str(hdr_writer *w, const char *s) {
+	if (w->err || !s || !s[0]) return;
+	hw_w_bytes(w, s, strlen(s));
+}
+
+#define HW_W_LIT(w, lit) hw_w_bytes((w), (lit), sizeof(lit) - 1u)
+
+static inline void hw_w_u64(hdr_writer *w, uint64_t v) {
+	if (w->err) return;
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	hw_w_bytes(w, p, (size_t)(tmp + sizeof(tmp) - p));
+}
+
+static inline void hw_copy_cstr(char *dst, size_t cap, const char *src) {
+	if (cap == 0) return;
+	if (!src || !src[0]) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strlen(src);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 // Match a header name strictly at the start of a header line (case-insensitive).
 static int hdr_block_has(const char *extra, const char *name_colon) {
-	if (!extra || !name_colon) return 0;
+	if (!extra || !extra[0] || !name_colon) return 0;
+	unsigned char c0 = (unsigned char)name_colon[0] | 0x20u;
 	size_t nlen = strlen(name_colon);
 	const char *p = extra;
 	while (*p) {
-		if (strncasecmp(p, name_colon, nlen) == 0) return 1;
+		if (((unsigned char)*p | 0x20u) == c0 && strncasecmp(p, name_colon, nlen) == 0) return 1;
 		const char *nl = strchr(p, '\n');
 		if (!nl) break;
 		p = nl + 1;
@@ -1941,19 +2133,26 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 	int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 	int has_cc = hdr_block_has(extra, "Cache-Control:");
 	char head[6144];
-	int n = snprintf(head, sizeof(head),
-	                 "HTTP/1.1 %d %s\r\n"
-	                 "Content-Type: %s\r\n"
-	                 "Content-Length: %zu\r\n"
-	                 "%s"
-	                 "%s"
-	                 "%s"
-	                 "Connection: %s\r\n"
-	                 "\r\n",
-	                 status, reason, ctype, blen, has_cc ? "" : "Cache-Control: no-store\r\n",
-	                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra,
-	                 c->http_keepalive ? "keep-alive" : "close");
-	if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0 ||
+	hdr_writer hw;
+	hw_w_init(&hw, head, sizeof(head));
+	HW_W_LIT(&hw, "HTTP/1.1 ");
+	hw_w_u64(&hw, status > 0 ? (uint64_t)status : 0u);
+	HW_W_LIT(&hw, " ");
+	hw_w_str(&hw, reason);
+	HW_W_LIT(&hw, "\r\nContent-Type: ");
+	hw_w_str(&hw, ctype);
+	HW_W_LIT(&hw, "\r\nContent-Length: ");
+	hw_w_u64(&hw, (uint64_t)blen);
+	HW_W_LIT(&hw, "\r\n");
+	if (!has_cc) HW_W_LIT(&hw, "Cache-Control: no-store\r\n");
+	if (!has_nosniff) HW_W_LIT(&hw, "X-Content-Type-Options: nosniff\r\n");
+	hw_w_str(&hw, extra);
+	if (c->http_keepalive) {
+		HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+	} else {
+		HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+	}
+	if (hw.err || hw.len == 0 || hw_buf_append(&c->wbuf, head, hw.len) != 0 ||
 	    hw_buf_append(&c->wbuf, body, blen) != 0) {
 		conn_close(c);
 		return;
@@ -2213,7 +2412,9 @@ static void wt_json_reply(hw_conn *c) {
 
 // Whether a request target names path: the whole path, with or without a query string. A query
 // is the caller's (a cache buster on /health, a page's ?q on /), never a different resource.
-static int path_is(const char *target, const char *path) {
+static inline int path_is(const char *target, const char *path) {
+	if (target[0] != path[0]) return 0;
+	if (path[0] && path[1] && target[1] != path[1]) return 0;
 	size_t n = strlen(path);
 	return strncmp(target, path, n) == 0 && (target[n] == '\0' || target[n] == '?');
 }
@@ -2318,12 +2519,11 @@ static void app_ws_post_cb(hw_loop *loop, void *ud) {
 	if (!atomic_load_explicit(&aws->closed, memory_order_acquire) && aws->conn.transport_ud) {
 		hw_conn *c = (hw_conn *)aws->conn.transport_ud;
 		if (m->do_close) {
-			conn_app_ws_close_local(c, m->close_code, m->close_reason);
+			conn_app_ws_close_local(c, m->close_code, m->len > 0 ? (const char *)m->payload : NULL);
 		} else {
-			(void)conn_app_ws_send_local(c, m->op, m->data, m->len);
+			(void)conn_app_ws_send_local(c, m->op, m->len > 0 ? m->payload : NULL, m->len);
 		}
 	}
-	free(m->data);
 	free(m);
 	app_ws_unref(aws);
 }
@@ -2334,22 +2534,16 @@ static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const 
 	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return -1;
 	// Always defer via hw_loop_post so callers holding a peer-table mutex never re-enter
 	// conn_flush() -> conn_close() -> HW_APP_WS_CLOSE synchronously on the same stack.
-	app_ws_post_msg *m = calloc(1, sizeof(*m));
+	app_ws_post_msg *m = malloc(sizeof(*m) + len);
 	if (!m) return -1;
-	if (len > 0) {
-		m->data = malloc(len);
-		if (!m->data) {
-			free(m);
-			return -1;
-		}
-		memcpy(m->data, data, len);
-		m->len = len;
-	}
 	m->aws = aws;
+	m->len = len;
 	m->op = op;
+	m->close_code = 0;
+	m->do_close = 0;
+	if (len > 0) memcpy(m->payload, data, len);
 	app_ws_ref(aws);
 	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
-		free(m->data);
 		free(m);
 		app_ws_unref(aws);
 		return -1;
@@ -2361,12 +2555,19 @@ static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *rea
 	if (!wc) return;
 	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
 	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return;
-	app_ws_post_msg *m = calloc(1, sizeof(*m));
+	size_t rlen = (reason && reason[0]) ? strlen(reason) : 0;
+	if (rlen > APP_WS_REASON_MAX) rlen = APP_WS_REASON_MAX;
+	app_ws_post_msg *m = malloc(sizeof(*m) + (rlen > 0 ? rlen + 1 : 0));
 	if (!m) return;
 	m->aws = aws;
-	m->do_close = 1;
+	m->len = rlen;
+	m->op = HW_APP_WS_CLOSE;
 	m->close_code = code;
-	if (reason && reason[0]) snprintf(m->close_reason, sizeof(m->close_reason), "%s", reason);
+	m->do_close = 1;
+	if (rlen > 0) {
+		memcpy(m->payload, reason, rlen);
+		m->payload[rlen] = '\0';
+	}
 	app_ws_ref(aws);
 	if (hw_loop_post(aws->loop, app_ws_post_cb, m) != 0) {
 		free(m);
@@ -2493,7 +2694,7 @@ static hw_asset_entry *worker_l0_get(hw_worker *w, hw_asset_cache *ac, const cha
 	hw_asset_l0_slot *slot = &w->l0_assets[h & (HW_ASSET_L0_SLOTS - 1u)];
 	hw_asset_entry *e = slot->entry;
 	if (e && slot->hash == h && !atomic_load_explicit(&e->stale, memory_order_acquire) &&
-	    (e->expires_ms == 0 || now_ms < e->expires_ms) && strcmp(e->key, key) == 0) {
+	    (e->expires_ms == 0 || now_ms < e->expires_ms) && klen < sizeof(e->key) && memcmp(e->key, key, klen + 1) == 0) {
 		return e;
 	}
 	hw_asset_entry *fresh = hw_asset_cache_get(ac, key, now_ms);
@@ -2504,7 +2705,38 @@ static hw_asset_entry *worker_l0_get(hw_worker *w, hw_asset_cache *ac, const cha
 	return fresh;
 }
 
-static int worker_open_file_find(hw_worker *w, const char *key, uint64_t now_ms) {
+// Fast key builder matching hw_asset_normalize_key("<site_name>:<clean_path>:<enc>") without snprintf.
+static inline size_t conn_asset_key(const char *site_name, const char *clean_path, const char *enc, char *out,
+                                    size_t cap) {
+	if (!site_name || !clean_path || cap == 0) return 0;
+	size_t slen = strlen(site_name);
+	const char *q = strchr(clean_path, '?');
+	size_t plen = q ? (size_t)(q - clean_path) : strlen(clean_path);
+	const char *e = (enc && *enc) ? enc : "raw";
+	size_t elen = strlen(e);
+	size_t total = slen + 1u + plen + 1u + elen;
+	if (total >= cap) return 0;
+	char *p = out;
+	memcpy(p, site_name, slen);
+	p += slen;
+	*p++ = ':';
+	memcpy(p, clean_path, plen);
+	p += plen;
+	*p++ = ':';
+	memcpy(p, e, elen);
+	p += elen;
+	*p = '\0';
+	return total;
+}
+
+static inline int site_has_static_sec_headers(const hw_site *site) {
+	if (!site) return 0;
+	return site->coop[0] || site->coep[0] || site->corp[0] || site->hsts[0] || site->csp[0] ||
+	       site->referrer_policy[0] || site->x_frame_options[0] || site->x_content_type_options[0] ||
+	       site->cors_origin[0] || site->header_count > 0;
+}
+
+static int worker_open_file_find(hw_worker *w, const char *key, size_t klen, uint64_t now_ms) {
 	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
 		hw_open_file_slot *sf = &w->open_files[i];
 		if (sf->fd < 0 || sf->stale) continue;
@@ -2513,18 +2745,21 @@ static int worker_open_file_find(hw_worker *w, const char *key, uint64_t now_ms)
 				close(sf->fd);
 				sf->fd = -1;
 				sf->key[0] = '\0';
+				sf->key_len = 0;
+				sf->head_valid = 0;
 			} else {
 				sf->stale = 1;
 			}
 			continue;
 		}
-		if (strcmp(sf->key, key) == 0) return i;
+		if (sf->key_len == klen && memcmp(sf->key, key, klen) == 0) return i;
 	}
 	return -1;
 }
 
 static int worker_open_file_put(hw_worker *w, const char *key, size_t klen, const hw_static_target *t,
-                                const char *lm_date, uint64_t now_ms) {
+                                const char *lm_date, uint64_t now_ms, const void *head_prefix, size_t head_prefix_len,
+                                int head_ka_only) {
 	if (!w || !key || klen == 0 || klen >= sizeof(w->open_files[0].key) || t->fd < 0) return -1;
 	int chosen = -1;
 	for (int i = 0; i < HW_OPEN_FILE_CACHE_SLOTS; i++) {
@@ -2545,23 +2780,161 @@ static int worker_open_file_put(hw_worker *w, const char *key, size_t klen, cons
 	sf->in_use = 0;
 	sf->stale = 0;
 	memcpy(sf->key, key, klen + 1);
+	sf->key_len = (uint16_t)klen;
 	sf->size = t->size;
 	sf->mtime = t->mtime;
 	sf->expires_ms = now_ms + 5000ULL;
-	snprintf(sf->etag, sizeof(sf->etag), "%s", t->etag);
-	if (lm_date && lm_date[0]) snprintf(sf->lm_date, sizeof(sf->lm_date), "%s", lm_date);
-	if (t->content_type) snprintf(sf->content_type, sizeof(sf->content_type), "%s", t->content_type);
-	if (t->content_encoding) snprintf(sf->content_encoding, sizeof(sf->content_encoding), "%s", t->content_encoding);
-	if (t->cache_control) snprintf(sf->cache_control, sizeof(sf->cache_control), "%s", t->cache_control);
+	hw_copy_cstr(sf->etag, sizeof(sf->etag), t->etag);
+	if (lm_date && lm_date[0]) hw_copy_cstr(sf->lm_date, sizeof(sf->lm_date), lm_date);
+	if (t->content_type) hw_copy_cstr(sf->content_type, sizeof(sf->content_type), t->content_type);
+	if (t->content_encoding) hw_copy_cstr(sf->content_encoding, sizeof(sf->content_encoding), t->content_encoding);
+	if (t->cache_control) hw_copy_cstr(sf->cache_control, sizeof(sf->cache_control), t->cache_control);
+	if (head_prefix && head_prefix_len > 0 && head_prefix_len <= sizeof(sf->head_prefix)) {
+		memcpy(sf->head_prefix, head_prefix, head_prefix_len);
+		sf->head_prefix_len = (uint16_t)head_prefix_len;
+		sf->head_valid = 1;
+		sf->head_ka_only = head_ka_only ? 1 : 0;
+	}
 	return chosen;
 }
 
 static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_site *site, const hw_site_route *route,
                             size_t body_len) {
-	const char *origin = hw_http_header_get(req, "Origin");
+	int is_get = (req->method[0] == 'G' && req->method[1] == 'E' && req->method[2] == 'T' && req->method[3] == '\0');
+	int is_head = !is_get && (req->method[0] == 'H' && req->method[1] == 'E' && req->method[2] == 'A' &&
+	                          req->method[3] == 'D' && req->method[4] == '\0');
+	int is_options = !is_get && !is_head && strcmp(req->method, "OPTIONS") == 0;
+
+	// Single-pass scan over the request headers for all static-path headers (avoids 5-6 full
+	// linear scans + strcasecmp calls per request).
+	const char *origin = NULL;
+	const char *range_hdr = NULL;
+	const char *accept_enc = NULL;
+	const char *inm = NULL;
+	const char *ims = NULL;
+	const char *if_range = NULL;
+	for (int hi = 0; hi < req->header_count; hi++) {
+		const char *hn = req->headers[hi].name;
+		unsigned char c0 = (unsigned char)hn[0] | 0x20u;
+		switch (c0) {
+		case 'o':
+			if (!origin && strcasecmp(hn, "Origin") == 0) origin = req->headers[hi].value;
+			break;
+		case 'r':
+			if (!range_hdr && strcasecmp(hn, "Range") == 0) range_hdr = req->headers[hi].value;
+			break;
+		case 'a':
+			if (!accept_enc && strcasecmp(hn, "Accept-Encoding") == 0) accept_enc = req->headers[hi].value;
+			break;
+		case 'i':
+			if (!inm && strcasecmp(hn, "If-None-Match") == 0) {
+				inm = req->headers[hi].value;
+			} else if (!ims && strcasecmp(hn, "If-Modified-Since") == 0) {
+				ims = req->headers[hi].value;
+			} else if (!if_range && strcasecmp(hn, "If-Range") == 0) {
+				if_range = req->headers[hi].value;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	// Ultra-fast path for hot L0/L1 cached static GET 200 keep-alive hits with pre-built wire buffer,
+	// and for worker open-file cache hits with pre-formatted response headers (e.g. 100 MB sendfile).
+	// Skips hw_site_format_headers (snprintf) and target/etag/lm_hdr formatting completely.
+	hw_asset_cache *ac = NULL;
+	hw_asset_entry *cached = NULL;
+	int open_cache_slot = -1;
+	char cache_key[512] = "";
+	size_t cache_key_len = 0;
+	uint64_t cache_now_ms = 0;
+	if ((is_get || is_head) && !range_hdr && !inm && !ims && (!route || route->action == HW_ACTION_STATIC) &&
+	    site->mode != HW_SITE_NEXTJS && !(site->apps && hw_app_registry_count(site->apps) > 0) &&
+	    !(site->hmr_enabled && site->hmr)) {
+		ac = c->w->sites ? hw_site_table_asset_cache(c->w->sites) : NULL;
+		const char *enc_pref = accept_enc ? hw_site_enc_pref(accept_enc) : "raw";
+		cache_key_len = conn_asset_key(site->name, req->path, enc_pref, cache_key, sizeof(cache_key));
+		if (cache_key_len > 0) {
+			cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
+			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
+			if (cached && cached->wire_ka && is_get && c->http_keepalive && hw_buf_avail(&c->wbuf) == 0 &&
+			    hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
+				c->state = CONN_HTTP_REPLY;
+				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				size_t woff = 0, wlen = cached->wire_ka_len;
+				while (woff < wlen) {
+					ssize_t sn = c->tls ? hw_tls_tcp_write(c->tls, cached->wire_ka + woff, wlen - woff)
+					                    : hw_sys_send(c->fd, cached->wire_ka + woff, wlen - woff,
+					                                  HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+					if (sn > 0) {
+						c->tls_wpend_len = 0;
+						woff += (size_t)sn;
+						c->wrote = 1;
+						continue;
+					}
+					if (sn < 0 && errno == EINTR) continue;
+					if (sn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+						if (hw_buf_append(&c->wbuf, cached->wire_ka + woff, wlen - woff) != 0) {
+							conn_close(c);
+							return;
+						}
+						if (c->tls && woff == 0) c->tls_wpend_len = wlen;
+						arm_write(c, 1);
+						conn_backpressure(c);
+						conn_apply_events(c);
+						return;
+					}
+					conn_close(c);
+					return;
+				}
+				if (c->wbuf.cap > CONN_WBUF_KEEP) hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
+				if (c->pri.cap > CONN_PRI_KEEP) hw_buf_shrink(&c->pri, CONN_PRI_KEEP);
+				conn_http_reset(c, 0);
+				return;
+			}
+			if (!cached) {
+				open_cache_slot = worker_open_file_find(c->w, cache_key, cache_key_len, cache_now_ms);
+				if (open_cache_slot >= 0) {
+					const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
+					if (sf->head_valid && (!sf->head_ka_only || c->http_keepalive)) {
+						if (hw_buf_append(&c->wbuf, sf->head_prefix, sf->head_prefix_len) != 0) {
+							conn_close(c);
+							return;
+						}
+						if (!sf->head_ka_only) {
+							const char *conn_hdr = c->http_keepalive ? "Connection: keep-alive\r\n\r\n"
+							                                         : "Connection: close\r\n\r\n";
+							size_t conn_len = c->http_keepalive ? 26u : 21u;
+							if (hw_buf_append(&c->wbuf, conn_hdr, conn_len) != 0) {
+								conn_close(c);
+								return;
+							}
+						}
+						if (!is_head && sf->size > 0) {
+							c->file_fd = sf->fd;
+							c->file_off = 0;
+							c->file_rem = sf->size;
+							c->file_cache_slot = open_cache_slot;
+							c->w->open_files[open_cache_slot].in_use++;
+						}
+						c->state = CONN_HTTP_REPLY;
+						HW_WSTAT_ADD(c->w->st.http_replies, 1);
+						conn_flush(c);
+						if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
+						return;
+					}
+				}
+			}
+		}
+	}
+
 	char sec_hdrs[2048];
-	int is_options = strcmp(req->method, "OPTIONS") == 0;
-	hw_site_format_headers(site, origin, is_options, sec_hdrs, sizeof(sec_hdrs));
+	size_t sec_hdrs_len = 0;
+	sec_hdrs[0] = '\0';
+	if (site_has_static_sec_headers(site)) {
+		sec_hdrs_len = hw_site_format_headers(site, origin, is_options, sec_hdrs, sizeof(sec_hdrs));
+	}
 
 	if (is_options && site->cors_origin[0]) {
 		http_reply_x(c, 204, "No Content", "text/plain; charset=utf-8", sec_hdrs, "", 0);
@@ -2694,25 +3067,30 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			const char *ct = aresp.content_type[0] ? aresp.content_type : "application/octet-stream";
 			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "application/octet-stream";
 			if (aresp.file_fd >= 0) {
-				int is_head = (strcmp(req->method, "HEAD") == 0);
 				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
 				int has_cc = hdr_block_has(extra, "Cache-Control:");
 				if (aresp.status >= 400) c->http_keepalive = 0;
 				char head[6144];
-				int n = snprintf(head, sizeof(head),
-				                 "HTTP/1.1 %d %s\r\n"
-				                 "Content-Type: %s\r\n"
-				                 "Content-Length: %llu\r\n"
-				                 "%s"
-				                 "%s"
-				                 "%s"
-				                 "Connection: %s\r\n"
-				                 "\r\n",
-				                 aresp.status, http_status_reason(aresp.status), ct,
-				                 (unsigned long long)aresp.file_size, has_cc ? "" : "Cache-Control: no-store\r\n",
-				                 has_nosniff ? "" : "X-Content-Type-Options: nosniff\r\n", extra,
-				                 c->http_keepalive ? "keep-alive" : "close");
-				if (n < 0 || (size_t)n >= sizeof(head) || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+				hdr_writer hw;
+				hw_w_init(&hw, head, sizeof(head));
+				HW_W_LIT(&hw, "HTTP/1.1 ");
+				hw_w_u64(&hw, aresp.status > 0 ? (uint64_t)aresp.status : 0u);
+				HW_W_LIT(&hw, " ");
+				hw_w_str(&hw, http_status_reason(aresp.status));
+				HW_W_LIT(&hw, "\r\nContent-Type: ");
+				hw_w_str(&hw, ct);
+				HW_W_LIT(&hw, "\r\nContent-Length: ");
+				hw_w_u64(&hw, (uint64_t)aresp.file_size);
+				HW_W_LIT(&hw, "\r\n");
+				if (!has_cc) HW_W_LIT(&hw, "Cache-Control: no-store\r\n");
+				if (!has_nosniff) HW_W_LIT(&hw, "X-Content-Type-Options: nosniff\r\n");
+				hw_w_str(&hw, extra);
+				if (c->http_keepalive) {
+					HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+				} else {
+					HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+				}
+				if (hw.err || hw.len == 0 || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
 					hw_app_http_resp_free(&aresp);
 					conn_close(c);
 					return;
@@ -2778,17 +3156,9 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		}
 	}
 
-	int is_head = strcmp(req->method, "HEAD") == 0;
 	hw_static_target target;
-	hw_asset_cache *ac = NULL;
-	hw_asset_entry *cached = NULL;
-	char cache_key[512] = "";
-	size_t cache_key_len = 0;
-	uint64_t cache_now_ms = 0;
-	const char *range_hdr = hw_http_header_get(req, "Range");
 	// Byte Range requests (Safari <audio>/<video> media playback) operate on the uncompressed file.
-	const char *accept_enc = range_hdr ? NULL : hw_http_header_get(req, "Accept-Encoding");
-	int open_cache_slot = -1;
+	if (range_hdr) accept_enc = NULL;
 	const char *cached_lm_date = NULL;
 
 	// Native Next.js backend mode (HW_SITE_NEXTJS): serves /_next/static/*, /_next/data/<BUILD_ID>/*.json,
@@ -2866,19 +3236,27 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		goto serve_static_target;
 	}
 
-	if (!is_head && strcmp(req->method, "GET") != 0) {
+	if (!is_head && !is_get) {
 		char extra[2560];
-		snprintf(extra, sizeof(extra), "Allow: GET, HEAD, OPTIONS\r\n%s", sec_hdrs);
+		hdr_writer ew;
+		hw_w_init(&ew, extra, sizeof(extra));
+		HW_W_LIT(&ew, "Allow: GET, HEAD, OPTIONS\r\n");
+		hw_w_bytes(&ew, sec_hdrs, sec_hdrs_len);
+		if (!ew.err && ew.len < sizeof(extra)) {
+			extra[ew.len] = '\0';
+		} else {
+			extra[0] = '\0';
+		}
 		http_reply_x(c, 405, "Method Not Allowed", "text/plain; charset=utf-8", extra, "method not allowed\n", 19);
 		return;
 	}
 
-	ac = c->w->sites ? hw_site_table_asset_cache(c->w->sites) : NULL;
-	const char *enc_pref = hw_site_enc_pref(accept_enc);
+	if (!ac) ac = c->w->sites ? hw_site_table_asset_cache(c->w->sites) : NULL;
 	int can_open_cache = (site->mode != HW_SITE_NEXTJS && (!route || route->action == HW_ACTION_STATIC) && !range_hdr &&
 	                      cache_key_len == 0);
-	if (ac || can_open_cache) {
-		cache_key_len = hw_asset_normalize_key(site->name, req->path, enc_pref, cache_key, sizeof(cache_key));
+	if (cache_key_len == 0 && (ac || can_open_cache)) {
+		const char *enc_pref = accept_enc ? hw_site_enc_pref(accept_enc) : "raw";
+		cache_key_len = conn_asset_key(site->name, req->path, enc_pref, cache_key, sizeof(cache_key));
 		if (cache_key_len > 0) {
 			cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
 			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
@@ -2890,16 +3268,16 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		target.fd = -1;
 		target.size = cached->len;
 		target.mtime = cached->mtime;
-		snprintf(target.etag, sizeof(target.etag), "%s", cached->etag);
+		hw_copy_cstr(target.etag, sizeof(target.etag), cached->etag);
 		target.content_type = cached->content_type;
 		target.content_encoding = cached->content_encoding[0] ? cached->content_encoding : NULL;
 		target.cache_control = cached->cache_control[0] ? cached->cache_control : NULL;
 		target.vary_encoding = 1;
 		cached_lm_date = cached->last_modified[0] ? cached->last_modified : NULL;
 	} else {
-		if (cache_key_len > 0 && (!route || route->action == HW_ACTION_STATIC) && !range_hdr) {
+		if (open_cache_slot < 0 && cache_key_len > 0 && (!route || route->action == HW_ACTION_STATIC) && !range_hdr) {
 			if (cache_now_ms == 0) cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
-			open_cache_slot = worker_open_file_find(c->w, cache_key, cache_now_ms);
+			open_cache_slot = worker_open_file_find(c->w, cache_key, cache_key_len, cache_now_ms);
 		}
 		if (open_cache_slot >= 0) {
 			const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
@@ -2908,7 +3286,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			target.fd = sf->fd;
 			target.size = sf->size;
 			target.mtime = sf->mtime;
-			snprintf(target.etag, sizeof(target.etag), "%s", sf->etag);
+			hw_copy_cstr(target.etag, sizeof(target.etag), sf->etag);
 			target.content_type = sf->content_type;
 			target.content_encoding = sf->content_encoding[0] ? sf->content_encoding : NULL;
 			target.cache_control = sf->cache_control[0] ? sf->cache_control : NULL;
@@ -2939,18 +3317,14 @@ serve_static_target:
 		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
 		return;
 	}
-	int need_norm = site->header_count > 0 || strstr(sec_hdrs, "Vary:") != NULL;
+	int need_norm = site->header_count > 0 || (sec_hdrs_len > 0 && strstr(sec_hdrs, "Vary:") != NULL);
 	char lm_date_buf[40] = "";
-	char lm_hdr[64] = "";
-	if (cached_lm_date) {
-		snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", cached_lm_date);
-	} else if (target.mtime > 0) {
+	const char *lm_val = cached_lm_date;
+	if (!lm_val && target.mtime > 0) {
 		if (hw_http_format_date(target.mtime, lm_date_buf, sizeof(lm_date_buf)) == 0) {
-			snprintf(lm_hdr, sizeof(lm_hdr), "Last-Modified: %s\r\n", lm_date_buf);
+			lm_val = lm_date_buf;
 		}
 	}
-	const char *inm = hw_http_header_get(req, "If-None-Match");
-	const char *ims = hw_http_header_get(req, "If-Modified-Since");
 	int not_modified = 0;
 	if (target.status == 200) {
 		if (inm) {
@@ -2962,21 +3336,29 @@ serve_static_target:
 	if (not_modified) {
 		if (open_cache_slot < 0 && target.fd >= 0) close(target.fd);
 		char head[3072];
-		int n = snprintf(head, sizeof(head),
-		                 "HTTP/1.1 304 Not Modified\r\n"
-		                 "ETag: %s\r\n"
-		                 "%s"
-		                 "Cache-Control: %s\r\n"
-		                 "Vary: Accept-Encoding\r\n"
-		                 "%s"
-		                 "Connection: %s\r\n"
-		                 "\r\n",
-		                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0",
-		                 sec_hdrs, c->http_keepalive ? "keep-alive" : "close");
+		hdr_writer hw;
+		hw_w_init(&hw, head, sizeof(head));
+		HW_W_LIT(&hw, "HTTP/1.1 304 Not Modified\r\nETag: ");
+		hw_w_str(&hw, target.etag);
+		HW_W_LIT(&hw, "\r\n");
+		if (lm_val && lm_val[0]) {
+			HW_W_LIT(&hw, "Last-Modified: ");
+			hw_w_str(&hw, lm_val);
+			HW_W_LIT(&hw, "\r\n");
+		}
+		HW_W_LIT(&hw, "Cache-Control: ");
+		hw_w_str(&hw, target.cache_control ? target.cache_control : "public, max-age=0");
+		HW_W_LIT(&hw, "\r\nVary: Accept-Encoding\r\n");
+		if (sec_hdrs_len > 0) hw_w_bytes(&hw, sec_hdrs, sec_hdrs_len);
+		if (c->http_keepalive) {
+			HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+		} else {
+			HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+		}
 		uint8_t norm304[3072];
 		size_t norm304_len = 0;
 		const void *out304 = head;
-		size_t out304_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
+		size_t out304_len = !hw.err ? hw.len : 0;
 		if (need_norm && out304_len > 0 &&
 		    hw_hdr_normalize_http1_head((const uint8_t *)head, out304_len, norm304, sizeof(norm304), &norm304_len) ==
 		        0) {
@@ -2997,8 +3379,8 @@ serve_static_target:
 	uint64_t send_off = 0;
 	uint64_t send_len = target.size;
 	int status = target.status;
-	char crange_hdr[96] = "";
-	const char *if_range = hw_http_header_get(req, "If-Range");
+	char crange_hdr[96];
+	size_t crange_len = 0;
 	int range_allowed = !if_range || hw_http_if_range_matches(if_range, target.etag, target.mtime);
 	if (status == 200 && range_hdr && range_allowed) {
 		uint64_t rstart = 0, rend = 0;
@@ -3006,8 +3388,17 @@ serve_static_target:
 		if (rr < 0) {
 			if (open_cache_slot < 0 && target.fd >= 0) close(target.fd);
 			char extra[2560];
-			snprintf(extra, sizeof(extra), "Content-Range: bytes */%llu\r\n%s", (unsigned long long)target.size,
-			         sec_hdrs);
+			hdr_writer ew;
+			hw_w_init(&ew, extra, sizeof(extra));
+			HW_W_LIT(&ew, "Content-Range: bytes */");
+			hw_w_u64(&ew, target.size);
+			HW_W_LIT(&ew, "\r\n");
+			hw_w_bytes(&ew, sec_hdrs, sec_hdrs_len);
+			if (!ew.err && ew.len < sizeof(extra)) {
+				extra[ew.len] = '\0';
+			} else {
+				extra[0] = '\0';
+			}
 			http_reply_x(c, 416, "Range Not Satisfiable", "text/plain; charset=utf-8", extra, "", 0);
 			return;
 		}
@@ -3015,8 +3406,16 @@ serve_static_target:
 			status = 206;
 			send_off = rstart;
 			send_len = rend - rstart + 1;
-			snprintf(crange_hdr, sizeof(crange_hdr), "Content-Range: bytes %llu-%llu/%llu\r\n",
-			         (unsigned long long)rstart, (unsigned long long)rend, (unsigned long long)target.size);
+			hdr_writer rw;
+			hw_w_init(&rw, crange_hdr, sizeof(crange_hdr));
+			HW_W_LIT(&rw, "Content-Range: bytes ");
+			hw_w_u64(&rw, rstart);
+			HW_W_LIT(&rw, "-");
+			hw_w_u64(&rw, rend);
+			HW_W_LIT(&rw, "/");
+			hw_w_u64(&rw, target.size);
+			HW_W_LIT(&rw, "\r\n");
+			if (!rw.err) crange_len = rw.len;
 		}
 	}
 
@@ -3051,48 +3450,102 @@ serve_static_target:
 			conn_close(c);
 			return;
 		}
-		hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
-		hw_buf_shrink(&c->pri, CONN_DEFER_MAX);
+		if (c->wbuf.cap > CONN_WBUF_KEEP) hw_buf_shrink(&c->wbuf, CONN_WBUF_KEEP);
+		if (c->pri.cap > CONN_PRI_KEEP) hw_buf_shrink(&c->pri, CONN_PRI_KEEP);
 		conn_http_reset(c, 0);
 		return;
 	}
 
-	char enc_hdr[64] = "";
-	if (target.content_encoding) {
-		snprintf(enc_hdr, sizeof(enc_hdr), "Content-Encoding: %s\r\n", target.content_encoding);
-	}
-	char alt_hdr[96] = "";
-	if (c->w->server->wt_port > 0) {
-		snprintf(alt_hdr, sizeof(alt_hdr), "Alt-Svc: h3=\":%u\"; ma=86400\r\n", c->w->server->wt_port);
-	}
 	if (status >= 400) c->http_keepalive = 0;
 	char head[3584];
-	int n = snprintf(head, sizeof(head),
-	                 "HTTP/1.1 %d %s\r\n"
-	                 "Content-Type: %s\r\n"
-	                 "Content-Length: %llu\r\n"
-	                 "Accept-Ranges: bytes\r\n"
-	                 "%s"
-	                 "ETag: %s\r\n"
-	                 "%s"
-	                 "Cache-Control: %s\r\n"
-	                 "%s"
-	                 "Vary: Accept-Encoding\r\n"
-	                 "%s"
-	                 "%s"
-	                 "Connection: %s\r\n"
-	                 "\r\n",
-	                 status, http_status_reason(status), target.content_type, (unsigned long long)send_len, crange_hdr,
-	                 target.etag, lm_hdr, target.cache_control ? target.cache_control : "public, max-age=0", enc_hdr,
-	                 alt_hdr, sec_hdrs, c->http_keepalive ? "keep-alive" : "close");
 	uint8_t norm_head[3584];
-	size_t norm_len = 0;
-	const void *out_head = head;
-	size_t out_len = (n > 0 && (size_t)n < sizeof(head)) ? (size_t)n : 0;
-	if (need_norm && out_len > 0 &&
-	    hw_hdr_normalize_http1_head((const uint8_t *)head, out_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
-		out_head = norm_head;
-		out_len = norm_len;
+	const void *out_head = NULL;
+	size_t out_len = 0;
+	size_t prefix_len = 0;
+	int used_cached_head = 0;
+
+	// Pre-formatted header fast path for open-file cache hits (e.g. 100 MB sendfile).
+	if (open_cache_slot >= 0 && status == 200 && crange_len == 0 && send_off == 0 && send_len == target.size) {
+		const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
+		if (sf->head_valid) {
+			if (sf->head_ka_only) {
+				if (c->http_keepalive) {
+					out_head = sf->head_prefix;
+					out_len = sf->head_prefix_len;
+					used_cached_head = 1;
+				}
+			} else {
+				hdr_writer hw;
+				hw_w_init(&hw, head, sizeof(head));
+				hw_w_bytes(&hw, sf->head_prefix, sf->head_prefix_len);
+				if (c->http_keepalive) {
+					HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+				} else {
+					HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+				}
+				if (!hw.err) {
+					out_head = head;
+					out_len = hw.len;
+					used_cached_head = 1;
+				}
+			}
+		}
+	}
+
+	if (!used_cached_head) {
+		hdr_writer hw;
+		hw_w_init(&hw, head, sizeof(head));
+		if (status == 200) {
+			HW_W_LIT(&hw, "HTTP/1.1 200 OK\r\nContent-Type: ");
+		} else {
+			HW_W_LIT(&hw, "HTTP/1.1 ");
+			hw_w_u64(&hw, status > 0 ? (uint64_t)status : 0u);
+			HW_W_LIT(&hw, " ");
+			hw_w_str(&hw, http_status_reason(status));
+			HW_W_LIT(&hw, "\r\nContent-Type: ");
+		}
+		hw_w_str(&hw, target.content_type);
+		HW_W_LIT(&hw, "\r\nContent-Length: ");
+		hw_w_u64(&hw, send_len);
+		HW_W_LIT(&hw, "\r\nAccept-Ranges: bytes\r\n");
+		if (crange_len > 0) hw_w_bytes(&hw, crange_hdr, crange_len);
+		HW_W_LIT(&hw, "ETag: ");
+		hw_w_str(&hw, target.etag);
+		HW_W_LIT(&hw, "\r\n");
+		if (lm_val && lm_val[0]) {
+			HW_W_LIT(&hw, "Last-Modified: ");
+			hw_w_str(&hw, lm_val);
+			HW_W_LIT(&hw, "\r\n");
+		}
+		HW_W_LIT(&hw, "Cache-Control: ");
+		hw_w_str(&hw, target.cache_control ? target.cache_control : "public, max-age=0");
+		HW_W_LIT(&hw, "\r\n");
+		if (target.content_encoding) {
+			HW_W_LIT(&hw, "Content-Encoding: ");
+			hw_w_str(&hw, target.content_encoding);
+			HW_W_LIT(&hw, "\r\n");
+		}
+		HW_W_LIT(&hw, "Vary: Accept-Encoding\r\n");
+		if (c->w->server->wt_port > 0) {
+			HW_W_LIT(&hw, "Alt-Svc: h3=\":");
+			hw_w_u64(&hw, c->w->server->wt_port);
+			HW_W_LIT(&hw, "\"; ma=86400\r\n");
+		}
+		if (sec_hdrs_len > 0) hw_w_bytes(&hw, sec_hdrs, sec_hdrs_len);
+		prefix_len = !hw.err ? hw.len : 0;
+		if (c->http_keepalive) {
+			HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+		} else {
+			HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+		}
+		size_t norm_len = 0;
+		out_head = head;
+		out_len = !hw.err ? hw.len : 0;
+		if (need_norm && out_len > 0 &&
+		    hw_hdr_normalize_http1_head((const uint8_t *)head, out_len, norm_head, sizeof(norm_head), &norm_len) == 0) {
+			out_head = norm_head;
+			out_len = norm_len;
+		}
 	}
 
 	// Populate L1 asset cache (with prebuilt keep-alive wire buffer) on miss for small files (<= 256 KiB).
@@ -3129,7 +3582,22 @@ serve_static_target:
 	           target.size > CONN_ASSET_CACHE_MAX && cache_key_len > 0 && !range_hdr &&
 	           (!route || route->action == HW_ACTION_STATIC) && site->mode != HW_SITE_NEXTJS) {
 		if (cache_now_ms == 0) cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
-		open_cache_slot = worker_open_file_put(c->w, cache_key, cache_key_len, &target, lm_date_buf, cache_now_ms);
+		const void *cache_hdr = NULL;
+		size_t cache_hdr_len = 0;
+		int cache_ka_only = 0;
+		if (status == 200 && out_len > 0 && strcmp(site->cors_origin, "reflect") != 0) {
+			if (!need_norm && prefix_len > 0) {
+				cache_hdr = head;
+				cache_hdr_len = prefix_len;
+				cache_ka_only = 0;
+			} else if (c->http_keepalive) {
+				cache_hdr = out_head;
+				cache_hdr_len = out_len;
+				cache_ka_only = 1;
+			}
+		}
+		open_cache_slot = worker_open_file_put(c->w, cache_key, cache_key_len, &target, lm_date_buf, cache_now_ms,
+		                                       cache_hdr, cache_hdr_len, cache_ka_only);
 	}
 
 	if (out_len == 0 || hw_buf_append(&c->wbuf, out_head, out_len) != 0) {
@@ -3184,14 +3652,35 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 
-	// Strip any client-supplied internal routing header before BYOD dispatch.
+	// Single-pass scan: strip any client-supplied X-FRX-App header and record Transfer-Encoding,
+	// Content-Length, and CF-Connecting-IP presence with first-byte pre-filters so common headers
+	// (Host, Connection, User-Agent, Accept) never call strcasecmp.
+	int has_te = 0;
+	int cl_bad = 0;
+	int cl_count = 0;
+	const char *cl_hdr = NULL;
+	int has_cf_ip = 0;
 	for (int hi = 0; hi < req.header_count;) {
-		if (strcasecmp(req.headers[hi].name, "X-FRX-App") == 0) {
+		const hw_http_header *h = &req.headers[hi];
+		unsigned char c0 = (unsigned char)h->name[0] | 0x20u;
+		if (c0 == 'x' && strcasecmp(h->name, "X-FRX-App") == 0) {
 			for (int hj = hi; hj + 1 < req.header_count; hj++) req.headers[hj] = req.headers[hj + 1];
 			req.header_count--;
-		} else {
-			hi++;
+			continue;
 		}
+		if (c0 == 't' && strcasecmp(h->name, "Transfer-Encoding") == 0) {
+			has_te = 1;
+		} else if (c0 == 'c') {
+			unsigned char c1 = (unsigned char)h->name[1] | 0x20u;
+			if (c1 == 'o' && ((unsigned char)h->name[2] | 0x20u) == 'n' && ((unsigned char)h->name[3] | 0x20u) == 't' &&
+			    strcasecmp(h->name, "Content-Length") == 0) {
+				if (h->cut || ++cl_count > 1) cl_bad = 1;
+				cl_hdr = h->value;
+			} else if (c1 == 'f' && strcasecmp(h->name, "CF-Connecting-IP") == 0) {
+				has_cf_ip = 1;
+			}
+		}
+		hi++;
 	}
 
 	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
@@ -3281,29 +3770,49 @@ static int http_process(hw_conn *c) {
 			}
 		}
 	}
+	// Server-side in-process Holt content filter enforcement (`holt_filter on;`):
+	// runs before static/SPA/reverse-proxy dispatch so blocked hosts never trigger an upstream fetch.
+	// Bypasses /_holt/*, /.well-known/*, /health, and static asset extensions; fails open on error.
+	if (!req.is_websocket && site && site->holt_filter && site->apps && !hw_holt_is_bypass_path(req.path) &&
+	    req.host[0]) {
+		char check_host[256];
+		size_t hlen_raw = strlen(req.host);
+		const char *colon = (req.host[0] != '[') ? strchr(req.host, ':') : NULL;
+		size_t copy_len = colon ? (size_t)(colon - req.host) : hlen_raw;
+		if (copy_len > 0 && copy_len < sizeof(check_host)) {
+			memcpy(check_host, req.host, copy_len);
+			check_host[copy_len] = '\0';
+			char filter_cat[160] = "";
+			int frc = hw_app_registry_filter_check(site->apps, check_host, site->holt_filter_vendor, filter_cat,
+			                                       sizeof(filter_cat));
+			if (frc == 1) {
+				char blocked_html[1536];
+				int blen = hw_holt_render_blocked_html(check_host, filter_cat, blocked_html, sizeof(blocked_html));
+				HW_STAT_INC(srv, blocked_filter);
+				conn_head_done(c);
+				http_reply_x(c, 403, "Forbidden", "text/html; charset=utf-8",
+				             "X-Holt-Filter: blocked\r\nCache-Control: no-store\r\n",
+				             blen > 0 ? blocked_html : "Access blocked\n",
+				             blen > 0 ? (size_t)blen : 15u);
+				return 0;
+			}
+		}
+	}
 
 	// Bounded Content-Length multi-packet POST/PUT/PATCH body accumulation for non-proxy routes:
 	// wait until the full body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST
 	// timeout protection), growing rbuf incrementally instead of pre-allocating on untrusted CL.
 	size_t body_len = 0;
 	if (!req.is_websocket && !(route && route->action == HW_ACTION_PROXY)) {
-		const char *cl_hdr = NULL;
-		int cl_count = 0;
-		for (int hi = 0; hi < req.header_count; hi++) {
-			const hw_http_header *h = &req.headers[hi];
-			if (strcasecmp(h->name, "Transfer-Encoding") == 0) {
-				conn_head_done(c);
-				http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "transfer-encoding not supported\n");
-				return 0;
-			}
-			if (strcasecmp(h->name, "Content-Length") == 0) {
-				if (h->cut || ++cl_count > 1) {
-					conn_head_done(c);
-					http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
-					return 0;
-				}
-				cl_hdr = h->value;
-			}
+		if (has_te) {
+			conn_head_done(c);
+			http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "transfer-encoding not supported\n");
+			return 0;
+		}
+		if (cl_bad) {
+			conn_head_done(c);
+			http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "invalid content-length\n");
+			return 0;
 		}
 		if (cl_hdr) {
 			if (!cl_hdr[0]) {
@@ -3362,8 +3871,7 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 
-	int cf_on_loopback = (hw_http_header_get(&req, "CF-Connecting-IP") != NULL &&
-	                      hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
+	int cf_on_loopback = (has_cf_ip && hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
 	c->http_keepalive = (!req.is_websocket && !req.conn_close && (req.http_minor >= 1 || req.conn_keepalive) &&
 	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback)
 	                        ? 1
@@ -3510,6 +4018,7 @@ static int http_process(hw_conn *c) {
 		c->knet_raw = rs;
 		c->knet_raw_mode = 1;
 		c->state = CONN_WS;
+		if (c->fd >= 0) (void)hw_sys_set_tcp_lowat(c->fd, 128 * 1024);
 		c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
 		c->handshake_done = 1;
 		if (c->handshake_timer) {
@@ -3541,7 +4050,25 @@ static int http_process(hw_conn *c) {
 			app_query = qmark + 1;
 		}
 		if (hw_app_registry_has_ws_mount(site->apps, app_path)) {
-			hw_app_ws_state *aws = calloc(1, sizeof(*aws));
+			if ((strncmp(app_path, "/rcc/rooms/", 11) == 0 || strcmp(app_path, "/wt-relay") == 0) &&
+			    !hw_rcc_same_origin(hw_http_header_get(&req, "Origin"), req.host)) {
+				http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "origin not allowed\n");
+				return 0;
+			}
+			const char *auth = hw_http_header_get(&req, "Authorization");
+			const char *bearer_src = (auth && strncasecmp(auth, "Bearer ", 7) == 0) ? (auth + 7) : NULL;
+			const char *lic = hw_http_header_get(&req, "X-Holt-License");
+			if (!lic) lic = hw_http_header_get(&req, "X-License");
+			size_t plen = strlen(app_path);
+			if (plen > APP_WS_PATH_MAX) plen = APP_WS_PATH_MAX;
+			size_t qlen = (app_query && app_query[0]) ? strlen(app_query) : 0;
+			if (qlen > APP_WS_QUERY_MAX) qlen = APP_WS_QUERY_MAX;
+			size_t blen = (bearer_src && bearer_src[0]) ? strlen(bearer_src) : 0;
+			if (blen > APP_WS_BEARER_MAX) blen = APP_WS_BEARER_MAX;
+			size_t llen = (lic && lic[0]) ? strlen(lic) : 0;
+			if (llen > APP_WS_LICENSE_MAX) llen = APP_WS_LICENSE_MAX;
+			size_t str_total = (plen + 1) + (qlen ? qlen + 1 : 0) + (blen ? blen + 1 : 0) + (llen ? llen + 1 : 0);
+			hw_app_ws_state *aws = calloc(1, sizeof(*aws) + str_total);
 			if (!aws) {
 				http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "out of memory\n");
 				return 0;
@@ -3563,15 +4090,31 @@ static int http_process(hw_conn *c) {
 				conn_close(c);
 				return 0;
 			}
-			snprintf(aws->path, sizeof(aws->path), "%.*s", (int)(sizeof(aws->path) - 1), app_path);
-			if (app_query) snprintf(aws->query, sizeof(aws->query), "%.*s", (int)(sizeof(aws->query) - 1), app_query);
-			const char *auth = hw_http_header_get(&req, "Authorization");
-			if (auth && strncasecmp(auth, "Bearer ", 7) == 0) {
-				snprintf(aws->bearer, sizeof(aws->bearer), "%.*s", (int)(sizeof(aws->bearer) - 1), auth + 7);
+			char *sp = aws->str_buf;
+			char *path_dst = sp;
+			memcpy(path_dst, app_path, plen);
+			path_dst[plen] = '\0';
+			sp += plen + 1;
+			char *query_dst = NULL;
+			if (qlen > 0) {
+				query_dst = sp;
+				memcpy(query_dst, app_query, qlen);
+				query_dst[qlen] = '\0';
+				sp += qlen + 1;
 			}
-			const char *lic = hw_http_header_get(&req, "X-Holt-License");
-			if (!lic) lic = hw_http_header_get(&req, "X-License");
-			if (lic) snprintf(aws->license, sizeof(aws->license), "%.*s", (int)(sizeof(aws->license) - 1), lic);
+			char *bearer_dst = NULL;
+			if (blen > 0) {
+				bearer_dst = sp;
+				memcpy(bearer_dst, bearer_src, blen);
+				bearer_dst[blen] = '\0';
+				sp += blen + 1;
+			}
+			char *lic_dst = NULL;
+			if (llen > 0) {
+				lic_dst = sp;
+				memcpy(lic_dst, lic, llen);
+				lic_dst[llen] = '\0';
+			}
 
 			aws->reg = site->apps;
 			if (c->w->sites) {
@@ -3583,17 +4126,18 @@ static int http_process(hw_conn *c) {
 			atomic_init(&aws->refs, 1);
 			atomic_init(&aws->closed, 0);
 			aws->conn.conn_id = (uint64_t)(uintptr_t)c;
-			aws->conn.path = aws->path;
-			aws->conn.query = aws->query[0] ? aws->query : NULL;
+			aws->conn.path = path_dst;
+			aws->conn.query = query_dst;
 			aws->conn.client_ip = c->ip;
-			aws->conn.bearer_token = aws->bearer[0] ? aws->bearer : NULL;
-			aws->conn.license_hdr = aws->license[0] ? aws->license : NULL;
+			aws->conn.bearer_token = bearer_dst;
+			aws->conn.license_hdr = lic_dst;
 			aws->conn.send = conn_app_ws_send;
 			aws->conn.close = conn_app_ws_close;
 			aws->conn.transport_ud = c;
 
 			c->app_ws = aws;
 			c->state = CONN_WS;
+			if (c->fd >= 0) (void)hw_sys_set_tcp_lowat(c->fd, 128 * 1024);
 			c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
 			c->handshake_done = 1;
 			if (c->handshake_timer) {
@@ -3657,6 +4201,12 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 	c->state = CONN_WS;
+	if (site && site->holt_filter && site->apps && c->w->sites) {
+		atomic_fetch_add(&c->w->sites->refs, 1);
+		c->wisp_sites_ref = c->w->sites;
+		c->wisp_site = site;
+	}
+	if (c->fd >= 0) (void)hw_sys_set_tcp_lowat(c->fd, 128 * 1024);
 	c->fr_end = c->wsent + hw_buf_avail(&c->wbuf); // the head is no frame: the first one starts here
 	c->is_v2 = v2;
 	// A WebSocket, as /stats counts them apart from the HTTP polls on the same port.
@@ -4440,7 +4990,9 @@ static void conn_read(hw_conn *c, unsigned events) {
 			if (errno != EAGAIN && errno != EWOULDBLOCK) {
 				HW_DEBUG("conn", "%s: recv: %s", c->peer, strerror(errno));
 				conn_close(c);
+				return;
 			}
+			if (hw_buf_avail(&c->rbuf) == 0) hw_buf_shrink(&c->rbuf, 0);
 			c->rd_backlog = 0;
 			return;
 		}
@@ -4471,11 +5023,11 @@ static void conn_read(hw_conn *c, unsigned events) {
 			c->rd_backlog = c->pkt_avg < CONN_PT_MIN; // see stream_read_budget
 			continue;
 		}
-		if (!head && (size_t)n < c->read_chunk / 4 && c->read_chunk > HW_READ_CHUNK) {
+		if (!head && (size_t)n < c->read_chunk / 4 && c->read_chunk > CONN_READ_CHUNK_INIT) {
 			c->read_chunk /= 2;
-			hw_buf_shrink(&c->rbuf, c->read_chunk); // no-op unless the buffer is empty
 		}
 		if (hw_loop_has_edge() && (events & HW_EV_RDHUP)) continue;
+		if (hw_buf_avail(&c->rbuf) == 0) hw_buf_shrink(&c->rbuf, 0);
 		c->rd_backlog = 0;
 		return; // drained
 	}
@@ -4508,7 +5060,9 @@ static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		arm_write(c, 0);
 		hs_just_done = 1;
 	}
-	if ((events & HW_EV_WRITE) || (c->tls && (events & HW_EV_READ) && hw_tls_tcp_write_want_read(c->tls))) {
+	if (((events & HW_EV_WRITE) || (c->tls && (events & HW_EV_READ) && hw_tls_tcp_write_want_read(c->tls))) &&
+	    (c->write_armed || hw_buf_avail(&c->wbuf) > 0 || hw_buf_avail(&c->pri) > 0 || c->mark_count > 0 ||
+	     (c->file_fd >= 0 && c->file_rem > 0))) {
 		conn_flush(c);
 	}
 	if (c->closing) return;
@@ -4535,7 +5089,7 @@ static void conn_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 // between, from handle_message on, is the WebSocket path's.
 
 hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
-	hw_conn *c = calloc(1, sizeof(*c));
+	hw_conn *c = conn_alloc();
 	if (!c) return NULL;
 	c->w = w;
 	c->wt = s;
@@ -4545,7 +5099,8 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	c->state = CONN_HTTP;
 	c->egress_src = conn_pick_egress_src(w->server);
 	c->stream_cap = w->server->cfg.max_streams_per_conn;
-	c->read_chunk = 16 * 1024; // starts compact for small/churn traffic; doubles on full reads in conn_read()
+	c->read_chunk =
+	    CONN_READ_CHUNK_INIT; // starts compact for small/churn traffic; doubles on full reads in conn_read()
 	hw_buf_init(&c->rbuf);
 	hw_buf_init(&c->wbuf);
 	hw_buf_init(&c->frag);

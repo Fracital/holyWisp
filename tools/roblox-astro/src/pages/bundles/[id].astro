@@ -1,0 +1,282 @@
+---
+import Shell from '../../layouts/Shell.astro';
+
+export function getStaticPaths() {
+  return [{ params: { id: '1' } }, { params: { id: '2' } }, { params: { id: '3' } }];
+}
+
+const { id } = Astro.params;
+---
+<Shell title={`Bundle #${id}`} activePath="/catalog">
+  <div id="bundle-detail-root" data-default-bundle-id={id}>
+    <div style="margin-bottom:14px">
+      <a href="/catalog" class="rbx-see-all">&larr; Back to Marketplace</a>
+    </div>
+
+    <div class="rbx-bundle-hero">
+      <div class="rbx-panel" style="padding:12px">
+        <div id="bundle-avatar-stage" class="rbx-bundle-stage"></div>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">
+          <button id="bundle-rig-r15" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">R15</button>
+          <button id="bundle-rig-r6" type="button" class="rbx-btn rbx-btn-sm">R6</button>
+          <button id="bundle-reset-cam" type="button" class="rbx-btn rbx-btn-sm">Reset View</button>
+        </div>
+      </div>
+
+      <div class="rbx-panel" style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <span class="rbx-pill" style="margin-bottom:6px;display:inline-block">Character Bundle</span>
+          <h1 id="bundle-title" class="rbx-page-title">Character Bundle #{id}</h1>
+          <div id="bundle-creator" style="font-size:13px;color:var(--rbx-text-muted);margin-top:4px">By Roblox</div>
+        </div>
+
+        <div class="rbx-stat-grid" style="margin:0">
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Price</span>
+            <span id="bundle-price" class="rbx-stat-val">Free</span>
+          </div>
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Rig Support</span>
+            <span class="rbx-stat-val">R15 &amp; R6</span>
+          </div>
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Included Parts</span>
+            <span id="bundle-parts-count" class="rbx-stat-val">7 Items</span>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button id="bundle-buy-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-lg" style="flex:1;min-width:160px;height:44px">
+            Get Bundle
+          </button>
+          <a href="/my/avatar" class="rbx-btn" style="height:44px;display:inline-flex;align-items:center">
+            Customize in Avatar Editor
+          </a>
+        </div>
+
+        <div>
+          <h2 style="margin:0 0 6px;font-size:15px">Description</h2>
+          <p id="bundle-desc" style="margin:0;color:var(--rbx-text-secondary);font-size:14px">
+            Complete articulated avatar bundle ready for R15 and classic R6 experiences.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <section class="rbx-panel" style="margin-top:20px">
+      <h2 class="rbx-section-title" style="margin-bottom:12px">Included Items</h2>
+      <div id="bundle-included-grid" class="rbx-item-grid"></div>
+    </section>
+  </div>
+
+  <style>
+    .rbx-bundle-hero {
+      display: grid;
+      grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    .rbx-bundle-stage {
+      width: 100%;
+      height: 380px;
+      border-radius: var(--rbx-radius-md);
+      overflow: hidden;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+    }
+
+    @media (max-width: 860px) {
+      .rbx-bundle-hero {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-bundle-stage {
+        height: 320px;
+      }
+    }
+  </style>
+
+  <script>
+    import { MarketApi, escapeHtml } from '../../lib/api';
+    import { mountAvatar3D } from '../../lib/avatar_3d';
+    import type { Avatar3DHandle } from '../../lib/avatar_3d';
+    import { showToast } from '../../lib/shell';
+    import { handleTransactionError, requireTransactAccount } from '../../lib/guest';
+
+    interface BundlePreset {
+      id: string;
+      title: string;
+      creator: string;
+      price: string;
+      description: string;
+      rigType: 'R6' | 'R15';
+      headColor: string;
+      torsoColor: string;
+      leftArmColor: string;
+      rightArmColor: string;
+      leftLegColor: string;
+      rightLegColor: string;
+      wearing: string[];
+      parts: string[];
+    }
+
+    const PRESETS: Record<string, BundlePreset> = {
+      '1': {
+        id: '1',
+        title: 'Korblox Knight Bundle',
+        creator: 'Roblox',
+        price: '1,700 R$',
+        description: 'Armored dark-blue knight bundle with articulated R15 limbs, royal helm, and cape.',
+        rigType: 'R15',
+        headColor: '#d5d7dd',
+        torsoColor: '#1d3557',
+        leftArmColor: '#264653',
+        rightArmColor: '#264653',
+        leftLegColor: '#1b263b',
+        rightLegColor: '#1b263b',
+        wearing: ['Knight Helmet', 'Royal Cape', 'Linked Sword'],
+        parts: ['Knight Head', 'Armored Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg', 'Royal Cape'],
+      },
+      '2': {
+        id: '2',
+        title: 'Classic Noob Retro Pack',
+        creator: 'Roblox',
+        price: 'Free',
+        description: 'The iconic 2006 bright yellow, royal blue, and lime green Robloxian bundle.',
+        rigType: 'R6',
+        headColor: '#f5cd30',
+        torsoColor: '#0d69ac',
+        leftArmColor: '#f5cd30',
+        rightArmColor: '#f5cd30',
+        leftLegColor: '#4b974b',
+        rightLegColor: '#4b974b',
+        wearing: ['Classic Crown'],
+        parts: ['Classic Head', 'Blue Torso', 'Yellow Left Arm', 'Yellow Right Arm', 'Green Left Leg', 'Green Right Leg', 'Classic Crown'],
+      },
+      '3': {
+        id: '3',
+        title: 'Cyber Valkyrie Bundle',
+        creator: 'Roblox',
+        price: '2,500 R$',
+        description: 'Futuristic neon-accented Valkyrie avatar bundle with visor and cyber wings.',
+        rigType: 'R15',
+        headColor: '#e5e7eb',
+        torsoColor: '#312e81',
+        leftArmColor: '#4338ca',
+        rightArmColor: '#4338ca',
+        leftLegColor: '#1e1b4b',
+        rightLegColor: '#1e1b4b',
+        wearing: ['Valkyrie Helm', 'Cyber Glasses', 'Neon Wings'],
+        parts: ['Cyber Head', 'Valkyrie Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg', 'Valkyrie Helm'],
+      },
+    };
+
+    const root = document.getElementById('bundle-detail-root');
+    const stageEl = document.getElementById('bundle-avatar-stage');
+    const titleEl = document.getElementById('bundle-title');
+    const creatorEl = document.getElementById('bundle-creator');
+    const priceEl = document.getElementById('bundle-price');
+    const descEl = document.getElementById('bundle-desc');
+    const partsCountEl = document.getElementById('bundle-parts-count');
+    const gridEl = document.getElementById('bundle-included-grid');
+    const r15Btn = document.getElementById('bundle-rig-r15');
+    const r6Btn = document.getElementById('bundle-rig-r6');
+    const resetBtn = document.getElementById('bundle-reset-cam');
+    const buyBtn = document.getElementById('bundle-buy-btn');
+
+    const pathMatch = /\/bundles\/([^/?#]+)/.exec(window.location.pathname);
+    const rawId = decodeURIComponent(pathMatch?.[1] || root?.dataset.defaultBundleId || '1');
+    const preset = PRESETS[rawId] || PRESETS['1']!;
+
+    let avatarHandle: Avatar3DHandle | null = null;
+    let matchedListingId: number | null = null;
+
+    if (titleEl) titleEl.textContent = preset.title;
+    if (creatorEl) creatorEl.textContent = `By ${preset.creator}`;
+    if (priceEl) priceEl.textContent = preset.price;
+    if (descEl) descEl.textContent = preset.description;
+    if (partsCountEl) partsCountEl.textContent = `${preset.parts.length} Items`;
+    document.title = `${preset.title} - Roblox`;
+
+    if (gridEl) {
+      gridEl.innerHTML = preset.parts
+        .map(
+          (part, idx) => `
+          <a href="/catalog/${idx + 1}" class="rbx-item-card">
+            <div class="rbx-game-thumb-wrap">
+              <div class="rbx-game-thumb-fallback" style="background:linear-gradient(135deg,${preset.torsoColor} 0%,${preset.headColor} 100%)">
+                ${escapeHtml(part.slice(0, 2).toUpperCase())}
+              </div>
+            </div>
+            <strong style="font-size:13px">${escapeHtml(part)}</strong>
+            <span style="font-size:12px;color:var(--rbx-text-muted)">Included in Bundle</span>
+          </a>
+        `,
+        )
+        .join('');
+    }
+
+    if (stageEl) {
+      avatarHandle = mountAvatar3D(stageEl, {
+        rigType: preset.rigType,
+        headColor: preset.headColor,
+        torsoColor: preset.torsoColor,
+        leftArmColor: preset.leftArmColor,
+        rightArmColor: preset.rightArmColor,
+        leftLegColor: preset.leftLegColor,
+        rightLegColor: preset.rightLegColor,
+        wearing: preset.wearing,
+        autoRotate: true,
+        idleAnimation: true,
+        showControls: true,
+      });
+    }
+
+    function setRig(rig: 'R6' | 'R15'): void {
+      avatarHandle?.update({ rigType: rig });
+      r15Btn?.classList.toggle('rbx-btn-primary', rig === 'R15');
+      r6Btn?.classList.toggle('rbx-btn-primary', rig === 'R6');
+    }
+
+    setRig(preset.rigType);
+    r15Btn?.addEventListener('click', () => setRig('R15'));
+    r6Btn?.addEventListener('click', () => setRig('R6'));
+    resetBtn?.addEventListener('click', () => avatarHandle?.resetCamera());
+
+    (async () => {
+      try {
+        const res = await MarketApi.listListings({ category: 'bundles', limit: 20 });
+        const found = res.listings.find((l) => String(l.listingId) === rawId) || res.listings[0];
+        if (found) {
+          matchedListingId = found.listingId;
+          if (titleEl) titleEl.textContent = found.title;
+          if (priceEl) priceEl.textContent = `${found.priceUnits.toLocaleString()} R$`;
+          if (descEl && found.description) descEl.textContent = found.description;
+        }
+      } catch {
+        // Use preset fallback
+      }
+    })();
+
+    buyBtn?.addEventListener('click', async () => {
+      if (!requireTransactAccount(`get "${preset.title}"`)) return;
+      if (matchedListingId !== null) {
+        try {
+          await MarketApi.buyListing(matchedListingId, 1);
+          showToast('Bundle purchased!', 'success');
+          return;
+        } catch (err) {
+          if (handleTransactionError(err, `get "${preset.title}"`)) return;
+          showToast(err instanceof Error ? err.message : 'Sign in to purchase', 'error');
+          return;
+        }
+      }
+      showToast(`${preset.title} equipped in Avatar Editor preview!`, 'info');
+    });
+
+    window.addEventListener('pagehide', () => {
+      avatarHandle?.dispose();
+    });
+  </script>
+</Shell>

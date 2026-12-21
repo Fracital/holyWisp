@@ -1026,6 +1026,7 @@ static void *worker_main(void *arg) {
 	char name[16];
 	snprintf(name, sizeof(name), "hw-worker-%d", w->index);
 	void *stack = hw_sys_thread_begin(name); // what top -H and a crash report call this thread
+	if (w->server->nworkers > 1) (void)hw_sys_pin_worker_cpu(w->index);
 	HW_DEBUG("worker", "worker %d running", w->index);
 	w->busy_cpu_us = hw_sys_thread_cpu_us();
 	w->busy_wall_us = hw_now_us();
@@ -1085,6 +1086,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 	w->listen_fd = index == 0 ? listen_first(s, port)
 	                          : hw_sys_listen_more(s->workers[0].listen_fd, s->cfg.host, port, s->cfg.listen_backlog);
 	if (w->listen_fd < 0) return -1;
+	hw_sys_tune_tcp_listener(w->listen_fd, s->cfg.listen_backlog);
 	if (hw_loop_add_fd(w->loop, w->listen_fd, HW_EV_READ, accept_cb, w) != 0) return -1;
 	if (s->cfg.https_port > 0 && s->edge_tls_ctx != NULL) {
 		w->tls_listen_fd = index == 0
@@ -1093,6 +1095,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 		                                            s->https_port_bound ? s->https_port_bound : s->cfg.https_port,
 		                                            s->cfg.listen_backlog);
 		if (w->tls_listen_fd < 0) return -1;
+		hw_sys_tune_tcp_listener(w->tls_listen_fd, s->cfg.listen_backlog);
 		if (hw_loop_add_fd(w->loop, w->tls_listen_fd, HW_EV_READ, tls_accept_cb, w) != 0) return -1;
 	}
 	// Half the shorter of the two timeouts, so that a timeout is never late by more than half of
@@ -2260,6 +2263,12 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			goto fail;
 		}
 	}
+	if (s->nworkers > 1) {
+		(void)hw_sys_attach_tcp_reuseport_cpu(s->workers[0].listen_fd, s->nworkers);
+		if (s->workers[0].tls_listen_fd >= 0) {
+			(void)hw_sys_attach_tcp_reuseport_cpu(s->workers[0].tls_listen_fd, s->nworkers);
+		}
+	}
 	policy_publish(s, 0); // in place: it cannot fail
 	if (s->sites_cur) {
 		for (int i = 0; i < s->nworkers; i++) {
@@ -2309,6 +2318,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 			ac.redis = s->edge_acme_redis ? s->edge_acme_redis : s->edge_redis;
 			ac.sites = s->sites_cur;
 			ac.tls_ctx = s->edge_tls_ctx;
+			for (int i = 0; i < cfg->self_ip_count && ac.expected_ip_count < HW_ACME_MAX_SELF_IPS; i++) {
+				snprintf(ac.expected_ips[ac.expected_ip_count++], sizeof(ac.expected_ips[0]), "%s", cfg->self_ips[i]);
+			}
 			if (s->wt_sni_cache) {
 				ac.on_cert_ready = acme_invalidate_wt_cb;
 				ac.on_cert_ready_ud = s->wt_sni_cache;
@@ -2741,6 +2753,8 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	out->warp_tunnels_v4 = (uint64_t)atomic_load(&s->warp_stat_n4);
 	out->warp_tunnels_v6 = (uint64_t)atomic_load(&s->warp_stat_n6);
 	out->relay_pipes = atomic_load(&s->relay_pipes);
+	out->ktls_available = hw_tls_tcp_ktls_available();
+	out->ktls_tx_active = hw_tls_tcp_ktls_tx_active();
 	vlan_stats(s, &out->vlan_rooms, &out->vlan_members, &out->vlan_streams, &out->vlan_dropped);
 	uint64_t now = hw_now_ms();
 	out->worker_count = s->nworkers;

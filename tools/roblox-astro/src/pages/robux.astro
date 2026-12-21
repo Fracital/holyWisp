@@ -1,0 +1,287 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Modal from '../components/Modal.astro';
+import OfficialAsset from '../components/OfficialAsset.astro';
+import OfficialIcon from '../components/OfficialIcon.astro';
+
+interface RobuxPack {
+  id: string;
+  amount: number;
+  bonus: number;
+  price: string;
+  badge?: string;
+}
+
+const robuxPacks: RobuxPack[] = [
+  { id: 'r-400', amount: 400, bonus: 40, price: '$4.99' },
+  { id: 'r-800', amount: 800, bonus: 80, price: '$9.99', badge: 'Popular' },
+  { id: 'r-1700', amount: 1700, bonus: 170, price: '$19.99' },
+  { id: 'r-4500', amount: 4500, bonus: 450, price: '$49.99', badge: 'Best Value' },
+  { id: 'r-10000', amount: 10000, bonus: 1000, price: '$99.99' },
+  { id: 'r-22500', amount: 22500, bonus: 2250, price: '$199.99' },
+];
+
+const premiumTiers = [
+  {
+    id: 'prem-450',
+    name: 'Premium 450',
+    monthly: 450,
+    price: '$4.99 / mo',
+    perks: ['450 Robux monthly stipend', '10% more Robux on purchases', 'Unlock item trading & resale'],
+  },
+  {
+    id: 'prem-1000',
+    name: 'Premium 1000',
+    monthly: 1000,
+    price: '$9.99 / mo',
+    featured: true,
+    perks: ['1,000 Robux monthly stipend', '10% more Robux on purchases', 'Unlock item trading & resale', 'Exclusive Marketplace discounts'],
+  },
+  {
+    id: 'prem-2200',
+    name: 'Premium 2200',
+    monthly: 2200,
+    price: '$19.99 / mo',
+    perks: ['2,200 Robux monthly stipend', '10% more Robux on purchases', 'Unlock item trading & resale', 'Priority creator payouts'],
+  },
+];
+---
+<Shell title="Buy Robux" activePath="/robux">
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title">Buy Robux</h1>
+      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
+        Robux allows you to purchase upgrades for your avatar or buy special abilities in experiences.
+      </p>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <div class="rbx-panel" style="padding:8px 14px;display:flex;align-items:center;gap:8px">
+        <span style="font-size:12px;color:var(--rbx-text-muted);font-weight:600">Current Balance</span>
+        <strong id="robux-live-balance" style="font-size:16px">— R$</strong>
+      </div>
+      <a href="/redeem" class="rbx-btn rbx-btn-sm">Redeem Gift Card</a>
+      <a href="/transactions" class="rbx-btn rbx-btn-sm">Transactions</a>
+    </div>
+  </div>
+
+  <div class="rbx-alert rbx-alert-info" style="margin-bottom:20px;font-size:13px">
+    Your Robux balance is synced across Marketplace, Avatar Editor, and Trading.
+  </div>
+
+  <section class="rbx-section">
+    <div class="rbx-section-head">
+      <h2 class="rbx-section-title">Robux Packages</h2>
+      <a href="/giftcards" class="rbx-see-all">Shop Gift Cards &rarr;</a>
+    </div>
+
+    <div class="rbx-robux-grid">
+      {robuxPacks.map((pack) => (
+        <article class="rbx-robux-card">
+          {pack.badge && <span class="rbx-robux-badge">{pack.badge}</span>}
+          <div class="rbx-robux-amount">
+            <OfficialAsset id="robux-130" width={26} height={28} alt="Robux" />
+            <span>{pack.amount.toLocaleString()}</span>
+          </div>
+          <div class="rbx-robux-bonus" style="display:flex;align-items:center;justify-content:center;gap:6px">
+            <OfficialAsset id="ten-percent-more" width={20} height={20} alt="" />
+            <span>+{pack.bonus.toLocaleString()} Bonus with Premium</span>
+          </div>
+          <div class="rbx-robux-price">{pack.price}</div>
+          <button
+            type="button"
+            class="rbx-btn rbx-btn-primary rbx-robux-select-btn"
+            data-pack-id={pack.id}
+            data-pack-amount={String(pack.amount)}
+            data-pack-price={pack.price}
+          >
+            Select Package
+          </button>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="rbx-section">
+    <div class="rbx-section-head">
+      <h2 class="rbx-section-title" style="display:flex;align-items:center;gap:8px">
+        <OfficialAsset id="premium-120" width={26} height={26} alt="Roblox Premium" />
+        <span>Subscribe to Roblox Premium</span>
+      </h2>
+    </div>
+    <div class="rbx-prem-grid">
+      {premiumTiers.map((tier) => (
+        <article class={`rbx-prem-card${tier.featured ? ' rbx-prem-card--featured' : ''}`}>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <h3 style="margin:0;font-size:18px;font-weight:700">{tier.name}</h3>
+            {tier.featured && <span class="rbx-robux-badge" style="position:static">Recommended</span>}
+          </div>
+          <div style="font-size:24px;font-weight:700;margin:10px 0 4px;display:flex;align-items:center;gap:6px">
+            <OfficialIcon name="robux-gold" size={20} />
+            <span>{tier.monthly.toLocaleString()}</span> <span style="font-size:13px;font-weight:500;color:var(--rbx-text-muted)">/ month</span>
+          </div>
+          <div style="font-size:14px;font-weight:600;color:var(--color-content-link);margin-bottom:12px">{tier.price}</div>
+          <ul class="rbx-prem-perks">
+            {tier.perks.map((perk) => (
+              <li>{perk}</li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            class="rbx-btn rbx-btn-primary rbx-robux-select-btn"
+            style="width:100%;margin-top:auto"
+            data-pack-id={tier.id}
+            data-pack-amount={`${tier.monthly} / mo`}
+            data-pack-price={tier.price}
+          >
+            Choose {tier.name}
+          </button>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <Modal id="robux-checkout-modal" title="Package Preview">
+    <div id="robux-checkout-body" style="display:flex;flex-direction:column;gap:12px;font-size:14px"></div>
+  </Modal>
+
+  <style>
+    .rbx-robux-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-robux-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 20px 18px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+      box-shadow: var(--rbx-shadow-sm);
+    }
+
+    .rbx-robux-badge {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--rbx-accent);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .rbx-robux-amount {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 26px;
+      font-weight: 700;
+    }
+
+    .rbx-robux-hex {
+      display: inline-grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border-strong);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .rbx-robux-bonus {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-system-success);
+    }
+
+    .rbx-robux-price {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 4px 0 8px;
+    }
+
+    .rbx-prem-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-prem-card {
+      display: flex;
+      flex-direction: column;
+      padding: 20px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-lg);
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-prem-card--featured {
+      border-color: var(--rbx-accent);
+      box-shadow: 0 0 0 1px var(--rbx-accent);
+    }
+
+    .rbx-prem-perks {
+      margin: 0 0 18px;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+    }
+  </style>
+
+  <script>
+    import { MarketApi, escapeHtml } from '../lib/api';
+    import { requireTransactAccount } from '../lib/guest';
+
+    const balEl = document.getElementById('robux-live-balance');
+    const modal = document.getElementById('robux-checkout-modal');
+    const modalBody = document.getElementById('robux-checkout-body');
+
+    (async () => {
+      try {
+        const res = await MarketApi.balanceMe(1);
+        if (balEl) balEl.textContent = `${res.balanceUnits.toLocaleString()} R$`;
+      } catch {
+        if (balEl) balEl.textContent = 'Sign in to view';
+      }
+    })();
+
+    document.getElementById('robux-checkout-modal-close')?.addEventListener('click', () => {
+      if (modal) modal.hidden = true;
+    });
+    modal?.addEventListener('click', (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.rbx-robux-select-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!requireTransactAccount('purchase Robux or Roblox Premium')) return;
+        const amount = btn.dataset.packAmount || '';
+        const price = btn.dataset.packPrice || '';
+        if (!modal || !modalBody) return;
+        modalBody.innerHTML = `
+          <p style="margin:0">Selected package: <strong>${escapeHtml(amount)} Robux</strong> (${escapeHtml(price)}).</p>
+          <p style="margin:0;color:var(--rbx-text-secondary)">
+            Card checkout is currently unavailable. You can redeem a Gift Card code on the
+            <a href="/redeem" style="color:var(--color-content-link);font-weight:600">Redeem</a> page or inspect your balance ledger in
+            <a href="/transactions" style="color:var(--color-content-link);font-weight:600">Transactions</a>.
+          </p>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+            <a href="/redeem" class="rbx-btn rbx-btn-primary rbx-btn-sm">Go to Redeem</a>
+            <a href="/transactions" class="rbx-btn rbx-btn-sm">View Ledger</a>
+          </div>
+        `;
+        modal.hidden = false;
+      });
+    });
+  </script>
+</Shell>

@@ -1,0 +1,408 @@
+---
+import Shell from '../layouts/Shell.astro';
+import RobloxIcon from '../components/RobloxIcon.astro';
+import OfficialWordmark from '../components/OfficialWordmark.astro';
+
+const months = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const days = Array.from({ length: 31 }, (_, i) => i + 1);
+const currentYear = new Date().getFullYear();
+const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
+---
+<Shell title="Sign Up" activePath="/signup" hideSidebar={true}>
+  <div class="rbx-auth-card rbx-signup-card">
+    <div style="display:flex;justify-content:center;margin:4px 0 10px">
+      <OfficialWordmark variant="auto" width={148} height={28} />
+    </div>
+    <h1 class="rbx-signup-heading">SIGN UP AND START HAVING FUN!</h1>
+
+    <div id="signup-error" class="rbx-alert rbx-alert-error" role="alert" aria-live="polite" hidden></div>
+    <div id="signup-guest-banner" class="rbx-alert rbx-alert-info" role="status" hidden></div>
+
+    <form id="signup-form" novalidate>
+      <div class="rbx-field">
+        <span class="rbx-label">Birthday</span>
+        <div class="rbx-signup-bday">
+          <select id="MonthDropdown" name="birthdayMonth" class="rbx-select" aria-label="Birthday Month">
+            <option value="">Month</option>
+            {months.map((m, idx) => <option value={String(idx + 1)}>{m}</option>)}
+          </select>
+          <select id="DayDropdown" name="birthdayDay" class="rbx-select" aria-label="Birthday Day">
+            <option value="">Day</option>
+            {days.map((d) => <option value={String(d)}>{String(d).padStart(2, '0')}</option>)}
+          </select>
+          <select id="YearDropdown" name="birthdayYear" class="rbx-select" aria-label="Birthday Year">
+            <option value="">Year</option>
+            {years.map((y) => <option value={String(y)}>{y}</option>)}
+          </select>
+        </div>
+        <p id="signup-bday-msg" class="rbx-field-msg" hidden></p>
+      </div>
+
+      <div class="rbx-field">
+        <label class="rbx-label" for="signup-username">Username</label>
+        <input
+          id="signup-username"
+          name="signupUsername"
+          type="text"
+          class="rbx-input"
+          placeholder="Don't use your real name"
+          minlength="3"
+          maxlength="20"
+          required
+          autocomplete="username"
+        />
+        <p id="signup-username-msg" class="rbx-field-msg" hidden></p>
+      </div>
+
+      <div class="rbx-field">
+        <label class="rbx-label" for="signup-password">Password</label>
+        <input
+          id="signup-password"
+          name="signupPassword"
+          type="password"
+          minlength="8"
+          class="rbx-input"
+          placeholder="At least 8 characters"
+          required
+          autocomplete="new-password"
+        />
+        <p id="signup-password-msg" class="rbx-field-msg" hidden></p>
+      </div>
+
+      <div class="rbx-field">
+        <span class="rbx-label">Gender (optional)</span>
+        <div class="rbx-gender-group" role="group" aria-label="Gender">
+          <button id="FemaleButton" type="button" class="rbx-gender-btn" data-gender="female" aria-pressed="false" aria-label="Female" title="Female">
+            <span class="rbx-sprite-icon rbx-sprite-female" aria-hidden="true"></span>
+          </button>
+          <button id="MaleButton" type="button" class="rbx-gender-btn" data-gender="male" aria-pressed="false" aria-label="Male" title="Male">
+            <span class="rbx-sprite-icon rbx-sprite-male" aria-hidden="true"></span>
+          </button>
+        </div>
+        <input id="su-gender" type="hidden" name="gender" value="" />
+      </div>
+
+      <p class="rbx-signup-terms">
+        By clicking Sign Up, you are agreeing to our <a href="/info/terms">Terms of Use</a> (including arbitration) and acknowledge our <a href="/info/privacy">Privacy Policy</a>. If you are under 18, you agree that your parent/guardian permits you to create this account and agrees to our <a href="/info/terms">Terms of Use</a>.
+      </p>
+
+      <button id="signup-button" type="submit" class="rbx-btn rbx-btn-primary rbx-signup-submit">Sign Up</button>
+    </form>
+
+    <p class="rbx-signup-footer">
+      Already have an account? <a href="/login">Log In</a>
+    </p>
+  </div>
+
+  <script>
+    import { apiFetch } from '../lib/api';
+    import type { AccountSession } from '../lib/api';
+    import { claimGuestAccount, fetchAccountMe } from '../lib/guest';
+
+    const form = document.getElementById('signup-form') as HTMLFormElement | null;
+    const errEl = document.getElementById('signup-error');
+    const guestBanner = document.getElementById('signup-guest-banner');
+    const monthEl = document.getElementById('MonthDropdown') as HTMLSelectElement | null;
+    const dayEl = document.getElementById('DayDropdown') as HTMLSelectElement | null;
+    const yearEl = document.getElementById('YearDropdown') as HTMLSelectElement | null;
+    const bdayMsg = document.getElementById('signup-bday-msg');
+    const userEl = document.getElementById('signup-username') as HTMLInputElement | null;
+    const userMsg = document.getElementById('signup-username-msg');
+    const passEl = document.getElementById('signup-password') as HTMLInputElement | null;
+    const passMsg = document.getElementById('signup-password-msg');
+    const submitBtn = document.getElementById('signup-button') as HTMLButtonElement | null;
+    const genderInput = document.getElementById('su-gender') as HTMLInputElement | null;
+    const genderBtns = document.querySelectorAll<HTMLButtonElement>('[data-gender]');
+
+    let activeGuest = false;
+    const WEAK_PASSWORDS = new Set([
+      'password', 'password1', '12345678', '123456789', '1234567890',
+      'qwertyui', 'roblox123', 'abcdefgh',
+    ]);
+
+    function setFieldMsg(el: HTMLElement | null, msg: string, isOk = false) {
+      if (!el) return;
+      if (!msg) {
+        el.hidden = true;
+        el.textContent = '';
+        el.classList.remove('is-error', 'is-ok');
+        return;
+      }
+      el.textContent = msg;
+      el.hidden = false;
+      el.classList.toggle('is-error', !isOk);
+      el.classList.toggle('is-ok', isOk);
+    }
+
+    function validateUsername(raw: string): string {
+      const u = raw.trim();
+      if (u.length < 3 || u.length > 20) return 'Must be 3 to 20 characters long.';
+      if (u.startsWith('_') || u.endsWith('_')) return 'Cannot start or end with _';
+      if (!/^[A-Za-z0-9_]+$/.test(u)) return 'Only contains letters, numbers, and _';
+      if ((u.match(/_/g) || []).length > 1) return 'Can have at most one _';
+      return '';
+    }
+
+    function validatePassword(pw: string, username: string): string {
+      if (pw.length < 8) return 'Must be at least 8 characters.';
+      if (username && pw.toLowerCase() === username.trim().toLowerCase()) {
+        return 'Password cannot be the same as your username.';
+      }
+      if (/^(.)\1+$/.test(pw) || WEAK_PASSWORDS.has(pw.toLowerCase())) {
+        return 'Please create a more complex password.';
+      }
+      return '';
+    }
+
+    function validateBirthday(): string {
+      const m = Number(monthEl?.value || 0);
+      const d = Number(dayEl?.value || 0);
+      const y = Number(yearEl?.value || 0);
+      if (!m || !d || !y) return 'Please select a valid birthday.';
+      const dt = new Date(y, m - 1, d);
+      if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d || dt > new Date()) {
+        return 'Please select a valid birthday.';
+      }
+      return '';
+    }
+
+    userEl?.addEventListener('input', () => {
+      const err = validateUsername(userEl.value);
+      setFieldMsg(userMsg, err || (userEl.value.trim() ? 'This username is available.' : ''), !err);
+    });
+
+    passEl?.addEventListener('input', () => {
+      const err = validatePassword(passEl.value, userEl?.value || '');
+      setFieldMsg(passMsg, err, false);
+    });
+
+    [monthEl, dayEl, yearEl].forEach((sel) => {
+      sel?.addEventListener('change', () => {
+        if (monthEl?.value && dayEl?.value && yearEl?.value) {
+          setFieldMsg(bdayMsg, validateBirthday(), false);
+        }
+      });
+    });
+
+    genderBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const selected = btn.getAttribute('aria-pressed') === 'true';
+        genderBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
+        if (!selected) {
+          btn.setAttribute('aria-pressed', 'true');
+          if (genderInput) genderInput.value = btn.dataset.gender || '';
+        } else if (genderInput) {
+          genderInput.value = '';
+        }
+      });
+    });
+
+    fetchAccountMe().then((st) => {
+      if (st.isGuest && st.guest) {
+        activeGuest = true;
+        if (guestBanner) {
+          guestBanner.textContent = `Playing as ${st.guest.username}. Sign up below to claim and keep your account!`;
+          guestBanner.hidden = false;
+        }
+      }
+    }).catch(() => {});
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (errEl) errEl.hidden = true;
+
+      const bErr = validateBirthday();
+      const uErr = validateUsername(userEl?.value || '');
+      const pErr = validatePassword(passEl?.value || '', userEl?.value || '');
+      setFieldMsg(bdayMsg, bErr, false);
+      setFieldMsg(userMsg, uErr, false);
+      setFieldMsg(passMsg, pErr, false);
+      if (bErr || uErr || pErr) {
+        if (errEl) {
+          errEl.textContent = uErr || pErr || bErr;
+          errEl.hidden = false;
+        }
+        return;
+      }
+
+      const username = (userEl?.value || '').trim();
+      const password = passEl?.value || '';
+      const rawGender = (genderInput?.value || '').trim().toLowerCase();
+      const gender: 'female' | 'male' | undefined =
+        rawGender === 'female' || rawGender === 'male' ? rawGender : undefined;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = activeGuest ? 'Claiming Account...' : 'Signing Up...';
+      }
+
+      try {
+        if (activeGuest) {
+          await claimGuestAccount({ username, password, displayName: username });
+        } else {
+          const payload: Record<string, string> = {
+            account: username,
+            displayName: username,
+            credential: password,
+          };
+          if (gender) payload.gender = gender;
+          await apiFetch<AccountSession>('/roblox/account/signup', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
+        window.location.href = '/home';
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err instanceof Error ? err.message : 'Unable to create account. Please try again.';
+          errEl.hidden = false;
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Sign Up';
+        }
+      }
+    });
+  </script>
+</Shell>
+
+<style>
+  .rbx-signup-card {
+    max-width: 440px;
+    padding: 28px 24px;
+  }
+
+  .rbx-signup-heading {
+    margin: 0 0 20px;
+    text-align: center;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+  }
+
+  .rbx-signup-bday {
+    display: grid;
+    grid-template-columns: 1.35fr 0.85fr 1fr;
+    gap: 8px;
+  }
+
+  .rbx-field-msg {
+    margin: 5px 0 0;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .rbx-field-msg.is-error {
+    color: var(--rbx-danger, #f74b52);
+  }
+
+  .rbx-field-msg.is-ok {
+    color: var(--rbx-success, #00b06f);
+  }
+
+  .rbx-gender-group {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    border: 1px solid var(--rbx-border-strong);
+    border-radius: var(--rbx-radius-md);
+    overflow: hidden;
+    background: var(--rbx-bg);
+  }
+
+  .rbx-gender-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--rbx-text-secondary);
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+  }
+
+  .rbx-gender-btn + .rbx-gender-btn {
+    border-left: 1px solid var(--rbx-border-strong);
+  }
+
+  .rbx-gender-btn:hover {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-gender-btn[aria-pressed='true'] {
+    background: rgba(51, 95, 255, 0.14);
+  }
+
+  .rbx-sprite-icon {
+    display: inline-block;
+    width: 28px;
+    height: 28px;
+    vertical-align: middle;
+    background-repeat: no-repeat;
+    background-size: 200%;
+    background-image: url('/icons/roblox/official/icon-sprite.svg');
+  }
+
+  :global([data-theme="dark"]) .rbx-sprite-icon {
+    background-image: url('/icons/roblox/official/sprite-checkbox-input-type.svg');
+  }
+
+  .rbx-sprite-male {
+    background-position: 0 -140px;
+  }
+
+  .rbx-sprite-male:hover,
+  .rbx-gender-btn:hover .rbx-sprite-male,
+  .rbx-gender-btn[aria-pressed='true'] .rbx-sprite-male {
+    background-position: -28px -140px;
+  }
+
+  .rbx-sprite-female {
+    background-position: 0 -168px;
+  }
+
+  .rbx-sprite-female:hover,
+  .rbx-gender-btn:hover .rbx-sprite-female,
+  .rbx-gender-btn[aria-pressed='true'] .rbx-sprite-female {
+    background-position: -28px -168px;
+  }
+
+  .rbx-signup-terms {
+    margin: 12px 0 16px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--rbx-text-muted);
+    text-align: center;
+  }
+
+  .rbx-signup-terms a {
+    color: var(--color-content-link, var(--rbx-accent));
+    text-decoration: underline;
+  }
+
+  .rbx-signup-submit {
+    width: 100%;
+    height: 40px;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .rbx-signup-footer {
+    margin: 18px 0 0;
+    padding-top: 14px;
+    border-top: 1px solid var(--rbx-border);
+    text-align: center;
+    font-size: 13px;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-signup-footer a {
+    color: var(--color-content-link, var(--rbx-accent));
+    font-weight: 600;
+  }
+</style>

@@ -1,0 +1,350 @@
+/* ==========================================================================
+   Roblox Web 1:1 Frontend Interaction & Motion Parity Stylesheet
+   Source of truth: docs/roblox-parity/interactions.json + src/lib/interactions/motion.ts
+   ========================================================================== */
+
+:root {
+  /* ---- Canonical Roblox Foundation Motion Tokens (live create.roblox.com / FoundationCss) ---- */
+  --time-50: 50ms;
+  --time-100: 0.1s;
+  --time-200: 0.2s;
+  --time-300: 0.3s;
+  --time-400: 0.4s;
+  --time-500: 0.5s;
+  --time-600: 0.6s;
+  --time-700: 0.7s;
+  --time-800: 0.8s;
+  --time-900: 0.9s;
+  --time-1000: 1s;
+
+  --ease-linear: cubic-bezier(0, 0, 1, 1);
+  --ease-standard-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-standard-in: cubic-bezier(0.8, 0, 0.4, 1);
+  --ease-expressive-out: cubic-bezier(0.25, 1.5, 0.5, 1);
+  --ease-expressive-in: cubic-bezier(0.25, 0, 0.5, -1);
+
+  --light-mode-common-backdrop: #0a0a0e80;
+  --dark-mode-common-backdrop: #0a0a0ebf;
+  --color-common-backdrop: var(--light-mode-common-backdrop);
+
+  /* ---- Captured Roblox Layering Scale (StyleGuide.css + FoundationCss.css) ---- */
+  --rbx-z-sidebar: 1020;
+  --rbx-z-topnav: 1030;
+  --rbx-z-modal-backdrop: 1040;
+  --rbx-z-modal: 1050;
+  --rbx-z-chat: 1050;
+  --rbx-z-popover: 1060;
+  --rbx-z-dropdown: 1060;
+  --rbx-z-tooltip: 1070;
+  --rbx-z-toast: 1100;
+
+  /* ---- Play CTA Token Parity (#335fff primary action on /games/1818) ---- */
+  --rbx-play: #335fff;
+  --rbx-play-hover: #254de0;
+
+  /* ---- Left Sidebar Width Parity (StyleGuide.css --left-nav-reserved-width) ---- */
+  --rbx-sidebar-w: 175px;
+}
+
+:root[data-theme='dark'] {
+  --color-common-backdrop: var(--dark-mode-common-backdrop);
+}
+
+/* ---- Base Typography Parity (16px Foundation body) ---- */
+html:root,
+html:root body {
+  font-size: 16px;
+}
+
+/* ---- Body Scroll Lock (Modal / Mobile Sheet) ---- */
+body.modal-open,
+body.rbx-scroll-locked {
+  overflow: hidden !important;
+}
+
+/* ---- TopNav Typography & Sticky Scroll Elevation ---- */
+.rbx-topnav {
+  transition: box-shadow var(--time-200) var(--ease-standard-out);
+}
+
+.rbx-topnav[data-scrolled='true'] {
+  box-shadow: var(--rbx-shadow-sm);
+}
+
+.rbx-topnav-link {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 20px;
+  padding: 6px 9px;
+  border-radius: 0;
+}
+
+/* ---- Footer Parity (152px guest height, 16px/400 links, no awkward wrap) ---- */
+#footer-container.rbx-footer {
+  min-height: 152px;
+  padding: 12px 0 20px;
+  margin-top: 32px;
+}
+
+#footer-container .rbx-footer-links {
+  gap: 8px 24px;
+  margin-bottom: 14px;
+}
+
+#footer-container .rbx-footer-link {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* ---- Canonical Roblox @keyframes ---- */
+@keyframes foundation-web-skeleton-shimmer {
+  0% {
+    transform: translate(-150%) skew(-15deg);
+  }
+  100% {
+    transform: translate(150%) skew(-15deg);
+  }
+}
+
+@keyframes rotation {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(359deg);
+  }
+}
+
+@keyframes slideDown {
+  0% {
+    transform: translateY(-48px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes fpFadeInDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+/* ---- Skeleton / Shimmer Loader (1.5s linear infinite translate(-150%) skew(-15deg)) ---- */
+.rbx-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--rbx-surface);
+  background-size: auto;
+  animation: none;
+}
+
+.rbx-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: foundation-web-skeleton-shimmer 1.5s linear infinite;
+  will-change: transform;
+}
+
+:root[data-theme='dark'] .rbx-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.1) 50%,
+    transparent 100%
+  );
+}
+
+/* ---- Loading Spinner (1s linear infinite 0deg -> 359deg) ---- */
+.loading-status-spinner,
+.rbx-spinner {
+  animation: rotation var(--time-1000) linear infinite;
+}
+
+.rbx-spinner {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--color-stroke-emphasis);
+  border-top-color: var(--rbx-accent);
+  border-radius: 50%;
+}
+
+/* ---- Modal & Backdrop z-index Separation (1040 / 1050) ---- */
+.rbx-modal-backdrop {
+  z-index: var(--rbx-z-modal-backdrop);
+}
+
+.rbx-modal {
+  position: relative;
+  z-index: var(--rbx-z-modal);
+}
+
+/* ---- Toast / System Feedback Banner (top .4s ease / opacity .2s ease-in-out) ---- */
+.rbx-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--time-200) ease-in-out,
+    transform var(--time-400) ease;
+  will-change: transform, opacity;
+}
+
+.rbx-toast[data-state='entering'] {
+  opacity: 0;
+  transform: translateY(-48px);
+}
+
+.rbx-toast[data-state='open'] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.rbx-toast[data-state='closing'] {
+  opacity: 0;
+  transform: translateY(-12px);
+  transition:
+    opacity var(--time-200) var(--ease-standard-in),
+    transform var(--time-200) var(--ease-standard-in);
+}
+
+.rbx-toast[data-tone='warning'] {
+  border-left-color: var(--rbx-warning);
+}
+
+.rbx-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rbx-toast-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rbx-radius-xs);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 16px;
+  line-height: 1;
+  transition:
+    color var(--time-100) var(--ease-linear),
+    background-color var(--time-100) var(--ease-linear);
+}
+
+.rbx-toast-close:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* ---- Accordion / Collapsible Filter Group (300ms ease-standard-out / 200ms ease-standard-in) ---- */
+.rbx-accordion-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: var(--rbx-radius-sm);
+  background: transparent;
+  color: var(--rbx-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: left;
+  transition: background-color var(--time-100) var(--ease-linear);
+}
+
+.rbx-accordion-trigger:hover {
+  background: var(--rbx-pill-hover);
+}
+
+.rbx-accordion-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  transition: transform var(--time-300) var(--ease-standard-out);
+}
+
+.rbx-accordion-trigger[aria-expanded='true'] .rbx-accordion-chevron {
+  transform: rotate(180deg);
+}
+
+.rbx-accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--time-200) var(--ease-standard-in),
+    opacity var(--time-200) var(--ease-standard-in);
+}
+
+.rbx-accordion-panel[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--time-300) var(--ease-standard-out),
+    opacity var(--time-200) var(--ease-linear);
+}
+
+.rbx-accordion-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ---- Empty & Error States ---- */
+.rbx-empty,
+.rbx-alert {
+  transition:
+    opacity var(--time-200) var(--ease-standard-out),
+    border-color var(--time-200) var(--ease-standard-out);
+}
+
+/* ---- Focus-Visible Parity Ring ---- */
+.rbx-btn:focus-visible,
+.rbx-topnav-link:focus-visible,
+.rbx-sidebar-link:focus-visible,
+.rbx-tab:focus-visible,
+.rbx-user-menu-item:focus-visible,
+.rbx-search-scope-item:focus-visible,
+.rbx-accordion-trigger:focus-visible,
+.rbx-icon-btn:focus-visible,
+.rbx-user-pill:focus-visible {
+  outline: 2px solid var(--rbx-accent);
+  outline-offset: 2px;
+}
+
+/* ---- Global Reduced Motion Parity ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

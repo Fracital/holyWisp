@@ -10,7 +10,7 @@ import { getClientIdentity, renderAuditTable } from "../lib/audit.mjs";
 import { renderLibsHealthTable } from "../lib/backbone_ops.mjs";
 import { parseDiagnostics } from "../lib/diagnostics.mjs";
 import { runCommand } from "../lib/exec.mjs";
-import { buildActiveSlotReloadLines, buildBlueGreenReplaceCmd, buildSiteConfigTemplate, computeBackupAge, deploySingleCall, filterStandbyEdgeUnits, parseSiteLinksFromConfigs, probeUrls, renderDivideContainersTable, renderPm2Table, renderSiteLinksTable, renderStatsDashboard, verifyDeployProfile } from "../lib/edge.mjs";
+import { applyConfigEdits, buildActiveSlotReloadLines, buildBlueGreenReplaceCmd, buildSiteConfigTemplate, collectExtBundles, computeBackupAge, configApply, configEdit, configRead, deploySingleCall, filterStandbyEdgeUnits, isSecretEnvKey, parseSiteLinksFromConfigs, probeUrls, redactEnvContent, renderDivideContainersTable, renderPm2Table, renderSiteLinksTable, renderStatsDashboard, validateEdgeRelPath, validateEnvContent, verifyDeployProfile } from "../lib/edge.mjs";
 import { FILTER_VENDOR_SLUGS, renderFilterBulkCheck, renderFilterCheck, renderFilterExtensions, renderFilterVendors } from "../lib/filter.mjs";
 import { renderGraphDashboard } from "../lib/graph.mjs";
 import { PROJECTS } from "../lib/registry.mjs";
@@ -1104,6 +1104,71 @@ test("registry configures vibeos SIGHUP reload and powermouse web/so/all deploy 
   assert.deepEqual(PROJECTS.powermouse.deploy.modes.all.steps, ["so", "web"]);
 });
 
+test("holt extensions deploy mode collects staging and live bundles and dry-runs cleanly", async () => {
+  assert.equal(PROJECTS.holt.deploy.defaultMode, "all");
+  assert.deepEqual(PROJECTS.holt.deploy.modes.all.steps, ["extensions", "so"]);
+  assert.equal(PROJECTS.holt.deploy.modes.extensions.kind, "rsync-ext-bundles");
+  assert.equal(PROJECTS.holt.deploy.modes.extensions.remoteDir, "/opt/holt/extensions");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hw-ext-bundles-"));
+  try {
+    const liveDir = path.join(tmpRoot, "extensions");
+    const stagingDir = path.join(tmpRoot, "extensions-staging");
+    fs.mkdirSync(path.join(liveDir, "smoothwall", "mini-blocklist-data", "assets"), { recursive: true });
+    fs.writeFileSync(path.join(liveDir, "smoothwall", "manifest.json"), '{"version":"3.2.8"}');
+    fs.mkdirSync(path.join(liveDir, "goguardian"), { recursive: true });
+    fs.writeFileSync(path.join(liveDir, "goguardian", "manifest.json"), '{"version":"4.0.0"}');
+    fs.mkdirSync(path.join(stagingDir, "goguardian"), { recursive: true });
+    fs.writeFileSync(path.join(stagingDir, "goguardian", "manifest.json"), '{"version":"4.1.253"}');
+    fs.mkdirSync(path.join(stagingDir, "imtlazarus", "bl"), { recursive: true });
+    fs.writeFileSync(path.join(stagingDir, "imtlazarus", "manifest.json"), '{"version":"26.13"}');
+    fs.mkdirSync(path.join(stagingDir, ".bundle-leftover"), { recursive: true });
+    fs.writeFileSync(path.join(stagingDir, ".bundle-leftover", "manifest.json"), '{"version":"0.0.1"}');
+    fs.mkdirSync(path.join(stagingDir, "no-manifest"), { recursive: true });
+
+    const collected = collectExtBundles([liveDir, stagingDir]);
+    assert.deepEqual(
+      collected.map((b) => b.name),
+      ["goguardian", "imtlazarus", "smoothwall"],
+    );
+    const gg = collected.find((b) => b.name === "goguardian");
+    assert.equal(gg.sourceDir, stagingDir);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const runtime = createRuntime();
+  const dryRes = await deploySingleCall({
+    target: "holt",
+    mode: "extensions",
+    dryRun: true,
+    jobManager: runtime.jobManager,
+  });
+  assert.equal(dryRes.ok, true);
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.sync.kind, "rsync-ext-bundles");
+  assert.equal(dryRes.sync.remoteDir, "edge:/opt/holt/extensions");
+  assert.ok(dryRes.sync.bundleCount >= 2, "should find staging and live extension bundles");
+  const names = new Set(dryRes.sync.bundles.map((b) => b.name));
+  assert.ok(names.has("imtlazarus"), "imtlazarus bundle must be included");
+  assert.ok(names.has("smoothwall"), "smoothwall bundle must be included");
+  assert.ok(!dryRes.sync.bundles.some((b) => b.name.startsWith(".")), "dot-directories must be skipped");
+
+  assert.equal(PROJECTS.holt.deploy.modes["imtlazarus-list"].kind, "rsync-file");
+  const imtDryRes = await deploySingleCall({
+    target: "holt",
+    mode: "imtlazarus-list",
+    dryRun: true,
+    jobManager: runtime.jobManager,
+  });
+  assert.equal(imtDryRes.ok, true);
+  assert.equal(imtDryRes.dryRun, true);
+  assert.equal(imtDryRes.sync.kind, "rsync-file");
+  assert.equal(imtDryRes.sync.remotePath, "edge:/opt/holt/extensions/imtlazarus/bl/categories.js");
+  assert.ok(imtDryRes.sync.bytes > 0, "imtlazarus categories.js must be non-empty");
+  assert.ok(!imtDryRes.sync.rsyncCommand.includes("--delete"), "single-file sync must not pass --delete");
+});
+
 test("executeTool supports hw_cf_status and hw_cf_pages dryRun via mock fetchImpl", async () => {
   const prevTok = process.env.CLOUDFLARE_API_TOKEN;
   process.env.CLOUDFLARE_API_TOKEN = "cf-test-token";
@@ -1139,4 +1204,160 @@ test("executeTool supports hw_cf_status and hw_cf_pages dryRun via mock fetchImp
     if (prevTok === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
     else process.env.CLOUDFLARE_API_TOKEN = prevTok;
   }
+});
+
+test(".env config support: path validation, secret redaction, line-preserving edits, dryRun, apply and rollback", async () => {
+  // 1. Path validation: accept .conf, .toml, .env; reject traversal, absolute paths, and other extensions
+  assert.equal(validateEdgeRelPath("fracital.env"), "fracital.env");
+  assert.equal(validateEdgeRelPath("edge.env"), "edge.env");
+  assert.equal(validateEdgeRelPath("fg.env"), "fg.env");
+  assert.equal(validateEdgeRelPath("kewl.env"), "kewl.env");
+  assert.equal(validateEdgeRelPath("krunknative.env"), "krunknative.env");
+  assert.equal(validateEdgeRelPath("almond-vpn.env"), "almond-vpn.env");
+  assert.equal(validateEdgeRelPath("sites-available/vibeos.conf"), "sites-available/vibeos.conf");
+  assert.equal(validateEdgeRelPath("cloudflare.toml"), "cloudflare.toml");
+
+  for (const bad of [
+    "../etc/shadow",
+    "sites-available/../../etc/passwd.env",
+    "/etc/holywisp/fracital.env",
+    "/etc/passwd",
+    "\\etc\\holywisp\\fracital.env",
+    "rbac.json",
+    "kewl-admin-mfa.key",
+    "fracital.env.bak",
+    "fracital.sh",
+    "",
+  ]) {
+    assert.throws(() => validateEdgeRelPath(bad), `expected validateEdgeRelPath to reject '${bad}'`);
+  }
+
+  // 2. Reading a .env file redacts secret values while keeping key names and non-secret values visible
+  const sampleEnv = [
+    "# Fracital edge environment",
+    "HOLT_DNSFILTER_URL=https://dns.example.invalid",
+    "HOLT_DNSFILTER_TOKEN=test-token-abc123",
+    "FRACITAL_WISP_GATE_KEY=test-gate-key-xyz",
+    "SESSION_SECRET=test-secret-999",
+    "DB_PASSWORD=test-pass-456",
+    "AUTH_JWT=test-jwt-789",
+    "LOG_LEVEL=info",
+    "",
+  ].join("\n");
+
+  const readRes = await configRead({
+    file: "fracital.env",
+    _sshRun: async (_host, cmd) => {
+      assert.match(cmd, /cat '\/etc\/holywisp\/fracital\.env'/);
+      return { ok: true, exitCode: 0, durationMs: 1, stdout: sampleEnv, stderr: "" };
+    },
+  });
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.path, "/etc/holywisp/fracital.env");
+  assert.equal(readRes.redacted, true);
+  assert.equal(readRes.redactedCount, 5);
+  assert.equal(readRes.redactionSummary, "5 secret values redacted");
+  assert.deepEqual(readRes.redactedKeys, [
+    "HOLT_DNSFILTER_TOKEN",
+    "FRACITAL_WISP_GATE_KEY",
+    "SESSION_SECRET",
+    "DB_PASSWORD",
+    "AUTH_JWT",
+  ]);
+  assert.match(readRes.content, /^HOLT_DNSFILTER_URL=https:\/\/dns\.example\.invalid$/m);
+  assert.match(readRes.content, /^HOLT_DNSFILTER_TOKEN=\[REDACTED\]$/m);
+  assert.match(readRes.content, /^FRACITAL_WISP_GATE_KEY=\[REDACTED\]$/m);
+  assert.match(readRes.content, /^SESSION_SECRET=\[REDACTED\]$/m);
+  assert.match(readRes.content, /^DB_PASSWORD=\[REDACTED\]$/m);
+  assert.match(readRes.content, /^AUTH_JWT=\[REDACTED\]$/m);
+  assert.match(readRes.content, /^LOG_LEVEL=info$/m);
+  for (const leaked of ["test-token-abc123", "test-gate-key-xyz", "test-secret-999", "test-pass-456", "test-jwt-789"]) {
+    assert.equal(readRes.content.includes(leaked), false, `secret value '${leaked}' leaked in configRead output`);
+  }
+
+  // Verify secret key detection helper directly
+  assert.equal(isSecretEnvKey("HOLT_DNSFILTER_TOKEN"), true);
+  assert.equal(isSecretEnvKey("LOG_LEVEL"), false);
+  assert.equal(redactEnvContent("FOO=bar\n").redactionSummary, "0 secret values redacted");
+
+  // 3. Editing a .env file preserves all other lines (including untouched secrets) and supports [REDACTED] targeting
+  const appliedPayloads = [];
+  const appliedScripts = [];
+  const editRes = await configEdit({
+    file: "fracital.env",
+    edits: [
+      { target: "HOLT_DNSFILTER_TOKEN=[REDACTED]", replacement: "HOLT_DNSFILTER_TOKEN=test-token-rotated-456" },
+      { target: "LOG_LEVEL=info", replacement: "LOG_LEVEL=debug" },
+    ],
+    dryRun: true,
+    _skipAudit: true,
+    _sshRun: async (_host, cmd, _timeout, extra) => {
+      if (cmd.startsWith("cat ")) {
+        return { ok: true, exitCode: 0, durationMs: 1, stdout: sampleEnv, stderr: "" };
+      }
+      appliedScripts.push(cmd);
+      appliedPayloads.push(extra?.input || "");
+      return { ok: true, exitCode: 0, durationMs: 2, stdout: "syntax is ok", stderr: "" };
+    },
+  });
+  assert.equal(editRes.ok, true);
+  assert.equal(editRes.dryRun, true);
+  assert.equal(editRes.targetPath, "/etc/holywisp/fracital.env");
+  assert.equal(appliedPayloads.length, 1);
+  const editedEnv = appliedPayloads[0];
+  assert.match(editedEnv, /^# Fracital edge environment$/m);
+  assert.match(editedEnv, /^HOLT_DNSFILTER_URL=https:\/\/dns\.example\.invalid$/m);
+  assert.match(editedEnv, /^HOLT_DNSFILTER_TOKEN=test-token-rotated-456$/m);
+  assert.match(editedEnv, /^FRACITAL_WISP_GATE_KEY=test-gate-key-xyz$/m);
+  assert.match(editedEnv, /^SESSION_SECRET=test-secret-999$/m);
+  assert.match(editedEnv, /^DB_PASSWORD=test-pass-456$/m);
+  assert.match(editedEnv, /^AUTH_JWT=test-jwt-789$/m);
+  assert.match(editedEnv, /^LOG_LEVEL=debug$/m);
+  // dryRun must load staged *.env from "$STAGE", not live /etc/holywisp
+  assert.match(appliedScripts[0], /for f in "\$STAGE"\/\*\.env;/);
+
+  // 4. applyConfigEdits does not corrupt sibling keys when one key is a prefix of another
+  const prefixEnv = "API_TOKEN=test-token-1\nAPI_TOKEN_V2=test-token-2\n";
+  const prefixEdit = applyConfigEdits(
+    prefixEnv,
+    [{ target: "API_TOKEN=[REDACTED]", replacement: "API_TOKEN=test-token-new" }],
+    { isEnv: true, filePath: "/etc/holywisp/fracital.env" },
+  );
+  assert.equal(prefixEdit.ok, true);
+  assert.equal(prefixEdit.content, "API_TOKEN=test-token-new\nAPI_TOKEN_V2=test-token-2\n");
+
+  // 5. Invalid .env syntax is rejected before touching edge
+  assert.equal(validateEnvContent("GOOD_KEY=val\n").ok, true);
+  assert.equal(validateEnvContent("BROKEN LINE WITHOUT EQUALS\n").ok, false);
+  const badApply = await configApply({
+    file: "fracital.env",
+    content: "NOT A VALID ENV LINE\n",
+    _skipAudit: true,
+    _sshRun: async () => {
+      throw new Error("should not call ssh for invalid .env content");
+    },
+  });
+  assert.equal(badApply.ok, false);
+  assert.match(badApply.error, /Invalid \.env line 1/);
+
+  // 6. configApply backup (.prev), permission preservation (0600 default), and rollback on validation failure
+  let capturedApplyScript = "";
+  const rollbackRes = await configApply({
+    file: "fracital.env",
+    content: "HOLT_DNSFILTER_TOKEN=test-token-abc123\n",
+    dryRun: false,
+    reload: true,
+    _skipAudit: true,
+    _sshRun: async (_host, cmd) => {
+      capturedApplyScript = cmd;
+      return { ok: false, exitCode: 1, durationMs: 5, stdout: "", stderr: "holywisp -t failed" };
+    },
+  });
+  assert.equal(rollbackRes.ok, false);
+  assert.equal(rollbackRes.rolledBack, true);
+  assert.equal(rollbackRes.targetPath, "/etc/holywisp/fracital.env");
+  assert.match(capturedApplyScript, /PREV="\$\{DEST\}\.prev"/);
+  assert.match(capturedApplyScript, /if \[ -f "\$DEST" \]; then cp -a "\$DEST" "\$PREV"; HAD_PREV=1; fi/);
+  assert.match(capturedApplyScript, /if \[ "\$HAD_PREV" -eq 1 \]; then mv "\$PREV" "\$DEST"; else rm -f "\$DEST"; fi/);
+  assert.match(capturedApplyScript, /chmod 0600 "\$NEW"/);
 });

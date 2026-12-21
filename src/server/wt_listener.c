@@ -69,19 +69,23 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
-#define WT_RX_SLOT       4096  // receive room per datagram; a longer one is dropped (QUIC's are 1200 to 1500)
-#define WT_RX_GRO_SLOTS  16    // receive slots with GRO, HW_SYS_GRO_SLOT each: a slot is up to 45 datagrams
-#define WT_RX_ROUNDS     8     // receive batches per readiness event, so one busy socket cannot hold the loop
-#define WT_HS_EXPIRY_MS  10000 // a handshake not complete by then is dropped
-#define WT_HS_PER_ADDR   16    // handshakes in progress per source address, validated and not counted apart
-#define WT_TOKEN_AGE_MS  30000 // how long a Retry token is good for
-#define WT_REFUSE_MS     2000  // a refused CONNECT's answer gets this long to be delivered before the close
-#define WT_CLOSE_MS      3000  // after the server's close capsule, this long for the client's answer, then QUIC goes
-#define WT_KEEPALIVE_MS  20000 // a PING after this long without sending: the edge's conntrack keeps a flow 30 s
-#define WT_STOP_FLUSH_MS 200   // at stop, how long the closes may wait for a full socket
-#define WT_STOP_GAP_MS   50    // at stop, between the session close capsules and QUIC's CONNECTION_CLOSE
-#define WT_SETTLE_RUNS   8     // settles of one session per settle_dirty; more wait for the settle timer
-#define WT_RESET_KEY_HEX (2 * HW_QUIC_KEY_LEN) // webtransport-reset-key-file: the key in hex
+#define WT_RX_SLOT            4096 // receive room per datagram; a longer one is dropped (QUIC's are 1200 to 1500)
+#define WT_RX_GRO_SLOTS       16   // receive slots with GRO, HW_SYS_GRO_SLOT each: a slot is up to 45 datagrams
+#define WT_RX_ROUNDS          16   // receive batches per readiness event, sized for 20 GbE burst drain
+#define WT_H3_ASSET_CACHE_MAX (256u * 1024u) // max file size cached in RAM by hw_asset_cache
+#define WT_H3_STATIC_READ_MAX \
+	(32u * 1024u * 1024u)         // H3 static read cap; larger cold misses fall back to HTTP/1.1 sendfile
+#define WT_SESSION_CIDS_MAX 4     // matches HW_QC_OUR_CIDS: inline CIDs per session without heap realloc
+#define WT_HS_EXPIRY_MS     10000 // a handshake not complete by then is dropped
+#define WT_HS_PER_ADDR      16    // handshakes in progress per source address, validated and not counted apart
+#define WT_TOKEN_AGE_MS     30000 // how long a Retry token is good for
+#define WT_REFUSE_MS        2000  // a refused CONNECT's answer gets this long to be delivered before the close
+#define WT_CLOSE_MS         3000  // after the server's close capsule, this long for the client's answer, then QUIC goes
+#define WT_KEEPALIVE_MS     20000 // a PING after this long without sending: the edge's conntrack keeps a flow 30 s
+#define WT_STOP_FLUSH_MS    200   // at stop, how long the closes may wait for a full socket
+#define WT_STOP_GAP_MS      50    // at stop, between the session close capsules and QUIC's CONNECTION_CLOSE
+#define WT_SETTLE_RUNS      8     // settles of one session per settle_dirty; more wait for the settle timer
+#define WT_RESET_KEY_HEX    (2 * HW_QUIC_KEY_LEN) // webtransport-reset-key-file: the key in hex
 // A session's timer is due on a grid of WT_TIMER_GRID_US, so that the sessions of a worker whose
 // pacers release within that much of each other are served in one wakeup: a worker's wakeups for
 // pacing are bounded by the grid, not by its sessions. How late a timer then fires, which QUIC's
@@ -101,10 +105,20 @@
 #define WT_WHY_LEN       1200 // why a pair did not load: both paths (512 each) and what is wrong
 #define WT_KEY_HEX       41   // hex of a CID of up to 20 bytes, NUL included
 // The UDP socket buffers unless socket-buffer-size says otherwise. A QUIC flight is many datagrams
-// at once, and with GRO one queued read is up to 64 KiB: measured on loopback, the kernel's
-// default (net.core.rmem_max 212992) dropped bursts and held one session at 230 MiB/s, 4 MiB
-// dropped nothing.
-#define WT_SOCKET_BUFFER (4 * 1024 * 1024)
+// at once, and with GRO one queued read is up to 64 KiB: sized to 8 MiB for 20 GbE line-rate bursts
+// (capped cleanly by the kernel's net.core.rmem_max / wmem_max).
+#define WT_SOCKET_BUFFER (8 * 1024 * 1024)
+
+typedef struct {
+	uint64_t key;
+	wt_session *val;
+} wt_cid64_slot;
+
+typedef struct {
+	wt_cid64_slot *slots;
+	size_t cap; // power of two or 0
+	size_t count;
+} wt_cid64_map;
 
 struct wt_session {
 	wt_worker *ww;
@@ -113,54 +127,55 @@ struct wt_session {
 	hw_conn *c; // NULL until the CONNECT is admitted, and again once the connection has gone
 	struct wt_session *prev, *next;
 	struct wt_session *dprev, *dnext; // the worker's dirty list
-	int dirty;
-	uint32_t settle_epoch; // settle_dirty's call this session was last settled in, and how often
-	uint32_t settle_runs;
-	int busy; // a call into QUIC or hw_wt is under way: callbacks only record what to do
 	hw_timer *timer;
 	uint64_t timer_at; // microseconds
 	uint64_t created_ms;
-	int established;
-	int hs_counted;   // counts toward the worker's and the address's handshakes in progress
-	int hs_validated; // ... as a validated one
-	int counted;      // counts toward the server's active sessions
-	int opened;       // conn_wt_open has run
-	int refused;      // the CONNECT was answered with an error: close once that is delivered
 	uint64_t refuse_at;
 	const char *refuse_reason; // what QUIC's close says then: "refused", or "" after the client's close
-	int quic_closing;          // hw_quic_close has been called, or the connection closed by itself
-	int close_pending;
 	// close_pending waits for what is queued (the Wisp CLOSE that explains it, above all) to be
 	// acknowledged, at most until this: Chrome drops what a stream holds unread once the capsule is
 	// in, so a capsule in the same flight as the CLOSE took the reason away from the page.
 	uint64_t capsule_at;
-	uint32_t close_code;
 	// After hw_wt_close the client answers with its FIN, and hw_wt closes QUIC then. One that never
 	// answers and keeps the connection busy (the idle timeout never comes) is closed at this time.
 	uint64_t close_by;
-	// Whether a lane has ended (hw_wt's lane_ended: the client's FIN, reset or STOP_SENDING on
-	// it): with nothing more to come on it, the session has no more use.
-	int wisp_ended;
-	int pause_want, paused;
-	int release_want;   // the handshake is done: hw_wt_release at the next settle
-	int lanes;          // the lanes this session takes (webtransport-lanes, v2 only), 0 for none
 	size_t last_queued; // hw_wt_queued at the last settle, to tell the sweep that the client reads
-	char ip[HW_IP_STR_LEN];
-	char odcid_key[WT_KEY_HEX]; // the client's first DCID, which finds this until it uses ours; "" once gone
-	uint8_t (*cids)[HW_QUIC_CID_LEN];
-	size_t ncids, cids_cap;
-	char protocol[256]; // the wt-protocol answer: the first protocol the client offered
+	uint64_t cids[WT_SESSION_CIDS_MAX];
 	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) over WebTransport QUIC DATAGRAMs.
-	int knet_raw_mode;
 	hw_knet_bridge *knet_br;
 	hw_knet_raw_session *knet_raw;
+	uint32_t settle_epoch; // settle_dirty's call this session was last settled in, and how often
+	uint32_t settle_runs;
+	uint32_t close_code;
+	int lanes; // the lanes this session takes (webtransport-lanes, v2 only), 0 for none
+	int busy;  // a call into QUIC or hw_wt is under way: callbacks only record what to do
+	uint8_t dirty;
+	uint8_t established;
+	uint8_t hs_counted;   // counts toward the worker's and the address's handshakes in progress
+	uint8_t hs_validated; // ... as a validated one
+	uint8_t counted;      // counts toward the server's active sessions
+	uint8_t opened;       // conn_wt_open has run
+	uint8_t refused;      // the CONNECT was answered with an error: close once that is delivered
+	uint8_t quic_closing; // hw_quic_close has been called, or the connection closed by itself
+	uint8_t close_pending;
+	// Whether a lane has ended (hw_wt's lane_ended: the client's FIN, reset or STOP_SENDING on
+	// it): with nothing more to come on it, the session has no more use.
+	uint8_t wisp_ended;
+	uint8_t pause_want, paused;
+	uint8_t release_want; // the handshake is done: hw_wt_release at the next settle
+	uint8_t knet_raw_mode;
+	uint8_t ncids;
+	char ip[HW_IP_STR_LEN];
+	char odcid_key[WT_KEY_HEX]; // the client's first DCID, which finds this until it uses ours; "" once gone
+	char protocol[256];         // the wt-protocol answer: the first protocol the client offered
 };
 
 struct wt_worker {
 	hw_worker *w;
 	int fd;                   // -1: this worker has no UDP socket
-	hw_smap cids;             // hex(cid) -> wt_session: the CIDs issued, and each handshake's client-chosen DCID
-	wt_session *last_session; // 1-entry 64-bit DCID cache: skips hex encoding + hw_smap_get on bursts
+	wt_cid64_map cid64;       // direct 64-bit issued DCID -> wt_session (0 hex encode, 0 strdup)
+	hw_smap cids;             // hex(odcid) -> wt_session: in-progress handshakes' client-chosen DCIDs only
+	wt_session *last_session; // 1-entry 64-bit DCID cache: skips hash lookup on single-session bursts
 	uint64_t last_cid;
 	// Source address -> handshakes in progress from it: the low 16 bits unvalidated ones, the rest
 	// validated ones.
@@ -197,6 +212,82 @@ static void cid_key(const uint8_t *cid, size_t len, char out[WT_KEY_HEX]) {
 		out[2 * i + 1] = hex[cid[i] & 15];
 	}
 	out[2 * len] = '\0';
+}
+
+static uint64_t cid64_load(const uint8_t cid[HW_QUIC_CID_LEN]) {
+	uint64_t v;
+	memcpy(&v, cid, sizeof(v));
+	return v;
+}
+
+static size_t cid64_hash(uint64_t k, size_t cap) {
+	k ^= k >> 33;
+	k *= 0xff51afd7ed558ccdULL;
+	return (size_t)(k >> 32) & (cap - 1);
+}
+
+static wt_session *cid64_get(const wt_cid64_map *m, uint64_t key) {
+	if (!m->cap) return NULL;
+	size_t mask = m->cap - 1;
+	for (size_t i = cid64_hash(key, m->cap);; i = (i + 1) & mask) {
+		wt_session *v = m->slots[i].val;
+		if (!v) return NULL;
+		if (m->slots[i].key == key) return v;
+	}
+}
+
+static int cid64_insert_raw(wt_cid64_slot *slots, size_t cap, uint64_t key, wt_session *val) {
+	size_t mask = cap - 1;
+	for (size_t i = cid64_hash(key, cap);; i = (i + 1) & mask) {
+		if (!slots[i].val) {
+			slots[i].key = key;
+			slots[i].val = val;
+			return 0;
+		}
+		if (slots[i].key == key) return 1;
+	}
+}
+
+static int cid64_put(wt_cid64_map *m, uint64_t key, wt_session *val) {
+	if ((m->count + 1) * 2 > m->cap) {
+		size_t ncap = m->cap ? m->cap * 2 : 64;
+		wt_cid64_slot *ns = calloc(ncap, sizeof(*ns));
+		if (!ns) return -1;
+		for (size_t i = 0; i < m->cap; i++) {
+			if (m->slots[i].val) cid64_insert_raw(ns, ncap, m->slots[i].key, m->slots[i].val);
+		}
+		free(m->slots);
+		m->slots = ns;
+		m->cap = ncap;
+	}
+	int r = cid64_insert_raw(m->slots, m->cap, key, val);
+	if (r == 0) m->count++;
+	return r;
+}
+
+static void cid64_remove(wt_cid64_map *m, uint64_t key, const wt_session *expect) {
+	if (!m->cap) return;
+	size_t mask = m->cap - 1;
+	size_t i = cid64_hash(key, m->cap);
+	while (m->slots[i].val && m->slots[i].key != key) i = (i + 1) & mask;
+	if (!m->slots[i].val || m->slots[i].val != expect) return;
+	m->slots[i].val = NULL;
+	m->count--;
+	for (size_t j = (i + 1) & mask; m->slots[j].val; j = (j + 1) & mask) {
+		size_t home = cid64_hash(m->slots[j].key, m->cap);
+		int movable = (j > i) ? (home <= i || home > j) : (home <= i && home > j);
+		if (movable) {
+			m->slots[i] = m->slots[j];
+			m->slots[j].val = NULL;
+			i = j;
+		}
+	}
+}
+
+static void cid64_free(wt_cid64_map *m) {
+	free(m->slots);
+	m->slots = NULL;
+	m->cap = m->count = 0;
 }
 
 // ---------------------------------------------------------------------------------- sending
@@ -379,20 +470,29 @@ static void wt_knet_raw_cleanup(wt_session *s) {
 	s->knet_raw_mode = 0;
 }
 
+typedef struct wt_game_rx_ctx {
+	wt_session *s;
+	int sent_any;
+} wt_game_rx_ctx;
+
+static int wt_knet_raw_dgram_cb(uint8_t route, const uint8_t *wire, size_t len, void *ud) {
+	wt_game_rx_ctx *ctx = ud;
+	if (route != HW_GAME_ROUTE_KNET && route != HW_GAME_ROUTE_RCC) return 0;
+	if (len > HW_QUIC_MAX_DGRAM) return 0;
+	if (hw_wt_send_datagram(ctx->s->wt, wire, len) == 0) ctx->sent_any = 1;
+	return 0;
+}
+
 static void wt_knet_raw_udp_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	(void)loop;
 	(void)fd;
 	(void)events;
 	wt_session *s = ud;
 	if (!s || !s->knet_raw || !s->wt || s->quic_closing || s->refused) return;
-	uint8_t pkt[65536];
-	int sent_any = 0;
-	for (int i = 0; i < 64; i++) {
-		ssize_t n = hw_knet_raw_recv_server_datagram(s->knet_raw, pkt, sizeof(pkt));
-		if (n <= 0) break;
-		if (hw_wt_send_datagram(s->wt, pkt, (size_t)n) == 0) sent_any = 1;
-	}
-	if (sent_any) session_touch(s);
+	wt_game_rx_ctx ctx = {.s = s, .sent_any = 0};
+	// Batched recvmmsg() drain (and UDP_GRO segment splitting when enabled) for unified knet/rcc routes.
+	(void)hw_knet_raw_drain_server(s->knet_raw, wt_knet_raw_dgram_cb, &ctx, 64);
+	if (ctx.sent_any) wt_conn_flush(s);
 }
 
 static void session_free(wt_session *s) {
@@ -428,12 +528,7 @@ static void session_free(wt_session *s) {
 	}
 	session_hs_done(s);
 	if (ww->last_session == s) ww->last_session = NULL;
-	for (size_t i = 0; i < s->ncids; i++) {
-		char key[WT_KEY_HEX];
-		cid_key(s->cids[i], HW_QUIC_CID_LEN, key);
-		if (hw_smap_get(&ww->cids, key) == s) hw_smap_remove(&ww->cids, key);
-	}
-	free(s->cids);
+	for (size_t i = 0; i < s->ncids; i++) cid64_remove(&ww->cid64, s->cids[i], s);
 	wt_knet_raw_cleanup(s);
 	if (s->c) {
 		hw_conn *c = s->c;
@@ -602,29 +697,23 @@ static void q_datagram(void *ud, const uint8_t *data, size_t len) {
 static void q_cid(void *ud, const uint8_t cid[HW_QUIC_CID_LEN], int retire) {
 	wt_session *s = ud;
 	wt_worker *ww = s->ww;
-	char key[WT_KEY_HEX];
-	cid_key(cid, HW_QUIC_CID_LEN, key);
+	uint64_t k = cid64_load(cid);
 	if (retire) {
-		if (hw_smap_get(&ww->cids, key) == s) hw_smap_remove(&ww->cids, key);
+		if (ww->last_session == s && ww->last_cid == k) ww->last_session = NULL;
+		cid64_remove(&ww->cid64, k, s);
 		for (size_t i = 0; i < s->ncids; i++) {
-			if (memcmp(s->cids[i], cid, HW_QUIC_CID_LEN) == 0) {
-				memcpy(s->cids[i], s->cids[--s->ncids], HW_QUIC_CID_LEN);
+			if (s->cids[i] == k) {
+				s->cids[i] = s->cids[--s->ncids];
 				break;
 			}
 		}
 		return;
 	}
-	if (s->ncids == s->cids_cap) {
-		size_t cap = s->cids_cap ? s->cids_cap * 2 : 4;
-		uint8_t (*p)[HW_QUIC_CID_LEN] = realloc(s->cids, cap * sizeof(*p));
-		if (!p) return; // not findable by this one: its datagrams get a stateless reset
-		s->cids = p;
-		s->cids_cap = cap;
-	}
+	if (s->ncids >= WT_SESSION_CIDS_MAX) return;
 	// A CID is 7 random bytes behind the worker's index: one that is already taken is a coincidence
 	// the connection survives without (it has others), never a reason to take it over.
-	if (hw_smap_put(&ww->cids, key, s) != 0) return;
-	memcpy(s->cids[s->ncids++], cid, HW_QUIC_CID_LEN);
+	if (cid64_put(&ww->cid64, k, s) != 0) return;
+	s->cids[s->ncids++] = k;
 }
 
 static void q_closed(void *ud, uint64_t error, int app, const char *reason) {
@@ -914,8 +1003,43 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 				snprintf(extra_vals[i], sizeof(extra_vals[0]), "%s", v);
 				H3_PUSH(extra_names[i], extra_vals[i]);
 			}
-			hw_wt_h3_respond(s->wt, stream_id, aresp.status, hnames, hvals, nh, is_head ? NULL : aresp.body,
-			                 is_head ? 0 : aresp.body_len);
+			// A file-backed response (roblox_portal, roblox_web, roblox_krunk serve their
+			// static assets through resp->file_fd) has no in-memory body: the body lives in
+			// the open file. Sending aresp.body here shipped a 200 with an empty body over
+			// HTTP/3, which is what blanked every page in Chrome (Chrome negotiates h3 via
+			// Alt-Svc). Read the file so the DATA frame carries the real bytes.
+			const uint8_t *h3_body = aresp.body;
+			size_t h3_body_len = aresp.body_len;
+			uint8_t *h3_file_buf = NULL;
+			if (!is_head && aresp.file_fd >= 0 && aresp.file_size > 0) {
+				if (aresp.file_size > WT_H3_STATIC_READ_MAX) {
+					// Fall back to HTTP/1.1 zero-copy sendfile for very large files so the
+					// QUIC worker never stalls on a huge synchronous read or heap alloc.
+					hw_app_http_resp_free(&aresp);
+					return 0;
+				}
+				size_t flen = (size_t)aresp.file_size;
+				h3_file_buf = malloc(flen);
+				if (!h3_file_buf) {
+					hw_app_http_resp_free(&aresp);
+					hw_wt_h3_respond(s->wt, stream_id, 503, NULL, NULL, 0, (const uint8_t *)"service unavailable\n",
+					                 20);
+					session_touch(s);
+					return 1;
+				}
+				size_t got = 0;
+				while (got < flen) {
+					ssize_t nr = read(aresp.file_fd, h3_file_buf + got, flen - got);
+					if (nr < 0 && errno == EINTR) continue;
+					if (nr <= 0) break;
+					got += (size_t)nr;
+				}
+				h3_body = h3_file_buf;
+				h3_body_len = got;
+			}
+			hw_wt_h3_respond(s->wt, stream_id, aresp.status, hnames, hvals, nh, is_head ? NULL : h3_body,
+			                 is_head ? 0 : h3_body_len);
+			free(h3_file_buf);
 			hw_app_http_resp_free(&aresp);
 			session_touch(s);
 			return 1;
@@ -1083,14 +1207,21 @@ serve_h3_static:
 	}
 
 	uint8_t *body = NULL;
+	int body_heap = 0;
 	size_t blen = 0;
 	if (!is_head && len > 0) {
-		if (len > 16u * 1024 * 1024) {
+		if (len > WT_H3_STATIC_READ_MAX) {
 			close(target.fd);
-			// Fall back to HTTP/1.1 sendfile for bodies >16 MiB rather than sending a truncated body.
+			// Fall back to HTTP/1.1 zero-copy sendfile for very large cold misses (>32 MiB) so
+			// the QUIC worker thread never stalls on huge synchronous file reads or heap allocs.
 			return 0;
 		}
-		body = malloc((size_t)len);
+		if (len <= HW_WT_SCRATCH_LEN && s->ww->pkt) {
+			body = s->ww->pkt;
+		} else {
+			body = malloc((size_t)len);
+			body_heap = 1;
+		}
 		if (!body) {
 			close(target.fd);
 			hw_wt_h3_respond(s->wt, stream_id, 503, NULL, NULL, 0, (const uint8_t *)"service unavailable\n", 20);
@@ -1108,7 +1239,7 @@ serve_h3_static:
 		blen = got;
 		snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)blen);
 		if (ac && cache_key_len > 0 && target.status == 200 && off == 0 && blen == target.size &&
-		    target.size <= (256u * 1024u)) {
+		    target.size <= WT_H3_ASSET_CACHE_MAX) {
 			(void)hw_asset_cache_put(ac, cache_key, body, blen, target.etag, target.content_type,
 			                         target.content_encoding ? target.content_encoding : "",
 			                         target.cache_control ? target.cache_control : "public, max-age=0", target.mtime,
@@ -1122,7 +1253,7 @@ serve_h3_static:
 	}
 	close(target.fd);
 	hw_wt_h3_respond(s->wt, stream_id, status, hnames, hvals, nh, body, blen);
-	free(body);
+	if (body_heap) free(body);
 	HW_WSTAT_ADD(w->st.http_replies, 1);
 	session_touch(s);
 	return 1;
@@ -1446,9 +1577,9 @@ static void session_quic_config(const wt_worker *ww, hw_quic_config *qc) {
 	qc->reset_key = srv->wt_reset_key;
 }
 
-static void session_input(wt_session *s, hw_sys_dgram *d) {
+static void session_input(wt_session *s, hw_sys_dgram *d, uint64_t now_us) {
 	s->busy++;
-	hw_quic_input_us(s->q, d->buf, d->len, (struct sockaddr *)&d->addr, d->addr_len, hw_now_us());
+	hw_quic_input_us(s->q, d->buf, d->len, (struct sockaddr *)&d->addr, d->addr_len, now_us);
 	s->busy--;
 	session_touch(s);
 }
@@ -1552,7 +1683,7 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	// Retransmissions of this Initial still carry the client's own DCID.
 	cid_key(h->dcid, h->dcid_len, s->odcid_key);
 	if (hw_smap_put(&ww->cids, s->odcid_key, s) != 0) s->odcid_key[0] = '\0';
-	session_input(s, d);
+	session_input(s, d, now * 1000);
 	// Nothing is kept for an Initial that does not decrypt: the bytes were anybody's.
 	hw_quic_stats st;
 	hw_quic_get_stats(s->q, &st);
@@ -1562,7 +1693,7 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	}
 }
 
-static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
+static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now_us) {
 	hw_server *srv = ww->w->server;
 	hw_quic_header h;
 	if (hw_quic_parse_header(d->buf, d->len, &h) != 0) {
@@ -1570,24 +1701,28 @@ static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now) {
 		return;
 	}
 	wt_session *s = NULL;
-	if (h.dcid_len == HW_QUIC_CID_LEN && ww->last_session) {
-		uint64_t cid64;
-		memcpy(&cid64, h.dcid, 8);
-		if (cid64 == ww->last_cid) s = ww->last_session;
+	if (h.dcid_len == HW_QUIC_CID_LEN) {
+		uint64_t k = cid64_load(h.dcid);
+		if (ww->last_session && k == ww->last_cid) {
+			s = ww->last_session;
+		} else {
+			s = cid64_get(&ww->cid64, k);
+			if (s) {
+				ww->last_cid = k;
+				ww->last_session = s;
+			}
+		}
 	}
-	if (!s) {
+	if (!s && ww->handshakes > 0) {
 		char key[WT_KEY_HEX];
 		cid_key(h.dcid, h.dcid_len, key);
 		s = hw_smap_get(&ww->cids, key);
-		if (s && h.dcid_len == HW_QUIC_CID_LEN) {
-			memcpy(&ww->last_cid, h.dcid, 8);
-			ww->last_session = s;
-		}
 	}
 	if (s) {
-		session_input(s, d);
+		session_input(s, d, now_us);
 		return;
 	}
+	uint64_t now = now_us / 1000;
 	const struct sockaddr *from = (const struct sockaddr *)&d->addr;
 	if (!h.long_header) {
 		// A connection this worker does not have: gone, or another worker's after the group
@@ -1645,7 +1780,7 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 				HW_DEBUG("wt", "worker %d: receive: %s", ww->w->index, strerror(errno));
 				continue;
 			}
-			uint64_t now = hw_now_ms();
+			uint64_t now_us = hw_now_us();
 			for (int i = 0; i < n; i++) {
 				// A coalesced read is datagrams of one sender back to back, each taken on its own.
 				hw_sys_dgram *d = &ww->rxd[i];
@@ -1654,7 +1789,7 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 				for (size_t off = 0; off < total; off += seg) {
 					d->buf = base + off;
 					d->len = HW_MIN(seg, total - off);
-					datagram_in(ww, d, now);
+					datagram_in(ww, d, now_us);
 				}
 			}
 			settle_dirty(ww);
@@ -2866,6 +3001,7 @@ void wt_worker_free(hw_worker *w) {
 		close(ww->fd);
 		ww->fd = -1;
 	}
+	cid64_free(&ww->cid64);
 	hw_smap_free(&ww->cids);
 	hw_smap_free(&ww->hs_addr);
 	free(ww->rx);

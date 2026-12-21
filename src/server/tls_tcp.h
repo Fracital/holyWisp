@@ -95,6 +95,25 @@ ssize_t hw_tls_tcp_read(hw_tls_tcp_conn *c, void *buf, size_t len);
 //  -1  error (errno == EAGAIN when more I/O is needed; check hw_tls_tcp_want_write()).
 ssize_t hw_tls_tcp_write(hw_tls_tcp_conn *c, const void *buf, size_t len);
 
+// Runtime probe for kernel TLS (kTLS) TX offload availability (SOL_TCP / TCP_ULP "tls"
+// plus OpenSSL kTLS support). Cached after the first call; returns 1 when available, 0 otherwise.
+int hw_tls_tcp_ktls_available(void);
+
+// Number of currently open server TLS connections with kernel TLS TX offload active.
+uint64_t hw_tls_tcp_ktls_tx_active(void);
+
+// Returns 1 if kernel TLS (kTLS) TX offload is active on this connection, else 0.
+int hw_tls_tcp_ktls_send(const hw_tls_tcp_conn *tc);
+
+// Non-blocking zero-copy file send over kTLS via SSL_sendfile().
+// Advances *off only by the bytes actually transferred (>0).
+// Returns:
+//  >0  bytes sent
+//   0  EOF on file_fd
+//  -1  error (errno == EAGAIN when more I/O is needed; errno == EOPNOTSUPP when kTLS TX is
+//      unavailable so the caller can fall back to pread + hw_tls_tcp_write()).
+ssize_t hw_tls_tcp_sendfile(hw_tls_tcp_conn *tc, int file_fd, off_t *off, size_t len);
+
 // Returns 1 if the last TLS operation returned SSL_ERROR_WANT_WRITE, else 0.
 int hw_tls_tcp_want_write(const hw_tls_tcp_conn *c);
 

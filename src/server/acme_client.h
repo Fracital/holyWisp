@@ -28,8 +28,10 @@
 #define HW_ACME_DEFAULT_POLL_TIMEOUT_MS  60000U
 #define HW_ACME_DEFAULT_HTTP_TIMEOUT_MS  10000U
 #define HW_ACME_DEFAULT_RENEW_INTERVAL_S 3600U
-#define HW_ACME_DEFAULT_BACKOFF_MIN_MS   60000U
-#define HW_ACME_DEFAULT_BACKOFF_MAX_MS   3600000U
+#define HW_ACME_DEFAULT_BACKOFF_MIN_MS     60000U
+#define HW_ACME_DEFAULT_BACKOFF_MAX_MS     86400000U
+#define HW_ACME_DEFAULT_DNS_BACKOFF_MIN_MS 3600000U
+#define HW_ACME_MAX_SELF_IPS               8
 
 typedef void (*hw_acme_invalidate_cb)(void *ud, const char *domain);
 
@@ -54,7 +56,10 @@ typedef struct hw_acme_config {
 	uint32_t poll_timeout_ms;        // max wait for challenge/order (default 60000ms)
 	uint32_t http_timeout_ms;        // HTTP request timeout (default 10000ms)
 	uint32_t backoff_min_ms;         // per-domain failure backoff base (default 60000ms)
-	uint32_t backoff_max_ms;         // per-domain failure backoff cap (default 3600000ms)
+	uint32_t backoff_max_ms;         // per-domain failure backoff cap (default 86400000ms / 24h)
+	uint32_t dns_backoff_min_ms;     // DNS preflight mismatch backoff base (default 3600000ms / 1h)
+	char expected_ips[HW_ACME_MAX_SELF_IPS][64]; // optional edge public IPs (from `self-ip`)
+	int expected_ip_count;
 } hw_acme_config;
 
 typedef struct hw_acme_client hw_acme_client;
@@ -99,5 +104,9 @@ int hw_acme_client_check_renewals(hw_acme_client *c);
 // Lookup an active in-memory HTTP-01 challenge key authorization by token.
 // Returns 1 if found, 0 if not found, -1 on invalid arguments.
 int hw_acme_client_challenge_get(hw_acme_client *c, const char *token, char *out, size_t out_cap);
+
+// Check whether `domain` resolves to a public IP (and matches `expected_ips` when configured).
+// Returns 1 if DNS matches, 0 if NXDOMAIN/NODATA/mismatch, -1 on transient resolver error.
+int hw_acme_dns_preflight(hw_acme_client *c, const char *domain);
 
 #endif

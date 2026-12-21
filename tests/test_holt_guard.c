@@ -1,10 +1,19 @@
+#include "holywisp/app.h"
+#include "holywisp/server.h"
 #include "server/holt_guard.h"
+#include "server/internal.h"
 #include "server/nginx_conf.h"
 #include "test.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static void test_ua_family(void) {
 	char out[32];
@@ -180,6 +189,12 @@ static void test_classifiers_and_html(void) {
 	CHECK(strstr(html, "Study Reference Notes") != NULL, "cover html title");
 	CHECK(hw_holt_render_gate_html("/_holt/api/t", html, sizeof(html)) > 0, "gate html rendered");
 	CHECK(strstr(html, "/_holt/api/t/rt.js") != NULL, "gate html script");
+	char blocked[1536];
+	CHECK(hw_holt_render_blocked_html("bad.example", "Cloudflare Families: Adult <test>", blocked, sizeof(blocked)) > 0,
+	      "blocked html rendered");
+	CHECK(strstr(blocked, "Access Blocked") != NULL, "blocked html title");
+	CHECK(strstr(blocked, "bad.example") != NULL, "blocked html host");
+	CHECK(strstr(blocked, "&lt;test&gt;") != NULL, "blocked html escapes html");
 }
 
 static void test_nginx_conf_directives(void) {
@@ -190,6 +205,8 @@ static void test_nginx_conf_directives(void) {
 	                   "    holt_guard_secret s3cr3t;\n"
 	                   "    holt_wisp_ticket on;\n"
 	                   "    holt_wisp_check_ip off;\n"
+	                   "    holt_filter on;\n"
+	                   "    holt_filter_vendor goguardian;\n"
 	                   "}\n";
 	char err[256] = {0};
 	hw_nginx_config *nc = hw_nginx_config_parse_str(conf, "test.conf", NULL, err, sizeof(err));
@@ -201,7 +218,161 @@ static void test_nginx_conf_directives(void) {
 	CHECK_STR(s->holt_guard_secret, "s3cr3t");
 	CHECK_EQ(s->holt_wisp_ticket, 1);
 	CHECK_EQ(s->holt_wisp_check_ip, 0);
+	CHECK_EQ(s->holt_filter, 1);
+	CHECK_STR(s->holt_filter_vendor, "goguardian");
 	hw_nginx_config_free(nc);
+}
+
+static void *stub_filter_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
+	(void)host;
+	(void)err;
+	(void)err_cap;
+	static int sentinel = 1;
+	return &sentinel;
+}
+
+static int stub_filter_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	(void)state;
+	if (strcmp(req->path, "/_holt/api/filter/check") == 0) {
+		hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"route\":\"filter-check\"}");
+		return 1;
+	}
+	return 0;
+}
+
+static int stub_filter_check(void *state, const char *url, const char *vendor_slug, char *category_out,
+                             size_t category_cap) {
+	(void)state;
+	(void)vendor_slug;
+	if (strcmp(url, "blocked.example") == 0) {
+		snprintf(category_out, category_cap, "Cloudflare Families: DNS sinkhole (0.0.0.0)");
+		return 1;
+	}
+	if (strcmp(url, "error.example") == 0) {
+		return -1; // Simulate filter engine error -> must fail open
+	}
+	return 0; // Benign host
+}
+
+static const hw_app_module STUB_FILTER_MOD = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "holt",
+    .default_mounts = {"/_holt/"},
+    .default_mount_count = 1,
+    .init = stub_filter_init,
+    .on_http = stub_filter_on_http,
+};
+
+static void *run_srv_thread(void *ud) {
+	hw_server_run((hw_server *)ud);
+	return NULL;
+}
+
+static int http_raw_exchange(uint16_t port, const char *host, const char *path, char *out, size_t out_cap) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(port);
+	inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		return -1;
+	}
+	char req[512];
+	int n = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+	if (send(fd, req, (size_t)n, 0) != n) {
+		close(fd);
+		return -1;
+	}
+	size_t total = 0;
+	while (total + 1 < out_cap) {
+		ssize_t r = recv(fd, out + total, out_cap - 1 - total, 0);
+		if (r <= 0) break;
+		total += (size_t)r;
+	}
+	out[total] = '\0';
+	close(fd);
+	return (int)total;
+}
+
+static void test_server_side_holt_filter_enforcement(void) {
+	char tmpdir[] = "/tmp/hw-holt-filter-XXXXXX";
+	CHECK(mkdtemp(tmpdir) != NULL, "mkdtemp");
+	char index_path[512];
+	snprintf(index_path, sizeof(index_path), "%s/index.html", tmpdir);
+	FILE *fp = fopen(index_path, "wb");
+	CHECK(fp != NULL, "create index.html");
+	fputs("<!doctype html><html><body>BENIGN_SITE_OK</body></html>", fp);
+	fclose(fp);
+
+	char conf[1024];
+	snprintf(conf, sizeof(conf),
+	         "server {\n"
+	         "    server_name blocked.example benign.example error.example;\n"
+	         "    root %s;\n"
+	         "    holt_filter on;\n"
+	         "    holt_filter_vendor cloudflare;\n"
+	         "}\n",
+	         tmpdir);
+	char err[256] = {0};
+	hw_nginx_config *nc = hw_nginx_config_parse_str(conf, "filter.conf", NULL, err, sizeof(err));
+	CHECK(nc != NULL, "parse filter conf: %s", err);
+	hw_site *site = &nc->sites->sites[0];
+	site->apps = hw_app_registry_new();
+	CHECK(site->apps != NULL, "alloc apps");
+	CHECK_EQ(hw_app_registry_register(site->apps, &STUB_FILTER_MOD, NULL, err, sizeof(err)), 0);
+	CHECK_EQ(hw_app_registry_set_filter_check(site->apps, "holt", stub_filter_check), 0);
+
+	hw_server_config scfg;
+	hw_server_config_defaults(&scfg);
+	snprintf(scfg.host, sizeof(scfg.host), "127.0.0.1");
+	scfg.port = 0;
+	scfg.workers = 1;
+	hw_server *srv = hw_server_new(&scfg);
+	CHECK(srv != NULL, "hw_server_new");
+	atomic_fetch_add(&nc->sites->refs, 1);
+	srv->sites_cur = nc->sites;
+	atomic_fetch_add(&nc->sites->refs, 1);
+	srv->workers[0].sites = nc->sites;
+
+	pthread_t th;
+	CHECK_EQ(pthread_create(&th, NULL, run_srv_thread, srv), 0);
+	usleep(50 * 1000);
+	uint16_t port = hw_server_port(srv);
+	CHECK(port > 0, "server bound port");
+
+	char resp[4096];
+	// 1. Blocked host -> 403 HTML interstitial, never serves index.html
+	CHECK(http_raw_exchange(port, "blocked.example", "/", resp, sizeof(resp)) > 0, "blocked req");
+	CHECK(strstr(resp, "HTTP/1.1 403 Forbidden") != NULL, "blocked status 403: %s", resp);
+	CHECK(strstr(resp, "text/html") != NULL, "blocked content-type html");
+	CHECK(strstr(resp, "X-Holt-Filter: blocked") != NULL, "blocked header");
+	CHECK(strstr(resp, "Access Blocked") != NULL, "blocked interstitial body");
+	CHECK(strstr(resp, "BENIGN_SITE_OK") == NULL, "blocked must not serve site body");
+
+	// 2. Benign host -> 200 OK with normal site HTML
+	CHECK(http_raw_exchange(port, "benign.example", "/", resp, sizeof(resp)) > 0, "benign req");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "benign status 200: %s", resp);
+	CHECK(strstr(resp, "BENIGN_SITE_OK") != NULL, "benign body served");
+
+	// 3. Filter error (-1) -> fails open and serves 200 OK
+	CHECK(http_raw_exchange(port, "error.example", "/", resp, sizeof(resp)) > 0, "error req");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "error fails open 200: %s", resp);
+	CHECK(strstr(resp, "BENIGN_SITE_OK") != NULL, "error fails open body");
+
+	// 4. Existing /_holt/api/filter/* route stays reachable even on a blocked host
+	CHECK(http_raw_exchange(port, "blocked.example", "/_holt/api/filter/check", resp, sizeof(resp)) > 0, "api req");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "filter api status 200: %s", resp);
+	CHECK(strstr(resp, "\"route\":\"filter-check\"") != NULL, "filter api body intact");
+
+	hw_server_stop(srv);
+	pthread_join(th, NULL);
+	hw_server_free(srv);
+	hw_nginx_config_free(nc);
+	unlink(index_path);
+	rmdir(tmpdir);
 }
 
 int main(void) {
@@ -210,5 +381,6 @@ int main(void) {
 	RUN(test_wisp_ticket);
 	RUN(test_classifiers_and_html);
 	RUN(test_nginx_conf_directives);
+	RUN(test_server_side_holt_filter_enforcement);
 	return 0;
 }

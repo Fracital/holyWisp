@@ -16,6 +16,7 @@
 
 int hw_vault_invite_cli(int argc, char **argv);
 int hw_hnpm_dispatch(int argc, char **argv);
+int hw_edge_cli_dispatch(int argc, char **argv);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
 
 #include <errno.h>
@@ -25,6 +26,7 @@ void hw_hnpm_maybe_auto_update(const char *subcmd);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -216,6 +218,9 @@ static int handle_subcommand(int argc, char **argv) {
 		// Intercepted BEFORE cli_cmds[] so none of these ever shell out to cli.mjs.
 		int hnpm_rc = hw_hnpm_dispatch(argc, argv);
 		if (hnpm_rc >= 0) return hnpm_rc;
+		// Native zero-Node.js edge operator CLI (list, stats, version, completion, whoami, urls, links).
+		int edge_cli_rc = hw_edge_cli_dispatch(argc, argv);
+		if (edge_cli_rc >= 0) return edge_cli_rc;
 		if (strcmp(argv[1], "edge-update") == 0 || strcmp(argv[1], "edge-audit") == 0 ||
 		    strcmp(argv[1], "audit") == 0) {
 			return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
@@ -473,6 +478,78 @@ static void remove_ready_file_if_mine(const char *path) {
 	if (pid == (long)getpid()) unlink(path);
 }
 
+// Bounded watchdog for config-check (-t) and startup so a hung plugin or extension cannot stall
+// deploys or leave listeners offline indefinitely. Uses only C11 + pthreads (portable across OSes).
+typedef struct startup_watchdog {
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	pthread_t thr;
+	int active;
+	int done;
+	int timeout_s;
+	const char *phase;
+} startup_watchdog;
+
+static int parse_timeout_env(const char *name, int def_s) {
+	const char *v = getenv(name);
+	if (!v || !v[0]) return def_s;
+	char *end = NULL;
+	long n = strtol(v, &end, 10);
+	if (end == v || n < 0) return def_s;
+	if (n > 600) n = 600;
+	return (int)n;
+}
+
+static void *startup_watchdog_fn(void *arg) {
+	startup_watchdog *wd = (startup_watchdog *)arg;
+	struct timespec ts;
+	if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return NULL;
+	ts.tv_sec += wd->timeout_s;
+	pthread_mutex_lock(&wd->mu);
+	while (!wd->done) {
+		int rc = pthread_cond_timedwait(&wd->cv, &wd->mu, &ts);
+		if (rc == ETIMEDOUT) break;
+	}
+	int timed_out = !wd->done;
+	pthread_mutex_unlock(&wd->mu);
+	if (timed_out) {
+		fprintf(stderr, "holywisp: %s timed out after %ds (hung plugin or extension?)\n", wd->phase, wd->timeout_s);
+		fflush(stderr);
+		_exit(70);
+	}
+	return NULL;
+}
+
+static void startup_watchdog_start(startup_watchdog *wd, int timeout_s, const char *phase) {
+	memset(wd, 0, sizeof(*wd));
+	if (timeout_s <= 0) return;
+	wd->timeout_s = timeout_s;
+	wd->phase = phase;
+	if (pthread_mutex_init(&wd->mu, NULL) != 0) return;
+	if (pthread_cond_init(&wd->cv, NULL) != 0) {
+		pthread_mutex_destroy(&wd->mu);
+		return;
+	}
+	if (pthread_create(&wd->thr, NULL, startup_watchdog_fn, wd) == 0) {
+		wd->active = 1;
+	} else {
+		pthread_cond_destroy(&wd->cv);
+		pthread_mutex_destroy(&wd->mu);
+	}
+}
+
+static void startup_watchdog_stop(startup_watchdog *wd) {
+	if (!wd->active) return;
+	pthread_mutex_lock(&wd->mu);
+	wd->done = 1;
+	pthread_cond_signal(&wd->cv);
+	pthread_mutex_unlock(&wd->mu);
+	pthread_join(wd->thr, NULL);
+	pthread_cond_destroy(&wd->cv);
+	pthread_mutex_destroy(&wd->mu);
+	wd->active = 0;
+}
+
 int main(int argc, char **argv) {
 	int sub = handle_subcommand(argc, argv);
 	if (sub >= 0) return sub;
@@ -508,7 +585,11 @@ int main(int argc, char **argv) {
 	if (check) {
 		// Whether the server would start with this, decided as hw_server_new decides it, with
 		// nothing bound: a pre-deploy gate that runs beside the server it is about to replace.
-		if (hw_server_config_check(&cfg, err, sizeof(err)) != 0) {
+		startup_watchdog check_wd;
+		startup_watchdog_start(&check_wd, parse_timeout_env("HOLYWISP_CHECK_TIMEOUT_S", 20), "config-check");
+		int chk = hw_server_config_check(&cfg, err, sizeof(err));
+		startup_watchdog_stop(&check_wd);
+		if (chk != 0) {
 			fprintf(stderr, "holywisp: configuration refused: %s\n", err);
 			return 1;
 		}
@@ -533,7 +614,11 @@ int main(int argc, char **argv) {
 		HW_WARN("server", "cannot take SIGHUP on a thread (%s)", strerror(errno));
 	}
 
+	startup_watchdog start_wd;
+	int startup_timeout_s = parse_timeout_env("HOLYWISP_STARTUP_TIMEOUT_S", cfg.reuseport_replace ? 30 : 0);
+	startup_watchdog_start(&start_wd, startup_timeout_s, "startup");
 	hw_server *server = hw_server_new(&cfg);
+	startup_watchdog_stop(&start_wd);
 	if (!server) {
 		fprintf(stderr, "holywisp: cannot start: %s\n", strerror(errno));
 		return 1;

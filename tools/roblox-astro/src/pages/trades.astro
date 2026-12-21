@@ -1,0 +1,176 @@
+---
+import Shell from '../layouts/Shell.astro';
+import TabBar from '../components/TabBar.astro';
+import OfficialAsset from '../components/OfficialAsset.astro';
+
+const tradeTabs = [
+  { id: 'inbound', label: 'Inbound', active: true },
+  { id: 'outbound', label: 'Outbound' },
+  { id: 'completed', label: 'Completed' },
+];
+---
+<Shell title="Trades" activePath="/trades">
+  <div class="rbx-page-header">
+    <h1 class="rbx-page-title" style="display:flex;align-items:center;gap:10px">
+      <OfficialAsset id="trade-icon" width={28} height={29} alt="" />
+      <span>Trades</span>
+    </h1>
+  </div>
+
+  <div class="rbx-two-col">
+    <section>
+      <TabBar id="trades-tabs" tabs={tradeTabs} />
+      <div id="trades-list"></div>
+    </section>
+
+    <aside class="rbx-panel">
+      <h2 id="trade-form-heading" style="margin:0 0 12px;font-size:16px">Send Trade Offer</h2>
+      <form id="trade-create-form">
+        <input id="tr-parent-id" name="parentOfferId" type="hidden" value="" />
+        <div class="rbx-field">
+          <label class="rbx-label" for="tr-recipient">Recipient Account ID</label>
+          <input id="tr-recipient" name="recipientAccountId" type="number" min="1" class="rbx-input" required />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="tr-offer-key">Your Item Key</label>
+          <input id="tr-offer-key" name="offerItemKey" class="rbx-input" placeholder="e.g. sword_gold" required />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="tr-offer-robux">Your Robux Add</label>
+          <input id="tr-offer-robux" name="offerRobuxUnits" type="number" min="0" value="0" class="rbx-input" />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="tr-req-key">Requested Item Key</label>
+          <input id="tr-req-key" name="requestItemKey" class="rbx-input" placeholder="e.g. crown_limited" required />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="tr-req-robux">Requested Robux</label>
+          <input id="tr-req-robux" name="requestRobuxUnits" type="number" min="0" value="0" class="rbx-input" />
+        </div>
+        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Propose Trade</button>
+      </form>
+    </aside>
+  </div>
+
+  <script>
+    import { MarketApi, escapeHtml } from '../lib/api';
+    import { renderOfficialEmptyState } from '../components/officialAssets';
+    import { handleTransactionError, requireTransactAccount } from '../lib/guest';
+
+    let activeTab: 'inbound' | 'outbound' | 'completed' = 'inbound';
+    const listEl = document.getElementById('trades-list');
+
+    async function loadOffers(): Promise<void> {
+      if (!listEl) return;
+      listEl.innerHTML = `<div style="color:var(--rbx-text-muted)">Loading ${activeTab} trade offers...</div>`;
+      try {
+        const res = await MarketApi.listTradeOffers(activeTab, 30);
+        if (!res.offers.length) {
+          listEl.innerHTML = renderOfficialEmptyState(`No ${activeTab} trade offers`, `You have no ${activeTab} trade offers right now.`);
+          return;
+        }
+        listEl.innerHTML = res.offers
+          .map(
+            (o) => `
+            <div class="rbx-panel" style="margin-bottom:10px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <strong>Offer #${o.offerId}</strong>
+                <span class="rbx-pill">${escapeHtml(o.status)}</span>
+              </div>
+              <div style="font-size:13px;color:var(--rbx-text-secondary);margin-bottom:10px">
+                <div><strong>Give:</strong> ${escapeHtml(o.offer.itemKey)} ×${o.offer.quantity} + R$ ${o.offer.robuxUnits}</div>
+                <div><strong>Receive:</strong> ${escapeHtml(o.request.itemKey)} ×${o.request.quantity} + R$ ${o.request.robuxUnits}</div>
+              </div>
+              ${
+                o.status === 'pending'
+                  ? `<div style="display:flex;gap:8px">
+                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-offer-act="accept" data-offer-id="${o.offerId}">Accept</button>` : ''}
+                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-sm" data-counter-offer="${o.offerId}" data-counter-user="${o.proposerAccountId}" data-counter-give="${escapeHtml(o.request.itemKey)}" data-counter-want="${escapeHtml(o.offer.itemKey)}">Counter</button>` : ''}
+                      ${activeTab === 'inbound' ? `<button type="button" class="rbx-btn rbx-btn-sm" data-offer-act="decline" data-offer-id="${o.offerId}">Decline</button>` : ''}
+                      ${activeTab === 'outbound' ? `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-offer-act="cancel" data-offer-id="${o.offerId}">Cancel</button>` : ''}
+                    </div>`
+                  : ''
+              }
+            </div>`,
+          )
+          .join('');
+
+        listEl.querySelectorAll<HTMLButtonElement>('[data-counter-offer]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const parentInput = document.getElementById('tr-parent-id') as HTMLInputElement | null;
+            const recInput = document.getElementById('tr-recipient') as HTMLInputElement | null;
+            const giveInput = document.getElementById('tr-offer-key') as HTMLInputElement | null;
+            const wantInput = document.getElementById('tr-req-key') as HTMLInputElement | null;
+            const heading = document.getElementById('trade-form-heading');
+            if (parentInput) parentInput.value = btn.dataset.counterOffer || '';
+            if (recInput) recInput.value = btn.dataset.counterUser || '';
+            if (giveInput) giveInput.value = btn.dataset.counterGive || '';
+            if (wantInput) wantInput.value = btn.dataset.counterWant || '';
+            if (heading) heading.textContent = `Counter Offer to #${btn.dataset.counterOffer}`;
+            window.rbxToast?.(`Countering offer #${btn.dataset.counterOffer}`, 'info');
+          });
+        });
+
+        listEl.querySelectorAll<HTMLButtonElement>('[data-offer-act]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            if (!requireTransactAccount('respond to trade offers')) return;
+            const act = btn.dataset.offerAct as 'accept' | 'decline' | 'cancel';
+            const id = Number(btn.dataset.offerId);
+            try {
+              await MarketApi.respondTradeOffer(id, act);
+              window.rbxToast?.(`Offer #${id} ${act}ed`, 'success');
+              void loadOffers();
+            } catch (err) {
+              if (handleTransactionError(err, 'respond to trade offers')) return;
+              window.rbxToast?.(err instanceof Error ? err.message : 'Action failed', 'error');
+            }
+          });
+        });
+      } catch (err) {
+        listEl.innerHTML = renderEmptyState('Sign in to manage trades', err instanceof Error ? err.message : 'Unauthorized');
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('#trades-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#trades-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        activeTab = (btn.dataset.tabId as 'inbound' | 'outbound' | 'completed') || 'inbound';
+        void loadOffers();
+      });
+    });
+
+    const form = document.getElementById('trade-create-form') as HTMLFormElement | null;
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('propose a trade')) return;
+      const fd = new FormData(form);
+      try {
+        const parentId = Number(fd.get('parentOfferId') || 0);
+        await MarketApi.createTradeOffer({
+          recipientAccountId: Number(fd.get('recipientAccountId')),
+          parentOfferId: parentId > 0 ? parentId : undefined,
+          offerItemType: 'room_item',
+          offerPlaceId: 0,
+          offerItemKey: String(fd.get('offerItemKey') || '').trim(),
+          offerQuantity: 1,
+          offerRobuxUnits: Number(fd.get('offerRobuxUnits') || 0),
+          requestItemType: 'room_item',
+          requestPlaceId: 0,
+          requestItemKey: String(fd.get('requestItemKey') || '').trim(),
+          requestQuantity: 1,
+          requestRobuxUnits: Number(fd.get('requestRobuxUnits') || 0),
+        });
+        window.rbxToast?.('Trade offer sent!', 'success');
+        form.reset();
+        activeTab = 'outbound';
+        void loadOffers();
+      } catch (err) {
+        if (handleTransactionError(err, 'propose a trade')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Could not send trade offer', 'error');
+      }
+    });
+
+    void loadOffers();
+  </script>
+</Shell>

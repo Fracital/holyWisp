@@ -195,6 +195,13 @@ typedef const hw_app_module *(*hw_app_module_entry_fn)(void);
 // Return 0 = healthy, 1 = degraded, -1 = unhealthy.
 typedef int (*hw_app_health_fn)(void *state, char *detail, size_t detail_cap);
 
+// Optional in-process URL/host content filter check exported by `.so` modules (e.g. libhw_holt.so):
+//   int hw_app_filter_check_v1(void *state, const char *url, const char *vendor_slug,
+//                              char *category_out, size_t category_cap);
+// Return 1 = block, 0 = allow, -1 = error/unavailable (callers must fail open).
+typedef int (*hw_app_filter_check_fn)(void *state, const char *url, const char *vendor_slug, char *category_out,
+                                      size_t category_cap);
+
 // ---- Registry API -----------------------------------------------------------------------------
 
 typedef struct hw_app_registry hw_app_registry;
@@ -221,6 +228,11 @@ int hw_app_registry_dispatch_ws(const hw_app_registry *reg, hw_app_ws_conn *conn
 // Returns 1 if any registered module handles WebSocket upgrades (has on_ws) on `path`, 0 otherwise.
 int hw_app_registry_has_ws_mount(const hw_app_registry *reg, const char *path);
 int hw_app_registry_allow_domain(const hw_app_registry *reg, const char *domain);
+// Attach or invoke an in-process content filter callback (`hw_app_filter_check_v1`).
+// Returns 1 = block, 0 = allow, -1 = error/unavailable (caller must fail open).
+int hw_app_registry_set_filter_check(hw_app_registry *reg, const char *name, hw_app_filter_check_fn fn);
+int hw_app_registry_filter_check(const hw_app_registry *reg, const char *url, const char *vendor_slug,
+                                 char *category_out, size_t category_cap);
 int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap);
 size_t hw_app_registry_count(const hw_app_registry *reg);
 
@@ -233,11 +245,27 @@ int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *js
 // Built-in compiled-in app modules.
 const hw_app_module *hw_app_powermouse_v1(void);
 const hw_app_module *hw_app_estrogen_gate_v1(void);
+const hw_app_module *hw_app_captcha_v1(void);
 const hw_app_module *hw_app_wispbaby_v1(void);
 const hw_app_module *hw_app_stomp_v1(void);
 const hw_app_module *hw_app_holyunblocker_v1(void);
 const hw_app_module *hw_app_vault_v1(void);
 const hw_app_module *hw_app_npm_registry_v1(void);
+const hw_app_module *hw_app_rcc_rooms_v1(void);
+const hw_app_module *hw_app_roblox_accounts_v1(void);
+const hw_app_module *hw_app_roblox_admin_v1(void);
+const hw_app_module *hw_app_roblox_archive_v1(void);
+const hw_app_module *hw_app_roblox_catalog_v1(void);
+const hw_app_module *hw_app_roblox_market_v1(void);
+const hw_app_module *hw_app_roblox_tix_v1(void);
+const hw_app_module *hw_app_roblox_web_v1(void);
+const hw_app_module *hw_app_roblox_portal_v1(void);
+const hw_app_module *hw_app_roblox_krunk_v1(void);
+const hw_app_module *hw_app_roblox_hwpk_serve_v1(void);
+const hw_app_module *hw_app_roblox_health_v1(void);
+const hw_app_module *hw_app_roblox_api_compat_v1(void);
+const hw_app_module *hw_app_roblox_omni_bundle_v1(void);
+const hw_app_module *hw_app_roblox_creator_v1(void);
 
 #ifdef __cplusplus
 }

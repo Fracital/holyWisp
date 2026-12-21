@@ -1,0 +1,2322 @@
+---
+import Shell from '../layouts/Shell.astro';
+import RobloxIcon from '../components/RobloxIcon.astro';
+import OfficialIcon from '../components/OfficialIcon.astro';
+---
+<Shell title="Creator Hub" activePath="/create">
+  <div class="ch-root" id="creator-hub">
+    <!-- Top Creator Hub Header -->
+    <header class="ch-header">
+      <div class="ch-header-left">
+        <span class="ch-brand-mark" aria-hidden="true">
+          <RobloxIcon name="create" size={22} />
+        </span>
+        <div>
+          <h1 class="ch-title">Creator Hub</h1>
+          <p class="ch-subtitle" id="ch-account-subtitle">Creations &amp; Developer Dashboard</p>
+        </div>
+      </div>
+      <div class="ch-header-actions">
+        <button type="button" class="rbx-btn rbx-btn-sm" id="ch-quick-upload-btn">
+          <RobloxIcon name="inventory" size={15} />
+          <span>Upload Asset</span>
+        </button>
+        <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="ch-quick-exp-btn">
+          <RobloxIcon name="create" size={15} />
+          <span>Create Experience</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Guest / Unclaimed Account Banner -->
+    <div id="ch-guest-banner" class="ch-guest-banner" hidden>
+      <div class="ch-guest-banner-copy">
+        <RobloxIcon name="profile" size={18} />
+        <div>
+          <strong id="ch-guest-banner-title">Claim your Guest account to publish</strong>
+          <div id="ch-guest-banner-desc" class="ch-muted-sm">
+            Creating experiences, uploading assets, and selling items in the Marketplace require a claimed account.
+          </div>
+        </div>
+      </div>
+      <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="ch-guest-claim-btn">
+        Claim Account
+      </button>
+    </div>
+
+    <!-- Primary Creator Hub Navigation -->
+    <nav class="rbx-tabs ch-main-tabs" role="tablist" aria-label="Creator Hub sections">
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="overview" aria-selected="true">
+        <RobloxIcon name="home" size={16} />
+        <span>Overview</span>
+      </button>
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="experiences" aria-selected="false">
+        <RobloxIcon name="play" size={16} />
+        <span>Experiences</span>
+        <span class="ch-tab-count" id="ch-count-exp">0</span>
+      </button>
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="avatar-items" aria-selected="false">
+        <RobloxIcon name="avatar" size={16} />
+        <span>Avatar Items</span>
+        <span class="ch-tab-count" id="ch-count-avatar">0</span>
+      </button>
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="dev-items" aria-selected="false">
+        <RobloxIcon name="inventory" size={16} />
+        <span>Development Items</span>
+        <span class="ch-tab-count" id="ch-count-dev">0</span>
+      </button>
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="monetization" aria-selected="false">
+        <RobloxIcon name="store" size={16} />
+        <span>Passes &amp; Badges</span>
+      </button>
+      <button type="button" class="rbx-tab ch-tab" role="tab" data-ch-view="analytics" aria-selected="false">
+        <RobloxIcon name="charts" size={16} />
+        <span>Analytics</span>
+      </button>
+    </nav>
+
+    <!-- ====================================================================
+         VIEW 1: OVERVIEW / DASHBOARD
+         ==================================================================== -->
+    <section id="ch-view-overview" class="ch-view" data-view-panel="overview">
+      <div class="ch-kpi-grid">
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Experiences</div>
+          <div class="ch-kpi-value" id="kpi-experiences">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Total Visits</div>
+          <div class="ch-kpi-value" id="kpi-visits">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Published Assets</div>
+          <div class="ch-kpi-value" id="kpi-assets">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Total Sales</div>
+          <div class="ch-kpi-value" id="kpi-sales">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">
+            <OfficialIcon name="robux-gold" size={14} />
+            <span>Robux Earned</span>
+          </div>
+          <div class="ch-kpi-value" id="kpi-robux">0</div>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Your Experiences</h2>
+          <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-goto-view="experiences">
+            Manage All
+          </button>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Experience</th>
+                <th>Place ID</th>
+                <th>Visibility</th>
+                <th>Visits</th>
+                <th>Max Players</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="ov-experiences-body">
+              <tr>
+                <td colspan="6" class="ch-empty-cell">Loading dashboard...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Recent Avatar &amp; Development Items</h2>
+          <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-goto-view="avatar-items">
+            View Assets
+          </button>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Asset</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>Price</th>
+                <th>Sales</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="ov-assets-body">
+              <tr>
+                <td colspan="6" class="ch-empty-cell">Loading assets...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 2: EXPERIENCES / PLACES
+         ==================================================================== -->
+    <section id="ch-view-experiences" class="ch-view" data-view-panel="experiences" hidden>
+      <div class="ch-split-grid">
+        <!-- Create Experience -->
+        <div class="ch-panel">
+          <div class="ch-panel-head">
+            <h2 class="ch-panel-title">Create New Experience</h2>
+          </div>
+          <form id="ch-create-exp-form">
+            <div class="rbx-field">
+              <label class="rbx-label" for="exp-title">Experience Name</label>
+              <input id="exp-title" name="title" class="rbx-input" placeholder="e.g. Crossroads Arena" required maxlength="100" />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="exp-desc">Description</label>
+              <textarea id="exp-desc" name="description" class="rbx-textarea" placeholder="Describe your experience..."></textarea>
+            </div>
+            <div class="ch-form-row-2">
+              <div class="rbx-field">
+                <label class="rbx-label" for="exp-genre">Genre</label>
+                <select id="exp-genre" name="genre" class="rbx-select">
+                  <option value="all">All</option>
+                  <option value="adventure">Adventure</option>
+                  <option value="building">Building</option>
+                  <option value="comedy">Comedy</option>
+                  <option value="fighting">Fighting</option>
+                  <option value="fps">FPS</option>
+                  <option value="horror">Horror</option>
+                  <option value="rpg">RPG</option>
+                  <option value="sci-fi">Sci-Fi</option>
+                  <option value="sports">Sports</option>
+                  <option value="town-and-city">Town and City</option>
+                </select>
+              </div>
+              <div class="rbx-field">
+                <label class="rbx-label" for="exp-max-players">Max Players</label>
+                <input id="exp-max-players" name="maxPlayers" type="number" min="1" max="100" value="12" class="rbx-input" required />
+              </div>
+            </div>
+            <div class="ch-form-row-2">
+              <div class="rbx-field">
+                <label class="rbx-label" for="exp-placefile">Template Place File</label>
+                <select id="exp-placefile" name="placeFile" class="rbx-select">
+                  <option value="baseplate">baseplate</option>
+                </select>
+              </div>
+              <div class="rbx-field">
+                <label class="rbx-label" for="exp-priv-price">Private Server Price (R$)</label>
+                <input id="exp-priv-price" name="privateServerPrice" type="number" min="0" value="0" class="rbx-input" />
+              </div>
+            </div>
+            <label class="ch-checkbox-row">
+              <input id="exp-public" name="isPublic" type="checkbox" checked />
+              <span>Public (discoverable and playable in Charts &amp; Search)</span>
+            </label>
+            <div class="ch-form-actions">
+              <button type="submit" class="rbx-btn rbx-btn-primary">Create Experience</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Configure & Upload Place / Thumbnail -->
+        <div class="ch-stack">
+          <div class="ch-panel" id="ch-config-exp-panel">
+            <div class="ch-panel-head">
+              <h2 class="ch-panel-title">Configure Experience</h2>
+              <span class="ch-muted-sm" id="cfg-selected-label">Select an experience below or enter Place ID</span>
+            </div>
+            <form id="ch-config-exp-form">
+              <div class="ch-form-row-2">
+                <div class="rbx-field">
+                  <label class="rbx-label" for="cfg-place-id">Place ID</label>
+                  <input id="cfg-place-id" name="placeId" type="number" min="1" class="rbx-input" required />
+                </div>
+                <div class="rbx-field">
+                  <label class="rbx-label" for="cfg-genre">Genre</label>
+                  <select id="cfg-genre" name="genre" class="rbx-select">
+                    <option value="all">All</option>
+                    <option value="adventure">Adventure</option>
+                    <option value="building">Building</option>
+                    <option value="comedy">Comedy</option>
+                    <option value="fighting">Fighting</option>
+                    <option value="fps">FPS</option>
+                    <option value="horror">Horror</option>
+                    <option value="rpg">RPG</option>
+                    <option value="sci-fi">Sci-Fi</option>
+                    <option value="sports">Sports</option>
+                    <option value="town-and-city">Town and City</option>
+                  </select>
+                </div>
+              </div>
+              <div class="rbx-field">
+                <label class="rbx-label" for="cfg-title">Title</label>
+                <input id="cfg-title" name="title" class="rbx-input" placeholder="Experience title" />
+              </div>
+              <div class="rbx-field">
+                <label class="rbx-label" for="cfg-desc">Description</label>
+                <textarea id="cfg-desc" name="description" class="rbx-textarea" placeholder="Experience description"></textarea>
+              </div>
+              <div class="ch-form-row-2">
+                <div class="rbx-field">
+                  <label class="rbx-label" for="cfg-max-players">Max Players</label>
+                  <input id="cfg-max-players" name="maxPlayers" type="number" min="1" max="100" value="12" class="rbx-input" />
+                </div>
+                <div class="rbx-field">
+                  <label class="rbx-label" for="cfg-priv-price">Private Server Price (R$)</label>
+                  <input id="cfg-priv-price" name="privateServerPrice" type="number" min="0" value="0" class="rbx-input" />
+                </div>
+              </div>
+              <label class="ch-checkbox-row">
+                <input id="cfg-public" name="isPublic" type="checkbox" checked />
+                <span>Public Experience</span>
+              </label>
+              <div class="ch-form-actions">
+                <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Configuration</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="ch-panel" id="ch-upload-exp-panel">
+            <div class="ch-panel-head">
+              <h2 class="ch-panel-title">Upload Place File &amp; Thumbnail</h2>
+            </div>
+            <form id="ch-upload-exp-form">
+              <div class="rbx-field">
+                <label class="rbx-label" for="up-exp-place-id">Target Place ID</label>
+                <input id="up-exp-place-id" name="placeId" type="number" min="1" class="rbx-input" required placeholder="Select experience or enter Place ID" />
+              </div>
+              <div class="ch-form-row-2">
+                <div class="rbx-field">
+                  <label class="rbx-label" for="up-exp-rbxl">Place File (.rbxl / .rbxlx)</label>
+                  <input id="up-exp-rbxl" name="place" type="file" accept=".rbxl,.rbxlx" class="rbx-input ch-file-input" />
+                </div>
+                <div class="rbx-field">
+                  <label class="rbx-label" for="up-exp-thumb">Thumbnail (PNG / JPEG)</label>
+                  <input id="up-exp-thumb" name="thumbnail" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" class="rbx-input ch-file-input" />
+                </div>
+              </div>
+              <div id="up-exp-thumb-preview" class="ch-preview-box" hidden></div>
+              <div class="ch-form-actions">
+                <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Upload to Experience</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Experiences Table -->
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">My Experiences</h2>
+          <input id="exp-search-input" type="search" class="rbx-input ch-inline-search" placeholder="Filter experiences..." />
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Experience</th>
+                <th>Place ID</th>
+                <th>Genre</th>
+                <th>Visibility</th>
+                <th>Private Server</th>
+                <th>Visits</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="exp-table-body">
+              <tr>
+                <td colspan="7" class="ch-empty-cell">Loading experiences...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Available RCC Place Files -->
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Server Place Files</h2>
+          <span class="ch-muted-sm">Launch a live room directly from any uploaded RCC place file</span>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Place Name</th>
+                <th>File</th>
+                <th>Size</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="rcc-places-body">
+              <tr>
+                <td colspan="4" class="ch-empty-cell">Loading place files...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 3: AVATAR ITEMS (Shirts, T-Shirts, Pants, Accessories)
+         ==================================================================== -->
+    <section id="ch-view-avatar-items" class="ch-view" data-view-panel="avatar-items" hidden>
+      <div class="ch-subbar">
+        <div class="rbx-era-bar" style="margin-bottom:0" id="avatar-filter-pills">
+          <button type="button" class="rbx-era-pill" data-avatar-filter="all" aria-pressed="true">All Avatar Items</button>
+          <button type="button" class="rbx-era-pill" data-avatar-filter="shirt" aria-pressed="false">Classic Shirts</button>
+          <button type="button" class="rbx-era-pill" data-avatar-filter="tshirt" aria-pressed="false">Classic T-Shirts</button>
+          <button type="button" class="rbx-era-pill" data-avatar-filter="pants" aria-pressed="false">Classic Pants</button>
+          <button type="button" class="rbx-era-pill" data-avatar-filter="accessory" aria-pressed="false">Accessories</button>
+        </div>
+      </div>
+
+      <div class="ch-split-grid ch-split-grid--upload">
+        <div class="ch-panel">
+          <div class="ch-panel-head">
+            <h2 class="ch-panel-title">Upload Avatar Item</h2>
+          </div>
+          <form id="ch-avatar-upload-form">
+            <div class="rbx-field">
+              <label class="rbx-label" for="av-type">Asset Type</label>
+              <select id="av-type" name="assetType" class="rbx-select">
+                <option value="shirt">Classic Shirt (PNG / JPEG)</option>
+                <option value="tshirt">Classic T-Shirt (PNG / JPEG)</option>
+                <option value="pants">Classic Pants (PNG / JPEG)</option>
+                <option value="accessory">Accessory (PNG / JPEG / RBXM)</option>
+              </select>
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="av-file">Asset File</label>
+              <input id="av-file" name="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg,.rbxm" class="rbx-input ch-file-input" required />
+            </div>
+            <div id="av-file-preview" class="ch-preview-box" hidden></div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="av-name">Name</label>
+              <input id="av-name" name="name" class="rbx-input" placeholder="e.g. Classic Builders Jacket" required maxlength="80" />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="av-desc">Description</label>
+              <textarea id="av-desc" name="description" class="rbx-textarea" placeholder="Describe your avatar item..."></textarea>
+            </div>
+            <label class="ch-checkbox-row">
+              <input id="av-onsale" name="onSale" type="checkbox" checked />
+              <span>On Sale (auto-lists in Marketplace)</span>
+            </label>
+            <div class="rbx-field" id="av-price-field">
+              <label class="rbx-label" for="av-price">Price (Robux)</label>
+              <input id="av-price" name="priceUnits" type="number" min="1" value="25" class="rbx-input" />
+            </div>
+            <div class="ch-form-actions">
+              <button type="submit" class="rbx-btn rbx-btn-primary">Upload &amp; Publish</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="ch-panel ch-panel--flush">
+          <div class="ch-panel-head ch-panel-head--padded">
+            <h2 class="ch-panel-title">Your Avatar Items</h2>
+            <a href="/catalog" class="rbx-see-all">Open Marketplace</a>
+          </div>
+          <div class="rbx-table-wrap ch-table-borderless">
+            <table class="rbx-table">
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Price</th>
+                  <th>Sales</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="avatar-items-body">
+                <tr>
+                  <td colspan="6" class="ch-empty-cell">Loading avatar items...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 4: DEVELOPMENT ITEMS (Decals, Audio, Models, Meshes)
+         ==================================================================== -->
+    <section id="ch-view-dev-items" class="ch-view" data-view-panel="dev-items" hidden>
+      <div class="ch-subbar">
+        <div class="rbx-era-bar" style="margin-bottom:0" id="dev-filter-pills">
+          <button type="button" class="rbx-era-pill" data-dev-filter="all" aria-pressed="true">All Development Items</button>
+          <button type="button" class="rbx-era-pill" data-dev-filter="decal" aria-pressed="false">Decals</button>
+          <button type="button" class="rbx-era-pill" data-dev-filter="audio" aria-pressed="false">Audio</button>
+          <button type="button" class="rbx-era-pill" data-dev-filter="model" aria-pressed="false">Models</button>
+          <button type="button" class="rbx-era-pill" data-dev-filter="mesh" aria-pressed="false">Meshes</button>
+        </div>
+      </div>
+
+      <div class="ch-split-grid ch-split-grid--upload">
+        <div class="ch-panel">
+          <div class="ch-panel-head">
+            <h2 class="ch-panel-title">Upload Development Item</h2>
+          </div>
+          <form id="ch-dev-upload-form">
+            <div class="rbx-field">
+              <label class="rbx-label" for="dev-type">Asset Type</label>
+              <select id="dev-type" name="assetType" class="rbx-select">
+                <option value="decal">Decal (PNG / JPEG)</option>
+                <option value="audio">Audio (OGG / MP3)</option>
+                <option value="model">Model (.rbxm / .obj)</option>
+                <option value="mesh">Mesh (.obj / .rbxm)</option>
+              </select>
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="dev-file">Asset File</label>
+              <input id="dev-file" name="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" class="rbx-input ch-file-input" required />
+            </div>
+            <div id="dev-file-preview" class="ch-preview-box" hidden></div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="dev-name">Name</label>
+              <input id="dev-name" name="name" class="rbx-input" placeholder="e.g. Brick Texture or Victory Chime" required maxlength="80" />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="dev-desc">Description</label>
+              <textarea id="dev-desc" name="description" class="rbx-textarea" placeholder="Describe how this asset is used..."></textarea>
+            </div>
+            <label class="ch-checkbox-row">
+              <input id="dev-onsale" name="onSale" type="checkbox" />
+              <span>Distribute / On Sale</span>
+            </label>
+            <div class="rbx-field" id="dev-price-field" hidden>
+              <label class="rbx-label" for="dev-price">Price (Robux)</label>
+              <input id="dev-price" name="priceUnits" type="number" min="0" value="0" class="rbx-input" />
+            </div>
+            <div class="ch-form-actions">
+              <button type="submit" class="rbx-btn rbx-btn-primary">Upload Asset</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="ch-panel ch-panel--flush">
+          <div class="ch-panel-head ch-panel-head--padded">
+            <h2 class="ch-panel-title">Your Development Items</h2>
+          </div>
+          <div class="rbx-table-wrap ch-table-borderless">
+            <table class="rbx-table">
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Type</th>
+                  <th>Size</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="dev-items-body">
+                <tr>
+                  <td colspan="5" class="ch-empty-cell">Loading development items...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 5: PASSES, DEV PRODUCTS & BADGES
+         ==================================================================== -->
+    <section id="ch-view-monetization" class="ch-view" data-view-panel="monetization" hidden>
+      <div class="ch-mon-toolbar">
+        <div class="rbx-field" style="margin-bottom:0;min-width:240px;flex:1 1 260px">
+          <label class="rbx-label" for="mon-exp-select">Select Experience</label>
+          <select id="mon-exp-select" class="rbx-select">
+            <option value="">Choose an experience...</option>
+          </select>
+        </div>
+        <div class="rbx-field" style="margin-bottom:0;width:140px">
+          <label class="rbx-label" for="mon-place-id">Or Place ID</label>
+          <input id="mon-place-id" type="number" min="1" class="rbx-input" placeholder="e.g. 1818" />
+        </div>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="mon-load-btn" style="align-self:flex-end">
+          Load Items
+        </button>
+      </div>
+
+      <div class="rbx-era-bar" id="mon-subtabs" style="margin-top:14px">
+        <button type="button" class="rbx-era-pill" data-mon-tab="passes" aria-pressed="true">Game Passes</button>
+        <button type="button" class="rbx-era-pill" data-mon-tab="dev-products" aria-pressed="false">Developer Products</button>
+        <button type="button" class="rbx-era-pill" data-mon-tab="badges" aria-pressed="false">Badges</button>
+      </div>
+
+      <div class="ch-split-grid ch-split-grid--upload">
+        <div class="ch-panel">
+          <div class="ch-panel-head">
+            <h2 class="ch-panel-title" id="mon-form-title">Create Game Pass</h2>
+            <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" id="mon-cancel-edit" hidden>Cancel Edit</button>
+          </div>
+          <form id="ch-mon-form">
+            <input type="hidden" id="mon-edit-id" value="" />
+            <div class="rbx-field">
+              <label class="rbx-label" for="mon-name">Name</label>
+              <input id="mon-name" name="name" class="rbx-input" placeholder="e.g. VIP Access" required maxlength="80" />
+            </div>
+            <div class="rbx-field">
+              <label class="rbx-label" for="mon-desc">Description</label>
+              <textarea id="mon-desc" name="description" class="rbx-textarea" placeholder="Describe what players receive..."></textarea>
+            </div>
+            <div class="rbx-field" id="mon-price-wrap">
+              <label class="rbx-label" for="mon-price">Price (Robux)</label>
+              <input id="mon-price" name="priceUnits" type="number" min="1" value="50" class="rbx-input" />
+            </div>
+            <label class="ch-checkbox-row" id="mon-flag-wrap">
+              <input id="mon-flag" name="flag" type="checkbox" checked />
+              <span id="mon-flag-label">Item for Sale</span>
+            </label>
+            <div class="ch-form-actions">
+              <button type="submit" class="rbx-btn rbx-btn-primary" id="mon-submit-btn">Create Pass</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="ch-panel ch-panel--flush">
+          <div class="ch-panel-head ch-panel-head--padded">
+            <h2 class="ch-panel-title" id="mon-list-title">Game Passes</h2>
+          </div>
+          <div class="rbx-table-wrap ch-table-borderless">
+            <table class="rbx-table">
+              <thead>
+                <tr id="mon-table-head">
+                  <th>Name</th>
+                  <th>Price</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="mon-table-body">
+                <tr>
+                  <td colspan="4" class="ch-empty-cell">Select an experience to manage passes, developer products, and badges.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 6: ANALYTICS / MONETIZATION
+         ==================================================================== -->
+    <section id="ch-view-analytics" class="ch-view" data-view-panel="analytics" hidden>
+      <div class="ch-kpi-grid">
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">
+            <OfficialIcon name="robux-gold" size={14} />
+            <span>Total Robux Earned</span>
+          </div>
+          <div class="ch-kpi-value" id="an-robux">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Total Sales</div>
+          <div class="ch-kpi-value" id="an-sales">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Current Balance</div>
+          <div class="ch-kpi-value" id="an-balance">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Experience Visits</div>
+          <div class="ch-kpi-value" id="an-visits">0</div>
+        </div>
+        <div class="ch-kpi-card">
+          <div class="ch-kpi-label">Favorites / Upvotes</div>
+          <div class="ch-kpi-value" id="an-engagement">0 / 0</div>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Experience Performance</h2>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Experience</th>
+                <th>Place ID</th>
+                <th>Visits</th>
+                <th>Favorites</th>
+                <th>Upvotes</th>
+                <th>Rating</th>
+                <th>Visibility</th>
+              </tr>
+            </thead>
+            <tbody id="an-exp-body">
+              <tr>
+                <td colspan="7" class="ch-empty-cell">No experience metrics yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Asset &amp; Item Performance</h2>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Asset</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>Price (R$)</th>
+                <th>Units Sold</th>
+                <th>Robux Earned</th>
+              </tr>
+            </thead>
+            <tbody id="an-assets-body">
+              <tr>
+                <td colspan="6" class="ch-empty-cell">No item performance data yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ch-section-block">
+        <div class="ch-section-head">
+          <h2 class="ch-section-title">Recent Sales</h2>
+          <a href="/transactions" class="rbx-see-all">Full Transaction Ledger</a>
+        </div>
+        <div class="rbx-table-wrap">
+          <table class="rbx-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Item</th>
+                <th>Type</th>
+                <th>Units</th>
+                <th>Price (R$)</th>
+                <th>Robux Earned</th>
+              </tr>
+            </thead>
+            <tbody id="an-sales-body">
+              <tr>
+                <td colspan="6" class="ch-empty-cell">No sales recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Edit Asset Modal -->
+    <div id="ch-edit-asset-modal" class="rbx-modal-backdrop" hidden>
+      <div class="rbx-modal" role="dialog" aria-modal="true" aria-labelledby="ch-edit-asset-title">
+        <div class="rbx-modal-head">
+          <h2 id="ch-edit-asset-title" class="rbx-modal-title">Configure Asset</h2>
+          <button type="button" class="rbx-icon-btn" id="ch-edit-asset-close" aria-label="Close">
+            <RobloxIcon name="close" size={18} />
+          </button>
+        </div>
+        <form id="ch-edit-asset-form" class="rbx-modal-body">
+          <input type="hidden" id="ea-id" />
+          <div class="rbx-field">
+            <label class="rbx-label" for="ea-name">Name</label>
+            <input id="ea-name" name="name" class="rbx-input" required maxlength="80" />
+          </div>
+          <div class="rbx-field">
+            <label class="rbx-label" for="ea-desc">Description</label>
+            <textarea id="ea-desc" name="description" class="rbx-textarea"></textarea>
+          </div>
+          <label class="ch-checkbox-row">
+            <input id="ea-onsale" name="onSale" type="checkbox" />
+            <span>On Sale in Marketplace</span>
+          </label>
+          <div class="rbx-field" id="ea-price-wrap">
+            <label class="rbx-label" for="ea-price">Price (Robux)</label>
+            <input id="ea-price" name="priceUnits" type="number" min="0" value="0" class="rbx-input" />
+          </div>
+          <div class="ch-form-actions" style="justify-content:flex-end">
+            <button type="button" class="rbx-btn rbx-btn-sm" id="ch-edit-asset-cancel">Cancel</button>
+            <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save Changes</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    import { escapeHtml, formatCompact, RccApi, votePercent } from '../lib/api';
+    import { renderRobloxIcon } from '../lib/icons';
+    import { renderOfficialSpriteImg } from '../components/officialAssets';
+    const ROBUX_MINI = renderOfficialSpriteImg('robux-gold', 13);
+    import { isSafeSameOriginImg } from '../lib/render';
+    import {
+      fetchAccountMe,
+      getGuestState,
+      handleTransactionError,
+      onGuestStateChange,
+      requireTransactAccount,
+    } from '../lib/guest';
+    import {
+      assetTypeLabel,
+      CreatorApi,
+      formatBytes,
+      formatDateShort,
+    } from '../lib/creator';
+    import type {
+      AvatarAssetType,
+      CreatorAsset,
+      CreatorBadge,
+      CreatorDashboardData,
+      CreatorDevProduct,
+      CreatorExperience,
+      CreatorPass,
+      DevAssetType,
+    } from '../lib/creator';
+
+    type ViewKey = 'overview' | 'experiences' | 'avatar-items' | 'dev-items' | 'monetization' | 'analytics';
+    type MonTab = 'passes' | 'dev-products' | 'badges';
+
+    let currentView: ViewKey = 'overview';
+    let avatarFilter = 'all';
+    let devFilter = 'all';
+    let monTab: MonTab = 'passes';
+    let dashboard: CreatorDashboardData | null = null;
+    let monState: {
+      placeId: number;
+      passes: CreatorPass[];
+      devProducts: CreatorDevProduct[];
+      badges: CreatorBadge[];
+    } = { placeId: 0, passes: [], devProducts: [], badges: [] };
+
+    const activePreviewUrls = new Map<string, string>();
+
+    function setPreviewUrl(slot: string, url: string | null): void {
+      const prev = activePreviewUrls.get(slot);
+      if (prev) {
+        URL.revokeObjectURL(prev);
+        activePreviewUrls.delete(slot);
+      }
+      if (url) activePreviewUrls.set(slot, url);
+    }
+
+    function setText(id: string, val: string): void {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    }
+
+    function switchView(view: ViewKey): void {
+      currentView = view;
+      document.querySelectorAll<HTMLButtonElement>('[data-ch-view]').forEach((btn) => {
+        btn.setAttribute('aria-selected', btn.dataset.chView === view ? 'true' : 'false');
+      });
+      document.querySelectorAll<HTMLElement>('[data-view-panel]').forEach((panel) => {
+        panel.hidden = panel.dataset.viewPanel !== view;
+      });
+      if (history.replaceState) {
+        history.replaceState(null, '', `#${view}`);
+      }
+    }
+
+    function syncGuestBanner(): void {
+      const state = getGuestState();
+      const banner = document.getElementById('ch-guest-banner');
+      const titleEl = document.getElementById('ch-guest-banner-title');
+      const descEl = document.getElementById('ch-guest-banner-desc');
+      const btnEl = document.getElementById('ch-guest-claim-btn');
+      const subEl = document.getElementById('ch-account-subtitle');
+
+      if (state.authenticated && !state.isGuest) {
+        if (banner) banner.hidden = true;
+        if (subEl) {
+          const handle = dashboard?.username ? `@${dashboard.username}` : 'Signed-in Creator';
+          subEl.textContent = `${handle} · Creations & Developer Dashboard`;
+        }
+        return;
+      }
+
+      if (banner) banner.hidden = false;
+      if (state.isGuest) {
+        if (titleEl) titleEl.textContent = `Playing as ${state.guest?.username || 'Guest'} — Claim your account to publish`;
+        if (descEl) descEl.textContent = 'Claim your Guest account to create experiences, upload avatar or dev items, and earn Robux.';
+        if (btnEl) btnEl.textContent = 'Claim Account';
+        if (subEl) subEl.textContent = `${state.guest?.username || 'Guest'} · Preview Mode`;
+      } else {
+        if (titleEl) titleEl.textContent = 'Sign in or create an account to publish';
+        if (descEl) descEl.textContent = 'Sign in to manage your experiences, upload assets, and track Robux earnings.';
+        if (btnEl) btnEl.textContent = 'Sign Up / Log In';
+        if (subEl) subEl.textContent = 'Creations & Developer Dashboard';
+      }
+    }
+
+    function renderThumbCell(title: string, thumbUrl: string, iconName: 'play' | 'avatar' | 'inventory'): string {
+      const safe = isSafeSameOriginImg(thumbUrl);
+      const media = safe
+        ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(title)}" class="ch-row-thumb" loading="lazy" />`
+        : `<span class="ch-row-thumb ch-row-thumb--icon">${renderRobloxIcon(iconName, 18)}</span>`;
+      return `
+        <div class="ch-item-cell">
+          ${media}
+          <span class="ch-item-name">${escapeHtml(title)}</span>
+        </div>
+      `;
+    }
+
+    function renderStatusBadge(active: boolean, activeText: string, inactiveText: string): string {
+      return `<span class="ch-badge ${active ? 'ch-badge--on' : 'ch-badge--off'}">${escapeHtml(active ? activeText : inactiveText)}</span>`;
+    }
+
+    function renderOverview(): void {
+      if (!dashboard) return;
+      const s = dashboard.summary;
+      setText('kpi-experiences', formatCompact(s.experienceCount));
+      setText('kpi-visits', formatCompact(s.totalVisits));
+      setText('kpi-assets', formatCompact(s.assetCount));
+      setText('kpi-sales', formatCompact(s.totalSales));
+      setText('kpi-robux', formatCompact(s.totalRobuxEarned));
+      setText('ch-count-exp', String(dashboard.experiences.length));
+      setText('ch-count-avatar', String(dashboard.assets.filter((a) => a.category === 'avatar').length));
+      setText('ch-count-dev', String(dashboard.assets.filter((a) => a.category === 'dev').length));
+
+      const expBody = document.getElementById('ov-experiences-body');
+      if (expBody) {
+        if (!dashboard.experiences.length) {
+          expBody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No experiences yet. Click <strong>Create Experience</strong> to publish your first place.</td></tr>`;
+        } else {
+          expBody.innerHTML = dashboard.experiences
+            .slice(0, 6)
+            .map(
+              (exp) => `
+              <tr>
+                <td>${renderThumbCell(exp.title, exp.thumbnail, 'play')}</td>
+                <td><code>#${exp.placeId}</code></td>
+                <td>${renderStatusBadge(exp.isPublic, 'Public', 'Private')}</td>
+                <td>${formatCompact(exp.visits)}</td>
+                <td>${exp.maxPlayers}</td>
+                <td class="ch-actions-cell">
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-exp-configure="${exp.placeId}">Configure</button>
+                  <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-monetize="${exp.placeId}">Passes</button>
+                  <a href="/games/${exp.placeId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">View</a>
+                </td>
+              </tr>`,
+            )
+            .join('');
+        }
+      }
+
+      const assetBody = document.getElementById('ov-assets-body');
+      if (assetBody) {
+        if (!dashboard.assets.length) {
+          assetBody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No assets uploaded yet. Upload a Shirt, T-Shirt, Decal, Audio, or Model to get started.</td></tr>`;
+        } else {
+          assetBody.innerHTML = dashboard.assets
+            .slice(0, 8)
+            .map(
+              (a) => `
+              <tr>
+                <td>${renderThumbCell(a.name, a.mimeType.startsWith('image/') ? a.fileUrl : '', a.category === 'avatar' ? 'avatar' : 'inventory')}</td>
+                <td><span class="rbx-pill">${escapeHtml(assetTypeLabel(a.assetType))}</span></td>
+                <td>${renderStatusBadge(a.onSale, 'On Sale', 'Off Sale')}</td>
+                <td>${a.onSale ? `${ROBUX_MINI} ${a.priceUnits}` : '—'}</td>
+                <td>${formatCompact(a.salesCount)}</td>
+                <td class="ch-actions-cell">
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-asset-edit="${a.assetId}">Configure</button>
+                  ${a.listingId ? `<a href="/catalog/${a.listingId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">Catalog</a>` : ''}
+                </td>
+              </tr>`,
+            )
+            .join('');
+        }
+      }
+    }
+
+    function renderExperiencesTable(): void {
+      const tbody = document.getElementById('exp-table-body');
+      if (!tbody || !dashboard) return;
+      const q = ((document.getElementById('exp-search-input') as HTMLInputElement | null)?.value || '')
+        .trim()
+        .toLowerCase();
+      const filtered = dashboard.experiences.filter(
+        (e) =>
+          !q ||
+          e.title.toLowerCase().includes(q) ||
+          String(e.placeId).includes(q) ||
+          e.genre.toLowerCase().includes(q),
+      );
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="ch-empty-cell">${q ? 'No matching experiences.' : 'No experiences created yet.'}</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtered
+        .map(
+          (exp) => `
+          <tr>
+            <td>${renderThumbCell(exp.title, exp.thumbnail, 'play')}</td>
+            <td><code>#${exp.placeId}</code></td>
+            <td><span class="rbx-pill">${escapeHtml(exp.genre || 'all')}</span></td>
+            <td>${renderStatusBadge(exp.isPublic, 'Public', 'Private')}</td>
+            <td>${exp.privateServerPrice > 0 ? `${ROBUX_MINI} ${exp.privateServerPrice}` : 'Free'}</td>
+            <td>${formatCompact(exp.visits)}</td>
+            <td class="ch-actions-cell">
+              <button type="button" class="rbx-btn rbx-btn-sm" data-exp-configure="${exp.placeId}">Configure</button>
+              <button type="button" class="rbx-btn rbx-btn-sm" data-exp-upload="${exp.placeId}">Upload</button>
+              <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-exp-monetize="${exp.placeId}">Passes</button>
+              <a href="/games/${exp.placeId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">Play</a>
+            </td>
+          </tr>`,
+        )
+        .join('');
+    }
+
+    function renderAvatarItemsTable(): void {
+      const tbody = document.getElementById('avatar-items-body');
+      if (!tbody || !dashboard) return;
+      const items = dashboard.assets.filter((a) => {
+        if (a.category !== 'avatar') return false;
+        if (avatarFilter === 'all') return true;
+        return a.assetType === avatarFilter;
+      });
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No avatar items found. Upload a Shirt, T-Shirt, Pants, or Accessory on the left.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items
+        .map(
+          (a) => `
+          <tr>
+            <td>${renderThumbCell(a.name, a.mimeType.startsWith('image/') ? a.fileUrl : '', 'avatar')}</td>
+            <td><span class="rbx-pill">${escapeHtml(assetTypeLabel(a.assetType))}</span></td>
+            <td>${renderStatusBadge(a.onSale, 'On Sale', 'Off Sale')}</td>
+            <td>${a.onSale ? `${ROBUX_MINI} ${a.priceUnits}` : '—'}</td>
+            <td>${formatCompact(a.salesCount)}</td>
+            <td class="ch-actions-cell">
+              <button type="button" class="rbx-btn rbx-btn-sm" data-asset-edit="${a.assetId}">Configure</button>
+              ${a.listingId ? `<a href="/catalog/${a.listingId}" class="rbx-btn rbx-btn-ghost rbx-btn-sm">Catalog</a>` : ''}
+            </td>
+          </tr>`,
+        )
+        .join('');
+    }
+
+    function renderDevItemsTable(): void {
+      const tbody = document.getElementById('dev-items-body');
+      if (!tbody || !dashboard) return;
+      const items = dashboard.assets.filter((a) => {
+        if (a.category !== 'dev') return false;
+        if (devFilter === 'all') return true;
+        return a.assetType === devFilter;
+      });
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="ch-empty-cell">No development items found. Upload a Decal, Audio, Model, or Mesh on the left.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items
+        .map(
+          (a) => `
+          <tr>
+            <td>${renderThumbCell(a.name, a.mimeType.startsWith('image/') ? a.fileUrl : '', 'inventory')}</td>
+            <td><span class="rbx-pill">${escapeHtml(assetTypeLabel(a.assetType))}</span></td>
+            <td>${escapeHtml(formatBytes(a.fileSize))}</td>
+            <td>${renderStatusBadge(a.onSale, 'Distributed', 'Private')}</td>
+            <td class="ch-actions-cell">
+              <button type="button" class="rbx-btn rbx-btn-sm" data-asset-edit="${a.assetId}">Configure</button>
+              ${a.fileUrl ? `<button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm" data-copy-url="${escapeHtml(a.fileUrl)}">Copy URL</button>` : ''}
+            </td>
+          </tr>`,
+        )
+        .join('');
+    }
+
+    function renderAnalytics(): void {
+      if (!dashboard) return;
+      const s = dashboard.summary;
+      setText('an-robux', formatCompact(s.totalRobuxEarned));
+      setText('an-sales', formatCompact(s.totalSales));
+      setText('an-balance', `R$ ${formatCompact(s.balanceUnits)}`);
+      setText('an-visits', formatCompact(s.totalVisits));
+      setText('an-engagement', `${formatCompact(s.totalFavorites)} / ${formatCompact(s.totalUpvotes)}`);
+
+      const expBody = document.getElementById('an-exp-body');
+      if (expBody) {
+        if (!dashboard.experiences.length) {
+          expBody.innerHTML = `<tr><td colspan="7" class="ch-empty-cell">No experiences to analyze yet.</td></tr>`;
+        } else {
+          expBody.innerHTML = dashboard.experiences
+            .map((e) => {
+              const pct = votePercent(e.upvotes, e.downvotes);
+              const hasVotes = e.upvotes + e.downvotes > 0;
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(e.title)}</strong></td>
+                  <td><code>#${e.placeId}</code></td>
+                  <td>${formatCompact(e.visits)}</td>
+                  <td>${formatCompact(e.favoritesCount)}</td>
+                  <td>${formatCompact(e.upvotes)}</td>
+                  <td>${hasVotes ? `${pct}%` : '—'}</td>
+                  <td>${renderStatusBadge(e.isPublic, 'Public', 'Private')}</td>
+                </tr>`;
+            })
+            .join('');
+        }
+      }
+
+      const assetBody = document.getElementById('an-assets-body');
+      if (assetBody) {
+        if (!dashboard.assets.length) {
+          assetBody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No assets to analyze yet.</td></tr>`;
+        } else {
+          assetBody.innerHTML = dashboard.assets
+            .map(
+              (a) => `
+              <tr>
+                <td><strong>${escapeHtml(a.name)}</strong></td>
+                <td><span class="rbx-pill">${escapeHtml(assetTypeLabel(a.assetType))}</span></td>
+                <td>${renderStatusBadge(a.onSale, 'On Sale', 'Off Sale')}</td>
+                <td>${a.onSale ? a.priceUnits : '—'}</td>
+                <td>${formatCompact(a.salesCount)}</td>
+                <td class="ch-num-pos">${ROBUX_MINI} ${formatCompact(a.robuxEarned)}</td>
+              </tr>`,
+            )
+            .join('');
+        }
+      }
+
+      const salesBody = document.getElementById('an-sales-body');
+      if (salesBody) {
+        if (!dashboard.recentSales.length) {
+          salesBody.innerHTML = `<tr><td colspan="6" class="ch-empty-cell">No sales recorded yet.</td></tr>`;
+        } else {
+          salesBody.innerHTML = dashboard.recentSales
+            .map(
+              (row) => `
+              <tr>
+                <td>${escapeHtml(formatDateShort(row.createdAt))}</td>
+                <td><strong>${escapeHtml(row.itemName)}</strong></td>
+                <td><span class="rbx-pill">${escapeHtml(assetTypeLabel(row.itemType))}</span></td>
+                <td>${row.unitsSold}</td>
+                <td>${row.priceUnits}</td>
+                <td class="ch-num-pos">+${row.robuxEarned}</td>
+              </tr>`,
+            )
+            .join('');
+        }
+      }
+    }
+
+    function populateExperienceSelects(): void {
+      if (!dashboard) return;
+      const monSel = document.getElementById('mon-exp-select') as HTMLSelectElement | null;
+      if (monSel) {
+        const prev = monSel.value;
+        monSel.innerHTML =
+          `<option value="">Choose an experience...</option>` +
+          dashboard.experiences
+            .map((e) => `<option value="${e.placeId}">${escapeHtml(e.title)} (#${e.placeId})</option>`)
+            .join('');
+        if (prev && dashboard.experiences.some((e) => String(e.placeId) === prev)) {
+          monSel.value = prev;
+        } else if (!monState.placeId && dashboard.experiences.length) {
+          const firstId = dashboard.experiences[0]!.placeId;
+          monSel.value = String(firstId);
+          const pidInput = document.getElementById('mon-place-id') as HTMLInputElement | null;
+          if (pidInput) pidInput.value = String(firstId);
+          void loadMonetization(firstId);
+        }
+      }
+    }
+
+    function fillConfigExperienceForm(exp: CreatorExperience): void {
+      const setVal = (id: string, val: string) => {
+        const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
+        if (el) el.value = val;
+      };
+      setVal('cfg-place-id', String(exp.placeId));
+      setVal('cfg-title', exp.title);
+      setVal('cfg-desc', exp.description);
+      setVal('cfg-genre', exp.genre || 'all');
+      setVal('cfg-max-players', String(exp.maxPlayers));
+      setVal('cfg-priv-price', String(exp.privateServerPrice));
+      const pubEl = document.getElementById('cfg-public') as HTMLInputElement | null;
+      if (pubEl) pubEl.checked = exp.isPublic;
+      setText('cfg-selected-label', `Editing #${exp.placeId} (${exp.title})`);
+    }
+
+    async function loadDashboard(): Promise<void> {
+      try {
+        dashboard = await CreatorApi.dashboard();
+        syncGuestBanner();
+        renderOverview();
+        renderExperiencesTable();
+        renderAvatarItemsTable();
+        renderDevItemsTable();
+        renderAnalytics();
+        populateExperienceSelects();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load Creator Hub';
+        ['ov-experiences-body', 'ov-assets-body', 'exp-table-body', 'avatar-items-body', 'dev-items-body'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.innerHTML = `<tr><td colspan="7" class="ch-empty-cell">${escapeHtml(msg)}</td></tr>`;
+        });
+      }
+    }
+
+    async function loadRccPlaces(): Promise<void> {
+      const tbody = document.getElementById('rcc-places-body');
+      const selectEl = document.getElementById('exp-placefile') as HTMLSelectElement | null;
+      try {
+        const places = await CreatorApi.listRccPlaces();
+        if (selectEl && places.length) {
+          selectEl.innerHTML = places
+            .map((p) => `<option value="${escapeHtml(p.file)}">${escapeHtml(p.name)} (${escapeHtml(p.file)})</option>`)
+            .join('');
+        }
+        if (tbody) {
+          if (!places.length) {
+            tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">No place files uploaded yet.</td></tr>`;
+          } else {
+            tbody.innerHTML = places
+              .map(
+                (p) => `
+                <tr>
+                  <td><strong>${escapeHtml(p.name)}</strong></td>
+                  <td><code>${escapeHtml(p.file)}</code></td>
+                  <td>${p.size ? escapeHtml(formatBytes(p.size)) : '—'}</td>
+                  <td>
+                    <button type="button" class="rbx-btn rbx-btn-play rbx-btn-sm" data-launch-place="${escapeHtml(p.name)}">
+                      Start Room
+                    </button>
+                  </td>
+                </tr>`,
+              )
+              .join('');
+          }
+        }
+      } catch {
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Place server list unavailable.</td></tr>`;
+        }
+      }
+    }
+
+    /* ---- Monetization (Passes, Dev Products, Badges) ---- */
+
+    function resetMonForm(): void {
+      const form = document.getElementById('ch-mon-form') as HTMLFormElement | null;
+      form?.reset();
+      const editId = document.getElementById('mon-edit-id') as HTMLInputElement | null;
+      if (editId) editId.value = '';
+      const cancelBtn = document.getElementById('mon-cancel-edit');
+      if (cancelBtn) cancelBtn.hidden = true;
+      const flagEl = document.getElementById('mon-flag') as HTMLInputElement | null;
+      if (flagEl) flagEl.checked = true;
+      syncMonFormChrome(false);
+    }
+
+    function syncMonFormChrome(isEdit: boolean): void {
+      const priceWrap = document.getElementById('mon-price-wrap');
+      const flagLabel = document.getElementById('mon-flag-label');
+      const titleEl = document.getElementById('mon-form-title');
+      const listTitleEl = document.getElementById('mon-list-title');
+      const submitBtn = document.getElementById('mon-submit-btn');
+
+      if (monTab === 'passes') {
+        if (priceWrap) priceWrap.hidden = false;
+        if (flagLabel) flagLabel.textContent = 'Item for Sale';
+        if (titleEl) titleEl.textContent = isEdit ? 'Edit Game Pass' : 'Create Game Pass';
+        if (listTitleEl) listTitleEl.textContent = 'Game Passes';
+        if (submitBtn) submitBtn.textContent = isEdit ? 'Save Pass' : 'Create Pass';
+      } else if (monTab === 'dev-products') {
+        if (priceWrap) priceWrap.hidden = false;
+        if (flagLabel) flagLabel.textContent = 'Product for Sale';
+        if (titleEl) titleEl.textContent = isEdit ? 'Edit Developer Product' : 'Create Developer Product';
+        if (listTitleEl) listTitleEl.textContent = 'Developer Products';
+        if (submitBtn) submitBtn.textContent = isEdit ? 'Save Product' : 'Create Developer Product';
+      } else {
+        if (priceWrap) priceWrap.hidden = true;
+        if (flagLabel) flagLabel.textContent = 'Badge Enabled';
+        if (titleEl) titleEl.textContent = isEdit ? 'Edit Badge' : 'Create Badge';
+        if (listTitleEl) listTitleEl.textContent = 'Badges';
+        if (submitBtn) submitBtn.textContent = isEdit ? 'Save Badge' : 'Create Badge';
+      }
+    }
+
+    function renderMonTable(): void {
+      const headEl = document.getElementById('mon-table-head');
+      const bodyEl = document.getElementById('mon-table-body');
+      if (!headEl || !bodyEl) return;
+
+      if (!monState.placeId) {
+        bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Select an experience above to view or create items.</td></tr>`;
+        return;
+      }
+
+      if (monTab === 'passes') {
+        headEl.innerHTML = `<th>Name</th><th>Price</th><th>Status</th><th>Actions</th>`;
+        if (!monState.passes.length) {
+          bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">No Game Passes for place #${monState.placeId}.</td></tr>`;
+          return;
+        }
+        bodyEl.innerHTML = monState.passes
+          .map(
+            (p) => `
+            <tr>
+              <td><strong>${escapeHtml(p.name)}</strong>${p.description ? `<div class="ch-muted-sm">${escapeHtml(p.description)}</div>` : ''}</td>
+              <td>${ROBUX_MINI} ${p.priceUnits}</td>
+              <td>${renderStatusBadge(p.isForSale, 'For Sale', 'Off Sale')}</td>
+              <td class="ch-actions-cell">
+                <button type="button" class="rbx-btn rbx-btn-sm" data-mon-edit="pass:${p.id}">Edit</button>
+                <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" data-mon-del="pass:${p.id}">Delete</button>
+              </td>
+            </tr>`,
+          )
+          .join('');
+      } else if (monTab === 'dev-products') {
+        headEl.innerHTML = `<th>Name</th><th>Price</th><th>Status</th><th>Actions</th>`;
+        if (!monState.devProducts.length) {
+          bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">No Developer Products for place #${monState.placeId}.</td></tr>`;
+          return;
+        }
+        bodyEl.innerHTML = monState.devProducts
+          .map(
+            (p) => `
+            <tr>
+              <td><strong>${escapeHtml(p.name)}</strong>${p.description ? `<div class="ch-muted-sm">${escapeHtml(p.description)}</div>` : ''}</td>
+              <td>${ROBUX_MINI} ${p.priceUnits}</td>
+              <td>${renderStatusBadge(p.isForSale, 'For Sale', 'Off Sale')}</td>
+              <td class="ch-actions-cell">
+                <button type="button" class="rbx-btn rbx-btn-sm" data-mon-edit="dev:${p.id}">Edit</button>
+                <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" data-mon-del="dev:${p.id}">Delete</button>
+              </td>
+            </tr>`,
+          )
+          .join('');
+      } else {
+        headEl.innerHTML = `<th>Name</th><th>Awarded</th><th>Status</th><th>Actions</th>`;
+        if (!monState.badges.length) {
+          bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">No Badges for place #${monState.placeId}.</td></tr>`;
+          return;
+        }
+        bodyEl.innerHTML = monState.badges
+          .map(
+            (b) => `
+            <tr>
+              <td><strong>${escapeHtml(b.name)}</strong>${b.description ? `<div class="ch-muted-sm">${escapeHtml(b.description)}</div>` : ''}</td>
+              <td>${formatCompact(b.awardedCount)}</td>
+              <td>${renderStatusBadge(b.enabled, 'Enabled', 'Disabled')}</td>
+              <td class="ch-actions-cell">
+                <button type="button" class="rbx-btn rbx-btn-sm" data-mon-edit="badge:${b.id}">Edit</button>
+                <button type="button" class="rbx-btn rbx-btn-ghost rbx-btn-sm ch-text-danger" data-mon-del="badge:${b.id}">Delete</button>
+              </td>
+            </tr>`,
+          )
+          .join('');
+      }
+    }
+
+    async function loadMonetization(placeId: number): Promise<void> {
+      if (!placeId || placeId <= 0) return;
+      monState.placeId = placeId;
+      const bodyEl = document.getElementById('mon-table-body');
+      if (bodyEl) bodyEl.innerHTML = `<tr><td colspan="4" class="ch-empty-cell">Loading items for #${placeId}...</td></tr>`;
+      const data = await CreatorApi.listMonetization(placeId);
+      monState = { placeId, ...data };
+      renderMonTable();
+    }
+
+    /* ---- File Preview Helpers ---- */
+
+    function renderFilePreview(boxId: string, file: File | null, slot: string): void {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      if (!file) {
+        setPreviewUrl(slot, null);
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+      }
+      const lower = file.name.toLowerCase();
+      const isImg = file.type.startsWith('image/') || /\.(png|jpe?g)$/.test(lower);
+      const isAudio = file.type.startsWith('audio/') || /\.(ogg|mp3)$/.test(lower);
+      box.hidden = false;
+
+      if (isImg) {
+        const objUrl = URL.createObjectURL(file);
+        setPreviewUrl(slot, objUrl);
+        box.innerHTML = `
+          <img src="${objUrl}" alt="Preview" class="ch-preview-img" />
+          <div class="ch-preview-meta">
+            <strong>${escapeHtml(file.name)}</strong>
+            <span>${escapeHtml(formatBytes(file.size))} · ${escapeHtml(file.type || 'image')}</span>
+          </div>`;
+      } else if (isAudio) {
+        const objUrl = URL.createObjectURL(file);
+        setPreviewUrl(slot, objUrl);
+        box.innerHTML = `
+          <audio controls src="${objUrl}" class="ch-preview-audio"></audio>
+          <div class="ch-preview-meta">
+            <strong>${escapeHtml(file.name)}</strong>
+            <span>${escapeHtml(formatBytes(file.size))} · ${escapeHtml(file.type || 'audio')}</span>
+          </div>`;
+      } else {
+        setPreviewUrl(slot, null);
+        box.innerHTML = `
+          <div class="ch-preview-file-icon">${renderRobloxIcon('inventory', 24)}</div>
+          <div class="ch-preview-meta">
+            <strong>${escapeHtml(file.name)}</strong>
+            <span>${escapeHtml(formatBytes(file.size))}</span>
+          </div>`;
+      }
+    }
+
+    /* ---- Edit Asset Modal ---- */
+
+    function openEditAssetModal(asset: CreatorAsset): void {
+      const modal = document.getElementById('ch-edit-asset-modal');
+      if (!modal) return;
+      (document.getElementById('ea-id') as HTMLInputElement).value = String(asset.assetId);
+      (document.getElementById('ea-name') as HTMLInputElement).value = asset.name;
+      (document.getElementById('ea-desc') as HTMLTextAreaElement).value = asset.description;
+      const onSaleEl = document.getElementById('ea-onsale') as HTMLInputElement;
+      onSaleEl.checked = asset.onSale;
+      (document.getElementById('ea-price') as HTMLInputElement).value = String(asset.priceUnits || (asset.category === 'avatar' ? 25 : 0));
+      const priceWrap = document.getElementById('ea-price-wrap');
+      if (priceWrap) priceWrap.hidden = !asset.onSale;
+      modal.hidden = false;
+    }
+
+    function closeEditAssetModal(): void {
+      const modal = document.getElementById('ch-edit-asset-modal');
+      if (modal) modal.hidden = true;
+    }
+
+    /* ---- Event Wiring ---- */
+
+    document.querySelectorAll<HTMLButtonElement>('[data-ch-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = btn.dataset.chView as ViewKey | undefined;
+        if (v) switchView(v);
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-goto-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = btn.dataset.gotoView as ViewKey | undefined;
+        if (v) switchView(v);
+      });
+    });
+
+    document.getElementById('ch-quick-exp-btn')?.addEventListener('click', () => {
+      switchView('experiences');
+      document.getElementById('exp-title')?.focus();
+    });
+
+    document.getElementById('ch-quick-upload-btn')?.addEventListener('click', () => {
+      switchView('avatar-items');
+      document.getElementById('av-name')?.focus();
+    });
+
+    document.getElementById('ch-guest-claim-btn')?.addEventListener('click', () => {
+      const state = getGuestState();
+      if (state.isGuest) {
+        window.rbxOpenClaimModal?.({ reason: 'create and publish on Creator Hub' });
+      } else {
+        window.rbxOpenAuthModal?.('signup');
+      }
+    });
+
+    /* Filter pills */
+    document.querySelectorAll<HTMLButtonElement>('[data-avatar-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        avatarFilter = btn.dataset.avatarFilter || 'all';
+        document.querySelectorAll<HTMLButtonElement>('[data-avatar-filter]').forEach((b) => {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
+        renderAvatarItemsTable();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-dev-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        devFilter = btn.dataset.devFilter || 'all';
+        document.querySelectorAll<HTMLButtonElement>('[data-dev-filter]').forEach((b) => {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
+        renderDevItemsTable();
+      });
+    });
+
+    document.getElementById('exp-search-input')?.addEventListener('input', () => renderExperiencesTable());
+
+    /* Dynamic file accept & price visibility */
+    document.getElementById('av-onsale')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      const wrap = document.getElementById('av-price-field');
+      if (wrap) wrap.hidden = !checked;
+    });
+
+    document.getElementById('dev-onsale')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      const wrap = document.getElementById('dev-price-field');
+      if (wrap) wrap.hidden = !checked;
+    });
+
+    document.getElementById('ea-onsale')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      const wrap = document.getElementById('ea-price-wrap');
+      if (wrap) wrap.hidden = !checked;
+    });
+
+    document.getElementById('dev-type')?.addEventListener('change', (e) => {
+      const val = (e.target as HTMLSelectElement).value;
+      const fileEl = document.getElementById('dev-file') as HTMLInputElement | null;
+      if (!fileEl) return;
+      if (val === 'decal') fileEl.accept = 'image/png,image/jpeg,.png,.jpg,.jpeg';
+      else if (val === 'audio') fileEl.accept = 'audio/ogg,audio/mpeg,.ogg,.mp3';
+      else if (val === 'model') fileEl.accept = '.rbxm,.obj';
+      else fileEl.accept = '.obj,.rbxm';
+    });
+
+    document.getElementById('av-file')?.addEventListener('change', (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0] ?? null;
+      renderFilePreview('av-file-preview', file, 'avatar');
+    });
+
+    document.getElementById('dev-file')?.addEventListener('change', (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0] ?? null;
+      renderFilePreview('dev-file-preview', file, 'dev');
+    });
+
+    document.getElementById('up-exp-thumb')?.addEventListener('change', (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0] ?? null;
+      renderFilePreview('up-exp-thumb-preview', file, 'exp-thumb');
+    });
+
+    /* Create Experience */
+    document.getElementById('ch-create-exp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('create an experience')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const fd = new FormData(form);
+      const isPublic = (document.getElementById('exp-public') as HTMLInputElement | null)?.checked ?? true;
+      try {
+        const created = await CreatorApi.createExperience({
+          title: String(fd.get('title') || '').trim(),
+          description: String(fd.get('description') || '').trim(),
+          genre: String(fd.get('genre') || 'all'),
+          maxPlayers: Number(fd.get('maxPlayers') || 12),
+          isPublic,
+          privateServerPrice: Number(fd.get('privateServerPrice') || 0),
+          placeFile: String(fd.get('placeFile') || 'baseplate'),
+        });
+        form.reset();
+        window.rbxToast?.(`Created "${created.title}" (#${created.placeId})`, 'success');
+        await loadDashboard();
+        fillConfigExperienceForm(created);
+        const upPid = document.getElementById('up-exp-place-id') as HTMLInputElement | null;
+        if (upPid) upPid.value = String(created.placeId);
+      } catch (err) {
+        if (handleTransactionError(err, 'create an experience')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to create experience', 'error');
+      }
+    });
+
+    /* Configure Experience */
+    document.getElementById('ch-config-exp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('configure an experience')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const fd = new FormData(form);
+      const placeId = Number(fd.get('placeId'));
+      if (!placeId) {
+        window.rbxToast?.('Enter a valid Place ID', 'error');
+        return;
+      }
+      const isPublic = (document.getElementById('cfg-public') as HTMLInputElement | null)?.checked ?? true;
+      try {
+        const updated = await CreatorApi.updateExperience(placeId, {
+          title: String(fd.get('title') || '').trim() || undefined,
+          description: String(fd.get('description') || '').trim(),
+          genre: String(fd.get('genre') || 'all'),
+          maxPlayers: Number(fd.get('maxPlayers') || 12),
+          isPublic,
+          privateServerPrice: Number(fd.get('privateServerPrice') || 0),
+        });
+        window.rbxToast?.(`Saved settings for "${updated.title}" (#${updated.placeId})`, 'success');
+        await loadDashboard();
+      } catch (err) {
+        if (handleTransactionError(err, 'configure an experience')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Failed to save configuration', 'error');
+      }
+    });
+
+    /* Upload Place & Thumbnail */
+    document.getElementById('ch-upload-exp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('upload place files or thumbnails')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const placeId = Number((document.getElementById('up-exp-place-id') as HTMLInputElement | null)?.value || 0);
+      const placeFile = (document.getElementById('up-exp-rbxl') as HTMLInputElement | null)?.files?.[0] ?? null;
+      const thumbFile = (document.getElementById('up-exp-thumb') as HTMLInputElement | null)?.files?.[0] ?? null;
+      if (!placeId) {
+        window.rbxToast?.('Enter a target Place ID', 'error');
+        return;
+      }
+      if (!placeFile && !thumbFile) {
+        window.rbxToast?.('Choose a .rbxl/.rbxlx place file or a PNG/JPEG thumbnail', 'error');
+        return;
+      }
+      try {
+        await CreatorApi.uploadExperienceFiles(placeId, { placeFile, thumbnail: thumbFile });
+        form.reset();
+        renderFilePreview('up-exp-thumb-preview', null, 'exp-thumb');
+        window.rbxToast?.(`Uploaded files to place #${placeId}`, 'success');
+        await Promise.all([loadDashboard(), loadRccPlaces()]);
+      } catch (err) {
+        if (handleTransactionError(err, 'upload place files or thumbnails')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Upload failed', 'error');
+      }
+    });
+
+    /* Upload Avatar Item */
+    document.getElementById('ch-avatar-upload-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('upload avatar items')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const fd = new FormData(form);
+      const file = (document.getElementById('av-file') as HTMLInputElement | null)?.files?.[0];
+      if (!file) {
+        window.rbxToast?.('Choose an image or .rbxm file to upload', 'error');
+        return;
+      }
+      const onSale = (document.getElementById('av-onsale') as HTMLInputElement | null)?.checked ?? false;
+      const priceUnits = onSale ? Math.max(1, Number(fd.get('priceUnits') || 1)) : 0;
+      try {
+        const asset = await CreatorApi.createAsset({
+          name: String(fd.get('name') || '').trim(),
+          description: String(fd.get('description') || '').trim(),
+          assetType: String(fd.get('assetType') || 'shirt') as AvatarAssetType,
+          onSale,
+          priceUnits,
+          file,
+        });
+        form.reset();
+        const onSaleBox = document.getElementById('av-onsale') as HTMLInputElement | null;
+        if (onSaleBox) onSaleBox.checked = true;
+        const priceField = document.getElementById('av-price-field');
+        if (priceField) priceField.hidden = false;
+        renderFilePreview('av-file-preview', null, 'avatar');
+        window.rbxToast?.(
+          asset.listingId
+            ? `Published "${asset.name}" and listed in Marketplace (#${asset.listingId})`
+            : `Uploaded "${asset.name}" (#${asset.assetId})`,
+          'success',
+        );
+        await loadDashboard();
+      } catch (err) {
+        if (handleTransactionError(err, 'upload avatar items')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Upload failed', 'error');
+      }
+    });
+
+    /* Upload Dev Item */
+    document.getElementById('ch-dev-upload-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('upload development items')) return;
+      const form = e.currentTarget as HTMLFormElement;
+      const fd = new FormData(form);
+      const file = (document.getElementById('dev-file') as HTMLInputElement | null)?.files?.[0];
+      if (!file) {
+        window.rbxToast?.('Choose a Decal, Audio, Model, or Mesh file', 'error');
+        return;
+      }
+      const onSale = (document.getElementById('dev-onsale') as HTMLInputElement | null)?.checked ?? false;
+      const priceUnits = onSale ? Math.max(0, Number(fd.get('priceUnits') || 0)) : 0;
+      try {
+        const asset = await CreatorApi.createAsset({
+          name: String(fd.get('name') || '').trim(),
+          description: String(fd.get('description') || '').trim(),
+          assetType: String(fd.get('assetType') || 'decal') as DevAssetType,
+          onSale,
+          priceUnits,
+          file,
+        });
+        form.reset();
+        const priceField = document.getElementById('dev-price-field');
+        if (priceField) priceField.hidden = true;
+        renderFilePreview('dev-file-preview', null, 'dev');
+        window.rbxToast?.(`Uploaded "${asset.name}" (#${asset.assetId})`, 'success');
+        await loadDashboard();
+      } catch (err) {
+        if (handleTransactionError(err, 'upload development items')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Upload failed', 'error');
+      }
+    });
+
+    /* Edit Asset Modal Submit */
+    document.getElementById('ch-edit-asset-close')?.addEventListener('click', closeEditAssetModal);
+    document.getElementById('ch-edit-asset-cancel')?.addEventListener('click', closeEditAssetModal);
+    document.getElementById('ch-edit-asset-modal')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeEditAssetModal();
+    });
+
+    document.getElementById('ch-edit-asset-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('update assets')) return;
+      const id = Number((document.getElementById('ea-id') as HTMLInputElement).value);
+      const name = (document.getElementById('ea-name') as HTMLInputElement).value.trim();
+      const description = (document.getElementById('ea-desc') as HTMLTextAreaElement).value.trim();
+      const onSale = (document.getElementById('ea-onsale') as HTMLInputElement).checked;
+      const priceUnits = onSale ? Math.max(0, Number((document.getElementById('ea-price') as HTMLInputElement).value || 0)) : 0;
+      try {
+        await CreatorApi.updateAsset(id, { name, description, onSale, priceUnits });
+        closeEditAssetModal();
+        window.rbxToast?.(`Updated "${name}"`, 'success');
+        await loadDashboard();
+      } catch (err) {
+        if (handleTransactionError(err, 'update assets')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Update failed', 'error');
+      }
+    });
+
+    /* Monetization Tab & Form */
+    document.getElementById('mon-exp-select')?.addEventListener('change', (e) => {
+      const pid = Number((e.target as HTMLSelectElement).value || 0);
+      const pidInput = document.getElementById('mon-place-id') as HTMLInputElement | null;
+      if (pidInput && pid) pidInput.value = String(pid);
+      if (pid) void loadMonetization(pid);
+    });
+
+    document.getElementById('mon-load-btn')?.addEventListener('click', () => {
+      const pid = Number((document.getElementById('mon-place-id') as HTMLInputElement | null)?.value || 0);
+      if (!pid) {
+        window.rbxToast?.('Select an experience or enter a Place ID', 'error');
+        return;
+      }
+      void loadMonetization(pid);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-mon-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        monTab = (btn.dataset.monTab as MonTab) || 'passes';
+        document.querySelectorAll<HTMLButtonElement>('[data-mon-tab]').forEach((b) => {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
+        resetMonForm();
+        renderMonTable();
+      });
+    });
+
+    document.getElementById('mon-cancel-edit')?.addEventListener('click', resetMonForm);
+
+    document.getElementById('ch-mon-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireTransactAccount('create or edit passes, developer products, or badges')) return;
+      const pid =
+        Number((document.getElementById('mon-place-id') as HTMLInputElement | null)?.value || 0) ||
+        Number((document.getElementById('mon-exp-select') as HTMLSelectElement | null)?.value || 0);
+      if (!pid) {
+        window.rbxToast?.('Select an experience or enter a Place ID first', 'error');
+        return;
+      }
+      const editId = Number((document.getElementById('mon-edit-id') as HTMLInputElement).value || 0);
+      const name = (document.getElementById('mon-name') as HTMLInputElement).value.trim();
+      const description = (document.getElementById('mon-desc') as HTMLTextAreaElement).value.trim();
+      const priceUnits = Math.max(0, Number((document.getElementById('mon-price') as HTMLInputElement).value || 0));
+      const flag = (document.getElementById('mon-flag') as HTMLInputElement).checked;
+
+      try {
+        if (monTab === 'passes') {
+          if (editId) await CreatorApi.updatePass(pid, editId, { name, description, priceUnits, isForSale: flag });
+          else await CreatorApi.createPass(pid, { name, description, priceUnits, isForSale: flag });
+        } else if (monTab === 'dev-products') {
+          if (editId) await CreatorApi.updateDevProduct(pid, editId, { name, description, priceUnits, isForSale: flag });
+          else await CreatorApi.createDevProduct(pid, { name, description, priceUnits, isForSale: flag });
+        } else {
+          if (editId) await CreatorApi.updateBadge(pid, editId, { name, description, enabled: flag });
+          else await CreatorApi.createBadge(pid, { name, description, enabled: flag });
+        }
+        resetMonForm();
+        window.rbxToast?.(`${editId ? 'Updated' : 'Created'} "${name}"`, 'success');
+        await loadMonetization(pid);
+      } catch (err) {
+        if (handleTransactionError(err, 'create or edit passes, developer products, or badges')) return;
+        window.rbxToast?.(err instanceof Error ? err.message : 'Save failed', 'error');
+      }
+    });
+
+    /* Delegated Row Actions */
+    document.getElementById('creator-hub')?.addEventListener('click', async (e) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest<HTMLButtonElement>('button');
+      if (!btn) return;
+
+      if (btn.dataset.expConfigure) {
+        const pid = Number(btn.dataset.expConfigure);
+        const exp = dashboard?.experiences.find((x) => x.placeId === pid);
+        switchView('experiences');
+        if (exp) fillConfigExperienceForm(exp);
+        document.getElementById('ch-config-exp-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
+      if (btn.dataset.expUpload) {
+        const pid = Number(btn.dataset.expUpload);
+        switchView('experiences');
+        const upPid = document.getElementById('up-exp-place-id') as HTMLInputElement | null;
+        if (upPid) upPid.value = String(pid);
+        document.getElementById('ch-upload-exp-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
+      if (btn.dataset.expMonetize) {
+        const pid = Number(btn.dataset.expMonetize);
+        switchView('monetization');
+        const sel = document.getElementById('mon-exp-select') as HTMLSelectElement | null;
+        if (sel) sel.value = String(pid);
+        const inp = document.getElementById('mon-place-id') as HTMLInputElement | null;
+        if (inp) inp.value = String(pid);
+        void loadMonetization(pid);
+        return;
+      }
+
+      if (btn.dataset.assetEdit) {
+        const aid = Number(btn.dataset.assetEdit);
+        const asset = dashboard?.assets.find((x) => x.assetId === aid);
+        if (asset) openEditAssetModal(asset);
+        return;
+      }
+
+      if (btn.dataset.copyUrl) {
+        const fullUrl = `${window.location.origin}${btn.dataset.copyUrl}`;
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+          window.rbxToast?.('Copied asset URL to clipboard', 'success');
+        } catch {
+          window.rbxToast?.(fullUrl, 'info');
+        }
+        return;
+      }
+
+      if (btn.dataset.launchPlace) {
+        const place = btn.dataset.launchPlace;
+        if (!requireTransactAccount('start a custom server room')) return;
+        try {
+          const room = await RccApi.createRoom({ place, title: place });
+          window.rbxToast?.(`Started room ${room.id} for ${place}`, 'success');
+        } catch (err) {
+          if (handleTransactionError(err, 'start a custom server room')) return;
+          window.rbxToast?.(err instanceof Error ? err.message : 'Room start failed', 'error');
+        }
+        return;
+      }
+
+      if (btn.dataset.monEdit) {
+        const [kind, idStr] = btn.dataset.monEdit.split(':');
+        const id = Number(idStr);
+        const editIdEl = document.getElementById('mon-edit-id') as HTMLInputElement;
+        const nameEl = document.getElementById('mon-name') as HTMLInputElement;
+        const descEl = document.getElementById('mon-desc') as HTMLTextAreaElement;
+        const priceEl = document.getElementById('mon-price') as HTMLInputElement;
+        const flagEl = document.getElementById('mon-flag') as HTMLInputElement;
+        const cancelBtn = document.getElementById('mon-cancel-edit');
+
+        if (kind === 'pass') {
+          const item = monState.passes.find((x) => x.id === id);
+          if (!item) return;
+          editIdEl.value = String(item.id);
+          nameEl.value = item.name;
+          descEl.value = item.description;
+          priceEl.value = String(item.priceUnits);
+          flagEl.checked = item.isForSale;
+        } else if (kind === 'dev') {
+          const item = monState.devProducts.find((x) => x.id === id);
+          if (!item) return;
+          editIdEl.value = String(item.id);
+          nameEl.value = item.name;
+          descEl.value = item.description;
+          priceEl.value = String(item.priceUnits);
+          flagEl.checked = item.isForSale;
+        } else if (kind === 'badge') {
+          const item = monState.badges.find((x) => x.id === id);
+          if (!item) return;
+          editIdEl.value = String(item.id);
+          nameEl.value = item.name;
+          descEl.value = item.description;
+          flagEl.checked = item.enabled;
+        }
+        if (cancelBtn) cancelBtn.hidden = false;
+        syncMonFormChrome(true);
+        nameEl.focus();
+        return;
+      }
+
+      if (btn.dataset.monDel) {
+        if (!requireTransactAccount('delete monetization items')) return;
+        const [kind, idStr] = btn.dataset.monDel.split(':');
+        const id = Number(idStr);
+        if (!monState.placeId || !id) return;
+        try {
+          if (kind === 'pass') await CreatorApi.deletePass(monState.placeId, id);
+          else if (kind === 'dev') await CreatorApi.deleteDevProduct(monState.placeId, id);
+          else if (kind === 'badge') await CreatorApi.deleteBadge(monState.placeId, id);
+          window.rbxToast?.('Deleted item', 'info');
+          await loadMonetization(monState.placeId);
+        } catch (err) {
+          if (handleTransactionError(err, 'delete monetization items')) return;
+          window.rbxToast?.(err instanceof Error ? err.message : 'Delete failed', 'error');
+        }
+      }
+    });
+
+    /* Initial Boot */
+    const hashView = window.location.hash.replace('#', '') as ViewKey;
+    if (['overview', 'experiences', 'avatar-items', 'dev-items', 'monetization', 'analytics'].includes(hashView)) {
+      switchView(hashView);
+    }
+
+    onGuestStateChange(() => {
+      syncGuestBanner();
+    });
+
+    window.addEventListener('rbx:account-claimed', () => {
+      syncGuestBanner();
+      void loadDashboard();
+    });
+
+    void fetchAccountMe().then(() => {
+      syncGuestBanner();
+      return Promise.all([loadDashboard(), loadRccPlaces()]);
+    });
+  </script>
+
+  <style>
+    .ch-root {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .ch-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .ch-header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .ch-brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      display: grid;
+      place-items: center;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-title {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-subtitle {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ch-guest-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 12px 16px;
+      border: 1px solid var(--rbx-border-strong);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+    }
+
+    .ch-guest-banner-copy {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-main-tabs {
+      margin-bottom: 4px;
+    }
+
+    .ch-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ch-tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: var(--rbx-radius-pill);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--rbx-text-secondary);
+    }
+
+    .ch-view {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .ch-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+
+    .ch-kpi-card {
+      padding: 14px 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface-raised);
+    }
+
+    .ch-kpi-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rbx-text-muted);
+      margin-bottom: 6px;
+    }
+
+    .ch-kpi-value {
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ch-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .ch-section-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .ch-split-grid--upload {
+      grid-template-columns: minmax(290px, 360px) minmax(0, 1fr);
+    }
+
+    .ch-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .ch-panel {
+      padding: 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface-raised);
+    }
+
+    .ch-panel--flush {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .ch-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .ch-panel-head--padded {
+      padding: 14px 16px;
+      margin-bottom: 0;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .ch-panel-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-table-borderless {
+      border: 0;
+      border-radius: 0;
+    }
+
+    .ch-form-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .ch-checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+
+    .ch-checkbox-row input[type='checkbox'] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--rbx-accent);
+    }
+
+    .ch-form-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    .ch-file-input {
+      padding: 5px 8px;
+      font-size: 13px;
+    }
+
+    .ch-preview-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px;
+      margin-bottom: 12px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+    }
+
+    .ch-preview-img {
+      width: 64px;
+      height: 64px;
+      border-radius: var(--rbx-radius-sm);
+      object-fit: cover;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      flex: 0 0 64px;
+    }
+
+    .ch-preview-audio {
+      width: 180px;
+      max-width: 100%;
+      height: 32px;
+    }
+
+    .ch-preview-file-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: var(--rbx-radius-sm);
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-bg);
+      display: grid;
+      place-items: center;
+      color: var(--rbx-text-secondary);
+      flex: 0 0 48px;
+    }
+
+    .ch-preview-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-preview-meta strong {
+      color: var(--rbx-text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ch-item-cell {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 140px;
+    }
+
+    .ch-row-thumb {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--rbx-radius-sm);
+      object-fit: cover;
+      border: 1px solid var(--rbx-border);
+      background: var(--rbx-surface);
+      flex: 0 0 36px;
+    }
+
+    .ch-row-thumb--icon {
+      display: grid;
+      place-items: center;
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-item-name {
+      font-weight: 600;
+      color: var(--rbx-text-primary);
+    }
+
+    .ch-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--rbx-radius-pill);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .ch-badge--on {
+      background: rgba(57, 197, 130, 0.16);
+      color: #01854b;
+    }
+
+    :root[data-theme='dark'] .ch-badge--on {
+      color: #39c582;
+    }
+
+    .ch-badge--off {
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-actions-cell {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ch-inline-search {
+      width: 220px;
+      min-height: 32px;
+      height: 32px;
+    }
+
+    .ch-mon-toolbar {
+      display: flex;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 16px;
+      border: 1px solid var(--rbx-border);
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface-raised);
+    }
+
+    .ch-subbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .ch-empty-cell {
+      text-align: center;
+      padding: 24px 12px !important;
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-muted-sm {
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+    }
+
+    .ch-num-pos {
+      font-weight: 700;
+      color: var(--rbx-online);
+      white-space: nowrap;
+    }
+
+    .ch-text-danger {
+      color: var(--rbx-danger);
+    }
+
+    @media (max-width: 900px) {
+      .ch-split-grid,
+      .ch-split-grid--upload {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .ch-form-row-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</Shell>

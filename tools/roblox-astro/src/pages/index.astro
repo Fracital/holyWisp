@@ -1,0 +1,473 @@
+---
+import RobloxIcon from '../components/RobloxIcon.astro';
+import OfficialAsset from '../components/OfficialAsset.astro';
+import OfficialWordmark from '../components/OfficialWordmark.astro';
+import type { OfficialAssetId } from '../components/officialAssets';
+import '../styles/tokens.css';
+import '../styles/lander.css';
+
+const heroArtPool: OfficialAssetId[] = [
+  'hero-bg-1',
+  'hero-bg-2',
+  'hero-bg-3',
+  'hero-bg-4',
+  'hero-bg-5',
+  'hero-bg-6',
+  'hero-bg-7',
+  'hero-bg-8',
+  'hero-landing-1',
+  'hero-landing-2',
+];
+
+interface MosaicTile {
+  title: string;
+  tag: string;
+  bg: string;
+}
+
+const row1: MosaicTile[] = [
+  { title: 'Natural Disaster Survival', tag: 'Survival', bg: 'linear-gradient(135deg,#0f4c81 0%,#26a69a 100%)' },
+  { title: 'Work at a Pizza Place', tag: 'Town & City', bg: 'linear-gradient(135deg,#b71c1c 0%,#f57c00 100%)' },
+  { title: 'Doomspire Brickbattle', tag: 'Classic', bg: 'linear-gradient(135deg,#1b5e20 0%,#43a047 100%)' },
+  { title: 'Murder Mystery 2', tag: 'Thriller', bg: 'linear-gradient(135deg,#311b92 0%,#c2185b 100%)' },
+  { title: 'Sword Fights on the Heights', tag: 'Fighting', bg: 'linear-gradient(135deg,#263238 0%,#546e7a 100%)' },
+  { title: 'Crossroads', tag: 'Classic', bg: 'linear-gradient(135deg,#1a237e 0%,#3949ab 100%)' },
+  { title: 'Piggy', tag: 'Horror', bg: 'linear-gradient(135deg,#191b1d 0%,#335fff 100%)' },
+  { title: 'Tower of Hell', tag: 'Obby', bg: 'linear-gradient(135deg,#880e4f 0%,#ff6f00 100%)' },
+];
+
+const row2: MosaicTile[] = [
+  { title: 'Jailbreak', tag: 'Action', bg: 'linear-gradient(135deg,#0d47a1 0%,#00acc1 100%)' },
+  { title: 'Brookhaven RP', tag: 'Roleplay', bg: 'linear-gradient(135deg,#00695c 0%,#66bb6a 100%)' },
+  { title: 'Phantom Forces', tag: 'Shooter', bg: 'linear-gradient(135deg,#212121 0%,#455a64 100%)' },
+  { title: 'Speed Run 4', tag: 'Obby', bg: 'linear-gradient(135deg,#4a148c 0%,#7b1fa2 100%)' },
+  { title: 'Theme Park Tycoon 2', tag: 'Tycoon', bg: 'linear-gradient(135deg,#e65100 0%,#ffb300 100%)' },
+  { title: 'Adopt Me!', tag: 'RPG', bg: 'linear-gradient(135deg,#ad1457 0%,#ec407a 100%)' },
+  { title: 'Super Bomb Survival', tag: 'Survival', bg: 'linear-gradient(135deg,#bf360c 0%,#ff7043 100%)' },
+  { title: 'Arsenal', tag: 'FPS', bg: 'linear-gradient(135deg,#283593 0%,#0288d1 100%)' },
+];
+
+const row3: MosaicTile[] = [
+  { title: 'Blox Fruits', tag: 'Adventure', bg: 'linear-gradient(135deg,#01579b 0%,#00838f 100%)' },
+  { title: 'DOORS', tag: 'Horror', bg: 'linear-gradient(135deg,#3e2723 0%,#8d6e63 100%)' },
+  { title: 'Lumber Tycoon 2', tag: 'Tycoon', bg: 'linear-gradient(135deg,#33691e 0%,#8bc34a 100%)' },
+  { title: 'Bee Swarm Simulator', tag: 'Simulator', bg: 'linear-gradient(135deg,#f57f17 0%,#fbc02d 100%)' },
+  { title: 'Build A Boat For Treasure', tag: 'Building', bg: 'linear-gradient(135deg,#0277bd 0%,#29b6f6 100%)' },
+  { title: 'Epic Minigames', tag: 'Party', bg: 'linear-gradient(135deg,#6a1b9a 0%,#ab47bc 100%)' },
+  { title: 'Welcome to Bloxburg', tag: 'Town & City', bg: 'linear-gradient(135deg,#004d40 0%,#26a69a 100%)' },
+  { title: 'Dress To Impress', tag: 'Fashion', bg: 'linear-gradient(135deg,#880e4f 0%,#f06292 100%)' },
+];
+
+const row4: MosaicTile[] = [
+  { title: 'Flood Escape 2', tag: 'Obby', bg: 'linear-gradient(135deg,#006064 0%,#00bcd4 100%)' },
+  { title: 'MeepCity', tag: 'Hangout', bg: 'linear-gradient(135deg,#1565c0 0%,#42a5f5 100%)' },
+  { title: 'Hide and Seek Extreme', tag: 'Party', bg: 'linear-gradient(135deg,#4e342e 0%,#ff8a65 100%)' },
+  { title: 'Vehicle Simulator', tag: 'Racing', bg: 'linear-gradient(135deg,#263238 0%,#00acc1 100%)' },
+  { title: 'Royale High', tag: 'Roleplay', bg: 'linear-gradient(135deg,#4a148c 0%,#ec407a 100%)' },
+  { title: 'BedWars', tag: 'Fighting', bg: 'linear-gradient(135deg,#b71c1c 0%,#ef5350 100%)' },
+  { title: 'Catalog Avatar Creator', tag: 'Avatar', bg: 'linear-gradient(135deg,#1a237e 0%,#5c6bc0 100%)' },
+  { title: 'The Normal Elevator', tag: 'Comedy', bg: 'linear-gradient(135deg,#37474f 0%,#78909c 100%)' },
+];
+
+const mosaicRows = [
+  { tiles: [...row1, ...row1], cls: 'rbx-mosaic-row rbx-mosaic-row--fwd' },
+  { tiles: [...row2, ...row2], cls: 'rbx-mosaic-row rbx-mosaic-row--rev' },
+  { tiles: [...row3, ...row3], cls: 'rbx-mosaic-row rbx-mosaic-row--slow' },
+  { tiles: [...row4, ...row4], cls: 'rbx-mosaic-row rbx-mosaic-row--rev' },
+  { tiles: [...row1, ...row1], cls: 'rbx-mosaic-row rbx-mosaic-row--fwd' },
+];
+
+const months = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const days = Array.from({ length: 31 }, (_, i) => i + 1);
+const years = Array.from({ length: 100 }, (_, i) => 2026 - i);
+---
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0d12" />
+    <meta name="description" content="Roblox is a global platform that brings people together through play. Sign up and start having fun." />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/roblox/official/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/icons/roblox/official/roblox-logo-white.svg" />
+    <link rel="apple-touch-icon" href="/icons/roblox/official/favicon-apple-touch-icon.png" />
+    <link rel="canonical" href="https://roblox.in.net/" />
+    <title>Roblox</title>
+  </head>
+  <body class="rbx-lander-body">
+    <div class="rbx-lander-stage">
+      <!-- Cosmic Tilted Experience Mosaic Wall -->
+      <div class="rbx-mosaic-wall" aria-hidden="true">
+        {mosaicRows.map((row, rowIdx) => (
+          <div class={row.cls}>
+            {row.tiles.map((tile, tileIdx) => (
+              <div class="rbx-mosaic-tile" style={`background:${tile.bg}`}>
+                <OfficialAsset
+                  id={heroArtPool[(rowIdx * 5 + tileIdx) % heroArtPool.length]}
+                  alt=""
+                  width={196}
+                  height={118}
+                  loading={rowIdx < 2 ? 'eager' : 'lazy'}
+                  style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.42;pointer-events:none"
+                />
+                <span class="rbx-mosaic-tag" data-tag={tile.tag}></span>
+                <span class="rbx-mosaic-label" data-label={tile.title}></span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div class="rbx-lander-vignette" aria-hidden="true"></div>
+
+      <!-- Top Bar -->
+      <header class="rbx-lander-topbar">
+        <a href="/home" class="rbx-lander-top-brand" aria-label="Explore Roblox Experiences">
+          <OfficialAsset id="roblox-logo-white" width={24} height={24} loading="eager" alt="" />
+        </a>
+        <div class="rbx-lander-top-actions">
+          <a href="/login" class="rbx-lander-top-login">Log In</a>
+        </div>
+      </header>
+
+      <!-- Centered Wordmark + Signup Card -->
+      <main class="rbx-lander-hero">
+        <div class="rbx-wordmark" aria-label="ROBLOX">
+          <OfficialWordmark variant="white" width={235} height={44} class="rbx-wordmark-svg" />
+        </div>
+
+        <section class="rbx-signup-card" aria-labelledby="lander-signup-heading">
+          <h1 id="lander-signup-heading" class="rbx-signup-heading">SIGN UP AND START HAVING FUN!</h1>
+
+          <div id="lander-error" class="rbx-lander-error" role="alert" hidden></div>
+
+          <form id="lander-signup-form" novalidate>
+            <div class="rbx-lander-field">
+              <label class="rbx-lander-label" for="lander-month">Birthday</label>
+              <div class="rbx-lander-birthday-grid">
+                <select id="lander-month" name="month" class="rbx-lander-select" aria-label="Birthday Month">
+                  <option value="">Month</option>
+                  {months.map((m, idx) => (
+                    <option value={String(idx + 1)}>{m}</option>
+                  ))}
+                </select>
+                <select id="lander-day" name="day" class="rbx-lander-select" aria-label="Birthday Day">
+                  <option value="">Day</option>
+                  {days.map((d) => (
+                    <option value={String(d)}>{d}</option>
+                  ))}
+                </select>
+                <select id="lander-year" name="year" class="rbx-lander-select" aria-label="Birthday Year">
+                  <option value="">Year</option>
+                  {years.map((y) => (
+                    <option value={String(y)}>{y}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div class="rbx-lander-field">
+              <label class="rbx-lander-label" for="lander-username">Username</label>
+              <input
+                id="lander-username"
+                name="username"
+                type="text"
+                class="rbx-lander-input"
+                placeholder="Don't use your real name"
+                minlength="3"
+                maxlength="24"
+                required
+                autocomplete="username"
+              />
+            </div>
+
+            <div class="rbx-lander-field">
+              <label class="rbx-lander-label" for="lander-password">Password</label>
+              <div class="rbx-lander-pass-wrap">
+                <input
+                  id="lander-password"
+                  name="password"
+                  type="password"
+                  class="rbx-lander-input"
+                  placeholder="At least 8 characters"
+                  minlength="8"
+                  required
+                  autocomplete="new-password"
+                />
+                <button
+                  id="lander-pass-toggle"
+                  type="button"
+                  class="rbx-lander-pass-toggle"
+                  aria-label="Show password"
+                >
+                  Show
+                </button>
+              </div>
+            </div>
+
+            <div class="rbx-lander-field">
+              <span class="rbx-lander-label">Gender (optional)</span>
+              <div class="rbx-lander-gender-grid" role="group" aria-label="Gender (optional)">
+                <button type="button" class="rbx-gender-btn" data-gender="female" aria-pressed="false" aria-label="Female" title="Female">
+                  <span class="rbx-sprite-icon rbx-sprite-female" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="rbx-gender-btn" data-gender="male" aria-pressed="false" aria-label="Male" title="Male">
+                  <span class="rbx-sprite-icon rbx-sprite-male" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+
+            <p class="rbx-lander-terms">
+              By clicking Sign Up, you are agreeing to the{' '}
+              <a href="/info/terms">Terms of Use</a> including the arbitration clause and you are
+              acknowledging the <a href="/info/privacy">Privacy Policy</a>.
+            </p>
+
+            <button id="lander-submit-btn" type="submit" class="rbx-lander-signup-btn">
+              Sign Up
+            </button>
+            <a href="/login" class="rbx-lander-login-btn">Log In</a>
+          </form>
+        </section>
+      </main>
+    </div>
+
+    <!-- Complete Roblox Footer -->
+    <footer class="rbx-lander-footer">
+      <div class="rbx-lander-footer-inner">
+        <nav class="rbx-lander-footer-links" aria-label="Footer">
+          <a href="/info/about">About Us</a>
+          <a href="/info/jobs">Jobs</a>
+          <a href="/info/blog">Newsroom</a>
+          <a href="/info/parents">Parents</a>
+          <a href="/giftcards">Buy Gift Cards</a>
+          <a href="/support">Help</a>
+          <a href="/info/terms">Terms</a>
+          <a href="/info/accessibility">Accessibility</a>
+          <a href="/info/privacy">Privacy</a>
+          <a href="/info/privacy">Your Privacy Choices</a>
+          <a href="/info/about">Sitemap</a>
+        </nav>
+
+        <div class="rbx-lander-footer-bottom">
+          <div>
+            <select id="lander-lang" class="rbx-lang-select" aria-label="Language">
+              <option value="en">English (United States)</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="pt">Português</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+              <option value="zh">中文 (简体)</option>
+            </select>
+          </div>
+          <div>
+            &copy;2026 Roblox Corporation. Roblox, the Roblox logo and Powering Imagination are among our registered and unregistered trademarks in the U.S. and other countries.
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      import { AccountApi } from '../lib/api';
+
+      /* 1. If already signed in, smoothly redirect to /home */
+      (async () => {
+        try {
+          const res = await fetch('/roblox/account/me', {
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+          if (res.ok) {
+            const me = (await res.json().catch(() => null)) as {
+              authenticated?: boolean;
+              isGuest?: boolean;
+              userId?: string | number;
+              username?: string;
+              accountId?: number;
+              id?: number;
+            } | null;
+            if (me && me.authenticated !== false && !me.isGuest && (me.userId || me.username || me.accountId || me.id)) {
+              window.location.replace('/home');
+              return;
+            }
+          }
+        } catch {
+          // Guest or offline - stay on lander
+        }
+      })();
+
+      /* 2. Register PWA service worker */
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+        });
+      }
+
+      /* 3. Password visibility toggle */
+      const passInput = document.getElementById('lander-password') as HTMLInputElement | null;
+      const passToggle = document.getElementById('lander-pass-toggle') as HTMLButtonElement | null;
+      passToggle?.addEventListener('click', () => {
+        if (!passInput || !passToggle) return;
+        const showing = passInput.type === 'text';
+        passInput.type = showing ? 'password' : 'text';
+        passToggle.textContent = showing ? 'Show' : 'Hide';
+        passToggle.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      });
+
+      /* 5. Optional Gender toggle buttons */
+      const genderBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.rbx-gender-btn'));
+      genderBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const wasPressed = btn.getAttribute('aria-pressed') === 'true';
+          genderBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
+          if (!wasPressed) btn.setAttribute('aria-pressed', 'true');
+        });
+      });
+
+      /* 6. Language persistence */
+      const langSelect = document.getElementById('lander-lang') as HTMLSelectElement | null;
+      if (langSelect) {
+        try {
+          const saved = localStorage.getItem('rbx-lang');
+          if (saved) langSelect.value = saved;
+        } catch {
+          // ignore storage errors
+        }
+        langSelect.addEventListener('change', () => {
+          try {
+            localStorage.setItem('rbx-lang', langSelect.value);
+          } catch {
+            // ignore
+          }
+        });
+      }
+
+      /* 7. Sign Up form submission -> /home */
+      const form = document.getElementById('lander-signup-form') as HTMLFormElement | null;
+      const errEl = document.getElementById('lander-error');
+      const submitBtn = document.getElementById('lander-submit-btn') as HTMLButtonElement | null;
+
+      function showError(msg: string): void {
+        if (!errEl) return;
+        errEl.textContent = msg;
+        errEl.hidden = false;
+      }
+
+      form?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (errEl) errEl.hidden = true;
+        const fd = new FormData(form);
+        const username = String(fd.get('username') || '').trim();
+        const password = String(fd.get('password') || '');
+
+        if (username.length < 3) {
+          showError('Username must be at least 3 characters long.');
+          return;
+        }
+        if (password.length < 8) {
+          showError('Password must be at least 8 characters long.');
+          return;
+        }
+
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Creating Account...';
+        }
+
+        try {
+          await AccountApi.signup(username, username, password);
+          window.location.href = '/home';
+        } catch (err) {
+          showError(err instanceof Error ? err.message : 'Sign up failed. Please try again.');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Sign Up';
+          }
+        }
+      });
+    </script>
+  </body>
+</html>
+
+<style>
+  .rbx-mosaic-tag::before {
+    content: attr(data-tag);
+  }
+
+  .rbx-mosaic-label::before {
+    content: attr(data-label);
+  }
+
+  .rbx-lander-gender-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 8px;
+    overflow: hidden;
+    background: rgba(13, 15, 19, 0.72);
+  }
+
+  .rbx-gender-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+  }
+
+  .rbx-gender-btn + .rbx-gender-btn {
+    border-left: 1px solid rgba(255, 255, 255, 0.22);
+  }
+
+  .rbx-gender-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .rbx-gender-btn[aria-pressed='true'] {
+    background: rgba(51, 95, 255, 0.24);
+  }
+
+  .rbx-sprite-icon {
+    display: inline-block;
+    width: 28px;
+    height: 28px;
+    vertical-align: middle;
+    background-repeat: no-repeat;
+    background-size: 200%;
+    background-image: url('/icons/roblox/official/icon-sprite.svg');
+  }
+
+  :global([data-theme="dark"]) .rbx-sprite-icon {
+    background-image: url('/icons/roblox/official/sprite-checkbox-input-type.svg');
+  }
+
+  .rbx-sprite-male {
+    background-position: 0 -140px;
+  }
+
+  .rbx-sprite-male:hover,
+  .rbx-gender-btn:hover .rbx-sprite-male,
+  .rbx-gender-btn[aria-pressed='true'] .rbx-sprite-male {
+    background-position: -28px -140px;
+  }
+
+  .rbx-sprite-female {
+    background-position: 0 -168px;
+  }
+
+  .rbx-sprite-female:hover,
+  .rbx-gender-btn:hover .rbx-sprite-female,
+  .rbx-gender-btn[aria-pressed='true'] .rbx-sprite-female {
+    background-position: -28px -168px;
+  }
+</style>

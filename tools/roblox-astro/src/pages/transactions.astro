@@ -1,0 +1,85 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Table from '../components/Table.astro';
+---
+<Shell title="My Transactions" activePath="/transactions">
+  <div class="rbx-page-header">
+    <h1 class="rbx-page-title">My Transactions</h1>
+    <select id="tx-type-filter" class="rbx-select" style="width:200px">
+      <option value="all">All Types</option>
+      <option value="trade_debit">Purchases (Debit)</option>
+      <option value="trade_credit">Sales (Credit)</option>
+      <option value="p2p_debit">P2P Outgoing</option>
+      <option value="p2p_credit">P2P Incoming</option>
+      <option value="grant">Grants</option>
+    </select>
+  </div>
+
+  <div class="rbx-summary-cards">
+    <div class="rbx-summary-card">
+      <div class="rbx-summary-card-label">Incoming Robux</div>
+      <div id="tx-incoming" class="rbx-summary-card-val">R$ 0</div>
+    </div>
+    <div class="rbx-summary-card">
+      <div class="rbx-summary-card-label">Outgoing Robux</div>
+      <div id="tx-outgoing" class="rbx-summary-card-val">R$ 0</div>
+    </div>
+    <div class="rbx-summary-card">
+      <div class="rbx-summary-card-label">Pending Robux</div>
+      <div id="tx-pending" class="rbx-summary-card-val">R$ 0</div>
+    </div>
+  </div>
+
+  <Table id="tx-table" headers={['Date', 'Type', 'Delta (R$)', 'Balance After', 'Reference']}>
+    <tr>
+      <td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Loading transactions...</td>
+    </tr>
+  </Table>
+
+  <script>
+    import { MarketApi, escapeHtml } from '../lib/api';
+
+    const filterEl = document.getElementById('tx-type-filter') as HTMLSelectElement | null;
+    const tbody = document.querySelector('#tx-table tbody');
+
+    async function loadTransactions(): Promise<void> {
+      if (!tbody) return;
+      const type = filterEl?.value || 'all';
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Loading...</td></tr>`;
+      try {
+        const res = await MarketApi.transactions(type, 50);
+        const setVal = (id: string, v: number) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = `R$ ${v}`;
+        };
+        setVal('tx-incoming', res.summary.incomingUnits);
+        setVal('tx-outgoing', res.summary.outgoingUnits);
+        setVal('tx-pending', res.summary.pendingUnits);
+
+        if (!res.transactions.length) {
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">No transactions found.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = res.transactions
+          .map(
+            (tx) => `
+            <tr>
+              <td>${escapeHtml(tx.createdAt)}</td>
+              <td><span class="rbx-pill">${escapeHtml(tx.entryType)}</span></td>
+              <td style="font-weight:700;color:${tx.deltaUnits >= 0 ? 'var(--rbx-online)' : 'var(--rbx-danger)'}">
+                ${tx.deltaUnits >= 0 ? '+' : ''}${tx.deltaUnits}
+              </td>
+              <td>R$ ${tx.balanceAfterUnits}</td>
+              <td><code>${escapeHtml(tx.idempotencyKey || `#${tx.ledgerId}`)}</code></td>
+            </tr>`,
+          )
+          .join('');
+      } catch {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--rbx-text-muted)">Sign in to view your transactions.</td></tr>`;
+      }
+    }
+
+    filterEl?.addEventListener('change', () => void loadTransactions());
+    void loadTransactions();
+  </script>
+</Shell>

@@ -252,6 +252,11 @@ void hw_quic_stream_stop(hw_quic_conn *q, uint64_t id, uint64_t app_error);
 // queue is full (it is dropped, as UDP would).
 int hw_quic_datagram_send(hw_quic_conn *q, const uint8_t *data, size_t len);
 
+// Queue a DATAGRAM frame assembled from a prefix and payload directly into the connection's
+// pooled queue slot, avoiding an intermediate copy when a higher layer prepends a context ID.
+int hw_quic_datagram_send_parts(hw_quic_conn *q, const uint8_t *prefix, size_t prefix_len, const uint8_t *data,
+                                size_t len);
+
 // The largest DATAGRAM payload that fits one packet on the current path, 0 when the peer
 // accepts none.
 size_t hw_quic_datagram_max(const hw_quic_conn *q);

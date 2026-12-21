@@ -1,0 +1,532 @@
+@import './parity.css';
+
+/* ==========================================================================
+   1:1 Roblox Logged-Out Lander (Cosmic Tilted Experience Mosaic + Signup Card)
+   Zero outbound requests — 100% local CSS/SVG experience wall
+   ========================================================================== */
+
+.rbx-lander-body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: #0b0d12;
+  color: #f7f7f8;
+  font-family: var(--rbx-font-display);
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Full-Viewport Tilted Cosmic Mosaic Backdrop ---- */
+.rbx-lander-stage {
+  position: relative;
+  flex: 1 0 auto;
+  min-height: calc(100vh - 156px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 68px 16px 40px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.rbx-mosaic-wall {
+  position: absolute;
+  inset: -18%;
+  z-index: -2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  transform: rotate(-11deg) scale(1.14);
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.72;
+}
+
+.rbx-mosaic-row {
+  display: flex;
+  gap: 14px;
+  width: max-content;
+  will-change: transform;
+}
+
+.rbx-mosaic-row--fwd {
+  animation: rbx-mosaic-drift-fwd 78s linear infinite;
+}
+
+.rbx-mosaic-row--rev {
+  animation: rbx-mosaic-drift-rev 86s linear infinite;
+}
+
+.rbx-mosaic-row--slow {
+  animation: rbx-mosaic-drift-fwd 102s linear infinite;
+}
+
+@keyframes rbx-mosaic-drift-fwd {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes rbx-mosaic-drift-rev {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.rbx-mosaic-tile {
+  position: relative;
+  flex: 0 0 196px;
+  height: 118px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+
+.rbx-mosaic-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 82% 24%, rgba(255, 255, 255, 0.24) 0%, transparent 46%),
+    linear-gradient(180deg, transparent 36%, rgba(8, 10, 16, 0.74) 100%);
+  pointer-events: none;
+}
+
+.rbx-mosaic-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 22px 22px;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.rbx-mosaic-tag {
+  position: relative;
+  z-index: 1;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(11, 13, 18, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.rbx-mosaic-label {
+  position: relative;
+  z-index: 1;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Cosmic radial vignette + edge fade */
+.rbx-lander-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse 68% 66% at 50% 46%, rgba(16, 20, 32, 0.42) 0%, rgba(11, 13, 18, 0.84) 68%, rgba(8, 10, 14, 0.96) 100%),
+    linear-gradient(180deg, rgba(8, 10, 14, 0.72) 0%, transparent 18%, transparent 80%, #0b0d12 100%);
+  pointer-events: none;
+}
+
+/* ---- Top Bar (Log In button) ---- */
+.rbx-lander-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 24px;
+}
+
+.rbx-lander-top-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.rbx-lander-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rbx-lander-top-login {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 20px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #191b1d;
+  font-size: 14px;
+  font-weight: 700;
+  transition:
+    background-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.rbx-lander-top-login:hover {
+  background: #ffffff;
+}
+
+/* ---- Centered Brand Wordmark ---- */
+.rbx-lander-hero {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  z-index: 2;
+}
+
+.rbx-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #ffffff;
+  text-shadow: 0 6px 24px rgba(0, 0, 0, 0.65);
+  user-select: none;
+}
+
+.rbx-wordmark-svg {
+  height: 44px;
+  width: auto;
+  display: block;
+}
+
+/* ---- Signup Card (1:1 Roblox Dark Translucent Card) ---- */
+.rbx-signup-card {
+  width: 100%;
+  background: rgba(25, 27, 29, 0.93);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 24px 24px 20px;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.68);
+}
+
+.rbx-signup-heading {
+  margin: 0 0 18px;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #ffffff;
+}
+
+.rbx-lander-field {
+  margin-bottom: 14px;
+}
+
+.rbx-lander-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #d5d7dd;
+}
+
+.rbx-lander-birthday-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 0.85fr 1fr;
+  gap: 8px;
+}
+
+.rbx-lander-input,
+.rbx-lander-select {
+  width: 100%;
+  height: 38px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(13, 15, 19, 0.88);
+  color: #ffffff;
+  font-size: 14px;
+  outline: none;
+  transition:
+    border-color var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    box-shadow var(--time-200, 200ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.rbx-lander-input::placeholder {
+  color: #8c919b;
+}
+
+.rbx-lander-input:focus,
+.rbx-lander-select:focus {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(51, 95, 255, 0.35);
+}
+
+.rbx-lander-select option {
+  background: #191b1d;
+  color: #ffffff;
+}
+
+.rbx-lander-pass-wrap {
+  position: relative;
+}
+
+.rbx-lander-pass-wrap .rbx-lander-input {
+  padding-right: 54px;
+}
+
+.rbx-lander-pass-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: #bdbebe;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.rbx-lander-pass-toggle:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.rbx-lander-gender-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.rbx-gender-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(13, 15, 19, 0.72);
+  color: #d5d7dd;
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    border-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    background-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.rbx-gender-btn:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+  color: #ffffff;
+}
+
+.rbx-gender-btn[aria-pressed='true'] {
+  border-color: #335fff;
+  background: rgba(51, 95, 255, 0.24);
+  color: #ffffff;
+}
+
+.rbx-lander-terms {
+  margin: 12px 0 14px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #a9adb7;
+}
+
+.rbx-lander-terms a {
+  color: #6699ff;
+  text-decoration: underline;
+}
+
+.rbx-lander-signup-btn {
+  width: 100%;
+  height: 42px;
+  border: 0;
+  border-radius: 8px;
+  background: #00b06f;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  transition:
+    background-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    transform var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.rbx-lander-signup-btn:hover {
+  background: #00c47c;
+}
+
+.rbx-lander-signup-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.rbx-lander-login-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 38px;
+  margin-top: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 8px;
+  background: transparent;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  transition:
+    background-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--time-100, 100ms) var(--ease-standard-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.rbx-lander-login-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.rbx-lander-error {
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(226, 35, 26, 0.2);
+  border: 1px solid rgba(226, 35, 26, 0.55);
+  color: #ffd4d2;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+/* ---- Lander Footer ---- */
+.rbx-lander-footer {
+  position: relative;
+  z-index: 2;
+  background: #111317;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 24px 20px 28px;
+  color: #bdbebe;
+  font-size: 12px;
+}
+
+.rbx-lander-footer-inner {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rbx-lander-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 22px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rbx-lander-footer-links a {
+  color: #d5d7dd;
+}
+
+.rbx-lander-footer-links a:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.rbx-lander-footer-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.rbx-lang-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: #191b1d;
+  color: #f7f7f8;
+  font-size: 12px;
+}
+
+/* ---- Reduced Motion & Mobile 390x844 Parity ---- */
+@media (prefers-reduced-motion: reduce) {
+  .rbx-mosaic-row--fwd,
+  .rbx-mosaic-row--rev,
+  .rbx-mosaic-row--slow {
+    animation: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .rbx-lander-stage {
+    padding: 64px 12px 28px;
+  }
+
+  .rbx-lander-topbar {
+    padding: 12px 14px;
+  }
+
+  .rbx-wordmark-svg {
+    height: 36px;
+  }
+
+  .rbx-signup-card {
+    padding: 20px 16px 18px;
+  }
+
+  .rbx-signup-heading {
+    font-size: 17px;
+  }
+
+  .rbx-lander-birthday-grid {
+    grid-template-columns: 1.25fr 0.8fr 0.95fr;
+    gap: 6px;
+  }
+
+  .rbx-lander-footer-bottom {
+    flex-direction: column;
+    text-align: center;
+  }
+}

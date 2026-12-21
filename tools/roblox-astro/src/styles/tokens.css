@@ -1,0 +1,650 @@
+/* ==========================================================================
+   Roblox Web 1:1 Design Tokens & Captured Runtime Rules
+   Fonts: Official Roblox WOFF2 set (Builder Sans 100-800, Builder Extended
+   300-800, Comic Neue 400/700, Roboto Condensed 400 subsets,
+   text-security-disc 400) + Source Sans Pro (400/600)
+   ========================================================================== */
+
+/* ---- Builder Sans (14 official WOFF2 faces, normal + italic) ---- */
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-100.woff2') format('woff2');
+  font-weight: 100;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-100-italic.woff2') format('woff2');
+  font-weight: 100;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-300.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-300-italic.woff2') format('woff2');
+  font-weight: 300;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-400-italic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-500.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-500-italic.woff2') format('woff2');
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-600.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-600-italic.woff2') format('woff2');
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-700-italic.woff2') format('woff2');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-800.woff2') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-800-italic.woff2') format('woff2');
+  font-weight: 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* ---- Builder Extended (10 official WOFF2 faces, normal + italic) ---- */
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-300.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-300-italic.woff2') format('woff2');
+  font-weight: 300;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-400-italic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-600.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-600-italic.woff2') format('woff2');
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-700-italic.woff2') format('woff2');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-800.woff2') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Extended';
+  src: url('/fonts/BuilderExtended-800-italic.woff2') format('woff2');
+  font-weight: 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* ---- Builder Mono (1 official WOFF2 face) ---- */
+@font-face {
+  font-family: 'Builder Mono';
+  src: url('/fonts/BuilderMono-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---- Comic Neue (2 official WOFF2 faces, FoundationCss.css) ---- */
+@font-face {
+  font-family: 'Comic Neue';
+  src: url('/fonts/ComicNeue-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Comic Neue';
+  src: url('/fonts/ComicNeue-700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---- Roboto Condensed (6 official WOFF2 unicode-range subsets, ReactLogin.css) ---- */
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-cyrillic-ext.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-cyrillic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-greek.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF;
+}
+
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-vietnamese.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-latin-ext.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Roboto Condensed';
+  src: url('/fonts/RobotoCondensed-400-latin.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ---- text-security-disc (1 official WOFF2 face, ItemPurchase.css) ---- */
+@font-face {
+  font-family: 'text-security-disc';
+  src: url('/fonts/TextSecurityDisc-400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---- Source Sans Pro (retained legacy TTF; not in official Roblox WOFF2 mirror) ---- */
+@font-face {
+  font-family: 'Source Sans Pro';
+  src: url('/fonts/SourceSansPro-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Source Sans Pro';
+  src: url('/fonts/SourceSansPro-Semibold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* ---- Exact FoundationCss.css Semantic Tokens (live 1920x1080) ---- */
+  --color-surface-0: #ffffff;
+  --color-surface-100: #f7f7f8;
+  --color-content-emphasis: #202227;
+  --color-content-default: #494d5a;
+  --color-content-muted: #6a6f81;
+  --color-content-link: #1446ff;
+  --color-stroke-default: rgba(27, 37, 75, 0.12);
+  --color-stroke-emphasis: rgba(27, 37, 75, 0.16);
+  --color-state-hover: rgba(27, 37, 75, 0.08);
+  --color-state-press: rgba(27, 37, 75, 0.12);
+  --color-system-emphasis: #335fff;
+  --color-system-success: #39c582;
+  --color-extended-gray-500: #c8ccd0;
+  --btn-growth: #01854b;
+  --btn-growth-hover: #39c582;
+
+  /* ---- Core Light Theme Surface & Ink Tokens (live roblox.com) ---- */
+  --rbx-bg: #ffffff;
+  --rbx-surface: #f7f7f8;
+  --rbx-surface-raised: #ffffff;
+  --rbx-pill-hover: #f2f4f5;
+  --rbx-border: #e3e5e8;
+  --rbx-border-strong: rgba(27, 37, 75, 0.16);
+
+  --rbx-text-primary: #191b1d;
+  --rbx-text-secondary: #494d5a;
+  --rbx-text-muted: #606162;
+  --rbx-text-inverse: #ffffff;
+
+  /* ---- Brand & Semantic Accents ---- */
+  --rbx-accent: #335fff;
+  --rbx-accent-hover: #254de0;
+  --rbx-play: #0066ff;
+  --rbx-play-hover: #0052cc;
+  --rbx-success: #00a2ff;
+  --rbx-success-bg: #e6f5ff;
+  --rbx-online: #39c582;
+  --rbx-danger: #e2231a;
+  --rbx-danger-bg: #fdeceb;
+  --rbx-warning: #f68802;
+  --rbx-robux: #191b1d;
+
+  /* ---- Typography ---- */
+  --rbx-font-display: 'Builder Sans', 'Source Sans Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --rbx-font-body: 'Source Sans Pro', 'Builder Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --rbx-font-mono: 'Builder Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* ---- Spacing, Radii, Icons, Inputs (FoundationCss.css) ---- */
+  --gap-xxsmall: 2px;
+  --gap-xsmall: 4px;
+  --gap-small: 8px;
+  --gap-medium: 12px;
+  --gap-large: 16px;
+  --gap-xlarge: 20px;
+  --gap-xxlarge: 24px;
+
+  --radius-small: 4px;
+  --radius-medium: 8px;
+  --radius-large: 16px;
+  --radius-circle: 9999px;
+
+  --icon-size-xsmall: 12px;
+  --icon-size-small: 16px;
+  --icon-size-medium: 20px;
+  --icon-size-large: 24px;
+  --icon-size-xlarge: 28px;
+  --icon-size-xxlarge: 32px;
+
+  --input-size-xsmall: 24px;
+  --input-size-small: 32px;
+  --input-size-medium: 40px;
+  --input-size-large: 48px;
+
+  /* ---- Layout Constants (exact 1920x1080 live Roblox Web measurements) ---- */
+  --rbx-topnav-h: 40px;
+  --rbx-sidebar-w: 289px;
+  --rbx-content-max-w: 976px;
+  --rbx-footer-max-w: 1070px;
+  --rbx-content-pad-x: 24px;
+  --rbx-content-pad-y: 20px;
+
+  /* ---- Radii Aliases ---- */
+  --rbx-radius-xs: var(--radius-small);
+  --rbx-radius-sm: 6px;
+  --rbx-radius-md: var(--radius-medium);
+  --rbx-radius-lg: var(--radius-large);
+  --rbx-radius-pill: var(--radius-circle);
+
+  /* ---- Controls & Grids ---- */
+  --rbx-btn-h-sm: var(--input-size-small);
+  --rbx-btn-h-md: 36px;
+  --rbx-btn-h-lg: 60px;
+  --rbx-input-h: var(--input-size-small);
+  --rbx-grid-gap: var(--gap-large);
+  --rbx-grid-gap-sm: var(--gap-medium);
+
+  /* ---- Elevation & Z-index ---- */
+  --rbx-shadow-sm: 0 1px 3px rgba(25, 27, 29, 0.08);
+  --rbx-shadow-md: 0 4px 12px rgba(25, 27, 29, 0.12);
+  --rbx-shadow-lg: 0 8px 24px rgba(25, 27, 29, 0.18);
+  --rbx-z-sidebar: 1020;
+  --rbx-z-topnav: 1030;
+  --rbx-z-dropdown: 1040;
+  --rbx-z-chat: 1050;
+  --rbx-z-modal: 1080;
+  --rbx-z-toast: 1100;
+
+  /* ---- Captured Roblox Runtime Loading Overlay Tokens ---- */
+  --loading-bg: #272930;
+  --loading-fg: #f7f7f8;
+  --loading-muted: #bdbebe;
+  --loading-creator: #d5d7dd;
+  --loading-card-bg: rgb(32 34 39 / 80%);
+  --loading-error-bg: #393b3d;
+  --loading-icon-size: clamp(150px, 14.65vmax, 256px);
+  --loading-background-width: max(150vw, 177.78vh);
+  --loading-pan-distance: calc((var(--loading-background-width) - 100vw) / 2);
+  --loading-padding-top: 24px;
+  --loading-padding-right: 24px;
+  --loading-padding-bottom: 24px;
+  --loading-padding-left: 24px;
+}
+
+/* Dark theme override (triggered by user preference on /my/account) */
+:root[data-theme='dark'] {
+  --color-surface-0: #1e2022;
+  --color-surface-100: #232527;
+  --color-content-emphasis: #f7f7f8;
+  --color-content-default: #d5d7dd;
+  --color-content-muted: #bdbebe;
+  --color-content-link: #6699ff;
+  --color-stroke-default: #393b3d;
+  --color-stroke-emphasis: #53565a;
+  --color-state-hover: rgba(255, 255, 255, 0.08);
+  --color-state-press: rgba(255, 255, 255, 0.14);
+  --color-extended-gray-500: #393b3d;
+  --rbx-bg: #191b1d;
+  --rbx-surface: #232527;
+  --rbx-surface-raised: #2b2d30;
+  --rbx-pill-hover: #323539;
+  --rbx-border: #393b3d;
+  --rbx-border-strong: #53565a;
+  --rbx-text-primary: #f7f7f8;
+  --rbx-text-secondary: #d5d7dd;
+  --rbx-text-muted: #bdbebe;
+  --rbx-robux: #f7f7f8;
+  --rbx-success-bg: rgba(0, 162, 255, 0.16);
+  --rbx-danger-bg: rgba(226, 35, 26, 0.18);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- Reset ---- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: auto;
+  min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--rbx-bg);
+  color: var(--rbx-text-primary);
+  font-family: var(--rbx-font-display);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+/* ---- Captured Emscripten & Loading Overlay Rules (013764c92c3496c2.css) ---- */
+.emscripten {
+  display: block;
+  margin-right: auto;
+  margin-left: auto;
+  padding-right: 0;
+}
+
+textarea.emscripten {
+  width: 80%;
+  font-family: var(--rbx-font-mono);
+}
+
+div.emscripten {
+  text-align: center;
+}
+
+canvas.emscripten {
+  border: 0;
+  background-color: #000000;
+  cursor: none;
+  touch-action: none;
+}
+
+.fullscreencanvas,
+.mobilecanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  border: 0;
+}
+
+.desktopcanvas {
+  width: 1280px;
+  height: 720px;
+}
+
+.emscripten_border {
+  position: static;
+}
+
+#loading-overlay {
+  position: fixed;
+  z-index: 120;
+  inset: 0;
+  display: grid;
+  overflow: hidden;
+  place-items: center;
+  isolation: isolate;
+  background: var(--loading-bg);
+  color: var(--loading-fg);
+  font-family: var(--rbx-font-display);
+  font-weight: 400;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+
+#loading-overlay[hidden] {
+  display: none;
+}
+
+#loading-overlay.loading-exiting {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.loading-info-card {
+  position: relative;
+  z-index: 2;
+  width: calc(60vw - 28.8px);
+  max-width: 560px;
+  padding: calc(var(--loading-icon-size) / 2 + 36px) 24px 36px;
+  border-radius: var(--rbx-radius-md);
+  grid-area: 1 / 1;
+  background: var(--loading-card-bg);
+  text-align: center;
+}
+
+#loading-icon-shell {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--loading-icon-size);
+  height: var(--loading-icon-size);
+  overflow: hidden;
+  border-radius: var(--rbx-radius-md);
+  background: #656668;
+  transform: translate(-50%, -50%);
+}
+
+#loading-experience-title {
+  width: 80%;
+  margin: 0 auto;
+  color: var(--loading-fg);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 36px;
+}
+
+.loading-creator-line {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin-top: 24px;
+  color: var(--loading-creator);
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.loading-status-spinner {
+  position: absolute;
+  z-index: 3;
+  right: var(--loading-padding-right);
+  bottom: var(--loading-padding-bottom);
+  width: 24px;
+  height: 24px;
+  border: 3px solid rgb(255 255 255 / 30%);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: loading-spinner-rotation 0.9s linear infinite;
+}
+
+@keyframes loading-spinner-rotation {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #loading-overlay {
+    transition-duration: 0s;
+  }
+}

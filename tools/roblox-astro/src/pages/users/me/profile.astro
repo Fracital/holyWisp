@@ -1,0 +1,23 @@
+---
+import Shell from '../../../layouts/Shell.astro';
+---
+<Shell title="Profile" activePath="/users/me/profile">
+  <div class="rbx-panel" style="padding:24px;text-align:center;color:var(--rbx-text-muted)">
+    Redirecting to your profile...
+  </div>
+  <script>
+    import { fetchAccountMe } from '../../../lib/guest';
+    void (async () => {
+      try {
+        const me = await fetchAccountMe();
+        if (me.authenticated && !me.isGuest && me.user?.id) {
+          window.location.replace(`/users/${encodeURIComponent(String(me.user.id))}/profile`);
+          return;
+        }
+      } catch {
+        // fall through to login
+      }
+      window.location.replace('/login?next=/users/me/profile');
+    })();
+  </script>
+</Shell>

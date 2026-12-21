@@ -1,0 +1,877 @@
+---
+import Shell from '../../layouts/Shell.astro';
+---
+<Shell title="Configure Private Server" activePath="/private-server/configure">
+  <div id="configure-private-server-page" class="rbx-cps-root">
+    <div class="rbx-cps-header">
+      <img
+        id="cps-place-icon"
+        src="/icons/roblox/favicon.svg"
+        alt=""
+        width="64"
+        height="64"
+        class="rbx-cps-place-icon"
+      />
+      <div class="rbx-cps-header-copy">
+        <a id="cps-back-link" href="/games" class="rbx-cps-back-link">&larr; Back to Experience</a>
+        <h1 class="rbx-page-title rbx-cps-title">Configure Private Server</h1>
+        <p id="cps-game-name" class="rbx-cps-subtitle">Loading server details...</p>
+      </div>
+    </div>
+
+    <div id="cps-error" class="rbx-panel rbx-cps-error" role="alert" hidden>
+      <strong id="cps-error-title">Unable to load private server</strong>
+      <p id="cps-error-msg" style="margin:6px 0 0;color:var(--rbx-text-muted)"></p>
+      <div style="margin-top:12px">
+        <a href="/games" class="rbx-btn rbx-btn-sm">Browse Experiences</a>
+        <a href="/login" class="rbx-btn rbx-btn-primary rbx-btn-sm" style="margin-left:8px">Log In</a>
+      </div>
+    </div>
+
+    <div id="cps-content" hidden>
+      <section class="rbx-panel rbx-cps-section">
+        <h2 class="rbx-cps-section-title">Server Name</h2>
+        <form id="cps-name-form" class="rbx-cps-inline-form">
+          <input
+            id="cps-name-input"
+            type="text"
+            maxlength="50"
+            class="rbx-input"
+            placeholder="Enter a name for your private server"
+            aria-label="Private server name"
+          />
+          <button id="cps-name-save-btn" type="submit" class="rbx-btn rbx-btn-primary">Save</button>
+        </form>
+      </section>
+
+      <section class="rbx-panel rbx-cps-section">
+        <div class="rbx-cps-row">
+          <div>
+            <h2 class="rbx-cps-section-title" style="margin:0">Allow Joining</h2>
+            <p class="rbx-cps-help">When turned off, nobody can join using the private server link.</p>
+          </div>
+          <label class="rbx-cps-switch">
+            <input id="cps-active-toggle" type="checkbox" aria-label="Allow joining" />
+            <span class="rbx-cps-slider"></span>
+          </label>
+        </div>
+
+        <div id="cps-join-link-wrap" class="rbx-cps-join-wrap">
+          <label for="join-link" class="rbx-label">Private Server Link</label>
+          <div class="rbx-cps-inline-form">
+            <input id="join-link" type="text" readonly class="rbx-input" value="" />
+            <button id="cps-copy-link-btn" type="button" class="rbx-btn">Copy</button>
+            <button id="generate_private_server_link_btn" type="button" class="rbx-btn">Regenerate</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="rbx-panel rbx-cps-section">
+        <div class="rbx-cps-row" style="margin-bottom:16px">
+          <div>
+            <h2 class="rbx-cps-section-title" style="margin:0">Friends Allowed</h2>
+            <p class="rbx-cps-help">Allow your friends to join this private server without an invite.</p>
+          </div>
+          <label class="rbx-cps-switch">
+            <input id="cps-friends-toggle" type="checkbox" aria-label="Friends allowed" />
+            <span class="rbx-cps-slider"></span>
+          </label>
+        </div>
+
+        <div class="rbx-cps-row" style="margin-bottom:12px">
+          <div>
+            <h2 class="rbx-cps-section-title" style="margin:0">Server Members</h2>
+            <p class="rbx-cps-help">Players listed below can always join while Allow Joining is enabled.</p>
+          </div>
+          <button id="add-players-button" type="button" class="rbx-btn">Add Players</button>
+        </div>
+
+        <div id="cps-members-list" class="rbx-cps-chips"></div>
+        <p id="cps-members-empty" class="rbx-cps-help" style="margin-top:8px" hidden>
+          No players added yet.
+        </p>
+      </section>
+
+      <section class="rbx-panel rbx-cps-section">
+        <div class="rbx-cps-row">
+          <div>
+            <h2 class="rbx-cps-section-title" style="margin:0">Subscription Status</h2>
+            <p id="cps-sub-date-label" class="rbx-cps-help">Renewal date: --</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px">
+            <span id="cps-sub-price" class="rbx-cps-price-badge">Free</span>
+            <label class="rbx-cps-switch">
+              <input id="subscription-status-toggle" type="checkbox" aria-label="Subscription renewal" />
+              <span class="rbx-cps-slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="rbx-panel rbx-cps-section rbx-cps-danger-zone">
+        <div class="rbx-cps-row">
+          <div>
+            <h2 class="rbx-cps-section-title" style="margin:0">Shutdown Server</h2>
+            <p class="rbx-cps-help">Disconnect all players currently in this private server instance.</p>
+          </div>
+          <button id="cps-shutdown-btn" type="button" class="rbx-btn rbx-cps-btn-danger">Shutdown Server</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="cps-add-modal" class="rbx-cps-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cps-add-modal-title" hidden>
+      <div class="rbx-cps-modal">
+        <div class="rbx-cps-modal-head">
+          <h3 id="cps-add-modal-title" style="margin:0;font-size:18px">Add Players</h3>
+          <button type="button" class="rbx-cps-modal-close" data-close-modal="cps-add-modal" aria-label="Close">&times;</button>
+        </div>
+        <div class="rbx-cps-modal-body">
+          <input
+            id="cps-user-search-input"
+            type="search"
+            class="rbx-input"
+            placeholder="Search by username..."
+            autocomplete="off"
+          />
+          <div id="cps-user-search-results" class="rbx-cps-search-results"></div>
+        </div>
+        <div class="rbx-cps-modal-foot">
+          <button type="button" class="rbx-btn" data-close-modal="cps-add-modal">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="cps-confirm-modal" class="rbx-cps-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cps-confirm-title" hidden>
+      <div class="rbx-cps-modal">
+        <div class="rbx-cps-modal-head">
+          <h3 id="cps-confirm-title" style="margin:0;font-size:18px">Confirm Action</h3>
+          <button type="button" class="rbx-cps-modal-close" data-close-modal="cps-confirm-modal" aria-label="Close">&times;</button>
+        </div>
+        <div class="rbx-cps-modal-body">
+          <p id="cps-confirm-body" style="margin:0;color:var(--rbx-text-secondary)"></p>
+        </div>
+        <div class="rbx-cps-modal-foot">
+          <button type="button" class="rbx-btn" data-close-modal="cps-confirm-modal">Cancel</button>
+          <button id="cps-confirm-ok-btn" type="button" class="rbx-btn rbx-cps-btn-danger">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <style>
+    .rbx-cps-root {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 16px 0 40px;
+    }
+    .rbx-cps-header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .rbx-cps-place-icon {
+      width: 64px;
+      height: 64px;
+      border-radius: 10px;
+      object-fit: cover;
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border);
+      flex: 0 0 64px;
+    }
+    .rbx-cps-header-copy {
+      min-width: 0;
+    }
+    .rbx-cps-back-link {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+      text-decoration: none;
+    }
+    .rbx-cps-back-link:hover {
+      text-decoration: underline;
+    }
+    .rbx-cps-title {
+      margin: 2px 0;
+    }
+    .rbx-cps-subtitle {
+      margin: 0;
+      font-size: 14px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-cps-section {
+      padding: 18px 20px;
+      margin-bottom: 14px;
+    }
+    .rbx-cps-section-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0 0 10px;
+    }
+    .rbx-cps-help {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-cps-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-inline-form {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .rbx-cps-inline-form .rbx-input {
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+    .rbx-cps-join-wrap {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rbx-border);
+    }
+    .rbx-cps-switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+      flex: 0 0 44px;
+    }
+    .rbx-cps-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .rbx-cps-slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      background: var(--rbx-border-strong, #b8b8be);
+      border-radius: 999px;
+      transition: background 0.15s ease;
+    }
+    .rbx-cps-slider::before {
+      content: '';
+      position: absolute;
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      top: 3px;
+      background: #ffffff;
+      border-radius: 50%;
+      transition: transform 0.15s ease;
+    }
+    .rbx-cps-switch input:checked + .rbx-cps-slider {
+      background: #00b06f;
+    }
+    .rbx-cps-switch input:checked + .rbx-cps-slider::before {
+      transform: translateX(20px);
+    }
+    .rbx-cps-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .rbx-cps-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 36px;
+      padding: 0 8px 0 8px;
+      border-radius: 999px;
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .rbx-cps-chip-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: var(--rbx-border);
+    }
+    .rbx-cps-chip-remove {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--rbx-text-muted);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+    }
+    .rbx-cps-chip-remove:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+    .rbx-cps-price-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--rbx-surface-raised);
+      border: 1px solid var(--rbx-border);
+    }
+    .rbx-cps-btn-danger {
+      background: #d93838;
+      border-color: #d93838;
+      color: #ffffff;
+    }
+    .rbx-cps-btn-danger:hover {
+      background: #bf2c2c;
+    }
+    .rbx-cps-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      background: rgba(0, 0, 0, 0.52);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .rbx-cps-modal-backdrop[hidden] {
+      display: none !important;
+    }
+    .rbx-cps-modal {
+      width: 100%;
+      max-width: 440px;
+      background: var(--rbx-surface, #ffffff);
+      border: 1px solid var(--rbx-border);
+      border-radius: 12px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.25);
+      overflow: hidden;
+    }
+    .rbx-cps-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+    .rbx-cps-modal-close {
+      border: 0;
+      background: transparent;
+      color: var(--rbx-text-muted);
+      font-size: 22px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .rbx-cps-modal-body {
+      padding: 16px 18px;
+    }
+    .rbx-cps-modal-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--rbx-border);
+    }
+    .rbx-cps-search-results {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .rbx-cps-search-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--rbx-border);
+    }
+  </style>
+
+  <script>
+    interface VipUser {
+      id: number;
+      name: string;
+      displayName: string;
+    }
+    interface VipServer {
+      id: number;
+      name: string;
+      game: { id: number; name: string; rootPlace: { id: number } };
+      joinCode: string;
+      link: string;
+      active: boolean;
+      permissions: {
+        clanAllowed: boolean;
+        enemyClanId: number | null;
+        friendsAllowed: boolean;
+        users: VipUser[];
+      };
+      subscription: {
+        active: boolean;
+        expired: boolean;
+        expirationDate: string;
+        price: number;
+        canRenew: boolean;
+      };
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const vipId = params.get('privateServerId') || '';
+    let currentServer: VipServer | null = null;
+    let pendingConfirmAction: (() => Promise<void>) | null = null;
+
+    function toast(msg: string, kind: 'success' | 'error' | 'info' = 'info'): void {
+      window.rbxToast?.(msg, kind);
+    }
+
+    function escapeHtml(s: string): string {
+      return String(s).replace(/[&<>"']/g, (ch) => {
+        if (ch === '&') return '&amp;';
+        if (ch === '<') return '&lt;';
+        if (ch === '>') return '&gt;';
+        if (ch === '"') return '&quot;';
+        return '&#39;';
+      });
+    }
+
+    function showError(title: string, msg: string): void {
+      const errBox = document.getElementById('cps-error');
+      const errTitle = document.getElementById('cps-error-title');
+      const errMsg = document.getElementById('cps-error-msg');
+      const content = document.getElementById('cps-content');
+      if (errTitle) errTitle.textContent = title;
+      if (errMsg) errMsg.textContent = msg;
+      if (errBox) errBox.hidden = false;
+      if (content) content.hidden = true;
+    }
+
+    function openModal(id: string): void {
+      const el = document.getElementById(id);
+      if (el) el.hidden = false;
+    }
+
+    function closeModal(id: string): void {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+
+    function openConfirm(title: string, body: string, okLabel: string, action: () => Promise<void>): void {
+      const t = document.getElementById('cps-confirm-title');
+      const b = document.getElementById('cps-confirm-body');
+      const ok = document.getElementById('cps-confirm-ok-btn');
+      if (t) t.textContent = title;
+      if (b) b.textContent = body;
+      if (ok) ok.textContent = okLabel;
+      pendingConfirmAction = action;
+      openModal('cps-confirm-modal');
+    }
+
+    async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
+        ...init,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          data?.errors?.[0]?.message || data?.message || `Request failed (${res.status})`;
+        throw new Error(msg);
+      }
+      return data as T;
+    }
+
+    function renderServer(srv: VipServer): void {
+      currentServer = srv;
+      const errBox = document.getElementById('cps-error');
+      const content = document.getElementById('cps-content');
+      if (errBox) errBox.hidden = true;
+      if (content) content.hidden = false;
+
+      const placeId = srv.game?.rootPlace?.id || srv.game?.id || 0;
+      const backLink = document.getElementById('cps-back-link') as HTMLAnchorElement | null;
+      if (backLink && placeId > 0) backLink.href = `/games/${placeId}`;
+
+      const icon = document.getElementById('cps-place-icon') as HTMLImageElement | null;
+      if (icon && placeId > 0) icon.src = `/roblox/thumbnails/GameIcon/${placeId}?size=150x150`;
+
+      const gameName = document.getElementById('cps-game-name');
+      if (gameName) gameName.textContent = srv.game?.name || `Experience #${placeId}`;
+
+      const nameInput = document.getElementById('cps-name-input') as HTMLInputElement | null;
+      if (nameInput) nameInput.value = srv.name || '';
+
+      const activeToggle = document.getElementById('cps-active-toggle') as HTMLInputElement | null;
+      if (activeToggle) activeToggle.checked = !!srv.active;
+
+      const joinLinkInput = document.getElementById('join-link') as HTMLInputElement | null;
+      const copyBtn = document.getElementById('cps-copy-link-btn') as HTMLButtonElement | null;
+      const regenBtn = document.getElementById('generate_private_server_link_btn') as HTMLButtonElement | null;
+      const fullLink = srv.link
+        ? srv.link.startsWith('http')
+          ? srv.link
+          : `${window.location.origin}${srv.link}`
+        : '';
+      if (joinLinkInput) joinLinkInput.value = srv.active ? fullLink : 'Allow Joining is disabled';
+      if (copyBtn) copyBtn.disabled = !srv.active || !fullLink;
+      if (regenBtn) regenBtn.disabled = !srv.active;
+
+      const friendsToggle = document.getElementById('cps-friends-toggle') as HTMLInputElement | null;
+      if (friendsToggle) friendsToggle.checked = !!srv.permissions?.friendsAllowed;
+
+      const addBtn = document.getElementById('add-players-button') as HTMLButtonElement | null;
+      if (addBtn) addBtn.disabled = !srv.active;
+
+      renderMembers(srv.permissions?.users || []);
+
+      const subToggle = document.getElementById('subscription-status-toggle') as HTMLInputElement | null;
+      if (subToggle) {
+        subToggle.checked = !!srv.subscription?.active;
+        subToggle.disabled = !srv.subscription?.canRenew;
+      }
+      const subPrice = document.getElementById('cps-sub-price');
+      if (subPrice) {
+        const p = srv.subscription?.price || 0;
+        subPrice.textContent = p > 0 ? `${p} Robux / mo` : 'Free';
+      }
+      const subDate = document.getElementById('cps-sub-date-label');
+      if (subDate) {
+        const iso = srv.subscription?.expirationDate || '';
+        const formatted = iso ? new Date(iso).toLocaleDateString() : '--';
+        subDate.textContent = srv.subscription?.active
+          ? `Renewal date: ${formatted}`
+          : `Expiration date: ${formatted}`;
+      }
+    }
+
+    function renderMembers(users: VipUser[]): void {
+      const list = document.getElementById('cps-members-list');
+      const empty = document.getElementById('cps-members-empty');
+      if (!list) return;
+      if (!users.length) {
+        list.innerHTML = '';
+        if (empty) empty.hidden = false;
+        return;
+      }
+      if (empty) empty.hidden = true;
+      list.innerHTML = users
+        .map(
+          (u) => `
+          <span class="rbx-cps-chip">
+            <img
+              class="rbx-cps-chip-avatar"
+              src="/roblox/thumbnails/AvatarHeadshot/${u.id}?size=48x48"
+              alt=""
+            />
+            <span>${escapeHtml(u.displayName || u.name)}</span>
+            <button
+              type="button"
+              class="rbx-cps-chip-remove"
+              data-remove-uid="${u.id}"
+              data-remove-name="${escapeHtml(u.displayName || u.name)}"
+              aria-label="Remove ${escapeHtml(u.displayName || u.name)}"
+            >&times;</button>
+          </span>`,
+        )
+        .join('');
+      list.querySelectorAll<HTMLButtonElement>('[data-remove-uid]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const uid = Number(btn.dataset.removeUid || '0');
+          const uname = btn.dataset.removeName || 'this player';
+          openConfirm(
+            'Remove Player',
+            `Remove ${uname} from this private server allowlist?`,
+            'Remove',
+            async () => {
+              if (!currentServer) return;
+              const perms = await apiJson<VipServer['permissions']>(
+                `/v1/vip-servers/${currentServer.id}/permissions`,
+                {
+                  method: 'PATCH',
+                  body: JSON.stringify({ usersToRemove: [uid] }),
+                },
+              );
+              currentServer.permissions = perms;
+              renderMembers(perms.users || []);
+              toast(`Removed ${uname}`, 'success');
+            },
+          );
+        });
+      });
+    }
+
+    async function loadServer(): Promise<void> {
+      if (!vipId || !/^\d+$/.test(vipId)) {
+        showError('Missing private server ID', 'Open this page from a game Servers tab.');
+        return;
+      }
+      try {
+        const srv = await apiJson<VipServer>(`/v1/vip-servers/${vipId}`);
+        renderServer(srv);
+      } catch (err) {
+        showError(
+          'Unable to load private server',
+          err instanceof Error ? err.message : 'Sign in and try again.',
+        );
+      }
+    }
+
+    document.getElementById('cps-name-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (!currentServer) return;
+      const input = document.getElementById('cps-name-input') as HTMLInputElement | null;
+      const name = (input?.value || '').trim();
+      if (!name) {
+        toast('Server name cannot be empty', 'error');
+        return;
+      }
+      try {
+        const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name }),
+        });
+        renderServer(updated);
+        toast('Server name saved', 'success');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to save name', 'error');
+      }
+    });
+
+    document.getElementById('cps-active-toggle')?.addEventListener('change', async (ev) => {
+      if (!currentServer) return;
+      const el = ev.target as HTMLInputElement;
+      try {
+        const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ active: el.checked }),
+        });
+        renderServer(updated);
+        toast(updated.active ? 'Allow Joining enabled' : 'Allow Joining disabled', 'success');
+      } catch (err) {
+        el.checked = !el.checked;
+        toast(err instanceof Error ? err.message : 'Failed to update setting', 'error');
+      }
+    });
+
+    document.getElementById('cps-copy-link-btn')?.addEventListener('click', async () => {
+      const input = document.getElementById('join-link') as HTMLInputElement | null;
+      if (!input || !input.value) return;
+      try {
+        await navigator.clipboard.writeText(input.value);
+        toast('Join link copied', 'success');
+      } catch {
+        input.select();
+        document.execCommand('copy');
+        toast('Join link copied', 'success');
+      }
+    });
+
+    document.getElementById('generate_private_server_link_btn')?.addEventListener('click', async () => {
+      if (!currentServer) return;
+      try {
+        const updated = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ newJoinCode: true }),
+        });
+        renderServer(updated);
+        toast('Generated a new private server link', 'success');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to regenerate link', 'error');
+      }
+    });
+
+    document.getElementById('cps-friends-toggle')?.addEventListener('change', async (ev) => {
+      if (!currentServer) return;
+      const el = ev.target as HTMLInputElement;
+      try {
+        const perms = await apiJson<VipServer['permissions']>(
+          `/v1/vip-servers/${currentServer.id}/permissions`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ friendsAllowed: el.checked }),
+          },
+        );
+        currentServer.permissions = perms;
+        toast(perms.friendsAllowed ? 'Friends can now join' : 'Friends access disabled', 'success');
+      } catch (err) {
+        el.checked = !el.checked;
+        toast(err instanceof Error ? err.message : 'Failed to update friends setting', 'error');
+      }
+    });
+
+    document.getElementById('subscription-status-toggle')?.addEventListener('change', async (ev) => {
+      if (!currentServer) return;
+      const el = ev.target as HTMLInputElement;
+      const desired = el.checked;
+      try {
+        const sub = await apiJson<VipServer['subscription']>(
+          `/v1/vip-servers/${currentServer.id}/subscription`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ active: desired, price: currentServer.subscription?.price || 0 }),
+          },
+        );
+        if (sub.active !== desired) {
+          const fresh = await apiJson<VipServer>(`/v1/vip-servers/${currentServer.id}`);
+          if (fresh.subscription.active !== desired) {
+            window.location.reload();
+            return;
+          }
+          renderServer(fresh);
+          return;
+        }
+        currentServer.subscription = sub;
+        renderServer(currentServer);
+        toast(sub.active ? 'Subscription renewal enabled' : 'Subscription renewal canceled', 'success');
+      } catch (err) {
+        el.checked = !desired;
+        toast(err instanceof Error ? err.message : 'Failed to update subscription', 'error');
+      }
+    });
+
+    document.getElementById('cps-shutdown-btn')?.addEventListener('click', () => {
+      if (!currentServer) return;
+      openConfirm(
+        'Shutdown Private Server',
+        'This will disconnect all active players from this private server instance.',
+        'Shutdown',
+        async () => {
+          if (!currentServer) return;
+          await apiJson('/v1/game-instances/shutdown', {
+            method: 'POST',
+            body: JSON.stringify({
+              placeId: currentServer.game?.rootPlace?.id || currentServer.game?.id || 0,
+              gameId: String(currentServer.id),
+              privateServerId: currentServer.id,
+            }),
+          });
+          toast('Shutdown signal sent', 'success');
+        },
+      );
+    });
+
+    document.getElementById('add-players-button')?.addEventListener('click', () => {
+      openModal('cps-add-modal');
+      const input = document.getElementById('cps-user-search-input') as HTMLInputElement | null;
+      if (input) input.focus();
+    });
+
+    let searchTimer: number | null = null;
+    document.getElementById('cps-user-search-input')?.addEventListener('input', (ev) => {
+      const q = ((ev.target as HTMLInputElement).value || '').trim();
+      if (searchTimer) window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(async () => {
+        const box = document.getElementById('cps-user-search-results');
+        if (!box) return;
+        if (q.length < 2) {
+          box.innerHTML = '';
+          return;
+        }
+        try {
+          const res = await apiJson<{ data: VipUser[] }>(
+            `/v1/users/search?keyword=${encodeURIComponent(q)}&limit=10`,
+          );
+          const users = res.data || [];
+          if (!users.length) {
+            box.innerHTML = '<p class="rbx-cps-help">No players found.</p>';
+            return;
+          }
+          box.innerHTML = users
+            .map(
+              (u) => `
+              <div class="rbx-cps-search-item">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <img class="rbx-cps-chip-avatar" src="/roblox/thumbnails/AvatarHeadshot/${u.id}?size=48x48" alt="" />
+                  <div style="min-width:0">
+                    <div style="font-weight:700;font-size:13px">${escapeHtml(u.displayName || u.name)}</div>
+                    <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(u.name)}</div>
+                  </div>
+                </div>
+                <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" data-add-uid="${u.id}">Add</button>
+              </div>`,
+            )
+            .join('');
+          box.querySelectorAll<HTMLButtonElement>('[data-add-uid]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (!currentServer) return;
+              const uid = btn.dataset.addUid || '';
+              try {
+                const inv = await apiJson<{ canInvite: boolean }>(
+                  `/v1/vip-server/can-invite/${encodeURIComponent(uid)}`,
+                );
+                if (!inv.canInvite) {
+                  toast('This player cannot be invited due to privacy settings', 'error');
+                  return;
+                }
+                const perms = await apiJson<VipServer['permissions']>(
+                  `/v1/vip-servers/${currentServer.id}/permissions`,
+                  {
+                    method: 'PATCH',
+                    body: JSON.stringify({ usersToAdd: [uid] }),
+                  },
+                );
+                currentServer.permissions = perms;
+                renderMembers(perms.users || []);
+                btn.disabled = true;
+                btn.textContent = 'Added';
+                toast('Player added to allowlist', 'success');
+              } catch (err) {
+                toast(err instanceof Error ? err.message : 'Failed to add player', 'error');
+              }
+            });
+          });
+        } catch (err) {
+          box.innerHTML = `<p class="rbx-cps-help">${escapeHtml(
+            err instanceof Error ? err.message : 'Search failed',
+          )}</p>`;
+        }
+      }, 220);
+    });
+
+    document.getElementById('cps-confirm-ok-btn')?.addEventListener('click', async () => {
+      const action = pendingConfirmAction;
+      pendingConfirmAction = null;
+      closeModal('cps-confirm-modal');
+      if (!action) return;
+      try {
+        await action();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Action failed', 'error');
+      }
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.closeModal;
+        if (target) closeModal(target);
+      });
+    });
+
+    document.querySelectorAll<HTMLElement>('.rbx-cps-modal-backdrop').forEach((bd) => {
+      bd.addEventListener('click', (ev) => {
+        if (ev.target === bd) bd.hidden = true;
+      });
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        closeModal('cps-add-modal');
+        closeModal('cps-confirm-modal');
+      }
+    });
+
+    void loadServer();
+  </script>
+</Shell>

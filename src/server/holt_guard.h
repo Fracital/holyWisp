@@ -73,8 +73,9 @@ int hw_holt_mint_wisp_ticket(const char *secret, const char *user_agent, const c
 void hw_holt_verify_wisp_ticket(const char *raw_token, const char *secret, const char *user_agent, const char *ip,
                                 int check_ip, int64_t now_ms, hw_holt_ticket_result *out);
 
-/* Render neutral decoy HTML and lightweight gate HTML into buf. Returns bytes written or -1. */
+/* Render neutral decoy HTML, lightweight gate HTML, and 403 filter-blocked HTML into buf. Returns bytes written or -1. */
 int hw_holt_render_cover_html(char *buf, size_t cap);
 int hw_holt_render_gate_html(const char *mount_prefix, char *buf, size_t cap);
+int hw_holt_render_blocked_html(const char *host, const char *category, char *buf, size_t cap);
 
 #endif

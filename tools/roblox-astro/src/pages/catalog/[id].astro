@@ -1,0 +1,297 @@
+---
+import Shell from '../../layouts/Shell.astro';
+
+export function getStaticPaths() {
+  return [{ params: { id: '1' } }, { params: { id: '2' } }, { params: { id: '3' } }];
+}
+
+const { id } = Astro.params;
+---
+<Shell title={`Catalog Item #${id}`} activePath="/catalog">
+  <div id="item-detail-root" data-default-item-id={id}>
+    <div style="margin-bottom:14px">
+      <a href="/catalog" class="rbx-see-all">&larr; Back to Marketplace</a>
+    </div>
+
+    <div class="rbx-item-detail-hero">
+      <div class="rbx-panel" style="padding:12px">
+        <div id="item-preview-stage" class="rbx-item-stage"></div>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">
+          <button id="item-tryon-btn" type="button" class="rbx-btn rbx-btn-sm">Try On</button>
+          <button id="item-reset-cam-btn" type="button" class="rbx-btn rbx-btn-sm">Reset View</button>
+          <a href="/my/avatar" class="rbx-btn rbx-btn-sm">Avatar Editor</a>
+        </div>
+      </div>
+
+      <div class="rbx-panel" style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <span id="item-category-pill" class="rbx-pill">Accessory</span>
+            <span id="item-limited-pill" class="rbx-pill" style="background:#f68802;color:#fff" hidden>LIMITED</span>
+          </div>
+          <h1 id="item-title" class="rbx-page-title">Catalog Item #{id}</h1>
+          <div id="item-creator" style="font-size:13px;color:var(--rbx-text-muted);margin-top:4px">By Roblox</div>
+        </div>
+
+        <div class="rbx-stat-grid" style="margin:0">
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Price</span>
+            <span id="item-price" class="rbx-stat-val">— R$</span>
+          </div>
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Remaining</span>
+            <span id="item-qty" class="rbx-stat-val">—</span>
+          </div>
+          <div class="rbx-stat-item">
+            <span class="rbx-stat-label">Recent Average Price (RAP)</span>
+            <span id="item-rap" class="rbx-stat-val">—</span>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button id="item-buy-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-lg" style="flex:1;min-width:160px;height:44px">
+            Buy Now
+          </button>
+          <a href="/trades" class="rbx-btn" style="height:44px;display:inline-flex;align-items:center">Trade</a>
+        </div>
+
+        <div id="item-tryon-banner" class="rbx-alert rbx-alert-info" hidden></div>
+
+        <div>
+          <h2 style="margin:0 0 6px;font-size:15px">Description</h2>
+          <p id="item-desc" style="margin:0;white-space:pre-wrap;color:var(--rbx-text-secondary);font-size:14px">
+            Loading item details...
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <section class="rbx-panel" style="margin-top:20px">
+      <div class="rbx-section-head">
+        <h2 class="rbx-section-title">Resellers</h2>
+        <span id="item-reseller-count" style="font-size:12px;color:var(--rbx-text-muted)">0 listings</span>
+      </div>
+      <div id="item-resellers-list">Loading resellers...</div>
+    </section>
+  </div>
+
+  <style>
+    .rbx-item-detail-hero {
+      display: grid;
+      grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    .rbx-item-stage {
+      width: 100%;
+      height: 360px;
+      border-radius: var(--rbx-radius-md);
+      overflow: hidden;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+    }
+
+    @media (max-width: 860px) {
+      .rbx-item-detail-hero {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-item-stage {
+        height: 300px;
+      }
+    }
+  </style>
+
+  <script>
+    import { MarketApi, Wave2MarketApi, Wave3Api, escapeHtml } from '../../lib/api';
+    import type { MarketListing } from '../../lib/api';
+    import { mountItemPreview3D } from '../../lib/preview_3d';
+    import type { ItemPreview3DHandle } from '../../lib/preview_3d';
+    import { renderEmptyState } from '../../lib/render';
+    import { showToast } from '../../lib/shell';
+    import { handleTransactionError, requireTransactAccount } from '../../lib/guest';
+
+    const root = document.getElementById('item-detail-root');
+    const stageEl = document.getElementById('item-preview-stage');
+    const titleEl = document.getElementById('item-title');
+    const creatorEl = document.getElementById('item-creator');
+    const catPill = document.getElementById('item-category-pill');
+    const limPill = document.getElementById('item-limited-pill');
+    const priceEl = document.getElementById('item-price');
+    const qtyEl = document.getElementById('item-qty');
+    const rapEl = document.getElementById('item-rap');
+    const descEl = document.getElementById('item-desc');
+    const buyBtn = document.getElementById('item-buy-btn') as HTMLButtonElement | null;
+    const tryOnBtn = document.getElementById('item-tryon-btn') as HTMLButtonElement | null;
+    const resetCamBtn = document.getElementById('item-reset-cam-btn') as HTMLButtonElement | null;
+    const tryOnBanner = document.getElementById('item-tryon-banner');
+    const resellersList = document.getElementById('item-resellers-list');
+    const resellerCount = document.getElementById('item-reseller-count');
+
+    const pathMatch = /\/catalog\/([^/?#]+)/.exec(window.location.pathname);
+    const queryId = new URLSearchParams(window.location.search).get('id');
+    const rawId = decodeURIComponent(queryId || pathMatch?.[1] || root?.dataset.defaultItemId || '1');
+
+    let previewHandle: ItemPreview3DHandle | null = null;
+    let activeListing: MarketListing | null = null;
+
+    function mountPreview(item: {
+      itemKey: string;
+      title: string;
+      category?: string;
+      subcategory?: string;
+      itemType?: string;
+      isLimited?: boolean;
+    }): void {
+      if (!stageEl) return;
+      if (previewHandle) {
+        previewHandle.update(item);
+        return;
+      }
+      previewHandle = mountItemPreview3D(stageEl, item, { autoRotate: true, showControls: true });
+    }
+
+    async function loadResellers(itemKey: string): Promise<void> {
+      if (!resellersList) return;
+      try {
+        const res = await Wave2MarketApi.resellers(itemKey, 20);
+        const rows = res.listings || res.resellers || [];
+        if (resellerCount) resellerCount.textContent = `${rows.length} listing${rows.length === 1 ? '' : 's'}`;
+        if (rows.length === 0) {
+          resellersList.innerHTML = renderEmptyState('No Active Resellers', 'No secondary reseller listings are active for this item.');
+          return;
+        }
+        resellersList.innerHTML = rows
+          .map(
+            (r) => `
+            <div class="rbx-server-card">
+              <div>
+                <strong>Seller #${r.sellerAccountId}</strong>
+                <div style="font-size:12px;color:var(--rbx-text-muted)">
+                  Listing #${r.listingId} · Qty ${r.quantityRemaining}/${r.quantityTotal}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <strong>${r.priceUnits.toLocaleString()} R$</strong>
+                <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-buy-reseller="${r.listingId}">Buy</button>
+              </div>
+            </div>
+          `,
+          )
+          .join('');
+        resellersList.querySelectorAll<HTMLButtonElement>('[data-buy-reseller]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            if (!requireTransactAccount('buy from a reseller')) return;
+            const lid = Number(btn.dataset.buyReseller);
+            try {
+              await MarketApi.buyListing(lid, 1);
+              showToast('Purchased from reseller!', 'success');
+              await loadResellers(itemKey);
+            } catch (err) {
+              if (handleTransactionError(err, 'buy from a reseller')) return;
+              showToast(err instanceof Error ? err.message : 'Purchase failed', 'error');
+            }
+          });
+        });
+      } catch {
+        resellersList.innerHTML = renderEmptyState('No Active Resellers', 'Reseller data is not available for this item yet.');
+      }
+    }
+
+    async function hydrate(): Promise<void> {
+      try {
+        const res = await MarketApi.listListings({ limit: 60 });
+        const numId = Number(rawId);
+        activeListing =
+          res.listings.find((l) => l.listingId === numId || l.itemKey === rawId) ||
+          res.listings[0] ||
+          null;
+      } catch {
+        activeListing = null;
+      }
+
+      if (!activeListing) {
+        const fallbackTitle = `Catalog Item #${rawId}`;
+        if (titleEl) titleEl.textContent = fallbackTitle;
+        if (descEl) descEl.textContent = 'Interactive 3D preview of this catalog item. Publish items in the Marketplace to enable live buying and resellers.';
+        if (priceEl) priceEl.textContent = 'Off Sale';
+        if (qtyEl) qtyEl.textContent = '0';
+        if (rapEl) rapEl.textContent = 'N/A';
+        if (buyBtn) buyBtn.disabled = true;
+        mountPreview({ itemKey: `item-${rawId}`, title: fallbackTitle, category: 'Accessories' });
+        if (resellersList) {
+          resellersList.innerHTML = renderEmptyState('No Resellers', 'This item is not currently listed on the Marketplace.');
+        }
+        return;
+      }
+
+      const item = activeListing;
+      document.title = `${item.title} - Roblox`;
+      if (titleEl) titleEl.textContent = item.title;
+      if (creatorEl) creatorEl.textContent = `Seller Account #${item.sellerAccountId} · Key: ${item.itemKey}`;
+      if (catPill) catPill.textContent = item.category || item.itemType || 'Accessory';
+      if (limPill) limPill.hidden = !item.isLimited;
+      if (priceEl) priceEl.textContent = `${item.priceUnits.toLocaleString()} R$`;
+      if (qtyEl) qtyEl.textContent = `${item.quantityRemaining} / ${item.quantityTotal}`;
+      if (descEl) descEl.textContent = item.description || 'No description provided.';
+
+      mountPreview({
+        itemKey: item.itemKey,
+        title: item.title,
+        category: item.category,
+        subcategory: item.subcategory,
+        itemType: item.itemType,
+        isLimited: item.isLimited,
+      });
+
+      try {
+        const rap = await MarketApi.getRap(item.itemKey);
+        if (rapEl) rapEl.textContent = `${rap.rapUnits.toLocaleString()} R$ (${rap.sampleCount} sales)`;
+      } catch {
+        if (rapEl) rapEl.textContent = 'No sales yet';
+      }
+
+      await loadResellers(item.itemKey);
+    }
+
+    buyBtn?.addEventListener('click', async () => {
+      if (!activeListing) return;
+      if (!requireTransactAccount(`buy "${activeListing.title}"`)) return;
+      try {
+        await MarketApi.buyListing(activeListing.listingId, 1);
+        showToast(`Purchased "${activeListing.title}"!`, 'success');
+        await hydrate();
+      } catch (err) {
+        if (handleTransactionError(err, `buy "${activeListing.title}"`)) return;
+        showToast(err instanceof Error ? err.message : 'Purchase failed (sign in required)', 'error');
+      }
+    });
+
+    tryOnBtn?.addEventListener('click', async () => {
+      const key = activeListing?.itemKey || `item-${rawId}`;
+      try {
+        const res = await Wave3Api.tryOnItem(key);
+        if (tryOnBanner) {
+          tryOnBanner.innerHTML = `Trying on <strong>${escapeHtml(res.title || activeListing?.title || key)}</strong> in 3D preview. <a href="/my/avatar" style="color:var(--color-content-link);font-weight:700">Open Avatar Editor &rarr;</a>`;
+          tryOnBanner.hidden = false;
+        }
+      } catch {
+        if (tryOnBanner) {
+          tryOnBanner.innerHTML = `Previewing <strong>${escapeHtml(activeListing?.title || key)}</strong> on the 3D turntable. <a href="/my/avatar" style="color:var(--color-content-link);font-weight:700">Customize Avatar &rarr;</a>`;
+          tryOnBanner.hidden = false;
+        }
+      }
+    });
+
+    resetCamBtn?.addEventListener('click', () => {
+      previewHandle?.resetCamera();
+    });
+
+    window.addEventListener('pagehide', () => {
+      previewHandle?.dispose();
+    });
+
+    void hydrate();
+  </script>
+</Shell>

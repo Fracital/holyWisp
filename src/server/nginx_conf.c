@@ -836,6 +836,7 @@ static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
 	memset(s, 0, sizeof(*s));
 	s->holt_wisp_check_ip = 1;
 	copy_str(s->holt_guard_mount, sizeof(s->holt_guard_mount), "/_holt/api/t");
+	copy_str(s->holt_filter_vendor, sizeof(s->holt_filter_vendor), "cloudflare");
 	memset(&ctx->server_git_opts[idx], 0, sizeof(ctx->server_git_opts[idx]));
 	return s;
 }
@@ -2153,6 +2154,46 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			memset(u, 0, sizeof(*u));
 			copy_str(u->name, sizeof(u->name), args[0]);
 			if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
+		} else if (strcmp(t.val, "captcha_app") == 0) {
+			if (argc < 1) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: captcha_app expects 'on|off [arg]'", lx->file, t.line);
+				return -1;
+			}
+			int on = 0;
+			if (parse_on_off(args[0], &on) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: captcha_app expects on|off", lx->file, t.line);
+				return -1;
+			}
+			if (on) {
+				if (srv->use_count >= HW_NGINX_MAX_USES) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: too many use directives", lx->file, t.line);
+					return -1;
+				}
+				hw_nginx_use *u = &srv->uses[srv->use_count++];
+				memset(u, 0, sizeof(*u));
+				copy_str(u->name, sizeof(u->name), "captcha_app");
+				if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
+			}
+		} else if (strcmp(t.val, "roblox_hwpk") == 0) {
+			if (argc < 1) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: roblox_hwpk expects 'on|off [arg]'", lx->file, t.line);
+				return -1;
+			}
+			int on = 0;
+			if (parse_on_off(args[0], &on) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: roblox_hwpk expects on|off", lx->file, t.line);
+				return -1;
+			}
+			if (on) {
+				if (srv->use_count >= HW_NGINX_MAX_USES) {
+					snprintf(ctx->err, ctx->err_cap, "%s:%d: too many use directives", lx->file, t.line);
+					return -1;
+				}
+				hw_nginx_use *u = &srv->uses[srv->use_count++];
+				memset(u, 0, sizeof(*u));
+				copy_str(u->name, sizeof(u->name), "roblox_hwpk");
+				if (argc >= 2) join_args(args + 1, argc - 1, u->arg, sizeof(u->arg));
+			}
 		} else if (strcmp(t.val, "allow") == 0 && argc >= 1) {
 			if (strcmp(args[0], "all") == 0) {
 				srv->ip_deny_all = 0;
@@ -2192,6 +2233,13 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				snprintf(ctx->err, ctx->err_cap, "%s:%d: holt_wisp_check_ip expects on|off", lx->file, t.line);
 				return -1;
 			}
+		} else if (strcmp(t.val, "holt_filter") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &srv->holt_filter) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: holt_filter expects on|off", lx->file, t.line);
+				return -1;
+			}
+		} else if (strcmp(t.val, "holt_filter_vendor") == 0 && argc >= 1) {
+			copy_str(srv->holt_filter_vendor, sizeof(srv->holt_filter_vendor), args[0]);
 		} else if (strcmp(t.val, "coop_coep") == 0 && argc >= 1) {
 			if (strcmp(args[0], "credentialless") == 0) {
 				srv->coop_coep = 2;
@@ -2705,6 +2753,9 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		copy_str(site->holt_guard_secret, sizeof(site->holt_guard_secret), srv->holt_guard_secret);
 		site->holt_wisp_ticket = srv->holt_wisp_ticket;
 		site->holt_wisp_check_ip = srv->holt_wisp_check_ip;
+		site->holt_filter = srv->holt_filter;
+		copy_str(site->holt_filter_vendor, sizeof(site->holt_filter_vendor),
+		         srv->holt_filter_vendor[0] ? srv->holt_filter_vendor : "cloudflare");
 
 		if (srv->root[0]) {
 			copy_str(site->root, sizeof(site->root), srv->root);
@@ -2980,6 +3031,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_powermouse_v1();
 					} else if (strcmp(u->name, "estrogen_gate") == 0) {
 						mod = hw_app_estrogen_gate_v1();
+					} else if (strcmp(u->name, "captcha_app") == 0 || strcmp(u->name, "captcha") == 0) {
+						mod = hw_app_captcha_v1();
 					} else if (strcmp(u->name, "stomp") == 0) {
 						mod = hw_app_stomp_v1();
 					} else if (strcmp(u->name, "holyunblocker") == 0) {
@@ -2988,6 +3041,36 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_vault_v1();
 					} else if (strcmp(u->name, "npm_registry") == 0 || strcmp(u->name, "npm") == 0) {
 						mod = hw_app_npm_registry_v1();
+					} else if (strcmp(u->name, "rcc_rooms") == 0) {
+						mod = hw_app_rcc_rooms_v1();
+					} else if (strcmp(u->name, "roblox_accounts") == 0) {
+						mod = hw_app_roblox_accounts_v1();
+					} else if (strcmp(u->name, "roblox_admin") == 0) {
+						mod = hw_app_roblox_admin_v1();
+					} else if (strcmp(u->name, "roblox_archive") == 0) {
+						mod = hw_app_roblox_archive_v1();
+					} else if (strcmp(u->name, "roblox_catalog") == 0) {
+						mod = hw_app_roblox_catalog_v1();
+					} else if (strcmp(u->name, "roblox_market") == 0) {
+						mod = hw_app_roblox_market_v1();
+					} else if (strcmp(u->name, "roblox_tix") == 0) {
+						mod = hw_app_roblox_tix_v1();
+					} else if (strcmp(u->name, "roblox_web") == 0) {
+						mod = hw_app_roblox_web_v1();
+					} else if (strcmp(u->name, "roblox_portal") == 0) {
+						mod = hw_app_roblox_portal_v1();
+					} else if (strcmp(u->name, "roblox_krunk") == 0) {
+						mod = hw_app_roblox_krunk_v1();
+					} else if (strcmp(u->name, "roblox_hwpk") == 0 || strcmp(u->name, "roblox_hwpk_serve") == 0) {
+						mod = hw_app_roblox_hwpk_serve_v1();
+					} else if (strcmp(u->name, "roblox_health") == 0) {
+						mod = hw_app_roblox_health_v1();
+					} else if (strcmp(u->name, "roblox_api_compat") == 0) {
+						mod = hw_app_roblox_api_compat_v1();
+					} else if (strcmp(u->name, "roblox_omni_bundle") == 0) {
+						mod = hw_app_roblox_omni_bundle_v1();
+					} else if (strcmp(u->name, "roblox_creator") == 0) {
+						mod = hw_app_roblox_creator_v1();
 					}
 					if (mod) {
 						if (hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {

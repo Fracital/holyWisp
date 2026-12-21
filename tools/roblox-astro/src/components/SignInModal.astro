@@ -1,0 +1,924 @@
+---
+import Modal from './Modal.astro';
+import OfficialWordmark from './OfficialWordmark.astro';
+
+const months = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const days = Array.from({ length: 31 }, (_, i) => i + 1);
+const currentYear = new Date().getFullYear();
+const years = Array.from({ length: 100 }, (_, i) => currentYear - i);
+---
+<Modal id="rbx-auth-modal" title="Login to Roblox" hideHeader={true} maxWidth="400px">
+  <div class="rbx-auth-modal-head">
+    <div class="rbx-auth-modal-brand">
+      <OfficialWordmark variant="auto" width={148} height={28} />
+    </div>
+    <h2 id="rbx-auth-modal-title" class="rbx-auth-modal-title">Login to Roblox</h2>
+  </div>
+
+  <div id="rbx-modal-auth-error" class="rbx-alert rbx-alert-error rbx-auth-modal-alert" role="alert" aria-live="polite" hidden></div>
+
+  <form id="rbx-modal-signin-form" class="rbx-auth-modal-form">
+    <div class="rbx-auth-modal-field">
+      <label class="rbx-sr-only" for="rbx-modal-si-account">Username/Email/Phone</label>
+      <input
+        id="rbx-modal-si-account"
+        name="account"
+        class="rbx-input rbx-auth-modal-input"
+        placeholder="Username/Email/Phone"
+        required
+        autocomplete="username webauthn"
+      />
+    </div>
+    <div class="rbx-auth-modal-field">
+      <label class="rbx-sr-only" for="rbx-modal-si-cred">Password</label>
+      <input
+        id="rbx-modal-si-cred"
+        name="credential"
+        type="password"
+        class="rbx-input rbx-auth-modal-input"
+        placeholder="Password"
+        required
+        autocomplete="current-password"
+      />
+    </div>
+    <button type="submit" class="rbx-btn rbx-auth-modal-submit">
+      Log In
+    </button>
+    <div class="rbx-modal-auth-links">
+      <a href="/support" class="rbx-modal-auth-link">Forgot Password or Username?</a>
+    </div>
+    <div class="rbx-modal-auth-divider" aria-hidden="true"></div>
+    <div class="rbx-modal-alt-actions">
+      <button id="rbx-modal-otp-open" type="button" class="rbx-btn rbx-modal-alt-btn">
+        Email Me a One-Time Code
+      </button>
+      <button id="rbx-modal-quick-open" type="button" class="rbx-btn rbx-modal-alt-btn">
+        Quick Sign-in
+      </button>
+    </div>
+    <div class="rbx-modal-auth-divider" aria-hidden="true"></div>
+    <div class="rbx-modal-sso-group" aria-label="Continue with Fracital">
+      <button type="button" class="rbx-btn rbx-modal-sso-primary" data-fracital-provider="fracital">
+        Continue with Fracital
+      </button>
+      <div class="rbx-modal-sso-row">
+        <button type="button" class="rbx-btn rbx-modal-sso-btn" data-fracital-provider="google">Google</button>
+        <button type="button" class="rbx-btn rbx-modal-sso-btn" data-fracital-provider="discord">Discord</button>
+        <button type="button" class="rbx-btn rbx-modal-sso-btn" data-fracital-provider="github">GitHub</button>
+      </div>
+    </div>
+    <div class="rbx-modal-auth-switch">
+      Don't have an account?{' '}
+      <button type="button" class="rbx-modal-switch-btn" data-open-auth="signup">Sign Up</button>
+    </div>
+  </form>
+
+  <form id="rbx-modal-signup-form" class="rbx-auth-modal-form" hidden>
+    <div class="rbx-field">
+      <span class="rbx-label">Birthday</span>
+      <div class="rbx-bday-row">
+        <select name="birthMonth" class="rbx-select rbx-auth-modal-select" aria-label="Birthday Month">
+          <option value="">Month</option>
+          {months.map((m, idx) => <option value={String(idx + 1)}>{m}</option>)}
+        </select>
+        <select name="birthDay" class="rbx-select rbx-auth-modal-select" aria-label="Birthday Day">
+          <option value="">Day</option>
+          {days.map((d) => <option value={String(d)}>{String(d).padStart(2, '0')}</option>)}
+        </select>
+        <select name="birthYear" class="rbx-select rbx-auth-modal-select" aria-label="Birthday Year">
+          <option value="">Year</option>
+          {years.map((y) => <option value={String(y)}>{y}</option>)}
+        </select>
+      </div>
+    </div>
+    <div class="rbx-field">
+      <label class="rbx-label" for="rbx-modal-su-account">Username</label>
+      <input
+        id="rbx-modal-su-account"
+        name="account"
+        class="rbx-input rbx-auth-modal-input"
+        placeholder="Don't use your real name"
+        required
+        autocomplete="username"
+      />
+    </div>
+    <div class="rbx-field">
+      <label class="rbx-label" for="rbx-modal-su-cred">Password</label>
+      <input
+        id="rbx-modal-su-cred"
+        name="credential"
+        type="password"
+        minlength="8"
+        class="rbx-input rbx-auth-modal-input"
+        placeholder="At least 8 characters"
+        required
+        autocomplete="new-password"
+      />
+    </div>
+    <div class="rbx-field">
+      <span class="rbx-label">Gender (optional)</span>
+      <div class="rbx-modal-gender-group" role="group" aria-label="Gender">
+        <button id="rbx-modal-female-btn" type="button" class="rbx-modal-gender-btn" data-modal-gender="female" aria-pressed="false" aria-label="Female" title="Female">
+          <span class="rbx-modal-sprite-icon rbx-modal-sprite-female" aria-hidden="true"></span>
+        </button>
+        <button id="rbx-modal-male-btn" type="button" class="rbx-modal-gender-btn" data-modal-gender="male" aria-pressed="false" aria-label="Male" title="Male">
+          <span class="rbx-modal-sprite-icon rbx-modal-sprite-male" aria-hidden="true"></span>
+        </button>
+      </div>
+      <input id="rbx-modal-su-gender" type="hidden" name="gender" value="" />
+    </div>
+    <input type="hidden" name="displayName" value="" />
+    <button type="submit" class="rbx-btn rbx-btn-primary rbx-auth-modal-signup-submit">
+      Sign Up
+    </button>
+    <div class="rbx-modal-auth-switch">
+      Already have an account?{' '}
+      <button type="button" class="rbx-modal-switch-btn" data-open-auth="signin">Log In</button>
+    </div>
+  </form>
+
+  <section id="rbx-modal-otp-panel" class="rbx-modal-quick" hidden aria-live="polite">
+    <form id="rbx-modal-otp-send-form" class="rbx-auth-modal-form">
+      <p class="rbx-modal-quick-desc">Enter your username or email to receive a 6-digit one-time code.</p>
+      <div class="rbx-auth-modal-field">
+        <label class="rbx-sr-only" for="rbx-modal-otp-identifier">Username or Email</label>
+        <input
+          id="rbx-modal-otp-identifier"
+          name="contactValue"
+          class="rbx-input rbx-auth-modal-input"
+          placeholder="Username or Email"
+          required
+          autocomplete="username"
+        />
+      </div>
+      <button id="rbx-modal-otp-send-btn" type="submit" class="rbx-btn rbx-auth-modal-submit" style="margin-bottom:8px">
+        Send Code
+      </button>
+    </form>
+    <form id="rbx-modal-otp-verify-form" class="rbx-auth-modal-form" hidden>
+      <p class="rbx-modal-quick-desc">Enter the 6-digit code to finish logging in.</p>
+      <div id="rbx-modal-otp-notice" class="rbx-alert rbx-alert-info" hidden style="margin-bottom:10px"></div>
+      <div class="rbx-auth-modal-field">
+        <label class="rbx-sr-only" for="rbx-modal-otp-code">6-digit Code</label>
+        <input
+          id="rbx-modal-otp-code"
+          name="passCode"
+          inputmode="numeric"
+          maxlength="6"
+          pattern="[0-9]{6}"
+          class="rbx-input rbx-auth-modal-input rbx-modal-otp-code-input"
+          placeholder="000000"
+          required
+          autocomplete="one-time-code"
+        />
+      </div>
+      <button id="rbx-modal-otp-verify-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-auth-modal-signup-submit" style="margin-bottom:8px">
+        Verify &amp; Log In
+      </button>
+      <button id="rbx-modal-otp-resend-btn" type="button" class="rbx-btn rbx-modal-alt-btn" style="margin-bottom:8px">
+        Resend Code
+      </button>
+    </form>
+    <button id="rbx-modal-otp-back" type="button" class="rbx-btn rbx-modal-alt-btn">
+      Back to Password Login
+    </button>
+  </section>
+
+  <section id="rbx-modal-quick-panel" class="rbx-modal-quick" hidden aria-live="polite">
+    <p class="rbx-modal-quick-desc">
+      Enter this code on your signed-in device under
+      <a href="/my/account" class="rbx-modal-auth-link">Account Settings</a>:
+    </p>
+    <div id="rbx-modal-quick-code" class="rbx-modal-quick-code">--- ---</div>
+    <div class="rbx-modal-quick-meta">
+      <span id="rbx-modal-quick-countdown">Expires in 5:00</span>
+      <span id="rbx-modal-quick-status">Waiting for approval...</span>
+    </div>
+    <a id="rbx-modal-quick-approve-link" href="/my/account" class="rbx-btn rbx-btn-primary rbx-modal-quick-approve" hidden>
+      Approve on this device
+    </a>
+    <div class="rbx-modal-quick-actions">
+      <button id="rbx-modal-quick-new" type="button" class="rbx-btn rbx-modal-alt-btn">New Code</button>
+      <button id="rbx-modal-quick-cancel" type="button" class="rbx-btn rbx-auth-modal-submit" style="margin:0">Back</button>
+    </div>
+  </section>
+</Modal>
+
+<script>
+  import { startFracitalSignIn, type FracitalProvider } from '../lib/fracital_auth';
+
+  const openBtn = document.getElementById('rbx-modal-quick-open');
+  const otpOpenBtn = document.getElementById('rbx-modal-otp-open');
+  const otpPanel = document.getElementById('rbx-modal-otp-panel') as HTMLElement | null;
+  const otpSendForm = document.getElementById('rbx-modal-otp-send-form') as HTMLFormElement | null;
+  const otpIdentifier = document.getElementById('rbx-modal-otp-identifier') as HTMLInputElement | null;
+  const otpSendBtn = document.getElementById('rbx-modal-otp-send-btn') as HTMLButtonElement | null;
+  const otpVerifyForm = document.getElementById('rbx-modal-otp-verify-form') as HTMLFormElement | null;
+  const otpNotice = document.getElementById('rbx-modal-otp-notice');
+  const otpCode = document.getElementById('rbx-modal-otp-code') as HTMLInputElement | null;
+  const otpVerifyBtn = document.getElementById('rbx-modal-otp-verify-btn') as HTMLButtonElement | null;
+  const otpResendBtn = document.getElementById('rbx-modal-otp-resend-btn') as HTMLButtonElement | null;
+  const otpBackBtn = document.getElementById('rbx-modal-otp-back') as HTMLButtonElement | null;
+  const siAccount = document.getElementById('rbx-modal-si-account') as HTMLInputElement | null;
+  const signinForm = document.getElementById('rbx-modal-signin-form') as HTMLElement | null;
+  const signupForm = document.getElementById('rbx-modal-signup-form') as HTMLElement | null;
+  const modalTitle = document.getElementById('rbx-auth-modal-title');
+  const quickPanel = document.getElementById('rbx-modal-quick-panel') as HTMLElement | null;
+  const codeEl = document.getElementById('rbx-modal-quick-code');
+  const countdownEl = document.getElementById('rbx-modal-quick-countdown');
+  const statusEl = document.getElementById('rbx-modal-quick-status');
+  const approveLink = document.getElementById('rbx-modal-quick-approve-link') as HTMLAnchorElement | null;
+  const newBtn = document.getElementById('rbx-modal-quick-new') as HTMLButtonElement | null;
+  const cancelBtn = document.getElementById('rbx-modal-quick-cancel') as HTMLButtonElement | null;
+  const errEl = document.getElementById('rbx-modal-auth-error');
+  const modalClose = document.getElementById('rbx-auth-modal-close');
+  const genderInput = document.getElementById('rbx-modal-su-gender') as HTMLInputElement | null;
+  const genderBtns = document.querySelectorAll<HTMLButtonElement>('[data-modal-gender]');
+
+  let state: { code: string; privateKey: string; expiresAtMs: number } | null = null;
+  let pollTimer: number | null = null;
+  let tickTimer: number | null = null;
+  let otpSessionToken = '';
+
+  function syncModalHeading() {
+    if (!modalTitle) return;
+    if (signupForm && !signupForm.hidden) {
+      modalTitle.textContent = 'Sign Up for Roblox';
+    } else if (otpPanel && !otpPanel.hidden) {
+      modalTitle.textContent = 'One-Time Code';
+    } else if (quickPanel && !quickPanel.hidden) {
+      modalTitle.textContent = 'Quick Sign-in';
+    } else {
+      modalTitle.textContent = 'Login to Roblox';
+    }
+  }
+
+  function stopTimers() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (tickTimer !== null) {
+      window.clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  function formatLeft(ms: number): string {
+    const t = Math.max(0, Math.ceil(ms / 1000));
+    return `Expires in ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+
+  async function hideQuick(sendCancel: boolean) {
+    const cur = state;
+    stopTimers();
+    state = null;
+    if (sendCancel && cur) {
+      try {
+        await fetch('/roblox/account/quick-login/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ code: cur.code, privateKey: cur.privateKey }),
+        });
+      } catch {
+        // ignore
+      }
+    }
+    if (quickPanel) quickPanel.hidden = true;
+    if (signinForm && (!signupForm || signupForm.hidden)) signinForm.hidden = false;
+    syncModalHeading();
+  }
+
+  async function startQuick() {
+    stopTimers();
+    if (errEl) errEl.hidden = true;
+    if (signinForm) signinForm.hidden = true;
+    if (signupForm) signupForm.hidden = true;
+    if (otpPanel) otpPanel.hidden = true;
+    if (quickPanel) quickPanel.hidden = false;
+    syncModalHeading();
+    if (codeEl) codeEl.textContent = '...';
+    if (statusEl) statusEl.textContent = 'Generating code...';
+    if (countdownEl) countdownEl.textContent = '';
+    if (approveLink) approveLink.hidden = true;
+    if (newBtn) newBtn.disabled = true;
+
+    try {
+      const res = await fetch('/roblox/account/quick-login/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+      });
+      if (!res.ok) throw new Error('Could not generate Quick Sign-in code.');
+      const data = await res.json();
+      const code = String(data.code || '');
+      const displayCode = String(data.displayCode || code);
+      const privateKey = String(data.privateKey || '');
+      const ttlSec = Number(data.ttlSeconds || 300);
+
+      state = { code, privateKey, expiresAtMs: Date.now() + ttlSec * 1000 };
+      if (codeEl) codeEl.textContent = displayCode;
+      if (statusEl) statusEl.textContent = 'Waiting for approval...';
+      if (countdownEl) countdownEl.textContent = formatLeft(ttlSec * 1000);
+      if (approveLink) {
+        approveLink.href = `/my/account?quickCode=${encodeURIComponent(code)}`;
+        approveLink.hidden = false;
+      }
+
+      tickTimer = window.setInterval(() => {
+        if (!state) return;
+        const left = state.expiresAtMs - Date.now();
+        if (countdownEl) countdownEl.textContent = formatLeft(left);
+        if (left <= 0) {
+          stopTimers();
+          if (statusEl) statusEl.textContent = 'Code expired. Generate a new code.';
+        }
+      }, 1000);
+
+      pollTimer = window.setInterval(async () => {
+        if (!state) return;
+        const active = state;
+        try {
+          const sRes = await fetch('/roblox/account/quick-login/status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
+          });
+          if (!sRes.ok || !state || state.code !== active.code) return;
+          const sData = await sRes.json();
+          const st = String(sData.status || '');
+          if (st === 'Validated') {
+            stopTimers();
+            if (statusEl) statusEl.textContent = 'Approved! Signing you in...';
+            const rRes = await fetch('/roblox/account/quick-login/redeem', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ code: active.code, privateKey: active.privateKey }),
+            });
+            if (!rRes.ok) {
+              const rErr = await rRes.json().catch(() => ({}));
+              throw new Error(rErr.message || 'Could not redeem Quick Sign-in code.');
+            }
+            state = null;
+            window.location.href = '/home';
+          } else if (st === 'CodeExpired') {
+            stopTimers();
+            if (statusEl) statusEl.textContent = 'Code expired. Generate a new code.';
+          } else if (st === 'Cancelled' || st === 'CodeInvalid') {
+            stopTimers();
+            if (statusEl) statusEl.textContent = 'Code is no longer valid.';
+          }
+        } catch (err) {
+          stopTimers();
+          if (errEl) {
+            errEl.textContent = err instanceof Error ? err.message : 'Quick Sign-in failed.';
+            errEl.hidden = false;
+          }
+        }
+      }, 2000);
+    } catch (err) {
+      if (codeEl) codeEl.textContent = '--- ---';
+      if (statusEl) statusEl.textContent = 'Failed to create code.';
+      if (errEl) {
+        errEl.textContent = err instanceof Error ? err.message : 'Quick Sign-in unavailable.';
+        errEl.hidden = false;
+      }
+    } finally {
+      if (newBtn) newBtn.disabled = false;
+    }
+  }
+
+  function showModalError(msg: string) {
+    if (!errEl) return;
+    errEl.textContent = msg;
+    errEl.hidden = false;
+  }
+
+  function setModalOtpVisible(visible: boolean) {
+    if (quickPanel) quickPanel.hidden = true;
+    if (signupForm) signupForm.hidden = true;
+    if (signinForm) signinForm.hidden = visible;
+    if (otpPanel) otpPanel.hidden = !visible;
+    syncModalHeading();
+    if (visible) {
+      otpSessionToken = '';
+      if (otpSendForm) otpSendForm.hidden = false;
+      if (otpVerifyForm) otpVerifyForm.hidden = true;
+      if (otpNotice) {
+        otpNotice.hidden = true;
+        otpNotice.textContent = '';
+      }
+      if (otpCode) otpCode.value = '';
+      if (otpIdentifier && siAccount?.value.trim()) {
+        otpIdentifier.value = siAccount.value.trim();
+      }
+      otpIdentifier?.focus();
+    }
+  }
+
+  genderBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const selected = btn.getAttribute('aria-pressed') === 'true';
+      genderBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
+      if (!selected) {
+        btn.setAttribute('aria-pressed', 'true');
+        if (genderInput) genderInput.value = btn.dataset.modalGender || '';
+      } else if (genderInput) {
+        genderInput.value = '';
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-open-auth]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const mode = (el as HTMLElement).dataset.openAuth === 'signup' ? 'signup' : 'signin';
+      stopTimers();
+      if (errEl) errEl.hidden = true;
+      if (quickPanel) quickPanel.hidden = true;
+      if (otpPanel) otpPanel.hidden = true;
+      if (signinForm) signinForm.hidden = mode !== 'signin';
+      if (signupForm) signupForm.hidden = mode !== 'signup';
+      syncModalHeading();
+    });
+  });
+
+  otpOpenBtn?.addEventListener('click', () => {
+    stopTimers();
+    if (errEl) errEl.hidden = true;
+    setModalOtpVisible(true);
+  });
+  otpBackBtn?.addEventListener('click', () => {
+    if (errEl) errEl.hidden = true;
+    setModalOtpVisible(false);
+  });
+  otpSendForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (errEl) errEl.hidden = true;
+    const contactValue = (otpIdentifier?.value || '').trim();
+    if (!contactValue) {
+      showModalError('Enter your username or email.');
+      return;
+    }
+    if (otpSendBtn) {
+      otpSendBtn.disabled = true;
+      otpSendBtn.textContent = 'Sending...';
+    }
+    try {
+      const res = await fetch('/roblox/account/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ contactValue }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.otpSessionToken) {
+        throw new Error(data.message || data.error || 'Could not send one-time code.');
+      }
+      otpSessionToken = String(data.otpSessionToken);
+      if (otpSendForm) otpSendForm.hidden = true;
+      if (otpVerifyForm) otpVerifyForm.hidden = false;
+      if (otpNotice && data.delivery === 'local' && data.code) {
+        otpNotice.textContent = `Local delivery code (no external SMTP configured): ${String(data.code)}`;
+        otpNotice.hidden = false;
+      }
+      otpCode?.focus();
+    } catch (err) {
+      showModalError(err instanceof Error ? err.message : 'Could not send one-time code.');
+    } finally {
+      if (otpSendBtn) {
+        otpSendBtn.disabled = false;
+        otpSendBtn.textContent = 'Send Code';
+      }
+    }
+  });
+  otpResendBtn?.addEventListener('click', async () => {
+    if (!otpSessionToken) return;
+    if (errEl) errEl.hidden = true;
+    if (otpResendBtn) {
+      otpResendBtn.disabled = true;
+      otpResendBtn.textContent = 'Resending...';
+    }
+    try {
+      const res = await fetch('/roblox/account/otp/resend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ otpSessionToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Could not resend code.');
+      }
+      if (otpNotice && data.delivery === 'local' && data.code) {
+        otpNotice.textContent = `Local delivery code (no external SMTP configured): ${String(data.code)}`;
+        otpNotice.hidden = false;
+      }
+      if (otpCode) {
+        otpCode.value = '';
+        otpCode.focus();
+      }
+    } catch (err) {
+      showModalError(err instanceof Error ? err.message : 'Could not resend code.');
+    } finally {
+      if (otpResendBtn) {
+        otpResendBtn.disabled = false;
+        otpResendBtn.textContent = 'Resend Code';
+      }
+    }
+  });
+  otpVerifyForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (errEl) errEl.hidden = true;
+    const passCode = (otpCode?.value || '').trim();
+    if (!otpSessionToken || !passCode) {
+      showModalError('Enter the 6-digit one-time code.');
+      return;
+    }
+    if (otpVerifyBtn) {
+      otpVerifyBtn.disabled = true;
+      otpVerifyBtn.textContent = 'Verifying...';
+    }
+    try {
+      const res = await fetch('/roblox/account/otp/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ otpSessionToken, passCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Invalid one-time code.');
+      }
+      otpSessionToken = '';
+      window.location.href = '/home';
+    } catch (err) {
+      showModalError(err instanceof Error ? err.message : 'Invalid one-time code.');
+    } finally {
+      if (otpVerifyBtn) {
+        otpVerifyBtn.disabled = false;
+        otpVerifyBtn.textContent = 'Verify & Log In';
+      }
+    }
+  });
+
+  openBtn?.addEventListener('click', () => {
+    void startQuick();
+  });
+  newBtn?.addEventListener('click', () => {
+    void startQuick();
+  });
+  cancelBtn?.addEventListener('click', () => {
+    void hideQuick(true);
+  });
+  modalClose?.addEventListener('click', () => {
+    void hideQuick(false);
+    if (otpPanel && !otpPanel.hidden) setModalOtpVisible(false);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-fracital-provider]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const provider = (btn.dataset.fracitalProvider || 'fracital') as FracitalProvider;
+      void startFracitalSignIn(provider);
+    });
+  });
+</script>
+
+<style>
+  .rbx-auth-modal-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+
+  .rbx-auth-modal-brand {
+    display: flex;
+    justify-content: center;
+    margin: 0 0 8px;
+  }
+
+  .rbx-auth-modal-title {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.25;
+    text-align: center;
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-auth-modal-alert {
+    margin-bottom: 12px;
+  }
+
+  .rbx-auth-modal-form {
+    margin: 0;
+  }
+
+  .rbx-auth-modal-field {
+    margin-bottom: 12px;
+  }
+
+  .rbx-auth-modal-input {
+    width: 100%;
+    height: 38px;
+    padding: 5px 12px;
+    font-size: 16px;
+    border-radius: 8px;
+    box-sizing: border-box;
+  }
+
+  .rbx-auth-modal-select {
+    height: 38px;
+    font-size: 14px;
+    border-radius: 8px;
+  }
+
+  .rbx-auth-modal-submit {
+    width: 100%;
+    height: 36px;
+    margin: 2px 0 0;
+    font-size: 16px;
+    font-weight: 500;
+    border-radius: 8px;
+    background: transparent;
+    border: 1px solid var(--rbx-border-strong);
+    color: var(--rbx-text-primary);
+  }
+
+  .rbx-auth-modal-submit:hover:not(:disabled) {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-auth-modal-signup-submit {
+    width: 100%;
+    height: 36px;
+    margin-top: 4px;
+    font-size: 16px;
+    font-weight: 600;
+    border-radius: 8px;
+  }
+
+  .rbx-bday-row {
+    display: grid;
+    grid-template-columns: 1.35fr 0.85fr 1fr;
+    gap: 6px;
+  }
+
+  .rbx-modal-gender-group {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    border: 1px solid var(--rbx-border-strong);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--rbx-bg);
+  }
+
+  .rbx-modal-gender-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--rbx-text-secondary);
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+  }
+
+  .rbx-modal-gender-btn + .rbx-modal-gender-btn {
+    border-left: 1px solid var(--rbx-border-strong);
+  }
+
+  .rbx-modal-gender-btn:hover {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-modal-gender-btn[aria-pressed='true'] {
+    background: rgba(51, 95, 255, 0.14);
+  }
+
+  .rbx-modal-sprite-icon {
+    display: inline-block;
+    width: 28px;
+    height: 28px;
+    vertical-align: middle;
+    background-repeat: no-repeat;
+    background-size: 200%;
+    background-image: url('/icons/roblox/official/icon-sprite.svg');
+  }
+
+  :global(html[data-theme='dark']) .rbx-modal-sprite-icon {
+    background-image: url('/icons/roblox/official/sprite-checkbox-input-type.svg');
+  }
+
+  .rbx-modal-sprite-male {
+    background-position: 0 -140px;
+  }
+
+  .rbx-modal-gender-btn:hover .rbx-modal-sprite-male,
+  .rbx-modal-gender-btn[aria-pressed='true'] .rbx-modal-sprite-male {
+    background-position: -28px -140px;
+  }
+
+  .rbx-modal-sprite-female {
+    background-position: 0 -168px;
+  }
+
+  .rbx-modal-gender-btn:hover .rbx-modal-sprite-female,
+  .rbx-modal-gender-btn[aria-pressed='true'] .rbx-modal-sprite-female {
+    background-position: -28px -168px;
+  }
+
+  .rbx-modal-auth-links {
+    margin: 12px 0 12px;
+    text-align: center;
+  }
+
+  .rbx-modal-auth-link {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--rbx-text-secondary);
+    text-decoration: none;
+  }
+
+  .rbx-modal-auth-link:hover {
+    color: var(--rbx-text-primary);
+    text-decoration: underline;
+  }
+
+  .rbx-modal-auth-divider {
+    border-top: 1px solid var(--rbx-border);
+    margin: 12px 0;
+  }
+
+  .rbx-modal-alt-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .rbx-modal-alt-btn {
+    width: 100%;
+    height: 36px;
+    font-size: 16px;
+    font-weight: 500;
+    border-radius: 8px;
+    background: rgba(57, 59, 61, 0.08);
+    border: 1px solid transparent;
+    color: var(--rbx-text-primary);
+  }
+
+  :global(html[data-theme='dark']) .rbx-modal-alt-btn {
+    background: rgba(208, 217, 251, 0.12);
+    color: #f7f7f8;
+  }
+
+  .rbx-modal-alt-btn:hover:not(:disabled) {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-modal-sso-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .rbx-modal-sso-primary {
+    width: 100%;
+    height: 36px;
+    font-size: 14px;
+    font-weight: 600;
+    border-radius: 8px;
+    background: var(--rbx-accent, #335fff);
+    border: 1px solid transparent;
+    color: #ffffff;
+  }
+
+  .rbx-modal-sso-primary:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .rbx-modal-sso-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+
+  .rbx-modal-sso-btn {
+    width: 100%;
+    height: 34px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 8px;
+    background: rgba(57, 59, 61, 0.08);
+    border: 1px solid transparent;
+    color: var(--rbx-text-primary);
+  }
+
+  :global(html[data-theme='dark']) .rbx-modal-sso-btn {
+    background: rgba(208, 217, 251, 0.12);
+    color: #f7f7f8;
+  }
+
+  .rbx-modal-sso-btn:hover:not(:disabled) {
+    background: var(--rbx-pill-hover);
+  }
+
+  .rbx-modal-auth-switch {
+    margin-top: 16px;
+    text-align: center;
+    font-size: 14px;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-modal-switch-btn {
+    border: 0;
+    padding: 0 2px;
+    background: transparent;
+    color: var(--color-content-link, var(--rbx-accent));
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .rbx-modal-switch-btn:hover {
+    text-decoration: underline;
+  }
+
+  .rbx-modal-quick {
+    text-align: center;
+  }
+
+  .rbx-modal-quick-desc {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--rbx-text-secondary);
+    line-height: 1.4;
+  }
+
+  .rbx-modal-quick-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    padding: 12px 8px;
+    border-radius: 8px;
+    background: var(--rbx-pill-bg, rgba(208, 217, 251, 0.12));
+    color: var(--rbx-text-primary);
+    user-select: all;
+  }
+
+  .rbx-modal-quick-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 10px 0 12px;
+    font-size: 12px;
+    color: var(--rbx-text-muted);
+  }
+
+  .rbx-modal-quick-approve {
+    width: 100%;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    box-sizing: border-box;
+    border-radius: 8px;
+    margin-bottom: 8px;
+  }
+
+  .rbx-modal-quick-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .rbx-modal-otp-code-input {
+    text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+  }
+
+  .rbx-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>

@@ -1,0 +1,98 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Communities" activePath="/communities">
+  <div class="rbx-page-header">
+    <h1 class="rbx-page-title">Communities</h1>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="comm-search" type="search" class="rbx-input" placeholder="Search communities..." style="width:220px" />
+      <button id="comm-search-btn" type="button" class="rbx-btn rbx-btn-sm">Search</button>
+    </div>
+  </div>
+
+  <div class="rbx-two-col">
+    <section>
+      <h2 class="rbx-section-title" style="margin-bottom:12px">Discover Communities</h2>
+      <div id="comm-list" style="display:flex;flex-direction:column;gap:10px">Loading communities...</div>
+    </section>
+
+    <aside class="rbx-panel">
+      <h2 style="margin:0 0 12px;font-size:16px">Create Community</h2>
+      <form id="comm-create-form">
+        <div class="rbx-field">
+          <label class="rbx-label" for="comm-name">Community Name</label>
+          <input id="comm-name" name="name" minlength="3" class="rbx-input" placeholder="e.g. Builders Club" required />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="comm-desc">Description</label>
+          <textarea id="comm-desc" name="description" class="rbx-textarea" placeholder="What is your community about?"></textarea>
+        </div>
+        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Create Community</button>
+      </form>
+    </aside>
+  </div>
+
+  <script>
+    import { GroupsApi, escapeHtml } from '../lib/api';
+    import { renderEmptyState } from '../lib/render';
+
+    const listEl = document.getElementById('comm-list');
+    const searchEl = document.getElementById('comm-search') as HTMLInputElement | null;
+    const initQ = new URLSearchParams(window.location.search).get('q') || '';
+    if (searchEl && initQ) searchEl.value = initQ;
+
+    async function loadGroups(): Promise<void> {
+      if (!listEl) return;
+      try {
+        const res = await GroupsApi.list((searchEl?.value || '').trim() || undefined);
+        const groups = res.data || [];
+        if (!groups.length) {
+          listEl.innerHTML = renderEmptyState('No communities found', 'Create the first community using the form on the right.');
+          return;
+        }
+        listEl.innerHTML = groups
+          .map(
+            (g) => `
+            <a href="/groups/${g.id}" class="rbx-server-card" style="text-decoration:none">
+              <div>
+                <strong>${escapeHtml(g.name)}</strong>
+                <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:2px">
+                  ${escapeHtml(g.description || 'No description')}
+                </div>
+                <div style="font-size:11px;color:var(--rbx-text-muted);margin-top:4px">
+                  Owner: ${escapeHtml(g.owner?.username || 'Unknown')} · ${g.memberCount} member(s)
+                </div>
+              </div>
+              <span class="rbx-btn rbx-btn-sm">View</span>
+            </a>`,
+          )
+          .join('');
+      } catch (err) {
+        listEl.innerHTML = renderEmptyState('Could not load communities', err instanceof Error ? err.message : 'Request failed');
+      }
+    }
+
+    document.getElementById('comm-search-btn')?.addEventListener('click', () => void loadGroups());
+    searchEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') void loadGroups();
+    });
+
+    const createForm = document.getElementById('comm-create-form') as HTMLFormElement | null;
+    createForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(createForm);
+      try {
+        const res = await GroupsApi.create(
+          String(fd.get('name') || '').trim(),
+          String(fd.get('description') || '').trim(),
+        );
+        window.rbxToast?.('Community created!', 'success');
+        window.location.href = `/groups/${res.id}`;
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Create failed (sign in required)', 'error');
+      }
+    });
+
+    void loadGroups();
+  </script>
+</Shell>

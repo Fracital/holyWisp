@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define WT_STREAMS_INLINE    8                             // inline stream slots before heap growth
 #define WT_STREAMS_MAX       64                            // peer streams tracked at once
 #define WT_HEADERS_TOTAL_MAX (4 * HW_H3_FIELD_SECTION_MAX) // header block bytes buffered across streams
 #define WT_SETTINGS_MAX      4096                          // a SETTINGS frame's payload
@@ -124,25 +125,27 @@ struct hw_wt {
 	char *authority, *path, *origin, *protocols;
 	int established, dead;
 	wt_out ctrl, enc, dec; // our unidirectional streams
-	wt_stream *streams[WT_STREAMS_MAX];
-	size_t n_streams;
+	wt_stream *streams_inline[WT_STREAMS_INLINE];
+	wt_stream **streams;
+	size_t n_streams, streams_cap;
 	size_t hdr_bytes; // header block bytes buffered across streams
 	int peer_ctrl, peer_enc, peer_dec;
 	int settings_seen;
 	hw_h3_settings peer;
 	int session; // SESSION_*
 	uint64_t session_id;
-	wt_stream *conn_s;              // the session's CONNECT stream
-	wt_lane lanes[HW_WT_LANES_MAX]; // lanes[0].s is the Wisp stream
-	int lanes_max;                  // server: the lanes it takes, lane 0 included; 0 for none
-	uint32_t lanes_used;            // server: the indexes a LANE has named (each at most once)
-	int server_stream;              // lane 0 is the server's
-	int gate;                       // GATE_*
-	int rx_lane;                    // the lane of the packet being delivered, -1 for a datagram
+	wt_stream *conn_s; // the session's CONNECT stream
+	wt_lane lane0;     // lane 0 (the Wisp stream) inline; lanes 1..HW_WT_LANES_MAX-1 allocated lazily
+	wt_lane *extra_lanes;
+	int lanes_max;       // server: the lanes it takes, lane 0 included; 0 for none
+	uint32_t lanes_used; // server: the indexes a LANE has named (each at most once)
+	int server_stream;   // lane 0 is the server's
+	int gate;            // GATE_*
+	int rx_lane;         // the lane of the packet being delivered, -1 for a datagram
 	int ready;
 	int owes_closed;
 	int status;
-	char protocol[WT_PROTOCOL_MAX];
+	char *protocol;
 	int paused, in_rx;
 	int send_refused; // hw_wt_send returned 1: writable is owed
 	int raw_datagram; // 1 = krunk_raw_udp 0-byte raw datagram + raw bidi control mode
@@ -156,6 +159,34 @@ static char *dup_str(const char *s) {
 	char *d = malloc(n);
 	if (d) memcpy(d, s, n);
 	return d;
+}
+
+static wt_lane *wt_lane_get(hw_wt *w, int lane) {
+	if (lane == 0) return &w->lane0;
+	if (lane > 0 && lane < HW_WT_LANES_MAX && w->extra_lanes) return &w->extra_lanes[lane - 1];
+	return NULL;
+}
+
+static const wt_lane *wt_lane_cget(const hw_wt *w, int lane) {
+	if (lane == 0) return &w->lane0;
+	if (lane > 0 && lane < HW_WT_LANES_MAX && w->extra_lanes) return &w->extra_lanes[lane - 1];
+	return NULL;
+}
+
+static int wt_ensure_extra_lanes(hw_wt *w) {
+	if (w->extra_lanes) return 0;
+	w->extra_lanes = calloc(HW_WT_LANES_MAX - 1, sizeof(*w->extra_lanes));
+	if (!w->extra_lanes) return -1;
+	for (int i = 0; i < HW_WT_LANES_MAX - 1; i++) {
+		hw_h3_lp_init(&w->extra_lanes[i].rx, w->max_packet);
+		hw_buf_init(&w->extra_lanes[i].hold);
+	}
+	return 0;
+}
+
+static void wt_protocol_set(hw_wt *w, const char *p) {
+	free(w->protocol);
+	w->protocol = (p && *p) ? dup_str(p) : NULL;
 }
 
 // ---- Ending things ------------------------------------------------------------------------------
@@ -257,6 +288,23 @@ static wt_stream *stream_new(hw_wt *w, uint64_t id, int kind) {
 		wt_fail(w, HW_H3_EXCESSIVE_LOAD, "too many streams");
 		return NULL;
 	}
+	if (w->n_streams == w->streams_cap) {
+		size_t ncap = w->streams_cap * 2;
+		if (ncap > WT_STREAMS_MAX) ncap = WT_STREAMS_MAX;
+		wt_stream **ns;
+		if (w->streams == w->streams_inline) {
+			ns = malloc(ncap * sizeof(*ns));
+			if (ns) memcpy(ns, w->streams_inline, w->n_streams * sizeof(*ns));
+		} else {
+			ns = realloc(w->streams, ncap * sizeof(*ns));
+		}
+		if (!ns) {
+			wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
+			return NULL;
+		}
+		w->streams = ns;
+		w->streams_cap = ncap;
+	}
 	wt_stream *s = calloc(1, sizeof(*s));
 	if (!s) {
 		wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
@@ -333,9 +381,10 @@ static void peer_closed(hw_wt *w, uint32_t code, const char *reason) {
 	w->session = SESSION_DONE;
 	w->ready = 0;
 	out_write(w, &w->conn_s->out, NULL, 0, 1);
-	for (int i = 0; i < HW_WT_LANES_MAX && !w->dead; i++) {
-		wt_lane *l = &w->lanes[i];
-		if (!l->s) continue;
+	int nlanes = w->extra_lanes ? HW_WT_LANES_MAX : 1;
+	for (int i = 0; i < nlanes && !w->dead; i++) {
+		wt_lane *l = wt_lane_get(w, i);
+		if (!l || !l->s) continue;
 		out_reset(w, &l->s->out, HW_WT_SESSION_GONE);
 		if (!w->dead && !l->s->rx_done) hw_quic_stream_stop(w->q, l->s->id, HW_WT_SESSION_GONE);
 		hw_buf_free(&l->hold);
@@ -386,7 +435,12 @@ static void respond(hw_wt *w, wt_stream *s, int status, const char *protocol, in
 		char quoted[2 * WT_PROTOCOL_MAX + 3];
 		if (protocol && *protocol && sf_quote(protocol, quoted, sizeof(quoted))) {
 			n += block_put(block + n, sizeof(block) - n, "wt-protocol", quoted);
-			if (hw_wt_protocol_first(quoted, w->protocol, sizeof(w->protocol)) < 0) w->protocol[0] = '\0';
+			char pbuf[WT_PROTOCOL_MAX];
+			if (hw_wt_protocol_first(quoted, pbuf, sizeof(pbuf)) == 0) {
+				wt_protocol_set(w, pbuf);
+			} else {
+				wt_protocol_set(w, NULL);
+			}
 		}
 	}
 	uint8_t frame[WT_BLOCK_MAX + 16];
@@ -434,7 +488,8 @@ static size_t bidi_preamble(const hw_wt *w, uint8_t *out, size_t cap) {
 static void lane_bind(hw_wt *w, wt_stream *s, int lane) {
 	s->kind = SK_WISP;
 	s->lane = lane;
-	w->lanes[lane].s = s;
+	wt_lane *l = wt_lane_get(w, lane);
+	if (l) l->s = s;
 }
 
 // The server opens lane 0 behind its 200: the 200, the preamble and what the caller sends at
@@ -525,7 +580,7 @@ static void server_request(hw_wt *w, wt_stream *s) {
 	w->owes_closed = 1;
 	s->kind = SK_CONNECT;
 	respond(w, s, 200, protocol, 0);
-	if (!w->dead && strcmp(w->protocol, HW_WT_SERVER_STREAM) == 0) server_stream_open(w);
+	if (!w->dead && w->protocol && strcmp(w->protocol, HW_WT_SERVER_STREAM) == 0) server_stream_open(w);
 	// A request that waited for SETTINGS may have seen its stream end meanwhile.
 	if (!w->dead && s->rx_done) peer_closed(w, 0, "");
 done:
@@ -583,7 +638,7 @@ static void wisp_drain(hw_wt *w, int lane);
 
 // Client: a server stream held for lane 0 that is not to be lane 0 after all.
 static void lane0_unwanted(hw_wt *w) {
-	wt_lane *l = &w->lanes[0];
+	wt_lane *l = &w->lane0;
 	wt_stream *s = l->s;
 	if (!s) return;
 	l->s = NULL;
@@ -596,12 +651,12 @@ static void lane0_unwanted(hw_wt *w) {
 // Client: the server's lane 0 and the 200 that names it are both here. The session is ready, and
 // what came on the stream before the 200 is delivered.
 static void client_lane0(hw_wt *w) {
-	wt_stream *s = w->lanes[0].s;
+	wt_stream *s = w->lane0.s;
 	w->ready = 1;
 	if (w->cb.writable) w->cb.writable(w->cb.ud);
 	if (w->dead || w->session != SESSION_OPEN) return;
 	wisp_drain(w, 0);
-	if (!w->dead && s->rx_done && !hw_buf_avail(&w->lanes[0].hold)) lane_end(w, s);
+	if (!w->dead && s->rx_done && !hw_buf_avail(&w->lane0.hold)) lane_end(w, s);
 }
 
 static void client_response(hw_wt *w, wt_stream *s) {
@@ -631,11 +686,16 @@ static void client_response(hw_wt *w, wt_stream *s) {
 	}
 	w->session = SESSION_OPEN;
 	w->session_id = s->id;
-	if (!protocol || hw_wt_protocol_first(protocol, w->protocol, sizeof(w->protocol)) < 0) w->protocol[0] = '\0';
-	if (strcmp(w->protocol, HW_WT_SERVER_STREAM) == 0) {
+	char pbuf[WT_PROTOCOL_MAX];
+	if (protocol && hw_wt_protocol_first(protocol, pbuf, sizeof(pbuf)) == 0) {
+		wt_protocol_set(w, pbuf);
+	} else {
+		wt_protocol_set(w, NULL);
+	}
+	if (w->protocol && strcmp(w->protocol, HW_WT_SERVER_STREAM) == 0) {
 		// Lane 0 is the server's: ready once it is here, which may be already.
 		w->server_stream = 1;
-		if (w->lanes[0].s) client_lane0(w);
+		if (w->lane0.s) client_lane0(w);
 		goto done;
 	}
 	lane0_unwanted(w); // the server opened one without saying so: it is not lane 0
@@ -677,7 +737,8 @@ static size_t wisp_feed(hw_wt *w, int lane, const uint8_t *p, size_t len) {
 		}
 		return len;
 	}
-	wt_lane *l = &w->lanes[lane];
+	wt_lane *l = wt_lane_get(w, lane);
+	if (!l) return 0;
 	size_t off = 0;
 	while (off < len && lane_live(w, lane)) {
 		size_t used;
@@ -699,8 +760,8 @@ static size_t wisp_feed(hw_wt *w, int lane, const uint8_t *p, size_t len) {
 
 // After a resume or a release: what a lane held.
 static void wisp_drain(hw_wt *w, int lane) {
-	wt_lane *l = &w->lanes[lane];
-	if (!l->s) return;
+	wt_lane *l = wt_lane_get(w, lane);
+	if (!l || !l->s) return;
 	while (hw_buf_avail(&l->hold) && lane_live(w, lane)) {
 		w->in_rx = 1;
 		size_t used = wisp_feed(w, lane, hw_buf_head(&l->hold), hw_buf_avail(&l->hold));
@@ -715,14 +776,16 @@ static void wisp_drain(hw_wt *w, int lane) {
 
 // Every lane, lane 0 first.
 static void wisp_drain_all(hw_wt *w) {
-	for (int i = 0; i < HW_WT_LANES_MAX && !w->dead && w->session == SESSION_OPEN; i++) wisp_drain(w, i);
+	int nlanes = w->extra_lanes ? HW_WT_LANES_MAX : 1;
+	for (int i = 0; i < nlanes && !w->dead && w->session == SESSION_OPEN; i++) wisp_drain(w, i);
 }
 
 // A lane's end (FIN, reset, STOP_SENDING) is not the session's: only the CONNECT stream ends a
 // session (draft-02), and Chrome resets its streams as it closes, so a reset may overtake the
 // close capsule that carries the code and reason. It is reported (lane_end) for the caller.
 static void wisp_input(hw_wt *w, wt_stream *s, const uint8_t *d, size_t n) {
-	wt_lane *l = &w->lanes[s->lane];
+	wt_lane *l = wt_lane_get(w, s->lane);
+	if (!l) return;
 	// A client holds what the server's stream brings before the 200 says it is lane 0.
 	int early = w->is_client && w->session == SESSION_PENDING;
 	if (w->session != SESSION_OPEN && !early) {
@@ -1015,7 +1078,7 @@ static int stream_classify(hw_wt *w, wt_stream *s, const hw_h3_stream_kind *k) {
 			// The server's stream is lane 0 when the 200 says so (it may come before the 200, and
 			// waits for it); any other is not wanted.
 			int on_session = w->conn_s && k->session == w->conn_s->id;
-			if (on_session && !w->lanes[0].s &&
+			if (on_session && !w->lane0.s &&
 			    (w->session == SESSION_PENDING || (w->session == SESSION_OPEN && w->server_stream))) {
 				lane_bind(w, s, 0);
 				if (w->session == SESSION_OPEN) client_lane0(w);
@@ -1028,7 +1091,7 @@ static int stream_classify(hw_wt *w, wt_stream *s, const hw_h3_stream_kind *k) {
 			stream_refuse(w, s, HW_WT_BUFFERED_STREAM_REJECTED);
 			return 0;
 		}
-		if (!w->lanes[0].s) {
+		if (!w->lane0.s) {
 			lane_bind(w, s, 0);
 			w->ready = 1;
 			if (w->cb.writable) w->cb.writable(w->cb.ud);
@@ -1119,13 +1182,13 @@ hw_wt *hw_wt_new(hw_quic_conn *q, const hw_wt_config *cfg, const hw_wt_callbacks
 			return NULL;
 		}
 	}
+	w->streams = w->streams_inline;
+	w->streams_cap = WT_STREAMS_INLINE;
 	out_init(&w->ctrl, -1);
 	out_init(&w->enc, -1);
 	out_init(&w->dec, -1);
-	for (int i = 0; i < HW_WT_LANES_MAX; i++) {
-		hw_h3_lp_init(&w->lanes[i].rx, w->max_packet);
-		hw_buf_init(&w->lanes[i].hold);
-	}
+	hw_h3_lp_init(&w->lane0.rx, w->max_packet);
+	hw_buf_init(&w->lane0.hold);
 	w->gate = w->is_client ? GATE_OPEN : GATE_LANE0;
 	w->rx_lane = -1;
 	return w;
@@ -1165,13 +1228,20 @@ void hw_wt_h3_respond(hw_wt *w, uint64_t stream_id, int status, const char *cons
 void hw_wt_free(hw_wt *w) {
 	if (!w) return;
 	for (size_t i = 0; i < w->n_streams; i++) stream_free(w, w->streams[i]);
+	if (w->streams && w->streams != w->streams_inline) free(w->streams);
 	hw_buf_free(&w->ctrl.tx);
 	hw_buf_free(&w->enc.tx);
 	hw_buf_free(&w->dec.tx);
-	for (int i = 0; i < HW_WT_LANES_MAX; i++) {
-		hw_buf_free(&w->lanes[i].hold);
-		hw_h3_lp_clear(&w->lanes[i].rx);
+	hw_buf_free(&w->lane0.hold);
+	hw_h3_lp_clear(&w->lane0.rx);
+	if (w->extra_lanes) {
+		for (int i = 0; i < HW_WT_LANES_MAX - 1; i++) {
+			hw_buf_free(&w->extra_lanes[i].hold);
+			hw_h3_lp_clear(&w->extra_lanes[i].rx);
+		}
+		free(w->extra_lanes);
 	}
+	free(w->protocol);
 	free(w->authority);
 	free(w->path);
 	free(w->origin);
@@ -1243,7 +1313,9 @@ void hw_wt_on_stream_data(hw_wt *w, uint64_t id, const uint8_t *data, size_t len
 		if (w->dead) return;
 		if (!last) stream_input(w, s, data + take, len - take, fin);
 	} else {
+		int is_wisp_data = s->kind == SK_WISP && !fin;
 		stream_input(w, s, data, len, fin);
+		if (w->dead || is_wisp_data) return;
 	}
 	if (w->dead) return;
 sweep:
@@ -1351,7 +1423,8 @@ int hw_wt_ready(const hw_wt *w) {
 }
 
 size_t hw_wt_datagram_max(const hw_wt *w) {
-	if (!hw_wt_ready(w) || !w->peer.h3_datagram) return 0;
+	int ok = hw_wt_ready(w) || (w->raw_datagram && !w->dead && w->session == SESSION_OPEN);
+	if (!ok || !w->peer.h3_datagram) return 0;
 	size_t m = hw_quic_datagram_max(w->q);
 	size_t pre = hw_qw_varint_len(w->session_id / 4);
 	if (m <= pre) return 0;
@@ -1365,13 +1438,19 @@ int hw_wt_server_stream(const hw_wt *w) {
 }
 
 void hw_wt_accept_lanes(hw_wt *w, int lanes) {
-	w->lanes_max = lanes >= 2 && lanes <= HW_WT_LANES_MAX ? lanes : 0;
+	if (lanes >= 2 && lanes <= HW_WT_LANES_MAX && wt_ensure_extra_lanes(w) == 0) {
+		w->lanes_max = lanes;
+	} else {
+		w->lanes_max = 0;
+	}
 }
 
 uint32_t hw_wt_lanes(const hw_wt *w) {
-	uint32_t m = 0;
-	for (int i = 0; i < HW_WT_LANES_MAX; i++) {
-		if (w->lanes[i].s) m |= 1u << i;
+	uint32_t m = w->lane0.s ? 1u : 0u;
+	if (w->extra_lanes) {
+		for (int i = 1; i < HW_WT_LANES_MAX; i++) {
+			if (w->extra_lanes[i - 1].s) m |= 1u << i;
+		}
 	}
 	return m;
 }
@@ -1390,7 +1469,8 @@ void hw_wt_release(hw_wt *w) {
 }
 
 int hw_wt_open_lane(hw_wt *w, int index) {
-	if (!w->is_client || !hw_wt_ready(w) || index <= 0 || index >= HW_WT_LANES_MAX || w->lanes[index].s) return -1;
+	if (!w->is_client || !hw_wt_ready(w) || index <= 0 || index >= HW_WT_LANES_MAX) return -1;
+	if (wt_ensure_extra_lanes(w) < 0 || w->extra_lanes[index - 1].s) return -1;
 	int64_t id = hw_quic_stream_open(w->q, 1);
 	if (id < 0) return -1;
 	wt_stream *s = stream_new(w, (uint64_t)id, SK_WISP);
@@ -1411,15 +1491,15 @@ int hw_wt_send(hw_wt *w, const uint8_t *pkt, size_t len, int unreliable) {
 
 int hw_wt_send_lane(hw_wt *w, int lane, const uint8_t *pkt, size_t len, int unreliable) {
 	if (!hw_wt_ready(w) || len > UINT32_MAX) return -1;
-	if (lane < 0 || lane >= HW_WT_LANES_MAX || !w->lanes[lane].s) return -1;
+	wt_lane *l = wt_lane_get(w, lane);
+	if (!l || !l->s) return -1;
 	if (unreliable && len <= hw_wt_datagram_max(w)) {
-		uint8_t dgram[HW_QUIC_MAX_DGRAM + 8];
-		size_t p = hw_qw_varint_put(dgram, sizeof(dgram), w->session_id / 4);
-		if (len) memcpy(dgram + p, pkt, len);
-		(void)hw_quic_datagram_send(w->q, dgram, p + len); // a drop is a lost datagram
+		uint8_t prefix[8];
+		size_t p = hw_qw_varint_put(prefix, sizeof(prefix), w->session_id / 4);
+		(void)hw_quic_datagram_send_parts(w->q, prefix, p, pkt, len); // a drop is a lost datagram
 		return 0;
 	}
-	wt_out *o = &w->lanes[lane].s->out;
+	wt_out *o = &l->s->out;
 	if (o->dead || o->fin || o->fin_sent) return -1;
 	if (w->send_max && hw_buf_avail(&o->tx) >= w->send_max) {
 		w->send_refused = 1;
@@ -1439,24 +1519,26 @@ void hw_wt_set_raw_datagram(hw_wt *w, int on) {
 
 int hw_wt_send_datagram(hw_wt *w, const uint8_t *pkt, size_t len) {
 	if (!w || w->dead || w->session != SESSION_OPEN || len > hw_wt_datagram_max(w)) return -1;
-	uint8_t dgram[HW_QUIC_MAX_DGRAM + 8];
-	size_t p = hw_qw_varint_put(dgram, sizeof(dgram), w->session_id / 4);
-	if (len && pkt) memcpy(dgram + p, pkt, len);
-	(void)hw_quic_datagram_send(w->q, dgram, p + len);
+	uint8_t prefix[8];
+	size_t p = hw_qw_varint_put(prefix, sizeof(prefix), w->session_id / 4);
+	(void)hw_quic_datagram_send_parts(w->q, prefix, p, len && pkt ? pkt : NULL, len && pkt ? len : 0);
 	return 0;
 }
 
 size_t hw_wt_queued(const hw_wt *w) {
-	size_t mine = 0;
-	for (int i = 0; i < HW_WT_LANES_MAX; i++) {
-		if (w->lanes[i].s) mine += hw_buf_avail(&w->lanes[i].s->out.tx);
+	size_t mine = w->lane0.s ? hw_buf_avail(&w->lane0.s->out.tx) : 0;
+	if (w->extra_lanes) {
+		for (int i = 1; i < HW_WT_LANES_MAX; i++) {
+			if (w->extra_lanes[i - 1].s) mine += hw_buf_avail(&w->extra_lanes[i - 1].s->out.tx);
+		}
 	}
 	return mine + (w->dead ? 0 : hw_quic_unsent(w->q));
 }
 
 size_t hw_wt_lane_queued(const hw_wt *w, int lane) {
-	if (lane < 0 || lane >= HW_WT_LANES_MAX || !w->lanes[lane].s) return 0;
-	const wt_stream *s = w->lanes[lane].s;
+	const wt_lane *l = wt_lane_cget(w, lane);
+	if (!l || !l->s) return 0;
+	const wt_stream *s = l->s;
 	return hw_buf_avail(&s->out.tx) + (w->dead ? 0 : hw_quic_stream_unsent(w->q, s->id));
 }
 
@@ -1489,9 +1571,10 @@ void hw_wt_close(hw_wt *w, uint32_t code, const char *reason) {
 	// of the capsule, and Chrome, seeing its streams cut before the capsule, reports "Connection
 	// lost" and never answers it. It resets its own streams once the capsule is in, and whatever
 	// still arrives on a lane meanwhile is credited and dropped (wisp_input).
-	for (int i = 0; i < HW_WT_LANES_MAX && !w->dead; i++) {
-		wt_lane *l = &w->lanes[i];
-		if (!l->s) continue;
+	int nlanes = w->extra_lanes ? HW_WT_LANES_MAX : 1;
+	for (int i = 0; i < nlanes && !w->dead; i++) {
+		wt_lane *l = wt_lane_get(w, i);
+		if (!l || !l->s) continue;
 		out_write(w, &l->s->out, NULL, 0, 1);
 		hw_buf_free(&l->hold);
 	}
@@ -1504,7 +1587,7 @@ int hw_wt_status(const hw_wt *w) {
 }
 
 const char *hw_wt_protocol(const hw_wt *w) {
-	return w->protocol;
+	return w->protocol ? w->protocol : "";
 }
 
 static int sf_tchar(char c) {

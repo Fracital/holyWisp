@@ -1,0 +1,2308 @@
+---
+import Shell from '../../layouts/Shell.astro';
+import ConfirmDialog from '../../components/ConfirmDialog.astro';
+import Table from '../../components/Table.astro';
+
+const SETTINGS_TABS = [
+  { id: 'info', hash: '#!/info', label: 'Account info', wrapped: false },
+  { id: 'security', hash: '#!/security', label: 'Security', wrapped: false },
+  { id: 'privacy', hash: '#!/privacy', label: 'Privacy & content restrictions', wrapped: true },
+  { id: 'notifications', hash: '#!/notifications', label: 'Notifications', wrapped: false },
+  { id: 'billing', hash: '#!/billing', label: 'Spending', wrapped: false },
+  { id: 'robux', hash: '#!/robux', label: 'Robux', wrapped: false },
+  { id: 'subscriptions', hash: '#!/subscriptions', label: 'Subscriptions', wrapped: false },
+  { id: 'parental-controls', hash: '#!/parental-controls', label: 'Parental controls', wrapped: false },
+  { id: 'app-permissions', hash: '#!/app-permissions', label: 'App permissions', wrapped: false },
+  { id: 'browser-preferences', hash: '#!/browser-preferences', label: 'Browser preferences', wrapped: false },
+];
+---
+<Shell title="Settings" activePath="/my/account">
+  <div class="rbx-settings-page" id="user-settings-container">
+    <div class="rbx-settings-header">
+      <h1 class="rbx-settings-title">My Settings</h1>
+    </div>
+
+    <div class="rbx-settings-layout">
+      <nav class="rbx-settings-rail" aria-label="Settings sections">
+        <ul class="menu-vertical" role="tablist" aria-orientation="vertical">
+          {SETTINGS_TABS.map((tab, idx) => (
+            <li class={`menu-option${tab.wrapped ? ' is-wrapped' : ''}`} role="presentation">
+              <a
+                href={tab.hash}
+                class={`menu-option-content${idx === 0 ? ' active' : ''}`}
+                role="tab"
+                data-settings-tab={tab.id}
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                aria-controls={`settings-panel-${tab.id}`}
+              >
+                {tab.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <div class="rbx-settings-content">
+        <!-- ================= Account info (#!/info) ================= -->
+        <section id="settings-panel-info" class="rbx-settings-panel" data-panel="info" role="tabpanel">
+          <div class="section">
+            <div class="rbx-settings-section-head">
+              <h2 class="rbx-settings-section-heading" style="margin:0">Account info</h2>
+              <a id="acct-admin-link" href="/admin" class="rbx-settings-admin-link" hidden>
+                <span>Admin Panel</span>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+            </div>
+            <div class="section-content rbx-account-card">
+              <div id="info-status" class="rbx-inline-status" hidden></div>
+
+              <!-- Display Name -->
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Display Name</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Display Name</span>
+                  <div class="rbx-info-value-line" id="display-name-view">
+                    <span class="rbx-info-value" id="acct-display-text">Not signed in</span>
+                    <button type="button" class="rbx-btn-inline-edit" id="btn-edit-display" aria-label="Edit display name">Edit</button>
+                  </div>
+                  <form class="rbx-info-edit-form" id="form-edit-display" hidden>
+                    <input id="acct-display" name="displayName" class="rbx-input" maxlength="32" placeholder="Display name" />
+                    <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-cancel-display">Cancel</button>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Username -->
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Username</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Username</span>
+                  <div class="rbx-info-value-line">
+                    <span class="rbx-info-value" id="acct-username-text">-</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Bio -->
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Bio</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Bio</span>
+                  <div class="rbx-info-value-line" id="bio-view">
+                    <span class="rbx-info-value rbx-info-muted" id="acct-bio-text">No bio set</span>
+                    <button type="button" class="rbx-btn-inline-edit" id="btn-edit-bio" aria-label="Edit bio">Edit</button>
+                  </div>
+                  <form class="rbx-info-edit-form rbx-info-edit-col" id="form-edit-bio" hidden>
+                    <textarea id="acct-bio" name="bio" class="rbx-textarea" rows="3" maxlength="300" placeholder="Tell people about yourself..."></textarea>
+                    <div class="rbx-info-edit-actions">
+                      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Save</button>
+                      <button type="button" class="rbx-btn rbx-btn-sm" id="btn-cancel-bio">Cancel</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Password -->
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Password</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Password</span>
+                  <div class="rbx-info-value-line" id="password-view">
+                    <span class="rbx-info-value">••••••••</span>
+                    <button type="button" class="rbx-btn-inline-edit" id="btn-edit-password">Change</button>
+                  </div>
+                  <form class="rbx-info-edit-form rbx-info-edit-col" id="acct-password-form" hidden>
+                    <input id="acct-cur-pw" name="currentCredential" type="password" class="rbx-input" placeholder="Current password" autocomplete="current-password" required />
+                    <input id="acct-new-pw" name="newCredential" type="password" minlength="8" class="rbx-input" placeholder="New password (min 8 characters)" autocomplete="new-password" required />
+                    <div class="rbx-info-edit-actions">
+                      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Update Password</button>
+                      <button type="button" class="rbx-btn rbx-btn-sm" id="btn-cancel-password">Cancel</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Email Address -->
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Email Address</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Email Address</span>
+                  <div class="rbx-info-value-line">
+                    <span class="rbx-info-value" id="acct-email-text">No email added</span>
+                    <span id="acct-email-badge" class="rbx-status-badge" hidden></span>
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-open-email-verify">Verify</button>
+                  </div>
+                  <p class="rbx-info-help">
+                    Verification codes are sent from <code>accounts@roblox.in.net</code>.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Theme -->
+              <div class="rbx-info-row rbx-info-row-last">
+                <span class="text-title-large account-info-inline-label label-desktop">Theme</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Theme</span>
+                  <div class="rbx-info-value-line">
+                    <select id="acct-theme" name="theme" class="rbx-select rbx-theme-select" aria-label="Theme preference">
+                      <option value="light">Light</option>
+                      <option value="dark">Dark</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Sign-in -->
+          <div class="section" id="quick-signin-card">
+            <h2 class="rbx-settings-section-heading">Quick Sign-in</h2>
+            <div class="section-content rbx-account-card">
+              <p class="rbx-card-desc">
+                Approve a device trying to sign in by entering the 6-character code shown on its screen.
+              </p>
+              <div id="quick-approve-msg" class="rbx-inline-status" hidden></div>
+              <form id="acct-quick-form" class="rbx-quick-form">
+                <input
+                  id="quick-code-input"
+                  name="code"
+                  class="rbx-input rbx-quick-input"
+                  placeholder="ABC-DEF"
+                  maxlength="7"
+                  autocomplete="off"
+                  aria-label="6-character Quick Sign-in code"
+                  required
+                />
+                <button id="quick-approve-btn" type="submit" class="rbx-btn rbx-btn-primary">Approve</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Connected Accounts -->
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Connected accounts</h2>
+            <div class="section-content rbx-account-card">
+              <p class="rbx-card-desc">
+                Link an external account through Fracital SSO to sign in faster and recover access.
+              </p>
+              <div id="connected-accounts-msg" class="rbx-inline-status" hidden></div>
+              <div class="rbx-connected-list">
+                <div class="rbx-connected-row">
+                  <div class="rbx-connected-meta">
+                    <span class="rbx-connected-name">Fracital</span>
+                    <span class="rbx-connected-desc">Primary Fracital account SSO</span>
+                  </div>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="fracital">Link Fracital</button>
+                </div>
+                <div class="rbx-connected-row">
+                  <div class="rbx-connected-meta">
+                    <span class="rbx-connected-name">Google</span>
+                    <span class="rbx-connected-desc">Sign in with Google via Fracital</span>
+                  </div>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="google">Link Google</button>
+                </div>
+                <div class="rbx-connected-row">
+                  <div class="rbx-connected-meta">
+                    <span class="rbx-connected-name">Discord</span>
+                    <span class="rbx-connected-desc">Sign in with Discord via Fracital</span>
+                  </div>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="discord">Link Discord</button>
+                </div>
+                <div class="rbx-connected-row">
+                  <div class="rbx-connected-meta">
+                    <span class="rbx-connected-name">GitHub</span>
+                    <span class="rbx-connected-desc">Sign in with GitHub via Fracital</span>
+                  </div>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="github">Link GitHub</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Security (#!/security) ================= -->
+        <section id="settings-panel-security" class="rbx-settings-panel" data-panel="security" role="tabpanel" hidden>
+          <div id="security-status" class="rbx-inline-status" hidden></div>
+
+          <!-- Enhanced protection -->
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Enhanced protection</h2>
+            <div class="section-content notifications-section rbx-account-card">
+              <div class="rbx-sec-row">
+                <div>
+                  <div class="rbx-sec-title">Account protection</div>
+                  <div class="rbx-sec-desc" id="enhanced-protection-text">
+                    Two-step verification helps protect your account from unauthorized sign-ins.
+                  </div>
+                </div>
+                <span class="rbx-status-badge" id="enhanced-protection-badge">Standard</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Two-step verification (each method independently configurable) -->
+          <div class="section two-step-verification-section settings-redesign-enabled">
+            <h2 class="rbx-settings-section-heading">Two-step verification</h2>
+            <div class="section-content notifications-section rbx-2sv-stack" aria-label="Two-step verification methods">
+              <!-- Email -->
+              <div class="two-step-radio-card" data-2sv-card="email">
+                <div class="two-step-radio-row">
+                  <div class="two-step-radio-main">
+                    <div class="two-step-radio-text">
+                      <span class="security-2svsetting-label btn-toggle-label">Email</span>
+                      <span class="two-step-radio-desc">
+                        Receive a verification code from <code>accounts@roblox.in.net</code> when signing in.
+                      </span>
+                    </div>
+                  </div>
+                  <div class="two-step-radio-actions">
+                    <span class="rbx-status-badge" id="2sv-email-badge" hidden>Not verified</span>
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-2sv-email-verify">Verify / Manage</button>
+                    <label class="rbx-switch" title="Toggle Email 2FA">
+                      <input type="checkbox" id="toggle-2sv-email" />
+                      <span class="rbx-switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Authenticator App (TOTP) -->
+              <div class="two-step-radio-card" data-2sv-card="totp">
+                <div class="two-step-radio-row">
+                  <div class="two-step-radio-main">
+                    <div class="two-step-radio-text">
+                      <span class="security-2svsetting-label btn-toggle-label">Authenticator App</span>
+                      <span class="two-step-radio-desc">Use an authenticator app to generate 6-digit verification codes.</span>
+                    </div>
+                  </div>
+                  <div class="two-step-radio-actions">
+                    <span class="rbx-status-badge" id="2sv-totp-badge" hidden>Enabled</span>
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-totp-setup">Configure</button>
+                    <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" id="btn-totp-disable" hidden>Disable</button>
+                    <label class="rbx-switch" title="Toggle Authenticator App">
+                      <input type="checkbox" id="toggle-2sv-totp" />
+                      <span class="rbx-switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Passkeys / Hardware Security Keys -->
+              <div class="two-step-radio-card" data-2sv-card="passkey">
+                <div class="two-step-radio-row">
+                  <div class="two-step-radio-main">
+                    <div class="two-step-radio-text">
+                      <span class="security-2svsetting-label btn-toggle-label">Passkeys &amp; Hardware Security Keys</span>
+                      <span class="two-step-radio-desc">Use WebAuthn passkeys or hardware security keys to verify your identity.</span>
+                    </div>
+                  </div>
+                  <div class="two-step-radio-actions">
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-passkey-add">Add passkey</button>
+                  </div>
+                </div>
+                <div class="rbx-passkey-list" id="passkey-list"></div>
+              </div>
+
+              <!-- Backup Codes -->
+              <div class="two-step-radio-card is-static" data-2sv-card="backup">
+                <div class="two-step-radio-row">
+                  <div class="two-step-radio-text">
+                    <span class="security-2svsetting-label btn-toggle-label">Backup Codes</span>
+                    <span class="two-step-radio-desc" id="backup-codes-desc">
+                      Use one-time recovery codes if you lose access to your other verification methods.
+                    </span>
+                  </div>
+                  <div class="two-step-radio-actions">
+                    <button type="button" class="rbx-btn rbx-btn-sm" id="btn-backup-create">Create again</button>
+                    <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" id="btn-backup-delete">Delete</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Sessions (Holt-fidelity device cards) -->
+          <div class="section">
+            <div class="rbx-section-head-row">
+              <h2 class="rbx-settings-section-heading" style="margin:0">Where you're logged in</h2>
+              <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" id="btn-revoke-others">
+                Sign out of all other sessions
+              </button>
+            </div>
+            <div class="section-content rbx-account-card rbx-devices-card" id="acct-devices-list">
+              <div style="padding:16px;text-align:center;color:var(--rbx-text-muted);font-size:13px">Loading devices...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Privacy & content restrictions (#!/privacy) ================= -->
+        <section id="settings-panel-privacy" class="rbx-settings-panel" data-panel="privacy" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Privacy &amp; content restrictions</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Account Restrictions</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Account Restrictions</span>
+                  <div class="rbx-info-value-line">
+                    <span class="rbx-info-value">Disabled</span>
+                  </div>
+                  <p class="rbx-info-help">Controls whether communication and experience access are restricted to curated defaults.</p>
+                </div>
+              </div>
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Who can message me</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Who can message me</span>
+                  <select class="rbx-select rbx-setting-select" data-local-pref="privacy.messages">
+                    <option value="everyone">Everyone</option>
+                    <option value="friends">Friends</option>
+                    <option value="noone">No one</option>
+                  </select>
+                </div>
+              </div>
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Who can invite me to private servers</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Who can invite me to private servers</span>
+                  <select class="rbx-select rbx-setting-select" data-local-pref="privacy.privateServers">
+                    <option value="friends">Friends</option>
+                    <option value="everyone">Everyone</option>
+                    <option value="noone">No one</option>
+                  </select>
+                </div>
+              </div>
+              <div class="rbx-info-row rbx-info-row-last">
+                <span class="text-title-large account-info-inline-label label-desktop">Who can see my inventory</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Who can see my inventory</span>
+                  <select class="rbx-select rbx-setting-select" data-local-pref="privacy.inventory">
+                    <option value="everyone">Everyone</option>
+                    <option value="friends">Friends</option>
+                    <option value="noone">No one</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Notifications (#!/notifications) ================= -->
+        <section id="settings-panel-notifications" class="rbx-settings-panel" data-panel="notifications" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Notifications</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-toggle-row">
+                <div>
+                  <div class="rbx-sec-title">Friend requests</div>
+                  <div class="rbx-sec-desc">Notify when someone sends or accepts a friend request.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="notif.friends" checked />
+              </div>
+              <div class="rbx-toggle-row">
+                <div>
+                  <div class="rbx-sec-title">Messages</div>
+                  <div class="rbx-sec-desc">Notify when you receive a new direct message.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="notif.messages" checked />
+              </div>
+              <div class="rbx-toggle-row">
+                <div>
+                  <div class="rbx-sec-title">Security alerts</div>
+                  <div class="rbx-sec-desc">Notify about new sign-ins, password changes, and 2SV updates.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="notif.security" checked />
+              </div>
+              <div class="rbx-toggle-row rbx-info-row-last">
+                <div>
+                  <div class="rbx-sec-title">Experience updates</div>
+                  <div class="rbx-sec-desc">Notify about updates from experiences you follow.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="notif.experiences" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Spending (#!/billing) ================= -->
+        <section id="settings-panel-billing" class="rbx-settings-panel" data-panel="billing" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Spending</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-info-row rbx-info-row-last">
+                <span class="text-title-large account-info-inline-label label-desktop">Payment methods</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Payment methods</span>
+                  <p class="rbx-card-desc" style="margin:0">No external payment methods are stored on this account.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Robux (#!/robux) ================= -->
+        <section id="settings-panel-robux" class="rbx-settings-panel" data-panel="robux" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Robux</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-info-row">
+                <span class="text-title-large account-info-inline-label label-desktop">Current balance</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Current balance</span>
+                  <span class="rbx-info-value" id="settings-robux-balance">-</span>
+                </div>
+              </div>
+              <div class="rbx-info-row rbx-info-row-last">
+                <span class="text-title-large account-info-inline-label label-desktop">Tix balance</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Tix balance</span>
+                  <div class="rbx-info-value-line">
+                    <span class="rbx-info-value" id="settings-tix-balance">-</span>
+                    <a href="/transactions" class="rbx-btn rbx-btn-sm">View transactions</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Subscriptions (#!/subscriptions) ================= -->
+        <section id="settings-panel-subscriptions" class="rbx-settings-panel" data-panel="subscriptions" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Subscriptions</h2>
+            <div class="section-content rbx-account-card">
+              <p class="rbx-card-desc" style="margin:0">You have no active subscriptions.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Parental controls (#!/parental-controls) ================= -->
+        <section id="settings-panel-parental-controls" class="rbx-settings-panel" data-panel="parental-controls" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Parental controls</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-info-row rbx-info-row-last">
+                <span class="text-title-large account-info-inline-label label-desktop">Account PIN</span>
+                <div class="rbx-info-main">
+                  <span class="text-title-large account-info-inline-label label-mobile">Account PIN</span>
+                  <p class="rbx-card-desc" style="margin:0">No parental PIN is enabled for this account.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= App permissions (#!/app-permissions) ================= -->
+        <section id="settings-panel-app-permissions" class="rbx-settings-panel" data-panel="app-permissions" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">App permissions</h2>
+            <div class="section-content rbx-account-card">
+              <p class="rbx-card-desc" style="margin:0">No third-party apps have been granted access to your account.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= Browser preferences (#!/browser-preferences) ================= -->
+        <section id="settings-panel-browser-preferences" class="rbx-settings-panel" data-panel="browser-preferences" role="tabpanel" hidden>
+          <div class="section">
+            <h2 class="rbx-settings-section-heading">Browser preferences</h2>
+            <div class="section-content rbx-account-card">
+              <div class="rbx-toggle-row">
+                <div>
+                  <div class="rbx-sec-title">Reduced motion</div>
+                  <div class="rbx-sec-desc">Minimize UI transitions and animations in this browser.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="browser.reducedMotion" />
+              </div>
+              <div class="rbx-toggle-row rbx-info-row-last">
+                <div>
+                  <div class="rbx-sec-title">Auto-launch saved preferences</div>
+                  <div class="rbx-sec-desc">Remember your last selected settings tab when returning to this page.</div>
+                </div>
+                <input type="checkbox" class="rbx-switch-input" data-local-toggle="browser.rememberTab" />
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Email Verification Dialog -->
+  <ConfirmDialog
+    id="dialog-email-verify"
+    title="Verify email address"
+    description="Enter your email address to receive a verification code from accounts@roblox.in.net."
+    maxWidth="440px"
+  >
+    <div id="email-modal-status" class="rbx-inline-status" hidden></div>
+    <form id="form-email-send" class="rbx-modal-form">
+      <div class="rbx-field">
+        <label class="rbx-label" for="email-verify-input">Email address</label>
+        <input id="email-verify-input" type="email" class="rbx-input" placeholder="you@example.com" required />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-sm" id="btn-email-send-code">Send code</button>
+    </form>
+    <form id="form-email-confirm" class="rbx-modal-form" style="margin-top:14px">
+      <div class="rbx-field">
+        <label class="rbx-label" for="email-code-input">Verification code</label>
+        <input id="email-code-input" type="text" class="rbx-input rbx-code-input" placeholder="000000" maxlength="8" autocomplete="one-time-code" required />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="btn-email-confirm-code">Verify</button>
+    </form>
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" data-dialog-close="dialog-email-verify">Close</button>
+    </div>
+  </ConfirmDialog>
+
+  <!-- TOTP Setup Dialog -->
+  <ConfirmDialog
+    id="dialog-totp-setup"
+    title="Set up Authenticator App"
+    description="Scan the QR code or enter the manual key in your authenticator app, then enter the 6-digit code."
+    maxWidth="460px"
+  >
+    <div id="totp-modal-status" class="rbx-inline-status" hidden></div>
+    <div id="totp-qr-wrap" class="rbx-totp-qr-wrap" hidden>
+      <img id="totp-qr-img" alt="Authenticator QR code" class="rbx-totp-qr-img" />
+    </div>
+    <div class="rbx-field" id="totp-secret-wrap" hidden>
+      <label class="rbx-label" for="totp-secret-input">Manual entry key</label>
+      <div class="rbx-secret-row">
+        <input id="totp-secret-input" type="text" class="rbx-input rbx-code-input" readonly />
+        <button type="button" class="rbx-btn rbx-btn-sm" id="btn-copy-totp-secret">Copy</button>
+      </div>
+    </div>
+    <form id="form-totp-verify" class="rbx-modal-form">
+      <div class="rbx-field">
+        <label class="rbx-label" for="totp-code-input">6-digit code</label>
+        <input id="totp-code-input" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="rbx-input rbx-code-input" placeholder="123456" autocomplete="one-time-code" required />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="btn-totp-verify-submit">Verify and enable</button>
+    </form>
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" data-dialog-close="dialog-totp-setup">Cancel</button>
+    </div>
+  </ConfirmDialog>
+
+  <!-- Disable TOTP Dialog -->
+  <ConfirmDialog
+    id="dialog-totp-disable"
+    title="Disable Authenticator App"
+    description="Enter a current 6-digit code from your authenticator app to turn off TOTP two-step verification."
+    warning={true}
+    maxWidth="440px"
+  >
+    <div id="totp-disable-status" class="rbx-inline-status" hidden></div>
+    <form id="form-totp-disable" class="rbx-modal-form">
+      <div class="rbx-field">
+        <label class="rbx-label" for="totp-disable-code">6-digit code</label>
+        <input id="totp-disable-code" type="text" inputmode="numeric" maxlength="6" class="rbx-input rbx-code-input" placeholder="123456" autocomplete="one-time-code" />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-danger rbx-btn-sm" id="btn-totp-disable-submit">Disable Authenticator</button>
+    </form>
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" data-dialog-close="dialog-totp-disable">Cancel</button>
+    </div>
+  </ConfirmDialog>
+
+  <!-- Backup Codes Dialog -->
+  <ConfirmDialog
+    id="dialog-backup-codes"
+    title="Backup Codes"
+    description="Store these one-time codes in a safe place. Each code can only be used once."
+    maxWidth="440px"
+  >
+    <div id="backup-modal-status" class="rbx-inline-status" hidden></div>
+    <div id="backup-codes-grid" class="rbx-backup-grid"></div>
+    <div slot="footer">
+      <button type="button" class="rbx-btn rbx-btn-sm" id="btn-copy-backup-codes">Copy all</button>
+      <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-dialog-close="dialog-backup-codes">Done</button>
+    </div>
+  </ConfirmDialog>
+
+  <script>
+    import { AccountApi, MarketApi, TixApi, escapeHtml } from '../../lib/api';
+    import { startFracitalSignIn, type FracitalProvider } from '../../lib/fracital_auth';
+
+    const VALID_TABS = new Set([
+      'info',
+      'security',
+      'privacy',
+      'notifications',
+      'billing',
+      'robux',
+      'subscriptions',
+      'parental-controls',
+      'app-permissions',
+      'browser-preferences',
+    ]);
+
+    function setInlineStatus(id: string, text: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text;
+      el.className = `rbx-inline-status is-${kind}`;
+      el.hidden = false;
+    }
+
+    function clearInlineStatus(id: string): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = '';
+      el.hidden = true;
+    }
+
+    function openDialog(id: string): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.hidden = false;
+    }
+
+    function closeDialog(id: string): void {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.hidden = true;
+    }
+
+    document.querySelectorAll<HTMLElement>('[data-dialog-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.dialogClose;
+        if (target) closeDialog(target);
+      });
+    });
+
+    document.querySelectorAll<HTMLElement>('.rbx-confirm-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) backdrop.hidden = true;
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      document.querySelectorAll<HTMLElement>('.rbx-confirm-backdrop:not([hidden])').forEach((el) => {
+        el.hidden = true;
+      });
+    });
+
+    /* ---- Tab switching & hash routing ---- */
+    function resolveTabFromHash(): string {
+      const raw = (window.location.hash || '').replace(/^#!\/?/, '').replace(/^#/, '').trim();
+      if (VALID_TABS.has(raw)) return raw;
+      return 'info';
+    }
+
+    function activateTab(tabId: string, updateHash = false): void {
+      const id = VALID_TABS.has(tabId) ? tabId : 'info';
+      document.querySelectorAll<HTMLAnchorElement>('[data-settings-tab]').forEach((a) => {
+        const active = a.dataset.settingsTab === id;
+        a.classList.toggle('active', active);
+        a.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      document.querySelectorAll<HTMLElement>('[data-panel]').forEach((panel) => {
+        panel.hidden = panel.dataset.panel !== id;
+      });
+      if (updateHash) {
+        const nextHash = `#!/${id}`;
+        if (window.location.hash !== nextHash) {
+          history.replaceState(null, '', nextHash);
+        }
+      }
+      if (id === 'security') {
+        void loadSecurity();
+        void loadPasskeys();
+        void loadSessions();
+      } else if (id === 'robux') {
+        void loadBalances();
+      }
+    }
+
+    document.querySelectorAll<HTMLAnchorElement>('[data-settings-tab]').forEach((a) => {
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        const id = a.dataset.settingsTab || 'info';
+        activateTab(id, true);
+      });
+    });
+
+    window.addEventListener('hashchange', () => {
+      activateTab(resolveTabFromHash(), false);
+    });
+
+    /* ---- Local preference controls for secondary tabs ---- */
+    document.querySelectorAll<HTMLSelectElement>('[data-local-pref]').forEach((sel) => {
+      const key = `rbx-pref:${sel.dataset.localPref}`;
+      const saved = localStorage.getItem(key);
+      if (saved) sel.value = saved;
+      sel.addEventListener('change', () => {
+        localStorage.setItem(key, sel.value);
+      });
+    });
+
+    document.querySelectorAll<HTMLInputElement>('[data-local-toggle]').forEach((chk) => {
+      const key = `rbx-pref:${chk.dataset.localToggle}`;
+      const saved = localStorage.getItem(key);
+      if (saved === '1') chk.checked = true;
+      if (saved === '0') chk.checked = false;
+      chk.addEventListener('change', () => {
+        localStorage.setItem(key, chk.checked ? '1' : '0');
+      });
+    });
+
+    /* ---- WebAuthn base64url helpers ---- */
+    function base64UrlToBytes(input: string): Uint8Array {
+      const pad = input.length % 4 === 0 ? '' : '='.repeat(4 - (input.length % 4));
+      const b64 = input.replace(/-/g, '+').replace(/_/g, '/') + pad;
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function bytesToBase64Url(buf: ArrayBuffer): string {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    interface SecurityState {
+      email?: string;
+      emailVerified?: boolean;
+      twoStepMethod?: string;
+      totpEnabled?: boolean;
+      passkeyCount?: number;
+      backupCodesRemaining?: number;
+    }
+
+    interface PasskeyRow {
+      id: string | number;
+      credentialId?: string;
+      label?: string;
+      name?: string;
+      createdAt?: string | number;
+    }
+
+    let currentSecurity: SecurityState = {};
+    let lastBackupCodes: string[] = [];
+
+    function syncTwoStepCards(method: string): void {
+      const normalized = method || 'none';
+      document.querySelectorAll<HTMLInputElement>('input[name="twoStepMethod"]').forEach((radio) => {
+        radio.checked = radio.value === normalized;
+      });
+      document.querySelectorAll<HTMLElement>('[data-2sv-card]').forEach((card) => {
+        card.classList.toggle('two-step-radio-card-selected', card.dataset['2svCard'] === normalized);
+      });
+      const badge = document.getElementById('enhanced-protection-badge');
+      const text = document.getElementById('enhanced-protection-text');
+      if (badge && text) {
+        if (normalized === 'totp' || normalized === 'passkey') {
+          badge.textContent = 'Very Secure';
+          badge.className = 'rbx-status-badge is-ok';
+          text.textContent = 'Strong two-step verification is active on this account.';
+        } else if (normalized === 'email') {
+          badge.textContent = 'Secure';
+          badge.className = 'rbx-status-badge is-ok';
+          text.textContent = 'Email two-step verification is enabled using accounts@roblox.in.net.';
+        } else {
+          badge.textContent = 'Standard';
+          badge.className = 'rbx-status-badge';
+          text.textContent = 'Two-step verification helps protect your account from unauthorized sign-ins.';
+        }
+      }
+    }
+
+    function updateEmailDisplay(email: string, verified: boolean): void {
+      const emailText = document.getElementById('acct-email-text');
+      const emailBadge = document.getElementById('acct-email-badge');
+      const secEmailBadge = document.getElementById('2sv-email-badge');
+      const verifyInput = document.getElementById('email-verify-input') as HTMLInputElement | null;
+
+      if (emailText) emailText.textContent = email || 'No email added';
+      if (verifyInput && email && !verifyInput.value) verifyInput.value = email;
+
+      if (emailBadge) {
+        if (!email) {
+          emailBadge.hidden = true;
+        } else {
+          emailBadge.hidden = false;
+          emailBadge.textContent = verified ? 'Verified' : 'Unverified';
+          emailBadge.className = verified ? 'rbx-status-badge is-ok' : 'rbx-status-badge is-warn';
+        }
+      }
+      if (secEmailBadge) {
+        secEmailBadge.hidden = false;
+        secEmailBadge.textContent = verified ? 'Verified' : 'Not verified';
+        secEmailBadge.className = verified ? 'rbx-status-badge is-ok' : 'rbx-status-badge is-warn';
+      }
+    }
+
+    async function loadAccountInfo(): Promise<void> {
+      const displayText = document.getElementById('acct-display-text');
+      const displayInput = document.getElementById('acct-display') as HTMLInputElement | null;
+      const usernameText = document.getElementById('acct-username-text');
+      const bioText = document.getElementById('acct-bio-text');
+      const bioInput = document.getElementById('acct-bio') as HTMLTextAreaElement | null;
+      const themeSelect = document.getElementById('acct-theme') as HTMLSelectElement | null;
+
+      const savedTheme = localStorage.getItem('rbx-theme');
+      if (themeSelect && (savedTheme === 'light' || savedTheme === 'dark')) {
+        themeSelect.value = savedTheme;
+      }
+
+      const adminLink = document.getElementById('acct-admin-link');
+      const ssrIsAdmin = Boolean(
+        (window as unknown as { __RBX_SSR_SESSION__?: { isAdmin?: boolean } | null }).__RBX_SSR_SESSION__?.isAdmin,
+      );
+      if (adminLink && ssrIsAdmin) {
+        adminLink.hidden = false;
+      }
+
+      try {
+        const sess = await AccountApi.getSession();
+        if (adminLink) {
+          adminLink.hidden = !Boolean((sess as { isAdmin?: boolean }).isAdmin || ssrIsAdmin);
+        }
+        const displayName = sess.displayName || sess.username;
+        if (displayText) displayText.textContent = displayName;
+        if (displayInput) displayInput.value = displayName;
+        if (usernameText) usernameText.textContent = `@${sess.username}`;
+
+        try {
+          const prof = await AccountApi.getPublicProfile(sess.accountId || sess.userId);
+          const bio = prof.bio || prof.description || '';
+          if (bioText) {
+            bioText.textContent = bio || 'No bio set';
+            bioText.classList.toggle('rbx-info-muted', !bio);
+          }
+          if (bioInput) bioInput.value = bio;
+        } catch {
+          // Leave default bio text
+        }
+      } catch {
+        if (displayText) displayText.textContent = 'Not signed in';
+        if (usernameText) usernameText.textContent = '-';
+      }
+    }
+
+    async function loadSecurity(): Promise<void> {
+      try {
+        const res = await fetch('/roblox/account/security', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as SecurityState;
+        currentSecurity = data;
+
+        updateEmailDisplay(String(data.email || ''), Boolean(data.emailVerified));
+
+        const totpBadge = document.getElementById('2sv-totp-badge');
+        const totpSetupBtn = document.getElementById('btn-totp-setup');
+        const totpDisableBtn = document.getElementById('btn-totp-disable');
+        const totpEnabled = Boolean(data.totpEnabled);
+        if (totpBadge) {
+          totpBadge.hidden = !totpEnabled;
+          totpBadge.className = 'rbx-status-badge is-ok';
+          totpBadge.textContent = 'Enabled';
+        }
+        if (totpSetupBtn) totpSetupBtn.hidden = totpEnabled;
+        if (totpDisableBtn) totpDisableBtn.hidden = !totpEnabled;
+
+        const backupDesc = document.getElementById('backup-codes-desc');
+        if (backupDesc && typeof data.backupCodesRemaining === 'number') {
+          backupDesc.textContent =
+            data.backupCodesRemaining > 0
+              ? `${data.backupCodesRemaining} unused recovery code(s) remaining.`
+              : 'No backup codes generated yet.';
+        }
+
+        const method =
+          data.twoStepMethod ||
+          (totpEnabled ? 'totp' : data.passkeyCount && data.passkeyCount > 0 ? 'passkey' : data.emailVerified ? 'email' : 'none');
+        syncTwoStepCards(method);
+      } catch {
+        // Endpoint unavailable or signed out
+      }
+    }
+
+    async function loadPasskeys(): Promise<void> {
+      const listEl = document.getElementById('passkey-list');
+      if (!listEl) return;
+      try {
+        const res = await fetch('/roblox/account/passkeys', { credentials: 'include' });
+        if (!res.ok) {
+          listEl.innerHTML = '';
+          return;
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          passkeys?: PasskeyRow[];
+          credentials?: PasskeyRow[];
+          data?: PasskeyRow[];
+        };
+        const rows = data.passkeys || data.credentials || data.data || [];
+        if (!rows.length) {
+          listEl.innerHTML = '<div class="rbx-passkey-empty">No passkeys registered.</div>';
+          return;
+        }
+        listEl.innerHTML = rows
+          .map((pk) => {
+            const pkId = String(pk.id || pk.credentialId || '');
+            const label = pk.label || pk.name || 'Passkey';
+            return `
+              <div class="rbx-passkey-row">
+                <span class="rbx-passkey-name">${escapeHtml(label)}</span>
+                <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-danger" data-delete-passkey="${escapeHtml(pkId)}">
+                  Remove
+                </button>
+              </div>`;
+          })
+          .join('');
+        listEl.querySelectorAll<HTMLButtonElement>('[data-delete-passkey]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.dataset.deletePasskey || '';
+            if (!id) return;
+            try {
+              const delRes = await fetch(`/roblox/account/passkeys/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+                credentials: 'include',
+              });
+              if (!delRes.ok) {
+                const errData = (await delRes.json().catch(() => ({}))) as { error?: string; message?: string };
+                throw new Error(errData.error || errData.message || `HTTP ${delRes.status}`);
+              }
+              setInlineStatus('security-status', 'Passkey removed.', 'success');
+              void loadPasskeys();
+              void loadSecurity();
+            } catch (err) {
+              setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not remove passkey.', 'error');
+            }
+          });
+        });
+      } catch {
+        listEl.innerHTML = '';
+      }
+    }
+
+    function deviceOsIcon(deviceType?: string, os?: string): string {
+      const dt = String(deviceType || '').toLowerCase();
+      const o = String(os || '').toLowerCase();
+      if (dt === 'mobile' || o.includes('ios') || o.includes('android')) {
+        return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>';
+      }
+      if (dt === 'tablet' || o.includes('ipad')) {
+        return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>';
+      }
+      return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+    }
+
+    function formatRelativeSec(unixSec?: number): string {
+      if (!unixSec || unixSec <= 0) return 'Recently active';
+      const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+      if (diff < 60) return 'Active now';
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+      return `${Math.floor(diff / 86400)}d ago`;
+    }
+
+    async function loadSessions(): Promise<void> {
+      const container = document.getElementById('acct-devices-list');
+      if (!container) return;
+      try {
+        const res = await AccountApi.listSessions();
+        const rows = (res.sessions || res.data || []) as Array<{
+          sessionId: string;
+          location?: string;
+          os?: string;
+          browser?: string;
+          deviceType?: string;
+          deviceName?: string;
+          lastRefreshedAt?: number;
+          createdAt?: number;
+          current?: boolean;
+        }>;
+        if (!rows.length) {
+          container.innerHTML = '<div style="padding:16px;text-align:center;color:var(--rbx-text-muted);font-size:13px">No active devices.</div>';
+          return;
+        }
+        container.innerHTML = rows
+          .map((s) => {
+            const title = s.deviceName || (s.browser && s.os ? `${s.browser} on ${s.os}` : 'Web session');
+            const loc = s.location || 'Unknown region';
+            const when = s.current ? 'Active now' : formatRelativeSec(s.lastRefreshedAt || s.createdAt);
+            const badge = s.current ? '<span class="rbx-device-badge">Current device</span>' : '';
+            return `
+              <div class="rbx-device-row">
+                <div class="rbx-device-icon">${deviceOsIcon(s.deviceType, s.os)}</div>
+                <div class="rbx-device-meta">
+                  <div class="rbx-device-title">${escapeHtml(title)} ${badge}</div>
+                  <div class="rbx-device-sub">${escapeHtml(loc)} &middot; ${escapeHtml(when)}</div>
+                </div>
+                <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-revoke="${escapeHtml(s.sessionId)}">
+                  Log out
+                </button>
+              </div>`;
+          })
+          .join('');
+        container.querySelectorAll<HTMLButtonElement>('[data-revoke]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const sid = btn.dataset.revoke || '';
+            try {
+              await AccountApi.revokeSession(sid);
+              setInlineStatus('security-status', 'Device signed out.', 'success');
+              void loadSessions();
+            } catch (err) {
+              setInlineStatus('security-status', err instanceof Error ? err.message : 'Sign out failed.', 'error');
+            }
+          });
+        });
+      } catch {
+        container.innerHTML = '<div style="padding:16px;text-align:center;color:var(--rbx-text-muted);font-size:13px">Sign in to view your logged-in devices.</div>';
+      }
+    }
+
+    async function loadBalances(): Promise<void> {
+      const robuxEl = document.getElementById('settings-robux-balance');
+      const tixEl = document.getElementById('settings-tix-balance');
+      try {
+        const bal = await MarketApi.balanceMe(1);
+        if (robuxEl) robuxEl.textContent = `${bal.balanceUnits} Robux`;
+      } catch {
+        if (robuxEl) robuxEl.textContent = '-';
+      }
+      try {
+        const tix = await TixApi.balance();
+        if (tixEl) tixEl.textContent = `${tix.tix ?? tix.tixUnits ?? 0} Tix`;
+      } catch {
+        if (tixEl) tixEl.textContent = '-';
+      }
+    }
+
+    /* ---- Account info inline editing ---- */
+    const displayView = document.getElementById('display-name-view');
+    const displayForm = document.getElementById('form-edit-display') as HTMLFormElement | null;
+    document.getElementById('btn-edit-display')?.addEventListener('click', () => {
+      if (displayView) displayView.hidden = true;
+      if (displayForm) displayForm.hidden = false;
+      (document.getElementById('acct-display') as HTMLInputElement | null)?.focus();
+    });
+    document.getElementById('btn-cancel-display')?.addEventListener('click', () => {
+      if (displayForm) displayForm.hidden = true;
+      if (displayView) displayView.hidden = false;
+    });
+    displayForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('info-status');
+      const val = ((document.getElementById('acct-display') as HTMLInputElement | null)?.value || '').trim();
+      if (!val) return;
+      try {
+        await AccountApi.patchMe({ displayName: val });
+        const displayText = document.getElementById('acct-display-text');
+        if (displayText) displayText.textContent = val;
+        if (displayForm) displayForm.hidden = true;
+        if (displayView) displayView.hidden = false;
+        setInlineStatus('info-status', 'Display name updated.', 'success');
+      } catch (err) {
+        setInlineStatus('info-status', err instanceof Error ? err.message : 'Could not update display name.', 'error');
+      }
+    });
+
+    const bioView = document.getElementById('bio-view');
+    const bioForm = document.getElementById('form-edit-bio') as HTMLFormElement | null;
+    document.getElementById('btn-edit-bio')?.addEventListener('click', () => {
+      if (bioView) bioView.hidden = true;
+      if (bioForm) bioForm.hidden = false;
+      (document.getElementById('acct-bio') as HTMLTextAreaElement | null)?.focus();
+    });
+    document.getElementById('btn-cancel-bio')?.addEventListener('click', () => {
+      if (bioForm) bioForm.hidden = true;
+      if (bioView) bioView.hidden = false;
+    });
+    bioForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('info-status');
+      const val = ((document.getElementById('acct-bio') as HTMLTextAreaElement | null)?.value || '').trim();
+      try {
+        await AccountApi.patchMe({ bio: val });
+        const bioText = document.getElementById('acct-bio-text');
+        if (bioText) {
+          bioText.textContent = val || 'No bio set';
+          bioText.classList.toggle('rbx-info-muted', !val);
+        }
+        if (bioForm) bioForm.hidden = true;
+        if (bioView) bioView.hidden = false;
+        setInlineStatus('info-status', 'Bio updated.', 'success');
+      } catch (err) {
+        setInlineStatus('info-status', err instanceof Error ? err.message : 'Could not update bio.', 'error');
+      }
+    });
+
+    const pwView = document.getElementById('password-view');
+    const pwForm = document.getElementById('acct-password-form') as HTMLFormElement | null;
+    document.getElementById('btn-edit-password')?.addEventListener('click', () => {
+      if (pwView) pwView.hidden = true;
+      if (pwForm) pwForm.hidden = false;
+      (document.getElementById('acct-cur-pw') as HTMLInputElement | null)?.focus();
+    });
+    document.getElementById('btn-cancel-password')?.addEventListener('click', () => {
+      if (pwForm) {
+        pwForm.reset();
+        pwForm.hidden = true;
+      }
+      if (pwView) pwView.hidden = false;
+    });
+    pwForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('info-status');
+      const fd = new FormData(pwForm);
+      try {
+        await AccountApi.changePassword(
+          String(fd.get('currentCredential') || ''),
+          String(fd.get('newCredential') || ''),
+        );
+        pwForm.reset();
+        pwForm.hidden = true;
+        if (pwView) pwView.hidden = false;
+        setInlineStatus('info-status', 'Password updated.', 'success');
+      } catch (err) {
+        setInlineStatus('info-status', err instanceof Error ? err.message : 'Password change failed.', 'error');
+      }
+    });
+
+    /* ---- Theme selector ---- */
+    document.getElementById('acct-theme')?.addEventListener('change', async (e) => {
+      const sel = e.currentTarget as HTMLSelectElement;
+      const theme = sel.value === 'dark' ? 'dark' : 'light';
+      localStorage.setItem('rbx-theme', theme);
+      document.documentElement.dataset.theme = theme;
+      try {
+        await AccountApi.patchMe({ theme });
+        setInlineStatus('info-status', `Theme set to ${theme}.`, 'success');
+      } catch {
+        // Applied locally even if signed out
+      }
+    });
+
+    /* ---- Quick Sign-in ---- */
+    const quickForm = document.getElementById('acct-quick-form') as HTMLFormElement | null;
+    const quickInput = document.getElementById('quick-code-input') as HTMLInputElement | null;
+    const quickBtn = document.getElementById('quick-approve-btn') as HTMLButtonElement | null;
+
+    const prefillCode = new URLSearchParams(window.location.search).get('quickCode');
+    if (prefillCode && quickInput) {
+      const clean = prefillCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+      quickInput.value = clean.length === 6 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean;
+      activateTab('info', false);
+      quickInput.focus();
+    }
+
+    quickForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('quick-approve-msg');
+      const raw = (quickInput?.value || '').trim().toUpperCase();
+      const normalized = raw.replace(/[^A-Z0-9]/g, '');
+      if (normalized.length !== 6) {
+        setInlineStatus('quick-approve-msg', 'Please enter a valid 6-character Quick Sign-in code.', 'error');
+        return;
+      }
+      if (quickBtn) {
+        quickBtn.disabled = true;
+        quickBtn.textContent = 'Approving...';
+      }
+      try {
+        const res = await fetch('/roblox/account/quick-login/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ code: normalized }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { displayCode?: string; message?: string; error?: string };
+        if (!res.ok) {
+          throw new Error(data.message || data.error || 'Could not approve code.');
+        }
+        if (quickInput) quickInput.value = '';
+        const dc = String(data.displayCode || normalized);
+        setInlineStatus('quick-approve-msg', `Approved code ${dc}. Your other device will finish signing in shortly.`, 'success');
+      } catch (err) {
+        setInlineStatus('quick-approve-msg', err instanceof Error ? err.message : 'Approval failed.', 'error');
+      } finally {
+        if (quickBtn) {
+          quickBtn.disabled = false;
+          quickBtn.textContent = 'Approve';
+        }
+      }
+    });
+
+    /* ---- Connected accounts (Fracital SSO) ---- */
+    document.querySelectorAll<HTMLButtonElement>('[data-link-provider]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const provider = (btn.dataset.linkProvider || 'fracital') as FracitalProvider;
+        clearInlineStatus('connected-accounts-msg');
+        try {
+          await startFracitalSignIn(provider);
+        } catch (err) {
+          setInlineStatus(
+            'connected-accounts-msg',
+            err instanceof Error ? err.message : 'Could not start account link flow.',
+            'error',
+          );
+        }
+      });
+    });
+
+    /* ---- Email verification dialog ---- */
+    function openEmailDialog(): void {
+      clearInlineStatus('email-modal-status');
+      openDialog('dialog-email-verify');
+    }
+    document.getElementById('btn-open-email-verify')?.addEventListener('click', openEmailDialog);
+    document.getElementById('btn-2sv-email-verify')?.addEventListener('click', openEmailDialog);
+
+    document.getElementById('form-email-send')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('email-modal-status');
+      const email = ((document.getElementById('email-verify-input') as HTMLInputElement | null)?.value || '').trim();
+      if (!email) return;
+      try {
+        const res = await fetch('/roblox/account/email/send-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ email }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        updateEmailDisplay(email, false);
+        setInlineStatus('email-modal-status', 'Verification code sent from accounts@roblox.in.net.', 'success');
+      } catch (err) {
+        setInlineStatus('email-modal-status', err instanceof Error ? err.message : 'Could not send code.', 'error');
+      }
+    });
+
+    document.getElementById('form-email-confirm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('email-modal-status');
+      const email = ((document.getElementById('email-verify-input') as HTMLInputElement | null)?.value || '').trim();
+      const code = ((document.getElementById('email-code-input') as HTMLInputElement | null)?.value || '').trim();
+      if (!code) return;
+      try {
+        const res = await fetch('/roblox/account/email/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ email, code }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        updateEmailDisplay(email || String(currentSecurity.email || ''), true);
+        clearInlineStatus('email-modal-status');
+        const codeInput = document.getElementById('email-code-input') as HTMLInputElement | null;
+        if (codeInput) codeInput.value = '';
+        closeDialog('dialog-email-verify');
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('email-modal-status', err instanceof Error ? err.message : 'Invalid verification code.', 'error');
+      }
+    });
+
+    /* ---- TOTP setup & disable dialogs ---- */
+    async function startTotpSetup(): Promise<void> {
+      clearInlineStatus('totp-modal-status');
+      const qrWrap = document.getElementById('totp-qr-wrap');
+      const qrImg = document.getElementById('totp-qr-img') as HTMLImageElement | null;
+      const secretWrap = document.getElementById('totp-secret-wrap');
+      const secretInput = document.getElementById('totp-secret-input') as HTMLInputElement | null;
+      if (qrWrap) qrWrap.hidden = true;
+      if (secretWrap) secretWrap.hidden = true;
+      openDialog('dialog-totp-setup');
+
+      try {
+        const res = await fetch('/roblox/account/2fa/totp/setup', {
+          method: 'POST',
+          credentials: 'include',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          secret?: string;
+          manualEntryKey?: string;
+          qrCodeDataUrl?: string;
+          qrUrl?: string;
+          otpauthUri?: string;
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        const secret = data.secret || data.manualEntryKey || '';
+        const qr = data.qrCodeDataUrl || data.qrUrl || '';
+        if (qr && qrImg && qrWrap) {
+          qrImg.src = qr;
+          qrWrap.hidden = false;
+        }
+        if (secret && secretInput && secretWrap) {
+          secretInput.value = secret;
+          secretWrap.hidden = false;
+        }
+      } catch (err) {
+        setInlineStatus('totp-modal-status', err instanceof Error ? err.message : 'Could not start Authenticator setup.', 'error');
+      }
+    }
+
+    document.getElementById('btn-totp-setup')?.addEventListener('click', () => {
+      void startTotpSetup();
+    });
+
+    document.getElementById('btn-copy-totp-secret')?.addEventListener('click', async () => {
+      const secretInput = document.getElementById('totp-secret-input') as HTMLInputElement | null;
+      if (!secretInput?.value) return;
+      try {
+        await navigator.clipboard.writeText(secretInput.value);
+        setInlineStatus('totp-modal-status', 'Manual key copied.', 'success');
+      } catch {
+        secretInput.select();
+      }
+    });
+
+    document.getElementById('form-totp-verify')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('totp-modal-status');
+      const code = ((document.getElementById('totp-code-input') as HTMLInputElement | null)?.value || '').trim();
+      if (!/^\d{6}$/.test(code)) {
+        setInlineStatus('totp-modal-status', 'Enter a 6-digit code from your authenticator app.', 'error');
+        return;
+      }
+      try {
+        const res = await fetch('/roblox/account/2fa/totp/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ code }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        closeDialog('dialog-totp-setup');
+        setInlineStatus('security-status', 'Authenticator App enabled.', 'success');
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('totp-modal-status', err instanceof Error ? err.message : 'Verification failed.', 'error');
+      }
+    });
+
+    document.getElementById('btn-totp-disable')?.addEventListener('click', () => {
+      clearInlineStatus('totp-disable-status');
+      openDialog('dialog-totp-disable');
+    });
+
+    document.getElementById('form-totp-disable')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearInlineStatus('totp-disable-status');
+      const code = ((document.getElementById('totp-disable-code') as HTMLInputElement | null)?.value || '').trim();
+      try {
+        const res = await fetch('/roblox/account/2fa/totp/disable', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ code }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        closeDialog('dialog-totp-disable');
+        setInlineStatus('security-status', 'Authenticator App disabled.', 'success');
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('totp-disable-status', err instanceof Error ? err.message : 'Could not disable Authenticator App.', 'error');
+      }
+    });
+
+    /* ---- Radio-card click guidance ---- */
+    document.querySelectorAll<HTMLInputElement>('input[name="twoStepMethod"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        if (!radio.checked) return;
+        const method = radio.value;
+        if (method === 'totp' && !currentSecurity.totpEnabled) {
+          void startTotpSetup();
+        } else if (method === 'email' && !currentSecurity.emailVerified) {
+          openEmailDialog();
+        } else if (method === 'none' && currentSecurity.totpEnabled) {
+          clearInlineStatus('totp-disable-status');
+          openDialog('dialog-totp-disable');
+        }
+        syncTwoStepCards(method);
+      });
+    });
+
+    /* ---- Passkey registration (WebAuthn) ---- */
+    document.getElementById('btn-passkey-add')?.addEventListener('click', async () => {
+      clearInlineStatus('security-status');
+      if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+        setInlineStatus('security-status', 'This browser does not support WebAuthn passkeys.', 'error');
+        return;
+      }
+      try {
+        const optRes = await fetch('/roblox/account/passkey/register/options', {
+          method: 'POST',
+          credentials: 'include',
+        });
+        const opts = (await optRes.json().catch(() => ({}))) as {
+          publicKey?: Record<string, unknown>;
+          challenge?: string;
+          rp?: PublicKeyCredentialRpEntity;
+          user?: { id: string; name: string; displayName: string };
+          pubKeyCredParams?: PublicKeyCredentialParameters[];
+          error?: string;
+          message?: string;
+        };
+        if (!optRes.ok) throw new Error(opts.error || opts.message || `HTTP ${optRes.status}`);
+
+        const raw = (opts.publicKey || opts) as {
+          challenge: string;
+          rp: PublicKeyCredentialRpEntity;
+          user: { id: string; name: string; displayName: string };
+          pubKeyCredParams?: PublicKeyCredentialParameters[];
+          timeout?: number;
+        };
+
+        const publicKeyOptions: PublicKeyCredentialCreationOptions = {
+          challenge: base64UrlToBytes(raw.challenge) as BufferSource,
+          rp: raw.rp,
+          user: {
+            id: base64UrlToBytes(raw.user.id) as BufferSource,
+            name: raw.user.name,
+            displayName: raw.user.displayName,
+          },
+          pubKeyCredParams: raw.pubKeyCredParams || [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 },
+          ],
+          timeout: raw.timeout || 60000,
+        };
+
+        const cred = (await navigator.credentials.create({ publicKey: publicKeyOptions })) as PublicKeyCredential | null;
+        if (!cred) throw new Error('Passkey registration was cancelled.');
+        const response = cred.response as AuthenticatorAttestationResponse;
+
+        const verifyRes = await fetch('/roblox/account/passkey/register/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            id: cred.id,
+            rawId: bytesToBase64Url(cred.rawId),
+            type: cred.type,
+            label: 'Security Key',
+            response: {
+              clientDataJSON: bytesToBase64Url(response.clientDataJSON),
+              attestationObject: bytesToBase64Url(response.attestationObject),
+            },
+          }),
+        });
+        const verifyData = (await verifyRes.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!verifyRes.ok) throw new Error(verifyData.error || verifyData.message || `HTTP ${verifyRes.status}`);
+
+        setInlineStatus('security-status', 'Passkey added.', 'success');
+        void loadPasskeys();
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('security-status', err instanceof Error ? err.message : 'Passkey registration failed.', 'error');
+      }
+    });
+
+    /* ---- Backup codes actions ---- */
+    document.getElementById('btn-backup-create')?.addEventListener('click', async () => {
+      clearInlineStatus('backup-modal-status');
+      const grid = document.getElementById('backup-codes-grid');
+      try {
+        const res = await fetch('/roblox/account/2fa/backup-codes', {
+          method: 'POST',
+          credentials: 'include',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          codes?: string[];
+          backupCodes?: string[];
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        const codes = data.codes || data.backupCodes || [];
+        lastBackupCodes = codes;
+        if (grid) {
+          grid.innerHTML = codes.map((c) => `<code class="rbx-backup-code">${escapeHtml(c)}</code>`).join('');
+        }
+        openDialog('dialog-backup-codes');
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not generate backup codes.', 'error');
+      }
+    });
+
+    document.getElementById('btn-copy-backup-codes')?.addEventListener('click', async () => {
+      if (!lastBackupCodes.length) return;
+      try {
+        await navigator.clipboard.writeText(lastBackupCodes.join('\n'));
+        setInlineStatus('backup-modal-status', 'Backup codes copied.', 'success');
+      } catch {
+        // Clipboard unavailable
+      }
+    });
+
+    document.getElementById('btn-backup-delete')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/roblox/account/2fa/backup-codes', {
+          method: 'DELETE',
+          credentials: 'include',
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        setInlineStatus('security-status', 'Backup codes deleted.', 'success');
+        void loadSecurity();
+      } catch (err) {
+        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not delete backup codes.', 'error');
+      }
+    });
+
+    /* ---- Revoke all other sessions ---- */
+    document.getElementById('btn-revoke-others')?.addEventListener('click', async () => {
+      clearInlineStatus('security-status');
+      try {
+        const res = await fetch('/roblox/account/sessions/revoke-others', {
+          method: 'POST',
+          credentials: 'include',
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+        setInlineStatus('security-status', 'Signed out of all other sessions.', 'success');
+        void loadSessions();
+      } catch (err) {
+        setInlineStatus('security-status', err instanceof Error ? err.message : 'Could not revoke other sessions.', 'error');
+      }
+    });
+
+    /* ---- Initial load ---- */
+    const initialTab = resolveTabFromHash();
+    activateTab(initialTab, false);
+    void loadAccountInfo();
+    void loadSecurity();
+  </script>
+</Shell>
+
+<style>
+  .rbx-settings-page {
+    font-family: "Builder Sans", "Helvetica Neue", Helvetica, Arial, "Lucida Grande", sans-serif;
+    color: rgb(32, 34, 39);
+    max-width: 970px;
+    margin: 0 auto;
+  }
+
+  html[data-theme='dark'] .rbx-settings-page {
+    color: #f7f7f8;
+  }
+
+  .rbx-settings-header {
+    margin: 0 0 12px;
+  }
+
+  .rbx-settings-title {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .rbx-settings-layout {
+    display: flex;
+    align-items: flex-start;
+    gap: 24px;
+  }
+
+  /* Left 160px vertical tab rail matching www.roblox.com/my/account */
+  .rbx-settings-rail {
+    width: 160px;
+    flex: 0 0 160px;
+  }
+
+  ul.menu-vertical {
+    list-style: none;
+    width: 160px;
+    margin: 12px 0 0;
+    padding: 0;
+    background-color: rgb(247, 247, 248);
+    color: rgb(32, 34, 39);
+    border: 0;
+    font-family: "Builder Sans", "Helvetica Neue", Helvetica, Arial, "Lucida Grande", sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+  }
+
+  html[data-theme='dark'] ul.menu-vertical {
+    background-color: #232527;
+    color: #d4d5d6;
+  }
+
+  li.menu-option {
+    margin: 0;
+    padding: 0;
+  }
+
+  a.menu-option-content {
+    display: flex;
+    align-items: center;
+    min-height: 33px;
+    height: 33px;
+    padding: 4px 10px 4px 12px;
+    font-size: 14px;
+    line-height: 1.25;
+    font-weight: 400;
+    color: rgb(32, 34, 39);
+    text-decoration: none;
+    border-left: 2px solid transparent;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  li.menu-option.is-wrapped a.menu-option-content {
+    height: 48px;
+    min-height: 48px;
+  }
+
+  a.menu-option-content:hover {
+    background-color: #ececed;
+  }
+
+  a.menu-option-content.active {
+    background-color: #ffffff;
+    font-weight: 700;
+    border-left-color: rgb(32, 34, 39);
+  }
+
+  html[data-theme='dark'] a.menu-option-content {
+    color: #d4d5d6;
+  }
+
+  html[data-theme='dark'] a.menu-option-content:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+  }
+
+  html[data-theme='dark'] a.menu-option-content.active {
+    background-color: #191b1d;
+    color: #ffffff;
+    border-left-color: #ffffff;
+  }
+
+  .rbx-settings-content {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .section {
+    margin-bottom: 20px;
+  }
+
+  .rbx-devices-card {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .rbx-device-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--rbx-border, #e5e7eb);
+  }
+
+  .rbx-device-row:last-child {
+    border-bottom: 0;
+  }
+
+  .rbx-device-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--rbx-surface, #f2f4f5);
+    color: var(--rbx-text-primary, #202227);
+    flex: 0 0 38px;
+  }
+
+  .rbx-device-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .rbx-device-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--rbx-text-primary, #202227);
+  }
+
+  .rbx-device-sub {
+    font-size: 12px;
+    color: var(--rbx-text-muted, #6b7280);
+    margin-top: 2px;
+  }
+
+  .rbx-device-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #dcfce7;
+    color: #166534;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .rbx-settings-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 12px;
+  }
+
+  .rbx-settings-admin-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--rbx-border-strong, #d5d7dd);
+    background: var(--rbx-surface-raised, #ffffff);
+    color: var(--rbx-text-primary, #202227);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .rbx-settings-admin-link:hover {
+    background: var(--rbx-pill-hover, #ebedf0);
+    text-decoration: none;
+  }
+
+  .rbx-settings-admin-link[hidden] {
+    display: none;
+  }
+
+  .rbx-settings-section-heading {
+    margin: 0 0 8px;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .rbx-section-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-account-card {
+    background: #ffffff;
+    border: 1px solid #e3e4e5;
+    border-radius: 8px;
+    padding: 16px 20px;
+  }
+
+  html[data-theme='dark'] .rbx-account-card {
+    background: #232527;
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .rbx-table-card {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .rbx-card-desc {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: #606162;
+  }
+
+  html[data-theme='dark'] .rbx-card-desc {
+    color: #bdbebe;
+  }
+
+  .rbx-inline-status {
+    margin: 0 0 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    background: #f2f4f7;
+    color: rgb(32, 34, 39);
+    border: 1px solid #d9dadb;
+  }
+
+  .rbx-inline-status.is-success {
+    background: #eef8f1;
+    border-color: #b7dfc2;
+    color: #1b5e20;
+  }
+
+  .rbx-inline-status.is-error {
+    background: #fef2f2;
+    border-color: #f5c2c2;
+    color: #b42318;
+  }
+
+  html[data-theme='dark'] .rbx-inline-status {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #f7f7f8;
+  }
+
+  /* Account Info rows */
+  .rbx-info-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid #ececed;
+  }
+
+  html[data-theme='dark'] .rbx-info-row {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .rbx-info-row-last {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .account-info-inline-label {
+    font-size: 14px;
+    font-weight: 700;
+    color: #606162;
+  }
+
+  html[data-theme='dark'] .account-info-inline-label {
+    color: #bdbebe;
+  }
+
+  .label-desktop {
+    width: 190px;
+    flex: 0 0 190px;
+    padding-top: 2px;
+  }
+
+  .label-mobile {
+    display: none;
+    margin-bottom: 4px;
+  }
+
+  .rbx-info-main {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .rbx-info-value-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-info-value {
+    font-size: 14px;
+    font-weight: 500;
+    word-break: break-word;
+  }
+
+  .rbx-info-muted {
+    color: #606162;
+    font-weight: 400;
+  }
+
+  .rbx-info-help {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: #606162;
+  }
+
+  .rbx-btn-inline-edit {
+    border: 0;
+    background: transparent;
+    color: #0066cc;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+
+  .rbx-btn-inline-edit:hover {
+    text-decoration: underline;
+  }
+
+  html[data-theme='dark'] .rbx-btn-inline-edit {
+    color: #6cb4ff;
+  }
+
+  .rbx-info-edit-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-info-edit-form[hidden] {
+    display: none;
+  }
+
+  .rbx-info-edit-col {
+    flex-direction: column;
+    align-items: stretch;
+    max-width: 420px;
+  }
+
+  .rbx-info-edit-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .rbx-theme-select,
+  .rbx-setting-select {
+    max-width: 220px;
+  }
+
+  .rbx-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: #ececed;
+    color: #393b3d;
+  }
+
+  .rbx-status-badge.is-ok {
+    background: #e6f4ea;
+    color: #137333;
+  }
+
+  .rbx-status-badge.is-warn {
+    background: #fef7e0;
+    color: #b06000;
+  }
+
+  /* Quick Sign-in */
+  .rbx-quick-form {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .rbx-quick-input {
+    max-width: 220px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* Connected Accounts */
+  .rbx-connected-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .rbx-connected-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid #ececed;
+  }
+
+  .rbx-connected-row:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  html[data-theme='dark'] .rbx-connected-row {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .rbx-connected-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rbx-connected-name {
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .rbx-connected-desc {
+    font-size: 12px;
+    color: #606162;
+  }
+
+  /* Security Tab */
+  .rbx-sec-row,
+  .rbx-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .rbx-toggle-row {
+    padding: 12px 0;
+    border-bottom: 1px solid #ececed;
+  }
+
+  .rbx-toggle-row.rbx-info-row-last {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  html[data-theme='dark'] .rbx-toggle-row {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .rbx-sec-title {
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .rbx-sec-desc {
+    font-size: 13px;
+    color: #606162;
+    margin-top: 2px;
+  }
+
+  html[data-theme='dark'] .rbx-sec-desc {
+    color: #bdbebe;
+  }
+
+  .rbx-2sv-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .two-step-radio-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    background: #ffffff;
+    border: 1px solid #d9dadb;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .two-step-radio-card.is-static {
+    cursor: default;
+  }
+
+  .two-step-radio-card.two-step-radio-card-selected {
+    border-color: rgb(32, 34, 39);
+    background: #f7f7f8;
+  }
+
+  html[data-theme='dark'] .two-step-radio-card {
+    background: #232527;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  html[data-theme='dark'] .two-step-radio-card.two-step-radio-card-selected {
+    border-color: #ffffff;
+    background: #2c2f33;
+  }
+
+  .two-step-radio-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .two-step-radio-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    flex: 1 1 240px;
+    cursor: pointer;
+  }
+
+  .two-step-radio-input {
+    margin-top: 3px;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+  }
+
+  .two-step-radio-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .security-2svsetting-label.btn-toggle-label {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .two-step-radio-desc {
+    font-size: 13px;
+    color: #606162;
+  }
+
+  html[data-theme='dark'] .two-step-radio-desc {
+    color: #bdbebe;
+  }
+
+  .two-step-radio-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .rbx-passkey-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .rbx-passkey-empty {
+    font-size: 12px;
+    color: #606162;
+    padding-left: 26px;
+  }
+
+  .rbx-passkey-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px 6px 26px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.03);
+    font-size: 13px;
+  }
+
+  html[data-theme='dark'] .rbx-passkey-row {
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .rbx-switch-input {
+    width: 18px;
+    height: 18px;
+    cursor: pointer;
+  }
+
+  /* Dialog helpers */
+  .rbx-modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .rbx-modal-form .rbx-field {
+    width: 100%;
+    margin: 0;
+  }
+
+  .rbx-code-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.1em;
+  }
+
+  .rbx-totp-qr-wrap {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 12px;
+  }
+
+  .rbx-totp-qr-img {
+    width: 180px;
+    height: 180px;
+    border-radius: 8px;
+    border: 1px solid #d9dadb;
+    background: #ffffff;
+    padding: 6px;
+  }
+
+  .rbx-secret-row {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .rbx-backup-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .rbx-backup-code {
+    display: block;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid #d9dadb;
+    background: #f7f7f8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    text-align: center;
+  }
+
+  html[data-theme='dark'] .rbx-backup-code {
+    background: #191b1d;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  @media (max-width: 760px) {
+    .rbx-settings-layout {
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .rbx-settings-rail,
+    ul.menu-vertical {
+      width: 100%;
+      flex: none;
+    }
+
+    ul.menu-vertical {
+      display: flex;
+      overflow-x: auto;
+      margin-top: 0;
+    }
+
+    a.menu-option-content,
+    li.menu-option.is-wrapped a.menu-option-content {
+      height: 36px;
+      min-height: 36px;
+      white-space: nowrap;
+      border-left: 0;
+      border-bottom: 2px solid transparent;
+    }
+
+    a.menu-option-content.active {
+      border-left-color: transparent;
+      border-bottom-color: rgb(32, 34, 39);
+    }
+
+    .label-desktop {
+      display: none;
+    }
+
+    .label-mobile {
+      display: block;
+    }
+  }
+</style>

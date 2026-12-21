@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+  <defs>
+    <linearGradient id="rbxTixGold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE082"/>
+      <stop offset="48%" stop-color="#F5B841"/>
+      <stop offset="100%" stop-color="#C98A18"/>
+    </linearGradient>
+    <linearGradient id="rbxTixInner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF2B8"/>
+      <stop offset="100%" stop-color="#E4A32B"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-18 12 12)">
+    <path d="M2 7.5C2 6.67 2.67 6 3.5 6H20.5C21.33 6 22 6.67 22 7.5V9.7C20.73 9.7 19.7 10.73 19.7 12C19.7 13.27 20.73 14.3 22 14.3V16.5C22 17.33 21.33 18 20.5 18H3.5C2.67 18 2 17.33 2 16.5V14.3C3.27 14.3 4.3 13.27 4.3 12C4.3 10.73 3.27 9.7 2 9.7V7.5Z" fill="url(#rbxTixGold)" stroke="#7D5208" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M5.2 8H18.8C19.13 8 19.4 8.27 19.4 8.6V9.1C18.38 9.65 17.7 10.74 17.7 12C17.7 13.26 18.38 14.35 19.4 14.9V15.4C19.4 15.73 19.13 16 18.8 16H5.2C4.87 16 4.6 15.73 4.6 15.4V14.9C5.62 14.35 6.3 13.26 6.3 12C6.3 10.74 5.62 9.65 4.6 9.1V8.6C4.6 8.27 4.87 8 5.2 8Z" fill="url(#rbxTixInner)" stroke="#9B670B" stroke-width="0.9"/>
+    <path d="M8.8 9.9H15.2V11.35H12.95V14.95H11.05V11.35H8.8V9.9Z" fill="#6F4705"/>
+  </g>
+</svg>

@@ -45,6 +45,10 @@ static char *trim_ws(char *s) {
 	return s;
 }
 
+// Bumped whenever a site table is freed or a site manifest is reloaded so thread-local exact-route
+// caches never retain stale entries for a reused hw_site address.
+static _Atomic uint64_t g_site_epoch = 1;
+
 static int parse_bool_str(const char *v, int *out) {
 	if (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "on")) {
 		*out = 1;
@@ -360,6 +364,7 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 }
 
 int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap) {
+	atomic_fetch_add_explicit(&g_site_epoch, 1, memory_order_release);
 	memset(out, 0, sizeof(*out));
 	out->root_fd = -1;
 	out->has_root_fd = 0;
@@ -606,6 +611,7 @@ void hw_site_table_unref(hw_site_table *t) {
 			hw_app_redis_adapter_free(t->shared_redis);
 		}
 		if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
+		atomic_fetch_add_explicit(&g_site_epoch, 1, memory_order_release);
 		free(t->sites);
 		free(t);
 	}
@@ -775,19 +781,124 @@ int hw_site_glob_match(const char *pattern, const char *str) {
 	return *p == '\0';
 }
 
+#define HW_EXACT_HASH_CAP    128u // power of 2, >= 2 * HW_SITE_MAX_ROUTES
+#define HW_EXACT_CACHE_SLOTS 8u
+
+typedef struct exact_route_cache {
+	const hw_site *site;
+	uint64_t epoch;
+	int route_count;
+	int exact_prefix;
+	uint32_t hashes[HW_EXACT_HASH_CAP];
+	int8_t idx[HW_EXACT_HASH_CAP];
+} exact_route_cache;
+
+static _Thread_local exact_route_cache g_exact_cache[HW_EXACT_CACHE_SLOTS];
+
+static uint32_t fnv1a_32(const char *s, size_t len) {
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint8_t)s[i];
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static const exact_route_cache *exact_cache_get(const hw_site *site) {
+	uint64_t epoch = atomic_load_explicit(&g_site_epoch, memory_order_acquire);
+	size_t slot = (((uintptr_t)site) >> 6) & (HW_EXACT_CACHE_SLOTS - 1u);
+	exact_route_cache *c = &g_exact_cache[slot];
+	if (c->site == site && c->epoch == epoch && c->route_count == site->route_count) return c;
+
+	c->site = site;
+	c->epoch = epoch;
+	c->route_count = site->route_count;
+	int exact_prefix = 0;
+	while (exact_prefix < site->route_count && site->routes[exact_prefix].match == HW_ROUTE_EXACT) exact_prefix++;
+	c->exact_prefix = exact_prefix;
+	if (exact_prefix < 2) return c;
+
+	memset(c->idx, -1, sizeof(c->idx));
+	for (int i = 0; i < exact_prefix; i++) {
+		const hw_site_route *rt = &site->routes[i];
+		size_t plen = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
+		uint32_t h = fnv1a_32(rt->pattern, plen);
+		size_t pos = h & (HW_EXACT_HASH_CAP - 1u);
+		for (;;) {
+			int8_t cur = c->idx[pos];
+			if (cur < 0) {
+				c->idx[pos] = (int8_t)i;
+				c->hashes[pos] = h;
+				break;
+			}
+			// Preserve first-match precedence when duplicate exact patterns appear.
+			if (c->hashes[pos] == h) {
+				const hw_site_route *prev = &site->routes[cur];
+				size_t prev_len = prev->pattern_len ? prev->pattern_len : strlen(prev->pattern);
+				if (prev_len == plen && memcmp(prev->pattern, rt->pattern, plen) == 0) break;
+			}
+			pos = (pos + 1u) & (HW_EXACT_HASH_CAP - 1u);
+		}
+	}
+	return c;
+}
+
+static const char *clean_path_fast(const char *target, size_t *len_out) {
+	if (!target || target[0] != '/') return NULL;
+	char prev = '/';
+	const char *p = target + 1;
+	while (*p) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch == '?' || ch == '%' || ch == '\\' || ch < 0x20 || ch == 0x7f) return NULL;
+		if (ch == '/' && prev == '/') return NULL;
+		if (ch == '.' && prev == '/') return NULL;
+		prev = (char)ch;
+		p++;
+	}
+	size_t len = (size_t)(p - target);
+	if (len >= 4096) return NULL;
+	*len_out = len;
+	return target;
+}
+
 static int decode_clean_path(const char *target, char *out, size_t cap);
 
 const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_target) {
 	if (!site || !req_target || site->route_count <= 0) return NULL;
-	char path[4096];
-	// Match routes against the percent-decoded, slash-collapsed path so "//admin" or "/%61dmin"
-	// cannot bypass a route rule and fall through to static file serving.
-	if (decode_clean_path(req_target, path, sizeof(path)) != 0) return NULL;
+	size_t path_len = 0;
+	const char *path = clean_path_fast(req_target, &path_len);
+	char path_buf[4096];
+	if (!path) {
+		// Match routes against the percent-decoded, slash-collapsed path so "//admin" or "/%61dmin"
+		// cannot bypass a route rule and fall through to static file serving.
+		if (decode_clean_path(req_target, path_buf, sizeof(path_buf)) != 0) return NULL;
+		path = path_buf;
+		path_len = strlen(path);
+	}
 
-	for (int i = 0; i < site->route_count; i++) {
+	int start = 0;
+	const exact_route_cache *ec = exact_cache_get(site);
+	if (ec->exact_prefix >= 2) {
+		uint32_t h = fnv1a_32(path, path_len);
+		size_t pos = h & (HW_EXACT_HASH_CAP - 1u);
+		for (;;) {
+			int8_t ri = ec->idx[pos];
+			if (ri < 0) break;
+			if (ec->hashes[pos] == h) {
+				const hw_site_route *rt = &site->routes[ri];
+				size_t rlen = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
+				if (rlen == path_len && memcmp(path, rt->pattern, path_len) == 0) return rt;
+			}
+			pos = (pos + 1u) & (HW_EXACT_HASH_CAP - 1u);
+		}
+		start = ec->exact_prefix;
+	}
+
+	for (int i = start; i < site->route_count; i++) {
 		const hw_site_route *rt = &site->routes[i];
 		if (rt->match == HW_ROUTE_EXACT) {
-			if (strcmp(path, rt->pattern) == 0) return rt;
+			size_t rlen = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
+			if (rlen == path_len && memcmp(path, rt->pattern, path_len) == 0) return rt;
 		} else if (rt->match == HW_ROUTE_PREFIX) {
 			size_t n = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
 			if (strncmp(path, rt->pattern, n) == 0) {
@@ -965,9 +1076,9 @@ static int path_has_hidden_segment(const char *clean) {
 	return 0;
 }
 
-static int accepts_encoding(const char *ae, const char *tok) {
+static unsigned parse_accept_enc_mask(const char *ae) {
 	if (!ae || !*ae) return 0;
-	size_t tlen = strlen(tok);
+	unsigned mask = 0;
 	const char *p = ae;
 	while (*p) {
 		while (*p == ' ' || *p == '\t' || *p == ',') p++;
@@ -980,32 +1091,52 @@ static int accepts_encoding(const char *ae, const char *tok) {
 		while (*p == ';') {
 			p++;
 			while (*p == ' ' || *p == '\t') p++;
-			if ((*p == 'q' || *p == 'Q')) {
+			if (*p == 'q' || *p == 'Q') {
 				const char *q = p + 1;
 				while (*q == ' ' || *q == '\t') q++;
 				if (*q == '=') {
 					q++;
 					while (*q == ' ' || *q == '\t') q++;
-					char *qend = NULL;
-					double qv = strtod(q, &qend);
-					if (qend > q && qv <= 0.0) qzero = 1;
+					// Fast path for q=0, q=0.0*, q=1 without calling strtod().
+					if (*q == '0') {
+						const char *r = q + 1;
+						if (*r == '.') {
+							r++;
+							while (*r == '0') r++;
+						}
+						if (*r == '\0' || *r == ',' || *r == ';' || *r == ' ' || *r == '\t') {
+							qzero = 1;
+						} else {
+							char *qend = NULL;
+							double qv = strtod(q, &qend);
+							if (qend > q && qv <= 0.0) qzero = 1;
+						}
+					} else if (*q != '1') {
+						char *qend = NULL;
+						double qv = strtod(q, &qend);
+						if (qend > q && qv <= 0.0) qzero = 1;
+					}
 				}
 			}
 			while (*p && *p != ';' && *p != ',') p++;
 		}
-		if ((size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return !qzero;
+		if (!qzero) {
+			size_t len = (size_t)(end - start);
+			if (len == 4 && strncasecmp(start, "gzip", 4) == 0) {
+				mask |= 1u;
+			} else if (len == 2 && strncasecmp(start, "br", 2) == 0) {
+				mask |= 2u;
+			} else if (len == 4 && strncasecmp(start, "zstd", 4) == 0) {
+				mask |= 4u;
+			}
+		}
 	}
-	return 0;
+	return mask;
 }
 
 const char *hw_site_enc_pref(const char *accept_encoding) {
 	static const char *const TAGS[8] = {"raw", "g", "b", "bg", "z", "zg", "zb", "zbg"};
-	if (!accept_encoding || !*accept_encoding) return "raw";
-	unsigned mask = 0;
-	if (accepts_encoding(accept_encoding, "gzip")) mask |= 1u;
-	if (accepts_encoding(accept_encoding, "br")) mask |= 2u;
-	if (accepts_encoding(accept_encoding, "zstd")) mask |= 4u;
-	return TAGS[mask];
+	return TAGS[parse_accept_enc_mask(accept_encoding)];
 }
 
 hw_asset_cache *hw_site_table_asset_cache(hw_site_table *t) {
@@ -1097,70 +1228,84 @@ static int path_is_already_compressed(const char *path) {
 	return 0;
 }
 
-// Open `rel_path` strictly inside `root` without a realpath()+open() TOCTOU window: on POSIX,
-// reuse the site's pinned `root_fd` (or open `root` once) and walk each component with
-// openat(..., O_NOFOLLOW | O_DIRECTORY) so no symlink, FIFO or traversal component can escape
-// `root` or block the worker.
-static int open_contained_file(int root_fd, const char *root, const char *rel_path, struct stat *st_out) {
+#if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
+// Walk parent directory components of `rel_path` strictly inside `root` once, returning the
+// pinned parent dirfd (with *own_dirfd = 1 if it must be closed by caller) and the leaf filename.
+static int open_contained_parent(int root_fd, const char *root, const char *rel_path, int *own_dirfd,
+                                 const char **base_out) {
 	const char *p = rel_path;
 	while (*p == '/') p++;
 	if (!*p) return -1;
 
-#if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
 	int dir_flags = O_RDONLY | O_DIRECTORY;
 #ifdef O_CLOEXEC
 	dir_flags |= O_CLOEXEC;
 #endif
-	int own_dirfd = 0;
+	int own = 0;
 	int dirfd = root_fd;
 	if (dirfd < 0) {
 		dirfd = open(root, dir_flags);
 		if (dirfd < 0) return -1;
-		own_dirfd = 1;
+		own = 1;
 	}
 
-	int fd = -1;
 	char comp[NAME_MAX + 1];
-	while (*p) {
+	for (;;) {
 		const char *slash = strchr(p, '/');
-		size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+		if (!slash) {
+			size_t blen = strlen(p);
+			if (blen == 0 || blen >= sizeof(comp) || (blen == 1 && p[0] == '.') ||
+			    (blen == 2 && p[0] == '.' && p[1] == '.')) {
+				if (own) close(dirfd);
+				return -1;
+			}
+			*own_dirfd = own;
+			*base_out = p;
+			return dirfd;
+		}
+		size_t clen = (size_t)(slash - p);
 		if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
 		    (clen == 2 && p[0] == '.' && p[1] == '.')) {
-			if (own_dirfd) close(dirfd);
+			if (own) close(dirfd);
 			return -1;
 		}
 		memcpy(comp, p, clen);
 		comp[clen] = '\0';
-
-		if (slash) {
-			int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
-			if (own_dirfd) close(dirfd);
-			if (next < 0) return -1;
-			dirfd = next;
-			own_dirfd = 1;
-			p = slash + 1;
-			if (!*p) {
-				close(dirfd);
-				return -1;
-			}
-		} else {
-			int file_flags = O_RDONLY | O_NOFOLLOW;
-#ifdef O_NONBLOCK
-			file_flags |= O_NONBLOCK;
-#endif
-#ifdef O_CLOEXEC
-			file_flags |= O_CLOEXEC;
-#endif
-			fd = openat(dirfd, comp, file_flags);
-			if (own_dirfd) close(dirfd);
-			own_dirfd = 0;
-			dirfd = -1;
-			break;
+		int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
+		if (own) close(dirfd);
+		if (next < 0) return -1;
+		dirfd = next;
+		own = 1;
+		p = slash + 1;
+		if (!*p) {
+			close(dirfd);
+			return -1;
 		}
 	}
-	if (own_dirfd && dirfd >= 0) close(dirfd);
+}
+
+static int open_leaf_regular(int dirfd, const char *name, struct stat *st_out) {
+	int file_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_NONBLOCK
+	file_flags |= O_NONBLOCK;
+#endif
+#ifdef O_CLOEXEC
+	file_flags |= O_CLOEXEC;
+#endif
+	int fd = openat(dirfd, name, file_flags);
 	if (fd < 0) return -1;
+	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode) || st_out->st_size < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
 #else
+// Open `rel_path` strictly inside `root` without a symlink escape.
+static int open_contained_file(int root_fd, const char *root, const char *rel_path, struct stat *st_out) {
+	const char *p = rel_path;
+	while (*p == '/') p++;
+	if (!*p) return -1;
 	(void)root_fd;
 	char candidate[PATH_MAX];
 	int cn = snprintf(candidate, sizeof(candidate), "%s/%s", strcmp(root, "/") == 0 ? "" : root, p);
@@ -1179,14 +1324,13 @@ static int open_contained_file(int root_fd, const char *root, const char *rel_pa
 #endif
 	int fd = open(real_file, flags);
 	if (fd < 0) return -1;
-#endif
-
 	if (fstat(fd, st_out) != 0 || !S_ISREG(st_out->st_mode) || st_out->st_size < 0) {
 		close(fd);
 		return -1;
 	}
 	return fd;
 }
+#endif
 
 static int path_is_immutable(const hw_site *site, const char *clean_path) {
 	if (site->mode == HW_SITE_NEXTJS && strncmp(clean_path, "/_next/static/", 14) == 0) return 1;
@@ -1242,19 +1386,45 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	static const struct {
 		const char *ext;
 		const char *enc;
+		unsigned bit;
 	} encs[] = {
-	    {".zst", "zstd"},
-	    {".br", "br"},
-	    {".gz", "gzip"},
+	    {".zst", "zstd", 4u},
+	    {".br", "br", 2u},
+	    {".gz", "gzip", 1u},
 	};
 	struct stat st;
 	int fd = -1;
 	const char *chosen_enc = NULL;
 	int already_compressed = path_is_already_compressed(mime_path);
-	if (accept_encoding && *accept_encoding && !already_compressed) {
+	unsigned enc_mask = (!already_compressed && accept_encoding && *accept_encoding)
+	                        ? parse_accept_enc_mask(accept_encoding)
+	                        : 0u;
+
+#if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
+	int own_dirfd = 0;
+	const char *leaf = NULL;
+	int dirfd = open_contained_parent(root_fd, root, rel_path, &own_dirfd, &leaf);
+	if (dirfd < 0) return -1;
+	if (enc_mask != 0) {
+		char sidecar[NAME_MAX + 1];
+		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
+			if ((enc_mask & encs[i].bit) == 0) continue;
+			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", leaf, encs[i].ext);
+			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
+			fd = open_leaf_regular(dirfd, sidecar, &st);
+			if (fd >= 0) {
+				chosen_enc = encs[i].enc;
+				break;
+			}
+		}
+	}
+	if (fd < 0) fd = open_leaf_regular(dirfd, leaf, &st);
+	if (own_dirfd) close(dirfd);
+#else
+	if (enc_mask != 0) {
 		char sidecar[PATH_MAX];
 		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
-			if (!accepts_encoding(accept_encoding, encs[i].enc)) continue;
+			if ((enc_mask & encs[i].bit) == 0) continue;
 			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", rel_path, encs[i].ext);
 			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
 			fd = open_contained_file(root_fd, root, sidecar, &st);
@@ -1265,6 +1435,7 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 		}
 	}
 	if (fd < 0) fd = open_contained_file(root_fd, root, rel_path, &st);
+#endif
 	if (fd < 0) return -1;
 
 	out->status = status;
@@ -1275,7 +1446,7 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	         (unsigned long long)out->mtime);
 	const char *unity_mime = NULL;
 	const char *unity_enc = NULL;
-	if (!chosen_enc && unity_precompressed_type(mime_path, &unity_mime, &unity_enc)) {
+	if (!chosen_enc && already_compressed && unity_precompressed_type(mime_path, &unity_mime, &unity_enc)) {
 		out->content_type = unity_mime;
 		out->content_encoding = unity_enc;
 	} else {

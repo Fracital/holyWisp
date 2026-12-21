@@ -1,0 +1,384 @@
+---
+import Shell from '../../layouts/Shell.astro';
+import TabBar from '../../components/TabBar.astro';
+
+const messageTabs = [
+  { id: 'inbox', label: 'Inbox', active: true },
+  { id: 'sent', label: 'Sent' },
+  { id: 'archive', label: 'Archive' },
+  { id: 'notifications', label: 'Notifications' },
+];
+---
+<Shell title="Messages" activePath="/my/messages">
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title">Messages</h1>
+      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:13px">
+        Direct conversations, archived threads, and account notifications.
+      </p>
+    </div>
+    <button id="msg-new-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">New Message</button>
+  </div>
+
+  <div id="msg-compose-panel" class="rbx-panel" style="margin-bottom:16px" hidden>
+    <h2 style="margin:0 0 10px;font-size:16px">Start Conversation</h2>
+    <form id="msg-compose-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">
+      <div class="rbx-field" style="margin:0;flex:0 0 150px">
+        <label class="rbx-label" for="msg-target-id">Recipient User ID</label>
+        <input id="msg-target-id" name="participantUserId" type="number" min="1" class="rbx-input" placeholder="e.g. 2" required />
+      </div>
+      <div class="rbx-field" style="margin:0;flex:1 1 200px">
+        <label class="rbx-label" for="msg-subject">Subject</label>
+        <input id="msg-subject" name="title" class="rbx-input" placeholder="Optional subject" />
+      </div>
+      <div class="rbx-field" style="margin:0;flex:2 1 260px">
+        <label class="rbx-label" for="msg-body">Message</label>
+        <input id="msg-body" name="content" class="rbx-input" placeholder="Write a message..." required />
+      </div>
+      <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
+      <button id="msg-compose-cancel" type="button" class="rbx-btn rbx-btn-sm">Cancel</button>
+    </form>
+  </div>
+
+  <TabBar id="msg-tabs" tabs={messageTabs} />
+
+  <div id="msg-guest-notice" class="rbx-alert rbx-alert-info" hidden>
+    Sign in to view your Messages and Notifications.{' '}
+    <a href="/login?ReturnUrl=/my/messages" style="color:var(--color-content-link);font-weight:700">Log In &rarr;</a>
+  </div>
+
+  <div id="msg-threads-layout" class="rbx-msg-layout">
+    <aside id="msg-list" class="rbx-panel" style="padding:10px"></aside>
+    <section id="msg-detail" class="rbx-panel" style="display:flex;flex-direction:column;min-height:360px">
+      <div id="msg-detail-head" style="padding-bottom:10px;border-bottom:1px solid var(--rbx-border);margin-bottom:12px">
+        <strong id="msg-detail-title">Select a conversation</strong>
+      </div>
+      <div id="msg-detail-feed" style="flex:1;display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:380px"></div>
+      <form id="msg-reply-form" style="display:flex;gap:8px;margin-top:12px" hidden>
+        <input id="msg-reply-input" class="rbx-input" placeholder="Reply to conversation..." required />
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
+      </form>
+    </section>
+  </div>
+
+  <section id="msg-notifs-panel" hidden>
+    <div id="msg-notifs-list" style="display:flex;flex-direction:column;gap:10px"></div>
+  </section>
+
+  <style>
+    .rbx-msg-layout {
+      display: grid;
+      grid-template-columns: minmax(220px, 310px) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .rbx-msg-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--rbx-radius-md);
+      background: transparent;
+      text-align: left;
+      margin-bottom: 4px;
+    }
+
+    .rbx-msg-row:hover,
+    .rbx-msg-row[aria-current='true'] {
+      background: var(--rbx-pill-hover);
+      border-color: var(--rbx-border);
+    }
+
+    .rbx-msg-bubble {
+      padding: 9px 12px;
+      border-radius: var(--rbx-radius-md);
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      font-size: 13px;
+    }
+
+    @media (max-width: 768px) {
+      .rbx-msg-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+
+  <script>
+    import { ApiError, ChatApi, Wave3Api, escapeHtml } from '../../lib/api';
+    import type { ChatConversation, NotificationItem } from '../../lib/api';
+    import { renderEmptyState } from '../../lib/render';
+    import { showToast } from '../../lib/shell';
+
+    type TabId = 'inbox' | 'sent' | 'archive' | 'notifications';
+
+    const ARCHIVE_KEY = 'rbx-archived-convs';
+    let currentTab: TabId = 'inbox';
+    let conversations: ChatConversation[] = [];
+    let selectedConvId: number | null = null;
+
+    const listEl = document.getElementById('msg-list');
+    const detailTitle = document.getElementById('msg-detail-title');
+    const detailFeed = document.getElementById('msg-detail-feed');
+    const replyForm = document.getElementById('msg-reply-form') as HTMLFormElement | null;
+    const replyInput = document.getElementById('msg-reply-input') as HTMLInputElement | null;
+    const threadsLayout = document.getElementById('msg-threads-layout');
+    const notifsPanel = document.getElementById('msg-notifs-panel');
+    const notifsList = document.getElementById('msg-notifs-list');
+    const guestNotice = document.getElementById('msg-guest-notice');
+    const composePanel = document.getElementById('msg-compose-panel');
+    const composeForm = document.getElementById('msg-compose-form') as HTMLFormElement | null;
+
+    function getArchivedIds(): Set<number> {
+      try {
+        const raw = localStorage.getItem(ARCHIVE_KEY);
+        if (!raw) return new Set();
+        const arr = JSON.parse(raw) as unknown;
+        return Array.isArray(arr) ? new Set(arr.map(Number).filter(Number.isFinite)) : new Set();
+      } catch {
+        return new Set();
+      }
+    }
+
+    function toggleArchive(id: number): void {
+      const set = getArchivedIds();
+      if (set.has(id)) set.delete(id);
+      else set.add(id);
+      try {
+        localStorage.setItem(ARCHIVE_KEY, JSON.stringify(Array.from(set)));
+      } catch {
+        // ignore
+      }
+      renderConversationList();
+    }
+
+    async function loadConversationMessages(convId: number): Promise<void> {
+      selectedConvId = convId;
+      const conv = conversations.find((c) => c.id === convId);
+      if (detailTitle) {
+        const archived = getArchivedIds().has(convId);
+        detailTitle.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span>${escapeHtml(conv?.title || `Conversation #${convId}`)}</span>
+            <button type="button" id="msg-archive-toggle" class="rbx-btn rbx-btn-sm">${archived ? 'Unarchive' : 'Archive'}</button>
+          </div>
+        `;
+        document.getElementById('msg-archive-toggle')?.addEventListener('click', () => {
+          toggleArchive(convId);
+          void loadConversationMessages(convId);
+        });
+      }
+      if (replyForm) replyForm.hidden = false;
+      if (detailFeed) detailFeed.innerHTML = '<div style="color:var(--rbx-text-muted);font-size:13px">Loading messages...</div>';
+
+      try {
+        const res = await ChatApi.messages(convId);
+        const msgs = res.messages || [];
+        if (!detailFeed) return;
+        if (msgs.length === 0) {
+          detailFeed.innerHTML = renderEmptyState('No Messages Yet', 'Send the first message below.');
+          return;
+        }
+        detailFeed.innerHTML = msgs
+          .map(
+            (m) => `
+            <div class="rbx-msg-bubble">
+              <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:12px">
+                <strong>${escapeHtml(m.senderName || `User #${m.senderUserId}`)}</strong>
+                <span style="color:var(--rbx-text-muted)">${m.createdAt ? new Date(m.createdAt * 1000).toLocaleString() : ''}</span>
+              </div>
+              <div>${escapeHtml(m.content)}</div>
+            </div>
+          `,
+          )
+          .join('');
+        detailFeed.scrollTop = detailFeed.scrollHeight;
+      } catch (err) {
+        if (detailFeed) {
+          detailFeed.innerHTML = renderEmptyState('Unable to load thread', escapeHtml(err instanceof Error ? err.message : 'Error'));
+        }
+      }
+    }
+
+    function renderConversationList(): void {
+      if (!listEl) return;
+      const archived = getArchivedIds();
+      const filtered = conversations.filter((c) => {
+        if (currentTab === 'archive') return archived.has(c.id);
+        return !archived.has(c.id);
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = renderEmptyState(
+          currentTab === 'archive' ? 'Archive Empty' : 'No Conversations',
+          'Start a new message using the button above.',
+        );
+        return;
+      }
+
+      listEl.innerHTML = filtered
+        .map(
+          (c) => `
+          <button type="button" class="rbx-msg-row" data-conv-id="${c.id}" aria-current="${c.id === selectedConvId ? 'true' : 'false'}">
+            <strong style="font-size:13px">${escapeHtml(c.title || `Conversation #${c.id}`)}</strong>
+            <span style="font-size:12px;color:var(--rbx-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+              ${escapeHtml(c.lastMessage || 'No messages yet')}
+            </span>
+          </button>
+        `,
+        )
+        .join('');
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-conv-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.convId);
+          if (Number.isFinite(id)) {
+            void loadConversationMessages(id);
+            renderConversationList();
+          }
+        });
+      });
+    }
+
+    async function loadNotifications(): Promise<void> {
+      if (!notifsList) return;
+      notifsList.innerHTML = '<div style="color:var(--rbx-text-muted);font-size:13px">Loading notifications...</div>';
+      try {
+        const res = await Wave3Api.listNotifications();
+        const items: NotificationItem[] = res.data || res.notifications || [];
+        if (items.length === 0) {
+          notifsList.innerHTML = renderEmptyState('All Caught Up', 'You have no notifications right now.');
+          return;
+        }
+        notifsList.innerHTML = items
+          .map((n) => {
+            const read = Boolean(n.isRead ?? n.read);
+            return `
+              <div class="rbx-panel" style="display:flex;justify-content:space-between;align-items:center;gap:12px;opacity:${read ? '0.72' : '1'}">
+                <div>
+                  <strong style="font-size:14px">${escapeHtml(n.title || 'Notification')}</strong>
+                  <div style="font-size:13px;color:var(--rbx-text-secondary);margin-top:2px">${escapeHtml(n.body || n.message || '')}</div>
+                </div>
+                ${
+                  read
+                    ? '<span style="font-size:12px;color:var(--rbx-text-muted)">Read</span>'
+                    : `<button type="button" class="rbx-btn rbx-btn-sm" data-mark-read="${n.id}">Mark Read</button>`
+                }
+              </div>
+            `;
+          })
+          .join('');
+
+        notifsList.querySelectorAll<HTMLButtonElement>('[data-mark-read]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = Number(btn.dataset.markRead);
+            try {
+              await Wave3Api.markNotificationRead(id);
+              showToast('Notification marked as read', 'success');
+              await loadNotifications();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Failed', 'error');
+            }
+          });
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          if (guestNotice) guestNotice.hidden = false;
+          notifsList.innerHTML = '';
+          return;
+        }
+        notifsList.innerHTML = renderEmptyState('Notifications Unavailable', escapeHtml(err instanceof Error ? err.message : 'Error'));
+      }
+    }
+
+    async function loadConversations(): Promise<void> {
+      try {
+        const res = await ChatApi.conversations();
+        conversations = res.conversations || [];
+        if (guestNotice) guestNotice.hidden = true;
+        renderConversationList();
+        if (conversations.length > 0 && selectedConvId === null) {
+          await loadConversationMessages(conversations[0]!.id);
+          renderConversationList();
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          if (guestNotice) guestNotice.hidden = false;
+          if (threadsLayout) threadsLayout.hidden = true;
+          return;
+        }
+        if (listEl) {
+          listEl.innerHTML = renderEmptyState('Unable to load messages', escapeHtml(err instanceof Error ? err.message : 'Error'));
+        }
+      }
+    }
+
+    function switchTab(tab: TabId): void {
+      currentTab = tab;
+      document.querySelectorAll<HTMLButtonElement>('#msg-tabs [data-tab-id]').forEach((btn) => {
+        btn.setAttribute('aria-selected', btn.dataset.tabId === tab ? 'true' : 'false');
+      });
+      if (tab === 'notifications') {
+        if (threadsLayout) threadsLayout.hidden = true;
+        if (notifsPanel) notifsPanel.hidden = false;
+        void loadNotifications();
+      } else {
+        if (notifsPanel) notifsPanel.hidden = true;
+        if (threadsLayout) threadsLayout.hidden = false;
+        renderConversationList();
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('#msg-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchTab((btn.dataset.tabId as TabId) || 'inbox');
+      });
+    });
+
+    document.getElementById('msg-new-btn')?.addEventListener('click', () => {
+      if (composePanel) composePanel.hidden = !composePanel.hidden;
+    });
+    document.getElementById('msg-compose-cancel')?.addEventListener('click', () => {
+      if (composePanel) composePanel.hidden = true;
+    });
+
+    composeForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(composeForm);
+      const targetId = Number(fd.get('participantUserId'));
+      const title = String(fd.get('title') || '').trim();
+      const content = String(fd.get('content') || '').trim();
+      if (!Number.isFinite(targetId) || !content) return;
+      try {
+        const created = await ChatApi.startConversation(targetId, title);
+        await ChatApi.sendMessage(created.id, content);
+        composeForm.reset();
+        if (composePanel) composePanel.hidden = true;
+        showToast('Message sent!', 'success');
+        await loadConversations();
+        await loadConversationMessages(created.id);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to send message', 'error');
+      }
+    });
+
+    replyForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (selectedConvId === null || !replyInput) return;
+      const content = replyInput.value.trim();
+      if (!content) return;
+      try {
+        await ChatApi.sendMessage(selectedConvId, content);
+        replyInput.value = '';
+        await loadConversationMessages(selectedConvId);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Reply failed', 'error');
+      }
+    });
+
+    void loadConversations();
+  </script>
+</Shell>

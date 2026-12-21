@@ -192,6 +192,7 @@ struct hw_asset_entry;
 
 typedef struct hw_open_file_slot {
 	char key[512];
+	uint16_t key_len;
 	int fd;
 	int in_use;
 	uint8_t stale;
@@ -203,6 +204,10 @@ typedef struct hw_open_file_slot {
 	char content_type[96];
 	char content_encoding[16];
 	char cache_control[128];
+	char head_prefix[3584];
+	uint16_t head_prefix_len;
+	uint8_t head_valid;
+	uint8_t head_ka_only;
 } hw_open_file_slot;
 
 typedef struct hw_asset_l0_slot {
@@ -714,6 +719,8 @@ typedef struct hw_conn {
 	uint8_t rproxy_rd_truncated;
 
 	uint8_t pt_mask[4];
+	const struct hw_site *wisp_site;      // site matched at Wisp WS upgrade (for holt_filter enforcement)
+	struct hw_site_table *wisp_sites_ref; // refcount keeping wisp_site alive across SIGHUP reloads
 	char client_key[HW_WARP_CLIENT_KEY_LEN + 1]; // proxy-client-key: this client's, else ""
 	char ip[HW_IP_STR_LEN];                      // client IP after trusted-proxy headers, for policy
 	char peer[HW_ADDR_STR_LEN];                  // socket peer, with port, for logs

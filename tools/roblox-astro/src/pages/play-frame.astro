@@ -1,0 +1,941 @@
+---
+import '../styles/tokens.css';
+import '../styles/upstream/loading-overlay.css';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Roblox Experience</title>
+    <style>
+      @font-face {
+        font-family: 'Builder Sans';
+        src: url('/rbx/cdn/content/fonts/BuilderSans-Regular.otf') format('opentype');
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Builder Sans';
+        src: url('/rbx/cdn/content/fonts/BuilderSans-Medium.otf') format('opentype');
+        font-weight: 500;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Builder Sans';
+        src: url('/rbx/cdn/content/fonts/BuilderSans-Bold.otf') format('opentype');
+        font-weight: 700;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Builder Sans';
+        src: url('/rbx/cdn/content/fonts/BuilderSans-ExtraBold.otf') format('opentype');
+        font-weight: 800;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0a0c10;
+        color: #f7f7f8;
+      }
+
+      #play-frame-stage {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: #0a0c10;
+      }
+
+      #canvas.emscripten {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        border: 0;
+        outline: none;
+        background: #000;
+        cursor: none;
+        touch-action: none;
+      }
+
+      #canvas.emscripten[data-pointer-locked='true'] {
+        cursor: none !important;
+      }
+
+      #loading-overlay,
+      #play-loading-overlay {
+        cursor: default;
+      }
+
+      #loading-overlay[hidden],
+      .loading-error-panel[hidden],
+      #play-loading-overlay[hidden] {
+        display: none !important;
+      }
+
+      #loading-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: grid;
+        place-items: center;
+        background: #272930;
+        color: #f7f7f8;
+      }
+
+      .loading-info-card {
+        width: min(calc(60vw - 28.8px), 560px);
+        max-width: calc(100vw - 48px);
+        padding: calc(var(--loading-icon-size) / 2 + 36px) 24px 36px;
+        background: rgba(32, 34, 39, 0.88);
+        overflow: visible;
+      }
+
+      #loading-experience-title {
+        display: block;
+        width: auto;
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: break-word;
+        word-break: break-word;
+        overflow: visible;
+        text-wrap: balance;
+      }
+
+      .loading-status-spinner {
+        display: block;
+      }
+
+      #loading-cancel {
+        visibility: visible;
+        pointer-events: auto;
+        animation: none;
+      }
+
+      #play-loading-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 24px;
+        background: #14161b;
+        color: #f7f7f8;
+        text-align: center;
+      }
+
+      #play-loading-title {
+        margin: 0;
+        max-width: min(560px, calc(100vw - 48px));
+        font-size: 22px;
+        font-weight: 700;
+        line-height: 1.3;
+        white-space: normal;
+        overflow-wrap: break-word;
+      }
+
+      #play-loading-status {
+        max-width: min(560px, calc(100vw - 48px));
+        font-size: 13px;
+        color: #bdbebe;
+        white-space: normal;
+        overflow-wrap: break-word;
+      }
+
+      .rbx-play-progress-track {
+        width: min(320px, calc(100vw - 64px));
+        height: 4px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(255, 255, 255, 0.16);
+      }
+
+      .rbx-play-progress-fill {
+        width: 15%;
+        height: 100%;
+        background: #335fff;
+        transition: width 0.25s ease;
+      }
+
+      #play-frame-error-leave {
+        margin-top: 8px;
+        padding: 8px 18px;
+        border: 0;
+        border-radius: 8px;
+        background: #f7f7f8;
+        color: #202227;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="play-frame-stage">
+      <div id="input-container" hidden aria-hidden="true">
+        <textarea id="input-textarea" autocapitalize="off"></textarea>
+        <input id="input-input" autocapitalize="off" />
+      </div>
+      <div hidden aria-hidden="true">
+        <span id="server"></span>
+        <span id="proxyenabled"></span>
+      </div>
+
+      <canvas id="canvas" class="rbx-play-canvas emscripten" width="1280" height="720" tabindex="0"></canvas>
+
+      <div id="loading-overlay" hidden>
+        <div class="loading-background">
+          <img id="loading-background-image" alt="" />
+        </div>
+        <div class="loading-dark-gradient"></div>
+        <div class="loading-info-card">
+          <div id="loading-icon-shell">
+            <img id="loading-experience-icon" alt="" />
+          </div>
+          <h1 id="loading-experience-title">Joining experience</h1>
+          <div class="loading-creator-line">
+            <span id="loading-experience-creator"></span>
+            <span id="loading-verified-badge" hidden></span>
+          </div>
+        </div>
+        <div id="status"></div>
+        <div class="loading-status-spinner"></div>
+        <button id="loading-cancel" type="button" aria-label="Cancel"></button>
+        <div class="loading-error-panel" hidden>
+          <div class="loading-error-header">
+            <h2 id="loading-error-title">Error</h2>
+          </div>
+          <div class="loading-error-divider"></div>
+          <div class="loading-error-body">
+            <div class="loading-error-copy">
+              <p id="loading-error-message"></p>
+              <p id="loading-error-code"></p>
+            </div>
+            <button id="loading-error-leave" type="button">Leave</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="play-loading-overlay">
+        <div class="loading-status-spinner" style="position:static"></div>
+        <h2 id="play-loading-title">Joining experience</h2>
+        <div id="play-loading-status">Starting engine...</div>
+        <div class="rbx-play-progress-track">
+          <div id="play-progress-fill" class="rbx-play-progress-fill"></div>
+        </div>
+        <button id="play-frame-error-leave" type="button" hidden>Leave</button>
+      </div>
+    </div>
+
+    <script is:inline>
+      (() => {
+        'use strict';
+
+        const PLAYTEST_FLAG_OVERRIDES = {
+          FFlagEnablePlaytestModeUnibar2: 'False',
+          FFlagEnablePlaytestModeUnibar: 'False',
+          FIntUnpublishedPlaytestModeTooltipDisplayLimit: '0',
+          FFlagPlaytestModeDismissTooltip: 'True',
+          FFlagPlaytestModeTooltipExcludeBuildMode: 'True',
+          FFlagBuildExperienceSinglePlaytestCard: 'False',
+          FFlagBuildExperiencePlaytestCardPublishCta: 'False',
+          FFlagConnectionRelaunchBuildPlaytest: 'False',
+        };
+
+        const qs = new URLSearchParams(window.location.search);
+        const placeIdStr = qs.get('placeId') || '1818';
+        const numericPlaceId = Number(placeIdStr) || 1818;
+        const roomIdStr = qs.get('roomId') || `local-room-${numericPlaceId}`;
+        const ticketStr = qs.get('ticket') || 'local-ticket';
+        const expTitle = qs.get('title') || 'Joining experience';
+        const expCreator = qs.get('creator') || '';
+        const iconUrl = qs.get('iconUrl') || '';
+        const bgUrl = qs.get('bgUrl') || '';
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+        const defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+        const wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+        const wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+
+        const playCanvas = document.getElementById('canvas');
+        const playLoadingOverlay = document.getElementById('play-loading-overlay');
+        const playLoadingTitle = document.getElementById('play-loading-title');
+        const playLoadingStatus = document.getElementById('play-loading-status');
+        const playProgressFill = document.getElementById('play-progress-fill');
+        const playLeaveBtn = document.getElementById('play-frame-error-leave');
+        const wasmTitle = document.getElementById('loading-experience-title');
+        const wasmCreator = document.getElementById('loading-experience-creator');
+        const wasmIcon = document.getElementById('loading-experience-icon');
+        const wasmIconShell = document.getElementById('loading-icon-shell');
+        const wasmBg = document.getElementById('loading-background-image');
+
+        if (playLoadingTitle) playLoadingTitle.textContent = expTitle;
+        if (wasmTitle) wasmTitle.textContent = expTitle;
+        if (wasmCreator) wasmCreator.textContent = expCreator;
+        if (iconUrl && wasmIcon instanceof HTMLImageElement) {
+          wasmIcon.src = iconUrl;
+          wasmIcon.onload = () => wasmIconShell?.classList.add('loading-image-ready');
+        }
+        if (bgUrl && wasmBg instanceof HTMLImageElement) {
+          wasmBg.src = bgUrl;
+          wasmBg.onload = () => wasmBg.parentElement?.classList.add('loading-image-ready');
+        }
+
+        // Real signed-in identity (seeded from query params, refreshed from /roblox/account/session)
+        let activeUser = {
+          userId: Number(qs.get('userId') || 0) || 0,
+          username: qs.get('username') || 'Guest',
+          displayName: qs.get('displayName') || qs.get('username') || 'Guest',
+        };
+        let exited = false;
+        let activePlayWs = null;
+        let autoRejoinInFlight = false;
+        const AUTO_REJOIN_KEY = `rbx_auto_rejoin_${roomIdStr}`;
+
+        function readAutoRejoinState() {
+          try {
+            const raw = sessionStorage.getItem(AUTO_REJOIN_KEY);
+            if (!raw) return { count: 0, ts: 0 };
+            const parsed = JSON.parse(raw);
+            if (!parsed || Date.now() - Number(parsed.ts || 0) > 15000) return { count: 0, ts: 0 };
+            return { count: Number(parsed.count || 0), ts: Number(parsed.ts || 0) };
+          } catch {
+            return { count: 0, ts: 0 };
+          }
+        }
+
+        function recordAutoRejoinAttempt() {
+          const cur = readAutoRejoinState();
+          const next = { count: cur.count + 1, ts: Date.now() };
+          try {
+            sessionStorage.setItem(AUTO_REJOIN_KEY, JSON.stringify(next));
+          } catch {
+            // ignore storage errors
+          }
+          return next.count;
+        }
+
+        async function triggerAutoRejoin(reason) {
+          if (exited || autoRejoinInFlight) return;
+          const state = readAutoRejoinState();
+          if (state.count >= 5) return;
+          autoRejoinInFlight = true;
+          recordAutoRejoinAttempt();
+          if (playLoadingOverlay) playLoadingOverlay.hidden = false;
+          if (playLoadingTitle) playLoadingTitle.textContent = 'Server restarting, reconnecting...';
+          if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Waiting for server to come back online...';
+          if (playLeaveBtn) playLeaveBtn.hidden = false;
+
+          const deadline = Date.now() + 15000;
+          let healthy = false;
+          while (!exited && Date.now() < deadline) {
+            try {
+              const r = await origFetch('/health', { cache: 'no-store' });
+              if (r.ok) {
+                healthy = true;
+                break;
+              }
+            } catch {
+              // retry until deadline
+            }
+            await new Promise((res) => window.setTimeout(res, 250));
+          }
+          if (exited) return;
+          if (!healthy) {
+            autoRejoinInFlight = false;
+            return;
+          }
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set('resume', '1');
+          const nextWt = new URL(wtRelayUrl, window.location.origin);
+          nextWt.searchParams.set('resume', '1');
+          nextUrl.searchParams.set('wtRelayUrl', nextWt.href);
+          window.location.replace(nextUrl.href);
+        }
+
+        window.addEventListener('rbx-server-restart-reconnect', () => {
+          void triggerAutoRejoin('Server restarting, reconnecting...');
+        });
+
+        const prevEngineLoadingStatus = window.__onEngineLoadingStatus;
+        window.__onEngineLoadingStatus = (ev) => {
+          if (typeof prevEngineLoadingStatus === 'function') {
+            try {
+              prevEngineLoadingStatus(ev);
+            } catch {
+              // ignore
+            }
+          }
+          if (!ev || exited) return;
+          const msg = String(ev.message || ev.detail || ev.code || '');
+          if (
+            ev.kind === 'failure' ||
+            /\b(277|274|260)\b/.test(msg) ||
+            /Failed to start network client|relay connection closed/i.test(msg)
+          ) {
+            void triggerAutoRejoin('Server restarting, reconnecting...');
+          }
+        };
+
+        const origConsoleError = console.error.bind(console);
+        console.error = (...args) => {
+          origConsoleError(...args);
+          if (exited || autoRejoinInFlight) return;
+          const joined = args.map((a) => String(a ?? '')).join(' ');
+          if (/Failed to start network client|Error Code:\s*(277|274|260)|relay connection closed/i.test(joined)) {
+            void triggerAutoRejoin('Server restarting, reconnecting...');
+          }
+        };
+
+        function setProgress(pct, msg) {
+          if (playProgressFill) {
+            playProgressFill.style.width = `${Math.max(5, Math.min(100, pct))}%`;
+          }
+          if (playLoadingStatus) {
+            playLoadingStatus.textContent = msg;
+          }
+        }
+
+        function notifyParentExit(reason, detail) {
+          if (exited) return;
+          exited = true;
+          try {
+            if (document.pointerLockElement) document.exitPointerLock?.();
+          } catch {
+            // ignore
+          }
+          try {
+            if (document.fullscreenElement) {
+              Promise.resolve(document.exitFullscreen?.()).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+          if (activePlayWs) {
+            try {
+              activePlayWs.close(1000, reason || 'exit');
+            } catch {
+              // ignore
+            }
+            activePlayWs = null;
+          }
+          try {
+            window.parent?.postMessage(
+              { source: 'rbx-play-frame', type: 'exit', reason: reason || 'exit', detail: detail || null },
+              window.location.origin,
+            );
+          } catch {
+            // ignore
+          }
+        }
+
+        window.__onRobloxGameExit = (info) => notifyParentExit('leave', info);
+        document.getElementById('loading-cancel')?.addEventListener('click', () => notifyParentExit('cancel'));
+        document.getElementById('loading-error-leave')?.addEventListener('click', () => notifyParentExit('error_leave'));
+        playLeaveBtn?.addEventListener('click', () => notifyParentExit('error_leave'));
+
+        // Guard against forcing OS pointer lock on right-click third-person camera orbit.
+        let rightButtonDown = false;
+        let shiftLockActive = false;
+        playCanvas?.addEventListener(
+          'mousedown',
+          (ev) => {
+            if (ev.button === 2) rightButtonDown = true;
+          },
+          true,
+        );
+        window.addEventListener(
+          'mouseup',
+          (ev) => {
+            if (ev.button === 2) rightButtonDown = false;
+          },
+          true,
+        );
+        window.addEventListener(
+          'blur',
+          () => {
+            rightButtonDown = false;
+          },
+          true,
+        );
+        window.addEventListener(
+          'keydown',
+          (ev) => {
+            if (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') {
+              shiftLockActive = !shiftLockActive;
+            }
+          },
+          true,
+        );
+        if (typeof Element !== 'undefined' && Element.prototype && typeof Element.prototype.requestPointerLock === 'function') {
+          const origRequestPointerLock = Element.prototype.requestPointerLock;
+          Element.prototype.requestPointerLock = function patchedRequestPointerLock(...args) {
+            if (rightButtonDown && !shiftLockActive && !document.pointerLockElement) {
+              return Promise.resolve();
+            }
+            return origRequestPointerLock.apply(this, args);
+          };
+        }
+
+        // Right-click context menu suppression WITHOUT blocking mousedown/mousemove/mouseup button===2
+        const suppressContextMenu = (ev) => {
+          ev.preventDefault();
+        };
+        document.addEventListener('contextmenu', suppressContextMenu, true);
+        playCanvas?.addEventListener('contextmenu', suppressContextMenu, true);
+
+        // Keep pointer lock state reflected on #canvas CSS (`cursor: none`)
+        const syncPointerLockState = () => {
+          if (!playCanvas) return;
+          const locked = document.pointerLockElement === playCanvas;
+          playCanvas.setAttribute('data-pointer-locked', locked ? 'true' : 'false');
+        };
+        document.addEventListener('pointerlockchange', syncPointerLockState);
+        document.addEventListener('pointerlockerror', syncPointerLockState);
+
+        // Focus canvas cleanly on pointer interaction
+        playCanvas?.addEventListener('mousedown', () => {
+          if (document.activeElement !== playCanvas) {
+            playCanvas.focus({ preventScroll: true });
+          }
+        });
+
+        // Browser chord preservation + Alt menu-bar focus prevention
+        const isBrowserChord = (e) => {
+          const key = typeof e.key === 'string' ? e.key : '';
+          const code = typeof e.code === 'string' ? e.code : '';
+          if (key === 'F12' || code === 'F12') return true;
+          if (e.altKey || e.ctrlKey || e.metaKey) {
+            if ((key >= '1' && key <= '9') || /^Digit[1-9]$/.test(code)) return true;
+            if (key === 'Tab' || code === 'Tab') return true;
+          }
+          return false;
+        };
+
+        const handleKeyEvent = (e) => {
+          const inFullscreenLocked = Boolean(document.fullscreenElement && document.pointerLockElement);
+          if (!inFullscreenLocked && isBrowserChord(e)) {
+            return;
+          }
+          // Stop bare Alt from stealing browser menu-bar focus while canvas is active
+          if (
+            (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') &&
+            !e.ctrlKey &&
+            !e.metaKey
+          ) {
+            e.preventDefault();
+          }
+          // Stop Space / Arrow keys from scrolling if focus slipped briefly
+          if (
+            e.type === 'keydown' &&
+            (e.code === 'Space' ||
+              e.code === 'ArrowUp' ||
+              e.code === 'ArrowDown' ||
+              e.code === 'ArrowLeft' ||
+              e.code === 'ArrowRight')
+          ) {
+            const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+            if (tag !== 'input' && tag !== 'textarea') {
+              e.preventDefault();
+            }
+          }
+        };
+        window.addEventListener('keydown', handleKeyEvent, false);
+        window.addEventListener('keyup', handleKeyEvent, false);
+
+        // Guard Emscripten global keyboard listeners from stealing browser chords outside fullscreen+pointer-lock
+        const installWasmKeybindGuard = () => {
+          if (window.__rbxKeybindGuardInstalled) return;
+          window.__rbxKeybindGuardInstalled = true;
+          const GUARDED = new Set(['keydown', 'keyup', 'keypress']);
+          const patchTarget = (target) => {
+            const origAdd = target.addEventListener.bind(target);
+            const origRemove = target.removeEventListener.bind(target);
+            const map = new WeakMap();
+            target.addEventListener = function patchedAdd(type, listener, options) {
+              if (!listener || !GUARDED.has(type)) {
+                origAdd(type, listener, options);
+                return;
+              }
+              let wrapped = map.get(listener);
+              if (!wrapped) {
+                wrapped = (ev) => {
+                  const inFullscreenLocked = Boolean(document.fullscreenElement && document.pointerLockElement);
+                  if (!inFullscreenLocked && isBrowserChord(ev)) return;
+                  if (typeof listener === 'function') {
+                    listener.call(target, ev);
+                  } else if (typeof listener.handleEvent === 'function') {
+                    listener.handleEvent(ev);
+                  }
+                };
+                map.set(listener, wrapped);
+              }
+              origAdd(type, wrapped, options);
+            };
+            target.removeEventListener = function patchedRemove(type, listener, options) {
+              if (listener && GUARDED.has(type) && map.has(listener)) {
+                origRemove(type, map.get(listener), options);
+                return;
+              }
+              origRemove(type, listener, options);
+            };
+          };
+          patchTarget(window);
+          patchTarget(document);
+        };
+
+        // Surface fatal WASM aborts cleanly with Leave button
+        const showFatalOverlay = (message) => {
+          if (playLoadingOverlay) playLoadingOverlay.hidden = false;
+          if (playLoadingTitle) playLoadingTitle.textContent = 'Experience exited';
+          if (playLoadingStatus) playLoadingStatus.textContent = message;
+          if (playLeaveBtn) playLeaveBtn.hidden = false;
+        };
+
+        playCanvas?.addEventListener('webglcontextlost', (ev) => {
+          ev.preventDefault();
+          showFatalOverlay('WebGL graphics context was lost. Click Leave and press Play to rejoin.');
+        });
+
+        window.addEventListener('error', (ev) => {
+          const msg = String(ev.message || '');
+          if (msg.includes('WebAssembly') || msg.includes('RuntimeError') || msg.includes('abort(')) {
+            showFatalOverlay('The experience engine crashed. Click Leave and press Play to rejoin.');
+          }
+        });
+
+        window.addEventListener('unhandledrejection', (ev) => {
+          const msg = String((ev.reason && (ev.reason.message || ev.reason)) || '');
+          if (msg.includes('WebAssembly') || msg.includes('RuntimeError') || msg.includes('abort(')) {
+            showFatalOverlay('The experience engine crashed. Click Leave and press Play to rejoin.');
+          }
+        });
+
+        // Synchronous same-origin fetch / XHR interceptor
+        const HOST_RULE = {
+          'clientsettings.roblox.com': 'clientsettings',
+          'clientsettingscdn.roblox.com': 'clientsettingscdn',
+          'gamejoin.roblox.com': 'join',
+          'ecsv2.roblox.com': 'ecsv2',
+          'ephemeralcounters.api.roblox.com': 'ephemeralcounters',
+          'tracing.roblox.com': 'tracing',
+        };
+
+        const isLocalJoinPath = (pathname) =>
+          pathname === '/v1/join-game' ||
+          pathname === '/v1/join-game-instance' ||
+          pathname === '/v1/join-play-together-game' ||
+          pathname === '/rbx/join/v1/join-game' ||
+          pathname === '/rbx/join/v1/join-game-instance' ||
+          pathname === '/rbx/join/v1/join-play-together-game' ||
+          pathname === '/stomp/up/join/v1/join-game' ||
+          pathname === '/stomp/up/join/v1/join-game-instance' ||
+          pathname === '/stomp/up/join/v1/join-play-together-game';
+
+        const rewriteLocal = (rawUrl) => {
+          try {
+            const parsed = new URL(rawUrl, window.location.origin);
+            const host = parsed.hostname.toLowerCase();
+            const rule = HOST_RULE[host];
+            if (rule) {
+              const cleanPath = parsed.pathname.startsWith('/') ? parsed.pathname : `/${parsed.pathname}`;
+              return {
+                url: `/rbx/${rule}${cleanPath}${parsed.search}`,
+                matchedHost: host,
+                pathname: cleanPath,
+              };
+            }
+            return { url: rawUrl, matchedHost: null, pathname: parsed.pathname };
+          } catch {
+            return { url: rawUrl, matchedHost: null, pathname: '' };
+          }
+        };
+
+        const buildLocalJoinResponse = async (init) => {
+          let reqPlaceId = numericPlaceId;
+          let reqJobId = roomIdStr;
+          if (init && typeof init.body === 'string') {
+            try {
+              const parsed = JSON.parse(init.body);
+              if (parsed.placeId && Number(parsed.placeId) > 0) reqPlaceId = Number(parsed.placeId);
+              if (parsed.gameId || parsed.jobId) reqJobId = String(parsed.gameId || parsed.jobId);
+            } catch {
+              // ignore non-JSON body
+            }
+          }
+          const fallbackGuestId = -Math.floor(1000 + Math.random() * 9000);
+          const uid = activeUser.userId !== 0 ? activeUser.userId : fallbackGuestId;
+          const uname = activeUser.username && activeUser.username !== 'Guest' ? activeUser.username : `Guest ${Math.abs(uid)}`;
+          const dname = activeUser.displayName && activeUser.displayName !== 'Guest' ? activeUser.displayName : uname;
+          const charApp = `${window.location.origin}/v1/avatar-fetch/?placeId=${reqPlaceId}&userId=${uid}`;
+          const host = window.location.host || 'roblox.in.net';
+          const hostname = window.location.hostname || 'roblox.in.net';
+          const payload = {
+            jobId: reqJobId,
+            status: 2,
+            statusData: null,
+            joinScriptUrl: null,
+            authenticationUrl: `${window.location.origin}/`,
+            authenticationTicket: ticketStr,
+            message: 'Success',
+            rand: 0,
+            joinScript: {
+              ClientPort: 0,
+              MachineAddress: '91.199.82.174',
+              ServerPort: window.location.protocol === 'https:' ? 443 : 80,
+              ServerConnections: [
+                { Address: '91.199.82.174', Port: window.location.protocol === 'https:' ? 443 : 80 },
+              ],
+              UdmuxEndpoints: [
+                { Address: '91.199.82.174', Port: window.location.protocol === 'https:' ? 443 : 80 },
+              ],
+              GameFqdn: hostname,
+              gameFqdn: hostname,
+              DirectServerReturn: false,
+              RbxTransportServerPort: window.location.protocol === 'https:' ? 443 : 80,
+              rbxTransportServerPort: window.location.protocol === 'https:' ? 443 : 80,
+              RbxTransportTokenValue: 'local-rupp-token',
+              NetStackPort: window.location.protocol === 'https:' ? 443 : 80,
+              NetStackTokenValue: 'local-rupp-token',
+              RbxTransportEphemeralEarlyPublicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              TokenGenAlgorithm: 0,
+              PepperId: 0,
+              TokenValue: 'local-rupp-token',
+              PingUrl: '',
+              PingInterval: 120,
+              UserName: uname,
+              DisplayName: dname,
+              HasVerifiedBadge: false,
+              SeleniumTestMode: false,
+              UserId: uid,
+              RobloxLocale: 'en_us',
+              GameLocale: 'en_us',
+              SuperSafeChat: false,
+              FlexibleChatEnabled: true,
+              CharacterAppearance: charApp,
+              ClientTicket: '',
+              GameId: reqJobId,
+              PlaceId: reqPlaceId,
+              BaseUrl: `${window.location.origin}/`,
+              ChatStyle: 'ClassicAndBubble',
+              CreatorId: 1,
+              CreatorTypeEnum: 'User',
+              MembershipType: 'None',
+              AccountAge: 365,
+              CookieStoreFirstTimePlayKey: 'rbx_evt_ftp',
+              CookieStoreFiveMinutePlayKey: 'rbx_evt_fmp',
+              CookieStoreEnabled: false,
+              IsUnknownOrUnder13: false,
+              GameChatType: 'AllUsers',
+              SessionId: reqJobId,
+              AnalyticsSessionId: reqJobId,
+              DataCenterId: 1,
+              UniverseId: reqPlaceId,
+              FollowUserId: 0,
+              characterAppearanceId: uid,
+              CountryCode: 'US',
+              AlternateName: '',
+              RandomSeed1: '',
+              ClientPublicKeyData: '',
+              RccVersion: '0.650.0.6500000',
+              ChannelName: 'LIVE',
+              VerifiedAMP: 0,
+              PrivateServerOwnerID: 0,
+              PrivateServerID: '',
+              EventId: '',
+              EphemeralEarlyPubKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              PartyId: '',
+              ShowRobloxTranslations: false,
+              MatchmakingAttributes: '',
+              TranslationDisplayMode: 'Original',
+              WebTransportRelayUrl: wtRelayUrl,
+              UseWebTransport: true,
+              IsLocalJoin: true,
+            },
+            queuePosition: 0,
+          };
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        };
+
+        const patchClientSettingsResponse = async (res) => {
+          try {
+            const data = await res.json();
+            if (data && typeof data === 'object') {
+              data.applicationSettings = Object.assign(
+                {},
+                data.applicationSettings || {},
+                PLAYTEST_FLAG_OVERRIDES,
+              );
+              return new Response(JSON.stringify(data), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              });
+            }
+          } catch {
+            // fall through to safe defaults
+          }
+          return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        };
+
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const info = rewriteLocal(rawUrl);
+
+          if (info.pathname === '/perf-collect/device' || info.pathname === '/perf-collect/device/') {
+            return new Response(null, { status: 204 });
+          }
+
+          if (isLocalJoinPath(info.pathname)) {
+            return buildLocalJoinResponse(init);
+          }
+
+          if (info.pathname.includes('ClientSettings.json') || info.pathname.includes('/v2/settings/application/')) {
+            const nextInput = info.matchedHost
+              ? typeof input === 'string' || input instanceof URL
+                ? info.url
+                : new Request(info.url, input)
+              : input;
+            try {
+              const res = await origFetch(nextInput, init);
+              if (res.ok) return patchClientSettingsResponse(res);
+            } catch {
+              // fall through
+            }
+            return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            });
+          }
+
+          if (info.matchedHost) {
+            const nextInput =
+              typeof input === 'string' || input instanceof URL ? info.url : new Request(info.url, input);
+            if (
+              info.matchedHost === 'clientsettings.roblox.com' ||
+              info.matchedHost === 'clientsettingscdn.roblox.com'
+            ) {
+              try {
+                const res = await origFetch(nextInput, init);
+                if (res.ok) return patchClientSettingsResponse(res);
+              } catch {
+                // fall through
+              }
+              return new Response(JSON.stringify({ applicationSettings: { ...PLAYTEST_FLAG_OVERRIDES } }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              });
+            }
+            return new Response(null, { status: 204 });
+          }
+
+          return origFetch(input, init);
+        };
+
+        if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype?.open) {
+          const origOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function patchedOpen(method, url, async = true, username, password) {
+            const rewritten = rewriteLocal(typeof url === 'string' ? url : url.href).url;
+            origOpen.call(this, method, rewritten, async, username ?? null, password ?? null);
+          };
+        }
+
+        async function refreshSignedInUser() {
+          try {
+            const res = await origFetch('/roblox/account/session', {
+              credentials: 'include',
+              headers: { Accept: 'application/json' },
+            });
+            if (!res.ok) return;
+            const sess = await res.json();
+            const parsedId = Number(sess.accountId || sess.userId || 0);
+            if (parsedId !== 0 && Number.isFinite(parsedId)) {
+              activeUser = {
+                userId: parsedId,
+                username: String(sess.username || activeUser.username || `Guest ${Math.abs(parsedId)}`),
+                displayName: String(sess.displayName || sess.username || activeUser.displayName || `Guest ${Math.abs(parsedId)}`),
+              };
+            }
+          } catch {
+            // keep query param / guest fallback
+          }
+        }
+
+        function loadScript(src, asyncFlag) {
+          return new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = src;
+            script.async = Boolean(asyncFlag);
+            script.onload = () => resolve();
+            script.onerror = () => reject(new Error(`Failed to load ${src}`));
+            document.head.appendChild(script);
+          });
+        }
+
+        (async () => {
+          setProgress(15, 'Loading account session...');
+          await refreshSignedInUser();
+
+          window.robloxWasmHostConfig = {
+            server: 'prod',
+            useCdnBinary: false,
+            cdnBase: `${window.location.origin}/rbx/cdn/`,
+            workerStubUrl: `${window.location.origin}/rbx/cdn/stub.js?wt=${encodeURIComponent(wtRelayUrl)}`,
+            placeId: String(numericPlaceId),
+            roomId: roomIdStr,
+            wsRelayUrl,
+            wtRelayUrl,
+            ticket: ticketStr,
+          };
+
+          window.Module = {
+            canvas: playCanvas,
+            locateFile: (file) => `/rbx/cdn/${file}`,
+            onAbort: (what) => {
+              showFatalOverlay(`Engine aborted (${String(what || 'unknown')}). Click Leave and press Play to rejoin.`);
+            },
+          };
+
+          // Do NOT open a competing WebSocket(wtRelayUrl) here!
+          // WebClient.wasm's stub.js?wt=... is the sole consumer of the single-use wt-relay join ticket.
+          setProgress(55, 'Preparing WebClient runtime...');
+          await loadScript('/roblox-web/rewrite.js', false).catch(() => {});
+          installWasmKeybindGuard();
+
+          setProgress(85, 'Loading Roblox WebClient engine...');
+          await loadScript('/rbx/cdn/WasmLoader.js?v=8', true);
+
+          playCanvas?.focus({ preventScroll: true });
+          window.setTimeout(() => {
+            if (playLoadingOverlay && !exited && playLeaveBtn?.hidden) {
+              playLoadingOverlay.hidden = true;
+            }
+          }, 450);
+        })().catch((err) => {
+          showFatalOverlay(err instanceof Error ? err.message : 'Unable to start experience engine.');
+        });
+      })();
+    </script>
+  </body>
+</html>

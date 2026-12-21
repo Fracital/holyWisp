@@ -1,0 +1,139 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Download Roblox" activePath="/download">
+  <div class="rbx-dl-hero">
+    <div style="max-width:600px">
+      <span class="rbx-pill" style="background:rgba(51,95,255,0.28);color:#c7d7ff;margin-bottom:10px;display:inline-block">
+        Web App &amp; PWA
+      </span>
+      <h1 class="rbx-page-title" style="color:#fff;font-size:30px;margin-bottom:8px">
+        Play Roblox Anywhere
+      </h1>
+      <p style="margin:0 0 18px;color:rgba(255,255,255,0.86);font-size:15px">
+        Play Roblox instantly in your browser or install the Progressive Web App (PWA) for a dedicated, hardware-accelerated WebGL &amp; WASM experience on any device.
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button id="dl-pwa-btn" type="button" class="rbx-btn rbx-btn-primary">Install Web App (PWA)</button>
+        <a href="/home" class="rbx-btn" style="background:rgba(255,255,255,0.14);color:#fff;border-color:rgba(255,255,255,0.3)">
+          Play in Browser &rarr;
+        </a>
+      </div>
+      <div id="dl-pwa-note" style="margin-top:10px;font-size:12px;color:rgba(255,255,255,0.75)"></div>
+    </div>
+  </div>
+
+  <div class="rbx-two-col" style="margin-bottom:24px">
+    <section class="rbx-panel">
+      <h2 style="margin:0 0 8px;font-size:19px">Progressive Web App (PWA)</h2>
+      <p style="margin:0 0 12px;color:var(--rbx-text-secondary);font-size:14px">
+        Zero-download install on Chrome, Edge, Brave, Safari (iOS/macOS), and Android. Launches in a dedicated borderless app window with fast offline asset caching.
+      </p>
+      <ul style="margin:0 0 14px;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--rbx-text-secondary)">
+        <li><strong>Desktop Chrome / Edge / Brave:</strong> Click the install icon in the address bar or press <em>Install Web App</em> above.</li>
+        <li><strong>iOS / iPadOS Safari:</strong> Tap Share &rarr; <em>Add to Home Screen</em>.</li>
+        <li><strong>Android Chrome:</strong> Tap Menu &rarr; <em>Install App</em>.</li>
+      </ul>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="/manifest.webmanifest" class="rbx-btn rbx-btn-sm">Inspect manifest.webmanifest</a>
+        <a href="/home" class="rbx-btn rbx-btn-primary rbx-btn-sm">Launch Web Portal</a>
+      </div>
+    </section>
+
+    <section class="rbx-panel">
+      <h2 style="margin:0 0 8px;font-size:19px">Instant Browser Play</h2>
+      <p style="margin:0 0 12px;color:var(--rbx-text-secondary);font-size:14px">
+        No installers or desktop binaries required. Jump straight into live multiplayer experiences from any modern desktop or mobile browser with WebGL and WebAssembly.
+      </p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:13px">
+        <div class="rbx-summary-card" style="padding:10px 12px">
+          <div class="rbx-summary-card-label">Browsers</div>
+          <div style="font-weight:700;margin-top:2px">Chrome, Edge, Firefox, Safari</div>
+        </div>
+        <div class="rbx-summary-card" style="padding:10px 12px">
+          <div class="rbx-summary-card-label">Platforms</div>
+          <div style="font-weight:700;margin-top:2px">Desktop, iOS &amp; Android</div>
+        </div>
+      </div>
+      <div style="margin-top:14px">
+        <a href="/charts" class="rbx-btn rbx-btn-sm">Explore Charts</a>
+      </div>
+    </section>
+  </div>
+
+  <section class="rbx-panel">
+    <h2 style="margin:0 0 10px;font-size:17px">System Requirements</h2>
+    <div class="rbx-stat-grid" style="margin:0;border-bottom:0;padding-bottom:0">
+      <div class="rbx-stat-item">
+        <span class="rbx-stat-label">Graphics</span>
+        <span class="rbx-stat-val" style="font-size:14px">WebGL 1.0 / 2.0</span>
+      </div>
+      <div class="rbx-stat-item">
+        <span class="rbx-stat-label">Runtime</span>
+        <span class="rbx-stat-val" style="font-size:14px">WebAssembly (WASM)</span>
+      </div>
+      <div class="rbx-stat-item">
+        <span class="rbx-stat-label">Network</span>
+        <span class="rbx-stat-val" style="font-size:14px">WebSocket / WebTransport</span>
+      </div>
+      <div class="rbx-stat-item">
+        <span class="rbx-stat-label">Storage</span>
+        <span class="rbx-stat-val" style="font-size:14px">&lt; 50 MB Cached</span>
+      </div>
+    </div>
+  </section>
+
+  <style>
+    .rbx-dl-hero {
+      padding: 32px 28px;
+      border-radius: var(--rbx-radius-lg);
+      background: linear-gradient(135deg, #10131a 0%, #1d2b64 55%, #0f766e 100%);
+      margin-bottom: 24px;
+    }
+
+    .rbx-code-block {
+      padding: 12px 14px;
+      border-radius: var(--rbx-radius-md);
+      background: #14161a;
+      color: #e5e7eb;
+      font-family: var(--rbx-font-mono);
+      font-size: 12px;
+      overflow-x: auto;
+      line-height: 1.5;
+    }
+  </style>
+
+  <script>
+    interface BeforeInstallPromptEvent extends Event {
+      prompt(): Promise<void>;
+      userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+    }
+
+    let deferredPrompt: BeforeInstallPromptEvent | null = null;
+    const installBtn = document.getElementById('dl-pwa-btn') as HTMLButtonElement | null;
+    const noteEl = document.getElementById('dl-pwa-note');
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e as BeforeInstallPromptEvent;
+      if (noteEl) noteEl.textContent = 'Ready to install on this browser!';
+    });
+
+    installBtn?.addEventListener('click', async () => {
+      if (deferredPrompt) {
+        await deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        if (noteEl) {
+          noteEl.textContent =
+            choice.outcome === 'accepted'
+              ? 'Roblox Web App installed!'
+              : 'Install prompt dismissed. You can install anytime from your browser menu.';
+        }
+        deferredPrompt = null;
+      } else if (noteEl) {
+        noteEl.textContent =
+          'Use your browser address bar "Install App" button or Share -> Add to Home Screen to install the PWA.';
+      }
+    });
+  </script>
+</Shell>

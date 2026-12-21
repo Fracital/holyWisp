@@ -37,7 +37,7 @@
 
 #ifndef STREAM_MAX_READS_PER_EVENT
 #define STREAM_MAX_READS_PER_EVENT 4
-#define STREAM_OUT_KEEP            (64 * 1024)
+#define STREAM_OUT_KEEP            0 // drained s->out returns to buf.c's thread-local slab (0 B idle, 0 mallocs on reuse)
 #endif
 #define STREAM_UDP_SLOTS    32 // datagrams one UDP stream read takes (stream_read_udp)
 #define STREAM_UDP_HEADROOM 16 // room before each slot for WS+Wisp header (zero-copy sendmsg)
@@ -138,7 +138,15 @@ static ssize_t stream_recv(hw_stream *s, void *buf, size_t len) {
 }
 
 static int stream_update_events(hw_stream *s) {
-	unsigned ev = s->edge ? (HW_EV_WRITE | HW_EV_EDGE) : (hw_buf_avail(&s->out) > 0 ? HW_EV_WRITE : 0);
+	if (s->edge) {
+		if (s->detached) {
+			if (!s->read_armed) return 0;
+			s->detached = 0;
+			return hw_loop_add_fd(s->conn->w->loop, s->fd, HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE, stream_io_cb, s);
+		}
+		return 0;
+	}
+	unsigned ev = hw_buf_avail(&s->out) > 0 ? HW_EV_WRITE : 0;
 	if (s->read_armed) ev |= HW_EV_READ;
 	if (s->detached) {
 		// The socket hung up while its reads were paused and was taken off the loop
@@ -213,48 +221,32 @@ static hw_stream *stream_alloc(hw_worker *w) {
 		int idx = __builtin_ctzll(w->stream_slab_free);
 		w->stream_slab_free &= w->stream_slab_free - 1;
 		hw_stream *s = &w->stream_slab[idx];
-		hw_buf saved_out = s->out;
 		memset(s, 0, sizeof(*s));
-		s->out = saved_out;
 		return s;
 	}
 	hw_stream *s = w->stream_pool;
 	if (s) {
 		w->stream_pool = s->ka_next;
 		w->stream_pool_n--;
-		// Retain a small pre-allocated s->out buffer across recycles so pipelined CONNECT+DATA
-		// streams do zero malloc/free per stream.
-		hw_buf saved_out = s->out;
 		memset(s, 0, sizeof(*s));
-		s->out = saved_out;
 		return s;
 	}
 	return calloc(1, sizeof(*s));
 }
 
 static void stream_recycle(hw_worker *w, hw_stream *s) {
+	hw_buf_free(&s->out); // returns backing block to buf.c's thread-local slab (0 B pinned on idle pool)
 	if (w->stream_slab && s >= w->stream_slab && s < w->stream_slab + HW_STREAM_SLAB_LEN) {
-		if (s->out.cap > 4096) {
-			hw_buf_free(&s->out);
-		} else {
-			hw_buf_clear(&s->out);
-		}
 		size_t idx = (size_t)(s - w->stream_slab);
 		w->stream_slab_free |= UINT64_C(1) << idx;
 		return;
 	}
 	if (w->stream_pool_n < HW_STREAM_POOL_MAX) {
-		if (s->out.cap > 4096) {
-			hw_buf_free(&s->out);
-		} else {
-			hw_buf_clear(&s->out);
-		}
 		s->ka_next = w->stream_pool;
 		w->stream_pool = s;
 		w->stream_pool_n++;
 		return;
 	}
-	hw_buf_free(&s->out);
 	free(s);
 }
 
@@ -439,7 +431,8 @@ static void connect_timeout_fire(hw_stream *s);
 static void connect_sweep_cb(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
 	w->ct_timer = NULL;
-	uint64_t now = hw_now_ms();
+	uint64_t now = hw_loop_now_us(loop) / 1000ULL;
+	if (now == 0) now = hw_now_ms();
 	while (w->ct_head && w->ct_head->ct_deadline_ms <= now) {
 		hw_stream *s = w->ct_head;
 		w->ct_head = s->ka_next;
@@ -759,7 +752,7 @@ void stream_pause(hw_stream *s) {
 	if (s->type == HW_STREAM_PAGE_BUNDLE) return;
 	if (!s->read_armed) return;
 	s->read_armed = 0;
-	stream_update_events(s);
+	if (!s->edge) stream_update_events(s);
 }
 
 void stream_resume(hw_stream *s) {
@@ -777,6 +770,12 @@ void stream_resume(hw_stream *s) {
 	if (s->type == HW_STREAM_PAGE_BUNDLE) return;
 	if (s->read_armed) return;
 	s->read_armed = 1;
+	if (s->edge && !s->detached) {
+		// EPOLLET keeps HW_EV_READ armed while paused; defer a read (with RDHUP so a short read
+		// still checks for an EOF edge that arrived while paused) without an epoll_ctl(MOD) syscall.
+		hw_loop_defer_fd(s->conn->w->loop, s->fd, HW_EV_READ | HW_EV_RDHUP);
+		return;
+	}
 	stream_update_events(s);
 }
 
@@ -784,7 +783,7 @@ void stream_park(hw_stream *s) {
 	s->parked = 1;
 	if (s->state != STREAM_OPEN || !s->read_armed) return;
 	s->read_armed = 0;
-	stream_update_events(s);
+	if (!s->edge) stream_update_events(s);
 }
 
 void stream_unpark(hw_stream *s) {
@@ -1128,7 +1127,8 @@ static int stream_warp_mark(hw_stream *s, const struct sockaddr *sa) {
 	const char *why = t ? "cannot mark a socket" : st ? "no healthy WARP tunnel" : "no usable WARP state";
 	const char *proto = tcp ? "TCP" : "UDP";
 	int direct = tcp ? srv->cfg.tcp_warp_fallback_direct : srv->cfg.udp_warp_fallback_direct;
-	uint64_t now = hw_now_ms();
+	uint64_t now = hw_loop_now_us(w->loop) / 1000ULL;
+	if (now == 0) now = hw_now_ms();
 	int warn = now - w->warp_warned_ms >= 60000 || w->warp_warned_ms == 0;
 	if (warn) w->warp_warned_ms = now;
 	if (direct) {
@@ -1260,8 +1260,7 @@ static void stream_connect_next(hw_stream *s, int last_errno) {
 			int use_edge = hw_loop_has_edge() && s->type == HW_STREAM_TCP && !s->via_proxy;
 			unsigned init_ev;
 			if (use_edge) {
-				int want_rd = r != 0 || !conn_stream_paused(c, s);
-				init_ev = (want_rd ? HW_EV_READ : 0) | HW_EV_WRITE | HW_EV_EDGE;
+				init_ev = HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE;
 			} else {
 				init_ev = r == 0 ? (!s->via_proxy && !conn_stream_paused(c, s) ? HW_EV_READ : 0) : HW_EV_WRITE;
 			}
@@ -1727,6 +1726,22 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		conn_send_close(c, id, HW_CLOSE_BLOCKED);
 		return;
 	}
+	// Server-side in-process Holt content filter enforcement for Wisp proxy streams:
+	// blocks before DNS resolution or upstream dial; fails open on filter engine error (-1).
+	if (c->wisp_site && c->wisp_site->holt_filter && c->wisp_site->apps && host && host_len > 0 && host_len < 256) {
+		char fhost[256];
+		memcpy(fhost, host, host_len);
+		fhost[host_len] = '\0';
+		char fcat[160] = "";
+		if (hw_app_registry_filter_check(c->wisp_site->apps, fhost, c->wisp_site->holt_filter_vendor, fcat,
+		                                 sizeof(fcat)) == 1) {
+			HW_INFO_LIMITED("filter", "%s: holt_filter blocked %s:%u (%s)", c->ip, fhost, port,
+			                fcat[0] ? fcat : "blocked");
+			HW_STAT_INC(srv, blocked_filter);
+			conn_send_close(c, id, HW_CLOSE_BLOCKED);
+			return;
+		}
+	}
 	// Tier 1 (pre-DNS local-only fallback): when no edge self-IPs are configured, exact
 	// (non-wildcard, non-catch-all) vhosts short-circuit to 127.0.0.1:<port>. When self_addrs
 	// ARE configured (production edge), defer to Tier 2 (post-DNS self-IP verification) so
@@ -1856,9 +1871,8 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 				}
 				unsigned init_ev;
 				if (use_edge) {
-					int want_rd = r != 0 || !conn_stream_paused(c, s);
-					init_ev = (want_rd ? HW_EV_READ : 0) | HW_EV_WRITE | HW_EV_EDGE;
-					if (want_rd && cfg->socket_buffer_size == 0) s->poolable = 1;
+					init_ev = HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE;
+					if (cfg->socket_buffer_size == 0) s->poolable = 1;
 				} else {
 					init_ev = r == 0 ? (!conn_stream_paused(c, s) ? HW_EV_READ : 0) : HW_EV_WRITE;
 				}
@@ -2480,11 +2494,11 @@ size_t stream_read_budget(const hw_stream *s) {
 // have run out of pipe slots, not of socket bytes: what is left gets no new edge and sat unread
 // until the remote sent more. One deferred read finds out, without a syscall now; it parks the
 // stream if the pipe is out of slots, and finds the socket empty otherwise.
-static void stream_edge_recheck(hw_stream *s) {
+static void stream_edge_recheck(hw_stream *s, unsigned extra_ev) {
 	hw_conn *c = s->conn;
 	if (s->edge && s->pipe && s->pipe->pending > 0 && s->state == STREAM_OPEN && s->read_armed && !s->parked &&
 	    !c->closing) {
-		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
+		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ | extra_ev);
 	}
 }
 
@@ -2501,10 +2515,13 @@ static int stream_read(hw_stream *s, unsigned events) {
 		int copy = 0; // finish this event on the copying path
 		size_t done = 0;
 		size_t budget = stream_read_budget(s);
+		size_t min_full = conn_frame_payload_max(c);
+		if (min_full > HW_READ_CHUNK) min_full = HW_READ_CHUNK;
 		while (done < budget && s->read_armed && !copy) {
 			size_t asked = stream_credit_cap(s, SIZE_MAX);
+			int had_pipe = s->pipe != NULL;
 			ssize_t n = conn_splice_data(c, s, asked);
-			budget = stream_read_budget(s); // the pipe opened by the first splice sets it
+			if (!had_pipe && s->pipe) budget = stream_read_budget(s); // the pipe opened by the first splice sets it
 			if (n == -3) {
 				// The pipe is full of payloads still owed, so the client is not keeping up. The
 				// bytes stay in the kernel until the queue has written one of them.
@@ -2524,7 +2541,7 @@ static int stream_read(hw_stream *s, unsigned events) {
 				if (errno == EINTR) continue;
 				if (errno == EAGAIN || errno == EWOULDBLOCK) {
 					if (done > 0) { // moved bytes this event: drained, or the next read sees done == 0
-						stream_edge_recheck(s);
+						stream_edge_recheck(s, events & HW_EV_RDHUP);
 						return 0;
 					}
 					if (s->pipe && s->pipe->pending > 0) {
@@ -2560,16 +2577,14 @@ static int stream_read(hw_stream *s, unsigned events) {
 				stream_credit_spent(s);
 				return 1;
 			}
-			size_t min_full = conn_frame_payload_max(c);
-			if (min_full > HW_READ_CHUNK) min_full = HW_READ_CHUNK;
-			if ((size_t)n < min_full && (!s->edge || !(events & HW_EV_RDHUP))) {     // drained
-				if (s->pipe && s->pipe->pending > (size_t)n) stream_edge_recheck(s); // or out of slots
+			if ((size_t)n < min_full && (!s->edge || !(events & HW_EV_RDHUP))) {        // drained
+				if (s->pipe && s->pipe->pending > (size_t)n) stream_edge_recheck(s, 0); // or out of slots
 				return 0;
 			}
 		}
 		if (!copy) {
 			if (s->edge && s->state == STREAM_OPEN && s->read_armed && !s->parked && !c->closing) {
-				hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
+				hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ | (events & HW_EV_RDHUP));
 			}
 			return 0;
 		}
@@ -2621,7 +2636,7 @@ static int stream_read(hw_stream *s, unsigned events) {
 		// A WebTransport session copies into QUIC packets: there is no pipe to relay through.
 		// Engage bulk splice at 48 KiB so 50 KiB wisp-js payloads splice from the very first packet.
 		size_t bulk_on = 48 * 1024;
-		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt && !s->bulk && !s->is_ws_handoff) {
+		if ((size_t)n >= bulk_on && s->type == HW_STREAM_TCP && !c->wt && !c->tls && !s->bulk && !s->is_ws_handoff) {
 			s->bulk = 1;
 			// Lazily enlarge remote TCP socket buffers once a stream proves it is bulk: zero
 			// syscalls and zero kernel memory on short-lived churn streams, while keeping
@@ -2640,7 +2655,7 @@ static int stream_read(hw_stream *s, unsigned events) {
 		if ((size_t)n < asked && (!s->edge || !(events & HW_EV_RDHUP))) return 0; // drained
 	}
 	if (s->edge && s->state == STREAM_OPEN && s->read_armed && !s->parked && !c->closing) {
-		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ);
+		hw_loop_defer_fd(c->w->loop, s->fd, HW_EV_READ | (events & HW_EV_RDHUP));
 	}
 	return 0;
 }
@@ -2722,7 +2737,7 @@ static void stream_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	if (events & HW_EV_WRITE) {
 		if (stream_flush(s) != 0) return;
 	}
-	if (events & (HW_EV_READ | HW_EV_HUP | HW_EV_ERROR)) {
+	if (s->read_armed && (events & (HW_EV_READ | HW_EV_HUP | HW_EV_ERROR))) {
 		if (stream_read(s, events) && (events & HW_EV_ERROR)) {
 			// The read came with the remote's reset, and the credit ran out before the reset did:
 			// macOS's recv hands over what the kernel held before the reset first, so a grant

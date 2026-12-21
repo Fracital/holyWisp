@@ -413,6 +413,12 @@ static void space_discard(hw_quic_conn *q, int spi) {
 	hw_qc_recvbuf_clear(&sp->crypto_rx);
 	hw_qc_ranges_clear(&sp->recv);
 	hw_qc_ranges_clear(&sp->seen);
+	hw_qc_ring_clear(&sp->ring);
+	if (spi == HW_QC_SP_INITIAL && q->token) {
+		free(q->token);
+		q->token = NULL;
+		q->token_len = 0;
+	}
 	sp->ack_new = sp->ack_now = 0;
 	sp->ae_unacked = 0;
 	q->pto_count = 0;
@@ -1179,6 +1185,10 @@ static void stream_deliver(hw_quic_conn *q, hw_qc_stream *s, const uint8_t *dire
 	if (s->fin_delivered) {
 		hw_qc_recvbuf_clear(rb);
 		stream_maybe_free(q, s);
+	} else if (!rb->have.n && rb->cap > 4096) {
+		free(rb->buf);
+		rb->buf = NULL;
+		rb->cap = 0;
 	}
 }
 
@@ -2180,19 +2190,31 @@ static void put_app_ctl(hw_quic_conn *q, pkt_build *b) {
 static void put_datagrams(hw_quic_conn *q, pkt_build *b) {
 	while (q->dq_n && !frames_full(b)) {
 		hw_qc_dgram *d = &q->dq[q->dq_head];
-		size_t n = hw_qc_put_datagram(pkt_cur(b), b->room, d->data, d->len);
-		if (!n) {
+		size_t hlen = 1 + hw_qc_vlen(d->len);
+		size_t need = hlen + d->len;
+		if (need > b->room) {
 			// It may fit an empty packet; one that never can (the path shrank) is dropped.
 			if (b->payload_len > 8) return;
 		} else {
-			pkt_put(b, n, 1);
+			uint8_t *dst = pkt_cur(b);
+			*dst++ = HW_QC_F_DATAGRAM_LEN;
+			(void)hw_qc_vput(dst, d->len);
+			pkt_put(b, hlen, 1);
+			if (d->len) {
+				if (b->npieces < PKT_PIECES_MAX) {
+					b->pieces[b->npieces++] = (hw_aead_piece){.at = b->payload_len, .len = d->len, .src = d->data};
+				} else {
+					memcpy(pkt_cur(b), d->data, d->len);
+				}
+				pkt_put(b, d->len, 1);
+			}
 			q->dgram_frames_sent++;
 		}
-		free(d->data);
-		d->data = NULL;
+		d->len = 0;
 		q->dq_head = (q->dq_head + 1) % q->dq_cap;
 		q->dq_n--;
 	}
+	if (q->dq_n == 0) q->dq_head = 0;
 }
 
 static void put_streams(hw_quic_conn *q, pkt_build *b) {
@@ -2767,8 +2789,6 @@ static hw_quic_conn *conn_new(const hw_quic_config *cfg, const hw_quic_callbacks
 	q->last_sent = q->now;
 	q->pto_anchor = q->now;
 	q->dq_cap = q->cfg.datagram_queue_max;
-	q->dq = calloc(q->dq_cap, sizeof(*q->dq));
-	if (!q->dq) goto fail;
 	if (cid_make(q, &q->ours[0]) < 0) goto fail;
 	q->ours[0].active = 1;
 	q->ours[0].seq = 0;
@@ -2992,16 +3012,32 @@ size_t hw_quic_datagram_max(const hw_quic_conn *q) {
 	return HW_MIN(room, fmax);
 }
 
-int hw_quic_datagram_send(hw_quic_conn *q, const uint8_t *data, size_t len) {
-	if (q->state >= HW_QC_ST_CLOSING || len > hw_quic_datagram_max(q) || q->dq_n >= q->dq_cap) return -1;
-	uint8_t *copy = malloc(len ? len : 1);
-	if (!copy) return -1;
-	if (len) memcpy(copy, data, len);
+int hw_quic_datagram_send_parts(hw_quic_conn *q, const uint8_t *prefix, size_t prefix_len, const uint8_t *data,
+                                size_t len) {
+	if (prefix_len > HW_QUIC_MAX_DGRAM || len > HW_QUIC_MAX_DGRAM - prefix_len) return -1;
+	size_t total = prefix_len + len;
+	if (q->state >= HW_QC_ST_CLOSING || total > hw_quic_datagram_max(q) || q->dq_n >= q->dq_cap) {
+		return -1;
+	}
+	if (!q->dq) {
+		q->dq = calloc(q->dq_cap, sizeof(*q->dq));
+		if (!q->dq) return -1;
+	}
+	if (q->dq_n == 0) q->dq_head = 0;
 	hw_qc_dgram *d = &q->dq[(q->dq_head + q->dq_n) % q->dq_cap];
-	d->data = copy;
-	d->len = len;
+	if (!d->data) {
+		d->data = malloc(HW_QUIC_MAX_DGRAM);
+		if (!d->data) return -1;
+	}
+	if (prefix_len) memcpy(d->data, prefix, prefix_len);
+	if (len) memcpy(d->data + prefix_len, data, len);
+	d->len = total;
 	q->dq_n++;
 	return 0;
+}
+
+int hw_quic_datagram_send(hw_quic_conn *q, const uint8_t *data, size_t len) {
+	return hw_quic_datagram_send_parts(q, NULL, 0, data, len);
 }
 
 void hw_quic_close(hw_quic_conn *q, uint64_t app_error, const char *reason) {

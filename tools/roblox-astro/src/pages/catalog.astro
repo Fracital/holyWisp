@@ -1,0 +1,1705 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Modal from '../components/Modal.astro';
+import OfficialIcon from '../components/OfficialIcon.astro';
+---
+<Shell title="Marketplace" activePath="/catalog">
+  <div class="rbx-mp">
+    <div class="rbx-mp-header">
+      <div class="rbx-mp-title-row">
+        <button
+          type="button"
+          id="mp-mobile-filter-btn"
+          class="rbx-mp-mobile-filter-btn"
+          aria-expanded="false"
+          aria-controls="mp-sidebar"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2 4h12M4 8h8M6 12h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <span>Filters</span>
+        </button>
+        <h1 class="rbx-mp-title">Marketplace</h1>
+      </div>
+
+      <div class="rbx-mp-header-actions">
+        <div class="rbx-mp-search-wrap">
+          <svg class="rbx-mp-search-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.6" />
+            <path d="M11 11L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <input
+            id="cat-search"
+            type="search"
+            class="rbx-mp-search"
+            placeholder="Search Marketplace"
+            aria-label="Search marketplace"
+          />
+        </div>
+
+        <a href="/robux" class="rbx-mp-buy-robux">Buy Robux</a>
+      </div>
+    </div>
+
+    <div class="rbx-mp-layout">
+      <aside id="mp-sidebar" class="rbx-mp-sidebar" aria-label="Marketplace filters">
+        <div class="rbx-mp-rail-head">
+          <span class="rbx-mp-rail-title">Filters</span>
+          <button type="button" id="mp-reset-all" class="rbx-mp-rail-reset">Reset</button>
+        </div>
+
+        <div class="rbx-mp-section">
+          <button type="button" class="rbx-mp-acc-head" data-acc-toggle="cat-list" aria-expanded="true">
+            <span>Category</span>
+            <svg class="rbx-mp-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="cat-list" class="rbx-mp-acc-body">
+            <button type="button" class="rbx-mp-tree-btn" data-cat="featured" data-sub="" aria-pressed="true">Featured</button>
+            <button type="button" class="rbx-mp-tree-btn" data-cat="characters" data-sub="" aria-pressed="false">Characters</button>
+
+            <div class="rbx-mp-tree-group">
+              <button type="button" class="rbx-mp-tree-btn rbx-mp-tree-parent" data-cat="clothing" data-sub="" data-expand="sub-clothing" aria-pressed="false" aria-expanded="false">
+                <span>Clothing</span>
+                <svg class="rbx-mp-chev-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div id="sub-clothing" class="rbx-mp-sublist" hidden>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="" aria-pressed="false">All Clothing</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Tops" aria-pressed="false">Tops</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Outerwear" aria-pressed="false">Outerwear</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Bottoms" aria-pressed="false">Bottoms</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Classic Shirts" aria-pressed="false">Classic Shirts</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Classic T-Shirts" aria-pressed="false">Classic T-Shirts</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Classic Pants" aria-pressed="false">Classic Pants</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="clothing" data-sub="Shoes" aria-pressed="false">Shoes</button>
+              </div>
+            </div>
+
+            <div class="rbx-mp-tree-group">
+              <button type="button" class="rbx-mp-tree-btn rbx-mp-tree-parent" data-cat="accessories" data-sub="" data-expand="sub-accessories" aria-pressed="false" aria-expanded="false">
+                <span>Accessories</span>
+                <svg class="rbx-mp-chev-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div id="sub-accessories" class="rbx-mp-sublist" hidden>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="" aria-pressed="false">All Accessories</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Head" aria-pressed="false">Head</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Face" aria-pressed="false">Face</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Neck" aria-pressed="false">Neck</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Shoulder" aria-pressed="false">Shoulder</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Front" aria-pressed="false">Front</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Back" aria-pressed="false">Back</button>
+                <button type="button" class="rbx-mp-sub-btn" data-cat="accessories" data-sub="Waist" aria-pressed="false">Waist</button>
+              </div>
+            </div>
+
+            <button type="button" class="rbx-mp-tree-btn" data-cat="heads" data-sub="" aria-pressed="false">Heads</button>
+            <button type="button" class="rbx-mp-tree-btn" data-cat="animations" data-sub="" aria-pressed="false">Animations</button>
+            <button type="button" class="rbx-mp-tree-btn" data-cat="assets" data-sub="" aria-pressed="false">Archive Assets</button>
+          </div>
+        </div>
+
+        <div class="rbx-mp-section">
+          <button type="button" class="rbx-mp-acc-head" data-acc-toggle="creator-panel" aria-expanded="true">
+            <span>Creator</span>
+            <svg class="rbx-mp-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="creator-panel" class="rbx-mp-acc-body">
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-creator" value="all" checked />
+              <span>All Creators</span>
+            </label>
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-creator" value="roblox" />
+              <span>Roblox</span>
+            </label>
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-creator" value="custom" />
+              <span>Creator Name</span>
+            </label>
+            <input
+              id="cat-creator-custom"
+              type="text"
+              class="rbx-input rbx-mp-rail-input"
+              placeholder="Enter creator name"
+              aria-label="Filter by creator name"
+              hidden
+            />
+          </div>
+        </div>
+
+        <div class="rbx-mp-section">
+          <button type="button" class="rbx-mp-acc-head" data-acc-toggle="price-panel" aria-expanded="true">
+            <span>Price</span>
+            <svg class="rbx-mp-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="price-panel" class="rbx-mp-acc-body">
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-price-mode" value="any" checked />
+              <span>Any Price</span>
+            </label>
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-price-mode" value="free" />
+              <span>Free</span>
+            </label>
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-price-mode" value="range" />
+              <span>Price Range</span>
+            </label>
+            <div id="mp-price-range-wrap" class="rbx-mp-price-range" hidden>
+              <div class="rbx-mp-price-row">
+                <input id="cat-min-price" type="number" min="0" class="rbx-input" placeholder="Min" aria-label="Minimum price" />
+                <input id="cat-max-price" type="number" min="0" class="rbx-input" placeholder="Max" aria-label="Maximum price" />
+              </div>
+              <div class="rbx-mp-price-actions">
+                <button id="cat-clear-price-btn" type="button" class="rbx-btn rbx-btn-sm">Reset</button>
+                <button id="cat-apply-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Apply</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rbx-mp-section">
+          <button type="button" class="rbx-mp-acc-head" data-acc-toggle="sales-panel" aria-expanded="true">
+            <span>Sales Type</span>
+            <svg class="rbx-mp-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="sales-panel" class="rbx-mp-acc-body">
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-sales" value="all" checked />
+              <span>All</span>
+            </label>
+            <label class="rbx-mp-radio">
+              <input type="radio" name="mp-sales" value="limited" />
+              <span>Limiteds</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="rbx-mp-section rbx-mp-section--last">
+          <label class="rbx-mp-toggle-row">
+            <span>Unavailable Items</span>
+            <input id="cat-show-unavailable" type="checkbox" class="rbx-mp-toggle" />
+          </label>
+        </div>
+      </aside>
+
+      <div class="rbx-mp-main">
+        <div class="rbx-mp-topbar">
+          <div class="rbx-mp-pills" role="group" aria-label="Categories">
+            <button type="button" class="rbx-mp-pill" data-cat="featured" data-sub="" aria-pressed="true">Featured</button>
+            <button type="button" class="rbx-mp-pill" data-cat="clothing" data-sub="" aria-pressed="false">Clothing</button>
+            <button type="button" class="rbx-mp-pill" data-cat="accessories" data-sub="" aria-pressed="false">Accessories</button>
+            <button type="button" class="rbx-mp-pill" data-cat="heads" data-sub="" aria-pressed="false">Heads</button>
+            <button type="button" class="rbx-mp-pill" data-cat="characters" data-sub="" aria-pressed="false">Characters</button>
+            <button type="button" class="rbx-mp-pill" data-cat="animations" data-sub="" aria-pressed="false">Animations</button>
+            <button type="button" class="rbx-mp-pill" data-cat="assets" data-sub="" aria-pressed="false">Assets</button>
+          </div>
+
+          <div class="rbx-mp-topbar-right">
+            <span id="cat-result-count" class="rbx-mp-count"></span>
+            <div class="rbx-mp-dd" data-dd="sort">
+              <button type="button" class="rbx-mp-filter-btn" data-dd-trigger aria-expanded="false" aria-haspopup="listbox">
+                <span id="cat-sort-label">Relevance</span>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div class="rbx-mp-menu" data-dd-menu role="listbox" hidden>
+                <button type="button" class="rbx-mp-menu-item" data-sort-pick="relevance" data-sort-text="Relevance" aria-selected="true">Relevance</button>
+                <button type="button" class="rbx-mp-menu-item" data-sort-pick="favorites" data-sort-text="Most Favorited" aria-selected="false">Most Favorited</button>
+                <button type="button" class="rbx-mp-menu-item" data-sort-pick="price_asc" data-sort-text="Price (Low to High)" aria-selected="false">Price (Low to High)</button>
+                <button type="button" class="rbx-mp-menu-item" data-sort-pick="price_desc" data-sort-text="Price (High to Low)" aria-selected="false">Price (High to Low)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="cat-asset-types-row" class="rbx-mp-pills rbx-mp-asset-types" role="group" aria-label="Archive asset types" hidden></div>
+
+        <section aria-label="Marketplace items">
+          <div id="cat-grid" class="rbx-mp-grid"></div>
+          <div class="rbx-mp-pagination">
+            <button id="cat-prev-page" type="button" class="rbx-btn rbx-btn-sm" hidden>Previous</button>
+            <span id="cat-page-info" class="rbx-mp-page-info" hidden></span>
+            <button id="cat-next-page" type="button" class="rbx-btn rbx-btn-sm" hidden>Next</button>
+            <button id="cat-load-more" type="button" class="rbx-btn" hidden>Load More</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <Modal id="rbx-item-modal" title="Item Details">
+    <div id="rbx-item-modal-body">Loading...</div>
+  </Modal>
+
+  <style is:global>
+    .rbx-mp {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rbx-mp-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-mp-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .rbx-mp-title {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.2;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-mobile-filter-btn {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 12px;
+      border: 1px solid var(--rbx-border-strong);
+      border-radius: 8px;
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .rbx-mp-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-mp-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .rbx-mp-search-icon {
+      position: absolute;
+      left: 12px;
+      color: var(--rbx-text-muted);
+      pointer-events: none;
+    }
+
+    .rbx-mp-search {
+      width: 260px;
+      height: 36px;
+      padding: 0 12px 0 34px;
+      border: 1px solid var(--rbx-border);
+      border-radius: 8px;
+      background: var(--rbx-surface);
+      color: var(--rbx-text-primary);
+      font-size: 14px;
+    }
+
+    .rbx-mp-search:focus {
+      outline: 2px solid var(--rbx-accent);
+      outline-offset: -1px;
+      background: var(--rbx-surface-raised);
+    }
+
+    .rbx-mp-buy-robux {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      background: var(--rbx-accent);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+
+    .rbx-mp-buy-robux:hover {
+      background: var(--rbx-accent-hover);
+    }
+
+    .rbx-mp-layout {
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    .rbx-mp-sidebar {
+      position: sticky;
+      top: 56px;
+      border: 1px solid var(--rbx-border);
+      border-radius: 10px;
+      background: var(--rbx-surface-raised);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .rbx-mp-rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px 10px;
+      border-bottom: 1px solid var(--rbx-border);
+    }
+
+    .rbx-mp-rail-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-rail-reset {
+      border: 0;
+      background: transparent;
+      color: var(--rbx-accent);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+
+    .rbx-mp-rail-reset:hover {
+      text-decoration: underline;
+    }
+
+    .rbx-mp-section {
+      border-bottom: 1px solid var(--rbx-border);
+      padding: 8px 0;
+    }
+
+    .rbx-mp-section--last {
+      border-bottom: 0;
+      padding-bottom: 2px;
+    }
+
+    .rbx-mp-acc-head {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border: 0;
+      background: transparent;
+      color: var(--rbx-text-primary);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 4px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .rbx-mp-acc-head[aria-expanded='false'] .rbx-mp-chev {
+      transform: rotate(-90deg);
+    }
+
+    .rbx-mp-chev {
+      transition: transform 0.15s ease;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-mp-acc-body {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-top: 4px;
+    }
+
+    .rbx-mp-acc-body[hidden] {
+      display: none;
+    }
+
+    .rbx-mp-tree-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rbx-mp-tree-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--rbx-text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .rbx-mp-tree-btn:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-tree-btn[aria-pressed='true'] {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+      font-weight: 700;
+    }
+
+    .rbx-mp-tree-parent[aria-expanded='true'] .rbx-mp-chev-sm {
+      transform: rotate(90deg);
+    }
+
+    .rbx-mp-chev-sm {
+      transition: transform 0.15s ease;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-mp-sublist {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      padding-left: 12px;
+      margin: 2px 0 4px;
+      border-left: 1px solid var(--rbx-border);
+      margin-left: 10px;
+    }
+
+    .rbx-mp-sublist[hidden] {
+      display: none;
+    }
+
+    .rbx-mp-sub-btn {
+      width: 100%;
+      padding: 5px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--rbx-text-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .rbx-mp-sub-btn:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-sub-btn[aria-pressed='true'] {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+      font-weight: 700;
+    }
+
+    .rbx-mp-radio {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--rbx-text-secondary);
+      cursor: pointer;
+    }
+
+    .rbx-mp-radio:hover {
+      background: var(--rbx-pill-hover);
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-radio input {
+      accent-color: var(--rbx-accent);
+      margin: 0;
+    }
+
+    .rbx-mp-rail-input {
+      margin: 4px 6px 2px;
+      height: 30px;
+      font-size: 12.5px;
+      width: calc(100% - 12px);
+    }
+
+    .rbx-mp-price-range {
+      padding: 4px 6px 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rbx-mp-price-range[hidden] {
+      display: none;
+    }
+
+    .rbx-mp-price-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .rbx-mp-price-row .rbx-input {
+      height: 30px;
+      font-size: 12.5px;
+      min-width: 0;
+      padding: 0 8px;
+    }
+
+    .rbx-mp-price-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .rbx-mp-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--rbx-text-primary);
+      cursor: pointer;
+    }
+
+    .rbx-mp-toggle {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--rbx-accent);
+      cursor: pointer;
+    }
+
+    .rbx-mp-main {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .rbx-mp-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-mp-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .rbx-mp-count {
+      font-size: 12.5px;
+      color: var(--rbx-text-muted);
+      white-space: nowrap;
+    }
+
+    .rbx-mp-dd {
+      position: relative;
+      display: inline-flex;
+    }
+
+    .rbx-mp-filter-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border: 1px solid var(--rbx-border-strong);
+      border-radius: 8px;
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .rbx-mp-filter-btn:hover,
+    .rbx-mp-filter-btn[aria-expanded='true'] {
+      background: var(--rbx-pill-hover);
+    }
+
+    .rbx-mp-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      z-index: var(--rbx-z-dropdown);
+      min-width: 185px;
+      padding: 6px;
+      border: 1px solid var(--rbx-border);
+      border-radius: 8px;
+      background: var(--rbx-surface-raised);
+      box-shadow: var(--rbx-shadow-md);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .rbx-mp-menu[hidden] {
+      display: none;
+    }
+
+    .rbx-mp-menu-item {
+      display: block;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--rbx-text-primary);
+      font-size: 13.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .rbx-mp-menu-item:hover {
+      background: var(--rbx-pill-hover);
+    }
+
+    .rbx-mp-menu-item[aria-selected='true'] {
+      background: var(--rbx-pill-hover);
+      font-weight: 700;
+    }
+
+    .rbx-mp-pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+      min-width: 0;
+    }
+
+    .rbx-mp-pills::-webkit-scrollbar {
+      display: none;
+    }
+
+    .rbx-mp-pill {
+      flex: 0 0 auto;
+      height: 32px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 20px;
+      background: rgba(0, 0, 0, 0.08);
+      color: var(--rbx-text-secondary);
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    :root[data-theme='dark'] .rbx-mp-pill {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .rbx-mp-pill:hover {
+      background: rgba(0, 0, 0, 0.14);
+      color: var(--rbx-text-primary);
+    }
+
+    :root[data-theme='dark'] .rbx-mp-pill:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .rbx-mp-pill[aria-pressed='true'] {
+      background: var(--rbx-text-primary);
+      color: var(--rbx-text-inverse);
+    }
+
+    .rbx-mp-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+      gap: 20px 14px;
+      margin-top: 2px;
+    }
+
+    .rbx-mp-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      text-align: left;
+      color: inherit;
+      cursor: pointer;
+      min-width: 0;
+    }
+
+    .rbx-mp-thumb-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--rbx-surface);
+      border: 1px solid var(--rbx-border);
+      display: grid;
+      place-items: center;
+      margin-bottom: 4px;
+    }
+
+    .rbx-mp-thumb {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      transition: transform 0.15s ease;
+    }
+
+    .rbx-mp-card:hover .rbx-mp-thumb {
+      transform: scale(1.04);
+    }
+
+    .rbx-mp-badge-limited {
+      position: absolute;
+      bottom: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(25, 27, 29, 0.85);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+
+    .rbx-mp-thumb-placeholder {
+      width: 100%;
+      height: 100%;
+      background: var(--rbx-surface);
+    }
+
+    .rbx-mp-asset-types {
+      margin-top: -2px;
+    }
+
+    .rbx-mp-asset-card {
+      cursor: default;
+    }
+
+    .rbx-mp-asset-meta {
+      font-size: 12px;
+      line-height: 1.3;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-mp-download-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 4px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--rbx-border-strong);
+      background: var(--rbx-surface-raised);
+      color: var(--rbx-text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      width: fit-content;
+    }
+
+    .rbx-mp-download-link:hover {
+      background: var(--rbx-pill-hover);
+    }
+
+    .rbx-mp-name {
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--rbx-text-primary);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+
+    .rbx-mp-creator-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .rbx-mp-creator {
+      font-size: 12px;
+      line-height: 1.3;
+      color: var(--rbx-text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rbx-mp-verified {
+      flex: 0 0 13px;
+      width: 13px;
+      height: 13px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
+    .rbx-mp-price {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--rbx-text-primary);
+      margin-top: 1px;
+    }
+
+    .rbx-mp-price--free {
+      color: #02b757;
+      font-weight: 700;
+    }
+
+    .rbx-mp-price--offsale {
+      color: var(--rbx-text-muted);
+      font-weight: 500;
+      font-size: 13px;
+    }
+
+    :root[data-theme='dark'] .rbx-mp-price-icon img {
+      filter: invert(1);
+    }
+
+    .rbx-mp-pagination {
+      margin-top: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-mp-page-info {
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+      font-weight: 500;
+    }
+
+    @media (max-width: 900px) {
+      .rbx-mp-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .rbx-mp-mobile-filter-btn {
+        display: inline-flex;
+      }
+
+      .rbx-mp-sidebar {
+        display: none;
+        position: static;
+      }
+
+      .rbx-mp-sidebar.is-open {
+        display: flex;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .rbx-mp-search {
+        width: 100%;
+      }
+
+      .rbx-mp-search-wrap {
+        flex: 1 1 180px;
+      }
+
+      .rbx-mp-grid {
+        grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+      }
+    }
+  </style>
+
+  <script>
+    import { escapeHtml, formatCompact } from '../lib/api';
+    import { mountItemPreview3D } from '../lib/preview_3d';
+    import type { ItemPreview3DHandle } from '../lib/preview_3d';
+    import { isSafeSameOriginImg, renderEmptyState } from '../lib/render';
+    import { renderOfficialSpriteImg, renderOfficialEmptyState } from '../components/officialAssets';
+
+    const ROBUX_ICON_HTML = renderOfficialSpriteImg('robux-dark', 14, { className: 'rbx-mp-price-icon' });
+
+    // Small 13px Roblox verified creator checkmark icon
+    const VERIFIED_BADGE_HTML = `<svg class="rbx-mp-verified" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-label="Verified creator" role="img"><path d="M8 1l1.9 1.6 2.5-.3.8 2.4 2.1 1.4-.9 2.3.9 2.3-2.1 1.4-.8 2.4-2.5-.3L8 15l-1.9-1.6-2.5.3-.8-2.4-2.1-1.4.9-2.3-.9-2.3 2.1-1.4.8-2.4 2.5.3L8 1z" fill="#0066FF"/><path d="M5.4 8.2l1.7 1.7 3.5-3.6" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+    const PAGE_SIZE = 24;
+
+    interface FeaturedItem {
+      id: number;
+      itemType: string;
+      name: string;
+      creatorName: string;
+      creatorHasVerifiedBadge: boolean;
+      price: number | null;
+      lowestPrice: number | null;
+      category: string;
+      subcategory: string;
+      categories: string[];
+      assetType: string;
+      assetTypeId: number | null;
+      description: string;
+      favoriteCount: number;
+      isLimited: boolean;
+      isOffSale: boolean;
+      itemRestrictions: string[];
+      thumbUrl: string;
+    }
+
+    interface CatalogAssetEntry {
+      assetId: number;
+      name: string;
+      creator: string;
+      assetType: string;
+      category: string;
+      priceUnits: number;
+      downloadUrl: string;
+      thumbnailUrl: string;
+      archivedSource: string;
+      fileSize: number;
+      year: string;
+      itemKey: string;
+    }
+
+    interface CatalogAssetsResponse {
+      entries: CatalogAssetEntry[];
+      hasMore?: boolean;
+      nextCursor: string | null;
+    }
+
+    interface CatalogAssetTypeCount {
+      assetType: string;
+      count: number;
+    }
+
+    let allFeaturedItems: FeaturedItem[] = [];
+    let featuredLoaded = false;
+    let selectedCategory = 'featured';
+    let selectedSubcategory = '';
+    let selectedAssetType = '';
+    let selectedSort = 'relevance';
+    let creatorMode: 'all' | 'roblox' | 'custom' = 'all';
+    let creatorCustom = '';
+    let priceMode: 'any' | 'free' | 'range' = 'any';
+    let minPrice: number | null = null;
+    let maxPrice: number | null = null;
+    let limitedOnly = false;
+    let showUnavailable = false;
+    let currentPage = 1;
+    let nextAssetCursor: string | null = null;
+    let activePreview3D: ItemPreview3DHandle | null = null;
+    let cachedAssetTypes: CatalogAssetTypeCount[] = [];
+    const featuredMap = new Map<string, FeaturedItem>();
+
+    const initialQ = new URLSearchParams(window.location.search).get('q') || '';
+    const searchEl = document.getElementById('cat-search') as HTMLInputElement | null;
+    const minEl = document.getElementById('cat-min-price') as HTMLInputElement | null;
+    const maxEl = document.getElementById('cat-max-price') as HTMLInputElement | null;
+    const creatorCustomEl = document.getElementById('cat-creator-custom') as HTMLInputElement | null;
+    const priceRangeWrap = document.getElementById('mp-price-range-wrap');
+    const unavailToggle = document.getElementById('cat-show-unavailable') as HTMLInputElement | null;
+    const grid = document.getElementById('cat-grid');
+    const resultCountEl = document.getElementById('cat-result-count');
+    const prevPageBtn = document.getElementById('cat-prev-page') as HTMLButtonElement | null;
+    const nextPageBtn = document.getElementById('cat-next-page') as HTMLButtonElement | null;
+    const pageInfoEl = document.getElementById('cat-page-info');
+    const loadMoreBtn = document.getElementById('cat-load-more') as HTMLButtonElement | null;
+    const assetTypesRow = document.getElementById('cat-asset-types-row');
+    const sortLabel = document.getElementById('cat-sort-label');
+    const itemModal = document.getElementById('rbx-item-modal');
+    const itemModalBody = document.getElementById('rbx-item-modal-body');
+    const sidebarEl = document.getElementById('mp-sidebar');
+    const mobileFilterBtn = document.getElementById('mp-mobile-filter-btn');
+
+    if (searchEl && initialQ) searchEl.value = initialQ;
+
+    function isAssetMode(): boolean {
+      return selectedCategory === 'assets' || selectedAssetType !== '';
+    }
+
+    function effectivePrice(item: FeaturedItem): number | null {
+      if (typeof item.lowestPrice === 'number' && Number.isFinite(item.lowestPrice)) return item.lowestPrice;
+      if (typeof item.price === 'number' && Number.isFinite(item.price)) return item.price;
+      return null;
+    }
+
+    function formatFileSize(bytes: number): string {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function isSafeDownloadUrl(url: string): boolean {
+      if (!url) return false;
+      return url.startsWith('https://') || url.startsWith('http://') || url.startsWith('/');
+    }
+
+    function isSafeAssetThumbUrl(url: string): boolean {
+      if (!url) return false;
+      return isSafeSameOriginImg(url) || url.startsWith('https://');
+    }
+
+    function formatPriceHtml(item: FeaturedItem): string {
+      const p = effectivePrice(item);
+      if (item.isOffSale || p === null) {
+        return `<span class="rbx-mp-price rbx-mp-price--offsale">Off Sale</span>`;
+      }
+      if (p === 0) {
+        return `<span class="rbx-mp-price rbx-mp-price--free">Free</span>`;
+      }
+      return `<span class="rbx-mp-price">${ROBUX_ICON_HTML}<span>${escapeHtml(p.toLocaleString('en-US'))}</span></span>`;
+    }
+
+    function renderAssetTypePills(): void {
+      if (!assetTypesRow) return;
+      if (!cachedAssetTypes.length) {
+        assetTypesRow.hidden = true;
+        assetTypesRow.innerHTML = '';
+        return;
+      }
+      assetTypesRow.hidden = false;
+      const totalCount = cachedAssetTypes.reduce((sum, t) => sum + t.count, 0);
+      const allBtn = `<button type="button" class="rbx-mp-pill" data-asset-type="" aria-pressed="${selectedAssetType === '' && selectedCategory === 'assets' ? 'true' : 'false'}">All Assets (${escapeHtml(String(totalCount))})</button>`;
+      const typeBtns = cachedAssetTypes
+        .map((t) => {
+          const label = t.assetType.charAt(0).toUpperCase() + t.assetType.slice(1);
+          const pressed = selectedAssetType === t.assetType ? 'true' : 'false';
+          return `<button type="button" class="rbx-mp-pill" data-asset-type="${escapeHtml(t.assetType)}" aria-pressed="${pressed}">${escapeHtml(label)} (${escapeHtml(String(t.count))})</button>`;
+        })
+        .join('');
+      assetTypesRow.innerHTML = allBtn + typeBtns;
+    }
+
+    async function loadAssetTypes(): Promise<void> {
+      try {
+        const res = await fetch('/roblox/catalog/asset-types', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { types?: CatalogAssetTypeCount[] };
+        if (Array.isArray(data.types)) {
+          cachedAssetTypes = data.types.filter(
+            (t) => typeof t.assetType === 'string' && t.assetType.length > 0 && Number(t.count) > 0,
+          );
+          renderAssetTypePills();
+        }
+      } catch {
+        // Ignore if asset-types endpoint is unavailable.
+      }
+    }
+
+    async function ensureFeaturedLoaded(): Promise<void> {
+      if (featuredLoaded) return;
+      const res = await fetch('/data/marketplace-featured.json', {
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as FeaturedItem[];
+      allFeaturedItems = Array.isArray(data)
+        ? data.filter((it) => it && it.assetTypeId !== 19 && it.assetType !== 'Gear')
+        : [];
+      featuredLoaded = true;
+    }
+
+    function syncCategoryUI(): void {
+      document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {
+        const bCat = btn.dataset.cat || '';
+        const bSub = btn.dataset.sub || '';
+        const isPill = btn.classList.contains('rbx-mp-pill');
+        if (isPill) {
+          btn.setAttribute('aria-pressed', bCat === selectedCategory ? 'true' : 'false');
+        } else if (btn.classList.contains('rbx-mp-sub-btn')) {
+          btn.setAttribute('aria-pressed', bCat === selectedCategory && bSub === selectedSubcategory ? 'true' : 'false');
+        } else {
+          btn.setAttribute('aria-pressed', bCat === selectedCategory && selectedSubcategory === '' ? 'true' : 'false');
+        }
+      });
+    }
+
+    function closeAllMenus(): void {
+      document.querySelectorAll<HTMLElement>('.rbx-mp-dd').forEach((dd) => {
+        const trigger = dd.querySelector<HTMLButtonElement>('[data-dd-trigger]');
+        const menu = dd.querySelector<HTMLElement>('[data-dd-menu]');
+        if (trigger) trigger.setAttribute('aria-expanded', 'false');
+        if (menu) menu.hidden = true;
+      });
+    }
+
+    function closeItemModal(): void {
+      if (activePreview3D) {
+        activePreview3D.dispose();
+        activePreview3D = null;
+      }
+      if (itemModal) itemModal.hidden = true;
+    }
+
+    document.getElementById('rbx-item-modal-close')?.addEventListener('click', closeItemModal);
+    itemModal?.addEventListener('click', (e) => {
+      if (e.target === itemModal) closeItemModal();
+    });
+
+    function openFeaturedModal(item: FeaturedItem): void {
+      if (!itemModal || !itemModalBody) return;
+      if (activePreview3D) {
+        activePreview3D.dispose();
+        activePreview3D = null;
+      }
+      itemModal.hidden = false;
+      const thumbSrc = isSafeSameOriginImg(item.thumbUrl) ? item.thumbUrl : '';
+      const thumbHtml = thumbSrc
+        ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.name)}" width="140" height="140" style="width:140px;height:140px;object-fit:contain;border-radius:8px;background:var(--rbx-surface);border:1px solid var(--rbx-border);flex:0 0 140px" />`
+        : '';
+      const verifiedHtml = item.creatorHasVerifiedBadge ? ` ${VERIFIED_BADGE_HTML}` : '';
+      const robloxUrl =
+        item.itemType === 'Bundle'
+          ? `https://www.roblox.com/bundles/${encodeURIComponent(String(item.id))}`
+          : `https://www.roblox.com/catalog/${encodeURIComponent(String(item.id))}`;
+      const desc = item.description ? item.description : 'Featured item from the Roblox Marketplace.';
+      const typeLabel = [item.itemType, item.assetType].filter(Boolean).join(' / ');
+
+      itemModalBody.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div style="display:flex;gap:14px;align-items:flex-start">
+            ${thumbHtml}
+            <div style="min-width:0;flex:1">
+              <div style="font-size:16px;font-weight:700;line-height:1.3">${escapeHtml(item.name)}</div>
+              ${item.isLimited ? '<span class="rbx-pill rbx-pill-limited" style="margin-top:4px;display:inline-block">LIMITED</span>' : ''}
+              <div style="display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--rbx-text-muted);margin-top:4px">
+                <span>By ${escapeHtml(item.creatorName || 'Roblox')}</span>${verifiedHtml}
+              </div>
+              <div style="margin-top:8px">${formatPriceHtml(item)}</div>
+              <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:6px">
+                ${escapeHtml(typeLabel)}${item.favoriteCount > 0 ? ` &bull; ${escapeHtml(formatCompact(item.favoriteCount))} Favorites` : ''}
+              </div>
+            </div>
+          </div>
+          <div style="font-size:13px;line-height:1.45;color:var(--rbx-text-secondary);white-space:pre-line;max-height:140px;overflow-y:auto">
+            ${escapeHtml(desc)}
+          </div>
+          <div id="modal-tryon-wrap" hidden>
+            <div id="modal-tryon-stage" style="width:100%;height:260px;border-radius:8px;overflow:hidden;border:1px solid var(--rbx-border);background:var(--rbx-surface)"></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button type="button" id="modal-tryon-btn" class="rbx-btn" style="flex:1">Try On</button>
+            <a href="${escapeHtml(robloxUrl)}" target="_blank" rel="noopener noreferrer" class="rbx-btn rbx-btn-primary" style="flex:1;text-align:center;text-decoration:none">View on Roblox</a>
+          </div>
+        </div>`;
+
+      let tryingOn = false;
+      const tryOnBtn = document.getElementById('modal-tryon-btn');
+      tryOnBtn?.addEventListener('click', () => {
+        const wrap = document.getElementById('modal-tryon-wrap');
+        const stage = document.getElementById('modal-tryon-stage');
+        tryingOn = !tryingOn;
+        if (tryOnBtn) tryOnBtn.textContent = tryingOn ? 'Take Off' : 'Try On';
+        if (!wrap || !stage) return;
+        if (!tryingOn) {
+          wrap.hidden = true;
+          stage.innerHTML = '';
+          return;
+        }
+        wrap.hidden = false;
+        const avatarBase =
+          (window as unknown as { __RBX_SESSION__?: { thumbnail?: string } | null }).__RBX_SESSION__?.thumbnail ||
+          '/thumbs/avatar-default.png';
+        stage.innerHTML = `
+          <div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:16px;padding:12px;background:var(--rbx-surface)">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+              <img src="${escapeHtml(avatarBase)}" alt="Your avatar" width="128" height="128" style="width:128px;height:128px;border-radius:12px;object-fit:cover;background:#e5e7eb" />
+              <span style="font-size:12px;color:var(--rbx-text-muted)">Your Avatar</span>
+            </div>
+            <span style="font-size:20px;font-weight:700;color:var(--rbx-text-muted)" aria-hidden="true">+</span>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+              <img src="${escapeHtml(thumbSrc || avatarBase)}" alt="${escapeHtml(item.name)}" width="128" height="128" style="width:128px;height:128px;border-radius:12px;object-fit:contain;background:#fff;border:1px solid var(--rbx-border)" />
+              <span style="font-size:12px;color:var(--rbx-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name)}</span>
+            </div>
+            <a href="/my/avatar" class="rbx-btn rbx-btn-sm" style="position:absolute;right:10px;bottom:10px;text-decoration:none">Open Avatar Editor</a>
+          </div>`;
+      });
+    }
+
+    function getFilteredFeatured(): FeaturedItem[] {
+      const q = (searchEl?.value || '').trim().toLowerCase();
+      const custom = creatorCustom.trim().toLowerCase();
+
+      const filtered = allFeaturedItems.filter((item) => {
+        // Category filter
+        if (selectedCategory && selectedCategory !== 'featured') {
+          const inCat = item.category === selectedCategory || item.categories.includes(selectedCategory);
+          if (!inCat) return false;
+        }
+        // Subcategory filter
+        if (selectedSubcategory && item.subcategory !== selectedSubcategory) {
+          return false;
+        }
+        // Unavailable filter
+        const p = effectivePrice(item);
+        if (!showUnavailable && (item.isOffSale || p === null)) {
+          return false;
+        }
+        // Sales type filter
+        if (limitedOnly && !item.isLimited) {
+          return false;
+        }
+        // Creator filter
+        const cname = (item.creatorName || '').toLowerCase();
+        if (creatorMode === 'roblox' && cname !== 'roblox') return false;
+        if (creatorMode === 'custom' && custom && !cname.includes(custom)) return false;
+        // Price filter
+        if (priceMode === 'free' && p !== 0) return false;
+        if (priceMode === 'range') {
+          if (minPrice !== null && (p === null || p < minPrice)) return false;
+          if (maxPrice !== null && (p === null || p > maxPrice)) return false;
+        }
+        // Search query
+        if (q) {
+          const hay = `${item.name} ${item.creatorName} ${item.assetType} ${item.subcategory} ${item.description}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (selectedSort === 'favorites') {
+        filtered.sort((a, b) => (b.favoriteCount || 0) - (a.favoriteCount || 0));
+      } else if (selectedSort === 'price_asc') {
+        filtered.sort((a, b) => (effectivePrice(a) ?? Number.MAX_SAFE_INTEGER) - (effectivePrice(b) ?? Number.MAX_SAFE_INTEGER));
+      } else if (selectedSort === 'price_desc') {
+        filtered.sort((a, b) => (effectivePrice(b) ?? -1) - (effectivePrice(a) ?? -1));
+      }
+
+      return filtered;
+    }
+
+    function setPaginationHidden(hideAll: boolean): void {
+      if (hideAll) {
+        if (prevPageBtn) prevPageBtn.hidden = true;
+        if (nextPageBtn) nextPageBtn.hidden = true;
+        if (pageInfoEl) pageInfoEl.hidden = true;
+        if (loadMoreBtn) loadMoreBtn.hidden = true;
+      }
+    }
+
+    async function loadFeaturedCatalog(): Promise<void> {
+      if (!grid) return;
+      if (!featuredLoaded) {
+        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading Marketplace items...</div>`;
+      }
+      try {
+        await ensureFeaturedLoaded();
+      } catch (err) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Marketplace unavailable', err instanceof Error ? err.message : 'Failed to load featured items')}</div>`;
+        setPaginationHidden(true);
+        if (resultCountEl) resultCountEl.textContent = '';
+        return;
+      }
+
+      const items = getFilteredFeatured();
+      const total = items.length;
+      const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      if (currentPage > totalPages) currentPage = totalPages;
+      if (currentPage < 1) currentPage = 1;
+
+      if (resultCountEl) {
+        resultCountEl.textContent = `${total} ${total === 1 ? 'item' : 'items'}`;
+      }
+
+      if (!total) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderOfficialEmptyState('No items found', 'Try adjusting your category, creator, or price filters.')}</div>`;
+        setPaginationHidden(true);
+        return;
+      }
+
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = items.slice(start, start + PAGE_SIZE);
+      featuredMap.clear();
+
+      grid.innerHTML = pageItems
+        .map((item) => {
+          const key = `${item.itemType}_${item.id}`;
+          featuredMap.set(key, item);
+          const thumbSrc = isSafeSameOriginImg(item.thumbUrl) ? item.thumbUrl : '';
+          const thumb = thumbSrc
+            ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.name)}" width="210" height="210" class="rbx-mp-thumb" loading="lazy" />`
+            : `<div class="rbx-mp-thumb-placeholder" aria-hidden="true"></div>`;
+          const limitedBadge = item.isLimited ? `<span class="rbx-mp-badge-limited">LIMITED</span>` : '';
+          const verifiedHtml = item.creatorHasVerifiedBadge ? VERIFIED_BADGE_HTML : '';
+          return `
+            <button type="button" class="rbx-mp-card" data-featured-key="${escapeHtml(key)}">
+              <div class="rbx-mp-thumb-box">${thumb}${limitedBadge}</div>
+              <span class="rbx-mp-name">${escapeHtml(item.name)}</span>
+              <span class="rbx-mp-creator-row">
+                <span class="rbx-mp-creator">By ${escapeHtml(item.creatorName || 'Roblox')}</span>
+                ${verifiedHtml}
+              </span>
+              ${formatPriceHtml(item)}
+            </button>`;
+        })
+        .join('');
+
+      if (loadMoreBtn) loadMoreBtn.hidden = true;
+      const showPager = totalPages > 1;
+      if (prevPageBtn) {
+        prevPageBtn.hidden = !showPager;
+        prevPageBtn.disabled = currentPage <= 1;
+      }
+      if (nextPageBtn) {
+        nextPageBtn.hidden = !showPager;
+        nextPageBtn.disabled = currentPage >= totalPages;
+      }
+      if (pageInfoEl) {
+        pageInfoEl.hidden = !showPager;
+        pageInfoEl.textContent = `Page ${currentPage} of ${totalPages}`;
+      }
+    }
+
+    async function loadAssetsCatalog(append = false): Promise<void> {
+      if (!grid) return;
+      if (!append) {
+        nextAssetCursor = null;
+        grid.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading archived catalog assets...</div>`;
+      }
+      try {
+        const qs = new URLSearchParams();
+        if (selectedAssetType) {
+          qs.set('asset_type', selectedAssetType);
+        }
+        const qVal = (searchEl?.value || '').trim();
+        if (qVal) qs.set('q', qVal);
+        qs.set('limit', '24');
+        if (append && nextAssetCursor) qs.set('cursor', nextAssetCursor);
+
+        const res = await fetch(`/roblox/catalog/assets?${qs.toString()}`, {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as CatalogAssetsResponse;
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        nextAssetCursor = data.nextCursor || null;
+
+        if (resultCountEl) {
+          resultCountEl.textContent = selectedAssetType ? `${selectedAssetType} assets` : 'Archive assets';
+        }
+
+        if (!append && !entries.length) {
+          grid.innerHTML = `<div style="grid-column:1/-1">${renderOfficialEmptyState('No assets found', 'No archived clothing or catalog assets matched your current filters.')}</div>`;
+          setPaginationHidden(true);
+          return;
+        }
+
+        const html = entries
+          .map((entry) => {
+            const thumb = isSafeAssetThumbUrl(entry.thumbnailUrl) && entry.thumbnailUrl.startsWith('/')
+              ? `<img src="${escapeHtml(entry.thumbnailUrl)}" alt="${escapeHtml(entry.name)}" width="150" height="150" class="rbx-mp-thumb" loading="lazy" />`
+              : `<div class="rbx-mp-thumb-placeholder" aria-hidden="true" style="display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--rbx-text-muted);text-transform:uppercase">${escapeHtml(entry.assetType || 'asset')}</div>`;
+            const metaParts = [entry.assetType || 'asset', formatFileSize(entry.fileSize)];
+            if (entry.year) metaParts.push(entry.year);
+            const dlLink = isSafeDownloadUrl(entry.downloadUrl)
+              ? `<a href="${escapeHtml(entry.downloadUrl)}" class="rbx-mp-download-link" target="_blank" rel="noopener noreferrer" download>Download</a>`
+              : '';
+            return `
+              <div class="rbx-mp-card rbx-mp-asset-card" data-asset-id="${escapeHtml(String(entry.assetId))}">
+                <div class="rbx-mp-thumb-box">${thumb}</div>
+                <span class="rbx-mp-name">${escapeHtml(entry.name)}</span>
+                <span class="rbx-mp-creator">By ${escapeHtml(entry.creator || 'Archive')}</span>
+                <span class="rbx-mp-asset-meta">${escapeHtml(metaParts.join(' | '))}</span>
+                ${dlLink}
+              </div>`;
+          })
+          .join('');
+        if (append) grid.insertAdjacentHTML('beforeend', html);
+        else grid.innerHTML = html;
+
+        if (prevPageBtn) prevPageBtn.hidden = true;
+        if (nextPageBtn) nextPageBtn.hidden = true;
+        if (pageInfoEl) pageInfoEl.hidden = true;
+        if (loadMoreBtn) loadMoreBtn.hidden = !nextAssetCursor || entries.length === 0;
+      } catch (err) {
+        grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Catalog assets unavailable', err instanceof Error ? err.message : 'Request failed')}</div>`;
+        setPaginationHidden(true);
+      }
+    }
+
+    function refreshCatalog(append = false): void {
+      if (isAssetMode()) {
+        void loadAssetsCatalog(append);
+      } else {
+        void loadFeaturedCatalog();
+      }
+    }
+
+    // Card click opens featured modal
+    grid?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const card = target?.closest<HTMLButtonElement>('[data-featured-key]');
+      if (!card) return;
+      const item = featuredMap.get(card.dataset.featuredKey || '');
+      if (item) openFeaturedModal(item);
+    });
+
+    // Category / subcategory click handlers (sidebar + pills)
+    document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const expandId = btn.dataset.expand;
+        if (expandId) {
+          const panel = document.getElementById(expandId);
+          const willOpen = panel ? panel.hidden : false;
+          if (panel) panel.hidden = !willOpen;
+          btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        }
+        selectedCategory = btn.dataset.cat || 'featured';
+        selectedSubcategory = btn.dataset.sub || '';
+        selectedAssetType = '';
+        currentPage = 1;
+        syncCategoryUI();
+        renderAssetTypePills();
+        refreshCatalog(false);
+      });
+    });
+
+    // Archive asset-type pills
+    assetTypesRow?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest<HTMLButtonElement>('[data-asset-type]');
+      if (!btn) return;
+      selectedAssetType = btn.dataset.assetType || '';
+      selectedCategory = 'assets';
+      selectedSubcategory = '';
+      currentPage = 1;
+      syncCategoryUI();
+      renderAssetTypePills();
+      refreshCatalog(false);
+    });
+
+    // Accordion section toggles
+    document.querySelectorAll<HTMLButtonElement>('[data-acc-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.accToggle;
+        if (!targetId) return;
+        const body = document.getElementById(targetId);
+        if (!body) return;
+        const willOpen = body.hidden;
+        body.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+    });
+
+    // Sort dropdown
+    document.querySelectorAll<HTMLElement>('.rbx-mp-dd').forEach((dd) => {
+      const trigger = dd.querySelector<HTMLButtonElement>('[data-dd-trigger]');
+      const menu = dd.querySelector<HTMLElement>('[data-dd-menu]');
+      if (!trigger || !menu) return;
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = menu.hidden;
+        closeAllMenus();
+        menu.hidden = !willOpen;
+        trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+      menu.addEventListener('click', (e) => e.stopPropagation());
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-sort-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedSort = btn.dataset.sortPick || 'relevance';
+        if (sortLabel) sortLabel.textContent = btn.dataset.sortText || 'Relevance';
+        document.querySelectorAll<HTMLButtonElement>('[data-sort-pick]').forEach((b) => {
+          b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+        });
+        currentPage = 1;
+        closeAllMenus();
+        refreshCatalog(false);
+      });
+    });
+
+    // Creator filter
+    document.querySelectorAll<HTMLInputElement>('input[name="mp-creator"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        creatorMode = (radio.value as 'all' | 'roblox' | 'custom') || 'all';
+        if (creatorCustomEl) creatorCustomEl.hidden = creatorMode !== 'custom';
+        currentPage = 1;
+        refreshCatalog(false);
+      });
+    });
+
+    creatorCustomEl?.addEventListener('input', () => {
+      creatorCustom = creatorCustomEl.value;
+      currentPage = 1;
+      refreshCatalog(false);
+    });
+
+    // Price filter
+    document.querySelectorAll<HTMLInputElement>('input[name="mp-price-mode"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        priceMode = (radio.value as 'any' | 'free' | 'range') || 'any';
+        if (priceRangeWrap) priceRangeWrap.hidden = priceMode !== 'range';
+        if (priceMode !== 'range') {
+          minPrice = null;
+          maxPrice = null;
+        }
+        currentPage = 1;
+        refreshCatalog(false);
+      });
+    });
+
+    document.getElementById('cat-apply-btn')?.addEventListener('click', () => {
+      const minRaw = minEl?.value.trim() || '';
+      const maxRaw = maxEl?.value.trim() || '';
+      minPrice = minRaw !== '' && Number.isFinite(Number(minRaw)) ? Number(minRaw) : null;
+      maxPrice = maxRaw !== '' && Number.isFinite(Number(maxRaw)) ? Number(maxRaw) : null;
+      currentPage = 1;
+      refreshCatalog(false);
+    });
+
+    document.getElementById('cat-clear-price-btn')?.addEventListener('click', () => {
+      if (minEl) minEl.value = '';
+      if (maxEl) maxEl.value = '';
+      minPrice = null;
+      maxPrice = null;
+      currentPage = 1;
+      refreshCatalog(false);
+    });
+
+    // Sales type filter
+    document.querySelectorAll<HTMLInputElement>('input[name="mp-sales"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        limitedOnly = radio.value === 'limited';
+        currentPage = 1;
+        refreshCatalog(false);
+      });
+    });
+
+    // Unavailable items toggle
+    unavailToggle?.addEventListener('change', () => {
+      showUnavailable = unavailToggle.checked;
+      currentPage = 1;
+      refreshCatalog(false);
+    });
+
+    // Reset all filters
+    document.getElementById('mp-reset-all')?.addEventListener('click', () => {
+      selectedCategory = 'featured';
+      selectedSubcategory = '';
+      selectedAssetType = '';
+      selectedSort = 'relevance';
+      creatorMode = 'all';
+      creatorCustom = '';
+      priceMode = 'any';
+      minPrice = null;
+      maxPrice = null;
+      limitedOnly = false;
+      showUnavailable = false;
+      currentPage = 1;
+
+      if (searchEl) searchEl.value = '';
+      if (creatorCustomEl) {
+        creatorCustomEl.value = '';
+        creatorCustomEl.hidden = true;
+      }
+      if (minEl) minEl.value = '';
+      if (maxEl) maxEl.value = '';
+      if (priceRangeWrap) priceRangeWrap.hidden = true;
+      if (unavailToggle) unavailToggle.checked = false;
+      if (sortLabel) sortLabel.textContent = 'Relevance';
+
+      const creatorAll = document.querySelector<HTMLInputElement>('input[name="mp-creator"][value="all"]');
+      if (creatorAll) creatorAll.checked = true;
+      const priceAny = document.querySelector<HTMLInputElement>('input[name="mp-price-mode"][value="any"]');
+      if (priceAny) priceAny.checked = true;
+      const salesAll = document.querySelector<HTMLInputElement>('input[name="mp-sales"][value="all"]');
+      if (salesAll) salesAll.checked = true;
+      document.querySelectorAll<HTMLButtonElement>('[data-sort-pick]').forEach((b) => {
+        b.setAttribute('aria-selected', b.dataset.sortPick === 'relevance' ? 'true' : 'false');
+      });
+
+      syncCategoryUI();
+      renderAssetTypePills();
+      refreshCatalog(false);
+    });
+
+    // Pagination
+    prevPageBtn?.addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage -= 1;
+        refreshCatalog(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    nextPageBtn?.addEventListener('click', () => {
+      currentPage += 1;
+      refreshCatalog(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    loadMoreBtn?.addEventListener('click', () => refreshCatalog(true));
+
+    // Search
+    searchEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        currentPage = 1;
+        refreshCatalog(false);
+      }
+    });
+
+    searchEl?.addEventListener('search', () => {
+      currentPage = 1;
+      refreshCatalog(false);
+    });
+
+    // Mobile filter drawer toggle
+    mobileFilterBtn?.addEventListener('click', () => {
+      if (!sidebarEl) return;
+      const willOpen = !sidebarEl.classList.contains('is-open');
+      sidebarEl.classList.toggle('is-open', willOpen);
+      mobileFilterBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    document.addEventListener('click', closeAllMenus);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeAllMenus();
+        closeItemModal();
+      }
+    });
+
+    syncCategoryUI();
+    void loadAssetTypes();
+    refreshCatalog(false);
+  </script>
+</Shell>

@@ -1,0 +1,163 @@
+---
+import { formatCompact } from '../lib/api';
+import RobloxIcon from './RobloxIcon.astro';
+
+interface Props {
+  href: string;
+  title: string;
+  creator?: string;
+  thumbnail?: string;
+  upvotes?: number;
+  downvotes?: number;
+  ratingPercent?: number;
+  activePlayers?: number;
+  wide?: boolean;
+  badge?: string;
+  verified?: boolean;
+}
+
+const {
+  href,
+  title,
+  creator = '',
+  thumbnail = '',
+  upvotes = 0,
+  downvotes = 0,
+  ratingPercent,
+  activePlayers = 0,
+  wide = false,
+  badge = '',
+  verified = false,
+} = Astro.props;
+
+const totalVotes = upvotes + downvotes;
+const hasVotes = typeof ratingPercent === 'number' || totalVotes > 0;
+const pct =
+  typeof ratingPercent === 'number'
+    ? Math.max(0, Math.min(100, Math.round(ratingPercent)))
+    : totalVotes > 0
+      ? Math.round((upvotes / totalVotes) * 100)
+      : 0;
+---
+<a href={href} class={`rbx-game-card rbx-gc${wide ? ' rbx-gc--wide' : ''}`}>
+  <div class={`rbx-game-thumb-wrap rbx-gc-thumb-wrap${wide ? ' rbx-game-thumb-wrap--wide' : ''}`}>
+    {thumbnail ? (
+      <img src={thumbnail} alt={title} class="rbx-game-thumb rbx-gc-thumb" loading="lazy" />
+    ) : (
+      <div class="rbx-game-thumb-fallback">{title.slice(0, 2).toUpperCase()}</div>
+    )}
+    {badge && <span class="rbx-gc-badge">{badge}</span>}
+    {href.startsWith('/games/') && (
+      <span class="rbx-gc-play-pill" aria-hidden="true">
+        <RobloxIcon name="play" size={14} />
+      </span>
+    )}
+  </div>
+  <h3 class="rbx-game-title rbx-gc-title">{title}</h3>
+  {creator && (
+    <div class="rbx-game-creator" style="display:inline-flex;align-items:center;gap:4px">
+      <span>By {creator}</span>
+      {verified && <RobloxIcon name="verified" size={13} label="Verified creator" />}
+    </div>
+  )}
+  <div class="rbx-game-meta rbx-gc-meta">
+    <span class="rbx-gc-stat" title={hasVotes ? `${pct}% Rating` : 'No ratings yet'}>
+      <RobloxIcon name="thumb-up" size={14} />
+      <span>{hasVotes ? `${pct}%` : '--'}</span>
+    </span>
+    <span class="rbx-gc-stat" title={`${activePlayers.toLocaleString()} Playing`}>
+      <RobloxIcon name="playing" size={14} />
+      <span>{formatCompact(activePlayers)}</span>
+    </span>
+  </div>
+</a>
+
+<style>
+  .rbx-gc {
+    height: auto;
+    gap: 5px;
+    text-decoration: none;
+    transition: transform 0.14s ease;
+  }
+
+  .rbx-gc--wide {
+    width: 100%;
+    min-width: 240px;
+  }
+
+  .rbx-gc:hover {
+    transform: translateY(-2px);
+  }
+
+  .rbx-gc-thumb-wrap {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 0.14s ease;
+  }
+
+  .rbx-gc:hover .rbx-gc-thumb-wrap {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  }
+
+  .rbx-gc-thumb {
+    transition: transform 0.18s ease, filter 0.14s ease;
+  }
+
+  .rbx-gc:hover .rbx-gc-thumb {
+    transform: scale(1.03);
+    filter: brightness(0.97);
+  }
+
+  .rbx-gc-badge {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(25, 27, 29, 0.84);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .rbx-gc-play-pill {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    background: #00b06f;
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    transform: translateY(4px) scale(0.92);
+    transition: opacity 140ms ease, transform 140ms ease;
+  }
+
+  .rbx-gc:hover .rbx-gc-play-pill {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  .rbx-gc-title {
+    min-height: 36px;
+  }
+
+  .rbx-gc-meta {
+    gap: 10px;
+    margin-top: 1px;
+  }
+
+  .rbx-gc-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--rbx-text-muted);
+  }
+</style>

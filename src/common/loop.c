@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define LOOP_MAX_EVENTS 256
+#define LOOP_MAX_EVENTS 512
 #define LOOP_POOL_MAX   256
 
 typedef struct fd_watch {
@@ -397,7 +397,7 @@ void hw_loop_cancel_timer(hw_loop *loop, hw_timer *t) {
 static int timers_run(hw_loop *loop) {
 	if (loop->ntimers == 0 || loop->timers[0]->when > loop->now_us) return 0;
 	int ran = 0;
-	uint64_t now = hw_now_us();
+	uint64_t now = loop->now_us;
 	while (loop->ntimers > 0 && loop->timers[0]->when <= now) {
 		hw_timer *t = loop->timers[0];
 		hw_timer_cb cb = t->cb;

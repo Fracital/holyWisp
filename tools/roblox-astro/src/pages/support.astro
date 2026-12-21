@@ -1,0 +1,196 @@
+---
+import Shell from '../layouts/Shell.astro';
+
+const helpTopics = [
+  {
+    id: 'account',
+    title: 'Account & Login',
+    summary: 'Password resets, session revocation, display names, and theme preferences.',
+    links: [
+      { label: 'Manage Account Settings', href: '/my/account' },
+      { label: 'Sign In / Create Account', href: '/login' },
+    ],
+  },
+  {
+    id: 'billing',
+    title: 'Robux & Gift Cards',
+    summary: 'Understanding your local Robux balance, transaction ledger, and Gift Card codes.',
+    links: [
+      { label: 'Robux Packages', href: '/robux' },
+      { label: 'Redeem a Code', href: '/redeem' },
+      { label: 'Transaction History', href: '/transactions' },
+    ],
+  },
+  {
+    id: 'safety',
+    title: 'Safety & Moderation',
+    summary: 'Community Standards, parent controls, and reporting inappropriate behavior.',
+    links: [
+      { label: 'Community Standards', href: '/info/community-guidelines' },
+      { label: 'Information for Parents', href: '/info/parents' },
+    ],
+  },
+  {
+    id: 'technical',
+    title: 'Technical & Linux / PWA',
+    summary: 'Installing the PWA, launching the Linux desktop client, and WebGL troubleshooting.',
+    links: [
+      { label: 'Download & Install Guide', href: '/download' },
+      { label: 'Explore Live Experiences', href: '/charts' },
+    ],
+  },
+  {
+    id: 'creator',
+    title: 'Creator & Experiences',
+    summary: 'Uploading `.rbxl` places, publishing catalog entries, passes, and badges.',
+    links: [
+      { label: 'Creator Hub', href: '/create' },
+      { label: 'Communities & Groups', href: '/communities' },
+    ],
+  },
+  {
+    id: 'market',
+    title: 'Marketplace & Trading',
+    summary: 'Buying limited items, checking RAP history, and sending trade offers.',
+    links: [
+      { label: 'Browse Marketplace', href: '/catalog' },
+      { label: 'Trade Center', href: '/trades' },
+    ],
+  },
+];
+---
+<Shell title="Roblox Support" activePath="/support">
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title">Roblox Support</h1>
+      <p style="margin:4px 0 0;color:var(--rbx-text-muted);font-size:14px">
+        Search help topics or submit a support inquiry for your Roblox account.
+      </p>
+    </div>
+    <input
+      id="support-filter"
+      type="search"
+      class="rbx-input"
+      placeholder="Filter help topics..."
+      style="width:260px"
+    />
+  </div>
+
+  <section class="rbx-section">
+    <div id="support-topics-grid" class="rbx-support-grid">
+      {helpTopics.map((topic) => (
+        <article class="rbx-panel rbx-support-card" data-topic-text={`${topic.title} ${topic.summary}`.toLowerCase()}>
+          <h2 style="margin:0 0 6px;font-size:17px">{topic.title}</h2>
+          <p style="margin:0 0 12px;font-size:13px;color:var(--rbx-text-secondary)">{topic.summary}</p>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:auto">
+            {topic.links.map((l) => (
+              <a href={l.href} style="font-size:13px;font-weight:600;color:var(--color-content-link)">
+                {l.label} &rarr;
+              </a>
+            ))}
+          </div>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="rbx-panel" style="max-width:680px">
+    <h2 style="margin:0 0 6px;font-size:19px">Contact Support</h2>
+    <p style="margin:0 0 16px;font-size:13px;color:var(--rbx-text-muted)">
+      Need help with a specific issue? Fill out the form below to generate a support reference ticket.
+    </p>
+
+    <div id="support-ticket-result" class="rbx-alert rbx-alert-info" hidden></div>
+
+    <form id="support-ticket-form">
+      <div class="rbx-two-col" style="gap:12px">
+        <div class="rbx-field">
+          <label class="rbx-label" for="sup-user">Username</label>
+          <input id="sup-user" name="username" class="rbx-input" placeholder="Your Roblox username" required />
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="sup-email">Email Address</label>
+          <input id="sup-email" name="email" type="email" class="rbx-input" placeholder="you@example.com" required />
+        </div>
+      </div>
+
+      <div class="rbx-two-col" style="gap:12px">
+        <div class="rbx-field">
+          <label class="rbx-label" for="sup-cat">Help Category</label>
+          <select id="sup-cat" name="category" class="rbx-select">
+            <option value="account">Account &amp; Login</option>
+            <option value="billing">Robux &amp; Marketplace</option>
+            <option value="technical">Technical / WASM / Linux App</option>
+            <option value="moderation">Safety &amp; Moderation</option>
+            <option value="creator">Creator &amp; Places</option>
+          </select>
+        </div>
+        <div class="rbx-field">
+          <label class="rbx-label" for="sup-dev">Device / Platform</label>
+          <select id="sup-dev" name="device" class="rbx-select">
+            <option value="linux">Linux Desktop App</option>
+            <option value="web">Web Browser (Desktop)</option>
+            <option value="pwa">Installed PWA</option>
+            <option value="mobile">Mobile Browser</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="rbx-field">
+        <label class="rbx-label" for="sup-desc">Description of Issue</label>
+        <textarea
+          id="sup-desc"
+          name="description"
+          class="rbx-textarea"
+          rows="4"
+          placeholder="Describe what happened, including any place ID or error message..."
+          required
+        ></textarea>
+      </div>
+
+      <button type="submit" class="rbx-btn rbx-btn-primary">Submit Support Request</button>
+    </form>
+  </section>
+
+  <style>
+    .rbx-support-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+
+    .rbx-support-card {
+      display: flex;
+      flex-direction: column;
+    }
+  </style>
+
+  <script>
+    const filterInput = document.getElementById('support-filter') as HTMLInputElement | null;
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('.rbx-support-card'));
+
+    filterInput?.addEventListener('input', () => {
+      const q = filterInput.value.trim().toLowerCase();
+      cards.forEach((card) => {
+        const text = card.dataset.topicText || '';
+        card.hidden = q.length > 0 && !text.includes(q);
+      });
+    });
+
+    const form = document.getElementById('support-ticket-form') as HTMLFormElement | null;
+    const resultEl = document.getElementById('support-ticket-result');
+
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const user = String(fd.get('username') || '').trim();
+      const cat = String(fd.get('category') || 'account');
+      const refId = `HW-${Math.floor(100000 + Math.random() * 900000)}`;
+      if (resultEl) {
+        resultEl.textContent = `Support ticket ${refId} logged for @${user} (${cat}). Check your account notifications or Community Standards for next steps.`;
+        resultEl.hidden = false;
+      }
+      form.reset();
+    });
+  </script>
+</Shell>

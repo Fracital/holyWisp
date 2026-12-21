@@ -1,0 +1,76 @@
+---
+import { getOfficialAsset, OFFICIAL_SPRITE_ICONS } from './officialAssets';
+import type { OfficialAssetId, OfficialSpriteIconName } from './officialAssets';
+
+type StandaloneIconId = Extract<
+  OfficialAssetId,
+  | 'roblox-logo'
+  | 'roblox-logo-white'
+  | 'roblox-logo-dark'
+  | 'robux-130'
+  | 'robux-156x169'
+  | 'shopping-cart'
+  | 'filter-menu'
+  | 'expand-arrow'
+  | 'lock'
+  | 'trade-icon'
+  | 'premium-120'
+  | 'ten-percent-more'
+  | 'empty-state-oof-light'
+  | 'empty-state-oof-dark'
+>;
+
+interface Props {
+  name: OfficialSpriteIconName | StandaloneIconId;
+  size?: number;
+  alt?: string;
+  class?: string;
+  loading?: 'lazy' | 'eager';
+}
+
+const {
+  name,
+  size = 18,
+  alt = '',
+  class: className = '',
+  loading = 'lazy',
+} = Astro.props;
+
+const isSprite = name in OFFICIAL_SPRITE_ICONS;
+const spriteSpec = isSprite ? OFFICIAL_SPRITE_ICONS[name as OfficialSpriteIconName] : null;
+const asset = getOfficialAsset(spriteSpec ? spriteSpec.assetId : (name as StandaloneIconId));
+const sheetW = spriteSpec ? spriteSpec.cols * size : size;
+const sheetH = spriteSpec ? spriteSpec.rows * size : size;
+const tx = spriteSpec ? -(spriteSpec.col * size) : 0;
+const ty = spriteSpec ? -(spriteSpec.row * size) : 0;
+const isDecorative = alt === '';
+---
+{spriteSpec ? (
+  <span
+    class={`rbx-official-sprite${className ? ` ${className}` : ''}`}
+    style={`display:inline-block;width:${size}px;height:${size}px;overflow:hidden;vertical-align:middle;flex-shrink:0;line-height:0`}
+    aria-hidden={isDecorative ? 'true' : undefined}
+  >
+    <img
+      src={asset.publicUrl}
+      alt={alt}
+      width={sheetW}
+      height={sheetH}
+      loading={loading}
+      decoding="async"
+      style={`display:block;max-width:none;width:${sheetW}px;height:${sheetH}px;transform:translate(${tx}px,${ty}px)`}
+    />
+  </span>
+) : (
+  <img
+    src={asset.publicUrl}
+    alt={alt}
+    width={size}
+    height={size}
+    loading={loading}
+    decoding="async"
+    class={`rbx-official-icon${className ? ` ${className}` : ''}`}
+    style="display:inline-block;vertical-align:middle;flex-shrink:0;object-fit:contain"
+    aria-hidden={isDecorative ? 'true' : undefined}
+  />
+)}

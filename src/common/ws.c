@@ -159,7 +159,7 @@ __attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *ds
 		_mm512_storeu_si512((void *)(dst + i), _mm512_xor_si512(v, key));
 	}
 	if (len - i >= 32) {
-		__m256i k256 = _mm256_set1_epi32((int)m32);
+		__m256i k256 = _mm512_castsi512_si256(key);
 		__m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
 		_mm256_storeu_si256((__m256i *)(dst + i), _mm256_xor_si256(v, k256));
 		i += 32;
@@ -193,15 +193,15 @@ static int mask_level(void) {
 
 static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
 	size_t i = 0;
-	if (len >= 128) {
+	if (len >= 64) {
 		int lvl = mask_level();
-		if (lvl >= 2 && len >= 256) {
+		if (lvl >= 2) {
 			i = mask_v64_avx512_run(dst, src, len, m32);
-		} else if (lvl >= 1) {
+		} else if (lvl >= 1 && len >= 128) {
 			i = mask_v32_avx2_run(dst, src, len, m32);
 		}
 	}
-	// Baseline SSE2 handles <128 B directly (zero CPUID/vzeroupper overhead on RTT/churn/wisp-js)
+	// Baseline SSE2 handles <64 B directly (zero CPUID/vzeroupper overhead on RTT/churn/wisp-js)
 	// and cleans up 16-byte chunks after AVX2/AVX-512.
 	if (len - i >= 16) {
 		__m128i key = _mm_set1_epi32((int)m32);
@@ -299,9 +299,13 @@ size_t hw_ws_write_header(uint8_t out[HW_WS_MAX_HEADER], int fin, uint8_t opcode
 
 void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]) {
 	char cat[128];
-	snprintf(cat, sizeof(cat), "%s%s", key, HW_WS_GUID);
+	const size_t glen = sizeof(HW_WS_GUID) - 1;
+	size_t klen = strlen(key);
+	if (klen > sizeof(cat) - glen) klen = sizeof(cat) - glen;
+	memcpy(cat, key, klen);
+	memcpy(cat + klen, HW_WS_GUID, glen);
 	uint8_t digest[HW_SHA1_LEN];
-	hw_sha1(cat, strlen(cat), digest);
+	hw_sha1(cat, klen + glen, digest);
 	hw_base64_encode(digest, sizeof(digest), out, HW_WS_ACCEPT_LEN + 1);
 }
 

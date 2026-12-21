@@ -1,0 +1,61 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Log Out" activePath="/logout" hideSidebar={true}>
+  <div class="rbx-auth-card rbx-logout-card">
+    <h1 class="rbx-logout-heading">Logging out of Roblox...</h1>
+    <p id="logout-status" class="rbx-logout-sub" role="status" aria-live="polite">
+      Ending your current session and clearing your session cookie.
+    </p>
+    <div id="logout-actions" class="rbx-logout-actions" hidden>
+      <a href="/login" class="rbx-btn rbx-btn-primary">Log In Again</a>
+      <a href="/" class="rbx-btn">Return to Home</a>
+    </div>
+  </div>
+
+  <script>
+    import { AccountApi } from '../lib/api';
+
+    const statusEl = document.getElementById('logout-status');
+    const actionsEl = document.getElementById('logout-actions');
+
+    (async () => {
+      try {
+        await AccountApi.logout();
+        if (statusEl) statusEl.textContent = 'You have been logged out.';
+        const rawNext = new URLSearchParams(window.location.search).get('ReturnUrl');
+        const next = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/login';
+        window.location.replace(next);
+      } catch {
+        if (statusEl) statusEl.textContent = 'Your session has been cleared.';
+        if (actionsEl) actionsEl.hidden = false;
+      }
+    })();
+  </script>
+</Shell>
+
+<style>
+  .rbx-logout-card {
+    max-width: 380px;
+    text-align: center;
+    padding: 28px 24px;
+  }
+
+  .rbx-logout-heading {
+    margin: 0 0 10px;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  .rbx-logout-sub {
+    margin: 0 0 18px;
+    font-size: 14px;
+    color: var(--rbx-text-secondary);
+  }
+
+  .rbx-logout-actions {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+  }
+</style>

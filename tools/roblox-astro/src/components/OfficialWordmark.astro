@@ -1,0 +1,76 @@
+---
+import OfficialAsset from './OfficialAsset.astro';
+
+interface Props {
+  variant?: 'white' | 'dark' | 'default' | 'auto';
+  width?: number;
+  height?: number;
+  class?: string;
+  alt?: string;
+  loading?: 'eager' | 'lazy';
+}
+
+const {
+  variant = 'auto',
+  width = 235,
+  height = 44,
+  class: className = '',
+  alt = 'ROBLOX',
+  loading = 'eager',
+} = Astro.props;
+---
+{variant === 'auto' ? (
+  <span class={`rbx-official-wordmark-auto${className ? ` ${className}` : ''}`}>
+    <OfficialAsset
+      id="roblox-wordmark-dark"
+      alt={alt}
+      width={width}
+      height={height}
+      loading={loading}
+      class="rbx-official-wordmark-light"
+    />
+    <OfficialAsset
+      id="roblox-wordmark-white"
+      alt={alt}
+      width={width}
+      height={height}
+      loading={loading}
+      class="rbx-official-wordmark-dark"
+    />
+  </span>
+) : (
+  <OfficialAsset
+    id={
+      variant === 'white'
+        ? 'roblox-wordmark-white'
+        : variant === 'dark'
+          ? 'roblox-wordmark-dark'
+          : 'roblox-wordmark'
+    }
+    alt={alt}
+    width={width}
+    height={height}
+    loading={loading}
+    class={className}
+  />
+)}
+
+<style is:global>
+  .rbx-official-wordmark-auto {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .rbx-official-wordmark-dark {
+    display: none;
+  }
+
+  html[data-theme='dark'] .rbx-official-wordmark-light {
+    display: none;
+  }
+
+  html[data-theme='dark'] .rbx-official-wordmark-dark {
+    display: block;
+  }
+</style>

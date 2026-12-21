@@ -547,6 +547,48 @@ int hw_sys_udp_steer(const int fds[], size_t n) {
 	return setsockopt(fds[0], SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &prog, sizeof(prog));
 }
 
+#ifndef TCP_NOTSENT_LOWAT
+#define TCP_NOTSENT_LOWAT 25
+#endif
+#ifndef TCP_FASTOPEN
+#define TCP_FASTOPEN 23
+#endif
+#ifndef TCP_DEFER_ACCEPT
+#define TCP_DEFER_ACCEPT 9
+#endif
+
+int hw_sys_set_tcp_lowat(int fd, int bytes) {
+	if (fd < 0 || bytes <= 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	return setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &bytes, sizeof(bytes));
+}
+
+void hw_sys_tune_tcp_listener(int fd, int qlen) {
+	if (fd < 0) return;
+	int tfo = qlen > 0 ? qlen : 256;
+	if (tfo > 4096) tfo = 4096;
+	(void)setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN, &tfo, sizeof(tfo));
+}
+
+int hw_sys_attach_tcp_reuseport_cpu(int fd, int n) {
+	if (fd < 0 || n <= 1) return 0;
+#if defined(SO_ATTACH_REUSEPORT_CBPF) && defined(SKF_AD_OFF) && defined(SKF_AD_CPU)
+	struct sock_filter code[] = {
+	    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)(SKF_AD_OFF + SKF_AD_CPU)),
+	    BPF_STMT(BPF_ALU | BPF_MOD | BPF_K, (uint32_t)n),
+	    BPF_STMT(BPF_RET | BPF_A, 0),
+	};
+	struct sock_fprog prog = {.len = (unsigned short)HW_ARRAY_LEN(code), .filter = code};
+	return setsockopt(fd, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &prog, sizeof(prog));
+#else
+	(void)fd;
+	(void)n;
+	return 0;
+#endif
+}
+
 // UDP_SEGMENT and UDP_GRO are Linux 4.18 and 5.0; a C library older than its kernel lacks the names.
 #ifndef UDP_SEGMENT
 #define UDP_SEGMENT 103
@@ -960,6 +1002,31 @@ int hw_sys_cpu_count(void) {
 	}
 	int quota = cgroup_cpu_quota();
 	return quota > 0 && quota < n ? quota : n;
+}
+
+int hw_sys_pin_worker_cpu(int worker_index) {
+	if (worker_index < 0) return -1;
+	cpu_set_t allowed;
+	CPU_ZERO(&allowed);
+	if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return -1;
+	int avail = CPU_COUNT(&allowed);
+	if (avail <= 0) return -1;
+	int pick = worker_index % avail;
+	int target = -1;
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+		if (!CPU_ISSET(cpu, &allowed)) continue;
+		if (pick == 0) {
+			target = cpu;
+			break;
+		}
+		pick--;
+	}
+	if (target < 0) return -1;
+	cpu_set_t one;
+	CPU_ZERO(&one);
+	CPU_SET(target, &one);
+	if (pthread_setaffinity_np(pthread_self(), sizeof(one), &one) != 0) return -1;
+	return target;
 }
 
 int hw_sys_has_pty(void) {

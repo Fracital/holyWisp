@@ -1,6 +1,7 @@
 //! Standalone out-of-tree V8 isolate runtime plugin (`libhw_v8.so`) for holyWisp.
 
 pub mod abi;
+pub mod ext_bridge;
 mod host_bindings;
 mod runtime;
 
@@ -175,6 +176,11 @@ pub unsafe extern "C" fn hw_v8_free_snapshot_v1(buf: *mut u8, len: size_t) {
 #[no_mangle]
 pub extern "C" fn hw_js_runtime_v1_entry() -> *const HwJsRuntimeV1 {
     &VTABLE as *const HwJsRuntimeV1
+}
+
+#[no_mangle]
+pub extern "C" fn hw_ext_js_backend_v1() -> *const ext_bridge::HwExtJsBackend {
+    ext_bridge::backend_vtable()
 }
 
 #[cfg(test)]

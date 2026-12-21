@@ -55,12 +55,21 @@ const RSYNC_OPTS = ["-a", "--delete", "--inplace", "--no-compress"];
 const EDGE_HOLYWISP_BIN = "/opt/abulxt-wisp/holywisp";
 const EDGE_NGINX_CONF = "/etc/holywisp/holywisp.conf";
 const EDGE_MAIN_CONF = "/etc/abulxt/holywisp.conf";
-const LOAD_ENV_SH =
-  "for f in /etc/holywisp/*.env; do [ -f \"$f\" ] || continue; while IFS= read -r line || [ -n \"$line\" ]; do case \"$line\" in ''|'#'*) continue;; *=*) k=${line%%=*}; v=${line#*=}; v=${v%$'\\r'}; export \"$k=$v\";; esac; done < \"$f\"; done";
+function buildLoadEnvSh(dir = "/etc/holywisp", { failOnExportError = false } = {}) {
+  const dirExpr = dir === '"$STAGE"' ? '"$STAGE"' : shQuote(dir);
+  const exportStmt = failOnExportError ? 'export "$k=$v" || exit 1' : 'export "$k=$v"';
+  return `for f in ${dirExpr}/*.env; do [ -f "$f" ] || continue; while IFS= read -r line || [ -n "$line" ]; do case "$line" in ''|'#'*) continue;; *=*) k=\${line%%=*}; k=\${k#export }; v=\${line#*=}; v=\${v%$'\\r'}; ${exportStmt};; esac; done < "$f"; done`;
+}
+
+const LOAD_ENV_SH = buildLoadEnvSh("/etc/holywisp");
 
 const SAFE_SITE_RE = /^[a-zA-Z0-9._-]+$/;
 const SAFE_UNIT_RE = /^[a-zA-Z0-9@._-]+\.service$/;
 const SAFE_CONF_REL_RE = /^[a-zA-Z0-9._/-]+$/;
+const ALLOWED_EDGE_EXT_RE = /\.(conf|toml|env)$/;
+const SECRET_ENV_KEY_RE =
+  /(?:TOKEN|SECRET|PASSWORD|PASSWD|JWT|APIKEY|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|SIGNING_KEY|AUTH_KEY|ENCRYPTION_KEY|MASTER_KEY|SESSION_KEY|GATE_KEY|SHARED_KEY|WEBHOOK_URL|DATABASE_URL|REDIS_URL|CONNECTION_STRING|PGPASSWORD|MYSQL_PWD)|(?:^|_)(?:KEY|KEYS|PASS|PWD|AUTH|DSN|COOKIE|BEARER)(?:$|_)/i;
+const ENV_LINE_RE = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$/;
 
 function sshRun(host, remoteCmd, timeoutMs = 15_000, extra = {}) {
   return runCommand("ssh", [...SSH_OPTS, host, remoteCmd], { timeoutMs, ...extra });
@@ -70,15 +79,128 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-function validateEdgeRelPath(rel) {
-  const clean = String(rel || "").replace(/^\/+/, "");
-  if (!clean || clean.includes("..") || !SAFE_CONF_REL_RE.test(clean)) {
+export function validateEdgeRelPath(rel) {
+  const raw = String(rel || "").trim();
+  if (!raw || raw.startsWith("/") || raw.startsWith("\\") || raw.includes("..") || !SAFE_CONF_REL_RE.test(raw)) {
     throw new Error(`Invalid relative config path under /etc/holywisp/: '${rel}'`);
   }
-  if (!clean.endsWith(".conf") && !clean.endsWith(".toml")) {
-    throw new Error(`Config path must end with .conf or .toml: '${rel}'`);
+  if (!ALLOWED_EDGE_EXT_RE.test(raw)) {
+    throw new Error(`Config path must end with .conf, .toml, or .env: '${rel}'`);
   }
-  return clean;
+  return raw;
+}
+
+export function isSecretEnvKey(key) {
+  return SECRET_ENV_KEY_RE.test(String(key || "").trim());
+}
+
+export function redactEnvContent(content) {
+  const src = String(content ?? "");
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  const lines = src.split(/\r?\n/);
+  const redactedKeys = [];
+  const outLines = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) return line;
+    const m = ENV_LINE_RE.exec(line);
+    if (!m) return line;
+    const [, prefix, key, eq, rawVal] = m;
+    if (isSecretEnvKey(key) && rawVal.trim().length > 0) {
+      redactedKeys.push(key);
+      return `${prefix}${key}${eq}[REDACTED]`;
+    }
+    return line;
+  });
+  const count = redactedKeys.length;
+  const redactionSummary =
+    count === 0 ? "0 secret values redacted" : `${count} secret ${count === 1 ? "value" : "values"} redacted`;
+  return {
+    content: outLines.join(eol),
+    redacted: count > 0,
+    redactedCount: count,
+    redactedKeys,
+    redactionSummary,
+  };
+}
+
+export function validateEnvContent(content) {
+  if (typeof content !== "string" || !content.length) {
+    return { ok: false, error: "Env file content must be a non-empty string." };
+  }
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx === -1) {
+      return { ok: false, error: `Invalid .env line ${i + 1}: expected KEY=VALUE (missing '=').` };
+    }
+    const rawKey = line.slice(0, eqIdx).trim().replace(/^export\s+/, "");
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawKey)) {
+      return { ok: false, error: `Invalid .env key on line ${i + 1}: '${rawKey}'.` };
+    }
+  }
+  return { ok: true };
+}
+
+export function applyConfigEdits(currentContent, edits, { isEnv = false, filePath = "" } = {}) {
+  let nextContent = String(currentContent ?? "");
+  for (let i = 0; i < edits.length; i++) {
+    const { target, replacement } = edits[i] || {};
+    if (typeof target !== "string" || !target.length || typeof replacement !== "string") {
+      throw new Error(`Invalid edit at index ${i}: target and replacement strings are required.`);
+    }
+    if (isEnv && !target.includes("\n") && !target.includes("\r")) {
+      const targetMatch = ENV_LINE_RE.exec(target);
+      if (targetMatch) {
+        const [, , targetKey, , targetVal] = targetMatch;
+        const eol = nextContent.includes("\r\n") ? "\r\n" : "\n";
+        const lines = nextContent.split(/\r?\n/);
+        let matched = false;
+        const isRedactedTarget = targetVal.trim() === "[REDACTED]";
+        const updatedLines = lines.map((line) => {
+          if (isRedactedTarget) {
+            const lm = ENV_LINE_RE.exec(line);
+            if (lm && lm[2] === targetKey) {
+              matched = true;
+              return replacement;
+            }
+            return line;
+          }
+          if (line === target) {
+            matched = true;
+            return replacement;
+          }
+          return line;
+        });
+        if (!matched) {
+          const safeTarget = redactEnvContent(target).content.slice(0, 80);
+          return {
+            ok: false,
+            stage: "config-edit",
+            category: "config",
+            file: filePath,
+            summary: `Target text not found in ${filePath} for edit[${i}]: ${safeTarget}`,
+          };
+        }
+        nextContent = updatedLines.join(eol);
+        continue;
+      }
+    }
+    if (!nextContent.includes(target)) {
+      const safeTarget = isEnv ? redactEnvContent(target).content.slice(0, 80) : target.slice(0, 80);
+      return {
+        ok: false,
+        stage: "config-edit",
+        category: "config",
+        file: filePath,
+        summary: `Target text not found in ${filePath} for edit[${i}]: ${safeTarget}`,
+      };
+    }
+    nextContent = nextContent.replaceAll(target, replacement);
+  }
+  return { ok: true, content: nextContent };
 }
 
 export function resolveUnitName(service) {
@@ -1115,6 +1237,50 @@ export async function checkStaleDistWarning(sourceRoot, localDir) {
   return null;
 }
 
+export function checkStaleBinaryArtifact(sourceRoot, localFile) {
+  if (!fs.existsSync(localFile)) return null;
+  let artMtimeMs = 0;
+  try {
+    artMtimeMs = fs.statSync(localFile).mtimeMs;
+  } catch {
+    return null;
+  }
+  const srcDir = path.join(sourceRoot, "src", "c");
+  if (!fs.existsSync(srcDir)) return null;
+
+  let newestFile = null;
+  let newestMtimeMs = 0;
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile()) {
+        try {
+          const mt = fs.statSync(full).mtimeMs;
+          if (mt > newestMtimeMs) {
+            newestMtimeMs = mt;
+            newestFile = full;
+          }
+        } catch {}
+      }
+    }
+  };
+  walk(srcDir);
+  if (newestFile && newestMtimeMs > artMtimeMs) {
+    const artIso = new Date(artMtimeMs).toISOString();
+    const srcIso = new Date(newestMtimeMs).toISOString();
+    return `stale binary artifact: ${localFile} (${artIso}) is older than ${newestFile} (${srcIso}); rebuild or pass build=true`;
+  }
+  return null;
+}
+
 export function buildBlueGreenReplaceCmd({
   remotePath = null,
   remoteTmp = null,
@@ -1124,8 +1290,15 @@ export function buildBlueGreenReplaceCmd({
   isSo = false,
   configPath = "/etc/abulxt/holywisp.conf",
   swapOnly = false,
+  checkTimeoutS = 25,
+  healthHosts = ["wisp.baby", "roblox.in.net"],
 } = {}) {
-  const lines = ["set -euo pipefail"];
+  const lines = [
+    "set -euo pipefail",
+    'run_check() {',
+    `  if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${Number(checkTimeoutS) || 25} "$@"; else "$@"; fi`,
+    "}",
+  ];
   if (remotePath && remoteTmp && remotePrev) {
     lines.push(
       `TMP=${shQuote(remoteTmp)}`,
@@ -1134,11 +1307,11 @@ export function buildBlueGreenReplaceCmd({
       `chmod ${chmod} "$TMP"`,
     );
     if (isBinary) {
-      lines.push(`"$TMP" -t --config ${shQuote(configPath)} >/dev/null`);
+      lines.push(`run_check "$TMP" -t --config ${shQuote(configPath)} >/dev/null`);
     } else if (isSo) {
       lines.push(
         `if command -v readelf >/dev/null 2>&1; then readelf -h "$TMP" | grep -q 'Type:[[:space:]]*DYN'; fi`,
-        `${shQuote(EDGE_HOLYWISP_BIN)} -t --config ${shQuote(configPath)} >/dev/null`,
+        `run_check ${shQuote(EDGE_HOLYWISP_BIN)} -t --config ${shQuote(configPath)} >/dev/null`,
       );
     }
     lines.push(
@@ -1153,6 +1326,13 @@ export function buildBlueGreenReplaceCmd({
       'mv "$PREV" "$DEST"',
     );
   }
+
+  const hostProbeSnippet = (Array.isArray(healthHosts) ? healthHosts : [])
+    .filter((h) => /^[a-zA-Z0-9.-]+$/.test(h))
+    .map(
+      (h) =>
+        `          if [ "$HOSTS_OK" -eq 1 ]; then code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 --resolve ${h}:443:127.0.0.1 https://${h}/ || true); [ "$code" = "200" ] || HOSTS_OK=0; fi`,
+    );
 
   lines.push(
     'BLUE="abulxt-edge-wisp.service"',
@@ -1171,7 +1351,7 @@ export function buildBlueGreenReplaceCmd({
     '  systemctl start "$NEW_UNIT"',
     '  READY_OK=0',
     '  NEW_PID=""',
-    '  for _i in $(seq 1 80); do',
+    '  for _i in $(seq 1 120); do',
     '    if systemctl is-active --quiet "$NEW_UNIT"; then',
     '      NEW_PID=$(systemctl show "$NEW_UNIT" -p MainPID --value 2>/dev/null || true)',
     '      if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "0" ] && [ -f "$NEW_READY" ] && [ "$(cat "$NEW_READY" 2>/dev/null || true)" = "$NEW_PID" ]; then',
@@ -1179,8 +1359,12 @@ export function buildBlueGreenReplaceCmd({
     '        ss -tlnp 2>/dev/null | grep -E "pid=$NEW_PID(,|\\))" | grep -q ":6001 " && LISTEN_6001=1 || true',
     '        ss -tlnp 2>/dev/null | grep -E "pid=$NEW_PID(,|\\))" | grep -q ":443 " && LISTEN_443=1 || true',
     '        if [ "$LISTEN_6001" -eq 1 ] && [ "$LISTEN_443" -eq 1 ] && curl -sf --max-time 3 http://127.0.0.1:6001/health >/dev/null; then',
-    '          READY_OK=1',
-    '          break',
+    '          HOSTS_OK=1',
+    ...hostProbeSnippet,
+    '          if [ "$HOSTS_OK" -eq 1 ]; then',
+    '            READY_OK=1',
+    '            break',
+    '          fi',
     '        fi',
     '      fi',
     '    else',
@@ -2763,19 +2947,34 @@ export async function configTest({ target = "edge", configPath } = {}) {
   };
 }
 
-export async function configRead({ file } = {}) {
+async function readEdgeConfigRaw({ file, _sshRun = sshRun } = {}) {
+  if (file === EDGE_MAIN_CONF || file === "abulxt/holywisp.conf") {
+    const res = await _sshRun(EDGE_HOST, `cat ${shQuote(EDGE_MAIN_CONF)}`, 8000);
+    if (!res.ok) return { ok: false, error: res.stderr || `Failed to read ${EDGE_MAIN_CONF}` };
+    return { ok: true, path: EDGE_MAIN_CONF, rel: null, isEnv: false, content: res.stdout };
+  }
+  const rel = validateEdgeRelPath(file);
+  const full = `/etc/holywisp/${rel}`;
+  const res = await _sshRun(EDGE_HOST, `cat ${shQuote(full)}`, 8000);
+  if (!res.ok) {
+    return { ok: false, path: full, error: res.stderr || `Failed to read ${full}` };
+  }
+  return { ok: true, path: full, rel, isEnv: rel.endsWith(".env"), content: res.stdout };
+}
+
+export async function configRead({ file, _sshRun = sshRun } = {}) {
   if (isRbacClientMode()) {
     if (!file) {
       return rbacSiteList();
     }
     const clean = validateEdgeRelPath(file);
-    if (!clean.startsWith("sites-available/")) {
+    if (!clean.startsWith("sites-available/") || !clean.endsWith(".conf")) {
       return { ok: false, error: "RBAC tenant mode can only read sites-available/<site>.conf" };
     }
     return rbacSiteRead({ site: path.basename(clean, ".conf") });
   }
   if (!file) {
-    const res = await sshRun(
+    const res = await _sshRun(
       EDGE_HOST,
       "find /etc/holywisp -maxdepth 3 \\( -type f -o -type l \\) | sort; echo '===MAIN==='; head -n 120 /etc/abulxt/holywisp.conf 2>/dev/null || true",
       10_000,
@@ -2788,28 +2987,31 @@ export async function configRead({ file } = {}) {
     return { ok: true, root: "/etc/holywisp", files, mainConfig: EDGE_MAIN_CONF, mainPreview: mainPart.trimEnd() };
   }
 
-  if (file === EDGE_MAIN_CONF || file === "abulxt/holywisp.conf") {
-    const res = await sshRun(EDGE_HOST, `cat ${shQuote(EDGE_MAIN_CONF)}`, 8000);
-    if (!res.ok) return { ok: false, error: res.stderr || `Failed to read ${EDGE_MAIN_CONF}` };
-    return { ok: true, path: EDGE_MAIN_CONF, content: res.stdout };
+  const raw = await readEdgeConfigRaw({ file, _sshRun });
+  if (!raw.ok) return raw;
+  if (raw.isEnv) {
+    const redacted = redactEnvContent(raw.content);
+    return {
+      ok: true,
+      path: raw.path,
+      content: redacted.content,
+      redacted: redacted.redacted,
+      redactedCount: redacted.redactedCount,
+      redactedKeys: redacted.redactedKeys,
+      redactionSummary: redacted.redactionSummary,
+    };
   }
-
-  const rel = validateEdgeRelPath(file);
-  const full = `/etc/holywisp/${rel}`;
-  const res = await sshRun(EDGE_HOST, `cat ${shQuote(full)}`, 8000);
-  if (!res.ok) {
-    return { ok: false, path: full, error: res.stderr || `Failed to read ${full}` };
-  }
-  return { ok: true, path: full, content: res.stdout };
+  return { ok: true, path: raw.path, content: raw.content };
 }
 
-export async function configApply({ file, content, dryRun = false, enable = null, reload = true } = {}) {
+export async function configApply({ file, content, dryRun = false, enable = null, reload = true, _sshRun = sshRun, _skipAudit = false } = {}) {
   if (typeof content !== "string" || !content.length) {
     throw new Error("`content` must be a non-empty config string.");
   }
   const rel = validateEdgeRelPath(file);
+  const isEnv = rel.endsWith(".env");
   if (isRbacClientMode()) {
-    if (!rel.startsWith("sites-available/")) {
+    if (!rel.startsWith("sites-available/") || !rel.endsWith(".conf")) {
       return { ok: false, error: "RBAC tenant mode can only modify sites-available/<site>.conf" };
     }
     return rbacSiteUpsert({
@@ -2820,17 +3022,30 @@ export async function configApply({ file, content, dryRun = false, enable = null
       reload,
     });
   }
+  if (isEnv) {
+    const envCheck = validateEnvContent(content);
+    if (!envCheck.ok) {
+      return {
+        ok: false,
+        stage: dryRun ? "config-apply-dry-run" : "config-apply",
+        category: "config",
+        targetPath: `/etc/holywisp/${rel}`,
+        summary: envCheck.error,
+        error: envCheck.error,
+      };
+    }
+  }
   const dest = `/etc/holywisp/${rel}`;
 
   if (dryRun) {
-    const siteBase = rel.startsWith("sites-available/") ? path.basename(rel, ".conf") : null;
+    const siteBase = rel.startsWith("sites-available/") && rel.endsWith(".conf") ? path.basename(rel, ".conf") : null;
     const enableCmd =
       enable === true && siteBase
         ? `ln -sfn "$STAGE/${rel}" "$STAGE/sites-enabled/${siteBase}.conf"`
         : enable === false && siteBase
           ? `rm -f "$STAGE/sites-enabled/${siteBase}.conf"`
           : "";
-    const res = await sshRun(
+    const res = await _sshRun(
       EDGE_HOST,
       [
         "set -euo pipefail",
@@ -2842,7 +3057,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
         `cat > "$STAGE/${rel}"`,
         enableCmd,
         `find "$STAGE" -type f -name '*.conf' -exec sed -i "s|/etc/holywisp/|$STAGE/|g" {} +`,
-        LOAD_ENV_SH,
+        buildLoadEnvSh('"$STAGE"', { failOnExportError: true }),
         `${EDGE_HOLYWISP_BIN} -t --nginx-config "$STAGE/holywisp.conf"`,
       ]
         .filter(Boolean)
@@ -2869,7 +3084,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
     };
   }
 
-  const siteBase = rel.startsWith("sites-available/") ? path.basename(rel, ".conf") : null;
+  const siteBase = rel.startsWith("sites-available/") && rel.endsWith(".conf") ? path.basename(rel, ".conf") : null;
   const linkPath = siteBase ? `/etc/holywisp/sites-enabled/${siteBase}.conf` : "";
   let symlinkCmd = "";
   if (enable === true && siteBase) {
@@ -2877,6 +3092,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
   } else if (enable === false && siteBase) {
     symlinkCmd = `rm -f ${shQuote(linkPath)}`;
   }
+  const defaultMode = isEnv ? "0600" : "0640";
 
   const applyScript = [
     "set -euo pipefail",
@@ -2890,12 +3106,15 @@ export async function configApply({ file, content, dryRun = false, enable = null
     'if [ -n "$LINK" ] && [ -L "$LINK" ]; then HAD_LINK=1; fi',
     'mkdir -p "$(dirname "$DEST")"',
     'cat > "$NEW"',
-    'chmod 0640 "$NEW" || true',
+    // The service reads these files as its own user, so the group has to stay the one the
+    // previous file had. Copying the mode alone left a root written file as root:root, and
+    // the service then could not read it: the config check failed with "Permission denied"
+    // and the deploy rolled back.
+    `if [ "$HAD_PREV" -eq 1 ]; then chmod --reference="$PREV" "$NEW" 2>/dev/null || chmod ${defaultMode} "$NEW" || true; chown --reference="$PREV" "$NEW" 2>/dev/null || true; else chmod ${defaultMode} "$NEW" || true; fi`,
     'mv "$NEW" "$DEST"',
     symlinkCmd,
     "set +e",
-    LOAD_ENV_SH,
-    `OUT=$(${EDGE_HOLYWISP_BIN} -t --nginx-config ${shQuote(EDGE_NGINX_CONF)} 2>&1)`,
+    `OUT=$({ ${buildLoadEnvSh("/etc/holywisp", { failOnExportError: true })} && ${EDGE_HOLYWISP_BIN} -t --nginx-config ${shQuote(EDGE_NGINX_CONF)}; } 2>&1)`,
     "RC=$?",
     "set -e",
     'if [ "$RC" -ne 0 ]; then',
@@ -2910,7 +3129,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
     .filter(Boolean)
     .join("\n");
 
-  const res = await sshRun(EDGE_HOST, applyScript, 20_000, { input: content });
+  const res = await _sshRun(EDGE_HOST, applyScript, 20_000, { input: content });
   if (!res.ok) {
     const fail = {
       ...formatFailureReport({
@@ -2925,13 +3144,13 @@ export async function configApply({ file, content, dryRun = false, enable = null
       targetPath: dest,
       rolledBack: true,
     };
-    if (!arguments[0]?._skipAudit) {
+    if (!_skipAudit) {
       await recordEdgeAudit({ action: "config_apply", target: rel, ok: false, summary: fail.summary });
     }
     return fail;
   }
 
-  if (!arguments[0]?._skipAudit) {
+  if (!_skipAudit) {
     await recordEdgeAudit({
       action: "config_apply",
       target: rel,
@@ -2956,38 +3175,32 @@ const PROTECTED_CORE_CONFIGS = new Set([
   "conf.d/upstreams.conf",
 ]);
 
-export async function configEdit({ file, edits = null, content = null, dryRun = false, enable = null, reload = true } = {}) {
+export async function configEdit({ file, edits = null, content = null, dryRun = false, enable = null, reload = true, _sshRun = sshRun, _skipAudit = false } = {}) {
   if (!file) throw new Error("`file` is required.");
   const isMainConf = file === EDGE_MAIN_CONF || file === "abulxt/holywisp.conf";
 
-  const current = await configRead({ file });
+  if (isRbacClientMode()) {
+    const clean = validateEdgeRelPath(file);
+    if (!clean.startsWith("sites-available/") || !clean.endsWith(".conf")) {
+      return { ok: false, error: "RBAC tenant mode can only modify sites-available/<site>.conf" };
+    }
+  }
+
+  const current = await readEdgeConfigRaw({ file, _sshRun });
   if (!current.ok) return current;
 
   let nextContent = typeof content === "string" && content.length > 0 ? content : current.content;
   if (Array.isArray(edits) && edits.length > 0) {
-    for (let i = 0; i < edits.length; i++) {
-      const { target, replacement } = edits[i] || {};
-      if (typeof target !== "string" || !target.length || typeof replacement !== "string") {
-        throw new Error(`Invalid edit at index ${i}: target and replacement strings are required.`);
-      }
-      if (!nextContent.includes(target)) {
-        return {
-          ok: false,
-          stage: "config-edit",
-          category: "config",
-          file: current.path,
-          summary: `Target text not found in ${current.path} for edit[${i}]: ${target.slice(0, 80)}`,
-        };
-      }
-      nextContent = nextContent.replaceAll(target, replacement);
-    }
+    const edited = applyConfigEdits(nextContent, edits, { isEnv: current.isEnv, filePath: current.path });
+    if (!edited.ok) return edited;
+    nextContent = edited.content;
   } else if (typeof content !== "string" || !content.length) {
     throw new Error("Provide either `edits` array or full `content`.");
   }
 
   if (isMainConf) {
     if (dryRun) {
-      const checkRes = await sshRun(
+      const checkRes = await _sshRun(
         EDGE_HOST,
         `TMP=$(mktemp); trap 'rm -f "$TMP"' EXIT; cat > "$TMP"; ${EDGE_HOLYWISP_BIN} -t --config "$TMP"`,
         15_000,
@@ -3012,7 +3225,10 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
       `DEST=${shQuote(EDGE_MAIN_CONF)}`,
       'PREV="${DEST}.prev"; NEW="${DEST}.new"',
       'cp -a "$DEST" "$PREV"',
-      'cat > "$NEW"; chmod 0640 "$NEW" || true; mv "$NEW" "$DEST"',
+      // The service reads the config as its own user, so the group of the previous file has
+      // to be kept: chmod alone left a root written file as root:root, and the service could
+      // not read it.
+      'cat > "$NEW"; chmod --reference="$PREV" "$NEW" 2>/dev/null || chmod 0640 "$NEW" || true; chown --reference="$PREV" "$NEW" 2>/dev/null || true; mv "$NEW" "$DEST"',
       "set +e",
       `OUT=$(${EDGE_HOLYWISP_BIN} -t --config "$DEST" 2>&1)`,
       "RC=$?; set -e",
@@ -3021,7 +3237,7 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
       ...(reload ? ["systemctl kill -s HUP abulxt-edge-wisp.service", "systemctl is-active --quiet abulxt-edge-wisp.service"] : []),
     ].join("\n");
 
-    const mainRes = await sshRun(EDGE_HOST, applyMain, 20_000, { input: nextContent });
+    const mainRes = await _sshRun(EDGE_HOST, applyMain, 20_000, { input: nextContent });
     if (!mainRes.ok) {
       const fail = {
         ...formatFailureReport({
@@ -3036,15 +3252,19 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
         targetPath: EDGE_MAIN_CONF,
         rolledBack: true,
       };
-      await recordEdgeAudit({ action: "config_edit", target: EDGE_MAIN_CONF, ok: false, summary: fail.summary });
+      if (!_skipAudit) {
+        await recordEdgeAudit({ action: "config_edit", target: EDGE_MAIN_CONF, ok: false, summary: fail.summary });
+      }
       return fail;
     }
-    await recordEdgeAudit({
-      action: "config_edit",
-      target: EDGE_MAIN_CONF,
-      ok: true,
-      summary: `Edited ${EDGE_MAIN_CONF} (reloaded=${Boolean(reload)})`,
-    });
+    if (!_skipAudit) {
+      await recordEdgeAudit({
+        action: "config_edit",
+        target: EDGE_MAIN_CONF,
+        ok: true,
+        summary: `Edited ${EDGE_MAIN_CONF} (reloaded=${Boolean(reload)})`,
+      });
+    }
     return {
       ok: true,
       dryRun: false,
@@ -3060,9 +3280,10 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
     dryRun,
     enable,
     reload,
+    _sshRun,
     _skipAudit: true,
   });
-  if (!dryRun) {
+  if (!dryRun && !_skipAudit) {
     await recordEdgeAudit({
       action: "config_edit",
       target: file,
@@ -3073,10 +3294,10 @@ export async function configEdit({ file, edits = null, content = null, dryRun = 
   return applied;
 }
 
-export async function configDelete({ file, force = false, purge = false, reload = true } = {}) {
+export async function configDelete({ file, force = false, purge = false, reload = true, _sshRun = sshRun, _skipAudit = false } = {}) {
   const rel = validateEdgeRelPath(file);
   if (isRbacClientMode()) {
-    if (!rel.startsWith("sites-available/")) {
+    if (!rel.startsWith("sites-available/") || !rel.endsWith(".conf")) {
       return { ok: false, stage: "config-delete", targetPath: `/etc/holywisp/${rel}`, error: "RBAC tenant mode can only delete sites-available/<site>.conf." };
     }
     return rbacSiteDelete({ site: path.basename(rel, ".conf"), purge, reload });
@@ -3131,7 +3352,7 @@ export async function configDelete({ file, force = false, purge = false, reload 
     'echo "$OUT"',
   ].join("\n");
 
-  const res = await sshRun(EDGE_HOST, script, 20_000);
+  const res = await _sshRun(EDGE_HOST, script, 20_000);
   if (!res.ok) {
     const fail = {
       ...formatFailureReport({
@@ -3146,16 +3367,20 @@ export async function configDelete({ file, force = false, purge = false, reload 
       targetPath: dest,
       rolledBack: true,
     };
-    await recordEdgeAudit({ action: "config_delete", target: rel, ok: false, summary: fail.summary });
+    if (!_skipAudit) {
+      await recordEdgeAudit({ action: "config_delete", target: rel, ok: false, summary: fail.summary });
+    }
     return fail;
   }
 
-  await recordEdgeAudit({
-    action: "config_delete",
-    target: rel,
-    ok: true,
-    summary: `Deleted ${dest} (purge=${Boolean(purge)}, reloaded=${Boolean(reload)})`,
-  });
+  if (!_skipAudit) {
+    await recordEdgeAudit({
+      action: "config_delete",
+      target: rel,
+      ok: true,
+      summary: `Deleted ${dest} (purge=${Boolean(purge)}, reloaded=${Boolean(reload)})`,
+    });
+  }
   return {
     ok: true,
     targetPath: dest,
@@ -3413,6 +3638,31 @@ export async function runProjectTest({ project, repoPath, suite = "default", fil
   };
 }
 
+export function collectExtBundles(sourceDirs) {
+  const byName = new Map();
+  for (const dir of sourceDirs || []) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith(".") || !ent.isDirectory()) continue;
+      const subDir = path.join(dir, ent.name);
+      const manifestPath = path.join(subDir, "manifest.json");
+      try {
+        fs.accessSync(manifestPath, fs.constants.R_OK);
+      } catch {
+        continue;
+      }
+      byName.set(ent.name, { name: ent.name, localDir: subDir, sourceDir: dir });
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
   if (stepSpec.kind === "cf-worker") {
     const cfgPath = path.isAbsolute(stepSpec.configPath || "")
@@ -3433,6 +3683,15 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         stage: "backup-and-sync",
         category: "deploy",
         summary: `Missing built artifact: ${localFile}. Run hw_build or pass build=true.`,
+      };
+    }
+    const staleBinaryErr = checkStaleBinaryArtifact(sourceRoot, localFile);
+    if (staleBinaryErr) {
+      return {
+        ok: false,
+        stage: "backup-and-sync",
+        category: "deploy",
+        summary: staleBinaryErr,
       };
     }
     if (dryRun) {
@@ -3485,7 +3744,7 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
               ]
             : []),
         ].join("\n");
-    const swapRes = await sshRun(stepSpec.host, swapCmd, isEdgeWispUnit ? 60_000 : 30_000);
+    const swapRes = await sshRun(stepSpec.host, swapCmd, isEdgeWispUnit ? 90_000 : 30_000);
     if (!swapRes.ok) {
       return formatFailureReport({
         stage: "atomic-swap",
@@ -3784,6 +4043,216 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
     };
   }
 
+  if (stepSpec.kind === "rsync-ext-bundles") {
+    const rawDirs = Array.isArray(stepSpec.localDirs)
+      ? stepSpec.localDirs
+      : stepSpec.localDir
+        ? [stepSpec.localDir]
+        : [];
+    const localDirs = rawDirs.map((d) => (path.isAbsolute(d) ? d : path.join(sourceRoot, d)));
+    const bundles = collectExtBundles(localDirs);
+    if (bundles.length === 0) {
+      return {
+        ok: false,
+        stage: "backup-and-sync",
+        category: "deploy",
+        summary: `No readable extension bundles (with manifest.json) found in: ${localDirs.join(", ")}`,
+      };
+    }
+
+    const remoteDir = stepSpec.remoteDir;
+    const chmodSpec = stepSpec.chmod || "Du=rwx,Dgo=rx,Fu=rw,Fgo=r";
+    // Each source is a bundle directory without a trailing slash so --delete cleans
+    // stale files inside each synced vendor directory without touching sibling paths
+    // under /opt/holt/extensions or anything else under /opt/holt.
+    const args = [
+      ...RSYNC_OPTS,
+      `--chmod=${chmodSpec}`,
+      ...bundles.map((b) => b.localDir),
+      `${stepSpec.host}:${remoteDir}/`,
+    ];
+
+    if (dryRun) {
+      return {
+        ok: true,
+        kind: "rsync-ext-bundles",
+        dryRun: true,
+        localDirs,
+        remoteDir: `${stepSpec.host}:${remoteDir}`,
+        bundleCount: bundles.length,
+        bundles,
+        rsyncCommand: ["rsync", ...args],
+        restarted: false,
+        reloaded: false,
+      };
+    }
+
+    if (stepSpec.mkdir) {
+      const parentDir = path.dirname(remoteDir);
+      const mkCmd = [
+        "set -euo pipefail",
+        `mkdir -p ${shQuote(remoteDir)}`,
+        `chmod 0755 ${shQuote(parentDir)} ${shQuote(remoteDir)}`,
+      ].join("\n");
+      const mkRes = await sshRun(stepSpec.host, mkCmd, 10_000);
+      if (!mkRes.ok) {
+        return formatFailureReport({
+          stage: "mkdir",
+          command: `mkdir -p ${remoteDir}`,
+          exitCode: mkRes.exitCode,
+          durationMs: mkRes.durationMs,
+          stdout: mkRes.stdout,
+          stderr: mkRes.stderr,
+          category: "deploy",
+        });
+      }
+    }
+
+    const syncRes = await runCommand("rsync", args, { timeoutMs: 300_000 });
+    if (!syncRes.ok) {
+      return formatFailureReport({
+        stage: "rsync-ext-bundles",
+        command: ["rsync", ...args],
+        exitCode: syncRes.exitCode,
+        durationMs: syncRes.durationMs,
+        stdout: syncRes.stdout,
+        stderr: syncRes.stderr,
+        category: "deploy",
+      });
+    }
+
+    if (stepSpec.reloadUnit) {
+      const sig = stepSpec.reloadSignal || "HUP";
+      const reloadScript = ["set -euo pipefail", ...buildActiveSlotReloadLines(stepSpec.reloadUnit, sig)].join("\n");
+      const relRes = await sshRun(stepSpec.host, reloadScript, 10_000);
+      if (!relRes.ok) {
+        return formatFailureReport({
+          stage: "reload",
+          command: `reload ${stepSpec.reloadUnit} (${sig})`,
+          exitCode: relRes.exitCode,
+          durationMs: relRes.durationMs,
+          stdout: relRes.stdout,
+          stderr: relRes.stderr,
+          category: "systemd",
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      kind: "rsync-ext-bundles",
+      dryRun: false,
+      localDirs,
+      remoteDir: `${stepSpec.host}:${remoteDir}`,
+      bundleCount: bundles.length,
+      bundles,
+      restarted: false,
+      reloaded: Boolean(stepSpec.reloadUnit),
+    };
+  }
+
+  if (stepSpec.kind === "rsync-file") {
+    const localPath = path.isAbsolute(stepSpec.localPath || "")
+      ? stepSpec.localPath
+      : path.join(sourceRoot, stepSpec.localPath || "");
+    if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
+      return {
+        ok: false,
+        stage: "backup-and-sync",
+        category: "deploy",
+        summary: `Missing file to sync: ${localPath}`,
+      };
+    }
+
+    const stat = fs.statSync(localPath);
+    const remotePath = stepSpec.remotePath;
+    const remoteParent = path.dirname(remotePath);
+    const chmodSpec = stepSpec.chmod || "Fu=rw,Fgo=r";
+    const args = [
+      "-a",
+      "--inplace",
+      "--no-compress",
+      `--chmod=${chmodSpec}`,
+      localPath,
+      `${stepSpec.host}:${remotePath}`,
+    ];
+
+    if (dryRun) {
+      return {
+        ok: true,
+        kind: "rsync-file",
+        dryRun: true,
+        localPath,
+        remotePath: `${stepSpec.host}:${remotePath}`,
+        bytes: stat.size,
+        rsyncCommand: ["rsync", ...args],
+        restarted: false,
+        reloaded: false,
+      };
+    }
+
+    if (stepSpec.mkdir) {
+      const mkCmd = [
+        "set -euo pipefail",
+        "umask 022",
+        `mkdir -p ${shQuote(remoteParent)}`,
+      ].join("\n");
+      const mkRes = await sshRun(stepSpec.host, mkCmd, 10_000);
+      if (!mkRes.ok) {
+        return formatFailureReport({
+          stage: "mkdir",
+          command: `mkdir -p ${remoteParent}`,
+          exitCode: mkRes.exitCode,
+          durationMs: mkRes.durationMs,
+          stdout: mkRes.stdout,
+          stderr: mkRes.stderr,
+          category: "deploy",
+        });
+      }
+    }
+
+    const syncRes = await runCommand("rsync", args, { timeoutMs: 120_000 });
+    if (!syncRes.ok) {
+      return formatFailureReport({
+        stage: "rsync-file",
+        command: ["rsync", ...args],
+        exitCode: syncRes.exitCode,
+        durationMs: syncRes.durationMs,
+        stdout: syncRes.stdout,
+        stderr: syncRes.stderr,
+        category: "deploy",
+      });
+    }
+
+    if (stepSpec.reloadUnit) {
+      const sig = stepSpec.reloadSignal || "HUP";
+      const reloadScript = ["set -euo pipefail", ...buildActiveSlotReloadLines(stepSpec.reloadUnit, sig)].join("\n");
+      const relRes = await sshRun(stepSpec.host, reloadScript, 10_000);
+      if (!relRes.ok) {
+        return formatFailureReport({
+          stage: "reload",
+          command: `reload ${stepSpec.reloadUnit} (${sig})`,
+          exitCode: relRes.exitCode,
+          durationMs: relRes.durationMs,
+          stdout: relRes.stdout,
+          stderr: relRes.stderr,
+          category: "systemd",
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      kind: "rsync-file",
+      dryRun: false,
+      localPath,
+      remotePath: `${stepSpec.host}:${remotePath}`,
+      bytes: stat.size,
+      restarted: false,
+      reloaded: Boolean(stepSpec.reloadUnit),
+    };
+  }
+
   if (stepSpec.kind === "scp-files") {
     const localFiles = stepSpec.files.map((f) => path.join(sourceRoot, f));
     for (const f of localFiles) {
@@ -3924,7 +4393,7 @@ export async function rollbackTarget({ target, mode }) {
             ]
           : []),
       ].join("\n");
-  const res = await sshRun(spec.host, cmd, isEdgeWispUnit ? 60_000 : 25_000);
+  const res = await sshRun(spec.host, cmd, isEdgeWispUnit ? 90_000 : 25_000);
   if (!res.ok) {
     return formatFailureReport({
       stage: "rollback",
@@ -3937,6 +4406,8 @@ export async function rollbackTarget({ target, mode }) {
     });
   }
   const healthChecks = await probeUrls(spec.healthUrls || [], {
+    retries: 15,
+    retryDelayMs: 1000,
     acceptStatuses: spec.healthAcceptStatuses || proj.healthAcceptStatuses || null,
   });
   return { ok: true, target: proj.name, mode: dMode, restoredFrom: `${spec.remotePath}.prev`, healthChecks };
@@ -3947,7 +4418,7 @@ export async function deploySingleCall({
   mode,
   domain = null,
   worktreePath = null,
-  build = false,
+  build = true,
   test = false,
   testTier = "default",
   checkConfig = false,
@@ -4004,6 +4475,7 @@ export async function deploySingleCall({
             : proj.builds?.[deployMode]
               ? deployMode
               : proj.defaultMode || "default";
+        if (proj.builds?.[buildMode]) {
         await jobManager.updateStage(job.jobId, "build", 20, 100, `Building ${proj.name} (${buildMode})`);
         const buildStart = Date.now();
         let buildStep = "";
@@ -4037,6 +4509,7 @@ export async function deploySingleCall({
         if (!bRes.ok) {
           await jobManager.finishJob(job.jobId, false, bRes);
           return { ...bRes, jobId: job.jobId };
+        }
         }
       }
 
@@ -4173,6 +4646,8 @@ export async function deploySingleCall({
         healthChecks =
           urls.length > 0
             ? await probeUrls(urls, {
+                retries: 15,
+                retryDelayMs: 1000,
                 acceptStatuses: spec.healthAcceptStatuses || proj.healthAcceptStatuses || null,
               })
             : [];

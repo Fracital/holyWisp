@@ -1,0 +1,405 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Giveaways & Rewards" activePath="/giveaways">
+  <div class="rbx-gw-root">
+    <section class="rbx-gw-hero">
+      <div class="rbx-gw-hero-copy">
+        <div class="rbx-gw-badge">Fracital Services Discord Exclusive</div>
+        <h1 class="rbx-gw-title">Robux, Tix &amp; Item Giveaways</h1>
+        <p class="rbx-gw-subtitle">
+          Link your Discord account, stay in <strong>Fracital Services</strong>, and enter active giveaways in one click.
+          New accounts also unlock a Tix signup bonus and progressive daily streak rewards.
+        </p>
+        <div class="rbx-gw-hero-actions">
+          <a href="/signup" class="rbx-btn rbx-btn-primary">Create Free Account</a>
+          <a href="/my/account" class="rbx-btn">Link Discord Account</a>
+        </div>
+      </div>
+      <div class="rbx-gw-bonus-card">
+        <div class="rbx-gw-bonus-label">Signup Bonus</div>
+        <div id="gw-signup-bonus" class="rbx-gw-bonus-val">100 Tix</div>
+        <div id="gw-daily-grant" class="rbx-gw-bonus-sub">+ 10 Tix daily base grant</div>
+      </div>
+    </section>
+
+    <div id="gw-ref-banner" class="rbx-panel rbx-gw-ref-banner" hidden>
+      Arrived from Discord! Sign in and click <strong>Enter Giveaway</strong> below to lock in your spot.
+    </div>
+
+    <div id="gw-alert" class="rbx-panel rbx-gw-alert" role="status" aria-live="polite" hidden></div>
+
+    <section class="rbx-section">
+      <div class="rbx-section-head">
+        <h2 class="rbx-section-title">Active &amp; Recent Giveaways</h2>
+        <button id="gw-refresh-btn" type="button" class="rbx-btn rbx-btn-sm">Refresh</button>
+      </div>
+      <div id="gw-list" class="rbx-gw-grid">
+        <div class="rbx-panel" style="padding:20px;color:var(--rbx-text-muted)">Loading giveaways...</div>
+      </div>
+    </section>
+
+    <section class="rbx-section">
+      <div class="rbx-section-head">
+        <h2 class="rbx-section-title">Progressive Random Reward Tiers</h2>
+      </div>
+      <div id="gw-tiers" class="rbx-gw-tiers-grid"></div>
+    </section>
+  </div>
+
+  <style>
+    .rbx-gw-root {
+      max-width: 970px;
+      margin: 0 auto;
+      padding: 12px 0 40px;
+    }
+    .rbx-gw-hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      padding: 28px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #1e2433 0%, #2c3554 100%);
+      color: #ffffff;
+      margin-bottom: 18px;
+    }
+    .rbx-gw-hero-copy {
+      flex: 1 1 380px;
+      min-width: 0;
+    }
+    .rbx-gw-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(88, 101, 242, 0.35);
+      border: 1px solid rgba(138, 148, 255, 0.5);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+    .rbx-gw-title {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 800;
+    }
+    .rbx-gw-subtitle {
+      margin: 0 0 18px;
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .rbx-gw-hero-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .rbx-gw-bonus-card {
+      flex: 0 0 210px;
+      padding: 18px 20px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      text-align: center;
+    }
+    .rbx-gw-bonus-label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: rgba(255, 255, 255, 0.72);
+      font-weight: 700;
+    }
+    .rbx-gw-bonus-val {
+      font-size: 30px;
+      font-weight: 800;
+      margin: 6px 0 4px;
+      color: #ffd166;
+    }
+    .rbx-gw-bonus-sub {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.8);
+    }
+    .rbx-gw-ref-banner {
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      border-left: 4px solid #5865f2;
+      font-size: 14px;
+    }
+    .rbx-gw-alert {
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      font-size: 14px;
+    }
+    .rbx-gw-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    .rbx-gw-card {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .rbx-gw-card-highlight {
+      border: 2px solid #5865f2;
+    }
+    .rbx-gw-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rbx-gw-prize {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #e9f8f2;
+      color: #007a4d;
+    }
+    .rbx-gw-status {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-gw-card-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .rbx-gw-card-desc {
+      margin: 0;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+      line-height: 1.45;
+      flex: 1;
+    }
+    .rbx-gw-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--rbx-text-muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--rbx-border);
+    }
+    .rbx-gw-tiers-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 10px;
+    }
+    .rbx-gw-tier {
+      padding: 14px;
+      text-align: center;
+    }
+    .rbx-gw-tier-day {
+      font-size: 11px;
+      text-transform: uppercase;
+      font-weight: 700;
+      color: var(--rbx-text-muted);
+    }
+    .rbx-gw-tier-label {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 4px 0;
+    }
+    .rbx-gw-tier-range {
+      font-size: 15px;
+      font-weight: 800;
+      color: #d98a00;
+    }
+  </style>
+
+  <script>
+    interface GiveawayItem {
+      id: number;
+      title: string;
+      description: string;
+      rewardType: 'robux' | 'tix' | 'item';
+      rewardAmount: number;
+      rewardItemId: number | null;
+      rewardItemName: string;
+      requireDiscordGuild: boolean;
+      discordGuildId: string;
+      discordGuildName: string;
+      status: 'active' | 'drawn' | 'cancelled';
+      winner: { accountId: number; username: string } | null;
+      endsAt: string | null;
+      entryCount: number;
+      entered: boolean;
+    }
+
+    interface RewardTier {
+      day: number;
+      minTix: number;
+      maxTix: number;
+      label: string;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const focusId = Number(params.get('id') || '0');
+    const ref = params.get('ref') || '';
+
+    if (ref === 'discord') {
+      const b = document.getElementById('gw-ref-banner');
+      if (b) b.hidden = false;
+    }
+
+    function escapeHtml(s: string): string {
+      return String(s).replace(/[&<>"']/g, (ch) => {
+        if (ch === '&') return '&amp;';
+        if (ch === '<') return '&lt;';
+        if (ch === '>') return '&gt;';
+        if (ch === '"') return '&quot;';
+        return '&#39;';
+      });
+    }
+
+    function setAlert(msg: string, actionHref?: string, actionLabel?: string): void {
+      const el = document.getElementById('gw-alert');
+      if (!el) return;
+      el.hidden = false;
+      el.innerHTML =
+        `<span>${escapeHtml(msg)}</span>` +
+        (actionHref && actionLabel
+          ? ` <a href="${escapeHtml(actionHref)}" class="rbx-btn rbx-btn-sm" style="margin-left:10px">${escapeHtml(actionLabel)}</a>`
+          : '');
+    }
+
+    function formatPrize(g: GiveawayItem): string {
+      if (g.rewardType === 'robux') return `${g.rewardAmount.toLocaleString()} Robux`;
+      if (g.rewardType === 'tix') return `${g.rewardAmount.toLocaleString()} Tix`;
+      return g.rewardItemName || `Item #${g.rewardItemId || 0}`;
+    }
+
+    async function loadRewards(): Promise<void> {
+      try {
+        const res = await fetch('/roblox/rewards/signup-bonus', { credentials: 'include' });
+        const data = await res.json();
+        const b = document.getElementById('gw-signup-bonus');
+        const d = document.getElementById('gw-daily-grant');
+        if (b && typeof data.signupBonusTix === 'number') b.textContent = `${data.signupBonusTix} Tix`;
+        if (d && typeof data.dailyGrantTix === 'number') d.textContent = `+ ${data.dailyGrantTix} Tix daily base grant`;
+        const tiersEl = document.getElementById('gw-tiers');
+        if (tiersEl && Array.isArray(data.tiers)) {
+          tiersEl.innerHTML = (data.tiers as RewardTier[])
+            .map(
+              (t) => `
+              <div class="rbx-panel rbx-gw-tier">
+                <div class="rbx-gw-tier-day">Day ${t.day}</div>
+                <div class="rbx-gw-tier-label">${escapeHtml(t.label)}</div>
+                <div class="rbx-gw-tier-range">${t.minTix} - ${t.maxTix} Tix</div>
+              </div>`,
+            )
+            .join('');
+        }
+      } catch {
+        // Keep static defaults.
+      }
+    }
+
+    async function loadGiveaways(): Promise<void> {
+      const listEl = document.getElementById('gw-list');
+      if (!listEl) return;
+      try {
+        const res = await fetch('/roblox/giveaways', { credentials: 'include' });
+        const data = await res.json();
+        const items: GiveawayItem[] = data.giveaways || [];
+        if (!items.length) {
+          listEl.innerHTML =
+            '<div class="rbx-panel" style="padding:22px;color:var(--rbx-text-muted)">No giveaways posted right now. Check back soon or watch Fracital Services on Discord.</div>';
+          return;
+        }
+        listEl.innerHTML = items
+          .map((g) => {
+            const highlighted = focusId > 0 && g.id === focusId ? ' rbx-gw-card-highlight' : '';
+            const endsTxt = g.endsAt ? `Ends ${new Date(g.endsAt).toLocaleString()}` : 'Open until drawn';
+            const btnHtml =
+              g.status === 'active'
+                ? g.entered
+                  ? `<button type="button" class="rbx-btn" disabled>Entered</button>`
+                  : `<button type="button" class="rbx-btn rbx-btn-primary" data-enter-gw="${g.id}">Enter Giveaway</button>`
+                : g.winner
+                  ? `<div style="font-size:13px;font-weight:700">Winner: ${escapeHtml(g.winner.username || `#${g.winner.accountId}`)}</div>`
+                  : `<button type="button" class="rbx-btn" disabled>Closed</button>`;
+            return `
+              <article class="rbx-panel rbx-gw-card${highlighted}">
+                <div class="rbx-gw-card-top">
+                  <span class="rbx-gw-prize">${escapeHtml(formatPrize(g))}</span>
+                  <span class="rbx-gw-status">${escapeHtml(g.status)}</span>
+                </div>
+                <h3 class="rbx-gw-card-title">${escapeHtml(g.title)}</h3>
+                <p class="rbx-gw-card-desc">${escapeHtml(g.description || 'Enter for a chance to win!')}</p>
+                ${
+                  g.requireDiscordGuild
+                    ? '<div style="font-size:12px;color:#5865f2;font-weight:600">Requires Fracital Services Discord</div>'
+                    : ''
+                }
+                ${btnHtml}
+                <div class="rbx-gw-meta">
+                  <span data-gw-count="${g.id}">${g.entryCount} ${g.entryCount === 1 ? 'entry' : 'entries'}</span>
+                  <span>${escapeHtml(endsTxt)}</span>
+                </div>
+              </article>`;
+          })
+          .join('');
+
+        listEl.querySelectorAll<HTMLButtonElement>('[data-enter-gw]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const gid = btn.dataset.enterGw || '';
+            btn.disabled = true;
+            try {
+              const res = await fetch(`/roblox/giveaways/${encodeURIComponent(gid)}/enter`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+              });
+              const body = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                btn.disabled = false;
+                if (body.code === 'AUTH_REQUIRED') {
+                  setAlert(body.message || 'Sign in to enter this giveaway.', '/login', 'Log In');
+                } else if (body.code === 'DISCORD_NOT_LINKED') {
+                  setAlert(body.message || 'Link your Discord account first.', '/my/account', 'Link Discord');
+                } else {
+                  setAlert(body.message || `Could not enter giveaway (${res.status}).`);
+                }
+                window.rbxToast?.(body.message || 'Entry failed', 'error');
+                return;
+              }
+              btn.textContent = 'Entered';
+              const cntEl = document.querySelector(`[data-gw-count="${gid}"]`);
+              if (cntEl && typeof body.entryCount === 'number') {
+                cntEl.textContent = `${body.entryCount} ${body.entryCount === 1 ? 'entry' : 'entries'}`;
+              }
+              window.rbxToast?.(
+                body.alreadyEntered ? 'You are already entered!' : 'Entered giveaway!',
+                'success',
+              );
+            } catch (err) {
+              btn.disabled = false;
+              window.rbxToast?.(err instanceof Error ? err.message : 'Network error', 'error');
+            }
+          });
+        });
+      } catch (err) {
+        listEl.innerHTML = `<div class="rbx-panel" style="padding:20px;color:var(--rbx-text-muted)">${escapeHtml(
+          err instanceof Error ? err.message : 'Failed to load giveaways',
+        )}</div>`;
+      }
+    }
+
+    document.getElementById('gw-refresh-btn')?.addEventListener('click', () => void loadGiveaways());
+    void loadRewards();
+    void loadGiveaways();
+  </script>
+</Shell>

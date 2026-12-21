@@ -1,0 +1,27 @@
+---
+export interface TabItem {
+  id: string;
+  label: string;
+  active?: boolean;
+}
+
+interface Props {
+  id?: string;
+  tabs: TabItem[];
+}
+
+const { id = 'rbx-tabs', tabs = [] } = Astro.props;
+---
+<div id={id} class="rbx-tabs" role="tablist">
+  {tabs.map((t, idx) => (
+    <button
+      type="button"
+      class="rbx-tab"
+      role="tab"
+      data-tab-id={t.id}
+      aria-selected={t.active ?? idx === 0 ? 'true' : 'false'}
+    >
+      {t.label}
+    </button>
+  ))}
+</div>

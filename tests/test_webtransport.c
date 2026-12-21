@@ -1029,6 +1029,18 @@ int hw_quic_datagram_send(hw_quic_conn *q, const uint8_t *data, size_t len) {
 	return 0;
 }
 
+int hw_quic_datagram_send_parts(hw_quic_conn *q, const uint8_t *prefix, size_t prefix_len, const uint8_t *data,
+                                size_t len) {
+	if (q->closed || prefix_len > HW_QUIC_MAX_DGRAM || len > HW_QUIC_MAX_DGRAM - prefix_len) return -1;
+	size_t total = prefix_len + len;
+	if (total > q->dgram_max) return -1;
+	uint8_t buf[HW_QUIC_MAX_DGRAM];
+	if (prefix_len) memcpy(buf, prefix, prefix_len);
+	if (len) memcpy(buf + prefix_len, data, len);
+	ev_push(EV_DGRAM, q->peer, 0, buf, total, 0, 0);
+	return 0;
+}
+
 size_t hw_quic_datagram_max(const hw_quic_conn *q) {
 	return q->dgram_max;
 }

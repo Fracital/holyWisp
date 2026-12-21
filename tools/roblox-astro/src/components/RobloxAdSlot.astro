@@ -1,0 +1,100 @@
+---
+interface Props {
+  slotType: 1 | 2 | 3;
+  placement?: 'leaderboard' | 'skyscraper' | 'rectangle';
+}
+
+const { slotType, placement = slotType === 1 ? 'leaderboard' : slotType === 2 ? 'skyscraper' : 'rectangle' } = Astro.props;
+const label = placement === 'leaderboard' ? 'Advertisement' : 'Sponsored';
+---
+<aside
+  class={`abp rbx-ad-wrap rbx-ad-${placement}`}
+  data-rbx-ad-wrap={placement}
+  aria-label={label}
+>
+  <div class="rbx-ad-stage" data-rbx-ad-slot={String(slotType)}></div>
+  <div class="ad-annotations">
+    <span class="ad-identification-text">{label}</span>
+    <button
+      type="button"
+      class="rbx-ad-close"
+      data-rbx-ad-close
+      aria-label="Hide advertisement"
+    >
+      Close
+    </button>
+  </div>
+</aside>
+
+<style>
+  .rbx-ad-wrap {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin: 16px auto;
+    max-width: 100%;
+    background: transparent;
+  }
+
+  .rbx-ad-wrap.is-filled:not(.is-hidden):not(.is-paused) {
+    display: flex;
+  }
+
+  .rbx-ad-wrap.is-hidden,
+  .rbx-ad-wrap.is-paused {
+    display: none !important;
+  }
+
+  .rbx-ad-leaderboard {
+    width: 100%;
+    max-width: 728px;
+  }
+
+  .rbx-ad-rectangle {
+    width: 300px;
+  }
+
+  .rbx-ad-skyscraper {
+    width: 160px;
+  }
+
+  .rbx-ad-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 0;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  .ad-annotations {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    font-size: 11px;
+    line-height: 1.2;
+    color: var(--rbx-text-secondary, #606162);
+    padding: 0 2px;
+  }
+
+  .rbx-ad-close {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+    opacity: 0.8;
+  }
+
+  .rbx-ad-close:hover {
+    opacity: 1;
+    background: rgba(128, 128, 128, 0.14);
+  }
+</style>

@@ -276,6 +276,8 @@ typedef struct hw_nginx_server {
 	char holt_guard_secret[256];
 	int holt_wisp_ticket;
 	int holt_wisp_check_ip;
+	int holt_filter;
+	char holt_filter_vendor[64];
 } hw_nginx_server;
 
 typedef struct hw_nginx_config {

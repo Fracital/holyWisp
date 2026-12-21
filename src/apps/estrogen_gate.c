@@ -171,7 +171,8 @@ static int is_exempt_path(const char *path) {
 	}
 	if (strncmp(path, "/api/", 5) == 0 || strncmp(path, "/pipe/", 6) == 0 || strncmp(path, "/wisp/", 6) == 0 ||
 	    strncmp(path, "/assets/", 8) == 0 || strncmp(path, "/vendor/", 8) == 0 || strncmp(path, "/libs/", 6) == 0 ||
-	    strncmp(path, "/_astro/", 8) == 0) {
+	    strncmp(path, "/_astro/", 8) == 0 || strncmp(path, "/roblox/tix/", 12) == 0 ||
+	    strcmp(path, "/roblox/tix") == 0) {
 		return 1;
 	}
 	return 0;

@@ -1,0 +1,1562 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Admin Console" activePath="/admin" hideSidebar={true}>
+  <div class="adm-root" id="adm-root">
+    <!-- Modern 2027 Roblox Foundation Command Bar -->
+    <header class="adm-topbar">
+      <div class="adm-topbar-left">
+        <a href="/home" class="adm-brand" title="Back to Roblox">
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <path d="M7.91703 2L2 24.083L24.083 30L30 7.91703L7.91703 2ZM17.6487 18.8869L12.7131 17.5644L14.0356 12.6288L18.9712 13.9513L17.6487 18.8869Z" fill="currentColor" transform="scale(0.88)" />
+          </svg>
+        </a>
+        <div>
+          <div class="adm-topbar-title">
+            Admin Console
+            <span class="adm-env-pill" id="adm-db-badge">LIVE</span>
+          </div>
+          <div class="adm-topbar-sub" id="adm-operator-label">Verifying administrator session...</div>
+        </div>
+      </div>
+
+      <form class="adm-search-bar" id="adm-quick-jump-form" role="search">
+        <svg class="adm-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.35-4.35" />
+        </svg>
+        <input
+          id="adm-quick-jump-input"
+          type="search"
+          class="adm-search-input"
+          placeholder="Search User ID, @username, or email"
+          autocomplete="off"
+        />
+        <button type="submit" class="adm-btn adm-btn--primary adm-btn--sm">Lookup</button>
+      </form>
+
+      <div class="adm-topbar-right">
+        <div class="adm-flag-strip" id="adm-flag-strip"></div>
+        <button type="button" class="adm-btn adm-btn--sm" id="adm-token-btn">API Token</button>
+        <button type="button" class="adm-btn adm-btn--sm" id="adm-refresh-btn">Refresh</button>
+      </div>
+    </header>
+
+    <!-- Live Site-Wide Banner Preview -->
+    <div id="adm-banner-preview" class="adm-site-banner" hidden></div>
+
+    <!-- Auth / Token Gate -->
+    <section id="adm-auth-gate" class="adm-card adm-auth-gate" hidden>
+      <h2>Administrator access required</h2>
+      <p class="adm-muted" id="adm-auth-msg">
+        Sign in with an administrator account or supply a valid <code>X-Admin-Token</code>.
+      </p>
+      <form id="adm-token-form" class="adm-inline-form" style="margin-top:14px">
+        <input
+          id="adm-token-input"
+          type="password"
+          class="adm-input"
+          style="flex:1;min-width:220px"
+          placeholder="Operator admin token"
+          autocomplete="off"
+        />
+        <button type="submit" class="adm-btn adm-btn--primary">Authenticate</button>
+        <button type="button" class="adm-btn" id="adm-token-clear-btn">Clear</button>
+      </form>
+    </section>
+
+    <!-- Main Workbench -->
+    <div id="adm-shell" hidden>
+      <!-- KPI Row -->
+      <section class="adm-kpi-row" aria-label="Platform metrics">
+        <div class="adm-kpi-card">
+          <div class="adm-kpi-label">Accounts</div>
+          <div class="adm-kpi-value" id="kpi-users">0</div>
+          <div class="adm-kpi-sub" id="kpi-users-sub">0 active sessions</div>
+        </div>
+        <div class="adm-kpi-card">
+          <div class="adm-kpi-label">Moderated</div>
+          <div class="adm-kpi-value" id="kpi-banned">0</div>
+          <div class="adm-kpi-sub" id="kpi-banned-sub">0 poisoned</div>
+        </div>
+        <div class="adm-kpi-card">
+          <div class="adm-kpi-label">Asset Queue</div>
+          <div class="adm-kpi-value" id="kpi-assets">0</div>
+          <div class="adm-kpi-sub">pending or flagged</div>
+        </div>
+        <div class="adm-kpi-card">
+          <div class="adm-kpi-label">Servers</div>
+          <div class="adm-kpi-value" id="kpi-servers">0</div>
+          <div class="adm-kpi-sub" id="kpi-servers-sub">0 players · 0 private</div>
+        </div>
+        <div class="adm-kpi-card">
+          <div class="adm-kpi-label">Circulation</div>
+          <div class="adm-kpi-value" id="kpi-robux">R$ 0</div>
+          <div class="adm-kpi-sub" id="kpi-tix">0 Tix</div>
+        </div>
+      </section>
+
+      <div class="adm-layout">
+        <!-- Vertical Navigation Rail (matches 2027 Roblox Settings aesthetic) -->
+        <nav class="adm-rail" aria-label="Admin sections">
+          <div class="adm-rail-group">Moderation</div>
+          <button type="button" class="adm-nav-item is-active" data-tab="users">
+            <span>Users &amp; Lookup</span>
+            <span class="adm-nav-count" id="adm-count-users">0</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-tab="assets">
+            <span>Asset Queue</span>
+            <span class="adm-nav-count adm-nav-count--warn" id="adm-count-assets">0</span>
+          </button>
+
+          <div class="adm-rail-group">Platform</div>
+          <button type="button" class="adm-nav-item" data-tab="servers">
+            <span>Game &amp; VIP Servers</span>
+            <span class="adm-nav-count" id="adm-count-rooms">0</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-tab="economy">
+            <span>Economy</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-tab="giveaways">
+            <span>Giveaways</span>
+            <span class="adm-nav-count" id="adm-count-giveaways">0</span>
+          </button>
+
+          <div class="adm-rail-group">Operations</div>
+          <button type="button" class="adm-nav-item" data-tab="site">
+            <span>Banner &amp; Flags</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-tab="audit">
+            <span>Audit Log</span>
+            <span class="adm-nav-count" id="adm-count-audit">0</span>
+          </button>
+        </nav>
+
+        <!-- Content Area -->
+        <main class="adm-main">
+          <div id="adm-feedback" class="adm-feedback" role="status" hidden></div>
+
+          <!-- TAB: Users & Moderation -->
+          <section class="adm-panel" data-panel="users">
+            <div class="adm-panel-head">
+              <div>
+                <h2>Users &amp; Moderation</h2>
+                <p class="adm-muted">Customer Service lookup, security posture, session control, and moderation ladder.</p>
+              </div>
+              <form id="adm-user-search-form" class="adm-inline-form">
+                <input id="adm-user-search-input" class="adm-input" type="text" placeholder="Username, email, or ID" />
+                <button type="submit" class="adm-btn adm-btn--primary">Search</button>
+              </form>
+            </div>
+
+            <div class="adm-split-users">
+              <div class="adm-card adm-table-card">
+                <table class="adm-table">
+                  <thead>
+                    <tr>
+                      <th>Account</th>
+                      <th>Status</th>
+                      <th>Balances</th>
+                      <th>Posture</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="adm-users-tbody">
+                    <tr><td colspan="5" class="adm-muted">Loading accounts...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="adm-card" id="adm-user-dossier">
+                <h3>Account Dossier</h3>
+                <p class="adm-muted">Select an account to inspect profile metadata, security posture, active sessions, moderation notes, and penalty actions.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: Asset / Catalog Queue -->
+          <section class="adm-panel" data-panel="assets" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Asset &amp; Catalog Queue</h2>
+                <p class="adm-muted">Review pending and reported user-generated uploads.</p>
+              </div>
+              <div class="adm-inline-form">
+                <select id="adm-asset-filter" class="adm-select" aria-label="Filter assets by status">
+                  <option value="queue">Pending &amp; Flagged</option>
+                  <option value="all">All Assets</option>
+                  <option value="pending">Pending Only</option>
+                  <option value="flagged">Flagged Only</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="deleted">Deleted</option>
+                </select>
+                <button type="button" class="adm-btn" id="adm-assets-reload">Reload</button>
+              </div>
+            </div>
+            <div id="adm-assets-list" class="adm-asset-queue" aria-live="polite">
+              <div class="adm-empty-card">
+                <div class="adm-empty-title">Loading queue...</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: Game & Private Servers -->
+          <section class="adm-panel" data-panel="servers" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Game &amp; Private Servers</h2>
+                <p class="adm-muted">Inspect active <code>rcc_rooms</code> instances and Postgres private (VIP) servers.</p>
+              </div>
+              <button type="button" class="adm-btn" id="adm-rooms-reload">Reload</button>
+            </div>
+            <div id="adm-rooms-list" class="adm-rooms-grid" style="margin-bottom:18px">
+              <p class="adm-muted">Loading live rooms...</p>
+            </div>
+
+            <div class="adm-card adm-table-card">
+              <div style="padding:14px 16px;border-bottom:1px solid var(--adm-border)">
+                <h3 style="margin:0">Private (VIP) Servers</h3>
+              </div>
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Name</th>
+                    <th>Place</th>
+                    <th>Owner</th>
+                    <th>Status</th>
+                    <th>Price</th>
+                    <th>Expires</th>
+                  </tr>
+                </thead>
+                <tbody id="adm-vip-tbody">
+                  <tr><td colspan="7" class="adm-muted">Loading private servers...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB: Economy -->
+          <section class="adm-panel" data-panel="economy" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Economy Adjustments</h2>
+                <p class="adm-muted">Grant or roll back Robux or Tix with an immutable ledger entry. Bounds: +/-10,000,000.</p>
+              </div>
+            </div>
+
+            <div class="adm-card" style="margin-bottom:16px">
+              <form id="adm-econ-form" class="adm-econ-form">
+                <label>
+                  <span>Currency</span>
+                  <select id="adm-econ-currency" class="adm-select">
+                    <option value="robux">Robux (R$)</option>
+                    <option value="tix">Tickets (Tix)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Account ID</span>
+                  <input id="adm-econ-uid" class="adm-input" type="number" min="1" step="1" required placeholder="16" />
+                </label>
+                <label>
+                  <span>Delta</span>
+                  <input id="adm-econ-delta" class="adm-input" type="number" min="-10000000" max="10000000" step="1" required placeholder="500 or -250" />
+                </label>
+                <label>
+                  <span>Reason (CS ticket / justification)</span>
+                  <input id="adm-econ-reason" class="adm-input" type="text" minlength="3" required placeholder="e.g. Giveaway prize or refund" />
+                </label>
+                <button type="submit" class="adm-btn adm-btn--primary">Apply</button>
+              </form>
+            </div>
+
+            <div class="adm-card adm-table-card">
+              <div style="padding:14px 16px;border-bottom:1px solid var(--adm-border)">
+                <h3 style="margin:0">Recent Ledger Entries</h3>
+              </div>
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Timestamp</th>
+                    <th>Account</th>
+                    <th>Currency</th>
+                    <th>Delta</th>
+                    <th>Balance After</th>
+                    <th>Type</th>
+                    <th>Reference</th>
+                  </tr>
+                </thead>
+                <tbody id="adm-ledger-tbody">
+                  <tr><td colspan="8" class="adm-muted">Loading ledger...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB: Giveaways -->
+          <section class="adm-panel" data-panel="giveaways" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Giveaways &amp; Discord Rewards</h2>
+                <p class="adm-muted">Overview of Holt-synced giveaways on <code>roblox.in.net</code>.</p>
+              </div>
+              <a href="/giveaways" class="adm-btn adm-btn--primary" style="text-decoration:none">Open Giveaways Page</a>
+            </div>
+            <div class="adm-card adm-table-card">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Title</th>
+                    <th>Reward</th>
+                    <th>Entries</th>
+                    <th>Status</th>
+                    <th>Winner</th>
+                    <th>Discord Gate</th>
+                  </tr>
+                </thead>
+                <tbody id="adm-giveaways-tbody">
+                  <tr><td colspan="7" class="adm-muted">Loading giveaways...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB: Site Banner & Kill-Switches -->
+          <section class="adm-panel" data-panel="site" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Site Banner &amp; Operational Flags</h2>
+                <p class="adm-muted">Publish site-wide status banners and toggle core subsystem kill-switches.</p>
+              </div>
+            </div>
+
+            <div class="adm-split-2">
+              <div class="adm-card">
+                <h3>Site-Wide Status Banner</h3>
+                <form id="adm-banner-form" class="adm-stack-form">
+                  <label>
+                    <span>Severity</span>
+                    <select id="adm-banner-level" class="adm-select">
+                      <option value="none">None (hidden)</option>
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="critical">Critical</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Message</span>
+                    <input id="adm-banner-text" class="adm-input" type="text" maxlength="240" placeholder="Scheduled maintenance window..." />
+                  </label>
+                  <label>
+                    <span>Reason</span>
+                    <input id="adm-banner-reason" class="adm-input" type="text" placeholder="Incident reference" />
+                  </label>
+                  <button type="submit" class="adm-btn adm-btn--primary">Publish Banner</button>
+                </form>
+              </div>
+
+              <div class="adm-card">
+                <h3>Feature Kill-Switches</h3>
+                <form id="adm-flags-form" class="adm-stack-form">
+                  <label class="adm-switch-row">
+                    <div>
+                      <strong>Signups</strong>
+                      <div class="adm-muted">Allow new account registrations</div>
+                    </div>
+                    <input id="adm-flag-signups" type="checkbox" class="adm-switch-input" />
+                  </label>
+                  <label class="adm-switch-row">
+                    <div>
+                      <strong>Uploads</strong>
+                      <div class="adm-muted">Allow asset and place publishing</div>
+                    </div>
+                    <input id="adm-flag-uploads" type="checkbox" class="adm-switch-input" />
+                  </label>
+                  <label class="adm-switch-row">
+                    <div>
+                      <strong>Marketplace</strong>
+                      <div class="adm-muted">Allow catalog purchases and trades</div>
+                    </div>
+                    <input id="adm-flag-market" type="checkbox" class="adm-switch-input" />
+                  </label>
+                  <label class="adm-switch-row">
+                    <div>
+                      <strong>Play / RCC</strong>
+                      <div class="adm-muted">Allow launching live game rooms</div>
+                    </div>
+                    <input id="adm-flag-play" type="checkbox" class="adm-switch-input" />
+                  </label>
+                  <label>
+                    <span>Change reason</span>
+                    <input id="adm-flags-reason" class="adm-input" type="text" placeholder="Operational update" />
+                  </label>
+                  <button type="submit" class="adm-btn adm-btn--danger">Save Kill-Switches</button>
+                </form>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: Immutable Audit Log -->
+          <section class="adm-panel" data-panel="audit" hidden>
+            <div class="adm-panel-head">
+              <div>
+                <h2>Audit Log</h2>
+                <p class="adm-muted">Append-only record of all operator mutations. PUT, PATCH, and DELETE are blocked server-side.</p>
+              </div>
+              <form id="adm-audit-filter-form" class="adm-inline-form">
+                <input id="adm-audit-action" class="adm-input" type="text" placeholder="Filter action" />
+                <input id="adm-audit-actor" class="adm-input" type="text" placeholder="Filter actor" />
+                <button type="submit" class="adm-btn">Filter</button>
+              </form>
+            </div>
+            <div class="adm-card adm-table-card">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>Seq</th>
+                    <th>Timestamp</th>
+                    <th>Actor</th>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>Reason</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="adm-audit-tbody">
+                  <tr><td colspan="7" class="adm-muted">Loading audit log...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <style>
+    :root {
+      --adm-bg: #f7f7f8;
+      --adm-surface: #ffffff;
+      --adm-border: rgba(32, 34, 39, 0.12);
+      --adm-ink: #202227;
+      --adm-muted: #60646c;
+      --adm-blue: #335fff;
+      --adm-blue-hover: #254de0;
+      --adm-green: #0a7a42;
+      --adm-amber: #a15c00;
+      --adm-red: #c92a2a;
+    }
+
+    .adm-root,
+    .adm-root *,
+    .adm-root *::before,
+    .adm-root *::after {
+      box-sizing: border-box;
+    }
+
+    .adm-root {
+      font-family: var(--font-sans, 'Builder Sans', system-ui, -apple-system, sans-serif);
+      color: var(--adm-ink);
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px 20px 44px;
+      overflow-x: clip;
+    }
+
+    .adm-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--adm-surface);
+      border: 1px solid var(--adm-border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+    }
+    .adm-topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .adm-brand {
+      width: 36px; height: 36px; border-radius: 8px;
+      background: var(--adm-ink); color: #fff;
+      display: inline-flex; align-items: center; justify-content: center;
+      text-decoration: none; flex-shrink: 0;
+    }
+    .adm-topbar-title { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; letter-spacing: -0.01em; line-height: 1.2; }
+    .adm-topbar-sub { font-size: 12px; color: var(--adm-muted); margin-top: 2px; line-height: 1.2; }
+    .adm-env-pill { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #e8f5ee; color: var(--adm-green); letter-spacing: 0.04em; line-height: 1.4; }
+
+    .adm-search-bar {
+      display: flex; align-items: center; gap: 8px; flex: 1; max-width: 440px; min-width: 240px;
+      height: 40px;
+      background: var(--adm-bg); border: 1px solid var(--adm-border); border-radius: 9px; padding: 3px 4px 3px 11px;
+    }
+    .adm-search-bar:focus-within {
+      border-color: var(--adm-blue);
+      box-shadow: 0 0 0 3px rgba(51, 95, 255, 0.14);
+      background: var(--adm-surface);
+    }
+    .adm-search-ico { color: var(--adm-muted); flex-shrink: 0; }
+    .adm-search-input {
+      border: 0; background: transparent; flex: 1; height: 100%;
+      font-size: 13px; color: var(--adm-ink); outline: none; min-width: 0; padding: 0;
+    }
+
+    .adm-topbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .adm-flag-strip { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-right: 4px; }
+    .adm-flag-pill {
+      display: inline-flex; align-items: center; height: 22px;
+      font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 999px;
+      text-transform: uppercase; letter-spacing: 0.03em; line-height: 1;
+    }
+    .adm-flag-pill--on { background: #e8f5ee; color: var(--adm-green); }
+    .adm-flag-pill--off { background: #fdecec; color: var(--adm-red); }
+
+    .adm-site-banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; font-weight: 600; font-size: 13px; }
+    .adm-site-banner--info { background: #ebf2ff; border: 1px solid #b8d0ff; color: #1540a8; }
+    .adm-site-banner--warning { background: #fff6e5; border: 1px solid #f7cf7d; color: #7a4600; }
+    .adm-site-banner--critical { background: #fdecec; border: 1px solid #f5b5b5; color: #8c1717; }
+
+    .adm-auth-gate { max-width: 520px; margin: 40px auto; padding: 24px; }
+    .adm-auth-gate h2 { margin: 0 0 8px 0; font-size: 20px; }
+
+    .adm-kpi-row {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .adm-kpi-card {
+      background: var(--adm-surface);
+      border: 1px solid var(--adm-border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      min-width: 0;
+    }
+    .adm-kpi-label { font-size: 12px; font-weight: 600; color: var(--adm-muted); line-height: 1.25; }
+    .adm-kpi-value { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-top: 4px; line-height: 1.15; }
+    .adm-kpi-sub { font-size: 12px; color: var(--adm-muted); margin-top: 4px; line-height: 1.25; }
+
+    .adm-layout { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 12px; align-items: start; }
+    .adm-rail {
+      background: var(--adm-surface);
+      border: 1px solid var(--adm-border);
+      border-radius: 12px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .adm-rail-group {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--adm-muted);
+      padding: 10px 10px 4px;
+    }
+    .adm-rail-group:first-child { padding-top: 4px; }
+    .adm-nav-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; height: 36px; border: 0; background: transparent; color: var(--adm-ink);
+      font-size: 13px; font-weight: 600; padding: 0 10px; border-radius: 8px;
+      cursor: pointer; text-align: left; position: relative;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .adm-nav-item:hover { background: var(--adm-bg); }
+    .adm-nav-item.is-active { background: #eef2ff; color: var(--adm-blue); }
+    .adm-nav-item.is-active::before {
+      content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--adm-blue);
+    }
+    .adm-nav-count {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 22px; height: 20px; font-size: 11px; font-weight: 700; padding: 0 6px;
+      border-radius: 999px; background: #eceef2; color: var(--adm-ink); line-height: 1;
+    }
+    .adm-nav-count--warn { background: #fff0d4; color: var(--adm-amber); }
+
+    .adm-main { min-width: 0; }
+    .adm-panel-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 12px;
+    }
+    .adm-panel-head h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.015em; line-height: 1.2; }
+    .adm-panel-head p { margin: 3px 0 0 0; }
+
+    .adm-split-users { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+    .adm-split-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+
+    .adm-card {
+      background: var(--adm-surface);
+      border: 1px solid var(--adm-border);
+      border-radius: 12px;
+      padding: 16px;
+      min-width: 0;
+    }
+    .adm-table-card { padding: 0; overflow-x: auto; }
+    .adm-card h3 { margin: 0 0 10px 0; font-size: 15px; font-weight: 700; line-height: 1.25; }
+
+    .adm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .adm-table th, .adm-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--adm-border); vertical-align: middle; }
+    .adm-table th { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--adm-muted); background: #fafafa; white-space: nowrap; }
+    .adm-table tbody tr:last-child td { border-bottom: 0; }
+    .adm-table tbody tr:hover td { background: #fafbff; }
+
+    .adm-input, .adm-select {
+      height: 36px; padding: 0 11px; border: 1px solid var(--adm-border); border-radius: 8px;
+      font-size: 13px; font-family: inherit; background: var(--adm-surface); color: var(--adm-ink);
+      outline: none; transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .adm-input:focus, .adm-select:focus {
+      border-color: var(--adm-blue);
+      box-shadow: 0 0 0 3px rgba(51, 95, 255, 0.12);
+    }
+    .adm-btn {
+      height: 36px; padding: 0 13px; border: 1px solid var(--adm-border); border-radius: 8px;
+      background: var(--adm-surface); color: var(--adm-ink); font-weight: 600; font-size: 13px;
+      font-family: inherit; line-height: 1; white-space: nowrap;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .adm-btn:hover { background: var(--adm-bg); }
+    .adm-btn--sm { height: 32px; padding: 0 11px; font-size: 12px; border-radius: 8px; }
+    .adm-btn--primary { background: var(--adm-blue); border-color: var(--adm-blue); color: #fff; }
+    .adm-btn--primary:hover { background: var(--adm-blue-hover); border-color: var(--adm-blue-hover); }
+    .adm-btn--warn { background: #fff4e0; border-color: #f3c878; color: var(--adm-amber); }
+    .adm-btn--warn:hover { background: #ffebc4; border-color: #ebb75a; }
+    .adm-btn--danger { background: #fdecec; border-color: #f3b5b5; color: var(--adm-red); }
+    .adm-btn--danger:hover { background: #fbd8d8; border-color: #eb9c9c; }
+    .adm-btn--poison { background: #260808; border-color: #260808; color: #ffd8d8; }
+    .adm-btn--poison:hover { background: #3b0d0d; border-color: #3b0d0d; }
+    .adm-btn--ok { background: #e8f5ee; border-color: #9dd4b5; color: var(--adm-green); }
+    .adm-btn--ok:hover { background: #d6ede0; border-color: #82c49f; }
+
+    .adm-badge {
+      display: inline-flex; align-items: center; height: 22px; font-size: 10.5px; font-weight: 700;
+      padding: 0 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em;
+      background: #eceef2; color: var(--adm-ink); white-space: nowrap; line-height: 1;
+    }
+    .adm-badge--active, .adm-badge--approved, .adm-badge--ok { background: #e8f5ee; color: var(--adm-green); }
+    .adm-badge--warned, .adm-badge--pending { background: #fff4e0; color: var(--adm-amber); }
+    .adm-badge--banned, .adm-badge--flagged, .adm-badge--rejected { background: #fdecec; color: var(--adm-red); }
+    .adm-badge--terminated, .adm-badge--deleted, .adm-badge--poison { background: #260808; color: #ffd8d8; }
+    .adm-badge--admin { background: #eef2ff; color: var(--adm-blue); }
+    .adm-badge--type { background: #f0f2f5; color: #40444d; }
+
+    /* Asset Moderation Queue Card List */
+    .adm-asset-queue {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .adm-asset-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: var(--adm-surface);
+      border: 1px solid var(--adm-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      min-width: 0;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .adm-asset-card:hover {
+      border-color: rgba(32, 34, 39, 0.22);
+      box-shadow: 0 2px 8px rgba(16, 18, 22, 0.04);
+    }
+    .adm-asset-thumb {
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #eef2ff;
+      color: var(--adm-blue);
+      border: 1px solid rgba(51, 95, 255, 0.16);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      overflow: hidden;
+    }
+    .adm-asset-thumb--decal,
+    .adm-asset-thumb--shirt,
+    .adm-asset-thumb--tshirt,
+    .adm-asset-thumb--pants,
+    .adm-asset-thumb--face { background: #eef2ff; color: #254de0; border-color: rgba(51, 95, 255, 0.18); }
+    .adm-asset-thumb--hat,
+    .adm-asset-thumb--accessory,
+    .adm-asset-thumb--gear,
+    .adm-asset-thumb--bundle { background: #f3efff; color: #5b2fc9; border-color: rgba(91, 47, 201, 0.18); }
+    .adm-asset-thumb--audio { background: #fff4e0; color: var(--adm-amber); border-color: rgba(161, 92, 0, 0.2); }
+    .adm-asset-thumb--place,
+    .adm-asset-thumb--model,
+    .adm-asset-thumb--mesh { background: #e8f5ee; color: var(--adm-green); border-color: rgba(10, 122, 66, 0.18); }
+    .adm-asset-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    .adm-asset-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .adm-asset-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .adm-asset-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--adm-ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 340px;
+    }
+    .adm-asset-id {
+      font-size: 12px;
+      color: var(--adm-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .adm-asset-sub {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--adm-muted);
+    }
+    .adm-asset-prevnote {
+      font-size: 12px;
+      color: var(--adm-muted);
+      background: #f7f7f8;
+      border: 1px solid rgba(32, 34, 39, 0.08);
+      border-radius: 6px;
+      padding: 4px 8px;
+      overflow-wrap: anywhere;
+    }
+    .adm-asset-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .adm-asset-note {
+      width: 210px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid var(--adm-border);
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-family: inherit;
+      background: var(--adm-surface);
+      color: var(--adm-ink);
+      outline: none;
+    }
+    .adm-asset-note:focus {
+      border-color: var(--adm-blue);
+      box-shadow: 0 0 0 3px rgba(51, 95, 255, 0.12);
+    }
+    .adm-asset-btn-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .adm-asset-btn {
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      border-radius: 8px;
+    }
+
+    .adm-empty-card {
+      background: var(--adm-surface);
+      border: 1px dashed rgba(32, 34, 39, 0.2);
+      border-radius: 12px;
+      padding: 36px 20px;
+      text-align: center;
+    }
+    .adm-empty-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--adm-ink);
+      margin-bottom: 4px;
+    }
+    .adm-empty-sub {
+      font-size: 13px;
+      color: var(--adm-muted);
+      margin: 0;
+    }
+
+    .adm-feedback { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
+    .adm-feedback--ok { background: #e8f5ee; color: var(--adm-green); border: 1px solid #a8d9be; }
+    .adm-feedback--err { background: #fdecec; color: var(--adm-red); border: 1px solid #f5b5b5; }
+
+    .adm-inline-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .adm-stack-form { display: flex; flex-direction: column; gap: 10px; }
+    .adm-stack-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
+    .adm-switch-row {
+      flex-direction: row !important; align-items: center; justify-content: space-between;
+      padding: 10px 12px; border: 1px solid var(--adm-border); border-radius: 10px; background: #fafafa;
+      gap: 12px;
+    }
+    .adm-switch-input { width: 18px; height: 18px; accent-color: var(--adm-blue); cursor: pointer; flex-shrink: 0; }
+    .adm-econ-form { display: grid; grid-template-columns: 140px 110px 130px minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+    .adm-econ-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; min-width: 0; }
+    .adm-rooms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+    .adm-action-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .adm-action-grid .adm-btn { width: 100%; height: 32px; padding: 0 8px; }
+    .adm-posture-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+    .adm-dossier-item { padding: 8px 10px; border: 1px solid var(--adm-border); border-radius: 8px; background: #fafafa; font-size: 12.5px; margin-bottom: 6px; overflow-wrap: anywhere; }
+    .adm-muted { color: var(--adm-muted); font-size: 12.5px; }
+
+    @media (max-width: 1180px) {
+      .adm-asset-card {
+        flex-wrap: wrap;
+      }
+      .adm-asset-actions {
+        width: 100%;
+        padding-left: 62px;
+        flex-wrap: wrap;
+      }
+      .adm-asset-note {
+        flex: 1;
+        min-width: 180px;
+      }
+    }
+    @media (max-width: 1120px) {
+      .adm-kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .adm-split-users { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 820px) {
+      .adm-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .adm-layout { grid-template-columns: 1fr; }
+      .adm-split-2 { grid-template-columns: 1fr; }
+      .adm-econ-form { grid-template-columns: 1fr; }
+      .adm-asset-actions { padding-left: 0; }
+    }
+  </style>
+
+  <script>
+    import { escapeHtml } from '../lib/api';
+    import {
+      AdminApi,
+      MOD_NOTE_TEMPLATES,
+      formatRobux,
+      formatUnixTs,
+      getStoredAdminToken,
+      setStoredAdminToken,
+      type AssetDecision,
+      type BannerLevel,
+      type EconomyCurrency,
+      type ModerationAction,
+    } from '../lib/admin';
+
+    const authGate = document.getElementById('adm-auth-gate');
+    const authMsg = document.getElementById('adm-auth-msg');
+    const shell = document.getElementById('adm-shell');
+    const operatorLabel = document.getElementById('adm-operator-label');
+    const dbBadge = document.getElementById('adm-db-badge');
+    const feedbackEl = document.getElementById('adm-feedback');
+    const bannerPreview = document.getElementById('adm-banner-preview');
+    const flagStrip = document.getElementById('adm-flag-strip');
+
+    let activeTab = 'users';
+    let selectedUserId: number | null = null;
+
+    function badge(label: string, variant = ''): string {
+      const cls = variant || label.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      return `<span class="adm-badge adm-badge--${escapeHtml(cls)}">${escapeHtml(label)}</span>`;
+    }
+
+    function showFeedback(msg: string, ok = true): void {
+      if (!feedbackEl) return;
+      feedbackEl.textContent = msg;
+      feedbackEl.className = `adm-feedback ${ok ? 'adm-feedback--ok' : 'adm-feedback--err'}`;
+      feedbackEl.hidden = false;
+    }
+
+    function renderSiteBannerAndStrip(site: {
+      bannerText: string;
+      bannerLevel: string;
+      signups_enabled: boolean;
+      uploads_enabled: boolean;
+      market_enabled: boolean;
+      play_enabled: boolean;
+    }): void {
+      if (bannerPreview) {
+        if (site.bannerLevel !== 'none' && site.bannerText) {
+          bannerPreview.textContent = `[${site.bannerLevel.toUpperCase()}] ${site.bannerText}`;
+          bannerPreview.className = `adm-site-banner adm-site-banner--${site.bannerLevel}`;
+          bannerPreview.hidden = false;
+        } else {
+          bannerPreview.hidden = true;
+        }
+      }
+      if (flagStrip) {
+        const items: Array<[string, boolean]> = [
+          ['Signups', site.signups_enabled],
+          ['Uploads', site.uploads_enabled],
+          ['Market', site.market_enabled],
+          ['Play', site.play_enabled],
+        ];
+        flagStrip.innerHTML = items
+          .map(([k, on]) => `<span class="adm-flag-pill ${on ? 'adm-flag-pill--on' : 'adm-flag-pill--off'}">${escapeHtml(k)}: ${on ? 'ON' : 'OFF'}</span>`)
+          .join('');
+      }
+    }
+
+    function setText(id: string, val: string): void {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    }
+
+    function switchTab(tab: string): void {
+      activeTab = tab;
+      document.querySelectorAll<HTMLButtonElement>('.adm-nav-item').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.tab === tab);
+      });
+      document.querySelectorAll<HTMLElement>('.adm-panel').forEach((panel) => {
+        panel.hidden = panel.dataset.panel !== tab;
+      });
+      if (tab === 'users') void loadUsers();
+      else if (tab === 'assets') void loadAssets();
+      else if (tab === 'servers') void Promise.all([loadRooms(), loadVipServers()]);
+      else if (tab === 'economy') void loadLedger();
+      else if (tab === 'giveaways') void loadGiveaways();
+      else if (tab === 'site') void loadSite();
+      else if (tab === 'audit') void loadAudit();
+    }
+
+    async function loadOverview(): Promise<void> {
+      const ov = await AdminApi.overview();
+      setText('kpi-users', Number(ov.users).toLocaleString('en-US'));
+      setText('kpi-users-sub', `${ov.activeSessions ?? 0} active sessions · ${ov.adminUsers ?? 0} admins`);
+      setText('kpi-banned', Number(ov.bannedUsers).toLocaleString('en-US'));
+      setText('kpi-banned-sub', `${ov.poisonedUsers} poisoned`);
+      setText('kpi-assets', Number(ov.pendingAssets).toLocaleString('en-US'));
+      setText('kpi-servers', Number(ov.activeRooms).toLocaleString('en-US'));
+      setText('kpi-servers-sub', `${ov.activePlayers} players · ${ov.activeVipServers ?? 0} private`);
+      setText('kpi-robux', formatRobux(ov.robuxCirculation ?? 0));
+      setText('kpi-tix', `${Number(ov.tixCirculation ?? 0).toLocaleString('en-US')} Tix`);
+
+      setText('adm-count-users', String(ov.users));
+      setText('adm-count-assets', String(ov.pendingAssets));
+      setText('adm-count-rooms', String(ov.activeRooms));
+      setText('adm-count-giveaways', String(ov.activeGiveaways ?? 0));
+      setText('adm-count-audit', String(ov.auditCount));
+      if (dbBadge) {
+        dbBadge.textContent = ov.pgBacked ? 'POSTGRES' : 'MEMORY';
+      }
+      renderSiteBannerAndStrip(ov.site);
+    }
+
+    async function loadUsers(overrideQuery?: string): Promise<void> {
+      const tbody = document.getElementById('adm-users-tbody');
+      if (!tbody) return;
+      const input = document.getElementById('adm-user-search-input') as HTMLInputElement | null;
+      const q = overrideQuery !== undefined ? overrideQuery : (input?.value.trim() || '');
+      try {
+        const res = await AdminApi.searchUsers(q);
+        if (!res.users.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="adm-muted">No matching accounts.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = res.users
+          .map((u) => {
+            const flags: string[] = [];
+            if (u.isAdmin) flags.push(badge('Admin', 'admin'));
+            if (u.isGuest) flags.push(badge('Guest'));
+            if (u.email2faEnabled || u.totpEnabled) flags.push(badge('2FA', 'ok'));
+            if (u.fracitalLinked) flags.push(badge('Fracital', 'admin'));
+            if (u.discordLinked) flags.push(badge('Discord', 'ok'));
+            return `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(u.username)}</strong>
+                  <div class="adm-muted">#${escapeHtml(String(u.userId))}${u.email ? ' · ' + escapeHtml(u.email) : ''}</div>
+                </td>
+                <td>${badge(u.poisoned ? 'POISONED' : u.status, u.poisoned ? 'poison' : u.status)}</td>
+                <td>
+                  <div>${escapeHtml(formatRobux(u.robuxBalance))}</div>
+                  <div class="adm-muted">${escapeHtml(Number(u.tixBalance ?? 0).toLocaleString('en-US'))} Tix</div>
+                </td>
+                <td><div style="display:flex;gap:4px;flex-wrap:wrap">${flags.join('') || '<span class="adm-muted">Standard</span>'}</div></td>
+                <td><button type="button" class="adm-btn adm-btn--sm" data-inspect-uid="${escapeHtml(String(u.userId))}">Inspect</button></td>
+              </tr>`;
+          })
+          .join('');
+        tbody.querySelectorAll<HTMLButtonElement>('[data-inspect-uid]').forEach((btn) => {
+          btn.addEventListener('click', () => void loadUserDossier(Number(btn.dataset.inspectUid)));
+        });
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="5" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load accounts')}</td></tr>`;
+      }
+    }
+
+    async function loadUserDossier(userId: number): Promise<void> {
+      selectedUserId = userId;
+      const box = document.getElementById('adm-user-dossier');
+      if (!box) return;
+      box.innerHTML = '<p class="adm-muted">Loading account dossier...</p>';
+      try {
+        const d = await AdminApi.getUser(userId);
+        const u = d.user;
+        const tplOptions = MOD_NOTE_TEMPLATES.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+        const notesHtml = d.notes.length
+          ? d.notes
+              .map(
+                (n) => `<div class="adm-dossier-item"><strong>${escapeHtml(n.author)}</strong> <span class="adm-muted">${escapeHtml(formatUnixTs(n.ts))}</span><div>${escapeHtml(n.text)}</div></div>`,
+              )
+              .join('')
+          : '<p class="adm-muted">No moderation notes.</p>';
+        const histHtml = d.history.length
+          ? d.history
+              .map(
+                (h) => `<div class="adm-dossier-item">${badge(h.action)} <strong>${escapeHtml(h.actor)}</strong> <span class="adm-muted">${escapeHtml(formatUnixTs(h.ts))}</span><div>${escapeHtml(h.reason)}</div></div>`,
+              )
+              .join('')
+          : '<p class="adm-muted">Clean moderation record.</p>';
+
+        const posture = [
+          u.isAdmin ? badge('Admin', 'admin') : badge('Member'),
+          u.emailVerified ? badge('Email Verified', 'ok') : badge('Email Unverified'),
+          u.email2faEnabled ? badge('Email 2FA', 'ok') : '',
+          u.totpEnabled ? badge('Authenticator', 'ok') : '',
+          u.fracitalLinked ? badge('Fracital Linked', 'admin') : '',
+          u.discordLinked ? badge('Discord Linked', 'ok') : '',
+          typeof d.activeSessions === 'number' ? badge(`${d.activeSessions} session(s)`) : '',
+        ].filter(Boolean).join('');
+
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+            <div>
+              <h3 style="margin:0;font-size:17px">${escapeHtml(u.username)} <span class="adm-muted">#${escapeHtml(String(u.userId))}</span></h3>
+              <div class="adm-muted">${escapeHtml(u.displayName)} · ${escapeHtml(u.email || 'no email')}</div>
+            </div>
+            ${badge(u.poisoned ? 'POISONED' : u.status, u.poisoned ? 'poison' : u.status)}
+          </div>
+          <div class="adm-posture-row">${posture}</div>
+          <div class="adm-dossier-item" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span><strong>${escapeHtml(formatRobux(u.robuxBalance))}</strong> · ${escapeHtml(Number(u.tixBalance ?? 0).toLocaleString('en-US'))} Tix</span>
+            <span class="adm-muted">Joined ${escapeHtml(formatUnixTs(u.createdAt))}</span>
+          </div>
+
+          <h3 style="margin-top:14px">Moderation &amp; Session Controls</h3>
+          <div class="adm-stack-form">
+            <select id="adm-mod-tpl" class="adm-select">
+              <option value="">Choose violation template...</option>
+              ${tplOptions}
+            </select>
+            <input id="adm-mod-reason" class="adm-input" type="text" placeholder="Required reason or CS note" />
+          </div>
+          <div class="adm-action-grid">
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--warn" data-mod="warn">Warn</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-mod="ban_1d">1d Ban</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-mod="ban_3d">3d Ban</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-mod="ban_7d">7d Ban</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-mod="ban_14d">14d Ban</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--poison" data-mod="poison">Poison / Terminate</button>
+            <button type="button" class="adm-btn adm-btn--sm adm-btn--ok" data-mod="unban">Unban</button>
+            <button type="button" class="adm-btn adm-btn--sm" data-mod="mod_note">Add Note</button>
+            <button type="button" class="adm-btn adm-btn--sm" data-mod="force_logout">Force Sign Out</button>
+            ${
+              u.isAdmin
+                ? '<button type="button" class="adm-btn adm-btn--sm adm-btn--warn" data-mod="revoke_admin">Revoke Admin</button>'
+                : '<button type="button" class="adm-btn adm-btn--sm" data-mod="grant_admin">Grant Admin</button>'
+            }
+          </div>
+
+          <h3 style="margin-top:14px">Internal Notes (${d.notes.length})</h3>
+          ${notesHtml}
+          <h3 style="margin-top:14px">Moderation History (${d.history.length})</h3>
+          ${histHtml}
+        `;
+
+        const tplSel = document.getElementById('adm-mod-tpl') as HTMLSelectElement | null;
+        const reasonInp = document.getElementById('adm-mod-reason') as HTMLInputElement | null;
+        tplSel?.addEventListener('change', () => {
+          if (tplSel.value && reasonInp) reasonInp.value = tplSel.value;
+        });
+
+        box.querySelectorAll<HTMLButtonElement>('[data-mod]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const action = btn.dataset.mod as ModerationAction;
+            const reason = reasonInp?.value.trim() || '';
+            if (!reason) {
+              showFeedback('Enter a reason or moderation note first.', false);
+              return;
+            }
+            try {
+              await AdminApi.moderateUser(u.userId, {
+                action,
+                reason,
+                note: action === 'mod_note' ? reason : undefined,
+              });
+              showFeedback(`Applied ${action} to ${u.username} (#${u.userId}).`, true);
+              await Promise.all([loadUserDossier(u.userId), loadUsers(), loadOverview()]);
+            } catch (err) {
+              showFeedback(err instanceof Error ? err.message : 'Moderation failed', false);
+            }
+          });
+        });
+      } catch (err) {
+        box.innerHTML = `<p class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load dossier')}</p>`;
+      }
+    }
+
+    function assetTypeCode(assetType: string): string {
+      const t = (assetType || 'asset').toLowerCase();
+      if (t === 'decal') return 'DEC';
+      if (t === 'shirt') return 'SHRT';
+      if (t === 'tshirt') return 'TSH';
+      if (t === 'pants') return 'PNT';
+      if (t === 'hat') return 'HAT';
+      if (t === 'accessory') return 'ACC';
+      if (t === 'face') return 'FACE';
+      if (t === 'gear') return 'GEAR';
+      if (t === 'bundle') return 'BNDL';
+      if (t === 'audio') return 'AUD';
+      if (t === 'place') return 'PLC';
+      if (t === 'model') return 'MDL';
+      if (t === 'mesh') return 'MESH';
+      return t.slice(0, 4).toUpperCase();
+    }
+
+    function isImageAssetType(assetType: string): boolean {
+      const t = (assetType || '').toLowerCase();
+      return t === 'decal' || t === 'shirt' || t === 'tshirt' || t === 'pants' || t === 'face';
+    }
+
+    async function loadAssets(): Promise<void> {
+      const list = document.getElementById('adm-assets-list');
+      if (!list) return;
+      const filter = (document.getElementById('adm-asset-filter') as HTMLSelectElement | null)?.value || 'queue';
+      try {
+        const res = await AdminApi.listAssets(filter);
+        if (!res.assets.length) {
+          list.innerHTML = `
+            <div class="adm-empty-card">
+              <div class="adm-empty-title">Moderation queue is clear</div>
+              <p class="adm-empty-sub">No assets match the "${escapeHtml(filter)}" filter right now.</p>
+            </div>`;
+          return;
+        }
+        list.innerHTML = res.assets
+          .map((a) => {
+            const safeType = (a.assetType || 'asset').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+            const thumb =
+              a.fileUrl && isImageAssetType(a.assetType)
+                ? `<div class="adm-asset-thumb adm-asset-thumb--${escapeHtml(safeType)}"><img class="adm-asset-thumb-img" src="${escapeHtml(a.fileUrl)}" alt="${escapeHtml(a.title)}" loading="lazy" /></div>`
+                : `<div class="adm-asset-thumb adm-asset-thumb--${escapeHtml(safeType)}" aria-hidden="true">${escapeHtml(assetTypeCode(a.assetType))}</div>`;
+            const reportBadge =
+              a.reportCount > 0
+                ? badge(`${a.reportCount} report${a.reportCount === 1 ? '' : 's'}`, 'flagged')
+                : '<span class="adm-muted">0 reports</span>';
+            const creatorLabel = a.creatorName
+              ? `${escapeHtml(a.creatorName)} <span class="adm-asset-id">#${escapeHtml(String(a.creatorId))}</span>`
+              : `<span class="adm-asset-id">Creator #${escapeHtml(String(a.creatorId))}</span>`;
+            const prevNote = a.modNote
+              ? `<div class="adm-asset-prevnote"><strong>Note:</strong> ${escapeHtml(a.modNote)}${a.reviewedBy ? ` <span class="adm-muted">by @${escapeHtml(a.reviewedBy)}</span>` : ''}</div>`
+              : '';
+            return `
+            <article class="adm-asset-card" data-asset-card="${escapeHtml(String(a.assetId))}">
+              ${thumb}
+              <div class="adm-asset-meta">
+                <div class="adm-asset-head">
+                  <span class="adm-asset-title" title="${escapeHtml(a.title)}">${escapeHtml(a.title)}</span>
+                  <span class="adm-asset-id">#${escapeHtml(String(a.assetId))}</span>
+                  ${badge(a.assetType || 'asset', 'type')}
+                  ${badge(a.status)}
+                </div>
+                <div class="adm-asset-sub">
+                  <span>${creatorLabel}</span>
+                  <span>${reportBadge}</span>
+                  <span>${escapeHtml(formatUnixTs(a.submittedAt))}</span>
+                </div>
+                ${prevNote}
+              </div>
+              <div class="adm-asset-actions">
+                <input
+                  type="text"
+                  class="adm-asset-note"
+                  data-note-for="${escapeHtml(String(a.assetId))}"
+                  placeholder="Moderation note..."
+                  value="${escapeHtml(a.modNote || '')}"
+                  aria-label="Moderation note for asset ${escapeHtml(String(a.assetId))}"
+                />
+                <div class="adm-asset-btn-group">
+                  <button type="button" class="adm-btn adm-btn--ok adm-asset-btn" data-asset-act="approve" data-asset-id="${escapeHtml(String(a.assetId))}">Approve</button>
+                  <button type="button" class="adm-btn adm-btn--warn adm-asset-btn" data-asset-act="reject" data-asset-id="${escapeHtml(String(a.assetId))}">Reject</button>
+                  <button type="button" class="adm-btn adm-btn--danger adm-asset-btn" data-asset-act="delete" data-asset-id="${escapeHtml(String(a.assetId))}">Delete</button>
+                </div>
+              </div>
+            </article>`;
+          })
+          .join('');
+        list.querySelectorAll<HTMLButtonElement>('[data-asset-act]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const assetId = Number(btn.dataset.assetId);
+            const decision = btn.dataset.assetAct as AssetDecision;
+            const noteInp = list.querySelector<HTMLInputElement>(`[data-note-for="${assetId}"]`);
+            const note = noteInp?.value.trim() || '';
+            try {
+              await AdminApi.reviewAsset(assetId, { decision, note });
+              showFeedback(`Asset #${assetId} marked ${decision}.`, true);
+              await Promise.all([loadAssets(), loadOverview()]);
+            } catch (err) {
+              showFeedback(err instanceof Error ? err.message : 'Asset review failed', false);
+            }
+          });
+        });
+      } catch (err) {
+        list.innerHTML = `
+          <div class="adm-empty-card">
+            <div class="adm-empty-title">Failed to load assets</div>
+            <p class="adm-empty-sub">${escapeHtml(err instanceof Error ? err.message : 'Unknown error')}</p>
+          </div>`;
+      }
+    }
+
+    async function loadRooms(): Promise<void> {
+      const container = document.getElementById('adm-rooms-list');
+      if (!container) return;
+      try {
+        const res = await AdminApi.listRooms();
+        if (!res.rooms.length) {
+          container.innerHTML = '<p class="adm-muted">No live RCC rooms active.</p>';
+          return;
+        }
+        container.innerHTML = res.rooms
+          .map((r) => {
+            const playersHtml = r.players.length
+              ? r.players
+                  .map(
+                    (p) => `
+                  <tr>
+                    <td>${escapeHtml(p.username)} <span class="adm-muted">#${escapeHtml(String(p.userId))}</span></td>
+                    <td><button type="button" class="adm-btn adm-btn--sm adm-btn--warn" data-kick-room="${escapeHtml(r.roomId)}" data-kick-uid="${escapeHtml(String(p.userId))}">Kick</button></td>
+                  </tr>`,
+                  )
+                  .join('')
+              : '<tr><td colspan="2" class="adm-muted">No connected players.</td></tr>';
+            return `
+              <div class="adm-card">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px">
+                  <div>
+                    <strong>${escapeHtml(r.placeTitle)}</strong>
+                    <div class="adm-muted"><code>${escapeHtml(r.roomId)}</code> · ${escapeHtml(r.region)} · Place #${escapeHtml(String(r.placeId))}</div>
+                  </div>
+                  ${badge(r.status)}
+                </div>
+                <table class="adm-table" style="margin-bottom:10px">
+                  <thead><tr><th>Player</th><th></th></tr></thead>
+                  <tbody>${playersHtml}</tbody>
+                </table>
+                ${r.status === 'active' ? `<button type="button" class="adm-btn adm-btn--sm adm-btn--danger" data-shutdown-room="${escapeHtml(r.roomId)}">Shutdown Room</button>` : ''}
+              </div>`;
+          })
+          .join('');
+        container.querySelectorAll<HTMLButtonElement>('[data-kick-room]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const roomId = btn.dataset.kickRoom || '';
+            const userId = Number(btn.dataset.kickUid);
+            const reason = window.prompt(`Reason for kicking #${userId} from ${roomId}:`, 'Moderation action');
+            if (!reason) return;
+            try {
+              await AdminApi.kickPlayer(roomId, { userId, reason });
+              showFeedback(`Kicked #${userId} from ${roomId}.`, true);
+              await Promise.all([loadRooms(), loadOverview()]);
+            } catch (err) {
+              showFeedback(err instanceof Error ? err.message : 'Kick failed', false);
+            }
+          });
+        });
+        container.querySelectorAll<HTMLButtonElement>('[data-shutdown-room]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const roomId = btn.dataset.shutdownRoom || '';
+            const reason = window.prompt(`Reason to shutdown ${roomId}:`, 'Maintenance');
+            if (!reason) return;
+            try {
+              await AdminApi.shutdownRoom(roomId, reason);
+              showFeedback(`Shut down room ${roomId}.`, true);
+              await Promise.all([loadRooms(), loadOverview()]);
+            } catch (err) {
+              showFeedback(err instanceof Error ? err.message : 'Shutdown failed', false);
+            }
+          });
+        });
+      } catch (err) {
+        container.innerHTML = `<p class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load rooms')}</p>`;
+      }
+    }
+
+    async function loadVipServers(): Promise<void> {
+      const tbody = document.getElementById('adm-vip-tbody');
+      if (!tbody) return;
+      try {
+        const res = await AdminApi.listVipServers();
+        if (!res.servers.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No private servers created yet.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = res.servers
+          .map(
+            (s) => `
+            <tr>
+              <td><code>#${escapeHtml(String(s.id))}</code></td>
+              <td><strong>${escapeHtml(s.name)}</strong></td>
+              <td>Place #${escapeHtml(String(s.placeId))}</td>
+              <td>${escapeHtml(s.ownerName || '#' + s.ownerId)}</td>
+              <td>${badge(s.active ? 'active' : 'inactive', s.active ? 'ok' : 'rejected')}</td>
+              <td>${escapeHtml(formatRobux(s.subscriptionPrice))}</td>
+              <td class="adm-muted">${escapeHtml(formatUnixTs(s.expirationAt))}</td>
+            </tr>`,
+          )
+          .join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">Failed to load private servers.</td></tr>';
+      }
+    }
+
+    async function loadLedger(): Promise<void> {
+      const tbody = document.getElementById('adm-ledger-tbody');
+      if (!tbody) return;
+      try {
+        const res = await AdminApi.economyLedger();
+        if (!res.entries.length) {
+          tbody.innerHTML = '<tr><td colspan="8" class="adm-muted">No ledger entries recorded.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = res.entries
+          .map((le) => {
+            const cur = (le.currency || 'robux').toUpperCase();
+            return `
+              <tr>
+                <td><code>#${escapeHtml(String(le.entryId))}</code></td>
+                <td class="adm-muted">${escapeHtml(formatUnixTs(le.ts))}</td>
+                <td>${escapeHtml(le.username || 'user')} <span class="adm-muted">#${escapeHtml(String(le.userId))}</span></td>
+                <td>${badge(cur, cur === 'TIX' ? 'pending' : 'admin')}</td>
+                <td style="font-weight:700;color:${le.delta >= 0 ? 'var(--adm-green)' : 'var(--adm-red)'}">${le.delta >= 0 ? '+' : ''}${escapeHtml(String(le.delta))}</td>
+                <td>${escapeHtml(Number(le.balanceAfter).toLocaleString('en-US'))}</td>
+                <td>${badge(le.actor)}</td>
+                <td class="adm-muted"><code>${escapeHtml(le.reason)}</code></td>
+              </tr>`;
+          })
+          .join('');
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="8" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load ledger')}</td></tr>`;
+      }
+    }
+
+    async function loadGiveaways(): Promise<void> {
+      const tbody = document.getElementById('adm-giveaways-tbody');
+      if (!tbody) return;
+      try {
+        const res = await AdminApi.listGiveaways();
+        if (!res.giveaways.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">No giveaways configured yet.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = res.giveaways
+          .map((g) => {
+            const reward = g.rewardType === 'item'
+              ? (g.rewardItemName || 'Catalog item')
+              : `${Number(g.rewardAmount).toLocaleString('en-US')} ${g.rewardType.toUpperCase()}`;
+            return `
+              <tr>
+                <td><code>#${escapeHtml(String(g.id))}</code></td>
+                <td><strong>${escapeHtml(g.title)}</strong></td>
+                <td>${escapeHtml(reward)}</td>
+                <td>${escapeHtml(String(g.entryCount))}</td>
+                <td>${badge(g.status, g.status === 'active' ? 'ok' : '')}</td>
+                <td>${escapeHtml(g.winnerUsername || '-')}</td>
+                <td>${g.requireDiscordGuild ? badge('Required', 'admin') : badge('Open')}</td>
+              </tr>`;
+          })
+          .join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="7" class="adm-muted">Failed to load giveaways.</td></tr>';
+      }
+    }
+
+    async function loadSite(): Promise<void> {
+      const site = await AdminApi.getSite();
+      renderSiteBannerAndStrip(site);
+      const level = document.getElementById('adm-banner-level') as HTMLSelectElement | null;
+      const text = document.getElementById('adm-banner-text') as HTMLInputElement | null;
+      if (level) level.value = site.bannerLevel;
+      if (text) text.value = site.bannerText;
+      const setChk = (id: string, v: boolean) => {
+        const el = document.getElementById(id) as HTMLInputElement | null;
+        if (el) el.checked = v;
+      };
+      setChk('adm-flag-signups', site.signups_enabled);
+      setChk('adm-flag-uploads', site.uploads_enabled);
+      setChk('adm-flag-market', site.market_enabled);
+      setChk('adm-flag-play', site.play_enabled);
+    }
+
+    async function loadAudit(): Promise<void> {
+      const tbody = document.getElementById('adm-audit-tbody');
+      if (!tbody) return;
+      const action = (document.getElementById('adm-audit-action') as HTMLInputElement | null)?.value.trim() || '';
+      const actor = (document.getElementById('adm-audit-actor') as HTMLInputElement | null)?.value.trim() || '';
+      try {
+        const res = await AdminApi.getAudit({ limit: 150, action, actor });
+        tbody.innerHTML = res.entries
+          .map(
+            (e) => `
+            <tr>
+              <td><code>${escapeHtml(String(e.seq))}</code></td>
+              <td class="adm-muted">${escapeHtml(formatUnixTs(e.ts))}</td>
+              <td><strong>${escapeHtml(e.actor)}</strong></td>
+              <td>${badge(e.action)}</td>
+              <td><code>${escapeHtml(e.target)}</code></td>
+              <td>${escapeHtml(e.reason)}</td>
+              <td class="adm-muted"><code>${escapeHtml(e.detail || e.ip)}</code></td>
+            </tr>`,
+          )
+          .join('');
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="7" class="adm-muted">${escapeHtml(err instanceof Error ? err.message : 'Failed to load audit log')}</td></tr>`;
+      }
+    }
+
+    async function bootstrap(): Promise<void> {
+      try {
+        const me = await AdminApi.me();
+        if (operatorLabel) operatorLabel.textContent = `@${me.actor} · ${me.method} auth`;
+        if (authGate) authGate.hidden = true;
+        if (shell) shell.hidden = false;
+        await loadOverview();
+        switchTab(activeTab);
+        if (selectedUserId) await loadUserDossier(selectedUserId);
+      } catch (err) {
+        if (shell) shell.hidden = true;
+        if (authGate) authGate.hidden = false;
+        if (operatorLabel) operatorLabel.textContent = 'Not authorized';
+        if (authMsg) {
+          authMsg.textContent = err instanceof Error ? err.message : 'Administrator authorization required.';
+        }
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('.adm-nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'users'));
+    });
+
+    document.getElementById('adm-refresh-btn')?.addEventListener('click', () => void bootstrap());
+    document.getElementById('adm-assets-reload')?.addEventListener('click', () => void loadAssets());
+    document.getElementById('adm-rooms-reload')?.addEventListener('click', () => void Promise.all([loadRooms(), loadVipServers()]));
+    document.getElementById('adm-asset-filter')?.addEventListener('change', () => void loadAssets());
+
+    document.getElementById('adm-token-btn')?.addEventListener('click', () => {
+      if (authGate) authGate.hidden = false;
+      const inp = document.getElementById('adm-token-input') as HTMLInputElement | null;
+      if (inp) inp.value = getStoredAdminToken();
+    });
+
+    document.getElementById('adm-token-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = document.getElementById('adm-token-input') as HTMLInputElement | null;
+      setStoredAdminToken(inp?.value || '');
+      void bootstrap();
+    });
+
+    document.getElementById('adm-token-clear-btn')?.addEventListener('click', () => {
+      setStoredAdminToken('');
+      const inp = document.getElementById('adm-token-input') as HTMLInputElement | null;
+      if (inp) inp.value = '';
+      void bootstrap();
+    });
+
+    document.getElementById('adm-quick-jump-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = (document.getElementById('adm-quick-jump-input') as HTMLInputElement | null)?.value.trim() || '';
+      const searchInp = document.getElementById('adm-user-search-input') as HTMLInputElement | null;
+      if (searchInp) searchInp.value = q;
+      switchTab('users');
+      void loadUsers(q);
+      if (/^\d+$/.test(q)) void loadUserDossier(Number(q));
+    });
+
+    document.getElementById('adm-user-search-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void loadUsers();
+    });
+
+    document.getElementById('adm-econ-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const currency = (document.getElementById('adm-econ-currency') as HTMLSelectElement).value as EconomyCurrency;
+      const userId = Number((document.getElementById('adm-econ-uid') as HTMLInputElement).value);
+      const delta = Number((document.getElementById('adm-econ-delta') as HTMLInputElement).value);
+      const reason = (document.getElementById('adm-econ-reason') as HTMLInputElement).value.trim();
+      try {
+        const res = await AdminApi.adjustEconomy({ currency, userId, delta, reason });
+        const fmt = currency === 'tix' ? `${res.balanceAfter.toLocaleString('en-US')} Tix` : formatRobux(res.balanceAfter);
+        showFeedback(`Adjustment #${res.entryId} applied. New balance: ${fmt}.`, true);
+        (document.getElementById('adm-econ-reason') as HTMLInputElement).value = '';
+        await Promise.all([loadLedger(), loadOverview()]);
+      } catch (err) {
+        showFeedback(err instanceof Error ? err.message : 'Economy adjustment failed', false);
+      }
+    });
+
+    document.getElementById('adm-banner-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const level = (document.getElementById('adm-banner-level') as HTMLSelectElement).value as BannerLevel;
+      const text = (document.getElementById('adm-banner-text') as HTMLInputElement).value.trim();
+      const reason = (document.getElementById('adm-banner-reason') as HTMLInputElement).value.trim();
+      try {
+        const site = await AdminApi.updateBanner({ level, text, reason });
+        renderSiteBannerAndStrip(site);
+        showFeedback(`Banner published (${level}).`, true);
+        await loadOverview();
+      } catch (err) {
+        showFeedback(err instanceof Error ? err.message : 'Banner update failed', false);
+      }
+    });
+
+    document.getElementById('adm-flags-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const chk = (id: string) => Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
+      const reason = (document.getElementById('adm-flags-reason') as HTMLInputElement).value.trim();
+      try {
+        const site = await AdminApi.updateFlags({
+          signups_enabled: chk('adm-flag-signups'),
+          uploads_enabled: chk('adm-flag-uploads'),
+          market_enabled: chk('adm-flag-market'),
+          play_enabled: chk('adm-flag-play'),
+          reason,
+        });
+        renderSiteBannerAndStrip(site);
+        showFeedback('Operational flags saved.', true);
+        await loadOverview();
+      } catch (err) {
+        showFeedback(err instanceof Error ? err.message : 'Flag update failed', false);
+      }
+    });
+
+    document.getElementById('adm-audit-filter-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void loadAudit();
+    });
+
+    void bootstrap();
+  </script>
+</Shell>

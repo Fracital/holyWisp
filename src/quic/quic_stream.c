@@ -151,7 +151,7 @@ static void ring_get(const uint8_t *buf, size_t cap, uint64_t off, uint8_t *dst,
 }
 
 static size_t pow2_at_least(size_t n) {
-	size_t c = 4096;
+	size_t c = 128;
 	while (c < n) c *= 2;
 	return c;
 }
@@ -257,6 +257,11 @@ size_t hw_qc_sendbuf_ack(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 	if (lo == b->base && (!b->acked.n || b->acked.r[0].lo > hi)) {
 		// In-order acknowledgment, the usual case: no range to keep.
 		b->base = hi;
+		if (b->base == b->end && !b->acked.n && !b->lost.n && b->cap > 16384) {
+			free(b->buf);
+			b->buf = NULL;
+			b->cap = 0;
+		}
 		return (size_t)(hi - lo);
 	}
 	if (hw_qc_ranges_add(&b->acked, lo, hi) < 0) return 0; // forgotten, sent again if lost: harmless
@@ -266,6 +271,11 @@ size_t hw_qc_sendbuf_ack(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 	b->base = nb;
 	memmove(&b->acked.r[0], &b->acked.r[1], (b->acked.n - 1) * sizeof(b->acked.r[0]));
 	b->acked.n--;
+	if (b->base == b->end && !b->acked.n && !b->lost.n && b->cap > 16384) {
+		free(b->buf);
+		b->buf = NULL;
+		b->cap = 0;
+	}
 	return freed;
 }
 
