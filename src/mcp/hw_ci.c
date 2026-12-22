@@ -1546,7 +1546,13 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	snprintf(step_list, sizeof(step_list), "%s", r->steps[0] ? r->steps : repo->default_steps);
 	hw_ci_bench_step bsteps[MAX_CI_STEPS];
 	const char *bargv_store[MAX_CI_STEPS][4];
-	char bcmd_store[MAX_CI_STEPS][256];
+	char bcmd_store[MAX_CI_STEPS][640];
+	const char *nm_prep =
+	    "if [ -f package.json ] && [ ! -e node_modules ]; then "
+	    "CNM=/home/dev/ci-bench/cache/$HW_SLUG/node_modules; "
+	    "if [ -d \"$CNM\" ]; then ln -s \"$CNM\" node_modules; "
+	    "elif [ -f package-lock.json ]; then mkdir -p \"$(dirname $CNM)\" && npm ci --prefer-offline --no-audit "
+	    "--no-fund && mv node_modules \"$CNM\" && ln -s \"$CNM\" node_modules; fi; fi; ";
 	r->step_count = 0;
 	{
 		char copy[256];
@@ -1565,18 +1571,26 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node --test \"test/*.test.mjs\"");
 			} else if (strcmp(tok, "test") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
-				         "if [ -f package.json ]; then npm test; else make test; fi");
+				         "HW_SLUG='%s'; %sif [ -f package.json ]; then npm test; else make test; fi", repo->slug,
+				         nm_prep);
 			} else if (strcmp(tok, "format") == 0) {
-				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
-				         "if [ -f package.json ]; then npm run format:check; else make check-format; fi");
+				snprintf(
+				    bcmd_store[idx], sizeof(bcmd_store[idx]),
+				    "HW_SLUG='%s'; %sif [ -f package.json ]; then npm run format:check; else make check-format; fi",
+				    repo->slug, nm_prep);
 			} else if (strcmp(tok, "prose") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node scripts/check-prose.mjs");
 			} else if (strcmp(tok, "lint") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
-				         "if [ -f package.json ]; then npm run lint; else make lint; fi");
+				         "HW_SLUG='%s'; %sif [ -f package.json ]; then npm run lint; else make lint; fi", repo->slug,
+				         nm_prep);
+			} else if (strcmp(tok, "typecheck") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "HW_SLUG='%s'; %sif [ -f package.json ]; then npm run typecheck; fi", repo->slug, nm_prep);
 			} else if (strcmp(tok, "build") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
-				         "if [ -f package.json ]; then npm run build; else make build; fi");
+				         "HW_SLUG='%s'; %sif [ -f package.json ]; then npm run build; else make build; fi", repo->slug,
+				         nm_prep);
 			} else {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "echo '[skip] remote step %s'", tok);
 			}
