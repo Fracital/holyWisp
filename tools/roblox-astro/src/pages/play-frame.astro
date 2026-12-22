@@ -1037,21 +1037,33 @@ import '../styles/upstream/loading-overlay.css';
           window.addEventListener('keydown', (ev) => {
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
-            if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
+            if (ev.code === 'Backspace') {
+              activeToolSlot = 0;
+            } else if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
             }
           }, { capture: true });
-          window.addEventListener('pointerdown', (ev) => {
+          const sendToolActivate = (ev) => {
             if (ev.button !== 0 || !wtCmdChan) return;
-            if (ev.target !== playCanvas && document.pointerLockElement !== playCanvas) return;
+            const tgt = ev.target;
+            if (tgt && tgt.tagName && /^(input|textarea|button|a|select)$/i.test(tgt.tagName)) return;
             const now = performance.now();
-            if (now - lastToolFireMs < 220) return;
+            if (now - lastToolFireMs < 180) return;
             lastToolFireMs = now;
+            const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+            const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
+            const aimY = Math.max(-127, Math.min(127, Math.round((0.5 - (ev.clientY - rect.top) / (rect.height || 1)) * 254)));
+            if (!window.__rbxToolCmdLogged) {
+              window.__rbxToolCmdLogged = true;
+              console.log('[ToolCmd] posting tool_activate slot=' + activeToolSlot + ' aim=(' + aimX + ',' + aimY + ')');
+            }
             try {
-              wtCmdChan.postMessage({ type: 'tool_activate', slot: activeToolSlot });
+              wtCmdChan.postMessage({ type: 'tool_activate', slot: activeToolSlot, aimX, aimY });
             } catch {}
-          }, { capture: true });
+          };
+          window.addEventListener('pointerdown', sendToolActivate, { capture: true });
+          window.addEventListener('mousedown', sendToolActivate, { capture: true });
           window.addEventListener('pagehide', () => {
             try { wtCmdChan?.close(); } catch {}
           });

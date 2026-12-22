@@ -38,16 +38,18 @@ const invTabs = [
     import type { MarketOwnedItem } from '../lib/api';
     import { renderEmptyState } from '../lib/render';
 
-    const STARTER_ITEM_INFO: Record<string, { name: string; thumb: string; typeLabel: string }> = {
-      '62234425': { name: 'Chestnut Bun', thumb: '/asset/?id=81504106', typeLabel: 'Hair' },
-      '144076436': { name: 'Jean Jacket with White Trim', thumb: '/asset/?id=144076435', typeLabel: 'Shirt' },
-      '144076511': { name: 'Jeans', thumb: '/asset/?id=144076511', typeLabel: 'Pants' },
-      '63690008': { name: 'Pal Hair', thumb: '/asset/?id=6858317867', typeLabel: 'Hair' },
-      '144076358': { name: 'Blue and Black Motorcycle Shirt', thumb: '/asset/?id=144076357', typeLabel: 'Shirt' },
-      '144076760': { name: 'Dark Green Jeans', thumb: '/asset/?id=144076759', typeLabel: 'Pants' },
-      '8561741': { name: 'Guest Shirt', thumb: '/asset/?id=8561740', typeLabel: 'Shirt' },
-      '48474313': { name: "ROBLOX 'R' Baseball Cap", thumb: '/thumbs/guest-boy.png', typeLabel: 'Hat' },
-      '48474294': { name: 'ROBLOX Girl - Hair', thumb: '/thumbs/guest-girl.png', typeLabel: 'Hair' },
+    const STARTER_ITEM_INFO: Record<string, { name: string; catalogId?: string; thumb?: string; typeLabel: string }> = {
+      '62724852': { name: 'Chestnut Bun', catalogId: '62724852', typeLabel: 'Hair' },
+      '62234425': { name: 'Chestnut Bun', catalogId: '62724852', typeLabel: 'Hair' },
+      '144076436': { name: 'Jean Jacket with White Trim', catalogId: '144076436', typeLabel: 'Shirt' },
+      '144076512': { name: 'Jeans', catalogId: '144076512', typeLabel: 'Pants' },
+      '144076511': { name: 'Jeans', catalogId: '144076512', typeLabel: 'Pants' },
+      '63690008': { name: 'Pal Hair', catalogId: '63690008', typeLabel: 'Hair' },
+      '144076358': { name: 'Blue and Black Motorcycle Shirt', catalogId: '144076358', typeLabel: 'Shirt' },
+      '144076760': { name: 'Dark Green Jeans', catalogId: '144076760', typeLabel: 'Pants' },
+      '8561741': { name: 'Guest Shirt', catalogId: '8561741', typeLabel: 'Shirt' },
+      '48474313': { name: "ROBLOX 'R' Baseball Cap", catalogId: '48474313', typeLabel: 'Hat' },
+      '48474294': { name: 'ROBLOX Girl - Hair', catalogId: '48474294', typeLabel: 'Hair' },
     };
 
     const assetThumbCache = new Map<string, string>();
@@ -65,14 +67,22 @@ const invTabs = [
     if (searchInput && searchQuery) searchInput.value = searchQuery;
     if (clearBtn) clearBtn.hidden = !searchQuery;
 
-    function itemDisplayInfo(item: MarketOwnedItem): { name: string; thumb: string | null; typeLabel: string } {
+    function itemDisplayInfo(item: MarketOwnedItem): { name: string; catalogId: string | null; thumb: string | null; typeLabel: string } {
       const key = String(item.itemKey || '').trim();
       const known = STARTER_ITEM_INFO[key];
-      if (known) return known;
-      if (assetThumbCache.has(key)) {
-        return { name: key, thumb: assetThumbCache.get(key) || null, typeLabel: item.itemType };
+      const catalogId = known?.catalogId || (/^\d{5,}$/.test(key) ? key : null);
+      if (known) {
+        return {
+          name: known.name,
+          catalogId,
+          thumb: (catalogId && assetThumbCache.get(catalogId)) || known.thumb || null,
+          typeLabel: known.typeLabel,
+        };
       }
-      return { name: key, thumb: null, typeLabel: item.itemType };
+      if (catalogId && assetThumbCache.has(catalogId)) {
+        return { name: key, catalogId, thumb: assetThumbCache.get(catalogId) || null, typeLabel: item.itemType };
+      }
+      return { name: key, catalogId, thumb: null, typeLabel: item.itemType };
     }
 
     function fetchThumb(assetId: string): Promise<string | null> {
@@ -221,7 +231,8 @@ const invTabs = [
         .map((item) => {
           const info = itemDisplayInfo(item);
           const thumbSrc = info.thumb || '/thumbs/avatar-default.png';
-          const safeKey = escapeHtml(item.itemKey);
+          const safeKey = escapeHtml(info.catalogId || item.itemKey);
+          const corsAttr = thumbSrc.startsWith('http') ? ' crossorigin="anonymous"' : '';
           return `
           <div class="rbx-item-card">
             <div class="rbx-game-thumb-wrap" style="background:var(--color-surface-0,#fff)">
@@ -229,8 +240,8 @@ const invTabs = [
                 src="${escapeHtml(thumbSrc)}"
                 alt="${escapeHtml(info.name)}"
                 data-inv-asset="${safeKey}"
-                loading="lazy"
-                style="width:100%;height:100%;object-fit:cover;display:block"
+                loading="lazy"${corsAttr}
+                style="width:100%;height:100%;object-fit:contain;display:block"
               />
             </div>
             <strong style="font-size:14px">${escapeHtml(info.name)}</strong>
@@ -244,9 +255,12 @@ const invTabs = [
 
       grid.querySelectorAll<HTMLImageElement>('img[data-inv-asset]').forEach((img) => {
         const key = img.dataset.invAsset || '';
-        if (!key || STARTER_ITEM_INFO[key] || assetThumbCache.has(key) || !/^\d+$/.test(key)) return;
+        if (!key || assetThumbCache.has(key) || !/^\d{5,}$/.test(key)) return;
         void fetchThumb(key).then((url) => {
-          if (url && img.isConnected) img.src = url;
+          if (url && img.isConnected) {
+            img.crossOrigin = 'anonymous';
+            img.src = url;
+          }
         });
       });
     }

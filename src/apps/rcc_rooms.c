@@ -2569,6 +2569,9 @@ typedef struct rcc_session {
 	uint8_t tool_kinds[16];
 	uint64_t join_us;
 	uint64_t forcefield_until_us;
+	uint64_t last_sword_us;
+	uint64_t sword_swing_until_us;
+	uint32_t sword_swing_tool_id;
 	float health;
 	uint8_t has_forcefield;
 	uint8_t logged_unknown_dgrams;
@@ -2673,6 +2676,8 @@ typedef struct rcc_resume_slot {
 #define RCC_TOOL_TROWEL    5u
 #define RCC_TOOL_TIMEBOMB  6u
 #define RCC_TOOL_SUPERBALL 7u
+#define RCC_TOOL_SOUND     8u
+#define RCC_TOOL_EXPLOSION 9u
 
 #define HW_RCC_TOOL_DGRAM_KIND 0x5bu
 #define RCC_DYN_PARTS_MAX      32u
@@ -2684,6 +2689,7 @@ typedef struct rcc_dyn_part {
 	uint32_t owner_session_id;
 	float pos[3];
 	float vel[3];
+	float yaw;
 	uint64_t exp_us;
 	uint64_t next_flash_us;
 	uint8_t flash_state;
@@ -3913,8 +3919,19 @@ static void room_bcast_bulk(rcc_rooms_state *st, rcc_room *room, const hw_buf *p
 	for (size_t i = 0; i < n; i++) session_send_bulk(dsts[i], pkt);
 }
 
-static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
-                                const float sz[3], const uint8_t rgb[3], uint8_t anchored, hw_buf *out) {
+static int put_yaw_cframe_rot(hw_buf *out, float yaw) {
+	if (rcc_fabsf(yaw) < 1e-4f) {
+		return put_u8(out, 2u);
+	}
+	float cy = cosf(yaw);
+	float sy = sinf(yaw);
+	float rot[9] = {cy, 0.0f, sy, 0.0f, 1.0f, 0.0f, -sy, 0.0f, cy};
+	return put_u8(out, 0u) | put_quat(out, rot);
+}
+
+static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3], float yaw,
+                                const float sz[3], const uint8_t rgb[3], uint8_t anchored, const char *mesh_uri,
+                                const char *tex_uri, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const hw_rcc_schema *sc_all = &st->schema;
 	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
@@ -3931,7 +3948,7 @@ static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t 
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, anchored);
 		} else if (strcmp(pn, "CFrame") == 0 && sc_pt->props[pi].type == 27) {
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) |
-			      put_u8(out, 2);
+			      put_yaw_cframe_rot(out, yaw);
 		} else if (strcmp(pn, "CanCollide") == 0 && sc_pt->props[pi].type == 9) {
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, anchored ? 1u : 0u);
 		} else if (strcmp(pn, "Color3uint8") == 0 && sc_pt->props[pi].type == 20) {
@@ -3942,15 +3959,39 @@ static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t 
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 8u) | put_bytes(out, "ToolPart", 8u);
 		}
 	}
-	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws) | put_u8(out, 0x00);
+	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws);
+	int sm_cid = (mesh_uri && mesh_uri[0]) ? hw_rcc_schema_class_id(sc_all, "SpecialMesh") : -1;
+	if (sm_cid >= 0 && rc == 0) {
+		const hw_rcc_schema_class *smsc = &sc_all->classes[sm_cid];
+		uint8_t smcls_le[2] = {(uint8_t)sm_cid, (uint8_t)(sm_cid >> 8)};
+		uint32_t sm_id = id + 0x10000000u;
+		rc |= put_u8(out, 0xbf) | put_ref(out, sm_id) | put_bytes(out, smcls_le, 2) | put_u8(out, 0xff);
+		for (size_t pi = 0; pi < smsc->prop_count && pi < 0xff && rc == 0; pi++) {
+			const char *pn = smsc->props[pi].name;
+			if (strcmp(pn, "MeshType") == 0 && smsc->props[pi].type == 7) {
+				rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 5u);
+			} else if (strcmp(pn, "MeshContent") == 0 && smsc->props[pi].type == 61) {
+				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u) | put_str(out, mesh_uri, strlen(mesh_uri));
+			} else if (strcmp(pn, "TextureContent") == 0 && smsc->props[pi].type == 61 && tex_uri && tex_uri[0]) {
+				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u) | put_str(out, tex_uri, strlen(tex_uri));
+			} else if (strcmp(pn, "Scale") == 0 && smsc->props[pi].type == 22) {
+				rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 1.0f) | put_f32(out, 1.0f) | put_f32(out, 1.0f);
+			} else if (strcmp(pn, "Name") == 0 && smsc->props[pi].type == 49) {
+				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 4u) | put_bytes(out, "Mesh", 4u);
+			}
+		}
+		rc |= put_u8(out, 0xff) | put_ref(out, id);
+	}
+	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
 }
 
-static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], hw_buf *out) {
+static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], float yaw, hw_buf *out) {
 	if (!st || !st->template_has_cframe_prop || !out) return 0;
 	uint8_t cf_id_le[2] = {(uint8_t)st->template_cframe_prop_id, (uint8_t)(st->template_cframe_prop_id >> 8)};
 	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, id) | put_bytes(out, cf_id_le, 2) | put_u8(out, 1) |
-	         put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) | put_u8(out, 2) | put_u8(out, 0x00);
+	         put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) | put_yaw_cframe_rot(out, yaw) |
+	         put_u8(out, 0x00);
 	return rc ? -1 : 1;
 }
 
@@ -3958,6 +3999,184 @@ static int build_dyn_part_destroy(uint32_t id, hw_buf *out) {
 	if (!out) return 0;
 	// 0xb4 is ItemTypeBatchDelete: 0xb4 <u32 LE count> <ref_0>...
 	int rc = put_u8(out, 0xba) | put_u8(out, 0xb4) | put_u32le(out, 1u) | put_ref(out, id) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int build_sound_play_packet(const rcc_rooms_state *st, uint32_t sound_id, const char *audio_uri, float volume,
+                                   hw_buf *out) {
+	if (!st || !st->schema_loaded || !out || !audio_uri || !audio_uri[0]) return 0;
+	const hw_rcc_schema *sc_all = &st->schema;
+	int cid_snd = hw_rcc_schema_class_id(sc_all, "Sound");
+	uint32_t svc_ws = find_svc_id(&st->template_svc, sc_all, "Workspace");
+	if (cid_snd < 0 || !svc_ws) return 0;
+	const hw_rcc_schema_class *sc = &sc_all->classes[cid_snd];
+	uint8_t cls_le[2] = {(uint8_t)cid_snd, (uint8_t)(cid_snd >> 8)};
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xbf) | put_ref(out, sound_id) | put_bytes(out, cls_le, 2) |
+	         put_u8(out, 0xff);
+	for (size_t pi = 0; pi < sc->prop_count && pi < 0xff && rc == 0; pi++) {
+		const char *pn = sc->props[pi].name;
+		if (strcmp(pn, "AudioContent") == 0 && sc->props[pi].type == 61) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u) | put_str(out, audio_uri, strlen(audio_uri));
+		} else if (strcmp(pn, "Looped") == 0 && sc->props[pi].type == 9) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
+		} else if (strcmp(pn, "PlayingReplicator") == 0 && sc->props[pi].type == 9) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u);
+		} else if (strcmp(pn, "Volume") == 0 && sc->props[pi].type == 11) {
+			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, volume);
+		} else if (strcmp(pn, "Name") == 0 && sc->props[pi].type == 49) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 9u) | put_bytes(out, "ToolSound", 9u);
+		}
+	}
+	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int build_explosion_spawn_packet(const rcc_rooms_state *st, uint32_t exp_id, const float pos[3],
+                                        float blast_radius, hw_buf *out) {
+	if (!st || !st->schema_loaded || !out || !pos) return 0;
+	const hw_rcc_schema *sc_all = &st->schema;
+	int cid_exp = hw_rcc_schema_class_id(sc_all, "Explosion");
+	uint32_t svc_ws = find_svc_id(&st->template_svc, sc_all, "Workspace");
+	if (cid_exp < 0 || !svc_ws) return 0;
+	const hw_rcc_schema_class *sc = &sc_all->classes[cid_exp];
+	uint8_t cls_le[2] = {(uint8_t)cid_exp, (uint8_t)(cid_exp >> 8)};
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xbf) | put_ref(out, exp_id) | put_bytes(out, cls_le, 2) |
+	         put_u8(out, 0xff);
+	for (size_t pi = 0; pi < sc->prop_count && pi < 0xff && rc == 0; pi++) {
+		const char *pn = sc->props[pi].name;
+		if (strcmp(pn, "BlastPressure") == 0 && sc->props[pi].type == 11) {
+			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 500000.0f);
+		} else if (strcmp(pn, "BlastRadius") == 0 && sc->props[pi].type == 11) {
+			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, blast_radius);
+		} else if (strcmp(pn, "Position") == 0 && sc->props[pi].type == 22) {
+			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]);
+		} else if (strcmp(pn, "Name") == 0 && sc->props[pi].type == 49) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 9u) | put_bytes(out, "Explosion", 9u);
+		}
+	}
+	rc |= put_u8(out, 0xff) | put_ref(out, svc_ws) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static int build_tool_grip_update(const rcc_rooms_state *st, uint32_t tool_id, int swung, hw_buf *out) {
+	if (!st || !st->schema_loaded || !out || !tool_id) return 0;
+	int cid_tool = hw_rcc_schema_class_id(&st->schema, "Tool");
+	if (cid_tool < 0) return 0;
+	const hw_rcc_schema_class *sc = &st->schema.classes[cid_tool];
+	uint16_t grip_prop_id = 0;
+	int found = 0;
+	for (size_t pi = 0; pi < sc->prop_count; pi++) {
+		if (strcmp(sc->props[pi].name, "Grip") == 0 && sc->props[pi].type == 27) {
+			grip_prop_id = sc->props[pi].id;
+			found = 1;
+			break;
+		}
+	}
+	if (!found) return 0;
+	uint8_t id_le[2] = {(uint8_t)grip_prop_id, (uint8_t)(grip_prop_id >> 8)};
+	// Official LinkedSword 125013769 Grips.Up vs Grips.Out (Right=(0,-1,0), Up=(-1,0,0), Back=(0,0,-1)).
+	float gp_up[3] = {0.0f, 0.0f, -1.5f};
+	float gp_swung[3] = {0.0f, 0.0f, -1.8f};
+	float rot_upright[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+	float rot_swung[9] = {0.0f, -1.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};
+	const float *gp = swung ? gp_swung : gp_up;
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, tool_id) | put_bytes(out, id_le, 2) |
+	         put_u8(out, 1u) | put_f32(out, gp[0]) | put_f32(out, gp[1]) | put_f32(out, gp[2]) | put_u8(out, 0u) |
+	         put_quat(out, swung ? rot_swung : rot_upright) | put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
+static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t owner_id, const float pos[3],
+                                      const float vel[3], float yaw, uint64_t ttl_us);
+static int player_cache_get_locked(const rcc_rooms_state *st, int64_t account_id, char uname[64], char dname[64],
+                                   char host[128]);
+
+static void room_play_sound(rcc_rooms_state *st, rcc_room *room, uint32_t owner_id, const char *audio_uri,
+                            float volume) {
+	if (!st || !room || !audio_uri || !audio_uri[0]) return;
+	float zero[3] = {0.0f, 0.0f, 0.0f};
+	pthread_mutex_lock(&st->mu);
+	uint32_t sid = room_alloc_dyn_locked(room, RCC_TOOL_SOUND, owner_id, zero, zero, 0.0f, 2000000u);
+	pthread_mutex_unlock(&st->mu);
+	if (!sid) return;
+	hw_buf pkt = {0};
+	if (build_sound_play_packet(st, sid, audio_uri, volume, &pkt) > 0) {
+		room_bcast_bulk(st, room, &pkt);
+	}
+	hw_buf_free(&pkt);
+}
+
+static void room_spawn_explosion(rcc_rooms_state *st, rcc_room *room, uint32_t owner_id, const float pos[3],
+                                 float blast_radius) {
+	if (!st || !room || !pos) return;
+	float zero[3] = {0.0f, 0.0f, 0.0f};
+	pthread_mutex_lock(&st->mu);
+	uint32_t eid = room_alloc_dyn_locked(room, RCC_TOOL_EXPLOSION, owner_id, pos, zero, 0.0f, 1500000u);
+	pthread_mutex_unlock(&st->mu);
+	if (!eid) return;
+	hw_buf pkt = {0};
+	if (build_explosion_spawn_packet(st, eid, pos, blast_radius, &pkt) > 0) {
+		room_bcast_bulk(st, room, &pkt);
+	}
+	hw_buf_free(&pkt);
+	room_play_sound(st, room, owner_id, "http://www.roblox.com/asset/?id=12222084", 0.8f);
+}
+
+static int rd_varint_at(const uint8_t *buf, size_t len, size_t *pos, uint64_t *out) {
+	uint64_t v = 0;
+	unsigned shift = 0;
+	while (*pos < len && shift < 64) {
+		uint8_t b = buf[(*pos)++];
+		v |= (uint64_t)(b & 0x7fu) << shift;
+		if (!(b & 0x80u)) {
+			*out = v;
+			return 0;
+		}
+		shift += 7;
+	}
+	return -1;
+}
+
+static int rd_str_at(const uint8_t *buf, size_t len, size_t *pos, char *out, size_t cap) {
+	uint64_t sl = 0;
+	if (rd_varint_at(buf, len, pos, &sl) != 0 || *pos + sl > len) return -1;
+	if (out && cap > 0) {
+		size_t n = sl < cap - 1 ? (size_t)sl : cap - 1;
+		if (n > 0) memcpy(out, buf + *pos, n);
+		out[n] = '\0';
+	}
+	*pos += (size_t)sl;
+	return 0;
+}
+
+static int rd_ref_at(const uint8_t *buf, size_t len, size_t *pos, uint32_t *out) {
+	if (*pos >= len) return -1;
+	uint8_t peer = buf[(*pos)++];
+	if (peer == 0) {
+		if (out) *out = 0;
+		return 0;
+	}
+	if (*pos + 4 > len) return -1;
+	uint32_t v = 0;
+	if (rd_u32le_at(buf, len, *pos, &v) != 0) return -1;
+	if (out) *out = v;
+	*pos += 4;
+	return 0;
+}
+
+static int build_tcs_chat_replicate_packet(uint32_t tcs_ref, uint16_t ev_id, const char *text, const char *metadata,
+                                           const char *msg_id, const char *prefix_text, uint32_t chan_ref,
+                                           uint32_t src_ref, int64_t ts_ms, hw_buf *out) {
+	if (!out || !tcs_ref || !text) return 0;
+	uint8_t ev_le[2] = {(uint8_t)ev_id, (uint8_t)(ev_id >> 8)};
+	uint64_t zz_ts = ((uint64_t)ts_ms << 1) ^ (uint64_t)(ts_ms >> 63);
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xf6) | put_ref(out, tcs_ref) | put_bytes(out, ev_le, 2) |
+	         put_str(out, text, strlen(text)) |
+	         put_str(out, metadata ? metadata : "", metadata ? strlen(metadata) : 0) |
+	         put_str(out, msg_id ? msg_id : "", msg_id ? strlen(msg_id) : 0) |
+	         put_str(out, prefix_text ? prefix_text : "", prefix_text ? strlen(prefix_text) : 0) |
+	         put_ref(out, chan_ref) | put_ref(out, src_ref) | put_varint(out, zz_ts) | put_varint(out, 2u) |
+	         put_u8(out, 0x00);
 	return rc ? -1 : 1;
 }
 
@@ -4002,7 +4221,7 @@ static size_t session_damage_peers_near(rcc_rooms_state *st, rcc_room *room, uin
 }
 
 static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t owner_id, const float pos[3],
-                                      const float vel[3], uint64_t ttl_us) {
+                                      const float vel[3], float yaw, uint64_t ttl_us) {
 	if (!room) return 0;
 	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
 		if (!room->dyn_parts[i].used) {
@@ -4013,6 +4232,7 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 			room->dyn_parts[i].owner_session_id = owner_id;
 			memcpy(room->dyn_parts[i].pos, pos, 12);
 			memcpy(room->dyn_parts[i].vel, vel, 12);
+			room->dyn_parts[i].yaw = yaw;
 			uint64_t now = now_us(CLOCK_MONOTONIC);
 			room->dyn_parts[i].exp_us = now + ttl_us;
 			room->dyn_parts[i].next_flash_us = now + 250000u;
@@ -4023,7 +4243,7 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 	return 0;
 }
 
-static void session_activate_tool(rcc_session *s, uint8_t kind) {
+static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
 	if (!s || !s->st || !s->room || kind == RCC_TOOL_NONE) return;
 	float pos[3] = {0.0f, 5.0f, 0.0f};
 	float yaw = s->last_yaw;
@@ -4032,29 +4252,46 @@ static void session_activate_tool(rcc_session *s, uint8_t kind) {
 	} else if (s->room->place_tpl) {
 		memcpy(pos, s->room->place_tpl->spawn_pos, sizeof(pos));
 	}
-	float fx = -sinf(yaw);
-	float fz = -cosf(yaw);
+	float eff_yaw = yaw - aim_yaw_off;
+	float cp = cosf(aim_pitch);
+	float sp_dir = sinf(aim_pitch);
+	float fx = -sinf(eff_yaw) * cp;
+	float fz = -cosf(eff_yaw) * cp;
 	if (kind == RCC_TOOL_SWORD) {
-		float hit_pos[3] = {pos[0] + fx * 3.5f, pos[1], pos[2] + fz * 3.5f};
-		static const float slash_sz[3] = {0.4f, 0.4f, 4.2f};
-		static const uint8_t slash_rgb[3] = {245, 245, 220};
-		float zero[3] = {0.0f, 0.0f, 0.0f};
-		pthread_mutex_lock(&s->st->mu);
-		uint32_t slash_id = room_alloc_dyn_locked(s->room, kind, s->id, hit_pos, zero, 250000u);
-		pthread_mutex_unlock(&s->st->mu);
-		if (slash_id) {
-			hw_buf pkt = {0};
-			if (build_dyn_part_spawn(s->st, slash_id, 1u, hit_pos, slash_sz, slash_rgb, 1u, &pkt) > 0) {
-				room_bcast_bulk(s->st, s->room, &pkt);
+		uint64_t now_sw = now_us(CLOCK_MONOTONIC);
+		int is_lunge = (s->last_sword_us != 0 && now_sw >= s->last_sword_us && now_sw - s->last_sword_us < 450000u);
+		s->last_sword_us = now_sw;
+		room_play_sound(
+		    s->st, s->room, s->id,
+		    is_lunge ? "http://www.roblox.com/asset/?id=12222200" : "http://www.roblox.com/asset/?id=12222216", 0.65f);
+		uint32_t sw_tool = s->equipped_tool_id;
+		if (!sw_tool) {
+			for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+				if (s->tool_kinds[ti] == RCC_TOOL_SWORD) {
+					sw_tool = s->tool_ids[ti];
+					break;
+				}
 			}
-			hw_buf_free(&pkt);
 		}
-		session_damage_peers_near(s->st, s->room, s->id, hit_pos, 5.5f, 34.0f);
+		if (sw_tool) {
+			hw_buf gpkt = {0};
+			if (build_tool_grip_update(s->st, sw_tool, 1, &gpkt) > 0) {
+				session_send_bulk(s, &gpkt);
+			}
+			hw_buf_free(&gpkt);
+			pthread_mutex_lock(&s->st->mu);
+			s->sword_swing_tool_id = sw_tool;
+			s->sword_swing_until_us = now_sw + 220000u;
+			pthread_mutex_unlock(&s->st->mu);
+		}
+		float hit_pos[3] = {pos[0] + fx * 3.5f, pos[1], pos[2] + fz * 3.5f};
+		session_damage_peers_near(s->st, s->room, s->id, hit_pos, 6.0f, is_lunge ? 50.0f : 34.0f);
 		return;
 	}
 	if (kind == RCC_TOOL_TROWEL) {
-		float rx = cosf(yaw);
-		float rz = -sinf(yaw);
+		room_play_sound(s->st, s->room, s->id, "rbxasset://sounds/bass.wav", 0.55f);
+		float rx = cosf(eff_yaw);
+		float rz = -sinf(eff_yaw);
 		static const float sz[3] = {4.0f, 3.0f, 1.0f};
 		static const uint8_t rgb[3] = {163, 162, 165};
 		float zero[3] = {0.0f, 0.0f, 0.0f};
@@ -4062,11 +4299,11 @@ static void session_activate_tool(rcc_session *s, uint8_t kind) {
 			float bp[3] = {pos[0] + fx * 5.0f + rx * (float)(bi * 4), pos[1],
 			               pos[2] + fz * 5.0f + rz * (float)(bi * 4)};
 			pthread_mutex_lock(&s->st->mu);
-			uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, 20000000u);
+			uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, eff_yaw, 20000000u);
 			pthread_mutex_unlock(&s->st->mu);
 			if (id) {
 				hw_buf pkt = {0};
-				if (build_dyn_part_spawn(s->st, id, 1u, bp, sz, rgb, 1u, &pkt) > 0)
+				if (build_dyn_part_spawn(s->st, id, 1u, bp, eff_yaw, sz, rgb, 1u, NULL, NULL, &pkt) > 0)
 					room_bcast_bulk(s->st, s->room, &pkt);
 				hw_buf_free(&pkt);
 			}
@@ -4074,35 +4311,85 @@ static void session_activate_tool(rcc_session *s, uint8_t kind) {
 		return;
 	}
 	if (kind == RCC_TOOL_TIMEBOMB) {
+		room_play_sound(s->st, s->room, s->id, "http://www.roblox.com/asset/?id=11565378", 0.6f);
 		static const float sz[3] = {2.0f, 2.0f, 2.0f};
 		static const uint8_t rgb[3] = {27, 42, 53};
 		float zero[3] = {0.0f, 0.0f, 0.0f};
 		float bp[3] = {pos[0] + fx * 2.0f, pos[1] - 1.5f, pos[2] + fz * 2.0f};
 		pthread_mutex_lock(&s->st->mu);
-		uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, 3000000u);
+		uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, 0.0f, 3000000u);
 		pthread_mutex_unlock(&s->st->mu);
 		if (id) {
 			hw_buf pkt = {0};
-			if (build_dyn_part_spawn(s->st, id, 0u, bp, sz, rgb, 1u, &pkt) > 0) room_bcast_bulk(s->st, s->room, &pkt);
+			if (build_dyn_part_spawn(s->st, id, 0u, bp, 0.0f, sz, rgb, 1u, "http://www.roblox.com/asset/?id=11563093",
+			                         "http://www.roblox.com/asset/?id=11563076", &pkt) > 0)
+				room_bcast_bulk(s->st, s->room, &pkt);
 			hw_buf_free(&pkt);
 		}
 		return;
 	}
-	// Projectile tools: Rocket, Slingshot, Paintball, Superball
-	float speed = (kind == RCC_TOOL_ROCKET) ? 2.5f : 3.2f;
-	float vel[3] = {fx * speed, 0.0f, fz * speed};
-	float sp[3] = {pos[0] + fx * 3.0f, pos[1] + 0.5f, pos[2] + fz * 3.0f};
-	uint8_t shape = (kind == RCC_TOOL_ROCKET) ? 1u : 0u;
-	float sz[3] = {1.0f, 1.0f, (kind == RCC_TOOL_ROCKET) ? 3.0f : 1.0f};
-	uint8_t rgb[3] = {(kind == RCC_TOOL_SUPERBALL || kind == RCC_TOOL_ROCKET) ? 196u : 13u,
-	                  (kind == RCC_TOOL_PAINTBALL) ? 105u : 40u, (kind == RCC_TOOL_PAINTBALL) ? 172u : 28u};
+	// Projectile tools: distinct sounds, real 3D meshes, colors, arcs, and yaw rotation.
+	const char *snd = "http://www.roblox.com/asset/?id=12222095";
+	const char *proj_mesh = "http://www.roblox.com/asset/?id=31601976";
+	const char *proj_tex = "http://www.roblox.com/asset/?id=31601599";
+	float speed = 2.5f;
+	float vy = sp_dir * speed;
+	uint8_t shape = 1u;
+	float sz[3] = {1.2f, 1.2f, 4.0f};
+	uint8_t rgb[3] = {196u, 40u, 28u};
+	float proj_yaw = eff_yaw;
+	if (kind == RCC_TOOL_SLINGSHOT) {
+		snd = "http://www.roblox.com/asset/?id=12222170";
+		proj_mesh = NULL;
+		proj_tex = NULL;
+		speed = 3.2f;
+		vy = sp_dir * speed + 0.55f;
+		shape = 0u;
+		sz[0] = 0.6f;
+		sz[1] = 0.6f;
+		sz[2] = 0.6f;
+		rgb[0] = 163u;
+		rgb[1] = 162u;
+		rgb[2] = 165u;
+		proj_yaw = 0.0f;
+	} else if (kind == RCC_TOOL_SUPERBALL) {
+		snd = "http://www.roblox.com/asset/?id=12221984";
+		proj_mesh = NULL;
+		proj_tex = NULL;
+		speed = 3.0f;
+		vy = sp_dir * speed + 0.65f;
+		shape = 0u;
+		sz[0] = 1.6f;
+		sz[1] = 1.6f;
+		sz[2] = 1.6f;
+		rgb[0] = 196u;
+		rgb[1] = 40u;
+		rgb[2] = 28u;
+		proj_yaw = 0.0f;
+	} else if (kind == RCC_TOOL_PAINTBALL) {
+		proj_mesh = NULL;
+		proj_tex = NULL;
+		speed = 3.2f;
+		vy = sp_dir * speed + 0.35f;
+		shape = 0u;
+		sz[0] = 0.9f;
+		sz[1] = 0.9f;
+		sz[2] = 0.9f;
+		rgb[0] = 13u;
+		rgb[1] = 105u;
+		rgb[2] = 172u;
+		proj_yaw = 0.0f;
+	}
+	room_play_sound(s->st, s->room, s->id, snd, 0.6f);
+	float vel[3] = {fx * speed, vy, fz * speed};
+	float sp[3] = {pos[0] + fx * 3.0f, pos[1] + 0.5f + sp_dir * 1.5f, pos[2] + fz * 3.0f};
 	pthread_mutex_lock(&s->st->mu);
-	uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, sp, vel, 3000000u);
+	uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, sp, vel, proj_yaw, 3000000u);
 	pthread_mutex_unlock(&s->st->mu);
 	if (id) {
 		hw_buf pkt = {0};
-		// Anchor projectiles so client gravity does not fight 30Hz server CFrame stepping.
-		if (build_dyn_part_spawn(s->st, id, shape, sp, sz, rgb, 1u, &pkt) > 0) room_bcast_bulk(s->st, s->room, &pkt);
+		if (build_dyn_part_spawn(s->st, id, shape, sp, proj_yaw, sz, rgb, 1u, proj_mesh, proj_tex, &pkt) > 0)
+			room_bcast_bulk(s->st, s->room, &pkt);
 		hw_buf_free(&pkt);
 	}
 }
@@ -4167,6 +4454,18 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 						fall_h = s->room->place_tpl->fallen_parts_destroy_height;
 					}
 				}
+				if (s->has_pos) {
+					float dx = x - s->last_pos[0];
+					float dz = z - s->last_pos[2];
+					float dist = rcc_sqrtf(dx * dx + dz * dz);
+					if (dist > 0.02f && dist < 20.0f) {
+						s->walk_phase += dist * 1.4f;
+						if (s->walk_phase > 628.3185f) s->walk_phase -= 628.3185f;
+						s->last_yaw = atan2f(-dx, -dz);
+					} else if (dist <= 0.02f) {
+						s->walk_phase = 0.0f;
+					}
+				}
 				s->last_pos[0] = x;
 				s->last_pos[1] = y;
 				s->last_pos[2] = z;
@@ -4204,6 +4503,80 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 					hw_buf_free(&cf_pkt);
 				}
 				break;
+			}
+		}
+	}
+	// Intercept TextChatService ClientToServerMessageReplicateSignalV2/V3/V4 (5931..5933) and Tool.Activated (6067).
+	if (s->room && body && len >= 10 && body[0] == 0xba && body[1] == 0xf6) {
+		size_t cp = 2;
+		uint32_t inst_ref = 0;
+		if (rd_ref_at(body, len, &cp, &inst_ref) == 0 && cp + 2 <= len) {
+			uint16_t ev_id = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+			cp += 2;
+			if (ev_id == 5931u || ev_id == 5932u || ev_id == 5933u) {
+				char chat_text[204] = "";
+				char chat_meta[128] = "";
+				char chat_mid[96] = "";
+				uint32_t chan_ref = 0, src_ref = 0;
+				if (rd_str_at(body, len, &cp, chat_text, sizeof(chat_text)) == 0 &&
+				    rd_str_at(body, len, &cp, chat_meta, sizeof(chat_meta)) == 0 &&
+				    rd_str_at(body, len, &cp, chat_mid, sizeof(chat_mid)) == 0 &&
+				    rd_ref_at(body, len, &cp, &chan_ref) == 0 && rd_ref_at(body, len, &cp, &src_ref) == 0 &&
+				    chat_text[0] != '\0') {
+					char uname[64] = "", dname[64] = "", host[128] = "", prefix[80] = "";
+					snprintf(dname, sizeof(dname), "Guest %u", (unsigned)(s->id ? s->id : s->player_slot));
+					rcc_session *others[RCC_PEER_MAX_BCAST];
+					size_t n_others = 0;
+					uint32_t my_slot = s->player_slot;
+					pthread_mutex_lock(&s->st->mu);
+					if (s->account_id != 0) {
+						(void)player_cache_get_locked(s->st, s->account_id, uname, dname, host);
+					}
+					for (uint32_t oi = 0; oi < s->room->max_players && n_others < RCC_PEER_MAX_BCAST; oi++) {
+						rcc_session *peer = slab_at(&s->room->slab, oi);
+						if (peer && peer != s && peer->ws && peer->peers_synced) others[n_others++] = peer;
+					}
+					pthread_mutex_unlock(&s->st->mu);
+					snprintf(prefix, sizeof(prefix), "%s:", dname);
+					int64_t ts_sec = (int64_t)(now_us(CLOCK_REALTIME) / 1000000ULL);
+					hw_buf self_pkt = {0};
+					if (build_tcs_chat_replicate_packet(inst_ref, 5945u, chat_text, chat_meta, chat_mid, prefix,
+					                                    chan_ref, src_ref, ts_sec, &self_pkt) > 0) {
+						session_send_bulk(s, &self_pkt);
+					}
+					hw_buf_free(&self_pkt);
+					if (n_others > 0) {
+						hw_buf peer_pkt = {0};
+						if (build_tcs_chat_replicate_packet(inst_ref, 5945u, chat_text, chat_meta, chat_mid, prefix,
+						                                    chan_ref, 0u, ts_sec, &peer_pkt) > 0) {
+							for (size_t oi = 0; oi < n_others; oi++) {
+								session_send_bulk(others[oi], &peer_pkt);
+							}
+						}
+						hw_buf_free(&peer_pkt);
+						// Also fire Chat.Chatted (1334) on peer Head so other players see the overhead bubble.
+						uint32_t chat_svc = find_svc_id(&s->st->template_svc, &s->st->schema, "Chat");
+						if (chat_svc) {
+							hw_buf bbl = {0};
+							uint8_t ev_le[2] = {(uint8_t)1334u, (uint8_t)(1334u >> 8)};
+							int brc = put_u8(&bbl, 0xba) | put_u8(&bbl, 0xf6) | put_ref(&bbl, chat_svc) |
+							          put_bytes(&bbl, ev_le, 2) | put_ref(&bbl, peer_base_id(my_slot) + 4u) |
+							          put_str(&bbl, chat_text, strlen(chat_text)) | put_varint(&bbl, 2u) |
+							          put_u8(&bbl, 0x00);
+							if (brc == 0) {
+								for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &bbl);
+							}
+							hw_buf_free(&bbl);
+						}
+					}
+				}
+			} else if (ev_id == 6067u) {
+				for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+					if (s->tool_ids[ti] == inst_ref) {
+						session_activate_tool(s, s->tool_kinds[ti], 0.0f, 0.0f);
+						break;
+					}
+				}
 			}
 		}
 	}
@@ -4416,6 +4789,12 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 			} else if (sc_p->props[pi].type == 2 || sc_p->props[pi].type == 8) {
 				rc |= put_u8(out, (uint8_t)pi) | put_str(out, nm, strlen(nm));
 			}
+		} else if (strcmp(pn, "HasVerifiedBadge") == 0 && (uid == 1 || uid == 156 || strcasecmp(nm, "darcy") == 0) &&
+		           sc_p->props[pi].type == 9) {
+			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u);
+		} else if (strcmp(pn, "MembershipType") == 0 && (uid == 1 || uid == 156 || strcasecmp(nm, "darcy") == 0) &&
+		           sc_p->props[pi].type == 7) {
+			rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 4u); // Premium
 		} else if (strcmp(pn, "UserId") == 0 && uid != 0 &&
 		           (sc_p->props[pi].type == 44 || sc_p->props[pi].type == 10)) {
 			uint64_t zz = ((uint64_t)uid << 1) ^ (uint64_t)(uid >> 63);
@@ -4782,6 +5161,95 @@ static int build_peer_delete_packet(uint32_t slot, hw_buf *out) {
 	return rc ? -1 : 1;
 }
 
+static int emit_single_tool(const rcc_rooms_state *st, const hw_rcc_schema_class *tsc, int tool_cid,
+                            const hw_rcc_schema_class *psc, int part_cid, uint32_t backpack_id, rcc_session *sess,
+                            uint32_t *next_id, const char *tname, size_t tlen, uint8_t tool_kind, const char *icon_uri,
+                            const char *mesh_uri, const char *tex_uri, const float mesh_scale[3],
+                            const float grip_pos[3], const float grip_rot[9], int has_grip_rot, uint8_t handle_shape,
+                            const uint8_t handle_rgb[3], const float handle_sz[3], hw_buf *pkt) {
+	uint8_t tcls_le[2] = {(uint8_t)tool_cid, (uint8_t)(tool_cid >> 8)};
+	uint8_t pcls_le[2] = {(uint8_t)(part_cid >= 0 ? part_cid : 0), (uint8_t)(part_cid >= 0 ? (part_cid >> 8) : 0)};
+	uint32_t tool_id = (*next_id)++;
+	if (sess && sess->tool_count < 16u) {
+		sess->tool_ids[sess->tool_count] = tool_id;
+		sess->tool_kinds[sess->tool_count] = tool_kind;
+		sess->tool_count++;
+	}
+	int rc = put_u8(pkt, 0xbf) | put_ref(pkt, tool_id) | put_bytes(pkt, tcls_le, 2) | put_u8(pkt, 0xff);
+	for (size_t pi = 0; pi < tsc->prop_count && pi < 0xff && rc == 0; pi++) {
+		const char *pn = tsc->props[pi].name;
+		if (strcmp(pn, "CanBeDropped") == 0 && tsc->props[pi].type == 9) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 0);
+		} else if (strcmp(pn, "Enabled") == 0 && tsc->props[pi].type == 9) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 1);
+		} else if (strcmp(pn, "RequiresHandle") == 0 && tsc->props[pi].type == 9) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, psc ? 1 : 0);
+		} else if (strcmp(pn, "Grip") == 0 && tsc->props[pi].type == 27) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_f32(pkt, grip_pos[0]) | put_f32(pkt, grip_pos[1]) |
+			      put_f32(pkt, grip_pos[2]);
+			if (has_grip_rot) {
+				rc |= put_u8(pkt, 0) | put_quat(pkt, grip_rot);
+			} else {
+				rc |= put_u8(pkt, 2);
+			}
+		} else if (strcmp(pn, "ToolTip") == 0 && tsc->props[pi].type == 2) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_str(pkt, tname, tlen);
+		} else if (strcmp(pn, "TextureContent") == 0 && tsc->props[pi].type == 61 && icon_uri[0]) {
+			rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 1) | put_str(pkt, icon_uri, strlen(icon_uri));
+		} else if (strcmp(pn, "Name") == 0 && tsc->props[pi].type == 49) {
+			size_t nl = tlen > 127 ? 127 : tlen;
+			rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, (uint8_t)nl) | put_bytes(pkt, tname, nl);
+		}
+	}
+	rc |= put_u8(pkt, 0xff) | put_ref(pkt, backpack_id);
+	if (psc) {
+		uint32_t handle_id = (*next_id)++;
+		rc |= put_u8(pkt, 0xbf) | put_ref(pkt, handle_id) | put_bytes(pkt, pcls_le, 2) | put_u8(pkt, 0xff);
+		for (size_t pi = 0; pi < psc->prop_count && pi < 0xff && rc == 0; pi++) {
+			const char *pn = psc->props[pi].name;
+			if (strcmp(pn, "shape") == 0 && psc->props[pi].type == 7) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_varint(pkt, handle_shape);
+			} else if (strcmp(pn, "Anchored") == 0 && psc->props[pi].type == 9) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 0u);
+			} else if (strcmp(pn, "CanCollide") == 0 && psc->props[pi].type == 9) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 0u);
+			} else if (strcmp(pn, "Color3uint8") == 0 && psc->props[pi].type == 20) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_bytes(pkt, handle_rgb, 3);
+			} else if (strcmp(pn, "size") == 0 && psc->props[pi].type == 22) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_f32(pkt, handle_sz[0]) | put_f32(pkt, handle_sz[1]) |
+				      put_f32(pkt, handle_sz[2]);
+			} else if (strcmp(pn, "Name") == 0 && psc->props[pi].type == 49) {
+				rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 6u) | put_bytes(pkt, "Handle", 6u);
+			}
+		}
+		rc |= put_u8(pkt, 0xff) | put_ref(pkt, tool_id);
+		int sm_cid = mesh_uri[0] ? hw_rcc_schema_class_id(&st->schema, "SpecialMesh") : -1;
+		if (sm_cid >= 0) {
+			const hw_rcc_schema_class *smsc = &st->schema.classes[sm_cid];
+			uint8_t smcls_le[2] = {(uint8_t)sm_cid, (uint8_t)(sm_cid >> 8)};
+			uint32_t sm_id = (*next_id)++;
+			rc |= put_u8(pkt, 0xbf) | put_ref(pkt, sm_id) | put_bytes(pkt, smcls_le, 2) | put_u8(pkt, 0xff);
+			for (size_t pi = 0; pi < smsc->prop_count && pi < 0xff && rc == 0; pi++) {
+				const char *pn = smsc->props[pi].name;
+				if (strcmp(pn, "MeshType") == 0 && smsc->props[pi].type == 7) {
+					rc |= put_u8(pkt, (uint8_t)pi) | put_varint(&(*pkt), 5u);
+				} else if (strcmp(pn, "MeshContent") == 0 && smsc->props[pi].type == 61) {
+					rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 1) | put_str(pkt, mesh_uri, strlen(mesh_uri));
+				} else if (strcmp(pn, "TextureContent") == 0 && smsc->props[pi].type == 61 && tex_uri[0]) {
+					rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 1) | put_str(pkt, tex_uri, strlen(tex_uri));
+				} else if (strcmp(pn, "Scale") == 0 && smsc->props[pi].type == 22) {
+					rc |= put_u8(pkt, (uint8_t)pi) | put_f32(pkt, mesh_scale[0]) | put_f32(pkt, mesh_scale[1]) |
+					      put_f32(pkt, mesh_scale[2]);
+				} else if (strcmp(pn, "Name") == 0 && smsc->props[pi].type == 49) {
+					rc |= put_u8(pkt, (uint8_t)pi) | put_u8(pkt, 4u) | put_bytes(pkt, "Mesh", 4u);
+				}
+			}
+			rc |= put_u8(pkt, 0xff) | put_ref(pkt, handle_id);
+		}
+	}
+	return rc;
+}
+
 static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw_rcc_place *place, uint32_t backpack_id,
                                              rcc_session *sess, hw_buf *out) {
 	if (!st || !st->schema_loaded || !place || !backpack_id || !out) return 0;
@@ -4790,12 +5258,11 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 	if (tool_cid < 0) return 0;
 	const hw_rcc_schema_class *tsc = &st->schema.classes[tool_cid];
 	const hw_rcc_schema_class *psc = part_cid >= 0 ? &st->schema.classes[part_cid] : NULL;
-	uint8_t tcls_le[2] = {(uint8_t)tool_cid, (uint8_t)(tool_cid >> 8)};
-	uint8_t pcls_le[2] = {(uint8_t)(part_cid >= 0 ? part_cid : 0), (uint8_t)(part_cid >= 0 ? (part_cid >> 8) : 0)};
 	hw_buf pkt = {0};
 	int rc = put_u8(&pkt, 0xba);
 	size_t n = 0;
 	uint32_t next_id = 0x50000001u;
+	uint32_t kind_mask = 0u;
 	for (size_t i = 0; i < place->instance_count && rc == 0 && n < 16; i++) {
 		const hw_rcc_instance *in = &place->instances[i];
 		if (in->ref < 0 || in->parent < 0) continue;
@@ -4827,6 +5294,7 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 		float grip_pos[3] = {0.0f, 0.0f, 0.0f};
 		float grip_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 		int has_grip_rot = 0;
+		uint8_t handle_shape = 1u;
 		uint8_t handle_rgb[3] = {163, 162, 165};
 		float handle_sz[3] = {0.6f, 0.6f, 1.8f};
 		if ((raw_len == 8 && memcmp(raw_name, "GameTool", 8) == 0) ||
@@ -4855,15 +5323,15 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			grip_pos[0] = 0.0f;
 			grip_pos[1] = 0.0f;
 			grip_pos[2] = -1.5f;
-			// Classic LinkedSword grip: forward along -Y, right along +Z, up along +X.
+			// Upright LinkedSword grip: Right=(0,1,0), Up=(0,0,1), Back=(1,0,0).
 			grip_rot[0] = 0.0f;
-			grip_rot[1] = 1.0f;
-			grip_rot[2] = 0.0f;
-			grip_rot[3] = 0.0f;
+			grip_rot[1] = 0.0f;
+			grip_rot[2] = 1.0f;
+			grip_rot[3] = 1.0f;
 			grip_rot[4] = 0.0f;
-			grip_rot[5] = -1.0f;
-			grip_rot[6] = -1.0f;
-			grip_rot[7] = 0.0f;
+			grip_rot[5] = 0.0f;
+			grip_rot[6] = 0.0f;
+			grip_rot[7] = 1.0f;
 			grip_rot[8] = 0.0f;
 			has_grip_rot = 1;
 			tool_kind = RCC_TOOL_SWORD;
@@ -4872,12 +5340,16 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Slingshot";
 			tlen = 9;
 			icon_uri = "rbxasset://Textures/Slingshot.png";
+			mesh_uri = "http://www.roblox.com/asset/?id=12221626";
 			handle_rgb[0] = 105;
 			handle_rgb[1] = 64;
 			handle_rgb[2] = 40;
-			handle_sz[0] = 0.6f;
-			handle_sz[1] = 1.4f;
+			handle_sz[0] = 0.8f;
+			handle_sz[1] = 1.6f;
 			handle_sz[2] = 0.6f;
+			grip_pos[0] = 0.0f;
+			grip_pos[1] = -0.35f;
+			grip_pos[2] = 0.0f;
 			tool_kind = RCC_TOOL_SLINGSHOT;
 		} else if ((raw_len == 6 && memcmp(raw_name, "Rocket", 6) == 0) ||
 		           (raw_len == 14 && memcmp(raw_name, "RocketLauncher", 14) == 0) ||
@@ -4885,16 +5357,28 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Rocket Launcher";
 			tlen = 15;
 			icon_uri = "rbxasset://Textures/Rocket.png";
-			mesh_uri = "http://www.roblox.com/asset/?id=94690081";
+			mesh_uri = "http://www.roblox.com/asset/?id=31601544";
+			tex_uri = "http://www.roblox.com/asset/?id=31601599";
 			handle_rgb[0] = 99;
 			handle_rgb[1] = 95;
 			handle_rgb[2] = 98;
-			handle_sz[0] = 0.8f;
-			handle_sz[1] = 0.8f;
-			handle_sz[2] = 2.6f;
+			handle_sz[0] = 1.0f;
+			handle_sz[1] = 1.0f;
+			handle_sz[2] = 4.0f;
 			grip_pos[0] = 0.0f;
-			grip_pos[1] = 0.0f;
-			grip_pos[2] = -0.35f;
+			grip_pos[1] = -1.0f;
+			grip_pos[2] = -0.8f;
+			// Official Rocket Launcher 32356064 Grip: pitched 90 deg forward onto shoulder.
+			grip_rot[0] = 1.0f;
+			grip_rot[1] = 0.0f;
+			grip_rot[2] = 0.0f;
+			grip_rot[3] = 0.0f;
+			grip_rot[4] = 0.0f;
+			grip_rot[5] = -1.0f;
+			grip_rot[6] = 0.0f;
+			grip_rot[7] = 1.0f;
+			grip_rot[8] = 0.0f;
+			has_grip_rot = 1;
 			tool_kind = RCC_TOOL_ROCKET;
 		} else if ((raw_len == 18 && memcmp(raw_name, "LinkedPaintballGun", 18) == 0) ||
 		           (raw_len == 12 && memcmp(raw_name, "PaintballGun", 12) == 0)) {
@@ -4913,36 +5397,45 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Trowel";
 			tlen = 6;
 			icon_uri = "rbxasset://Textures/Wall.png";
+			mesh_uri = "http://www.roblox.com/asset/?id=16884681";
+			tex_uri = "http://www.roblox.com/asset/?id=16884673";
 			handle_rgb[0] = 163;
 			handle_rgb[1] = 162;
 			handle_rgb[2] = 165;
 			handle_sz[0] = 0.8f;
-			handle_sz[1] = 0.4f;
-			handle_sz[2] = 1.6f;
+			handle_sz[1] = 0.5f;
+			handle_sz[2] = 1.8f;
+			grip_pos[0] = 0.0f;
+			grip_pos[1] = 0.0f;
+			grip_pos[2] = -0.5f;
 			tool_kind = RCC_TOOL_TROWEL;
 		} else if ((raw_len == 14 && memcmp(raw_name, "LinkedTimebomb", 14) == 0) ||
 		           (raw_len == 8 && memcmp(raw_name, "Timebomb", 8) == 0)) {
 			tname = "Timebomb";
 			tlen = 8;
 			icon_uri = "rbxasset://Textures/Bomb.png";
+			mesh_uri = "http://www.roblox.com/asset/?id=11563093";
+			tex_uri = "http://www.roblox.com/asset/?id=11563076";
+			handle_shape = 0u;
 			handle_rgb[0] = 27;
 			handle_rgb[1] = 42;
 			handle_rgb[2] = 53;
-			handle_sz[0] = 1.2f;
-			handle_sz[1] = 1.2f;
-			handle_sz[2] = 1.2f;
+			handle_sz[0] = 1.4f;
+			handle_sz[1] = 1.4f;
+			handle_sz[2] = 1.4f;
 			tool_kind = RCC_TOOL_TIMEBOMB;
 		} else if ((raw_len == 15 && memcmp(raw_name, "LinkedSuperball", 15) == 0) ||
 		           (raw_len == 9 && memcmp(raw_name, "Superball", 9) == 0)) {
 			tname = "Superball";
 			tlen = 9;
 			icon_uri = "rbxasset://Textures/Superball.png";
+			handle_shape = 0u;
 			handle_rgb[0] = 196;
 			handle_rgb[1] = 40;
 			handle_rgb[2] = 28;
-			handle_sz[0] = 1.2f;
-			handle_sz[1] = 1.2f;
-			handle_sz[2] = 1.2f;
+			handle_sz[0] = 1.4f;
+			handle_sz[1] = 1.4f;
+			handle_sz[2] = 1.4f;
 			tool_kind = RCC_TOOL_SUPERBALL;
 		} else if (raw_len == 12 && memcmp(raw_name, "ClassicSword", 12) == 0) {
 			tname = "Sword";
@@ -4951,92 +5444,98 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			mesh_uri = "http://www.roblox.com/asset/?id=12221720";
 			tex_uri = "http://www.roblox.com/asset/?id=12224218";
 			handle_sz[0] = 1.0f;
-			handle_sz[1] = 0.8f;
-			handle_sz[2] = 4.0f;
+			handle_sz[1] = 0.4f;
+			handle_sz[2] = 3.5f;
+			grip_pos[2] = -1.5f;
+			grip_rot[0] = 0.0f;
+			grip_rot[1] = 0.0f;
+			grip_rot[2] = 1.0f;
+			grip_rot[3] = 1.0f;
+			grip_rot[4] = 0.0f;
+			grip_rot[5] = 0.0f;
+			grip_rot[6] = 0.0f;
+			grip_rot[7] = 1.0f;
+			grip_rot[8] = 0.0f;
+			has_grip_rot = 1;
 			tool_kind = RCC_TOOL_SWORD;
 		} else {
 			tool_kind = RCC_TOOL_SWORD;
 		}
-		uint32_t tool_id = next_id++;
-		if (sess && sess->tool_count < 16u) {
-			sess->tool_ids[sess->tool_count] = tool_id;
-			sess->tool_kinds[sess->tool_count] = tool_kind;
-			sess->tool_count++;
-		}
-		rc |= put_u8(&pkt, 0xbf) | put_ref(&pkt, tool_id) | put_bytes(&pkt, tcls_le, 2) | put_u8(&pkt, 0xff);
-		for (size_t pi = 0; pi < tsc->prop_count && pi < 0xff && rc == 0; pi++) {
-			const char *pn = tsc->props[pi].name;
-			if (strcmp(pn, "CanBeDropped") == 0 && tsc->props[pi].type == 9) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 0);
-			} else if (strcmp(pn, "Enabled") == 0 && tsc->props[pi].type == 9) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 1);
-			} else if (strcmp(pn, "RequiresHandle") == 0 && tsc->props[pi].type == 9) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, psc ? 1 : 0);
-			} else if (strcmp(pn, "Grip") == 0 && tsc->props[pi].type == 27) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_f32(&pkt, grip_pos[0]) | put_f32(&pkt, grip_pos[1]) |
-				      put_f32(&pkt, grip_pos[2]);
-				if (has_grip_rot) {
-					rc |= put_u8(&pkt, 0) | put_quat(&pkt, grip_rot);
-				} else {
-					rc |= put_u8(&pkt, 2);
-				}
-			} else if (strcmp(pn, "ToolTip") == 0 && tsc->props[pi].type == 2) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_str(&pkt, tname, tlen);
-			} else if (strcmp(pn, "TextureContent") == 0 && tsc->props[pi].type == 61 && icon_uri[0]) {
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 1) | put_str(&pkt, icon_uri, strlen(icon_uri));
-			} else if (strcmp(pn, "Name") == 0 && tsc->props[pi].type == 49) {
-				size_t nl = tlen > 127 ? 127 : tlen;
-				rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, (uint8_t)nl) | put_bytes(&pkt, tname, nl);
-			}
-		}
-		rc |= put_u8(&pkt, 0xff) | put_ref(&pkt, backpack_id);
-		if (psc) {
-			// Emit child Handle Part so pressing 1/2/3 equips a visible 3D tool in the right hand.
-			uint32_t handle_id = next_id++;
-			rc |= put_u8(&pkt, 0xbf) | put_ref(&pkt, handle_id) | put_bytes(&pkt, pcls_le, 2) | put_u8(&pkt, 0xff);
-			for (size_t pi = 0; pi < psc->prop_count && pi < 0xff && rc == 0; pi++) {
-				const char *pn = psc->props[pi].name;
-				if (strcmp(pn, "shape") == 0 && psc->props[pi].type == 7) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_varint(&pkt, 1u);
-				} else if (strcmp(pn, "Anchored") == 0 && psc->props[pi].type == 9) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 0u);
-				} else if (strcmp(pn, "CanCollide") == 0 && psc->props[pi].type == 9) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 0u);
-				} else if (strcmp(pn, "Color3uint8") == 0 && psc->props[pi].type == 20) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_bytes(&pkt, handle_rgb, 3);
-				} else if (strcmp(pn, "size") == 0 && psc->props[pi].type == 22) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_f32(&pkt, handle_sz[0]) | put_f32(&pkt, handle_sz[1]) |
-					      put_f32(&pkt, handle_sz[2]);
-				} else if (strcmp(pn, "Name") == 0 && psc->props[pi].type == 49) {
-					rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 6u) | put_bytes(&pkt, "Handle", 6u);
-				}
-			}
-			rc |= put_u8(&pkt, 0xff) | put_ref(&pkt, tool_id);
-			int sm_cid = mesh_uri[0] ? hw_rcc_schema_class_id(&st->schema, "SpecialMesh") : -1;
-			if (sm_cid >= 0) {
-				const hw_rcc_schema_class *smsc = &st->schema.classes[sm_cid];
-				uint8_t smcls_le[2] = {(uint8_t)sm_cid, (uint8_t)(sm_cid >> 8)};
-				uint32_t sm_id = next_id++;
-				rc |= put_u8(&pkt, 0xbf) | put_ref(&pkt, sm_id) | put_bytes(&pkt, smcls_le, 2) | put_u8(&pkt, 0xff);
-				for (size_t pi = 0; pi < smsc->prop_count && pi < 0xff && rc == 0; pi++) {
-					const char *pn = smsc->props[pi].name;
-					if (strcmp(pn, "MeshType") == 0 && smsc->props[pi].type == 7) {
-						rc |= put_u8(&pkt, (uint8_t)pi) | put_varint(&pkt, 5u);
-					} else if (strcmp(pn, "MeshContent") == 0 && smsc->props[pi].type == 61) {
-						rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 1) | put_str(&pkt, mesh_uri, strlen(mesh_uri));
-					} else if (strcmp(pn, "TextureContent") == 0 && smsc->props[pi].type == 61 && tex_uri[0]) {
-						rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 1) | put_str(&pkt, tex_uri, strlen(tex_uri));
-					} else if (strcmp(pn, "Scale") == 0 && smsc->props[pi].type == 22) {
-						rc |= put_u8(&pkt, (uint8_t)pi) | put_f32(&pkt, mesh_scale[0]) | put_f32(&pkt, mesh_scale[1]) |
-						      put_f32(&pkt, mesh_scale[2]);
-					} else if (strcmp(pn, "Name") == 0 && smsc->props[pi].type == 49) {
-						rc |= put_u8(&pkt, (uint8_t)pi) | put_u8(&pkt, 4u) | put_bytes(&pkt, "Mesh", 4u);
-					}
-				}
-				rc |= put_u8(&pkt, 0xff) | put_ref(&pkt, handle_id);
-			}
-		}
+		kind_mask |= (1u << tool_kind);
+		rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, tname, tlen, tool_kind,
+		                       icon_uri, mesh_uri, tex_uri, mesh_scale, grip_pos, grip_rot, has_grip_rot, handle_shape,
+		                       handle_rgb, handle_sz, &pkt);
 		n++;
+	}
+	// Guarantee all 6 classic Brickbattle tools in Crossroads (place 1818).
+	int is_crossroads = (sess && sess->room &&
+	                     (strcmp(sess->room->place_name, "1818") == 0 ||
+	                      strcasestr(sess->room->place_name, "crossroads") != NULL ||
+	                      strcasestr(sess->room->title, "crossroads") != NULL));
+	if (is_crossroads && rc == 0) {
+		static const float id_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+		static const float sw_rot[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+		static const float one_sc[3] = {1.0f, 1.0f, 1.0f};
+		if (!(kind_mask & (1u << RCC_TOOL_SWORD)) && n < 16) {
+			static const float gp[3] = {0.0f, 0.0f, -1.5f};
+			static const uint8_t rgb[3] = {163, 162, 165};
+			static const float sz[3] = {1.0f, 0.4f, 3.5f};
+			rc |= emit_single_tool(
+			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Classic Sword", 13, RCC_TOOL_SWORD,
+			    "rbxasset://Textures/Sword128.png", "http://www.roblox.com/asset/?id=12221720",
+			    "http://www.roblox.com/asset/?id=12224218", one_sc, gp, sw_rot, 1, 1u, rgb, sz, &pkt);
+			n++;
+		}
+		if (!(kind_mask & (1u << RCC_TOOL_SLINGSHOT)) && n < 16) {
+			static const float gp[3] = {0.0f, -0.35f, 0.0f};
+			static const uint8_t rgb[3] = {105, 64, 40};
+			static const float sz[3] = {0.8f, 1.6f, 0.6f};
+			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Slingshot", 9,
+			                       RCC_TOOL_SLINGSHOT, "rbxasset://Textures/Slingshot.png",
+			                       "http://www.roblox.com/asset/?id=12221626", "", one_sc, gp, id_rot, 0, 1u, rgb, sz,
+			                       &pkt);
+			n++;
+		}
+		if (!(kind_mask & (1u << RCC_TOOL_ROCKET)) && n < 16) {
+			static const float gp[3] = {0.0f, -1.0f, -0.8f};
+			static const float rl_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
+			static const uint8_t rgb[3] = {99, 95, 98};
+			static const float sz[3] = {1.0f, 1.0f, 4.0f};
+			rc |= emit_single_tool(
+			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Rocket Launcher", 15, RCC_TOOL_ROCKET,
+			    "rbxasset://Textures/Rocket.png", "http://www.roblox.com/asset/?id=31601544",
+			    "http://www.roblox.com/asset/?id=31601599", one_sc, gp, rl_rot, 1, 1u, rgb, sz, &pkt);
+			n++;
+		}
+		if (!(kind_mask & (1u << RCC_TOOL_SUPERBALL)) && n < 16) {
+			static const float gp[3] = {0.0f, 0.0f, 0.0f};
+			static const uint8_t rgb[3] = {196, 40, 28};
+			static const float sz[3] = {1.4f, 1.4f, 1.4f};
+			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Superball", 9,
+			                       RCC_TOOL_SUPERBALL, "rbxasset://Textures/Superball.png", "", "", one_sc, gp, id_rot,
+			                       0, 0u, rgb, sz, &pkt);
+			n++;
+		}
+		if (!(kind_mask & (1u << RCC_TOOL_TIMEBOMB)) && n < 16) {
+			static const float gp[3] = {0.0f, 0.0f, 0.0f};
+			static const uint8_t rgb[3] = {27, 42, 53};
+			static const float sz[3] = {1.4f, 1.4f, 1.4f};
+			rc |= emit_single_tool(
+			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Timebomb", 8, RCC_TOOL_TIMEBOMB,
+			    "rbxasset://Textures/Bomb.png", "http://www.roblox.com/asset/?id=11563093",
+			    "http://www.roblox.com/asset/?id=11563076", one_sc, gp, id_rot, 0, 0u, rgb, sz, &pkt);
+			n++;
+		}
+		if (!(kind_mask & (1u << RCC_TOOL_TROWEL)) && n < 16) {
+			static const float gp[3] = {0.0f, 0.0f, -0.5f};
+			static const uint8_t rgb[3] = {163, 162, 165};
+			static const float sz[3] = {0.8f, 0.5f, 1.8f};
+			rc |= emit_single_tool(
+			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Trowel", 6, RCC_TOOL_TROWEL,
+			    "rbxasset://Textures/Wall.png", "http://www.roblox.com/asset/?id=16884681",
+			    "http://www.roblox.com/asset/?id=16884673", one_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
+			n++;
+		}
 	}
 	rc |= put_u8(&pkt, 0x00);
 	if (rc == 0 && n > 0) {
@@ -6014,18 +6513,20 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		session_send_dgram(s, 0x07, r, sizeof(r));
 	} else if (p[0] == HW_RCC_TOOL_DGRAM_KIND && s->room) {
 		uint8_t slot = (n >= 1) ? b[0] : 0u;
+		int8_t aim_x = (n >= 2) ? (int8_t)b[1] : 0;
+		int8_t aim_y = (n >= 3) ? (int8_t)b[2] : 0;
+		float aim_yaw_off = ((float)aim_x / 127.0f) * 0.70f;
+		float aim_pitch = ((float)aim_y / 127.0f) * 0.55f;
 		uint8_t kind = RCC_TOOL_NONE;
-		if (slot >= 1u && slot <= s->tool_count) {
-			kind = s->tool_kinds[slot - 1u];
-		} else if (s->equipped_tool_kind != RCC_TOOL_NONE) {
+		if (s->equipped_tool_kind != RCC_TOOL_NONE) {
 			kind = s->equipped_tool_kind;
-		} else if (s->tool_count > 0) {
-			kind = s->tool_kinds[0];
+		} else if (slot >= 1u && slot <= s->tool_count) {
+			kind = s->tool_kinds[slot - 1u];
 		}
 		if (kind != RCC_TOOL_NONE) {
-			HW_INFO("rcc", "#%u tool activate slot=%u kind=%u tools=%u eq=%u", s->id, (unsigned)slot, (unsigned)kind,
-			        (unsigned)s->tool_count, (unsigned)s->equipped_tool_kind);
-			session_activate_tool(s, kind);
+			HW_INFO("rcc", "#%u tool activate slot=%u kind=%u aim=(%d,%d)", s->id, (unsigned)slot, (unsigned)kind,
+			        (int)aim_x, (int)aim_y);
+			session_activate_tool(s, kind, aim_yaw_off, aim_pitch);
 		}
 	} else if (p[0] == HW_RCC_AOI_DGRAM_KIND && n >= 16 && s->room) {
 		float x = 0.0f;
@@ -6280,6 +6781,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 		uint8_t kind;
 		uint8_t action; // 1=move, 2=destroy, 3=explode
 		float pos[3];
+		float yaw;
 	} dyn_evt;
 	typedef struct settle_evt {
 		rcc_session *sess;
@@ -6296,7 +6798,17 @@ size_t hw_rcc_rooms_tick(void *state) {
 		if (room->used && room->active_players > 0) {
 			for (uint32_t si = 0; si < room->max_players && nevts < 32u; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
-				if (!ss || !ss->ws || !ss->has_forcefield) continue;
+				if (!ss || !ss->ws) continue;
+				if (ss->sword_swing_tool_id && now >= ss->sword_swing_until_us) {
+					evts[nevts].room = room;
+					evts[nevts].id = ss->sword_swing_tool_id;
+					evts[nevts].owner_id = ss->id;
+					evts[nevts].kind = 0u;
+					evts[nevts].action = 5u; // restore upright Sword grip
+					nevts++;
+					ss->sword_swing_tool_id = 0;
+				}
+				if (!ss->has_forcefield) continue;
 				if (now >= ss->forcefield_until_us) {
 					ss->has_forcefield = 0;
 					evts[nevts].room = room;
@@ -6334,7 +6846,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 					evts[nevts].id = dp->id;
 					evts[nevts].owner_id = dp->owner_session_id;
 					evts[nevts].kind = dp->kind;
-					evts[nevts].action = (dp->kind == RCC_TOOL_TIMEBOMB) ? 3u : 2u;
+					evts[nevts].action = (dp->kind == RCC_TOOL_TIMEBOMB || dp->kind == RCC_TOOL_ROCKET) ? 3u : 2u;
 					memcpy(evts[nevts].pos, dp->pos, 12);
 					nevts++;
 				}
@@ -6343,9 +6855,17 @@ size_t hw_rcc_rooms_tick(void *state) {
 			}
 			if (dp->kind == RCC_TOOL_ROCKET || dp->kind == RCC_TOOL_SLINGSHOT || dp->kind == RCC_TOOL_PAINTBALL ||
 			    dp->kind == RCC_TOOL_SUPERBALL) {
+				if (dp->kind == RCC_TOOL_SLINGSHOT || dp->kind == RCC_TOOL_SUPERBALL ||
+				    dp->kind == RCC_TOOL_PAINTBALL) {
+					dp->vel[1] -= 0.06f;
+				}
 				dp->pos[0] += dp->vel[0];
 				dp->pos[1] += dp->vel[1];
 				dp->pos[2] += dp->vel[2];
+				if (dp->kind == RCC_TOOL_SUPERBALL && dp->pos[1] < 1.0f && dp->vel[1] < 0.0f) {
+					dp->pos[1] = 1.0f;
+					dp->vel[1] = -dp->vel[1] * 0.8f;
+				}
 				if (nevts < 32u) {
 					evts[nevts].room = room;
 					evts[nevts].id = dp->id;
@@ -6353,6 +6873,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 					evts[nevts].kind = dp->kind;
 					evts[nevts].action = 1u;
 					memcpy(evts[nevts].pos, dp->pos, 12);
+					evts[nevts].yaw = dp->yaw;
 					nevts++;
 				}
 			}
@@ -6365,10 +6886,14 @@ size_t hw_rcc_rooms_tick(void *state) {
 	for (size_t i = 0; i < nevts; i++) {
 		hw_buf pkt = {0};
 		if (evts[i].action == 1u) {
-			if (build_dyn_part_move(st, evts[i].id, evts[i].pos, &pkt) > 0) room_bcast_bulk(st, evts[i].room, &pkt);
+			if (build_dyn_part_move(st, evts[i].id, evts[i].pos, evts[i].yaw, &pkt) > 0)
+				room_bcast_bulk(st, evts[i].room, &pkt);
 			if (session_damage_peers_near(st, evts[i].room, evts[i].owner_id, evts[i].pos, 3.0f,
 			                              (evts[i].kind == RCC_TOOL_ROCKET) ? 60.0f : 25.0f) > 0) {
 				hw_buf dpkt = {0};
+				if (evts[i].kind == RCC_TOOL_ROCKET) {
+					room_spawn_explosion(st, evts[i].room, evts[i].owner_id, evts[i].pos, 12.0f);
+				}
 				if (build_dyn_part_destroy(evts[i].id, &dpkt) > 0) room_bcast_bulk(st, evts[i].room, &dpkt);
 				hw_buf_free(&dpkt);
 				pthread_mutex_lock(&st->mu);
@@ -6381,8 +6906,25 @@ size_t hw_rcc_rooms_tick(void *state) {
 				pthread_mutex_unlock(&st->mu);
 			}
 		} else if (evts[i].action == 3u) {
-			session_damage_peers_near(st, evts[i].room, evts[i].owner_id, evts[i].pos, 10.0f, 100.0f);
+			float rad = (evts[i].kind == RCC_TOOL_ROCKET) ? 12.0f : 14.0f;
+			float dmg = (evts[i].kind == RCC_TOOL_ROCKET) ? 75.0f : 100.0f;
+			room_spawn_explosion(st, evts[i].room, evts[i].owner_id, evts[i].pos, rad);
+			session_damage_peers_near(st, evts[i].room, evts[i].owner_id, evts[i].pos, rad, dmg);
 			if (build_dyn_part_destroy(evts[i].id, &pkt) > 0) room_bcast_bulk(st, evts[i].room, &pkt);
+		} else if (evts[i].action == 5u) {
+			rcc_session *owner = NULL;
+			pthread_mutex_lock(&st->mu);
+			for (uint32_t si = 0; si < evts[i].room->max_players; si++) {
+				rcc_session *ss = slab_at(&evts[i].room->slab, si);
+				if (ss && ss->id == evts[i].owner_id) {
+					owner = ss;
+					break;
+				}
+			}
+			pthread_mutex_unlock(&st->mu);
+			if (owner && build_tool_grip_update(st, evts[i].id, 0, &pkt) > 0) {
+				session_send_bulk(owner, &pkt);
+			}
 		} else if (evts[i].action == 4u) {
 			// Expire ForceField locally (0x4f000002) and on all peers (peer_base_id(slot) + 16).
 			rcc_session *owner = NULL;

@@ -9,11 +9,6 @@ const { activePath = '/home' } = Astro.props;
 const isActive = (href: string) => activePath === href || (href !== '/' && activePath.startsWith(`${href}/`));
 ---
 <aside id="rbx-sidebar" class="rbx-sidebar" data-open="false" aria-label="Sidebar navigation">
-  <a id="rbx-sidebar-profile-link" href="/login?next=/users/me/profile" class="rbx-sidebar-profile" hidden>
-    <span id="rbx-sidebar-avatar" class="rbx-avatar-mini"></span>
-    <span id="rbx-sidebar-username"></span>
-  </a>
-
   <ul class="rbx-sidebar-nav rbx-sidebar-mobile-links" aria-label="Primary navigation">
     <li>
       <a href="/charts" class="rbx-sidebar-link" aria-current={isActive('/charts') ? 'page' : undefined}>

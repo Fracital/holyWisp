@@ -68,9 +68,6 @@ function applySessionUI(sess: AccountSession | null): void {
   const userWrap = document.getElementById('rbx-user-menu-wrap');
   const userName = document.getElementById('rbx-nav-username');
   const userAvatar = document.getElementById('rbx-nav-avatar');
-  const sidebarUser = document.getElementById('rbx-sidebar-username');
-  const sidebarAvatar = document.getElementById('rbx-sidebar-avatar');
-  const profileLink = document.getElementById('rbx-sidebar-profile-link') as HTMLAnchorElement | null;
   const sidebarNavProfileLink = document.getElementById('rbx-sidebar-nav-profile') as HTMLAnchorElement | null;
   const navProfileLink = document.getElementById('rbx-menu-profile-link') as HTMLAnchorElement | null;
 
@@ -79,7 +76,6 @@ function applySessionUI(sess: AccountSession | null): void {
     if (userWrap) userWrap.hidden = false;
     const label = sess.displayName || sess.username;
     if (userName) userName.textContent = label;
-    if (sidebarUser) sidebarUser.textContent = label;
     const rawThumb = (sess.thumbnail || '').trim();
     const isGuestSess = Boolean(sess.isGuest || (typeof sess.userId === 'number' && sess.userId < 0));
     const guestGender = (sess as unknown as { guestGender?: number }).guestGender ?? 0;
@@ -115,26 +111,17 @@ function applySessionUI(sess: AccountSession | null): void {
         }
       }
     }
-    const avatarHtml = `<img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(label)}" />`;
+    const avatarHtml = `<img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(label)}" onerror="this.onerror=null;this.src='/thumbs/avatar-default.png'" />`;
     if (userAvatar) userAvatar.innerHTML = avatarHtml;
-    if (sidebarAvatar) sidebarAvatar.innerHTML = avatarHtml;
     if (isDefaultThumb && !isGuestSess) {
       void hydrateLiveSessionAvatar(sess, label);
     }
     const profileHref = `/users/${encodeURIComponent(sess.userId)}/profile`;
-    if (profileLink) {
-      profileLink.hidden = false;
-      profileLink.href = profileHref;
-    }
     if (sidebarNavProfileLink) sidebarNavProfileLink.href = profileHref;
     if (navProfileLink) navProfileLink.href = profileHref;
   } else {
     if (authActions) authActions.hidden = false;
     if (userWrap) userWrap.hidden = true;
-    if (profileLink) {
-      profileLink.hidden = true;
-      profileLink.href = '/login?next=/users/me/profile';
-    }
     if (sidebarNavProfileLink) sidebarNavProfileLink.href = '/login?next=/users/me/profile';
     if (navProfileLink) navProfileLink.href = '/login?next=/users/me/profile';
   }
@@ -144,10 +131,8 @@ let liveAvatarHydratingKey = '';
 
 function setSessionAvatarImgSrc(src: string, label: string): void {
   const userAvatar = document.getElementById('rbx-nav-avatar');
-  const sidebarAvatar = document.getElementById('rbx-sidebar-avatar');
   const html = `<img src="${escapeHtml(src)}" alt="${escapeHtml(label)}" />`;
   if (userAvatar) userAvatar.innerHTML = html;
-  if (sidebarAvatar) sidebarAvatar.innerHTML = html;
 }
 
 async function hydrateLiveSessionAvatar(sess: AccountSession, label: string): Promise<void> {

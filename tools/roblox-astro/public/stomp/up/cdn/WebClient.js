@@ -63,7 +63,13 @@
             if (this._done || !this._ws || this._ws.readyState !== 1) return;
             const seq = (++this._toolSeq) & 0xffff;
             const slot = (Number(msg.slot) || 0) & 0xff;
-            try { this._send(T_DGRAM, 0, new Uint8Array([0x5b, seq & 0xff, (seq >> 8) & 0xff, slot])); } catch {}
+            const aimX = Math.max(-127, Math.min(127, Number(msg.aimX) || 0)) & 0xff;
+            const aimY = Math.max(-127, Math.min(127, Number(msg.aimY) || 0)) & 0xff;
+            if (!this._loggedToolCmd) {
+              this._loggedToolCmd = true;
+              console.log('[WT-CMD] forwarding tool_activate slot=' + slot + ' seq=' + seq + ' aim=(' + ((aimX << 24) >> 24) + ',' + ((aimY << 24) >> 24) + ')');
+            }
+            try { this._send(T_DGRAM, 0, new Uint8Array([0x5b, seq & 0xff, (seq >> 8) & 0xff, slot, aimX, aimY])); } catch {}
           };
         } catch {}
       }

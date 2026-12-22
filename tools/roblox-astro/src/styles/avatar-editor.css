@@ -283,12 +283,12 @@
 .rbx-av-tab {
   position: relative;
   height: 40px;
-  padding: 0 16px;
+  padding: 0 12px;
   border: 0;
   background: transparent;
   color: var(--color-content-muted);
   font-family: var(--rbx-font-display);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   white-space: nowrap;
@@ -376,44 +376,44 @@
 /* ---- Currently Wearing horizontal strip ---- */
 .rbx-av-wearing-strip {
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 10px;
   overflow-x: auto;
   padding-bottom: 4px;
-  min-height: 84px;
+  min-height: 96px;
 }
 
 .rbx-av-wearing-chip {
-  flex: 0 0 88px;
+  flex: 0 0 84px;
+  width: 84px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 6px;
-  border-radius: var(--radius-medium, 8px);
-  border: 1px solid var(--color-stroke-default);
-  background: var(--color-surface-100);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .rbx-av-wearing-thumb {
-  width: 56px;
-  height: 56px;
-  border-radius: 6px;
-  background: var(--color-surface-0);
+  width: 84px;
+  height: 84px;
+  border-radius: 8px;
+  background: var(--color-surface-200, #e6e8eb);
+  border: 2px solid #00b06f;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--color-content-emphasis);
+  padding: 4px;
   overflow: hidden;
 }
 
 .rbx-av-wearing-thumb img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .rbx-av-wearing-name {
@@ -641,75 +641,83 @@
   gap: 6px;
 }
 
-/* ---- Item grid (150px-style Roblox catalog cards) ---- */
+/* ---- Item grid (compact borderless Roblox Avatar Editor tiles) ---- */
 .rbx-av-items-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 14px 10px;
 }
 
 .rbx-av-item-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: var(--radius-medium, 8px);
-  border: 1px solid var(--color-stroke-default);
-  background: var(--color-surface-0);
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
 
-.rbx-av-item-card[data-equipped='true'] {
-  border-color: var(--color-system-emphasis, #335fff);
-  box-shadow: 0 0 0 1px var(--color-system-emphasis, #335fff);
+.rbx-av-preset-tile {
+  font: inherit;
+  color: inherit;
 }
 
 .rbx-av-item-thumb {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 6px;
+  border-radius: 8px;
   overflow: hidden;
-  background: var(--color-surface-100);
+  padding: 4px;
+  background: var(--color-surface-200, #e6e8eb);
+  border: 1px solid transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
-  font-weight: 800;
-  color: #ffffff;
+  transition: border-color 0.12s ease, transform 0.08s ease;
+}
+
+.rbx-av-item-card:hover .rbx-av-item-thumb {
+  border-color: var(--color-stroke-emphasis);
+}
+
+.rbx-av-item-card[data-equipped='true'] .rbx-av-item-thumb {
+  border: 2px solid #00b06f;
 }
 
 .rbx-av-item-thumb img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .rbx-av-item-badge {
   position: absolute;
   top: 6px;
-  left: 6px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--color-system-emphasis, #335fff);
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #00b06f;
   color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 20px;
+  text-align: center;
 }
 
 .rbx-av-item-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 17px;
   color: var(--color-content-emphasis);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 34px;
 }
 
 .rbx-av-item-meta {
@@ -770,6 +778,72 @@
 .rbx-av-anim-sub {
   font-size: 12px;
   color: var(--color-content-muted);
+}
+
+/* ---- Redraw row, wearing chip info, panel tools, clickable cards ---- */
+.rbx-av-redraw-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-content-muted);
+}
+
+.rbx-av-redraw-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-system-emphasis, #335fff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rbx-av-redraw-link:hover {
+  text-decoration: underline;
+}
+
+.rbx-av-wearing-info {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  gap: 1px;
+}
+
+.rbx-av-wearing-cat {
+  font-size: 10px;
+  color: var(--color-content-muted);
+  text-transform: capitalize;
+}
+
+.rbx-av-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rbx-av-item-search {
+  height: 30px;
+  width: 180px;
+  padding: 0 10px;
+  border-radius: var(--radius-medium, 8px);
+  border: 1px solid var(--color-stroke-default);
+  background: var(--color-surface-100);
+  color: var(--color-content-emphasis);
+  font-size: 12px;
+}
+
+.rbx-av-item-search:focus {
+  outline: 2px solid var(--color-system-emphasis, #335fff);
+  outline-offset: 0;
+}
+
+.rbx-av-item-card {
+  cursor: pointer;
 }
 
 /* ---- Responsive ---- */

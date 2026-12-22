@@ -2083,8 +2083,8 @@ function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
     const id = numMatch ? numMatch[1] : null;
     if (id && STARTER_ACCESSORY_SPECS[id] && !accessoryIds.includes(id)) {
       accessoryIds.push(id);
-    } else if (/chestnut\s*bun/i.test(raw) && !accessoryIds.includes('62234425')) {
-      accessoryIds.push('62234425');
+    } else if (/chestnut\s*bun/i.test(raw) && !accessoryIds.includes('62724852')) {
+      accessoryIds.push('62724852');
     } else if (/pal\s*hair/i.test(raw) && !accessoryIds.includes('63690008')) {
       accessoryIds.push('63690008');
     }
@@ -2097,7 +2097,7 @@ function resolveWearingAssetIds(av: ResolvedAvatar): RealWearingIds {
     if (!pantsId) {
       if (id && STARTER_CLOTHING_SPECS[id]?.kind === 'pants') pantsId = id;
       else if (/dark\s*green\s*jeans/i.test(raw)) pantsId = '144076760';
-      else if (/\bjeans\b|girl.*pants/i.test(raw)) pantsId = '144076511';
+      else if (/\bjeans\b|girl.*pants/i.test(raw)) pantsId = '144076512';
     }
   }
   return { accessoryIds, shirtId, pantsId };

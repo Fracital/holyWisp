@@ -1167,6 +1167,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	long up_status = 0;
 	int used_public_fallback = 0;
 	int used_xml_unwrap = 0;
+	int used_strip_serverplace = 0;
 	int64_t req_asset_id = 0;
 	if (req->query) {
 		const char *idp = strstr(req->query, "id=");
@@ -1244,6 +1245,14 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 				         (long long)inner_id);
 				continue;
 			}
+		}
+		if (!used_strip_serverplace && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
+		    strcmp(rule->name, "assetdelivery") == 0 && req->query && strstr(req->query, "serverplaceid=") != NULL &&
+		    req_asset_id > 0) {
+			used_strip_serverplace = 1;
+			snprintf(cur_url, sizeof(cur_url), "https://assetdelivery.roblox.com/v1/asset/?id=%lld",
+			         (long long)req_asset_id);
+			continue;
 		}
 		if (!used_public_fallback && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
 		    strcmp(rule->name, "assetdelivery") == 0 && req->query) {
@@ -1555,6 +1564,12 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 		           strncmp(path + st->private_url_len, "/assets/", 8) == 0) {
 			asset_rel = path + st->private_url_len + 8;
 		}
+	}
+
+	if (st->cdn_dir[0] && strncmp(path, "/content/", 9) == 0 &&
+	    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0)) {
+		int rc = serve_contained_file(st->cdn_dir, path + 1, req, resp, 0, 1);
+		if (rc == 1) return 1;
 	}
 
 	if (!is_rewrite && !is_shell && !is_config && !is_health && !asset_rel) {

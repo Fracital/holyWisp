@@ -64,12 +64,19 @@ const MESH_URLS: Record<RobloxBodyMeshKey, string> = {
 const FACE_TEXTURE_URL = '/rbx/cdn/content/textures/face.png';
 
 export const STARTER_ACCESSORY_SPECS: Record<string, StarterAccessorySpec> = {
+  '62724852': {
+    assetId: '62724852',
+    meshId: 81642452,
+    textureId: 6858317942,
+    offset: [0, 0.24, 0.04],
+    scale: [1.0, 1.0, 1.0],
+  },
   '62234425': {
-    assetId: '62234425',
-    meshId: 81504052,
-    textureId: 81504106,
-    offset: [0, 0.28, -0.04],
-    scale: [1.08, 1.12, 1.08],
+    assetId: '62724852',
+    meshId: 81642452,
+    textureId: 6858317942,
+    offset: [0, 0.24, 0.04],
+    scale: [1.0, 1.0, 1.0],
   },
   '63690008': {
     assetId: '63690008',
@@ -83,6 +90,7 @@ export const STARTER_ACCESSORY_SPECS: Record<string, StarterAccessorySpec> = {
 export const STARTER_CLOTHING_SPECS: Record<string, { kind: 'shirt' | 'pants'; templateId: number }> = {
   '144076436': { kind: 'shirt', templateId: 144076435 },
   '144076358': { kind: 'shirt', templateId: 144076357 },
+  '144076512': { kind: 'pants', templateId: 144076511 },
   '144076511': { kind: 'pants', templateId: 144076511 },
   '144076760': { kind: 'pants', templateId: 144076759 },
 };

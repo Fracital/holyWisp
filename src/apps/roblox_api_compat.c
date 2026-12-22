@@ -1298,12 +1298,32 @@ static int handle_users_search(compat_state *st, const hw_app_http_req *req, hw_
 	return rc;
 }
 
-static int handle_user_groups_roles(int64_t uid, hw_app_http_resp *resp, int is_head) {
+static int is_admin_account_id(const compat_state *st, int64_t uid) {
+	if (uid == 1 || uid == 156) return 1;
+	if (!st || !st->pg || uid <= 0) return 0;
+	char uid_s[32];
+	snprintf(uid_s, sizeof(uid_s), "%" PRId64, uid);
+	const char *params[1] = {uid_s};
+	hw_app_pg_result res;
+	memset(&res, 0, sizeof(res));
+	int is_adm = 0;
+	if (compat_pg_exec(
+	        st->pg, "SELECT COALESCE(is_admin, FALSE)::text FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
+	        1, params, &res) == 0 &&
+	    res.row_count > 0 && res.rows[0].col_count > 0 && res.rows[0].cols[0] && res.rows[0].cols[0][0] == 't') {
+		is_adm = 1;
+	}
+	compat_pg_result_free(&res);
+	return is_adm;
+}
+
+static int handle_user_groups_roles(const compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
 	hw_buf b;
 	hw_buf_init(&b);
 	int rc = 0;
-	const char *role_name = (uid == 1 || uid == 156) ? "Owner" : "Member";
-	int rank = (uid == 1 || uid == 156) ? 255 : 1;
+	int is_adm = is_admin_account_id(st, uid);
+	const char *role_name = (uid == 1 || uid == 156) ? "Owner" : (is_adm ? "Admin" : "Member");
+	int rank = is_adm ? 255 : 1;
 	if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[0]) != 0 ||
 	    buf_printf(&b, ",\"role\":{\"id\":100,\"name\":\"%s\",\"rank\":%d}}]}", role_name, rank) != 0) {
 		rc = -1;
@@ -3662,7 +3682,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (match_signed_id_path(path_buf, "/v1/users/", "/groups/roles", &id) ||
 	    match_signed_id_path(path_buf, "/v2/users/", "/groups/roles", &id)) {
-		return is_options ? resp_send_options(resp) : handle_user_groups_roles(id, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_user_groups_roles(st, id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/friends", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_friends(st, id, resp, is_head);
@@ -3876,6 +3896,35 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v2/groups") == 0 || strcmp(path_buf, "/v2/groups/") == 0) {
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (match_id_path(path_buf, "/v2/groups/", "/users", &id)) {
+		if (is_options) return resp_send_options(resp);
+		if (id == 1200769 && req->query && strstr(req->query, "userIds=")) {
+			const char *p = strstr(req->query, "userIds=") + 8;
+			hw_buf b;
+			hw_buf_init(&b);
+			int rc = buf_puts(&b, "{\"data\":[");
+			int emitted = 0;
+			while (*p && *p != '&' && rc == 0) {
+				char *endp = NULL;
+				int64_t qid = strtoll(p, &endp, 10);
+				if (endp == p) break;
+				if (is_admin_account_id(st, qid)) {
+					if (emitted > 0) rc |= hw_buf_append_u8(&b, ',');
+					rc |= buf_printf(&b,
+					                 "{\"userId\":%" PRId64
+					                 ",\"groupId\":1200769,\"role\":{\"id\":100,\"name\":\"Admin\",\"rank\":255}}",
+					                 qid);
+					emitted++;
+				}
+				p = (*endp == ',') ? endp + 1 : endp;
+			}
+			rc |= buf_puts(&b, "]}");
+			int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+			hw_buf_free(&b);
+			return out;
+		}
+		return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_metadata(resp, is_head);

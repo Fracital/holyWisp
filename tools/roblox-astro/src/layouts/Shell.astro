@@ -93,9 +93,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         document.documentElement.dataset.auth = 'authed';
         var label = s.displayName || s.username || '';
         var un = document.getElementById('rbx-nav-username');
-        var sun = document.getElementById('rbx-sidebar-username');
         if (un && label) un.textContent = label;
-        if (sun && label) sun.textContent = label;
         var isGuestSess = Boolean(s.isGuest || (typeof s.userId === 'number' && s.userId < 0));
         var guestGender = Number(s.guestGender || 0);
         var guestThumb = guestGender === 1
@@ -126,7 +124,6 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           } catch (_) {}
         }
         var navAv = document.getElementById('rbx-nav-avatar');
-        var sideAv = document.getElementById('rbx-sidebar-avatar');
         if (navAv) {
           navAv.textContent = '';
           var ni = document.createElement('img');
@@ -134,18 +131,9 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           ni.alt = label;
           navAv.appendChild(ni);
         }
-        if (sideAv) {
-          sideAv.textContent = '';
-          var si = document.createElement('img');
-          si.src = avSrc;
-          si.alt = label;
-          sideAv.appendChild(si);
-        }
         var href = '/users/' + encodeURIComponent(String(s.userId)) + '/profile';
-        var pl = document.getElementById('rbx-sidebar-profile-link');
         var spl = document.getElementById('rbx-sidebar-nav-profile');
         var mpl = document.getElementById('rbx-menu-profile-link');
-        if (pl) { pl.hidden = false; pl.setAttribute('href', href); }
         if (spl) spl.setAttribute('href', href);
         if (mpl) mpl.setAttribute('href', href);
         var aa = document.getElementById('rbx-auth-actions');
