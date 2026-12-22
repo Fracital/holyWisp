@@ -16,6 +16,8 @@
 #ifndef HW_MCP_CI_H
 #define HW_MCP_CI_H
 
+#include "holywisp/ci_bench.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -81,20 +83,6 @@ typedef struct hw_ci_runner_cfg {
 	int asset_bind_count;
 	char asset_binds[8][128];
 } hw_ci_runner_cfg;
-
-typedef enum hw_ci_bench_state {
-	HW_BENCH_DOWN = 0,
-	HW_BENCH_BUSY = 1,
-	HW_BENCH_OK = 2,
-} hw_ci_bench_state;
-
-typedef struct hw_ci_bench_info {
-	hw_ci_bench_state state;
-	double load1;
-	double mem_avail_gib;
-	long disk_free_gib;
-	long long checked_at;
-} hw_ci_bench_info;
 
 // Populate runner config defaults and parse optional "runner" object from .holywisp-ci.json content.
 void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out);

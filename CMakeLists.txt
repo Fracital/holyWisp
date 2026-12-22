@@ -368,6 +368,8 @@ add_library(holywisp-server STATIC
   src/npm/cold_copy.c
   src/npm/edge_cli.c
   src/mcp/hw_ci.c
+  src/mcp/hw_ci_bench.c
+  src/mcp/hw_ci_ghapp.c
   src/mcp/hw_mcp.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
@@ -545,6 +547,8 @@ if(HW_BUILD_TESTS)
   hw_test(test_pm_cli_ui)
   hw_test(test_edge_cli)
   hw_test(test_hw_ci)
+  hw_test(test_ci_bench)
+  hw_test(test_ci_ghapp)
   hw_test(test_hw_mcp)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)

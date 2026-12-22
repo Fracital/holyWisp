@@ -792,7 +792,6 @@ typedef struct {
 	int stop;
 	int bwrap_ok;
 	int bench_active;
-	hw_ci_bench_info bench;
 	char ui_dir[512];
 	ci_secrets secrets;
 	pthread_mutex_t sse_mu;
@@ -800,84 +799,6 @@ typedef struct {
 } ci_server_state;
 
 static ci_server_state g_ci;
-
-static const char *bench_state_str(hw_ci_bench_state st) {
-	if (st == HW_BENCH_OK) return "ok";
-	if (st == HW_BENCH_BUSY) return "busy";
-	return "down";
-}
-
-// Probe host-bench once per 30s TTL; returns HW_BENCH_OK, HW_BENCH_BUSY, or HW_BENCH_DOWN.
-static hw_ci_bench_info probe_bench_host(int force_refresh) {
-	time_t now = time(NULL);
-	pthread_mutex_lock(&g_ci.mu);
-	if (!force_refresh && g_ci.bench.checked_at > 0 && (now - (time_t)g_ci.bench.checked_at) < 30) {
-		hw_ci_bench_info cached = g_ci.bench;
-		pthread_mutex_unlock(&g_ci.mu);
-		return cached;
-	}
-	pthread_mutex_unlock(&g_ci.mu);
-
-	hw_ci_bench_info info;
-	memset(&info, 0, sizeof(info));
-	info.state = HW_BENCH_DOWN;
-	info.checked_at = (long long)now;
-
-	const char *probe_cmd = "awk '{print $1}' /proc/loadavg; "
-	                        "CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice; "
-	                        "MH=$(cat $CG/memory.high 2>/dev/null || echo 12884901888); "
-	                        "MC=$(cat $CG/memory.current 2>/dev/null || echo 0); "
-	                        "echo $(( (MH - MC) / 1048576 )); "
-	                        "df -BG --output=avail /home | tail -1 | tr -dc '0-9'; echo";
-	const char *argv[] = {"timeout",
-	                      "5",
-	                      "ssh",
-	                      "-o",
-	                      "BatchMode=yes",
-	                      "-o",
-	                      "ConnectTimeout=2",
-	                      "-o",
-	                      "ConnectionAttempts=1",
-	                      "-o",
-	                      "ControlMaster=no",
-	                      "-o",
-	                      "ControlPath=none",
-	                      "-o",
-	                      "ClearAllForwardings=yes",
-	                      "-o",
-	                      "ForwardAgent=no",
-	                      "-o",
-	                      "ServerAliveInterval=5",
-	                      "-o",
-	                      "ServerAliveCountMax=1",
-	                      "host-bench",
-	                      probe_cmd,
-	                      NULL};
-	const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev", "SSH_AUTH_SOCK=", NULL};
-	char out[256] = "";
-	int rc = run_exec_capture(NULL, argv, envp, 0, out, sizeof(out), NULL);
-	if (rc == 0) {
-		double load1 = 99.0;
-		long mem_mib = 0, disk_gib = 0;
-		if (sscanf(out, "%lf %ld %ld", &load1, &mem_mib, &disk_gib) >= 2) {
-			info.load1 = load1;
-			info.mem_avail_gib = (double)mem_mib / 1024.0;
-			info.disk_free_gib = disk_gib;
-			// Congestion thresholds: load1 <= 20.0 (71% of 28 CPUs), >= 7.0 GiB below 12 GiB MemoryHigh, >= 20 GiB
-			// disk.
-			if (load1 > 20.0 || mem_mib < 7168 || (disk_gib > 0 && disk_gib < 20)) {
-				info.state = HW_BENCH_BUSY;
-			} else {
-				info.state = HW_BENCH_OK;
-			}
-		}
-	}
-
-	pthread_mutex_lock(&g_ci.mu);
-	g_ci.bench = info;
-	pthread_mutex_unlock(&g_ci.mu);
-	return info;
-}
 
 static void sse_init(void) {
 	pthread_mutex_init(&g_ci.sse_mu, NULL);
@@ -1586,50 +1507,26 @@ static void load_repo_runner_cfg(const char *repo_path, hw_ci_runner_cfg *out) {
 	hw_ci_parse_runner_config(buf, out);
 }
 
-// Run CI steps on host-bench over outbound SSH (no secrets on bench, no port forwarding).
-// Returns: 0 = completed (check r->state), 1 = transport/OOM failure eligible for devbox fallback.
-static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const hw_ci_runner_cfg *cfg) {
-	char remote_repo[256], remote_wt[256];
-	snprintf(remote_repo, sizeof(remote_repo), "/home/dev/ci-bench/repos/%s.git", repo->slug);
-	snprintf(remote_wt, sizeof(remote_wt), "/home/dev/ci-bench/work/%s", r->id);
-	const char *ssh_env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev", "SSH_AUTH_SOCK=", NULL};
+static void bench_stream_log_cb(void *ctx, const char *step_name, const char *data, size_t len) {
+	(void)step_name;
+	if (!ctx || !data || len == 0) return;
+	char *chunk = malloc(len + 1);
+	if (!chunk) return;
+	memcpy(chunk, data, len);
+	chunk[len] = '\0';
+	persist_run_files((ci_run *)ctx, chunk);
+	free(chunk);
+}
 
-	// Initialize bare repo on bench if needed and push the exact commit SHA.
-	char init_cmd[512];
-	snprintf(init_cmd, sizeof(init_cmd),
-	         "mkdir -p /home/dev/ci-bench/repos /home/dev/ci-bench/work /home/dev/ci-bench/ccache && "
-	         "[ -d '%s' ] || git init --bare --quiet '%s'",
-	         remote_repo, remote_repo);
-	const char *init_argv[] = {"ssh",
-	                           "-o",
-	                           "BatchMode=yes",
-	                           "-o",
-	                           "ConnectTimeout=5",
-	                           "-o",
-	                           "ControlMaster=no",
-	                           "-o",
-	                           "ControlPath=none",
-	                           "-o",
-	                           "ClearAllForwardings=yes",
-	                           "-o",
-	                           "ForwardAgent=no",
-	                           "-o",
-	                           "ServerAliveInterval=15",
-	                           "-o",
-	                           "ServerAliveCountMax=2",
-	                           "host-bench",
-	                           init_cmd,
-	                           NULL};
-	if (run_exec_capture(NULL, init_argv, ssh_env, 0, NULL, 0, NULL) != 0) return 1;
-
-	char push_url[320], refspec[128];
-	snprintf(push_url, sizeof(push_url), "ssh://host-bench%s", remote_repo);
-	snprintf(refspec, sizeof(refspec), "%s:refs/heads/ci-%s", r->sha, r->id);
-	const char *push_argv[] = {"git", "-C", repo->repo_path, "push", "--quiet", "--force", push_url, refspec, NULL};
-	if (run_exec_capture(NULL, push_argv, ssh_env, 0, NULL, 0, NULL) != 0) return 1;
-
+// Run CI steps on host-bench via hw_ci_bench_run().
+// Returns: 0 = completed (check r->state), 1 = transport/OOM/unreachable eligible for devbox fallback.
+static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const hw_ci_runner_cfg *cfg,
+                                       const char *const *envp) {
 	char step_list[256];
 	snprintf(step_list, sizeof(step_list), "%s", r->steps[0] ? r->steps : repo->default_steps);
+	hw_ci_bench_step bsteps[MAX_CI_STEPS];
+	const char *bargv_store[MAX_CI_STEPS][4];
+	char bcmd_store[MAX_CI_STEPS][256];
 	r->step_count = 0;
 	{
 		char copy[256];
@@ -1639,123 +1536,98 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 		     tok = strtok_r(NULL, ",", &save)) {
 			while (*tok == ' ') tok++;
 			if (!*tok) continue;
-			ci_step_result *sr = &r->step_results[r->step_count++];
+			int idx = r->step_count++;
+			ci_step_result *sr = &r->step_results[idx];
 			memset(sr, 0, sizeof(*sr));
 			snprintf(sr->name, sizeof(sr->name), "%s", tok);
 			snprintf(sr->status, sizeof(sr->status), "pending");
+			if (strcmp(tok, "test") == 0 && strcmp(repo->slug, "wispbaby") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node --test \"test/*.test.mjs\"");
+			} else if (strcmp(tok, "test") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "if [ -f package.json ]; then npm test; else make test; fi");
+			} else if (strcmp(tok, "format") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "if [ -f package.json ]; then npm run format:check; else make check-format; fi");
+			} else if (strcmp(tok, "prose") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node scripts/check-prose.mjs");
+			} else if (strcmp(tok, "lint") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "if [ -f package.json ]; then npm run lint; else make lint; fi");
+			} else if (strcmp(tok, "build") == 0) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
+				         "if [ -f package.json ]; then npm run build; else make build; fi");
+			} else {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "echo '[skip] remote step %s'", tok);
+			}
+			bargv_store[idx][0] = "sh";
+			bargv_store[idx][1] = "-c";
+			bargv_store[idx][2] = bcmd_store[idx];
+			bargv_store[idx][3] = NULL;
+			bsteps[idx].name = sr->name;
+			bsteps[idx].argv = bargv_store[idx];
+			bsteps[idx].cwd_rel = NULL;
 		}
 	}
 	persist_run_files(r, NULL);
 
-	char *log_buf = calloc(1, 262144);
-	int failed = 0, need_fallback = 0;
-	for (int i = 0; i < r->step_count; i++) {
-		ci_step_result *sr = &r->step_results[i];
-		if (failed) {
-			snprintf(sr->status, sizeof(sr->status), "skipped");
-			continue;
-		}
-		snprintf(sr->status, sizeof(sr->status), "running");
-		struct timespec rt0, rt1;
-		clock_gettime(CLOCK_REALTIME, &rt0);
-		sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
-		char hdr[512];
-		snprintf(hdr, sizeof(hdr), "[step:%s] runner=host-bench cwd=%s memMax=%dM jobs=%d\n", sr->name, remote_wt,
-		         cfg->memory_max_mb, cfg->max_jobs);
-		persist_run_files(r, hdr);
+	hw_ci_bench_step_result bstep_res[MAX_CI_STEPS];
+	memset(bstep_res, 0, sizeof(bstep_res));
+	hw_ci_bench_run_spec spec;
+	memset(&spec, 0, sizeof(spec));
+	spec.host = HW_CI_BENCH_HOST;
+	spec.run_id = r->id;
+	spec.repo_slug = repo->slug;
+	spec.repo_path = repo->repo_path;
+	spec.commit_sha = r->sha;
+	spec.steps = bsteps;
+	spec.step_count = (size_t)r->step_count;
+	spec.envp = envp;
+	spec.max_jobs = cfg->max_jobs;
+	spec.memory_high_mb = cfg->memory_high_mb;
+	spec.memory_max_mb = cfg->memory_max_mb;
+	spec.cpu_quota_pct = HW_CI_BENCH_CPU_QUOTA_PCT;
+	spec.nice_level = HW_CI_BENCH_NICE;
+	spec.use_bwrap = 1;
+	spec.fallback_on_oom = cfg->fallback_on_oom;
+	spec.webhook_secret = g_ci.secrets.webhook_secret;
+	spec.api_token = g_ci.secrets.api_token;
+	spec.log_fn = bench_stream_log_cb;
+	spec.log_ctx = r;
 
-		char rcmd[2048];
-		snprintf(
-		    rcmd, sizeof(rcmd),
-		    "set -e; "
-		    "[ -f /home/dev/ci-bench/env.sh ] && . /home/dev/ci-bench/env.sh; "
-		    "[ -d '%s' ] || git --git-dir='%s' worktree add --detach '%s' '%s' >/dev/null 2>&1; "
-		    "cd '%s'; "
-		    "if [ '%s' = 'krunk' ] && [ -d /home/dev/ci-bench/assets/krunk ]; then "
-		    "mkdir -p assets/models assets/textures assets/user-assets; "
-		    "[ -e assets/models/melee ] || ln -s /home/dev/ci-bench/assets/krunk/models/melee assets/models/melee 2>/dev/null || true; "
-		    "[ -e assets/textures/melee ] || ln -s /home/dev/ci-bench/assets/krunk/textures/melee assets/textures/melee 2>/dev/null || true; "
-		    "[ -e assets/user-assets/46802 ] || ln -s /home/dev/ci-bench/assets/krunk/user-assets/46802 assets/user-assets/46802 2>/dev/null || true; "
-		    "fi; "
-		    "export CI=true HOLYWISP_CI=1 CCACHE_DIR=/home/dev/ci-bench/ccache CCACHE_BASEDIR='%s' CCACHE_NOHASHDIR=1 "
-		    "npm_config_cache=/tmp/.npm-cache MAKEFLAGS='-j%d'; "
-		    "systemd-run --user --scope --quiet -p MemoryHigh=%dM -p MemoryMax=%dM -p CPUQuota=800%% -- "
-		    "nice -n 10 sh -c 'case \"%s\" in "
-		    "test) if [ \"%s\" = \"wispbaby\" ]; then node --test \"test/*.test.mjs\"; "
-		    "elif [ -f package.json ]; then npm test; else make test; fi ;; "
-		    "format) if [ -f package.json ]; then npm run format:check; else make check-format; fi ;; "
-		    "prose) node scripts/check-prose.mjs ;; "
-		    "lint) if [ -f package.json ]; then npm run lint; else make lint; fi ;; "
-		    "build) if [ -f package.json ]; then npm run build; else make build; fi ;; "
-		    "*) echo \"[skip] remote step %s\" ;; esac'",
-		    remote_wt, remote_repo, remote_wt, r->sha, remote_wt, repo->slug, remote_wt, cfg->max_jobs,
-		    cfg->memory_high_mb, cfg->memory_max_mb, sr->name, repo->slug, sr->name);
-		const char *sargv[] = {"ssh",
-		                       "-o",
-		                       "BatchMode=yes",
-		                       "-o",
-		                       "ConnectTimeout=5",
-		                       "-o",
-		                       "ControlMaster=no",
-		                       "-o",
-		                       "ControlPath=none",
-		                       "-o",
-		                       "ClearAllForwardings=yes",
-		                       "-o",
-		                       "ForwardAgent=no",
-		                       "-o",
-		                       "ServerAliveInterval=15",
-		                       "-o",
-		                       "ServerAliveCountMax=2",
-		                       "host-bench",
-		                       rcmd,
-		                       NULL};
-		long sdur = 0;
-		if (log_buf) log_buf[0] = '\0';
-		int rc = run_exec_capture(NULL, sargv, ssh_env, 0, log_buf, 262144, &sdur);
-		clock_gettime(CLOCK_REALTIME, &rt1);
-		sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
-		sr->exit_code = rc;
-		sr->duration_ms = sdur;
-		if (log_buf && log_buf[0]) {
-			hw_ci_redact_secrets(log_buf, g_ci.secrets.webhook_secret, g_ci.secrets.api_token);
-			persist_run_files(r, log_buf);
-		}
-		if (rc == 255 || (rc == 137 && cfg->fallback_on_oom)) {
-			char fb_msg[256];
-			snprintf(fb_msg, sizeof(fb_msg),
-			         "[holywisp-ci] step '%s' %s on host-bench (exit %d); falling back to devbox\n", sr->name,
-			         rc == 137 ? "OOM-killed" : "lost SSH transport", rc);
-			persist_run_files(r, fb_msg);
-			if (rc == 255) {
-				pthread_mutex_lock(&g_ci.mu);
-				g_ci.bench.state = HW_BENCH_DOWN;
-				g_ci.bench.checked_at = (long long)time(NULL);
-				pthread_mutex_unlock(&g_ci.mu);
+	hw_ci_bench_run_result bres;
+	memset(&bres, 0, sizeof(bres));
+	bres.steps = bstep_res;
+	bres.steps_cap = MAX_CI_STEPS;
+
+	int rc = hw_ci_bench_run(&spec, &bres);
+	if (rc != 0 || bres.disposition == HW_BENCH_DISP_TRANSPORT_FAILURE ||
+	    bres.disposition == HW_BENCH_DISP_UNREACHABLE ||
+	    (bres.disposition == HW_BENCH_DISP_OOM_KILLED && cfg->fallback_on_oom)) {
+		char fb[320];
+		snprintf(fb, sizeof(fb), "[holywisp-ci] host-bench disposition=%s (%s); falling back to devbox\n",
+		         hw_ci_bench_disposition_name(bres.disposition), bres.summary);
+		persist_run_files(r, fb);
+		return 1;
+	}
+
+	int failed = 0;
+	for (size_t i = 0; i < bres.step_count && i < (size_t)r->step_count; i++) {
+		ci_step_result *sr = &r->step_results[i];
+		sr->exit_code = bstep_res[i].exit_code;
+		sr->duration_ms = bstep_res[i].duration_ms;
+		if (bstep_res[i].status == HW_BENCH_STEP_OK) {
+			snprintf(sr->status, sizeof(sr->status), "success");
+		} else if (bstep_res[i].status == HW_BENCH_STEP_SKIPPED) {
+			snprintf(sr->status, sizeof(sr->status), "skipped");
+		} else {
+			snprintf(sr->status, sizeof(sr->status), "failure");
+			if (!failed) {
+				failed = 1;
+				snprintf(r->error, sizeof(r->error), "step '%s' exited %d", sr->name, sr->exit_code);
 			}
-			need_fallback = 1;
-			break;
-		}
-		snprintf(sr->status, sizeof(sr->status), "%s", rc == 0 ? "success" : "failure");
-		if (rc != 0) {
-			failed = 1;
-			snprintf(r->error, sizeof(r->error), "step '%s' exited %d", sr->name, rc);
 		}
 	}
-	free(log_buf);
-
-	// Best-effort cleanup of remote worktree & ref.
-	char clean_cmd[512];
-	snprintf(clean_cmd, sizeof(clean_cmd),
-	         "git --git-dir='%s' worktree remove --force '%s' >/dev/null 2>&1 || rm -rf '%s'; "
-	         "git --git-dir='%s' update-ref -d 'refs/heads/ci-%s' >/dev/null 2>&1 || true",
-	         remote_repo, remote_wt, remote_wt, remote_repo, r->id);
-	const char *cargv[] = {
-	    "ssh",     "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ControlMaster=no", "host-bench",
-	    clean_cmd, NULL};
-	(void)run_exec_capture(NULL, cargv, ssh_env, 0, NULL, 0, NULL);
-
-	if (need_fallback) return 1;
 	snprintf(r->state, sizeof(r->state), "%s", failed ? "failure" : "success");
 	return 0;
 }
@@ -1803,11 +1675,11 @@ static void execute_ci_run(ci_run *r) {
 	snprintf(r->runner, sizeof(r->runner), "devbox");
 	int has_cross = (strstr(r->steps[0] ? r->steps : repo->default_steps, "cross:") != NULL);
 	if (!has_cross && strcmp(rcfg.prefer, "bench") == 0 && r->sha[0] && strlen(r->sha) == 40) {
-		hw_ci_bench_info bi = probe_bench_host(0);
+		hw_ci_bench_probe_result bi = hw_ci_bench_probe(0);
 		int claimed = 0;
 		if (bi.state == HW_BENCH_OK) {
 			pthread_mutex_lock(&g_ci.mu);
-			if (g_ci.bench_active < 1) {
+			if (g_ci.bench_active < HW_CI_BENCH_MAX_CONCURRENT) {
 				g_ci.bench_active++;
 				claimed = 1;
 			}
@@ -1815,7 +1687,7 @@ static void execute_ci_run(ci_run *r) {
 		}
 		if (claimed) {
 			snprintf(r->runner, sizeof(r->runner), "host-bench");
-			int fb = execute_ci_run_remote_bench(repo, r, &rcfg);
+			int fb = execute_ci_run_remote_bench(repo, r, &rcfg, env_store);
 			pthread_mutex_lock(&g_ci.mu);
 			if (g_ci.bench_active > 0) g_ci.bench_active--;
 			pthread_mutex_unlock(&g_ci.mu);
@@ -1850,9 +1722,10 @@ static void execute_ci_run(ci_run *r) {
 			r->step_count = 0;
 			r->target_count = 0;
 		} else {
-			char why[256];
-			snprintf(why, sizeof(why), "[holywisp-ci] runner=devbox bench_state=%s load1=%.2f memAvailGiB=%.1f\n",
-			         bench_state_str(bi.state), bi.load1, bi.mem_avail_gib);
+			char why[320];
+			snprintf(why, sizeof(why),
+			         "[holywisp-ci] runner=devbox bench_state=%s load1=%.2f memAvailGiB=%.2f reason=%s\n",
+			         hw_ci_bench_state_name(bi.state), bi.load1, bi.mem_available_gib, bi.reason);
 			persist_run_files(r, why);
 		}
 	}
@@ -2665,21 +2538,23 @@ static void handle_http_conn(int fd) {
 	char resp[65536];
 	if (strcmp(method, "GET") == 0 &&
 	    (strcmp(path, "/health") == 0 || strcmp(path, "/api/health") == 0 || strcmp(path, "/api/status") == 0)) {
-		hw_ci_bench_info bi = probe_bench_host(0);
+		hw_ci_bench_probe_result bi = hw_ci_bench_probe(0);
 		pthread_mutex_lock(&g_ci.mu);
 		int active = g_ci.active, queued = g_ci.queued, bwrap = g_ci.bwrap_ok, b_act = g_ci.bench_active;
 		pthread_mutex_unlock(&g_ci.mu);
+		char r_esc[256];
+		json_escape(bi.reason, r_esc, sizeof(r_esc));
 		snprintf(resp, sizeof(resp),
 		         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
 		         "\"sandbox\":{\"bwrapAvailable\":%s},"
 		         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
-		         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":1,"
-		         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%ld,\"checkedAt\":%lld},"
+		         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,"
+		         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%.0f,\"checkedAt\":%lld,\"reason\":\"%s\"},"
 		         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
 		         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
-		         bi.state == HW_BENCH_OK ? "true" : "false", bench_state_str(bi.state), b_act, bi.load1,
-		         bi.mem_avail_gib, bi.disk_free_gib, bi.checked_at, g_pinned_repo_count,
-		         strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
+		         bi.state == HW_BENCH_OK ? "true" : "false", hw_ci_bench_state_name(bi.state), b_act,
+		         HW_CI_BENCH_MAX_CONCURRENT, bi.load1, bi.mem_available_gib, bi.disk_free_gib, (long long)bi.checked_at,
+		         r_esc, g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
 		         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
 		send_http(fd, 200, "OK", resp);
 	} else if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
