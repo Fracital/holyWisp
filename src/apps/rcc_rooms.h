@@ -277,13 +277,13 @@ int hw_rcc_physics_dgram_remap_hrp(const uint8_t *in, size_t in_len, uint32_t sr
                                    uint64_t out_seq, uint8_t *out, size_t out_cap);
 
 // Structurally walks a 0xba replication packet from opcode boundaries (never scanning payload bytes),
-// relays only the sender's matched Humanoid MoveDirection (0x0f04, 12B) and State (0x0f07, varint) entries
-// with src_hum_id remapped to dst_hum_id, and skips entries belonging to other players.
-// Stops cleanly on unknown opcodes (including untyped 0xf6 tails) rather than copying trailing opcodes or
-// double-terminating. Writes 0xba + matched entries + exactly one 0x00 terminator.
+// relays only the sender's matched Humanoid properties (0x0f04 MoveDirection 12B, 0x0f07 NetworkHumanoidState 2B)
+// and schema-typed Animator (0x513f -> dst_anim_id) / Humanoid (src_hum_id -> dst_hum_id) 0xf6 events,
+// skipping entries belonging to other players. Stops cleanly on unknown opcodes/props/events rather than
+// copying trailing bytes or double-terminating. Writes 0xba + matched entries + exactly one 0x00 terminator.
 // Returns bytes written (>0), 0 if no entries matched, -1 if out_cap is too small.
-int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id, uint8_t *out,
-                            size_t out_cap);
+int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id,
+                            uint32_t src_anim_id, uint32_t dst_anim_id, uint8_t *out, size_t out_cap);
 
 // Classifies a 0xdd property write on a session-owned Tool oid.
 // Returns 0 (ignore non-Parent property such as 0x2851), 1 (unequip), or 2 (equip).

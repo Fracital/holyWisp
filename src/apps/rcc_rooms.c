@@ -2401,7 +2401,7 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 		}
 		static const uint8_t dhead[3] = {0xba, 0x16, 0x01};
 		int drc = put_bytes(ps_dict_out, dhead, 3) | put_u32le(ps_dict_out, (uint32_t)dzlen) |
-		          put_u32le(ps_dict_out, (uint32_t)dr_len) | put_bytes(ps_dict_out, dz, dzlen);
+		          put_u32le(ps_dict_out, (uint32_t)dr_len) | put_bytes(ps_dict_out, dz, dzlen) | put_u8(ps_dict_out, 0);
 		free(dz);
 		if (drc != 0) {
 			free(ps_dict.keys);
@@ -5075,8 +5075,56 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 	}
 }
 
-int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id, uint8_t *out,
-                            size_t out_cap) {
+static int skip_varint_bounded(const uint8_t *buf, size_t len, size_t *pos) {
+	size_t steps = 0;
+	while (*pos < len && steps < 10 && (buf[*pos] & 0x80u)) {
+		(*pos)++;
+		steps++;
+	}
+	if (*pos >= len || steps >= 10) return -1;
+	(*pos)++;
+	return 0;
+}
+
+static int skip_schema_f6_args(const uint8_t *buf, size_t len, size_t *pos, int is_anim, uint16_t ev_id) {
+	// Schema-typed 0xf6 event argument lengths verified against Roblox 0.745 schema.json and live TX capture.
+	// Returns 0 on exact boundary advance, -1 on unknown/truncated event (caller stops cleanly).
+	if (is_anim) {
+		switch (ev_id) {
+		case 278u: // AnimationPlayed [ref]
+		case 279u: // AnimationPlayedCoreScript [ref]
+		case 280u: // AnimationStreamTrackPlayed [ref]
+		case 284u: // StreamSyncRequest [ref]
+			return rd_ref_at(buf, len, pos, NULL);
+		case 283u: // OnStreamingUpdated2 [flags:1B, f32, f32, enum(varint), bool:1B, zigzag(varint)]
+			if (*pos + 9 > len) return -1;
+			(*pos) += 1 + 4 + 4;
+			if (skip_varint_bounded(buf, len, pos) != 0) return -1;
+			if (*pos + 1 > len) return -1;
+			(*pos) += 1;
+			return skip_varint_bounded(buf, len, pos);
+		default:
+			return -1;
+		}
+	}
+	switch (ev_id) {
+	case 2770u: // Humanoid.AnimationPlayed [ref]
+	case 2790u: // Humanoid.ServerEquipTool [ref]
+		return rd_ref_at(buf, len, pos, NULL);
+	case 2786u: // Humanoid.Running [f32]
+		if (*pos + 4 > len) return -1;
+		(*pos) += 4;
+		return 0;
+	case 2792u: // Humanoid.StateChanged [enum, enum]
+		if (skip_varint_bounded(buf, len, pos) != 0) return -1;
+		return skip_varint_bounded(buf, len, pos);
+	default:
+		return -1;
+	}
+}
+
+int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id,
+                            uint32_t src_anim_id, uint32_t dst_anim_id, uint8_t *out, size_t out_cap) {
 	if (!body || len < 2 || body[0] != 0xba || src_hum_id == 0 || dst_hum_id == 0 || !out) return 0;
 	if (out_cap < 2) return -1;
 	size_t wp = 0;
@@ -5086,56 +5134,82 @@ int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id
 	while (pos < len) {
 		uint8_t op = body[pos];
 		if (op == 0x00) break;
-		if (op != 0xdd) {
-			// Stop cleanly on unknown/untyped opcodes (including 0xf6 tails) rather than copying trailing
-			// bytes or appending a second 0x00 terminator.
+		if (op == 0xdd) {
+			size_t cp = pos + 1;
+			uint32_t tid = 0;
+			if (rd_ref_at(body, len, &cp, &tid) != 0) break;
+			if (cp + 2 > len) break;
+			uint16_t pid = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+			size_t val_start = cp + 2;
+			size_t val_end = val_start;
+			if (pid == 0x0f04u) {
+				// Live Roblox 0.745 wire: MoveDirectionInternal (0x0f04) is 12 bytes directly (no 0x01 vflag).
+				if (val_start + 12 > len) break;
+				val_end = val_start + 12;
+			} else if (pid == 0x0f07u) {
+				// Live Roblox 0.745 wire: NetworkHumanoidState (0x0f07) is 2 bytes directly (0x00 <state>).
+				if (val_start + 2 > len) break;
+				val_end = val_start + 2;
+			} else {
+				break;
+			}
+			if (tid == src_hum_id) {
+				hw_buf ref_buf = {0};
+				if (put_ref(&ref_buf, dst_hum_id) != 0) {
+					hw_buf_free(&ref_buf);
+					return -1;
+				}
+				size_t rlen = hw_buf_avail(&ref_buf);
+				size_t tail_len = val_end - cp;
+				if (wp + 1 + rlen + tail_len + 1 > out_cap) {
+					hw_buf_free(&ref_buf);
+					return -1;
+				}
+				out[wp++] = 0xdd;
+				memcpy(out + wp, hw_buf_head(&ref_buf), rlen);
+				wp += rlen;
+				memcpy(out + wp, body + cp, tail_len);
+				wp += tail_len;
+				hw_buf_free(&ref_buf);
+				matched++;
+			}
+			pos = val_end;
+		} else if (op == 0xf6) {
+			size_t cp = pos + 1;
+			uint32_t tid = 0;
+			if (rd_ref_at(body, len, &cp, &tid) != 0) break;
+			if (cp + 2 > len) break;
+			uint16_t ev_id = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+			size_t arg_pos = cp + 2;
+			int is_anim = (src_anim_id != 0 && tid == src_anim_id);
+			int is_hum = (tid == src_hum_id);
+			if (!is_anim && !is_hum) break;
+			if (skip_schema_f6_args(body, len, &arg_pos, is_anim, ev_id) != 0) break;
+			uint32_t dst_id = is_anim ? dst_anim_id : dst_hum_id;
+			if (dst_id != 0) {
+				hw_buf ref_buf = {0};
+				if (put_ref(&ref_buf, dst_id) != 0) {
+					hw_buf_free(&ref_buf);
+					return -1;
+				}
+				size_t rlen = hw_buf_avail(&ref_buf);
+				size_t tail_len = arg_pos - cp;
+				if (wp + 1 + rlen + tail_len + 1 > out_cap) {
+					hw_buf_free(&ref_buf);
+					return -1;
+				}
+				out[wp++] = 0xf6;
+				memcpy(out + wp, hw_buf_head(&ref_buf), rlen);
+				wp += rlen;
+				memcpy(out + wp, body + cp, tail_len);
+				wp += tail_len;
+				hw_buf_free(&ref_buf);
+				matched++;
+			}
+			pos = arg_pos;
+		} else {
 			break;
 		}
-		size_t cp = pos + 1;
-		uint32_t tid = 0;
-		if (rd_ref_at(body, len, &cp, &tid) != 0) break;
-		if (cp + 3 > len) break;
-		uint16_t pid = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
-		uint8_t vflag = body[cp + 2];
-		if (vflag != 0x01 || (pid != 0x0f04u && pid != 0x0f07u)) break;
-		size_t val_start = cp + 3;
-		size_t val_end = val_start;
-		if (pid == 0x0f04u) {
-			// MoveDirection is a fixed 12-byte Vector3; advance past all 12 bytes even if they contain 0x00.
-			if (val_start + 12 > len) break;
-			val_end = val_start + 12;
-		} else {
-			// State is a varint (1..10 bytes).
-			size_t steps = 0;
-			while (val_end < len && steps < 10 && (body[val_end] & 0x80u)) {
-				val_end++;
-				steps++;
-			}
-			if (val_end >= len || steps >= 10) break;
-			val_end++;
-		}
-		if (tid == src_hum_id) {
-			// Encode dst_hum_id ref cleanly into a small scratch buffer.
-			hw_buf ref_buf = {0};
-			if (put_ref(&ref_buf, dst_hum_id) != 0) {
-				hw_buf_free(&ref_buf);
-				return -1;
-			}
-			size_t rlen = hw_buf_avail(&ref_buf);
-			size_t tail_len = val_end - cp;
-			if (wp + 1 + rlen + tail_len + 1 > out_cap) {
-				hw_buf_free(&ref_buf);
-				return -1;
-			}
-			out[wp++] = 0xdd;
-			memcpy(out + wp, hw_buf_head(&ref_buf), rlen);
-			wp += rlen;
-			memcpy(out + wp, body + cp, tail_len);
-			wp += tail_len;
-			hw_buf_free(&ref_buf);
-			matched++;
-		}
-		pos = val_end;
 	}
 	if (matched == 0) return 0;
 	if (wp + 1 > out_cap) return -1;
@@ -5268,9 +5342,10 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 	// Never scan payload bytes or copy raw 0xf6 tails (which double-terminated 0xba and caused Error 260).
 	if (s->st && s->room && s->peers_synced && s->st->template_has_humanoid && body && len >= 6 && body[0] == 0xba) {
 		uint32_t peer_hum = peer_base_id(s->player_slot) + 10u;
+		uint32_t peer_anim = peer_base_id(s->player_slot) + 23u;
 		uint8_t relay_raw[256];
-		int rlen = hw_rcc_build_anim_relay(body, len, s->st->template_humanoid_id, peer_hum, relay_raw,
-		                                   sizeof(relay_raw));
+		int rlen = hw_rcc_build_anim_relay(body, len, s->st->template_humanoid_id, peer_hum, 0x513fu, peer_anim,
+		                                   relay_raw, sizeof(relay_raw));
 		if (rlen > 0) {
 			hw_buf relay = {0};
 			if (put_bytes(&relay, relay_raw, (size_t)rlen) == 0) {
@@ -9497,6 +9572,7 @@ static int create_room(rcc_rooms_state *st, const char *place_req, const char *t
 static int lookup_caller_session(const rcc_rooms_state *st, const hw_app_http_req *req, hw_roblox_account_session *out,
                                  char *err, size_t err_cap) {
 	memset(out, 0, sizeof(*out));
+	if (!st->pg) return 0;
 	hw_roblox_session_lookup_fn lookup = hw_roblox_account_session_lookup();
 	return lookup ? lookup(req, st->pg, out, err, err_cap) : 0;
 }

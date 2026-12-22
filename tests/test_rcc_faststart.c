@@ -1126,77 +1126,86 @@ static size_t enc_ref(uint8_t *dst, uint32_t ref) {
 }
 
 static void test_anim_relay_framing(void) {
-	const uint32_t src_hum = 20610u; // > 0x4000 -> 5B ref encoding
+	const uint32_t src_hum = 20570u; // real crossroads Humanoid ref (0x505a)
 	const uint32_t dst_hum = 0x4000008au;
+	const uint32_t src_anim = 0x513fu; // real crossroads Animator ref
+	const uint32_t dst_anim = 0x40000097u;
 	const uint32_t other_hum = 0x4000004au; // another player in a >2-player room
 	uint8_t in[256];
 	uint8_t out[256];
 	size_t p = 0;
 
-	// Case 1: Two intended entries (0x0f04 with embedded 0x00 bytes + 0x0f07),
-	// one unrelated player's 0x0f04 entry (must be skipped), and a trailing 0xf6 opcode + 0x00 terminator.
+	// Case 1: Real Roblox 0.745 wire shapes captured from live TX (task-526):
+	// - Entry 1 (sender): 0xdd Humanoid.MoveDirectionInternal (0x0f04) directly 12B (no 0x01 vflag), embedded 0x00
+	// bytes
+	// - Entry 2 (other player in 4-player room): must be skipped
+	// - Entry 3 (sender): 0xdd Humanoid.NetworkHumanoidState (0x0f07) directly 2B (0x00 0x08)
+	// - Entry 4 (sender): 0xf6 Animator (0x513f) event 0x011b (283 OnStreamingUpdated2), 12B schema-typed args
+	// - Entry 5 (unknown trailing opcode): must STOP cleanly without copying or double-terminating
 	in[p++] = 0xba;
 
-	// Entry 1 (sender): Humanoid.MoveDirection (0x0f04) with embedded 0x00 bytes inside the Vector3 payload.
 	in[p++] = 0xdd;
 	p += enc_ref(in + p, src_hum);
 	in[p++] = 0x04;
 	in[p++] = 0x0f;
-	in[p++] = 0x01;
-	const uint8_t vec1[12] = {0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+	const uint8_t vec1[12] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xbf};
 	memcpy(in + p, vec1, sizeof(vec1));
 	p += sizeof(vec1);
 
-	// Entry 2 (OTHER player in 4-player room): must NOT be relayed.
 	in[p++] = 0xdd;
 	p += enc_ref(in + p, other_hum);
 	in[p++] = 0x04;
 	in[p++] = 0x0f;
-	in[p++] = 0x01;
 	const uint8_t vec_other[12] = {0x00, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 	memcpy(in + p, vec_other, sizeof(vec_other));
 	p += sizeof(vec_other);
 
-	// Entry 3 (sender): Humanoid state (0x0f07) varint = 8.
 	in[p++] = 0xdd;
 	p += enc_ref(in + p, src_hum);
 	in[p++] = 0x07;
 	in[p++] = 0x0f;
-	in[p++] = 0x01;
+	in[p++] = 0x00;
 	in[p++] = 0x08;
 
-	// Trailing unrelated 0xf6 opcode (must NOT be copied and must NOT cause double 0x00 terminator).
 	in[p++] = 0xf6;
-	p += enc_ref(in + p, 0x513fu);
-	in[p++] = 0xaa;
-	in[p++] = 0xbb;
+	p += enc_ref(in + p, src_anim);
+	in[p++] = 0x1b;
+	in[p++] = 0x01;
+	const uint8_t ev283_args[12] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20};
+	memcpy(in + p, ev283_args, sizeof(ev283_args));
+	p += sizeof(ev283_args);
+
+	// Trailing unknown opcode (must NOT be copied and must NOT cause double 0x00 terminator).
+	in[p++] = 0x4e;
+	in[p++] = 0x33;
+	in[p++] = 0x03;
 	in[p++] = 0x00;
 
-	int rlen = hw_rcc_build_anim_relay(in, p, src_hum, dst_hum, out, sizeof(out));
-	// Expected output: 0xba + entry1(1+5+3+12=21) + entry3(1+5+3+1=10) + 0x00 = 33 bytes exactly.
-	const int expected_len = 1 + 21 + 10 + 1;
-	CHECK_EQ(rlen, expected_len);
+	int rlen = hw_rcc_build_anim_relay(in, p, src_hum, dst_hum, src_anim, dst_anim, out, sizeof(out));
+	// Expected: 0xba(1) + entry1(1+5+2+12=20) + entry3(1+5+2+2=10) + entry4(1+5+2+12=20) + 0x00(1) = 52 bytes.
+	CHECK_EQ(rlen, 52);
 	CHECK_EQ(out[0], 0xba);
 	CHECK_EQ(out[rlen - 1], 0x00);
-	CHECK_EQ(out[rlen - 2], 0x08); // NOT a second 0x00 terminator!
+	CHECK_EQ(out[rlen - 2], 0x20); // last byte of ev283_args, NOT a second 0x00!
 
-	// Verify entry 1 bytes verbatim (remapped ref + prop_id + vflag + 12B vec1).
-	uint8_t exp_ref[5];
-	CHECK_EQ(enc_ref(exp_ref, dst_hum), 5u);
+	uint8_t exp_hum_ref[5], exp_anim_ref[5];
+	CHECK_EQ(enc_ref(exp_hum_ref, dst_hum), 5u);
+	CHECK_EQ(enc_ref(exp_anim_ref, dst_anim), 5u);
+
 	CHECK_EQ(out[1], 0xdd);
-	CHECK_EQ(memcmp(out + 2, exp_ref, 5), 0);
-	CHECK_EQ(out[7], 0x04);
-	CHECK_EQ(out[8], 0x0f);
-	CHECK_EQ(out[9], 0x01);
-	CHECK_EQ(memcmp(out + 10, vec1, 12), 0);
+	CHECK_EQ(memcmp(out + 2, exp_hum_ref, 5), 0);
+	CHECK_EQ(memcmp(out + 9, vec1, 12), 0);
 
-	// Verify entry 3 bytes verbatim (remapped ref + prop_id + vflag + varint 0x08).
-	CHECK_EQ(out[22], 0xdd);
-	CHECK_EQ(memcmp(out + 23, exp_ref, 5), 0);
-	CHECK_EQ(out[28], 0x07);
-	CHECK_EQ(out[29], 0x0f);
-	CHECK_EQ(out[30], 0x01);
-	CHECK_EQ(out[31], 0x08);
+	CHECK_EQ(out[21], 0xdd);
+	CHECK_EQ(memcmp(out + 22, exp_hum_ref, 5), 0);
+	CHECK_EQ(out[29], 0x00);
+	CHECK_EQ(out[30], 0x08);
+
+	CHECK_EQ(out[31], 0xf6);
+	CHECK_EQ(memcmp(out + 32, exp_anim_ref, 5), 0);
+	CHECK_EQ(out[37], 0x1b);
+	CHECK_EQ(out[38], 0x01);
+	CHECK_EQ(memcmp(out + 39, ev283_args, 12), 0);
 
 	// Case 2: Only OTHER player's entries -> returns 0 (nothing relayed).
 	uint8_t only_other[64];
@@ -1206,13 +1215,12 @@ static void test_anim_relay_framing(void) {
 	op += enc_ref(only_other + op, other_hum);
 	only_other[op++] = 0x04;
 	only_other[op++] = 0x0f;
-	only_other[op++] = 0x01;
 	memcpy(only_other + op, vec_other, 12);
 	op += 12;
 	only_other[op++] = 0x00;
-	CHECK_EQ(hw_rcc_build_anim_relay(only_other, op, src_hum, dst_hum, out, sizeof(out)), 0);
+	CHECK_EQ(hw_rcc_build_anim_relay(only_other, op, src_hum, dst_hum, src_anim, dst_anim, out, sizeof(out)), 0);
 
-	printf("ok anim_relay_framing (exact-len/single-term/embedded-0x00/multi-peer-filter/no-f6-tail)\n");
+	printf("ok anim_relay_framing (exact-len/single-term/direct-0f04-0f07/f6-ev283/multi-peer-filter)\n");
 	fflush(stdout);
 }
 
@@ -1351,7 +1359,9 @@ static void test_protected_string_case47_and_dict(const char *base_dir) {
 	uint32_t zlen1 = 0, rlen1 = 0;
 	memcpy(&zlen1, d1 + 3, 4);
 	memcpy(&rlen1, d1 + 7, 4);
-	CHECK_EQ((size_t)zlen1 + 11u, hw_buf_avail(&dict1));
+	// 11-byte header (0xba 0x16 0x01 + zlen + rlen) + zstd payload + 1-byte 0x00 message terminator.
+	CHECK_EQ((size_t)zlen1 + 12u, hw_buf_avail(&dict1));
+	CHECK_EQ(d1[11u + zlen1], 0x00);
 	CHECK(rlen1 > 18u, "rlen1=%u", rlen1);
 
 	uint8_t *raw1 = malloc(rlen1);
