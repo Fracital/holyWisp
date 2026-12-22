@@ -1,0 +1,69 @@
+/* Design token layer for holyWisp CI.
+ * Layered on top of GitHub Primer semantic color tokens (--fgColor-*, --bgColor-*, --borderColor-*).
+ * Deliberate choices per signs-of-ai-design:
+ * - One committed accent (Primer accent blue) and Primer-accurate semantic status colors.
+ * - Distinct radii by role: badge 3px, control 5px, panel 8px, status dot 999px.
+ * - Clear type scale (20px page, 14px section, 13px body, 12px meta/mono) with tabular-nums.
+ * - Single coherent motion token (120ms ease-out) across hover, focus, and active states.
+ * - Crisp 1px hairlines, zero diffuse shadows, zero decorative gradients.
+ */
+
+:root {
+  /* Layout */
+  --ci-header-height: 52px;
+  --ci-sidebar-width: 284px;
+
+  /* Spacing rhythm */
+  --ci-space-1: 4px;
+  --ci-space-2: 8px;
+  --ci-space-3: 12px;
+  --ci-space-4: 16px;
+  --ci-space-5: 20px;
+  --ci-space-6: 24px;
+
+  /* Radii by element role */
+  --ci-radius-badge: 3px;
+  --ci-radius-control: 5px;
+  --ci-radius-panel: 8px;
+  --ci-radius-dot: 999px;
+
+  /* Type scale */
+  --ci-font-sans: var(--fontStack-sansSerif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif);
+  --ci-font-mono: var(--fontStack-monospace, ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace);
+
+  --ci-text-page: 20px;
+  --ci-text-section: 14px;
+  --ci-text-body: 13px;
+  --ci-text-meta: 12px;
+  --ci-text-xs: 11px;
+
+  --ci-lh-tight: 1.25;
+  --ci-lh-normal: 1.45;
+
+  --ci-weight-regular: 400;
+  --ci-weight-medium: 500;
+  --ci-weight-semibold: 600;
+
+  /* Surfaces, borders, foregrounds (Primer-backed) */
+  --ci-canvas: var(--bgColor-default, var(--color-canvas-default));
+  --ci-surface: var(--bgColor-muted, var(--color-canvas-subtle));
+  --ci-elevated: var(--bgColor-inset, var(--color-canvas-inset));
+  --ci-hover: var(--control-transparent-bgColor-hover, var(--color-action-list-item-default-hover-bg));
+  --ci-selected: var(--control-transparent-bgColor-selected, var(--color-action-list-item-default-selected-bg));
+
+  --ci-border-subtle: 1px solid var(--borderColor-muted, var(--color-border-muted));
+  --ci-border-strong: 1px solid var(--borderColor-default, var(--color-border-default));
+
+  --ci-fg-primary: var(--fgColor-default, var(--color-fg-default));
+  --ci-fg-muted: var(--fgColor-muted, var(--color-fg-muted));
+  --ci-accent: var(--fgColor-accent, var(--color-accent-fg));
+  --ci-status-success: var(--fgColor-success, var(--color-success-fg));
+  --ci-status-danger: var(--fgColor-danger, var(--color-danger-fg));
+  --ci-status-attention: var(--fgColor-attention, var(--color-attention-fg));
+  --ci-status-neutral: var(--fgColor-muted, var(--color-fg-muted));
+
+  --ci-focus-ring: var(--focus-outlineColor, var(--color-accent-fg));
+
+  /* Single coherent motion token */
+  --ci-motion: 120ms ease-out;
+}

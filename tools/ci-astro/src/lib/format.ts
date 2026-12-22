@@ -223,6 +223,106 @@ export function extractRunList(payload: unknown): CiRun[] {
   return arr.map(normalizeRun);
 }
 
+export interface CiStats {
+  totalRuns: number;
+  passed: number;
+  failed: number;
+  active: number;
+  queued: number;
+  medianDurationMs: number | null;
+  busiestRepo: string;
+  busiestRepoCount: number;
+}
+
+export function computeMedianDurationMs(runs: CiRun[]): number | null {
+  const durs = runs
+    .map((r) => r.durationMs)
+    .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0)
+    .sort((a, b) => a - b);
+  if (durs.length === 0) return null;
+  const mid = Math.floor(durs.length / 2);
+  return durs.length % 2 === 1 ? durs[mid] : Math.round((durs[mid - 1] + durs[mid]) / 2);
+}
+
+export function computeClientStats(runs: CiRun[]): CiStats {
+  let passed = 0;
+  let failed = 0;
+  let active = 0;
+  let queued = 0;
+  const repoCounts = new Map<string, number>();
+
+  for (const r of runs) {
+    const st = r.effectiveState;
+    if (st === 'success' || st === 'passed') passed++;
+    else if (st === 'failure' || st === 'failed' || st === 'error' || st === 'timed_out') failed++;
+    else if (st === 'running' || st === 'in_progress') active++;
+    else if (st === 'queued' || st === 'pending') queued++;
+    if (r.repo) repoCounts.set(r.repo, (repoCounts.get(r.repo) || 0) + 1);
+  }
+
+  let busiestRepo = '';
+  let busiestRepoCount = 0;
+  for (const [repo, cnt] of repoCounts.entries()) {
+    if (cnt > busiestRepoCount) {
+      busiestRepo = repo;
+      busiestRepoCount = cnt;
+    }
+  }
+
+  return {
+    totalRuns: runs.length,
+    passed,
+    failed,
+    active,
+    queued,
+    medianDurationMs: computeMedianDurationMs(runs),
+    busiestRepo,
+    busiestRepoCount,
+  };
+}
+
+export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): CiStats {
+  if (!payload || typeof payload !== 'object') {
+    return computeClientStats(fallbackRuns);
+  }
+  const o = payload as Record<string, unknown>;
+  const src = (o.stats && typeof o.stats === 'object' ? o.stats : o) as Record<string, unknown>;
+  const totalRuns = asNumberOrNull(src.totalRuns ?? src.total ?? src.runs);
+  if (totalRuns === null) {
+    return computeClientStats(fallbackRuns);
+  }
+  const passed = asNumberOrNull(src.passed ?? src.success) ?? 0;
+  const failed = asNumberOrNull(src.failed ?? src.failure) ?? 0;
+  const active = asNumberOrNull(src.active ?? src.running) ?? 0;
+  const queued = asNumberOrNull(src.queued ?? src.pending) ?? 0;
+  const medianDurationMs = asNumberOrNull(src.medianDurationMs ?? src.medianMs);
+  let busiestRepo = '';
+  let busiestRepoCount = 0;
+  if (typeof src.busiestRepo === 'string') {
+    busiestRepo = src.busiestRepo;
+    busiestRepoCount = asNumberOrNull(src.busiestRepoCount) ?? 0;
+  } else if (src.busiestRepo && typeof src.busiestRepo === 'object') {
+    const br = src.busiestRepo as Record<string, unknown>;
+    busiestRepo = asString(br.repo || br.fullName || br.name);
+    busiestRepoCount = asNumberOrNull(br.count ?? br.runs) ?? 0;
+  }
+  if (!busiestRepo && fallbackRuns.length > 0) {
+    const fb = computeClientStats(fallbackRuns);
+    busiestRepo = fb.busiestRepo;
+    busiestRepoCount = fb.busiestRepoCount;
+  }
+  return {
+    totalRuns,
+    passed,
+    failed,
+    active,
+    queued,
+    medianDurationMs,
+    busiestRepo,
+    busiestRepoCount,
+  };
+}
+
 export function formatDuration(ms?: number | null): string {
   if (ms === undefined || ms === null || Number.isNaN(ms) || ms < 0) return '-';
   if (ms < 1000) return `${Math.round(ms)}ms`;
