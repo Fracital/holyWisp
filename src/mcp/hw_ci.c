@@ -3987,14 +3987,14 @@ static int reconcile_orphaned_runs(int force_legacy) {
 		snprintf(ftmp, sizeof(ftmp), "%s.tmp.%ld", fp, self_pid);
 		FILE *wf = fopen(ftmp, "w");
 		if (wf) {
-			// Reconcile dead-worker orphans as failure (not cancelled: cancelled is reserved for explicit cancels).
+			// Reconcile dead-worker orphans as interrupted (not failure: engine restarts during deploys are not build failures).
 			fprintf(wf,
 			        "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"branch\":\"%s\",\"sha\":\"%s\","
-			        "\"event\":\"%s\",\"runner\":\"%s\",\"state\":\"failure\",\"status\":\"completed\","
-			        "\"conclusion\":\"failure\",\"workerPid\":%ld,\"heartbeatAt\":%lld,"
+			        "\"event\":\"%s\",\"runner\":\"%s\",\"state\":\"interrupted\",\"status\":\"completed\","
+			        "\"conclusion\":\"cancelled\",\"workerPid\":%ld,\"heartbeatAt\":%lld,"
 			        "\"sandboxed\":true,\"hasTargets\":false,\"durationMs\":0,\"worktreeSetupMs\":0,"
 			        "\"bwrapSetupMs\":0,\"depInstallMs\":0,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
-			        "\"error\":\"worker exited before completion (pid %ld on %s)\",\"url\":\"%s/runs/%s\","
+			        "\"error\":\"interrupted by engine restart (pid %ld on %s)\",\"url\":\"%s/runs/%s\","
 			        "\"targetUrl\":\"%s/runs/%s\",\"steps\":[],\"targets\":[],\"stepResults\":[]}\n",
 			        id, repo, slug, branch, sha, event, runner, wpid, now, created, started ? started : created, now,
 			        wpid, runner, g_ci.secrets.public_url, id, g_ci.secrets.public_url, id);
@@ -4016,9 +4016,9 @@ static int reconcile_orphaned_runs(int force_legacy) {
 					tmp_r.gh_installation_id = gh_inst;
 					tmp_r.gh_check_run_id = gh_cr;
 					char desc[128];
-					snprintf(desc, sizeof(desc), "worker exited before completion on %s", runner);
-					(void)ghapp_report_check_run(&tmp_r, NULL, "completed", "failure");
-					(void)report_gh_status(&tmp_r, "failure", desc);
+					snprintf(desc, sizeof(desc), "interrupted by engine restart on %s", runner);
+					(void)ghapp_report_check_run(&tmp_r, NULL, "completed", "cancelled");
+					(void)report_gh_status(&tmp_r, "error", desc);
 				}
 				broadcast_run_finished_file(id);
 			}
