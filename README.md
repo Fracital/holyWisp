@@ -33,7 +33,9 @@ What changed in each release is in [CHANGELOG.md](CHANGELOG.md), and running it 
 
 ## Quickstart
 
-**Install the cross-platform CLI and MCP companion** (Linux, macOS, Windows). It installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), verifies GitHub SHA-1 blobs before swapping files, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary into `~/.holywisp/bin`, and checks for updates before launching (throttled hourly; `HOLYWISP_NO_AUTO_UPDATE=1` disables it; `holywisp self-update` runs on demand):
+**Install the native CLI and MCP server** (Linux, macOS, Windows). Node.js is not required: the
+installer downloads the native C11 binary from the latest GitHub release, checks it against
+`SHA256SUMS`, and runs nothing but `sh`, `curl` (or `wget`), `tar` and a SHA-256 tool.
 
 ```sh
 # Linux / macOS
@@ -43,6 +45,26 @@ curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh
 ```powershell
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
+```
+
+It puts the binary at `~/.holywisp/bin/holywisp-bin` and writes two small `sh` shims,
+`~/.local/bin/holywisp` and `~/.local/bin/holywisp-mcp`, that exec it. An existing
+`~/.local/bin/holywisp` that is not one of those shims (for example an old Node shim) is moved to
+`holywisp.bak-<timestamp>` and the installer prints where, and it deletes a stale `~/.holywisp/mcp`
+tree. If the latest release has no native binary yet, the installer stops with an error and changes
+nothing. `sh setup.sh` does the same and then runs `holywisp setup` and `holywisp doctor`.
+
+**Manual install, no installer** (Linux x64 shown; `linux-arm64`, `darwin-arm64` and `darwin-x64`
+work the same way):
+
+```sh
+cd "$(mktemp -d)"
+base=https://github.com/Fracital/holyWisp/releases/latest/download
+curl -fsSLO "$base/holywisp-linux-x64.tar.gz" -O "$base/SHA256SUMS"
+grep ' holywisp-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
+tar xzf holywisp-linux-x64.tar.gz
+install -Dm0755 holywisp-linux-x64/holywisp ~/.local/bin/holywisp
+holywisp version
 ```
 
 **Use `holywisp` end to end** (native package manager, registry client at `https://pm.eli.gift/`, and zero-wrangler Cloudflare deploys):
@@ -57,7 +79,7 @@ holywisp cf deploy            # deploy Cloudflare Workers/R2/routes directly via
 holywisp cf sync-creds        # sync Cloudflare credentials to edge
 ```
 
-**Legacy `npm` wrapper** (optional, separate from the native CLI): `npm install holywisp` still provides the Node.js child-process wrapper under `node/`.
+**Node.js wrapper** (optional, only for embedding the server in a Node application; the CLI above does not need it): `npm install holywisp` provides the child-process wrapper under `node/`.
 
 **Install the package** (Debian 12+ / Ubuntu 22.04+, or Fedora 41+). This creates the isolated
 `wisp` user and installs a hardened systemd service listening on `127.0.0.1:6001`. The `.deb`
