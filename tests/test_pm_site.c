@@ -93,9 +93,9 @@ static void test_sysce_scope_and_holywisp_icon(void) {
 }
 
 static void test_white_background_and_border_rules(void) {
-	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/scramjet"), 1);
-	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/epoxy-transport"), 1);
-	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/future"), 1);
+	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/scramjet"), 0);
+	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/epoxy-transport"), 0);
+	CHECK_EQ(hw_pm_site_icon_has_white_bg("@mercuryworkshop/future"), 0);
 
 	CHECK_EQ(hw_pm_site_icon_has_white_bg("holywisp"), 0);
 	CHECK_EQ(hw_pm_site_icon_has_white_bg("@sysce/stomp"), 0);
@@ -111,8 +111,8 @@ static void test_white_background_and_border_rules(void) {
 	CHECK(strstr(css, "border: none;") != NULL, "icon CSS override must remove icon border");
 	CHECK(strstr(css, "padding: 0;") != NULL, "icon CSS override must remove icon padding");
 	CHECK(strstr(css, "background: transparent;") != NULL, "icon CSS override must clear default white background");
-	CHECK(strstr(css, ".pkg-icon-mw") != NULL && strstr(css, "background: #fff;") != NULL,
-	      "icon CSS override must preserve white background for Mercury Workshop");
+	CHECK(strstr(css, ".pkg-icon-mw") == NULL && strstr(css, "background: #fff;") == NULL,
+	      "icon CSS override must not add a white background to Mercury Workshop");
 	printf("ok white_background_and_border_rules\n");
 }
 

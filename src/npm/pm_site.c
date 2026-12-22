@@ -1676,18 +1676,19 @@ const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 }
 
 int hw_pm_site_icon_has_white_bg(const char *pkg_name) {
-	return (pkg_name && strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) ? 1 : 0;
+	/* mercuryworkshop.png already has transparent rounded corners around its dark #14161b badge; adding a CSS white
+	 * background fills those transparent corners with opaque white. */
+	(void)pkg_name;
+	return 0;
 }
 
 const char *hw_pm_site_icon_css_override(void) {
-	/* Strip CSS borders and white backgrounds from package icons; keep white background only on Mercury Workshop. */
+	/* Strip CSS borders and white backgrounds from all package icons so transparent corners stay transparent on any
+	 * surface. */
 	return "\n.pkg-icon, .pkg-icon-lg, .e9x-pkg-icon {\n"
 	       "  border: none;\n"
 	       "  padding: 0;\n"
 	       "  background: transparent;\n"
-	       "}\n"
-	       ".pkg-icon-mw {\n"
-	       "  background: #fff;\n"
 	       "}\n";
 }
 
