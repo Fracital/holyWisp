@@ -69,6 +69,36 @@ void hw_ci_redact_secrets(char *buf, const char *secret1, const char *secret2);
 // Extract a JSON string value for key from a flat/nested object. Returns 1 on hit.
 int hw_ci_json_get_str(const char *json, const char *key, char *out, size_t cap);
 
+typedef struct hw_ci_runner_cfg {
+	char prefer[16];     // "bench" (default) or "devbox"
+	char fallback[16];   // "devbox" (default) or "none"
+	int max_jobs;        // default 8
+	int memory_high_mb;  // default 5120
+	int memory_max_mb;   // default 7168
+	int fallback_on_oom; // default 1
+	int required_tool_count;
+	char required_tools[8][32];
+	int asset_bind_count;
+	char asset_binds[8][128];
+} hw_ci_runner_cfg;
+
+typedef enum hw_ci_bench_state {
+	HW_BENCH_DOWN = 0,
+	HW_BENCH_BUSY = 1,
+	HW_BENCH_OK = 2,
+} hw_ci_bench_state;
+
+typedef struct hw_ci_bench_info {
+	hw_ci_bench_state state;
+	double load1;
+	double mem_avail_gib;
+	long disk_free_gib;
+	long long checked_at;
+} hw_ci_bench_info;
+
+// Populate runner config defaults and parse optional "runner" object from .holywisp-ci.json content.
+void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out);
+
 // Main CLI dispatch hook called from src/server/main.c BEFORE hw_hnpm_dispatch.
 // Returns >= 0 (process exit code) when handled, or -1 for bare `holywisp ci` (npm ci).
 int hw_ci_dispatch(int argc, char **argv);

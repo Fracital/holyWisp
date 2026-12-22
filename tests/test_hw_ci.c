@@ -72,9 +72,39 @@ static void test_targets_repos_and_redaction(void) {
 	CHECK(strstr(log, "ghp_1234567890") == NULL, "gh token redacted");
 }
 
+static void test_runner_config_parser(void) {
+	hw_ci_runner_cfg cfg;
+	hw_ci_parse_runner_config(NULL, &cfg);
+	CHECK_STR(cfg.prefer, "bench");
+	CHECK_STR(cfg.fallback, "devbox");
+	CHECK_EQ(cfg.max_jobs, 8);
+	CHECK_EQ(cfg.memory_high_mb, 5120);
+	CHECK_EQ(cfg.memory_max_mb, 7168);
+	CHECK_EQ(cfg.fallback_on_oom, 1);
+
+	const char *custom =
+	    "{\"steps\":[\"build\",\"test\"],\"runner\":{\"prefer\":\"devbox\",\"fallback\":\"none\","
+	    "\"maxJobs\":4,\"memoryHighMb\":4096,\"memoryMaxMb\":6144,\"fallbackOnOom\":false,"
+	    "\"requiredTools\":[\"cmake\",\"ninja\"],\"assetBinds\":[\"assets/models/melee\",\"assets/textures/melee\"]}}";
+	hw_ci_parse_runner_config(custom, &cfg);
+	CHECK_STR(cfg.prefer, "devbox");
+	CHECK_STR(cfg.fallback, "none");
+	CHECK_EQ(cfg.max_jobs, 4);
+	CHECK_EQ(cfg.memory_high_mb, 4096);
+	CHECK_EQ(cfg.memory_max_mb, 6144);
+	CHECK_EQ(cfg.fallback_on_oom, 0);
+	CHECK_EQ(cfg.required_tool_count, 2);
+	CHECK_STR(cfg.required_tools[0], "cmake");
+	CHECK_STR(cfg.required_tools[1], "ninja");
+	CHECK_EQ(cfg.asset_bind_count, 2);
+	CHECK_STR(cfg.asset_binds[0], "assets/models/melee");
+	CHECK_STR(cfg.asset_binds[1], "assets/textures/melee");
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
 	RUN(test_targets_repos_and_redaction);
+	RUN(test_runner_config_parser);
 	return 0;
 }
