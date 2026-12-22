@@ -920,13 +920,24 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 		const char *cargv[] = {"x86_64-w64-mingw32-gcc", "-O2", "-o", bin_path, src_path, NULL};
 		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
 		if (rc == 0) {
-			mkdir_p(wine_dir);
-			char wp_env[560];
-			snprintf(wp_env, sizeof(wp_env), "WINEPREFIX=%s", wine_dir);
-			const char *wenv[] = {"PATH=/usr/local/bin:/usr/bin:/bin", wp_env, "WINEDEBUG=-all", NULL};
+			const char *wine_prefix = "/var/tmp/holywisp-ci/wine-prefix";
+			const char *wine_home = "/var/tmp/holywisp-ci/wine-home";
+			mkdir_p(wine_prefix);
+			mkdir_p(wine_home);
+			char sys_reg[512];
+			snprintf(sys_reg, sizeof(sys_reg), "%s/system.reg", wine_prefix);
+			char wp_env[560], wh_env[560];
+			snprintf(wp_env, sizeof(wp_env), "WINEPREFIX=%s", wine_prefix);
+			snprintf(wh_env, sizeof(wh_env), "HOME=%s", wine_home);
+			const char *wenv[] = {
+			    "PATH=/usr/local/bin:/usr/bin:/bin", wp_env, wh_env, "WINEDEBUG=-all", "DISPLAY=", NULL};
+			if (!file_exists(sys_reg)) {
+				const char *boot_argv[] = {"wineboot", "--init", NULL};
+				(void)run_exec_capture(out_dir, boot_argv, wenv, 0, NULL, 0, NULL);
+			}
 			const char *wargv[] = {"wine", bin_path, NULL};
 			char wlog[4096] = "";
-			int wrc = run_exec_capture(NULL, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
+			int wrc = run_exec_capture(out_dir, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
 			if (log_buf && log_cap) {
 				size_t ul = strlen(log_buf);
 				snprintf(log_buf + ul, log_cap - ul, "[wine] exit=%d %s\n", wrc, wlog);
@@ -2479,6 +2490,54 @@ static void handle_http_conn(int fd) {
 	close(fd);
 }
 
+static int reconcile_orphaned_runs(void) {
+	DIR *d = opendir(HW_CI_DEFAULT_RUNS_DIR);
+	if (!d) return 0;
+	int cleaned = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		size_t len = strlen(de->d_name);
+		if (len <= 5 || strcmp(de->d_name + len - 5, ".json") != 0) continue;
+		char fp[512];
+		snprintf(fp, sizeof(fp), "%s/%s", HW_CI_DEFAULT_RUNS_DIR, de->d_name);
+		FILE *f = fopen(fp, "r");
+		if (!f) continue;
+		char buf[16384];
+		size_t rn = fread(buf, 1, sizeof(buf) - 1, f);
+		fclose(f);
+		buf[rn] = '\0';
+		char rstate[32] = "";
+		if (!json_get_str_in(buf, "state", rstate, sizeof(rstate))) continue;
+		if (strcmp(rstate, "running") != 0 && strcmp(rstate, "queued") != 0) continue;
+		char id[64] = "", repo[128] = "", slug[64] = "", branch[128] = "", sha[64] = "", event[32] = "";
+		(void)json_get_str_in(buf, "id", id, sizeof(id));
+		(void)json_get_str_in(buf, "repo", repo, sizeof(repo));
+		(void)json_get_str_in(buf, "slug", slug, sizeof(slug));
+		(void)json_get_str_in(buf, "branch", branch, sizeof(branch));
+		(void)json_get_str_in(buf, "sha", sha, sizeof(sha));
+		(void)json_get_str_in(buf, "event", event, sizeof(event));
+		long long created = json_get_long_in(buf, "createdAt");
+		long long started = json_get_long_in(buf, "startedAt");
+		long long now = (long long)time(NULL);
+		FILE *wf = fopen(fp, "w");
+		if (wf) {
+			fprintf(wf,
+			        "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"branch\":\"%s\",\"sha\":\"%s\","
+			        "\"event\":\"%s\",\"state\":\"cancelled\",\"status\":\"completed\",\"conclusion\":\"cancelled\","
+			        "\"sandboxed\":true,\"hasTargets\":false,\"durationMs\":0,\"worktreeSetupMs\":0,"
+			        "\"bwrapSetupMs\":0,\"depInstallMs\":0,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
+			        "\"error\":\"engine restarted during the run\",\"url\":\"%s/runs/%s\","
+			        "\"targetUrl\":\"%s/runs/%s\",\"steps\":[],\"targets\":[],\"stepResults\":[]}\n",
+			        id, repo, slug, branch, sha, event, created, started ? started : created, now,
+			        g_ci.secrets.public_url, id, g_ci.secrets.public_url, id);
+			fclose(wf);
+			cleaned++;
+		}
+	}
+	closedir(d);
+	return cleaned;
+}
+
 static int ci_serve(const char *host, int port, int concurrency, const char *ui_dir) {
 	signal(SIGPIPE, SIG_IGN);
 	srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
@@ -2493,6 +2552,10 @@ static int ci_serve(const char *host, int port, int concurrency, const char *ui_
 	g_ci.bwrap_ok = probe_bwrap();
 	mkdir_p(HW_CI_DEFAULT_RUNS_DIR);
 	mkdir_p(HW_CI_DEFAULT_WORK_DIR);
+	int reconciled = reconcile_orphaned_runs();
+	if (reconciled > 0) {
+		fprintf(stdout, "holywisp-ci: reconciled %d orphaned running/queued runs on startup\n", reconciled);
+	}
 
 	pthread_t hb_tid;
 	pthread_create(&hb_tid, NULL, sse_heartbeat_thread, NULL);
