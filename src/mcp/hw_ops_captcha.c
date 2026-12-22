@@ -1657,16 +1657,30 @@ static int cap_write_private_sheet(const uint8_t *png, size_t len, char *path_ou
 	}
 	(void)chmod(priv_dir, 0700);
 
-	unsigned int nonce[2] = {(unsigned int)cap_now_ms(), (unsigned int)getpid()};
+	unsigned int nonce[2] = {0, 0};
 	int urnd = open("/dev/urandom", O_RDONLY);
-	if (urnd >= 0) {
-		unsigned int tmp[2];
-		if (read(urnd, tmp, sizeof(tmp)) == (ssize_t)sizeof(tmp)) {
-			nonce[0] = tmp[0];
-			nonce[1] = tmp[1];
-		}
-		close(urnd);
+	if (urnd < 0) {
+		snprintf(err_buf, err_cap, "Failed to open /dev/urandom for review sheet nonce: %s", strerror(errno));
+		return -1;
 	}
+	uint8_t *nbuf = (uint8_t *)nonce;
+	size_t nread = 0;
+	while (nread < sizeof(nonce)) {
+		ssize_t nr = read(urnd, nbuf + nread, sizeof(nonce) - nread);
+		if (nr < 0) {
+			if (errno == EINTR) continue;
+			snprintf(err_buf, err_cap, "Failed to read /dev/urandom for review sheet nonce: %s", strerror(errno));
+			close(urnd);
+			return -1;
+		}
+		if (nr == 0) {
+			snprintf(err_buf, err_cap, "Short read from /dev/urandom for review sheet nonce");
+			close(urnd);
+			return -1;
+		}
+		nread += (size_t)nr;
+	}
+	close(urnd);
 	snprintf(path_out, path_cap, "%s/sheet-%lld-%08x%08x.png", priv_dir, (long long)cap_now_ms(), nonce[0], nonce[1]);
 
 	int fd = open(path_out, O_WRONLY | O_CREAT | O_EXCL, 0600);
