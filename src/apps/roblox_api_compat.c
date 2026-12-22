@@ -1906,7 +1906,8 @@ static int compat_append_avatar_from_pg_ex(compat_state *st, int64_t uid, int ge
 	}
 	int rc = 0;
 	if (is_fetch_format) {
-		rc = (buf_puts(b, "{\"resolvedAvatarType\":") == 0 && buf_json_str_empty(b, rig) == 0 &&
+		// Match the server's R6 template rig so equipped tools raise Right Shoulder automatically.
+		rc = (buf_puts(b, "{\"resolvedAvatarType\":\"R6\"") == 0 &&
 		      buf_puts(b, ",\"equippedGearVersionIds\":[],\"backpackGearVersionIds\":[],"
 		                  "\"assetAndAssetTypeIds\":") == 0 &&
 		      buf_puts(b, fetch_assets) == 0 && buf_puts(b, ",\"animationAssetIds\":{},\"bodyColors\":") == 0 &&

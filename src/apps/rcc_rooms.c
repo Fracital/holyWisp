@@ -2572,6 +2572,8 @@ typedef struct rcc_session {
 	uint64_t last_sword_us;
 	uint64_t sword_swing_until_us;
 	uint32_t sword_swing_tool_id;
+	uint32_t active_hrp_id;
+	uint64_t tool_cd_until_us[12];
 	float health;
 	uint8_t has_forcefield;
 	uint8_t logged_unknown_dgrams;
@@ -3929,9 +3931,34 @@ static int put_yaw_cframe_rot(hw_buf *out, float yaw) {
 	return put_u8(out, 0u) | put_quat(out, rot);
 }
 
-static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3], float yaw,
-                                const float sz[3], const uint8_t rgb[3], uint8_t anchored, const char *mesh_uri,
-                                const char *tex_uri, hw_buf *out) {
+static int put_dir_cframe_rot(hw_buf *out, const float dir[3], float fallback_yaw) {
+	float len = rcc_sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+	if (len < 1e-4f) {
+		return put_yaw_cframe_rot(out, fallback_yaw);
+	}
+	// Back (+Z) = -normalize(dir), Right (+X) = normalize(cross((0,1,0), Back)), Up (+Y) = cross(Back, Right).
+	float bx = -dir[0] / len;
+	float by = -dir[1] / len;
+	float bz = -dir[2] / len;
+	float rx = bz;
+	float ry = 0.0f;
+	float rz = -bx;
+	float rlen = rcc_sqrtf(rx * rx + rz * rz);
+	if (rlen < 1e-4f) {
+		return put_yaw_cframe_rot(out, fallback_yaw);
+	}
+	rx /= rlen;
+	rz /= rlen;
+	float ux = by * rz - bz * ry;
+	float uy = bz * rx - bx * rz;
+	float uz = bx * ry - by * rx;
+	float rot[9] = {rx, ux, bx, ry, uy, by, rz, uz, bz};
+	return put_u8(out, 0u) | put_quat(out, rot);
+}
+
+static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t shape, const float pos[3],
+                                const float dir[3], float yaw, const float sz[3], const uint8_t rgb[3],
+                                uint8_t anchored, const char *mesh_uri, const char *tex_uri, hw_buf *out) {
 	if (!st || !st->schema_loaded || !out) return 0;
 	const hw_rcc_schema *sc_all = &st->schema;
 	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
@@ -3948,7 +3975,7 @@ static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t 
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, anchored);
 		} else if (strcmp(pn, "CFrame") == 0 && sc_pt->props[pi].type == 27) {
 			rc |= put_u8(out, (uint8_t)pi) | put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) |
-			      put_yaw_cframe_rot(out, yaw);
+			      (dir ? put_dir_cframe_rot(out, dir, yaw) : put_yaw_cframe_rot(out, yaw));
 		} else if (strcmp(pn, "CanCollide") == 0 && sc_pt->props[pi].type == 9) {
 			rc |= put_u8(out, (uint8_t)pi) | put_u8(out, anchored ? 1u : 0u);
 		} else if (strcmp(pn, "Color3uint8") == 0 && sc_pt->props[pi].type == 20) {
@@ -3986,12 +4013,13 @@ static int build_dyn_part_spawn(const rcc_rooms_state *st, uint32_t id, uint8_t 
 	return rc ? -1 : 1;
 }
 
-static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], float yaw, hw_buf *out) {
+static int build_dyn_part_move(const rcc_rooms_state *st, uint32_t id, const float pos[3], const float dir[3],
+                               float yaw, hw_buf *out) {
 	if (!st || !st->template_has_cframe_prop || !out) return 0;
 	uint8_t cf_id_le[2] = {(uint8_t)st->template_cframe_prop_id, (uint8_t)(st->template_cframe_prop_id >> 8)};
 	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, id) | put_bytes(out, cf_id_le, 2) | put_u8(out, 1) |
-	         put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) | put_yaw_cframe_rot(out, yaw) |
-	         put_u8(out, 0x00);
+	         put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) |
+	         (dir ? put_dir_cframe_rot(out, dir, yaw) : put_yaw_cframe_rot(out, yaw)) | put_u8(out, 0x00);
 	return rc ? -1 : 1;
 }
 
@@ -4245,6 +4273,14 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 
 static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
 	if (!s || !s->st || !s->room || kind == RCC_TOOL_NONE) return;
+	uint64_t now_cd = now_us(CLOCK_MONOTONIC);
+	if (kind < 12u && now_cd < s->tool_cd_until_us[kind]) return;
+	static const uint64_t K_TOOL_CD_US[12] = {
+	    0u, 250000u, 500000u, 3000000u, 500000u, 4000000u, 4000000u, 1000000u, 0u, 0u, 0u, 0u,
+	};
+	if (kind < 12u && K_TOOL_CD_US[kind] > 0u) {
+		s->tool_cd_until_us[kind] = now_cd + K_TOOL_CD_US[kind];
+	}
 	float pos[3] = {0.0f, 5.0f, 0.0f};
 	float yaw = s->last_yaw;
 	if (s->has_pos) {
@@ -4292,20 +4328,27 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		room_play_sound(s->st, s->room, s->id, "rbxasset://sounds/bass.wav", 0.55f);
 		float rx = cosf(eff_yaw);
 		float rz = -sinf(eff_yaw);
-		static const float sz[3] = {4.0f, 3.0f, 1.0f};
+		float wall_dist = 6.0f + aim_pitch * 12.0f;
+		if (wall_dist < 4.0f) wall_dist = 4.0f;
+		if (wall_dist > 14.0f) wall_dist = 14.0f;
+		static const float sz[3] = {4.0f, 2.0f, 1.0f};
 		static const uint8_t rgb[3] = {163, 162, 165};
 		float zero[3] = {0.0f, 0.0f, 0.0f};
-		for (int bi = -1; bi <= 1; bi++) {
-			float bp[3] = {pos[0] + fx * 5.0f + rx * (float)(bi * 4), pos[1],
-			               pos[2] + fz * 5.0f + rz * (float)(bi * 4)};
-			pthread_mutex_lock(&s->st->mu);
-			uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, eff_yaw, 20000000u);
-			pthread_mutex_unlock(&s->st->mu);
-			if (id) {
-				hw_buf pkt = {0};
-				if (build_dyn_part_spawn(s->st, id, 1u, bp, eff_yaw, sz, rgb, 1u, NULL, NULL, &pkt) > 0)
-					room_bcast_bulk(s->st, s->room, &pkt);
-				hw_buf_free(&pkt);
+		for (int row = 0; row < 3; row++) {
+			float row_off = (row == 1) ? 1.5f : 0.0f;
+			float by = pos[1] - 1.5f + (float)row * 2.0f;
+			for (int bi = -1; bi <= 1; bi++) {
+				float lat = (float)(bi * 4) + row_off;
+				float bp[3] = {pos[0] + fx * wall_dist + rx * lat, by, pos[2] + fz * wall_dist + rz * lat};
+				pthread_mutex_lock(&s->st->mu);
+				uint32_t id = room_alloc_dyn_locked(s->room, kind, s->id, bp, zero, eff_yaw, 25000000u);
+				pthread_mutex_unlock(&s->st->mu);
+				if (id) {
+					hw_buf pkt = {0};
+					if (build_dyn_part_spawn(s->st, id, 1u, bp, NULL, eff_yaw, sz, rgb, 1u, NULL, NULL, &pkt) > 0)
+						room_bcast_bulk(s->st, s->room, &pkt);
+					hw_buf_free(&pkt);
+				}
 			}
 		}
 		return;
@@ -4321,17 +4364,18 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		pthread_mutex_unlock(&s->st->mu);
 		if (id) {
 			hw_buf pkt = {0};
-			if (build_dyn_part_spawn(s->st, id, 0u, bp, 0.0f, sz, rgb, 1u, "http://www.roblox.com/asset/?id=11563093",
+			if (build_dyn_part_spawn(s->st, id, 0u, bp, NULL, 0.0f, sz, rgb, 1u,
+			                         "http://www.roblox.com/asset/?id=11563093",
 			                         "http://www.roblox.com/asset/?id=11563076", &pkt) > 0)
 				room_bcast_bulk(s->st, s->room, &pkt);
 			hw_buf_free(&pkt);
 		}
 		return;
 	}
-	// Projectile tools: distinct sounds, real 3D meshes, colors, arcs, and yaw rotation.
+	// Projectile tools: distinct sounds, real 3D meshes, colors, arcs, and full 3D orientation.
 	const char *snd = "http://www.roblox.com/asset/?id=12222095";
-	const char *proj_mesh = "http://www.roblox.com/asset/?id=31601976";
-	const char *proj_tex = "http://www.roblox.com/asset/?id=31601599";
+	const char *proj_mesh = "http://www.roblox.com/asset/?id=168893996";
+	const char *proj_tex = "http://www.roblox.com/asset/?id=168893936";
 	float speed = 2.5f;
 	float vy = sp_dir * speed;
 	uint8_t shape = 1u;
@@ -4388,7 +4432,8 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 	pthread_mutex_unlock(&s->st->mu);
 	if (id) {
 		hw_buf pkt = {0};
-		if (build_dyn_part_spawn(s->st, id, shape, sp, proj_yaw, sz, rgb, 1u, proj_mesh, proj_tex, &pkt) > 0)
+		if (build_dyn_part_spawn(s->st, id, shape, sp, (kind == RCC_TOOL_ROCKET) ? vel : NULL, proj_yaw, sz, rgb, 1u,
+		                         proj_mesh, proj_tex, &pkt) > 0)
 			room_bcast_bulk(s->st, s->room, &pkt);
 		hw_buf_free(&pkt);
 	}
@@ -5357,28 +5402,18 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Rocket Launcher";
 			tlen = 15;
 			icon_uri = "rbxasset://Textures/Rocket.png";
-			mesh_uri = "http://www.roblox.com/asset/?id=31601544";
-			tex_uri = "http://www.roblox.com/asset/?id=31601599";
+			mesh_uri = "http://www.roblox.com/asset/?id=168894022";
+			tex_uri = "http://www.roblox.com/asset/?id=168893936";
 			handle_rgb[0] = 99;
 			handle_rgb[1] = 95;
 			handle_rgb[2] = 98;
 			handle_sz[0] = 1.0f;
 			handle_sz[1] = 1.0f;
 			handle_sz[2] = 4.0f;
-			grip_pos[0] = 0.0f;
-			grip_pos[1] = -1.0f;
-			grip_pos[2] = -0.8f;
-			// Official Rocket Launcher 32356064 Grip: pitched 90 deg forward onto shoulder.
-			grip_rot[0] = 1.0f;
-			grip_rot[1] = 0.0f;
-			grip_rot[2] = 0.0f;
-			grip_rot[3] = 0.0f;
-			grip_rot[4] = 0.0f;
-			grip_rot[5] = -1.0f;
-			grip_rot[6] = 0.0f;
-			grip_rot[7] = 1.0f;
-			grip_rot[8] = 0.0f;
-			has_grip_rot = 1;
+			grip_pos[0] = 0.05f;
+			grip_pos[1] = -0.60f;
+			grip_pos[2] = -0.80f;
+			has_grip_rot = 0;
 			tool_kind = RCC_TOOL_ROCKET;
 		} else if ((raw_len == 18 && memcmp(raw_name, "LinkedPaintballGun", 18) == 0) ||
 		           (raw_len == 12 && memcmp(raw_name, "PaintballGun", 12) == 0)) {
@@ -5497,14 +5532,13 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_ROCKET)) && n < 16) {
-			static const float gp[3] = {0.0f, -1.0f, -0.8f};
-			static const float rl_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
+			static const float gp[3] = {0.05f, -0.60f, -0.80f};
 			static const uint8_t rgb[3] = {99, 95, 98};
 			static const float sz[3] = {1.0f, 1.0f, 4.0f};
 			rc |= emit_single_tool(
 			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Rocket Launcher", 15, RCC_TOOL_ROCKET,
-			    "rbxasset://Textures/Rocket.png", "http://www.roblox.com/asset/?id=31601544",
-			    "http://www.roblox.com/asset/?id=31601599", one_sc, gp, rl_rot, 1, 1u, rgb, sz, &pkt);
+			    "rbxasset://Textures/Rocket.png", "http://www.roblox.com/asset/?id=168894022",
+			    "http://www.roblox.com/asset/?id=168893936", one_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_SUPERBALL)) && n < 16) {
@@ -6524,8 +6558,9 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 			kind = s->tool_kinds[slot - 1u];
 		}
 		if (kind != RCC_TOOL_NONE) {
-			HW_INFO("rcc", "#%u tool activate slot=%u kind=%u aim=(%d,%d)", s->id, (unsigned)slot, (unsigned)kind,
-			        (int)aim_x, (int)aim_y);
+			HW_INFO("rcc", "#%u tool activate slot=%u kind=%u aim=(%d,%d) pos=(%.1f,%.1f,%.1f) yaw=%.2f", s->id,
+			        (unsigned)slot, (unsigned)kind, (int)aim_x, (int)aim_y, s->last_pos[0], s->last_pos[1],
+			        s->last_pos[2], s->last_yaw);
 			session_activate_tool(s, kind, aim_yaw_off, aim_pitch);
 		}
 	} else if (p[0] == HW_RCC_AOI_DGRAM_KIND && n >= 16 && s->room) {
@@ -6638,7 +6673,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				}
 				const uint8_t *pay = p + off;
 				off += plen;
-				if (peer != 0 && id == target_hrp && plen >= 6) {
+				if (peer != 0 && plen >= 6 &&
+				    (id == target_hrp || (s->active_hrp_id && id == s->active_hrp_id) || !s->active_hrp_id)) {
 					// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
 					// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
 					// (20-bit signed) packing.
@@ -6679,6 +6715,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 						z = (float)iz * sc;
 					}
 					if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
+					if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
+					if (!s->active_hrp_id || id == target_hrp) s->active_hrp_id = id;
 					int do_respawn = 0;
 					int do_bcast = 0;
 					float fall_h = -500.0f;
@@ -6781,6 +6819,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 		uint8_t kind;
 		uint8_t action; // 1=move, 2=destroy, 3=explode
 		float pos[3];
+		float vel[3];
 		float yaw;
 	} dyn_evt;
 	typedef struct settle_evt {
@@ -6873,6 +6912,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 					evts[nevts].kind = dp->kind;
 					evts[nevts].action = 1u;
 					memcpy(evts[nevts].pos, dp->pos, 12);
+					memcpy(evts[nevts].vel, dp->vel, 12);
 					evts[nevts].yaw = dp->yaw;
 					nevts++;
 				}
@@ -6886,7 +6926,8 @@ size_t hw_rcc_rooms_tick(void *state) {
 	for (size_t i = 0; i < nevts; i++) {
 		hw_buf pkt = {0};
 		if (evts[i].action == 1u) {
-			if (build_dyn_part_move(st, evts[i].id, evts[i].pos, evts[i].yaw, &pkt) > 0)
+			if (build_dyn_part_move(st, evts[i].id, evts[i].pos, (evts[i].kind == RCC_TOOL_ROCKET) ? evts[i].vel : NULL,
+			                        evts[i].yaw, &pkt) > 0)
 				room_bcast_bulk(st, evts[i].room, &pkt);
 			if (session_damage_peers_near(st, evts[i].room, evts[i].owner_id, evts[i].pos, 3.0f,
 			                              (evts[i].kind == RCC_TOOL_ROCKET) ? 60.0f : 25.0f) > 0) {

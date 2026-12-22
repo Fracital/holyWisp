@@ -1032,25 +1032,50 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
+          const SLOT_COOLDOWN_MS = { 1: 250, 2: 500, 3: 3000, 4: 1000, 5: 4000, 6: 4000 };
           let activeToolSlot = 0;
-          let lastToolFireMs = 0;
+          const slotReadyAt = {};
+          let cursorRestoreTimer = null;
+          const updateToolCursor = () => {
+            if (!playCanvas) return;
+            if (cursorRestoreTimer) {
+              clearTimeout(cursorRestoreTimer);
+              cursorRestoreTimer = null;
+            }
+            if (activeToolSlot >= 2 && activeToolSlot <= 6) {
+              const readyAt = slotReadyAt[activeToolSlot] || 0;
+              const waitMs = readyAt - performance.now();
+              if (waitMs > 0) {
+                playCanvas.style.cursor = 'url(/thumbs/cursors/GunWaitCursor.png) 16 16, wait';
+                cursorRestoreTimer = setTimeout(updateToolCursor, waitMs + 20);
+              } else {
+                playCanvas.style.cursor = 'url(/thumbs/cursors/GunCursor.png) 16 16, crosshair';
+              }
+            } else {
+              playCanvas.style.cursor = '';
+            }
+          };
           window.addEventListener('keydown', (ev) => {
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
             if (ev.code === 'Backspace') {
               activeToolSlot = 0;
+              updateToolCursor();
             } else if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
+              updateToolCursor();
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
-            if (ev.button !== 0 || !wtCmdChan) return;
+            if (ev.button !== 0 || !wtCmdChan || activeToolSlot === 0) return;
             const tgt = ev.target;
             if (tgt && tgt.tagName && /^(input|textarea|button|a|select)$/i.test(tgt.tagName)) return;
             const now = performance.now();
-            if (now - lastToolFireMs < 180) return;
-            lastToolFireMs = now;
+            if (now < (slotReadyAt[activeToolSlot] || 0)) return;
+            const cdMs = SLOT_COOLDOWN_MS[activeToolSlot] || 250;
+            slotReadyAt[activeToolSlot] = now + cdMs;
+            updateToolCursor();
             const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
             const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
             const aimY = Math.max(-127, Math.min(127, Math.round((0.5 - (ev.clientY - rect.top) / (rect.height || 1)) * 254)));
