@@ -67,6 +67,8 @@ The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp
 
 ### Single-call deploys and callbacks
 
+- `hw_verify`: run local `format -> lint -> prose/changelog -> typecheck -> build -> test` in order. Uses `@sysce/estrogen` (`fmt`, `lint`, `tidy`, `check`) automatically when the binary exposes those subcommands, and falls back to repo npm or make scripts until ready. Supports `steps`, `fix`, `failFast`, `useEstrogen`, and `dryRun`.
+- `hw_ship`: run `hw_verify` as a hard local gate first (aborting before deploy on any failure), then run `hw_deploy` (skipping a duplicate build when `verify` already ran `build`), sync and restart `stomp-remote-worker.service` on `edge` for `powermouse` (or `syncRemoteWorker: true`), reload edge via `hw_edge_reload`, and probe live health URLs.
 - `hw_deploy`: run `preflight -> build -> test -> config-check -> backup .prev & swap/rsync -> HTTP verify` in one call. Emits MCP `notifications/progress` and `notifications/message` events when `_meta.progressToken` is supplied, and optionally notifies `callbackAgent` via `/home/dev/.local/share/fuck/agy-agents send` or posts JSON to `callbackUrl`. Automatically restores `.prev` if a binary or `.so` health check fails (`autoRollback: true`).
 - `hw_deploy_status`, `hw_deploy_list`: inspect running or completed deploy jobs and tail `/tmp/holywisp-mcp/jobs/<jobId>.log`.
 - `hw_deploy_rollback`: restore `.prev` for `holywisp`, `powermouse` (`libstomp_edge.so`), `holt` (`libhw_holt.so`), or `fg` (`libhw_flyinggorilla.so`), restart `abulxt-edge-wisp.service`, and verify HTTPS.

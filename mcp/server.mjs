@@ -96,6 +96,7 @@ import {
 } from "./lib/rbac.mjs";
 import { listAllServicesSummary } from "./lib/registry.mjs";
 import { discoverSuites, runSingleTest, runTestSuite } from "./lib/test_runner.mjs";
+import { runShip, runVerify } from "./lib/workflow.mjs";
 import {
   cleanupWorktree,
   createWorktree,
@@ -458,6 +459,68 @@ export const HOLYWISP_TOOLS = [
         callbackAgent: { type: "string", description: "Optional agy-agents conversation ID or title to notify with completion or error details." },
         callbackUrl: { type: "string", description: "Optional http(s) webhook URL for live JSON callbacks." },
         callbackOnStage: { type: "boolean", description: "Send callback notifications on every deploy stage as well as the final result (default false)." },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "hw_verify",
+    description:
+      "Single-call local repo verification gate running format, lint, prose/changelog check, typecheck, build, and tests in order. Automatically uses @sysce/estrogen (fmt/lint/tidy/check) when available and falls back to repo npm/make scripts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Project name or alias (e.g. powermouse, holywisp, vibeos, fracital).",
+        },
+        worktreePath: { type: "string", description: "Optional worktree path to verify instead of the default repo path." },
+        steps: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional subset/order of steps: format, lint, prose, typecheck, build, test.",
+        },
+        fix: { type: "boolean", description: "Pass auto-fix flags where supported (e.g. fmt, lint --fix, make format)." },
+        failFast: { type: "boolean", description: "Stop on first failing step (default true)." },
+        useEstrogen: { type: "boolean", description: "Prefer @sysce/estrogen CLI when installed (default true)." },
+        dryRun: { type: "boolean", description: "Return the resolved command plan without executing (default false)." },
+        timeoutMs: { type: "integer", description: "Per-step timeout in ms (default 300000)." },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "hw_ship",
+    description:
+      "Single-call ship workflow: runs hw_verify as a hard local gate, deploys via hw_deploy, syncs and restarts stomp-remote-worker.service on edge for powermouse, reloads edge via hw_edge_reload, and probes live health endpoints.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Deployable target: powermouse, holywisp, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2.",
+        },
+        mode: { type: "string", description: "Deploy mode (e.g. binary, so, web, all)." },
+        domain: { type: "string", description: "Domain name when target is cloaks-fracital." },
+        worktreePath: { type: "string", description: "Optional worktree path to verify and ship from." },
+        steps: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional hw_verify step subset/order.",
+        },
+        fix: { type: "boolean", description: "Pass auto-fix flags to hw_verify steps (default false)." },
+        skipVerify: { type: "boolean", description: "Skip hw_verify gate and let hw_deploy run build (default false)." },
+        syncRemoteWorker: { type: "boolean", description: "Sync and restart stomp-remote-worker.service on edge (default true for powermouse)." },
+        reloadEdge: { type: "boolean", description: "Run hw_edge_reload (validateFirst=true) after deploy (default true)." },
+        verifyHealth: { type: "boolean", description: "Probe live health endpoints after deploy (default true)." },
+        autoRollback: { type: "boolean", description: "Restore .prev on failed binary/.so health checks (default true)." },
+        useEstrogen: { type: "boolean", description: "Prefer @sysce/estrogen CLI during hw_verify (default true)." },
+        offloadHost: { type: "string", description: "Optional SSH build host when skipVerify=true." },
+        dryRun: { type: "boolean", description: "Preview all verify, deploy, remote-worker, reload, and health steps without mutating edge." },
+        async: { type: "boolean", description: "Detach hw_deploy asynchronously and return jobId." },
+        waitMs: { type: "integer", description: "Max ms to wait for hw_deploy before detaching." },
+        callbackAgent: { type: "string", description: "Optional agy-agents conversation ID for deploy completion notifications." },
+        callbackUrl: { type: "string", description: "Optional webhook URL for deploy callbacks." },
       },
       required: ["target"],
     },
@@ -1274,6 +1337,44 @@ export async function executeTool(name, args = {}, ctx = {}) {
           progressToken,
         }),
       };
+    case "hw_verify":
+      return {
+        data: await runVerify({
+          target: args.target,
+          worktreePath: args.worktreePath || null,
+          steps: args.steps || null,
+          fix: Boolean(args.fix),
+          failFast: args.failFast ?? true,
+          useEstrogen: args.useEstrogen ?? true,
+          dryRun: Boolean(args.dryRun),
+          timeoutMs: args.timeoutMs ?? 300_000,
+        }),
+      };
+    case "hw_ship":
+      return {
+        data: await runShip({
+          target: args.target,
+          mode: args.mode,
+          domain: args.domain || null,
+          worktreePath: args.worktreePath || null,
+          steps: args.steps || null,
+          fix: Boolean(args.fix),
+          skipVerify: Boolean(args.skipVerify),
+          syncRemoteWorker: args.syncRemoteWorker ?? null,
+          reloadEdge: args.reloadEdge ?? true,
+          verifyHealth: args.verifyHealth ?? true,
+          autoRollback: args.autoRollback ?? true,
+          useEstrogen: args.useEstrogen ?? true,
+          offloadHost: args.offloadHost || null,
+          dryRun: Boolean(args.dryRun),
+          asyncMode: Boolean(args.async),
+          waitMs: args.waitMs ?? null,
+          callbackAgent: args.callbackAgent || null,
+          callbackUrl: args.callbackUrl || null,
+          jobManager,
+          progressToken,
+        }),
+      };
     case "hw_deploy_status": {
       const job = jobManager.getJob(args.jobId, args.logLines ?? 50);
       if (!job) return { data: { ok: false, error: `Unknown jobId '${args.jobId}'` } };
@@ -1706,6 +1807,7 @@ export async function handleRpcMessage(msg, runtime) {
       const content = out.content || [{ type: "text", text: JSON.stringify(out.data, null, 2) }];
       const isErr = out.data && out.data.ok === false;
       const NOTIFY_TOOLS = new Set([
+        "hw_ship",
         "hw_deploy",
         "hw_deploy_rollback",
         "hw_service_control",
