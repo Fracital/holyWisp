@@ -2571,6 +2571,7 @@ typedef struct rcc_session {
 	uint8_t tool_kinds[16];
 	uint64_t join_us;
 	uint64_t last_keepalive_us;
+	uint64_t last_rx_us;
 	uint64_t forcefield_until_us;
 	uint64_t last_move_us;
 	uint64_t last_sword_us;
@@ -2695,6 +2696,7 @@ typedef struct rcc_resume_slot {
 #define HW_RCC_TOOL_DGRAM_KIND       0x5bu
 #define HW_RCC_TOOL_EQUIP_DGRAM_KIND 0x5cu
 #define RCC_KEEPALIVE_INTERVAL_US    10000000ULL // 10s (< 15s) to prevent ~35s idle Error 277
+#define RCC_INACTIVITY_REAP_US       60000000ULL // 60s (6x keepalive) to reap abandoned half-open clients
 #define RCC_DYN_PARTS_MAX            128u
 
 typedef struct rcc_dyn_part {
@@ -4344,6 +4346,10 @@ static int build_peer_tool_spawn_packet(const rcc_rooms_state *st, uint32_t slot
 				rc |= put_u8(out, (uint8_t)pi) | put_varint(out, handle_shape);
 			} else if (strcmp(pn, "Anchored") == 0 && psc->props[pi].type == 9) {
 				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
+			} else if (strcmp(pn, "CFrame") == 0 && psc->props[pi].type == 27) {
+				// Start Handle near spawn rather than (0,0,0) before RightGrip snaps it to the peer's Right Arm.
+				rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 0.0f) | put_f32(out, 5.0f) | put_f32(out, 0.0f) |
+				      put_u8(out, 2u);
 			} else if (strcmp(pn, "CanCollide") == 0 && psc->props[pi].type == 9) {
 				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
 			} else if (strcmp(pn, "Color3uint8") == 0 && psc->props[pi].type == 20) {
@@ -4831,6 +4837,37 @@ static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, in
 	return rc == 0 ? 1 : -1;
 }
 
+static int build_peer_right_shoulder_pose(const rcc_rooms_state *st, uint32_t slot, int raised, hw_buf *out) {
+	// Drive the peer R6 Right Shoulder Motor6D (base + 27u) C0 directly on equip/unequip so the peer's
+	// Right Arm raises about the shoulder pivot (1.0, 0.5, 0.0) without relying on 0xdd Part.CFrame overrides.
+	// Note: this is a server-side pose update matching the local shoulder pose, not client Animator replication.
+	if (!st || !st->schema_loaded || !out) return 0;
+	uint16_t prop_id = st->template_motor_c0_prop_id;
+	if (prop_id == 0) {
+		int cid_m6d = hw_rcc_schema_class_id(&st->schema, "Motor6D");
+		if (cid_m6d >= 0) {
+			const hw_rcc_schema_class *sc_m6 = &st->schema.classes[cid_m6d];
+			for (size_t pi = 0; pi < sc_m6->prop_count; pi++) {
+				if (strcmp(sc_m6->props[pi].name, "C0") == 0 && sc_m6->props[pi].type == 27) {
+					prop_id = (uint16_t)sc_m6->props[pi].id;
+					break;
+				}
+			}
+		}
+	}
+	if (prop_id == 0) return 0;
+	static const float C0_REST[9] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f};
+	// Rx(+90 deg) * C0_REST: maps local arm down (0, -1, 0) to forward (0, 0, -1) in Torso space.
+	static const float C0_RAISED[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+	const float *rot = raised ? C0_RAISED : C0_REST;
+	uint8_t prop_le[2] = {(uint8_t)prop_id, (uint8_t)(prop_id >> 8)};
+	uint32_t jid = peer_base_id(slot) + 27u;
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, prop_le, 2) | put_u8(out, 1u) |
+	         put_f32(out, 1.0f) | put_f32(out, 0.5f) | put_f32(out, 0.0f) | put_u8(out, 0u) | put_quat(out, rot) |
+	         put_u8(out, 0x00);
+	return rc == 0 ? 1 : -1;
+}
+
 static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind, int equipped) {
 	if (!s || !s->st || !s->ws) return;
 	int is_guest = (s->account_id < 0) ? 1 : 0;
@@ -4871,6 +4908,11 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dt_pkt);
 					}
 					hw_buf_free(&dt_pkt);
+					hw_buf ps_pkt = {0};
+					if (build_peer_right_shoulder_pose(s->st, my_slot, 0, &ps_pkt) > 0) {
+						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &ps_pkt);
+					}
+					hw_buf_free(&ps_pkt);
 					hw_buf cf_pkt = {0};
 					if (build_peer_cframe_packet(s->st, my_slot, my_pos, my_yaw, my_walk, RCC_TOOL_NONE, &cf_pkt) > 0) {
 						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &cf_pkt);
@@ -4921,6 +4963,11 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &gp_pkt);
 			}
 			hw_buf_free(&gp_pkt);
+			hw_buf ps_pkt = {0};
+			if (build_peer_right_shoulder_pose(s->st, my_slot, 1, &ps_pkt) > 0) {
+				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &ps_pkt);
+			}
+			hw_buf_free(&ps_pkt);
 			hw_buf cf_pkt = {0};
 			if (build_peer_cframe_packet(s->st, my_slot, my_pos, my_yaw, my_walk, kind, &cf_pkt) > 0) {
 				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &cf_pkt);
@@ -5908,7 +5955,7 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 	uint32_t base = peer_base_id(slot);
 	uint8_t cf_id_le[2] = {(uint8_t)st->template_cframe_prop_id, (uint8_t)(st->template_cframe_prop_id >> 8)};
 	float amp = sinf(walk_phase) * 0.65f;
-	int has_tool = (equipped_tool_kind != RCC_TOOL_NONE);
+	(void)equipped_tool_kind;
 	int rc = put_u8(out, 0xba);
 	for (size_t i = 0; i < HW_ARRAY_LEN(K_PEER_PARTS) && rc == 0; i++) {
 		float swing = 0.0f;
@@ -5917,8 +5964,8 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 			swing = amp;
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Right Arm") == 0) {
-			// Hold the right arm straight forward (Rx +90 deg) when a tool is equipped so walking never fights it.
-			swing = has_tool ? 1.5707963f : -amp;
+			// Native 0xa1 physics + R6 Motor6D chain now drive peer limb poses; do not pin Right Arm here.
+			swing = -amp;
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Left Leg") == 0) {
 			swing = -amp;
@@ -7354,6 +7401,11 @@ static void session_send_replay(rcc_session *s) {
 							session_send_bulk(s, &gp);
 						}
 						hw_buf_free(&gp);
+						hw_buf ps = {0};
+						if (build_peer_right_shoulder_pose(s->st, others[i].slot, 1, &ps) > 0) {
+							session_send_bulk(s, &ps);
+						}
+						hw_buf_free(&ps);
 						hw_buf pcf = {0};
 						if (build_peer_cframe_packet(s->st, others[i].slot, others[i].pos, others[i].yaw,
 						                             others[i].walk_phase, others[i].equipped_tool_kind, &pcf) > 0) {
@@ -7376,6 +7428,11 @@ static void session_send_replay(rcc_session *s) {
 							session_send_bulk(others[i].sess, &mgp);
 						}
 						hw_buf_free(&mgp);
+						hw_buf mps = {0};
+						if (build_peer_right_shoulder_pose(s->st, s->player_slot, 1, &mps) > 0) {
+							session_send_bulk(others[i].sess, &mps);
+						}
+						hw_buf_free(&mps);
 						hw_buf mcf = {0};
 						if (build_peer_cframe_packet(s->st, s->player_slot, my_pos, s->last_yaw, s->walk_phase,
 						                             s->equipped_tool_kind, &mcf) > 0) {
@@ -7892,6 +7949,9 @@ static void rcc_room_aoi_send_cb(uint32_t recipient_slot, void *recipient_ud, co
 	dst->dgrams_out++;
 }
 
+static rcc_presence_snap presence_collect_locked(const rcc_rooms_state *st, const char *place_name);
+static void presence_enqueue(rcc_rooms_state *st, rcc_presence_snap snap);
+
 size_t hw_rcc_rooms_tick(void *state) {
 	rcc_rooms_state *st = state;
 	if (!st) return 0;
@@ -7921,6 +7981,17 @@ size_t hw_rcc_rooms_tick(void *state) {
 		rcc_session *dsts[RCC_PEER_MAX_BCAST];
 		size_t n_dsts;
 	} peer_sync_evt;
+	typedef struct reap_evt {
+		hw_app_ws_conn *ws;
+		uint32_t gone_slot;
+		rcc_session *dsts[RCC_PEER_MAX_BCAST];
+		size_t n_dsts;
+		rcc_room_deferred def;
+		rcc_presence_snap psnap;
+		int has_psnap;
+	} reap_evt;
+	reap_evt reaps[16];
+	size_t nreaps = 0;
 	settle_evt settles[16];
 	size_t nsettles = 0;
 	peer_sync_evt peer_syncs[32];
@@ -7937,6 +8008,36 @@ size_t hw_rcc_rooms_tick(void *state) {
 			for (uint32_t si = 0; si < room->max_players; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
 				if (!ss || !ss->ws) continue;
+				if (nreaps < HW_ARRAY_LEN(reaps) && ss->peers_synced && ss->last_rx_us != 0 && now >= ss->last_rx_us &&
+				    (now - ss->last_rx_us) >= RCC_INACTIVITY_REAP_US) {
+					reap_evt *re = &reaps[nreaps++];
+					memset(re, 0, sizeof(*re));
+					re->ws = ss->ws;
+					re->gone_slot = ss->player_slot;
+					re->ws->app_ud = NULL;
+					ss->ws = NULL;
+					ss->peers_synced = 0;
+					int was_ready = ss->ready;
+					unsigned rsid = ss->id;
+					char place_copy[128];
+					snprintf(place_copy, sizeof(place_copy), "%s", room->place_name);
+					re->n_dsts = room_collect_other_sessions_locked(room, ss, re->dsts, RCC_PEER_MAX_BCAST);
+					(void)hw_rcc_aoi_player_remove(&room->aoi, ss->player_slot);
+					if (slab_release(room, ss) == 0) {
+						if (room->active_players > 0) room->active_players--;
+						if (was_ready && room->ready_players > 0) room->ready_players--;
+					}
+					if (room->active_players == 0) {
+						HW_INFO("rcc", "#%u reaped after 60s inactivity; tearing down empty room %s", rsid, room->id);
+						room_clear_locked(st, room, 1, &re->def);
+					} else {
+						HW_INFO("rcc", "#%u reaped after 60s inactivity from room %s (%zu/%zu remaining)", rsid,
+						        room->id, room->active_players, room->max_players);
+					}
+					re->psnap = presence_collect_locked(st, place_copy);
+					re->has_psnap = 1;
+					continue;
+				}
 				if (nkeepalives < HW_ARRAY_LEN(keepalives) &&
 				    (ss->last_keepalive_us == 0 || now - ss->last_keepalive_us >= RCC_KEEPALIVE_INTERVAL_US)) {
 					ss->last_keepalive_us = now;
@@ -8085,6 +8186,22 @@ size_t hw_rcc_rooms_tick(void *state) {
 		}
 	}
 	pthread_mutex_unlock(&st->mu);
+	for (size_t i = 0; i < nreaps; i++) {
+		if (reaps[i].n_dsts > 0) {
+			hw_buf del_pkt = {0};
+			if (build_peer_delete_packet(reaps[i].gone_slot, &del_pkt) > 0) {
+				for (size_t j = 0; j < reaps[i].n_dsts; j++) {
+					session_send_bulk(reaps[i].dsts[j], &del_pkt);
+				}
+			}
+			hw_buf_free(&del_pkt);
+		}
+		if (reaps[i].ws && reaps[i].ws->close) {
+			reaps[i].ws->close(reaps[i].ws, 4008, "inactivity timeout");
+		}
+		room_deferred_flush(&reaps[i].def);
+		if (reaps[i].has_psnap) presence_enqueue(st, reaps[i].psnap);
+	}
 	for (size_t i = 0; i < nsettles; i++) {
 		session_send_spawn_cframe(settles[i].sess, settles[i].pos);
 	}
@@ -10771,6 +10888,7 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 				rs->used = 0;
 			}
 		}
+		s->last_rx_us = now_us(CLOCK_MONOTONIC);
 		room->active_players++;
 		conn->app_ud = s;
 		unsigned sid = s->id;
@@ -10792,6 +10910,9 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 	rcc_session *s = conn->app_ud;
 	if (!s) return 0;
 
+	if (frame->opcode == HW_APP_WS_TEXT || frame->opcode == HW_APP_WS_BINARY || frame->opcode == HW_APP_WS_PONG) {
+		s->last_rx_us = now_us(CLOCK_MONOTONIC);
+	}
 	if (frame->opcode == HW_APP_WS_TEXT) {
 		session_handle_text(s, frame->data, frame->len);
 		return 1;
