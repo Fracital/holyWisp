@@ -24,6 +24,7 @@
 #define HW_CI_DEFAULT_PUBLIC_URL "https://ci.eli.gift"
 #define HW_CI_DEFAULT_RUNS_DIR   "/var/tmp/holywisp-ci/runs"
 #define HW_CI_DEFAULT_WORK_DIR   "/tmp/holywisp-ci/work"
+#define HW_CI_DEFAULT_UI_DIR     "/home/dev/src/holyWisp/tools/ci-astro/dist"
 
 typedef struct hw_ci_repo {
 	const char *full_name;

@@ -1131,10 +1131,24 @@ static void test_stats_json(void) {
 	CHECK(strstr(body, "\"loopAgeMs\":") != NULL && strstr(body, "\"queuedBytes\":") != NULL, "fields: %s", body);
 	CHECK(strstr(body, "\"loopLag\":{\"count\":") != NULL, "loopLag: %s", body);
 	CHECK(strstr(body, "\"liveness\":{\"workerLoopAgeMaxMs\":") != NULL, "liveness: %s", body);
+	CHECK(strstr(body, "\"watchdogSeconds\":15},\"drain\":{\"draining\":false,\"leftMs\":null,\"timeoutSeconds\":0}") !=
+	          NULL,
+	      "drain (default watchdog 15): %s", body);
+	CHECK(strstr(body, "\"memory\":{\"cgroupBytes\":") != NULL, "memory: %s", body);
+
+	// Explicit worker-watchdog-s = 0 disables the watchdog and reports watchdogSeconds: 0.
+	hw_server_config off_cfg;
+	hw_server_config_defaults(&off_cfg);
+	off_cfg.port = 0;
+	off_cfg.workers = 1;
+	off_cfg.worker_watchdog_s = 0;
+	hw_server *off_s = hw_server_new(&off_cfg);
+	CHECK(off_s != NULL && hw_server_start(off_s) == 0, "watchdog-off server");
+	http_get_path(off_s, "/stats", buf, sizeof(buf), &body);
 	CHECK(strstr(body, "\"watchdogSeconds\":0},\"drain\":{\"draining\":false,\"leftMs\":null,\"timeoutSeconds\":0}") !=
 	          NULL,
-	      "drain: %s", body);
-	CHECK(strstr(body, "\"memory\":{\"cgroupBytes\":") != NULL, "memory: %s", body);
+	      "drain (watchdog off): %s", body);
+	hw_server_free(off_s);
 }
 
 // ---------------------------------------------------------------------------------- liveness and drain

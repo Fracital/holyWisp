@@ -360,4 +360,8 @@ int hw_sys_clone_file(const char *src, const char *dst, mode_t mode);
 // Returns 1 on Linux, 0 on macOS/Windows.
 int hw_sys_sandbox_available(void);
 
+// Send a readiness/watchdog datagram to systemd's NOTIFY_SOCKET (e.g. "READY=1", "WATCHDOG=1").
+// No-op returning 0 when NOTIFY_SOCKET is unset or unsupported.
+int hw_sys_sd_notify(const char *msg);
+
 #endif

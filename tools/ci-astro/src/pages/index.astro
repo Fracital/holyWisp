@@ -1,0 +1,631 @@
+---
+import GitHubLayout from '../layouts/GitHubLayout.astro';
+---
+
+<GitHubLayout title="Actions - holyWisp CI">
+  <div class="ci-layout">
+    <aside class="ci-sidebar" aria-label="Repositories and targets">
+      <nav aria-label="Workflow filters">
+        <ul class="ci-nav-list">
+          <li>
+            <button
+              type="button"
+              id="filter-all-repos"
+              class="ci-nav-item"
+              aria-current="page"
+              data-repo-filter=""
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" class="octicon octicon-workflow color-fg-muted">
+                <path d="M0 1.75C0 .784.784 0 1.75 0h3.5C6.216 0 7 .784 7 1.75v3.5A1.75 1.75 0 0 1 5.25 7H4v4a1 1 0 0 0 1 1h4v-1.25C9 9.784 9.784 9 10.75 9h3.5c.966 0 1.75.784 1.75 1.75v3.5A1.75 1.75 0 0 1 14.25 16h-3.5A1.75 1.75 0 0 1 9 14.25v-.75H5A2.5 2.5 0 0 1 2.5 11V7h-.75A1.75 1.75 0 0 1 0 5.25Zm1.75-.25a.25.25 0 0 0-.25.25v3.5c0 .138.112.25.25.25h3.5a.25.25 0 0 0 .25-.25v-3.5a.25.25 0 0 0-.25-.25Zm9 9a.25.25 0 0 0-.25.25v3.5c0 .138.112.25.25.25h3.5a.25.25 0 0 0 .25-.25v-3.5a.25.25 0 0 0-.25-.25Z"></path>
+              </svg>
+              <span class="ci-nav-label">All workflows</span>
+              <span id="all-runs-count" class="Counter">0</span>
+            </button>
+          </li>
+        </ul>
+
+        <div class="ci-nav-divider"></div>
+        <h2 class="ci-nav-section-title">
+          <span>Repositories</span>
+          <span id="repos-count" class="Counter">0</span>
+        </h2>
+        <ul id="repo-list" class="ci-nav-list">
+          <li class="f6 color-fg-muted px-2 py-1">Loading repositories...</li>
+        </ul>
+
+        <div class="ci-nav-divider"></div>
+        <h2 class="ci-nav-section-title">
+          <span>Build targets</span>
+          <span id="targets-count" class="Counter">0</span>
+        </h2>
+        <div id="targets-list" class="d-flex flex-column gap-1">
+          <div class="f6 color-fg-muted px-2 py-1">Loading targets...</div>
+        </div>
+      </nav>
+    </aside>
+
+    <main class="ci-main">
+      <div class="Subhead mb-3">
+        <div class="Subhead-heading d-flex flex-items-center flex-wrap gap-2">
+          <span id="runs-heading">All workflow runs</span>
+          <span id="active-target-chip" class="Label Label--accent" style="display:none"></span>
+        </div>
+        <div class="Subhead-actions d-flex flex-items-center flex-wrap gap-2">
+          <span id="last-updated" class="f6 color-fg-muted"></span>
+          <button
+            type="button"
+            id="btn-live-toggle"
+            class="btn btn-sm ci-live-btn"
+            aria-pressed="true"
+            title="Toggle automatic 5-second refresh of /api/runs"
+          >
+            <span id="live-toggle-dot" class="ci-engine-dot ci-engine-dot--ok"></span>
+            <span id="live-toggle-label">Live (5s)</span>
+          </button>
+          <button type="button" id="btn-refresh" class="btn btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <div class="d-flex flex-wrap flex-items-center flex-justify-between gap-2 mb-3">
+        <div class="d-flex flex-wrap flex-items-center gap-2">
+          <div class="BtnGroup" role="group" aria-label="Filter by status">
+            <button type="button" class="BtnGroup-item btn btn-sm selected" data-state-filter="all">All</button>
+            <button type="button" class="BtnGroup-item btn btn-sm" data-state-filter="success">Success</button>
+            <button type="button" class="BtnGroup-item btn btn-sm" data-state-filter="failure">Failure</button>
+            <button type="button" class="BtnGroup-item btn btn-sm" data-state-filter="active">Running / Queued</button>
+          </div>
+
+          <div class="BtnGroup" role="group" aria-label="View mode">
+            <button type="button" class="BtnGroup-item btn btn-sm selected" data-view-mode="table">Table</button>
+            <button type="button" class="BtnGroup-item btn btn-sm" data-view-mode="grouped">By repo</button>
+          </div>
+
+          <select id="target-select" class="ci-select" aria-label="Filter by target">
+            <option value="">All targets</option>
+          </select>
+        </div>
+
+        <div class="ci-search-wrap">
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" class="octicon octicon-search">
+            <path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"></path>
+          </svg>
+          <input
+            type="search"
+            id="runs-search"
+            class="ci-search-input"
+            placeholder="Filter by repo, branch, SHA, id"
+            aria-label="Filter workflow runs"
+          />
+        </div>
+      </div>
+
+      <div id="runs-root">
+        <div class="Box">
+          <div class="Box-header d-flex flex-items-center flex-justify-between">
+            <div id="runs-summary" class="f5 text-bold">Loading workflow runs...</div>
+            <div id="runs-state-counts" class="f6 color-fg-muted"></div>
+          </div>
+          <div id="runs-container">
+            <div class="Box-row color-fg-muted f5 p-4 text-center">Fetching runs from /api/runs...</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    import { escapeHtml } from '../lib/ansi';
+    import {
+      extractRunList,
+      formatAbsoluteTime,
+      formatDuration,
+      formatRelativeTime,
+      isRunActive,
+      shortSha,
+      type CiRun,
+    } from '../lib/format';
+    import { octicon, stateLabelClass, statusIcon } from '../lib/icons';
+
+    interface CiRepo {
+      fullName: string;
+      slug: string;
+      repoPath: string;
+      exists: boolean;
+      defaultBranch: string;
+      steps: string;
+      autoShip: boolean;
+    }
+
+    interface TargetInfo {
+      available: boolean;
+      native?: boolean;
+      sandbox?: boolean;
+      ccache?: string | null;
+      mingw?: string | null;
+      wine?: string | null;
+      gcc?: string | null;
+      zig?: string | null;
+      qemu?: string | null;
+      osxcross?: string | null;
+      dmgStaged?: boolean;
+      xnuMetalAvailable?: boolean;
+    }
+
+    const initialParams = new URLSearchParams(window.location.search);
+
+    let allRepos: CiRepo[] = [];
+    let allTargets: Record<string, TargetInfo> = {};
+    let allRuns: CiRun[] = [];
+    let selectedRepo = initialParams.get('repo') || '';
+    let selectedTarget = initialParams.get('target') || '';
+    let selectedState = 'all';
+    let viewMode: 'table' | 'grouped' = initialParams.get('view') === 'grouped' ? 'grouped' : 'table';
+    let searchQuery = '';
+    let liveRefreshEnabled = true;
+    let pollTimer: number | null = null;
+
+    const repoListEl = document.getElementById('repo-list')!;
+    const reposCountEl = document.getElementById('repos-count')!;
+    const allRunsCountEl = document.getElementById('all-runs-count')!;
+    const filterAllBtn = document.getElementById('filter-all-repos')!;
+    const targetsListEl = document.getElementById('targets-list')!;
+    const targetsCountEl = document.getElementById('targets-count')!;
+    const targetSelectEl = document.getElementById('target-select') as HTMLSelectElement;
+    const activeTargetChipEl = document.getElementById('active-target-chip')!;
+    const runsHeadingEl = document.getElementById('runs-heading')!;
+    const runsRootEl = document.getElementById('runs-root')!;
+    const lastUpdatedEl = document.getElementById('last-updated')!;
+    const searchInputEl = document.getElementById('runs-search') as HTMLInputElement;
+    const refreshBtn = document.getElementById('btn-refresh')!;
+    const liveToggleBtn = document.getElementById('btn-live-toggle')!;
+    const liveToggleDot = document.getElementById('live-toggle-dot')!;
+    const liveToggleLabel = document.getElementById('live-toggle-label')!;
+    const stateBtns = document.querySelectorAll<HTMLButtonElement>('[data-state-filter]');
+    const viewBtns = document.querySelectorAll<HTMLButtonElement>('[data-view-mode]');
+
+    function updateUrlQuery() {
+      const url = new URL(window.location.href);
+      if (selectedRepo) url.searchParams.set('repo', selectedRepo);
+      else url.searchParams.delete('repo');
+      if (selectedTarget) url.searchParams.set('target', selectedTarget);
+      else url.searchParams.delete('target');
+      if (viewMode === 'grouped') url.searchParams.set('view', 'grouped');
+      else url.searchParams.delete('view');
+      window.history.replaceState({}, '', url.toString());
+    }
+
+    function runTargetNames(run: CiRun): string[] {
+      const set = new Set<string>();
+      for (const t of run.targets) {
+        if (t.name) set.add(t.name);
+      }
+      for (const s of run.steps) {
+        for (const t of s.targets) {
+          if (t.name) set.add(t.name);
+        }
+      }
+      return Array.from(set);
+    }
+
+    function runMatchesTarget(run: CiRun, targetName: string): boolean {
+      if (!targetName) return true;
+      const lower = targetName.toLowerCase();
+      const names = runTargetNames(run);
+      if (names.some((n) => n.toLowerCase() === lower)) return true;
+      if (run.stepsSummary && run.stepsSummary.toLowerCase().includes(lower)) return true;
+      return false;
+    }
+
+    function renderRepos() {
+      const counts = new Map<string, number>();
+      for (const r of allRuns) {
+        counts.set(r.repo, (counts.get(r.repo) || 0) + 1);
+      }
+
+      allRunsCountEl.textContent = String(allRuns.length);
+      reposCountEl.textContent = String(allRepos.length);
+      filterAllBtn.setAttribute('aria-current', selectedRepo === '' ? 'page' : 'false');
+
+      if (allRepos.length === 0) {
+        repoListEl.innerHTML = '<li class="f6 color-fg-muted px-2 py-1">No repositories configured.</li>';
+        return;
+      }
+
+      repoListEl.innerHTML = allRepos
+        .map((repo) => {
+          const isCurrent = selectedRepo === repo.fullName || selectedRepo === repo.slug;
+          const cnt = counts.get(repo.fullName) || 0;
+          const titleAttr = escapeHtml(`${repo.fullName} (${repo.defaultBranch}) - steps: ${repo.steps}`);
+          return `<li>
+            <button type="button" class="ci-nav-item" data-repo-filter="${escapeHtml(repo.fullName)}" aria-current="${isCurrent ? 'page' : 'false'}" title="${titleAttr}">
+              ${octicon('repo', 15, repo.exists ? 'color-fg-muted' : 'color-fg-danger')}
+              <span class="ci-nav-label">${escapeHtml(repo.fullName)}</span>
+              <span class="Counter">${cnt}</span>
+            </button>
+          </li>`;
+        })
+        .join('');
+
+      repoListEl.querySelectorAll<HTMLButtonElement>('[data-repo-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedRepo = btn.dataset.repoFilter || '';
+          updateUrlQuery();
+          renderRepos();
+          renderRuns();
+        });
+      });
+    }
+
+    function summarizeTarget(name: string, t: TargetInfo): string {
+      const parts: string[] = [];
+      if (t.native) parts.push('native');
+      if (t.sandbox) parts.push('bwrap');
+      if (t.mingw) parts.push('mingw');
+      if (t.wine) parts.push('wine');
+      if (t.gcc) parts.push('gcc');
+      if (t.osxcross) parts.push('osxcross');
+      if (t.zig) parts.push('zig');
+      if (t.qemu) parts.push('qemu');
+      if (t.dmgStaged) parts.push('dmg');
+      if (t.xnuMetalAvailable) parts.push('xnu');
+      return parts.length ? parts.join('+') : name;
+    }
+
+    function collectKnownTargets(): string[] {
+      const names = new Set<string>(Object.keys(allTargets || {}));
+      for (const r of allRuns) {
+        for (const t of runTargetNames(r)) names.add(t);
+      }
+      return Array.from(names);
+    }
+
+    function renderTargets() {
+      const entries = Object.entries(allTargets || {});
+      const availCount = entries.filter(([, t]) => t.available).length;
+      targetsCountEl.textContent = entries.length ? `${availCount}/${entries.length}` : '0';
+
+      const knownNames = collectKnownTargets();
+      targetSelectEl.innerHTML =
+        '<option value="">All targets</option>' +
+        knownNames
+          .map((n) => `<option value="${escapeHtml(n)}" ${selectedTarget === n ? 'selected' : ''}>${escapeHtml(n)}</option>`)
+          .join('');
+
+      if (entries.length === 0) {
+        targetsListEl.innerHTML = '<div class="f6 color-fg-muted px-2 py-1">No targets reported.</div>';
+        return;
+      }
+
+      targetsListEl.innerHTML = entries
+        .map(([name, info]) => {
+          const dotCls = info.available ? 'ci-engine-dot--ok' : 'ci-engine-dot--err';
+          const detail = summarizeTarget(name, info);
+          const isCurrent = selectedTarget === name;
+          return `<button type="button" class="ci-target-row" data-target-filter="${escapeHtml(name)}" aria-current="${isCurrent ? 'page' : 'false'}" title="Filter runs by ${escapeHtml(name)} (${escapeHtml(detail)})">
+            <span class="ci-target-name">
+              <span class="ci-engine-dot ${dotCls}"></span>
+              <span>${escapeHtml(name)}</span>
+            </span>
+            <span class="ci-target-detail">${escapeHtml(detail)}</span>
+          </button>`;
+        })
+        .join('');
+
+      targetsListEl.querySelectorAll<HTMLButtonElement>('[data-target-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = btn.dataset.targetFilter || '';
+          selectedTarget = selectedTarget === t ? '' : t;
+          updateUrlQuery();
+          renderTargets();
+          renderRuns();
+        });
+      });
+    }
+
+    function renderRunTableRows(runs: CiRun[], hideRepo = false): string {
+      return runs
+        .map((run) => {
+          const href = `/runs/${encodeURIComponent(run.id)}`;
+          const st = run.effectiveState;
+          const targetBadges = run.targets.length
+            ? `<div class="d-flex flex-wrap gap-1 mt-1">${run.targets
+                .map(
+                  (t) =>
+                    `<span class="${stateLabelClass(t.status)} f6 ci-mono" title="${escapeHtml(t.name)}: ${escapeHtml(t.status)}">${escapeHtml(t.name)}</span>`,
+                )
+                .join('')}</div>`
+            : '';
+          const stepsMeta = run.stepsSummary
+            ? `<div class="f6 color-fg-muted ci-mono mt-1">${escapeHtml(run.stepsSummary)}</div>`
+            : '';
+          const errPreview = run.error
+            ? `<div class="f6 color-fg-danger mt-1 ci-mono">${escapeHtml(run.error)}</div>`
+            : '';
+          const startedRel = formatRelativeTime(run.startedAt);
+          const startedAbs = formatAbsoluteTime(run.startedAt);
+
+          return `<tr>
+            <td class="ci-col-status">
+              <div class="d-inline-flex flex-items-center gap-2">
+                ${statusIcon(st, 16)}
+                <span class="${stateLabelClass(st)}">${escapeHtml(st)}</span>
+              </div>
+            </td>
+            <td>
+              <div class="d-flex flex-items-center flex-wrap gap-2">
+                ${hideRepo ? '' : `<a href="${href}" class="ci-run-title">${escapeHtml(run.repo)}</a>`}
+                <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
+                ${run.event ? `<span class="Label Label--secondary">${escapeHtml(run.event)}</span>` : ''}
+                ${run.sandboxed === true ? `<span class="Label Label--success" title="Bubblewrap sandboxed">${octicon('shield-check', 11, 'mr-1')}bwrap</span>` : ''}
+              </div>
+              ${targetBadges}
+              ${stepsMeta}
+              ${errPreview}
+            </td>
+            <td class="ci-col-branch">
+              <span class="branch-name d-inline-flex flex-items-center gap-1 f6">
+                ${octicon('git-branch', 12)}
+                <span>${escapeHtml(run.branch || '-')}</span>
+              </span>
+            </td>
+            <td class="ci-col-sha">
+              <span class="d-inline-flex flex-items-center gap-1 ci-mono f6" title="${escapeHtml(run.sha || '')}">
+                ${octicon('git-commit', 12)}
+                <span>${escapeHtml(shortSha(run.sha))}</span>
+              </span>
+            </td>
+            <td class="ci-col-duration ci-mono f6">
+              <span class="d-inline-flex flex-items-center gap-1">
+                ${octicon('clock', 12, 'color-fg-muted')}
+                <span>${escapeHtml(formatDuration(run.durationMs))}</span>
+              </span>
+            </td>
+            <td class="ci-col-started f6 color-fg-muted" title="${escapeHtml(startedAbs)}">
+              ${escapeHtml(startedRel)}
+            </td>
+            <td class="ci-col-actions text-right">
+              <a href="${href}" class="btn btn-sm">Details</a>
+            </td>
+          </tr>`;
+        })
+        .join('');
+    }
+
+    function renderRunTable(runs: CiRun[], hideRepo = false): string {
+      return `<div class="ci-table-wrap">
+        <table class="ci-run-table">
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>${hideRepo ? 'Run' : 'Repository / Run'}</th>
+              <th>Branch</th>
+              <th>SHA</th>
+              <th>Duration</th>
+              <th>Started</th>
+              <th class="text-right">Logs</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${renderRunTableRows(runs, hideRepo)}
+          </tbody>
+        </table>
+      </div>`;
+    }
+
+    function renderRuns() {
+      runsHeadingEl.textContent = selectedRepo ? selectedRepo : 'All workflow runs';
+      if (selectedTarget) {
+        activeTargetChipEl.style.display = 'inline-flex';
+        activeTargetChipEl.innerHTML = `target: ${escapeHtml(selectedTarget)} <button type="button" id="btn-clear-target" class="btn-octicon ml-1 p-0" aria-label="Clear target filter" style="color:inherit">${octicon('x', 11)}</button>`;
+        document.getElementById('btn-clear-target')?.addEventListener('click', () => {
+          selectedTarget = '';
+          updateUrlQuery();
+          renderTargets();
+          renderRuns();
+        });
+      } else {
+        activeTargetChipEl.style.display = 'none';
+        activeTargetChipEl.textContent = '';
+      }
+
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = allRuns.filter((run) => {
+        if (selectedRepo && run.repo !== selectedRepo && run.slug !== selectedRepo) return false;
+        if (selectedTarget && !runMatchesTarget(run, selectedTarget)) return false;
+        const st = run.effectiveState;
+        if (selectedState === 'success' && st !== 'success') return false;
+        if (selectedState === 'failure' && st !== 'failure' && st !== 'error' && st !== 'timed_out') return false;
+        if (selectedState === 'active' && !isRunActive(st)) return false;
+        if (q) {
+          const tNames = runTargetNames(run).join(' ');
+          const hay = `${run.id} ${run.repo} ${run.slug} ${run.branch} ${run.sha} ${st} ${run.event} ${run.stepsSummary} ${tNames}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const okCnt = filtered.filter((r) => r.effectiveState === 'success').length;
+      const failCnt = filtered.filter((r) => r.effectiveState === 'failure' || r.effectiveState === 'error').length;
+      const activeCnt = filtered.filter((r) => isRunActive(r.effectiveState)).length;
+
+      if (filtered.length === 0) {
+        runsRootEl.innerHTML = `<div class="Box">
+          <div class="Box-header d-flex flex-items-center flex-justify-between">
+            <div class="f5 text-bold">0 workflow runs</div>
+            <div class="f6 color-fg-muted">0 passed, 0 failed, 0 active</div>
+          </div>
+          <div class="blankslate p-5 text-center">
+            ${octicon('workflow', 24, 'color-fg-muted mb-2')}
+            <h3 class="blankslate-heading f4">No workflow runs match this filter</h3>
+            <p class="color-fg-muted f5 mt-1">Trigger a build via webhook or <code>holywisp ci trigger</code>, or clear your filter.</p>
+          </div>
+        </div>`;
+        return;
+      }
+
+      if (viewMode === 'grouped') {
+        const byRepo = new Map<string, CiRun[]>();
+        for (const r of filtered) {
+          const list = byRepo.get(r.repo) || [];
+          list.push(r);
+          byRepo.set(r.repo, list);
+        }
+
+        const groupsHtml = Array.from(byRepo.entries())
+          .map(([repoName, repoRuns]) => {
+            const latest = repoRuns[0];
+            const gOk = repoRuns.filter((r) => r.effectiveState === 'success').length;
+            const gFail = repoRuns.filter((r) => r.effectiveState === 'failure' || r.effectiveState === 'error').length;
+            const gAct = repoRuns.filter((r) => isRunActive(r.effectiveState)).length;
+            return `<details class="Box" open>
+              <summary class="Box-header ci-repo-group-summary" style="cursor:pointer;list-style:none">
+                <div class="d-flex flex-items-center gap-2">
+                  ${statusIcon(latest.effectiveState, 16)}
+                  ${octicon('repo', 15, 'color-fg-muted')}
+                  <span class="f5 text-bold">${escapeHtml(repoName)}</span>
+                  <span class="Counter">${repoRuns.length}</span>
+                </div>
+                <div class="f6 color-fg-muted">
+                  <span class="color-fg-success mr-2">${gOk} passed</span>
+                  <span class="color-fg-danger mr-2">${gFail} failed</span>
+                  ${gAct > 0 ? `<span class="color-fg-attention">${gAct} active</span>` : ''}
+                </div>
+              </summary>
+              ${renderRunTable(repoRuns, true)}
+            </details>`;
+          })
+          .join('');
+
+        runsRootEl.innerHTML = `<div class="d-flex flex-items-center flex-justify-between mb-2 f6 color-fg-muted">
+          <span>${filtered.length} run${filtered.length === 1 ? '' : 's'} across ${byRepo.size} repositor${byRepo.size === 1 ? 'y' : 'ies'}</span>
+          <span>${okCnt} passed, ${failCnt} failed, ${activeCnt} active</span>
+        </div>
+        <div class="ci-repo-groups">${groupsHtml}</div>`;
+        return;
+      }
+
+      runsRootEl.innerHTML = `<div class="Box">
+        <div class="Box-header d-flex flex-items-center flex-justify-between flex-wrap gap-2">
+          <div class="f5 text-bold">${filtered.length} workflow run${filtered.length === 1 ? '' : 's'}</div>
+          <div class="f6 color-fg-muted">${okCnt} passed, ${failCnt} failed, ${activeCnt} active</div>
+        </div>
+        ${renderRunTable(filtered, false)}
+      </div>`;
+    }
+
+    function updateLiveToggleUi() {
+      liveToggleBtn.setAttribute('aria-pressed', liveRefreshEnabled ? 'true' : 'false');
+      liveToggleDot.className = 'ci-engine-dot ' + (liveRefreshEnabled ? 'ci-engine-dot--ok' : '');
+      liveToggleLabel.textContent = liveRefreshEnabled ? 'Live (5s)' : 'Paused';
+    }
+
+    function schedulePolling() {
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (liveRefreshEnabled) {
+        pollTimer = window.setTimeout(() => {
+          fetchRuns();
+        }, 5000);
+      }
+    }
+
+    async function fetchRuns() {
+      try {
+        const res = await fetch('/api/runs', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        allRuns = extractRunList(data);
+        lastUpdatedEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+        renderRepos();
+        renderTargets();
+        renderRuns();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        runsRootEl.innerHTML = `<div class="Box">
+          <div class="Box-header f5 text-bold color-fg-danger">Failed to load runs</div>
+          <div class="Box-row color-fg-danger p-4">
+            Failed to fetch <code>/api/runs</code>: ${escapeHtml(msg)}
+          </div>
+        </div>`;
+      } finally {
+        schedulePolling();
+      }
+    }
+
+    async function fetchSidebarData() {
+      const [reposRes, targetsRes] = await Promise.allSettled([
+        fetch('/api/repos', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+        fetch('/api/targets', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+      ]);
+
+      if (reposRes.status === 'fulfilled' && Array.isArray(reposRes.value?.repos)) {
+        allRepos = reposRes.value.repos;
+        renderRepos();
+      } else {
+        repoListEl.innerHTML = '<li class="f6 color-fg-danger px-2 py-1">Failed to load /api/repos</li>';
+      }
+
+      if (targetsRes.status === 'fulfilled' && targetsRes.value?.targets) {
+        allTargets = targetsRes.value.targets;
+        renderTargets();
+      } else {
+        targetsListEl.innerHTML = '<div class="f6 color-fg-danger px-2 py-1">Failed to load /api/targets</div>';
+      }
+    }
+
+    filterAllBtn.addEventListener('click', () => {
+      selectedRepo = '';
+      updateUrlQuery();
+      renderRepos();
+      renderRuns();
+    });
+
+    targetSelectEl.addEventListener('change', () => {
+      selectedTarget = targetSelectEl.value;
+      updateUrlQuery();
+      renderTargets();
+      renderRuns();
+    });
+
+    stateBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedState = btn.dataset.stateFilter || 'all';
+        stateBtns.forEach((b) => b.classList.toggle('selected', b === btn));
+        renderRuns();
+      });
+    });
+
+    viewBtns.forEach((btn) => {
+      const m = btn.dataset.viewMode === 'grouped' ? 'grouped' : 'table';
+      btn.classList.toggle('selected', m === viewMode);
+      btn.addEventListener('click', () => {
+        viewMode = m;
+        viewBtns.forEach((b) => b.classList.toggle('selected', b === btn));
+        updateUrlQuery();
+        renderRuns();
+      });
+    });
+
+    searchInputEl.addEventListener('input', () => {
+      searchQuery = searchInputEl.value;
+      renderRuns();
+    });
+
+    liveToggleBtn.addEventListener('click', () => {
+      liveRefreshEnabled = !liveRefreshEnabled;
+      updateLiveToggleUi();
+      schedulePolling();
+    });
+
+    refreshBtn.addEventListener('click', () => {
+      fetchRuns();
+      fetchSidebarData();
+    });
+
+    updateLiveToggleUi();
+    fetchSidebarData();
+    fetchRuns();
+  </script>
+</GitHubLayout>

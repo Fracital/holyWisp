@@ -1,0 +1,747 @@
+---
+import GitHubLayout from '../../layouts/GitHubLayout.astro';
+---
+
+<GitHubLayout title="Run Details - holyWisp CI">
+  <span slot="header-crumb" id="header-run-crumb" class="d-inline-flex flex-items-center gap-1 f6">
+    <span class="ci-AppHeader-sep">/</span>
+    <span class="color-fg-muted">Runs</span>
+  </span>
+
+  <!-- Run header bar -->
+  <section class="ci-run-header" aria-label="Workflow run details">
+    <div class="ci-run-header-main">
+      <div id="run-status-icon" class="mt-1"></div>
+      <div class="min-width-0">
+        <div class="d-flex flex-items-center flex-wrap gap-2">
+          <a href="/" class="Link--muted d-inline-flex flex-items-center gap-1 f6">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" class="octicon octicon-arrow-left">
+              <path d="M7.78 12.53a.75.75 0 0 1-1.06 0L2.47 8.28a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L4.81 7h7.44a.75.75 0 0 1 0 1.5H4.81l2.97 2.97a.75.75 0 0 1 0 1.06Z"></path>
+            </svg>
+            <span>All runs</span>
+          </a>
+          <span class="color-fg-muted">/</span>
+          <span id="run-repo" class="text-bold f4">Loading run...</span>
+          <span class="color-fg-muted">/</span>
+          <span id="run-id-label" class="ci-mono f5 color-fg-muted"></span>
+          <span id="run-state-badge" class="Label Label--secondary">loading</span>
+          <span id="run-conclusion-badge" class="Label Label--secondary" style="display:none"></span>
+          <span id="run-live-badge" class="Label Label--attention" style="display:none">Live (2s)</span>
+        </div>
+
+        <div id="run-meta-bar" class="ci-run-meta mt-2">
+          <span class="color-fg-muted">Fetching run metadata...</span>
+        </div>
+
+        <div id="run-error-banner" class="flash flash-error mt-2 py-2 px-3 f6 ci-mono" style="display:none"></div>
+      </div>
+    </div>
+
+    <div class="ci-run-header-actions">
+      <a id="btn-raw-logs" href="#" target="_blank" rel="noopener" class="btn btn-sm">Raw log</a>
+      <a id="btn-view-json" href="#" target="_blank" rel="noopener" class="btn btn-sm">JSON</a>
+      <a href="/" class="btn btn-sm">Back to index</a>
+    </div>
+  </section>
+
+  <!-- GitHub Actions 2-column PageLayout: Step Sidebar (ActionsRunJobsList classes) + CheckRun Log Viewer -->
+  <div class="ci-layout">
+    <aside class="ci-sidebar" aria-label="Job steps">
+      <div class="container__CJeGIj">
+        <div class="jobsHeader__Ivlv2x">
+          <h4 class="jobsHeading__wORwm4" style="margin:0">
+            Steps <span id="steps-count" class="Counter ml-1">0</span>
+          </h4>
+        </div>
+        <div class="ci-step-filter-row" role="group" aria-label="Filter steps by status">
+          <button type="button" class="ci-step-filter-pill" data-step-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="ci-step-filter-pill" data-step-filter="failure" aria-pressed="false">Failed</button>
+          <button type="button" class="ci-step-filter-pill" data-step-filter="success" aria-pressed="false">Passed</button>
+          <button type="button" class="ci-step-filter-pill" data-step-filter="active" aria-pressed="false">Running</button>
+        </div>
+        <ul id="step-nav-list" class="ci-nav-list">
+          <li class="f6 color-fg-muted px-2 py-1">Loading steps...</li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="ci-main ci-main--flush CheckRunContainer">
+      <div class="CheckRun flex-auto d-flex flex-column">
+        <!-- Sticky GitHub CheckRun toolbar -->
+        <div class="ci-log-toolbar CheckRun-header-wrapping">
+          <div class="d-flex flex-items-center gap-2 min-width-0">
+            <span id="log-title" class="text-bold f5">Build logs</span>
+            <span id="log-stats" class="f6 color-fg-muted ci-mono"></span>
+          </div>
+
+          <div class="ci-log-toolbar-controls">
+            <div class="ci-search-wrap">
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" class="octicon octicon-search">
+                <path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"></path>
+              </svg>
+              <input
+                type="search"
+                id="log-search"
+                class="ci-search-input"
+                placeholder="Search logs (Ctrl+F)"
+                aria-label="Search logs"
+              />
+              <span id="log-search-count" class="ci-search-count"></span>
+            </div>
+
+            <button type="button" id="btn-wrap" class="btn btn-sm" aria-pressed="true" title="Toggle line wrapping">
+              Wrap
+            </button>
+            <button type="button" id="btn-linenums" class="btn btn-sm" aria-pressed="true" title="Toggle line numbers">
+              Lines
+            </button>
+            <button type="button" id="btn-expand-all" class="btn btn-sm" title="Expand or collapse all steps">
+              Expand all
+            </button>
+            <button type="button" id="btn-copy-logs" class="btn btn-sm" title="Copy plain text logs">
+              Copy logs
+            </button>
+          </div>
+        </div>
+
+        <!-- Optional top-level run target matrix -->
+        <div id="run-targets-container" class="ci-targets-section" style="display:none"></div>
+
+        <!-- CheckSteps container -->
+        <div id="check-steps-container" class="ci-steps-body WorkflowRunLogsScroll">
+          <div class="p-4 color-fg-muted f5">Loading logs...</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    import { escapeHtml, renderAnsiLine, stripAnsi } from '../../lib/ansi';
+    import {
+      formatAbsoluteTime,
+      formatDuration,
+      formatRelativeTime,
+      isRunActive,
+      normalizeRun,
+      parseLogIntoSteps,
+      shortSha,
+      splitLogLines,
+      type CiRun,
+      type CiTargetResult,
+      type ParsedStepGroup,
+    } from '../../lib/format';
+    import { octicon, stateLabelClass, statusIcon } from '../../lib/icons';
+
+    function extractRunId(): string {
+      const m = /^\/runs\/([^/?#]+)/.exec(window.location.pathname);
+      if (m && m[1]) return decodeURIComponent(m[1]);
+      const qid = new URLSearchParams(window.location.search).get('id');
+      return qid ? qid.trim() : '';
+    }
+
+    const runId = extractRunId();
+
+    const headerCrumbEl = document.getElementById('header-run-crumb')!;
+    const statusIconEl = document.getElementById('run-status-icon')!;
+    const runRepoEl = document.getElementById('run-repo')!;
+    const runIdLabelEl = document.getElementById('run-id-label')!;
+    const runStateBadgeEl = document.getElementById('run-state-badge')!;
+    const runConclusionBadgeEl = document.getElementById('run-conclusion-badge')!;
+    const runLiveBadgeEl = document.getElementById('run-live-badge')!;
+    const runMetaBarEl = document.getElementById('run-meta-bar')!;
+    const runErrorBannerEl = document.getElementById('run-error-banner')!;
+    const btnRawLogs = document.getElementById('btn-raw-logs') as HTMLAnchorElement;
+    const btnViewJson = document.getElementById('btn-view-json') as HTMLAnchorElement;
+    const stepsCountEl = document.getElementById('steps-count')!;
+    const stepNavListEl = document.getElementById('step-nav-list')!;
+    const stepFilterBtns = document.querySelectorAll<HTMLButtonElement>('[data-step-filter]');
+    const logTitleEl = document.getElementById('log-title')!;
+    const logStatsEl = document.getElementById('log-stats')!;
+    const runTargetsContainerEl = document.getElementById('run-targets-container')!;
+    const stepsContainerEl = document.getElementById('check-steps-container')!;
+    const logSearchEl = document.getElementById('log-search') as HTMLInputElement;
+    const logSearchCountEl = document.getElementById('log-search-count')!;
+    const btnWrap = document.getElementById('btn-wrap')!;
+    const btnLinenums = document.getElementById('btn-linenums')!;
+    const btnExpandAll = document.getElementById('btn-expand-all')!;
+    const btnCopyLogs = document.getElementById('btn-copy-logs')!;
+
+    let currentRun: CiRun | null = null;
+    let currentRawLogs = '';
+    let currentGroups: ParsedStepGroup[] = [];
+    let selectedStepId = '';
+    let stepStatusFilter = 'all';
+    let selectedRunTarget = '';
+    const selectedStepTarget = new Map<string, string>();
+    let selectedLineNum: number | null = (() => {
+      const hm = /^#L(\d+)$/.exec(window.location.hash);
+      return hm ? parseInt(hm[1], 10) : null;
+    })();
+    let wrapLines = true;
+    let showLineNumbers = true;
+    let searchQuery = '';
+    const userToggledSteps = new Map<string, boolean>();
+    let pollTimer: number | null = null;
+
+    function updateUrlButtons(id: string) {
+      const enc = encodeURIComponent(id);
+      btnRawLogs.href = `/api/runs/${enc}/logs/raw`;
+      btnViewJson.href = `/api/runs/${enc}`;
+    }
+
+    function renderRunHeader(run: CiRun) {
+      document.title = `${run.repo} #${run.id} - holyWisp CI`;
+      headerCrumbEl.innerHTML = `
+        <span class="ci-AppHeader-sep">/</span>
+        <a href="/?repo=${encodeURIComponent(run.repo)}" class="Link--muted">${escapeHtml(run.repo)}</a>
+        <span class="ci-AppHeader-sep">/</span>
+        <span class="ci-mono color-fg-default">#${escapeHtml(run.id)}</span>
+      `;
+      statusIconEl.innerHTML = statusIcon(run.effectiveState, 22);
+      runRepoEl.textContent = run.repo || 'unknown';
+      runIdLabelEl.textContent = `#${run.id}`;
+      runStateBadgeEl.className = stateLabelClass(run.effectiveState);
+      runStateBadgeEl.textContent = run.status || run.effectiveState || 'unknown';
+
+      if (run.conclusion && run.conclusion.toLowerCase() !== (run.status || '').toLowerCase()) {
+        runConclusionBadgeEl.style.display = 'inline-block';
+        runConclusionBadgeEl.className = stateLabelClass(run.conclusion);
+        runConclusionBadgeEl.textContent = run.conclusion;
+      } else {
+        runConclusionBadgeEl.style.display = 'none';
+      }
+
+      const active = isRunActive(run.effectiveState);
+      runLiveBadgeEl.style.display = active ? 'inline-block' : 'none';
+
+      const sandboxBadge =
+        run.sandboxed === true
+          ? `<span class="Label Label--success">${octicon('shield-check', 12, 'mr-1')}bwrap</span>`
+          : run.sandboxed === false
+            ? `<span class="Label Label--secondary">env-scrub</span>`
+            : '';
+      const eventBadge = run.event
+        ? `<span class="Label Label--secondary">event: ${escapeHtml(run.event)}</span>`
+        : '';
+      const startedText = run.startedAt
+        ? `<span title="${escapeHtml(formatAbsoluteTime(run.startedAt))}">started ${escapeHtml(formatRelativeTime(run.startedAt))}</span>`
+        : '';
+
+      runMetaBarEl.innerHTML = `
+        <span class="branch-name d-inline-flex flex-items-center gap-1">
+          ${octicon('git-branch', 12)}
+          <span>${escapeHtml(run.branch || '-')}</span>
+        </span>
+        <span class="d-inline-flex flex-items-center gap-1 ci-mono">
+          ${octicon('git-commit', 12)}
+          <span title="${escapeHtml(run.sha || '')}">${escapeHtml(shortSha(run.sha))}</span>
+          ${
+            run.sha
+              ? `<button type="button" id="btn-copy-sha" class="btn-octicon p-0 ml-1" title="Copy full SHA" aria-label="Copy full SHA">${octicon('copy', 12)}</button>`
+              : ''
+          }
+        </span>
+        ${eventBadge}
+        ${sandboxBadge}
+        <span class="d-inline-flex flex-items-center gap-1 ci-mono">
+          ${octicon('clock', 12)}
+          <span>${escapeHtml(formatDuration(run.durationMs))}</span>
+        </span>
+        ${startedText}
+      `;
+
+      const copyShaBtn = document.getElementById('btn-copy-sha');
+      if (copyShaBtn && run.sha) {
+        copyShaBtn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(run.sha).catch(() => {});
+        });
+      }
+
+      if (run.error) {
+        runErrorBannerEl.style.display = 'block';
+        runErrorBannerEl.textContent = `Error: ${run.error}`;
+      } else {
+        runErrorBannerEl.style.display = 'none';
+      }
+    }
+
+    function classifyLogLine(plainText: string): string {
+      const lower = plainText.toLowerCase();
+      if (lower.includes('error:') || lower.includes('fatal:') || plainText.startsWith('[error]')) {
+        return 'log-line-error';
+      }
+      if (lower.includes('warning:') || plainText.startsWith('[warn]')) {
+        return 'log-line-warning';
+      }
+      if (plainText.startsWith('[step:') || plainText.startsWith('[holywisp-ci]')) {
+        return 'log-line-section';
+      }
+      return '';
+    }
+
+    function renderLogLinesHtml(
+      lines: { num: number; text: string }[],
+      queryLower: string,
+      clickableLineNums: boolean,
+      counter: { hits: number },
+    ): string {
+      if (lines.length === 0) {
+        return '<div class="px-3 py-2 f6 color-fg-muted">No log output recorded.</div>';
+      }
+      return lines
+        .map((line) => {
+          const plain = stripAnsi(line.text);
+          const matchesSearch = !queryLower || plain.toLowerCase().includes(queryLower);
+          if (queryLower && matchesSearch) counter.hits++;
+          const hiddenCls = queryLower && !matchesSearch ? ' ci-line-hidden' : '';
+          const selCls = clickableLineNums && selectedLineNum === line.num ? ' selected' : '';
+          const kindCls = classifyLogLine(plain);
+          const rendered = renderAnsiLine(line.text, queryLower);
+          const numEl = clickableLineNums
+            ? `<a href="#L${line.num}" class="CheckStep-line-number" data-select-line="${line.num}">${line.num}</a>`
+            : `<span class="CheckStep-line-number">${line.num}</span>`;
+          return `<div class="CheckStep-line ci-step-line${selCls}${hiddenCls}${kindCls ? ' ' + kindCls : ''}" data-line-num="${line.num}">
+            ${numEl}
+            <span class="CheckStep-line-content">${rendered}</span>
+          </div>`;
+        })
+        .join('');
+    }
+
+    function pickDefaultTarget(targets: CiTargetResult[], currentChoice: string): string {
+      if (currentChoice && targets.some((t) => t.name === currentChoice)) return currentChoice;
+      const failed = targets.find((t) => t.status === 'failure' || t.status === 'error' || (t.exitCode !== null && t.exitCode !== 0));
+      return failed ? failed.name : targets[0]?.name || '';
+    }
+
+    function renderTargetMatrixBlock(
+      scopeKey: string,
+      heading: string,
+      targets: CiTargetResult[],
+      chosenName: string,
+      queryLower: string,
+      counter: { hits: number },
+    ): string {
+      const selected = targets.find((t) => t.name === chosenName) || targets[0];
+      const rowsHtml = targets
+        .map((t) => {
+          const isSel = selected && t.name === selected.name;
+          const exitText = t.exitCode !== null ? String(t.exitCode) : '-';
+          const exitCls = t.exitCode !== null && t.exitCode !== 0 ? 'color-fg-danger text-bold' : 'color-fg-muted';
+          return `<tr class="ci-target-matrix-row${isSel ? ' is-selected' : ''}" data-matrix-scope="${escapeHtml(scopeKey)}" data-matrix-target="${escapeHtml(t.name)}">
+            <td class="ci-mono text-bold">${octicon('cpu', 13, 'color-fg-muted mr-1')}${escapeHtml(t.name)}</td>
+            <td>
+              <span class="d-inline-flex flex-items-center gap-1">
+                ${statusIcon(t.status, 14)}
+                <span class="${stateLabelClass(t.status)}">${escapeHtml(t.status)}</span>
+              </span>
+            </td>
+            <td class="ci-mono ${exitCls}">${escapeHtml(exitText)}</td>
+            <td class="ci-mono color-fg-muted">${escapeHtml(formatDuration(t.durationMs))}</td>
+          </tr>`;
+        })
+        .join('');
+
+      const targetLines = selected && selected.log ? splitLogLines(selected.log) : [];
+      const logHtml = selected
+        ? `<div class="ci-target-log-box">
+            <div class="ci-target-log-bar">
+              <span class="ci-mono">
+                <strong>${escapeHtml(selected.name)}</strong>
+                <span class="color-fg-muted ml-2">${targetLines.length} line${targetLines.length === 1 ? '' : 's'}</span>
+              </span>
+              <button type="button" class="btn btn-sm" data-copy-target-log="${escapeHtml(scopeKey)}::${escapeHtml(selected.name)}">
+                Copy target log
+              </button>
+            </div>
+            <div class="ci-step-lines">
+              ${renderLogLinesHtml(targetLines, queryLower, false, counter)}
+            </div>
+          </div>`
+        : '';
+
+      return `<div class="ci-step-targets">
+        <div class="ci-step-targets-header">
+          <span>${escapeHtml(heading)}</span>
+          <span class="Counter">${targets.length}</span>
+        </div>
+        <div class="ci-table-wrap">
+          <table class="ci-target-matrix-table">
+            <thead>
+              <tr>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Exit code</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        ${logHtml}
+      </div>`;
+    }
+
+    function renderRunTargets(run: CiRun, queryLower: string, counter: { hits: number }) {
+      if (!run.targets || run.targets.length === 0) {
+        runTargetsContainerEl.style.display = 'none';
+        runTargetsContainerEl.innerHTML = '';
+        return;
+      }
+      runTargetsContainerEl.style.display = 'block';
+      selectedRunTarget = pickDefaultTarget(run.targets, selectedRunTarget);
+      runTargetsContainerEl.innerHTML = renderTargetMatrixBlock(
+        'run',
+        'Build target matrix',
+        run.targets,
+        selectedRunTarget,
+        queryLower,
+        counter,
+      );
+      runTargetsContainerEl.classList.toggle('ci-nowrap', !wrapLines);
+      runTargetsContainerEl.classList.toggle('ci-no-line-numbers', !showLineNumbers);
+    }
+
+    function shouldStepOpenByDefault(group: ParsedStepGroup, all: ParsedStepGroup[]): boolean {
+      if (userToggledSteps.has(group.id)) {
+        return Boolean(userToggledSteps.get(group.id));
+      }
+      if (searchQuery.trim() !== '') return true;
+      if (group.status === 'failure' || group.status === 'error' || isRunActive(group.status)) return true;
+      if (all.length === 1) return true;
+      if (selectedLineNum !== null && group.lines.some((l) => l.num === selectedLineNum)) return true;
+      return false;
+    }
+
+    function renderSidebarSteps(groups: ParsedStepGroup[]) {
+      stepsCountEl.textContent = String(groups.length);
+      const visible = groups.filter((g) => {
+        if (stepStatusFilter === 'failure') return g.status === 'failure' || g.status === 'error';
+        if (stepStatusFilter === 'success') return g.status === 'success';
+        if (stepStatusFilter === 'active') return isRunActive(g.status);
+        return true;
+      });
+
+      if (visible.length === 0) {
+        stepNavListEl.innerHTML = '<li class="f6 color-fg-muted px-2 py-1">No matching steps.</li>';
+        return;
+      }
+
+      stepNavListEl.innerHTML = visible
+        .map((g) => {
+          const isCurrent = selectedStepId === g.id;
+          const exitBadge =
+            g.exitCode !== null && g.exitCode !== 0
+              ? `<span class="Label Label--danger f6">exit ${g.exitCode}</span>`
+              : '';
+          const targetBadge =
+            g.targets.length > 0 ? `<span class="Counter" title="${g.targets.length} targets">${g.targets.length}T</span>` : '';
+          const durText = g.durationMs !== null ? formatDuration(g.durationMs) : `${g.lines.length}L`;
+          return `<li>
+            <button type="button" class="ci-nav-item" data-step-jump="${escapeHtml(g.id)}" aria-current="${isCurrent ? 'page' : 'false'}">
+              ${statusIcon(g.status, 16)}
+              <span class="ci-nav-label">${escapeHtml(g.name)}</span>
+              ${targetBadge}
+              ${exitBadge}
+              <span class="ci-nav-meta ci-mono">${escapeHtml(durText)}</span>
+            </button>
+          </li>`;
+        })
+        .join('');
+
+      stepNavListEl.querySelectorAll<HTMLButtonElement>('[data-step-jump]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.stepJump || '';
+          selectedStepId = id;
+          userToggledSteps.set(id, true);
+          const detailsEl = document.getElementById(id) as HTMLDetailsElement | null;
+          if (detailsEl) {
+            detailsEl.open = true;
+            detailsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          renderSidebarSteps(currentGroups);
+        });
+      });
+    }
+
+    function bindMatrixInteractions(root: HTMLElement) {
+      root.querySelectorAll<HTMLTableRowElement>('[data-matrix-scope]').forEach((row) => {
+        row.addEventListener('click', () => {
+          const scope = row.dataset.matrixScope || '';
+          const target = row.dataset.matrixTarget || '';
+          if (scope === 'run') {
+            selectedRunTarget = target;
+          } else if (scope) {
+            selectedStepTarget.set(scope, target);
+          }
+          renderAllLogs();
+        });
+      });
+
+      root.querySelectorAll<HTMLButtonElement>('[data-copy-target-log]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const spec = btn.dataset.copyTargetLog || '';
+          const sep = spec.indexOf('::');
+          if (sep === -1) return;
+          const scope = spec.slice(0, sep);
+          const targetName = spec.slice(sep + 2);
+          let logText = '';
+          if (scope === 'run' && currentRun) {
+            logText = currentRun.targets.find((t) => t.name === targetName)?.log || '';
+          } else {
+            const grp = currentGroups.find((g) => g.id === scope);
+            logText = grp?.targets.find((t) => t.name === targetName)?.log || '';
+          }
+          try {
+            await navigator.clipboard.writeText(stripAnsi(logText));
+            const prev = btn.textContent;
+            btn.textContent = 'Copied';
+            window.setTimeout(() => {
+              btn.textContent = prev || 'Copy target log';
+            }, 1500);
+          } catch (_) {}
+        });
+      });
+    }
+
+    function renderAllLogs() {
+      const q = searchQuery.trim().toLowerCase();
+      const counter = { hits: 0 };
+
+      if (currentRun) {
+        renderRunTargets(currentRun, q, counter);
+      }
+
+      const totalLines = currentGroups.reduce((acc, g) => acc + g.lines.length, 0);
+      logTitleEl.textContent = currentRun ? `${currentRun.slug || currentRun.repo} build logs` : 'Build logs';
+      logStatsEl.textContent = `${currentGroups.length} step${currentGroups.length === 1 ? '' : 's'}, ${totalLines} line${totalLines === 1 ? '' : 's'}`;
+
+      if (currentGroups.length === 0) {
+        stepsContainerEl.innerHTML = `<div class="blankslate p-5 text-center">
+          ${octicon('terminal', 24, 'color-fg-muted mb-2')}
+          <h3 class="blankslate-heading f4">No log output yet</h3>
+          <p class="color-fg-muted f5 mt-1">Logs will appear here as steps execute.</p>
+        </div>`;
+        logSearchCountEl.textContent = q ? `${counter.hits} match${counter.hits === 1 ? '' : 'es'}` : '';
+        bindMatrixInteractions(runTargetsContainerEl);
+        return;
+      }
+
+      const html = currentGroups
+        .map((g) => {
+          const isOpen = shouldStepOpenByDefault(g, currentGroups);
+          const exitPill =
+            g.exitCode !== null
+              ? `<span class="Label ${g.exitCode === 0 ? 'Label--secondary' : 'Label--danger'} ml-2">exit ${g.exitCode}</span>`
+              : '';
+          const targetPill =
+            g.targets.length > 0
+              ? `<span class="Label Label--accent ml-1">${g.targets.length} target${g.targets.length === 1 ? '' : 's'}</span>`
+              : '';
+          const durText = g.durationMs !== null ? formatDuration(g.durationMs) : '';
+
+          let targetMatrixHtml = '';
+          if (g.targets.length > 0) {
+            const chosen = pickDefaultTarget(g.targets, selectedStepTarget.get(g.id) || '');
+            selectedStepTarget.set(g.id, chosen);
+            targetMatrixHtml = renderTargetMatrixBlock(
+              g.id,
+              `Targets for ${g.name}`,
+              g.targets,
+              chosen,
+              q,
+              counter,
+            );
+          }
+
+          const linesHtml =
+            g.lines.length > 0
+              ? `<div class="ci-step-lines">${renderLogLinesHtml(g.lines, q, true, counter)}</div>`
+              : g.targets.length === 0
+                ? '<div class="px-3 py-2 f6 color-fg-muted">No output recorded for this step.</div>'
+                : '';
+
+          return `<details id="${escapeHtml(g.id)}" class="CheckStep" ${isOpen ? 'open' : ''}>
+            <summary class="CheckStep-header">
+              <span class="CheckStep-chevron d-inline-flex">${octicon('chevron-right', 14)}</span>
+              ${statusIcon(g.status, 16)}
+              <span class="ci-step-title">
+                <span>${escapeHtml(g.name)}</span>
+                ${g.subtitle ? `<span class="ci-step-subtitle ci-mono">${escapeHtml(g.subtitle)}</span>` : ''}
+              </span>
+              ${targetPill}
+              ${exitPill}
+              <span class="f6 color-fg-muted ci-mono">${escapeHtml(durText || `${g.lines.length} lines`)}</span>
+            </summary>
+            ${targetMatrixHtml}
+            ${linesHtml}
+          </details>`;
+        })
+        .join('');
+
+      stepsContainerEl.innerHTML = html;
+      stepsContainerEl.classList.toggle('ci-nowrap', !wrapLines);
+      stepsContainerEl.classList.toggle('ci-no-line-numbers', !showLineNumbers);
+      logSearchCountEl.textContent = q ? `${counter.hits} match${counter.hits === 1 ? '' : 'es'}` : '';
+
+      stepsContainerEl.querySelectorAll<HTMLDetailsElement>('details.CheckStep').forEach((el) => {
+        el.addEventListener('toggle', () => {
+          userToggledSteps.set(el.id, el.open);
+        });
+      });
+
+      stepsContainerEl.querySelectorAll<HTMLAnchorElement>('[data-select-line]').forEach((a) => {
+        a.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          const num = parseInt(a.dataset.selectLine || '0', 10);
+          selectedLineNum = num;
+          window.history.replaceState({}, '', `#L${num}`);
+          stepsContainerEl.querySelectorAll('.ci-step-line.selected').forEach((row) => row.classList.remove('selected'));
+          a.closest('.ci-step-line')?.classList.add('selected');
+        });
+      });
+
+      bindMatrixInteractions(runTargetsContainerEl);
+      bindMatrixInteractions(stepsContainerEl);
+    }
+
+    async function fetchRunLogsText(encId: string): Promise<string> {
+      try {
+        const res = await fetch(`/api/runs/${encId}/logs`, { cache: 'no-store' });
+        if (res.ok) {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          const body = await res.text();
+          if (ct.includes('application/json') || body.trimStart().startsWith('{')) {
+            try {
+              const parsed = JSON.parse(body);
+              if (typeof parsed?.logs === 'string') return parsed.logs;
+            } catch {
+              // Fall through and treat as plain text
+            }
+          }
+          return body;
+        }
+      } catch {
+        // Fall through to /logs/raw
+      }
+      try {
+        const rawRes = await fetch(`/api/runs/${encId}/logs/raw`, { cache: 'no-store' });
+        if (rawRes.ok) return await rawRes.text();
+      } catch {
+        // Ignore
+      }
+      return '';
+    }
+
+    function schedulePolling(state: string) {
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (isRunActive(state)) {
+        pollTimer = window.setTimeout(() => {
+          loadRunAndLogs();
+        }, 2000);
+      }
+    }
+
+    async function loadRunAndLogs() {
+      if (!runId) {
+        runRepoEl.textContent = 'Missing run ID';
+        runStateBadgeEl.className = 'Label Label--danger';
+        runStateBadgeEl.textContent = 'error';
+        stepsContainerEl.innerHTML = '<div class="p-4 color-fg-danger">No run ID found in URL path. Expected <code>/runs/&lt;id&gt;</code>.</div>';
+        return;
+      }
+
+      updateUrlButtons(runId);
+      const enc = encodeURIComponent(runId);
+
+      try {
+        const [runRes, logsText] = await Promise.all([
+          fetch(`/api/runs/${enc}`, { cache: 'no-store' }),
+          fetchRunLogsText(enc),
+        ]);
+
+        if (!runRes.ok) {
+          throw new Error(`GET /api/runs/${runId} returned HTTP ${runRes.status}`);
+        }
+        const rawJson = await runRes.json();
+        const runData = normalizeRun(rawJson);
+        currentRun = runData;
+        currentRawLogs = logsText;
+
+        currentGroups = parseLogIntoSteps(runData, currentRawLogs);
+        renderRunHeader(runData);
+        renderSidebarSteps(currentGroups);
+        renderAllLogs();
+        schedulePolling(runData.effectiveState);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        runRepoEl.textContent = `Run ${runId}`;
+        runStateBadgeEl.className = 'Label Label--danger';
+        runStateBadgeEl.textContent = 'not found';
+        runMetaBarEl.innerHTML = `<span class="color-fg-danger">${escapeHtml(msg)}</span>`;
+        stepsContainerEl.innerHTML = `<div class="p-4 color-fg-danger">Failed to load run details: ${escapeHtml(msg)}</div>`;
+      }
+    }
+
+    stepFilterBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stepStatusFilter = btn.dataset.stepFilter || 'all';
+        stepFilterBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+        renderSidebarSteps(currentGroups);
+      });
+    });
+
+    btnWrap.addEventListener('click', () => {
+      wrapLines = !wrapLines;
+      btnWrap.setAttribute('aria-pressed', String(wrapLines));
+      stepsContainerEl.classList.toggle('ci-nowrap', !wrapLines);
+      runTargetsContainerEl.classList.toggle('ci-nowrap', !wrapLines);
+    });
+
+    btnLinenums.addEventListener('click', () => {
+      showLineNumbers = !showLineNumbers;
+      btnLinenums.setAttribute('aria-pressed', String(showLineNumbers));
+      stepsContainerEl.classList.toggle('ci-no-line-numbers', !showLineNumbers);
+      runTargetsContainerEl.classList.toggle('ci-no-line-numbers', !showLineNumbers);
+    });
+
+    let allExpanded = false;
+    btnExpandAll.addEventListener('click', () => {
+      allExpanded = !allExpanded;
+      btnExpandAll.textContent = allExpanded ? 'Collapse all' : 'Expand all';
+      stepsContainerEl.querySelectorAll<HTMLDetailsElement>('details.CheckStep').forEach((el) => {
+        el.open = allExpanded;
+        userToggledSteps.set(el.id, allExpanded);
+      });
+    });
+
+    btnCopyLogs.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(stripAnsi(currentRawLogs));
+        const prev = btnCopyLogs.textContent;
+        btnCopyLogs.textContent = 'Copied';
+        window.setTimeout(() => {
+          btnCopyLogs.textContent = prev || 'Copy logs';
+        }, 1500);
+      } catch (_) {}
+    });
+
+    logSearchEl.addEventListener('input', () => {
+      searchQuery = logSearchEl.value;
+      renderAllLogs();
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        logSearchEl.focus();
+        logSearchEl.select();
+      }
+    });
+
+    loadRunAndLogs();
+  </script>
+</GitHubLayout>

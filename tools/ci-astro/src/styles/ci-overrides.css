@@ -1,0 +1,787 @@
+/* Minimal overrides on top of real GitHub Primer CSS (global, github, repository, actions).
+ * Uses Primer semantic CSS custom properties so dark, dark_dimmed, and light themes work identically.
+ */
+
+:root {
+  --ci-header-height: 56px;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  color: var(--fgColor-default, var(--color-fg-default));
+  margin: 0;
+}
+
+/* Global AppHeader styled to match GitHub's top bar */
+.ci-AppHeader {
+  background-color: var(--bgColor-inset, var(--color-canvas-inset));
+  border-bottom: 1px solid var(--borderColor-default, var(--color-border-default));
+  min-height: var(--ci-header-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ci-AppHeader-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ci-AppHeader-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fgColor-default, var(--color-fg-default));
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.ci-AppHeader-brand:hover {
+  color: var(--fgColor-default, var(--color-fg-default));
+  text-decoration: none;
+  opacity: 0.9;
+}
+
+.ci-AppHeader-sep {
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  font-weight: 400;
+}
+
+.ci-AppHeader-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ci-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 2em;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  font-size: 12px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  white-space: nowrap;
+}
+
+.ci-engine-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--fgColor-muted, var(--color-fg-muted));
+  flex-shrink: 0;
+}
+
+.ci-engine-dot--ok {
+  background-color: var(--fgColor-success, var(--color-success-fg));
+}
+
+.ci-engine-dot--busy {
+  background-color: var(--fgColor-attention, var(--color-attention-fg));
+}
+
+.ci-engine-dot--err {
+  background-color: var(--fgColor-danger, var(--color-danger-fg));
+}
+
+/* Theme switcher segmented control */
+.ci-theme-group {
+  display: inline-flex;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+}
+
+.ci-theme-btn {
+  border: 0;
+  background: transparent;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  cursor: pointer;
+  line-height: 18px;
+}
+
+.ci-theme-btn + .ci-theme-btn {
+  border-left: 1px solid var(--borderColor-default, var(--color-border-default));
+}
+
+.ci-theme-btn:hover {
+  color: var(--fgColor-default, var(--color-fg-default));
+  background-color: var(--bgColor-neutral-muted, var(--color-neutral-subtle));
+}
+
+.ci-theme-btn[aria-pressed="true"] {
+  color: var(--fgColor-default, var(--color-fg-default));
+  background-color: var(--bgColor-accent-muted, var(--color-accent-subtle));
+  font-weight: 600;
+}
+
+/* Status icon animations (matches GitHub StatusIcon.module.css) */
+@keyframes ci-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ci-spin {
+  animation: ci-spin 1.4s linear infinite;
+  transform-origin: center;
+}
+
+/* Dashboard and Run PageLayout */
+.ci-layout {
+  display: grid;
+  grid-template-columns: 296px minmax(0, 1fr);
+  min-height: calc(100vh - var(--ci-header-height));
+}
+
+.ci-sidebar {
+  border-right: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  padding: 16px 12px;
+  overflow-y: auto;
+}
+
+.ci-main {
+  min-width: 0;
+  padding: 20px 24px;
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+}
+
+.ci-main--flush {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bgColor-inset, var(--color-canvas-inset));
+}
+
+@media (max-width: 900px) {
+  .ci-layout {
+    grid-template-columns: 1fr;
+  }
+  .ci-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--borderColor-default, var(--color-border-default));
+    max-height: 320px;
+  }
+  .ci-main {
+    padding: 16px;
+  }
+}
+
+/* Sidebar ActionList items */
+.ci-nav-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  padding: 6px 8px;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ci-nav-divider {
+  height: 1px;
+  background-color: var(--borderColor-muted, var(--color-border-muted));
+  margin: 10px 8px;
+}
+
+.ci-nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ci-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fgColor-default, var(--color-fg-default));
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: none;
+  position: relative;
+}
+
+.ci-nav-item:hover {
+  background-color: var(--control-transparent-bgColor-hover, var(--color-action-list-item-default-hover-bg));
+  text-decoration: none;
+  color: var(--fgColor-default, var(--color-fg-default));
+}
+
+.ci-nav-item[aria-current="page"] {
+  background-color: var(--control-transparent-bgColor-selected, var(--color-action-list-item-default-selected-bg));
+  font-weight: 600;
+}
+
+.ci-nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 3px;
+  background-color: var(--bgColor-accent-emphasis, var(--color-accent-emphasis));
+}
+
+.ci-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-nav-meta {
+  font-size: 12px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  flex-shrink: 0;
+}
+
+/* Target capability list in dashboard sidebar */
+.ci-target-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--fgColor-default, var(--color-fg-default));
+  cursor: pointer;
+  text-align: left;
+  position: relative;
+}
+
+.ci-target-row:hover {
+  background-color: var(--control-transparent-bgColor-hover, var(--color-action-list-item-default-hover-bg));
+}
+
+.ci-target-row[aria-current="page"] {
+  background-color: var(--control-transparent-bgColor-selected, var(--color-action-list-item-default-selected-bg));
+  font-weight: 600;
+}
+
+.ci-target-row[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 3px;
+  background-color: var(--bgColor-accent-emphasis, var(--color-accent-emphasis));
+}
+
+.ci-target-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--fontStack-monospace, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--fgColor-default, var(--color-fg-default));
+}
+
+.ci-target-detail {
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Live refresh toggle */
+.ci-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ci-live-btn[aria-pressed="true"] {
+  border-color: var(--borderColor-success-emphasis, var(--color-success-emphasis));
+  color: var(--fgColor-success, var(--color-success-fg));
+}
+
+/* Run table */
+.ci-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ci-run-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ci-run-table th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-muted, var(--color-canvas-subtle));
+  white-space: nowrap;
+}
+
+.ci-run-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+  vertical-align: middle;
+}
+
+.ci-run-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ci-run-table tbody tr:hover {
+  background-color: var(--bgColor-muted, var(--color-canvas-subtle));
+}
+
+.ci-col-status {
+  width: 110px;
+  white-space: nowrap;
+}
+
+.ci-col-branch,
+.ci-col-sha,
+.ci-col-duration,
+.ci-col-started,
+.ci-col-actions {
+  white-space: nowrap;
+}
+
+/* Per-repo group view */
+.ci-repo-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ci-repo-group-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Filter select */
+.ci-select {
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  color: var(--fgColor-default, var(--color-fg-default));
+}
+
+/* Run-level and step-level target matrix */
+.ci-targets-section {
+  padding: 12px 16px 4px;
+}
+
+.ci-step-targets {
+  margin: 6px 12px 10px;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  border-radius: 6px;
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  overflow: hidden;
+}
+
+.ci-step-targets-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+  background-color: var(--bgColor-muted, var(--color-canvas-subtle));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ci-target-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ci-target-matrix-table th {
+  text-align: left;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+}
+
+.ci-target-matrix-table td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+  vertical-align: middle;
+}
+
+.ci-target-matrix-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ci-target-matrix-row {
+  cursor: pointer;
+}
+
+.ci-target-matrix-row:hover {
+  background-color: var(--bgColor-muted, var(--color-canvas-subtle));
+}
+
+.ci-target-matrix-row.is-selected {
+  background-color: var(--bgColor-accent-muted, var(--color-accent-subtle));
+}
+
+.ci-target-log-box {
+  border-top: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-inset, var(--color-canvas-inset));
+}
+
+.ci-target-log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+  font-size: 12px;
+}
+
+.ci-step-filter-row {
+  display: flex;
+  gap: 4px;
+  padding: 0 8px 8px;
+  flex-wrap: wrap;
+}
+
+.ci-step-filter-pill {
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  background: transparent;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  border-radius: 2em;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ci-step-filter-pill[aria-pressed="true"] {
+  background-color: var(--bgColor-accent-muted, var(--color-accent-subtle));
+  color: var(--fgColor-default, var(--color-fg-default));
+  border-color: var(--borderColor-accent-emphasis, var(--color-accent-emphasis));
+  font-weight: 600;
+}
+
+/* Runs list rows */
+.ci-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+}
+
+.ci-run-row:hover {
+  background-color: var(--bgColor-muted, var(--color-canvas-subtle));
+}
+
+.ci-run-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ci-run-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--fgColor-default, var(--color-fg-default));
+  text-decoration: none;
+}
+
+.ci-run-title:hover {
+  color: var(--fgColor-accent, var(--color-accent-fg));
+  text-decoration: underline;
+}
+
+.ci-run-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+}
+
+.ci-run-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+}
+
+.ci-mono {
+  font-family: var(--fontStack-monospace, ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace);
+}
+
+/* Run details header bar */
+.ci-run-header {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ci-run-header-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ci-run-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* CheckRun log viewer built on real GitHub actions-*.css classes */
+.ci-log-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background-color: var(--bgColor-inset, var(--color-canvas-inset));
+  border-bottom: 1px solid var(--borderColor-muted, var(--color-border-muted));
+}
+
+.ci-log-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ci-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ci-search-wrap .octicon-search {
+  position: absolute;
+  left: 10px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  pointer-events: none;
+}
+
+.ci-search-input {
+  padding: 5px 72px 5px 30px;
+  font-size: 12px;
+  line-height: 20px;
+  width: 240px;
+  border-radius: 6px;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  background-color: var(--bgColor-default, var(--color-canvas-default));
+  color: var(--fgColor-default, var(--color-fg-default));
+}
+
+.ci-search-input:focus {
+  outline: none;
+  border-color: var(--focus-outlineColor, var(--color-accent-fg));
+  box-shadow: inset 0 0 0 1px var(--focus-outlineColor, var(--color-accent-fg));
+}
+
+.ci-search-count {
+  position: absolute;
+  right: 8px;
+  font-size: 11px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  pointer-events: none;
+}
+
+.ci-steps-body {
+  padding: 8px 12px 24px;
+  flex: 1 1 auto;
+}
+
+/* CheckStep accordion overrides for native <details> */
+details.CheckStep {
+  margin-bottom: 4px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+details.CheckStep > summary.CheckStep-header {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+details.CheckStep > summary.CheckStep-header::-webkit-details-marker {
+  display: none;
+}
+
+.ci-step-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-step-subtitle {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  margin-left: 8px;
+}
+
+.ci-step-lines {
+  padding: 4px 0 8px;
+  font-family: var(--fontStack-monospace, ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace);
+  font-size: 12px;
+}
+
+.ci-step-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 12px 0 4px;
+  min-height: 20px;
+}
+
+.ci-step-line.ci-line-hidden {
+  display: none;
+}
+
+.ci-step-line .CheckStep-line-number {
+  flex: 0 0 48px;
+  padding-right: 12px;
+  color: var(--fgColor-muted, var(--color-fg-muted));
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 20px;
+}
+
+.ci-no-line-numbers .CheckStep-line-number {
+  display: none;
+}
+
+.ci-step-line .CheckStep-line-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: visible;
+}
+
+.ci-nowrap .ci-step-line .CheckStep-line-content {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+}
+
+.ci-search-hit {
+  background-color: var(--bgColor-attention-emphasis, #9e6a03);
+  color: var(--fgColor-onEmphasis, #ffffff);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* ANSI SGR terminal colors using GitHub Primer tokens */
+.ansi-bold { font-weight: 700; }
+.ansi-dim { opacity: 0.7; }
+.ansi-italic { font-style: italic; }
+.ansi-underline { text-decoration: underline; }
+
+.ansi-fg-black { color: var(--color-ansi-black, #484f58); }
+.ansi-fg-red { color: var(--color-ansi-red, #ff7b72); }
+.ansi-fg-green { color: var(--color-ansi-green, #3fb950); }
+.ansi-fg-yellow { color: var(--color-ansi-yellow, #d29922); }
+.ansi-fg-blue { color: var(--color-ansi-blue, #58a6ff); }
+.ansi-fg-magenta { color: var(--color-ansi-magenta, #bc8cff); }
+.ansi-fg-cyan { color: var(--color-ansi-cyan, #39c5cf); }
+.ansi-fg-white { color: var(--color-ansi-white, #b1bac4); }
+
+.ansi-fg-bright-black { color: var(--color-ansi-black-bright, #6e7681); }
+.ansi-fg-bright-red { color: var(--color-ansi-red-bright, #ffa198); }
+.ansi-fg-bright-green { color: var(--color-ansi-green-bright, #56d364); }
+.ansi-fg-bright-yellow { color: var(--color-ansi-yellow-bright, #e3b341); }
+.ansi-fg-bright-blue { color: var(--color-ansi-blue-bright, #79c0ff); }
+.ansi-fg-bright-magenta { color: var(--color-ansi-magenta-bright, #d2a8ff); }
+.ansi-fg-bright-cyan { color: var(--color-ansi-cyan-bright, #56d4dd); }
+.ansi-fg-bright-white { color: var(--color-ansi-white-bright, #f0f6fc); }
+
+.ansi-bg-black { background-color: var(--color-ansi-black, #484f58); }
+.ansi-bg-red { background-color: var(--color-ansi-red, #ff7b72); }
+.ansi-bg-green { background-color: var(--color-ansi-green, #3fb950); }
+.ansi-bg-yellow { background-color: var(--color-ansi-yellow, #d29922); }
+.ansi-bg-blue { background-color: var(--color-ansi-blue, #58a6ff); }
+.ansi-bg-magenta { background-color: var(--color-ansi-magenta, #bc8cff); }
+.ansi-bg-cyan { background-color: var(--color-ansi-cyan, #39c5cf); }
+.ansi-bg-white { background-color: var(--color-ansi-white, #b1bac4); }
+
+.ansi-bg-bright-black { background-color: var(--color-ansi-black-bright, #6e7681); }
+.ansi-bg-bright-red { background-color: var(--color-ansi-red-bright, #ffa198); }
+.ansi-bg-bright-green { background-color: var(--color-ansi-green-bright, #56d364); }
+.ansi-bg-bright-yellow { background-color: var(--color-ansi-yellow-bright, #e3b341); }
+.ansi-bg-bright-blue { background-color: var(--color-ansi-blue-bright, #79c0ff); }
+.ansi-bg-bright-magenta { background-color: var(--color-ansi-magenta-bright, #d2a8ff); }
+.ansi-bg-bright-cyan { background-color: var(--color-ansi-cyan-bright, #56d4dd); }
+.ansi-bg-bright-white { background-color: var(--color-ansi-white-bright, #f0f6fc); }

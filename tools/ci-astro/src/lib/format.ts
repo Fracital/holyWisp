@@ -1,0 +1,432 @@
+// Shared formatting, API normalization, and log-step parsing helpers for holyWisp CI.
+
+export interface CiTargetResult {
+  name: string;
+  status: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  log: string;
+}
+
+export interface CiStep {
+  name: string;
+  status: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  targets: CiTargetResult[];
+  log?: string;
+}
+
+export interface CiRun {
+  id: string;
+  repo: string;
+  slug: string;
+  sha: string;
+  branch: string;
+  status: string;
+  conclusion: string;
+  /** Resolved display state: conclusion when completed, otherwise status/state. */
+  effectiveState: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  durationMs: number | null;
+  url: string;
+  event: string;
+  sandboxed: boolean | null;
+  error: string;
+  stepsSummary: string;
+  steps: CiStep[];
+  targets: CiTargetResult[];
+}
+
+export interface ParsedStepGroup {
+  id: string;
+  name: string;
+  subtitle: string;
+  status: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  startLine: number;
+  lines: { num: number; text: string }[];
+  targets: CiTargetResult[];
+}
+
+function asString(v: unknown, fallback = ''): string {
+  return typeof v === 'string' ? v : fallback;
+}
+
+function asNumberOrNull(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * Parse a timestamp that may be unix seconds, unix milliseconds, or an ISO-8601 string.
+ * Returns unix milliseconds or null if missing/zero.
+ */
+export function parseTimestampMs(v: unknown): number | null {
+  if (v === null || v === undefined || v === '' || v === 0) return null;
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (v <= 0) return null;
+    return v < 1e12 ? v * 1000 : v;
+  }
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed || trimmed === '0') return null;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (n <= 0) return null;
+      return n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+export function normalizeTarget(raw: unknown): CiTargetResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const name = asString(o.name).trim();
+  if (!name) return null;
+  const exitCode = asNumberOrNull(o.exitCode ?? o.rc);
+  const rawStatus = asString(o.status || o.state).toLowerCase();
+  const status = rawStatus || (exitCode === 0 ? 'success' : exitCode !== null ? 'failure' : 'unknown');
+  return {
+    name,
+    status,
+    exitCode,
+    durationMs: asNumberOrNull(o.durationMs),
+    log: asString(o.log),
+  };
+}
+
+export function normalizeStep(raw: unknown): CiStep | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const name = asString(o.name).trim();
+  if (!name) return null;
+  const exitCode = asNumberOrNull(o.exitCode ?? o.rc);
+  const rawStatus = asString(o.status || o.state).toLowerCase();
+  const status = rawStatus || (exitCode === 0 ? 'success' : exitCode !== null ? 'failure' : 'unknown');
+  const targetsRaw = Array.isArray(o.targets) ? o.targets : [];
+  const targets: CiTargetResult[] = [];
+  for (const t of targetsRaw) {
+    const nt = normalizeTarget(t);
+    if (nt) targets.push(nt);
+  }
+  return {
+    name,
+    status,
+    exitCode,
+    durationMs: asNumberOrNull(o.durationMs),
+    targets,
+    log: typeof o.log === 'string' ? o.log : undefined,
+  };
+}
+
+export function resolveEffectiveState(status: string, conclusion: string, legacyState: string): string {
+  const st = (status || '').toLowerCase();
+  const conc = (conclusion || '').toLowerCase();
+  const leg = (legacyState || '').toLowerCase();
+  if (st === 'completed' && conc) return conc;
+  if (conc && (!st || st === 'completed')) return conc;
+  return st || conc || leg || 'unknown';
+}
+
+export function isRunActive(state: string): boolean {
+  const s = (state || '').toLowerCase();
+  return s === 'running' || s === 'in_progress' || s === 'queued' || s === 'pending';
+}
+
+export function normalizeRun(raw: unknown): CiRun {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const status = asString(o.status || o.state);
+  const conclusion = asString(o.conclusion);
+  const legacyState = asString(o.state);
+  const effectiveState = resolveEffectiveState(status, conclusion, legacyState);
+
+  const startedAt = parseTimestampMs(o.startedAt ?? o.createdAt);
+  const finishedAt = parseTimestampMs(o.finishedAt);
+  let durationMs = asNumberOrNull(o.durationMs);
+  if ((durationMs === null || durationMs === 0) && startedAt && finishedAt && finishedAt >= startedAt) {
+    durationMs = finishedAt - startedAt;
+  }
+
+  const steps: CiStep[] = [];
+  let stepsSummary = '';
+
+  if (Array.isArray(o.steps)) {
+    for (const s of o.steps) {
+      const ns = normalizeStep(s);
+      if (ns) steps.push(ns);
+    }
+    stepsSummary = steps.map((s) => s.name).join(',');
+  } else if (typeof o.steps === 'string') {
+    stepsSummary = o.steps;
+  }
+
+  if (steps.length === 0 && Array.isArray(o.stepResults)) {
+    for (const s of o.stepResults) {
+      const ns = normalizeStep(s);
+      if (ns) steps.push(ns);
+    }
+    if (!stepsSummary && steps.length > 0) {
+      stepsSummary = steps.map((s) => s.name).join(',');
+    }
+  }
+
+  const targets: CiTargetResult[] = [];
+  if (Array.isArray(o.targets)) {
+    for (const t of o.targets) {
+      const nt = normalizeTarget(t);
+      if (nt) targets.push(nt);
+    }
+  }
+
+  const id = asString(o.id);
+  const repo = asString(o.repo);
+  const slug = asString(o.slug);
+
+  return {
+    id,
+    repo: repo || slug || 'unknown',
+    slug,
+    sha: asString(o.sha),
+    branch: asString(o.branch),
+    status: status || effectiveState,
+    conclusion,
+    effectiveState,
+    startedAt,
+    finishedAt,
+    durationMs,
+    url: asString(o.url || o.targetUrl) || (id ? `/runs/${encodeURIComponent(id)}` : '/'),
+    event: asString(o.event),
+    sandboxed: typeof o.sandboxed === 'boolean' ? o.sandboxed : null,
+    error: asString(o.error),
+    stepsSummary,
+    steps,
+    targets,
+  };
+}
+
+export function extractRunList(payload: unknown): CiRun[] {
+  const arr = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).runs)
+      ? ((payload as Record<string, unknown>).runs as unknown[])
+      : [];
+  return arr.map(normalizeRun);
+}
+
+export function formatDuration(ms?: number | null): string {
+  if (ms === undefined || ms === null || Number.isNaN(ms) || ms < 0) return '-';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) {
+    const tenths = Math.floor((ms % 1000) / 100);
+    return `${totalSec}.${tenths}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return `${mins}m ${secs}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
+export function formatRelativeTime(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '-';
+  const diffSec = Math.floor((Date.now() - ms) / 1000);
+  if (diffSec < 0) {
+    const abs = Math.abs(diffSec);
+    if (abs < 60) return 'just now';
+    return new Date(ms).toLocaleString();
+  }
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+export function formatAbsoluteTime(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  try {
+    return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  } catch {
+    return '';
+  }
+}
+
+export function shortSha(sha?: string): string {
+  if (!sha) return '-';
+  return sha.length > 7 ? sha.slice(0, 7) : sha;
+}
+
+export function splitLogLines(raw: string, startLine = 1): { num: number; text: string }[] {
+  if (!raw) return [];
+  const parts = raw.replace(/\r\n/g, '\n').split('\n');
+  if (parts.length > 0 && parts[parts.length - 1] === '') {
+    parts.pop();
+  }
+  return parts.map((text, idx) => ({ num: startLine + idx, text }));
+}
+
+export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[] {
+  const rawLines = rawLogs ? rawLogs.replace(/\r\n/g, '\n').split('\n') : [];
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+    rawLines.pop();
+  }
+
+  const groups: ParsedStepGroup[] = [];
+  let current: ParsedStepGroup | null = null;
+  const stepHeaderRe = /^\[step:([^\]]+)\]\s*(.*)$/;
+  const doneLineRe = /^\[holywisp-ci\]\s+finished\s+state=(\S+)\s+durationMs=(\d+)/;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const lineNum = i + 1;
+    const text = rawLines[i];
+    const m = stepHeaderRe.exec(text);
+    if (m) {
+      const name = m[1].trim();
+      const subtitle = m[2].trim();
+      current = {
+        id: `step-${groups.length + 1}`,
+        name,
+        subtitle,
+        status: 'running',
+        exitCode: null,
+        durationMs: null,
+        startLine: lineNum,
+        lines: [{ num: lineNum, text }],
+        targets: [],
+      };
+      groups.push(current);
+      continue;
+    }
+
+    if (doneLineRe.test(text) && current) {
+      current.lines.push({ num: lineNum, text });
+      continue;
+    }
+
+    if (!current) {
+      current = {
+        id: `step-${groups.length + 1}`,
+        name: 'Setup & Output',
+        subtitle: '',
+        status: run.effectiveState || 'running',
+        exitCode: null,
+        durationMs: null,
+        startLine: lineNum,
+        lines: [],
+        targets: [],
+      };
+      groups.push(current);
+    }
+    current.lines.push({ num: lineNum, text });
+  }
+
+  // Merge structured steps from run.steps (or normalized run.stepResults)
+  if (run.steps.length > 0) {
+    const ordered: ParsedStepGroup[] = [];
+    const usedLogIndices = new Set<number>();
+
+    for (let idx = 0; idx < run.steps.length; idx++) {
+      const sr = run.steps[idx];
+      const matchIdx = groups.findIndex((g, gi) => !usedLogIndices.has(gi) && g.name === sr.name);
+      if (matchIdx !== -1) {
+        usedLogIndices.add(matchIdx);
+        const match = groups[matchIdx];
+        match.status = sr.status || match.status;
+        match.exitCode = sr.exitCode !== null ? sr.exitCode : match.exitCode;
+        match.durationMs = sr.durationMs !== null ? sr.durationMs : match.durationMs;
+        match.targets = sr.targets.length > 0 ? sr.targets : match.targets;
+        if (match.lines.length === 0 && sr.log) {
+          match.lines = splitLogLines(sr.log);
+        }
+        ordered.push(match);
+      } else {
+        ordered.push({
+          id: `step-${idx + 1}`,
+          name: sr.name,
+          subtitle: '',
+          status: sr.status,
+          exitCode: sr.exitCode,
+          durationMs: sr.durationMs,
+          startLine: 0,
+          lines: sr.log ? splitLogLines(sr.log) : [],
+          targets: sr.targets,
+        });
+      }
+    }
+
+    // Preserve any unmatched log sections (such as Setup & Output)
+    groups.forEach((g, gi) => {
+      if (!usedLogIndices.has(gi)) {
+        ordered.push(g);
+      }
+    });
+
+    ordered.forEach((g, idx) => {
+      g.id = `step-${idx + 1}`;
+    });
+    return ordered;
+  }
+
+  if (groups.length > 0) {
+    // Infer step statuses from run.effectiveState and run.error for older runs without structured steps
+    const errStepMatch = run.error ? /step '([^']+)' exited (-?\d+)/.exec(run.error) : null;
+    const failedStepName = errStepMatch ? errStepMatch[1] : null;
+    const failedExitCode = errStepMatch ? parseInt(errStepMatch[2], 10) : null;
+
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const isLast = i === groups.length - 1;
+      const isSkipped = g.lines.some((l) => l.text.startsWith('[skip]'));
+      if (failedStepName && g.name === failedStepName) {
+        g.status = 'failure';
+        g.exitCode = failedExitCode;
+      } else if (run.effectiveState === 'failure' && isLast && !failedStepName) {
+        g.status = 'failure';
+        g.exitCode = 1;
+      } else if (isRunActive(run.effectiveState) && isLast) {
+        g.status = run.effectiveState;
+      } else if (isSkipped) {
+        g.status = 'skipped';
+        g.exitCode = 0;
+      } else {
+        g.status = 'success';
+        g.exitCode = 0;
+      }
+    }
+    return groups;
+  }
+
+  if (run.stepsSummary) {
+    const planned = run.stepsSummary.split(',').map((s) => s.trim()).filter(Boolean);
+    planned.forEach((name, idx) => {
+      groups.push({
+        id: `step-${idx + 1}`,
+        name,
+        subtitle: '',
+        status: run.effectiveState === 'running' && idx === 0 ? 'running' : run.effectiveState === 'queued' ? 'queued' : run.effectiveState,
+        exitCode: null,
+        durationMs: null,
+        startLine: 0,
+        lines: [],
+        targets: [],
+      });
+    });
+  }
+
+  return groups;
+}

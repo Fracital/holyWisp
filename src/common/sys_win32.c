@@ -538,3 +538,8 @@ int hw_sys_clone_file(const char *src, const char *dst, mode_t mode) {
 int hw_sys_sandbox_available(void) {
 	return 0;
 }
+
+int hw_sys_sd_notify(const char *msg) {
+	(void)msg;
+	return 0;
+}

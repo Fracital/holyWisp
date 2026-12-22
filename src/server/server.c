@@ -53,6 +53,7 @@ void hw_server_config_defaults(hw_server_config *cfg) {
 	cfg->port = 6001;
 	cfg->udp_warp_state_max_age_s = 60;
 	cfg->workers = 0;
+	cfg->worker_watchdog_s = 15;
 	cfg->allow_tcp = 1;
 	cfg->allow_udp = 1;
 	cfg->enable_v2 = 1;
@@ -1669,17 +1670,29 @@ static void server_watchdog(hw_server *s, uint64_t now) {
 		if (now - s->watchdog_ms < WATCHDOG_GRACE_MS) return;
 		HW_ERROR("watchdog", "the stuck worker did not take its signal; aborting");
 		abort();
+		_exit(134);
 	}
-	if (s->cfg.worker_watchdog_s <= 0) return;
-	int i = server_watchdog_stale(s, now, (uint64_t)s->cfg.worker_watchdog_s * 1000);
-	if (i < 0) return;
-	uint64_t beat = atomic_load(&s->workers[i].beat_ms);
-	HW_ERROR("watchdog",
-	         "worker %d: its loop has not come round for %llu ms (worker-watchdog-s %d); ending the process with "
-	         "that thread's crash report",
-	         i, (unsigned long long)(now - beat), s->cfg.worker_watchdog_s);
-	s->watchdog_ms = now;
-	if (hw_sys_crash_thread(s->workers[i].thread) != 0) abort();
+	if (s->cfg.worker_watchdog_s > 0) {
+		int i = server_watchdog_stale(s, now, (uint64_t)s->cfg.worker_watchdog_s * 1000);
+		if (i >= 0) {
+			uint64_t beat = atomic_load(&s->workers[i].beat_ms);
+			HW_ERROR("watchdog",
+			         "worker %d: its loop has not come round for %llu ms (worker-watchdog-s %d); ending the process "
+			         "with that thread's crash report",
+			         i, (unsigned long long)(now - beat), s->cfg.worker_watchdog_s);
+			s->watchdog_ms = now;
+			if (hw_sys_crash_thread(s->workers[i].thread) != 0) {
+				abort();
+				_exit(134);
+			}
+			return;
+		}
+	}
+	static uint64_t last_sd_ping_ms = 0;
+	if (last_sd_ping_ms == 0 || now - last_sd_ping_ms >= 5000u) {
+		last_sd_ping_ms = now;
+		(void)hw_sys_sd_notify("WATCHDOG=1");
+	}
 }
 
 typedef struct sites_swap_msg {
@@ -1804,6 +1817,7 @@ static void server_reload_tick(hw_server *s) {
 		}
 		hw_site_table_unref(old_sites);
 		hw_site_table_start_watchers(s->sites_cur);
+		(void)hw_sys_sd_notify("READY=1");
 	}
 	if (next_ups) {
 		hw_upstream_table_unref(s->upstreams_cur);
@@ -2511,6 +2525,7 @@ int hw_server_start(hw_server *s) {
 	}
 	if (have_wattr) pthread_attr_destroy(&wattr);
 	hw_site_table_start_watchers(s->sites_cur);
+	(void)hw_sys_sd_notify("READY=1");
 	HW_INFO("server", "listening on %s:%u with %d worker%s%s%s", s->cfg.host[0] ? s->cfg.host : "*", s->port,
 	        s->nworkers, s->nworkers == 1 ? "" : "s", s->cfg.flood.enabled ? ", flood protection on" : "",
 	        s->reputation ? ", reputation on" : "");

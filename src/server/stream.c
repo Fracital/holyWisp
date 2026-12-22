@@ -37,7 +37,7 @@
 
 #ifndef STREAM_MAX_READS_PER_EVENT
 #define STREAM_MAX_READS_PER_EVENT 4
-#define STREAM_OUT_KEEP 0 // drained s->out returns to buf.c's thread-local slab (0 B idle, 0 mallocs on reuse)
+#define STREAM_OUT_KEEP            0 // drained s->out returns to buf.c's thread-local slab (0 B idle, 0 mallocs on reuse)
 #endif
 #define STREAM_UDP_SLOTS    32 // datagrams one UDP stream read takes (stream_read_udp)
 #define STREAM_UDP_HEADROOM 16 // room before each slot for WS+Wisp header (zero-copy sendmsg)

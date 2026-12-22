@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__clang_analyzer__) && (defined(__x86_64__) || defined(__aarch64__))
@@ -1784,6 +1785,25 @@ int hw_sys_clone_file(const char *src, const char *dst, mode_t mode) {
 
 int hw_sys_sandbox_available(void) {
 	return 1;
+}
+
+int hw_sys_sd_notify(const char *msg) {
+	if (!msg || !msg[0]) return 0;
+	const char *sock_path = getenv("NOTIFY_SOCKET");
+	if (!sock_path || !sock_path[0]) return 0;
+	size_t path_len = strlen(sock_path);
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	if (path_len >= sizeof(addr.sun_path)) return -1;
+	memcpy(addr.sun_path, sock_path, path_len);
+	if (addr.sun_path[0] == '@') addr.sun_path[0] = '\0';
+	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) return -1;
+	socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len);
+	ssize_t n = sendto(fd, msg, strlen(msg), MSG_NOSIGNAL, (const struct sockaddr *)&addr, alen);
+	close(fd);
+	return n >= 0 ? 0 : -1;
 }
 
 #ifdef __GLIBC__
