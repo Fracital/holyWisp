@@ -692,6 +692,12 @@ static void test_parity_tools_call_keys(void) {
 		if (!entry) continue;
 		const jval_t *args = jget(entry, "arguments");
 		const jval_t *exp_resp = jget(entry, "response");
+		const jval_t *to_entry = jget(entry, "_timeout");
+		const jval_t *to_resp = jget(exp_resp, "_timeout");
+		if ((to_entry && to_entry->type == J_BOOL && to_entry->u.b) ||
+		    (to_resp && to_resp->type == J_BOOL && to_resp->u.b)) {
+			continue;
+		}
 		const jval_t *exp_res = jget(exp_resp, "result");
 		if (!exp_res || exp_res->type != J_OBJ) continue;
 

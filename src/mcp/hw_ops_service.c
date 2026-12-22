@@ -152,11 +152,13 @@ static void write_svc_err(hw_buf *out, const char *stage, const char *msg, char 
 		hw_ops_buf_append_str(out, ",\"stage\":");
 		hw_ops_buf_append_json_str(out, stage);
 	}
-	hw_ops_buf_append_str(out, ",\"summary\":");
+	hw_ops_buf_append_str(out, ",\"command\":");
+	hw_ops_buf_append_json_str(out, stage ? stage : "service");
+	hw_ops_buf_append_str(out, ",\"exitCode\":1,\"signal\":null,\"durationMs\":0,\"category\":\"config\",\"summary\":");
 	hw_ops_buf_append_json_str(out, msg);
-	hw_ops_buf_append_str(out, ",\"error\":");
-	hw_ops_buf_append_json_str(out, msg);
-	hw_ops_buf_append_str(out, "}\n");
+	hw_ops_buf_append_str(out, ",\"errorCount\":0,\"warningCount\":0,\"diagnostics\":[],\"stderrTail\":[");
+	if (msg && msg[0]) hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, "],\"stdoutTail\":[]}\n");
 	if (err) snprintf(err, err_cap, "%s", msg);
 }
 
