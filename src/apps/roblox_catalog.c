@@ -580,7 +580,7 @@ static int catalog_seed_batch(catalog_state *st, const hw_archive_seed_row *rows
 	const char **params = (const char **)calloc((size_t)params_cap, sizeof(*params));
 	// The bound values have to outlive the loop, so the three formatted strings per row live
 	// in one arena instead of on the stack.
-	char(*strs)[160] = calloc((size_t)HW_ARCHIVE_SEED_BATCH * 3, sizeof(*strs));
+	char (*strs)[160] = calloc((size_t)HW_ARCHIVE_SEED_BATCH * 3, sizeof(*strs));
 	if (!params || !strs) {
 		free(params);
 		free(strs);

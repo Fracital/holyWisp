@@ -349,7 +349,7 @@ static void wb_ring_gap_fill_all(uint64_t *site_buf, uint64_t *dom_flat, size_t 
 	}
 	uint64_t zeros[HW_WBDOM_COUNT] = {0};
 	for (int64_t i = 0; i < missed; i++) {
-		wb_ring_push_all(site_buf, (uint64_t(*)[WB_M10_SLOTS])dom_flat, cap, step_ms, t0_ms, head, count, now_ms, 0,
+		wb_ring_push_all(site_buf, (uint64_t (*)[WB_M10_SLOTS])dom_flat, cap, step_ms, t0_ms, head, count, now_ms, 0,
 		                 zeros, dom_stride);
 	}
 }
@@ -387,7 +387,7 @@ static void wb_record_sample_locked(wb_state *st, int64_t now_ms, uint64_t down_
 		}
 		st->h24_accum_sum = 0;
 		st->h24_accum_n = 0;
-		wb_ring_push_all(st->h24_bps, (uint64_t(*)[WB_M10_SLOTS])st->h24_dom_bps, WB_H24_SLOTS, WB_H24_STEP_MS,
+		wb_ring_push_all(st->h24_bps, (uint64_t (*)[WB_M10_SLOTS])st->h24_dom_bps, WB_H24_SLOTS, WB_H24_STEP_MS,
 		                 &st->h24_t0_ms, &st->h24_head, &st->h24_count, now_ms, avg_5m, dom_avg_5m, WB_H24_SLOTS);
 
 		st->d7_accum_sum += avg_5m;
@@ -402,7 +402,7 @@ static void wb_record_sample_locked(wb_state *st, int64_t now_ms, uint64_t down_
 			}
 			st->d7_accum_sum = 0;
 			st->d7_accum_n = 0;
-			wb_ring_push_all(st->d7_bps, (uint64_t(*)[WB_M10_SLOTS])st->d7_dom_bps, WB_D7_SLOTS, WB_D7_STEP_MS,
+			wb_ring_push_all(st->d7_bps, (uint64_t (*)[WB_M10_SLOTS])st->d7_dom_bps, WB_D7_SLOTS, WB_D7_STEP_MS,
 			                 &st->d7_t0_ms, &st->d7_head, &st->d7_count, now_ms, avg_1h, dom_avg_1h, WB_D7_SLOTS);
 		}
 	}
