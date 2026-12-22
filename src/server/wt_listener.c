@@ -1037,6 +1037,11 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 				h3_body = h3_file_buf;
 				h3_body_len = got;
 			}
+			char h3_cl_buf[32];
+			if (is_head && aresp.has_head_len && aresp.body_len == 0) {
+				snprintf(h3_cl_buf, sizeof(h3_cl_buf), "%llu", (unsigned long long)aresp.head_content_length);
+				H3_PUSH("content-length", h3_cl_buf);
+			}
 			hw_wt_h3_respond(s->wt, stream_id, aresp.status, hnames, hvals, nh, is_head ? NULL : h3_body,
 			                 is_head ? 0 : h3_body_len);
 			free(h3_file_buf);

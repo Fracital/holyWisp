@@ -115,6 +115,10 @@ typedef struct hw_app_http_resp {
 	// Appended at the end of the struct to preserve v1 ABI field offsets.
 	int file_fd;
 	uint64_t file_size;
+	// Optional Content-Length override for HEAD responses with body_len == 0.
+	// Appended at the end of the struct to preserve v1 ABI field offsets.
+	uint64_t head_content_length;
+	uint8_t has_head_len;
 } hw_app_http_resp;
 
 enum hw_app_ws_opcode {

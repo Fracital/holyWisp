@@ -3111,6 +3111,42 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 				return;
 			}
+			if (is_head && aresp.has_head_len && aresp.body_len == 0) {
+				int has_nosniff = hdr_block_has(extra, "X-Content-Type-Options:");
+				int has_cc = hdr_block_has(extra, "Cache-Control:");
+				if (aresp.status >= 400) c->http_keepalive = 0;
+				char head[6144];
+				hdr_writer hw;
+				hw_w_init(&hw, head, sizeof(head));
+				HW_W_LIT(&hw, "HTTP/1.1 ");
+				hw_w_u64(&hw, aresp.status > 0 ? (uint64_t)aresp.status : 0u);
+				HW_W_LIT(&hw, " ");
+				hw_w_str(&hw, http_status_reason(aresp.status));
+				HW_W_LIT(&hw, "\r\nContent-Type: ");
+				hw_w_str(&hw, ct);
+				HW_W_LIT(&hw, "\r\nContent-Length: ");
+				hw_w_u64(&hw, aresp.head_content_length);
+				HW_W_LIT(&hw, "\r\n");
+				if (!has_cc) HW_W_LIT(&hw, "Cache-Control: no-store\r\n");
+				if (!has_nosniff) HW_W_LIT(&hw, "X-Content-Type-Options: nosniff\r\n");
+				hw_w_str(&hw, extra);
+				if (c->http_keepalive) {
+					HW_W_LIT(&hw, "Connection: keep-alive\r\n\r\n");
+				} else {
+					HW_W_LIT(&hw, "Connection: close\r\n\r\n");
+				}
+				if (hw.err || hw.len == 0 || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
+					hw_app_http_resp_free(&aresp);
+					conn_close(c);
+					return;
+				}
+				hw_app_http_resp_free(&aresp);
+				c->state = CONN_HTTP_REPLY;
+				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_flush(c);
+				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
+				return;
+			}
 			http_reply_x(c, aresp.status, http_status_reason(aresp.status), ct, extra,
 			             aresp.body ? (const char *)aresp.body : "", aresp.body_len);
 			hw_app_http_resp_free(&aresp);

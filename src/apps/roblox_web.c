@@ -1383,8 +1383,8 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		return 1;
 	}
 
-	if (mb != HW_ROBLOX_WEB_METHOD_HEAD && acc.buf && acc.len >= 3 && acc.buf[0] == 0x1f && acc.buf[1] == 0x8b &&
-	    acc.buf[2] == 0x08) {
+	if ((mb != HW_ROBLOX_WEB_METHOD_HEAD || head_as_get) && acc.buf && acc.len >= 3 && acc.buf[0] == 0x1f &&
+	    acc.buf[1] == 0x8b && acc.buf[2] == 0x08) {
 		uint8_t *raw = NULL;
 		size_t raw_len = 0;
 		hw_gz_limits lim = {16u * 1024u * 1024u, 128u};
@@ -1419,7 +1419,12 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		add_hdr(resp, acc.set_cookies[i]);
 	}
 
-	if (mb != HW_ROBLOX_WEB_METHOD_HEAD && acc.buf && acc.len > 0) {
+	if (mb == HW_ROBLOX_WEB_METHOD_HEAD) {
+		if (head_as_get && acc.buf && acc.len > 0) {
+			resp->head_content_length = (uint64_t)acc.len;
+			resp->has_head_len = 1;
+		}
+	} else if (acc.buf && acc.len > 0) {
 		(void)hw_app_http_resp_set_body(resp, acc.buf, acc.len);
 	} else if (final_status >= 400 && (!acc.buf || acc.len == 0)) {
 		char json[256];
