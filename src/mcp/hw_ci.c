@@ -45,6 +45,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/abstractv2", "abstractv2", "/home/dev/src/abstractv2", "main", "lint,typecheck,build,test", 0},
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "main", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "format,build,test", 0},
+    {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
 
