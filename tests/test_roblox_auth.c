@@ -152,17 +152,17 @@ static int mock_pg_exec(void *impl, const char *sql, int nparams, const char *co
 			const char *isg = (a && a->is_guest) ? "t" : "f";
 
 			if (strstr(sql, "s.roblox_user_id") != NULL) {
-				// handle_get_session: 11 columns
-				const char *vals[11] = {s->sid, aid_s, aid_s,      s->username, s->display, "",
-				                        exp_s,  ref_s, s->ua_hash, isg,         gg_s};
-				add_row(out, 11, vals);
+				// handle_get_session: 12 columns
+				const char *vals[12] = {s->sid, aid_s, aid_s,      s->username, s->display, "",
+				                        exp_s,  ref_s, s->ua_hash, isg,         gg_s,       "f"};
+				add_row(out, 12, vals);
 			} else {
-				// hw_roblox_accounts_lookup_session: 11 columns
+				// hw_roblox_accounts_lookup_session: 12 columns
 				// session_id, account_id, username, display_name, avatar_url, created_at, expires_at, is_admin,
-				// ua_hash, is_guest, guest_gender
-				const char *vals[11] = {s->sid, aid_s, s->username, s->display, "",  ref_s,
-				                        exp_s,  "f",   s->ua_hash,  isg,        gg_s};
-				add_row(out, 11, vals);
+				// ua_hash, is_guest, guest_gender, acct_is_admin
+				const char *vals[12] = {s->sid, aid_s, s->username, s->display, "",   ref_s,
+				                        exp_s,  "f",   s->ua_hash,  isg,        gg_s, "f"};
+				add_row(out, 12, vals);
 			}
 			return 0;
 		}

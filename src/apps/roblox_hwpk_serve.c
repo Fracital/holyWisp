@@ -1467,7 +1467,7 @@ static void state_reload_packs(hwpk_serve_state *st) {
 
 	// 2. Mount remote packs from loopback `rclone serve http` (skipping names already mounted locally).
 	if (st->remote.enabled && n < HWPK_MAX_PACKS) {
-		char (*rnames)[128] = calloc(HWPK_MAX_PACKS, sizeof(*rnames));
+		char(*rnames)[128] = calloc(HWPK_MAX_PACKS, sizeof(*rnames));
 		if (rnames) {
 			size_t rcount = 0;
 			discover_remote_pack_names(&st->remote, rnames, HWPK_MAX_PACKS, &rcount);
