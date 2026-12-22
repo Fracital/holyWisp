@@ -2504,32 +2504,41 @@ static int ci_serve(const char *host, int port, int concurrency, const char *ui_
 		pthread_create(&workers[i], NULL, ci_worker_thread, NULL);
 	}
 
-	int sfd = socket(AF_INET, SOCK_STREAM, 0);
-	if (sfd < 0) {
-		perror("holywisp ci: socket");
-		return 1;
-	}
-	int one = 1;
-	setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	int sfd = -1;
+	int inherited_socket = 0;
+	const char *lf = getenv("LISTEN_FDS");
+	if (lf && atoi(lf) >= 1) {
+		sfd = 3; // SD_LISTEN_FDS_START (systemd socket activation keeps listener alive across restarts)
+		inherited_socket = 1;
+	} else {
+		sfd = socket(AF_INET, SOCK_STREAM, 0);
+		if (sfd < 0) {
+			perror("holywisp ci: socket");
+			return 1;
+		}
+		int one = 1;
+		setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 #ifdef SO_REUSEPORT
-	setsockopt(sfd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+		setsockopt(sfd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
 #endif
-	struct sockaddr_in addr;
-	memset(&addr, 0, sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_port = htons((uint16_t)port);
-	if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
-		fprintf(stderr, "holywisp ci: invalid bind host '%s'\n", host);
-		close(sfd);
-		return 1;
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_port = htons((uint16_t)port);
+		if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+			fprintf(stderr, "holywisp ci: invalid bind host '%s'\n", host);
+			close(sfd);
+			return 1;
+		}
+		if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(sfd, 128) != 0) {
+			perror("holywisp ci: bind/listen");
+			close(sfd);
+			return 1;
+		}
 	}
-	if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(sfd, 64) != 0) {
-		perror("holywisp ci: bind/listen");
-		close(sfd);
-		return 1;
-	}
-	fprintf(stdout, "holywisp-ci (C11) listening on http://%s:%d (public=%s bwrap=%d repos=%zu workers=%d)\n", host,
-	        port, g_ci.secrets.public_url, g_ci.bwrap_ok, g_pinned_repo_count, nworkers);
+	fprintf(stdout,
+	        "holywisp-ci (C11) listening on http://%s:%d (public=%s bwrap=%d repos=%zu workers=%d inherited=%d)\n",
+	        host, port, g_ci.secrets.public_url, g_ci.bwrap_ok, g_pinned_repo_count, nworkers, inherited_socket);
 	fflush(stdout);
 
 	for (;;) {
