@@ -255,6 +255,43 @@ static int setup_overlay_or_bind(const char *lower_dir, const char *upper_dir, c
 	return 0;
 }
 
+/* Forward-compatibility Landlock ABI v2-v6 definitions for older UAPI headers (e.g. Ubuntu 22.04). */
+#ifndef LANDLOCK_ACCESS_FS_REFER
+#define LANDLOCK_ACCESS_FS_REFER (1ULL << 13)
+#endif
+#ifndef LANDLOCK_ACCESS_FS_TRUNCATE
+#define LANDLOCK_ACCESS_FS_TRUNCATE (1ULL << 14)
+#endif
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV (1ULL << 15)
+#endif
+#ifndef LANDLOCK_ACCESS_NET_BIND_TCP
+#define LANDLOCK_ACCESS_NET_BIND_TCP (1ULL << 0)
+#endif
+#ifndef LANDLOCK_ACCESS_NET_CONNECT_TCP
+#define LANDLOCK_ACCESS_NET_CONNECT_TCP (1ULL << 1)
+#endif
+#ifndef LANDLOCK_RULE_NET_PORT
+#define LANDLOCK_RULE_NET_PORT 2
+#endif
+#ifndef LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+#define LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)
+#endif
+#ifndef LANDLOCK_SCOPE_SIGNAL
+#define LANDLOCK_SCOPE_SIGNAL (1ULL << 1)
+#endif
+
+struct hw_landlock_ruleset_attr {
+	uint64_t handled_access_fs;
+	uint64_t handled_access_net;
+	uint64_t scoped;
+};
+
+struct hw_landlock_net_port_attr {
+	uint64_t allowed_access;
+	uint64_t port;
+};
+
 static int landlock_allow_path(int ruleset_fd, const char *path, uint64_t access, uint64_t handled_fs) {
 	uint64_t masked = access & handled_fs;
 	if (!path || !*path || masked == 0) return 0;
@@ -294,13 +331,13 @@ static int apply_landlock(const hw_sandbox_opts *opts, const char *ephem_home, c
 	if (abi >= 3) fs_all |= LANDLOCK_ACCESS_FS_TRUNCATE;
 	if (abi >= 5) fs_all |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
 
-	struct landlock_ruleset_attr attr;
+	struct hw_landlock_ruleset_attr attr;
 	memset(&attr, 0, sizeof(attr));
 	attr.handled_access_fs = fs_all;
 
-	size_t attr_size = offsetof(struct landlock_ruleset_attr, handled_access_net);
+	size_t attr_size = offsetof(struct hw_landlock_ruleset_attr, handled_access_net);
 	if (abi >= 4) {
-		attr_size = offsetof(struct landlock_ruleset_attr, scoped);
+		attr_size = offsetof(struct hw_landlock_ruleset_attr, scoped);
 		if (!opts->allow_network) {
 			attr.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
 		}
@@ -368,14 +405,14 @@ static int apply_landlock(const hw_sandbox_opts *opts, const char *ephem_home, c
 
 	if (abi >= 4 && !opts->allow_network) {
 		for (size_t i = 0; i < opts->allow_tcp_connect_count && opts->allow_tcp_connect; i++) {
-			struct landlock_net_port_attr net_attr;
+			struct hw_landlock_net_port_attr net_attr;
 			memset(&net_attr, 0, sizeof(net_attr));
 			net_attr.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_TCP;
 			net_attr.port = opts->allow_tcp_connect[i];
 			(void)syscall(SYS_landlock_add_rule, rs_fd, LANDLOCK_RULE_NET_PORT, &net_attr, 0u);
 		}
 		for (size_t i = 0; i < opts->allow_tcp_bind_count && opts->allow_tcp_bind; i++) {
-			struct landlock_net_port_attr net_attr;
+			struct hw_landlock_net_port_attr net_attr;
 			memset(&net_attr, 0, sizeof(net_attr));
 			net_attr.allowed_access = LANDLOCK_ACCESS_NET_BIND_TCP;
 			net_attr.port = opts->allow_tcp_bind[i];

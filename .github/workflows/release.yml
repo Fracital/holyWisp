@@ -340,17 +340,22 @@ jobs:
           ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          ZIG_BIN="$(command -v zig)"
           mkdir -p build/zig-wrap
-          printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "$ZIG_TARGET" > build/zig-wrap/cc
-          printf '#!/bin/sh\nexec zig c++ -target %s "$@"\n' "$ZIG_TARGET" > build/zig-wrap/cxx
-          chmod +x build/zig-wrap/cc build/zig-wrap/cxx
+          printf '#!/bin/sh\nexec "%s" cc -target %s "$@"\n' "$ZIG_BIN" "$ZIG_TARGET" > build/zig-wrap/cc
+          printf '#!/bin/sh\nexec "%s" c++ -target %s "$@"\n' "$ZIG_BIN" "$ZIG_TARGET" > build/zig-wrap/cxx
+          printf '#!/bin/sh\nexec "%s" ar "$@"\n' "$ZIG_BIN" > build/zig-wrap/ar
+          printf '#!/bin/sh\nexec "%s" ranlib "$@"\n' "$ZIG_BIN" > build/zig-wrap/ranlib
+          chmod +x build/zig-wrap/cc build/zig-wrap/cxx build/zig-wrap/ar build/zig-wrap/ranlib
           cmake -S . -B "build/cross-$PLATFORM" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME="$SYS_NAME" \
             -DCMAKE_SYSTEM_PROCESSOR="$SYS_PROC" \
             -DCMAKE_C_COMPILER="$PWD/build/zig-wrap/cc" \
             -DCMAKE_CXX_COMPILER="$PWD/build/zig-wrap/cxx" \
-            -DCMAKE_AR="$(command -v zig)" \
+            -DCMAKE_AR="$PWD/build/zig-wrap/ar" \
+            -DCMAKE_RANLIB="$PWD/build/zig-wrap/ranlib" \
             -DHW_BUILD_TESTS=OFF \
             -DHW_WITH_OPENSSL=OFF \
             -DHW_WITH_LUAU_UPSTREAM=OFF
