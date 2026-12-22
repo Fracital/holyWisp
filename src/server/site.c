@@ -585,35 +585,59 @@ void hw_site_table_stop_watchers(hw_site_table *t) {
 	}
 }
 
+static void site_table_destroy_now(hw_site_table *t) {
+	// Stop and destroy watchers/git_sync FIRST so no background thread touches nextjs/hmr during teardown.
+	if (t->watcher) hw_worktree_watch_free(t->watcher);
+	for (int i = 0; i < t->count; i++) {
+		if (t->sites[i].git_sync) hw_git_sync_free(t->sites[i].git_sync);
+	}
+	for (int i = 0; i < t->count; i++) {
+		if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
+		if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
+		if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
+		if (t->sites[i].has_root_fd && t->sites[i].root_fd >= 0) {
+			close(t->sites[i].root_fd);
+			t->sites[i].root_fd = -1;
+			t->sites[i].has_root_fd = 0;
+		}
+	}
+	hw_asset_cache *ac = atomic_load_explicit(&t->asset_cache, memory_order_relaxed);
+	if (ac) hw_asset_cache_free(ac);
+	if (t->js_host) hw_js_host_free(t->js_host);
+	if (t->shared_redis) {
+		hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
+		hw_app_redis_adapter_free(t->shared_redis);
+	}
+	if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
+	atomic_fetch_add_explicit(&g_site_epoch, 1, memory_order_release);
+	free(t->sites);
+	free(t);
+}
+
+static void *site_table_reap_thread(void *arg) {
+	site_table_destroy_now((hw_site_table *)arg);
+	return NULL;
+}
+
 void hw_site_table_unref(hw_site_table *t) {
 	if (!t) return;
 	if (atomic_fetch_sub(&t->refs, 1) == 1) {
-		// Stop and destroy watchers/git_sync FIRST so no background thread touches nextjs/hmr during teardown.
-		if (t->watcher) hw_worktree_watch_free(t->watcher);
-		for (int i = 0; i < t->count; i++) {
-			if (t->sites[i].git_sync) hw_git_sync_free(t->sites[i].git_sync);
+		site_table_destroy_now(t);
+	}
+}
+
+void hw_site_table_unref_async(hw_site_table *t) {
+	if (!t) return;
+	if (atomic_fetch_sub(&t->refs, 1) == 1) {
+		pthread_t th;
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&th, &attr, site_table_reap_thread, t) != 0) {
+			// Fallback to inline teardown only if thread creation fails.
+			site_table_destroy_now(t);
 		}
-		for (int i = 0; i < t->count; i++) {
-			if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
-			if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
-			if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
-			if (t->sites[i].has_root_fd && t->sites[i].root_fd >= 0) {
-				close(t->sites[i].root_fd);
-				t->sites[i].root_fd = -1;
-				t->sites[i].has_root_fd = 0;
-			}
-		}
-		hw_asset_cache *ac = atomic_load_explicit(&t->asset_cache, memory_order_relaxed);
-		if (ac) hw_asset_cache_free(ac);
-		if (t->js_host) hw_js_host_free(t->js_host);
-		if (t->shared_redis) {
-			hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
-			hw_app_redis_adapter_free(t->shared_redis);
-		}
-		if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
-		atomic_fetch_add_explicit(&g_site_epoch, 1, memory_order_release);
-		free(t->sites);
-		free(t);
+		pthread_attr_destroy(&attr);
 	}
 }
 

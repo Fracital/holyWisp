@@ -241,7 +241,7 @@ static void app_ws_ref(hw_app_ws_state *aws) {
 static void app_ws_unref(hw_app_ws_state *aws) {
 	if (!aws) return;
 	if (atomic_fetch_sub_explicit(&aws->refs, 1, memory_order_acq_rel) == 1) {
-		if (aws->sites_ref) hw_site_table_unref(aws->sites_ref);
+		if (aws->sites_ref) hw_site_table_unref_async(aws->sites_ref);
 		free(aws);
 	}
 }
@@ -505,7 +505,7 @@ void conn_close(hw_conn *c) {
 		app_ws_unref(aws);
 	}
 	if (c->wisp_sites_ref) {
-		hw_site_table_unref(c->wisp_sites_ref);
+		hw_site_table_unref_async(c->wisp_sites_ref);
 		c->wisp_sites_ref = NULL;
 		c->wisp_site = NULL;
 	}

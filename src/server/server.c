@@ -1710,7 +1710,7 @@ static void sites_swap_task(hw_loop *loop, void *ud) {
 	if (m->swap_sites) {
 		worker_l0_drain(w);
 		worker_open_files_invalidate(w, 0);
-		hw_site_table_unref(w->sites);
+		hw_site_table_unref_async(w->sites);
 		w->sites = m->sites;
 	}
 	if (m->swap_upstreams) {

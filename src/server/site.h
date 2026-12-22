@@ -186,6 +186,9 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 // before `prebake-cmd` creates `<prebake-out>/current`).
 int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap);
 void hw_site_table_unref(hw_site_table *t);
+// Non-blocking unref for worker event-loop threads: offloads blocking teardown
+// (app module destroy, watchers, DB pools) to a detached reaper thread when refs hit 0.
+void hw_site_table_unref_async(hw_site_table *t);
 // Lazily initialize and return the sharded L1 static asset cache owned by `t`.
 struct hw_asset_cache *hw_site_table_asset_cache(hw_site_table *t);
 // Canonical Accept-Encoding preference tag ("zbg", "bg", "g", "raw", ...) for L1 cache keys.
