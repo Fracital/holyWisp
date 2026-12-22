@@ -626,6 +626,197 @@ static void test_tls_large_https_put(void) {
 	pthread_join(th, NULL);
 	hw_server_free(srv);
 }
+
+// ---- Test 6: Single-record HTTPS POST (8898 B) through rproxy drains SSL_pending tail -------
+
+typedef struct rproxy_post_backend {
+	int listen_fd;
+	uint16_t port;
+	size_t expected_len;
+	size_t got_body_len;
+	int pattern_ok;
+} rproxy_post_backend;
+
+static void *rproxy_post_backend_thread(void *arg) {
+	rproxy_post_backend *b = (rproxy_post_backend *)arg;
+	int cfd = accept(b->listen_fd, NULL, NULL);
+	if (cfd < 0) return NULL;
+	struct timeval tv = {.tv_sec = 3, .tv_usec = 0};
+	(void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	(void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+	uint8_t buf[16384];
+	size_t total = 0;
+	size_t head_end = 0;
+	while (total < sizeof(buf)) {
+		ssize_t n = recv(cfd, buf + total, sizeof(buf) - total, 0);
+		if (n <= 0) break;
+		total += (size_t)n;
+		if (head_end == 0) {
+			for (size_t i = 0; i + 3 < total; i++) {
+				if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+					head_end = i + 4;
+					break;
+				}
+			}
+		}
+		if (head_end > 0 && total - head_end >= b->expected_len) break;
+	}
+
+	if (head_end > 0 && total >= head_end) {
+		size_t blen = total - head_end;
+		b->got_body_len = blen;
+		int ok = (blen == b->expected_len);
+		for (size_t i = 0; ok && i < blen; i++) {
+			uint8_t exp = (i == 0) ? (uint8_t)'S' : (i + 1 == blen ? (uint8_t)'E' : (uint8_t)('a' + (i % 26)));
+			if (buf[head_end + i] != exp) ok = 0;
+		}
+		b->pattern_ok = ok;
+	}
+
+	char reply[256];
+	char body[64];
+	int blen = snprintf(body, sizeof(body), "received=%zu", b->got_body_len);
+	int rlen = snprintf(reply, sizeof(reply),
+	                    "HTTP/1.1 200 OK\r\n"
+	                    "Content-Type: text/plain\r\n"
+	                    "Content-Length: %d\r\n"
+	                    "Connection: close\r\n\r\n%s",
+	                    blen, body);
+	if (rlen > 0) (void)send(cfd, reply, (size_t)rlen, 0);
+	close(cfd);
+	return NULL;
+}
+
+static void test_tls_rproxy_single_record_post(void) {
+	const size_t body_len = 8898u;
+	rproxy_post_backend backend;
+	memset(&backend, 0, sizeof(backend));
+	backend.expected_len = body_len;
+
+	backend.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(backend.listen_fd >= 0, "backend socket");
+	int one = 1;
+	(void)setsockopt(backend.listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in bsin;
+	memset(&bsin, 0, sizeof(bsin));
+	bsin.sin_family = AF_INET;
+	bsin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bsin.sin_port = 0;
+	CHECK(bind(backend.listen_fd, (struct sockaddr *)&bsin, sizeof(bsin)) == 0, "backend bind");
+	socklen_t bslen = sizeof(bsin);
+	CHECK(getsockname(backend.listen_fd, (struct sockaddr *)&bsin, &bslen) == 0, "backend getsockname");
+	backend.port = ntohs(bsin.sin_port);
+	CHECK(listen(backend.listen_fd, 4) == 0, "backend listen");
+
+	pthread_t bth;
+	CHECK(pthread_create(&bth, NULL, rproxy_post_backend_thread, &backend) == 0, "pthread_create backend");
+
+	char conf_path[128];
+	snprintf(conf_path, sizeof(conf_path), "/tmp/hw_test_tls_rproxy_%ld.conf", (long)getpid());
+	FILE *cf = fopen(conf_path, "w");
+	CHECK(cf != NULL, "fopen temp nginx conf");
+	fprintf(cf,
+	        "server {\n"
+	        "    listen 443 ssl;\n"
+	        "    server_name 127.0.0.1;\n"
+	        "    location /webhook/ {\n"
+	        "        proxy_pass http://127.0.0.1:%u;\n"
+	        "    }\n"
+	        "}\n",
+	        (unsigned)backend.port);
+	fclose(cf);
+
+	uint16_t https_port = pick_free_tcp_port();
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.https_port = https_port;
+	cfg.workers = 1;
+	cfg.handshake_timeout_ms = 2000;
+	snprintf(cfg.nginx_config, sizeof(cfg.nginx_config), "%s", conf_path);
+
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new failed for rproxy https_port=%u", (unsigned)https_port);
+
+	pthread_t sth;
+	CHECK(pthread_create(&sth, NULL, run_server_thread, srv) == 0, "pthread_create server");
+
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0, "client socket");
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_port = htons(https_port);
+	struct timeval tv = {.tv_sec = 4, .tv_usec = 0};
+	CHECK(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0, "SO_RCVTIMEO");
+	CHECK(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0, "SO_SNDTIMEO");
+	CHECK(connect(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0, "connect https");
+
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	CHECK(ctx != NULL, "SSL_CTX_new");
+	SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+	SSL *ssl = SSL_new(ctx);
+	CHECK(ssl != NULL, "SSL_new");
+	CHECK(SSL_set_fd(ssl, fd) == 1, "SSL_set_fd");
+	CHECK(SSL_connect(ssl) == 1, "SSL_connect");
+
+	// Pack headers + full 8898-byte body into a single SSL_write() call so they arrive in one TLS
+	// record and the body tail sits in OpenSSL SSL_pending() on conn_start_rproxy() handoff.
+	uint8_t *req = malloc(body_len + 512u);
+	CHECK(req != NULL, "malloc req");
+	int hlen = snprintf((char *)req, 512u,
+	                    "POST /webhook/github HTTP/1.1\r\n"
+	                    "Host: 127.0.0.1\r\n"
+	                    "Content-Type: application/json\r\n"
+	                    "Content-Length: %zu\r\n"
+	                    "Connection: close\r\n\r\n",
+	                    body_len);
+	CHECK(hlen > 0 && hlen < 512, "snprintf post head");
+	for (size_t i = 0; i < body_len; i++) {
+		req[(size_t)hlen + i] = (i == 0) ? (uint8_t)'S'
+		                                 : (i + 1 == body_len ? (uint8_t)'E' : (uint8_t)('a' + (i % 26)));
+	}
+	size_t total_req = (size_t)hlen + body_len;
+
+	uint64_t t0 = mono_ms();
+	int wn = SSL_write(ssl, req, (int)total_req);
+	CHECK(wn == (int)total_req, "single SSL_write failed: %d != %zu", wn, total_req);
+	free(req);
+
+	char resp[512];
+	size_t rpos = 0;
+	while (rpos < sizeof(resp) - 1) {
+		int rn = SSL_read(ssl, resp + rpos, (int)(sizeof(resp) - 1 - rpos));
+		if (rn <= 0) break;
+		rpos += (size_t)rn;
+	}
+	resp[rpos] = '\0';
+	uint64_t elapsed = mono_ms() - t0;
+
+	CHECK(rpos > 0, "empty HTTPS response after 8898 B single-record POST (elapsed=%llums)",
+	      (unsigned long long)elapsed);
+	CHECK(strstr(resp, "200 OK") != NULL, "expected 200 OK, got: %.120s", resp);
+	CHECK(strstr(resp, "received=8898") != NULL, "expected received=8898, got: %.120s", resp);
+	CHECK(elapsed < 2000ULL, "8898 B single-record HTTPS POST stalled: %llums", (unsigned long long)elapsed);
+
+	SSL_shutdown(ssl);
+	SSL_free(ssl);
+	SSL_CTX_free(ctx);
+	close(fd);
+
+	hw_server_stop(srv);
+	pthread_join(sth, NULL);
+	hw_server_free(srv);
+	pthread_join(bth, NULL);
+	close(backend.listen_fd);
+	unlink(conf_path);
+
+	CHECK_EQ(backend.got_body_len, body_len);
+	CHECK_EQ(backend.pattern_ok, 1);
+}
 #endif
 
 int main(void) {
@@ -636,6 +827,7 @@ int main(void) {
 #ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
 	RUN(test_tls_large_https_put);
+	RUN(test_tls_rproxy_single_record_post);
 #endif
 	return 0;
 }
