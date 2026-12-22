@@ -161,6 +161,17 @@ static void handle_backend_conn(mock_backend *mb, int cfd) {
 			}
 		}
 
+		// 401 with Connection: close endpoint (mirrors conn.c closing on HTTP >= 400).
+		if (strcmp(req.method, "GET") == 0 && strcmp(req.path, "/close-401") == 0) {
+			static const char resp[] = "HTTP/1.1 401 Unauthorized\r\n"
+			                           "Content-Type: application/json\r\n"
+			                           "Content-Length: 14\r\n"
+			                           "Connection: close\r\n"
+			                           "\r\n{\"error\":true}";
+			(void)send_all(cfd, resp, sizeof(resp) - 1);
+			break;
+		}
+
 		// POST echo endpoint.
 		if (strcmp(req.method, "POST") == 0 && strcmp(req.path, "/echo") == 0) {
 			const char *cl_s = hw_http_header_get(&req, "Content-Length");
@@ -1187,6 +1198,175 @@ static void test_security_batch_b(void) {
 	mock_backend_stop(&mb);
 }
 
+// ---- Test 9: Keepalive liveness probe always runs even < 100 ms after parking ----------------
+
+static void test_keepalive_liveness_always_checked(void) {
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(12345);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "liveness socketpair");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "liveness nonblock");
+	CHECK_EQ(hw_up_keepalive_put(&ka, sv[0], (const struct sockaddr *)&addr, sizeof(addr)), 0);
+	CHECK_EQ(ka.count, 1);
+
+	// Close peer immediately (< 100 ms after park). Without the always-on probe,
+	// hw_up_keepalive_get() skips poll() and hands back the dead fd.
+	close(sv[1]);
+	int got = hw_up_keepalive_get(&ka, (const struct sockaddr *)&addr, sizeof(addr));
+	CHECK_EQ(got, -1);
+	CHECK_EQ(ka.count, 0);
+
+	hw_up_keepalive_drain(&ka);
+}
+
+// ---- Test 10: Backend Connection: close (401) is never parked in keepalive pool ---------------
+
+static void test_backend_conn_close_not_parked(void) {
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "close401");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 1, 10, 0) == 0, "add backend");
+	CHECK_EQ(hw_upstream_backend_resolve(&pool.backends[0]), 0);
+
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	const char *raw_req = "GET /close-401 HTTP/1.1\r\n"
+	                      "Host: close401.example.com\r\n"
+	                      "\r\n";
+	hw_http_request req;
+	CHECK(hw_http_parse_request((const uint8_t *)raw_req, strlen(raw_req), &req) > 0, "parse req");
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "client socketpair");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "client nonblock");
+
+	done_state ds = {0, 0};
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = loop;
+	opts.pool = &pool;
+	opts.ka_pool = &ka;
+	opts.client_fd = sv[0];
+	opts.req = &req;
+	opts.client_ip = "203.0.113.88";
+	opts.client_keepalive = 1;
+	opts.on_done = on_rproxy_done;
+	opts.ud = &ds;
+
+	hw_rproxy *rp = hw_rproxy_start(&opts);
+	CHECK(rp != NULL, "rproxy_start 401");
+	drive_until_done(loop, &ds, 3000);
+	CHECK_EQ(ds.status, 0);
+	CHECK_EQ(hw_rproxy_status_code(rp), 401);
+	CHECK_EQ(ka.count, 0);
+
+	hw_rproxy_free(rp);
+	close(sv[0]);
+	close(sv[1]);
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
+// ---- Test 11: POST with body skips parked keepalive fd and is never parked --------------------
+
+static void test_post_body_skips_keepalive_pool(void) {
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "postka");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 1, 10, 0) == 0, "add backend");
+	CHECK_EQ(hw_upstream_backend_resolve(&pool.backends[0]), 0);
+
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	// Park a socket whose peer closes right after hw_rproxy_start().
+	// Because POST with a body must not reuse a parked keepalive fd, it dials fresh and gets 200.
+	int stale_sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, stale_sv) == 0, "stale socketpair");
+	CHECK(hw_set_nonblock(stale_sv[0]) == 0, "stale nonblock");
+	CHECK_EQ(hw_up_keepalive_put(&ka, stale_sv[0], (const struct sockaddr *)&pool.backends[0].addr,
+	                             pool.backends[0].addr_len),
+	         0);
+	CHECK_EQ(ka.count, 1);
+
+	const char *body = "{\"ok\":true}";
+	char raw_req[256];
+	int rlen = snprintf(raw_req, sizeof(raw_req),
+	                    "POST /echo HTTP/1.1\r\n"
+	                    "Host: postka.example.com\r\n"
+	                    "Content-Length: %zu\r\n"
+	                    "\r\n%s",
+	                    strlen(body), body);
+	CHECK(rlen > 0, "format post req");
+	hw_http_request req;
+	int hlen = hw_http_parse_request((const uint8_t *)raw_req, (size_t)rlen, &req);
+	CHECK(hlen > 0, "parse post req");
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "client socketpair");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "client nonblock");
+
+	done_state ds = {0, 0};
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = loop;
+	opts.pool = &pool;
+	opts.ka_pool = &ka;
+	opts.client_fd = sv[0];
+	opts.req = &req;
+	opts.initial_body = (const uint8_t *)raw_req + hlen;
+	opts.initial_body_len = (size_t)(rlen - hlen);
+	opts.client_ip = "203.0.113.99";
+	opts.client_keepalive = 1;
+	opts.on_done = on_rproxy_done;
+	opts.ud = &ds;
+
+	hw_rproxy *rp = hw_rproxy_start(&opts);
+	CHECK(rp != NULL, "rproxy_start post");
+	// The parked socket was NOT consumed by the POST request.
+	CHECK_EQ(ka.count, 1);
+	close(stale_sv[1]);
+
+	drive_until_done(loop, &ds, 3000);
+	CHECK_EQ(ds.status, 0);
+	CHECK_EQ(hw_rproxy_status_code(rp), 200);
+	CHECK_EQ(atomic_load(&mb.accepted_conns), 1);
+	CHECK_EQ(atomic_load(&mb.requests_handled), 1);
+	// The POST socket was not parked back either; only the untouched stale fd remains.
+	CHECK_EQ(ka.count, 1);
+
+	char resp[512];
+	ssize_t n = recv(sv[1], resp, sizeof(resp) - 1, 0);
+	CHECK(n > 0, "recv post resp");
+	resp[n] = '\0';
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "200 on post: %s", resp);
+	CHECK(strstr(resp, body) != NULL, "echo body on post: %s", resp);
+
+	hw_rproxy_free(rp);
+	close(sv[0]);
+	close(sv[1]);
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
 int main(void) {
 	RUN(test_http_get_and_keepalive);
 	RUN(test_range_streaming);
@@ -1196,6 +1376,9 @@ int main(void) {
 	RUN(test_smuggling_and_hop_headers);
 	RUN(test_stale_keepalive_single_backend);
 	RUN(test_security_batch_b);
+	RUN(test_keepalive_liveness_always_checked);
+	RUN(test_backend_conn_close_not_parked);
+	RUN(test_post_body_skips_keepalive_pool);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

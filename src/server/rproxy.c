@@ -5,6 +5,7 @@
 
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
+#include "holywisp/log.h"
 #include "holywisp/sys.h"
 
 #include "hdr_norm.h"
@@ -171,6 +172,9 @@ struct hw_rproxy {
 	int up_eof;
 	int up_err;
 	int last_fail_timeout;
+	int last_errno;
+	const char *fail_stage;
+	char last_target[272];
 
 	// Configuration & limits.
 	uint64_t max_body_size;
@@ -654,7 +658,7 @@ static void rproxy_release_upstream(hw_rproxy *rp, int park_keepalive) {
 
 	int will_park = (fd >= 0 && park_keepalive && rp->ka_pool && b && b->resolved && rp->up_keepalive &&
 	                 !rp->disable_keepalive && !rp->req_is_upgrade && !rp->upgraded && rp->req_body_done &&
-	                 !rp->up_err && !rp->up_eof && !rp->resp_extra_bytes);
+	                 rp->body_bytes_sent == 0 && !rp->up_err && !rp->up_eof && !rp->resp_extra_bytes);
 	int pooled_loop = (will_park && rp->ka_pool->loop == rp->loop && rp->up_registered);
 
 	if (rp->up_registered && fd >= 0) {
@@ -715,8 +719,28 @@ static void rproxy_finish(hw_rproxy *rp, int status) {
 	}
 }
 
+static void rproxy_set_fail(hw_rproxy *rp, const char *stage, int err) {
+	rp->fail_stage = stage;
+	rp->last_errno = err;
+}
+
+static void rproxy_note_target(hw_rproxy *rp, const hw_upstream_backend *b) {
+	if (!b || !b->host[0]) {
+		snprintf(rp->last_target, sizeof(rp->last_target), "none:0");
+		return;
+	}
+	snprintf(rp->last_target, sizeof(rp->last_target), "%s:%u", b->host, (unsigned)b->port);
+}
+
 // Queue a synthetic HTTP/1.1 error reply to client_fd when no upstream bytes have been sent yet.
 static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
+	if (code >= 500) {
+		const char *target = rp->last_target[0] ? rp->last_target : "none:0";
+		int err = rp->last_errno;
+		HW_WARN("rproxy", "%d %s stage=%s target=%s attempt=%d/%d reused=%d errno=%d (%s)", code, reason,
+		        rp->fail_stage ? rp->fail_stage : "unknown", target, rp->attempts, rp->max_attempts, rp->up_reused, err,
+		        err ? strerror(err) : "none");
+	}
 	rproxy_release_upstream(rp, 0);
 	if (rp->resp_bytes_sent > 0) {
 		rproxy_finish(rp, HW_ERR_IO);
@@ -1133,6 +1157,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			return 0;
 		} else {
+			rproxy_set_fail(rp, "send_req_head", n < 0 ? errno : 0);
 			return rproxy_retry_or_fail(rp, 0);
 		}
 	}
@@ -1149,6 +1174,7 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			return 0;
 		} else {
+			rproxy_set_fail(rp, "send_req_body", n < 0 ? errno : 0);
 			return rproxy_retry_or_fail(rp, 0);
 		}
 	}
@@ -1261,9 +1287,13 @@ static int rproxy_up_read(hw_rproxy *rp) {
 				int hrc = hw_hdr_rewrite_rproxy_head(rx, end, rp->extra_resp_headers, rp->req_is_head,
 				                                     rp->req_is_upgrade, keep_client_ok, out, sizeof(out), &norm_len,
 				                                     &meta, &bad_framing);
-				if (hrc < 0 && bad_framing) return rproxy_retry_or_fail(rp, 0);
+				if (hrc < 0 && bad_framing) {
+					rproxy_set_fail(rp, "resp_head_framing", 0);
+					return rproxy_retry_or_fail(rp, 0);
+				}
 				if (hrc < 0 && !bad_framing) {
 					rp->up_keepalive = 0;
+					rproxy_set_fail(rp, "resp_head_rewrite", 0);
 					rproxy_send_error(rp, 502, "Bad Gateway");
 					return 1;
 				}
@@ -1403,10 +1433,12 @@ static int rproxy_up_read(hw_rproxy *rp) {
 			}
 		} else if (n == 0) {
 			rp->up_eof = 1;
+			rproxy_set_fail(rp, "recv_resp_eof_fast", 0);
 			return rproxy_retry_or_fail(rp, 0);
 		} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
 			return 0;
 		} else if (errno != EINTR) {
+			rproxy_set_fail(rp, "recv_resp_err_fast", errno);
 			return rproxy_retry_or_fail(rp, 0);
 		}
 	}
@@ -1419,6 +1451,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					return 1;
 				}
 			} else if (hw_buf_avail(&rp->head_buf) >= RPROXY_MAX_RESP_HEAD) {
+				rproxy_set_fail(rp, "resp_head_too_large", 0);
 				return rproxy_retry_or_fail(rp, 0);
 			}
 			// Fall through directly if head_buf was already seeded with a complete 1xx/101 head.
@@ -1453,6 +1486,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 					}
 					int pr = rproxy_parse_resp_head(rp, hw_buf_head(&rp->head_buf), end);
 					if (pr < 0) {
+						rproxy_set_fail(rp, "resp_head_parse", 0);
 						return rproxy_retry_or_fail(rp, 0);
 					}
 					// Strip hop-by-hop Connection/Keep-Alive, splice site headers, emit client Connection,
@@ -1478,9 +1512,11 @@ static int rproxy_up_read(hw_rproxy *rp) {
 							                                     sizeof(norm_head), &norm_len, &meta, &bad_framing);
 							if (hrc != 0) {
 								rp->up_keepalive = 0;
+								rproxy_set_fail(rp, "resp_head_rewrite_slow", 0);
 								rproxy_send_error(rp, 502, "Bad Gateway");
 								return 1;
 							}
+							if (!meta.up_keepalive) rp->up_keepalive = 0;
 						} else {
 							uint8_t combined_head[RPROXY_MAX_RESP_HEAD + 256];
 							size_t rewritten_len = rproxy_rewrite_resp_head(hw_buf_head(&rp->head_buf), end,
@@ -1490,6 +1526,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 							    hw_hdr_normalize_http1_head(combined_head, rewritten_len, norm_head, sizeof(norm_head),
 							                                &norm_len) != 0) {
 								rp->up_keepalive = 0;
+								rproxy_set_fail(rp, "resp_head_normalize", 0);
 								rproxy_send_error(rp, 502, "Bad Gateway");
 								return 1;
 							}
@@ -1589,12 +1626,14 @@ static int rproxy_up_read(hw_rproxy *rp) {
 				if (rp->resp_head_done) break;
 			} else if (n == 0) {
 				rp->up_eof = 1;
+				rproxy_set_fail(rp, "recv_resp_eof", 0);
 				return rproxy_retry_or_fail(rp, 0);
 			} else if (errno == EINTR) {
 				continue;
 			} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				return 0;
 			} else {
+				rproxy_set_fail(rp, "recv_resp_err", errno);
 				return rproxy_retry_or_fail(rp, 0);
 			}
 		}
@@ -1840,6 +1879,7 @@ static int rproxy_drive_tls_handshake(hw_rproxy *rp) {
 	if (!rp->up_tls) {
 		rp->up_tls = hw_tls_tcp_client_connect(rp->tls_ctx, rp->up_fd, rp->tls_sni[0] ? rp->tls_sni : NULL);
 		if (!rp->up_tls) {
+			rproxy_set_fail(rp, "tls_connect", errno);
 			rproxy_retry_or_fail(rp, 0);
 			return 1;
 		}
@@ -1858,6 +1898,7 @@ static int rproxy_drive_tls_handshake(hw_rproxy *rp) {
 		rproxy_sync_events(rp);
 		return 0;
 	}
+	rproxy_set_fail(rp, "tls_handshake", errno);
 	rproxy_retry_or_fail(rp, 0);
 	return 1;
 }
@@ -1872,6 +1913,7 @@ static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 		socklen_t so_len = (socklen_t)sizeof(so_err);
 		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0) so_err = errno;
 		if (so_err != 0 || (events & (HW_EV_ERROR | HW_EV_HUP))) {
+			rproxy_set_fail(rp, "connect_async", so_err);
 			rproxy_retry_or_fail(rp, 0);
 			return;
 		}
@@ -1893,6 +1935,7 @@ static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 
 	if (rp->state == RPROXY_TLS_HANDSHAKE) {
 		if (events & (HW_EV_ERROR | HW_EV_HUP)) {
+			rproxy_set_fail(rp, "tls_handshake_ev", 0);
 			rproxy_retry_or_fail(rp, 0);
 			return;
 		}
@@ -1902,6 +1945,10 @@ static void rproxy_up_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 
 	if (events & HW_EV_ERROR) {
 		if (!rp->resp_head_done && rp->resp_bytes_received == 0) {
+			int so_err = 0;
+			socklen_t so_len = (socklen_t)sizeof(so_err);
+			if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0) so_err = errno;
+			rproxy_set_fail(rp, "up_ev_error", so_err);
 			rproxy_retry_or_fail(rp, 0);
 		} else {
 			rproxy_release_upstream(rp, 0);
@@ -1926,6 +1973,7 @@ static void rproxy_timer_cb(hw_loop *loop, void *ud) {
 	if (rp->state == RPROXY_DONE) return;
 
 	if (rp->state == RPROXY_CONNECTING || rp->state == RPROXY_TLS_HANDSHAKE) {
+		rproxy_set_fail(rp, "connect_timeout", ETIMEDOUT);
 		rproxy_retry_or_fail(rp, 1);
 		return;
 	}
@@ -1939,6 +1987,7 @@ static void rproxy_timer_cb(hw_loop *loop, void *ud) {
 
 	if (rp->resp_bytes_sent == 0 && rp->state != RPROXY_DRAIN_CLIENT) {
 		if (rp->backend) rproxy_cb_record_fail(rp->backend, now);
+		rproxy_set_fail(rp, "io_timeout", ETIMEDOUT);
 		rproxy_send_error(rp, 504, "Gateway Timeout");
 	} else {
 		rproxy_finish(rp, HW_ERR_TIMEOUT);
@@ -1951,6 +2000,7 @@ void hw_rproxy_check_timeout(hw_rproxy *rp, uint64_t now_ms) {
 	if (now_ms < deadline) return;
 	if (rp->resp_bytes_sent == 0 && rp->state != RPROXY_DRAIN_CLIENT) {
 		if (rp->backend) rproxy_cb_record_fail(rp->backend, now_ms);
+		rproxy_set_fail(rp, "external_timeout", ETIMEDOUT);
 		rproxy_send_error(rp, 504, "Gateway Timeout");
 	} else {
 		rproxy_finish(rp, HW_ERR_TIMEOUT);
@@ -1984,6 +2034,8 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 		}
 
 		if (!b->resolved && hw_upstream_backend_resolve(b) != 0) {
+			rproxy_note_target(rp, b);
+			rproxy_set_fail(rp, "resolve", errno);
 			hw_upstream_mark_fail(b);
 			rproxy_cb_record_fail(b, now_ms);
 			rp->attempts++;
@@ -1993,11 +2045,13 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 
 		rp->attempts++;
 		rp->backend = b;
+		rproxy_note_target(rp, b);
 		hw_upstream_conn_acquire(b);
 
-		// Try reusing a warm idle keepalive fd for non-upgrade HTTP/1.1 requests.
+		// Try reusing a warm idle keepalive fd for non-upgrade HTTP/1.1 requests without a body.
 		int fd = -1;
-		if (!rp->disable_keepalive && !rp->req_is_upgrade && !rp->up_force_fresh && rp->ka_pool) {
+		if (!rp->disable_keepalive && !rp->req_is_upgrade && !rp->up_force_fresh && rp->req_body_mode == BODY_NONE &&
+		    rp->ka_pool) {
 			fd = hw_up_keepalive_get(rp->ka_pool, (const struct sockaddr *)&b->addr, b->addr_len);
 		}
 
@@ -2019,6 +2073,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 					up_ev |= HW_EV_WRITE;
 				}
 				if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
+					rproxy_set_fail(rp, "loop_add_reused", errno);
 					rproxy_release_upstream(rp, 0);
 					rproxy_send_error(rp, 502, "Bad Gateway");
 					return -1;
@@ -2033,6 +2088,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 
 		fd = hw_sys_socket(b->addr.ss_family, SOCK_STREAM, 0, 1);
 		if (fd < 0) {
+			rproxy_set_fail(rp, "socket", errno);
 			rproxy_release_upstream(rp, 0);
 			rproxy_send_error(rp, 502, "Bad Gateway");
 			return -1;
@@ -2049,6 +2105,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 			hw_upstream_mark_ok(b);
 			rp->last_activity_ms = rproxy_now_ms(rp);
 			if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
+				rproxy_set_fail(rp, "loop_add_connected", errno);
 				rproxy_release_upstream(rp, 0);
 				rproxy_send_error(rp, 502, "Bad Gateway");
 				return -1;
@@ -2073,6 +2130,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 			rp->up_reused = 0;
 			rp->state = RPROXY_CONNECTING;
 			if (hw_loop_add_fd(rp->loop, fd, up_ev, rproxy_up_cb, rp) != 0) {
+				rproxy_set_fail(rp, "loop_add_connecting", errno);
 				rproxy_release_upstream(rp, 0);
 				rproxy_send_error(rp, 502, "Bad Gateway");
 				return -1;
@@ -2085,6 +2143,7 @@ static int rproxy_connect_next(hw_rproxy *rp) {
 		}
 
 		// Immediate connect error (e.g. ECONNREFUSED on loopback): mark failed and fail over.
+		rproxy_set_fail(rp, "connect_sync", errno);
 		close(fd);
 		rp->backend = NULL;
 		hw_upstream_conn_release(b);
@@ -2195,7 +2254,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	rp->buf_high_water = opts->buf_high_water > 0 ? opts->buf_high_water : HW_RPROXY_DEFAULT_BUF_HIGH;
 
 	int max_att = opts->max_retries > 0 ? opts->max_retries + 1 : opts->pool->backend_count;
-	if (max_att < 1) max_att = 1;
+	if (max_att < 2) max_att = 2;
 	if (max_att > RPROXY_MAX_RETRIES + 1) max_att = RPROXY_MAX_RETRIES + 1;
 	rp->max_attempts = max_att;
 

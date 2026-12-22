@@ -411,10 +411,9 @@ int hw_up_keepalive_get(hw_up_keepalive_pool *kp, const struct sockaddr *addr, s
 			continue;
 		}
 		int fd = kp->slots[i].fd;
-		uint64_t idle_since = kp->slots[i].idle_since_ms;
 		ka_remove_at(kp, i);
-		// Skip poll() liveness probe for sockets parked < 100 ms (and ka_idle_cb watches parked fds on loop).
-		if ((now >= idle_since && (now - idle_since) < 100ULL) || fd_is_idle_alive(fd)) return fd;
+		// Always probe socket liveness before handing out a parked keepalive fd.
+		if (fd_is_idle_alive(fd)) return fd;
 		ka_close_fd(kp, fd);
 	}
 	return -1;
