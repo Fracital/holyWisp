@@ -22,8 +22,8 @@ static void test_classify_three_way(void) {
 	CHECK(avail >= 5.9 && avail <= 6.0, "headroom=%.2f", avail);
 	CHECK_STR(hw_ci_bench_state_name(HW_BENCH_OK), "ok");
 
-	// Load > 20.0 -> BUSY.
-	CHECK_EQ(hw_ci_bench_classify(1, 20.1, 4.0, 50.0, &avail, reason, sizeof(reason)), HW_BENCH_BUSY);
+	// Load > 60.0 (coarse backstop) -> BUSY.
+	CHECK_EQ(hw_ci_bench_classify(1, 60.1, 4.0, 50.0, &avail, reason, sizeof(reason)), HW_BENCH_BUSY);
 	CHECK(strstr(reason, "load1=") != NULL, "reason=%s", reason);
 
 	// memory.current 7.1 GiB leaves only 4.9 GiB (< 5.0 GiB job MemoryHigh) -> BUSY.
@@ -35,8 +35,8 @@ static void test_classify_three_way(void) {
 	CHECK_EQ(hw_ci_bench_classify(1, 4.44, 4.0, 19.9, &avail, reason, sizeof(reason)), HW_BENCH_BUSY);
 	CHECK(strstr(reason, "disk_free=") != NULL, "reason=%s", reason);
 
-	// Boundary values that must pass: load1=20.0, memory.current=7.0 (headroom=5.0), disk=20.0.
-	CHECK_EQ(hw_ci_bench_classify(1, 20.0, 7.0, 20.0, &avail, reason, sizeof(reason)), HW_BENCH_OK);
+	// Boundary values that must pass: load1=60.0, memory.current=7.0 (headroom=5.0), disk=20.0.
+	CHECK_EQ(hw_ci_bench_classify(1, 60.0, 7.0, 20.0, &avail, reason, sizeof(reason)), HW_BENCH_OK);
 
 	// SSH timeout after authentication means congested (BUSY), not unreachable (DOWN).
 	CHECK_EQ(hw_ci_bench_classify_ssh_timeout(1, 1, 5006, 255, reason, sizeof(reason)), HW_BENCH_BUSY);

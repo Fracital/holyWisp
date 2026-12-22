@@ -25,9 +25,12 @@
 #define HW_CI_BENCH_ASSETS_KRUNK_DIR "/home/dev/ci-bench/assets/krunk"
 
 // Memory headroom gate compares (MemoryHigh 12.0 GiB - memory.current) against the job's own
-// MemoryHigh=5.0 GiB, keeping the slice under its high-water mark while MemoryMax=7.0 GiB is the
-// ceiling. At the 6.04 GiB baseline, headroom is 5.96 GiB (passes 5.0 GiB, fails strict 7.0 GiB).
-#define HW_CI_BENCH_LOAD1_MAX            20.0
+// MemoryMax=5.0 GiB, keeping the slice under its high-water mark (baseline 6.04 + 5.0 = 11.04 < 12.0).
+// Slice pressure (PSI cpu/mem avg10) is the primary congestion gate; load1 > 60 is a coarse backstop
+// because desktop apps alone can push load1 past 20 on a 28-thread host.
+#define HW_CI_BENCH_LOAD1_MAX            60.0
+#define HW_CI_BENCH_PSI_CPU_MAX          25.0
+#define HW_CI_BENCH_PSI_MEM_MAX          15.0
 #define HW_CI_BENCH_MEM_HIGH_GIB         12.0
 #define HW_CI_BENCH_MEM_MIN_HEADROOM_GIB 5.0
 #define HW_CI_BENCH_DISK_MIN_GIB         20.0
@@ -72,6 +75,9 @@ typedef enum hw_ci_bench_exit_kind {
 typedef struct hw_ci_bench_probe_result {
 	hw_ci_bench_state state;
 	double load1;
+	double cpu_psi_avg10;
+	double mem_psi_avg10;
+	uint64_t nr_throttled;
 	double mem_current_gib;
 	double mem_available_gib;
 	double disk_free_gib;

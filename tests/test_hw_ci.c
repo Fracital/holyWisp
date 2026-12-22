@@ -78,8 +78,8 @@ static void test_runner_config_parser(void) {
 	CHECK_STR(cfg.prefer, "bench");
 	CHECK_STR(cfg.fallback, "devbox");
 	CHECK_EQ(cfg.max_jobs, 8);
-	CHECK_EQ(cfg.memory_high_mb, 5120);
-	CHECK_EQ(cfg.memory_max_mb, 7168);
+	CHECK_EQ(cfg.memory_high_mb, 4096);
+	CHECK_EQ(cfg.memory_max_mb, 5120);
 	CHECK_EQ(cfg.fallback_on_oom, 1);
 
 	const char *custom =

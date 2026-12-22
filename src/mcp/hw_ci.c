@@ -233,10 +233,27 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	snprintf(out->prefer, sizeof(out->prefer), "bench");
 	snprintf(out->fallback, sizeof(out->fallback), "devbox");
 	out->max_jobs = 8;
-	out->memory_high_mb = 5120;
-	out->memory_max_mb = 7168;
+	out->memory_high_mb = 4096;
+	out->memory_max_mb = 5120;
 	out->fallback_on_oom = 1;
+	snprintf(out->gh_check_name, sizeof(out->gh_check_name), "holywisp-ci");
+	out->gh_env_url[0] = '\0';
+	out->gh_required_context_count = 0;
 	if (!json || !json[0]) return;
+	const char *ghsec = strstr(json, "\"github\"");
+	if (ghsec) {
+		const char *gbrace = strchr(ghsec, '{');
+		if (gbrace) {
+			(void)json_get_str_in(gbrace, "checkName", out->gh_check_name, sizeof(out->gh_check_name));
+			(void)json_get_str_in(gbrace, "environmentUrl", out->gh_env_url, sizeof(out->gh_env_url));
+			char ctx_tmp[8][128];
+			int nc = json_parse_str_array(gbrace, "requiredContexts", ctx_tmp, 8, 64);
+			out->gh_required_context_count = nc;
+			for (int i = 0; i < nc; i++) {
+				snprintf(out->gh_required_contexts[i], sizeof(out->gh_required_contexts[i]), "%.63s", ctx_tmp[i]);
+			}
+		}
+	}
 	const char *rsec = strstr(json, "\"runner\"");
 	if (!rsec) return;
 	const char *brace = strchr(rsec, '{');
@@ -773,6 +790,8 @@ typedef struct {
 	ci_step_result step_results[MAX_CI_STEPS];
 	int target_count;
 	ci_target_result targets[MAX_CI_TARGETS];
+	uint64_t gh_installation_id;
+	uint64_t gh_check_run_id;
 } ci_run;
 
 #define MAX_SSE_CLIENTS 128
@@ -794,6 +813,7 @@ typedef struct {
 	int bench_active;
 	char ui_dir[512];
 	ci_secrets secrets;
+	hw_ci_ghapp_cfg ghapp;
 	pthread_mutex_t sse_mu;
 	ci_sse_client sse_clients[MAX_SSE_CLIENTS];
 } ci_server_state;
@@ -1632,6 +1652,45 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	return 0;
 }
 
+static void ghapp_report_check_run(ci_run *r, const hw_ci_runner_cfg *rcfg, const char *status,
+                                   const char *conclusion) {
+	if (!r || !g_ci.ghapp.configured || r->gh_installation_id == 0 || !is_valid_sha40(r->sha)) return;
+	char details_url[256], title[128], summary[2048];
+	snprintf(details_url, sizeof(details_url), "%s/runs/%s", g_ci.secrets.public_url, r->id);
+	snprintf(title, sizeof(title), "%s on %s", conclusion ? conclusion : status, r->runner[0] ? r->runner : "devbox");
+	size_t off = (size_t)snprintf(summary, sizeof(summary), "| Step | Status | Exit | Duration |\n|---|---|---|---|\n");
+	for (int i = 0; i < r->step_count && off + 128 < sizeof(summary); i++) {
+		const ci_step_result *sr = &r->step_results[i];
+		int n = snprintf(summary + off, sizeof(summary) - off, "| %s | %s | %d | %.1fs |\n", sr->name, sr->status,
+		                 sr->exit_code, (double)sr->duration_ms / 1000.0);
+		if (n > 0) off += (size_t)n;
+	}
+	hw_ci_ghapp_check_run_req req;
+	memset(&req, 0, sizeof(req));
+	req.check_name = (rcfg && rcfg->gh_check_name[0]) ? rcfg->gh_check_name : HW_CI_GHAPP_DEFAULT_NAME;
+	req.head_sha = r->sha;
+	req.external_id = r->id;
+	req.status = status;
+	req.conclusion = conclusion;
+	req.details_url = details_url;
+	req.title = title;
+	req.summary = summary;
+	req.environment_url = (rcfg && rcfg->gh_env_url[0]) ? rcfg->gh_env_url : NULL;
+	if (r->gh_check_run_id == 0) {
+		uint64_t cid = 0;
+		if (hw_ci_ghapp_check_run_create(&g_ci.ghapp, r->gh_installation_id, r->repo, &req, &cid) == 0 && cid > 0) {
+			r->gh_check_run_id = cid;
+		}
+	} else {
+		(void)hw_ci_ghapp_check_run_update(&g_ci.ghapp, r->gh_installation_id, r->repo, r->gh_check_run_id, &req);
+	}
+	if (conclusion && rcfg && rcfg->gh_env_url[0]) {
+		const char *dstate = strcmp(conclusion, "success") == 0 ? "success" : "failure";
+		(void)hw_ci_ghapp_deploy_status(&g_ci.ghapp, r->gh_installation_id, r->repo, r->sha, dstate, rcfg->gh_env_url,
+		                                details_url);
+	}
+}
+
 static void execute_ci_run(ci_run *r) {
 	const hw_ci_repo *repo = hw_ci_find_repo(r->repo);
 	if (!repo || !file_exists(repo->repo_path)) {
@@ -1672,6 +1731,7 @@ static void execute_ci_run(ci_run *r) {
 	// 3-way scheduler: prefer host-bench when up & uncongested (slot=1), else fall back to devbox.
 	hw_ci_runner_cfg rcfg;
 	load_repo_runner_cfg(repo->repo_path, &rcfg);
+	ghapp_report_check_run(r, &rcfg, "in_progress", NULL);
 	snprintf(r->runner, sizeof(r->runner), "devbox");
 	int has_cross = (strstr(r->steps[0] ? r->steps : repo->default_steps, "cross:") != NULL);
 	if (!has_cross && strcmp(rcfg.prefer, "bench") == 0 && r->sha[0] && strlen(r->sha) == 40) {
@@ -1714,6 +1774,7 @@ static void execute_ci_run(ci_run *r) {
 				snprintf(desc, sizeof(desc), "%s in %.1fs on host-bench (C11)", r->state,
 				         (double)r->duration_ms / 1000.0);
 				report_gh_status(r, failed ? "failure" : "success", desc);
+				ghapp_report_check_run(r, &rcfg, "completed", failed ? "failure" : "success");
 				return;
 			}
 			// Reset state for clean local devbox retry.
@@ -2028,6 +2089,7 @@ static void execute_ci_run(ci_run *r) {
 	char desc[128];
 	snprintf(desc, sizeof(desc), "%s in %.1fs on devbox (C11)", r->state, (double)r->duration_ms / 1000.0);
 	report_gh_status(r, failed ? "failure" : "success", desc);
+	ghapp_report_check_run(r, &rcfg, "completed", failed ? "failure" : "success");
 }
 
 static void *ci_worker_thread(void *arg) {
@@ -2711,11 +2773,85 @@ static void handle_http_conn(int fd) {
 				send_http(fd, 404, "Not Found", "{\"ok\":false,\"error\":\"ci ui not built\"}\n");
 			}
 		}
+	} else if (strcmp(method, "GET") == 0 && strcmp(path, "/github/app/setup") == 0) {
+		char html[8192];
+		int hlen = hw_ci_ghapp_setup_html(HW_CI_GHAPP_DEFAULT_NAME, g_ci.secrets.public_url, html, sizeof(html));
+		if (hlen > 0) {
+			send_http_typed(fd, 200, "OK", "text/html; charset=utf-8", html, (size_t)hlen);
+		} else {
+			send_http(fd, 500, "Internal Server Error", "{\"ok\":false,\"error\":\"setup render failed\"}\n");
+		}
+	} else if (strcmp(method, "GET") == 0 && strcmp(path, "/github/app/callback") == 0) {
+		char code[256] = "";
+		const char *cp = strstr(query, "code=");
+		if (cp) {
+			cp += 5;
+			size_t ci = 0;
+			while (cp[ci] && cp[ci] != '&' && ci + 1 < sizeof(code)) {
+				code[ci] = cp[ci];
+				ci++;
+			}
+			code[ci] = '\0';
+		}
+		if (!code[0]) {
+			send_http(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"missing manifest code\"}\n");
+		} else {
+			char err_buf[256] = "";
+			hw_ci_ghapp_cfg new_cfg;
+			if (hw_ci_ghapp_exchange_manifest(code, NULL, g_ci.secrets.public_url, &new_cfg, err_buf,
+			                                  sizeof(err_buf)) == 0) {
+				pthread_mutex_lock(&g_ci.mu);
+				g_ci.ghapp = new_cfg;
+				pthread_mutex_unlock(&g_ci.mu);
+				snprintf(resp, sizeof(resp), "{\"ok\":true,\"appId\":%llu,\"slug\":\"%s\"}\n",
+				         (unsigned long long)new_cfg.app_id, new_cfg.app_slug);
+				send_http(fd, 200, "OK", resp);
+			} else {
+				snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}\n",
+				         err_buf[0] ? err_buf : "manifest exchange failed");
+				send_http(fd, 502, "Bad Gateway", resp);
+			}
+		}
 	} else if (strcmp(method, "POST") == 0 && strcmp(path, "/webhook/github") == 0) {
 		char sig[128] = "", evt[64] = "";
 		(void)get_hdr(req, "X-Hub-Signature-256", sig, sizeof(sig));
 		(void)get_hdr(req, "X-GitHub-Event", evt, sizeof(evt));
-		if (!hw_ci_verify_signature(g_ci.secrets.webhook_secret, body, body_len, sig)) {
+		if (g_ci.ghapp.configured && hw_ci_ghapp_verify_webhook(&g_ci.ghapp, sig, body, body_len, (long long)time(NULL),
+		                                                        0, HW_CI_GHAPP_DEFAULT_MAX_AGE)) {
+			hw_ci_ghapp_event gev;
+			int gk = hw_ci_ghapp_parse_webhook(evt, body, &gev);
+			if (gk == HW_GHAPP_EVT_PING) {
+				snprintf(resp, sizeof(resp), "{\"ok\":true,\"pong\":true,\"app\":true}\n");
+				send_http(fd, 200, "OK", resp);
+			} else if (gk == HW_GHAPP_EVT_PUSH || gk == HW_GHAPP_EVT_PR || gk == HW_GHAPP_EVT_CHECK_RERUN) {
+				if (!hw_ci_find_repo(gev.repo)) {
+					send_http(fd, 403, "Forbidden", "{\"ok\":false,\"error\":\"repo not pinned\"}\n");
+				} else {
+					ci_run r;
+					if (enqueue_ci_run(gev.repo, gev.branch, gev.sha, evt, NULL, &r) == 0) {
+						pthread_mutex_lock(&g_ci.mu);
+						for (int i = g_ci.count - 1; i >= 0; i--) {
+							if (strcmp(g_ci.runs[i].id, r.id) == 0) {
+								g_ci.runs[i].gh_installation_id = gev.installation_id;
+								break;
+							}
+						}
+						pthread_mutex_unlock(&g_ci.mu);
+						snprintf(resp, sizeof(resp),
+						         "{\"ok\":true,\"queued\":true,\"runId\":\"%s\",\"targetUrl\":\"%s/runs/%s\"}\n", r.id,
+						         g_ci.secrets.public_url, r.id);
+						send_http(fd, 202, "Accepted", resp);
+					} else {
+						send_http(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"enqueue failed\"}\n");
+					}
+				}
+			} else if (gk < 0) {
+				send_http(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"malformed webhook\"}\n");
+			} else {
+				snprintf(resp, sizeof(resp), "{\"ok\":true,\"ignored\":true,\"reason\":\"%s\"}\n", gev.reason);
+				send_http(fd, 200, "OK", resp);
+			}
+		} else if (!hw_ci_verify_signature(g_ci.secrets.webhook_secret, body, body_len, sig)) {
 			send_http(fd, 401, "Unauthorized", "{\"ok\":false,\"error\":\"invalid or missing webhook signature\"}\n");
 		} else {
 			char repo[128] = "", branch[128] = "", sha[64] = "", reason[256] = "";
@@ -2836,6 +2972,7 @@ static int ci_serve(const char *host, int port, int concurrency, const char *ui_
 	pthread_cond_init(&g_ci.cv, NULL);
 	sse_init();
 	load_secrets(&g_ci.secrets);
+	(void)hw_ci_ghapp_cfg_load(&g_ci.ghapp, NULL);
 	const char *env_ui = getenv("HW_CI_UI_DIR");
 	snprintf(g_ci.ui_dir, sizeof(g_ci.ui_dir), "%s",
 	         (ui_dir && ui_dir[0]) ? ui_dir : ((env_ui && env_ui[0]) ? env_ui : HW_CI_DEFAULT_UI_DIR));

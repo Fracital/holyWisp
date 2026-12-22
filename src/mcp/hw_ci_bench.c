@@ -404,10 +404,13 @@ static int exec_capture_timeout(const char *const argv[], const char *const envp
 	return 255;
 }
 
-static int parse_probe_line(const char *buf, double *load1_out, double *mem_cur_gib_out, double *disk_free_gib_out) {
+static int parse_probe_line(const char *buf, double *load1_out, double *mem_cur_gib_out, double *disk_free_gib_out,
+                            double *cpu_psi_out, double *mem_psi_out, uint64_t *nr_throttled_out) {
 	double load1 = -1.0;
 	long long mem_bytes = -1;
 	long long disk_kb = -1;
+	double cpu_psi = 0.0, mem_psi = 0.0;
+	unsigned long long nr_thr = 0;
 	const char *lp = strstr(buf, "LOAD=");
 	const char *mp = strstr(buf, "MEMCUR=");
 	const char *dp = strstr(buf, "DISKFREE_KB=");
@@ -415,13 +418,20 @@ static int parse_probe_line(const char *buf, double *load1_out, double *mem_cur_
 	if (sscanf(lp, "LOAD=%lf", &load1) != 1) return -1;
 	if (sscanf(mp, "MEMCUR=%lld", &mem_bytes) != 1) return -1;
 	if (sscanf(dp, "DISKFREE_KB=%lld", &disk_kb) != 1) return -1;
+	const char *cp = strstr(buf, "PSICPU=");
+	if (cp) (void)sscanf(cp, "PSICPU=%lf", &cpu_psi);
+	const char *mpsi = strstr(buf, "PSIMEM=");
+	if (mpsi) (void)sscanf(mpsi, "PSIMEM=%lf", &mem_psi);
+	const char *tp = strstr(buf, "THR=");
+	if (tp) (void)sscanf(tp, "THR=%llu", &nr_thr);
 	if (load1 < 0.0 || disk_kb < 0) return -1;
 	*load1_out = load1;
-	// If cgroup memory.current is unavailable (-1), report conservative 0.0 usage? No: mark unavailable as high usage
-	// so we never dispatch blindly without headroom.
 	if (mem_bytes < 0) return -1;
 	*mem_cur_gib_out = (double)mem_bytes / (1024.0 * 1024.0 * 1024.0);
 	*disk_free_gib_out = (double)disk_kb / (1024.0 * 1024.0);
+	if (cpu_psi_out) *cpu_psi_out = cpu_psi;
+	if (mem_psi_out) *mem_psi_out = mem_psi;
+	if (nr_throttled_out) *nr_throttled_out = (uint64_t)nr_thr;
 	return 0;
 }
 
@@ -546,13 +556,19 @@ static void probe_exec_ssh(const char *host, int64_t now_s, hw_ci_bench_probe_re
 
 	static const char probe_cmd[] =
 	    "read l1 _ < /proc/loadavg; "
-	    "mc=$(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/memory.current 2>/dev/null || echo -1); "
+	    "CG=/sys/fs/cgroup/user.slice/user-$(id -u).slice; "
+	    "mc=$(cat $CG/memory.current 2>/dev/null || echo -1); "
 	    "if [ \"$mc\" = \"-1\" ]; then "
 	    "mc=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{if(t>0)printf \"%d\",(t-a)*1024;else print -1}' "
 	    "/proc/meminfo); "
 	    "fi; "
+	    "psic=$(awk '/^some/{for(i=1;i<=NF;i++)if($i~/^avg10=/){sub(/^avg10=/,\"\",$i);print $i}}' "
+	    "$CG/cpu.pressure /proc/pressure/cpu 2>/dev/null | head -1); "
+	    "psim=$(awk '/^some/{for(i=1;i<=NF;i++)if($i~/^avg10=/){sub(/^avg10=/,\"\",$i);print $i}}' "
+	    "$CG/memory.pressure /proc/pressure/memory 2>/dev/null | head -1); "
+	    "thr=$(awk '/^nr_throttled/{print $2}' $CG/cpu.stat 2>/dev/null | head -1); "
 	    "dfk=$(df -Pk /home | awk 'NR==2{print $4}'); "
-	    "echo \"LOAD=$l1 MEMCUR=$mc DISKFREE_KB=$dfk\"";
+	    "echo \"LOAD=$l1 MEMCUR=$mc DISKFREE_KB=$dfk PSICPU=${psic:-0} PSIMEM=${psim:-0} THR=${thr:-0}\"";
 
 	const char *argv[24];
 	if (hw_ci_bench_build_ssh_probe_argv(host, probe_cmd, argv) < 0) {
@@ -574,17 +590,30 @@ static void probe_exec_ssh(const char *host, int64_t now_s, hw_ci_bench_probe_re
 		out->state = hw_ci_bench_classify_ssh_timeout(timed_out, authed, lat_ms, rc, out->reason, sizeof(out->reason));
 		return;
 	}
-	double load1 = 0.0, mem_cur_gib = 0.0, disk_free_gib = 0.0;
-	if (parse_probe_line(buf, &load1, &mem_cur_gib, &disk_free_gib) != 0) {
+	double load1 = 0.0, mem_cur_gib = 0.0, disk_free_gib = 0.0, cpu_psi = 0.0, mem_psi = 0.0;
+	uint64_t nr_thr = 0;
+	if (parse_probe_line(buf, &load1, &mem_cur_gib, &disk_free_gib, &cpu_psi, &mem_psi, &nr_thr) != 0) {
 		out->state = HW_BENCH_DOWN;
 		snprintf(out->reason, sizeof(out->reason), "malformed probe output");
 		return;
 	}
 	out->load1 = load1;
+	out->cpu_psi_avg10 = cpu_psi;
+	out->mem_psi_avg10 = mem_psi;
+	out->nr_throttled = nr_thr;
 	out->mem_current_gib = mem_cur_gib;
 	out->disk_free_gib = disk_free_gib;
 	out->state = hw_ci_bench_classify(1, load1, mem_cur_gib, disk_free_gib, &out->mem_available_gib, out->reason,
 	                                  sizeof(out->reason));
+	if (out->state == HW_BENCH_OK) {
+		if (cpu_psi > HW_CI_BENCH_PSI_CPU_MAX) {
+			out->state = HW_BENCH_BUSY;
+			snprintf(out->reason, sizeof(out->reason), "psi_cpu_avg10=%.1f>%.1f", cpu_psi, HW_CI_BENCH_PSI_CPU_MAX);
+		} else if (mem_psi > HW_CI_BENCH_PSI_MEM_MAX) {
+			out->state = HW_BENCH_BUSY;
+			snprintf(out->reason, sizeof(out->reason), "psi_mem_avg10=%.1f>%.1f", mem_psi, HW_CI_BENCH_PSI_MEM_MAX);
+		}
+	}
 }
 
 int hw_ci_bench_probe_cached(hw_ci_bench_cache *cache, const char *host, int64_t now_s, int ttl_s, int force_refresh,

@@ -17,6 +17,7 @@
 #define HW_MCP_CI_H
 
 #include "holywisp/ci_bench.h"
+#include "holywisp/ci_ghapp.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -82,6 +83,11 @@ typedef struct hw_ci_runner_cfg {
 	char required_tools[8][32];
 	int asset_bind_count;
 	char asset_binds[8][128];
+	// Optional "github" object from .holywisp-ci.json (parsed by hw_ci_parse_runner_config).
+	char gh_check_name[64];
+	char gh_env_url[256];
+	int gh_required_context_count;
+	char gh_required_contexts[8][64];
 } hw_ci_runner_cfg;
 
 // Populate runner config defaults and parse optional "runner" object from .holywisp-ci.json content.
