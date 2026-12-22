@@ -56,6 +56,20 @@ static int is_valid_sha40(const char *s) {
 	return 1;
 }
 
+static int is_safe_rel_path(const char *s) {
+	if (!s || !s[0] || s[0] == '/') return 0;
+	const char *p = s;
+	while (*p) {
+		while (*p == '/') p++;
+		if (!*p) break;
+		const char *seg = p;
+		while (*p && *p != '/') p++;
+		size_t len = (size_t)(p - seg);
+		if (len == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+	}
+	return 1;
+}
+
 // Append a single-quoted POSIX shell token into out[pos..cap).
 static int sh_append_quoted(char *out, size_t cap, size_t *pos, const char *val) {
 	if (!val) return -1;
@@ -344,6 +358,7 @@ static int exec_capture_timeout(const char *const argv[], const char *const envp
 		close(pfd[1]);
 		if (envp) {
 			execve("/usr/bin/ssh", (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
+			_exit(255); // Do not fall back to execvp with unscrubbed parent environ.
 		}
 		execvp(argv[0], (char *const *)(uintptr_t)argv);
 		_exit(255);
@@ -466,6 +481,7 @@ static int exec_probe_split_timeout(const char *const argv[], const char *const 
 		close(efd[1]);
 		if (envp) {
 			execve("/usr/bin/ssh", (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
+			_exit(255); // Do not fall back to execvp with unscrubbed parent environ.
 		}
 		execvp(argv[0], (char *const *)(uintptr_t)argv);
 		_exit(255);
@@ -673,6 +689,7 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 	snprintf(remote_wt, sizeof(remote_wt), "%s/%s", HW_CI_BENCH_WORK_DIR, spec->run_id);
 	snprintf(remote_cache, sizeof(remote_cache), "%s/%s", HW_CI_BENCH_CACHE_DIR, spec->repo_slug);
 	if (step->cwd_rel && step->cwd_rel[0]) {
+		if (!is_safe_rel_path(step->cwd_rel)) return -1;
 		int cw = snprintf(step_cwd, sizeof(step_cwd), "%s/%s", remote_wt, step->cwd_rel);
 		if (cw < 0 || (size_t)cw >= sizeof(step_cwd)) return -1;
 	} else {
@@ -685,8 +702,11 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 	if (sh_append_raw(out, out_cap, &pos, "[ -f /home/dev/ci-bench/env.sh ] && . /home/dev/ci-bench/env.sh; ") != 0) {
 		return -1;
 	}
+	char remote_npm_cache[BENCH_PATH_CAP + 8];
+	snprintf(remote_npm_cache, sizeof(remote_npm_cache), "%s/npm", remote_cache);
 	if (sh_append_raw(out, out_cap, &pos, "mkdir -p ") != 0 ||
 	    sh_append_quoted(out, out_cap, &pos, remote_cache) != 0 || sh_append_raw(out, out_cap, &pos, " ") != 0 ||
+	    sh_append_quoted(out, out_cap, &pos, remote_npm_cache) != 0 || sh_append_raw(out, out_cap, &pos, " ") != 0 ||
 	    sh_append_quoted(out, out_cap, &pos, HW_CI_BENCH_CCACHE_DIR) != 0 ||
 	    sh_append_raw(out, out_cap, &pos, "; ") != 0) {
 		return -1;
@@ -733,18 +753,8 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 		return -1;
 	}
 
-	// Default scrubbed CI env plus caller env entries.
-	char num_buf[256];
-	snprintf(num_buf, sizeof(num_buf),
-	         "export CI=true HOLYWISP_CI=1 CCACHE_NOHASHDIR=1 MAKEFLAGS='-j%d' CCACHE_DIR=", max_jobs);
-	if (sh_append_raw(out, out_cap, &pos, num_buf) != 0 ||
-	    sh_append_quoted(out, out_cap, &pos, HW_CI_BENCH_CCACHE_DIR) != 0 ||
-	    sh_append_raw(out, out_cap, &pos, " CCACHE_BASEDIR=") != 0 ||
-	    sh_append_quoted(out, out_cap, &pos, remote_wt) != 0 ||
-	    sh_append_raw(out, out_cap, &pos, " npm_config_cache=") != 0 ||
-	    sh_append_quoted(out, out_cap, &pos, remote_cache) != 0 || sh_append_raw(out, out_cap, &pos, "/npm; ") != 0) {
-		return -1;
-	}
+	// Export caller env entries first so bench-specific cache paths below cannot be overwritten
+	// by devbox-local values (for example npm_config_cache=/var/tmp/holywisp-ci/cache/...).
 	if (spec->envp) {
 		for (size_t i = 0; spec->envp[i]; i++) {
 			if (sh_append_raw(out, out_cap, &pos, "export ") != 0 ||
@@ -753,6 +763,17 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 				return -1;
 			}
 		}
+	}
+	char num_buf[256];
+	snprintf(num_buf, sizeof(num_buf),
+	         "export CI=true HOLYWISP_CI=1 CCACHE_NOHASHDIR=1 MAKEFLAGS='-j%d' CCACHE_DIR=", max_jobs);
+	if (sh_append_raw(out, out_cap, &pos, num_buf) != 0 ||
+	    sh_append_quoted(out, out_cap, &pos, HW_CI_BENCH_CCACHE_DIR) != 0 ||
+	    sh_append_raw(out, out_cap, &pos, " CCACHE_BASEDIR=") != 0 ||
+	    sh_append_quoted(out, out_cap, &pos, remote_wt) != 0 ||
+	    sh_append_raw(out, out_cap, &pos, " npm_config_cache=") != 0 ||
+	    sh_append_quoted(out, out_cap, &pos, remote_npm_cache) != 0 || sh_append_raw(out, out_cap, &pos, "; ") != 0) {
+		return -1;
 	}
 
 	// systemd-run --user --scope enforces MemoryHigh/MemoryMax/CPUQuota without Linger=yes.
@@ -795,6 +816,16 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 	return 0;
 }
 
+static size_t bench_stream_emit_len(const char *buf, size_t len) {
+	const size_t min_keep = 512;
+	if (len <= min_keep) return len;
+	size_t cut = len - min_keep;
+	// Back up past any contiguous token chars so secrets never split across flushes.
+	while (cut > 0 && is_token_char(buf[cut - 1])) cut--;
+	if (cut == 0) return len - min_keep;
+	return cut;
+}
+
 static void emit_redacted_line(const hw_ci_bench_run_spec *spec, const char *step_name, const char *line, size_t len) {
 	if (!spec->log_fn || len == 0) return;
 	char redacted[BENCH_LINE_BUF_CAP];
@@ -822,6 +853,7 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 		close(pfd[1]);
 		if (envp) {
 			execve("/usr/bin/ssh", (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
+			_exit(255); // Do not fall back to execvp with unscrubbed parent environ.
 		}
 		execvp(argv[0], (char *const *)(uintptr_t)argv);
 		_exit(255);
@@ -840,9 +872,15 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 		if (r == 0) break;
 		for (ssize_t i = 0; i < r; i++) {
 			line_buf[line_used++] = read_buf[i];
-			if (read_buf[i] == '\n' || line_used + 1 >= sizeof(line_buf)) {
+			if (read_buf[i] == '\n') {
 				emit_redacted_line(spec, step_name, line_buf, line_used);
 				line_used = 0;
+			} else if (line_used + 1 >= sizeof(line_buf)) {
+				size_t emit_len = bench_stream_emit_len(line_buf, line_used);
+				emit_redacted_line(spec, step_name, line_buf, emit_len);
+				size_t rem = line_used - emit_len;
+				if (rem > 0) memmove(line_buf, line_buf + emit_len, rem);
+				line_used = rem;
 			}
 		}
 	}
@@ -857,6 +895,9 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 }
 
 static int stage_remote_repo(const hw_ci_bench_run_spec *spec, const char *host, const char *const ssh_env[]) {
+	if (!is_safe_ident(spec->repo_slug) || !is_safe_ident(spec->run_id) || !is_valid_sha40(spec->commit_sha)) {
+		return 255;
+	}
 	char remote_repo[BENCH_PATH_CAP], init_cmd[2048];
 	int rr = snprintf(remote_repo, sizeof(remote_repo), "%s/%s.git", HW_CI_BENCH_REPOS_DIR, spec->repo_slug);
 	if (rr < 0 || (size_t)rr >= sizeof(remote_repo)) return 255;
@@ -877,6 +918,7 @@ static int stage_remote_repo(const hw_ci_bench_run_spec *spec, const char *host,
 }
 
 static void cleanup_remote_worktree(const hw_ci_bench_run_spec *spec, const char *host, const char *const ssh_env[]) {
+	if (!is_safe_ident(spec->repo_slug) || !is_safe_ident(spec->run_id)) return;
 	char remote_repo[BENCH_PATH_CAP], remote_wt[BENCH_PATH_CAP], clean_cmd[3072];
 	int rr = snprintf(remote_repo, sizeof(remote_repo), "%s/%s.git", HW_CI_BENCH_REPOS_DIR, spec->repo_slug);
 	int rw = snprintf(remote_wt, sizeof(remote_wt), "%s/%s", HW_CI_BENCH_WORK_DIR, spec->run_id);
@@ -888,7 +930,14 @@ static void cleanup_remote_worktree(const hw_ci_bench_run_spec *spec, const char
 	if (cc < 0 || (size_t)cc >= sizeof(clean_cmd)) return;
 	const char *argv[24];
 	if (hw_ci_bench_build_ssh_probe_argv(host, clean_cmd, argv) < 0) return;
-	(void)exec_capture_timeout(argv, ssh_env, HW_CI_BENCH_PROBE_TIMEOUT_MS, NULL, 0, NULL);
+	int rc = exec_capture_timeout(argv, ssh_env, HW_CI_BENCH_PROBE_TIMEOUT_MS, NULL, 0, NULL);
+	if (rc != 0 && spec->log_fn) {
+		char msg[512];
+		int n = snprintf(msg, sizeof(msg),
+		                 "[holywisp-ci] WARN: host-bench worktree cleanup failed on %s for %s (exit %d)\n", host,
+		                 spec->run_id, rc);
+		if (n > 0) spec->log_fn(spec->log_ctx, "cleanup", msg, (size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1);
+	}
 }
 
 int hw_ci_bench_run(const hw_ci_bench_run_spec *spec, hw_ci_bench_run_result *out) {
@@ -940,6 +989,10 @@ int hw_ci_bench_run(const hw_ci_bench_run_spec *spec, hw_ci_bench_run_result *ou
 		}
 		const char *ssh_argv[24];
 		if (hw_ci_bench_build_ssh_job_argv(host, cmd_buf, ssh_argv) < 0) {
+			if (sr) {
+				sr->status = HW_BENCH_STEP_FAILED;
+				sr->exit_code = -1;
+			}
 			out->disposition = HW_BENCH_DISP_TRANSPORT_FAILURE;
 			out->failed_step_index = (int)i;
 			break;

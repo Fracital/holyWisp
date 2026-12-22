@@ -43,19 +43,6 @@ static int is_loopback_ip(const char *ip) {
 	return strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0 || strcmp(ip, "::ffff:127.0.0.1") == 0;
 }
 
-static int read_access_allowed(const ci_app_state *st, const char *client_ip, const char *auth_or_token) {
-	if (st->public_read) return 1;
-	if (is_loopback_ip(client_ip)) return 1;
-	return hw_ci_engine_check_bearer(auth_or_token);
-}
-
-static void add_hdr(hw_app_http_resp *resp, const char *line) {
-	if (!line || strchr(line, '\r') || strchr(line, '\n')) return;
-	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
-	}
-}
-
 static const char *find_req_hdr(const hw_app_http_req *req, const char *name) {
 	if (!req || !req->headers || !name) return NULL;
 	for (size_t i = 0; i < req->header_count; i++) {
@@ -64,6 +51,35 @@ static const char *find_req_hdr(const hw_app_http_req *req, const char *name) {
 		}
 	}
 	return NULL;
+}
+
+static int is_direct_loopback(const hw_app_http_req *req) {
+	if (!req || !is_loopback_ip(req->client_ip)) return 0;
+	// Reverse-proxied or tunnel-forwarded requests arrive from 127.0.0.1 with forwarding headers.
+	if (find_req_hdr(req, "CF-Connecting-IP") != NULL) return 0;
+	if (find_req_hdr(req, "X-Forwarded-For") != NULL) return 0;
+	if (find_req_hdr(req, "X-Real-IP") != NULL) return 0;
+	return 1;
+}
+
+static int is_logs_path(const char *path) {
+	if (!path || strncmp(path, "/api/runs/", 10) != 0) return 0;
+	const char *sl = strstr(path + 10, "/logs");
+	if (!sl) return 0;
+	return strcmp(sl, "/logs") == 0 || strcmp(sl, "/logs/raw") == 0;
+}
+
+static int logs_access_allowed(const ci_app_state *st, const hw_app_http_req *req, const char *auth_or_token) {
+	if (st->public_read) return 1;
+	if (is_direct_loopback(req)) return 1;
+	return hw_ci_engine_check_bearer(auth_or_token);
+}
+
+static void add_hdr(hw_app_http_resp *resp, const char *line) {
+	if (!line || strchr(line, '\r') || strchr(line, '\n')) return;
+	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+	}
 }
 
 static void ci_ws_broadcast(const char *event_name, const char *json_data, void *ud) {
@@ -116,7 +132,7 @@ static void parse_app_arg(const char *arg, ci_app_state *st) {
 			snprintf(st->runs_dir, sizeof(st->runs_dir), "%s", tok + 9);
 		} else if (strncmp(tok, "concurrency=", 12) == 0) {
 			int c = atoi(tok + 12);
-			if (c > 0 && c <= 32) st->concurrency = c;
+			if (c > 0) st->concurrency = c > HW_CI_MAX_CONCURRENCY ? HW_CI_MAX_CONCURRENCY : c;
 		} else if (strcmp(tok, "public=1") == 0 || strcmp(tok, "public") == 0) {
 			st->public_mount = 1;
 		} else if (strcmp(tok, "public_read=1") == 0 || strcmp(tok, "public_read") == 0) {
@@ -178,16 +194,14 @@ static int ci_app_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (!st || !req || !req->method || !req->path || !resp) return 0;
 
 	const char *auth = find_req_hdr(req, "Authorization");
-	// Protect CI run data and logs from accidental public exposure: require loopback or Bearer auth
-	// unless the operator explicitly opted into `public_read=1`.
-	if (strcmp(req->method, "GET") == 0 &&
-	    (strcmp(req->path, "/api/runs") == 0 || strncmp(req->path, "/api/runs/", 10) == 0 ||
-	     strcmp(req->path, "/api/events") == 0)) {
-		if (!read_access_allowed(st, req->client_ip, auth)) {
+	// Raw CI logs are strictly Bearer-only (or direct unproxied loopback) so tunneled/edge callers
+	// can load dashboard metadata (/api/runs, /api/events, /api/ws) without ever leaking build logs.
+	if (strcmp(req->method, "GET") == 0 && is_logs_path(req->path)) {
+		if (!logs_access_allowed(st, req, auth)) {
 			add_hdr(resp, "Cache-Control: no-store");
 			hw_app_http_resp_set_json(
 			    resp, 401,
-			    "{\"ok\":false,\"error\":\"unauthorized: ci runs and logs require loopback or bearer auth\"}\n");
+			    "{\"ok\":false,\"error\":\"unauthorized: ci logs require bearer auth or direct loopback\"}\n");
 			return 1;
 		}
 	}
@@ -261,10 +275,6 @@ static int ci_app_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame
 	if (strcmp(conn->path, "/api/ws") != 0) return 0;
 
 	if (frame->opcode == HW_APP_WS_OPEN) {
-		if (!read_access_allowed(st, conn->client_ip, conn->bearer_token)) {
-			if (conn->close) conn->close(conn, 1008, "unauthorized");
-			return 1;
-		}
 		pthread_mutex_lock(&st->ws_mu);
 		for (int i = 0; i < CI_APP_MAX_WS_PEERS; i++) {
 			if (!st->ws_peers[i].active) {

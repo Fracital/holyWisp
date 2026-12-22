@@ -157,6 +157,15 @@ static void test_check_run_json_and_redaction(void) {
 	CHECK(strstr(out, "\"conclusion\":\"success\"") != NULL, "check run json has conclusion");
 	CHECK(strstr(out, "my-top-secret-webhook-1234") == NULL, "webhook secret redacted from check run text");
 	CHECK(strstr(out, "ghp_1234567890abcdef1234567890") == NULL, "ghp token redacted from check run text");
+
+	req.conclusion = "bad\"quote";
+	CHECK(hw_ci_ghapp_format_check_run_json(&cfg, &req, out, sizeof(out)) > 0,
+	      "format_check_run_json escapes conclusion");
+	CHECK(strstr(out, "\"conclusion\":\"bad\\\"quote\"") != NULL, "conclusion quote is JSON-escaped");
+
+	CHECK(hw_ci_ghapp_deploy_status(&cfg, 1, "owner/repo", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success", "",
+	                                "https://ci.eli.gift/runs/1") != 0,
+	      "deploy_status rejects empty environment_url instead of no-op 0");
 	printf("ok check_run_json_and_redaction\n");
 }
 

@@ -177,6 +177,20 @@ static void test_ssh_argv_and_step_cmd(void) {
 	CHECK(strstr(cmd, "nice -n 10") != NULL, "missing nice: %s", cmd);
 	CHECK(strstr(cmd, "/usr/bin/bwrap") != NULL, "missing bwrap: %s", cmd);
 	CHECK(strstr(cmd, "--ro-bind '/home/dev/ci-bench/assets/krunk/models/melee'") != NULL, "missing ro-bind: %s", cmd);
+
+	hw_ci_bench_step bad_cwd = {.name = "trav", .argv = step_argv, .cwd_rel = "../../etc"};
+	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &bad_cwd, cmd, sizeof(cmd)), -1);
+	hw_ci_bench_step abs_cwd = {.name = "abs", .argv = step_argv, .cwd_rel = "/etc"};
+	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &abs_cwd, cmd, sizeof(cmd)), -1);
+
+	const char *env_override[] = {"npm_config_cache=/var/tmp/holywisp-ci/cache/krunk/npm", NULL};
+	spec.envp = env_override;
+	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &step, cmd, sizeof(cmd)), 0);
+	const char *devbox_pos = strstr(cmd, "export 'npm_config_cache=/var/tmp/holywisp-ci/cache/krunk/npm'");
+	const char *bench_pos = strstr(cmd, "npm_config_cache='/home/dev/ci-bench/cache/krunk/npm'");
+	CHECK(devbox_pos != NULL && bench_pos != NULL && bench_pos > devbox_pos,
+	      "bench npm_config_cache must follow spec->envp: %s", cmd);
+	CHECK(strstr(cmd, "'/home/dev/ci-bench/cache/krunk/npm'") != NULL, "missing bench npm cache mkdir: %s", cmd);
 }
 
 int main(void) {

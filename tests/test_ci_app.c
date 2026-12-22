@@ -2,6 +2,7 @@
  * tests/test_ci_app.c - Unit tests for the in-process C11 CI app module (`use ci;`).
  */
 #include "holywisp/app.h"
+#include "holywisp/sha256.h"
 
 #include "test.h"
 
@@ -45,6 +46,9 @@ static void write_fixture(const char *path, const char *content) {
 }
 
 static void test_ci_app_routes_and_ws(void) {
+	setenv("HW_CI_DISABLE_GH_STATUS", "1", 1);
+	setenv("HW_CI_WEBHOOK_SECRET", "test-webhook-secret-0123456789abcdef", 1);
+	setenv("HW_CI_API_TOKEN", "test-api-bearer-token-0123456789abcdef", 1);
 	char tmp_tpl[] = "/tmp/hw-ci-app-test-XXXXXX";
 	char *base = mkdtemp(tmp_tpl);
 	CHECK(base != NULL, "mkdtemp succeeded");
@@ -57,15 +61,30 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK_EQ(mkdir(ui_dir, 0755), 0);
 	CHECK_EQ(mkdir(ui_runs_dir, 0755), 0);
 
-	char run_json[640], run_log[640], runs_html[640];
+	char run_json[640], run_log[640], dead_json[640], live_json[640], runs_html[640];
 	snprintf(run_json, sizeof(run_json), "%s/test-run-1.json", runs_dir);
 	snprintf(run_log, sizeof(run_log), "%s/test-run-1.log", runs_dir);
+	snprintf(dead_json, sizeof(dead_json), "%s/dead-worker-1.json", runs_dir);
+	snprintf(live_json, sizeof(live_json), "%s/live-worker-1.json", runs_dir);
 	snprintf(runs_html, sizeof(runs_html), "%s/index.html", ui_runs_dir);
 	write_fixture(run_json, "{\"id\":\"test-run-1\",\"repo\":\"Fracital/holyWisp\",\"slug\":\"holywisp\","
 	                        "\"branch\":\"master\",\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
 	                        "\"state\":\"success\",\"status\":\"completed\",\"conclusion\":\"success\","
 	                        "\"durationMs\":1234,\"targets\":[{\"name\":\"linux-x64\",\"status\":\"success\"}]}\n");
 	write_fixture(run_log, "[holywisp-ci] step build ok\n");
+	// Dead worker PID must reconcile to failure (never cancelled), while live PID stays running.
+	write_fixture(dead_json, "{\"id\":\"dead-worker-1\",\"repo\":\"Fracital/holyWisp\",\"slug\":\"holywisp\","
+	                         "\"branch\":\"master\",\"sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+	                         "\"runner\":\"host-bench\",\"state\":\"running\",\"status\":\"in_progress\","
+	                         "\"workerPid\":99999999,\"createdAt\":1700000000,\"startedAt\":1700000000}\n");
+	char live_body[512];
+	snprintf(live_body, sizeof(live_body),
+	         "{\"id\":\"live-worker-1\",\"repo\":\"Fracital/holyWisp\",\"slug\":\"holywisp\","
+	         "\"branch\":\"master\",\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\","
+	         "\"runner\":\"devbox\",\"state\":\"running\",\"status\":\"in_progress\","
+	         "\"workerPid\":%ld,\"createdAt\":1700000000,\"startedAt\":1700000000}\n",
+	         (long)getpid());
+	write_fixture(live_json, live_body);
 	write_fixture(runs_html, "<!doctype html><title>CI Run Shell</title>\n");
 
 	hw_app_registry *reg = hw_app_registry_new();
@@ -105,6 +124,23 @@ static void test_ci_app_routes_and_ws(void) {
 		hw_app_http_resp_free(&resp);
 	}
 
+	// Dead worker PID run must have reconciled to failure (never cancelled); live PID stays running.
+	req.path = "/api/runs/dead-worker-1";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"state\":\"failure\"") != NULL, "dead worker reconciled as failure");
+	CHECK(strstr((const char *)resp.body, "\"conclusion\":\"failure\"") != NULL, "dead worker conclusion failure");
+	CHECK(strstr((const char *)resp.body, "\"runner\":\"host-bench\"") != NULL, "runner preserved on reconcile");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/runs/live-worker-1";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "\"state\":\"running\"") != NULL, "live worker not clobbered");
+	hw_app_http_resp_free(&resp);
+
 	// GET /api/runs/test-run-1 and /logs
 	req.path = "/api/runs/test-run-1";
 	hw_app_http_resp_init(&resp);
@@ -120,6 +156,26 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run log returned");
 	hw_app_http_resp_free(&resp);
 
+	// /logs/raw matches /logs; arbitrary suffixes after /logs return 404; empty id returns 400.
+	req.path = "/api/runs/test-run-1/logs/raw";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run raw log returned");
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/runs/test-run-1/logs/bogus";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/runs//logs";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK(resp.status == 400 || resp.status == 404, "empty run id rejected");
+	hw_app_http_resp_free(&resp);
+
 	// GET /runs -> 302 to /
 	req.path = "/runs";
 	hw_app_http_resp_init(&resp);
@@ -133,6 +189,15 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 404);
 	CHECK(strstr((const char *)resp.body, "Run not found") != NULL, "missing run 404");
+	hw_app_http_resp_free(&resp);
+
+	// GET /runs/<xss> -> 404 HTML with escaped run id
+	req.path = "/runs/<img src=x onerror=alert(1)>";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 404);
+	CHECK(strstr((const char *)resp.body, "<img") == NULL, "404 html escapes xss");
+	CHECK(strstr((const char *)resp.body, "&lt;img") != NULL, "404 html contains escaped tag");
 	hw_app_http_resp_free(&resp);
 
 	// GET /runs/test-run-1 -> 200 via file_fd
@@ -161,9 +226,17 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK(strstr(resp.content_type, "text/html") != NULL, "ghapp setup html");
 	hw_app_http_resp_free(&resp);
 
-	// Non-loopback unauthenticated GET /api/runs/<id> and /logs MUST fail closed with 401.
+	// Auth split: external dashboard metadata (/api/runs, /api/runs/<id>, /api/events) stays
+	// readable (200), while secret-bearing logs (/logs, /logs/raw) fail closed with 401 both for
+	// direct external IPs AND for reverse-SSH-tunneled requests (127.0.0.1 + X-Forwarded-For).
 	req.client_ip = "203.0.113.42";
 	req.path = "/api/runs/test-run-1/logs";
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 401);
+	hw_app_http_resp_free(&resp);
+
+	req.path = "/api/runs/test-run-1/logs/raw";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 401);
@@ -172,14 +245,42 @@ static void test_ci_app_routes_and_ws(void) {
 	req.path = "/api/runs/test-run-1";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
-	CHECK_EQ(resp.status, 401);
+	CHECK_EQ(resp.status, 200);
 	hw_app_http_resp_free(&resp);
 
 	req.path = "/api/events";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
-	CHECK_EQ(resp.status, 401);
+	CHECK_EQ(resp.status, 200);
 	hw_app_http_resp_free(&resp);
+
+	// Reverse SSH tunnel case: peer is 127.0.0.1, but X-Forwarded-For is external -> 401 on /logs,
+	// and 200 when a valid Bearer token is supplied.
+	{
+		req.client_ip = "127.0.0.1";
+		req.path = "/api/runs/test-run-1/logs";
+		hw_app_header xff_only[1] = {{.name = "X-Forwarded-For", .value = "203.0.113.42"}};
+		req.headers = xff_only;
+		req.header_count = 1;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 401);
+		hw_app_http_resp_free(&resp);
+
+		hw_app_header xff_auth[2] = {
+		    {.name = "X-Forwarded-For", .value = "203.0.113.42"},
+		    {.name = "Authorization", .value = "Bearer test-api-bearer-token-0123456789abcdef"},
+		};
+		req.headers = xff_auth;
+		req.header_count = 2;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		hw_app_http_resp_free(&resp);
+
+		req.headers = NULL;
+		req.header_count = 0;
+	}
 
 	// Restore loopback client for remaining checks.
 	req.client_ip = "127.0.0.1";
@@ -201,12 +302,53 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK_EQ(resp.status, 401);
 	hw_app_http_resp_free(&resp);
 
-	// POST /webhook/github without signature -> 401
+	// POST /webhook/github from external IP without signature -> 401
+	req.client_ip = "140.82.115.10";
 	req.path = "/webhook/github";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 401);
 	hw_app_http_resp_free(&resp);
+
+	// POST /webhook/github from external IP WITH valid HMAC signature (and NO Bearer token) -> 200 pong
+	{
+		const char *wh_body = "{\"zen\":\"ci\",\"repository\":{\"full_name\":\"Fracital/powerMouse\"}}";
+		const char *wh_sec = "test-webhook-secret-0123456789abcdef";
+		uint8_t dig[HW_SHA256_LEN];
+		hw_hmac_sha256((const uint8_t *)wh_sec, strlen(wh_sec), wh_body, strlen(wh_body), dig);
+		static const char hex[] = "0123456789abcdef";
+		char sig[7 + HW_SHA256_LEN * 2 + 1];
+		memcpy(sig, "sha256=", 7);
+		for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+			sig[7 + i * 2] = hex[(dig[i] >> 4) & 0xf];
+			sig[7 + i * 2 + 1] = hex[dig[i] & 0xf];
+		}
+		sig[7 + HW_SHA256_LEN * 2] = '\0';
+		hw_app_header wh_hdrs[2] = {
+		    {.name = "X-GitHub-Event", .value = "ping"},
+		    {.name = "X-Hub-Signature-256", .value = sig},
+		};
+		req.headers = wh_hdrs;
+		req.header_count = 2;
+		req.body = (const uint8_t *)wh_body;
+		req.body_len = strlen(wh_body);
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		CHECK(strstr((const char *)resp.body, "\"pong\":true") != NULL, "external signed webhook accepted");
+		hw_app_http_resp_free(&resp);
+
+		// Tampered signature from external IP -> 401
+		sig[10] = (sig[10] == 'a') ? 'b' : 'a';
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 401);
+		hw_app_http_resp_free(&resp);
+
+		req.headers = NULL;
+		req.header_count = 0;
+	}
+	req.client_ip = "127.0.0.1";
 
 	// Static path passes through (0) so `site` serves it natively.
 	req.method = "GET";
@@ -217,27 +359,19 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 0);
 	hw_app_http_resp_free(&resp);
 
-	// WebSocket /api/ws rejects non-loopback unauthenticated clients with 1008.
+	// WebSocket /api/ws serves live metadata snapshots to dashboard clients and replies pong to ping.
 	CHECK_EQ(hw_app_registry_has_ws_mount(reg, "/api/ws"), 1);
 	ws_capture wcap;
 	memset(&wcap, 0, sizeof(wcap));
 	hw_app_ws_conn wconn;
 	memset(&wconn, 0, sizeof(wconn));
-	wconn.conn_id = 41;
+	wconn.conn_id = 42;
 	wconn.path = "/api/ws";
 	wconn.client_ip = "203.0.113.42";
 	wconn.send = mock_ws_send;
 	wconn.close = mock_ws_close;
 	wconn.transport_ud = &wcap;
 	hw_app_ws_frame f_open = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
-	CHECK_EQ(hw_app_registry_dispatch_ws(reg, &wconn, &f_open), 1);
-	CHECK_EQ(wcap.closed, 1);
-	CHECK_EQ(wcap.close_code, 1008u);
-
-	// WebSocket /api/ws from loopback sends snapshot on OPEN and replies pong to ping.
-	memset(&wcap, 0, sizeof(wcap));
-	wconn.conn_id = 42;
-	wconn.client_ip = "127.0.0.1";
 	CHECK_EQ(hw_app_registry_dispatch_ws(reg, &wconn, &f_open), 1);
 	CHECK_EQ(wcap.count, 1);
 	CHECK(strstr(wcap.last_msg, "\"event\":\"snapshot\"") != NULL, "ws open pushes snapshot");
@@ -257,6 +391,8 @@ static void test_ci_app_routes_and_ws(void) {
 
 	unlink(run_json);
 	unlink(run_log);
+	unlink(dead_json);
+	unlink(live_json);
 	unlink(runs_html);
 	rmdir(ui_runs_dir);
 	rmdir(ui_dir);

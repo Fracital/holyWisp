@@ -202,6 +202,44 @@ static int json_escape(const char *src, char *out, size_t cap) {
 	return (int)o;
 }
 
+static int json_escape_trunc(const char *src, char *out, size_t cap) {
+	if (!out || cap == 0) return -1;
+	if (!src) {
+		out[0] = '\0';
+		return 0;
+	}
+	size_t o = 0;
+	for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+		const char *rep = NULL;
+		char hex[8];
+		if (*p == '"') {
+			rep = "\\\"";
+		} else if (*p == '\\') {
+			rep = "\\\\";
+		} else if (*p == '\n') {
+			rep = "\\n";
+		} else if (*p == '\r') {
+			rep = "\\r";
+		} else if (*p == '\t') {
+			rep = "\\t";
+		} else if (*p < 0x20) {
+			snprintf(hex, sizeof(hex), "\\u%04x", *p);
+			rep = hex;
+		}
+		if (rep) {
+			size_t rl = strlen(rep);
+			if (o + rl >= cap) break;
+			memcpy(out + o, rep, rl);
+			o += rl;
+		} else {
+			if (o + 1 >= cap) break;
+			out[o++] = (char)*p;
+		}
+	}
+	out[o] = '\0';
+	return (int)o;
+}
+
 static int html_escape(const char *src, char *out, size_t cap) {
 	if (!out || cap == 0) return -1;
 	if (!src) {
@@ -410,6 +448,17 @@ static int read_file_all(const char *path, char *out, size_t cap, size_t *out_le
 		if (r == 0) break;
 		total += (size_t)r;
 	}
+	if (total + 1 == cap) {
+		char extra;
+		ssize_t r;
+		do {
+			r = read(fd, &extra, 1);
+		} while (r < 0 && errno == EINTR);
+		if (r != 0) {
+			close(fd);
+			return -1;
+		}
+	}
 	close(fd);
 	out[total] = '\0';
 	if (out_len) *out_len = total;
@@ -427,7 +476,7 @@ int hw_ci_ghapp_cfg_init(hw_ci_ghapp_cfg *cfg, const char *config_dir) {
 		return -1;
 	}
 	snprintf(cfg->public_url, sizeof(cfg->public_url), "%s", HW_CI_GHAPP_DEFAULT_PUBLIC_URL);
-	snprintf(cfg->pem_path, sizeof(cfg->pem_path), "%s/ghapp.pem", cfg->config_dir);
+	snprintf(cfg->pem_path, sizeof(cfg->pem_path), "%.500s/ghapp.pem", cfg->config_dir);
 	return 0;
 }
 
@@ -787,7 +836,7 @@ int hw_ci_ghapp_parse_webhook(const char *event, const char *body, hw_ci_ghapp_e
 		char ref[192] = "";
 		(void)json_get_str(body, "ref", ref, sizeof(ref));
 		if (strncmp(ref, "refs/heads/", 11) == 0) {
-			snprintf(out->branch, sizeof(out->branch), "%s", ref + 11);
+			snprintf(out->branch, sizeof(out->branch), "%.127s", ref + 11);
 		}
 		(void)json_get_str(body, "after", out->sha, sizeof(out->sha));
 		if (strcmp(out->sha, "0000000000000000000000000000000000000000") == 0) {
@@ -882,10 +931,15 @@ int hw_ci_ghapp_get_install_token(const hw_ci_ghapp_cfg *cfg, uint64_t installat
 	long long exp_at = now_sec + 3600;
 	pthread_mutex_lock(&g_cache_mu);
 	int slot = 0;
+	long long oldest_exp = g_token_cache[0].expires_at;
 	for (int i = 0; i < GHAPP_MAX_CACHE; i++) {
 		if (g_token_cache[i].installation_id == installation_id || g_token_cache[i].installation_id == 0) {
 			slot = i;
 			break;
+		}
+		if (g_token_cache[i].expires_at < oldest_exp) {
+			oldest_exp = g_token_cache[i].expires_at;
+			slot = i;
 		}
 	}
 	g_token_cache[slot].installation_id = installation_id;
@@ -915,12 +969,13 @@ int hw_ci_ghapp_format_check_run_json(const hw_ci_ghapp_cfg *cfg, const hw_ci_gh
 		hw_ci_ghapp_redact(safe_text, cfg);
 	}
 
-	char esc_name[256], esc_sha[128], esc_ext[256], esc_url[512];
+	char esc_name[256], esc_sha[128], esc_ext[256], esc_url[512], esc_concl[128];
 	char esc_title[512], esc_summary[4096];
 	if (json_escape(name, esc_name, sizeof(esc_name)) < 0 ||
 	    json_escape(req->head_sha ? req->head_sha : "", esc_sha, sizeof(esc_sha)) < 0 ||
 	    json_escape(req->external_id ? req->external_id : "", esc_ext, sizeof(esc_ext)) < 0 ||
 	    json_escape(req->details_url ? req->details_url : "", esc_url, sizeof(esc_url)) < 0 ||
+	    json_escape(req->conclusion ? req->conclusion : "", esc_concl, sizeof(esc_concl)) < 0 ||
 	    json_escape(req->title ? req->title : name, esc_title, sizeof(esc_title)) < 0 ||
 	    json_escape(req->summary ? req->summary : "", esc_summary, sizeof(esc_summary)) < 0) {
 		free(safe_text);
@@ -932,7 +987,7 @@ int hw_ci_ghapp_format_check_run_json(const hw_ci_ghapp_cfg *cfg, const hw_ci_gh
 		size_t ecap = strlen(safe_text) * 2 + 16;
 		if (ecap > GHAPP_MAX_BODY) ecap = GHAPP_MAX_BODY;
 		esc_text = calloc(1, ecap);
-		if (!esc_text || json_escape(safe_text, esc_text, ecap) < 0) {
+		if (!esc_text || json_escape_trunc(safe_text, esc_text, ecap) < 0) {
 			free(safe_text);
 			free(esc_text);
 			return -1;
@@ -955,7 +1010,7 @@ int hw_ci_ghapp_format_check_run_json(const hw_ci_ghapp_cfg *cfg, const hw_ci_gh
 	                 "}"
 	                 "}",
 	                 esc_name, esc_sha, esc_ext, status, has_concl ? ",\"conclusion\":\"" : "",
-	                 has_concl ? req->conclusion : "", has_concl ? "\"" : "", esc_url[0] ? ",\"details_url\":\"" : "",
+	                 has_concl ? esc_concl : "", has_concl ? "\"" : "", esc_url[0] ? ",\"details_url\":\"" : "",
 	                 esc_url[0] ? esc_url : "", esc_url[0] ? "\"" : "", esc_title, esc_summary,
 	                 esc_text ? ",\"text\":\"" : "", esc_text ? esc_text : "", esc_text ? "\"" : "");
 	free(safe_text);
@@ -984,8 +1039,11 @@ int hw_ci_ghapp_check_run_create(const hw_ci_ghapp_cfg *cfg, uint64_t installati
 		snprintf(url, sizeof(url), "%s/repos/%s/check-runs", GHAPP_API_BASE, repo_full_name);
 		long code = 0;
 		if (ghapp_http_json("POST", url, token, body, resp, 32768, &code) == 0 && code >= 200 && code < 300) {
-			if (out_check_run_id) (void)json_get_u64(resp, "id", out_check_run_id);
-			rc = 0;
+			if (!out_check_run_id) {
+				rc = 0;
+			} else if (json_get_u64(resp, "id", out_check_run_id) && *out_check_run_id > 0) {
+				rc = 0;
+			}
 		}
 	}
 	memset(token, 0, sizeof(token));
@@ -1028,15 +1086,19 @@ int hw_ci_ghapp_check_run_update(const hw_ci_ghapp_cfg *cfg, uint64_t installati
 int hw_ci_ghapp_deploy_status(const hw_ci_ghapp_cfg *cfg, uint64_t installation_id, const char *repo_full_name,
                               const char *head_sha, const char *state, const char *environment_url,
                               const char *log_url) {
-	if (!environment_url || !environment_url[0]) return 0; // No-op when no deploy URL is configured.
+	if (!environment_url || !environment_url[0]) return -1;
 	if (!cfg || !cfg->configured || !repo_full_name || !head_sha || !state) return -1;
 
 	char token[256];
 	if (hw_ci_ghapp_get_install_token(cfg, installation_id, (long long)time(NULL), token, sizeof(token)) != 0) {
 		return -1;
 	}
-	char dep_body[512], dep_resp[8192], dep_url[512];
-	snprintf(dep_body, sizeof(dep_body), "{\"ref\":\"%s\",\"auto_merge\":false,\"required_contexts\":[]}", head_sha);
+	char esc_sha[128], esc_state[64], dep_body[512], dep_resp[8192], dep_url[512];
+	if (json_escape(head_sha, esc_sha, sizeof(esc_sha)) < 0 || json_escape(state, esc_state, sizeof(esc_state)) < 0) {
+		memset(token, 0, sizeof(token));
+		return -1;
+	}
+	snprintf(dep_body, sizeof(dep_body), "{\"ref\":\"%s\",\"auto_merge\":false,\"required_contexts\":[]}", esc_sha);
 	snprintf(dep_url, sizeof(dep_url), "%s/repos/%s/deployments", GHAPP_API_BASE, repo_full_name);
 
 	long code = 0;
@@ -1049,7 +1111,7 @@ int hw_ci_ghapp_deploy_status(const hw_ci_ghapp_cfg *cfg, uint64_t installation_
 			if (json_escape(environment_url, esc_env, sizeof(esc_env)) >= 0 &&
 			    json_escape(log_url ? log_url : "", esc_log, sizeof(esc_log)) >= 0) {
 				snprintf(st_body, sizeof(st_body), "{\"state\":\"%s\",\"environment_url\":\"%s\",\"log_url\":\"%s\"}",
-				         state, esc_env, esc_log);
+				         esc_state, esc_env, esc_log);
 				snprintf(st_url, sizeof(st_url), "%s/repos/%s/deployments/%llu/statuses", GHAPP_API_BASE,
 				         repo_full_name, (unsigned long long)dep_id);
 				if (ghapp_http_json("POST", st_url, token, st_body, st_resp, sizeof(st_resp), &code) == 0 &&
