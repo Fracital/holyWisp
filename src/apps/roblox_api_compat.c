@@ -3895,11 +3895,10 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/universes/multiget/permissions") == 0) {
 		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(
-		    resp, 200,
-		    "{\"data\":[{\"universeId\":1818,\"canManage\":true,\"canCloudEdit\":true},"
-		    "{\"universeId\":189707,\"canManage\":true,\"canCloudEdit\":true}]}",
-		    is_head);
+		return resp_send_static_json(resp, 200,
+		                             "{\"data\":[{\"universeId\":1818,\"canManage\":true,\"canCloudEdit\":true},"
+		                             "{\"universeId\":189707,\"canManage\":true,\"canCloudEdit\":true}]}",
+		                             is_head);
 	}
 	if (strcmp(path_buf, "/universes/v1/universes/create") == 0) {
 		if (is_options) return resp_send_options(resp);
