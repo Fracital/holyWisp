@@ -2031,6 +2031,10 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	bres.steps_cap = MAX_CI_STEPS;
 
 	int rc = hw_ci_bench_run(&spec, &bres);
+	if (ci_run_is_cancelled(r->id)) {
+		snprintf(r->state, sizeof(r->state), "cancelled");
+		return 0;
+	}
 	if (rc != 0 || bres.disposition == HW_BENCH_DISP_TRANSPORT_FAILURE ||
 	    bres.disposition == HW_BENCH_DISP_UNREACHABLE ||
 	    (bres.disposition == HW_BENCH_DISP_OOM_KILLED && cfg->fallback_on_oom)) {
@@ -2204,7 +2208,7 @@ static void execute_ci_run(ci_run *r) {
 			pthread_mutex_lock(&g_ci.mu);
 			if (g_ci.bench_active > 0) g_ci.bench_active--;
 			pthread_mutex_unlock(&g_ci.mu);
-			if (fb == 0) {
+			if (fb == 0 || ci_run_is_cancelled(r->id)) {
 				clock_gettime(CLOCK_MONOTONIC, &t1);
 				r->duration_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 				r->finished_at = (long long)time(NULL);
