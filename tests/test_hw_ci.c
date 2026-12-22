@@ -58,6 +58,8 @@ static void test_targets_repos_and_redaction(void) {
 	CHECK(hw_ci_targets_json(buf, sizeof(buf)) > 0, "targets json generated");
 	CHECK(strstr(buf, "\"linux-x64\"") != NULL, "has linux-x64");
 	CHECK(strstr(buf, "\"windows-x64\"") != NULL, "has windows-x64");
+	CHECK(strstr(buf, "\"linux-arm64\"") != NULL, "has linux-arm64");
+	CHECK(strstr(buf, "\"macos-x64\"") != NULL, "has macos-x64");
 	CHECK(strstr(buf, "\"macos-arm64\"") != NULL, "has macos-arm64");
 
 	CHECK(hw_ci_repos_json(buf, sizeof(buf)) > 0, "repos json generated");

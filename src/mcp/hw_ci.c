@@ -689,8 +689,97 @@ static void report_gh_status(const ci_run *r, const char *state, const char *des
 	if (pid > 0) waitpid(pid, NULL, 0);
 }
 
-static int run_ci_step(const hw_ci_repo *repo, const char *cwd, const char *step, int use_bwrap,
+static int run_cross_target(const char *run_id, const char *target, const char *const envp[], char *log_buf,
+                            size_t log_cap, long *dur_ms) {
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	char out_dir[512], src_path[512], bin_path[512], wine_dir[512], zig_bin[256] = "";
+	snprintf(out_dir, sizeof(out_dir), "/tmp/holywisp-ci/out/%s/%s", run_id, target);
+	snprintf(wine_dir, sizeof(wine_dir), "/tmp/holywisp-ci/wine/%s", run_id);
+	mkdir_p(out_dir);
+	snprintf(src_path, sizeof(src_path), "%s/probe.c", out_dir);
+	FILE *sf = fopen(src_path, "w");
+	if (!sf) return -1;
+	fputs("#include <stdio.h>\nint main(void){puts(\"hw-ci-ok\");return 0;}\n", sf);
+	fclose(sf);
+
+	int have_zig = find_in_path("zig", zig_bin, sizeof(zig_bin));
+	int rc = -1;
+	if (strcmp(target, "windows-x64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe.exe", out_dir);
+		const char *cargv[] = {"x86_64-w64-mingw32-gcc", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+		if (rc == 0) {
+			mkdir_p(wine_dir);
+			char wp_env[560];
+			snprintf(wp_env, sizeof(wp_env), "WINEPREFIX=%s", wine_dir);
+			const char *wenv[] = {"PATH=/usr/local/bin:/usr/bin:/bin", wp_env, "WINEDEBUG=-all", NULL};
+			const char *wargv[] = {"wine", bin_path, NULL};
+			char wlog[4096] = "";
+			int wrc = run_exec_capture(NULL, wargv, wenv, 0, wlog, sizeof(wlog), NULL);
+			if (log_buf && log_cap) {
+				size_t ul = strlen(log_buf);
+				snprintf(log_buf + ul, log_cap - ul, "[wine] exit=%d %s\n", wrc, wlog);
+			}
+			rc = (wrc == 0 && strstr(wlog, "hw-ci-ok") != NULL) ? 0 : 1;
+		}
+	} else if (have_zig && strcmp(target, "linux-arm64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-linux-gnu", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+	} else if (have_zig && strcmp(target, "macos-x64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "x86_64-macos", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+	} else if (have_zig && strcmp(target, "macos-arm64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-macos", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
+	} else if (log_buf && log_cap) {
+		snprintf(log_buf, log_cap, "[cross:%s] toolchain unavailable\n", target);
+	}
+
+	if (rc == 0) {
+		char flog[2048] = "";
+		const char *fargv[] = {"file", bin_path, NULL};
+		(void)run_exec_capture(NULL, fargv, envp, 0, flog, sizeof(flog), NULL);
+		if (log_buf && log_cap) {
+			size_t ul = strlen(log_buf);
+			snprintf(log_buf + ul, log_cap - ul, "[file] %s", flog);
+		}
+	}
+	const char *rm_out[] = {"rm", "-rf", out_dir, wine_dir, NULL};
+	(void)run_exec_capture(NULL, rm_out, envp, 0, NULL, 0, NULL);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	if (dur_ms) *dur_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+	return rc;
+}
+
+static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *cwd, const char *step, int use_bwrap,
                        const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms) {
+	if (strncmp(step, "cross:", 6) == 0) {
+		const char *tgt = step + 6;
+		if (strcmp(tgt, "all") == 0) {
+			static const char *const all_tgts[] = {"windows-x64", "linux-arm64", "macos-x64", "macos-arm64"};
+			int overall = 0;
+			long total_ms = 0;
+			for (size_t i = 0; i < sizeof(all_tgts) / sizeof(all_tgts[0]); i++) {
+				char sub_log[8192] = "";
+				long sd = 0;
+				int trc = run_cross_target(run_id, all_tgts[i], envp, sub_log, sizeof(sub_log), &sd);
+				total_ms += sd;
+				if (log_buf && log_cap) {
+					size_t ul = strlen(log_buf);
+					snprintf(log_buf + ul, log_cap - ul, "[cross:%s] exit=%d ms=%ld\n%s", all_tgts[i], trc, sd,
+					         sub_log);
+				}
+				if (trc != 0) overall = trc;
+			}
+			if (dur_ms) *dur_ms = total_ms;
+			return overall;
+		}
+		return run_cross_target(run_id, tgt, envp, log_buf, log_cap, dur_ms);
+	}
 	if (strcmp(step, "format") == 0) {
 		if (strcmp(repo->slug, "holywisp") == 0) {
 			const char *argv[] = {"make", "check-format", NULL};
@@ -782,7 +871,7 @@ static void execute_ci_run(ci_run *r) {
 		snprintf(hdr, sizeof(hdr), "[step:%s] sandbox=%s cwd=%s\n", tok, use_bwrap ? "bwrap" : "env-scrub", cwd);
 		persist_run_files(r, hdr);
 		if (log_buf) log_buf[0] = '\0';
-		int rc = run_ci_step(repo, cwd, tok, use_bwrap, env_store, log_buf, 65536, &sdur);
+		int rc = run_ci_step(repo, r->id, cwd, tok, use_bwrap, env_store, log_buf, 65536, &sdur);
 		if (log_buf) {
 			hw_ci_redact_secrets(log_buf, g_ci.secrets.webhook_secret, g_ci.secrets.api_token);
 			persist_run_files(r, log_buf);
