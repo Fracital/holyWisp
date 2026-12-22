@@ -540,7 +540,7 @@ static int serve_config_json(const roblox_portal_state *st, hw_app_http_resp *re
 	json_escape(st->accounts_api, esc_accts, sizeof(esc_accts));
 	json_escape(st->stomp_url, esc_stomp, sizeof(esc_stomp));
 
-	char buf[2048];
+	char buf[4096];
 	snprintf(
 	    buf, sizeof(buf),
 	    "{\"ok\":true,\"app\":\"roblox_portal\",\"staticDir\":\"%s\",\"privateUrl\":\"%s\","

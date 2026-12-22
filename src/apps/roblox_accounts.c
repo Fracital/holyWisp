@@ -2436,8 +2436,8 @@ static int handle_otp_send(ra_state *st, const hw_app_http_req *req, hw_app_http
 	slot->created_at = now;
 	slot->expires_at = now + RA_OTP_TTL_SEC;
 	slot->account_id = account_id;
-	snprintf(slot->username, sizeof(slot->username), "%s", identifier);
-	snprintf(slot->display_name, sizeof(slot->display_name), "%s", display_name[0] ? display_name : identifier);
+	snprintf(slot->username, sizeof(slot->username), "%.63s", identifier);
+	snprintf(slot->display_name, sizeof(slot->display_name), "%.63s", display_name[0] ? display_name : identifier);
 	snprintf(slot->avatar_url, sizeof(slot->avatar_url), "%s", avatar_url);
 	slot->is_admin = is_admin;
 	pthread_mutex_unlock(&st->otp_mu);
@@ -2537,7 +2537,7 @@ static int handle_otp_resend(ra_state *st, const hw_app_http_req *req, hw_app_ht
 static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	const char *ip = req_client_ip(req);
 	char ip_key[128];
-	snprintf(ip_key, sizeof(ip_key), "otp_val_ip:%.120s", ip);
+	snprintf(ip_key, sizeof(ip_key), "otp_val_ip:%.112s", ip);
 	int retry_after = 0;
 	if (ra_rl_check_burst(st, ip_key, &retry_after)) {
 		ra_audit(st, "denied", "denied", 0, NULL, ip, "otp_validate_rate_limited");
@@ -7762,7 +7762,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 		char now_s[32];
 		snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
 		const char *disp = display_name[0] ? display_name : candidate;
-		char last_err[192] = "";
+		char last_err[256] = "";
 
 		for (int attempt = 0; attempt < 6 && account_id == 0; attempt++) {
 			if (attempt > 0) {
@@ -7794,7 +7794,7 @@ static int handle_fracital_sso(ra_state *st, const hw_app_http_req *req, hw_app_
 			pg_result_free(&ires);
 		}
 		if (account_id == 0) {
-			char det[224];
+			char det[320];
 			if (last_err[0]) {
 				snprintf(det, sizeof(det), "account_create_failed:%s", last_err);
 			} else {
@@ -7849,7 +7849,7 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 
 	hw_buf b;
 	hw_buf_init(&b);
-	char num[128];
+	char num[256];
 	snprintf(num, sizeof(num),
 	         ",\"emailVerified\":%s,\"email2faEnabled\":%s,\"totpEnabled\":%s,"
 	         "\"backupCodesRemaining\":%" PRId64 ",\"passkeyCount\":%" PRId64

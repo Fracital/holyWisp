@@ -23,9 +23,10 @@
 
 #include <sys/stat.h>
 
-#define HEALTH_PATH_CAP 1024
-#define HEALTH_URL_CAP  512
-#define HEALTH_WASM_MIN 8
+#define HEALTH_PATH_CAP      1024
+#define HEALTH_WASM_PATH_CAP (HEALTH_PATH_CAP + 32)
+#define HEALTH_URL_CAP       512
+#define HEALTH_WASM_MIN      8
 
 // Process-wide lock-free Roblox stack metrics shared across all worker threads.
 static _Atomic uint64_t g_active_rooms = 0;
@@ -58,7 +59,7 @@ typedef struct health_state {
 	char arg_archive_manifest[HEALTH_PATH_CAP];
 	char arg_hwpk_remote[HEALTH_URL_CAP];
 
-	char wasm_path[HEALTH_PATH_CAP];
+	char wasm_path[HEALTH_WASM_PATH_CAP];
 	char archive_games_path[HEALTH_PATH_CAP];
 	char archive_manifest_path[HEALTH_PATH_CAP];
 	char hwpk_remote[HEALTH_URL_CAP];
@@ -171,7 +172,9 @@ static void parse_arg_kv(health_state *st, const char *arg) {
 		} else if (klen == 16 && memcmp(tok, "archive_manifest", 16) == 0) {
 			snprintf(st->arg_archive_manifest, sizeof(st->arg_archive_manifest), "%s", vbuf);
 		} else if (klen == 11 && memcmp(tok, "hwpk_remote", 11) == 0) {
-			snprintf(st->arg_hwpk_remote, sizeof(st->arg_hwpk_remote), "%s", vbuf);
+			size_t ulen = vlen < sizeof(st->arg_hwpk_remote) - 1u ? vlen : sizeof(st->arg_hwpk_remote) - 1u;
+			memcpy(st->arg_hwpk_remote, vbuf, ulen);
+			st->arg_hwpk_remote[ulen] = '\0';
 		}
 	}
 }
@@ -464,7 +467,7 @@ static int handle_healthz(health_state *st, const hw_app_http_req *req, hw_app_h
 	}
 
 	uint64_t max_rooms = 0;
-	char wasm_path[HEALTH_PATH_CAP];
+	char wasm_path[HEALTH_WASM_PATH_CAP];
 	char archive_games[HEALTH_PATH_CAP];
 	char archive_manifest[HEALTH_PATH_CAP];
 	char hwpk_remote[HEALTH_URL_CAP];

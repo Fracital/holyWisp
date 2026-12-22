@@ -989,8 +989,9 @@ static int handle_list_listings(const market_state *st, const hw_app_http_req *r
 		*sep = '\0';
 		if (parse_i64(sep + 1, &lid) != 0 || lid <= 0) return resp_err(resp, 400, "malformed cursor");
 		if (lsort == LSORT_NEWEST) {
-			if (strlen(cursor_buf) < 19 || strlen(cursor_buf) > 40) return resp_err(resp, 400, "malformed cursor");
-			snprintf(cur_a, sizeof(cur_a), "%s", cursor_buf);
+			size_t ts_len = strlen(cursor_buf);
+			if (ts_len < 19 || ts_len > 40) return resp_err(resp, 400, "malformed cursor");
+			memcpy(cur_a, cursor_buf, ts_len + 1u);
 		} else {
 			int64_t pv = 0;
 			if (parse_i64(cursor_buf, &pv) != 0 || pv <= 0) return resp_err(resp, 400, "malformed cursor");

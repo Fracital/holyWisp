@@ -606,7 +606,7 @@ static int catalog_seed_batch(catalog_state *st, const hw_archive_seed_row *rows
 			hw_buf_free(&sql);
 			return -1;
 		}
-		char tuple[160];
+		char tuple[256];
 		snprintf(tuple, sizeof(tuple),
 		         " ($%d::bigint, $%d, $%d, $%d, $%d, $%d, "
 		         "ARRAY['trending','2006-2014','classic'], 'classic', 1, 'Roblox Archive', 600, "
@@ -1407,10 +1407,11 @@ static int handle_list(const catalog_state *st, const hw_app_http_req *req, hw_a
 			int64_t pid = 0;
 			if (!s1) return resp_err(resp, 400, "malformed updated cursor");
 			*s1 = '\0';
-			if (parse_i64(s1 + 1, &pid) != 0 || pid <= 0 || strlen(cursor_buf) < 19 || strlen(cursor_buf) > 40) {
+			size_t ts_len = strlen(cursor_buf);
+			if (parse_i64(s1 + 1, &pid) != 0 || pid <= 0 || ts_len < 19 || ts_len > 40) {
 				return resp_err(resp, 400, "malformed updated cursor");
 			}
-			snprintf(c1, sizeof(c1), "%s", cursor_buf);
+			memcpy(c1, cursor_buf, ts_len + 1u);
 			snprintf(c2, sizeof(c2), "%" PRId64, pid);
 		}
 	}
@@ -4016,10 +4017,11 @@ static int handle_list_assets(const catalog_state *st, const hw_app_http_req *re
 		int64_t pid = 0;
 		if (!s1) return resp_err(resp, 400, "malformed assets cursor");
 		*s1 = '\0';
-		if (parse_i64(s1 + 1, &pid) != 0 || pid <= 0 || strlen(cursor_buf) < 19 || strlen(cursor_buf) > 40) {
+		size_t ts_len = strlen(cursor_buf);
+		if (parse_i64(s1 + 1, &pid) != 0 || pid <= 0 || ts_len < 19 || ts_len > 40) {
 			return resp_err(resp, 400, "malformed assets cursor");
 		}
-		snprintf(c1, sizeof(c1), "%s", cursor_buf);
+		memcpy(c1, cursor_buf, ts_len + 1u);
 		snprintf(c2, sizeof(c2), "%" PRId64, pid);
 	}
 

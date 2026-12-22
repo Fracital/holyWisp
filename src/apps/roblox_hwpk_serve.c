@@ -378,7 +378,7 @@ typedef struct hwpk_remote_cfg {
 	char host[64];
 	uint16_t port;
 	char base_path[256];
-	char auth_header[512]; // Pre-encoded "Basic <b64>" or empty; never logged/returned
+	char auth_header[640]; // Pre-encoded "Basic <b64>" or empty; never logged/returned
 } hwpk_remote_cfg;
 
 typedef struct hwpk_http_res {
@@ -798,7 +798,7 @@ static void nvme_cache_init(nvme_cache *c, const char *dir, uint64_t max_bytes) 
 		uint8_t dummy[HW_SHA256_LEN];
 		if (hex_decode_sha256(key, dummy) != 0) continue;
 
-		char full[640];
+		char full[1024];
 		snprintf(full, sizeof(full), "%s/%s", c->dir, de->d_name);
 		struct stat st;
 		if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;

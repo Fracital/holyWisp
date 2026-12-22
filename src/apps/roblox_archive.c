@@ -2203,27 +2203,30 @@ static const char *pg_col(const hw_app_pg_row *row, size_t idx, const char *fall
 
 static void pg_ensure_schema(archive_state *st) {
 	if (!st->pg || st->pg_schema_ready) return;
-	static const char *const DDL[] = {
+	static const char ddl_games[] =
 	    "CREATE TABLE IF NOT EXISTS roblox_archive_games ("
 	    "canonical_id TEXT PRIMARY KEY, canonical_title TEXT NOT NULL, era TEXT NOT NULL DEFAULT '', "
 	    "year INTEGER NOT NULL DEFAULT 0, place_ids_json TEXT NOT NULL DEFAULT '[]', "
 	    "has_uncopylocked BOOLEAN NOT NULL DEFAULT FALSE, variant_count INTEGER NOT NULL DEFAULT 0, "
-	    "primary_json TEXT NOT NULL DEFAULT 'null', variants_json TEXT NOT NULL DEFAULT '[]')",
+	    "primary_json TEXT NOT NULL DEFAULT 'null', variants_json TEXT NOT NULL DEFAULT '[]')";
+	static const char ddl_places[] =
 	    "CREATE TABLE IF NOT EXISTS roblox_archive_places ("
 	    "place_id BIGINT PRIMARY KEY, item TEXT NOT NULL DEFAULT '', item_path TEXT NOT NULL DEFAULT '', "
 	    "name TEXT NOT NULL DEFAULT '', bytes BIGINT NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT '', "
 	    "year INTEGER NOT NULL DEFAULT 0, version_tag TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', "
-	    "sha256 TEXT NOT NULL DEFAULT '')",
+	    "sha256 TEXT NOT NULL DEFAULT '')";
+	static const char ddl_metadata[] =
 	    "CREATE TABLE IF NOT EXISTS roblox_archive_metadata ("
 	    "canonical_id TEXT NOT NULL, place_id BIGINT NOT NULL DEFAULT 0, epoch TEXT NOT NULL DEFAULT '', "
 	    "capture_timestamp TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', "
-	    "fields_json TEXT NOT NULL DEFAULT '{}', screenshots_json TEXT NOT NULL DEFAULT '[]')",
+	    "fields_json TEXT NOT NULL DEFAULT '{}', screenshots_json TEXT NOT NULL DEFAULT '[]')";
+	static const char ddl_modern[] =
 	    "CREATE TABLE IF NOT EXISTS roblox_archive_modern ("
-	    "canonical_id TEXT PRIMARY KEY, place_id BIGINT NOT NULL DEFAULT 0, modern_json TEXT NOT NULL DEFAULT '{}')",
-	};
-	for (size_t i = 0; i < sizeof(DDL) / sizeof(DDL[0]); i++) {
+	    "canonical_id TEXT PRIMARY KEY, place_id BIGINT NOT NULL DEFAULT 0, modern_json TEXT NOT NULL DEFAULT '{}')";
+	static const char *const ddl[] = {ddl_games, ddl_places, ddl_metadata, ddl_modern};
+	for (size_t i = 0; i < sizeof(ddl) / sizeof(ddl[0]); i++) {
 		hw_app_pg_result r;
-		if (pg_exec(st->pg, DDL[i], 0, NULL, &r) != 0) {
+		if (pg_exec(st->pg, ddl[i], 0, NULL, &r) != 0) {
 			pg_result_free(&r);
 			return;
 		}

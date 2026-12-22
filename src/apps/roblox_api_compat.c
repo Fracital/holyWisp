@@ -89,7 +89,7 @@ typedef struct compat_group {
 } compat_group;
 
 typedef struct compat_thumb_req {
-	char request_id[64];
+	char request_id[128];
 	char type[48];
 	char size[32];
 	char format[16];
@@ -6245,7 +6245,7 @@ static int handle_vip_server_create(compat_state *st, int64_t universe_id, const
 
 	const char *body = req->body ? (const char *)req->body : "";
 	size_t blen = req->body_len;
-	char name[80];
+	char name[96];
 	char idem[96];
 	int64_t expected_price = 0;
 	name[0] = idem[0] = '\0';
