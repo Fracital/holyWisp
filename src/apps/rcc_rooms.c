@@ -3931,6 +3931,21 @@ static size_t room_collect_other_sessions_locked(rcc_room *room, const rcc_sessi
 
 static void session_grant_forcefield(rcc_session *s);
 
+static void rcc_slot_spawn_pos(const float base[3], uint32_t slot, float out[3]) {
+	out[0] = base[0];
+	out[1] = base[1];
+	out[2] = base[2];
+	if (slot == 0u) return;
+	// Spread players around the spawn pad in a 6-stud ring (8 per ring) so avatars never stack vertically.
+	uint32_t idx = slot - 1u;
+	uint32_t ring = idx / 8u;
+	uint32_t pos = idx % 8u;
+	float radius = 6.0f + (float)ring * 4.0f;
+	float angle = (float)pos * (3.14159265f * 0.25f);
+	out[0] += cosf(angle) * radius;
+	out[2] += sinf(angle) * radius;
+}
+
 static void session_send_respawn(rcc_session *s) {
 	if (!s || !s->st || !s->ws || !s->room || !s->room->place_tpl) return;
 	float spawn_pos[3];
@@ -3939,12 +3954,12 @@ static void session_send_respawn(rcc_session *s) {
 	uint32_t my_slot = 0;
 	float my_yaw = 0.0f;
 	pthread_mutex_lock(&s->st->mu);
-	memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+	my_slot = s->player_slot;
+	rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, my_slot, spawn_pos);
 	s->health = 100.0f;
 	memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
 	s->has_pos = 1;
 	s->walk_phase = 0.0f;
-	my_slot = s->player_slot;
 	my_yaw = s->last_yaw;
 	if (s->peers_synced) {
 		n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
@@ -6876,9 +6891,8 @@ static size_t room_collect_other_peers_locked(rcc_rooms_state *st, rcc_room *roo
 			memcpy(out[n].pos, peer->last_pos, sizeof(out[n].pos));
 			out[n].yaw = peer->last_yaw;
 		} else if (room->place_tpl) {
-			memcpy(out[n].pos, room->place_tpl->spawn_pos, sizeof(out[n].pos));
+			rcc_slot_spawn_pos(room->place_tpl->spawn_pos, peer->player_slot, out[n].pos);
 			out[n].pos[1] = room->place_tpl->spawn_surface_y + 3.0f;
-			out[n].pos[0] += (float)(peer->player_slot % 4u) * 4.0f;
 			out[n].yaw = 0.0f;
 		} else {
 			out[n].pos[0] = 0.0f;
@@ -7191,7 +7205,12 @@ static void session_send_replay(rcc_session *s) {
 		if (inject && i == last_batch) session_send_world(s, &s->st->template_svc);
 	}
 	if (s->room && s->room->place_tpl && s->st->template_has_hrp && s->st->template_has_cframe_prop) {
-		const float *sp = s->has_pos ? s->last_pos : s->room->place_tpl->spawn_pos;
+		float sp[3];
+		if (s->has_pos) {
+			memcpy(sp, s->last_pos, sizeof(sp));
+		} else {
+			rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, s->player_slot, sp);
+		}
 		s->join_us = now_us(CLOCK_MONOTONIC);
 		s->settle_spawn_sent = 0;
 		session_send_spawn_cframe(s, sp);
@@ -7264,11 +7283,9 @@ static void session_send_replay(rcc_session *s) {
 		if (s->has_pos) {
 			memcpy(my_pos, s->last_pos, sizeof(my_pos));
 		} else if (s->room && s->room->place_tpl) {
-			memcpy(my_pos, s->room->place_tpl->spawn_pos, sizeof(my_pos));
+			rcc_slot_spawn_pos(s->room->place_tpl->spawn_pos, s->player_slot, my_pos);
 			// Use standing torso Y (spawn_surface_y + 3.0f) so Left/Right Leg (dy=-2, sy=2) rest flush on surf_y.
 			my_pos[1] = s->room->place_tpl->spawn_surface_y + 3.0f;
-			// Slightly offset initial peer spawn laterally so multiple peers don't stand inside each other.
-			my_pos[0] += (float)(s->player_slot % 4u) * 4.0f;
 		}
 		pthread_mutex_unlock(&s->st->mu);
 		if (n_others > 0) {
@@ -7951,7 +7968,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 				if (now >= ss->join_us && now - ss->join_us >= 1200000u) {
 					ss->settle_spawn_sent = 1;
 					settles[nsettles].sess = ss;
-					memcpy(settles[nsettles].pos, room->place_tpl->spawn_pos, sizeof(settles[nsettles].pos));
+					rcc_slot_spawn_pos(room->place_tpl->spawn_pos, ss->player_slot, settles[nsettles].pos);
 					nsettles++;
 				}
 			}
