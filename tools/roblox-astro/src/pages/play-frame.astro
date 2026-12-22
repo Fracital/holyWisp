@@ -207,54 +207,6 @@ import '../styles/upstream/loading-overlay.css';
         cursor: pointer;
       }
 
-      #play-reconnecting-pill[hidden] {
-        display: none !important;
-      }
-
-      #play-reconnecting-pill {
-        position: fixed;
-        top: 14px;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 40;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 14px;
-        border-radius: 999px;
-        background: rgba(20, 22, 27, 0.88);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        color: #f7f7f8;
-        font-family: 'Builder Sans', system-ui, sans-serif;
-        font-size: 12px;
-        font-weight: 600;
-        line-height: 1.2;
-        letter-spacing: 0.01em;
-        pointer-events: none;
-        backdrop-filter: blur(8px);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
-      }
-
-      .rbx-reconnecting-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #f5a623;
-        animation: rbx-reconnect-pulse 1.2s ease-in-out infinite;
-      }
-
-      @keyframes rbx-reconnect-pulse {
-        0%,
-        100% {
-          opacity: 1;
-          transform: scale(1);
-        }
-        50% {
-          opacity: 0.45;
-          transform: scale(0.82);
-        }
-      }
-
       #canvas {
         position: relative;
         z-index: 0;
@@ -334,11 +286,6 @@ import '../styles/upstream/loading-overlay.css';
         </div>
       </div>
 
-      <div id="play-reconnecting-pill" role="status" aria-live="polite" hidden>
-        <span class="rbx-reconnecting-dot" aria-hidden="true"></span>
-        <span id="play-reconnecting-text">Reconnecting...</span>
-      </div>
-
       <div id="play-loading-overlay" hidden>
         <div class="loading-status-spinner" style="position:static"></div>
         <h2 id="play-loading-title">Joining experience</h2>
@@ -403,7 +350,6 @@ import '../styles/upstream/loading-overlay.css';
         const playProgressFill = document.getElementById('play-progress-fill');
         const playLeaveBtn = document.getElementById('play-frame-error-leave');
         const playReconnectBtn = document.getElementById('play-frame-error-reconnect');
-        const playReconnectingPill = document.getElementById('play-reconnecting-pill');
         const wasmTitle = document.getElementById('loading-experience-title');
         const wasmCreator = document.getElementById('loading-experience-creator');
         const wasmIcon = document.getElementById('loading-experience-icon');
@@ -431,7 +377,6 @@ import '../styles/upstream/loading-overlay.css';
         let exited = false;
         let activePlayWs = null;
         let autoRejoinInFlight = false;
-        let stubReconnecting = false;
         const AUTO_REJOIN_KEY = `rbx_auto_rejoin_${roomIdStr}`;
 
         function readAutoRejoinState() {
@@ -495,7 +440,7 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         async function triggerAutoRejoin(reason, reasonCode) {
-          if (exited || autoRejoinInFlight || stubReconnecting) return;
+          if (exited || autoRejoinInFlight) return;
           const state = readAutoRejoinState();
           if (state.count >= 5) {
             showRecoveryFallback(
@@ -548,7 +493,6 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         window.addEventListener('rbx-server-restart-reconnect', () => {
-          if (stubReconnecting) return;
           void triggerAutoRejoin('Server restarting, reconnecting...');
         });
 
@@ -561,7 +505,7 @@ import '../styles/upstream/loading-overlay.css';
               // ignore
             }
           }
-          if (!ev || exited || stubReconnecting) return;
+          if (!ev || exited) return;
           const msg = String(ev.message || ev.detail || ev.code || '');
           if (
             ev.kind === 'failure' ||
@@ -575,7 +519,7 @@ import '../styles/upstream/loading-overlay.css';
         const origConsoleError = console.error.bind(console);
         console.error = (...args) => {
           origConsoleError(...args);
-          if (exited || autoRejoinInFlight || stubReconnecting) return;
+          if (exited || autoRejoinInFlight) return;
           const joined = args.map((a) => String(a ?? '')).join(' ');
           if (/Failed to start network client|Error Code:\s*(277|274|260)|relay connection closed/i.test(joined)) {
             void triggerAutoRejoin('Server restarting, reconnecting...');
@@ -1181,26 +1125,6 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
-          if (wtCmdChan) {
-            wtCmdChan.onmessage = (ev) => {
-              const msg = ev && ev.data;
-              if (!msg || msg.type !== 'reconnecting') return;
-              if (msg.active) {
-                stubReconnecting = true;
-                if (playReconnectingPill) playReconnectingPill.hidden = false;
-              } else {
-                stubReconnecting = false;
-                if (playReconnectingPill) playReconnectingPill.hidden = true;
-                if (msg.failed && !exited) {
-                  showRecoveryFallback(
-                    'Connection interrupted',
-                    'Could not reconnect to the server in time. Click Reconnect to rejoin.',
-                    'reconnect_timeout',
-                  );
-                }
-              }
-            };
-          }
           let activeToolSlot = 0;
           // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {

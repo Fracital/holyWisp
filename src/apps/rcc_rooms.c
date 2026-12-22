@@ -4363,13 +4363,14 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 	return 0;
 }
 
-static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_buf *out);
+static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, int raised, hw_buf *out);
 
 static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
 	if (!s || !s->st || !s->room || kind == RCC_TOOL_NONE) return;
 	if (s->equipped_tool_kind != kind) {
 		hw_buf arm_pkt = {0};
-		if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+		int is_guest = (s->account_id < 0) ? 1 : 0;
+		if (build_right_shoulder_pose(s->st, is_guest, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
 		hw_buf_free(&arm_pkt);
 	}
 	uint64_t now_cd = now_us(CLOCK_MONOTONIC);
@@ -4548,34 +4549,27 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 	}
 }
 
-static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_buf *out) {
-	if (!st || !out) return 0;
-	static const float raise_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
-	int rc = put_u8(out, 0xba);
-	if (st->template_has_right_shoulder && st->template_right_shoulder_id && st->template_motor_c0_prop_id != 0) {
-		uint8_t c0_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
-		rc |= put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) | put_bytes(out, c0_le, 2) |
-		      put_u8(out, 1u) | put_f32(out, 1.0f) | put_f32(out, 0.563f) | put_f32(out, 0.0f);
-		rc |= raised ? (put_u8(out, 0u) | put_quat(out, raise_rot)) : put_u8(out, 2u);
-	} else {
-		// Fallback for template.replay: rotate RightShoulderRigAttachment (21130, Attachment.CFrame id=618).
-		static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
-		rc |= put_u8(out, 0xdd) | put_ref(out, 21130u) | put_bytes(out, K_ATT_CF_ID, 2) | put_u8(out, 1u) |
-		      put_f32(out, 1.0f) | put_f32(out, 0.563f) | put_f32(out, 0.0f);
-		rc |= raised ? (put_u8(out, 0u) | put_quat(out, raise_rot)) : put_u8(out, 2u);
-	}
-	rc |= put_u8(out, 0x00);
-	return rc ? -1 : 1;
+static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, int raised, hw_buf *out) {
+	// Native R15 Animate LocalScript (ToolNoneAnim 507768375) drives the right shoulder cleanly.
+	// Mutating RightShoulderRigAttachment (21130) CFrame on top of it double-rotates and repositions
+	// the arm into impossible angles, so keep this a no-op.
+	(void)st;
+	(void)is_guest;
+	(void)raised;
+	(void)out;
+	return 0;
 }
 
 static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind, int equipped) {
 	if (!s || !s->st || !s->ws) return;
+	int is_guest = (s->account_id < 0) ? 1 : 0;
+	HW_INFO("rcc", "#%u tool equip=%d oid=%u kind=%u", s->id, equipped, oid, (unsigned)kind);
 	if (!equipped) {
 		if (oid == 0 || s->equipped_tool_id == oid) {
 			s->equipped_tool_id = 0;
 			s->equipped_tool_kind = RCC_TOOL_NONE;
 			hw_buf arm_pkt = {0};
-			if (build_right_shoulder_pose(s->st, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+			if (build_right_shoulder_pose(s->st, is_guest, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
 			hw_buf_free(&arm_pkt);
 		}
 		return;
@@ -4583,7 +4577,7 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 	s->equipped_tool_id = oid;
 	s->equipped_tool_kind = kind;
 	hw_buf arm_pkt = {0};
-	if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+	if (build_right_shoulder_pose(s->st, is_guest, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
 	hw_buf_free(&arm_pkt);
 }
 
@@ -4777,10 +4771,34 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			}
 		}
 	}
-	// Track tool equip/unequip via 0xdd Parent changes on session-owned tool IDs regardless of packing.
-	if (s->tool_count > 0 && body && len >= 9 && body[0] == 0xba) {
-		for (size_t k = 1; k + 8 <= len; k++) {
-			if (body[k] != 0xdd) continue;
+	// Track tool equip/unequip via 0xc6 (Parent) and 0xdd property changes on session-owned tool IDs.
+	if (s->tool_count > 0 && body && len >= 4 && body[0] == 0xba) {
+		for (size_t k = 1; k + 3 <= len; k++) {
+			if (body[k] == 0xc6) {
+				size_t cp = k + 1;
+				uint32_t oid = 0;
+				uint32_t new_parent = 0;
+				if (rd_ref_at(body, len, &cp, &oid) != 0 || oid == 0) continue;
+				uint8_t found_kind = RCC_TOOL_NONE;
+				int matched_tool = 0;
+				for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+					if (s->tool_ids[ti] == oid) {
+						found_kind = s->tool_kinds[ti];
+						matched_tool = 1;
+						break;
+					}
+				}
+				if (!matched_tool) continue;
+				if (rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
+				if (new_parent == (s->st ? s->st->template_backpack_id : 0u) || new_parent == 0u) {
+					session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
+				} else {
+					session_set_equipped_tool(s, oid, found_kind, 1);
+				}
+				k = cp - 1;
+				continue;
+			}
+			if (body[k] != 0xdd || k + 8 > len) continue;
 			size_t cp = k + 1;
 			uint32_t oid = 0;
 			if (rd_ref_at(body, len, &cp, &oid) != 0 || oid == 0) continue;
@@ -4797,7 +4815,10 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			if (cp + 3 > len) continue;
 			cp += 2;
 			uint8_t val_flag = body[cp++];
-			if (val_flag != 0x01) continue;
+			if (val_flag != 0x01) {
+				if (val_flag == 0x00) session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
+				continue;
+			}
 			uint32_t new_parent = 0;
 			if (rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
 			if (new_parent == (s->st ? s->st->template_backpack_id : 0u) || new_parent == 0u) {
@@ -6174,13 +6195,6 @@ static int build_local_appearance_packet(const rcc_rooms_state *st, int is_guest
 			      put_f32(out, K_GUEST_RIG_ATTS[i].z) | put_u8(out, 2u);
 			n++;
 		}
-	} else if (!st->template_has_right_shoulder) {
-		// Ensure signed-in accounts also start with the canonical RightShoulderRigAttachment pivot (21130)
-		// matching build_right_shoulder_pose() fallback so arm-raise works identically for signed-in and Guest.
-		static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
-		rc |= put_u8(out, 0xdd) | put_ref(out, 21130u) | put_bytes(out, K_ATT_CF_ID, 2) | put_u8(out, 1u) |
-		      put_f32(out, 1.000f) | put_f32(out, +0.563f) | put_f32(out, 0.0f) | put_u8(out, 2u);
-		n++;
 	}
 
 	if (st->template_shirt_id && shirt_tex_id > 0) {

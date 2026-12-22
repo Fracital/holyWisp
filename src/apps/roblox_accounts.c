@@ -1806,10 +1806,10 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	char token_hash[65];
 	sha256_hex(token, strlen(token), token_hash);
-	ra_secure_zero(token, sizeof(token));
 
+	int64_t now = ra_now_sec(st);
 	char now_s[32];
-	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
+	snprintf(now_s, sizeof(now_s), "%" PRId64, now);
 	const char *params[2] = {token_hash, now_s};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
@@ -1821,11 +1821,13 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 	            "LEFT JOIN roblox_accounts a ON a.account_id = s.account_id "
 	            "WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2::bigint LIMIT 1",
 	            2, params, &res) != 0) {
+		ra_secure_zero(token, sizeof(token));
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
 	if (res.row_count != 1 || res.rows[0].col_count < 12) {
+		ra_secure_zero(token, sizeof(token));
 		pg_result_free(&res);
 		ra_audit(st, "denied", "denied", 0, NULL, ip, "invalid_or_expired_session");
 		resp_auth_error(resp, 401, 0, "not signed in", NULL, "Authorization has been denied for this request.");
@@ -1840,19 +1842,9 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 	const char *avatar_url = res.rows[0].cols[5] ? res.rows[0].cols[5] : "";
 	int64_t expires_at = res.rows[0].cols[6] ? strtoll(res.rows[0].cols[6], NULL, 10) : 0;
 	int64_t last_refreshed = res.rows[0].cols[7] ? strtoll(res.rows[0].cols[7], NULL, 10) : 0;
-	const char *stored_ua = res.rows[0].cols[8] ? res.rows[0].cols[8] : "";
 	int is_guest = (res.rows[0].cols[9] && (res.rows[0].cols[9][0] == 't' || res.rows[0].cols[9][0] == '1')) ? 1 : 0;
 	int guest_gender = res.rows[0].cols[10] ? (int)strtol(res.rows[0].cols[10], NULL, 10) : 0;
 	int is_admin = (res.rows[0].cols[11] && (res.rows[0].cols[11][0] == 't' || res.rows[0].cols[11][0] == '1')) ? 1 : 0;
-
-	char want_ua[17];
-	compute_ua_hash16(req_hdr(req, "User-Agent"), want_ua);
-	if (strlen(stored_ua) != 16 || !hw_ct_equal(stored_ua, want_ua, 16)) {
-		ra_audit(st, "denied", "denied", account_id, session_id, ip, "session_ua_mismatch");
-		pg_result_free(&res);
-		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"not signed in\"}\n");
-		return 1;
-	}
 
 	// Enforce account isolation: reject explicit cross-account reads via header or query param.
 	char req_acct[32] = "";
@@ -1866,12 +1858,33 @@ static int handle_get_session(ra_state *st, const hw_app_http_req *req, hw_app_h
 		char *eptr = NULL;
 		long long target_id = strtoll(req_acct, &eptr, 10);
 		if (eptr == req_acct || *eptr != '\0' || (int64_t)target_id != account_id) {
+			ra_secure_zero(token, sizeof(token));
 			ra_audit(st, "denied", "denied", account_id, session_id, ip, "cross_account_read_denied");
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"forbidden\"}\n");
 			return 1;
 		}
 	}
+
+	// Sliding session renewal: automatically extend sessions with < 50% TTL remaining
+	// (upgrades legacy 1-hour sessions to 30 days on the next page load).
+	if (expires_at - now < (int64_t)st->session_ttl_s / 2 && session_id[0]) {
+		int64_t new_exp = now + (int64_t)st->session_ttl_s;
+		char exp_s[32];
+		snprintf(exp_s, sizeof(exp_s), "%" PRId64, new_exp);
+		const char *uparams[3] = {exp_s, now_s, session_id};
+		hw_app_pg_result ures = {0};
+		if (pg_exec(st->pg,
+		            "UPDATE roblox_sessions SET expires_at = $1::bigint, last_refreshed_at = $2::bigint "
+		            "WHERE session_id = $3 AND revoked_at IS NULL",
+		            3, uparams, &ures) == 0) {
+			expires_at = new_exp;
+			last_refreshed = now;
+			set_session_cookie_hdr(resp, token, st->session_ttl_s);
+		}
+		pg_result_free(&ures);
+	}
+	ra_secure_zero(token, sizeof(token));
 
 	if (is_guest) {
 		if (resp_guest_json(resp, 200, account_id, username, guest_gender) != 0) {
@@ -1955,10 +1968,8 @@ static int handle_refresh(ra_state *st, const hw_app_http_req *req, hw_app_http_
 	int is_admin = (res.rows[0].cols[11] && (res.rows[0].cols[11][0] == 't' || res.rows[0].cols[11][0] == '1')) ? 1 : 0;
 	pg_result_free(&res);
 
-	char want_ua[17];
-	compute_ua_hash16(req_hdr(req, "User-Agent"), want_ua);
-	if (!enabled || strlen(stored_ua) != 16 || !hw_ct_equal(stored_ua, want_ua, 16)) {
-		ra_audit(st, "denied", "denied", account_id, session_id, ip, "refresh_ua_or_disabled");
+	if (!enabled) {
+		ra_audit(st, "denied", "denied", account_id, session_id, ip, "refresh_disabled");
 		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"not signed in\"}\n");
 		return 1;
 	}
@@ -6753,7 +6764,7 @@ static void parse_arg_options(ra_state *st, const char *arg) {
 			memcpy(tmp, val, vlen);
 			tmp[vlen] = '\0';
 			int v = atoi(tmp);
-			if (v >= 60 && v <= 604800) st->session_ttl_s = v;
+			if (v >= 60 && v <= 31536000) st->session_ttl_s = v;
 		}
 		p = end;
 	}
@@ -6831,7 +6842,7 @@ static void *ra_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	const char *env_ttl = getenv("ROBLOX_ACCOUNTS_SESSION_TTL");
 	if (env_ttl && env_ttl[0]) {
 		int v = atoi(env_ttl);
-		if (v >= 60 && v <= 604800) st->session_ttl_s = v;
+		if (v >= 60 && v <= 31536000) st->session_ttl_s = v;
 	}
 
 	parse_arg_options(st, host->arg);
@@ -9169,15 +9180,6 @@ int hw_roblox_accounts_lookup_session(const hw_app_http_req *req, hw_app_pg_pool
 		return -1;
 	}
 	if (res.row_count != 1 || res.rows[0].col_count < 12) {
-		pg_result_free(&res);
-		return 0;
-	}
-
-	// Always verify User-Agent hash (empty string when header is absent) to prevent bypass.
-	const char *stored_ua = res.rows[0].cols[8] ? res.rows[0].cols[8] : "";
-	char want_ua[17];
-	compute_ua_hash16(req_hdr(req, "User-Agent"), want_ua);
-	if (strlen(stored_ua) != 16 || !hw_ct_equal(stored_ua, want_ua, 16)) {
 		pg_result_free(&res);
 		return 0;
 	}

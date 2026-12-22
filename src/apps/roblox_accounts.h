@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 #define HW_ROBLOX_DEFAULT_COOKIE_PATH "/home/dev/src/roblox/.roblosecurity"
-#define HW_ROBLOX_DEFAULT_SESSION_TTL 3600
+#define HW_ROBLOX_DEFAULT_SESSION_TTL 2592000 /* 30 days */
 #define HW_ROBLOX_MAX_BODY_BYTES      4096
 
 typedef struct hw_roblox_profile {

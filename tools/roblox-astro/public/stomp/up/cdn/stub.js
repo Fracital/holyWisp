@@ -228,14 +228,6 @@
       const listeners = new Map();
 
       let cmdChan = null;
-      const postReconnectState = (active, extra) => {
-        if (!cmdChan) return;
-        try {
-          cmdChan.postMessage(Object.assign({ type: "reconnecting", active: Boolean(active) }, extra || {}));
-        } catch {
-          // ignore channel errors
-        }
-      };
       const cleanupCmdChan = () => {
         if (!cmdChan) return;
         try {
@@ -503,15 +495,10 @@
         ws.onclose = (ev) => {
           if (ws !== realWs) return;
           stopKeepalive();
-          if (userClosed || serverClosed || !initialOpened) {
-            readyStateVal = WS_CLOSED;
-            cleanupCmdChan();
-            emit("close", makeEvent("close", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean }));
-            return;
-          }
-          if (!reconnecting) {
-            void beginReconnect("unexpected_close");
-          }
+          if (reconnecting) return;
+          readyStateVal = WS_CLOSED;
+          cleanupCmdChan();
+          emit("close", makeEvent("close", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean }));
         };
       };
 
@@ -571,7 +558,6 @@
           }
         }
         readyStateVal = WS_OPEN;
-        postReconnectState(true, { reason });
 
         const deadline = Date.now() + RECONNECT_WINDOW_MS;
         while (!userClosed && !serverClosed && Date.now() < deadline) {
@@ -606,7 +592,6 @@
               // ignore
             }
             startKeepalive();
-            postReconnectState(false, { reason });
             return;
           }
           await new Promise((res) => setTimeout(res, RECONNECT_POLL_MS));
@@ -614,7 +599,6 @@
 
         reconnecting = false;
         if (userClosed || serverClosed) return;
-        postReconnectState(false, { failed: true, reason });
         readyStateVal = WS_CLOSED;
         cleanupCmdChan();
         emit("close", makeEvent("close", { code: 1006, reason: "reconnect_timeout", wasClean: false }));
