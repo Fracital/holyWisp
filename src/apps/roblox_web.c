@@ -510,19 +510,21 @@ static void apply_kv(roblox_web_state *st, const char *k, const char *v) {
 	if (!k || !v || !*k) return;
 	if (strcmp(k, "private_url") == 0) {
 		if (valid_prefix(v)) {
-			snprintf(st->private_url, sizeof(st->private_url), "%s", v);
+			snprintf(st->private_url, sizeof(st->private_url), "%.*s", (int)(sizeof(st->private_url) - 1), v);
 			st->private_url_len = strlen(st->private_url);
 		}
 	} else if (strcmp(k, "frontend_host") == 0) {
-		if (valid_host_str(v)) snprintf(st->frontend_host, sizeof(st->frontend_host), "%s", v);
+		if (valid_host_str(v))
+			snprintf(st->frontend_host, sizeof(st->frontend_host), "%.*s", (int)(sizeof(st->frontend_host) - 1), v);
 	} else if (strcmp(k, "enforce_host") == 0) {
 		st->enforce_host = (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0 || strcasecmp(v, "on") == 0) ? 1 : 0;
 	} else if (strcmp(k, "static_dir") == 0) {
-		if (*v) snprintf(st->static_dir, sizeof(st->static_dir), "%s", v);
+		if (*v) snprintf(st->static_dir, sizeof(st->static_dir), "%.*s", (int)(sizeof(st->static_dir) - 1), v);
 	} else if (strcmp(k, "cdn_dir") == 0) {
-		snprintf(st->cdn_dir, sizeof(st->cdn_dir), "%s", v);
+		snprintf(st->cdn_dir, sizeof(st->cdn_dir), "%.*s", (int)(sizeof(st->cdn_dir) - 1), v);
 	} else if (strcmp(k, "rooms_api") == 0) {
-		if (valid_prefix(v)) snprintf(st->rooms_api, sizeof(st->rooms_api), "%s", v);
+		if (valid_prefix(v))
+			snprintf(st->rooms_api, sizeof(st->rooms_api), "%.*s", (int)(sizeof(st->rooms_api) - 1), v);
 	} else if (strcmp(k, "accounts_api") == 0) {
 		if (valid_prefix(v)) snprintf(st->accounts_api, sizeof(st->accounts_api), "%s", v);
 	} else if (strcmp(k, "stomp_url") == 0) {

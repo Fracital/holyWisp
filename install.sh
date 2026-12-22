@@ -162,7 +162,11 @@ if [ -n "$SOURCE_DIR" ]; then
   ASSET_DESC="$FOUND"
 else
   BASE_TRIMMED="${RELEASE_BASE%/}"
-  RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/download/$RELEASE_TAG"
+  if [ "$RELEASE_TAG" = "latest" ]; then
+    RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/latest/download"
+  else
+    RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/download/$RELEASE_TAG"
+  fi
   SUMS_FILE="$TMP_DIR/SHA256SUMS"
   fetch_file "$RELEASE_URL/SHA256SUMS" "$SUMS_FILE"
 
@@ -227,6 +231,14 @@ NATIVE_Q="$(sh_quote "$NATIVE_BIN")"
 write_shim() {
   dest="$1"
   extra_arg="$2"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if ! grep -Fqs "exec '$NATIVE_Q'" "$dest" 2>/dev/null; then
+      bak_ts="$(date -u +%Y%m%d%H%M%S)"
+      bak_path="${dest}.bak-${bak_ts}"
+      cp -P "$dest" "$bak_path" 2>/dev/null || true
+      echo "holywisp install: replaced existing $dest (backup: $bak_path)"
+    fi
+  fi
   tmp_shim="$dest.tmp.$$"
   {
     printf '#!/bin/sh\n'

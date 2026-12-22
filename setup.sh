@@ -194,7 +194,11 @@ if [ -n "$SOURCE_DIR" ]; then
   ASSET_DESC="$FOUND"
 else
   BASE_TRIMMED="${RELEASE_BASE%/}"
-  RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/download/$RELEASE_TAG"
+  if [ "$RELEASE_TAG" = "latest" ]; then
+    RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/latest/download"
+  else
+    RELEASE_URL="$BASE_TRIMMED/$REPO_SLUG/releases/download/$RELEASE_TAG"
+  fi
   SUMS_FILE="$TMP_DIR/SHA256SUMS"
   echo "holywisp setup.sh: fetching $RELEASE_URL/SHA256SUMS"
   fetch_file "$RELEASE_URL/SHA256SUMS" "$SUMS_FILE"

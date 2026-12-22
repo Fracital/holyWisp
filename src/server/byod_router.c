@@ -496,7 +496,7 @@ static int dns_query_cname_once(const char *resolver_ip, const char *qname, char
 	req[off++] = 0x00;
 	req[off++] = 0x01; // QCLASS = IN (1)
 
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	int fd = hw_sys_socket(AF_INET, SOCK_DGRAM, 0, 0);
 	if (fd < 0) return 0;
 
 	struct sockaddr_in dst;

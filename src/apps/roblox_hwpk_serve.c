@@ -1204,8 +1204,9 @@ static int pack_populate_tables(hwpk_pack *p, const uint8_t hdr_raw[HWPK_HEADER_
 static int mount_local_pack(const char *dir, const char *name, hwpk_pack *out) {
 	memset(out, 0, sizeof(*out));
 	out->fd = -1;
-	snprintf(out->name, sizeof(out->name), "%s", name);
-	snprintf(out->local_path, sizeof(out->local_path), "%s/%s", dir, name);
+	snprintf(out->name, sizeof(out->name), "%.*s", (int)(sizeof(out->name) - 1), name);
+	int pn = snprintf(out->local_path, sizeof(out->local_path), "%s/%s", dir, name);
+	if (pn < 0 || (size_t)pn >= sizeof(out->local_path)) return -1;
 
 	int fd = open(out->local_path, O_RDONLY);
 	if (fd < 0) return -1;
