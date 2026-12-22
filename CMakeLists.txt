@@ -38,6 +38,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   set(HW_PLATFORM_SOURCES src/common/loop_kqueue.c src/common/sys_darwin.c)
   set(HW_PLATFORM_LIBS "") # both are in libSystem
+  set(HW_PLATFORM_SERVER_SOURCES src/common/sandbox_stub.c)
   # Strict C11 hides everything that is not ISO C or POSIX unless this is defined.
   target_compile_definitions(hw_flags INTERFACE _DARWIN_C_SOURCE)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
@@ -45,9 +46,14 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
   # under the names POSIX gives them, so that no other source file knows it is not on POSIX.
   # They have to come before the toolchain's own, which some of them wrap.
   set(HW_PLATFORM_SOURCES src/common/loop_select.c src/common/sys_win32.c src/compat/win32/posix.c)
+  set(HW_PLATFORM_SERVER_SOURCES src/common/sandbox_stub.c)
+  set_source_files_properties(src/compat/win32/posix.c PROPERTIES COMPILE_DEFINITIONS HW_W32_NO_MACROS)
   set(HW_PLATFORM_LIBS ws2_32 winmm) # winmm: timeBeginPeriod, in posix.c
   set(HW_PLATFORM_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win32) # hw_w32.h, for the three files above
   target_include_directories(hw_flags BEFORE INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win32/include)
+  # read, write, close and the socket calls are object-like macros there; every file has to see them,
+  # or a struct member of the same name (conn->close) would be spelled two ways.
+  target_compile_options(hw_flags INTERFACE "SHELL:-include unistd.h" "SHELL:-include sys/socket.h")
   # gmtime_r and friends are declared only when asked for.
   target_compile_definitions(hw_flags INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX _POSIX_THREAD_SAFE_FUNCTIONS=200112L)
 else()

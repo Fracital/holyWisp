@@ -488,8 +488,8 @@ static int find_in_path(const char *name, char *out, size_t cap) {
 }
 
 static void mkdir_p(const char *dir) {
-	char tmp[512];
-	snprintf(tmp, sizeof(tmp), "%s", dir);
+	char tmp[1024];
+	snprintf(tmp, sizeof(tmp), "%.*s", (int)(sizeof(tmp) - 1), dir);
 	for (char *p = tmp + 1; *p; p++) {
 		if (*p == '/') {
 			*p = '\0';
@@ -1198,7 +1198,7 @@ typedef struct {
 static void touch_run_heartbeat(const char *run_id) {
 	if (!run_id || !run_id[0]) return;
 	pthread_mutex_lock(&g_ci_persist_mu);
-	char jp[512], jtmp[544];
+	char jp[1024], jtmp[1088];
 	snprintf(jp, sizeof(jp), "%s/%s.json", ci_runs_dir(), run_id);
 	snprintf(jtmp, sizeof(jtmp), "%s/%s.json.hb.%ld", ci_runs_dir(), run_id, (long)getpid());
 	size_t len = 0;
@@ -1244,7 +1244,7 @@ static void persist_run_files(const ci_run *r, const char *log_text) {
 	pthread_mutex_lock(&g_ci_persist_mu);
 	const char *rdir = ci_runs_dir();
 	mkdir_p(rdir);
-	char jp[512], jtmp[544], lp[512];
+	char jp[1024], jtmp[1088], lp[1024];
 	snprintf(jp, sizeof(jp), "%s/%s.json", rdir, r->id);
 	snprintf(jtmp, sizeof(jtmp), "%s/%s.json.tmp.%ld", rdir, r->id, (long)getpid());
 	snprintf(lp, sizeof(lp), "%s/%s.log", rdir, r->id);
@@ -2679,7 +2679,7 @@ static int ghapp_report_check_run(ci_run *r, const hw_ci_runner_cfg *rcfg, const
 }
 
 static void broadcast_run_finished_file(const char *run_id) {
-	char jp[512];
+	char jp[1024];
 	snprintf(jp, sizeof(jp), "%s/%s.json", ci_runs_dir(), run_id);
 	FILE *jf = fopen(jp, "r");
 	if (!jf) return;
@@ -3122,7 +3122,7 @@ static void execute_ci_run(ci_run *r) {
 	         r->duration_ms);
 	persist_run_files(r, done_line);
 	{
-		char jp[512];
+		char jp[1024];
 		snprintf(jp, sizeof(jp), "%s/%s.json", ci_runs_dir(), r->id);
 		FILE *jf = fopen(jp, "r");
 		if (jf) {
@@ -3382,11 +3382,11 @@ static size_t collect_sorted_run_files(run_file_entry *entries, size_t max_entri
 	while ((de = readdir(d)) != NULL && nent < max_entries) {
 		size_t len = strlen(de->d_name);
 		if (len <= 5 || strcmp(de->d_name + len - 5, ".json") != 0) continue;
-		char fp[512];
+		char fp[1024];
 		snprintf(fp, sizeof(fp), "%s/%s", rdir, de->d_name);
 		struct stat st;
 		if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-		snprintf(entries[nent].path, sizeof(entries[nent].path), "%s", fp);
+		snprintf(entries[nent].path, sizeof(entries[nent].path), "%.*s", (int)(sizeof(entries[nent].path) - 1), fp);
 		entries[nent].mtime = st.st_mtime;
 		nent++;
 	}
@@ -3833,7 +3833,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			return set_json_resp(400, "{\"ok\":false,\"error\":\"invalid run id\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
-		char fp[512];
+		char fp[1024];
 		snprintf(fp, sizeof(fp), "%s/%s.%s", ci_runs_dir(), id, want_logs ? "log" : "json");
 		FILE *f = fopen(fp, "r");
 		if (!f) {
@@ -3887,7 +3887,7 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			snprintf(rid, sizeof(rid), "%s", path + 6);
 			char *sl = strchr(rid, '/');
 			if (sl) *sl = '\0';
-			char rjp[512];
+			char rjp[1024];
 			snprintf(rjp, sizeof(rjp), "%s/%s.json", ci_runs_dir(), rid);
 			if (strstr(rid, "..") != NULL || !file_exists(rjp)) {
 				char esc_rid[512];
@@ -4503,7 +4503,7 @@ static int reconcile_orphaned_runs(int force_legacy) {
 	while ((de = readdir(d)) != NULL) {
 		size_t len = strlen(de->d_name);
 		if (len <= 5 || strcmp(de->d_name + len - 5, ".json") != 0) continue;
-		char fp[512];
+		char fp[1024];
 		snprintf(fp, sizeof(fp), "%s/%s", rdir, de->d_name);
 		FILE *f = fopen(fp, "r");
 		if (!f) continue;
@@ -4843,7 +4843,7 @@ int hw_ci_engine_cancel(const char *run_id) {
 	}
 	if (result == 0) {
 		// Fall back to disk for queued/running runs not present in the 128-slot in-memory ring.
-		char jp[512];
+		char jp[1024];
 		snprintf(jp, sizeof(jp), "%s/%s.json", ci_runs_dir(), run_id);
 		size_t jlen = 0;
 		char *jbuf = read_file_alloc(jp, 2u * 1024u * 1024u, &jlen);
