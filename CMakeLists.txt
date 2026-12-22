@@ -31,7 +31,7 @@ target_compile_definitions(hw_flags INTERFACE _GNU_SOURCE)
 # (HW_PLATFORM_SERVER_*): Linux's crypt(3) is libcrypt, which holywisp-client must not need.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(HW_PLATFORM_SOURCES src/common/loop_epoll.c src/common/sys_linux.c)
-  set(HW_PLATFORM_LIBS util) # forkpty(3) for Twisp (in libc itself since glibc 2.34)
+  set(HW_PLATFORM_LIBS util rt) # forkpty(3) and shm_open(3) (in libc since glibc 2.34)
   set(HW_PLATFORM_SERVER_SOURCES src/common/sys_linux_crypt.c src/common/sandbox_linux.c)
   set(HW_PLATFORM_SERVER_LIBS crypt) # crypt(3) for password hashes
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -156,6 +156,7 @@ add_library(holywisp STATIC
   src/common/resolver.c
   src/common/sha1.c
   src/common/sha512.c
+  src/common/shm_arena.c
   src/common/smap.c
   src/common/hosts.c
   src/common/thttp.c
@@ -422,6 +423,35 @@ target_include_directories(holywisp-server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/g
 add_executable(holywisp-bin src/server/main.c)
 set_target_properties(holywisp-bin PROPERTIES OUTPUT_NAME holywisp ENABLE_EXPORTS ON)
 target_link_libraries(holywisp-bin PRIVATE holywisp-server)
+# Force all hw_shm_arena_* symbols into holywisp-bin's dynamic symbol table so RTLD_LOCAL
+# modules (libhw_holt.so, libhw_js2wasm.so) can resolve them via dlsym(RTLD_DEFAULT, ...).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(holywisp-bin PRIVATE
+    -Wl,-u,hw_shm_arena_open
+    -Wl,-u,hw_shm_arena_base
+    -Wl,-u,hw_shm_arena_size
+    -Wl,-u,hw_shm_arena_fd
+    -Wl,-u,hw_shm_arena_is_shared
+    -Wl,-u,hw_shm_arena_alloc
+    -Wl,-u,hw_shm_arena_seal
+    -Wl,-u,hw_shm_arena_publish_slot
+    -Wl,-u,hw_shm_arena_lookup_slot
+    -Wl,-u,hw_shm_arena_close
+  )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  target_link_options(holywisp-bin PRIVATE
+    -Wl,-u,_hw_shm_arena_open
+    -Wl,-u,_hw_shm_arena_base
+    -Wl,-u,_hw_shm_arena_size
+    -Wl,-u,_hw_shm_arena_fd
+    -Wl,-u,_hw_shm_arena_is_shared
+    -Wl,-u,_hw_shm_arena_alloc
+    -Wl,-u,_hw_shm_arena_seal
+    -Wl,-u,_hw_shm_arena_publish_slot
+    -Wl,-u,_hw_shm_arena_lookup_slot
+    -Wl,-u,_hw_shm_arena_close
+  )
+endif()
 
 add_executable(bench_ext_dnr bench/bench_ext_dnr.c)
 set_target_properties(bench_ext_dnr PROPERTIES ENABLE_EXPORTS ON)
@@ -489,6 +519,20 @@ if(HW_BUILD_TESTS)
   hw_test(test_ws)
   hw_test(test_loop)
   hw_test(test_sys)
+  hw_unit_test(test_shm_arena holywisp)
+  if(NOT WIN32)
+    set_target_properties(test_shm_arena PROPERTIES ENABLE_EXPORTS ON)
+    if(CMAKE_DL_LIBS)
+      target_link_libraries(test_shm_arena PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_library(test_shm_arena_plugin SHARED tests/test_shm_arena_plugin.c)
+    target_include_directories(test_shm_arena_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_shm_arena_plugin PRIVATE hw_flags ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_shm_arena PRIVATE
+      HW_SHM_PLUGIN_PATH="$<TARGET_FILE:test_shm_arena_plugin>"
+    )
+    add_dependencies(test_shm_arena test_shm_arena_plugin)
+  endif()
   hw_test(test_config)
   if(NOT WIN32)
     hw_test(test_site)

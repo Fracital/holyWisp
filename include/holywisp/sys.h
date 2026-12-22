@@ -364,4 +364,39 @@ int hw_sys_sandbox_available(void);
 // No-op returning 0 when NOTIFY_SOCKET is unset or unsupported.
 int hw_sys_sd_notify(const char *msg);
 
+// ---- Shared memory backing primitives for holywisp/shm_arena.h ----
+
+// Open or create a named cross-process shared-memory backing descriptor. `name` is a logical
+// arena name (with or without a leading '/'); embedded slashes are rejected with EINVAL. When
+// `create` is non-zero, attempts atomic creation first (*created_out = 1, sized to `size_bytes`)
+// and attaches to an existing segment (*created_out = 0) on EEXIST. When `create` is zero, opens
+// an existing segment only. `writable` requests read-write access. If `size_out` is non-NULL,
+// receives the backing object's byte size. Returns a close-on-exec fd >= 0, or -1 with errno
+// (ENOTSUP where named POSIX shm is unavailable).
+int hw_sys_shm_open(const char *name, size_t size_bytes, int create, int writable, int *created_out, size_t *size_out);
+
+// Unlink a named shared-memory object created by hw_sys_shm_open. Existing mappings stay valid
+// until closed. Returns 0 on success, -1 with errno (ENOTSUP where unsupported).
+int hw_sys_shm_unlink(const char *name);
+
+// Map `size_bytes` from `fd` (MAP_SHARED when fd >= 0) or an anonymous private mapping (when
+// fd < 0). `writable` requests read-write protection; otherwise read-only. Returns the mapped
+// base pointer, or NULL with errno on failure.
+void *hw_sys_shm_map(int fd, size_t size_bytes, int writable);
+
+// Unmap a region returned by hw_sys_shm_map.
+void hw_sys_shm_unmap(void *base, size_t size_bytes);
+
+// Switch a mapped region to read-only protection (used by HW_SHM_SEAL_WRITE).
+// Returns 0 on success, -1 with errno on failure.
+int hw_sys_shm_protect_ro(void *base, size_t size_bytes);
+
+// Apply kernel file seals (Linux F_ADD_SEALS) to a sealable descriptor when supported.
+// `seal_flags` uses HW_SHM_SEAL_* bits (1=shrink, 2=grow, 4=write). Returns 0 on success, or -1
+// with errno (ENOTSUP/EINVAL when the kernel or backing fd does not support seals).
+int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags);
+
+// System memory page size in bytes (at least 4096).
+size_t hw_sys_page_size(void);
+
 #endif

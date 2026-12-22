@@ -1806,6 +1806,149 @@ int hw_sys_sd_notify(const char *msg) {
 	return n >= 0 ? 0 : -1;
 }
 
+static int shm_format_name(const char *name, char *out, size_t cap) {
+	if (!name || !name[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	const char *p = (name[0] == '/') ? name + 1 : name;
+	if (!p[0] || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (const char *c = p; *c; c++) {
+		if (*c == '/') {
+			errno = EINVAL;
+			return -1;
+		}
+	}
+	int n = snprintf(out, cap, "/%s", p);
+	if (n <= 1 || (size_t)n >= cap) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	return 0;
+}
+
+int hw_sys_shm_open(const char *name, size_t size_bytes, int create, int writable, int *created_out, size_t *size_out) {
+	if (created_out) *created_out = 0;
+	if (size_out) *size_out = 0;
+	char shm_name[256];
+	if (shm_format_name(name, shm_name, sizeof(shm_name)) != 0) return -1;
+
+	int fd = -1;
+	int created = 0;
+	if (create) {
+		if (!writable || size_bytes == 0 || size_bytes > (size_t)INT64_MAX) {
+			errno = EINVAL;
+			return -1;
+		}
+		fd = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+		if (fd >= 0) {
+			created = 1;
+		} else if (errno != EEXIST) {
+			return -1;
+		}
+	}
+
+	if (fd < 0) {
+		fd = shm_open(shm_name, writable ? O_RDWR : O_RDONLY, 0600);
+		if (fd < 0) return -1;
+	}
+
+	if (hw_set_cloexec(fd) != 0) {
+		int saved = errno;
+		close(fd);
+		if (created) (void)shm_unlink(shm_name);
+		errno = saved;
+		return -1;
+	}
+
+	if (created) {
+		if (ftruncate(fd, (off_t)size_bytes) != 0) {
+			int saved = errno;
+			close(fd);
+			(void)shm_unlink(shm_name);
+			errno = saved;
+			return -1;
+		}
+		if (created_out) *created_out = 1;
+		if (size_out) *size_out = size_bytes;
+		return fd;
+	}
+
+	// An existing segment may briefly report size 0 while its creator finishes ftruncate.
+	struct stat st;
+	memset(&st, 0, sizeof(st));
+	for (int attempt = 0; attempt < 50; attempt++) {
+		if (fstat(fd, &st) != 0) {
+			int saved = errno;
+			close(fd);
+			errno = saved;
+			return -1;
+		}
+		if (st.st_size > 0) break;
+		struct timespec ts = {.tv_sec = 0, .tv_nsec = 1000000L};
+		nanosleep(&ts, NULL);
+	}
+	if (size_out) *size_out = st.st_size > 0 ? (size_t)st.st_size : 0;
+	return fd;
+}
+
+int hw_sys_shm_unlink(const char *name) {
+	char shm_name[256];
+	if (shm_format_name(name, shm_name, sizeof(shm_name)) != 0) return -1;
+	return shm_unlink(shm_name);
+}
+
+void *hw_sys_shm_map(int fd, size_t size_bytes, int writable) {
+	if (size_bytes == 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	int prot = PROT_READ | (writable ? PROT_WRITE : 0);
+	int flags = (fd >= 0) ? MAP_SHARED : (MAP_PRIVATE | MAP_ANONYMOUS);
+	void *p = mmap(NULL, size_bytes, prot, flags, fd, 0);
+	return (p == MAP_FAILED) ? NULL : p;
+}
+
+void hw_sys_shm_unmap(void *base, size_t size_bytes) {
+	if (!base || size_bytes == 0) return;
+	(void)munmap(base, size_bytes);
+}
+
+int hw_sys_shm_protect_ro(void *base, size_t size_bytes) {
+	if (!base || size_bytes == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	return mprotect(base, size_bytes, PROT_READ);
+}
+
+int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags) {
+	if (fd < 0) {
+		errno = EBADF;
+		return -1;
+	}
+#if defined(F_ADD_SEALS) && defined(F_SEAL_SHRINK) && defined(F_SEAL_GROW) && defined(F_SEAL_WRITE)
+	int seals = 0;
+	if (seal_flags & (1U << 0)) seals |= F_SEAL_SHRINK;
+	if (seal_flags & (1U << 1)) seals |= F_SEAL_GROW;
+	if (seal_flags & (1U << 2)) seals |= F_SEAL_WRITE;
+	if (seals == 0) return 0;
+	return fcntl(fd, F_ADD_SEALS, seals);
+#else
+	(void)seal_flags;
+	errno = ENOTSUP;
+	return -1;
+#endif
+}
+
+size_t hw_sys_page_size(void) {
+	long ps = sysconf(_SC_PAGESIZE);
+	return (ps >= 4096) ? (size_t)ps : 4096U;
+}
+
 #ifdef __GLIBC__
 // Cap glibc malloc arenas so multi-worker + resolver + curl threads do not bloat virtual memory
 // and RSS with up to 8*NCPU arenas. Respect an explicit MALLOC_ARENA_MAX environment override.

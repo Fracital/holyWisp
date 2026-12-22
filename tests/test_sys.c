@@ -1536,6 +1536,58 @@ static void test_pin_worker_cpu(void) {
 	}
 }
 
+static void test_shm_backing(void) {
+	size_t ps = hw_sys_page_size();
+	CHECK(ps >= 4096U && (ps & (ps - 1U)) == 0U, "page size %zu must be a power of two >= 4096", ps);
+
+	// Private anonymous mapping + read-only protection works on every platform.
+	uint8_t *anon = hw_sys_shm_map(-1, ps, 1);
+	CHECK(anon != NULL, "anonymous map failed: errno %d", errno);
+	anon[0] = 0xAB;
+	anon[ps - 1U] = 0xCD;
+	CHECK_EQ(hw_sys_shm_protect_ro(anon, ps), 0);
+	CHECK_EQ(anon[0], 0xAB);
+	CHECK_EQ(anon[ps - 1U], 0xCD);
+	hw_sys_shm_unmap(anon, ps);
+
+	// Invalid names must be rejected (or ENOTSUP on platforms without named shm).
+	errno = 0;
+	CHECK_EQ(hw_sys_shm_open("bad/name", ps, 1, 1, NULL, NULL), -1);
+	CHECK(errno == EINVAL || errno == ENOTSUP, "expected EINVAL or ENOTSUP, got %d", errno);
+
+	char name[48];
+	snprintf(name, sizeof(name), "hw_sys_shm_%lu", (unsigned long)getpid());
+	int created = 0;
+	size_t actual = 0;
+	int fd1 = hw_sys_shm_open(name, ps, 1, 1, &created, &actual);
+	if (fd1 < 0) {
+		CHECK_EQ(errno, ENOTSUP);
+		return;
+	}
+	CHECK(is_cloexec(fd1), "shm fd must be close-on-exec");
+	CHECK_EQ(created, 1);
+	CHECK_EQ(actual, ps);
+
+	int created2 = 1;
+	size_t actual2 = 0;
+	int fd2 = hw_sys_shm_open(name, 0, 0, 1, &created2, &actual2);
+	CHECK(fd2 >= 0, "second open of existing shm failed: errno %d", errno);
+	CHECK_EQ(created2, 0);
+	CHECK_EQ(actual2, ps);
+
+	uint8_t *m1 = hw_sys_shm_map(fd1, ps, 1);
+	uint8_t *m2 = hw_sys_shm_map(fd2, ps, 1);
+	CHECK(m1 != NULL && m2 != NULL, "shared maps failed");
+	memcpy(m1, "sys-shm-shared", 15U);
+	CHECK(memcmp(m2, "sys-shm-shared", 15U) == 0, "second mapping did not observe write");
+
+	hw_sys_shm_unmap(m2, ps);
+	hw_sys_shm_unmap(m1, ps);
+	close(fd2);
+	close(fd1);
+	CHECK_EQ(hw_sys_shm_unlink(name), 0);
+}
+
 int main(int argc, char **argv) {
 	if (argc == 3 && strcmp(argv[1], "--crash") == 0) return crash_child(argv[2]);
 	g_argv0 = argv[0];
@@ -1570,5 +1622,6 @@ int main(int argc, char **argv) {
 	RUN(test_crash_report);
 	RUN(test_recv_buffer);
 	RUN(test_cpu_count);
+	RUN(test_shm_backing);
 	return 0;
 }

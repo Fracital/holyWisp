@@ -544,3 +544,70 @@ int hw_sys_sd_notify(const char *msg) {
 	(void)msg;
 	return 0;
 }
+
+int hw_sys_shm_open(const char *name, size_t size_bytes, int create, int writable, int *created_out, size_t *size_out) {
+	(void)name;
+	(void)size_bytes;
+	(void)create;
+	(void)writable;
+	if (created_out) *created_out = 0;
+	if (size_out) *size_out = 0;
+	errno = ENOTSUP;
+	return -1;
+}
+
+int hw_sys_shm_unlink(const char *name) {
+	(void)name;
+	errno = ENOTSUP;
+	return -1;
+}
+
+void *hw_sys_shm_map(int fd, size_t size_bytes, int writable) {
+	if (fd >= 0) {
+		errno = ENOTSUP;
+		return NULL;
+	}
+	if (size_bytes == 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	DWORD prot = writable ? PAGE_READWRITE : PAGE_READONLY;
+	void *p = VirtualAlloc(NULL, size_bytes, MEM_COMMIT | MEM_RESERVE, prot);
+	if (!p) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	return p;
+}
+
+void hw_sys_shm_unmap(void *base, size_t size_bytes) {
+	(void)size_bytes;
+	if (!base) return;
+	(void)VirtualFree(base, 0, MEM_RELEASE);
+}
+
+int hw_sys_shm_protect_ro(void *base, size_t size_bytes) {
+	if (!base || size_bytes == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	DWORD old_prot = 0;
+	if (!VirtualProtect(base, size_bytes, PAGE_READONLY, &old_prot)) {
+		errno = EACCES;
+		return -1;
+	}
+	return 0;
+}
+
+int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags) {
+	(void)fd;
+	(void)seal_flags;
+	errno = ENOTSUP;
+	return -1;
+}
+
+size_t hw_sys_page_size(void) {
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	return (si.dwPageSize >= 4096) ? (size_t)si.dwPageSize : 4096U;
+}
