@@ -1235,7 +1235,8 @@ async function runNpmCmd() {
         process.stderr.write("holywisp npm info: package name is required\n");
         process.exit(1);
       }
-      const res = await fetchPackageInfo(pkgName, { registry });
+      const version = getOpt("--version", null);
+      const res = await fetchPackageInfo(pkgName, { registry, version });
       if (!res.ok) {
         if (json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
         else process.stderr.write(`holywisp npm info: ${res.error}\n`);

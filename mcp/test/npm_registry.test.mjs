@@ -629,3 +629,75 @@ test("publishPackage explicit token delegates to native C11 binary with isolated
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("hw_npm_info and fetchPackageInfo handle unversioned, versioned, scoped, and missing version vs missing package", async () => {
+  const seenUrls = [];
+  const fetchImpl = async (url) => {
+    seenUrls.push(url);
+    if (url === "https://pm.eli.gift/js2wasm") {
+      return makeJsonResponse({
+        name: "js2wasm",
+        visibility: "public",
+        "dist-tags": { latest: "0.1.0" },
+        versions: {
+          "0.1.0": {
+            name: "js2wasm",
+            version: "0.1.0",
+            dist: {
+              integrity: "sha512-test",
+              tarball: "https://pm.eli.gift/sha512/ab/cd/test.tgz",
+              size: 476674,
+            },
+          },
+        },
+      });
+    }
+    if (url === "https://pm.eli.gift/@sysce%2Festrogen") {
+      return makeJsonResponse({
+        name: "@sysce/estrogen",
+        visibility: "public",
+        "dist-tags": { latest: "0.5.9" },
+        versions: {
+          "0.5.9": { name: "@sysce/estrogen", version: "0.5.9" },
+        },
+      });
+    }
+    return makeJsonResponse({ error: "not found" }, 404);
+  };
+
+  const unversioned = await executeTool("hw_npm_info", { name: "js2wasm" }, { fetchImpl });
+  assert.equal(unversioned.data.ok, true);
+  assert.equal(unversioned.data.name, "js2wasm");
+  assert.equal(unversioned.data.package["dist-tags"].latest, "0.1.0");
+  assert.equal(unversioned.data.package.versions["0.1.0"].dist.size, 476674);
+
+  const atVersion = await executeTool("hw_npm_info", { name: "js2wasm@0.1.0" }, { fetchImpl });
+  assert.equal(atVersion.data.ok, true);
+  assert.equal(atVersion.data.name, "js2wasm");
+  assert.equal(atVersion.data.version, "0.1.0");
+  assert.equal(atVersion.data.versionInfo.dist.size, 476674);
+
+  const optVersion = await executeTool("hw_npm_info", { name: "js2wasm", version: "latest" }, { fetchImpl });
+  assert.equal(optVersion.data.ok, true);
+  assert.equal(optVersion.data.version, "0.1.0");
+
+  const scopedVersion = await fetchPackageInfo("@sysce/estrogen@0.5.9", { env: {}, fetchImpl });
+  assert.equal(scopedVersion.ok, true);
+  assert.equal(scopedVersion.name, "@sysce/estrogen");
+  assert.equal(scopedVersion.version, "0.5.9");
+
+  const missingVer = await executeTool("hw_npm_info", { name: "js2wasm@9.9.9" }, { fetchImpl });
+  assert.equal(missingVer.data.ok, false);
+  assert.equal(missingVer.data.status, 404);
+  assert.equal(missingVer.data.name, "js2wasm");
+  assert.equal(missingVer.data.version, "9.9.9");
+  assert.match(missingVer.data.error, /Version 9\.9\.9 not found for package js2wasm/);
+
+  const missingPkg = await executeTool("hw_npm_info", { name: "this-package-does-not-exist-xyz" }, { fetchImpl });
+  assert.equal(missingPkg.data.ok, false);
+  assert.equal(missingPkg.data.status, 404);
+  assert.equal(missingPkg.data.name, "this-package-does-not-exist-xyz");
+  assert.equal(missingPkg.data.error, "not found");
+
+  assert.ok(!seenUrls.some((u) => u.includes("%40")), "must not send @version in packument URL path");
+});

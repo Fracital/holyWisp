@@ -965,7 +965,8 @@ export const HOLYWISP_TOOLS = [
       type: "object",
       required: ["name"],
       properties: {
-        name: { type: "string", description: "Package name (e.g. @holywisp/core or holywisp)." },
+        name: { type: "string", description: "Package name (e.g. @holywisp/core, holywisp, or js2wasm@0.1.0)." },
+        version: { type: "string", description: "Optional version or dist-tag (e.g. 0.1.0 or latest)." },
         registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
       },
     },
@@ -1530,6 +1531,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
     case "hw_npm_info": {
       const res = await fetchPackageInfo(args.name, {
         registry: args.registry || DEFAULT_NPM_REGISTRY,
+        version: args.version,
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
       return { data: res };

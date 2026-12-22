@@ -23,20 +23,42 @@ export function resolveRegistryAlias(registry) {
 
 export function parsePackageRegistrySpec(spec, defaultRegistry = DEFAULT_NPM_REGISTRY) {
   const raw = String(spec || "").trim();
-  if (!raw) return { name: "", registry: normalizeRegistryUrl(defaultRegistry), explicitRegistry: false };
+  if (!raw) return { name: "", version: null, registry: normalizeRegistryUrl(defaultRegistry), explicitRegistry: false };
   const suffixes = [
     ["@npmjs.org", NPMJS_REGISTRY],
     ["@registry.npmjs.org", NPMJS_REGISTRY],
     ["@npmjs", NPMJS_REGISTRY],
     ["@pm.eli.gift", DEFAULT_NPM_REGISTRY],
   ];
+  let rest = raw;
+  let registry = normalizeRegistryUrl(defaultRegistry);
+  let explicitRegistry = false;
   const low = raw.toLowerCase();
   for (const [suf, reg] of suffixes) {
     if (low.endsWith(suf) && raw.length > suf.length) {
-      return { name: raw.slice(0, raw.length - suf.length), registry: reg, explicitRegistry: true };
+      rest = raw.slice(0, raw.length - suf.length);
+      registry = reg;
+      explicitRegistry = true;
+      break;
     }
   }
-  return { name: raw, registry: normalizeRegistryUrl(defaultRegistry), explicitRegistry: false };
+  let name = rest;
+  let version = null;
+  if (rest.startsWith("@")) {
+    const slash = rest.indexOf("/");
+    const atAfterSlash = slash !== -1 ? rest.indexOf("@", slash + 1) : -1;
+    if (atAfterSlash !== -1) {
+      version = rest.slice(atAfterSlash + 1).trim() || null;
+      name = rest.slice(0, atAfterSlash);
+    }
+  } else {
+    const atIdx = rest.indexOf("@");
+    if (atIdx > 0) {
+      version = rest.slice(atIdx + 1).trim() || null;
+      name = rest.slice(0, atIdx);
+    }
+  }
+  return { name, version, registry, explicitRegistry };
 }
 
 export const DEFAULT_CONSUMER_ROOTS = [
@@ -627,9 +649,20 @@ function encodePackageName(name) {
 
 export async function fetchPackageInfo(
   pkgName,
-  { registry = undefined, token = undefined, env = process.env, homeDir = os.homedir(), fetchImpl = globalThis.fetch } = {},
+  {
+    registry = undefined,
+    version = undefined,
+    token = undefined,
+    env = process.env,
+    homeDir = os.homedir(),
+    fetchImpl = globalThis.fetch,
+  } = {},
 ) {
   const spec = parsePackageRegistrySpec(pkgName, registry || DEFAULT_NPM_REGISTRY);
+  const requestedVersion =
+    version !== undefined && version !== null && String(version).trim()
+      ? String(version).trim()
+      : spec.version;
   const base = normalizeRegistryUrl(spec.explicitRegistry ? spec.registry : registry || spec.registry);
   const auth = token !== undefined
     ? { headerValue: token ? `Bearer ${token}` : null }
@@ -639,7 +672,46 @@ export async function fetchPackageInfo(
     headers: buildAuthHeaders(auth),
     fetchImpl,
   });
-  if (!res.ok) return { ok: false, registry: base, name: spec.name, status: res.status, error: res.error };
+  if (!res.ok) {
+    return {
+      ok: false,
+      registry: base,
+      name: spec.name,
+      ...(requestedVersion ? { version: requestedVersion } : {}),
+      status: res.status,
+      error: res.error,
+    };
+  }
+  if (requestedVersion) {
+    const distTags =
+      res.data?.["dist-tags"] && typeof res.data["dist-tags"] === "object" ? res.data["dist-tags"] : {};
+    const versions =
+      res.data?.versions && typeof res.data.versions === "object" ? res.data.versions : {};
+    const resolvedVersion = Object.prototype.hasOwnProperty.call(versions, requestedVersion)
+      ? requestedVersion
+      : typeof distTags[requestedVersion] === "string" &&
+          Object.prototype.hasOwnProperty.call(versions, distTags[requestedVersion])
+        ? distTags[requestedVersion]
+        : null;
+    if (!resolvedVersion) {
+      return {
+        ok: false,
+        registry: base,
+        name: spec.name,
+        version: requestedVersion,
+        status: 404,
+        error: `Version ${requestedVersion} not found for package ${spec.name}`,
+      };
+    }
+    return {
+      ok: true,
+      registry: base,
+      name: spec.name,
+      version: resolvedVersion,
+      versionInfo: versions[resolvedVersion],
+      package: res.data,
+    };
+  }
   return { ok: true, registry: base, name: spec.name, package: res.data };
 }
 
