@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildVerifyPlan, runShip, runVerify } from "../lib/workflow.mjs";
+import { buildVerifyPlan, detectEstrogen, runShip, runVerify } from "../lib/workflow.mjs";
 import { executeTool, HOLYWISP_TOOLS } from "../server.mjs";
 
 function makeTempRepo(pkg = {}) {
@@ -73,14 +73,14 @@ test("buildVerifyPlan prefers @sysce/estrogen subcommands when available", () =>
       },
     });
     assert.deepEqual(
-      plan.map((p) => [p.step, p.engine, p.args[0]]),
+      plan.map((p) => [p.step, p.engine, p.args]),
       [
-        ["format", "estrogen", "fmt"],
-        ["lint", "estrogen", "lint"],
-        ["prose", "estrogen", "tidy"],
-        ["typecheck", "estrogen", "check"],
-        ["build", "npm", "run"],
-        ["test", "npm", "test"],
+        ["format", "estrogen", ["fmt", "--check"]],
+        ["lint", "estrogen", ["lint"]],
+        ["prose", "estrogen", ["check", "--prose", "--changelog"]],
+        ["typecheck", "npm", ["run", "check"]],
+        ["build", "npm", ["run", "build"]],
+        ["test", "npm", ["test"]],
       ],
     );
   } finally {
@@ -151,6 +151,57 @@ test("runShip executes verify, deploy, remote worker sync/restart, edgeReload, a
     assert.ok(calls.some((c) => c[0] === "ssh" && c[2].includes("stomp-remote-worker.service")));
     assert.ok(calls.some((c) => c[0] === "edgeReload"));
     assert.ok(calls.some((c) => c[0] === "fetch"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("detectEstrogen prefers candidate exposing more subcommands over older local bin", async () => {
+  const dir = makeTempRepo();
+  const binDir = path.join(dir, "node_modules", ".bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const localBin = path.join(binDir, "estrogen");
+  fs.writeFileSync(localBin, "#!/bin/sh\n");
+  try {
+    const res = await detectEstrogen(dir, {
+      execImpl: async (bin, args) => {
+        if (bin === localBin && args[0] === "--help") {
+          return { ok: true, stdout: "Commands:\n  build  obfuscate\n", stderr: "" };
+        }
+        if (bin === "estrogen" && args[0] === "--help") {
+          return { ok: true, stdout: "Commands:\n  lint\n  fmt\n  check\n  tidy\n", stderr: "" };
+        }
+        return { ok: true, stdout: "estrogen 0.5.9\n", stderr: "" };
+      },
+    });
+    assert.equal(res.available, true);
+    assert.equal(res.bin, "estrogen");
+    assert.deepEqual(res.commands, { lint: true, fmt: true, check: true, tidy: true });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runShip defaults jobManager when omitted by direct callers", async () => {
+  const dir = makeTempRepo({ scripts: { lint: "eslint src" } });
+  let gotJobManager = null;
+  try {
+    const res = await runShip({
+      target: "powermouse",
+      worktreePath: dir,
+      steps: ["lint"],
+      useEstrogen: false,
+      reloadEdge: false,
+      verifyHealth: false,
+      syncRemoteWorker: false,
+      execImpl: async () => ({ ok: true, exitCode: 0, stdout: "", stderr: "", durationMs: 1 }),
+      deployImpl: async (opts) => {
+        gotJobManager = opts.jobManager;
+        return { ok: true };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(typeof gotJobManager?.createJob, "function");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

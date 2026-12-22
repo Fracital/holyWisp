@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { edgeReload, deploySingleCall } from "./edge.mjs";
 import { runCommand } from "./exec.mjs";
+import { JobManager } from "./jobs.mjs";
 import { EDGE_HOST, resolveProject } from "./registry.mjs";
 
 export const DEFAULT_VERIFY_STEPS = Object.freeze([
@@ -48,6 +49,8 @@ function shellQuote(arg) {
 
 /**
  * Locate an estrogen CLI binary and discover which subcommands it exposes.
+ * Prefers a candidate that supports more dev-tooling subcommands (fmt/lint/check/tidy)
+ * so a newer PATH binary wins over an older node_modules/.bin/estrogen.
  */
 export async function detectEstrogen(repoPath, { execImpl = runCommand } = {}) {
   const candidates = [];
@@ -55,6 +58,9 @@ export async function detectEstrogen(repoPath, { execImpl = runCommand } = {}) {
     candidates.push(path.join(repoPath, "node_modules", ".bin", "estrogen"));
   }
   candidates.push("estrogen");
+
+  let best = null;
+  let bestScore = -1;
 
   for (const bin of candidates) {
     if (bin !== "estrogen" && !fs.existsSync(bin)) continue;
@@ -70,23 +76,27 @@ export async function detectEstrogen(repoPath, { execImpl = runCommand } = {}) {
     });
     const version = (ver.ok ? ver.stdout : "").trim().split(/\r?\n/)[0] || null;
     const commands = {};
+    let score = 0;
     for (const cmd of ["lint", "fmt", "check", "tidy"]) {
-      commands[cmd] = new RegExp(`(^|\\s)${cmd}(\\s|$|,|:)`, "im").test(help);
+      const supported = new RegExp(`(^|\\s)${cmd}(\\s|$|,|:)`, "im").test(help);
+      commands[cmd] = supported;
+      if (supported) score += 1;
     }
-    return {
-      available: true,
-      bin,
-      version,
-      commands,
-    };
+    if (score > bestScore) {
+      bestScore = score;
+      best = { available: true, bin, version, commands };
+      if (score === 4) return best;
+    }
   }
 
-  return {
-    available: false,
-    bin: null,
-    version: null,
-    commands: { lint: false, fmt: false, check: false, tidy: false },
-  };
+  return (
+    best || {
+      available: false,
+      bin: null,
+      version: null,
+      commands: { lint: false, fmt: false, check: false, tidy: false },
+    }
+  );
 }
 
 /**
@@ -120,7 +130,7 @@ export function buildVerifyPlan({
           step: "format",
           engine: "estrogen",
           cmd: est.bin,
-          args: fix ? ["fmt"] : ["fmt", "--check"],
+          args: fix ? ["fmt", "--write"] : ["fmt", "--check"],
         });
       } else if (proj?.name === "holywisp" && hasMakefile) {
         plan.push({
@@ -174,13 +184,27 @@ export function buildVerifyPlan({
       continue;
     }
 
-    if (step === "prose" || step === "tidy" || step === "changelog") {
+    if (step === "tidy") {
       if (est?.commands?.tidy) {
+        plan.push({
+          step: "tidy",
+          engine: "estrogen",
+          cmd: est.bin,
+          args: fix ? ["tidy", "--fix"] : ["tidy"],
+        });
+      } else {
+        plan.push({ step: "tidy", skipped: true, reason: "estrogen tidy not available" });
+      }
+      continue;
+    }
+
+    if (step === "prose" || step === "changelog") {
+      if (est?.commands?.check) {
         plan.push({
           step: "prose",
           engine: "estrogen",
           cmd: est.bin,
-          args: ["tidy"],
+          args: ["check", "--prose", "--changelog"],
         });
       } else if (scripts["check:prose"]) {
         plan.push({
@@ -196,14 +220,7 @@ export function buildVerifyPlan({
     }
 
     if (step === "typecheck" || step === "check" || step === "types") {
-      if (est?.commands?.check) {
-        plan.push({
-          step: "typecheck",
-          engine: "estrogen",
-          cmd: est.bin,
-          args: ["check"],
-        });
-      } else if (scripts.check) {
+      if (scripts.check) {
         plan.push({
           step: "typecheck",
           engine: "npm",
@@ -533,6 +550,7 @@ export async function runShip({
     }
   }
 
+  const resolvedJobManager = jobManager || new JobManager();
   const verifiedBuild = Boolean(out.verify?.steps?.some((s) => s.step === "build" && !s.skipped && s.ok));
   out.deploy = await deployImpl({
     target: proj.name,
@@ -548,7 +566,7 @@ export async function runShip({
     callbackUrl,
     asyncMode,
     waitMs,
-    jobManager,
+    jobManager: resolvedJobManager,
     progressToken,
   });
   if (out.deploy && out.deploy.ok === false) {
