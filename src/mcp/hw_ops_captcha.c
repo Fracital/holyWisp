@@ -17,14 +17,12 @@
 
 #include "holywisp/buf.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -32,12 +30,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
 
 #define HW_CAPTCHA_DEFAULT_URL   "http://127.0.0.1:6080"
 #define HW_CAPTCHA_MAX_TILES     1000
@@ -63,28 +64,29 @@ static const char *const CAP_KNOWN_CLASSES[] = {
 static const size_t CAP_KNOWN_CLASSES_N = sizeof(CAP_KNOWN_CLASSES) / sizeof(CAP_KNOWN_CLASSES[0]);
 
 static const char *const CAP_FORBIDDEN_KEYS[] = {
-    "answer",          "answers",         "answerset",       "answer_set",      "solution",       "solutions",
-    "solutionhash",    "solution_hash",   "matchingindices", "matching_indices", "correctindices", "correct_indices",
-    "groundtruth",     "ground_truth",    "seed",            "tileseed",        "tile_seed",      "rngseed",
-    "rng_seed",        "corpusseed",      "corpus_seed",     "hw_captcha_seed", "corpuspath",     "corpus_path",
-    "tilepath",        "tile_path",       "tileurl",         "tile_url",        "corpusurl",      "corpus_url",
-    "filepath",        "file_path",
+    "answer",         "answers",         "answerset",     "answer_set",      "solution",
+    "solutions",      "solutionhash",    "solution_hash", "matchingindices", "matching_indices",
+    "correctindices", "correct_indices", "groundtruth",   "ground_truth",    "seed",
+    "tileseed",       "tile_seed",       "rngseed",       "rng_seed",        "corpusseed",
+    "corpus_seed",    "hw_captcha_seed", "corpuspath",    "corpus_path",     "tilepath",
+    "tile_path",      "tileurl",         "tile_url",      "corpusurl",       "corpus_url",
+    "filepath",       "file_path",
 };
 static const size_t CAP_FORBIDDEN_KEYS_N = sizeof(CAP_FORBIDDEN_KEYS) / sizeof(CAP_FORBIDDEN_KEYS[0]);
 
 static const char *const CAP_CHALLENGE_FORBIDDEN_KEYS[] = {
-    "tilelabels",     "tile_labels",     "labels",         "tileclasses",    "tile_classes",   "classes",
-    "matches",        "targetindex",     "target_index",   "targetindices",  "target_indices", "expectedanswer",
+    "tilelabels",      "tile_labels",     "labels",           "tileclasses",   "tile_classes",   "classes",
+    "matches",         "targetindex",     "target_index",     "targetindices", "target_indices", "expectedanswer",
     "expected_answer", "expectedanswers", "expected_answers", "sequence",
 };
-static const size_t CAP_CHALLENGE_FORBIDDEN_KEYS_N =
-    sizeof(CAP_CHALLENGE_FORBIDDEN_KEYS) / sizeof(CAP_CHALLENGE_FORBIDDEN_KEYS[0]);
+static const size_t CAP_CHALLENGE_FORBIDDEN_KEYS_N = sizeof(CAP_CHALLENGE_FORBIDDEN_KEYS) /
+                                                     sizeof(CAP_CHALLENGE_FORBIDDEN_KEYS[0]);
 
 static const char *const CAP_WEB_SERVABLE_PREFIXES[] = {
     "/var/www", "/srv/www", "/srv/http", "/usr/share/nginx", "/etc/holywisp", "/opt/cloaks-fracital",
 };
-static const size_t CAP_WEB_SERVABLE_PREFIXES_N =
-    sizeof(CAP_WEB_SERVABLE_PREFIXES) / sizeof(CAP_WEB_SERVABLE_PREFIXES[0]);
+static const size_t CAP_WEB_SERVABLE_PREFIXES_N = sizeof(CAP_WEB_SERVABLE_PREFIXES) /
+                                                  sizeof(CAP_WEB_SERVABLE_PREFIXES[0]);
 
 // ---- Buffer and string helpers ---------------------------------------------------------------
 
@@ -444,8 +446,7 @@ typedef struct {
 } cap_jparser;
 
 static void cap_jp_ws(cap_jparser *jp) {
-	while (jp->p < jp->end &&
-	       (*jp->p == ' ' || *jp->p == '\t' || *jp->p == '\r' || *jp->p == '\n')) {
+	while (jp->p < jp->end && (*jp->p == ' ' || *jp->p == '\t' || *jp->p == '\r' || *jp->p == '\n')) {
 		jp->p++;
 	}
 }
@@ -872,14 +873,15 @@ static int cap_resolve_endpoint(cap_endpoint *ep, char *err_buf, size_t err_cap)
 
 	const char *scheme_end = strstr(raw, "://");
 	if (!scheme_end) {
-		snprintf(err_buf, err_cap,
-		         "Invalid captcha service URL '%.120s': expected loopback http://127.0.0.1:<port>", raw);
+		snprintf(err_buf, err_cap, "Invalid captcha service URL '%.120s': expected loopback http://127.0.0.1:<port>",
+		         raw);
 		return -1;
 	}
 	size_t scheme_len = (size_t)(scheme_end - raw);
 	if (scheme_len != 4 || strncasecmp(raw, "http", 4) != 0) {
 		snprintf(err_buf, err_cap,
-		         "Refusing non-HTTP captcha service URL '%.120s': only loopback http:// or unix socket is allowed", raw);
+		         "Refusing non-HTTP captcha service URL '%.120s': only loopback http:// or unix socket is allowed",
+		         raw);
 		return -1;
 	}
 
@@ -887,8 +889,8 @@ static int cap_resolve_endpoint(cap_endpoint *ep, char *err_buf, size_t err_cap)
 	const char *path_start = strchr(auth, '/');
 	size_t auth_len = path_start ? (size_t)(path_start - auth) : strlen(auth);
 	if (auth_len == 0 || auth_len >= 160) {
-		snprintf(err_buf, err_cap,
-		         "Invalid captcha service URL '%.120s': expected loopback http://127.0.0.1:<port>", raw);
+		snprintf(err_buf, err_cap, "Invalid captcha service URL '%.120s': expected loopback http://127.0.0.1:<port>",
+		         raw);
 		return -1;
 	}
 
@@ -1000,7 +1002,8 @@ static int cap_connect_endpoint(const cap_endpoint *ep, int timeout_ms, int *is_
 			int e = errno;
 			close(fd);
 			*is_conn_err = (e == ECONNREFUSED || e == ENOENT || e == ETIMEDOUT || e == ECONNRESET);
-			snprintf(err_buf, err_cap, "%s", e == ECONNREFUSED ? "ECONNREFUSED" : (e == ENOENT ? "ENOENT" : strerror(e)));
+			snprintf(err_buf, err_cap, "%s",
+			         e == ECONNREFUSED ? "ECONNREFUSED" : (e == ENOENT ? "ENOENT" : strerror(e)));
 			return -1;
 		}
 		return fd;
@@ -1070,7 +1073,7 @@ static int cap_connect_endpoint(const cap_endpoint *ep, int timeout_ms, int *is_
 		                last_errno == ETIMEDOUT || last_errno == EHOSTUNREACH || last_errno == ENETUNREACH);
 		snprintf(err_buf, err_cap, "%s",
 		         last_errno == ECONNREFUSED ? "ECONNREFUSED"
-		         : (last_errno == ETIMEDOUT ? "ETIMEDOUT" : strerror(last_errno)));
+		                                    : (last_errno == ETIMEDOUT ? "ETIMEDOUT" : strerror(last_errno)));
 	}
 	return fd;
 }
@@ -1609,9 +1612,19 @@ static uint8_t *cap_encode_rgba_png(const uint8_t *rgba, size_t rgba_len, int wi
 	hw_buf_init(&png);
 	static const uint8_t sig[8] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
 	(void)hw_buf_append(&png, sig, 8);
-	uint8_t ihdr[13] = {(uint8_t)(width >> 24),  (uint8_t)(width >> 16),  (uint8_t)(width >> 8),  (uint8_t)width,
-	                    (uint8_t)(height >> 24), (uint8_t)(height >> 16), (uint8_t)(height >> 8), (uint8_t)height,
-	                    8, 6, 0, 0, 0};
+	uint8_t ihdr[13] = {(uint8_t)(width >> 24),
+	                    (uint8_t)(width >> 16),
+	                    (uint8_t)(width >> 8),
+	                    (uint8_t)width,
+	                    (uint8_t)(height >> 24),
+	                    (uint8_t)(height >> 16),
+	                    (uint8_t)(height >> 8),
+	                    (uint8_t)height,
+	                    8,
+	                    6,
+	                    0,
+	                    0,
+	                    0};
 	cap_png_chunk(&png, "IHDR", ihdr, sizeof(ihdr));
 	cap_png_chunk(&png, "IDAT", hw_buf_head(&zbuf), hw_buf_avail(&zbuf));
 	cap_png_chunk(&png, "IEND", NULL, 0);
@@ -1732,15 +1745,15 @@ int hw_ops_captcha_status(const char *args_json, hw_buf *out, int *is_error) {
 
 	cap_strip_forbidden_inplace(resp.json, 0);
 	cap_jval *wm = cap_jget(resp.json, "watermarks");
-	double wm_low = cap_j_to_double(cap_jget(wm, "low"),
-	                                cap_j_to_double(cap_jget(resp.json, "lowWatermark"),
-	                                                cap_j_to_double(cap_jget(resp.json, "low_watermark"), 0)));
+	double wm_low = cap_j_to_double(
+	    cap_jget(wm, "low"),
+	    cap_j_to_double(cap_jget(resp.json, "lowWatermark"), cap_j_to_double(cap_jget(resp.json, "low_watermark"), 0)));
 	double wm_high = cap_j_to_double(cap_jget(wm, "high"),
 	                                 cap_j_to_double(cap_jget(resp.json, "highWatermark"),
 	                                                 cap_j_to_double(cap_jget(resp.json, "high_watermark"), 0)));
-	double wm_target = cap_j_to_double(cap_jget(wm, "target"),
-	                                   cap_j_to_double(cap_jget(resp.json, "targetSize"),
-	                                                   cap_j_to_double(cap_jget(resp.json, "target_size"), 0)));
+	double wm_target = cap_j_to_double(
+	    cap_jget(wm, "target"),
+	    cap_j_to_double(cap_jget(resp.json, "targetSize"), cap_j_to_double(cap_jget(resp.json, "target_size"), 0)));
 	double pool_depth = cap_j_to_double(cap_jget(resp.json, "poolDepth"),
 	                                    cap_j_to_double(cap_jget(resp.json, "pool_depth"), 0));
 	double generated = cap_j_to_double(cap_jget(resp.json, "generatedTotal"),
@@ -1749,9 +1762,9 @@ int hw_ops_captcha_status(const char *args_json, hw_buf *out, int *is_error) {
 	                                cap_j_to_double(cap_jget(resp.json, "served_total"), 0));
 	double dropped = cap_j_to_double(cap_jget(resp.json, "droppedTotal"),
 	                                 cap_j_to_double(cap_jget(resp.json, "dropped_total"), 0));
-	double rate = cap_j_to_double(cap_jget(resp.json, "rate"),
-	                              cap_j_to_double(cap_jget(resp.json, "currentRate"),
-	                                              cap_j_to_double(cap_jget(resp.json, "current_rate"), 0)));
+	double rate = cap_j_to_double(
+	    cap_jget(resp.json, "rate"),
+	    cap_j_to_double(cap_jget(resp.json, "currentRate"), cap_j_to_double(cap_jget(resp.json, "current_rate"), 0)));
 	const char *mode = cap_j_to_cstr(cap_jget(resp.json, "mode"), "idle");
 
 	cap_record_status_sample((int64_t)pool_depth, (int64_t)wm_low, rate, mode);
@@ -2017,24 +2030,23 @@ int hw_ops_captcha_make_challenge(const char *args_json, hw_buf *out, int *is_er
 
 	cap_strip_forbidden_inplace(resp.json, 1);
 	cap_jval *payload = cap_jget(resp.json, "payload");
-	const char *cid = cap_j_to_cstr(cap_jget(resp.json, "challengeId"),
-	                                cap_j_to_cstr(cap_jget(resp.json, "challenge_id"),
-	                                              cap_j_to_cstr(cap_jget(resp.json, "id"), "")));
+	const char *cid = cap_j_to_cstr(
+	    cap_jget(resp.json, "challengeId"),
+	    cap_j_to_cstr(cap_jget(resp.json, "challenge_id"), cap_j_to_cstr(cap_jget(resp.json, "id"), "")));
 	const char *out_fam = cap_j_to_cstr(cap_jget(resp.json, "family"), family_copy);
 	double out_diff = cap_j_to_double(cap_jget(resp.json, "difficulty"), (double)difficulty);
-	const char *image_ref =
-	    cap_j_to_cstr(cap_jget(resp.json, "imageRef"),
-	                  cap_j_to_cstr(cap_jget(resp.json, "image_ref"),
-	                                cap_j_to_cstr(cap_jget(payload, "imageRef"),
-	                                              cap_j_to_cstr(cap_jget(payload, "image_ref"), ""))));
-	const char *query = cap_j_to_cstr(cap_jget(resp.json, "query"),
-	                                  cap_j_to_cstr(cap_jget(resp.json, "prompt"),
-	                                                cap_j_to_cstr(cap_jget(payload, "query"), "")));
-	double expected_count =
-	    cap_j_to_double(cap_jget(resp.json, "expectedCount"),
-	                    cap_j_to_double(cap_jget(resp.json, "expected_count"),
-	                                    cap_j_to_double(cap_jget(payload, "expectedCount"),
-	                                                    cap_j_to_double(cap_jget(payload, "expected_count"), 0))));
+	const char *image_ref = cap_j_to_cstr(
+	    cap_jget(resp.json, "imageRef"),
+	    cap_j_to_cstr(cap_jget(resp.json, "image_ref"),
+	                  cap_j_to_cstr(cap_jget(payload, "imageRef"), cap_j_to_cstr(cap_jget(payload, "image_ref"), ""))));
+	const char *query = cap_j_to_cstr(
+	    cap_jget(resp.json, "query"),
+	    cap_j_to_cstr(cap_jget(resp.json, "prompt"), cap_j_to_cstr(cap_jget(payload, "query"), "")));
+	double expected_count = cap_j_to_double(
+	    cap_jget(resp.json, "expectedCount"),
+	    cap_j_to_double(cap_jget(resp.json, "expected_count"),
+	                    cap_j_to_double(cap_jget(payload, "expectedCount"),
+	                                    cap_j_to_double(cap_jget(payload, "expected_count"), 0))));
 	cap_jval *grid_v = cap_jget(resp.json, "gridSize");
 	if (!grid_v) grid_v = cap_jget(resp.json, "grid_size");
 	if (!grid_v) grid_v = cap_jget(payload, "gridSize");
@@ -2133,8 +2145,8 @@ int hw_ops_captcha_verify(const char *args_json, hw_buf *out, int *is_error) {
 
 	cap_http_resp resp;
 	int is_conn = 0;
-	int hrc = cap_http_call(&ep, "POST", "/_captcha/verify", (const char *)hw_buf_head(&req_body), &resp, &is_conn,
-	                        err, sizeof(err));
+	int hrc = cap_http_call(&ep, "POST", "/_captcha/verify", (const char *)hw_buf_head(&req_body), &resp, &is_conn, err,
+	                        sizeof(err));
 	hw_buf_free(&req_body);
 	if (hrc != 0) {
 		return is_conn ? cap_emit_service_unavailable(out, is_error, ep.display, err)
@@ -2162,10 +2174,10 @@ int hw_ops_captcha_verify(const char *args_json, hw_buf *out, int *is_error) {
 		accepted = (val_v->type == CAP_J_BOOL) ? val_v->b : (val_v->type == CAP_J_NUM ? val_v->num != 0 : 0);
 	}
 
-	const char *reason = cap_j_to_cstr(cap_jget(resp.json, "reasonCode"),
-	                                   cap_j_to_cstr(cap_jget(resp.json, "reason_code"),
-	                                                 cap_j_to_cstr(cap_jget(resp.json, "reason"),
-	                                                               accepted ? "OK" : "WRONG_ANSWER")));
+	const char *reason = cap_j_to_cstr(
+	    cap_jget(resp.json, "reasonCode"),
+	    cap_j_to_cstr(cap_jget(resp.json, "reason_code"),
+	                  cap_j_to_cstr(cap_jget(resp.json, "reason"), accepted ? "OK" : "WRONG_ANSWER")));
 	if (accepted || strcmp(reason, "EXPIRED") == 0 || strcmp(reason, "REPLAY") == 0 ||
 	    strcmp(reason, "ATTEMPTS_EXHAUSTED") == 0) {
 		cap_record_challenge_resolved(cid);
@@ -2385,9 +2397,8 @@ int hw_ops_captcha_audit(const char *args_json, hw_buf *out, int *is_error) {
 		cap_jval *sev = cap_jnew(CAP_J_STR);
 		sev->str = cap_strdup("error");
 		char det[256];
-		snprintf(det, sizeof(det),
-		         "Pool depth (%.0f) is below low watermark (%.0f) while generation rate is %.15g/s.", pool_depth,
-		         low_wm, rate);
+		snprintf(det, sizeof(det), "Pool depth (%.0f) is below low watermark (%.0f) while generation rate is %.15g/s.",
+		         pool_depth, low_wm, rate);
 		cap_jval *d = cap_jnew(CAP_J_STR);
 		d->str = cap_strdup(det);
 		(void)cap_jobj_set(a, "code", c);
@@ -2557,9 +2568,8 @@ int hw_ops_captcha_export_sheet(const char *args_json, hw_buf *out, int *is_erro
 	int64_t retry_ms = 0;
 	if (!cap_rate_check_and_consume(&remaining, &retry_ms)) {
 		char msg[192];
-		snprintf(msg, sizeof(msg),
-		         "captcha_export_sheet rate limit exceeded (%d per %llds); retry after %lldms.", HW_CAPTCHA_RATE_MAX,
-		         (long long)(HW_CAPTCHA_RATE_WIN_MS / 1000LL), (long long)retry_ms);
+		snprintf(msg, sizeof(msg), "captcha_export_sheet rate limit exceeded (%d per %llds); retry after %lldms.",
+		         HW_CAPTCHA_RATE_MAX, (long long)(HW_CAPTCHA_RATE_WIN_MS / 1000LL), (long long)retry_ms);
 		cap_buf_printf(out,
 		               "{\"ok\":false,\"code\":\"RATE_LIMITED\",\"retryAfterMs\":%lld,"
 		               "\"limit\":%d,\"windowMs\":%lld,\"error\":",
@@ -2687,13 +2697,15 @@ int hw_ops_captcha_export_sheet(const char *args_json, hw_buf *out, int *is_erro
 
 // The \u2014 escapes in captcha_generate_tiles and captcha_make_challenge are preserved verbatim from
 // tests/parity/captcha.json so tools/list descriptions match the baseline character-for-character.
-static const char *const HW_OPS_CAPTCHA_SCHEMAS[] = {
-    "{\"name\":\"captcha_status\",\"description\":\"Read-only conveyor belt stats from the local holyWisp captcha service: pool depth, generated total, served total, dropped total, current generation rate, mode (idle/ramping/active), and configured watermarks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
-    "{\"name\":\"captcha_generate_tiles\",\"description\":\"Generate N procedural tiles (bounded, 1..1000) using an explicit seed for reproducibility. Returns tile metadata (class, difficulty, bytes) only \\u2014 never corpus paths, URLs, or the seed.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seed\"],\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000,\"description\":\"Number of tiles to generate (1..1000, default 10).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Explicit deterministic seed for reproducibility (never echoed in response).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Target difficulty (1..10, default 5).\"}}}}",
-    "{\"name\":\"captcha_make_challenge\",\"description\":\"Build one captcha challenge of a given family (grid-select, dot-target, count, odd-one-out, sequence) at a chosen difficulty. Returns ONLY the client-safe payload (challengeId, imageRef, query, expectedCount, expiresAt) \\u2014 NEVER the answer set, seed, or tile labels.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"family\"],\"properties\":{\"family\":{\"type\":\"string\",\"enum\":[\"grid-select\",\"dot-target\",\"count\",\"odd-one-out\",\"sequence\"],\"description\":\"Challenge family: grid-select, dot-target, count, odd-one-out, sequence.\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Challenge difficulty (1..10, default 5).\"}}}}",
-    "{\"name\":\"captcha_verify\",\"description\":\"Verify a proposed answer against a challengeId via the local holyWisp C captcha service over loopback HTTP. Returns accept/reject verdict and reasonCode only.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"challengeId\",\"answer\"],\"properties\":{\"challengeId\":{\"type\":\"string\",\"description\":\"Opaque challenge identifier returned by captcha_make_challenge.\"},\"answer\":{\"description\":\"Proposed answer (array of tile indices, integer target index, or ordered sequence).\"}}}}",
-    "{\"name\":\"captcha_audit\",\"description\":\"Health and quality audit report for the captcha conveyor: tiles generated per class, difficulty distribution, pending challenge count, pool age distribution, and detected anomalies (e.g. missing classes, stalled refill).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
-    "{\"name\":\"captcha_export_sheet\",\"description\":\"Render a PNG tile contact sheet for HUMAN visual inspection (debugging/eyeball tool). Requires explicit human_review: true, is strictly rate-limited, and writes to a private non-web-servable temp path.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"human_review\"],\"properties\":{\"human_review\":{\"type\":\"boolean\",\"const\":true,\"description\":\"Explicit human review gate; MUST be boolean true.\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"description\":\"Number of tiles to include in the review sheet (1..100, default 9).\"},\"columns\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"description\":\"Grid columns for the sheet (1..16, default ceil(sqrt(count))).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Difficulty for rendered sample tiles (1..10, default 5).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Optional deterministic seed for reproducing a visual bug (never echoed in response).\"}}}}",
+static const char
+    *const HW_OPS_CAPTCHA_SCHEMAS[] =
+        {
+            "{\"name\":\"captcha_status\",\"description\":\"Read-only conveyor belt stats from the local holyWisp captcha service: pool depth, generated total, served total, dropped total, current generation rate, mode (idle/ramping/active), and configured watermarks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"captcha_generate_tiles\",\"description\":\"Generate N procedural tiles (bounded, 1..1000) using an explicit seed for reproducibility. Returns tile metadata (class, difficulty, bytes) only \\u2014 never corpus paths, URLs, or the seed.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seed\"],\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000,\"description\":\"Number of tiles to generate (1..1000, default 10).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Explicit deterministic seed for reproducibility (never echoed in response).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Target difficulty (1..10, default 5).\"}}}}",
+            "{\"name\":\"captcha_make_challenge\",\"description\":\"Build one captcha challenge of a given family (grid-select, dot-target, count, odd-one-out, sequence) at a chosen difficulty. Returns ONLY the client-safe payload (challengeId, imageRef, query, expectedCount, expiresAt) \\u2014 NEVER the answer set, seed, or tile labels.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"family\"],\"properties\":{\"family\":{\"type\":\"string\",\"enum\":[\"grid-select\",\"dot-target\",\"count\",\"odd-one-out\",\"sequence\"],\"description\":\"Challenge family: grid-select, dot-target, count, odd-one-out, sequence.\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Challenge difficulty (1..10, default 5).\"}}}}",
+            "{\"name\":\"captcha_verify\",\"description\":\"Verify a proposed answer against a challengeId via the local holyWisp C captcha service over loopback HTTP. Returns accept/reject verdict and reasonCode only.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"challengeId\",\"answer\"],\"properties\":{\"challengeId\":{\"type\":\"string\",\"description\":\"Opaque challenge identifier returned by captcha_make_challenge.\"},\"answer\":{\"description\":\"Proposed answer (array of tile indices, integer target index, or ordered sequence).\"}}}}",
+            "{\"name\":\"captcha_audit\",\"description\":\"Health and quality audit report for the captcha conveyor: tiles generated per class, difficulty distribution, pending challenge count, pool age distribution, and detected anomalies (e.g. missing classes, stalled refill).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"captcha_export_sheet\",\"description\":\"Render a PNG tile contact sheet for HUMAN visual inspection (debugging/eyeball tool). Requires explicit human_review: true, is strictly rate-limited, and writes to a private non-web-servable temp path.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"human_review\"],\"properties\":{\"human_review\":{\"type\":\"boolean\",\"const\":true,\"description\":\"Explicit human review gate; MUST be boolean true.\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"description\":\"Number of tiles to include in the review sheet (1..100, default 9).\"},\"columns\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"description\":\"Grid columns for the sheet (1..16, default ceil(sqrt(count))).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Difficulty for rendered sample tiles (1..10, default 5).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Optional deterministic seed for reproducing a visual bug (never echoed in response).\"}}}}",
 };
 
 const char *const *hw_ops_captcha_schemas(size_t *count_out) {
@@ -2713,8 +2725,10 @@ int hw_ops_captcha_register(int (*add_tool)(const char *schema_json, void *ud), 
 int hw_ops_captcha_exec(const char *tool_name, const char *args_json, hw_buf *out, int *is_error) {
 	if (!tool_name) return -1;
 	if (strcmp(tool_name, "captcha_status") == 0) return hw_ops_captcha_status(args_json, out, is_error);
-	if (strcmp(tool_name, "captcha_generate_tiles") == 0) return hw_ops_captcha_generate_tiles(args_json, out, is_error);
-	if (strcmp(tool_name, "captcha_make_challenge") == 0) return hw_ops_captcha_make_challenge(args_json, out, is_error);
+	if (strcmp(tool_name, "captcha_generate_tiles") == 0)
+		return hw_ops_captcha_generate_tiles(args_json, out, is_error);
+	if (strcmp(tool_name, "captcha_make_challenge") == 0)
+		return hw_ops_captcha_make_challenge(args_json, out, is_error);
 	if (strcmp(tool_name, "captcha_verify") == 0) return hw_ops_captcha_verify(args_json, out, is_error);
 	if (strcmp(tool_name, "captcha_audit") == 0) return hw_ops_captcha_audit(args_json, out, is_error);
 	if (strcmp(tool_name, "captcha_export_sheet") == 0) return hw_ops_captcha_export_sheet(args_json, out, is_error);

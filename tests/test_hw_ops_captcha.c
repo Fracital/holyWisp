@@ -15,16 +15,17 @@
 #include "mcp/hw_ops_captcha.h"
 #include "test.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 typedef struct {
 	int listen_fd;
@@ -34,11 +35,10 @@ typedef struct {
 } mock_server;
 
 static const uint8_t MOCK_PNG[] = {
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-    0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00,
+    0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+    0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 };
 
 static void send_http_json(int fd, int status, const char *body) {
@@ -279,9 +279,9 @@ static void test_captcha_make_challenge(const mock_server *ms) {
 
 	// Happy path + forbidden key stripping.
 	hw_buf_init(&out);
-	CHECK_EQ(hw_ops_captcha_exec("captcha_make_challenge", "{\"family\":\"grid-select\",\"difficulty\":5}", &out,
-	                             &is_err),
-	         0);
+	CHECK_EQ(
+	    hw_ops_captcha_exec("captcha_make_challenge", "{\"family\":\"grid-select\",\"difficulty\":5}", &out, &is_err),
+	    0);
 	CHECK_EQ(is_err, 0);
 	const char *r = (const char *)hw_buf_head(&out);
 	CHECK(strstr(r, "\"ok\":true") != NULL, "ch ok");
@@ -364,8 +364,8 @@ static void test_captcha_export_sheet(const mock_server *ms) {
 	// human_review: false must be rejected with HUMAN_REVIEW_REQUIRED.
 	hw_buf_init(&out);
 	CHECK_EQ(hw_ops_captcha_exec("captcha_export_sheet",
-	                             "{\"human_review\":false,\"count\":1,\"columns\":1,\"difficulty\":1,\"seed\":1}",
-	                             &out, &is_err),
+	                             "{\"human_review\":false,\"count\":1,\"columns\":1,\"difficulty\":1,\"seed\":1}", &out,
+	                             &is_err),
 	         0);
 	CHECK_EQ(is_err, 1);
 	CHECK(strstr((const char *)hw_buf_head(&out), "HUMAN_REVIEW_REQUIRED") != NULL, "human review gate");
