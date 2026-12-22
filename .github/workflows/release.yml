@@ -286,69 +286,95 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  npm:
-    name: npm package
+  cross:
+    name: cross ${{ matrix.platform }}
     needs: meta
     runs-on: ubuntu-latest
-    outputs:
-      sha256: ${{ steps.digest.outputs.sha256 }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-x64
+            zig_target: x86_64-macos
+            sys_name: Darwin
+            sys_proc: x86_64
+            ext: ""
+            archive: tar.gz
+          - platform: darwin-arm64
+            zig_target: aarch64-macos
+            sys_name: Darwin
+            sys_proc: arm64
+            ext: ""
+            archive: tar.gz
+          - platform: win32-x64
+            zig_target: x86_64-windows-gnu
+            sys_name: Windows
+            sys_proc: x86_64
+            ext: ".exe"
+            archive: zip
+          - platform: win32-arm64
+            zig_target: aarch64-windows-gnu
+            sys_name: Windows
+            sys_proc: arm64
+            ext: ".exe"
+            archive: zip
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
       - name: Install toolchain
         env:
           ZIG_VERSION: "0.17.1"
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build
+          sudo apt-get install -y cmake ninja-build zip
           pipx install "ziglang==$ZIG_VERSION"
-      - name: Build and pack
+      - name: Cross-build with CMake and Zig (zero Node/JS)
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ZIG_TARGET: ${{ matrix.zig_target }}
+          SYS_NAME: ${{ matrix.sys_name }}
+          SYS_PROC: ${{ matrix.sys_proc }}
+          EXT: ${{ matrix.ext }}
+          ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
-          bash node/scripts/fetch-musl-curl.sh x86_64 "$PWD/build/curl-linux-x64"
-          bash node/scripts/fetch-musl-curl.sh aarch64 "$PWD/build/curl-linux-arm64"
-          HW_CURL_SYSROOT_LINUX_X64="$PWD/build/curl-linux-x64" \
-          HW_CURL_SYSROOT_LINUX_ARM64="$PWD/build/curl-linux-arm64" \
-            make npm
-          cd node && npm pack
-      - name: Install and smoke test the package
-        run: |
-          set -euo pipefail
-          dir=$(mktemp -d)
-          cp node/scripts/smoke-package.mjs node/holywisp-*.tgz "$dir/"
-          cd "$dir"
-          npm init -y > /dev/null
-          npm install ./holywisp-*.tgz --no-audit --no-fund
-          node smoke-package.mjs
-      # Of the file as it is uploaded below. `npm-publish` gets this through the run, not through
-      # the artifact store, and publishes nothing that does not match it.
-      - name: Digest of the tarball
-        id: digest
-        working-directory: node
-        run: |
-          set -euo pipefail
-          set -- holywisp-*.tgz
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            echo "::error::expected one tarball, found: $*"
-            exit 1
+          mkdir -p build/zig-wrap
+          printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "$ZIG_TARGET" > build/zig-wrap/cc
+          printf '#!/bin/sh\nexec zig c++ -target %s "$@"\n' "$ZIG_TARGET" > build/zig-wrap/cxx
+          chmod +x build/zig-wrap/cc build/zig-wrap/cxx
+          cmake -S . -B "build/cross-$PLATFORM" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME="$SYS_NAME" \
+            -DCMAKE_SYSTEM_PROCESSOR="$SYS_PROC" \
+            -DCMAKE_C_COMPILER="$PWD/build/zig-wrap/cc" \
+            -DCMAKE_CXX_COMPILER="$PWD/build/zig-wrap/cxx" \
+            -DCMAKE_AR="$(command -v zig)" \
+            -DHW_BUILD_TESTS=OFF \
+            -DHW_WITH_OPENSSL=OFF \
+            -DHW_WITH_LUAU_UPSTREAM=OFF
+          cmake --build "build/cross-$PLATFORM" --target holywisp-bin holywisp-client -j
+          stage="build/stage/holywisp-$PLATFORM"
+          mkdir -p "$stage" out
+          cp "build/cross-$PLATFORM/holywisp$EXT" "$stage/"
+          cp "build/cross-$PLATFORM/holywisp-client$EXT" "$stage/"
+          cp holywisp.conf.example "$stage/holywisp.conf"
+          if [ "$ARCHIVE" = "zip" ]; then
+            (cd build/stage && zip -rq "$OLDPWD/out/holywisp-$PLATFORM.zip" "holywisp-$PLATFORM")
+          else
+            tar -C build/stage -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
           fi
-          sha256sum "$1"
-          echo "sha256=$(sha256sum "$1" | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: holywisp-npm
-          path: node/holywisp-*.tgz
+          name: holywisp-${{ matrix.platform }}
+          path: out/holywisp-${{ matrix.platform }}.*
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Publish ${{ needs.meta.outputs.tag }}
-    needs: [meta, build, deb, rpm, npm]
+    needs: [meta, build, deb, rpm, cross]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -370,7 +396,8 @@ jobs:
         run: |
           set -euo pipefail
           cd assets
-          sha256sum *.tar.gz *.deb *.rpm *.tgz | tee SHA256SUMS
+          shopt -s nullglob
+          sha256sum *.tar.gz *.zip *.deb *.rpm | tee SHA256SUMS
 
       # `latest` only moves forward. If the published commit is a descendant of this one (a
       # slower run of an older push), keep what is there.
@@ -451,62 +478,3 @@ jobs:
             fi
             gh release create "$TAG" --title "$TAG" --notes "$notes" --verify-tag assets/*
           fi
-
-  # `npm publish`, for a tag only, of the very tarball the release carries (built and smoke-tested
-  # by the `npm` job above). Authentication is npm's trusted publishing: the registry accepts this
-  # workflow's OIDC identity once the package names this repository and `release.yml` as its
-  # publisher (npmjs.com -> package -> Settings -> Trusted publisher), so no token is stored. A
-  # package has to exist before it can have settings, so its first version needs a token: set the
-  # NPM_TOKEN secret for that one release (it is used when present) and delete it afterwards.
-  npm-publish:
-    name: npm publish ${{ needs.meta.outputs.tag }}
-    if: github.ref_type == 'tag'
-    needs: [meta, npm, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-
-      # Trusted publishing needs npm 11.5.1 or newer. The same one as nightly.yml.
-      - name: npm with trusted publishing
-        run: npm install --global npm@11.13.0 && npm --version
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: holywisp-npm
-
-      - name: Publish
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-          SHA256: ${{ needs.npm.outputs.sha256 }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          tarball="holywisp-$version.tgz"
-          # The tag names a version; the package must be that version (node/package.json, which
-          # the wrapper's tests hold equal to the server's own).
-          if [ ! -f "$tarball" ]; then
-            echo "::error::tag $TAG, but the package built is $(ls holywisp-*.tgz)"
-            exit 1
-          fi
-          # And it must be the file the `npm` job built and tested: an artifact that was replaced
-          # after it was uploaded, or a digest that never arrived, stops here.
-          if ! printf '%s' "$SHA256" | grep -Eqx '[0-9a-f]{64}'; then
-            echo "::error::no SHA-256 from the npm job; refusing to publish an unchecked tarball"
-            exit 1
-          fi
-          echo "$SHA256  $tarball" | sha256sum --check --strict
-          if npm view "holywisp@$version" version > /dev/null 2>&1; then
-            echo "holywisp@$version is already on the registry; nothing to publish"
-            exit 0
-          fi
-          if [ -n "$NPM_TOKEN" ]; then
-            npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
-          fi
-          npm publish "$tarball" --access public
