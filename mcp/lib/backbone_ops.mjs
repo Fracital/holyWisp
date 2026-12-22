@@ -611,7 +611,15 @@ const KNOWN_LIB_PROBES = {
 export async function inspectLoadedLibsHealth({ checkEndpoints = true } = {}) {
   const remotePy = `python3 - <<'PY'
 import glob, json, os, subprocess
-mpid = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", "abulxt-edge-wisp.service"], text=True, capture_output=True).stdout.strip()
+mpid = ""
+active_unit = None
+for u in ("abulxt-edge-wisp.service", "abulxt-edge-wisp-green.service", "abulxt-edge-wisp-blue.service"):
+    st_u = subprocess.run(["systemctl", "is-active", u], text=True, capture_output=True).stdout.strip()
+    p_u = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", u], text=True, capture_output=True).stdout.strip()
+    if st_u == "active" and p_u.isdigit() and int(p_u) > 0:
+        mpid = p_u
+        active_unit = u
+        break
 maps_txt = ""
 if mpid.isdigit() and int(mpid) > 0:
     try:
@@ -645,7 +653,7 @@ for p in sorted(glob.glob("/usr/lib/holywisp/apps/*.so")):
         "staleDeletedMapping": stale_deleted,
     })
 
-print(json.dumps({"mainPid": int(mpid) if mpid.isdigit() else None, "libs": libs}))
+print(json.dumps({"mainPid": int(mpid) if mpid.isdigit() else None, "unit": active_unit, "libs": libs}))
 PY`;
 
   const res = await sshRun(EDGE_HOST, remotePy, 15_000);

@@ -1246,8 +1246,12 @@ export function checkStaleBinaryArtifact(sourceRoot, localFile) {
   } catch {
     return null;
   }
-  const srcDir = path.join(sourceRoot, "src", "c");
-  if (!fs.existsSync(srcDir)) return null;
+  const srcDirs = [
+    path.join(sourceRoot, "src", "c"),
+    path.join(sourceRoot, "server", "src", "c"),
+    path.join(sourceRoot, "server", "include"),
+  ].filter((d) => fs.existsSync(d));
+  if (srcDirs.length === 0) return null;
 
   let newestFile = null;
   let newestMtimeMs = 0;
@@ -1273,7 +1277,9 @@ export function checkStaleBinaryArtifact(sourceRoot, localFile) {
       }
     }
   };
-  walk(srcDir);
+  for (const srcDir of srcDirs) {
+    walk(srcDir);
+  }
   if (newestFile && newestMtimeMs > artMtimeMs) {
     const artIso = new Date(artMtimeMs).toISOString();
     const srcIso = new Date(newestMtimeMs).toISOString();
@@ -3704,6 +3710,9 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         summary: staleBinaryErr,
       };
     }
+    const localSha256 = crypto.createHash("sha256").update(fs.readFileSync(localFile)).digest("hex");
+    const remoteTmp = `${stepSpec.remotePath}.new.${localSha256.slice(0, 12)}`;
+    const remotePrev = `${stepSpec.remotePath}.prev`;
     if (dryRun) {
       const st = fs.statSync(localFile);
       return {
@@ -3712,12 +3721,13 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         action: "remote-binary",
         localFile,
         sizeBytes: st.size,
+        sha256: localSha256,
+        remoteTmp,
         remotePath: stepSpec.remotePath,
+        remotePrev,
         restartUnit: stepSpec.restartUnit,
       };
     }
-    const remoteTmp = `${stepSpec.remotePath}.new`;
-    const remotePrev = `${stepSpec.remotePath}.prev`;
     const scpRes = await runCommand("scp", ["-q", ...SSH_OPTS, localFile, `${stepSpec.host}:${remoteTmp}`], {
       timeoutMs: 60_000,
     });
@@ -3731,6 +3741,21 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         stderr: scpRes.stderr,
         category: "deploy",
       });
+    }
+    const stageHashRes = await sshRun(
+      stepSpec.host,
+      `sha256sum ${shQuote(remoteTmp)} | awk '{print $1}'`,
+      15_000,
+    );
+    const stagedSha256 = (stageHashRes.stdout || "").trim();
+    if (!stageHashRes.ok || stagedSha256 !== localSha256) {
+      await sshRun(stepSpec.host, `rm -f ${shQuote(remoteTmp)}`, 10_000);
+      return {
+        ok: false,
+        stage: "verify-staged-sha256",
+        category: "deploy",
+        summary: `Staged artifact sha256 mismatch for ${remoteTmp}: expected ${localSha256}, got ${stagedSha256 || stageHashRes.stderr || "empty"}.`,
+      };
     }
     const isEdgeWispUnit = stepSpec.restartUnit === "abulxt-edge-wisp.service";
     const swapCmd = isEdgeWispUnit
@@ -3766,11 +3791,30 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
         category: "deploy",
       });
     }
+    const postCheckRes = await sshRun(
+      stepSpec.host,
+      `printf "%s %s\\n" "$(sha256sum ${shQuote(stepSpec.remotePath)} | awk '{print $1}')" "$([ -f ${shQuote(remotePrev)} ] && echo true || echo false)"`,
+      15_000,
+    );
+    const [remoteSha256 = "", prevFlag = "false"] = (postCheckRes.stdout || "").trim().split(/\s+/);
+    if (!postCheckRes.ok || remoteSha256 !== localSha256) {
+      return {
+        ok: false,
+        stage: "verify-installed-sha256",
+        category: "deploy",
+        summary: `Installed artifact sha256 mismatch for ${stepSpec.remotePath}: expected ${localSha256}, got ${remoteSha256 || postCheckRes.stderr || "empty"}.`,
+      };
+    }
     return {
       ok: true,
       kind: "remote-binary",
       localFile,
+      remoteTmp,
       remotePath: stepSpec.remotePath,
+      remotePrev,
+      hasPrevBackup: prevFlag === "true",
+      sha256: localSha256,
+      remoteSha256,
       restarted: Boolean(stepSpec.restartUnit),
       unit: stepSpec.restartUnit || null,
     };
@@ -3947,6 +3991,16 @@ async function deployModeStep({ stepSpec, sourceRoot, domain, dryRun }) {
     }
     const localDir = path.join(sourceRoot, localRel);
     if (!fs.existsSync(localDir)) {
+      if (stepSpec.optional) {
+        return {
+          ok: true,
+          skipped: true,
+          kind: "rsync",
+          localDir,
+          remoteDir,
+          reason: stepSpec.missingHint || `Optional dist directory not present: ${localDir}`,
+        };
+      }
       return {
         ok: false,
         stage: "backup-and-sync",

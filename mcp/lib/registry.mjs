@@ -655,12 +655,16 @@ export const PROJECTS = {
     name: "fg",
     aliases: ["flyinggorilla", "FlyingGorilla"],
     repo: "/home/dev/src/FlyingGorilla",
-    description: "FlyingGorilla WebGL client and C server module (libhw_flyinggorilla.so).",
-    buildDirHint: ["server/build-c", "client/Build-WebGL"],
+    description: "FlyingGorilla C11 server module (libhw_flyinggorilla.so) and optional WebGL client.",
+    buildDirHint: ["server/build-c"],
     defaultMode: "so",
     builds: {
       so: {
-        cmd: ["cmake", "--build", "server/build-c", "-j", CPU_JOBS],
+        cmd: [
+          "bash",
+          "-lc",
+          `[ -f server/build-c/CMakeCache.txt ] || cmake -S server -B server/build-c -DCMAKE_BUILD_TYPE=Release -DFG_WERROR=ON && cmake --build server/build-c -j ${CPU_JOBS}`,
+        ],
         artifact: "server/build-c/libhw_flyinggorilla.so",
       },
     },
@@ -670,15 +674,6 @@ export const PROJECTS = {
     dev: {},
     deploy: {
       modes: {
-        web: {
-          kind: "rsync",
-          host: EDGE_HOST,
-          localDir: "client/Build-WebGL",
-          remoteDir: "/srv/static/pages.eli.gift/fg",
-          mkdir: true,
-          reloadUnit: null,
-          healthUrls: ["https://pages.eli.gift/fg/"],
-        },
         so: {
           kind: "remote-binary",
           host: EDGE_HOST,
@@ -686,16 +681,36 @@ export const PROJECTS = {
           remotePath: "/usr/lib/holywisp/apps/libhw_flyinggorilla.so",
           chmod: "0755",
           restartUnit: "abulxt-edge-wisp.service",
+          healthUrls: [
+            "https://pages.eli.gift/fg/",
+            "https://pages.eli.gift/fg/api/readyz",
+            "https://pages.eli.gift/fg/api/v1/config",
+          ],
+        },
+        web: {
+          kind: "rsync",
+          host: EDGE_HOST,
+          localDir: "client/Build-WebGL",
+          remoteDir: "/srv/static/pages.eli.gift/fg",
+          mkdir: true,
+          optional: true,
+          missingHint:
+            "WebGL client is not built into client/Build-WebGL. Build with headless Unity 6000.6.0f1 via: bash server/deploy/build-webgl.sh (default output: ~/Downloads/gorillagame/meal/meal).",
+          reloadUnit: null,
           healthUrls: ["https://pages.eli.gift/fg/"],
         },
       },
-      defaultMode: "web",
+      defaultMode: "so",
       configCheck: "none",
     },
     site: "flyinggorilla.conf",
     unit: "abulxt-edge-wisp.service",
     logGrep: "flyinggorilla",
-    healthUrls: ["https://pages.eli.gift/fg/"],
+    healthUrls: [
+      "https://pages.eli.gift/fg/",
+      "https://pages.eli.gift/fg/api/readyz",
+      "https://pages.eli.gift/fg/api/v1/config",
+    ],
   },
 
   wispbaby: {
