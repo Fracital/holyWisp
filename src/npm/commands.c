@@ -1792,7 +1792,7 @@ static int cmd_publish(int argc, char **argv) {
 			all_ok = 0;
 			const char *hint_env = for_npmjs ? "NPM_TOKEN" : "HW_NPM_TOKEN";
 			char emsg[384];
-			snprintf(emsg, sizeof(emsg), "missing auth token for %s (set %s or scoped entry in ~/.npmrc)", treg,
+			snprintf(emsg, sizeof(emsg), "missing auth token for %.280s (set %s or scoped entry in ~/.npmrc)", treg,
 			         hint_env);
 			if (as_json) {
 				char row[1408];
@@ -2488,7 +2488,11 @@ int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
 	const char *s = (const char *)raw;
 	const char *section = is_dev ? "\"devDependencies\"" : "\"dependencies\"";
 	char key_pat[300];
-	snprintf(key_pat, sizeof(key_pat), "\"%s\"", pkg_name);
+	int kn = snprintf(key_pat, sizeof(key_pat), "\"%s\"", pkg_name);
+	if (kn <= 0 || (size_t)kn >= sizeof(key_pat)) { /* a truncated key would match the wrong entry */
+		free(raw);
+		return -1;
+	}
 	const char *sec = strstr(s, section);
 	char *out = NULL;
 	int bad = 0, rc = -1;
