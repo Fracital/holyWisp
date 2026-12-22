@@ -378,18 +378,6 @@ add_library(holywisp-server STATIC
   src/mcp/hw_mdn.c
   src/mcp/hw_node_docs.c
   src/mcp/hw_roblox_docs.c
-  src/mcp/hw_ops_cf.c
-  src/mcp/hw_ops_filter.c
-  src/mcp/hw_ops_npm.c
-  src/mcp/hw_ops_roblox_studio.c
-  src/mcp/hw_ops_ops.c
-  src/mcp/hw_ops_dev.c
-  src/mcp/hw_ops_libs.c
-  src/mcp/hw_ops_test.c
-  src/mcp/hw_ops_worktree.c
-  src/mcp/hw_ops_config.c
-  src/mcp/hw_ops_deploy.c
-  src/mcp/hw_ops_service.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
@@ -615,6 +603,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_ci_bench)
   hw_test(test_ci_ghapp)
   hw_test(test_hw_mcp)
+  hw_test(test_parity_tools)
   hw_test(test_hw_ops_config)
   hw_test(test_hw_ops_deploy)
   hw_test(test_hw_ops_service)
@@ -625,6 +614,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_test)
   hw_test(test_hw_ops_worktree)
   hw_test(test_roblox_docs)
+  hw_test(test_hw_ops_captcha)
   hw_test(test_hw_ops_cf)
   hw_test(test_hw_ops_filter)
   hw_test(test_hw_ops_npm)
