@@ -18,6 +18,8 @@ int hw_vault_invite_cli(int argc, char **argv);
 int hw_hnpm_dispatch(int argc, char **argv);
 int hw_edge_cli_dispatch(int argc, char **argv);
 int hw_ci_dispatch(int argc, char **argv);
+int hw_mdn_dispatch(int argc, char **argv);
+int hw_rbx_docs_dispatch(int argc, char **argv);
 int hw_mcp_run_stdio(FILE *in, FILE *out);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
 
@@ -219,6 +221,12 @@ static int handle_subcommand(int argc, char **argv) {
 		// so bare `holywisp ci` and `holywisp pm ci` still run npm ci).
 		int ci_rc = hw_ci_dispatch(argc, argv);
 		if (ci_rc >= 0) return ci_rc;
+		// Pure C11 MDN documentation and BCD lookup CLI (`holywisp mdn ...`).
+		int mdn_rc = hw_mdn_dispatch(argc, argv);
+		if (mdn_rc >= 0) return mdn_rc;
+		// Pure C11 Roblox documentation, API-Dump, and Community Wiki CLI (`holywisp roblox ...`).
+		int rbx_rc = hw_rbx_docs_dispatch(argc, argv);
+		if (rbx_rc >= 0) return rbx_rc;
 		// Pure C11 JSON-RPC 2.0 MCP server (zero Node.js startup).
 		if (strcmp(argv[1], "mcp") == 0) {
 			return hw_mcp_run_stdio(stdin, stdout);

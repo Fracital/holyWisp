@@ -10,7 +10,10 @@
 
 #include "hw_mcp.h"
 
+#include "holywisp/roblox_docs.h"
+
 #include "hw_ci.h"
+#include "hw_mdn.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,24 +110,33 @@ static int is_safe_arg(const char *s) {
 	return 1;
 }
 
-static const char *TOOLS_LIST_JSON =
-    "{\"tools\":["
-    "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}},"
-    "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate (format, lint, prose, typecheck, build, test) preferring estrogen when installed.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}},"
-    "{\"name\":\"hw_ship\",\"description\":\"Native C11 ship gate: hw_verify -> deploy -> edge reload -> health check.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}},"
-    "{\"name\":\"hw_list\",\"description\":\"List local and edge holyWisp services.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_stats\",\"description\":\"Fetch live wisp.baby / edge telemetry stats.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_edge_status\",\"description\":\"Inspect edge systemd status and health.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_edge_reload\",\"description\":\"Validate /etc/holywisp/holywisp.conf and reload abulxt-edge-wisp.service.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_service_control\",\"description\":\"Control an edge systemd unit (status/start/stop/restart/reload).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}},\"required\":[\"unit\",\"action\"]}},"
-    "{\"name\":\"hw_logs\",\"description\":\"Tail journalctl logs on edge for a unit.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}}}},"
-    "{\"name\":\"hw_config_test\",\"description\":\"Validate /etc/holywisp/holywisp.conf on edge.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_cf_status\",\"description\":\"Check Cloudflare API credentials and zones via native holywisp cf.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_cf_dns\",\"description\":\"List or upsert Cloudflare DNS records.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}},"
-    "{\"name\":\"hw_filter_check\",\"description\":\"Check URL against Holt 43-vendor filter API.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}},"
-    "{\"name\":\"hw_filter_vendors\",\"description\":\"List Holt filter vendors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"hw_worktree_list\",\"description\":\"List git worktrees on devbox.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
-    "]}";
+static const char *const TOOLS_LIST_ITEMS[] =
+    {
+        "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}}",
+        "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate (format, lint, prose, typecheck, build, test) preferring estrogen when installed.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_ship\",\"description\":\"Native C11 ship gate: hw_verify -> deploy -> edge reload -> health check.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_list\",\"description\":\"List local and edge holyWisp services.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_stats\",\"description\":\"Fetch live wisp.baby / edge telemetry stats.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_edge_status\",\"description\":\"Inspect edge systemd status and health.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_edge_reload\",\"description\":\"Validate /etc/holywisp/holywisp.conf and reload abulxt-edge-wisp.service.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_service_control\",\"description\":\"Control an edge systemd unit (status/start/stop/restart/reload).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}},\"required\":[\"unit\",\"action\"]}}",
+        "{\"name\":\"hw_logs\",\"description\":\"Tail journalctl logs on edge for a unit.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"hw_config_test\",\"description\":\"Validate /etc/holywisp/holywisp.conf on edge.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_cf_status\",\"description\":\"Check Cloudflare API credentials and zones via native holywisp cf.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_cf_dns\",\"description\":\"List or upsert Cloudflare DNS records.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"hw_filter_check\",\"description\":\"Check URL against Holt 43-vendor filter API.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}",
+        "{\"name\":\"hw_filter_vendors\",\"description\":\"List Holt filter vendors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_worktree_list\",\"description\":\"List git worktrees on devbox.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_mdn_search\",\"description\":\"Search MDN Web Docs entries via developer.mozilla.org with local disk cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
+        "{\"name\":\"hw_mdn_doc\",\"description\":\"Fetch and summarize an MDN Web Docs page (title, syntax, description, properties, methods, examples, compat).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_mdn_compat\",\"description\":\"Lookup Browser Compatibility Data (BCD) for a Web API, feature, or member without fetching monolithic data.json.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"feature\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"feature\"]}}",
+        "{\"name\":\"hw_mdn_interface\",\"description\":\"Overview of a Web API interface on MDN (inheritance, constructors, properties, methods, events, compat).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"api\":{\"type\":\"string\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"api\"]}}",
+        "{\"name\":\"hw_roblox_search\",\"description\":\"Search Roblox Creator Documentation (create.roblox.com/docs) and the Community Wiki (roblox.fandom.com) with source filter and local disk cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"source\":{\"type\":\"string\",\"enum\":[\"all\",\"creator\",\"wiki\"]},\"limit\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
+        "{\"name\":\"hw_roblox_class\",\"description\":\"Look up a Roblox Engine class or datatype reference (inheritance chain, properties, methods, events, callbacks, security, serialization, tags, deprecation notes).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"className\":{\"type\":\"string\"},\"includeInherited\":{\"type\":\"boolean\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"className\"]}}",
+        "{\"name\":\"hw_roblox_doc\",\"description\":\"Fetch and summarize a Roblox Creator Documentation page (title, summary, headings, body content) by URL or slug.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_roblox_wiki\",\"description\":\"Search and read a Roblox Community Wiki article on roblox.fandom.com (title, summary, categories, plain text, optional raw wikitext).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\"},\"raw\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"topic\"]}}",
+        "{\"name\":\"hw_roblox_enum\",\"description\":\"Look up a Roblox Engine enum and its values (names, numeric values, tags, descriptions) from pinned API-Dump.json and Creator Docs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"enumName\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"enumName\"]}}",
+};
 
 static void exec_tool(FILE *out, const char *id, const char *tool_name, const char *args_json) {
 	char buf[65536];
@@ -272,6 +284,133 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		return;
 	}
 
+	if (strcmp(tool_name, "hw_mdn_search") == 0 || strcmp(tool_name, "hw_mdn_doc") == 0 ||
+	    strcmp(tool_name, "hw_mdn_compat") == 0 || strcmp(tool_name, "hw_mdn_interface") == 0) {
+		hw_mdn_opts mopts;
+		hw_mdn_opts_defaults(&mopts);
+		if (strstr(args_json, "\"noCache\":true") != NULL || strstr(args_json, "\"noCache\": true") != NULL) {
+			mopts.no_cache = 1;
+		}
+		char fmt[16] = "json";
+		(void)hw_ci_json_get_str(args_json, "format", fmt, sizeof(fmt));
+		int as_json = (strcmp(fmt, "text") != 0);
+		char locale[32] = "en-US";
+		(void)hw_ci_json_get_str(args_json, "locale", locale, sizeof(locale));
+
+		hw_buf mout;
+		hw_buf_init(&mout);
+		char merr[512] = "";
+		int mrc = -1;
+
+		if (strcmp(tool_name, "hw_mdn_search") == 0) {
+			char query[512] = "";
+			(void)hw_ci_json_get_str(args_json, "query", query, sizeof(query));
+			int limit = HW_MDN_DEFAULT_LIMIT;
+			const char *lp = strstr(args_json, "\"limit\"");
+			if (lp) {
+				lp = strchr(lp, ':');
+				if (lp) limit = atoi(lp + 1);
+			}
+			mrc = hw_mdn_search(&mopts, query, limit, locale, as_json, &mout, merr, sizeof(merr));
+		} else if (strcmp(tool_name, "hw_mdn_doc") == 0) {
+			char target[512] = "";
+			if (!hw_ci_json_get_str(args_json, "target", target, sizeof(target))) {
+				(void)hw_ci_json_get_str(args_json, "url", target, sizeof(target));
+			}
+			mrc = hw_mdn_doc(&mopts, target, locale, as_json, &mout, merr, sizeof(merr));
+		} else if (strcmp(tool_name, "hw_mdn_compat") == 0) {
+			char feature[256] = "";
+			(void)hw_ci_json_get_str(args_json, "feature", feature, sizeof(feature));
+			mrc = hw_mdn_compat(&mopts, feature, as_json, &mout, merr, sizeof(merr));
+		} else {
+			char api[256] = "";
+			(void)hw_ci_json_get_str(args_json, "api", api, sizeof(api));
+			mrc = hw_mdn_interface(&mopts, api, locale, as_json, &mout, merr, sizeof(merr));
+		}
+
+		if (mrc != 0) {
+			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n", merr[0] ? merr : "mdn lookup failed");
+			write_tool_text(out, id, buf, 1);
+		} else {
+			write_tool_text(out, id, hw_buf_avail(&mout) > 0 ? (const char *)hw_buf_head(&mout) : "{}\n", 0);
+		}
+		hw_buf_free(&mout);
+		return;
+	}
+
+	if (strcmp(tool_name, "hw_roblox_search") == 0 || strcmp(tool_name, "hw_roblox_class") == 0 ||
+	    strcmp(tool_name, "hw_roblox_doc") == 0 || strcmp(tool_name, "hw_roblox_wiki") == 0 ||
+	    strcmp(tool_name, "hw_roblox_enum") == 0) {
+		hw_rbx_docs_opts ropts;
+		hw_rbx_docs_opts_defaults(&ropts);
+		if (strstr(args_json, "\"noCache\":true") != NULL || strstr(args_json, "\"noCache\": true") != NULL) {
+			ropts.no_cache = 1;
+		}
+		char fmt[16] = "json";
+		(void)hw_ci_json_get_str(args_json, "format", fmt, sizeof(fmt));
+		int as_json = (strcmp(fmt, "text") != 0);
+
+		hw_buf rout;
+		hw_buf_init(&rout);
+		char rerr[512] = "";
+		int rrc = -1;
+
+		if (strcmp(tool_name, "hw_roblox_search") == 0) {
+			char query[512] = "";
+			char source[32] = "all";
+			(void)hw_ci_json_get_str(args_json, "query", query, sizeof(query));
+			(void)hw_ci_json_get_str(args_json, "source", source, sizeof(source));
+			int limit = HW_RBX_DOCS_DEFAULT_LIMIT;
+			const char *lp = strstr(args_json, "\"limit\"");
+			if (lp) {
+				lp = strchr(lp, ':');
+				if (lp) limit = atoi(lp + 1);
+			}
+			rrc = hw_rbx_docs_search(&ropts, query, source, limit, as_json, &rout, rerr, sizeof(rerr));
+		} else if (strcmp(tool_name, "hw_roblox_class") == 0) {
+			char cname[128] = "";
+			if (!hw_ci_json_get_str(args_json, "className", cname, sizeof(cname))) {
+				(void)hw_ci_json_get_str(args_json, "class", cname, sizeof(cname));
+			}
+			int inc_inh = (strstr(args_json, "\"includeInherited\":true") != NULL ||
+			               strstr(args_json, "\"includeInherited\": true") != NULL);
+			rrc = hw_rbx_docs_class(&ropts, cname, inc_inh, as_json, &rout, rerr, sizeof(rerr));
+		} else if (strcmp(tool_name, "hw_roblox_doc") == 0) {
+			char target[512] = "";
+			if (!hw_ci_json_get_str(args_json, "target", target, sizeof(target))) {
+				(void)hw_ci_json_get_str(args_json, "url", target, sizeof(target));
+			}
+			rrc = hw_rbx_docs_doc(&ropts, target, as_json, &rout, rerr, sizeof(rerr));
+		} else if (strcmp(tool_name, "hw_roblox_wiki") == 0) {
+			char topic[256] = "";
+			(void)hw_ci_json_get_str(args_json, "topic", topic, sizeof(topic));
+			int raw = (strstr(args_json, "\"raw\":true") != NULL || strstr(args_json, "\"raw\": true") != NULL);
+			int limit = HW_RBX_DOCS_DEFAULT_LIMIT;
+			const char *lp = strstr(args_json, "\"limit\"");
+			if (lp) {
+				lp = strchr(lp, ':');
+				if (lp) limit = atoi(lp + 1);
+			}
+			rrc = hw_rbx_docs_wiki(&ropts, topic, raw, limit, as_json, &rout, rerr, sizeof(rerr));
+		} else {
+			char ename[128] = "";
+			if (!hw_ci_json_get_str(args_json, "enumName", ename, sizeof(ename))) {
+				(void)hw_ci_json_get_str(args_json, "enum", ename, sizeof(ename));
+			}
+			rrc = hw_rbx_docs_enum(&ropts, ename, as_json, &rout, rerr, sizeof(rerr));
+		}
+
+		if (rrc != 0) {
+			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n",
+			         rerr[0] ? rerr : "roblox docs lookup failed");
+			write_tool_text(out, id, buf, 1);
+		} else {
+			write_tool_text(out, id, hw_buf_avail(&rout) > 0 ? (const char *)hw_buf_head(&rout) : "{}\n", 0);
+		}
+		hw_buf_free(&rout);
+		return;
+	}
+
 	write_tool_text(out, id, "{\"ok\":false,\"error\":\"unknown tool\"}\n", 1);
 }
 
@@ -302,7 +441,12 @@ int hw_mcp_handle_line(const char *line, FILE *out) {
 	}
 	if (strcmp(method, "tools/list") == 0) {
 		if (!has_id) return 0;
-		fprintf(out, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\n", id, TOOLS_LIST_JSON);
+		fprintf(out, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[", id);
+		for (size_t i = 0; i < sizeof(TOOLS_LIST_ITEMS) / sizeof(TOOLS_LIST_ITEMS[0]); i++) {
+			if (i > 0) fputc(',', out);
+			fputs(TOOLS_LIST_ITEMS[i], out);
+		}
+		fputs("]}}\n", out);
 		fflush(out);
 		return 0;
 	}

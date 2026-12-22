@@ -33,6 +33,8 @@ The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp
   - `holywisp anomalies [--since EXPR] [--persist] [--json]`: scan attack/error logs, detect `wisp.baby` influxes/inconsistencies, and flag PSI/IO/CPU/memory/connectivity bogs.
   - `holywisp libs [--no-probe] [--json]`: inspect loaded `.so` modules, ABI symbols, `/proc/<pid>/maps` status, and per-library health endpoints.
   - `holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]`: drive CTest, Cargo, `node --test`, npm/pnpm/vitest/playwright, config tests, or composite suites (`quick`, `core`, `edge`, `apps`, `web`, `mcp`, `all`).
+  - `holywisp roblox <search|class|doc|wiki|enum> <arg> [--source all|creator|wiki] [--limit N] [--inherited] [--raw] [--no-cache] [--json]`: pure C11 Roblox Creator Docs, Engine API-Dump, and Community Wiki lookup CLI with SHA-256 disk cache (`~/.cache/holywisp/roblox-docs`).
+  - `holywisp mdn <search|doc|compat|interface> <arg> [--json] [--no-cache] [--cache-dir DIR] [--ttl SEC] [--limit N] [--locale LOC]`: pure C11 MDN Web Docs search, page summary, per-feature BCD compatibility lookup, and Web API interface overview with SHA-256 disk caching (see `docs/mdn.md`).
 
 ## Tools (41)
 
@@ -90,3 +92,18 @@ The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp
 
 - `hw_logs`: pull systemd `journalctl` logs over SSH for any edge unit or vhost (`holywisp`, `powermouse`, `vibeos`, `fracital`, `vault`, `wispbaby`, `kewl`, `holt`, `fg`, `snootyrecords`, `krunk`, `kn-coord`, `kn-finder`, `kn-rentd`, `edge-router`, `cloudflared`, `edge-mail`, `pages`, `holyunblocker`, `splash`) or a managed local dev server ID.
 - `hw_runtime_api`: query loopback `http://127.0.0.1:<port>/_hw/*` endpoints.
+
+### Roblox documentation and wiki (pure C11, cached)
+
+- `hw_roblox_search`: search official Roblox Creator Documentation (`create.roblox.com/docs/sitemap.1.xml`) and the Community Wiki (`roblox.fandom.com/api.php`) with `source` filter (`all`, `creator`, `wiki`).
+- `hw_roblox_class`: look up an Engine class or datatype reference (inheritance chain, properties, methods, events, callbacks, security, serialization, tags, deprecation notes) backed by pinned Roblox-Client-Tracker `API-Dump.json` (`0.751.0.7511598`) and Creator Docs Markdown.
+- `hw_roblox_doc`: fetch and summarize a Creator Documentation guide or reference page (`create.roblox.com/docs/<slug>.md`) with title, summary, headings, and body content.
+- `hw_roblox_wiki`: search and read a Community Wiki article on `roblox.fandom.com` with title, summary, categories, cleaned plain text, and optional raw wikitext.
+- `hw_roblox_enum`: look up an Engine enum and its values (names, numeric values, tags, Creator Docs descriptions) from pinned `API-Dump.json`.
+
+### MDN Web Docs and BCD (pure C11, cached)
+
+- `hw_mdn_search`: search MDN Web Docs via `developer.mozilla.org/api/v1/search` with local SHA-256 disk cache (`~/.cache/holywisp/mdn`).
+- `hw_mdn_doc`: fetch and summarize an MDN page (title, description, syntax, properties, methods, examples, and browser compatibility).
+- `hw_mdn_compat`: lookup Browser Compatibility Data for a Web API, feature, or member via per-feature BCD endpoints and raw GitHub per-API files (never pulls monolithic `data.json`).
+- `hw_mdn_interface`: fetch a Web API interface overview (inheritance chain, constructors, properties, methods, events, and browser compatibility).
