@@ -3928,6 +3928,12 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{\"universes\":[]}", is_head);
 	}
+	if (strstr(path_buf, "/Counters/BatchIncrement") != NULL ||
+	    strstr(path_buf, "/SequenceStatistics/BatchAddToSequencesV2") != NULL ||
+	    strstr(path_buf, "/timespent/pbe") != NULL) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
 	if (strcmp(path_buf, "/v1/users/authenticated") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_authenticated(st, req, resp, is_head);
 	}

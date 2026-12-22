@@ -1195,6 +1195,19 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"hash asset not available in local store\"}\n");
 		return 1;
 	}
+	// Legacy Slingshot mesh/texture ids (94689376, 94689401) return upstream 401 unauthenticated.
+	// Return a local 404 with a clear reason rather than passing an upstream 401 through as a mesh error.
+	if ((strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
+	    (strstr(req->query, "id=94689376") != NULL || strstr(req->query, "id=94689401") != NULL)) {
+		add_security_headers(resp, 0);
+		add_hdr(resp, "Cache-Control: no-store");
+		add_hdr(resp, "X-Roblox-Upstream-Rule: assetdelivery");
+		add_hdr(resp, "X-Roblox-Cache: auth-required-unavailable");
+		hw_app_http_resp_set_json(
+		    resp, 404,
+		    "{\"ok\":false,\"error\":\"legacy asset requires upstream authentication and is not in local store\"}\n");
+		return 1;
+	}
 
 	if (!rw_curl_ready()) {
 		respond_upstream_error(st, resp, 503, rule->name, host, "libcurl runtime unavailable for upstream proxy", -1);
