@@ -1375,8 +1375,8 @@ static void discover_node_modules_rec(const char *repo_root, const char *wt_root
 	while ((de = readdir(d)) != NULL && set->count + 2 < MAX_NM_BINDS) {
 		const char *nm = de->d_name;
 		if (nm[0] == '.') continue;
-		if (strcmp(nm, "dist") == 0 || strcmp(nm, "target") == 0 || strcmp(nm, "vendor") == 0 ||
-		    strncmp(nm, "build", 5) == 0 || strncmp(nm, "cmake-build", 11) == 0) {
+		if (strcmp(nm, "dist") == 0 || strcmp(nm, "target") == 0 || strncmp(nm, "build", 5) == 0 ||
+		    strncmp(nm, "cmake-build", 11) == 0) {
 			continue;
 		}
 		char child_rel[512];
@@ -2113,7 +2113,7 @@ static void send_targets_enriched_json(int fd) {
 	send_http_typed(fd, 200, "OK", "application/json; charset=utf-8", out, len > 0 ? (size_t)len : 0);
 }
 
-static void send_stats_json(int fd) {
+static size_t format_stats_json(char *out, size_t cap) {
 	static const char *const tnames[] = {"linux-x64", "windows-x64", "linux-arm64", "macos-x64", "macos-arm64"};
 	int tcounts[5] = {0};
 	int rcounts[32] = {0};
@@ -2163,19 +2163,25 @@ static void send_stats_json(int fd) {
 	int active = g_ci.active, queued = g_ci.queued;
 	pthread_mutex_unlock(&g_ci.mu);
 
-	char out[16384];
-	size_t o = (size_t)snprintf(out, sizeof(out),
+	size_t o = (size_t)snprintf(out, cap,
 	                            "{\"ok\":true,\"totalRuns\":%d,\"passed\":%d,\"failed\":%d,\"active\":%d,\"queued\":%d,"
 	                            "\"medianDurationMs\":%ld,\"byRepo\":{",
 	                            total, passed, failed, active, queued, median_ms);
 	for (size_t k = 0; k < g_pinned_repo_count && k < 32; k++) {
-		o += (size_t)snprintf(out + o, sizeof(out) - o, "%s\"%s\":%d", k ? "," : "", g_pinned_repos[k].slug,
-		                      rcounts[k]);
+		o += (size_t)snprintf(out + o, cap - o, "%s\"%s\":%d", k ? "," : "", g_pinned_repos[k].slug, rcounts[k]);
 	}
 	o += (size_t)snprintf(
-	    out + o, sizeof(out) - o,
-	    "},\"byTarget\":{\"linux-x64\":%d,\"windows-x64\":%d,\"linux-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d}}\n",
+	    out + o, cap - o,
+	    "},\"byTarget\":{\"linux-x64\":%d,\"windows-x64\":%d,\"linux-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d}}",
 	    tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4]);
+	return o;
+}
+
+static void send_stats_json(int fd) {
+	char out[16384];
+	size_t o = format_stats_json(out, sizeof(out) - 2);
+	out[o++] = '\n';
+	out[o] = '\0';
 	send_http_typed(fd, 200, "OK", "application/json; charset=utf-8", out, o);
 }
 
@@ -2277,32 +2283,42 @@ static void handle_http_conn(int fd) {
 		                              "Connection: keep-alive\r\n"
 		                              "X-Accel-Buffering: no\r\n\r\n";
 		write_all_fd(fd, sse_hdr, sizeof(sse_hdr) - 1);
-		// Send immediate snapshot event with current active/queued counts and recent runs.
-		run_file_entry entries[32];
-		size_t nent = collect_sorted_run_files(entries, 32);
-		size_t scap = 131072;
+		// Send immediate snapshot event matching GET /api/runs (60 runs) + GET /api/stats.
+		run_file_entry entries[256];
+		size_t nent = collect_sorted_run_files(entries, 256);
+		size_t scap = 524288;
 		char *sbuf = malloc(scap);
 		if (sbuf) {
+			char stats_json[16384];
+			(void)format_stats_json(stats_json, sizeof(stats_json));
 			pthread_mutex_lock(&g_ci.mu);
 			int act = g_ci.active, qd = g_ci.queued;
 			pthread_mutex_unlock(&g_ci.mu);
-			size_t so = (size_t)snprintf(sbuf, scap, "event: snapshot\ndata: {\"active\":%d,\"queued\":%d,\"runs\":[",
-			                             act, qd);
-			int em = 0;
-			for (size_t i = 0; i < nent && em < 20 && so + 4096 < scap; i++) {
-				FILE *f = fopen(entries[i].path, "r");
-				if (!f) continue;
-				char tmp[4096];
-				size_t rn = fread(tmp, 1, sizeof(tmp) - 1, f);
-				fclose(f);
-				while (rn > 0 && (tmp[rn - 1] == '\n' || tmp[rn - 1] == '\r' || tmp[rn - 1] == ' ')) rn--;
-				tmp[rn] = '\0';
-				if (rn < 2 || tmp[0] != '{') continue;
-				so += (size_t)snprintf(sbuf + so, scap - so, "%s%s", em ? "," : "", tmp);
-				em++;
+			int emitted = 0;
+			char *rbuf = malloc(scap);
+			size_t ro = 0;
+			if (rbuf) {
+				for (size_t i = 0; i < nent && emitted < 60 && ro + 8192 < scap; i++) {
+					FILE *f = fopen(entries[i].path, "r");
+					if (!f) continue;
+					char tmp[8192];
+					size_t rn = fread(tmp, 1, sizeof(tmp) - 1, f);
+					fclose(f);
+					while (rn > 0 && (tmp[rn - 1] == '\n' || tmp[rn - 1] == '\r' || tmp[rn - 1] == ' ')) rn--;
+					tmp[rn] = '\0';
+					if (rn < 2 || tmp[0] != '{') continue;
+					ro += (size_t)snprintf(rbuf + ro, scap - ro, "%s%s", emitted ? "," : "", tmp);
+					emitted++;
+				}
+				rbuf[ro] = '\0';
 			}
-			so += (size_t)snprintf(sbuf + so, scap - so, "]}\n\n");
+			size_t so = (size_t)snprintf(
+			    sbuf, scap,
+			    "event: snapshot\ndata: {\"complete\":%s,\"count\":%d,\"total\":%zu,\"active\":%d,\"queued\":%d,"
+			    "\"stats\":%s,\"runs\":[%s]}\n\n",
+			    (size_t)emitted == nent ? "true" : "false", emitted, nent, act, qd, stats_json, rbuf ? rbuf : "");
 			write_all_fd(fd, sbuf, so);
+			free(rbuf);
 			free(sbuf);
 		}
 		if (sse_add_client(fd)) {
