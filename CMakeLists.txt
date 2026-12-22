@@ -374,6 +374,7 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ci_ghapp.c
   src/mcp/hw_mcp.c
   src/mcp/hw_mdn.c
+  src/mcp/hw_node_docs.c
   src/mcp/hw_roblox_docs.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
@@ -599,6 +600,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_ci_ghapp)
   hw_test(test_hw_mcp)
   hw_test(test_hw_mdn)
+  hw_test(test_hw_node_docs)
   hw_test(test_roblox_docs)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)

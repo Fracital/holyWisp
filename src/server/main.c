@@ -19,6 +19,7 @@ int hw_hnpm_dispatch(int argc, char **argv);
 int hw_edge_cli_dispatch(int argc, char **argv);
 int hw_ci_dispatch(int argc, char **argv);
 int hw_mdn_dispatch(int argc, char **argv);
+int hw_node_docs_dispatch(int argc, char **argv);
 int hw_rbx_docs_dispatch(int argc, char **argv);
 int hw_mcp_run_stdio(FILE *in, FILE *out);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
@@ -224,6 +225,9 @@ static int handle_subcommand(int argc, char **argv) {
 		// Pure C11 MDN documentation and BCD lookup CLI (`holywisp mdn ...`).
 		int mdn_rc = hw_mdn_dispatch(argc, argv);
 		if (mdn_rc >= 0) return mdn_rc;
+		// Pure C11 version-aware Node.js documentation CLI (`holywisp node-docs ...`).
+		int nd_rc = hw_node_docs_dispatch(argc, argv);
+		if (nd_rc >= 0) return nd_rc;
 		// Pure C11 Roblox documentation, API-Dump, and Community Wiki CLI (`holywisp roblox ...`).
 		int rbx_rc = hw_rbx_docs_dispatch(argc, argv);
 		if (rbx_rc >= 0) return rbx_rc;

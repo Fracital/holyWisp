@@ -14,6 +14,7 @@
 
 #include "hw_ci.h"
 #include "hw_mdn.h"
+#include "hw_node_docs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,7 +141,7 @@ static const char *const TOOLS_LIST_ITEMS[] =
         "{\"name\":\"hw_filter_vendors\",\"description\":\"List Holt filter vendors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_worktree_list\",\"description\":\"List git worktrees on devbox.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_npm_browse\",\"description\":\"Browse the holyWisp npm registry catalog (default https://pm.eli.gift) via native holywisp pm list.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"registry\":{\"type\":\"string\"}}}}",
-        "{\"name\":\"hw_npm_info\",\"description\":\"Fetch package metadata, integrity, and tarball info via native holywisp pm info.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"}},\"required\":[\"name\"]}}",
+        "{\"name\":\"hw_npm_info\",\"description\":\"Fetch package metadata, integrity, and tarball info via native holywisp pm info.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"}},\"required\":[\"name\"]}}",
         "{\"name\":\"hw_npm_search\",\"description\":\"Search packages in the holyWisp npm registry via native holywisp pm search.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
         "{\"name\":\"hw_npm_publish\",\"description\":\"Pack and publish a package directory to pm.eli.gift and/or registry.npmjs.org via native holywisp pm publish.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"},\"alsoNpmjs\":{\"type\":\"boolean\"},\"tag\":{\"type\":\"string\"},\"access\":{\"type\":\"string\"},\"otp\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}}",
         "{\"name\":\"hw_npm_whoami\",\"description\":\"Check authenticated npm username and ~/.npmrc credential resolution via native holywisp pm whoami.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"registry\":{\"type\":\"string\"}}}}",
@@ -154,6 +155,11 @@ static const char *const TOOLS_LIST_ITEMS[] =
         "{\"name\":\"hw_roblox_doc\",\"description\":\"Fetch and summarize a Roblox Creator Documentation page (title, summary, headings, body content) by URL or slug.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "{\"name\":\"hw_roblox_wiki\",\"description\":\"Search and read a Roblox Community Wiki article on roblox.fandom.com (title, summary, categories, plain text, optional raw wikitext).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\"},\"raw\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"topic\"]}}",
         "{\"name\":\"hw_roblox_enum\",\"description\":\"Look up a Roblox Engine enum and its values (names, numeric values, tags, descriptions) from pinned API-Dump.json and Creator Docs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"enumName\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"enumName\"]}}",
+        "{\"name\":\"node_doc_search\",\"description\":\"Full-text search across official Node.js documentation with per-version SHA-256 disk cache. Optionally pin to a version (e.g. v20, v18.20.4, latest, lts/*).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"maxPages\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
+        "{\"name\":\"node_doc_get\",\"description\":\"Fetch and extract a specific Node.js documentation page (e.g. api/fs.html, api/vm.html) for a resolved Node.js version with local disk cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"version\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"maxChars\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"version\",\"path\"]}}",
+        "{\"name\":\"node_doc_versions\",\"description\":\"List official Node.js versions from nodejs.org/dist/index.json and locally cached doc versions.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"major\":{\"type\":\"integer\"},\"ltsOnly\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"node_doc_api_section\",\"description\":\"Structured summary of one Node.js module API surface (classes, methods, properties, events, stability) for a given version.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"version\":{\"type\":\"string\"},\"module\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"version\",\"module\"]}}",
+        "{\"name\":\"node_doc_diff\",\"description\":\"Compare what changed between two Node.js versions for a module or documentation page (added/removed classes, methods, properties, events, deprecations).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"versionA\":{\"type\":\"string\"},\"versionB\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"versionA\",\"versionB\",\"path\"]}}",
 };
 
 static void exec_tool(FILE *out, const char *id, const char *tool_name, const char *args_json) {
@@ -356,18 +362,20 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		return;
 	}
 	if (strcmp(tool_name, "hw_npm_info") == 0) {
-		char name[256] = "", reg[256] = "";
+		char name[256] = "", ver[128] = "", reg[256] = "";
 		(void)hw_ci_json_get_str(args_json, "name", name, sizeof(name));
+		(void)hw_ci_json_get_str(args_json, "version", ver, sizeof(ver));
 		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
-		if (!is_safe_pkg_arg(name) || (reg[0] && !is_safe_arg(reg))) {
+		if (!is_safe_pkg_arg(name) || (ver[0] && !is_safe_arg(ver)) || (reg[0] && !is_safe_arg(reg))) {
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid package name\"}\n", 1);
 			return;
 		}
-		char cmd[768];
-		if (reg[0])
-			snprintf(cmd, sizeof(cmd), "HW_NPM_REGISTRY='%s' holywisp pm info '%s' --json 2>&1", reg, name);
-		else
-			snprintf(cmd, sizeof(cmd), "holywisp pm info '%s' --json 2>&1", name);
+		char cmd[1024];
+		size_t off = 0;
+		if (reg[0]) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "HW_NPM_REGISTRY='%s' ", reg);
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "holywisp pm info '%s'", name);
+		if (ver[0]) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --version '%s'", ver);
+		snprintf(cmd + off, sizeof(cmd) - off, " --json 2>&1");
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
 		return;
@@ -597,6 +605,98 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			write_tool_text(out, id, hw_buf_avail(&rout) > 0 ? (const char *)hw_buf_head(&rout) : "{}\n", 0);
 		}
 		hw_buf_free(&rout);
+		return;
+	}
+
+	if (strcmp(tool_name, "node_doc_search") == 0 || strcmp(tool_name, "node_doc_get") == 0 ||
+	    strcmp(tool_name, "node_doc_versions") == 0 || strcmp(tool_name, "node_doc_api_section") == 0 ||
+	    strcmp(tool_name, "node_doc_diff") == 0) {
+		hw_node_docs_opts nopts;
+		hw_node_docs_opts_defaults(&nopts);
+		if (strstr(args_json, "\"noCache\":true") != NULL || strstr(args_json, "\"noCache\": true") != NULL) {
+			nopts.no_cache = 1;
+		}
+		char fmt[16] = "json";
+		(void)hw_ci_json_get_str(args_json, "format", fmt, sizeof(fmt));
+		int as_json = (strcmp(fmt, "text") != 0);
+
+		hw_buf nout;
+		hw_buf_init(&nout);
+		char nerr[512] = "";
+		int nrc = -1;
+
+		if (strcmp(tool_name, "node_doc_search") == 0) {
+			char query[512] = "";
+			char version[64] = "";
+			(void)hw_ci_json_get_str(args_json, "query", query, sizeof(query));
+			(void)hw_ci_json_get_str(args_json, "version", version, sizeof(version));
+			int limit = HW_NODE_DOCS_DEFAULT_LIMIT;
+			const char *lp = strstr(args_json, "\"limit\"");
+			if (lp) {
+				lp = strchr(lp, ':');
+				if (lp) limit = atoi(lp + 1);
+			}
+			int max_pages = HW_NODE_DOCS_DEFAULT_MAX_PAGES;
+			const char *mp = strstr(args_json, "\"maxPages\"");
+			if (mp) {
+				mp = strchr(mp, ':');
+				if (mp) max_pages = atoi(mp + 1);
+			}
+			nrc = hw_node_docs_search(&nopts, query, version[0] ? version : NULL, limit, max_pages, as_json, &nout,
+			                          nerr, sizeof(nerr));
+		} else if (strcmp(tool_name, "node_doc_get") == 0) {
+			char version[64] = "";
+			char path[512] = "";
+			(void)hw_ci_json_get_str(args_json, "version", version, sizeof(version));
+			(void)hw_ci_json_get_str(args_json, "path", path, sizeof(path));
+			int max_chars = HW_NODE_DOCS_DEFAULT_MAX_CHARS;
+			const char *mc = strstr(args_json, "\"maxChars\"");
+			if (mc) {
+				mc = strchr(mc, ':');
+				if (mc) max_chars = atoi(mc + 1);
+			}
+			nrc = hw_node_docs_get(&nopts, version, path, max_chars, as_json, &nout, nerr, sizeof(nerr));
+		} else if (strcmp(tool_name, "node_doc_versions") == 0) {
+			int major = -1;
+			const char *mp = strstr(args_json, "\"major\"");
+			if (mp) {
+				mp = strchr(mp, ':');
+				if (mp) major = atoi(mp + 1);
+			}
+			int lts_only = (strstr(args_json, "\"ltsOnly\":true") != NULL ||
+			                strstr(args_json, "\"ltsOnly\": true") != NULL);
+			int limit = 30;
+			const char *lp = strstr(args_json, "\"limit\"");
+			if (lp) {
+				lp = strchr(lp, ':');
+				if (lp) limit = atoi(lp + 1);
+			}
+			nrc = hw_node_docs_versions(&nopts, major, lts_only, limit, as_json, &nout, nerr, sizeof(nerr));
+		} else if (strcmp(tool_name, "node_doc_api_section") == 0) {
+			char version[64] = "";
+			char mod[128] = "";
+			(void)hw_ci_json_get_str(args_json, "version", version, sizeof(version));
+			(void)hw_ci_json_get_str(args_json, "module", mod, sizeof(mod));
+			nrc = hw_node_docs_api_section(&nopts, version, mod, as_json, &nout, nerr, sizeof(nerr));
+		} else {
+			char ver_a[64] = "";
+			char ver_b[64] = "";
+			char path[512] = "";
+			(void)hw_ci_json_get_str(args_json, "versionA", ver_a, sizeof(ver_a));
+			(void)hw_ci_json_get_str(args_json, "versionB", ver_b, sizeof(ver_b));
+			(void)hw_ci_json_get_str(args_json, "path", path, sizeof(path));
+			nrc = hw_node_docs_diff(&nopts, ver_a, ver_b, path, as_json, &nout, nerr, sizeof(nerr));
+		}
+
+		if (nrc != 0) {
+			char esc_err[1024];
+			json_esc(nerr[0] ? nerr : "node-docs lookup failed", esc_err, sizeof(esc_err));
+			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n", esc_err);
+			write_tool_text(out, id, buf, 1);
+		} else {
+			write_tool_text(out, id, hw_buf_avail(&nout) > 0 ? (const char *)hw_buf_head(&nout) : "{}\n", 0);
+		}
+		hw_buf_free(&nout);
 		return;
 	}
 
