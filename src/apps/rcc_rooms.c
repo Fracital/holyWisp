@@ -4846,6 +4846,11 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 				n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
 				pthread_mutex_unlock(&s->st->mu);
 				if (n_others > 0) {
+					hw_buf dg_pkt = {0};
+					if (build_dyn_part_destroy(peer_base_id(my_slot) + 30u, &dg_pkt) > 0) {
+						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dg_pkt);
+					}
+					hw_buf_free(&dg_pkt);
 					hw_buf dt_pkt = {0};
 					if (build_dyn_part_destroy(peer_base_id(my_slot) + 20u, &dt_pkt) > 0) {
 						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dt_pkt);
@@ -4880,6 +4885,11 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 		if (n_others > 0) {
 			uint32_t peer_tool_id = peer_base_id(my_slot) + 20u;
 			if (prev_kind != RCC_TOOL_NONE) {
+				hw_buf dg_pkt = {0};
+				if (build_dyn_part_destroy(peer_base_id(my_slot) + 30u, &dg_pkt) > 0) {
+					for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dg_pkt);
+				}
+				hw_buf_free(&dg_pkt);
 				hw_buf dt_pkt = {0};
 				if (build_dyn_part_destroy(peer_tool_id, &dt_pkt) > 0) {
 					for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &dt_pkt);
