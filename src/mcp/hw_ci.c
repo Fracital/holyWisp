@@ -781,13 +781,24 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 		return run_cross_target(run_id, tgt, envp, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "format") == 0) {
-		if (strcmp(repo->slug, "holywisp") == 0) {
-			const char *argv[] = {"make", "check-format", NULL};
-			return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
+		if (strcmp(repo->slug, "holywisp") == 0 || strcmp(repo->slug, "krunk") == 0) {
+			char mk_path[640];
+			snprintf(mk_path, sizeof(mk_path), "%s/Makefile", cwd);
+			if (file_exists(mk_path)) {
+				const char *argv[] = {"make", "check-format", NULL};
+				return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
+			}
 		}
 		if (file_exists("/usr/local/bin/estrogen")) {
 			const char *argv[] = {"/usr/local/bin/estrogen", "fmt", "--check", NULL};
 			return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
+		}
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for format step\n");
+			return 0;
 		}
 		const char *argv[] = {"npm", "run", "format", "--", "--check", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
@@ -809,6 +820,17 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			const char *argv[] = {"cmake", "--build", "/home/dev/src/holyWisp/build/release", NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
 		}
+		if (strcmp(repo->slug, "fg") == 0 && file_exists("/home/dev/src/FlyingGorilla/server/build-c")) {
+			const char *argv[] = {"cmake", "--build", "/home/dev/src/FlyingGorilla/server/build-c", NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for build step\n");
+			return 0;
+		}
 		const char *argv[] = {"npm", "run", "build", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 	}
@@ -817,6 +839,18 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			const char *argv[] = {"ctest", "--test-dir", "/home/dev/src/holyWisp/build/release", "--output-on-failure",
 			                      NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		if (strcmp(repo->slug, "fg") == 0 && file_exists("/home/dev/src/FlyingGorilla/server/build-c")) {
+			const char *argv[] = {"ctest", "--test-dir", "/home/dev/src/FlyingGorilla/server/build-c",
+			                      "--output-on-failure", NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for test step\n");
+			return 0;
 		}
 		const char *argv[] = {"npm", "test", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
@@ -855,6 +889,14 @@ static void execute_ci_run(ci_run *r) {
 		if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 			created_wt = 1;
 			cwd = wt_path;
+			// Symlink main repo node_modules so JS/TS formatters/linters work inside the ephemeral worktree.
+			char src_nm[640], dst_nm[640];
+			snprintf(src_nm, sizeof(src_nm), "%s/node_modules", repo->repo_path);
+			snprintf(dst_nm, sizeof(dst_nm), "%s/node_modules", wt_path);
+			if (file_exists(src_nm) && !file_exists(dst_nm)) {
+				if (symlink(src_nm, dst_nm) != 0) { /* best-effort */
+				}
+			}
 		}
 	}
 
