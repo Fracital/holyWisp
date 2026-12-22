@@ -284,7 +284,7 @@ static inline void hw_tui_fmt_epoch_age(time_t ts, time_t now, char *out, size_t
 		snprintf(out, cap, "-");
 		return;
 	}
-	char date_buf[16];
+	char date_buf[40];
 	snprintf(date_buf, sizeof(date_buf), "%04d-%02d-%02d", tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday);
 	long long diff = (long long)(now - ts);
 	if (diff < 0) diff = 0;

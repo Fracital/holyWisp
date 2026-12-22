@@ -657,7 +657,7 @@ static void test_sandbox_launch_and_cleanup(void) {
 	// Install a stub native runner inside client_dir that verifies the sandbox contract
 	// (AppSettings.xml offline mode, AppData/Local/Roblox layout, isolated HOME, no-network env,
 	// and if netns is active, no default route in /proc/net/route).
-	char runner[512];
+	char runner[640];
 	snprintf(runner, sizeof(runner), "%s/roblox-client", client_dir);
 	static const char stub_script[] =
 	    "#!/bin/sh\n"

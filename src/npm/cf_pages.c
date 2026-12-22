@@ -1705,7 +1705,7 @@ static int cf_cutover_cmd(const cf_creds *creds, const char *hostname, const cha
 	free(uresp);
 	free(cnames);
 	if (all_ok) {
-		char ev[384];
+		char ev[640];
 		snprintf(ev, sizeof(ev), "%s -> %s (%s)", clean_host, edge_ip, action);
 		hw_hnpm_notify_lil_xan("cf-cutover", ev);
 	}

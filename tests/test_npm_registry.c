@@ -392,7 +392,7 @@ static void test_prune_and_audit(const char *dir, const hw_app_registry *reg) {
 	const uint8_t orphan[] = "orphan-blob-data";
 	char ohex[129], osri[128];
 	make_sri(orphan, sizeof(orphan) - 1, ohex, osri);
-	char odir[512], opath[640];
+	char odir[512], opath[768];
 	snprintf(odir, sizeof(odir), "%s/cas/sha512/%c%c/%c%c", dir, ohex[0], ohex[1], ohex[2], ohex[3]);
 	char cmd[768];
 	snprintf(cmd, sizeof(cmd), "mkdir -p %s", odir);

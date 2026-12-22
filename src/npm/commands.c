@@ -985,7 +985,7 @@ static int cmd_publish(int argc, char **argv) {
 	}
 	hw_base64_encode(tgz, tgz_len, b64, b64_cap);
 
-	char att_name[384];
+	char att_name[512];
 	snprintf(att_name, sizeof(att_name), "%s-%s.tgz", name, ver);
 
 	char *body = NULL;
@@ -1075,7 +1075,7 @@ static int cmd_publish(int argc, char **argv) {
 		return 1;
 	}
 	hw_tui_fmt_pill(&tui, HW_TUI_PILL_VERIFIED, "VERIFIED", st_pill, sizeof(st_pill));
-	char http_s[64];
+	char http_s[576];
 	snprintf(http_s, sizeof(http_s), "%s (HTTP %ld)", url, status);
 	hw_tui_section(&tui, "pm publish", st_pill);
 	hw_tui_rule(&tui, 72);
@@ -1086,8 +1086,8 @@ static int cmd_publish(int argc, char **argv) {
 	hw_tui_kv(&tui, "integrity", sri);
 	hw_tui_kv(&tui, "registry", http_s);
 	hw_tui_kv(&tui, "maintainer", maint);
-	char ev[384];
-	snprintf(ev, sizeof(ev), "%s@%s (%s, tag=%s)", name, ver, is_public ? "public" : "private", tag);
+	char ev[512];
+	snprintf(ev, sizeof(ev), "%s@%s (%s, tag=%.64s)", name, ver, is_public ? "public" : "private", tag);
 	hw_hnpm_notify_lil_xan("publish", ev);
 	free(resp);
 	return 0;
@@ -1465,7 +1465,7 @@ int hw_hnpm_format_pm_info(const char *packument_json, size_t len, const char *r
 	}
 
 	int verified = (integrity[0] != '\0' || tree_sha[0] != '\0') ? 1 : 0;
-	char st_pill[80], vis_pill[80], maint_s[160], sz_s[32], hdr_sub[256];
+	char st_pill[80], vis_pill[80], maint_s[160], sz_s[32], hdr_sub[384];
 	hw_tui_fmt_pill(ctx, verified ? HW_TUI_PILL_VERIFIED : HW_TUI_PILL_UNSIGNED, verified ? "VERIFIED" : "UNSIGNED",
 	                st_pill, sizeof(st_pill));
 	hw_tui_fmt_pill(ctx, strcmp(vis, "private") == 0 ? HW_TUI_PILL_PRIVATE : HW_TUI_PILL_PUBLIC, vis, vis_pill,

@@ -56,6 +56,11 @@ static void make_tmp_dir(char *out, size_t cap, const char *prefix) {
 	CHECK(mkdtemp(out) != NULL, "mkdtemp %s failed", out);
 }
 
+static void join_path(char *dst, size_t cap, const char *a, const char *b) {
+	int n = snprintf(dst, cap, "%s/%s", a, b);
+	CHECK(n > 0 && (size_t)n < cap, "path overflow: %s/%s", a, b);
+}
+
 static void test_config_default_and_load(void) {
 	hw_cold_config cfg;
 	hw_cold_config_default(&cfg);
@@ -66,7 +71,7 @@ static void test_config_default_and_load(void) {
 	char dir[PATH_MAX];
 	make_tmp_dir(dir, sizeof(dir), "hw-cold-cfg");
 	char cfg_path[PATH_MAX];
-	snprintf(cfg_path, sizeof(cfg_path), "%s/cold.json", dir);
+	join_path(cfg_path, sizeof(cfg_path), dir, "cold.json");
 	write_file_str(cfg_path, "{\n"
 	                         "  \"uuid\": \"11111111-2222-3333-4444-555555555555\",\n"
 	                         "  \"slot\": \"vault-b\",\n"
@@ -91,7 +96,7 @@ static void test_sha256_file(void) {
 	make_tmp_dir(dir, sizeof(dir), "hw-cold-sha");
 
 	char f1[PATH_MAX];
-	snprintf(f1, sizeof(f1), "%s/abc.bin", dir);
+	join_path(f1, sizeof(f1), dir, "abc.bin");
 	write_file_str(f1, "abc");
 
 	char hex[65];
@@ -101,7 +106,7 @@ static void test_sha256_file(void) {
 	CHECK_STR(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
 	char f2[PATH_MAX];
-	snprintf(f2, sizeof(f2), "%s/empty.bin", dir);
+	join_path(f2, sizeof(f2), dir, "empty.bin");
 	write_file_str(f2, "");
 	CHECK_EQ(hw_cold_sha256_file(f2, hex, &sz), 0);
 	CHECK_EQ(sz, 0);
@@ -113,14 +118,14 @@ static void test_sha256_file(void) {
 }
 
 static void test_probe_states(void) {
-	char root[PATH_MAX];
+	char root[256];
 	make_tmp_dir(root, sizeof(root), "hw-cold-probe");
 
-	char by_uuid[PATH_MAX], sys_block[PATH_MAX], mounts[PATH_MAX], mnt_dir[PATH_MAX];
-	snprintf(by_uuid, sizeof(by_uuid), "%s/by-uuid", root);
-	snprintf(sys_block, sizeof(sys_block), "%s/sys-block", root);
-	snprintf(mounts, sizeof(mounts), "%s/mounts", root);
-	snprintf(mnt_dir, sizeof(mnt_dir), "%s/mnt-cold", root);
+	char by_uuid[PATH_MAX], sys_block[PATH_MAX], mounts[PATH_MAX], mnt_dir[512];
+	join_path(by_uuid, sizeof(by_uuid), root, "by-uuid");
+	join_path(sys_block, sizeof(sys_block), root, "sys-block");
+	join_path(mounts, sizeof(mounts), root, "mounts");
+	join_path(mnt_dir, sizeof(mnt_dir), root, "mnt-cold");
 	CHECK_EQ(mkdir(by_uuid, 0755), 0);
 	CHECK_EQ(mkdir(sys_block, 0755), 0);
 	CHECK_EQ(mkdir(mnt_dir, 0755), 0);
@@ -144,11 +149,11 @@ static void test_probe_states(void) {
 
 	/* 2. CONNECTED (LOCKED): UUID symlink + sysfs model + sector size, not mounted. */
 	char dev_sdb[PATH_MAX], dev_sdb_dev[PATH_MAX], dev_sdb1[PATH_MAX], model_f[PATH_MAX], size_f[PATH_MAX];
-	snprintf(dev_sdb, sizeof(dev_sdb), "%s/sdb", sys_block);
-	snprintf(dev_sdb_dev, sizeof(dev_sdb_dev), "%s/device", dev_sdb);
-	snprintf(dev_sdb1, sizeof(dev_sdb1), "%s/sdb1", dev_sdb);
-	snprintf(model_f, sizeof(model_f), "%s/model", dev_sdb_dev);
-	snprintf(size_f, sizeof(size_f), "%s/size", dev_sdb1);
+	join_path(dev_sdb, sizeof(dev_sdb), sys_block, "sdb");
+	join_path(dev_sdb_dev, sizeof(dev_sdb_dev), dev_sdb, "device");
+	join_path(dev_sdb1, sizeof(dev_sdb1), dev_sdb, "sdb1");
+	join_path(model_f, sizeof(model_f), dev_sdb_dev, "model");
+	join_path(size_f, sizeof(size_f), dev_sdb1, "size");
 	CHECK_EQ(mkdir(dev_sdb, 0755), 0);
 	CHECK_EQ(mkdir(dev_sdb_dev, 0755), 0);
 	CHECK_EQ(mkdir(dev_sdb1, 0755), 0);
@@ -156,7 +161,7 @@ static void test_probe_states(void) {
 	write_file_str(size_f, "3907024896\n");
 
 	char uuid_link[PATH_MAX];
-	snprintf(uuid_link, sizeof(uuid_link), "%s/%s", by_uuid, HW_COLD_DEFAULT_UUID);
+	join_path(uuid_link, sizeof(uuid_link), by_uuid, HW_COLD_DEFAULT_UUID);
 	CHECK_EQ(symlink("../../sdb1", uuid_link), 0);
 
 	CHECK_EQ(hw_cold_probe_volume(&cfg, &env, &vol), 0);
@@ -169,11 +174,11 @@ static void test_probe_states(void) {
 
 	/* 3. CONNECTED (UNLOCKED + MOUNTED): dm-0 holder + /proc/mounts entry. */
 	char holders[PATH_MAX], dm0_holder[PATH_MAX], dm0_dir[PATH_MAX], dm0_dm[PATH_MAX], dm0_name[PATH_MAX];
-	snprintf(holders, sizeof(holders), "%s/holders", dev_sdb1);
-	snprintf(dm0_holder, sizeof(dm0_holder), "%s/dm-0", holders);
-	snprintf(dm0_dir, sizeof(dm0_dir), "%s/dm-0", sys_block);
-	snprintf(dm0_dm, sizeof(dm0_dm), "%s/dm", dm0_dir);
-	snprintf(dm0_name, sizeof(dm0_name), "%s/name", dm0_dm);
+	join_path(holders, sizeof(holders), dev_sdb1, "holders");
+	join_path(dm0_holder, sizeof(dm0_holder), holders, "dm-0");
+	join_path(dm0_dir, sizeof(dm0_dir), sys_block, "dm-0");
+	join_path(dm0_dm, sizeof(dm0_dm), dm0_dir, "dm");
+	join_path(dm0_name, sizeof(dm0_name), dm0_dm, "name");
 	CHECK_EQ(mkdir(holders, 0755), 0);
 	write_file_str(dm0_holder, "");
 	CHECK_EQ(mkdir(dm0_dir, 0755), 0);
@@ -221,7 +226,7 @@ static void test_ledger_atomic_and_reconcile(void) {
 	char dir[PATH_MAX];
 	make_tmp_dir(dir, sizeof(dir), "hw-cold-ledger");
 	char lpath[PATH_MAX];
-	snprintf(lpath, sizeof(lpath), "%s/cold-ledger.json", dir);
+	join_path(lpath, sizeof(lpath), dir, "cold-ledger.json");
 
 	hw_cold_config cfg;
 	hw_cold_config_default(&cfg);
@@ -294,11 +299,11 @@ static void test_ledger_atomic_and_reconcile(void) {
 }
 
 static void test_mark_cold_and_verify(void) {
-	char mnt[PATH_MAX];
+	char mnt[256];
 	make_tmp_dir(mnt, sizeof(mnt), "hw-cold-mnt");
 	char f1[PATH_MAX], f2[PATH_MAX];
-	snprintf(f1, sizeof(f1), "%s/snap-a.tar.zst", mnt);
-	snprintf(f2, sizeof(f2), "%s/snap-b.hwpk", mnt);
+	join_path(f1, sizeof(f1), mnt, "snap-a.tar.zst");
+	join_path(f2, sizeof(f2), mnt, "snap-b.hwpk");
 	write_file_str(f1, "cold-archive-payload-alpha");
 	write_file_str(f2, "cold-archive-payload-beta");
 
@@ -409,9 +414,9 @@ static void test_render_status_and_list(void) {
 static void test_cli_end_to_end(void) {
 	char root[PATH_MAX], state_dir[PATH_MAX], mnt_dir[PATH_MAX], snap_file[PATH_MAX];
 	make_tmp_dir(root, sizeof(root), "hw-cold-cli");
-	snprintf(state_dir, sizeof(state_dir), "%s/state", root);
-	snprintf(mnt_dir, sizeof(mnt_dir), "%s/mnt", root);
-	snprintf(snap_file, sizeof(snap_file), "%s/divide-backup.tar.zst", mnt_dir);
+	join_path(state_dir, sizeof(state_dir), root, "state");
+	join_path(mnt_dir, sizeof(mnt_dir), root, "mnt");
+	join_path(snap_file, sizeof(snap_file), mnt_dir, "divide-backup.tar.zst");
 	CHECK_EQ(mkdir(state_dir, 0755), 0);
 	CHECK_EQ(mkdir(mnt_dir, 0755), 0);
 	write_file_str(snap_file, "hello-cold-backup-2026");
@@ -430,8 +435,8 @@ static void test_cli_end_to_end(void) {
 
 	/* Both offline ledger and drive mirror must exist and be valid JSON. */
 	char local_lg[PATH_MAX], drive_lg[PATH_MAX];
-	snprintf(local_lg, sizeof(local_lg), "%s/cold-ledger.json", state_dir);
-	snprintf(drive_lg, sizeof(drive_lg), "%s/.holywisp-cold/ledger.json", mnt_dir);
+	join_path(local_lg, sizeof(local_lg), state_dir, "cold-ledger.json");
+	join_path(drive_lg, sizeof(drive_lg), mnt_dir, ".holywisp-cold/ledger.json");
 	char *raw_l = read_file_all(local_lg);
 	char *raw_d = read_file_all(drive_lg);
 	CHECK(hw_test_json_valid(raw_l), "offline ledger JSON invalid");

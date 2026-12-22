@@ -1138,6 +1138,11 @@ static int find_in_path(const char *prog, char *out, size_t cap) {
 	return -1;
 }
 
+static int join_path(char *dst, size_t cap, const char *base, const char *rel) {
+	int n = snprintf(dst, cap, "%s/%s", base, rel);
+	return (n >= 0 && (size_t)n < cap) ? 0 : -1;
+}
+
 int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *opts, hw_legacy_launch_result *out) {
 	if (!c || !out) return -1;
 	memset(out, 0, sizeof(*out));
@@ -1184,17 +1189,21 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 	char sb_appsettings[HW_LEGACY_PATH_MAX];
 	char sb_global_settings[HW_LEGACY_PATH_MAX];
 
-	snprintf(sb_client, sizeof(sb_client), "%s/client", sb_root);
-	snprintf(sb_place_dir, sizeof(sb_place_dir), "%s/place", sb_root);
-	snprintf(sb_appdata_roblox, sizeof(sb_appdata_roblox), "%s/AppData/Local/Roblox", sb_root);
-	snprintf(sb_versions, sizeof(sb_versions), "%s/AppData/Local/Roblox/Versions", sb_root);
-	snprintf(sb_logs, sizeof(sb_logs), "%s/AppData/Local/Roblox/logs", sb_root);
-	snprintf(sb_roaming, sizeof(sb_roaming), "%s/AppData/Roaming", sb_root);
-	snprintf(sb_home, sizeof(sb_home), "%s/home", sb_root);
-	snprintf(sb_tmp, sizeof(sb_tmp), "%s/tmp", sb_root);
-	snprintf(sb_wine, sizeof(sb_wine), "%s/wine", sb_root);
-	snprintf(sb_appsettings, sizeof(sb_appsettings), "%s/AppSettings.xml", sb_client);
-	snprintf(sb_global_settings, sizeof(sb_global_settings), "%s/GlobalBasicSettings_13.xml", sb_appdata_roblox);
+	if (join_path(sb_client, sizeof(sb_client), sb_root, "client") != 0 ||
+	    join_path(sb_place_dir, sizeof(sb_place_dir), sb_root, "place") != 0 ||
+	    join_path(sb_appdata_roblox, sizeof(sb_appdata_roblox), sb_root, "AppData/Local/Roblox") != 0 ||
+	    join_path(sb_versions, sizeof(sb_versions), sb_root, "AppData/Local/Roblox/Versions") != 0 ||
+	    join_path(sb_logs, sizeof(sb_logs), sb_root, "AppData/Local/Roblox/logs") != 0 ||
+	    join_path(sb_roaming, sizeof(sb_roaming), sb_root, "AppData/Roaming") != 0 ||
+	    join_path(sb_home, sizeof(sb_home), sb_root, "home") != 0 ||
+	    join_path(sb_tmp, sizeof(sb_tmp), sb_root, "tmp") != 0 ||
+	    join_path(sb_wine, sizeof(sb_wine), sb_root, "wine") != 0 ||
+	    join_path(sb_appsettings, sizeof(sb_appsettings), sb_client, "AppSettings.xml") != 0 ||
+	    join_path(sb_global_settings, sizeof(sb_global_settings), sb_appdata_roblox, "GlobalBasicSettings_13.xml") !=
+	        0) {
+		set_err(out->error, sizeof(out->error), "sandbox path overflow");
+		return -1;
+	}
 	sb_place_file[0] = '\0';
 
 	if (mkdir_p(sb_root, 0700) != 0 || mkdir_p(sb_place_dir, 0700) != 0 || mkdir_p(sb_versions, 0700) != 0 ||
@@ -1249,10 +1258,15 @@ int hw_legacy_client_launch(hw_legacy_client *c, const hw_legacy_launch_opts *op
 	int use_wine = 0;
 
 	if (eff.executable && *eff.executable) {
+		int en;
 		if (eff.executable[0] == '/') {
-			snprintf(exec_path, sizeof(exec_path), "%s", eff.executable);
+			en = snprintf(exec_path, sizeof(exec_path), "%s", eff.executable);
 		} else {
-			snprintf(exec_path, sizeof(exec_path), "%s/%s", sb_client, eff.executable);
+			en = snprintf(exec_path, sizeof(exec_path), "%s/%s", sb_client, eff.executable);
+		}
+		if (en < 0 || (size_t)en >= sizeof(exec_path)) {
+			set_err(out->error, sizeof(out->error), "executable path overflow");
+			goto cleanup;
 		}
 		if (access(exec_path, X_OK) != 0) {
 			out->fallback_recommended = 1;

@@ -1308,7 +1308,7 @@ int hw_edge_render_stats(const char *stats_json, const char *source_label, long 
 	hw_tui_section(ctx, "stats", sub);
 	hw_tui_rule(ctx, 76);
 
-	char pill[96], buf[160], up_s[32], in_s[32], out_s[32];
+	char pill[96], buf[256], up_s[32], in_s[32], out_s[32];
 	hw_tui_fmt_pill(ctx, HW_TUI_PILL_VERIFIED, "LIVE", pill, sizeof(pill));
 	snprintf(buf, sizeof(buf), "%s  holywisp %s  (%zu worker%s)", pill, ver, workers, workers == 1 ? "" : "s");
 	hw_tui_kv(ctx, "status", buf);

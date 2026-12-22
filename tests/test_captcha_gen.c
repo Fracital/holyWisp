@@ -285,7 +285,7 @@ static void test_png_valid_and_roundtrip(void) {
 	fclose(fp);
 	fclose(fr);
 
-	char cmd[1024];
+	char cmd[2048];
 	snprintf(cmd, sizeof(cmd),
 	         "python3 -c '\n"
 	         "import struct, zlib, sys\n"

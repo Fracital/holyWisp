@@ -2627,14 +2627,15 @@ static size_t collect_gallery_images(const char *repo_dir, const char *asset_dir
 				continue;
 			}
 			char full[PATH_MAX];
-			snprintf(full, sizeof(full), "%s/%s", dir, fn);
+			int full_n = snprintf(full, sizeof(full), "%s/%s", dir, fn);
+			if (full_n < 0 || (size_t)full_n >= sizeof(full)) continue;
 			struct stat st;
 			if (stat(full, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 4 * 1024 * 1024) continue;
 			char dst[PATH_MAX];
 			snprintf(dst, sizeof(dst), "%s/shot-%zu%s", asset_dir, n, ext);
 			if (copy_file_simple(full, dst) == 0) {
 				snprintf(srcs[n], 256, "/assets/%s/shot-%zu%s", slug, n, ext);
-				snprintf(alts[n], 256, "%s/%s", subdirs[i], fn);
+				snprintf(alts[n], 256, "%s/%.230s", subdirs[i], fn);
 				n++;
 			}
 		}
@@ -3094,12 +3095,14 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		if (has_pkg_root) {
 			walk_dir_stats(pkg_root, &rm.file_count, &rm.unpacked_size);
 			char pjp[PATH_MAX];
-			snprintf(pjp, sizeof(pjp), "%s/package.json", pkg_root);
-			size_t pjlen = 0;
-			uint8_t *pj = read_file_bytes(pjp, 256u * 1024u, &pjlen);
-			if (pj) {
-				parse_package_json_meta((const char *)pj, &rm);
-				free(pj);
+			int pjn = snprintf(pjp, sizeof(pjp), "%s/package.json", pkg_root);
+			if (pjn > 0 && (size_t)pjn < sizeof(pjp)) {
+				size_t pjlen = 0;
+				uint8_t *pj = read_file_bytes(pjp, 256u * 1024u, &pjlen);
+				if (pj) {
+					parse_package_json_meta((const char *)pj, &rm);
+					free(pj);
+				}
 			}
 			infer_license_from_file(pkg_root, rm.license, sizeof(rm.license));
 		}
@@ -3160,8 +3163,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 				size_t slen = strlen(svg);
 				char hhex[33];
 				hw_blake3_hex32((const uint8_t *)svg, slen, hhex);
-				snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s.svg", asset_dir, hhex);
-				if (write_file_bytes(pbuf, svg, slen) == 0) {
+				int pn = snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s.svg", asset_dir, hhex);
+				if (pn > 0 && (size_t)pn < sizeof(pbuf) && write_file_bytes(pbuf, svg, slen) == 0) {
 					snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon-%.8s.svg", slug, hhex);
 				}
 			}
@@ -3173,8 +3176,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			if (ibuf) {
 				char hhex[33];
 				hw_blake3_hex32(ibuf, ilen, hhex);
-				snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s%s", asset_dir, hhex, ext);
-				if (write_file_bytes(pbuf, ibuf, ilen) == 0) {
+				int pn = snprintf(pbuf, sizeof(pbuf), "%s/icon-%.8s%s", asset_dir, hhex, ext);
+				if (pn > 0 && (size_t)pn < sizeof(pbuf) && write_file_bytes(pbuf, ibuf, ilen) == 0) {
 					snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon-%.8s%s", slug, hhex, ext);
 				}
 				free(ibuf);
@@ -3190,8 +3193,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			if (fb && fl > 0) {
 				char fhhex[33];
 				hw_blake3_hex32(fb, fl, fhhex);
-				snprintf(pbuf, sizeof(pbuf), "%s/favicon-%.8s%s", asset_dir, fhhex, ext);
-				if (write_file_bytes(pbuf, fb, fl) == 0) {
+				int pn = snprintf(pbuf, sizeof(pbuf), "%s/favicon-%.8s%s", asset_dir, fhhex, ext);
+				if (pn > 0 && (size_t)pn < sizeof(pbuf) && write_file_bytes(pbuf, fb, fl) == 0) {
 					snprintf(fav_rel, sizeof(fav_rel), "/assets/%s/favicon-%.8s%s", slug, fhhex, ext);
 				}
 			}
@@ -3205,8 +3208,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		char galts[8][256];
 		size_t gcount = 0;
 		if (strcmp(name, "@sysce/stomp") == 0) {
-			snprintf(pbuf, sizeof(pbuf), "%s/banner.png", asset_dir);
-			if (copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", pbuf) == 0) {
+			int pn = snprintf(pbuf, sizeof(pbuf), "%s/banner.png", asset_dir);
+			if (pn > 0 && (size_t)pn < sizeof(pbuf) &&
+			    copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/ribbon-banner.png", pbuf) == 0) {
 				snprintf(gsrcs[gcount], 256, "/assets/%s/banner.png", slug);
 				snprintf(galts[gcount], 256, "%s brand banner", name);
 				gcount++;
@@ -3327,7 +3331,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			write_file_bytes(pbuf, fraw, flen);
 			sb vh;
 			sb_init(&vh);
-			char ftitle[320], fcanon[512], fog[512];
+			char ftitle[512], fcanon[512], fog[512];
 			snprintf(ftitle, sizeof(ftitle), "%s - %s - pm.eli.gift", files[fi].rel, name);
 			snprintf(fcanon, sizeof(fcanon), "%s/pkg/%s/files/%s.html", pub, slug, flat);
 			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
@@ -3392,7 +3396,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		/* Assemble package page. */
 		sb ph;
 		sb_init(&ph);
-		char ptitle[256], pdesc[640], pcanon[512], pog[512];
+		char ptitle[256], pdesc[1024], pcanon[512], pog[512];
 		snprintf(ptitle, sizeof(ptitle), "%s %s - pm.eli.gift", name, latest);
 		snprintf(pdesc, sizeof(pdesc), "%s v%s (%s) - %s Install with holywisp install %s.", name, latest, sz_str, desc,
 		         name);

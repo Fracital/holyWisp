@@ -756,7 +756,7 @@ static void probe_sysfs(const char *sys_block, const char *part_name, hw_cold_vo
 					}
 				}
 				if (!vol->mapper_dev[0]) {
-					snprintf(vol->mapper_dev, sizeof(vol->mapper_dev), "/dev/%s", de->d_name);
+					snprintf(vol->mapper_dev, sizeof(vol->mapper_dev), "/dev/%.250s", de->d_name);
 				}
 				break;
 			}
@@ -979,7 +979,7 @@ static int parse_lsblk_node(const char **pp, const char *target_uuid, const char
 							q = json_parse_str(q, cv, sizeof(cv));
 							if (!q) break;
 							if (strcmp(ck, "name") == 0 && cv[0])
-								snprintf(child_mapper, sizeof(child_mapper), "/dev/mapper/%s", cv);
+								snprintf(child_mapper, sizeof(child_mapper), "/dev/mapper/%.243s", cv);
 							else if (strcmp(ck, "mountpoint") == 0 && cv[0])
 								copy_str(child_mount, sizeof(child_mount), cv);
 							else if (strcmp(ck, "fstype") == 0 && cv[0])
@@ -1101,7 +1101,7 @@ int hw_cold_probe_volume(const hw_cold_config *cfg, const hw_cold_probe_env *env
 				target[rl] = '\0';
 				const char *base = strrchr(target, '/');
 				base = base ? base + 1 : target;
-				snprintf(out->block_dev, sizeof(out->block_dev), "/dev/%s", base);
+				snprintf(out->block_dev, sizeof(out->block_dev), "/dev/%.250s", base);
 			}
 		} else {
 			copy_str(out->block_dev, sizeof(out->block_dev), uuid_link);
@@ -1899,7 +1899,7 @@ static int cmd_pull(const hw_cold_config *cfg, const hw_cold_volume *vol, hw_col
 		return 1;
 	}
 
-	char source_desc[256];
+	char source_desc[512];
 	if (strcmp(source, "gdrive") == 0) {
 		copy_str(source_desc, sizeof(source_desc), remote);
 	} else {
