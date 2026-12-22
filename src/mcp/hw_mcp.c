@@ -109,7 +109,7 @@ static int is_safe_arg(const char *s) {
 
 static const char *TOOLS_LIST_JSON =
     "{\"tools\":["
-    "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}},"
+    "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}},"
     "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate (format, lint, prose, typecheck, build, test) preferring estrogen when installed.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}},"
     "{\"name\":\"hw_ship\",\"description\":\"Native C11 ship gate: hw_verify -> deploy -> edge reload -> health check.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}},"
     "{\"name\":\"hw_list\",\"description\":\"List local and edge holyWisp services.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
@@ -142,6 +142,14 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			hw_ci_repos_json(buf, sizeof(buf));
 		} else if (strcmp(action, "runs") == 0) {
 			rc = run_cmd_capture("holywisp ci runs", buf, sizeof(buf));
+		} else if (strcmp(action, "latest") == 0 && is_safe_arg(repo) && repo[0]) {
+			char cmd[256];
+			snprintf(cmd, sizeof(cmd), "holywisp ci latest %s", repo);
+			rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		} else if (strcmp(action, "watch") == 0 && is_safe_arg(run_id) && run_id[0]) {
+			char cmd[256];
+			snprintf(cmd, sizeof(cmd), "holywisp ci watch %s", run_id);
+			rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		} else if (strcmp(action, "logs") == 0 && is_safe_arg(run_id) && run_id[0]) {
 			char cmd[256];
 			snprintf(cmd, sizeof(cmd), "holywisp ci logs %s", run_id);

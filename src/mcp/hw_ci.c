@@ -1256,8 +1256,8 @@ static int ci_hooks_sync(const char *webhook_url, const char *webhook_secret, in
 int hw_ci_dispatch(int argc, char **argv) {
 	if (argc < 3 || strcmp(argv[1], "ci") != 0) return -1;
 	const char *sub = argv[2];
-	static const char *const known[] = {"serve", "status",  "repos", "targets", "runs",  "logs",
-	                                    "run",   "trigger", "hooks", "help",    "--help"};
+	static const char *const known[] = {"serve", "status", "repos",   "targets", "runs", "latest", "watch",
+	                                    "logs",  "run",    "trigger", "hooks",   "help", "--help"};
 	int is_ci = 0;
 	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
 		if (strcmp(sub, known[i]) == 0) {
@@ -1278,6 +1278,8 @@ int hw_ci_dispatch(int argc, char **argv) {
 		puts("  holywisp ci repos");
 		puts("  holywisp ci targets");
 		puts("  holywisp ci runs");
+		puts("  holywisp ci latest <repo>");
+		puts("  holywisp ci watch <runId> [--timeout S]");
 		puts("  holywisp ci logs <runId>");
 		puts("  holywisp ci trigger <repo> [--branch B] [--steps s1,s2]");
 		puts("  holywisp ci hooks sync [--url URL] [--dry-run]");
@@ -1339,6 +1341,119 @@ int hw_ci_dispatch(int argc, char **argv) {
 		while ((rn = fread(buf, 1, sizeof(buf), f)) > 0) fwrite(buf, 1, rn, stdout);
 		fclose(f);
 		return 0;
+	}
+	if (strcmp(sub, "latest") == 0 && argc >= 4) {
+		const hw_ci_repo *repo = hw_ci_find_repo(argv[3]);
+		const char *want_slug = repo ? repo->slug : argv[3];
+		const char *want_full = repo ? repo->full_name : argv[3];
+		DIR *d = opendir(HW_CI_DEFAULT_RUNS_DIR);
+		if (!d) {
+			puts("{\"ok\":false,\"error\":\"no runs directory\"}");
+			return 1;
+		}
+		time_t best_mt = 0;
+		char best_path[512] = "";
+		char best_id[128] = "";
+		struct dirent *de;
+		while ((de = readdir(d)) != NULL) {
+			size_t len = strlen(de->d_name);
+			if (len <= 5 || strcmp(de->d_name + len - 5, ".json") != 0) continue;
+			char fp[512];
+			snprintf(fp, sizeof(fp), "%s/%s", HW_CI_DEFAULT_RUNS_DIR, de->d_name);
+			struct stat st;
+			if (stat(fp, &st) != 0) continue;
+			FILE *f = fopen(fp, "r");
+			if (!f) continue;
+			size_t rn = fread(buf, 1, sizeof(buf) - 1, f);
+			buf[rn] = '\0';
+			fclose(f);
+			char rslug[64] = "", rrepo[128] = "";
+			(void)hw_ci_json_get_str(buf, "slug", rslug, sizeof(rslug));
+			(void)hw_ci_json_get_str(buf, "repo", rrepo, sizeof(rrepo));
+			if (strcasecmp(rslug, want_slug) != 0 && strcasecmp(rrepo, want_full) != 0) continue;
+			if (st.st_mtime >= best_mt) {
+				best_mt = st.st_mtime;
+				snprintf(best_path, sizeof(best_path), "%s", fp);
+				size_t idl = len - 5;
+				if (idl >= sizeof(best_id)) idl = sizeof(best_id) - 1;
+				memcpy(best_id, de->d_name, idl);
+				best_id[idl] = '\0';
+			}
+		}
+		closedir(d);
+		if (!best_path[0]) {
+			printf("{\"ok\":false,\"error\":\"no runs found for '%s'\"}\n", argv[3]);
+			return 1;
+		}
+		FILE *f = fopen(best_path, "r");
+		size_t rn = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+		buf[rn] = '\0';
+		if (f) fclose(f);
+		while (rn > 0 && (buf[rn - 1] == '\n' || buf[rn - 1] == '\r')) buf[--rn] = '\0';
+		char lp[512], lraw[4096] = "", lesc[8192] = "";
+		snprintf(lp, sizeof(lp), "%s/%s.log", HW_CI_DEFAULT_RUNS_DIR, best_id);
+		FILE *lf = fopen(lp, "r");
+		if (lf) {
+			fseek(lf, 0, SEEK_END);
+			long fsz = ftell(lf);
+			long start = fsz > 3800 ? fsz - 3800 : 0;
+			fseek(lf, start, SEEK_SET);
+			size_t ln = fread(lraw, 1, sizeof(lraw) - 1, lf);
+			lraw[ln] = '\0';
+			fclose(lf);
+		}
+		json_escape(lraw, lesc, sizeof(lesc));
+		char rstate[32] = "";
+		(void)hw_ci_json_get_str(buf, "state", rstate, sizeof(rstate));
+		printf("{\"ok\":%s,\"run\":%s,\"logsTail\":\"%s\"}\n", strcmp(rstate, "success") == 0 ? "true" : "false", buf,
+		       lesc);
+		return strcmp(rstate, "success") == 0 ? 0 : 1;
+	}
+	if (strcmp(sub, "watch") == 0 && argc >= 4) {
+		const char *rid = argv[3];
+		int timeout_s = 300;
+		for (int i = 4; i < argc; i++) {
+			if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) timeout_s = atoi(argv[++i]);
+		}
+		char fp[512], lp[512];
+		snprintf(fp, sizeof(fp), "%s/%s.json", HW_CI_DEFAULT_RUNS_DIR, rid);
+		snprintf(lp, sizeof(lp), "%s/%s.log", HW_CI_DEFAULT_RUNS_DIR, rid);
+		time_t deadline = time(NULL) + (timeout_s > 0 ? timeout_s : 300);
+		char rstate[32] = "";
+		for (;;) {
+			FILE *f = fopen(fp, "r");
+			if (f) {
+				size_t rn = fread(buf, 1, sizeof(buf) - 1, f);
+				buf[rn] = '\0';
+				fclose(f);
+				while (rn > 0 && (buf[rn - 1] == '\n' || buf[rn - 1] == '\r')) buf[--rn] = '\0';
+				rstate[0] = '\0';
+				(void)hw_ci_json_get_str(buf, "state", rstate, sizeof(rstate));
+				if (strcmp(rstate, "success") == 0 || strcmp(rstate, "failure") == 0 ||
+				    strcmp(rstate, "cancelled") == 0 || strcmp(rstate, "superseded") == 0) {
+					char lraw[4096] = "", lesc[8192] = "";
+					FILE *lf = fopen(lp, "r");
+					if (lf) {
+						fseek(lf, 0, SEEK_END);
+						long fsz = ftell(lf);
+						long start = fsz > 3800 ? fsz - 3800 : 0;
+						fseek(lf, start, SEEK_SET);
+						size_t ln = fread(lraw, 1, sizeof(lraw) - 1, lf);
+						lraw[ln] = '\0';
+						fclose(lf);
+					}
+					json_escape(lraw, lesc, sizeof(lesc));
+					int ok = (strcmp(rstate, "success") == 0);
+					printf("{\"ok\":%s,\"run\":%s,\"logsTail\":\"%s\"}\n", ok ? "true" : "false", buf, lesc);
+					return ok ? 0 : 1;
+				}
+			}
+			if (time(NULL) >= deadline) {
+				printf("{\"ok\":false,\"error\":\"timeout waiting for run '%s'\",\"state\":\"%s\"}\n", rid, rstate);
+				return 1;
+			}
+			usleep(250000);
+		}
 	}
 	if (strcmp(sub, "serve") == 0) {
 		const char *host = HW_CI_DEFAULT_HOST;
