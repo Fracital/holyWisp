@@ -1173,6 +1173,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	       "  \"accountId\": \"%s\",\n"
 	       "  \"fileCount\": %zu,\n"
 	       "  \"uploadedAssets\": %zu,\n"
+	       "  \"uploadMode\": \"content-addressed-delta\",\n"
 	       "  \"deploymentId\": \"%s\",\n"
 	       "  \"deploymentUrl\": \"%s\",\n"
 	       "  \"liveAt\": \"%s\"\n"
@@ -1180,7 +1181,8 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	       project, acct, list.count, uploaded, dep_id, dep_url,
 	       (domain && domain[0]) ? domain : (dep_url[0] ? dep_url : project));
 	char ev[384];
-	snprintf(ev, sizeof(ev), "project=%s files=%zu uploaded=%zu id=%s", project, list.count, uploaded, dep_id);
+	snprintf(ev, sizeof(ev), "project=%s files=%zu uploaded_delta=%zu mode=content-addressed-delta id=%s", project,
+	         list.count, uploaded, dep_id);
 	hw_hnpm_notify_lil_xan("cf-pages", ev);
 	cf_assets_free(&list);
 	return 0;

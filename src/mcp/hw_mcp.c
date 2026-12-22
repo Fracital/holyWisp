@@ -876,7 +876,14 @@ int hw_mcp_handle_line(const char *line, FILE *out) {
 			return 0;
 		}
 		const char *args = strstr(params, "\"arguments\"");
-		exec_tool(out, id, tool_name, args ? args : "{}");
+		if (args) {
+			args = strchr(args + 11, ':');
+			if (args) {
+				args++;
+				while (*args == ' ' || *args == '\t' || *args == '\r' || *args == '\n') args++;
+			}
+		}
+		exec_tool(out, id, tool_name, (args && *args == '{') ? args : "{}");
 		return 0;
 	}
 	if (has_id) {

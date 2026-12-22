@@ -927,7 +927,13 @@ static void write_err_json(hw_buf *out, const char *stage, const char *target_pa
 		hw_ops_buf_append_str(out, ",\"stage\":");
 		hw_ops_buf_append_json_str(out, stage);
 	}
-	hw_ops_buf_append_str(out, ",\"category\":\"config\"");
+	hw_ops_buf_append_str(out, ",\"command\":");
+	hw_ops_buf_append_json_str(out, stage ? stage : "config");
+	hw_ops_buf_append_str(out, ",\"exitCode\":2,\"signal\":null,\"durationMs\":0,\"category\":\"config\",\"summary\":");
+	hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, ",\"errorCount\":0,\"warningCount\":0,\"diagnostics\":[],\"stderrTail\":[");
+	if (msg && msg[0]) hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, "],\"stdoutTail\":[]");
 	if (target_path) {
 		hw_ops_buf_append_str(out, ",\"targetPath\":");
 		hw_ops_buf_append_json_str(out, target_path);
@@ -935,10 +941,6 @@ static void write_err_json(hw_buf *out, const char *stage, const char *target_pa
 	if (rolled_back >= 0) {
 		hw_ops_buf_append_fmt(out, ",\"rolledBack\":%s", rolled_back ? "true" : "false");
 	}
-	hw_ops_buf_append_str(out, ",\"summary\":");
-	hw_ops_buf_append_json_str(out, msg);
-	hw_ops_buf_append_str(out, ",\"error\":");
-	hw_ops_buf_append_json_str(out, msg);
 	hw_ops_buf_append_str(out, "}\n");
 }
 
@@ -1261,7 +1263,13 @@ int hw_tool_config_edit(const char *args_json, hw_buf *out, char *err, size_t er
 	hw_buf_init(&cur);
 	if (read_edge_config_raw(file, path_buf, sizeof(path_buf), rel_buf, sizeof(rel_buf), &is_env, &cur, ebuf,
 	                         sizeof(ebuf)) != 0) {
-		write_err_json(out, "config-edit", file, ebuf[0] ? ebuf : "Failed to read config", -1);
+		const char *msg = ebuf[0] ? ebuf : "Failed to read config";
+		hw_buf_clear(out);
+		hw_ops_buf_append_str(out, "{\"ok\":false,\"path\":");
+		hw_ops_buf_append_json_str(out, path_buf[0] ? path_buf : file);
+		hw_ops_buf_append_str(out, ",\"error\":");
+		hw_ops_buf_append_json_str(out, msg);
+		hw_ops_buf_append_str(out, "}\n");
 		if (err) snprintf(err, err_cap, "%s", ebuf);
 		hw_buf_free(&cur);
 		free(file);
