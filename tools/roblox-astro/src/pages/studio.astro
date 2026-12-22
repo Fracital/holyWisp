@@ -1,0 +1,512 @@
+---
+import Shell from '../layouts/Shell.astro';
+---
+<Shell title="Roblox Studio" activePath="/create">
+  <div id="studio-app" class="st-root">
+    <!-- Top Ribbon -->
+    <header class="st-ribbon">
+      <div class="st-ribbon-tabs">
+        <button type="button" class="st-rtab is-active" data-rtab="home">Home</button>
+        <button type="button" class="st-rtab" data-rtab="model">Model</button>
+        <button type="button" class="st-rtab" data-rtab="test">Test</button>
+        <button type="button" class="st-rtab" data-rtab="vibedos">vibeDOS</button>
+        <span class="st-badge" id="st-mode-badge">Edit</span>
+      </div>
+      <div class="st-ribbon-bar">
+        <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" id="st-play-btn">Play</button>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="st-insert-part">Part</button>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="st-insert-spawn">Spawn</button>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="st-insert-tool">Sword Tool</button>
+        <button type="button" class="rbx-btn rbx-btn-sm" id="st-insert-script">Script</button>
+        <span class="st-sep"></span>
+        <button type="button" class="rbx-btn rbx-btn-sm st-tool is-active" data-tool="move">Move</button>
+        <button type="button" class="rbx-btn rbx-btn-sm st-tool" data-tool="scale">Scale</button>
+        <button type="button" class="rbx-btn rbx-btn-sm st-tool" data-tool="rotate">Rotate</button>
+        <span class="st-sep"></span>
+        <input id="st-live-token" type="password" placeholder="RCC debug token (optional)" class="st-input-sm" />
+        <button type="button" class="rbx-btn rbx-btn-sm" id="st-live-connect">Connect Live</button>
+      </div>
+    </header>
+
+    <!-- Main IDE grid -->
+    <div class="st-main">
+      <!-- Explorer -->
+      <aside class="st-panel st-explorer">
+        <div class="st-panel-head">Explorer</div>
+        <div id="st-tree" class="st-tree"></div>
+      </aside>
+
+      <!-- Center Viewport + Bottom Dock -->
+      <div class="st-center">
+        <div class="st-viewport-wrap" id="st-viewport-wrap">
+          <canvas id="st-canvas" width="960" height="520"></canvas>
+          <div class="st-vp-hud" id="st-vp-hud">Right-drag to orbit (no pointer lock) · Click to select</div>
+        </div>
+        <div class="st-vibedos-pane" id="st-vibedos-pane" hidden>
+          <div class="st-panel-head">vibeDOS Studio Runtime</div>
+          <div class="st-vibedos-body">
+            <p style="margin:0 0 8px">In-page <strong>vibeDOS</strong> runtime slot for classic x86/DOS/Windows Studio tooling and place inspection.</p>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" id="st-vibedos-boot">Check Runtime</button>
+              <span id="st-vibedos-status" style="font-size:12px;color:var(--rbx-text-muted)">Idle (lazy-loaded)</span>
+            </div>
+          </div>
+        </div>
+        <div class="st-bottom">
+          <div class="st-bottom-tabs">
+            <button type="button" class="st-btab is-active" data-btab="output">Output</button>
+            <button type="button" class="st-btab" data-btab="script">Script Editor</button>
+            <button type="button" class="st-btab" data-btab="live">Live Server</button>
+          </div>
+          <div id="st-pane-output" class="st-pane"></div>
+          <div id="st-pane-script" class="st-pane" hidden>
+            <textarea id="st-script-editor" spellcheck="false" class="st-script-area"></textarea>
+            <div style="display:flex;gap:8px;margin-top:6px">
+              <button type="button" class="rbx-btn rbx-btn-sm rbx-btn-primary" id="st-run-script">Run Script</button>
+              <span id="st-script-label" style="font-size:12px;color:var(--rbx-text-muted)">No script selected</span>
+            </div>
+          </div>
+          <div id="st-pane-live" class="st-pane" hidden>
+            <pre id="st-live-dump" style="margin:0;font-size:12px;white-space:pre-wrap">Not connected. Paste HW_RCC_DEBUG_TOKEN and click Connect Live.</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Properties -->
+      <aside class="st-panel st-props">
+        <div class="st-panel-head">Properties</div>
+        <div id="st-props-body" class="st-props-body">Select an instance in Explorer.</div>
+      </aside>
+    </div>
+  </div>
+
+  <style>
+    .st-root { display: flex; flex-direction: column; gap: 8px; height: calc(100vh - 96px); min-height: 620px; }
+    .st-ribbon { border: 1px solid var(--rbx-border); border-radius: 8px; background: var(--rbx-surface); overflow: hidden; }
+    .st-ribbon-tabs { display: flex; align-items: center; gap: 4px; padding: 6px 10px 0; border-bottom: 1px solid var(--rbx-border); }
+    .st-rtab { border: 0; background: transparent; padding: 6px 12px; font-size: 13px; font-weight: 600; color: var(--rbx-text-muted); cursor: pointer; border-bottom: 2px solid transparent; }
+    .st-rtab.is-active { color: var(--rbx-text); border-bottom-color: #0074bd; }
+    .st-badge { margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(0,116,189,0.14); color: #0074bd; }
+    .st-ribbon-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; flex-wrap: wrap; }
+    .st-sep { width: 1px; height: 22px; background: var(--rbx-border); margin: 0 2px; }
+    .st-tool.is-active { border-color: #0074bd; color: #0074bd; }
+    .st-input-sm { height: 28px; padding: 0 8px; border: 1px solid var(--rbx-border); border-radius: 6px; font-size: 12px; background: var(--rbx-bg); color: var(--rbx-text); width: 190px; }
+    .st-main { flex: 1; display: grid; grid-template-columns: 220px 1fr 260px; gap: 8px; min-height: 0; }
+    .st-panel { border: 1px solid var(--rbx-border); border-radius: 8px; background: var(--rbx-surface); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .st-panel-head { padding: 7px 10px; font-size: 12px; font-weight: 700; border-bottom: 1px solid var(--rbx-border); background: rgba(0,0,0,0.03); }
+    .st-tree { flex: 1; overflow: auto; padding: 6px; font-size: 12px; }
+    .st-tree-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
+    .st-tree-row:hover { background: rgba(0,0,0,0.05); }
+    .st-tree-row.is-sel { background: rgba(0,116,189,0.16); font-weight: 700; }
+    .st-center { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+    .st-viewport-wrap { position: relative; flex: 1; min-height: 280px; border: 1px solid var(--rbx-border); border-radius: 8px; overflow: hidden; background: linear-gradient(180deg, #87b5e5 0%, #c8e1f5 62%, #dfe8ef 100%); }
+    #st-canvas { width: 100%; height: 100%; display: block; }
+    .st-vp-hud { position: absolute; bottom: 8px; left: 10px; font-size: 11px; padding: 3px 8px; border-radius: 4px; background: rgba(0,0,0,0.48); color: #fff; pointer-events: none; }
+    .st-vibedos-pane { border: 1px solid var(--rbx-border); border-radius: 8px; background: var(--rbx-surface); overflow: hidden; }
+    .st-vibedos-body { padding: 12px; font-size: 13px; }
+    .st-bottom { height: 170px; border: 1px solid var(--rbx-border); border-radius: 8px; background: var(--rbx-surface); display: flex; flex-direction: column; overflow: hidden; }
+    .st-bottom-tabs { display: flex; border-bottom: 1px solid var(--rbx-border); }
+    .st-btab { border: 0; background: transparent; padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--rbx-text-muted); cursor: pointer; }
+    .st-btab.is-active { color: var(--rbx-text); border-bottom: 2px solid #0074bd; }
+    .st-pane { flex: 1; overflow: auto; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .st-script-area { width: 100%; height: 92px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: 1px solid var(--rbx-border); border-radius: 4px; padding: 6px; background: var(--rbx-bg); color: var(--rbx-text); }
+    .st-props-body { flex: 1; overflow: auto; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .st-prop-row { display: grid; grid-template-columns: 82px 1fr; align-items: center; gap: 6px; }
+    .st-prop-vec { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .st-prop-vec input, .st-prop-row input[type="text"], .st-prop-row input[type="number"] { width: 100%; padding: 3px 5px; border: 1px solid var(--rbx-border); border-radius: 4px; font-size: 12px; background: var(--rbx-bg); color: var(--rbx-text); }
+  </style>
+
+  <script>
+    type Inst = {
+      id: string;
+      name: string;
+      className: string;
+      parentId: string | null;
+      position?: [number, number, number];
+      rotation?: [number, number, number];
+      size?: [number, number, number];
+      color?: string;
+      anchored?: boolean;
+      canCollide?: boolean;
+      transparency?: number;
+      source?: string;
+    };
+
+    const instances = new Map<string, Inst>([
+      ['workspace', { id: 'workspace', name: 'Workspace', className: 'Workspace', parentId: null }],
+      ['players', { id: 'players', name: 'Players', className: 'Players', parentId: null }],
+      ['lighting', { id: 'lighting', name: 'Lighting', className: 'Lighting', parentId: null }],
+      ['replicatedstorage', { id: 'replicatedstorage', name: 'ReplicatedStorage', className: 'ReplicatedStorage', parentId: null }],
+      ['starterpack', { id: 'starterpack', name: 'StarterPack', className: 'StarterPack', parentId: null }],
+      ['startergui', { id: 'startergui', name: 'StarterGui', className: 'StarterGui', parentId: null }],
+      ['serverscriptservice', { id: 'serverscriptservice', name: 'ServerScriptService', className: 'ServerScriptService', parentId: null }],
+      ['baseplate', { id: 'baseplate', name: 'Baseplate', className: 'Part', parentId: 'workspace', position: [0, -1, 0], rotation: [0, 0, 0], size: [40, 2, 40], color: '#4a7c59', anchored: true, canCollide: true, transparency: 0 }],
+      ['spawn', { id: 'spawn', name: 'SpawnLocation', className: 'SpawnLocation', parentId: 'workspace', position: [0, 0.5, 0], rotation: [0, 0, 0], size: [6, 1, 6], color: '#9aa5b1', anchored: true, canCollide: true, transparency: 0 }],
+      ['block1', { id: 'block1', name: 'TowerBrick', className: 'Part', parentId: 'workspace', position: [8, 3, -6], rotation: [0, 20, 0], size: [4, 6, 4], color: '#c0392b', anchored: true, canCollide: true, transparency: 0 }],
+      ['mainscript', { id: 'mainscript', name: 'MainGameLoop', className: 'Script', parentId: 'serverscriptservice', source: "-- Roblox Studio Luau Script\nprint('Studio ready!')\n" }],
+    ]);
+
+    let selectedId = 'block1';
+    let studioMode: 'edit' | 'play' = 'edit';
+    const consoleLines: { ts: string; level: string; message: string }[] = [];
+    let yaw = 0.65;
+    let pitch = 0.42;
+    let dist = 34;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+
+    function logOut(message: string, level = 'info'): void {
+      const entry = { ts: new Date().toISOString().slice(11, 19), level, message };
+      consoleLines.push(entry);
+      if (consoleLines.length > 200) consoleLines.shift();
+      const pane = document.getElementById('st-pane-output');
+      if (pane) {
+        pane.innerHTML = consoleLines
+          .map((l) => `<div><span style="color:var(--rbx-text-muted)">[${l.ts}]</span> ${l.message.replace(/</g, '&lt;')}</div>`)
+          .join('');
+        pane.scrollTop = pane.scrollHeight;
+      }
+    }
+
+    function renderTree(): void {
+      const tree = document.getElementById('st-tree');
+      if (!tree) return;
+      const rows: string[] = [];
+      const walk = (parentId: string | null, depth: number) => {
+        for (const inst of instances.values()) {
+          if (inst.parentId !== parentId) continue;
+          const sel = inst.id === selectedId ? ' is-sel' : '';
+          rows.push(
+            `<div class="st-tree-row${sel}" data-id="${inst.id}" style="padding-left:${6 + depth * 14}px">` +
+              `<span style="opacity:0.65">${inst.className}</span><strong>${inst.name.replace(/</g, '&lt;')}</strong></div>`,
+          );
+          walk(inst.id, depth + 1);
+        }
+      };
+      walk(null, 0);
+      tree.innerHTML = rows.join('');
+      tree.querySelectorAll<HTMLElement>('.st-tree-row').forEach((el) => {
+        el.addEventListener('click', () => {
+          selectedId = el.dataset.id || '';
+          renderTree();
+          renderProps();
+          drawScene();
+        });
+      });
+    }
+
+    function renderProps(): void {
+      const body = document.getElementById('st-props-body');
+      const inst = instances.get(selectedId);
+      const ed = document.getElementById('st-script-editor') as HTMLTextAreaElement | null;
+      const lbl = document.getElementById('st-script-label');
+      if (inst && inst.className.includes('Script') && ed) {
+        ed.value = inst.source || '';
+        if (lbl) lbl.textContent = `Editing: ${inst.name}`;
+      }
+      if (!body) return;
+      if (!inst) {
+        body.textContent = 'Select an instance in Explorer.';
+        return;
+      }
+      const pos = inst.position || [0, 0, 0];
+      const rot = inst.rotation || [0, 0, 0];
+      const sz = inst.size || [4, 2, 4];
+      body.innerHTML = `
+        <div class="st-prop-row"><label>Name</label><input id="p-name" type="text" value="${inst.name.replace(/"/g, '&quot;')}" /></div>
+        <div class="st-prop-row"><label>Class</label><span>${inst.className}</span></div>
+        ${inst.position ? `
+          <div class="st-prop-row"><label>Position</label><div class="st-prop-vec">
+            <input id="p-px" type="number" step="0.5" value="${pos[0]}" />
+            <input id="p-py" type="number" step="0.5" value="${pos[1]}" />
+            <input id="p-pz" type="number" step="0.5" value="${pos[2]}" />
+          </div></div>
+          <div class="st-prop-row"><label>Rotation</label><div class="st-prop-vec">
+            <input id="p-rx" type="number" step="5" value="${rot[0]}" />
+            <input id="p-ry" type="number" step="5" value="${rot[1]}" />
+            <input id="p-rz" type="number" step="5" value="${rot[2]}" />
+          </div></div>
+          <div class="st-prop-row"><label>Size</label><div class="st-prop-vec">
+            <input id="p-sx" type="number" step="0.5" value="${sz[0]}" />
+            <input id="p-sy" type="number" step="0.5" value="${sz[1]}" />
+            <input id="p-sz" type="number" step="0.5" value="${sz[2]}" />
+          </div></div>
+          <div class="st-prop-row"><label>Color</label><input id="p-color" type="color" value="${inst.color || '#3b82f6'}" /></div>
+          <div class="st-prop-row"><label>Anchored</label><input id="p-anch" type="checkbox" ${inst.anchored !== false ? 'checked' : ''} /></div>
+        ` : ''}
+      `;
+      const bindNum = (id: string, fn: (v: number) => void) => {
+        document.getElementById(id)?.addEventListener('input', (e) => {
+          const v = Number((e.target as HTMLInputElement).value);
+          if (Number.isFinite(v)) {
+            fn(v);
+            drawScene();
+          }
+        });
+      };
+      document.getElementById('p-name')?.addEventListener('input', (e) => {
+        inst.name = (e.target as HTMLInputElement).value;
+        renderTree();
+      });
+      if (inst.position) {
+        bindNum('p-px', (v) => { inst.position![0] = v; });
+        bindNum('p-py', (v) => { inst.position![1] = v; });
+        bindNum('p-pz', (v) => { inst.position![2] = v; });
+        bindNum('p-rx', (v) => { inst.rotation = inst.rotation || [0, 0, 0]; inst.rotation[0] = v; });
+        bindNum('p-ry', (v) => { inst.rotation = inst.rotation || [0, 0, 0]; inst.rotation[1] = v; });
+        bindNum('p-rz', (v) => { inst.rotation = inst.rotation || [0, 0, 0]; inst.rotation[2] = v; });
+        bindNum('p-sx', (v) => { inst.size = inst.size || [4, 2, 4]; inst.size[0] = Math.max(0.2, v); });
+        bindNum('p-sy', (v) => { inst.size = inst.size || [4, 2, 4]; inst.size[1] = Math.max(0.2, v); });
+        bindNum('p-sz', (v) => { inst.size = inst.size || [4, 2, 4]; inst.size[2] = Math.max(0.2, v); });
+        document.getElementById('p-color')?.addEventListener('input', (e) => {
+          inst.color = (e.target as HTMLInputElement).value;
+          drawScene();
+        });
+        document.getElementById('p-anch')?.addEventListener('change', (e) => {
+          inst.anchored = (e.target as HTMLInputElement).checked;
+        });
+      }
+    }
+
+    function drawScene(): void {
+      const cv = document.getElementById('st-canvas') as HTMLCanvasElement | null;
+      if (!cv) return;
+      const ctx = cv.getContext('2d');
+      if (!ctx) return;
+      const w = cv.width;
+      const h = cv.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const cx = Math.cos(yaw) * Math.cos(pitch) * dist;
+      const cy = Math.sin(pitch) * dist + 4;
+      const cz = Math.sin(yaw) * Math.cos(pitch) * dist;
+
+      const fx = -cx;
+      const fy = -cy + 2;
+      const fz = -cz;
+      const fl = Math.hypot(fx, fy, fz) || 1;
+      const fwd = [fx / fl, fy / fl, fz / fl];
+      const rx = -fwd[2];
+      const rz = fwd[0];
+      const rl = Math.hypot(rx, rz) || 1;
+      const right = [rx / rl, 0, rz / rl];
+      const up = [
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+      ];
+
+      const project = (p: [number, number, number]): [number, number, number] | null => {
+        const dx = p[0] - cx;
+        const dy = p[1] - cy;
+        const dz = p[2] - cz;
+        const px = dx * right[0] + dy * right[1] + dz * right[2];
+        const py = dx * up[0] + dy * up[1] + dz * up[2];
+        const pz = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+        if (pz <= 0.5) return null;
+        const fov = h * 0.9;
+        return [w / 2 + (px * fov) / pz, h / 2 - (py * fov) / pz, pz];
+      };
+
+      // Draw subtle grid
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 1;
+      for (let g = -24; g <= 24; g += 4) {
+        const a = project([g, 0, -24]);
+        const b = project([g, 0, 24]);
+        if (a && b) {
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+        }
+        const c = project([-24, 0, g]);
+        const d = project([24, 0, g]);
+        if (c && d) {
+          ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+        }
+      }
+
+      const faces: { pts: [number, number][]; depth: number; fill: string; stroke: string }[] = [];
+      for (const inst of instances.values()) {
+        if (!inst.position || !inst.size) continue;
+        const [px, py, pz] = inst.position;
+        const [sx, sy, sz] = inst.size;
+        const ry = ((inst.rotation?.[1] || 0) * Math.PI) / 180;
+        const cry = Math.cos(ry);
+        const sry = Math.sin(ry);
+        const hx = sx / 2;
+        const hy = sy / 2;
+        const hz = sz / 2;
+        const raw: [number, number, number][] = [
+          [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz],
+          [-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz],
+        ];
+        const world = raw.map(([vx, vy, vz]): [number, number, number] => [
+          px + vx * cry - vz * sry,
+          py + vy,
+          pz + vx * sry + vz * cry,
+        ]);
+        const proj = world.map(project);
+        const quads: [number, number, number, number][] = [
+          [0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [0, 3, 7, 4], [1, 2, 6, 5],
+        ];
+        const isSel = inst.id === selectedId;
+        for (const q of quads) {
+          const ps = q.map((i) => proj[i]);
+          if (ps.some((v) => !v)) continue;
+          const depth = ps.reduce((acc, v) => acc + v![2], 0) / 4;
+          faces.push({
+            pts: ps.map((v) => [v![0], v![1]]),
+            depth,
+            fill: inst.color || '#3b82f6',
+            stroke: isSel ? '#00a2ff' : 'rgba(0,0,0,0.35)',
+          });
+        }
+      }
+      faces.sort((a, b) => b.depth - a.depth);
+      for (const f of faces) {
+        ctx.beginPath();
+        ctx.moveTo(f.pts[0][0], f.pts[0][1]);
+        for (let i = 1; i < f.pts.length; i++) ctx.lineTo(f.pts[i][0], f.pts[i][1]);
+        ctx.closePath();
+        ctx.fillStyle = f.fill;
+        ctx.fill();
+        ctx.lineWidth = f.stroke === '#00a2ff' ? 2 : 1;
+        ctx.strokeStyle = f.stroke;
+        ctx.stroke();
+      }
+    }
+
+    const cvEl = document.getElementById('st-canvas');
+    cvEl?.addEventListener('contextmenu', (e) => e.preventDefault());
+    cvEl?.addEventListener('pointerdown', (e) => {
+      if (e.button === 2 || e.button === 1 || e.button === 0) {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+      }
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      yaw += (e.clientX - lastX) * 0.008;
+      pitch = Math.max(0.08, Math.min(1.42, pitch + (e.clientY - lastY) * 0.008));
+      lastX = e.clientX;
+      lastY = e.clientY;
+      drawScene();
+    });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    cvEl?.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      dist = Math.max(10, Math.min(90, dist + e.deltaY * 0.03));
+      drawScene();
+    }, { passive: false });
+
+    const insert = (className: string, name: string, extra: Partial<Inst> = {}) => {
+      const id = `inst_${Math.random().toString(36).slice(2, 8)}`;
+      const inst: Inst = { id, name, className, parentId: 'workspace', ...extra };
+      instances.set(id, inst);
+      selectedId = id;
+      logOut(`Inserted ${className} '${name}' (${id})`);
+      renderTree(); renderProps(); drawScene();
+      return inst;
+    };
+
+    document.getElementById('st-insert-part')?.addEventListener('click', () => {
+      insert('Part', 'Part', { position: [0, 4, 0], rotation: [0, 0, 0], size: [4, 2, 4], color: '#3b82f6', anchored: true });
+    });
+    document.getElementById('st-insert-spawn')?.addEventListener('click', () => {
+      insert('SpawnLocation', 'SpawnLocation', { position: [6, 0.5, 6], rotation: [0, 0, 0], size: [6, 1, 6], color: '#a3a2a5', anchored: true });
+    });
+    document.getElementById('st-insert-tool')?.addEventListener('click', () => {
+      insert('Tool', 'ClassicSword', { parentId: 'starterpack' });
+    });
+    document.getElementById('st-insert-script')?.addEventListener('click', () => {
+      insert('Script', 'Script', { parentId: 'serverscriptservice', source: "-- New script\nprint('Hello from Web Studio')\n" });
+    });
+    document.getElementById('st-play-btn')?.addEventListener('click', (e) => {
+      studioMode = studioMode === 'edit' ? 'play' : 'edit';
+      (e.currentTarget as HTMLButtonElement).textContent = studioMode === 'play' ? 'Stop' : 'Play';
+      const badge = document.getElementById('st-mode-badge');
+      if (badge) badge.textContent = studioMode === 'play' ? 'Play' : 'Edit';
+      logOut(`Studio mode -> ${studioMode}`);
+    });
+    document.getElementById('st-run-script')?.addEventListener('click', () => {
+      const ed = document.getElementById('st-script-editor') as HTMLTextAreaElement | null;
+      const code = ed?.value || '';
+      const inst = instances.get(selectedId);
+      if (inst && inst.className.includes('Script')) inst.source = code;
+      const prints = [...code.matchAll(/print\s*\(\s*(['"])(.*?)\1\s*\)/g)].map((m) => m[2]);
+      if (prints.length) prints.forEach((p) => logOut(p, 'output'));
+      else logOut(`Ran script (${code.length} chars)`);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.st-btab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.btab || 'output';
+        document.querySelectorAll('.st-btab').forEach((b) => b.classList.toggle('is-active', b === btn));
+        ['output', 'script', 'live'].forEach((p) => {
+          const el = document.getElementById(`st-pane-${p}`);
+          if (el) el.hidden = p !== k;
+        });
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.st-rtab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.rtab || 'home';
+        document.querySelectorAll('.st-rtab').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const vp = document.getElementById('st-viewport-wrap');
+        const vd = document.getElementById('st-vibedos-pane');
+        if (vp && vd) {
+          vd.hidden = k !== 'vibedos';
+          vp.hidden = k === 'vibedos';
+        }
+      });
+    });
+
+    document.getElementById('st-vibedos-boot')?.addEventListener('click', () => {
+      const st = document.getElementById('st-vibedos-status');
+      if (st) st.textContent = 'Ready (vibedos package slot available for x86/DOS Studio tools)';
+      logOut('vibeDOS Studio runtime checked.');
+    });
+
+    document.getElementById('st-live-connect')?.addEventListener('click', async () => {
+      const tok = (document.getElementById('st-live-token') as HTMLInputElement | null)?.value.trim() || '';
+      const dump = document.getElementById('st-live-dump');
+      if (!tok) {
+        logOut('Paste HW_RCC_DEBUG_TOKEN first to inspect live RCC rooms.', 'warn');
+        return;
+      }
+      try {
+        const r = await fetch('/rcc/internal/debug/rooms', { headers: { Authorization: `Bearer ${tok}` } });
+        const json = await r.json();
+        if (dump) dump.textContent = JSON.stringify(json, null, 2);
+        logOut(`Live rooms status HTTP ${r.status}`);
+        document.querySelector<HTMLButtonElement>('.st-btab[data-btab="live"]')?.click();
+      } catch (err) {
+        logOut(`Live connect failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    });
+
+    // Expose Studio MCP-compatible API on window for automated/bridge driving
+    (window as unknown as Record<string, unknown>).__ROBLOX_STUDIO__ = {
+      search_game_tree: (q = '') => [...instances.values()].filter((i) => !q || i.name.toLowerCase().includes(q.toLowerCase())),
+      get_instance_properties: (id: string) => instances.get(id) || null,
+      set_cframe: (id: string, pos: [number, number, number], rot?: [number, number, number]) => {
+        const inst = instances.get(id);
+        if (!inst) return { ok: false };
+        inst.position = pos;
+        if (rot) inst.rotation = rot;
+        renderProps(); drawScene();
+        return { ok: true, instance: inst };
+      },
+      insert_model: (name: string, className = 'Part', extra: Partial<Inst> = {}) => insert(className, name, extra),
+      get_console_output: () => consoleLines.slice(),
+      get_studio_mode: () => studioMode,
+    };
+
+    logOut('Web Roblox Studio initialized.');
+    renderTree();
+    renderProps();
+    drawScene();
+  </script>
+</Shell>

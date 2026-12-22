@@ -48,7 +48,11 @@ function isValidHttpUrl(value) {
   if (!value) return false;
   try {
     const u = new URL(value);
-    return u.protocol === "http:" || u.protocol === "https:";
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    // Block SSRF to arbitrary internal/metadata endpoints unless explicitly opted in.
+    if (process.env.HW_MCP_ALLOW_EXTERNAL_CALLBACKS === "1") return true;
+    const host = u.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   } catch {
     return false;
   }
@@ -208,6 +212,7 @@ export class JobManager {
         fetch(job.callbackUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
+          redirect: "error",
           body,
           signal: AbortSignal.timeout(5000),
         }).catch(() => null),

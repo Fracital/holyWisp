@@ -49,12 +49,27 @@ function sshRun(host, cmd, timeoutMs = 15_000, extra = {}) {
 
 function resolveFrontendTarget({ frontend, root, proxyPass, preset }) {
   if (proxyPass) {
-    if (/[\r\n\0]/.test(proxyPass)) throw new Error("Invalid proxyPass.");
-    return { kind: "proxy", proxyPass };
+    const clean = String(proxyPass).trim();
+    if (/[\r\n\0;{}\s'"]/.test(clean) || !/^https?:\/\/[a-zA-Z0-9._:[\]-]+(\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?$/.test(clean)) {
+      throw new Error("Invalid proxyPass URL (must be a clean http(s):// URL without nginx directive characters).");
+    }
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("proxyPass protocol must be http: or https:.");
+      }
+      if (/[\r\n\0;{}\s]/.test(parsed.href)) throw new Error("Invalid proxyPass.");
+    } catch (e) {
+      throw new Error(`Invalid proxyPass URL: ${e.message}`);
+    }
+    return { kind: "proxy", proxyPass: clean };
   }
   if (root) {
-    if (/[\r\n\0]/.test(root)) throw new Error("Invalid root path.");
-    return { kind: "site", path: root, preset: preset || "auto" };
+    const cleanRoot = String(root).trim();
+    if (!cleanRoot.startsWith("/") || cleanRoot.includes("..") || /[\r\n\0;{}\s'"]/.test(cleanRoot)) {
+      throw new Error("Invalid root path (must be an absolute path without '..', whitespace, or nginx metacharacters).");
+    }
+    return { kind: "site", path: cleanRoot, preset: preset || "auto" };
   }
   if (frontend) {
     const key = String(frontend).trim();

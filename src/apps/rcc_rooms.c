@@ -9437,11 +9437,255 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 	}
 }
 
+static const char *rcc_tool_kind_name(uint8_t kind) {
+	switch (kind) {
+	case RCC_TOOL_SWORD:
+		return "Sword";
+	case RCC_TOOL_ROCKET:
+		return "RocketLauncher";
+	case RCC_TOOL_SLINGSHOT:
+		return "Slingshot";
+	case RCC_TOOL_PAINTBALL:
+		return "PaintballGun";
+	case RCC_TOOL_TROWEL:
+		return "Trowel";
+	case RCC_TOOL_TIMEBOMB:
+		return "Timebomb";
+	case RCC_TOOL_SUPERBALL:
+		return "Superball";
+	default:
+		return "";
+	}
+}
+
+static int rcc_debug_auth_ok(const hw_app_http_req *req) {
+	const char *env_tok = getenv("HW_RCC_DEBUG_TOKEN");
+	if (!env_tok) return 0;
+	size_t env_len = strlen(env_tok);
+	if (env_len < 24u) return 0; // Fail closed if token is unset or too short.
+	const char *auth = req_hdr(req, "Authorization");
+	if (auth && strncasecmp(auth, "Bearer ", 7) == 0) {
+		const char *cand = auth + 7;
+		if (strlen(cand) == env_len && hw_ct_equal(cand, env_tok, env_len)) return 1;
+	}
+	const char *xhdr = req_hdr(req, "X-RCC-Debug-Token");
+	if (xhdr && strlen(xhdr) == env_len && hw_ct_equal(xhdr, env_tok, env_len)) return 1;
+	return 0;
+}
+
+static void rcc_debug_append_player_json(hw_buf *b, const rcc_session *s) {
+	const char *tname = rcc_tool_kind_name(s->equipped_tool_kind);
+	char tmp[512];
+	int n = snprintf(tmp, sizeof(tmp),
+	                 "{\"sessionId\":%u,\"slot\":%u,\"accountId\":%lld,\"ready\":%s,"
+	                 "\"pos\":[%.3f,%.3f,%.3f],\"yaw\":%.4f,\"health\":%.2f,"
+	                 "\"hasForcefield\":%s,\"voidRespawns\":%u,"
+	                 "\"equippedToolId\":%u,\"equippedToolKind\":%u,\"equippedToolName\":\"%s\","
+	                 "\"toolCount\":%u,\"tools\":[",
+	                 s->id, s->player_slot, (long long)s->account_id, s->ready ? "true" : "false", s->last_pos[0],
+	                 s->last_pos[1], s->last_pos[2], s->last_yaw, s->health, s->has_forcefield ? "true" : "false",
+	                 s->void_respawns, s->equipped_tool_id, (unsigned)s->equipped_tool_kind, tname,
+	                 (unsigned)s->tool_count);
+	if (n > 0) (void)put_bytes(b, tmp, (size_t)n);
+	for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+		char ti_buf[96];
+		int tn = snprintf(ti_buf, sizeof(ti_buf), "%s{\"id\":%u,\"kind\":%u,\"name\":\"%s\"}", ti ? "," : "",
+		                  s->tool_ids[ti], (unsigned)s->tool_kinds[ti], rcc_tool_kind_name(s->tool_kinds[ti]));
+		if (tn > 0) (void)put_bytes(b, ti_buf, (size_t)tn);
+	}
+	(void)put_bytes(b, "]}", 2);
+}
+
+static int handle_debug_rooms(rcc_rooms_state *st, hw_app_http_resp *resp) {
+	hw_buf b = {0};
+	(void)put_bytes(&b, "{\"ok\":true,\"rooms\":[", 20);
+	int first = 1;
+	pthread_mutex_lock(&st->mu);
+	for (size_t i = 0; i < st->max_rooms; i++) {
+		rcc_room *r = &st->rooms[i];
+		if (!r->used) continue;
+		size_t dyn_n = 0;
+		for (size_t di = 0; di < RCC_DYN_PARTS_MAX; di++) {
+			if (r->dyn_parts[di].used) dyn_n++;
+		}
+		size_t script_n = r->place_tpl ? r->place_tpl->script_count : 0;
+		char tmp[384];
+		int n = snprintf(tmp, sizeof(tmp),
+		                 "%s{\"id\":\"%s\",\"place\":\"%s\",\"title\":\"%s\","
+		                 "\"players\":%zu,\"readyPlayers\":%zu,\"dynParts\":%zu,"
+		                 "\"scripts\":%zu,\"tick\":%u}",
+		                 first ? "" : ",", r->id, r->place_name, r->title, r->active_players, r->ready_players, dyn_n,
+		                 script_n, r->tick);
+		if (n > 0) (void)put_bytes(&b, tmp, (size_t)n);
+		first = 0;
+	}
+	pthread_mutex_unlock(&st->mu);
+	(void)put_bytes(&b, "]}\n", 3);
+	(void)put_u8(&b, '\0');
+	hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+	hw_buf_free(&b);
+	return 1;
+}
+
+static int handle_debug_room_sub(rcc_rooms_state *st, const char *room_id, const char *sub, const hw_app_http_req *req,
+                                 hw_app_http_resp *resp) {
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	if (strcmp(sub, "players") == 0 && strcmp(req->method, "GET") == 0) {
+		hw_buf b = {0};
+		(void)put_bytes(&b, "{\"ok\":true,\"roomId\":\"", 21);
+		(void)put_bytes(&b, r->id, strlen(r->id));
+		(void)put_bytes(&b, "\",\"players\":[", 13);
+		int first = 1;
+		for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
+			if (!r->slab.chunks[ci]) continue;
+			for (uint32_t bi = 0; bi < 64u; bi++) {
+				if (!(r->slab.avail_bits[ci] & (1ULL << bi))) {
+					rcc_session *s = &r->slab.chunks[ci][bi];
+					if (!s->ws) continue;
+					if (!first) (void)put_u8(&b, ',');
+					rcc_debug_append_player_json(&b, s);
+					first = 0;
+				}
+			}
+		}
+		pthread_mutex_unlock(&st->mu);
+		(void)put_bytes(&b, "]}\n", 3);
+		(void)put_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
+		return 1;
+	}
+	if (strcmp(sub, "datamodel") == 0 && strcmp(req->method, "GET") == 0) {
+		hw_buf b = {0};
+		char tmp[384];
+		int n = snprintf(tmp, sizeof(tmp),
+		                 "{\"ok\":true,\"roomId\":\"%s\",\"place\":\"%s\",\"tick\":%u,"
+		                 "\"services\":[\"Workspace\",\"Players\",\"Lighting\",\"ReplicatedStorage\","
+		                 "\"StarterPack\",\"StarterGui\",\"Teams\"],\"players\":[",
+		                 r->id, r->place_name, r->tick);
+		if (n > 0) (void)put_bytes(&b, tmp, (size_t)n);
+		int first = 1;
+		for (uint32_t ci = 0; ci < r->slab.max_chunks; ci++) {
+			if (!r->slab.chunks[ci]) continue;
+			for (uint32_t bi = 0; bi < 64u; bi++) {
+				if (!(r->slab.avail_bits[ci] & (1ULL << bi))) {
+					rcc_session *s = &r->slab.chunks[ci][bi];
+					if (!s->ws) continue;
+					if (!first) (void)put_u8(&b, ',');
+					rcc_debug_append_player_json(&b, s);
+					first = 0;
+				}
+			}
+		}
+		(void)put_bytes(&b, "],\"dynParts\":[", 14);
+		first = 1;
+		for (size_t di = 0; di < RCC_DYN_PARTS_MAX; di++) {
+			if (!r->dyn_parts[di].used) continue;
+			char dbuf[192];
+			int dn = snprintf(dbuf, sizeof(dbuf),
+			                  "%s{\"id\":%u,\"kind\":%u,\"pos\":[%.3f,%.3f,%.3f],\"vel\":[%.3f,%.3f,%.3f]}",
+			                  first ? "" : ",", r->dyn_parts[di].id, (unsigned)r->dyn_parts[di].kind,
+			                  r->dyn_parts[di].pos[0], r->dyn_parts[di].pos[1], r->dyn_parts[di].pos[2],
+			                  r->dyn_parts[di].vel[0], r->dyn_parts[di].vel[1], r->dyn_parts[di].vel[2]);
+			if (dn > 0) (void)put_bytes(&b, dbuf, (size_t)dn);
+			first = 0;
+		}
+		size_t script_n = r->place_tpl ? r->place_tpl->script_count : 0;
+		pthread_mutex_unlock(&st->mu);
+		char end_buf[64];
+		int en = snprintf(end_buf, sizeof(end_buf), "],\"scriptCount\":%zu}\n", script_n);
+		if (en > 0) (void)put_bytes(&b, end_buf, (size_t)en);
+		(void)put_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
+		return 1;
+	}
+	if (strcmp(sub, "equip") == 0 && strcmp(req->method, "POST") == 0) {
+		int64_t sid = 0, slot = 0;
+		(void)j_object_get_i64((const char *)req->body, req->body_len, "sessionId", &sid);
+		(void)j_object_get_i64((const char *)req->body, req->body_len, "slot", &slot);
+		rcc_session *target = NULL;
+		for (uint32_t ci = 0; ci < r->slab.max_chunks && !target; ci++) {
+			if (!r->slab.chunks[ci]) continue;
+			for (uint32_t bi = 0; bi < 64u; bi++) {
+				if (!(r->slab.avail_bits[ci] & (1ULL << bi))) {
+					rcc_session *s = &r->slab.chunks[ci][bi];
+					if (s->ws && (sid <= 0 || (int64_t)s->id == sid)) {
+						target = s;
+						break;
+					}
+				}
+			}
+		}
+		if (!target) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"no matching player\"}\n");
+			return 1;
+		}
+		if (slot <= 0) {
+			session_set_equipped_tool(target, 0u, RCC_TOOL_NONE, 0);
+		} else if ((uint64_t)slot <= target->tool_count) {
+			session_set_equipped_tool(target, target->tool_ids[slot - 1], target->tool_kinds[slot - 1], 1);
+		}
+		hw_buf b = {0};
+		(void)put_bytes(&b, "{\"ok\":true,\"player\":", 20);
+		rcc_debug_append_player_json(&b, target);
+		pthread_mutex_unlock(&st->mu);
+		(void)put_bytes(&b, "}\n", 2);
+		(void)put_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
+		return 1;
+	}
+	if (strcmp(sub, "console") == 0 && strcmp(req->method, "GET") == 0) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"lines\":[]}\n");
+		return 1;
+	}
+	pthread_mutex_unlock(&st->mu);
+	hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"unknown debug endpoint\"}\n");
+	return 1;
+}
+
 static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	rcc_rooms_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
 
 	add_hdr(resp, "Cache-Control: no-store");
+
+	if (strcmp(req->path, "/rcc/internal/debug/rooms") == 0) {
+		if (!rcc_debug_auth_ok(req)) {
+			hw_app_http_resp_set_json(resp, 401, "{\"ok\":false,\"error\":\"unauthorized\"}\n");
+			return 1;
+		}
+		if (strcmp(req->method, "GET") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		return handle_debug_rooms(st, resp);
+	}
+	if (strncmp(req->path, "/rcc/internal/debug/rooms/", 26) == 0) {
+		if (!rcc_debug_auth_ok(req)) {
+			hw_app_http_resp_set_json(resp, 401, "{\"ok\":false,\"error\":\"unauthorized\"}\n");
+			return 1;
+		}
+		const char *rest = req->path + 26;
+		const char *slash = strchr(rest, '/');
+		if (!slash || slash == rest || (size_t)(slash - rest) >= 64u) {
+			hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"invalid debug path\"}\n");
+			return 1;
+		}
+		char rid[64];
+		memcpy(rid, rest, (size_t)(slash - rest));
+		rid[slash - rest] = '\0';
+		return handle_debug_room_sub(st, rid, slash + 1, req, resp);
+	}
 
 	if (strcmp(req->path, "/rcc/internal/checkpoint") == 0 || strcmp(req->path, "/rcc/internal/drain") == 0) {
 		if (!is_loopback_ip(req->client_ip)) {

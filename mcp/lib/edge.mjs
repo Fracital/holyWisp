@@ -4889,15 +4889,20 @@ export async function pullServiceLogs({
 
 export async function queryRuntimeApi({ url = "http://127.0.0.1:6001/_hw/status", method = "GET", token = null, body = null } = {}) {
   const parsed = new URL(url);
-  if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost" && parsed.hostname !== "::1") {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("hw_runtime_api only supports http:// or https:// loopback URLs.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
     throw new Error("hw_runtime_api only targets loopback URLs (127.0.0.1 / localhost).");
   }
   const headers = {};
   if (token) headers.authorization = `Bearer ${token}`;
   if (body) headers["content-type"] = "application/json";
-  const resp = await fetch(url, {
+  const resp = await fetch(parsed.href, {
     method,
     headers,
+    redirect: "error",
     body: body ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
     signal: AbortSignal.timeout(5000),
   });

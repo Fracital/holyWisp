@@ -583,7 +583,6 @@ import '../styles/upstream/loading-overlay.css';
         // pointerdown (which fires before mousedown) never slips past the guard.
         let rightButtonDown = false;
         let lastRightDownMs = 0;
-        let shiftLockActive = false;
         const onRightDown = (ev) => {
           if (ev.button === 2 || (ev.buttons & 2)) {
             rightButtonDown = true;
@@ -593,6 +592,7 @@ import '../styles/upstream/loading-overlay.css';
         const onRightUp = (ev) => {
           if (ev.button === 2 || !(ev.buttons & 2)) {
             rightButtonDown = false;
+            lastRightDownMs = performance.now();
           }
         };
         window.addEventListener('pointerdown', onRightDown, true);
@@ -618,21 +618,13 @@ import '../styles/upstream/loading-overlay.css';
           },
           true,
         );
-        window.addEventListener(
-          'keydown',
-          (ev) => {
-            if (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') {
-              shiftLockActive = !shiftLockActive;
-            }
-          },
-          true,
-        );
         if (typeof Element !== 'undefined' && Element.prototype) {
           for (const method of ['requestPointerLock', 'mozRequestPointerLock', 'webkitRequestPointerLock']) {
             const origFn = Element.prototype[method];
             if (typeof origFn !== 'function') continue;
             Element.prototype[method] = function patchedRequestPointerLock(...args) {
-              if ((rightButtonDown || performance.now() - lastRightDownMs < 180) && !shiftLockActive && !document.pointerLockElement) {
+              // Never lock the mouse on right-click drag/orbit; only allow explicit non-right-click lock.
+              if (rightButtonDown || performance.now() - lastRightDownMs < 600) {
                 return Promise.resolve();
               }
               return origFn.apply(this, args);
@@ -647,8 +639,13 @@ import '../styles/upstream/loading-overlay.css';
         document.addEventListener('contextmenu', suppressContextMenu, true);
         playCanvas?.addEventListener('contextmenu', suppressContextMenu, true);
 
-        // Keep pointer lock state reflected on #canvas CSS (`cursor: none`)
+        // Keep pointer lock state reflected on #canvas CSS (`cursor: none`) and bail out if locked during right-click.
         const syncPointerLockState = () => {
+          if (document.pointerLockElement && (rightButtonDown || performance.now() - lastRightDownMs < 600)) {
+            try {
+              document.exitPointerLock?.();
+            } catch {}
+          }
           if (!playCanvas) return;
           const locked = document.pointerLockElement === playCanvas;
           playCanvas.setAttribute('data-pointer-locked', locked ? 'true' : 'false');
