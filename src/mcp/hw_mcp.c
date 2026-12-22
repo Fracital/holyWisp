@@ -110,6 +110,8 @@ static int is_safe_arg(const char *s) {
 	return 1;
 }
 
+// Keep per-tool JSON schemas as separate array elements rather than one concatenated string literal
+// so the table never exceeds ISO C99's 4095-byte string literal limit under -Werror=overlength-strings.
 static const char *const TOOLS_LIST_ITEMS[] =
     {
         "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}}",
