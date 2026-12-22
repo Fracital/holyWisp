@@ -41,7 +41,7 @@ extern "C" {
 
 // Wire format constants for packed cell delta snapshots (all integers little-endian).
 // Header (12 bytes):
-//   [0]      uint8_t  kind        (HW_RCC_AOI_DGRAM_KIND = 0xA1)
+//   [0]      uint8_t  kind        (HW_RCC_AOI_DGRAM_KIND = 0x5D)
 //   [1]      uint8_t  version     (HW_RCC_AOI_WIRE_VERSION = 1)
 //   [2..3]   uint16_t cell_index
 //   [4..7]   uint32_t tick
@@ -54,7 +54,7 @@ extern "C" {
 //   [12..15] float    z (IEEE-754 LE)
 //   [16..17] uint16_t yaw
 //   [18..19] uint16_t state_flags
-#define HW_RCC_AOI_DGRAM_KIND          0xA1u
+#define HW_RCC_AOI_DGRAM_KIND          0x5Du
 #define HW_RCC_AOI_WIRE_VERSION        1u
 #define HW_RCC_AOI_SNAP_HDR_BYTES      12u
 #define HW_RCC_AOI_SNAP_ENTRY_BYTES    20u

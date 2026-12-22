@@ -13,6 +13,7 @@
 #include "holywisp/sys.h"
 
 #include "apps/rcc_rooms.h"
+#include "apps/rcc_rooms_aoi.h"
 #include "test.h"
 
 #include <errno.h>
@@ -1015,6 +1016,99 @@ static void test_cframe_quat_roundtrip(void) {
 	fflush(stdout);
 }
 
+// ---- Test 7: ID_PHYSICS (0xa1) varint header parser, AOI non-collision, and native HRP remap --
+
+static void test_physics_dgram_header_and_remap(void) {
+	// Verify AOI custom datagram kind no longer collides with Roblox ID_PHYSICS (0xa1).
+	CHECK(HW_RCC_AOI_DGRAM_KIND != 0xa1u, "AOI kind must not collide with ID_PHYSICS (0xa1)");
+	CHECK_EQ(HW_RCC_AOI_DGRAM_KIND, 0x5du);
+
+	// 1. Real captured 3-byte header (seq=50, kind=0x04, 1B varint 0x32, sub=0x00, 0xa1 at p[3], off=16).
+	static const uint8_t pkt_seq50[] = {
+	    0x04, 0x32, 0x00, 0xa1, 0xd6, 0x06, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x65, 0xff, 0xff, 0xff,
+	    0x01, 0x00, 0x00, 0x00, 0x01, 0x7a, 0x50, 0x00, 0x00, 0x68, 0x01, 0x03, 0x00, 0x04, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x00, 0x10, 0xa8, 0x2d, 0x4b, 0xc0, 0x3a, 0xf1, 0xb8, 0x37,
+	    0xf4, 0x7f, 0x23, 0xb1, 0xfe, 0x01, 0x00, 0xb5, 0x09, 0x00, 0xf3, 0xeb, 0xff, 0xd7, 0xc6,
+	};
+	hw_rcc_physics_dgram_hdr h;
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(pkt_seq50, sizeof(pkt_seq50), &h), 1);
+	CHECK_EQ(h.has_kind_hdr, 1u);
+	CHECK_EQ(h.a1_off, 3u);
+	CHECK_EQ(h.blocks_off, 16u);
+	CHECK_EQ(h.seq, 50u);
+	CHECK_EQ(h.tick, 1750u);
+
+	// 2. Real captured 4-byte header (seq=64, kind=0x04, 2B varint 0x40 0x40, sub=0x00, 0xa1 at p[4], off=17).
+	static const uint8_t pkt_seq64[] = {
+	    0x04, 0x40, 0x40, 0x00, 0xa1, 0xb6, 0x06, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78, 0xff, 0xff,
+	    0xff, 0x01, 0x00, 0x00, 0x00, 0x01, 0x7a, 0x50, 0x00, 0x00, 0x68, 0x01, 0x03, 0x00, 0x04, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x00, 0x10, 0x58, 0xa6, 0x4b, 0x00, 0x3c, 0x31, 0xe1,
+	    0x35, 0xe4, 0xd4, 0x00, 0x90, 0x78, 0x03, 0x00, 0x8d, 0x0b, 0x00, 0xf3, 0xeb, 0xff, 0x83, 0x85,
+	};
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(pkt_seq64, sizeof(pkt_seq64), &h), 1);
+	CHECK_EQ(h.has_kind_hdr, 1u);
+	CHECK_EQ(h.a1_off, 4u);
+	CHECK_EQ(h.blocks_off, 17u);
+	CHECK_EQ(h.seq, 64u);
+	CHECK_EQ(h.tick, 1718u);
+
+	// 3. 4-byte RFC 9000 varint header (seq=16384 -> 0x80 0x00 0x40 0x00, 0xa1 at p[6], off=19).
+	uint8_t pkt_seq16384[sizeof(pkt_seq50) + 3u];
+	pkt_seq16384[0] = 0x04u;
+	pkt_seq16384[1] = 0x80u;
+	pkt_seq16384[2] = 0x00u;
+	pkt_seq16384[3] = 0x40u;
+	pkt_seq16384[4] = 0x00u;
+	pkt_seq16384[5] = 0x00u;
+	memcpy(pkt_seq16384 + 6u, pkt_seq50 + 3u, sizeof(pkt_seq50) - 3u);
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(pkt_seq16384, sizeof(pkt_seq16384), &h), 1);
+	CHECK_EQ(h.a1_off, 6u);
+	CHECK_EQ(h.blocks_off, 19u);
+	CHECK_EQ(h.seq, 16384u);
+	CHECK_EQ(h.tick, 1750u);
+
+	// 4. Raw p[0] == 0xa1 framing (a1_off=0, blocks_off=13).
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(pkt_seq50 + 3u, sizeof(pkt_seq50) - 3u, &h), 1);
+	CHECK_EQ(h.has_kind_hdr, 0u);
+	CHECK_EQ(h.a1_off, 0u);
+	CHECK_EQ(h.blocks_off, 13u);
+	CHECK_EQ(h.tick, 1750u);
+
+	// 5. Negative: 0xa1 appears inside payload bytes while header byte at a1_off is NOT 0xa1 -> MUST NOT match.
+	uint8_t pkt_false_a1[sizeof(pkt_seq50)];
+	memcpy(pkt_false_a1, pkt_seq50, sizeof(pkt_seq50));
+	pkt_false_a1[3] = 0x99u; // not ID_PHYSICS at expected header offset
+	pkt_false_a1[4] = 0xa1u; // 0xa1 appears one byte later in payload
+	pkt_false_a1[40] = 0xa1u;
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(pkt_false_a1, sizeof(pkt_false_a1), &h), 0);
+
+	// 6. Native HRP remap on seq=64 packet -> out_seq=70 (4B header), peer HRP ref 0x40000083, full 24B pay preserved.
+	uint8_t out[256];
+	int rlen = hw_rcc_physics_dgram_remap_hrp(pkt_seq64, sizeof(pkt_seq64), 20602u, 0x40000083u, 70u, out, sizeof(out));
+	CHECK_EQ(rlen, (int)sizeof(pkt_seq64));
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(out, (size_t)rlen, &h), 1);
+	CHECK_EQ(h.a1_off, 4u);
+	CHECK_EQ(h.seq, 70u);
+	CHECK_EQ(h.tick, 1718u);
+	// Verify rewritten HRP id at blocks_off + 4 (cnt) + 1 (peer) = 22..25
+	uint32_t rewritten_id = 0u;
+	memcpy(&rewritten_id, out + h.blocks_off + 5u, 4u);
+	CHECK_EQ(rewritten_id, 0x40000083u);
+	// Verify all 24 payload bytes (pos + 15B orientation/velocity) match verbatim.
+	CHECK_EQ(memcmp(out + h.blocks_off + 23u, pkt_seq64 + 17u + 23u, 24u), 0);
+
+	// 7. Native HRP remap with out_seq=5 (3B header) from seq=64 input (4B header).
+	rlen = hw_rcc_physics_dgram_remap_hrp(pkt_seq64, sizeof(pkt_seq64), 20602u, 0x40000103u, 5u, out, sizeof(out));
+	CHECK_EQ(rlen, (int)sizeof(pkt_seq64) - 1);
+	CHECK_EQ(hw_rcc_physics_dgram_parse_hdr(out, (size_t)rlen, &h), 1);
+	CHECK_EQ(h.a1_off, 3u);
+	CHECK_EQ(h.seq, 5u);
+	CHECK_EQ(h.tick, 1718u);
+
+	printf("ok physics_dgram_header_and_remap (3B/4B/6B/raw/false-0xa1/remap)\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1051,6 +1145,7 @@ int main(void) {
 	test_checkpoint_restore_and_resume(base_dir);
 	test_two_peer_join_and_disconnect(base_dir);
 	test_cframe_quat_roundtrip();
+	test_physics_dgram_header_and_remap();
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

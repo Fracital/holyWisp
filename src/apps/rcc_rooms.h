@@ -253,6 +253,25 @@ size_t hw_rcc_room_sizeof(void);
 // 30 Hz room tick: flushes dirty AOI cells across all active lobbies, returning packets fanned out.
 size_t hw_rcc_rooms_tick(void *state);
 
+// Roblox 0.745 ID_PHYSICS (0xa1) datagram header parser and native HRP ref remapper.
+typedef struct hw_rcc_physics_dgram_hdr {
+	size_t a1_off;
+	size_t blocks_off;
+	uint64_t seq;
+	uint32_t tick;
+	uint8_t has_kind_hdr;
+} hw_rcc_physics_dgram_hdr;
+
+// Parses kind=0x04 RFC 9000 varint header ([0x04][varint seq][u8 sub][0xa1][u32 tick][u32 hdr][u32 subhdr])
+// or raw [0xa1] framing. Returns 1 on valid ID_PHYSICS header, 0 otherwise. Never scans payload for 0xa1.
+int hw_rcc_physics_dgram_parse_hdr(const uint8_t *p, size_t len, hw_rcc_physics_dgram_hdr *out);
+
+// Rewrites only the matched src_hrp_id entry -> dst_hrp_id inside an ID_PHYSICS (0xa1) datagram,
+// preserving tick, hdr, subhdr, meta, orientation quaternion, and linear/angular velocity verbatim,
+// wrapped with kind=0x04 + RFC 9000 varint out_seq + 0x00. Returns bytes written (>0), 0 if no match, -1 if small.
+int hw_rcc_physics_dgram_remap_hrp(const uint8_t *in, size_t in_len, uint32_t src_hrp_id, uint32_t dst_hrp_id,
+                                   uint64_t out_seq, uint8_t *out, size_t out_cap);
+
 #ifdef __cplusplus
 }
 #endif

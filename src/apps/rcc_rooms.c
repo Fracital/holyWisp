@@ -4363,6 +4363,47 @@ static int build_peer_tool_spawn_packet(const rcc_rooms_state *st, uint32_t slot
 			}
 			rc |= put_u8(out, 0xff) | put_ref(out, handle_id);
 		}
+		// Attach Handle to the peer's Right Arm (base + 7u) with a RightGrip Weld (base + 30u) so the tool
+		// stays in the peer's hand instead of falling out of the world as an unwelded unanchored Part.
+		int cid_weld = hw_rcc_schema_class_id(&st->schema, "Weld");
+		if (cid_weld >= 0 && rc == 0) {
+			static const float K_GRIP_C0_ROT[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f};
+			const hw_rcc_schema_class *sc_wd = &st->schema.classes[cid_weld];
+			uint32_t grip_id = base + 30u;
+			uint32_t right_arm_id = base + 7u;
+			uint8_t wdcls_le[2] = {(uint8_t)cid_weld, (uint8_t)(cid_weld >> 8)};
+			rc |= put_u8(out, 0xbf) | put_ref(out, grip_id) | put_bytes(out, wdcls_le, 2) | put_u8(out, 0xff);
+			for (size_t pi = 0; pi < sc_wd->prop_count && pi < 0xff && rc == 0; pi++) {
+				const char *pn = sc_wd->props[pi].name;
+				if (strcmp(pn, "C0") == 0 && sc_wd->props[pi].type == 27) {
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 0.0f) | put_f32(out, -1.0f) | put_f32(out, 0.0f) |
+					      put_u8(out, 0u) | put_quat(out, K_GRIP_C0_ROT);
+				} else if (strcmp(pn, "C1") == 0 && sc_wd->props[pi].type == 27) {
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, grip_pos[0]) | put_f32(out, grip_pos[1]) |
+					      put_f32(out, grip_pos[2]);
+					if (has_grip_rot) {
+						rc |= put_u8(out, 0u) | put_quat(out, grip_rot);
+					} else {
+						rc |= put_u8(out, 2u);
+					}
+				} else if (strcmp(pn, "Name") == 0 && sc_wd->props[pi].type == 49) {
+					rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 9u) | put_bytes(out, "RightGrip", 9u);
+				}
+			}
+			rc |= put_u8(out, 0xff) | put_ref(out, right_arm_id);
+			for (size_t pi = 0; pi < sc_wd->prop_count && rc == 0; pi++) {
+				const char *pn = sc_wd->props[pi].name;
+				if (sc_wd->props[pi].type == 28 && strcmp(pn, "Part0") == 0) {
+					uint8_t pid_le[2] = {(uint8_t)sc_wd->props[pi].id, (uint8_t)(sc_wd->props[pi].id >> 8)};
+					rc |= put_u8(out, 0xdd) | put_ref(out, grip_id) | put_bytes(out, pid_le, 2) | put_u8(out, 1u) |
+					      put_ref(out, right_arm_id);
+				} else if (sc_wd->props[pi].type == 28 && strcmp(pn, "Part1") == 0) {
+					uint8_t pid_le[2] = {(uint8_t)sc_wd->props[pi].id, (uint8_t)(sc_wd->props[pi].id >> 8)};
+					rc |= put_u8(out, 0xdd) | put_ref(out, grip_id) | put_bytes(out, pid_le, 2) | put_u8(out, 1u) |
+					      put_ref(out, handle_id);
+				}
+			}
+		}
 	}
 	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
@@ -4985,6 +5026,69 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			break;
 		}
 	}
+	// Relay Humanoid MoveDirection (0x0f04) / State (0x0f07) and Animator events (0xf6 on 0x513f) to peers.
+	if (s->st && s->room && s->peers_synced && body && len >= 6 && body[0] == 0xba) {
+		uint32_t peer_hum = peer_base_id(s->player_slot) + 10u;
+		uint32_t peer_anim = peer_base_id(s->player_slot) + 23u;
+		hw_buf relay = {0};
+		int has_relay = 0;
+		for (size_t k = 1; k + 4 <= len; k++) {
+			if (body[k] == 0xdd) {
+				size_t cp = k + 1;
+				uint32_t tid = 0;
+				if (rd_ref_at(body, len, &cp, &tid) != 0) continue;
+				if (!s->st->template_has_humanoid || tid != s->st->template_humanoid_id) continue;
+				if (cp + 4 > len) continue;
+				uint16_t pid = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+				if (pid != 0x0f04u && pid != 0x0f07u) continue;
+				size_t val_start = cp + 2;
+				uint8_t vflag = body[val_start];
+				if (vflag != 0x01) continue;
+				size_t val_end = val_start + 1;
+				if (pid == 0x0f04u) {
+					if (val_end + 12 > len) continue;
+					val_end += 12;
+				} else {
+					while (val_end < len && (body[val_end] & 0x80u)) val_end++;
+					if (val_end >= len) continue;
+					val_end++;
+				}
+				if (!has_relay) {
+					(void)put_u8(&relay, 0xba);
+					has_relay = 1;
+				}
+				(void)put_u8(&relay, 0xdd);
+				(void)put_ref(&relay, peer_hum);
+				(void)put_bytes(&relay, body + cp, val_end - cp);
+				k = val_end - 1;
+			} else if (body[k] == 0xf6) {
+				size_t cp = k + 1;
+				uint32_t tid = 0;
+				if (rd_ref_at(body, len, &cp, &tid) != 0) continue;
+				if (tid != 0x513fu) continue;
+				// Remap the Animator ref inside this 0xba message tail and relay to peers.
+				if (cp < len && !has_relay) {
+					(void)put_u8(&relay, 0xba);
+					has_relay = 1;
+				}
+				if (cp < len) {
+					(void)put_u8(&relay, 0xf6);
+					(void)put_ref(&relay, peer_anim);
+					(void)put_bytes(&relay, body + cp, len - cp);
+				}
+				break;
+			}
+		}
+		if (has_relay && put_u8(&relay, 0x00) == 0) {
+			rcc_session *others[RCC_PEER_MAX_BCAST];
+			size_t n_others = 0;
+			pthread_mutex_lock(&s->st->mu);
+			n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
+			pthread_mutex_unlock(&s->st->mu);
+			for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &relay);
+		}
+		hw_buf_free(&relay);
+	}
 	// Intercept TextChatService ClientToServerMessageReplicateSignalV2/V3/V4 (5931..5933) and Tool.Activated (6067).
 	if (s->room && body && len >= 10 && body[0] == 0xba && body[1] == 0xf6) {
 		size_t cp = 2;
@@ -5369,7 +5473,8 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 			if (strcmp(pn, "shape") == 0 && sc_pt->props[pi].type == 7) {
 				rc |= put_u8(out, (uint8_t)pi) | put_varint(out, 1u);
 			} else if (strcmp(pn, "Anchored") == 0 && sc_pt->props[pi].type == 9) {
-				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 1u);
+				// Leave peer HRP and limbs unanchored so relayed 0xa1 physics and Motor6D joints animate smoothly.
+				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
 			} else if (strcmp(pn, "CFrame") == 0 && sc_pt->props[pi].type == 27) {
 				rc |= put_u8(out, (uint8_t)pi);
 				put_rot_y_cframe(out, pos, K_PEER_PARTS[i].dx, K_PEER_PARTS[i].dy, K_PEER_PARTS[i].dz, yaw);
@@ -5398,13 +5503,130 @@ static int build_peer_spawn_packet(const rcc_rooms_state *st, uint32_t slot, int
 		rc |= put_u8(out, 0xff) | put_ref(out, char_id);
 	}
 
-	// 4. Humanoid under Character Model.
+	// 4. Humanoid under Character Model + Animator (base + 23u) so relayed animation tracks play on peers.
 	const hw_rcc_schema_class *sc_h = &sc_all->classes[cid_hum];
 	cls_le[0] = (uint8_t)cid_hum;
 	cls_le[1] = (uint8_t)(cid_hum >> 8);
 	rc |= put_u8(out, 0xbf) | put_ref(out, hum_id) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
 	rc |= put_schema_prop_str(out, sc_h, "Name", "Humanoid");
 	rc |= put_u8(out, 0xff) | put_ref(out, char_id);
+
+	int cid_anim = hw_rcc_schema_class_id(sc_all, "Animator");
+	if (cid_anim >= 0 && rc == 0) {
+		const hw_rcc_schema_class *sc_an = &sc_all->classes[cid_anim];
+		cls_le[0] = (uint8_t)cid_anim;
+		cls_le[1] = (uint8_t)(cid_anim >> 8);
+		rc |= put_u8(out, 0xbf) | put_ref(out, base + 23u) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
+		rc |= put_schema_prop_str(out, sc_an, "Name", "Animator");
+		rc |= put_u8(out, 0xff) | put_ref(out, hum_id);
+	}
+
+	// 4a. Canonical R6 Motor6D chain (base + 24u..29u) parented to HRP/Torso so limbs articulate cleanly.
+	int cid_m6d = hw_rcc_schema_class_id(sc_all, "Motor6D");
+	if (cid_m6d >= 0 && rc == 0) {
+		static const struct {
+			const char *name;
+			uint32_t j_off;
+			uint32_t parent_off;
+			uint32_t p0_off;
+			uint32_t p1_off;
+			float c0_pos[3];
+			float c0_rot[9];
+			float c1_pos[3];
+			float c1_rot[9];
+		} K_R6_JOINTS[6] = {
+		    {"RootJoint",
+		     24u,
+		     3u,
+		     3u,
+		     5u,
+		     {0.0f, 0.0f, 0.0f},
+		     {-1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f},
+		     {0.0f, 0.0f, 0.0f},
+		     {-1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f}},
+		    {"Neck",
+		     25u,
+		     5u,
+		     5u,
+		     4u,
+		     {0.0f, 1.0f, 0.0f},
+		     {-1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f},
+		     {0.0f, -0.5f, 0.0f},
+		     {-1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f}},
+		    {"Left Shoulder",
+		     26u,
+		     5u,
+		     5u,
+		     6u,
+		     {-1.0f, 0.5f, 0.0f},
+		     {0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+		     {0.5f, 0.5f, 0.0f},
+		     {0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f}},
+		    {"Right Shoulder",
+		     27u,
+		     5u,
+		     5u,
+		     7u,
+		     {1.0f, 0.5f, 0.0f},
+		     {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f},
+		     {-0.5f, 0.5f, 0.0f},
+		     {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f}},
+		    {"Left Hip",
+		     28u,
+		     5u,
+		     5u,
+		     8u,
+		     {-1.0f, -1.0f, 0.0f},
+		     {0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+		     {-0.5f, 1.0f, 0.0f},
+		     {0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f}},
+		    {"Right Hip",
+		     29u,
+		     5u,
+		     5u,
+		     9u,
+		     {1.0f, -1.0f, 0.0f},
+		     {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f},
+		     {0.5f, 1.0f, 0.0f},
+		     {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f}},
+		};
+		const hw_rcc_schema_class *sc_m6 = &sc_all->classes[cid_m6d];
+		cls_le[0] = (uint8_t)cid_m6d;
+		cls_le[1] = (uint8_t)(cid_m6d >> 8);
+		for (size_t ji = 0; ji < HW_ARRAY_LEN(K_R6_JOINTS) && rc == 0; ji++) {
+			uint32_t jid = base + K_R6_JOINTS[ji].j_off;
+			rc |= put_u8(out, 0xbf) | put_ref(out, jid) | put_bytes(out, cls_le, 2) | put_u8(out, 0xff);
+			for (size_t pi = 0; pi < sc_m6->prop_count && pi < 0xff && rc == 0; pi++) {
+				const char *pn = sc_m6->props[pi].name;
+				if (strcmp(pn, "C0") == 0 && sc_m6->props[pi].type == 27) {
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, K_R6_JOINTS[ji].c0_pos[0]) |
+					      put_f32(out, K_R6_JOINTS[ji].c0_pos[1]) | put_f32(out, K_R6_JOINTS[ji].c0_pos[2]) |
+					      put_u8(out, 0u) | put_quat(out, K_R6_JOINTS[ji].c0_rot);
+				} else if (strcmp(pn, "C1") == 0 && sc_m6->props[pi].type == 27) {
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, K_R6_JOINTS[ji].c1_pos[0]) |
+					      put_f32(out, K_R6_JOINTS[ji].c1_pos[1]) | put_f32(out, K_R6_JOINTS[ji].c1_pos[2]) |
+					      put_u8(out, 0u) | put_quat(out, K_R6_JOINTS[ji].c1_rot);
+				} else if (strcmp(pn, "Name") == 0 && sc_m6->props[pi].type == 49) {
+					size_t nl = strlen(K_R6_JOINTS[ji].name);
+					rc |= put_u8(out, (uint8_t)pi) | put_u8(out, (uint8_t)nl) |
+					      put_bytes(out, K_R6_JOINTS[ji].name, nl);
+				}
+			}
+			rc |= put_u8(out, 0xff) | put_ref(out, base + K_R6_JOINTS[ji].parent_off);
+			for (size_t pi = 0; pi < sc_m6->prop_count && rc == 0; pi++) {
+				const char *pn = sc_m6->props[pi].name;
+				if (sc_m6->props[pi].type == 28 && strcmp(pn, "Part0") == 0) {
+					uint8_t pid_le[2] = {(uint8_t)sc_m6->props[pi].id, (uint8_t)(sc_m6->props[pi].id >> 8)};
+					rc |= put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, pid_le, 2) | put_u8(out, 1u) |
+					      put_ref(out, base + K_R6_JOINTS[ji].p0_off);
+				} else if (sc_m6->props[pi].type == 28 && strcmp(pn, "Part1") == 0) {
+					uint8_t pid_le[2] = {(uint8_t)sc_m6->props[pi].id, (uint8_t)(sc_m6->props[pi].id >> 8)};
+					rc |= put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, pid_le, 2) | put_u8(out, 1u) |
+					      put_ref(out, base + K_R6_JOINTS[ji].p1_off);
+				}
+			}
+		}
+	}
 
 	// 4b. Classic SpecialMesh (MeshType=Head=0, Scale 1.25) + face Decal under Head so peers never look like block
 	// heads.
@@ -7130,6 +7352,153 @@ static void session_send_dgram(rcc_session *s, uint8_t kind, const uint8_t *body
 	s->dgrams_out++;
 }
 
+static size_t rcc_encode_quic_varint(uint64_t v, uint8_t *out, size_t cap) {
+	if (v < 64u) {
+		if (cap < 1u) return 0u;
+		out[0] = (uint8_t)v;
+		return 1u;
+	}
+	if (v < 16384u) {
+		if (cap < 2u) return 0u;
+		out[0] = (uint8_t)(0x40u | ((v >> 8) & 0x3fu));
+		out[1] = (uint8_t)(v & 0xffu);
+		return 2u;
+	}
+	if (v < (UINT64_C(1) << 30)) {
+		if (cap < 4u) return 0u;
+		out[0] = (uint8_t)(0x80u | ((v >> 24) & 0x3fu));
+		out[1] = (uint8_t)((v >> 16) & 0xffu);
+		out[2] = (uint8_t)((v >> 8) & 0xffu);
+		out[3] = (uint8_t)(v & 0xffu);
+		return 4u;
+	}
+	if (cap < 8u) return 0u;
+	out[0] = (uint8_t)(0xc0u | ((v >> 56) & 0x3fu));
+	out[1] = (uint8_t)((v >> 48) & 0xffu);
+	out[2] = (uint8_t)((v >> 40) & 0xffu);
+	out[3] = (uint8_t)((v >> 32) & 0xffu);
+	out[4] = (uint8_t)((v >> 24) & 0xffu);
+	out[5] = (uint8_t)((v >> 16) & 0xffu);
+	out[6] = (uint8_t)((v >> 8) & 0xffu);
+	out[7] = (uint8_t)(v & 0xffu);
+	return 8u;
+}
+
+int hw_rcc_physics_dgram_parse_hdr(const uint8_t *p, size_t len, hw_rcc_physics_dgram_hdr *out) {
+	if (!p || !out || len < 17u) return 0;
+	size_t a1_off = 0u;
+	uint64_t seq = 0u;
+	uint8_t has_kind_hdr = 0u;
+	if (p[0] == 0x04u) {
+		uint8_t tag = (uint8_t)(p[1] >> 6);
+		size_t vlen = (size_t)1u << tag;
+		// [0x04][varint seq (vlen B)][u8 sub][0xa1][u32 tick][u32 hdr][u32 subhdr]
+		a1_off = 1u + vlen + 1u;
+		if (a1_off + 17u > len || p[a1_off] != 0xa1u) return 0;
+		seq = (uint64_t)(p[1] & 0x3fu);
+		for (size_t i = 1u; i < vlen; i++) {
+			seq = (seq << 8) | (uint64_t)p[1u + i];
+		}
+		has_kind_hdr = 1u;
+	} else if (p[0] == 0xa1u) {
+		a1_off = 0u;
+		if (len < 35u) return 0;
+	} else {
+		return 0;
+	}
+	size_t blocks_off = a1_off + 13u;
+	if (blocks_off + 4u > len) return 0;
+	uint32_t first_cnt = 0u;
+	memcpy(&first_cnt, p + blocks_off, 4u);
+	if (first_cnt == 0u || first_cnt > 256u) return 0;
+	uint32_t tick = 0u;
+	memcpy(&tick, p + a1_off + 1u, 4u);
+	out->a1_off = a1_off;
+	out->blocks_off = blocks_off;
+	out->seq = seq;
+	out->tick = tick;
+	out->has_kind_hdr = has_kind_hdr;
+	return 1;
+}
+
+int hw_rcc_physics_dgram_remap_hrp(const uint8_t *in, size_t in_len, uint32_t src_hrp_id, uint32_t dst_hrp_id,
+                                   uint64_t out_seq, uint8_t *out, size_t out_cap) {
+	if (!in || !out || src_hrp_id == 0u || dst_hrp_id == 0u) return 0;
+	hw_rcc_physics_dgram_hdr phdr;
+	if (!hw_rcc_physics_dgram_parse_hdr(in, in_len, &phdr)) return 0;
+
+	const uint8_t *entry_meta = NULL;
+	const uint8_t *entry_pay = NULL;
+	uint16_t entry_plen = 0u;
+	size_t off = phdr.blocks_off;
+	while (off + 4u <= in_len) {
+		uint32_t cnt = 0u;
+		memcpy(&cnt, in + off, 4u);
+		off += 4u;
+		if (cnt == 0u || cnt > 256u) break;
+		for (uint32_t i = 0u; i < cnt && off + 19u <= in_len; i++) {
+			uint8_t peer = in[off++];
+			uint32_t id = 0u;
+			if (peer != 0u) {
+				if (off + 4u > in_len) {
+					off = in_len;
+					break;
+				}
+				memcpy(&id, in + off, 4u);
+				off += 4u;
+			}
+			if (off + 14u > in_len) {
+				off = in_len;
+				break;
+			}
+			const uint8_t *meta = in + off;
+			uint16_t plen = (uint16_t)((uint16_t)meta[12] | ((uint16_t)meta[13] << 8));
+			off += 14u;
+			if (off + plen > in_len) {
+				off = in_len;
+				break;
+			}
+			const uint8_t *pay = in + off;
+			off += plen;
+			if (peer != 0u && id == src_hrp_id && plen >= 6u) {
+				entry_meta = meta;
+				entry_pay = pay;
+				entry_plen = plen;
+				off = in_len;
+				break;
+			}
+		}
+	}
+	if (!entry_meta || !entry_pay) return 0;
+
+	// Build outgoing kind=0x04 datagram: [0x04][varint out_seq][0x00][13B 0xa1 hdr][u32 cnt=1][0x01][dst_hrp_id][14B
+	// meta][pay].
+	uint8_t varint_buf[8];
+	size_t vlen = rcc_encode_quic_varint(out_seq, varint_buf, sizeof(varint_buf));
+	if (vlen == 0u) return -1;
+	size_t total = 1u + vlen + 1u + 13u + 4u + 1u + 4u + 14u + (size_t)entry_plen;
+	if (total > out_cap) return -1;
+
+	size_t pos = 0u;
+	out[pos++] = 0x04u;
+	memcpy(out + pos, varint_buf, vlen);
+	pos += vlen;
+	out[pos++] = 0x00u;
+	memcpy(out + pos, in + phdr.a1_off, 13u);
+	pos += 13u;
+	uint32_t one = 1u;
+	memcpy(out + pos, &one, 4u);
+	pos += 4u;
+	out[pos++] = 0x01u;
+	memcpy(out + pos, &dst_hrp_id, 4u);
+	pos += 4u;
+	memcpy(out + pos, entry_meta, 14u);
+	pos += 14u;
+	memcpy(out + pos, entry_pay, entry_plen);
+	pos += entry_plen;
+	return (int)pos;
+}
+
 static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 	if (len < 3) return;
 	const uint8_t *b = p + 3;
@@ -7249,212 +7618,208 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 			}
 			hw_buf_free(&cf_pkt);
 		}
-	} else if (len >= 38 && (p[3] == 0xa1 || p[0] == 0xa1) && s->st && s->room && s->st->template_has_hrp) {
-		// Exact 0.745 ID_PHYSICS (0xa1) block walker: [u8 kind][u16 LE seq][0xa1][u32 tick][u32 hdr][0x7fffffff]
-		// (or raw [0xa1] at offset 0) followed by blocks of [u32 cnt] entries of [<ref> 14B meta (plen at +12)
-		// pay[plen]]. Walk the entire packet and pick the highest-priority HRP candidate:
-		//   Tier 1: id == target_hrp (template_hrp_id)
-		//   Tier 2: active_hrp_id != 0 && id == active_hrp_id
-		//   Tier 3: !active_hrp_id && id < 0x4f000000u within max_d of ref_pos (closest wins)
-		uint32_t target_hrp = s->st->template_hrp_id;
-		size_t off = (p[3] == 0xa1) ? 16u : 13u;
-		int best_tier = 0;
-		uint32_t best_id = 0;
-		float best_pos[3] = {0.0f, 0.0f, 0.0f};
-		float best_dist_sq = 1e30f;
-		while (off + 4 <= len) {
-			uint32_t cnt = 0;
-			memcpy(&cnt, p + off, 4);
-			off += 4;
-			if (cnt == 0 || cnt > 256u) break;
-			for (uint32_t i = 0; i < cnt && off + 19 <= len; i++) {
-				uint8_t peer = p[off++];
-				uint32_t id = 0;
-				if (peer != 0) {
-					if (off + 4 > len) {
+	} else if (s->st && s->room && s->st->template_has_hrp) {
+		hw_rcc_physics_dgram_hdr phdr;
+		if (hw_rcc_physics_dgram_parse_hdr(p, len, &phdr)) {
+			// Exact 0.745 ID_PHYSICS (0xa1) block walker using RFC 9000 varint datagram framing.
+			// Walk blocks and pick the highest-priority HRP candidate:
+			//   Tier 3: id == target_hrp (template_hrp_id)
+			//   Tier 2: active_hrp_id != 0 && id == active_hrp_id
+			//   Tier 1: !active_hrp_id && id < 0x4f000000u within max_d of ref_pos (closest wins)
+			uint32_t target_hrp = s->st->template_hrp_id;
+			size_t off = phdr.blocks_off;
+			int best_tier = 0;
+			uint32_t best_id = 0;
+			float best_pos[3] = {0.0f, 0.0f, 0.0f};
+			float best_dist_sq = 1e30f;
+			while (off + 4 <= len) {
+				uint32_t cnt = 0;
+				memcpy(&cnt, p + off, 4);
+				off += 4;
+				if (cnt == 0 || cnt > 256u) break;
+				for (uint32_t i = 0; i < cnt && off + 19 <= len; i++) {
+					uint8_t peer = p[off++];
+					uint32_t id = 0;
+					if (peer != 0) {
+						if (off + 4 > len) {
+							off = len;
+							break;
+						}
+						memcpy(&id, p + off, 4);
+						off += 4;
+					}
+					if (off + 14 > len) {
 						off = len;
 						break;
 					}
-					memcpy(&id, p + off, 4);
-					off += 4;
-				}
-				if (off + 14 > len) {
-					off = len;
-					break;
-				}
-				uint16_t plen = (uint16_t)((uint16_t)p[off + 12] | ((uint16_t)p[off + 13] << 8));
-				off += 14;
-				if (off + plen > len) {
-					off = len;
-					break;
-				}
-				const uint8_t *pay = p + off;
-				off += plen;
-				if (peer == 0 || plen < 6) continue;
-				int tier = 0;
-				if (id == target_hrp) {
-					tier = 3;
-				} else if (s->active_hrp_id && id == s->active_hrp_id) {
-					tier = 2;
-				} else if (!s->active_hrp_id && id < 0x4f000000u) {
-					tier = 1;
-				} else {
-					continue;
-				}
-				if (tier < best_tier) continue;
-				// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
-				// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
-				// (20-bit signed) packing.
-				int exp = (int)(pay[1] & 0x0fu);
-				float x = 0.0f;
-				float y = 0.0f;
-				float z = 0.0f;
-				if (exp <= 4) {
-					uint64_t v = 0;
-					for (int bi = 0; bi < 5; bi++) v |= ((uint64_t)pay[1 + bi]) << (bi * 8);
-					int32_t ix = (int32_t)((v >> 4) & 0xfffu);
-					int32_t iy = (int32_t)((v >> 16) & 0xfffu);
-					int32_t iz = (int32_t)((v >> 28) & 0xfffu);
-					if (ix & 0x800) ix |= (int32_t)0xfffff000u;
-					if (iy & 0x800) iy |= (int32_t)0xfffff000u;
-					if (iz & 0x800) iz |= (int32_t)0xfffff000u;
-					uint32_t sbits = (uint32_t)((exp - 11) + 127) << 23;
-					float sc = 1.0f;
-					memcpy(&sc, &sbits, 4);
-					x = (float)ix * sc;
-					y = (float)iy * sc;
-					z = (float)iz * sc;
-				} else {
-					if (plen < 9) continue;
-					uint64_t v = 0;
-					memcpy(&v, pay + 1, 8);
-					int32_t ix = (int32_t)((v >> 4) & 0xfffffu);
-					int32_t iy = (int32_t)((v >> 24) & 0xfffffu);
-					int32_t iz = (int32_t)((v >> 44) & 0xfffffu);
-					if (ix & 0x80000) ix |= (int32_t)0xfff00000u;
-					if (iy & 0x80000) iy |= (int32_t)0xfff00000u;
-					if (iz & 0x80000) iz |= (int32_t)0xfff00000u;
-					uint32_t sbits = (uint32_t)((exp - 19) + 127) << 23;
-					float sc = 1.0f;
-					memcpy(&sc, &sbits, 4);
-					x = (float)ix * sc;
-					y = (float)iy * sc;
-					z = (float)iz * sc;
-				}
-				if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
-				if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
-				float dsq = 0.0f;
-				if (tier == 1) {
-					float ref_pos[3] = {0.0f, 5.0f, 0.0f};
-					float max_d = 64.0f;
-					pthread_mutex_lock(&s->st->mu);
-					if (s->has_pos) {
-						memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
-						max_d = 32.0f;
-					} else if (s->room && s->room->place_tpl) {
-						memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
+					uint16_t plen = (uint16_t)((uint16_t)p[off + 12] | ((uint16_t)p[off + 13] << 8));
+					off += 14;
+					if (off + plen > len) {
+						off = len;
+						break;
 					}
-					pthread_mutex_unlock(&s->st->mu);
-					float ddx = x - ref_pos[0];
-					float ddy = y - ref_pos[1];
-					float ddz = z - ref_pos[2];
-					dsq = ddx * ddx + ddy * ddy + ddz * ddz;
-					if (dsq > max_d * max_d) continue;
-					if (best_tier == 1 && dsq >= best_dist_sq) continue;
-				}
-				best_tier = tier;
-				best_id = id;
-				best_pos[0] = x;
-				best_pos[1] = y;
-				best_pos[2] = z;
-				best_dist_sq = dsq;
-				if (best_tier == 3) {
-					off = len;
-					break;
+					const uint8_t *pay = p + off;
+					off += plen;
+					if (peer == 0 || plen < 6) continue;
+					int tier = 0;
+					if (id == target_hrp) {
+						tier = 3;
+					} else if (s->active_hrp_id && id == s->active_hrp_id) {
+						tier = 2;
+					} else if (!s->active_hrp_id && id < 0x4f000000u) {
+						tier = 1;
+					} else {
+						continue;
+					}
+					if (tier < best_tier) continue;
+					// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
+					// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
+					// (20-bit signed) packing.
+					int exp = (int)(pay[1] & 0x0fu);
+					float x = 0.0f;
+					float y = 0.0f;
+					float z = 0.0f;
+					if (exp <= 4) {
+						uint64_t v = 0;
+						for (int bi = 0; bi < 5; bi++) v |= ((uint64_t)pay[1 + bi]) << (bi * 8);
+						int32_t ix = (int32_t)((v >> 4) & 0xfffu);
+						int32_t iy = (int32_t)((v >> 16) & 0xfffu);
+						int32_t iz = (int32_t)((v >> 28) & 0xfffu);
+						if (ix & 0x800) ix |= (int32_t)0xfffff000u;
+						if (iy & 0x800) iy |= (int32_t)0xfffff000u;
+						if (iz & 0x800) iz |= (int32_t)0xfffff000u;
+						uint32_t sbits = (uint32_t)((exp - 11) + 127) << 23;
+						float sc = 1.0f;
+						memcpy(&sc, &sbits, 4);
+						x = (float)ix * sc;
+						y = (float)iy * sc;
+						z = (float)iz * sc;
+					} else {
+						if (plen < 9) continue;
+						uint64_t v = 0;
+						memcpy(&v, pay + 1, 8);
+						int32_t ix = (int32_t)((v >> 4) & 0xfffffu);
+						int32_t iy = (int32_t)((v >> 24) & 0xfffffu);
+						int32_t iz = (int32_t)((v >> 44) & 0xfffffu);
+						if (ix & 0x80000) ix |= (int32_t)0xfff00000u;
+						if (iy & 0x80000) iy |= (int32_t)0xfff00000u;
+						if (iz & 0x80000) iz |= (int32_t)0xfff00000u;
+						uint32_t sbits = (uint32_t)((exp - 19) + 127) << 23;
+						float sc = 1.0f;
+						memcpy(&sc, &sbits, 4);
+						x = (float)ix * sc;
+						y = (float)iy * sc;
+						z = (float)iz * sc;
+					}
+					if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
+					if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
+					float dsq = 0.0f;
+					if (tier == 1) {
+						float ref_pos[3] = {0.0f, 5.0f, 0.0f};
+						float max_d = 64.0f;
+						pthread_mutex_lock(&s->st->mu);
+						if (s->has_pos) {
+							memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
+							max_d = 32.0f;
+						} else if (s->room && s->room->place_tpl) {
+							memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
+						}
+						pthread_mutex_unlock(&s->st->mu);
+						float ddx = x - ref_pos[0];
+						float ddy = y - ref_pos[1];
+						float ddz = z - ref_pos[2];
+						dsq = ddx * ddx + ddy * ddy + ddz * ddz;
+						if (dsq > max_d * max_d) continue;
+						if (best_tier == 1 && dsq >= best_dist_sq) continue;
+					}
+					best_tier = tier;
+					best_id = id;
+					best_pos[0] = x;
+					best_pos[1] = y;
+					best_pos[2] = z;
+					best_dist_sq = dsq;
+					if (best_tier == 3) {
+						off = len;
+						break;
+					}
 				}
 			}
-		}
-		if (best_tier > 0) {
-			float x = best_pos[0];
-			float y = best_pos[1];
-			float z = best_pos[2];
-			if (!s->active_hrp_id || best_id == target_hrp) s->active_hrp_id = best_id;
-			int do_respawn = 0;
-			int do_bcast = 0;
-			float fall_h = -500.0f;
-			float spawn_pos[3] = {0.0f, 5.0f, 0.0f};
-			uint64_t now_m = now_us(CLOCK_MONOTONIC);
-			rcc_peer_snap bcast_peers[RCC_PEER_MAX_BCAST];
-			size_t n_bcast = 0;
-			uint32_t my_slot = s->player_slot;
-			float my_yaw = s->last_yaw;
-			pthread_mutex_lock(&s->st->mu);
-			fall_h = place_fall_height(s->room);
-			if (s->room && s->room->place_tpl) {
-				memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
-			}
-			if (s->has_pos) {
-				float dx = x - s->last_pos[0];
-				float dz = z - s->last_pos[2];
-				float dist = hypotf(dx, dz);
-				if (dx * dx + dz * dz > 0.0004f) {
-					s->last_yaw = atan2f(-dx, -dz);
-					my_yaw = s->last_yaw;
+			if (best_tier > 0) {
+				float x = best_pos[0];
+				float y = best_pos[1];
+				float z = best_pos[2];
+				if (!s->active_hrp_id || best_id == target_hrp) s->active_hrp_id = best_id;
+				int do_respawn = 0;
+				int do_bcast = 0;
+				float fall_h = -500.0f;
+				float spawn_pos[3] = {0.0f, 5.0f, 0.0f};
+				uint64_t now_m = now_us(CLOCK_MONOTONIC);
+				rcc_peer_snap bcast_peers[RCC_PEER_MAX_BCAST];
+				size_t n_bcast = 0;
+				uint32_t my_slot = s->player_slot;
+				pthread_mutex_lock(&s->st->mu);
+				fall_h = place_fall_height(s->room);
+				if (s->room && s->room->place_tpl) {
+					memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
 				}
-				if (dist > 0.02f && dist < 20.0f) {
-					s->walk_phase += dist * 1.15f;
-					if (s->walk_phase > 628.3185f) s->walk_phase -= 628.3185f;
-					s->last_move_us = now_m;
-				} else {
-					s->walk_phase *= 0.5f;
-					if (fabsf(s->walk_phase) < 0.02f) s->walk_phase = 0.0f;
-				}
-			}
-			float my_walk = s->walk_phase;
-			s->last_pos[0] = x;
-			s->last_pos[1] = y;
-			s->last_pos[2] = z;
-			s->has_pos = 1;
-			s->pos_dirty = 1;
-			(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, 0u, 0u, s);
-			if (y < fall_h) {
-				do_respawn = 1;
-				s->void_respawns++;
-				memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
-			}
-			if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
-				s->last_bcast_us = now_m;
+				s->last_pos[0] = x;
+				s->last_pos[1] = y;
+				s->last_pos[2] = z;
+				s->has_pos = 1;
+				s->last_move_us = now_m;
+				// Do not mark pos_dirty for native 0xa1 updates so hw_rcc_rooms_tick does not overwrite
+				// client physics interpolation with 0xdd BasePart.CFrame snaps.
 				s->pos_dirty = 0;
-				do_bcast = 1;
-			}
-			if (do_bcast && s->room && s->peers_synced) {
-				n_bcast = room_collect_other_peers_locked(s->st, s->room, s, bcast_peers, RCC_PEER_MAX_BCAST);
-			}
-			pthread_mutex_unlock(&s->st->mu);
-			if (do_respawn) {
-				if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
-					hw_buf hp_pkt = {0};
-					uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
-					                       (uint8_t)(s->st->template_health_prop_id >> 8)};
-					int hrc = put_u8(&hp_pkt, 0xba) | put_u8(&hp_pkt, 0xdd) |
-					          put_ref(&hp_pkt, s->st->template_humanoid_id) | put_bytes(&hp_pkt, hp_id_le, 2) |
-					          put_u8(&hp_pkt, 1) | put_f32(&hp_pkt, 0.0f) | put_u8(&hp_pkt, 0x00);
-					if (hrc == 0) session_send_bulk(s, &hp_pkt);
-					hw_buf_free(&hp_pkt);
+				(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, 0u, 0u, s);
+				if (y < fall_h) {
+					do_respawn = 1;
+					s->void_respawns++;
+					memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
 				}
-				session_send_respawn(s);
-			}
-			if (n_bcast > 0) {
-				hw_buf cf_pkt = {0};
-				float bp[3] = {do_respawn ? spawn_pos[0] : x, do_respawn ? spawn_pos[1] : y,
-				               do_respawn ? spawn_pos[2] : z};
-				if (build_peer_cframe_packet(s->st, my_slot, bp, my_yaw, my_walk, s->equipped_tool_kind, &cf_pkt) > 0) {
+				if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
+					s->last_bcast_us = now_m;
+					do_bcast = 1;
+				}
+				if (do_bcast && s->room && s->peers_synced) {
+					n_bcast = room_collect_other_peers_locked(s->st, s->room, s, bcast_peers, RCC_PEER_MAX_BCAST);
+				}
+				pthread_mutex_unlock(&s->st->mu);
+				if (do_respawn) {
+					if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
+						hw_buf hp_pkt = {0};
+						uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
+						                       (uint8_t)(s->st->template_health_prop_id >> 8)};
+						int hrc = put_u8(&hp_pkt, 0xba) | put_u8(&hp_pkt, 0xdd) |
+						          put_ref(&hp_pkt, s->st->template_humanoid_id) | put_bytes(&hp_pkt, hp_id_le, 2) |
+						          put_u8(&hp_pkt, 1) | put_f32(&hp_pkt, 0.0f) | put_u8(&hp_pkt, 0x00);
+						if (hrc == 0) session_send_bulk(s, &hp_pkt);
+						hw_buf_free(&hp_pkt);
+					}
+					session_send_respawn(s);
+				} else if (n_bcast > 0) {
+					// Relay native ID_PHYSICS (0xa1) datagram with HRP ref remapped to peer_base_id(slot) + 3,
+					// preserving tick, orientation quaternion, and linear/angular velocity verbatim.
+					uint32_t peer_hrp_id = peer_base_id(my_slot) + 3u;
+					uint8_t relay_buf[1280];
 					for (size_t bi = 0; bi < n_bcast; bi++) {
-						session_send_bulk(bcast_peers[bi].sess, &cf_pkt);
+						rcc_session *dst = bcast_peers[bi].sess;
+						if (!dst || !dst->ws) continue;
+						uint64_t out_seq = (uint64_t)(++dst->dgram_seq[0x04u]);
+						int rlen = hw_rcc_physics_dgram_remap_hrp(p, len, best_id, peer_hrp_id, out_seq, relay_buf,
+						                                          sizeof(relay_buf));
+						if (rlen > 0) {
+							(void)session_send_frame(dst, HW_RCC_T_DGRAM, 0, relay_buf, (size_t)rlen);
+							dst->dgrams_out++;
+						}
 					}
 				}
-				hw_buf_free(&cf_pkt);
 			}
+		} else if (p[0] != 0x05 && p[0] != 0x07 && s->logged_unknown_dgrams < 5u) {
+			s->logged_unknown_dgrams++;
+			uint8_t b0 = len > 0 ? p[0] : 0, b1 = len > 1 ? p[1] : 0, b2 = len > 2 ? p[2] : 0, b3 = len > 3 ? p[3] : 0;
+			uint8_t b4 = len > 4 ? p[4] : 0, b5 = len > 5 ? p[5] : 0, b6 = len > 6 ? p[6] : 0, b7 = len > 7 ? p[7] : 0;
+			HW_INFO("rcc", "#%u unhandled dgram len=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x", s->id, len, b0, b1, b2,
+			        b3, b4, b5, b6, b7);
 		}
 	} else if (p[0] != 0x05 && p[0] != 0x07 && s->logged_unknown_dgrams < 5u) {
 		s->logged_unknown_dgrams++;
