@@ -372,6 +372,14 @@ static int resp_send_static_json(hw_app_http_resp *resp, int status, const char 
 	return hw_app_http_resp_set_body(resp, json, strlen(json)) == 0 ? 1 : -1;
 }
 
+static int resp_send_static_html(hw_app_http_resp *resp, int status, const char *html, int is_head) {
+	resp->status = status;
+	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	add_compat_headers(resp);
+	if (is_head) return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	return hw_app_http_resp_set_body(resp, html, strlen(html)) == 0 ? 1 : -1;
+}
+
 // Emit standard Roblox error envelope matching captured 400/401/404 contracts.
 static int resp_send_roblox_error(hw_app_http_resp *resp, int status, int code, const char *message, int has_subcode,
                                   int subcode, const char *user_facing, int is_head) {
@@ -3803,6 +3811,123 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	    strcmp(path_buf, "/apis/user-profile-api/v1/user/profiles/get-profiles") == 0 ||
 	    strcmp(path_buf, "/v1/user/profiles/get-profiles") == 0) {
 		return is_options ? resp_send_options(resp) : handle_user_profiles_batch(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/ide/welcome") == 0 || strcmp(path_buf, "/ide/welcome/") == 0) {
+		if (is_options) return resp_send_options(resp);
+		static const char WELCOME_HTML[] =
+		    "<!doctype html><html><head><meta charset='utf-8'><title>Roblox Studio Start Page</title>"
+		    "<style>body{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#1e1f22;color:#f2f3f5}"
+		    "h1{margin:0 0 12px;font-size:20px}p{color:#b5bac1;margin:0 0 16px}"
+		    ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}"
+		    ".card{background:#2b2d31;border:1px solid #3f4147;border-radius:8px;padding:14px}"
+		    "a,button{color:#fff;background:#0074bd;border:0;border-radius:6px;padding:8px 12px;text-decoration:none;cursor:pointer;display:inline-block;margin-top:8px}"
+		    "</style></head><body><h1>Roblox Studio</h1><p>Connected to https://roblox.in.net via STomp</p>"
+		    "<div class='grid'>"
+		    "<div class='card'><strong>Crossroads</strong><br><small>Place #1818</small><br>"
+		    "<a href='roblox-studio:1+launchmode:edit+task:EditPlace+placeId:1818'>Edit Crossroads</a></div>"
+		    "<div class='card'><strong>Natural Disaster Survival</strong><br><small>Place #189707</small><br>"
+		    "<a href='roblox-studio:1+launchmode:edit+task:EditPlace+placeId:189707'>Edit NDS</a></div>"
+		    "<div class='card'><strong>Publish Place</strong><br><small>Upload .rbxl to /rcc/places</small><br>"
+		    "<a href='/ide/publish'>Open Publish</a></div>"
+		    "<div class='card'><strong>Toolbox</strong><br><small>Catalog &amp; Assets</small><br>"
+		    "<a href='/ide/ClientToolbox.aspx'>Open Toolbox</a></div>"
+		    "</div></body></html>";
+		return resp_send_static_html(resp, 200, WELCOME_HTML, is_head);
+	}
+	if (strcmp(path_buf, "/ide/publish") == 0 || strcmp(path_buf, "/ide/publish/") == 0) {
+		if (is_options) return resp_send_options(resp);
+		static const char PUBLISH_HTML[] =
+		    "<!doctype html><html><head><meta charset='utf-8'><title>Publish to Roblox</title>"
+		    "<style>body{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#1e1f22;color:#f2f3f5}"
+		    "h1{margin:0 0 12px;font-size:18px}p{color:#b5bac1}code{background:#2b2d31;padding:2px 6px;border-radius:4px}</style>"
+		    "</head><body><h1>Publish Place</h1><p>Upload place binaries directly to <code>POST /rcc/places/&lt;name&gt;</code> on https://roblox.in.net.</p>"
+		    "<p><a href='/ide/welcome' style='color:#60a5fa'>Back to Start Page</a></p></body></html>";
+		return resp_send_static_html(resp, 200, PUBLISH_HTML, is_head);
+	}
+	if (strcasecmp(path_buf, "/ide/ClientToolbox.aspx") == 0) {
+		if (is_options) return resp_send_options(resp);
+		static const char TOOLBOX_HTML[] =
+		    "<!doctype html><html><head><meta charset='utf-8'><title>Roblox Toolbox</title>"
+		    "<style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;background:#1e1f22;color:#f2f3f5}"
+		    "h1{margin:0 0 10px;font-size:16px}p{color:#b5bac1;font-size:13px}code{background:#2b2d31;padding:2px 6px;border-radius:4px}</style>"
+		    "</head><body><h1>Toolbox</h1><p>Assets served from <code>/v1/asset?id=&lt;assetId&gt;</code> via STomp.</p>"
+		    "<p><a href='/ide/welcome' style='color:#60a5fa'>Start Page</a></p></body></html>";
+		return resp_send_static_html(resp, 200, TOOLBOX_HTML, is_head);
+	}
+	if (strcmp(path_buf, "/ide/places/defaultsettings") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"maxPlayerCount\":50,\"socialSlotType\":\"Automatic\",\"customSocialSlotsCount\":4,"
+		    "\"allowCopying\":false,\"currentSavedVersion\":1,\"isRootPlace\":true,"
+		    "\"name\":\"Baseplate\",\"description\":\"\"}",
+		    is_head);
+	}
+	if (strcasecmp(path_buf, "/ide/publish/UploadExistingAsset") == 0 ||
+	    strcasecmp(path_buf, "/ide/publish/uploadnewasset") == 0 ||
+	    strcasecmp(path_buf, "/ide/publish/UploadFromCloudEdit") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "1818", is_head);
+	}
+	if (strcmp(path_buf, "/v1/authentication-ticket") == 0) {
+		if (is_options) return resp_send_options(resp);
+		add_extra_header(resp, "rbx-authentication-ticket: 00000000000000000000000000000000");
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/authentication-ticket/redeem") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/user/universes") == 0 || strcmp(path_buf, "/v1/search/universes") == 0 ||
+	    strcmp(path_buf, "/v1/universes/multiget") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":["
+		    "{\"id\":1818,\"rootPlaceId\":1818,\"name\":\"Crossroads\","
+		    "\"description\":\"The classic Roblox level is back!\",\"creatorType\":\"User\","
+		    "\"creatorTargetId\":1,\"creatorName\":\"Roblox\",\"isActive\":true,\"privacyType\":\"Public\"},"
+		    "{\"id\":189707,\"rootPlaceId\":189707,\"name\":\"Natural Disaster Survival\","
+		    "\"description\":\"Survive natural disasters!\",\"creatorType\":\"User\","
+		    "\"creatorTargetId\":1,\"creatorName\":\"Roblox\",\"isActive\":true,\"privacyType\":\"Public\"}"
+		    "]}",
+		    is_head);
+	}
+	if (strcmp(path_buf, "/v1/universes/multiget/permissions") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"data\":[{\"universeId\":1818,\"canManage\":true,\"canCloudEdit\":true},"
+		    "{\"universeId\":189707,\"canManage\":true,\"canCloudEdit\":true}]}",
+		    is_head);
+	}
+	if (strcmp(path_buf, "/universes/v1/universes/create") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"universeId\":1818,\"rootPlaceId\":1818}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/assets/check-permissions") == 0 || strcmp(path_buf, "/v1/assets/check-actions") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"results\":[],\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/assets/latest-versions") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/asset-quotas") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"quotas\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/v1/GetPlaceSummary") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"placeId\":1818,\"name\":\"Crossroads\",\"builder\":\"Roblox\","
+		    "\"builderId\":1,\"isPlayable\":true,\"universeId\":1818,\"universeRootPlaceId\":1818}",
+		    is_head);
+	}
+	if (strcmp(path_buf, "/v1/MultiGetUniversesActiveSessionMembers") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"universes\":[]}", is_head);
 	}
 	if (strcmp(path_buf, "/v1/users/authenticated") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_authenticated(st, req, resp, is_head);
