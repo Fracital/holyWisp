@@ -358,6 +358,24 @@ static int files_have_same_sha256(const char *a, const char *b, char sha_a[65], 
 	return strcmp(sha_a, sha_b) == 0 ? 1 : 0;
 }
 
+static void copy_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	size_t len = src ? strlen(src) : 0;
+	if (len >= cap) len = cap - 1;
+	if (len > 0) memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
+static void prefix_trunc(char *dst, size_t cap, char prefix, const char *src) {
+	if (!dst || cap == 0) return;
+	if (cap == 1) {
+		dst[0] = '\0';
+		return;
+	}
+	dst[0] = prefix;
+	copy_trunc(dst + 1, cap - 1, src);
+}
+
 static int run_cmd_capture_line(const char *cmd, char *out, size_t out_cap) {
 	FILE *fp = popen(cmd, "r");
 	if (!fp) return -1;
@@ -808,7 +826,7 @@ static void check_shm_arena(const char *shm_dir, int fix, hw_doctor_report *r) {
 			/* Re-init stale foreign-magic segment owned by us in place with valid HWSM header. */
 			if (unlink(full) == 0) {
 				char shm_name[256];
-				snprintf(shm_name, sizeof(shm_name), "/%s", ent->d_name);
+				prefix_trunc(shm_name, sizeof(shm_name), '/', ent->d_name);
 				if (strcmp(shm_dir, "/dev/shm") == 0) {
 					char err[128];
 					hw_shm_arena *a = hw_shm_arena_open(
@@ -827,7 +845,7 @@ static void check_shm_arena(const char *shm_dir, int fix, hw_doctor_report *r) {
 		}
 		bad++;
 		if (st.st_uid != geteuid() && geteuid() != 0) manual = 1;
-		if (!first_bad[0]) snprintf(first_bad, sizeof(first_bad), "%s", ent->d_name);
+		if (!first_bad[0]) copy_trunc(first_bad, sizeof(first_bad), ent->d_name);
 	}
 	closedir(dir);
 

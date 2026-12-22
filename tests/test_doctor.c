@@ -35,6 +35,11 @@ static const hw_doctor_check *find_check(const hw_doctor_report *r, const char *
 	return NULL;
 }
 
+static void join_path(char *dst, size_t cap, const char *dir, const char *rel) {
+	int n = snprintf(dst, cap, "%s/%s", dir, rel);
+	CHECK(n > 0 && (size_t)n < cap, "path truncated: %s/%s", dir, rel);
+}
+
 static void rm_rf_simple(const char *dir) {
 	char cmd[PATH_MAX + 32];
 	int n = snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
@@ -66,15 +71,15 @@ static void test_doctor_detects_and_setup_repairs(void) {
 	char user_home[PATH_MAX], home_dir[PATH_MAX], bin_dir[PATH_MAX];
 	char etc_dir[PATH_MAX], shm_dir[PATH_MAX], self_bin[PATH_MAX];
 	char npmrc[PATH_MAX], bad_shm[PATH_MAX], fake_pid[PATH_MAX];
-	snprintf(user_home, sizeof(user_home), "%s/user", root);
-	snprintf(home_dir, sizeof(home_dir), "%s/user/.holywisp", root);
-	snprintf(bin_dir, sizeof(bin_dir), "%s/user/.local/bin", root);
-	snprintf(etc_dir, sizeof(etc_dir), "%s/etc", root);
-	snprintf(shm_dir, sizeof(shm_dir), "%s/shm", root);
-	snprintf(self_bin, sizeof(self_bin), "%s/self-holywisp", root);
-	snprintf(npmrc, sizeof(npmrc), "%s/.npmrc", user_home);
-	snprintf(bad_shm, sizeof(bad_shm), "%s/holywisp-test-stale", shm_dir);
-	snprintf(fake_pid, sizeof(fake_pid), "%s/holywisp.pid", root);
+	join_path(user_home, sizeof(user_home), root, "user");
+	join_path(home_dir, sizeof(home_dir), root, "user/.holywisp");
+	join_path(bin_dir, sizeof(bin_dir), root, "user/.local/bin");
+	join_path(etc_dir, sizeof(etc_dir), root, "etc");
+	join_path(shm_dir, sizeof(shm_dir), root, "shm");
+	join_path(self_bin, sizeof(self_bin), root, "self-holywisp");
+	join_path(npmrc, sizeof(npmrc), user_home, ".npmrc");
+	join_path(bad_shm, sizeof(bad_shm), shm_dir, "holywisp-test-stale");
+	join_path(fake_pid, sizeof(fake_pid), root, "holywisp.pid");
 
 	CHECK(mkdir(user_home, 0755) == 0, "mkdir user_home");
 	CHECK(mkdir(etc_dir, 0755) == 0, "mkdir etc_dir");
@@ -154,7 +159,7 @@ static void test_doctor_detects_and_setup_repairs(void) {
 
 	/* 5. Replace mcp-shim with a legacy Node shim; doctor flags it, setup replaces it. */
 	char shim_path[PATH_MAX];
-	snprintf(shim_path, sizeof(shim_path), "%s/holywisp-mcp", bin_dir);
+	join_path(shim_path, sizeof(shim_path), bin_dir, "holywisp-mcp");
 	const char *node_shim = "#!/bin/sh\nexec node /opt/holyWisp/mcp/server.mjs \"$@\"\n";
 	write_file(shim_path, node_shim, strlen(node_shim), 0755);
 
@@ -175,7 +180,7 @@ static void test_doctor_detects_and_setup_repairs(void) {
 	valid_hdr[3] = 'H'; /* LE 0x4857534D */
 	valid_hdr[4] = 1;
 	char good_shm[PATH_MAX];
-	snprintf(good_shm, sizeof(good_shm), "%s/holywisp-test-good", shm_dir);
+	join_path(good_shm, sizeof(good_shm), shm_dir, "holywisp-test-good");
 	write_file(good_shm, valid_hdr, sizeof(valid_hdr), 0600);
 
 	hw_doctor_report r7;
