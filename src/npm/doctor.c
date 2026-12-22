@@ -12,10 +12,11 @@
 
 #include "doctor.h"
 
-#include "edge_cli.h"
 #include "holywisp/hw.h"
 #include "holywisp/sha256.h"
 #include "holywisp/shm_arena.h"
+
+#include "edge_cli.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -42,11 +43,16 @@
 
 static const char *status_label(hw_check_status st) {
 	switch (st) {
-	case HW_CHECK_PASS: return "PASS";
-	case HW_CHECK_FIXED: return "FIXED";
-	case HW_CHECK_WARN: return "WARN";
-	case HW_CHECK_FAIL: return "FAIL";
-	case HW_CHECK_SKIP: return "SKIP";
+	case HW_CHECK_PASS:
+		return "PASS";
+	case HW_CHECK_FIXED:
+		return "FIXED";
+	case HW_CHECK_WARN:
+		return "WARN";
+	case HW_CHECK_FAIL:
+		return "FAIL";
+	case HW_CHECK_SKIP:
+		return "SKIP";
 	}
 	return "UNKNOWN";
 }
@@ -67,11 +73,21 @@ static void report_add(hw_doctor_report *r, const char *name, hw_check_status st
 	if (n < 0) c->detail[0] = '\0';
 
 	switch (st) {
-	case HW_CHECK_PASS: r->passed++; break;
-	case HW_CHECK_FIXED: r->fixed++; break;
-	case HW_CHECK_WARN: r->warnings++; break;
-	case HW_CHECK_FAIL: r->failed++; break;
-	case HW_CHECK_SKIP: r->passed++; break;
+	case HW_CHECK_PASS:
+		r->passed++;
+		break;
+	case HW_CHECK_FIXED:
+		r->fixed++;
+		break;
+	case HW_CHECK_WARN:
+		r->warnings++;
+		break;
+	case HW_CHECK_FAIL:
+		r->failed++;
+		break;
+	case HW_CHECK_SKIP:
+		r->passed++;
+		break;
 	}
 	if (c->needs_human) r->manual++;
 }
@@ -138,8 +154,7 @@ static int resolve_defaults(const hw_doctor_opts *in, char *user_home, size_t uh
 
 	*etc_dir = (in && in->etc_dir && *in->etc_dir) ? in->etc_dir : "/etc/holywisp";
 	*shm_dir = (in && in->shm_dir && *in->shm_dir) ? in->shm_dir : "/dev/shm";
-	*registry_url =
-	    (in && in->registry_url && *in->registry_url) ? in->registry_url : HW_DOCTOR_DEFAULT_REGISTRY;
+	*registry_url = (in && in->registry_url && *in->registry_url) ? in->registry_url : HW_DOCTOR_DEFAULT_REGISTRY;
 	*pid_file = (in && in->pid_file && *in->pid_file) ? in->pid_file : "/run/holywisp/holywisp.pid";
 	return 0;
 }
@@ -274,8 +289,7 @@ static int format_shim(const char *home_dir, const char *bin_dir, const char *na
 	char home_q[PATH_MAX];
 	char bin_q[PATH_MAX];
 	char native_q[PATH_MAX];
-	if (sh_quote_into(home_dir, home_q, sizeof(home_q)) != 0 ||
-	    sh_quote_into(bin_dir, bin_q, sizeof(bin_q)) != 0 ||
+	if (sh_quote_into(home_dir, home_q, sizeof(home_q)) != 0 || sh_quote_into(bin_dir, bin_q, sizeof(bin_q)) != 0 ||
 	    sh_quote_into(native_bin, native_q, sizeof(native_q)) != 0) {
 		return -1;
 	}
@@ -343,8 +357,7 @@ static int shim_is_native_and_exec(const char *shim_path, const char *expected_n
 	int n = read_small_file(shim_path, buf, sizeof(buf));
 	if (n <= 0) return 0;
 	/* Reject legacy Node/JS shims. */
-	if (strstr(buf, "server.mjs") || strstr(buf, "cli.mjs") || strstr(buf, "exec node") ||
-	    strstr(buf, "/node ")) {
+	if (strstr(buf, "server.mjs") || strstr(buf, "cli.mjs") || strstr(buf, "exec node") || strstr(buf, "/node ")) {
 		return 0;
 	}
 	if (expected_native && *expected_native && strstr(buf, expected_native)) return 1;
@@ -416,14 +429,12 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		char sha_self[65] = {0};
 		char sha_inst[65] = {0};
 		int need_copy = 1;
-		if (access(native_bin, X_OK) == 0 &&
-		    files_have_same_sha256(self_bin, native_bin, sha_self, sha_inst) == 1) {
+		if (access(native_bin, X_OK) == 0 && files_have_same_sha256(self_bin, native_bin, sha_self, sha_inst) == 1) {
 			need_copy = 0;
 		}
 		if (need_copy) {
 			if (copy_file_atomic(self_bin, native_bin, 0755) != 0) {
-				report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to install %s: %s", native_bin,
-				           strerror(errno));
+				report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to install %s: %s", native_bin, strerror(errno));
 				snprintf(out_target_bin, out_cap, "%s", self_bin);
 				return;
 			}
@@ -436,11 +447,9 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		if (sn > 0) {
 			char cur_shim[PATH_MAX * 4];
 			int cur_n = read_small_file(bin_shim, cur_shim, sizeof(cur_shim));
-			if (cur_n != sn || memcmp(cur_shim, expected_shim, (size_t)sn) != 0 ||
-			    access(bin_shim, X_OK) != 0) {
+			if (cur_n != sn || memcmp(cur_shim, expected_shim, (size_t)sn) != 0 || access(bin_shim, X_OK) != 0) {
 				if (write_shim_atomic(bin_shim, expected_shim, (size_t)sn) != 0) {
-					report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to write %s: %s", bin_shim,
-					           strerror(errno));
+					report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to write %s: %s", bin_shim, strerror(errno));
 					snprintf(out_target_bin, out_cap, "%s", native_bin);
 					return;
 				}
@@ -449,8 +458,8 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		}
 
 		snprintf(out_target_bin, out_cap, "%s", native_bin);
-		report_add(r, "binary", did_fix ? HW_CHECK_FIXED : HW_CHECK_PASS, 0,
-		           "%s (v%s%s, sha256=%.16s...)", native_bin, HW_VERSION, HW_VERSION_SUFFIX, sha_inst);
+		report_add(r, "binary", did_fix ? HW_CHECK_FIXED : HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)", native_bin,
+		           HW_VERSION, HW_VERSION_SUFFIX, sha_inst);
 		return;
 	}
 
@@ -462,16 +471,16 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 			return;
 		}
 		snprintf(out_target_bin, out_cap, "%s", access(native_bin, X_OK) == 0 ? native_bin : found);
-		report_add(r, "binary", HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)", found, HW_VERSION,
-		           HW_VERSION_SUFFIX, sha);
+		report_add(r, "binary", HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)", found, HW_VERSION, HW_VERSION_SUFFIX,
+		           sha);
 		return;
 	}
 	if (access(native_bin, X_OK) == 0) {
 		char sha[65] = {0};
 		hw_doctor_sha256_file(native_bin, sha);
 		snprintf(out_target_bin, out_cap, "%s", native_bin);
-		report_add(r, "binary", HW_CHECK_WARN, 1,
-		           "holywisp not in PATH; native binary exists at %s (sha256=%.16s...)", native_bin, sha);
+		report_add(r, "binary", HW_CHECK_WARN, 1, "holywisp not in PATH; native binary exists at %s (sha256=%.16s...)",
+		           native_bin, sha);
 		return;
 	}
 	if (have_self) {
@@ -534,8 +543,7 @@ static void check_mcp_shim(const hw_doctor_opts *opts, const char *home_dir, con
 		return;
 	}
 	if (!shim_is_native_and_exec(check_path, target)) {
-		report_add(r, "mcp-shim", HW_CHECK_FAIL, 0, "%s is not executable or still references Node/JS",
-		           check_path);
+		report_add(r, "mcp-shim", HW_CHECK_FAIL, 0, "%s is not executable or still references Node/JS", check_path);
 		return;
 	}
 	report_add(r, "mcp-shim", HW_CHECK_PASS, 0, "%s is executable and targets native binary", check_path);
@@ -645,8 +653,8 @@ static void check_npmrc(const char *user_home, int fix, hw_doctor_report *r) {
 	}
 	if (fix) {
 		if (st.st_uid != geteuid() && geteuid() != 0) {
-			report_add(r, "npmrc", HW_CHECK_FAIL, 1, "%s mode %04o owned by uid %u; refusing chmod", path,
-			           mode, (unsigned)st.st_uid);
+			report_add(r, "npmrc", HW_CHECK_FAIL, 1, "%s mode %04o owned by uid %u; refusing chmod", path, mode,
+			           (unsigned)st.st_uid);
 			return;
 		}
 		if (chmod(path, 0600) != 0) {
@@ -691,8 +699,7 @@ static void check_config(const char *home_dir, const char *etc_dir, int is_serve
 	snprintf(edge_conf, sizeof(edge_conf), "%s/holywisp.conf", etc_dir);
 	int have_edge_conf = (stat(edge_conf, &st) == 0);
 	if (is_server && !have_edge_conf) {
-		report_add(r, "config", HW_CHECK_FAIL, 1, "server config %s missing (requires operator setup)",
-		           edge_conf);
+		report_add(r, "config", HW_CHECK_FAIL, 1, "server config %s missing (requires operator setup)", edge_conf);
 		return;
 	}
 	if (have_edge_conf && (st.st_mode & 0002U) != 0) {
@@ -715,8 +722,8 @@ static void check_registry(const hw_doctor_opts *opts, const char *registry_url,
 	long latency_ms = 0;
 	if (hw_edge_http_get(registry_url, body, sizeof(body), &http_status, &latency_ms, err, sizeof(err)) != 0 ||
 	    http_status <= 0 || http_status >= 500) {
-		report_add(r, "registry", HW_CHECK_FAIL, 1, "%s unreachable (status=%d %s)", registry_url,
-		           http_status, err[0] ? err : "network error");
+		report_add(r, "registry", HW_CHECK_FAIL, 1, "%s unreachable (status=%d %s)", registry_url, http_status,
+		           err[0] ? err : "network error");
 		return;
 	}
 	report_add(r, "registry", HW_CHECK_PASS, 0, "%s reachable (HTTP %d, %ld ms)", registry_url, http_status,
@@ -754,12 +761,11 @@ static void check_edge_unit(const hw_doctor_opts *opts, const char *pid_file, in
 		if (read_small_file(pid_file, buf, sizeof(buf)) > 0) {
 			long pid = strtol(buf, NULL, 10);
 			if (pid > 1 && kill((pid_t)pid, 0) == 0) {
-				report_add(r, "edge-unit", HW_CHECK_PASS, 0, "holywisp running (pid=%ld, v%s%s)", pid,
-				           HW_VERSION, HW_VERSION_SUFFIX);
+				report_add(r, "edge-unit", HW_CHECK_PASS, 0, "holywisp running (pid=%ld, v%s%s)", pid, HW_VERSION,
+				           HW_VERSION_SUFFIX);
 				return;
 			}
-			report_add(r, "edge-unit", HW_CHECK_FAIL, 1, "stale pid file %s (pid=%ld not running)", pid_file,
-			           pid);
+			report_add(r, "edge-unit", HW_CHECK_FAIL, 1, "stale pid file %s (pid=%ld not running)", pid_file, pid);
 			return;
 		}
 	}
@@ -770,12 +776,10 @@ static void check_edge_unit(const hw_doctor_opts *opts, const char *pid_file, in
 	char out[128];
 	if (run_cmd_capture_line("systemctl is-active holywisp.service 2>/dev/null", out, sizeof(out)) == 0 &&
 	    strcmp(out, "active") == 0) {
-		report_add(r, "edge-unit", HW_CHECK_PASS, 0, "holywisp.service active (v%s%s)", HW_VERSION,
-		           HW_VERSION_SUFFIX);
+		report_add(r, "edge-unit", HW_CHECK_PASS, 0, "holywisp.service active (v%s%s)", HW_VERSION, HW_VERSION_SUFFIX);
 		return;
 	}
-	report_add(r, "edge-unit", HW_CHECK_WARN, 1, "holywisp.service not active (%s)",
-	           out[0] ? out : "not installed");
+	report_add(r, "edge-unit", HW_CHECK_WARN, 1, "holywisp.service not active (%s)", out[0] ? out : "not installed");
 }
 
 static uint32_t read_u32_le(const uint8_t *p) {
@@ -829,9 +833,8 @@ static void check_shm_arena(const char *shm_dir, int fix, hw_doctor_report *r) {
 				prefix_trunc(shm_name, sizeof(shm_name), '/', ent->d_name);
 				if (strcmp(shm_dir, "/dev/shm") == 0) {
 					char err[128];
-					hw_shm_arena *a = hw_shm_arena_open(
-					    shm_name, HW_DOCTOR_SHM_MIN_SIZE,
-					    HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE, err, sizeof(err));
+					hw_shm_arena *a = hw_shm_arena_open(shm_name, HW_DOCTOR_SHM_MIN_SIZE,
+					                                    HW_SHM_READ | HW_SHM_WRITE | HW_SHM_CREATE, err, sizeof(err));
 					if (a) {
 						/* Recreated and verified; close unlinks only if we created it,
 						 * so keep file clean by writing a minimal valid header directly
@@ -854,14 +857,13 @@ static void check_shm_arena(const char *shm_dir, int fix, hw_doctor_report *r) {
 		return;
 	}
 	if (bad > 0) {
-		report_add(r, "shm-arena", HW_CHECK_FAIL, manual,
-		           "%d invalid/foreign-magic segment(s) in %s (first: %s)%s", bad, shm_dir, first_bad,
-		           manual ? " (owned by another user)" : "");
+		report_add(r, "shm-arena", HW_CHECK_FAIL, manual, "%d invalid/foreign-magic segment(s) in %s (first: %s)%s",
+		           bad, shm_dir, first_bad, manual ? " (owned by another user)" : "");
 		return;
 	}
 	if (fixed > 0) {
-		report_add(r, "shm-arena", HW_CHECK_FIXED, 0, "removed %d stale foreign-magic segment(s) from %s",
-		           fixed, shm_dir);
+		report_add(r, "shm-arena", HW_CHECK_FIXED, 0, "removed %d stale foreign-magic segment(s) from %s", fixed,
+		           shm_dir);
 		return;
 	}
 	report_add(r, "shm-arena", HW_CHECK_PASS, 0, "%d arena segment(s) verified in %s", found, shm_dir);
@@ -890,19 +892,18 @@ static void check_disk_worktrees(const char *user_home, hw_doctor_report *r) {
 	}
 
 	if (free_bytes < HW_DOCTOR_MIN_DISK_BYTES || free_pct < 5.0) {
-		report_add(r, "disk-worktrees", HW_CHECK_WARN, 1,
-		           "low disk: %.1f GiB free (%.1f%%), worktrees=%d", free_gib, free_pct, wt_count);
+		report_add(r, "disk-worktrees", HW_CHECK_WARN, 1, "low disk: %.1f GiB free (%.1f%%), worktrees=%d", free_gib,
+		           free_pct, wt_count);
 		return;
 	}
 	if (wt_count >= 3) {
 		report_add(r, "disk-worktrees", HW_CHECK_WARN, 1,
-		           "disk ok (%.1f GiB free, %.1f%%), %d git worktrees (>= 3 limit)", free_gib, free_pct,
-		           wt_count);
+		           "disk ok (%.1f GiB free, %.1f%%), %d git worktrees (>= 3 limit)", free_gib, free_pct, wt_count);
 		return;
 	}
 	if (wt_count > 0) {
-		report_add(r, "disk-worktrees", HW_CHECK_PASS, 0, "%.1f GiB free (%.1f%%), %d git worktree(s)",
-		           free_gib, free_pct, wt_count);
+		report_add(r, "disk-worktrees", HW_CHECK_PASS, 0, "%.1f GiB free (%.1f%%), %d git worktree(s)", free_gib,
+		           free_pct, wt_count);
 	} else {
 		report_add(r, "disk-worktrees", HW_CHECK_PASS, 0, "%.1f GiB free (%.1f%%)", free_gib, free_pct);
 	}
@@ -964,13 +965,20 @@ static void print_json_escaped(FILE *out, const char *s) {
 	fputc('"', out);
 	for (const char *p = s; *p; p++) {
 		unsigned char c = (unsigned char)*p;
-		if (c == '"') fputs("\\\"", out);
-		else if (c == '\\') fputs("\\\\", out);
-		else if (c == '\n') fputs("\\n", out);
-		else if (c == '\r') fputs("\\r", out);
-		else if (c == '\t') fputs("\\t", out);
-		else if (c < 0x20) fprintf(out, "\\u%04x", (unsigned)c);
-		else fputc((int)c, out);
+		if (c == '"')
+			fputs("\\\"", out);
+		else if (c == '\\')
+			fputs("\\\\", out);
+		else if (c == '\n')
+			fputs("\\n", out);
+		else if (c == '\r')
+			fputs("\\r", out);
+		else if (c == '\t')
+			fputs("\\t", out);
+		else if (c < 0x20)
+			fprintf(out, "\\u%04x", (unsigned)c);
+		else
+			fputc((int)c, out);
 	}
 	fputc('"', out);
 }
@@ -989,8 +997,7 @@ void hw_doctor_print(const hw_doctor_report *report, const char *mode, int json,
 			print_json_escaped(out, c->detail);
 			fputc('}', out);
 		}
-		fprintf(out,
-		        "],\"summary\":{\"passed\":%d,\"fixed\":%d,\"failed\":%d,\"warnings\":%d,\"manual\":%d}}\n",
+		fprintf(out, "],\"summary\":{\"passed\":%d,\"fixed\":%d,\"failed\":%d,\"warnings\":%d,\"manual\":%d}}\n",
 		        report->passed, report->fixed, report->failed, report->warnings, report->manual);
 		return;
 	}
@@ -1006,8 +1013,7 @@ void hw_doctor_print(const hw_doctor_report *report, const char *mode, int json,
 }
 
 static void print_usage(const char *cmd, FILE *out) {
-	fprintf(out,
-	        "Usage: holywisp %s [--json] [--offline] [--registry URL] [--home DIR] [--bin-dir DIR] [--help]\n",
+	fprintf(out, "Usage: holywisp %s [--json] [--offline] [--registry URL] [--home DIR] [--bin-dir DIR] [--help]\n",
 	        cmd);
 }
 
