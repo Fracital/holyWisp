@@ -14,6 +14,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -314,6 +315,21 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	out->gh_required_context_count = 0;
 	if (!json || !json[0]) return;
 	parse_commands_obj(json, out);
+	(void)json_get_str_in(json, "releaseTag", out->release_tag, sizeof(out->release_tag));
+	(void)json_get_str_in(json, "pmDir", out->pm_package_dir, sizeof(out->pm_package_dir));
+	const char *ap = strstr(json, "\"approvalRequired\"");
+	if (!ap) ap = strstr(json, "\"approvalGate\"");
+	if (ap && (ap = strchr(ap, ':')) != NULL) {
+		ap++;
+		while (*ap == ' ' || *ap == '\t') ap++;
+		if (strncmp(ap, "true", 4) == 0) out->approval_required = 1;
+	}
+	char creds_tmp[8][128];
+	int ncreds = json_parse_str_array(json, "credentials", creds_tmp, 8, 32);
+	out->credential_count = ncreds;
+	for (int i = 0; i < ncreds; i++) {
+		snprintf(out->credentials[i], sizeof(out->credentials[i]), "%.31s", creds_tmp[i]);
+	}
 	const char *ghsec = strstr(json, "\"github\"");
 	if (ghsec) {
 		const char *gbrace = strchr(ghsec, '{');
@@ -542,6 +558,7 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    "{\"ok\":true,\"targets\":{"
 	    "\"linux-x64\":{\"available\":true,\"native\":true,\"sandbox\":%s,\"ccache\":%s%s%s},"
 	    "\"windows-x64\":{\"available\":%s,\"mingw\":%s%s%s,\"wine\":%s%s%s,\"isolatedPrefixTemplate\":\"/tmp/holywisp-ci/wine/<runId>\"},"
+	    "\"windows-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"target\":\"aarch64-windows-gnu\"},"
 	    "\"linux-arm64\":{\"available\":%s,\"gcc\":%s%s%s,\"zig\":%s%s%s,\"qemu\":%s%s%s},"
 	    "\"macos-x64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"dmgBytes\":%lld,\"xnuMetalAvailable\":%s},"
 	    "\"macos-arm64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"xnuMetalAvailable\":%s}"
@@ -549,6 +566,7 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    bwrap_ok ? "true" : "false", has_ccache ? "\"" : "", has_ccache ? ccache : "null", has_ccache ? "\"" : "",
 	    (has_mingw || has_wine) ? "true" : "false", has_mingw ? "\"" : "", has_mingw ? mingw : "null",
 	    has_mingw ? "\"" : "", has_wine ? "\"" : "", has_wine ? wine : "null", has_wine ? "\"" : "",
+	    has_zig ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "",
 	    (has_arm || has_zig) ? "true" : "false", has_arm ? "\"" : "", has_arm ? aarch64_gcc : "null",
 	    has_arm ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_qemu ? "\"" : "",
 	    has_qemu ? qemu : "null", has_qemu ? "\"" : "", (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "",
@@ -591,6 +609,11 @@ typedef struct {
 	char public_url[256];
 	char webhook_secret[256];
 	char api_token[256];
+	char gh_token[256];
+	char approval_token[256];
+	char signing_cert[512];
+	char aws_key_id[256];
+	char aws_secret_key[256];
 } ci_secrets;
 
 static void load_secrets(ci_secrets *s) {
@@ -602,7 +625,7 @@ static void load_secrets(ci_secrets *s) {
 		snprintf(path, sizeof(path), "%s/.config/holywisp-ci/secrets.env", home);
 		FILE *f = fopen(path, "r");
 		if (f) {
-			char line[512];
+			char line[1024];
 			while (fgets(line, sizeof(line), f)) {
 				char *eq = strchr(line, '=');
 				if (!eq || line[0] == '#') continue;
@@ -616,6 +639,16 @@ static void load_secrets(ci_secrets *s) {
 					snprintf(s->webhook_secret, sizeof(s->webhook_secret), "%s", val);
 				else if (strcmp(line, "HW_CI_API_TOKEN") == 0)
 					snprintf(s->api_token, sizeof(s->api_token), "%s", val);
+				else if (strcmp(line, "HW_CI_GH_TOKEN") == 0)
+					snprintf(s->gh_token, sizeof(s->gh_token), "%s", val);
+				else if (strcmp(line, "HW_CI_APPROVAL_TOKEN") == 0)
+					snprintf(s->approval_token, sizeof(s->approval_token), "%s", val);
+				else if (strcmp(line, "HW_CI_SIGNING_CERT") == 0)
+					snprintf(s->signing_cert, sizeof(s->signing_cert), "%s", val);
+				else if (strcmp(line, "HW_CI_AWS_ACCESS_KEY_ID") == 0)
+					snprintf(s->aws_key_id, sizeof(s->aws_key_id), "%s", val);
+				else if (strcmp(line, "HW_CI_AWS_SECRET_ACCESS_KEY") == 0)
+					snprintf(s->aws_secret_key, sizeof(s->aws_secret_key), "%s", val);
 			}
 			fclose(f);
 		}
@@ -623,9 +656,25 @@ static void load_secrets(ci_secrets *s) {
 	const char *eu = getenv("HW_CI_PUBLIC_URL");
 	const char *ew = getenv("HW_CI_WEBHOOK_SECRET");
 	const char *ea = getenv("HW_CI_API_TOKEN");
+	const char *eg = getenv("HW_CI_GH_TOKEN");
+	const char *eap = getenv("HW_CI_APPROVAL_TOKEN");
+	const char *esc = getenv("HW_CI_SIGNING_CERT");
+	const char *eak = getenv("HW_CI_AWS_ACCESS_KEY_ID");
+	const char *eas = getenv("HW_CI_AWS_SECRET_ACCESS_KEY");
 	if (eu && eu[0]) snprintf(s->public_url, sizeof(s->public_url), "%s", eu);
 	if (ew && ew[0]) snprintf(s->webhook_secret, sizeof(s->webhook_secret), "%s", ew);
 	if (ea && ea[0]) snprintf(s->api_token, sizeof(s->api_token), "%s", ea);
+	if (eg && eg[0]) snprintf(s->gh_token, sizeof(s->gh_token), "%s", eg);
+	if (eap && eap[0]) snprintf(s->approval_token, sizeof(s->approval_token), "%s", eap);
+	if (esc && esc[0]) snprintf(s->signing_cert, sizeof(s->signing_cert), "%s", esc);
+	if (eak && eak[0]) snprintf(s->aws_key_id, sizeof(s->aws_key_id), "%s", eak);
+	if (eas && eas[0]) snprintf(s->aws_secret_key, sizeof(s->aws_secret_key), "%s", eas);
+}
+
+int hw_ci_check_approval(const char *expected_token, const char *provided_token) {
+	if (!expected_token || strlen(expected_token) < 16) return 0;
+	if (!provided_token || strlen(provided_token) < 16) return 0;
+	return hw_ci_ct_equal(expected_token, provided_token);
 }
 
 // --- Scrubbed exec runner ---
@@ -1328,6 +1377,442 @@ static int report_gh_status(const ci_run *r, const char *state, const char *desc
 	return 0;
 }
 
+// --- Pure C11 dlopen(libcurl.so.4) helper for GitHub Releases ---
+
+typedef void hw_ci_curl;
+typedef struct hw_ci_curl_slist hw_ci_curl_slist;
+typedef size_t (*hw_ci_curl_write_fn)(char *ptr, size_t size, size_t nmemb, void *userdata);
+
+enum {
+	HW_CI_CURLE_OK = 0,
+	HW_CI_CURLOPT_URL = 10002,
+	HW_CI_CURLOPT_WRITEDATA = 10001,
+	HW_CI_CURLOPT_POSTFIELDS = 10015,
+	HW_CI_CURLOPT_HTTPHEADER = 10023,
+	HW_CI_CURLOPT_USERAGENT = 10018,
+	HW_CI_CURLOPT_CUSTOMREQUEST = 10036,
+	HW_CI_CURLOPT_WRITEFUNCTION = 20011,
+	HW_CI_CURLOPT_TIMEOUT = 13,
+	HW_CI_CURLOPT_POST = 47,
+	HW_CI_CURLOPT_POSTFIELDSIZE_LARGE = 30120,
+	HW_CI_CURLINFO_RESPONSE_CODE = 0x200002,
+};
+
+typedef struct {
+	void *handle;
+	int loaded;
+	int (*global_init)(long flags);
+	hw_ci_curl *(*easy_init)(void);
+	void (*easy_cleanup)(hw_ci_curl *c);
+	int (*easy_setopt)(hw_ci_curl *c, int opt, ...);
+	int (*easy_perform)(hw_ci_curl *c);
+	int (*easy_getinfo)(hw_ci_curl *c, int info, ...);
+	hw_ci_curl_slist *(*slist_append)(hw_ci_curl_slist *list, const char *s);
+	void (*slist_free_all)(hw_ci_curl_slist *list);
+} hw_ci_curl_api;
+
+static pthread_once_t g_ci_curl_once = PTHREAD_ONCE_INIT;
+static hw_ci_curl_api g_ci_curl;
+
+static void ci_curl_load_once(void) {
+	static const char *const libs[] = {"libcurl.so.4", "libcurl.so", NULL};
+	void *h = NULL;
+	for (int i = 0; libs[i]; i++) {
+		h = dlopen(libs[i], RTLD_LAZY | RTLD_LOCAL);
+		if (h) break;
+	}
+	if (!h) return;
+#define CI_LOAD_SYM(field, sym)                    \
+	do {                                           \
+		void *fn = dlsym(h, #sym);                 \
+		if (!fn) {                                 \
+			dlclose(h);                            \
+			return;                                \
+		}                                          \
+		memcpy(&g_ci_curl.field, &fn, sizeof(fn)); \
+	} while (0)
+	CI_LOAD_SYM(global_init, curl_global_init);
+	CI_LOAD_SYM(easy_init, curl_easy_init);
+	CI_LOAD_SYM(easy_cleanup, curl_easy_cleanup);
+	CI_LOAD_SYM(easy_setopt, curl_easy_setopt);
+	CI_LOAD_SYM(easy_perform, curl_easy_perform);
+	CI_LOAD_SYM(easy_getinfo, curl_easy_getinfo);
+	CI_LOAD_SYM(slist_append, curl_slist_append);
+	CI_LOAD_SYM(slist_free_all, curl_slist_free_all);
+#undef CI_LOAD_SYM
+	g_ci_curl.handle = h;
+	(void)g_ci_curl.global_init(3L);
+	g_ci_curl.loaded = 1;
+}
+
+typedef struct {
+	char *data;
+	size_t len;
+	size_t cap;
+} ci_curl_buf;
+
+static size_t ci_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
+	ci_curl_buf *b = (ci_curl_buf *)ud;
+	size_t n = size * nmemb;
+	if (!b || !b->data || b->cap == 0) return n;
+	size_t avail = b->cap - 1 - b->len;
+	if (n > avail) n = avail;
+	if (n > 0) {
+		memcpy(b->data + b->len, ptr, n);
+		b->len += n;
+		b->data[b->len] = '\0';
+	}
+	return size * nmemb;
+}
+
+static int ci_curl_request(const char *method, const char *url, const char *token, const char *content_type,
+                           const void *body, size_t body_len, long timeout_s, char *resp_buf, size_t resp_cap,
+                           long *http_code_out) {
+	pthread_once(&g_ci_curl_once, ci_curl_load_once);
+	if (!g_ci_curl.loaded) return -1;
+	hw_ci_curl *c = g_ci_curl.easy_init();
+	if (!c) return -1;
+	ci_curl_buf cb = {resp_buf, 0, resp_cap};
+	if (resp_buf && resp_cap > 0) resp_buf[0] = '\0';
+	hw_ci_curl_slist *hdrs = NULL;
+	hdrs = g_ci_curl.slist_append(hdrs, "Accept: application/vnd.github+json");
+	hdrs = g_ci_curl.slist_append(hdrs, "X-GitHub-Api-Version: 2022-11-28");
+	char auth_hdr[320];
+	if (token && token[0]) {
+		snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", token);
+		hdrs = g_ci_curl.slist_append(hdrs, auth_hdr);
+	}
+	char ct_hdr[128];
+	if (content_type && content_type[0]) {
+		snprintf(ct_hdr, sizeof(ct_hdr), "Content-Type: %s", content_type);
+		hdrs = g_ci_curl.slist_append(hdrs, ct_hdr);
+	}
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_URL, url);
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_USERAGENT, "holywisp-ci/2.0");
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_HTTPHEADER, hdrs);
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_CUSTOMREQUEST, method);
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_TIMEOUT, timeout_s > 0 ? timeout_s : 30L);
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_WRITEFUNCTION, (hw_ci_curl_write_fn)ci_curl_write_cb);
+	g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_WRITEDATA, &cb);
+	if (body && body_len > 0) {
+		g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_POSTFIELDS, body);
+		g_ci_curl.easy_setopt(c, HW_CI_CURLOPT_POSTFIELDSIZE_LARGE, (long long)body_len);
+	}
+	int crc = g_ci_curl.easy_perform(c);
+	long code = 0;
+	if (crc == HW_CI_CURLE_OK) g_ci_curl.easy_getinfo(c, HW_CI_CURLINFO_RESPONSE_CODE, &code);
+	if (http_code_out) *http_code_out = code;
+	g_ci_curl.slist_free_all(hdrs);
+	g_ci_curl.easy_cleanup(c);
+	return crc == HW_CI_CURLE_OK ? 0 : -1;
+}
+
+static int ci_cmp_cstr(const void *a, const void *b) {
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int ci_url_encode_name(const char *src, char *dst, size_t cap) {
+	static const char hex[] = "0123456789ABCDEF";
+	size_t o = 0;
+	for (const char *p = src; *p && o + 4 < cap; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+			dst[o++] = (char)c;
+		} else {
+			dst[o++] = '%';
+			dst[o++] = hex[(c >> 4) & 0xf];
+			dst[o++] = hex[c & 0xf];
+		}
+	}
+	dst[o] = '\0';
+	return (int)o;
+}
+
+static uint64_t json_get_u64_in(const char *json, const char *key) {
+	if (!json || !key) return 0;
+	char pat[128];
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	const char *p = strstr(json, pat);
+	if (!p) return 0;
+	p = strchr(p + strlen(pat), ':');
+	if (!p) return 0;
+	p++;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (!isdigit((unsigned char)*p)) return 0;
+	return strtoull(p, NULL, 10);
+}
+
+static uint64_t ci_find_asset_id(const char *release_json, const char *filename) {
+	if (!release_json || !filename || !filename[0]) return 0;
+	const char *asec = strstr(release_json, "\"assets\"");
+	if (!asec) return 0;
+	const char *p = strchr(asec, '[');
+	if (!p) return 0;
+	char target[320];
+	snprintf(target, sizeof(target), "\"name\":\"%s\"", filename);
+	char target_sp[320];
+	snprintf(target_sp, sizeof(target_sp), "\"name\": \"%s\"", filename);
+	// Walk each object in the assets array and match both id and name within the same entry.
+	while (*p && *p != ']') {
+		const char *obj = strchr(p, '{');
+		if (!obj) break;
+		int depth = 1;
+		const char *q = obj + 1;
+		while (*q && depth > 0) {
+			if (*q == '{')
+				depth++;
+			else if (*q == '}')
+				depth--;
+			q++;
+		}
+		size_t olen = (size_t)(q - obj);
+		char *entry = malloc(olen + 1);
+		if (!entry) return 0;
+		memcpy(entry, obj, olen);
+		entry[olen] = '\0';
+		uint64_t found = 0;
+		if (strstr(entry, target) || strstr(entry, target_sp)) {
+			found = json_get_u64_in(entry, "id");
+		}
+		free(entry);
+		if (found > 0) return found;
+		p = q;
+	}
+	return 0;
+}
+
+static int ci_resolve_gh_token(const char *explicit_tok, char *out, size_t cap) {
+	if (explicit_tok && explicit_tok[0]) {
+		snprintf(out, cap, "%s", explicit_tok);
+		return 0;
+	}
+	const char *env_tok = getenv("HW_CI_GH_TOKEN");
+	if (env_tok && env_tok[0]) {
+		snprintf(out, cap, "%s", env_tok);
+		return 0;
+	}
+	FILE *tp = popen("gh auth token 2>/dev/null", "r");
+	if (!tp) return -1;
+	out[0] = '\0';
+	if (fgets(out, (int)cap, tp)) {
+		size_t tl = strlen(out);
+		while (tl > 0 && (out[tl - 1] == '\n' || out[tl - 1] == '\r')) out[--tl] = '\0';
+	}
+	pclose(tp);
+	return out[0] ? 0 : -1;
+}
+
+int hw_ci_compute_sha256sums(const char *assets_dir, char *out_sums_path, size_t out_cap) {
+	if (!assets_dir || !assets_dir[0]) return -1;
+	DIR *d = opendir(assets_dir);
+	if (!d) return -1;
+	char *names[128];
+	int count = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL && count < 128) {
+		if (de->d_name[0] == '.') continue;
+		if (strcmp(de->d_name, "SHA256SUMS") == 0) continue;
+		char fp[1024];
+		snprintf(fp, sizeof(fp), "%s/%s", assets_dir, de->d_name);
+		struct stat st;
+		if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+		names[count] = strdup(de->d_name);
+		if (names[count]) count++;
+	}
+	closedir(d);
+	if (count == 0) return 0;
+	qsort(names, (size_t)count, sizeof(names[0]), ci_cmp_cstr);
+	char sums_path[1024];
+	snprintf(sums_path, sizeof(sums_path), "%s/SHA256SUMS", assets_dir);
+	FILE *sf = fopen(sums_path, "w");
+	if (!sf) {
+		for (int i = 0; i < count; i++) free(names[i]);
+		return -1;
+	}
+	int written = 0;
+	uint8_t buf[65536];
+	for (int i = 0; i < count; i++) {
+		char fp[1024];
+		snprintf(fp, sizeof(fp), "%s/%s", assets_dir, names[i]);
+		FILE *f = fopen(fp, "rb");
+		if (f) {
+			hw_sha256_ctx ctx;
+			hw_sha256_init(&ctx);
+			size_t rn;
+			while ((rn = fread(buf, 1, sizeof(buf), f)) > 0) {
+				hw_sha256_update(&ctx, buf, rn);
+			}
+			fclose(f);
+			uint8_t digest[HW_SHA256_LEN];
+			hw_sha256_final(&ctx, digest);
+			char hex[HW_SHA256_LEN * 2 + 1];
+			hex_encode(digest, HW_SHA256_LEN, hex);
+			fprintf(sf, "%s  %s\n", hex, names[i]);
+			written++;
+		}
+		free(names[i]);
+	}
+	fclose(sf);
+	if (out_sums_path && out_cap > 0) snprintf(out_sums_path, out_cap, "%s", sums_path);
+	return written;
+}
+
+int hw_ci_release_github(const char *repo_full, const char *tag, const char *target_sha, const char *title,
+                         const char *notes, const char *assets_dir, int prerelease, int dry_run, const char *gh_token,
+                         char *err_buf, size_t err_cap) {
+	if (!repo_full || !repo_full[0] || !tag || !tag[0]) {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "missing repo or tag");
+		return -1;
+	}
+	if (assets_dir && assets_dir[0]) {
+		char sums_path[1024] = "";
+		if (hw_ci_compute_sha256sums(assets_dir, sums_path, sizeof(sums_path)) < 0) {
+			if (err_buf && err_cap) snprintf(err_buf, err_cap, "failed to compute SHA256SUMS in %s", assets_dir);
+			return -1;
+		}
+	}
+	char tok[256] = "";
+	if (ci_resolve_gh_token(gh_token, tok, sizeof(tok)) != 0) {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "no GitHub token (set HW_CI_GH_TOKEN or gh auth login)");
+		return -1;
+	}
+	if (dry_run) return 0;
+
+	char *resp = calloc(1, 262144);
+	if (!resp) {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "out of memory");
+		return -1;
+	}
+	char url[512];
+	long code = 0;
+	snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/tags/%s", repo_full, tag);
+	int rc = ci_curl_request("GET", url, tok, NULL, NULL, 0, 20, resp, 262144, &code);
+	if (rc != 0) {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "libcurl GET %s failed", url);
+		free(resp);
+		return -1;
+	}
+
+	char e_title[512], e_notes[4096], e_tag[128], e_sha[64];
+	json_escape(title && title[0] ? title : tag, e_title, sizeof(e_title));
+	json_escape(notes ? notes : "", e_notes, sizeof(e_notes));
+	json_escape(tag, e_tag, sizeof(e_tag));
+	json_escape(target_sha ? target_sha : "", e_sha, sizeof(e_sha));
+
+	char payload[8192];
+	if (target_sha && target_sha[0]) {
+		snprintf(payload, sizeof(payload),
+		         "{\"tag_name\":\"%s\",\"target_commitish\":\"%s\",\"name\":\"%s\",\"body\":\"%s\","
+		         "\"prerelease\":%s,\"draft\":false}",
+		         e_tag, e_sha, e_title, e_notes, prerelease ? "true" : "false");
+	} else {
+		snprintf(payload, sizeof(payload),
+		         "{\"tag_name\":\"%s\",\"name\":\"%s\",\"body\":\"%s\",\"prerelease\":%s,\"draft\":false}", e_tag,
+		         e_title, e_notes, prerelease ? "true" : "false");
+	}
+
+	uint64_t rel_id = 0;
+	char *existing_assets_json = NULL;
+	if (code == 200) {
+		rel_id = json_get_u64_in(resp, "id");
+		existing_assets_json = strdup(resp);
+		snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/%llu", repo_full,
+		         (unsigned long long)rel_id);
+		long pcode = 0;
+		if (ci_curl_request("PATCH", url, tok, "application/json", payload, strlen(payload), 20, resp, 262144,
+		                    &pcode) != 0 ||
+		    pcode < 200 || pcode >= 300) {
+			if (err_buf && err_cap) snprintf(err_buf, err_cap, "PATCH release %s failed (http=%ld)", tag, pcode);
+			free(existing_assets_json);
+			free(resp);
+			return -1;
+		}
+	} else if (code == 404) {
+		snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases", repo_full);
+		long pcode = 0;
+		if (ci_curl_request("POST", url, tok, "application/json", payload, strlen(payload), 20, resp, 262144, &pcode) !=
+		        0 ||
+		    pcode < 200 || pcode >= 300) {
+			if (err_buf && err_cap) snprintf(err_buf, err_cap, "POST release %s failed (http=%ld)", tag, pcode);
+			free(resp);
+			return -1;
+		}
+		rel_id = json_get_u64_in(resp, "id");
+	} else {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "GET release %s failed (http=%ld)", tag, code);
+		free(resp);
+		return -1;
+	}
+
+	if (rel_id == 0) {
+		if (err_buf && err_cap) snprintf(err_buf, err_cap, "release %s response missing id", tag);
+		free(existing_assets_json);
+		free(resp);
+		return -1;
+	}
+
+	if (assets_dir && assets_dir[0]) {
+		DIR *d = opendir(assets_dir);
+		if (!d) {
+			if (err_buf && err_cap) snprintf(err_buf, err_cap, "cannot open assets dir %s", assets_dir);
+			free(existing_assets_json);
+			free(resp);
+			return -1;
+		}
+		struct dirent *de;
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.') continue;
+			char fp[1024];
+			snprintf(fp, sizeof(fp), "%s/%s", assets_dir, de->d_name);
+			struct stat st;
+			if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+			if (existing_assets_json) {
+				uint64_t old_id = ci_find_asset_id(existing_assets_json, de->d_name);
+				if (old_id > 0) {
+					snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/assets/%llu", repo_full,
+					         (unsigned long long)old_id);
+					long dcode = 0;
+					(void)ci_curl_request("DELETE", url, tok, NULL, NULL, 0, 20, resp, 262144, &dcode);
+				}
+			}
+			FILE *f = fopen(fp, "rb");
+			if (!f) continue;
+			size_t fsz = (size_t)st.st_size;
+			uint8_t *fbuf = malloc(fsz > 0 ? fsz : 1);
+			if (!fbuf) {
+				fclose(f);
+				closedir(d);
+				if (err_buf && err_cap) snprintf(err_buf, err_cap, "OOM reading %s", de->d_name);
+				free(existing_assets_json);
+				free(resp);
+				return -1;
+			}
+			size_t rn = fsz > 0 ? fread(fbuf, 1, fsz, f) : 0;
+			fclose(f);
+			char enc_name[320];
+			ci_url_encode_name(de->d_name, enc_name, sizeof(enc_name));
+			snprintf(url, sizeof(url), "https://uploads.github.com/repos/%s/releases/%llu/assets?name=%s", repo_full,
+			         (unsigned long long)rel_id, enc_name);
+			long ucode = 0;
+			int urc = ci_curl_request("POST", url, tok, "application/octet-stream", fbuf, rn, 120, resp, 262144,
+			                          &ucode);
+			free(fbuf);
+			if (urc != 0 || ucode < 200 || ucode >= 300) {
+				if (err_buf && err_cap)
+					snprintf(err_buf, err_cap, "upload asset %s failed (http=%ld)", de->d_name, ucode);
+				closedir(d);
+				free(existing_assets_json);
+				free(resp);
+				return -1;
+			}
+		}
+		closedir(d);
+	}
+	free(existing_assets_json);
+	free(resp);
+	return 0;
+}
+
 static int run_cross_target(const char *run_id, const char *target, const char *const envp[], char *log_buf,
                             size_t log_cap, long *dur_ms) {
 	struct timespec t0, t1;
@@ -1377,6 +1862,10 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 			}
 			rc = (wrc == 0 && strstr(wlog, "hw-ci-ok") != NULL) ? 0 : 1;
 		}
+	} else if (have_zig && strcmp(target, "windows-arm64") == 0) {
+		snprintf(bin_path, sizeof(bin_path), "%s/probe.exe", out_dir);
+		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-windows-gnu", "-O2", "-o", bin_path, src_path, NULL};
+		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
 	} else if (have_zig && strcmp(target, "linux-arm64") == 0) {
 		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
 		const char *cargv[] = {zig_bin, "cc", "-target", "aarch64-linux-gnu", "-O2", "-o", bin_path, src_path, NULL};
@@ -1453,22 +1942,65 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
                        const char *step, int use_bwrap, const ci_ro_bind *ro_binds, size_t n_ro_binds,
                        const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms, ci_step_result *sr_out,
                        ci_run *run_out) {
+	// Approval gate for destructive steps (e.g. infra Ansible apply).
+	int is_gated = (strncmp(step, "gated:", 6) == 0) ||
+	               (rcfg && rcfg->approval_required && (strcmp(step, "apply") == 0 || strcmp(step, "deploy") == 0));
+	if (is_gated) {
+		const char *provided = getenv("HW_CI_APPROVAL_INPUT");
+		if (!hw_ci_check_approval(g_ci.secrets.approval_token, provided)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap)
+				snprintf(log_buf, log_cap, "[holywisp-ci] DENIED: step '%s' requires a matching HW_CI_APPROVAL_TOKEN\n",
+				         step);
+			return 1;
+		}
+		if (strncmp(step, "gated:", 6) == 0) step += 6;
+	}
+	// Credential gate: fail fast with the exact missing secret name rather than running unauthenticated.
+	if (strcmp(step, "sign") == 0 && !g_ci.secrets.signing_cert[0]) {
+		if (dur_ms) *dur_ms = 0;
+		if (log_buf && log_cap)
+			snprintf(log_buf, log_cap,
+			         "[holywisp-ci] BLOCKED: step 'sign' requires HW_CI_SIGNING_CERT in secrets.env\n");
+		return 1;
+	}
+	if (strcmp(step, "aws-deploy") == 0 && (!g_ci.secrets.aws_key_id[0] || !g_ci.secrets.aws_secret_key[0])) {
+		if (dur_ms) *dur_ms = 0;
+		if (log_buf && log_cap)
+			snprintf(log_buf, log_cap,
+			         "[holywisp-ci] BLOCKED: step 'aws-deploy' requires HW_CI_AWS_ACCESS_KEY_ID and "
+			         "HW_CI_AWS_SECRET_ACCESS_KEY in secrets.env\n");
+		return 1;
+	}
 	// Prefer explicit per-step commands from .holywisp-ci.json ("commands") over hardcoded/npm fallbacks.
 	const char *custom_cmd = hw_ci_runner_cfg_get_cmd(rcfg, step);
 	if (custom_cmd) {
 		const char *argv[] = {"sh", "-c", custom_cmd, NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
+	if (strcmp(step, "release") == 0) {
+		if (dur_ms) *dur_ms = 0;
+		if (log_buf && log_cap)
+			snprintf(log_buf, log_cap,
+			         "[holywisp-ci] ERROR: no \"release\" command configured in .holywisp-ci.json for %s\n",
+			         repo->full_name);
+		return 1;
+	}
+	if (strcmp(step, "publish") == 0 || strcmp(step, "pm:publish") == 0) {
+		const char *pm_dir = (rcfg && rcfg->pm_package_dir[0]) ? rcfg->pm_package_dir : ".";
+		const char *argv[] = {"holywisp", "pm", "publish", pm_dir, "--json", NULL};
+		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
+	}
 	if (strncmp(step, "cross:", 6) == 0) {
 		const char *tgt = step + 6;
 		if (strcmp(tgt, "all") == 0) {
-			static const char *const all_tgts[] = {"linux-x64", "windows-x64", "linux-arm64", "macos-x64",
-			                                       "macos-arm64"};
+			static const char *const all_tgts[] = {"linux-x64",   "windows-x64", "windows-arm64",
+			                                       "linux-arm64", "macos-x64",   "macos-arm64"};
 			const size_t n = sizeof(all_tgts) / sizeof(all_tgts[0]);
 			struct timespec t0, t1;
 			clock_gettime(CLOCK_MONOTONIC, &t0);
-			cross_job jobs[5];
-			pthread_t tids[5];
+			cross_job jobs[6];
+			pthread_t tids[6];
 			for (size_t i = 0; i < n; i++) {
 				memset(&jobs[i], 0, sizeof(jobs[i]));
 				jobs[i].run_id = run_id;
@@ -3006,8 +3538,9 @@ static int build_repos_enriched_json(char **out_buf, size_t *out_len) {
 }
 
 static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
-	static const char *const tnames[] = {"linux-x64", "windows-x64", "linux-arm64", "macos-x64", "macos-arm64"};
-	int tcounts[5] = {0};
+	static const char *const tnames[] = {"linux-x64",   "windows-x64", "windows-arm64",
+	                                     "linux-arm64", "macos-x64",   "macos-arm64"};
+	int tcounts[6] = {0};
 	run_file_entry entries[256];
 	size_t nent = collect_sorted_run_files(entries, 256);
 	for (size_t i = 0; i < nent; i++) {
@@ -3016,7 +3549,7 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 		if (!tmp) continue;
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 5; k++) {
+			for (size_t k = 0; k < 6; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -3035,17 +3568,18 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 	char *out = malloc(cap);
 	if (!out) return -1;
 	int len = snprintf(out, cap,
-	                   "%s,\"counts\":{\"linux-x64\":%d,\"windows-x64\":%d,\"linux-arm64\":%d,"
+	                   "%s,\"counts\":{\"linux-x64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,\"linux-arm64\":%d,"
 	                   "\"macos-x64\":%d,\"macos-arm64\":%d}}\n",
-	                   base, tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4]);
+	                   base, tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5]);
 	*out_buf = out;
 	*out_len = len > 0 ? (size_t)len : 0;
 	return 0;
 }
 
 static size_t format_stats_json(char *out, size_t cap) {
-	static const char *const tnames[] = {"linux-x64", "windows-x64", "linux-arm64", "macos-x64", "macos-arm64"};
-	int tcounts[5] = {0};
+	static const char *const tnames[] = {"linux-x64",   "windows-x64", "windows-arm64",
+	                                     "linux-arm64", "macos-x64",   "macos-arm64"};
+	int tcounts[6] = {0};
 	int rcounts[32] = {0};
 	long durs[256];
 	size_t ndurs = 0;
@@ -3074,7 +3608,7 @@ static size_t format_stats_json(char *out, size_t cap) {
 		}
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 5; k++) {
+			for (size_t k = 0; k < 6; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -3098,10 +3632,10 @@ static size_t format_stats_json(char *out, size_t cap) {
 	for (size_t k = 0; k < g_pinned_repo_count && k < 32; k++) {
 		o += (size_t)snprintf(out + o, cap - o, "%s\"%s\":%d", k ? "," : "", g_pinned_repos[k].slug, rcounts[k]);
 	}
-	o += (size_t)snprintf(
-	    out + o, cap - o,
-	    "},\"byTarget\":{\"linux-x64\":%d,\"windows-x64\":%d,\"linux-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d}}",
-	    tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4]);
+	o += (size_t)snprintf(out + o, cap - o,
+	                      "},\"byTarget\":{\"linux-x64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,"
+	                      "\"linux-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d}}",
+	                      tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5]);
 	return o;
 }
 
@@ -4537,8 +5071,8 @@ static int ci_hooks_sync(const char *webhook_url, const char *webhook_secret, in
 int hw_ci_dispatch(int argc, char **argv) {
 	if (argc < 3 || strcmp(argv[1], "ci") != 0) return -1;
 	const char *sub = argv[2];
-	static const char *const known[] = {"serve", "status",  "repos",  "targets", "runs", "latest", "watch",
-	                                    "logs",  "trigger", "cancel", "hooks",   "help", "--help"};
+	static const char *const known[] = {"serve", "status",  "repos",   "targets", "runs",  "latest", "watch",
+	                                    "logs",  "trigger", "release", "cancel",  "hooks", "help",   "--help"};
 	int is_ci = 0;
 	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
 		if (strcmp(sub, known[i]) == 0) {
@@ -4563,6 +5097,7 @@ int hw_ci_dispatch(int argc, char **argv) {
 		puts("  holywisp ci watch <runId> [--timeout S]");
 		puts("  holywisp ci logs <runId>");
 		puts("  holywisp ci trigger <repo> [--branch B] [--steps s1,s2]");
+		puts("  holywisp ci release <repo> [--tag latest|vX.Y.Z] [--assets-dir DIR] [--build] [--dry-run]");
 		puts("  holywisp ci cancel <runId>");
 		puts("  holywisp ci hooks sync [--url URL] [--dry-run]");
 		return 0;
@@ -4785,6 +5320,117 @@ int hw_ci_dispatch(int argc, char **argv) {
 		                       "-d",   payload, url,      NULL};
 		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
 		return run_exec_capture(NULL, cargv, envp, 0, NULL, 0, NULL) == 0 ? 0 : 1;
+	}
+	if (strcmp(sub, "release") == 0 && argc >= 4) {
+		const hw_ci_repo *repo = hw_ci_find_repo(argv[3]);
+		if (!repo) {
+			printf("{\"ok\":false,\"error\":\"unknown pinned repo '%s'\"}\n", argv[3]);
+			return 1;
+		}
+		const char *tag = "latest";
+		const char *assets_dir = "";
+		const char *title = "";
+		const char *notes = "";
+		const char *sha = "";
+		const char *approval_tok = "";
+		int do_build = 0;
+		int dry_run = 0;
+		for (int i = 4; i < argc; i++) {
+			if (strcmp(argv[i], "--tag") == 0 && i + 1 < argc)
+				tag = argv[++i];
+			else if (strcmp(argv[i], "--assets-dir") == 0 && i + 1 < argc)
+				assets_dir = argv[++i];
+			else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc)
+				title = argv[++i];
+			else if (strcmp(argv[i], "--notes") == 0 && i + 1 < argc)
+				notes = argv[++i];
+			else if (strcmp(argv[i], "--sha") == 0 && i + 1 < argc)
+				sha = argv[++i];
+			else if (strcmp(argv[i], "--approval-token") == 0 && i + 1 < argc)
+				approval_tok = argv[++i];
+			else if (strcmp(argv[i], "--build") == 0)
+				do_build = 1;
+			else if (strcmp(argv[i], "--dry-run") == 0)
+				dry_run = 1;
+		}
+		char cfg_path[512];
+		snprintf(cfg_path, sizeof(cfg_path), "%s/.holywisp-ci.json", repo->repo_path);
+		hw_ci_runner_cfg rcfg;
+		size_t cfg_len = 0;
+		char *cfg_json = read_file_alloc(cfg_path, 65536, &cfg_len);
+		hw_ci_parse_runner_config(cfg_json, &rcfg);
+		free(cfg_json);
+		if (rcfg.approval_required && !hw_ci_check_approval(sec.approval_token, approval_tok)) {
+			printf("{\"ok\":false,\"error\":\"release for %s requires a matching --approval-token\"}\n",
+			       repo->full_name);
+			return 1;
+		}
+		if (strcmp(tag, "latest") == 0 && rcfg.release_tag[0]) tag = rcfg.release_tag;
+		char resolved_sha[64] = "";
+		if (sha[0]) {
+			snprintf(resolved_sha, sizeof(resolved_sha), "%s", sha);
+		} else {
+			char gcmd[640];
+			snprintf(gcmd, sizeof(gcmd), "git -C '%s' rev-parse HEAD 2>/dev/null", repo->repo_path);
+			FILE *gp = popen(gcmd, "r");
+			if (gp) {
+				if (fgets(resolved_sha, sizeof(resolved_sha), gp)) {
+					size_t l = strlen(resolved_sha);
+					while (l > 0 && (resolved_sha[l - 1] == '\n' || resolved_sha[l - 1] == '\r'))
+						resolved_sha[--l] = '\0';
+				}
+				pclose(gp);
+			}
+		}
+		if (do_build) {
+			const char *rel_cmd = hw_ci_runner_cfg_get_cmd(&rcfg, "release");
+			if (!rel_cmd) {
+				printf("{\"ok\":false,\"error\":\"no \\\"release\\\" command in %s/.holywisp-ci.json\"}\n",
+				       repo->repo_path);
+				return 1;
+			}
+			char log_buf[32768] = "";
+			const char *bargv[] = {"sh", "-c", rel_cmd, NULL};
+			const char *benv[] = {"PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev", NULL};
+			int brc = run_exec_capture(repo->repo_path, bargv, benv, 0, log_buf, sizeof(log_buf), NULL);
+			if (brc != 0) {
+				char esc_log[65536] = "";
+				hw_ci_redact_secrets(log_buf, sec.gh_token, sec.api_token);
+				json_escape(log_buf, esc_log, sizeof(esc_log));
+				printf("{\"ok\":false,\"error\":\"release command failed\",\"exitCode\":%d,\"log\":\"%s\"}\n", brc,
+				       esc_log);
+				return 1;
+			}
+		}
+		int prerelease = (strcmp(tag, "latest") == 0 || strstr(tag, "latest") != NULL ||
+		                  strstr(tag, "nightly") != NULL);
+		char auto_title[256], auto_notes[1024];
+		if (!title[0]) {
+			snprintf(auto_title, sizeof(auto_title), "%s (holywisp-ci, %.12s)", tag,
+			         resolved_sha[0] ? resolved_sha : "head");
+			title = auto_title;
+		}
+		if (!notes[0]) {
+			snprintf(auto_notes, sizeof(auto_notes),
+			         "%s release `%s` built by holywisp-ci (C11) from %s.\n\n"
+			         "<!-- hw-build commit=%s tag=%s engine=c11 -->\n",
+			         repo->full_name, tag, resolved_sha[0] ? resolved_sha : "unknown",
+			         resolved_sha[0] ? resolved_sha : "unknown", tag);
+			notes = auto_notes;
+		}
+		char err_buf[512] = "";
+		int rc = hw_ci_release_github(repo->full_name, tag, resolved_sha, title, notes, assets_dir, prerelease, dry_run,
+		                              sec.gh_token, err_buf, sizeof(err_buf));
+		if (rc != 0) {
+			char esc_err[1024] = "";
+			hw_ci_redact_secrets(err_buf, sec.gh_token, sec.api_token);
+			json_escape(err_buf, esc_err, sizeof(esc_err));
+			printf("{\"ok\":false,\"repo\":\"%s\",\"tag\":\"%s\",\"error\":\"%s\"}\n", repo->full_name, tag, esc_err);
+			return 1;
+		}
+		printf("{\"ok\":true,\"repo\":\"%s\",\"tag\":\"%s\",\"sha\":\"%s\",\"assetsDir\":\"%s\",\"dryRun\":%s}\n",
+		       repo->full_name, tag, resolved_sha, assets_dir, dry_run ? "true" : "false");
+		return 0;
 	}
 	if (strcmp(sub, "cancel") == 0 && argc >= 4) {
 		const char *rid = argv[3];

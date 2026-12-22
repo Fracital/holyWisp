@@ -7,7 +7,9 @@
 #include "test.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void test_hmac_signature(void) {
 	const char *secret = "0123456789abcdef0123456789abcdef";
@@ -58,6 +60,8 @@ static void test_targets_repos_and_redaction(void) {
 	CHECK(hw_ci_targets_json(buf, sizeof(buf)) > 0, "targets json generated");
 	CHECK(strstr(buf, "\"linux-x64\"") != NULL, "has linux-x64");
 	CHECK(strstr(buf, "\"windows-x64\"") != NULL, "has windows-x64");
+	CHECK(strstr(buf, "\"windows-arm64\"") != NULL, "has windows-arm64");
+	CHECK(strstr(buf, "\"aarch64-windows-gnu\"") != NULL, "has aarch64-windows-gnu");
 	CHECK(strstr(buf, "\"linux-arm64\"") != NULL, "has linux-arm64");
 	CHECK(strstr(buf, "\"macos-x64\"") != NULL, "has macos-x64");
 	CHECK(strstr(buf, "\"macos-arm64\"") != NULL, "has macos-arm64");
@@ -113,6 +117,50 @@ static void test_runner_config_parser(void) {
 	CHECK(hw_ci_runner_cfg_get_cmd(&cfg, "prefer") == NULL, "runner keys must not leak into commands");
 	CHECK(hw_ci_runner_cfg_get_cmd(&cfg, "checkName") == NULL, "github keys must not leak into commands");
 	CHECK_STR(cfg.gh_check_name, "custom-ci");
+
+	const char *with_gates = "{\"steps\":[\"apply\"],\"approvalRequired\":true,\"releaseTag\":\"server-latest\","
+	                         "\"pmDir\":\"packages/core\",\"credentials\":[\"signing_cert\",\"aws\"],"
+	                         "\"commands\":{\"release\":\"echo rel\"}}";
+	hw_ci_parse_runner_config(with_gates, &cfg);
+	CHECK_EQ(cfg.approval_required, 1);
+	CHECK_STR(cfg.release_tag, "server-latest");
+	CHECK_STR(cfg.pm_package_dir, "packages/core");
+	CHECK_EQ(cfg.credential_count, 2);
+	CHECK_STR(cfg.credentials[0], "signing_cert");
+	CHECK_STR(cfg.credentials[1], "aws");
+	CHECK_STR(hw_ci_runner_cfg_get_cmd(&cfg, "release"), "echo rel");
+}
+
+static void test_approval_and_sha256sums(void) {
+	const char *tok = "0123456789abcdef0123456789abcdef";
+	CHECK_EQ(hw_ci_check_approval(tok, tok), 1);
+	CHECK_EQ(hw_ci_check_approval(tok, "wrong0123456789abcdef0123456789a"), 0);
+	CHECK_EQ(hw_ci_check_approval("", ""), 0);
+	CHECK_EQ(hw_ci_check_approval("short", "short"), 0);
+	CHECK_EQ(hw_ci_check_approval(NULL, tok), 0);
+
+	char dir_tmpl[] = "/tmp/hw-ci-sums-XXXXXX";
+	char *dir = mkdtemp(dir_tmpl);
+	CHECK(dir != NULL, "mkdtemp succeeded");
+	char fp[256];
+	snprintf(fp, sizeof(fp), "%s/hello.txt", dir);
+	FILE *f = fopen(fp, "wb");
+	CHECK(f != NULL, "fopen asset succeeded");
+	fputs("abc", f);
+	fclose(f);
+	char sums_path[512] = "";
+	CHECK_EQ(hw_ci_compute_sha256sums(dir, sums_path, sizeof(sums_path)), 1);
+	FILE *sf = fopen(sums_path, "r");
+	CHECK(sf != NULL, "SHA256SUMS written");
+	char line[256] = "";
+	CHECK(fgets(line, sizeof(line), sf) != NULL, "SHA256SUMS non-empty");
+	fclose(sf);
+	// SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+	CHECK(strstr(line, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  hello.txt") != NULL,
+	      "SHA256SUMS matches known digest");
+	unlink(sums_path);
+	unlink(fp);
+	rmdir(dir);
 }
 
 int main(void) {
@@ -120,5 +168,6 @@ int main(void) {
 	RUN(test_webhook_allowlist_and_fork_rejection);
 	RUN(test_targets_repos_and_redaction);
 	RUN(test_runner_config_parser);
+	RUN(test_approval_and_sha256sums);
 	return 0;
 }

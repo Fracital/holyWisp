@@ -6,7 +6,8 @@
   ],
   "targets": [
     "linux-x64",
-    "windows-x64"
+    "windows-x64",
+    "windows-arm64"
   ],
   "defaultBranch": "master",
   "autoShip": false,
@@ -14,6 +15,7 @@
   "commands": {
     "format": "make check-format",
     "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j",
-    "test": "ctest --test-dir build-ci --output-on-failure -j 16"
+    "test": "ctest --test-dir build-ci --output-on-failure -j 16",
+    "release": "bash deploy/package.sh all"
   }
 }

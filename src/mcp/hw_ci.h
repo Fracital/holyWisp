@@ -2,7 +2,7 @@
  * src/mcp/hw_ci.h - Native C11 compartmentalized CI engine and API-only HTTP server.
  *
  * Zero Node.js dependency. Handles:
- *   holywisp ci <serve|status|repos|targets|runs|latest|watch|logs|trigger|cancel|hooks>
+ *   holywisp ci <serve|status|repos|targets|runs|latest|watch|logs|trigger|release|cancel|hooks>
  *
  * Security boundaries:
  *   - HMAC-SHA256 webhook verification (constant-time, fail-closed when secret < 16 bytes)
@@ -51,7 +51,7 @@ int hw_ci_verify_signature(const char *secret, const void *body, size_t body_len
 const hw_ci_repo *hw_ci_find_repo(const char *name_or_slug);
 
 // Render JSON describing live cross-platform build capabilities (linux-x64, windows-x64,
-// linux-arm64, macos-x64, macos-arm64, wine, mingw, bwrap, macos dmg, xnu-metal).
+// windows-arm64, linux-arm64, macos-x64, macos-arm64, wine, mingw, bwrap, macos dmg, xnu-metal).
 int hw_ci_targets_json(char *out, size_t cap);
 
 // Render JSON listing all pinned repositories.
@@ -73,15 +73,20 @@ void hw_ci_redact_secrets(char *buf, const char *secret1, const char *secret2);
 // Extract a JSON string value for key from a flat/nested object. Returns 1 on hit.
 int hw_ci_json_get_str(const char *json, const char *key, char *out, size_t cap);
 
-#define HW_CI_MAX_STEP_CMDS 8
+#define HW_CI_MAX_STEP_CMDS 16
 
 typedef struct hw_ci_runner_cfg {
-	char prefer[16];     // "bench" (default) or "devbox"
-	char fallback[16];   // "devbox" (default) or "none"
-	int max_jobs;        // default 8
-	int memory_high_mb;  // default 5120
-	int memory_max_mb;   // default 7168
-	int fallback_on_oom; // default 1
+	char prefer[16];          // "bench" (default) or "devbox"
+	char fallback[16];        // "devbox" (default) or "none"
+	int max_jobs;             // default 8
+	int memory_high_mb;       // default 5120
+	int memory_max_mb;        // default 7168
+	int fallback_on_oom;      // default 1
+	int approval_required;    // 1 if destructive/apply steps require HW_CI_APPROVAL_TOKEN
+	char release_tag[64];     // default release tag ("latest" when unset)
+	char pm_package_dir[256]; // optional package directory for pm:publish
+	int credential_count;
+	char credentials[8][32]; // required credential names (gh_token, signing_cert, aws, approval)
 	int required_tool_count;
 	char required_tools[8][32];
 	int asset_bind_count;
@@ -96,6 +101,19 @@ typedef struct hw_ci_runner_cfg {
 	int gh_required_context_count;
 	char gh_required_contexts[8][64];
 } hw_ci_runner_cfg;
+
+// Constant-time approval token check. Fails closed if expected token is empty or < 16 bytes.
+int hw_ci_check_approval(const char *expected_token, const char *provided_token);
+
+// Compute SHA256SUMS in-process using hw_sha256() for regular files in assets_dir.
+// Writes <assets_dir>/SHA256SUMS and copies its path to out_sums_path. Returns file count or -1.
+int hw_ci_compute_sha256sums(const char *assets_dir, char *out_sums_path, size_t out_cap);
+
+// Create or update a GitHub Release via pure C11 dlopen(libcurl.so.4) and upload assets
+// (including SHA256SUMS). Uses gh_token, HW_CI_GH_TOKEN, or `gh auth token` fallback.
+int hw_ci_release_github(const char *repo_full, const char *tag, const char *target_sha, const char *title,
+                         const char *notes, const char *assets_dir, int prerelease, int dry_run, const char *gh_token,
+                         char *err_buf, size_t err_cap);
 
 // Populate runner config defaults and parse optional "github", "runner", and "commands" objects
 // from .holywisp-ci.json content.
