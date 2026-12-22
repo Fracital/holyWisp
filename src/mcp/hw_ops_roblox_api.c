@@ -1823,11 +1823,11 @@ static rbx_dump_index *rbx_get_index(char *err_out, size_t err_cap) {
 	pthread_mutex_unlock(&g_idx_mu);
 	if (err_out && err_cap > 0) {
 		if (status > 0)
-			snprintf(err_out, err_cap, "HTTP %ld fetching %s", status, url);
+			snprintf(err_out, err_cap, "HTTP %ld fetching %.300s", status, url);
 		else if (http_err[0])
-			snprintf(err_out, err_cap, "%s", http_err);
+			snprintf(err_out, err_cap, "%.*s", (int)(err_cap - 1), http_err);
 		else
-			snprintf(err_out, err_cap, "Failed to load API-Dump.json from %s", url);
+			snprintf(err_out, err_cap, "Failed to load API-Dump.json from %.300s", url);
 	}
 	return NULL;
 }

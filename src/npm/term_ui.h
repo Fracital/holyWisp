@@ -344,8 +344,13 @@ static inline void hw_tui_fmt_bar(const hw_tui_ctx *ctx, double ratio, int width
 		return;
 	}
 	const char *col = (ratio >= 0.90) ? hw_tui_emerald(ctx) : (ratio >= 0.50 ? hw_tui_cyan(ctx) : hw_tui_amber(ctx));
-	snprintf(out, cap, "%s[%s%.24s%s%.24s%s]%s %d%%", hw_tui_dim(ctx), col, fill_s, hw_tui_dim(ctx), empty_s,
-	         hw_tui_dim(ctx), hw_tui_reset(ctx), pct);
+	char btmp[256];
+	int bn = snprintf(btmp, sizeof(btmp), "%s[%s%.47s%s%.47s%s]%s %d%%", hw_tui_dim(ctx), col, fill_s, hw_tui_dim(ctx),
+	                  empty_s, hw_tui_dim(ctx), hw_tui_reset(ctx), pct);
+	if (bn < 0) bn = 0;
+	if ((size_t)bn >= cap) bn = (int)(cap - 1);
+	memcpy(out, btmp, (size_t)bn);
+	out[bn] = '\0';
 }
 
 static inline void hw_tui_section(const hw_tui_ctx *ctx, const char *title, const char *subtitle) {

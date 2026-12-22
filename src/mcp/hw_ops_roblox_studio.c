@@ -402,8 +402,13 @@ static void iso_now_utc(char *out, size_t cap) {
 	struct tm tmv;
 	gmtime_r(&ts.tv_sec, &tmv);
 	long ms = ts.tv_nsec / 1000000L;
-	snprintf(out, cap, "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
-	         tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
+	char tbuf[64];
+	int tn = snprintf(tbuf, sizeof(tbuf), "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ", tmv.tm_year + 1900, tmv.tm_mon + 1,
+	                  tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
+	if (tn < 0) tn = 0;
+	if ((size_t)tn >= cap) tn = (int)(cap - 1);
+	memcpy(out, tbuf, (size_t)tn);
+	out[tn] = '\0';
 }
 
 static void url_encode_component(const char *src, char *dst, size_t cap) {

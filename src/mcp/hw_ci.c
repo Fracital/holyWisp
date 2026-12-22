@@ -4541,7 +4541,7 @@ static int reconcile_orphaned_runs(int force_legacy) {
 		(void)json_get_str_in(buf, "sha", sha, sizeof(sha));
 		(void)json_get_str_in(buf, "event", event, sizeof(event));
 		(void)json_get_str_in(buf, "runner", runner, sizeof(runner));
-		char ftmp[544];
+		char ftmp[1088];
 		snprintf(ftmp, sizeof(ftmp), "%s.tmp.%ld", fp, self_pid);
 		FILE *wf = fopen(ftmp, "w");
 		if (wf) {

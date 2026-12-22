@@ -103,7 +103,12 @@ static int ensure_dev_dir(char *out, size_t cap) {
 static void dev_meta_path(const char *id, char *out, size_t cap) {
 	char dir[512];
 	get_dev_dir(dir, sizeof(dir));
-	snprintf(out, cap, "%s/%s.json", dir, id);
+	char tmp[1024];
+	int n = snprintf(tmp, sizeof(tmp), "%.500s/%.500s.json", dir, id);
+	if (n < 0) n = 0;
+	if ((size_t)n >= cap) n = (int)(cap - 1);
+	memcpy(out, tmp, (size_t)n);
+	out[n] = '\0';
 }
 
 static void dev_log_path(const char *id, char *out, size_t cap) {

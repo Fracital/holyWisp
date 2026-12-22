@@ -91,7 +91,7 @@ static int read_file_buf(const char *path, hw_buf *out) {
 
 static int write_file_atomic(const char *path, const char *data, size_t len) {
 	char tmp[1100];
-	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	snprintf(tmp, sizeof(tmp), "%.1090s.tmp", path);
 	FILE *fp = fopen(tmp, "wb");
 	if (!fp) return -1;
 	size_t wn = fwrite(data, 1, len, fp);

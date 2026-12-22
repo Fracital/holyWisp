@@ -615,7 +615,7 @@ int hw_ops_npm_sync(const char *args_json, hw_buf *out, int *is_error) {
 		const char *root_dir = root_count > 0 ? custom_roots[ri] : DEFAULT_CONSUMER_ROOTS[ri];
 		if (ri > 0) buf_puts(&projects_json, ",");
 		char pkg_path[768];
-		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", root_dir);
+		snprintf(pkg_path, sizeof(pkg_path), "%.750s/package.json", root_dir);
 		char *raw_pkg = read_file_text(pkg_path);
 		if (!raw_pkg) {
 			buf_puts(&projects_json, "{\"root\":");
