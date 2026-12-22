@@ -633,9 +633,9 @@ static void test_npm_info_version_spec_and_404(void) {
 	int explicit_reg = 0;
 
 	/* Unversioned package spec */
-	CHECK_EQ(hw_hnpm_parse_pkg_spec("js2wasm", NULL, name, sizeof(name), ver, sizeof(ver), reg, sizeof(reg),
-	                                &explicit_reg),
-	         0);
+	CHECK_EQ(
+	    hw_hnpm_parse_pkg_spec("js2wasm", NULL, name, sizeof(name), ver, sizeof(ver), reg, sizeof(reg), &explicit_reg),
+	    0);
 	CHECK_EQ(strcmp(name, "js2wasm"), 0);
 	CHECK_EQ(ver[0], '\0');
 	CHECK_EQ(explicit_reg, 0);
