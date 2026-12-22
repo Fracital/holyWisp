@@ -41,9 +41,6 @@
   /* ---- Play CTA Token Parity (#335fff primary action on /games/1818) ---- */
   --rbx-play: #335fff;
   --rbx-play-hover: #254de0;
-
-  /* ---- Left Sidebar Width Parity (StyleGuide.css --left-nav-reserved-width) ---- */
-  --rbx-sidebar-w: 175px;
 }
 
 :root[data-theme='dark'] {

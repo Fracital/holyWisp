@@ -3,6 +3,7 @@
  */
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
+#include "holywisp/log.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -121,7 +122,11 @@ void hw_app_registry_free(hw_app_registry *reg) {
 	if (!reg) return;
 	for (size_t i = reg->count; i > 0; i--) {
 		app_instance *inst = &reg->items[i - 1];
+		uint64_t t0 = hw_now_ms();
 		if (inst->mod && inst->mod->destroy) inst->mod->destroy(inst->state);
+		uint64_t took = hw_now_ms() - t0;
+		// A module that holds shutdown for seconds shows up here instead of as a bare systemd SIGKILL.
+		if (took >= 250) HW_WARN("apps", "module '%s' destroy took %llu ms", inst->name, (unsigned long long)took);
 #if HW_APP_HAVE_DLOPEN
 		if (inst->dl_handle) dlclose(inst->dl_handle);
 #endif

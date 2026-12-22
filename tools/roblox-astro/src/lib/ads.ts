@@ -366,9 +366,18 @@ export function initRobloxAdSlots(): void {
     }
   };
 
-  if ('requestIdleCallback' in window) {
-    (window as any).requestIdleCallback(boot, { timeout: 2500 });
+  // Wait until window load completes before running boot so getComputedStyle /
+  // clientWidth reads never force layout before stylesheets finish loading.
+  const scheduleBoot = () => {
+    if ('requestIdleCallback' in window) {
+      (window as any).requestIdleCallback(boot, { timeout: 2500 });
+    } else {
+      window.setTimeout(boot, 800);
+    }
+  };
+  if (document.readyState === 'complete') {
+    scheduleBoot();
   } else {
-    window.setTimeout(boot, 800);
+    window.addEventListener('load', scheduleBoot, { once: true });
   }
 }

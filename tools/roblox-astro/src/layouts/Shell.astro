@@ -101,7 +101,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           : guestGender === 2
             ? '/thumbs/guest-girl.png'
             : '/thumbs/guest-classic.png';
-        var avSrc = s.thumbnail || (isGuestSess ? guestThumb : '/thumbs/avatar-default.png');
+        var avSrc = s.thumbnail || (isGuestSess ? guestThumb : '/thumbs/guest-classic.png');
         if (!s.thumbnail || s.thumbnail.indexOf('avatar-default.png') !== -1) {
           if (isGuestSess) {
             avSrc = guestThumb;

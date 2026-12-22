@@ -227,7 +227,12 @@ import OfficialIcon from '../components/OfficialIcon.astro';
 
         <div id="cat-asset-types-row" class="rbx-mp-pills rbx-mp-asset-types" role="group" aria-label="Archive asset types" hidden></div>
 
-        <section aria-label="Marketplace items">
+        <section id="cat-shelves" class="rbx-mp-shelves" aria-label="Featured marketplace categories" hidden></section>
+
+        <section id="cat-grid-section" aria-label="Marketplace items">
+          <div class="rbx-mp-section-head" id="cat-grid-head" hidden>
+            <h2 id="cat-grid-heading" class="rbx-mp-section-title">Featured Items</h2>
+          </div>
           <div id="cat-grid" class="rbx-mp-grid"></div>
           <div class="rbx-mp-pagination">
             <button id="cat-prev-page" type="button" class="rbx-btn rbx-btn-sm" hidden>Previous</button>
@@ -801,6 +806,69 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       margin-top: -2px;
     }
 
+    .rbx-mp-shelves {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .rbx-mp-shelf {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rbx-mp-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .rbx-mp-section-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 24px;
+      color: var(--rbx-text-primary);
+    }
+
+    .rbx-mp-see-all {
+      border: none;
+      background: transparent;
+      color: var(--rbx-text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+
+    .rbx-mp-see-all:hover {
+      color: var(--rbx-text-primary);
+      background: var(--rbx-pill-hover);
+    }
+
+    .rbx-mp-shelf-row {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 1180px) {
+      .rbx-mp-shelf-row {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 720px) {
+      .rbx-mp-shelf-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
     .rbx-mp-asset-card {
       cursor: default;
     }
@@ -890,7 +958,14 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       font-size: 13px;
     }
 
-    :root[data-theme='dark'] .rbx-mp-price-icon img {
+    .rbx-mp-price-icon {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      flex: 0 0 14px;
+    }
+
+    :root[data-theme='dark'] .rbx-mp-price-icon {
       filter: invert(1);
     }
 
@@ -950,7 +1025,7 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     import { isSafeSameOriginImg, renderEmptyState } from '../lib/render';
     import { renderOfficialSpriteImg, renderOfficialEmptyState } from '../components/officialAssets';
 
-    const ROBUX_ICON_HTML = renderOfficialSpriteImg('robux-dark', 14, { className: 'rbx-mp-price-icon' });
+    const ROBUX_ICON_HTML = `<img src="/icons/roblox/robux.svg" alt="" width="14" height="14" class="rbx-mp-price-icon" aria-hidden="true" />`;
 
     // Small 13px Roblox verified creator checkmark icon
     const VERIFIED_BADGE_HTML = `<svg class="rbx-mp-verified" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-label="Verified creator" role="img"><path d="M8 1l1.9 1.6 2.5-.3.8 2.4 2.1 1.4-.9 2.3.9 2.3-2.1 1.4-.8 2.4-2.5-.3L8 15l-1.9-1.6-2.5.3-.8-2.4-2.1-1.4.9-2.3-.9-2.3 2.1-1.4.8-2.4 2.5.3L8 1z" fill="#0066FF"/><path d="M5.4 8.2l1.7 1.7 3.5-3.6" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -1023,13 +1098,19 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     let cachedAssetTypes: CatalogAssetTypeCount[] = [];
     const featuredMap = new Map<string, FeaturedItem>();
 
-    const initialQ = new URLSearchParams(window.location.search).get('q') || '';
+    const initialParams = new URLSearchParams(window.location.search);
+    const initialQ = initialParams.get('q') || '';
+    const initialCat = (initialParams.get('category') || initialParams.get('Category') || '').toLowerCase();
+    const initialSub = initialParams.get('subcategory') || initialParams.get('Subcategory') || '';
     const searchEl = document.getElementById('cat-search') as HTMLInputElement | null;
     const minEl = document.getElementById('cat-min-price') as HTMLInputElement | null;
     const maxEl = document.getElementById('cat-max-price') as HTMLInputElement | null;
     const creatorCustomEl = document.getElementById('cat-creator-custom') as HTMLInputElement | null;
     const priceRangeWrap = document.getElementById('mp-price-range-wrap');
     const unavailToggle = document.getElementById('cat-show-unavailable') as HTMLInputElement | null;
+    const shelvesEl = document.getElementById('cat-shelves');
+    const gridHeadEl = document.getElementById('cat-grid-head');
+    const gridHeadingEl = document.getElementById('cat-grid-heading');
     const grid = document.getElementById('cat-grid');
     const resultCountEl = document.getElementById('cat-result-count');
     const prevPageBtn = document.getElementById('cat-prev-page') as HTMLButtonElement | null;
@@ -1043,7 +1124,101 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     const sidebarEl = document.getElementById('mp-sidebar');
     const mobileFilterBtn = document.getElementById('mp-mobile-filter-btn');
 
+    const VALID_CATS = new Set(['featured', 'clothing', 'accessories', 'heads', 'characters', 'animations', 'assets']);
+    if (initialCat && VALID_CATS.has(initialCat)) {
+      selectedCategory = initialCat;
+      if (initialSub) selectedSubcategory = initialSub;
+    }
     if (searchEl && initialQ) searchEl.value = initialQ;
+
+    function syncUrlParams(): void {
+      const qs = new URLSearchParams();
+      if (selectedCategory && selectedCategory !== 'featured') qs.set('category', selectedCategory);
+      if (selectedSubcategory) qs.set('subcategory', selectedSubcategory);
+      const qVal = (searchEl?.value || '').trim();
+      if (qVal) qs.set('q', qVal);
+      const next = qs.toString() ? `${window.location.pathname}?${qs.toString()}` : window.location.pathname;
+      try {
+        window.history.replaceState(null, '', next);
+      } catch {
+        // ignore history errors
+      }
+    }
+
+    function renderCardHtml(item: FeaturedItem): string {
+      const key = `${item.itemType}_${item.id}`;
+      featuredMap.set(key, item);
+      const thumbSrc = isSafeSameOriginImg(item.thumbUrl) ? item.thumbUrl : '';
+      const thumb = thumbSrc
+        ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.name)}" width="210" height="210" class="rbx-mp-thumb" decoding="async" />`
+        : `<div class="rbx-mp-thumb-placeholder" aria-hidden="true"></div>`;
+      const limitedBadge = item.isLimited ? `<span class="rbx-mp-badge-limited">LIMITED</span>` : '';
+      const verifiedHtml = item.creatorHasVerifiedBadge ? VERIFIED_BADGE_HTML : '';
+      return `
+        <button type="button" class="rbx-mp-card" data-featured-key="${escapeHtml(key)}">
+          <div class="rbx-mp-thumb-box">${thumb}${limitedBadge}</div>
+          <span class="rbx-mp-name">${escapeHtml(item.name)}</span>
+          <span class="rbx-mp-creator-row">
+            <span class="rbx-mp-creator">By ${escapeHtml(item.creatorName || 'Roblox')}</span>
+            ${verifiedHtml}
+          </span>
+          ${formatPriceHtml(item)}
+        </button>`;
+    }
+
+    function isDefaultFeaturedLanding(): boolean {
+      const q = (searchEl?.value || '').trim();
+      return (
+        selectedCategory === 'featured' &&
+        selectedSubcategory === '' &&
+        selectedAssetType === '' &&
+        selectedSort === 'relevance' &&
+        creatorMode === 'all' &&
+        priceMode === 'any' &&
+        !limitedOnly &&
+        !showUnavailable &&
+        !q &&
+        currentPage === 1
+      );
+    }
+
+    function renderFeaturedShelves(items: FeaturedItem[]): void {
+      if (!shelvesEl) return;
+      if (!isDefaultFeaturedLanding()) {
+        shelvesEl.hidden = true;
+        shelvesEl.innerHTML = '';
+        return;
+      }
+      const defs: Array<{ title: string; cat: string; sub: string; filter: (it: FeaturedItem) => boolean }> = [
+        { title: 'Featured Clothing', cat: 'clothing', sub: '', filter: (it) => it.category === 'clothing' },
+        { title: 'Featured Accessories', cat: 'accessories', sub: '', filter: (it) => it.category === 'accessories' },
+        { title: 'Featured Heads', cat: 'heads', sub: '', filter: (it) => it.category === 'heads' },
+        { title: 'Featured Characters', cat: 'characters', sub: '', filter: (it) => it.category === 'characters' },
+        { title: 'Featured Animations', cat: 'animations', sub: '', filter: (it) => it.category === 'animations' },
+      ];
+      const html = defs
+        .map((d) => {
+          const subset = items.filter(d.filter).slice(0, 6);
+          if (!subset.length) return '';
+          return `
+            <div class="rbx-mp-shelf">
+              <div class="rbx-mp-section-head">
+                <h2 class="rbx-mp-section-title">${escapeHtml(d.title)}</h2>
+                <button type="button" class="rbx-mp-see-all" data-shelf-cat="${escapeHtml(d.cat)}" data-shelf-sub="${escapeHtml(d.sub)}">See All &rarr;</button>
+              </div>
+              <div class="rbx-mp-shelf-row">${subset.map(renderCardHtml).join('')}</div>
+            </div>`;
+        })
+        .filter(Boolean)
+        .join('');
+      if (!html) {
+        shelvesEl.hidden = true;
+        shelvesEl.innerHTML = '';
+        return;
+      }
+      shelvesEl.hidden = false;
+      shelvesEl.innerHTML = html;
+    }
 
     function isAssetMode(): boolean {
       return selectedCategory === 'assets' || selectedAssetType !== '';
@@ -1236,7 +1411,7 @@ import OfficialIcon from '../components/OfficialIcon.astro';
         let avatarBase =
           (window as unknown as { __RBX_SESSION__?: { thumbnail?: string } | null }).__RBX_SESSION__?.thumbnail ||
           '';
-        if (!avatarBase || avatarBase === '/thumbs/avatar-default.png') {
+        if (!avatarBase || avatarBase === '/thumbs/guest-classic.png') {
           try {
             const sess = (window as unknown as { __RBX_SESSION__?: { accountId?: number; userId?: number } | null }).__RBX_SESSION__;
             const acctKey = sess ? String(sess.accountId || sess.userId || '') : '';
@@ -1256,7 +1431,7 @@ import OfficialIcon from '../components/OfficialIcon.astro';
             // ignore storage errors
           }
         }
-        if (!avatarBase) avatarBase = '/thumbs/avatar-default.png';
+        if (!avatarBase) avatarBase = '/thumbs/guest-classic.png';
         const avCors = avatarBase.startsWith('http') ? ' crossorigin="anonymous"' : '';
         const itemSrc = thumbSrc || avatarBase;
         const itemCors = itemSrc.startsWith('http') ? ' crossorigin="anonymous"' : '';
@@ -1370,29 +1545,22 @@ import OfficialIcon from '../components/OfficialIcon.astro';
       const start = (currentPage - 1) * PAGE_SIZE;
       const pageItems = items.slice(start, start + PAGE_SIZE);
       featuredMap.clear();
+      renderFeaturedShelves(items);
 
-      grid.innerHTML = pageItems
-        .map((item) => {
-          const key = `${item.itemType}_${item.id}`;
-          featuredMap.set(key, item);
-          const thumbSrc = isSafeSameOriginImg(item.thumbUrl) ? item.thumbUrl : '';
-          const thumb = thumbSrc
-            ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(item.name)}" width="210" height="210" class="rbx-mp-thumb" loading="lazy" />`
-            : `<div class="rbx-mp-thumb-placeholder" aria-hidden="true"></div>`;
-          const limitedBadge = item.isLimited ? `<span class="rbx-mp-badge-limited">LIMITED</span>` : '';
-          const verifiedHtml = item.creatorHasVerifiedBadge ? VERIFIED_BADGE_HTML : '';
-          return `
-            <button type="button" class="rbx-mp-card" data-featured-key="${escapeHtml(key)}">
-              <div class="rbx-mp-thumb-box">${thumb}${limitedBadge}</div>
-              <span class="rbx-mp-name">${escapeHtml(item.name)}</span>
-              <span class="rbx-mp-creator-row">
-                <span class="rbx-mp-creator">By ${escapeHtml(item.creatorName || 'Roblox')}</span>
-                ${verifiedHtml}
-              </span>
-              ${formatPriceHtml(item)}
-            </button>`;
-        })
-        .join('');
+      if (gridHeadEl && gridHeadingEl) {
+        const catTitles: Record<string, string> = {
+          featured: 'All Featured Items',
+          clothing: selectedSubcategory || 'Clothing',
+          accessories: selectedSubcategory || 'Accessories',
+          heads: 'Heads',
+          characters: 'Characters',
+          animations: 'Animations',
+        };
+        gridHeadingEl.textContent = catTitles[selectedCategory] || 'Marketplace Items';
+        gridHeadEl.hidden = false;
+      }
+
+      grid.innerHTML = pageItems.map(renderCardHtml).join('');
 
       if (loadMoreBtn) loadMoreBtn.hidden = true;
       const showPager = totalPages > 1;
@@ -1482,21 +1650,44 @@ import OfficialIcon from '../components/OfficialIcon.astro';
     }
 
     function refreshCatalog(append = false): void {
+      syncUrlParams();
       if (isAssetMode()) {
+        if (shelvesEl) {
+          shelvesEl.hidden = true;
+          shelvesEl.innerHTML = '';
+        }
+        if (gridHeadEl && gridHeadingEl) {
+          gridHeadingEl.textContent = selectedAssetType ? `Archive: ${selectedAssetType}` : 'Archive Assets';
+          gridHeadEl.hidden = false;
+        }
         void loadAssetsCatalog(append);
       } else {
         void loadFeaturedCatalog();
       }
     }
 
-    // Card click opens featured modal
-    grid?.addEventListener('click', (e) => {
+    // Card click opens featured modal (both shelves and main grid)
+    const handleCardClick = (e: Event) => {
       const target = e.target as HTMLElement | null;
+      const shelfBtn = target?.closest<HTMLButtonElement>('[data-shelf-cat]');
+      if (shelfBtn) {
+        selectedCategory = shelfBtn.dataset.shelfCat || 'featured';
+        selectedSubcategory = shelfBtn.dataset.shelfSub || '';
+        selectedAssetType = '';
+        currentPage = 1;
+        syncCategoryUI();
+        renderAssetTypePills();
+        refreshCatalog(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       const card = target?.closest<HTMLButtonElement>('[data-featured-key]');
       if (!card) return;
       const item = featuredMap.get(card.dataset.featuredKey || '');
       if (item) openFeaturedModal(item);
-    });
+    };
+    grid?.addEventListener('click', handleCardClick);
+    shelvesEl?.addEventListener('click', handleCardClick);
 
     // Category / subcategory click handlers (sidebar + pills)
     document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {

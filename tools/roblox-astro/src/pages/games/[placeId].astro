@@ -959,7 +959,7 @@ const detailTabs = [
     }): string {
       const media = isSafeSameOriginImg(item.iconUrl)
         ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.title)}" class="rbx-exp-thumb" loading="lazy" />`
-        : `<div class="rbx-game-thumb-fallback">${escapeHtml((item.title || 'EX').slice(0, 2).toUpperCase())}</div>`;
+        : `<div class="rbx-game-thumb-fallback"></div>`;
       const rightLabel =
         item.playing > 0
           ? formatCompact(item.playing)
@@ -1040,7 +1040,7 @@ const detailTabs = [
       if (src && isSafeSameOriginImg(src)) {
         banner.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(currentEntry?.title || 'Experience')}" class="rbx-game-thumb" />`;
       } else {
-        banner.innerHTML = `<div class="rbx-game-thumb-fallback" style="font-size:36px">${escapeHtml((currentEntry?.title || 'EX').slice(0, 2).toUpperCase())}</div>`;
+        banner.innerHTML = `<div class="rbx-game-thumb-fallback" style="font-size:36px"></div>`;
       }
     }
 
@@ -1825,24 +1825,52 @@ const detailTabs = [
     }
 
     async function recoverPlayOverlay(info?: { reason?: string; detail?: string }): Promise<void> {
+      const detail = String(info?.detail || info?.reason || 'engine crash');
+      console.warn('[rbx-play] recovering from experience interruption:', detail);
       if (recoveringPlay || !lastPlayRoom || !playOverlay || playOverlay.hidden) {
         closePlayOverlay(info);
         return;
       }
+      const isManual = detail === 'manual_reconnect';
       const now = Date.now();
       recoveryTimestamps = recoveryTimestamps.filter((t) => now - t < 60_000);
-      if (recoveryTimestamps.length >= 2) {
+      if (!isManual && recoveryTimestamps.length >= 4) {
+        window.rbxToast?.(`Experience recovery paused after repeated crashes (${detail}). Click Play to rejoin.`, 'error');
         closePlayOverlay(info);
         return;
       }
       recoveringPlay = true;
-      recoveryTimestamps.push(now);
+      if (!isManual) recoveryTimestamps.push(now);
       try {
-        const freshJoin = await RccApi.joinRoom(lastPlayRoom.id);
+        let targetRoom: RccRoom = lastPlayRoom;
+        let freshJoin: RccJoinResponse;
+        try {
+          freshJoin = await RccApi.joinRoom(targetRoom.id);
+        } catch (joinErr) {
+          // If the previous room was torn down (e.g. server restart or empty-room reap),
+          // find an active room for the same place or create a fresh one.
+          const placeName =
+            targetRoom.place || (await resolvePlaceFile(currentEntry, currentEntry?.title || `Experience #${placeId}`));
+          if (!placeName) throw joinErr;
+          const roomsRes = await RccApi.listRooms({ place: placeName, excludeFullGames: true }).catch(() => ({
+            rooms: [] as RccRoom[],
+          }));
+          targetRoom =
+            roomsRes.rooms[0] ||
+            (await RccApi.createRoom({
+              place: placeName,
+              title: currentEntry?.title || targetRoom.title || `Place ${placeId}`,
+              maxPlayers: currentEntry?.maxPlayers || targetRoom.maxPlayers || 12,
+            }));
+          freshJoin = await RccApi.joinRoom(targetRoom.id);
+        }
         recoveringPlay = false;
-        await openPlayOverlay(lastPlayRoom, freshJoin);
-      } catch {
+        await openPlayOverlay(targetRoom, freshJoin);
+      } catch (err) {
         recoveringPlay = false;
+        const msg = err instanceof Error ? err.message : String(err || 'rejoin failed');
+        console.error('[rbx-play] recovery rejoin failed:', msg);
+        window.rbxToast?.(`Unable to reconnect to experience: ${msg}`, 'error');
         closePlayOverlay(info);
       }
     }
@@ -1851,7 +1879,12 @@ const detailTabs = [
     window.addEventListener('message', (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin) return;
       const data = ev.data as { source?: string; type?: string; reason?: string; detail?: string } | null;
-      if (data && data.source === 'rbx-play-frame' && data.type === 'exit') {
+      if (!data || data.source !== 'rbx-play-frame') return;
+      if (data.type === 'crash') {
+        console.warn('[rbx-play] iframe crash report:', data.reason || 'crash', data.detail || '');
+        return;
+      }
+      if (data.type === 'exit') {
         const reason = String(data.reason || '').toLowerCase();
         if (reason === 'crash' || reason === 'error' || reason === 'webglcontextlost' || reason === 'abort') {
           void recoverPlayOverlay(data);
@@ -1926,8 +1959,7 @@ const detailTabs = [
       iframe.id = 'rbx-play-frame';
       iframe.title = expTitle;
       iframe.src = `/play-frame?${params.toString()}`;
-      iframe.allow = 'fullscreen; gamepad';
-      iframe.setAttribute('allowfullscreen', 'true');
+      iframe.allow = 'fullscreen; gamepad; autoplay';
       iframe.style.width = '100%';
       iframe.style.height = '100%';
       iframe.style.border = '0';

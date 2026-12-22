@@ -128,7 +128,7 @@ const scopeLabels: Record<SearchScope, string> = {
                   <a href="/groups/${encodeURIComponent(String(g.id))}" class="rbx-item-card">
                     <div class="rbx-game-thumb-wrap">
                       <div class="rbx-game-thumb-fallback" style="background:linear-gradient(135deg,#1e293b 0%,#335fff 100%)">
-                        ${escapeHtml((g.name || 'GR').slice(0, 2).toUpperCase())}
+                        
                       </div>
                     </div>
                     <strong style="font-size:14px">${escapeHtml(g.name)}</strong>
@@ -161,7 +161,7 @@ const scopeLabels: Record<SearchScope, string> = {
         resultsEl.innerHTML = `
           <a href="/users/${encodeURIComponent(String(profile.id))}/profile" class="rbx-panel" style="display:flex;align-items:center;gap:16px;max-width:480px">
             <div class="rbx-friend-avatar" style="width:64px;height:64px">
-              ${escapeHtml((profile.displayName || profile.name || 'U').slice(0, 1).toUpperCase())}
+              
             </div>
             <div>
               <strong style="font-size:16px">${escapeHtml(profile.displayName || profile.name)}</strong>

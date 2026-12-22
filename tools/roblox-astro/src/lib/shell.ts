@@ -86,7 +86,7 @@ function applySessionUI(sess: AccountSession | null): void {
           ? '/thumbs/guest-girl.png'
           : '/thumbs/guest-classic.png';
     const isDefaultThumb = !rawThumb || rawThumb.includes('avatar-default.png');
-    let avatarSrc = isDefaultThumb ? (isGuestSess ? guestThumb : '/thumbs/avatar-default.png') : rawThumb;
+    let avatarSrc = isDefaultThumb ? (isGuestSess ? guestThumb : '/thumbs/guest-classic.png') : rawThumb;
     if (isDefaultThumb) {
       const acctKey = String(sess.accountId ?? sess.userId ?? sess.username ?? '');
       if (acctKey) {
@@ -111,7 +111,7 @@ function applySessionUI(sess: AccountSession | null): void {
         }
       }
     }
-    const avatarHtml = `<img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(label)}" onerror="this.onerror=null;this.src='/thumbs/avatar-default.png'" />`;
+    const avatarHtml = `<img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(label)}" onerror="this.onerror=null;this.src='/thumbs/guest-classic.png'" />`;
     if (userAvatar) userAvatar.innerHTML = avatarHtml;
     if (isDefaultThumb && !isGuestSess) {
       void hydrateLiveSessionAvatar(sess, label);

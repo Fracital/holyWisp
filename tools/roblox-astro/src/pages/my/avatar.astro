@@ -16,6 +16,10 @@ import '../../styles/avatar-editor.css';
       <aside class="rbx-av-aside">
         <div class="rbx-av-stage">
           <div id="av-viewport" class="rbx-av-viewport"></div>
+          <div id="av-stage-loading" class="rbx-av-stage-loading" aria-live="polite" aria-label="Loading 3D avatar">
+            <img id="av-stage-placeholder" class="rbx-av-stage-placeholder" alt="" hidden />
+            <span class="rbx-av-stage-spinner" aria-hidden="true"></span>
+          </div>
           <div class="rbx-av-rig-toggle" role="group" aria-label="Avatar rig type">
             <button id="av-rig-r6" type="button" class="rbx-av-rig-btn" aria-pressed="false">R6</button>
             <button id="av-rig-r15" type="button" class="rbx-av-rig-btn" aria-pressed="true">R15</button>
@@ -49,6 +53,44 @@ import '../../styles/avatar-editor.css';
       </section>
     </div>
   </div>
+
+  <script is:inline>
+    (function () {
+      var img = document.getElementById('av-stage-placeholder');
+      var overlay = document.getElementById('av-stage-loading');
+      if (!img || !overlay) return;
+      try {
+        var s = window.__RBX_SSR_SESSION__;
+        var acctPrefix =
+          s && (s.accountId || s.userId || s.username)
+            ? 'rbx-avatar-headshot:' + String(s.accountId || s.userId || s.username) + ':'
+            : '';
+        var stores = [localStorage, sessionStorage];
+        var found = '';
+        for (var p = 0; p < (acctPrefix ? 2 : 1) && !found; p++) {
+          var prefix = p === 0 && acctPrefix ? acctPrefix : 'rbx-avatar-headshot:';
+          for (var si = 0; si < stores.length && !found; si++) {
+            var st = stores[si];
+            for (var i = 0; i < st.length; i++) {
+              var k = st.key(i);
+              if (k && k.indexOf(prefix) === 0) {
+                var val = st.getItem(k);
+                if (val && val.indexOf('data:image/png;base64,') === 0) {
+                  found = val;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (found) {
+          img.src = found;
+          img.hidden = false;
+          overlay.dataset.hasPlaceholder = 'true';
+        }
+      } catch (_) {}
+    })();
+  </script>
 
   <script>
     import { AvatarApi, MarketApi, apiFetch } from '../../lib/api';
@@ -468,7 +510,7 @@ import '../../styles/avatar-editor.css';
         img.style.objectFit = 'contain';
         img.onerror = () => {
           img.onerror = null;
-          img.src = '/thumbs/avatar-default.png';
+          img.src = '/thumbs/guest-classic.png';
         };
         return img;
       };
@@ -494,7 +536,7 @@ import '../../styles/avatar-editor.css';
         return;
       }
 
-      const fallbackImg = makeImg('/thumbs/avatar-default.png');
+      const fallbackImg = makeImg('/thumbs/guest-classic.png');
       thumbEl.style.background = 'var(--color-surface-100)';
       thumbEl.appendChild(fallbackImg);
     }
@@ -642,6 +684,14 @@ import '../../styles/avatar-editor.css';
     }
 
     let renderer: Avatar3DHandle | null = null;
+    const stageLoadingEl = document.getElementById('av-stage-loading');
+    const hideStageLoading = (): void => {
+      if (!stageLoadingEl || stageLoadingEl.dataset.ready === 'true') return;
+      stageLoadingEl.dataset.ready = 'true';
+      window.setTimeout(() => {
+        stageLoadingEl.hidden = true;
+      }, 220);
+    };
     if (viewportEl) {
       renderer = mountAvatar3D(viewportEl, {
         ...configTo3DOptions(config),
@@ -649,6 +699,23 @@ import '../../styles/avatar-editor.css';
         showControls: true,
         initialMode: '3d',
       });
+      if (stageLoadingEl) {
+        let attempts = 0;
+        const waitForFirstFrame = (): void => {
+          const canvas = viewportEl.querySelector('canvas');
+          if ((canvas && canvas.width > 0 && canvas.height > 0) || attempts >= 60) {
+            window.requestAnimationFrame(() => {
+              window.requestAnimationFrame(hideStageLoading);
+            });
+            return;
+          }
+          attempts += 1;
+          window.requestAnimationFrame(waitForFirstFrame);
+        };
+        window.requestAnimationFrame(waitForFirstFrame);
+      }
+    } else {
+      hideStageLoading();
     }
 
     function markDirty(next: boolean): void {
@@ -1614,4 +1681,62 @@ import '../../styles/avatar-editor.css';
       renderActivePanel();
     })();
   </script>
+
+  <style>
+    .rbx-av-stage-loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 34%, #f8f9fb 0%, #e8ecf2 58%, #d6dce6 100%);
+      transition: opacity 0.2s ease;
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    :global(:root[data-theme='dark']) .rbx-av-stage-loading {
+      background: radial-gradient(circle at 50% 34%, #363a42 0%, #262930 58%, #1b1d22 100%);
+    }
+
+    .rbx-av-stage-loading[data-ready='true'] {
+      opacity: 0;
+    }
+
+    .rbx-av-stage-loading[hidden] {
+      display: none;
+    }
+
+    .rbx-av-stage-placeholder {
+      width: 200px;
+      height: 200px;
+      object-fit: contain;
+      filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.14));
+      border-radius: 12px;
+    }
+
+    .rbx-av-stage-spinner {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid rgba(100, 116, 139, 0.25);
+      border-top-color: rgba(37, 99, 235, 0.85);
+      animation: rbx-av-spin 0.8s linear infinite;
+    }
+
+    .rbx-av-stage-loading[data-has-placeholder='true'] .rbx-av-stage-spinner {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      width: 20px;
+      height: 20px;
+      border-width: 2.5px;
+    }
+
+    @keyframes rbx-av-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+  </style>
 </Shell>

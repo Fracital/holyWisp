@@ -436,25 +436,6 @@ import Shell from '../layouts/Shell.astro';
     const THUMB_UP_SVG = renderOfficialSpriteImg('votes-up', 13, { filter: 'brightness(0.45)' });
     const USERS_SVG = renderOfficialSpriteImg('votes-playing', 13, { filter: 'brightness(0.45)' });
 
-    const CARD_PALETTES: ReadonlyArray<readonly [string, string]> = [
-      ['#1d2b64', '#335fff'],
-      ['#1f2937', '#0f766e'],
-      ['#312e81', '#6d28d9'],
-      ['#1e293b', '#0284c7'],
-      ['#27272a', '#b45309'],
-      ['#1e1b4b', '#be185d'],
-    ];
-
-    function cardGradient(seed: string): string {
-      let h = 2166136261;
-      for (let i = 0; i < seed.length; i++) {
-        h ^= seed.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-      }
-      const pair = CARD_PALETTES[Math.abs(h) % CARD_PALETTES.length]!;
-      return `linear-gradient(135deg,${pair[0]} 0%,${pair[1]} 100%)`;
-    }
-
     const trendingByPlaceId = new Map<number, TrendingEntry>();
     const localStatsByPlaceId = new Map<number, CatalogEntry>();
     const livePlayersByPlace = new Map<string, number>();
@@ -689,7 +670,7 @@ import Shell from '../layouts/Shell.astro';
       const src = card.iconUrl || card.thumbUrl;
       const media = src
         ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(card.title)}" class="rbx-home-thumb" width="150" height="150" loading="${eager ? 'eager' : 'eager'}" decoding="async" />`
-        : `<div class="rbx-home-thumb-fallback" style="background:${cardGradient(card.title)}">${escapeHtml(card.title.slice(0, 2).toUpperCase())}</div>`;
+        : `<div class="rbx-home-thumb-fallback" aria-hidden="true"></div>`;
       const ratingHtml =
         card.ratingPct !== null
           ? `<span class="rbx-home-metric" title="Rating">${THUMB_UP_SVG}<span>${escapeHtml(`${card.ratingPct}%`)}</span></span>`

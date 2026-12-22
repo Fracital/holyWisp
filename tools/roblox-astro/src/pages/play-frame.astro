@@ -172,8 +172,31 @@ import '../styles/upstream/loading-overlay.css';
         transition: width 0.25s ease;
       }
 
+      .rbx-play-error-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 10px;
+      }
+
+      #play-frame-error-reconnect {
+        padding: 8px 18px;
+        border: 0;
+        border-radius: 8px;
+        background: #335fff;
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      #play-frame-error-reconnect:hover {
+        background: #274ee0;
+      }
+
       #play-frame-error-leave {
-        margin-top: 8px;
         padding: 8px 18px;
         border: 0;
         border-radius: 8px;
@@ -182,6 +205,54 @@ import '../styles/upstream/loading-overlay.css';
         font-size: 14px;
         font-weight: 600;
         cursor: pointer;
+      }
+
+      #play-reconnecting-pill[hidden] {
+        display: none !important;
+      }
+
+      #play-reconnecting-pill {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 40;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(20, 22, 27, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #f7f7f8;
+        font-family: 'Builder Sans', system-ui, sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.2;
+        letter-spacing: 0.01em;
+        pointer-events: none;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+      }
+
+      .rbx-reconnecting-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #f5a623;
+        animation: rbx-reconnect-pulse 1.2s ease-in-out infinite;
+      }
+
+      @keyframes rbx-reconnect-pulse {
+        0%,
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.45;
+          transform: scale(0.82);
+        }
       }
 
       #canvas {
@@ -263,6 +334,11 @@ import '../styles/upstream/loading-overlay.css';
         </div>
       </div>
 
+      <div id="play-reconnecting-pill" role="status" aria-live="polite" hidden>
+        <span class="rbx-reconnecting-dot" aria-hidden="true"></span>
+        <span id="play-reconnecting-text">Reconnecting...</span>
+      </div>
+
       <div id="play-loading-overlay" hidden>
         <div class="loading-status-spinner" style="position:static"></div>
         <h2 id="play-loading-title">Joining experience</h2>
@@ -270,7 +346,10 @@ import '../styles/upstream/loading-overlay.css';
         <div class="rbx-play-progress-track">
           <div id="play-progress-fill" class="rbx-play-progress-fill"></div>
         </div>
-        <button id="play-frame-error-leave" type="button" hidden>Leave</button>
+        <div class="rbx-play-error-actions">
+          <button id="play-frame-error-reconnect" type="button" hidden>Reconnect</button>
+          <button id="play-frame-error-leave" type="button" hidden>Leave</button>
+        </div>
       </div>
     </div>
 
@@ -323,6 +402,8 @@ import '../styles/upstream/loading-overlay.css';
         const playLoadingStatus = document.getElementById('play-loading-status');
         const playProgressFill = document.getElementById('play-progress-fill');
         const playLeaveBtn = document.getElementById('play-frame-error-leave');
+        const playReconnectBtn = document.getElementById('play-frame-error-reconnect');
+        const playReconnectingPill = document.getElementById('play-reconnecting-pill');
         const wasmTitle = document.getElementById('loading-experience-title');
         const wasmCreator = document.getElementById('loading-experience-creator');
         const wasmIcon = document.getElementById('loading-experience-icon');
@@ -350,6 +431,7 @@ import '../styles/upstream/loading-overlay.css';
         let exited = false;
         let activePlayWs = null;
         let autoRejoinInFlight = false;
+        let stubReconnecting = false;
         const AUTO_REJOIN_KEY = `rbx_auto_rejoin_${roomIdStr}`;
 
         function readAutoRejoinState() {
@@ -375,23 +457,63 @@ import '../styles/upstream/loading-overlay.css';
           return next.count;
         }
 
-        async function triggerAutoRejoin(reason) {
-          if (exited || autoRejoinInFlight) return;
+        function showRecoveryFallback(title, message, reasonCode) {
+          if (playLoadingOverlay) playLoadingOverlay.hidden = false;
+          if (playLoadingTitle) playLoadingTitle.textContent = title || 'Connection interrupted';
+          if (playLoadingStatus) {
+            playLoadingStatus.textContent = message || 'Click Reconnect to rejoin this experience.';
+          }
+          if (playReconnectBtn) playReconnectBtn.hidden = false;
+          if (playLeaveBtn) playLeaveBtn.hidden = false;
+          reportCrashToParent(reasonCode || 'crash', message || title || 'recovery_fallback');
+        }
+
+        function reportCrashToParent(reason, detail) {
+          try {
+            window.parent?.postMessage(
+              {
+                source: 'rbx-play-frame',
+                type: 'crash',
+                reason: String(reason || 'crash'),
+                detail: String(detail || ''),
+                roomId: roomIdStr,
+                placeId: numericPlaceId,
+              },
+              window.location.origin,
+            );
+          } catch {
+            // ignore
+          }
+        }
+
+        function resetAutoRejoinState() {
+          try {
+            sessionStorage.removeItem(AUTO_REJOIN_KEY);
+          } catch {
+            // ignore
+          }
+        }
+
+        async function triggerAutoRejoin(reason, reasonCode) {
+          if (exited || autoRejoinInFlight || stubReconnecting) return;
           const state = readAutoRejoinState();
           if (state.count >= 5) {
-            if (playLoadingOverlay) playLoadingOverlay.hidden = false;
-            if (playLoadingTitle) playLoadingTitle.textContent = 'Engine stopped after repeated restarts';
-            if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Click Leave and press Play to rejoin.';
-            if (playLeaveBtn) playLeaveBtn.hidden = false;
+            showRecoveryFallback(
+              'Connection interrupted',
+              reason || 'Automatic reconnect reached its retry limit. Click Reconnect to try again.',
+              reasonCode || 'retry_exhausted',
+            );
             return;
           }
           autoRejoinInFlight = true;
-          recordAutoRejoinAttempt();
+          const attempt = recordAutoRejoinAttempt();
+          reportCrashToParent(reasonCode || 'recovering', `${reason || 'Reconnecting...'} (attempt ${attempt}/5)`);
           const wasmOverlay = document.getElementById('loading-overlay');
           const statusEl = document.getElementById('status');
           if (wasmOverlay) wasmOverlay.hidden = false;
-          if (statusEl) statusEl.textContent = reason || 'Engine restarting...';
+          if (statusEl) statusEl.textContent = `${reason || 'Reconnecting...'} (attempt ${attempt}/5)`;
           if (playLoadingOverlay) playLoadingOverlay.hidden = true;
+          if (playReconnectBtn) playReconnectBtn.hidden = true;
 
           const deadline = Date.now() + 15000;
           let healthy = false;
@@ -410,10 +532,11 @@ import '../styles/upstream/loading-overlay.css';
           if (exited) return;
           if (!healthy) {
             autoRejoinInFlight = false;
-            if (playLoadingOverlay) playLoadingOverlay.hidden = false;
-            if (playLoadingTitle) playLoadingTitle.textContent = 'Unable to reconnect';
-            if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Server did not respond.';
-            if (playLeaveBtn) playLeaveBtn.hidden = false;
+            showRecoveryFallback(
+              'Unable to reconnect',
+              reason || 'Server did not respond in time. Click Reconnect to try again.',
+              reasonCode || 'health_timeout',
+            );
             return;
           }
           const nextUrl = new URL(window.location.href);
@@ -425,6 +548,7 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         window.addEventListener('rbx-server-restart-reconnect', () => {
+          if (stubReconnecting) return;
           void triggerAutoRejoin('Server restarting, reconnecting...');
         });
 
@@ -437,7 +561,7 @@ import '../styles/upstream/loading-overlay.css';
               // ignore
             }
           }
-          if (!ev || exited) return;
+          if (!ev || exited || stubReconnecting) return;
           const msg = String(ev.message || ev.detail || ev.code || '');
           if (
             ev.kind === 'failure' ||
@@ -451,7 +575,7 @@ import '../styles/upstream/loading-overlay.css';
         const origConsoleError = console.error.bind(console);
         console.error = (...args) => {
           origConsoleError(...args);
-          if (exited || autoRejoinInFlight) return;
+          if (exited || autoRejoinInFlight || stubReconnecting) return;
           const joined = args.map((a) => String(a ?? '')).join(' ');
           if (/Failed to start network client|Error Code:\s*(277|274|260)|relay connection closed/i.test(joined)) {
             void triggerAutoRejoin('Server restarting, reconnecting...');
@@ -504,6 +628,11 @@ import '../styles/upstream/loading-overlay.css';
         document.getElementById('loading-cancel')?.addEventListener('click', () => notifyParentExit('cancel'));
         document.getElementById('loading-error-leave')?.addEventListener('click', () => notifyParentExit('error_leave'));
         playLeaveBtn?.addEventListener('click', () => notifyParentExit('error_leave'));
+        playReconnectBtn?.addEventListener('click', () => {
+          resetAutoRejoinState();
+          autoRejoinInFlight = false;
+          notifyParentExit('crash', 'manual_reconnect');
+        });
 
         // Guard against forcing OS pointer lock on right-click third-person camera orbit.
         // Track pointerdown/mousedown/mousemove/pointerup/mouseup in capture phase on window so
@@ -676,36 +805,35 @@ import '../styles/upstream/loading-overlay.css';
           patchTarget(document);
         };
 
-        // Auto-recover from fatal WASM aborts and WebGL context loss before showing Leave fallback.
-        const showFatalOverlay = (message) => {
+        // Auto-recover from fatal WASM aborts and WebGL context loss; never show a dead-end "Experience exited" screen.
+        const showFatalOverlay = (message, reasonCode) => {
           if (exited) return;
+          const detail = message || 'Engine interrupted. Reconnecting...';
+          const code = reasonCode || 'crash';
           const state = readAutoRejoinState();
           if (state.count < 5) {
-            void triggerAutoRejoin(message || 'Engine restarting...');
+            void triggerAutoRejoin(detail, code);
             return;
           }
-          if (playLoadingOverlay) playLoadingOverlay.hidden = false;
-          if (playLoadingTitle) playLoadingTitle.textContent = 'Experience exited';
-          if (playLoadingStatus) playLoadingStatus.textContent = message;
-          if (playLeaveBtn) playLeaveBtn.hidden = false;
+          showRecoveryFallback('Connection interrupted', `${detail} Click Reconnect to rejoin.`, code);
         };
 
         playCanvas?.addEventListener('webglcontextlost', (ev) => {
           ev.preventDefault();
-          showFatalOverlay('WebGL graphics context was lost. Click Leave and press Play to rejoin.');
+          showFatalOverlay('WebGL graphics context was lost. Reconnecting...', 'webglcontextlost');
         });
 
         window.addEventListener('error', (ev) => {
           const msg = String(ev.message || '');
           if (msg.includes('WebAssembly') || msg.includes('RuntimeError') || msg.includes('abort(')) {
-            showFatalOverlay('The experience engine crashed. Click Leave and press Play to rejoin.');
+            showFatalOverlay('The experience engine crashed. Reconnecting...', 'crash');
           }
         });
 
         window.addEventListener('unhandledrejection', (ev) => {
           const msg = String((ev.reason && (ev.reason.message || ev.reason)) || '');
           if (msg.includes('WebAssembly') || msg.includes('RuntimeError') || msg.includes('abort(')) {
-            showFatalOverlay('The experience engine crashed. Click Leave and press Play to rejoin.');
+            showFatalOverlay('The experience engine crashed. Reconnecting...', 'crash');
           }
         });
 
@@ -1053,16 +1181,42 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
+          if (wtCmdChan) {
+            wtCmdChan.onmessage = (ev) => {
+              const msg = ev && ev.data;
+              if (!msg || msg.type !== 'reconnecting') return;
+              if (msg.active) {
+                stubReconnecting = true;
+                if (playReconnectingPill) playReconnectingPill.hidden = false;
+              } else {
+                stubReconnecting = false;
+                if (playReconnectingPill) playReconnectingPill.hidden = true;
+                if (msg.failed && !exited) {
+                  showRecoveryFallback(
+                    'Connection interrupted',
+                    'Could not reconnect to the server in time. Click Reconnect to rejoin.',
+                    'reconnect_timeout',
+                  );
+                }
+              }
+            };
+          }
           let activeToolSlot = 0;
           // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
+            const prevSlot = activeToolSlot;
             if (ev.code === 'Backspace') {
               activeToolSlot = 0;
             } else if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
+            }
+            if (activeToolSlot !== prevSlot && wtCmdChan) {
+              try {
+                wtCmdChan.postMessage({ type: 'tool_equip', slot: activeToolSlot });
+              } catch {}
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
@@ -1077,7 +1231,6 @@ import '../styles/upstream/loading-overlay.css';
             } catch {}
           };
           window.addEventListener('pointerdown', sendToolActivate, { capture: true });
-          window.addEventListener('mousedown', sendToolActivate, { capture: true });
           window.addEventListener('pagehide', () => {
             try { wtCmdChan?.close(); } catch {}
           });

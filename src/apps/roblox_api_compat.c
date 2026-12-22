@@ -2083,7 +2083,32 @@ static int compat_append_account_avatar_url(compat_state *st, const hw_app_http_
 			}
 			if (res.rows[0].cols[0] && res.rows[0].cols[0][0]) {
 				const char *raw = res.rows[0].cols[0];
-				if (raw[0] != '/' || raw[1] == '/') {
+				if (strncmp(raw, "data:", 5) == 0) {
+					// WebClient.wasm ContentProvider rejects data: URIs; resolve a real HTTPS PNG thumbnail.
+					const char *thumb_path = "/thumbs/guest-classic.png";
+					hw_app_pg_result ares;
+					memset(&ares, 0, sizeof(ares));
+					if (compat_pg_exec(st->pg,
+					                   "SELECT COALESCE(wearing_json, '') FROM roblox_avatars "
+					                   "WHERE account_id = $1::bigint LIMIT 1",
+					                   1, p, &ares) == 0 &&
+					    ares.row_count == 1 && ares.rows[0].cols[0]) {
+						const char *wj = ares.rows[0].cols[0];
+						if (strstr(wj, "62724852") || strstr(wj, "144076436")) {
+							thumb_path = "/thumbs/preset-girl.png";
+						} else if (strstr(wj, "63690008") || strstr(wj, "144076760")) {
+							thumb_path = "/thumbs/preset-boy.png";
+						}
+					}
+					compat_pg_result_free(&ares);
+					char abs_url[512];
+					compat_abs_thumb_url(req, thumb_path, abs_url, sizeof(abs_url));
+					if (buf_json_str_empty(out, abs_url) != 0) {
+						compat_pg_result_free(&res);
+						return -1;
+					}
+					wrote = 1;
+				} else if (raw[0] != '/' || raw[1] == '/') {
 					if (buf_json_str_empty(out, raw) != 0) {
 						compat_pg_result_free(&res);
 						return -1;
@@ -3452,15 +3477,28 @@ static int handle_experience_guidelines(hw_app_http_resp *resp, int is_head) {
 static const char COMPAT_POLICY_SAFE_JSON[] =
     "{\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
     "\"isLuobuServer\":false,\"IsLuobuServer\":false,"
-    "\"UseLuobuDefault\":false,\"IsChinaPolicy\":false,"
+    "\"isLuobu\":false,\"IsLuobu\":false,"
+    "\"UseLuobuDefault\":false,\"useLuobuDefault\":false,"
+    "\"IsChinaPolicy\":false,\"isChinaPolicy\":false,"
+    "\"useLuobuAuthentication\":false,\"UseLuobuAuthentication\":false,"
+    "\"useWechatQQAuthentication\":false,\"UseWechatQQAuthentication\":false,"
     "\"shouldShowLuobuWarning\":false,\"ShouldShowLuobuWarning\":false,"
     "\"showLuobuWarningToast\":false,\"ShowLuobuWarningToast\":false,"
-    "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false,"
+    "\"disableLuobuWarningToast\":true,\"DisableLuobuWarningToast\":true,"
+    "\"enableLuobu\":false,\"EnableLuobu\":false,"
+    "\"enableLuobuInGameUpsell\":false,\"EnableLuobuInGameUpsell\":false,"
+    "\"DisplayCheckboxUpdate\":false,\"displayCheckboxUpdate\":false,"
     "\"ShouldShowEducationalPopup\":false,\"shouldShowEducationalPopup\":false,"
     "\"ShouldShowInGameWarning\":false,\"shouldShowInGameWarning\":false,"
     "\"ShowInGameWarning\":false,\"showInGameWarning\":false,"
+    "\"ShouldShowReminderOfNorms\":false,\"shouldShowReminderOfNorms\":false,"
+    "\"ShowReminderOfNorms\":false,\"showReminderOfNorms\":false,"
+    "\"EnableReminderOfNorms\":false,\"enableReminderOfNorms\":false,"
+    "\"IsReminderOfNormsEnabled\":false,\"isReminderOfNormsEnabled\":false,"
     "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,\"showReminder\":false,"
-    "\"ShouldShowVng\":false,"
+    "\"ShouldShowVng\":false,\"shouldShowVng\":false,"
+    "\"isSubjectToVngPolicies\":false,\"IsSubjectToVngPolicies\":false,"
+    "\"isTencentLinkingEnabled\":false,\"IsTencentLinkingEnabled\":false,"
     "\"arePaidRandomItemsRestricted\":false,\"isPaidItemTradingAllowed\":true,"
     "\"isEligibleToPurchaseCommerceProduct\":false,\"isEligibleToPurchaseSubscription\":false,"
     "\"isContentSharingAllowed\":true,\"areAdsAllowed\":false,"
@@ -3478,15 +3516,28 @@ static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is
 		    "\"AvatarEditorShowBuyRobuxOnTopBar\":true,"
 		    "\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
 		    "\"isLuobuServer\":false,\"IsLuobuServer\":false,"
-		    "\"UseLuobuDefault\":false,\"IsChinaPolicy\":false,"
+		    "\"isLuobu\":false,\"IsLuobu\":false,"
+		    "\"UseLuobuDefault\":false,\"useLuobuDefault\":false,"
+		    "\"IsChinaPolicy\":false,\"isChinaPolicy\":false,"
+		    "\"useLuobuAuthentication\":false,\"UseLuobuAuthentication\":false,"
+		    "\"useWechatQQAuthentication\":false,\"UseWechatQQAuthentication\":false,"
 		    "\"shouldShowLuobuWarning\":false,\"ShouldShowLuobuWarning\":false,"
 		    "\"showLuobuWarningToast\":false,\"ShowLuobuWarningToast\":false,"
-		    "\"enableLuobu\":false,\"DisplayCheckboxUpdate\":false,"
+		    "\"disableLuobuWarningToast\":true,\"DisableLuobuWarningToast\":true,"
+		    "\"enableLuobu\":false,\"EnableLuobu\":false,"
+		    "\"enableLuobuInGameUpsell\":false,\"EnableLuobuInGameUpsell\":false,"
+		    "\"DisplayCheckboxUpdate\":false,\"displayCheckboxUpdate\":false,"
 		    "\"ShouldShowEducationalPopup\":false,\"shouldShowEducationalPopup\":false,"
 		    "\"ShouldShowInGameWarning\":false,\"shouldShowInGameWarning\":false,"
 		    "\"ShowInGameWarning\":false,\"showInGameWarning\":false,"
+		    "\"ShouldShowReminderOfNorms\":false,\"shouldShowReminderOfNorms\":false,"
+		    "\"ShowReminderOfNorms\":false,\"showReminderOfNorms\":false,"
+		    "\"EnableReminderOfNorms\":false,\"enableReminderOfNorms\":false,"
+		    "\"IsReminderOfNormsEnabled\":false,\"isReminderOfNormsEnabled\":false,"
 		    "\"shouldShow\":false,\"enabled\":false,\"reminderEnabled\":false,\"showReminder\":false,"
-		    "\"ShouldShowVng\":false}";
+		    "\"ShouldShowVng\":false,\"shouldShowVng\":false,"
+		    "\"isSubjectToVngPolicies\":false,\"IsSubjectToVngPolicies\":false,"
+		    "\"isTencentLinkingEnabled\":false,\"IsTencentLinkingEnabled\":false}";
 		return resp_send_static_json(resp, 200, JSON, is_head);
 	}
 	if (strcmp(bundle, "content-rating-logo") == 0) {
@@ -3509,10 +3560,18 @@ static int handle_guac_bundle(const char *bundle, hw_app_http_resp *resp, int is
 		return resp_send_static_json(resp, 200, "{\"IsPrivacyChoiceModalEnabled\":false}", is_head);
 	}
 	if (strcmp(bundle, "intl-auth-compliance") == 0) {
-		return resp_send_static_json(resp, 200, "{\"disableSignupCheckbox\":false}", is_head);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"disableSignupCheckbox\":false,\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false,"
+		    "\"disableLuobuWarningToast\":true,\"DisableLuobuWarningToast\":true}",
+		    is_head);
 	}
 	if (strcmp(bundle, "vng-buy-robux") == 0) {
-		return resp_send_static_json(resp, 200, "{\"shouldShowVng\":false}", is_head);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"shouldShowVng\":false,\"ShouldShowVng\":false,\"isSubjectToVngPolicies\":false,"
+		    "\"isSubjectToChinaPolicies\":false,\"IsSubjectToChinaPolicies\":false}",
+		    is_head);
 	}
 	if (strcmp(bundle, "web-plus-identity-badge") == 0) {
 		return resp_send_static_json(resp, 200, "{\"plusIdentityBadgeEnabled\":false}", is_head);
@@ -3773,6 +3832,40 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/friends/count", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_count_or_currency(st, id, 0, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/request-friendship", &id)) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"success\":true,\"isCaptchaRequired\":false}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/accept-friend-request", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/decline-friend-request", &id) ||
+	    match_id_path(path_buf, "/v1/users/", "/unfriend", &id)) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (match_id_path(path_buf, "/v1/users/", "/friends/statuses", &id)) {
+		if (is_options) return resp_send_options(resp);
+		char csv[512] = {0};
+		int64_t uids[COMPAT_MAX_BATCH_IDS];
+		size_t n = 0;
+		if (query_get_param(req->query, "userIds", csv, sizeof(csv)) && csv[0]) {
+			n = parse_signed_id_csv(csv, uids, COMPAT_MAX_BATCH_IDS);
+		}
+		hw_buf fb;
+		hw_buf_init(&fb);
+		int rc = buf_puts(&fb, "{\"data\":[");
+		for (size_t i = 0; rc == 0 && i < n; i++) {
+			rc |= buf_printf(&fb, "%s{\"id\":%" PRId64 ",\"status\":\"NotFriends\"}", i > 0 ? "," : "", uids[i]);
+		}
+		rc |= buf_puts(&fb, "]}");
+		if (rc == 0) rc = resp_send_json(resp, 200, &fb, is_head);
+		hw_buf_free(&fb);
+		return rc;
+	}
+	if (strcmp(path_buf, "/v1/my/friends/requests") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                             is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/followers/count", &id)) {
 		return is_options ? resp_send_options(resp) : handle_user_count_or_currency(st, id, 1, resp, is_head);

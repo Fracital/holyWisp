@@ -540,7 +540,7 @@ export function mountUniversalAppShell(options: UniversalAppShellOptions): Unive
         : '';
     const thumb = imgSrc
       ? `<img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(game.name)}" loading="lazy" />`
-      : escapeHtml((game.name || 'EX').slice(0, 2).toUpperCase());
+      : '';
     const pct = omniRatingPercent(game);
     const isCurrent = game.placeId === currentPlaceId;
     const isSwitching = switchingPlaceId === game.placeId;

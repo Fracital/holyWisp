@@ -7815,7 +7815,7 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 	if (pg_exec(st->pg,
 	            "SELECT COALESCE(a.email, ''), a.email_verified::text, a.email_2fa_enabled::text, "
 	            "a.totp_enabled::text, (a.fracital_user_id IS NOT NULL)::text, "
-	            "(a.discord_user_id IS NOT NULL)::text, COALESCE(a.discord_user_id, ''), "
+	            "(COALESCE(a.discord_user_id, '') <> '')::text, COALESCE(a.discord_user_id, ''), "
 	            "(SELECT COUNT(*)::text FROM roblox_backup_codes b WHERE b.account_id = a.account_id AND NOT b.used), "
 	            "(SELECT COUNT(*)::text FROM roblox_passkeys p WHERE p.account_id = a.account_id) "
 	            "FROM roblox_accounts a WHERE a.account_id = $1::bigint",
@@ -7859,6 +7859,84 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
+	return 1;
+}
+
+// POST /roblox/account/fracital/unlink  {"provider":"fracital"|"discord","currentCredential":"..."}
+static int handle_provider_unlink(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	if (require_claimed_session(st, req, resp, &sess) != 1) return 1;
+	const char *ip = req_client_ip(req);
+	if (!req->body || req->body_len == 0 || req->body_len > HW_ROBLOX_MAX_BODY_BYTES) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing unlink payload\"}\n");
+		return 1;
+	}
+	char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
+	memcpy(body, req->body, req->body_len);
+	body[req->body_len] = '\0';
+	char provider[24] = "fracital";
+	char cred[256] = "";
+	(void)json_get_str(body, "provider", provider, sizeof(provider));
+	if (json_get_str(body, "currentCredential", cred, sizeof(cred)) != 0) {
+		(void)json_get_str(body, "currentPassword", cred, sizeof(cred));
+	}
+	ra_secure_zero(body, sizeof(body));
+	const char *col = NULL;
+	if (strcmp(provider, "fracital") == 0 || strcmp(provider, "google") == 0 || strcmp(provider, "github") == 0 ||
+	    strcmp(provider, "microsoft") == 0) {
+		col = "fracital_user_id";
+	} else if (strcmp(provider, "discord") == 0) {
+		col = "discord_user_id";
+	} else {
+		ra_secure_zero(cred, sizeof(cred));
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"unknown provider\"}\n");
+		return 1;
+	}
+	if (!cred[0]) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"currentCredential required\"}\n");
+		return 1;
+	}
+	char aid_s[32];
+	snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
+	const char *qparams[1] = {aid_s};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg, "SELECT cred_salt, cred_hash FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1", 1,
+	            qparams, &res) != 0 ||
+	    res.row_count != 1 || res.rows[0].col_count < 2 || !res.rows[0].cols[0] || !res.rows[0].cols[1]) {
+		ra_secure_zero(cred, sizeof(cred));
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	uint8_t want_hash[HW_SHA256_LEN];
+	int dec_ok = (hex_decode(res.rows[0].cols[1], strlen(res.rows[0].cols[1]), want_hash, sizeof(want_hash)) == 0);
+	uint8_t got_hash[HW_SHA256_LEN];
+	compute_cred_hash(st->cred_pepper, res.rows[0].cols[0], cred, strlen(cred), got_hash);
+	ra_secure_zero(cred, sizeof(cred));
+	pg_result_free(&res);
+	int eq = dec_ok && hw_ct_equal(got_hash, want_hash, HW_SHA256_LEN);
+	ra_secure_zero(got_hash, sizeof(got_hash));
+	ra_secure_zero(want_hash, sizeof(want_hash));
+	if (!eq) {
+		ra_audit(st, "provider_unlink", "denied", sess.account_id, sess.session_id, ip, "credential_mismatch");
+		hw_app_http_resp_set_json(resp, 401, "{\"error\":\"current credential invalid\"}\n");
+		return 1;
+	}
+	char now_s[32];
+	snprintf(now_s, sizeof(now_s), "%" PRId64, ra_now_sec(st));
+	const char *uparams[2] = {now_s, aid_s};
+	char sql[192];
+	snprintf(sql, sizeof(sql),
+	         "UPDATE roblox_accounts SET %s = NULL, updated_at = $1::bigint WHERE account_id = $2::bigint", col);
+	hw_app_pg_result ures = {0};
+	if (pg_exec(st->pg, sql, 2, uparams, &ures) != 0) {
+		pg_result_free(&ures);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"unlink failed\"}\n");
+		return 1;
+	}
+	pg_result_free(&ures);
+	ra_audit(st, "provider_unlink", "ok", sess.account_id, sess.session_id, ip, col);
+	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
 	return 1;
 }
 
@@ -8655,6 +8733,11 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		}
 		if (strcmp(p, "/roblox/account/fracital/sso") == 0) {
 			if (strcmp(m, "POST") == 0) return handle_fracital_sso(st, req, resp);
+			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		if (strcmp(p, "/roblox/account/fracital/unlink") == 0) {
+			if (strcmp(m, "POST") == 0) return handle_provider_unlink(st, req, resp);
 			hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 			return 1;
 		}

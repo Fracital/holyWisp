@@ -2569,6 +2569,7 @@ typedef struct rcc_session {
 	uint32_t tool_ids[16];
 	uint8_t tool_kinds[16];
 	uint64_t join_us;
+	uint64_t last_keepalive_us;
 	uint64_t forcefield_until_us;
 	uint64_t last_sword_us;
 	uint64_t sword_swing_until_us;
@@ -2582,6 +2583,7 @@ typedef struct rcc_session {
 	uint8_t has_pos;
 	uint8_t peers_synced;
 	uint8_t guest_gender;
+	char resume_token[33];
 } rcc_session;
 
 _Static_assert(sizeof(rcc_session) <= 2048, "rcc_session must stay <= 2 KiB");
@@ -2665,9 +2667,14 @@ typedef struct rcc_presence_snap {
 typedef struct rcc_resume_slot {
 	int used;
 	int64_t account_id;
+	uint32_t player_slot;
 	char username[64];
 	char display_name[64];
 	float pos[3];
+	float yaw;
+	float health;
+	uint8_t equipped_tool_kind;
+	char resume_token[33];
 	int64_t exp_sec;
 } rcc_resume_slot;
 
@@ -2682,8 +2689,10 @@ typedef struct rcc_resume_slot {
 #define RCC_TOOL_SOUND     8u
 #define RCC_TOOL_EXPLOSION 9u
 
-#define HW_RCC_TOOL_DGRAM_KIND 0x5bu
-#define RCC_DYN_PARTS_MAX      128u
+#define HW_RCC_TOOL_DGRAM_KIND       0x5bu
+#define HW_RCC_TOOL_EQUIP_DGRAM_KIND 0x5cu
+#define RCC_KEEPALIVE_INTERVAL_US    10000000ULL // 10s (< 15s) to prevent ~35s idle Error 277
+#define RCC_DYN_PARTS_MAX            128u
 
 typedef struct rcc_dyn_part {
 	int used;
@@ -2759,6 +2768,8 @@ struct rcc_rooms_state {
 	uint32_t template_right_shoulder_id;
 	uint16_t template_motor_c0_prop_id;
 	uint8_t template_has_right_shoulder;
+	uint16_t template_parent_prop_id;
+	uint8_t template_has_parent_prop;
 	uint32_t template_humanoid_id;
 	uint16_t template_health_prop_id;
 	uint8_t template_has_humanoid;
@@ -4352,8 +4363,15 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 	return 0;
 }
 
+static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_buf *out);
+
 static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
 	if (!s || !s->st || !s->room || kind == RCC_TOOL_NONE) return;
+	if (s->equipped_tool_kind != kind) {
+		hw_buf arm_pkt = {0};
+		if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+		hw_buf_free(&arm_pkt);
+	}
 	uint64_t now_cd = now_us(CLOCK_MONOTONIC);
 	if (kind < 12u && now_cd < s->tool_cd_until_us[kind]) return;
 	static const uint64_t K_TOOL_CD_US[12] = {
@@ -4534,7 +4552,7 @@ static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_b
 	if (!st || !out) return 0;
 	static const float raise_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
 	int rc = put_u8(out, 0xba);
-	if (st->template_has_right_shoulder && st->template_right_shoulder_id) {
+	if (st->template_has_right_shoulder && st->template_right_shoulder_id && st->template_motor_c0_prop_id != 0) {
 		uint8_t c0_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
 		rc |= put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) | put_bytes(out, c0_le, 2) |
 		      put_u8(out, 1u) | put_f32(out, 1.0f) | put_f32(out, 0.563f) | put_f32(out, 0.0f);
@@ -4550,12 +4568,32 @@ static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_b
 	return rc ? -1 : 1;
 }
 
+static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind, int equipped) {
+	if (!s || !s->st || !s->ws) return;
+	if (!equipped) {
+		if (oid == 0 || s->equipped_tool_id == oid) {
+			s->equipped_tool_id = 0;
+			s->equipped_tool_kind = RCC_TOOL_NONE;
+			hw_buf arm_pkt = {0};
+			if (build_right_shoulder_pose(s->st, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+			hw_buf_free(&arm_pkt);
+		}
+		return;
+	}
+	s->equipped_tool_id = oid;
+	s->equipped_tool_kind = kind;
+	hw_buf arm_pkt = {0};
+	if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+	hw_buf_free(&arm_pkt);
+}
+
 static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hdr[HW_RCC_STREAM_HDR_LEN], int flag,
                                   const uint8_t *body, size_t len) {
 	rcc_session *s = ud;
 	HW_DEBUG("rcc", "#%u stream %u hdr %02x%02x%02x%02x%02x%02x%02x flag=%d len=%zu first=%02x", s->id, stream_id,
 	         hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], flag, len, len ? body[0] : 0);
 	if (memcmp(hdr, K_KEEPALIVE_HDR, HW_RCC_STREAM_HDR_LEN) == 0) {
+		s->last_keepalive_us = now_us(CLOCK_MONOTONIC);
 		hw_buf msg = {0};
 		if (hw_rcc_stream_msg_encode(&msg, flag, body, len) == 0) {
 			(void)session_send_frame(s, HW_RCC_T_DATA, session_channel_stream(s, K_KEEPALIVE_HDR), hw_buf_head(&msg),
@@ -4739,35 +4777,33 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			}
 		}
 	}
-	// Track tool equip/unequip via 0xdd Parent changes on session-owned tool IDs.
-	if (s->tool_count > 0 && body && len >= 14 && body[0] == 0xba) {
-		for (size_t k = 1; k + 13 <= len; k++) {
-			if (body[k] != 0xdd || body[k + 1] != 0x01) continue;
+	// Track tool equip/unequip via 0xdd Parent changes on session-owned tool IDs regardless of packing.
+	if (s->tool_count > 0 && body && len >= 9 && body[0] == 0xba) {
+		for (size_t k = 1; k + 8 <= len; k++) {
+			if (body[k] != 0xdd) continue;
+			size_t cp = k + 1;
 			uint32_t oid = 0;
-			if (rd_u32le_at(body, len, k + 2, &oid) != 0) continue;
+			if (rd_ref_at(body, len, &cp, &oid) != 0 || oid == 0) continue;
+			uint8_t found_kind = RCC_TOOL_NONE;
+			int matched_tool = 0;
 			for (uint8_t ti = 0; ti < s->tool_count; ti++) {
-				if (s->tool_ids[ti] != oid) continue;
-				if (body[k + 8] == 0x01 && body[k + 9] == 0x01) {
-					uint32_t new_parent = 0;
-					if (rd_u32le_at(body, len, k + 10, &new_parent) == 0) {
-						if (new_parent == s->st->template_backpack_id || new_parent == 0) {
-							if (s->equipped_tool_id == oid) {
-								s->equipped_tool_id = 0;
-								s->equipped_tool_kind = RCC_TOOL_NONE;
-								hw_buf arm_pkt = {0};
-								if (build_right_shoulder_pose(s->st, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
-								hw_buf_free(&arm_pkt);
-							}
-						} else {
-							s->equipped_tool_id = oid;
-							s->equipped_tool_kind = s->tool_kinds[ti];
-							hw_buf arm_pkt = {0};
-							if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
-							hw_buf_free(&arm_pkt);
-						}
-					}
+				if (s->tool_ids[ti] == oid) {
+					found_kind = s->tool_kinds[ti];
+					matched_tool = 1;
+					break;
 				}
-				break;
+			}
+			if (!matched_tool) continue;
+			if (cp + 3 > len) continue;
+			cp += 2;
+			uint8_t val_flag = body[cp++];
+			if (val_flag != 0x01) continue;
+			uint32_t new_parent = 0;
+			if (rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
+			if (new_parent == (s->st ? s->st->template_backpack_id : 0u) || new_parent == 0u) {
+				session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
+			} else {
+				session_set_equipped_tool(s, oid, found_kind, 1);
 			}
 		}
 	}
@@ -5577,8 +5613,18 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			handle_sz[1] = 2.2f;
 			handle_sz[2] = 1.0f;
 			grip_pos[0] = 0.0f;
-			grip_pos[1] = -1.3f;
+			grip_pos[1] = -0.5f;
 			grip_pos[2] = 0.0f;
+			grip_rot[0] = 0.0f;
+			grip_rot[1] = 0.0f;
+			grip_rot[2] = 1.0f;
+			grip_rot[3] = 1.0f;
+			grip_rot[4] = 0.0f;
+			grip_rot[5] = 0.0f;
+			grip_rot[6] = 0.0f;
+			grip_rot[7] = 1.0f;
+			grip_rot[8] = 0.0f;
+			has_grip_rot = 1;
 			tool_kind = RCC_TOOL_TROWEL;
 		} else if ((raw_len == 14 && memcmp(raw_name, "LinkedTimebomb", 14) == 0) ||
 		           (raw_len == 8 && memcmp(raw_name, "Timebomb", 8) == 0) ||
@@ -5733,14 +5779,14 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_TROWEL)) && n < 16) {
-			static const float gp[3] = {0.0f, -1.3f, 0.0f};
+			static const float gp[3] = {0.0f, -0.5f, 0.0f};
 			static const float tr_sc[3] = {0.65f, 0.65f, 0.65f};
 			static const uint8_t rgb[3] = {163, 162, 165};
 			static const float sz[3] = {1.0f, 2.2f, 1.0f};
 			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Trowel", 6,
 			                       RCC_TOOL_TROWEL, "rbxasset://Textures/Wall.png",
 			                       "http://www.roblox.com/asset/?id=16884681",
-			                       "http://www.roblox.com/asset/?id=16884673", tr_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
+			                       "http://www.roblox.com/asset/?id=16884673", tr_sc, gp, sw_rot, 1, 1u, rgb, sz, &pkt);
 			n++;
 		}
 	}
@@ -6128,6 +6174,13 @@ static int build_local_appearance_packet(const rcc_rooms_state *st, int is_guest
 			      put_f32(out, K_GUEST_RIG_ATTS[i].z) | put_u8(out, 2u);
 			n++;
 		}
+	} else if (!st->template_has_right_shoulder) {
+		// Ensure signed-in accounts also start with the canonical RightShoulderRigAttachment pivot (21130)
+		// matching build_right_shoulder_pose() fallback so arm-raise works identically for signed-in and Guest.
+		static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
+		rc |= put_u8(out, 0xdd) | put_ref(out, 21130u) | put_bytes(out, K_ATT_CF_ID, 2) | put_u8(out, 1u) |
+		      put_f32(out, 1.000f) | put_f32(out, +0.563f) | put_f32(out, 0.0f) | put_u8(out, 2u);
+		n++;
 	}
 
 	if (st->template_shirt_id && shirt_tex_id > 0) {
@@ -6620,6 +6673,15 @@ static void session_send_replay(rcc_session *s) {
 		}
 		hw_buf_free(&tool_pkt);
 	}
+	s->last_keepalive_us = now_us(CLOCK_MONOTONIC);
+	if (s->equipped_tool_kind != RCC_TOOL_NONE) {
+		for (uint8_t ti = 0; ti < s->tool_count; ti++) {
+			if (s->tool_kinds[ti] == s->equipped_tool_kind) {
+				session_set_equipped_tool(s, s->tool_ids[ti], s->tool_kinds[ti], 1);
+				break;
+			}
+		}
+	}
 	if (s->account_id < 0 || strncmp(target_uname, "Guest ", 6) == 0) {
 		// Override template.replay's R15 Woman/tan avatar with Classic Guest outfit (pure white head, black limbs,
 		// Shirt 8561740, black jeans 129459076, neutral blocky scales).
@@ -6761,6 +6823,13 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 			        (unsigned)slot, (unsigned)kind, (int)aim_x, (int)aim_y, s->last_pos[0], s->last_pos[1],
 			        s->last_pos[2], s->last_yaw);
 			session_activate_tool(s, kind, aim_yaw_off, aim_pitch);
+		}
+	} else if (p[0] == HW_RCC_TOOL_EQUIP_DGRAM_KIND && s->room) {
+		uint8_t slot = (n >= 1) ? b[0] : 0u;
+		if (slot == 0u) {
+			session_set_equipped_tool(s, 0u, RCC_TOOL_NONE, 0);
+		} else if (slot >= 1u && slot <= s->tool_count) {
+			session_set_equipped_tool(s, s->tool_ids[slot - 1u], s->tool_kinds[slot - 1u], 1);
 		}
 	} else if (p[0] == HW_RCC_AOI_DGRAM_KIND && n >= 16 && s->room) {
 		float x = 0.0f;
@@ -7044,6 +7113,8 @@ size_t hw_rcc_rooms_tick(void *state) {
 	} settle_evt;
 	settle_evt settles[16];
 	size_t nsettles = 0;
+	rcc_session *keepalives[64];
+	size_t nkeepalives = 0;
 	dyn_evt evts[128];
 	size_t nevts = 0;
 	pthread_mutex_lock(&st->mu);
@@ -7051,10 +7122,15 @@ size_t hw_rcc_rooms_tick(void *state) {
 		rcc_room *room = &st->rooms[i];
 		if (!room->used || room->active_players == 0) continue;
 		if (room->used && room->active_players > 0) {
-			for (uint32_t si = 0; si < room->max_players && nevts < 128u; si++) {
+			for (uint32_t si = 0; si < room->max_players; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
 				if (!ss || !ss->ws) continue;
-				if (ss->sword_swing_tool_id && now >= ss->sword_swing_until_us) {
+				if (nkeepalives < HW_ARRAY_LEN(keepalives) &&
+				    (ss->last_keepalive_us == 0 || now - ss->last_keepalive_us >= RCC_KEEPALIVE_INTERVAL_US)) {
+					ss->last_keepalive_us = now;
+					keepalives[nkeepalives++] = ss;
+				}
+				if (nevts < 128u && ss->sword_swing_tool_id && now >= ss->sword_swing_until_us) {
 					evts[nevts].room = room;
 					evts[nevts].id = ss->sword_swing_tool_id;
 					evts[nevts].owner_id = ss->id;
@@ -7063,8 +7139,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 					nevts++;
 					ss->sword_swing_tool_id = 0;
 				}
-				if (!ss->has_forcefield) continue;
-				if (now >= ss->forcefield_until_us) {
+				if (nevts < 128u && ss->has_forcefield && now >= ss->forcefield_until_us) {
 					ss->has_forcefield = 0;
 					evts[nevts].room = room;
 					evts[nevts].id = 0x4f000002u;
@@ -7176,6 +7251,22 @@ size_t hw_rcc_rooms_tick(void *state) {
 	pthread_mutex_unlock(&st->mu);
 	for (size_t i = 0; i < nsettles; i++) {
 		session_send_spawn_cframe(settles[i].sess, settles[i].pos);
+	}
+	if (nkeepalives > 0) {
+		static const uint8_t K_EMPTY_ITEM_BATCH[2] = {0xba, 0x00};
+		hw_buf ka_msg = {0};
+		int ka_ok = (hw_rcc_stream_msg_encode(&ka_msg, 1, K_EMPTY_ITEM_BATCH, sizeof(K_EMPTY_ITEM_BATCH)) == 0);
+		for (size_t i = 0; i < nkeepalives; i++) {
+			rcc_session *ks = keepalives[i];
+			if (!ks || !ks->ws) continue;
+			if (ka_ok) {
+				(void)session_send_frame(ks, HW_RCC_T_DATA, session_channel_stream(ks, K_KEEPALIVE_HDR),
+				                         hw_buf_head(&ka_msg), hw_buf_avail(&ka_msg));
+				total_pkts++;
+			}
+			session_send_control(ks, "{\"t\":\"ping\"}");
+		}
+		hw_buf_free(&ka_msg);
 	}
 	for (size_t i = 0; i < nevts; i++) {
 		hw_buf pkt = {0};
@@ -7295,8 +7386,21 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 	}
 	char kind[32] = "";
 	if (data && len > 0 && len <= HW_RCC_MAX_HTTP_BODY &&
-	    j_object_get_str((const char *)data, len, "t", kind, sizeof(kind)) == 0 && strcmp(kind, "close") == 0) {
-		s->ws->close(s->ws, 1000, "client close");
+	    j_object_get_str((const char *)data, len, "t", kind, sizeof(kind)) == 0) {
+		if (strcmp(kind, "close") == 0) {
+			s->ws->close(s->ws, 1000, "client close");
+		} else if (strcmp(kind, "ping") == 0) {
+			s->last_keepalive_us = now_us(CLOCK_MONOTONIC);
+			session_send_control(s, "{\"t\":\"pong\"}");
+		} else if (strcmp(kind, "tool_equip") == 0) {
+			int64_t slot = 0;
+			(void)j_object_get_i64((const char *)data, len, "slot", &slot);
+			if (slot <= 0) {
+				session_set_equipped_tool(s, 0u, RCC_TOOL_NONE, 0);
+			} else if ((uint64_t)slot <= s->tool_count) {
+				session_set_equipped_tool(s, s->tool_ids[slot - 1], s->tool_kinds[slot - 1], 1);
+			}
+		}
 	}
 }
 
@@ -7628,6 +7732,8 @@ static void template_index_services(rcc_rooms_state *st) {
 	st->template_right_shoulder_id = 0;
 	st->template_motor_c0_prop_id = 0;
 	st->template_has_right_shoulder = 0;
+	st->template_parent_prop_id = 0;
+	st->template_has_parent_prop = 0;
 	st->template_humanoid_id = 0;
 	st->template_health_prop_id = 0;
 	st->template_has_humanoid = 0;
@@ -7688,6 +7794,14 @@ static void template_index_services(rcc_rooms_state *st) {
 			int c0_pi = hw_rcc_schema_prop_index(&st->schema, m6d_cid, "C0");
 			if (c0_pi >= 0 && mc->props[c0_pi].type == 27) {
 				st->template_motor_c0_prop_id = mc->props[c0_pi].id;
+			}
+		}
+		int tool_cid = hw_rcc_schema_class_id(&st->schema, "Tool");
+		if (tool_cid >= 0) {
+			int par_pi = hw_rcc_schema_prop_index(&st->schema, tool_cid, "Parent");
+			if (par_pi >= 0) {
+				st->template_parent_prop_id = st->schema.classes[tool_cid].props[par_pi].id;
+				st->template_has_parent_prop = 1;
 			}
 		}
 		int part_cid = hw_rcc_schema_class_id(&st->schema, "Part");
@@ -7763,7 +7877,7 @@ static void template_index_services(rcc_rooms_state *st) {
 						st->template_charmesh_ids[st->template_charmesh_count++] = iid;
 					} else if (!st->template_has_right_shoulder && st->template_motor_c0_prop_id != 0 && m6_cid >= 0 &&
 					           cid_k == (uint16_t)m6_cid) {
-						size_t scan_end = k + 128u < len ? k + 128u : len;
+						size_t scan_end = k + 256u < len ? k + 256u : len;
 						for (size_t sk = k + 8u; sk + 13u <= scan_end; sk++) {
 							if (b[sk] == 0xbf && b[sk + 1] == 0x01) break;
 							if (memcmp(b + sk, "RightShoulder", 13) == 0 ||
@@ -8975,7 +9089,13 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 	int64_t now_s = state_now_sec(st);
 	hw_buf out = {0};
 	char key_hex[HW_SHA256_LEN * 2u + 1u];
-	hw_app_ws_conn *to_close[HW_RCC_MAX_ROOMS * 8u];
+	typedef struct rcc_restart_notice {
+		hw_app_ws_conn *ws;
+		char room_id[33];
+		char resume_token[33];
+	} rcc_restart_notice;
+	size_t close_cap = send_restart_close ? (HW_RCC_MAX_ROOMS * 8u) : 0u;
+	rcc_restart_notice *to_close = close_cap ? calloc(close_cap, sizeof(*to_close)) : NULL;
 	size_t close_count = 0;
 	size_t room_count = 0;
 	size_t player_count = 0;
@@ -9013,12 +9133,14 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 		rc |= json_append_escaped(&out, r->title);
 		rc |= json_append(&out, ",\"accessCode\":");
 		rc |= json_append_escaped(&out, r->access_code);
-		char nums[256];
+		char nums[320];
+		int64_t place_id = strtoll(r->place_name, NULL, 10);
 		snprintf(nums, sizeof(nums),
-		         ",\"isPrivate\":%s,\"ownerAccountId\":%lld,\"createdSec\":%lld,\"maxPlayers\":%zu,"
-		         "\"nextJti\":%llu,\"tick\":%u,\"players\":[",
-		         r->is_private ? "true" : "false", (long long)r->owner_account_id, (long long)r->created_sec,
-		         r->max_players, (unsigned long long)r->next_jti, r->tick);
+		         ",\"placeId\":%lld,\"isPrivate\":%s,\"ownerAccountId\":%lld,\"createdSec\":%lld,\"maxPlayers\":%zu,"
+		         "\"nextJti\":%llu,\"tick\":%u,\"tickCount\":%u,\"nextDynId\":%u,\"players\":[",
+		         (long long)place_id, r->is_private ? "true" : "false", (long long)r->owner_account_id,
+		         (long long)r->created_sec, r->max_players, (unsigned long long)r->next_jti, r->tick, r->tick,
+		         r->next_dyn_id);
 		rc |= json_append(&out, nums);
 		size_t rp_written = 0;
 		for (size_t j = 0; j < r->slab_capacity && rc == 0; j++) {
@@ -9032,19 +9154,32 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 			float py = s->has_pos ? s->last_pos[1] : (r->place_tpl ? r->place_tpl->spawn_pos[1] : 5.0f);
 			float pz = s->has_pos ? s->last_pos[2] : (r->place_tpl ? r->place_tpl->spawn_pos[2] : 0.0f);
 			if (rp_written++ > 0) rc |= hw_buf_append_u8(&out, ',');
-			char phead[96];
-			snprintf(phead, sizeof(phead), "{\"accountId\":%lld,\"username\":", (long long)s->account_id);
+			char phead[128];
+			snprintf(phead, sizeof(phead),
+			         "{\"accountId\":%lld,\"playerSlot\":%u,\"username\":", (long long)s->account_id, s->player_slot);
 			rc |= json_append(&out, phead);
 			rc |= json_append_escaped(&out, uname);
 			rc |= json_append(&out, ",\"displayName\":");
 			rc |= json_append_escaped(&out, dname);
-			char ptail[160];
-			snprintf(ptail, sizeof(ptail), ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"resumeExpSec\":%lld}", (double)px,
-			         (double)py, (double)pz, (long long)(now_s + RCC_RESUME_TTL_SEC));
+			float hp = (s->health > 0.0f && s->health <= 100.0f) ? s->health : 100.0f;
+			char ptail[288];
+			snprintf(ptail, sizeof(ptail),
+			         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.4f,\"health\":%.2f,\"equippedToolKind\":%u,"
+			         "\"resumeToken\":",
+			         (double)px, (double)py, (double)pz, (double)s->last_yaw, (double)hp,
+			         (unsigned)s->equipped_tool_kind);
 			rc |= json_append(&out, ptail);
+			rc |= json_append_escaped(&out, s->resume_token);
+			char pexp[64];
+			snprintf(pexp, sizeof(pexp), ",\"resumeExpSec\":%lld}", (long long)(now_s + RCC_RESUME_TTL_SEC));
+			rc |= json_append(&out, pexp);
 			player_count++;
-			if (send_restart_close && close_count < HW_ARRAY_LEN(to_close)) {
-				to_close[close_count++] = s->ws;
+			if (send_restart_close && to_close && close_count < close_cap) {
+				to_close[close_count].ws = s->ws;
+				snprintf(to_close[close_count].room_id, sizeof(to_close[close_count].room_id), "%s", r->id);
+				snprintf(to_close[close_count].resume_token, sizeof(to_close[close_count].resume_token), "%s",
+				         s->resume_token);
+				close_count++;
 			}
 		}
 		rc |= json_append(&out, "]}");
@@ -9075,13 +9210,24 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 	}
 	hw_buf_free(&out);
 
-	if (send_restart_close) {
+	if (send_restart_close && to_close) {
 		for (size_t i = 0; i < close_count; i++) {
-			if (to_close[i] && to_close[i]->close) {
-				to_close[i]->close(to_close[i], 1012, "server restart");
+			hw_app_ws_conn *ws = to_close[i].ws;
+			if (!ws) continue;
+			if (ws->send) {
+				char sig[160];
+				int sl = snprintf(sig, sizeof(sig), "{\"t\":\"server_restart\",\"room\":\"%s\",\"resume\":\"%s\"}",
+				                  to_close[i].room_id, to_close[i].resume_token);
+				if (sl > 0) {
+					(void)ws->send(ws, HW_APP_WS_TEXT, (const uint8_t *)sig, (size_t)sl);
+				}
+			}
+			if (ws->close) {
+				ws->close(ws, 1012, "server restart");
 			}
 		}
 	}
+	free(to_close);
 	if (rooms_out) *rooms_out = room_count;
 	if (players_out) *players_out = player_count;
 	return rc;
@@ -9179,6 +9325,7 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 			int64_t max_p = (int64_t)st->default_max_players;
 			int64_t next_jti = 1;
 			int64_t tick = 0;
+			int64_t next_dyn_id = 0;
 			if (j_object_get_str(obj, olen, "id", rid, sizeof(rid)) == 0 && valid_room_id(rid) &&
 			    j_object_get_str(obj, olen, "place", pname, sizeof(pname)) == 0 && pname[0]) {
 				(void)j_object_get_str(obj, olen, "title", title, sizeof(title));
@@ -9188,7 +9335,10 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 				(void)j_object_get_i64(obj, olen, "createdSec", &created_sec);
 				(void)j_object_get_i64(obj, olen, "maxPlayers", &max_p);
 				(void)j_object_get_i64(obj, olen, "nextJti", &next_jti);
-				(void)j_object_get_i64(obj, olen, "tick", &tick);
+				if (j_object_get_i64(obj, olen, "tickCount", &tick) != 0) {
+					(void)j_object_get_i64(obj, olen, "tick", &tick);
+				}
+				(void)j_object_get_i64(obj, olen, "nextDynId", &next_dyn_id);
 				if (max_p < 1) max_p = 1;
 				if (max_p > HW_RCC_MAX_PLAYERS) max_p = HW_RCC_MAX_PLAYERS;
 				char perr[128] = "";
@@ -9203,6 +9353,7 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 						room->created_sec = created_sec;
 						if (next_jti > 0) room->next_jti = (uint64_t)next_jti;
 						if (tick >= 0) room->tick = (uint32_t)tick;
+						if (next_dyn_id > 0) room->next_dyn_id = (uint32_t)next_dyn_id;
 						size_t p_len = 0;
 						const char *p_arr = rcc_json_find_array(obj, olen, "players", &p_len);
 						if (p_arr) {
@@ -9217,12 +9368,26 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 								size_t polen = pend - pp;
 								int64_t aid = 0;
 								int64_t exp_s = 0;
-								if (j_object_get_i64(pobj, polen, "accountId", &aid) == 0 && aid != 0 &&
+								char rtok[33] = "";
+								(void)j_object_get_i64(pobj, polen, "accountId", &aid);
+								(void)j_object_get_str(pobj, polen, "resumeToken", rtok, sizeof(rtok));
+								if ((aid != 0 || rtok[0] != '\0') &&
 								    j_object_get_i64(pobj, polen, "resumeExpSec", &exp_s) == 0 && exp_s >= now_s) {
 									rcc_resume_slot *slot = &room->resume_slots[rs++];
+									memset(slot, 0, sizeof(*slot));
 									slot->used = 1;
 									slot->account_id = aid;
+									slot->health = 100.0f;
 									slot->exp_sec = exp_s;
+									snprintf(slot->resume_token, sizeof(slot->resume_token), "%s", rtok);
+									int64_t pslot = 0, eq_kind = 0;
+									if (j_object_get_i64(pobj, polen, "playerSlot", &pslot) == 0 && pslot >= 0) {
+										slot->player_slot = (uint32_t)pslot;
+									}
+									if (j_object_get_i64(pobj, polen, "equippedToolKind", &eq_kind) == 0 &&
+									    eq_kind >= 0 && eq_kind <= 255) {
+										slot->equipped_tool_kind = (uint8_t)eq_kind;
+									}
 									(void)j_object_get_str(pobj, polen, "username", slot->username,
 									                       sizeof(slot->username));
 									(void)j_object_get_str(pobj, polen, "displayName", slot->display_name,
@@ -9230,9 +9395,16 @@ static void rcc_checkpoint_load(rcc_rooms_state *st) {
 									const char *xp = strstr(pobj, "\"x\":");
 									const char *yp = strstr(pobj, "\"y\":");
 									const char *zp = strstr(pobj, "\"z\":");
+									const char *yawp = strstr(pobj, "\"yaw\":");
+									const char *hpp = strstr(pobj, "\"health\":");
 									if (xp) slot->pos[0] = (float)strtod(xp + 4, NULL);
 									if (yp) slot->pos[1] = (float)strtod(yp + 4, NULL);
 									if (zp) slot->pos[2] = (float)strtod(zp + 4, NULL);
+									if (yawp) slot->yaw = (float)strtod(yawp + 6, NULL);
+									if (hpp) {
+										float hv = (float)strtod(hpp + 9, NULL);
+										if (hv > 0.0f && hv <= 100.0f) slot->health = hv;
+									}
 								}
 								pp = pend;
 							}
@@ -9387,9 +9559,11 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 
 		char qticket[RCC_TICKET_HEX_LEN + 16] = "";
 		int have_qticket = conn->query && query_get_param(conn->query, "ticket", qticket, sizeof(qticket)) == 0;
-		char qresume[16] = "";
-		int is_resume = conn->query && query_get_param(conn->query, "resume", qresume, sizeof(qresume)) == 0 &&
-		                (strcmp(qresume, "1") == 0 || strcasecmp(qresume, "true") == 0);
+		char qresume[64] = "";
+		int have_qresume = conn->query && query_get_param(conn->query, "resume", qresume, sizeof(qresume)) == 0 &&
+		                   qresume[0] != '\0';
+		int is_resume = have_qresume;
+		int resume_is_token = have_qresume && strcmp(qresume, "1") != 0 && strcasecmp(qresume, "true") != 0;
 		int64_t now_s = state_now_sec(st);
 
 		pthread_mutex_lock(&st->mu);
@@ -9416,9 +9590,24 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		}
 
 		int64_t acct_id = 0;
-		int tv = is_resume ? ticket_verify_resume_locked(st, room, qticket, now_s, &acct_id)
-		                   : ticket_verify_and_consume_locked(st, room, qticket, now_s, &acct_id);
-		if (!have_qticket || tv != 0) {
+		int matched_rs_idx = -1;
+		if (resume_is_token) {
+			for (size_t ri = 0; ri < RCC_RESUME_SLOTS_MAX; ri++) {
+				rcc_resume_slot *rs = &room->resume_slots[ri];
+				if (rs->used && rs->exp_sec >= now_s && rs->resume_token[0] != '\0' &&
+				    strcmp(rs->resume_token, qresume) == 0) {
+					matched_rs_idx = (int)ri;
+					acct_id = rs->account_id;
+					break;
+				}
+			}
+		}
+		int tv = -1;
+		if (have_qticket) {
+			tv = is_resume ? ticket_verify_resume_locked(st, room, qticket, now_s, &acct_id)
+			               : ticket_verify_and_consume_locked(st, room, qticket, now_s, &acct_id);
+		}
+		if (tv != 0 && matched_rs_idx < 0) {
 			pthread_mutex_unlock(&st->mu);
 			conn->close(conn, 4003, "invalid join ticket");
 			return 1;
@@ -9435,16 +9624,35 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		s->ws = conn;
 		s->id = ++st->next_session_id;
 		s->account_id = acct_id;
+		s->health = 100.0f;
+		s->last_keepalive_us = now_us(CLOCK_MONOTONIC);
+		{
+			uint8_t tok_rnd[16];
+			if (hw_sys_random(tok_rnd, sizeof(tok_rnd)) == 0) {
+				hex_encode_lower(tok_rnd, sizeof(tok_rnd), s->resume_token);
+			}
+		}
 		if (is_resume) {
-			for (size_t ri = 0; ri < RCC_RESUME_SLOTS_MAX; ri++) {
-				rcc_resume_slot *rs = &room->resume_slots[ri];
-				if (rs->used && rs->account_id == acct_id && rs->exp_sec >= now_s) {
-					memcpy(s->last_pos, rs->pos, sizeof(s->last_pos));
-					s->has_pos = 1;
-					player_cache_put_locked(st, acct_id, rs->username, rs->display_name, "");
-					rs->used = 0;
-					break;
+			rcc_resume_slot *rs = NULL;
+			if (matched_rs_idx >= 0) {
+				rs = &room->resume_slots[matched_rs_idx];
+			} else {
+				for (size_t ri = 0; ri < RCC_RESUME_SLOTS_MAX; ri++) {
+					rcc_resume_slot *cand = &room->resume_slots[ri];
+					if (cand->used && cand->account_id == acct_id && cand->exp_sec >= now_s) {
+						rs = cand;
+						break;
+					}
 				}
+			}
+			if (rs) {
+				memcpy(s->last_pos, rs->pos, sizeof(s->last_pos));
+				s->last_yaw = rs->yaw;
+				s->health = (rs->health > 0.0f && rs->health <= 100.0f) ? rs->health : 100.0f;
+				s->equipped_tool_kind = rs->equipped_tool_kind;
+				s->has_pos = 1;
+				player_cache_put_locked(st, acct_id, rs->username, rs->display_name, "");
+				rs->used = 0;
 			}
 		}
 		room->active_players++;

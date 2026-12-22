@@ -36,7 +36,7 @@ const showRobuxPrice = !isFree && typeof price === 'number' && price > 0;
     {thumbnail ? (
       <img src={thumbnail} alt={title} class="rbx-ic-thumb" loading="lazy" />
     ) : (
-      <div class="rbx-game-thumb-fallback">{title.slice(0, 2).toUpperCase()}</div>
+      <div class="rbx-game-thumb-fallback" aria-hidden="true"></div>
     )}
     {limitedTag && (
       <span class={`rbx-ic-limited${isLimitedUnique ? ' rbx-ic-limited--u' : ''}`}>

@@ -44,7 +44,7 @@ const pct =
     {thumbnail ? (
       <img src={thumbnail} alt={title} class="rbx-game-thumb rbx-gc-thumb" loading="lazy" />
     ) : (
-      <div class="rbx-game-thumb-fallback">{title.slice(0, 2).toUpperCase()}</div>
+      <div class="rbx-game-thumb-fallback" aria-hidden="true"></div>
     )}
     {badge && <span class="rbx-gc-badge">{badge}</span>}
     {href.startsWith('/games/') && (

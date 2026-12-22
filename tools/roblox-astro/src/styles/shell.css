@@ -519,14 +519,9 @@
   background: var(--rbx-bg);
 }
 
-/* Logged-out shell parity with live roblox.com: hide 289px sidebar + chat drawer, 0 left offset, 152px footer */
-:root[data-auth='guest'] .rbx-sidebar,
+/* Logged-out shell: keep the full left sidebar visible on every page like live roblox.com; hide only chat drawer for guests */
 :root[data-auth='guest'] .rbx-chat-drawer {
   display: none;
-}
-
-:root[data-auth='guest'] .rbx-shell-main {
-  margin-left: 0;
 }
 
 :root[data-auth='authed'] #footer-container {
@@ -1449,15 +1444,22 @@ html[data-ingame="true"] .rbx-topnav,
 html[data-ingame="true"] .rbx-sidebar,
 html[data-ingame="true"] .rbx-sidebar-backdrop,
 html[data-ingame="true"] .rbx-chat-drawer,
-html[data-ingame="true"] .rbx-footer {
+html[data-ingame="true"] .rbx-footer,
+html[data-ingame="true"] #container-main,
+html[data-ingame="true"] .rbx-shell-main,
+html[data-ingame="true"] .rbx-experimental-banner,
+html[data-ingame="true"] .rbx-ad-slot {
   display: none !important;
+  visibility: hidden !important;
 }
 
 .rbx-play-overlay {
   position: fixed;
   inset: 0;
-  z-index: calc(var(--rbx-z-modal) + 10);
-  background: #111317;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2147483640 !important;
+  background: #0a0c10;
   color: #f7f7f8;
   display: flex;
   flex-direction: column;

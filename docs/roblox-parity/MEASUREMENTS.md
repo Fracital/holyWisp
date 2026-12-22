@@ -22,16 +22,17 @@
 
 ## 2. Left Sidebar & `#container-main`
 
-| Property | Target (`StyleGuide.css` / spec) | `roblox.in.net` Before | `roblox.in.net` After (CSS) | Delta |
+| Property | Target (`Navigation.css` / `media_1797820417877_bb39b5d7.png`) | `roblox.in.net` Before | `roblox.in.net` After (CSS) | Delta |
 |---|---|---|---|---|
 | Guest sidebar display | Hidden (`0px` left offset) | Hidden (`0px` left offset) | Hidden (`0px` left offset) | `0px` (exact) |
-| Authed sidebar width | `175px` (`--left-nav-reserved-width`) | `289px` (`tokens.css`) | `175px` (`parity.css` override) | Fixed (`-114px`) |
-| Sidebar padding | Compact for `175px` rail | `20px 12px` | `12px 6px` (`gap: 8px`) | Fixed |
-| Sidebar profile avatar | Compact circle | `48x48px` | `36x36px` | Fixed (`-12px`) |
-| Sidebar nav item height | `36px` (no wrap) | `40px` | `36px` (`padding: 0 10px`, `gap: 10px`, `font-weight: 500`, `white-space: nowrap`) | Fixed (`-4px`) |
+| Authed sidebar width | `289px` (`--left-nav-reserved-width`) | `175px` (`parity.css` stale override) | `289px` (`tokens.css`) | Fixed (`+114px`, un-squishes 72px avatar & labels) |
+| Sidebar padding | `12px 16px` (`gap: 12px`) | `20px 12px` | `12px 16px` (`gap: 12px`) | Fixed |
+| Sidebar profile avatar | `72x72px` circle | `48x48px` | `72x72px` circle | Fixed (`+24px`) |
+| Sidebar nav item height | `40px` (`16px/700`) | `40px` (`14px/600`) | `40px` (`16px/700`, `padding: 0 2px 0 4px`, `gap: 8px`) | Fixed |
+| TopNav avatar fallback | No letter stand-in | Letter `U` | Empty (`<span id="rbx-nav-avatar"></span>`) | Fixed |
 | `#container-main` top offset | `40px` | `40px` | `40px` | `0px` (exact) |
 | `#container-main` left offset (guest) | `0px` | `0px` | `0px` | `0px` (exact) |
-| `#container-main` left offset (authed) | `175px` | `289px` | `175px` | Fixed (`-114px`) |
+| `#container-main` left offset (authed) | `289px` | `175px` | `289px` | Fixed (`+114px`) |
 
 ## 3. Game Cards & Carousels (`/`, `/home`, `/charts`)
 
@@ -79,3 +80,13 @@
 | Footer padding | `12px` | `24px 0px 32px` | `12px 0 20px` (`margin-top: 32px`) | Fixed |
 | Footer link font-size / weight / lh | `16px` / `400` / `20px` | `14px` / `500` / `19.6px` | `16px` / `400` / `20px` (`white-space: nowrap`) | Fixed (`+2px` fs) |
 | Footer links gap | Single row on desktop | `12px 24px` | `8px 24px` | Fixed |
+
+## 7. Live Post-Deploy Verification (`after_innet.json`, 1440x900)
+
+Verified via Chrome CDP `9222` against live `https://roblox.in.net` after subsequent deploys:
+- TopNav: `1425x40px`, nav links `32px` height / `16px` / `500` / `20px` lh / `6px 9px` padding / `0px` list gap.
+- Search: `400x28px`, `8px` radius, `rgba(27, 37, 75, 0.08)` fill, input `26px` height / `16px` / `22.4px` lh.
+- Game cards (`/games/1818`): thumb `176x176px` (`1:1`, `8px` radius), title `16px/700/22.4px` (`44.8px` 2-line height, `0px` padding), meta `12px/16px`, grid gap `12px` exact.
+- Tabs (`/games/1818`): `40px` tab item height, `16px/700/20px` active, `0px` gap.
+- Login (`/login`): input `38px` (`16px/22.4px`), button `36px` (`16px/500/16px`, `9px 12px` padding).
+- Footer: `152px` height exact, links `16px/400/20px`, `12px 0 20px` padding.

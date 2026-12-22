@@ -6,31 +6,12 @@ export function isSafeSameOriginImg(url?: string | null): boolean {
   return (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('data:image/');
 }
 
-const CARD_PALETTES: ReadonlyArray<readonly [string, string]> = [
-  ['#1d2b64', '#335fff'],
-  ['#1f2937', '#0f766e'],
-  ['#312e81', '#6d28d9'],
-  ['#1e293b', '#0284c7'],
-  ['#27272a', '#b45309'],
-  ['#1e1b4b', '#be185d'],
-];
-
-function cardGradient(seed: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const pair = CARD_PALETTES[Math.abs(h) % CARD_PALETTES.length]!;
-  return `linear-gradient(135deg,${pair[0]} 0%,${pair[1]} 100%)`;
-}
-
 export function renderGameCardHtml(entry: CatalogEntry, wide = false): string {
   const pct = votePercent(entry.upvotes, entry.downvotes);
   const hasVotes = entry.upvotes + entry.downvotes > 0;
   const thumb = isSafeSameOriginImg(entry.thumbnail)
     ? `<img src="${escapeHtml(entry.thumbnail)}" alt="${escapeHtml(entry.title)}" class="rbx-game-thumb" loading="lazy" />`
-    : `<div class="rbx-game-thumb-fallback" style="background:${cardGradient(entry.title || String(entry.placeId))}">${escapeHtml((entry.title || 'EX').slice(0, 2).toUpperCase())}</div>`;
+    : `<div class="rbx-game-thumb-fallback" aria-hidden="true"></div>`;
 
   return `
     <a href="/games/${encodeURIComponent(String(entry.placeId))}" class="rbx-game-card">
@@ -76,7 +57,7 @@ export function renderTrendingCardHtml(entry: TrendingEntry, wide = false): stri
             : '';
   const thumb = safeSrc
     ? `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(entry.title)}" class="rbx-game-thumb" loading="lazy" />`
-    : `<div class="rbx-game-thumb-fallback" style="background:${cardGradient(entry.title || String(entry.placeId))}">${escapeHtml((entry.title || 'EX').slice(0, 2).toUpperCase())}</div>`;
+    : `<div class="rbx-game-thumb-fallback" aria-hidden="true"></div>`;
   const badgeText = entry.year ? String(entry.year) : entry.era || '';
   const metaRight =
     typeof entry.playing === 'number' && entry.playing > 0

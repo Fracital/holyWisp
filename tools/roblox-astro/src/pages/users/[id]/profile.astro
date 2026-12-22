@@ -137,13 +137,13 @@ const profileTabs = [
         if (un) un.textContent = `@${prof.name}`;
         if (bio) bio.textContent = prof.bio || prof.description || 'No bio set yet.';
         const rawThumb = (prof.thumbnail || '').trim();
-        const isDefaultThumb = !rawThumb || rawThumb === '/thumbs/avatar-default.png';
+        const isDefaultThumb = !rawThumb || rawThumb === '/thumbs/guest-classic.png';
         needsLiveHeadshot = isDefaultThumb;
         if (av && !isDefaultThumb) {
           const corsAttr = rawThumb.startsWith('http') ? ' crossorigin="anonymous"' : '';
           av.innerHTML = `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(profileDisplayName)}"${corsAttr} style="width:100%;height:100%;object-fit:cover" />`;
         } else if (av) {
-          av.textContent = profileDisplayName.slice(0, 1).toUpperCase();
+          
         }
       } catch {
         const bio = document.getElementById('prof-bio');
@@ -305,7 +305,7 @@ const profileTabs = [
               ? fr.data
                   .map(
                     (f) => `<a href="/users/${f.id}/profile" class="rbx-friend-tile">
-                      <div class="rbx-friend-avatar">${escapeHtml((f.displayName || f.name).slice(0, 1).toUpperCase())}</div>
+                      <div class="rbx-friend-avatar"></div>
                       <span class="rbx-friend-name">${escapeHtml(f.displayName || f.name)}</span>
                     </a>`,
                   )

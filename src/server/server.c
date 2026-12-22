@@ -2567,11 +2567,23 @@ void hw_server_reload(hw_server *s) {
 	pthread_mutex_unlock(&s->maint_lock);
 }
 
+// Logs a shutdown phase that took long enough to matter: systemd's TimeoutStopSec starts counting at
+// SIGTERM, and the drain already spends drain-timeout-s of it, so a slow free here is what turns a
+// clean stop into a SIGKILL of the whole cgroup.
+static void free_phase(const char *what, uint64_t *mark) {
+	uint64_t now = hw_now_ms();
+	if (now - *mark >= 250) HW_WARN("server", "shutdown: %s took %llu ms", what, (unsigned long long)(now - *mark));
+	*mark = now;
+}
+
 void hw_server_free(hw_server *s) {
 	if (!s) return;
+	uint64_t mark = hw_now_ms();
 	hw_server_stop(s);
 	server_join(s);
+	free_phase("worker join", &mark);
 	if (s->maint_started) pthread_join(s->maint_thread, NULL);
+	free_phase("maintenance thread join", &mark);
 	// The worker threads have joined, so any connection still open was never closed by its peer.
 	// Free them in place; nothing else touches these workers now. WebTransport sessions first:
 	// their connections are then ordinary ones without a socket.
@@ -2581,8 +2593,10 @@ void hw_server_free(hw_server *s) {
 		inbox_reclaim(&s->workers[i]);
 		while (s->workers[i].conns) conn_shutdown_free(s->workers[i].conns);
 	}
+	free_phase("connection teardown", &mark);
 	hw_wispbaby_unbind_server(s);
 	hw_resolver_free(s->resolver);
+	free_phase("resolver", &mark);
 	auth_free(s->auth);
 	thttp_free(s->thttp);
 	vlan_free(s->vlan);
@@ -2619,8 +2633,10 @@ void hw_server_free(hw_server *s) {
 	hw_byod_router_free(s->edge_byod);
 	hw_redis_free(s->edge_redis);
 	hw_cert_cache_free(s->edge_cert_cache);
+	free_phase("edge services", &mark);
 	policy_unref(s->policy_cur);
 	hw_site_table_unref(s->sites_cur);
+	free_phase("site table and app modules", &mark);
 	hw_upstream_table_unref(s->upstreams_cur);
 	free(s->webclient_page);
 	free(s->workers);

@@ -195,7 +195,9 @@ const SETTINGS_TABS = [
                     <span class="rbx-connected-name">Fracital</span>
                     <span class="rbx-connected-desc">Primary Fracital account SSO</span>
                   </div>
+                  <span class="rbx-status-badge is-ok" data-linked-badge="fracital" hidden>Linked</span>
                   <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="fracital">Link Fracital</button>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-unlink-provider="fracital" hidden>Unlink</button>
                 </div>
                 <div class="rbx-connected-row">
                   <div class="rbx-connected-meta">
@@ -209,7 +211,9 @@ const SETTINGS_TABS = [
                     <span class="rbx-connected-name">Discord</span>
                     <span class="rbx-connected-desc">Sign in with Discord via Fracital</span>
                   </div>
+                  <span class="rbx-status-badge is-ok" data-linked-badge="discord" hidden>Linked</span>
                   <button type="button" class="rbx-btn rbx-btn-sm" data-link-provider="discord">Link Discord</button>
+                  <button type="button" class="rbx-btn rbx-btn-sm" data-unlink-provider="discord" hidden>Unlink</button>
                 </div>
                 <div class="rbx-connected-row">
                   <div class="rbx-connected-meta">
@@ -776,6 +780,8 @@ const SETTINGS_TABS = [
       totpEnabled?: boolean;
       passkeyCount?: number;
       backupCodesRemaining?: number;
+      fracitalLinked?: boolean;
+      discordLinked?: boolean;
     }
 
     interface PasskeyRow {
@@ -867,10 +873,17 @@ const SETTINGS_TABS = [
         if (adminLink) {
           adminLink.hidden = !Boolean((sess as { isAdmin?: boolean }).isAdmin || ssrIsAdmin);
         }
-        const displayName = sess.displayName || sess.username;
+        const rawUser = sess && typeof sess.username === 'string' ? sess.username.trim() : '';
+        if (!rawUser) {
+          if (displayText) displayText.textContent = 'Not signed in';
+          if (displayInput) displayInput.value = '';
+          if (usernameText) usernameText.textContent = '-';
+          return;
+        }
+        const displayName = sess.displayName || rawUser;
         if (displayText) displayText.textContent = displayName;
         if (displayInput) displayInput.value = displayName;
-        if (usernameText) usernameText.textContent = `@${sess.username}`;
+        if (usernameText) usernameText.textContent = `@${rawUser}`;
 
         try {
           const prof = await AccountApi.getPublicProfile(sess.accountId || sess.userId);
@@ -897,6 +910,7 @@ const SETTINGS_TABS = [
         currentSecurity = data;
 
         updateEmailDisplay(String(data.email || ''), Boolean(data.emailVerified));
+        applyLinkedState(data);
 
         const totpBadge = document.getElementById('2sv-totp-badge');
         const totpSetupBtn = document.getElementById('btn-totp-setup');
@@ -1232,6 +1246,45 @@ const SETTINGS_TABS = [
           quickBtn.textContent = 'Approve';
         }
       }
+    });
+
+    function applyLinkedState(data: SecurityState): void {
+      const state: Record<string, boolean> = {
+        fracital: Boolean(data.fracitalLinked),
+        discord: Boolean(data.discordLinked),
+      };
+      Object.keys(state).forEach((prov) => {
+        const linked = state[prov];
+        const badge = document.querySelector<HTMLElement>(`[data-linked-badge="${prov}"]`);
+        const linkBtn = document.querySelector<HTMLButtonElement>(`[data-link-provider="${prov}"]`);
+        const unlinkBtn = document.querySelector<HTMLButtonElement>(`[data-unlink-provider="${prov}"]`);
+        if (badge) badge.hidden = !linked;
+        if (linkBtn) linkBtn.hidden = linked;
+        if (unlinkBtn) unlinkBtn.hidden = !linked;
+      });
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('[data-unlink-provider]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const provider = btn.dataset.unlinkProvider || 'fracital';
+        clearInlineStatus('connected-accounts-msg');
+        const cred = window.prompt('Enter your account password to unlink ' + provider + ':');
+        if (!cred) return;
+        try {
+          const res = await fetch('/roblox/account/fracital/unlink', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider, currentCredential: cred }),
+          });
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) throw new Error(body.error || 'Could not unlink account.');
+          setInlineStatus('connected-accounts-msg', 'Account unlinked.', 'success');
+          await loadSecurity();
+        } catch (err) {
+          setInlineStatus('connected-accounts-msg', err instanceof Error ? err.message : 'Could not unlink account.', 'error');
+        }
+      });
     });
 
     /* ---- Connected accounts (Fracital SSO) ---- */

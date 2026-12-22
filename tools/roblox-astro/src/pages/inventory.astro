@@ -330,7 +330,7 @@ const invTabs = [
       grid.innerHTML = items
         .map((item) => {
           const info = itemDisplayInfo(item);
-          const thumbSrc = info.thumb || '/thumbs/avatar-default.png';
+          const thumbSrc = info.thumb || '/thumbs/guest-classic.png';
           const safeKey = escapeHtml(info.catalogId || item.itemKey);
           const corsAttr = thumbSrc.startsWith('http') ? ' crossorigin="anonymous"' : '';
           return `
