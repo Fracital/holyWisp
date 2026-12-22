@@ -1,19 +1,18 @@
 /* Design token layer for holyWisp CI.
  * Layered on top of GitHub Primer semantic color tokens (--fgColor-*, --bgColor-*, --borderColor-*).
- * Deliberate choices per signs-of-ai-design:
  * - One committed accent (Primer accent blue) and Primer-accurate semantic status colors.
- * - Distinct radii by role: badge 3px, control 5px, panel 8px, status dot 999px.
- * - Clear type scale (20px page, 14px section, 13px body, 12px meta/mono) with tabular-nums.
+ * - Distinct radii by role: badge 4px, control 6px, panel 8px, pill 999px.
+ * - Clear type scale (20px page, 15px title, 14px section, 13px body, 12px meta/mono, 11px xs) with tabular-nums.
  * - Single coherent motion token (120ms ease-out) across hover, focus, and active states.
- * - Crisp 1px hairlines, zero diffuse shadows, zero decorative gradients.
+ * - Crisp 1px hairlines, clear figure-ground separation, zero decorative gradients.
  */
 
 :root {
   /* Layout */
   --ci-header-height: 52px;
-  --ci-sidebar-width: 284px;
+  --ci-sidebar-width: 272px;
 
-  /* Spacing rhythm */
+  /* Spacing rhythm (4px base) */
   --ci-space-1: 4px;
   --ci-space-2: 8px;
   --ci-space-3: 12px;
@@ -22,8 +21,8 @@
   --ci-space-6: 24px;
 
   /* Radii by element role */
-  --ci-radius-badge: 3px;
-  --ci-radius-control: 5px;
+  --ci-radius-badge: 4px;
+  --ci-radius-control: 6px;
   --ci-radius-panel: 8px;
   --ci-radius-dot: 999px;
 
@@ -32,6 +31,7 @@
   --ci-font-mono: var(--fontStack-monospace, ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace);
 
   --ci-text-page: 20px;
+  --ci-text-title: 15px;
   --ci-text-section: 14px;
   --ci-text-body: 13px;
   --ci-text-meta: 12px;
@@ -44,7 +44,7 @@
   --ci-weight-medium: 500;
   --ci-weight-semibold: 600;
 
-  /* Surfaces, borders, foregrounds (Primer-backed) */
+  /* Surfaces, borders, foregrounds (Primer-backed across light, dark, dark_dimmed) */
   --ci-canvas: var(--bgColor-default, var(--color-canvas-default));
   --ci-surface: var(--bgColor-muted, var(--color-canvas-subtle));
   --ci-elevated: var(--bgColor-inset, var(--color-canvas-inset));
@@ -57,10 +57,28 @@
   --ci-fg-primary: var(--fgColor-default, var(--color-fg-default));
   --ci-fg-muted: var(--fgColor-muted, var(--color-fg-muted));
   --ci-accent: var(--fgColor-accent, var(--color-accent-fg));
+  --ci-accent-bg: var(--bgColor-accent-muted, var(--color-accent-subtle));
+  --ci-accent-border: var(--borderColor-accent-muted, var(--color-accent-muted));
+
+  /* Semantic status tokens (foreground, muted surface, border, emphasis rail) */
   --ci-status-success: var(--fgColor-success, var(--color-success-fg));
+  --ci-status-success-bg: var(--bgColor-success-muted, var(--color-success-subtle));
+  --ci-status-success-border: var(--borderColor-success-muted, var(--color-success-muted));
+  --ci-status-success-rail: var(--bgColor-success-emphasis, var(--color-success-emphasis));
+
   --ci-status-danger: var(--fgColor-danger, var(--color-danger-fg));
+  --ci-status-danger-bg: var(--bgColor-danger-muted, var(--color-danger-subtle));
+  --ci-status-danger-border: var(--borderColor-danger-muted, var(--color-danger-muted));
+  --ci-status-danger-rail: var(--bgColor-danger-emphasis, var(--color-danger-emphasis));
+
   --ci-status-attention: var(--fgColor-attention, var(--color-attention-fg));
+  --ci-status-attention-bg: var(--bgColor-attention-muted, var(--color-attention-subtle));
+  --ci-status-attention-border: var(--borderColor-attention-muted, var(--color-attention-muted));
+  --ci-status-attention-rail: var(--bgColor-attention-emphasis, var(--color-attention-emphasis));
+
   --ci-status-neutral: var(--fgColor-muted, var(--color-fg-muted));
+  --ci-status-neutral-bg: var(--bgColor-neutral-muted, var(--color-neutral-subtle));
+  --ci-status-neutral-border: var(--borderColor-default, var(--color-border-default));
 
   --ci-focus-ring: var(--focus-outlineColor, var(--color-accent-fg));
 

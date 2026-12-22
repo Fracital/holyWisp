@@ -39,6 +39,14 @@ export function octicon(name: string, size = 16, extraClass = ''): string {
       '<path d="M0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25ZM7.25 8a.749.749 0 0 1-.22.53l-2.25 2.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L5.44 8 3.72 6.28a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215l2.25 2.25c.141.14.22.331.22.53Zm1.5 1.5h3a.75.75 0 0 1 0 1.5h-3a.75.75 0 0 1 0-1.5Z"></path>',
     'cpu':
       '<path d="M6.5.75V2h3V.75a.75.75 0 0 1 1.5 0V2h1.25c.966 0 1.75.784 1.75 1.75V5h1.25a.75.75 0 0 1 0 1.5H14v3h1.25a.75.75 0 0 1 0 1.5H14v1.25A1.75 1.75 0 0 1 12.25 14H11v1.25a.75.75 0 0 1-1.5 0V14h-3v1.25a.75.75 0 0 1-1.5 0V14H3.75A1.75 1.75 0 0 1 2 12.25V11H.75a.75.75 0 0 1 0-1.5H2v-3H.75a.75.75 0 0 1 0-1.5H2V3.75C2 2.784 2.784 2 3.75 2H5V.75a.75.75 0 0 1 1.5 0Zm5.75 11.75a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25h-8.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25ZM5.75 5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5A.75.75 0 0 1 5.75 5Zm.75 4.5h3v-3h-3Z"></path>',
+    'server':
+      '<path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v4c0 .372-.116.717-.314 1 .198.283.314.628.314 1v4a1.75 1.75 0 0 1-1.75 1.75H1.75A1.75 1.75 0 0 1 0 12.75v-4c0-.358.109-.707.314-1a1.739 1.739 0 0 1-.314-1v-4C0 1.784.784 1 1.75 1ZM1.5 2.75v4c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-4a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25Zm.25 5.75a.25.25 0 0 0-.25.25v4c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-4a.25.25 0 0 0-.25-.25ZM7 4.75A.75.75 0 0 1 7.75 4h4.5a.75.75 0 0 1 0 1.5h-4.5A.75.75 0 0 1 7 4.75ZM7.75 10h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM3 4.75A.75.75 0 0 1 3.75 4h.5a.75.75 0 0 1 0 1.5h-.5A.75.75 0 0 1 3 4.75ZM3.75 10h.5a.75.75 0 0 1 0 1.5h-.5a.75.75 0 0 1 0-1.5Z"></path>',
+    'info':
+      '<path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path>',
+    'question':
+      '<path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.92 6.085h.001a.749.749 0 1 1-1.342-.67c.169-.339.436-.701.849-.977C6.845 4.16 7.369 4 8 4a2.756 2.756 0 0 1 1.637.525c.503.377.863.965.863 1.725 0 .448-.115.83-.329 1.15-.205.307-.47.513-.692.662-.109.072-.22.138-.313.195l-.006.004a6.24 6.24 0 0 0-.26.16.952.952 0 0 0-.276.245.75.75 0 0 1-1.248-.832c.184-.264.42-.489.692-.661.103-.067.207-.132.313-.195l.007-.004c.1-.061.182-.11.258-.161a.969.969 0 0 0 .277-.245C8.96 6.514 9 6.427 9 6.25a.612.612 0 0 0-.262-.525A1.27 1.27 0 0 0 8 5.5c-.369 0-.595.09-.74.187a1.01 1.01 0 0 0-.34.398ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path>',
+    'alert':
+      '<path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path>',
     'download':
       '<path d="M2.75 14A1.75 1.75 0 0 1 1 12.25v-2.5a.75.75 0 0 1 1.5 0v2.5c0 .138.112.25.25.25h10.5a.25.25 0 0 0 .25-.25v-2.5a.75.75 0 0 1 1.5 0v2.5A1.75 1.75 0 0 1 13.25 14Z"></path><path d="M7.25 7.689V2a.75.75 0 0 1 1.5 0v5.689l1.97-1.969a.749.749 0 1 1 1.06 1.06l-3.25 3.25a.749.749 0 0 1-1.06 0L4.22 6.78a.749.749 0 1 1 1.06-1.06l1.97 1.969Z"></path>',
     'x':
@@ -57,15 +65,47 @@ export function statusIcon(state: string, size = 16): string {
     return octicon('x-circle-fill', size, 'color-fg-danger');
   }
   if (s === 'running' || s === 'in_progress') {
-    return octicon('sync', size, 'pendingIcon__LlR6s1 animRotate__0rYukE');
+    return octicon('sync', size, 'ci-status-icon--running animRotate__0rYukE');
   }
   if (s === 'queued' || s === 'pending') {
-    return octicon('dot-fill', size, 'pendingIcon__LlR6s1');
+    return octicon('clock', size, 'ci-status-icon--queued');
   }
   if (s === 'skipped' || s === 'cancelled' || s === 'superseded' || s === 'neutral') {
-    return octicon('skip', size, 'neutralCheck__RZ4O0W');
+    return octicon('skip', size, 'color-fg-muted');
   }
-  return octicon('dot-fill', size, 'neutralCheck__RZ4O0W');
+  if (s === 'info') {
+    return octicon('info', size, 'color-fg-muted');
+  }
+  return octicon('question', size, 'color-fg-muted');
+}
+
+export function statusLabel(state: string): string {
+  const s = (state || '').toLowerCase();
+  if (s === 'success' || s === 'passed' || s === 'ok') return 'Passed';
+  if (s === 'timed_out') return 'Timed out';
+  if (s === 'error') return 'Error';
+  if (s === 'failure' || s === 'failed') return 'Failed';
+  if (s === 'running' || s === 'in_progress') return 'Running';
+  if (s === 'queued' || s === 'pending') return 'Queued';
+  if (s === 'cancelled') return 'Cancelled';
+  if (s === 'superseded') return 'Superseded';
+  if (s === 'skipped') return 'Skipped';
+  if (s === 'info') return 'Info';
+  return 'Unknown';
+}
+
+export function statusBadgeClass(state: string): string {
+  const s = (state || '').toLowerCase();
+  if (s === 'success' || s === 'passed' || s === 'ok') return 'ci-status-pill ci-status-pill--success';
+  if (s === 'failure' || s === 'failed' || s === 'error' || s === 'timed_out') return 'ci-status-pill ci-status-pill--danger';
+  if (s === 'running' || s === 'in_progress') return 'ci-status-pill ci-status-pill--running';
+  if (s === 'queued' || s === 'pending') return 'ci-status-pill ci-status-pill--queued';
+  if (s === 'cancelled' || s === 'skipped' || s === 'superseded') return 'ci-status-pill ci-status-pill--muted';
+  return 'ci-status-pill ci-status-pill--unknown';
+}
+
+export function statusBadgeHtml(state: string, iconSize = 12): string {
+  return `<span class="${statusBadgeClass(state)}">${statusIcon(state, iconSize)}<span>${statusLabel(state)}</span></span>`;
 }
 
 export function stateLabelClass(state: string): string {

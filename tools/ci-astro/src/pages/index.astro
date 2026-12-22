@@ -101,7 +101,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
             id="btn-live-toggle"
             class="btn btn-sm ci-live-btn"
             aria-pressed="true"
-            title="Toggle real-time updates (SSE /api/events with 5s poll fallback)"
+            title="Toggle real-time updates (WS /api/ws, SSE /api/events fallback, 5s poll fallback)"
           >
             <span id="live-toggle-dot" class="ci-engine-dot"></span>
             <span id="live-toggle-label">Live (connecting)</span>
@@ -115,10 +115,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         <div class="d-flex flex-wrap flex-items-center gap-2">
           <div class="BtnGroup" role="group" aria-label="Filter by status">
             <a href="/" class="BtnGroup-item btn btn-sm selected" data-state-filter="all" aria-current="page">All</a>
-            <a href="/?status=success" class="BtnGroup-item btn btn-sm" data-state-filter="success">Success</a>
-            <a href="/?status=failure" class="BtnGroup-item btn btn-sm" data-state-filter="failure">Failure</a>
+            <a href="/?status=success" class="BtnGroup-item btn btn-sm" data-state-filter="success">Passed</a>
+            <a href="/?status=failure" class="BtnGroup-item btn btn-sm" data-state-filter="failure">Failed</a>
             <a href="/?status=running" class="BtnGroup-item btn btn-sm" data-state-filter="running">Running</a>
             <a href="/?status=queued" class="BtnGroup-item btn btn-sm" data-state-filter="queued">Queued</a>
+            <a href="/?status=cancelled" class="BtnGroup-item btn btn-sm" data-state-filter="cancelled">Cancelled</a>
           </div>
 
           <div class="BtnGroup" role="group" aria-label="View mode">
@@ -165,6 +166,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
   <script>
     import { escapeHtml } from '../lib/ansi';
     import {
+      canonicalState,
       computeClientStats,
       extractRunList,
       formatAbsoluteTime,
@@ -173,11 +175,12 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       isRunActive,
       normalizeRun,
       normalizeStats,
+      normalizeStep,
       shortSha,
       type CiRun,
       type CiStats,
     } from '../lib/format';
-    import { octicon, stateLabelClass, statusIcon } from '../lib/icons';
+    import { octicon, stateLabelClass, statusBadgeClass, statusIcon, statusLabel } from '../lib/icons';
 
     interface CiRepo {
       fullName: string;
@@ -222,7 +225,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     function readUrlState(): UrlState {
       const p = new URLSearchParams(window.location.search);
       const rawStatus = (p.get('status') || 'all').toLowerCase();
-      const validStatus = ['all', 'success', 'failure', 'running', 'queued'].includes(rawStatus) ? rawStatus : 'all';
+      const validStatus = ['all', 'success', 'failure', 'running', 'queued', 'cancelled'].includes(rawStatus) ? rawStatus : 'all';
       return {
         repo: p.get('repo') || '',
         target: p.get('target') || '',
@@ -260,14 +263,69 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     let lastActualUpdateAt: number | null = null;
     let lastRunsFingerprint = '';
 
-    // Real-time transport state
-    type TransportMode = 'sse' | 'poll' | 'paused';
+    // Real-time transport state (WS /api/ws preferred, SSE /api/events fallback, 5s poll fallback)
+    type TransportMode = 'ws' | 'sse' | 'poll' | 'unauthorized' | 'disconnected' | 'paused';
     let transport: TransportMode = state.live ? 'poll' : 'paused';
+    let webSocket: WebSocket | null = null;
+    let wsPingTimer: number | null = null;
+    let wsReconnectTimer: number | null = null;
+    let wsBackoffMs = 2000;
     let eventSource: EventSource | null = null;
     let sseReconnectTimer: number | null = null;
     let sseBackoffMs = 2000;
     let pollTimer: number | null = null;
     let pollCountdownSec = 5;
+
+    function getSavedApiToken(): string {
+      try {
+        return (localStorage.getItem('hw-ci-token') || '').trim();
+      } catch {
+        return '';
+      }
+    }
+
+    function authHeaders(): Record<string, string> {
+      const tok = getSavedApiToken();
+      return tok ? { Authorization: `Bearer ${tok}` } : {};
+    }
+
+    function promptForApiToken() {
+      const current = getSavedApiToken();
+      const next = window.prompt('Enter holyWisp CI Bearer token (leave empty to clear):', current);
+      if (next === null) return;
+      try {
+        const trimmed = next.trim();
+        if (trimmed) localStorage.setItem('hw-ci-token', trimmed);
+        else localStorage.removeItem('hw-ci-token');
+      } catch {}
+      fetchRuns(true);
+      fetchStats();
+      fetchSidebarData();
+      if (state.live) connectLive();
+    }
+
+    function renderUnauthorizedRunsPanel(detail: string) {
+      const hasToken = Boolean(getSavedApiToken());
+      runsRootEl.innerHTML = `<div class="Box">
+        <div class="Box-header d-flex flex-items-center flex-justify-between flex-wrap gap-2">
+          <div class="f5 text-bold color-fg-danger">Unauthorized</div>
+          <span class="ci-status-pill ci-status-pill--danger">Auth required</span>
+        </div>
+        <div class="Box-row p-4">
+          <p class="f5 mb-2">${escapeHtml(detail)}</p>
+          <p class="f6 color-fg-muted mb-3">Set a Bearer token in local browser storage to access protected endpoints, or retry once access is restored.</p>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" id="btn-set-ci-token" class="btn btn-sm">${hasToken ? 'Update API token' : 'Set API token'}</button>
+            <button type="button" id="btn-retry-runs" class="btn btn-sm">Retry</button>
+          </div>
+        </div>
+      </div>`;
+      document.getElementById('btn-set-ci-token')?.addEventListener('click', promptForApiToken);
+      document.getElementById('btn-retry-runs')?.addEventListener('click', () => {
+        fetchRuns(true);
+        if (state.live) connectLive();
+      });
+    }
 
     // DOM refs
     const sidebarToggleBtn = document.getElementById('sidebar-toggle') as HTMLButtonElement;
@@ -429,14 +487,15 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           if (!run.sha || !run.sha.toLowerCase().startsWith(want)) return false;
         }
         if (state.branch && run.branch !== state.branch) return false;
-        const st = run.effectiveState;
-        if (state.status === 'success' && st !== 'success' && st !== 'passed') return false;
-        if (state.status === 'failure' && st !== 'failure' && st !== 'failed' && st !== 'error' && st !== 'timed_out') return false;
-        if (state.status === 'running' && st !== 'running' && st !== 'in_progress') return false;
-        if (state.status === 'queued' && st !== 'queued' && st !== 'pending') return false;
+        const st = canonicalState(run.effectiveState);
+        if (state.status === 'success' && st !== 'success') return false;
+        if (state.status === 'failure' && st !== 'failure') return false;
+        if (state.status === 'running' && st !== 'running') return false;
+        if (state.status === 'queued' && st !== 'queued') return false;
+        if (state.status === 'cancelled' && st !== 'cancelled') return false;
         if (q) {
           const tNames = runTargetNames(run).join(' ');
-          const hay = `${run.id} ${run.repo} ${run.slug} ${run.branch} ${run.sha} ${st} ${run.event} ${run.stepsSummary} ${tNames}`.toLowerCase();
+          const hay = `${run.id} ${run.repo} ${run.slug} ${run.branch} ${run.sha} ${run.runner} ${run.effectiveState} ${st} ${run.event} ${run.stepsSummary} ${tNames}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -461,7 +520,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       statFailedEl.textContent = String(s.failed);
       statActiveEl.textContent = String(s.active);
       statQueuedEl.textContent = String(s.queued);
-      statMedianEl.textContent = formatDuration(s.medianDurationMs);
+      statMedianEl.textContent = formatDuration(s.medianDurationMs) || '-';
 
       if (state.sort === 'duration') statMedianLink.setAttribute('aria-current', 'page');
       else statMedianLink.removeAttribute('aria-current');
@@ -803,31 +862,37 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     function renderRunRowInner(run: CiRun, hideRepo = false): string {
       const href = `/runs/${encodeURIComponent(run.id)}`;
       const st = run.effectiveState;
+      const canon = canonicalState(st);
       const activeStep = getActiveStepInfo(run);
       const liveStepText = activeStep
-        ? `<span class="ci-live-step-text">step ${escapeHtml(activeStep.name)} (${escapeHtml(activeStep.status)})</span>`
+        ? `<span class="ci-live-step-text">${escapeHtml(activeStep.name)} (${escapeHtml(statusLabel(activeStep.status).toLowerCase())})</span>`
         : '';
 
       const targetBadges = run.targets.length
         ? run.targets
             .map(
               (t) =>
-                `<a href="${escapeHtml(buildUrlForState({ target: t.name }))}" class="${stateLabelClass(t.status)} f6 ci-mono ci-badge-link" data-nav-target="${escapeHtml(t.name)}" title="View runs for target ${escapeHtml(t.name)} (${escapeHtml(t.status)})">${escapeHtml(t.name)}</a>`,
+                `<a href="${escapeHtml(buildUrlForState({ target: t.name }))}" class="${stateLabelClass(t.status)} f6 ci-mono ci-badge-link" data-nav-target="${escapeHtml(t.name)}" title="View runs for target ${escapeHtml(t.name)} (${escapeHtml(statusLabel(t.status))})">${escapeHtml(t.name)}</a>`,
             )
             .join('')
-        : isRunActive(st) && !run.hasTargets
-          ? '<span class="ci-event-meta">target not assigned yet</span>'
-          : '';
+        : '';
+
+      const runnerChip = run.runner
+        ? `<span class="ci-runner-chip" title="Runner: ${escapeHtml(run.runner)}">${octicon('server', 11)}<span>${escapeHtml(run.runner)}</span></span>`
+        : '';
 
       const stepsMeta = run.stepsSummary
-        ? `<span class="ci-mono color-fg-muted">${escapeHtml(run.stepsSummary)}</span>`
-        : '';
-      const errPreview = run.error
-        ? `<div class="f6 color-fg-danger mt-1 ci-mono">${escapeHtml(run.error)}</div>`
+        ? `<span class="ci-steps-inline" title="Steps: ${escapeHtml(run.stepsSummary)}">${escapeHtml(run.stepsSummary.replace(/,/g, ' / '))}</span>`
         : '';
 
-      const runningNow = isRunActive(st) && run.startedAt && (!run.durationMs || run.durationMs === 0);
+      const errCls = canon === 'failure' ? 'ci-run-error-line--danger' : 'ci-run-error-line--muted';
+      const errPreview = run.error
+        ? `<div class="ci-run-error-line ${errCls}" title="${escapeHtml(run.error)}">${escapeHtml(run.error)}</div>`
+        : '';
+
+      const runningNow = canon === 'running' && run.startedAt && run.durationMs === null;
       const displayDurMs = runningNow && run.startedAt ? Math.max(0, Date.now() - run.startedAt) : run.durationMs;
+      const durText = formatDuration(displayDurMs);
       const liveDurAttr = runningNow && run.startedAt ? `data-live-started="${run.startedAt}"` : '';
 
       const startedRel = formatRelativeTime(run.startedAt);
@@ -835,61 +900,58 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
       const repoLink = hideRepo
         ? ''
-        : `<a href="${escapeHtml(buildUrlForState({ repo: run.repo, sha: '', branch: '' }))}" class="ci-run-title" data-nav-repo="${escapeHtml(run.repo)}">${escapeHtml(run.repo)}</a>`;
+        : `<a href="${escapeHtml(buildUrlForState({ repo: run.repo, sha: '', branch: '' }))}" class="ci-run-title" data-nav-repo="${escapeHtml(run.repo)}" title="${escapeHtml(run.repo)}">${escapeHtml(run.repo)}</a>`;
 
       const shaEl = run.sha
         ? `<a href="${escapeHtml(buildUrlForState({ sha: run.sha, repo: '', branch: '' }))}" class="ci-icon-text ci-mono ci-meta-link" data-nav-sha="${escapeHtml(run.sha)}" title="View all runs for commit ${escapeHtml(run.sha)}">
             ${octicon('git-commit', 12)}
             <span>${escapeHtml(shortSha(run.sha))}</span>
           </a>`
-        : `<span class="ci-icon-text ci-mono">${octicon('git-commit', 12)}<span>-</span></span>`;
+        : '';
 
       const branchEl = run.branch
-        ? `<a href="${escapeHtml(buildUrlForState({ branch: run.branch }))}" class="branch-name ci-icon-text ci-badge-link" data-nav-branch="${escapeHtml(run.branch)}" title="Filter by branch ${escapeHtml(run.branch)}">
+        ? `<a href="${escapeHtml(buildUrlForState({ branch: run.branch }))}" class="branch-name ci-icon-text ci-badge-link ci-branch-chip" data-nav-branch="${escapeHtml(run.branch)}" title="Filter by branch ${escapeHtml(run.branch)}">
             ${octicon('git-branch', 12)}
             <span>${escapeHtml(run.branch)}</span>
           </a>`
-        : `<span class="branch-name ci-icon-text">${octicon('git-branch', 12)}<span>-</span></span>`;
+        : '';
 
       const mappedStatus =
-        st === 'success' || st === 'passed'
-          ? 'success'
-          : st === 'failure' || st === 'failed' || st === 'error' || st === 'timed_out'
-            ? 'failure'
-            : st === 'running' || st === 'in_progress'
-              ? 'running'
-              : st === 'queued' || st === 'pending'
-                ? 'queued'
-                : 'all';
+        canon === 'success' || canon === 'failure' || canon === 'running' || canon === 'queued' || canon === 'cancelled'
+          ? canon
+          : 'all';
       const statusHref = buildUrlForState({ status: mappedStatus });
 
-      return `<div class="ci-run-left">
-        <div class="mt-1">${statusIcon(st, 16)}</div>
-        <div class="min-width-0">
-          <div class="d-flex flex-items-center flex-wrap gap-2">
-            ${repoLink}
-            <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
-            <a href="${escapeHtml(statusHref)}" class="${stateLabelClass(st)} ci-badge-link" data-nav-status="${escapeHtml(mappedStatus)}">${escapeHtml(st)}</a>
-            ${liveStepText}
-            ${run.event ? `<span class="ci-event-meta">via ${escapeHtml(run.event)}</span>` : ''}
-            ${run.sandboxed === true ? `<span class="ci-event-meta" title="Bubblewrap sandboxed">bwrap</span>` : ''}
-          </div>
-          <div class="ci-run-meta">
-            ${branchEl}
-            ${shaEl}
-            ${targetBadges}
-            ${stepsMeta}
-          </div>
-          ${errPreview}
+      const durHtml = durText
+        ? `<span class="ci-icon-text ci-mono" title="Duration">
+            ${octicon('clock', 12, 'color-fg-muted')}
+            <span ${liveDurAttr}>${escapeHtml(durText)}</span>
+          </span>`
+        : '<span></span>';
+
+      return `<div class="ci-run-status-col">${statusIcon(st, 16)}</div>
+      <div class="ci-run-body">
+        <div class="ci-run-line1">
+          ${repoLink}
+          <a href="${href}" class="${hideRepo ? 'ci-run-title ci-mono' : 'ci-run-id-link'}">#${escapeHtml(run.id)}</a>
+          <a href="${escapeHtml(statusHref)}" class="${statusBadgeClass(st)}" data-nav-status="${escapeHtml(mappedStatus)}">${escapeHtml(statusLabel(st))}</a>
+          ${liveStepText}
         </div>
+        <div class="ci-run-meta">
+          ${branchEl}
+          ${shaEl}
+          ${runnerChip}
+          ${run.event ? `<span class="ci-event-meta">${escapeHtml(run.event)}</span>` : ''}
+          ${run.sandboxed === true ? `<span class="ci-event-meta" title="Bubblewrap sandboxed">bwrap</span>` : ''}
+          ${targetBadges}
+          ${stepsMeta}
+        </div>
+        ${errPreview}
       </div>
       <div class="ci-run-right">
-        <span class="ci-icon-text ci-mono" title="Duration">
-          ${octicon('clock', 12, 'color-fg-muted')}
-          <span ${liveDurAttr}>${escapeHtml(formatDuration(displayDurMs))}</span>
-        </span>
+        ${durHtml}
         <span class="f6 color-fg-muted" title="${escapeHtml(startedAbs)}">${escapeHtml(startedRel)}</span>
-        <a href="${href}" class="btn btn-sm">Details</a>
+        <a href="${href}" class="ci-run-chevron" aria-label="Open run ${escapeHtml(run.id)}" title="Open run #${escapeHtml(run.id)}">${octicon('chevron-right', 15)}</a>
       </div>`;
     }
 
@@ -897,22 +959,32 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       return runs
         .map(
           (run) =>
-            `<div class="Box-row ci-run-row" data-run-row-id="${escapeHtml(run.id)}" data-hide-repo="${hideRepo ? '1' : '0'}">${renderRunRowInner(run, hideRepo)}</div>`,
+            `<div class="Box-row ci-run-row" data-run-row-id="${escapeHtml(run.id)}" data-run-state="${escapeHtml(canonicalState(run.effectiveState))}" data-hide-repo="${hideRepo ? '1' : '0'}">${renderRunRowInner(run, hideRepo)}</div>`,
         )
         .join('');
     }
 
     function renderStateCountLinks(runs: CiRun[]): string {
-      const okCnt = runs.filter((r) => r.effectiveState === 'success' || r.effectiveState === 'passed').length;
-      const failCnt = runs.filter((r) => r.effectiveState === 'failure' || r.effectiveState === 'failed' || r.effectiveState === 'error' || r.effectiveState === 'timed_out').length;
-      const runCnt = runs.filter((r) => r.effectiveState === 'running' || r.effectiveState === 'in_progress').length;
-      const qCnt = runs.filter((r) => r.effectiveState === 'queued' || r.effectiveState === 'pending').length;
+      let okCnt = 0;
+      let failCnt = 0;
+      let runCnt = 0;
+      let qCnt = 0;
+      let cancCnt = 0;
+      for (const r of runs) {
+        const c = canonicalState(r.effectiveState);
+        if (c === 'success') okCnt++;
+        else if (c === 'failure') failCnt++;
+        else if (c === 'running') runCnt++;
+        else if (c === 'queued') qCnt++;
+        else if (c === 'cancelled') cancCnt++;
+      }
 
       return `<div class="d-inline-flex flex-items-center flex-wrap gap-1 f6">
         <a href="${escapeHtml(buildUrlForState({ status: 'success' }))}" class="ci-count-link ci-count-link--success" data-nav-status="success">${okCnt} passed</a>
         <a href="${escapeHtml(buildUrlForState({ status: 'failure' }))}" class="ci-count-link ci-count-link--danger" data-nav-status="failure">${failCnt} failed</a>
         <a href="${escapeHtml(buildUrlForState({ status: 'running' }))}" class="ci-count-link ci-count-link--attention" data-nav-status="running">${runCnt} running</a>
-        <a href="${escapeHtml(buildUrlForState({ status: 'queued' }))}" class="ci-count-link" data-nav-status="queued">${qCnt} queued</a>
+        ${qCnt > 0 ? `<a href="${escapeHtml(buildUrlForState({ status: 'queued' }))}" class="ci-count-link" data-nav-status="queued">${qCnt} queued</a>` : ''}
+        ${cancCnt > 0 ? `<a href="${escapeHtml(buildUrlForState({ status: 'cancelled' }))}" class="ci-count-link" data-nav-status="cancelled">${cancCnt} cancelled</a>` : ''}
       </div>`;
     }
 
@@ -1024,6 +1096,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           existingRow.remove();
         } else {
           const hideRepo = existingRow.dataset.hideRepo === '1';
+          existingRow.dataset.runState = canonicalState(run.effectiveState);
           existingRow.innerHTML = renderRunRowInner(run, hideRepo);
         }
         return;
@@ -1035,6 +1108,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         const div = document.createElement('div');
         div.className = 'Box-row ci-run-row';
         div.dataset.runRowId = run.id;
+        div.dataset.runState = canonicalState(run.effectiveState);
         div.dataset.hideRepo = '0';
         div.innerHTML = renderRunRowInner(run, false);
         container.prepend(div);
@@ -1051,15 +1125,44 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         : raw;
       const run = normalizeRun(payload);
       if (!run.id) return null;
+      const rawStep =
+        payload && typeof payload === 'object' && 'step' in (payload as Record<string, unknown>)
+          ? normalizeStep((payload as Record<string, unknown>).step)
+          : null;
+
       const idx = allRuns.findIndex((r) => r.id === run.id);
       if (idx !== -1) {
+        const prev = allRuns[idx];
+        let nextSteps = run.steps.length > 0 ? run.steps : [...prev.steps];
+        if (rawStep) {
+          const sIdx = nextSteps.findIndex((s) => s.name === rawStep.name);
+          if (sIdx !== -1) nextSteps[sIdx] = rawStep;
+          else nextSteps.push(rawStep);
+        }
         allRuns[idx] = {
-          ...allRuns[idx],
+          ...prev,
           ...run,
-          steps: run.steps.length > 0 ? run.steps : allRuns[idx].steps,
-          targets: run.targets.length > 0 ? run.targets : allRuns[idx].targets,
+          repo: run.repo && run.repo !== 'unknown' ? run.repo : prev.repo,
+          slug: run.slug || prev.slug,
+          sha: run.sha || prev.sha,
+          branch: run.branch || prev.branch,
+          runner: run.runner || prev.runner,
+          event: run.event || prev.event,
+          sandboxed: run.sandboxed !== null ? run.sandboxed : prev.sandboxed,
+          startedAt: run.startedAt ?? prev.startedAt,
+          finishedAt: run.finishedAt ?? prev.finishedAt,
+          heartbeatAt: run.heartbeatAt ?? prev.heartbeatAt,
+          durationMs: run.durationMs ?? prev.durationMs,
+          stepsSummary: run.stepsSummary || (nextSteps.length > 0 ? nextSteps.map((s) => s.name).join(',') : prev.stepsSummary),
+          steps: nextSteps,
+          targets: run.targets.length > 0 ? run.targets : prev.targets,
+          hasTargets: run.targets.length > 0 ? true : prev.hasTargets,
         };
         return allRuns[idx];
+      }
+      if (rawStep && run.steps.length === 0) {
+        run.steps = [rawStep];
+        run.stepsSummary = rawStep.name;
       }
       allRuns.unshift(run);
       return run;
@@ -1089,9 +1192,18 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         liveToggleLabel.textContent = 'Paused';
         return;
       }
-      if (transport === 'sse') {
+      if (transport === 'ws') {
+        liveToggleDot.className = 'ci-engine-dot ci-engine-dot--ok';
+        liveToggleLabel.textContent = 'Live (WS)';
+      } else if (transport === 'sse') {
         liveToggleDot.className = 'ci-engine-dot ci-engine-dot--ok';
         liveToggleLabel.textContent = 'Live (SSE)';
+      } else if (transport === 'unauthorized') {
+        liveToggleDot.className = 'ci-engine-dot ci-engine-dot--err';
+        liveToggleLabel.textContent = 'Unauthorized';
+      } else if (transport === 'disconnected') {
+        liveToggleDot.className = 'ci-engine-dot ci-engine-dot--err';
+        liveToggleLabel.textContent = 'Disconnected';
       } else {
         liveToggleDot.className = 'ci-engine-dot ci-engine-dot--busy';
         liveToggleLabel.textContent = `Live (poll ${pollCountdownSec}s)`;
@@ -1107,12 +1219,99 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
     function scheduleFallbackPoll() {
       stopPolling();
-      if (!state.live || transport === 'sse') return;
+      if (!state.live || transport === 'ws' || transport === 'sse' || transport === 'unauthorized') return;
       pollCountdownSec = 5;
       updateLiveToggleUi();
       pollTimer = window.setTimeout(() => {
         fetchRuns(false);
       }, 5000);
+    }
+
+    function scheduleStatsSync() {
+      if (statsRefreshTimer !== null) return;
+      statsRefreshTimer = window.setTimeout(() => {
+        statsRefreshTimer = null;
+        fetchStats();
+        fetchSidebarData();
+      }, 300);
+    }
+
+    function applySnapshotPayload(data: unknown) {
+      const incoming = extractRunList(data);
+      if (incoming.length === 0) return;
+      // Merge snapshot runs by id into allRuns; never truncate a larger /api/runs list
+      const byId = new Map<string, CiRun>();
+      for (const r of allRuns) byId.set(r.id, r);
+      for (const r of incoming) {
+        const prev = byId.get(r.id);
+        byId.set(r.id, prev ? {
+          ...prev,
+          ...r,
+          steps: r.steps.length > 0 ? r.steps : prev.steps,
+          targets: r.targets.length > 0 ? r.targets : prev.targets,
+        } : r);
+      }
+      const merged = Array.from(byId.values()).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+      const fp = computeRunsFingerprint(merged);
+      allRuns = merged;
+      const statsRaw = data && typeof data === 'object' ? (data as Record<string, unknown>).stats : null;
+      if (statsRaw) serverStats = normalizeStats(statsRaw, allRuns);
+      scheduleStatsSync();
+      if (fp !== lastRunsFingerprint || !lastActualUpdateAt) {
+        lastRunsFingerprint = fp;
+        lastActualUpdateAt = Date.now();
+        updateLastUpdatedLabel();
+      }
+      renderAll();
+    }
+
+    function applyRunEventPayload(data: unknown) {
+      const updated = upsertRun(data);
+      if (!updated) return;
+      lastRunsFingerprint = computeRunsFingerprint(allRuns);
+      lastActualUpdateAt = Date.now();
+      updateLastUpdatedLabel();
+      patchSingleRunInDom(updated);
+      scheduleStatsSync();
+    }
+
+    function applyRunRemovedPayload(data: unknown) {
+      const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+      const nestedRun = rec?.run && typeof rec.run === 'object' ? (rec.run as Record<string, unknown>) : null;
+      const remId = typeof rec?.id === 'string' ? rec.id : typeof nestedRun?.id === 'string' ? nestedRun.id : '';
+      if (!remId) return;
+      allRuns = allRuns.filter((r) => r.id !== remId);
+      lastRunsFingerprint = computeRunsFingerprint(allRuns);
+      lastActualUpdateAt = Date.now();
+      updateLastUpdatedLabel();
+      const row = document.querySelector<HTMLElement>(`[data-run-row-id="${CSS.escape(remId)}"]`);
+      if (row) row.remove();
+      scheduleStatsSync();
+      renderStatsStrip();
+      renderRepos();
+      renderTargets();
+    }
+
+    function closeWs() {
+      if (wsPingTimer !== null) {
+        window.clearInterval(wsPingTimer);
+        wsPingTimer = null;
+      }
+      if (wsReconnectTimer !== null) {
+        window.clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = null;
+      }
+      if (webSocket) {
+        const old = webSocket;
+        webSocket = null;
+        old.onopen = null;
+        old.onmessage = null;
+        old.onerror = null;
+        old.onclose = null;
+        try {
+          old.close();
+        } catch {}
+      }
     }
 
     function closeSse() {
@@ -1123,6 +1322,107 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       if (sseReconnectTimer !== null) {
         window.clearTimeout(sseReconnectTimer);
         sseReconnectTimer = null;
+      }
+    }
+
+    function closeLiveTransports() {
+      closeWs();
+      closeSse();
+      stopPolling();
+    }
+
+    function connectWs() {
+      closeWs();
+      closeSse();
+      if (!state.live || typeof WebSocket === 'undefined') {
+        connectSse();
+        return;
+      }
+
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+        webSocket = ws;
+        let opened = false;
+
+        ws.onopen = () => {
+          if (webSocket !== ws) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          opened = true;
+          transport = 'ws';
+          wsBackoffMs = 2000;
+          stopPolling();
+          updateLiveToggleUi();
+          wsPingTimer = window.setInterval(() => {
+            if (webSocket === ws && ws.readyState === WebSocket.OPEN) {
+              try { ws.send('ping'); } catch {}
+            }
+          }, 25000);
+        };
+
+        ws.onmessage = (ev: MessageEvent) => {
+          if (webSocket !== ws || typeof ev.data !== 'string') return;
+          try {
+            const msg = JSON.parse(ev.data);
+            const evName = typeof msg?.event === 'string' ? msg.event : '';
+            const payload = msg && 'data' in msg ? msg.data : msg;
+            if (evName === 'pong') return;
+            if (evName === 'snapshot') {
+              applySnapshotPayload(payload);
+            } else if (evName === 'run_started' || evName === 'run_progress' || evName === 'run_finished') {
+              applyRunEventPayload(payload);
+            } else if (evName === 'run_removed') {
+              applyRunRemovedPayload(payload);
+            }
+          } catch {}
+        };
+
+        ws.onerror = () => {
+          if (webSocket !== ws) return;
+          try { ws.close(); } catch {}
+        };
+
+        ws.onclose = (ev: CloseEvent) => {
+          if (webSocket !== ws) return;
+          if (wsPingTimer !== null) {
+            window.clearInterval(wsPingTimer);
+            wsPingTimer = null;
+          }
+          webSocket = null;
+          if (!state.live) {
+            transport = 'paused';
+            updateLiveToggleUi();
+            return;
+          }
+          if (ev.code === 1008) {
+            closeSse();
+            stopPolling();
+            transport = 'unauthorized';
+            updateLiveToggleUi();
+            if (allRuns.length === 0) {
+              renderUnauthorizedRunsPanel('WebSocket /api/ws closed with code 1008 (unauthorized).');
+            }
+            return;
+          }
+          // Honestly reflect disconnect and fall back to SSE immediately
+          transport = 'poll';
+          updateLiveToggleUi();
+          connectSse();
+          if (opened) {
+            const delay = wsBackoffMs;
+            wsBackoffMs = Math.min(30000, wsBackoffMs * 2);
+            wsReconnectTimer = window.setTimeout(() => {
+              wsReconnectTimer = null;
+              if (state.live && transport !== 'ws' && transport !== 'unauthorized') {
+                connectWs();
+              }
+            }, delay);
+          }
+        };
+      } catch {
+        connectSse();
       }
     }
 
@@ -1140,50 +1440,20 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         eventSource = es;
 
         es.addEventListener('open', () => {
+          if (eventSource !== es || transport === 'ws') {
+            es.close();
+            return;
+          }
           transport = 'sse';
           sseBackoffMs = 2000;
           stopPolling();
           updateLiveToggleUi();
         });
 
-        function scheduleStatsSync() {
-          if (statsRefreshTimer !== null) return;
-          statsRefreshTimer = window.setTimeout(() => {
-            statsRefreshTimer = null;
-            fetchStats();
-            fetchSidebarData();
-          }, 300);
-        }
-
         const handleSnapshot = (ev: MessageEvent) => {
+          if (eventSource !== es) return;
           try {
-            const data = JSON.parse(ev.data);
-            const incoming = extractRunList(data);
-            if (incoming.length > 0) {
-              // Merge snapshot runs by id into allRuns; never truncate a larger /api/runs list
-              const byId = new Map<string, CiRun>();
-              for (const r of allRuns) byId.set(r.id, r);
-              for (const r of incoming) {
-                const prev = byId.get(r.id);
-                byId.set(r.id, prev ? {
-                  ...prev,
-                  ...r,
-                  steps: r.steps.length > 0 ? r.steps : prev.steps,
-                  targets: r.targets.length > 0 ? r.targets : prev.targets,
-                } : r);
-              }
-              const merged = Array.from(byId.values()).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
-              const fp = computeRunsFingerprint(merged);
-              allRuns = merged;
-              if (data?.stats) serverStats = normalizeStats(data.stats, allRuns);
-              scheduleStatsSync();
-              if (fp !== lastRunsFingerprint || !lastActualUpdateAt) {
-                lastRunsFingerprint = fp;
-                lastActualUpdateAt = Date.now();
-                updateLastUpdatedLabel();
-              }
-              renderAll();
-            }
+            applySnapshotPayload(JSON.parse(ev.data));
           } catch {}
         };
 
@@ -1191,16 +1461,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         es.addEventListener('message', handleSnapshot);
 
         const handleRunEvent = (ev: MessageEvent) => {
+          if (eventSource !== es) return;
           try {
-            const data = JSON.parse(ev.data);
-            const updated = upsertRun(data);
-            if (updated) {
-              lastRunsFingerprint = computeRunsFingerprint(allRuns);
-              lastActualUpdateAt = Date.now();
-              updateLastUpdatedLabel();
-              patchSingleRunInDom(updated);
-              scheduleStatsSync();
-            }
+            applyRunEventPayload(JSON.parse(ev.data));
           } catch {}
         };
 
@@ -1209,24 +1472,14 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         es.addEventListener('run_finished', handleRunEvent);
 
         es.addEventListener('run_removed', (ev: MessageEvent) => {
+          if (eventSource !== es) return;
           try {
-            const data = JSON.parse(ev.data);
-            const remId = typeof data?.id === 'string' ? data.id : typeof data?.run?.id === 'string' ? data.run.id : '';
-            if (!remId) return;
-            allRuns = allRuns.filter((r) => r.id !== remId);
-            lastRunsFingerprint = computeRunsFingerprint(allRuns);
-            lastActualUpdateAt = Date.now();
-            updateLastUpdatedLabel();
-            const row = document.querySelector<HTMLElement>(`[data-run-row-id="${CSS.escape(remId)}"]`);
-            if (row) row.remove();
-            scheduleStatsSync();
-            renderStatsStrip();
-            renderRepos();
-            renderTargets();
+            applyRunRemovedPayload(JSON.parse(ev.data));
           } catch {}
         });
 
         es.addEventListener('heartbeat', () => {
+          if (eventSource !== es) return;
           if (transport !== 'sse') {
             transport = 'sse';
             updateLiveToggleUi();
@@ -1236,15 +1489,16 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         es.addEventListener('error', () => {
           es.close();
           if (eventSource === es) eventSource = null;
-          if (!state.live) return;
+          if (!state.live || transport === 'ws') return;
           transport = 'poll';
           updateLiveToggleUi();
           scheduleFallbackPoll();
           const delay = sseBackoffMs;
           sseBackoffMs = Math.min(30000, sseBackoffMs * 2);
           sseReconnectTimer = window.setTimeout(() => {
-            if (state.live) {
-              connectSse();
+            sseReconnectTimer = null;
+            if (state.live && transport !== 'ws') {
+              connectLive();
               fetchRuns(false);
             }
           }, delay);
@@ -1254,6 +1508,16 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         updateLiveToggleUi();
         scheduleFallbackPoll();
       }
+    }
+
+    function connectLive() {
+      closeLiveTransports();
+      if (!state.live) {
+        transport = 'paused';
+        updateLiveToggleUi();
+        return;
+      }
+      connectWs();
     }
 
     async function fetchStats() {
@@ -1270,13 +1534,24 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
     async function fetchRuns(forceStamp = false) {
       try {
-        const res = await fetch('/api/runs', { cache: 'no-store' });
+        const res = await fetch('/api/runs', { cache: 'no-store', headers: authHeaders() });
+        if (res.status === 401 || res.status === 403) {
+          closeLiveTransports();
+          transport = 'unauthorized';
+          updateLiveToggleUi();
+          renderUnauthorizedRunsPanel(`GET /api/runs returned HTTP ${res.status} (unauthorized).`);
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const nextRuns = extractRunList(data);
         const fp = computeRunsFingerprint(nextRuns);
         const changed = fp !== lastRunsFingerprint;
         allRuns = nextRuns;
+        if (transport === 'unauthorized' || transport === 'disconnected') {
+          transport = state.live ? 'poll' : 'paused';
+          updateLiveToggleUi();
+        }
         if (changed || forceStamp || !lastActualUpdateAt) {
           lastRunsFingerprint = fp;
           lastActualUpdateAt = Date.now();
@@ -1285,14 +1560,26 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (transport !== 'ws' && transport !== 'sse') {
+          transport = 'disconnected';
+          updateLiveToggleUi();
+        }
         runsRootEl.innerHTML = `<div class="Box">
-          <div class="Box-header f5 text-bold color-fg-danger">Failed to load runs</div>
-          <div class="Box-row color-fg-danger p-4">
-            Failed to fetch <code>/api/runs</code>: ${escapeHtml(msg)}
+          <div class="Box-header d-flex flex-items-center flex-justify-between flex-wrap gap-2">
+            <div class="f5 text-bold color-fg-danger">Disconnected</div>
+            <span class="ci-status-pill ci-status-pill--danger">Fetch failed</span>
+          </div>
+          <div class="Box-row p-4">
+            <p class="f5 color-fg-danger mb-3">Failed to fetch <code>/api/runs</code>: ${escapeHtml(msg)}</p>
+            <button type="button" id="btn-retry-runs" class="btn btn-sm">Retry</button>
           </div>
         </div>`;
+        document.getElementById('btn-retry-runs')?.addEventListener('click', () => {
+          fetchRuns(true);
+          if (state.live) connectLive();
+        });
       } finally {
-        if (state.live && transport !== 'sse') {
+        if (state.live && transport !== 'ws' && transport !== 'sse' && transport !== 'unauthorized') {
           scheduleFallbackPoll();
         }
       }
@@ -1354,7 +1641,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       if (a.dataset.navStatus !== undefined) {
         ev.preventDefault();
         const st = a.dataset.navStatus;
-        const mapped = ['success', 'failure', 'running', 'queued'].includes(st) ? st : 'all';
+        const mapped = ['success', 'failure', 'running', 'queued', 'cancelled'].includes(st) ? st : 'all';
         navigateTo({ status: mapped });
         return;
       }
@@ -1418,10 +1705,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       const nextLive = !state.live;
       navigateTo({ live: nextLive }, true);
       if (nextLive) {
-        connectSse();
+        connectLive();
       } else {
-        closeSse();
-        stopPolling();
+        closeLiveTransports();
         transport = 'paused';
         updateLiveToggleUi();
       }
@@ -1440,10 +1726,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       syncControlsFromState();
       renderAll();
       if (state.live !== prevLive) {
-        if (state.live) connectSse();
+        if (state.live) connectLive();
         else {
-          closeSse();
-          stopPolling();
+          closeLiveTransports();
           transport = 'paused';
           updateLiveToggleUi();
         }
@@ -1471,7 +1756,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     fetchStats();
     fetchRuns(true);
     if (state.live) {
-      connectSse();
+      connectLive();
     }
   </script>
 </GitHubLayout>

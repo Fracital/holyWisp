@@ -13,6 +13,8 @@ export interface CiStep {
   status: string;
   exitCode: number | null;
   durationMs: number | null;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
   targets: CiTargetResult[];
   log?: string;
 }
@@ -23,13 +25,18 @@ export interface CiRun {
   slug: string;
   sha: string;
   branch: string;
+  runner: string;
   status: string;
   conclusion: string;
   /** Resolved display state: conclusion when completed, otherwise status/state. */
   effectiveState: string;
   startedAt: number | null;
   finishedAt: number | null;
+  heartbeatAt: number | null;
   durationMs: number | null;
+  worktreeSetupMs: number | null;
+  depInstallMs: number | null;
+  bwrapSetupMs: number | null;
   url: string;
   event: string;
   sandboxed: boolean | null;
@@ -47,9 +54,33 @@ export interface ParsedStepGroup {
   status: string;
   exitCode: number | null;
   durationMs: number | null;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
   startLine: number;
   lines: { num: number; text: string }[];
   targets: CiTargetResult[];
+}
+
+export type CanonicalState =
+  | 'success'
+  | 'failure'
+  | 'running'
+  | 'queued'
+  | 'cancelled'
+  | 'skipped'
+  | 'info'
+  | 'unknown';
+
+export function canonicalState(state: string): CanonicalState {
+  const s = (state || '').toLowerCase();
+  if (s === 'success' || s === 'passed' || s === 'ok') return 'success';
+  if (s === 'failure' || s === 'failed' || s === 'error' || s === 'timed_out') return 'failure';
+  if (s === 'running' || s === 'in_progress') return 'running';
+  if (s === 'queued' || s === 'pending') return 'queued';
+  if (s === 'cancelled' || s === 'superseded') return 'cancelled';
+  if (s === 'skipped' || s === 'neutral') return 'skipped';
+  if (s === 'info') return 'info';
+  return 'unknown';
 }
 
 function asString(v: unknown, fallback = ''): string {
@@ -89,6 +120,32 @@ export function parseTimestampMs(v: unknown): number | null {
   return null;
 }
 
+function resolveMeasuredDuration(
+  rawDurationMs: number | null,
+  status: string,
+  startedAtMs: number | null,
+  finishedAtMs: number | null,
+): number | null {
+  const canon = canonicalState(status);
+  // Active, queued, skipped, cancelled, and unknown states with 0ms were not measured.
+  if (canon === 'running' || canon === 'queued' || canon === 'skipped' || canon === 'cancelled' || canon === 'unknown' || canon === 'info') {
+    if (rawDurationMs !== null && rawDurationMs > 0 && finishedAtMs !== null) {
+      return rawDurationMs;
+    }
+    if (finishedAtMs !== null && startedAtMs !== null && finishedAtMs > startedAtMs) {
+      return finishedAtMs - startedAtMs;
+    }
+    return null;
+  }
+  if (rawDurationMs !== null && rawDurationMs > 0) {
+    return rawDurationMs;
+  }
+  if (finishedAtMs !== null && startedAtMs !== null && finishedAtMs >= startedAtMs) {
+    return finishedAtMs - startedAtMs;
+  }
+  return null;
+}
+
 export function normalizeTarget(raw: unknown): CiTargetResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -97,11 +154,12 @@ export function normalizeTarget(raw: unknown): CiTargetResult | null {
   const exitCode = asNumberOrNull(o.exitCode ?? o.rc);
   const rawStatus = asString(o.status || o.state).toLowerCase();
   const status = rawStatus || (exitCode === 0 ? 'success' : exitCode !== null ? 'failure' : 'unknown');
+  const rawDur = asNumberOrNull(o.durationMs);
   return {
     name,
     status,
     exitCode,
-    durationMs: asNumberOrNull(o.durationMs),
+    durationMs: resolveMeasuredDuration(rawDur, status, null, null),
     log: asString(o.log),
   };
 }
@@ -114,6 +172,10 @@ export function normalizeStep(raw: unknown): CiStep | null {
   const exitCode = asNumberOrNull(o.exitCode ?? o.rc);
   const rawStatus = asString(o.status || o.state).toLowerCase();
   const status = rawStatus || (exitCode === 0 ? 'success' : exitCode !== null ? 'failure' : 'unknown');
+  const startedAtMs = parseTimestampMs(o.startedAtMs ?? o.startedAt);
+  const finishedAtMs = parseTimestampMs(o.finishedAtMs ?? o.finishedAt);
+  const rawDur = asNumberOrNull(o.durationMs);
+  const durationMs = resolveMeasuredDuration(rawDur, status, startedAtMs, finishedAtMs);
   const targetsRaw = Array.isArray(o.targets) ? o.targets : [];
   const targets: CiTargetResult[] = [];
   for (const t of targetsRaw) {
@@ -124,7 +186,9 @@ export function normalizeStep(raw: unknown): CiStep | null {
     name,
     status,
     exitCode,
-    durationMs: asNumberOrNull(o.durationMs),
+    durationMs,
+    startedAtMs,
+    finishedAtMs,
     targets,
     log: typeof o.log === 'string' ? o.log : undefined,
   };
@@ -153,10 +217,9 @@ export function normalizeRun(raw: unknown): CiRun {
 
   const startedAt = parseTimestampMs(o.startedAt ?? o.createdAt);
   const finishedAt = parseTimestampMs(o.finishedAt);
-  let durationMs = asNumberOrNull(o.durationMs);
-  if ((durationMs === null || durationMs === 0) && startedAt && finishedAt && finishedAt >= startedAt) {
-    durationMs = finishedAt - startedAt;
-  }
+  const heartbeatAt = parseTimestampMs(o.heartbeatAt);
+  const rawDur = asNumberOrNull(o.durationMs);
+  const durationMs = resolveMeasuredDuration(rawDur, effectiveState, startedAt, finishedAt);
 
   const steps: CiStep[] = [];
   let stepsSummary = '';
@@ -199,12 +262,17 @@ export function normalizeRun(raw: unknown): CiRun {
     slug,
     sha: asString(o.sha),
     branch: asString(o.branch),
+    runner: asString(o.runner).trim(),
     status: status || effectiveState,
     conclusion,
     effectiveState,
     startedAt,
     finishedAt,
+    heartbeatAt,
     durationMs,
+    worktreeSetupMs: asNumberOrNull(o.worktreeSetupMs),
+    depInstallMs: asNumberOrNull(o.depInstallMs),
+    bwrapSetupMs: asNumberOrNull(o.bwrapSetupMs),
     url: asString(o.url || o.targetUrl) || (id ? `/runs/${encodeURIComponent(id)}` : '/'),
     event: asString(o.event),
     sandboxed: typeof o.sandboxed === 'boolean' ? o.sandboxed : null,
@@ -256,11 +324,11 @@ export function computeClientStats(runs: CiRun[]): CiStats {
   const repoCounts = new Map<string, number>();
 
   for (const r of runs) {
-    const st = r.effectiveState;
-    if (st === 'success' || st === 'passed') passed++;
-    else if (st === 'failure' || st === 'failed' || st === 'error' || st === 'timed_out') failed++;
-    else if (st === 'running' || st === 'in_progress') active++;
-    else if (st === 'queued' || st === 'pending') queued++;
+    const st = canonicalState(r.effectiveState);
+    if (st === 'success') passed++;
+    else if (st === 'failure') failed++;
+    else if (st === 'running') active++;
+    else if (st === 'queued') queued++;
     if (r.repo) repoCounts.set(r.repo, (repoCounts.get(r.repo) || 0) + 1);
   }
 
@@ -311,7 +379,8 @@ export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): Ci
   const failed = asNumberOrNull(src.failed ?? src.failure) ?? 0;
   const active = asNumberOrNull(src.active ?? src.running) ?? 0;
   const queued = asNumberOrNull(src.queued ?? src.pending) ?? 0;
-  const medianDurationMs = asNumberOrNull(src.medianDurationMs ?? src.medianMs);
+  const rawMedian = asNumberOrNull(src.medianDurationMs ?? src.medianMs);
+  const medianDurationMs = rawMedian !== null && rawMedian > 0 ? rawMedian : null;
   const byRepo = asCountMap(src.byRepo);
   const byTarget = asCountMap(src.byTarget);
 
@@ -352,14 +421,17 @@ export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): Ci
   };
 }
 
+/**
+ * Format a measured duration in milliseconds. Returns '' when unmeasured (null/undefined/NaN/negative).
+ */
 export function formatDuration(ms?: number | null): string {
-  if (ms === undefined || ms === null || Number.isNaN(ms) || ms < 0) return '-';
+  if (ms === undefined || ms === null || Number.isNaN(ms) || ms < 0) return '';
   if (ms < 1000) return `${Math.round(ms)}ms`;
-  const totalSec = Math.floor(ms / 1000);
-  if (totalSec < 60) {
-    const tenths = Math.floor((ms % 1000) / 100);
-    return `${totalSec}.${tenths}s`;
+  const roundedTenths = Math.round(ms / 100) / 10;
+  if (roundedTenths < 60) {
+    return `${roundedTenths.toFixed(1)}s`;
   }
+  const totalSec = Math.round(ms / 1000);
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   if (mins < 60) return `${mins}m ${secs}s`;
@@ -368,7 +440,7 @@ export function formatDuration(ms?: number | null): string {
 }
 
 export function formatRelativeTime(ms?: number | null): string {
-  if (!ms || !Number.isFinite(ms)) return '-';
+  if (!ms || !Number.isFinite(ms)) return '';
   const diffSec = Math.floor((Date.now() - ms) / 1000);
   if (diffSec < 0) {
     const abs = Math.abs(diffSec);
@@ -396,7 +468,7 @@ export function formatAbsoluteTime(ms?: number | null): string {
 }
 
 export function shortSha(sha?: string): string {
-  if (!sha) return '-';
+  if (!sha) return '';
   return sha.length > 7 ? sha.slice(0, 7) : sha;
 }
 
@@ -416,29 +488,85 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
   }
 
   const groups: ParsedStepGroup[] = [];
+  const byName = new Map<string, ParsedStepGroup>();
   let current: ParsedStepGroup | null = null;
+
+  // Engine emits both sequential `[step:build] sandbox=bwrap ...` and parallel output sections
+  // `[step:test:output exit=0 ms=15892]`. Merge `:output` sections into their parent step.
+  const stepOutputRe = /^\[step:([^:\]]+):output(?:\s+([^\]]*))?\]\s*(.*)$/;
   const stepHeaderRe = /^\[step:([^\]]+)\]\s*(.*)$/;
   const doneLineRe = /^\[holywisp-ci\]\s+finished\s+state=(\S+)\s+durationMs=(\d+)/;
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNum = i + 1;
     const text = rawLines[i];
+
+    const outMatch = stepOutputRe.exec(text);
+    if (outMatch) {
+      const name = outMatch[1].trim();
+      const meta = outMatch[2] || '';
+      const exitMatch = /\bexit=(-?\d+)/.exec(meta);
+      const msMatch = /\bms=(\d+)/.exec(meta);
+      const parsedExit = exitMatch ? parseInt(exitMatch[1], 10) : null;
+      const parsedMs = msMatch ? parseInt(msMatch[1], 10) : null;
+
+      let target = byName.get(name) || null;
+      if (!target) {
+        target = {
+          id: `step-${groups.length + 1}`,
+          name,
+          subtitle: '',
+          status: parsedExit === 0 ? 'success' : parsedExit !== null ? 'failure' : 'unknown',
+          exitCode: parsedExit,
+          durationMs: parsedMs !== null && parsedMs > 0 ? parsedMs : null,
+          startedAtMs: null,
+          finishedAtMs: null,
+          startLine: lineNum,
+          lines: [],
+          targets: [],
+        };
+        groups.push(target);
+        byName.set(name, target);
+      } else {
+        if (parsedExit !== null && target.exitCode === null) {
+          target.exitCode = parsedExit;
+          target.status = parsedExit === 0 ? 'success' : 'failure';
+        }
+        if (parsedMs !== null && parsedMs > 0 && target.durationMs === null) {
+          target.durationMs = parsedMs;
+        }
+      }
+      target.lines.push({ num: lineNum, text });
+      current = target;
+      continue;
+    }
+
     const m = stepHeaderRe.exec(text);
     if (m) {
       const name = m[1].trim();
       const subtitle = m[2].trim();
-      current = {
-        id: `step-${groups.length + 1}`,
-        name,
-        subtitle,
-        status: 'running',
-        exitCode: null,
-        durationMs: null,
-        startLine: lineNum,
-        lines: [{ num: lineNum, text }],
-        targets: [],
-      };
-      groups.push(current);
+      let target = byName.get(name) || null;
+      if (!target) {
+        target = {
+          id: `step-${groups.length + 1}`,
+          name,
+          subtitle,
+          status: isRunActive(run.effectiveState) ? 'running' : 'unknown',
+          exitCode: null,
+          durationMs: null,
+          startedAtMs: null,
+          finishedAtMs: null,
+          startLine: lineNum,
+          lines: [{ num: lineNum, text }],
+          targets: [],
+        };
+        groups.push(target);
+        byName.set(name, target);
+      } else {
+        if (subtitle && !target.subtitle) target.subtitle = subtitle;
+        target.lines.push({ num: lineNum, text });
+      }
+      current = target;
       continue;
     }
 
@@ -450,16 +578,19 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
     if (!current) {
       current = {
         id: `step-${groups.length + 1}`,
-        name: 'Setup & Output',
+        name: 'Setup',
         subtitle: '',
-        status: run.effectiveState || 'running',
+        status: 'info',
         exitCode: null,
         durationMs: null,
+        startedAtMs: null,
+        finishedAtMs: null,
         startLine: lineNum,
         lines: [],
         targets: [],
       };
       groups.push(current);
+      byName.set('Setup', current);
     }
     current.lines.push({ num: lineNum, text });
   }
@@ -468,6 +599,13 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
   if (run.steps.length > 0) {
     const ordered: ParsedStepGroup[] = [];
     const usedLogIndices = new Set<number>();
+
+    // Keep Setup preamble first if it has meaningful lines
+    const setupIdx = groups.findIndex((g) => g.name === 'Setup' && g.lines.some((l) => l.text.trim() !== ''));
+    if (setupIdx !== -1) {
+      usedLogIndices.add(setupIdx);
+      ordered.push(groups[setupIdx]);
+    }
 
     for (let idx = 0; idx < run.steps.length; idx++) {
       const sr = run.steps[idx];
@@ -478,6 +616,8 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
         match.status = sr.status || match.status;
         match.exitCode = sr.exitCode !== null ? sr.exitCode : match.exitCode;
         match.durationMs = sr.durationMs !== null ? sr.durationMs : match.durationMs;
+        match.startedAtMs = sr.startedAtMs ?? match.startedAtMs;
+        match.finishedAtMs = sr.finishedAtMs ?? match.finishedAtMs;
         match.targets = sr.targets.length > 0 ? sr.targets : match.targets;
         if (match.lines.length === 0 && sr.log) {
           match.lines = splitLogLines(sr.log);
@@ -491,6 +631,8 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
           status: sr.status,
           exitCode: sr.exitCode,
           durationMs: sr.durationMs,
+          startedAtMs: sr.startedAtMs,
+          finishedAtMs: sr.finishedAtMs,
           startLine: 0,
           lines: sr.log ? splitLogLines(sr.log) : [],
           targets: sr.targets,
@@ -498,7 +640,7 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
       }
     }
 
-    // Preserve any unmatched log sections (such as Setup & Output)
+    // Preserve any unmatched log sections
     groups.forEach((g, gi) => {
       if (!usedLogIndices.has(gi)) {
         ordered.push(g);
@@ -516,25 +658,28 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
     const errStepMatch = run.error ? /step '([^']+)' exited (-?\d+)/.exec(run.error) : null;
     const failedStepName = errStepMatch ? errStepMatch[1] : null;
     const failedExitCode = errStepMatch ? parseInt(errStepMatch[2], 10) : null;
+    const runCanon = canonicalState(run.effectiveState);
 
     for (let i = 0; i < groups.length; i++) {
       const g = groups[i];
+      if (g.name === 'Setup' && g.status === 'info') continue;
       const isLast = i === groups.length - 1;
       const isSkipped = g.lines.some((l) => l.text.startsWith('[skip]'));
       if (failedStepName && g.name === failedStepName) {
         g.status = 'failure';
         g.exitCode = failedExitCode;
-      } else if (run.effectiveState === 'failure' && isLast && !failedStepName) {
+      } else if (runCanon === 'failure' && isLast && !failedStepName) {
         g.status = 'failure';
-        g.exitCode = 1;
+        g.exitCode = g.exitCode ?? 1;
+      } else if (runCanon === 'cancelled' && isLast) {
+        g.status = 'cancelled';
       } else if (isRunActive(run.effectiveState) && isLast) {
         g.status = run.effectiveState;
       } else if (isSkipped) {
         g.status = 'skipped';
-        g.exitCode = 0;
-      } else {
-        g.status = 'success';
-        g.exitCode = 0;
+        g.exitCode = null;
+      } else if (g.status === 'unknown') {
+        g.status = runCanon === 'success' ? 'success' : runCanon === 'cancelled' ? 'cancelled' : 'unknown';
       }
     }
     return groups;
@@ -542,14 +687,17 @@ export function parseLogIntoSteps(run: CiRun, rawLogs: string): ParsedStepGroup[
 
   if (run.stepsSummary) {
     const planned = run.stepsSummary.split(',').map((s) => s.trim()).filter(Boolean);
+    const runCanon = canonicalState(run.effectiveState);
     planned.forEach((name, idx) => {
       groups.push({
         id: `step-${idx + 1}`,
         name,
         subtitle: '',
-        status: run.effectiveState === 'running' && idx === 0 ? 'running' : run.effectiveState === 'queued' ? 'queued' : run.effectiveState,
+        status: runCanon === 'running' && idx === 0 ? 'running' : runCanon === 'queued' ? 'queued' : runCanon,
         exitCode: null,
         durationMs: null,
+        startedAtMs: null,
+        finishedAtMs: null,
         startLine: 0,
         lines: [],
         targets: [],
