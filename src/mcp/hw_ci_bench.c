@@ -671,6 +671,31 @@ void hw_ci_bench_cache_invalidate(hw_ci_bench_cache *cache) {
 	pthread_mutex_unlock(&g_bench_cache_mu);
 }
 
+int hw_ci_bench_cache_dir(const char *host, const char *repo_slug, char *out, size_t out_cap) {
+	if (!out || out_cap == 0 || !is_safe_ident(repo_slug)) return -1;
+	const char *runner = (host && host[0]) ? host : HW_CI_BENCH_HOST;
+	if (!is_safe_ident(runner)) return -1;
+	int n = snprintf(out, out_cap, "%s/%s/%s", HW_CI_BENCH_CACHE_DIR, runner, repo_slug);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
+static void sanitize_unit_part(const char *src, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	size_t o = 0;
+	for (const char *p = src ? src : "step"; *p && o + 1 < cap; p++) {
+		char c = *p;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			out[o++] = c;
+		} else {
+			out[o++] = '_';
+		}
+	}
+	if (o == 0 && cap > 1) {
+		out[o++] = 's';
+	}
+	out[o] = '\0';
+}
+
 int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_bench_step *step, char *out,
                                 size_t out_cap) {
 	if (!spec || !step || !step->argv || !step->argv[0] || !out || out_cap == 0) return -1;
@@ -687,7 +712,7 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 	char step_cwd[BENCH_PATH_CAP * 2];
 	snprintf(remote_repo, sizeof(remote_repo), "%s/%s.git", HW_CI_BENCH_REPOS_DIR, spec->repo_slug);
 	snprintf(remote_wt, sizeof(remote_wt), "%s/%s", HW_CI_BENCH_WORK_DIR, spec->run_id);
-	snprintf(remote_cache, sizeof(remote_cache), "%s/%s", HW_CI_BENCH_CACHE_DIR, spec->repo_slug);
+	if (hw_ci_bench_cache_dir(spec->host, spec->repo_slug, remote_cache, sizeof(remote_cache)) != 0) return -1;
 	if (step->cwd_rel && step->cwd_rel[0]) {
 		if (!is_safe_rel_path(step->cwd_rel)) return -1;
 		int cw = snprintf(step_cwd, sizeof(step_cwd), "%s/%s", remote_wt, step->cwd_rel);
@@ -777,10 +802,19 @@ int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_be
 	}
 
 	// systemd-run --user --scope enforces MemoryHigh/MemoryMax/CPUQuota without Linger=yes.
-	snprintf(num_buf, sizeof(num_buf),
-	         "systemd-run --user --scope --quiet -p MemoryHigh=%dM -p MemoryMax=%dM -p CPUQuota=%d%% -- nice -n %d ",
-	         mem_high_mb, mem_max_mb, cpu_quota, nice_lvl);
-	if (sh_append_raw(out, out_cap, &pos, num_buf) != 0) return -1;
+	// Give each step a deterministic unit name so hw_ci_bench_cancel() can stop the entire cgroup.
+	char unit_step[64];
+	sanitize_unit_part(step->name, unit_step, sizeof(unit_step));
+	char unit_name[192];
+	snprintf(unit_name, sizeof(unit_name), "hw-ci-%s-%s", spec->run_id, unit_step);
+	char scope_buf[512];
+	int sn = snprintf(
+	    scope_buf, sizeof(scope_buf),
+	    "systemd-run --user --scope --quiet --unit=%s -p MemoryHigh=%dM -p MemoryMax=%dM -p CPUQuota=%d%% -- "
+	    "nice -n %d ",
+	    unit_name, mem_high_mb, mem_max_mb, cpu_quota, nice_lvl);
+	if (sn <= 0 || (size_t)sn >= sizeof(scope_buf)) return -1;
+	if (sh_append_raw(out, out_cap, &pos, scope_buf) != 0) return -1;
 
 	if (spec->use_bwrap) {
 		if (sh_append_raw(out, out_cap, &pos,
@@ -847,6 +881,7 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 		return 255;
 	}
 	if (pid == 0) {
+		setpgid(0, 0);
 		close(pfd[0]);
 		dup2(pfd[1], STDOUT_FILENO);
 		dup2(pfd[1], STDERR_FILENO);
@@ -859,6 +894,7 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 		_exit(255);
 	}
 
+	if (spec->pgid_fn) spec->pgid_fn(spec->pgid_ctx, (int)pid);
 	close(pfd[1]);
 	char line_buf[BENCH_LINE_BUF_CAP];
 	size_t line_used = 0;
@@ -888,6 +924,7 @@ static int exec_stream_step(const hw_ci_bench_run_spec *spec, const char *step_n
 	close(pfd[0]);
 	int st = 0;
 	waitpid(pid, &st, 0);
+	if (spec->pgid_fn) spec->pgid_fn(spec->pgid_ctx, 0);
 	if (dur_ms_out) *dur_ms_out = monotonic_ms() - t0;
 	if (WIFEXITED(st)) return WEXITSTATUS(st);
 	if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
@@ -938,6 +975,21 @@ static void cleanup_remote_worktree(const hw_ci_bench_run_spec *spec, const char
 		                 spec->run_id, rc);
 		if (n > 0) spec->log_fn(spec->log_ctx, "cleanup", msg, (size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1);
 	}
+}
+
+int hw_ci_bench_cancel(const char *host, const char *run_id) {
+	if (!is_safe_ident(run_id)) return -1;
+	const char *target = (host && host[0]) ? host : HW_CI_BENCH_HOST;
+	static const char *const ssh_env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev",
+	                                      "SSH_AUTH_SOCK=", NULL};
+	char cmd[512];
+	int n = snprintf(cmd, sizeof(cmd), "systemctl --user stop 'hw-ci-%s-*.scope' 'hw-ci-%s.scope' 2>/dev/null || true",
+	                 run_id, run_id);
+	if (n <= 0 || (size_t)n >= sizeof(cmd)) return -1;
+	const char *argv[24];
+	if (hw_ci_bench_build_ssh_probe_argv(target, cmd, argv) < 0) return -1;
+	int rc = exec_capture_timeout(argv, ssh_env, HW_CI_BENCH_PROBE_TIMEOUT_MS, NULL, 0, NULL);
+	return (rc == 0) ? 0 : -1;
 }
 
 int hw_ci_bench_run(const hw_ci_bench_run_spec *spec, hw_ci_bench_run_result *out) {

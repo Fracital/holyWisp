@@ -165,6 +165,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
   <script>
     import { escapeHtml } from '../lib/ansi';
+    import { getAuthHeaders, getSavedApiToken, setSavedApiToken } from '../lib/auth';
     import {
       canonicalState,
       computeClientStats,
@@ -276,28 +277,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     let pollTimer: number | null = null;
     let pollCountdownSec = 5;
 
-    function getSavedApiToken(): string {
-      try {
-        return (localStorage.getItem('hw-ci-token') || '').trim();
-      } catch {
-        return '';
-      }
-    }
-
-    function authHeaders(): Record<string, string> {
-      const tok = getSavedApiToken();
-      return tok ? { Authorization: `Bearer ${tok}` } : {};
-    }
-
     function promptForApiToken() {
       const current = getSavedApiToken();
       const next = window.prompt('Enter holyWisp CI Bearer token (leave empty to clear):', current);
       if (next === null) return;
-      try {
-        const trimmed = next.trim();
-        if (trimmed) localStorage.setItem('hw-ci-token', trimmed);
-        else localStorage.removeItem('hw-ci-token');
-      } catch {}
+      setSavedApiToken(next);
       fetchRuns(true);
       fetchStats();
       fetchSidebarData();
@@ -551,6 +535,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       else filterAllLink.removeAttribute('aria-current');
 
       if (allRepos.length === 0) {
+        if (reposUnauthorized) {
+          reposCountEl.textContent = '-';
+          repoListEl.innerHTML = renderSidebarAuthPrompt('li');
+          return;
+        }
         repoListEl.innerHTML = '<li class="f6 color-fg-muted px-2 py-1">No repositories configured.</li>';
         return;
       }
@@ -641,6 +630,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       }
 
       if (entries.length === 0) {
+        if (targetsUnauthorized) {
+          targetsCountEl.textContent = '-';
+          targetsListEl.innerHTML = renderSidebarAuthPrompt('div');
+          return;
+        }
         targetsListEl.innerHTML = '<div class="f6 color-fg-muted px-2 py-1">No targets reported.</div>';
         return;
       }
@@ -1534,7 +1528,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
     async function fetchRuns(forceStamp = false) {
       try {
-        const res = await fetch('/api/runs', { cache: 'no-store', headers: authHeaders() });
+        const res = await fetch('/api/runs', { cache: 'no-store', headers: getAuthHeaders() });
         if (res.status === 401 || res.status === 403) {
           closeLiveTransports();
           transport = 'unauthorized';
@@ -1585,23 +1579,61 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       }
     }
 
+    let reposUnauthorized = false;
+    let targetsUnauthorized = false;
+
+    async function fetchJsonWithStatus(url: string): Promise<{ ok: boolean; status: number; data: any }> {
+      const res = await fetch(url, { cache: 'no-store', headers: getAuthHeaders() });
+      if (!res.ok) return { ok: false, status: res.status, data: null };
+      const data = await res.json();
+      return { ok: true, status: res.status, data };
+    }
+
+    function renderSidebarAuthPrompt(tag: 'li' | 'div'): string {
+      const btnLabel = getSavedApiToken() ? 'Update API token' : 'Set API token';
+      return `<${tag} class="px-2 py-2">
+        <div class="f6 color-fg-muted mb-2">Requires a Bearer token</div>
+        <button type="button" class="btn btn-sm" data-action="set-ci-token">${btnLabel}</button>
+      </${tag}>`;
+    }
+
     async function fetchSidebarData() {
       const [reposRes, targetsRes] = await Promise.allSettled([
-        fetch('/api/repos', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
-        fetch('/api/targets', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+        fetchJsonWithStatus('/api/repos'),
+        fetchJsonWithStatus('/api/targets'),
       ]);
 
-      if (reposRes.status === 'fulfilled' && Array.isArray(reposRes.value?.repos)) {
-        allRepos = reposRes.value.repos;
+      if (reposRes.status === 'fulfilled' && reposRes.value.ok && Array.isArray(reposRes.value.data?.repos)) {
+        reposUnauthorized = false;
+        allRepos = reposRes.value.data.repos;
         renderRepos();
+      } else if (
+        reposRes.status === 'fulfilled' &&
+        (reposRes.value.status === 401 || reposRes.value.status === 403)
+      ) {
+        reposUnauthorized = true;
+        allRepos = [];
+        reposCountEl.textContent = '-';
+        repoListEl.innerHTML = renderSidebarAuthPrompt('li');
       } else {
+        reposUnauthorized = false;
         repoListEl.innerHTML = '<li class="f6 color-fg-danger px-2 py-1">Failed to load /api/repos</li>';
       }
 
-      if (targetsRes.status === 'fulfilled' && targetsRes.value?.targets) {
-        allTargets = targetsRes.value.targets;
+      if (targetsRes.status === 'fulfilled' && targetsRes.value.ok && targetsRes.value.data?.targets) {
+        targetsUnauthorized = false;
+        allTargets = targetsRes.value.data.targets;
         renderTargets();
+      } else if (
+        targetsRes.status === 'fulfilled' &&
+        (targetsRes.value.status === 401 || targetsRes.value.status === 403)
+      ) {
+        targetsUnauthorized = true;
+        allTargets = {};
+        targetsCountEl.textContent = '-';
+        targetsListEl.innerHTML = renderSidebarAuthPrompt('div');
       } else {
+        targetsUnauthorized = false;
         targetsListEl.innerHTML = '<div class="f6 color-fg-danger px-2 py-1">Failed to load /api/targets</div>';
       }
     }
@@ -1610,6 +1642,12 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     document.addEventListener('click', (ev) => {
       if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
       const target = ev.target as HTMLElement | null;
+      const tokenBtn = target?.closest<HTMLButtonElement>('[data-action="set-ci-token"]');
+      if (tokenBtn) {
+        ev.preventDefault();
+        promptForApiToken();
+        return;
+      }
       const a = target?.closest('a') as HTMLAnchorElement | null;
       if (!a) return;
 

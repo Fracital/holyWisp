@@ -100,6 +100,8 @@ const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
     <slot />
 
     <script>
+      import { CI_TOKEN_CHANGED_EVENT, getAuthHeaders } from '../lib/auth';
+
       const root = document.documentElement;
       const themeBtns = document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]');
 
@@ -173,11 +175,18 @@ const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
       });
 
       async function refreshHealth() {
+        const pill = document.getElementById('ci-health-pill');
         const dot = document.getElementById('ci-health-dot');
         const text = document.getElementById('ci-health-text');
         if (!dot || !text) return;
         try {
-          const res = await fetch('/api/status', { cache: 'no-store' });
+          const res = await fetch('/api/status', { cache: 'no-store', headers: getAuthHeaders() });
+          if (res.status === 401 || res.status === 403) {
+            dot.className = 'ci-engine-dot ci-engine-dot--err';
+            text.textContent = 'auth required';
+            if (pill) pill.title = 'Engine status requires Bearer authentication';
+            return;
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           const hasEngine = typeof data?.engine === 'string' && data.engine.length > 0;
@@ -198,16 +207,29 @@ const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
                 : 'sandbox unknown';
             dot.className = 'ci-engine-dot ' + (active > 0 || queued > 0 ? 'ci-engine-dot--busy' : 'ci-engine-dot--ok');
             text.textContent = `${engine} | ${sandbox} | ${active} active, ${queued} queued`;
+            if (pill) {
+              const benchState = typeof data?.bench?.state === 'string' && data.bench.state ? data.bench.state : 'unknown';
+              const cachedNote =
+                data?.bench?.cached === true
+                  ? typeof data?.bench?.cacheAgeSec === 'number'
+                    ? ` (cached ${data.bench.cacheAgeSec}s ago)`
+                    : ' (cached)'
+                  : '';
+              pill.title = `Engine ${engine}, sandbox ${sandbox}, bench: ${benchState}${cachedNote}`;
+            }
           } else {
             dot.className = 'ci-engine-dot ci-engine-dot--err';
             text.textContent = data?.ok === false ? 'engine unhealthy' : 'status unknown';
+            if (pill) pill.title = 'Live holyWisp CI engine status';
           }
         } catch {
           dot.className = 'ci-engine-dot ci-engine-dot--err';
           text.textContent = 'engine unreachable';
+          if (pill) pill.title = 'Engine status unreachable';
         }
       }
 
+      window.addEventListener(CI_TOKEN_CHANGED_EVENT, refreshHealth);
       refreshHealth();
       setInterval(refreshHealth, 10000);
     </script>

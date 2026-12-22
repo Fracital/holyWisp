@@ -187,10 +187,30 @@ static void test_ssh_argv_and_step_cmd(void) {
 	spec.envp = env_override;
 	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &step, cmd, sizeof(cmd)), 0);
 	const char *devbox_pos = strstr(cmd, "export 'npm_config_cache=/var/tmp/holywisp-ci/cache/krunk/npm'");
-	const char *bench_pos = strstr(cmd, "npm_config_cache='/home/dev/ci-bench/cache/krunk/npm'");
+	const char *bench_pos = strstr(cmd, "npm_config_cache='/home/dev/ci-bench/cache/host-bench/krunk/npm'");
 	CHECK(devbox_pos != NULL && bench_pos != NULL && bench_pos > devbox_pos,
 	      "bench npm_config_cache must follow spec->envp: %s", cmd);
-	CHECK(strstr(cmd, "'/home/dev/ci-bench/cache/krunk/npm'") != NULL, "missing bench npm cache mkdir: %s", cmd);
+	CHECK(strstr(cmd, "'/home/dev/ci-bench/cache/host-bench/krunk/npm'") != NULL, "missing bench npm cache mkdir: %s",
+	      cmd);
+	CHECK(strstr(cmd, "--unit=hw-ci-run1-smoke") != NULL, "missing deterministic scope unit: %s", cmd);
+
+	char cdir[256];
+	CHECK_EQ(hw_ci_bench_cache_dir("host-bench", "krunk", cdir, sizeof(cdir)), 0);
+	CHECK_STR(cdir, "/home/dev/ci-bench/cache/host-bench/krunk");
+	CHECK_EQ(hw_ci_bench_cache_dir("bench-2", "vibeos", cdir, sizeof(cdir)), 0);
+	CHECK_STR(cdir, "/home/dev/ci-bench/cache/bench-2/vibeos");
+	CHECK_EQ(hw_ci_bench_cache_dir("bad/host", "krunk", cdir, sizeof(cdir)), -1);
+	CHECK_EQ(hw_ci_bench_cache_dir("host-bench", "bad/repo", cdir, sizeof(cdir)), -1);
+	spec.host = "bench-2";
+	spec.repo_slug = "vibeos";
+	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &step, cmd, sizeof(cmd)), 0);
+	CHECK(strstr(cmd, "npm_config_cache='/home/dev/ci-bench/cache/bench-2/vibeos/npm'") != NULL,
+	      "format_step_cmd must use hw_ci_bench_cache_dir runner: %s", cmd);
+
+	hw_ci_bench_step hostile_step = {.name = "bad 'step';id", .argv = step_argv, .cwd_rel = NULL};
+	CHECK_EQ(hw_ci_bench_format_step_cmd(&spec, &hostile_step, cmd, sizeof(cmd)), 0);
+	CHECK(strstr(cmd, "--unit=hw-ci-run1-bad__step__id ") != NULL,
+	      "hostile step name must be sanitized to [a-zA-Z0-9_-]: %s", cmd);
 }
 
 int main(void) {

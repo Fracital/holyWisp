@@ -100,22 +100,69 @@ static void test_ci_app_routes_and_ws(void) {
 	char err[256] = "";
 	CHECK(hw_app_registry_register(reg, hw_app_ci_v1(), &host, err, sizeof(err)) == 0, "register ci app: %s", err);
 
-	// GET /api/status (loopback client)
+	// /api/status stays readable unauthenticated but trimmed (no host telemetry or toolchain paths),
+	// while returning full telemetry with a valid Bearer token.
 	hw_app_http_req req;
 	hw_app_http_resp resp;
+	hw_app_header bearer_hdr[1] = {
+	    {.name = "Authorization", .value = "Bearer test-api-bearer-token-0123456789abcdef"},
+	};
 	memset(&req, 0, sizeof(req));
 	req.method = "GET";
+	req.client_ip = "203.0.113.42";
 	req.path = "/api/status";
-	req.client_ip = "127.0.0.1";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "\"service\":\"holywisp-ci\"") != NULL, "status has service");
+	CHECK(strstr((const char *)resp.body, "\"service\":\"holywisp-ci\"") != NULL, "trimmed status has service");
+	CHECK(strstr((const char *)resp.body, "\"repos\":") != NULL, "trimmed status has repos count");
+	CHECK(strstr((const char *)resp.body, "\"webhookConfigured\":") != NULL, "trimmed status has webhookConfigured");
+	CHECK(strstr((const char *)resp.body, "\"apiAuthConfigured\":") != NULL, "trimmed status has apiAuthConfigured");
+	CHECK(strstr((const char *)resp.body, "\"cached\":true") != NULL, "status marks bench probe cached");
+	CHECK(strstr((const char *)resp.body, "load1") == NULL, "unauth status drops load1");
+	CHECK(strstr((const char *)resp.body, "memAvailGiB") == NULL, "unauth status drops memAvailGiB");
+	CHECK(strstr((const char *)resp.body, "diskFreeGiB") == NULL, "unauth status drops diskFreeGiB");
+	CHECK(strstr((const char *)resp.body, "\"reason\"") == NULL, "unauth status drops bench.reason");
+	CHECK(strstr((const char *)resp.body, "dmgBytes") == NULL, "unauth status drops dmgBytes");
+	CHECK(strstr((const char *)resp.body, "xnuMetalAvailable") == NULL, "unauth status drops xnuMetalAvailable");
+	CHECK(strstr((const char *)resp.body, "isolatedPrefixTemplate") == NULL, "unauth status drops template");
 	hw_app_http_resp_free(&resp);
 
-	// GET /api/repos, /api/targets, /api/stats
-	const char *json_paths[] = {"/api/repos", "/api/targets", "/api/stats", "/api/runs"};
-	for (size_t i = 0; i < 4; i++) {
+	req.headers = bearer_hdr;
+	req.header_count = 1;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "load1") != NULL, "authed status includes load1");
+	hw_app_http_resp_free(&resp);
+
+	// /api/repos and /api/targets require Bearer auth unconditionally (fail closed even on loopback).
+	req.client_ip = "127.0.0.1";
+	const char *bearer_paths[] = {"/api/repos", "/api/targets"};
+	for (size_t i = 0; i < 2; i++) {
+		req.path = bearer_paths[i];
+		req.headers = NULL;
+		req.header_count = 0;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 401);
+		CHECK(strstr((const char *)resp.body, "unauthorized: bearer auth required") != NULL, "standard 401 body");
+		hw_app_http_resp_free(&resp);
+
+		req.headers = bearer_hdr;
+		req.header_count = 1;
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		CHECK(strstr((const char *)resp.body, "\"ok\":true") != NULL, "bearer endpoint %s ok", bearer_paths[i]);
+		hw_app_http_resp_free(&resp);
+	}
+	req.headers = NULL;
+	req.header_count = 0;
+
+	// GET /api/stats, /api/runs remain readable for the dashboard without Bearer.
+	const char *json_paths[] = {"/api/stats", "/api/runs"};
+	for (size_t i = 0; i < 2; i++) {
 		req.path = json_paths[i];
 		hw_app_http_resp_init(&resp);
 		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
@@ -124,15 +171,27 @@ static void test_ci_app_routes_and_ws(void) {
 		hw_app_http_resp_free(&resp);
 	}
 
-	// Dead worker PID run must have reconciled to failure (never cancelled); live PID stays running.
+	// Dead worker PID run reconciles asynchronously on the background thread to failure (never cancelled);
+	// live PID stays running.
 	req.path = "/api/runs/dead-worker-1";
-	hw_app_http_resp_init(&resp);
-	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
-	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "\"state\":\"failure\"") != NULL, "dead worker reconciled as failure");
-	CHECK(strstr((const char *)resp.body, "\"conclusion\":\"failure\"") != NULL, "dead worker conclusion failure");
-	CHECK(strstr((const char *)resp.body, "\"runner\":\"host-bench\"") != NULL, "runner preserved on reconcile");
-	hw_app_http_resp_free(&resp);
+	int reaped_ok = 0;
+	for (int attempt = 0; attempt < 40; attempt++) {
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 200);
+		if (strstr((const char *)resp.body, "\"state\":\"failure\"") != NULL) {
+			CHECK(strstr((const char *)resp.body, "\"conclusion\":\"failure\"") != NULL,
+			      "dead worker conclusion failure");
+			CHECK(strstr((const char *)resp.body, "\"runner\":\"host-bench\"") != NULL,
+			      "runner preserved on reconcile");
+			hw_app_http_resp_free(&resp);
+			reaped_ok = 1;
+			break;
+		}
+		hw_app_http_resp_free(&resp);
+		usleep(50000);
+	}
+	CHECK(reaped_ok == 1, "dead worker reconciled asynchronously as failure");
 
 	req.path = "/api/runs/live-worker-1";
 	hw_app_http_resp_init(&resp);
@@ -149,20 +208,30 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK(strstr((const char *)resp.body, "\"test-run-1\"") != NULL, "run json returned");
 	hw_app_http_resp_free(&resp);
 
+	// /logs and /logs/raw require Bearer unconditionally (even on loopback without proxy headers).
 	req.path = "/api/runs/test-run-1/logs";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
-	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run log returned");
+	CHECK_EQ(resp.status, 401);
 	hw_app_http_resp_free(&resp);
 
-	// /logs/raw matches /logs; arbitrary suffixes after /logs return 404; empty id returns 400.
+	req.headers = bearer_hdr;
+	req.header_count = 1;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run log returned with bearer");
+	hw_app_http_resp_free(&resp);
+
+	// /logs/raw matches /logs; arbitrary suffixes after /logs return 404; empty id returns 400/404.
 	req.path = "/api/runs/test-run-1/logs/raw";
 	hw_app_http_resp_init(&resp);
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 200);
-	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run raw log returned");
+	CHECK(strstr((const char *)resp.body, "step build ok") != NULL, "run raw log returned with bearer");
 	hw_app_http_resp_free(&resp);
+	req.headers = NULL;
+	req.header_count = 0;
 
 	req.path = "/api/runs/test-run-1/logs/bogus";
 	hw_app_http_resp_init(&resp);
@@ -294,6 +363,23 @@ static void test_ci_app_routes_and_ws(void) {
 	CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 	CHECK_EQ(resp.status, 401);
 	hw_app_http_resp_free(&resp);
+
+	// Non-NUL-terminated POST /api/trigger body must NEVER read stale bytes past body_len
+	// (prevents leaking another repo's "steps" or "repo" field from a reused HTTP buffer).
+	{
+		static const char raw_trig[] = "{}\"repo\":\"holywisp\",\"steps\":\"lint,typecheck,test\"}";
+		req.headers = bearer_hdr;
+		req.header_count = 1;
+		req.body = (const uint8_t *)raw_trig;
+		req.body_len = 2; // only "{}"
+		hw_app_http_resp_init(&resp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
+		CHECK_EQ(resp.status, 400);
+		CHECK(strstr((const char *)resp.body, "unknown repo") != NULL, "trigger respects body_len");
+		hw_app_http_resp_free(&resp);
+		req.headers = NULL;
+		req.header_count = 0;
+	}
 
 	// POST /api/cancel/<id> without auth -> 401
 	req.path = "/api/cancel/test-run-1";

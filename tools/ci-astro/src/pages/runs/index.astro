@@ -126,6 +126,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
 
   <script>
     import { escapeHtml, renderAnsiLine, stripAnsi } from '../../lib/ansi';
+    import { getAuthHeaders, getSavedApiToken, setSavedApiToken } from '../../lib/auth';
     import {
       canonicalState,
       formatAbsoluteTime,
@@ -203,28 +204,11 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
     type RunTransportMode = 'ws' | 'sse' | 'poll' | 'unauthorized' | 'disconnected' | 'idle';
     let runTransport: RunTransportMode = 'idle';
 
-    function getSavedApiToken(): string {
-      try {
-        return (localStorage.getItem('hw-ci-token') || '').trim();
-      } catch {
-        return '';
-      }
-    }
-
-    function authHeaders(): Record<string, string> {
-      const tok = getSavedApiToken();
-      return tok ? { Authorization: `Bearer ${tok}` } : {};
-    }
-
     function promptForApiToken() {
       const current = getSavedApiToken();
       const next = window.prompt('Enter holyWisp CI Bearer token for protected logs/API (leave empty to clear):', current);
       if (next === null) return;
-      try {
-        const trimmed = next.trim();
-        if (trimmed) localStorage.setItem('hw-ci-token', trimmed);
-        else localStorage.removeItem('hw-ci-token');
-      } catch {}
+      setSavedApiToken(next);
       loadRunAndLogs();
     }
 
@@ -818,7 +802,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
     }
 
     async function fetchRunLogsText(encId: string): Promise<LogsFetchResult> {
-      const headers = authHeaders();
+      const headers = getAuthHeaders();
       try {
         const res = await fetch(`/api/runs/${encId}/logs`, { cache: 'no-store', headers });
         if (res.status === 401 || res.status === 403) {
@@ -1123,7 +1107,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
 
       try {
         const [runRes, logsRes] = await Promise.all([
-          fetch(`/api/runs/${enc}`, { cache: 'no-store', headers: authHeaders() }),
+          fetch(`/api/runs/${enc}`, { cache: 'no-store', headers: getAuthHeaders() }),
           fetchRunLogsText(enc),
         ]);
 

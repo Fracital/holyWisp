@@ -6,10 +6,20 @@ import test from "node:test";
 import { handleRequest, parseRangeHeader, validateTarballPath } from "../../edge/pm-cdn/worker.ts";
 import {
   DEFAULT_NPM_REGISTRY,
+  fetchPackageInfo,
   formatNightlyVersion,
+  NPMJS_REGISTRY,
+  npmLogin,
+  npmWhoami,
+  parseNpmrc,
+  parsePackageRegistrySpec,
+  publishPackage,
   readNpmAuthToken,
+  removeNpmrcAuth,
   renderRegistryBrowseTable,
+  resolveNpmAuth,
   syncConsumers,
+  writeNpmrcAuth,
 } from "../lib/npm_registry.mjs";
 import { executeTool, HOLYWISP_TOOLS } from "../server.mjs";
 
@@ -357,5 +367,154 @@ test("hw_npm_* MCP tools are registered and execute cleanly with mocked fetch", 
     assert.equal(sync.data.totalUpdates, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseNpmrc and resolveNpmAuth isolate per-host tokens, expand env vars, and support basic/scoped registries", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hw-npmrc-full-"));
+  try {
+    const passB64 = Buffer.from("s3cr3t!", "utf8").toString("base64");
+    fs.writeFileSync(
+      path.join(tmp, ".npmrc"),
+      [
+        "@sysce:registry=https://pm.eli.gift/",
+        "//pm.eli.gift/:_authToken=pm-only-tok",
+        "//registry.npmjs.org/:_authToken=${NPM_TOKEN}",
+        "//custom.reg.local/:username=vida",
+        `//custom.reg.local/:_password=${passB64}`,
+        "//custom.reg.local/:always-auth=true",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const parsed = parseNpmrc(fs.readFileSync(path.join(tmp, ".npmrc"), "utf8"), { NPM_TOKEN: "npmjs-env-tok" });
+    assert.equal(parsed.scopedRegistries["@sysce"], "https://pm.eli.gift");
+
+    const pmAuth = resolveNpmAuth({ env: { NPM_TOKEN: "npmjs-env-tok" }, homeDir: tmp, registry: DEFAULT_NPM_REGISTRY });
+    assert.equal(pmAuth.authType, "bearer");
+    assert.equal(pmAuth.token, "pm-only-tok");
+
+    const npmjsAuth = resolveNpmAuth({ env: { NPM_TOKEN: "npmjs-env-tok" }, homeDir: tmp, registry: NPMJS_REGISTRY });
+    assert.equal(npmjsAuth.authType, "bearer");
+    assert.equal(npmjsAuth.token, "npmjs-env-tok");
+
+    // Without NPM_TOKEN, pm.eli.gift's scoped token must NOT leak to registry.npmjs.org.
+    const npmjsNoLeak = resolveNpmAuth({ env: { HW_NPM_TOKEN: "pm-secret" }, homeDir: tmp, registry: NPMJS_REGISTRY });
+    assert.equal(npmjsNoLeak.authType, "none");
+    assert.equal(npmjsNoLeak.token, null);
+
+    // OIDC trusted publishing detection on registry.npmjs.org.
+    const oidcAuth = resolveNpmAuth({
+      env: { ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-jwt" },
+      homeDir: tmp,
+      registry: NPMJS_REGISTRY,
+    });
+    assert.equal(oidcAuth.authType, "oidc");
+
+    // Username + base64 _password resolves to Basic auth.
+    const customAuth = resolveNpmAuth({ env: {}, homeDir: tmp, registry: "https://custom.reg.local" });
+    assert.equal(customAuth.authType, "basic");
+    assert.equal(customAuth.alwaysAuth, true);
+    assert.equal(customAuth.headerValue, `Basic ${Buffer.from("vida:s3cr3t!").toString("base64")}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("publishPackage dual-publishes to pm.eli.gift and registry.npmjs.org with per-registry auth, npm-otp, and partial failure reporting", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hw-dual-pub-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hw-dual-home-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "@sysce/demo", version: "1.2.3" }), "utf8");
+    fs.writeFileSync(
+      path.join(home, ".npmrc"),
+      "//pm.eli.gift/:_authToken=pm-tok\n//registry.npmjs.org/:_authToken=npmjs-tok\n",
+      "utf8",
+    );
+
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      calls.push({ url, method: init?.method, headers: init?.headers || {} });
+      if (url.startsWith("https://pm.eli.gift/")) {
+        return new Response(JSON.stringify({ ok: true, id: "@sysce/demo" }), { status: 201 });
+      }
+      if (url.startsWith("https://registry.npmjs.org/")) {
+        return new Response(JSON.stringify({ error: "one-time password required" }), { status: 401 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const res = await publishPackage({
+      dir: tmp,
+      alsoNpmjs: true,
+      otp: "123456",
+      nightly: false,
+      tag: "latest",
+      env: {},
+      homeDir: home,
+      fetchImpl,
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.results.length, 2);
+    assert.equal(res.results[0].registry, "https://pm.eli.gift");
+    assert.equal(res.results[0].ok, true);
+    assert.equal(res.results[1].registry, "https://registry.npmjs.org");
+    assert.equal(res.results[1].ok, false);
+    assert.equal(res.results[1].otpRequired, true);
+    assert.equal(calls[0].headers.Authorization, "Bearer pm-tok");
+    assert.equal(calls[1].headers.Authorization, "Bearer npmjs-tok");
+    assert.equal(calls[1].headers["npm-otp"], "123456");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("npmLogin, writeNpmrcAuth, npmWhoami, removeNpmrcAuth, and @npmjs.org shorthand work end to end", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hw-login-home-"));
+  try {
+    const fetchImpl = async (url, init) => {
+      if (url === "https://registry.npmjs.org/-/whoami") {
+        if (init?.headers?.Authorization === "Bearer good-npmjs-tok") {
+          return new Response(JSON.stringify({ username: "vida" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+      }
+      if (url === "https://registry.npmjs.org/express") {
+        return new Response(JSON.stringify({ name: "express", "dist-tags": { latest: "5.0.0" } }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const login = await npmLogin({ registry: "npmjs", token: "good-npmjs-tok", homeDir: home, fetchImpl });
+    assert.equal(login.ok, true);
+    assert.equal(login.username, "vida");
+    assert.equal(login.persisted, true);
+
+    const mode = fs.statSync(path.join(home, ".npmrc")).mode & 0o777;
+    assert.equal(mode, 0o600);
+
+    const who = await npmWhoami({ registry: "npmjs", env: {}, homeDir: home, fetchImpl });
+    assert.equal(who.ok, true);
+    assert.equal(who.username, "vida");
+
+    const spec = parsePackageRegistrySpec("express@npmjs.org");
+    assert.equal(spec.name, "express");
+    assert.equal(spec.registry, "https://registry.npmjs.org");
+
+    const info = await fetchPackageInfo("express@npmjs.org", { env: {}, homeDir: home, fetchImpl });
+    assert.equal(info.ok, true);
+    assert.equal(info.registry, "https://registry.npmjs.org");
+    assert.equal(info.package.name, "express");
+
+    const rem = removeNpmrcAuth({ registry: "npmjs", homeDir: home });
+    assert.equal(rem.ok, true);
+    assert.equal(rem.removed, 1);
+
+    const whoAfter = await npmWhoami({ registry: "npmjs", env: {}, homeDir: home, fetchImpl });
+    assert.equal(whoAfter.ok, false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

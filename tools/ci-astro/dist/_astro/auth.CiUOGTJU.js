@@ -1,0 +1,1 @@
+var e=`hw-ci-token`,t=`hw-ci-token-changed`;function n(){try{return(localStorage.getItem(`hw-ci-token`)||``).trim()}catch{return``}}function r(n){try{let t=n.trim();t?localStorage.setItem(e,t):localStorage.removeItem(e)}catch{}window.dispatchEvent(new Event(t))}function i(){let e=n();return e?{Authorization:`Bearer ${e}`}:{}}export{r as i,i as n,n as r,t};

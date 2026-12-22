@@ -113,6 +113,8 @@ typedef struct hw_ci_bench_step_result {
 
 // Called as redacted stdout/stderr chunks arrive from the remote SSH channel.
 typedef void (*hw_ci_bench_log_fn)(void *ctx, const char *step_name, const char *data, size_t len);
+// Called with the local SSH child PGID after fork (>0) and cleared (0) after waitpid.
+typedef void (*hw_ci_bench_pgid_fn)(void *ctx, int pgid);
 
 typedef struct hw_ci_bench_run_spec {
 	const char *host;
@@ -136,6 +138,8 @@ typedef struct hw_ci_bench_run_spec {
 	const char *api_token;
 	hw_ci_bench_log_fn log_fn;
 	void *log_ctx;
+	hw_ci_bench_pgid_fn pgid_fn;
+	void *pgid_ctx;
 } hw_ci_bench_run_spec;
 
 typedef struct hw_ci_bench_run_result {
@@ -180,11 +184,19 @@ size_t hw_ci_bench_redact_buf(const char *src, size_t src_len, char *dst, size_t
 int hw_ci_bench_build_ssh_probe_argv(const char *host, const char *remote_cmd, const char *argv_out[24]);
 int hw_ci_bench_build_ssh_job_argv(const char *host, const char *remote_cmd, const char *argv_out[24]);
 
+// Build the canonical per-runner, per-repo bench cache directory:
+// <HW_CI_BENCH_CACHE_DIR>/<runner>/<repo_slug>. Single source of truth for hw_ci_bench.c and hw_ci.c.
+int hw_ci_bench_cache_dir(const char *host, const char *repo_slug, char *out, size_t out_cap);
+
 // Build the remote shell command that prepares the worktree/overlays and runs a single step
 // inside systemd-run --user --scope and (when use_bwrap != 0) bubblewrap.
 // Returns 0 on success, -1 if truncated or invalid input.
 int hw_ci_bench_format_step_cmd(const hw_ci_bench_run_spec *spec, const hw_ci_bench_step *step, char *out,
                                 size_t out_cap);
+
+// Terminate any active transient systemd scope(s) for run_id on the bench host.
+// Returns 0 if the remote stop command succeeded, -1 on invalid input or SSH failure.
+int hw_ci_bench_cancel(const char *host, const char *run_id);
 
 // Probe the bench host using a caller-owned cache and clock (now_s in epoch seconds).
 // Safe for unit tests with synthetic timestamps.

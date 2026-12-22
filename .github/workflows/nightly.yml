@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
+      statuses: read
     outputs:
       publish: ${{ steps.build.outputs.publish }}
       version: ${{ steps.version.outputs.version }}
@@ -98,13 +98,11 @@ jobs:
             echo "publish=true" | tee -a "$GITHUB_OUTPUT"
           fi
 
-      # Build (build.yml) must have passed on this commit: the C tests under the sanitizers on
-      # three systems, clang-tidy, the wrapper's tests. It is waited for while it runs, up to 45
-      # minutes; a query that fails counts as "not finished yet". A cancelled Build is fine only
-      # when master has moved on (the newer push cancelled it, and its own nightly follows); on
-      # the commit master still points at, somebody cancelled it or a job ran into its timeout,
-      # and the night says so. A commit that has no run at all is the format bot's (a push made
-      # with the workflow token starts no workflow): dispatch Build on master, then this.
+      # holywisp-ci (https://ci.eli.gift/) must have passed on this commit and posted a green
+      # "holywisp-ci" commit status. Wait while it is pending, up to 45 minutes; a failed API
+      # query counts as "not finished yet". An error state (cancelled or superseded) is fine only
+      # when master has moved on (the newer push gets its own nightly); if master still points at
+      # this commit, fail the run.
       - name: Build passed on this commit
         id: build
         if: steps.fresh.outputs.publish == 'true'
@@ -116,41 +114,40 @@ jobs:
           set -euo pipefail
           missing=0
           for _ in $(seq 1 90); do
-            run=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?head_sha=$SHA&per_page=20" \
-              --jq '[.workflow_runs[] | select(.event != "pull_request")][0] | "\(.status) \(.conclusion) \(.id)"') ||
-              run="unknown null null"
-            read -r status conclusion id <<<"$run"
-            if [ "$status" = completed ]; then
-              case "$conclusion" in
-                success)
-                  echo "publish=true" | tee -a "$GITHUB_OUTPUT"
-                  ;;
-                cancelled)
-                  head=$(gh api "repos/$REPO/commits/master" --jq .sha)
-                  if [ "$head" = "$SHA" ]; then
-                    echo "::error::Build on $SHA was cancelled (run $id) and master has not moved"
-                    exit 1
-                  fi
-                  echo "::notice::Build on $SHA was cancelled (run $id), overtaken by $head; nothing to publish"
-                  echo "publish=false" | tee -a "$GITHUB_OUTPUT"
-                  ;;
-                *)
-                  echo "::error::Build on $SHA: $conclusion (run $id)"
+            status=$(gh api "repos/$REPO/commits/$SHA/status" \
+              --jq '[.statuses[] | select(.context == "holywisp-ci")][0] | "\(.state) \(.target_url)"') ||
+              status="unknown null"
+            read -r state url <<<"$status"
+            case "$state" in
+              success)
+                echo "publish=true" | tee -a "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              error)
+                head=$(gh api "repos/$REPO/commits/master" --jq .sha)
+                if [ "$head" = "$SHA" ]; then
+                  echo "::error::holywisp-ci on $SHA ended in error ($url) and master has not moved"
                   exit 1
-                  ;;
-              esac
-              exit 0
-            fi
-            if [ "$status" = null ]; then
-              missing=$((missing + 1))
-              if [ "$missing" -ge 10 ]; then
-                echo "::error::no Build run for $SHA; dispatch Build on master, then this workflow"
+                fi
+                echo "::notice::holywisp-ci on $SHA ended in error ($url), overtaken by $head; nothing to publish"
+                echo "publish=false" | tee -a "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              failure)
+                echo "::error::holywisp-ci on $SHA: failure ($url)"
                 exit 1
-              fi
-            fi
+                ;;
+              null)
+                missing=$((missing + 1))
+                if [ "$missing" -ge 10 ]; then
+                  echo "::error::no holywisp-ci status for $SHA; trigger holywisp-ci on master, then this workflow"
+                  exit 1
+                fi
+                ;;
+            esac
             sleep 30
           done
-          echo "::error::Build on $SHA did not finish in 45 minutes"
+          echo "::error::holywisp-ci on $SHA did not finish in 45 minutes"
           exit 1
 
   # The version goes into package.json first: build.mjs hands its prerelease part to the C build,

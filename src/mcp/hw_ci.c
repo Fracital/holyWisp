@@ -850,6 +850,14 @@ typedef struct {
 	int engine_refs;
 	long long started_at;
 	time_t last_reconcile;
+	pthread_t bg_tid;
+	int bg_started;
+	int bg_stop;
+	int reconcile_pending;
+	int bench_cache_valid;
+	hw_ci_bench_probe_result bench_cache;
+	pthread_mutex_t bg_mu;
+	pthread_cond_t bg_cv;
 } ci_server_state;
 
 static ci_server_state g_ci;
@@ -1797,39 +1805,67 @@ static void bench_stream_log_cb(void *ctx, const char *step_name, const char *da
 	free(chunk);
 }
 
+typedef struct {
+	const char *host;
+	const char *run_id;
+	pid_t last_pgid;
+} ci_bench_pgid_ctx;
+
+static void bench_pgid_cb(void *ctx, int pgid) {
+	ci_bench_pgid_ctx *pc = ctx;
+	if (!pc) return;
+	if (pgid > 0) {
+		pc->last_pgid = (pid_t)pgid;
+		if (ci_run_register_child_pgid((pid_t)pgid) != 0) {
+			(void)kill(-(pid_t)pgid, SIGTERM);
+			if (pc->run_id && pc->run_id[0]) (void)hw_ci_bench_cancel(pc->host, pc->run_id);
+		}
+	} else if (pc->last_pgid > 0) {
+		ci_run_unregister_child_pgid(pc->last_pgid);
+		pc->last_pgid = 0;
+	}
+}
+
 // Run CI steps on host-bench via hw_ci_bench_run().
 // Returns: 0 = completed (check r->state), 1 = transport/OOM/unreachable eligible for devbox fallback.
 static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const hw_ci_runner_cfg *cfg,
                                        const char *const *envp) {
+	char bench_cache_dir[512];
+	if (hw_ci_bench_cache_dir(HW_CI_BENCH_HOST, repo->slug, bench_cache_dir, sizeof(bench_cache_dir)) != 0) {
+		persist_run_files(r, "[holywisp-ci] invalid bench cache dir; falling back to devbox\n");
+		return 1;
+	}
 	char step_list[256];
 	snprintf(step_list, sizeof(step_list), "%s", r->steps[0] ? r->steps : repo->default_steps);
 	hw_ci_bench_step bsteps[MAX_CI_STEPS];
 	const char *bargv_store[MAX_CI_STEPS][4];
-	char bcmd_store[MAX_CI_STEPS][1536];
-	// Key bench node_modules cache by runner, OS/arch, Node major, and lockfile SHA-256;
-	// keep npm_config_cache on host-bench (never devbox's /var/tmp/holywisp-ci path),
-	// recreate it after rm -rf before retrying, fail loudly on git+ssh:// deps that need SSH keys,
-	// stage atomically with a .complete marker, and preserve exit 137 for OOM fallback.
-	const char *nm_prep =
-	    "if [ -f package.json ] && [ ! -e node_modules ]; then "
-	    "export npm_config_cache=\"/home/dev/ci-bench/cache/host-bench/$HW_SLUG/npm\"; "
-	    "mkdir -p \"$npm_config_cache\"; "
-	    "if grep -q 'git+ssh://' package.json package-lock.json 2>/dev/null; then "
-	    "echo '[holywisp-ci] ERROR: dependency needs SSH access, not available on this runner' >&2; exit 1; fi; "
-	    "PLAT=\"$(uname -s)-$(uname -m)-node$(node -v 2>/dev/null | cut -d. -f1)\"; "
-	    "LKH=\"$(sha256sum package-lock.json 2>/dev/null | cut -c1-16)\"; "
-	    "CNM=\"/home/dev/ci-bench/cache/host-bench/$HW_SLUG/${PLAT}-${LKH:-nolock}/node_modules\"; "
-	    "if [ -f \"$CNM/.complete\" ]; then ln -s \"$CNM\" node_modules; "
-	    "elif [ -f package-lock.json ]; then "
-	    "mkdir -p \"$(dirname \"$CNM\")\" && rm -rf node_modules \"$CNM.tmp.$$\"; "
-	    "npm ci --prefer-offline --no-audit --no-fund; rc=$?; "
-	    "if [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 137 ]; then "
-	    "rm -rf \"$npm_config_cache\" node_modules && mkdir -p \"$npm_config_cache\"; "
-	    "npm ci --no-audit --no-fund; rc=$?; fi; "
-	    "if [ \"$rc\" -ne 0 ]; then rm -rf node_modules; exit \"$rc\"; fi; "
-	    "mv node_modules \"$CNM.tmp.$$\" && touch \"$CNM.tmp.$$/.complete\" && "
-	    "(mv \"$CNM.tmp.$$\" \"$CNM\" 2>/dev/null || rm -rf \"$CNM.tmp.$$\") && "
-	    "ln -s \"$CNM\" node_modules || exit 1; fi; fi; ";
+	char bcmd_store[MAX_CI_STEPS][2048];
+	// Key bench node_modules cache by runner, OS/arch, Node major, and lockfile SHA-256 using
+	// hw_ci_bench_cache_dir() (single source of truth with hw_ci_bench.c writable bwrap binds);
+	// guard PLAT with ${PLAT:-unknown}, recreate npm_config_cache after rm -rf before retrying,
+	// fail loudly on git+ssh:// deps, stage atomically with .complete, and preserve exit 137.
+	char nm_prep[1408];
+	snprintf(nm_prep, sizeof(nm_prep),
+	         "if [ -f package.json ] && [ ! -e node_modules ]; then "
+	         "export npm_config_cache=\"%s/npm\"; "
+	         "mkdir -p \"$npm_config_cache\"; "
+	         "if grep -q 'git+ssh://' package.json package-lock.json 2>/dev/null; then "
+	         "echo '[holywisp-ci] ERROR: dependency needs SSH access, not available on this runner' >&2; exit 1; fi; "
+	         "PLAT=\"$(uname -s)-$(uname -m)-node$(node -v 2>/dev/null | cut -d. -f1)\"; "
+	         "LKH=\"$(sha256sum package-lock.json 2>/dev/null | cut -c1-16)\"; "
+	         "CNM=\"%s/${PLAT:-unknown}-${LKH:-nolock}/node_modules\"; "
+	         "if [ -f \"$CNM/.complete\" ]; then ln -s \"$CNM\" node_modules; "
+	         "elif [ -f package-lock.json ]; then "
+	         "mkdir -p \"$(dirname \"$CNM\")\" && rm -rf node_modules \"$CNM.tmp.$$\"; "
+	         "npm ci --prefer-offline --no-audit --no-fund; rc=$?; "
+	         "if [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 137 ]; then "
+	         "rm -rf \"$npm_config_cache\" node_modules && mkdir -p \"$npm_config_cache\"; "
+	         "npm ci --no-audit --no-fund; rc=$?; fi; "
+	         "if [ \"$rc\" -ne 0 ]; then rm -rf node_modules; exit \"$rc\"; fi; "
+	         "mv node_modules \"$CNM.tmp.$$\" && touch \"$CNM.tmp.$$/.complete\" && "
+	         "(mv \"$CNM.tmp.$$\" \"$CNM\" 2>/dev/null || rm -rf \"$CNM.tmp.$$\") && "
+	         "ln -s \"$CNM\" node_modules || exit 1; fi; fi; ",
+	         bench_cache_dir, bench_cache_dir);
 	r->step_count = 0;
 	{
 		char copy[256];
@@ -1903,8 +1939,11 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	spec.fallback_on_oom = cfg->fallback_on_oom;
 	spec.webhook_secret = g_ci.secrets.webhook_secret;
 	spec.api_token = g_ci.secrets.api_token;
+	ci_bench_pgid_ctx bpgid_ctx = {.host = HW_CI_BENCH_HOST, .run_id = r->id, .last_pgid = 0};
 	spec.log_fn = bench_stream_log_cb;
 	spec.log_ctx = r;
+	spec.pgid_fn = bench_pgid_cb;
+	spec.pgid_ctx = &bpgid_ctx;
 
 	hw_ci_bench_run_result bres;
 	memset(&bres, 0, sizeof(bres));
@@ -2524,17 +2563,18 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	if (!repo) return -1;
 	pthread_mutex_lock(&g_ci.mu);
 	const char *br = (branch && branch[0]) ? branch : repo->default_branch;
+	char removed_ev[8][256];
+	int nremoved = 0;
 	for (int i = 0; i < g_ci.count; i++) {
 		if (strcmp(g_ci.runs[i].repo, repo->full_name) == 0 && strcmp(g_ci.runs[i].branch, br) == 0 &&
 		    strcmp(g_ci.runs[i].state, "queued") == 0) {
 			snprintf(g_ci.runs[i].state, sizeof(g_ci.runs[i].state), "superseded");
 			if (g_ci.queued > 0) g_ci.queued--;
 			persist_run_files(&g_ci.runs[i], "[holywisp-ci] superseded by newer run\n");
-			{
-				char ev[256];
-				snprintf(ev, sizeof(ev), "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"status\":\"superseded\"}",
-				         g_ci.runs[i].id, g_ci.runs[i].repo, g_ci.runs[i].slug);
-				sse_broadcast_event("run_removed", ev);
+			if (nremoved < 8) {
+				snprintf(removed_ev[nremoved++], sizeof(removed_ev[0]),
+				         "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"status\":\"superseded\"}", g_ci.runs[i].id,
+				         g_ci.runs[i].repo, g_ci.runs[i].slug);
 			}
 		}
 	}
@@ -2567,18 +2607,21 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	r->created_at = (long long)time(NULL);
 	g_ci.queued++;
 	persist_run_files(r, NULL);
-	{
-		char ev[1024];
-		snprintf(ev, sizeof(ev),
-		         "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"sha\":\"%s\",\"branch\":\"%s\","
-		         "\"status\":\"queued\",\"conclusion\":null,\"startedAt\":0,\"durationMs\":0,"
-		         "\"url\":\"%s/runs/%s\"}",
-		         r->id, r->repo, r->slug, r->sha, r->branch, g_ci.secrets.public_url, r->id);
-		sse_broadcast_event("run_queued", ev);
-	}
+	char queued_ev[1024];
+	snprintf(queued_ev, sizeof(queued_ev),
+	         "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"sha\":\"%s\",\"branch\":\"%s\","
+	         "\"status\":\"queued\",\"conclusion\":null,\"startedAt\":0,\"durationMs\":0,"
+	         "\"url\":\"%s/runs/%s\"}",
+	         r->id, r->repo, r->slug, r->sha, r->branch, g_ci.secrets.public_url, r->id);
 	if (out_run) *out_run = *r;
 	pthread_cond_signal(&g_ci.cv);
 	pthread_mutex_unlock(&g_ci.mu);
+
+	// Broadcast outside g_ci.mu so slow SSE/WS listeners never stall enqueue or webhooks.
+	for (int i = 0; i < nremoved; i++) {
+		sse_broadcast_event("run_removed", removed_ev[i]);
+	}
+	sse_broadcast_event("run_queued", queued_ev);
 	return 0;
 }
 
@@ -3040,14 +3083,13 @@ static int reconcile_orphaned_runs(int force_legacy);
 
 static void maybe_reconcile_stale_runs(void) {
 	time_t now = time(NULL);
-	int do_it = 0;
-	pthread_mutex_lock(&g_ci.mu);
-	if (now - g_ci.last_reconcile >= 10) {
+	pthread_mutex_lock(&g_ci.bg_mu);
+	if (now - g_ci.last_reconcile >= 10 && !g_ci.reconcile_pending) {
 		g_ci.last_reconcile = now;
-		do_it = 1;
+		g_ci.reconcile_pending = 1;
+		pthread_cond_signal(&g_ci.bg_cv);
 	}
-	pthread_mutex_unlock(&g_ci.mu);
-	if (do_it) (void)reconcile_orphaned_runs(0);
+	pthread_mutex_unlock(&g_ci.bg_mu);
 }
 
 int hw_ci_engine_handle_http(const char *method, const char *path, const char *query, const char *auth_hdr,
@@ -3065,24 +3107,43 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 
 	if (strcmp(method, "GET") == 0 &&
 	    (strcmp(path, "/health") == 0 || strcmp(path, "/api/health") == 0 || strcmp(path, "/api/status") == 0)) {
-		hw_ci_bench_probe_result bi = hw_ci_bench_probe(0);
 		pthread_mutex_lock(&g_ci.mu);
 		int active = g_ci.active, queued = g_ci.queued, bwrap = g_ci.bwrap_ok, b_act = g_ci.bench_active;
+		hw_ci_bench_probe_result bi = g_ci.bench_cache;
+		int b_cached = g_ci.bench_cache_valid;
 		pthread_mutex_unlock(&g_ci.mu);
-		char r_esc[256];
-		json_escape(bi.reason, r_esc, sizeof(r_esc));
-		snprintf(resp, sizeof(resp),
-		         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
-		         "\"sandbox\":{\"bwrapAvailable\":%s},"
-		         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
-		         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,"
-		         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%.0f,\"checkedAt\":%lld,\"reason\":\"%s\"},"
-		         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
-		         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
-		         bi.state == HW_BENCH_OK ? "true" : "false", hw_ci_bench_state_name(bi.state), b_act,
-		         HW_CI_BENCH_MAX_CONCURRENT, bi.load1, bi.mem_available_gib, bi.disk_free_gib, (long long)bi.checked_at,
-		         r_esc, g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
-		         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
+		if (hw_ci_engine_check_bearer(auth_hdr)) {
+			char r_esc[256];
+			json_escape(bi.reason, r_esc, sizeof(r_esc));
+			long long age_s = (b_cached && bi.checked_at > 0) ? ((long long)time(NULL) - (long long)bi.checked_at) : -1;
+			snprintf(resp, sizeof(resp),
+			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
+			         "\"sandbox\":{\"bwrapAvailable\":%s},"
+			         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
+			         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,"
+			         "\"cached\":true,\"cacheAgeSec\":%lld,"
+			         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%.0f,\"checkedAt\":%lld,\"reason\":\"%s\"},"
+			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
+			         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
+			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT, age_s,
+			         bi.load1, bi.mem_available_gib, bi.disk_free_gib, (long long)bi.checked_at, r_esc,
+			         g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
+			         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
+		} else {
+			// Trim host telemetry (load1, memAvailGiB, diskFreeGiB, bench.reason) for unauthenticated callers.
+			snprintf(resp, sizeof(resp),
+			         "{\"ok\":true,\"service\":\"holywisp-ci\",\"engine\":\"c11\",\"publicUrl\":\"%s\","
+			         "\"sandbox\":{\"bwrapAvailable\":%s},"
+			         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
+			         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,\"cached\":true},"
+			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
+			         g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
+			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT,
+			         g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
+			         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
+		}
 		return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 	}
 	if (strcmp(method, "GET") == 0 && strcmp(path, "/api/repos") == 0) {
@@ -3265,11 +3326,20 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 	if (strcmp(method, "POST") == 0 && strcmp(path, "/webhook/github") == 0) {
 		const char *sig = gh_sig_hdr ? gh_sig_hdr : "";
 		const char *evt = gh_event_hdr ? gh_event_hdr : "";
+		char *wh_buf = malloc(body_len + 1);
+		if (!wh_buf) {
+			return set_json_resp(500, "{\"ok\":false,\"error\":\"oom\"}\n", out_status, out_ct, ct_cap, out_body,
+			                     out_body_len);
+		}
+		if (body && body_len > 0) memcpy(wh_buf, body, body_len);
+		wh_buf[body_len] = '\0';
+		body_str = wh_buf;
 		if (g_ci.ghapp.configured &&
 		    hw_ci_ghapp_verify_webhook(&g_ci.ghapp, sig, body_str, body_len, (long long)time(NULL), 0,
 		                               HW_CI_GHAPP_DEFAULT_MAX_AGE)) {
 			hw_ci_ghapp_event gev;
 			int gk = hw_ci_ghapp_parse_webhook(evt, body_str, &gev);
+			free(wh_buf);
 			if (gk == HW_GHAPP_EVT_PING) {
 				return set_json_resp(200, "{\"ok\":true,\"pong\":true,\"app\":true}\n", out_status, out_ct, ct_cap,
 				                     out_body, out_body_len);
@@ -3305,12 +3375,14 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 		}
 		if (!hw_ci_verify_signature(g_ci.secrets.webhook_secret, body_str, body_len, sig)) {
+			free(wh_buf);
 			return set_json_resp(401, "{\"ok\":false,\"error\":\"invalid or missing webhook signature\"}\n", out_status,
 			                     out_ct, ct_cap, out_body, out_body_len);
 		}
 		char repo[128] = "", branch[128] = "", sha[64] = "", reason[256] = "";
 		int v = hw_ci_evaluate_webhook(evt, body_str, repo, sizeof(repo), branch, sizeof(branch), sha, sizeof(sha),
 		                               reason, sizeof(reason));
+		free(wh_buf);
 		if (v < 0) {
 			snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}\n", reason);
 			return set_json_resp(-v == 400 ? 400 : 403, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
@@ -3337,11 +3409,21 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			return set_json_resp(401, "{\"ok\":false,\"error\":\"unauthorized\"}\n", out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
 		}
+		// Copy body[0..body_len) into a NUL-terminated buffer so json_get_str_in() never reads
+		// stale bytes past body_len (e.g. a previous request's "steps" field).
+		char *tbuf = malloc(body_len + 1);
+		if (!tbuf) {
+			return set_json_resp(500, "{\"ok\":false,\"error\":\"oom\"}\n", out_status, out_ct, ct_cap, out_body,
+			                     out_body_len);
+		}
+		if (body && body_len > 0) memcpy(tbuf, body, body_len);
+		tbuf[body_len] = '\0';
 		char repo[128] = "", branch[128] = "", sha[64] = "", steps[256] = "";
-		(void)json_get_str_in(body_str, "repo", repo, sizeof(repo));
-		(void)json_get_str_in(body_str, "branch", branch, sizeof(branch));
-		(void)json_get_str_in(body_str, "sha", sha, sizeof(sha));
-		(void)json_get_str_in(body_str, "steps", steps, sizeof(steps));
+		(void)json_get_str_in(tbuf, "repo", repo, sizeof(repo));
+		(void)json_get_str_in(tbuf, "branch", branch, sizeof(branch));
+		(void)json_get_str_in(tbuf, "sha", sha, sizeof(sha));
+		(void)json_get_str_in(tbuf, "steps", steps, sizeof(steps));
+		free(tbuf);
 		ci_run r;
 		if (enqueue_ci_run(repo, branch, sha, "api", steps, &r) != 0) {
 			return set_json_resp(400, "{\"ok\":false,\"error\":\"unknown repo\"}\n", out_status, out_ct, ct_cap,
@@ -3517,6 +3599,7 @@ static void handle_http_conn(int fd) {
 	int is_chunked = 0;
 	int sent_100 = 0;
 	int too_large = 0;
+	int oom_grow = 0;
 	char *hdr_end = NULL;
 	while (total + 1 < cap && (n = read(fd, req + total, cap - 1 - total)) > 0) {
 		total += (size_t)n;
@@ -3552,6 +3635,10 @@ static void handle_http_conn(int fd) {
 						req = grown;
 						cap = need;
 						hdr_end = req + (hdr_bytes - 4);
+					} else {
+						fprintf(stderr, "holywisp-ci: realloc failed for request body (%zu bytes)\n", need);
+						oom_grow = 1;
+						break;
 					}
 				}
 			}
@@ -3560,7 +3647,12 @@ static void handle_http_conn(int fd) {
 		if (hdr_end && is_chunked) {
 			const char *b = hdr_end + 4;
 			size_t bl = total - (size_t)(b - req);
+			// Complete when body ends with final chunk "0\r\n\r\n" or "\r\n0\r\n...trailers...\r\n\r\n".
 			if (bl >= 5 && memcmp(b + bl - 5, "0\r\n\r\n", 5) == 0) break;
+			if (bl >= 9 && memcmp(b + bl - 4, "\r\n\r\n", 4) == 0 &&
+			    (memcmp(b, "0\r\n", 3) == 0 || strstr(b, "\r\n0\r\n") != NULL)) {
+				break;
+			}
 			if (total + 65536 >= cap && cap < max_cap) {
 				size_t ncap = cap * 2;
 				if (ncap > max_cap) ncap = max_cap;
@@ -3570,9 +3662,19 @@ static void handle_http_conn(int fd) {
 					req = grown;
 					cap = ncap;
 					hdr_end = req + (hdr_bytes - 4);
+				} else {
+					fprintf(stderr, "holywisp-ci: realloc failed for chunked body (%zu bytes)\n", ncap);
+					oom_grow = 1;
+					break;
 				}
 			}
 		}
+	}
+	if (oom_grow) {
+		send_http(fd, 500, "Internal Server Error", "{\"ok\":false,\"error\":\"out of memory\"}\n");
+		free(req);
+		close(fd);
+		return;
 	}
 	if (too_large) {
 		send_http(fd, 413, "Payload Too Large", "{\"ok\":false,\"error\":\"request body too large\"}\n");
@@ -3664,22 +3766,22 @@ static void handle_http_conn(int fd) {
 	(void)get_hdr(req, "X-Hub-Signature-256", sig, sizeof(sig));
 	(void)get_hdr(req, "X-GitHub-Event", evt, sizeof(evt));
 
-	// Enforce Bearer-only auth for raw CI logs on standalone `ci serve` when proxied or tunneled.
-	if (strcmp(method, "GET") == 0 && strncmp(path, "/api/runs/", 10) == 0) {
-		const char *sl = strstr(path + 10, "/logs");
-		if (sl && (strcmp(sl, "/logs") == 0 || strcmp(sl, "/logs/raw") == 0)) {
-			char fwd[128] = "";
-			int is_proxied = get_hdr(req, "CF-Connecting-IP", fwd, sizeof(fwd)) ||
-			                 get_hdr(req, "X-Forwarded-For", fwd, sizeof(fwd)) ||
-			                 get_hdr(req, "X-Real-IP", fwd, sizeof(fwd));
-			if (is_proxied && !hw_ci_engine_check_bearer(auth)) {
-				send_http_typed_cc(fd, 401, "Unauthorized", "application/json; charset=utf-8", "no-store",
-				                   "{\"ok\":false,\"error\":\"unauthorized: ci logs require bearer auth\"}\n", 67);
-				free(decoded_body);
-				free(req);
-				close(fd);
-				return;
-			}
+	// Fail closed unconditionally on standalone `ci serve`: raw CI logs and /api/repos + /api/targets
+	// require Bearer auth regardless of peer IP or proxy headers. /api/status stays readable trimmed.
+	if (strcmp(method, "GET") == 0) {
+		int need_bearer = (strcmp(path, "/api/repos") == 0 || strcmp(path, "/api/targets") == 0);
+		if (!need_bearer && strncmp(path, "/api/runs/", 10) == 0) {
+			const char *sl = strstr(path + 10, "/logs");
+			if (sl && (strcmp(sl, "/logs") == 0 || strcmp(sl, "/logs/raw") == 0)) need_bearer = 1;
+		}
+		if (need_bearer && !hw_ci_engine_check_bearer(auth)) {
+			static const char unauth[] = "{\"ok\":false,\"error\":\"unauthorized: bearer auth required\"}\n";
+			send_http_typed_cc(fd, 401, "Unauthorized", "application/json; charset=utf-8", "no-store", unauth,
+			                   sizeof(unauth) - 1);
+			free(decoded_body);
+			free(req);
+			close(fd);
+			return;
 		}
 	}
 
@@ -3842,6 +3944,49 @@ static int reconcile_orphaned_runs(int force_legacy) {
 	return cleaned;
 }
 
+static void *ci_bg_thread(void *arg) {
+	(void)arg;
+	time_t last_probe = 0;
+	for (;;) {
+		int do_reconcile = 0;
+		int do_probe = 0;
+		time_t now = time(NULL);
+		pthread_mutex_lock(&g_ci.bg_mu);
+		if (!g_ci.bg_stop && !g_ci.reconcile_pending && (now - last_probe) < HW_CI_BENCH_PROBE_TTL_S) {
+			struct timespec ts;
+			clock_gettime(CLOCK_REALTIME, &ts);
+			ts.tv_sec += 10;
+			(void)pthread_cond_timedwait(&g_ci.bg_cv, &g_ci.bg_mu, &ts);
+		}
+		if (g_ci.bg_stop) {
+			pthread_mutex_unlock(&g_ci.bg_mu);
+			break;
+		}
+		if (g_ci.reconcile_pending) {
+			do_reconcile = 1;
+			g_ci.reconcile_pending = 0;
+		}
+		now = time(NULL);
+		if (now - last_probe >= HW_CI_BENCH_PROBE_TTL_S) {
+			do_probe = 1;
+			last_probe = now;
+		}
+		pthread_mutex_unlock(&g_ci.bg_mu);
+
+		if (do_reconcile) {
+			(void)reconcile_orphaned_runs(0);
+		}
+		if (do_probe) {
+			hw_ci_bench_probe_result bi = hw_ci_bench_probe(1);
+			pthread_mutex_lock(&g_ci.mu);
+			g_ci.bench_cache = bi;
+			g_ci.bench_cache_valid = 1;
+			pthread_mutex_unlock(&g_ci.mu);
+		}
+	}
+	return NULL;
+}
+
 int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir) {
 	pthread_mutex_lock(&g_ci_life_mu);
 	if (g_ci.engine_refs > 0) {
@@ -3857,6 +4002,8 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 	g_ci.started_at = (long long)time(NULL);
 	pthread_mutex_init(&g_ci.mu, NULL);
 	pthread_cond_init(&g_ci.cv, NULL);
+	pthread_mutex_init(&g_ci.bg_mu, NULL);
+	pthread_cond_init(&g_ci.bg_cv, NULL);
 	sse_init();
 	load_secrets(&g_ci.secrets);
 	(void)hw_ci_ghapp_cfg_load(&g_ci.ghapp, NULL);
@@ -3880,6 +4027,9 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 	for (int i = 0; i < nworkers; i++) {
 		pthread_create(&g_ci.workers[i], NULL, ci_worker_thread, NULL);
 	}
+	g_ci.bench_cache.state = HW_BENCH_DOWN;
+	snprintf(g_ci.bench_cache.reason, sizeof(g_ci.bench_cache.reason), "probe pending");
+	g_ci.bg_started = (pthread_create(&g_ci.bg_tid, NULL, ci_bg_thread, NULL) == 0);
 	g_ci.engine_refs = 1;
 	pthread_mutex_unlock(&g_ci_life_mu);
 	return 0;
@@ -3895,6 +4045,14 @@ void hw_ci_engine_stop(void) {
 	if (g_ci.engine_refs > 0) {
 		pthread_mutex_unlock(&g_ci_life_mu);
 		return;
+	}
+	pthread_mutex_lock(&g_ci.bg_mu);
+	g_ci.bg_stop = 1;
+	pthread_cond_broadcast(&g_ci.bg_cv);
+	pthread_mutex_unlock(&g_ci.bg_mu);
+	if (g_ci.bg_started) {
+		pthread_join(g_ci.bg_tid, NULL);
+		g_ci.bg_started = 0;
 	}
 	pthread_mutex_lock(&g_ci.mu);
 	g_ci.stop = 1;
@@ -3916,6 +4074,8 @@ void hw_ci_engine_stop(void) {
 	memset(g_ci.listeners, 0, sizeof(g_ci.listeners));
 	pthread_mutex_unlock(&g_ci.sse_mu);
 	pthread_mutex_destroy(&g_ci.sse_mu);
+	pthread_cond_destroy(&g_ci.bg_cv);
+	pthread_mutex_destroy(&g_ci.bg_mu);
 	pthread_cond_destroy(&g_ci.cv);
 	pthread_mutex_destroy(&g_ci.mu);
 	pthread_mutex_unlock(&g_ci_life_mu);
@@ -3996,6 +4156,7 @@ int hw_ci_engine_cancel(const char *run_id) {
 	pid_t pgids[MAX_CI_STEPS];
 	int npgids = 0;
 	ci_run queued_copy;
+	char cancel_runner[32] = "";
 	int was_queued = 0;
 	int result = 0;
 
@@ -4014,6 +4175,7 @@ int hw_ci_engine_cancel(const char *run_id) {
 		} else if (strcmp(g_ci.runs[i].state, "running") == 0) {
 			g_ci.runs[i].cancelled = 1;
 			snprintf(g_ci.runs[i].error, sizeof(g_ci.runs[i].error), "cancelled by user");
+			snprintf(cancel_runner, sizeof(cancel_runner), "%s", g_ci.runs[i].runner);
 			for (int k = 0; k < MAX_CI_STEPS; k++) {
 				if (g_ci.runs[i].child_pgids[k] > 0) pgids[npgids++] = g_ci.runs[i].child_pgids[k];
 			}
@@ -4028,6 +4190,9 @@ int hw_ci_engine_cancel(const char *run_id) {
 	// Signal active step process groups outside g_ci.mu so bwrap sandboxes stop immediately.
 	for (int k = 0; k < npgids; k++) {
 		(void)kill(-pgids[k], SIGTERM);
+	}
+	if (strcmp(cancel_runner, "host-bench") == 0) {
+		(void)hw_ci_bench_cancel(HW_CI_BENCH_HOST, run_id);
 	}
 	if (was_queued) {
 		persist_run_files(&queued_copy, "[holywisp-ci] cancelled while queued\n");

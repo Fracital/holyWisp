@@ -67,6 +67,9 @@ import {
   DEFAULT_NPM_REGISTRY,
   fetchPackageInfo,
   fetchRegistryCatalog,
+  NPMJS_REGISTRY,
+  npmLogin,
+  npmWhoami,
   publishPackage,
   renderRegistryBrowseTable,
   searchRegistry,
@@ -982,15 +985,54 @@ export const HOLYWISP_TOOLS = [
   {
     name: "hw_npm_publish",
     description:
-      "Publish a package directory to the holyWisp npm registry using non-destructive nightly versioning (<base>-nightly.<YYYYMMDDHHMM>.g<sha>) by default.",
+      "Publish a package directory to pm.eli.gift and optionally https://registry.npmjs.org (dual-publish via registries/alsoNpmjs/registry='both') using ~/.npmrc scoped auth and optional npm-otp 2FA.",
     inputSchema: {
       type: "object",
       properties: {
         dir: { type: "string", description: "Package directory containing package.json (default cwd)." },
-        registry: { type: "string", description: `Registry URL (default ${DEFAULT_NPM_REGISTRY}).` },
+        registry: {
+          type: "string",
+          description: `Registry URL or alias ('pm', 'npmjs', 'both'; default ${DEFAULT_NPM_REGISTRY}).`,
+        },
+        registries: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicit list of target registries (e.g. ['https://pm.eli.gift', 'https://registry.npmjs.org']).",
+        },
+        alsoNpmjs: {
+          type: "boolean",
+          description: `Also publish to ${NPMJS_REGISTRY} alongside the primary registry (default false).`,
+        },
+        otp: { type: "string", description: "Optional 6-digit 2FA OTP sent in the npm-otp header." },
+        access: { type: "string", enum: ["public", "restricted"], description: "Package access level." },
         tag: { type: "string", description: "Dist-tag to assign (default nightly)." },
         nightly: { type: "boolean", description: "Compute nightly version string (default true)." },
         dryRun: { type: "boolean", description: "Compute version and target URL without publishing (default false)." },
+      },
+    },
+  },
+  {
+    name: "hw_npm_whoami",
+    description: "Check authenticated npm username and ~/.npmrc credential resolution for pm.eli.gift or registry.npmjs.org.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL or alias ('pm', 'npmjs'; default ${NPMJS_REGISTRY}).` },
+      },
+    },
+  },
+  {
+    name: "hw_npm_login",
+    description: "Sign in to registry.npmjs.org or pm.eli.gift (token verify, CouchDB user/pass+OTP, or /-/v1/login web flow) and persist credentials to ~/.npmrc (0600).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL or alias ('pm', 'npmjs'; default ${NPMJS_REGISTRY}).` },
+        token: { type: "string", description: "Existing automation/granular token to verify and save to ~/.npmrc." },
+        username: { type: "string", description: "Registry username for CouchDB login." },
+        password: { type: "string", description: "Registry password for CouchDB login." },
+        otp: { type: "string", description: "Optional 2FA OTP sent via npm-otp header." },
+        persist: { type: "boolean", description: "Write verified token to ~/.npmrc (default true)." },
       },
     },
   },
@@ -1493,9 +1535,32 @@ export async function executeTool(name, args = {}, ctx = {}) {
       const res = await publishPackage({
         dir: args.dir || process.cwd(),
         registry: args.registry || DEFAULT_NPM_REGISTRY,
+        registries: Array.isArray(args.registries) ? args.registries : undefined,
+        alsoNpmjs: Boolean(args.alsoNpmjs),
+        otp: args.otp || null,
+        access: args.access || null,
         tag: args.tag || "nightly",
         nightly: args.nightly ?? true,
         dryRun: Boolean(args.dryRun),
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_whoami": {
+      const res = await npmWhoami({
+        registry: args.registry || NPMJS_REGISTRY,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_login": {
+      const res = await npmLogin({
+        registry: args.registry || NPMJS_REGISTRY,
+        token: args.token || null,
+        username: args.username || null,
+        password: args.password || null,
+        otp: args.otp || null,
+        persist: args.persist ?? true,
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
       return { data: res };
