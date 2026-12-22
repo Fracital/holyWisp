@@ -4930,6 +4930,74 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 	}
 }
 
+int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id, uint8_t *out,
+                            size_t out_cap) {
+	if (!body || len < 2 || body[0] != 0xba || src_hum_id == 0 || dst_hum_id == 0 || !out) return 0;
+	if (out_cap < 2) return -1;
+	size_t wp = 0;
+	out[wp++] = 0xba;
+	int matched = 0;
+	size_t pos = 1;
+	while (pos < len) {
+		uint8_t op = body[pos];
+		if (op == 0x00) break;
+		if (op != 0xdd) {
+			// Stop cleanly on unknown/untyped opcodes (including 0xf6 tails) rather than copying trailing
+			// bytes or appending a second 0x00 terminator.
+			break;
+		}
+		size_t cp = pos + 1;
+		uint32_t tid = 0;
+		if (rd_ref_at(body, len, &cp, &tid) != 0) break;
+		if (cp + 3 > len) break;
+		uint16_t pid = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
+		uint8_t vflag = body[cp + 2];
+		if (vflag != 0x01 || (pid != 0x0f04u && pid != 0x0f07u)) break;
+		size_t val_start = cp + 3;
+		size_t val_end = val_start;
+		if (pid == 0x0f04u) {
+			// MoveDirection is a fixed 12-byte Vector3; advance past all 12 bytes even if they contain 0x00.
+			if (val_start + 12 > len) break;
+			val_end = val_start + 12;
+		} else {
+			// State is a varint (1..10 bytes).
+			size_t steps = 0;
+			while (val_end < len && steps < 10 && (body[val_end] & 0x80u)) {
+				val_end++;
+				steps++;
+			}
+			if (val_end >= len || steps >= 10) break;
+			val_end++;
+		}
+		if (tid == src_hum_id) {
+			// Encode dst_hum_id ref cleanly into a small scratch buffer.
+			hw_buf ref_buf = {0};
+			if (put_ref(&ref_buf, dst_hum_id) != 0) {
+				hw_buf_free(&ref_buf);
+				return -1;
+			}
+			size_t rlen = hw_buf_avail(&ref_buf);
+			size_t tail_len = val_end - cp;
+			if (wp + 1 + rlen + tail_len + 1 > out_cap) {
+				hw_buf_free(&ref_buf);
+				return -1;
+			}
+			out[wp++] = 0xdd;
+			memcpy(out + wp, hw_buf_head(&ref_buf), rlen);
+			wp += rlen;
+			memcpy(out + wp, body + cp, tail_len);
+			wp += tail_len;
+			hw_buf_free(&ref_buf);
+			matched++;
+		}
+		pos = val_end;
+	}
+	if (matched == 0) return 0;
+	if (wp + 1 > out_cap) return -1;
+	out[wp++] = 0x00;
+	return (int)wp;
+}
+
 static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hdr[HW_RCC_STREAM_HDR_LEN], int flag,
                                   const uint8_t *body, size_t len) {
 	rcc_session *s = ud;
@@ -5051,68 +5119,25 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			break;
 		}
 	}
-	// Relay Humanoid MoveDirection (0x0f04) / State (0x0f07) and Animator events (0xf6 on 0x513f) to peers.
-	if (s->st && s->room && s->peers_synced && body && len >= 6 && body[0] == 0xba) {
+	// Relay Humanoid MoveDirection (0x0f04) / State (0x0f07) structurally from opcode boundaries.
+	// Never scan payload bytes or copy raw 0xf6 tails (which double-terminated 0xba and caused Error 260).
+	if (s->st && s->room && s->peers_synced && s->st->template_has_humanoid && body && len >= 6 && body[0] == 0xba) {
 		uint32_t peer_hum = peer_base_id(s->player_slot) + 10u;
-		uint32_t peer_anim = peer_base_id(s->player_slot) + 23u;
-		hw_buf relay = {0};
-		int has_relay = 0;
-		for (size_t k = 1; k + 4 <= len; k++) {
-			if (body[k] == 0xdd) {
-				size_t cp = k + 1;
-				uint32_t tid = 0;
-				if (rd_ref_at(body, len, &cp, &tid) != 0) continue;
-				if (!s->st->template_has_humanoid || tid != s->st->template_humanoid_id) continue;
-				if (cp + 4 > len) continue;
-				uint16_t pid = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
-				if (pid != 0x0f04u && pid != 0x0f07u) continue;
-				size_t val_start = cp + 2;
-				uint8_t vflag = body[val_start];
-				if (vflag != 0x01) continue;
-				size_t val_end = val_start + 1;
-				if (pid == 0x0f04u) {
-					if (val_end + 12 > len) continue;
-					val_end += 12;
-				} else {
-					while (val_end < len && (body[val_end] & 0x80u)) val_end++;
-					if (val_end >= len) continue;
-					val_end++;
-				}
-				if (!has_relay) {
-					(void)put_u8(&relay, 0xba);
-					has_relay = 1;
-				}
-				(void)put_u8(&relay, 0xdd);
-				(void)put_ref(&relay, peer_hum);
-				(void)put_bytes(&relay, body + cp, val_end - cp);
-				k = val_end - 1;
-			} else if (body[k] == 0xf6) {
-				size_t cp = k + 1;
-				uint32_t tid = 0;
-				if (rd_ref_at(body, len, &cp, &tid) != 0) continue;
-				if (tid != 0x513fu) continue;
-				// Remap the Animator ref inside this 0xba message tail and relay to peers.
-				if (cp < len && !has_relay) {
-					(void)put_u8(&relay, 0xba);
-					has_relay = 1;
-				}
-				if (cp < len) {
-					(void)put_u8(&relay, 0xf6);
-					(void)put_ref(&relay, peer_anim);
-					(void)put_bytes(&relay, body + cp, len - cp);
-				}
-				break;
+		uint8_t relay_raw[256];
+		int rlen = hw_rcc_build_anim_relay(body, len, s->st->template_humanoid_id, peer_hum, relay_raw,
+		                                   sizeof(relay_raw));
+		if (rlen > 0) {
+			hw_buf relay = {0};
+			if (put_bytes(&relay, relay_raw, (size_t)rlen) == 0) {
+				rcc_session *others[RCC_PEER_MAX_BCAST];
+				size_t n_others = 0;
+				pthread_mutex_lock(&s->st->mu);
+				n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
+				pthread_mutex_unlock(&s->st->mu);
+				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &relay);
 			}
+			hw_buf_free(&relay);
 		}
-		if (has_relay && put_u8(&relay, 0x00) == 0) {
-			rcc_session *others[RCC_PEER_MAX_BCAST];
-			size_t n_others = 0;
-			pthread_mutex_lock(&s->st->mu);
-			n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
-			pthread_mutex_unlock(&s->st->mu);
-			for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &relay);
-		}
-		hw_buf_free(&relay);
 	}
 	// Intercept TextChatService ClientToServerMessageReplicateSignalV2/V3/V4 (5931..5933) and Tool.Activated (6067).
 	if (s->room && body && len >= 10 && body[0] == 0xba && body[1] == 0xf6) {

@@ -272,6 +272,15 @@ int hw_rcc_physics_dgram_parse_hdr(const uint8_t *p, size_t len, hw_rcc_physics_
 int hw_rcc_physics_dgram_remap_hrp(const uint8_t *in, size_t in_len, uint32_t src_hrp_id, uint32_t dst_hrp_id,
                                    uint64_t out_seq, uint8_t *out, size_t out_cap);
 
+// Structurally walks a 0xba replication packet from opcode boundaries (never scanning payload bytes),
+// relays only the sender's matched Humanoid MoveDirection (0x0f04, 12B) and State (0x0f07, varint) entries
+// with src_hum_id remapped to dst_hum_id, and skips entries belonging to other players.
+// Stops cleanly on unknown opcodes (including untyped 0xf6 tails) rather than copying trailing opcodes or
+// double-terminating. Writes 0xba + matched entries + exactly one 0x00 terminator.
+// Returns bytes written (>0), 0 if no entries matched, -1 if out_cap is too small.
+int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id, uint8_t *out,
+                            size_t out_cap);
+
 #ifdef __cplusplus
 }
 #endif
