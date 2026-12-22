@@ -369,6 +369,7 @@ add_library(holywisp-server STATIC
   src/npm/pm_site.c
   src/npm/self_update.c
   src/npm/cold_copy.c
+  src/npm/doctor.c
   src/npm/edge_cli.c
   src/mcp/hw_ci.c
   src/mcp/hw_ci_bench.c
@@ -606,6 +607,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_reviq_cf)
   hw_test(test_pm_cli_ui)
   hw_test(test_pm_site)
+  hw_test(test_doctor)
   hw_test(test_edge_cli)
   hw_test(test_hw_ci)
   hw_test(test_ci_app)

@@ -17,6 +17,7 @@
 int hw_vault_invite_cli(int argc, char **argv);
 int hw_hnpm_dispatch(int argc, char **argv);
 int hw_edge_cli_dispatch(int argc, char **argv);
+int hw_doctor_dispatch(int argc, char **argv);
 int hw_ci_dispatch(int argc, char **argv);
 int hw_mdn_dispatch(int argc, char **argv);
 int hw_node_docs_dispatch(int argc, char **argv);
@@ -231,6 +232,9 @@ static int handle_subcommand(int argc, char **argv) {
 		// Pure C11 Roblox documentation, API-Dump, and Community Wiki CLI (`holywisp roblox ...`).
 		int rbx_rc = hw_rbx_docs_dispatch(argc, argv);
 		if (rbx_rc >= 0) return rbx_rc;
+		// Pure C11 environment diagnostics and safe repair CLI (`holywisp doctor|setup`).
+		int doc_rc = hw_doctor_dispatch(argc, argv);
+		if (doc_rc >= 0) return doc_rc;
 		// Pure C11 JSON-RPC 2.0 MCP server (zero Node.js startup).
 		if (strcmp(argv[1], "mcp") == 0) {
 			return hw_mcp_run_stdio(stdin, stdout);
