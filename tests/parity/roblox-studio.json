@@ -1,0 +1,706 @@
+{
+  "server": "mcp/roblox-studio/server.mjs",
+  "command": [
+    "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    "/home/dev/src/holyWisp/mcp/roblox-studio/server.mjs"
+  ],
+  "captured_at": "2026-12-22T23:08:20Z",
+  "tool_count": 17,
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2024-11-05",
+      "serverInfo": {
+        "name": "holywisp-roblox-studio-mcp",
+        "version": "1.0.0"
+      },
+      "capabilities": {
+        "tools": {}
+      }
+    }
+  },
+  "tools_list": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "search_game_tree",
+          "description": "Search or list instances in the Studio DataModel (Workspace, Players, Lighting, ReplicatedStorage, StarterPack, StarterGui, ServerScriptService).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Optional substring filter on Name or ClassName."
+              },
+              "className": {
+                "type": "string",
+                "description": "Optional exact ClassName filter."
+              }
+            }
+          }
+        },
+        {
+          "name": "get_instance_properties",
+          "description": "Read all properties (including CFrame Position/Rotation, Size, Color, Anchored, CanCollide, Source) for an instance by id or path.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "set_instance_property",
+          "description": "Update a property on an instance in the Studio DataModel.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "id",
+              "property",
+              "value"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "property": {
+                "type": "string"
+              },
+              "value": {}
+            }
+          }
+        },
+        {
+          "name": "set_cframe",
+          "description": "Set an instance's CFrame Position [x, y, z] and Rotation [rx, ry, rz] (degrees).",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "id",
+              "position"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "rotation": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "insert_model",
+          "description": "Insert a new instance/model (Part, SpawnLocation, Tool, Script, Folder, Model) into the DataModel.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "className": {
+                "type": "string",
+                "description": "Default: Part"
+              },
+              "parentId": {
+                "type": "string",
+                "description": "Default: workspace"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "color": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "script_read",
+          "description": "Read the Luau source code of a Script or LocalScript instance.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "multi_edit",
+          "description": "Apply search-and-replace edits to a Script or LocalScript instance.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "id",
+              "edits"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "properties": {
+                    "oldText": {
+                      "type": "string"
+                    },
+                    "newText": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "run_code",
+          "description": "Execute a Studio command or Luau inspection snippet against the DataModel and record output.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "execute_luau",
+          "description": "Alias for run_code matching Roblox Studio built-in MCP.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "get_console_output",
+          "description": "Return recent Studio Output console log lines.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "description": "Default 50."
+              }
+            }
+          }
+        },
+        {
+          "name": "start_stop_play",
+          "description": "Toggle Studio playtest mode between 'edit' and 'play'.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "edit",
+                  "play"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "get_studio_mode",
+          "description": "Return the current Studio mode ('edit' or 'play').",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "list_live_rooms",
+          "description": "List active RCC game rooms from /rcc/internal/debug/rooms (requires HW_RCC_DEBUG_TOKEN).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "baseUrl": {
+                "type": "string",
+                "description": "Default: https://roblox.in.net"
+              }
+            }
+          }
+        },
+        {
+          "name": "list_live_players",
+          "description": "List connected players, positions, yaws, health, and server-verified equipped tool state for a live RCC room.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "roomId"
+            ],
+            "properties": {
+              "roomId": {
+                "type": "string"
+              },
+              "baseUrl": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "inspect_live_room",
+          "description": "Dump live RCC room DataModel summary (services, players, equipped tools, dynParts, scriptCount).",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "roomId"
+            ],
+            "properties": {
+              "roomId": {
+                "type": "string"
+              },
+              "baseUrl": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "verify_player_tool",
+          "description": "Verify server-side whether a player in a live RCC room is currently holding a given tool (e.g. Sword, RocketLauncher).",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "roomId",
+              "toolName"
+            ],
+            "properties": {
+              "roomId": {
+                "type": "string"
+              },
+              "toolName": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "integer"
+              },
+              "baseUrl": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "live_equip_tool",
+          "description": "Trigger or clear a tool equip server-side on a live RCC room session and return verified player state.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "roomId",
+              "slot"
+            ],
+            "properties": {
+              "roomId": {
+                "type": "string"
+              },
+              "slot": {
+                "type": "integer"
+              },
+              "sessionId": {
+                "type": "integer"
+              },
+              "baseUrl": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "tools_call": {
+    "search_game_tree": {
+      "arguments": {
+        "query": "Workspace"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"count\": 1,\n  \"instances\": [\n    {\n      \"id\": \"workspace\",\n      \"name\": \"Workspace\",\n      \"className\": \"Workspace\",\n      \"parentId\": null\n    }\n  ]\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 21
+    },
+    "get_instance_properties": {
+      "arguments": {
+        "id": "nonexistent-parity-id"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Instance not found: nonexistent-parity-id\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 45
+    },
+    "set_instance_property": {
+      "arguments": {
+        "id": "nonexistent-parity-id",
+        "property": "Name",
+        "value": "Test"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Instance not found: nonexistent-parity-id\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 8
+    },
+    "set_cframe": {
+      "arguments": {
+        "id": "nonexistent-parity-id",
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Instance not found: nonexistent-parity-id\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 0
+    },
+    "insert_model": {
+      "arguments": {
+        "name": "ParityProbePart"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"id\": \"inst_a77587b8\",\n  \"instance\": {\n    \"id\": \"inst_a77587b8\",\n    \"name\": \"ParityProbePart\",\n    \"className\": \"Part\",\n    \"parentId\": \"workspace\",\n    \"position\": [\n      0,\n      3,\n      0\n    ],\n    \"rotation\": [\n      0,\n      0,\n      0\n    ],\n    \"size\": [\n      4,\n      2,\n      4\n    ],\n    \"color\": \"#3b82f6\",\n    \"anchored\": true,\n    \"canCollide\": true,\n    \"transparency\": 0\n  }\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 6
+    },
+    "script_read": {
+      "arguments": {
+        "id": "nonexistent-parity-id"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Script not found: nonexistent-parity-id\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 7
+    },
+    "multi_edit": {
+      "arguments": {
+        "id": "nonexistent-parity-id",
+        "edits": []
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Script not found: nonexistent-parity-id\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 24
+    },
+    "run_code": {
+      "arguments": {
+        "code": "return 1"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 17,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"output\": [],\n  \"consoleLength\": 2\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 45
+    },
+    "execute_luau": {
+      "arguments": {
+        "code": "return 1"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 18,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"output\": [],\n  \"consoleLength\": 3\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 30
+    },
+    "get_console_output": {
+      "arguments": {
+        "limit": 5
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"lines\": [\n    {\n      \"ts\": \"2026-12-22T23:08:20.455Z\",\n      \"level\": \"info\",\n      \"message\": \"Inserted Part 'ParityProbePart' (inst_a77587b8)\"\n    },\n    {\n      \"ts\": \"2026-12-22T23:08:20.499Z\",\n      \"level\": \"info\",\n      \"message\": \"Executed snippet (8 chars)\"\n    },\n    {\n      \"ts\": \"2026-12-22T23:08:20.568Z\",\n      \"level\": \"info\",\n      \"message\": \"Executed snippet (8 chars)\"\n    }\n  ]\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 5
+    },
+    "start_stop_play": {
+      "arguments": {
+        "mode": "stop"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 20,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"mode\": \"edit\"\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 19
+    },
+    "get_studio_mode": {
+      "arguments": {},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 21,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"mode\": \"edit\"\n}"
+            }
+          ],
+          "isError": false
+        }
+      },
+      "elapsed_ms": 16
+    },
+    "list_live_rooms": {
+      "arguments": {},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 61
+    },
+    "list_live_players": {
+      "arguments": {
+        "roomId": "nonexistent-parity-room"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 0
+    },
+    "inspect_live_room": {
+      "arguments": {
+        "roomId": "nonexistent-parity-room"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 24,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 0
+    },
+    "verify_player_tool": {
+      "arguments": {
+        "roomId": "nonexistent-parity-room",
+        "toolName": "TestTool"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 25,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 0
+    },
+    "live_equip_tool": {
+      "arguments": {
+        "roomId": "nonexistent-parity-room",
+        "slot": 1
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 26,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 0
+    }
+  }
+}

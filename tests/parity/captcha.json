@@ -1,0 +1,297 @@
+{
+  "server": "mcp/captcha/server.mjs",
+  "command": [
+    "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    "/home/dev/src/holyWisp/mcp/captcha/server.mjs"
+  ],
+  "captured_at": "2026-12-22T23:08:18Z",
+  "tool_count": 6,
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2024-11-05",
+      "capabilities": {
+        "tools": {}
+      },
+      "serverInfo": {
+        "name": "holywisp-captcha-mcp",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "tools_list": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "captcha_status",
+          "description": "Read-only conveyor belt stats from the local holyWisp captcha service: pool depth, generated total, served total, dropped total, current generation rate, mode (idle/ramping/active), and configured watermarks.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "captcha_generate_tiles",
+          "description": "Generate N procedural tiles (bounded, 1..1000) using an explicit seed for reproducibility. Returns tile metadata (class, difficulty, bytes) only \u2014 never corpus paths, URLs, or the seed.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "seed"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "Number of tiles to generate (1..1000, default 10)."
+              },
+              "seed": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "description": "Explicit deterministic seed for reproducibility (never echoed in response)."
+              },
+              "difficulty": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Target difficulty (1..10, default 5)."
+              }
+            }
+          }
+        },
+        {
+          "name": "captcha_make_challenge",
+          "description": "Build one captcha challenge of a given family (grid-select, dot-target, count, odd-one-out, sequence) at a chosen difficulty. Returns ONLY the client-safe payload (challengeId, imageRef, query, expectedCount, expiresAt) \u2014 NEVER the answer set, seed, or tile labels.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "family"
+            ],
+            "properties": {
+              "family": {
+                "type": "string",
+                "enum": [
+                  "grid-select",
+                  "dot-target",
+                  "count",
+                  "odd-one-out",
+                  "sequence"
+                ],
+                "description": "Challenge family: grid-select, dot-target, count, odd-one-out, sequence."
+              },
+              "difficulty": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Challenge difficulty (1..10, default 5)."
+              }
+            }
+          }
+        },
+        {
+          "name": "captcha_verify",
+          "description": "Verify a proposed answer against a challengeId via the local holyWisp C captcha service over loopback HTTP. Returns accept/reject verdict and reasonCode only.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "challengeId",
+              "answer"
+            ],
+            "properties": {
+              "challengeId": {
+                "type": "string",
+                "description": "Opaque challenge identifier returned by captcha_make_challenge."
+              },
+              "answer": {
+                "description": "Proposed answer (array of tile indices, integer target index, or ordered sequence)."
+              }
+            }
+          }
+        },
+        {
+          "name": "captcha_audit",
+          "description": "Health and quality audit report for the captcha conveyor: tiles generated per class, difficulty distribution, pending challenge count, pool age distribution, and detected anomalies (e.g. missing classes, stalled refill).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "captcha_export_sheet",
+          "description": "Render a PNG tile contact sheet for HUMAN visual inspection (debugging/eyeball tool). Requires explicit human_review: true, is strictly rate-limited, and writes to a private non-web-servable temp path.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "human_review"
+            ],
+            "properties": {
+              "human_review": {
+                "type": "boolean",
+                "const": true,
+                "description": "Explicit human review gate; MUST be boolean true."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "Number of tiles to include in the review sheet (1..100, default 9)."
+              },
+              "columns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16,
+                "description": "Grid columns for the sheet (1..16, default ceil(sqrt(count)))."
+              },
+              "difficulty": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Difficulty for rendered sample tiles (1..10, default 5)."
+              },
+              "seed": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "description": "Optional deterministic seed for reproducing a visual bug (never echoed in response)."
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "tools_call": {
+    "captcha_status": {
+      "arguments": {},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"SERVICE_UNAVAILABLE\",\n  \"endpoint\": \"http://127.0.0.1:6080\",\n  \"error\": \"Captcha service not running at http://127.0.0.1:6080. Start it with: build/release/holywisp --host 127.0.0.1 --port 6080 (or set HW_CAPTCHA_URL / HW_CAPTCHA_SOCKET).\",\n  \"detail\": \"ECONNREFUSED\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 188
+    },
+    "captcha_generate_tiles": {
+      "arguments": {
+        "seed": 1,
+        "count": 1,
+        "difficulty": 1
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"SERVICE_UNAVAILABLE\",\n  \"endpoint\": \"http://127.0.0.1:6080\",\n  \"error\": \"Captcha service not running at http://127.0.0.1:6080. Start it with: build/release/holywisp --host 127.0.0.1 --port 6080 (or set HW_CAPTCHA_URL / HW_CAPTCHA_SOCKET).\",\n  \"detail\": \"ECONNREFUSED\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 59
+    },
+    "captcha_make_challenge": {
+      "arguments": {
+        "family": "grid",
+        "difficulty": 1
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"INVALID_ARGUMENT\",\n  \"error\": \"family must be one of: grid-select, dot-target, count, odd-one-out, sequence (got \\\"grid\\\")\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 67
+    },
+    "captcha_verify": {
+      "arguments": {
+        "challengeId": "nonexistent-parity-check",
+        "answer": "0"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"SERVICE_UNAVAILABLE\",\n  \"endpoint\": \"http://127.0.0.1:6080\",\n  \"error\": \"Captcha service not running at http://127.0.0.1:6080. Start it with: build/release/holywisp --host 127.0.0.1 --port 6080 (or set HW_CAPTCHA_URL / HW_CAPTCHA_SOCKET).\",\n  \"detail\": \"ECONNREFUSED\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 22
+    },
+    "captcha_audit": {
+      "arguments": {},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"SERVICE_UNAVAILABLE\",\n  \"endpoint\": \"http://127.0.0.1:6080\",\n  \"error\": \"Captcha service not running at http://127.0.0.1:6080. Start it with: build/release/holywisp --host 127.0.0.1 --port 6080 (or set HW_CAPTCHA_URL / HW_CAPTCHA_SOCKET).\",\n  \"detail\": \"ECONNREFUSED\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 69
+    },
+    "captcha_export_sheet": {
+      "arguments": {
+        "human_review": false,
+        "count": 1,
+        "columns": 1,
+        "difficulty": 1,
+        "seed": 1
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"code\": \"HUMAN_REVIEW_REQUIRED\",\n  \"error\": \"captcha_export_sheet requires explicit human_review: true. This tool is for human visual debugging only and must not be used for automated scraping.\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      },
+      "elapsed_ms": 48
+    }
+  }
+}

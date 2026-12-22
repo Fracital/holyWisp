@@ -1,0 +1,2097 @@
+{
+  "server": "c11_server",
+  "command": [
+    "/home/dev/.local/bin/holywisp",
+    "mcp"
+  ],
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2024-11-05",
+      "capabilities": {
+        "tools": {}
+      },
+      "serverInfo": {
+        "name": "holywisp-mcp",
+        "version": "2.0.0-c11"
+      }
+    }
+  },
+  "tools_list": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "hw_ci",
+          "description": "Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_verify",
+          "description": "Native C11 local verify gate using .holywisp-ci.json commands for known repos.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_ship",
+          "description": "Trigger holywisp ci for target (does not run local verify, deploy, or reload directly).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_list",
+          "description": "List local and edge holyWisp services.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_stats",
+          "description": "Fetch live wisp.baby / edge telemetry stats.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_edge_status",
+          "description": "Inspect edge systemd status and health.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_edge_reload",
+          "description": "Validate /etc/holywisp/holywisp.conf and reload abulxt-edge-wisp.service.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_service_control",
+          "description": "Control an edge systemd unit (status/start/stop/restart/reload).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "action"
+            ]
+          }
+        },
+        {
+          "name": "hw_logs",
+          "description": "Tail journalctl logs on edge for a unit.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_config_test",
+          "description": "Validate /etc/holywisp/holywisp.conf on edge.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_cf_status",
+          "description": "Check Cloudflare API credentials and zones via native holywisp cf.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_filter_vendors",
+          "description": "List Holt filter vendors.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_worktree_list",
+          "description": "List git worktrees on devbox.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_npm_browse",
+          "description": "Browse the holyWisp npm registry catalog (default https://pm.eli.gift) via native holywisp pm list.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_npm_info",
+          "description": "Fetch package metadata, integrity, and tarball info via native holywisp pm info.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "registry": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "name": "hw_npm_search",
+          "description": "Search packages in the holyWisp npm registry via native holywisp pm search.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "registry": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "hw_npm_publish",
+          "description": "Pack and publish a package directory to pm.eli.gift and/or registry.npmjs.org via native holywisp pm publish.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "registry": {
+                "type": "string"
+              },
+              "alsoNpmjs": {
+                "type": "boolean"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "access": {
+                "type": "string"
+              },
+              "otp": {
+                "type": "string"
+              },
+              "dryRun": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_npm_whoami",
+          "description": "Check authenticated npm username and ~/.npmrc credential resolution via native holywisp pm whoami.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_npm_logout",
+          "description": "Revoke stored bearer token and remove scoped auth lines from ~/.npmrc via native holywisp pm logout.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_mdn_search",
+          "description": "Search MDN Web Docs entries via developer.mozilla.org with local disk cache.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "hw_mdn_doc",
+          "description": "Fetch and summarize an MDN Web Docs page (title, syntax, description, properties, methods, examples, compat).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_mdn_compat",
+          "description": "Lookup Browser Compatibility Data (BCD) for a Web API, feature, or member without fetching monolithic data.json.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "feature": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "feature"
+            ]
+          }
+        },
+        {
+          "name": "hw_mdn_interface",
+          "description": "Overview of a Web API interface on MDN (inheritance, constructors, properties, methods, events, compat).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "api": {
+                "type": "string"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "api"
+            ]
+          }
+        },
+        {
+          "name": "hw_roblox_search",
+          "description": "Search Roblox Creator Documentation (create.roblox.com/docs) and the Community Wiki (roblox.fandom.com) with source filter and local disk cache.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "creator",
+                  "wiki"
+                ]
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "hw_roblox_class",
+          "description": "Look up a Roblox Engine class or datatype reference (inheritance chain, properties, methods, events, callbacks, security, serialization, tags, deprecation notes).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "className": {
+                "type": "string"
+              },
+              "includeInherited": {
+                "type": "boolean"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "className"
+            ]
+          }
+        },
+        {
+          "name": "hw_roblox_doc",
+          "description": "Fetch and summarize a Roblox Creator Documentation page (title, summary, headings, body content) by URL or slug.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_roblox_wiki",
+          "description": "Search and read a Roblox Community Wiki article on roblox.fandom.com (title, summary, categories, plain text, optional raw wikitext).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "topic": {
+                "type": "string"
+              },
+              "raw": {
+                "type": "boolean"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "topic"
+            ]
+          }
+        },
+        {
+          "name": "hw_roblox_enum",
+          "description": "Look up a Roblox Engine enum and its values (names, numeric values, tags, descriptions) from pinned API-Dump.json and Creator Docs.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "enumName": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "enumName"
+            ]
+          }
+        },
+        {
+          "name": "node_doc_search",
+          "description": "Full-text search across official Node.js documentation with per-version SHA-256 disk cache. Optionally pin to a version (e.g. v20, v18.20.4, latest, lts/*).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "maxPages": {
+                "type": "integer"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "node_doc_get",
+          "description": "Fetch and extract a specific Node.js documentation page (e.g. api/fs.html, api/vm.html) for a resolved Node.js version with local disk cache.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "maxChars": {
+                "type": "integer"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "version",
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "node_doc_versions",
+          "description": "List official Node.js versions from nodejs.org/dist/index.json and locally cached doc versions.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "major": {
+                "type": "integer"
+              },
+              "ltsOnly": {
+                "type": "boolean"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "node_doc_api_section",
+          "description": "Structured summary of one Node.js module API surface (classes, methods, properties, events, stability) for a given version.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "module": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "version",
+              "module"
+            ]
+          }
+        },
+        {
+          "name": "node_doc_diff",
+          "description": "Compare what changed between two Node.js versions for a module or documentation page (added/removed classes, methods, properties, events, deprecations).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "versionA": {
+                "type": "string"
+              },
+              "versionB": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "noCache": {
+                "type": "boolean"
+              },
+              "format": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "versionA",
+              "versionB",
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "hw_cf_pages",
+          "description": "Deploy any static directory directly to Cloudflare Pages via native C11 `holywisp cf pages` (BLAKE3 dedup + multipart upload, bypassing wrangler and Node.js).",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "dir",
+              "project"
+            ],
+            "properties": {
+              "dir": {
+                "type": "string",
+                "description": "Directory of static files to deploy."
+              },
+              "project": {
+                "type": "string",
+                "description": "Cloudflare Pages project name (e.g. pm-eli-gift)."
+              },
+              "domain": {
+                "type": "string",
+                "description": "Optional custom domain to attach (e.g. pm.eli.gift)."
+              },
+              "accountId": {
+                "type": "string",
+                "description": "Optional Cloudflare account ID override."
+              },
+              "branch": {
+                "type": "string",
+                "description": "Production branch name (default main)."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Hash and build manifest without uploading (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_cf_deploy",
+          "description": "Deploy a Cloudflare Worker directly via Cloudflare REST APIs (bypasses wrangler): strips TS, ensures R2 buckets, uploads ESM multipart bundle, and binds custom domains/routes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "configPath": {
+                "type": "string",
+                "description": "Path to wrangler.toml (default edge/pm-cdn/wrangler.toml)."
+              },
+              "dir": {
+                "type": "string",
+                "description": "Directory containing wrangler.toml."
+              },
+              "accountId": {
+                "type": "string",
+                "description": "Optional Cloudflare account ID override."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Preview metadata, bindings, and routes without uploading (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_cf_dns",
+          "description": "Inspect Cloudflare zones/DNS records, list .cfargotunnel.com tunnel CNAMEs, or upsert a DNS record via the Cloudflare REST API.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "zones",
+                  "list",
+                  "tunnels",
+                  "upsert"
+                ],
+                "description": "DNS action (default list)."
+              },
+              "zoneId": {
+                "type": "string",
+                "description": "Cloudflare zone ID (resolved from name if omitted)."
+              },
+              "type": {
+                "type": "string",
+                "description": "DNS record type (A, AAAA, CNAME, TXT, etc.)."
+              },
+              "name": {
+                "type": "string",
+                "description": "DNS record hostname."
+              },
+              "content": {
+                "type": "string",
+                "description": "DNS record content (IP or target hostname) for upsert."
+              },
+              "proxied": {
+                "type": "boolean",
+                "description": "Whether Cloudflare proxies the record (default true)."
+              },
+              "ttl": {
+                "type": "integer",
+                "description": "TTL in seconds (1 = auto)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_cf_sync_creds",
+          "description": "Resolve/refresh local Cloudflare credentials and copy them to edge:/etc/holywisp/cloudflare.toml (0640 root:abulxt-wisp).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "dryRun": {
+                "type": "boolean",
+                "description": "Preview sync without writing to edge (default false)."
+              },
+              "host": {
+                "type": "string",
+                "description": "Target SSH host (default edge)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_cf_cutover",
+          "description": "Cut over a .cfargotunnel.com CNAME hostname to a direct A record pointing to edge (91.199.82.174), deleting the old tunnel CNAME only after the A record upsert succeeds.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "hostname"
+            ],
+            "properties": {
+              "hostname": {
+                "type": "string",
+                "description": "Hostname to cut over from tunnel CNAME to direct A record."
+              },
+              "edgeIp": {
+                "type": "string",
+                "description": "Target edge IPv4 address (default 91.199.82.174)."
+              },
+              "proxied": {
+                "type": "boolean",
+                "description": "Whether Cloudflare proxies the A record (default true)."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Preview cutover without modifying DNS (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_filter_check",
+          "description": "Check a URL against one or all 43 web filter vendors via Holt's public REST API (https://fracit.al/_holt/api/filter/check). For full Discord API v10 and Holt admin/extension control, use holt-mcp.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "Domain or URL to check (e.g. example.org)."
+              },
+              "vendor": {
+                "type": "string",
+                "description": "Vendor slug or 'all' (default 'all')."
+              },
+              "nocache": {
+                "type": "boolean",
+                "description": "Bypass L1/L2 caches (default false)."
+              },
+              "showms": {
+                "type": "boolean",
+                "description": "Include elapsedMs per vendor (default true)."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Include source and roleWeight per vendor (default false)."
+              },
+              "format": {
+                "type": "string",
+                "description": "Output format: 'json' or 'discord' (default 'json')."
+              }
+            },
+            "required": [
+              "url"
+            ]
+          }
+        },
+        {
+          "name": "hw_filter_bulkcheck",
+          "description": "Check multiple comma/newline-separated URLs against Holt's 43 web filter vendors with pagination (https://fracit.al/_holt/api/filter/bulkcheck). For full Discord API v10 and Holt admin control, use holt-mcp.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "urls": {
+                "type": "string",
+                "description": "Comma, space, or newline-separated URLs."
+              },
+              "page": {
+                "type": "integer",
+                "description": "1-based page number (default 1)."
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "URLs per page (default 5)."
+              },
+              "nocache": {
+                "type": "boolean",
+                "description": "Bypass L1/L2 caches (default false)."
+              },
+              "showms": {
+                "type": "boolean",
+                "description": "Include elapsedMs per vendor (default true)."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Include source and roleWeight per vendor (default false)."
+              },
+              "format": {
+                "type": "string",
+                "description": "Output format: 'json' or 'discord' (default 'json')."
+              }
+            },
+            "required": [
+              "urls"
+            ]
+          }
+        },
+        {
+          "name": "hw_npm_login",
+          "description": "Sign in to registry.npmjs.org or pm.eli.gift (token verify, CouchDB user/pass+OTP, or /-/v1/login web flow) and persist credentials to ~/.npmrc (0600).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string",
+                "description": "Registry URL or alias ('pm', 'npmjs'; default https://registry.npmjs.org)."
+              },
+              "token": {
+                "type": "string",
+                "description": "Existing automation/granular token to verify and save to ~/.npmrc."
+              },
+              "username": {
+                "type": "string",
+                "description": "Registry username for CouchDB login."
+              },
+              "password": {
+                "type": "string",
+                "description": "Registry password for CouchDB login."
+              },
+              "otp": {
+                "type": "string",
+                "description": "Optional 2FA OTP sent via npm-otp header."
+              },
+              "persist": {
+                "type": "boolean",
+                "description": "Write verified token to ~/.npmrc (default true)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_npm_sync",
+          "description": "Scan consumer repos for dependencies published in the holyWisp npm registry and report or apply updates.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string",
+                "description": "Registry URL (default https://pm.eli.gift)."
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "latest",
+                  "nightly"
+                ],
+                "description": "Target dist-tag channel (default latest)."
+              },
+              "roots": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Optional override list of consumer repo paths."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Preview updates without modifying package.json (default true)."
+              },
+              "apply": {
+                "type": "boolean",
+                "description": "Write updates when dryRun is false (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_pm_list",
+          "description": "List packages on https://pm.eli.gift/ with version, tarball size, visibility, site deployedAt, and per-package last-deployed timestamp/age (prefers native C11 `holywisp pm list`).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string",
+                "description": "Registry URL (default https://pm.eli.gift)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_graph",
+          "description": "Render Unicode/Braille throughput graphs (10m/24h/7d), domain traffic bars + sparklines, and edge/divide system, disk IO, PSI bottleneck, and ping RTT telemetry.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "description": "Graph mode: all, traffic, domains, or system (default all)."
+              },
+              "window": {
+                "type": "string",
+                "description": "History window: 10m, 24h, or 7d (default 10m)."
+              },
+              "url": {
+                "type": "string",
+                "description": "Stats endpoint URL (default https://wisp.baby/live)."
+              },
+              "width": {
+                "type": "integer",
+                "description": "Optional chart width in columns (default 120)."
+              },
+              "height": {
+                "type": "integer",
+                "description": "Optional chart height in rows (default 32)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_runtime_api",
+          "description": "Query a local loopback holyWisp `/_hw/*` control API endpoint (restricted to 127.0.0.1/localhost).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "Loopback URL (default http://127.0.0.1:6001/_hw/status)."
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "DELETE"
+                ],
+                "description": "HTTP method (default GET)."
+              },
+              "token": {
+                "type": "string",
+                "description": "Optional Bearer auth_token."
+              },
+              "body": {
+                "type": "string",
+                "description": "Optional JSON string request body."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_audit",
+          "description": "Read the SSH-secured edge action audit log (/var/log/holywisp/audit.jsonl, 7-day retention), showing server-captured request IP, operator user@hostname, desktop/OS, action, target, and status.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "lines": {
+                "type": "integer",
+                "description": "Max trailing audit entries to return (1-1000, default 50)."
+              },
+              "action": {
+                "type": "string",
+                "description": "Case-insensitive substring filter on action name."
+              },
+              "user": {
+                "type": "string",
+                "description": "Case-insensitive substring filter on operator username."
+              },
+              "sinceDays": {
+                "type": "integer",
+                "description": "Include entries from last N days (default 7)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_anomalies",
+          "description": "Scan edge attack/error logs, analyze live wisp.baby telemetry for sudden traffic/session influxes or data inconsistencies, and check host PSI I/O, CPU, memory bogs, disk usage, and SSH/HTTP latency.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "since": {
+                "type": "string",
+                "description": "Journal lookback window (default '15 min ago')."
+              },
+              "persistAudit": {
+                "type": "boolean",
+                "description": "Record anomaly report into /var/log/holywisp/audit.jsonl if findings exist (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_linkbot",
+          "description": "Inspect or reset the Fracital link bot (libhw_fracital_bot.so + libfracital_bot_features.so inside abulxt-edge-wisp.service): status checks mapped .so modules and journal logs; reset triggers SIGHUP module reload or hard service restart.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "status",
+                  "reset",
+                  "reload"
+                ],
+                "description": "Link bot action (default status)."
+              },
+              "hard": {
+                "type": "boolean",
+                "description": "Use full systemctl restart instead of SIGHUP reload (default false)."
+              },
+              "lines": {
+                "type": "integer",
+                "description": "Recent fracital_bot journal lines to return (default 30)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_rbac",
+          "description": "Tiered edge RBAC control plane client (/usr/local/sbin/holywisp-rbac-exec): inspect caller permissions (whoami), manage scoped tenant sites, view filtered logs/stats, reload edge, or grant/revoke delegated tenant users and SSH keys.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "whoami",
+                  "user_list",
+                  "user_grant",
+                  "user_revoke",
+                  "key_add",
+                  "key_remove",
+                  "site_list",
+                  "site_read",
+                  "site_upsert",
+                  "site_delete",
+                  "site_toggle",
+                  "domain_list",
+                  "domain_add",
+                  "domain_remove",
+                  "domain_switch",
+                  "domain_verify",
+                  "domain_transfer",
+                  "logs",
+                  "stats",
+                  "reload"
+                ],
+                "description": "RBAC operation (default whoami)."
+              },
+              "host": {
+                "type": "string",
+                "description": "Optional SSH target (e.g. edge or deploy-rhw@172.16.5.10)."
+              },
+              "identityFile": {
+                "type": "string",
+                "description": "Optional SSH private key path."
+              },
+              "domain": {
+                "type": "string",
+                "description": "Domain name for domain_* actions."
+              },
+              "byod": {
+                "type": "boolean",
+                "description": "Register as BYOD domain in linkroute:v1 for domain_add."
+              },
+              "toPrincipal": {
+                "type": "string",
+                "description": "Target principal for domain_transfer."
+              },
+              "principal": {
+                "type": "string",
+                "description": "Target principal name for user_grant/user_revoke/key_add/key_remove."
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "admin",
+                  "tenant_admin",
+                  "tenant",
+                  "ci_deploy"
+                ],
+                "description": "Principal role."
+              },
+              "site": {
+                "type": "string",
+                "description": "Site name (without .conf)."
+              },
+              "content": {
+                "type": "string",
+                "description": "Full server{} site config for site_upsert."
+              },
+              "enabled": {
+                "type": "boolean",
+                "description": "Enable/disable flag for site_toggle."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Validate without saving."
+              },
+              "lines": {
+                "type": "integer",
+                "description": "Journal lines to return for logs (default 80)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_dev_start",
+          "description": "Start an isolated local dev server or holyWisp static/config server on an ephemeral loopback port for any project or git worktree.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Optional server ID (auto-generated if omitted)."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project name (holywisp, powermouse, vibeos, fracital, wispbaby, static)."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Dev mode (default, static, wisp, backend, demo, config)."
+              },
+              "worktreePath": {
+                "type": "string",
+                "description": "Run inside this git worktree instead of main checkout."
+              },
+              "rootDir": {
+                "type": "string",
+                "description": "Static document root (when project='static' or mode='static')."
+              },
+              "configPath": {
+                "type": "string",
+                "description": "Explicit nginx/site config file to serve with local holywisp."
+              },
+              "port": {
+                "type": "integer",
+                "description": "Explicit loopback port (allocates free ephemeral port if omitted)."
+              },
+              "command": {
+                "type": "string",
+                "description": "Custom executable if running an arbitrary command."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Custom args ({port} is substituted)."
+              },
+              "readyPath": {
+                "type": "string",
+                "description": "HTTP readiness path on 127.0.0.1:<port> (e.g. / or /health)."
+              },
+              "readyTimeoutMs": {
+                "type": "integer",
+                "description": "Wait timeout in ms (default 15000)."
+              },
+              "keepAlive": {
+                "type": "boolean",
+                "description": "Keep running after this MCP stdio session closes (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_dev_stop",
+          "description": "Stop a managed local dev server and its entire process group cleanly.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Dev server ID."
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "name": "hw_dev_restart",
+          "description": "Stop and restart a managed local dev server on the same port and worktree.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Dev server ID."
+              },
+              "port": {
+                "type": "integer",
+                "description": "Optional replacement port."
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "name": "hw_dev_list",
+          "description": "List managed local dev servers with running status, PID, port, URL, and bound worktree.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "includeStopped": {
+                "type": "boolean",
+                "description": "Include exited dev servers (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_dev_logs",
+          "description": "Read recent stdout/stderr logs for a managed local dev server, with optional error parsing.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Dev server ID."
+              },
+              "lines": {
+                "type": "integer",
+                "description": "Tail line count (default 80)."
+              },
+              "parseErrors": {
+                "type": "boolean",
+                "description": "Parse compiler/runtime diagnostics (default true)."
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "name": "hw_libs_health",
+          "description": "Inspect every .so module in edge /usr/lib/holywisp/apps/, check ABI symbols (hw_app_module_v1 / hw_app_health_v1), verify live /proc/<pid>/maps loaded/stale state, and probe per-library HTTP health endpoints.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "checkEndpoints": {
+                "type": "boolean",
+                "description": "Probe live HTTP health endpoints for mapped libraries (default true)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_build",
+          "description": "Build a project (holywisp, powermouse/so, vibeos, fracital, holt, fg, kewl, abstractv2) or worktree and parse compile/tsc/cargo/cmake/vite errors.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project name (holywisp, powermouse, vibeos, fracital, holt, fg, kewl, abstractv2)."
+              },
+              "worktreePath": {
+                "type": "string",
+                "description": "Optional git worktree path to build instead of the primary checkout."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Build mode (e.g. release, debug, so, default, lite, web, wasm, cli, snapshots, quick, precompress)."
+              },
+              "offloadHost": {
+                "type": "string",
+                "description": "Optional SSH host (e.g. host-bench) to run heavy builds off devbox under capped concurrency/RAM."
+              }
+            },
+            "required": [
+              "project"
+            ]
+          }
+        },
+        {
+          "name": "hw_test",
+          "description": "Drive any project's test suite (ctest, cargo, node --test, vitest/jest/tsx, or backbone suite) with structured pass/fail counts, failure names, and optional powerMouse accelerated native-holywisp mode.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project name (or omit for backbone suites config-edge/edge-smoke/libs-health/anomalies)."
+              },
+              "worktreePath": {
+                "type": "string",
+                "description": "Optional git worktree path."
+              },
+              "suite": {
+                "type": "string",
+                "description": "Suite name (e.g. default, so, fast, mcp, check, config-edge, edge-smoke, libs-health)."
+              },
+              "filter": {
+                "type": "string",
+                "description": "Optional test regex/filter or space-separated suite names."
+              },
+              "accelerated": {
+                "type": "boolean",
+                "description": "For powermouse: spawn dedicated multi-worker native holywisp relay + shared browser + tuned PARALLEL."
+              },
+              "parallel": {
+                "type": "integer",
+                "description": "Override parallel workers for accelerated runs."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_test_list",
+          "description": "Discover all available CTest, Cargo, Node --test, npm/pnpm script, browser suite, named composite suite, and backbone suites across managed projects.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Optional project name to filter discovery."
+              },
+              "repoPath": {
+                "type": "string",
+                "description": "Optional explicit repo directory."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_test_suite",
+          "description": "Run a composite multi-project or custom list of test suites in parallel (quick, core, edge, apps, web, mcp, all, or custom targets[]) with live progress, callbacks, and a summary table.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "suite": {
+                "type": "string",
+                "description": "Named suite (quick, core, edge, apps, web, mcp, all) or project name (default quick)."
+              },
+              "targets": {
+                "type": "array",
+                "description": "Optional explicit array of project/suite strings or { project, suite, filter, worktreePath } objects."
+              },
+              "concurrency": {
+                "type": "integer",
+                "description": "Concurrent suites (1-3, default 2)."
+              },
+              "failFast": {
+                "type": "boolean",
+                "description": "Stop queueing new suites after first failure (default false)."
+              },
+              "async": {
+                "type": "boolean",
+                "description": "Run asynchronously and return jobId immediately (default false)."
+              },
+              "callbackAgent": {
+                "type": "string",
+                "description": "Optional agy-agents conversation ID to notify on completion."
+              },
+              "callbackUrl": {
+                "type": "string",
+                "description": "Optional webhook URL for completion JSON."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_diagnose_error",
+          "description": "Parse arbitrary compiler, tsc, Cargo, CMake, Vite/Astro, or holyWisp error output into structured file/line/severity diagnostics.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "output": {
+                "type": "string",
+                "description": "Raw stdout/stderr output to diagnose."
+              },
+              "category": {
+                "type": "string",
+                "description": "Optional category hint."
+              }
+            },
+            "required": [
+              "output"
+            ]
+          }
+        },
+        {
+          "name": "hw_worktree_create",
+          "description": "Safely create a new git worktree (verifying e9x origin, rejecting github2, warning when >3 worktrees or low disk).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project name."
+              },
+              "repoPath": {
+                "type": "string",
+                "description": "Explicit repository path."
+              },
+              "name": {
+                "type": "string",
+                "description": "Short worktree name (created under <repo>/.worktrees/<name>)."
+              },
+              "branch": {
+                "type": "string",
+                "description": "Branch name to create or check out (defaults to `name`)."
+              },
+              "baseRef": {
+                "type": "string",
+                "description": "Base ref to branch from (default HEAD)."
+              },
+              "worktreePath": {
+                "type": "string",
+                "description": "Optional explicit worktree directory path."
+              },
+              "detach": {
+                "type": "boolean",
+                "description": "Create detached HEAD worktree (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_worktree_status",
+          "description": "Inspect a worktree's branch, dirty/untracked files, merge/rebase state, conflicts, origin URL, and build dir disk usage.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Worktree directory path."
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "hw_worktree_sync",
+          "description": "Fetch, fast-forward, or rebase a worktree safely with structured conflict reporting.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Worktree directory path."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fetch",
+                  "ff",
+                  "rebase"
+                ],
+                "description": "Sync mode (default fetch)."
+              },
+              "remote": {
+                "type": "string",
+                "description": "Git remote (default origin)."
+              },
+              "branch": {
+                "type": "string",
+                "description": "Remote branch name (defaults to upstream)."
+              },
+              "abortOnConflict": {
+                "type": "boolean",
+                "description": "Automatically run `git rebase --abort` if rebase conflicts (default false)."
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "hw_worktree_cleanup",
+          "description": "Cleanly stop any dev servers in a worktree, delete heavy build dirs (target/, build/, dist/), remove the git worktree, prune git metadata, and report freed MB for lil xan.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Worktree directory path."
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Force removal even with uncommitted/untracked files (default false)."
+              },
+              "removeBranch": {
+                "type": "boolean",
+                "description": "Also delete the worktree's local branch (default false)."
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "hw_config_read",
+          "description": "List all files under edge /etc/holywisp/ or read a specific config file (.conf, .toml, or .env, plus /etc/abulxt/holywisp.conf). Secret values in .env files are redacted while keeping key names visible.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Relative path under /etc/holywisp/ (.conf, .toml, or .env) or /etc/abulxt/holywisp.conf. Omit to list files."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_config_apply",
+          "description": "Validate and atomically apply a config file (.conf, .toml, or .env) update under edge /etc/holywisp/ with .prev backup, automatic rollback if holywisp -t fails, and optional live SIGHUP reload.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf, cloudflare.toml, fracital.env)."
+              },
+              "content": {
+                "type": "string",
+                "description": "Full updated config file contents."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Stage and validate in a temporary copy without modifying live config (default false)."
+              },
+              "enable": {
+                "type": "boolean",
+                "description": "If updating sites-available/*.conf, also ensure sites-enabled symlink state."
+              },
+              "reload": {
+                "type": "boolean",
+                "description": "Send SIGHUP to abulxt-edge-wisp.service after validation passes (default true)."
+              }
+            },
+            "required": [
+              "file",
+              "content"
+            ]
+          }
+        },
+        {
+          "name": "hw_config_edit",
+          "description": "Perform targeted search-and-replace edits (or full content update) on an edge config (/etc/holywisp/*.conf, *.toml, *.env, or /etc/abulxt/holywisp.conf) with .prev backup, holywisp -t validation, auto-rollback on error, live SIGHUP reload, and SSH audit logging.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Relative path under /etc/holywisp/ (e.g. sites-available/vibeos.conf, fracital.env) or /etc/abulxt/holywisp.conf."
+              },
+              "edits": {
+                "type": "array",
+                "description": "Exact { target, replacement } pairs to apply sequentially.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "target": {
+                      "type": "string"
+                    },
+                    "replacement": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "replacement"
+                  ]
+                }
+              },
+              "content": {
+                "type": "string",
+                "description": "Optional full replacement content (if edits omitted)."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Validate in a staged temp copy without changing edge (default false)."
+              },
+              "enable": {
+                "type": "boolean",
+                "description": "Ensure sites-enabled symlink state for sites-available/*.conf."
+              },
+              "reload": {
+                "type": "boolean",
+                "description": "Reload edge holyWisp on success (default true)."
+              }
+            },
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "name": "hw_config_delete",
+          "description": "Safely delete a config file (.conf, .toml, or .env) under edge /etc/holywisp/ (unlinking sites-enabled symlink if applicable), validating with holywisp -t (rolling back on error), reloading live, and logging to audit. Protected core configs require force=true.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Relative path under /etc/holywisp/ (e.g. sites-available/custom.conf, custom.env)."
+              },
+              "purge": {
+                "type": "boolean",
+                "description": "Remove .prev backup instead of keeping it (default false)."
+              },
+              "reload": {
+                "type": "boolean",
+                "description": "Send SIGHUP after deletion (default true)."
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Allow deleting protected core config files (default false)."
+              }
+            },
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "name": "hw_deploy",
+          "description": "Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "description": "Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Deploy mode."
+              },
+              "domain": {
+                "type": "string",
+                "description": "Domain name when target is cloaks-fracital."
+              },
+              "worktreePath": {
+                "type": "string",
+                "description": "Optional worktree path to build and deploy from."
+              },
+              "build": {
+                "type": "boolean",
+                "description": "Run build step before deploying (default true; false on dryRun)."
+              },
+              "offloadHost": {
+                "type": "string",
+                "description": "Optional SSH build host."
+              },
+              "test": {
+                "type": "boolean",
+                "description": "Run test suite before deploying (default false)."
+              },
+              "testTier": {
+                "type": "string",
+                "description": "Test suite tier: default or fast."
+              },
+              "checkConfig": {
+                "type": "boolean",
+                "description": "Run edge config validation before deploying."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Preview transfer and stages without modifying edge (default false)."
+              },
+              "autoRollback": {
+                "type": "boolean",
+                "description": "Restore .prev on failed health checks (default true)."
+              },
+              "async": {
+                "type": "boolean",
+                "description": "Return jobId immediately while running in background."
+              },
+              "waitMs": {
+                "type": "integer",
+                "description": "Max ms to wait synchronously before detaching."
+              },
+              "callbackAgent": {
+                "type": "string",
+                "description": "Optional agy-agents conversation ID."
+              },
+              "callbackUrl": {
+                "type": "string",
+                "description": "Optional http(s) webhook URL."
+              },
+              "callbackOnStage": {
+                "type": "boolean",
+                "description": "Send callbacks on every stage (default false)."
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_deploy_status",
+          "description": "Inspect a deploy job by jobId, including current stage, duration, diagnostics, and recent log lines.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "jobId": {
+                "type": "string",
+                "description": "Job ID returned by hw_deploy."
+              },
+              "logLines": {
+                "type": "integer",
+                "description": "Number of recent log lines to include (default 50)."
+              }
+            },
+            "required": [
+              "jobId"
+            ]
+          }
+        },
+        {
+          "name": "hw_deploy_list",
+          "description": "List recent deploy jobs and their status/duration/errors.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "description": "Max jobs to return (default 20)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_deploy_rollback",
+          "description": "Restore the .prev backup binary or .so module on edge, restart abulxt-edge-wisp.service, and probe health URLs.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "description": "Binary/.so target (holywisp, powermouse, holt, fg)."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Deploy mode (e.g. binary, so)."
+              }
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "name": "hw_pm_deploy",
+          "description": "Build, verify, and deploy https://pm.eli.gift/ end-to-end in pure C11 via `holywisp pm-deploy` (pm-build -> pm-verify -> Cloudflare Pages deploy -> cleanup).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "outDir": {
+                "type": "string",
+                "description": "Optional scratch build directory (default /tmp/pm-pages-dist)."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Build and verify without uploading to Cloudflare Pages (default false)."
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_services_list",
+          "description": "Return the full catalog of managed repos, build/test/dev/deploy modes, edge systemd units, and hosted services.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "hw_service_add",
+          "description": "Create and enable a new service: kind='site', kind='systemd', or kind='registry'. When serverNames is omitted, defaults to <name>.int.eli.gift (private by default to wgop/divide); pass visibility='public' to expose publicly.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "site",
+                  "systemd",
+                  "registry"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "serverNames": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "public"
+                ]
+              },
+              "root": {
+                "type": "string"
+              },
+              "proxyPass": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string"
+              },
+              "coopCoep": {
+                "type": "boolean"
+              },
+              "listenPort": {
+                "type": "integer"
+              },
+              "rawConfig": {
+                "type": "string"
+              },
+              "mkdirRoot": {
+                "type": "boolean"
+              },
+              "execStart": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "workingDirectory": {
+                "type": "string"
+              },
+              "user": {
+                "type": "string"
+              },
+              "restart": {
+                "type": "string"
+              },
+              "unitContent": {
+                "type": "string"
+              },
+              "overwrite": {
+                "type": "boolean"
+              },
+              "start": {
+                "type": "boolean"
+              },
+              "enable": {
+                "type": "boolean"
+              },
+              "reload": {
+                "type": "boolean"
+              },
+              "dryRun": {
+                "type": "boolean"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "site": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ]
+          }
+        },
+        {
+          "name": "hw_service_delete",
+          "description": "Delete a service (site, systemd, or registry). Refuses core sites/units unless force=true.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "site",
+                  "systemd",
+                  "registry"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "purge": {
+                "type": "boolean"
+              },
+              "reload": {
+                "type": "boolean"
+              },
+              "force": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ]
+          }
+        },
+        {
+          "name": "hw_site_toggle",
+          "description": "Enable or disable a site in /etc/holywisp/sites-enabled/, validate with holywisp -t, and reload live.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "Site config name without .conf."
+              },
+              "enabled": {
+                "type": "boolean",
+                "description": "true to enable symlink, false to disable."
+              }
+            },
+            "required": [
+              "site",
+              "enabled"
+            ]
+          }
+        },
+        {
+          "name": "hw_cloak",
+          "description": "Manage Fracital cloaks (~/src/cloaks-fracital <-> edge:/opt/cloaks-fracital): list, create, build, dev, deploy, or delete.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "list",
+                  "create",
+                  "build",
+                  "dev",
+                  "deploy",
+                  "delete"
+                ]
+              },
+              "domain": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "build": {
+                "type": "boolean"
+              },
+              "enable": {
+                "type": "boolean"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "deleteLocal": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "name": "hw_domain",
+          "description": "Manage edge domain routing and switch frontends across /etc/holywisp/sites-enabled/*.conf.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "list",
+                  "add",
+                  "switch_frontend",
+                  "delete",
+                  "verify",
+                  "transfer"
+                ]
+              },
+              "domain": {
+                "type": "string"
+              },
+              "byod": {
+                "type": "boolean"
+              },
+              "toPrincipal": {
+                "type": "string"
+              },
+              "site": {
+                "type": "string"
+              },
+              "siteName": {
+                "type": "string"
+              },
+              "frontend": {
+                "type": "string"
+              },
+              "root": {
+                "type": "string"
+              },
+              "proxyPass": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string"
+              },
+              "coopCoep": {
+                "type": "boolean"
+              },
+              "dryRun": {
+                "type": "boolean"
+              },
+              "reload": {
+                "type": "boolean"
+              },
+              "force": {
+                "type": "boolean"
+              },
+              "purge": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "tool_count": 79
+}
