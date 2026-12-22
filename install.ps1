@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Windows installer for holywisp CLI & MCP server (PowerShell 5.1+ / 7+).
+  Pure PowerShell installer for the native C11 holywisp CLI and MCP server on Windows.
+  Requires no Node.js or JavaScript runtime.
 .EXAMPLE
   irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
 #>
@@ -8,7 +9,8 @@ param(
   [string]$HomeDir = $(if ($env:HOLYWISP_HOME) { $env:HOLYWISP_HOME } else { Join-Path $HOME ".holywisp" }),
   [string]$BinDir = $(if ($env:HOLYWISP_BIN_DIR) { $env:HOLYWISP_BIN_DIR } else { "" }),
   [string]$Repo = $(if ($env:HOLYWISP_REPO_SLUG) { $env:HOLYWISP_REPO_SLUG } else { "Fracital/holyWisp" }),
-  [string]$Branch = $(if ($env:HOLYWISP_BRANCH) { $env:HOLYWISP_BRANCH } else { "master" }),
+  [string]$ReleaseBase = $(if ($env:HOLYWISP_GITHUB_RELEASE_BASE) { $env:HOLYWISP_GITHUB_RELEASE_BASE } else { "https://github.com" }),
+  [string]$ReleaseTag = $(if ($env:HOLYWISP_RELEASE_TAG) { $env:HOLYWISP_RELEASE_TAG } else { "latest" }),
   [string]$Source = "",
   [switch]$NoPath
 )
@@ -22,47 +24,124 @@ if ($env:HOLYWISP_NO_MODIFY_PATH -eq "1") {
   $NoPath = $true
 }
 
-function Find-NodeBinary {
-  if ($env:HOLYWISP_NODE_BIN -and (Test-Path $env:HOLYWISP_NODE_BIN)) {
-    return $env:HOLYWISP_NODE_BIN
-  }
-  $cmd = Get-Command node -ErrorAction SilentlyContinue
-  if ($cmd) {
-    $ver = (& $cmd.Source -p "parseInt(process.versions.node.split('.')[0], 10)" 2>$null)
-    if ([int]$ver -ge 20) {
-      return $cmd.Source
-    }
-  }
-  throw "Node.js >= 20 is required. Install it via 'winget install OpenJS.NodeJS.LTS' and re-run."
+$Arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+  "X64"   { "x64" }
+  "Arm64" { "arm64" }
+  default { throw "Unsupported Windows architecture: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)" }
 }
+$Target = "win32-$Arch"
 
-$NodeBin = Find-NodeBinary
-$RawBase = if ($env:HOLYWISP_GITHUB_RAW) { $env:HOLYWISP_GITHUB_RAW.TrimEnd("/") } else { "https://raw.githubusercontent.com" }
+$NativeDir = Join-Path $HomeDir "bin"
+$NativeBin = Join-Path $NativeDir "holywisp-bin.exe"
+New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$TempInstaller = $null
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("holywisp-install-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+
 try {
-  if ($Source -and (Test-Path (Join-Path $Source "install.mjs"))) {
-    $InstallerScript = Join-Path $Source "install.mjs"
-  } else {
-    $TempInstaller = Join-Path ([System.IO.Path]::GetTempPath()) ("holywisp-install-" + [System.Guid]::NewGuid().ToString("N") + ".mjs")
-    $InstallUrl = "$RawBase/$Repo/$Branch/install.mjs"
-    Invoke-WebRequest -Uri $InstallUrl -OutFile $TempInstaller -UseBasicParsing
-    $InstallerScript = $TempInstaller
-  }
+  $AssetDesc = ""
+  $AssetSha = ""
+  $StagedBin = Join-Path $TempDir "holywisp-bin.exe"
 
-  $nodeArgs = @($InstallerScript, "--home", $HomeDir, "--bin-dir", $BinDir, "--repo", $Repo, "--branch", $Branch)
   if ($Source) {
-    $nodeArgs += @("--source", $Source)
-  }
-  if ($NoPath) {
-    $nodeArgs += "--no-path"
+    $Candidates = @(
+      (Join-Path $Source "build\release\holywisp.exe"),
+      (Join-Path $Source "node\bin\$Target\holywisp.exe")
+    )
+    $Found = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Found) {
+      throw "No native binary found in '$Source' (checked build\release\holywisp.exe and node\bin\$Target\holywisp.exe)"
+    }
+    Copy-Item -Force $Found $StagedBin
+    $AssetSha = (Get-FileHash -Algorithm SHA256 $StagedBin).Hash.ToLowerInvariant()
+    $AssetDesc = $Found
+  } else {
+    $BaseTrim = $ReleaseBase.TrimEnd("/")
+    $ReleaseUrl = "$BaseTrim/$Repo/releases/download/$ReleaseTag"
+    $SumsPath = Join-Path $TempDir "SHA256SUMS"
+    Invoke-WebRequest -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $SumsPath -UseBasicParsing
+
+    $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?holywisp-.*\.tgz$" } | Select-Object -First 1
+    if (-not $MatchLine) {
+      throw "No holywisp-*.tgz entry found in $ReleaseUrl/SHA256SUMS"
+    }
+    $Parts = $MatchLine.Trim() -split "\s+"
+    $ExpectedSha = $Parts[0].ToLowerInvariant()
+    $AssetName = $Parts[1].TrimStart("*")
+    if ($AssetName -match "[/\\]" -or $AssetName -eq "." -or $AssetName -eq "..") {
+      throw "Unsafe asset name '$AssetName' in SHA256SUMS"
+    }
+
+    $ArchivePath = Join-Path $TempDir $AssetName
+    Invoke-WebRequest -Uri "$ReleaseUrl/$AssetName" -OutFile $ArchivePath -UseBasicParsing
+    $ActualSha = (Get-FileHash -Algorithm SHA256 $ArchivePath).Hash.ToLowerInvariant()
+    if ($ActualSha -ne $ExpectedSha) {
+      throw "SHA-256 mismatch for $AssetName (expected $ExpectedSha, got $ActualSha)"
+    }
+
+    $ExtractDir = Join-Path $TempDir "extract"
+    New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
+    $Entry = "package/bin/$Target/holywisp.exe"
+    & tar -xzf $ArchivePath -C $ExtractDir $Entry
+    if ($LASTEXITCODE -ne 0) {
+      throw "tar extraction of $Entry failed with exit code $LASTEXITCODE"
+    }
+    $ExtractedBin = Join-Path $ExtractDir ($Entry -replace "/", "\")
+    if (-not (Test-Path $ExtractedBin)) {
+      throw "Archive $AssetName missing '$Entry'"
+    }
+    Copy-Item -Force $ExtractedBin $StagedBin
+    $AssetSha = $ExpectedSha
+    $AssetDesc = $AssetName
   }
 
-  $env:HOLYWISP_NODE_BIN = $NodeBin
-  & $NodeBin @nodeArgs
-  if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+  Move-Item -Force $StagedBin $NativeBin
+
+  function Write-Shims([string]$Name, [string]$ExtraArg) {
+    $CmdPath = Join-Path $BinDir "$Name.cmd"
+    $Ps1Path = Join-Path $BinDir "$Name.ps1"
+    $ArgPrefix = if ($ExtraArg) { "$ExtraArg " } else { "" }
+    $CmdContent = @(
+      "@echo off",
+      "setlocal",
+      "if not defined HOLYWISP_HOME set `"HOLYWISP_HOME=$HomeDir`"",
+      "if not defined HOLYWISP_BIN_DIR set `"HOLYWISP_BIN_DIR=$BinDir`"",
+      "`"$NativeBin`" ${ArgPrefix}%*",
+      "exit /b %ERRORLEVEL%",
+      ""
+    ) -join "`r`n"
+    $HomeEsc = $HomeDir.Replace("'", "''")
+    $BinEsc = $BinDir.Replace("'", "''")
+    $NatEsc = $NativeBin.Replace("'", "''")
+    $Ps1Call = if ($ExtraArg) { "& '$NatEsc' '$ExtraArg' @args" } else { "& '$NatEsc' @args" }
+    $Ps1Content = @(
+      "if (-not `$env:HOLYWISP_HOME) { `$env:HOLYWISP_HOME = '$HomeEsc' }",
+      "if (-not `$env:HOLYWISP_BIN_DIR) { `$env:HOLYWISP_BIN_DIR = '$BinEsc' }",
+      $Ps1Call,
+      "exit `$LASTEXITCODE",
+      ""
+    ) -join "`r`n"
+    Set-Content -Path $CmdPath -Value $CmdContent -Encoding Ascii -NoNewline
+    Set-Content -Path $Ps1Path -Value $Ps1Content -Encoding Utf8 -NoNewline
   }
+
+  Write-Shims -Name "holywisp" -ExtraArg ""
+  Write-Shims -Name "holywisp-mcp" -ExtraArg "mcp"
+
+  $InstalledVer = (& $NativeBin --version 2>$null)
+  if (-not $InstalledVer) { $InstalledVer = "unknown" }
+
+  $State = @{
+    repo = $Repo
+    releaseTag = $ReleaseTag
+    target = $Target
+    version = "$InstalledVer"
+    binaryAsset = $AssetDesc
+    binarySha256 = $AssetSha
+    binaryPath = $NativeBin
+  } | ConvertTo-Json -Depth 4
+  Set-Content -Path (Join-Path $HomeDir "version.json") -Value $State -Encoding Utf8
 
   if (-not $NoPath) {
     $resolvedBin = [System.IO.Path]::GetFullPath($BinDir)
@@ -81,8 +160,14 @@ try {
       $env:Path = "$resolvedBin;$env:Path"
     }
   }
+
+  Write-Output "Installed $InstalledVer ($Target)"
+  Write-Output "  Home:   $HomeDir"
+  Write-Output "  Bin:    $BinDir"
+  Write-Output "  Shims:  holywisp, holywisp-mcp"
+  Write-Output "  Native: $NativeBin ($AssetDesc)"
 } finally {
-  if ($TempInstaller -and (Test-Path $TempInstaller)) {
-    Remove-Item -Force $TempInstaller -ErrorAction SilentlyContinue
+  if (Test-Path $TempDir) {
+    Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue
   }
 }
