@@ -9,28 +9,30 @@ const { title = 'holyWisp CI' } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en" data-color-mode="dark" data-light-theme="light" data-dark-theme="dark">
+<html lang="en" data-color-mode="auto" data-light-theme="light" data-dark-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
     <script is:inline>
       (function () {
         try {
-          var saved = localStorage.getItem('hw-ci-theme') || 'dark';
+          var saved = localStorage.getItem('hw-ci-theme') || 'auto';
           var root = document.documentElement;
-          if (saved === 'auto') {
-            root.setAttribute('data-color-mode', 'auto');
-            root.setAttribute('data-light-theme', 'light');
-            root.setAttribute('data-dark-theme', 'dark');
-          } else if (saved === 'light') {
+          if (saved === 'light') {
             root.setAttribute('data-color-mode', 'light');
             root.setAttribute('data-light-theme', 'light');
           } else if (saved === 'dark_dimmed') {
             root.setAttribute('data-color-mode', 'dark');
             root.setAttribute('data-dark-theme', 'dark_dimmed');
-          } else {
+          } else if (saved === 'dark') {
             root.setAttribute('data-color-mode', 'dark');
+            root.setAttribute('data-dark-theme', 'dark');
+          } else {
+            root.setAttribute('data-color-mode', 'auto');
+            root.setAttribute('data-light-theme', 'light');
             root.setAttribute('data-dark-theme', 'dark');
           }
         } catch (_) {}
@@ -77,10 +79,10 @@ const { title = 'holyWisp CI' } = Astro.props;
         </div>
 
         <div class="ci-theme-group" role="group" aria-label="Color theme">
-          <button type="button" class="ci-theme-btn" data-theme-choice="auto" aria-pressed="false">
+          <button type="button" class="ci-theme-btn" data-theme-choice="auto" aria-pressed="true">
             Auto
           </button>
-          <button type="button" class="ci-theme-btn" data-theme-choice="dark" aria-pressed="true">
+          <button type="button" class="ci-theme-btn" data-theme-choice="dark" aria-pressed="false">
             Dark
           </button>
           <button type="button" class="ci-theme-btn" data-theme-choice="dark_dimmed" aria-pressed="false">
@@ -100,19 +102,19 @@ const { title = 'holyWisp CI' } = Astro.props;
       const themeBtns = document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]');
 
       function applyTheme(choice: string) {
-        if (choice === 'auto') {
-          root.setAttribute('data-color-mode', 'auto');
-          root.setAttribute('data-light-theme', 'light');
-          root.setAttribute('data-dark-theme', 'dark');
-        } else if (choice === 'light') {
+        if (choice === 'light') {
           root.setAttribute('data-color-mode', 'light');
           root.setAttribute('data-light-theme', 'light');
         } else if (choice === 'dark_dimmed') {
           root.setAttribute('data-color-mode', 'dark');
           root.setAttribute('data-dark-theme', 'dark_dimmed');
-        } else {
-          choice = 'dark';
+        } else if (choice === 'dark') {
           root.setAttribute('data-color-mode', 'dark');
+          root.setAttribute('data-dark-theme', 'dark');
+        } else {
+          choice = 'auto';
+          root.setAttribute('data-color-mode', 'auto');
+          root.setAttribute('data-light-theme', 'light');
           root.setAttribute('data-dark-theme', 'dark');
         }
         try {
@@ -125,16 +127,16 @@ const { title = 'holyWisp CI' } = Astro.props;
 
       const initialTheme = (() => {
         try {
-          return localStorage.getItem('hw-ci-theme') || 'dark';
+          return localStorage.getItem('hw-ci-theme') || 'auto';
         } catch (_) {
-          return 'dark';
+          return 'auto';
         }
       })();
       applyTheme(initialTheme);
 
       themeBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
-          applyTheme(btn.dataset.themeChoice || 'dark');
+          applyTheme(btn.dataset.themeChoice || 'auto');
         });
       });
 

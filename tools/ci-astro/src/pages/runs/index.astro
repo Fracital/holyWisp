@@ -47,7 +47,12 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
   <!-- GitHub Actions 2-column PageLayout: Step Sidebar (ActionsRunJobsList classes) + CheckRun Log Viewer -->
   <div class="ci-layout">
     <aside class="ci-sidebar" aria-label="Job steps">
-      <div class="container__CJeGIj">
+      <details id="steps-drawer" class="ci-sidebar-drawer" open>
+        <summary class="ci-sidebar-drawer-toggle">
+          <span>Job steps</span>
+          <span class="f6 color-fg-muted">Toggle</span>
+        </summary>
+        <div class="container__CJeGIj">
         <div class="jobsHeader__Ivlv2x">
           <h4 class="jobsHeading__wORwm4" style="margin:0">
             Steps <span id="steps-count" class="Counter ml-1">0</span>
@@ -63,6 +68,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
           <li class="f6 color-fg-muted px-2 py-1">Loading steps...</li>
         </ul>
       </div>
+      </details>
     </aside>
 
     <main class="ci-main ci-main--flush CheckRunContainer">
@@ -82,7 +88,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
               <input
                 type="search"
                 id="log-search"
-                class="ci-search-input"
+                class="ci-search-input ci-search-input--with-count"
                 placeholder="Search logs (Ctrl+F)"
                 aria-label="Search logs"
               />
@@ -530,8 +536,17 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       const html = currentGroups
         .map((g) => {
           const isOpen = shouldStepOpenByDefault(g, currentGroups);
+          const statusLower = (g.status || '').toLowerCase();
+          const hideExitBadge =
+            statusLower === 'skipped' ||
+            statusLower === 'cancelled' ||
+            statusLower === 'superseded' ||
+            statusLower === 'pending' ||
+            statusLower === 'queued' ||
+            statusLower === 'running' ||
+            statusLower === 'in_progress';
           const exitPill =
-            g.exitCode !== null
+            !hideExitBadge && g.exitCode !== null
               ? `<span class="Label ${g.exitCode === 0 ? 'Label--secondary' : 'Label--danger'} ml-2">exit ${g.exitCode}</span>`
               : '';
           const targetPill =
@@ -552,6 +567,8 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
               q,
               counter,
             );
+          } else {
+            targetMatrixHtml = '<div class="ci-no-targets-note">No per-target data reported for this step.</div>';
           }
 
           const linesHtml =
@@ -587,6 +604,10 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       stepsContainerEl.querySelectorAll<HTMLDetailsElement>('details.CheckStep').forEach((el) => {
         el.addEventListener('toggle', () => {
           userToggledSteps.set(el.id, el.open);
+          if (el.open) {
+            selectedStepId = el.id;
+            renderSidebarSteps(currentGroups);
+          }
         });
       });
 
@@ -672,6 +693,10 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         currentRawLogs = logsText;
 
         currentGroups = parseLogIntoSteps(runData, currentRawLogs);
+        if (!selectedStepId || !currentGroups.some((g) => g.id === selectedStepId)) {
+          const defaultOpen = currentGroups.find((g) => shouldStepOpenByDefault(g, currentGroups));
+          selectedStepId = defaultOpen ? defaultOpen.id : currentGroups[0]?.id || '';
+        }
         renderRunHeader(runData);
         renderSidebarSteps(currentGroups);
         renderAllLogs();

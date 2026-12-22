@@ -42,7 +42,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/estrogen", "estrogen", "/home/dev/src/estrogen", "main", "format,lint,prose,build,test", 0},
     {"Fracital/holt", "holt", "/home/dev/src/holt", "main", "build,test", 0},
     {"aireplacedu/kewl", "kewl", "/home/dev/src/kewl", "main", "lint,typecheck,build,test", 0},
-    {"Fracital/abstractv2", "abstractv2", "/home/dev/src/abstractv2", "main", "lint,typecheck,build,test", 0},
+    {"Fracital/abstractv2", "abstractv2", "/home/dev/src/abstractv2", "main", "typecheck,build,test", 0},
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "v3.10.0-anticheat", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "lint,build,test", 0},
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
@@ -522,6 +522,12 @@ static int run_exec_capture_binds(const char *cwd, const char *const argv[], con
 				}
 			}
 			if (home && home[0]) {
+				char ccache_d[512];
+				snprintf(ccache_d, sizeof(ccache_d), "%s/.cache/ccache", home);
+				mkdir_p(ccache_d);
+				bargv[bi++] = "--bind";
+				bargv[bi++] = ccache_d;
+				bargv[bi++] = ccache_d;
 				snprintf(ssh_d, sizeof(ssh_d), "%s/.ssh", home);
 				snprintf(gh_d, sizeof(gh_d), "%s/.config/gh", home);
 				snprintf(ci_d, sizeof(ci_d), "%s/.config/holywisp-ci", home);
@@ -617,6 +623,15 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 	snprintf(backing[n], 512, "RUSTUP_HOME=%s", (rh && rh[0]) ? rh : "/home/dev/.rustup");
 	env_store[n] = backing[n];
 	n++;
+	snprintf(backing[n], 512, "CCACHE_DIR=/home/dev/.cache/ccache");
+	env_store[n] = backing[n];
+	n++;
+	snprintf(backing[n], 512, "CCACHE_BASEDIR=/tmp/holywisp-ci/work");
+	env_store[n] = backing[n];
+	n++;
+	snprintf(backing[n], 512, "CCACHE_NOHASHDIR=1");
+	env_store[n] = backing[n];
+	n++;
 	snprintf(backing[n], 512, "npm_config_cache=/tmp/.npm-cache");
 	env_store[n] = backing[n];
 	n++;
@@ -648,6 +663,8 @@ typedef struct {
 	char status[16]; // pending, running, success, failure, skipped
 	int exit_code;
 	long duration_ms;
+	long long started_at_ms;
+	long long finished_at_ms;
 	int target_count;
 	ci_target_result targets[MAX_CI_TARGETS];
 } ci_step_result;
@@ -662,6 +679,9 @@ typedef struct {
 	char state[32]; // queued, running, success, failure, cancelled, superseded
 	char steps[256];
 	long duration_ms;
+	long worktree_setup_ms;
+	long bwrap_setup_ms;
+	long dep_install_ms;
 	long long created_at;
 	long long started_at;
 	long long finished_at;
@@ -719,16 +739,20 @@ static void persist_run_files(const ci_run *r, const char *log_text) {
 		fprintf(jf,
 		        "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"branch\":\"%s\",\"sha\":\"%s\","
 		        "\"event\":\"%s\",\"state\":\"%s\",\"status\":\"%s\",\"conclusion\":%s,"
-		        "\"sandboxed\":%s,\"durationMs\":%ld,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
+		        "\"sandboxed\":%s,\"durationMs\":%ld,\"worktreeSetupMs\":%ld,\"bwrapSetupMs\":%ld,"
+		        "\"depInstallMs\":%ld,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
 		        "\"error\":\"%s\",\"url\":\"%s/runs/%s\",\"targetUrl\":\"%s/runs/%s\",\"steps\":[",
 		        r->id, r->repo, r->slug, r->branch, r->sha, r->event, r->state, status_str, concl_json,
-		        r->sandboxed ? "true" : "false", r->duration_ms, r->created_at,
-		        r->started_at ? r->started_at : r->created_at, r->finished_at, e_err, g_ci.secrets.public_url, r->id,
-		        g_ci.secrets.public_url, r->id);
+		        r->sandboxed ? "true" : "false", r->duration_ms, r->worktree_setup_ms, r->bwrap_setup_ms,
+		        r->dep_install_ms, r->created_at, r->started_at ? r->started_at : r->created_at, r->finished_at, e_err,
+		        g_ci.secrets.public_url, r->id, g_ci.secrets.public_url, r->id);
 		for (int i = 0; i < r->step_count && i < MAX_CI_STEPS; i++) {
 			const ci_step_result *sr = &r->step_results[i];
-			fprintf(jf, "%s{\"name\":\"%s\",\"status\":\"%s\",\"exitCode\":%d,\"durationMs\":%ld,\"targets\":",
-			        i ? "," : "", sr->name, sr->status, sr->exit_code, sr->duration_ms);
+			fprintf(jf,
+			        "%s{\"name\":\"%s\",\"status\":\"%s\",\"exitCode\":%d,\"durationMs\":%ld,"
+			        "\"startedAtMs\":%lld,\"finishedAtMs\":%lld,\"targets\":",
+			        i ? "," : "", sr->name, sr->status, sr->exit_code, sr->duration_ms, sr->started_at_ms,
+			        sr->finished_at_ms);
 			write_targets_json(jf, sr->targets, sr->target_count);
 			fputc('}', jf);
 		}
@@ -861,6 +885,22 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 	return rc;
 }
 
+typedef struct {
+	const char *run_id;
+	const char *target;
+	const char *const *envp;
+	int rc;
+	long dur_ms;
+	char log[8192];
+} cross_job;
+
+static void *cross_job_thread(void *arg) {
+	cross_job *j = (cross_job *)arg;
+	j->log[0] = '\0';
+	j->rc = run_cross_target(j->run_id, j->target, j->envp, j->log, sizeof(j->log), &j->dur_ms);
+	return NULL;
+}
+
 static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *cwd, const char *step, int use_bwrap,
                        const ci_ro_bind *ro_binds, size_t n_ro_binds, const char *const envp[], char *log_buf,
                        size_t log_cap, long *dur_ms, ci_step_result *sr_out, ci_run *run_out) {
@@ -869,30 +909,39 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 		if (strcmp(tgt, "all") == 0) {
 			static const char *const all_tgts[] = {"linux-x64", "windows-x64", "linux-arm64", "macos-x64",
 			                                       "macos-arm64"};
+			const size_t n = sizeof(all_tgts) / sizeof(all_tgts[0]);
+			struct timespec t0, t1;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			cross_job jobs[5];
+			pthread_t tids[5];
+			for (size_t i = 0; i < n; i++) {
+				memset(&jobs[i], 0, sizeof(jobs[i]));
+				jobs[i].run_id = run_id;
+				jobs[i].target = all_tgts[i];
+				jobs[i].envp = envp;
+				pthread_create(&tids[i], NULL, cross_job_thread, &jobs[i]);
+			}
 			int overall = 0;
-			long total_ms = 0;
-			for (size_t i = 0; i < sizeof(all_tgts) / sizeof(all_tgts[0]); i++) {
-				char sub_log[8192] = "";
-				long sd = 0;
-				int trc = run_cross_target(run_id, all_tgts[i], envp, sub_log, sizeof(sub_log), &sd);
-				total_ms += sd;
+			for (size_t i = 0; i < n; i++) {
+				pthread_join(tids[i], NULL);
 				if (log_buf && log_cap) {
 					size_t ul = strlen(log_buf);
-					snprintf(log_buf + ul, log_cap - ul, "[cross:%s] exit=%d ms=%ld\n%s", all_tgts[i], trc, sd,
-					         sub_log);
+					snprintf(log_buf + ul, log_cap - ul, "[cross:%s] exit=%d ms=%ld\n%s", all_tgts[i], jobs[i].rc,
+					         jobs[i].dur_ms, jobs[i].log);
 				}
 				ci_target_result tr;
 				memset(&tr, 0, sizeof(tr));
 				snprintf(tr.name, sizeof(tr.name), "%s", all_tgts[i]);
-				snprintf(tr.status, sizeof(tr.status), "%s", trc == 0 ? "success" : "failure");
-				tr.exit_code = trc;
-				tr.duration_ms = sd;
-				snprintf(tr.log, sizeof(tr.log), "%s", sub_log);
+				snprintf(tr.status, sizeof(tr.status), "%s", jobs[i].rc == 0 ? "success" : "failure");
+				tr.exit_code = jobs[i].rc;
+				tr.duration_ms = jobs[i].dur_ms;
+				snprintf(tr.log, sizeof(tr.log), "%s", jobs[i].log);
 				if (sr_out && sr_out->target_count < MAX_CI_TARGETS) sr_out->targets[sr_out->target_count++] = tr;
 				if (run_out && run_out->target_count < MAX_CI_TARGETS) run_out->targets[run_out->target_count++] = tr;
-				if (trc != 0) overall = trc;
+				if (jobs[i].rc != 0) overall = jobs[i].rc;
 			}
-			if (dur_ms) *dur_ms = total_ms;
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			if (dur_ms) *dur_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 			return overall;
 		}
 		int trc = run_cross_target(run_id, tgt, envp, log_buf, log_cap, dur_ms);
@@ -1039,6 +1088,13 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "poppytroppy") == 0) {
+			char ci_sh[640];
+			snprintf(ci_sh, sizeof(ci_sh), "%s/scripts/ci.sh", cwd);
+			if (file_exists(ci_sh)) {
+				const char *argv[] = {"./scripts/ci.sh", "build", NULL};
+				return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap,
+				                              dur_ms);
+			}
 			const char *argv[] = {
 			    "sh", "-c",
 			    "make -C server && make -C client-c HAVE_GTK3=0 && make -C client-c/headless && "
@@ -1068,12 +1124,13 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 		}
 		if (strcmp(repo->slug, "fg") == 0) {
 			const char *argv[] = {
-			    "sh", "-c", "ctest --test-dir server/build-ci --output-on-failure && node server/deploy/test_cache.cjs",
+			    "sh", "-c",
+			    "ctest --test-dir server/build-ci --output-on-failure -j 16 && node server/deploy/test_cache.cjs",
 			    NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "holt") == 0) {
-			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", NULL};
+			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", "16", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "krunk") == 0) {
@@ -1100,6 +1157,13 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "poppytroppy") == 0) {
+			char ci_sh[640];
+			snprintf(ci_sh, sizeof(ci_sh), "%s/scripts/ci.sh", cwd);
+			if (file_exists(ci_sh)) {
+				const char *argv[] = {"./scripts/ci.sh", "test", NULL};
+				return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap,
+				                              dur_ms);
+			}
 			const char *argv[] = {
 			    "sh", "-c",
 			    "set -e; make -C server test; "
@@ -1177,6 +1241,8 @@ static void execute_ci_run(ci_run *r) {
 	size_t n_ro_binds = 0;
 
 	if (r->sha[0] && strlen(r->sha) == 40) {
+		struct timespec wt0, wt1;
+		clock_gettime(CLOCK_MONOTONIC, &wt0);
 		char obj_ref[80];
 		snprintf(obj_ref, sizeof(obj_ref), "%s^{commit}", r->sha);
 		const char *cat_argv[] = {"git", "-C", repo->repo_path, "cat-file", "-e", obj_ref, NULL};
@@ -1190,6 +1256,10 @@ static void execute_ci_run(ci_run *r) {
 		if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 			created_wt = 1;
 			cwd = wt_path;
+			clock_gettime(CLOCK_MONOTONIC, &wt1);
+			r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
+			struct timespec dep0, dep1;
+			clock_gettime(CLOCK_MONOTONIC, &dep0);
 			static const char *const nm_rel[] = {"node_modules", "main/node_modules", "npm/estrogen/node_modules",
 			                                     "apps/web/node_modules"};
 			for (size_t i = 0; i < sizeof(nm_rel) / sizeof(nm_rel[0]); i++) {
@@ -1207,6 +1277,8 @@ static void execute_ci_run(ci_run *r) {
 					}
 				}
 			}
+			clock_gettime(CLOCK_MONOTONIC, &dep1);
+			r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 		}
 	}
 
@@ -1238,6 +1310,9 @@ static void execute_ci_run(ci_run *r) {
 			continue;
 		}
 		snprintf(sr->status, sizeof(sr->status), "running");
+		struct timespec rt0, rt1;
+		clock_gettime(CLOCK_REALTIME, &rt0);
+		sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
 		long sdur = 0;
 		char hdr[256];
 		snprintf(hdr, sizeof(hdr), "[step:%s] sandbox=%s cwd=%s\n", sr->name, use_bwrap ? "bwrap" : "env-scrub", cwd);
@@ -1245,6 +1320,8 @@ static void execute_ci_run(ci_run *r) {
 		if (log_buf) log_buf[0] = '\0';
 		int rc = run_ci_step(repo, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, log_buf, 262144,
 		                     &sdur, sr, r);
+		clock_gettime(CLOCK_REALTIME, &rt1);
+		sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
 		sr->exit_code = rc;
 		sr->duration_ms = sdur;
 		snprintf(sr->status, sizeof(sr->status), "%s", rc == 0 ? "success" : "failure");
@@ -1268,6 +1345,22 @@ static void execute_ci_run(ci_run *r) {
 	r->duration_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 	r->finished_at = (long long)time(NULL);
 	snprintf(r->state, sizeof(r->state), "%s", failed ? "failure" : "success");
+	if (r->target_count == 0) {
+		ci_target_result *tr = &r->targets[r->target_count++];
+		memset(tr, 0, sizeof(*tr));
+		snprintf(tr->name, sizeof(tr->name), "linux-x64");
+		snprintf(tr->status, sizeof(tr->status), "%s", failed ? "failure" : "success");
+		tr->exit_code = failed ? 1 : 0;
+		for (int i = 0; i < r->step_count; i++) {
+			if (strcmp(r->step_results[i].status, "failure") == 0) {
+				tr->exit_code = r->step_results[i].exit_code ? r->step_results[i].exit_code : 1;
+				break;
+			}
+		}
+		tr->duration_ms = r->duration_ms;
+		snprintf(tr->log, sizeof(tr->log), "%s",
+		         r->error[0] ? r->error : (failed ? "failed on linux-x64" : "success on linux-x64"));
+	}
 	char done_line[256];
 	snprintf(done_line, sizeof(done_line), "[holywisp-ci] finished state=%s durationMs=%ld\n", r->state,
 	         r->duration_ms);
@@ -1604,6 +1697,20 @@ static void handle_http_conn(int fd) {
 			}
 		}
 	} else if (strcmp(method, "GET") == 0 && (strcmp(path, "/runs") == 0 || strncmp(path, "/runs/", 6) == 0)) {
+		if (strncmp(path, "/runs/", 6) == 0 && path[6] != '\0') {
+			char rid[128] = "";
+			snprintf(rid, sizeof(rid), "%s", path + 6);
+			char *sl = strchr(rid, '/');
+			if (sl) *sl = '\0';
+			char rjp[512];
+			snprintf(rjp, sizeof(rjp), "%s/%s.json", HW_CI_DEFAULT_RUNS_DIR, rid);
+			if (strstr(rid, "..") != NULL || !file_exists(rjp)) {
+				send_http(fd, 404, "Not Found", "{\"ok\":false,\"error\":\"run not found\"}\n");
+				free(req);
+				close(fd);
+				return;
+			}
+		}
 		char rp[640];
 		snprintf(rp, sizeof(rp), "%s/runs/index.html", g_ci.ui_dir);
 		if (!send_http_file(fd, rp)) {

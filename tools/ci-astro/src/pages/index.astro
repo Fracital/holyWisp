@@ -5,7 +5,12 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 <GitHubLayout title="Actions - holyWisp CI">
   <div class="ci-layout">
     <aside class="ci-sidebar" aria-label="Repositories and targets">
-      <nav aria-label="Workflow filters">
+      <details id="sidebar-drawer" class="ci-sidebar-drawer" open>
+        <summary class="ci-sidebar-drawer-toggle">
+          <span>Repositories &amp; build targets</span>
+          <span class="f6 color-fg-muted">Toggle</span>
+        </summary>
+        <nav aria-label="Workflow filters">
         <ul class="ci-nav-list">
           <li>
             <button
@@ -42,6 +47,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           <div class="f6 color-fg-muted px-2 py-1">Loading targets...</div>
         </div>
       </nav>
+      </details>
     </aside>
 
     <main class="ci-main">
@@ -271,12 +277,20 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       return parts.length ? parts.join('+') : name;
     }
 
-    function collectKnownTargets(): string[] {
-      const names = new Set<string>(Object.keys(allTargets || {}));
+    function computeTargetCounts(): Map<string, number> {
+      const counts = new Map<string, number>();
+      const known = new Set<string>(Object.keys(allTargets || {}));
       for (const r of allRuns) {
-        for (const t of runTargetNames(r)) names.add(t);
+        for (const t of runTargetNames(r)) known.add(t);
       }
-      return Array.from(names);
+      for (const name of known) {
+        let cnt = 0;
+        for (const r of allRuns) {
+          if (runMatchesTarget(r, name)) cnt++;
+        }
+        counts.set(name, cnt);
+      }
+      return counts;
     }
 
     function renderTargets() {
@@ -284,12 +298,30 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       const availCount = entries.filter(([, t]) => t.available).length;
       targetsCountEl.textContent = entries.length ? `${availCount}/${entries.length}` : '0';
 
-      const knownNames = collectKnownTargets();
-      targetSelectEl.innerHTML =
-        '<option value="">All targets</option>' +
-        knownNames
-          .map((n) => `<option value="${escapeHtml(n)}" ${selectedTarget === n ? 'selected' : ''}>${escapeHtml(n)}</option>`)
-          .join('');
+      const targetCounts = computeTargetCounts();
+      const activeTargetNames = Array.from(targetCounts.entries())
+        .filter(([, cnt]) => cnt > 0)
+        .map(([name]) => name);
+
+      if (selectedTarget && !activeTargetNames.includes(selectedTarget)) {
+        selectedTarget = '';
+        updateUrlQuery();
+      }
+
+      if (activeTargetNames.length > 0) {
+        targetSelectEl.disabled = false;
+        targetSelectEl.innerHTML =
+          '<option value="">All targets</option>' +
+          activeTargetNames
+            .map((n) => {
+              const cnt = targetCounts.get(n) || 0;
+              return `<option value="${escapeHtml(n)}" ${selectedTarget === n ? 'selected' : ''}>${escapeHtml(n)} (${cnt})</option>`;
+            })
+            .join('');
+      } else {
+        targetSelectEl.disabled = true;
+        targetSelectEl.innerHTML = '<option value="">All targets (0 tagged)</option>';
+      }
 
       if (entries.length === 0) {
         targetsListEl.innerHTML = '<div class="f6 color-fg-muted px-2 py-1">No targets reported.</div>';
@@ -300,19 +332,29 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         .map(([name, info]) => {
           const dotCls = info.available ? 'ci-engine-dot--ok' : 'ci-engine-dot--err';
           const detail = summarizeTarget(name, info);
+          const cnt = targetCounts.get(name) || 0;
           const isCurrent = selectedTarget === name;
-          return `<button type="button" class="ci-target-row" data-target-filter="${escapeHtml(name)}" aria-current="${isCurrent ? 'page' : 'false'}" title="Filter runs by ${escapeHtml(name)} (${escapeHtml(detail)})">
+          const disabledAttr = cnt === 0 ? 'disabled' : '';
+          const titleText =
+            cnt > 0
+              ? `Filter runs by ${name} (${cnt} runs, ${detail})`
+              : `${name} (${detail}) - no runs report this target yet`;
+          return `<button type="button" class="ci-target-row" data-target-filter="${escapeHtml(name)}" aria-current="${isCurrent ? 'page' : 'false'}" ${disabledAttr} title="${escapeHtml(titleText)}">
             <span class="ci-target-name">
               <span class="ci-engine-dot ${dotCls}"></span>
               <span>${escapeHtml(name)}</span>
             </span>
-            <span class="ci-target-detail">${escapeHtml(detail)}</span>
+            <span class="d-inline-flex flex-items-center gap-1">
+              <span class="ci-target-detail">${escapeHtml(detail)}</span>
+              <span class="Counter">${cnt}</span>
+            </span>
           </button>`;
         })
         .join('');
 
       targetsListEl.querySelectorAll<HTMLButtonElement>('[data-target-filter]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          if (btn.disabled) return;
           const t = btn.dataset.targetFilter || '';
           selectedTarget = selectedTarget === t ? '' : t;
           updateUrlQuery();
@@ -322,21 +364,21 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       });
     }
 
-    function renderRunTableRows(runs: CiRun[], hideRepo = false): string {
+    function renderRunTable(runs: CiRun[], hideRepo = false): string {
       return runs
         .map((run) => {
           const href = `/runs/${encodeURIComponent(run.id)}`;
           const st = run.effectiveState;
           const targetBadges = run.targets.length
-            ? `<div class="d-flex flex-wrap gap-1 mt-1">${run.targets
+            ? run.targets
                 .map(
                   (t) =>
                     `<span class="${stateLabelClass(t.status)} f6 ci-mono" title="${escapeHtml(t.name)}: ${escapeHtml(t.status)}">${escapeHtml(t.name)}</span>`,
                 )
-                .join('')}</div>`
+                .join('')
             : '';
           const stepsMeta = run.stepsSummary
-            ? `<div class="f6 color-fg-muted ci-mono mt-1">${escapeHtml(run.stepsSummary)}</div>`
+            ? `<span class="ci-mono color-fg-muted">${escapeHtml(run.stepsSummary)}</span>`
             : '';
           const errPreview = run.error
             ? `<div class="f6 color-fg-danger mt-1 ci-mono">${escapeHtml(run.error)}</div>`
@@ -344,72 +386,43 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           const startedRel = formatRelativeTime(run.startedAt);
           const startedAbs = formatAbsoluteTime(run.startedAt);
 
-          return `<tr>
-            <td class="ci-col-status">
-              <div class="d-inline-flex flex-items-center gap-2">
-                ${statusIcon(st, 16)}
-                <span class="${stateLabelClass(st)}">${escapeHtml(st)}</span>
+          return `<div class="Box-row ci-run-row">
+            <div class="ci-run-left">
+              <div class="mt-1">${statusIcon(st, 18)}</div>
+              <div class="min-width-0">
+                <div class="d-flex flex-items-center flex-wrap gap-2">
+                  ${hideRepo ? '' : `<a href="${href}" class="ci-run-title">${escapeHtml(run.repo)}</a>`}
+                  <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
+                  <span class="${stateLabelClass(st)}">${escapeHtml(st)}</span>
+                  ${run.event ? `<span class="Label Label--secondary">${escapeHtml(run.event)}</span>` : ''}
+                  ${run.sandboxed === true ? `<span class="Label Label--success" title="Bubblewrap sandboxed">${octicon('shield-check', 11, 'mr-1')}bwrap</span>` : ''}
+                </div>
+                <div class="ci-run-meta">
+                  <span class="branch-name d-inline-flex flex-items-center gap-1">
+                    ${octicon('git-branch', 12)}
+                    <span>${escapeHtml(run.branch || '-')}</span>
+                  </span>
+                  <span class="d-inline-flex flex-items-center gap-1 ci-mono" title="${escapeHtml(run.sha || '')}">
+                    ${octicon('git-commit', 12)}
+                    <span>${escapeHtml(shortSha(run.sha))}</span>
+                  </span>
+                  ${targetBadges}
+                  ${stepsMeta}
+                </div>
+                ${errPreview}
               </div>
-            </td>
-            <td>
-              <div class="d-flex flex-items-center flex-wrap gap-2">
-                ${hideRepo ? '' : `<a href="${href}" class="ci-run-title">${escapeHtml(run.repo)}</a>`}
-                <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
-                ${run.event ? `<span class="Label Label--secondary">${escapeHtml(run.event)}</span>` : ''}
-                ${run.sandboxed === true ? `<span class="Label Label--success" title="Bubblewrap sandboxed">${octicon('shield-check', 11, 'mr-1')}bwrap</span>` : ''}
-              </div>
-              ${targetBadges}
-              ${stepsMeta}
-              ${errPreview}
-            </td>
-            <td class="ci-col-branch">
-              <span class="branch-name d-inline-flex flex-items-center gap-1 f6">
-                ${octicon('git-branch', 12)}
-                <span>${escapeHtml(run.branch || '-')}</span>
-              </span>
-            </td>
-            <td class="ci-col-sha">
-              <span class="d-inline-flex flex-items-center gap-1 ci-mono f6" title="${escapeHtml(run.sha || '')}">
-                ${octicon('git-commit', 12)}
-                <span>${escapeHtml(shortSha(run.sha))}</span>
-              </span>
-            </td>
-            <td class="ci-col-duration ci-mono f6">
-              <span class="d-inline-flex flex-items-center gap-1">
+            </div>
+            <div class="ci-run-right">
+              <span class="d-inline-flex flex-items-center gap-1 ci-mono" title="Duration">
                 ${octicon('clock', 12, 'color-fg-muted')}
                 <span>${escapeHtml(formatDuration(run.durationMs))}</span>
               </span>
-            </td>
-            <td class="ci-col-started f6 color-fg-muted" title="${escapeHtml(startedAbs)}">
-              ${escapeHtml(startedRel)}
-            </td>
-            <td class="ci-col-actions text-right">
+              <span class="f6 color-fg-muted" title="${escapeHtml(startedAbs)}">${escapeHtml(startedRel)}</span>
               <a href="${href}" class="btn btn-sm">Details</a>
-            </td>
-          </tr>`;
+            </div>
+          </div>`;
         })
         .join('');
-    }
-
-    function renderRunTable(runs: CiRun[], hideRepo = false): string {
-      return `<div class="ci-table-wrap">
-        <table class="ci-run-table">
-          <thead>
-            <tr>
-              <th>Status</th>
-              <th>${hideRepo ? 'Run' : 'Repository / Run'}</th>
-              <th>Branch</th>
-              <th>SHA</th>
-              <th>Duration</th>
-              <th>Started</th>
-              <th class="text-right">Logs</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${renderRunTableRows(runs, hideRepo)}
-          </tbody>
-        </table>
-      </div>`;
     }
 
     function renderRuns() {
@@ -623,6 +636,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       fetchRuns();
       fetchSidebarData();
     });
+
+    const sidebarDrawerEl = document.getElementById('sidebar-drawer') as HTMLDetailsElement | null;
+    if (sidebarDrawerEl && window.innerWidth <= 900) {
+      sidebarDrawerEl.open = false;
+    }
 
     updateLiveToggleUi();
     fetchSidebarData();
