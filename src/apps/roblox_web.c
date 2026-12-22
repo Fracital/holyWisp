@@ -1182,6 +1182,20 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		}
 	}
 
+	// Roblox ?hash= queries use 32-hex MD5 keys and upstream assetdelivery rejects them unauthenticated
+	// with HTTP 403 (code 2: "invalid server request"). The local HWPK store keys /roblox/hwpk/asset/ by
+	// 64-hex SHA-256 only, so unauthenticated ?hash= lookups without id/assetversionid cannot hit it.
+	if ((strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) && req->query &&
+	    rw_query_has_key(req->query, "hash") && !rw_query_has_key(req->query, "id") &&
+	    !rw_query_has_key(req->query, "assetversionid")) {
+		add_security_headers(resp, 0);
+		add_hdr(resp, "Cache-Control: no-store");
+		add_hdr(resp, "X-Roblox-Upstream-Rule: assetdelivery");
+		add_hdr(resp, "X-Roblox-Cache: hash-unavailable");
+		hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"hash asset not available in local store\"}\n");
+		return 1;
+	}
+
 	if (!rw_curl_ready()) {
 		respond_upstream_error(st, resp, 503, rule->name, host, "libcurl runtime unavailable for upstream proxy", -1);
 		return 1;
@@ -1339,14 +1353,14 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 				fb_url = "https://assetdelivery.roblox.com/v1/asset/?id=144076435";
 			} else if (strstr(req->query, "id=12197400310") != NULL) {
 				fb_url = "https://assetdelivery.roblox.com/v1/asset/?id=144076511";
-			} else if (strstr(req->query, "id=114302219876492") != NULL ||
-			           strstr(req->query, "id=9475422736") != NULL) {
+			} else if (strstr(req->query, "id=114302219876492") != NULL) {
 				fb_url = "https://assetdelivery.roblox.com/v1/asset/?id=507766666";
 			} else if (strstr(req->query, "id=84115930529096") != NULL) {
 				fb_url = "https://assetdelivery.roblox.com/v1/asset/?id=5591363797";
 			}
 			if (fb_url) {
 				used_public_fallback = 1;
+				if (mb == HW_ROBLOX_WEB_METHOD_HEAD) head_as_get = 1;
 				snprintf(cur_url, sizeof(cur_url), "%s", fb_url);
 				continue;
 			}

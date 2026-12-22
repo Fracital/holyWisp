@@ -4234,7 +4234,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			const char *p = strstr(req->query, "userIds=") + 8;
 			hw_buf b;
 			hw_buf_init(&b);
-			int rc = buf_puts(&b, "{\"data\":[");
+			int rc = buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[");
 			int emitted = 0;
 			while (*p && *p != '&' && rc == 0) {
 				char *endp = NULL;
@@ -4255,7 +4255,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			hw_buf_free(&b);
 			return out;
 		}
-		return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+		return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                             is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_metadata(resp, is_head);

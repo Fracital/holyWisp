@@ -1219,7 +1219,7 @@ static int append_asset_type_clause(hw_buf *sql_buf, const char *asset_type, con
 	if (strcmp(asset_type, "clothing") == 0) {
 		return buf_puts(sql_buf, " AND e.asset_type IN ('shirt', 'pants', 'hat', 'accessory', 'face', 'clothing')");
 	}
-	char ph[32];
+	char ph[48];
 	params[*nparams] = asset_type;
 	(*nparams)++;
 	snprintf(ph, sizeof(ph), " AND e.asset_type = $%d", *nparams);
