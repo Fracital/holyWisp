@@ -46,6 +46,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "main", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "format,build,test", 0},
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
+    {"Fracital/wisp.baby", "wispbaby", "/home/dev/src/wisp.baby", "main", "test", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
 
@@ -880,6 +881,10 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			const char *argv[] = {"ctest", "--test-dir", "/home/dev/src/holt/build-c-release", "--output-on-failure",
 			                      NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		if (strcmp(repo->slug, "wispbaby") == 0) {
+			const char *argv[] = {"sh", "-c", "node --test 'test/*.test.mjs'", NULL};
+			return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 		}
 		char pkg_path[640], cargo_path[640];
 		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
