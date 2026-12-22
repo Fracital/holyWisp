@@ -988,12 +988,14 @@ static int cap_connect_endpoint(const cap_endpoint *ep, int timeout_ms, int *is_
 		struct sockaddr_un addr;
 		memset(&addr, 0, sizeof(addr));
 		addr.sun_family = AF_UNIX;
-		if (strlen(ep->socket_path) >= sizeof(addr.sun_path)) {
+		size_t sp_len = strlen(ep->socket_path);
+		if (sp_len >= sizeof(addr.sun_path)) {
 			close(fd);
 			snprintf(err_buf, err_cap, "unix socket path too long");
 			return -1;
 		}
-		snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", ep->socket_path);
+		// Checked length above guarantees fail-closed behavior instead of silent truncation.
+		memcpy(addr.sun_path, ep->socket_path, sp_len + 1);
 		if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
 			int e = errno;
 			close(fd);
@@ -2666,20 +2668,29 @@ int hw_ops_captcha_export_sheet(const char *args_json, hw_buf *out, int *is_erro
 	               "\"warning\":\"Local temporary PNG for human visual inspection only; not web-servable and "
 	               "rate-limited.\"}",
 	               remaining);
-	if (has_seed && strlen(seed_str) >= 6 && strstr((const char *)hw_buf_head(out), seed_str)) {
-		hw_buf_clear(out);
-		return cap_emit_error(out, is_error, "PRIVACY_VIOLATION",
-		                      "Privacy invariant violated in captcha_export_sheet");
+	if (has_seed && strlen(seed_str) >= 6) {
+		size_t slen = strlen(seed_str);
+		const uint8_t *hay = hw_buf_head(out);
+		size_t hlen = hw_buf_avail(out);
+		for (size_t i = 0; i + slen <= hlen; i++) {
+			if (memcmp(hay + i, seed_str, slen) == 0) {
+				hw_buf_clear(out);
+				return cap_emit_error(out, is_error, "PRIVACY_VIOLATION",
+				                      "Privacy invariant violated in captcha_export_sheet");
+			}
+		}
 	}
 	return cap_finalize(out, is_error, 0);
 }
 
 // ---- Registration contract -------------------------------------------------------------------
 
+// The \u2014 escapes in captcha_generate_tiles and captcha_make_challenge are preserved verbatim from
+// tests/parity/captcha.json so tools/list descriptions match the baseline character-for-character.
 static const char *const HW_OPS_CAPTCHA_SCHEMAS[] = {
     "{\"name\":\"captcha_status\",\"description\":\"Read-only conveyor belt stats from the local holyWisp captcha service: pool depth, generated total, served total, dropped total, current generation rate, mode (idle/ramping/active), and configured watermarks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
-    "{\"name\":\"captcha_generate_tiles\",\"description\":\"Generate N procedural tiles (bounded, 1..1000) using an explicit seed for reproducibility. Returns tile metadata (class, difficulty, bytes) only - never corpus paths, URLs, or the seed.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seed\"],\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000,\"description\":\"Number of tiles to generate (1..1000, default 10).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Explicit deterministic seed for reproducibility (never echoed in response).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Target difficulty (1..10, default 5).\"}}}}",
-    "{\"name\":\"captcha_make_challenge\",\"description\":\"Build one captcha challenge of a given family (grid-select, dot-target, count, odd-one-out, sequence) at a chosen difficulty. Returns ONLY the client-safe payload (challengeId, imageRef, query, expectedCount, expiresAt) - NEVER the answer set, seed, or tile labels.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"family\"],\"properties\":{\"family\":{\"type\":\"string\",\"enum\":[\"grid-select\",\"dot-target\",\"count\",\"odd-one-out\",\"sequence\"],\"description\":\"Challenge family: grid-select, dot-target, count, odd-one-out, sequence.\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Challenge difficulty (1..10, default 5).\"}}}}",
+    "{\"name\":\"captcha_generate_tiles\",\"description\":\"Generate N procedural tiles (bounded, 1..1000) using an explicit seed for reproducibility. Returns tile metadata (class, difficulty, bytes) only \\u2014 never corpus paths, URLs, or the seed.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seed\"],\"properties\":{\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000,\"description\":\"Number of tiles to generate (1..1000, default 10).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Explicit deterministic seed for reproducibility (never echoed in response).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Target difficulty (1..10, default 5).\"}}}}",
+    "{\"name\":\"captcha_make_challenge\",\"description\":\"Build one captcha challenge of a given family (grid-select, dot-target, count, odd-one-out, sequence) at a chosen difficulty. Returns ONLY the client-safe payload (challengeId, imageRef, query, expectedCount, expiresAt) \\u2014 NEVER the answer set, seed, or tile labels.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"family\"],\"properties\":{\"family\":{\"type\":\"string\",\"enum\":[\"grid-select\",\"dot-target\",\"count\",\"odd-one-out\",\"sequence\"],\"description\":\"Challenge family: grid-select, dot-target, count, odd-one-out, sequence.\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Challenge difficulty (1..10, default 5).\"}}}}",
     "{\"name\":\"captcha_verify\",\"description\":\"Verify a proposed answer against a challengeId via the local holyWisp C captcha service over loopback HTTP. Returns accept/reject verdict and reasonCode only.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"challengeId\",\"answer\"],\"properties\":{\"challengeId\":{\"type\":\"string\",\"description\":\"Opaque challenge identifier returned by captcha_make_challenge.\"},\"answer\":{\"description\":\"Proposed answer (array of tile indices, integer target index, or ordered sequence).\"}}}}",
     "{\"name\":\"captcha_audit\",\"description\":\"Health and quality audit report for the captcha conveyor: tiles generated per class, difficulty distribution, pending challenge count, pool age distribution, and detected anomalies (e.g. missing classes, stalled refill).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
     "{\"name\":\"captcha_export_sheet\",\"description\":\"Render a PNG tile contact sheet for HUMAN visual inspection (debugging/eyeball tool). Requires explicit human_review: true, is strictly rate-limited, and writes to a private non-web-servable temp path.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"human_review\"],\"properties\":{\"human_review\":{\"type\":\"boolean\",\"const\":true,\"description\":\"Explicit human review gate; MUST be boolean true.\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"description\":\"Number of tiles to include in the review sheet (1..100, default 9).\"},\"columns\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"description\":\"Grid columns for the sheet (1..16, default ceil(sqrt(count))).\"},\"difficulty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"description\":\"Difficulty for rendered sample tiles (1..10, default 5).\"},\"seed\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}],\"description\":\"Optional deterministic seed for reproducing a visual bug (never echoed in response).\"}}}}",
