@@ -254,6 +254,28 @@ static void buf_json_str_array_mut(hw_buf *b, char **arr, size_t count) {
 	buf_puts(b, "]");
 }
 
+static void copy_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	size_t len = src ? strlen(src) : 0;
+	if (len >= cap) len = cap - 1;
+	if (len > 0) memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
+static void join3_trunc(char *dst, size_t cap, const char *a, const char *b, const char *c) {
+	if (!dst || cap == 0) return;
+	size_t pos = 0;
+	const char *parts[3] = {a, b, c};
+	for (size_t i = 0; i < 3 && pos + 1 < cap; i++) {
+		if (!parts[i]) continue;
+		size_t n = strlen(parts[i]);
+		if (n > cap - 1 - pos) n = cap - 1 - pos;
+		if (n > 0) memcpy(dst + pos, parts[i], n);
+		pos += n;
+	}
+	dst[pos] = '\0';
+}
+
 static void finish_err(hw_buf *out, int *is_error, const char *msg) {
 	buf_puts(out, "{\"ok\":false,\"error\":");
 	buf_json_str(out, msg ? msg : "Unknown error");
@@ -2794,8 +2816,9 @@ static int parse_creator_docs_html_json(const char *html, const char *url, hw_bu
 			continue;
 		}
 		if (nh == cur) {
-			char close_h[8];
-			snprintf(close_h, sizeof(close_h), "</h%d>", hlevel);
+			char close_h[16];
+			char hdigit[2] = {(char)('0' + (hlevel >= 1 && hlevel <= 3 ? hlevel : 1)), '\0'};
+			join3_trunc(close_h, sizeof(close_h), "</h", hdigit, ">");
 			const char *gt = strchr(cur, '>');
 			const char *he = gt ? find_str_ci(gt + 1, close_h) : NULL;
 			char heading[256] = "Overview";
@@ -2988,7 +3011,7 @@ static int parse_mediawiki_sections_json(const char *extract, hw_buf *out, char 
 static int fetch_creator_docs_json(const char *topic, const rbx_dump_index *idx, hw_buf *article_out) {
 	char base[512];
 	resolve_creator_base(base, sizeof(base));
-	char cands[4][768];
+	char cands[4][1024];
 	size_t n_cands = 0;
 
 	const rbx_class *cls = find_class_ci(idx, topic);
@@ -2997,19 +3020,19 @@ static int fetch_creator_docs_json(const char *topic, const rbx_dump_index *idx,
 	if (cls) {
 		char enc[256];
 		url_encode_component(cls->name, enc, sizeof(enc));
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/classes/%s", base, enc);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/classes/", enc);
 	} else if (en) {
 		char enc[256];
 		url_encode_component(en->name, enc, sizeof(enc));
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/enums/%s", base, enc);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/enums/", enc);
 	} else {
 		char enc[256], enc_en[256];
 		url_encode_component(topic, enc, sizeof(enc));
 		url_encode_component(enum_clean, enc_en, sizeof(enc_en));
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/classes/%s", base, enc);
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/datatypes/%s", base, enc);
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/enums/%s", base, enc_en);
-		snprintf(cands[n_cands++], sizeof(cands[0]), "%s/libraries/%s", base, enc);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/classes/", enc);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/datatypes/", enc);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/enums/", enc_en);
+		join3_trunc(cands[n_cands++], sizeof(cands[0]), base, "/libraries/", enc);
 	}
 
 	for (size_t i = 0; i < n_cands; i++) {
@@ -3057,18 +3080,18 @@ static int parse_fandom_page_obj(const char *json, const char *related_json, int
 			continue;
 		}
 		char title[256] = "";
-		char fullurl[512] = "";
+		char fullurl[1024] = "";
 		(void)j_get_str_obj(val, "title", title, sizeof(title));
 		(void)j_get_str_obj(val, "fullurl", fullurl, sizeof(fullurl));
 		if (!fullurl[0] && title[0]) {
 			char under[256];
-			snprintf(under, sizeof(under), "%s", title);
+			copy_trunc(under, sizeof(under), title);
 			for (char *u = under; *u; u++) {
 				if (*u == ' ') *u = '_';
 			}
 			char enc[512];
 			url_encode_component(under, enc, sizeof(enc));
-			snprintf(fullurl, sizeof(fullurl), "https://roblox.fandom.com/wiki/%s", enc);
+			join3_trunc(fullurl, sizeof(fullurl), "https://roblox.fandom.com/wiki/", enc, NULL);
 		}
 		hw_buf secs;
 		hw_buf_init(&secs);

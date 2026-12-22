@@ -82,7 +82,8 @@ static void test_roblox_api_class(void) {
 	CHECK(strstr(r, "\"superclass\":\"FormFactorPart\"") != NULL, "Part superclass");
 	CHECK(strstr(r, "\"superclassChain\":[") != NULL, "Part superclassChain");
 	CHECK(strstr(r, "\"subclasses\":[") != NULL, "Part subclasses");
-	CHECK(strstr(r, "\"counts\":{\"properties\":88,\"methods\":77,\"events\":15,\"callbacks\":0,\"total\":180}") != NULL,
+	CHECK(strstr(r, "\"counts\":{\"properties\":88,\"methods\":77,\"events\":15,\"callbacks\":0,\"total\":180}") !=
+	          NULL,
 	      "Part counts match baseline");
 	CHECK(strstr(r, "\"meta\":{\"apiDumpClasses\":978,\"apiDumpEnums\":682,") != NULL, "Part meta matches baseline");
 	hw_buf_free(&out);
@@ -139,9 +140,9 @@ static void test_roblox_api_search(void) {
 	// Legacy search for LoadLibrary.
 	hw_buf_init(&out);
 	is_err = 0;
-	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_search", "{\"query\":\"LoadLibrary\",\"kind\":\"legacy\"}", &out,
-	                                &is_err),
-	         0);
+	CHECK_EQ(
+	    hw_ops_roblox_api_exec("roblox_api_search", "{\"query\":\"LoadLibrary\",\"kind\":\"legacy\"}", &out, &is_err),
+	    0);
 	CHECK_EQ(is_err, 0);
 	r = (const char *)hw_buf_head(&out);
 	CHECK(strstr(r, "\"status\":\"removed\"") != NULL, "LoadLibrary status removed");
@@ -171,8 +172,7 @@ static void test_roblox_api_enum(void) {
 	CHECK(strstr(r, "\"name\":\"Material\"") != NULL, "enum name");
 	CHECK(strstr(r, "\"qualifiedName\":\"Enum.Material\"") != NULL, "enum qualifiedName");
 	CHECK(strstr(r, "\"itemCount\":45") != NULL, "enum itemCount matches baseline");
-	CHECK(strstr(r, "{\"name\":\"Plastic\",\"value\":256,\"legacyNames\":[],\"tags\":[],\"deprecated\":false}") !=
-	          NULL,
+	CHECK(strstr(r, "{\"name\":\"Plastic\",\"value\":256,\"legacyNames\":[],\"tags\":[],\"deprecated\":false}") != NULL,
 	      "Plastic item matches baseline");
 	hw_buf_free(&out);
 
@@ -248,8 +248,8 @@ static void test_roblox_api_compat_diff(void) {
 	// Parity with baseline: {scriptSource: "local p = Instance.new('Part')"}.
 	hw_buf_init(&out);
 	is_err = 0;
-	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_compat_diff",
-	                                "{\"scriptSource\":\"local p = Instance.new('Part')\"}", &out, &is_err),
+	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_compat_diff", "{\"scriptSource\":\"local p = Instance.new('Part')\"}",
+	                                &out, &is_err),
 	         0);
 	CHECK_EQ(is_err, 0);
 	const char *r = (const char *)hw_buf_head(&out);
@@ -270,12 +270,11 @@ static void test_roblox_api_compat_diff(void) {
 	// Mixed legacy + modern script detects legacy APIs.
 	hw_buf_init(&out);
 	is_err = 0;
-	const char *mixed =
-	    "{\"scriptSource\":\"local svc = game:GetService('Players')\\n"
-	    "local rbx = LoadLibrary('RbxUtility')\\n"
-	    "local p = Instance.new('HopperBin')\\n"
-	    "p.Material = Enum.Material.Neon\\n"
-	    "ypcall(function() p:remove() end)\"}";
+	const char *mixed = "{\"scriptSource\":\"local svc = game:GetService('Players')\\n"
+	                    "local rbx = LoadLibrary('RbxUtility')\\n"
+	                    "local p = Instance.new('HopperBin')\\n"
+	                    "p.Material = Enum.Material.Neon\\n"
+	                    "ypcall(function() p:remove() end)\"}";
 	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_compat_diff", mixed, &out, &is_err), 0);
 	CHECK_EQ(is_err, 0);
 	r = (const char *)hw_buf_head(&out);
