@@ -70,6 +70,12 @@ extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t o
 extern int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
                                 size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
 extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+extern int hw_hnpm_parse_pkg_spec(const char *spec, const char *default_registry, char *out_name, size_t name_cap,
+                                  char *out_version, size_t version_cap, char *out_registry, size_t reg_cap,
+                                  int *out_explicit_reg);
+extern int hw_hnpm_resolve_packument_version(const char *packument_json, const char *requested_version,
+                                             char *out_resolved, size_t out_resolved_cap, char **out_ver_json,
+                                             size_t *out_ver_json_len);
 extern int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
 
 extern int hw_hnpm_cas_root(char *out, size_t out_cap);
@@ -622,6 +628,69 @@ static void test_npmrc_auth_isolation_and_publish_json(void) {
 	fflush(stdout);
 }
 
+static void test_npm_info_version_spec_and_404(void) {
+	char name[128], ver[64], reg[256], url[512];
+	int explicit_reg = 0;
+
+	/* Unversioned package spec */
+	CHECK_EQ(hw_hnpm_parse_pkg_spec("js2wasm", NULL, name, sizeof(name), ver, sizeof(ver), reg, sizeof(reg),
+	                                &explicit_reg),
+	         0);
+	CHECK_EQ(strcmp(name, "js2wasm"), 0);
+	CHECK_EQ(ver[0], '\0');
+	CHECK_EQ(explicit_reg, 0);
+
+	/* Versioned unscoped spec must never leak %40 into packument URL */
+	CHECK_EQ(hw_hnpm_parse_pkg_spec("js2wasm@0.1.0", NULL, name, sizeof(name), ver, sizeof(ver), reg, sizeof(reg),
+	                                &explicit_reg),
+	         0);
+	CHECK_EQ(strcmp(name, "js2wasm"), 0);
+	CHECK_EQ(strcmp(ver, "0.1.0"), 0);
+	CHECK_EQ(hw_hnpm_build_packument_url(reg, name, url, sizeof(url)), 0);
+	CHECK(strstr(url, "%40") == NULL, "packument URL must not contain %%40");
+	CHECK(strstr(url, "/js2wasm") != NULL, "packument URL has package name");
+
+	/* Versioned scoped spec with optional registry suffix */
+	CHECK_EQ(hw_hnpm_parse_pkg_spec("@sysce/estrogen@0.5.9@pm.eli.gift", NULL, name, sizeof(name), ver, sizeof(ver),
+	                                reg, sizeof(reg), &explicit_reg),
+	         0);
+	CHECK_EQ(strcmp(name, "@sysce/estrogen"), 0);
+	CHECK_EQ(strcmp(ver, "0.5.9"), 0);
+	CHECK_EQ(strcmp(reg, "https://pm.eli.gift"), 0);
+	CHECK_EQ(explicit_reg, 1);
+
+	const char *packument = "{"
+	                        "\"name\":\"js2wasm\","
+	                        "\"dist-tags\":{\"latest\":\"0.1.0\"},"
+	                        "\"versions\":{\"0.1.0\":{\"name\":\"js2wasm\",\"version\":\"0.1.0\","
+	                        "\"dist\":{\"size\":476674}}}"
+	                        "}";
+	char resolved[64];
+	char *ver_json = NULL;
+	size_t ver_len = 0;
+
+	/* Direct version hit */
+	CHECK_EQ(hw_hnpm_resolve_packument_version(packument, "0.1.0", resolved, sizeof(resolved), &ver_json, &ver_len), 0);
+	CHECK_EQ(strcmp(resolved, "0.1.0"), 0);
+	CHECK(ver_json != NULL && strstr(ver_json, "476674") != NULL, "versionInfo JSON returned");
+	free(ver_json);
+
+	/* Dist-tag hit (latest -> 0.1.0) */
+	CHECK_EQ(hw_hnpm_resolve_packument_version(packument, "latest", resolved, sizeof(resolved), &ver_json, &ver_len),
+	         0);
+	CHECK_EQ(strcmp(resolved, "0.1.0"), 0);
+	CHECK(ver_json != NULL, "dist-tag resolves versionInfo");
+	free(ver_json);
+
+	/* Missing version must return -1 (version 404 vs package 404) */
+	CHECK_EQ(hw_hnpm_resolve_packument_version(packument, "9.9.9", resolved, sizeof(resolved), &ver_json, &ver_len),
+	         -1);
+	CHECK(ver_json == NULL, "missing version yields NULL versionInfo");
+
+	printf("ok npm_info_version_spec_and_404\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -631,6 +700,7 @@ int main(void) {
 	test_audit_table_formatting();
 	test_blake3_vectors();
 	test_npmrc_auth_isolation_and_publish_json();
+	test_npm_info_version_spec_and_404();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

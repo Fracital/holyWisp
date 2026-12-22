@@ -1425,6 +1425,30 @@ static void *cross_job_thread(void *arg) {
 	return NULL;
 }
 
+// Copy a bounded log excerpt into a fixed target summary slot with an explicit truncation marker.
+static void copy_log_excerpt(char *dst, size_t dst_cap, const char *src) {
+	if (!dst || dst_cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t len = strlen(src);
+	if (len < dst_cap) {
+		memcpy(dst, src, len + 1);
+		return;
+	}
+	static const char marker[] = "...[truncated]";
+	const size_t mlen = sizeof(marker) - 1;
+	if (dst_cap > mlen) {
+		size_t keep = dst_cap - 1 - mlen;
+		memcpy(dst, src, keep);
+		memcpy(dst + keep, marker, mlen + 1);
+	} else {
+		memcpy(dst, src, dst_cap - 1);
+		dst[dst_cap - 1] = '\0';
+	}
+}
+
 static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, const char *run_id, const char *cwd,
                        const char *step, int use_bwrap, const ci_ro_bind *ro_binds, size_t n_ro_binds,
                        const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms, ci_step_result *sr_out,
@@ -1466,7 +1490,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 				snprintf(tr.status, sizeof(tr.status), "%s", jobs[i].rc == 0 ? "success" : "failure");
 				tr.exit_code = jobs[i].rc;
 				tr.duration_ms = jobs[i].dur_ms;
-				snprintf(tr.log, sizeof(tr.log), "%s", jobs[i].log);
+				copy_log_excerpt(tr.log, sizeof(tr.log), jobs[i].log);
 				if (sr_out && sr_out->target_count < MAX_CI_TARGETS) sr_out->targets[sr_out->target_count++] = tr;
 				if (run_out && run_out->target_count < MAX_CI_TARGETS) run_out->targets[run_out->target_count++] = tr;
 				if (jobs[i].rc != 0) overall = jobs[i].rc;
@@ -1482,7 +1506,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 		snprintf(tr.status, sizeof(tr.status), "%s", trc == 0 ? "success" : "failure");
 		tr.exit_code = trc;
 		tr.duration_ms = dur_ms ? *dur_ms : 0;
-		if (log_buf) snprintf(tr.log, sizeof(tr.log), "%s", log_buf);
+		if (log_buf) copy_log_excerpt(tr.log, sizeof(tr.log), log_buf);
 		if (sr_out && sr_out->target_count < MAX_CI_TARGETS) sr_out->targets[sr_out->target_count++] = tr;
 		if (run_out && run_out->target_count < MAX_CI_TARGETS) run_out->targets[run_out->target_count++] = tr;
 		return trc;
@@ -1916,12 +1940,12 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	snprintf(step_list, sizeof(step_list), "%s", r->steps[0] ? r->steps : repo->default_steps);
 	hw_ci_bench_step bsteps[MAX_CI_STEPS];
 	const char *bargv_store[MAX_CI_STEPS][4];
-	char bcmd_store[MAX_CI_STEPS][2048];
+	char bcmd_store[MAX_CI_STEPS][2560];
 	// Key bench node_modules cache by runner, OS/arch, Node major, and lockfile SHA-256 using
 	// hw_ci_bench_cache_dir() (single source of truth with hw_ci_bench.c writable bwrap binds);
 	// guard PLAT with ${PLAT:-unknown}, recreate npm_config_cache after rm -rf before retrying,
 	// fail loudly on git+ssh:// deps, stage atomically with .complete, and preserve exit 137.
-	char nm_prep[1408];
+	char nm_prep[2176];
 	snprintf(nm_prep, sizeof(nm_prep),
 	         "if [ -f package.json ] && [ ! -e node_modules ]; then "
 	         "export npm_config_cache=\"%s/npm\"; "
@@ -2038,7 +2062,7 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	if (rc != 0 || bres.disposition == HW_BENCH_DISP_TRANSPORT_FAILURE ||
 	    bres.disposition == HW_BENCH_DISP_UNREACHABLE ||
 	    (bres.disposition == HW_BENCH_DISP_OOM_KILLED && cfg->fallback_on_oom)) {
-		char fb[320];
+		char fb[512];
 		snprintf(fb, sizeof(fb), "[holywisp-ci] host-bench disposition=%s (%s); falling back to devbox\n",
 		         hw_ci_bench_disposition_name(bres.disposition), bres.summary);
 		persist_run_files(r, fb);
@@ -2075,7 +2099,7 @@ static int ghapp_report_check_run(ci_run *r, const hw_ci_runner_cfg *rcfg, const
 	if (!r || !g_ci.ghapp.configured || r->gh_installation_id == 0 || !is_valid_sha40(r->sha)) return 0;
 	const char *dis = getenv("HW_CI_DISABLE_GH_STATUS");
 	if (dis && strcmp(dis, "1") == 0) return 0;
-	char details_url[256], title[128], summary[2048];
+	char details_url[384], title[128], summary[2048];
 	snprintf(details_url, sizeof(details_url), "%s/runs/%s", g_ci.secrets.public_url, r->id);
 	snprintf(title, sizeof(title), "%s on %s", conclusion ? conclusion : status, r->runner[0] ? r->runner : "devbox");
 	size_t off = (size_t)snprintf(summary, sizeof(summary), "| Step | Status | Exit | Duration |\n|---|---|---|---|\n");
@@ -2648,7 +2672,7 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	if (!repo) return -1;
 	pthread_mutex_lock(&g_ci.mu);
 	const char *br = (branch && branch[0]) ? branch : repo->default_branch;
-	char removed_ev[8][256];
+	char removed_ev[8][320];
 	int nremoved = 0;
 	for (int i = 0; i < g_ci.count; i++) {
 		if (strcmp(g_ci.runs[i].repo, repo->full_name) == 0 && strcmp(g_ci.runs[i].branch, br) == 0 &&

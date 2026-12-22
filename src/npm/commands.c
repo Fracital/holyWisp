@@ -78,6 +78,9 @@ extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t o
 extern int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap);
 extern int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap);
 extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+extern int hw_hnpm_parse_pkg_spec(const char *spec, const char *default_registry, char *out_name, size_t name_cap,
+                                  char *out_version, size_t version_cap, char *out_registry, size_t reg_cap,
+                                  int *out_explicit_reg);
 extern int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
 extern int hw_hnpm_http_request_ex(const char *method, const char *url, const char *content_type, const char *accept,
                                    const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
@@ -112,7 +115,11 @@ int hw_hnpm_format_pm_info(const char *packument_json, size_t len, const char *r
 int hw_hnpm_format_pm_search(const char *json, size_t len, const char *query, const hw_tui_ctx *ctx, time_t now);
 int hw_hnpm_format_pm_status(const char *catalog_json, size_t len, const char *registry, int has_token,
                              const char *cas_dir, long latency_ms, long http_status, const hw_tui_ctx *ctx, time_t now);
+int hw_hnpm_resolve_packument_version(const char *packument_json, const char *requested_version, char *out_resolved,
+                                      size_t out_resolved_cap, char **out_ver_json, size_t *out_ver_json_len);
 int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only);
+int hw_hnpm_resolve_packument_version(const char *packument_json, const char *requested_version, char *out_resolved,
+                                      size_t out_resolved_cap, char **out_ver_json, size_t *out_ver_json_len);
 void hw_hnpm_notify_lil_xan(const char *event, const char *detail);
 int hw_hnpm_dispatch(int argc, char **argv);
 
@@ -353,6 +360,15 @@ static int npmrc_b64_decode_simple(const char *in, char *out, size_t out_cap) {
 	return 0;
 }
 
+/* Copy src into dst only when it fits without truncation; rejects overlong keys or credentials. */
+static int copy_str_fit(char *dst, size_t dst_cap, const char *src) {
+	if (!dst || dst_cap == 0 || !src) return -1;
+	size_t len = strlen(src);
+	if (len >= dst_cap) return -1;
+	memcpy(dst, src, len + 1);
+	return 0;
+}
+
 static int npmrc_entry_to_auth(const npmrc_auth_entry *e, const char *registry, const char *source, hw_hnpm_auth *out) {
 	if (e->auth_token[0]) {
 		snprintf(out->registry, sizeof(out->registry), "%s", registry);
@@ -380,10 +396,15 @@ static int npmrc_entry_to_auth(const npmrc_auth_entry *e, const char *registry, 
 			if (cn > 0 && (size_t)cn < sizeof(cred)) {
 				char enc[1200];
 				hw_base64_encode((const uint8_t *)cred, (size_t)cn, enc, sizeof(enc));
+				size_t enc_len = strlen(enc);
+				if (enc_len >= sizeof(out->token) || enc_len + 6 >= sizeof(out->header_value)) {
+					return -1;
+				}
 				snprintf(out->registry, sizeof(out->registry), "%s", registry);
 				snprintf(out->auth_type, sizeof(out->auth_type), "basic");
-				snprintf(out->token, sizeof(out->token), "%s", enc);
-				snprintf(out->header_value, sizeof(out->header_value), "Basic %s", enc);
+				memcpy(out->token, enc, enc_len + 1);
+				memcpy(out->header_value, "Basic ", 6);
+				memcpy(out->header_value + 6, enc, enc_len + 1);
 				out->always_auth = e->always_auth;
 				snprintf(out->source, sizeof(out->source), "%s", source);
 				return 0;
@@ -405,7 +426,7 @@ static void npmrc_scan_file(const char *path, const char *target_host_key, const
 		if (!eq) continue;
 		*eq = '\0';
 		char key[512];
-		snprintf(key, sizeof(key), "%s", line);
+		if (copy_str_fit(key, sizeof(key), line) != 0) continue;
 		npmrc_trim(key);
 		char val[1024];
 		npmrc_expand_val(eq + 1, val, sizeof(val));
@@ -415,7 +436,7 @@ static void npmrc_scan_file(const char *path, const char *target_host_key, const
 			if (!colon) continue;
 			*colon = '\0';
 			char hkey[300];
-			snprintf(hkey, sizeof(hkey), "%s", key);
+			if (copy_str_fit(hkey, sizeof(hkey), key) != 0) continue;
 			npmrc_trim(hkey);
 			size_t hlen = strlen(hkey);
 			if (hlen > 0 && hkey[hlen - 1] != '/' && hlen + 2 < sizeof(hkey)) {
@@ -423,17 +444,17 @@ static void npmrc_scan_file(const char *path, const char *target_host_key, const
 				hkey[hlen + 1] = '\0';
 			}
 			char field[128];
-			snprintf(field, sizeof(field), "%s", colon + 1);
+			if (copy_str_fit(field, sizeof(field), colon + 1) != 0) continue;
 			npmrc_trim(field);
 			if (target_host_key && npmrc_eq_ci(hkey, target_host_key)) {
 				if (strcmp(field, "_authToken") == 0 && val[0]) {
-					snprintf(host_e->auth_token, sizeof(host_e->auth_token), "%s", val);
+					(void)copy_str_fit(host_e->auth_token, sizeof(host_e->auth_token), val);
 				} else if (strcmp(field, "_auth") == 0 && val[0]) {
-					snprintf(host_e->auth, sizeof(host_e->auth), "%s", val);
+					(void)copy_str_fit(host_e->auth, sizeof(host_e->auth), val);
 				} else if (strcmp(field, "username") == 0 && val[0]) {
-					snprintf(host_e->username, sizeof(host_e->username), "%s", val);
+					(void)copy_str_fit(host_e->username, sizeof(host_e->username), val);
 				} else if (strcmp(field, "_password") == 0 && val[0]) {
-					snprintf(host_e->password_b64, sizeof(host_e->password_b64), "%s", val);
+					(void)copy_str_fit(host_e->password_b64, sizeof(host_e->password_b64), val);
 				} else if (strcmp(field, "always-auth") == 0) {
 					host_e->always_auth = npmrc_eq_ci(val, "true");
 				}
@@ -446,15 +467,15 @@ static void npmrc_scan_file(const char *path, const char *target_host_key, const
 			continue;
 		}
 		if (strcmp(key, "_authToken") == 0 && val[0] && !bare_e->auth_token[0]) {
-			snprintf(bare_e->auth_token, sizeof(bare_e->auth_token), "%s", val);
+			(void)copy_str_fit(bare_e->auth_token, sizeof(bare_e->auth_token), val);
 		} else if (strcmp(key, "token") == 0 && val[0] && !bare_e->auth_token[0]) {
-			snprintf(bare_e->auth_token, sizeof(bare_e->auth_token), "%s", val);
+			(void)copy_str_fit(bare_e->auth_token, sizeof(bare_e->auth_token), val);
 		} else if (strcmp(key, "_auth") == 0 && val[0] && !bare_e->auth[0]) {
-			snprintf(bare_e->auth, sizeof(bare_e->auth), "%s", val);
+			(void)copy_str_fit(bare_e->auth, sizeof(bare_e->auth), val);
 		} else if (strcmp(key, "username") == 0 && val[0] && !bare_e->username[0]) {
-			snprintf(bare_e->username, sizeof(bare_e->username), "%s", val);
+			(void)copy_str_fit(bare_e->username, sizeof(bare_e->username), val);
 		} else if (strcmp(key, "_password") == 0 && val[0] && !bare_e->password_b64[0]) {
-			snprintf(bare_e->password_b64, sizeof(bare_e->password_b64), "%s", val);
+			(void)copy_str_fit(bare_e->password_b64, sizeof(bare_e->password_b64), val);
 		} else if (strcmp(key, "always-auth") == 0) {
 			bare_e->always_auth = npmrc_eq_ci(val, "true");
 		}
@@ -581,12 +602,22 @@ int hw_hnpm_resolve_auth(const char *registry, const char *pkg_name, hw_hnpm_aut
 	if (has_user_rc) npmrc_scan_file(user_rc, host_key, NULL, NULL, 0, &user_h, &user_b);
 	if (has_hnpm_rc) npmrc_scan_file(hnpm_rc, host_key, NULL, NULL, 0, &hnpm_h, &hnpm_b);
 
+	/* out->source is 128 bytes (ABI-shared with tests); mark an overlong host_key with "...". */
+	char hk_disp[112];
+	size_t hk_len = strlen(host_key);
+	if (hk_len < sizeof(hk_disp)) {
+		memcpy(hk_disp, host_key, hk_len + 1);
+	} else {
+		memcpy(hk_disp, host_key, sizeof(hk_disp) - 4);
+		memcpy(hk_disp + sizeof(hk_disp) - 4, "...", 4);
+	}
+
 	char src[128];
-	snprintf(src, sizeof(src), ".npmrc:%s", host_key);
+	snprintf(src, sizeof(src), ".npmrc:%s", hk_disp);
 	if (npmrc_entry_to_auth(&proj_h, target_reg, src, out) == 0) return 0;
-	snprintf(src, sizeof(src), "userconfig:%s", host_key);
+	snprintf(src, sizeof(src), "userconfig:%s", hk_disp);
 	if (npmrc_entry_to_auth(&user_h, target_reg, src, out) == 0) return 0;
-	snprintf(src, sizeof(src), "~/.hnpmrc:%s", host_key);
+	snprintf(src, sizeof(src), "~/.hnpmrc:%s", hk_disp);
 	if (npmrc_entry_to_auth(&hnpm_h, target_reg, src, out) == 0) return 0;
 
 	/* 3. Bare fallbacks (never leak ~/.hnpmrc bare token to registry.npmjs.org). */
@@ -763,18 +794,29 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	char *allow_items[64];
 	size_t allow_count = 0;
 
+	const char *cname = strict_ci ? "ci" : "install";
 	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+			printf("usage: holywisp [pm|npm] %s [pkg...] [--allow-scripts=PKG,...]\n", cname);
+			printf("  %s\n", strict_ci ? "strict lockfile v3 verification and clean CAS install"
+			                           : "scan/verify package-lock.json and install into local CAS");
+			for (size_t j = 0; j < allow_count; j++) free(allow_items[j]);
+			return 0;
+		}
 		if (strncmp(argv[i], "--allow-scripts=", 16) == 0) {
 			(void)hw_hnpm_parse_allowlist(argv[i] + 16, allow_items, 64, &allow_count);
 		} else if (strcmp(argv[i], "--allow-scripts") == 0 && i + 1 < argc) {
 			(void)hw_hnpm_parse_allowlist(argv[++i], allow_items, 64, &allow_count);
+		} else if (argv[i][0] == '-') {
+			fprintf(stderr, "holywisp %s: unknown flag '%s' (try 'holywisp %s --help')\n", cname, argv[i], cname);
+			for (size_t j = 0; j < allow_count; j++) free(allow_items[j]);
+			return 2;
 		}
 	}
 
 	hw_tui_ctx tui, etui;
 	hw_tui_init(&tui, stdout);
 	hw_tui_init(&etui, stderr);
-	const char *cname = strict_ci ? "ci" : "install";
 
 	if (strict_ci && access(lock_path, R_OK) != 0) {
 		char emsg[256];
@@ -1679,7 +1721,7 @@ static int cmd_publish(int argc, char **argv) {
 				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source);
 				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
 			} else {
-				char tgt_s[640];
+				char tgt_s[704];
 				snprintf(tgt_s, sizeof(tgt_s), "%s (auth=%s%s%s)", url, auth.auth_type, auth.source[0] ? ":" : "",
 				         auth.source);
 				hw_tui_kv(&tui, "target", tgt_s);
@@ -1707,11 +1749,11 @@ static int cmd_publish(int argc, char **argv) {
 		if (!auth.header_value[0]) {
 			all_ok = 0;
 			const char *hint_env = for_npmjs ? "NPM_TOKEN" : "HW_NPM_TOKEN";
-			char emsg[320];
+			char emsg[384];
 			snprintf(emsg, sizeof(emsg), "missing auth token for %s (set %s or scoped entry in ~/.npmrc)", treg,
 			         hint_env);
 			if (as_json) {
-				char row[1024];
+				char row[1408];
 				int rn = snprintf(row, sizeof(row),
 				                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"none\","
 				                  "\"status\":401,\"error\":\"%s\"}",
@@ -1790,7 +1832,7 @@ static int cmd_publish(int argc, char **argv) {
 				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source, status);
 				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
 			} else {
-				char ok_s[640];
+				char ok_s[704];
 				snprintf(ok_s, sizeof(ok_s), "%s (HTTP %ld, %s)", url, status, auth.source);
 				hw_tui_kv(&tui, "published", ok_s);
 			}
@@ -2089,7 +2131,7 @@ static int cmd_logout(int argc, char **argv) {
 	}
 	hw_hnpm_auth auth;
 	if (hw_hnpm_resolve_auth(norm, NULL, &auth) == 0 && strcmp(auth.auth_type, "bearer") == 0 && auth.token[0]) {
-		char url[768];
+		char url[800];
 		snprintf(url, sizeof(url), "%s/-/user/token/%s", norm, auth.token);
 		uint8_t *resp = NULL;
 		size_t resp_len = 0;
@@ -2177,6 +2219,24 @@ static int cmd_pkg(int argc, char **argv) {
 static int cmd_add_remove_update(int argc, char **argv) {
 	const char *cmd = argv[0];
 	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+			printf("usage: holywisp [pm|npm] %s <pkg...> [--registry URL] [-D|--save-dev] [-g|--global] [--json]\n",
+			       cmd);
+			return 0;
+		}
+		if ((strcmp(argv[i], "--registry") == 0) && i + 1 < argc) {
+			i++;
+			continue;
+		}
+		if (strncmp(argv[i], "--registry=", 11) == 0 || strcmp(argv[i], "-D") == 0 ||
+		    strcmp(argv[i], "--save-dev") == 0 || strcmp(argv[i], "-g") == 0 || strcmp(argv[i], "--global") == 0 ||
+		    strcmp(argv[i], "--json") == 0) {
+			continue;
+		}
+		if (argv[i][0] == '-') {
+			fprintf(stderr, "holywisp %s: unknown flag '%s' (try 'holywisp %s --help')\n", cmd, argv[i], cmd);
+			return 2;
+		}
 		if (strncmp(argv[i], "github:", 7) == 0 || strncmp(argv[i], "git+https://", 12) == 0) {
 			char url[512];
 			if (hw_hnpm_resolve_github_spec(argv[i], url, sizeof(url)) != 0) {
@@ -2672,6 +2732,71 @@ int hw_hnpm_format_pm_status(const char *catalog_json, size_t len, const char *r
 	return 0;
 }
 
+typedef struct hnpm_pm_cmd_spec {
+	const char *name;
+	const char *alias;
+	const char *usage;
+	const char *desc;
+	int (*fn)(int argc, char **argv);
+} hnpm_pm_cmd_spec;
+
+static int cmd_pm_wrapped(const char *label, int (*fn)(int, char **), int argc, char **argv, const char *err_hint);
+
+static int cmd_pm_install(int argc, char **argv) {
+	return cmd_install_or_ci(argc, argv, 0);
+}
+static int cmd_pm_ci(int argc, char **argv) {
+	return cmd_install_or_ci(argc, argv, 1);
+}
+static int cmd_pm_build_cmd(int argc, char **argv) {
+	return cmd_pm_wrapped("pm build", hw_hnpm_pm_build_cli, argc, argv,
+	                      "check HW_NPM_REGISTRY and output directory write permissions");
+}
+static int cmd_pm_verify_cmd(int argc, char **argv) {
+	return cmd_pm_wrapped("pm verify", hw_hnpm_pm_verify_cli, argc, argv,
+	                      "run 'holywisp pm build' first to regenerate the static catalog");
+}
+static int cmd_pm_deploy_cmd(int argc, char **argv) {
+	return cmd_pm_wrapped("pm deploy", hw_hnpm_pm_deploy_cli, argc, argv,
+	                      "verify Cloudflare Pages credentials and run 'holywisp pm verify'");
+}
+static int cmd_pm_help_cmd(int argc, char **argv) {
+	(void)argc;
+	(void)argv;
+	hw_tui_ctx tui;
+	hw_tui_init(&tui, stdout);
+	return hw_hnpm_format_help(&tui, 1);
+}
+
+static int cmd_pm_list(int argc, char **argv);
+static int cmd_pm_info(int argc, char **argv);
+static int cmd_pm_search(int argc, char **argv);
+static int cmd_pm_status(int argc, char **argv);
+
+// Single source of truth driving both `cmd_pm()` dispatch and `hw_hnpm_format_help()`.
+static const hnpm_pm_cmd_spec k_pm_cmds[] = {
+    {"list", "ls", "pm list", "list catalog packages (--json for raw output)", cmd_pm_list},
+    {"info", NULL, "pm info <pkg>", "show package integrity, size, deploy age & tarball (--json)", cmd_pm_info},
+    {"search", NULL, "pm search <q>", "search packages by name or version (--json)", cmd_pm_search},
+    {"status", NULL, "pm status", "show registry health, auth state, CAS root & summary", cmd_pm_status},
+    {"install", NULL, "pm install [pkg]", "install packages or verify lockfile into local CAS", cmd_pm_install},
+    {"ci", NULL, "pm ci", "strict lockfile verification & clean install", cmd_pm_ci},
+    {"add", NULL, "pm add <pkg>", "add & install package into package.json and node_modules", cmd_add_remove_update},
+    {"remove", NULL, "pm remove <pkg>", "remove package from package.json and node_modules", cmd_add_remove_update},
+    {"update", NULL, "pm update [pkg]", "update installed package versions", cmd_add_remove_update},
+    {"publish", NULL, "pm publish [dir]", "pack & publish eStargz package (--registry, --tag, --both, --dry-run)",
+     cmd_publish},
+    {"login", "signin", "pm login", "authenticate with registry and save token to ~/.npmrc", cmd_login},
+    {"whoami", NULL, "pm whoami", "show authenticated registry username (--registry)", cmd_whoami},
+    {"logout", NULL, "pm logout", "remove saved registry auth token (--registry)", cmd_logout},
+    {"browse", NULL, "pm browse", "print raw catalog JSON from registry", cmd_pkg},
+    {"prune", NULL, "pm prune", "prune old package versions on registry", cmd_pkg},
+    {"build", NULL, "pm build", "build static pm.eli.gift catalog site", cmd_pm_build_cmd},
+    {"verify", NULL, "pm verify", "verify built pm.eli.gift site & package integrity", cmd_pm_verify_cmd},
+    {"deploy", NULL, "pm deploy", "build, verify, and deploy pm.eli.gift", cmd_pm_deploy_cmd},
+    {"help", "-h", "pm help", "show this help message", cmd_pm_help_cmd},
+};
+
 int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only) {
 	if (!ctx || !ctx->out) return -1;
 	FILE *out = ctx->out;
@@ -2679,19 +2804,12 @@ int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only) {
 	hw_tui_fmt_maintainer(ctx, 1, maint_s, sizeof(maint_s));
 
 	if (pm_only) {
-		hw_tui_section(ctx, "pm help", "zero-Node.js package manager & pm.eli.gift CLI");
+		hw_tui_section(ctx, "pm help", "zero-Node.js package manager & pm.eli.gift CLI (pm / npm)");
 		hw_tui_rule(ctx, 74);
 		fprintf(out, "%sCOMMANDS%s\n", hw_tui_bold(ctx), hw_tui_reset(ctx));
-		hw_tui_kv(ctx, "pm list", "list catalog packages (--json for raw output)");
-		hw_tui_kv(ctx, "pm info <pkg>", "show package integrity, size, deploy age & tarball (--json)");
-		hw_tui_kv(ctx, "pm search <q>", "search packages by name or version (--json)");
-		hw_tui_kv(ctx, "pm status", "show registry health, auth state, CAS root & summary");
-		hw_tui_kv(ctx, "pm install", "scan/verify package-lock.json into local CAS");
-		hw_tui_kv(ctx, "pm publish", "pack & publish eStargz package (--dry-run, --tag, --private)");
-		hw_tui_kv(ctx, "pm build", "build static pm.eli.gift catalog site");
-		hw_tui_kv(ctx, "pm verify", "verify built pm.eli.gift site & package integrity");
-		hw_tui_kv(ctx, "pm deploy", "build, verify, and deploy pm.eli.gift");
-		hw_tui_kv(ctx, "pm help", "show this help message");
+		for (size_t i = 0; i < sizeof(k_pm_cmds) / sizeof(k_pm_cmds[0]); i++) {
+			hw_tui_kv(ctx, k_pm_cmds[i].usage, k_pm_cmds[i].desc);
+		}
 		fputc('\n', out);
 		fprintf(out, "%sENVIRONMENT%s\n", hw_tui_bold(ctx), hw_tui_reset(ctx));
 		hw_tui_kv(ctx, "HW_NPM_REGISTRY", "override registry URL (default: https://pm.eli.gift/)");
@@ -2710,6 +2828,7 @@ int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only) {
 	hw_tui_kv(ctx, "pm search <q>", "search catalog packages");
 	hw_tui_kv(ctx, "pm status", "registry latency, verified ratio, auth & CAS status");
 	hw_tui_kv(ctx, "pm install", "verify lockfile v3 & prepare CAS install");
+	hw_tui_kv(ctx, "pm add / remove", "add, remove, or update packages in package.json");
 	hw_tui_kv(ctx, "pm publish", "pack & publish package to pm.eli.gift");
 	hw_tui_kv(ctx, "pm verify", "verify pm.eli.gift static build integrity");
 	hw_tui_kv(ctx, "pm deploy", "build, verify & deploy pm.eli.gift");
@@ -2725,6 +2844,8 @@ int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only) {
 	fputc('\n', out);
 	fprintf(out, "%sWORKSPACE & SERVER%s\n", hw_tui_bold(ctx), hw_tui_reset(ctx));
 	hw_tui_kv(ctx, "install / ci", "lockfile v3 install & strict CI verification");
+	hw_tui_kv(ctx, "add / remove", "add, remove, or update dependencies in package.json");
+	hw_tui_kv(ctx, "update [pkg]", "update installed dependencies");
 	hw_tui_kv(ctx, "pack / audit", "build eStargz tarball or view signed audit log");
 	hw_tui_kv(ctx, "run <script>", "execute a package.json script");
 	hw_tui_kv(ctx, "self-update", "verify & apply signed holywisp binary update");
@@ -2773,12 +2894,64 @@ static int cmd_pm_list(int argc, char **argv) {
 	return rc == 0 ? 0 : 1;
 }
 
+/* Resolve a requested version or dist-tag against a packument's versions/dist-tags objects.
+ * Returns 0 on match with *out_ver_json heap-allocated; -1 when the version is missing. */
+int hw_hnpm_resolve_packument_version(const char *packument_json, const char *requested_version, char *out_resolved,
+                                      size_t out_resolved_cap, char **out_ver_json, size_t *out_ver_json_len) {
+	if (out_resolved && out_resolved_cap > 0) out_resolved[0] = '\0';
+	if (out_ver_json) *out_ver_json = NULL;
+	if (out_ver_json_len) *out_ver_json_len = 0;
+	if (!packument_json || !requested_version || !requested_version[0]) return -1;
+
+	char *versions_obj = NULL;
+	size_t versions_len = 0;
+	if (json_extract_raw_field(packument_json, "versions", &versions_obj, &versions_len) != 0 || !versions_obj) {
+		return -1;
+	}
+
+	char candidate[128];
+	snprintf(candidate, sizeof(candidate), "%s", requested_version);
+
+	char *ver_json = NULL;
+	size_t ver_len = 0;
+	if (json_extract_raw_field(versions_obj, candidate, &ver_json, &ver_len) != 0 || !ver_json) {
+		char *dtags_obj = NULL;
+		size_t dtags_len = 0;
+		if (json_extract_raw_field(packument_json, "dist-tags", &dtags_obj, &dtags_len) == 0 && dtags_obj) {
+			char tag_ver[128] = "";
+			if (json_extract_str_field(dtags_obj, requested_version, tag_ver, sizeof(tag_ver)) == 0 && tag_ver[0]) {
+				snprintf(candidate, sizeof(candidate), "%s", tag_ver);
+				(void)json_extract_raw_field(versions_obj, candidate, &ver_json, &ver_len);
+			}
+			free(dtags_obj);
+		}
+	}
+	free(versions_obj);
+	if (!ver_json) return -1;
+
+	if (out_resolved && out_resolved_cap > 0) {
+		snprintf(out_resolved, out_resolved_cap, "%s", candidate);
+	}
+	if (out_ver_json) {
+		*out_ver_json = ver_json;
+	} else {
+		free(ver_json);
+	}
+	if (out_ver_json_len) *out_ver_json_len = ver_len;
+	return 0;
+}
+
 static int cmd_pm_info(int argc, char **argv) {
 	int as_json = 0;
 	const char *pkg = NULL;
+	const char *opt_version = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--json") == 0)
 			as_json = 1;
+		else if (strcmp(argv[i], "--version") == 0 && i + 1 < argc)
+			opt_version = argv[++i];
+		else if (strncmp(argv[i], "--version=", 10) == 0)
+			opt_version = argv[i] + 10;
 		else if (argv[i][0] != '-')
 			pkg = argv[i];
 	}
@@ -2786,11 +2959,26 @@ static int cmd_pm_info(int argc, char **argv) {
 		hw_tui_ctx etui;
 		hw_tui_init(&etui, stderr);
 		hw_tui_error(&etui, "holywisp pm info", "missing package name",
-		             "usage: holywisp pm info <pkg> [--json]  (try 'holywisp pm list')");
+		             "usage: holywisp pm info <pkg[@version]> [--version <ver>] [--json]  (try 'holywisp pm list')");
 		return 2;
 	}
 	const char *reg = getenv("HW_NPM_REGISTRY");
 	if (!reg || !reg[0]) reg = HW_NPM_DEFAULT_REGISTRY;
+
+	char spec_name[256] = "", spec_ver[128] = "", spec_reg[256] = "";
+	int explicit_reg = 0;
+	if (hw_hnpm_parse_pkg_spec(pkg, reg, spec_name, sizeof(spec_name), spec_ver, sizeof(spec_ver), spec_reg,
+	                           sizeof(spec_reg), &explicit_reg) != 0 ||
+	    !spec_name[0]) {
+		hw_tui_ctx etui;
+		hw_tui_init(&etui, stderr);
+		hw_tui_error(&etui, "holywisp pm info", "invalid package spec",
+		             "usage: holywisp pm info <pkg[@version]> [--version <ver>] [--json]");
+		return 2;
+	}
+	const char *use_reg = explicit_reg ? spec_reg : reg;
+	const char *req_ver = (opt_version && opt_version[0]) ? opt_version : spec_ver;
+
 	char tok[256] = "";
 	(void)hw_hnpm_load_token(tok, sizeof(tok));
 
@@ -2798,17 +2986,63 @@ static int cmd_pm_info(int argc, char **argv) {
 	size_t resp_len = 0;
 	long status = 0;
 	int from_catalog = 0;
-	if (hw_hnpm_fetch_packument_catalog_first(pkg, tok[0] ? tok : NULL, &resp, &resp_len, &status, &from_catalog) !=
-	        0 ||
+	if (hw_hnpm_fetch_packument_catalog_first(spec_name, tok[0] ? tok : NULL, &resp, &resp_len, &status,
+	                                          &from_catalog) != 0 ||
 	    status < 200 || status >= 300) {
+		if (as_json) {
+			if (req_ver && req_ver[0]) {
+				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"status\":%ld,"
+				       "\"error\":\"not found\"}\n",
+				       use_reg, spec_name, req_ver, status ? status : 404);
+			} else {
+				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"status\":%ld,"
+				       "\"error\":\"not found\"}\n",
+				       use_reg, spec_name, status ? status : 404);
+			}
+			free(resp);
+			return 1;
+		}
 		hw_tui_ctx etui;
 		hw_tui_init(&etui, stderr);
 		char emsg[640];
-		snprintf(emsg, sizeof(emsg), "%s not found in catalog (%s) or npmjs (HTTP %ld)", pkg, reg, status);
+		snprintf(emsg, sizeof(emsg), "%s not found in catalog (%s) or npmjs (HTTP %ld)", spec_name, use_reg, status);
 		hw_tui_error(&etui, "holywisp pm info", emsg,
 		             "run 'holywisp pm search <query>' or 'holywisp pm list' to verify the package name");
 		free(resp);
 		return 1;
+	}
+	if (req_ver && req_ver[0]) {
+		char resolved_ver[128] = "";
+		char *ver_json = NULL;
+		size_t ver_len = 0;
+		if (hw_hnpm_resolve_packument_version((const char *)resp, req_ver, resolved_ver, sizeof(resolved_ver),
+		                                      &ver_json, &ver_len) != 0) {
+			if (as_json) {
+				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"status\":404,"
+				       "\"error\":\"Version %s not found for package %s\"}\n",
+				       use_reg, spec_name, req_ver, req_ver, spec_name);
+			} else {
+				hw_tui_ctx etui;
+				hw_tui_init(&etui, stderr);
+				char emsg[640];
+				snprintf(emsg, sizeof(emsg), "Version %s not found for package %s", req_ver, spec_name);
+				hw_tui_error(&etui, "holywisp pm info", emsg, "omit @version to inspect available dist-tags/versions");
+			}
+			free(resp);
+			return 1;
+		}
+		if (as_json) {
+			printf("{\"ok\":true,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"versionInfo\":", use_reg,
+			       spec_name, resolved_ver);
+			fwrite(ver_json, 1, ver_len, stdout);
+			fputs(",\"package\":", stdout);
+			fwrite(resp, 1, resp_len, stdout);
+			fputs("}\n", stdout);
+			free(ver_json);
+			free(resp);
+			return 0;
+		}
+		free(ver_json);
 	}
 	if (as_json) {
 		fwrite(resp, 1, resp_len, stdout);
@@ -2818,7 +3052,7 @@ static int cmd_pm_info(int argc, char **argv) {
 	}
 	hw_tui_ctx tui;
 	hw_tui_init(&tui, stdout);
-	int rc = hw_hnpm_format_pm_info((const char *)resp, resp_len, reg, &tui, time(NULL));
+	int rc = hw_hnpm_format_pm_info((const char *)resp, resp_len, use_reg, &tui, time(NULL));
 	free(resp);
 	return rc == 0 ? 0 : 1;
 }
@@ -2962,38 +3196,13 @@ static int cmd_pm_wrapped(const char *label, int (*fn)(int, char **), int argc, 
 }
 
 static int cmd_pm(int argc, char **argv) {
-	if (argc < 2 || strcmp(argv[1], "list") == 0 || strcmp(argv[1], "ls") == 0) {
-		return (argc < 2) ? cmd_pm_list(1, argv) : cmd_pm_list(argc - 1, argv + 1);
-	}
+	if (argc < 2) return cmd_pm_list(1, argv);
 	const char *sub = argv[1];
-	if (strcmp(sub, "help") == 0 || strcmp(sub, "-h") == 0 || strcmp(sub, "--help") == 0) {
-		hw_tui_ctx tui;
-		hw_tui_init(&tui, stdout);
-		return hw_hnpm_format_help(&tui, 1);
-	}
-	if (strcmp(sub, "info") == 0) return cmd_pm_info(argc - 1, argv + 1);
-	if (strcmp(sub, "search") == 0) return cmd_pm_search(argc - 1, argv + 1);
-	if (strcmp(sub, "status") == 0) return cmd_pm_status(argc - 1, argv + 1);
-	if (strcmp(sub, "install") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 0);
-	if (strcmp(sub, "ci") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 1);
-	if (strcmp(sub, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
-	if (strcmp(sub, "login") == 0 || strcmp(sub, "signin") == 0) return cmd_login(argc - 1, argv + 1);
-	if (strcmp(sub, "whoami") == 0) return cmd_whoami(argc - 1, argv + 1);
-	if (strcmp(sub, "logout") == 0) return cmd_logout(argc - 1, argv + 1);
-	if (strcmp(sub, "build") == 0) {
-		return cmd_pm_wrapped("pm build", hw_hnpm_pm_build_cli, argc - 1, argv + 1,
-		                      "check HW_NPM_REGISTRY and output directory write permissions");
-	}
-	if (strcmp(sub, "verify") == 0) {
-		return cmd_pm_wrapped("pm verify", hw_hnpm_pm_verify_cli, argc - 1, argv + 1,
-		                      "run 'holywisp pm build' first to regenerate the static catalog");
-	}
-	if (strcmp(sub, "deploy") == 0) {
-		return cmd_pm_wrapped("pm deploy", hw_hnpm_pm_deploy_cli, argc - 1, argv + 1,
-		                      "verify Cloudflare Pages credentials and run 'holywisp pm verify'");
-	}
-	if (strcmp(sub, "browse") == 0 || strcmp(sub, "prune") == 0) {
-		return cmd_pkg(argc - 1, argv + 1);
+	if (strcmp(sub, "--help") == 0) return cmd_pm_help_cmd(argc - 1, argv + 1);
+	for (size_t i = 0; i < sizeof(k_pm_cmds) / sizeof(k_pm_cmds[0]); i++) {
+		if (strcmp(sub, k_pm_cmds[i].name) == 0 || (k_pm_cmds[i].alias && strcmp(sub, k_pm_cmds[i].alias) == 0)) {
+			return k_pm_cmds[i].fn(argc - 1, argv + 1);
+		}
 	}
 	hw_tui_ctx etui;
 	hw_tui_init(&etui, stderr);
@@ -3001,7 +3210,7 @@ static int cmd_pm(int argc, char **argv) {
 	snprintf(emsg, sizeof(emsg), "unknown subcommand '%s'", sub);
 	hw_tui_error(
 	    &etui, "holywisp pm", emsg,
-	    "run 'holywisp pm help' for all subcommands (list, info, search, status, install, publish, verify, deploy)");
+	    "run 'holywisp pm help' for all subcommands (list, info, search, status, install, ci, add, remove, update, publish, login, whoami, logout, browse, prune, build, verify, deploy)");
 	return 2;
 }
 
@@ -3012,7 +3221,8 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "help") == 0) {
 		hw_tui_ctx tui;
 		hw_tui_init(&tui, stdout);
-		return hw_hnpm_format_help(&tui, 0);
+		int pm_only = (argc >= 3 && (strcmp(argv[2], "pm") == 0 || strcmp(argv[2], "npm") == 0));
+		return hw_hnpm_format_help(&tui, pm_only);
 	}
 	/* Allow explicit edge forwarding via `holywisp audit --edge`. */
 	if (strcmp(cmd, "audit") == 0) {

@@ -1719,16 +1719,17 @@ int hw_mdn_parse_compat_json(const char *json, const char *query, const char *me
 		return -1;
 	}
 
-	char mdn_url[256] = "";
+	char raw_mdn_url[256] = "";
+	char mdn_url[320] = "";
 	char spec_url[320] = "";
 	char src_file[160] = "";
-	(void)j_obj_get_str(compat.start, "mdn_url", mdn_url, sizeof(mdn_url));
+	(void)j_obj_get_str(compat.start, "mdn_url", raw_mdn_url, sizeof(raw_mdn_url));
 	(void)j_obj_get_str(compat.start, "spec_url", spec_url, sizeof(spec_url));
 	(void)j_obj_get_str(compat.start, "source_file", src_file, sizeof(src_file));
-	if (mdn_url[0] == '/') {
-		char full[320];
-		snprintf(full, sizeof(full), "https://developer.mozilla.org%s", mdn_url);
-		snprintf(mdn_url, sizeof(mdn_url), "%s", full);
+	if (raw_mdn_url[0] == '/') {
+		snprintf(mdn_url, sizeof(mdn_url), "https://developer.mozilla.org%s", raw_mdn_url);
+	} else {
+		snprintf(mdn_url, sizeof(mdn_url), "%s", raw_mdn_url);
 	}
 
 	int standard_track = 0, deprecated = 0, experimental = 0;

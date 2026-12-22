@@ -27,6 +27,9 @@ int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrid
 int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
                          size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
 int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+int hw_hnpm_parse_pkg_spec(const char *spec, const char *default_registry, char *out_name, size_t name_cap,
+                           char *out_version, size_t version_cap, char *out_registry, size_t reg_cap,
+                           int *out_explicit_reg);
 int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
 typedef struct {
 	char www_authenticate[256];
@@ -234,6 +237,81 @@ int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_s
 	}
 	if (!found) return -1;
 	*out_idx = best_idx;
+	return 0;
+}
+
+/* Parse package spec with optional @<version> and registry suffix (@npmjs, @pm.eli.gift). */
+int hw_hnpm_parse_pkg_spec(const char *spec, const char *default_registry, char *out_name, size_t name_cap,
+                           char *out_version, size_t version_cap, char *out_registry, size_t reg_cap,
+                           int *out_explicit_reg) {
+	if (out_name && name_cap > 0) out_name[0] = '\0';
+	if (out_version && version_cap > 0) out_version[0] = '\0';
+	if (out_explicit_reg) *out_explicit_reg = 0;
+
+	const char *def_reg = (default_registry && default_registry[0]) ? default_registry : HW_NPM_DEFAULT_REGISTRY;
+	if (out_registry && reg_cap > 0) {
+		if (hw_hnpm_normalize_registry_url(def_reg, out_registry, reg_cap) != 0) return -1;
+	}
+	if (!spec) return -1;
+
+	while (*spec == ' ' || *spec == '\t' || *spec == '\r' || *spec == '\n') spec++;
+	size_t len = strlen(spec);
+	while (len > 0 && (spec[len - 1] == ' ' || spec[len - 1] == '\t' || spec[len - 1] == '\r' || spec[len - 1] == '\n'))
+		len--;
+	if (len == 0) return -1;
+
+	char rest[512];
+	if (len >= sizeof(rest)) return -1;
+	memcpy(rest, spec, len);
+	rest[len] = '\0';
+
+	static const struct {
+		const char *suf;
+		const char *reg;
+	} suffixes[] = {
+	    {"@npmjs.org", "https://registry.npmjs.org"},
+	    {"@registry.npmjs.org", "https://registry.npmjs.org"},
+	    {"@npmjs", "https://registry.npmjs.org"},
+	    {"@pm.eli.gift", "https://pm.eli.gift"},
+	};
+	for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+		size_t slen = strlen(suffixes[i].suf);
+		if (len > slen && ascii_eq_ci(rest + len - slen, suffixes[i].suf)) {
+			len -= slen;
+			rest[len] = '\0';
+			if (out_registry && reg_cap > 0) {
+				if (hw_hnpm_normalize_registry_url(suffixes[i].reg, out_registry, reg_cap) != 0) return -1;
+			}
+			if (out_explicit_reg) *out_explicit_reg = 1;
+			break;
+		}
+	}
+
+	const char *at = NULL;
+	if (rest[0] == '@') {
+		const char *slash = strchr(rest, '/');
+		if (slash) at = strchr(slash + 1, '@');
+	} else {
+		const char *p = strchr(rest, '@');
+		if (p && p > rest) at = p;
+	}
+
+	size_t name_len = at ? (size_t)(at - rest) : len;
+	if (name_len == 0 || (out_name && name_len >= name_cap)) return -1;
+	if (out_name) {
+		memcpy(out_name, rest, name_len);
+		out_name[name_len] = '\0';
+	}
+
+	if (at && out_version && version_cap > 0) {
+		const char *v = at + 1;
+		while (*v == ' ' || *v == '\t') v++;
+		size_t vlen = strlen(v);
+		while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) vlen--;
+		if (vlen >= version_cap) return -1;
+		memcpy(out_version, v, vlen);
+		out_version[vlen] = '\0';
+	}
 	return 0;
 }
 

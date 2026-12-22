@@ -1220,7 +1220,8 @@ static void parse_tags_array(const char *arr, char *out, size_t cap, int *deprec
 	p = json_ws(p + 1);
 	size_t o = 0;
 	while (*p && *p != ']') {
-		char tag[64] = "";
+		/* 80 bytes holds "Preferred:" (10) + pref (up to 63) + NUL without truncating. */
+		char tag[80] = "";
 		if (*p == '"') {
 			(void)json_read_str(p, tag, sizeof(tag));
 		} else if (*p == '{') {
