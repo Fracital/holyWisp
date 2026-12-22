@@ -11,12 +11,41 @@ body {
   margin: 0;
 }
 
+/* Suppress all transitions during theme switches so every descendant repaints instantaneously */
+html.ci-theme-switching,
+html.ci-theme-switching * {
+  transition: none !important;
+}
+
 a,
 button,
 input,
 select,
-summary {
+summary,
+.btn,
+.BtnGroup-item {
   transition: background-color var(--ci-motion), border-color var(--ci-motion), color var(--ci-motion), outline-color var(--ci-motion);
+}
+
+/* Explicit spacing helpers (not relying on utility classes that vary across Primer bundles) */
+.ci-icon-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ci-crumb-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ci-log-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 a:focus-visible,
@@ -399,6 +428,11 @@ a.ci-stat-cell:hover {
   background-color: var(--ci-hover);
   text-decoration: none;
   color: var(--ci-fg-primary);
+}
+
+a.ci-stat-cell[aria-current="page"] {
+  background-color: var(--ci-selected);
+  box-shadow: inset 0 -2px 0 var(--bgColor-accent-emphasis, var(--color-accent-emphasis));
 }
 
 .ci-stat-label {

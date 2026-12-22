@@ -3,7 +3,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
 ---
 
 <GitHubLayout title="Run details - holyWisp CI" includeActionsCss={true}>
-  <span slot="header-crumb" id="header-run-crumb" class="d-inline-flex flex-items-center gap-1 f6">
+  <span slot="header-crumb" id="header-run-crumb" class="ci-crumb-bar f6">
     <span class="ci-AppHeader-sep">/</span>
     <span class="color-fg-muted">Runs</span>
   </span>
@@ -80,7 +80,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       <div class="CheckRun flex-auto d-flex flex-column">
         <!-- Sticky GitHub CheckRun toolbar -->
         <div class="ci-log-toolbar CheckRun-header-wrapping">
-          <div class="d-flex flex-items-center gap-2 min-width-0">
+          <div class="ci-log-title-group">
             <span id="log-title" class="text-bold f5">Build logs</span>
             <span id="log-stats" class="f6 color-fg-muted ci-mono ci-tabular"></span>
           </div>
@@ -274,26 +274,26 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         : '';
 
       const branchHtml = run.branch
-        ? `<a href="/?branch=${encodeURIComponent(run.branch)}" class="branch-name d-inline-flex flex-items-center gap-1 ci-badge-link">
+        ? `<a href="/?branch=${encodeURIComponent(run.branch)}" class="branch-name ci-icon-text ci-badge-link">
             ${octicon('git-branch', 12)}
             <span>${escapeHtml(run.branch)}</span>
           </a>`
-        : `<span class="branch-name d-inline-flex flex-items-center gap-1">${octicon('git-branch', 12)}<span>-</span></span>`;
+        : `<span class="branch-name ci-icon-text">${octicon('git-branch', 12)}<span>-</span></span>`;
 
       const shaHtml = run.sha
-        ? `<span class="d-inline-flex flex-items-center gap-1 ci-mono">
+        ? `<span class="ci-icon-text ci-mono">
             ${octicon('git-commit', 12)}
             <a href="/?sha=${encodeURIComponent(run.sha)}" class="ci-meta-link" title="View all runs for commit ${escapeHtml(run.sha)}">${escapeHtml(shortSha(run.sha))}</a>
             <button type="button" id="btn-copy-sha" class="btn-octicon p-0 ml-1" title="Copy full SHA" aria-label="Copy full SHA">${octicon('copy', 12)}</button>
           </span>`
-        : `<span class="d-inline-flex flex-items-center gap-1 ci-mono">${octicon('git-commit', 12)}<span>-</span></span>`;
+        : `<span class="ci-icon-text ci-mono">${octicon('git-commit', 12)}<span>-</span></span>`;
 
       runMetaBarEl.innerHTML = `
         ${branchHtml}
         ${shaHtml}
         ${eventText}
         ${sandboxText}
-        <span class="d-inline-flex flex-items-center gap-1 ci-mono ci-tabular">
+        <span class="ci-icon-text ci-mono ci-tabular">
           ${octicon('clock', 12)}
           <span>${escapeHtml(formatDuration(run.durationMs))}</span>
         </span>
@@ -503,9 +503,21 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         })
         .join('');
 
+      function pushStepUrl(stepName: string) {
+        const url = new URL(window.location.href);
+        if (stepName) url.searchParams.set('step', stepName);
+        else url.searchParams.delete('step');
+        const next = url.pathname + url.search + url.hash;
+        const cur = window.location.pathname + window.location.search + window.location.hash;
+        if (next !== cur) {
+          window.history.pushState({ step: stepName }, '', next);
+        }
+      }
+
       stepNavListEl.querySelectorAll<HTMLButtonElement>('[data-step-jump]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.dataset.stepJump || '';
+          const grp = currentGroups.find((g) => g.id === id);
           selectedStepId = id;
           userToggledSteps.set(id, true);
           const detailsEl = document.getElementById(id) as HTMLDetailsElement | null;
@@ -513,6 +525,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
             detailsEl.open = true;
             detailsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
+          if (grp) pushStepUrl(grp.name);
           renderSidebarSteps(currentGroups);
           syncExpandAllButton();
         });
@@ -656,6 +669,14 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
           userToggledSteps.set(el.id, el.open);
           if (el.open) {
             selectedStepId = el.id;
+            const grp = currentGroups.find((g) => g.id === el.id);
+            if (grp) {
+              const url = new URL(window.location.href);
+              url.searchParams.set('step', grp.name);
+              const next = url.pathname + url.search + url.hash;
+              const cur = window.location.pathname + window.location.search + window.location.hash;
+              if (next !== cur) window.history.pushState({ step: grp.name }, '', next);
+            }
             renderSidebarSteps(currentGroups);
           }
           syncExpandAllButton();
@@ -667,7 +688,11 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
           ev.preventDefault();
           const num = parseInt(a.dataset.selectLine || '0', 10);
           selectedLineNum = num;
-          window.history.replaceState({}, '', `#L${num}`);
+          const next = `${window.location.pathname}${window.location.search}#L${num}`;
+          const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          if (next !== cur) {
+            window.history.pushState({ line: num }, '', next);
+          }
           stepsContainerEl.querySelectorAll('.ci-step-line.selected').forEach((row) => row.classList.remove('selected'));
           a.closest('.ci-step-line')?.classList.add('selected');
         });
@@ -751,6 +776,30 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       } catch {}
     });
 
+    function syncFromRunUrl() {
+      const hm = /^#L(\d+)$/.exec(window.location.hash);
+      selectedLineNum = hm ? parseInt(hm[1], 10) : null;
+      stepsContainerEl.querySelectorAll('.ci-step-line.selected').forEach((row) => row.classList.remove('selected'));
+      if (selectedLineNum !== null) {
+        stepsContainerEl.querySelector(`.ci-step-line[data-line-num="${selectedLineNum}"]`)?.classList.add('selected');
+      }
+      const urlStep = new URLSearchParams(window.location.search).get('step');
+      if (urlStep) {
+        const grp = currentGroups.find((g) => g.name.toLowerCase() === urlStep.toLowerCase() || g.id === urlStep);
+        if (grp) {
+          selectedStepId = grp.id;
+          userToggledSteps.set(grp.id, true);
+          const el = document.getElementById(grp.id) as HTMLDetailsElement | null;
+          if (el) el.open = true;
+          renderSidebarSteps(currentGroups);
+          syncExpandAllButton();
+        }
+      }
+    }
+
+    window.addEventListener('popstate', syncFromRunUrl);
+    window.addEventListener('hashchange', syncFromRunUrl);
+
     loadRunAndLogs();
               }
             } catch {}
@@ -783,6 +832,30 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         }, 1500);
       } catch {}
     });
+
+    function syncFromRunUrl() {
+      const hm = /^#L(\d+)$/.exec(window.location.hash);
+      selectedLineNum = hm ? parseInt(hm[1], 10) : null;
+      stepsContainerEl.querySelectorAll('.ci-step-line.selected').forEach((row) => row.classList.remove('selected'));
+      if (selectedLineNum !== null) {
+        stepsContainerEl.querySelector(`.ci-step-line[data-line-num="${selectedLineNum}"]`)?.classList.add('selected');
+      }
+      const urlStep = new URLSearchParams(window.location.search).get('step');
+      if (urlStep) {
+        const grp = currentGroups.find((g) => g.name.toLowerCase() === urlStep.toLowerCase() || g.id === urlStep);
+        if (grp) {
+          selectedStepId = grp.id;
+          userToggledSteps.set(grp.id, true);
+          const el = document.getElementById(grp.id) as HTMLDetailsElement | null;
+          if (el) el.open = true;
+          renderSidebarSteps(currentGroups);
+          syncExpandAllButton();
+        }
+      }
+    }
+
+    window.addEventListener('popstate', syncFromRunUrl);
+    window.addEventListener('hashchange', syncFromRunUrl);
 
     loadRunAndLogs();
         }, 2000);
@@ -818,7 +891,14 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         currentRawLogs = logsText;
 
         currentGroups = parseLogIntoSteps(runData, currentRawLogs);
-        if (!selectedStepId || !currentGroups.some((g) => g.id === selectedStepId)) {
+        const urlStep = new URLSearchParams(window.location.search).get('step');
+        const matchedUrlStep = urlStep
+          ? currentGroups.find((g) => g.name.toLowerCase() === urlStep.toLowerCase() || g.id === urlStep)
+          : null;
+        if (matchedUrlStep) {
+          selectedStepId = matchedUrlStep.id;
+          userToggledSteps.set(matchedUrlStep.id, true);
+        } else if (!selectedStepId || !currentGroups.some((g) => g.id === selectedStepId)) {
           const defaultOpen = currentGroups.find((g) => shouldStepOpenByDefault(g, currentGroups));
           selectedStepId = defaultOpen ? defaultOpen.id : currentGroups[0]?.id || '';
         }
@@ -904,6 +984,30 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         }, 1500);
       } catch {}
     });
+
+    function syncFromRunUrl() {
+      const hm = /^#L(\d+)$/.exec(window.location.hash);
+      selectedLineNum = hm ? parseInt(hm[1], 10) : null;
+      stepsContainerEl.querySelectorAll('.ci-step-line.selected').forEach((row) => row.classList.remove('selected'));
+      if (selectedLineNum !== null) {
+        stepsContainerEl.querySelector(`.ci-step-line[data-line-num="${selectedLineNum}"]`)?.classList.add('selected');
+      }
+      const urlStep = new URLSearchParams(window.location.search).get('step');
+      if (urlStep) {
+        const grp = currentGroups.find((g) => g.name.toLowerCase() === urlStep.toLowerCase() || g.id === urlStep);
+        if (grp) {
+          selectedStepId = grp.id;
+          userToggledSteps.set(grp.id, true);
+          const el = document.getElementById(grp.id) as HTMLDetailsElement | null;
+          if (el) el.open = true;
+          renderSidebarSteps(currentGroups);
+          syncExpandAllButton();
+        }
+      }
+    }
+
+    window.addEventListener('popstate', syncFromRunUrl);
+    window.addEventListener('hashchange', syncFromRunUrl);
 
     loadRunAndLogs();
   </script>

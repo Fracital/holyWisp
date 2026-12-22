@@ -1,0 +1,9 @@
+/* Extracted Primer utility rules previously loaded via global.css / github.css / repository.css.
+ * Restores exact spacing and layout utilities at ~250 bytes instead of 437 KB.
+ */
+
+.gap-1 { gap: var(--base-size-4, 4px) !important; }
+.gap-2 { gap: var(--base-size-8, 8px) !important; }
+.gap-3 { gap: var(--base-size-12, 12px) !important; }
+.full-width { width: 100%; }
+.full-width-p-0 { padding: 0; }

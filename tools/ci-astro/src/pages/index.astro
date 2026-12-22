@@ -78,10 +78,10 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           <span class="ci-stat-label">Queued</span>
           <span id="stat-queued" class="ci-stat-value color-fg-muted">-</span>
         </a>
-        <div class="ci-stat-cell">
+        <a id="stat-median-link" href="/?sort=duration" class="ci-stat-cell" data-nav-sort="duration" title="Sort runs by longest duration">
           <span class="ci-stat-label">Median duration</span>
           <span id="stat-median" class="ci-stat-value ci-mono">-</span>
-        </div>
+        </a>
         <a id="stat-busiest-link" href="/" class="ci-stat-cell">
           <span class="ci-stat-label">Busiest repo</span>
           <span id="stat-busiest" class="ci-stat-value ci-stat-value--sm">-</span>
@@ -214,6 +214,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       sha: string;
       branch: string;
       q: string;
+      sort: '' | 'duration';
       view: 'list' | 'grouped';
       live: boolean;
     }
@@ -229,6 +230,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         sha: p.get('sha') || '',
         branch: p.get('branch') || '',
         q: p.get('q') || '',
+        sort: p.get('sort') === 'duration' ? 'duration' : '',
         view: p.get('view') === 'grouped' ? 'grouped' : 'list',
         live: p.get('live') !== '0',
       };
@@ -243,6 +245,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       if (merged.sha) params.set('sha', merged.sha);
       if (merged.branch) params.set('branch', merged.branch);
       if (merged.q.trim()) params.set('q', merged.q.trim());
+      if (merged.sort === 'duration') params.set('sort', 'duration');
       if (merged.view === 'grouped') params.set('view', 'grouped');
       if (!merged.live) params.set('live', '0');
       const qs = params.toString();
@@ -298,8 +301,11 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     const statActiveEl = document.getElementById('stat-active')!;
     const statQueuedEl = document.getElementById('stat-queued')!;
     const statMedianEl = document.getElementById('stat-median')!;
+    const statMedianLink = document.getElementById('stat-median-link') as HTMLAnchorElement;
     const statBusiestEl = document.getElementById('stat-busiest')!;
     const statBusiestLink = document.getElementById('stat-busiest-link') as HTMLAnchorElement;
+    let searchDebounceTimer: number | null = null;
+    let statsRefreshTimer: number | null = null;
 
     function setDrawerOpen(open: boolean) {
       sidebarToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -341,6 +347,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         sha: '',
         branch: '',
         q: '',
+        sort: '',
         view: 'list',
       });
     }
@@ -398,7 +405,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
 
     function filterRuns(runs: CiRun[]): CiRun[] {
       const q = state.q.trim().toLowerCase();
-      return runs.filter((run) => {
+      const out = runs.filter((run) => {
         if (state.repo && run.repo !== state.repo && run.slug !== state.repo) return false;
         if (state.target && !runMatchesTarget(run, state.target)) return false;
         if (state.sha) {
@@ -418,21 +425,20 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         }
         return true;
       });
+      if (state.sort === 'duration') {
+        return [...out].sort((a, b) => (b.durationMs ?? -1) - (a.durationMs ?? -1));
+      }
+      return out;
+    }
+
+    function resolveRepoFullName(nameOrSlug: string): string {
+      if (!nameOrSlug) return '';
+      const found = allRepos.find((r) => r.fullName === nameOrSlug || r.slug === nameOrSlug);
+      return found ? found.fullName : nameOrSlug;
     }
 
     function renderStatsStrip() {
-      const liveStats = computeClientStats(allRuns);
-      // Merge server stats with live run counts so SSE updates keep the strip and table in lockstep
-      const s: CiStats = serverStats && allRuns.length === 0 ? serverStats : {
-        totalRuns: liveStats.totalRuns,
-        passed: liveStats.passed,
-        failed: liveStats.failed,
-        active: liveStats.active,
-        queued: liveStats.queued,
-        medianDurationMs: liveStats.medianDurationMs ?? serverStats?.medianDurationMs ?? null,
-        busiestRepo: liveStats.busiestRepo || serverStats?.busiestRepo || '',
-        busiestRepoCount: liveStats.busiestRepoCount || serverStats?.busiestRepoCount || 0,
-      };
+      const s: CiStats = serverStats ?? computeClientStats(allRuns);
 
       statTotalEl.textContent = String(s.totalRuns);
       statPassedEl.textContent = String(s.passed);
@@ -441,10 +447,15 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       statQueuedEl.textContent = String(s.queued);
       statMedianEl.textContent = formatDuration(s.medianDurationMs);
 
-      if (s.busiestRepo) {
-        statBusiestEl.textContent = `${s.busiestRepo} (${s.busiestRepoCount})`;
-        statBusiestLink.href = `/?repo=${encodeURIComponent(s.busiestRepo)}`;
-        statBusiestLink.dataset.navRepo = s.busiestRepo;
+      if (state.sort === 'duration') statMedianLink.setAttribute('aria-current', 'page');
+      else statMedianLink.removeAttribute('aria-current');
+      statMedianLink.href = buildUrlForState({ sort: state.sort === 'duration' ? '' : 'duration' });
+
+      const busiestFull = resolveRepoFullName(s.busiestRepo);
+      if (busiestFull) {
+        statBusiestEl.textContent = `${busiestFull} (${s.busiestRepoCount})`;
+        statBusiestLink.href = `/?repo=${encodeURIComponent(busiestFull)}`;
+        statBusiestLink.dataset.navRepo = busiestFull;
       } else {
         statBusiestEl.textContent = '-';
         statBusiestLink.href = '/';
@@ -458,9 +469,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         counts.set(r.repo, (counts.get(r.repo) || 0) + 1);
       }
 
-      allRunsCountEl.textContent = String(allRuns.length);
+      allRunsCountEl.textContent = String(serverStats?.totalRuns ?? allRuns.length);
       reposCountEl.textContent = String(allRepos.length);
-      const isAllActive = !state.repo && !state.target && !state.sha && !state.branch && state.status === 'all';
+      const isAllActive = !state.repo && !state.target && !state.sha && !state.branch && !state.sort && state.status === 'all';
       if (isAllActive) filterAllLink.setAttribute('aria-current', 'page');
       else filterAllLink.removeAttribute('aria-current');
 
@@ -472,7 +483,12 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       repoListEl.innerHTML = allRepos
         .map((repo) => {
           const isCurrent = state.repo === repo.fullName || state.repo === repo.slug;
-          const cnt = counts.get(repo.fullName) ?? repo.runCount ?? repo.runs ?? 0;
+          const cnt =
+            typeof repo.runCount === 'number'
+              ? repo.runCount
+              : typeof serverStats?.byRepo?.[repo.slug] === 'number'
+                ? serverStats.byRepo[repo.slug]
+                : (counts.get(repo.fullName) ?? 0);
           const href = buildUrlForState({ repo: repo.fullName, sha: '', branch: '' });
           const titleAttr = escapeHtml(`${repo.fullName} (${repo.defaultBranch}) - steps: ${repo.steps}`);
           return `<li>
@@ -504,15 +520,22 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     function computeTargetCounts(): Map<string, number> {
       const counts = new Map<string, number>();
       const known = new Set<string>(Object.keys(allTargets || {}));
+      if (serverStats?.byTarget) {
+        for (const k of Object.keys(serverStats.byTarget)) known.add(k);
+      }
       for (const r of allRuns) {
         for (const t of runTargetNames(r)) known.add(t);
       }
       for (const name of known) {
-        let cnt = 0;
-        for (const r of allRuns) {
-          if (runMatchesTarget(r, name)) cnt++;
+        if (serverStats?.byTarget && typeof serverStats.byTarget[name] === 'number') {
+          counts.set(name, serverStats.byTarget[name]);
+        } else {
+          let cnt = 0;
+          for (const r of allRuns) {
+            if (runMatchesTarget(r, name)) cnt++;
+          }
+          counts.set(name, cnt);
         }
-        counts.set(name, cnt);
       }
       return counts;
     }
@@ -598,6 +621,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       }
       if (state.status !== 'all') {
         chips.push(`<a href="${escapeHtml(buildUrlForState({ status: 'all' }))}" class="Label Label--secondary ci-badge-link" data-clear-key="status" title="Clear status filter">status: ${escapeHtml(state.status)} ${octicon('x', 11, 'ml-1')}</a>`);
+      }
+      if (state.sort === 'duration') {
+        chips.push(`<a href="${escapeHtml(buildUrlForState({ sort: '' }))}" class="Label Label--secondary ci-badge-link" data-clear-key="sort" title="Clear sort">sort: duration ${octicon('x', 11, 'ml-1')}</a>`);
       }
       activeFilterChipsEl.innerHTML = chips.join('');
     }
@@ -796,22 +822,30 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         : `<a href="${escapeHtml(buildUrlForState({ repo: run.repo, sha: '', branch: '' }))}" class="ci-run-title" data-nav-repo="${escapeHtml(run.repo)}">${escapeHtml(run.repo)}</a>`;
 
       const shaEl = run.sha
-        ? `<a href="${escapeHtml(buildUrlForState({ sha: run.sha, repo: '', branch: '' }))}" class="d-inline-flex flex-items-center gap-1 ci-mono ci-meta-link" data-nav-sha="${escapeHtml(run.sha)}" title="View all runs for commit ${escapeHtml(run.sha)}">
+        ? `<a href="${escapeHtml(buildUrlForState({ sha: run.sha, repo: '', branch: '' }))}" class="ci-icon-text ci-mono ci-meta-link" data-nav-sha="${escapeHtml(run.sha)}" title="View all runs for commit ${escapeHtml(run.sha)}">
             ${octicon('git-commit', 12)}
             <span>${escapeHtml(shortSha(run.sha))}</span>
           </a>`
-        : `<span class="d-inline-flex flex-items-center gap-1 ci-mono">${octicon('git-commit', 12)}<span>-</span></span>`;
+        : `<span class="ci-icon-text ci-mono">${octicon('git-commit', 12)}<span>-</span></span>`;
 
       const branchEl = run.branch
-        ? `<a href="${escapeHtml(buildUrlForState({ branch: run.branch }))}" class="branch-name d-inline-flex flex-items-center gap-1 ci-badge-link" data-nav-branch="${escapeHtml(run.branch)}" title="Filter by branch ${escapeHtml(run.branch)}">
+        ? `<a href="${escapeHtml(buildUrlForState({ branch: run.branch }))}" class="branch-name ci-icon-text ci-badge-link" data-nav-branch="${escapeHtml(run.branch)}" title="Filter by branch ${escapeHtml(run.branch)}">
             ${octicon('git-branch', 12)}
             <span>${escapeHtml(run.branch)}</span>
           </a>`
-        : `<span class="branch-name d-inline-flex flex-items-center gap-1">${octicon('git-branch', 12)}<span>-</span></span>`;
+        : `<span class="branch-name ci-icon-text">${octicon('git-branch', 12)}<span>-</span></span>`;
 
-      const statusHref = buildUrlForState({
-        status: st === 'success' || st === 'failure' || st === 'running' || st === 'queued' ? st : 'all',
-      });
+      const mappedStatus =
+        st === 'success' || st === 'passed'
+          ? 'success'
+          : st === 'failure' || st === 'failed' || st === 'error' || st === 'timed_out'
+            ? 'failure'
+            : st === 'running' || st === 'in_progress'
+              ? 'running'
+              : st === 'queued' || st === 'pending'
+                ? 'queued'
+                : 'all';
+      const statusHref = buildUrlForState({ status: mappedStatus });
 
       return `<div class="ci-run-left">
         <div class="mt-1">${statusIcon(st, 16)}</div>
@@ -819,7 +853,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           <div class="d-flex flex-items-center flex-wrap gap-2">
             ${repoLink}
             <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
-            <a href="${escapeHtml(statusHref)}" class="${stateLabelClass(st)} ci-badge-link" data-nav-status="${escapeHtml(st)}">${escapeHtml(st)}</a>
+            <a href="${escapeHtml(statusHref)}" class="${stateLabelClass(st)} ci-badge-link" data-nav-status="${escapeHtml(mappedStatus)}">${escapeHtml(st)}</a>
             ${liveStepText}
             ${run.event ? `<span class="ci-event-meta">via ${escapeHtml(run.event)}</span>` : ''}
             ${run.sandboxed === true ? `<span class="ci-event-meta" title="Bubblewrap sandboxed">bwrap</span>` : ''}
@@ -834,7 +868,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         </div>
       </div>
       <div class="ci-run-right">
-        <span class="d-inline-flex flex-items-center gap-1 ci-mono" title="Duration">
+        <span class="ci-icon-text ci-mono" title="Duration">
           ${octicon('clock', 12, 'color-fg-muted')}
           <span ${liveDurAttr}>${escapeHtml(formatDuration(displayDurMs))}</span>
         </span>
@@ -1096,13 +1130,35 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
           updateLiveToggleUi();
         });
 
+        function scheduleStatsSync() {
+          if (statsRefreshTimer !== null) return;
+          statsRefreshTimer = window.setTimeout(() => {
+            statsRefreshTimer = null;
+            fetchStats();
+            fetchSidebarData();
+          }, 300);
+        }
+
         const handleSnapshot = (ev: MessageEvent) => {
           try {
             const data = JSON.parse(ev.data);
-            const nextRuns = extractRunList(data);
-            if (nextRuns.length > 0 || Array.isArray(data?.runs) || Array.isArray(data)) {
-              const fp = computeRunsFingerprint(nextRuns);
-              allRuns = nextRuns;
+            const incoming = extractRunList(data);
+            if (incoming.length > 0) {
+              // Merge snapshot runs by id into allRuns; never truncate a larger /api/runs list
+              const byId = new Map<string, CiRun>();
+              for (const r of allRuns) byId.set(r.id, r);
+              for (const r of incoming) {
+                const prev = byId.get(r.id);
+                byId.set(r.id, prev ? {
+                  ...prev,
+                  ...r,
+                  steps: r.steps.length > 0 ? r.steps : prev.steps,
+                  targets: r.targets.length > 0 ? r.targets : prev.targets,
+                } : r);
+              }
+              const merged = Array.from(byId.values()).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+              const fp = computeRunsFingerprint(merged);
+              allRuns = merged;
               if (data?.stats) serverStats = normalizeStats(data.stats, allRuns);
               if (fp !== lastRunsFingerprint || !lastActualUpdateAt) {
                 lastRunsFingerprint = fp;
@@ -1126,6 +1182,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
               lastActualUpdateAt = Date.now();
               updateLastUpdatedLabel();
               patchSingleRunInDom(updated);
+              scheduleStatsSync();
             }
           } catch {}
         };
@@ -1145,6 +1202,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
             updateLastUpdatedLabel();
             const row = document.querySelector<HTMLElement>(`[data-run-row-id="${CSS.escape(remId)}"]`);
             if (row) row.remove();
+            scheduleStatsSync();
             renderStatsStrip();
             renderRepos();
             renderTargets();
@@ -1293,6 +1351,12 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         navigateTo({ view: a.dataset.viewMode === 'grouped' ? 'grouped' : 'list' });
         return;
       }
+      if (a.dataset.navSort !== undefined) {
+        ev.preventDefault();
+        const nextSort = state.sort === 'duration' ? '' : 'duration';
+        navigateTo({ sort: nextSort });
+        return;
+      }
       if (a.dataset.clearKey) {
         ev.preventDefault();
         const k = a.dataset.clearKey;
@@ -1301,6 +1365,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         else if (k === 'sha') navigateTo({ sha: '' });
         else if (k === 'branch') navigateTo({ branch: '' });
         else if (k === 'status') navigateTo({ status: 'all' });
+        else if (k === 'sort') navigateTo({ sort: '' });
       }
     });
 
@@ -1309,7 +1374,17 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     });
 
     searchInputEl.addEventListener('input', () => {
-      navigateTo({ q: searchInputEl.value }, true);
+      state = { ...state, q: searchInputEl.value };
+      renderRuns();
+      if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = window.setTimeout(() => {
+        searchDebounceTimer = null;
+        const nextUrl = buildUrlForState(state);
+        const curUrl = window.location.pathname + window.location.search;
+        if (nextUrl !== curUrl) {
+          window.history.pushState(state, '', nextUrl);
+        }
+      }, 350);
     });
 
     liveToggleBtn.addEventListener('click', () => {

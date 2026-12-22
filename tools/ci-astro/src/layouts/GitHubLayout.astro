@@ -1,5 +1,6 @@
 ---
 import '../styles/tokens.css';
+import '../styles/primer-utilities.css';
 import '../styles/ci-overrides.css';
 
 interface Props {
@@ -102,16 +103,26 @@ const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
       const root = document.documentElement;
       const themeBtns = document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]');
 
+      function commitThemePaint() {
+        root.classList.add('ci-theme-switching');
+        void root.offsetWidth;
+        window.setTimeout(() => {
+          root.classList.remove('ci-theme-switching');
+        }, 50);
+      }
+
       function ensureDarkDimmedCss() {
         if (document.getElementById('hw-dark-dimmed-css')) return;
         const link = document.createElement('link');
         link.id = 'hw-dark-dimmed-css';
         link.rel = 'stylesheet';
         link.href = '/github-css/dark_dimmed-14b50eb191edb797.css';
+        link.addEventListener('load', () => commitThemePaint());
         document.head.appendChild(link);
       }
 
       function applyTheme(choice: string) {
+        root.classList.add('ci-theme-switching');
         if (choice === 'light') {
           root.setAttribute('data-color-mode', 'light');
           root.setAttribute('data-light-theme', 'light');
@@ -133,6 +144,16 @@ const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
         } catch (_) {}
         themeBtns.forEach((btn) => {
           btn.setAttribute('aria-pressed', btn.dataset.themeChoice === choice ? 'true' : 'false');
+        });
+        commitThemePaint();
+      }
+
+      const colorSchemeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+      if (colorSchemeMq && typeof colorSchemeMq.addEventListener === 'function') {
+        colorSchemeMq.addEventListener('change', () => {
+          if (root.getAttribute('data-color-mode') === 'auto') {
+            commitThemePaint();
+          }
         });
       }
 

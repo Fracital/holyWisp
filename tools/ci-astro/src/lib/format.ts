@@ -234,6 +234,8 @@ export interface CiStats {
   medianDurationMs: number | null;
   busiestRepo: string;
   busiestRepoCount: number;
+  byRepo: Record<string, number>;
+  byTarget: Record<string, number>;
 }
 
 export function computeMedianDurationMs(runs: CiRun[]): number | null {
@@ -280,7 +282,19 @@ export function computeClientStats(runs: CiRun[]): CiStats {
     medianDurationMs: computeMedianDurationMs(runs),
     busiestRepo,
     busiestRepoCount,
+    byRepo: Object.fromEntries(repoCounts.entries()),
+    byTarget: {},
   };
+}
+
+function asCountMap(v: unknown): Record<string, number> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const n = asNumberOrNull(val);
+    if (n !== null) out[k] = n;
+  }
+  return out;
 }
 
 export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): CiStats {
@@ -298,6 +312,9 @@ export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): Ci
   const active = asNumberOrNull(src.active ?? src.running) ?? 0;
   const queued = asNumberOrNull(src.queued ?? src.pending) ?? 0;
   const medianDurationMs = asNumberOrNull(src.medianDurationMs ?? src.medianMs);
+  const byRepo = asCountMap(src.byRepo);
+  const byTarget = asCountMap(src.byTarget);
+
   let busiestRepo = '';
   let busiestRepoCount = 0;
   if (typeof src.busiestRepo === 'string') {
@@ -307,6 +324,14 @@ export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): Ci
     const br = src.busiestRepo as Record<string, unknown>;
     busiestRepo = asString(br.repo || br.fullName || br.name);
     busiestRepoCount = asNumberOrNull(br.count ?? br.runs) ?? 0;
+  }
+  if (!busiestRepo) {
+    for (const [k, cnt] of Object.entries(byRepo)) {
+      if (cnt > busiestRepoCount) {
+        busiestRepo = k;
+        busiestRepoCount = cnt;
+      }
+    }
   }
   if (!busiestRepo && fallbackRuns.length > 0) {
     const fb = computeClientStats(fallbackRuns);
@@ -322,6 +347,8 @@ export function normalizeStats(payload: unknown, fallbackRuns: CiRun[] = []): Ci
     medianDurationMs,
     busiestRepo,
     busiestRepoCount,
+    byRepo,
+    byTarget,
   };
 }
 
