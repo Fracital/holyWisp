@@ -98,13 +98,21 @@ static void hdr_init(hw_shm_hdr *hdr, size_t total_size, size_t header_bytes) {
 	atomic_store_explicit(&hdr->magic, HW_SHM_HDR_MAGIC, memory_order_release);
 }
 
-static int hdr_wait_ready(const hw_shm_hdr *hdr) {
+static int hdr_wait_ready(const hw_shm_hdr *hdr, uint32_t *magic_out) {
+	uint32_t magic = 0U;
 	for (int attempt = 0; attempt < 200; attempt++) {
-		uint32_t magic = atomic_load_explicit(&hdr->magic, memory_order_acquire);
-		if (magic == HW_SHM_HDR_MAGIC) return 0;
-		if (magic != 0U) return -1;
+		magic = atomic_load_explicit(&hdr->magic, memory_order_acquire);
+		if (magic == HW_SHM_HDR_MAGIC) {
+			if (magic_out) *magic_out = magic;
+			return 0;
+		}
+		if (magic != 0U) {
+			if (magic_out) *magic_out = magic;
+			return -1;
+		}
 		(void)hw_sys_poll_us(NULL, 0, 1000);
 	}
+	if (magic_out) *magic_out = magic;
 	return -1;
 }
 
@@ -178,15 +186,6 @@ hw_shm_arena *hw_shm_arena_open(const char *name, size_t size_bytes, uint32_t fl
 					errno = EINVAL;
 					return NULL;
 				}
-				if (size_bytes > 0 && actual_size < size_bytes) {
-					arena_set_err(err, err_cap,
-					              "hw_shm_arena_open(%s): existing segment size %zu is smaller than requested %zu",
-					              name, actual_size, size_bytes);
-					close(fd);
-					free(arena);
-					errno = EINVAL;
-					return NULL;
-				}
 				map_size = actual_size;
 			}
 			void *base = hw_sys_shm_map(fd, map_size, writable);
@@ -206,10 +205,32 @@ hw_shm_arena *hw_shm_arena_open(const char *name, size_t size_bytes, uint32_t fl
 				if (created) {
 					hdr_init(hdr, map_size, hdr_bytes);
 				} else {
-					if (hdr_wait_ready(hdr) != 0 || hdr->abi_version != HW_SHM_ABI_VERSION ||
-					    hdr->total_size > (uint64_t)map_size) {
+					uint32_t seen_magic = 0U;
+					if (hdr_wait_ready(hdr, &seen_magic) != 0) {
+						// Never unlink a foreign segment: another live process may own and actively map it.
+						// Return EEXIST so callers distinguish a name collision from a missing or invalid arena.
+						arena_set_err(err, err_cap,
+						              "hw_shm_arena_open(%s): foreign segment magic 0x%08x (expected 0x%08x, size %zu)",
+						              name, (unsigned)seen_magic, (unsigned)HW_SHM_HDR_MAGIC, actual_size);
+						hw_sys_shm_unmap(base, map_size);
+						close(fd);
+						free(arena);
+						errno = EEXIST;
+						return NULL;
+					}
+					if (hdr->abi_version != HW_SHM_ABI_VERSION || hdr->total_size > (uint64_t)map_size) {
 						arena_set_err(err, err_cap, "hw_shm_arena_open(%s): invalid or incompatible arena header",
 						              name);
+						hw_sys_shm_unmap(base, map_size);
+						close(fd);
+						free(arena);
+						errno = EINVAL;
+						return NULL;
+					}
+					if (size_bytes > 0 && actual_size < size_bytes) {
+						arena_set_err(err, err_cap,
+						              "hw_shm_arena_open(%s): existing segment size %zu is smaller than requested %zu",
+						              name, actual_size, size_bytes);
 						hw_sys_shm_unmap(base, map_size);
 						close(fd);
 						free(arena);

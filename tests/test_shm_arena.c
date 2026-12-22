@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #ifdef HW_SHM_PLUGIN_PATH
+#include "holywisp/sys.h"
+
 #include <dlfcn.h>
 
 #include <sys/wait.h>
@@ -223,6 +225,94 @@ static void test_dlsym_rtld_default_from_rtld_local_so(void) {
 
 	dlclose(dl);
 }
+
+static void test_foreign_magic_collision(void) {
+	// A leftover POSIX shm segment with a foreign header magic (e.g. Holt's 0x484f4c54 "HOLT"
+	// created by an earlier POSIX fallback run) must not silently pin a plugin to the fallback path.
+	// hw_shm_arena_open() must refuse to touch or unlink the foreign segment, return NULL with
+	// errno = EEXIST, and report the observed magic in err even when the foreign segment is smaller
+	// than the requested arena size.
+	const uint32_t foreign_magic = 0x484f4c54U; // "HOLT" in little-endian
+	const size_t foreign_size = 32768U;
+	const size_t requested_size = 65536U;
+
+	char name[64];
+	make_arena_name(name, sizeof(name), "fm");
+
+	int created = 0;
+	size_t actual = 0;
+	int fd = hw_sys_shm_open(name, foreign_size, 1, 1, &created, &actual);
+	CHECK(fd >= 0 && created == 1, "failed to seed foreign shm segment: errno %d", errno);
+
+	void *base = hw_sys_shm_map(fd, foreign_size, 1);
+	CHECK(base != NULL, "failed to map foreign shm segment: errno %d", errno);
+	memset(base, 0, foreign_size);
+	memcpy(base, &foreign_magic, sizeof(foreign_magic));
+	hw_sys_shm_unmap(base, foreign_size);
+	close(fd);
+
+	// 1. Smaller foreign segment (matches the live edge /dev/shm/holt_shared_v1 incident).
+	char err[256];
+	memset(err, 0, sizeof(err));
+	errno = 0;
+	hw_shm_arena *a = hw_shm_arena_open(name, requested_size, HW_SHM_CREATE | HW_SHM_READ | HW_SHM_WRITE, err,
+	                                    sizeof(err));
+	CHECK(a == NULL, "hw_shm_arena_open must reject a foreign-magic segment");
+	CHECK_EQ(errno, EEXIST);
+	CHECK(strstr(err, "foreign segment magic 0x484f4c54") != NULL, "unexpected error message: %s", err);
+
+	// 2. Same-size foreign segment must also return NULL with EEXIST.
+	memset(err, 0, sizeof(err));
+	errno = 0;
+	a = hw_shm_arena_open(name, foreign_size, HW_SHM_CREATE | HW_SHM_READ | HW_SHM_WRITE, err, sizeof(err));
+	CHECK(a == NULL, "hw_shm_arena_open must reject a same-size foreign-magic segment");
+	CHECK_EQ(errno, EEXIST);
+	CHECK(strstr(err, "foreign segment magic 0x484f4c54") != NULL, "unexpected error message: %s", err);
+
+	// 3. The foreign segment must still exist intact (never unlinked or overwritten).
+	int check_created = 0;
+	size_t check_size = 0;
+	int check_fd = hw_sys_shm_open(name, 0U, 0, 0, &check_created, &check_size);
+	CHECK(check_fd >= 0 && check_size == foreign_size, "foreign segment was removed or resized");
+	void *check_base = hw_sys_shm_map(check_fd, foreign_size, 0);
+	CHECK(check_base != NULL, "failed to re-map foreign segment");
+	uint32_t seen_magic = 0U;
+	memcpy(&seen_magic, check_base, sizeof(seen_magic));
+	CHECK_EQ(seen_magic, foreign_magic);
+	hw_sys_shm_unmap(check_base, foreign_size);
+	close(check_fd);
+
+	(void)hw_sys_shm_unlink(name);
+}
+
+static void test_size_mismatch_distinct_from_collision(void) {
+	// An existing valid HWSM arena smaller than requested must fail with EINVAL and a size error,
+	// distinct from EEXIST (foreign-magic collision) and ENOENT (absent segment).
+	char name[64];
+	make_arena_name(name, sizeof(name), "sz");
+
+	char err[256];
+	hw_shm_arena *small = hw_shm_arena_open(name, 32768U, HW_SHM_CREATE | HW_SHM_READ | HW_SHM_WRITE, err, sizeof(err));
+	CHECK(small != NULL, "failed to create valid small arena: %s", err);
+
+	memset(err, 0, sizeof(err));
+	errno = 0;
+	hw_shm_arena *larger = hw_shm_arena_open(name, 65536U, HW_SHM_CREATE | HW_SHM_READ | HW_SHM_WRITE, err,
+	                                         sizeof(err));
+	CHECK(larger == NULL, "opening small valid arena with larger size must fail");
+	CHECK_EQ(errno, EINVAL);
+	CHECK(strstr(err, "existing segment size 32768 is smaller than requested 65536") != NULL,
+	      "unexpected size error message: %s", err);
+
+	// Attaching with size_bytes == 0 accepts the existing arena size without growing it.
+	memset(err, 0, sizeof(err));
+	hw_shm_arena *attach = hw_shm_arena_open(name, 0U, HW_SHM_READ | HW_SHM_WRITE, err, sizeof(err));
+	CHECK(attach != NULL, "attaching with size_bytes=0 must succeed: %s", err);
+	CHECK_EQ(hw_shm_arena_size(attach), 32768U);
+
+	hw_shm_arena_close(attach);
+	hw_shm_arena_close(small);
+}
 #endif
 
 int main(void) {
@@ -231,6 +321,8 @@ int main(void) {
 #ifdef HW_SHM_PLUGIN_PATH
 	RUN(test_cross_process_visibility);
 	RUN(test_dlsym_rtld_default_from_rtld_local_so);
+	RUN(test_foreign_magic_collision);
+	RUN(test_size_mismatch_distinct_from_collision);
 #endif
 	return 0;
 }

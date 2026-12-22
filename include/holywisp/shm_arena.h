@@ -61,6 +61,8 @@ typedef struct hw_shm_slot_view {
 
 // Open or create a host-owned shared memory arena. Returns NULL on failure and writes a
 // NUL-terminated error message into err[0..err_cap) when err is non-NULL and err_cap > 0.
+// If a segment already exists at `name` with a non-HWSM header magic, returns NULL with
+// errno = EEXIST without unlinking the foreign segment.
 hw_shm_arena *hw_shm_arena_open(const char *name, size_t size_bytes, uint32_t flags, char *err, size_t err_cap);
 
 // Mapped base address of the arena, or NULL if arena is NULL.
