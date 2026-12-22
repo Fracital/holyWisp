@@ -59,9 +59,9 @@ build_binaries() {
 		echo "    dpkg-buildflags: $ldflags"
 	fi
 	cmake -S "$root" -B "$root/build/pkg" -G "${GENERATOR:-Ninja}" \
-		-DCMAKE_BUILD_TYPE=Release -DHW_BUILD_TESTS=OFF -DHW_VERSION_SUFFIX="" \
-		${flags[@]+"${flags[@]}"} >/dev/null
-	cmake --build "$root/build/pkg" >/dev/null
+		-DCMAKE_BUILD_TYPE=Release -DHW_BUILD_TESTS=OFF -DHW_LTO=OFF -DHW_VERSION_SUFFIX="" \
+		${flags[@]+"${flags[@]}"}
+	cmake --build "$root/build/pkg"
 	"$root/build/pkg/holywisp" --version
 }
 

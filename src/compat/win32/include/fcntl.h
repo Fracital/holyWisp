@@ -12,6 +12,12 @@
 #define F_SETFL 4
 
 #define FD_CLOEXEC 1
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 // Only ever a status flag of a socket; it shares no call with the runtime's O_ flags.
 #define O_NONBLOCK 0x40000000
 

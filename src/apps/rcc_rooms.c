@@ -8387,7 +8387,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 			hw_buf_free(&del_pkt);
 		}
 		if (reaps[i].ws && reaps[i].ws->close) {
-			reaps[i].ws->close(reaps[i].ws, 4008, "inactivity timeout");
+			(reaps[i].ws->close)(reaps[i].ws, 4008, "inactivity timeout");
 		}
 		room_deferred_flush(&reaps[i].def);
 		if (reaps[i].has_psnap) presence_enqueue(st, reaps[i].psnap);
@@ -8545,7 +8545,7 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 	if (data && len > 0 && len <= HW_RCC_MAX_HTTP_BODY &&
 	    j_object_get_str((const char *)data, len, "t", kind, sizeof(kind)) == 0) {
 		if (strcmp(kind, "close") == 0) {
-			s->ws->close(s->ws, 1000, "client close");
+			(s->ws->close)(s->ws, 1000, "client close");
 		} else if (strcmp(kind, "ping") == 0) {
 			s->last_keepalive_us = now_us(CLOCK_MONOTONIC);
 			session_send_control(s, "{\"t\":\"pong\"}");
@@ -10403,7 +10403,7 @@ static int rcc_checkpoint_save(rcc_rooms_state *st, int send_restart_close, size
 				}
 			}
 			if (ws->close) {
-				ws->close(ws, 1012, "server restart");
+				(ws->close)(ws, 1012, "server restart");
 			}
 		}
 	}
@@ -11004,12 +11004,12 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		}
 		if (!room) {
 			pthread_mutex_unlock(&st->mu);
-			conn->close(conn, 4004, "no such room");
+			(conn->close)(conn, 4004, "no such room");
 			return 1;
 		}
 		if (room->active_players >= room->max_players) {
 			pthread_mutex_unlock(&st->mu);
-			conn->close(conn, 4009, "room full");
+			(conn->close)(conn, 4009, "room full");
 			return 1;
 		}
 
@@ -11033,14 +11033,14 @@ static int rcc_rooms_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 		}
 		if (tv != 0 && matched_rs_idx < 0) {
 			pthread_mutex_unlock(&st->mu);
-			conn->close(conn, 4003, "invalid join ticket");
+			(conn->close)(conn, 4003, "invalid join ticket");
 			return 1;
 		}
 
 		rcc_session *s = slab_alloc(room);
 		if (!s) {
 			pthread_mutex_unlock(&st->mu);
-			conn->close(conn, 1011, "oom");
+			(conn->close)(conn, 1011, "oom");
 			return 1;
 		}
 		s->st = st;

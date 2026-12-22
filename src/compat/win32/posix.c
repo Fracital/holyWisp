@@ -736,6 +736,25 @@ void *memmem(const void *haystack, size_t haystack_len, const void *needle, size
 	return NULL;
 }
 
+char *strcasestr(const char *haystack, const char *needle) {
+	if (!haystack || !needle) return NULL;
+	if (!*needle) return (char *)(uintptr_t)haystack;
+	size_t nlen = strlen(needle);
+	for (const char *h = haystack; *h; h++) {
+		size_t i = 0;
+		while (i < nlen && h[i]) {
+			unsigned char a = (unsigned char)h[i];
+			unsigned char b = (unsigned char)needle[i];
+			if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+			if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+			if (a != b) break;
+			i++;
+		}
+		if (i == nlen) return (char *)(uintptr_t)h;
+	}
+	return NULL;
+}
+
 int hw_w32_rename(const char *from, const char *to) {
 	if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
 	DWORD err = GetLastError();

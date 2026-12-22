@@ -47,7 +47,7 @@ server is in the holywisp package.
 %autosetup -n %{name}-%{version}
 
 %build
-%cmake -G Ninja -DHW_BUILD_TESTS=OFF -DHW_VERSION_SUFFIX="" -DCMAKE_BUILD_TYPE=Release
+%cmake -G Ninja -DHW_BUILD_TESTS=OFF -DHW_LTO=OFF -DHW_VERSION_SUFFIX="" -DCMAKE_BUILD_TYPE=Release
 %cmake_build
 
 %install
