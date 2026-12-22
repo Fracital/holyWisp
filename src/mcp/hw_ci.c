@@ -804,14 +804,35 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "lint") == 0) {
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for lint step\n");
+			return 0;
+		}
 		const char *argv[] = {"npm", "run", "lint", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "prose") == 0) {
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for prose step\n");
+			return 0;
+		}
 		const char *argv[] = {"npm", "run", "check:prose", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "typecheck") == 0) {
+		char pkg_path[640];
+		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		if (!file_exists(pkg_path)) {
+			if (dur_ms) *dur_ms = 0;
+			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for typecheck step\n");
+			return 0;
+		}
 		const char *argv[] = {"npm", "run", "check", NULL};
 		return run_exec_capture(cwd, argv, envp, use_bwrap, log_buf, log_cap, dur_ms);
 	}
@@ -824,8 +845,17 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			const char *argv[] = {"cmake", "--build", "/home/dev/src/FlyingGorilla/server/build-c", NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
 		}
-		char pkg_path[640];
+		if (strcmp(repo->slug, "holt") == 0 && file_exists("/home/dev/src/holt/build-c-release")) {
+			const char *argv[] = {"cmake", "--build", "/home/dev/src/holt/build-c-release", NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		char pkg_path[640], cargo_path[640];
 		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		snprintf(cargo_path, sizeof(cargo_path), "%s/Cargo.toml", cwd);
+		if (!file_exists(pkg_path) && file_exists(cargo_path)) {
+			const char *argv[] = {"cargo", "build", NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
 		if (!file_exists(pkg_path)) {
 			if (dur_ms) *dur_ms = 0;
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for build step\n");
@@ -845,8 +875,18 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			                      "--output-on-failure", NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
 		}
-		char pkg_path[640];
+		if (strcmp(repo->slug, "holt") == 0 && file_exists("/home/dev/src/holt/build-c-release")) {
+			const char *argv[] = {"ctest", "--test-dir", "/home/dev/src/holt/build-c-release", "--output-on-failure",
+			                      NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
+		char pkg_path[640], cargo_path[640];
 		snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", cwd);
+		snprintf(cargo_path, sizeof(cargo_path), "%s/Cargo.toml", cwd);
+		if (!file_exists(pkg_path) && file_exists(cargo_path)) {
+			const char *argv[] = {"cargo", "test", NULL};
+			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
+		}
 		if (!file_exists(pkg_path)) {
 			if (dur_ms) *dur_ms = 0;
 			if (log_buf && log_cap) snprintf(log_buf, log_cap, "[skip] no root package.json for test step\n");

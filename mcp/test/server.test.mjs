@@ -1099,8 +1099,8 @@ test("registry configures vibeos SIGHUP reload and powermouse web/so/all deploy 
   assert.equal(PROJECTS.vibeos.deploy.modes.web.reloadUnit, "abulxt-edge-wisp.service");
   assert.equal(PROJECTS.vibeos.deploy.modes.quick.reloadUnit, "abulxt-edge-wisp.service");
   assert.ok(PROJECTS.powermouse.builds.web);
-  assert.equal(PROJECTS.powermouse.deploy.modes.web.kind, "rsync");
-  assert.equal(PROJECTS.powermouse.deploy.modes.web.remoteDir, "/srv/edge-sites/powermouse/current");
+  assert.equal(PROJECTS.powermouse.deploy.modes.web.kind, "rsync-release");
+  assert.equal(PROJECTS.powermouse.deploy.modes.web.releaseBase, "/srv/edge-sites/powermouse");
   assert.equal(PROJECTS.powermouse.deploy.modes.web.reloadUnit, "abulxt-edge-wisp.service");
   assert.equal(PROJECTS.powermouse.deploy.modes.all.kind, "multi");
   assert.deepEqual(PROJECTS.powermouse.deploy.modes.all.steps, ["so", "web"]);

@@ -157,11 +157,11 @@ export const PROJECTS = {
           healthUrls: ["https://stomp.fracit.al/", "https://stomp.fracit.al/api/status"],
         },
         web: {
-          kind: "rsync",
+          kind: "rsync-release",
           host: EDGE_HOST,
           localDir: "dist-demo",
-          remoteDir: "/srv/edge-sites/powermouse/current",
-          delete: true,
+          releaseBase: "/srv/edge-sites/powermouse",
+          keepReleases: 5,
           reloadUnit: "abulxt-edge-wisp.service",
           healthUrls: ["https://stomp.fracit.al/", "https://stomp.fracit.al/config.js"],
         },
@@ -364,11 +364,11 @@ export const PROJECTS = {
     deploy: {
       modes: {
         web: {
-          kind: "rsync",
+          kind: "rsync-release",
           host: EDGE_HOST,
           localDir: "dist",
-          remoteDir: "/srv/edge-sites/fracital/current",
-          mkdir: true,
+          releaseBase: "/srv/edge-sites/fracital",
+          keepReleases: 5,
           reloadUnit: null,
           healthUrls: ["https://fracit.al/"],
         },

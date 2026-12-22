@@ -4551,14 +4551,25 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 }
 
 static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, int raised, hw_buf *out) {
-	// Native R15 Animate LocalScript (ToolNoneAnim 507768375) drives the right shoulder cleanly.
-	// Mutating RightShoulderRigAttachment (21130) CFrame on top of it double-rotates and repositions
-	// the arm into impossible angles, so keep this a no-op.
-	(void)st;
+	// Rotate the real indexed RightShoulder Motor6D C0 (never RightShoulderRigAttachment 21130)
+	// so holding a tool raises the right arm straight forward and unequipping restores rest pose.
 	(void)is_guest;
-	(void)raised;
-	(void)out;
-	return 0;
+	if (!st || !out || !st->template_has_right_shoulder || st->template_right_shoulder_id == 0 ||
+	    st->template_motor_c0_prop_id == 0) {
+		return 0;
+	}
+	uint8_t prop_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
+	// Rest pivot of RightShoulder on R15 UpperTorso matches template attachment 21130 (+1.000, +0.563, 0.0).
+	static const float rot_rest[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+	// Rx(+90 deg): local arm down (0, -1, 0) maps to forward (0, 0, -1).
+	static const float rot_raised[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
+	const float *rot = raised ? rot_raised : rot_rest;
+	uint8_t rid = hw_rcc_rot_to_id(rot);
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) |
+	         put_bytes(out, prop_le, 2) | put_u8(out, 1u) | put_f32(out, 1.000f) | put_f32(out, 0.563f) |
+	         put_f32(out, 0.0f) | put_u8(out, rid);
+	if (!rid) rc |= put_quat(out, rot);
+	return rc == 0 ? 1 : -1;
 }
 
 static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind, int equipped) {
