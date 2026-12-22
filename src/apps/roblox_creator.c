@@ -1050,7 +1050,7 @@ static int creator_init_schema(creator_state *st, char *err, size_t err_cap) {
 		hw_app_pg_result res;
 		memset(&res, 0, sizeof(res));
 		if (pg_exec(st->pg, STMTS[i], 0, NULL, &res) != 0) {
-			if (err && err_cap) snprintf(err, err_cap, "creator schema stmt %zu failed: %s", i, res.err);
+			if (err && err_cap) snprintf(err, err_cap, "creator schema stmt %zu failed: %.200s", i, res.err);
 			pg_result_free(&res);
 			return -1;
 		}

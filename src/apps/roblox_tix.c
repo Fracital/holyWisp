@@ -543,7 +543,7 @@ static int tix_init_schema(tix_state *st, char *err, size_t err_cap) {
 		memset(&res, 0, sizeof(res));
 		if (pg_exec(st->pg, STMTS[i], 0, NULL, &res) != 0) {
 			if (err && err_cap > 0) {
-				snprintf(err, err_cap, "tix migration %zu failed: %s", i, res.err[0] ? res.err : "pg error");
+				snprintf(err, err_cap, "tix migration %zu failed: %.200s", i, res.err[0] ? res.err : "pg error");
 			}
 			pg_result_free(&res);
 			return -1;
