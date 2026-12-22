@@ -2572,6 +2572,7 @@ typedef struct rcc_session {
 	uint64_t join_us;
 	uint64_t last_keepalive_us;
 	uint64_t forcefield_until_us;
+	uint64_t last_move_us;
 	uint64_t last_sword_us;
 	uint64_t sword_swing_until_us;
 	uint32_t sword_swing_tool_id;
@@ -2582,6 +2583,7 @@ typedef struct rcc_session {
 	uint8_t logged_unknown_dgrams;
 	uint8_t settle_spawn_sent;
 	uint8_t has_pos;
+	uint8_t pos_dirty;
 	uint8_t peers_synced;
 	uint8_t guest_gender;
 	char resume_token[33];
@@ -4668,6 +4670,7 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 						s->walk_phase += dist * 1.4f;
 						if (s->walk_phase > 628.3185f) s->walk_phase -= 628.3185f;
 						s->last_yaw = atan2f(-dx, -dz);
+						s->last_move_us = now_m;
 					} else if (dist <= 0.02f) {
 						s->walk_phase = 0.0f;
 					}
@@ -4676,6 +4679,7 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 				s->last_pos[1] = y;
 				s->last_pos[2] = z;
 				s->has_pos = 1;
+				s->pos_dirty = 1;
 				if (y < fall_h) {
 					do_respawn = 1;
 					s->void_respawns++;
@@ -4683,6 +4687,7 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 				}
 				if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
 					s->last_bcast_us = now_m;
+					s->pos_dirty = 0;
 					do_bcast = 1;
 				}
 				float bcast_walk = s->walk_phase;
@@ -6894,6 +6899,7 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				float dist = hypotf(ddx, ddz);
 				if (dist > 0.02f && dist < 20.0f) {
 					s->walk_phase += dist * 1.15f;
+					s->last_move_us = now_m;
 				} else {
 					s->walk_phase *= 0.5f;
 					if (fabsf(s->walk_phase) < 0.02f) s->walk_phase = 0.0f;
@@ -6904,9 +6910,11 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 			s->last_pos[2] = z;
 			s->last_yaw = yaw_rad;
 			s->has_pos = 1;
+			s->pos_dirty = 1;
 			(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, yaw, flags, s);
 			if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
 				s->last_bcast_us = now_m;
+				s->pos_dirty = 0;
 				do_bcast = 1;
 			}
 		}
@@ -6937,9 +6945,16 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 	} else if (len >= 38 && (p[3] == 0xa1 || p[0] == 0xa1) && s->st && s->room && s->st->template_has_hrp) {
 		// Exact 0.745 ID_PHYSICS (0xa1) block walker: [u8 kind][u16 LE seq][0xa1][u32 tick][u32 hdr][0x7fffffff]
 		// (or raw [0xa1] at offset 0) followed by blocks of [u32 cnt] entries of [<ref> 14B meta (plen at +12)
-		// pay[plen]].
+		// pay[plen]]. Walk the entire packet and pick the highest-priority HRP candidate:
+		//   Tier 1: id == target_hrp (template_hrp_id)
+		//   Tier 2: active_hrp_id != 0 && id == active_hrp_id
+		//   Tier 3: !active_hrp_id && id < 0x4f000000u within max_d of ref_pos (closest wins)
 		uint32_t target_hrp = s->st->template_hrp_id;
 		size_t off = (p[3] == 0xa1) ? 16u : 13u;
+		int best_tier = 0;
+		uint32_t best_id = 0;
+		float best_pos[3] = {0.0f, 0.0f, 0.0f};
+		float best_dist_sq = 1e30f;
 		while (off + 4 <= len) {
 			uint32_t cnt = 0;
 			memcpy(&cnt, p + off, 4);
@@ -6968,144 +6983,178 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				}
 				const uint8_t *pay = p + off;
 				off += plen;
-				if (peer != 0 && plen >= 6 &&
-				    (id == target_hrp || (s->active_hrp_id && id == s->active_hrp_id) ||
-				     (!s->active_hrp_id && id < 0x4f000000u))) {
-					// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
-					// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
-					// (20-bit signed) packing.
-					int exp = (int)(pay[1] & 0x0fu);
-					float x = 0.0f;
-					float y = 0.0f;
-					float z = 0.0f;
-					if (exp <= 4) {
-						uint64_t v = 0;
-						for (int bi = 0; bi < 5; bi++) v |= ((uint64_t)pay[1 + bi]) << (bi * 8);
-						int32_t ix = (int32_t)((v >> 4) & 0xfffu);
-						int32_t iy = (int32_t)((v >> 16) & 0xfffu);
-						int32_t iz = (int32_t)((v >> 28) & 0xfffu);
-						if (ix & 0x800) ix |= (int32_t)0xfffff000u;
-						if (iy & 0x800) iy |= (int32_t)0xfffff000u;
-						if (iz & 0x800) iz |= (int32_t)0xfffff000u;
-						uint32_t sbits = (uint32_t)((exp - 11) + 127) << 23;
-						float sc = 1.0f;
-						memcpy(&sc, &sbits, 4);
-						x = (float)ix * sc;
-						y = (float)iy * sc;
-						z = (float)iz * sc;
-					} else {
-						if (plen < 9) continue;
-						uint64_t v = 0;
-						memcpy(&v, pay + 1, 8);
-						int32_t ix = (int32_t)((v >> 4) & 0xfffffu);
-						int32_t iy = (int32_t)((v >> 24) & 0xfffffu);
-						int32_t iz = (int32_t)((v >> 44) & 0xfffffu);
-						if (ix & 0x80000) ix |= (int32_t)0xfff00000u;
-						if (iy & 0x80000) iy |= (int32_t)0xfff00000u;
-						if (iz & 0x80000) iz |= (int32_t)0xfff00000u;
-						uint32_t sbits = (uint32_t)((exp - 19) + 127) << 23;
-						float sc = 1.0f;
-						memcpy(&sc, &sbits, 4);
-						x = (float)ix * sc;
-						y = (float)iy * sc;
-						z = (float)iz * sc;
-					}
-					if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
-					if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
-					if (!s->active_hrp_id && id != target_hrp) {
-						float ref_pos[3] = {0.0f, 5.0f, 0.0f};
-						float max_d = 64.0f;
-						pthread_mutex_lock(&s->st->mu);
-						if (s->has_pos) {
-							memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
-							max_d = 32.0f;
-						} else if (s->room && s->room->place_tpl) {
-							memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
-						}
-						pthread_mutex_unlock(&s->st->mu);
-						float ddx = x - ref_pos[0];
-						float ddy = y - ref_pos[1];
-						float ddz = z - ref_pos[2];
-						if (ddx * ddx + ddy * ddy + ddz * ddz > max_d * max_d) continue;
-					}
-					if (!s->active_hrp_id || id == target_hrp) s->active_hrp_id = id;
-					int do_respawn = 0;
-					int do_bcast = 0;
-					float fall_h = -500.0f;
-					float spawn_pos[3] = {0.0f, 5.0f, 0.0f};
-					uint64_t now_m = now_us(CLOCK_MONOTONIC);
-					rcc_peer_snap bcast_peers[RCC_PEER_MAX_BCAST];
-					size_t n_bcast = 0;
-					uint32_t my_slot = s->player_slot;
-					float my_yaw = s->last_yaw;
+				if (peer == 0 || plen < 6) continue;
+				int tier = 0;
+				if (id == target_hrp) {
+					tier = 3;
+				} else if (s->active_hrp_id && id == s->active_hrp_id) {
+					tier = 2;
+				} else if (!s->active_hrp_id && id < 0x4f000000u) {
+					tier = 1;
+				} else {
+					continue;
+				}
+				if (tier < best_tier) continue;
+				// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
+				// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
+				// (20-bit signed) packing.
+				int exp = (int)(pay[1] & 0x0fu);
+				float x = 0.0f;
+				float y = 0.0f;
+				float z = 0.0f;
+				if (exp <= 4) {
+					uint64_t v = 0;
+					for (int bi = 0; bi < 5; bi++) v |= ((uint64_t)pay[1 + bi]) << (bi * 8);
+					int32_t ix = (int32_t)((v >> 4) & 0xfffu);
+					int32_t iy = (int32_t)((v >> 16) & 0xfffu);
+					int32_t iz = (int32_t)((v >> 28) & 0xfffu);
+					if (ix & 0x800) ix |= (int32_t)0xfffff000u;
+					if (iy & 0x800) iy |= (int32_t)0xfffff000u;
+					if (iz & 0x800) iz |= (int32_t)0xfffff000u;
+					uint32_t sbits = (uint32_t)((exp - 11) + 127) << 23;
+					float sc = 1.0f;
+					memcpy(&sc, &sbits, 4);
+					x = (float)ix * sc;
+					y = (float)iy * sc;
+					z = (float)iz * sc;
+				} else {
+					if (plen < 9) continue;
+					uint64_t v = 0;
+					memcpy(&v, pay + 1, 8);
+					int32_t ix = (int32_t)((v >> 4) & 0xfffffu);
+					int32_t iy = (int32_t)((v >> 24) & 0xfffffu);
+					int32_t iz = (int32_t)((v >> 44) & 0xfffffu);
+					if (ix & 0x80000) ix |= (int32_t)0xfff00000u;
+					if (iy & 0x80000) iy |= (int32_t)0xfff00000u;
+					if (iz & 0x80000) iz |= (int32_t)0xfff00000u;
+					uint32_t sbits = (uint32_t)((exp - 19) + 127) << 23;
+					float sc = 1.0f;
+					memcpy(&sc, &sbits, 4);
+					x = (float)ix * sc;
+					y = (float)iy * sc;
+					z = (float)iz * sc;
+				}
+				if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
+				if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
+				float dsq = 0.0f;
+				if (tier == 1) {
+					float ref_pos[3] = {0.0f, 5.0f, 0.0f};
+					float max_d = 64.0f;
 					pthread_mutex_lock(&s->st->mu);
-					fall_h = place_fall_height(s->room);
-					if (s->room && s->room->place_tpl) {
-						memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
-					}
 					if (s->has_pos) {
-						float dx = x - s->last_pos[0];
-						float dz = z - s->last_pos[2];
-						float dist = hypotf(dx, dz);
-						if (dx * dx + dz * dz > 0.04f) {
-							s->last_yaw = atan2f(-dx, -dz);
-							my_yaw = s->last_yaw;
-						}
-						if (dist > 0.02f && dist < 20.0f) {
-							s->walk_phase += dist * 1.15f;
-						} else {
-							s->walk_phase *= 0.5f;
-							if (fabsf(s->walk_phase) < 0.02f) s->walk_phase = 0.0f;
-						}
-					}
-					float my_walk = s->walk_phase;
-					s->last_pos[0] = x;
-					s->last_pos[1] = y;
-					s->last_pos[2] = z;
-					s->has_pos = 1;
-					(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, 0u, 0u, s);
-					if (y < fall_h) {
-						do_respawn = 1;
-						s->void_respawns++;
-						memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
-					}
-					if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
-						s->last_bcast_us = now_m;
-						do_bcast = 1;
-					}
-					if (do_bcast && s->room && s->peers_synced) {
-						n_bcast = room_collect_other_peers_locked(s->st, s->room, s, bcast_peers, RCC_PEER_MAX_BCAST);
+						memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
+						max_d = 32.0f;
+					} else if (s->room && s->room->place_tpl) {
+						memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
 					}
 					pthread_mutex_unlock(&s->st->mu);
-					if (do_respawn) {
-						if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
-							hw_buf hp_pkt = {0};
-							uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
-							                       (uint8_t)(s->st->template_health_prop_id >> 8)};
-							int hrc = put_u8(&hp_pkt, 0xba) | put_u8(&hp_pkt, 0xdd) |
-							          put_ref(&hp_pkt, s->st->template_humanoid_id) | put_bytes(&hp_pkt, hp_id_le, 2) |
-							          put_u8(&hp_pkt, 1) | put_f32(&hp_pkt, 0.0f) | put_u8(&hp_pkt, 0x00);
-							if (hrc == 0) session_send_bulk(s, &hp_pkt);
-							hw_buf_free(&hp_pkt);
-						}
-						session_send_respawn(s);
-					}
-					if (n_bcast > 0) {
-						hw_buf cf_pkt = {0};
-						float bp[3] = {do_respawn ? spawn_pos[0] : x, do_respawn ? spawn_pos[1] : y,
-						               do_respawn ? spawn_pos[2] : z};
-						if (build_peer_cframe_packet(s->st, my_slot, bp, my_yaw, my_walk, &cf_pkt) > 0) {
-							for (size_t bi = 0; bi < n_bcast; bi++) {
-								session_send_bulk(bcast_peers[bi].sess, &cf_pkt);
-							}
-						}
-						hw_buf_free(&cf_pkt);
-					}
+					float ddx = x - ref_pos[0];
+					float ddy = y - ref_pos[1];
+					float ddz = z - ref_pos[2];
+					dsq = ddx * ddx + ddy * ddy + ddz * ddz;
+					if (dsq > max_d * max_d) continue;
+					if (best_tier == 1 && dsq >= best_dist_sq) continue;
+				}
+				best_tier = tier;
+				best_id = id;
+				best_pos[0] = x;
+				best_pos[1] = y;
+				best_pos[2] = z;
+				best_dist_sq = dsq;
+				if (best_tier == 3) {
 					off = len;
 					break;
 				}
 			}
 		}
+		if (best_tier > 0) {
+			float x = best_pos[0];
+			float y = best_pos[1];
+			float z = best_pos[2];
+			if (!s->active_hrp_id || best_id == target_hrp) s->active_hrp_id = best_id;
+			int do_respawn = 0;
+			int do_bcast = 0;
+			float fall_h = -500.0f;
+			float spawn_pos[3] = {0.0f, 5.0f, 0.0f};
+			uint64_t now_m = now_us(CLOCK_MONOTONIC);
+			rcc_peer_snap bcast_peers[RCC_PEER_MAX_BCAST];
+			size_t n_bcast = 0;
+			uint32_t my_slot = s->player_slot;
+			float my_yaw = s->last_yaw;
+			pthread_mutex_lock(&s->st->mu);
+			fall_h = place_fall_height(s->room);
+			if (s->room && s->room->place_tpl) {
+				memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
+			}
+			if (s->has_pos) {
+				float dx = x - s->last_pos[0];
+				float dz = z - s->last_pos[2];
+				float dist = hypotf(dx, dz);
+				if (dx * dx + dz * dz > 0.0004f) {
+					s->last_yaw = atan2f(-dx, -dz);
+					my_yaw = s->last_yaw;
+				}
+				if (dist > 0.02f && dist < 20.0f) {
+					s->walk_phase += dist * 1.15f;
+					if (s->walk_phase > 628.3185f) s->walk_phase -= 628.3185f;
+					s->last_move_us = now_m;
+				} else {
+					s->walk_phase *= 0.5f;
+					if (fabsf(s->walk_phase) < 0.02f) s->walk_phase = 0.0f;
+				}
+			}
+			float my_walk = s->walk_phase;
+			s->last_pos[0] = x;
+			s->last_pos[1] = y;
+			s->last_pos[2] = z;
+			s->has_pos = 1;
+			s->pos_dirty = 1;
+			(void)hw_rcc_aoi_player_move(&s->room->aoi, s->player_slot, s->id, x, y, z, 0u, 0u, s);
+			if (y < fall_h) {
+				do_respawn = 1;
+				s->void_respawns++;
+				memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
+			}
+			if (do_respawn || now_m - s->last_bcast_us >= 20000u) {
+				s->last_bcast_us = now_m;
+				s->pos_dirty = 0;
+				do_bcast = 1;
+			}
+			if (do_bcast && s->room && s->peers_synced) {
+				n_bcast = room_collect_other_peers_locked(s->st, s->room, s, bcast_peers, RCC_PEER_MAX_BCAST);
+			}
+			pthread_mutex_unlock(&s->st->mu);
+			if (do_respawn) {
+				if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
+					hw_buf hp_pkt = {0};
+					uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
+					                       (uint8_t)(s->st->template_health_prop_id >> 8)};
+					int hrc = put_u8(&hp_pkt, 0xba) | put_u8(&hp_pkt, 0xdd) |
+					          put_ref(&hp_pkt, s->st->template_humanoid_id) | put_bytes(&hp_pkt, hp_id_le, 2) |
+					          put_u8(&hp_pkt, 1) | put_f32(&hp_pkt, 0.0f) | put_u8(&hp_pkt, 0x00);
+					if (hrc == 0) session_send_bulk(s, &hp_pkt);
+					hw_buf_free(&hp_pkt);
+				}
+				session_send_respawn(s);
+			}
+			if (n_bcast > 0) {
+				hw_buf cf_pkt = {0};
+				float bp[3] = {do_respawn ? spawn_pos[0] : x, do_respawn ? spawn_pos[1] : y,
+				               do_respawn ? spawn_pos[2] : z};
+				if (build_peer_cframe_packet(s->st, my_slot, bp, my_yaw, my_walk, &cf_pkt) > 0) {
+					for (size_t bi = 0; bi < n_bcast; bi++) {
+						session_send_bulk(bcast_peers[bi].sess, &cf_pkt);
+					}
+				}
+				hw_buf_free(&cf_pkt);
+			}
+		}
+	} else if (p[0] != 0x05 && p[0] != 0x07 && s->logged_unknown_dgrams < 5u) {
+		s->logged_unknown_dgrams++;
+		uint8_t b0 = len > 0 ? p[0] : 0, b1 = len > 1 ? p[1] : 0, b2 = len > 2 ? p[2] : 0, b3 = len > 3 ? p[3] : 0;
+		uint8_t b4 = len > 4 ? p[4] : 0, b5 = len > 5 ? p[5] : 0, b6 = len > 6 ? p[6] : 0, b7 = len > 7 ? p[7] : 0;
+		HW_INFO("rcc", "#%u unhandled dgram len=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x", s->id, len, b0, b1, b2, b3,
+		        b4, b5, b6, b7);
 	}
 }
 
@@ -7138,8 +7187,19 @@ size_t hw_rcc_rooms_tick(void *state) {
 		rcc_session *sess;
 		float pos[3];
 	} settle_evt;
+	typedef struct peer_sync_evt {
+		rcc_session *src;
+		uint32_t slot;
+		float pos[3];
+		float yaw;
+		float walk_phase;
+		rcc_session *dsts[RCC_PEER_MAX_BCAST];
+		size_t n_dsts;
+	} peer_sync_evt;
 	settle_evt settles[16];
 	size_t nsettles = 0;
+	peer_sync_evt peer_syncs[32];
+	size_t npeer_syncs = 0;
 	rcc_session *keepalives[64];
 	size_t nkeepalives = 0;
 	dyn_evt evts[128];
@@ -7156,6 +7216,29 @@ size_t hw_rcc_rooms_tick(void *state) {
 				    (ss->last_keepalive_us == 0 || now - ss->last_keepalive_us >= RCC_KEEPALIVE_INTERVAL_US)) {
 					ss->last_keepalive_us = now;
 					keepalives[nkeepalives++] = ss;
+				}
+				if (ss->peers_synced && ss->has_pos) {
+					if (ss->walk_phase != 0.0f && ss->last_move_us != 0 && now >= ss->last_move_us &&
+					    (now - ss->last_move_us) >= 150000u) {
+						ss->walk_phase = 0.0f;
+						ss->pos_dirty = 1;
+					}
+					if (npeer_syncs < HW_ARRAY_LEN(peer_syncs) && ss->pos_dirty &&
+					    (now - ss->last_bcast_us) >= 20000u) {
+						ss->pos_dirty = 0;
+						ss->last_bcast_us = now;
+						size_t nd = room_collect_other_sessions_locked(room, ss, peer_syncs[npeer_syncs].dsts,
+						                                               RCC_PEER_MAX_BCAST);
+						if (nd > 0) {
+							peer_syncs[npeer_syncs].src = ss;
+							peer_syncs[npeer_syncs].slot = ss->player_slot;
+							memcpy(peer_syncs[npeer_syncs].pos, ss->last_pos, sizeof(ss->last_pos));
+							peer_syncs[npeer_syncs].yaw = ss->last_yaw;
+							peer_syncs[npeer_syncs].walk_phase = ss->walk_phase;
+							peer_syncs[npeer_syncs].n_dsts = nd;
+							npeer_syncs++;
+						}
+					}
 				}
 				if (nevts < 128u && ss->sword_swing_tool_id && now >= ss->sword_swing_until_us) {
 					evts[nevts].room = room;
@@ -7278,6 +7361,17 @@ size_t hw_rcc_rooms_tick(void *state) {
 	pthread_mutex_unlock(&st->mu);
 	for (size_t i = 0; i < nsettles; i++) {
 		session_send_spawn_cframe(settles[i].sess, settles[i].pos);
+	}
+	for (size_t i = 0; i < npeer_syncs; i++) {
+		hw_buf cf_pkt = {0};
+		if (build_peer_cframe_packet(st, peer_syncs[i].slot, peer_syncs[i].pos, peer_syncs[i].yaw,
+		                             peer_syncs[i].walk_phase, &cf_pkt) > 0) {
+			for (size_t j = 0; j < peer_syncs[i].n_dsts; j++) {
+				session_send_bulk(peer_syncs[i].dsts[j], &cf_pkt);
+			}
+			total_pkts += peer_syncs[i].n_dsts;
+		}
+		hw_buf_free(&cf_pkt);
 	}
 	if (nkeepalives > 0) {
 		static const uint8_t K_EMPTY_ITEM_BATCH[2] = {0xba, 0x00};
@@ -7426,6 +7520,28 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 				session_set_equipped_tool(s, 0u, RCC_TOOL_NONE, 0);
 			} else if ((uint64_t)slot <= s->tool_count) {
 				session_set_equipped_tool(s, s->tool_ids[slot - 1], s->tool_kinds[slot - 1], 1);
+			}
+		} else if (strcmp(kind, "tool_activate") == 0 && s->room) {
+			int64_t slot = 0;
+			int64_t aim_x = 0;
+			int64_t aim_y = 0;
+			(void)j_object_get_i64((const char *)data, len, "slot", &slot);
+			(void)j_object_get_i64((const char *)data, len, "aimX", &aim_x);
+			(void)j_object_get_i64((const char *)data, len, "aimY", &aim_y);
+			if (aim_x < -127) aim_x = -127;
+			if (aim_x > 127) aim_x = 127;
+			if (aim_y < -127) aim_y = -127;
+			if (aim_y > 127) aim_y = 127;
+			float aim_yaw_off = ((float)aim_x / 127.0f) * 0.70f;
+			float aim_pitch = ((float)aim_y / 127.0f) * 0.55f;
+			uint8_t tool_kind = s->equipped_tool_kind;
+			uint64_t now_m = now_us(CLOCK_MONOTONIC);
+			if (tool_kind != RCC_TOOL_NONE && (now_m - s->last_tool_switch_us) >= 120000ULL) {
+				HW_INFO("rcc",
+				        "#%u tool activate (ctrl) slot=%lld kind=%u aim=(%lld,%lld) pos=(%.1f,%.1f,%.1f) yaw=%.2f",
+				        s->id, (long long)slot, (unsigned)tool_kind, (long long)aim_x, (long long)aim_y, s->last_pos[0],
+				        s->last_pos[1], s->last_pos[2], s->last_yaw);
+				session_activate_tool(s, tool_kind, aim_yaw_off, aim_pitch);
 			}
 		}
 	}

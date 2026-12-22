@@ -1141,7 +1141,7 @@ import '../styles/upstream/loading-overlay.css';
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
-            if (ev.button !== 0 || !wtCmdChan || activeToolSlot === 0) return;
+            if (ev.button !== 0 || !wtCmdChan) return;
             const tgt = ev.target;
             if (tgt && tgt.tagName && /^(input|textarea|button|a|select)$/i.test(tgt.tagName)) return;
             const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight };

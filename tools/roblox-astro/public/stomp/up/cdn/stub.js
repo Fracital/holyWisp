@@ -406,11 +406,22 @@
           cmdChan = new BroadcastChannel("rbx-wt-cmd");
           cmdChan.onmessage = (ev) => {
             const msg = ev && ev.data;
-            if (!msg || msg.type !== "tool_equip") return;
+            if (!msg || (msg.type !== "tool_equip" && msg.type !== "tool_activate")) return;
             if (userClosed || serverClosed || reconnecting) return;
             if (realWs && realWs.readyState === WS_OPEN) {
               try {
-                realWs.send(JSON.stringify({ t: "tool_equip", slot: Number(msg.slot) || 0 }));
+                if (msg.type === "tool_equip") {
+                  realWs.send(JSON.stringify({ t: "tool_equip", slot: Number(msg.slot) || 0 }));
+                } else {
+                  realWs.send(
+                    JSON.stringify({
+                      t: "tool_activate",
+                      slot: Number(msg.slot) || 0,
+                      aimX: Number(msg.aimX) || 0,
+                      aimY: Number(msg.aimY) || 0,
+                    })
+                  );
+                }
               } catch {
                 // ignore
               }
