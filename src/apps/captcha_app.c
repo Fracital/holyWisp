@@ -1171,7 +1171,11 @@ static int handle_mcp_sheet(captcha_app_state *st, const hw_app_http_req *req, h
 
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
-	(void)hw_app_http_resp_set_body(resp, png, png_len);
+	if (hw_app_http_resp_set_body(resp, png, png_len) != 0) {
+		free(png);
+		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");
+		return 1;
+	}
 	free(png);
 	return 1;
 }
@@ -1408,7 +1412,13 @@ static void *captcha_init(const hw_app_host_ctx *host, char *err, size_t err_cap
 
 	hw_captcha_gen_cfg gcfg = hw_captcha_gen_cfg_default();
 	uint64_t gsec = 0;
-	(void)hw_sys_random(&gsec, sizeof(gsec));
+	if (hw_sys_random(&gsec, sizeof(gsec)) != 0) {
+		pthread_mutex_destroy(&st->mu);
+		hw_memzero(st->secret, sizeof(st->secret));
+		free(st);
+		if (err && err_cap) snprintf(err, err_cap, "CSPRNG failed");
+		return NULL;
+	}
 	gcfg.secret = gsec;
 	st->gen = hw_captcha_gen_init(&gcfg);
 	if (!st->gen) {

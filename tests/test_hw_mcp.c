@@ -37,7 +37,30 @@ static void test_initialize_and_tools_list(void) {
 	CHECK(strstr(out, "\"isError\":false") != NULL, "hw_ci targets succeeds");
 }
 
+static void test_honest_errors_and_surface(void) {
+	char out[16384];
+	run_rpc("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{}}", out, sizeof(out));
+	CHECK(strstr(out, "\"hw_cf_dns\"") == NULL, "unimplemented hw_cf_dns is not advertised");
+	CHECK(strstr(out, "\"hw_filter_check\"") == NULL, "unimplemented hw_filter_check is not advertised");
+
+	run_rpc(
+	    "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"hw_ci\",\"arguments\":{\"action\":\"latest\"}}}",
+	    out, sizeof(out));
+	CHECK(strstr(out, "\"isError\":true") != NULL, "hw_ci latest without repo fails instead of returning status");
+
+	run_rpc(
+	    "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"hw_ci\",\"arguments\":{\"action\":\"hooks\"}}}",
+	    out, sizeof(out));
+	CHECK(strstr(out, "\"isError\":true") != NULL, "unknown hw_ci action fails instead of returning status");
+
+	run_rpc(
+	    "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"hw_service_control\",\"arguments\":{\"unit\":\"abulxt-edge-wisp.service\",\"action\":\"mask\"}}}",
+	    out, sizeof(out));
+	CHECK(strstr(out, "\"isError\":true") != NULL, "hw_service_control rejects disallowed action");
+}
+
 int main(void) {
 	RUN(test_initialize_and_tools_list);
+	RUN(test_honest_errors_and_surface);
 	return 0;
 }

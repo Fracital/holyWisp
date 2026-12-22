@@ -297,7 +297,14 @@ static void *eg_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		st->clock_ud = host->clock_ud;
 	}
 	const char *sec = (host && host->arg && host->arg[0]) ? host->arg : getenv("ESTROGEN_FIREWALL_SECRET");
-	if (sec && strlen(sec) >= 16) {
+	if (sec && sec[0]) {
+		size_t slen = strlen(sec);
+		if (slen < 16) {
+			if (err && err_cap) snprintf(err, err_cap, "ESTROGEN_FIREWALL_SECRET must be at least 16 bytes");
+			pthread_mutex_destroy(&st->replay_mu);
+			free(st);
+			return NULL;
+		}
 		snprintf(st->secret, sizeof(st->secret), "%s", sec);
 		st->secret_len = strlen(st->secret);
 	} else {
@@ -388,7 +395,10 @@ static int eg_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (verify_clearance_cookie(st, req)) return 0; // verified human: pass through to site/upstream
 
 	uint8_t rnd[16];
-	(void)hw_sys_random(rnd, sizeof(rnd));
+	if (hw_sys_random(rnd, sizeof(rnd)) != 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"ok\":false,\"reason\":\"rng_failed\"}\n");
+		return 1;
+	}
 	char ray_id[17], nonce[17], sig[65];
 	hex_encode_lower(rnd, 8, ray_id);
 	hex_encode_lower(rnd + 8, 8, nonce);

@@ -96,7 +96,7 @@ static const char *sanitize_handoff_ct(const char *ct, uint32_t kind) {
 		size_t len = semi ? (size_t)(semi - ct) : strlen(ct);
 		while (len > 0 && (ct[len - 1] == ' ' || ct[len - 1] == '\t')) len--;
 		if ((len > 6 && strncasecmp(ct, "video/", 6) == 0) || (len > 6 && strncasecmp(ct, "audio/", 6) == 0)) {
-			// Verify no CR/LF/control chars.
+			// Verify no CR/LF/control chars anywhere in header value (including parameters after ';').
 			int ok = 1;
 			for (size_t i = 0; i < len; i++) {
 				unsigned char ch = (unsigned char)ct[i];
@@ -104,6 +104,9 @@ static const char *sanitize_handoff_ct(const char *ct, uint32_t kind) {
 					ok = 0;
 					break;
 				}
+			}
+			for (const unsigned char *p = (const unsigned char *)ct; ok && *p; p++) {
+				if (*p < 0x20 || *p == 0x7f) ok = 0;
 			}
 			if (ok) return ct;
 		}
@@ -313,7 +316,11 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		}
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
-		if (acc.buf && acc.len > 0) (void)hw_app_http_resp_set_body(resp, acc.buf, acc.len);
+		if (acc.buf && acc.len > 0 && hw_app_http_resp_set_body(resp, acc.buf, acc.len) != 0) {
+			free(acc.buf);
+			hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");
+			return 1;
+		}
 		free(acc.buf);
 		return 1;
 	}
@@ -399,7 +406,11 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 			add_hdr(resp, et_line);
 		}
 		if (strcmp(req->method, "GET") == 0 && body && body_len > 0) {
-			(void)hw_app_http_resp_set_body(resp, body, body_len);
+			if (hw_app_http_resp_set_body(resp, body, body_len) != 0) {
+				free(body);
+				hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");
+				return 1;
+			}
 		}
 		free(body);
 		return 1;
@@ -417,6 +428,10 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		}
 		int64_t now = (int64_t)time(NULL);
 		if (strcmp(req->method, "POST") == 0) {
+			if (!req->body || req->body_len == 0) {
+				resp->status = 400;
+				return 1;
+			}
 			if (req->body_len > STOMP_MAX_PAYLOAD) {
 				resp->status = 413;
 				return 1;
@@ -473,7 +488,11 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 				}
 				resp->status = 200;
 				snprintf(resp->content_type, sizeof(resp->content_type), "%s", st->held[i].content_type);
-				hw_app_http_resp_set_body(resp, st->held[i].body, st->held[i].body_len);
+				if (hw_app_http_resp_set_body(resp, st->held[i].body, st->held[i].body_len) != 0) {
+					pthread_mutex_unlock(&st->mu);
+					hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");
+					return 1;
+				}
 				pthread_mutex_unlock(&st->mu);
 				return 1;
 			}
@@ -506,8 +525,9 @@ static void stomp_destroy(void *state) {
 static const hw_app_module K_STOMP_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "stomp",
-    .default_mounts = {"/stomp/sync-relay", "/stomp/health", "/api/status", "/stomp/pb", "/_pb"},
-    .default_mount_count = 5,
+    .default_mounts = {"/stomp/sync-relay", "/stomp/health", "/api/status", "/stomp/pb", "/_pb", "/stomp/handoff",
+                       "/_ho"},
+    .default_mount_count = 7,
     .init = stomp_init,
     .on_http = stomp_on_http,
     .on_ws = NULL,

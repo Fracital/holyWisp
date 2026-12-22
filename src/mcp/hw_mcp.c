@@ -114,9 +114,9 @@ static int is_safe_arg(const char *s) {
 // so the table never exceeds ISO C99's 4095-byte string literal limit under -Werror=overlength-strings.
 static const char *const TOOLS_LIST_ITEMS[] =
     {
-        "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger, hooks).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}}",
-        "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate (format, lint, prose, typecheck, build, test) preferring estrogen when installed.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}}",
-        "{\"name\":\"hw_ship\",\"description\":\"Native C11 ship gate: hw_verify -> deploy -> edge reload -> health check.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate for known repos (holywisp or npm test/build/lint/check).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_ship\",\"description\":\"Trigger holywisp ci for target (does not run local verify, deploy, or reload directly).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "{\"name\":\"hw_list\",\"description\":\"List local and edge holyWisp services.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_stats\",\"description\":\"Fetch live wisp.baby / edge telemetry stats.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_edge_status\",\"description\":\"Inspect edge systemd status and health.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
@@ -125,8 +125,6 @@ static const char *const TOOLS_LIST_ITEMS[] =
         "{\"name\":\"hw_logs\",\"description\":\"Tail journalctl logs on edge for a unit.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}}}}",
         "{\"name\":\"hw_config_test\",\"description\":\"Validate /etc/holywisp/holywisp.conf on edge.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_cf_status\",\"description\":\"Check Cloudflare API credentials and zones via native holywisp cf.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
-        "{\"name\":\"hw_cf_dns\",\"description\":\"List or upsert Cloudflare DNS records.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}}",
-        "{\"name\":\"hw_filter_check\",\"description\":\"Check URL against Holt 43-vendor filter API.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}",
         "{\"name\":\"hw_filter_vendors\",\"description\":\"List Holt filter vendors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_worktree_list\",\"description\":\"List git worktrees on devbox.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_mdn_search\",\"description\":\"Search MDN Web Docs entries via developer.mozilla.org with local disk cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
@@ -156,24 +154,43 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			hw_ci_repos_json(buf, sizeof(buf));
 		} else if (strcmp(action, "runs") == 0) {
 			rc = run_cmd_capture("holywisp ci runs", buf, sizeof(buf));
-		} else if (strcmp(action, "latest") == 0 && is_safe_arg(repo) && repo[0]) {
+		} else if (strcmp(action, "status") == 0) {
+			rc = run_cmd_capture("holywisp ci status", buf, sizeof(buf));
+		} else if (strcmp(action, "latest") == 0) {
+			if (!repo[0] || !is_safe_arg(repo)) {
+				write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid repo\"}\n", 1);
+				return;
+			}
 			char cmd[256];
 			snprintf(cmd, sizeof(cmd), "holywisp ci latest %s", repo);
 			rc = run_cmd_capture(cmd, buf, sizeof(buf));
-		} else if (strcmp(action, "watch") == 0 && is_safe_arg(run_id) && run_id[0]) {
+		} else if (strcmp(action, "watch") == 0) {
+			if (!run_id[0] || !is_safe_arg(run_id)) {
+				write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid runId\"}\n", 1);
+				return;
+			}
 			char cmd[256];
 			snprintf(cmd, sizeof(cmd), "holywisp ci watch %s", run_id);
 			rc = run_cmd_capture(cmd, buf, sizeof(buf));
-		} else if (strcmp(action, "logs") == 0 && is_safe_arg(run_id) && run_id[0]) {
+		} else if (strcmp(action, "logs") == 0) {
+			if (!run_id[0] || !is_safe_arg(run_id)) {
+				write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid runId\"}\n", 1);
+				return;
+			}
 			char cmd[256];
 			snprintf(cmd, sizeof(cmd), "holywisp ci logs %s", run_id);
 			rc = run_cmd_capture(cmd, buf, sizeof(buf));
-		} else if (strcmp(action, "trigger") == 0 && is_safe_arg(repo) && repo[0]) {
+		} else if (strcmp(action, "trigger") == 0) {
+			if (!repo[0] || !is_safe_arg(repo)) {
+				write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid repo\"}\n", 1);
+				return;
+			}
 			char cmd[512];
 			snprintf(cmd, sizeof(cmd), "holywisp ci trigger %s", repo);
 			rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		} else {
-			rc = run_cmd_capture("holywisp ci status", buf, sizeof(buf));
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"unknown hw_ci action\"}\n", 1);
+			return;
 		}
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
 		return;
@@ -233,7 +250,9 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		char unit[128] = "abulxt-edge-wisp.service", action[32] = "status";
 		(void)hw_ci_json_get_str(args_json, "unit", unit, sizeof(unit));
 		(void)hw_ci_json_get_str(args_json, "action", action, sizeof(action));
-		if (!is_safe_arg(unit) || !is_safe_arg(action)) {
+		if (!is_safe_arg(unit) ||
+		    (strcmp(action, "status") != 0 && strcmp(action, "start") != 0 && strcmp(action, "stop") != 0 &&
+		     strcmp(action, "restart") != 0 && strcmp(action, "reload") != 0)) {
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid unit or action\"}\n", 1);
 			return;
 		}
@@ -331,7 +350,9 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		}
 
 		if (mrc != 0) {
-			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n", merr[0] ? merr : "mdn lookup failed");
+			char esc_err[1024];
+			json_esc(merr[0] ? merr : "mdn lookup failed", esc_err, sizeof(esc_err));
+			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n", esc_err);
 			write_tool_text(out, id, buf, 1);
 		} else {
 			write_tool_text(out, id, hw_buf_avail(&mout) > 0 ? (const char *)hw_buf_head(&mout) : "{}\n", 0);
@@ -403,8 +424,9 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		}
 
 		if (rrc != 0) {
-			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n",
-			         rerr[0] ? rerr : "roblox docs lookup failed");
+			char esc_err[1024];
+			json_esc(rerr[0] ? rerr : "roblox docs lookup failed", esc_err, sizeof(esc_err));
+			snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}\n", esc_err);
 			write_tool_text(out, id, buf, 1);
 		} else {
 			write_tool_text(out, id, hw_buf_avail(&rout) > 0 ? (const char *)hw_buf_head(&rout) : "{}\n", 0);

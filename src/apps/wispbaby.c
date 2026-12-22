@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define WB_MAX_DOWN_BYTES      (16u * 1024u * 1024u)
 #define WB_DEF_DOWN_BYTES      (1024u * 1024u)
@@ -633,8 +634,9 @@ static void wb_refresh_redis(wb_state *st, int want_history) {
 }
 
 static int wb_write_snapshot_file(const char *path, const wb_snapshot *snap) {
-	char tmp_path[528];
-	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+	char tmp_path[544];
+	int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) return -1;
 	FILE *f = fopen(tmp_path, "wb");
 	if (!f) return -1;
 	size_t wrote = fwrite(snap, sizeof(*snap), 1, f);
@@ -1233,7 +1235,11 @@ static void *wb_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		st->salt_len = strlen(st->salt);
 	} else {
 		uint8_t rnd[32];
-		(void)hw_sys_random(rnd, sizeof(rnd));
+		if (hw_sys_random(rnd, sizeof(rnd)) != 0) {
+			if (err && err_cap) snprintf(err, err_cap, "CSPRNG failed");
+			free(st);
+			return NULL;
+		}
 		static const char hex[] = "0123456789abcdef";
 		for (size_t i = 0; i < 32; i++) {
 			st->salt[i * 2] = hex[rnd[i] >> 4];
