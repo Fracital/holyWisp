@@ -241,8 +241,16 @@ static const compat_game FALLBACK_GAMES[] = {
 static const compat_catalog_item CATALOG_ITEMS[] = {
     {1028606, 8, "Red Baseball Cap", "A classic Roblox baseball cap.", "Roblox", 1, 50, 145000},
     {63690008, 41, "Pal Hair", "Classic blue pal hair.", "Roblox", 1, 0, 820000},
+    {62724852, 41, "Chestnut Bun", "Classic chestnut bun hair.", "Roblox", 1, 0, 640000},
+    {48474294, 41, "ROBLOX Girl - Hair", "Classic ROBLOX Girl hair.", "Roblox", 1, 0, 510000},
+    {48474313, 8, "ROBLOX 'R' Baseball Cap", "Classic ROBLOX 'R' baseball cap.", "Roblox", 1, 0, 480000},
     {144076358, 11, "Blue and Black Motorcycle Shirt", "Classic starter shirt.", "Roblox", 1, 0, 540000},
+    {144076436, 11, "Jean Jacket with White Trim", "Classic denim jacket shirt.", "Roblox", 1, 0, 470000},
+    {8561741, 11, "Guest Shirt", "Classic Roblox Guest shirt.", "Roblox", 1, 0, 310000},
     {144076760, 12, "Dark Green Jeans", "Classic starter jeans.", "Roblox", 1, 0, 490000},
+    {144076511, 12, "Jeans", "Classic blue jeans.", "Roblox", 1, 0, 430000},
+    {144076512, 12, "Jeans", "Classic blue jeans.", "Roblox", 1, 0, 430000},
+    {24112667, 8, "Wizard Hat", "A classic Roblox wizard hat.", "Roblox", 1, 0, 290000},
     {1029025, 8, "Classic ROBLOX Fedora", "Iconic black fedora with red band.", "Roblox", 1, 2500, 390000},
     {1365767, 8, "Valkyrie Helm", "Winged helm of classic Roblox lore.", "Roblox", 1, 50000, 610000},
 };
@@ -1322,13 +1330,21 @@ static int handle_user_groups_roles(const compat_state *st, int64_t uid, hw_app_
 	hw_buf_init(&b);
 	int rc = 0;
 	int is_adm = is_admin_account_id(st, uid);
-	const char *role_name = (uid == 1 || uid == 156) ? "Owner" : (is_adm ? "Admin" : "Member");
-	int rank = is_adm ? 255 : 1;
-	if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[0]) != 0 ||
-	    buf_printf(&b, ",\"role\":{\"id\":100,\"name\":\"%s\",\"rank\":%d}}]}", role_name, rank) != 0) {
-		rc = -1;
+	if (is_adm) {
+		const char *role_name = (uid == 1 || uid == 156) ? "Owner" : "Admin";
+		if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[0]) != 0 ||
+		    buf_printf(&b, ",\"role\":{\"id\":100,\"name\":\"%s\",\"rank\":255}}]}", role_name) != 0) {
+			rc = -1;
+		} else {
+			rc = resp_send_json(resp, 200, &b, is_head);
+		}
 	} else {
-		rc = resp_send_json(resp, 200, &b, is_head);
+		if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[1]) != 0 ||
+		    buf_puts(&b, ",\"role\":{\"id\":1,\"name\":\"Member\",\"rank\":1}}]}") != 0) {
+			rc = -1;
+		} else {
+			rc = resp_send_json(resp, 200, &b, is_head);
+		}
 	}
 	hw_buf_free(&b);
 	return rc;
@@ -1979,12 +1995,42 @@ static int handle_user_avatar(compat_state *st, int64_t uid, hw_app_http_resp *r
 	return rc;
 }
 
-static int handle_user_currently_wearing(int64_t uid, hw_app_http_resp *resp, int is_head) {
-	(void)uid;
+static int handle_user_currently_wearing(const compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = buf_puts(&b, "{\"assetIds\":[63690008,144076358,144076760]}") == 0 ? resp_send_json(resp, 200, &b, is_head)
-	                                                                            : -1;
+	int rc = 0;
+	int got_pg = 0;
+	if (st && st->pg && uid > 0) {
+		char uid_buf[32];
+		snprintf(uid_buf, sizeof(uid_buf), "%" PRId64, uid);
+		const char *params[1] = {uid_buf};
+		hw_app_pg_result res = {0};
+		if (compat_pg_exec(
+		        st->pg, "SELECT COALESCE(wearing_json, '[]') FROM roblox_avatars WHERE account_id = $1::bigint LIMIT 1",
+		        1, params, &res) == 0 &&
+		    res.row_count == 1 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+			const char *wj = res.rows[0].cols[0];
+			rc = buf_puts(&b, "{\"assetIds\":[");
+			int first = 1;
+			const char *p = wj;
+			while (rc == 0 && *p) {
+				while (*p && (*p < '0' || *p > '9')) p++;
+				if (!*p) break;
+				long long aid = strtoll(p, (char **)&p, 10);
+				if (aid > 1000) {
+					rc |= buf_printf(&b, "%s%lld", first ? "" : ",", aid);
+					first = 0;
+				}
+			}
+			rc |= buf_puts(&b, "]}");
+			got_pg = 1;
+		}
+		compat_pg_result_free(&res);
+	}
+	if (!got_pg) {
+		rc = buf_puts(&b, "{\"assetIds\":[63690008,144076358,144076760]}");
+	}
+	if (rc == 0) rc = resp_send_json(resp, 200, &b, is_head);
 	hw_buf_free(&b);
 	return rc;
 }
@@ -3156,7 +3202,8 @@ static int handle_catalog_search_v2(const hw_app_http_req *req, hw_app_http_resp
 	return rc;
 }
 
-static int handle_economy_asset_details_v2(int64_t asset_id, hw_app_http_resp *resp, int is_head) {
+static int handle_economy_asset_details_v2(const compat_state *st, int64_t asset_id, hw_app_http_resp *resp,
+                                           int is_head) {
 	const compat_catalog_item *found = NULL;
 	size_t n = sizeof(CATALOG_ITEMS) / sizeof(CATALOG_ITEMS[0]);
 	for (size_t i = 0; i < n; i++) {
@@ -3166,8 +3213,36 @@ static int handle_economy_asset_details_v2(int64_t asset_id, hw_app_http_resp *r
 		}
 	}
 	compat_catalog_item synth;
-	char synth_name[64];
-	if (!found) {
+	char synth_name[128];
+	char synth_desc[256];
+	int got_db = 0;
+	if (!found && st && st->pg && asset_id > 0) {
+		char id_buf[32];
+		snprintf(id_buf, sizeof(id_buf), "%" PRId64, asset_id);
+		const char *params[1] = {id_buf};
+		hw_app_pg_result res = {0};
+		if (compat_pg_exec(st->pg,
+		                   "SELECT name, COALESCE(description, ''), COALESCE(price_robux, 0)::text "
+		                   "FROM roblox_market_listings WHERE item_key = $1 OR roblox_asset_id::text = $1 LIMIT 1",
+		                   1, params, &res) == 0 &&
+		    res.row_count == 1 && res.rows[0].col_count >= 3 && res.rows[0].cols[0] && res.rows[0].cols[0][0]) {
+			snprintf(synth_name, sizeof(synth_name), "%s", res.rows[0].cols[0]);
+			snprintf(synth_desc, sizeof(synth_desc), "%s",
+			         res.rows[0].cols[1] ? res.rows[0].cols[1] : "Classic Roblox asset preserved on holyWisp.");
+			synth.id = asset_id;
+			synth.asset_type = 8;
+			synth.name = synth_name;
+			synth.description = synth_desc;
+			synth.creator_name = "Roblox";
+			synth.creator_id = 1;
+			synth.price = res.rows[0].cols[2] ? (int)strtol(res.rows[0].cols[2], NULL, 10) : 0;
+			synth.favorite_count = 100;
+			found = &synth;
+			got_db = 1;
+		}
+		compat_pg_result_free(&res);
+	}
+	if (!found && !got_db) {
 		snprintf(synth_name, sizeof(synth_name), "Asset #%" PRId64, asset_id);
 		synth.id = asset_id;
 		synth.asset_type = 8;
@@ -3605,6 +3680,14 @@ static int compat_is_local_stomp_rule(const char *rule) {
 	    "policy-api",
 	    "universal-app-configuration",
 	    "guac-v2",
+	    "games",
+	    "catalog",
+	    "locale",
+	    "gameinternationalization",
+	    "develop",
+	    "clientsettings",
+	    "trades",
+	    "tracing",
 	};
 	for (size_t i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++) {
 		if (strcmp(rule, k_local[i]) == 0) return 1;
@@ -3794,9 +3877,39 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		char gp_type[16];
 		int gp_n = 0;
 		if (sscanf(path_buf, "/v1/users/%lld/items/%15[^/]/%lld/is-owned%n", &gp_uid, gp_type, &gp_pid, &gp_n) == 3 &&
-		    path_buf[gp_n] == '\0' && (strcasecmp(gp_type, "GamePass") == 0 || strcmp(gp_type, "1") == 0)) {
-			return is_options ? resp_send_options(resp)
-			                  : handle_gamepass_is_owned(st, (int64_t)gp_uid, (int64_t)gp_pid, resp, is_head);
+		    path_buf[gp_n] == '\0') {
+			if (strcasecmp(gp_type, "GamePass") == 0 || strcmp(gp_type, "1") == 0) {
+				return is_options ? resp_send_options(resp)
+				                  : handle_gamepass_is_owned(st, (int64_t)gp_uid, (int64_t)gp_pid, resp, is_head);
+			}
+			if (strcasecmp(gp_type, "Asset") == 0 || strcmp(gp_type, "0") == 0 || strcasecmp(gp_type, "Badge") == 0 ||
+			    strcasecmp(gp_type, "Bundle") == 0) {
+				hw_buf nb;
+				hw_buf_init(&nb);
+				int rc = (buf_puts(&nb, "false") == 0) ? resp_send_json(resp, 200, &nb, is_head) : -1;
+				hw_buf_free(&nb);
+				return is_options ? resp_send_options(resp) : rc;
+			}
+		}
+		if (match_id_path(path_buf, "/v1/users/", "/badges/awarded-dates", &id)) {
+			hw_buf bb;
+			hw_buf_init(&bb);
+			int rc = (buf_puts(&bb, "{\"data\":[]}") == 0) ? resp_send_json(resp, 200, &bb, is_head) : -1;
+			hw_buf_free(&bb);
+			return is_options ? resp_send_options(resp) : rc;
+		}
+		if (match_id_path(path_buf, "/v1/groups/", "/roles", &id)) {
+			hw_buf rb;
+			hw_buf_init(&rb);
+			int rc = (buf_printf(&rb,
+			                     "{\"groupId\":%" PRId64
+			                     ",\"roles\":[{\"id\":1,\"name\":\"Member\",\"rank\":1,\"memberCount\":100},"
+			                     "{\"id\":100,\"name\":\"Admin\",\"rank\":255,\"memberCount\":1}]}",
+			                     id) == 0)
+			             ? resp_send_json(resp, 200, &rb, is_head)
+			             : -1;
+			hw_buf_free(&rb);
+			return is_options ? resp_send_options(resp) : rc;
 		}
 		long long gp_buy = 0;
 		int gp_m = 0;
@@ -3838,7 +3951,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : handle_user_avatar(st, id, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/users/", "/currently-wearing", &id)) {
-		return is_options ? resp_send_options(resp) : handle_user_currently_wearing(id, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_user_currently_wearing(st, id, resp, is_head);
 	}
 
 	// ---- Catalog, Economy & Groups ----
@@ -3861,7 +3974,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : handle_catalog_search_v2(req, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v2/assets/", "/details", &id)) {
-		return is_options ? resp_send_options(resp) : handle_economy_asset_details_v2(id, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_economy_asset_details_v2(st, id, resp, is_head);
 	}
 	if (strcmp(path_buf, "/marketplace/productinfo") == 0 || strcmp(path_buf, "/marketplace/productinfo/") == 0) {
 		if (is_options) return resp_send_options(resp);
@@ -3874,7 +3987,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		if (aid <= 0) {
 			return resp_send_roblox_error(resp, 400, 1, "Invalid assetId.", 0, 0, NULL, is_head);
 		}
-		return handle_economy_asset_details_v2(aid, resp, is_head);
+		return handle_economy_asset_details_v2(st, aid, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/assets/", "/resellers", &id)) {
 		return is_options ? resp_send_options(resp)
@@ -3893,7 +4006,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		if (pid <= 0) {
 			return resp_send_roblox_error(resp, 400, 1, "Invalid productId.", 0, 0, NULL, is_head);
 		}
-		return handle_economy_asset_details_v2(pid, resp, is_head);
+		return handle_economy_asset_details_v2(st, pid, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/groups") == 0 || strcmp(path_buf, "/v2/groups/") == 0) {
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);

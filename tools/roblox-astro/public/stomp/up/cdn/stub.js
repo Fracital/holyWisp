@@ -85,7 +85,24 @@
     "ecsv2.roblox.com": "ecsv2",
     "ephemeralcounters.api.roblox.com": "ephemeralcounters",
     "tracing.roblox.com": "tracing",
+    "www.roblox.com": "api",
+    "roblox.com": "api",
+    "web.roblox.com": "api",
+    "assetgame.roblox.com": "api",
+    "data.roblox.com": "api",
+    "textfilter.roblox.com": "api",
+    "gamepersistence.roblox.com": "api",
+    "followings.roblox.com": "friends",
+    "premiumfeatures.roblox.com": "api",
   };
+  const ASSET_HOSTS = new Set([
+    "www.roblox.in.net",
+    "roblox.in.net",
+    "www.roblox.com",
+    "roblox.com",
+    "web.roblox.com",
+    "assetgame.roblox.com",
+  ]);
   const rewriteUrl = (u) => {
     if (typeof u !== "string") return u;
     if (/^\/v1\/join-(?:game|game-instance|play-together-game)(?:$|\?)/.test(u)) {
@@ -94,7 +111,15 @@
     const m = u.match(/^https?:\/\/([^/?#]+)(\/[^#]*)?/i);
     if (!m) return u;
     const host = m[1].toLowerCase();
+    const pathAndQuery = m[2] || "/";
+    if (ASSET_HOSTS.has(host) && /^\/(?:v1\/)?asset(?:\/|\?|$)/i.test(pathAndQuery)) {
+      const qIdx = pathAndQuery.indexOf("?");
+      const qs = qIdx >= 0 ? pathAndQuery.slice(qIdx) : "";
+      return self.__rbxOrigin + "/stomp/up/assetdelivery/v1/asset/" + qs;
+    }
     let rule = RULE_MAP[host];
+    if (!rule && /^c\d+\.rbxcdn\.com$/i.test(host)) rule = "rbxcdn";
+    if (!rule && /^t\d+\.rbxcdn\.com$/i.test(host)) rule = "thumb";
     if (!rule && (host.endsWith(".roblox.in.net") || host.endsWith(".in.net"))) {
       const sub = host.endsWith(".roblox.in.net") ? host.slice(0, -14) : host.slice(0, -7);
       rule =
@@ -102,10 +127,10 @@
         RULE_MAP[sub + ".rbxcdn.com"] ||
         (sub === "apis" ? "api" : sub === "gamejoin" ? "join" : sub === "www" ? "api" : null);
     }
-    if (!rule && /^\/v1\/join-(?:game|game-instance|play-together-game)(?:$|\?)/.test(m[2] || "")) {
+    if (!rule && /^\/v1\/join-(?:game|game-instance|play-together-game)(?:$|\?)/.test(pathAndQuery)) {
       rule = "join";
     }
-    return rule ? self.__rbxOrigin + "/stomp/up/" + rule + (m[2] || "/") : u;
+    return rule ? self.__rbxOrigin + "/stomp/up/" + rule + pathAndQuery : u;
   };
   self.__rbxUrlRewrite = rewriteUrl;
   if (typeof self.fetch === "function") {

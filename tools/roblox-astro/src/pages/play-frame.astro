@@ -230,7 +230,7 @@ import '../styles/upstream/loading-overlay.css';
 
       <canvas id="canvas" class="rbx-play-canvas emscripten" width="1280" height="720" tabindex="0"></canvas>
 
-      <div id="loading-overlay" hidden>
+      <div id="loading-overlay">
         <div class="loading-background">
           <img id="loading-background-image" alt="" />
         </div>
@@ -263,7 +263,7 @@ import '../styles/upstream/loading-overlay.css';
         </div>
       </div>
 
-      <div id="play-loading-overlay">
+      <div id="play-loading-overlay" hidden>
         <div class="loading-status-spinner" style="position:static"></div>
         <h2 id="play-loading-title">Joining experience</h2>
         <div id="play-loading-status">Starting engine...</div>
@@ -373,13 +373,20 @@ import '../styles/upstream/loading-overlay.css';
         async function triggerAutoRejoin(reason) {
           if (exited || autoRejoinInFlight) return;
           const state = readAutoRejoinState();
-          if (state.count >= 5) return;
+          if (state.count >= 5) {
+            if (playLoadingOverlay) playLoadingOverlay.hidden = false;
+            if (playLoadingTitle) playLoadingTitle.textContent = 'Engine stopped after repeated restarts';
+            if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Click Leave and press Play to rejoin.';
+            if (playLeaveBtn) playLeaveBtn.hidden = false;
+            return;
+          }
           autoRejoinInFlight = true;
           recordAutoRejoinAttempt();
-          if (playLoadingOverlay) playLoadingOverlay.hidden = false;
-          if (playLoadingTitle) playLoadingTitle.textContent = 'Server restarting, reconnecting...';
-          if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Waiting for server to come back online...';
-          if (playLeaveBtn) playLeaveBtn.hidden = false;
+          const wasmOverlay = document.getElementById('loading-overlay');
+          const statusEl = document.getElementById('status');
+          if (wasmOverlay) wasmOverlay.hidden = false;
+          if (statusEl) statusEl.textContent = reason || 'Engine restarting...';
+          if (playLoadingOverlay) playLoadingOverlay.hidden = true;
 
           const deadline = Date.now() + 15000;
           let healthy = false;
@@ -398,6 +405,10 @@ import '../styles/upstream/loading-overlay.css';
           if (exited) return;
           if (!healthy) {
             autoRejoinInFlight = false;
+            if (playLoadingOverlay) playLoadingOverlay.hidden = false;
+            if (playLoadingTitle) playLoadingTitle.textContent = 'Unable to reconnect';
+            if (playLoadingStatus) playLoadingStatus.textContent = reason || 'Server did not respond.';
+            if (playLeaveBtn) playLeaveBtn.hidden = false;
             return;
           }
           const nextUrl = new URL(window.location.href);
@@ -660,8 +671,14 @@ import '../styles/upstream/loading-overlay.css';
           patchTarget(document);
         };
 
-        // Surface fatal WASM aborts cleanly with Leave button
+        // Auto-recover from fatal WASM aborts and WebGL context loss before showing Leave fallback.
         const showFatalOverlay = (message) => {
+          if (exited) return;
+          const state = readAutoRejoinState();
+          if (state.count < 5) {
+            void triggerAutoRejoin(message || 'Engine restarting...');
+            return;
+          }
           if (playLoadingOverlay) playLoadingOverlay.hidden = false;
           if (playLoadingTitle) playLoadingTitle.textContent = 'Experience exited';
           if (playLoadingStatus) playLoadingStatus.textContent = message;
@@ -1002,8 +1019,8 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         (async () => {
-          setProgress(15, 'Loading account session...');
-          await refreshSignedInUser();
+          // Refresh account session in parallel with script loading so the engine preloader starts immediately.
+          void refreshSignedInUser();
 
           window.robloxWasmHostConfig = {
             server: 'prod',
@@ -1021,50 +1038,28 @@ import '../styles/upstream/loading-overlay.css';
             canvas: playCanvas,
             locateFile: (file) => `/rbx/cdn/${file}`,
             onAbort: (what) => {
-              showFatalOverlay(`Engine aborted (${String(what || 'unknown')}). Click Leave and press Play to rejoin.`);
+              showFatalOverlay(`Engine restarting (${String(what || 'abort')})...`);
             },
           };
 
           // Do NOT open a competing WebSocket(wtRelayUrl) here!
           // WebClient.wasm's stub.js?wt=... is the sole consumer of the single-use wt-relay join ticket.
-          setProgress(55, 'Preparing WebClient runtime...');
-          await loadScript('/roblox-web/rewrite.js', false).catch(() => {});
+          const rewriteReady = loadScript('/roblox-web/rewrite.js', false).catch(() => {});
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
           const SLOT_COOLDOWN_MS = { 1: 250, 2: 500, 3: 3000, 4: 1000, 5: 4000, 6: 4000 };
           let activeToolSlot = 0;
           const slotReadyAt = {};
-          let cursorRestoreTimer = null;
-          const updateToolCursor = () => {
-            if (!playCanvas) return;
-            if (cursorRestoreTimer) {
-              clearTimeout(cursorRestoreTimer);
-              cursorRestoreTimer = null;
-            }
-            if (activeToolSlot >= 2 && activeToolSlot <= 6) {
-              const readyAt = slotReadyAt[activeToolSlot] || 0;
-              const waitMs = readyAt - performance.now();
-              if (waitMs > 0) {
-                playCanvas.style.cursor = 'url(/thumbs/cursors/GunWaitCursor.png) 16 16, wait';
-                cursorRestoreTimer = setTimeout(updateToolCursor, waitMs + 20);
-              } else {
-                playCanvas.style.cursor = 'url(/thumbs/cursors/GunCursor.png) 16 16, crosshair';
-              }
-            } else {
-              playCanvas.style.cursor = '';
-            }
-          };
+          // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {
             const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
             if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
             if (ev.code === 'Backspace') {
               activeToolSlot = 0;
-              updateToolCursor();
             } else if (ev.code && /^Digit[1-9]$/.test(ev.code)) {
               const slot = Number(ev.code.slice(5));
               activeToolSlot = activeToolSlot === slot ? 0 : slot;
-              updateToolCursor();
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
@@ -1075,7 +1070,6 @@ import '../styles/upstream/loading-overlay.css';
             if (now < (slotReadyAt[activeToolSlot] || 0)) return;
             const cdMs = SLOT_COOLDOWN_MS[activeToolSlot] || 250;
             slotReadyAt[activeToolSlot] = now + cdMs;
-            updateToolCursor();
             const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
             const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
             const aimY = Math.max(-127, Math.min(127, Math.round((0.5 - (ev.clientY - rect.top) / (rect.height || 1)) * 254)));
@@ -1093,15 +1087,8 @@ import '../styles/upstream/loading-overlay.css';
             try { wtCmdChan?.close(); } catch {}
           });
 
-          setProgress(85, 'Loading Roblox WebClient engine...');
-          await loadScript('/rbx/cdn/WasmLoader.js?v=10', true);
-
+          await Promise.all([rewriteReady, loadScript('/rbx/cdn/WasmLoader.js?v=10', true)]);
           playCanvas?.focus({ preventScroll: true });
-          window.setTimeout(() => {
-            if (playLoadingOverlay && !exited && playLeaveBtn?.hidden) {
-              playLoadingOverlay.hidden = true;
-            }
-          }, 450);
         })().catch((err) => {
           showFatalOverlay(err instanceof Error ? err.message : 'Unable to start experience engine.');
         });

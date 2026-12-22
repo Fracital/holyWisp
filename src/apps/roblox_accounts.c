@@ -3609,14 +3609,15 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 	const char *params[1] = {id_buf};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
-	            "SELECT account_id, account_name, display_name, bio, avatar_url, created_at, enabled "
+	            "SELECT account_id, account_name, display_name, bio, avatar_url, created_at, enabled, "
+	            "COALESCE(is_admin, FALSE)::text "
 	            "FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
 	            1, params, &res) != 0) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (res.row_count != 1 || res.rows[0].col_count < 7) {
+	if (res.row_count != 1 || res.rows[0].col_count < 8) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"user not found\"}\n");
 		return 1;
@@ -3628,6 +3629,7 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 	const char *avatar = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
 	int64_t created_at = res.rows[0].cols[5] ? strtoll(res.rows[0].cols[5], NULL, 10) : 0;
 	int enabled = (res.rows[0].cols[6] && res.rows[0].cols[6][0] == 't') ? 1 : 0;
+	int is_admin = (res.rows[0].cols[7] && res.rows[0].cols[7][0] == 't') ? 1 : 0;
 
 	hw_buf b;
 	hw_buf_init(&b);
@@ -3643,9 +3645,10 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
 		return 1;
 	}
-	char tail[96];
-	int tn = snprintf(tail, sizeof(tail), ",\"createdAt\":%" PRId64 ",\"isBanned\":%s}\n", created_at,
-	                  enabled ? "false" : "true");
+	char tail[160];
+	int tn = snprintf(tail, sizeof(tail),
+	                  ",\"createdAt\":%" PRId64 ",\"isBanned\":%s,\"isAdmin\":%s,\"hasVerifiedBadge\":%s}\n",
+	                  created_at, enabled ? "false" : "true", is_admin ? "true" : "false", is_admin ? "true" : "false");
 	if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) {
 		hw_buf_free(&b);
 		pg_result_free(&res);

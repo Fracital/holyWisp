@@ -67,6 +67,43 @@ const invTabs = [
     if (searchInput && searchQuery) searchInput.value = searchQuery;
     if (clearBtn) clearBtn.hidden = !searchQuery;
 
+    const THUMB_STORE_KEY = 'rbx-asset-thumbs-v1';
+    try {
+      const raw = sessionStorage.getItem(THUMB_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v) assetThumbCache.set(k, v);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    function persistThumbCache(): void {
+      try {
+        const obj: Record<string, string> = {};
+        for (const [k, v] of assetThumbCache.entries()) obj[k] = v;
+        sessionStorage.setItem(THUMB_STORE_KEY, JSON.stringify(obj));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const assetNameCache = new Map<string, string>();
+    const NAME_STORE_KEY = 'rbx-asset-names-v1';
+    try {
+      const raw = sessionStorage.getItem(NAME_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v) assetNameCache.set(k, v);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     function itemDisplayInfo(item: MarketOwnedItem): { name: string; catalogId: string | null; thumb: string | null; typeLabel: string } {
       const key = String(item.itemKey || '').trim();
       const known = STARTER_ITEM_INFO[key];
@@ -79,33 +116,95 @@ const invTabs = [
           typeLabel: known.typeLabel,
         };
       }
+      const resolvedName = (catalogId && assetNameCache.get(catalogId)) || key;
       if (catalogId && assetThumbCache.has(catalogId)) {
-        return { name: key, catalogId, thumb: assetThumbCache.get(catalogId) || null, typeLabel: item.itemType };
+        return { name: resolvedName, catalogId, thumb: assetThumbCache.get(catalogId) || null, typeLabel: item.itemType };
       }
-      return { name: key, catalogId, thumb: null, typeLabel: item.itemType };
+      return { name: resolvedName, catalogId, thumb: null, typeLabel: item.itemType };
+    }
+
+    const thumbBatchQueue = new Set<string>();
+    let thumbBatchTimer: number | null = null;
+    const thumbBatchWaiters = new Map<string, Array<(url: string | null) => void>>();
+
+    function flushThumbBatch(): void {
+      thumbBatchTimer = null;
+      const ids = Array.from(thumbBatchQueue);
+      thumbBatchQueue.clear();
+      if (!ids.length) return;
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        void apiFetch<{ data?: Array<{ targetId?: number; imageUrl?: string }> }>(
+          `/rbx/thumbnails/v1/assets?assetIds=${encodeURIComponent(chunk.join(','))}&size=150x150&format=Png`,
+        )
+          .then((res) => {
+            const byId = new Map<string, string>();
+            for (const row of res?.data || []) {
+              const id = row?.targetId ? String(row.targetId) : '';
+              const url = row?.imageUrl || '';
+              if (id && url && (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://'))) {
+                assetThumbCache.set(id, url);
+                byId.set(id, url);
+              }
+            }
+            if (byId.size > 0) persistThumbCache();
+            for (const id of chunk) {
+              const waiters = thumbBatchWaiters.get(id) || [];
+              thumbBatchWaiters.delete(id);
+              const url = byId.get(id) || null;
+              for (const fn of waiters) fn(url);
+            }
+          })
+          .catch(() => {
+            for (const id of chunk) {
+              const waiters = thumbBatchWaiters.get(id) || [];
+              thumbBatchWaiters.delete(id);
+              for (const fn of waiters) fn(null);
+            }
+          });
+      }
     }
 
     function fetchThumb(assetId: string): Promise<string | null> {
       if (assetThumbCache.has(assetId)) return Promise.resolve(assetThumbCache.get(assetId) || null);
-      const pending = assetThumbInflight.get(assetId);
-      if (pending) return pending;
-      const p = apiFetch<{ data?: Array<{ imageUrl?: string }> }>(
-        `/rbx/thumbnails/v1/assets?assetIds=${encodeURIComponent(assetId)}&size=150x150&format=Png`,
-      )
+      return new Promise((resolve) => {
+        const list = thumbBatchWaiters.get(assetId) || [];
+        list.push(resolve);
+        thumbBatchWaiters.set(assetId, list);
+        thumbBatchQueue.add(assetId);
+        if (thumbBatchTimer === null) {
+          thumbBatchTimer = window.setTimeout(flushThumbBatch, 40);
+        }
+      });
+    }
+
+    const nameInflight = new Set<string>();
+    function resolveAssetName(assetId: string, onResolved: (name: string) => void): void {
+      if (assetNameCache.has(assetId)) {
+        onResolved(assetNameCache.get(assetId) || '');
+        return;
+      }
+      if (nameInflight.has(assetId)) return;
+      nameInflight.add(assetId);
+      void apiFetch<{ Name?: string }>(`/v2/assets/${encodeURIComponent(assetId)}/details`)
         .then((res) => {
-          const url = res?.data?.[0]?.imageUrl || '';
-          if (url && (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://'))) {
-            assetThumbCache.set(assetId, url);
-            return url;
+          const nm = (res?.Name || '').trim();
+          if (nm && !nm.startsWith('Asset #')) {
+            assetNameCache.set(assetId, nm);
+            try {
+              const obj: Record<string, string> = {};
+              for (const [k, v] of assetNameCache.entries()) obj[k] = v;
+              sessionStorage.setItem(NAME_STORE_KEY, JSON.stringify(obj));
+            } catch {
+              // ignore storage errors
+            }
+            onResolved(nm);
           }
-          return null;
         })
-        .catch(() => null)
+        .catch(() => {})
         .finally(() => {
-          assetThumbInflight.delete(assetId);
+          nameInflight.delete(assetId);
         });
-      assetThumbInflight.set(assetId, p);
-      return p;
     }
 
     function syncUrlQuery(q: string): void {
@@ -192,8 +291,9 @@ const invTabs = [
         .map((p) => {
           const icon = safePassIcon(p.iconUrl);
           const title = p.displayName || p.name;
+          const corsAttr = icon && icon.startsWith('http') ? ' crossorigin="anonymous"' : '';
           const media = icon
-            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block" />`
+            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" loading="lazy"${corsAttr} style="width:100%;height:100%;object-fit:cover;display:block" />`
             : '';
           return `
           <div class="rbx-item-card">
@@ -244,7 +344,7 @@ const invTabs = [
                 style="width:100%;height:100%;object-fit:contain;display:block"
               />
             </div>
-            <strong style="font-size:14px">${escapeHtml(info.name)}</strong>
+            <strong data-inv-name="${safeKey}" style="font-size:14px">${escapeHtml(info.name)}</strong>
             <div style="font-size:12px;color:var(--rbx-text-muted)">
               ${escapeHtml(info.typeLabel)} · Qty ${item.quantity}
             </div>
@@ -258,9 +358,20 @@ const invTabs = [
         if (!key || assetThumbCache.has(key) || !/^\d{5,}$/.test(key)) return;
         void fetchThumb(key).then((url) => {
           if (url && img.isConnected) {
-            img.crossOrigin = 'anonymous';
+            if (url.startsWith('http')) img.crossOrigin = 'anonymous';
             img.src = url;
           }
+        });
+      });
+      grid.querySelectorAll<HTMLElement>('strong[data-inv-name]').forEach((el) => {
+        const key = el.dataset.invName || '';
+        if (!key || !/^\d{5,}$/.test(key) || STARTER_ITEM_INFO[key]) return;
+        if (assetNameCache.has(key)) {
+          el.textContent = assetNameCache.get(key) || key;
+          return;
+        }
+        resolveAssetName(key, (nm) => {
+          if (nm && el.isConnected) el.textContent = nm;
         });
       });
     }
@@ -301,6 +412,12 @@ const invTabs = [
     });
 
     void (async () => {
+      if (!(window as unknown as { __RBX_SESSION__?: unknown }).__RBX_SESSION__) {
+        if (grid) {
+          grid.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view your inventory.', 'Log in to see your items, accessories, and gear.')}</div>`;
+        }
+        return;
+      }
       try {
         const res = await MarketApi.ownershipMe(100);
         allItems = res.items || [];

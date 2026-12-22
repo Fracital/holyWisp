@@ -32,6 +32,11 @@ const friendTabs = [
 
     async function load(): Promise<void> {
       if (!listEl) return;
+      if ((window as unknown as { __RBX_SESSION__?: unknown }).__RBX_SESSION__ === null) {
+        if (countEl) countEl.textContent = '0';
+        listEl.innerHTML = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view friends', 'Log in to manage your friends and incoming requests.')}</div>`;
+        return;
+      }
       listEl.innerHTML = `<div style="grid-column:1/-1;color:var(--rbx-text-muted)">Loading...</div>`;
       try {
         const cnt = await SocialApi.friendsCount().catch(() => ({ count: 0 }));

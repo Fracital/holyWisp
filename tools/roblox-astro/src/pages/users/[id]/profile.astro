@@ -115,14 +115,33 @@ const profileTabs = [
         const un = document.getElementById('prof-username');
         const bio = document.getElementById('prof-bio');
         const av = document.getElementById('prof-avatar');
-        if (dn) dn.textContent = profileDisplayName;
+        if (dn) {
+          const isAdminOrVerified = Boolean(
+            (prof as unknown as { isAdmin?: boolean; hasVerifiedBadge?: boolean }).isAdmin ||
+            (prof as unknown as { hasVerifiedBadge?: boolean }).hasVerifiedBadge,
+          );
+          dn.textContent = profileDisplayName;
+          if (isAdminOrVerified) {
+            const badge = document.createElement('span');
+            badge.title = 'Verified Administrator';
+            badge.setAttribute('aria-label', 'Verified Administrator');
+            badge.style.cssText = 'display:inline-flex;align-items:center;margin-left:6px;vertical-align:middle';
+            badge.innerHTML = `<svg width="18" height="18" viewBox="0 0 16 16" fill="#00a2ff" aria-hidden="true"><path d="M8 1l2 1.8 2.6-.2.8 2.5 2.2 1.4-1 2.4 1 2.4-2.2 1.4-.8 2.5-2.6-.2L8 15l-2-1.8-2.6.2-.8-2.5L.4 9.5l1-2.4-1-2.4 2.2-1.4.8-2.5 2.6.2L8 1z"/><path d="M6.9 10.6L4.3 8l1-1 1.6 1.6 3.8-3.8 1 1-4.8 4.8z" fill="#fff"/></svg>`;
+            dn.appendChild(badge);
+            const badgesGrid = document.getElementById('prof-badges-grid');
+            if (badgesGrid) {
+              badgesGrid.innerHTML = `<div class="rbx-item-card" style="padding:12px;text-align:center"><strong>Administrator</strong><div style="font-size:12px;color:var(--rbx-text-muted);margin-top:4px">Official staff member</div></div>`;
+            }
+          }
+        }
         if (un) un.textContent = `@${prof.name}`;
         if (bio) bio.textContent = prof.bio || prof.description || 'No bio set yet.';
         const rawThumb = (prof.thumbnail || '').trim();
         const isDefaultThumb = !rawThumb || rawThumb === '/thumbs/avatar-default.png';
         needsLiveHeadshot = isDefaultThumb;
         if (av && !isDefaultThumb) {
-          av.innerHTML = `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(profileDisplayName)}" style="width:100%;height:100%;object-fit:cover" />`;
+          const corsAttr = rawThumb.startsWith('http') ? ' crossorigin="anonymous"' : '';
+          av.innerHTML = `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(profileDisplayName)}"${corsAttr} style="width:100%;height:100%;object-fit:cover" />`;
         } else if (av) {
           av.textContent = profileDisplayName.slice(0, 1).toUpperCase();
         }
@@ -180,9 +199,22 @@ const profileTabs = [
         }
 
         if (wearEl) {
-          const items = (av.wearing || av.assets || []).map((w) =>
-            typeof w === 'string' ? w : String(w.itemKey || w.name || w.id || ''),
-          );
+          const STARTER_NAMES: Record<string, string> = {
+            '63690008': 'Pal Hair',
+            '62724852': 'Chestnut Bun',
+            '48474294': 'ROBLOX Girl - Hair',
+            '48474313': "ROBLOX 'R' Baseball Cap",
+            '144076358': 'Blue and Black Motorcycle Shirt',
+            '144076436': 'Jean Jacket with White Trim',
+            '144076511': 'Jeans',
+            '144076512': 'Jeans',
+            '144076760': 'Dark Green Jeans',
+          };
+          const items = (av.wearing || av.assets || []).map((w) => {
+            if (typeof w === 'string') return STARTER_NAMES[w] || w;
+            const k = String(w.itemKey || w.id || '');
+            return String(w.name || STARTER_NAMES[k] || k);
+          });
           wearEl.innerHTML = `<div style="margin-bottom:6px"><strong>Rig:</strong> ${escapeHtml(rig)}</div>${
             items.length
               ? items.map((k) => `<span class="rbx-pill" style="margin:0 4px 4px 0">${escapeHtml(k)}</span>`).join('')
@@ -234,41 +266,54 @@ const profileTabs = [
         }
       }
 
+      const sessObj = (window as unknown as { __RBX_SESSION__?: { accountId?: number; userId?: number } | null }).__RBX_SESSION__;
+      const isOwnProfile = Boolean(sessObj && Number(sessObj.accountId || sessObj.userId || 0) === numericId);
+
       // Favorites (own account via /roblox/catalog/favorites/me)
       const favEl = document.getElementById('prof-favorites');
       const favTabEl = document.getElementById('prof-favorites-tab-grid');
       if (favEl || favTabEl) {
-        try {
-          const favs = await CatalogApi.myFavorites(12);
-          const html = favs.entries.length
-            ? favs.entries.map((e) => renderGameCardHtml(e)).join('')
-            : `<div style="grid-column:1/-1">${renderEmptyState('No favorites yet', 'Favorite any experience to display it here.')}</div>`;
-          if (favEl) favEl.innerHTML = html;
-          if (favTabEl) favTabEl.innerHTML = html;
-        } catch {
-          const empty = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view favorites', 'Sign in to see favorite experiences.')}</div>`;
+        if (!isOwnProfile) {
+          const empty = `<div style="grid-column:1/-1">${renderEmptyState('No public favorites', 'Favorites are only visible on your own profile.')}</div>`;
           if (favEl) favEl.innerHTML = empty;
           if (favTabEl) favTabEl.innerHTML = empty;
+        } else {
+          try {
+            const favs = await CatalogApi.myFavorites(12);
+            const html = favs.entries.length
+              ? favs.entries.map((e) => renderGameCardHtml(e)).join('')
+              : `<div style="grid-column:1/-1">${renderEmptyState('No favorites yet', 'Favorite any experience to display it here.')}</div>`;
+            if (favEl) favEl.innerHTML = html;
+            if (favTabEl) favTabEl.innerHTML = html;
+          } catch {
+            const empty = `<div style="grid-column:1/-1">${renderEmptyState('Sign in to view favorites', 'Sign in to see favorite experiences.')}</div>`;
+            if (favEl) favEl.innerHTML = empty;
+            if (favTabEl) favTabEl.innerHTML = empty;
+          }
         }
       }
 
       // Friends strip
       const friendsEl = document.getElementById('prof-friends');
       if (friendsEl) {
-        try {
-          const fr = await SocialApi.friends();
-          friendsEl.innerHTML = fr.data.length
-            ? fr.data
-                .map(
-                  (f) => `<a href="/users/${f.id}/profile" class="rbx-friend-tile">
-                    <div class="rbx-friend-avatar">${escapeHtml((f.displayName || f.name).slice(0, 1).toUpperCase())}</div>
-                    <span class="rbx-friend-name">${escapeHtml(f.displayName || f.name)}</span>
-                  </a>`,
-                )
-                .join('')
-            : renderEmptyState('No friends listed', 'Friends added to this account will appear here.');
-        } catch {
-          friendsEl.innerHTML = renderEmptyState('Sign in to view friends', 'Sign in to view friends.');
+        if (!isOwnProfile) {
+          friendsEl.innerHTML = renderEmptyState('No public friends listed', 'Friends added to this account will appear here.');
+        } else {
+          try {
+            const fr = await SocialApi.friends();
+            friendsEl.innerHTML = fr.data.length
+              ? fr.data
+                  .map(
+                    (f) => `<a href="/users/${f.id}/profile" class="rbx-friend-tile">
+                      <div class="rbx-friend-avatar">${escapeHtml((f.displayName || f.name).slice(0, 1).toUpperCase())}</div>
+                      <span class="rbx-friend-name">${escapeHtml(f.displayName || f.name)}</span>
+                    </a>`,
+                  )
+                  .join('')
+              : renderEmptyState('No friends listed', 'Friends added to this account will appear here.');
+          } catch {
+            friendsEl.innerHTML = renderEmptyState('Sign in to view friends', 'Sign in to view friends.');
+          }
         }
       }
     }

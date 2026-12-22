@@ -668,45 +668,110 @@ static int sanitize_set_cookie(const char *raw, char *out, size_t cap) {
 	return 0;
 }
 
+static int64_t rw_query_get_i64(const char *query, const char *key) {
+	if (!query || !key || !key[0]) return 0;
+	size_t klen = strlen(key);
+	const char *p = query;
+	while (*p) {
+		if (strncasecmp(p, key, klen) == 0 && p[klen] == '=') {
+			const char *v = p + klen + 1;
+			if (*v >= '0' && *v <= '9') {
+				long long parsed = strtoll(v, NULL, 10);
+				if (parsed > 0) return (int64_t)parsed;
+			}
+		}
+		const char *amp = strchr(p, '&');
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return 0;
+}
+
+static int rw_query_has_key(const char *query, const char *key) {
+	if (!query || !key || !key[0]) return 0;
+	size_t klen = strlen(key);
+	const char *p = query;
+	while (*p) {
+		if (strncasecmp(p, key, klen) == 0 && p[klen] == '=') return 1;
+		const char *amp = strchr(p, '&');
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return 0;
+}
+
 static int64_t extract_xml_texture_id(const uint8_t *buf, size_t len) {
 	if (!buf || len < 32 || len > 65536) return 0;
-	if (memcmp(buf, "<roblox", 7) != 0) return 0;
-	char *tmp = malloc(len + 1);
-	if (!tmp) return 0;
-	memcpy(tmp, buf, len);
-	tmp[len] = '\0';
-	int is_tex_xml = strstr(tmp, "<Item class=\"Decal\"") != NULL || strstr(tmp, "<Item class=\"Texture\"") != NULL ||
-	                 strstr(tmp, "<Item class=\"Shirt\"") != NULL || strstr(tmp, "<Item class=\"Pants\"") != NULL ||
-	                 strstr(tmp, "<Item class=\"ShirtGraphic\"") != NULL ||
-	                 strstr(tmp, "<Content name=\"Texture\"") != NULL ||
-	                 strstr(tmp, "<Content name=\"ShirtTemplate\"") != NULL ||
-	                 strstr(tmp, "<Content name=\"PantsTemplate\"") != NULL ||
-	                 strstr(tmp, "<Content name=\"Graphic\"") != NULL ||
-	                 strstr(tmp, "<Content name=\"Image\"") != NULL || strstr(tmp, "<texture>") != NULL;
-	int64_t out_id = 0;
-	if (is_tex_xml) {
-		const char *u = strstr(tmp, "<url>");
-		const char *u_end = u ? strstr(u + 5, "</url>") : NULL;
-		if (!u) {
-			u = strstr(tmp, "<texture>");
-			u_end = u ? strstr(u + 9, "</texture>") : NULL;
+	const uint8_t *p = buf;
+	size_t rem = len;
+	if (rem >= 3 && p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) {
+		p += 3;
+		rem -= 3;
+	}
+	while (rem > 0 && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
+		p++;
+		rem--;
+	}
+	if (rem >= 5 && memcmp(p, "<?xml", 5) == 0) {
+		const uint8_t *end = memchr(p, '>', rem);
+		if (!end) return 0;
+		rem -= (size_t)(end + 1 - p);
+		p = end + 1;
+		while (rem > 0 && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
+			p++;
+			rem--;
 		}
-		if (u) {
-			const char *idp = strstr(u, "id=");
-			if (idp && (!u_end || idp < u_end)) {
-				idp += 3;
-				if (*idp >= '0' && *idp <= '9') {
-					long long v = strtoll(idp, NULL, 10);
-					if (v > 0) out_id = (int64_t)v;
-				}
+	}
+	if (rem < 32 || memcmp(p, "<roblox", 7) != 0) return 0;
+	char *tmp = malloc(rem + 1);
+	if (!tmp) return 0;
+	memcpy(tmp, p, rem);
+	tmp[rem] = '\0';
+	// Never unwrap Models, Tools, Accessories, Hats, Parts, Folders, or Scripts into raw image bytes.
+	int is_complex = strstr(tmp, "<Item class=\"Model\"") != NULL || strstr(tmp, "<Item class=\"Tool\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"Accessory\"") != NULL || strstr(tmp, "<Item class=\"Hat\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"Part\"") != NULL || strstr(tmp, "<Item class=\"MeshPart\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"Folder\"") != NULL || strstr(tmp, "<Item class=\"Script\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"LocalScript\"") != NULL ||
+	                 strstr(tmp, "<Item class=\"ScreenGui\"") != NULL;
+	int64_t out_id = 0;
+	if (!is_complex) {
+		static const char *const k_content_tags[] = {
+		    "<Content name=\"Texture\"",
+		    "<Content name=\"ShirtTemplate\"",
+		    "<Content name=\"PantsTemplate\"",
+		    "<Content name=\"Graphic\"",
+		};
+		const char *scope = NULL;
+		const char *scope_end = NULL;
+		for (size_t i = 0; i < sizeof(k_content_tags) / sizeof(k_content_tags[0]); i++) {
+			const char *cpos = strstr(tmp, k_content_tags[i]);
+			if (cpos) {
+				scope = cpos;
+				scope_end = strstr(cpos, "</Content>");
+				break;
 			}
-			if (out_id == 0) {
-				const char *ra = strstr(u, "rbxassetid://");
-				if (ra && (!u_end || ra < u_end)) {
-					ra += 13;
-					if (*ra >= '0' && *ra <= '9') {
-						long long v = strtoll(ra, NULL, 10);
+		}
+		if (scope) {
+			const char *u = strstr(scope, "<url>");
+			const char *u_end = (u && (!scope_end || u < scope_end)) ? strstr(u + 5, "</url>") : NULL;
+			if (u && (!scope_end || u < scope_end)) {
+				const char *idp = strstr(u, "id=");
+				if (idp && (!u_end || idp < u_end)) {
+					idp += 3;
+					if (*idp >= '0' && *idp <= '9') {
+						long long v = strtoll(idp, NULL, 10);
 						if (v > 0) out_id = (int64_t)v;
+					}
+				}
+				if (out_id == 0) {
+					const char *ra = strstr(u, "rbxassetid://");
+					if (ra && (!u_end || ra < u_end)) {
+						ra += 13;
+						if (*ra >= '0' && *ra <= '9') {
+							long long v = strtoll(ra, NULL, 10);
+							if (v > 0) out_id = (int64_t)v;
+						}
 					}
 				}
 			}
@@ -1168,11 +1233,9 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 	int used_public_fallback = 0;
 	int used_xml_unwrap = 0;
 	int used_strip_serverplace = 0;
-	int64_t req_asset_id = 0;
-	if (req->query) {
-		const char *idp = strstr(req->query, "id=");
-		if (idp) req_asset_id = strtoll(idp + 3, NULL, 10);
-	}
+	int head_as_get = 0;
+	int64_t req_asset_id = rw_query_get_i64(req->query, "id");
+	int64_t req_ver_id = rw_query_get_i64(req->query, "assetversionid");
 	char cur_url[RW_MAX_URL_LEN];
 	snprintf(cur_url, sizeof(cur_url), "%s", url);
 
@@ -1199,8 +1262,10 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_HEADERFUNCTION, rw_curl_header_cb);
 		g_rw_curl.easy_setopt(easy, RW_CURLOPT_HEADERDATA, &acc);
 
-		if (mb == HW_ROBLOX_WEB_METHOD_HEAD) {
+		if (mb == HW_ROBLOX_WEB_METHOD_HEAD && !head_as_get) {
 			g_rw_curl.easy_setopt(easy, RW_CURLOPT_NOBODY, 1L);
+		} else if (head_as_get) {
+			g_rw_curl.easy_setopt(easy, RW_CURLOPT_NOBODY, 0L);
 		} else if (hop == 0 && (mb == HW_ROBLOX_WEB_METHOD_POST || mb == HW_ROBLOX_WEB_METHOD_PATCH ||
 		                        mb == HW_ROBLOX_WEB_METHOD_PUT || mb == HW_ROBLOX_WEB_METHOD_DELETE)) {
 			g_rw_curl.easy_setopt(easy, RW_CURLOPT_CUSTOMREQUEST, req->method);
@@ -1220,7 +1285,14 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		if (cres != RW_CURLE_OK || acc.overflow || !allow_asset_redir) break;
 		if ((up_status == 301 || up_status == 302 || up_status == 303 || up_status == 307 || up_status == 308) &&
 		    hop < 6 && is_allowed_asset_redirect_url(acc.location)) {
+			if (mb == HW_ROBLOX_WEB_METHOD_HEAD) head_as_get = 1;
 			snprintf(cur_url, sizeof(cur_url), "%s", acc.location);
+			continue;
+		}
+		if (mb == HW_ROBLOX_WEB_METHOD_HEAD && !head_as_get && hop < 6 &&
+		    (up_status == 403 || up_status == 404 || up_status == 405) &&
+		    (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0)) {
+			head_as_get = 1;
 			continue;
 		}
 		if (!used_xml_unwrap && hop < 8 && up_status == 200 && mb == HW_ROBLOX_WEB_METHOD_GET &&
@@ -1247,11 +1319,17 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			}
 		}
 		if (!used_strip_serverplace && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
-		    strcmp(rule->name, "assetdelivery") == 0 && req->query && strstr(req->query, "serverplaceid=") != NULL &&
-		    req_asset_id > 0) {
+		    (strcmp(rule->name, "assetdelivery") == 0 || strcmp(rule->name, "contentdelivery") == 0) &&
+		    rw_query_has_key(req->query, "serverplaceid") && (req_asset_id > 0 || req_ver_id > 0)) {
 			used_strip_serverplace = 1;
-			snprintf(cur_url, sizeof(cur_url), "https://assetdelivery.roblox.com/v1/asset/?id=%lld",
-			         (long long)req_asset_id);
+			if (mb == HW_ROBLOX_WEB_METHOD_HEAD) head_as_get = 1;
+			if (req_asset_id > 0) {
+				snprintf(cur_url, sizeof(cur_url), "https://assetdelivery.roblox.com/v1/asset/?id=%lld",
+				         (long long)req_asset_id);
+			} else {
+				snprintf(cur_url, sizeof(cur_url), "https://assetdelivery.roblox.com/v1/asset/?assetversionid=%lld",
+				         (long long)req_ver_id);
+			}
 			continue;
 		}
 		if (!used_public_fallback && hop < 6 && (up_status == 401 || up_status == 403 || up_status == 404) &&
@@ -1438,8 +1516,8 @@ static int serve_health_json(const roblox_web_state *st, hw_app_http_resp *resp)
 static int match_rewrite_path(const roblox_web_state *st, const char *path, size_t *rule_idx_out,
                               const char **rest_out) {
 	const char *after = NULL;
-	if (strcmp(path, "/asset") == 0 || strcmp(path, "/asset/") == 0 || strcmp(path, "/v1/asset") == 0 ||
-	    strcmp(path, "/v1/asset/") == 0) {
+	if (strcasecmp(path, "/asset") == 0 || strcasecmp(path, "/asset/") == 0 || strcasecmp(path, "/v1/asset") == 0 ||
+	    strcasecmp(path, "/v1/asset/") == 0) {
 		for (size_t i = 0; i < RW_RULE_COUNT; i++) {
 			if (strcmp(K_REWRITE_RULES[i].name, "assetdelivery") == 0) {
 				*rule_idx_out = i;

@@ -1233,18 +1233,42 @@ import OfficialIcon from '../components/OfficialIcon.astro';
           return;
         }
         wrap.hidden = false;
-        const avatarBase =
+        let avatarBase =
           (window as unknown as { __RBX_SESSION__?: { thumbnail?: string } | null }).__RBX_SESSION__?.thumbnail ||
-          '/thumbs/avatar-default.png';
+          '';
+        if (!avatarBase || avatarBase === '/thumbs/avatar-default.png') {
+          try {
+            const sess = (window as unknown as { __RBX_SESSION__?: { accountId?: number; userId?: number } | null }).__RBX_SESSION__;
+            const acctKey = sess ? String(sess.accountId || sess.userId || '') : '';
+            if (acctKey) {
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i) || '';
+                if (k.startsWith(`rbx-avatar-headshot:${acctKey}:`)) {
+                  const cached = localStorage.getItem(k);
+                  if (cached && cached.startsWith('data:image/')) {
+                    avatarBase = cached;
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore storage errors
+          }
+        }
+        if (!avatarBase) avatarBase = '/thumbs/avatar-default.png';
+        const avCors = avatarBase.startsWith('http') ? ' crossorigin="anonymous"' : '';
+        const itemSrc = thumbSrc || avatarBase;
+        const itemCors = itemSrc.startsWith('http') ? ' crossorigin="anonymous"' : '';
         stage.innerHTML = `
           <div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:16px;padding:12px;background:var(--rbx-surface)">
             <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
-              <img src="${escapeHtml(avatarBase)}" alt="Your avatar" width="128" height="128" style="width:128px;height:128px;border-radius:12px;object-fit:cover;background:#e5e7eb" />
+              <img src="${escapeHtml(avatarBase)}" alt="Your avatar" width="128" height="128"${avCors} style="width:128px;height:128px;border-radius:12px;object-fit:cover;background:#e5e7eb" />
               <span style="font-size:12px;color:var(--rbx-text-muted)">Your Avatar</span>
             </div>
             <span style="font-size:20px;font-weight:700;color:var(--rbx-text-muted)" aria-hidden="true">+</span>
             <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
-              <img src="${escapeHtml(thumbSrc || avatarBase)}" alt="${escapeHtml(item.name)}" width="128" height="128" style="width:128px;height:128px;border-radius:12px;object-fit:contain;background:#fff;border:1px solid var(--rbx-border)" />
+              <img src="${escapeHtml(itemSrc)}" alt="${escapeHtml(item.name)}" width="128" height="128"${itemCors} style="width:128px;height:128px;border-radius:12px;object-fit:contain;background:#fff;border:1px solid var(--rbx-border)" />
               <span style="font-size:12px;color:var(--rbx-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name)}</span>
             </div>
             <a href="/my/avatar" class="rbx-btn rbx-btn-sm" style="position:absolute;right:10px;bottom:10px;text-decoration:none">Open Avatar Editor</a>
@@ -1423,8 +1447,11 @@ import OfficialIcon from '../components/OfficialIcon.astro';
 
         const html = entries
           .map((entry) => {
-            const thumb = isSafeAssetThumbUrl(entry.thumbnailUrl) && entry.thumbnailUrl.startsWith('/')
-              ? `<img src="${escapeHtml(entry.thumbnailUrl)}" alt="${escapeHtml(entry.name)}" width="150" height="150" class="rbx-mp-thumb" loading="lazy" />`
+            const rawThumb = entry.thumbnailUrl || '';
+            const isRawAssetUv = /\/asset\/?\?id=/i.test(rawThumb);
+            const corsAttr = rawThumb.startsWith('http') ? ' crossorigin="anonymous"' : '';
+            const thumb = isSafeAssetThumbUrl(rawThumb) && !isRawAssetUv
+              ? `<img src="${escapeHtml(rawThumb)}" alt="${escapeHtml(entry.name)}" width="150" height="150" class="rbx-mp-thumb" loading="lazy"${corsAttr} />`
               : `<div class="rbx-mp-thumb-placeholder" aria-hidden="true" style="display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--rbx-text-muted);text-transform:uppercase">${escapeHtml(entry.assetType || 'asset')}</div>`;
             const metaParts = [entry.assetType || 'asset', formatFileSize(entry.fileSize)];
             if (entry.year) metaParts.push(entry.year);

@@ -694,10 +694,7 @@ import Shell from '../layouts/Shell.astro';
         card.ratingPct !== null
           ? `<span class="rbx-home-metric" title="Rating">${THUMB_UP_SVG}<span>${escapeHtml(`${card.ratingPct}%`)}</span></span>`
           : '';
-      const rightLabel =
-        card.playing > 0
-          ? `${formatCompact(card.playing)} playing`
-          : `${formatCompact(card.localVisits > 0 ? card.localVisits : 0)} visits`;
+      const rightLabel = `${formatCompact(card.playing > 0 ? card.playing : 0)} playing`;
 
       return `
         <a href="${escapeHtml(card.href)}" class="rbx-home-card">
@@ -707,7 +704,7 @@ import Shell from '../layouts/Shell.astro';
           <h3 class="rbx-home-card-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</h3>
           <div class="rbx-home-card-meta">
             ${ratingHtml}
-            <span class="rbx-home-metric" title="${card.playing > 0 ? 'Live Players' : 'On-Site Visits'}">${USERS_SVG}<span>${escapeHtml(rightLabel)}</span></span>
+            <span class="rbx-home-metric" title="Active Players">${USERS_SVG}<span>${escapeHtml(rightLabel)}</span></span>
           </div>
         </a>
       `;
@@ -816,8 +813,8 @@ import Shell from '../layouts/Shell.astro';
           cards.push(fromCatalog(entry));
         }
         cards.sort((a, b) => {
-          const ha = a.thumb ? 1 : 0;
-          const hb = b.thumb ? 1 : 0;
+          const ha = a.thumbUrl || a.iconUrl ? 1 : 0;
+          const hb = b.thumbUrl || b.iconUrl ? 1 : 0;
           if (ha !== hb) return hb - ha;
           if ((b.visits || 0) !== (a.visits || 0)) return (b.visits || 0) - (a.visits || 0);
           return a.title.localeCompare(b.title);
@@ -893,7 +890,9 @@ import Shell from '../layouts/Shell.astro';
       // Single-round-trip omni-bundle + real catalog stats + live RCC rooms + friends + staged places in parallel
       const [bundleRes, friendsRes, catalogRes, roomsRes, placesRes] = await Promise.allSettled([
         fetchOmniBundle({ onUpdate: renderFromOmniBundle }),
-        SocialApi.friends(),
+        !(window as unknown as { __RBX_SESSION__?: unknown }).__RBX_SESSION__
+          ? Promise.resolve({ data: [] })
+          : SocialApi.friends(),
         CatalogApi.listEntries({ sort: 'popular', limit: 100 }),
         RccApi.listRooms(),
         RccApi.listPlaces(),

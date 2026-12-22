@@ -1124,13 +1124,25 @@ const detailTabs = [
       const displayCreator = formatCreatorDisplay(meta.creatorName);
       const creatorEl = document.getElementById('game-creator');
       if (creatorEl) {
+        const metaAny = meta as unknown as { creatorHasVerifiedBadge?: boolean; creatorIsAdmin?: boolean };
         const isVerified =
-          meta.creatorId === 1 || displayCreator.toLowerCase() === 'roblox';
+          meta.creatorId === 1 ||
+          displayCreator.toLowerCase() === 'roblox' ||
+          Boolean(metaAny.creatorHasVerifiedBadge || metaAny.creatorIsAdmin);
         const verifiedHtml = isVerified ? ` ${VERIFIED_BADGE_SVG}` : '';
         if (meta.creatorId > 0) {
           creatorEl.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px">By <a href="/users/${meta.creatorId}/profile" style="color:inherit;text-decoration:none">${escapeHtml(displayCreator)}</a>${verifiedHtml}</span>`;
         } else {
           creatorEl.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px">By <span>${escapeHtml(displayCreator)}</span>${verifiedHtml}</span>`;
+        }
+        if (!isVerified && meta.creatorId > 1) {
+          void apiFetch<{ isAdmin?: boolean; hasVerifiedBadge?: boolean }>(`/roblox/account/users/${meta.creatorId}`)
+            .then((u) => {
+              if ((u?.isAdmin || u?.hasVerifiedBadge) && creatorEl.isConnected) {
+                creatorEl.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px">By <a href="/users/${meta.creatorId}/profile" style="color:inherit;text-decoration:none">${escapeHtml(displayCreator)}</a> ${VERIFIED_BADGE_SVG}</span>`;
+              }
+            })
+            .catch(() => {});
         }
       }
 
@@ -1561,8 +1573,9 @@ const detailTabs = [
             : p.isForSale === false || priceNum === null
               ? ''
               : `<button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-buy-pass="${p.id}">Buy</button>`;
+          const corsAttr = icon && icon.startsWith('http') ? ' crossorigin="anonymous"' : '';
           const media = icon
-            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" width="100" height="100" loading="lazy" style="width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;background:var(--rbx-surface,#e8eaed)" />`
+            ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(title)}" width="100" height="100" loading="lazy"${corsAttr} style="width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;background:var(--rbx-surface,#e8eaed)" />`
             : '';
           return `<div class="rbx-item-card" data-pass-card="${p.id}">
             ${media}

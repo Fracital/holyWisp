@@ -2236,7 +2236,8 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 		const hw_rcc_schema_class *sc = &s->classes[cid];
 
 		int is_sp_hopper = 0;
-		if (backpack_id != 0 && strcmp(c->name, "HopperBin") == 0 && in->parent >= 0) {
+		if (backpack_id != 0 && (strcmp(c->name, "HopperBin") == 0 || strcmp(c->name, "Tool") == 0) &&
+		    in->parent >= 0) {
 			const hw_rcc_class *pc = hw_rcc_place_class(p, p->instances[in->parent].class_id);
 			if (pc && pc->name && (strcmp(pc->name, "StarterPack") == 0 || strcmp(pc->name, "Hopper") == 0) &&
 			    p->instances[in->parent].parent == -1) {
@@ -2682,7 +2683,7 @@ typedef struct rcc_resume_slot {
 #define RCC_TOOL_EXPLOSION 9u
 
 #define HW_RCC_TOOL_DGRAM_KIND 0x5bu
-#define RCC_DYN_PARTS_MAX      32u
+#define RCC_DYN_PARTS_MAX      128u
 
 typedef struct rcc_dyn_part {
 	int used;
@@ -2755,6 +2756,9 @@ struct rcc_rooms_state {
 	uint8_t template_has_hrp;
 	uint8_t template_has_cframe_prop;
 	uint8_t template_has_vel_prop;
+	uint32_t template_right_shoulder_id;
+	uint16_t template_motor_c0_prop_id;
+	uint8_t template_has_right_shoulder;
 	uint32_t template_humanoid_id;
 	uint16_t template_health_prop_id;
 	uint8_t template_has_humanoid;
@@ -3068,6 +3072,8 @@ static void place_compute_spawn_info(const hw_rcc_place *place, float spawn_pos_
 	if (!place || place->instance_count == 0) return;
 
 	int has_any_part = 0;
+	int spawn_can_collide = 1;
+	int spawn_is_neutral = 0;
 	float min_part_y = 0.0f;
 	int have_near_origin = 0;
 	float near_best_pos[3] = {0.0f, 0.0f, 0.0f};
@@ -3109,11 +3115,16 @@ static void place_compute_spawn_info(const hw_rcc_place *place, float spawn_pos_
 			has_any_part = 1;
 		}
 
-		if (is_spawn && !*has_spawn_loc_out && inst_read_bool_default(in, "Enabled", 1)) {
-			spawn_pos_out[0] = pos[0];
-			spawn_pos_out[1] = surf_y + K_SPAWN_CLEARANCE_Y;
-			spawn_pos_out[2] = pos[2];
-			*has_spawn_loc_out = 1;
+		if (is_spawn && inst_read_bool_default(in, "Enabled", 1)) {
+			int is_neutral = inst_read_bool_default(in, "Neutral", 1);
+			if (!*has_spawn_loc_out || (is_neutral && !spawn_is_neutral)) {
+				spawn_pos_out[0] = pos[0];
+				spawn_pos_out[1] = surf_y + K_SPAWN_CLEARANCE_Y;
+				spawn_pos_out[2] = pos[2];
+				spawn_can_collide = inst_read_bool_default(in, "CanCollide", 1);
+				spawn_is_neutral = is_neutral;
+				*has_spawn_loc_out = 1;
+			}
 		}
 
 		if (is_part && inst_read_bool_default(in, "Anchored", 0)) {
@@ -3227,9 +3238,9 @@ static void place_compute_spawn_info(const hw_rcc_place *place, float spawn_pos_
 		}
 	}
 
-	if (*has_spawn_loc_out) {
-		// If the SpawnLocation is non-collidable (e.g. NDS outer-rim pads) or sits beside a wide anchored
-		// collidable floor slab at the same elevation, snap spawn dead-center over that solid slab.
+	if (*has_spawn_loc_out && !spawn_can_collide) {
+		// If the SpawnLocation is non-collidable (e.g. NDS outer-rim pads), snap spawn dead-center over a nearby
+		// wide anchored collidable floor slab at the same elevation.
 		float best_slab_area = 0.0f;
 		float best_slab_pos[3] = {0.0f, 0.0f, 0.0f};
 		float spawn_x = spawn_pos_out[0];
@@ -3887,11 +3898,44 @@ static int build_forcefield_spawn(const rcc_rooms_state *st, uint32_t ff_id, uin
 	return rc ? -1 : 1;
 }
 
+static float place_fall_height(const rcc_room *room) {
+	if (room && room->place_tpl) return room->place_tpl->fallen_parts_destroy_height;
+	return -500.0f;
+}
+
+static size_t room_collect_other_sessions_locked(rcc_room *room, const rcc_session *self, rcc_session **out,
+                                                 size_t max_out) {
+	if (!room || !out || max_out == 0) return 0;
+	size_t n = 0;
+	for (uint32_t i = 0; i < room->max_players && n < max_out; i++) {
+		rcc_session *peer = slab_at(&room->slab, i);
+		if (!peer || peer == self || !peer->ws || !peer->peers_synced) continue;
+		out[n++] = peer;
+	}
+	return n;
+}
+
 static void session_grant_forcefield(rcc_session *s);
 
 static void session_send_respawn(rcc_session *s) {
 	if (!s || !s->st || !s->ws || !s->room || !s->room->place_tpl) return;
+	float spawn_pos[3];
+	rcc_session *others[RCC_PEER_MAX_BCAST];
+	size_t n_others = 0;
+	uint32_t my_slot = 0;
+	float my_yaw = 0.0f;
+	pthread_mutex_lock(&s->st->mu);
+	memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
 	s->health = 100.0f;
+	memcpy(s->last_pos, spawn_pos, sizeof(s->last_pos));
+	s->has_pos = 1;
+	s->walk_phase = 0.0f;
+	my_slot = s->player_slot;
+	my_yaw = s->last_yaw;
+	if (s->peers_synced) {
+		n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
+	}
+	pthread_mutex_unlock(&s->st->mu);
 	if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
 		hw_buf pkt = {0};
 		uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id, (uint8_t)(s->st->template_health_prop_id >> 8)};
@@ -3902,10 +3946,29 @@ static void session_send_respawn(rcc_session *s) {
 	}
 	session_grant_forcefield(s);
 	if (s->st->template_has_hrp && s->st->template_has_cframe_prop) {
-		session_send_spawn_cframe(s, s->room->place_tpl->spawn_pos);
+		session_send_spawn_cframe(s, spawn_pos);
 	}
-	HW_INFO("rcc", "#%u room=%s respawned player at (%.2f, %.2f, %.2f)", s->id, s->room->id,
-	        s->room->place_tpl->spawn_pos[0], s->room->place_tpl->spawn_pos[1], s->room->place_tpl->spawn_pos[2]);
+	if (n_others > 0) {
+		hw_buf cf_pkt = {0};
+		if (build_peer_cframe_packet(s->st, my_slot, spawn_pos, my_yaw, 0.0f, &cf_pkt) > 0) {
+			for (size_t i = 0; i < n_others; i++) session_send_bulk(others[i], &cf_pkt);
+		}
+		hw_buf_free(&cf_pkt);
+		if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
+			hw_buf hp_pkt = {0};
+			uint8_t hp_id_le[2] = {(uint8_t)s->st->template_health_prop_id,
+			                       (uint8_t)(s->st->template_health_prop_id >> 8)};
+			int rc = put_u8(&hp_pkt, 0xba) | put_u8(&hp_pkt, 0xdd) | put_ref(&hp_pkt, peer_base_id(my_slot) + 10u) |
+			         put_bytes(&hp_pkt, hp_id_le, 2) | put_u8(&hp_pkt, 1) | put_f32(&hp_pkt, 100.0f) |
+			         put_u8(&hp_pkt, 0x00);
+			if (rc == 0) {
+				for (size_t i = 0; i < n_others; i++) session_send_bulk(others[i], &hp_pkt);
+			}
+			hw_buf_free(&hp_pkt);
+		}
+	}
+	HW_INFO("rcc", "#%u room=%s respawned player at (%.2f, %.2f, %.2f)", s->id, s->room->id, spawn_pos[0], spawn_pos[1],
+	        spawn_pos[2]);
 }
 
 static void room_bcast_bulk(rcc_rooms_state *st, rcc_room *room, const hw_buf *pkt) {
@@ -4242,6 +4305,24 @@ static size_t session_damage_peers_near(rcc_rooms_state *st, rcc_room *room, uin
 			         put_bytes(&pkt, hp_id_le, 2) | put_u8(&pkt, 1) | put_f32(&pkt, new_hps[i]) | put_u8(&pkt, 0x00);
 			if (rc == 0) session_send_bulk(hits[i], &pkt);
 			hw_buf_free(&pkt);
+			// Mirror Health change onto the victim's peer Humanoid for other clients.
+			rcc_session *others[RCC_PEER_MAX_BCAST];
+			size_t n_others = 0;
+			uint32_t vslot = 0;
+			pthread_mutex_lock(&st->mu);
+			vslot = hits[i]->player_slot;
+			n_others = room_collect_other_sessions_locked(room, hits[i], others, RCC_PEER_MAX_BCAST);
+			pthread_mutex_unlock(&st->mu);
+			if (n_others > 0) {
+				hw_buf php = {0};
+				int prc = put_u8(&php, 0xba) | put_u8(&php, 0xdd) | put_ref(&php, peer_base_id(vslot) + 10u) |
+				          put_bytes(&php, hp_id_le, 2) | put_u8(&php, 1) | put_f32(&php, new_hps[i]) |
+				          put_u8(&php, 0x00);
+				if (prc == 0) {
+					for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &php);
+				}
+				hw_buf_free(&php);
+			}
 			if (new_hps[i] <= 0.0f) session_send_respawn(hits[i]);
 		}
 	}
@@ -4319,6 +4400,15 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 			s->sword_swing_tool_id = sw_tool;
 			s->sword_swing_until_us = now_sw + 220000u;
 			pthread_mutex_unlock(&s->st->mu);
+		}
+		if (is_lunge && s->st->template_has_hrp && s->st->template_has_vel_prop) {
+			hw_buf vpkt = {0};
+			uint8_t vel_id_le[2] = {(uint8_t)s->st->template_vel_prop_id, (uint8_t)(s->st->template_vel_prop_id >> 8)};
+			int vrc = put_u8(&vpkt, 0xba) | put_u8(&vpkt, 0xdd) | put_ref(&vpkt, s->st->template_hrp_id) |
+			          put_bytes(&vpkt, vel_id_le, 2) | put_u8(&vpkt, 1) | put_f32(&vpkt, fx * 45.0f) |
+			          put_f32(&vpkt, 22.0f) | put_f32(&vpkt, fz * 45.0f) | put_u8(&vpkt, 0x00);
+			if (vrc == 0) session_send_bulk(s, &vpkt);
+			hw_buf_free(&vpkt);
 		}
 		float hit_pos[3] = {pos[0] + fx * 3.5f, pos[1], pos[2] + fz * 3.5f};
 		session_damage_peers_near(s->st, s->room, s->id, hit_pos, 6.0f, is_lunge ? 50.0f : 34.0f);
@@ -4439,6 +4529,23 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 	}
 }
 
+static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_buf *out) {
+	if (!st || !st->template_has_right_shoulder || !st->template_right_shoulder_id || !out) return 0;
+	uint8_t c0_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) |
+	         put_bytes(out, c0_le, 2) | put_u8(out, 1u) | put_f32(out, 1.0f) | put_f32(out, 0.563f) |
+	         put_f32(out, 0.0f);
+	if (raised) {
+		// +90 deg X pitch raises RightUpperArm straight forward when holding a tool.
+		static const float raise_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
+		rc |= put_u8(out, 0u) | put_quat(out, raise_rot);
+	} else {
+		rc |= put_u8(out, 2u);
+	}
+	rc |= put_u8(out, 0x00);
+	return rc ? -1 : 1;
+}
+
 static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hdr[HW_RCC_STREAM_HDR_LEN], int flag,
                                   const uint8_t *body, size_t len) {
 	rcc_session *s = ud;
@@ -4489,15 +4596,15 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 				if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) break;
 				int do_respawn = 0;
 				int do_bcast = 0;
-				float fall_h = -150.0f;
+				float fall_h = -500.0f;
 				float spawn_pos[3] = {0.0f, 5.0f, 0.0f};
+				rcc_session *others[RCC_PEER_MAX_BCAST];
+				size_t n_others = 0;
 				uint64_t now_m = now_us(CLOCK_MONOTONIC);
 				pthread_mutex_lock(&s->st->mu);
+				fall_h = place_fall_height(s->room);
 				if (s->room && s->room->place_tpl) {
 					memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
-					if (s->room->place_tpl->fallen_parts_destroy_height > -500.0f) {
-						fall_h = s->room->place_tpl->fallen_parts_destroy_height;
-					}
 				}
 				if (s->has_pos) {
 					float dx = x - s->last_pos[0];
@@ -4525,6 +4632,9 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 					do_bcast = 1;
 				}
 				float bcast_walk = s->walk_phase;
+				if (do_bcast && s->peers_synced && s->room) {
+					n_others = room_collect_other_sessions_locked(s->room, s, others, RCC_PEER_MAX_BCAST);
+				}
 				pthread_mutex_unlock(&s->st->mu);
 				if (do_respawn) {
 					if (s->st->template_has_humanoid && s->st->template_has_health_prop) {
@@ -4539,11 +4649,11 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 					}
 					session_send_respawn(s);
 				}
-				if (do_bcast && s->peers_synced) {
+				if (n_others > 0) {
 					hw_buf cf_pkt = {0};
 					if (build_peer_cframe_packet(s->st, s->player_slot, s->last_pos, s->last_yaw, bcast_walk, &cf_pkt) >
 					    0) {
-						room_bcast_bulk(s->st, s->room, &cf_pkt);
+						for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi], &cf_pkt);
 					}
 					hw_buf_free(&cf_pkt);
 				}
@@ -4640,10 +4750,16 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 							if (s->equipped_tool_id == oid) {
 								s->equipped_tool_id = 0;
 								s->equipped_tool_kind = RCC_TOOL_NONE;
+								hw_buf arm_pkt = {0};
+								if (build_right_shoulder_pose(s->st, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+								hw_buf_free(&arm_pkt);
 							}
 						} else {
 							s->equipped_tool_id = oid;
 							s->equipped_tool_kind = s->tool_kinds[ti];
+							hw_buf arm_pkt = {0};
+							if (build_right_shoulder_pose(s->st, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
+							hw_buf_free(&arm_pkt);
 						}
 					}
 				}
@@ -5363,8 +5479,8 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			handle_rgb[1] = 162;
 			handle_rgb[2] = 165;
 			handle_sz[0] = 1.0f;
-			handle_sz[1] = 0.4f;
-			handle_sz[2] = 3.5f;
+			handle_sz[1] = 0.8f;
+			handle_sz[2] = 4.0f;
 			grip_pos[0] = 0.0f;
 			grip_pos[1] = 0.0f;
 			grip_pos[2] = -1.5f;
@@ -5386,14 +5502,17 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tlen = 9;
 			icon_uri = "rbxasset://Textures/Slingshot.png";
 			mesh_uri = "http://www.roblox.com/asset/?id=12221626";
+			mesh_scale[0] = 0.5f;
+			mesh_scale[1] = 0.5f;
+			mesh_scale[2] = 0.5f;
 			handle_rgb[0] = 105;
 			handle_rgb[1] = 64;
 			handle_rgb[2] = 40;
-			handle_sz[0] = 0.8f;
-			handle_sz[1] = 1.6f;
-			handle_sz[2] = 0.6f;
+			handle_sz[0] = 2.0f;
+			handle_sz[1] = 2.4f;
+			handle_sz[2] = 1.0f;
 			grip_pos[0] = 0.0f;
-			grip_pos[1] = -0.35f;
+			grip_pos[1] = -0.7f;
 			grip_pos[2] = 0.0f;
 			tool_kind = RCC_TOOL_SLINGSHOT;
 		} else if ((raw_len == 6 && memcmp(raw_name, "Rocket", 6) == 0) ||
@@ -5404,6 +5523,9 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			icon_uri = "rbxasset://Textures/Rocket.png";
 			mesh_uri = "http://www.roblox.com/asset/?id=168894022";
 			tex_uri = "http://www.roblox.com/asset/?id=168893936";
+			mesh_scale[0] = 0.75f;
+			mesh_scale[1] = 0.75f;
+			mesh_scale[2] = 0.75f;
 			handle_rgb[0] = 99;
 			handle_rgb[1] = 95;
 			handle_rgb[2] = 98;
@@ -5411,8 +5533,8 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			handle_sz[1] = 1.0f;
 			handle_sz[2] = 4.0f;
 			grip_pos[0] = 0.05f;
-			grip_pos[1] = -0.60f;
-			grip_pos[2] = -0.80f;
+			grip_pos[1] = -0.55f;
+			grip_pos[2] = -0.70f;
 			has_grip_rot = 0;
 			tool_kind = RCC_TOOL_ROCKET;
 		} else if ((raw_len == 18 && memcmp(raw_name, "LinkedPaintballGun", 18) == 0) ||
@@ -5420,12 +5542,19 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			tname = "Paintball Gun";
 			tlen = 13;
 			icon_uri = "rbxasset://Textures/PaintballIcon.png";
+			mesh_uri = "http://www.roblox.com/asset/?id=998137795";
+			mesh_scale[0] = 0.75f;
+			mesh_scale[1] = 0.75f;
+			mesh_scale[2] = 0.75f;
 			handle_rgb[0] = 27;
 			handle_rgb[1] = 42;
 			handle_rgb[2] = 53;
-			handle_sz[0] = 0.6f;
-			handle_sz[1] = 1.0f;
-			handle_sz[2] = 2.0f;
+			handle_sz[0] = 3.0f;
+			handle_sz[1] = 2.0f;
+			handle_sz[2] = 1.0f;
+			grip_pos[0] = -0.4f;
+			grip_pos[1] = -0.5f;
+			grip_pos[2] = -0.07f;
 			tool_kind = RCC_TOOL_PAINTBALL;
 		} else if ((raw_len == 12 && memcmp(raw_name, "LinkedTrowel", 12) == 0) ||
 		           (raw_len == 6 && memcmp(raw_name, "Trowel", 6) == 0)) {
@@ -5434,30 +5563,37 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			icon_uri = "rbxasset://Textures/Wall.png";
 			mesh_uri = "http://www.roblox.com/asset/?id=16884681";
 			tex_uri = "http://www.roblox.com/asset/?id=16884673";
+			mesh_scale[0] = 0.65f;
+			mesh_scale[1] = 0.65f;
+			mesh_scale[2] = 0.65f;
 			handle_rgb[0] = 163;
 			handle_rgb[1] = 162;
 			handle_rgb[2] = 165;
-			handle_sz[0] = 0.8f;
-			handle_sz[1] = 0.5f;
-			handle_sz[2] = 1.8f;
+			handle_sz[0] = 1.0f;
+			handle_sz[1] = 2.2f;
+			handle_sz[2] = 1.0f;
 			grip_pos[0] = 0.0f;
-			grip_pos[1] = 0.0f;
-			grip_pos[2] = -0.5f;
+			grip_pos[1] = -1.3f;
+			grip_pos[2] = 0.0f;
 			tool_kind = RCC_TOOL_TROWEL;
 		} else if ((raw_len == 14 && memcmp(raw_name, "LinkedTimebomb", 14) == 0) ||
-		           (raw_len == 8 && memcmp(raw_name, "Timebomb", 8) == 0)) {
+		           (raw_len == 8 && memcmp(raw_name, "Timebomb", 8) == 0) ||
+		           (raw_len == 4 && strncasecmp(raw_name, "Bomb", 4) == 0)) {
 			tname = "Timebomb";
 			tlen = 8;
 			icon_uri = "rbxasset://Textures/Bomb.png";
 			mesh_uri = "http://www.roblox.com/asset/?id=11563093";
 			tex_uri = "http://www.roblox.com/asset/?id=11563076";
+			mesh_scale[0] = 0.8f;
+			mesh_scale[1] = 0.8f;
+			mesh_scale[2] = 0.8f;
 			handle_shape = 0u;
 			handle_rgb[0] = 27;
 			handle_rgb[1] = 42;
 			handle_rgb[2] = 53;
-			handle_sz[0] = 1.4f;
-			handle_sz[1] = 1.4f;
-			handle_sz[2] = 1.4f;
+			handle_sz[0] = 1.6f;
+			handle_sz[1] = 1.6f;
+			handle_sz[2] = 1.6f;
 			tool_kind = RCC_TOOL_TIMEBOMB;
 		} else if ((raw_len == 15 && memcmp(raw_name, "LinkedSuperball", 15) == 0) ||
 		           (raw_len == 9 && memcmp(raw_name, "Superball", 9) == 0)) {
@@ -5494,7 +5630,33 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			has_grip_rot = 1;
 			tool_kind = RCC_TOOL_SWORD;
 		} else {
-			tool_kind = RCC_TOOL_SWORD;
+			tool_kind = RCC_TOOL_NONE;
+		}
+		// Keep SFOTH/custom sword visuals intact when the place defines its own Handle/SpecialMesh assets.
+		if (tool_kind == RCC_TOOL_SWORD && raw_len != 8 && raw_len != 11 && raw_len != 5) {
+			for (size_t ci = 0; ci < place->instance_count; ci++) {
+				const hw_rcc_instance *ch = &place->instances[ci];
+				if (ch->ref < 0 || ch->parent != in->ref) continue;
+				const hw_rcc_class *chc = hw_rcc_place_class(place, ch->class_id);
+				if (!chc || !chc->name || strcmp(chc->name, "Part") != 0) continue;
+				for (size_t mi = 0; mi < place->instance_count; mi++) {
+					const hw_rcc_instance *ms = &place->instances[mi];
+					if (ms->ref < 0 || ms->parent != ch->ref) continue;
+					const hw_rcc_class *msc = hw_rcc_place_class(place, ms->class_id);
+					if (!msc || !msc->name || strcmp(msc->name, "SpecialMesh") != 0) continue;
+					for (size_t pj = 0; pj < ms->prop_count; pj++) {
+						if (strcmp(ms->props[pj].name, "MeshId") == 0 && ms->props[pj].type == HW_RCC_PT_STRING &&
+						    ms->props[pj].raw_len > 0) {
+							mesh_uri = (const char *)ms->props[pj].raw;
+						} else if (strcmp(ms->props[pj].name, "TextureId") == 0 &&
+						           ms->props[pj].type == HW_RCC_PT_STRING && ms->props[pj].raw_len > 0) {
+							tex_uri = (const char *)ms->props[pj].raw;
+						}
+					}
+					break;
+				}
+				break;
+			}
 		}
 		kind_mask |= (1u << tool_kind);
 		rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, tname, tlen, tool_kind,
@@ -5502,11 +5664,14 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 		                       handle_rgb, handle_sz, &pkt);
 		n++;
 	}
-	// Guarantee all 6 classic Brickbattle tools in Crossroads (place 1818).
+	// Guarantee all 6 classic Brickbattle tools in Crossroads (1818) and Doomspire Brickbattle (1215581239).
 	int is_crossroads = (sess && sess->room &&
 	                     (strcmp(sess->room->place_name, "1818") == 0 ||
+	                      strcmp(sess->room->place_name, "1215581239") == 0 ||
 	                      strcasestr(sess->room->place_name, "crossroads") != NULL ||
-	                      strcasestr(sess->room->title, "crossroads") != NULL));
+	                      strcasestr(sess->room->title, "crossroads") != NULL ||
+	                      strcasestr(sess->room->place_name, "doomspire") != NULL ||
+	                      strcasestr(sess->room->title, "doomspire") != NULL));
 	if (is_crossroads && rc == 0) {
 		static const float id_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 		static const float sw_rot[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
@@ -5514,7 +5679,7 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 		if (!(kind_mask & (1u << RCC_TOOL_SWORD)) && n < 16) {
 			static const float gp[3] = {0.0f, 0.0f, -1.5f};
 			static const uint8_t rgb[3] = {163, 162, 165};
-			static const float sz[3] = {1.0f, 0.4f, 3.5f};
+			static const float sz[3] = {1.0f, 0.8f, 4.0f};
 			rc |= emit_single_tool(
 			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Classic Sword", 13, RCC_TOOL_SWORD,
 			    "rbxasset://Textures/Sword128.png", "http://www.roblox.com/asset/?id=12221720",
@@ -5522,23 +5687,25 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_SLINGSHOT)) && n < 16) {
-			static const float gp[3] = {0.0f, -0.35f, 0.0f};
+			static const float gp[3] = {0.0f, -0.7f, 0.0f};
+			static const float sling_sc[3] = {0.5f, 0.5f, 0.5f};
 			static const uint8_t rgb[3] = {105, 64, 40};
-			static const float sz[3] = {0.8f, 1.6f, 0.6f};
+			static const float sz[3] = {2.0f, 2.4f, 1.0f};
 			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Slingshot", 9,
 			                       RCC_TOOL_SLINGSHOT, "rbxasset://Textures/Slingshot.png",
-			                       "http://www.roblox.com/asset/?id=12221626", "", one_sc, gp, id_rot, 0, 1u, rgb, sz,
+			                       "http://www.roblox.com/asset/?id=12221626", "", sling_sc, gp, id_rot, 0, 1u, rgb, sz,
 			                       &pkt);
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_ROCKET)) && n < 16) {
-			static const float gp[3] = {0.05f, -0.60f, -0.80f};
+			static const float gp[3] = {0.05f, -0.55f, -0.70f};
+			static const float rl_sc[3] = {0.75f, 0.75f, 0.75f};
 			static const uint8_t rgb[3] = {99, 95, 98};
 			static const float sz[3] = {1.0f, 1.0f, 4.0f};
 			rc |= emit_single_tool(
 			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Rocket Launcher", 15, RCC_TOOL_ROCKET,
 			    "rbxasset://Textures/Rocket.png", "http://www.roblox.com/asset/?id=168894022",
-			    "http://www.roblox.com/asset/?id=168893936", one_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
+			    "http://www.roblox.com/asset/?id=168893936", rl_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_SUPERBALL)) && n < 16) {
@@ -5552,22 +5719,24 @@ static int build_place_backpack_tools_packet(const rcc_rooms_state *st, const hw
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_TIMEBOMB)) && n < 16) {
 			static const float gp[3] = {0.0f, 0.0f, 0.0f};
+			static const float tb_sc[3] = {0.8f, 0.8f, 0.8f};
 			static const uint8_t rgb[3] = {27, 42, 53};
-			static const float sz[3] = {1.4f, 1.4f, 1.4f};
-			rc |= emit_single_tool(
-			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Timebomb", 8, RCC_TOOL_TIMEBOMB,
-			    "rbxasset://Textures/Bomb.png", "http://www.roblox.com/asset/?id=11563093",
-			    "http://www.roblox.com/asset/?id=11563076", one_sc, gp, id_rot, 0, 0u, rgb, sz, &pkt);
+			static const float sz[3] = {1.6f, 1.6f, 1.6f};
+			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Timebomb", 8,
+			                       RCC_TOOL_TIMEBOMB, "rbxasset://Textures/Bomb.png",
+			                       "http://www.roblox.com/asset/?id=11563093",
+			                       "http://www.roblox.com/asset/?id=11563076", tb_sc, gp, id_rot, 0, 0u, rgb, sz, &pkt);
 			n++;
 		}
 		if (!(kind_mask & (1u << RCC_TOOL_TROWEL)) && n < 16) {
-			static const float gp[3] = {0.0f, 0.0f, -0.5f};
+			static const float gp[3] = {0.0f, -1.3f, 0.0f};
+			static const float tr_sc[3] = {0.65f, 0.65f, 0.65f};
 			static const uint8_t rgb[3] = {163, 162, 165};
-			static const float sz[3] = {0.8f, 0.5f, 1.8f};
-			rc |= emit_single_tool(
-			    st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Trowel", 6, RCC_TOOL_TROWEL,
-			    "rbxasset://Textures/Wall.png", "http://www.roblox.com/asset/?id=16884681",
-			    "http://www.roblox.com/asset/?id=16884673", one_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
+			static const float sz[3] = {1.0f, 2.2f, 1.0f};
+			rc |= emit_single_tool(st, tsc, tool_cid, psc, part_cid, backpack_id, sess, &next_id, "Trowel", 6,
+			                       RCC_TOOL_TROWEL, "rbxasset://Textures/Wall.png",
+			                       "http://www.roblox.com/asset/?id=16884681",
+			                       "http://www.roblox.com/asset/?id=16884673", tr_sc, gp, id_rot, 0, 1u, rgb, sz, &pkt);
 			n++;
 		}
 	}
@@ -6055,6 +6224,7 @@ typedef struct rcc_peer_snap {
 	int64_t hair_asset_id;
 	uint16_t body_colors[6];
 	uint8_t has_appearance;
+	uint8_t has_forcefield;
 	float pos[3];
 	float yaw;
 	float walk_phase;
@@ -6106,6 +6276,8 @@ static size_t room_collect_other_peers_locked(rcc_rooms_state *st, rcc_room *roo
 			                                      : 0);
 		}
 		out[n].walk_phase = peer->walk_phase;
+		uint64_t now_ff = now_us(CLOCK_MONOTONIC);
+		out[n].has_forcefield = (uint8_t)((peer->has_forcefield && now_ff < peer->forcefield_until_us) ? 1 : 0);
 		if (peer->has_pos) {
 			memcpy(out[n].pos, peer->last_pos, sizeof(out[n].pos));
 			out[n].yaw = peer->last_yaw;
@@ -6129,12 +6301,26 @@ static void session_grant_forcefield(rcc_session *s) {
 	if (!s || !s->st || !s->ws || !s->room) return;
 	uint64_t now = now_us(CLOCK_MONOTONIC);
 	pthread_mutex_lock(&s->st->mu);
+	int had_ff = s->has_forcefield;
 	s->forcefield_until_us = now + 10000000ULL;
 	s->has_forcefield = 1;
 	uint32_t my_slot = s->player_slot;
 	rcc_peer_snap others[RCC_PEER_MAX_BCAST];
 	size_t n_others = room_collect_other_peers_locked(s->st, s->room, s, others, RCC_PEER_MAX_BCAST);
 	pthread_mutex_unlock(&s->st->mu);
+
+	if (had_ff) {
+		hw_buf dff = {0};
+		if (build_dyn_part_destroy(0x4f000002u, &dff) > 0) session_send_bulk(s, &dff);
+		hw_buf_free(&dff);
+		if (n_others > 0) {
+			hw_buf dpff = {0};
+			if (build_dyn_part_destroy(peer_base_id(my_slot) + 16u, &dpff) > 0) {
+				for (size_t i = 0; i < n_others; i++) session_send_bulk(others[i].sess, &dpff);
+			}
+			hw_buf_free(&dpff);
+		}
+	}
 
 	hw_buf local_ff = {0};
 	if (build_forcefield_spawn(s->st, 0x4f000002u, 20586u, &local_ff) > 0) {
@@ -6456,7 +6642,6 @@ static void session_send_replay(rcc_session *s) {
 		hw_buf_free(&uapp);
 	}
 	if (s->room) {
-		session_grant_forcefield(s);
 		rcc_peer_snap others[RCC_PEER_MAX_BCAST];
 		size_t n_others = 0;
 		float my_pos[3] = {0.0f, 5.0f, 0.0f};
@@ -6504,6 +6689,14 @@ static void session_send_replay(rcc_session *s) {
 				                            others[i].hair_asset_id, others[i].body_colors, others[i].has_appearance,
 				                            others[i].pos, others[i].yaw, &peer_pkt) > 0) {
 					session_send_bulk(s, &peer_pkt);
+					if (others[i].has_forcefield) {
+						hw_buf pff = {0};
+						if (build_forcefield_spawn(s->st, peer_base_id(others[i].slot) + 16u,
+						                           peer_base_id(others[i].slot) + 2u, &pff) > 0) {
+							session_send_bulk(s, &pff);
+						}
+						hw_buf_free(&pff);
+					}
 				}
 				hw_buf_free(&peer_pkt);
 				if (my_ok > 0) {
@@ -6512,6 +6705,8 @@ static void session_send_replay(rcc_session *s) {
 			}
 			hw_buf_free(&my_pkt);
 		}
+		// Grant ForceField after peer character models exist on both sides.
+		session_grant_forcefield(s);
 	}
 	HW_INFO("rcc", "#%u replayed %zu stream msgs + %zu dgrams (%zu bytes, rewritten=%zu, uid=%lld)", s->id, msgs,
 	        dgrams, bytes, rewritten, (long long)s->account_id);
@@ -6582,9 +6777,9 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		pthread_mutex_lock(&s->st->mu);
 		if (s->room) {
 			snprintf(room_id, sizeof(room_id), "%s", s->room->id);
+			fall_h = place_fall_height(s->room);
 			if (s->room->place_tpl) {
 				memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
-				fall_h = s->room->place_tpl->fallen_parts_destroy_height;
 				if (rcc_is_finite_f32(y) && y < fall_h) {
 					x = spawn_pos[0];
 					y = spawn_pos[1];
@@ -6627,7 +6822,7 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		if (do_respawn) {
 			HW_INFO("rcc", "#%u room=%s void-fall respawn (fall_h=%.2f) -> (%.2f, %.2f, %.2f)", s->id, room_id, fall_h,
 			        spawn_pos[0], spawn_pos[1], spawn_pos[2]);
-			session_send_spawn_cframe(s, spawn_pos);
+			session_send_respawn(s);
 			memcpy(bcast_pos, spawn_pos, sizeof(bcast_pos));
 		}
 		if (n_bcast > 0) {
@@ -6674,7 +6869,8 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 				const uint8_t *pay = p + off;
 				off += plen;
 				if (peer != 0 && plen >= 6 &&
-				    (id == target_hrp || (s->active_hrp_id && id == s->active_hrp_id) || !s->active_hrp_id)) {
+				    (id == target_hrp || (s->active_hrp_id && id == s->active_hrp_id) ||
+				     (!s->active_hrp_id && id < 0x4f000000u))) {
 					// Position is ALWAYS present at pay[1..] (bit 0x10 in pay[0] is orientation-changed, not
 					// position-present). exp<=4 uses compact 5-byte (12-bit signed) packing; exp>=5 uses 8-byte
 					// (20-bit signed) packing.
@@ -6716,6 +6912,22 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 					}
 					if (!rcc_is_finite_f32(x) || !rcc_is_finite_f32(y) || !rcc_is_finite_f32(z)) continue;
 					if (fabsf(x) > 4000.0f || fabsf(y) > 4000.0f || fabsf(z) > 4000.0f) continue;
+					if (!s->active_hrp_id && id != target_hrp) {
+						float ref_pos[3] = {0.0f, 5.0f, 0.0f};
+						float max_d = 64.0f;
+						pthread_mutex_lock(&s->st->mu);
+						if (s->has_pos) {
+							memcpy(ref_pos, s->last_pos, sizeof(ref_pos));
+							max_d = 32.0f;
+						} else if (s->room && s->room->place_tpl) {
+							memcpy(ref_pos, s->room->place_tpl->spawn_pos, sizeof(ref_pos));
+						}
+						pthread_mutex_unlock(&s->st->mu);
+						float ddx = x - ref_pos[0];
+						float ddy = y - ref_pos[1];
+						float ddz = z - ref_pos[2];
+						if (ddx * ddx + ddy * ddy + ddz * ddz > max_d * max_d) continue;
+					}
 					if (!s->active_hrp_id || id == target_hrp) s->active_hrp_id = id;
 					int do_respawn = 0;
 					int do_bcast = 0;
@@ -6727,9 +6939,9 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 					uint32_t my_slot = s->player_slot;
 					float my_yaw = s->last_yaw;
 					pthread_mutex_lock(&s->st->mu);
+					fall_h = place_fall_height(s->room);
 					if (s->room && s->room->place_tpl) {
 						memcpy(spawn_pos, s->room->place_tpl->spawn_pos, sizeof(spawn_pos));
-						fall_h = s->room->place_tpl->fallen_parts_destroy_height;
 					}
 					if (s->has_pos) {
 						float dx = x - s->last_pos[0];
@@ -6828,14 +7040,14 @@ size_t hw_rcc_rooms_tick(void *state) {
 	} settle_evt;
 	settle_evt settles[16];
 	size_t nsettles = 0;
-	dyn_evt evts[32];
+	dyn_evt evts[128];
 	size_t nevts = 0;
 	pthread_mutex_lock(&st->mu);
 	for (size_t i = 0; i < st->max_rooms; i++) {
 		rcc_room *room = &st->rooms[i];
 		if (!room->used || room->active_players == 0) continue;
 		if (room->used && room->active_players > 0) {
-			for (uint32_t si = 0; si < room->max_players && nevts < 32u; si++) {
+			for (uint32_t si = 0; si < room->max_players && nevts < 128u; si++) {
 				rcc_session *ss = slab_at(&room->slab, si);
 				if (!ss || !ss->ws) continue;
 				if (ss->sword_swing_tool_id && now >= ss->sword_swing_until_us) {
@@ -6876,11 +7088,12 @@ size_t hw_rcc_rooms_tick(void *state) {
 		if (hw_rcc_aoi_flush_tick(&room->aoi, room->tick++, 0u, rcc_room_aoi_send_cb, room, &ts) == 0) {
 			total_pkts += (size_t)ts.packets_sent;
 		}
+		float surf_y = room->place_tpl ? room->place_tpl->spawn_surface_y : 0.0f;
 		for (size_t di = 0; di < RCC_DYN_PARTS_MAX; di++) {
 			rcc_dyn_part *dp = &room->dyn_parts[di];
 			if (!dp->used) continue;
 			if (now >= dp->exp_us) {
-				if (nevts < 32u) {
+				if (nevts < 128u) {
 					evts[nevts].room = room;
 					evts[nevts].id = dp->id;
 					evts[nevts].owner_id = dp->owner_session_id;
@@ -6892,6 +7105,19 @@ size_t hw_rcc_rooms_tick(void *state) {
 				dp->used = 0;
 				continue;
 			}
+			if (dp->kind == RCC_TOOL_TIMEBOMB && now >= dp->next_flash_us) {
+				dp->flash_state ^= 1u;
+				uint64_t rem = dp->exp_us - now;
+				dp->next_flash_us = now + (rem < 1000000u ? 100000u : 250000u);
+				if (nevts < 128u) {
+					evts[nevts].room = room;
+					evts[nevts].id = dp->id;
+					evts[nevts].owner_id = dp->owner_session_id;
+					evts[nevts].kind = dp->flash_state;
+					evts[nevts].action = 6u; // flash Timebomb Color3uint8
+					nevts++;
+				}
+			}
 			if (dp->kind == RCC_TOOL_ROCKET || dp->kind == RCC_TOOL_SLINGSHOT || dp->kind == RCC_TOOL_PAINTBALL ||
 			    dp->kind == RCC_TOOL_SUPERBALL) {
 				if (dp->kind == RCC_TOOL_SLINGSHOT || dp->kind == RCC_TOOL_SUPERBALL ||
@@ -6901,11 +7127,35 @@ size_t hw_rcc_rooms_tick(void *state) {
 				dp->pos[0] += dp->vel[0];
 				dp->pos[1] += dp->vel[1];
 				dp->pos[2] += dp->vel[2];
-				if (dp->kind == RCC_TOOL_SUPERBALL && dp->pos[1] < 1.0f && dp->vel[1] < 0.0f) {
-					dp->pos[1] = 1.0f;
+				if (dp->kind == RCC_TOOL_SUPERBALL && dp->pos[1] < surf_y + 0.8f && dp->vel[1] < 0.0f) {
+					dp->pos[1] = surf_y + 0.8f;
 					dp->vel[1] = -dp->vel[1] * 0.8f;
+				} else if (dp->kind == RCC_TOOL_ROCKET && dp->pos[1] <= surf_y + 0.5f) {
+					if (nevts < 128u) {
+						evts[nevts].room = room;
+						evts[nevts].id = dp->id;
+						evts[nevts].owner_id = dp->owner_session_id;
+						evts[nevts].kind = dp->kind;
+						evts[nevts].action = 3u;
+						memcpy(evts[nevts].pos, dp->pos, 12);
+						nevts++;
+					}
+					dp->used = 0;
+					continue;
+				} else if ((dp->kind == RCC_TOOL_SLINGSHOT || dp->kind == RCC_TOOL_PAINTBALL) &&
+				           dp->pos[1] <= surf_y + 0.25f) {
+					if (nevts < 128u) {
+						evts[nevts].room = room;
+						evts[nevts].id = dp->id;
+						evts[nevts].owner_id = dp->owner_session_id;
+						evts[nevts].kind = dp->kind;
+						evts[nevts].action = 2u;
+						nevts++;
+					}
+					dp->used = 0;
+					continue;
 				}
-				if (nevts < 32u) {
+				if (nevts < 128u) {
 					evts[nevts].room = room;
 					evts[nevts].id = dp->id;
 					evts[nevts].owner_id = dp->owner_session_id;
@@ -6934,6 +7184,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 				hw_buf dpkt = {0};
 				if (evts[i].kind == RCC_TOOL_ROCKET) {
 					room_spawn_explosion(st, evts[i].room, evts[i].owner_id, evts[i].pos, 12.0f);
+					session_damage_peers_near(st, evts[i].room, evts[i].owner_id, evts[i].pos, 12.0f, 60.0f);
 				}
 				if (build_dyn_part_destroy(evts[i].id, &dpkt) > 0) room_bcast_bulk(st, evts[i].room, &dpkt);
 				hw_buf_free(&dpkt);
@@ -6987,6 +7238,32 @@ size_t hw_rcc_rooms_tick(void *state) {
 			hw_buf_free(&pkt);
 			if (n_others > 0 && build_dyn_part_destroy(peer_base_id(evts[i].kind) + 16u, &pkt) > 0) {
 				for (size_t oi = 0; oi < n_others; oi++) session_send_bulk(others[oi].sess, &pkt);
+			}
+		} else if (evts[i].action == 6u) {
+			// Flash Timebomb Color3uint8 between bright red and dark charcoal.
+			int m6d_cid = hw_rcc_schema_class_id(&st->schema, "Motor6D");
+			if (m6d_cid >= 0) {
+				const hw_rcc_schema_class *mc = &st->schema.classes[m6d_cid];
+				int c0_pi = hw_rcc_schema_prop_index(&st->schema, m6d_cid, "C0");
+				if (c0_pi >= 0 && mc->props[c0_pi].type == 27) {
+					st->template_motor_c0_prop_id = mc->props[c0_pi].id;
+				}
+			}
+			int part_cid = hw_rcc_schema_class_id(&st->schema, "Part");
+			if (part_cid >= 0) {
+				const hw_rcc_schema_class *psc = &st->schema.classes[part_cid];
+				for (size_t pi = 0; pi < psc->prop_count; pi++) {
+					if (strcmp(psc->props[pi].name, "Color3uint8") == 0 && psc->props[pi].type == 20) {
+						uint8_t pid_le[2] = {(uint8_t)psc->props[pi].id, (uint8_t)(psc->props[pi].id >> 8)};
+						uint8_t rgb[3] = {evts[i].kind ? 255u : 27u, evts[i].kind ? 0u : 42u, evts[i].kind ? 0u : 53u};
+						if ((put_u8(&pkt, 0xba) | put_u8(&pkt, 0xdd) | put_ref(&pkt, evts[i].id) |
+						     put_bytes(&pkt, pid_le, 2) | put_u8(&pkt, 1) | put_bytes(&pkt, rgb, 3) |
+						     put_u8(&pkt, 0x00)) == 0) {
+							room_bcast_bulk(st, evts[i].room, &pkt);
+						}
+						break;
+					}
+				}
 			}
 		} else {
 			if (build_dyn_part_destroy(evts[i].id, &pkt) > 0) room_bcast_bulk(st, evts[i].room, &pkt);
@@ -7259,7 +7536,8 @@ static int rd_u32le_at(const uint8_t *p, size_t len, size_t pos, uint32_t *out) 
 
 // Best-effort scan of a 0xba 0x16 0x04 compressed join batch for a Part named "HumanoidRootPart".
 // Returns 1 when found, 0 when absent or skipped due to an unknown schema wire type.
-static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t len, uint32_t *id_out) {
+static int scan_batch_for_named_class(const hw_rcc_schema *s, const uint8_t *b, size_t len, const char *cls_name,
+                                      const char *inst_name, uint32_t *id_out) {
 	if (!s || len < 17 || b[0] != 0xba || b[1] != 0x16 || b[2] != 0x04) return 0;
 	uint32_t zlen = 0;
 	uint32_t raw_len = 0;
@@ -7275,6 +7553,7 @@ static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t l
 		return 0;
 	}
 	int found = 0;
+	size_t want_len = strlen(inst_name);
 	size_t pos = 0;
 	while (pos < got) {
 		if (pos + 1 > got) break;
@@ -7289,8 +7568,8 @@ static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t l
 		pos += 2;
 		if (cid >= s->class_count) break;
 		const hw_rcc_schema_class *sc = &s->classes[cid];
-		int is_part = (strcmp(sc->name, "Part") == 0);
-		int is_hrp = 0;
+		int is_cls = (strcmp(sc->name, cls_name) == 0);
+		int is_match = 0;
 		int parse_ok = 1;
 		while (pos < got) {
 			uint8_t pidx = raw[pos++];
@@ -7306,20 +7585,19 @@ static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t l
 				parse_ok = 0;
 				break;
 			}
-			if (is_part && sval && strcmp(sp->name, "Name") == 0 && slen == 16 &&
-			    memcmp(sval, "HumanoidRootPart", 16) == 0) {
-				is_hrp = 1;
+			if (is_cls && sval && strcmp(sp->name, "Name") == 0 && slen == want_len &&
+			    memcmp(sval, inst_name, want_len) == 0) {
+				is_match = 1;
 			}
 		}
 		if (!parse_ok) break;
-		// Skip parent ref.
 		if (pos + 1 > got) break;
 		uint8_t ptag = raw[pos++];
 		if (ptag != 0) {
 			if (pos + 4 > got) break;
 			pos += 4;
 		}
-		if (is_hrp && inst_id != 0) {
+		if (is_match && inst_id != 0) {
 			*id_out = inst_id;
 			found = 1;
 			break;
@@ -7327,6 +7605,10 @@ static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t l
 	}
 	free(raw);
 	return found;
+}
+
+static int scan_batch_for_hrp(const hw_rcc_schema *s, const uint8_t *b, size_t len, uint32_t *id_out) {
+	return scan_batch_for_named_class(s, b, len, "Part", "HumanoidRootPart", id_out);
 }
 
 static void template_index_services(rcc_rooms_state *st) {
@@ -7339,6 +7621,9 @@ static void template_index_services(rcc_rooms_state *st) {
 	st->template_has_hrp = 0;
 	st->template_has_cframe_prop = 0;
 	st->template_has_vel_prop = 0;
+	st->template_right_shoulder_id = 0;
+	st->template_motor_c0_prop_id = 0;
+	st->template_has_right_shoulder = 0;
 	st->template_humanoid_id = 0;
 	st->template_health_prop_id = 0;
 	st->template_has_humanoid = 0;
@@ -7393,6 +7678,14 @@ static void template_index_services(rcc_rooms_state *st) {
 				st->template_has_health_prop = 1;
 			}
 		}
+		int m6d_cid = hw_rcc_schema_class_id(&st->schema, "Motor6D");
+		if (m6d_cid >= 0) {
+			const hw_rcc_schema_class *mc = &st->schema.classes[m6d_cid];
+			int c0_pi = hw_rcc_schema_prop_index(&st->schema, m6d_cid, "C0");
+			if (c0_pi >= 0 && mc->props[c0_pi].type == 27) {
+				st->template_motor_c0_prop_id = mc->props[c0_pi].id;
+			}
+		}
 		int part_cid = hw_rcc_schema_class_id(&st->schema, "Part");
 		if (part_cid >= 0) {
 			const hw_rcc_schema_class *sc = &st->schema.classes[part_cid];
@@ -7423,6 +7716,16 @@ static void template_index_services(rcc_rooms_state *st) {
 				if (scan_batch_for_hrp(&st->schema, b, len, &hrp_id)) {
 					st->template_hrp_id = hrp_id;
 					st->template_has_hrp = 1;
+				}
+			}
+			if (!st->template_has_right_shoulder && st->schema_loaded && st->template_motor_c0_prop_id != 0) {
+				uint32_t rs_id = 0;
+				if (scan_batch_for_named_class(&st->schema, b, len, "Motor6D", "RightShoulder", &rs_id) ||
+				    scan_batch_for_named_class(&st->schema, b, len, "Motor6D", "Right Shoulder", &rs_id)) {
+					st->template_right_shoulder_id = rs_id;
+					st->template_has_right_shoulder = 1;
+					HW_INFO("rcc", "template indexed RightShoulder Motor6D id=%u (C0 prop=%u)", rs_id,
+					        (unsigned)st->template_motor_c0_prop_id);
 				}
 			}
 		}
