@@ -73,6 +73,8 @@ void hw_ci_redact_secrets(char *buf, const char *secret1, const char *secret2);
 // Extract a JSON string value for key from a flat/nested object. Returns 1 on hit.
 int hw_ci_json_get_str(const char *json, const char *key, char *out, size_t cap);
 
+#define HW_CI_MAX_STEP_CMDS 8
+
 typedef struct hw_ci_runner_cfg {
 	char prefer[16];     // "bench" (default) or "devbox"
 	char fallback[16];   // "devbox" (default) or "none"
@@ -84,6 +86,10 @@ typedef struct hw_ci_runner_cfg {
 	char required_tools[8][32];
 	int asset_bind_count;
 	char asset_binds[8][128];
+	// Optional "commands" object from .holywisp-ci.json: step name -> direct command (no npm/npx).
+	int cmd_count;
+	char cmd_keys[HW_CI_MAX_STEP_CMDS][32];
+	char cmd_vals[HW_CI_MAX_STEP_CMDS][512];
 	// Optional "github" object from .holywisp-ci.json (parsed by hw_ci_parse_runner_config).
 	char gh_check_name[64];
 	char gh_env_url[256];
@@ -91,8 +97,12 @@ typedef struct hw_ci_runner_cfg {
 	char gh_required_contexts[8][64];
 } hw_ci_runner_cfg;
 
-// Populate runner config defaults and parse optional "runner" object from .holywisp-ci.json content.
+// Populate runner config defaults and parse optional "github", "runner", and "commands" objects
+// from .holywisp-ci.json content.
 void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out);
+
+// Return the configured command string for `step` from .holywisp-ci.json "commands", or NULL if absent.
+const char *hw_ci_runner_cfg_get_cmd(const hw_ci_runner_cfg *cfg, const char *step);
 
 // ---- Shared in-process CI engine API (used by src/apps/ci.c and `holywisp ci serve`) -----------
 

@@ -205,15 +205,44 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"unknown target\"}\n", 1);
 			return;
 		}
-		char cmd[512];
+		char cmd[4096];
 		if (strcmp(r->slug, "holywisp") == 0) {
 			snprintf(
 			    cmd, sizeof(cmd),
 			    "cd %s && make check-format && cmake --build build/release && ctest --test-dir build/release --output-on-failure",
 			    r->repo_path);
 		} else {
-			snprintf(cmd, sizeof(cmd), "cd %s && npm run lint && npm run check && npm run build && npm test",
-			         r->repo_path);
+			hw_ci_runner_cfg rcfg;
+			hw_ci_parse_runner_config(NULL, &rcfg);
+			char cfg_path[640];
+			snprintf(cfg_path, sizeof(cfg_path), "%s/.holywisp-ci.json", r->repo_path);
+			FILE *cf = fopen(cfg_path, "r");
+			if (cf) {
+				char cbuf[8192];
+				size_t rn = fread(cbuf, 1, sizeof(cbuf) - 1, cf);
+				fclose(cf);
+				cbuf[rn] = '\0';
+				hw_ci_parse_runner_config(cbuf, &rcfg);
+			}
+			char step_list[256];
+			snprintf(step_list, sizeof(step_list), "%s", steps[0] ? steps : r->default_steps);
+			size_t off = (size_t)snprintf(cmd, sizeof(cmd), "cd %s", r->repo_path);
+			int matched_any = 0;
+			char *save = NULL;
+			for (char *tok = strtok_r(step_list, ",", &save); tok && off + 64 < sizeof(cmd);
+			     tok = strtok_r(NULL, ",", &save)) {
+				while (*tok == ' ') tok++;
+				if (!*tok) continue;
+				const char *cc = hw_ci_runner_cfg_get_cmd(&rcfg, tok);
+				if (cc) {
+					off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " && (%s)", cc);
+					matched_any = 1;
+				}
+			}
+			if (!matched_any) {
+				snprintf(cmd, sizeof(cmd), "cd %s && npm run lint && npm run check && npm run build && npm test",
+				         r->repo_path);
+			}
 		}
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : (rc == 0 ? "{\"ok\":true}\n" : "{\"ok\":false}\n"), rc != 0);

@@ -99,6 +99,20 @@ static void test_runner_config_parser(void) {
 	CHECK_EQ(cfg.asset_bind_count, 2);
 	CHECK_STR(cfg.asset_binds[0], "assets/models/melee");
 	CHECK_STR(cfg.asset_binds[1], "assets/textures/melee");
+	CHECK_EQ(cfg.cmd_count, 0);
+
+	const char *with_cmds =
+	    "{\"steps\":[\"lint\",\"typecheck\",\"test\"],"
+	    "\"commands\":{\"lint\":\"node tooling/verify.mjs\",\"test\":\"node --test 'src/{a,b}.test.mjs'\"},"
+	    "\"runner\":{\"prefer\":\"bench\",\"fallback\":\"devbox\"},"
+	    "\"github\":{\"checkName\":\"custom-ci\"}}";
+	hw_ci_parse_runner_config(with_cmds, &cfg);
+	CHECK_EQ(cfg.cmd_count, 2);
+	CHECK_STR(hw_ci_runner_cfg_get_cmd(&cfg, "lint"), "node tooling/verify.mjs");
+	CHECK_STR(hw_ci_runner_cfg_get_cmd(&cfg, "test"), "node --test 'src/{a,b}.test.mjs'");
+	CHECK(hw_ci_runner_cfg_get_cmd(&cfg, "prefer") == NULL, "runner keys must not leak into commands");
+	CHECK(hw_ci_runner_cfg_get_cmd(&cfg, "checkName") == NULL, "github keys must not leak into commands");
+	CHECK_STR(cfg.gh_check_name, "custom-ci");
 }
 
 int main(void) {

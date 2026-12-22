@@ -189,27 +189,47 @@ export const PROJECTS = {
     defaultMode: "default",
     builds: {
       default: {
-        cmd: ["npm", "run", "build"],
+        cmd: [
+          "sh",
+          "-c",
+          "./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit --incremental --tsBuildInfoFile /home/dev/.cache/vibeos-tsc.tsbuildinfo && ./node_modules/.bin/astro build && node tooling/check-build.mjs && node tooling/protect-build.mjs dist && node tooling/version-native.mjs dist && node tooling/check-build.mjs --protected",
+        ],
         artifact: "dist",
       },
       lite: {
-        cmd: ["npm", "run", "build:lite"],
+        cmd: [
+          "sh",
+          "-c",
+          "node tooling/stage-dusk.mjs && ./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit --incremental --tsBuildInfoFile /home/dev/.cache/vibeos-tsc.tsbuildinfo && VIBEOS_VARIANT=lite ./node_modules/.bin/astro build && node tooling/check-build.mjs --lite && node tooling/protect-build.mjs dist-lite && node tooling/version-native.mjs dist-lite && node tooling/check-build.mjs --lite --protected",
+        ],
         artifact: "dist-lite",
       },
       desktop: {
-        cmd: ["npm", "run", "build:desktop"],
+        cmd: [
+          "./node_modules/.bin/tsc",
+          "--project",
+          "tsconfig.dom.json",
+          "--noEmit",
+          "--incremental",
+          "--tsBuildInfoFile",
+          "/home/dev/.cache/vibeos-tsc.tsbuildinfo",
+        ],
         artifact: "dist",
       },
       wasm: {
-        cmd: ["npm", "run", "build:wasm"],
+        cmd: ["bash", "tooling/build-vibe-core-wasm.sh"],
         artifact: "public/vibedos-wasm",
       },
       cli: {
-        cmd: ["npm", "run", "build:cli"],
+        cmd: [
+          "sh",
+          "-c",
+          "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/home/dev/.cache/vibeos-cargo-target} cargo build --manifest-path rust/Cargo.toml --release -p vibe-box && node tooling/stage-vibebox-cli.mjs",
+        ],
         artifact: "public/vibebox",
       },
       snapshots: {
-        cmd: ["npm", "run", "build:snapshots"],
+        cmd: ["node", "tooling/build-snapshot-manifest.mjs"],
         artifact: "public/vibedos-states",
       },
       precompress: {
@@ -217,18 +237,30 @@ export const PROJECTS = {
         artifact: "dist",
       },
       quick: {
-        cmd: ["npm", "run", "build:quick"],
+        cmd: [
+          "sh",
+          "-c",
+          "./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit --incremental --tsBuildInfoFile /home/dev/.cache/vibeos-tsc.tsbuildinfo && ./node_modules/.bin/astro build && node tooling/protect-build.mjs dist && node tooling/version-native.mjs dist",
+        ],
         artifact: "dist",
       },
       web: {
-        cmd: ["npm", "run", "build"],
+        cmd: [
+          "sh",
+          "-c",
+          "./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit --incremental --tsBuildInfoFile /home/dev/.cache/vibeos-tsc.tsbuildinfo && ./node_modules/.bin/astro build && node tooling/check-build.mjs && node tooling/protect-build.mjs dist && node tooling/version-native.mjs dist && node tooling/check-build.mjs --protected",
+        ],
         artifact: "dist",
       },
     },
     tests: {
-      default: ["npm", "run", "check"],
-      replays: ["npm", "run", "test:replays"],
-      "c-parity": ["npm", "run", "test:c-parity"],
+      default: [
+        "sh",
+        "-c",
+        "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs && node tooling/smoke-dusk-fs-patch.mjs && ./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit && node tooling/check-build.mjs --source && node tooling/verify-windows-replays.mjs && node tooling/verify-ida-skeleton-equivalence.mjs",
+      ],
+      replays: ["node", "tooling/verify-windows-replays.mjs"],
+      "c-parity": ["node", "tooling/verify-ida-skeleton-equivalence.mjs"],
     },
     dev: {
       default: {

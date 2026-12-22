@@ -115,6 +115,8 @@ export function buildVerifyPlan({
     : [...DEFAULT_VERIFY_STEPS];
 
   const pkg = readJsonSafe(path.join(repoPath, "package.json"));
+  const ciCfg = readJsonSafe(path.join(repoPath, ".holywisp-ci.json"));
+  const ciCmds = ciCfg?.commands && typeof ciCfg.commands === "object" ? ciCfg.commands : {};
   const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   const hasMakefile = fs.existsSync(path.join(repoPath, "Makefile"));
   const hasPrettier = Boolean(
@@ -124,6 +126,30 @@ export function buildVerifyPlan({
 
   const plan = [];
   for (const step of requested) {
+    const canonStep = step === "fmt"
+      ? "format"
+      : step === "changelog"
+        ? "prose"
+        : step === "check" || step === "types"
+          ? "typecheck"
+          : step === "tests"
+            ? "test"
+            : step;
+    const configured = typeof ciCmds[canonStep] === "string"
+      ? ciCmds[canonStep].trim()
+      : typeof ciCmds[step] === "string"
+        ? ciCmds[step].trim()
+        : "";
+    if (configured && !fix) {
+      plan.push({
+        step: canonStep,
+        engine: "holywisp-ci",
+        cmd: "sh",
+        args: ["-c", configured],
+      });
+      continue;
+    }
+
     if (step === "format" || step === "fmt") {
       if (est?.commands?.fmt) {
         plan.push({

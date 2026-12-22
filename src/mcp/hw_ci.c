@@ -227,6 +227,79 @@ static int json_parse_str_array(const char *json, const char *key, char out[][12
 	return count;
 }
 
+const char *hw_ci_runner_cfg_get_cmd(const hw_ci_runner_cfg *cfg, const char *step) {
+	if (!cfg || !step || !step[0]) return NULL;
+	for (int i = 0; i < cfg->cmd_count && i < HW_CI_MAX_STEP_CMDS; i++) {
+		if (strcmp(cfg->cmd_keys[i], step) == 0 && cfg->cmd_vals[i][0]) return cfg->cmd_vals[i];
+	}
+	return NULL;
+}
+
+static void parse_commands_obj(const char *json, hw_ci_runner_cfg *out) {
+	const char *csec = strstr(json, "\"commands\"");
+	if (!csec) return;
+	const char *p = csec + 10;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != ':') return;
+	p++;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != '{') return;
+	p++;
+	// Parse strictly within this object's matching closing brace.
+	int depth = 1;
+	while (*p && depth > 0) {
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',') p++;
+		if (*p == '}') {
+			depth--;
+			p++;
+			break;
+		}
+		if (*p != '"') {
+			if (*p == '{')
+				depth++;
+			else if (*p == '}')
+				depth--;
+			p++;
+			continue;
+		}
+		// Read key string.
+		p++;
+		char key[32];
+		size_t ko = 0;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) p++;
+			if (ko + 1 < sizeof(key)) key[ko++] = *p;
+			p++;
+		}
+		key[ko] = '\0';
+		if (*p == '"') p++;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		if (*p != ':') continue;
+		p++;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		if (*p == '"') {
+			p++;
+			char val[512];
+			size_t vo = 0;
+			while (*p && *p != '"') {
+				if (*p == '\\' && p[1]) p++;
+				if (vo + 1 < sizeof(val)) val[vo++] = *p;
+				p++;
+			}
+			val[vo] = '\0';
+			if (*p == '"') p++;
+			if (depth == 1 && key[0] && val[0] && out->cmd_count < HW_CI_MAX_STEP_CMDS) {
+				snprintf(out->cmd_keys[out->cmd_count], sizeof(out->cmd_keys[0]), "%s", key);
+				snprintf(out->cmd_vals[out->cmd_count], sizeof(out->cmd_vals[0]), "%s", val);
+				out->cmd_count++;
+			}
+		} else if (*p == '{') {
+			depth++;
+			p++;
+		}
+	}
+}
+
 void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	if (!out) return;
 	memset(out, 0, sizeof(*out));
@@ -240,6 +313,7 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	out->gh_env_url[0] = '\0';
 	out->gh_required_context_count = 0;
 	if (!json || !json[0]) return;
+	parse_commands_obj(json, out);
 	const char *ghsec = strstr(json, "\"github\"");
 	if (ghsec) {
 		const char *gbrace = strchr(ghsec, '{');
@@ -1351,9 +1425,16 @@ static void *cross_job_thread(void *arg) {
 	return NULL;
 }
 
-static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *cwd, const char *step, int use_bwrap,
-                       const ci_ro_bind *ro_binds, size_t n_ro_binds, const char *const envp[], char *log_buf,
-                       size_t log_cap, long *dur_ms, ci_step_result *sr_out, ci_run *run_out) {
+static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, const char *run_id, const char *cwd,
+                       const char *step, int use_bwrap, const ci_ro_bind *ro_binds, size_t n_ro_binds,
+                       const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms, ci_step_result *sr_out,
+                       ci_run *run_out) {
+	// Prefer explicit per-step commands from .holywisp-ci.json ("commands") over hardcoded/npm fallbacks.
+	const char *custom_cmd = hw_ci_runner_cfg_get_cmd(rcfg, step);
+	if (custom_cmd) {
+		const char *argv[] = {"sh", "-c", custom_cmd, NULL};
+		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
+	}
 	if (strncmp(step, "cross:", 6) == 0) {
 		const char *tgt = step + 6;
 		if (strcmp(tgt, "all") == 0) {
@@ -1492,8 +1573,7 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			                      "exec ./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit --incremental "
 			                      "--tsBuildInfoFile \"$CACHE/vibeos-tsc.tsbuildinfo\"; "
 			                      "else "
-			                      "exec npx tsc --project tsconfig.dom.json --noEmit --incremental "
-			                      "--tsBuildInfoFile \"$CACHE/vibeos-tsc.tsbuildinfo\"; "
+			                      "echo '[holywisp-ci] ERROR: ./node_modules/.bin/tsc not found' >&2; exit 1; "
 			                      "fi",
 			                      NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
@@ -1620,10 +1700,6 @@ static int run_ci_step(const hw_ci_repo *repo, const char *run_id, const char *c
 			    NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
-		if (strcmp(repo->slug, "powermouse") == 0) {
-			const char *argv[] = {"npm", "run", "build:ci", NULL};
-			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
-		}
 		if (strcmp(repo->slug, "kewl") == 0) {
 			const char *argv[] = {"corepack", "pnpm", "test", NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
@@ -1677,6 +1753,7 @@ static int is_parallel_ci_step(const char *name) {
 
 typedef struct {
 	const hw_ci_repo *repo;
+	const hw_ci_runner_cfg *rcfg;
 	ci_run *run;
 	ci_step_result *sr;
 	const char *cwd;
@@ -1696,8 +1773,8 @@ static void *ci_step_job_thread(void *arg) {
 	ci_step_job *j = (ci_step_job *)arg;
 	snprintf(t_ci_run_id, sizeof(t_ci_run_id), "%s", j->run->id);
 	struct timespec rt1;
-	j->rc = run_ci_step(j->repo, j->run->id, j->cwd, j->sr->name, j->use_bwrap, j->ro_binds, j->n_ro_binds, j->envp,
-	                    j->log_buf, j->log_cap, &j->dur_ms, j->sr, j->run);
+	j->rc = run_ci_step(j->repo, j->rcfg, j->run->id, j->cwd, j->sr->name, j->use_bwrap, j->ro_binds, j->n_ro_binds,
+	                    j->envp, j->log_buf, j->log_cap, &j->dur_ms, j->sr, j->run);
 	t_ci_run_id[0] = '\0';
 	clock_gettime(CLOCK_REALTIME, &rt1);
 	if (j->log_buf) {
@@ -1880,7 +1957,10 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 			memset(sr, 0, sizeof(*sr));
 			snprintf(sr->name, sizeof(sr->name), "%s", tok);
 			snprintf(sr->status, sizeof(sr->status), "pending");
-			if (strcmp(tok, "test") == 0 && strcmp(repo->slug, "wispbaby") == 0) {
+			const char *custom_cmd = hw_ci_runner_cfg_get_cmd(cfg, tok);
+			if (custom_cmd) {
+				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "%s", custom_cmd);
+			} else if (strcmp(tok, "test") == 0 && strcmp(repo->slug, "wispbaby") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]), "node --test \"test/*.test.mjs\"");
 			} else if (strcmp(tok, "test") == 0) {
 				snprintf(bcmd_store[idx], sizeof(bcmd_store[idx]),
@@ -2297,7 +2377,7 @@ static void execute_ci_run(ci_run *r) {
 			         cwd);
 			persist_run_files(r, hdr);
 			if (log_buf) log_buf[0] = '\0';
-			int rc = run_ci_step(repo, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, log_buf,
+			int rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, log_buf,
 			                     262144, &sdur, sr, r);
 			clock_gettime(CLOCK_REALTIME, &rt1);
 			sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
@@ -2334,7 +2414,7 @@ static void execute_ci_run(ci_run *r) {
 			         cwd);
 			persist_run_files(r, hdr);
 			if (seq_log) seq_log[0] = '\0';
-			int rc = run_ci_step(repo, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, seq_log,
+			int rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, seq_log,
 			                     262144, &sdur, sr, r);
 			clock_gettime(CLOCK_REALTIME, &rt1);
 			sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
@@ -2392,6 +2472,7 @@ static void execute_ci_run(ci_run *r) {
 				ci_step_job *j = &jobs[njobs];
 				memset(j, 0, sizeof(*j));
 				j->repo = repo;
+				j->rcfg = &rcfg;
 				j->run = r;
 				j->sr = sr;
 				j->cwd = cwd;
@@ -2407,7 +2488,7 @@ static void execute_ci_run(ci_run *r) {
 				if (pthread_create(&tids[njobs], NULL, ci_step_job_thread, j) == 0) {
 					started[njobs] = 1;
 				} else {
-					j->rc = run_ci_step(repo, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store,
+					j->rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store,
 					                    j->log_buf, j->log_cap, &j->dur_ms, sr, r);
 					struct timespec rt1;
 					clock_gettime(CLOCK_REALTIME, &rt1);

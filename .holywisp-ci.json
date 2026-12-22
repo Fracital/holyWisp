@@ -1,7 +1,19 @@
 {
-  "steps": ["format", "build", "test"],
-  "targets": ["linux-x64", "windows-x64"],
+  "steps": [
+    "format",
+    "build",
+    "test"
+  ],
+  "targets": [
+    "linux-x64",
+    "windows-x64"
+  ],
   "defaultBranch": "master",
   "autoShip": false,
-  "sandbox": true
+  "sandbox": true,
+  "commands": {
+    "format": "make check-format",
+    "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j",
+    "test": "ctest --test-dir build-ci --output-on-failure -j 16"
+  }
 }

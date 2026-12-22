@@ -192,6 +192,10 @@ static void test_ssh_argv_and_step_cmd(void) {
 	      "bench npm_config_cache must follow spec->envp: %s", cmd);
 	CHECK(strstr(cmd, "'/home/dev/ci-bench/cache/host-bench/krunk/npm'") != NULL, "missing bench npm cache mkdir: %s",
 	      cmd);
+	CHECK(
+	    strstr(cmd, "--bind '/home/dev/ci-bench/cache/host-bench/krunk' '/home/dev/ci-bench/cache/host-bench/krunk'") !=
+	        NULL,
+	    "missing writable bench cache bwrap bind: %s", cmd);
 	CHECK(strstr(cmd, "--unit=hw-ci-run1-smoke") != NULL, "missing deterministic scope unit: %s", cmd);
 
 	char cdir[256];
