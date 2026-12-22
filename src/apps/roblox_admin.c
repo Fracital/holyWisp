@@ -651,7 +651,7 @@ static int extract_bearer_token(const hw_app_http_req *req, char *out, size_t ou
 		return out[0] != '\0';
 	}
 	const char *auth = find_header(req, "Authorization");
-	if (auth && strncasecmp(auth, "Bearer ", 7) == 0) {
+	if (auth && strlen(auth) >= 7U && strncasecmp(auth, "Bearer ", 7) == 0) {
 		copy_str(out, out_cap, auth + 7);
 		trim_inplace(out);
 		return out[0] != '\0';

@@ -152,6 +152,7 @@ static int wa_hex_encode(const uint8_t *in, size_t len, char *out, size_t out_ca
 	return 0;
 }
 
+#ifdef HW_HAVE_OPENSSL
 static int wa_hex_nibble(char c) {
 	if (c >= '0' && c <= '9') return c - '0';
 	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -172,6 +173,7 @@ static int wa_hex_decode(const char *hex, size_t hex_len, uint8_t *out, size_t o
 	if (out_len) *out_len = n;
 	return 0;
 }
+#endif
 
 // ---- Origin & RP ID helpers -------------------------------------------------------------------
 
