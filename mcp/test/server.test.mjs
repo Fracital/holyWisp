@@ -1362,4 +1362,23 @@ test(".env config support: path validation, secret redaction, line-preserving ed
   assert.match(capturedApplyScript, /if \[ -f "\$DEST" \]; then cp -a "\$DEST" "\$PREV"; HAD_PREV=1; fi/);
   assert.match(capturedApplyScript, /if \[ "\$HAD_PREV" -eq 1 \]; then mv "\$PREV" "\$DEST"; else rm -f "\$DEST"; fi/);
   assert.match(capturedApplyScript, /chmod 0600 "\$NEW"/);
+
+  // 7. configApply mid-flight SSH timeout must not report rolledBack: true
+  const timeoutRes = await configApply({
+    file: "fracital.env",
+    content: "HOLT_DNSFILTER_TOKEN=test-token-abc123\n",
+    dryRun: false,
+    reload: true,
+    _skipAudit: true,
+    _sshRun: async () => ({
+      ok: false,
+      exitCode: 124,
+      durationMs: 20_001,
+      stdout: "",
+      stderr: "Process timed out after 20000ms",
+    }),
+  });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.rolledBack, false);
+  assert.equal(timeoutRes.timedOut, true);
 });

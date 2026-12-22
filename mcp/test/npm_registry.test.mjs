@@ -567,3 +567,65 @@ test("npmLogin, writeNpmrcAuth, npmWhoami, removeNpmrcAuth, and @npmjs.org short
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("publishPackage explicit token delegates to native C11 binary with isolated per-registry env", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hw-exp-tok-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "@sysce/demo", version: "1.0.0" }), "utf8");
+
+    const seen = [];
+    const execFn = (bin, argv, opts) => {
+      if (bin !== "/fake/holywisp") return "deadbee";
+      seen.push({ bin, argv, env: opts.env });
+      return JSON.stringify({
+        ok: true,
+        name: "@sysce/demo",
+        version: "1.0.0",
+        results: [{ ok: true, status: 200, registry: argv[argv.indexOf("--registry") + 1] }],
+      });
+    };
+
+    const resNpmjs = await publishPackage({
+      dir: tmp,
+      registry: NPMJS_REGISTRY,
+      token: "tok-npmjs",
+      nightly: false,
+      tag: "latest",
+      env: { HW_NPM_TOKEN: "must-not-leak" },
+      nativeBin: "/fake/holywisp",
+      execFn,
+    });
+    assert.equal(resNpmjs.ok, true);
+    assert.equal(resNpmjs.engine, "c11");
+    assert.equal(seen[0].env.NPM_TOKEN, "tok-npmjs");
+    assert.equal(seen[0].env.HW_NPM_TOKEN, undefined);
+
+    const resPm = await publishPackage({
+      dir: tmp,
+      registry: DEFAULT_NPM_REGISTRY,
+      token: "tok-pm",
+      nightly: false,
+      tag: "latest",
+      env: { NPM_TOKEN: "must-not-leak" },
+      nativeBin: "/fake/holywisp",
+      execFn,
+    });
+    assert.equal(resPm.ok, true);
+    assert.equal(resPm.engine, "c11");
+    assert.equal(seen[1].env.HW_NPM_TOKEN, "tok-pm");
+    assert.equal(seen[1].env.NPM_TOKEN, undefined);
+
+    const resDual = await publishPackage({
+      dir: tmp,
+      alsoNpmjs: true,
+      token: "shared-tok",
+      nightly: false,
+      nativeBin: "/fake/holywisp",
+      execFn,
+    });
+    assert.equal(resDual.ok, false);
+    assert.match(resDual.error, /explicit token cannot be shared across multiple registries/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

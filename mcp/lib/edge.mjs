@@ -3139,6 +3139,7 @@ export async function configApply({ file, content, dryRun = false, enable = null
 
   const res = await _sshRun(EDGE_HOST, applyScript, 20_000, { input: content });
   if (!res.ok) {
+    const timedOut = Boolean(res.timedOut || /timed out/i.test(res.stderr || ""));
     const fail = {
       ...formatFailureReport({
         stage: "config-apply",
@@ -3150,7 +3151,8 @@ export async function configApply({ file, content, dryRun = false, enable = null
         category: "config",
       }),
       targetPath: dest,
-      rolledBack: true,
+      rolledBack: !timedOut,
+      ...(timedOut ? { timedOut: true } : {}),
     };
     if (!_skipAudit) {
       await recordEdgeAudit({ action: "config_apply", target: rel, ok: false, summary: fail.summary });

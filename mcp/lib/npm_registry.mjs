@@ -766,14 +766,40 @@ export async function publishPackage({
 
   // Delegate tarball packing and publish to the native C11 binary when running
   // against the real network (not mocked fetchImpl) so there is one tarball
-  // implementation and one credential path.
+  // implementation and one credential path, including explicit-token publishes.
   const bin =
     nativeBin !== undefined
       ? nativeBin
-      : fetchImpl === globalThis.fetch && token === undefined
+      : fetchImpl === globalThis.fetch
         ? findNativeHolywispBinForPublish()
         : null;
   if (bin) {
+    if (token !== undefined && targets.length > 1) {
+      return {
+        ok: false,
+        engine: "c11",
+        registry: targets[0],
+        registries: targets,
+        name: pkg.name,
+        baseVersion: pkg.version,
+        version: targetVersion,
+        tag: distTag,
+        access: pkgAccess,
+        error:
+          "explicit token cannot be shared across multiple registries; configure scoped ~/.npmrc or per-registry env vars (HW_NPM_TOKEN / NPM_TOKEN)",
+        results: [],
+      };
+    }
+    const childEnv = { ...env, HOME: homeDir };
+    if (token !== undefined) {
+      if (targets[0] === NPMJS_REGISTRY) {
+        childEnv.NPM_TOKEN = String(token || "");
+        delete childEnv.HW_NPM_TOKEN;
+      } else {
+        childEnv.HW_NPM_TOKEN = String(token || "");
+        delete childEnv.NPM_TOKEN;
+      }
+    }
     const argv = ["publish", pkgDir, "--json", "--tag", distTag, "--access", pkgAccess];
     for (const t of targets) {
       argv.push("--registry", t);
@@ -785,7 +811,7 @@ export async function publishPackage({
       rawOut = String(
         execFn(bin, argv, {
           cwd: pkgDir,
-          env: { ...env, HOME: homeDir },
+          env: childEnv,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
         }) || "",

@@ -110,12 +110,24 @@ static int is_safe_arg(const char *s) {
 	return 1;
 }
 
+static int is_safe_pkg_arg(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		      c == '.' || c == '/' || c == '@' || c == ':')) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 // Keep per-tool JSON schemas as separate array elements rather than one concatenated string literal
 // so the table never exceeds ISO C99's 4095-byte string literal limit under -Werror=overlength-strings.
 static const char *const TOOLS_LIST_ITEMS[] =
     {
         "{\"name\":\"hw_ci\",\"description\":\"Native C11 holywisp ci (status, repos, targets, runs, latest, watch, logs, trigger).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"}}}}",
-        "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate for known repos (holywisp or npm test/build/lint/check).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
+        "{\"name\":\"hw_verify\",\"description\":\"Native C11 local verify gate using .holywisp-ci.json commands for known repos.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "{\"name\":\"hw_ship\",\"description\":\"Trigger holywisp ci for target (does not run local verify, deploy, or reload directly).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "{\"name\":\"hw_list\",\"description\":\"List local and edge holyWisp services.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_stats\",\"description\":\"Fetch live wisp.baby / edge telemetry stats.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
@@ -127,6 +139,12 @@ static const char *const TOOLS_LIST_ITEMS[] =
         "{\"name\":\"hw_cf_status\",\"description\":\"Check Cloudflare API credentials and zones via native holywisp cf.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_filter_vendors\",\"description\":\"List Holt filter vendors.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
         "{\"name\":\"hw_worktree_list\",\"description\":\"List git worktrees on devbox.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"hw_npm_browse\",\"description\":\"Browse the holyWisp npm registry catalog (default https://pm.eli.gift) via native holywisp pm list.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"registry\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"hw_npm_info\",\"description\":\"Fetch package metadata, integrity, and tarball info via native holywisp pm info.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"}},\"required\":[\"name\"]}}",
+        "{\"name\":\"hw_npm_search\",\"description\":\"Search packages in the holyWisp npm registry via native holywisp pm search.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
+        "{\"name\":\"hw_npm_publish\",\"description\":\"Pack and publish a package directory to pm.eli.gift and/or registry.npmjs.org via native holywisp pm publish.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"registry\":{\"type\":\"string\"},\"alsoNpmjs\":{\"type\":\"boolean\"},\"tag\":{\"type\":\"string\"},\"access\":{\"type\":\"string\"},\"otp\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"}}}}",
+        "{\"name\":\"hw_npm_whoami\",\"description\":\"Check authenticated npm username and ~/.npmrc credential resolution via native holywisp pm whoami.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"registry\":{\"type\":\"string\"}}}}",
+        "{\"name\":\"hw_npm_logout\",\"description\":\"Revoke stored bearer token and remove scoped auth lines from ~/.npmrc via native holywisp pm logout.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"registry\":{\"type\":\"string\"}}}}",
         "{\"name\":\"hw_mdn_search\",\"description\":\"Search MDN Web Docs entries via developer.mozilla.org with local disk cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"query\"]}}",
         "{\"name\":\"hw_mdn_doc\",\"description\":\"Fetch and summarize an MDN Web Docs page (title, syntax, description, properties, methods, examples, compat).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"locale\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "{\"name\":\"hw_mdn_compat\",\"description\":\"Lookup Browser Compatibility Data (BCD) for a Web API, feature, or member without fetching monolithic data.json.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"feature\":{\"type\":\"string\"},\"noCache\":{\"type\":\"boolean\"},\"format\":{\"type\":\"string\"}},\"required\":[\"feature\"]}}",
@@ -240,8 +258,9 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 				}
 			}
 			if (!matched_any) {
-				snprintf(cmd, sizeof(cmd), "cd %s && npm run lint && npm run check && npm run build && npm test",
-				         r->repo_path);
+				write_tool_text(out, id, "{\"ok\":false,\"error\":\"no commands configured in .holywisp-ci.json\"}\n",
+				                1);
+				return;
 			}
 		}
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
@@ -318,6 +337,123 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 	if (strcmp(tool_name, "hw_worktree_list") == 0) {
 		rc = run_cmd_capture("git worktree list", buf, sizeof(buf));
 		write_tool_text(out, id, buf, rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_browse") == 0) {
+		char reg[256] = "";
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		if (reg[0] && !is_safe_arg(reg)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid registry\"}\n", 1);
+			return;
+		}
+		char cmd[512];
+		if (reg[0])
+			snprintf(cmd, sizeof(cmd), "HW_NPM_REGISTRY='%s' holywisp pm list --json 2>&1", reg);
+		else
+			snprintf(cmd, sizeof(cmd), "holywisp pm list --json 2>&1");
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_info") == 0) {
+		char name[256] = "", reg[256] = "";
+		(void)hw_ci_json_get_str(args_json, "name", name, sizeof(name));
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		if (!is_safe_pkg_arg(name) || (reg[0] && !is_safe_arg(reg))) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid package name\"}\n", 1);
+			return;
+		}
+		char cmd[768];
+		if (reg[0])
+			snprintf(cmd, sizeof(cmd), "HW_NPM_REGISTRY='%s' holywisp pm info '%s' --json 2>&1", reg, name);
+		else
+			snprintf(cmd, sizeof(cmd), "holywisp pm info '%s' --json 2>&1", name);
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_search") == 0) {
+		char query[256] = "", reg[256] = "";
+		(void)hw_ci_json_get_str(args_json, "query", query, sizeof(query));
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		if (!is_safe_pkg_arg(query) || (reg[0] && !is_safe_arg(reg))) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"missing or invalid query\"}\n", 1);
+			return;
+		}
+		char cmd[768];
+		if (reg[0])
+			snprintf(cmd, sizeof(cmd), "HW_NPM_REGISTRY='%s' holywisp pm search '%s' --json 2>&1", reg, query);
+		else
+			snprintf(cmd, sizeof(cmd), "holywisp pm search '%s' --json 2>&1", query);
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_publish") == 0) {
+		char dir[512] = ".", reg[256] = "", tag[64] = "", access[32] = "", otp[32] = "";
+		(void)hw_ci_json_get_str(args_json, "dir", dir, sizeof(dir));
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		(void)hw_ci_json_get_str(args_json, "tag", tag, sizeof(tag));
+		(void)hw_ci_json_get_str(args_json, "access", access, sizeof(access));
+		(void)hw_ci_json_get_str(args_json, "otp", otp, sizeof(otp));
+		int also_npmjs = (strstr(args_json, "\"alsoNpmjs\":true") != NULL ||
+		                  strstr(args_json, "\"alsoNpmjs\": true") != NULL);
+		int dry_run = (strstr(args_json, "\"dryRun\":true") != NULL || strstr(args_json, "\"dryRun\": true") != NULL);
+		if (!is_safe_arg(dir) || (reg[0] && !is_safe_arg(reg)) || (tag[0] && !is_safe_arg(tag)) ||
+		    (access[0] && !is_safe_arg(access)) || (otp[0] && !is_safe_arg(otp))) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid publish argument\"}\n", 1);
+			return;
+		}
+		char cmd[1536];
+		size_t off = (size_t)snprintf(cmd, sizeof(cmd), "holywisp pm publish '%s' --json", dir);
+		if (reg[0] && off + 64 < sizeof(cmd)) {
+			if (strcmp(reg, "both") == 0)
+				off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --both");
+			else
+				off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --registry '%s'", reg);
+		}
+		if (also_npmjs && strcmp(reg, "both") != 0 && off + 32 < sizeof(cmd))
+			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --both");
+		if (tag[0] && off + 64 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --tag '%s'", tag);
+		if (access[0] && off + 48 < sizeof(cmd))
+			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --access '%s'", access);
+		if (otp[0] && off + 48 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --otp '%s'", otp);
+		if (dry_run && off + 16 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --dry-run");
+		snprintf(cmd + off, sizeof(cmd) - off, " 2>&1");
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_whoami") == 0) {
+		char reg[256] = "";
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		if (reg[0] && !is_safe_arg(reg)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid registry\"}\n", 1);
+			return;
+		}
+		char cmd[512];
+		if (reg[0])
+			snprintf(cmd, sizeof(cmd), "holywisp pm whoami --registry '%s' --json 2>&1", reg);
+		else
+			snprintf(cmd, sizeof(cmd), "holywisp pm whoami --json 2>&1");
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":false}\n", rc != 0);
+		return;
+	}
+	if (strcmp(tool_name, "hw_npm_logout") == 0) {
+		char reg[256] = "";
+		(void)hw_ci_json_get_str(args_json, "registry", reg, sizeof(reg));
+		if (reg[0] && !is_safe_arg(reg)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid registry\"}\n", 1);
+			return;
+		}
+		char cmd[512];
+		if (reg[0])
+			snprintf(cmd, sizeof(cmd), "holywisp pm logout --registry '%s' 2>&1", reg);
+		else
+			snprintf(cmd, sizeof(cmd), "holywisp pm logout 2>&1");
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
+		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
 		return;
 	}
 	if (strcmp(tool_name, "hw_ship") == 0) {
