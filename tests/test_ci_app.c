@@ -179,9 +179,11 @@ static void test_ci_app_routes_and_ws(void) {
 		hw_app_http_resp_init(&resp);
 		CHECK_EQ(hw_app_registry_dispatch_http(reg, &req, &resp), 1);
 		CHECK_EQ(resp.status, 200);
-		if (strstr((const char *)resp.body, "\"state\":\"failure\"") != NULL) {
-			CHECK(strstr((const char *)resp.body, "\"conclusion\":\"failure\"") != NULL,
-			      "dead worker conclusion failure");
+		if (strstr((const char *)resp.body, "\"state\":\"interrupted\"") != NULL) {
+			CHECK(strstr((const char *)resp.body, "\"conclusion\":\"cancelled\"") != NULL,
+			      "dead worker conclusion cancelled");
+			CHECK(strstr((const char *)resp.body, "interrupted by engine restart") != NULL,
+			      "dead worker error mentions engine restart");
 			CHECK(strstr((const char *)resp.body, "\"runner\":\"host-bench\"") != NULL,
 			      "runner preserved on reconcile");
 			hw_app_http_resp_free(&resp);
@@ -191,7 +193,7 @@ static void test_ci_app_routes_and_ws(void) {
 		hw_app_http_resp_free(&resp);
 		usleep(50000);
 	}
-	CHECK(reaped_ok == 1, "dead worker reconciled asynchronously as failure");
+	CHECK(reaped_ok == 1, "dead worker reconciled asynchronously as interrupted");
 
 	req.path = "/api/runs/live-worker-1";
 	hw_app_http_resp_init(&resp);

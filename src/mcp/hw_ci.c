@@ -3987,7 +3987,7 @@ static int reconcile_orphaned_runs(int force_legacy) {
 		snprintf(ftmp, sizeof(ftmp), "%s.tmp.%ld", fp, self_pid);
 		FILE *wf = fopen(ftmp, "w");
 		if (wf) {
-			// Reconcile dead-worker orphans as interrupted (not failure: engine restarts during deploys are not build failures).
+			// Reconcile dead-worker orphans as interrupted (engine restarts during deploys are not build failures).
 			fprintf(wf,
 			        "{\"id\":\"%s\",\"repo\":\"%s\",\"slug\":\"%s\",\"branch\":\"%s\",\"sha\":\"%s\","
 			        "\"event\":\"%s\",\"runner\":\"%s\",\"state\":\"interrupted\",\"status\":\"completed\","
