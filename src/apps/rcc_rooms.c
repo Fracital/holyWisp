@@ -4415,7 +4415,7 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		return;
 	}
 	if (kind == RCC_TOOL_TROWEL) {
-		room_play_sound(s->st, s->room, s->id, "rbxasset://sounds/bass.wav", 0.55f);
+		room_play_sound(s->st, s->room, s->id, "http://www.roblox.com/asset/?id=12221944", 0.55f);
 		float rx = cosf(eff_yaw);
 		float rz = -sinf(eff_yaw);
 		float wall_dist = 6.0f + aim_pitch * 12.0f;
@@ -4487,7 +4487,7 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		rgb[2] = 165u;
 		proj_yaw = 0.0f;
 	} else if (kind == RCC_TOOL_SUPERBALL) {
-		snd = "http://www.roblox.com/asset/?id=12221984";
+		snd = "http://www.roblox.com/asset/?id=12222124";
 		proj_mesh = NULL;
 		proj_tex = NULL;
 		speed = 3.0f;
@@ -4501,17 +4501,18 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 		rgb[2] = 28u;
 		proj_yaw = 0.0f;
 	} else if (kind == RCC_TOOL_PAINTBALL) {
+		snd = "http://www.roblox.com/asset/?id=12222054";
 		proj_mesh = NULL;
 		proj_tex = NULL;
-		speed = 3.2f;
+		speed = 3.6f;
 		vy = sp_dir * speed + 0.35f;
 		shape = 0u;
-		sz[0] = 0.9f;
-		sz[1] = 0.9f;
-		sz[2] = 0.9f;
-		rgb[0] = 13u;
-		rgb[1] = 105u;
-		rgb[2] = 172u;
+		sz[0] = 0.7f;
+		sz[1] = 0.7f;
+		sz[2] = 0.7f;
+		rgb[0] = 255u;
+		rgb[1] = 89u;
+		rgb[2] = 89u;
 		proj_yaw = 0.0f;
 	}
 	room_play_sound(s->st, s->room, s->id, snd, 0.6f);
@@ -4530,17 +4531,20 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 }
 
 static int build_right_shoulder_pose(const rcc_rooms_state *st, int raised, hw_buf *out) {
-	if (!st || !st->template_has_right_shoulder || !st->template_right_shoulder_id || !out) return 0;
-	uint8_t c0_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) |
-	         put_bytes(out, c0_le, 2) | put_u8(out, 1u) | put_f32(out, 1.0f) | put_f32(out, 0.563f) |
-	         put_f32(out, 0.0f);
-	if (raised) {
-		// +90 deg X pitch raises RightUpperArm straight forward when holding a tool.
-		static const float raise_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
-		rc |= put_u8(out, 0u) | put_quat(out, raise_rot);
+	if (!st || !out) return 0;
+	static const float raise_rot[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
+	int rc = put_u8(out, 0xba);
+	if (st->template_has_right_shoulder && st->template_right_shoulder_id) {
+		uint8_t c0_le[2] = {(uint8_t)st->template_motor_c0_prop_id, (uint8_t)(st->template_motor_c0_prop_id >> 8)};
+		rc |= put_u8(out, 0xdd) | put_ref(out, st->template_right_shoulder_id) | put_bytes(out, c0_le, 2) |
+		      put_u8(out, 1u) | put_f32(out, 1.0f) | put_f32(out, 0.563f) | put_f32(out, 0.0f);
+		rc |= raised ? (put_u8(out, 0u) | put_quat(out, raise_rot)) : put_u8(out, 2u);
 	} else {
-		rc |= put_u8(out, 2u);
+		// Fallback for template.replay: rotate RightShoulderRigAttachment (21130, Attachment.CFrame id=618).
+		static const uint8_t K_ATT_CF_ID[2] = {(uint8_t)618u, (uint8_t)(618u >> 8)};
+		rc |= put_u8(out, 0xdd) | put_ref(out, 21130u) | put_bytes(out, K_ATT_CF_ID, 2) | put_u8(out, 1u) |
+		      put_f32(out, 1.0f) | put_f32(out, 0.563f) | put_f32(out, 0.0f);
+		rc |= raised ? (put_u8(out, 0u) | put_quat(out, raise_rot)) : put_u8(out, 2u);
 	}
 	rc |= put_u8(out, 0x00);
 	return rc ? -1 : 1;
@@ -7738,7 +7742,8 @@ static void template_index_services(rcc_rooms_state *st) {
 			int pa_cid = hw_rcc_schema_class_id(&st->schema, "Pants");
 			int bc_cid = hw_rcc_schema_class_id(&st->schema, "BodyColors");
 			int cm_cid = hw_rcc_schema_class_id(&st->schema, "CharacterMesh");
-			if (bp_cid >= 0 || sh_cid >= 0 || pa_cid >= 0 || bc_cid >= 0 || cm_cid >= 0) {
+			int m6_cid = hw_rcc_schema_class_id(&st->schema, "Motor6D");
+			if (bp_cid >= 0 || sh_cid >= 0 || pa_cid >= 0 || bc_cid >= 0 || cm_cid >= 0 || m6_cid >= 0) {
 				for (size_t k = 1; k + 8 <= len; k++) {
 					if (b[k] != 0xbf || b[k + 1] != 0x01) continue;
 					uint16_t cid_k = (uint16_t)((uint16_t)b[k + 6] | ((uint16_t)b[k + 7] << 8));
@@ -7756,6 +7761,20 @@ static void template_index_services(rcc_rooms_state *st) {
 						st->template_bodycolors_id = iid;
 					} else if (cm_cid >= 0 && cid_k == (uint16_t)cm_cid && st->template_charmesh_count < 8u) {
 						st->template_charmesh_ids[st->template_charmesh_count++] = iid;
+					} else if (!st->template_has_right_shoulder && st->template_motor_c0_prop_id != 0 && m6_cid >= 0 &&
+					           cid_k == (uint16_t)m6_cid) {
+						size_t scan_end = k + 128u < len ? k + 128u : len;
+						for (size_t sk = k + 8u; sk + 13u <= scan_end; sk++) {
+							if (b[sk] == 0xbf && b[sk + 1] == 0x01) break;
+							if (memcmp(b + sk, "RightShoulder", 13) == 0 ||
+							    (sk + 14u <= scan_end && memcmp(b + sk, "Right Shoulder", 14) == 0)) {
+								st->template_right_shoulder_id = iid;
+								st->template_has_right_shoulder = 1;
+								HW_INFO("rcc", "template RightShoulder Motor6D id=%u C0_prop=%u", iid,
+								        (unsigned)st->template_motor_c0_prop_id);
+								break;
+							}
+						}
 					}
 				}
 			}
