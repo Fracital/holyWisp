@@ -74,6 +74,13 @@ summary:focus-visible {
   font-weight: var(--ci-weight-regular);
 }
 
+.ci-site-host {
+  font-size: var(--ci-text-meta);
+  color: var(--ci-fg-muted);
+  user-select: text;
+  cursor: default;
+}
+
 .ci-AppHeader-right {
   display: flex;
   align-items: center;
@@ -610,6 +617,30 @@ a.ci-stat-cell:hover {
   font-size: var(--ci-text-xs);
   color: var(--ci-fg-muted);
   font-family: var(--ci-font-mono);
+}
+
+.ci-live-step-text {
+  font-size: var(--ci-text-xs);
+  color: var(--ci-status-attention);
+  font-family: var(--ci-font-mono);
+}
+
+.ci-id-copy-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ci-fg-muted);
+  padding: 2px 6px;
+  border-radius: var(--ci-radius-badge);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: var(--ci-weight-regular);
+}
+
+.ci-id-copy-btn:hover {
+  background-color: var(--ci-hover);
+  color: var(--ci-fg-primary);
 }
 
 .ci-run-meta {

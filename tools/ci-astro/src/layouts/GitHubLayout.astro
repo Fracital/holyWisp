@@ -4,9 +4,10 @@ import '../styles/ci-overrides.css';
 
 interface Props {
   title?: string;
+  includeActionsCss?: boolean;
 }
 
-const { title = 'holyWisp CI' } = Astro.props;
+const { title = 'holyWisp CI', includeActionsCss = false } = Astro.props;
 ---
 
 <!doctype html>
@@ -39,15 +40,14 @@ const { title = 'holyWisp CI' } = Astro.props;
         } catch (_) {}
       })();
     </script>
+    <link rel="preload" as="style" href="/github-css/primer-primitives-83ab4ca727f90dd3.css" />
+    <link rel="preload" as="style" href="/github-css/primer-tailwind-compatible-09ca927096c4fa66.css" />
+    {includeActionsCss && <link rel="preload" as="style" href="/github-css/actions-9700497eb4ddaef6.css" />}
     <link rel="stylesheet" href="/github-css/primer-primitives-83ab4ca727f90dd3.css" />
     <link rel="stylesheet" href="/github-css/light-8a97673f00e497fa.css" />
     <link rel="stylesheet" href="/github-css/dark-501a487bcb1eb636.css" />
-    <link rel="stylesheet" href="/github-css/dark_dimmed-14b50eb191edb797.css" />
     <link rel="stylesheet" href="/github-css/primer-tailwind-compatible-09ca927096c4fa66.css" />
-    <link rel="stylesheet" href="/github-css/global-105d2c96ca1af485.css" />
-    <link rel="stylesheet" href="/github-css/github-ce3043acec3c407e.css" />
-    <link rel="stylesheet" href="/github-css/repository-54cf2be067d15251.css" />
-    <link rel="stylesheet" href="/github-css/actions-9700497eb4ddaef6.css" />
+    {includeActionsCss && <link rel="stylesheet" href="/github-css/actions-9700497eb4ddaef6.css" />}
     <link rel="stylesheet" href="/github-css/66064.bbf7052a78b0045c.module.css" />
   </head>
   <body class="env-production page-responsive full-width full-width-p-0">
@@ -68,13 +68,13 @@ const { title = 'holyWisp CI' } = Astro.props;
           </svg>
           <span>holywisp-ci</span>
         </a>
-        <span class="ci-AppHeader-sep">/</span>
-        <span class="f6 color-fg-muted ci-mono">ci.eli.gift</span>
+        <span class="ci-AppHeader-sep" aria-hidden="true">/</span>
+        <span class="ci-site-host ci-mono">ci.eli.gift</span>
         <slot name="header-crumb" />
       </div>
 
       <div class="ci-AppHeader-right">
-        <div id="ci-health-pill" class="ci-engine-pill" title="Live holyWisp C11 CI engine status">
+        <div id="ci-health-pill" class="ci-engine-pill" title="Live holyWisp CI engine status">
           <span id="ci-health-dot" class="ci-engine-dot"></span>
           <span id="ci-health-text">connecting...</span>
         </div>
@@ -102,11 +102,21 @@ const { title = 'holyWisp CI' } = Astro.props;
       const root = document.documentElement;
       const themeBtns = document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]');
 
+      function ensureDarkDimmedCss() {
+        if (document.getElementById('hw-dark-dimmed-css')) return;
+        const link = document.createElement('link');
+        link.id = 'hw-dark-dimmed-css';
+        link.rel = 'stylesheet';
+        link.href = '/github-css/dark_dimmed-14b50eb191edb797.css';
+        document.head.appendChild(link);
+      }
+
       function applyTheme(choice: string) {
         if (choice === 'light') {
           root.setAttribute('data-color-mode', 'light');
           root.setAttribute('data-light-theme', 'light');
         } else if (choice === 'dark_dimmed') {
+          ensureDarkDimmedCss();
           root.setAttribute('data-color-mode', 'dark');
           root.setAttribute('data-dark-theme', 'dark_dimmed');
         } else if (choice === 'dark') {
@@ -146,20 +156,30 @@ const { title = 'holyWisp CI' } = Astro.props;
         const text = document.getElementById('ci-health-text');
         if (!dot || !text) return;
         try {
-          const res = await fetch('/health', { cache: 'no-store' });
+          const res = await fetch('/api/status', { cache: 'no-store' });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
-          const engine = (data?.engine || 'c11').toUpperCase();
-          if (data?.concurrency && typeof data.concurrency === 'object') {
-            const active = data.concurrency.active ?? 0;
-            const queued = data.concurrency.queued ?? 0;
-            const sandbox = data?.sandbox?.bwrapAvailable ? 'bwrap' : 'env-scrub';
+          const hasEngine = typeof data?.engine === 'string' && data.engine.length > 0;
+          const hasConcurrency =
+            data?.concurrency &&
+            typeof data.concurrency === 'object' &&
+            typeof data.concurrency.active === 'number' &&
+            typeof data.concurrency.queued === 'number';
+          if (data?.ok === true && hasEngine && hasConcurrency) {
+            const engine = data.engine;
+            const active = data.concurrency.active;
+            const queued = data.concurrency.queued;
+            const sandbox =
+              typeof data?.sandbox?.bwrapAvailable === 'boolean'
+                ? data.sandbox.bwrapAvailable
+                  ? 'bwrap'
+                  : 'env-scrub'
+                : 'sandbox unknown';
             dot.className = 'ci-engine-dot ' + (active > 0 || queued > 0 ? 'ci-engine-dot--busy' : 'ci-engine-dot--ok');
             text.textContent = `${engine} | ${sandbox} | ${active} active, ${queued} queued`;
           } else {
-            const st = typeof data?.status === 'string' ? data.status : 'ok';
-            dot.className = 'ci-engine-dot ' + (st === 'ok' ? 'ci-engine-dot--ok' : 'ci-engine-dot--busy');
-            text.textContent = `${engine} | ${st}`;
+            dot.className = 'ci-engine-dot ci-engine-dot--err';
+            text.textContent = data?.ok === false ? 'engine unhealthy' : 'status unknown';
           }
         } catch {
           dot.className = 'ci-engine-dot ci-engine-dot--err';

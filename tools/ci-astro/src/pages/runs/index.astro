@@ -2,7 +2,7 @@
 import GitHubLayout from '../../layouts/GitHubLayout.astro';
 ---
 
-<GitHubLayout title="Run details - holyWisp CI">
+<GitHubLayout title="Run details - holyWisp CI" includeActionsCss={true}>
   <span slot="header-crumb" id="header-run-crumb" class="d-inline-flex flex-items-center gap-1 f6">
     <span class="ci-AppHeader-sep">/</span>
     <span class="color-fg-muted">Runs</span>
@@ -23,7 +23,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
           <span class="color-fg-muted f5" style="font-weight:400">/</span>
           <a id="run-repo-link" href="/" class="ci-heading-link">Loading run...</a>
           <span class="color-fg-muted f5" style="font-weight:400">/</span>
-          <span id="run-id-label" class="ci-mono f5 color-fg-muted" style="font-weight:400"></span>
+          <button type="button" id="run-id-label" class="ci-id-copy-btn ci-mono f5" title="Copy run ID" aria-label="Copy run ID"></button>
           <span id="run-state-badge" class="Label Label--secondary">loading</span>
           <span id="run-conclusion-badge" class="Label Label--secondary" style="display:none"></span>
           <span id="run-live-badge" class="Label Label--attention" style="display:none">Live (SSE)</span>
@@ -158,7 +158,7 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
     const headerCrumbEl = document.getElementById('header-run-crumb')!;
     const statusIconEl = document.getElementById('run-status-icon')!;
     const runRepoLinkEl = document.getElementById('run-repo-link') as HTMLAnchorElement;
-    const runIdLabelEl = document.getElementById('run-id-label')!;
+    const runIdLabelEl = document.getElementById('run-id-label') as HTMLButtonElement;
     const runStateBadgeEl = document.getElementById('run-state-badge')!;
     const runConclusionBadgeEl = document.getElementById('run-conclusion-badge')!;
     const runLiveBadgeEl = document.getElementById('run-live-badge')!;
@@ -243,7 +243,8 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       statusIconEl.innerHTML = statusIcon(run.effectiveState, 22);
       runRepoLinkEl.textContent = run.repo || 'unknown';
       runRepoLinkEl.href = repoHref;
-      runIdLabelEl.textContent = `#${run.id}`;
+      runIdLabelEl.innerHTML = `<span>#${escapeHtml(run.id)}</span>${octicon('copy', 12)}`;
+      runIdLabelEl.dataset.runId = run.id;
       runStateBadgeEl.className = stateLabelClass(run.effectiveState);
       runStateBadgeEl.textContent = run.status || run.effectiveState || 'unknown';
 
@@ -737,7 +738,20 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
               const d = JSON.parse(ev.data);
               const payload = d?.run || d;
               if (payload?.id === runId) {
-                loadRunAndLogs();
+                runIdLabelEl.addEventListener('click', async () => {
+      const idToCopy = runIdLabelEl.dataset.runId || runId;
+      if (!idToCopy) return;
+      try {
+        await navigator.clipboard.writeText(idToCopy);
+        const prev = runIdLabelEl.innerHTML;
+        runIdLabelEl.textContent = 'Copied';
+        window.setTimeout(() => {
+          runIdLabelEl.innerHTML = prev;
+        }, 1500);
+      } catch {}
+    });
+
+    loadRunAndLogs();
               }
             } catch {}
           };
@@ -757,7 +771,20 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       if (pollTimer === null) {
         pollTimer = window.setTimeout(() => {
           pollTimer = null;
-          loadRunAndLogs();
+          runIdLabelEl.addEventListener('click', async () => {
+      const idToCopy = runIdLabelEl.dataset.runId || runId;
+      if (!idToCopy) return;
+      try {
+        await navigator.clipboard.writeText(idToCopy);
+        const prev = runIdLabelEl.innerHTML;
+        runIdLabelEl.textContent = 'Copied';
+        window.setTimeout(() => {
+          runIdLabelEl.innerHTML = prev;
+        }, 1500);
+      } catch {}
+    });
+
+    loadRunAndLogs();
         }, 2000);
       }
     }
@@ -863,6 +890,19 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         logSearchEl.focus();
         logSearchEl.select();
       }
+    });
+
+    runIdLabelEl.addEventListener('click', async () => {
+      const idToCopy = runIdLabelEl.dataset.runId || runId;
+      if (!idToCopy) return;
+      try {
+        await navigator.clipboard.writeText(idToCopy);
+        const prev = runIdLabelEl.innerHTML;
+        runIdLabelEl.textContent = 'Copied';
+        window.setTimeout(() => {
+          runIdLabelEl.innerHTML = prev;
+        }, 1500);
+      } catch {}
     });
 
     loadRunAndLogs();

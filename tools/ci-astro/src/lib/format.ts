@@ -37,6 +37,7 @@ export interface CiRun {
   stepsSummary: string;
   steps: CiStep[];
   targets: CiTargetResult[];
+  hasTargets: boolean;
 }
 
 export interface ParsedStepGroup {
@@ -211,6 +212,7 @@ export function normalizeRun(raw: unknown): CiRun {
     stepsSummary,
     steps,
     targets,
+    hasTargets: typeof o.hasTargets === 'boolean' ? o.hasTargets : targets.length > 0,
   };
 }
 

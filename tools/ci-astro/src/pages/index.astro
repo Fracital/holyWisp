@@ -103,7 +103,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
             aria-pressed="true"
             title="Toggle real-time updates (SSE /api/events with 5s poll fallback)"
           >
-            <span id="live-toggle-dot" class="ci-engine-dot ci-engine-dot--ok"></span>
+            <span id="live-toggle-dot" class="ci-engine-dot"></span>
             <span id="live-toggle-label">Live (connecting)</span>
           </button>
           <button type="button" id="btn-refresh" class="btn btn-sm">Refresh</button>
@@ -341,6 +341,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         sha: '',
         branch: '',
         q: '',
+        view: 'list',
       });
     }
 
@@ -729,7 +730,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         const info = allTargets[state.target];
         const okCnt = filtered.filter((r) => r.effectiveState === 'success' || r.effectiveState === 'passed').length;
         const failCnt = filtered.filter((r) => r.effectiveState === 'failure' || r.effectiveState === 'failed' || r.effectiveState === 'error' || r.effectiveState === 'timed_out').length;
-        const untaggedQueued = allRuns.filter((r) => isRunActive(r.effectiveState) && r.targets.length === 0).length;
+        const untaggedActive = allRuns.filter((r) => isRunActive(r.effectiveState) && !r.hasTargets).length;
         const detail = info ? summarizeTarget(state.target, info) : 'build target';
 
         contextPanelRootEl.style.display = 'block';
@@ -747,7 +748,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
             <span><strong>${filtered.length}</strong> matching run${filtered.length === 1 ? '' : 's'}</span>
             <span class="color-fg-success">${okCnt} passed</span>
             <span class="color-fg-danger">${failCnt} failed</span>
-            ${untaggedQueued > 0 ? `<span>${untaggedQueued} queued/active run${untaggedQueued === 1 ? '' : 's'} have no target assigned yet</span>` : ''}
+            ${untaggedActive > 0 ? `<span>${untaggedActive} in-progress/queued run${untaggedActive === 1 ? '' : 's'} have target not assigned yet (<a href="/?status=running" data-nav-status="running">view running</a> / <a href="/?status=queued" data-nav-status="queued">view queued</a>)</span>` : ''}
           </div>
         </section>`;
         return;
@@ -761,8 +762,8 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       const href = `/runs/${encodeURIComponent(run.id)}`;
       const st = run.effectiveState;
       const activeStep = getActiveStepInfo(run);
-      const liveStepPill = activeStep
-        ? `<span class="Label Label--attention ci-mono" title="Current step">${escapeHtml(activeStep.name)}: ${escapeHtml(activeStep.status)}</span>`
+      const liveStepText = activeStep
+        ? `<span class="ci-live-step-text">step ${escapeHtml(activeStep.name)} (${escapeHtml(activeStep.status)})</span>`
         : '';
 
       const targetBadges = run.targets.length
@@ -772,7 +773,9 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
                 `<a href="${escapeHtml(buildUrlForState({ target: t.name }))}" class="${stateLabelClass(t.status)} f6 ci-mono ci-badge-link" data-nav-target="${escapeHtml(t.name)}" title="View runs for target ${escapeHtml(t.name)} (${escapeHtml(t.status)})">${escapeHtml(t.name)}</a>`,
             )
             .join('')
-        : '';
+        : isRunActive(st) && !run.hasTargets
+          ? '<span class="ci-event-meta">target not assigned yet</span>'
+          : '';
 
       const stepsMeta = run.stepsSummary
         ? `<span class="ci-mono color-fg-muted">${escapeHtml(run.stepsSummary)}</span>`
@@ -817,7 +820,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
             ${repoLink}
             <a href="${href}" class="ci-mono ${hideRepo ? 'ci-run-title' : 'f6 color-fg-muted'}">#${escapeHtml(run.id)}</a>
             <a href="${escapeHtml(statusHref)}" class="${stateLabelClass(st)} ci-badge-link" data-nav-status="${escapeHtml(st)}">${escapeHtml(st)}</a>
-            ${liveStepPill}
+            ${liveStepText}
             ${run.event ? `<span class="ci-event-meta">via ${escapeHtml(run.event)}</span>` : ''}
             ${run.sandboxed === true ? `<span class="ci-event-meta" title="Bubblewrap sandboxed">bwrap</span>` : ''}
           </div>
