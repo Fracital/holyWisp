@@ -55,9 +55,8 @@ static void crypt_init(void) {
 	}
 	crypt_bind_handle(RTLD_DEFAULT);
 	if (!g_crypt_r && !g_crypt) {
-		fprintf(stderr,
-		        "holywisp: crypt(3) unavailable (tried libcrypt.so.2, libcrypt.so.1, RTLD_DEFAULT); "
-		        "hashed passwords disabled\n");
+		fprintf(stderr, "holywisp: crypt(3) unavailable (tried libcrypt.so.2, libcrypt.so.1, RTLD_DEFAULT); "
+		                "hashed passwords disabled\n");
 	}
 }
 

@@ -110,8 +110,7 @@ static bool push_utf8(char **buf, size_t *len, size_t *cap, unsigned int cp) {
 		return buf_push(buf, len, cap, (char)cp);
 	}
 	if (cp <= 0x7FF) {
-		return buf_push(buf, len, cap, (char)(0xC0 | (cp >> 6))) &&
-		       buf_push(buf, len, cap, (char)(0x80 | (cp & 0x3F)));
+		return buf_push(buf, len, cap, (char)(0xC0 | (cp >> 6))) && buf_push(buf, len, cap, (char)(0x80 | (cp & 0x3F)));
 	}
 	if (cp <= 0xFFFF) {
 		return buf_push(buf, len, cap, (char)(0xE0 | (cp >> 12))) &&
@@ -166,8 +165,7 @@ static char *parse_string_raw(jparse_t *jp) {
 				jp->p += 4;
 				unsigned int cp = (unsigned int)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
 				/* Decode UTF-16 surrogate pairs so comparisons match raw UTF-8 strings. */
-				if (cp >= 0xD800 && cp <= 0xDBFF && jp->end - jp->p >= 6 &&
-				    jp->p[0] == '\\' && jp->p[1] == 'u') {
+				if (cp >= 0xD800 && cp <= 0xDBFF && jp->end - jp->p >= 6 && jp->p[0] == '\\' && jp->p[1] == 'u') {
 					int l0 = hex_val(jp->p[2]);
 					int l1 = hex_val(jp->p[3]);
 					int l2 = hex_val(jp->p[4]);
@@ -349,9 +347,8 @@ static jval_t *parse_value(jparse_t *jp) {
 	}
 	if (c == '-' || isdigit((unsigned char)c)) {
 		const char *start = jp->p;
-		while (jp->p < jp->end &&
-		       (isdigit((unsigned char)*jp->p) || *jp->p == '-' || *jp->p == '+' ||
-		        *jp->p == '.' || *jp->p == 'e' || *jp->p == 'E')) {
+		while (jp->p < jp->end && (isdigit((unsigned char)*jp->p) || *jp->p == '-' || *jp->p == '+' || *jp->p == '.' ||
+		                           *jp->p == 'e' || *jp->p == 'E')) {
 			jp->p++;
 		}
 		size_t n = (size_t)(jp->p - start);
@@ -491,8 +488,7 @@ static bool arr_contains_str(const jval_t *arr, const char *s) {
 	return false;
 }
 
-static int compare_required(const char *tool, const char *path,
-                            const jval_t *exp_schema, const jval_t *act_schema) {
+static int compare_required(const char *tool, const char *path, const jval_t *exp_schema, const jval_t *act_schema) {
 	int diffs = 0;
 	const jval_t *exp_req = jget(exp_schema, "required");
 	const jval_t *act_req = jget(act_schema, "required");
@@ -516,14 +512,13 @@ static int compare_required(const char *tool, const char *path,
 	return diffs;
 }
 
-static int compare_schema(const char *tool, const char *path,
-                          const jval_t *exp, const jval_t *act) {
+static int compare_schema(const char *tool, const char *path, const jval_t *exp, const jval_t *act) {
 	int diffs = 0;
 	const char *et = jstr(jget(exp, "type"));
 	const char *at = jstr(jget(act, "type"));
 	if ((et != NULL) != (at != NULL) || (et && at && strcmp(et, at) != 0)) {
-		fprintf(stderr, "PARITY DIFF [%s] %s.type expected='%s' actual='%s'\n",
-		        tool, path, et ? et : "<none>", at ? at : "<none>");
+		fprintf(stderr, "PARITY DIFF [%s] %s.type expected='%s' actual='%s'\n", tool, path, et ? et : "<none>",
+		        at ? at : "<none>");
 		diffs++;
 	}
 
@@ -597,9 +592,7 @@ static void test_parity_tools_list(void) {
 			fprintf(stderr, "PARITY DIFF [%s] description mismatch\n", name);
 			diffs++;
 		}
-		diffs += compare_schema(name, "inputSchema",
-		                        jget(et, "inputSchema"),
-		                        jget(at, "inputSchema"));
+		diffs += compare_schema(name, "inputSchema", jget(et, "inputSchema"), jget(at, "inputSchema"));
 	}
 
 	jfree(c11);
@@ -610,8 +603,7 @@ static void test_parity_tools_list(void) {
 	CHECK_EQ(diffs, 0);
 }
 
-static int compare_obj_keys(const char *tool, const char *ctx,
-                            const jval_t *exp, const jval_t *act) {
+static int compare_obj_keys(const char *tool, const char *ctx, const jval_t *exp, const jval_t *act) {
 	int diffs = 0;
 	if (!exp || exp->type != J_OBJ || !act || act->type != J_OBJ) return 0;
 	for (size_t i = 0; i < exp->u.obj.len; i++) {
@@ -681,31 +673,11 @@ static void json_write_val(FILE *out, const jval_t *v) {
 static void test_parity_tools_call_keys(void) {
 	/* Safe local deterministic subset that does not require SSH, edge, or live internet. */
 	static const char *const comparable_tools[] = {
-	    "hw_service_add",
-	    "hw_service_delete",
-	    "hw_site_toggle",
-	    "hw_config_apply",
-	    "hw_config_edit",
-	    "hw_config_delete",
-	    "hw_deploy",
-	    "hw_verify",
-	    "hw_ship",
-	    "hw_deploy_status",
-	    "hw_deploy_rollback",
-	    "hw_dev_stop",
-	    "hw_dev_restart",
-	    "hw_dev_logs",
-	    "hw_worktree_status",
-	    "hw_worktree_sync",
-	    "hw_worktree_cleanup",
-	    "hw_diagnose_error",
-	    "hw_cf_pages",
-	    "hw_pm_deploy",
-	    "hw_cf_deploy",
-	    "hw_cf_cutover",
-	    "hw_npm_publish",
-	    "hw_npm_sync",
-	    NULL,
+	    "hw_service_add",     "hw_service_delete",   "hw_site_toggle",    "hw_config_apply", "hw_config_edit",
+	    "hw_config_delete",   "hw_deploy",           "hw_verify",         "hw_ship",         "hw_deploy_status",
+	    "hw_deploy_rollback", "hw_dev_stop",         "hw_dev_restart",    "hw_dev_logs",     "hw_worktree_status",
+	    "hw_worktree_sync",   "hw_worktree_cleanup", "hw_diagnose_error", "hw_cf_pages",     "hw_pm_deploy",
+	    "hw_cf_deploy",       "hw_cf_cutover",       "hw_npm_publish",    "hw_npm_sync",     NULL,
 	};
 
 	jval_t *base = load_baseline();
@@ -757,10 +729,9 @@ static void test_parity_tools_call_keys(void) {
 
 		const jval_t *exp_c = jget(exp_res, "content");
 		const jval_t *act_c = jget(act_res, "content");
-		if (exp_c && exp_c->type == J_ARR && exp_c->u.arr.len > 0 &&
-		    act_c && act_c->type == J_ARR && act_c->u.arr.len > 0) {
-			diffs += compare_obj_keys(name, "result.content[0]",
-			                          exp_c->u.arr.items[0], act_c->u.arr.items[0]);
+		if (exp_c && exp_c->type == J_ARR && exp_c->u.arr.len > 0 && act_c && act_c->type == J_ARR &&
+		    act_c->u.arr.len > 0) {
+			diffs += compare_obj_keys(name, "result.content[0]", exp_c->u.arr.items[0], act_c->u.arr.items[0]);
 			const char *et = jstr(jget(exp_c->u.arr.items[0], "text"));
 			const char *at = jstr(jget(act_c->u.arr.items[0], "text"));
 			if (et && at) {
