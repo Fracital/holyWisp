@@ -376,6 +376,17 @@ add_library(holywisp-server STATIC
   src/mcp/hw_mdn.c
   src/mcp/hw_node_docs.c
   src/mcp/hw_roblox_docs.c
+  src/mcp/hw_ops_cf.c
+  src/mcp/hw_ops_filter.c
+  src/mcp/hw_ops_npm.c
+  src/mcp/hw_ops_ops.c
+  src/mcp/hw_ops_dev.c
+  src/mcp/hw_ops_libs.c
+  src/mcp/hw_ops_test.c
+  src/mcp/hw_ops_worktree.c
+  src/mcp/hw_ops_config.c
+  src/mcp/hw_ops_deploy.c
+  src/mcp/hw_ops_service.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
 )
@@ -593,15 +604,27 @@ if(HW_BUILD_TESTS)
   hw_test(test_redis_cert)
   hw_test(test_reviq_cf)
   hw_test(test_pm_cli_ui)
+  hw_test(test_pm_site)
   hw_test(test_edge_cli)
   hw_test(test_hw_ci)
   hw_test(test_ci_app)
   hw_test(test_ci_bench)
   hw_test(test_ci_ghapp)
   hw_test(test_hw_mcp)
+  hw_test(test_hw_ops_config)
+  hw_test(test_hw_ops_deploy)
+  hw_test(test_hw_ops_service)
   hw_test(test_hw_mdn)
   hw_test(test_hw_node_docs)
+  hw_test(test_hw_ops_dev)
+  hw_test(test_hw_ops_libs)
+  hw_test(test_hw_ops_test)
+  hw_test(test_hw_ops_worktree)
   hw_test(test_roblox_docs)
+  hw_test(test_hw_ops_cf)
+  hw_test(test_hw_ops_filter)
+  hw_test(test_hw_ops_npm)
+  hw_test(test_hw_ops_ops)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
     hw_test(test_acme_client)

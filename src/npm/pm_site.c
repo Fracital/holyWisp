@@ -45,6 +45,15 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 #define PM_MAX_FILES_PKG  64
 #define PM_MAX_FILE_BYTES (128u * 1024u)
 
+#define PM_SYSCE_ICON_SRC  "/home/dev/src/holyWisp/src/npm/assets/systemya-blue.svg"
+#define PM_VIBEOS_ICON_SRC "/home/dev/src/holyWisp/src/npm/assets/vibeos-computer.png"
+#define PM_MW_ICON_SRC     "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png"
+
+const char *hw_pm_site_default_favicon_src(void);
+const char *hw_pm_site_resolve_icon_src(const char *pkg_name);
+int hw_pm_site_icon_has_white_bg(const char *pkg_name);
+const char *hw_pm_site_icon_css_override(void);
+
 static const char *PM_TOR_ONION_SVG =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
     "<circle cx=\"32\" cy=\"32\" r=\"30\" fill=\"#7d4698\"/>"
@@ -109,33 +118,32 @@ typedef struct {
 static const pm_pkg_meta PM_META[] = {
     {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
      "https://www.npmjs.com/package/holywisp", "https://wisp.baby",
-     "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/chevron-grey.png", NULL, NULL, NULL},
+     "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
     {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
      "https://www.npmjs.com/package/@sysce/stomp", "https://stomp.fracit.al",
-     "STomp service-worker web proxy rewriter and native edge module",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", NULL, NULL, NULL},
+     "STomp service-worker web proxy rewriter and native edge module", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
     {"@sysce/estrogen", "/home/dev/src/estrogen", "https://github.com/Fracital/estrogen",
      "https://www.npmjs.com/package/@sysce/estrogen", "https://estro.help",
-     "Rust/WASM JS/HTML/CSS AST toolchain and bundler", "/home/dev/src/estrogen/docs/assets/estrogen.png", NULL, NULL,
-     NULL},
+     "Rust/WASM JS/HTML/CSS AST toolchain and bundler", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
      "https://www.npmjs.com/package/krunknative", "https://krunk.io",
      "Native C/WASM Krunker engine, SDK, and edge bridge", "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL,
      NULL},
     {"@sysce/vibeos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos",
      "https://www.npmjs.com/package/@sysce/vibeos", "https://vibeos.fracit.al",
-     "Browser-native retro Windows desktop environment and runtime", NULL, NULL, NULL, NULL},
+     "Browser-native retro Windows desktop environment and runtime", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
     {"@sysce/vibebox", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos",
      "https://www.npmjs.com/package/@sysce/vibebox", "https://vibeos.fracit.al",
-     "Virtual machine and headless inspection tooling for vibeOS", NULL, NULL, NULL, NULL},
+     "Virtual machine and headless inspection tooling for vibeOS", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
     {"vibeos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibeos",
-     "https://vibeos.fracit.al", "Browser-native retro Windows desktop environment and runtime", NULL, NULL, NULL,
-     NULL},
+     "https://vibeos.fracit.al", "Browser-native retro Windows desktop environment and runtime", PM_VIBEOS_ICON_SRC,
+     NULL, NULL, NULL},
     {"vibedos", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibedos",
-     "https://vibeos.fracit.al", "DOS/Win16/Win32 execution and snapshot runtime for vibeOS", NULL, NULL, NULL, NULL},
+     "https://vibeos.fracit.al", "DOS/Win16/Win32 execution and snapshot runtime for vibeOS", PM_VIBEOS_ICON_SRC, NULL,
+     NULL, NULL},
     {"vibebox", "/home/dev/src/vibeos", "https://github.com/Fracital/vibeos", "https://www.npmjs.com/package/vibebox",
-     "https://vibeos.fracit.al", "Virtual machine and headless inspection tooling for vibeOS", NULL, NULL, NULL, NULL},
+     "https://vibeos.fracit.al", "Virtual machine and headless inspection tooling for vibeOS", PM_VIBEOS_ICON_SRC, NULL,
+     NULL, NULL},
     {"@holyunblocker/sdk", NULL, "https://github.com/Fracital/SystemYA",
      "https://www.npmjs.com/package/@holyunblocker/sdk", "https://holyunb.locker", "Holy Unblocker games catalog SDK",
      "/home/dev/src/estrogen/docs/assets/brands/holy-unblocker.svg", NULL, NULL, NULL},
@@ -1650,6 +1658,39 @@ static const pm_pkg_meta *find_meta(const char *name) {
 	return NULL;
 }
 
+const char *hw_pm_site_default_favicon_src(void) {
+	return PM_VIBEOS_ICON_SRC;
+}
+
+const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
+	if (!pkg_name || !pkg_name[0]) return NULL;
+	/* All @sysce/ packages and holywisp share the original blue SystemYA mark so no entry regresses to a dimmed
+	 * icon. */
+	if (strncmp(pkg_name, "@sysce/", 7) == 0 || strcmp(pkg_name, "holywisp") == 0) return PM_SYSCE_ICON_SRC;
+	if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) return PM_MW_ICON_SRC;
+	if (strcmp(pkg_name, "vibedos") == 0 || strcmp(pkg_name, "vibeos") == 0 || strcmp(pkg_name, "vibebox") == 0) {
+		return PM_VIBEOS_ICON_SRC;
+	}
+	const pm_pkg_meta *meta = find_meta(pkg_name);
+	return meta ? meta->icon_src : NULL;
+}
+
+int hw_pm_site_icon_has_white_bg(const char *pkg_name) {
+	return (pkg_name && strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) ? 1 : 0;
+}
+
+const char *hw_pm_site_icon_css_override(void) {
+	/* Strip CSS borders and white backgrounds from package icons; keep white background only on Mercury Workshop. */
+	return "\n.pkg-icon, .pkg-icon-lg, .e9x-pkg-icon {\n"
+	       "  border: none;\n"
+	       "  padding: 0;\n"
+	       "  background: transparent;\n"
+	       "}\n"
+	       ".pkg-icon-mw {\n"
+	       "  background: #fff;\n"
+	       "}\n";
+}
+
 static void make_slug(const char *name, char *out, size_t cap) {
 	size_t o = 0;
 	for (const char *p = name; *p && o + 1 < cap; p++) {
@@ -2790,11 +2831,19 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		size_t slen = 0;
 		uint8_t *sraw = read_file_bytes("/home/dev/src/holyWisp/tools/pm-site/style.css", 4u * 1024u * 1024u, &slen);
 		if (sraw) {
-			char hhex[33];
-			hw_blake3_hex32(sraw, slen, hhex);
-			snprintf(css_name, sizeof(css_name), "style-%.8s.css", hhex);
-			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
-			write_file_bytes(pbuf, sraw, slen);
+			const char *extra_css = hw_pm_site_icon_css_override();
+			size_t elen = strlen(extra_css);
+			uint8_t *merged = malloc(slen + elen);
+			if (merged) {
+				memcpy(merged, sraw, slen);
+				memcpy(merged + slen, extra_css, elen);
+				char hhex[33];
+				hw_blake3_hex32(merged, slen + elen, hhex);
+				snprintf(css_name, sizeof(css_name), "style-%.8s.css", hhex);
+				snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
+				write_file_bytes(pbuf, merged, slen + elen);
+				free(merged);
+			}
 			free(sraw);
 		} else {
 			snprintf(pbuf, sizeof(pbuf), "%s/assets/%s", out_dir, css_name);
@@ -2831,7 +2880,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	char home_og[512];
 	snprintf(home_og, sizeof(home_og), "%s/assets/poster.png?v=%s", pub, home_poster_ver);
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/favicon.png", out_dir);
-	copy_file_simple("/home/dev/src/holyWisp/tools/pm-site/brand/stomp-black.png", pbuf);
+	copy_file_simple(hw_pm_site_default_favicon_src(), pbuf);
 
 	/* Mirror /e9x profile assets locally into /assets/e9x/ (monochrome banner + transparent dance.gif). */
 	char e9x_avatar_rel[256] = "", e9x_banner_rel[256] = "", e9x_dance_rel[256] = "", e9x_wasm_rel[256] = "";
@@ -3156,6 +3205,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 
 		char icon_rel[256] = "";
+		const char *resolved_icon_src = hw_pm_site_resolve_icon_src(name);
 		if (meta && meta->inline_svg) {
 			const char *svg = NULL;
 			if (strcmp(meta->inline_svg, "tor") == 0) svg = PM_TOR_ONION_SVG;
@@ -3168,11 +3218,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 					snprintf(icon_rel, sizeof(icon_rel), "/assets/%s/icon-%.8s.svg", slug, hhex);
 				}
 			}
-		} else if (meta && meta->icon_src && access(meta->icon_src, R_OK) == 0) {
-			const char *ext = strrchr(meta->icon_src, '.');
+		} else if (resolved_icon_src && access(resolved_icon_src, R_OK) == 0) {
+			const char *ext = strrchr(resolved_icon_src, '.');
 			if (!ext) ext = ".png";
 			size_t ilen = 0;
-			uint8_t *ibuf = read_file_bytes(meta->icon_src, 16u * 1024u * 1024u, &ilen);
+			uint8_t *ibuf = read_file_bytes(resolved_icon_src, 16u * 1024u * 1024u, &ilen);
 			if (ibuf) {
 				char hhex[33];
 				hw_blake3_hex32(ibuf, ilen, hhex);
@@ -3478,7 +3528,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		append_side_rails(&ph);
 		sb_puts(&ph, "<div class=\"page-wrap\"><header class=\"site-head\"><div class=\"head-row\"><h1>");
 		if (icon_rel[0]) {
-			sb_puts(&ph, "<img class=\"pkg-icon-lg\" src=\"");
+			sb_puts(&ph, hw_pm_site_icon_has_white_bg(name) ? "<img class=\"pkg-icon-lg pkg-icon-mw\" src=\""
+			                                                : "<img class=\"pkg-icon-lg\" src=\"");
 			sb_esc(&ph, icon_rel);
 			sb_puts(&ph, "\" alt=\"\">");
 		}
@@ -3724,7 +3775,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_esc(&index_rows, name);
 		sb_puts(&index_rows, "\"><td>");
 		if (icon_rel[0]) {
-			sb_puts(&index_rows, "<img class=\"pkg-icon\" src=\"");
+			sb_puts(&index_rows, hw_pm_site_icon_has_white_bg(name) ? "<img class=\"pkg-icon pkg-icon-mw\" src=\""
+			                                                        : "<img class=\"pkg-icon\" src=\"");
 			sb_esc(&index_rows, icon_rel);
 			sb_puts(&index_rows, "\" alt=\"\">");
 		}
@@ -3770,7 +3822,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_esc(&e9x_cards, name);
 		sb_puts(&e9x_cards, "\"><div class=\"e9x-pkg-top\"><span class=\"e9x-pkg-title\">");
 		if (icon_rel[0]) {
-			sb_puts(&e9x_cards, "<img class=\"e9x-pkg-icon\" src=\"");
+			sb_puts(&e9x_cards, hw_pm_site_icon_has_white_bg(name) ? "<img class=\"e9x-pkg-icon pkg-icon-mw\" src=\""
+			                                                       : "<img class=\"e9x-pkg-icon\" src=\"");
 			sb_esc(&e9x_cards, icon_rel);
 			sb_puts(&e9x_cards, "\" alt=\"\">");
 		}
