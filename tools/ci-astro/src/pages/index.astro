@@ -304,7 +304,8 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     const statMedianLink = document.getElementById('stat-median-link') as HTMLAnchorElement;
     const statBusiestEl = document.getElementById('stat-busiest')!;
     const statBusiestLink = document.getElementById('stat-busiest-link') as HTMLAnchorElement;
-    let searchDebounceTimer: number | null = null;
+    let searchSessionActive = false;
+    let searchSessionResetTimer: number | null = null;
     let statsRefreshTimer: number | null = null;
 
     function setDrawerOpen(open: boolean) {
@@ -322,11 +323,26 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
       setDrawerOpen(!currentlyOpen);
     });
 
-    if (window.innerWidth <= 900) {
-      setDrawerOpen(false);
+    const narrowMq = window.matchMedia ? window.matchMedia('(max-width: 900px)') : null;
+    function syncDrawerForViewport() {
+      if (window.innerWidth <= 900) {
+        setDrawerOpen(false);
+      } else {
+        setDrawerOpen(true);
+      }
     }
+    syncDrawerForViewport();
+    if (narrowMq && typeof narrowMq.addEventListener === 'function') {
+      narrowMq.addEventListener('change', syncDrawerForViewport);
+    }
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 900 && sidebarNavEl.hidden) {
+        setDrawerOpen(true);
+      }
+    });
 
     function navigateTo(next: Partial<UrlState>, replace = false) {
+      searchSessionActive = false;
       const merged: UrlState = { ...state, ...next };
       const url = buildUrlForState(merged);
       state = merged;
@@ -484,10 +500,10 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
         .map((repo) => {
           const isCurrent = state.repo === repo.fullName || state.repo === repo.slug;
           const cnt =
-            typeof repo.runCount === 'number'
-              ? repo.runCount
-              : typeof serverStats?.byRepo?.[repo.slug] === 'number'
-                ? serverStats.byRepo[repo.slug]
+            typeof serverStats?.byRepo?.[repo.slug] === 'number'
+              ? serverStats.byRepo[repo.slug]
+              : typeof repo.runCount === 'number'
+                ? repo.runCount
                 : (counts.get(repo.fullName) ?? 0);
           const href = buildUrlForState({ repo: repo.fullName, sha: '', branch: '' });
           const titleAttr = escapeHtml(`${repo.fullName} (${repo.defaultBranch}) - steps: ${repo.steps}`);
@@ -1160,6 +1176,7 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
               const fp = computeRunsFingerprint(merged);
               allRuns = merged;
               if (data?.stats) serverStats = normalizeStats(data.stats, allRuns);
+              scheduleStatsSync();
               if (fp !== lastRunsFingerprint || !lastActualUpdateAt) {
                 lastRunsFingerprint = fp;
                 lastActualUpdateAt = Date.now();
@@ -1376,15 +1393,25 @@ import GitHubLayout from '../layouts/GitHubLayout.astro';
     searchInputEl.addEventListener('input', () => {
       state = { ...state, q: searchInputEl.value };
       renderRuns();
-      if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
-      searchDebounceTimer = window.setTimeout(() => {
-        searchDebounceTimer = null;
-        const nextUrl = buildUrlForState(state);
-        const curUrl = window.location.pathname + window.location.search;
-        if (nextUrl !== curUrl) {
+      const nextUrl = buildUrlForState(state);
+      const curUrl = window.location.pathname + window.location.search;
+      if (nextUrl !== curUrl) {
+        if (!searchSessionActive) {
+          searchSessionActive = true;
           window.history.pushState(state, '', nextUrl);
+        } else {
+          window.history.replaceState(state, '', nextUrl);
         }
-      }, 350);
+      }
+      if (searchSessionResetTimer !== null) window.clearTimeout(searchSessionResetTimer);
+      searchSessionResetTimer = window.setTimeout(() => {
+        searchSessionActive = false;
+        searchSessionResetTimer = null;
+      }, 2000);
+    });
+
+    searchInputEl.addEventListener('blur', () => {
+      searchSessionActive = false;
     });
 
     liveToggleBtn.addEventListener('click', () => {

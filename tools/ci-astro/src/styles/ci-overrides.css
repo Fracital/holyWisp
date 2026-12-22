@@ -22,8 +22,14 @@ button,
 input,
 select,
 summary,
-.btn,
-.BtnGroup-item {
+body .btn,
+body .btn:hover,
+body .btn:active,
+body .btn:focus-visible,
+body .BtnGroup-item,
+body .BtnGroup-item:hover,
+body .BtnGroup-item:active,
+body .BtnGroup-item:focus-visible {
   transition: background-color var(--ci-motion), border-color var(--ci-motion), color var(--ci-motion), outline-color var(--ci-motion);
 }
 

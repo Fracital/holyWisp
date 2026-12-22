@@ -213,9 +213,23 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       setStepsDrawerOpen(!open);
     });
 
-    if (window.innerWidth <= 900) {
-      setStepsDrawerOpen(false);
+    const stepsNarrowMq = window.matchMedia ? window.matchMedia('(max-width: 900px)') : null;
+    function syncStepsDrawerForViewport() {
+      if (window.innerWidth <= 900) {
+        setStepsDrawerOpen(false);
+      } else {
+        setStepsDrawerOpen(true);
+      }
     }
+    syncStepsDrawerForViewport();
+    if (stepsNarrowMq && typeof stepsNarrowMq.addEventListener === 'function') {
+      stepsNarrowMq.addEventListener('change', syncStepsDrawerForViewport);
+    }
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 900 && stepsNavEl.hidden) {
+        setStepsDrawerOpen(true);
+      }
+    });
 
     function updateUrlButtons(id: string) {
       const enc = encodeURIComponent(id);
@@ -461,6 +475,10 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
         return Boolean(userToggledSteps.get(group.id));
       }
       if (searchQuery.trim() !== '') return true;
+      const explicitUrlStep = new URLSearchParams(window.location.search).get('step');
+      if (explicitUrlStep) {
+        return group.name.toLowerCase() === explicitUrlStep.toLowerCase() || group.id === explicitUrlStep;
+      }
       if (group.status === 'failure' || group.status === 'error' || group.status === 'timed_out' || isRunActive(group.status)) return true;
       if (all.length === 1) return true;
       if (selectedLineNum !== null && group.lines.some((l) => l.num === selectedLineNum)) return true;
@@ -664,8 +682,14 @@ import GitHubLayout from '../../layouts/GitHubLayout.astro';
       stepsContainerEl.classList.toggle('ci-no-line-numbers', !showLineNumbers);
       logSearchCountEl.textContent = q ? `${counter.hits} match${counter.hits === 1 ? '' : 'es'}` : '';
 
+      let allowToggleSync = false;
+      window.requestAnimationFrame(() => {
+        allowToggleSync = true;
+      });
+
       stepsContainerEl.querySelectorAll<HTMLDetailsElement>('details.CheckStep').forEach((el) => {
         el.addEventListener('toggle', () => {
+          if (!allowToggleSync) return;
           userToggledSteps.set(el.id, el.open);
           if (el.open) {
             selectedStepId = el.id;
