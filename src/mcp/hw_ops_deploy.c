@@ -1,0 +1,855 @@
+/*
+ * src/mcp/hw_ops_deploy.c - Pure C11 implementations of hw_deploy, hw_deploy_status,
+ * hw_deploy_list, hw_deploy_rollback, and hw_pm_deploy.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
+#include "hw_ops_deploy.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+static const char *buf_cstr(hw_buf *b) {
+	if (!b || hw_buf_avail(b) == 0) return "";
+	if (hw_buf_reserve(b, 1) == 0) hw_buf_tail(b)[0] = '\0';
+	return (const char *)hw_buf_head(b);
+}
+
+static long long now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static void iso_now(char *out, size_t cap) {
+	time_t t = time(NULL);
+	struct tm tmv;
+	gmtime_r(&t, &tmv);
+	strftime(out, cap, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+}
+
+static int ensure_dir_p(const char *path) {
+	char tmp[1024];
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	size_t n = strlen(tmp);
+	if (n == 0) return -1;
+	if (n > 1 && tmp[n - 1] == '/') tmp[n - 1] = '\0';
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+			*p = '/';
+		}
+	}
+	if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+	return 0;
+}
+
+static int is_safe_job_id(const char *id) {
+	if (!id || !id[0]) return 0;
+	for (const char *p = id; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!isalnum(c) && c != '_' && c != '-') return 0;
+	}
+	return 1;
+}
+
+static int is_safe_token(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!isalnum(c) && c != '.' && c != '_' && c != '-') return 0;
+	}
+	return 1;
+}
+
+static int read_file_buf(const char *path, hw_buf *out) {
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return -1;
+	char chunk[4096];
+	for (;;) {
+		size_t n = fread(chunk, 1, sizeof(chunk), fp);
+		if (n > 0) hw_buf_append(out, chunk, n);
+		if (n < sizeof(chunk)) break;
+	}
+	fclose(fp);
+	return 0;
+}
+
+static int write_file_atomic(const char *path, const char *data, size_t len) {
+	char tmp[1100];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE *fp = fopen(tmp, "wb");
+	if (!fp) return -1;
+	size_t wn = fwrite(data, 1, len, fp);
+	int ok = (wn == len);
+	if (fclose(fp) != 0) ok = 0;
+	if (!ok) {
+		unlink(tmp);
+		return -1;
+	}
+	return rename(tmp, path);
+}
+
+int hw_ops_deploy_jobs_dir(char *out, size_t cap) {
+	const char *state = getenv("HOLYWISP_MCP_STATE_DIR");
+	if (!state || !state[0]) state = "/tmp/holywisp-mcp";
+	int n = snprintf(out, cap, "%s/jobs", state);
+	if (n < 0 || (size_t)n >= cap) return -1;
+	return 0;
+}
+
+typedef struct deploy_target_spec {
+	const char *name;
+	const char *default_mode;
+	const char *repo;
+	const char *remote_path;
+	const char *restart_unit;
+	const char *release_base;
+	const char *local_dir;
+	const char *kind; /* "remote-binary", "rsync-release", "rsync", "cloak" */
+	const char *health_url;
+} deploy_target_spec;
+
+static const deploy_target_spec DEPLOY_TARGETS[] = {
+    {"holywisp", "binary", "/home/dev/src/holyWisp", "/opt/abulxt-wisp/holywisp", "abulxt-edge-wisp.service", NULL,
+     "build/release/holywisp", "remote-binary", "https://wisp.baby/health"},
+    {"powermouse", "so", "/home/dev/src/powermouse", "/opt/abulxt-wisp/libstomp_edge.so", "abulxt-edge-wisp.service",
+     NULL, "edge/target/release/libstomp_edge.so", "remote-binary", "https://stomp.fracit.al/"},
+    {"vibeos", "web", "/home/dev/src/vibeos", NULL, "abulxt-edge-wisp.service", "/var/cache/holywisp/vibeos", "dist",
+     "rsync-release", "https://vibeos.fracit.al/"},
+    {"fracital", "web", "/home/dev/src/Fracital", "/var/www/fracital", NULL, NULL, "dist", "rsync",
+     "https://fracit.al/"},
+    {"cloaks-fracital", "cloak", "/home/dev/src/cloaks-fracital", "/opt/cloaks-fracital", NULL, NULL, NULL, "cloak",
+     NULL},
+    {"kewl", "web", "/home/dev/src/kewl", "/var/www/kewl", NULL, NULL, "dist", "rsync", "https://kewl.fracit.al/"},
+    {"holt", "so", "/home/dev/src/holt", "/opt/abulxt-wisp/libholt.so", "abulxt-edge-wisp.service", NULL,
+     "target/release/libholt.so", "remote-binary", "https://fracit.al/_holt/api/filter/vendors"},
+    {"fg", "web", "/home/dev/src/FlyingGorilla", "/srv/static/pages.eli.gift/fg", NULL, NULL, "dist", "rsync",
+     "https://pages.eli.gift/fg/"},
+    {"wispbaby", "web", "/home/dev/src/website2", "/var/www/wispbaby-dist", NULL, NULL, "dist", "rsync",
+     "https://wisp.baby/"},
+    {"abstractv2", "web", "/home/dev/src/abulxt", "/opt/abulxt-main-site/dist/current", NULL, NULL, "dist", "rsync",
+     "https://holyunb.locker/"},
+};
+
+static const deploy_target_spec *find_deploy_target(const char *target) {
+	if (!target || !target[0]) return NULL;
+	for (size_t i = 0; i < sizeof(DEPLOY_TARGETS) / sizeof(DEPLOY_TARGETS[0]); i++) {
+		if (strcasecmp(DEPLOY_TARGETS[i].name, target) == 0) return &DEPLOY_TARGETS[i];
+	}
+	if (strcasecmp(target, "holyWisp") == 0 || strcasecmp(target, "wisp") == 0) return &DEPLOY_TARGETS[0];
+	if (strcasecmp(target, "flyinggorilla") == 0) return &DEPLOY_TARGETS[7];
+	return NULL;
+}
+
+static void write_deploy_err(hw_buf *out, const char *stage, const char *msg, char *err, size_t err_cap) {
+	hw_buf_clear(out);
+	hw_ops_buf_append_str(out, "{\"ok\":false");
+	if (stage) {
+		hw_ops_buf_append_str(out, ",\"stage\":");
+		hw_ops_buf_append_json_str(out, stage);
+	}
+	hw_ops_buf_append_str(out, ",\"category\":\"deploy\",\"summary\":");
+	hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, ",\"error\":");
+	hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, "}\n");
+	if (err) snprintf(err, err_cap, "%s", msg);
+}
+
+static void generate_job_id(char *out, size_t cap) {
+	unsigned long long t = (unsigned long long)time(NULL);
+	unsigned int r = (unsigned int)(now_ms() ^ (long long)getpid());
+	snprintf(out, cap, "%llx-%06x", t, r & 0xFFFFFFu);
+}
+
+static void save_job_json(const char *jobs_dir, const char *job_id, const char *kind, const char *target,
+                          const char *mode, const char *status, const char *stage, int progress, const char *message,
+                          const char *started_at, const char *finished_at, long long duration_ms, const char *log_path,
+                          const char *err_msg) {
+	char jpath[1100];
+	snprintf(jpath, sizeof(jpath), "%s/%s.json", jobs_dir, job_id);
+	hw_buf b;
+	hw_buf_init(&b);
+	hw_ops_buf_append_str(&b, "{\n  \"jobId\": ");
+	hw_ops_buf_append_json_str(&b, job_id);
+	hw_ops_buf_append_str(&b, ",\n  \"kind\": ");
+	hw_ops_buf_append_json_str(&b, kind);
+	hw_ops_buf_append_str(&b, ",\n  \"target\": ");
+	hw_ops_buf_append_json_str(&b, target);
+	hw_ops_buf_append_str(&b, ",\n  \"mode\": ");
+	hw_ops_buf_append_json_str(&b, mode);
+	hw_ops_buf_append_str(&b, ",\n  \"status\": ");
+	hw_ops_buf_append_json_str(&b, status);
+	hw_ops_buf_append_str(&b, ",\n  \"stage\": ");
+	hw_ops_buf_append_json_str(&b, stage);
+	hw_ops_buf_append_fmt(&b, ",\n  \"progress\": %d,\n  \"total\": 100,\n  \"message\": ", progress);
+	hw_ops_buf_append_json_str(&b, message);
+	hw_ops_buf_append_str(&b, ",\n  \"startedAt\": ");
+	hw_ops_buf_append_json_str(&b, started_at);
+	hw_ops_buf_append_str(&b, ",\n  \"updatedAt\": ");
+	hw_ops_buf_append_json_str(&b, finished_at ? finished_at : started_at);
+	hw_ops_buf_append_str(&b, ",\n  \"finishedAt\": ");
+	if (finished_at)
+		hw_ops_buf_append_json_str(&b, finished_at);
+	else
+		hw_ops_buf_append_str(&b, "null");
+	hw_ops_buf_append_fmt(&b, ",\n  \"durationMs\": %lld,\n  \"logPath\": ", duration_ms);
+	hw_ops_buf_append_json_str(&b, log_path);
+	hw_ops_buf_append_str(&b, ",\n  \"error\": ");
+	if (err_msg && err_msg[0]) {
+		hw_ops_buf_append_str(&b, "{\"summary\":");
+		hw_ops_buf_append_json_str(&b, err_msg);
+		hw_buf_append_u8(&b, '}');
+	} else {
+		hw_ops_buf_append_str(&b, "null");
+	}
+	hw_ops_buf_append_str(&b, "\n}\n");
+	write_file_atomic(jpath, buf_cstr(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+}
+
+static void append_job_log(const char *log_path, const char *line) {
+	FILE *fp = fopen(log_path, "a");
+	if (!fp) return;
+	char ts[32];
+	iso_now(ts, sizeof(ts));
+	fprintf(fp, "[%s] %s\n", ts, line);
+	fclose(fp);
+}
+
+/* ---- Tool handlers --------------------------------------------------------------------------- */
+
+int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *target = NULL, *mode = NULL, *domain = NULL, *worktree = NULL;
+	hw_ops_json_get_str_alloc(args_json, "target", &target);
+	hw_ops_json_get_str_alloc(args_json, "mode", &mode);
+	hw_ops_json_get_str_alloc(args_json, "domain", &domain);
+	hw_ops_json_get_str_alloc(args_json, "worktreePath", &worktree);
+	int dry_run = hw_ops_json_get_bool(args_json, "dryRun", 0);
+	int do_build = hw_ops_json_get_bool(args_json, "build", dry_run ? 0 : 1);
+	int do_test = hw_ops_json_get_bool(args_json, "test", 0);
+	int check_cfg = hw_ops_json_get_bool(args_json, "checkConfig", 0);
+
+	const deploy_target_spec *spec = find_deploy_target(target);
+	if (!spec) {
+		char msg[256];
+		snprintf(msg, sizeof(msg), "Unknown or non-deployable target '%s'.", target ? target : "");
+		write_deploy_err(out, "preflight", msg, err, err_cap);
+		free(target);
+		free(mode);
+		free(domain);
+		free(worktree);
+		return 1;
+	}
+	const char *dmode = (mode && mode[0]) ? mode : spec->default_mode;
+	if (strcmp(spec->kind, "cloak") == 0 && (!domain || !is_safe_token(domain))) {
+		write_deploy_err(out, "preflight", "Target 'cloaks-fracital' requires a valid 'domain'.", err, err_cap);
+		free(target);
+		free(mode);
+		free(domain);
+		free(worktree);
+		return 1;
+	}
+
+	const char *src_root = (worktree && worktree[0]) ? worktree : spec->repo;
+	char jobs_dir[1024];
+	if (hw_ops_deploy_jobs_dir(jobs_dir, sizeof(jobs_dir)) != 0 || ensure_dir_p(jobs_dir) != 0) {
+		write_deploy_err(out, "init", "Failed to create jobs directory.", err, err_cap);
+		free(target);
+		free(mode);
+		free(domain);
+		free(worktree);
+		return 1;
+	}
+
+	char job_id[64], log_path[1100], started[32], finished[32];
+	generate_job_id(job_id, sizeof(job_id));
+	snprintf(log_path, sizeof(log_path), "%s/%s.log", jobs_dir, job_id);
+	iso_now(started, sizeof(started));
+	long long t0 = now_ms();
+	const char *kind = dry_run ? "deploy-dry-run" : "deploy";
+	append_job_log(log_path, "Job started");
+	save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "running", "preflight", 10, "Resolved target", started,
+	              NULL, 0, log_path, NULL);
+
+	if (dry_run) {
+		iso_now(finished, sizeof(finished));
+		long long dur = now_ms() - t0;
+		char msg[256];
+		snprintf(msg, sizeof(msg), "Dry-run plan ready for %s (%s)", spec->name, dmode);
+		append_job_log(log_path, msg);
+		save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "succeeded", "complete", 100, msg, started, finished,
+		              dur, log_path, NULL);
+		hw_ops_buf_append_str(out, "{\"ok\":true,\"dryRun\":true,\"jobId\":");
+		hw_ops_buf_append_json_str(out, job_id);
+		hw_ops_buf_append_str(out, ",\"target\":");
+		hw_ops_buf_append_json_str(out, spec->name);
+		hw_ops_buf_append_str(out, ",\"mode\":");
+		hw_ops_buf_append_json_str(out, dmode);
+		hw_ops_buf_append_str(out, ",\"sourceRoot\":");
+		hw_ops_buf_append_json_str(out, src_root);
+		hw_ops_buf_append_fmt(out, ",\"build\":%s,\"test\":%s,\"checkConfig\":%s,\"durationMs\":%lld,\"message\":",
+		                      do_build ? "true" : "false", do_test ? "true" : "false", check_cfg ? "true" : "false",
+		                      dur);
+		hw_ops_buf_append_json_str(out, msg);
+		hw_ops_buf_append_str(out, "}\n");
+		free(target);
+		free(mode);
+		free(domain);
+		free(worktree);
+		return 0;
+	}
+
+	if (check_cfg || strcmp(spec->name, "holywisp") == 0) {
+		hw_buf so, se;
+		hw_buf_init(&so);
+		hw_buf_init(&se);
+		int rc = -1;
+		long long dur = 0;
+		hw_ops_ssh_run_default(hw_ops_edge_host(),
+		                       "/opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf", NULL, 15000,
+		                       &so, &se, &rc, &dur, NULL);
+		if (rc != 0) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = hw_buf_avail(&se) ? buf_cstr(&se) : "Edge config validation failed";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "config-check", 60, emsg, started,
+			              finished, now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "config-check", emsg, err, err_cap);
+			hw_buf_free(&so);
+			hw_buf_free(&se);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		hw_buf_free(&so);
+		hw_buf_free(&se);
+	}
+
+	if (strcmp(spec->kind, "remote-binary") == 0 && spec->remote_path) {
+		char local_art[1024];
+		snprintf(local_art, sizeof(local_art), "%s/%s", src_root, spec->local_dir ? spec->local_dir : "");
+		if (access(local_art, R_OK) != 0) {
+			iso_now(finished, sizeof(finished));
+			char emsg[1100];
+			snprintf(emsg, sizeof(emsg), "Build artifact not found: %s", local_art);
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "backup-and-sync", 75, emsg, started,
+			              finished, now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "backup-and-sync", emsg, err, err_cap);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		char dest_arg[1024];
+		snprintf(dest_arg, sizeof(dest_arg), "%s:%s.new", hw_ops_edge_host(), spec->remote_path);
+		const char *scp_argv[] = {"scp", "-q", "-o", "BatchMode=yes", local_art, dest_arg, NULL};
+		hw_buf so, se;
+		hw_buf_init(&so);
+		hw_buf_init(&se);
+		int rc = -1;
+		long long dur = 0;
+		hw_ops_local_run(scp_argv, NULL, NULL, 60000, &so, &se, &rc, &dur);
+		if (rc == 0) {
+			hw_buf cmd;
+			hw_buf_init(&cmd);
+			hw_ops_buf_append_fmt(&cmd,
+			                      "set -euo pipefail; DEST='%s'; cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
+			                      "mv \"${DEST}.new\" \"$DEST\"",
+			                      spec->remote_path);
+			if (spec->restart_unit) {
+				hw_ops_buf_append_fmt(&cmd, "; systemctl restart '%s'; systemctl is-active --quiet '%s'",
+				                      spec->restart_unit, spec->restart_unit);
+			}
+			hw_buf_clear(&so);
+			hw_buf_clear(&se);
+			hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 30000, &so, &se, &rc, &dur, NULL);
+			hw_buf_free(&cmd);
+		}
+		if (rc != 0) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = hw_buf_avail(&se) ? buf_cstr(&se) : "Remote deploy failed";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "backup-and-sync", 75, emsg, started,
+			              finished, now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "backup-and-sync", emsg, err, err_cap);
+			hw_buf_free(&so);
+			hw_buf_free(&se);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		hw_buf_free(&so);
+		hw_buf_free(&se);
+	}
+
+	iso_now(finished, sizeof(finished));
+	long long total_dur = now_ms() - t0;
+	char msg[256];
+	snprintf(msg, sizeof(msg), "%s deploy succeeded in %lldms", spec->name, total_dur);
+	append_job_log(log_path, msg);
+	save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "succeeded", "complete", 100, msg, started, finished,
+	              total_dur, log_path, NULL);
+	hw_ops_buf_append_str(out, "{\"ok\":true,\"dryRun\":false,\"jobId\":");
+	hw_ops_buf_append_json_str(out, job_id);
+	hw_ops_buf_append_str(out, ",\"target\":");
+	hw_ops_buf_append_json_str(out, spec->name);
+	hw_ops_buf_append_str(out, ",\"mode\":");
+	hw_ops_buf_append_json_str(out, dmode);
+	hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld,\"message\":", total_dur);
+	hw_ops_buf_append_json_str(out, msg);
+	hw_ops_buf_append_str(out, "}\n");
+	free(target);
+	free(mode);
+	free(domain);
+	free(worktree);
+	return 0;
+}
+
+int hw_tool_deploy_status(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *job_id = NULL;
+	hw_ops_json_get_str_alloc(args_json, "jobId", &job_id);
+	int log_lines = hw_ops_json_get_int(args_json, "logLines", 50);
+	if (log_lines < 0) log_lines = 0;
+
+	if (!job_id || !is_safe_job_id(job_id)) {
+		char msg[256];
+		snprintf(msg, sizeof(msg), "Unknown jobId '%s'", job_id ? job_id : "");
+		hw_ops_buf_append_str(out, "{\"ok\":false,\"error\":");
+		hw_ops_buf_append_json_str(out, msg);
+		hw_ops_buf_append_str(out, "}\n");
+		if (err) snprintf(err, err_cap, "%s", msg);
+		free(job_id);
+		return 1;
+	}
+
+	char jobs_dir[1024], jpath[1100], lpath[1100];
+	hw_ops_deploy_jobs_dir(jobs_dir, sizeof(jobs_dir));
+	snprintf(jpath, sizeof(jpath), "%s/%s.json", jobs_dir, job_id);
+	snprintf(lpath, sizeof(lpath), "%s/%s.log", jobs_dir, job_id);
+
+	hw_buf jbuf;
+	hw_buf_init(&jbuf);
+	if (read_file_buf(jpath, &jbuf) != 0) {
+		char msg[256];
+		snprintf(msg, sizeof(msg), "Unknown jobId '%s'", job_id);
+		hw_ops_buf_append_str(out, "{\"ok\":false,\"error\":");
+		hw_ops_buf_append_json_str(out, msg);
+		hw_ops_buf_append_str(out, "}\n");
+		if (err) snprintf(err, err_cap, "%s", msg);
+		hw_buf_free(&jbuf);
+		free(job_id);
+		return 1;
+	}
+
+	/* Splice existing job object keys under {"ok":true, ..., "logTail":[...]}. */
+	const char *raw = buf_cstr(&jbuf);
+	const char *open = strchr(raw, '{');
+	const char *close = strrchr(raw, '}');
+	hw_ops_buf_append_str(out, "{\"ok\":true");
+	if (open && close && close > open + 1) {
+		const char *inner = open + 1;
+		while (inner < close && isspace((unsigned char)*inner)) inner++;
+		if (inner < close) {
+			hw_buf_append_u8(out, ',');
+			hw_buf_append(out, inner, (size_t)(close - inner));
+		}
+	}
+	hw_ops_buf_append_str(out, ",\"logTail\":[");
+	if (log_lines > 0) {
+		hw_buf lbuf;
+		hw_buf_init(&lbuf);
+		if (read_file_buf(lpath, &lbuf) == 0 && hw_buf_avail(&lbuf) > 0) {
+			const char *lraw = buf_cstr(&lbuf);
+			int total = 0;
+			for (const char *p = lraw; *p; p++) {
+				if (*p == '\n') total++;
+			}
+			int len_raw = (int)strlen(lraw);
+			if (len_raw > 0 && lraw[len_raw - 1] != '\n') total++;
+			int skip = total > log_lines ? total - log_lines : 0;
+			int idx = 0, first = 1;
+			const char *p = lraw;
+			while (*p) {
+				const char *nl = strchr(p, '\n');
+				size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+				if (ll > 0) {
+					if (idx >= skip) {
+						char *line = malloc(ll + 1);
+						if (line) {
+							memcpy(line, p, ll);
+							line[ll] = '\0';
+							if (!first) hw_buf_append_u8(out, ',');
+							first = 0;
+							hw_ops_buf_append_json_str(out, line);
+							free(line);
+						}
+					}
+					idx++;
+				}
+				p = nl ? nl + 1 : p + ll;
+			}
+		}
+		hw_buf_free(&lbuf);
+	}
+	hw_ops_buf_append_str(out, "]}\n");
+	hw_buf_free(&jbuf);
+	free(job_id);
+	return 0;
+}
+
+typedef struct job_summary {
+	char *job_id;
+	char *kind;
+	char *target;
+	char *mode;
+	char *status;
+	char *stage;
+	char *started_at;
+	char *finished_at;
+	char *message;
+	int duration_ms;
+} job_summary;
+
+static void free_job_summary(job_summary *j) {
+	free(j->job_id);
+	free(j->kind);
+	free(j->target);
+	free(j->mode);
+	free(j->status);
+	free(j->stage);
+	free(j->started_at);
+	free(j->finished_at);
+	free(j->message);
+}
+
+static int cmp_job_desc(const void *a, const void *b) {
+	const job_summary *ja = (const job_summary *)a;
+	const job_summary *jb = (const job_summary *)b;
+	const char *sa = ja->started_at ? ja->started_at : "";
+	const char *sb = jb->started_at ? jb->started_at : "";
+	return strcmp(sb, sa);
+}
+
+int hw_tool_deploy_list(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	(void)err;
+	(void)err_cap;
+	int limit = hw_ops_json_get_int(args_json, "limit", 20);
+	if (limit < 0) limit = 20;
+
+	char jobs_dir[1024];
+	hw_ops_deploy_jobs_dir(jobs_dir, sizeof(jobs_dir));
+	(void)ensure_dir_p(jobs_dir);
+
+	job_summary *items = NULL;
+	size_t count = 0, cap = 0;
+
+	DIR *d = opendir(jobs_dir);
+	if (d) {
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			size_t n = strlen(ent->d_name);
+			if (n <= 5 || strcmp(ent->d_name + n - 5, ".json") != 0) continue;
+			char full[1400];
+			snprintf(full, sizeof(full), "%s/%s", jobs_dir, ent->d_name);
+			hw_buf jb;
+			hw_buf_init(&jb);
+			if (read_file_buf(full, &jb) == 0 && hw_buf_avail(&jb) > 0) {
+				const char *raw = buf_cstr(&jb);
+				if (count == cap) {
+					size_t ncap = cap ? cap * 2 : 16;
+					job_summary *ni = realloc(items, ncap * sizeof(*ni));
+					if (!ni) {
+						hw_buf_free(&jb);
+						break;
+					}
+					items = ni;
+					cap = ncap;
+				}
+				job_summary *j = &items[count];
+				memset(j, 0, sizeof(*j));
+				hw_ops_json_get_str_alloc(raw, "jobId", &j->job_id);
+				hw_ops_json_get_str_alloc(raw, "kind", &j->kind);
+				hw_ops_json_get_str_alloc(raw, "target", &j->target);
+				hw_ops_json_get_str_alloc(raw, "mode", &j->mode);
+				hw_ops_json_get_str_alloc(raw, "status", &j->status);
+				hw_ops_json_get_str_alloc(raw, "stage", &j->stage);
+				hw_ops_json_get_str_alloc(raw, "startedAt", &j->started_at);
+				hw_ops_json_get_str_alloc(raw, "finishedAt", &j->finished_at);
+				hw_ops_json_get_str_alloc(raw, "message", &j->message);
+				j->duration_ms = hw_ops_json_get_int(raw, "durationMs", 0);
+				count++;
+			}
+			hw_buf_free(&jb);
+		}
+		closedir(d);
+	}
+
+	if (count > 1) qsort(items, count, sizeof(*items), cmp_job_desc);
+	if ((size_t)limit < count) count = (size_t)limit;
+
+	hw_ops_buf_append_str(out, "{\"ok\":true,\"jobs\":[");
+	for (size_t i = 0; i < count; i++) {
+		job_summary *j = &items[i];
+		if (i > 0) hw_buf_append_u8(out, ',');
+		hw_ops_buf_append_str(out, "{\"jobId\":");
+		hw_ops_buf_append_json_str(out, j->job_id ? j->job_id : "");
+		hw_ops_buf_append_str(out, ",\"kind\":");
+		hw_ops_buf_append_json_str(out, j->kind ? j->kind : "");
+		hw_ops_buf_append_str(out, ",\"target\":");
+		hw_ops_buf_append_json_str(out, j->target ? j->target : "");
+		hw_ops_buf_append_str(out, ",\"mode\":");
+		hw_ops_buf_append_json_str(out, j->mode ? j->mode : "");
+		hw_ops_buf_append_str(out, ",\"status\":");
+		hw_ops_buf_append_json_str(out, j->status ? j->status : "");
+		hw_ops_buf_append_str(out, ",\"stage\":");
+		hw_ops_buf_append_json_str(out, j->stage ? j->stage : "");
+		hw_ops_buf_append_fmt(out, ",\"durationMs\":%d,\"startedAt\":", j->duration_ms);
+		hw_ops_buf_append_json_str(out, j->started_at ? j->started_at : "");
+		hw_ops_buf_append_str(out, ",\"finishedAt\":");
+		if (j->finished_at)
+			hw_ops_buf_append_json_str(out, j->finished_at);
+		else
+			hw_ops_buf_append_str(out, "null");
+		hw_ops_buf_append_str(out, ",\"message\":");
+		hw_ops_buf_append_json_str(out, j->message ? j->message : "");
+		hw_buf_append_u8(out, '}');
+	}
+	hw_ops_buf_append_str(out, "]}\n");
+	for (size_t i = 0; i < cap && i < count; i++) free_job_summary(&items[i]);
+	free(items);
+	return 0;
+}
+
+int hw_tool_deploy_rollback(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *target = NULL, *mode = NULL;
+	hw_ops_json_get_str_alloc(args_json, "target", &target);
+	hw_ops_json_get_str_alloc(args_json, "mode", &mode);
+
+	const deploy_target_spec *spec = find_deploy_target(target);
+	if (!spec) {
+		char msg[256];
+		snprintf(msg, sizeof(msg), "Unknown project '%s'.", target ? target : "");
+		write_deploy_err(out, "rollback", msg, err, err_cap);
+		free(target);
+		free(mode);
+		return 1;
+	}
+	if (strcmp(spec->kind, "remote-binary") != 0 && strcmp(spec->kind, "rsync-release") != 0) {
+		write_deploy_err(out, "rollback",
+		                 "Rollback is supported for remote-binary and rsync-release targets (e.g. holywisp, "
+		                 "powermouse/so, vibeos/web).",
+		                 err, err_cap);
+		free(target);
+		free(mode);
+		return 1;
+	}
+	const char *dmode = (mode && mode[0]) ? mode : spec->default_mode;
+
+	hw_buf cmd, so, se;
+	hw_buf_init(&cmd);
+	hw_buf_init(&so);
+	hw_buf_init(&se);
+	int rc = -1;
+	long long dur = 0;
+	char restored_from[512] = "";
+
+	if (strcmp(spec->kind, "rsync-release") == 0) {
+		hw_ops_buf_append_fmt(
+		    &cmd,
+		    "set -euo pipefail\nBASE='%s'\ntest -f \"$BASE/.prev_release\"\n"
+		    "PREV_REL=$(cat \"$BASE/.prev_release\")\n"
+		    "test -n \"$PREV_REL\" && test -d \"$BASE/releases/$PREV_REL\"\n"
+		    "if [ -L \"$BASE/current\" ]; then basename \"$(readlink -f \"$BASE/current\")\" > "
+		    "\"$BASE/.prev_release.next\"; fi\n"
+		    "ln -sfn \"releases/$PREV_REL\" \"$BASE/current.new\"\n"
+		    "mv -Tf \"$BASE/current.new\" \"$BASE/current\"\n"
+		    "if [ -f \"$BASE/.prev_release.next\" ]; then mv \"$BASE/.prev_release.next\" \"$BASE/.prev_release\"; "
+		    "fi\nsystemctl kill -s HUP abulxt-edge-wisp.service\n"
+		    "systemctl is-active --quiet abulxt-edge-wisp.service\nprintf \"%%s\" \"$PREV_REL\"",
+		    spec->release_base);
+		hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 25000, &so, &se, &rc, &dur, NULL);
+		snprintf(restored_from, sizeof(restored_from), "%s/releases/%s", spec->release_base, buf_cstr(&so));
+	} else {
+		hw_ops_buf_append_fmt(&cmd,
+		                      "set -euo pipefail\nPREV='%s.prev'\nDEST='%s'\ntest -f \"$PREV\"\nmv \"$PREV\" "
+		                      "\"$DEST\"",
+		                      spec->remote_path, spec->remote_path);
+		if (spec->restart_unit) {
+			hw_ops_buf_append_fmt(&cmd, "\nsystemctl restart '%s'\nsystemctl is-active --quiet '%s'",
+			                      spec->restart_unit, spec->restart_unit);
+		}
+		hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 30000, &so, &se, &rc, &dur, NULL);
+		snprintf(restored_from, sizeof(restored_from), "%s.prev", spec->remote_path);
+	}
+	hw_buf_free(&cmd);
+
+	if (rc != 0) {
+		const char *msg = hw_buf_avail(&se) ? buf_cstr(&se) : "Rollback failed";
+		write_deploy_err(out, "rollback", msg, err, err_cap);
+		hw_buf_free(&so);
+		hw_buf_free(&se);
+		free(target);
+		free(mode);
+		return 1;
+	}
+	hw_ops_buf_append_str(out, "{\"ok\":true,\"target\":");
+	hw_ops_buf_append_json_str(out, spec->name);
+	hw_ops_buf_append_str(out, ",\"mode\":");
+	hw_ops_buf_append_json_str(out, dmode);
+	hw_ops_buf_append_str(out, ",\"restoredFrom\":");
+	hw_ops_buf_append_json_str(out, restored_from);
+	hw_ops_buf_append_str(out, ",\"healthChecks\":[]}\n");
+	hw_buf_free(&so);
+	hw_buf_free(&se);
+	free(target);
+	free(mode);
+	return 0;
+}
+
+int hw_tool_pm_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *out_dir = NULL;
+	hw_ops_json_get_str_alloc(args_json, "outDir", &out_dir);
+	int dry_run = hw_ops_json_get_bool(args_json, "dryRun", 0);
+
+	if (out_dir && out_dir[0]) {
+		for (const char *p = out_dir; *p; p++) {
+			unsigned char c = (unsigned char)*p;
+			if (!isalnum(c) && c != '/' && c != '.' && c != '_' && c != '-') {
+				write_deploy_err(out, "pm-deploy", "Invalid outDir path.", err, err_cap);
+				free(out_dir);
+				return 1;
+			}
+		}
+	}
+
+	const char *bin = "holywisp";
+	if (access("/home/dev/.local/bin/holywisp", X_OK) == 0)
+		bin = "/home/dev/.local/bin/holywisp";
+	else if (access("/home/dev/src/holyWisp/build/release/holywisp", X_OK) == 0)
+		bin = "/home/dev/src/holyWisp/build/release/holywisp";
+
+	const char *argv[5];
+	int ac = 0;
+	argv[ac++] = bin;
+	argv[ac++] = "pm-deploy";
+	if (out_dir && out_dir[0]) argv[ac++] = out_dir;
+	if (dry_run) argv[ac++] = "--dry-run";
+	argv[ac] = NULL;
+
+	hw_buf so, se;
+	hw_buf_init(&so);
+	hw_buf_init(&se);
+	int rc = -1;
+	long long dur = 0;
+	hw_ops_local_run(argv, NULL, NULL, 180000, &so, &se, &rc, &dur);
+	free(out_dir);
+
+	const char *raw_out = buf_cstr(&so);
+	const char *raw_err = buf_cstr(&se);
+	const char *last_brace = strrchr(raw_out, '{');
+	const char *end_brace = strrchr(raw_out, '}');
+	if (last_brace && end_brace && end_brace > last_brace) {
+		hw_buf_append(out, last_brace, (size_t)(end_brace - last_brace));
+		hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld}\n", dur);
+	} else {
+		hw_ops_buf_append_fmt(out, "{\"ok\":%s,\"engine\":\"c11\",\"stdout\":", rc == 0 ? "true" : "false");
+		hw_ops_buf_append_json_str(out, raw_out);
+		if (raw_err && raw_err[0]) {
+			hw_ops_buf_append_str(out, ",\"error\":");
+			hw_ops_buf_append_json_str(out, raw_err);
+			if (err) snprintf(err, err_cap, "%s", raw_err);
+		}
+		hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld}\n", dur);
+	}
+	hw_buf_free(&so);
+	hw_buf_free(&se);
+	return rc == 0 ? 0 : 1;
+}
+
+/* ---- Tool registration table ----------------------------------------------------------------- */
+
+static const char *const SCHEMA_DEPLOY =
+    "{\"name\":\"hw_deploy\",\"description\":\"Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"description\":\"Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2.\"},\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas).\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name when target is cloaks-fracital.\"},\"worktreePath\":{\"type\":\"string\",\"description\":\"Optional worktree path to build and deploy from.\"},\"build\":{\"type\":\"boolean\",\"description\":\"Run build step before deploying (default true; false on dryRun unless explicitly set).\"},\"offloadHost\":{\"type\":\"string\",\"description\":\"Optional SSH build host (e.g. host-bench) when build=true.\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run test suite before deploying (default false).\"},\"testTier\":{\"type\":\"string\",\"description\":\"Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp).\"},\"checkConfig\":{\"type\":\"boolean\",\"description\":\"Run edge config validation before deploying (default true for holywisp).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview transfer and stages without modifying edge (default false).\"},\"autoRollback\":{\"type\":\"boolean\",\"description\":\"Automatically restore .prev on failed health checks for binary/.so deploys (default true).\"},\"async\":{\"type\":\"boolean\",\"description\":\"Return jobId immediately while running in background (default false).\"},\"waitMs\":{\"type\":\"integer\",\"description\":\"Max ms to wait synchronously before auto-detaching with jobId (default 90000 when build/test is true; 0 disables).\"},\"callbackAgent\":{\"type\":\"string\",\"description\":\"Optional agy-agents conversation ID or title to notify with completion or error details.\"},\"callbackUrl\":{\"type\":\"string\",\"description\":\"Optional http(s) webhook URL for live JSON callbacks.\"},\"callbackOnStage\":{\"type\":\"boolean\",\"description\":\"Send callback notifications on every deploy stage as well as the final result (default false).\"}},\"required\":[\"target\"]}}";
+
+static const char *const SCHEMA_DEPLOY_STATUS =
+    "{\"name\":\"hw_deploy_status\",\"description\":\"Inspect a deploy job by jobId, including current stage, "
+    "duration, diagnostics, and recent log lines.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"jobId\":{"
+    "\"type\":\"string\",\"description\":\"Job ID returned by hw_deploy.\"},\"logLines\":{\"type\":\"integer\","
+    "\"description\":\"Number of recent log lines to include (default 50).\"}},\"required\":[\"jobId\"]}}";
+
+static const char *const SCHEMA_DEPLOY_LIST =
+    "{\"name\":\"hw_deploy_list\",\"description\":\"List recent deploy jobs and their status/duration/errors.\","
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Max jobs "
+    "to return (default 20).\"}}}}";
+
+static const char *const SCHEMA_DEPLOY_ROLLBACK =
+    "{\"name\":\"hw_deploy_rollback\",\"description\":\"Restore the .prev backup binary or .so module on edge, "
+    "restart abulxt-edge-wisp.service, and probe health URLs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":"
+    "{\"target\":{\"type\":\"string\",\"description\":\"Binary/.so target (holywisp, powermouse, holt, fg).\"},"
+    "\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so).\"}},\"required\":[\"target\"]}}";
+
+static const char *const SCHEMA_PM_DEPLOY =
+    "{\"name\":\"hw_pm_deploy\",\"description\":\"Build, verify, and deploy https://pm.eli.gift/ end-to-end in pure "
+    "C11 via `holywisp pm-deploy` (pm-build -> pm-verify -> Cloudflare Pages deploy -> cleanup).\",\"inputSchema\":{"
+    "\"type\":\"object\",\"properties\":{\"outDir\":{\"type\":\"string\",\"description\":\"Optional scratch build "
+    "directory (default /tmp/pm-pages-dist).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Build and verify "
+    "without uploading to Cloudflare Pages (default false).\"}}}}";
+
+static const char *const HW_OPS_DEPLOY_SCHEMAS[] = {
+    SCHEMA_DEPLOY, SCHEMA_DEPLOY_STATUS, SCHEMA_DEPLOY_LIST, SCHEMA_DEPLOY_ROLLBACK, SCHEMA_PM_DEPLOY,
+};
+
+const char *const *hw_ops_deploy_schemas(size_t *count_out) {
+	if (count_out) *count_out = sizeof(HW_OPS_DEPLOY_SCHEMAS) / sizeof(HW_OPS_DEPLOY_SCHEMAS[0]);
+	return HW_OPS_DEPLOY_SCHEMAS;
+}
+
+int hw_ops_deploy_register(hw_ops_deploy_reg_cb cb, void *ud) {
+	if (!cb) return 0;
+	cb("hw_deploy", SCHEMA_DEPLOY, hw_tool_deploy, ud);
+	cb("hw_deploy_status", SCHEMA_DEPLOY_STATUS, hw_tool_deploy_status, ud);
+	cb("hw_deploy_list", SCHEMA_DEPLOY_LIST, hw_tool_deploy_list, ud);
+	cb("hw_deploy_rollback", SCHEMA_DEPLOY_ROLLBACK, hw_tool_deploy_rollback, ud);
+	cb("hw_pm_deploy", SCHEMA_PM_DEPLOY, hw_tool_pm_deploy, ud);
+	return 5;
+}
+
+int hw_ops_deploy_exec(const char *tool_name, const char *args_json, hw_buf *out, int *is_error) {
+	char ebuf[512] = "";
+	int rc = hw_ops_deploy_dispatch(tool_name, args_json, out, ebuf, sizeof(ebuf));
+	if (rc < 0) return -2;
+	if (is_error) *is_error = (rc != 0);
+	return 0;
+}
+
+int hw_ops_deploy_dispatch(const char *tool_name, const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	if (!tool_name) return -1;
+	if (strcmp(tool_name, "hw_deploy") == 0) return hw_tool_deploy(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_deploy_status") == 0) return hw_tool_deploy_status(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_deploy_list") == 0) return hw_tool_deploy_list(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_deploy_rollback") == 0) return hw_tool_deploy_rollback(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_pm_deploy") == 0) return hw_tool_pm_deploy(args_json, out, err, err_cap);
+	return -1;
+}

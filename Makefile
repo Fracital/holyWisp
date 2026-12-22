@@ -127,17 +127,6 @@ bench: release ## build the benchmark tools (bench/echo, bench/pump) into build/
 # ---------------------------------------------------------------------------------- npm
 
 # The Node.js package (node/README.md). `make npm` needs zig (ZIG=..., `zig` or `python-zig` on the
-# PATH): it cross-compiles one static binary per platform through cmake/zig-toolchain.cmake.
-node/node_modules: node/package.json node/package-lock.json
-	cd node && $(NPM) ci --no-audit --no-fund
-	@touch $@
-
-npm: node/node_modules ## build the npm package's binaries and wrapper into node/bin, node/dist
-	$(NODE) node/scripts/build.mjs
-
-npm-test: release node/node_modules ## the Node wrapper's tests against the release build
-	cd node && HOLYWISP_BIN=$(CURDIR)/$(RELEASE_DIR)/holywisp $(NPM) test
-
 # ---------------------------------------------------------------------------------- misc
 
 deb: ## build the server and client .debs into build/packages/
@@ -150,7 +139,7 @@ packages: ## build every package this host can (.deb and/or .rpm)
 	deploy/package.sh all
 
 clean: ## remove every build tree
-	rm -rf build node/bin node/dist
+	rm -rf build
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \

@@ -387,6 +387,8 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ops_libs.c
   src/mcp/hw_ops_npm.c
   src/mcp/hw_ops_ops.c
+  src/mcp/hw_ops_roblox_api.c
+  src/mcp/hw_ops_roblox_studio.c
   src/mcp/hw_ops_service.c
   src/mcp/hw_ops_test.c
   src/mcp/hw_ops_worktree.c
@@ -631,6 +633,12 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_cf)
   hw_test(test_hw_ops_filter)
   hw_test(test_hw_ops_npm)
+  hw_test(test_hw_ops_roblox_api)
+  add_test(NAME roblox_api_class COMMAND test_hw_ops_roblox_api class)
+  add_test(NAME roblox_api_search COMMAND test_hw_ops_roblox_api search)
+  add_test(NAME roblox_api_enum COMMAND test_hw_ops_roblox_api enum)
+  add_test(NAME roblox_api_wiki COMMAND test_hw_ops_roblox_api wiki)
+  add_test(NAME roblox_api_compat_diff COMMAND test_hw_ops_roblox_api compat_diff)
   hw_test(test_hw_ops_roblox_studio)
   hw_test(test_hw_ops_ops)
   if(OpenSSL_FOUND)

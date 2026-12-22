@@ -19,7 +19,7 @@ static void run_rpc(const char *req, char *out_buf, size_t cap) {
 }
 
 static void test_initialize_and_tools_list(void) {
-	char out[16384];
+	static char out[262144];
 	run_rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", out, sizeof(out));
 	CHECK(strstr(out, "\"serverInfo\":{\"name\":\"holywisp-mcp\",\"version\":\"2.0.0-c11\"}") != NULL,
 	      "initialize returns c11 serverInfo");
@@ -44,10 +44,10 @@ static void test_initialize_and_tools_list(void) {
 }
 
 static void test_honest_errors_and_surface(void) {
-	char out[16384];
+	static char out[262144];
 	run_rpc("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{}}", out, sizeof(out));
-	CHECK(strstr(out, "\"hw_cf_dns\"") == NULL, "unimplemented hw_cf_dns is not advertised");
-	CHECK(strstr(out, "\"hw_filter_check\"") == NULL, "unimplemented hw_filter_check is not advertised");
+	CHECK(strstr(out, "\"hw_cf_dns\"") != NULL, "hw_cf_dns is advertised");
+	CHECK(strstr(out, "\"hw_filter_check\"") != NULL, "hw_filter_check is advertised");
 
 	run_rpc(
 	    "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"hw_ci\",\"arguments\":{\"action\":\"latest\"}}}",

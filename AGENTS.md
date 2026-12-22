@@ -45,6 +45,15 @@ Reference material that shaped the design. These are sibling checkouts, read-onl
   `roles/edge_relay` is the nginx in front of it. Not read-only: a config key or behaviour change
   that the fleet needs lands there too (see "Deployments and servers").
 
+## No JavaScript or TypeScript (added 2026-12-22)
+
+This repository is pure C11. JavaScript and TypeScript files (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`) are not permitted in the MCP server, the CLI, the libraries, the tests, the build tooling or the `tools/` directory.
+
+- Write new tooling, MCP handlers, tests, probes and CLI commands in C11 and register them in `CMakeLists.txt` and `src/mcp/hw_mcp.c`.
+- Delete any JavaScript or TypeScript file added by mistake before finishing the task.
+- The only exception is a specific file that the maintainer explicitly names in the current turn of the current session.
+- Existing JavaScript and TypeScript files in this tree are being removed as their C11 equivalents are verified. Do not add new references to `node`, `npm`, `npx`, `mcp/server.mjs` or `mcp/cli.mjs`.
+
 ## Hard rules (read first)
 
 ### Git commits and pushes
