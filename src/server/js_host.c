@@ -1180,7 +1180,7 @@ static int host_http_fetch(void *host_ctx, const hw_js_fetch_req *req, hw_js_res
 		return -1;
 	}
 
-	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, res->ai_protocol);
+	int fd = hw_sys_socket(res->ai_family, res->ai_socktype, res->ai_protocol, 0);
 	if (fd < 0) {
 		freeaddrinfo(res);
 		return -1;
@@ -1560,7 +1560,7 @@ static int host_ws_connect(void *host_ctx, const char *url, const hw_js_kv *head
 		if (err && err_cap) snprintf(err, err_cap, "ws target blocked by egress policy (%s)", hw_addr_class_str(cls));
 		return -1;
 	}
-	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, res->ai_protocol);
+	int fd = hw_sys_socket(res->ai_family, res->ai_socktype, res->ai_protocol, 0);
 	if (fd < 0) {
 		freeaddrinfo(res);
 		return -1;

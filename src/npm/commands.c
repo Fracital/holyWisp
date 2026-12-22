@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,10 @@
 
 #include <sys/stat.h>
 #include <sys/wait.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #define HW_NPM_DEFAULT_REGISTRY  "https://pm.eli.gift/"
 #define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
@@ -75,6 +80,8 @@ extern int hw_hnpm_lock_load_cached(const char *lock_path, const char *pkg_path,
                                     hw_hnpm_lock *out, int *out_cache_hit);
 extern int hw_hnpm_lock_write_v3(const char *lock_path, const hw_hnpm_lock *lk);
 extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
+int hw_hnpm_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n);
+int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev);
 extern int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap);
 extern int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap);
 extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
@@ -1297,19 +1304,36 @@ static int json_extract_raw_field(const char *json, const char *key, char **out_
 	return -1;
 }
 
-static int buf_append_bytes(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
-	if (*len + n + 1 > *cap) {
+/* Largest buffer the appender will grow to. A package.json or a result list
+ * past this is refused, never truncated. */
+#define HNPM_BUF_MAX ((size_t)256 * 1024 * 1024)
+
+/* Appends n bytes plus a NUL. Every size is checked against HNPM_BUF_MAX
+ * before it is added, so no sum can wrap; on any failure the buffer is left as
+ * it was and -1 is returned. Exported for tests/test_hnpm.c. */
+int hw_hnpm_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
+	if (n == 0) {
+		if (*buf) return 0;
+	}
+	if (!data && n) return -1;
+	if (*len >= HNPM_BUF_MAX || n >= HNPM_BUF_MAX - *len) return -1;
+	size_t need = *len + n + 1;
+	if (need > *cap) {
 		size_t ncap = *cap ? *cap : 512;
-		while (ncap < *len + n + 1) ncap *= 2;
+		while (ncap < need) ncap *= 2; /* need <= HNPM_BUF_MAX, so this cannot wrap */
 		char *nb = realloc(*buf, ncap);
 		if (!nb) return -1;
 		*buf = nb;
 		*cap = ncap;
 	}
-	memcpy(*buf + *len, data, n);
+	if (n) memcpy(*buf + *len, data, n);
 	*len += n;
 	(*buf)[*len] = '\0';
 	return 0;
+}
+
+static int buf_append_bytes(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
+	return hw_hnpm_buf_append(buf, len, cap, data, n);
 }
 
 static int json_extract_bool_field(const char *json, const char *key, int *out_val) {
@@ -2454,12 +2478,12 @@ static void hnpm_enqueue_deps(const char *ver_json, hnpm_add_item *q, size_t *q_
 	free(deps_raw);
 }
 
-static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
+int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
 	size_t len = 0;
 	uint8_t *raw = slurp_file("package.json", &len);
 	if (!raw || len == 0) {
 		free(raw);
-		return;
+		return -1;
 	}
 	const char *s = (const char *)raw;
 	const char *section = is_dev ? "\"devDependencies\"" : "\"dependencies\"";
@@ -2467,6 +2491,7 @@ static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_d
 	snprintf(key_pat, sizeof(key_pat), "\"%s\"", pkg_name);
 	const char *sec = strstr(s, section);
 	char *out = NULL;
+	int bad = 0, rc = -1;
 	size_t out_len = 0, out_cap = 0;
 
 	if (sec) {
@@ -2482,9 +2507,9 @@ static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_d
 					char repl[160];
 					int rn = snprintf(repl, sizeof(repl), "^%s", ver);
 					if (rn > 0 && (size_t)rn < sizeof(repl)) {
-						(void)buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(q1 + 1 - s));
-						(void)buf_append_bytes(&out, &out_len, &out_cap, repl, (size_t)rn);
-						(void)buf_append_bytes(&out, &out_len, &out_cap, q2, len - (size_t)(q2 - s));
+						bad |= buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(q1 + 1 - s));
+						bad |= buf_append_bytes(&out, &out_len, &out_cap, repl, (size_t)rn);
+						bad |= buf_append_bytes(&out, &out_len, &out_cap, q2, len - (size_t)(q2 - s));
 					}
 				}
 			} else {
@@ -2503,9 +2528,9 @@ static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_d
 					ins_at--;
 				}
 				if (in > 0 && (size_t)in < sizeof(ins)) {
-					(void)buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(ins_at - s));
-					(void)buf_append_bytes(&out, &out_len, &out_cap, ins, (size_t)in);
-					(void)buf_append_bytes(&out, &out_len, &out_cap, ins_at, len - (size_t)(ins_at - s));
+					bad |= buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(ins_at - s));
+					bad |= buf_append_bytes(&out, &out_len, &out_cap, ins, (size_t)in);
+					bad |= buf_append_bytes(&out, &out_len, &out_cap, ins_at, len - (size_t)(ins_at - s));
 				}
 			}
 		}
@@ -2520,20 +2545,24 @@ static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_d
 			char ins[512];
 			int in = snprintf(ins, sizeof(ins), ",\n  %s: {\n    \"%s\": \"^%s\"\n  }\n", section, pkg_name, ver);
 			if (in > 0 && (size_t)in < sizeof(ins)) {
-				(void)buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(ins_at - s));
-				(void)buf_append_bytes(&out, &out_len, &out_cap, ins, (size_t)in);
-				(void)buf_append_bytes(&out, &out_len, &out_cap, last_brace, len - (size_t)(last_brace - s));
+				bad |= buf_append_bytes(&out, &out_len, &out_cap, s, (size_t)(ins_at - s));
+				bad |= buf_append_bytes(&out, &out_len, &out_cap, ins, (size_t)in);
+				bad |= buf_append_bytes(&out, &out_len, &out_cap, last_brace, len - (size_t)(last_brace - s));
 			}
 		}
 	}
 
-	if (out && out_len > 0) {
+	/* A failed append leaves a partial document: write nothing. */
+	if (!bad && out && out_len > 0) {
 		char tmp[128];
 		snprintf(tmp, sizeof(tmp), "package.json.tmp.%ld", (long)getpid());
 		FILE *f = fopen(tmp, "wb");
 		if (f) {
 			if (fwrite(out, 1, out_len, f) == out_len && fclose(f) == 0) {
-				(void)rename(tmp, "package.json");
+				if (rename(tmp, "package.json") == 0)
+					rc = 0;
+				else
+					(void)unlink(tmp);
 			} else {
 				fclose(f);
 				(void)unlink(tmp);
@@ -2542,6 +2571,12 @@ static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_d
 	}
 	free(out);
 	free(raw);
+	return rc;
+}
+
+static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
+	if (hw_hnpm_update_pkg_json(pkg_name, ver, is_dev) != 0)
+		fprintf(stderr, "warning: could not update package.json\n");
 }
 
 static int cmd_add_remove_update(int argc, char **argv) {

@@ -145,6 +145,7 @@ static int ct_equal(const char *a, const char *b) {
 	return ct_equal_len(a, b, la);
 }
 
+#ifdef HW_HAVE_OPENSSL
 static int b64url_encode(const uint8_t *src, size_t src_len, char *out, size_t out_cap) {
 	static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 	size_t pos = 0;
@@ -163,6 +164,7 @@ static int b64url_encode(const uint8_t *src, size_t src_len, char *out, size_t o
 	out[pos] = '\0';
 	return (int)pos;
 }
+#endif
 
 static int json_escape(const char *src, char *out, size_t cap) {
 	if (!out || cap == 0) return -1;

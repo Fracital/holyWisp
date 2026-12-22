@@ -413,12 +413,12 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 	char native_bin[PATH_MAX];
 	char bin_shim[PATH_MAX];
 	int have_self = (resolve_self_bin(opts, self_bin, sizeof(self_bin)) == 0);
-	snprintf(native_bin, sizeof(native_bin), "%s/bin/holywisp-bin", home_dir);
-	snprintf(bin_shim, sizeof(bin_shim), "%s/holywisp", bin_dir);
+	snprintf(native_bin, sizeof(native_bin), "%.*s/bin/holywisp-bin", (int)(sizeof(native_bin) - 18), home_dir);
+	snprintf(bin_shim, sizeof(bin_shim), "%.*s/holywisp", (int)(sizeof(bin_shim) - 10), bin_dir);
 
 	if (fix && have_self) {
 		char native_dir[PATH_MAX];
-		snprintf(native_dir, sizeof(native_dir), "%s/bin", home_dir);
+		snprintf(native_dir, sizeof(native_dir), "%.*s/bin", (int)(sizeof(native_dir) - 5), home_dir);
 		if (mkdir_p(native_dir, 0755) != 0 || mkdir_p(bin_dir, 0755) != 0) {
 			report_add(r, "binary", HW_CHECK_FAIL, 1, "cannot create %s or %s: %s", native_dir, bin_dir,
 			           strerror(errno));
@@ -496,8 +496,8 @@ static void check_mcp_shim(const hw_doctor_opts *opts, const char *home_dir, con
 	char native_bin[PATH_MAX];
 	char shim_path[PATH_MAX];
 	char found[PATH_MAX];
-	snprintf(native_bin, sizeof(native_bin), "%s/bin/holywisp-bin", home_dir);
-	snprintf(shim_path, sizeof(shim_path), "%s/holywisp-mcp", bin_dir);
+	snprintf(native_bin, sizeof(native_bin), "%.*s/bin/holywisp-bin", (int)(sizeof(native_bin) - 18), home_dir);
+	snprintf(shim_path, sizeof(shim_path), "%.*s/holywisp-mcp", (int)(sizeof(shim_path) - 14), bin_dir);
 
 	const char *target = native_bin;
 	char self_bin[PATH_MAX];
@@ -620,7 +620,7 @@ static void check_shared_libs(const char *binary_path, hw_doctor_report *r) {
 
 static void check_npmrc(const char *user_home, int fix, hw_doctor_report *r) {
 	char path[PATH_MAX];
-	snprintf(path, sizeof(path), "%s/.npmrc", user_home);
+	snprintf(path, sizeof(path), "%.*s/.npmrc", (int)(sizeof(path) - 8), user_home);
 	struct stat st;
 	if (lstat(path, &st) != 0) {
 		if (errno == ENOENT) {

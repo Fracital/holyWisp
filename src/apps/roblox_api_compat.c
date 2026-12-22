@@ -1112,10 +1112,12 @@ static int compat_load_user_by_name_pg(compat_state *st, const char *name, compa
 	}
 	memset(out, 0, sizeof(*out));
 	out->id = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
-	snprintf(out->name, sizeof(out->name), "%s", res.rows[0].cols[1] ? res.rows[0].cols[1] : name);
-	snprintf(out->display_name, sizeof(out->display_name), "%s",
+	snprintf(out->name, sizeof(out->name), "%.*s", (int)(sizeof(out->name) - 1),
+	         res.rows[0].cols[1] ? res.rows[0].cols[1] : name);
+	snprintf(out->display_name, sizeof(out->display_name), "%.*s", (int)(sizeof(out->display_name) - 1),
 	         (res.rows[0].cols[2] && res.rows[0].cols[2][0]) ? res.rows[0].cols[2] : out->name);
-	snprintf(out->description, sizeof(out->description), "%s", res.rows[0].cols[3] ? res.rows[0].cols[3] : "");
+	snprintf(out->description, sizeof(out->description), "%.*s", (int)(sizeof(out->description) - 1),
+	         res.rows[0].cols[3] ? res.rows[0].cols[3] : "");
 	out->has_verified_badge = (res.rows[0].cols[4] && res.rows[0].cols[4][0] == 't') ? 1 : 0;
 	out->robux = COMPAT_DEFAULT_ROBUX;
 	out->is_online = 1;

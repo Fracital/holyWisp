@@ -3383,7 +3383,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb vh;
 			sb_init(&vh);
 			char ftitle[512], fcanon[512], fog[512];
-			snprintf(ftitle, sizeof(ftitle), "%s - %s - pm.eli.gift", files[fi].rel, name);
+			snprintf(ftitle, sizeof(ftitle), "%.240s - %.200s - pm.eli.gift", files[fi].rel, name);
 			snprintf(fcanon, sizeof(fcanon), "%s/pkg/%s/files/%s.html", pub, slug, flat);
 			snprintf(fog, sizeof(fog), "%s/assets/%s/poster.png?v=%s", pub, slug, poster_ver);
 			const char *fav = fav_rel;

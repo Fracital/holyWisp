@@ -217,7 +217,7 @@ static inline void hw_tui_fmt_link(const hw_tui_ctx *ctx, const char *url, const
 	const char *u = url ? url : "";
 	const char *l = (label && label[0]) ? label : u;
 	if (ctx && ctx->links && u[0]) {
-		snprintf(out, cap, "\x1b]8;;%s\x1b\\%s%s%s\x1b]8;;\x1b\\", u, hw_tui_violet(ctx), l, hw_tui_reset(ctx));
+		snprintf(out, cap, "\x1b]8;;%.200s\x1b\\%s%.200s%s\x1b]8;;\x1b\\", u, hw_tui_violet(ctx), l, hw_tui_reset(ctx));
 		return;
 	}
 	if (show_url_plain && u[0] && strcmp(u, l) != 0) {
@@ -290,7 +290,7 @@ static inline void hw_tui_fmt_epoch_age(time_t ts, time_t now, char *out, size_t
 	if (diff < 0) diff = 0;
 	char dur[32];
 	hw_tui_fmt_duration(diff, dur, sizeof(dur));
-	snprintf(out, cap, "%s ago (%s)", dur, date_buf);
+	snprintf(out, cap, "%.20s ago (%.16s)", dur, date_buf);
 }
 
 static inline void hw_tui_fmt_iso_age(const char *iso, time_t now, char *out, size_t cap) {

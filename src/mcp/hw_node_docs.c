@@ -2997,7 +2997,7 @@ int hw_node_docs_search(const hw_node_docs_opts *opts, const char *query, const 
 			    hw_node_docs_cache_read(ver_dir, tfile, ttl, now_s, &page_text) == 1) {
 				text_cached = 1;
 				total_from_cache++;
-				snprintf(title, sizeof(title), "%s | Node.js %s Documentation", entries[i].slug, ver);
+				snprintf(title, sizeof(title), "%.80s | Node.js %.32s Documentation", entries[i].slug, ver);
 			} else {
 				if (fetches_this_ver >= max_pages) continue;
 				fetches_this_ver++;
@@ -3032,10 +3032,11 @@ int hw_node_docs_search(const hw_node_docs_opts *opts, const char *query, const 
 				sc += entries[i].priority / 4;
 				nd_search_hit *h = &hits[hit_count++];
 				memset(h, 0, sizeof(*h));
-				snprintf(h->version, sizeof(h->version), "%s", ver);
-				snprintf(h->path, sizeof(h->path), "%s", entries[i].path);
-				snprintf(h->url, sizeof(h->url), "%s", purl);
-				snprintf(h->title, sizeof(h->title), "%s", title[0] ? title : entries[i].slug);
+				snprintf(h->version, sizeof(h->version), "%.*s", (int)(sizeof(h->version) - 1), ver);
+				snprintf(h->path, sizeof(h->path), "%.*s", (int)(sizeof(h->path) - 1), entries[i].path);
+				snprintf(h->url, sizeof(h->url), "%.*s", (int)(sizeof(h->url) - 1), purl);
+				snprintf(h->title, sizeof(h->title), "%.*s", (int)(sizeof(h->title) - 1),
+				         title[0] ? title : entries[i].slug);
 				snprintf(h->snippet, sizeof(h->snippet), "%s", snippet);
 				h->score = sc;
 				h->from_cache = text_cached;

@@ -726,7 +726,7 @@ static void add_signal(hw_fp_score_result *res, const char *id, int weight, int 
 	s->weight = weight;
 	s->hard = hard;
 	if (detail && *detail) {
-		snprintf(s->detail, sizeof(s->detail), "%s", detail);
+		snprintf(s->detail, sizeof(s->detail), "%.*s", (int)(sizeof(s->detail) - 1), detail);
 	} else {
 		s->detail[0] = '\0';
 	}
