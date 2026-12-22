@@ -724,8 +724,7 @@ int hw_ops_npm_sync(const char *args_json, hw_buf *out, int *is_error) {
 	buf_json_str(out, base);
 	buf_puts(out, ",\"channel\":");
 	buf_json_str(out, channel);
-	buf_printf(out, ",\"dryRun\":%s,\"applied\":%s,\"totalUpdates\":%zu,\"projects\":", dry_run ? "true" : "false",
-	           should_write ? "true" : "false", total_updates);
+	buf_printf(out, ",\"dryRun\":%s,\"totalUpdates\":%zu,\"projects\":", dry_run ? "true" : "false", total_updates);
 	buf_puts(out, (const char *)hw_buf_head(&projects_json));
 	buf_puts(out, "}\n");
 	(void)hw_buf_append_u8(out, '\0');

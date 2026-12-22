@@ -15,6 +15,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -432,10 +433,26 @@ static void copy_trunc(char *dst, size_t cap, const char *src) {
 	dst[len] = '\0';
 }
 
+static void extract_quoted_field(const char *line, const char *field, char *out, size_t cap) {
+	if (!line || !field || !out || cap == 0) return;
+	out[0] = '\0';
+	const char *p = strstr(line, field);
+	if (!p) return;
+	p += strlen(field);
+	while (*p && isspace((unsigned char)*p)) p++;
+	if (*p != '=') return;
+	p++;
+	while (*p && isspace((unsigned char)*p)) p++;
+	if (*p != '"' && *p != '\'') return;
+	char q = *p++;
+	size_t n = 0;
+	while (*p && *p != q && n + 1 < cap) out[n++] = *p++;
+	out[n] = '\0';
+}
+
 int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 	if (!out) return -1;
 	if (is_error) *is_error = 0;
-	long t0 = cf_now_ms();
 	char cfg_path[1024] = "", dir[1024] = "", account_id[128] = "";
 	(void)j_get_str(args_json, "configPath", cfg_path, sizeof(cfg_path));
 	(void)j_get_str(args_json, "dir", dir, sizeof(dir));
@@ -448,6 +465,11 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 		} else {
 			copy_trunc(cfg_path, sizeof(cfg_path), "edge/pm-cdn/wrangler.toml");
 		}
+	}
+
+	char resolved_cfg[PATH_MAX] = "";
+	if (realpath(cfg_path, resolved_cfg) != NULL) {
+		copy_trunc(cfg_path, sizeof(cfg_path), resolved_cfg);
 	}
 
 	FILE *fp = fopen(cfg_path, "r");
@@ -463,18 +485,53 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 	char worker_name[256] = "", main_entry[512] = "", compat_date[64] = "";
 	char line[1024];
 	char section[128] = "";
+	int in_routes_arr = 0;
+
+	struct r2_item {
+		char binding[128];
+		char bucket_name[256];
+	} r2_items[16];
 	int r2_count = 0;
+
+	struct var_item {
+		char name[128];
+		char value[512];
+	} var_items[32];
+	int var_count = 0;
+
+	char route_items[32][256];
 	int route_count = 0;
+
+	char domain_items[32][256];
+	int domain_count = 0;
+
 	while (fgets(line, sizeof(line), fp)) {
 		char *hash = strchr(line, '#');
 		if (hash) *hash = '\0';
 		char *p = line;
 		while (*p && isspace((unsigned char)*p)) p++;
 		if (!*p) continue;
+		if (in_routes_arr) {
+			if (strchr(p, ']')) in_routes_arr = 0;
+			char pat[256] = "";
+			extract_quoted_field(p, "pattern", pat, sizeof(pat));
+			if (pat[0] && route_count < 32) {
+				if (strstr(p, "custom_domain") && strstr(p, "true")) {
+					if (domain_count < 32) copy_trunc(domain_items[domain_count++], sizeof(domain_items[0]), pat);
+				} else {
+					copy_trunc(route_items[route_count++], sizeof(route_items[0]), pat);
+				}
+			}
+			continue;
+		}
 		if (*p == '[') {
 			copy_trunc(section, sizeof(section), p);
-			if (strstr(section, "r2_buckets")) r2_count++;
-			if (strstr(section, "routes")) route_count++;
+			toml_trim_quotes(section);
+			if (strstr(section, "r2_buckets") && r2_count < 16) {
+				r2_items[r2_count].binding[0] = '\0';
+				r2_items[r2_count].bucket_name[0] = '\0';
+				r2_count++;
+			}
 			continue;
 		}
 		char *eq = strchr(p, '=');
@@ -494,6 +551,19 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 				copy_trunc(compat_date, sizeof(compat_date), val);
 			else if (strcmp(key, "account_id") == 0 && !account_id[0])
 				copy_trunc(account_id, sizeof(account_id), val);
+			else if (strcmp(key, "routes") == 0 && val[0] == '[' && !strchr(val, ']'))
+				in_routes_arr = 1;
+		} else if (strstr(section, "r2_buckets") && r2_count > 0) {
+			if (strcmp(key, "binding") == 0)
+				copy_trunc(r2_items[r2_count - 1].binding, sizeof(r2_items[0].binding), val);
+			else if (strcmp(key, "bucket_name") == 0)
+				copy_trunc(r2_items[r2_count - 1].bucket_name, sizeof(r2_items[0].bucket_name), val);
+		} else if (strcmp(section, "[vars]") == 0 && var_count < 32) {
+			copy_trunc(var_items[var_count].name, sizeof(var_items[0].name), key);
+			copy_trunc(var_items[var_count].value, sizeof(var_items[0].value), val);
+			var_count++;
+		} else if (strstr(section, "routes") && strcmp(key, "pattern") == 0 && route_count < 32) {
+			copy_trunc(route_items[route_count++], sizeof(route_items[0]), val);
 		}
 	}
 	fclose(fp);
@@ -508,19 +578,79 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 	}
 
 	if (dry_run) {
-		long dur_ms = cf_now_ms() - t0;
-		buf_puts(out, "{\"ok\":true,\"engine\":\"c11\",\"dryRun\":true,\"configPath\":");
-		buf_json_str(out, cfg_path);
-		buf_puts(out, ",\"name\":");
+		char main_module[512] = "";
+		const char *base = strrchr(main_entry, '/');
+		base = base ? base + 1 : main_entry;
+		copy_trunc(main_module, sizeof(main_module), base);
+		size_t mlen = strlen(main_module);
+		if (mlen > 3 && strcmp(main_module + mlen - 3, ".ts") == 0 && mlen + 2 < sizeof(main_module)) {
+			strcpy(main_module + mlen - 3, ".mjs");
+		}
+
+		long long entry_bytes = 0;
+		if (main_entry[0]) {
+			char main_path[1536] = "";
+			const char *slash = strrchr(cfg_path, '/');
+			if (slash && main_entry[0] != '/') {
+				size_t dlen = (size_t)(slash - cfg_path);
+				if (dlen > 1000) dlen = 1000;
+				snprintf(main_path, sizeof(main_path), "%.*s/%s", (int)dlen, cfg_path, main_entry);
+			} else {
+				copy_trunc(main_path, sizeof(main_path), main_entry);
+			}
+			struct stat st;
+			if (stat(main_path, &st) == 0 && S_ISREG(st.st_mode)) {
+				entry_bytes = (long long)st.st_size;
+			}
+		}
+
+		buf_puts(out, "{\"ok\":true,\"dryRun\":true,\"name\":");
 		buf_json_str(out, worker_name);
-		buf_puts(out, ",\"main\":");
-		buf_json_str(out, main_entry);
-		buf_puts(out, ",\"compatibilityDate\":");
+		buf_puts(out, ",\"configPath\":");
+		buf_json_str(out, cfg_path);
+		buf_puts(out, ",\"mainModule\":");
+		buf_json_str(out, main_module);
+		buf_printf(out, ",\"bytes\":%lld,\"metadata\":{\"main_module\":", entry_bytes);
+		buf_json_str(out, main_module);
+		buf_puts(out, ",\"compatibility_date\":");
 		buf_json_str(out, compat_date);
-		buf_puts(out, ",\"accountId\":");
-		buf_json_str(out, account_id);
-		buf_printf(out, ",\"r2Buckets\":%d,\"routes\":%d,\"durationMs\":%ld}\n", r2_count, route_count,
-		           dur_ms < 0 ? 0 : dur_ms);
+		buf_puts(out, ",\"bindings\":[");
+		int bidx = 0;
+		for (int i = 0; i < r2_count; i++) {
+			if (!r2_items[i].binding[0] || !r2_items[i].bucket_name[0]) continue;
+			if (bidx++ > 0) buf_puts(out, ",");
+			buf_puts(out, "{\"type\":\"r2_bucket\",\"name\":");
+			buf_json_str(out, r2_items[i].binding);
+			buf_puts(out, ",\"bucket_name\":");
+			buf_json_str(out, r2_items[i].bucket_name);
+			buf_puts(out, "}");
+		}
+		for (int i = 0; i < var_count; i++) {
+			if (bidx++ > 0) buf_puts(out, ",");
+			buf_puts(out, "{\"type\":\"plain_text\",\"name\":");
+			buf_json_str(out, var_items[i].name);
+			buf_puts(out, ",\"text\":");
+			buf_json_str(out, var_items[i].value);
+			buf_puts(out, "}");
+		}
+		buf_puts(out, "]},\"r2Buckets\":[");
+		int r2_out = 0;
+		for (int i = 0; i < r2_count; i++) {
+			if (!r2_items[i].bucket_name[0]) continue;
+			if (r2_out++ > 0) buf_puts(out, ",");
+			buf_json_str(out, r2_items[i].bucket_name);
+		}
+		buf_puts(out, "],\"customDomains\":[");
+		for (int i = 0; i < domain_count; i++) {
+			if (i > 0) buf_puts(out, ",");
+			buf_json_str(out, domain_items[i]);
+		}
+		buf_puts(out, "],\"routes\":[");
+		for (int i = 0; i < route_count; i++) {
+			if (i > 0) buf_puts(out, ",");
+			buf_json_str(out, route_items[i]);
+		}
+		buf_puts(out, "],\"liveUrls\":[],\"liveAt\":null}\n");
 		(void)hw_buf_append_u8(out, '\0');
 		return 0;
 	}
