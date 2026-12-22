@@ -3025,7 +3025,9 @@ static int compile_tables(nx_parse_ctx *ctx) {
 					host.warp_ud = NULL;
 					char aerr[256] = "";
 					const hw_app_module *mod = NULL;
-					if (strcmp(u->name, "wispbaby") == 0) {
+					if (strcmp(u->name, "ci") == 0) {
+						mod = hw_app_ci_v1();
+					} else if (strcmp(u->name, "wispbaby") == 0) {
 						mod = hw_app_wispbaby_v1();
 					} else if (strcmp(u->name, "powermouse") == 0) {
 						mod = hw_app_powermouse_v1();

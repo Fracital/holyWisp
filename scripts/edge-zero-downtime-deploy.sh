@@ -84,15 +84,16 @@ run_check() {
 BLUE="abulxt-edge-wisp.service"
 GREEN="abulxt-edge-wisp-green.service"
 
-# Ensure both blue and green slots have TimeoutStopSec=25s drop-in (must exceed drain-timeout-s = 15).
+# Ensure both blue and green slots have TimeoutStopSec=60s drop-in: drain-timeout-s (15s) plus slow
+# app module teardown (holt ~2s, fracital_bot up to ~25s) exceeded the old 25s cap and triggered SIGKILL.
 RELOAD_SYSTEMD=0
 for U in "$BLUE" "$GREEN"; do
   DROP_DIR="/etc/systemd/system/${U}.d"
   DROP_FILE="${DROP_DIR}/10-fast-stop.conf"
   if [ -f "/etc/systemd/system/${U}" ]; then
-    if [ ! -f "$DROP_FILE" ] || ! grep -q "TimeoutStopSec=25s" "$DROP_FILE"; then
+    if [ ! -f "$DROP_FILE" ] || ! grep -q "TimeoutStopSec=60s" "$DROP_FILE"; then
       mkdir -p "$DROP_DIR"
-      printf "[Service]\nTimeoutStopSec=25s\n" > "$DROP_FILE"
+      printf "[Service]\nTimeoutStopSec=60s\n" > "$DROP_FILE"
       RELOAD_SYSTEMD=1
     fi
   fi

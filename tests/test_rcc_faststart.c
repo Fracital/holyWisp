@@ -9,6 +9,7 @@
  *   - Thread-safe concurrent room creates (cold thundering-herd + warm churn)
  */
 #include "holywisp/app.h"
+#include "holywisp/blake2b.h"
 #include "holywisp/buf.h"
 #include "holywisp/sys.h"
 
@@ -1215,6 +1216,249 @@ static void test_anim_relay_framing(void) {
 	fflush(stdout);
 }
 
+static void test_tool_parent_dd_filter(void) {
+	const uint16_t parent_pid = 0x0003u;
+	const uint16_t bogus_pid = 0x2851u; // 10321 captured on sword oid 0x50000012 at +533ms
+	const uint32_t bp_id = 0x50000001u;
+	const uint32_t char_id = 0x50000002u;
+
+	// Case A: genuine Tool.Parent = nil -> unequip (1)
+	CHECK_EQ(hw_rcc_tool_dd_classify(1, parent_pid, parent_pid, 0x00u, 0u, bp_id), 1);
+	// Case B: unrelated 0x2851 write with val_flag=0x00 -> ignore (0)
+	CHECK_EQ(hw_rcc_tool_dd_classify(1, parent_pid, bogus_pid, 0x00u, 0u, bp_id), 0);
+	// Case C: genuine Tool.Parent = Backpack -> unequip (1)
+	CHECK_EQ(hw_rcc_tool_dd_classify(1, parent_pid, parent_pid, 0x01u, bp_id, bp_id), 1);
+	// Case D: genuine Tool.Parent = Character -> equip (2)
+	CHECK_EQ(hw_rcc_tool_dd_classify(1, parent_pid, parent_pid, 0x01u, char_id, bp_id), 2);
+	// Case E: missing Parent prop id -> ignore unrelated 0x2851 write (0), rely on 0xc6
+	CHECK_EQ(hw_rcc_tool_dd_classify(0, 0u, bogus_pid, 0x00u, 0u, bp_id), 0);
+
+	printf("ok tool_parent_dd_filter (genuine-unequip/0x2851-ignored/backpack/equip/no-parent-prop)\n");
+	fflush(stdout);
+}
+
+static int ps_test_read_varint(const uint8_t *buf, size_t len, size_t *pos, uint32_t *out) {
+	uint32_t v = 0;
+	unsigned shift = 0;
+	while (*pos < len && shift < 35) {
+		uint8_t byte = buf[(*pos)++];
+		v |= (uint32_t)(byte & 0x7fu) << shift;
+		if (!(byte & 0x80u)) {
+			*out = v;
+			return 0;
+		}
+		shift += 7;
+	}
+	return -1;
+}
+
+static size_t ps_test_zstd_decompress(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t src_len) {
+	void *dl = hw_sys_dlopen("libzstd.so.1");
+	if (!dl) dl = hw_sys_dlopen("libzstd.so");
+	if (!dl) return 0;
+	size_t (*dec_fn)(void *, size_t, const void *, size_t) = NULL;
+	unsigned (*err_fn)(size_t) = NULL;
+	void *s1 = hw_sys_dlsym(dl, "ZSTD_decompress");
+	void *s2 = hw_sys_dlsym(dl, "ZSTD_isError");
+	if (!s1 || !s2) {
+		hw_sys_dlclose(dl);
+		return 0;
+	}
+	memcpy(&dec_fn, &s1, sizeof(dec_fn));
+	memcpy(&err_fn, &s2, sizeof(err_fn));
+	size_t n = dec_fn(dst, dst_cap, src, src_len);
+	int is_err = err_fn(n) ? 1 : 0;
+	hw_sys_dlclose(dl);
+	return is_err ? 0 : n;
+}
+
+static int ps_test_find_key_after_prop(const uint8_t *buf, size_t len, uint8_t prop_idx, const uint8_t key[16]) {
+	for (size_t i = 0; i + 17 <= len; i++) {
+		if (buf[i] == prop_idx && memcmp(buf + i + 1, key, 16) == 0) return 1;
+	}
+	return 0;
+}
+
+static void test_protected_string_case47_and_dict(const char *base_dir) {
+	char schema_path[320], place_path[320], err[256] = "";
+	snprintf(schema_path, sizeof(schema_path), "%s/ps_schema.json", base_dir);
+	snprintf(place_path, sizeof(place_path), "%s/ps_place.rbxlx", base_dir);
+
+	// Script has Source at prop index 0; ModuleScript has LinkedSource at 0 and Source at prop index 1.
+	FILE *sf = fopen(schema_path, "wb");
+	CHECK(sf != NULL, "open ps_schema.json");
+	fputs("{\"classes\":["
+	      "{\"id\":0,\"name\":\"Workspace\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":1}]},"
+	      "{\"id\":1,\"name\":\"Script\",\"props\":["
+	      "{\"name\":\"Source\",\"type\":47,\"id\":6843},"
+	      "{\"name\":\"Name\",\"type\":49,\"id\":2}]},"
+	      "{\"id\":2,\"name\":\"ModuleScript\",\"props\":["
+	      "{\"name\":\"LinkedSource\",\"type\":33,\"id\":5194},"
+	      "{\"name\":\"Source\",\"type\":47,\"id\":5195},"
+	      "{\"name\":\"Name\",\"type\":49,\"id\":3}]}"
+	      "]}\n",
+	      sf);
+	fclose(sf);
+
+	FILE *pf = fopen(place_path, "wb");
+	CHECK(pf != NULL, "open ps_place.rbxlx");
+	fputs("<roblox version=\"4\">\n"
+	      "  <Item class=\"Workspace\" referent=\"RBX0\">\n"
+	      "    <Properties><string name=\"Name\">Workspace</string></Properties>\n"
+	      "    <Item class=\"Script\" referent=\"RBX1\">\n"
+	      "      <Properties>\n"
+	      "        <string name=\"Name\">S1</string>\n"
+	      "        <ProtectedString name=\"Source\">print(\"hello script\")</ProtectedString>\n"
+	      "      </Properties>\n"
+	      "    </Item>\n"
+	      "    <Item class=\"ModuleScript\" referent=\"RBX2\">\n"
+	      "      <Properties>\n"
+	      "        <string name=\"Name\">M1</string>\n"
+	      "        <ProtectedString name=\"Source\">return 42</ProtectedString>\n"
+	      "      </Properties>\n"
+	      "    </Item>\n"
+	      "  </Item>\n"
+	      "</roblox>\n",
+	      pf);
+	fclose(pf);
+
+	hw_rcc_schema schema;
+	memset(&schema, 0, sizeof(schema));
+	CHECK_EQ(hw_rcc_schema_load(schema_path, &schema, err, sizeof(err)), 0);
+	hw_rcc_place place;
+	memset(&place, 0, sizeof(place));
+	CHECK_EQ(hw_rcc_place_load(place_path, &place, err, sizeof(err)), 0);
+	hw_rcc_replicator *rep = hw_rcc_replicator_new(&place, &schema);
+	CHECK(rep != NULL, "replicator_new");
+
+	hw_rcc_service_ids svc;
+	memset(&svc, 0, sizeof(svc));
+	svc.class_id[0] = 0;
+	svc.id[0] = 100u;
+	svc.count = 1;
+
+	// Single-script cap (ps_limit=1): 0xba 0x16 0x01 dictionary must be emitted with exact header and BLAKE2b-128 key.
+	hw_buf dict1 = {0}, batch1 = {0};
+	size_t n1 = 0;
+	CHECK_EQ(hw_rcc_replicator_join_batch_with_scripts(rep, &svc, &dict1, 1, &batch1, &n1), 0);
+	CHECK_EQ(n1, 2u);
+#ifdef HW_WITH_LUAU_UPSTREAM
+	CHECK(hw_buf_avail(&dict1) > 11u, "dict1 len=%zu", hw_buf_avail(&dict1));
+	const uint8_t *d1 = hw_buf_head(&dict1);
+	CHECK_EQ(d1[0], 0xba);
+	CHECK_EQ(d1[1], 0x16);
+	CHECK_EQ(d1[2], 0x01);
+	uint32_t zlen1 = 0, rlen1 = 0;
+	memcpy(&zlen1, d1 + 3, 4);
+	memcpy(&rlen1, d1 + 7, 4);
+	CHECK_EQ((size_t)zlen1 + 11u, hw_buf_avail(&dict1));
+	CHECK(rlen1 > 18u, "rlen1=%u", rlen1);
+
+	uint8_t *raw1 = malloc(rlen1);
+	CHECK(raw1 != NULL, "malloc raw1");
+	CHECK_EQ(ps_test_zstd_decompress(raw1, rlen1, d1 + 11, zlen1), (size_t)rlen1);
+	size_t p1 = 0;
+	uint8_t key1[16];
+	memcpy(key1, raw1 + p1, 16);
+	p1 += 16;
+	CHECK_EQ(raw1[p1], 0x00);
+	p1 += 1;
+	uint32_t plen1 = 0;
+	CHECK_EQ(ps_test_read_varint(raw1, rlen1, &p1, &plen1), 0);
+	CHECK_EQ(p1 + plen1, (size_t)rlen1);
+	uint8_t hash1[16];
+	hw_blake2b(raw1 + p1, plen1, hash1, 16);
+	CHECK_EQ(memcmp(key1, hash1, 16), 0);
+
+	// Verify 0xba 0x16 0x04 batch carries key1 immediately after Script prop index 0.
+	const uint8_t *b1 = hw_buf_head(&batch1);
+	CHECK_EQ(b1[0], 0xba);
+	CHECK_EQ(b1[1], 0x16);
+	CHECK_EQ(b1[2], 0x04);
+	uint32_t bz1 = 0, br1 = 0;
+	memcpy(&bz1, b1 + 3, 4);
+	memcpy(&br1, b1 + 7, 4);
+	uint8_t *braw1 = malloc(br1);
+	CHECK(braw1 != NULL, "malloc braw1");
+	CHECK_EQ(ps_test_zstd_decompress(braw1, br1, b1 + 11, bz1), (size_t)br1);
+	CHECK(ps_test_find_key_after_prop(braw1, br1, 0, key1), "Script prop 0 must carry key1");
+	free(braw1);
+	free(raw1);
+
+	// Verify combined wire stream orders 0xba 0x16 0x01 strictly before 0xba 0x16 0x04.
+	hw_buf stream = {0};
+	CHECK_EQ(hw_buf_append(&stream, hw_buf_head(&dict1), hw_buf_avail(&dict1)), 0);
+	CHECK_EQ(hw_buf_append(&stream, hw_buf_head(&batch1), hw_buf_avail(&batch1)), 0);
+	const uint8_t *st = hw_buf_head(&stream);
+	CHECK_EQ(st[0], 0xba);
+	CHECK_EQ(st[1], 0x16);
+	CHECK_EQ(st[2], 0x01);
+	CHECK_EQ(st[hw_buf_avail(&dict1) + 0], 0xba);
+	CHECK_EQ(st[hw_buf_avail(&dict1) + 1], 0x16);
+	CHECK_EQ(st[hw_buf_avail(&dict1) + 2], 0x04);
+	hw_buf_free(&stream);
+
+	// Unlimited (ps_limit=-1): dictionary grows to hold BOTH Script (prop 0) and ModuleScript (prop 1).
+	hw_buf dict_all = {0}, batch_all = {0};
+	size_t n_all = 0;
+	CHECK_EQ(hw_rcc_replicator_join_batch_with_scripts(rep, &svc, &dict_all, -1, &batch_all, &n_all), 0);
+	CHECK_EQ(n_all, 2u);
+	const uint8_t *da = hw_buf_head(&dict_all);
+	CHECK_EQ(da[0], 0xba);
+	CHECK_EQ(da[1], 0x16);
+	CHECK_EQ(da[2], 0x01);
+	uint32_t zlen_all = 0, rlen_all = 0;
+	memcpy(&zlen_all, da + 3, 4);
+	memcpy(&rlen_all, da + 7, 4);
+	CHECK(rlen_all > rlen1, "dict_all raw (%u) must exceed single-script raw (%u)", rlen_all, rlen1);
+
+	uint8_t *rawa = malloc(rlen_all);
+	CHECK(rawa != NULL, "malloc rawa");
+	CHECK_EQ(ps_test_zstd_decompress(rawa, rlen_all, da + 11, zlen_all), (size_t)rlen_all);
+	size_t pa = 0;
+	uint8_t keys_a[2][16];
+	int ent_count = 0;
+	while (pa < rlen_all && ent_count < 2) {
+		memcpy(keys_a[ent_count], rawa + pa, 16);
+		pa += 16;
+		CHECK_EQ(rawa[pa], 0x00);
+		pa += 1;
+		uint32_t pl = 0;
+		CHECK_EQ(ps_test_read_varint(rawa, rlen_all, &pa, &pl), 0);
+		CHECK(pa + pl <= rlen_all, "entry %d overflows raw dict", ent_count);
+		uint8_t hh[16];
+		hw_blake2b(rawa + pa, pl, hh, 16);
+		CHECK_EQ(memcmp(keys_a[ent_count], hh, 16), 0);
+		pa += pl;
+		ent_count++;
+	}
+	CHECK_EQ(ent_count, 2);
+	CHECK_EQ(pa, (size_t)rlen_all);
+
+	const uint8_t *ba = hw_buf_head(&batch_all);
+	uint32_t bza = 0, bra = 0;
+	memcpy(&bza, ba + 3, 4);
+	memcpy(&bra, ba + 7, 4);
+	uint8_t *brawa = malloc(bra);
+	CHECK(brawa != NULL, "malloc brawa");
+	CHECK_EQ(ps_test_zstd_decompress(brawa, bra, ba + 11, bza), (size_t)bra);
+	CHECK(ps_test_find_key_after_prop(brawa, bra, 0, keys_a[0]), "Script prop 0 must carry key[0]");
+	CHECK(ps_test_find_key_after_prop(brawa, bra, 1, keys_a[1]), "ModuleScript prop 1 must carry key[1]");
+	free(brawa);
+	free(rawa);
+	hw_buf_free(&dict_all);
+	hw_buf_free(&batch_all);
+#endif
+	hw_buf_free(&dict1);
+	hw_buf_free(&batch1);
+	hw_rcc_replicator_free(rep);
+	hw_rcc_place_free(&place);
+	hw_rcc_schema_free(&schema);
+	unlink(schema_path);
+	unlink(place_path);
+	printf("ok protected_string_case47_and_dict (0xba1601/blake2b128/varint/order/Script-idx0/ModuleScript-idx1)\n");
+}
+
 int main(void) {
 	char base_dir[256];
 	char places_dir[320];
@@ -1253,6 +1497,8 @@ int main(void) {
 	test_cframe_quat_roundtrip();
 	test_physics_dgram_header_and_remap();
 	test_anim_relay_framing();
+	test_tool_parent_dd_filter();
+	test_protected_string_case47_and_dict(base_dir);
 
 	// Cleanup temporary fixture directory.
 	snprintf(path, sizeof(path), "%s/rcc_rooms_checkpoint.json", data_dir);

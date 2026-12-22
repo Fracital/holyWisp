@@ -268,6 +268,7 @@ add_library(holywisp-server STATIC
   src/apps/captcha_challenge.c
   src/apps/captcha_conveyor.c
   src/apps/captcha_gen.c
+  src/apps/ci.c
   src/apps/estrogen_gate.c
   src/apps/holyunblocker.c
   src/apps/npm_registry.c
@@ -549,6 +550,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_pm_cli_ui)
   hw_test(test_edge_cli)
   hw_test(test_hw_ci)
+  hw_test(test_ci_app)
   hw_test(test_ci_bench)
   hw_test(test_ci_ghapp)
   hw_test(test_hw_mcp)

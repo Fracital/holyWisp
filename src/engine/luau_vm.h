@@ -114,6 +114,7 @@ static inline hw_luau_val hw_luau_str_val(hw_luau_str *s) {
 // Compile source into a read-only AST program that may be executed across many VMs.
 // Returns NULL on syntax error and writes a diagnostic into err (if non-NULL).
 hw_luau_program *hw_luau_compile(const char *src, size_t len, char *err, size_t err_cap);
+const uint8_t *hw_luau_program_bytecode(const hw_luau_program *prog, size_t *out_len);
 void hw_luau_program_free(hw_luau_program *prog);
 
 // VM lifecycle.

@@ -106,6 +106,15 @@ struct hw_js_host_ctx {
 int hw_krunk_host_register(const char *op_prefix, hw_krunk_host_fn fn, void *ud) {
 	if (!op_prefix || !*op_prefix || !fn) return -1;
 	pthread_mutex_lock(&g_krunk_mu);
+	// Update an existing prefix slot in place so repeated site loads or reloads do not exhaust HW_KRUNK_MAX_RPC.
+	for (size_t i = 0; i < g_krunk_count; i++) {
+		if (strcmp(g_krunk_slots[i].prefix, op_prefix) == 0) {
+			g_krunk_slots[i].fn = fn;
+			g_krunk_slots[i].ud = ud;
+			pthread_mutex_unlock(&g_krunk_mu);
+			return 0;
+		}
+	}
 	if (g_krunk_count >= HW_KRUNK_MAX_RPC) {
 		pthread_mutex_unlock(&g_krunk_mu);
 		return -1;

@@ -12,6 +12,7 @@
 
 #include "holywisp/aead.h"
 #include "holywisp/app.h"
+#include "holywisp/blake2b.h"
 #include "holywisp/buf.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
@@ -1906,10 +1907,70 @@ static int put_cframe(hw_buf *b, const hw_rcc_prop *p) {
 	return rc;
 }
 
+typedef struct rcc_ps_dict {
+	uint8_t (*keys)[16];
+	size_t count;
+	size_t cap;
+	int max_entries; // <0 unlimited, 0 disabled, >0 cap
+	hw_buf raw;
+} rcc_ps_dict;
+
 typedef struct enc_ctx {
 	const hw_rcc_place *place;
 	const uint32_t *new_id;
+	rcc_ps_dict *ps_dict;
 } enc_ctx;
+
+static int ps_dict_add_source(rcc_ps_dict *d, const uint8_t *src, size_t src_len, uint8_t key_out[16]) {
+	if (!d || d->max_entries == 0 || !src || src_len == 0) return 0;
+	char cerr[128] = "";
+	hw_luau_program *prog = hw_luau_compile((const char *)src, src_len, cerr, sizeof(cerr));
+	if (!prog) return 0;
+	size_t bc_len = 0;
+	const uint8_t *bc = hw_luau_program_bytecode(prog, &bc_len);
+	if (!bc || bc_len == 0) {
+		hw_luau_program_free(prog);
+		return 0;
+	}
+	uint8_t key16[16];
+	hw_blake2b(bc, bc_len, key16, 16);
+	for (size_t i = 0; i < d->count; i++) {
+		if (memcmp(d->keys[i], key16, 16) == 0) {
+			memcpy(key_out, key16, 16);
+			hw_luau_program_free(prog);
+			return 1;
+		}
+	}
+	if (d->max_entries > 0 && (int)d->count >= d->max_entries) {
+		hw_luau_program_free(prog);
+		return 0;
+	}
+	if (d->count >= d->cap) {
+		size_t ncap = d->cap ? d->cap * 2u : 16u;
+		uint8_t(*nk)[16] = realloc(d->keys, ncap * sizeof(*nk));
+		if (!nk) {
+			hw_luau_program_free(prog);
+			return -1;
+		}
+		d->keys = nk;
+		d->cap = ncap;
+	}
+	int rc = put_bytes(&d->raw, key16, 16) | put_u8(&d->raw, 0x00) | put_varint(&d->raw, (uint32_t)bc_len) |
+	         put_bytes(&d->raw, bc, bc_len);
+	hw_luau_program_free(prog);
+	if (rc != 0) return -1;
+	memcpy(d->keys[d->count++], key16, 16);
+	memcpy(key_out, key16, 16);
+	return 1;
+}
+
+static int rcc_protected_string_limit_from_env(void) {
+	const char *env = getenv("HW_RCC_PROTECTED_STRING_LIMIT");
+	if (!env || !env[0]) return 0;
+	if (strcmp(env, "all") == 0 || strcmp(env, "-1") == 0) return -1;
+	int v = atoi(env);
+	return v > 0 ? v : 0;
+}
 
 static int write_value(hw_buf *b, const enc_ctx *cx, int idx, uint8_t net, const hw_rcc_prop *p) {
 	hw_buf v = {0};
@@ -2033,6 +2094,26 @@ static int write_value(hw_buf *b, const enc_ctx *cx, int idx, uint8_t net, const
 		}
 		break;
 	}
+	case 47: {
+		// ProtectedString in join/replication prop stream is 16 raw BLAKE2b-128 bytes with no length prefix,
+		// referencing an entry in the preceding 0xba 0x16 0x01 dictionary packet.
+		if (!cx || !cx->ps_dict || p->type != HW_RCC_PT_STRING || !p->raw || p->raw_len == 0) {
+			ok = 0;
+			break;
+		}
+		uint8_t key16[16];
+		int pr = ps_dict_add_source(cx->ps_dict, p->raw, p->raw_len, key16);
+		if (pr < 0) {
+			rc = -1;
+			break;
+		}
+		if (pr == 0) {
+			ok = 0;
+			break;
+		}
+		rc = put_bytes(&v, key16, 16);
+		break;
+	}
 	default:
 		ok = 0;
 		break;
@@ -2055,7 +2136,7 @@ int hw_rcc_replicator_service_props(hw_rcc_replicator *r, const hw_rcc_service_i
 	static const char *const ws_props[] = {"Gravity", "FallenPartsDestroyHeight"};
 	const hw_rcc_place *p = r->place;
 	const hw_rcc_schema *s = r->schema;
-	enc_ctx cx = {p, NULL};
+	enc_ctx cx = {p, NULL, NULL};
 	hw_buf msg = {0};
 	size_t n = 0;
 	int rc = put_u8(&msg, 0xba);
@@ -2176,7 +2257,7 @@ static int is_static_map_part_class(const char *name) {
 }
 
 static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, uint32_t backpack_id,
-                                        hw_buf *out, size_t *instance_count) {
+                                        hw_buf *ps_dict_out, int ps_limit, hw_buf *out, size_t *instance_count) {
 	const rcc_zstd_api *zs = rcc_zstd();
 	if (!zs) return -1;
 
@@ -2223,7 +2304,10 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 		new_id[ref] = next++;
 	}
 
-	enc_ctx cx = {p, new_id};
+	rcc_ps_dict ps_dict;
+	memset(&ps_dict, 0, sizeof(ps_dict));
+	ps_dict.max_entries = (ps_dict_out != NULL) ? ps_limit : 0;
+	enc_ctx cx = {p, new_id, (ps_dict_out != NULL && ps_limit != 0) ? &ps_dict : NULL};
 	hw_buf raw = {0};
 	size_t count = 0;
 	int rc = 0;
@@ -2290,14 +2374,44 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 	free(new_id);
 	free(live);
 	if (rc != 0) {
+		free(ps_dict.keys);
+		hw_buf_free(&ps_dict.raw);
 		hw_buf_free(&raw);
 		return -1;
 	}
 	if (count == 0) {
+		free(ps_dict.keys);
+		hw_buf_free(&ps_dict.raw);
 		hw_buf_free(&raw);
 		if (instance_count) *instance_count = 0;
 		return 0;
 	}
+
+	if (ps_dict_out && ps_dict.count > 0) {
+		size_t dr_len = hw_buf_avail(&ps_dict.raw);
+		size_t dzcap = zs->compress_bound(dr_len);
+		uint8_t *dz = malloc(dzcap ? dzcap : 1);
+		size_t dzlen = dz ? zs->compress(dz, dzcap, hw_buf_head(&ps_dict.raw), dr_len, 3) : 0;
+		if (!dz || zs->is_error(dzlen)) {
+			free(dz);
+			free(ps_dict.keys);
+			hw_buf_free(&ps_dict.raw);
+			hw_buf_free(&raw);
+			return -1;
+		}
+		static const uint8_t dhead[3] = {0xba, 0x16, 0x01};
+		int drc = put_bytes(ps_dict_out, dhead, 3) | put_u32le(ps_dict_out, (uint32_t)dzlen) |
+		          put_u32le(ps_dict_out, (uint32_t)dr_len) | put_bytes(ps_dict_out, dz, dzlen);
+		free(dz);
+		if (drc != 0) {
+			free(ps_dict.keys);
+			hw_buf_free(&ps_dict.raw);
+			hw_buf_free(&raw);
+			return -1;
+		}
+	}
+	free(ps_dict.keys);
+	hw_buf_free(&ps_dict.raw);
 
 	size_t raw_len = hw_buf_avail(&raw);
 	size_t zcap = zs->compress_bound(raw_len);
@@ -2320,7 +2434,12 @@ static int rcc_replicator_join_batch_ex(hw_rcc_replicator *r, const hw_rcc_servi
 
 int hw_rcc_replicator_join_batch(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, hw_buf *out,
                                  size_t *instance_count) {
-	return rcc_replicator_join_batch_ex(r, svc, 0, out, instance_count);
+	return rcc_replicator_join_batch_ex(r, svc, 0, NULL, 0, out, instance_count);
+}
+
+int hw_rcc_replicator_join_batch_with_scripts(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, hw_buf *ps_dict_out,
+                                              int ps_limit, hw_buf *out, size_t *instance_count) {
+	return rcc_replicator_join_batch_ex(r, svc, 0, ps_dict_out, ps_limit, out, instance_count);
 }
 
 // ---- Template replay loader (byte-identical to local-rcc/src/replay.c) ------------------------
@@ -2630,7 +2749,8 @@ typedef struct rcc_place_template {
 	size_t script_count;
 	size_t script_source_bytes;
 	hw_rcc_replicator *replicator; // shared immutable topological order
-	hw_buf join_batch_buf;         // pre-baked compressed 0xba 0x16 join batch for template_svc
+	hw_buf join_ps_dict_buf;       // optional pre-baked 0xba 0x16 0x01 ProtectedString bytecode dictionary
+	hw_buf join_batch_buf;         // pre-baked compressed 0xba 0x16 0x04 join batch for template_svc
 	hw_buf service_props_buf;      // pre-baked 0xba 0xdd service props for template_svc
 	size_t join_instances;
 	size_t join_service_props;
@@ -2938,6 +3058,7 @@ static int place_extract_scripts(const hw_rcc_place *place, rcc_cached_script **
 
 static void place_template_free(rcc_place_template *tpl) {
 	if (!tpl) return;
+	hw_buf_free(&tpl->join_ps_dict_buf);
 	hw_buf_free(&tpl->join_batch_buf);
 	hw_buf_free(&tpl->service_props_buf);
 	hw_rcc_replicator_free(tpl->replicator);
@@ -3341,14 +3462,16 @@ static rcc_place_template *place_template_build(const rcc_rooms_state *st, const
 		if (st->template_has_inject) {
 			size_t ni = 0;
 			size_t np = 0;
+			int ps_lim = rcc_protected_string_limit_from_env();
 			if (rcc_replicator_join_batch_ex(tpl->replicator, &st->template_svc, st->template_backpack_id,
-			                                 &tpl->join_batch_buf, &ni) == 0 &&
+			                                 &tpl->join_ps_dict_buf, ps_lim, &tpl->join_batch_buf, &ni) == 0 &&
 			    hw_rcc_replicator_service_props(tpl->replicator, &st->template_svc, &tpl->service_props_buf, &np) ==
 			        0) {
 				tpl->join_instances = ni;
 				tpl->join_service_props = np;
 				tpl->join_baked = 1;
 			} else {
+				hw_buf_free(&tpl->join_ps_dict_buf);
 				hw_buf_free(&tpl->join_batch_buf);
 				hw_buf_free(&tpl->service_props_buf);
 			}
@@ -4346,10 +4469,6 @@ static int build_peer_tool_spawn_packet(const rcc_rooms_state *st, uint32_t slot
 				rc |= put_u8(out, (uint8_t)pi) | put_varint(out, handle_shape);
 			} else if (strcmp(pn, "Anchored") == 0 && psc->props[pi].type == 9) {
 				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
-			} else if (strcmp(pn, "CFrame") == 0 && psc->props[pi].type == 27) {
-				// Start Handle near spawn rather than (0,0,0) before RightGrip snaps it to the peer's Right Arm.
-				rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 0.0f) | put_f32(out, 5.0f) | put_f32(out, 0.0f) |
-				      put_u8(out, 2u);
 			} else if (strcmp(pn, "CanCollide") == 0 && psc->props[pi].type == 9) {
 				rc |= put_u8(out, (uint8_t)pi) | put_u8(out, 0u);
 			} else if (strcmp(pn, "Color3uint8") == 0 && psc->props[pi].type == 20) {
@@ -4605,16 +4724,10 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 	return 0;
 }
 
-static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, int raised, hw_buf *out);
-
 static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_off, float aim_pitch) {
 	if (!s || !s->st || !s->room || kind == RCC_TOOL_NONE) return;
-	if (s->equipped_tool_kind != kind) {
-		hw_buf arm_pkt = {0};
-		int is_guest = (s->account_id < 0) ? 1 : 0;
-		if (build_right_shoulder_pose(s->st, is_guest, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
-		hw_buf_free(&arm_pkt);
-	}
+	// Do not send server-side shoulder pose updates to the local session (s); let the local client
+	// animate its own character so it never fights local Animate or triggers imitation warnings.
 	uint64_t now_cd = now_us(CLOCK_MONOTONIC);
 	if (kind < 12u && now_cd < s->tool_cd_until_us[kind]) return;
 	static const uint64_t K_TOOL_CD_US[12] = {
@@ -4805,66 +4918,53 @@ static void session_activate_tool(rcc_session *s, uint8_t kind, float aim_yaw_of
 	}
 }
 
-static int build_right_shoulder_pose(const rcc_rooms_state *st, int is_guest, int raised, hw_buf *out) {
-	// Prefer the indexed RightShoulder Motor6D C0; fall back to canonical R15 RightShoulderRigAttachment 21130
-	// (Attachment.CFrame id=618) when the template did not index the Motor6D or its C0 property.
-	(void)is_guest;
-	if (!st || !out) return 0;
-	uint32_t target_id = 0;
-	uint16_t prop_id = 0;
-	const char *path = "motor6d";
-	if (st->template_has_right_shoulder && st->template_right_shoulder_id != 0 && st->template_motor_c0_prop_id != 0) {
-		target_id = st->template_right_shoulder_id;
-		prop_id = st->template_motor_c0_prop_id;
-	} else {
-		target_id = 21130u;
-		prop_id = 618u;
-		path = "attachment";
-	}
-	uint8_t prop_le[2] = {(uint8_t)prop_id, (uint8_t)(prop_id >> 8)};
-	// Rest pivot of RightShoulder on R15 UpperTorso matches template attachment 21130 (+1.000, +0.563, 0.0).
-	static const float rot_rest[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-	// Rx(+90 deg): local arm down (0, -1, 0) maps to forward (0, 0, -1).
-	static const float rot_raised[9] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f};
-	const float *rot = raised ? rot_raised : rot_rest;
-	uint8_t rid = hw_rcc_rot_to_id(rot);
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, target_id) | put_bytes(out, prop_le, 2) |
-	         put_u8(out, 1u) | put_f32(out, 1.000f) | put_f32(out, 0.563f) | put_f32(out, 0.0f) | put_u8(out, rid);
-	if (!rid) rc |= put_quat(out, rot);
-	rc |= put_u8(out, 0x00);
-	HW_INFO("rcc", "right_shoulder_pose path=%s target_id=%u prop_id=%u raised=%d", path, target_id, (unsigned)prop_id,
-	        raised);
-	return rc == 0 ? 1 : -1;
+int hw_rcc_tool_dd_classify(int has_parent_prop, uint16_t parent_prop_id, uint16_t prop_id, uint8_t val_flag,
+                            uint32_t new_parent, uint32_t backpack_id) {
+	// Only treat Tool.Parent property writes as equip/unequip; unrelated properties such as 0x2851 (10321)
+	// with val_flag == 0x00 previously triggered bogus unequips 330-533ms after equipping.
+	if (!has_parent_prop || prop_id != parent_prop_id) return 0;
+	if (val_flag == 0x00) return 1;
+	if (val_flag != 0x01) return 0;
+	if (new_parent == backpack_id || new_parent == 0u) return 1;
+	return 2;
 }
 
 static int build_peer_right_shoulder_pose(const rcc_rooms_state *st, uint32_t slot, int raised, hw_buf *out) {
-	// Drive the peer R6 Right Shoulder Motor6D (base + 27u) C0 directly on equip/unequip so the peer's
+	// Drive the peer R6 Right Shoulder Motor6D (base + 27u) C0 and C1 together on equip/unequip so the peer's
 	// Right Arm raises about the shoulder pivot (1.0, 0.5, 0.0) without relying on 0xdd Part.CFrame overrides.
+	// C1 keeps its rest frame (-0.5, 0.5, 0.0, C0_REST) so Part1 = Part0 * C0_RAISED * C1_REST^-1 = Rx(+90 deg);
+	// rotating C1 by the same Rx(+90 deg) would cancel out in C0 * C1^-1.
 	// Note: this is a server-side pose update matching the local shoulder pose, not client Animator replication.
 	if (!st || !st->schema_loaded || !out) return 0;
-	uint16_t prop_id = st->template_motor_c0_prop_id;
-	if (prop_id == 0) {
-		int cid_m6d = hw_rcc_schema_class_id(&st->schema, "Motor6D");
-		if (cid_m6d >= 0) {
-			const hw_rcc_schema_class *sc_m6 = &st->schema.classes[cid_m6d];
-			for (size_t pi = 0; pi < sc_m6->prop_count; pi++) {
-				if (strcmp(sc_m6->props[pi].name, "C0") == 0 && sc_m6->props[pi].type == 27) {
-					prop_id = (uint16_t)sc_m6->props[pi].id;
-					break;
-				}
+	uint16_t c0_prop_id = st->template_motor_c0_prop_id;
+	uint16_t c1_prop_id = 0;
+	int cid_m6d = hw_rcc_schema_class_id(&st->schema, "Motor6D");
+	if (cid_m6d >= 0) {
+		const hw_rcc_schema_class *sc_m6 = &st->schema.classes[cid_m6d];
+		for (size_t pi = 0; pi < sc_m6->prop_count; pi++) {
+			if (sc_m6->props[pi].type != 27) continue;
+			if (c0_prop_id == 0 && strcmp(sc_m6->props[pi].name, "C0") == 0) {
+				c0_prop_id = (uint16_t)sc_m6->props[pi].id;
+			} else if (strcmp(sc_m6->props[pi].name, "C1") == 0) {
+				c1_prop_id = (uint16_t)sc_m6->props[pi].id;
 			}
 		}
 	}
-	if (prop_id == 0) return 0;
+	if (c0_prop_id == 0) return 0;
 	static const float C0_REST[9] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f};
 	// Rx(+90 deg) * C0_REST: maps local arm down (0, -1, 0) to forward (0, 0, -1) in Torso space.
 	static const float C0_RAISED[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
 	const float *rot = raised ? C0_RAISED : C0_REST;
-	uint8_t prop_le[2] = {(uint8_t)prop_id, (uint8_t)(prop_id >> 8)};
+	uint8_t c0_le[2] = {(uint8_t)c0_prop_id, (uint8_t)(c0_prop_id >> 8)};
 	uint32_t jid = peer_base_id(slot) + 27u;
-	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, prop_le, 2) | put_u8(out, 1u) |
-	         put_f32(out, 1.0f) | put_f32(out, 0.5f) | put_f32(out, 0.0f) | put_u8(out, 0u) | put_quat(out, rot) |
-	         put_u8(out, 0x00);
+	int rc = put_u8(out, 0xba) | put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, c0_le, 2) | put_u8(out, 1u) |
+	         put_f32(out, 1.0f) | put_f32(out, 0.5f) | put_f32(out, 0.0f) | put_u8(out, 0u) | put_quat(out, rot);
+	if (c1_prop_id != 0) {
+		uint8_t c1_le[2] = {(uint8_t)c1_prop_id, (uint8_t)(c1_prop_id >> 8)};
+		rc |= put_u8(out, 0xdd) | put_ref(out, jid) | put_bytes(out, c1_le, 2) | put_u8(out, 1u) | put_f32(out, -0.5f) |
+		      put_f32(out, 0.5f) | put_f32(out, 0.0f) | put_u8(out, 0u) | put_quat(out, C0_REST);
+	}
+	rc |= put_u8(out, 0x00);
 	return rc == 0 ? 1 : -1;
 }
 
@@ -4886,9 +4986,8 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 			}
 			s->equipped_tool_id = 0;
 			s->equipped_tool_kind = RCC_TOOL_NONE;
-			hw_buf arm_pkt = {0};
-			if (build_right_shoulder_pose(s->st, is_guest, 0, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
-			hw_buf_free(&arm_pkt);
+			// Keep shoulder pose updates strictly peer-only so the server never poses the local player's rig.
+			(void)is_guest;
 			if (s->room && s->peers_synced) {
 				pthread_mutex_lock(&s->st->mu);
 				my_slot = s->player_slot;
@@ -4928,9 +5027,8 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 	}
 	s->equipped_tool_id = oid;
 	s->equipped_tool_kind = kind;
-	hw_buf arm_pkt = {0};
-	if (build_right_shoulder_pose(s->st, is_guest, 1, &arm_pkt) > 0) session_send_bulk(s, &arm_pkt);
-	hw_buf_free(&arm_pkt);
+	// Keep shoulder pose updates strictly peer-only so the server never poses the local player's rig.
+	(void)is_guest;
 	if (s->room && s->peers_synced) {
 		pthread_mutex_lock(&s->st->mu);
 		my_slot = s->player_slot;
@@ -5301,17 +5399,28 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 			}
 			if (!matched_tool) continue;
 			if (cp + 3 > len) continue;
+			uint16_t prop_id = (uint16_t)((uint16_t)body[cp] | ((uint16_t)body[cp + 1] << 8));
 			cp += 2;
-			uint8_t val_flag = body[cp++];
-			if (val_flag != 0x01) {
-				if (val_flag == 0x00) session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
-				continue;
+			int has_par_prop = (s->st && s->st->template_has_parent_prop) ? 1 : 0;
+			uint16_t par_prop_id = has_par_prop ? s->st->template_parent_prop_id : 0u;
+			if (!has_par_prop && s->st && s->st->schema_loaded) {
+				int tool_cid = hw_rcc_schema_class_id(&s->st->schema, "Tool");
+				if (tool_cid >= 0) {
+					int par_pi = hw_rcc_schema_prop_index(&s->st->schema, tool_cid, "Parent");
+					if (par_pi >= 0) {
+						par_prop_id = s->st->schema.classes[tool_cid].props[par_pi].id;
+						has_par_prop = 1;
+					}
+				}
 			}
+			uint8_t val_flag = body[cp++];
 			uint32_t new_parent = 0;
-			if (rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
-			if (new_parent == (s->st ? s->st->template_backpack_id : 0u) || new_parent == 0u) {
+			if (val_flag == 0x01 && rd_ref_at(body, len, &cp, &new_parent) != 0) continue;
+			uint32_t bp_id = s->st ? s->st->template_backpack_id : 0u;
+			int act = hw_rcc_tool_dd_classify(has_par_prop, par_prop_id, prop_id, val_flag, new_parent, bp_id);
+			if (act == 1) {
 				session_set_equipped_tool(s, oid, RCC_TOOL_NONE, 0);
-			} else {
+			} else if (act == 2) {
 				session_set_equipped_tool(s, oid, found_kind, 1);
 			}
 		}
@@ -5346,6 +5455,7 @@ static void session_send_world(rcc_session *s, const hw_rcc_service_ids *svc) {
 	if (tpl && tpl->join_baked && s->st->template_has_inject && svc && svc->count == s->st->template_svc.count &&
 	    memcmp(svc->class_id, s->st->template_svc.class_id, svc->count * sizeof(int)) == 0 &&
 	    memcmp(svc->id, s->st->template_svc.id, svc->count * sizeof(uint32_t)) == 0) {
+		if (hw_buf_avail(&tpl->join_ps_dict_buf) > 0) session_send_bulk(s, &tpl->join_ps_dict_buf);
 		if (hw_buf_avail(&tpl->join_batch_buf) > 0) session_send_bulk(s, &tpl->join_batch_buf);
 		if (hw_buf_avail(&tpl->service_props_buf) > 0) session_send_bulk(s, &tpl->service_props_buf);
 		HW_INFO("rcc", "#%u room=%s sent cached place %s: %zu instances (%zu bytes), %zu service props", s->id,
@@ -5354,19 +5464,24 @@ static void session_send_world(rcc_session *s, const hw_rcc_service_ids *svc) {
 		return;
 	}
 	if (!s->room->replicator) return;
+	hw_buf ps_dict = {0};
 	hw_buf batch = {0};
 	hw_buf props = {0};
 	size_t n = 0;
 	size_t np = 0;
-	if (rcc_replicator_join_batch_ex(s->room->replicator, svc, s->st->template_backpack_id, &batch, &n) != 0 ||
+	int ps_lim = rcc_protected_string_limit_from_env();
+	if (rcc_replicator_join_batch_ex(s->room->replicator, svc, s->st->template_backpack_id, &ps_dict, ps_lim, &batch,
+	                                 &n) != 0 ||
 	    hw_rcc_replicator_service_props(s->room->replicator, svc, &props, &np) != 0) {
 		HW_ERROR("rcc", "#%u room=%s failed to build place world", s->id, s->room->id);
 	} else {
+		if (hw_buf_avail(&ps_dict) > 0) session_send_bulk(s, &ps_dict);
 		if (hw_buf_avail(&batch) > 0) session_send_bulk(s, &batch);
 		if (hw_buf_avail(&props) > 0) session_send_bulk(s, &props);
-		HW_INFO("rcc", "#%u room=%s sent place %s: %zu instances (%zu bytes), %zu service props", s->id, s->room->id,
-		        s->room->place_name, n, hw_buf_avail(&batch), np);
+		HW_INFO("rcc", "#%u room=%s sent place %s: %zu instances (%zu bytes), %zu service props, ps_dict=%zu bytes",
+		        s->id, s->room->id, s->room->place_name, n, hw_buf_avail(&batch), np, hw_buf_avail(&ps_dict));
 	}
+	hw_buf_free(&ps_dict);
 	hw_buf_free(&batch);
 	hw_buf_free(&props);
 }

@@ -2011,6 +2011,12 @@ static void free_name_list(name_list *l) {
 	free(l->names);
 }
 
+const uint8_t *hw_luau_program_bytecode(const hw_luau_program *prog, size_t *out_len) {
+	(void)prog;
+	if (out_len) *out_len = 0;
+	return NULL;
+}
+
 void hw_luau_program_free(hw_luau_program *prog) {
 	if (!prog) return;
 	for (size_t i = 0; i < prog->pool_count; i++) {

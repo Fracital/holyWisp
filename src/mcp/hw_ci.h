@@ -2,7 +2,7 @@
  * src/mcp/hw_ci.h - Native C11 compartmentalized CI engine and API-only HTTP server.
  *
  * Zero Node.js dependency. Handles:
- *   holywisp ci <serve|status|repos|targets|runs|logs|run|trigger|cancel|hooks>
+ *   holywisp ci <serve|status|repos|targets|runs|latest|watch|logs|trigger|cancel|hooks>
  *
  * Security boundaries:
  *   - HMAC-SHA256 webhook verification (constant-time, fail-closed when secret < 16 bytes)
@@ -92,6 +92,53 @@ typedef struct hw_ci_runner_cfg {
 
 // Populate runner config defaults and parse optional "runner" object from .holywisp-ci.json content.
 void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out);
+
+// ---- Shared in-process CI engine API (used by src/apps/ci.c and `holywisp ci serve`) -----------
+
+typedef void (*hw_ci_event_cb)(const char *event_name, const char *json_data, void *ud);
+
+// Start or retain the shared CI engine (secrets, GitHub App config, worker pool, orphan reconcile).
+// Empty/NULL ui_dir or runs_dir falls back to HW_CI_UI_DIR/HW_CI_RUNS_DIR env vars and defaults.
+int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir);
+
+// Release one engine reference; stops and joins worker threads when the last reference drops.
+void hw_ci_engine_stop(void);
+
+// Reload secrets and GitHub App credentials in place (SIGHUP / app on_reload).
+int hw_ci_engine_reload(void);
+
+// Subscribe/unsubscribe a callback to live CI events (run_queued, run_started, run_finished, etc.).
+int hw_ci_engine_add_listener(hw_ci_event_cb cb, void *ud);
+void hw_ci_engine_remove_listener(int listener_id);
+
+const char *hw_ci_engine_ui_dir(void);
+const char *hw_ci_engine_runs_dir(void);
+
+// Returns 1 if a valid API Bearer token (>= 16 bytes) is configured, 0 otherwise.
+int hw_ci_engine_has_api_auth(void);
+
+// Constant-time check of an HTTP Authorization header ("Bearer <token>") or raw token.
+// Returns 1 if api_token is configured (>= 16 bytes) and matches, 0 otherwise.
+int hw_ci_engine_check_bearer(const char *auth_hdr_or_token);
+
+// Cancel a queued or running CI run by ID (sends SIGTERM to active child process groups).
+// Returns: 1 = cancelled, 2 = already terminal (409), 0 = not found (404), -1 = invalid id.
+int hw_ci_engine_cancel(const char *run_id);
+
+// Build a heap-allocated snapshot JSON matching the /api/events snapshot payload. Caller frees *out_json.
+int hw_ci_engine_snapshot_json(char **out_json, size_t *out_len);
+
+// Dispatch a CI HTTP API, webhook, GitHub App, or /runs/<id> validation request.
+// Returns:
+//   1 = response ready (*out_status, out_ct, optional out_location, *out_body/*out_body_len)
+//   2 = valid /runs/<id> page request (caller serves <ui_dir>/runs/index.html)
+//   0 = not a dynamic CI route (pass through to static files)
+//  -1 = internal error
+// Caller must free(*out_body) when non-NULL.
+int hw_ci_engine_handle_http(const char *method, const char *path, const char *query, const char *auth_hdr,
+                             const char *gh_sig_hdr, const char *gh_event_hdr, const uint8_t *body, size_t body_len,
+                             int *out_status, char *out_ct, size_t ct_cap, char *out_location, size_t loc_cap,
+                             char **out_body, size_t *out_body_len);
 
 // Main CLI dispatch hook called from src/server/main.c BEFORE hw_hnpm_dispatch.
 // Returns >= 0 (process exit code) when handled, or -1 for bare `holywisp ci` (npm ci).

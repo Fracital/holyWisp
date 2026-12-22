@@ -213,6 +213,10 @@ hw_rcc_replicator *hw_rcc_replicator_new(const hw_rcc_place *place, const hw_rcc
 void hw_rcc_replicator_free(hw_rcc_replicator *r);
 int hw_rcc_replicator_join_batch(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, hw_buf *out,
                                  size_t *instance_count);
+// Build join batch (0xba 0x16 0x04) plus optional ProtectedString bytecode dictionary (0xba 0x16 0x01).
+// ps_limit: 0 = omit ProtectedString props, >0 = emit up to ps_limit unique entries, <0 = unlimited.
+int hw_rcc_replicator_join_batch_with_scripts(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, hw_buf *ps_dict_out,
+                                              int ps_limit, hw_buf *out, size_t *instance_count);
 int hw_rcc_replicator_service_props(hw_rcc_replicator *r, const hw_rcc_service_ids *svc, hw_buf *out,
                                     size_t *prop_count);
 
@@ -280,6 +284,11 @@ int hw_rcc_physics_dgram_remap_hrp(const uint8_t *in, size_t in_len, uint32_t sr
 // Returns bytes written (>0), 0 if no entries matched, -1 if out_cap is too small.
 int hw_rcc_build_anim_relay(const uint8_t *body, size_t len, uint32_t src_hum_id, uint32_t dst_hum_id, uint8_t *out,
                             size_t out_cap);
+
+// Classifies a 0xdd property write on a session-owned Tool oid.
+// Returns 0 (ignore non-Parent property such as 0x2851), 1 (unequip), or 2 (equip).
+int hw_rcc_tool_dd_classify(int has_parent_prop, uint16_t parent_prop_id, uint16_t prop_id, uint8_t val_flag,
+                            uint32_t new_parent, uint32_t backpack_id);
 
 #ifdef __cplusplus
 }

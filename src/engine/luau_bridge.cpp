@@ -483,6 +483,15 @@ hw_luau_program *hw_luau_compile(const char *src, size_t len, char *err, size_t 
 	return p;
 }
 
+const uint8_t *hw_luau_program_bytecode(const hw_luau_program *prog, size_t *out_len) {
+	if (!prog || prog->bytecode.empty()) {
+		if (out_len) *out_len = 0;
+		return nullptr;
+	}
+	if (out_len) *out_len = prog->bytecode.size();
+	return reinterpret_cast<const uint8_t *>(prog->bytecode.data());
+}
+
 void hw_luau_program_free(hw_luau_program *prog) {
 	delete prog;
 }

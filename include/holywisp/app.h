@@ -247,6 +247,7 @@ int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t l
 int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *json);
 
 // Built-in compiled-in app modules.
+const hw_app_module *hw_app_ci_v1(void);
 const hw_app_module *hw_app_powermouse_v1(void);
 const hw_app_module *hw_app_estrogen_gate_v1(void);
 const hw_app_module *hw_app_captcha_v1(void);
