@@ -2678,6 +2678,11 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 		hw_buf_consume(&c->rbuf, consumed);
 	}
 	HW_WSTAT_ADD(c->w->st.http_replies, 1);
+	// Drain any request body bytes already buffered in OpenSSL (SSL_pending) or left in the kernel
+	// socket when the header read filled rbuf; otherwise epoll_wait will never fire EPOLLIN for them.
+	if (c->rproxy && (c->rproxy_rd_truncated || (c->tls && hw_tls_tcp_has_pending(c->tls)))) {
+		hw_rproxy_on_client_event(c->rproxy, HW_EV_READ);
+	}
 }
 
 static inline uint64_t l0_hash_str(const char *s, size_t len) {
