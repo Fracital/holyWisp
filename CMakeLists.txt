@@ -381,6 +381,7 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ops_cf.c
   src/mcp/hw_ops_filter.c
   src/mcp/hw_ops_npm.c
+  src/mcp/hw_ops_roblox_studio.c
   src/mcp/hw_ops_ops.c
   src/mcp/hw_ops_dev.c
   src/mcp/hw_ops_libs.c
@@ -627,6 +628,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_cf)
   hw_test(test_hw_ops_filter)
   hw_test(test_hw_ops_npm)
+  hw_test(test_hw_ops_roblox_studio)
   hw_test(test_hw_ops_ops)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
