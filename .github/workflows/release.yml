@@ -432,15 +432,16 @@ jobs:
 
           | Asset | For |
           | --- | --- |
-          | \`holywisp-linux-x64.tar.gz\` | x86_64 Linux, glibc 2.35+ and libcrypt.so.1 (on Fedora: \`dnf install libxcrypt-compat\`) |
+          | \`holywisp-linux-x64.tar.gz\` | x86_64 Linux, glibc 2.35+ (crypt(3) resolved at runtime via libcrypt.so.2/libcrypt.so.1/libc; no libcrypt.so.1 required) |
           | \`holywisp-linux-arm64.tar.gz\` | aarch64 Linux, as above |
-          | \`holywisp-client-linux-x64.tar.gz\`, \`holywisp-client-linux-arm64.tar.gz\` | The client alone, for the same systems; it needs glibc 2.35+ and no libcrypt |
+          | \`holywisp-client-linux-x64.tar.gz\`, \`holywisp-client-linux-arm64.tar.gz\` | The client alone, for the same systems |
+          | \`holywisp-darwin-x64.tar.gz\`, \`holywisp-darwin-arm64.tar.gz\` | macOS x86_64 / arm64 native binaries |
+          | \`holywisp-win32-x64.zip\`, \`holywisp-win32-arm64.zip\` | Windows x86_64 / arm64 native binaries |
           | \`holywisp_<version>-<rev>_amd64.deb\` | Debian 12+ / Ubuntu 22.04+: the server as a hardened systemd unit, \`wisp\` user |
           | \`holywisp-client_<version>-<rev>_amd64.deb\` | Debian 12+ / Ubuntu 22.04+: the client alone, no service |
           | \`holywisp-<version>-<rev>.fc41.x86_64.rpm\` | Fedora 41+: the server, as the .deb, but not enabled: \`systemctl enable --now holywisp\` |
           | \`holywisp-client-<version>-<rev>.fc41.x86_64.rpm\` | Fedora 41+: the client alone |
-          | \`holywisp-<version>.tgz\` | Node.js 20+ on Linux (x64/arm64, glibc or musl), macOS 13+ and Windows 10+ (x64/arm64): \`npm install <asset url>\` |
-          | \`SHA256SUMS\` | checksums of the above |
+          | \`SHA256SUMS\` | checksums of the above (pass \`-DHW_LTO=OFF\` on GCC 14.2.0 if lto1 hits zstd ICE) |
 
           \`\`\`sh
           curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/holywisp-linux-x64.tar.gz | tar xz

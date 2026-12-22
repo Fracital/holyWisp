@@ -70,9 +70,10 @@ if(HW_SANITIZE)
   target_compile_options(hw_flags INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(hw_flags INTERFACE -fsanitize=address,undefined)
 endif()
+option(HW_LTO "Enable interprocedural optimization (LTO) in Release builds (pass -DHW_LTO=OFF on GCC 14.2.0 if lto1 hits zstd ICE)" ON)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
   target_compile_options(hw_flags INTERFACE -O3)
-  if(NOT CMAKE_CROSSCOMPILING)
+  if(HW_LTO AND NOT CMAKE_CROSSCOMPILING)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT HW_IPO_OK OUTPUT HW_IPO_ERR)
     if(HW_IPO_OK)
@@ -377,6 +378,18 @@ add_library(holywisp-server STATIC
   src/mcp/hw_mcp.c
   src/mcp/hw_mdn.c
   src/mcp/hw_node_docs.c
+  src/mcp/hw_ops_captcha.c
+  src/mcp/hw_ops_cf.c
+  src/mcp/hw_ops_config.c
+  src/mcp/hw_ops_deploy.c
+  src/mcp/hw_ops_dev.c
+  src/mcp/hw_ops_filter.c
+  src/mcp/hw_ops_libs.c
+  src/mcp/hw_ops_npm.c
+  src/mcp/hw_ops_ops.c
+  src/mcp/hw_ops_service.c
+  src/mcp/hw_ops_test.c
+  src/mcp/hw_ops_worktree.c
   src/mcp/hw_roblox_docs.c
   ${HW_PLATFORM_SERVER_SOURCES}
   ${HW_WEBCLIENT_HDR}
