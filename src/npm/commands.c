@@ -3380,9 +3380,10 @@ int hw_hnpm_format_help(const hw_tui_ctx *ctx, int pm_only) {
 	fprintf(out, "%sWORKSPACE & SERVER%s\n", hw_tui_bold(ctx), hw_tui_reset(ctx));
 	hw_tui_kv(ctx, "install [pkg]", "install packages or verify lockfile v3 in local CAS");
 	hw_tui_kv(ctx, "add / remove", "add or remove packages in package.json and node_modules");
-	hw_tui_kv(ctx, "update [pkg]", "update installed npm dependencies (use self-update for CLI binary)");
+	hw_tui_kv(ctx, "update-deps", "update installed npm dependencies (same as pm update / npm update)");
 	hw_tui_kv(ctx, "pack / audit", "build eStargz tarball or view signed audit log");
 	hw_tui_kv(ctx, "run <script>", "execute a package.json script");
+	hw_tui_kv(ctx, "update", "update the native holywisp CLI binary in place (alias: self-update)");
 	hw_tui_kv(ctx, "self-install", "download, SHA-256 verify, and install the native holywisp binary");
 	hw_tui_kv(ctx, "self-update", "update the native holywisp binary in place");
 	hw_tui_kv(ctx, "--help", "show Wisp server & relay daemon flags");
@@ -3769,9 +3770,10 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	}
 	if (strcmp(cmd, "install") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 0);
 	if (strcmp(cmd, "ci") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 1);
-	if (strcmp(cmd, "add") == 0 || strcmp(cmd, "remove") == 0 || strcmp(cmd, "update") == 0) {
+	if (strcmp(cmd, "add") == 0 || strcmp(cmd, "remove") == 0 || strcmp(cmd, "update-deps") == 0) {
 		return cmd_add_remove_update(argc - 1, argv + 1);
 	}
+	if (strcmp(cmd, "update") == 0) return hw_hnpm_self_update_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "run") == 0) return cmd_run(argc - 1, argv + 1);
 	if (strcmp(cmd, "pack") == 0) return cmd_pack(argc - 1, argv + 1);
 	if (strcmp(cmd, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
