@@ -160,7 +160,7 @@ export const PROJECTS = {
           kind: "rsync",
           host: EDGE_HOST,
           localDir: "dist-demo",
-          remoteDir: "/var/www/powermouse",
+          remoteDir: "/srv/edge-sites/powermouse/current",
           delete: true,
           reloadUnit: "abulxt-edge-wisp.service",
           healthUrls: ["https://stomp.fracit.al/", "https://stomp.fracit.al/config.js"],

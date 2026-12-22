@@ -1141,10 +1141,12 @@ import '../styles/upstream/loading-overlay.css';
             }
           }, { capture: true });
           const sendToolActivate = (ev) => {
-            if (ev.button !== 0 || !wtCmdChan) return;
+            if (ev.button !== 0 || !wtCmdChan || activeToolSlot === 0) return;
             const tgt = ev.target;
             if (tgt && tgt.tagName && /^(input|textarea|button|a|select)$/i.test(tgt.tagName)) return;
-            const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+            const rect = playCanvas ? playCanvas.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight };
+            // Ignore clicks inside the bottom Backpack/Hotbar UI band and top CoreGui bar so switching tools never fires the previous tool.
+            if (ev.clientY >= rect.bottom - 96 || ev.clientY <= rect.top + 56) return;
             const aimX = Math.max(-127, Math.min(127, Math.round(((ev.clientX - rect.left) / (rect.width || 1) - 0.5) * 254)));
             const aimY = Math.max(-127, Math.min(127, Math.round((0.5 - (ev.clientY - rect.top) / (rect.height || 1)) * 254)));
             try {

@@ -17,6 +17,8 @@
 int hw_vault_invite_cli(int argc, char **argv);
 int hw_hnpm_dispatch(int argc, char **argv);
 int hw_edge_cli_dispatch(int argc, char **argv);
+int hw_ci_dispatch(int argc, char **argv);
+int hw_mcp_run_stdio(FILE *in, FILE *out);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
 
 #include <errno.h>
@@ -213,6 +215,14 @@ static int dispatch_mcp_script(const char *script_name, const char *arg0, int ar
 
 static int handle_subcommand(int argc, char **argv) {
 	if (argc >= 2) {
+		// Pure C11 CI engine (intercepts `holywisp ci <subcmd>` BEFORE hw_hnpm_dispatch
+		// so bare `holywisp ci` and `holywisp pm ci` still run npm ci).
+		int ci_rc = hw_ci_dispatch(argc, argv);
+		if (ci_rc >= 0) return ci_rc;
+		// Pure C11 JSON-RPC 2.0 MCP server (zero Node.js startup).
+		if (strcmp(argv[1], "mcp") == 0) {
+			return hw_mcp_run_stdio(stdin, stdout);
+		}
 		hw_hnpm_maybe_auto_update(argv[1]);
 		// Native zero-Node.js package manager / registry / audit / self-update engine.
 		// Intercepted BEFORE cli_cmds[] so none of these ever shell out to cli.mjs.
@@ -226,9 +236,9 @@ static int handle_subcommand(int argc, char **argv) {
 			return dispatch_mcp_script("cli.mjs", argv[0], argc, argv);
 		}
 		static const char *const cli_cmds[] = {
-		    "list",          "stats", "graph",  "links",   "urls",    "filter",     "cf",
-		    "anomalies",     "libs",  "test",   "auth",    "whoami",  "site",       "domain",
-		    "deploy-static", "rbac",  "backup", "backups", "version", "completion",
+		    "list",      "stats",         "graph", "links",  "urls",    "filter",  "cf",
+		    "anomalies", "libs",          "test",  "ci",     "auth",    "whoami",  "site",
+		    "domain",    "deploy-static", "rbac",  "backup", "backups", "version", "completion",
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {

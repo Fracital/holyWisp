@@ -1,0 +1,7 @@
+{
+  "steps": ["format", "build", "test"],
+  "targets": ["linux-x64", "windows-x64"],
+  "defaultBranch": "master",
+  "autoShip": false,
+  "sandbox": true
+}

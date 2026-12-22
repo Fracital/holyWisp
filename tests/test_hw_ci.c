@@ -1,0 +1,78 @@
+/*
+ * tests/test_hw_ci.c - Unit tests for pure C11 holywisp ci engine.
+ */
+#include "holywisp/sha256.h"
+
+#include "mcp/hw_ci.h"
+#include "test.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static void test_hmac_signature(void) {
+	const char *secret = "0123456789abcdef0123456789abcdef";
+	const char *body = "{\"ref\":\"refs/heads/master\"}";
+	uint8_t digest[HW_SHA256_LEN];
+	hw_hmac_sha256((const uint8_t *)secret, strlen(secret), body, strlen(body), digest);
+	static const char hex[] = "0123456789abcdef";
+	char sig[7 + HW_SHA256_LEN * 2 + 1];
+	memcpy(sig, "sha256=", 7);
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		sig[7 + i * 2] = hex[(digest[i] >> 4) & 0xf];
+		sig[7 + i * 2 + 1] = hex[digest[i] & 0xf];
+	}
+	sig[7 + HW_SHA256_LEN * 2] = '\0';
+
+	CHECK(hw_ci_verify_signature(secret, body, strlen(body), sig) == 1, "valid HMAC accepted");
+	CHECK(hw_ci_verify_signature(secret, body, strlen(body), "sha256=deadbeef") == 0, "invalid HMAC rejected");
+	CHECK(hw_ci_verify_signature("", body, strlen(body), sig) == 0, "empty secret fails closed");
+	CHECK(hw_ci_verify_signature("short", body, strlen(body), sig) == 0, "short secret fails closed");
+}
+
+static void test_webhook_allowlist_and_fork_rejection(void) {
+	char repo[128], branch[128], sha[64], reason[256];
+	const char *unknown = "{\"repository\":{\"full_name\":\"evil/repo\"}}";
+	CHECK_EQ(hw_ci_evaluate_webhook("push", unknown, repo, sizeof(repo), branch, sizeof(branch), sha, sizeof(sha),
+	                                reason, sizeof(reason)),
+	         -403);
+
+	const char *fork_pr =
+	    "{\"action\":\"opened\",\"repository\":{\"full_name\":\"Fracital/holyWisp\"},"
+	    "\"pull_request\":{\"head\":{\"ref\":\"feat\",\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+	    "\"repo\":{\"full_name\":\"attacker/holyWisp\"}}}}";
+	CHECK_EQ(hw_ci_evaluate_webhook("pull_request", fork_pr, repo, sizeof(repo), branch, sizeof(branch), sha,
+	                                sizeof(sha), reason, sizeof(reason)),
+	         -403);
+
+	const char *good_push = "{\"ref\":\"refs/heads/master\",\"after\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+	                        "\"repository\":{\"full_name\":\"Fracital/holyWisp\"}}";
+	CHECK_EQ(hw_ci_evaluate_webhook("push", good_push, repo, sizeof(repo), branch, sizeof(branch), sha, sizeof(sha),
+	                                reason, sizeof(reason)),
+	         2);
+	CHECK_STR(repo, "Fracital/holyWisp");
+	CHECK_STR(branch, "master");
+}
+
+static void test_targets_repos_and_redaction(void) {
+	char buf[8192];
+	CHECK(hw_ci_targets_json(buf, sizeof(buf)) > 0, "targets json generated");
+	CHECK(strstr(buf, "\"linux-x64\"") != NULL, "has linux-x64");
+	CHECK(strstr(buf, "\"windows-x64\"") != NULL, "has windows-x64");
+	CHECK(strstr(buf, "\"macos-arm64\"") != NULL, "has macos-arm64");
+
+	CHECK(hw_ci_repos_json(buf, sizeof(buf)) > 0, "repos json generated");
+	CHECK(strstr(buf, "Fracital/holyWisp") != NULL, "has holyWisp repo");
+	CHECK(strstr(buf, "Fracital/powerMouse") != NULL, "has powerMouse repo");
+
+	char log[] = "err token=supersecret12345678 ghp_123456789012345678901234567890";
+	hw_ci_redact_secrets(log, "supersecret12345678", NULL);
+	CHECK(strstr(log, "supersecret12345678") == NULL, "secret redacted");
+	CHECK(strstr(log, "ghp_1234567890") == NULL, "gh token redacted");
+}
+
+int main(void) {
+	RUN(test_hmac_signature);
+	RUN(test_webhook_allowlist_and_fork_rejection);
+	RUN(test_targets_repos_and_redaction);
+	return 0;
+}

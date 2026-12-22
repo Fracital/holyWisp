@@ -2565,6 +2565,7 @@ typedef struct rcc_session {
 	uint32_t void_respawns;
 	uint32_t equipped_tool_id;
 	uint8_t equipped_tool_kind;
+	uint64_t last_tool_switch_us;
 	uint8_t tool_count;
 	uint32_t tool_ids[16];
 	uint8_t tool_kinds[16];
@@ -4566,6 +4567,9 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 	HW_INFO("rcc", "#%u tool equip=%d oid=%u kind=%u", s->id, equipped, oid, (unsigned)kind);
 	if (!equipped) {
 		if (oid == 0 || s->equipped_tool_id == oid) {
+			if (s->equipped_tool_id != 0 || s->equipped_tool_kind != RCC_TOOL_NONE) {
+				s->last_tool_switch_us = now_us(CLOCK_MONOTONIC);
+			}
 			s->equipped_tool_id = 0;
 			s->equipped_tool_kind = RCC_TOOL_NONE;
 			hw_buf arm_pkt = {0};
@@ -4573,6 +4577,9 @@ static void session_set_equipped_tool(rcc_session *s, uint32_t oid, uint8_t kind
 			hw_buf_free(&arm_pkt);
 		}
 		return;
+	}
+	if (s->equipped_tool_id != oid || s->equipped_tool_kind != kind) {
+		s->last_tool_switch_us = now_us(CLOCK_MONOTONIC);
 	}
 	s->equipped_tool_id = oid;
 	s->equipped_tool_kind = kind;
@@ -4762,11 +4769,10 @@ static void session_on_client_msg(void *ud, uint32_t stream_id, const uint8_t hd
 					}
 				}
 			} else if (ev_id == 6067u) {
-				for (uint8_t ti = 0; ti < s->tool_count; ti++) {
-					if (s->tool_ids[ti] == inst_ref) {
-						session_activate_tool(s, s->tool_kinds[ti], 0.0f, 0.0f);
-						break;
-					}
+				uint64_t now_m = now_us(CLOCK_MONOTONIC);
+				if (s->equipped_tool_id == inst_ref && s->equipped_tool_kind != RCC_TOOL_NONE &&
+				    (now_m - s->last_tool_switch_us) >= 120000ULL) {
+					session_activate_tool(s, s->equipped_tool_kind, 0.0f, 0.0f);
 				}
 			}
 		}
@@ -6826,13 +6832,9 @@ static void session_on_dgram(rcc_session *s, const uint8_t *p, size_t len) {
 		int8_t aim_y = (n >= 3) ? (int8_t)b[2] : 0;
 		float aim_yaw_off = ((float)aim_x / 127.0f) * 0.70f;
 		float aim_pitch = ((float)aim_y / 127.0f) * 0.55f;
-		uint8_t kind = RCC_TOOL_NONE;
-		if (s->equipped_tool_kind != RCC_TOOL_NONE) {
-			kind = s->equipped_tool_kind;
-		} else if (slot >= 1u && slot <= s->tool_count) {
-			kind = s->tool_kinds[slot - 1u];
-		}
-		if (kind != RCC_TOOL_NONE) {
+		uint8_t kind = s->equipped_tool_kind;
+		uint64_t now_m = now_us(CLOCK_MONOTONIC);
+		if (kind != RCC_TOOL_NONE && (now_m - s->last_tool_switch_us) >= 120000ULL) {
 			HW_INFO("rcc", "#%u tool activate slot=%u kind=%u aim=(%d,%d) pos=(%.1f,%.1f,%.1f) yaw=%.2f", s->id,
 			        (unsigned)slot, (unsigned)kind, (int)aim_x, (int)aim_y, s->last_pos[0], s->last_pos[1],
 			        s->last_pos[2], s->last_yaw);
