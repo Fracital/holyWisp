@@ -9,6 +9,7 @@
 
 #include "holywisp/npm_core.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +19,31 @@
 #define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
 #define HW_NPM_INSTALL_ACCEPT    "application/vnd.npm.install-v1+json"
 
+int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap);
+int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap);
 int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
 int hw_hnpm_effective_range(const hw_semver_override *overrides, size_t noverrides, const char *pkg_name,
                             const char *req_range, char *out_range, size_t out_cap);
 int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
                          size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
 int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
+typedef struct {
+	char www_authenticate[256];
+	char npm_notice[256];
+	int otp_required;
+} hw_hnpm_http_meta;
+
+int hw_hnpm_http_request_ex(const char *method, const char *url, const char *content_type, const char *accept,
+                            const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
+                            uint8_t **out_body, size_t *out_len, long *out_status, hw_hnpm_http_meta *out_meta);
+int hw_hnpm_http_request_auth(const char *method, const char *url, const char *content_type, const char *accept,
+                              const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
+                              uint8_t **out_body, size_t *out_len, long *out_status);
+int hw_hnpm_http_get_auth(const char *url, const char *accept, const char *auth_header, const char *otp,
+                          uint8_t **out_body, size_t *out_len, long *out_status);
+int hw_hnpm_http_put_json_auth(const char *url, const char *auth_header, const char *otp, const uint8_t *body,
+                               size_t body_len, uint8_t **out_resp, size_t *out_resp_len, long *out_status);
 int hw_hnpm_http_request(const char *method, const char *url, const char *content_type, const char *accept,
                          const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
                          long *out_status);
@@ -33,6 +53,90 @@ int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *bo
                           size_t *out_resp_len, long *out_status);
 int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bearer, uint8_t **out_body, size_t *out_len,
                                           long *out_status, int *out_from_catalog);
+
+static int ascii_eq_ci(const char *a, const char *b) {
+	if (!a || !b) return 0;
+	while (*a && *b) {
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+/* Single canonical registry URL/alias normalizer (matches mcp/lib/npm_registry.mjs). */
+int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	out[0] = '\0';
+	const char *s = raw;
+	if (!s || !s[0]) s = getenv("HW_NPM_REGISTRY");
+	if (!s || !s[0]) s = "https://pm.eli.gift";
+
+	while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+	size_t len = strlen(s);
+	while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n')) len--;
+	if (len == 0) {
+		s = "https://pm.eli.gift";
+		len = strlen(s);
+	}
+
+	char tmp[512];
+	if (len >= sizeof(tmp)) return -1;
+	memcpy(tmp, s, len);
+	tmp[len] = '\0';
+
+	const char *resolved = tmp;
+	if (ascii_eq_ci(tmp, "pm") || ascii_eq_ci(tmp, "pm.eli.gift")) {
+		resolved = "https://pm.eli.gift";
+	} else if (ascii_eq_ci(tmp, "npmjs") || ascii_eq_ci(tmp, "npmjs.org") || ascii_eq_ci(tmp, "registry.npmjs.org")) {
+		resolved = "https://registry.npmjs.org";
+	}
+
+	size_t rlen = strlen(resolved);
+	while (rlen > 0 && resolved[rlen - 1] == '/') rlen--;
+	if (rlen == 0 || rlen >= out_cap) return -1;
+	memcpy(out, resolved, rlen);
+	out[rlen] = '\0';
+	return 0;
+}
+
+/* Extract canonical lowercase npmrc host key ("//host[:port][/path]/"). */
+int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	out[0] = '\0';
+	char norm[512];
+	if (hw_hnpm_normalize_registry_url(registry, norm, sizeof(norm)) != 0) return -1;
+
+	const char *p = strstr(norm, "://");
+	if (p) {
+		p += 3;
+	} else if (norm[0] == '/' && norm[1] == '/') {
+		p = norm + 2;
+	} else {
+		p = norm;
+	}
+	if (!p[0]) return -1;
+
+	/* Strip query/fragment if present. */
+	size_t plen = strlen(p);
+	for (size_t i = 0; i < plen; i++) {
+		if (p[i] == '?' || p[i] == '#') {
+			plen = i;
+			break;
+		}
+	}
+	while (plen > 0 && p[plen - 1] == '/') plen--;
+	if (plen == 0 || plen + 4 > out_cap) return -1;
+
+	out[0] = '/';
+	out[1] = '/';
+	for (size_t i = 0; i < plen; i++) {
+		out[2 + i] = (char)tolower((unsigned char)p[i]);
+	}
+	out[2 + plen] = '/';
+	out[3 + plen] = '\0';
+	return 0;
+}
 
 static int valid_gh_segment(const char *s, size_t len) {
 	if (len == 0 || len > 100) return 0;
@@ -165,6 +269,34 @@ int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char
 	return 0;
 }
 
+int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap) {
+	if (!query || !out_url || out_cap == 0) return -1;
+	char base[512];
+	if (hw_hnpm_normalize_registry_url(registry, base, sizeof(base)) != 0) return -1;
+
+	static const char hex[] = "0123456789ABCDEF";
+	char enc[1024];
+	size_t ei = 0;
+	for (const unsigned char *p = (const unsigned char *)query; *p; p++) {
+		unsigned char c = *p;
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		    c == '.' || c == '~') {
+			if (ei + 1 >= sizeof(enc)) return -1;
+			enc[ei++] = (char)c;
+		} else {
+			if (ei + 3 >= sizeof(enc)) return -1;
+			enc[ei++] = '%';
+			enc[ei++] = hex[(c >> 4) & 0xfu];
+			enc[ei++] = hex[c & 0xfu];
+		}
+	}
+	enc[ei] = '\0';
+
+	int n = snprintf(out_url, out_cap, "%s/-/v1/search?text=%s", base, enc);
+	if (n < 0 || (size_t)n >= out_cap) return -1;
+	return 0;
+}
+
 /* ---- Runtime dlopen(libcurl) HTTP transport (zero hard deps) ---- */
 
 typedef struct {
@@ -215,7 +347,56 @@ typedef struct {
 #define HW_CURLOPT_CUSTOMREQUEST  10036
 #define HW_CURLOPT_POSTFIELDS     10015
 #define HW_CURLOPT_POSTFIELDSIZE  60
+#define HW_CURLOPT_HEADERFUNCTION 20079
+#define HW_CURLOPT_HEADERDATA     10029
 #define HW_CURLINFO_RESPONSE_CODE 0x200002
+
+static int ascii_starts_with_ci(const char *s, size_t slen, const char *prefix) {
+	size_t plen = strlen(prefix);
+	if (slen < plen) return 0;
+	for (size_t i = 0; i < plen; i++) {
+		if (tolower((unsigned char)s[i]) != tolower((unsigned char)prefix[i])) return 0;
+	}
+	return 1;
+}
+
+static int ascii_contains_ci(const char *hay, const char *needle) {
+	if (!hay || !needle || !needle[0]) return 0;
+	size_t nlen = strlen(needle);
+	for (const char *h = hay; *h; h++) {
+		size_t i = 0;
+		while (i < nlen && h[i] && tolower((unsigned char)h[i]) == tolower((unsigned char)needle[i])) i++;
+		if (i == nlen) return 1;
+	}
+	return 0;
+}
+
+static void copy_trimmed_hdr_val(const char *src, size_t len, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	while (len > 0 && (*src == ' ' || *src == '\t')) {
+		src++;
+		len--;
+	}
+	while (len > 0 && (src[len - 1] == '\r' || src[len - 1] == '\n' || src[len - 1] == ' ' || src[len - 1] == '\t')) {
+		len--;
+	}
+	if (len >= out_cap) len = out_cap - 1;
+	memcpy(out, src, len);
+	out[len] = '\0';
+}
+
+static size_t curl_header_cb(const char *ptr, size_t size, size_t nmemb, void *userdata) {
+	hw_hnpm_http_meta *m = (hw_hnpm_http_meta *)userdata;
+	if (!m) return size * nmemb;
+	if (nmemb > 0 && size > SIZE_MAX / nmemb) return 0;
+	size_t n = size * nmemb;
+	if (ascii_starts_with_ci(ptr, n, "www-authenticate:")) {
+		copy_trimmed_hdr_val(ptr + 17, n - 17, m->www_authenticate, sizeof(m->www_authenticate));
+	} else if (ascii_starts_with_ci(ptr, n, "npm-notice:")) {
+		copy_trimmed_hdr_val(ptr + 11, n - 11, m->npm_notice, sizeof(m->npm_notice));
+	}
+	return n;
+}
 
 static int load_curl(hw_curl_api *c) {
 	memset(c, 0, sizeof(*c));
@@ -239,12 +420,13 @@ static int load_curl(hw_curl_api *c) {
 }
 
 static int http_do(const char *method, const char *url, const char *content_type, const char *accept,
-                   const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
-                   long *out_status) {
+                   const char *auth_header, const char *otp, const uint8_t *body, size_t body_len, uint8_t **out_body,
+                   size_t *out_len, long *out_status, hw_hnpm_http_meta *out_meta) {
 	if (!url || !out_body || !out_len) return -1;
 	*out_body = NULL;
 	*out_len = 0;
 	if (out_status) *out_status = 0;
+	if (out_meta) memset(out_meta, 0, sizeof(*out_meta));
 
 	hw_curl_api c;
 	if (load_curl(&c) != 0) return -1;
@@ -266,12 +448,25 @@ static int http_do(const char *method, const char *url, const char *content_type
 			free(hline);
 		}
 	}
-	if (bearer && bearer[0]) {
-		/* Cloudflare Pages upload JWTs routinely exceed 512 bytes. */
-		size_t blen = strlen(bearer) + 32;
+	if (auth_header && auth_header[0]) {
+		size_t blen = strlen(auth_header) + 32;
 		char *hline = malloc(blen);
 		if (hline) {
-			snprintf(hline, blen, "Authorization: Bearer %s", bearer);
+			if (strchr(auth_header, ' ') != NULL) {
+				snprintf(hline, blen, "Authorization: %s", auth_header);
+			} else {
+				/* Legacy callers pass a raw bearer token. */
+				snprintf(hline, blen, "Authorization: Bearer %s", auth_header);
+			}
+			hdrs = c.slist_append(hdrs, hline);
+			free(hline);
+		}
+	}
+	if (otp && otp[0]) {
+		size_t olen = strlen(otp) + 16;
+		char *hline = malloc(olen);
+		if (hline) {
+			snprintf(hline, olen, "npm-otp: %s", otp);
 			hdrs = c.slist_append(hdrs, hline);
 			free(hline);
 		}
@@ -291,6 +486,10 @@ static int http_do(const char *method, const char *url, const char *content_type
 	c.easy_setopt(eh, HW_CURLOPT_URL, url);
 	c.easy_setopt(eh, HW_CURLOPT_WRITEFUNCTION, curl_write_cb);
 	c.easy_setopt(eh, HW_CURLOPT_WRITEDATA, &buf);
+	if (out_meta) {
+		c.easy_setopt(eh, HW_CURLOPT_HEADERFUNCTION, curl_header_cb);
+		c.easy_setopt(eh, HW_CURLOPT_HEADERDATA, out_meta);
+	}
 	c.easy_setopt(eh, HW_CURLOPT_FOLLOWLOCATION, 1L);
 	c.easy_setopt(eh, HW_CURLOPT_TIMEOUT, 120L);
 	if (hdrs) c.easy_setopt(eh, HW_CURLOPT_HTTPHEADER, hdrs);
@@ -306,6 +505,12 @@ static int http_do(const char *method, const char *url, const char *content_type
 	long status = 0;
 	c.easy_getinfo(eh, HW_CURLINFO_RESPONSE_CODE, &status);
 	if (out_status) *out_status = status;
+	if (out_meta && status == 401) {
+		if (ascii_contains_ci(out_meta->www_authenticate, "otp") ||
+		    (buf.data && ascii_contains_ci((const char *)buf.data, "otp"))) {
+			out_meta->otp_required = 1;
+		}
+	}
 
 	if (hdrs) c.slist_free_all(hdrs);
 	c.easy_cleanup(eh);
@@ -320,22 +525,49 @@ static int http_do(const char *method, const char *url, const char *content_type
 	return 0;
 }
 
+int hw_hnpm_http_request_ex(const char *method, const char *url, const char *content_type, const char *accept,
+                            const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
+                            uint8_t **out_body, size_t *out_len, long *out_status, hw_hnpm_http_meta *out_meta) {
+	return http_do(method, url, content_type, accept, auth_header, otp, body, body_len, out_body, out_len, out_status,
+	               out_meta);
+}
+
+int hw_hnpm_http_request_auth(const char *method, const char *url, const char *content_type, const char *accept,
+                              const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
+                              uint8_t **out_body, size_t *out_len, long *out_status) {
+	return http_do(method, url, content_type, accept, auth_header, otp, body, body_len, out_body, out_len, out_status,
+	               NULL);
+}
+
+int hw_hnpm_http_get_auth(const char *url, const char *accept, const char *auth_header, const char *otp,
+                          uint8_t **out_body, size_t *out_len, long *out_status) {
+	return http_do("GET", url, NULL, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, auth_header, otp, NULL, 0,
+	               out_body, out_len, out_status, NULL);
+}
+
+int hw_hnpm_http_put_json_auth(const char *url, const char *auth_header, const char *otp, const uint8_t *body,
+                               size_t body_len, uint8_t **out_resp, size_t *out_resp_len, long *out_status) {
+	return http_do("PUT", url, "application/json", "application/json", auth_header, otp, body, body_len, out_resp,
+	               out_resp_len, out_status, NULL);
+}
+
 int hw_hnpm_http_request(const char *method, const char *url, const char *content_type, const char *accept,
                          const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_body, size_t *out_len,
                          long *out_status) {
-	return http_do(method, url, content_type, accept, bearer, body, body_len, out_body, out_len, out_status);
+	return http_do(method, url, content_type, accept, bearer, NULL, body, body_len, out_body, out_len, out_status,
+	               NULL);
 }
 
 int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                             size_t *out_len, long *out_status) {
-	return http_do("GET", url, NULL, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, out_body,
-	               out_len, out_status);
+	return http_do("GET", url, NULL, (accept && accept[0]) ? accept : HW_NPM_INSTALL_ACCEPT, bearer, NULL, NULL, 0,
+	               out_body, out_len, out_status, NULL);
 }
 
 int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len, uint8_t **out_resp,
                           size_t *out_resp_len, long *out_status) {
-	return http_do("PUT", url, "application/json", "application/json", bearer, body, body_len, out_resp, out_resp_len,
-	               out_status);
+	return http_do("PUT", url, "application/json", "application/json", bearer, NULL, body, body_len, out_resp,
+	               out_resp_len, out_status, NULL);
 }
 
 /*
@@ -355,8 +587,8 @@ int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bear
 		long st = 0;
 		uint8_t *b = NULL;
 		size_t bl = 0;
-		if (http_do("GET", cat_url, NULL, HW_NPM_INSTALL_ACCEPT, bearer, NULL, 0, &b, &bl, &st) == 0 && st >= 200 &&
-		    st < 300) {
+		if (http_do("GET", cat_url, NULL, HW_NPM_INSTALL_ACCEPT, bearer, NULL, NULL, 0, &b, &bl, &st, NULL) == 0 &&
+		    st >= 200 && st < 300) {
 			*out_body = b;
 			*out_len = bl;
 			if (out_status) *out_status = st;
@@ -372,5 +604,6 @@ int hw_hnpm_fetch_packument_catalog_first(const char *pkg_name, const char *bear
 
 	char up_url[512];
 	if (hw_hnpm_build_packument_url(HW_NPM_UPSTREAM_REGISTRY, pkg_name, up_url, sizeof(up_url)) != 0) return -1;
-	return http_do("GET", up_url, NULL, HW_NPM_INSTALL_ACCEPT, NULL, NULL, 0, out_body, out_len, out_status);
+	return http_do("GET", up_url, NULL, HW_NPM_INSTALL_ACCEPT, NULL, NULL, NULL, 0, out_body, out_len, out_status,
+	               NULL);
 }

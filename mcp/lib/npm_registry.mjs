@@ -169,17 +169,30 @@ function authFromHostEntry(entry, source) {
   return null;
 }
 
+export function getUserNpmrcPath(env = process.env, homeDir = os.homedir()) {
+  const override = env?.NPM_CONFIG_USERCONFIG || env?.npm_config_userconfig;
+  if (override && String(override).trim()) return String(override).trim();
+  return path.join(homeDir, ".npmrc");
+}
+
 export function resolveNpmAuth({
   env = process.env,
   homeDir = os.homedir(),
-  registry = DEFAULT_NPM_REGISTRY,
+  cwd = null,
+  registry = undefined,
   packageName = null,
 } = {}) {
-  let targetRegistry = normalizeRegistryUrl(registry);
-  const rcFiles = [
-    { path: path.join(homeDir, ".npmrc"), label: "~/.npmrc" },
-    { path: path.join(homeDir, ".hnpmrc"), label: "~/.hnpmrc" },
-  ];
+  const explicitRegistry = registry !== undefined && registry !== null && String(registry).trim() !== "";
+  let targetRegistry = normalizeRegistryUrl(explicitRegistry ? registry : DEFAULT_NPM_REGISTRY);
+  const rcFiles = [];
+  if (cwd) {
+    rcFiles.push({ path: path.join(cwd, ".npmrc"), label: ".npmrc" });
+  }
+  const userRcPath = getUserNpmrcPath(env, homeDir);
+  const userRcLabel =
+    env?.NPM_CONFIG_USERCONFIG || env?.npm_config_userconfig ? "NPM_CONFIG_USERCONFIG" : "~/.npmrc";
+  rcFiles.push({ path: userRcPath, label: userRcLabel });
+  rcFiles.push({ path: path.join(homeDir, ".hnpmrc"), label: "~/.hnpmrc" });
 
   const parsedFiles = [];
   for (const rc of rcFiles) {
@@ -189,13 +202,13 @@ export function resolveNpmAuth({
     } catch {}
   }
 
-  // Per-scope registry override from ~/.npmrc when caller did not force a specific non-default registry.
-  if (packageName && String(packageName).startsWith("@")) {
+  // Per-scope registry override from .npmrc when caller did not force a specific registry.
+  if (!explicitRegistry && packageName && String(packageName).startsWith("@")) {
     const slash = String(packageName).indexOf("/");
     if (slash > 1) {
       const scope = String(packageName).slice(0, slash).toLowerCase();
       for (const pf of parsedFiles) {
-        if (pf.parsed.scopedRegistries[scope] && !registry) {
+        if (pf.parsed.scopedRegistries[scope]) {
           targetRegistry = pf.parsed.scopedRegistries[scope];
           break;
         }
@@ -253,11 +266,16 @@ export function readNpmAuthToken({
   return auth.token || null;
 }
 
-export function writeNpmrcAuth({ registry = NPMJS_REGISTRY, token, homeDir = os.homedir() } = {}) {
+export function writeNpmrcAuth({
+  registry = NPMJS_REGISTRY,
+  token,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
   if (!token || !String(token).trim()) throw new Error("token is required");
   const hostKey = registryHostKey(registry);
   if (!hostKey) throw new Error(`invalid registry URL: ${registry}`);
-  const rcPath = path.join(homeDir, ".npmrc");
+  const rcPath = getUserNpmrcPath(env, homeDir);
   const cleanTok = String(token).trim().replace(/[\r\n]/g, "");
   const keyPrefix = `${hostKey}:_authToken=`;
   let lines = [];
@@ -281,10 +299,14 @@ export function writeNpmrcAuth({ registry = NPMJS_REGISTRY, token, homeDir = os.
   return { ok: true, path: rcPath, hostKey };
 }
 
-export function removeNpmrcAuth({ registry = NPMJS_REGISTRY, homeDir = os.homedir() } = {}) {
+export function removeNpmrcAuth({
+  registry = NPMJS_REGISTRY,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
   const hostKey = registryHostKey(registry);
   if (!hostKey) throw new Error(`invalid registry URL: ${registry}`);
-  const rcPath = path.join(homeDir, ".npmrc");
+  const rcPath = getUserNpmrcPath(env, homeDir);
   if (!fs.existsSync(rcPath)) return { ok: true, path: rcPath, removed: 0 };
   const lines = fs.readFileSync(rcPath, "utf8").split(/\r?\n/);
   let removed = 0;
@@ -395,7 +417,8 @@ export async function npmLogin({
         registry: base,
         status: res.status,
         error: res.error || "registry login did not return a token",
-        otpRequired: res.status === 401 && /otp|one-time password/i.test(String(res.error || "")),
+        otpRequired: Boolean(res.otpRequired),
+        wwwAuthenticate: res.wwwAuthenticate,
       };
     }
     if (persist) writeNpmrcAuth({ registry: base, token: res.data.token, homeDir });
@@ -415,7 +438,9 @@ export async function npmLogin({
       mode: "web",
       registry: base,
       status: webRes.status,
-      error: webRes.error || "registry does not support /-/v1/login web auth; supply --token instead",
+      error:
+        webRes.error ||
+        "registry does not support /-/v1/login web auth (and www.npmjs.com/login is gated by Cloudflare challenge); supply --token instead",
     };
   }
   return {
@@ -427,6 +452,27 @@ export async function npmLogin({
   };
 }
 
+export async function npmLogout({
+  registry = NPMJS_REGISTRY,
+  env = process.env,
+  homeDir = os.homedir(),
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = normalizeRegistryUrl(registry);
+  const auth = resolveNpmAuth({ env, homeDir, registry: base });
+  let remoteRevoked = false;
+  if (auth.authType === "bearer" && auth.token && typeof fetchImpl === "function") {
+    const res = await fetchJson(`${base}/-/user/token/${encodeURIComponent(auth.token)}`, {
+      method: "DELETE",
+      headers: buildAuthHeaders(auth),
+      fetchImpl,
+    });
+    remoteRevoked = res.ok;
+  }
+  const rm = removeNpmrcAuth({ registry: base, env, homeDir });
+  return { ok: true, registry: base, remoteRevoked, removed: rm.removed, path: rm.path };
+}
+
 async function fetchJson(url, { method = "GET", headers = {}, body = undefined, fetchImpl = globalThis.fetch } = {}) {
   if (typeof fetchImpl !== "function") {
     throw new Error("fetch implementation is unavailable");
@@ -435,6 +481,8 @@ async function fetchJson(url, { method = "GET", headers = {}, body = undefined, 
   if (body !== undefined) init.body = body;
   const resp = await fetchImpl(url, init);
   const text = await resp.text();
+  const wwwAuth = resp.headers?.get?.("www-authenticate") || "";
+  const npmNotice = resp.headers?.get?.("npm-notice") || "";
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -443,20 +491,33 @@ async function fetchJson(url, { method = "GET", headers = {}, body = undefined, 
   }
   if (!resp.ok) {
     const msg = data?.error || data?.message || `HTTP ${resp.status}`;
-    return { ok: false, status: resp.status, error: String(msg), data };
+    const otpRequired = resp.status === 401 && (/otp/i.test(wwwAuth) || /otp|one-time password/i.test(String(msg)));
+    return {
+      ok: false,
+      status: resp.status,
+      error: String(msg),
+      data,
+      wwwAuthenticate: wwwAuth || undefined,
+      npmNotice: npmNotice || undefined,
+      otpRequired,
+    };
   }
-  return { ok: true, status: resp.status, data };
+  return { ok: true, status: resp.status, data, npmNotice: npmNotice || undefined };
 }
 
 export async function fetchRegistryCatalog({
   registry = DEFAULT_NPM_REGISTRY,
   token = undefined,
+  env = process.env,
+  homeDir = os.homedir(),
   fetchImpl = globalThis.fetch,
 } = {}) {
   const base = normalizeRegistryUrl(registry);
-  const authToken = token === undefined ? readNpmAuthToken({ registry: base }) : token;
+  const auth = token !== undefined
+    ? { headerValue: token ? `Bearer ${token}` : null }
+    : resolveNpmAuth({ env, homeDir, registry: base });
   const res = await fetchJson(`${base}/-/v1/catalog`, {
-    headers: buildAuthHeaders(authToken),
+    headers: buildAuthHeaders(auth),
     fetchImpl,
   });
   if (!res.ok) return { ok: false, registry: base, status: res.status, error: res.error, packages: [] };
@@ -651,6 +712,22 @@ function resolveTargetRegistries({ registry, registries, alsoNpmjs }) {
   return [primary];
 }
 
+function findNativeHolywispBinForPublish() {
+  const candidates = [
+    process.env.HOLYWISP_BIN,
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../build/release/holywisp"),
+    path.join(os.homedir(), ".local/bin/holywisp"),
+    "/usr/local/bin/holywisp",
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    try {
+      fs.accessSync(bin, fs.constants.X_OK);
+      return bin;
+    } catch {}
+  }
+  return null;
+}
+
 export async function publishPackage({
   dir = process.cwd(),
   registry = DEFAULT_NPM_REGISTRY,
@@ -667,6 +744,7 @@ export async function publishPackage({
   homeDir = os.homedir(),
   fetchImpl = globalThis.fetch,
   execFn = execFileSync,
+  nativeBin = undefined,
 } = {}) {
   const pkgDir = path.resolve(dir);
   const pkgJsonPath = path.join(pkgDir, "package.json");
@@ -685,6 +763,80 @@ export async function publishPackage({
   const distTag = tag || (nightly ? "nightly" : "latest");
   const pkgAccess = access || (pkg.private ? "restricted" : "public");
   const encodedName = encodePackageName(pkg.name);
+
+  // Delegate tarball packing and publish to the native C11 binary when running
+  // against the real network (not mocked fetchImpl) so there is one tarball
+  // implementation and one credential path.
+  const bin =
+    nativeBin !== undefined
+      ? nativeBin
+      : fetchImpl === globalThis.fetch && token === undefined
+        ? findNativeHolywispBinForPublish()
+        : null;
+  if (bin) {
+    const argv = ["publish", pkgDir, "--json", "--tag", distTag, "--access", pkgAccess];
+    for (const t of targets) {
+      argv.push("--registry", t);
+    }
+    if (otp) argv.push("--otp", String(otp));
+    if (dryRun) argv.push("--dry-run");
+    let rawOut = "";
+    try {
+      rawOut = String(
+        execFn(bin, argv, {
+          cwd: pkgDir,
+          env: { ...env, HOME: homeDir },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }) || "",
+      );
+    } catch (err) {
+      rawOut = String(err?.stdout || "");
+      if (!rawOut.trim()) {
+        return {
+          ok: false,
+          engine: "c11",
+          registry: targets[0],
+          registries: targets,
+          name: pkg.name,
+          baseVersion: pkg.version,
+          version: pkg.version,
+          tag: distTag,
+          access: pkgAccess,
+          error: String(err?.stderr || err?.message || "native publish failed").trim(),
+          results: [],
+        };
+      }
+    }
+    const lastLine = rawOut.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+    try {
+      const parsed = JSON.parse(lastLine);
+      const first = parsed.results?.[0] || {};
+      return {
+        ...parsed,
+        engine: "c11",
+        registry: targets[0],
+        registries: targets,
+        baseVersion: pkg.version,
+        url: first.url || `${targets[0]}/${encodedName}`,
+        status: first.status,
+      };
+    } catch {
+      return {
+        ok: false,
+        engine: "c11",
+        registry: targets[0],
+        registries: targets,
+        name: pkg.name,
+        baseVersion: pkg.version,
+        version: pkg.version,
+        tag: distTag,
+        access: pkgAccess,
+        error: `invalid JSON from native publish: ${lastLine.slice(0, 200)}`,
+        results: [],
+      };
+    }
+  }
 
   if (dryRun) {
     const results = targets.map((base) => {
@@ -777,7 +929,8 @@ export async function publishPackage({
         authSource: auth.source,
         status: res.status,
         error: res.error,
-        otpRequired: res.status === 401 && /otp|one-time password/i.test(String(res.error || "")),
+        otpRequired: Boolean(res.otpRequired),
+        wwwAuthenticate: res.wwwAuthenticate,
       });
     } else {
       results.push({

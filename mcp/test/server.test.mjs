@@ -18,7 +18,7 @@ import { discoverSuites, parseTestSummary } from "../lib/test_runner.mjs";
 import { createTheme, renderBrailleChart, renderResponsiveTable, renderSparkline, visibleWidth } from "../lib/tui.mjs";
 import { createRuntime, executeTool, handleRpcMessage, HOLYWISP_TOOLS } from "../server.mjs";
 
-test("MCP initialize and tools/list expose all 61 tools", async () => {
+test("MCP initialize and tools/list expose all 64 tools", async () => {
   const notifications = [];
   const runtime = createRuntime((method, params) => notifications.push({ method, params }));
 
@@ -26,8 +26,8 @@ test("MCP initialize and tools/list expose all 61 tools", async () => {
   assert.equal(init.result.serverInfo.name, "holywisp-mcp");
 
   const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, runtime);
-  assert.equal(list.result.tools.length, 61);
-  assert.equal(HOLYWISP_TOOLS.length, 61);
+  assert.equal(list.result.tools.length, 64);
+  assert.equal(HOLYWISP_TOOLS.length, 64);
   const names = new Set(list.result.tools.map((t) => t.name));
   for (const required of [
     "hw_list",

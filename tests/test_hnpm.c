@@ -70,6 +70,7 @@ extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t o
 extern int hw_hnpm_pick_version(const char *pkg_name, const char *req_range, const hw_semver_override *overrides,
                                 size_t noverrides, const char *const *versions, size_t nversions, size_t *out_idx);
 extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+extern int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
 
 extern int hw_hnpm_cas_root(char *out, size_t out_cap);
 extern int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_dir, int readonly_mode);
@@ -87,6 +88,26 @@ extern int hw_hnpm_update_apply_staged(const char *staged_path, const char *dest
 
 extern int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
 extern void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
+
+typedef struct {
+	char registry[256];
+	char auth_type[16];
+	char token[512];
+	char header_value[600];
+	int always_auth;
+	char source[128];
+} hw_hnpm_auth;
+
+extern int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap);
+extern int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap);
+extern int hw_hnpm_resolve_auth(const char *registry, const char *pkg_name, hw_hnpm_auth *out);
+extern int hw_hnpm_load_token_for_registry(const char *registry, char *out, size_t out_cap);
+extern int hw_hnpm_write_npmrc_auth(const char *registry, const char *token);
+extern int hw_hnpm_remove_npmrc_auth(const char *registry);
+extern int hw_hnpm_format_publish_json(const char *registry, const char *name, const char *ver, const char *tag,
+                                       int is_public, const char *sri, const char *sha1_hex, const char *tree_hex,
+                                       const char *extra_json, size_t extra_len, const char *b64, size_t b64_len,
+                                       size_t tgz_len, int for_npmjs, char **out_body, size_t *out_len);
 
 static void write_tar_hdr(uint8_t *hdr, const char *name, char type, uint64_t mode, uint64_t size,
                           const char *linkname) {
@@ -253,6 +274,9 @@ static void test_resolver_semver_overrides_and_github(void) {
 
 	CHECK_EQ(hw_hnpm_build_packument_url("https://pm.eli.gift/", "@scope/pkg", url, sizeof(url)), 0);
 	CHECK_STR(url, "https://pm.eli.gift/@scope%2Fpkg");
+
+	CHECK_EQ(hw_hnpm_build_search_url("https://pm.eli.gift/", "foo & bar#baz?x=1", url, sizeof(url)), 0);
+	CHECK_STR(url, "https://pm.eli.gift/-/v1/search?text=foo%20%26%20bar%23baz%3Fx%3D1");
 
 	printf("ok resolver_semver_overrides_and_github\n");
 	fflush(stdout);
@@ -452,6 +476,152 @@ static void test_blake3_vectors(void) {
 	fflush(stdout);
 }
 
+static void test_npmrc_auth_isolation_and_publish_json(void) {
+	char norm[256], hkey[256];
+	CHECK_EQ(hw_hnpm_normalize_registry_url("pm", norm, sizeof(norm)), 0);
+	CHECK_STR(norm, "https://pm.eli.gift");
+	CHECK_EQ(hw_hnpm_normalize_registry_url("npmjs", norm, sizeof(norm)), 0);
+	CHECK_STR(norm, "https://registry.npmjs.org");
+	CHECK_EQ(hw_hnpm_registry_host_key("https://REGISTRY.npmjs.org/", hkey, sizeof(hkey)), 0);
+	CHECK_STR(hkey, "//registry.npmjs.org/");
+
+	char dir_tmpl[128];
+	hw_test_tmp(dir_tmpl, sizeof(dir_tmpl), "hnpm-auth");
+	CHECK(mkdtemp(dir_tmpl) != NULL, "mkdtemp");
+
+	char rc_path[256];
+	snprintf(rc_path, sizeof(rc_path), "%s/custom.npmrc", dir_tmpl);
+	FILE *f = fopen(rc_path, "w");
+	CHECK(f != NULL, "open custom.npmrc");
+	fputs("# //registry.npmjs.org/:_authToken=commented-out-tok\n"
+	      "; _authToken=semicolon-comment-tok\n"
+	      "@sysce:registry=https://pm.eli.gift/\n"
+	      "//pm.eli.gift/:_authToken=pm-secret-tok\n"
+	      "//registry.npmjs.org/:_authToken=${TEST_NPMJS_VAR}\n"
+	      "//custom.reg.local/:username=vida\n"
+	      "//custom.reg.local/:_password=c2VjcmV0\n"
+	      "//custom.reg.local/:always-auth=true\n",
+	      f);
+	fclose(f);
+
+	const char *old_uc = getenv("NPM_CONFIG_USERCONFIG");
+	const char *old_hw = getenv("HW_NPM_TOKEN");
+	const char *old_nt = getenv("NPM_TOKEN");
+	const char *old_nat = getenv("NODE_AUTH_TOKEN");
+	const char *old_oidc_u = getenv("ACTIONS_ID_TOKEN_REQUEST_URL");
+	const char *old_oidc_t = getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+	char s_uc[256] = "", s_hw[256] = "", s_nt[256] = "", s_nat[256] = "", s_ou[256] = "", s_ot[256] = "";
+	if (old_uc) snprintf(s_uc, sizeof(s_uc), "%s", old_uc);
+	if (old_hw) snprintf(s_hw, sizeof(s_hw), "%s", old_hw);
+	if (old_nt) snprintf(s_nt, sizeof(s_nt), "%s", old_nt);
+	if (old_nat) snprintf(s_nat, sizeof(s_nat), "%s", old_nat);
+	if (old_oidc_u) snprintf(s_ou, sizeof(s_ou), "%s", old_oidc_u);
+	if (old_oidc_t) snprintf(s_ot, sizeof(s_ot), "%s", old_oidc_t);
+
+	setenv("NPM_CONFIG_USERCONFIG", rc_path, 1);
+	unsetenv("HW_NPM_TOKEN");
+	unsetenv("NPM_TOKEN");
+	unsetenv("NODE_AUTH_TOKEN");
+	unsetenv("ACTIONS_ID_TOKEN_REQUEST_URL");
+	unsetenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+	unsetenv("TEST_NPMJS_VAR");
+
+	/* pm.eli.gift token MUST NOT leak to registry.npmjs.org (and commented lines ignored). */
+	hw_hnpm_auth auth;
+	CHECK_EQ(hw_hnpm_resolve_auth("https://pm.eli.gift", NULL, &auth), 0);
+	CHECK_STR(auth.auth_type, "bearer");
+	CHECK_STR(auth.token, "pm-secret-tok");
+
+	setenv("HW_NPM_TOKEN", "hw-env-only", 1);
+	CHECK_EQ(hw_hnpm_resolve_auth("https://registry.npmjs.org", NULL, &auth), -1);
+	CHECK_STR(auth.auth_type, "none");
+	unsetenv("HW_NPM_TOKEN");
+
+	/* ${ENV_VAR} expansion works. */
+	setenv("TEST_NPMJS_VAR", "expanded-npmjs-tok", 1);
+	CHECK_EQ(hw_hnpm_resolve_auth("https://registry.npmjs.org", NULL, &auth), 0);
+	CHECK_STR(auth.token, "expanded-npmjs-tok");
+	unsetenv("TEST_NPMJS_VAR");
+
+	/* Basic auth from username + base64 _password + always-auth=true. */
+	CHECK_EQ(hw_hnpm_resolve_auth("https://custom.reg.local", NULL, &auth), 0);
+	CHECK_STR(auth.auth_type, "basic");
+	CHECK_EQ(auth.always_auth, 1);
+	CHECK_STR(auth.header_value, "Basic dmlkYTpzZWNyZXQ=");
+
+	/* OIDC trusted publishing detection on registry.npmjs.org. */
+	setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.example", 1);
+	setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "oidc-jwt", 1);
+	CHECK_EQ(hw_hnpm_resolve_auth("https://registry.npmjs.org", NULL, &auth), 0);
+	CHECK_STR(auth.auth_type, "oidc");
+	unsetenv("ACTIONS_ID_TOKEN_REQUEST_URL");
+	unsetenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+
+	/* Writer preserves other lines, lands at 0600, updates cleanly. */
+	CHECK_EQ(hw_hnpm_write_npmrc_auth("https://registry.npmjs.org", "new-tok-123"), 0);
+	struct stat st;
+	CHECK_EQ(stat(rc_path, &st), 0);
+	CHECK_EQ((st.st_mode & 0777), 0600);
+	char tok[128];
+	CHECK_EQ(hw_hnpm_load_token_for_registry("https://registry.npmjs.org", tok, sizeof(tok)), 0);
+	CHECK_STR(tok, "new-tok-123");
+	CHECK_EQ(hw_hnpm_load_token_for_registry("https://pm.eli.gift", tok, sizeof(tok)), 0);
+	CHECK_STR(tok, "pm-secret-tok");
+	CHECK_EQ(hw_hnpm_remove_npmrc_auth("https://registry.npmjs.org"), 0);
+	CHECK_EQ(hw_hnpm_load_token_for_registry("https://registry.npmjs.org", tok, sizeof(tok)), -1);
+	CHECK_EQ(hw_hnpm_load_token_for_registry("https://pm.eli.gift", tok, sizeof(tok)), 0);
+	CHECK_STR(tok, "pm-secret-tok");
+
+	/* npmjs.org PUT payload contains _id, access, dist.tarball, dist.shasum, dist.integrity, and _attachments length.
+	 */
+	char *body = NULL;
+	size_t body_len = 0;
+	CHECK_EQ(hw_hnpm_format_publish_json("https://registry.npmjs.org/", "@scope/pkg", "1.0.0", "latest", 1,
+	                                     "sha512-abc==", "deadbeef", NULL, NULL, 0, "AQID", 4, 3, 1, &body, &body_len),
+	         0);
+	CHECK(body != NULL, "body non-null");
+	CHECK(strstr(body, "\"_id\":\"@scope/pkg\"") != NULL, "root _id");
+	CHECK(strstr(body, "\"access\":\"public\"") != NULL, "access public");
+	CHECK(strstr(body, "\"_id\":\"@scope/pkg@1.0.0\"") != NULL, "version _id");
+	CHECK(strstr(body, "\"tarball\":\"https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz\"") != NULL,
+	      "dist.tarball");
+	CHECK(strstr(body, "\"shasum\":\"deadbeef\"") != NULL, "dist.shasum");
+	CHECK(strstr(body, "\"integrity\":\"sha512-abc==\"") != NULL, "dist.integrity");
+	CHECK(strstr(body, "\"length\":3") != NULL, "_attachments.length");
+	CHECK(strstr(body, "\"visibility\"") == NULL, "npmjs omits pm visibility field");
+	free(body);
+
+	if (s_uc[0])
+		setenv("NPM_CONFIG_USERCONFIG", s_uc, 1);
+	else
+		unsetenv("NPM_CONFIG_USERCONFIG");
+	if (s_hw[0])
+		setenv("HW_NPM_TOKEN", s_hw, 1);
+	else
+		unsetenv("HW_NPM_TOKEN");
+	if (s_nt[0])
+		setenv("NPM_TOKEN", s_nt, 1);
+	else
+		unsetenv("NPM_TOKEN");
+	if (s_nat[0])
+		setenv("NODE_AUTH_TOKEN", s_nat, 1);
+	else
+		unsetenv("NODE_AUTH_TOKEN");
+	if (s_ou[0])
+		setenv("ACTIONS_ID_TOKEN_REQUEST_URL", s_ou, 1);
+	else
+		unsetenv("ACTIONS_ID_TOKEN_REQUEST_URL");
+	if (s_ot[0])
+		setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", s_ot, 1);
+	else
+		unsetenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+
+	unlink(rc_path);
+	rmdir(dir_tmpl);
+	printf("ok npmrc_auth_isolation_and_publish_json\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -460,6 +630,7 @@ int main(void) {
 	test_self_update_verify_and_priv_split();
 	test_audit_table_formatting();
 	test_blake3_vectors();
+	test_npmrc_auth_isolation_and_publish_json();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

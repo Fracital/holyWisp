@@ -69,6 +69,7 @@ import {
   fetchRegistryCatalog,
   NPMJS_REGISTRY,
   npmLogin,
+  npmLogout,
   npmWhoami,
   publishPackage,
   renderRegistryBrowseTable,
@@ -1037,6 +1038,16 @@ export const HOLYWISP_TOOLS = [
     },
   },
   {
+    name: "hw_npm_logout",
+    description: "Revoke the stored bearer token (DELETE /-/user/token/<tok>) and remove scoped auth lines for the target registry from ~/.npmrc (0600).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        registry: { type: "string", description: `Registry URL or alias ('pm', 'npmjs'; default ${NPMJS_REGISTRY}).` },
+      },
+    },
+  },
+  {
     name: "hw_npm_sync",
     description:
       "Scan consumer repos for dependencies published in the holyWisp npm registry and report or apply updates.",
@@ -1561,6 +1572,13 @@ export async function executeTool(name, args = {}, ctx = {}) {
         password: args.password || null,
         otp: args.otp || null,
         persist: args.persist ?? true,
+        fetchImpl: ctx.fetchImpl || globalThis.fetch,
+      });
+      return { data: res };
+    }
+    case "hw_npm_logout": {
+      const res = await npmLogout({
+        registry: args.registry || NPMJS_REGISTRY,
         fetchImpl: ctx.fetchImpl || globalThis.fetch,
       });
       return { data: res };

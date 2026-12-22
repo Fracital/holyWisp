@@ -31,9 +31,25 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#define HW_NPM_DEFAULT_REGISTRY "https://pm.eli.gift/"
+#define HW_NPM_DEFAULT_REGISTRY  "https://pm.eli.gift/"
+#define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
 
 /* Forward declarations matching sibling src/npm modules. */
+typedef struct {
+	char www_authenticate[256];
+	char npm_notice[256];
+	int otp_required;
+} hw_hnpm_http_meta;
+
+typedef struct {
+	char registry[256];
+	char auth_type[16]; /* "none", "bearer", "basic", "oidc" */
+	char token[512];
+	char header_value[600];
+	int always_auth;
+	char source[128];
+} hw_hnpm_auth;
+
 typedef struct {
 	char *path;
 	char *name;
@@ -59,7 +75,13 @@ extern int hw_hnpm_lock_load_cached(const char *lock_path, const char *pkg_path,
                                     hw_hnpm_lock *out, int *out_cache_hit);
 extern int hw_hnpm_lock_write_v3(const char *lock_path, const hw_hnpm_lock *lk);
 extern int hw_hnpm_resolve_github_spec(const char *spec, char *out_url, size_t out_cap);
+extern int hw_hnpm_normalize_registry_url(const char *raw, char *out, size_t out_cap);
+extern int hw_hnpm_registry_host_key(const char *registry, char *out, size_t out_cap);
 extern int hw_hnpm_build_packument_url(const char *registry, const char *pkg_name, char *out_url, size_t out_cap);
+extern int hw_hnpm_build_search_url(const char *registry, const char *query, char *out_url, size_t out_cap);
+extern int hw_hnpm_http_request_ex(const char *method, const char *url, const char *content_type, const char *accept,
+                                   const char *auth_header, const char *otp, const uint8_t *body, size_t body_len,
+                                   uint8_t **out_body, size_t *out_len, long *out_status, hw_hnpm_http_meta *out_meta);
 extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                                    size_t *out_len, long *out_status);
 extern int hw_hnpm_http_put_json(const char *url, const char *bearer, const uint8_t *body, size_t body_len,
@@ -74,7 +96,15 @@ extern int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 extern int hw_hnpm_cf_cli(int argc, char **argv);
 extern int hw_hnpm_parse_allowlist(const char *csv, char **out_items, size_t max_items, size_t *out_count);
 
+int hw_hnpm_resolve_auth(const char *registry, const char *pkg_name, hw_hnpm_auth *out);
+int hw_hnpm_load_token_for_registry(const char *registry, char *out, size_t out_cap);
 int hw_hnpm_load_token(char *out, size_t out_cap);
+int hw_hnpm_write_npmrc_auth(const char *registry, const char *token);
+int hw_hnpm_remove_npmrc_auth(const char *registry);
+int hw_hnpm_format_publish_json(const char *registry, const char *name, const char *ver, const char *tag, int is_public,
+                                const char *sri, const char *sha1_hex, const char *tree_hex, const char *extra_json,
+                                size_t extra_len, const char *b64, size_t b64_len, size_t tgz_len, int for_npmjs,
+                                char **out_body, size_t *out_len);
 int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
 int hw_hnpm_format_pm_list(const char *catalog_json, size_t len, const hw_tui_ctx *ctx, time_t now);
 int hw_hnpm_format_pm_info(const char *packument_json, size_t len, const char *registry, const hw_tui_ctx *ctx,
@@ -224,50 +254,474 @@ int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out) {
 	return 0;
 }
 
-static int read_token_from_rc(const char *path, char *out, size_t out_cap) {
-	FILE *f = fopen(path, "r");
-	if (!f) return -1;
-	char line[512];
-	int found = -1;
-	while (fgets(line, sizeof(line), f)) {
-		const char *eq = strstr(line, "_authToken=");
-		if (eq) {
-			const char *tok = eq + strlen("_authToken=");
-			size_t n = strlen(tok);
-			while (n > 0 && (tok[n - 1] == '\n' || tok[n - 1] == '\r' || tok[n - 1] == ' ' || tok[n - 1] == '\t')) {
-				n--;
+static int npmrc_eq_ci(const char *a, const char *b) {
+	while (*a && *b) {
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static int npmrc_starts_ci(const char *s, const char *prefix) {
+	while (*prefix) {
+		if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return 0;
+		s++;
+		prefix++;
+	}
+	return 1;
+}
+
+static void npmrc_trim(char *s) {
+	size_t len = strlen(s);
+	while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' || s[len - 1] == ' ' || s[len - 1] == '\t')) {
+		s[--len] = '\0';
+	}
+	size_t lead = 0;
+	while (s[lead] == ' ' || s[lead] == '\t') lead++;
+	if (lead > 0) memmove(s, s + lead, len - lead + 1);
+}
+
+static void npmrc_expand_val(const char *raw, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	char tmp[1024];
+	snprintf(tmp, sizeof(tmp), "%s", raw ? raw : "");
+	npmrc_trim(tmp);
+	size_t tlen = strlen(tmp);
+	if (tlen >= 2 && ((tmp[0] == '"' && tmp[tlen - 1] == '"') || (tmp[0] == '\'' && tmp[tlen - 1] == '\''))) {
+		tmp[tlen - 1] = '\0';
+		memmove(tmp, tmp + 1, tlen - 1);
+	}
+	size_t o = 0;
+	const char *p = tmp;
+	while (*p && o + 1 < out_cap) {
+		if (p[0] == '$' && p[1] == '{') {
+			const char *end = strchr(p + 2, '}');
+			if (end && end > p + 2 && (size_t)(end - (p + 2)) < 128) {
+				char var[128];
+				size_t vlen = (size_t)(end - (p + 2));
+				memcpy(var, p + 2, vlen);
+				var[vlen] = '\0';
+				const char *val = getenv(var);
+				if (val) {
+					size_t l = strlen(val);
+					if (o + l >= out_cap) l = out_cap - 1 - o;
+					memcpy(out + o, val, l);
+					o += l;
+				}
+				p = end + 1;
+				continue;
 			}
-			if (n > 0 && n < out_cap) {
-				memcpy(out, tok, n);
-				out[n] = '\0';
-				found = 0;
-				break;
+		}
+		out[o++] = *p++;
+	}
+	out[o] = '\0';
+}
+
+typedef struct {
+	char auth_token[512];
+	char auth[512];
+	char username[256];
+	char password_b64[512];
+	int always_auth;
+} npmrc_auth_entry;
+
+static int npmrc_b64_decode_simple(const char *in, char *out, size_t out_cap) {
+	static const int8_t tbl[256] = {
+	    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, 52, 53, 54, 55,
+	    56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+	    13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1, -1, 26, 27, 28, 29, 30, 31, 32,
+	    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+	};
+	size_t o = 0;
+	unsigned int buf = 0;
+	int bits = 0;
+	for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
+		if (*p == '=' || *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') continue;
+		if (*p >= 128 || tbl[*p] < 0) return -1;
+		buf = (buf << 6) | (unsigned int)tbl[*p];
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			if (o + 1 >= out_cap) return -1;
+			out[o++] = (char)((buf >> bits) & 0xffu);
+		}
+	}
+	out[o] = '\0';
+	return 0;
+}
+
+static int npmrc_entry_to_auth(const npmrc_auth_entry *e, const char *registry, const char *source, hw_hnpm_auth *out) {
+	if (e->auth_token[0]) {
+		snprintf(out->registry, sizeof(out->registry), "%s", registry);
+		snprintf(out->auth_type, sizeof(out->auth_type), "bearer");
+		snprintf(out->token, sizeof(out->token), "%s", e->auth_token);
+		snprintf(out->header_value, sizeof(out->header_value), "Bearer %s", e->auth_token);
+		out->always_auth = e->always_auth;
+		snprintf(out->source, sizeof(out->source), "%s", source);
+		return 0;
+	}
+	if (e->auth[0]) {
+		snprintf(out->registry, sizeof(out->registry), "%s", registry);
+		snprintf(out->auth_type, sizeof(out->auth_type), "basic");
+		snprintf(out->token, sizeof(out->token), "%s", e->auth);
+		snprintf(out->header_value, sizeof(out->header_value), "Basic %s", e->auth);
+		out->always_auth = e->always_auth;
+		snprintf(out->source, sizeof(out->source), "%s", source);
+		return 0;
+	}
+	if (e->username[0] && e->password_b64[0]) {
+		char pass[512] = "";
+		if (npmrc_b64_decode_simple(e->password_b64, pass, sizeof(pass)) == 0) {
+			char cred[800];
+			int cn = snprintf(cred, sizeof(cred), "%s:%s", e->username, pass);
+			if (cn > 0 && (size_t)cn < sizeof(cred)) {
+				char enc[1200];
+				hw_base64_encode((const uint8_t *)cred, (size_t)cn, enc, sizeof(enc));
+				snprintf(out->registry, sizeof(out->registry), "%s", registry);
+				snprintf(out->auth_type, sizeof(out->auth_type), "basic");
+				snprintf(out->token, sizeof(out->token), "%s", enc);
+				snprintf(out->header_value, sizeof(out->header_value), "Basic %s", enc);
+				out->always_auth = e->always_auth;
+				snprintf(out->source, sizeof(out->source), "%s", source);
+				return 0;
 			}
 		}
 	}
-	fclose(f);
-	return found;
+	return -1;
 }
 
-/* Read per-device Bearer token from HW_NPM_TOKEN, ~/.hnpmrc, or ~/.npmrc. */
-int hw_hnpm_load_token(char *out, size_t out_cap) {
-	if (!out || out_cap == 0) return -1;
-	out[0] = '\0';
-	const char *env = getenv("HW_NPM_TOKEN");
+static void npmrc_scan_file(const char *path, const char *target_host_key, const char *scope_key, char *out_scoped_reg,
+                            size_t scoped_reg_cap, npmrc_auth_entry *host_e, npmrc_auth_entry *bare_e) {
+	FILE *f = fopen(path, "r");
+	if (!f) return;
+	char line[2048];
+	while (fgets(line, sizeof(line), f)) {
+		npmrc_trim(line);
+		if (!line[0] || line[0] == '#' || line[0] == ';') continue;
+		char *eq = strchr(line, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		char key[512];
+		snprintf(key, sizeof(key), "%s", line);
+		npmrc_trim(key);
+		char val[1024];
+		npmrc_expand_val(eq + 1, val, sizeof(val));
+
+		if (key[0] == '/' && key[1] == '/') {
+			char *colon = strchr(key, ':');
+			if (!colon) continue;
+			*colon = '\0';
+			char hkey[300];
+			snprintf(hkey, sizeof(hkey), "%s", key);
+			npmrc_trim(hkey);
+			size_t hlen = strlen(hkey);
+			if (hlen > 0 && hkey[hlen - 1] != '/' && hlen + 2 < sizeof(hkey)) {
+				hkey[hlen] = '/';
+				hkey[hlen + 1] = '\0';
+			}
+			char field[128];
+			snprintf(field, sizeof(field), "%s", colon + 1);
+			npmrc_trim(field);
+			if (target_host_key && npmrc_eq_ci(hkey, target_host_key)) {
+				if (strcmp(field, "_authToken") == 0 && val[0]) {
+					snprintf(host_e->auth_token, sizeof(host_e->auth_token), "%s", val);
+				} else if (strcmp(field, "_auth") == 0 && val[0]) {
+					snprintf(host_e->auth, sizeof(host_e->auth), "%s", val);
+				} else if (strcmp(field, "username") == 0 && val[0]) {
+					snprintf(host_e->username, sizeof(host_e->username), "%s", val);
+				} else if (strcmp(field, "_password") == 0 && val[0]) {
+					snprintf(host_e->password_b64, sizeof(host_e->password_b64), "%s", val);
+				} else if (strcmp(field, "always-auth") == 0) {
+					host_e->always_auth = npmrc_eq_ci(val, "true");
+				}
+			}
+			continue;
+		}
+		if (scope_key && out_scoped_reg && !out_scoped_reg[0] && key[0] == '@' && npmrc_eq_ci(key, scope_key) &&
+		    val[0]) {
+			(void)hw_hnpm_normalize_registry_url(val, out_scoped_reg, scoped_reg_cap);
+			continue;
+		}
+		if (strcmp(key, "_authToken") == 0 && val[0] && !bare_e->auth_token[0]) {
+			snprintf(bare_e->auth_token, sizeof(bare_e->auth_token), "%s", val);
+		} else if (strcmp(key, "token") == 0 && val[0] && !bare_e->auth_token[0]) {
+			snprintf(bare_e->auth_token, sizeof(bare_e->auth_token), "%s", val);
+		} else if (strcmp(key, "_auth") == 0 && val[0] && !bare_e->auth[0]) {
+			snprintf(bare_e->auth, sizeof(bare_e->auth), "%s", val);
+		} else if (strcmp(key, "username") == 0 && val[0] && !bare_e->username[0]) {
+			snprintf(bare_e->username, sizeof(bare_e->username), "%s", val);
+		} else if (strcmp(key, "_password") == 0 && val[0] && !bare_e->password_b64[0]) {
+			snprintf(bare_e->password_b64, sizeof(bare_e->password_b64), "%s", val);
+		} else if (strcmp(key, "always-auth") == 0) {
+			bare_e->always_auth = npmrc_eq_ci(val, "true");
+		}
+	}
+	fclose(f);
+}
+
+static int npmrc_userconfig_path(char *out, size_t out_cap) {
+	const char *env = getenv("NPM_CONFIG_USERCONFIG");
+	if (!env || !env[0]) env = getenv("npm_config_userconfig");
 	if (env && env[0]) {
-		int n = snprintf(out, out_cap, "%s", env);
-		return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+		return (snprintf(out, out_cap, "%s", env) < (int)out_cap) ? 0 : -1;
 	}
 	const char *home = getenv("HOME");
 	if (!home || !home[0]) return -1;
-	char rc[512];
-	if (snprintf(rc, sizeof(rc), "%s/.hnpmrc", home) < (int)sizeof(rc)) {
-		if (read_token_from_rc(rc, out, out_cap) == 0) return 0;
+	return (snprintf(out, out_cap, "%s/.npmrc", home) < (int)out_cap) ? 0 : -1;
+}
+
+/*
+ * Resolve auth for a specific registry without leaking tokens across hosts.
+ * Order:
+ *   1. Registry-specific env var (HW_NPM_TOKEN for pm.eli.gift/custom; NPM_TOKEN /
+ *      NODE_AUTH_TOKEN / OIDC for registry.npmjs.org).
+ *   2. Exact //<host>/ host-scoped entry in ./.npmrc, $NPM_CONFIG_USERCONFIG (or
+ *      ~/.npmrc), then ~/.hnpmrc.
+ *   3. Bare fallback in ./.npmrc or userconfig (and ~/.hnpmrc only for non-npmjs).
+ */
+int hw_hnpm_resolve_auth(const char *registry, const char *pkg_name, hw_hnpm_auth *out) {
+	if (!out) return -1;
+	memset(out, 0, sizeof(*out));
+	snprintf(out->auth_type, sizeof(out->auth_type), "none");
+
+	char scope_key[128] = "";
+	if (pkg_name && pkg_name[0] == '@') {
+		const char *slash = strchr(pkg_name, '/');
+		if (slash && slash > pkg_name + 1 && (size_t)(slash - pkg_name) < 110) {
+			snprintf(scope_key, sizeof(scope_key), "%.*s:registry", (int)(slash - pkg_name), pkg_name);
+		}
 	}
-	if (snprintf(rc, sizeof(rc), "%s/.npmrc", home) < (int)sizeof(rc)) {
-		if (read_token_from_rc(rc, out, out_cap) == 0) return 0;
+
+	char user_rc[512] = "";
+	int has_user_rc = (npmrc_userconfig_path(user_rc, sizeof(user_rc)) == 0);
+	char hnpm_rc[512] = "";
+	const char *home = getenv("HOME");
+	int has_hnpm_rc = (home && home[0] &&
+	                   snprintf(hnpm_rc, sizeof(hnpm_rc), "%s/.hnpmrc", home) < (int)sizeof(hnpm_rc));
+
+	char target_reg[256] = "";
+	if (registry && registry[0]) {
+		if (hw_hnpm_normalize_registry_url(registry, target_reg, sizeof(target_reg)) != 0) return -1;
+	} else {
+		/* When caller did not force a registry, allow @scope:registry= override. */
+		char scoped_reg[256] = "";
+		npmrc_auth_entry d1, d2;
+		memset(&d1, 0, sizeof(d1));
+		memset(&d2, 0, sizeof(d2));
+		if (scope_key[0]) {
+			npmrc_scan_file(".npmrc", NULL, scope_key, scoped_reg, sizeof(scoped_reg), &d1, &d2);
+			if (!scoped_reg[0] && has_user_rc) {
+				npmrc_scan_file(user_rc, NULL, scope_key, scoped_reg, sizeof(scoped_reg), &d1, &d2);
+			}
+			if (!scoped_reg[0] && has_hnpm_rc) {
+				npmrc_scan_file(hnpm_rc, NULL, scope_key, scoped_reg, sizeof(scoped_reg), &d1, &d2);
+			}
+		}
+		if (scoped_reg[0]) {
+			snprintf(target_reg, sizeof(target_reg), "%s", scoped_reg);
+		} else {
+			if (hw_hnpm_normalize_registry_url(NULL, target_reg, sizeof(target_reg)) != 0) return -1;
+		}
 	}
+	snprintf(out->registry, sizeof(out->registry), "%s", target_reg);
+
+	char host_key[300] = "";
+	if (hw_hnpm_registry_host_key(target_reg, host_key, sizeof(host_key)) != 0) return -1;
+	int is_npmjs = npmrc_eq_ci(host_key, "//registry.npmjs.org/");
+
+	/* 1. Registry-specific environment variables. */
+	if (is_npmjs) {
+		const char *nt = getenv("NPM_TOKEN");
+		if (nt && nt[0]) {
+			snprintf(out->auth_type, sizeof(out->auth_type), "bearer");
+			snprintf(out->token, sizeof(out->token), "%s", nt);
+			snprintf(out->header_value, sizeof(out->header_value), "Bearer %s", nt);
+			snprintf(out->source, sizeof(out->source), "env:NPM_TOKEN");
+			return 0;
+		}
+		const char *nat = getenv("NODE_AUTH_TOKEN");
+		if (nat && nat[0]) {
+			snprintf(out->auth_type, sizeof(out->auth_type), "bearer");
+			snprintf(out->token, sizeof(out->token), "%s", nat);
+			snprintf(out->header_value, sizeof(out->header_value), "Bearer %s", nat);
+			snprintf(out->source, sizeof(out->source), "env:NODE_AUTH_TOKEN");
+			return 0;
+		}
+		const char *oidc_url = getenv("ACTIONS_ID_TOKEN_REQUEST_URL");
+		const char *oidc_tok = getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+		if (oidc_url && oidc_url[0] && oidc_tok && oidc_tok[0]) {
+			snprintf(out->auth_type, sizeof(out->auth_type), "oidc");
+			snprintf(out->source, sizeof(out->source), "oidc:github-actions");
+			return 0;
+		}
+	} else {
+		const char *hw = getenv("HW_NPM_TOKEN");
+		if (hw && hw[0]) {
+			snprintf(out->auth_type, sizeof(out->auth_type), "bearer");
+			snprintf(out->token, sizeof(out->token), "%s", hw);
+			snprintf(out->header_value, sizeof(out->header_value), "Bearer %s", hw);
+			snprintf(out->source, sizeof(out->source), "env:HW_NPM_TOKEN");
+			return 0;
+		}
+	}
+
+	/* 2. Scan project .npmrc, userconfig, and ~/.hnpmrc (host-scoped entries first). */
+	npmrc_auth_entry proj_h, proj_b, user_h, user_b, hnpm_h, hnpm_b;
+	memset(&proj_h, 0, sizeof(proj_h));
+	memset(&proj_b, 0, sizeof(proj_b));
+	memset(&user_h, 0, sizeof(user_h));
+	memset(&user_b, 0, sizeof(user_b));
+	memset(&hnpm_h, 0, sizeof(hnpm_h));
+	memset(&hnpm_b, 0, sizeof(hnpm_b));
+
+	npmrc_scan_file(".npmrc", host_key, NULL, NULL, 0, &proj_h, &proj_b);
+	if (has_user_rc) npmrc_scan_file(user_rc, host_key, NULL, NULL, 0, &user_h, &user_b);
+	if (has_hnpm_rc) npmrc_scan_file(hnpm_rc, host_key, NULL, NULL, 0, &hnpm_h, &hnpm_b);
+
+	char src[128];
+	snprintf(src, sizeof(src), ".npmrc:%s", host_key);
+	if (npmrc_entry_to_auth(&proj_h, target_reg, src, out) == 0) return 0;
+	snprintf(src, sizeof(src), "userconfig:%s", host_key);
+	if (npmrc_entry_to_auth(&user_h, target_reg, src, out) == 0) return 0;
+	snprintf(src, sizeof(src), "~/.hnpmrc:%s", host_key);
+	if (npmrc_entry_to_auth(&hnpm_h, target_reg, src, out) == 0) return 0;
+
+	/* 3. Bare fallbacks (never leak ~/.hnpmrc bare token to registry.npmjs.org). */
+	if (npmrc_entry_to_auth(&proj_b, target_reg, ".npmrc:bare", out) == 0) return 0;
+	if (npmrc_entry_to_auth(&user_b, target_reg, "userconfig:bare", out) == 0) return 0;
+	if (!is_npmjs && npmrc_entry_to_auth(&hnpm_b, target_reg, "~/.hnpmrc:bare", out) == 0) return 0;
+
 	return -1;
+}
+
+int hw_hnpm_load_token_for_registry(const char *registry, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	out[0] = '\0';
+	hw_hnpm_auth auth;
+	if (hw_hnpm_resolve_auth(registry, NULL, &auth) != 0 || !auth.token[0]) return -1;
+	int n = snprintf(out, out_cap, "%s", auth.token);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
+/* Read Bearer token for default registry (HW_NPM_REGISTRY or pm.eli.gift). */
+int hw_hnpm_load_token(char *out, size_t out_cap) {
+	return hw_hnpm_load_token_for_registry(NULL, out, out_cap);
+}
+
+/* Atomically upsert //<host>/:_authToken=<token> in $NPM_CONFIG_USERCONFIG or ~/.npmrc (0600). */
+int hw_hnpm_write_npmrc_auth(const char *registry, const char *token) {
+	if (!token || !token[0]) return -1;
+	char host_key[300];
+	if (hw_hnpm_registry_host_key(registry, host_key, sizeof(host_key)) != 0) return -1;
+	char rc_path[512];
+	if (npmrc_userconfig_path(rc_path, sizeof(rc_path)) != 0) return -1;
+
+	char prefix[336];
+	snprintf(prefix, sizeof(prefix), "%s:_authToken=", host_key);
+
+	char clean_tok[512];
+	size_t ti = 0;
+	for (const char *p = token; *p && ti + 1 < sizeof(clean_tok); p++) {
+		if (*p == '\r' || *p == '\n') continue;
+		clean_tok[ti++] = *p;
+	}
+	clean_tok[ti] = '\0';
+	if (ti == 0) return -1;
+
+	char tmp_path[560];
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", rc_path, (long)getpid());
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0) return -1;
+	(void)fchmod(fd, 0600);
+	FILE *out = fdopen(fd, "w");
+	if (!out) {
+		close(fd);
+		unlink(tmp_path);
+		return -1;
+	}
+
+	int replaced = 0;
+	FILE *in = fopen(rc_path, "r");
+	if (in) {
+		char line[2048];
+		while (fgets(line, sizeof(line), in)) {
+			if (npmrc_starts_ci(line, prefix)) {
+				if (!replaced) {
+					fprintf(out, "%s%s\n", prefix, clean_tok);
+					replaced = 1;
+				}
+			} else {
+				fputs(line, out);
+				size_t l = strlen(line);
+				if (l > 0 && line[l - 1] != '\n') fputc('\n', out);
+			}
+		}
+		fclose(in);
+	}
+	if (!replaced) fprintf(out, "%s%s\n", prefix, clean_tok);
+	if (fclose(out) != 0) {
+		unlink(tmp_path);
+		return -1;
+	}
+	if (rename(tmp_path, rc_path) != 0) {
+		unlink(tmp_path);
+		return -1;
+	}
+	return 0;
+}
+
+/* Remove scoped auth keys for registry from $NPM_CONFIG_USERCONFIG or ~/.npmrc (0600). */
+int hw_hnpm_remove_npmrc_auth(const char *registry) {
+	char host_key[300];
+	if (hw_hnpm_registry_host_key(registry, host_key, sizeof(host_key)) != 0) return -1;
+	char rc_path[512];
+	if (npmrc_userconfig_path(rc_path, sizeof(rc_path)) != 0) return -1;
+	FILE *in = fopen(rc_path, "r");
+	if (!in) return 0;
+
+	char p_tok[336], p_auth[336], p_user[336], p_pass[336];
+	snprintf(p_tok, sizeof(p_tok), "%s:_authToken=", host_key);
+	snprintf(p_auth, sizeof(p_auth), "%s:_auth=", host_key);
+	snprintf(p_user, sizeof(p_user), "%s:username=", host_key);
+	snprintf(p_pass, sizeof(p_pass), "%s:_password=", host_key);
+
+	char tmp_path[560];
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", rc_path, (long)getpid());
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		fclose(in);
+		return -1;
+	}
+	(void)fchmod(fd, 0600);
+	FILE *out = fdopen(fd, "w");
+	if (!out) {
+		close(fd);
+		fclose(in);
+		unlink(tmp_path);
+		return -1;
+	}
+
+	char line[2048];
+	while (fgets(line, sizeof(line), in)) {
+		if (npmrc_starts_ci(line, p_tok) || npmrc_starts_ci(line, p_auth) || npmrc_starts_ci(line, p_user) ||
+		    npmrc_starts_ci(line, p_pass)) {
+			continue;
+		}
+		fputs(line, out);
+	}
+	fclose(in);
+	if (fclose(out) != 0) {
+		unlink(tmp_path);
+		return -1;
+	}
+	if (rename(tmp_path, rc_path) != 0) {
+		unlink(tmp_path);
+		return -1;
+	}
+	return 0;
 }
 
 static uint8_t *slurp_file(const char *path, size_t *out_len) {
@@ -820,12 +1274,160 @@ static int json_extract_bool_field(const char *json, const char *key, int *out_v
 	return -1;
 }
 
+int hw_hnpm_format_publish_json(const char *registry, const char *name, const char *ver, const char *tag, int is_public,
+                                const char *sri, const char *sha1_hex, const char *tree_hex, const char *extra_json,
+                                size_t extra_len, const char *b64, size_t b64_len, size_t tgz_len, int for_npmjs,
+                                char **out_body, size_t *out_len) {
+	if (!registry || !name || !ver || !tag || !sri || !sha1_hex || !b64 || !out_body || !out_len) return -1;
+	*out_body = NULL;
+	*out_len = 0;
+
+	char norm_reg[256];
+	if (hw_hnpm_normalize_registry_url(registry, norm_reg, sizeof(norm_reg)) != 0) return -1;
+	const char *base_name = name;
+	if (name[0] == '@') {
+		const char *sl = strchr(name, '/');
+		if (sl && sl[1]) base_name = sl + 1;
+	}
+	char att_name[512];
+	snprintf(att_name, sizeof(att_name), "%s-%s.tgz", name, ver);
+	char tarball_url[768];
+	snprintf(tarball_url, sizeof(tarball_url), "%s/%s/-/%s-%s.tgz", norm_reg, name, base_name, ver);
+	const char *access_str = is_public ? "public" : "restricted";
+
+	char *body = NULL;
+	size_t body_len = 0;
+	size_t body_cap = 0;
+	char hdr_a[1536];
+	char hdr_b[1024];
+	int hlen_a = 0;
+	if (for_npmjs) {
+		hlen_a = snprintf(hdr_a, sizeof(hdr_a),
+		                  "{\"_id\":\"%s\",\"name\":\"%s\",\"access\":\"%s\",\"dist-tags\":{\"%s\":\"%s\"},"
+		                  "\"versions\":{\"%s\":{\"_id\":\"%s@%s\",\"name\":\"%s\",\"version\":\"%s\","
+		                  "\"dist\":{\"integrity\":\"%s\",\"shasum\":\"%s\",\"tarball\":\"%s\"}",
+		                  name, name, access_str, tag, ver, ver, name, ver, name, ver, sri, sha1_hex, tarball_url);
+	} else {
+		hlen_a = snprintf(hdr_a, sizeof(hdr_a),
+		                  "{\"_id\":\"%s\",\"name\":\"%s\",\"access\":\"%s\",\"visibility\":\"%s\","
+		                  "\"dist-tags\":{\"%s\":\"%s\"},"
+		                  "\"versions\":{\"%s\":{\"_id\":\"%s@%s\",\"name\":\"%s\",\"version\":\"%s\","
+		                  "\"dist\":{\"integrity\":\"%s\",\"shasum\":\"%s\",\"tarball\":\"%s\"},"
+		                  "\"filesTreeSha512\":\"%s\"",
+		                  name, name, access_str, is_public ? "public" : "private", tag, ver, ver, name, ver, name, ver,
+		                  sri, sha1_hex, tarball_url, tree_hex ? tree_hex : "");
+	}
+	int hlen_b = snprintf(hdr_b, sizeof(hdr_b),
+	                      "}},\"_attachments\":{\"%s\":{\"content_type\":\"application/octet-stream\","
+	                      "\"data\":\"",
+	                      att_name);
+	if (hlen_a <= 0 || (size_t)hlen_a >= sizeof(hdr_a) || hlen_b <= 0 || (size_t)hlen_b >= sizeof(hdr_b)) return -1;
+
+	char tail[96];
+	int tlen = snprintf(tail, sizeof(tail), "\",\"length\":%zu}}}", tgz_len);
+	if (tlen <= 0 || (size_t)tlen >= sizeof(tail)) return -1;
+
+	if (buf_append_bytes(&body, &body_len, &body_cap, hdr_a, (size_t)hlen_a) != 0 ||
+	    (extra_json && extra_len > 0 && buf_append_bytes(&body, &body_len, &body_cap, extra_json, extra_len) != 0) ||
+	    buf_append_bytes(&body, &body_len, &body_cap, hdr_b, (size_t)hlen_b) != 0 ||
+	    buf_append_bytes(&body, &body_len, &body_cap, b64, b64_len) != 0 ||
+	    buf_append_bytes(&body, &body_len, &body_cap, tail, (size_t)tlen) != 0) {
+		free(body);
+		return -1;
+	}
+	*out_body = body;
+	*out_len = body_len;
+	return 0;
+}
+
+static int push_target_reg(char targets[][256], size_t *ntargets, size_t max_targets, const char *raw) {
+	if (!raw || !raw[0] || *ntargets >= max_targets) return 0;
+	if (npmrc_eq_ci(raw, "both")) {
+		(void)push_target_reg(targets, ntargets, max_targets, HW_NPM_DEFAULT_REGISTRY);
+		(void)push_target_reg(targets, ntargets, max_targets, HW_NPM_UPSTREAM_REGISTRY);
+		return 0;
+	}
+	char norm[256];
+	if (hw_hnpm_normalize_registry_url(raw, norm, sizeof(norm)) != 0) return -1;
+	for (size_t i = 0; i < *ntargets; i++) {
+		if (npmrc_eq_ci(targets[i], norm)) return 0;
+	}
+	snprintf(targets[*ntargets], 256, "%s", norm);
+	(*ntargets)++;
+	return 0;
+}
+
+static int add_target_regs_csv(char targets[][256], size_t *ntargets, size_t max_targets, const char *csv) {
+	if (!csv || !csv[0]) return 0;
+	const char *p = csv;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ',') p++;
+		if (!*p) break;
+		const char *end = p;
+		while (*end && *end != ',') end++;
+		char item[256];
+		size_t len = (size_t)(end - p);
+		while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+		if (len > 0 && len < sizeof(item)) {
+			memcpy(item, p, len);
+			item[len] = '\0';
+			if (push_target_reg(targets, ntargets, max_targets, item) != 0) return -1;
+		}
+		p = end;
+	}
+	return 0;
+}
+
+static int is_npmjs_registry(const char *reg) {
+	char hk[300];
+	if (hw_hnpm_registry_host_key(reg, hk, sizeof(hk)) != 0) return 0;
+	return npmrc_eq_ci(hk, "//registry.npmjs.org/");
+}
+
+static int build_tgz_payload(const pack_list *pl, uint8_t **out_tgz, size_t *out_len, char sri[HW_SRI_MAX_LEN],
+                             char sha1_hex[HW_SHA1_LEN * 2 + 1], char **out_b64, size_t *out_b64_len) {
+	hw_estargz_index idx;
+	memset(&idx, 0, sizeof(idx));
+	const char *const *cpaths = (const char *const *)pl->paths;
+	const uint8_t *const *ccont = (const uint8_t *const *)pl->contents;
+	if (hw_estargz_build_tar_gz(cpaths, ccont, pl->sizes, pl->count, out_tgz, out_len, &idx) != 0) {
+		return -1;
+	}
+	uint8_t tgz_sha512[HW_SHA512_LEN];
+	hw_sha512(*out_tgz, *out_len, tgz_sha512);
+	hw_sri_format_sha512(tgz_sha512, sri, HW_SRI_MAX_LEN);
+	uint8_t tgz_sha1[HW_SHA1_LEN];
+	hw_sha1(*out_tgz, *out_len, tgz_sha1);
+	bytes_to_hex_lower(tgz_sha1, HW_SHA1_LEN, sha1_hex);
+	size_t b64_cap = HW_BASE64_LEN(*out_len);
+	char *b64 = malloc(b64_cap);
+	if (!b64) {
+		hw_estargz_index_clear(&idx);
+		free(*out_tgz);
+		*out_tgz = NULL;
+		return -1;
+	}
+	hw_base64_encode(*out_tgz, *out_len, b64, b64_cap);
+	hw_estargz_index_clear(&idx);
+	*out_b64 = b64;
+	*out_b64_len = strlen(b64);
+	return 0;
+}
+
 static int cmd_publish(int argc, char **argv) {
 	const char *dir = ".";
 	int force_private = 0;
 	int force_public = 0;
+	int also_npmjs = 0;
+	int force_both = 0;
+	int as_json = 0;
 	const char *tag = "latest";
+	const char *otp = getenv("NPM_CONFIG_OTP");
+	if (!otp || !otp[0]) otp = getenv("npm_config_otp");
 	int dry_run = 0;
+	char targets[8][256];
+	size_t ntargets = 0;
+
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--private") == 0) {
 			force_private = 1;
@@ -839,6 +1441,22 @@ static int cmd_publish(int argc, char **argv) {
 			}
 		} else if (strcmp(argv[i], "--tag") == 0 && i + 1 < argc) {
 			tag = argv[++i];
+		} else if (strncmp(argv[i], "--tag=", 6) == 0) {
+			tag = argv[i] + 6;
+		} else if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
+			(void)add_target_regs_csv(targets, &ntargets, 8, argv[++i]);
+		} else if (strncmp(argv[i], "--registry=", 11) == 0) {
+			(void)add_target_regs_csv(targets, &ntargets, 8, argv[i] + 11);
+		} else if (strcmp(argv[i], "--both") == 0) {
+			force_both = 1;
+		} else if (strcmp(argv[i], "--also-npmjs") == 0) {
+			also_npmjs = 1;
+		} else if (strcmp(argv[i], "--otp") == 0 && i + 1 < argc) {
+			otp = argv[++i];
+		} else if (strncmp(argv[i], "--otp=", 6) == 0) {
+			otp = argv[i] + 6;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
 		} else if (strcmp(argv[i], "--dry-run") == 0) {
 			dry_run = 1;
 		} else if (argv[i][0] != '-') {
@@ -846,18 +1464,27 @@ static int cmd_publish(int argc, char **argv) {
 		}
 	}
 
+	if (ntargets == 0) {
+		const char *env_multi = getenv("HW_NPM_PUBLISH_REGISTRIES");
+		if (env_multi && env_multi[0]) {
+			(void)add_target_regs_csv(targets, &ntargets, 8, env_multi);
+		}
+	}
+	if (ntargets == 0) {
+		const char *reg = getenv("HW_NPM_REGISTRY");
+		if (!reg || !reg[0]) reg = HW_NPM_DEFAULT_REGISTRY;
+		(void)push_target_reg(targets, &ntargets, 8, reg);
+	}
+	if (force_both) {
+		(void)push_target_reg(targets, &ntargets, 8, HW_NPM_DEFAULT_REGISTRY);
+		(void)push_target_reg(targets, &ntargets, 8, HW_NPM_UPSTREAM_REGISTRY);
+	} else if (also_npmjs) {
+		(void)push_target_reg(targets, &ntargets, 8, HW_NPM_UPSTREAM_REGISTRY);
+	}
+
 	hw_tui_ctx tui, etui;
 	hw_tui_init(&tui, stdout);
 	hw_tui_init(&etui, stderr);
-
-	char tok[256] = "";
-	if (!dry_run && hw_hnpm_load_token(tok, sizeof(tok)) != 0) {
-		hw_tui_error(&etui, "holywisp pm publish", "missing auth token",
-		             "set HW_NPM_TOKEN or add _authToken=... to ~/.hnpmrc (or pass --dry-run)");
-		return 1;
-	}
-	const char *reg = getenv("HW_NPM_REGISTRY");
-	if (!reg || !reg[0]) reg = HW_NPM_DEFAULT_REGISTRY;
 
 	char pkg_json_path[1024];
 	snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", dir);
@@ -925,171 +1552,557 @@ static int cmd_publish(int argc, char **argv) {
 		return 1;
 	}
 
-	uint8_t tree_sha512[HW_SHA512_LEN];
-	if (hw_npm_tree_hash(pl.tree, pl.count, tree_sha512) != 0) {
-		free(extra_json);
-		pack_list_free(&pl);
-		fprintf(stderr, "holywisp publish: tree hash failed\n");
-		return 1;
-	}
-	char tree_hex[HW_CAS_HEX_LEN];
-	hw_cas_hex_sha512(tree_sha512, tree_hex);
-
-	char attest_buf[512];
-	int alen = snprintf(attest_buf, sizeof(attest_buf),
-	                    "{\"schema\":\"holywisp-attest-v1\",\"filesTreeSha512\":\"%s\"}\n", tree_hex);
-	uint8_t *attest_copy = malloc((size_t)alen + 1);
-	if (!attest_copy) {
-		free(extra_json);
-		pack_list_free(&pl);
-		return 1;
-	}
-	memcpy(attest_copy, attest_buf, (size_t)alen + 1);
-	if (pack_list_push(&pl, "package/.holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0) {
-		free(attest_copy);
-		free(extra_json);
-		pack_list_free(&pl);
-		return 1;
+	/* Build npmjs tarball BEFORE appending package/.holywisp-attest.json so the
+	 * public npmjs.org artifact does not carry internal attestation metadata. */
+	int need_npmjs = 0;
+	int need_pm = 0;
+	for (size_t i = 0; i < ntargets; i++) {
+		if (is_npmjs_registry(targets[i]))
+			need_npmjs = 1;
+		else
+			need_pm = 1;
 	}
 
-	uint8_t *tgz = NULL;
-	size_t tgz_len = 0;
-	hw_estargz_index idx;
-	memset(&idx, 0, sizeof(idx));
-	const char *const *cpaths = (const char *const *)pl.paths;
-	const uint8_t *const *ccont = (const uint8_t *const *)pl.contents;
-	if (hw_estargz_build_tar_gz(cpaths, ccont, pl.sizes, pl.count, &tgz, &tgz_len, &idx) != 0) {
-		free(extra_json);
-		pack_list_free(&pl);
-		fprintf(stderr, "holywisp publish: eStargz build failed\n");
-		return 1;
-	}
-
-	uint8_t tgz_sha512[HW_SHA512_LEN];
-	hw_sha512(tgz, tgz_len, tgz_sha512);
-	char sri[HW_SRI_MAX_LEN];
-	hw_sri_format_sha512(tgz_sha512, sri, sizeof(sri));
-	uint8_t tgz_sha1[HW_SHA1_LEN];
-	hw_sha1(tgz, tgz_len, tgz_sha1);
-	char sha1_hex[HW_SHA1_LEN * 2 + 1];
-	bytes_to_hex_lower(tgz_sha1, HW_SHA1_LEN, sha1_hex);
-
-	size_t b64_cap = HW_BASE64_LEN(tgz_len);
-	char *b64 = malloc(b64_cap);
-	if (!b64) {
-		free(extra_json);
-		hw_estargz_index_clear(&idx);
-		free(tgz);
-		pack_list_free(&pl);
-		return 1;
-	}
-	hw_base64_encode(tgz, tgz_len, b64, b64_cap);
-
-	char att_name[512];
-	snprintf(att_name, sizeof(att_name), "%s-%s.tgz", name, ver);
-
-	char *body = NULL;
-	size_t body_len = 0;
-	size_t body_cap = 0;
-	int ok = 1;
-	char hdr_a[1024];
-	char hdr_b[1024];
-	int hlen_a = snprintf(hdr_a, sizeof(hdr_a),
-	                      "{\"name\":\"%s\",\"visibility\":\"%s\",\"dist-tags\":{\"%s\":\"%s\"},"
-	                      "\"versions\":{\"%s\":{\"name\":\"%s\",\"version\":\"%s\","
-	                      "\"dist\":{\"integrity\":\"%s\",\"shasum\":\"%s\"},"
-	                      "\"filesTreeSha512\":\"%s\"",
-	                      name, is_public ? "public" : "private", tag, ver, ver, name, ver, sri, sha1_hex, tree_hex);
-	int hlen_b = snprintf(hdr_b, sizeof(hdr_b),
-	                      "}},\"_attachments\":{\"%s\":{\"content_type\":\"application/octet-stream\","
-	                      "\"data\":\"",
-	                      att_name);
-	if (hlen_a <= 0 || (size_t)hlen_a >= sizeof(hdr_a) || hlen_b <= 0 || (size_t)hlen_b >= sizeof(hdr_b)) ok = 0;
-	size_t b64_len = strlen(b64);
-	const char *tail = "\"}}}";
-	size_t tail_len = strlen(tail);
-	if (ok) {
-		if (buf_append_bytes(&body, &body_len, &body_cap, hdr_a, (size_t)hlen_a) != 0 ||
-		    (extra_json && extra_len > 0 &&
-		     buf_append_bytes(&body, &body_len, &body_cap, extra_json, extra_len) != 0) ||
-		    buf_append_bytes(&body, &body_len, &body_cap, hdr_b, (size_t)hlen_b) != 0 ||
-		    buf_append_bytes(&body, &body_len, &body_cap, b64, b64_len) != 0 ||
-		    buf_append_bytes(&body, &body_len, &body_cap, tail, tail_len) != 0) {
-			ok = 0;
+	uint8_t *npm_tgz = NULL;
+	size_t npm_tgz_len = 0;
+	char npm_sri[HW_SRI_MAX_LEN] = "";
+	char npm_sha1[HW_SHA1_LEN * 2 + 1] = "";
+	char *npm_b64 = NULL;
+	size_t npm_b64_len = 0;
+	if (need_npmjs) {
+		if (build_tgz_payload(&pl, &npm_tgz, &npm_tgz_len, npm_sri, npm_sha1, &npm_b64, &npm_b64_len) != 0) {
+			free(extra_json);
+			pack_list_free(&pl);
+			fprintf(stderr, "holywisp publish: eStargz build failed (npmjs)\n");
+			return 1;
 		}
 	}
-	free(extra_json);
-	free(b64);
-	hw_estargz_index_clear(&idx);
-	free(tgz);
+
+	uint8_t *pm_tgz = NULL;
+	size_t pm_tgz_len = 0;
+	char pm_sri[HW_SRI_MAX_LEN] = "";
+	char pm_sha1[HW_SHA1_LEN * 2 + 1] = "";
+	char *pm_b64 = NULL;
+	size_t pm_b64_len = 0;
+	char tree_hex[HW_CAS_HEX_LEN] = "";
+	if (need_pm) {
+		uint8_t tree_sha512[HW_SHA512_LEN];
+		if (hw_npm_tree_hash(pl.tree, pl.count, tree_sha512) != 0) {
+			free(npm_b64);
+			free(npm_tgz);
+			free(extra_json);
+			pack_list_free(&pl);
+			fprintf(stderr, "holywisp publish: tree hash failed\n");
+			return 1;
+		}
+		hw_cas_hex_sha512(tree_sha512, tree_hex);
+		char attest_buf[512];
+		int alen = snprintf(attest_buf, sizeof(attest_buf),
+		                    "{\"schema\":\"holywisp-attest-v1\",\"filesTreeSha512\":\"%s\"}\n", tree_hex);
+		uint8_t *attest_copy = malloc((size_t)alen + 1);
+		if (!attest_copy ||
+		    (memcpy(attest_copy, attest_buf, (size_t)alen + 1),
+		     pack_list_push(&pl, "package/.holywisp-attest.json", attest_copy, (size_t)alen, 0644) != 0)) {
+			free(attest_copy);
+			free(npm_b64);
+			free(npm_tgz);
+			free(extra_json);
+			pack_list_free(&pl);
+			return 1;
+		}
+		if (build_tgz_payload(&pl, &pm_tgz, &pm_tgz_len, pm_sri, pm_sha1, &pm_b64, &pm_b64_len) != 0) {
+			free(npm_b64);
+			free(npm_tgz);
+			free(extra_json);
+			pack_list_free(&pl);
+			fprintf(stderr, "holywisp publish: eStargz build failed\n");
+			return 1;
+		}
+	}
 	pack_list_free(&pl);
 
-	if (!ok || !body) {
-		free(body);
-		fprintf(stderr, "holywisp publish: failed to build request payload\n");
-		return 1;
-	}
-
-	char url[512];
-	if (hw_hnpm_build_packument_url(reg, name, url, sizeof(url)) != 0) {
-		free(body);
-		fprintf(stderr, "holywisp publish: invalid package name '%s'\n", name);
-		return 2;
-	}
-
 	char sz_s[32], vis_pill[64], st_pill[64], pkg_at[400], maint[160];
-	hw_tui_fmt_bytes((uint64_t)tgz_len, sz_s, sizeof(sz_s));
+	size_t disp_len = need_pm ? pm_tgz_len : npm_tgz_len;
+	const char *disp_sri = need_pm ? pm_sri : npm_sri;
+	hw_tui_fmt_bytes((uint64_t)disp_len, sz_s, sizeof(sz_s));
 	hw_tui_fmt_pill(&tui, is_public ? HW_TUI_PILL_PUBLIC : HW_TUI_PILL_PRIVATE, is_public ? "public" : "private",
 	                vis_pill, sizeof(vis_pill));
 	snprintf(pkg_at, sizeof(pkg_at), "%s%s@%s%s", hw_tui_cyan(&tui), name, ver, hw_tui_reset(&tui));
 	hw_tui_fmt_maintainer(&tui, 1, maint, sizeof(maint));
 
-	if (dry_run) {
-		free(body);
-		hw_tui_fmt_pill(&tui, HW_TUI_PILL_INFO, "DRY-RUN", st_pill, sizeof(st_pill));
+	int all_ok = 1;
+	char *results_json = NULL;
+	size_t rj_len = 0, rj_cap = 0;
+	if (as_json) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, "[", 1);
+
+	if (!as_json) {
+		hw_tui_fmt_pill(&tui, dry_run ? HW_TUI_PILL_INFO : HW_TUI_PILL_VERIFIED, dry_run ? "DRY-RUN" : "PUBLISH",
+		                st_pill, sizeof(st_pill));
 		hw_tui_section(&tui, "pm publish", st_pill);
 		hw_tui_rule(&tui, 72);
 		hw_tui_kv(&tui, "package", pkg_at);
 		hw_tui_kv(&tui, "visibility", vis_pill);
 		hw_tui_kv(&tui, "tag", tag);
 		hw_tui_kv(&tui, "size", sz_s);
-		hw_tui_kv(&tui, "integrity", sri);
-		hw_tui_kv(&tui, "target", url);
+		hw_tui_kv(&tui, "integrity", disp_sri);
 		hw_tui_kv(&tui, "maintainer", maint);
-		hw_tui_hint(&tui, "re-run without --dry-run to publish to the registry");
-		return 0;
 	}
 
+	for (size_t i = 0; i < ntargets; i++) {
+		const char *treg = targets[i];
+		int for_npmjs = is_npmjs_registry(treg);
+		char url[512] = "";
+		if (hw_hnpm_build_packument_url(treg, name, url, sizeof(url)) != 0) {
+			all_ok = 0;
+			if (as_json) {
+				char row[768];
+				int rn = snprintf(
+				    row, sizeof(row),
+				    "%s{\"ok\":false,\"registry\":\"%s\",\"status\":0,\"error\":\"invalid package name\"}",
+				    i > 0 ? "," : "", treg);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				fprintf(stderr, "  [FAIL] %s: invalid package name '%s'\n", treg, name);
+			}
+			continue;
+		}
+
+		hw_hnpm_auth auth;
+		(void)hw_hnpm_resolve_auth(treg, name, &auth);
+
+		if (dry_run) {
+			if (as_json) {
+				char row[1024];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":true,\"dryRun\":true,\"registry\":\"%s\",\"url\":\"%s\","
+				                  "\"authType\":\"%s\",\"authSource\":\"%s\"}",
+				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				char tgt_s[640];
+				snprintf(tgt_s, sizeof(tgt_s), "%s (auth=%s%s%s)", url, auth.auth_type, auth.source[0] ? ":" : "",
+				         auth.source);
+				hw_tui_kv(&tui, "target", tgt_s);
+			}
+			continue;
+		}
+
+		if (strcmp(auth.auth_type, "oidc") == 0) {
+			all_ok = 0;
+			const char *emsg = "OIDC trusted publishing detected (ACTIONS_ID_TOKEN_REQUEST_URL); run via GitHub "
+			                   "Actions npm publish --provenance or supply a token";
+			if (as_json) {
+				char row[1024];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"oidc\","
+				                  "\"authSource\":\"%s\",\"status\":0,\"error\":\"%s\"}",
+				                  i > 0 ? "," : "", treg, url, auth.source, emsg);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				fprintf(stderr, "  [OIDC] %s: %s\n", treg, emsg);
+			}
+			continue;
+		}
+
+		if (!auth.header_value[0]) {
+			all_ok = 0;
+			const char *hint_env = for_npmjs ? "NPM_TOKEN" : "HW_NPM_TOKEN";
+			char emsg[320];
+			snprintf(emsg, sizeof(emsg), "missing auth token for %s (set %s or scoped entry in ~/.npmrc)", treg,
+			         hint_env);
+			if (as_json) {
+				char row[1024];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"none\","
+				                  "\"status\":401,\"error\":\"%s\"}",
+				                  i > 0 ? "," : "", treg, url, emsg);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				fprintf(stderr, "  [FAIL] %s (HTTP 401): %s\n", treg, emsg);
+			}
+			continue;
+		}
+
+		char *body = NULL;
+		size_t body_len = 0;
+		const char *use_sri = for_npmjs ? npm_sri : pm_sri;
+		const char *use_sha1 = for_npmjs ? npm_sha1 : pm_sha1;
+		const char *use_b64 = for_npmjs ? npm_b64 : pm_b64;
+		size_t use_b64_len = for_npmjs ? npm_b64_len : pm_b64_len;
+		size_t use_tgz_len = for_npmjs ? npm_tgz_len : pm_tgz_len;
+		if (hw_hnpm_format_publish_json(treg, name, ver, tag, is_public, use_sri, use_sha1, for_npmjs ? NULL : tree_hex,
+		                                extra_json, extra_len, use_b64, use_b64_len, use_tgz_len, for_npmjs, &body,
+		                                &body_len) != 0) {
+			all_ok = 0;
+			if (as_json) {
+				char row[768];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"status\":0,"
+				                  "\"error\":\"failed to build request payload\"}",
+				                  i > 0 ? "," : "", treg, url);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				fprintf(stderr, "  [FAIL] %s: failed to build request payload\n", treg);
+			}
+			continue;
+		}
+
+		uint8_t *resp = NULL;
+		size_t resp_len = 0;
+		long status = 0;
+		hw_hnpm_http_meta meta;
+		int hrc = hw_hnpm_http_request_ex("PUT", url, "application/json", "application/json", auth.header_value,
+		                                  (otp && otp[0]) ? otp : NULL, (const uint8_t *)body, body_len, &resp,
+		                                  &resp_len, &status, &meta);
+		free(body);
+
+		if (hrc != 0 || status < 200 || status >= 300) {
+			all_ok = 0;
+			char snippet[257] = "";
+			if (resp && resp_len > 0) {
+				size_t sl = resp_len > 220 ? 220 : resp_len;
+				for (size_t j = 0; j < sl; j++) {
+					unsigned char c = resp[j];
+					snippet[j] = (c == '"' || c == '\\' || c < 0x20) ? ' ' : (char)c;
+				}
+				snippet[sl] = '\0';
+			}
+			if (as_json) {
+				char row[1400];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"%s\","
+				                  "\"authSource\":\"%s\",\"status\":%ld,\"otpRequired\":%s,\"error\":\"%s\"}",
+				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source, status,
+				                  meta.otp_required ? "true" : "false", snippet[0] ? snippet : "request failed");
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				fprintf(stderr, "  [FAIL] %s (HTTP %ld)%s%s\n", url, status, snippet[0] ? ": " : "", snippet);
+				if (meta.otp_required) {
+					fprintf(stderr, "         hint: registry requires 2FA OTP; retry with --otp <code>\n");
+				}
+			}
+		} else {
+			if (as_json) {
+				char row[1024];
+				int rn = snprintf(row, sizeof(row),
+				                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"%s\","
+				                  "\"authSource\":\"%s\",\"status\":%ld}",
+				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source, status);
+				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			} else {
+				char ok_s[640];
+				snprintf(ok_s, sizeof(ok_s), "%s (HTTP %ld, %s)", url, status, auth.source);
+				hw_tui_kv(&tui, "published", ok_s);
+			}
+			if (!for_npmjs) {
+				char ev[512];
+				snprintf(ev, sizeof(ev), "%s@%s (%s, tag=%.64s)", name, ver, is_public ? "public" : "private", tag);
+				hw_hnpm_notify_lil_xan("publish", ev);
+			}
+		}
+		free(resp);
+	}
+
+	free(extra_json);
+	free(npm_b64);
+	free(npm_tgz);
+	free(pm_b64);
+	free(pm_tgz);
+
+	if (as_json) {
+		(void)buf_append_bytes(&results_json, &rj_len, &rj_cap, "]", 1);
+		printf("{\"ok\":%s,\"dryRun\":%s,\"name\":\"%s\",\"version\":\"%s\",\"tag\":\"%s\",\"access\":\"%s\","
+		       "\"results\":%s}\n",
+		       all_ok ? "true" : "false", dry_run ? "true" : "false", name, ver, tag,
+		       is_public ? "public" : "restricted", results_json ? results_json : "[]");
+		free(results_json);
+		return all_ok ? 0 : 1;
+	}
+	if (dry_run) hw_tui_hint(&tui, "re-run without --dry-run to publish to the listed registries");
+	return all_ok ? 0 : 1;
+}
+
+static int cmd_whoami(int argc, char **argv) {
+	const char *reg = HW_NPM_UPSTREAM_REGISTRY;
+	int as_json = 0;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
+			reg = argv[++i];
+		} else if (strncmp(argv[i], "--registry=", 11) == 0) {
+			reg = argv[i] + 11;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
+		}
+	}
+	char norm[256];
+	if (hw_hnpm_normalize_registry_url(reg, norm, sizeof(norm)) != 0) {
+		fprintf(stderr, "holywisp npm whoami: invalid registry '%s'\n", reg);
+		return 2;
+	}
+	hw_hnpm_auth auth;
+	(void)hw_hnpm_resolve_auth(norm, NULL, &auth);
+	if (!auth.header_value[0]) {
+		if (as_json) {
+			printf("{\"ok\":false,\"registry\":\"%s\",\"authType\":\"%s\",\"status\":401,"
+			       "\"error\":\"no credentials found\"}\n",
+			       norm, auth.auth_type);
+		} else {
+			fprintf(stderr, "holywisp npm whoami: no credentials found for %s\n", norm);
+		}
+		return 1;
+	}
+	char url[512];
+	snprintf(url, sizeof(url), "%s/-/whoami", norm);
 	uint8_t *resp = NULL;
 	size_t resp_len = 0;
 	long status = 0;
-	int hrc = hw_hnpm_http_put_json(url, tok, (const uint8_t *)body, body_len, &resp, &resp_len, &status);
-	free(body);
-	if (hrc != 0 || status < 200 || status >= 300) {
-		char emsg[900];
-		snprintf(emsg, sizeof(emsg), "PUT %s failed (HTTP %ld)%s%.*s", url, status, (resp && resp_len > 0) ? ": " : "",
-		         (int)(resp_len > 256 ? 256 : resp_len), resp ? (const char *)resp : "");
-		hw_tui_error(&etui, "holywisp pm publish", emsg,
-		             "check HW_NPM_TOKEN permissions and package version uniqueness");
+	hw_hnpm_http_meta meta;
+	int rc = hw_hnpm_http_request_ex("GET", url, NULL, "application/json", auth.header_value, NULL, NULL, 0, &resp,
+	                                 &resp_len, &status, &meta);
+	char user[256] = "";
+	if (rc == 0 && status >= 200 && status < 300 && resp) {
+		(void)extract_json_str((const char *)resp, "username", user, sizeof(user));
+		if (as_json) {
+			printf("{\"ok\":true,\"registry\":\"%s\",\"username\":\"%s\",\"authType\":\"%s\","
+			       "\"authSource\":\"%s\",\"status\":%ld}\n",
+			       norm, user, auth.auth_type, auth.source, status);
+		} else {
+			printf("%s\n", user[0] ? user : "(authenticated)");
+		}
 		free(resp);
+		return 0;
+	}
+	if (as_json) {
+		printf("{\"ok\":false,\"registry\":\"%s\",\"authType\":\"%s\",\"authSource\":\"%s\","
+		       "\"status\":%ld,\"otpRequired\":%s}\n",
+		       norm, auth.auth_type, auth.source, status, meta.otp_required ? "true" : "false");
+	} else {
+		fprintf(stderr, "holywisp npm whoami: %s returned HTTP %ld\n", url, status);
+	}
+	free(resp);
+	return 1;
+}
+
+static int cmd_login(int argc, char **argv) {
+	const char *reg = HW_NPM_UPSTREAM_REGISTRY;
+	const char *token = NULL;
+	const char *username = NULL;
+	const char *password = NULL;
+	const char *otp = getenv("NPM_CONFIG_OTP");
+	if (!otp || !otp[0]) otp = getenv("npm_config_otp");
+	int token_stdin = 0;
+	int save = 1;
+	int as_json = 0;
+
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
+			reg = argv[++i];
+		} else if (strncmp(argv[i], "--registry=", 11) == 0) {
+			reg = argv[i] + 11;
+		} else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
+			token = argv[++i];
+		} else if (strncmp(argv[i], "--token=", 8) == 0) {
+			token = argv[i] + 8;
+		} else if (strcmp(argv[i], "--token-stdin") == 0) {
+			token_stdin = 1;
+		} else if (strcmp(argv[i], "--username") == 0 && i + 1 < argc) {
+			username = argv[++i];
+		} else if (strncmp(argv[i], "--username=", 11) == 0) {
+			username = argv[i] + 11;
+		} else if (strcmp(argv[i], "--password") == 0 && i + 1 < argc) {
+			password = argv[++i];
+		} else if (strncmp(argv[i], "--password=", 11) == 0) {
+			password = argv[i] + 11;
+		} else if (strcmp(argv[i], "--otp") == 0 && i + 1 < argc) {
+			otp = argv[++i];
+		} else if (strncmp(argv[i], "--otp=", 6) == 0) {
+			otp = argv[i] + 6;
+		} else if (strcmp(argv[i], "--no-save") == 0) {
+			save = 0;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			as_json = 1;
+		}
+	}
+
+	char norm[256];
+	if (hw_hnpm_normalize_registry_url(reg, norm, sizeof(norm)) != 0) {
+		fprintf(stderr, "holywisp npm login: invalid registry '%s'\n", reg);
+		return 2;
+	}
+
+	char stdin_tok[512] = "";
+	if (token_stdin) {
+		if (!fgets(stdin_tok, sizeof(stdin_tok), stdin)) {
+			fprintf(stderr, "holywisp npm login: no token read from stdin\n");
+			return 1;
+		}
+		npmrc_trim(stdin_tok);
+		token = stdin_tok;
+	}
+
+	/* 1. Token path (first-class, verified via /-/whoami, never echoed). */
+	if (token && token[0]) {
+		char auth_hdr[600];
+		snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", token);
+		char url[512];
+		snprintf(url, sizeof(url), "%s/-/whoami", norm);
+		uint8_t *resp = NULL;
+		size_t resp_len = 0;
+		long status = 0;
+		hw_hnpm_http_meta meta;
+		int rc = hw_hnpm_http_request_ex("GET", url, NULL, "application/json", auth_hdr, NULL, NULL, 0, &resp,
+		                                 &resp_len, &status, &meta);
+		char user[256] = "";
+		if (rc != 0 || status < 200 || status >= 300) {
+			if (as_json) {
+				printf("{\"ok\":false,\"mode\":\"token\",\"registry\":\"%s\",\"status\":%ld,"
+				       "\"error\":\"token verification failed\"}\n",
+				       norm, status);
+			} else {
+				fprintf(stderr, "holywisp npm login: token rejected by %s (HTTP %ld)\n", url, status);
+			}
+			free(resp);
+			return 1;
+		}
+		if (resp) (void)extract_json_str((const char *)resp, "username", user, sizeof(user));
+		free(resp);
+		if (save && hw_hnpm_write_npmrc_auth(norm, token) != 0) {
+			fprintf(stderr, "holywisp npm login: failed to write credentials to userconfig\n");
+			return 1;
+		}
+		if (as_json) {
+			printf("{\"ok\":true,\"mode\":\"token\",\"registry\":\"%s\",\"username\":\"%s\",\"persisted\":%s}\n", norm,
+			       user, save ? "true" : "false");
+		} else {
+			printf("Logged in to %s as %s%s\n", norm, user[0] ? user : "(authenticated)",
+			       save ? " (saved to userconfig, mode 0600)" : "");
+		}
+		return 0;
+	}
+
+	/* 2. CouchDB username/password + optional npm-otp header. */
+	if (username && username[0] && password && password[0]) {
+		char url[512];
+		snprintf(url, sizeof(url), "%s/-/user/org.couchdb.user:%s", norm, username);
+		char body[1024];
+		int blen = snprintf(body, sizeof(body),
+		                    "{\"_id\":\"org.couchdb.user:%s\",\"name\":\"%s\",\"password\":\"%s\","
+		                    "\"type\":\"user\",\"roles\":[]}",
+		                    username, username, password);
+		if (blen <= 0 || (size_t)blen >= sizeof(body)) return 1;
+		uint8_t *resp = NULL;
+		size_t resp_len = 0;
+		long status = 0;
+		hw_hnpm_http_meta meta;
+		int rc = hw_hnpm_http_request_ex("PUT", url, "application/json", "application/json", NULL,
+		                                 (otp && otp[0]) ? otp : NULL, (const uint8_t *)body, (size_t)blen, &resp,
+		                                 &resp_len, &status, &meta);
+		char ret_tok[512] = "";
+		if (rc == 0 && status >= 200 && status < 300 && resp) {
+			(void)extract_json_str((const char *)resp, "token", ret_tok, sizeof(ret_tok));
+		}
+		free(resp);
+		if (!ret_tok[0]) {
+			if (as_json) {
+				printf("{\"ok\":false,\"mode\":\"couchdb\",\"registry\":\"%s\",\"status\":%ld,"
+				       "\"otpRequired\":%s}\n",
+				       norm, status, meta.otp_required ? "true" : "false");
+			} else {
+				fprintf(stderr, "holywisp npm login: CouchDB login to %s failed (HTTP %ld)%s\n", norm, status,
+				        meta.otp_required ? " (OTP required: retry with --otp <code>)" : "");
+			}
+			return 1;
+		}
+		if (save && hw_hnpm_write_npmrc_auth(norm, ret_tok) != 0) {
+			memset(ret_tok, 0, sizeof(ret_tok));
+			fprintf(stderr, "holywisp npm login: failed to write credentials to userconfig\n");
+			return 1;
+		}
+		memset(ret_tok, 0, sizeof(ret_tok));
+		if (as_json) {
+			printf("{\"ok\":true,\"mode\":\"couchdb\",\"registry\":\"%s\",\"username\":\"%s\",\"persisted\":%s}\n",
+			       norm, username, save ? "true" : "false");
+		} else {
+			printf("Logged in to %s as %s%s\n", norm, username, save ? " (saved to userconfig, mode 0600)" : "");
+		}
+		return 0;
+	}
+
+	/* 3. Official web-login session initiation (POST /-/v1/login).
+	 * Note: https://www.npmjs.com/login is behind Cloudflare challenge (HTTP 403
+	 * cf-mitigated: challenge), so headless form POST is not supported here. */
+	char host[128] = "devbox";
+	(void)gethostname(host, sizeof(host) - 1);
+	char url[512];
+	snprintf(url, sizeof(url), "%s/-/v1/login", norm);
+	char body[256];
+	int blen = snprintf(body, sizeof(body), "{\"hostname\":\"%s\"}", host);
+	uint8_t *resp = NULL;
+	size_t resp_len = 0;
+	long status = 0;
+	hw_hnpm_http_meta meta;
+	int rc = hw_hnpm_http_request_ex("POST", url, "application/json", "application/json", NULL, NULL,
+	                                 (const uint8_t *)body, (size_t)blen, &resp, &resp_len, &status, &meta);
+	char login_url[512] = "";
+	char done_url[512] = "";
+	if (rc == 0 && status >= 200 && status < 300 && resp) {
+		(void)extract_json_str((const char *)resp, "loginUrl", login_url, sizeof(login_url));
+		(void)extract_json_str((const char *)resp, "doneUrl", done_url, sizeof(done_url));
+	}
+	free(resp);
+	if (login_url[0]) {
+		if (as_json) {
+			printf("{\"ok\":true,\"mode\":\"web\",\"registry\":\"%s\",\"loginUrl\":\"%s\",\"doneUrl\":\"%s\"}\n", norm,
+			       login_url, done_url);
+		} else {
+			printf("Open %s in a browser to complete login.\n", login_url);
+			if (done_url[0]) printf("doneUrl: %s\n", done_url);
+		}
+		return 0;
+	}
+	if (as_json) {
+		printf("{\"ok\":false,\"mode\":\"web\",\"registry\":\"%s\",\"status\":%ld,"
+		       "\"error\":\"web login unavailable; pass --token or --token-stdin\"}\n",
+		       norm, status);
+	} else {
+		fprintf(stderr,
+		        "holywisp npm login: %s returned HTTP %ld; https://www.npmjs.com/login is gated by Cloudflare "
+		        "challenge. Use --token <tok> or --token-stdin.\n",
+		        url, status);
+	}
+	return 1;
+}
+
+static int cmd_logout(int argc, char **argv) {
+	const char *reg = HW_NPM_UPSTREAM_REGISTRY;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
+			reg = argv[++i];
+		} else if (strncmp(argv[i], "--registry=", 11) == 0) {
+			reg = argv[i] + 11;
+		}
+	}
+	char norm[256];
+	if (hw_hnpm_normalize_registry_url(reg, norm, sizeof(norm)) != 0) {
+		fprintf(stderr, "holywisp npm logout: invalid registry '%s'\n", reg);
+		return 2;
+	}
+	hw_hnpm_auth auth;
+	if (hw_hnpm_resolve_auth(norm, NULL, &auth) == 0 && strcmp(auth.auth_type, "bearer") == 0 && auth.token[0]) {
+		char url[768];
+		snprintf(url, sizeof(url), "%s/-/user/token/%s", norm, auth.token);
+		uint8_t *resp = NULL;
+		size_t resp_len = 0;
+		long status = 0;
+		(void)hw_hnpm_http_request_ex("DELETE", url, NULL, "application/json", auth.header_value, NULL, NULL, 0, &resp,
+		                              &resp_len, &status, NULL);
+		free(resp);
+	}
+	if (hw_hnpm_remove_npmrc_auth(norm) != 0) {
+		fprintf(stderr, "holywisp npm logout: failed to update userconfig\n");
 		return 1;
 	}
-	hw_tui_fmt_pill(&tui, HW_TUI_PILL_VERIFIED, "VERIFIED", st_pill, sizeof(st_pill));
-	char http_s[576];
-	snprintf(http_s, sizeof(http_s), "%s (HTTP %ld)", url, status);
-	hw_tui_section(&tui, "pm publish", st_pill);
-	hw_tui_rule(&tui, 72);
-	hw_tui_kv(&tui, "package", pkg_at);
-	hw_tui_kv(&tui, "visibility", vis_pill);
-	hw_tui_kv(&tui, "tag", tag);
-	hw_tui_kv(&tui, "size", sz_s);
-	hw_tui_kv(&tui, "integrity", sri);
-	hw_tui_kv(&tui, "registry", http_s);
-	hw_tui_kv(&tui, "maintainer", maint);
-	char ev[512];
-	snprintf(ev, sizeof(ev), "%s@%s (%s, tag=%.64s)", name, ver, is_public ? "public" : "private", tag);
-	hw_hnpm_notify_lil_xan("publish", ev);
-	free(resp);
+	printf("Logged out from %s\n", norm);
 	return 0;
 }
 
@@ -1133,7 +2146,10 @@ static int cmd_pkg(int argc, char **argv) {
 		free(resp);
 		return 0;
 	} else if (strcmp(sub, "search") == 0 && argc >= 3) {
-		snprintf(url, sizeof(url), "%s%s-/v1/search?text=%s", reg, slash, argv[2]);
+		if (hw_hnpm_build_search_url(reg, argv[2], url, sizeof(url)) != 0) {
+			fprintf(stderr, "holywisp pkg search: invalid query or registry URL\n");
+			return 2;
+		}
 	} else if (strcmp(sub, "browse") == 0) {
 		snprintf(url, sizeof(url), "%s%s-/v1/catalog", reg, slash);
 	} else {
@@ -1830,7 +2846,13 @@ static int cmd_pm_search(int argc, char **argv) {
 	(void)hw_hnpm_load_token(tok, sizeof(tok));
 
 	char url[512];
-	snprintf(url, sizeof(url), "%s%s-/v1/search?text=%s", reg, slash, query);
+	if (hw_hnpm_build_search_url(reg, query, url, sizeof(url)) != 0) {
+		hw_tui_ctx etui;
+		hw_tui_init(&etui, stderr);
+		hw_tui_error(&etui, "holywisp pm search", "invalid search query or registry URL",
+		             "usage: holywisp pm search <query> [--json]");
+		return 2;
+	}
 	uint8_t *resp = NULL;
 	size_t resp_len = 0;
 	long status = 0;
@@ -1955,6 +2977,9 @@ static int cmd_pm(int argc, char **argv) {
 	if (strcmp(sub, "install") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 0);
 	if (strcmp(sub, "ci") == 0) return cmd_install_or_ci(argc - 1, argv + 1, 1);
 	if (strcmp(sub, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
+	if (strcmp(sub, "login") == 0 || strcmp(sub, "signin") == 0) return cmd_login(argc - 1, argv + 1);
+	if (strcmp(sub, "whoami") == 0) return cmd_whoami(argc - 1, argv + 1);
+	if (strcmp(sub, "logout") == 0) return cmd_logout(argc - 1, argv + 1);
 	if (strcmp(sub, "build") == 0) {
 		return cmd_pm_wrapped("pm build", hw_hnpm_pm_build_cli, argc - 1, argv + 1,
 		                      "check HW_NPM_REGISTRY and output directory write permissions");
@@ -2005,7 +3030,9 @@ int hw_hnpm_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "pack") == 0) return cmd_pack(argc - 1, argv + 1);
 	if (strcmp(cmd, "publish") == 0) return cmd_publish(argc - 1, argv + 1);
 	if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 1, argv + 1);
-	if (strcmp(cmd, "pm") == 0) return cmd_pm(argc - 1, argv + 1);
+	if (strcmp(cmd, "pm") == 0 || strcmp(cmd, "npm") == 0) return cmd_pm(argc - 1, argv + 1);
+	if (strcmp(cmd, "login") == 0 || strcmp(cmd, "signin") == 0) return cmd_login(argc - 1, argv + 1);
+	if (strcmp(cmd, "logout") == 0) return cmd_logout(argc - 1, argv + 1);
 	if (strcmp(cmd, "cold") == 0) return hw_cold_main(argc - 1, argv + 1);
 	if (strcmp(cmd, "pm-build") == 0) return hw_hnpm_pm_build_cli(argc - 1, argv + 1);
 	if (strcmp(cmd, "pm-verify") == 0) return hw_hnpm_pm_verify_cli(argc - 1, argv + 1);

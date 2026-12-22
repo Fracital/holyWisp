@@ -10,6 +10,7 @@ import {
   formatNightlyVersion,
   NPMJS_REGISTRY,
   npmLogin,
+  npmLogout,
   npmWhoami,
   parseNpmrc,
   parsePackageRegistrySpec,
@@ -468,6 +469,54 @@ test("publishPackage dual-publishes to pm.eli.gift and registry.npmjs.org with p
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("401 with www-authenticate: otp header sets otpRequired and NPM_CONFIG_USERCONFIG + npmLogout work", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hw-otp-hdr-"));
+  const rcFile = path.join(tmp, "custom.npmrc");
+  try {
+    fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "otp-demo", version: "1.0.0" }), "utf8");
+    fs.writeFileSync(
+      rcFile,
+      "# comment ignored\n//pm.eli.gift/:_authToken=pm-keep\n//registry.npmjs.org/:_authToken=npm-otp-tok\n",
+      "utf8",
+    );
+    const env = { NPM_CONFIG_USERCONFIG: rcFile };
+    const fetchImpl = async () =>
+      new Response(JSON.stringify({ error: "unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json", "www-authenticate": "otp" },
+      });
+
+    const pub = await publishPackage({
+      dir: tmp,
+      registry: NPMJS_REGISTRY,
+      nightly: false,
+      env,
+      homeDir: "/nonexistent",
+      fetchImpl,
+    });
+    assert.equal(pub.ok, false);
+    assert.equal(pub.results[0].otpRequired, true);
+    assert.equal(pub.results[0].wwwAuthenticate, "otp");
+
+    const deleted = [];
+    const logoutFetch = async (url, init) => {
+      deleted.push({ url, method: init?.method });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const out = await npmLogout({ registry: NPMJS_REGISTRY, env, homeDir: "/nonexistent", fetchImpl: logoutFetch });
+    assert.equal(out.ok, true);
+    assert.equal(out.remoteRevoked, true);
+    assert.equal(deleted[0].method, "DELETE");
+    assert.match(deleted[0].url, /\/-\/user\/token\/npm-otp-tok$/);
+    const left = fs.readFileSync(rcFile, "utf8");
+    assert.match(left, /\/\/pm\.eli\.gift\/:_authToken=pm-keep/);
+    assert.doesNotMatch(left, /npm-otp-tok/);
+    assert.equal(fs.statSync(rcFile).mode & 0o777, 0o600);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
