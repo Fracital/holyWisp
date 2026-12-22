@@ -463,7 +463,40 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 		if (dir[0]) {
 			snprintf(cfg_path, sizeof(cfg_path), "%.1000s/wrangler.toml", dir);
 		} else {
-			copy_trunc(cfg_path, sizeof(cfg_path), "edge/pm-cdn/wrangler.toml");
+			/* Resolve default wrangler.toml independent of caller cwd (e.g. ctest inside build/<dir>). */
+			static const char *const rel = "edge/pm-cdn/wrangler.toml";
+			const char *env_root = getenv("HOLYWISP_REPO_ROOT");
+			char cand[1024] = "";
+			if (env_root && env_root[0]) {
+				snprintf(cand, sizeof(cand), "%.980s/%s", env_root, rel);
+				if (access(cand, R_OK) == 0) copy_trunc(cfg_path, sizeof(cfg_path), cand);
+			}
+			if (!cfg_path[0] && access(rel, R_OK) == 0) {
+				copy_trunc(cfg_path, sizeof(cfg_path), rel);
+			}
+			if (!cfg_path[0]) {
+				char base[PATH_MAX] = "";
+				ssize_t elen = readlink("/proc/self/exe", base, sizeof(base) - 1);
+				if (elen > 0) {
+					base[elen] = '\0';
+				} else if (!getcwd(base, sizeof(base))) {
+					base[0] = '\0';
+				}
+				while (base[0]) {
+					char *sl = strrchr(base, '/');
+					if (!sl) break;
+					*sl = '\0';
+					if (!base[0]) break;
+					if (strlen(base) + 1 + strlen(rel) < sizeof(cand)) {
+						snprintf(cand, sizeof(cand), "%s/%s", base, rel);
+						if (access(cand, R_OK) == 0) {
+							copy_trunc(cfg_path, sizeof(cfg_path), cand);
+							break;
+						}
+					}
+				}
+			}
+			if (!cfg_path[0]) copy_trunc(cfg_path, sizeof(cfg_path), rel);
 		}
 	}
 

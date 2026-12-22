@@ -87,7 +87,8 @@ static void test_cf_deploy_dry_run(void) {
 	                   "main = \"src/index.ts\"\n"
 	                   "compatibility_date = \"2026-01-01\"\n"
 	                   "[[r2_buckets]]\n"
-	                   "binding = \"BUCKET\"\n";
+	                   "binding = \"BUCKET\"\n"
+	                   "bucket_name = \"test-bucket\"\n";
 	CHECK(write(fd, toml, strlen(toml)) == (ssize_t)strlen(toml), "write toml");
 	close(fd);
 
@@ -102,7 +103,7 @@ static void test_cf_deploy_dry_run(void) {
 	CHECK(strstr(resp, "\"ok\":true") != NULL, "ok true");
 	CHECK(strstr(resp, "\"dryRun\":true") != NULL, "dryRun true");
 	CHECK(strstr(resp, "\"name\":\"test-worker\"") != NULL, "worker name");
-	CHECK(strstr(resp, "\"r2Buckets\":1") != NULL, "r2 count");
+	CHECK(strstr(resp, "\"r2Buckets\":[\"test-bucket\"]") != NULL, "r2Buckets array");
 	hw_buf_free(&out);
 	unlink(path);
 }

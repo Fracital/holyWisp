@@ -683,6 +683,11 @@ int hw_tool_service_delete(const char *args_json, hw_buf *out, char *err, size_t
 		hw_ops_buf_append_fmt(&dargs, ",\"force\":%s,\"purge\":%s,\"reload\":%s}", force ? "true" : "false",
 		                      purge ? "true" : "false", reload ? "true" : "false");
 		int rc = hw_tool_config_delete(buf_cstr(&dargs), out, err, err_cap);
+		if (rc != 0) {
+			/* hw_tool_config_delete includes config-specific targetPath/rolledBack keys that Node omits for
+			 * site-delete. */
+			write_svc_err(out, "site-delete", (err && err[0]) ? err : "Site delete failed", err, err_cap);
+		}
 		hw_buf_free(&dargs);
 		free(kind);
 		free(name);

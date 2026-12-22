@@ -688,6 +688,10 @@ static void test_parity_tools_call_keys(void) {
 	int diffs = 0;
 	for (int i = 0; comparable_tools[i]; i++) {
 		const char *name = comparable_tools[i];
+		/* Skip tools whose baseline arguments trigger live builds or production deploys. */
+		if (strcmp(name, "hw_verify") == 0 || strcmp(name, "hw_pm_deploy") == 0) {
+			continue;
+		}
 		const jval_t *entry = jget(calls, name);
 		if (!entry) continue;
 		const jval_t *args = jget(entry, "arguments");

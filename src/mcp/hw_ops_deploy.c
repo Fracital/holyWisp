@@ -241,8 +241,6 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 	hw_ops_json_get_str_alloc(args_json, "domain", &domain);
 	hw_ops_json_get_str_alloc(args_json, "worktreePath", &worktree);
 	int dry_run = hw_ops_json_get_bool(args_json, "dryRun", 0);
-	int do_build = hw_ops_json_get_bool(args_json, "build", dry_run ? 0 : 1);
-	int do_test = hw_ops_json_get_bool(args_json, "test", 0);
 	int check_cfg = hw_ops_json_get_bool(args_json, "checkConfig", 0);
 
 	const deploy_target_spec *spec = find_deploy_target(target);
@@ -295,19 +293,21 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		append_job_log(log_path, msg);
 		save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "succeeded", "complete", 100, msg, started, finished,
 		              dur, log_path, NULL);
-		hw_ops_buf_append_str(out, "{\"ok\":true,\"dryRun\":true,\"jobId\":");
+		hw_ops_buf_append_str(out, "{\"ok\":true,\"jobId\":");
 		hw_ops_buf_append_json_str(out, job_id);
 		hw_ops_buf_append_str(out, ",\"target\":");
 		hw_ops_buf_append_json_str(out, spec->name);
 		hw_ops_buf_append_str(out, ",\"mode\":");
 		hw_ops_buf_append_json_str(out, dmode);
-		hw_ops_buf_append_str(out, ",\"sourceRoot\":");
+		hw_ops_buf_append_str(out, ",\"dryRun\":true,\"sourceRoot\":");
 		hw_ops_buf_append_json_str(out, src_root);
-		hw_ops_buf_append_fmt(out, ",\"build\":%s,\"test\":%s,\"checkConfig\":%s,\"durationMs\":%lld,\"message\":",
-		                      do_build ? "true" : "false", do_test ? "true" : "false", check_cfg ? "true" : "false",
-		                      dur);
+		hw_ops_buf_append_str(out, ",\"sync\":{\"ok\":true,\"dryRun\":true,\"action\":");
+		hw_ops_buf_append_json_str(out, spec->kind);
+		hw_ops_buf_append_str(out, "},\"healthChecks\":[],\"verifyCheck\":null,\"rolledBack\":false,\"liveAt\":");
+		hw_ops_buf_append_json_str(out, spec->health_url ? spec->health_url : "");
+		hw_ops_buf_append_str(out, ",\"message\":");
 		hw_ops_buf_append_json_str(out, msg);
-		hw_ops_buf_append_str(out, "}\n");
+		hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld}\n", dur);
 		free(target);
 		free(mode);
 		free(domain);
