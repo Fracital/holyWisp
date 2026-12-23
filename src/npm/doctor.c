@@ -459,6 +459,12 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 	snprintf(bin_shim, sizeof(bin_shim), "%.*s/holywisp", (int)(sizeof(bin_shim) - 10), bin_dir);
 
 	if (fix && have_self) {
+		if (strstr(self_bin, "/.worktrees/") != NULL) {
+			report_add(r, "binary", HW_CHECK_WARN, 0,
+			           "refusing to install worktree binary %s over %s", self_bin, native_bin);
+			snprintf(out_target_bin, out_cap, "%s", native_bin);
+			return;
+		}
 		char native_dir[PATH_MAX];
 		snprintf(native_dir, sizeof(native_dir), "%.*s/bin", (int)(sizeof(native_dir) - 5), home_dir);
 		if (mkdir_p(native_dir, 0755) != 0 || mkdir_p(bin_dir, 0755) != 0) {

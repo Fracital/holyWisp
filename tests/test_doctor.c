@@ -382,11 +382,55 @@ static void test_setup_backs_up_stale_binary(void) {
 	rm_rf_simple(root);
 }
 
+static void test_setup_refuses_worktree_binary(void) {
+	char root[PATH_MAX];
+	hw_test_tmp(root, sizeof(root), "hw-doctor-wt");
+	CHECK(mkdtemp(root) != NULL, "mkdtemp failed");
+	char user_home[PATH_MAX], home_dir[PATH_MAX], native_dir[PATH_MAX], bin_dir[PATH_MAX];
+	char native[PATH_MAX], wt_root[PATH_MAX], wt_sub[PATH_MAX], self_bin[PATH_MAX];
+	join_path(user_home, sizeof(user_home), root, "user");
+	join_path(home_dir, sizeof(home_dir), root, "user/.holywisp");
+	join_path(native_dir, sizeof(native_dir), home_dir, "bin");
+	join_path(bin_dir, sizeof(bin_dir), root, "user/.local/bin");
+	join_path(native, sizeof(native), native_dir, "holywisp-bin");
+	join_path(wt_root, sizeof(wt_root), root, ".worktrees");
+	join_path(wt_sub, sizeof(wt_sub), wt_root, "feature-x");
+	join_path(self_bin, sizeof(self_bin), wt_sub, "holywisp");
+	CHECK(mkdir(user_home, 0755) == 0, "mkdir user_home");
+	CHECK(mkdir(home_dir, 0755) == 0, "mkdir home_dir");
+	CHECK(mkdir(native_dir, 0755) == 0, "mkdir native_dir");
+	CHECK(mkdir(wt_root, 0755) == 0, "mkdir .worktrees");
+	CHECK(mkdir(wt_sub, 0755) == 0, "mkdir wt_sub");
+	write_file(native, "#!/bin/sh\necho MAIN\n", 20, 0755);
+	write_file(self_bin, "#!/bin/sh\necho STALE_WT\n", 24, 0755);
+
+	char sha_before[65], sha_after[65];
+	CHECK_EQ(hw_doctor_sha256_file(native, sha_before), 0);
+
+	hw_doctor_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.user_home = user_home;
+	opts.home_dir = home_dir;
+	opts.bin_dir = bin_dir;
+	opts.self_bin = self_bin;
+	opts.path_env = bin_dir;
+	opts.offline = 1;
+	opts.skip_system_probes = 1;
+	opts.is_server_override = 0;
+	hw_doctor_report r;
+	(void)hw_setup_run(&opts, &r);
+	CHECK_EQ(hw_doctor_sha256_file(native, sha_after), 0);
+	CHECK_STR(sha_before, sha_after);
+	CHECK_EQ(count_backups(native_dir, "holywisp-bin.bak-"), 0);
+	rm_rf_simple(root);
+}
+
 int main(void) {
 	RUN(test_sha256_file_known);
 	RUN(test_doctor_detects_and_setup_repairs);
 	RUN(test_elf_needed_check_and_text);
 	RUN(test_shim_with_missing_target_fails);
 	RUN(test_setup_backs_up_stale_binary);
+	RUN(test_setup_refuses_worktree_binary);
 	return 0;
 }

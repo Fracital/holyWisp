@@ -345,6 +345,20 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 	}
 
 	if (strcmp(spec->kind, "remote-binary") == 0 && spec->remote_path) {
+		if (strcmp(spec->name, "holt") == 0 &&
+		    (!spec->local_dir || strcmp(spec->local_dir, "build-c/libhw_holt.so") != 0)) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = "Stale holt deploy spec: expected build-c/libhw_holt.so, refusing deploy";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "preflight", 15, emsg, started,
+			              finished, now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "preflight", emsg, err, err_cap);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
 		char local_art[1024];
 		snprintf(local_art, sizeof(local_art), "%s/%s", src_root, spec->local_dir ? spec->local_dir : "");
 		if (access(local_art, R_OK) != 0) {
