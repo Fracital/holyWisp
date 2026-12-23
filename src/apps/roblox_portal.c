@@ -337,7 +337,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 		if (portal) atomic_fetch_add(&portal->not_modified, 1);
 		resp->status = 304;
 		add_security_headers(resp, is_html);
-		if (!is_html && strncmp(rel_path, "assets/rt/", 10) == 0) {
+		if (!is_html && (strncmp(rel_path, "assets/rt/", 10) == 0 || strncmp(rel_path, "macos-studio/", 13) == 0)) {
 			add_hdr(resp, "Cross-Origin-Embedder-Policy: require-corp");
 		}
 		add_hdr(resp, etag_hdr);
@@ -349,7 +349,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	resp->status = 200;
 	snprintf(resp->content_type, sizeof(resp->content_type), "%s", mime);
 	add_security_headers(resp, is_html);
-	if (!is_html && strncmp(rel_path, "assets/rt/", 10) == 0) {
+	if (!is_html && (strncmp(rel_path, "assets/rt/", 10) == 0 || strncmp(rel_path, "macos-studio/", 13) == 0)) {
 		add_hdr(resp, "Cross-Origin-Embedder-Policy: require-corp");
 	}
 	add_hdr(resp, etag_hdr);
