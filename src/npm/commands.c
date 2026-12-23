@@ -809,7 +809,7 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
 			printf(
-			    "usage: holywisp [pm|npm] %s [pkg...] [--registry URL] [-D|--save-dev] [-g|--global] [--allow-scripts=PKG,...]\n",
+			    "usage: holywisp [pm|npm] %s [pkg...] [--registry URL] [-D|--save-dev] [-g|--global] [--local] [--allow-scripts=PKG,...]\n",
 			    cname);
 			printf("  %s\n", strict_ci ? "strict lockfile v3 verification and clean CAS install"
 			                           : "install named packages or verify package-lock.json into local CAS");
@@ -824,7 +824,8 @@ static int cmd_install_or_ci(int argc, char **argv, int strict_ci) {
 			i++;
 		} else if (!strict_ci && (strncmp(argv[i], "--registry=", 11) == 0 || strcmp(argv[i], "-D") == 0 ||
 		                          strcmp(argv[i], "--save-dev") == 0 || strcmp(argv[i], "-g") == 0 ||
-		                          strcmp(argv[i], "--global") == 0 || strcmp(argv[i], "--json") == 0)) {
+		                          strcmp(argv[i], "--global") == 0 || strcmp(argv[i], "--local") == 0 ||
+		                          strcmp(argv[i], "--json") == 0)) {
 			continue;
 		} else if (argv[i][0] == '-') {
 			fprintf(stderr, "holywisp %s: unknown flag '%s' (try 'holywisp %s --help')\n", cname, argv[i], cname);
@@ -2315,8 +2316,179 @@ static int hnpm_is_safe_pkg_rel(const char *p) {
 	return 1;
 }
 
+static int hnpm_dir_in_path(const char *dir) {
+	if (!dir || !dir[0]) return 0;
+	const char *path_env = getenv("PATH");
+	if (!path_env || !path_env[0]) return 0;
+	size_t dlen = strlen(dir);
+	while (dlen > 1 && dir[dlen - 1] == '/') dlen--;
+	const char *p = path_env;
+	while (*p) {
+		const char *sep = strchr(p, ':');
+		size_t elen = sep ? (size_t)(sep - p) : strlen(p);
+		while (elen > 1 && p[elen - 1] == '/') elen--;
+		if (elen == dlen && memcmp(p, dir, dlen) == 0) return 1;
+		if (!sep) break;
+		p = sep + 1;
+	}
+	return 0;
+}
+
+static int hnpm_resolve_global_dirs(char *base_nm, size_t base_nm_cap, char *bin_dir, size_t bin_dir_cap) {
+	const char *hw_home = getenv("HOLYWISP_HOME");
+	const char *hw_bin = getenv("HOLYWISP_BIN_DIR");
+	const char *home = getenv("HOME");
+	int is_root = (geteuid() == 0);
+
+	if (hw_home && hw_home[0]) {
+		snprintf(base_nm, base_nm_cap, "%s/global/node_modules", hw_home);
+	} else if (is_root && (!home || !home[0])) {
+		snprintf(base_nm, base_nm_cap, "/usr/local/lib/holywisp/node_modules");
+	} else if (home && home[0]) {
+		snprintf(base_nm, base_nm_cap, "%s/.holywisp/global/node_modules", home);
+	} else {
+		return -1;
+	}
+
+	if (hw_bin && hw_bin[0]) {
+		snprintf(bin_dir, bin_dir_cap, "%s", hw_bin);
+	} else if (is_root) {
+		snprintf(bin_dir, bin_dir_cap, "/usr/local/bin");
+	} else if (home && home[0]) {
+		snprintf(bin_dir, bin_dir_cap, "%s/.local/bin", home);
+	} else {
+		return -1;
+	}
+	return 0;
+}
+
+static int hnpm_verify_installed_bin(const char *link_path, char *diag, size_t diag_cap) {
+	struct stat st;
+	if (stat(link_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+		if (diag && diag_cap) snprintf(diag, diag_cap, "target missing or not a regular file");
+		return -1;
+	}
+	if (access(link_path, X_OK) != 0) {
+		if (diag && diag_cap) snprintf(diag, diag_cap, "target is not executable");
+		return -1;
+	}
+	FILE *f = fopen(link_path, "rb");
+	if (!f) {
+		if (diag && diag_cap) snprintf(diag, diag_cap, "could not open installed binary");
+		return -1;
+	}
+	unsigned char hdr[256];
+	size_t n = fread(hdr, 1, sizeof(hdr), f);
+	fclose(f);
+	if (n < 2) {
+		if (diag && diag_cap) snprintf(diag, diag_cap, "installed binary is empty");
+		return -1;
+	}
+	if (n >= 4 && hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F') return 0;
+	if (n >= 4 && ((hdr[0] == 0xfe && hdr[1] == 0xed && hdr[2] == 0xfa && (hdr[3] == 0xce || hdr[3] == 0xcf)) ||
+	               ((hdr[0] == 0xce || hdr[0] == 0xcf) && hdr[1] == 0xfa && hdr[2] == 0xed && hdr[3] == 0xfe) ||
+	               (hdr[0] == 0xca && hdr[1] == 0xfe && hdr[2] == 0xba && hdr[3] == 0xbe))) {
+		return 0;
+	}
+	if (hdr[0] == 'M' && hdr[1] == 'Z') return 0;
+	if (hdr[0] == '#' && hdr[1] == '!') {
+		size_t line_end = 2;
+		while (line_end < n && hdr[line_end] != '\n') line_end++;
+		if (line_end > 2 && hdr[line_end - 1] == '\r') {
+			if (diag && diag_cap) snprintf(diag, diag_cap, "shebang has CRLF line ending");
+			return -1;
+		}
+		size_t pos = 2;
+		while (pos < line_end && (hdr[pos] == ' ' || hdr[pos] == '\t')) pos++;
+		char interp[256];
+		size_t ii = 0;
+		while (pos < line_end && hdr[pos] != ' ' && hdr[pos] != '\t' && ii + 1 < sizeof(interp)) {
+			interp[ii++] = (char)hdr[pos++];
+		}
+		interp[ii] = '\0';
+		if (!interp[0]) {
+			if (diag && diag_cap) snprintf(diag, diag_cap, "empty shebang interpreter");
+			return -1;
+		}
+		if (interp[0] == '/' && access(interp, X_OK) != 0) {
+			if (diag && diag_cap) snprintf(diag, diag_cap, "shebang interpreter '%.180s' not executable", interp);
+			return -1;
+		}
+		return 0;
+	}
+	if (diag && diag_cap) snprintf(diag, diag_cap, "unrecognized executable format (not ELF or #! script)");
+	return -1;
+}
+
+static int hnpm_count_bins_in_json(const char *json) {
+	if (!json) return 0;
+	char *bin_raw = NULL;
+	size_t bin_len = 0;
+	if (json_extract_raw_field(json, "bin", &bin_raw, &bin_len) != 0 || !bin_raw || bin_len == 0) {
+		free(bin_raw);
+		return 0;
+	}
+	int count = 0;
+	const char *p = bin_raw;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p == '"') {
+		p++;
+		size_t oi = 0;
+		while (*p && *p != '"') {
+			if (*p == '\\' && p[1]) p++;
+			oi++;
+			p++;
+		}
+		if (oi > 0) count = 1;
+	} else if (*p == '{') {
+		p++;
+		while (*p) {
+			while (*p && *p != '"' && *p != '}') p++;
+			if (*p != '"') break;
+			p++;
+			size_t ki = 0;
+			while (*p && *p != '"') {
+				if (*p == '\\' && p[1]) p++;
+				ki++;
+				p++;
+			}
+			if (*p == '"') p++;
+			while (*p && *p != ':' && *p != '}') p++;
+			if (*p != ':') break;
+			p++;
+			while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+			if (*p != '"') break;
+			p++;
+			size_t vi = 0;
+			while (*p && *p != '"') {
+				if (*p == '\\' && p[1]) p++;
+				vi++;
+				p++;
+			}
+			if (*p == '"') p++;
+			if (ki > 0 && vi > 0) count++;
+		}
+	}
+	free(bin_raw);
+	return count;
+}
+
+static int hnpm_count_bins_in_pkg_dir(const char *pkg_dir) {
+	if (!pkg_dir || !pkg_dir[0]) return 0;
+	char pj_path[1024];
+	int n = snprintf(pj_path, sizeof(pj_path), "%s/package.json", pkg_dir);
+	if (n <= 0 || (size_t)n >= sizeof(pj_path)) return 0;
+	size_t pjl = 0;
+	uint8_t *pj = slurp_file(pj_path, &pjl);
+	if (!pj) return 0;
+	int count = hnpm_count_bins_in_json((const char *)pj);
+	free(pj);
+	return count;
+}
+
 static void hnpm_link_one_bin(const char *pkg_dir, const char *bin_dir, const char *bname, const char *brel,
-                              char *summary, size_t summary_cap) {
+                              char *summary, size_t summary_cap, int *replaced_out, char *verify_err,
+                              size_t verify_err_cap) {
 	if (!bname || !bname[0] || !brel || !brel[0]) return;
 	const char *rel = brel;
 	while (strncmp(rel, "./", 2) == 0) rel += 2;
@@ -2340,18 +2512,31 @@ static void hnpm_link_one_bin(const char *pkg_dir, const char *bin_dir, const ch
 	char link_path[1024];
 	int ln = snprintf(link_path, sizeof(link_path), "%s/%s", bin_dir, safe_bin);
 	if (ln <= 0 || (size_t)ln >= sizeof(link_path)) return;
+	struct stat existing_st;
+	int existed = (lstat(link_path, &existing_st) == 0);
 	(void)unlink(link_path);
-	if (symlink(target_abs, link_path) == 0 && summary && summary_cap > 0) {
-		size_t cur = strlen(summary);
-		if (cur + strlen(link_path) + 4 < summary_cap) {
-			snprintf(summary + cur, summary_cap - cur, "%s%s", cur ? ", " : "", link_path);
+	if (symlink(target_abs, link_path) == 0) {
+		if (existed && replaced_out) *replaced_out = 1;
+		char vdiag[256] = "";
+		if (hnpm_verify_installed_bin(link_path, vdiag, sizeof(vdiag)) != 0 && verify_err && verify_err_cap > 0 &&
+		    !verify_err[0]) {
+			snprintf(verify_err, verify_err_cap, "%.240s: %.240s", link_path, vdiag);
+		}
+		if (summary && summary_cap > 0) {
+			size_t cur = strlen(summary);
+			if (cur + strlen(link_path) + 4 < summary_cap) {
+				snprintf(summary + cur, summary_cap - cur, "%s%s", cur ? ", " : "", link_path);
+			}
 		}
 	}
 }
 
 static void hnpm_link_pkg_bins(const char *pkg_dir, const char *pkg_name, const char *bin_dir, const char *ver_json,
-                               char *summary, size_t summary_cap) {
+                               char *summary, size_t summary_cap, int *replaced_out, char *verify_err,
+                               size_t verify_err_cap) {
 	if (summary && summary_cap > 0) summary[0] = '\0';
+	if (replaced_out) *replaced_out = 0;
+	if (verify_err && verify_err_cap > 0) verify_err[0] = '\0';
 	char *bin_raw = NULL;
 	size_t bin_len = 0;
 	if (ver_json) (void)json_extract_raw_field(ver_json, "bin", &bin_raw, &bin_len);
@@ -2383,7 +2568,8 @@ static void hnpm_link_pkg_bins(const char *pkg_dir, const char *pkg_name, const 
 		}
 		brel[oi] = '\0';
 		const char *unscoped = strrchr(pkg_name, '/');
-		hnpm_link_one_bin(pkg_dir, bin_dir, unscoped ? unscoped + 1 : pkg_name, brel, summary, summary_cap);
+		hnpm_link_one_bin(pkg_dir, bin_dir, unscoped ? unscoped + 1 : pkg_name, brel, summary, summary_cap,
+		                  replaced_out, verify_err, verify_err_cap);
 	} else if (*p == '{') {
 		p++;
 		while (*p) {
@@ -2412,7 +2598,7 @@ static void hnpm_link_pkg_bins(const char *pkg_dir, const char *pkg_name, const 
 			}
 			v[vi] = '\0';
 			if (*p == '"') p++;
-			hnpm_link_one_bin(pkg_dir, bin_dir, k, v, summary, summary_cap);
+			hnpm_link_one_bin(pkg_dir, bin_dir, k, v, summary, summary_cap, replaced_out, verify_err, verify_err_cap);
 		}
 	}
 	free(bin_raw);
@@ -2422,9 +2608,10 @@ typedef struct hnpm_add_item {
 	char name[256];
 	char range[128];
 	int direct;
+	int global;
 } hnpm_add_item;
 
-static void hnpm_enqueue_deps(const char *ver_json, hnpm_add_item *q, size_t *q_count, size_t q_cap) {
+static void hnpm_enqueue_deps(const char *ver_json, hnpm_add_item *q, size_t *q_count, size_t q_cap, int global) {
 	if (!ver_json) return;
 	char *deps_raw = NULL;
 	size_t deps_len = 0;
@@ -2471,6 +2658,7 @@ static void hnpm_enqueue_deps(const char *ver_json, hnpm_add_item *q, size_t *q_
 				snprintf(q[*q_count].name, sizeof(q[*q_count].name), "%s", k);
 				snprintf(q[*q_count].range, sizeof(q[*q_count].range), "%s", v[0] ? v : "latest");
 				q[*q_count].direct = 0;
+				q[*q_count].global = global;
 				(*q_count)++;
 			}
 		}
@@ -2583,6 +2771,7 @@ int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
 }
 
 static void hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
+	if (access("package.json", F_OK) != 0) return;
 	if (hw_hnpm_update_pkg_json(pkg_name, ver, is_dev) != 0)
 		fprintf(stderr, "warning: could not update package.json\n");
 }
@@ -2591,7 +2780,7 @@ static int cmd_add_remove_update(int argc, char **argv) {
 	const char *cmd = argv[0];
 	int is_remove = (strcmp(cmd, "remove") == 0);
 	int is_dev = 0;
-	int is_global = 0;
+	int scope_mode = 0; /* 0 = auto (global for CLI bins, local for libs), 1 = --global, -1 = --local */
 	int as_json = 0;
 	const char *reg_arg = NULL;
 	const char *specs[64];
@@ -2599,8 +2788,9 @@ static int cmd_add_remove_update(int argc, char **argv) {
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-			printf("usage: holywisp [pm|npm] %s <pkg...> [--registry URL] [-D|--save-dev] [-g|--global] [--json]\n",
-			       cmd);
+			printf(
+			    "usage: holywisp [pm|npm] %s <pkg...> [--registry URL] [-D|--save-dev] [-g|--global] [--local] [--json]\n",
+			    cmd);
 			return 0;
 		}
 		if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
@@ -2616,7 +2806,11 @@ static int cmd_add_remove_update(int argc, char **argv) {
 			continue;
 		}
 		if (strcmp(argv[i], "-g") == 0 || strcmp(argv[i], "--global") == 0) {
-			is_global = 1;
+			scope_mode = 1;
+			continue;
+		}
+		if (strcmp(argv[i], "--local") == 0) {
+			scope_mode = -1;
 			continue;
 		}
 		if (strcmp(argv[i], "--json") == 0) {
@@ -2644,32 +2838,17 @@ static int cmd_add_remove_update(int argc, char **argv) {
 		return 2;
 	}
 
-	const char *home = getenv("HOME");
-	char base_nm[1024];
-	char bin_dir[1024];
-	if (is_global) {
-		const char *hw_home = getenv("HOLYWISP_HOME");
-		const char *hw_bin = getenv("HOLYWISP_BIN_DIR");
-		if (!hw_home && (!home || !home[0])) {
-			fprintf(stderr, "holywisp %s: HOME not set for --global\n", cmd);
-			return 1;
-		}
-		if (hw_home && hw_home[0]) {
-			snprintf(base_nm, sizeof(base_nm), "%s/global/node_modules", hw_home);
-		} else {
-			snprintf(base_nm, sizeof(base_nm), "%s/.holywisp/global/node_modules", home);
-		}
-		if (hw_bin && hw_bin[0]) {
-			snprintf(bin_dir, sizeof(bin_dir), "%s", hw_bin);
-		} else {
-			snprintf(bin_dir, sizeof(bin_dir), "%s/.local/bin", home ? home : "");
-		}
-	} else {
-		snprintf(base_nm, sizeof(base_nm), "node_modules");
-		snprintf(bin_dir, sizeof(bin_dir), "node_modules/.bin");
+	char global_base_nm[1024] = "";
+	char global_bin_dir[1024] = "";
+	int have_global_dirs =
+	    (hnpm_resolve_global_dirs(global_base_nm, sizeof(global_base_nm), global_bin_dir, sizeof(global_bin_dir)) == 0);
+	if (scope_mode == 1 && !have_global_dirs) {
+		fprintf(stderr, "holywisp %s: HOME not set for --global\n", cmd);
+		return 1;
 	}
 
 	if (is_remove) {
+		const char *rm_base = (scope_mode == 1) ? global_base_nm : "node_modules";
 		for (size_t i = 0; i < nspecs; i++) {
 			char name[256], range[128];
 			hnpm_split_spec(specs[i], name, sizeof(name), range, sizeof(range));
@@ -2678,7 +2857,7 @@ static int cmd_add_remove_update(int argc, char **argv) {
 				return 2;
 			}
 			char pkg_dir[1280];
-			snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", base_nm, name);
+			snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", rm_base, name);
 			(void)hnpm_rm_rf(pkg_dir);
 			if (!as_json) printf("removed: %s\n", name);
 		}
@@ -2700,8 +2879,11 @@ static int cmd_add_remove_update(int argc, char **argv) {
 		hnpm_split_spec(specs[i], queue[q_count].name, sizeof(queue[q_count].name), queue[q_count].range,
 		                sizeof(queue[q_count].range));
 		queue[q_count].direct = 1;
+		queue[q_count].global = (scope_mode == 1) ? 1 : (scope_mode == -1 ? 0 : -1);
 		if (queue[q_count].name[0]) q_count++;
 	}
+
+	int path_note_printed = 0;
 
 	size_t installed_count = 0;
 	for (size_t qi = 0; qi < q_count; qi++) {
@@ -2794,8 +2976,22 @@ static int cmd_add_remove_update(int argc, char **argv) {
 			return 1;
 		}
 
+		int pkg_is_global = 0;
+		if (scope_mode == 1) {
+			pkg_is_global = 1;
+		} else if (scope_mode == -1) {
+			pkg_is_global = 0;
+		} else if (!queue[qi].direct) {
+			pkg_is_global = (queue[qi].global > 0) ? 1 : 0;
+		} else {
+			pkg_is_global = (hnpm_count_bins_in_json(ver_json) >= 1 && have_global_dirs) ? 1 : 0;
+		}
+
+		const char *pkg_base_nm = pkg_is_global ? global_base_nm : "node_modules";
+		const char *pkg_bin_dir = pkg_is_global ? global_bin_dir : "node_modules/.bin";
+
 		char pkg_dir[1280];
-		snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", base_nm, pkg);
+		snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", pkg_base_nm, pkg);
 		(void)hnpm_rm_rf(pkg_dir);
 		if (hnpm_mkdir_p(pkg_dir) != 0 || hw_hnpm_extract_tar_gz(tgz, tgz_len, pkg_dir, 0) != 0) {
 			fprintf(stderr, "holywisp %s: failed to extract %s@%s into %s\n", cmd, pkg, resolved_ver, pkg_dir);
@@ -2805,17 +3001,49 @@ static int cmd_add_remove_update(int argc, char **argv) {
 			return 1;
 		}
 
+		/* Some registries omit "bin" from the packument and only ship it inside the tarball's package.json.
+		 * In auto mode for a direct package, promote a CLI package to global install once detected. */
+		if (scope_mode == 0 && queue[qi].direct && !pkg_is_global && have_global_dirs &&
+		    hnpm_count_bins_in_pkg_dir(pkg_dir) >= 1) {
+			(void)hnpm_rm_rf(pkg_dir);
+			(void)rmdir("node_modules");
+			pkg_is_global = 1;
+			pkg_base_nm = global_base_nm;
+			pkg_bin_dir = global_bin_dir;
+			snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", pkg_base_nm, pkg);
+			(void)hnpm_rm_rf(pkg_dir);
+			if (hnpm_mkdir_p(pkg_dir) != 0 || hw_hnpm_extract_tar_gz(tgz, tgz_len, pkg_dir, 0) != 0) {
+				fprintf(stderr, "holywisp %s: failed to extract %s@%s into %s\n", cmd, pkg, resolved_ver, pkg_dir);
+				free(tgz);
+				free(ver_json);
+				free(queue);
+				return 1;
+			}
+		}
+
 		char bin_summary[1024] = "";
-		hnpm_link_pkg_bins(pkg_dir, pkg, bin_dir, ver_json, bin_summary, sizeof(bin_summary));
-		hnpm_enqueue_deps(ver_json, queue, &q_count, 128);
-		if (queue[qi].direct && !is_global) {
+		char bin_verify_err[512] = "";
+		int bin_replaced = 0;
+		hnpm_link_pkg_bins(pkg_dir, pkg, pkg_bin_dir, ver_json, bin_summary, sizeof(bin_summary), &bin_replaced,
+		                   bin_verify_err, sizeof(bin_verify_err));
+		hnpm_enqueue_deps(ver_json, queue, &q_count, 128, pkg_is_global);
+		if (queue[qi].direct && !pkg_is_global) {
 			hnpm_update_pkg_json(pkg, resolved_ver, is_dev);
 		}
 		if (!as_json) {
 			if (bin_summary[0]) {
-				printf("+ %s@%s (%zu B) from %s (bin: %s)\n", pkg, resolved_ver, tgz_len, used_reg, bin_summary);
+				printf("+ %s@%s (%zu B) from %s (bin: %s%s)\n", pkg, resolved_ver, tgz_len, used_reg, bin_summary,
+				       bin_replaced ? ", replaced" : "");
 			} else {
 				printf("+ %s@%s (%zu B) from %s\n", pkg, resolved_ver, tgz_len, used_reg);
+			}
+			if (bin_verify_err[0]) {
+				fprintf(stderr, "warning: installed bin sanity check failed: %s\n", bin_verify_err);
+			}
+			if (pkg_is_global && bin_summary[0] && !path_note_printed && !hnpm_dir_in_path(pkg_bin_dir)) {
+				printf("note: %s is not on your PATH; add it with:\n  export PATH=\"%s:$PATH\"\n", pkg_bin_dir,
+				       pkg_bin_dir);
+				path_note_printed = 1;
 			}
 		}
 		installed_count++;
