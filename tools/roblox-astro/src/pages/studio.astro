@@ -23,7 +23,7 @@
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu.wasm" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu-cpu.wasm" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu-cpu.wasm" />
-    <style>
+    <style is:global>
       html, body {
         margin: 0;
         padding: 0;
@@ -42,6 +42,9 @@
         height: 100vh;
         object-fit: contain;
         background: #0d0f14;
+      }
+      #screen {
+        z-index: 1;
       }
       #gpuscreen {
         z-index: 2;
@@ -206,9 +209,10 @@
           const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
           let qsDirty = false;
           if (!q.has('cpus') && useGpu && defaultCores >= 2) {
-            q.set('cpus', String(defaultCores));
+            q.set('cpus', useSnapshot ? '4' : String(defaultCores));
             qsDirty = true;
           }
+          if (useSnapshot && !q.has('XNU_DRAM_MIB')) { q.set('XNU_DRAM_MIB', '2048'); qsDirty = true; }
           if (useSnapshot && q.get('snapshot') !== '1') { q.set('snapshot', '1'); qsDirty = true; }
           if (useResume && q.get('resume') !== '1') { q.set('resume', '1'); qsDirty = true; }
           const wantSmp = Number(q.get('cpus') || 0) >= 2;
@@ -369,16 +373,20 @@
               } else if (kind === 'resume' && data?.ok) {
                 resumedOk = true;
                 diag.resumed = data;
-                hideHud();
                 maybeLaunchStudio();
+                if (!useGpu) {
+                  hideHud();
+                } else {
+                  setStatus(92, 'Resumed macOS snapshot, starting WindowServer + Roblox Studio...');
+                }
               } else if (kind === 'phase' && data?.phase === 'ready') {
                 maybeLaunchStudio();
                 if (!useGpu) maybeAutoSave();
               } else if (!useGpu && kind === 'frame' && data?.content) {
                 hideHud();
-              } else if (kind === 'gpuFrame' && data?.n >= 2) {
+              } else if (kind === 'gpuFrame' && data?.n >= 1) {
                 hideHud();
-                if (data.n === 2) maybeLaunchStudio();
+                if (data.n === 1) maybeLaunchStudio();
                 if (data.n === 10) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
@@ -412,6 +420,7 @@
             diskUrl: new URL(diskUrl, location.href).href,
             kernelUrl: new URL(kernelUrl, location.href).href,
             kwemuUrl: new URL(kwemuUrl, location.href).href,
+            snapshotUrl: useResume ? new URL(snapshotUrl, location.href).href : null,
             persist: useSnapshot,
           });
         } catch (err) {
