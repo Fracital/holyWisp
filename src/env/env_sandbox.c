@@ -159,7 +159,8 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 		}
 	}
 
-	if (rec->repo_path[0] && dir_exists(rec->repo_path)) {
+	int has_repo = (rec->repo_path[0] && dir_exists(rec->repo_path));
+	if (has_repo) {
 		const char *repo_s = pool_strdup(str_pool, pool_cap, &pool_off, rec->repo_path);
 		if (!repo_s || push_arg(argv_out, &argc, "--bind") != 0 || push_arg(argv_out, &argc, repo_s) != 0 ||
 		    push_arg(argv_out, &argc, "/tmp/repo") != 0) {
@@ -167,12 +168,35 @@ int hw_env_sandbox_build_argv(const hw_env_record *rec, const char *cmd, char *s
 		}
 	}
 
-	if (push_arg(argv_out, &argc, "--ro-bind-try") != 0 ||
-	    push_arg(argv_out, &argc, "/home/dev/.local/bin/holywisp") != 0 ||
-	    push_arg(argv_out, &argc, "/tmp/hw-bin/holywisp") != 0 || push_arg(argv_out, &argc, "--ro-bind-try") != 0 ||
-	    push_arg(argv_out, &argc, "/home/dev/.local/bin/holywisp-mcp") != 0 ||
-	    push_arg(argv_out, &argc, "/tmp/hw-bin/holywisp-mcp") != 0 || push_arg(argv_out, &argc, "--chdir") != 0 ||
-	    push_arg(argv_out, &argc, has_workspace ? "/tmp/workspace" : "/tmp") != 0 ||
+	static const struct {
+		const char *host_path;
+		const char *guest_path;
+	} ro_tools[] = {
+	    {"/home/dev/ida-pro-9.4", "/tmp/hw-tools/ida-pro-9.4"},
+	    {"/home/dev/ida-pro-9.5", "/tmp/hw-tools/ida-pro-9.5"},
+	    {"/home/dev/idapro.hexlic", "/tmp/hw-tools/idapro.hexlic"},
+	    {"/home/dev/.local/bin/ida64", "/tmp/hw-bin/ida64"},
+	    {"/home/dev/.local/bin/idat64", "/tmp/hw-bin/idat64"},
+	    {"/home/dev/.local/bin/idat", "/tmp/hw-bin/idat"},
+	    {"/home/dev/.local/opt/blender-5.3.0-linux-x64", "/tmp/hw-tools/blender-5.3.0-linux-x64"},
+	    {"/home/dev/.local/opt/blender-mcp", "/tmp/hw-tools/blender-mcp"},
+	    {"/home/dev/.local/bin/blender", "/tmp/hw-bin/blender"},
+	    {"/home/dev/.local/opt/node", "/tmp/hw-tools/node"},
+	    {"/home/dev/.local/opt/node-v24.22.3-linux-x64", "/tmp/hw-tools/node-v24.22.3-linux-x64"},
+	    {"/home/dev/.local/bin", "/tmp/hw-local-bin"},
+	    {"/home/dev/.local/bin/holywisp", "/tmp/hw-bin/holywisp"},
+	    {"/home/dev/.local/bin/holywisp-mcp", "/tmp/hw-bin/holywisp-mcp"},
+	};
+
+	for (size_t i = 0; i < sizeof(ro_tools) / sizeof(ro_tools[0]); i++) {
+		if (push_arg(argv_out, &argc, "--ro-bind-try") != 0 || push_arg(argv_out, &argc, ro_tools[i].host_path) != 0 ||
+		    push_arg(argv_out, &argc, ro_tools[i].guest_path) != 0) {
+			return -1;
+		}
+	}
+
+	if (push_arg(argv_out, &argc, "--chdir") != 0 ||
+	    push_arg(argv_out, &argc, has_repo ? "/tmp/repo" : (has_workspace ? "/tmp/workspace" : "/tmp")) != 0 ||
 	    push_arg(argv_out, &argc, "--") != 0 || push_arg(argv_out, &argc, "/bin/sh") != 0 ||
 	    push_arg(argv_out, &argc, "-c") != 0 || push_arg(argv_out, &argc, cmd_s) != 0) {
 		return -1;
@@ -218,10 +242,11 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	snprintf(env_toolchain, sizeof(env_toolchain), "HW_ENV_TOOLCHAIN=%s", rec->toolchain);
 	snprintf(env_vibe_sess, sizeof(env_vibe_sess), "HW_VIBE_SESS_URL=%s", rec->vibe_sess_url);
 
-	const char *envp[15] = {
-	    "PATH=/tmp/hw-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+	const char *envp[16] = {
+	    "PATH=/tmp/hw-bin:/tmp/hw-tools/node/bin:/tmp/hw-tools/blender-5.3.0-linux-x64:/tmp/hw-tools/ida-pro-9.5:/tmp/hw-local-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	    has_workspace ? "HOME=/tmp/workspace" : "HOME=/tmp",
 	    "TERM=xterm-256color",
+	    "IDAUSR=/tmp/hw-tools",
 	    "CCACHE_DIR=/tmp/hw-cache/ccache",
 	    "CARGO_HOME=/tmp/hw-cache/cargo",
 	    "CARGO_TARGET_DIR=/tmp/hw-cache/cargo-target",

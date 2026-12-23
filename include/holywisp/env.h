@@ -224,6 +224,9 @@ int hw_env_ssh_write_config(const hw_env_record *rec, char *cfg_path_out, size_t
 // Format the one-command SSH invocation (local direct or ProxyJump via devbox 172.16.5.217).
 int hw_env_ssh_format_cmd(const hw_env_record *rec, int via_jump, const char *remote_cmd, char *out, size_t cap);
 
+// Atomically sync ~/.ssh/config.d/20-holywisp-envs.conf (mode 0600, Host hw-env-<id> entries).
+int hw_env_ssh_sync_client_config(char *out_path, size_t out_cap, char *err, size_t err_cap);
+
 // ---- Capacity router (src/env/env_capacity.c) -------------------------------------------------
 
 // Decide where to run a workload: interactive stays on local host; compile/test prefers

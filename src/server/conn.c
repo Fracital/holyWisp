@@ -2658,7 +2658,24 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	opts.external_client_fd = 1;
 	opts.initial_client_events = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE)
 	                                                : (HW_EV_READ | (c->write_armed ? HW_EV_WRITE : 0));
-	opts.req = req;
+	hw_http_request req_rewritten;
+	const hw_http_request *eff_req = req;
+	if (route && route->proxy_path[0] && route->pattern[0]) {
+		size_t pat_len = route->pattern_len > 0 ? route->pattern_len : strlen(route->pattern);
+		if (strncmp(req->path, route->pattern, pat_len) == 0) {
+			const char *tail = req->path + pat_len;
+			size_t pp_len = strlen(route->proxy_path);
+			// Avoid duplicating a slash when proxy_path ends with '/' and tail starts with '/'.
+			if (pp_len > 0 && route->proxy_path[pp_len - 1] == '/' && tail[0] == '/') tail++;
+			if (pp_len + strlen(tail) < sizeof(req_rewritten.path)) {
+				req_rewritten = *req;
+				memcpy(req_rewritten.path, route->proxy_path, pp_len);
+				strcpy(req_rewritten.path + pp_len, tail);
+				eff_req = &req_rewritten;
+			}
+		}
+	}
+	opts.req = eff_req;
 	opts.initial_body = hw_buf_head(&c->rbuf);
 	opts.initial_body_len = hw_buf_avail(&c->rbuf);
 	opts.client_ip = c->ip;

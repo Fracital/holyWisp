@@ -2623,6 +2623,9 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 		}
 		rt->proxy_header_count = loc->proxy_header_count;
 		if (rt->proxy_header_count > HW_UPSTREAM_MAX_HEADERS) rt->proxy_header_count = HW_UPSTREAM_MAX_HEADERS;
+		if (loc->proxy_path[0]) {
+			copy_str(rt->proxy_path, sizeof(rt->proxy_path), loc->proxy_path);
+		}
 		for (int h = 0; h < rt->proxy_header_count; h++) {
 			rt->proxy_headers[h] = loc->proxy_headers[h];
 		}

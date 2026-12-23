@@ -824,6 +824,7 @@ int hw_env_registry_create(const hw_env_create_req *req, hw_env_record *out, cha
 	rec.updated_at = now;
 
 	if (hw_env_registry_save(&rec, err, err_cap) != 0) return -1;
+	(void)hw_env_ssh_sync_client_config(NULL, 0, NULL, 0);
 	if (out) *out = rec;
 	return 0;
 }
@@ -848,5 +849,6 @@ int hw_env_registry_delete(const char *id, char *err, size_t err_cap) {
 		}
 		return -1;
 	}
+	(void)hw_env_ssh_sync_client_config(NULL, 0, NULL, 0);
 	return 0;
 }

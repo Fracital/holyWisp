@@ -70,6 +70,7 @@ typedef struct hw_site_route {
 	char pattern[256];
 	size_t pattern_len;
 	char target[256];
+	char proxy_path[256]; // optional URI prefix from `proxy_pass http://up/prefix/;`
 	char cache_control[128];
 	int proxy_tls;
 	char proxy_sni[256];

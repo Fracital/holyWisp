@@ -372,8 +372,33 @@ static void test_sandbox_shared_caches(void) {
 	CHECK(argc > 0, "sandbox argv built");
 	CHECK(argv_has(argv, "/tmp/hw-cache/ccache"), "ccache shared cache mount present");
 	CHECK(argv_has(argv, "/tmp/hw-cache/cargo/registry"), "cargo registry shared cache mount present");
+	CHECK(argv_has_pair(argv, "/home/dev/ida-pro-9.5", "/tmp/hw-tools/ida-pro-9.5"), "IDA Pro 9.5 ro-bind present");
+	CHECK(argv_has_pair(argv, "/home/dev/idapro.hexlic", "/tmp/hw-tools/idapro.hexlic"), "IDA license ro-bind present");
+	CHECK(argv_has_pair(argv, "/home/dev/.local/opt/blender-5.3.0-linux-x64", "/tmp/hw-tools/blender-5.3.0-linux-x64"),
+	      "Blender ro-bind present");
+	CHECK(argv_has_pair(argv, "/home/dev/.local/opt/node", "/tmp/hw-tools/node"), "Node ro-bind present");
+
+	char ssh_conf[HW_ENV_PATH_MAX];
+	snprintf(ssh_conf, sizeof(ssh_conf), "%s/20-holywisp-envs.conf", g_state_dir);
+	struct stat st;
+	CHECK_EQ(stat(ssh_conf, &st), 0);
+	CHECK_EQ((st.st_mode & 0777), 0600);
+	FILE *sf = fopen(ssh_conf, "rb");
+	CHECK(sf != NULL, "ssh client config readable");
+	char sbuf[2048] = "";
+	size_t sn = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+	sbuf[sn] = '\0';
+	fclose(sf);
+	CHECK(strstr(sbuf, "Host hw-env-unit-cache-1\n") != NULL, "Host hw-env-unit-cache-1 stanza written");
+	CHECK(strstr(sbuf, "User dev\n") != NULL, "User dev written");
 
 	CHECK_EQ(hw_env_registry_delete("unit-cache-1", err, sizeof(err)), 0);
+	sf = fopen(ssh_conf, "rb");
+	CHECK(sf != NULL, "ssh client config readable after delete");
+	sn = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+	sbuf[sn] = '\0';
+	fclose(sf);
+	CHECK(strstr(sbuf, "Host hw-env-unit-cache-1\n") == NULL, "Host stanza removed after delete");
 }
 
 static void test_portable_export_import_bundle(void) {
@@ -429,6 +454,9 @@ int main(void) {
 	rm_rf_dir(g_state_dir);
 	CHECK_EQ(mkdir(g_state_dir, 0700), 0);
 	CHECK_EQ(setenv("HOLYWISP_ENV_STATE_DIR", g_state_dir, 1), 0);
+	char ssh_conf_env[HW_ENV_PATH_MAX];
+	snprintf(ssh_conf_env, sizeof(ssh_conf_env), "%s/20-holywisp-envs.conf", g_state_dir);
+	CHECK_EQ(setenv("HOLYWISP_ENV_SSH_CLIENT_CONF", ssh_conf_env, 1), 0);
 	atexit(cleanup_state_dir);
 
 	RUN(test_registry_crud_and_validation);

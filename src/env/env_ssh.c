@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -188,5 +189,103 @@ int hw_env_ssh_format_cmd(const hw_env_record *rec, int via_jump, const char *re
 		if (append_str(out, cap, &pos, " -- ") != 0) return -1;
 		if (append_shell_quoted(out, cap, &pos, remote_cmd) != 0) return -1;
 	}
+	return 0;
+}
+
+int hw_env_ssh_sync_client_config(char *out_path, size_t out_cap, char *err, size_t err_cap) {
+	char conf_path[HW_ENV_PATH_MAX];
+	const char *override = getenv("HOLYWISP_ENV_SSH_CLIENT_CONF");
+	if (override && override[0]) {
+		snprintf(conf_path, sizeof(conf_path), "%s", override);
+	} else {
+		const char *home = getenv("HOME");
+		if (!home || !home[0]) home = "/home/dev";
+		snprintf(conf_path, sizeof(conf_path), "%s/.ssh/config.d/20-holywisp-envs.conf", home);
+	}
+
+	char parent[HW_ENV_PATH_MAX];
+	snprintf(parent, sizeof(parent), "%s", conf_path);
+	char *slash = strrchr(parent, '/');
+	if (slash && slash != parent) {
+		*slash = '\0';
+		if (mkdir_p(parent, 0700) != 0) {
+			set_err(err, err_cap, "mkdir -p %s failed: %s", parent, strerror(errno));
+			return -1;
+		}
+	}
+
+	hw_env_record *recs = calloc(HW_ENV_MAX_RECORDS, sizeof(*recs));
+	if (!recs) {
+		set_err(err, err_cap, "out of memory listing envs");
+		return -1;
+	}
+	size_t n = 0;
+	(void)hw_env_registry_list(recs, HW_ENV_MAX_RECORDS, &n);
+
+	hw_buf body;
+	hw_buf_init(&body);
+	const char *hdr = "# Managed by holyWisp env runtime for Antigravity SSH UI. Do not edit manually.\n";
+	if (hw_buf_append(&body, hdr, strlen(hdr)) != 0) {
+		free(recs);
+		hw_buf_free(&body);
+		set_err(err, err_cap, "out of memory building ssh config");
+		return -1;
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (!hw_env_valid_ident(recs[i].id, HW_ENV_ID_MAX - 1) || !recs[i].private_ip[0] || recs[i].ssh_port == 0) {
+			continue;
+		}
+		char stanza[512];
+		int sl = snprintf(stanza, sizeof(stanza),
+		                  "\nHost hw-env-%s\n"
+		                  "    HostName %s\n"
+		                  "    Port %u\n"
+		                  "    User dev\n"
+		                  "    IdentitiesOnly yes\n"
+		                  "    StrictHostKeyChecking accept-new\n"
+		                  "    ServerAliveInterval 30\n",
+		                  recs[i].id, recs[i].private_ip, (unsigned int)recs[i].ssh_port);
+		if (sl > 0 && (size_t)sl < sizeof(stanza)) {
+			if (hw_buf_append(&body, stanza, (size_t)sl) != 0) {
+				free(recs);
+				hw_buf_free(&body);
+				set_err(err, err_cap, "out of memory appending ssh stanza");
+				return -1;
+			}
+		}
+	}
+	free(recs);
+
+	char tmp_path[HW_ENV_PATH_MAX];
+	int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", conf_path, (long)getpid());
+	if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) {
+		hw_buf_free(&body);
+		set_err(err, err_cap, "temp ssh client config path too long");
+		return -1;
+	}
+
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		set_err(err, err_cap, "open %s failed: %s", tmp_path, strerror(errno));
+		hw_buf_free(&body);
+		return -1;
+	}
+	if (fchmod(fd, 0600) != 0 || write_all(fd, (const char *)hw_buf_head(&body), hw_buf_avail(&body)) != 0 ||
+	    fsync(fd) != 0) {
+		set_err(err, err_cap, "write %s failed: %s", tmp_path, strerror(errno));
+		close(fd);
+		unlink(tmp_path);
+		hw_buf_free(&body);
+		return -1;
+	}
+	close(fd);
+	hw_buf_free(&body);
+
+	if (rename(tmp_path, conf_path) != 0) {
+		set_err(err, err_cap, "rename %s -> %s failed: %s", tmp_path, conf_path, strerror(errno));
+		unlink(tmp_path);
+		return -1;
+	}
+	if (out_path && out_cap > 0) snprintf(out_path, out_cap, "%s", conf_path);
 	return 0;
 }

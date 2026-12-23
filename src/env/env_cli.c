@@ -67,6 +67,41 @@ static int join_args(int argc, char **argv, int start, char *out, size_t cap) {
 	return 0;
 }
 
+static int join_args_quoted(int argc, char **argv, int start, char *out, size_t cap) {
+	if (!out || cap == 0 || start >= argc) return -1;
+	// A single argument is passed verbatim so `holywisp env exec id -- 'echo a; echo b'` works.
+	if (argc - start == 1) {
+		size_t len = strlen(argv[start]);
+		if (len >= cap) return -1;
+		memcpy(out, argv[start], len + 1);
+		return 0;
+	}
+	size_t pos = 0;
+	out[0] = '\0';
+	for (int i = start; i < argc; i++) {
+		if (i > start) {
+			if (pos + 1 >= cap) return -1;
+			out[pos++] = ' ';
+		}
+		if (pos + 1 >= cap) return -1;
+		out[pos++] = '\'';
+		for (const char *p = argv[i]; *p; p++) {
+			if (*p == '\'') {
+				if (pos + 4 >= cap) return -1;
+				memcpy(out + pos, "'\\''", 4);
+				pos += 4;
+			} else {
+				if (pos + 1 >= cap) return -1;
+				out[pos++] = *p;
+			}
+		}
+		if (pos + 1 >= cap) return -1;
+		out[pos++] = '\'';
+		out[pos] = '\0';
+	}
+	return 0;
+}
+
 static int cmd_create(int argc, char **argv) {
 	hw_env_create_req req;
 	memset(&req, 0, sizeof(req));
@@ -205,7 +240,7 @@ static int cmd_exec(int argc, char **argv) {
 	}
 
 	char cmd[4096];
-	if (join_args(argc, argv, cmd_start, cmd, sizeof(cmd)) != 0) {
+	if (join_args_quoted(argc, argv, cmd_start, cmd, sizeof(cmd)) != 0) {
 		fprintf(stderr, "holywisp env exec: command too long\n");
 		return 1;
 	}
@@ -270,6 +305,7 @@ static int cmd_ssh(int argc, char **argv) {
 		fprintf(stderr, "holywisp env ssh: %s\n", err);
 		return 1;
 	}
+	(void)hw_env_ssh_sync_client_config(NULL, 0, NULL, 0);
 
 	char cmd_out[4096];
 	if (hw_env_ssh_format_cmd(&rec, via_jump, remote_cmd[0] ? remote_cmd : NULL, cmd_out, sizeof(cmd_out)) != 0) {
