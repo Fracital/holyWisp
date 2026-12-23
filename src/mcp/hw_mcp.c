@@ -314,15 +314,16 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 	if (strcmp(tool_name, "hw_edge_status") == 0 || strcmp(tool_name, "hw_config_test") == 0) {
 		const char *cmd =
 		    strcmp(tool_name, "hw_config_test") == 0
-		        ? "ssh edge 'holywisp -t' 2>&1"
+		        ? "ssh edge 'HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf' 2>&1"
 		        : "ssh edge 'systemctl show abulxt-edge-wisp.service -p ActiveState -p MainPID -p NRestarts --no-pager' 2>&1";
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf, rc != 0);
 		return;
 	}
 	if (strcmp(tool_name, "hw_edge_reload") == 0) {
-		rc = run_cmd_capture("ssh edge 'holywisp -t && systemctl reload abulxt-edge-wisp.service' 2>&1", buf,
-		                     sizeof(buf));
+		rc = run_cmd_capture(
+		    "ssh edge 'HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf && systemctl reload abulxt-edge-wisp.service' 2>&1",
+		    buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
 		return;
 	}
@@ -337,8 +338,27 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid unit or action\"}\n", 1);
 			return;
 		}
+		int is_protected = strcmp(unit, "abulxt-edge-wisp.service") == 0 ||
+		                   strcmp(unit, "abulxt-edge-wisp-green.service") == 0 ||
+		                   strcmp(unit, "abulxt-edge-router.service") == 0 || strcmp(unit, "kr-server.service") == 0 ||
+		                   strcmp(unit, "cloudflared-divide-edge.service") == 0 || strcmp(unit, "holywisp") == 0 ||
+		                   strcmp(unit, "edge-router") == 0 || strcmp(unit, "kr-server") == 0;
+		if (strcmp(action, "stop") == 0 && is_protected) {
+			char msg[320];
+			snprintf(msg, sizeof(msg),
+			         "{\"ok\":false,\"error\":\"refused: stopping protected production service %s is blocked to "
+			         "prevent downtime\"}\n",
+			         unit);
+			write_tool_text(out, id, msg, 1);
+			return;
+		}
 		char cmd[512];
-		snprintf(cmd, sizeof(cmd), "ssh edge 'systemctl %s %s' 2>&1", action, unit);
+		if (strcmp(action, "restart") == 0 &&
+		    (strcmp(unit, "abulxt-edge-wisp.service") == 0 || strcmp(unit, "holywisp") == 0)) {
+			snprintf(cmd, sizeof(cmd), "ssh edge '/usr/local/sbin/holywisp-zero-downtime-swap' 2>&1");
+		} else {
+			snprintf(cmd, sizeof(cmd), "ssh edge 'systemctl %s %s' 2>&1", action, unit);
+		}
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
 		return;

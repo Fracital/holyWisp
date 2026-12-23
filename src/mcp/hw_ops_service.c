@@ -108,9 +108,10 @@ static void sanitize_site_filename(const char *in, char *out, size_t cap) {
 
 static int is_protected_unit(const char *base) {
 	static const char *const UNITS[] = {
-	    "abulxt-edge-wisp.service", "abulxt-edge-router.service", "cloudflared-divide-edge.service",
-	    "edge-mail.service",        "kewl-tunnel.service",        "kn-brain-coord.service",
-	    "kn-brain-finder.service",  "kn-rentd.service",
+	    "abulxt-edge-wisp.service", "abulxt-edge-wisp-green.service",  "abulxt-edge-router.service",
+	    "kr-server.service",        "cloudflared-divide-edge.service", "edge-mail.service",
+	    "kewl-tunnel.service",      "kn-brain-coord.service",          "kn-brain-finder.service",
+	    "kn-rentd.service",
 	};
 	for (size_t i = 0; i < sizeof(UNITS) / sizeof(UNITS[0]); i++) {
 		if (strcmp(base, UNITS[i]) == 0) return 1;
@@ -591,7 +592,13 @@ int hw_tool_service_add(const char *args_json, hw_buf *out, char *err, size_t er
 		hw_ops_buf_append_str(&cmd, "NEW=\"${DEST}.new\"\ncat > \"$NEW\"\nchmod 0644 \"$NEW\"\nmv \"$NEW\" \"$DEST\"\n"
 		                            "systemctl daemon-reload\n");
 		if (enable) hw_ops_buf_append_fmt(&cmd, "systemctl enable '%s'\n", base);
-		if (start) hw_ops_buf_append_fmt(&cmd, "systemctl restart '%s'\n", base);
+		if (start) {
+			if (strcmp(base, "abulxt-edge-wisp.service") == 0) {
+				hw_ops_buf_append_str(&cmd, "/usr/local/sbin/holywisp-zero-downtime-swap\n");
+			} else {
+				hw_ops_buf_append_fmt(&cmd, "systemctl restart '%s'\n", base);
+			}
+		}
 		hw_ops_buf_append_fmt(
 		    &cmd, "systemctl show '%s' --no-pager -p ActiveState -p SubState -p MainPID -p UnitFileState\n", base);
 		int rc = -1;
@@ -713,9 +720,9 @@ int hw_tool_service_delete(const char *args_json, hw_buf *out, char *err, size_t
 			free(name);
 			return 1;
 		}
-		if (is_protected_unit(base) && !force) {
-			char msg[320];
-			snprintf(msg, sizeof(msg), "Refusing to delete core edge unit '%s' without force=true.", base);
+		if (is_protected_unit(base)) {
+			char msg[384];
+			snprintf(msg, sizeof(msg), "Refusing to delete protected production unit '%s' to prevent downtime.", base);
 			write_svc_err(out, "systemd-delete", msg, err, err_cap);
 			free(kind);
 			free(name);

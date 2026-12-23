@@ -145,6 +145,8 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
      "https://wisp.baby/"},
     {"abstractv2", "web", "/home/dev/src/abulxt", "/opt/abulxt-main-site/dist/current", NULL, NULL, "dist", "rsync",
      "https://holyunb.locker/"},
+    {"kr-server", "binary", "/home/dev/src/krunker-rs", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
+     "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health"},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -154,6 +156,7 @@ static const deploy_target_spec *find_deploy_target(const char *target) {
 	}
 	if (strcasecmp(target, "holyWisp") == 0 || strcasecmp(target, "wisp") == 0) return &DEPLOY_TARGETS[0];
 	if (strcasecmp(target, "flyinggorilla") == 0) return &DEPLOY_TARGETS[7];
+	if (strcasecmp(target, "kr_server") == 0 || strcasecmp(target, "krserver") == 0) return &DEPLOY_TARGETS[10];
 	return NULL;
 }
 
@@ -243,6 +246,8 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 	hw_ops_json_get_str_alloc(args_json, "worktreePath", &worktree);
 	int dry_run = hw_ops_json_get_bool(args_json, "dryRun", 0);
 	int check_cfg = hw_ops_json_get_bool(args_json, "checkConfig", 0);
+	int do_build = hw_ops_json_get_bool(args_json, "build", 1);
+	int auto_rollback = hw_ops_json_get_bool(args_json, "autoRollback", 1);
 
 	const deploy_target_spec *spec = find_deploy_target(target);
 	if (!spec) {
@@ -359,8 +364,40 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			free(worktree);
 			return 1;
 		}
+		int is_kr_server = (strcmp(spec->name, "kr-server") == 0);
+		if (is_kr_server && do_build) {
+			const char *build_argv[] = {
+			    "env", "CARGO_TARGET_DIR=/tmp/kr-server-deploy", "cargo", "build", "--release", "--bin", "kr-server",
+			    NULL};
+			hw_buf bo, be;
+			hw_buf_init(&bo);
+			hw_buf_init(&be);
+			int b_rc = -1;
+			long long b_dur = 0;
+			hw_ops_local_run(build_argv, src_root, NULL, 180000, &bo, &be, &b_rc, &b_dur);
+			if (b_rc != 0) {
+				iso_now(finished, sizeof(finished));
+				const char *emsg = hw_buf_avail(&be) ? buf_cstr(&be) : "kr-server cargo release build failed";
+				append_job_log(log_path, emsg);
+				save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "build", 35, emsg, started, finished,
+				              now_ms() - t0, log_path, emsg);
+				write_deploy_err(out, "build", emsg, err, err_cap);
+				hw_buf_free(&bo);
+				hw_buf_free(&be);
+				free(target);
+				free(mode);
+				free(domain);
+				free(worktree);
+				return 1;
+			}
+			hw_buf_free(&bo);
+			hw_buf_free(&be);
+		}
 		char local_art[1024];
-		snprintf(local_art, sizeof(local_art), "%s/%s", src_root, spec->local_dir ? spec->local_dir : "");
+		if (spec->local_dir && spec->local_dir[0] == '/')
+			snprintf(local_art, sizeof(local_art), "%s", spec->local_dir);
+		else
+			snprintf(local_art, sizeof(local_art), "%s/%s", src_root, spec->local_dir ? spec->local_dir : "");
 		if (access(local_art, R_OK) != 0) {
 			iso_now(finished, sizeof(finished));
 			char emsg[1100];
@@ -413,15 +450,57 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 				                      local_sha, local_sha);
 			}
 			hw_ops_buf_append_str(&cmd, "cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
-			                            "mv \"${DEST}.new\" \"$DEST\"");
+			                            "mv \"${DEST}.new\" \"$DEST\"; chmod 755 \"$DEST\"");
+			if (is_kr_server) {
+				hw_ops_buf_append_str(
+				    &cmd,
+				    "; cat <<'EOF' > /etc/systemd/system/kr-server.service\n"
+				    "[Unit]\n"
+				    "Description=Krunk In-House Game and Matchmaker Server (kr-server)\n"
+				    "After=network.target\n\n"
+				    "[Service]\n"
+				    "Type=simple\n"
+				    "ExecStart=/opt/abulxt-wisp/kr-server --bind 127.0.0.1:8084 --public-host coordinator.krunk.io --public-port 443 --region sss --tick-rate 20\n"
+				    "Restart=always\n"
+				    "RestartSec=2\n\n"
+				    "[Install]\n"
+				    "WantedBy=multi-user.target\n"
+				    "EOF\n"
+				    "systemctl daemon-reload; systemctl enable kr-server.service >/dev/null 2>&1 || true");
+			}
 			if (spec->restart_unit) {
-				hw_ops_buf_append_fmt(&cmd, "; systemctl restart '%s'; systemctl is-active --quiet '%s'",
-				                      spec->restart_unit, spec->restart_unit);
+				if (strcmp(spec->restart_unit, "abulxt-edge-wisp.service") == 0) {
+					hw_ops_buf_append_str(&cmd, "; /usr/local/sbin/holywisp-zero-downtime-swap");
+				} else {
+					hw_ops_buf_append_fmt(&cmd, "; systemctl restart '%s'; systemctl is-active --quiet '%s'",
+					                      spec->restart_unit, spec->restart_unit);
+				}
+			}
+			if (is_kr_server) {
+				hw_ops_buf_append_fmt(
+				    &cmd,
+				    "; sleep 1; if ! curl -sf --max-time 5 http://127.0.0.1:8084/health >/dev/null; then "
+				    "%s"
+				    "echo 'kr-server health check failed' >&2; exit 1; fi",
+				    auto_rollback
+				        ? "if [ -f \"${DEST}.prev\" ]; then mv \"${DEST}.prev\" \"$DEST\"; systemctl restart kr-server.service || true; fi; "
+				        : "");
 			}
 			hw_buf_clear(&so);
 			hw_buf_clear(&se);
 			hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 120000, &so, &se, &rc, &dur, NULL);
 			hw_buf_free(&cmd);
+		}
+		if (is_kr_server && do_build) {
+			const char *rm_argv[] = {"rm", "-rf", "/tmp/kr-server-deploy", NULL};
+			hw_buf ro, re;
+			hw_buf_init(&ro);
+			hw_buf_init(&re);
+			int r_rc = 0;
+			long long r_dur = 0;
+			hw_ops_local_run(rm_argv, NULL, NULL, 15000, &ro, &re, &r_rc, &r_dur);
+			hw_buf_free(&ro);
+			hw_buf_free(&re);
 		}
 		if (rc != 0) {
 			iso_now(finished, sizeof(finished));
@@ -735,8 +814,12 @@ int hw_tool_deploy_rollback(const char *args_json, hw_buf *out, char *err, size_
 		                      "\"$DEST\"",
 		                      spec->remote_path, spec->remote_path);
 		if (spec->restart_unit) {
-			hw_ops_buf_append_fmt(&cmd, "\nsystemctl restart '%s'\nsystemctl is-active --quiet '%s'",
-			                      spec->restart_unit, spec->restart_unit);
+			if (strcmp(spec->restart_unit, "abulxt-edge-wisp.service") == 0) {
+				hw_ops_buf_append_str(&cmd, "\n/usr/local/sbin/holywisp-zero-downtime-swap");
+			} else {
+				hw_ops_buf_append_fmt(&cmd, "\nsystemctl restart '%s'\nsystemctl is-active --quiet '%s'",
+				                      spec->restart_unit, spec->restart_unit);
+			}
 		}
 		hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 120000, &so, &se, &rc, &dur, NULL);
 		snprintf(restored_from, sizeof(restored_from), "%s.prev", spec->remote_path);
@@ -1003,7 +1086,7 @@ int hw_tool_pm_deploy_list(const char *args_json, hw_buf *out, char *err, size_t
 /* ---- Tool registration table ----------------------------------------------------------------- */
 
 static const char *const SCHEMA_DEPLOY =
-    "{\"name\":\"hw_deploy\",\"description\":\"Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"description\":\"Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2.\"},\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas).\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name when target is cloaks-fracital.\"},\"worktreePath\":{\"type\":\"string\",\"description\":\"Optional worktree path to build and deploy from.\"},\"build\":{\"type\":\"boolean\",\"description\":\"Run build step before deploying (default true; false on dryRun unless explicitly set).\"},\"offloadHost\":{\"type\":\"string\",\"description\":\"Optional SSH build host (e.g. host-bench) when build=true.\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run test suite before deploying (default false).\"},\"testTier\":{\"type\":\"string\",\"description\":\"Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp).\"},\"checkConfig\":{\"type\":\"boolean\",\"description\":\"Run edge config validation before deploying (default true for holywisp).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview transfer and stages without modifying edge (default false).\"},\"autoRollback\":{\"type\":\"boolean\",\"description\":\"Automatically restore .prev on failed health checks for binary/.so deploys (default true).\"},\"async\":{\"type\":\"boolean\",\"description\":\"Return jobId immediately while running in background (default false).\"},\"waitMs\":{\"type\":\"integer\",\"description\":\"Max ms to wait synchronously before auto-detaching with jobId (default 90000 when build/test is true; 0 disables).\"},\"callbackAgent\":{\"type\":\"string\",\"description\":\"Optional agy-agents conversation ID or title to notify with completion or error details.\"},\"callbackUrl\":{\"type\":\"string\",\"description\":\"Optional http(s) webhook URL for live JSON callbacks.\"},\"callbackOnStage\":{\"type\":\"boolean\",\"description\":\"Send callback notifications on every deploy stage as well as the final result (default false).\"}},\"required\":[\"target\"]}}";
+    "{\"name\":\"hw_deploy\",\"description\":\"Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"description\":\"Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2, kr-server.\"},\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas).\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name when target is cloaks-fracital.\"},\"worktreePath\":{\"type\":\"string\",\"description\":\"Optional worktree path to build and deploy from.\"},\"build\":{\"type\":\"boolean\",\"description\":\"Run build step before deploying (default true; false on dryRun unless explicitly set).\"},\"offloadHost\":{\"type\":\"string\",\"description\":\"Optional SSH build host (e.g. host-bench) when build=true.\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run test suite before deploying (default false).\"},\"testTier\":{\"type\":\"string\",\"description\":\"Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp).\"},\"checkConfig\":{\"type\":\"boolean\",\"description\":\"Run edge config validation before deploying (default true for holywisp).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview transfer and stages without modifying edge (default false).\"},\"autoRollback\":{\"type\":\"boolean\",\"description\":\"Automatically restore .prev on failed health checks for binary/.so deploys (default true).\"},\"async\":{\"type\":\"boolean\",\"description\":\"Return jobId immediately while running in background (default false).\"},\"waitMs\":{\"type\":\"integer\",\"description\":\"Max ms to wait synchronously before auto-detaching with jobId (default 90000 when build/test is true; 0 disables).\"},\"callbackAgent\":{\"type\":\"string\",\"description\":\"Optional agy-agents conversation ID or title to notify with completion or error details.\"},\"callbackUrl\":{\"type\":\"string\",\"description\":\"Optional http(s) webhook URL for live JSON callbacks.\"},\"callbackOnStage\":{\"type\":\"boolean\",\"description\":\"Send callback notifications on every deploy stage as well as the final result (default false).\"}},\"required\":[\"target\"]}}";
 
 static const char *const SCHEMA_DEPLOY_STATUS =
     "{\"name\":\"hw_deploy_status\",\"description\":\"Inspect a deploy job by jobId, including current stage, "
@@ -1019,7 +1102,7 @@ static const char *const SCHEMA_DEPLOY_LIST =
 static const char *const SCHEMA_DEPLOY_ROLLBACK =
     "{\"name\":\"hw_deploy_rollback\",\"description\":\"Restore the .prev backup binary or .so module on edge, "
     "restart abulxt-edge-wisp.service, and probe health URLs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":"
-    "{\"target\":{\"type\":\"string\",\"description\":\"Binary/.so target (holywisp, powermouse, holt, fg).\"},"
+    "{\"target\":{\"type\":\"string\",\"description\":\"Binary/.so target (holywisp, powermouse, holt, fg, kr-server).\"},"
     "\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so).\"}},\"required\":[\"target\"]}}";
 
 static const char *const SCHEMA_PM_DEPLOY =

@@ -828,10 +828,11 @@ int hw_ops_linkbot(const char *args_json, hw_buf *out, int *is_error) {
 			    "grep -iE 'fracital_bot|linkbot|linkadmin|discord' || true",
 			    lines);
 		} else {
-			const char *ctl = hard ? "restart" : "reload";
+			const char *ctl_cmd = hard ? "/usr/local/sbin/holywisp-zero-downtime-swap"
+			                           : "systemctl reload abulxt-edge-wisp.service";
 			snprintf(
 			    cmd, sizeof(cmd),
-			    "systemctl %s abulxt-edge-wisp.service && "
+			    "%s && "
 			    "MPID=$(systemctl show -p MainPID --value abulxt-edge-wisp.service 2>/dev/null || echo 0); "
 			    "echo \"PID=$MPID\"; "
 			    "if [ \"$MPID\" -gt 0 ] && [ -r \"/proc/$MPID/maps\" ]; then "
@@ -839,7 +840,7 @@ int hw_ops_linkbot(const char *args_json, hw_buf *out, int *is_error) {
 			    "echo '===LOGS==='; "
 			    "journalctl -u abulxt-edge-wisp.service -n 15 --no-pager -o short-iso | "
 			    "grep -iE 'fracital_bot|linkbot|linkadmin|discord' || true",
-			    ctl);
+			    ctl_cmd);
 		}
 		char a_ssh[] = "ssh";
 		char a_o1[] = "-o";
