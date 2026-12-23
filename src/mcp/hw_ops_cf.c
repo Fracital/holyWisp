@@ -574,6 +574,12 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 					}
 				}
 			}
+#ifdef HW_CMAKE_SOURCE_DIR
+			if (!cfg_path[0]) {
+				snprintf(cand, sizeof(cand), "%.980s/%s", HW_CMAKE_SOURCE_DIR, rel);
+				if (access(cand, R_OK) == 0) copy_trunc(cfg_path, sizeof(cfg_path), cand);
+			}
+#endif
 			if (!cfg_path[0]) copy_trunc(cfg_path, sizeof(cfg_path), rel);
 		}
 	}

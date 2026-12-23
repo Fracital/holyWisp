@@ -105,13 +105,15 @@ static void test_deploy_tools(void) {
 	hw_buf_init(&out);
 	g_fake_rc = 0;
 	CHECK_EQ(hw_tool_deploy_rollback("{\"target\":\"holt\"}", &out, err, sizeof(err)), 0);
-	CHECK(strstr((const char *)hw_buf_head(&out), "\"restoredFrom\":\"/usr/lib/holywisp/apps/libhw_holt.so.prev\"") != NULL,
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"restoredFrom\":\"/usr/lib/holywisp/apps/libhw_holt.so.prev\"") !=
+	          NULL,
 	      "holt deploy_rollback uses /usr/lib/holywisp/apps/libhw_holt.so.prev");
 	hw_buf_free(&out);
 
 	{
 		char holt_req[256];
-		snprintf(holt_req, sizeof(holt_req), "{\"target\":\"holt\",\"mode\":\"so\",\"worktreePath\":\"%s\"}", state_dir);
+		snprintf(holt_req, sizeof(holt_req), "{\"target\":\"holt\",\"mode\":\"so\",\"worktreePath\":\"%s\"}",
+		         state_dir);
 		hw_buf_init(&out);
 		CHECK_EQ(hw_tool_deploy(holt_req, &out, err, sizeof(err)), 1);
 		CHECK(strstr((const char *)hw_buf_head(&out), "build-c/libhw_holt.so") != NULL,

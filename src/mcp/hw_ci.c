@@ -482,8 +482,8 @@ static int find_in_path(const char *name, char *out, size_t cap) {
 	while (*p) {
 		const char *colon = strchr(p, ':');
 		size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
-		if (dlen > 0 && dlen + strlen(name) + 2 < cap) {
-			char cand[512];
+		if (dlen > 0 && dlen + strlen(name) + 2 < cap && dlen + strlen(name) + 2 < 1024) {
+			char cand[1024];
 			snprintf(cand, sizeof(cand), "%.*s/%s", (int)dlen, p, name);
 			if (access(cand, X_OK) == 0) {
 				snprintf(out, cap, "%s", cand);
@@ -2087,7 +2087,7 @@ static int ci_zig_toolchain(char *out, size_t cap) {
 	char ver[128] = "";
 
 	// The cache first: a toolchain that was already fetched is used as it is.
-	char cached[1024];
+	char cached[1032];
 	snprintf(cached, sizeof(cached), "%s/zig-%s/zig", HW_CI_ZIG_CACHE_DIR, HW_CI_ZIG_VERSION);
 	if (file_exists(cached) && ci_zig_version_at(cached, ver, sizeof(ver)) == 0 &&
 	    strcmp(ver, HW_CI_ZIG_VERSION) == 0) {

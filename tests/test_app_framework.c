@@ -3,21 +3,22 @@
  */
 #include "holywisp/app.h"
 #include "holywisp/sha256.h"
-#include "../src/server/site.h"
 
 #include "../src/server/app_pools.h"
 #include "../src/server/internal.h"
+#include "../src/server/site.h"
 #include "test.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 
 typedef struct mock_holt_state {
 	int reloads;
@@ -1098,7 +1099,8 @@ static void test_app_ws_pre101_refusal_and_accept(void) {
 	// 3. Denied on OPEN (1013) -> HTTP 503 Service Unavailable, zero 101 bytes.
 	ssize_t n2b = raw_ws_exchange(port, "/ws-full", buf, sizeof(buf), 1);
 	CHECK(n2b > 0, "received 503 response");
-	CHECK(strncmp(buf, "HTTP/1.1 503 Service Unavailable\r\n", 34) == 0, "starts with 503 Service Unavailable: %s", buf);
+	CHECK(strncmp(buf, "HTTP/1.1 503 Service Unavailable\r\n", 34) == 0, "starts with 503 Service Unavailable: %s",
+	      buf);
 	CHECK(strstr(buf, "Content-Length:") != NULL, "503 has Content-Length");
 	CHECK(strstr(buf, "Connection: close") != NULL, "503 has Connection: close");
 	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on 503");

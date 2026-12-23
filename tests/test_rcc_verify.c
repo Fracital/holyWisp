@@ -28,6 +28,9 @@ int faststart_main(void); // main of the faststart fixture file, renamed so this
 #define V_PART_COUNT 7
 static uint16_t g_cf_id = 12; // Part.CFrame property id; read from the schema in use
 static uint16_t g_c0_id = 0;  // Motor6D.C0 property id (0 when the schema has no Motor6D)
+static int g_weld_name_idx = -1;
+static int g_weld_c0_idx = -1;
+static int g_weld_c1_idx = -1;
 
 // ---- capture ----------------------------------------------------------------------------------
 
@@ -602,7 +605,12 @@ static void write_verify_schema(const char *path) {
 	    "{\"name\":\"Backpack\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":40}]},"
 	    "{\"name\":\"Tool\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":30},{\"name\":\"CanBeDropped\",\"type\":9,\"id\":31},"
 	    "{\"name\":\"Enabled\",\"type\":9,\"id\":32},{\"name\":\"RequiresHandle\",\"type\":9,\"id\":33},"
-	    "{\"name\":\"Grip\",\"type\":27,\"id\":34},{\"name\":\"ToolTip\",\"type\":2,\"id\":35}]}"
+	    "{\"name\":\"Grip\",\"type\":27,\"id\":34},{\"name\":\"ToolTip\",\"type\":2,\"id\":35}]},"
+	    "{\"name\":\"Weld\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":50},{\"name\":\"C0\",\"type\":27,\"id\":51},"
+	    "{\"name\":\"C1\",\"type\":27,\"id\":52},{\"name\":\"Part0\",\"type\":28,\"id\":53},"
+	    "{\"name\":\"Part1\",\"type\":28,\"id\":54}]},"
+	    "{\"name\":\"Motor6D\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":60},{\"name\":\"C0\",\"type\":27,\"id\":61},"
+	    "{\"name\":\"C1\",\"type\":27,\"id\":62}]}"
 	    "]}\n";
 	write_file_bytes(path, k, sizeof(k) - 1u);
 }
@@ -823,22 +831,49 @@ static weld_view weld_of(const cap *c, uint32_t base_ref) {
 			uint32_t id = (uint32_t)p[k + 2] | ((uint32_t)p[k + 3] << 8) | ((uint32_t)p[k + 4] << 16) |
 			              ((uint32_t)p[k + 5] << 24);
 			if (id != grip || p[k + 8] != 0xff) continue;
-			// the weld record: props start after 0xff; C0 first (index byte then 3 floats)
+			// the weld record: props start after 0xff, in schema order, terminated by 0xff
 			weld_view cur;
 			memset(&cur, 0, sizeof(cur));
 			cur.found = 1;
-			if (k + 9 + 13 <= n) memcpy(cur.c0, p + k + 10, 12);
-			for (size_t m = k + 9; m + 9 < n && m < k + 160; m++) {
-				if (memcmp(p + m, "LeftGrip", 8) == 0 && p[m - 1] == 8) {
-					snprintf(cur.name, sizeof(cur.name), "LeftGrip");
-					break;
-				}
-				if (memcmp(p + m, "RightGrip", 9) == 0 && p[m - 1] == 9) {
-					snprintf(cur.name, sizeof(cur.name), "RightGrip");
+			size_t m = k + 9;
+			while (m < n && p[m] != 0xff) {
+				int pi = (int)p[m++];
+				if (pi == g_weld_name_idx) {
+					if (m >= n) break;
+					size_t slen = p[m++];
+					if (m + slen > n) break;
+					if (slen == 8 && memcmp(p + m, "LeftGrip", 8) == 0) {
+						snprintf(cur.name, sizeof(cur.name), "LeftGrip");
+					} else if (slen == 9 && memcmp(p + m, "RightGrip", 9) == 0) {
+						snprintf(cur.name, sizeof(cur.name), "RightGrip");
+					}
+					m += slen;
+				} else if (pi == g_weld_c0_idx) {
+					if (m + 13 > n) break;
+					memcpy(cur.c0, p + m, 12);
+					m += 12;
+					uint8_t rot_tag = p[m++];
+					if (rot_tag == 0u) {
+						if (m + 6 > n) break;
+						m += 6;
+					} else if (rot_tag != 2u) {
+						break;
+					}
+				} else if (pi == g_weld_c1_idx) {
+					if (m + 13 > n) break;
+					m += 12;
+					uint8_t rot_tag = p[m++];
+					if (rot_tag == 0u) {
+						if (m + 6 > n) break;
+						m += 6;
+					} else if (rot_tag != 2u) {
+						break;
+					}
+				} else {
 					break;
 				}
 			}
-			for (size_t m = k; m + 14 < n && m < k + 200; m++) {
+			for (m = k; m + 14 < n && m < k + 200; m++) {
 				if (p[m] == 0xdd && p[m + 1] == 0x01 && memcmp(p + m + 2, p + k + 2, 4) == 0 && p[m + 8] == 1 &&
 				    p[m + 9] == 1) {
 					uint32_t ref = (uint32_t)p[m + 10] | ((uint32_t)p[m + 11] << 8) | ((uint32_t)p[m + 12] << 16) |
@@ -1490,9 +1525,19 @@ int HW_VERIFY_MAIN(int argc, char **argv) {
 				if (strcmp(sc.classes[ci].props[pi].name, "C0") == 0) g_c0_id = (uint16_t)sc.classes[ci].props[pi].id;
 			}
 		}
+		for (size_t ci = 0; ci < sc.class_count; ci++) {
+			if (strcmp(sc.classes[ci].name, "Weld") != 0) continue;
+			for (size_t pi = 0; pi < sc.classes[ci].prop_count; pi++) {
+				const char *pn = sc.classes[ci].props[pi].name;
+				if (strcmp(pn, "Name") == 0 && sc.classes[ci].props[pi].type == 49) g_weld_name_idx = (int)pi;
+				if (strcmp(pn, "C0") == 0 && sc.classes[ci].props[pi].type == 27) g_weld_c0_idx = (int)pi;
+				if (strcmp(pn, "C1") == 0 && sc.classes[ci].props[pi].type == 27) g_weld_c1_idx = (int)pi;
+			}
+		}
 		hw_rcc_schema_free(&sc);
-		printf("INFO schema=%s Part.CFrame id=%u Motor6D.C0 id=%u\n", real_data ? real_data : "synthetic",
-		       (unsigned)g_cf_id, (unsigned)g_c0_id);
+		printf("INFO schema=%s Part.CFrame id=%u Motor6D.C0 id=%u Weld(name=%d,c0=%d,c1=%d)\n",
+		       real_data ? real_data : "synthetic", (unsigned)g_cf_id, (unsigned)g_c0_id, g_weld_name_idx,
+		       g_weld_c0_idx, g_weld_c1_idx);
 	}
 	snprintf(path, sizeof(path), "%s/200001.rbxlx", places_dir);
 	write_verify_place(path);

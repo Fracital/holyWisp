@@ -350,8 +350,8 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			iso_now(finished, sizeof(finished));
 			const char *emsg = "Stale holt deploy spec: expected build-c/libhw_holt.so, refusing deploy";
 			append_job_log(log_path, emsg);
-			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "preflight", 15, emsg, started,
-			              finished, now_ms() - t0, log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "preflight", 15, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
 			write_deploy_err(out, "preflight", emsg, err, err_cap);
 			free(target);
 			free(mode);
@@ -412,9 +412,8 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 				                      "echo \"sha256 mismatch: remote=$RSHA local=%s\" >&2; exit 1; fi; ",
 				                      local_sha, local_sha);
 			}
-			hw_ops_buf_append_str(&cmd,
-			                      "cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
-			                      "mv \"${DEST}.new\" \"$DEST\"");
+			hw_ops_buf_append_str(&cmd, "cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
+			                            "mv \"${DEST}.new\" \"$DEST\"");
 			if (spec->restart_unit) {
 				hw_ops_buf_append_fmt(&cmd, "; systemctl restart '%s'; systemctl is-active --quiet '%s'",
 				                      spec->restart_unit, spec->restart_unit);
