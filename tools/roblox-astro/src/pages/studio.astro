@@ -15,6 +15,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Roblox Studio</title>
+    <link rel="modulepreload" href="/macos-studio/web/main.mjs" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/os-bundle/manifest.json" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/gpu/airwgsl_js.wasm" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu.wasm" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu.wasm" />
     <style>
       html, body {
         margin: 0;
@@ -166,29 +171,12 @@
         }
         if (statusEl) statusEl.textContent = msg;
         if (err && spinnerEl) spinnerEl.style.display = 'none';
-        if (metaEl && (diag.stage === 'init' || diag.stage === 'missing_artifacts' || diag.stage === 'isolation_error')) {
+        if (metaEl && (diag.stage === 'init' || diag.stage === 'isolation_error')) {
           const lines = [
             `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
             `wisp=${wispUrl}`,
-            ...Object.entries(diag.probes).map(([k, v]) => `${k}: ${v.ok ? 'OK' : 'MISSING'} (${v.status}${v.range ? ` ${v.range}` : ''})`),
           ];
           metaEl.textContent = lines.join('\n');
-        }
-      };
-
-      const probe = async (name, url, range = false) => {
-        try {
-          const headers = range ? { Range: 'bytes=0-511' } : {};
-          const r = await fetch(url, { method: range ? 'GET' : 'HEAD', headers, cache: 'no-store' });
-          const cr = r.headers.get('content-range') || '';
-          const corp = r.headers.get('cross-origin-resource-policy') || '';
-          const ok = range ? (r.status === 206 || r.status === 200) : r.ok;
-          diag.probes[name] = { ok, status: r.status, range: cr, corp, url };
-          if (range && r.body) { try { await r.body.cancel(); } catch {} }
-          return ok;
-        } catch (e) {
-          diag.probes[name] = { ok: false, status: String(e?.message || e), range: '', corp: '', url };
-          return false;
         }
       };
 
@@ -200,75 +188,8 @@
           return;
         }
 
-        setStatus(15, 'Probing /macos-studio/ runtime, chunk manifests, kernels, and WebGPU shaders...');
-        const wantSnapshot = q.has('snapshotUrl') || q.get('resume') === '1';
-        const [
-          hasMain,
-          hasManifest,
-          hasStudioManifest,
-          hasXnu32,
-          hasKwemu32,
-          hasXnu64,
-          hasKwemu64,
-          hasXnuSmp,
-          hasKwemuSmp,
-          hasAirwgsl,
-          hasSnapshot,
-          hasWispNet,
-        ] = await Promise.all([
-          probe('web/main.mjs', `${BASE}/web/main.mjs`),
-          probe('manifest.json', manifestUrl),
-          probe('studio-manifest.json', studioManifestUrl),
-          probe('build/xnu32.wasm', `${BASE}/build/xnu32.wasm`),
-          probe('build/kwemu32.wasm', `${BASE}/build/kwemu32.wasm`),
-          probe('build/xnu.wasm', `${BASE}/build/xnu.wasm`),
-          probe('build/kwemu.wasm', `${BASE}/build/kwemu.wasm`),
-          probe('build/shared/xnu.wasm', `${BASE}/build/shared/xnu.wasm`),
-          probe('build/shared/kwemu.wasm', `${BASE}/build/shared/kwemu.wasm`),
-          probe('gpu/airwgsl_js.wasm', airwgslUrl),
-          wantSnapshot ? probe('snapshot.bin', snapshotUrl, true) : Promise.resolve(false),
-          probe('vendor/net-wisp.mjs', `${BASE}/vendor/net-wisp.mjs`),
-        ]);
-
-        const missing = [];
-        if (!hasMain) missing.push(`${BASE}/web/main.mjs`);
-        const has32 = hasXnu32 && hasKwemu32;
-        const has64 = hasXnu64 && hasKwemu64;
-        const hasSmp = hasXnuSmp && hasKwemuSmp;
-        if (!has32 && !has64 && !hasSmp) {
-          missing.push(`${BASE}/build/{xnu32,kwemu32,xnu,kwemu}.wasm`);
-        }
-        if (!hasManifest) missing.push(manifestUrl);
-        if (!hasStudioManifest) missing.push(studioManifestUrl);
-
-        if (missing.length > 0) {
-          diag.stage = 'missing_artifacts';
-          diag.error = `Required macOS XNU-WASM artifacts are not staged yet: ${missing.join(', ')}`;
-          setStatus(100, diag.error, true);
-          return;
-        }
-
         try {
-          setStatus(35, 'Loading vibeOS SHA-256 chunk manifests...');
-          const [osMan, studioMan] = await Promise.all([
-            fetch(manifestUrl, { cache: 'no-store' }).then((r) => r.json()),
-            fetch(studioManifestUrl, { cache: 'no-store' }).then((r) => r.json()),
-          ]);
-          // Aligns with vibeOS ChunkedBundleManifest (vibeos/src/dom/chunkedAppBundle.ts):
-          // { version, id, chunkDir, chunkMaxBytes (<=16 MiB), files: [{ path, size, sha256, chunks: [{ hash, offset, size }] }] }
-          const osChunkDir = osMan.chunkDir || 'chunks';
-          const studioChunkDir = studioMan.chunkDir || 'studio-chunks';
-          diag.manifests = {
-            os: { id: osMan.id, version: osMan.version, chunkDir: osChunkDir, totalSourceFiles: osMan.totalSourceFiles, uniqueChunks: osMan.uniqueChunks },
-            studio: { id: studioMan.id, version: studioMan.version, chunkDir: studioChunkDir, totalSourceFiles: studioMan.totalSourceFiles, uniqueChunks: studioMan.uniqueChunks },
-          };
-
-          const diskUrl = q.get('disk')
-            || osMan.diskUrl
-            || osMan.imageUrl
-            || manifestUrl;
-
-          const useGpu = diag.hasWebGPU && hasAirwgsl && q.get('gpu') !== '0';
+          const useGpu = diag.hasWebGPU && q.get('gpu') !== '0';
           if (useGpu && screen) {
             // Keep #screen invisible so XNUWasmDisplay.cpp color bars never bleed
             // behind #gpuscreen while keeping pointer-events: auto for HID input.
@@ -276,14 +197,14 @@
             screen.style.pointerEvents = 'auto';
           }
           const noLaunch = q.get('nolaunch') === '1';
-          const useWisp = hasWispNet && q.get('net') !== '0';
+          const useWisp = q.get('net') !== '0';
           const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
           let qsDirty = false;
-          if (!q.has('cpus') && useGpu && hasSmp && !q.has('snapshot') && q.get('resume') !== '1' && defaultCores >= 2) {
+          if (!q.has('cpus') && useGpu && !q.has('snapshot') && q.get('resume') !== '1' && defaultCores >= 2) {
             q.set('cpus', String(defaultCores));
             qsDirty = true;
           }
-          const wantSmp = hasSmp && Number(q.get('cpus') || 0) >= 2;
+          const wantSmp = Number(q.get('cpus') || 0) >= 2;
 
           const staleKernel = q.get('kernel');
           const staleKwemu = q.get('kwemu');
@@ -292,18 +213,10 @@
 
           const kernelUrl = upgradeKernel
             ? `${BASE}/build/shared/xnu.wasm`
-            : staleKernel || (
-              has64
-                ? `${BASE}/build/xnu.wasm`
-                : `${BASE}/build/xnu32.wasm`
-            );
+            : staleKernel || `${BASE}/build/xnu.wasm`;
           const kwemuUrl = upgradeKwemu
             ? `${BASE}/build/shared/kwemu.wasm`
-            : staleKwemu || (
-              has64
-                ? `${BASE}/build/kwemu.wasm`
-                : `${BASE}/build/kwemu32.wasm`
-            );
+            : staleKwemu || `${BASE}/build/kwemu.wasm`;
 
           // Ensure xnu-metal-unkernel web/main.mjs creates and transfers its
           // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration and resolves
@@ -318,8 +231,34 @@
             history.replaceState(null, '', `${location.pathname}?${q.toString()}${location.hash}`);
           }
 
-          setStatus(50, 'Loading xnu-metal-unkernel runtime...');
-          const { startXnu } = await import(`${BASE}/web/main.mjs`);
+          const diskUrl = q.get('disk') || manifestUrl;
+
+          setStatus(20, 'Starting macOS XNU-WASM download and runtime...');
+          // Launch runtime import, kernel/kwemu/shader warm fetches, and manifest
+          // fetch in parallel at t=0 without blocking on HEAD probes.
+          const mainPromise = import(`${BASE}/web/main.mjs`);
+          const warmUrls = [kernelUrl, kwemuUrl, ...(useGpu ? [airwgslUrl] : [])];
+          for (const u of warmUrls) {
+            fetch(u, { credentials: 'same-origin' }).then((r) => r.arrayBuffer()).catch(() => {});
+          }
+          fetch(manifestUrl, { credentials: 'same-origin' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((osMan) => {
+              if (!osMan) return;
+              diag.manifests = {
+                ...(diag.manifests || {}),
+                os: {
+                  id: osMan.id,
+                  version: osMan.version,
+                  chunkDir: osMan.chunkDir || 'chunks',
+                  totalSourceFiles: osMan.totalSourceFiles,
+                  uniqueChunks: osMan.uniqueChunks,
+                },
+              };
+            })
+            .catch(() => {});
+
+          const { startXnu } = await mainPromise;
 
           let consoleTail = '';
           let lastMetaText = '';
@@ -428,7 +367,7 @@
             airwgslUrl: useGpu ? airwgslUrl : null,
             useWisp,
             wispUrl: useWisp ? wispUrl : null,
-            snapshotAvailable: hasSnapshot,
+            snapshotAvailable: q.has('snapshotUrl') || q.get('resume') === '1',
           };
 
           setStatus(60, `Booting chunked macOS XNU-WASM runtime via ${kernelUrl.split('/').pop()}...`);
