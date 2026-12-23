@@ -373,7 +373,10 @@ jobs:
           persist-credentials: false
       - name: Install toolchain
         env:
-          ZIG_VERSION: "0.17.1"
+          # Pinned exactly. Zig 0.17.1 fails the cross darwin-x64 and cross win32-x64
+          # builds; 0.16.0 builds every target, and the release assets for v0.5.10 were
+          # cut with 0.16.0. Do not float this: a newer Zig is a broken release.
+          ZIG_VERSION: "0.16.0"
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build zip
