@@ -269,6 +269,13 @@
             || manifestUrl;
 
           const useGpu = diag.hasWebGPU && hasAirwgsl && q.get('gpu') !== '0';
+          if (useGpu && screen) {
+            // Keep #screen invisible so XNUWasmDisplay.cpp color bars never bleed
+            // behind #gpuscreen while keeping pointer-events: auto for HID input.
+            screen.style.opacity = '0';
+            screen.style.pointerEvents = 'auto';
+          }
+          const noLaunch = q.get('nolaunch') === '1';
           const useWisp = hasWispNet && q.get('net') !== '0';
           const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
           let qsDirty = false;
@@ -317,6 +324,29 @@
           let consoleTail = '';
           let lastMetaText = '';
           let hudTimer = 0;
+          let blkStats = null;
+          let studioLaunched = false;
+          let blkBc = null;
+          try {
+            if (typeof BroadcastChannel === 'function') {
+              blkBc = new BroadcastChannel('xnu-blk-stats');
+              blkBc.onmessage = (ev) => {
+                if (ev.data?.type === 'blkStats') {
+                  blkStats = ev.data;
+                  diag.blkStats = blkStats;
+                  renderBootMeta();
+                }
+              };
+            }
+          } catch {}
+          const maybeLaunchStudio = () => {
+            if (studioLaunched || noLaunch) return;
+            studioLaunched = true;
+            diag.studioLaunched = true;
+            try {
+              xnu.xnu.type('launchctl asuser 501 /usr/bin/open -a /Applications/RobloxStudio.app &\n');
+            } catch {}
+          };
           const hideHud = () => {
             hudEl.hidden = true;
             if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
@@ -332,6 +362,12 @@
             if (ds) {
               const mb = ((ds.fetchedBytes || ds.readBytes || 0) / 1048576).toFixed(1);
               lines.push(`disk: reads=${ds.reads ?? 0} fetched=${mb}MiB cacheHits=${ds.cacheHits ?? 0} inflates=${ds.inflates ?? 0}`);
+            }
+            if (blkStats) {
+              const rawMiB = ((blkStats.rawBytes || 0) / 1048576).toFixed(1);
+              const wireMiB = ((blkStats.wireBytes || 0) / 1048576).toFixed(1);
+              const mbps = Number(blkStats.mbps || 0).toFixed(1);
+              lines.push(`stream: raw=${rawMiB}MiB wire=${wireMiB}MiB rate=${mbps}MB/s cached=${blkStats.cachedBlocks ?? 0}/${blkStats.totalNonZero ?? 0}`);
             }
             if (consoleTail) {
               const tailLines = consoleTail.replace(/\r/g, '').split('\n').slice(-10).join('\n');
@@ -351,16 +387,23 @@
               if (kind === 'out' && data?.text) {
                 consoleTail = (consoleTail + data.text).slice(-1200);
                 renderBootMeta();
+              } else if (kind === 'blkStats' && data) {
+                blkStats = data;
+                diag.blkStats = blkStats;
+                renderBootMeta();
               } else if (kind === 'status' && data?.text) {
                 const pct = data.progress && data.progress.total
                   ? 55 + Math.round(40 * (data.progress.done / data.progress.total))
                   : 70;
                 setStatus(pct, data.text);
                 renderBootMeta();
+              } else if (kind === 'phase' && data?.phase === 'ready') {
+                maybeLaunchStudio();
               } else if (!useGpu && kind === 'frame' && data?.content) {
                 hideHud();
-              } else if (kind === 'gpuFrame' && data?.n > 0) {
+              } else if (kind === 'gpuFrame' && data?.n >= 2) {
                 hideHud();
+                if (data.n === 2) maybeLaunchStudio();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
                 if (spinnerEl) spinnerEl.style.display = 'none';
