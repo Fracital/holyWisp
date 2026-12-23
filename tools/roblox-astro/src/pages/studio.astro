@@ -195,6 +195,7 @@
         }
 
         setStatus(15, 'Probing /macos-studio/ runtime, chunk manifests, kernels, and WebGPU shaders...');
+        const wantSnapshot = q.has('snapshotUrl') || q.get('resume') === '1';
         const [
           hasMain,
           hasManifest,
@@ -219,7 +220,7 @@
           probe('build/shared/xnu.wasm', `${BASE}/build/shared/xnu.wasm`),
           probe('build/shared/kwemu.wasm', `${BASE}/build/shared/kwemu.wasm`),
           probe('gpu/airwgsl_js.wasm', airwgslUrl),
-          probe('snapshot.bin', snapshotUrl, true),
+          wantSnapshot ? probe('snapshot.bin', snapshotUrl, true) : Promise.resolve(false),
           probe('vendor/net-wisp.mjs', `${BASE}/vendor/net-wisp.mjs`),
         ]);
 
@@ -261,23 +262,31 @@
             || osMan.imageUrl
             || manifestUrl;
 
-          const kernelUrl = hasSmp && q.get('cpus')
-            ? `${BASE}/build/shared/xnu.wasm`
-            : has32
-              ? `${BASE}/build/xnu32.wasm`
-              : `${BASE}/build/xnu.wasm`;
-          const kwemuUrl = hasSmp && q.get('cpus')
-            ? `${BASE}/build/shared/kwemu.wasm`
-            : has32
-              ? `${BASE}/build/kwemu32.wasm`
-              : `${BASE}/build/kwemu.wasm`;
-
           const useGpu = diag.hasWebGPU && hasAirwgsl && q.get('gpu') !== '0';
           const useWisp = hasWispNet && q.get('net') !== '0';
+          const wantSmp = hasSmp && Number(q.get('cpus') || 0) >= 2;
+
+          const kernelUrl = q.get('kernel') || (
+            wantSmp
+              ? `${BASE}/build/shared/xnu.wasm`
+              : has64
+                ? `${BASE}/build/xnu.wasm`
+                : `${BASE}/build/xnu32.wasm`
+          );
+          const kwemuUrl = q.get('kwemu') || (
+            wantSmp
+              ? `${BASE}/build/shared/kwemu.wasm`
+              : has64
+                ? `${BASE}/build/kwemu.wasm`
+                : `${BASE}/build/kwemu32.wasm`
+          );
 
           // Ensure xnu-metal-unkernel web/main.mjs creates and transfers its
-          // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration.
+          // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration and resolves
+          // kernel/kwemu under /macos-studio/build/ instead of /build/.
           let qsDirty = false;
+          if (q.get('kernel') !== kernelUrl) { q.set('kernel', kernelUrl); qsDirty = true; }
+          if (q.get('kwemu') !== kwemuUrl) { q.set('kwemu', kwemuUrl); qsDirty = true; }
           if (useGpu && q.get('gpu') !== '1') { q.set('gpu', '1'); qsDirty = true; }
           if (useGpu && q.get('airwgsl') !== airwgslUrl) { q.set('airwgsl', airwgslUrl); qsDirty = true; }
           if (useWisp && q.get('net') !== '1') { q.set('net', '1'); qsDirty = true; }
