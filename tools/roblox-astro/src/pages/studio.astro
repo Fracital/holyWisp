@@ -166,7 +166,7 @@
         }
         if (statusEl) statusEl.textContent = msg;
         if (err && spinnerEl) spinnerEl.style.display = 'none';
-        if (metaEl) {
+        if (metaEl && (diag.stage === 'init' || diag.stage === 'missing_artifacts' || diag.stage === 'isolation_error')) {
           const lines = [
             `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
             `wisp=${wispUrl}`,
