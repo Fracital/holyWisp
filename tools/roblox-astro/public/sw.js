@@ -14,7 +14,7 @@
 const CACHE_VERSION = 'v14';
 const STATIC_CACHE = `holywisp-roblox-static-${CACHE_VERSION}`;
 
-const VALID_CACHES = new Set([STATIC_CACHE]);
+const VALID_CACHES = new Set([STATIC_CACHE, 'rbx-studio-hot-v1', 'rbx-studio-blk-v1']);
 
 const SHELL_URLS = [
   '/manifest.webmanifest',
@@ -374,7 +374,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-only for APIs, thumbnails, runtime assets, and player routes
+  // Network-only for APIs, thumbnails, runtime assets, and player/studio routes
   if (
     isApiPath(pathname) ||
     pathname.startsWith('/v1/') ||
@@ -383,7 +383,8 @@ self.addEventListener('fetch', (event) => {
     pathname.startsWith('/roblox-web/') ||
     pathname.startsWith('/assets/rt/') ||
     pathname.startsWith('/rbx/') ||
-    pathname.startsWith('/asset/')
+    pathname.startsWith('/asset/') ||
+    pathname.startsWith('/macos-studio/')
   ) {
     return;
   }
