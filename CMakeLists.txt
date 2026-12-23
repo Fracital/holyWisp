@@ -330,6 +330,7 @@ add_library(holywisp-server STATIC
   src/apps/npm_registry.c
   src/apps/powermouse.c
   src/apps/rcc_place_xml.c
+  src/apps/rcc_motion.c
   src/apps/rcc_rooms.c
   src/apps/rcc_rooms_aoi.c
   src/engine/lobby_orch.c
@@ -647,6 +648,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_knet_bridge)
   hw_test(test_physics)
   hw_test(test_rcc_aoi)
+  hw_test(test_rcc_motion)
   hw_test(test_rcc_faststart)
   hw_test(test_rbxl_universal)
   hw_test(test_roblox_admin)

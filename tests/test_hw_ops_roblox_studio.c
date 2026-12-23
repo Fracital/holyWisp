@@ -1,5 +1,5 @@
 /*
- * tests/test_hw_ops_roblox_studio.c - Unit and parity tests for the 17 Roblox
+ * tests/test_hw_ops_roblox_studio.c - Unit and parity tests for the 18 Roblox
  * Studio MCP tools in src/mcp/hw_ops_roblox_studio.c.
  */
 #ifndef _POSIX_C_SOURCE
@@ -34,11 +34,11 @@ static void run_tool(const char *name, const char *args, hw_buf *out, int *is_er
 static void test_register_and_unknown(void) {
 	size_t n = 0;
 	const char *const *schemas = hw_ops_roblox_studio_schemas(&n);
-	CHECK_EQ(n, (size_t)17);
+	CHECK_EQ(n, (size_t)18);
 	CHECK(schemas != NULL, "schemas non-null");
 	int reg_cnt = 0;
 	CHECK_EQ(hw_ops_roblox_studio_register(count_tool_cb, &reg_cnt), 0);
-	CHECK_EQ(reg_cnt, 17);
+	CHECK_EQ(reg_cnt, 18);
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -330,6 +330,10 @@ static void test_verify_player_tool(void) {
 	check_fail_closed("verify_player_tool", "{\"roomId\":\"nonexistent-parity-room\",\"toolName\":\"TestTool\"}");
 }
 
+static void test_live_set_arms(void) {
+	check_fail_closed("live_set_arms", "{\"roomId\":\"nonexistent-parity-room\",\"arm\":\"left\",\"shoulder\":1.5}");
+}
+
 static void test_live_equip_tool(void) {
 	check_fail_closed("live_equip_tool", "{\"roomId\":\"nonexistent-parity-room\",\"slot\":1}");
 }
@@ -365,6 +369,7 @@ int main(void) {
 	test_inspect_live_room();
 	test_verify_player_tool();
 	test_live_equip_tool();
+	test_live_set_arms();
 	test_live_unreachable_with_token();
 	printf("ok test_hw_ops_roblox_studio\n");
 	return 0;
