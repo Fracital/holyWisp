@@ -799,11 +799,11 @@ static int is_shell_route(const roblox_portal_state *st, const char *path) {
 		return 1;
 	}
 	static const char *const spa_routes[] = {
-	    "/home",      "/charts",     "/discover",     "/games",          "/catalog",   "/bundles",
-	    "/inventory", "/trades",     "/transactions", "/users",          "/my",        "/communities",
-	    "/groups",    "/create",     "/login",        "/signup",         "/robux",     "/tix",
-	    "/giftcards", "/redeem",     "/download",     "/support",        "/info",      "/search",
-	    "/admin",     "/play-frame", "/studio",       "/private-server", "/giveaways",
+	    "/home",           "/charts",       "/discover", "/games", "/catalog",     "/bundles", "/inventory",
+	    "/trades",         "/transactions", "/users",    "/my",    "/communities", "/groups",  "/create",
+	    "/login",          "/signup",       "/robux",    "/tix",   "/giftcards",   "/redeem",  "/download",
+	    "/support",        "/info",         "/search",   "/admin", "/play-frame",  "/studio",  "/vibestudio",
+	    "/private-server", "/giveaways",
 	};
 	for (size_t i = 0; i < sizeof(spa_routes) / sizeof(spa_routes[0]); i++) {
 		if (path_is_prefix_or_exact(path, spa_routes[i])) return 1;

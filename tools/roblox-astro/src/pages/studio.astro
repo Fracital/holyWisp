@@ -1,9 +1,13 @@
 ---
-// Standalone full-screen same-origin Roblox Studio loader running the real
-// RobloxStudioBeta.exe (0.578.0.5780566, PE32) chunked bundle against
-// same-origin vibe-native-win.wasm / vibe-core-mt.wasm with COOP/COEP
-// SharedArrayBuffer isolation and STomp WebView bridge on https://roblox.in.net.
-// ZERO vibeOS desktop chrome, ZERO cross-origin iframe, ZERO fake Studio UI.
+// Full-screen same-origin macOS XNU-WASM Roblox Studio loader wired to the real
+// xnu-metal-unkernel browser runtime (/macos-studio/web/main.mjs, worker.mjs,
+// lazydisk.mjs, diskcache.mjs, snapshot.mjs, gpu-host.mjs, gpu-worker.mjs,
+// host/*.mjs, vendor/net-wisp.mjs) consuming unpacked content-addressed
+// compressed chunks via /macos-studio/manifest.json + /macos-studio/chunks/
+// and /macos-studio/studio-manifest.json + /macos-studio/studio-chunks/
+// (zero packed .dmg served over HTTP) with WebGPU Metal acceleration and
+// Wisp networking pointed at roblox.in.net's Wisp relay.
+// The vibeDOS Windows PE32 Studio loader lives at /vibestudio.
 ---
 <!doctype html>
 <html lang="en">
@@ -18,17 +22,21 @@
         width: 100vw;
         height: 100vh;
         overflow: hidden;
-        background: #141518;
+        background: #0d0f14;
         color: #f2f3f5;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       }
-      #studio-canvas {
+      #screen, #gpuscreen {
         display: block;
         width: 100vw;
         height: 100vh;
-        background: #141518;
+        object-fit: contain;
+        background: #0d0f14;
       }
-      #studio-loader {
+      #screen[hidden], #gpuscreen[hidden] {
+        display: none !important;
+      }
+      #studio-hud {
         position: fixed;
         inset: 0;
         display: flex;
@@ -36,10 +44,12 @@
         align-items: center;
         justify-content: center;
         gap: 14px;
-        background: radial-gradient(circle at 50% 42%, #23262d 0%, #141518 70%);
-        z-index: 10;
+        background: radial-gradient(circle at 50% 42%, #1d222c 0%, #0d0f14 72%);
+        z-index: 20;
+        padding: 24px;
+        box-sizing: border-box;
       }
-      #studio-loader[hidden] {
+      #studio-hud[hidden] {
         display: none !important;
       }
       .st-spinner {
@@ -61,152 +71,268 @@
       }
       #studio-status {
         font-size: 13px;
-        color: #b5bac1;
+        color: #c9d1d9;
         text-align: center;
-        max-width: 640px;
-        padding: 0 20px;
-        line-height: 1.45;
+        max-width: 720px;
+        line-height: 1.5;
       }
       #studio-progress-track {
-        width: 280px;
+        width: 320px;
+        max-width: 90vw;
         height: 4px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.12);
         overflow: hidden;
       }
       #studio-progress-fill {
-        width: 8%;
+        width: 6%;
         height: 100%;
         background: #00a2ff;
         transition: width 160ms ease;
       }
       #studio-meta {
         font-size: 11px;
-        color: #7d8590;
+        color: #8b949e;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        text-align: center;
-        max-width: 720px;
-        padding: 0 20px;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-width: 760px;
+        width: 100%;
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 6px;
+        padding: 10px 12px;
+        box-sizing: border-box;
       }
     </style>
   </head>
   <body>
-    <canvas id="studio-canvas" width="1280" height="720" tabindex="0"></canvas>
-    <div id="studio-loader" role="status" aria-live="polite">
-      <div class="st-spinner" aria-hidden="true"></div>
-      <h1 id="studio-title">Roblox Studio</h1>
-      <div id="studio-status">Checking cross-origin isolation...</div>
+    <canvas id="screen" width="1280" height="800" tabindex="0"></canvas>
+    <div id="studio-hud" role="status" aria-live="polite">
+      <div class="st-spinner" id="studio-spinner" aria-hidden="true"></div>
+      <h1 id="studio-title">Roblox Studio (macOS / XNU-WASM)</h1>
+      <div id="studio-status">Checking cross-origin isolation and WebGPU...</div>
       <div id="studio-progress-track">
         <div id="studio-progress-fill"></div>
       </div>
-      <div id="studio-meta"></div>
+      <pre id="studio-meta"></pre>
     </div>
 
-    <script is:inline>
+    <script is:inline type="module">
+      const statusEl = document.getElementById('studio-status');
+      const fillEl = document.getElementById('studio-progress-fill');
+      const metaEl = document.getElementById('studio-meta');
+      const hudEl = document.getElementById('studio-hud');
+      const spinnerEl = document.getElementById('studio-spinner');
+      const screen = document.getElementById('screen');
+
+      const BASE = '/macos-studio';
+      const q = new URLSearchParams(location.search);
+      const wispUrl = q.get('wisp') || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/wisp/`;
+      const manifestUrl = q.get('manifest') || `${BASE}/manifest.json`;
+      const chunksBase = `${BASE}/chunks/`;
+      const studioManifestUrl = q.get('studioManifest') || `${BASE}/studio-bundle/manifest.json`;
+      const studioChunksBase = `${BASE}/studio-bundle/chunks/`;
+      const snapshotUrl = q.get('snapshotUrl') || `${BASE}/snapshot.bin`;
+      const airwgslUrl = q.get('airwgsl') || `${BASE}/gpu/airwgsl_js.wasm`;
+
+      const diag = {
+        crossOriginIsolated: Boolean(window.crossOriginIsolated),
+        hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
+        hasWebGPU: Boolean(navigator.gpu),
+        wispUrl,
+        base: BASE,
+        manifestUrl,
+        chunksBase,
+        studioManifestUrl,
+        studioChunksBase,
+        probes: {},
+        stage: 'init',
+        error: null,
+      };
+      window.__RBX_MACOS_STUDIO__ = diag;
+
+      const setStatus = (pct, msg, err = false) => {
+        if (fillEl) {
+          fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+          fillEl.style.background = err ? '#f85149' : '#00a2ff';
+        }
+        if (statusEl) statusEl.textContent = msg;
+        if (err && spinnerEl) spinnerEl.style.display = 'none';
+        if (metaEl) {
+          const lines = [
+            `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
+            `wisp=${wispUrl}`,
+            ...Object.entries(diag.probes).map(([k, v]) => `${k}: ${v.ok ? 'OK' : 'MISSING'} (${v.status}${v.range ? ` ${v.range}` : ''})`),
+          ];
+          metaEl.textContent = lines.join('\n');
+        }
+      };
+
+      const probe = async (name, url, range = false) => {
+        try {
+          const headers = range ? { Range: 'bytes=0-511' } : {};
+          const r = await fetch(url, { method: range ? 'GET' : 'HEAD', headers, cache: 'no-store' });
+          const cr = r.headers.get('content-range') || '';
+          const corp = r.headers.get('cross-origin-resource-policy') || '';
+          const ok = range ? (r.status === 206 || r.status === 200) : r.ok;
+          diag.probes[name] = { ok, status: r.status, range: cr, corp, url };
+          if (range && r.body) { try { await r.body.cancel(); } catch {} }
+          return ok;
+        } catch (e) {
+          diag.probes[name] = { ok: false, status: String(e?.message || e), range: '', corp: '', url };
+          return false;
+        }
+      };
+
       (async () => {
-        const statusEl = document.getElementById('studio-status');
-        const fillEl = document.getElementById('studio-progress-fill');
-        const metaEl = document.getElementById('studio-meta');
-        const setStatus = (pct, msg, meta) => {
-          if (fillEl) fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-          if (statusEl) statusEl.textContent = msg;
-          if (metaEl && meta !== undefined) metaEl.textContent = meta;
-        };
-
-        const isolated = Boolean(window.crossOriginIsolated);
-        const hasSab = typeof SharedArrayBuffer === 'function';
-        const diag = {
-          crossOriginIsolated: isolated,
-          hasSharedArrayBuffer: hasSab,
-          session: null,
-          manifest: null,
-          wasmCompiled: { nativeWin: false, coreMt: false },
-          exeHeaderOk: false,
-          exeFirstChunkBytes: 0,
-          peMachine: null,
-          stage: 'init',
-          error: null,
-        };
-        window.__RBX_STUDIO_RUNTIME__ = diag;
-
-        if (!isolated || !hasSab) {
+        if (!diag.crossOriginIsolated || !diag.hasSharedArrayBuffer) {
           diag.stage = 'isolation_error';
           diag.error = 'Missing COOP/COEP cross-origin isolation or SharedArrayBuffer.';
-          setStatus(100, diag.error, `crossOriginIsolated=${isolated} SharedArrayBuffer=${hasSab}`);
+          setStatus(100, diag.error, true);
+          return;
+        }
+
+        setStatus(15, 'Probing /macos-studio/ runtime, chunk manifests, kernels, and WebGPU shaders...');
+        const [
+          hasMain,
+          hasManifest,
+          hasStudioManifest,
+          hasXnu32,
+          hasKwemu32,
+          hasXnu64,
+          hasKwemu64,
+          hasXnuSmp,
+          hasKwemuSmp,
+          hasAirwgsl,
+          hasSnapshot,
+          hasWispNet,
+        ] = await Promise.all([
+          probe('web/main.mjs', `${BASE}/web/main.mjs`),
+          probe('manifest.json', manifestUrl),
+          probe('studio-manifest.json', studioManifestUrl),
+          probe('build/xnu32.wasm', `${BASE}/build/xnu32.wasm`),
+          probe('build/kwemu32.wasm', `${BASE}/build/kwemu32.wasm`),
+          probe('build/xnu.wasm', `${BASE}/build/xnu.wasm`),
+          probe('build/kwemu.wasm', `${BASE}/build/kwemu.wasm`),
+          probe('build/shared/xnu.wasm', `${BASE}/build/shared/xnu.wasm`),
+          probe('build/shared/kwemu.wasm', `${BASE}/build/shared/kwemu.wasm`),
+          probe('gpu/airwgsl_js.wasm', airwgslUrl),
+          probe('snapshot.bin', snapshotUrl, true),
+          probe('vendor/net-wisp.mjs', `${BASE}/vendor/net-wisp.mjs`),
+        ]);
+
+        const missing = [];
+        if (!hasMain) missing.push(`${BASE}/web/main.mjs`);
+        const has32 = hasXnu32 && hasKwemu32;
+        const has64 = hasXnu64 && hasKwemu64;
+        const hasSmp = hasXnuSmp && hasKwemuSmp;
+        if (!has32 && !has64 && !hasSmp) {
+          missing.push(`${BASE}/build/{xnu32,kwemu32,xnu,kwemu}.wasm`);
+        }
+        if (!hasManifest) missing.push(manifestUrl);
+        if (!hasStudioManifest) missing.push(studioManifestUrl);
+
+        if (missing.length > 0) {
+          diag.stage = 'missing_artifacts';
+          diag.error = `Required macOS XNU-WASM artifacts are not staged yet: ${missing.join(', ')}`;
+          setStatus(100, diag.error, true);
           return;
         }
 
         try {
-          setStatus(18, 'Checking account session...');
-          const sessResp = await fetch('/roblox/account/session', { credentials: 'include' }).catch(() => null);
-          if (sessResp && sessResp.ok) {
-            diag.session = await sessResp.json().catch(() => null);
-          }
-
-          setStatus(32, 'Loading Roblox Studio bundle manifest...');
-          const manResp = await fetch('/roblox-studio/manifest.json', { cache: 'no-store' });
-          if (!manResp.ok) throw new Error(`manifest HTTP ${manResp.status}`);
-          const manifest = await manResp.json();
-          diag.manifest = {
-            id: manifest.id,
-            entryExe: manifest.entryExe,
-            baseUrl: manifest.baseUrl,
-            totalSourceFiles: manifest.totalSourceFiles,
-            uniqueChunks: manifest.uniqueChunks,
-            totalSourceBytes: manifest.totalSourceBytes,
-          };
-
-          setStatus(52, 'Compiling same-origin vibeDOS WASM runtime...');
-          const compileWasm = async (url) => {
-            const resp = await fetch(url);
-            if (!resp.ok) throw new Error(`${url} HTTP ${resp.status}`);
-            if (typeof WebAssembly.compileStreaming === 'function') {
-              try {
-                return await WebAssembly.compileStreaming(resp.clone());
-              } catch {
-                // fallback when Content-Type isn't application/wasm
-              }
-            }
-            return WebAssembly.compile(await resp.arrayBuffer());
-          };
-
-          const [nativeWinMod, coreMtMod] = await Promise.all([
-            compileWasm('/studio-wasm/vibe-native-win.wasm'),
-            compileWasm('/studio-wasm/vibe-core-mt.wasm'),
+          setStatus(35, 'Loading vibeOS SHA-256 chunk manifests...');
+          const [osMan, studioMan] = await Promise.all([
+            fetch(manifestUrl, { cache: 'no-store' }).then((r) => r.json()),
+            fetch(studioManifestUrl, { cache: 'no-store' }).then((r) => r.json()),
           ]);
-          diag.wasmCompiled.nativeWin = nativeWinMod instanceof WebAssembly.Module;
-          diag.wasmCompiled.coreMt = coreMtMod instanceof WebAssembly.Module;
+          // Aligns with vibeOS ChunkedBundleManifest (vibeos/src/dom/chunkedAppBundle.ts):
+          // { version, id, chunkDir, chunkMaxBytes (<=16 MiB), files: [{ path, size, sha256, chunks: [{ hash, offset, size }] }] }
+          const osChunkDir = osMan.chunkDir || 'chunks';
+          const studioChunkDir = studioMan.chunkDir || 'studio-chunks';
+          diag.manifests = {
+            os: { id: osMan.id, version: osMan.version, chunkDir: osChunkDir, totalSourceFiles: osMan.totalSourceFiles, uniqueChunks: osMan.uniqueChunks },
+            studio: { id: studioMan.id, version: studioMan.version, chunkDir: studioChunkDir, totalSourceFiles: studioMan.totalSourceFiles, uniqueChunks: studioMan.uniqueChunks },
+          };
 
-          setStatus(78, 'Streaming RobloxStudioBeta.exe PE32 header chunk...');
-          const exeEntry = (manifest.files || []).find((f) => f.path === manifest.entryExe);
-          if (!exeEntry || !Array.isArray(exeEntry.chunks) || exeEntry.chunks.length === 0) {
-            throw new Error('RobloxStudioBeta.exe missing from manifest.json');
-          }
-          const firstChunk = exeEntry.chunks[0];
-          const chunkResp = await fetch(`/roblox-studio/${manifest.chunkDir}/${firstChunk.hash}.bin`);
-          if (!chunkResp.ok) throw new Error(`first PE chunk HTTP ${chunkResp.status}`);
-          const buf = new Uint8Array(await chunkResp.arrayBuffer());
-          diag.exeFirstChunkBytes = buf.byteLength;
-          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-          if (buf.byteLength >= 0x100 && buf[0] === 0x4d && buf[1] === 0x5a) {
-            const peOff = dv.getUint32(0x3c, true);
-            if (peOff + 6 <= buf.byteLength && buf[peOff] === 0x50 && buf[peOff + 1] === 0x45) {
-              diag.exeHeaderOk = true;
-              diag.peMachine = `0x${dv.getUint16(peOff + 4, true).toString(16)}`;
-            }
+          const diskUrl = q.get('disk')
+            || osMan.diskUrl
+            || osMan.imageUrl
+            || `${BASE}/roblox-studio-mac.img`;
+
+          const kernelUrl = hasSmp && q.get('cpus')
+            ? `${BASE}/build/shared/xnu.wasm`
+            : has32
+              ? `${BASE}/build/xnu32.wasm`
+              : `${BASE}/build/xnu.wasm`;
+          const kwemuUrl = hasSmp && q.get('cpus')
+            ? `${BASE}/build/shared/kwemu.wasm`
+            : has32
+              ? `${BASE}/build/kwemu32.wasm`
+              : `${BASE}/build/kwemu.wasm`;
+
+          const useGpu = diag.hasWebGPU && hasAirwgsl && q.get('gpu') !== '0';
+          const useWisp = hasWispNet && q.get('net') !== '0';
+
+          // Ensure xnu-metal-unkernel web/main.mjs creates and transfers its
+          // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration.
+          let qsDirty = false;
+          if (useGpu && q.get('gpu') !== '1') { q.set('gpu', '1'); qsDirty = true; }
+          if (useGpu && q.get('airwgsl') !== airwgslUrl) { q.set('airwgsl', airwgslUrl); qsDirty = true; }
+          if (useWisp && q.get('net') !== '1') { q.set('net', '1'); qsDirty = true; }
+          if (useWisp && q.get('wisp') !== wispUrl) { q.set('wisp', wispUrl); qsDirty = true; }
+          if (qsDirty) {
+            history.replaceState(null, '', `${location.pathname}?${q.toString()}${location.hash}`);
           }
 
-          diag.stage = 'pe_staged_awaiting_exec_handoff';
-          const userLabel = diag.session && diag.session.username ? diag.session.username : 'guest';
-          setStatus(
-            100,
-            'RobloxStudioBeta.exe (0.578.0.5780566, PE32) verified same-origin with SharedArrayBuffer and vibeDOS WASM compiled. Waiting for vibe-native-win x86 execution handoff (entry_va=0x02D67575 -> Qt5/OpenGL/D3D11).',
-            `isolated=${isolated} sab=${hasSab} files=${manifest.totalSourceFiles} chunks=${manifest.uniqueChunks} pe=${diag.peMachine} user=${userLabel} base=${manifest.baseUrl} stomp=/stomp/pb`,
-          );
+          setStatus(50, 'Loading xnu-metal-unkernel runtime...');
+          const { startXnu } = await import(`${BASE}/web/main.mjs`);
+
+          const xnu = startXnu({
+            screen,
+            mode: () => q.get('mode') || 'auto',
+            emit(kind, data) {
+              if (kind === 'status' && data?.text) {
+                const pct = data.progress && data.progress.total
+                  ? 55 + Math.round(40 * (data.progress.done / data.progress.total))
+                  : 70;
+                setStatus(pct, data.text);
+              } else if (kind === 'frame' && data?.content) {
+                hudEl.hidden = true;
+              } else if (kind === 'gpuFrame' && data?.n > 0) {
+                hudEl.hidden = true;
+              } else if (kind === 'state' && data?.state === 'error') {
+                diag.stage = 'boot_error';
+                setStatus(100, xnu.xnu.error || 'XNU boot failed', true);
+              }
+            },
+          });
+
+          diag.stage = 'booting';
+          diag.selected = {
+            kernelUrl,
+            kwemuUrl,
+            diskUrl,
+            chunksBase,
+            studioChunksBase,
+            useGpu,
+            airwgslUrl: useGpu ? airwgslUrl : null,
+            useWisp,
+            wispUrl: useWisp ? wispUrl : null,
+            snapshotAvailable: hasSnapshot,
+          };
+
+          setStatus(60, `Booting chunked macOS XNU-WASM runtime via ${kernelUrl.split('/').pop()}...`);
+          await xnu.boot({
+            diskUrl: new URL(diskUrl, location.href).href,
+            kernelUrl: new URL(kernelUrl, location.href).href,
+            kwemuUrl: new URL(kwemuUrl, location.href).href,
+          });
         } catch (err) {
           diag.stage = 'error';
           diag.error = err instanceof Error ? err.message : String(err);
-          setStatus(100, `Studio load failed: ${diag.error}`, `isolated=${isolated} sab=${hasSab}`);
+          setStatus(100, `XNU-WASM load failed: ${diag.error}`, true);
         }
       })();
     </script>

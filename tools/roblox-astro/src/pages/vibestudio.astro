@@ -1,0 +1,214 @@
+---
+// Standalone full-screen same-origin Roblox Studio loader running the real
+// RobloxStudioBeta.exe (0.578.0.5780566, PE32) chunked bundle against
+// same-origin vibe-native-win.wasm / vibe-core-mt.wasm with COOP/COEP
+// SharedArrayBuffer isolation and STomp WebView bridge on https://roblox.in.net.
+// ZERO vibeOS desktop chrome, ZERO cross-origin iframe, ZERO fake Studio UI.
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Roblox Studio</title>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: #141518;
+        color: #f2f3f5;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      #studio-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        background: #141518;
+      }
+      #studio-loader {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: radial-gradient(circle at 50% 42%, #23262d 0%, #141518 70%);
+        z-index: 10;
+      }
+      #studio-loader[hidden] {
+        display: none !important;
+      }
+      .st-spinner {
+        width: 34px;
+        height: 34px;
+        border: 3px solid rgba(255, 255, 255, 0.16);
+        border-top-color: #00a2ff;
+        border-radius: 50%;
+        animation: st-spin 0.85s linear infinite;
+      }
+      @keyframes st-spin {
+        to { transform: rotate(360deg); }
+      }
+      #studio-title {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      #studio-status {
+        font-size: 13px;
+        color: #b5bac1;
+        text-align: center;
+        max-width: 640px;
+        padding: 0 20px;
+        line-height: 1.45;
+      }
+      #studio-progress-track {
+        width: 280px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      #studio-progress-fill {
+        width: 8%;
+        height: 100%;
+        background: #00a2ff;
+        transition: width 160ms ease;
+      }
+      #studio-meta {
+        font-size: 11px;
+        color: #7d8590;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: center;
+        max-width: 720px;
+        padding: 0 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="studio-canvas" width="1280" height="720" tabindex="0"></canvas>
+    <div id="studio-loader" role="status" aria-live="polite">
+      <div class="st-spinner" aria-hidden="true"></div>
+      <h1 id="studio-title">Roblox Studio</h1>
+      <div id="studio-status">Checking cross-origin isolation...</div>
+      <div id="studio-progress-track">
+        <div id="studio-progress-fill"></div>
+      </div>
+      <div id="studio-meta"></div>
+    </div>
+
+    <script is:inline>
+      (async () => {
+        const statusEl = document.getElementById('studio-status');
+        const fillEl = document.getElementById('studio-progress-fill');
+        const metaEl = document.getElementById('studio-meta');
+        const setStatus = (pct, msg, meta) => {
+          if (fillEl) fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+          if (statusEl) statusEl.textContent = msg;
+          if (metaEl && meta !== undefined) metaEl.textContent = meta;
+        };
+
+        const isolated = Boolean(window.crossOriginIsolated);
+        const hasSab = typeof SharedArrayBuffer === 'function';
+        const diag = {
+          crossOriginIsolated: isolated,
+          hasSharedArrayBuffer: hasSab,
+          session: null,
+          manifest: null,
+          wasmCompiled: { nativeWin: false, coreMt: false },
+          exeHeaderOk: false,
+          exeFirstChunkBytes: 0,
+          peMachine: null,
+          stage: 'init',
+          error: null,
+        };
+        window.__RBX_STUDIO_RUNTIME__ = diag;
+
+        if (!isolated || !hasSab) {
+          diag.stage = 'isolation_error';
+          diag.error = 'Missing COOP/COEP cross-origin isolation or SharedArrayBuffer.';
+          setStatus(100, diag.error, `crossOriginIsolated=${isolated} SharedArrayBuffer=${hasSab}`);
+          return;
+        }
+
+        try {
+          setStatus(18, 'Checking account session...');
+          const sessResp = await fetch('/roblox/account/session', { credentials: 'include' }).catch(() => null);
+          if (sessResp && sessResp.ok) {
+            diag.session = await sessResp.json().catch(() => null);
+          }
+
+          setStatus(32, 'Loading Roblox Studio bundle manifest...');
+          const manResp = await fetch('/roblox-studio/manifest.json', { cache: 'no-store' });
+          if (!manResp.ok) throw new Error(`manifest HTTP ${manResp.status}`);
+          const manifest = await manResp.json();
+          diag.manifest = {
+            id: manifest.id,
+            entryExe: manifest.entryExe,
+            baseUrl: manifest.baseUrl,
+            totalSourceFiles: manifest.totalSourceFiles,
+            uniqueChunks: manifest.uniqueChunks,
+            totalSourceBytes: manifest.totalSourceBytes,
+          };
+
+          setStatus(52, 'Compiling same-origin vibeDOS WASM runtime...');
+          const compileWasm = async (url) => {
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`${url} HTTP ${resp.status}`);
+            if (typeof WebAssembly.compileStreaming === 'function') {
+              try {
+                return await WebAssembly.compileStreaming(resp.clone());
+              } catch {
+                // fallback when Content-Type isn't application/wasm
+              }
+            }
+            return WebAssembly.compile(await resp.arrayBuffer());
+          };
+
+          const [nativeWinMod, coreMtMod] = await Promise.all([
+            compileWasm('/studio-wasm/vibe-native-win.wasm'),
+            compileWasm('/studio-wasm/vibe-core-mt.wasm'),
+          ]);
+          diag.wasmCompiled.nativeWin = nativeWinMod instanceof WebAssembly.Module;
+          diag.wasmCompiled.coreMt = coreMtMod instanceof WebAssembly.Module;
+
+          setStatus(78, 'Streaming RobloxStudioBeta.exe PE32 header chunk...');
+          const exeEntry = (manifest.files || []).find((f) => f.path === manifest.entryExe);
+          if (!exeEntry || !Array.isArray(exeEntry.chunks) || exeEntry.chunks.length === 0) {
+            throw new Error('RobloxStudioBeta.exe missing from manifest.json');
+          }
+          const firstChunk = exeEntry.chunks[0];
+          const chunkResp = await fetch(`/roblox-studio/${manifest.chunkDir}/${firstChunk.hash}.bin`);
+          if (!chunkResp.ok) throw new Error(`first PE chunk HTTP ${chunkResp.status}`);
+          const buf = new Uint8Array(await chunkResp.arrayBuffer());
+          diag.exeFirstChunkBytes = buf.byteLength;
+          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+          if (buf.byteLength >= 0x100 && buf[0] === 0x4d && buf[1] === 0x5a) {
+            const peOff = dv.getUint32(0x3c, true);
+            if (peOff + 6 <= buf.byteLength && buf[peOff] === 0x50 && buf[peOff + 1] === 0x45) {
+              diag.exeHeaderOk = true;
+              diag.peMachine = `0x${dv.getUint16(peOff + 4, true).toString(16)}`;
+            }
+          }
+
+          diag.stage = 'pe_staged_awaiting_exec_handoff';
+          const userLabel = diag.session && diag.session.username ? diag.session.username : 'guest';
+          setStatus(
+            100,
+            'RobloxStudioBeta.exe (0.578.0.5780566, PE32) verified same-origin with SharedArrayBuffer and vibeDOS WASM compiled. Waiting for vibe-native-win x86 execution handoff (entry_va=0x02D67575 -> Qt5/OpenGL/D3D11).',
+            `isolated=${isolated} sab=${hasSab} files=${manifest.totalSourceFiles} chunks=${manifest.uniqueChunks} pe=${diag.peMachine} user=${userLabel} base=${manifest.baseUrl} stomp=/stomp/pb`,
+          );
+        } catch (err) {
+          diag.stage = 'error';
+          diag.error = err instanceof Error ? err.message : String(err);
+          setStatus(100, `Studio load failed: ${diag.error}`, `isolated=${isolated} sab=${hasSab}`);
+        }
+      })();
+    </script>
+  </body>
+</html>
