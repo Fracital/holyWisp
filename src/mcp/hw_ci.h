@@ -122,6 +122,10 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out);
 // Return the configured command string for `step` from .holywisp-ci.json "commands", or NULL if absent.
 const char *hw_ci_runner_cfg_get_cmd(const hw_ci_runner_cfg *cfg, const char *step);
 
+// Return 1 when a compile/link log contains a missing object-file error matching
+// "cannot open <path>.o...: No such file or directory" on a single line.
+int hw_ci_is_transient_obj_race(const char *log_buf);
+
 // ---- Shared in-process CI engine API (used by src/apps/ci.c and `holywisp ci serve`) -----------
 
 typedef void (*hw_ci_event_cb)(const char *event_name, const char *json_data, void *ud);

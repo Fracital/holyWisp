@@ -1411,6 +1411,7 @@ static void write_targets_json(FILE *jf, const ci_target_result *tgts, int count
 }
 
 static pthread_mutex_t g_ci_persist_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_ci_worktree_mu = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
 	char run_id[64];
@@ -2648,6 +2649,75 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 	return 0;
 }
 
+int hw_ci_is_transient_obj_race(const char *log_buf) {
+	if (!log_buf || !log_buf[0]) return 0;
+	const char *p = log_buf;
+	while ((p = strstr(p, "cannot open ")) != NULL) {
+		const char *line_start = p + 12;
+		const char *eol = strpbrk(line_start, "\r\n");
+		size_t len = eol ? (size_t)(eol - line_start) : strlen(line_start);
+		const char *dot_o = NULL;
+		for (size_t i = 0; i + 2 < len; i++) {
+			if (line_start[i] == '.' && line_start[i + 1] == 'o' &&
+			    (line_start[i + 2] == ':' || line_start[i + 2] == '\'' || line_start[i + 2] == ' ')) {
+				dot_o = line_start + i;
+				break;
+			}
+		}
+		if (dot_o) {
+			const char *ns = strstr(dot_o, "No such file or directory");
+			if (ns && (size_t)(ns - line_start) < len) return 1;
+		}
+		p = eol ? eol + 1 : line_start + len;
+	}
+	return 0;
+}
+
+static int ci_other_run_active_for_sha(const char *self_id, const char *repo, const char *sha) {
+	if (!self_id || !self_id[0] || !repo || !repo[0] || !sha || !sha[0]) return 0;
+	int found = 0;
+	pthread_mutex_lock(&g_ci.mu);
+	for (int i = 0; i < g_ci.count; i++) {
+		if (strcmp(g_ci.runs[i].id, self_id) == 0) continue;
+		if (strcmp(g_ci.runs[i].state, "running") != 0) continue;
+		if (strcmp(g_ci.runs[i].repo, repo) == 0 && strcmp(g_ci.runs[i].sha, sha) == 0) {
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_ci.mu);
+	return found;
+}
+
+static int run_ci_step_with_retry(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, ci_run *run, const char *cwd,
+                                  const char *step, int use_bwrap, const ci_ro_bind *ro_binds, size_t n_ro_binds,
+                                  const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms,
+                                  ci_step_result *sr_out) {
+	long total_ms = 0;
+	int rc = run_ci_step(repo, rcfg, run->id, cwd, step, use_bwrap, ro_binds, n_ro_binds, envp, log_buf, log_cap,
+	                     &total_ms, sr_out, run);
+	if (rc != 0 && !ci_run_is_cancelled(run->id) && log_buf && hw_ci_is_transient_obj_race(log_buf) &&
+	    ci_other_run_active_for_sha(run->id, repo->full_name, run->sha)) {
+		char retry_msg[320];
+		snprintf(retry_msg, sizeof(retry_msg),
+		         "[holywisp-ci] transient .o race detected in step '%s' while another run is active for %s@%.12s; "
+		         "retrying once after 2000ms\n",
+		         step, repo->full_name, run->sha);
+		persist_run_files(run, retry_msg);
+		usleep(2000000);
+		if (!ci_run_is_cancelled(run->id)) {
+			long retry_ms = 0;
+			log_buf[0] = '\0';
+			if (sr_out) sr_out->target_count = 0;
+			rc = run_ci_step(repo, rcfg, run->id, cwd, step, use_bwrap, ro_binds, n_ro_binds, envp, log_buf, log_cap,
+			                 &retry_ms, sr_out, run);
+			total_ms += retry_ms;
+		}
+	}
+	if (dur_ms) *dur_ms = total_ms;
+	return rc;
+}
+
 static int is_parallel_ci_step(const char *name) {
 	return strcmp(name, "lint") == 0 || strcmp(name, "typecheck") == 0 || strcmp(name, "test") == 0;
 }
@@ -2674,8 +2744,8 @@ static void *ci_step_job_thread(void *arg) {
 	ci_step_job *j = (ci_step_job *)arg;
 	snprintf(t_ci_run_id, sizeof(t_ci_run_id), "%s", j->run->id);
 	struct timespec rt1;
-	j->rc = run_ci_step(j->repo, j->rcfg, j->run->id, j->cwd, j->sr->name, j->use_bwrap, j->ro_binds, j->n_ro_binds,
-	                    j->envp, j->log_buf, j->log_cap, &j->dur_ms, j->sr, j->run);
+	j->rc = run_ci_step_with_retry(j->repo, j->rcfg, j->run, j->cwd, j->sr->name, j->use_bwrap, j->ro_binds,
+	                               j->n_ro_binds, j->envp, j->log_buf, j->log_cap, &j->dur_ms, j->sr);
 	t_ci_run_id[0] = '\0';
 	clock_gettime(CLOCK_REALTIME, &rt1);
 	if (j->log_buf) {
@@ -3264,9 +3334,13 @@ static void execute_ci_run(ci_run *r) {
 		// build directory the last run filled, because that is where the speed comes from.
 		// The tree is named after the commit, so it is only ever reused for that same
 		// commit, and a tree for a different commit is never mistaken for it.
+		// Serialize warm-worktree lookup and creation only (not step execution) so two
+		// concurrent cold runs for the same commit never race inside `git worktree add`.
 		char warm_path_local[512];
 		snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%.40s", HW_CI_DEFAULT_WORK_DIR, r->sha);
 		snprintf(warm_path, sizeof(warm_path), "%s", warm_path_local);
+		int need_dep_scan = 0;
+		pthread_mutex_lock(&g_ci_worktree_mu);
 		int warm_ok = 0;
 		if (file_exists(warm_path)) {
 			// Confirm the warm tree really is at this commit before using it.
@@ -3303,32 +3377,29 @@ static void execute_ci_run(ci_run *r) {
 			if (run_exec_capture(NULL, warm_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 				created_wt = 1;
 				cwd = warm_path;
+				need_dep_scan = 1;
 				clock_gettime(CLOCK_MONOTONIC, &wt1);
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
-				struct timespec dep0, dep1;
-				clock_gettime(CLOCK_MONOTONIC, &dep0);
-				if (nm_set) {
-					discover_node_modules_rec(repo->repo_path, warm_path, "", 0, use_bwrap, nm_set);
-					n_ro_binds = nm_set->count;
-				}
-				clock_gettime(CLOCK_MONOTONIC, &dep1);
-				r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 			} else if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 				// The sha-keyed path could not be used, so fall back to a tree named
 				// after the run, which is removed when the run ends.
 				created_wt = 1;
 				cwd = wt_path;
+				need_dep_scan = 1;
 				clock_gettime(CLOCK_MONOTONIC, &wt1);
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
-				struct timespec dep0, dep1;
-				clock_gettime(CLOCK_MONOTONIC, &dep0);
-				if (nm_set) {
-					discover_node_modules_rec(repo->repo_path, wt_path, "", 0, use_bwrap, nm_set);
-					n_ro_binds = nm_set->count;
-				}
-				clock_gettime(CLOCK_MONOTONIC, &dep1);
-				r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 			}
+		}
+		pthread_mutex_unlock(&g_ci_worktree_mu);
+		if (need_dep_scan) {
+			struct timespec dep0, dep1;
+			clock_gettime(CLOCK_MONOTONIC, &dep0);
+			if (nm_set) {
+				discover_node_modules_rec(repo->repo_path, cwd, "", 0, use_bwrap, nm_set);
+				n_ro_binds = nm_set->count;
+			}
+			clock_gettime(CLOCK_MONOTONIC, &dep1);
+			r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 		}
 	}
 
@@ -3389,6 +3460,55 @@ static void execute_ci_run(ci_run *r) {
 	}
 	free(repo_cfg_raw);
 
+	// Isolate <warm_path>/target per run under /tmp/holywisp-ci/out/<runId>/target so concurrent
+	// runs on the same commit keep reusing the warm checkout and CARGO_TARGET_DIR without racing
+	// on deterministic rustc/linker intermediates (e.g. target/check_fidelity.*.rcgu.o).
+	char run_out_dir[512] = "";
+	char run_target_dir[544] = "";
+	int created_run_target = 0;
+	if (use_bwrap && nm_set && nm_set->count < MAX_NM_BINDS && warm_path[0] && strcmp(cwd, warm_path) == 0) {
+		char cargo_toml[544];
+		char target_dst[544];
+		snprintf(cargo_toml, sizeof(cargo_toml), "%s/Cargo.toml", warm_path);
+		snprintf(target_dst, sizeof(target_dst), "%s/target", warm_path);
+		struct stat tst;
+		int target_is_dir = (stat(target_dst, &tst) == 0 && S_ISDIR(tst.st_mode));
+		int cmds_use_target = 0;
+		for (int i = 0; i < rcfg.cmd_count && i < HW_CI_MAX_STEP_CMDS; i++) {
+			if (strstr(rcfg.cmd_vals[i], "target/") != NULL) {
+				cmds_use_target = 1;
+				break;
+			}
+		}
+		if (file_exists(cargo_toml) || target_is_dir || cmds_use_target) {
+			int dst_ok = target_is_dir;
+			if (!dst_ok && stat(target_dst, &tst) != 0 && errno == ENOENT) {
+				if (mkdir(target_dst, 0755) == 0 ||
+				    (errno == EEXIST && stat(target_dst, &tst) == 0 && S_ISDIR(tst.st_mode))) {
+					dst_ok = 1;
+				}
+			}
+			if (dst_ok) {
+				snprintf(run_out_dir, sizeof(run_out_dir), "/tmp/holywisp-ci/out/%s", r->id);
+				snprintf(run_target_dir, sizeof(run_target_dir), "%s/target", run_out_dir);
+				mkdir_p(run_target_dir);
+				if (file_exists(run_target_dir)) {
+					size_t idx = nm_set->count++;
+					snprintf(nm_set->src[idx], sizeof(nm_set->src[idx]), "%s", run_target_dir);
+					snprintf(nm_set->dst[idx], sizeof(nm_set->dst[idx]), "%s", target_dst);
+					nm_set->binds[idx].src = nm_set->src[idx];
+					nm_set->binds[idx].dst = nm_set->dst[idx];
+					n_ro_binds = nm_set->count;
+					created_run_target = 1;
+					char tmsg[1280];
+					snprintf(tmsg, sizeof(tmsg), "[holywisp-ci] target-isolation run=%s host=%s mount=%s\n", r->id,
+					         run_target_dir, target_dst);
+					persist_run_files(r, tmsg);
+				}
+			}
+		}
+	}
+
 	char step_list[256];
 	const char *selected_steps = r->steps[0] ? r->steps : repo->default_steps;
 	if (has_wt_cfg && wt_cfg_steps[0] && (!r->steps[0] || strcmp(r->steps, repo->default_steps) == 0)) {
@@ -3448,8 +3568,8 @@ static void execute_ci_run(ci_run *r) {
 			         cwd);
 			persist_run_files(r, hdr);
 			if (log_buf) log_buf[0] = '\0';
-			int rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, log_buf,
-			                     262144, &sdur, sr, r);
+			int rc = run_ci_step_with_retry(repo, &rcfg, r, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store,
+			                                log_buf, 262144, &sdur, sr);
 			clock_gettime(CLOCK_REALTIME, &rt1);
 			sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
 			sr->exit_code = rc;
@@ -3485,8 +3605,8 @@ static void execute_ci_run(ci_run *r) {
 			         cwd);
 			persist_run_files(r, hdr);
 			if (seq_log) seq_log[0] = '\0';
-			int rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store, seq_log,
-			                     262144, &sdur, sr, r);
+			int rc = run_ci_step_with_retry(repo, &rcfg, r, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store,
+			                                seq_log, 262144, &sdur, sr);
 			clock_gettime(CLOCK_REALTIME, &rt1);
 			sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
 			sr->exit_code = rc;
@@ -3559,8 +3679,8 @@ static void execute_ci_run(ci_run *r) {
 				if (pthread_create(&tids[njobs], NULL, ci_step_job_thread, j) == 0) {
 					started[njobs] = 1;
 				} else {
-					j->rc = run_ci_step(repo, &rcfg, r->id, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds, env_store,
-					                    j->log_buf, j->log_cap, &j->dur_ms, sr, r);
+					j->rc = run_ci_step_with_retry(repo, &rcfg, r, cwd, sr->name, use_bwrap, ro_binds, n_ro_binds,
+					                               env_store, j->log_buf, j->log_cap, &j->dur_ms, sr);
 					struct timespec rt1;
 					clock_gettime(CLOCK_REALTIME, &rt1);
 					sr->finished_at_ms = (long long)rt1.tv_sec * 1000LL + (long long)(rt1.tv_nsec / 1000000L);
@@ -3599,6 +3719,10 @@ static void execute_ci_run(ci_run *r) {
 	} else if (warm_wt) {
 		// The warm tree was reused; mark it as recently used so the pruner leaves it.
 		(void)touch_path(warm_path);
+	}
+	if (created_run_target && run_target_dir[0]) {
+		(void)ci_rm_rf(run_target_dir);
+		(void)rmdir(run_out_dir);
 	}
 	free(nm_set);
 

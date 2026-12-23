@@ -195,6 +195,32 @@ static void test_resolve_jobs_bounds_and_env_overrides(void) {
 	unsetenv("HOLYWISP_BUILD_JOBS");
 }
 
+static void test_transient_obj_race_detection(void) {
+	const char *lld_err =
+	    "  = note: rust-lld: error: cannot open "
+	    "target/check_fidelity.check_fidelity.cc8cde16913da1bb-cgu.0.rcgu.o: No such file or directory\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(lld_err), 1);
+
+	const char *ld_err = "ld: cannot open build/foo.o: No such file or directory\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(ld_err), 1);
+
+	const char *quoted_err = "ld: cannot open 'target/foo.o': No such file or directory\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(quoted_err), 1);
+
+	const char *src_err = "error: cannot open tools/check_fidelity.rs: No such file or directory\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(src_err), 0);
+
+	const char *perm_err = "rust-lld: error: cannot open target/foo.o: Permission denied\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(perm_err), 0);
+
+	const char *other_line = "cannot open target/foo.o: Permission denied\nNo such file or directory\n";
+	CHECK_EQ(hw_ci_is_transient_obj_race(other_line), 0);
+
+	CHECK_EQ(hw_ci_is_transient_obj_race("error[E0308]: mismatched types\n"), 0);
+	CHECK_EQ(hw_ci_is_transient_obj_race(""), 0);
+	CHECK_EQ(hw_ci_is_transient_obj_race(NULL), 0);
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -202,5 +228,6 @@ int main(void) {
 	RUN(test_runner_config_parser);
 	RUN(test_approval_and_sha256sums);
 	RUN(test_resolve_jobs_bounds_and_env_overrides);
+	RUN(test_transient_obj_race_detection);
 	return 0;
 }
