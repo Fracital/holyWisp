@@ -16,8 +16,10 @@
 // Public tool handlers (also used directly by ctest).
 int hw_ops_cf_cutover(const char *args_json, hw_buf *out, int *is_error);
 int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error);
+int hw_ops_cf_deployment_status(const char *args_json, hw_buf *out, int *is_error);
 int hw_ops_cf_dns(const char *args_json, hw_buf *out, int *is_error);
 int hw_ops_cf_pages(const char *args_json, hw_buf *out, int *is_error);
+int hw_ops_cf_pages_list(const char *args_json, hw_buf *out, int *is_error);
 int hw_ops_cf_sync_creds(const char *args_json, hw_buf *out, int *is_error);
 
 // Single-line registration contract for src/mcp/hw_mcp.c.

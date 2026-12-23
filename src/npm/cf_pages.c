@@ -2018,6 +2018,234 @@ static int cf_sync_creds_cmd(const cf_creds *creds, const char *host, int dry_ru
 	return ok ? 0 : 1;
 }
 
+static int cf_pages_list_cmd(const cf_creds *creds, const char *account_id) {
+	char acct[128] = "";
+	if (cf_resolve_account(creds, account_id, acct, sizeof(acct)) != 0) {
+		fputs(
+		    "{\"ok\":false,\"engine\":\"c11\",\"error\":\"failed to resolve Cloudflare accountId\",\"projects\":[]}\n",
+		    stdout);
+		return 1;
+	}
+	char path[512];
+	snprintf(path, sizeof(path), "/accounts/%s/pages/projects", acct);
+	uint8_t *resp = NULL;
+	size_t rlen = 0;
+	long st = 0;
+	int rc = cf_api("GET", path, creds->token, NULL, NULL, 0, &resp, &rlen, &st);
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		char err[256] = "";
+		cf_json_error((const char *)resp, err, sizeof(err));
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"accountId\":");
+		cf_sb_json_str(&out, acct);
+		cf_sb_puts(&out, ",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err[0] ? err : "Cloudflare Pages project list request failed");
+		cf_sb_puts(&out, ",\"projects\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(resp);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	size_t count = 0;
+	const char *cur = NULL, *elem = NULL;
+	while (res && cf_jiter(res, &cur, &elem)) count++;
+	cf_sb out;
+	cf_sb_init(&out);
+	char cnum[32];
+	snprintf(cnum, sizeof(cnum), "%zu", count);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"accountId\":");
+	cf_sb_json_str(&out, acct);
+	cf_sb_puts(&out, ",\"count\":");
+	cf_sb_puts(&out, cnum);
+	cf_sb_puts(&out, ",\"projects\":");
+	cf_sb_json_raw(&out, res, "[]");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	return 0;
+}
+
+static int cf_pages_deployments_cmd(const cf_creds *creds, const char *project, const char *account_id, long limit) {
+	if (limit < 1) limit = 10;
+	if (limit > 25) limit = 25;
+	char acct[128] = "";
+	if (cf_resolve_account(creds, account_id, acct, sizeof(acct)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"project\":");
+		cf_sb_json_str(&out, project);
+		cf_sb_puts(&out, ",\"error\":\"failed to resolve Cloudflare accountId\",\"deployments\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	char path[512];
+	snprintf(path, sizeof(path), "/accounts/%s/pages/projects/%s/deployments?per_page=%ld", acct, project, limit);
+	uint8_t *resp = NULL;
+	size_t rlen = 0;
+	long st = 0;
+	int rc = cf_api("GET", path, creds->token, NULL, NULL, 0, &resp, &rlen, &st);
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		char err[256] = "";
+		cf_json_error((const char *)resp, err, sizeof(err));
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"accountId\":");
+		cf_sb_json_str(&out, acct);
+		cf_sb_puts(&out, ",\"project\":");
+		cf_sb_json_str(&out, project);
+		cf_sb_puts(&out, ",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err[0] ? err : "Cloudflare Pages deployments request failed");
+		cf_sb_puts(&out, ",\"deployments\":[]}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(resp);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	size_t count = 0;
+	const char *cur = NULL, *elem = NULL;
+	while (res && cf_jiter(res, &cur, &elem)) count++;
+	cf_sb out;
+	cf_sb_init(&out);
+	char cnum[32];
+	snprintf(cnum, sizeof(cnum), "%zu", count);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"accountId\":");
+	cf_sb_json_str(&out, acct);
+	cf_sb_puts(&out, ",\"project\":");
+	cf_sb_json_str(&out, project);
+	cf_sb_puts(&out, ",\"count\":");
+	cf_sb_puts(&out, cnum);
+	cf_sb_puts(&out, ",\"deployments\":");
+	cf_sb_json_raw(&out, res, "[]");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	return 0;
+}
+
+static int cf_pages_deployment_status_cmd(const cf_creds *creds, const char *project, const char *deployment_id,
+                                          const char *account_id) {
+	char acct[128] = "";
+	if (cf_resolve_account(creds, account_id, acct, sizeof(acct)) != 0) {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"project\":");
+		cf_sb_json_str(&out, project);
+		cf_sb_puts(&out, ",\"error\":\"failed to resolve Cloudflare accountId\"}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		return 1;
+	}
+	char path[768];
+	int by_id = (deployment_id && deployment_id[0]);
+	if (by_id) {
+		snprintf(path, sizeof(path), "/accounts/%s/pages/projects/%s/deployments/%s", acct, project, deployment_id);
+	} else {
+		snprintf(path, sizeof(path), "/accounts/%s/pages/projects/%s/deployments?per_page=1", acct, project);
+	}
+	uint8_t *resp = NULL;
+	size_t rlen = 0;
+	long st = 0;
+	int rc = cf_api("GET", path, creds->token, NULL, NULL, 0, &resp, &rlen, &st);
+	if (rc != 0 || !cf_json_success((const char *)resp, st)) {
+		char err[256] = "";
+		cf_json_error((const char *)resp, err, sizeof(err));
+		cf_sb out;
+		cf_sb_init(&out);
+		char num[32];
+		snprintf(num, sizeof(num), "%ld", st);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"accountId\":");
+		cf_sb_json_str(&out, acct);
+		cf_sb_puts(&out, ",\"project\":");
+		cf_sb_json_str(&out, project);
+		if (by_id) {
+			cf_sb_puts(&out, ",\"deploymentId\":");
+			cf_sb_json_str(&out, deployment_id);
+		}
+		cf_sb_puts(&out, ",\"status\":");
+		cf_sb_puts(&out, num);
+		cf_sb_puts(&out, ",\"error\":");
+		cf_sb_json_str(&out, err[0] ? err : "Cloudflare Pages deployment status request failed");
+		cf_sb_puts(&out, "}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(resp);
+		return 1;
+	}
+	const char *res = cf_jfind((const char *)resp, "result");
+	const char *dep_obj = NULL;
+	if (by_id) {
+		dep_obj = res;
+	} else if (res) {
+		const char *cur = NULL;
+		(void)cf_jiter(res, &cur, &dep_obj);
+	}
+	if (!dep_obj || *dep_obj != '{') {
+		cf_sb out;
+		cf_sb_init(&out);
+		cf_sb_puts(&out, "{\"ok\":false,\"engine\":\"c11\",\"accountId\":");
+		cf_sb_json_str(&out, acct);
+		cf_sb_puts(&out, ",\"project\":");
+		cf_sb_json_str(&out, project);
+		cf_sb_puts(&out, ",\"status\":404,\"error\":\"no deployments found for project\"}\n");
+		fputs(out.data, stdout);
+		cf_sb_free(&out);
+		free(resp);
+		return 1;
+	}
+
+	char dep_id[128] = "", dep_url[512] = "", dep_env[64] = "", created_on[64] = "";
+	char stage_name[64] = "", stage_status[64] = "";
+	(void)cf_jstr(dep_obj, "id", dep_id, sizeof(dep_id));
+	(void)cf_jstr(dep_obj, "url", dep_url, sizeof(dep_url));
+	(void)cf_jstr(dep_obj, "environment", dep_env, sizeof(dep_env));
+	(void)cf_jstr(dep_obj, "created_on", created_on, sizeof(created_on));
+	const char *latest_stage = cf_jfind(dep_obj, "latest_stage");
+	if (latest_stage && *latest_stage == '{') {
+		(void)cf_jstr(latest_stage, "name", stage_name, sizeof(stage_name));
+		(void)cf_jstr(latest_stage, "status", stage_status, sizeof(stage_status));
+	}
+
+	cf_sb out;
+	cf_sb_init(&out);
+	cf_sb_puts(&out, "{\"ok\":true,\"engine\":\"c11\",\"accountId\":");
+	cf_sb_json_str(&out, acct);
+	cf_sb_puts(&out, ",\"project\":");
+	cf_sb_json_str(&out, project);
+	cf_sb_puts(&out, ",\"deploymentId\":");
+	cf_sb_json_str(&out, dep_id[0] ? dep_id : (by_id ? deployment_id : ""));
+	cf_sb_puts(&out, ",\"url\":");
+	cf_sb_json_str(&out, dep_url);
+	cf_sb_puts(&out, ",\"environment\":");
+	cf_sb_json_str(&out, dep_env);
+	cf_sb_puts(&out, ",\"stage\":");
+	cf_sb_json_str(&out, stage_name);
+	cf_sb_puts(&out, ",\"status\":");
+	cf_sb_json_str(&out, stage_status);
+	cf_sb_puts(&out, ",\"createdOn\":");
+	cf_sb_json_str(&out, created_on);
+	cf_sb_puts(&out, ",\"deployment\":");
+	cf_sb_json_raw(&out, dep_obj, "{}");
+	cf_sb_puts(&out, "}\n");
+	fputs(out.data, stdout);
+	cf_sb_free(&out);
+	free(resp);
+	return 0;
+}
+
 int hw_hnpm_cf_cli(int argc, char **argv) {
 	if (argc < 2) return -1;
 	const char *op = argv[1];
@@ -2065,6 +2293,70 @@ int hw_hnpm_cf_cli(int argc, char **argv) {
 			return 1;
 		}
 		return hw_hnpm_cf_pages_deploy(dir, project, domain, account, branch, dry_run);
+	}
+
+	if (strcmp(op, "pages-list") == 0) {
+		const char *account = NULL;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--account") == 0 && i + 1 < argc)
+				account = argv[++i];
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			}
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		return cf_pages_list_cmd(&creds, account);
+	}
+
+	if (strcmp(op, "deployments") == 0) {
+		const char *project = NULL, *account = NULL;
+		long limit = 10;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--project") == 0 && i + 1 < argc)
+				project = argv[++i];
+			else if (strcmp(argv[i], "--account") == 0 && i + 1 < argc)
+				account = argv[++i];
+			else if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc)
+				limit = strtol(argv[++i], NULL, 10);
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			} else if (argv[i][0] != '-' && !project) {
+				project = argv[i];
+			}
+		}
+		if (!project || !project[0]) {
+			fprintf(stderr, "Usage: holywisp cf deployments --project NAME [--account ID] [--limit 10]\n");
+			return 1;
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		return cf_pages_deployments_cmd(&creds, project, account, limit);
+	}
+
+	if (strcmp(op, "deployment-status") == 0) {
+		const char *project = NULL, *dep_id = NULL, *account = NULL;
+		for (int i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--project") == 0 && i + 1 < argc)
+				project = argv[++i];
+			else if (strcmp(argv[i], "--id") == 0 && i + 1 < argc)
+				dep_id = argv[++i];
+			else if (strcmp(argv[i], "--account") == 0 && i + 1 < argc)
+				account = argv[++i];
+			else if (strcmp(argv[i], "--json") == 0) {
+				/* Output is always JSON. */
+			} else if (argv[i][0] != '-' && !project) {
+				project = argv[i];
+			}
+		}
+		if (!project || !project[0]) {
+			fprintf(stderr,
+			        "Usage: holywisp cf deployment-status --project NAME [--id DEPLOYMENT_ID] [--account ID]\n");
+			return 1;
+		}
+		cf_creds creds;
+		if (cf_resolve_creds(&creds) != 0) return 1;
+		return cf_pages_deployment_status_cmd(&creds, project, dep_id, account);
 	}
 
 	if (strcmp(op, "dns") == 0) {

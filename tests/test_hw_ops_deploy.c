@@ -47,8 +47,8 @@ static void test_deploy_tools(void) {
 	setenv("HOLYWISP_MCP_STATE_DIR", state_dir, 1);
 
 	g_reg_count = 0;
-	CHECK_EQ(hw_ops_deploy_register(reg_cb, NULL), 5);
-	CHECK_EQ(g_reg_count, 5);
+	CHECK_EQ(hw_ops_deploy_register(reg_cb, NULL), 7);
+	CHECK_EQ(g_reg_count, 7);
 
 	hw_ops_config_set_ssh_runner(fake_ssh, NULL);
 
@@ -112,12 +112,30 @@ static void test_deploy_tools(void) {
 	CHECK(strstr((const char *)hw_buf_head(&out), "\"ok\":false") != NULL, "pm_deploy rejects unsafe outDir");
 	hw_buf_free(&out);
 
+	/* hw_pm_deploy_status and hw_pm_deploy_list argument validation & dispatch */
+	hw_buf_init(&out);
+	CHECK_EQ(hw_ops_deploy_dispatch("hw_pm_deploy_status", "{\"deploymentId\":\"../bad\"}", &out, err, sizeof(err)), 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"ok\":false") != NULL, "pm_deploy_status rejects unsafe id");
+	hw_buf_free(&out);
+
+	hw_buf_init(&out);
+	CHECK_EQ(hw_ops_deploy_dispatch("hw_pm_deploy_list", "{\"project\":\"bad/proj\"}", &out, err, sizeof(err)), 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"ok\":false") != NULL, "pm_deploy_list rejects unsafe project");
+	hw_buf_free(&out);
+
 	hw_buf_init(&out);
 	int is_err = 0;
 	CHECK_EQ(hw_ops_deploy_exec("unknown_tool", "{}", &out, &is_err), -2);
 	CHECK_EQ(hw_ops_deploy_dispatch("unknown_tool", "{}", &out, err, sizeof(err)), -1);
 	size_t scount = 0;
-	CHECK(hw_ops_deploy_schemas(&scount) != NULL && scount == 5, "deploy schemas count is 5");
+	const char *const *schemas = hw_ops_deploy_schemas(&scount);
+	CHECK(schemas != NULL && scount == 7, "deploy schemas count is 7");
+	int saw_pm_status = 0, saw_pm_list = 0;
+	for (size_t i = 0; i < scount; i++) {
+		if (strstr(schemas[i], "\"hw_pm_deploy_status\"") != NULL) saw_pm_status = 1;
+		if (strstr(schemas[i], "\"hw_pm_deploy_list\"") != NULL) saw_pm_list = 1;
+	}
+	CHECK(saw_pm_status && saw_pm_list, "pm_deploy_status and pm_deploy_list schemas present");
 	hw_buf_free(&out);
 
 	hw_ops_config_set_ssh_runner(NULL, NULL);

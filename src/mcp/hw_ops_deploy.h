@@ -24,8 +24,10 @@ int hw_tool_deploy_status(const char *args_json, hw_buf *out, char *err, size_t 
 int hw_tool_deploy_list(const char *args_json, hw_buf *out, char *err, size_t err_cap);
 int hw_tool_deploy_rollback(const char *args_json, hw_buf *out, char *err, size_t err_cap);
 int hw_tool_pm_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap);
+int hw_tool_pm_deploy_status(const char *args_json, hw_buf *out, char *err, size_t err_cap);
+int hw_tool_pm_deploy_list(const char *args_json, hw_buf *out, char *err, size_t err_cap);
 
-/* Single-line registration contract for src/mcp/hw_mcp.c (5 tools). */
+/* Single-line registration contract for src/mcp/hw_mcp.c (7 tools). */
 int hw_ops_deploy_register(hw_ops_deploy_reg_cb cb, void *ud);
 const char *const *hw_ops_deploy_schemas(size_t *count_out);
 int hw_ops_deploy_exec(const char *tool_name, const char *args_json, hw_buf *out, int *is_error);

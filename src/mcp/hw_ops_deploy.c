@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 static const char *buf_cstr(hw_buf *b) {
 	if (!b || hw_buf_avail(b) == 0) return "";
@@ -788,6 +789,180 @@ int hw_tool_pm_deploy(const char *args_json, hw_buf *out, char *err, size_t err_
 	return rc == 0 ? 0 : 1;
 }
 
+extern int hw_hnpm_cf_cli(int argc, char **argv);
+
+#define HW_PM_PAGES_PROJECT "pm-eli-gift"
+#define HW_PM_PAGES_ACCOUNT "b8f73a75c87e179944b503ca5450860c"
+
+static int pm_is_safe_slug(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!isalnum(c) && c != '-' && c != '_' && c != '.') return 0;
+	}
+	return 1;
+}
+
+static int run_pm_cf_cli_captured(int argc, char **argv, hw_buf *out, char *err, size_t err_cap) {
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	int pfd[2];
+	if (pipe(pfd) != 0) {
+		write_deploy_err(out, "pm-deploy", "pipe failed", err, err_cap);
+		return 1;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		write_deploy_err(out, "pm-deploy", "fork failed", err, err_cap);
+		return 1;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+		if (dup2(pfd[1], STDERR_FILENO) < 0) _exit(127);
+		close(pfd[1]);
+		int rc = hw_hnpm_cf_cli(argc, argv);
+		fflush(stdout);
+		fflush(stderr);
+		_exit(rc == 0 ? 0 : 1);
+	}
+	close(pfd[1]);
+	hw_buf raw;
+	hw_buf_init(&raw);
+	char chunk[4096];
+	for (;;) {
+		ssize_t n = read(pfd[0], chunk, sizeof(chunk));
+		if (n > 0) {
+			(void)hw_buf_append(&raw, chunk, (size_t)n);
+		} else if (n == 0) {
+			break;
+		} else if (errno != EINTR) {
+			break;
+		}
+	}
+	close(pfd[0]);
+	int st = 0;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+	}
+	int exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	long long dur = (long long)(t1.tv_sec - t0.tv_sec) * 1000LL + (long long)(t1.tv_nsec - t0.tv_nsec) / 1000000LL;
+	if (dur < 0) dur = 0;
+
+	const char *text = buf_cstr(&raw);
+	const char *first_obj = text ? strchr(text, '{') : NULL;
+	const char *end_brace = text ? strrchr(text, '}') : NULL;
+	if (first_obj && end_brace && end_brace > first_obj) {
+		hw_buf_append(out, first_obj, (size_t)(end_brace - first_obj));
+		hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld}\n", dur);
+	} else {
+		hw_ops_buf_append_fmt(out, "{\"ok\":%s,\"engine\":\"c11\",\"durationMs\":%lld,\"error\":",
+		                      exit_code == 0 ? "true" : "false", dur);
+		hw_ops_buf_append_json_str(out, text ? text : "");
+		hw_ops_buf_append_str(out, "}\n");
+	}
+	if (exit_code != 0 && err && err_cap > 0) {
+		snprintf(err, err_cap, "%s", (text && text[0]) ? text : "Cloudflare Pages query failed");
+	}
+	hw_buf_free(&raw);
+	return exit_code == 0 ? 0 : 1;
+}
+
+int hw_tool_pm_deploy_status(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *dep_id = NULL, *project = NULL, *account = NULL;
+	hw_ops_json_get_str_alloc(args_json, "deploymentId", &dep_id);
+	if (!dep_id || !dep_id[0]) {
+		free(dep_id);
+		dep_id = NULL;
+		hw_ops_json_get_str_alloc(args_json, "id", &dep_id);
+	}
+	hw_ops_json_get_str_alloc(args_json, "project", &project);
+	hw_ops_json_get_str_alloc(args_json, "accountId", &account);
+
+	const char *use_proj = (project && project[0]) ? project : HW_PM_PAGES_PROJECT;
+	const char *use_acct = (account && account[0]) ? account : HW_PM_PAGES_ACCOUNT;
+	if (!pm_is_safe_slug(use_proj) || !pm_is_safe_slug(use_acct) || (dep_id && dep_id[0] && !pm_is_safe_slug(dep_id))) {
+		write_deploy_err(out, "pm-deploy-status", "Invalid project, accountId, or deploymentId.", err, err_cap);
+		free(dep_id);
+		free(project);
+		free(account);
+		return 1;
+	}
+
+	char proj_buf[256], acct_buf[128], id_buf[128] = "";
+	snprintf(proj_buf, sizeof(proj_buf), "%s", use_proj);
+	snprintf(acct_buf, sizeof(acct_buf), "%s", use_acct);
+	if (dep_id && dep_id[0]) snprintf(id_buf, sizeof(id_buf), "%s", dep_id);
+	free(dep_id);
+	free(project);
+	free(account);
+
+	char *argv[10];
+	int argc = 0;
+	char a_cf[] = "cf";
+	char a_op[] = "deployment-status";
+	char a_proj[] = "--project";
+	char a_acc[] = "--account";
+	char a_id[] = "--id";
+	argv[argc++] = a_cf;
+	argv[argc++] = a_op;
+	argv[argc++] = a_proj;
+	argv[argc++] = proj_buf;
+	argv[argc++] = a_acc;
+	argv[argc++] = acct_buf;
+	if (id_buf[0]) {
+		argv[argc++] = a_id;
+		argv[argc++] = id_buf;
+	}
+	argv[argc] = NULL;
+	return run_pm_cf_cli_captured(argc, argv, out, err, err_cap);
+}
+
+int hw_tool_pm_deploy_list(const char *args_json, hw_buf *out, char *err, size_t err_cap) {
+	char *project = NULL, *account = NULL;
+	hw_ops_json_get_str_alloc(args_json, "project", &project);
+	hw_ops_json_get_str_alloc(args_json, "accountId", &account);
+	int limit = hw_ops_json_get_int(args_json, "limit", 10);
+	if (limit < 1) limit = 10;
+	if (limit > 25) limit = 25;
+
+	const char *use_proj = (project && project[0]) ? project : HW_PM_PAGES_PROJECT;
+	const char *use_acct = (account && account[0]) ? account : HW_PM_PAGES_ACCOUNT;
+	if (!pm_is_safe_slug(use_proj) || !pm_is_safe_slug(use_acct)) {
+		write_deploy_err(out, "pm-deploy-list", "Invalid project or accountId.", err, err_cap);
+		free(project);
+		free(account);
+		return 1;
+	}
+
+	char proj_buf[256], acct_buf[128], lim_buf[32];
+	snprintf(proj_buf, sizeof(proj_buf), "%s", use_proj);
+	snprintf(acct_buf, sizeof(acct_buf), "%s", use_acct);
+	snprintf(lim_buf, sizeof(lim_buf), "%d", limit);
+	free(project);
+	free(account);
+
+	char *argv[10];
+	int argc = 0;
+	char a_cf[] = "cf";
+	char a_op[] = "deployments";
+	char a_proj[] = "--project";
+	char a_acc[] = "--account";
+	char a_lim[] = "--limit";
+	argv[argc++] = a_cf;
+	argv[argc++] = a_op;
+	argv[argc++] = a_proj;
+	argv[argc++] = proj_buf;
+	argv[argc++] = a_acc;
+	argv[argc++] = acct_buf;
+	argv[argc++] = a_lim;
+	argv[argc++] = lim_buf;
+	argv[argc] = NULL;
+	return run_pm_cf_cli_captured(argc, argv, out, err, err_cap);
+}
+
 /* ---- Tool registration table ----------------------------------------------------------------- */
 
 static const char *const SCHEMA_DEPLOY =
@@ -817,8 +992,24 @@ static const char *const SCHEMA_PM_DEPLOY =
     "directory (default /tmp/pm-pages-dist).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Build and verify "
     "without uploading to Cloudflare Pages (default false).\"}}}}";
 
+static const char *const SCHEMA_PM_DEPLOY_STATUS =
+    "{\"name\":\"hw_pm_deploy_status\",\"description\":\"Inspect the status of a pm.eli.gift (pm-eli-gift) "
+    "Cloudflare Pages deployment (by deploymentId, or the latest deployment when omitted).\",\"inputSchema\":{"
+    "\"type\":\"object\",\"properties\":{\"deploymentId\":{\"type\":\"string\",\"description\":\"Optional Cloudflare "
+    "Pages deployment ID (defaults to latest pm-eli-gift deployment).\"},\"project\":{\"type\":\"string\","
+    "\"description\":\"Cloudflare Pages project name (default pm-eli-gift).\"},\"accountId\":{\"type\":\"string\","
+    "\"description\":\"Optional Cloudflare account ID override.\"}}}}";
+
+static const char *const SCHEMA_PM_DEPLOY_LIST =
+    "{\"name\":\"hw_pm_deploy_list\",\"description\":\"List recent Cloudflare Pages deployments for pm.eli.gift "
+    "(pm-eli-gift).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\","
+    "\"description\":\"Max deployments to return (default 10, max 25).\"},\"project\":{\"type\":\"string\","
+    "\"description\":\"Cloudflare Pages project name (default pm-eli-gift).\"},\"accountId\":{\"type\":\"string\","
+    "\"description\":\"Optional Cloudflare account ID override.\"}}}}";
+
 static const char *const HW_OPS_DEPLOY_SCHEMAS[] = {
-    SCHEMA_DEPLOY, SCHEMA_DEPLOY_STATUS, SCHEMA_DEPLOY_LIST, SCHEMA_DEPLOY_ROLLBACK, SCHEMA_PM_DEPLOY,
+    SCHEMA_DEPLOY,    SCHEMA_DEPLOY_STATUS,    SCHEMA_DEPLOY_LIST,    SCHEMA_DEPLOY_ROLLBACK,
+    SCHEMA_PM_DEPLOY, SCHEMA_PM_DEPLOY_STATUS, SCHEMA_PM_DEPLOY_LIST,
 };
 
 const char *const *hw_ops_deploy_schemas(size_t *count_out) {
@@ -833,7 +1024,9 @@ int hw_ops_deploy_register(hw_ops_deploy_reg_cb cb, void *ud) {
 	cb("hw_deploy_list", SCHEMA_DEPLOY_LIST, hw_tool_deploy_list, ud);
 	cb("hw_deploy_rollback", SCHEMA_DEPLOY_ROLLBACK, hw_tool_deploy_rollback, ud);
 	cb("hw_pm_deploy", SCHEMA_PM_DEPLOY, hw_tool_pm_deploy, ud);
-	return 5;
+	cb("hw_pm_deploy_status", SCHEMA_PM_DEPLOY_STATUS, hw_tool_pm_deploy_status, ud);
+	cb("hw_pm_deploy_list", SCHEMA_PM_DEPLOY_LIST, hw_tool_pm_deploy_list, ud);
+	return 7;
 }
 
 int hw_ops_deploy_exec(const char *tool_name, const char *args_json, hw_buf *out, int *is_error) {
@@ -851,5 +1044,7 @@ int hw_ops_deploy_dispatch(const char *tool_name, const char *args_json, hw_buf 
 	if (strcmp(tool_name, "hw_deploy_list") == 0) return hw_tool_deploy_list(args_json, out, err, err_cap);
 	if (strcmp(tool_name, "hw_deploy_rollback") == 0) return hw_tool_deploy_rollback(args_json, out, err, err_cap);
 	if (strcmp(tool_name, "hw_pm_deploy") == 0) return hw_tool_pm_deploy(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_pm_deploy_status") == 0) return hw_tool_pm_deploy_status(args_json, out, err, err_cap);
+	if (strcmp(tool_name, "hw_pm_deploy_list") == 0) return hw_tool_pm_deploy_list(args_json, out, err, err_cap);
 	return -1;
 }

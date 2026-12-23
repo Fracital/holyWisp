@@ -26,11 +26,19 @@ static int count_tool_cb(const char *schema_json, void *ud) {
 static void test_cf_register_and_schemas(void) {
 	size_t n = 0;
 	const char *const *schemas = hw_ops_cf_schemas(&n);
-	CHECK_EQ(n, (size_t)5);
+	CHECK_EQ(n, (size_t)7);
 	CHECK(schemas != NULL, "schemas non-null");
 	int reg_cnt = 0;
 	CHECK_EQ(hw_ops_cf_register(count_tool_cb, &reg_cnt), 0);
-	CHECK_EQ(reg_cnt, 5);
+	CHECK_EQ(reg_cnt, 7);
+
+	int saw_pages_list = 0, saw_dep_status = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (strstr(schemas[i], "\"hw_cf_pages_list\"") != NULL) saw_pages_list = 1;
+		if (strstr(schemas[i], "\"hw_cf_deployment_status\"") != NULL) saw_dep_status = 1;
+	}
+	CHECK(saw_pages_list, "hw_cf_pages_list schema registered");
+	CHECK(saw_dep_status, "hw_cf_deployment_status schema registered");
 
 	hw_buf out;
 	hw_buf_init(&out);
@@ -75,6 +83,30 @@ static void test_cf_error_paths(void) {
 	CHECK_EQ(hw_ops_cf_deploy("{\"configPath\":\"/tmp/no-such-wrangler-xyz.toml\"}", &out, &is_err), -1);
 	CHECK_EQ(is_err, 1);
 	CHECK(strstr((const char *)hw_buf_head(&out), "not found") != NULL, "cf_deploy missing toml");
+	hw_buf_free(&out);
+
+	hw_buf_init(&out);
+	is_err = 0;
+	CHECK_EQ(hw_ops_cf_exec("hw_cf_pages_list", "{\"accountId\":\"bad/id;rm\"}", &out, &is_err), -1);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "invalid 'accountId'") != NULL, "cf_pages_list invalid accountId");
+	hw_buf_free(&out);
+
+	hw_buf_init(&out);
+	is_err = 0;
+	CHECK_EQ(hw_ops_cf_exec("hw_cf_deployment_status", "{}", &out, &is_err), -1);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "requires 'project'") != NULL,
+	      "cf_deployment_status missing project");
+	hw_buf_free(&out);
+
+	hw_buf_init(&out);
+	is_err = 0;
+	CHECK_EQ(hw_ops_cf_exec("hw_cf_deployment_status", "{\"project\":\"pm-eli-gift\",\"deploymentId\":\"../bad\"}",
+	                        &out, &is_err),
+	         -1);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "invalid argument") != NULL, "cf_deployment_status invalid id");
 	hw_buf_free(&out);
 }
 

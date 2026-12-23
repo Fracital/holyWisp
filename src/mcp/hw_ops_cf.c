@@ -199,8 +199,9 @@ static int run_cf_cli_captured(int argc, char **argv, hw_buf *out, int *is_error
 	const char *last_obj = NULL;
 	if (text) {
 		for (const char *p = text; *p; p++) {
-			if (*p == '{') last_obj = p;
+			if (*p == '{' && (p == text || p[-1] == '\n')) last_obj = p;
 		}
+		if (!last_obj) last_obj = strchr(text, '{');
 	}
 	if (last_obj) {
 		// Copy trailing JSON object and splice durationMs before final closing brace.
@@ -275,6 +276,83 @@ int hw_ops_cf_pages(const char *args_json, hw_buf *out, int *is_error) {
 		argv[argc++] = branch;
 	}
 	if (dry_run) argv[argc++] = a_dry;
+	argv[argc] = NULL;
+	return run_cf_cli_captured(argc, argv, out, is_error);
+}
+
+static int cf_is_safe_slug(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!isalnum(c) && c != '-' && c != '_' && c != '.') return 0;
+	}
+	return 1;
+}
+
+int hw_ops_cf_pages_list(const char *args_json, hw_buf *out, int *is_error) {
+	if (!out) return -1;
+	char account[128] = "";
+	(void)j_get_str(args_json, "accountId", account, sizeof(account));
+	if (account[0] && !cf_is_safe_slug(account)) {
+		buf_puts(out, "{\"ok\":false,\"error\":\"hw_cf_pages_list invalid 'accountId'\"}\n");
+		(void)hw_buf_append_u8(out, '\0');
+		if (is_error) *is_error = 1;
+		return -1;
+	}
+	char *argv[8];
+	int argc = 0;
+	char a_cf[] = "cf";
+	char a_op[] = "pages-list";
+	char a_acc[] = "--account";
+	argv[argc++] = a_cf;
+	argv[argc++] = a_op;
+	if (account[0]) {
+		argv[argc++] = a_acc;
+		argv[argc++] = account;
+	}
+	argv[argc] = NULL;
+	return run_cf_cli_captured(argc, argv, out, is_error);
+}
+
+int hw_ops_cf_deployment_status(const char *args_json, hw_buf *out, int *is_error) {
+	if (!out) return -1;
+	char project[256] = "", dep_id[128] = "", account[128] = "";
+	(void)j_get_str(args_json, "project", project, sizeof(project));
+	if (!project[0]) {
+		buf_puts(out, "{\"ok\":false,\"error\":\"hw_cf_deployment_status requires 'project'\"}\n");
+		(void)hw_buf_append_u8(out, '\0');
+		if (is_error) *is_error = 1;
+		return -1;
+	}
+	(void)j_get_str(args_json, "deploymentId", dep_id, sizeof(dep_id));
+	if (!dep_id[0]) (void)j_get_str(args_json, "id", dep_id, sizeof(dep_id));
+	(void)j_get_str(args_json, "accountId", account, sizeof(account));
+	if (!cf_is_safe_slug(project) || (dep_id[0] && !cf_is_safe_slug(dep_id)) ||
+	    (account[0] && !cf_is_safe_slug(account))) {
+		buf_puts(out, "{\"ok\":false,\"error\":\"hw_cf_deployment_status invalid argument\"}\n");
+		(void)hw_buf_append_u8(out, '\0');
+		if (is_error) *is_error = 1;
+		return -1;
+	}
+	char *argv[10];
+	int argc = 0;
+	char a_cf[] = "cf";
+	char a_op[] = "deployment-status";
+	char a_proj[] = "--project";
+	char a_id[] = "--id";
+	char a_acc[] = "--account";
+	argv[argc++] = a_cf;
+	argv[argc++] = a_op;
+	argv[argc++] = a_proj;
+	argv[argc++] = project;
+	if (dep_id[0]) {
+		argv[argc++] = a_id;
+		argv[argc++] = dep_id;
+	}
+	if (account[0]) {
+		argv[argc++] = a_acc;
+		argv[argc++] = account;
+	}
 	argv[argc] = NULL;
 	return run_cf_cli_captured(argc, argv, out, is_error);
 }
@@ -704,6 +782,8 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 
 static const char *const HW_OPS_CF_SCHEMAS[] = {
     "{\"name\":\"hw_cf_pages\",\"description\":\"Deploy any static directory directly to Cloudflare Pages via native C11 `holywisp cf pages` (BLAKE3 dedup + multipart upload, bypassing wrangler and Node.js).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"dir\",\"project\"],\"properties\":{\"dir\":{\"type\":\"string\",\"description\":\"Directory of static files to deploy.\"},\"project\":{\"type\":\"string\",\"description\":\"Cloudflare Pages project name (e.g. pm-eli-gift).\"},\"domain\":{\"type\":\"string\",\"description\":\"Optional custom domain to attach (e.g. pm.eli.gift).\"},\"accountId\":{\"type\":\"string\",\"description\":\"Optional Cloudflare account ID override.\"},\"branch\":{\"type\":\"string\",\"description\":\"Production branch name (default main).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Hash and build manifest without uploading (default false).\"}}}}",
+    "{\"name\":\"hw_cf_pages_list\",\"description\":\"List Cloudflare Pages projects for the configured Cloudflare account via the Cloudflare REST API.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"accountId\":{\"type\":\"string\",\"description\":\"Optional Cloudflare account ID override.\"}}}}",
+    "{\"name\":\"hw_cf_deployment_status\",\"description\":\"Inspect the status of a Cloudflare Pages deployment (by deploymentId, or the latest deployment for a project when omitted).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"project\"],\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Cloudflare Pages project name (e.g. pm-eli-gift).\"},\"deploymentId\":{\"type\":\"string\",\"description\":\"Optional deployment ID; when omitted, returns the latest deployment.\"},\"accountId\":{\"type\":\"string\",\"description\":\"Optional Cloudflare account ID override.\"}}}}",
     "{\"name\":\"hw_cf_deploy\",\"description\":\"Deploy a Cloudflare Worker directly via Cloudflare REST APIs (bypasses wrangler): strips TS, ensures R2 buckets, uploads ESM multipart bundle, and binds custom domains/routes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"configPath\":{\"type\":\"string\",\"description\":\"Path to wrangler.toml (default edge/pm-cdn/wrangler.toml).\"},\"dir\":{\"type\":\"string\",\"description\":\"Directory containing wrangler.toml.\"},\"accountId\":{\"type\":\"string\",\"description\":\"Optional Cloudflare account ID override.\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview metadata, bindings, and routes without uploading (default false).\"}}}}",
     "{\"name\":\"hw_cf_dns\",\"description\":\"Inspect Cloudflare zones/DNS records, list .cfargotunnel.com tunnel CNAMEs, or upsert a DNS record via the Cloudflare REST API.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"zones\",\"list\",\"tunnels\",\"upsert\"],\"description\":\"DNS action (default list).\"},\"zoneId\":{\"type\":\"string\",\"description\":\"Cloudflare zone ID (resolved from name if omitted).\"},\"type\":{\"type\":\"string\",\"description\":\"DNS record type (A, AAAA, CNAME, TXT, etc.).\"},\"name\":{\"type\":\"string\",\"description\":\"DNS record hostname.\"},\"content\":{\"type\":\"string\",\"description\":\"DNS record content (IP or target hostname) for upsert.\"},\"proxied\":{\"type\":\"boolean\",\"description\":\"Whether Cloudflare proxies the record (default true).\"},\"ttl\":{\"type\":\"integer\",\"description\":\"TTL in seconds (1 = auto).\"}}}}",
     "{\"name\":\"hw_cf_sync_creds\",\"description\":\"Resolve/refresh local Cloudflare credentials and copy them to edge:/etc/holywisp/cloudflare.toml (0640 root:abulxt-wisp).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview sync without writing to edge (default false).\"},\"host\":{\"type\":\"string\",\"description\":\"Target SSH host (default edge).\"}}}}",
@@ -728,8 +808,10 @@ int hw_ops_cf_exec(const char *tool_name, const char *args_json, hw_buf *out, in
 	if (!tool_name) return -1;
 	if (strcmp(tool_name, "hw_cf_cutover") == 0) return hw_ops_cf_cutover(args_json, out, is_error);
 	if (strcmp(tool_name, "hw_cf_deploy") == 0) return hw_ops_cf_deploy(args_json, out, is_error);
+	if (strcmp(tool_name, "hw_cf_deployment_status") == 0) return hw_ops_cf_deployment_status(args_json, out, is_error);
 	if (strcmp(tool_name, "hw_cf_dns") == 0) return hw_ops_cf_dns(args_json, out, is_error);
 	if (strcmp(tool_name, "hw_cf_pages") == 0) return hw_ops_cf_pages(args_json, out, is_error);
+	if (strcmp(tool_name, "hw_cf_pages_list") == 0) return hw_ops_cf_pages_list(args_json, out, is_error);
 	if (strcmp(tool_name, "hw_cf_sync_creds") == 0) return hw_ops_cf_sync_creds(args_json, out, is_error);
 	return -2;
 }
