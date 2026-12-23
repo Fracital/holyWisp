@@ -14,10 +14,11 @@
 #define HW_VERSION_SUFFIX "" // set at build time to a git commit, e.g. "+abc123"
 #endif
 
-// Clang 18 and later (zig's, for one) can be told to leave 512-bit vectors off, and a function that
-// asks for avx512f then has to ask for evex512 too. Older clang and GCC take neither the name nor
-// the need, so for them it is empty. Used as target(HW_EVEX512 "avx512f,...").
-#if defined(__clang__) && __clang_major__ >= 18
+// Clang 18 through 21 (including Zig's older bundled LLVM) can be told to leave 512-bit vectors
+// off, and a function that asks for avx512f then has to ask for evex512 too. Clang 22+ removed
+// the evex512 target feature, and older Clang and GCC never needed it, so for them it is empty.
+// Used as target(HW_EVEX512 "avx512f,...").
+#if defined(__clang__) && __clang_major__ >= 18 && __clang_major__ < 22
 #define HW_EVEX512 "evex512,"
 #else
 #define HW_EVEX512 ""

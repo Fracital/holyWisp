@@ -20,6 +20,7 @@
 #include "hw_ops_config.h"
 #include "hw_ops_deploy.h"
 #include "hw_ops_dev.h"
+#include "hw_ops_env.h"
 #include "hw_ops_filter.h"
 #include "hw_ops_libs.h"
 #include "hw_ops_npm.h"
@@ -765,9 +766,9 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		/* Shard 1, Shard 3, captcha, roblox_api, and roblox_studio modules: return -2 when not owned, 0 on success, -1
 		 * on tool error. */
 		static const ops_exec_fn ops_execs_s3[] = {
-		    hw_ops_captcha_exec,       hw_ops_cf_exec,      hw_ops_config_exec, hw_ops_deploy_exec,
-		    hw_ops_filter_exec,        hw_ops_npm_exec,     hw_ops_ops_exec,    hw_ops_roblox_api_exec,
-		    hw_ops_roblox_studio_exec, hw_ops_service_exec,
+		    hw_ops_captcha_exec, hw_ops_cf_exec,  hw_ops_config_exec, hw_ops_deploy_exec,     hw_ops_env_exec,
+		    hw_ops_filter_exec,  hw_ops_npm_exec, hw_ops_ops_exec,    hw_ops_roblox_api_exec, hw_ops_roblox_studio_exec,
+		    hw_ops_service_exec,
 		};
 		for (size_t i = 0; i < sizeof(ops_execs_s3) / sizeof(ops_execs_s3[0]); i++) {
 			hw_buf_clear(&oout);
@@ -871,6 +872,7 @@ int hw_mcp_handle_line(const char *line, FILE *out) {
 		}
 		(void)hw_ops_captcha_register(emit_tool_schema_cb, &tlctx);
 		(void)hw_ops_cf_register(emit_tool_schema_cb, &tlctx);
+		(void)hw_ops_env_register(emit_tool_schema_cb, &tlctx);
 		(void)hw_ops_filter_register(emit_tool_schema_cb, &tlctx);
 		(void)hw_ops_npm_register(emit_tool_schema_cb, &tlctx);
 		(void)hw_ops_ops_register(emit_tool_schema_cb, &tlctx);

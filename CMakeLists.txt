@@ -427,6 +427,14 @@ add_library(holywisp-server STATIC
   src/npm/cold_copy.c
   src/npm/doctor.c
   src/npm/edge_cli.c
+  src/env/env_capacity.c
+  src/env/env_cli.c
+  src/env/env_net.c
+  src/env/env_overlay.c
+  src/env/env_profile.c
+  src/env/env_registry.c
+  src/env/env_sandbox.c
+  src/env/env_ssh.c
   src/mcp/hw_ci.c
   src/mcp/hw_ci_bench.c
   src/mcp/hw_ci_ghapp.c
@@ -438,6 +446,7 @@ add_library(holywisp-server STATIC
   src/mcp/hw_ops_config.c
   src/mcp/hw_ops_deploy.c
   src/mcp/hw_ops_dev.c
+  src/mcp/hw_ops_env.c
   src/mcp/hw_ops_filter.c
   src/mcp/hw_ops_libs.c
   src/mcp/hw_ops_npm.c
@@ -704,6 +713,8 @@ if(HW_BUILD_TESTS)
   add_test(NAME roblox_api_compat_diff COMMAND test_hw_ops_roblox_api compat_diff)
   hw_test(test_hw_ops_roblox_studio)
   hw_test(test_hw_ops_ops)
+  hw_test(test_hw_env)
+  hw_test(test_hw_ops_env)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
     hw_test(test_acme_client)
