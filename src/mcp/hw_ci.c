@@ -541,6 +541,10 @@ int hw_ci_resolve_jobs(void) {
 	return ci_resolve_jobs(0);
 }
 
+int hw_ci_resolve_lto_jobs(void) {
+	return hw_ci_resolve_jobs();
+}
+
 // Remove a file or a directory tree. Returns 0 when the path is gone afterwards.
 static int ci_rm_rf(const char *path) {
 	struct stat st;
@@ -2353,10 +2357,10 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			char cmd[1024];
 			snprintf(cmd, sizeof(cmd),
 			         "CCACHE=$(command -v ccache || true); "
-			         "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release "
+			         "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DHW_LTO_JOBS=%s "
 			         "${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE} "
 			         "&& cmake --build build-ci -j %s",
-			         jobs);
+			         jobs, jobs);
 			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
