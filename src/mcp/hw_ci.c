@@ -546,7 +546,7 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 	while ((de = readdir(d)) != NULL && n < 256) {
 		if (de->d_name[0] == '.') continue;
 		char path[1024];
-		snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name);
+		if (snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name) >= (int)sizeof(path)) continue;
 		struct stat st;
 		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
 		entries[n].mtime = st.st_mtime;
