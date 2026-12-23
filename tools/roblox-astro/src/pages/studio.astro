@@ -201,12 +201,16 @@
           }
           const noLaunch = q.get('nolaunch') === '1';
           const useWisp = q.get('net') !== '0';
+          const useSnapshot = q.get('snapshot') !== '0';
+          const useResume = useSnapshot && q.get('resume') !== '0';
           const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
           let qsDirty = false;
-          if (!q.has('cpus') && useGpu && !q.has('snapshot') && q.get('resume') !== '1' && defaultCores >= 2) {
+          if (!q.has('cpus') && useGpu && defaultCores >= 2) {
             q.set('cpus', String(defaultCores));
             qsDirty = true;
           }
+          if (useSnapshot && q.get('snapshot') !== '1') { q.set('snapshot', '1'); qsDirty = true; }
+          if (useResume && q.get('resume') !== '1') { q.set('resume', '1'); qsDirty = true; }
           const wantSmp = Number(q.get('cpus') || 0) >= 2;
 
           const staleKernel = q.get('kernel');
@@ -283,6 +287,14 @@
           let hudTimer = 0;
           let blkStats = null;
           let studioLaunched = false;
+          let resumedOk = false;
+          let autoSaved = false;
+          const maybeAutoSave = () => {
+            if (!useSnapshot || resumedOk || autoSaved) return;
+            autoSaved = true;
+            diag.autoSaveTriggered = true;
+            xnu.xnu.saveMachine?.().then((r) => { diag.lastSnapshot = r; }).catch(() => {});
+          };
           let blkBc = null;
           try {
             if (typeof BroadcastChannel === 'function') {
@@ -354,13 +366,20 @@
                   : 70;
                 setStatus(pct, data.text);
                 renderBootMeta();
+              } else if (kind === 'resume' && data?.ok) {
+                resumedOk = true;
+                diag.resumed = data;
+                hideHud();
+                maybeLaunchStudio();
               } else if (kind === 'phase' && data?.phase === 'ready') {
                 maybeLaunchStudio();
+                if (!useGpu) maybeAutoSave();
               } else if (!useGpu && kind === 'frame' && data?.content) {
                 hideHud();
               } else if (kind === 'gpuFrame' && data?.n >= 2) {
                 hideHud();
                 if (data.n === 2) maybeLaunchStudio();
+                if (data.n === 10) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
                 if (spinnerEl) spinnerEl.style.display = 'none';
@@ -393,6 +412,7 @@
             diskUrl: new URL(diskUrl, location.href).href,
             kernelUrl: new URL(kernelUrl, location.href).href,
             kwemuUrl: new URL(kwemuUrl, location.href).href,
+            persist: useSnapshot,
           });
         } catch (err) {
           diag.stage = 'error';
