@@ -124,6 +124,7 @@ static void init_codecs_once(void) {
 }
 
 typedef struct blk_state {
+	pthread_rwlock_t lock;
 	char bundle_dir[PATH_MAX];
 	char chunk_dir[128];
 	char mount_path[256];
@@ -345,20 +346,25 @@ static void write_hdr(uint8_t out[BLK_HDR_LEN], uint32_t idx, uint8_t flags) {
 	out[4] = flags;
 }
 
-static void serve_block(const blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
+static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
 	int want_deflate = (raw_req & BLK_WANT_DEFLATE) != 0;
 	uint32_t idx = raw_req & BLK_IDX_MASK;
 	uint8_t zero_hdr[BLK_HDR_LEN];
+	char path[PATH_MAX + 256];
+	uint32_t chunk_size = 0;
 
+	pthread_rwlock_rdlock(&st->lock);
 	if (idx >= st->total_blocks || !st->hashes[idx]) {
+		pthread_rwlock_unlock(&st->lock);
 		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
 		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
 		return;
 	}
-
-	char path[PATH_MAX + 256];
 	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, st->hashes[idx]);
-	if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+	chunk_size = st->chunk_size;
+	pthread_rwlock_unlock(&st->lock);
+
+	if (pn <= 0 || (size_t)pn >= sizeof(path) || ctx->raw_cap < BLK_HDR_LEN + (size_t)chunk_size) {
 		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
 		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
 		return;
@@ -386,7 +392,7 @@ static void serve_block(const blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *
 	}
 	close(cfd);
 
-	size_t dec_len = st->chunk_size;
+	size_t dec_len = chunk_size;
 	int brc = g_codec.brotli_decompress(br_len, ctx->br_buf, &dec_len, ctx->raw_buf + BLK_HDR_LEN);
 	if (brc != 1) {
 		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
@@ -454,10 +460,16 @@ static void *blk_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "out of memory");
 		return NULL;
 	}
+	if (pthread_rwlock_init(&st->lock, NULL) != 0) {
+		free(st);
+		if (err && err_cap) snprintf(err, err_cap, "pthread_rwlock_init failed");
+		return NULL;
+	}
 	snprintf(st->bundle_dir, sizeof(st->bundle_dir), "%s", BLK_DEFAULT_BUNDLE_DIR);
 	snprintf(st->mount_path, sizeof(st->mount_path), "%s", BLK_DEFAULT_MOUNT_PATH);
 	if (host && host->arg) parse_arg(st, host->arg);
 	if (load_manifest(st, err, err_cap) != 0) {
+		pthread_rwlock_destroy(&st->lock);
 		free(st);
 		return NULL;
 	}
@@ -467,13 +479,51 @@ static void *blk_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 	return st;
 }
 
+static int blk_on_reload(void *state, char *err, size_t err_cap) {
+	blk_state *st = (blk_state *)state;
+	if (!st) return 0;
+	blk_state tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	pthread_rwlock_rdlock(&st->lock);
+	snprintf(tmp.bundle_dir, sizeof(tmp.bundle_dir), "%s", st->bundle_dir);
+	snprintf(tmp.mount_path, sizeof(tmp.mount_path), "%s", st->mount_path);
+	pthread_rwlock_unlock(&st->lock);
+
+	char local_err[256] = {0};
+	if (load_manifest(&tmp, local_err, sizeof(local_err)) != 0) {
+		HW_WARN("blkstream", "reload failed for %s: %s", tmp.bundle_dir, local_err);
+		if (err && err_cap) snprintf(err, err_cap, "%s", local_err);
+		free_hashes(&tmp);
+		return -1;
+	}
+
+	pthread_rwlock_wrlock(&st->lock);
+	blk_state old;
+	old.hashes = st->hashes;
+	old.total_blocks = st->total_blocks;
+	st->hashes = tmp.hashes;
+	st->total_blocks = tmp.total_blocks;
+	st->chunk_size = tmp.chunk_size;
+	st->virtual_size = tmp.virtual_size;
+	snprintf(st->chunk_dir, sizeof(st->chunk_dir), "%s", tmp.chunk_dir);
+	pthread_rwlock_unlock(&st->lock);
+
+	free_hashes(&old);
+	HW_INFO("blkstream", "reloaded %u blocks (chunk=%u B, virtual=%llu B) from %s", tmp.total_blocks, tmp.chunk_size,
+	        (unsigned long long)tmp.virtual_size, tmp.bundle_dir);
+	return 0;
+}
+
 static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
 	blk_state *st = (blk_state *)state;
 	if (!st || !conn || !frame) return 0;
 	if (!conn->path || strcmp(conn->path, st->mount_path) != 0) return 0;
 
 	if (frame->opcode == HW_APP_WS_OPEN) {
-		blk_conn_ctx *ctx = blk_conn_new(st->chunk_size);
+		pthread_rwlock_rdlock(&st->lock);
+		uint32_t cs = st->chunk_size;
+		pthread_rwlock_unlock(&st->lock);
+		blk_conn_ctx *ctx = blk_conn_new(cs);
 		if (!ctx) {
 			if (conn->close) conn->close(conn, 1011, "out of memory");
 			return 1;
@@ -503,7 +553,10 @@ static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *f
 static void blk_destroy(void *state) {
 	blk_state *st = (blk_state *)state;
 	if (!st) return;
+	pthread_rwlock_wrlock(&st->lock);
 	free_hashes(st);
+	pthread_rwlock_unlock(&st->lock);
+	pthread_rwlock_destroy(&st->lock);
 	free(st);
 }
 
@@ -516,7 +569,7 @@ static const hw_app_module g_roblox_blkstream_module = {
     .on_http = NULL,
     .on_ws = blk_on_ws,
     .allow_domain = NULL,
-    .on_reload = NULL,
+    .on_reload = blk_on_reload,
     .destroy = blk_destroy,
 };
 
