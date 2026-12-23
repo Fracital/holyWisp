@@ -29,18 +29,19 @@
 #include "../src/server/site.h"
 #include "test.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 // ---- What the app under test observed ---------------------------------------------------------
 
@@ -155,8 +156,7 @@ static int app_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *f
 		}
 
 		if (g_send_on_open && g_send_on_open_text) {
-			(void)conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)g_send_on_open_text,
-			                 strlen(g_send_on_open_text));
+			(void)conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)g_send_on_open_text, strlen(g_send_on_open_text));
 		}
 		return 1;
 	}
@@ -400,9 +400,9 @@ static void test_upgrade_carries_request_headers(void) {
 
 	wsclient c;
 	const char *extra = "X-Holt-License: license-abc123\r\n"
-	                     "X-Holt: 1\r\n"
-	                     "Authorization: Bearer session-token-xyz\r\n"
-	                     "X-License: fallback-lic\r\n";
+	                    "X-Holt: 1\r\n"
+	                    "Authorization: Bearer session-token-xyz\r\n"
+	                    "X-License: fallback-lic\r\n";
 	CHECK_EQ(ws_upgrade(&c, port, "/ws?guild=42&channel=general", extra), 0);
 
 	char head[1024];
@@ -625,7 +625,8 @@ static void test_app_reads_fragmented_frame(void) {
 	CHECK_EQ(atomic_load(&g_obs.last_opcode), HW_APP_WS_TEXT);
 	CHECK_EQ(atomic_load(&g_obs.last_len), strlen(part1) + strlen(part2));
 	pthread_mutex_lock(&g_obs.mu);
-	CHECK(memcmp(g_obs.last_data, "{\"op\":\"subscribe\",\"guild\":\"42\"}", 30) == 0, "the reassembled message is whole");
+	CHECK(memcmp(g_obs.last_data, "{\"op\":\"subscribe\",\"guild\":\"42\"}", 30) == 0,
+	      "the reassembled message is whole");
 	pthread_mutex_unlock(&g_obs.mu);
 
 	close(c.fd);
