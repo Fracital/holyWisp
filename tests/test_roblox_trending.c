@@ -24,6 +24,9 @@ static const char *find_real_trending_path(void) {
 	const char *env = getenv("HW_TRENDING_PATH");
 	if (env && env[0] && access(env, R_OK) == 0) return env;
 	static const char *const candidates[] = {
+#ifdef HW_CMAKE_SOURCE_DIR
+	    HW_CMAKE_SOURCE_DIR "/tools/rbx-archive/trending.json",
+#endif
 	    "tools/rbx-archive/trending.json",
 	    "../tools/rbx-archive/trending.json",
 	    "../../tools/rbx-archive/trending.json",
