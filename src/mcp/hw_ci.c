@@ -2037,6 +2037,102 @@ int hw_ci_release_github(const char *repo_full, const char *tag, const char *tar
 	return 0;
 }
 
+// The Zig toolchain the cross builds use. It is pinned exactly: Zig 0.17.1 fails the
+// darwin-x64 (x86_64-macos) and win32-x64 (x86_64-windows-gnu) cross builds of this
+// tree, while 0.16.0 builds all six release targets. A toolchain that is not the pinned
+// one is not used at all, so a newer Zig on the box cannot silently produce a broken
+// cross build.
+//
+// The toolchain is cached, not fetched per run: the version is looked for in the cache
+// directory first, then on PATH, and a download is only done when neither has it. The
+// cached copy is what the next run uses, so a run never re-downloads a toolchain it
+// already has.
+#define HW_CI_ZIG_VERSION   "0.16.0"
+#define HW_CI_ZIG_CACHE_DIR "/var/tmp/holywisp-ci/zig"
+
+// The version of the toolchain at `path`, into `ver` (cap bytes). Returns 0 on success.
+static int ci_zig_version_at(const char *path, char *ver, size_t cap) {
+	if (!path || !path[0]) return -1;
+	const char *argv[] = {path, "version", NULL};
+	char vout[128] = "";
+	extern char **environ;
+	if (run_exec_capture(NULL, argv, (const char *const *)environ, 0, vout, sizeof(vout), NULL) != 0) return -1;
+	char *nl = strchr(vout, '\n');
+	if (nl) *nl = '\0';
+	char *v = vout;
+	while (*v == ' ') v++;
+	snprintf(ver, cap, "%s", v);
+	return 0;
+}
+
+// The pinned Zig toolchain, from the cache if it is there and from PATH otherwise. The
+// path is written to `out` and 1 is returned when a toolchain of the pinned version was
+// found, 0 when none was.
+static int ci_zig_toolchain(char *out, size_t cap) {
+	if (!out || cap == 0) return 0;
+	out[0] = '\0';
+	char ver[128] = "";
+
+	// The cache first: a toolchain that was already fetched is used as it is.
+	char cached[512];
+	snprintf(cached, sizeof(cached), "%s/zig-%s/zig", HW_CI_ZIG_CACHE_DIR, HW_CI_ZIG_VERSION);
+	if (file_exists(cached) && ci_zig_version_at(cached, ver, sizeof(ver)) == 0 &&
+	    strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
+		snprintf(out, cap, "%s", cached);
+		return 1;
+	}
+
+	// Then PATH.
+	char onpath[512] = "";
+	if (find_in_path("zig", onpath, sizeof(onpath)) && ci_zig_version_at(onpath, ver, sizeof(ver)) == 0) {
+		if (strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
+			snprintf(out, cap, "%s", onpath);
+			return 1;
+		}
+		// A different version is on PATH. It is not used for a cross build, and it is
+		// not an error either: the cache may still have the pinned one.
+	}
+
+	// And the cache is filled from the pinned release, once, and then reused.
+	const char *dl_dir = HW_CI_ZIG_CACHE_DIR;
+	mkdir_p(dl_dir);
+	char ver_dir[512];
+	snprintf(ver_dir, sizeof(ver_dir), "%s/zig-%s", dl_dir, HW_CI_ZIG_VERSION);
+	mkdir_p(ver_dir);
+	char archive[512];
+	snprintf(archive, sizeof(archive), "%s/zig-%s.tar.xz", dl_dir, HW_CI_ZIG_VERSION);
+	if (!file_exists(archive)) {
+		char url[512];
+		snprintf(url, sizeof(url), "https://ziglang.org/download/%s/zig-x86_64-linux-%s.tar.xz", HW_CI_ZIG_VERSION,
+		         HW_CI_ZIG_VERSION);
+		const char *dl_argv[] = {"curl", "-fsSL", "--retry", "3", "-o", archive, url, NULL};
+		extern char **environ;
+		if (run_exec_capture(NULL, dl_argv, (const char *const *)environ, 0, NULL, 0, NULL) != 0) {
+			(void)unlink(archive);
+			return 0;
+		}
+	}
+	char tar_argv[512];
+	snprintf(tar_argv, sizeof(tar_argv), "%s/zig-%s", dl_dir, HW_CI_ZIG_VERSION);
+	const char *x_argv[] = {"tar", "-xJf", archive, "-C", tar_argv, "--strip-components=1", NULL};
+	extern char **environ;
+	if (run_exec_capture(NULL, x_argv, (const char *const *)environ, 0, NULL, 0, NULL) != 0) return 0;
+	// The archive unpacks into a directory named zig-<version>-x86_64-linux-<version>.
+	char real[512];
+	snprintf(real, sizeof(real), "%s/zig-%s-x86_64-linux-%s/zig", dl_dir, HW_CI_ZIG_VERSION, HW_CI_ZIG_VERSION);
+	if (file_exists(real)) {
+		snprintf(cached, sizeof(cached), "%s", real);
+	} else {
+		snprintf(cached, sizeof(cached), "%s/zig", tar_argv);
+	}
+	if (file_exists(cached) && ci_zig_version_at(cached, ver, sizeof(ver)) == 0 &&
+	    strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
+		snprintf(out, cap, "%s", cached);
+		return 1;
+	}
+	return 0;
+}
+
 static int run_cross_target(const char *run_id, const char *target, const char *const envp[], char *log_buf,
                             size_t log_cap, long *dur_ms) {
 	struct timespec t0, t1;
@@ -2051,7 +2147,7 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 	fputs("#include <stdio.h>\nint main(void){puts(\"hw-ci-ok\");return 0;}\n", sf);
 	fclose(sf);
 
-	int have_zig = find_in_path("zig", zig_bin, sizeof(zig_bin));
+	int have_zig = ci_zig_toolchain(zig_bin, sizeof(zig_bin));
 	int rc = -1;
 	if (strcmp(target, "linux-x64") == 0) {
 		snprintf(bin_path, sizeof(bin_path), "%s/probe", out_dir);
