@@ -82,6 +82,35 @@ static void test_next_claim_utc(void) {
 	fflush(stdout);
 }
 
+static void test_weekend_and_schedule(void) {
+	// 2026-12-21T00:00:00Z = 1797811200 (Monday).
+	const int64_t mon = 1797811200LL;
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon), 0); // Mon
+	CHECK_EQ(hw_roblox_tix_weekend_multiplier(mon), 1);
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon + 1 * 86400LL), 0); // Tue
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon + 4 * 86400LL), 0); // Fri
+	CHECK_EQ(hw_roblox_tix_weekend_multiplier(mon + 4 * 86400LL), 1);
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon + 5 * 86400LL), 1); // Sat
+	CHECK_EQ(hw_roblox_tix_weekend_multiplier(mon + 5 * 86400LL), 2);
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon + 6 * 86400LL), 1); // Sun
+	CHECK_EQ(hw_roblox_tix_weekend_multiplier(mon + 6 * 86400LL), 2);
+	CHECK_EQ(hw_roblox_tix_is_weekend_utc(mon + 7 * 86400LL), 0); // Next Mon
+	CHECK_EQ(hw_roblox_tix_weekend_multiplier(mon + 7 * 86400LL), 1);
+
+	const int64_t expected_base[10] = {100, 150, 200, 250, 350, 500, 750, 1000, 1500, 1000};
+	for (int d = 1; d <= 10; d++) {
+		CHECK_EQ(hw_roblox_tix_day_base_tix(d), expected_base[d - 1]);
+		CHECK_EQ(hw_roblox_tix_day_robux_bonus(d), d == 10 ? 1000 : 0);
+	}
+	CHECK_EQ(hw_roblox_tix_day_base_tix(0), 0);
+	CHECK_EQ(hw_roblox_tix_day_base_tix(11), 0);
+	CHECK_EQ(hw_roblox_tix_day_robux_bonus(0), 0);
+	CHECK_EQ(hw_roblox_tix_day_robux_bonus(11), 0);
+
+	printf("ok weekend_and_schedule\n");
+	fflush(stdout);
+}
+
 // ---- Stateful mock Postgres & session for HTTP handler tests ----------------------------------
 
 typedef struct mock_ledger_row {
@@ -109,6 +138,10 @@ typedef struct mock_pg_state {
 	size_t market_ledger_count;
 	size_t pending_tix_ledger_count;
 	size_t pending_market_ledger_count;
+	char claim_dates[32][16]; // Sorted DESC (newest first) for streak queries.
+	size_t claim_date_count;
+	char today_date[16];
+	int pending_added_today;
 } mock_pg_state;
 
 static int alloc_rows(hw_app_pg_result *out, size_t nrows, size_t ncols) {
@@ -151,6 +184,7 @@ static int mock_exec_common(mock_pg_state *m, const char *sql, int nparams, cons
 		m->pending_daily_claimed = m->daily_claimed;
 		m->pending_tix_ledger_count = m->tix_ledger_count;
 		m->pending_market_ledger_count = m->market_ledger_count;
+		m->pending_added_today = 0;
 		return 0;
 	}
 	if (strcmp(sql, "COMMIT") == 0) {
@@ -160,11 +194,21 @@ static int mock_exec_common(mock_pg_state *m, const char *sql, int nparams, cons
 		m->daily_claimed = m->pending_daily_claimed;
 		m->tix_ledger_count = m->pending_tix_ledger_count;
 		m->market_ledger_count = m->pending_market_ledger_count;
+		if (m->pending_added_today && m->claim_date_count < 32) {
+			for (size_t i = m->claim_date_count; i > 0; i--) {
+				memcpy(m->claim_dates[i], m->claim_dates[i - 1], sizeof(m->claim_dates[0]));
+			}
+			snprintf(m->claim_dates[0], sizeof(m->claim_dates[0]), "%s",
+			         m->today_date[0] ? m->today_date : "2026-12-21");
+			m->claim_date_count++;
+		}
+		m->pending_added_today = 0;
 		m->tx_commits++;
 		return 0;
 	}
 	if (strcmp(sql, "ROLLBACK") == 0) {
 		m->in_tx = 0;
+		m->pending_added_today = 0;
 		m->tx_rollbacks++;
 		return 0;
 	}
@@ -187,6 +231,15 @@ static int mock_exec_common(mock_pg_state *m, const char *sql, int nparams, cons
 		return alloc_single_row(out, 1, vals);
 	}
 
+	if (strstr(sql, "SELECT to_char(claim_date, 'YYYY-MM-DD') FROM roblox_tix_daily_claims")) {
+		if (m->claim_date_count == 0) return 0;
+		if (alloc_rows(out, m->claim_date_count, 1) != 0) return -1;
+		for (size_t i = 0; i < m->claim_date_count; i++) {
+			out->rows[i].cols[0] = strdup(m->claim_dates[i]);
+		}
+		return 0;
+	}
+
 	if (strstr(sql, "SELECT 1 FROM roblox_tix_daily_claims")) {
 		if (m->daily_claimed) {
 			const char *vals[1] = {"1"};
@@ -198,7 +251,8 @@ static int mock_exec_common(mock_pg_state *m, const char *sql, int nparams, cons
 	if (strstr(sql, "INSERT INTO roblox_tix_daily_claims")) {
 		if (m->pending_daily_claimed) return 0;
 		m->pending_daily_claimed = 1;
-		const char *vals[1] = {"2026-12-21"};
+		m->pending_added_today = 1;
+		const char *vals[1] = {m->today_date[0] ? m->today_date : "2026-12-21"};
 		return alloc_single_row(out, 1, vals);
 	}
 
@@ -320,14 +374,16 @@ static int mock_session_lookup(const hw_app_http_req *req, hw_app_pg_pool *pg, h
 	return 1;
 }
 
+static int64_t g_mock_wall_sec = 1797811200LL; // 2026-12-21T00:00:00Z (Monday)
+
 static int64_t fixed_wall_sec(void *ud) {
 	(void)ud;
-	return 1797811200LL; // 2026-12-21T00:00:00Z
+	return g_mock_wall_sec;
 }
 
 static uint64_t fixed_now_ms(void *ud) {
 	(void)ud;
-	return 1797811200000ULL;
+	return (uint64_t)g_mock_wall_sec * 1000ULL;
 }
 
 static int dispatch_req(const hw_app_module *mod, void *st, const char *method, const char *path, const char *query,
@@ -403,11 +459,18 @@ static void test_http_lifecycle_and_flows(void) {
 	      (int)resp.body_len, (const char *)resp.body);
 	hw_app_http_resp_free(&resp);
 
-	// 4. First daily claim succeeds (200) and grants 250 Tix.
+	// 4. First daily claim (Monday Day 1) succeeds (200) and grants 100 Tix.
+	g_mock_wall_sec = 1797811200LL;
+	snprintf(pg_state.today_date, sizeof(pg_state.today_date), "2026-12-21");
+	pg_state.tix_balance = 150; // Seed 150 Tix so Day 1 (+100) brings balance to 250 for exchange tests.
 	CHECK_EQ(dispatch_req(mod, st, "POST", "/roblox/tix/daily", NULL, NULL, NULL, 0, &resp), 1);
 	CHECK_EQ(resp.status, 200);
 	CHECK_EQ(pg_state.tix_balance, 250);
+	CHECK(strstr((const char *)resp.body, "\"grantedTix\":100") != NULL, "body=%.*s", (int)resp.body_len,
+	      (const char *)resp.body);
 	CHECK(strstr((const char *)resp.body, "\"tixUnits\":250") != NULL, "body=%.*s", (int)resp.body_len,
+	      (const char *)resp.body);
+	CHECK(strstr((const char *)resp.body, "\"isWeekend\":false") != NULL, "body=%.*s", (int)resp.body_len,
 	      (const char *)resp.body);
 	hw_app_http_resp_free(&resp);
 
@@ -479,9 +542,111 @@ static void test_http_lifecycle_and_flows(void) {
 	fflush(stdout);
 }
 
+static void test_daily_streak_weekend_and_day10_robux(void) {
+	mock_pg_state pg_state;
+	memset(&pg_state, 0, sizeof(pg_state));
+	// Saturday 2026-12-26T12:00:00Z (1797811200 + 5*86400 + 43200).
+	g_mock_wall_sec = 1797811200LL + 5LL * 86400LL + 43200LL;
+	snprintf(pg_state.today_date, sizeof(pg_state.today_date), "2026-12-26");
+
+	// Seed 9 consecutive prior days ending Friday 2026-12-25 (DESC order).
+	const char *prior[9] = {"2026-12-25", "2026-12-24", "2026-12-23", "2026-12-22", "2026-12-21",
+	                        "2026-12-20", "2026-12-19", "2026-12-18", "2026-12-17"};
+	for (size_t i = 0; i < 9; i++) {
+		snprintf(pg_state.claim_dates[i], sizeof(pg_state.claim_dates[i]), "%s", prior[i]);
+	}
+	pg_state.claim_date_count = 9;
+
+	hw_app_pg_pool pool = {
+	    .impl = &pg_state,
+	    .ops = &MOCK_PG_OPS,
+	    .owns_impl = 0,
+	};
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	host.pg = &pool;
+	host.wall_sec = fixed_wall_sec;
+	host.now_ms = fixed_now_ms;
+
+	hw_roblox_tix_set_session_lookup(mock_session_lookup);
+	const hw_app_module *mod = hw_app_roblox_tix_v1();
+	char err[128] = "";
+	void *st = mod->init(&host, err, sizeof(err));
+	CHECK(st != NULL, "init failed: %s", err);
+
+	hw_app_http_resp resp;
+
+	// 1. GET /roblox/tix/daily/status reports Day 10 claimable, 2x weekend, 2000 Tix, 1000 Robux.
+	CHECK_EQ(dispatch_req(mod, st, "GET", "/roblox/tix/daily/status", NULL, NULL, NULL, 0, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	const char *body = (const char *)resp.body;
+	CHECK(strstr(body, "\"canClaimToday\":true") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"streak\":9") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"currentDay\":10") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"cycleDays\":10") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"isWeekend\":true") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"multiplier\":2") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"todayBaseTix\":1000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"todayRewardTix\":2000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"todayRewardRobux\":1000") != NULL, "body=%s", body);
+	CHECK(strstr(body,
+	             "\"day\":10,\"baseTix\":1000,\"effectiveTix\":2000,\"robuxBonus\":1000,\"status\":\"claimable\"") !=
+	          NULL,
+	      "body=%s", body);
+	hw_app_http_resp_free(&resp);
+
+	// 2. POST /roblox/tix/daily atomically grants 2000 Tix AND 1000 Robux on Day 10 weekend.
+	CHECK_EQ(dispatch_req(mod, st, "POST", "/roblox/tix/daily", NULL, NULL, NULL, 0, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	body = (const char *)resp.body;
+	CHECK_EQ(pg_state.tix_balance, 2000);
+	CHECK_EQ(pg_state.robux_balance, 1000);
+	CHECK_EQ(pg_state.tix_ledger_count, 1u);
+	CHECK_EQ(pg_state.market_ledger_count, 1u);
+	CHECK(strstr(body, "\"tixUnits\":2000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"robuxUnits\":1000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"grantedTix\":2000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"grantedRobux\":1000") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"streak\":10") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"isWeekend\":true") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"multiplier\":2") != NULL, "body=%s", body);
+	CHECK(
+	    strstr(body, "\"day\":10,\"baseTix\":1000,\"effectiveTix\":2000,\"robuxBonus\":1000,\"status\":\"claimed\"") !=
+	        NULL,
+	    "body=%s", body);
+	hw_app_http_resp_free(&resp);
+
+	// 3. Re-claiming same day returns 409 and leaves both Tix and Robux untouched.
+	CHECK_EQ(dispatch_req(mod, st, "POST", "/roblox/tix/daily", NULL, NULL, NULL, 0, &resp), 1);
+	CHECK_EQ(resp.status, 409);
+	CHECK_EQ(pg_state.tix_balance, 2000);
+	CHECK_EQ(pg_state.robux_balance, 1000);
+	hw_app_http_resp_free(&resp);
+
+	// 4. Status after claiming reports canClaimToday false and all 10 days claimed.
+	CHECK_EQ(dispatch_req(mod, st, "GET", "/roblox/tix/daily/status", NULL, NULL, NULL, 0, &resp), 1);
+	CHECK_EQ(resp.status, 200);
+	body = (const char *)resp.body;
+	CHECK(strstr(body, "\"canClaimToday\":false") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"streak\":10") != NULL, "body=%s", body);
+	CHECK(strstr(body, "\"status\":\"claimable\"") == NULL, "body=%s", body);
+	CHECK(strstr(body, "\"status\":\"locked\"") == NULL, "body=%s", body);
+	hw_app_http_resp_free(&resp);
+
+	mod->destroy(st);
+	hw_roblox_tix_set_session_lookup(NULL);
+	g_mock_wall_sec = 1797811200LL;
+
+	printf("ok daily_streak_weekend_and_day10_robux\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_exchange_rate_math();
 	test_next_claim_utc();
+	test_weekend_and_schedule();
 	test_http_lifecycle_and_flows();
+	test_daily_streak_weekend_and_day10_robux();
 	return 0;
 }

@@ -1,0 +1,26 @@
+---
+export function getStaticPaths() {
+  return [{ params: { id: '1' } }];
+}
+
+const { id } = Astro.params;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content={`0;url=/groups/${id}`} />
+    <title>Redirecting to Community #{id}</title>
+  </head>
+  <body>
+    <script is:inline>
+      const m = window.location.pathname.match(/\/communities\/([^/]+)/);
+      if (m && m[1]) {
+        window.location.replace('/groups/' + encodeURIComponent(decodeURIComponent(m[1])));
+      } else {
+        window.location.replace('/communities');
+      }
+    </script>
+    <p>Redirecting to <a href={`/groups/${id}`}>Community #{id}</a>...</p>
+  </body>
+</html>

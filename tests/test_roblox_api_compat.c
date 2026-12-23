@@ -111,7 +111,7 @@ static void test_all_36_endpoints_zero_404(void) {
 	expect_json_200(reg, "GET", "/v1/users/authenticated", NULL, NULL, "\"displayName\"");
 	expect_json_200(reg, "GET", "/v1/users/156", NULL, NULL, "\"Builderman\"");
 	expect_json_200(reg, "GET", "/v1/users/search", "keyword=Builder&limit=5", NULL, "\"Builderman\"");
-	expect_json_200(reg, "GET", "/v2/users/156/groups/roles", NULL, NULL, "\"role\"");
+	expect_json_200(reg, "GET", "/v2/users/156/groups/roles", NULL, NULL, "\"data\":[]");
 	expect_json_200(reg, "GET", "/v1/users/1/friends", NULL, NULL, "\"Builderman\"");
 	expect_json_200(reg, "GET", "/v1/users/1/friends/count", NULL, NULL, "\"count\":");
 	expect_json_200(reg, "GET", "/v1/users/1/followers/count", NULL, NULL, "\"count\":");
@@ -139,8 +139,14 @@ static void test_all_36_endpoints_zero_404(void) {
 	expect_json_200(reg, "POST", "/v1/catalog/items/details", NULL,
 	                "{\"items\":[{\"itemType\":\"Asset\",\"id\":1028606}]}", "\"Red Baseball Cap\"");
 	expect_json_200(reg, "GET", "/v1/search/items", "keyword=Fedora", NULL, "\"id\":1029025");
-	expect_json_200(reg, "GET", "/v1/groups/1200769", NULL, NULL, "\"Official Group of Roblox\"");
-	expect_json_200(reg, "GET", "/v1/groups/search", "keyword=holyWisp", NULL, "\"holyWisp Revival Hub\"");
+	{
+		hw_app_http_resp gresp;
+		memset(&gresp, 0, sizeof(gresp));
+		int grc = dispatch_req(reg, "GET", "/v1/groups/1200769", NULL, NULL, &gresp);
+		CHECK(grc == 1 && (gresp.status == 404 || gresp.status == 503), "GET /v1/groups/1200769 got %d", gresp.status);
+		hw_app_http_resp_free(&gresp);
+	}
+	expect_json_200(reg, "GET", "/v1/groups/search", "keyword=holyWisp", NULL, "\"data\":[]");
 
 	// Presence, Thumbnails, Badges, Events, Trades, Chat, Notifications, Auth (10)
 	expect_json_200(reg, "POST", "/v1/presence/users", NULL, "{\"userIds\":[1,156]}", "\"userPresences\":[");

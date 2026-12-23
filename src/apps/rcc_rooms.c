@@ -3004,6 +3004,8 @@ struct rcc_rooms_state {
 	rcc_warm_res warm_pool[RCC_WARM_POOL_MAX];
 	size_t warm_pool_count;
 	rcc_room rooms[HW_RCC_MAX_ROOMS];
+	// Lazily allocated in-process WebRTC Voice Chat signaling rooms (zero bloat on rcc_room).
+	void *voice_rooms[HW_RCC_MAX_ROOMS];
 	// Non-blocking coalesced async Postgres presence sync worker (started only when pg != NULL).
 	pthread_mutex_t presence_mu;
 	pthread_cond_t presence_cv;
@@ -11152,11 +11154,483 @@ static int handle_debug_room_sub(rcc_rooms_state *st, const char *room_id, const
 	return 1;
 }
 
+// ---- In-process WebRTC Voice Chat (VC) signaling + ICE/TURN config ----------------------------
+
+#define RCC_VOICE_MAX_PEERS    32u
+#define RCC_VOICE_RING_SIZE    128u
+#define RCC_VOICE_PEER_TTL_SEC 30
+#define RCC_VOICE_ID_MAX       64u
+#define RCC_VOICE_NAME_MAX     64u
+#define RCC_VOICE_KIND_MAX     24u
+#define RCC_VOICE_PAYLOAD_MAX  4096u
+
+typedef struct rcc_voice_peer {
+	int used;
+	char peer_id[RCC_VOICE_ID_MAX];
+	char display_name[RCC_VOICE_NAME_MAX];
+	int muted;
+	int64_t last_seen;
+} rcc_voice_peer;
+
+typedef struct rcc_voice_signal {
+	uint64_t seq;
+	char from[RCC_VOICE_ID_MAX];
+	char to[RCC_VOICE_ID_MAX];
+	char kind[RCC_VOICE_KIND_MAX];
+	char payload[RCC_VOICE_PAYLOAD_MAX];
+	size_t payload_len;
+} rcc_voice_signal;
+
+typedef struct rcc_voice_room {
+	int used;
+	char room_id[64];
+	uint64_t next_seq;
+	rcc_voice_peer peers[RCC_VOICE_MAX_PEERS];
+	rcc_voice_signal ring[RCC_VOICE_RING_SIZE];
+	size_t ring_head;
+	size_t ring_count;
+} rcc_voice_room;
+
+static int64_t rcc_voice_now(const rcc_rooms_state *st) {
+	if (st && st->wall_sec) return st->wall_sec(st->clock_ud);
+	return (int64_t)time(NULL);
+}
+
+static int rcc_voice_valid_id(const char *s) {
+	if (!s || !s[0]) return 0;
+	size_t n = 0;
+	for (; s[n]; n++) {
+		unsigned char c = (unsigned char)s[n];
+		if (n >= RCC_VOICE_ID_MAX - 1u) return 0;
+		if (!isalnum(c) && c != '-' && c != '_' && c != '.') return 0;
+	}
+	return n > 0;
+}
+
+static void rcc_voice_buf_json_str(hw_buf *b, const char *s) {
+	(void)hw_buf_append_u8(b, '"');
+	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+		if (*p == '"' || *p == '\\') {
+			(void)hw_buf_append_u8(b, '\\');
+			(void)hw_buf_append_u8(b, *p);
+		} else if (*p == '\n') {
+			(void)hw_buf_append(b, "\\n", 2);
+		} else if (*p == '\r') {
+			(void)hw_buf_append(b, "\\r", 2);
+		} else if (*p == '\t') {
+			(void)hw_buf_append(b, "\\t", 2);
+		} else if (*p < 0x20u) {
+			char esc[8];
+			snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
+			(void)hw_buf_append(b, esc, 6);
+		} else {
+			(void)hw_buf_append_u8(b, *p);
+		}
+	}
+	(void)hw_buf_append_u8(b, '"');
+}
+
+static int rcc_voice_extract_raw_field(const char *json, size_t len, const char *want_key, char *out, size_t cap,
+                                       size_t *out_len) {
+	jcur c = {json, json + len};
+	if (j_expect(&c, '{') != 0) return -1;
+	j_ws(&c);
+	if (c.p < c.end && *c.p == '}') return -1;
+	for (;;) {
+		char key[64];
+		if (j_parse_str(&c, key, sizeof(key)) != 0 || j_expect(&c, ':') != 0) return -1;
+		j_ws(&c);
+		const char *val_start = c.p;
+		if (j_skip_value(&c, 0) != 0) return -1;
+		const char *val_end = c.p;
+		if (strcmp(key, want_key) == 0) {
+			size_t n = (size_t)(val_end - val_start);
+			if (n == 0 || n >= cap) return -1;
+			memcpy(out, val_start, n);
+			out[n] = '\0';
+			if (out_len) *out_len = n;
+			return 0;
+		}
+		j_ws(&c);
+		if (c.p < c.end && *c.p == ',') {
+			c.p++;
+			continue;
+		}
+		return -1;
+	}
+}
+
+static rcc_voice_room *rcc_voice_find_room_locked(rcc_rooms_state *st, const char *room_id, int create) {
+	rcc_voice_room *free_slot = NULL;
+	size_t free_idx = 0;
+	for (size_t i = 0; i < HW_RCC_MAX_ROOMS; i++) {
+		rcc_voice_room *vr = (rcc_voice_room *)st->voice_rooms[i];
+		if (vr && vr->used && strcmp(vr->room_id, room_id) == 0) return vr;
+		if (!free_slot && !vr) {
+			free_slot = NULL;
+			free_idx = i;
+		}
+	}
+	if (!create) return NULL;
+	for (size_t i = 0; i < HW_RCC_MAX_ROOMS; i++) {
+		if (!st->voice_rooms[i]) {
+			free_idx = i;
+			break;
+		}
+	}
+	if (st->voice_rooms[free_idx] != NULL) return NULL;
+	rcc_voice_room *vr = calloc(1, sizeof(*vr));
+	if (!vr) return NULL;
+	vr->used = 1;
+	vr->next_seq = 1u;
+	snprintf(vr->room_id, sizeof(vr->room_id), "%s", room_id);
+	st->voice_rooms[free_idx] = vr;
+	return vr;
+}
+
+static uint64_t rcc_voice_push_signal_locked(rcc_voice_room *vr, const char *from, const char *to, const char *kind,
+                                             const char *payload, size_t payload_len) {
+	size_t idx = (vr->ring_head + vr->ring_count) % RCC_VOICE_RING_SIZE;
+	if (vr->ring_count == RCC_VOICE_RING_SIZE) {
+		idx = vr->ring_head;
+		vr->ring_head = (vr->ring_head + 1u) % RCC_VOICE_RING_SIZE;
+	} else {
+		vr->ring_count++;
+	}
+	rcc_voice_signal *sig = &vr->ring[idx];
+	sig->seq = vr->next_seq++;
+	snprintf(sig->from, sizeof(sig->from), "%s", from ? from : "");
+	snprintf(sig->to, sizeof(sig->to), "%s", to ? to : "");
+	snprintf(sig->kind, sizeof(sig->kind), "%s", kind ? kind : "");
+	if (payload && payload_len > 0 && payload_len < RCC_VOICE_PAYLOAD_MAX) {
+		memcpy(sig->payload, payload, payload_len);
+		sig->payload[payload_len] = '\0';
+		sig->payload_len = payload_len;
+	} else {
+		memcpy(sig->payload, "null", 5);
+		sig->payload_len = 4;
+	}
+	return sig->seq;
+}
+
+static void rcc_voice_prune_peers_locked(rcc_voice_room *vr, int64_t now) {
+	for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+		rcc_voice_peer *p = &vr->peers[i];
+		if (p->used && now - p->last_seen > RCC_VOICE_PEER_TTL_SEC) {
+			char left_id[RCC_VOICE_ID_MAX];
+			snprintf(left_id, sizeof(left_id), "%s", p->peer_id);
+			memset(p, 0, sizeof(*p));
+			rcc_voice_push_signal_locked(vr, left_id, "", "leave", "null", 4);
+		}
+	}
+}
+
+static void rcc_voice_append_peers_json_locked(hw_buf *b, const rcc_voice_room *vr) {
+	(void)hw_buf_append_u8(b, '[');
+	int first = 1;
+	for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+		const rcc_voice_peer *p = &vr->peers[i];
+		if (!p->used) continue;
+		if (!first) (void)hw_buf_append_u8(b, ',');
+		first = 0;
+		(void)hw_buf_append(b, "{\"peerId\":", 10);
+		rcc_voice_buf_json_str(b, p->peer_id);
+		(void)hw_buf_append(b, ",\"displayName\":", 15);
+		rcc_voice_buf_json_str(b, p->display_name);
+		(void)hw_buf_append(b, p->muted ? ",\"muted\":true}" : ",\"muted\":false}", p->muted ? 14 : 15);
+	}
+	(void)hw_buf_append_u8(b, ']');
+}
+
+static int handle_voice_config(hw_app_http_resp *resp) {
+	const char *env_enabled = getenv("HOLYWISP_VOICE_ENABLED");
+	int enabled = 1;
+	if (env_enabled && (strcmp(env_enabled, "0") == 0 || strcasecmp(env_enabled, "false") == 0)) {
+		enabled = 0;
+	}
+	const char *stun_url = getenv("HOLYWISP_VOICE_STUN_URL");
+	if (!stun_url || !stun_url[0]) stun_url = "stun:stun.cloudflare.com:3478";
+	const char *turn_url = getenv("HOLYWISP_VOICE_TURN_URL");
+	const char *turn_user = getenv("HOLYWISP_VOICE_TURN_USER");
+	const char *turn_cred = getenv("HOLYWISP_VOICE_TURN_CRED");
+	int have_turn = turn_url && turn_url[0] && turn_user && turn_user[0] && turn_cred && turn_cred[0];
+
+	hw_buf b = {0};
+	const char *prefix = enabled ? "{\"ok\":true,\"enabled\":true,\"iceServers\":[{\"urls\":["
+	                             : "{\"ok\":true,\"enabled\":false,\"iceServers\":[{\"urls\":[";
+	(void)hw_buf_append(&b, prefix, strlen(prefix));
+	rcc_voice_buf_json_str(&b, stun_url);
+	(void)hw_buf_append(&b, "]}", 2);
+	if (have_turn) {
+		(void)hw_buf_append(&b, ",{\"urls\":[", 10);
+		rcc_voice_buf_json_str(&b, turn_url);
+		(void)hw_buf_append(&b, "],\"username\":", 13);
+		rcc_voice_buf_json_str(&b, turn_user);
+		(void)hw_buf_append(&b, ",\"credential\":", 14);
+		rcc_voice_buf_json_str(&b, turn_cred);
+		(void)hw_buf_append_u8(&b, '}');
+	}
+	(void)hw_buf_append(&b, "]}\n", 3);
+	(void)hw_buf_append_u8(&b, '\0');
+	hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+	hw_buf_free(&b);
+	return 1;
+}
+
+static int handle_voice_room(rcc_rooms_state *st, const char *room_id, const char *sub, const hw_app_http_req *req,
+                             hw_app_http_resp *resp) {
+	if (!rcc_voice_valid_id(room_id)) {
+		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid room id\"}\n");
+		return 1;
+	}
+	if (strcmp(sub, "join") == 0) {
+		if (strcmp(req->method, "POST") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		char peer_id[RCC_VOICE_ID_MAX] = "";
+		char display_name[RCC_VOICE_NAME_MAX] = "Player";
+		int muted = 1;
+		if (req->body && req->body_len > 0 && req->body_len <= HW_RCC_MAX_HTTP_BODY) {
+			(void)j_object_get_str((const char *)req->body, req->body_len, "peerId", peer_id, sizeof(peer_id));
+			(void)j_object_get_str((const char *)req->body, req->body_len, "displayName", display_name,
+			                       sizeof(display_name));
+			(void)j_object_get_bool((const char *)req->body, req->body_len, "muted", &muted);
+		}
+		if (!rcc_voice_valid_id(peer_id)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid peerId\"}\n");
+			return 1;
+		}
+		int64_t now = rcc_voice_now(st);
+		pthread_mutex_lock(&st->mu);
+		rcc_voice_room *vr = rcc_voice_find_room_locked(st, room_id, 1);
+		if (!vr) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 503, "{\"ok\":false,\"error\":\"voice room limit reached\"}\n");
+			return 1;
+		}
+		rcc_voice_prune_peers_locked(vr, now);
+		rcc_voice_peer *slot = NULL;
+		for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+			if (vr->peers[i].used && strcmp(vr->peers[i].peer_id, peer_id) == 0) {
+				slot = &vr->peers[i];
+				break;
+			}
+			if (!slot && !vr->peers[i].used) slot = &vr->peers[i];
+		}
+		if (!slot) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 429, "{\"ok\":false,\"error\":\"voice room full\"}\n");
+			return 1;
+		}
+		int is_new = !slot->used;
+		slot->used = 1;
+		snprintf(slot->peer_id, sizeof(slot->peer_id), "%s", peer_id);
+		snprintf(slot->display_name, sizeof(slot->display_name), "%s", display_name[0] ? display_name : "Player");
+		slot->muted = muted ? 1 : 0;
+		slot->last_seen = now;
+		uint64_t seq = vr->next_seq - 1u;
+		if (is_new) {
+			char payload[160];
+			snprintf(payload, sizeof(payload), "{\"displayName\":\"%.60s\",\"muted\":%s}", slot->display_name,
+			         slot->muted ? "true" : "false");
+			seq = rcc_voice_push_signal_locked(vr, peer_id, "", "join", payload, strlen(payload));
+		}
+		hw_buf b = {0};
+		char hdr[96];
+		snprintf(hdr, sizeof(hdr), "{\"ok\":true,\"seq\":%llu,\"peers\":", (unsigned long long)seq);
+		(void)hw_buf_append(&b, hdr, strlen(hdr));
+		rcc_voice_append_peers_json_locked(&b, vr);
+		pthread_mutex_unlock(&st->mu);
+		(void)hw_buf_append(&b, "}\n", 2);
+		(void)hw_buf_append_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
+		return 1;
+	}
+	if (strcmp(sub, "leave") == 0) {
+		if (strcmp(req->method, "POST") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		char peer_id[RCC_VOICE_ID_MAX] = "";
+		if (req->body && req->body_len > 0 && req->body_len <= HW_RCC_MAX_HTTP_BODY) {
+			(void)j_object_get_str((const char *)req->body, req->body_len, "peerId", peer_id, sizeof(peer_id));
+		}
+		if (!rcc_voice_valid_id(peer_id)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid peerId\"}\n");
+			return 1;
+		}
+		uint64_t seq = 0;
+		pthread_mutex_lock(&st->mu);
+		rcc_voice_room *vr = rcc_voice_find_room_locked(st, room_id, 0);
+		if (vr) {
+			for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+				if (vr->peers[i].used && strcmp(vr->peers[i].peer_id, peer_id) == 0) {
+					memset(&vr->peers[i], 0, sizeof(vr->peers[i]));
+					seq = rcc_voice_push_signal_locked(vr, peer_id, "", "leave", "null", 4);
+					break;
+				}
+			}
+		}
+		pthread_mutex_unlock(&st->mu);
+		char out[96];
+		snprintf(out, sizeof(out), "{\"ok\":true,\"seq\":%llu}\n", (unsigned long long)seq);
+		hw_app_http_resp_set_json(resp, 200, out);
+		return 1;
+	}
+	if (strcmp(sub, "signal") == 0) {
+		if (strcmp(req->method, "POST") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		if (!req->body || req->body_len == 0 || req->body_len > HW_RCC_MAX_HTTP_BODY) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid signal body\"}\n");
+			return 1;
+		}
+		char from[RCC_VOICE_ID_MAX] = "";
+		char to[RCC_VOICE_ID_MAX] = "";
+		char kind[RCC_VOICE_KIND_MAX] = "";
+		char payload[RCC_VOICE_PAYLOAD_MAX] = "null";
+		size_t payload_len = 4;
+		if (j_object_get_str((const char *)req->body, req->body_len, "from", from, sizeof(from)) != 0 ||
+		    !rcc_voice_valid_id(from)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid from peerId\"}\n");
+			return 1;
+		}
+		(void)j_object_get_str((const char *)req->body, req->body_len, "to", to, sizeof(to));
+		if (to[0] && !rcc_voice_valid_id(to)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid to peerId\"}\n");
+			return 1;
+		}
+		if (j_object_get_str((const char *)req->body, req->body_len, "kind", kind, sizeof(kind)) != 0 ||
+		    (strcmp(kind, "offer") != 0 && strcmp(kind, "answer") != 0 && strcmp(kind, "candidate") != 0 &&
+		     strcmp(kind, "mute") != 0)) {
+			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid signal kind\"}\n");
+			return 1;
+		}
+		(void)rcc_voice_extract_raw_field((const char *)req->body, req->body_len, "payload", payload, sizeof(payload),
+		                                  &payload_len);
+		int64_t now = rcc_voice_now(st);
+		pthread_mutex_lock(&st->mu);
+		rcc_voice_room *vr = rcc_voice_find_room_locked(st, room_id, 1);
+		if (!vr) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 503, "{\"ok\":false,\"error\":\"voice room limit reached\"}\n");
+			return 1;
+		}
+		for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+			if (vr->peers[i].used && strcmp(vr->peers[i].peer_id, from) == 0) {
+				vr->peers[i].last_seen = now;
+				if (strcmp(kind, "mute") == 0) {
+					int m = 0;
+					if (j_object_get_bool(payload, payload_len, "muted", &m) == 0) {
+						vr->peers[i].muted = m ? 1 : 0;
+					}
+				}
+				break;
+			}
+		}
+		uint64_t seq = rcc_voice_push_signal_locked(vr, from, to, kind, payload, payload_len);
+		pthread_mutex_unlock(&st->mu);
+		char out[96];
+		snprintf(out, sizeof(out), "{\"ok\":true,\"seq\":%llu}\n", (unsigned long long)seq);
+		hw_app_http_resp_set_json(resp, 200, out);
+		return 1;
+	}
+	if (strcmp(sub, "poll") == 0) {
+		if (strcmp(req->method, "GET") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		char since_s[32] = "0";
+		char peer_id[RCC_VOICE_ID_MAX] = "";
+		if (req->query) {
+			(void)query_get_param(req->query, "since", since_s, sizeof(since_s));
+			(void)query_get_param(req->query, "peerId", peer_id, sizeof(peer_id));
+		}
+		uint64_t since = strtoull(since_s, NULL, 10);
+		int64_t now = rcc_voice_now(st);
+		pthread_mutex_lock(&st->mu);
+		rcc_voice_room *vr = rcc_voice_find_room_locked(st, room_id, 0);
+		hw_buf b = {0};
+		if (!vr) {
+			pthread_mutex_unlock(&st->mu);
+			hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"seq\":0,\"peers\":[],\"signals\":[]}\n");
+			return 1;
+		}
+		if (peer_id[0]) {
+			for (size_t i = 0; i < RCC_VOICE_MAX_PEERS; i++) {
+				if (vr->peers[i].used && strcmp(vr->peers[i].peer_id, peer_id) == 0) {
+					vr->peers[i].last_seen = now;
+					break;
+				}
+			}
+		}
+		rcc_voice_prune_peers_locked(vr, now);
+		uint64_t latest = vr->next_seq > 0 ? vr->next_seq - 1u : 0u;
+		char hdr[96];
+		snprintf(hdr, sizeof(hdr), "{\"ok\":true,\"seq\":%llu,\"peers\":", (unsigned long long)latest);
+		(void)hw_buf_append(&b, hdr, strlen(hdr));
+		rcc_voice_append_peers_json_locked(&b, vr);
+		(void)hw_buf_append(&b, ",\"signals\":[", 12);
+		int first = 1;
+		for (size_t i = 0; i < vr->ring_count; i++) {
+			size_t idx = (vr->ring_head + i) % RCC_VOICE_RING_SIZE;
+			const rcc_voice_signal *sig = &vr->ring[idx];
+			if (sig->seq <= since) continue;
+			if (peer_id[0] && strcmp(sig->from, peer_id) == 0) continue;
+			if (sig->to[0] && peer_id[0] && strcmp(sig->to, peer_id) != 0) continue;
+			if (!first) (void)hw_buf_append_u8(&b, ',');
+			first = 0;
+			char sh[64];
+			snprintf(sh, sizeof(sh), "{\"seq\":%llu,\"from\":", (unsigned long long)sig->seq);
+			(void)hw_buf_append(&b, sh, strlen(sh));
+			rcc_voice_buf_json_str(&b, sig->from);
+			(void)hw_buf_append(&b, ",\"to\":", 6);
+			rcc_voice_buf_json_str(&b, sig->to);
+			(void)hw_buf_append(&b, ",\"kind\":", 8);
+			rcc_voice_buf_json_str(&b, sig->kind);
+			(void)hw_buf_append(&b, ",\"payload\":", 11);
+			(void)hw_buf_append(&b, sig->payload, sig->payload_len);
+			(void)hw_buf_append_u8(&b, '}');
+		}
+		pthread_mutex_unlock(&st->mu);
+		(void)hw_buf_append(&b, "]}\n", 3);
+		(void)hw_buf_append_u8(&b, '\0');
+		hw_app_http_resp_set_json(resp, 200, (const char *)hw_buf_head(&b));
+		hw_buf_free(&b);
+		return 1;
+	}
+	hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"unknown voice endpoint\"}\n");
+	return 1;
+}
+
 static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	rcc_rooms_state *st = state;
 	if (!st || !req || !req->path || !req->method || !resp) return 0;
 
 	add_hdr(resp, "Cache-Control: no-store");
+
+	if (strcmp(req->path, "/rcc/voice/config") == 0) {
+		if (strcmp(req->method, "GET") != 0) {
+			hw_app_http_resp_set_json(resp, 405, "{\"ok\":false,\"error\":\"method not allowed\"}\n");
+			return 1;
+		}
+		return handle_voice_config(resp);
+	}
+	if (strncmp(req->path, "/rcc/voice/rooms/", 17) == 0) {
+		const char *rest = req->path + 17;
+		const char *slash = strchr(rest, '/');
+		if (!slash || slash == rest || (size_t)(slash - rest) >= 64u) {
+			hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"invalid voice room path\"}\n");
+			return 1;
+		}
+		char rid[64];
+		memcpy(rid, rest, (size_t)(slash - rest));
+		rid[slash - rest] = '\0';
+		return handle_voice_room(st, rid, slash + 1, req, resp);
+	}
 
 	if (strcmp(req->path, "/rcc/internal/debug/rooms") == 0) {
 		if (!rcc_debug_auth_ok(req)) {
@@ -11747,6 +12221,10 @@ static void rcc_rooms_destroy(void *state) {
 			room_clear_locked(st, &st->rooms[i], 0, NULL);
 		}
 	}
+	for (size_t i = 0; i < HW_RCC_MAX_ROOMS; i++) {
+		free(st->voice_rooms[i]);
+		st->voice_rooms[i] = NULL;
+	}
 	for (size_t i = 0; i < st->warm_pool_count; i++) {
 		warm_res_free(&st->warm_pool[i]);
 	}
@@ -11774,8 +12252,8 @@ static void rcc_rooms_destroy(void *state) {
 static const hw_app_module K_RCC_ROOMS_MODULE = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "rcc_rooms",
-    .default_mounts = {"/rcc/rooms", "/rcc/places", "/rcc/internal", "/wt-relay"},
-    .default_mount_count = 4,
+    .default_mounts = {"/rcc/rooms", "/rcc/places", "/rcc/internal", "/rcc/voice", "/wt-relay"},
+    .default_mount_count = 5,
     .init = rcc_rooms_init,
     .on_http = rcc_rooms_on_http,
     .on_ws = rcc_rooms_on_ws,

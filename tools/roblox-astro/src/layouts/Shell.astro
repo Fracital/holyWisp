@@ -8,6 +8,7 @@ import Sidebar from '../components/Sidebar.astro';
 import ChatDrawer from '../components/ChatDrawer.astro';
 import SignInModal from '../components/SignInModal.astro';
 import GuestModal from '../components/GuestModal.astro';
+import DailyRewardModal from '../components/DailyRewardModal.astro';
 import Toast from '../components/Toast.astro';
 import RobloxFooter from '../components/RobloxFooter.astro';
 import RobloxAdSlot from '../components/RobloxAdSlot.astro';
@@ -180,6 +181,7 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
     {!hideSidebar && <ChatDrawer />}
     <SignInModal />
     <GuestModal />
+    <DailyRewardModal />
     <Toast />
 
     <script>
@@ -207,6 +209,13 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
       }
 
       void hydrateTixPill();
+      const tixPillEl = document.getElementById('rbx-tix-pill');
+      tixPillEl?.addEventListener('click', (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+        if (document.documentElement.dataset.auth !== 'authed') return;
+        ev.preventDefault();
+        window.dispatchEvent(new CustomEvent('rbx:open-daily-reward'));
+      });
       window.addEventListener('rbx:account-claimed', () => {
         void hydrateTixPill();
       });

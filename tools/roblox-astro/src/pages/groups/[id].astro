@@ -11,26 +11,164 @@ const groupTabs = [
   { id: 'about', label: 'About', active: true },
   { id: 'members', label: 'Members' },
   { id: 'roles', label: 'Roles' },
+  { id: 'wall', label: 'Wall' },
   { id: 'store', label: 'Store' },
   { id: 'games', label: 'Experiences' },
-  { id: 'wall', label: 'Wall' },
+  { id: 'configure', label: 'Configure' },
 ];
 ---
 <Shell title={`Community #${id}`} activePath={`/groups/${id}`}>
+  <style>
+    .grp-hero {
+      display: grid;
+      grid-template-columns: 88px minmax(0, 1fr) auto;
+      gap: 18px;
+      align-items: center;
+      padding: 18px;
+      border-radius: 12px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #fff);
+      margin-bottom: 14px;
+    }
+    @media (max-width: 720px) {
+      .grp-hero {
+        grid-template-columns: 64px minmax(0, 1fr);
+      }
+      .grp-hero-actions {
+        grid-column: 1 / -1;
+      }
+    }
+    .grp-emblem {
+      width: 88px;
+      height: 88px;
+      border-radius: 12px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #2563eb, #1e40af);
+      color: #fff;
+      font-weight: 800;
+      font-size: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .grp-emblem img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .grp-hero-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .grp-meta-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--rbx-text-muted, #666);
+      margin-top: 6px;
+    }
+    .grp-filter-bar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .grp-member-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #fff);
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .grp-member-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .grp-member-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #e5e7eb;
+      color: #374151;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .grp-member-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .grp-member-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .grp-role-card {
+      padding: 14px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #fff);
+      margin-bottom: 10px;
+    }
+    .grp-role-edit-grid {
+      display: grid;
+      grid-template-columns: minmax(140px, 1fr) 90px minmax(180px, 2fr) auto;
+      gap: 8px;
+      align-items: end;
+    }
+    @media (max-width: 820px) {
+      .grp-role-edit-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .grp-wall-post {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #fff);
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+  </style>
+
   <div id="group-root" data-default-group-id={id}>
-    <div class="rbx-page-header">
-      <div>
-        <h1 id="grp-name" class="rbx-page-title">Community #{id}</h1>
-        <div id="grp-meta" style="font-size:13px;color:var(--rbx-text-muted)">Loading...</div>
+    <div class="grp-hero">
+      <div id="grp-emblem" class="grp-emblem">C</div>
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h1 id="grp-name" class="rbx-page-title" style="margin:0">Community #{id}</h1>
+          <span id="grp-entry-pill" class="rbx-pill" hidden>Public</span>
+        </div>
+        <div id="grp-meta" class="grp-meta-row">Loading...</div>
       </div>
-      <div style="display:flex;gap:8px">
+      <div class="grp-hero-actions">
         <button id="grp-join-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join</button>
         <button id="grp-leave-btn" type="button" class="rbx-btn rbx-btn-sm">Leave</button>
         <a href="/communities" class="rbx-btn rbx-btn-sm">&larr; All</a>
       </div>
     </div>
 
-    <div id="grp-shout-banner" class="rbx-alert rbx-alert-info" hidden></div>
+    <div id="grp-shout-banner" class="rbx-alert rbx-alert-info" hidden style="margin-bottom:14px"></div>
 
     <TabBar id="group-tabs" tabs={groupTabs} />
 
@@ -40,20 +178,41 @@ const groupTabs = [
         <p id="grp-desc" style="margin:0;white-space:pre-wrap;color:var(--rbx-text-secondary)">Loading...</p>
       </div>
       <div class="rbx-panel">
-        <h3 style="margin:0 0 8px;font-size:15px">Update Shout (Owner / Admin)</h3>
-        <form id="grp-shout-form" style="display:flex;gap:8px">
-          <input id="grp-shout-input" class="rbx-input" placeholder="Post a community shout..." required />
-          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Shout</button>
+        <h3 style="margin:0 0 8px;font-size:15px">Community Shout</h3>
+        <p style="margin:0 0 10px;font-size:12px;color:var(--rbx-text-muted)">
+          Group owner and admins (rank 200+) can update or clear the community shout.
+        </p>
+        <form id="grp-shout-form" style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="grp-shout-input" class="rbx-input" style="flex:1;min-width:220px" maxlength="255" placeholder="Post a community shout..." />
+          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Update Shout</button>
+          <button id="grp-shout-clear-btn" type="button" class="rbx-btn rbx-btn-sm">Clear</button>
         </form>
       </div>
     </section>
 
     <section id="grp-tab-members" hidden>
+      <div class="grp-filter-bar">
+        <div style="display:flex;align-items:center;gap:8px">
+          <label for="grp-role-filter" style="font-size:13px;font-weight:600">Filter by role:</label>
+          <select id="grp-role-filter" class="rbx-input" style="width:auto;min-width:180px">
+            <option value="">All roles</option>
+          </select>
+        </div>
+        <div id="grp-members-count" style="font-size:12px;color:var(--rbx-text-muted)"></div>
+      </div>
       <div id="grp-members-list"></div>
     </section>
 
     <section id="grp-tab-roles" hidden>
       <div id="grp-roles-list"></div>
+    </section>
+
+    <section id="grp-tab-wall" hidden>
+      <form id="grp-wall-form" style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+        <input id="grp-wall-input" class="rbx-input" style="flex:1;min-width:220px" maxlength="500" placeholder="Write a message on the community wall..." required />
+        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Post</button>
+      </form>
+      <div id="grp-wall-list"></div>
     </section>
 
     <section id="grp-tab-store" hidden>
@@ -64,33 +223,160 @@ const groupTabs = [
       <div id="grp-games-list" class="rbx-game-grid"></div>
     </section>
 
-    <section id="grp-tab-wall" hidden>
-      <form id="grp-wall-form" style="display:flex;gap:8px;margin-bottom:14px">
-        <input id="grp-wall-input" class="rbx-input" placeholder="Write a wall post..." required />
-        <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Post</button>
-      </form>
-      <div id="grp-wall-list"></div>
+    <section id="grp-tab-configure" hidden>
+      <div class="rbx-panel" style="margin-bottom:16px">
+        <h2 style="margin:0 0 6px;font-size:16px">Create New Role</h2>
+        <p style="margin:0 0 12px;font-size:12px;color:var(--rbx-text-muted)">
+          Rank must be between 2 and 254 (rank 1 is Member, rank 255 is Owner). Non-owner admins can only manage ranks strictly below their own.
+        </p>
+        <form id="grp-role-create-form" class="grp-role-edit-grid">
+          <div>
+            <label class="rbx-label" for="new-role-name">Role Name</label>
+            <input id="new-role-name" class="rbx-input" maxlength="60" placeholder="e.g. Moderator" required />
+          </div>
+          <div>
+            <label class="rbx-label" for="new-role-rank">Rank</label>
+            <input id="new-role-rank" type="number" min="2" max="254" class="rbx-input" value="100" required />
+          </div>
+          <div>
+            <label class="rbx-label" for="new-role-desc">Description</label>
+            <input id="new-role-desc" class="rbx-input" maxlength="250" placeholder="Optional role description" />
+          </div>
+          <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Create Role</button>
+        </form>
+      </div>
+
+      <div class="rbx-panel" style="margin-bottom:16px">
+        <h2 style="margin:0 0 10px;font-size:16px">Manage Roles</h2>
+        <div id="grp-config-roles-list"></div>
+      </div>
+
+      <div class="rbx-panel">
+        <h2 style="margin:0 0 10px;font-size:16px">Manage Member Roles &amp; Exile</h2>
+        <div id="grp-config-members-list"></div>
+      </div>
     </section>
   </div>
 
   <script>
-    import { CatalogApi, GroupsApi, MarketApi, Wave3Api, escapeHtml } from '../../lib/api';
+    import { apiFetch, CatalogApi, GroupsApi, MarketApi, Wave3Api, escapeHtml } from '../../lib/api';
     import { renderEmptyState, renderGameCardHtml } from '../../lib/render';
+
+    interface RoleRow {
+      id: number;
+      name: string;
+      rank: number;
+      description?: string;
+      memberCount?: number;
+    }
+
+    interface MemberRow {
+      user?: { userId: number; username: string; displayName?: string; thumbnail?: string };
+      role?: { id: number; name: string; rank: number };
+      userId?: number;
+      accountId?: number;
+      username?: string;
+      name?: string;
+      roleId?: number;
+      roleName?: string;
+      rank?: number;
+    }
+
+    interface GroupDetail {
+      id: number;
+      name: string;
+      description?: string;
+      emblemUrl?: string;
+      memberCount: number;
+      publicEntryAllowed?: boolean;
+      shout?: { body?: string; updated?: number };
+      owner?: { userId?: number; username?: string };
+    }
+
+    interface WallPost {
+      id: number;
+      body: string;
+      created?: number;
+      poster?: { userId?: number; username?: string; displayName?: string };
+    }
 
     const root = document.getElementById('group-root');
     const match = window.location.pathname.match(/\/groups\/([^/]+)/);
     const groupId = decodeURIComponent(match?.[1] || root?.dataset.defaultGroupId || '1');
 
+    let cachedRoles: RoleRow[] = [];
+    let selectedRoleFilter = '';
+
+    function memberId(m: MemberRow): number {
+      return Number(m.user?.userId ?? m.userId ?? m.accountId ?? 0);
+    }
+
+    function memberName(m: MemberRow): string {
+      return m.user?.displayName || m.user?.username || m.username || m.name || `User #${memberId(m)}`;
+    }
+
+    function memberUsername(m: MemberRow): string {
+      return m.user?.username || m.username || m.name || `user_${memberId(m)}`;
+    }
+
+    function memberRoleId(m: MemberRow): number {
+      return Number(m.role?.id ?? m.roleId ?? 0);
+    }
+
+    function memberRoleName(m: MemberRow): string {
+      return m.role?.name || m.roleName || `Role #${memberRoleId(m)}`;
+    }
+
+    function memberRoleRank(m: MemberRow): number {
+      return Number(m.role?.rank ?? m.rank ?? 1);
+    }
+
+    function formatTime(ts?: number): string {
+      if (!ts) return '';
+      try {
+        return new Date(ts * 1000).toLocaleString();
+      } catch {
+        return '';
+      }
+    }
+
+    function roleOptionsHtml(selectedId: number, includeOwner = false): string {
+      return cachedRoles
+        .filter((r) => includeOwner || r.rank < 255)
+        .map(
+          (r) =>
+            `<option value="${r.id}" ${r.id === selectedId ? 'selected' : ''}>${escapeHtml(r.name)} (Rank ${r.rank})</option>`,
+        )
+        .join('');
+    }
+
     async function loadDetail(): Promise<void> {
       try {
-        const g = await GroupsApi.detail(groupId);
+        const g = (await GroupsApi.detail(groupId)) as GroupDetail;
         document.title = `${g.name} - Roblox`;
         const nameEl = document.getElementById('grp-name');
         const metaEl = document.getElementById('grp-meta');
         const descEl = document.getElementById('grp-desc');
         const shoutEl = document.getElementById('grp-shout-banner');
+        const shoutInput = document.getElementById('grp-shout-input') as HTMLInputElement | null;
+        const emblemEl = document.getElementById('grp-emblem');
+        const entryPill = document.getElementById('grp-entry-pill');
         if (nameEl) nameEl.textContent = g.name;
-        if (metaEl) metaEl.textContent = `By ${g.owner?.username || 'Owner'} · ${g.memberCount} member(s)`;
+        if (emblemEl) {
+          if (g.emblemUrl) {
+            emblemEl.innerHTML = `<img src="${escapeHtml(g.emblemUrl)}" alt="${escapeHtml(g.name)}" />`;
+          } else {
+            const ch = (g.name || 'C').trim().charAt(0).toUpperCase();
+            emblemEl.textContent = /[A-Z0-9]/.test(ch) ? ch : 'C';
+          }
+        }
+        if (entryPill) {
+          entryPill.textContent = g.publicEntryAllowed === false ? 'Invite Only' : 'Public';
+          entryPill.hidden = false;
+        }
+        if (metaEl) {
+          metaEl.innerHTML = `<span>By <strong>${escapeHtml(g.owner?.username || 'Owner')}</strong></span><span>${g.memberCount} ${g.memberCount === 1 ? 'member' : 'members'}</span>`;
+        }
         if (descEl) descEl.textContent = g.description || 'No description.';
         if (shoutEl) {
           if (g.shout?.body) {
@@ -100,6 +386,9 @@ const groupTabs = [
             shoutEl.hidden = true;
           }
         }
+        if (shoutInput && g.shout?.body !== undefined && !shoutInput.value) {
+          shoutInput.value = g.shout.body || '';
+        }
       } catch {
         const metaEl = document.getElementById('grp-meta');
         const descEl = document.getElementById('grp-desc');
@@ -108,19 +397,57 @@ const groupTabs = [
       }
     }
 
+    async function fetchRoles(): Promise<RoleRow[]> {
+      const res = await GroupsApi.roles(groupId);
+      cachedRoles = ((res.roles || res.data || []) as RoleRow[]).slice().sort((a, b) => a.rank - b.rank);
+      const filterEl = document.getElementById('grp-role-filter') as HTMLSelectElement | null;
+      if (filterEl) {
+        const prev = selectedRoleFilter;
+        filterEl.innerHTML =
+          '<option value="">All roles</option>' +
+          cachedRoles
+            .map(
+              (r) =>
+                `<option value="${r.id}">${escapeHtml(r.name)} (Rank ${r.rank}) - ${r.memberCount ?? 0}</option>`,
+            )
+            .join('');
+        filterEl.value = prev;
+      }
+      return cachedRoles;
+    }
+
     async function loadRoles(): Promise<void> {
       const el = document.getElementById('grp-roles-list');
       if (!el) return;
       try {
-        const res = await GroupsApi.roles(groupId);
-        const roles = res.roles || res.data || [];
+        const roles = await fetchRoles();
         el.innerHTML = roles.length
           ? roles
               .map(
-                (r) => `<div class="rbx-server-card"><strong>${escapeHtml(r.name)}</strong><span class="rbx-pill">Rank ${r.rank}</span></div>`,
+                (r) => `<div class="grp-role-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <strong>${escapeHtml(r.name)}</strong>
+                      <span class="rbx-pill">Rank ${r.rank}</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:4px">${escapeHtml(r.description || 'No description')}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px">
+                    <span style="font-size:12px;color:var(--rbx-text-muted)">${r.memberCount ?? 0} member(s)</span>
+                    <button type="button" class="rbx-btn rbx-btn-sm" data-filter-role="${r.id}">View Members</button>
+                  </div>
+                </div>`,
               )
               .join('')
-          : renderEmptyState('No roles', 'No custom roles have been configured for this community yet.');
+          : renderEmptyState('No roles', 'No roles have been configured for this community yet.');
+        el.querySelectorAll<HTMLButtonElement>('[data-filter-role]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedRoleFilter = btn.dataset.filterRole || '';
+            const filterEl = document.getElementById('grp-role-filter') as HTMLSelectElement | null;
+            if (filterEl) filterEl.value = selectedRoleFilter;
+            activateTab('members');
+          });
+        });
       } catch (err) {
         el.innerHTML = renderEmptyState('Roles unavailable', err instanceof Error ? err.message : 'Error');
       }
@@ -128,24 +455,199 @@ const groupTabs = [
 
     async function loadMembers(): Promise<void> {
       const el = document.getElementById('grp-members-list');
+      const countEl = document.getElementById('grp-members-count');
       if (!el) return;
       try {
-        const res = await Wave3Api.groupMembers(groupId);
+        await fetchRoles();
+        const qs = selectedRoleFilter ? `?roleId=${encodeURIComponent(selectedRoleFilter)}` : '';
+        const res = await apiFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
+          `/roblox/groups/${encodeURIComponent(groupId)}/members${qs}`,
+        );
         const members = res.data || res.members || [];
+        if (countEl) countEl.textContent = `${members.length} ${members.length === 1 ? 'member' : 'members'} shown`;
         el.innerHTML = members.length
           ? members
-              .map(
-                (m) => `<div class="rbx-server-card">
-                  <div>
-                    <strong>${escapeHtml(m.username || m.name || `User #${m.userId ?? m.accountId}`)}</strong>
-                    <div style="font-size:12px;color:var(--rbx-text-muted)">${escapeHtml(m.roleName || `Role #${m.roleId ?? 1}`)} (Rank ${m.rank ?? 1})</div>
+              .map((m) => {
+                const uid = memberId(m);
+                const uname = memberUsername(m);
+                const dname = memberName(m);
+                const rank = memberRoleRank(m);
+                const rid = memberRoleId(m);
+                const rname = memberRoleName(m);
+                const avatar = m.user?.thumbnail
+                  ? `<img src="${escapeHtml(m.user.thumbnail)}" alt="${escapeHtml(uname)}" />`
+                  : escapeHtml(uname.charAt(0).toUpperCase());
+                return `<div class="grp-member-row">
+                  <div class="grp-member-info">
+                    <div class="grp-member-avatar">${avatar}</div>
+                    <div>
+                      <strong>${escapeHtml(dname)}</strong>
+                      <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(uname)}</div>
+                    </div>
                   </div>
-                </div>`,
-              )
+                  <div class="grp-member-actions">
+                    <span class="rbx-pill">${escapeHtml(rname)} · Rank ${rank}</span>
+                  </div>
+                </div>`;
+              })
               .join('')
-          : renderEmptyState('No members listed', 'No members have joined this community yet.');
+          : renderEmptyState('No members found', selectedRoleFilter ? 'No members currently hold this role.' : 'No members have joined this community yet.');
       } catch (err) {
         el.innerHTML = renderEmptyState('Members unavailable', err instanceof Error ? err.message : 'Error');
+      }
+    }
+
+    async function loadConfigure(): Promise<void> {
+      const rolesEl = document.getElementById('grp-config-roles-list');
+      const membersEl = document.getElementById('grp-config-members-list');
+      if (!rolesEl || !membersEl) return;
+      try {
+        const roles = await fetchRoles();
+        rolesEl.innerHTML = roles.length
+          ? roles
+              .map((r) => {
+                const lockedRank = r.rank === 1 || r.rank === 255;
+                return `<div class="grp-role-card" data-role-row="${r.id}">
+                  <div class="grp-role-edit-grid">
+                    <div>
+                      <label class="rbx-label">Name</label>
+                      <input class="rbx-input" data-role-name value="${escapeHtml(r.name)}" maxlength="60" />
+                    </div>
+                    <div>
+                      <label class="rbx-label">Rank</label>
+                      <input class="rbx-input" type="number" min="1" max="255" data-role-rank value="${r.rank}" ${lockedRank ? 'disabled' : ''} />
+                    </div>
+                    <div>
+                      <label class="rbx-label">Description</label>
+                      <input class="rbx-input" data-role-desc value="${escapeHtml(r.description || '')}" maxlength="250" placeholder="Role description" />
+                    </div>
+                    <div style="display:flex;gap:6px">
+                      <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-role="${r.id}">Save</button>
+                      ${
+                        lockedRank
+                          ? '<span class="rbx-pill" style="align-self:center">Built-in</span>'
+                          : `<button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-role="${r.id}">Delete</button>`
+                      }
+                    </div>
+                  </div>
+                  <div style="font-size:11px;color:var(--rbx-text-muted);margin-top:6px">${r.memberCount ?? 0} member(s) in this role</div>
+                </div>`;
+              })
+              .join('')
+          : renderEmptyState('No roles', 'Create a role above.');
+
+        rolesEl.querySelectorAll<HTMLButtonElement>('[data-save-role]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const rid = Number(btn.dataset.saveRole);
+            const row = btn.closest<HTMLElement>('[data-role-row]');
+            if (!row) return;
+            const name = (row.querySelector<HTMLInputElement>('[data-role-name]')?.value || '').trim();
+            const rankInput = row.querySelector<HTMLInputElement>('[data-role-rank]');
+            const rankVal = Number(rankInput?.value || 0);
+            const description = (row.querySelector<HTMLInputElement>('[data-role-desc]')?.value || '').trim();
+            const payload: Record<string, unknown> = { name, description };
+            if (rankInput && !rankInput.disabled) payload.rank = rankVal;
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
+                method: 'PATCH',
+                body: JSON.stringify(payload),
+              });
+              window.rbxToast?.('Role updated!', 'success');
+              void loadConfigure();
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Role update failed', 'error');
+            }
+          });
+        });
+
+        rolesEl.querySelectorAll<HTMLButtonElement>('[data-del-role]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const rid = Number(btn.dataset.delRole);
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles/${rid}`, {
+                method: 'DELETE',
+              });
+              window.rbxToast?.('Role deleted and members reassigned to Member', 'info');
+              void loadConfigure();
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Role delete failed', 'error');
+            }
+          });
+        });
+
+        const mRes = await apiFetch<{ data?: MemberRow[]; members?: MemberRow[] }>(
+          `/roblox/groups/${encodeURIComponent(groupId)}/members`,
+        );
+        const members = mRes.data || mRes.members || [];
+        membersEl.innerHTML = members.length
+          ? members
+              .map((m) => {
+                const uid = memberId(m);
+                const uname = memberUsername(m);
+                const dname = memberName(m);
+                const rank = memberRoleRank(m);
+                const rid = memberRoleId(m);
+                const isOwnerRow = rank >= 255;
+                return `<div class="grp-member-row" data-member-row="${uid}">
+                  <div class="grp-member-info">
+                    <div class="grp-member-avatar">${escapeHtml(uname.charAt(0).toUpperCase())}</div>
+                    <div>
+                      <strong>${escapeHtml(dname)}</strong>
+                      <div style="font-size:12px;color:var(--rbx-text-muted)">@${escapeHtml(uname)} · Current: ${escapeHtml(memberRoleName(m))} (Rank ${rank})</div>
+                    </div>
+                  </div>
+                  <div class="grp-member-actions">
+                    ${
+                      isOwnerRow
+                        ? '<span class="rbx-pill">Owner</span>'
+                        : `<select class="rbx-input" style="width:auto;min-width:170px" data-member-role-select>${roleOptionsHtml(rid, false)}</select>
+                           <button type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm" data-save-member-role="${uid}">Assign</button>
+                           <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-exile-member="${uid}">Exile</button>`
+                    }
+                  </div>
+                </div>`;
+              })
+              .join('')
+          : renderEmptyState('No members', 'No members to manage.');
+
+        membersEl.querySelectorAll<HTMLButtonElement>('[data-save-member-role]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const uid = Number(btn.dataset.saveMemberRole);
+            const row = btn.closest<HTMLElement>('[data-member-row]');
+            const sel = row?.querySelector<HTMLSelectElement>('[data-member-role-select]');
+            const roleId = Number(sel?.value || 0);
+            if (!roleId) return;
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ roleId }),
+              });
+              window.rbxToast?.('Member role updated!', 'success');
+              void loadConfigure();
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Role change failed', 'error');
+            }
+          });
+        });
+
+        membersEl.querySelectorAll<HTMLButtonElement>('[data-exile-member]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const uid = Number(btn.dataset.exileMember);
+            try {
+              await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/members/${uid}`, {
+                method: 'DELETE',
+              });
+              window.rbxToast?.('Member exiled', 'info');
+              void loadDetail();
+              void loadConfigure();
+            } catch (err) {
+              window.rbxToast?.(err instanceof Error ? err.message : 'Exile failed', 'error');
+            }
+          });
+        });
+      } catch (err) {
+        rolesEl.innerHTML = renderEmptyState('Configure unavailable', err instanceof Error ? err.message : 'Error');
+        membersEl.innerHTML = '';
       }
     }
 
@@ -196,14 +698,17 @@ const groupTabs = [
       if (!el) return;
       try {
         const res = await GroupsApi.wall(groupId);
-        const posts = res.data || res.posts || [];
+        const posts = (res.data || res.posts || []) as WallPost[];
         el.innerHTML = posts.length
           ? posts
               .map(
-                (p) => `<div class="rbx-panel" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-                  <div>
-                    <strong style="font-size:13px">${escapeHtml(p.poster?.username || 'Member')}</strong>
-                    <p style="margin:4px 0 0;font-size:13px">${escapeHtml(p.body)}</p>
+                (p) => `<div class="grp-wall-post">
+                  <div style="min-width:0">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                      <strong style="font-size:13px">${escapeHtml(p.poster?.displayName || p.poster?.username || 'Member')}</strong>
+                      <span style="font-size:11px;color:var(--rbx-text-muted)">${escapeHtml(formatTime(p.created))}</span>
+                    </div>
+                    <p style="margin:5px 0 0;font-size:13px;white-space:pre-wrap">${escapeHtml(p.body)}</p>
                   </div>
                   <button type="button" class="rbx-btn rbx-btn-danger rbx-btn-sm" data-del-wall="${p.id}">Delete</button>
                 </div>`,
@@ -231,6 +736,7 @@ const groupTabs = [
         await GroupsApi.join(groupId);
         window.rbxToast?.('Joined community!', 'success');
         void loadDetail();
+        void loadMembers();
       } catch (err) {
         window.rbxToast?.(err instanceof Error ? err.message : 'Join failed', 'error');
       }
@@ -240,6 +746,7 @@ const groupTabs = [
         await GroupsApi.leave(groupId);
         window.rbxToast?.('Left community', 'info');
         void loadDetail();
+        void loadMembers();
       } catch (err) {
         window.rbxToast?.(err instanceof Error ? err.message : 'Leave failed', 'error');
       }
@@ -249,14 +756,24 @@ const groupTabs = [
       e.preventDefault();
       const input = document.getElementById('grp-shout-input') as HTMLInputElement | null;
       const msg = (input?.value || '').trim();
-      if (!msg) return;
       try {
         await GroupsApi.setShout(groupId, msg);
-        if (input) input.value = '';
-        window.rbxToast?.('Shout updated!', 'success');
+        window.rbxToast?.(msg ? 'Shout updated!' : 'Shout cleared', 'success');
         void loadDetail();
       } catch (err) {
         window.rbxToast?.(err instanceof Error ? err.message : 'Shout failed', 'error');
+      }
+    });
+
+    document.getElementById('grp-shout-clear-btn')?.addEventListener('click', async () => {
+      const input = document.getElementById('grp-shout-input') as HTMLInputElement | null;
+      try {
+        await GroupsApi.setShout(groupId, '');
+        if (input) input.value = '';
+        window.rbxToast?.('Shout cleared', 'info');
+        void loadDetail();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Clear failed', 'error');
       }
     });
 
@@ -275,30 +792,64 @@ const groupTabs = [
       }
     });
 
+    document.getElementById('grp-role-filter')?.addEventListener('change', (e) => {
+      selectedRoleFilter = (e.target as HTMLSelectElement).value || '';
+      void loadMembers();
+    });
+
+    document.getElementById('grp-role-create-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const nameEl = document.getElementById('new-role-name') as HTMLInputElement | null;
+      const rankEl = document.getElementById('new-role-rank') as HTMLInputElement | null;
+      const descEl = document.getElementById('new-role-desc') as HTMLInputElement | null;
+      const name = (nameEl?.value || '').trim();
+      const rank = Number(rankEl?.value || 0);
+      const description = (descEl?.value || '').trim();
+      if (!name) return;
+      try {
+        await apiFetch(`/roblox/groups/${encodeURIComponent(groupId)}/roles`, {
+          method: 'POST',
+          body: JSON.stringify({ name, rank, description }),
+        });
+        if (nameEl) nameEl.value = '';
+        if (descEl) descEl.value = '';
+        window.rbxToast?.('Role created!', 'success');
+        void loadConfigure();
+      } catch (err) {
+        window.rbxToast?.(err instanceof Error ? err.message : 'Create role failed', 'error');
+      }
+    });
+
     const tabs: Record<string, HTMLElement | null> = {
       about: document.getElementById('grp-tab-about'),
       members: document.getElementById('grp-tab-members'),
       roles: document.getElementById('grp-tab-roles'),
+      wall: document.getElementById('grp-tab-wall'),
       store: document.getElementById('grp-tab-store'),
       games: document.getElementById('grp-tab-games'),
-      wall: document.getElementById('grp-tab-wall'),
+      configure: document.getElementById('grp-tab-configure'),
     };
-    document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.tabId || 'about';
-        document.querySelectorAll('#group-tabs [data-tab-id]').forEach((b) => b.setAttribute('aria-selected', 'false'));
-        btn.setAttribute('aria-selected', 'true');
-        Object.entries(tabs).forEach(([k, el]) => {
-          if (el) el.hidden = k !== id;
-        });
-        if (id === 'members') void loadMembers();
-        if (id === 'roles') void loadRoles();
-        if (id === 'store') void loadGroupStore();
-        if (id === 'games') void loadGroupGames();
-        if (id === 'wall') void loadWall();
+
+    function activateTab(id: string): void {
+      document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((b) => {
+        b.setAttribute('aria-selected', b.dataset.tabId === id ? 'true' : 'false');
       });
+      Object.entries(tabs).forEach(([k, el]) => {
+        if (el) el.hidden = k !== id;
+      });
+      if (id === 'members') void loadMembers();
+      if (id === 'roles') void loadRoles();
+      if (id === 'wall') void loadWall();
+      if (id === 'store') void loadGroupStore();
+      if (id === 'games') void loadGroupGames();
+      if (id === 'configure') void loadConfigure();
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('#group-tabs [data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => activateTab(btn.dataset.tabId || 'about'));
     });
 
     void loadDetail();
+    void fetchRoles().catch(() => {});
   </script>
 </Shell>

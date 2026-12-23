@@ -5,6 +5,7 @@
  *   GET  /roblox/tix/health
  *   GET  /roblox/tix/config
  *   GET  /roblox/tix/balance
+ *   GET  /roblox/tix/daily/status
  *   POST /roblox/tix/daily
  *   POST /roblox/tix/exchange
  *   GET  /roblox/tix/transactions?limit=30
@@ -92,6 +93,40 @@ int hw_roblox_tix_calc_exchange(int64_t tix_units, int64_t tix_per_robux, int64_
 	out->remainder_tix = tix_units - debited;
 	out->robux_units = robux;
 	return 0;
+}
+
+static const int64_t HW_TIX_CYCLE_BASE_REWARDS[HW_ROBLOX_TIX_CYCLE_DAYS] = {
+    100,  // Day 1
+    150,  // Day 2
+    200,  // Day 3
+    250,  // Day 4
+    350,  // Day 5
+    500,  // Day 6
+    750,  // Day 7
+    1000, // Day 8
+    1500, // Day 9
+    HW_ROBLOX_TIX_DAY10_BASE_TIX,
+};
+
+int hw_roblox_tix_is_weekend_utc(int64_t now_sec) {
+	if (now_sec < 0) now_sec = 0;
+	time_t t = (time_t)now_sec;
+	struct tm utc_tm;
+	if (!gmtime_r(&t, &utc_tm)) return 0;
+	return (utc_tm.tm_wday == 0 || utc_tm.tm_wday == 6) ? 1 : 0;
+}
+
+int hw_roblox_tix_weekend_multiplier(int64_t now_sec) {
+	return hw_roblox_tix_is_weekend_utc(now_sec) ? 2 : 1;
+}
+
+int64_t hw_roblox_tix_day_base_tix(int day) {
+	if (day < 1 || day > HW_ROBLOX_TIX_CYCLE_DAYS) return 0;
+	return HW_TIX_CYCLE_BASE_REWARDS[day - 1];
+}
+
+int64_t hw_roblox_tix_day_robux_bonus(int day) {
+	return (day == HW_ROBLOX_TIX_CYCLE_DAYS) ? HW_ROBLOX_TIX_DAY10_ROBUX_BONUS : 0;
 }
 
 int hw_roblox_tix_next_claim_utc(int64_t now_sec, char *out, size_t out_cap) {
@@ -564,13 +599,184 @@ static int handle_health(const tix_state *st, hw_app_http_resp *resp) {
 	return 1;
 }
 
+// Convert civil UTC date (year, month 1..12, day 1..31) to days since 1970-01-01.
+// Uses Howard Hinnant's branch-free civil-to-days formula to avoid locale/TZ dependence.
+static int64_t days_from_civil(int y, unsigned m, unsigned d) {
+	y -= m <= 2;
+	int64_t era = (y >= 0 ? y : y - 399) / 400;
+	unsigned yoe = (unsigned)(y - era * 400);
+	unsigned doy = (153 * (m + (m > 2 ? (unsigned)-3 : 9)) + 2) / 5 + d - 1;
+	unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + (int64_t)doe - 719468;
+}
+
+static int parse_iso_date_day(const char *s, int64_t *day_out) {
+	if (!s || !day_out || strlen(s) < 10) return -1;
+	int y = 0;
+	unsigned m = 0, d = 0;
+	if (sscanf(s, "%4d-%2u-%2u", &y, &m, &d) != 3) return -1;
+	if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
+	*day_out = days_from_civil(y, m, d);
+	return 0;
+}
+
+typedef struct tix_streak_info {
+	int can_claim_today;
+	int streak;
+	int current_day; // 1..10
+} tix_streak_info;
+
+static void compute_streak_from_pg_rows(const hw_app_pg_result *res, int64_t now_sec, tix_streak_info *out) {
+	memset(out, 0, sizeof(*out));
+	if (now_sec < 0) now_sec = 0;
+	int64_t today_day = now_sec / 86400;
+	int claimed_today = 0;
+	int streak = 0;
+	int64_t expected = today_day;
+
+	if (res && res->row_count > 0) {
+		for (size_t i = 0; i < res->row_count; i++) {
+			if (res->rows[i].col_count < 1 || !res->rows[i].cols[0]) continue;
+			int64_t row_day = 0;
+			if (parse_iso_date_day(res->rows[i].cols[0], &row_day) != 0) continue;
+			if (row_day > today_day) continue;
+
+			if (streak == 0 && !claimed_today) {
+				if (row_day == today_day) {
+					claimed_today = 1;
+					streak = 1;
+					expected = today_day - 1;
+					continue;
+				}
+				if (row_day == today_day - 1) {
+					streak = 1;
+					expected = today_day - 2;
+					continue;
+				}
+				break;
+			}
+
+			if (row_day == expected + 1) continue; // Duplicate date row.
+			if (row_day == expected) {
+				streak++;
+				expected--;
+			} else {
+				break;
+			}
+		}
+	}
+
+	out->can_claim_today = claimed_today ? 0 : 1;
+	out->streak = streak;
+	if (claimed_today) {
+		out->current_day = ((streak - 1) % HW_ROBLOX_TIX_CYCLE_DAYS) + 1;
+	} else {
+		out->current_day = (streak % HW_ROBLOX_TIX_CYCLE_DAYS) + 1;
+	}
+}
+
+static int buf_daily_days_json(hw_buf *b, const tix_streak_info *si, int is_weekend, int multiplier) {
+	if (buf_putc(b, '[') != 0) return -1;
+	for (int d = 1; d <= HW_ROBLOX_TIX_CYCLE_DAYS; d++) {
+		int64_t base_tix = hw_roblox_tix_day_base_tix(d);
+		int64_t eff_tix = base_tix * (int64_t)multiplier;
+		int64_t robux_bonus = hw_roblox_tix_day_robux_bonus(d);
+		const char *status = "locked";
+		if (si->can_claim_today) {
+			if (d < si->current_day) {
+				status = "claimed";
+			} else if (d == si->current_day) {
+				status = "claimable";
+			}
+		} else {
+			if (d <= si->current_day) status = "claimed";
+		}
+
+		if (d > 1 && buf_putc(b, ',') != 0) return -1;
+		if (buf_puts(b, "{\"day\":") != 0 || buf_i64(b, d) != 0 || buf_puts(b, ",\"baseTix\":") != 0 ||
+		    buf_i64(b, base_tix) != 0 || buf_puts(b, ",\"effectiveTix\":") != 0 || buf_i64(b, eff_tix) != 0 ||
+		    buf_puts(b, ",\"robuxBonus\":") != 0 || buf_i64(b, robux_bonus) != 0 || buf_puts(b, ",\"status\":") != 0 ||
+		    buf_json_str(b, status) != 0 || buf_puts(b, ",\"weekendBonus\":") != 0 ||
+		    buf_puts(b, is_weekend ? "true" : "false") != 0 || buf_putc(b, '}') != 0) {
+			return -1;
+		}
+	}
+	return buf_putc(b, ']');
+}
+
 // GET /roblox/tix/config (public)
 static int handle_config(const tix_state *st, hw_app_http_resp *resp) {
+	int64_t now_sec = tix_wall_sec(st);
+	int is_weekend = hw_roblox_tix_is_weekend_utc(now_sec);
+	int multiplier = is_weekend ? 2 : 1;
 	hw_buf b;
 	hw_buf_init(&b);
 	if (buf_puts(&b, "{\"dailyGrantTix\":") != 0 || buf_i64(&b, st->daily_grant_tix) != 0 ||
 	    buf_puts(&b, ",\"tixPerRobux\":") != 0 || buf_i64(&b, st->tix_per_robux) != 0 ||
-	    buf_puts(&b, ",\"minExchangeTix\":") != 0 || buf_i64(&b, st->min_exchange_tix) != 0 || buf_putc(&b, '}') != 0) {
+	    buf_puts(&b, ",\"minExchangeTix\":") != 0 || buf_i64(&b, st->min_exchange_tix) != 0 ||
+	    buf_puts(&b, ",\"cycleDays\":") != 0 || buf_i64(&b, HW_ROBLOX_TIX_CYCLE_DAYS) != 0 ||
+	    buf_puts(&b, ",\"day10RobuxBonus\":") != 0 || buf_i64(&b, HW_ROBLOX_TIX_DAY10_ROBUX_BONUS) != 0 ||
+	    buf_puts(&b, ",\"isWeekend\":") != 0 || buf_puts(&b, is_weekend ? "true" : "false") != 0 ||
+	    buf_puts(&b, ",\"multiplier\":") != 0 || buf_i64(&b, multiplier) != 0 || buf_putc(&b, '}') != 0) {
+		hw_buf_free(&b);
+		return -1;
+	}
+	int rc = resp_json_buf(resp, 200, &b);
+	hw_buf_free(&b);
+	return rc;
+}
+
+// GET /roblox/tix/daily/status (authenticated)
+static int handle_daily_status(const tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
+	hw_roblox_account_session sess;
+	memset(&sess, 0, sizeof(sess));
+	int auth_rc = resolve_session(st, req, &sess, resp);
+	if (auth_rc != 0) return auth_rc;
+
+	char aid_str[32];
+	snprintf(aid_str, sizeof(aid_str), "%" PRId64, sess.account_id);
+	const char *p1[1] = {aid_str};
+
+	hw_app_pg_result dres;
+	memset(&dres, 0, sizeof(dres));
+	if (pg_exec(st->pg,
+	            "SELECT to_char(claim_date, 'YYYY-MM-DD') FROM roblox_tix_daily_claims "
+	            "WHERE account_id = $1::bigint ORDER BY claim_date DESC LIMIT 60",
+	            1, p1, &dres) != 0) {
+		pg_result_free(&dres);
+		return resp_err(resp, 500, "daily claim status query failed");
+	}
+
+	int64_t now_sec = tix_wall_sec(st);
+	tix_streak_info si;
+	compute_streak_from_pg_rows(&dres, now_sec, &si);
+	pg_result_free(&dres);
+
+	int is_weekend = hw_roblox_tix_is_weekend_utc(now_sec);
+	int multiplier = is_weekend ? 2 : 1;
+	int64_t today_base_tix = hw_roblox_tix_day_base_tix(si.current_day);
+	int64_t today_reward_tix = today_base_tix * (int64_t)multiplier;
+	int64_t today_reward_robux = hw_roblox_tix_day_robux_bonus(si.current_day);
+
+	char next_claim[32] = "";
+	if (hw_roblox_tix_next_claim_utc(now_sec, next_claim, sizeof(next_claim)) != 0) {
+		snprintf(next_claim, sizeof(next_claim), "1970-01-02T00:00:00Z");
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (buf_puts(&b, "{\"ok\":true,\"canClaimToday\":") != 0 ||
+	    buf_puts(&b, si.can_claim_today ? "true" : "false") != 0 || buf_puts(&b, ",\"streak\":") != 0 ||
+	    buf_i64(&b, si.streak) != 0 || buf_puts(&b, ",\"currentDay\":") != 0 || buf_i64(&b, si.current_day) != 0 ||
+	    buf_puts(&b, ",\"cycleDays\":") != 0 || buf_i64(&b, HW_ROBLOX_TIX_CYCLE_DAYS) != 0 ||
+	    buf_puts(&b, ",\"isWeekend\":") != 0 || buf_puts(&b, is_weekend ? "true" : "false") != 0 ||
+	    buf_puts(&b, ",\"multiplier\":") != 0 || buf_i64(&b, multiplier) != 0 ||
+	    buf_puts(&b, ",\"todayBaseTix\":") != 0 || buf_i64(&b, today_base_tix) != 0 ||
+	    buf_puts(&b, ",\"todayRewardTix\":") != 0 || buf_i64(&b, today_reward_tix) != 0 ||
+	    buf_puts(&b, ",\"todayRewardRobux\":") != 0 || buf_i64(&b, today_reward_robux) != 0 ||
+	    buf_puts(&b, ",\"nextClaimUtc\":") != 0 || buf_json_str(&b, next_claim) != 0 ||
+	    buf_puts(&b, ",\"days\":") != 0 || buf_daily_days_json(&b, &si, is_weekend, multiplier) != 0 ||
+	    buf_putc(&b, '}') != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
@@ -652,7 +858,7 @@ static int handle_balance(const tix_state *st, const hw_app_http_req *req, hw_ap
 	return rc;
 }
 
-// POST /roblox/tix/daily (authenticated; idempotent per UTC day)
+// POST /roblox/tix/daily (authenticated; idempotent per UTC day, 10-day streak + weekend 2x + Day 10 Robux bonus)
 static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!st->pg || !st->pg->ops || !st->pg->ops->acquire_conn || !st->pg->ops->exec_params_conn ||
 	    !st->pg->ops->release_conn) {
@@ -664,10 +870,13 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	int auth_rc = resolve_session(st, req, &sess, resp);
 	if (auth_rc != 0) return auth_rc;
 
+	int64_t now_sec = tix_wall_sec(st);
 	char next_claim[32] = "";
-	if (hw_roblox_tix_next_claim_utc(tix_wall_sec(st), next_claim, sizeof(next_claim)) != 0) {
+	if (hw_roblox_tix_next_claim_utc(now_sec, next_claim, sizeof(next_claim)) != 0) {
 		snprintf(next_claim, sizeof(next_claim), "1970-01-02T00:00:00Z");
 	}
+	int is_weekend = hw_roblox_tix_is_weekend_utc(now_sec);
+	int multiplier = is_weekend ? 2 : 1;
 
 	void *conn = st->pg->ops->acquire_conn(st->pg->impl);
 	if (!conn) return resp_err(resp, 503, "postgres connection pool busy");
@@ -681,9 +890,8 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	}
 	pg_result_free(&res);
 
-	char aid_str[32], grant_str[32];
+	char aid_str[32];
 	snprintf(aid_str, sizeof(aid_str), "%" PRId64, sess.account_id);
-	snprintf(grant_str, sizeof(grant_str), "%" PRId64, st->daily_grant_tix);
 	const char *p_aid[1] = {aid_str};
 
 	// Ensure wallet row exists and lock it before checking or granting.
@@ -708,6 +916,26 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	int64_t cur_tix = 0;
 	(void)parse_i64(res.rows[0].cols[0], &cur_tix);
 	pg_result_free(&res);
+
+	// Read recent claim dates to determine the 10-day streak position before inserting today's claim.
+	if (pg_exec_conn(st->pg, conn,
+	                 "SELECT to_char(claim_date, 'YYYY-MM-DD') FROM roblox_tix_daily_claims "
+	                 "WHERE account_id = $1::bigint ORDER BY claim_date DESC LIMIT 60",
+	                 1, p_aid, &res) != 0) {
+		pg_result_free(&res);
+		tx_rollback_and_release(st->pg, conn);
+		return resp_err(resp, 500, "failed to read daily claim streak");
+	}
+	tix_streak_info si_before;
+	compute_streak_from_pg_rows(&res, now_sec, &si_before);
+	pg_result_free(&res);
+
+	int claim_day_num = si_before.current_day;
+	int64_t base_tix = hw_roblox_tix_day_base_tix(claim_day_num);
+	int64_t grant_tix = base_tix * (int64_t)multiplier;
+	int64_t grant_robux = hw_roblox_tix_day_robux_bonus(claim_day_num);
+	char grant_str[32];
+	snprintf(grant_str, sizeof(grant_str), "%" PRId64, grant_tix);
 
 	// Primary key (account_id, claim_date) guarantees at most one grant per UTC day.
 	const char *p_claim[2] = {aid_str, grant_str};
@@ -741,11 +969,11 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	         (res.rows[0].col_count >= 1 && res.rows[0].cols[0]) ? res.rows[0].cols[0] : "utc");
 	pg_result_free(&res);
 
-	if (cur_tix > INT64_MAX - st->daily_grant_tix) {
+	if (cur_tix > INT64_MAX - grant_tix) {
 		tx_rollback_and_release(st->pg, conn);
 		return resp_err(resp, 409, "tix balance overflow");
 	}
-	int64_t new_tix = cur_tix + st->daily_grant_tix;
+	int64_t new_tix = cur_tix + grant_tix;
 
 	const char *p_upd[2] = {grant_str, aid_str};
 	if (pg_exec_conn(st->pg, conn,
@@ -773,6 +1001,75 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	}
 	pg_result_free(&res);
 
+	// Read Robux balance, and on Day 10 atomically credit the 1000 Robux milestone bonus.
+	int64_t new_robux = 0;
+	if (grant_robux > 0) {
+		if (pg_exec_conn(st->pg, conn,
+		                 "INSERT INTO roblox_market_balances (account_id, balance_units) "
+		                 "VALUES ($1::bigint, 0) ON CONFLICT (account_id) DO NOTHING",
+		                 1, p_aid, &res) != 0) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 500, "failed to prepare robux balance row");
+		}
+		pg_result_free(&res);
+
+		if (pg_exec_conn(st->pg, conn,
+		                 "SELECT balance_units::text FROM roblox_market_balances "
+		                 "WHERE account_id = $1::bigint FOR UPDATE",
+		                 1, p_aid, &res) != 0 ||
+		    res.row_count == 0 || res.rows[0].col_count < 1) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 500, "failed to lock robux balance");
+		}
+		int64_t cur_robux = 0;
+		(void)parse_i64(res.rows[0].cols[0], &cur_robux);
+		pg_result_free(&res);
+
+		if (cur_robux > INT64_MAX - grant_robux) {
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 409, "robux balance overflow");
+		}
+		new_robux = cur_robux + grant_robux;
+
+		char robux_str[32], new_robux_str[32], robux_idem[108];
+		snprintf(robux_str, sizeof(robux_str), "%" PRId64, grant_robux);
+		snprintf(new_robux_str, sizeof(new_robux_str), "%" PRId64, new_robux);
+		snprintf(robux_idem, sizeof(robux_idem), "daily_robux:%" PRId64 ":%s", sess.account_id, claim_day);
+
+		const char *p_rupd[2] = {robux_str, aid_str};
+		if (pg_exec_conn(st->pg, conn,
+		                 "UPDATE roblox_market_balances SET balance_units = balance_units + $1::bigint, "
+		                 "updated_at = NOW() WHERE account_id = $2::bigint",
+		                 2, p_rupd, &res) != 0) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 500, "failed to credit day 10 robux bonus");
+		}
+		pg_result_free(&res);
+
+		const char *p_mled[4] = {aid_str, robux_str, new_robux_str, robux_idem};
+		if (pg_exec_conn(st->pg, conn,
+		                 "INSERT INTO roblox_market_ledger "
+		                 "(trade_id, account_id, entry_type, delta_units, balance_after_units, idempotency_key) "
+		                 "VALUES (NULL, $1::bigint, 'grant', $2::bigint, $3::bigint, $4)",
+		                 4, p_mled, &res) != 0) {
+			pg_result_free(&res);
+			tx_rollback_and_release(st->pg, conn);
+			return resp_err(resp, 500, "failed to write day 10 robux ledger row");
+		}
+		pg_result_free(&res);
+	} else {
+		if (pg_exec_conn(st->pg, conn,
+		                 "SELECT balance_units::text FROM roblox_market_balances WHERE account_id = $1::bigint", 1,
+		                 p_aid, &res) == 0 &&
+		    res.row_count > 0 && res.rows[0].col_count >= 1 && res.rows[0].cols[0]) {
+			(void)parse_i64(res.rows[0].cols[0], &new_robux);
+		}
+		pg_result_free(&res);
+	}
+
 	if (pg_exec_conn(st->pg, conn, "COMMIT", 0, NULL, &res) != 0) {
 		pg_result_free(&res);
 		tx_rollback_and_release(st->pg, conn);
@@ -781,13 +1078,27 @@ static int handle_daily(const tix_state *st, const hw_app_http_req *req, hw_app_
 	pg_result_free(&res);
 	st->pg->ops->release_conn(st->pg->impl, conn);
 
+	tix_streak_info si_after = {
+	    .can_claim_today = 0,
+	    .streak = si_before.streak + 1,
+	    .current_day = claim_day_num,
+	};
+
 	hw_buf b;
 	hw_buf_init(&b);
-	if (buf_puts(&b, "{\"accountId\":") != 0 || buf_i64(&b, sess.account_id) != 0 ||
+	if (buf_puts(&b, "{\"ok\":true,\"accountId\":") != 0 || buf_i64(&b, sess.account_id) != 0 ||
 	    buf_puts(&b, ",\"tixUnits\":") != 0 || buf_i64(&b, new_tix) != 0 || buf_puts(&b, ",\"tix\":") != 0 ||
-	    buf_i64(&b, new_tix / HW_ROBLOX_TIX_UNITS_PER_TIX) != 0 || buf_puts(&b, ",\"grantedTixUnits\":") != 0 ||
-	    buf_i64(&b, st->daily_grant_tix) != 0 || buf_puts(&b, ",\"dailyAvailable\":false,\"nextClaimUtc\":") != 0 ||
-	    buf_json_str(&b, next_claim) != 0 || buf_putc(&b, '}') != 0) {
+	    buf_i64(&b, new_tix / HW_ROBLOX_TIX_UNITS_PER_TIX) != 0 || buf_puts(&b, ",\"robuxUnits\":") != 0 ||
+	    buf_i64(&b, new_robux) != 0 || buf_puts(&b, ",\"grantedTix\":") != 0 || buf_i64(&b, grant_tix) != 0 ||
+	    buf_puts(&b, ",\"grantedTixUnits\":") != 0 || buf_i64(&b, grant_tix) != 0 ||
+	    buf_puts(&b, ",\"grantedRobux\":") != 0 || buf_i64(&b, grant_robux) != 0 || buf_puts(&b, ",\"streak\":") != 0 ||
+	    buf_i64(&b, si_after.streak) != 0 || buf_puts(&b, ",\"currentDay\":") != 0 ||
+	    buf_i64(&b, si_after.current_day) != 0 || buf_puts(&b, ",\"cycleDays\":") != 0 ||
+	    buf_i64(&b, HW_ROBLOX_TIX_CYCLE_DAYS) != 0 || buf_puts(&b, ",\"isWeekend\":") != 0 ||
+	    buf_puts(&b, is_weekend ? "true" : "false") != 0 || buf_puts(&b, ",\"multiplier\":") != 0 ||
+	    buf_i64(&b, multiplier) != 0 || buf_puts(&b, ",\"dailyAvailable\":false,\"nextClaimUtc\":") != 0 ||
+	    buf_json_str(&b, next_claim) != 0 || buf_puts(&b, ",\"days\":") != 0 ||
+	    buf_daily_days_json(&b, &si_after, is_weekend, multiplier) != 0 || buf_putc(&b, '}') != 0) {
 		hw_buf_free(&b);
 		return -1;
 	}
@@ -1162,6 +1473,7 @@ static int tix_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 
 	if (strcmp(req->method, "GET") == 0) {
 		if (strcmp(sub, "/balance") == 0) return handle_balance(st, req, resp);
+		if (strcmp(sub, "/daily/status") == 0) return handle_daily_status(st, req, resp);
 		if (strcmp(sub, "/transactions") == 0) return handle_transactions(st, req, resp);
 		return resp_err(resp, 404, "not found");
 	}

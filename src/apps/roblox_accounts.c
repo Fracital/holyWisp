@@ -719,8 +719,11 @@ static int ra_db_migrate(ra_state *st, char *err, size_t err_cap) {
 	    "group_id BIGINT NOT NULL REFERENCES roblox_groups(group_id) ON DELETE CASCADE,"
 	    "name TEXT NOT NULL,"
 	    "rank INTEGER NOT NULL CHECK (rank >= 0 AND rank <= 255),"
+	    "description TEXT NOT NULL DEFAULT '',"
 	    "UNIQUE (group_id, rank)"
 	    ")",
+
+	    "ALTER TABLE roblox_group_roles ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
 
 	    "CREATE TABLE IF NOT EXISTS roblox_group_members ("
 	    "group_id BIGINT NOT NULL REFERENCES roblox_groups(group_id) ON DELETE CASCADE,"
@@ -5439,7 +5442,7 @@ static int handle_group_detail(ra_state *st, hw_app_http_resp *resp, int64_t gid
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
-	if (res.row_count != 1 || res.rows[0].col_count < 12) {
+	if (res.row_count != 1 || res.rows[0].col_count < 11) {
 		pg_result_free(&res);
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
 		return 1;
@@ -5487,6 +5490,39 @@ enc_fail:
 	return 1;
 }
 
+// Return actor's effective rank in a group (255 if owner, member rank otherwise, -1 if not a member).
+// Returns 0 on success, -1 on storage error.
+static int group_get_actor_rank(ra_state *st, int64_t gid, int64_t uid, int *out_rank, int *out_is_owner) {
+	if (out_rank) *out_rank = -1;
+	if (out_is_owner) *out_is_owner = 0;
+	char gid_s[32], uid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	snprintf(uid_s, sizeof(uid_s), "%" PRId64, uid);
+	const char *params[2] = {gid_s, uid_s};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg,
+	            "SELECT (g.owner_id = $2::bigint)::int, COALESCE(r.rank, -1) "
+	            "FROM roblox_groups g "
+	            "LEFT JOIN roblox_group_members m ON m.group_id = g.group_id AND m.account_id = $2::bigint "
+	            "LEFT JOIN roblox_group_roles r ON r.role_id = m.role_id "
+	            "WHERE g.group_id = $1::bigint LIMIT 1",
+	            2, params, &res) != 0) {
+		pg_result_free(&res);
+		return -1;
+	}
+	if (res.row_count != 1 || res.rows[0].col_count < 2) {
+		pg_result_free(&res);
+		return 1; // group not found
+	}
+	int is_owner = (res.rows[0].cols[0] && atoi(res.rows[0].cols[0]) != 0) ? 1 : 0;
+	int rank = res.rows[0].cols[1] ? atoi(res.rows[0].cols[1]) : -1;
+	if (is_owner) rank = 255;
+	if (out_rank) *out_rank = rank;
+	if (out_is_owner) *out_is_owner = is_owner;
+	pg_result_free(&res);
+	return 0;
+}
+
 // POST /roblox/groups/<id>/join & /leave
 static int handle_group_membership(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
                                    int joining) {
@@ -5513,8 +5549,36 @@ static int handle_group_membership(ra_state *st, const hw_app_http_req *req, hw_
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
 		}
+		int inserted = (res.row_count == 1);
 		pg_result_free(&res);
+		if (!inserted) {
+			int arank = -1, is_owner = 0;
+			int grc = group_get_actor_rank(st, gid, sess.account_id, &arank, &is_owner);
+			if (grc == 1) {
+				hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+				return 1;
+			}
+			if (arank < 0) {
+				hw_app_http_resp_set_json(resp, 403, "{\"error\":\"group does not allow public entry\"}\n");
+				return 1;
+			}
+		}
 		hw_app_http_resp_set_json(resp, 200, "{\"ok\":true,\"joined\":true}\n");
+		return 1;
+	}
+
+	int arank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &arank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (is_owner) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"group owner cannot leave the group\"}\n");
 		return 1;
 	}
 
@@ -5540,7 +5604,7 @@ static int handle_group_roles(ra_state *st, hw_app_http_resp *resp, int64_t gid)
 	const char *params[1] = {gid_s};
 	hw_app_pg_result res = {0};
 	if (pg_exec(st->pg,
-	            "SELECT r.role_id, r.name, r.rank, "
+	            "SELECT r.role_id, r.name, r.rank, r.description, "
 	            "       (SELECT COUNT(*) FROM roblox_group_members m WHERE m.role_id = r.role_id) "
 	            "FROM roblox_group_roles r WHERE r.group_id = $1::bigint ORDER BY r.rank ASC",
 	            1, params, &res) != 0) {
@@ -5554,15 +5618,19 @@ static int handle_group_roles(ra_state *st, hw_app_http_resp *resp, int64_t gid)
 	int hn = snprintf(head, sizeof(head), "{\"groupId\":%" PRId64 ",\"roles\":[", gid);
 	if (hn <= 0 || hw_buf_append(&b, head, (size_t)hn) != 0) goto enc_fail;
 	for (size_t i = 0; i < res.row_count; i++) {
-		if (res.rows[i].col_count < 4) continue;
+		if (res.rows[i].col_count < 5) continue;
 		if (i > 0 && hw_buf_append(&b, ",", 1) != 0) goto enc_fail;
 		int64_t rid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
 		const char *rname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
 		int rank = res.rows[i].cols[2] ? atoi(res.rows[i].cols[2]) : 0;
-		int64_t mcnt = res.rows[i].cols[3] ? strtoll(res.rows[i].cols[3], NULL, 10) : 0;
+		const char *rdesc = res.rows[i].cols[3] ? res.rows[i].cols[3] : "";
+		int64_t mcnt = res.rows[i].cols[4] ? strtoll(res.rows[i].cols[4], NULL, 10) : 0;
 		char rh[64];
 		int rhn = snprintf(rh, sizeof(rh), "{\"id\":%" PRId64 ",\"name\":", rid);
-		if (rhn <= 0 || hw_buf_append(&b, rh, (size_t)rhn) != 0 || json_append_str(&b, rname) != 0) goto enc_fail;
+		if (rhn <= 0 || hw_buf_append(&b, rh, (size_t)rhn) != 0 || json_append_str(&b, rname) != 0 ||
+		    hw_buf_append(&b, ",\"description\":", 15) != 0 || json_append_str(&b, rdesc) != 0) {
+			goto enc_fail;
+		}
 		char rt[64];
 		int rtn = snprintf(rt, sizeof(rt), ",\"rank\":%d,\"memberCount\":%" PRId64 "}", rank, mcnt);
 		if (rtn <= 0 || hw_buf_append(&b, rt, (size_t)rtn) != 0) goto enc_fail;
@@ -5578,6 +5646,350 @@ enc_fail:
 	hw_buf_free(&b);
 	pg_result_free(&res);
 	hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+	return 1;
+}
+
+// POST /roblox/groups/<id>/roles
+static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (!req->body || req->body_len == 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing role payload\"}\n");
+		return 1;
+	}
+	char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
+	memcpy(body, req->body, req->body_len);
+	body[req->body_len] = '\0';
+
+	char name[64] = "";
+	char desc[256] = "";
+	int64_t rank_i = 0;
+	if (json_get_str(body, "name", name, sizeof(name)) != 0 || !name[0]) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"role name required\"}\n");
+		return 1;
+	}
+	if (json_get_i64(body, "rank", &rank_i) != 0 || rank_i < 1 || rank_i > 254) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"rank must be between 1 and 254\"}\n");
+		return 1;
+	}
+	(void)json_get_str(body, "description", desc, sizeof(desc));
+
+	int actor_rank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (!is_owner && (actor_rank < 200 || actor_rank <= (int)rank_i)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient rank to create this role\"}\n");
+		return 1;
+	}
+
+	char gid_s[32], rank_s[16];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	snprintf(rank_s, sizeof(rank_s), "%" PRId64, rank_i);
+	const char *params[4] = {gid_s, name, rank_s, desc};
+	hw_app_pg_result res = {0};
+	if (pg_exec(st->pg,
+	            "INSERT INTO roblox_group_roles (group_id, name, rank, description) "
+	            "VALUES ($1::bigint, $2, $3::int, $4) "
+	            "ON CONFLICT (group_id, rank) DO NOTHING RETURNING role_id",
+	            4, params, &res) != 0) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (res.row_count != 1 || !res.rows[0].cols[0]) {
+		pg_result_free(&res);
+		hw_app_http_resp_set_json(resp, 409, "{\"error\":\"a role with that rank already exists\"}\n");
+		return 1;
+	}
+	int64_t rid = strtoll(res.rows[0].cols[0], NULL, 10);
+	pg_result_free(&res);
+
+	hw_buf b;
+	hw_buf_init(&b);
+	char rh[64];
+	int rhn = snprintf(rh, sizeof(rh), "{\"id\":%" PRId64 ",\"name\":", rid);
+	if (rhn <= 0 || hw_buf_append(&b, rh, (size_t)rhn) != 0 || json_append_str(&b, name) != 0 ||
+	    hw_buf_append(&b, ",\"description\":", 15) != 0 || json_append_str(&b, desc) != 0) {
+		hw_buf_free(&b);
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		return 1;
+	}
+	char rt[64];
+	int rtn = snprintf(rt, sizeof(rt), ",\"rank\":%" PRId64 ",\"memberCount\":0,\"ok\":true}\n", rank_i);
+	if (rtn <= 0 || hw_buf_append(&b, rt, (size_t)rtn) != 0) {
+		hw_buf_free(&b);
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		return 1;
+	}
+	resp->status = 201;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return 1;
+}
+
+// PATCH /roblox/groups/<id>/roles/<roleId>
+static int handle_group_role_update(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
+                                    int64_t role_id) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (!req->body || req->body_len == 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing role payload\"}\n");
+		return 1;
+	}
+	char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
+	memcpy(body, req->body, req->body_len);
+	body[req->body_len] = '\0';
+
+	int actor_rank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (!is_owner && actor_rank < 200) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient group permissions\"}\n");
+		return 1;
+	}
+
+	char gid_s[32], rid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	snprintf(rid_s, sizeof(rid_s), "%" PRId64, role_id);
+	const char *lparams[2] = {gid_s, rid_s};
+	hw_app_pg_result lres = {0};
+	if (pg_exec(st->pg,
+	            "SELECT name, rank, description FROM roblox_group_roles "
+	            "WHERE group_id = $1::bigint AND role_id = $2::bigint LIMIT 1",
+	            2, lparams, &lres) != 0) {
+		pg_result_free(&lres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (lres.row_count != 1 || lres.rows[0].col_count < 3) {
+		pg_result_free(&lres);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found\"}\n");
+		return 1;
+	}
+	char cur_name[64] = "";
+	char cur_desc[256] = "";
+	int old_rank = lres.rows[0].cols[1] ? atoi(lres.rows[0].cols[1]) : 0;
+	snprintf(cur_name, sizeof(cur_name), "%s", lres.rows[0].cols[0] ? lres.rows[0].cols[0] : "");
+	snprintf(cur_desc, sizeof(cur_desc), "%s", lres.rows[0].cols[2] ? lres.rows[0].cols[2] : "");
+	pg_result_free(&lres);
+
+	char new_name[64];
+	char new_desc[256];
+	snprintf(new_name, sizeof(new_name), "%s", cur_name);
+	snprintf(new_desc, sizeof(new_desc), "%s", cur_desc);
+	int64_t new_rank = old_rank;
+
+	char tmp_name[64] = "";
+	if (json_get_str(body, "name", tmp_name, sizeof(tmp_name)) == 0) {
+		if (!tmp_name[0]) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"role name cannot be empty\"}\n");
+			return 1;
+		}
+		snprintf(new_name, sizeof(new_name), "%s", tmp_name);
+	}
+	char tmp_desc[256] = "";
+	if (json_get_str(body, "description", tmp_desc, sizeof(tmp_desc)) == 0) {
+		snprintf(new_desc, sizeof(new_desc), "%s", tmp_desc);
+	}
+	int64_t parsed_rank = 0;
+	if (json_get_i64(body, "rank", &parsed_rank) == 0) {
+		new_rank = parsed_rank;
+	}
+
+	if (old_rank == 255) {
+		if (!is_owner) {
+			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"only owner can edit Owner role\"}\n");
+			return 1;
+		}
+		if (new_rank != 255) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"cannot change rank of Owner role\"}\n");
+			return 1;
+		}
+	} else if (old_rank == 1) {
+		if (new_rank != 1) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"cannot change rank of default Member role\"}\n");
+			return 1;
+		}
+	} else {
+		if (new_rank < 2 || new_rank > 254) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"custom role rank must be between 2 and 254\"}\n");
+			return 1;
+		}
+		if (!is_owner && (actor_rank <= old_rank || actor_rank <= (int)new_rank)) {
+			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient rank to modify this role\"}\n");
+			return 1;
+		}
+	}
+
+	if (new_rank != old_rank) {
+		char nrank_s[16];
+		snprintf(nrank_s, sizeof(nrank_s), "%" PRId64, new_rank);
+		const char *cparams[3] = {gid_s, nrank_s, rid_s};
+		hw_app_pg_result cres = {0};
+		if (pg_exec(st->pg,
+		            "SELECT 1 FROM roblox_group_roles "
+		            "WHERE group_id = $1::bigint AND rank = $2::int AND role_id <> $3::bigint LIMIT 1",
+		            3, cparams, &cres) != 0) {
+			pg_result_free(&cres);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int conflict = (cres.row_count > 0);
+		pg_result_free(&cres);
+		if (conflict) {
+			hw_app_http_resp_set_json(resp, 409, "{\"error\":\"a role with that rank already exists\"}\n");
+			return 1;
+		}
+	}
+
+	char nrank_s[16];
+	snprintf(nrank_s, sizeof(nrank_s), "%" PRId64, new_rank);
+	const char *uparams[5] = {new_name, nrank_s, new_desc, gid_s, rid_s};
+	hw_app_pg_result ures = {0};
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_group_roles SET name = $1, rank = $2::int, description = $3 "
+	            "WHERE group_id = $4::bigint AND role_id = $5::bigint RETURNING role_id",
+	            5, uparams, &ures) != 0) {
+		pg_result_free(&ures);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int updated = (ures.row_count == 1);
+	pg_result_free(&ures);
+	if (!updated) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found\"}\n");
+		return 1;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	char rh[64];
+	int rhn = snprintf(rh, sizeof(rh), "{\"id\":%" PRId64 ",\"name\":", role_id);
+	if (rhn <= 0 || hw_buf_append(&b, rh, (size_t)rhn) != 0 || json_append_str(&b, new_name) != 0 ||
+	    hw_buf_append(&b, ",\"description\":", 15) != 0 || json_append_str(&b, new_desc) != 0) {
+		hw_buf_free(&b);
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		return 1;
+	}
+	char rt[48];
+	int rtn = snprintf(rt, sizeof(rt), ",\"rank\":%" PRId64 ",\"ok\":true}\n", new_rank);
+	if (rtn <= 0 || hw_buf_append(&b, rt, (size_t)rtn) != 0) {
+		hw_buf_free(&b);
+		hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		return 1;
+	}
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
+	hw_buf_free(&b);
+	return 1;
+}
+
+// DELETE /roblox/groups/<id>/roles/<roleId>
+static int handle_group_role_delete(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
+                                    int64_t role_id) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+
+	int actor_rank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (!is_owner && actor_rank < 200) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient group permissions\"}\n");
+		return 1;
+	}
+
+	char gid_s[32], rid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	snprintf(rid_s, sizeof(rid_s), "%" PRId64, role_id);
+	const char *lparams[2] = {gid_s, rid_s};
+	hw_app_pg_result lres = {0};
+	if (pg_exec(st->pg,
+	            "SELECT rank FROM roblox_group_roles WHERE group_id = $1::bigint AND role_id = $2::bigint LIMIT 1", 2,
+	            lparams, &lres) != 0) {
+		pg_result_free(&lres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (lres.row_count != 1 || !lres.rows[0].cols[0]) {
+		pg_result_free(&lres);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found\"}\n");
+		return 1;
+	}
+	int target_rank = atoi(lres.rows[0].cols[0]);
+	pg_result_free(&lres);
+
+	if (target_rank == 1 || target_rank == 255) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"cannot delete built-in Member or Owner role\"}\n");
+		return 1;
+	}
+	if (!is_owner && actor_rank <= target_rank) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient rank to delete this role\"}\n");
+		return 1;
+	}
+
+	const char *mparams[1] = {gid_s};
+	hw_app_pg_result mres = {0};
+	if (pg_exec(st->pg, "SELECT role_id FROM roblox_group_roles WHERE group_id = $1::bigint AND rank = 1 LIMIT 1", 1,
+	            mparams, &mres) != 0 ||
+	    mres.row_count != 1 || !mres.rows[0].cols[0]) {
+		pg_result_free(&mres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"default Member role missing\"}\n");
+		return 1;
+	}
+	int64_t member_role_id = strtoll(mres.rows[0].cols[0], NULL, 10);
+	pg_result_free(&mres);
+
+	char mrid_s[32];
+	snprintf(mrid_s, sizeof(mrid_s), "%" PRId64, member_role_id);
+	const char *rparams[3] = {mrid_s, gid_s, rid_s};
+	hw_app_pg_result rres = {0};
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_group_members SET role_id = $1::bigint "
+	            "WHERE group_id = $2::bigint AND role_id = $3::bigint",
+	            3, rparams, &rres) != 0) {
+		pg_result_free(&rres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"failed to reassign members\"}\n");
+		return 1;
+	}
+	pg_result_free(&rres);
+
+	const char *dparams[2] = {gid_s, rid_s};
+	hw_app_pg_result dres = {0};
+	if (pg_exec(st->pg, "DELETE FROM roblox_group_roles WHERE group_id = $1::bigint AND role_id = $2::bigint", 2,
+	            dparams, &dres) != 0) {
+		pg_result_free(&dres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"failed to delete role\"}\n");
+		return 1;
+	}
+	pg_result_free(&dres);
+
+	char out[128];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"deletedRoleId\":%" PRId64 ",\"reassignedToRoleId\":%" PRId64 "}\n",
+	         role_id, member_role_id);
+	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
 }
 
@@ -6435,22 +6847,243 @@ static int handle_notification_read(ra_state *st, const hw_app_http_req *req, hw
 	return 1;
 }
 
+// Shared helper enforcing strict rank hierarchy: actor_rank > target_rank AND actor_rank > new_rank.
+static int group_assign_member_role(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
+                                    int64_t target_uid, int64_t role_id) {
+	hw_roblox_account_session sess;
+	if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+	if (target_uid <= 0 || role_id <= 0) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userId and roleId required\"}\n");
+		return 1;
+	}
+
+	int actor_rank = -1, is_owner = 0;
+	int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+	if (grc < 0) {
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (grc == 1) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+		return 1;
+	}
+	if (!is_owner && actor_rank < 200) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient group permissions\"}\n");
+		return 1;
+	}
+
+	char gid_s[32], tid_s[32], rid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_uid);
+	snprintf(rid_s, sizeof(rid_s), "%" PRId64, role_id);
+
+	// Look up target member's current rank and owner status.
+	const char *tparams[2] = {gid_s, tid_s};
+	hw_app_pg_result tres = {0};
+	if (pg_exec(st->pg,
+	            "SELECT r.rank, (g.owner_id = $2::bigint)::int "
+	            "FROM roblox_group_members m "
+	            "JOIN roblox_groups g ON g.group_id = m.group_id "
+	            "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+	            "WHERE m.group_id = $1::bigint AND m.account_id = $2::bigint LIMIT 1",
+	            2, tparams, &tres) != 0) {
+		pg_result_free(&tres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (tres.row_count != 1 || tres.rows[0].col_count < 2) {
+		pg_result_free(&tres);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"member not found\"}\n");
+		return 1;
+	}
+	int target_rank = tres.rows[0].cols[0] ? atoi(tres.rows[0].cols[0]) : 0;
+	int target_is_owner = (tres.rows[0].cols[1] && atoi(tres.rows[0].cols[1]) != 0) ? 1 : 0;
+	pg_result_free(&tres);
+
+	if (target_is_owner || target_rank >= 255) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"cannot change owner role\"}\n");
+		return 1;
+	}
+	if (actor_rank <= target_rank) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"actor rank must exceed target member rank\"}\n");
+		return 1;
+	}
+
+	// Look up destination role's rank inside the same group.
+	const char *rparams[2] = {gid_s, rid_s};
+	hw_app_pg_result rres = {0};
+	if (pg_exec(st->pg,
+	            "SELECT rank FROM roblox_group_roles WHERE group_id = $1::bigint AND role_id = $2::bigint LIMIT 1", 2,
+	            rparams, &rres) != 0) {
+		pg_result_free(&rres);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	if (rres.row_count != 1 || !rres.rows[0].cols[0]) {
+		pg_result_free(&rres);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"role not found in this group\"}\n");
+		return 1;
+	}
+	int new_rank = atoi(rres.rows[0].cols[0]);
+	pg_result_free(&rres);
+
+	if (new_rank >= 255 || actor_rank <= new_rank) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"actor rank must exceed destination role rank\"}\n");
+		return 1;
+	}
+
+	const char *uparams[3] = {rid_s, gid_s, tid_s};
+	hw_app_pg_result ures = {0};
+	if (pg_exec(st->pg,
+	            "UPDATE roblox_group_members SET role_id = $1::bigint "
+	            "WHERE group_id = $2::bigint AND account_id = $3::bigint RETURNING account_id",
+	            3, uparams, &ures) != 0) {
+		pg_result_free(&ures);
+		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+		return 1;
+	}
+	int ok = (ures.row_count == 1);
+	pg_result_free(&ures);
+	if (!ok) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"member not found\"}\n");
+		return 1;
+	}
+	hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
+	return 1;
+}
+
+// PATCH / DELETE /roblox/groups/<id>/members/<userId>
+static int handle_group_member_item(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid,
+                                    int64_t target_uid) {
+	if (strcmp(req->method, "PATCH") == 0 || strcmp(req->method, "PUT") == 0) {
+		if (!req->body || req->body_len == 0) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing member role payload\"}\n");
+			return 1;
+		}
+		char body[HW_ROBLOX_MAX_BODY_BYTES + 1];
+		memcpy(body, req->body, req->body_len);
+		body[req->body_len] = '\0';
+		int64_t role_id = 0;
+		(void)json_get_i64(body, "roleId", &role_id);
+		return group_assign_member_role(st, req, resp, gid, target_uid, role_id);
+	}
+
+	if (strcmp(req->method, "DELETE") == 0) {
+		hw_roblox_account_session sess;
+		if (require_auth_session(st, req, resp, &sess) != 1) return 1;
+		int actor_rank = -1, is_owner = 0;
+		int grc = group_get_actor_rank(st, gid, sess.account_id, &actor_rank, &is_owner);
+		if (grc < 0) {
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (grc == 1) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"group not found\"}\n");
+			return 1;
+		}
+		if (!is_owner && actor_rank < 200) {
+			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"insufficient group permissions\"}\n");
+			return 1;
+		}
+
+		char gid_s[32], tid_s[32];
+		snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+		snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_uid);
+		const char *tparams[2] = {gid_s, tid_s};
+		hw_app_pg_result tres = {0};
+		if (pg_exec(st->pg,
+		            "SELECT r.rank, (g.owner_id = $2::bigint)::int "
+		            "FROM roblox_group_members m "
+		            "JOIN roblox_groups g ON g.group_id = m.group_id "
+		            "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+		            "WHERE m.group_id = $1::bigint AND m.account_id = $2::bigint LIMIT 1",
+		            2, tparams, &tres) != 0) {
+			pg_result_free(&tres);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		if (tres.row_count != 1 || tres.rows[0].col_count < 2) {
+			pg_result_free(&tres);
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"member not found\"}\n");
+			return 1;
+		}
+		int target_rank = tres.rows[0].cols[0] ? atoi(tres.rows[0].cols[0]) : 0;
+		int target_is_owner = (tres.rows[0].cols[1] && atoi(tres.rows[0].cols[1]) != 0) ? 1 : 0;
+		pg_result_free(&tres);
+
+		if (target_is_owner || actor_rank <= target_rank) {
+			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"cannot exile member of equal or higher rank\"}\n");
+			return 1;
+		}
+
+		hw_app_pg_result dres = {0};
+		if (pg_exec(st->pg,
+		            "DELETE FROM roblox_group_members WHERE group_id = $1::bigint AND account_id = $2::bigint "
+		            "RETURNING account_id",
+		            2, tparams, &dres) != 0) {
+			pg_result_free(&dres);
+			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
+			return 1;
+		}
+		int ok = (dres.row_count == 1);
+		pg_result_free(&dres);
+		if (!ok) {
+			hw_app_http_resp_set_json(resp, 404, "{\"error\":\"member not found\"}\n");
+			return 1;
+		}
+		char out[96];
+		snprintf(out, sizeof(out), "{\"ok\":true,\"exiledUserId\":%" PRId64 "}\n", target_uid);
+		hw_app_http_resp_set_json(resp, 200, out);
+		return 1;
+	}
+
+	hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+	return 1;
+}
+
 // GET / PATCH /roblox/groups/<id>/members
 static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int64_t gid) {
 	char gid_s[32];
 	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
 
 	if (strcmp(req->method, "GET") == 0) {
-		const char *params[1] = {gid_s};
+		char role_param[32] = "";
+		int64_t filter_role_id = 0;
+		if (query_get_param(req->query, "roleId", role_param, sizeof(role_param)) && role_param[0]) {
+			if (!parse_positive_i64(role_param, &filter_role_id)) {
+				hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid roleId filter\"}\n");
+				return 1;
+			}
+		}
 		hw_app_pg_result res = {0};
-		if (pg_exec(
-		        st->pg,
-		        "SELECT m.account_id, a.account_name, a.display_name, a.avatar_url, r.role_id, r.name, r.rank, m.joined_at "
-		        "FROM roblox_group_members m "
-		        "JOIN roblox_accounts a ON a.account_id = m.account_id "
-		        "JOIN roblox_group_roles r ON r.role_id = m.role_id "
-		        "WHERE m.group_id = $1::bigint ORDER BY r.rank DESC, m.joined_at ASC LIMIT 100",
-		        1, params, &res) != 0) {
+		int rc;
+		if (filter_role_id > 0) {
+			char rid_s[32];
+			snprintf(rid_s, sizeof(rid_s), "%" PRId64, filter_role_id);
+			const char *params[2] = {gid_s, rid_s};
+			rc = pg_exec(
+			    st->pg,
+			    "SELECT m.account_id, a.account_name, a.display_name, a.avatar_url, r.role_id, r.name, r.rank, "
+			    "       m.joined_at "
+			    "FROM roblox_group_members m "
+			    "JOIN roblox_accounts a ON a.account_id = m.account_id "
+			    "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+			    "WHERE m.group_id = $1::bigint AND m.role_id = $2::bigint "
+			    "ORDER BY r.rank DESC, m.joined_at ASC LIMIT 100",
+			    2, params, &res);
+		} else {
+			const char *params[1] = {gid_s};
+			rc = pg_exec(
+			    st->pg,
+			    "SELECT m.account_id, a.account_name, a.display_name, a.avatar_url, r.role_id, r.name, r.rank, "
+			    "       m.joined_at "
+			    "FROM roblox_group_members m "
+			    "JOIN roblox_accounts a ON a.account_id = m.account_id "
+			    "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+			    "WHERE m.group_id = $1::bigint ORDER BY r.rank DESC, m.joined_at ASC LIMIT 100",
+			    1, params, &res);
+		}
+		if (rc != 0) {
 			pg_result_free(&res);
 			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 			return 1;
@@ -6497,8 +7130,6 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 	}
 
 	if (strcmp(req->method, "PATCH") == 0) {
-		hw_roblox_account_session sess;
-		if (require_auth_session(st, req, resp, &sess) != 1) return 1;
 		if (!req->body || req->body_len == 0) {
 			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing member role payload\"}\n");
 			return 1;
@@ -6510,41 +7141,7 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 		(void)json_get_i64(body, "userId", &target_uid);
 		if (target_uid <= 0) (void)json_get_i64(body, "accountId", &target_uid);
 		(void)json_get_i64(body, "roleId", &role_id);
-		if (target_uid <= 0 || role_id <= 0) {
-			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"userId and roleId required\"}\n");
-			return 1;
-		}
-
-		char aid_s[32], tid_s[32], rid_s[32];
-		snprintf(aid_s, sizeof(aid_s), "%" PRId64, sess.account_id);
-		snprintf(tid_s, sizeof(tid_s), "%" PRId64, target_uid);
-		snprintf(rid_s, sizeof(rid_s), "%" PRId64, role_id);
-
-		// Caller must be group owner or rank >= 200; target role must belong to this group and be < 255.
-		const char *params[4] = {rid_s, gid_s, tid_s, aid_s};
-		hw_app_pg_result res = {0};
-		if (pg_exec(
-		        st->pg,
-		        "UPDATE roblox_group_members m SET role_id = $1::bigint "
-		        "WHERE m.group_id = $2::bigint AND m.account_id = $3::bigint "
-		        "  AND EXISTS (SELECT 1 FROM roblox_group_roles nr WHERE nr.role_id = $1::bigint AND nr.group_id = $2::bigint AND nr.rank < 255) "
-		        "  AND (EXISTS (SELECT 1 FROM roblox_groups g WHERE g.group_id = $2::bigint AND g.owner_id = $4::bigint) "
-		        "       OR EXISTS (SELECT 1 FROM roblox_group_members cm JOIN roblox_group_roles cr ON cr.role_id = cm.role_id "
-		        "                  WHERE cm.group_id = $2::bigint AND cm.account_id = $4::bigint AND cr.rank >= 200)) "
-		        "RETURNING m.account_id",
-		        4, params, &res) != 0) {
-			pg_result_free(&res);
-			hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
-			return 1;
-		}
-		int ok = (res.row_count == 1);
-		pg_result_free(&res);
-		if (!ok) {
-			hw_app_http_resp_set_json(resp, 403, "{\"error\":\"forbidden or invalid member/role\"}\n");
-			return 1;
-		}
-		hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
-		return 1;
+		return group_assign_member_role(st, req, resp, gid, target_uid, role_id);
 	}
 	hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 	return 1;
@@ -9009,10 +9606,34 @@ static int ra_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			}
 			if (strcmp(slash, "/roles") == 0) {
 				if (strcmp(m, "GET") == 0) return handle_group_roles(st, resp, gid);
+				if (strcmp(m, "POST") == 0) return handle_group_roles_create(st, req, resp, gid);
+				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+				return 1;
+			}
+			if (strncmp(slash, "/roles/", 7) == 0 && slash[7] && !strchr(slash + 7, '/')) {
+				int64_t role_id = 0;
+				if (!parse_positive_i64(slash + 7, &role_id)) {
+					hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid role id\"}\n");
+					return 1;
+				}
+				if (strcmp(m, "PATCH") == 0 || strcmp(m, "PUT") == 0) {
+					return handle_group_role_update(st, req, resp, gid, role_id);
+				}
+				if (strcmp(m, "DELETE") == 0) {
+					return handle_group_role_delete(st, req, resp, gid, role_id);
+				}
 				hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 				return 1;
 			}
 			if (strcmp(slash, "/members") == 0) return handle_group_members(st, req, resp, gid);
+			if (strncmp(slash, "/members/", 9) == 0 && slash[9] && !strchr(slash + 9, '/')) {
+				int64_t member_uid = 0;
+				if (!parse_positive_i64(slash + 9, &member_uid)) {
+					hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid user id\"}\n");
+					return 1;
+				}
+				return handle_group_member_item(st, req, resp, gid, member_uid);
+			}
 			if (strcmp(slash, "/wall") == 0) return handle_group_wall(st, req, resp, gid);
 			if (strncmp(slash, "/wall/", 6) == 0 && slash[6] && !strchr(slash + 6, '/')) {
 				int64_t post_id = 0;

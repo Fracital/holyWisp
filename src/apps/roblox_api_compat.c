@@ -79,16 +79,6 @@ typedef struct compat_catalog_item {
 	int64_t favorite_count;
 } compat_catalog_item;
 
-typedef struct compat_group {
-	int64_t id;
-	const char *name;
-	const char *description;
-	int64_t owner_id;
-	const char *owner_name;
-	int64_t member_count;
-	int has_verified_badge;
-} compat_group;
-
 typedef struct compat_thumb_req {
 	char request_id[128];
 	char type[48];
@@ -254,12 +244,6 @@ static const compat_catalog_item CATALOG_ITEMS[] = {
     {24112667, 8, "Wizard Hat", "A classic Roblox wizard hat.", "Roblox", 1, 0, 290000},
     {1029025, 8, "Classic ROBLOX Fedora", "Iconic black fedora with red band.", "Roblox", 1, 2500, 390000},
     {1365767, 8, "Valkyrie Helm", "Winged helm of classic Roblox lore.", "Roblox", 1, 50000, 610000},
-};
-
-static const compat_group GROUPS_DATA[] = {
-    {1200769, "Official Group of Roblox", "The official Roblox community group.", 1, "Roblox", 1420000, 1},
-    {7, "ROBLOX Community", "Classic builders, scripters, and players.", 156, "Builderman", 850000, 1},
-    {2518656, "holyWisp Revival Hub", "Open-source RCC and Wisp preservation community.", 1, "Roblox", 12400, 1},
 };
 
 // ---- Buffer & JSON helpers --------------------------------------------------------------------
@@ -915,22 +899,6 @@ static int append_badge_obj(hw_buf *b, int64_t badge_id, const compat_game *g) {
 	return 0;
 }
 
-static int append_group_obj(hw_buf *b, const compat_group *grp) {
-	if (buf_printf(b, "{\"id\":%" PRId64 ",\"name\":", grp->id) != 0 || buf_json_str_empty(b, grp->name) != 0 ||
-	    buf_puts(b, ",\"description\":") != 0 || buf_json_str_empty(b, grp->description) != 0 ||
-	    buf_printf(b, ",\"owner\":{\"hasVerifiedBadge\":%s,\"userId\":%" PRId64 ",\"username\":",
-	               grp->has_verified_badge ? "true" : "false", grp->owner_id) != 0 ||
-	    buf_json_str_empty(b, grp->owner_name) != 0 || buf_puts(b, ",\"displayName\":") != 0 ||
-	    buf_json_str_empty(b, grp->owner_name) != 0 ||
-	    buf_printf(b,
-	               "},\"shout\":null,\"memberCount\":%" PRId64
-	               ",\"isBuildersClubOnly\":false,\"publicEntryAllowed\":true,\"hasVerifiedBadge\":%s}",
-	               grp->member_count, grp->has_verified_badge ? "true" : "false") != 0) {
-		return -1;
-	}
-	return 0;
-}
-
 // ---- Endpoint handlers: Users & Social --------------------------------------------------------
 
 static int handle_users_authenticated(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
@@ -1317,46 +1285,84 @@ static int handle_users_search(compat_state *st, const hw_app_http_req *req, hw_
 	return rc;
 }
 
-static int is_admin_account_id(const compat_state *st, int64_t uid) {
-	if (uid == 1 || uid == 156) return 1;
-	if (!st || !st->pg || uid <= 0) return 0;
-	char uid_s[32];
-	snprintf(uid_s, sizeof(uid_s), "%" PRId64, uid);
-	const char *params[1] = {uid_s};
-	hw_app_pg_result res;
-	memset(&res, 0, sizeof(res));
-	int is_adm = 0;
-	if (compat_pg_exec(
-	        st->pg, "SELECT COALESCE(is_admin, FALSE)::text FROM roblox_accounts WHERE account_id = $1::bigint LIMIT 1",
-	        1, params, &res) == 0 &&
-	    res.row_count > 0 && res.rows[0].col_count > 0 && res.rows[0].cols[0] && res.rows[0].cols[0][0] == 't') {
-		is_adm = 1;
-	}
-	compat_pg_result_free(&res);
-	return is_adm;
-}
-
 static int handle_user_groups_roles(const compat_state *st, int64_t uid, hw_app_http_resp *resp, int is_head) {
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = 0;
-	int is_adm = is_admin_account_id(st, uid);
-	if (is_adm) {
-		const char *role_name = (uid == 1 || uid == 156) ? "Owner" : "Admin";
-		if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[0]) != 0 ||
-		    buf_printf(&b, ",\"role\":{\"id\":100,\"name\":\"%s\",\"rank\":255}}]}", role_name) != 0) {
-			rc = -1;
-		} else {
-			rc = resp_send_json(resp, 200, &b, is_head);
-		}
-	} else {
-		if (buf_puts(&b, "{\"data\":[{\"group\":") != 0 || append_group_obj(&b, &GROUPS_DATA[1]) != 0 ||
-		    buf_puts(&b, ",\"role\":{\"id\":1,\"name\":\"Member\",\"rank\":1}}]}") != 0) {
-			rc = -1;
-		} else {
-			rc = resp_send_json(resp, 200, &b, is_head);
-		}
+	if (buf_puts(&b, "{\"data\":[") != 0) {
+		hw_buf_free(&b);
+		return -1;
 	}
+	if (st && st->pg && uid > 0) {
+		char uid_s[32];
+		snprintf(uid_s, sizeof(uid_s), "%" PRId64, uid);
+		const char *params[1] = {uid_s};
+		hw_app_pg_result res = {0};
+		if (compat_pg_exec(st->pg,
+		                   "SELECT g.group_id, g.name, g.description, g.owner_id, oa.account_name, "
+		                   "       (SELECT COUNT(*) FROM roblox_group_members gm WHERE gm.group_id = g.group_id), "
+		                   "       g.public_entry, g.shout_body, r.role_id, r.name, r.rank "
+		                   "FROM roblox_group_members m "
+		                   "JOIN roblox_groups g ON g.group_id = m.group_id "
+		                   "JOIN roblox_accounts oa ON oa.account_id = g.owner_id "
+		                   "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+		                   "WHERE m.account_id = $1::bigint ORDER BY g.group_id ASC LIMIT 100",
+		                   1, params, &res) == 0) {
+			for (size_t i = 0; i < res.row_count; i++) {
+				if (res.rows[i].col_count < 11) continue;
+				if (i > 0 && hw_buf_append_u8(&b, ',') != 0) {
+					compat_pg_result_free(&res);
+					hw_buf_free(&b);
+					return -1;
+				}
+				int64_t gid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+				const char *gname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+				const char *gdesc = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
+				int64_t owner_id = res.rows[i].cols[3] ? strtoll(res.rows[i].cols[3], NULL, 10) : 0;
+				const char *oname = res.rows[i].cols[4] ? res.rows[i].cols[4] : "";
+				int64_t mcnt = res.rows[i].cols[5] ? strtoll(res.rows[i].cols[5], NULL, 10) : 0;
+				int pub = (res.rows[i].cols[6] && res.rows[i].cols[6][0] == 't') ? 1 : 0;
+				const char *shout = res.rows[i].cols[7] ? res.rows[i].cols[7] : "";
+				int64_t rid = res.rows[i].cols[8] ? strtoll(res.rows[i].cols[8], NULL, 10) : 0;
+				const char *rname = res.rows[i].cols[9] ? res.rows[i].cols[9] : "";
+				int rank = res.rows[i].cols[10] ? atoi(res.rows[i].cols[10]) : 0;
+				if (buf_printf(&b, "{\"group\":{\"id\":%" PRId64 ",\"name\":", gid) != 0 ||
+				    buf_json_str_empty(&b, gname) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
+				    buf_json_str_empty(&b, gdesc) != 0 ||
+				    buf_printf(&b, ",\"owner\":{\"hasVerifiedBadge\":false,\"userId\":%" PRId64 ",\"username\":",
+				               owner_id) != 0 ||
+				    buf_json_str_empty(&b, oname) != 0 || buf_puts(&b, ",\"displayName\":") != 0 ||
+				    buf_json_str_empty(&b, oname) != 0 || buf_puts(&b, "},\"shout\":") != 0) {
+					compat_pg_result_free(&res);
+					hw_buf_free(&b);
+					return -1;
+				}
+				if (shout[0]) {
+					if (buf_puts(&b, "{\"body\":") != 0 || buf_json_str_empty(&b, shout) != 0 ||
+					    buf_puts(&b, "}") != 0) {
+						compat_pg_result_free(&res);
+						hw_buf_free(&b);
+						return -1;
+					}
+				} else if (buf_puts(&b, "null") != 0) {
+					compat_pg_result_free(&res);
+					hw_buf_free(&b);
+					return -1;
+				}
+				if (buf_printf(&b,
+				               ",\"memberCount\":%" PRId64
+				               ",\"isBuildersClubOnly\":false,\"publicEntryAllowed\":%s,\"hasVerifiedBadge\":false},"
+				               "\"role\":{\"id\":%" PRId64 ",\"name\":",
+				               mcnt, pub ? "true" : "false", rid) != 0 ||
+				    buf_json_str_empty(&b, rname) != 0 || buf_printf(&b, ",\"rank\":%d}}", rank) != 0) {
+					compat_pg_result_free(&res);
+					hw_buf_free(&b);
+					return -1;
+				}
+			}
+		}
+		compat_pg_result_free(&res);
+	}
+	int rc = buf_puts(&b, "]}") == 0 ? resp_send_json(resp, 200, &b, is_head) : -1;
 	hw_buf_free(&b);
 	return rc;
 }
@@ -2323,36 +2329,121 @@ static int handle_search_items(const hw_app_http_req *req, hw_app_http_resp *res
 	return rc;
 }
 
-static int handle_group_by_id(int64_t gid, hw_app_http_resp *resp, int is_head) {
-	compat_group g;
-	int found = 0;
-	size_t n = sizeof(GROUPS_DATA) / sizeof(GROUPS_DATA[0]);
-	for (size_t i = 0; i < n; i++) {
-		if (GROUPS_DATA[i].id == gid) {
-			g = GROUPS_DATA[i];
-			found = 1;
-			break;
-		}
+static int handle_group_by_id(const compat_state *st, int64_t gid, hw_app_http_resp *resp, int is_head) {
+	if (!st || !st->pg || gid <= 0) {
+		return resp_send_roblox_error(resp, 404, 1, "Group is invalid or does not exist.", 0, 0, NULL, is_head);
 	}
-	char synth_name[64];
-	if (!found) {
-		snprintf(synth_name, sizeof(synth_name), "Group #%" PRId64, gid);
-		g.id = gid;
-		g.name = synth_name;
-		g.description = "Community group on holyWisp.";
-		g.owner_id = 1;
-		g.owner_name = "Roblox";
-		g.member_count = 100;
-		g.has_verified_badge = 0;
+	char gid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	const char *params[1] = {gid_s};
+	hw_app_pg_result res = {0};
+	if (compat_pg_exec(st->pg,
+	                   "SELECT g.group_id, g.name, g.description, g.owner_id, oa.account_name, "
+	                   "       g.shout_body, g.shout_updated_at, g.public_entry, "
+	                   "       (SELECT COUNT(*) FROM roblox_group_members gm WHERE gm.group_id = g.group_id) "
+	                   "FROM roblox_groups g JOIN roblox_accounts oa ON oa.account_id = g.owner_id "
+	                   "WHERE g.group_id = $1::bigint LIMIT 1",
+	                   1, params, &res) != 0) {
+		compat_pg_result_free(&res);
+		return resp_send_roblox_error(resp, 503, 0, "Storage unavailable.", 0, 0, NULL, is_head);
 	}
+	if (res.row_count != 1 || res.rows[0].col_count < 9) {
+		compat_pg_result_free(&res);
+		return resp_send_roblox_error(resp, 404, 1, "Group is invalid or does not exist.", 0, 0, NULL, is_head);
+	}
+	const char *gname = res.rows[0].cols[1] ? res.rows[0].cols[1] : "";
+	const char *gdesc = res.rows[0].cols[2] ? res.rows[0].cols[2] : "";
+	int64_t owner_id = res.rows[0].cols[3] ? strtoll(res.rows[0].cols[3], NULL, 10) : 0;
+	const char *oname = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
+	const char *shout = res.rows[0].cols[5] ? res.rows[0].cols[5] : "";
+	int64_t shout_at = res.rows[0].cols[6] ? strtoll(res.rows[0].cols[6], NULL, 10) : 0;
+	int pub = (res.rows[0].cols[7] && res.rows[0].cols[7][0] == 't') ? 1 : 0;
+	int64_t mcnt = res.rows[0].cols[8] ? strtoll(res.rows[0].cols[8], NULL, 10) : 0;
+
 	hw_buf b;
 	hw_buf_init(&b);
-	int rc = append_group_obj(&b, &g) == 0 ? resp_send_json(resp, 200, &b, is_head) : -1;
+	int rc = 0;
+	if (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", gid) != 0 || buf_json_str_empty(&b, gname) != 0 ||
+	    buf_puts(&b, ",\"description\":") != 0 || buf_json_str_empty(&b, gdesc) != 0 ||
+	    buf_printf(&b, ",\"owner\":{\"hasVerifiedBadge\":false,\"userId\":%" PRId64 ",\"username\":", owner_id) != 0 ||
+	    buf_json_str_empty(&b, oname) != 0 || buf_puts(&b, ",\"displayName\":") != 0 ||
+	    buf_json_str_empty(&b, oname) != 0 || buf_puts(&b, "},\"shout\":") != 0) {
+		rc = -1;
+	} else if (shout[0]) {
+		if (buf_puts(&b, "{\"body\":") != 0 || buf_json_str_empty(&b, shout) != 0 ||
+		    buf_printf(&b, ",\"updated\":%" PRId64 "}", shout_at) != 0) {
+			rc = -1;
+		}
+	} else if (buf_puts(&b, "null") != 0) {
+		rc = -1;
+	}
+	if (rc == 0 && buf_printf(&b,
+	                          ",\"memberCount\":%" PRId64
+	                          ",\"isBuildersClubOnly\":false,\"publicEntryAllowed\":%s,\"hasVerifiedBadge\":false}",
+	                          mcnt, pub ? "true" : "false") == 0) {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	} else {
+		rc = -1;
+	}
+	compat_pg_result_free(&res);
 	hw_buf_free(&b);
 	return rc;
 }
 
-static int handle_groups_search(const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+static int handle_group_roles_v1(const compat_state *st, int64_t gid, hw_app_http_resp *resp, int is_head) {
+	if (!st || !st->pg || gid <= 0) {
+		return resp_send_roblox_error(resp, 404, 1, "Group is invalid or does not exist.", 0, 0, NULL, is_head);
+	}
+	char gid_s[32];
+	snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+	const char *gparams[1] = {gid_s};
+	hw_app_pg_result gres = {0};
+	if (compat_pg_exec(st->pg, "SELECT 1 FROM roblox_groups WHERE group_id = $1::bigint LIMIT 1", 1, gparams, &gres) !=
+	    0) {
+		compat_pg_result_free(&gres);
+		return resp_send_roblox_error(resp, 503, 0, "Storage unavailable.", 0, 0, NULL, is_head);
+	}
+	int exists = (gres.row_count == 1);
+	compat_pg_result_free(&gres);
+	if (!exists) {
+		return resp_send_roblox_error(resp, 404, 1, "Group is invalid or does not exist.", 0, 0, NULL, is_head);
+	}
+
+	hw_app_pg_result res = {0};
+	if (compat_pg_exec(st->pg,
+	                   "SELECT r.role_id, r.name, r.rank, r.description, "
+	                   "       (SELECT COUNT(*) FROM roblox_group_members m WHERE m.role_id = r.role_id) "
+	                   "FROM roblox_group_roles r WHERE r.group_id = $1::bigint ORDER BY r.rank ASC",
+	                   1, gparams, &res) != 0) {
+		compat_pg_result_free(&res);
+		return resp_send_roblox_error(resp, 503, 0, "Storage unavailable.", 0, 0, NULL, is_head);
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_printf(&b, "{\"groupId\":%" PRId64 ",\"roles\":[", gid);
+	for (size_t i = 0; rc == 0 && i < res.row_count; i++) {
+		if (res.rows[i].col_count < 5) continue;
+		if (i > 0) rc |= hw_buf_append_u8(&b, ',');
+		int64_t rid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+		const char *rname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+		int rank = res.rows[i].cols[2] ? atoi(res.rows[i].cols[2]) : 0;
+		const char *rdesc = res.rows[i].cols[3] ? res.rows[i].cols[3] : "";
+		int64_t mcnt = res.rows[i].cols[4] ? strtoll(res.rows[i].cols[4], NULL, 10) : 0;
+		rc |= buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", rid);
+		rc |= buf_json_str_empty(&b, rname);
+		rc |= buf_puts(&b, ",\"description\":");
+		rc |= buf_json_str_empty(&b, rdesc);
+		rc |= buf_printf(&b, ",\"rank\":%d,\"memberCount\":%" PRId64 "}", rank, mcnt);
+	}
+	rc |= buf_puts(&b, "]}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	compat_pg_result_free(&res);
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_groups_search(const compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                int is_head) {
 	char kw[128] = {0};
 	query_get_param(req->query, "keyword", kw, sizeof(kw));
 	int limit = query_get_limit(req->query, 10, 100);
@@ -2366,26 +2457,55 @@ static int handle_groups_search(const hw_app_http_req *req, hw_app_http_resp *re
 		return -1;
 	}
 
-	size_t n = sizeof(GROUPS_DATA) / sizeof(GROUPS_DATA[0]);
 	int emitted = 0;
-	for (size_t i = 0; i < n && emitted < limit; i++) {
-		const compat_group *grp = &GROUPS_DATA[i];
-		if (!str_icontains(grp->name, kw) && !str_icontains(grp->description, kw)) continue;
-		if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
-			rc = -1;
-			break;
+	if (st && st->pg) {
+		char lim_s[16];
+		snprintf(lim_s, sizeof(lim_s), "%d", limit);
+		hw_app_pg_result res = {0};
+		int qrc;
+		if (kw[0]) {
+			char pattern[140];
+			snprintf(pattern, sizeof(pattern), "%%%s%%", kw);
+			const char *params[2] = {pattern, lim_s};
+			qrc = compat_pg_exec(st->pg,
+			                     "SELECT g.group_id, g.name, g.description, g.public_entry, "
+			                     "       (SELECT COUNT(*) FROM roblox_group_members gm WHERE gm.group_id = g.group_id) "
+			                     "FROM roblox_groups g WHERE g.name ILIKE $1 OR g.description ILIKE $1 "
+			                     "ORDER BY g.group_id DESC LIMIT $2::int",
+			                     2, params, &res);
+		} else {
+			const char *params[1] = {lim_s};
+			qrc = compat_pg_exec(st->pg,
+			                     "SELECT g.group_id, g.name, g.description, g.public_entry, "
+			                     "       (SELECT COUNT(*) FROM roblox_group_members gm WHERE gm.group_id = g.group_id) "
+			                     "FROM roblox_groups g ORDER BY g.group_id DESC LIMIT $1::int",
+			                     1, params, &res);
 		}
-		if (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", grp->id) != 0 || buf_json_str_empty(&b, grp->name) != 0 ||
-		    buf_puts(&b, ",\"description\":") != 0 || buf_json_str_empty(&b, grp->description) != 0 ||
-		    buf_printf(&b,
-		               ",\"memberCount\":%" PRId64 ",\"previousName\":\"\",\"publicEntryAllowed\":true,"
-		               "\"created\":\"2014-01-01T00:00:00Z\",\"updated\":\"2026-01-01T00:00:00Z\","
-		               "\"hasVerifiedBadge\":%s}",
-		               grp->member_count, grp->has_verified_badge ? "true" : "false") != 0) {
-			rc = -1;
-			break;
+		if (qrc == 0) {
+			for (size_t i = 0; rc == 0 && i < res.row_count; i++) {
+				if (res.rows[i].col_count < 5) continue;
+				if (emitted > 0 && hw_buf_append_u8(&b, ',') != 0) {
+					rc = -1;
+					break;
+				}
+				int64_t gid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+				const char *gname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+				const char *gdesc = res.rows[i].cols[2] ? res.rows[i].cols[2] : "";
+				int pub = (res.rows[i].cols[3] && res.rows[i].cols[3][0] == 't') ? 1 : 0;
+				int64_t mcnt = res.rows[i].cols[4] ? strtoll(res.rows[i].cols[4], NULL, 10) : 0;
+				if (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", gid) != 0 || buf_json_str_empty(&b, gname) != 0 ||
+				    buf_puts(&b, ",\"description\":") != 0 || buf_json_str_empty(&b, gdesc) != 0 ||
+				    buf_printf(&b,
+				               ",\"memberCount\":%" PRId64 ",\"previousName\":\"\",\"publicEntryAllowed\":%s,"
+				               "\"hasVerifiedBadge\":false}",
+				               mcnt, pub ? "true" : "false") != 0) {
+					rc = -1;
+					break;
+				}
+				emitted++;
+			}
 		}
-		emitted++;
+		compat_pg_result_free(&res);
 	}
 	if (rc == 0 && buf_printf(&b, "],\"totalResults\":%d}", emitted) == 0)
 		rc = resp_send_json(resp, 200, &b, is_head);
@@ -2393,6 +2513,180 @@ static int handle_groups_search(const hw_app_http_req *req, hw_app_http_resp *re
 		rc = -1;
 	hw_buf_free(&b);
 	return rc;
+}
+
+static int handle_groups_v2_batch(const compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                  int is_head) {
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"data\":[");
+	if (rc == 0 && st && st->pg && req->query) {
+		char csv[512] = {0};
+		int64_t gids[COMPAT_MAX_BATCH_IDS];
+		size_t n = 0;
+		if (query_get_param(req->query, "groupIds", csv, sizeof(csv)) && csv[0]) {
+			n = parse_signed_id_csv(csv, gids, COMPAT_MAX_BATCH_IDS);
+		}
+		int emitted = 0;
+		for (size_t i = 0; rc == 0 && i < n; i++) {
+			if (gids[i] <= 0) continue;
+			char gid_s[32];
+			snprintf(gid_s, sizeof(gid_s), "%" PRId64, gids[i]);
+			const char *params[1] = {gid_s};
+			hw_app_pg_result res = {0};
+			if (compat_pg_exec(st->pg,
+			                   "SELECT g.group_id, g.name, g.description, g.owner_id, oa.account_name, "
+			                   "       (SELECT COUNT(*) FROM roblox_group_members gm WHERE gm.group_id = g.group_id), "
+			                   "       g.public_entry "
+			                   "FROM roblox_groups g JOIN roblox_accounts oa ON oa.account_id = g.owner_id "
+			                   "WHERE g.group_id = $1::bigint LIMIT 1",
+			                   1, params, &res) == 0 &&
+			    res.row_count == 1 && res.rows[0].col_count >= 7) {
+				if (emitted > 0) rc |= hw_buf_append_u8(&b, ',');
+				int64_t gid = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
+				const char *gname = res.rows[0].cols[1] ? res.rows[0].cols[1] : "";
+				const char *gdesc = res.rows[0].cols[2] ? res.rows[0].cols[2] : "";
+				int64_t owner_id = res.rows[0].cols[3] ? strtoll(res.rows[0].cols[3], NULL, 10) : 0;
+				const char *oname = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
+				int64_t mcnt = res.rows[0].cols[5] ? strtoll(res.rows[0].cols[5], NULL, 10) : 0;
+				int pub = (res.rows[0].cols[6] && res.rows[0].cols[6][0] == 't') ? 1 : 0;
+				rc |= buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", gid);
+				rc |= buf_json_str_empty(&b, gname);
+				rc |= buf_puts(&b, ",\"description\":");
+				rc |= buf_json_str_empty(&b, gdesc);
+				rc |= buf_printf(&b, ",\"owner\":{\"id\":%" PRId64 ",\"name\":", owner_id);
+				rc |= buf_json_str_empty(&b, oname);
+				rc |= buf_printf(&b,
+				                 "},\"memberCount\":%" PRId64 ",\"publicEntryAllowed\":%s,\"hasVerifiedBadge\":false}",
+				                 mcnt, pub ? "true" : "false");
+				emitted++;
+			}
+			compat_pg_result_free(&res);
+		}
+	}
+	rc |= buf_puts(&b, "]}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
+}
+
+static int handle_group_users_v2(const compat_state *st, int64_t gid, const hw_app_http_req *req,
+                                 hw_app_http_resp *resp, int is_head) {
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[");
+	if (rc == 0 && st && st->pg && gid > 0) {
+		char gid_s[32];
+		snprintf(gid_s, sizeof(gid_s), "%" PRId64, gid);
+		int limit = query_get_limit(req->query, 50, 100);
+		char lim_s[16];
+		snprintf(lim_s, sizeof(lim_s), "%d", limit);
+
+		char user_csv[512] = {0};
+		int64_t uids[COMPAT_MAX_BATCH_IDS];
+		size_t n_uids = 0;
+		if (req->query && query_get_param(req->query, "userIds", user_csv, sizeof(user_csv)) && user_csv[0]) {
+			n_uids = parse_signed_id_csv(user_csv, uids, COMPAT_MAX_BATCH_IDS);
+		}
+
+		int emitted = 0;
+		if (n_uids > 0) {
+			for (size_t i = 0; rc == 0 && i < n_uids; i++) {
+				if (uids[i] <= 0) continue;
+				char uid_s[32];
+				snprintf(uid_s, sizeof(uid_s), "%" PRId64, uids[i]);
+				const char *params[2] = {gid_s, uid_s};
+				hw_app_pg_result res = {0};
+				if (compat_pg_exec(st->pg,
+				                   "SELECT m.account_id, a.account_name, a.display_name, r.role_id, r.name, r.rank "
+				                   "FROM roblox_group_members m "
+				                   "JOIN roblox_accounts a ON a.account_id = m.account_id "
+				                   "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+				                   "WHERE m.group_id = $1::bigint AND m.account_id = $2::bigint LIMIT 1",
+				                   2, params, &res) == 0 &&
+				    res.row_count == 1 && res.rows[0].col_count >= 6) {
+					if (emitted > 0) rc |= hw_buf_append_u8(&b, ',');
+					int64_t qid = res.rows[0].cols[0] ? strtoll(res.rows[0].cols[0], NULL, 10) : 0;
+					const char *uname = res.rows[0].cols[1] ? res.rows[0].cols[1] : "";
+					const char *dname = (res.rows[0].cols[2] && res.rows[0].cols[2][0]) ? res.rows[0].cols[2] : uname;
+					int64_t rid = res.rows[0].cols[3] ? strtoll(res.rows[0].cols[3], NULL, 10) : 0;
+					const char *rname = res.rows[0].cols[4] ? res.rows[0].cols[4] : "";
+					int rank = res.rows[0].cols[5] ? atoi(res.rows[0].cols[5]) : 0;
+					rc |= buf_printf(&b,
+					                 "{\"userId\":%" PRId64 ",\"groupId\":%" PRId64 ",\"user\":{\"userId\":%" PRId64
+					                 ",\"username\":",
+					                 qid, gid, qid);
+					rc |= buf_json_str_empty(&b, uname);
+					rc |= buf_puts(&b, ",\"displayName\":");
+					rc |= buf_json_str_empty(&b, dname);
+					rc |= buf_printf(&b, "},\"role\":{\"id\":%" PRId64 ",\"name\":", rid);
+					rc |= buf_json_str_empty(&b, rname);
+					rc |= buf_printf(&b, ",\"rank\":%d}}", rank);
+					emitted++;
+				}
+				compat_pg_result_free(&res);
+			}
+		} else {
+			char role_param[32] = {0};
+			int64_t filter_rid = 0;
+			if (req->query && query_get_param(req->query, "roleId", role_param, sizeof(role_param)) && role_param[0]) {
+				filter_rid = strtoll(role_param, NULL, 10);
+			}
+			hw_app_pg_result res = {0};
+			int qrc;
+			if (filter_rid > 0) {
+				char rid_s[32];
+				snprintf(rid_s, sizeof(rid_s), "%" PRId64, filter_rid);
+				const char *params[3] = {gid_s, rid_s, lim_s};
+				qrc = compat_pg_exec(st->pg,
+				                     "SELECT m.account_id, a.account_name, a.display_name, r.role_id, r.name, r.rank "
+				                     "FROM roblox_group_members m "
+				                     "JOIN roblox_accounts a ON a.account_id = m.account_id "
+				                     "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+				                     "WHERE m.group_id = $1::bigint AND m.role_id = $2::bigint "
+				                     "ORDER BY r.rank DESC, m.joined_at ASC LIMIT $3::int",
+				                     3, params, &res);
+			} else {
+				const char *params[2] = {gid_s, lim_s};
+				qrc = compat_pg_exec(
+				    st->pg,
+				    "SELECT m.account_id, a.account_name, a.display_name, r.role_id, r.name, r.rank "
+				    "FROM roblox_group_members m "
+				    "JOIN roblox_accounts a ON a.account_id = m.account_id "
+				    "JOIN roblox_group_roles r ON r.role_id = m.role_id "
+				    "WHERE m.group_id = $1::bigint ORDER BY r.rank DESC, m.joined_at ASC LIMIT $2::int",
+				    2, params, &res);
+			}
+			if (qrc == 0) {
+				for (size_t i = 0; rc == 0 && i < res.row_count; i++) {
+					if (res.rows[i].col_count < 6) continue;
+					if (emitted > 0) rc |= hw_buf_append_u8(&b, ',');
+					int64_t qid = res.rows[i].cols[0] ? strtoll(res.rows[i].cols[0], NULL, 10) : 0;
+					const char *uname = res.rows[i].cols[1] ? res.rows[i].cols[1] : "";
+					const char *dname = (res.rows[i].cols[2] && res.rows[i].cols[2][0]) ? res.rows[i].cols[2] : uname;
+					int64_t rid = res.rows[i].cols[3] ? strtoll(res.rows[i].cols[3], NULL, 10) : 0;
+					const char *rname = res.rows[i].cols[4] ? res.rows[i].cols[4] : "";
+					int rank = res.rows[i].cols[5] ? atoi(res.rows[i].cols[5]) : 0;
+					rc |= buf_printf(&b,
+					                 "{\"userId\":%" PRId64 ",\"groupId\":%" PRId64 ",\"user\":{\"userId\":%" PRId64
+					                 ",\"username\":",
+					                 qid, gid, qid);
+					rc |= buf_json_str_empty(&b, uname);
+					rc |= buf_puts(&b, ",\"displayName\":");
+					rc |= buf_json_str_empty(&b, dname);
+					rc |= buf_printf(&b, "},\"role\":{\"id\":%" PRId64 ",\"name\":", rid);
+					rc |= buf_json_str_empty(&b, rname);
+					rc |= buf_printf(&b, ",\"rank\":%d}}", rank);
+					emitted++;
+				}
+			}
+			compat_pg_result_free(&res);
+		}
+	}
+	rc |= buf_puts(&b, "]}");
+	int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
+	hw_buf_free(&b);
+	return out;
 }
 
 // ---- Endpoint handlers: Presence, Thumbnails, Badges, Events, Trades, Chat, Auth --------------
@@ -4340,17 +4634,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 			return is_options ? resp_send_options(resp) : rc;
 		}
 		if (match_id_path(path_buf, "/v1/groups/", "/roles", &id)) {
-			hw_buf rb;
-			hw_buf_init(&rb);
-			int rc = (buf_printf(&rb,
-			                     "{\"groupId\":%" PRId64
-			                     ",\"roles\":[{\"id\":1,\"name\":\"Member\",\"rank\":1,\"memberCount\":100},"
-			                     "{\"id\":100,\"name\":\"Admin\",\"rank\":255,\"memberCount\":1}]}",
-			                     id) == 0)
-			             ? resp_send_json(resp, 200, &rb, is_head)
-			             : -1;
-			hw_buf_free(&rb);
-			return is_options ? resp_send_options(resp) : rc;
+			return is_options ? resp_send_options(resp) : handle_group_roles_v1(st, id, resp, is_head);
 		}
 		long long gp_buy = 0;
 		int gp_m = 0;
@@ -4450,37 +4734,10 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return handle_economy_asset_details_v2(st, pid, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/groups") == 0 || strcmp(path_buf, "/v2/groups/") == 0) {
-		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+		return is_options ? resp_send_options(resp) : handle_groups_v2_batch(st, req, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v2/groups/", "/users", &id)) {
-		if (is_options) return resp_send_options(resp);
-		if (id == 1200769 && req->query && strstr(req->query, "userIds=")) {
-			const char *p = strstr(req->query, "userIds=") + 8;
-			hw_buf b;
-			hw_buf_init(&b);
-			int rc = buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[");
-			int emitted = 0;
-			while (*p && *p != '&' && rc == 0) {
-				char *endp = NULL;
-				int64_t qid = strtoll(p, &endp, 10);
-				if (endp == p) break;
-				if (is_admin_account_id(st, qid)) {
-					if (emitted > 0) rc |= hw_buf_append_u8(&b, ',');
-					rc |= buf_printf(&b,
-					                 "{\"userId\":%" PRId64
-					                 ",\"groupId\":1200769,\"role\":{\"id\":100,\"name\":\"Admin\",\"rank\":255}}",
-					                 qid);
-					emitted++;
-				}
-				p = (*endp == ',') ? endp + 1 : endp;
-			}
-			rc |= buf_puts(&b, "]}");
-			int out = (rc == 0) ? resp_send_json(resp, 200, &b, is_head) : -1;
-			hw_buf_free(&b);
-			return out;
-		}
-		return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
-		                             is_head);
+		return is_options ? resp_send_options(resp) : handle_group_users_v2(st, id, req, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_metadata(resp, is_head);
@@ -4489,10 +4746,10 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : handle_groups_search_metadata(resp, is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/search") == 0) {
-		return is_options ? resp_send_options(resp) : handle_groups_search(req, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_groups_search(st, req, resp, is_head);
 	}
 	if (match_id_path(path_buf, "/v1/groups/", "", &id)) {
-		return is_options ? resp_send_options(resp) : handle_group_by_id(id, resp, is_head);
+		return is_options ? resp_send_options(resp) : handle_group_by_id(st, id, resp, is_head);
 	}
 
 	// ---- Presence, Thumbnails, Badges, Events, Trades, Chat, Notifications, Auth ----

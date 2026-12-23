@@ -2,94 +2,269 @@
 import Shell from '../layouts/Shell.astro';
 ---
 <Shell title="Communities" activePath="/communities">
+  <style>
+    .comm-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .comm-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+    .comm-search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .comm-card {
+      display: grid;
+      grid-template-columns: 64px minmax(0, 1fr) auto;
+      gap: 14px;
+      align-items: center;
+      padding: 14px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+      background: var(--rbx-surface, #fff);
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .comm-card:hover {
+      border-color: var(--rbx-accent, #0070f3);
+      transform: translateY(-1px);
+    }
+    .comm-emblem {
+      width: 64px;
+      height: 64px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      color: #fff;
+      font-weight: 800;
+      font-size: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .comm-emblem img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .comm-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .comm-name {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--rbx-text, #111);
+    }
+    .comm-desc {
+      font-size: 13px;
+      color: var(--rbx-text-muted, #666);
+      margin-top: 3px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .comm-meta {
+      font-size: 12px;
+      color: var(--rbx-text-muted, #666);
+      margin-top: 6px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .comm-shout {
+      margin-top: 6px;
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(37, 99, 235, 0.08);
+      color: var(--rbx-text-secondary, #333);
+    }
+    .comm-count-pill {
+      font-size: 12px;
+      color: var(--rbx-text-muted, #666);
+    }
+  </style>
+
   <div class="rbx-page-header">
-    <h1 class="rbx-page-title">Communities</h1>
-    <div style="display:flex;gap:8px;align-items:center">
-      <input id="comm-search" type="search" class="rbx-input" placeholder="Search communities..." style="width:220px" />
-      <button id="comm-search-btn" type="button" class="rbx-btn rbx-btn-sm">Search</button>
+    <div>
+      <h1 class="rbx-page-title">Communities</h1>
+      <div id="comm-count" class="comm-count-pill">Browse, join, and create communities</div>
+    </div>
+    <div class="comm-search-row">
+      <input id="comm-search" type="search" class="rbx-input" placeholder="Search communities..." style="width:240px" />
+      <button id="comm-search-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">Search</button>
+      <button id="comm-clear-btn" type="button" class="rbx-btn rbx-btn-sm" hidden>Clear</button>
     </div>
   </div>
 
-  <div class="rbx-two-col">
+  <div class="comm-layout">
     <section>
-      <h2 class="rbx-section-title" style="margin-bottom:12px">Discover Communities</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h2 id="comm-heading" class="rbx-section-title" style="margin:0">Discover Communities</h2>
+      </div>
       <div id="comm-list" style="display:flex;flex-direction:column;gap:10px">Loading communities...</div>
     </section>
 
-    <aside class="rbx-panel">
-      <h2 style="margin:0 0 12px;font-size:16px">Create Community</h2>
+    <aside class="rbx-panel" style="position:sticky;top:76px">
+      <h2 style="margin:0 0 6px;font-size:17px">Create a Community</h2>
+      <p style="margin:0 0 14px;font-size:12px;color:var(--rbx-text-muted)">
+        Start a group with default Member, Admin, and Owner roles. You can customize roles and permissions after creation.
+      </p>
       <form id="comm-create-form">
         <div class="rbx-field">
           <label class="rbx-label" for="comm-name">Community Name</label>
-          <input id="comm-name" name="name" minlength="3" class="rbx-input" placeholder="e.g. Builders Club" required />
+          <input id="comm-name" name="name" minlength="3" maxlength="60" class="rbx-input" placeholder="e.g. Builders Club" required />
         </div>
         <div class="rbx-field">
           <label class="rbx-label" for="comm-desc">Description</label>
-          <textarea id="comm-desc" name="description" class="rbx-textarea" placeholder="What is your community about?"></textarea>
+          <textarea id="comm-desc" name="description" rows="4" maxlength="500" class="rbx-textarea" placeholder="Tell members what your community is about..."></textarea>
         </div>
-        <button type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Create Community</button>
+        <div class="rbx-field">
+          <label class="rbx-label" for="comm-emblem">Emblem URL (optional)</label>
+          <input id="comm-emblem" name="emblemUrl" type="url" class="rbx-input" placeholder="https://..." />
+        </div>
+        <button id="comm-create-btn" type="submit" class="rbx-btn rbx-btn-primary" style="width:100%">Create Community</button>
       </form>
     </aside>
   </div>
 
   <script>
-    import { GroupsApi, escapeHtml } from '../lib/api';
+    import { apiFetch, GroupsApi, escapeHtml } from '../lib/api';
     import { renderEmptyState } from '../lib/render';
 
+    interface CommunityRow {
+      id: number;
+      name: string;
+      description?: string;
+      emblemUrl?: string;
+      memberCount: number;
+      publicEntryAllowed?: boolean;
+      shout?: { body?: string };
+      owner?: { userId?: number; username?: string };
+    }
+
     const listEl = document.getElementById('comm-list');
+    const countEl = document.getElementById('comm-count');
+    const headingEl = document.getElementById('comm-heading');
     const searchEl = document.getElementById('comm-search') as HTMLInputElement | null;
+    const clearBtn = document.getElementById('comm-clear-btn') as HTMLButtonElement | null;
     const initQ = new URLSearchParams(window.location.search).get('q') || '';
     if (searchEl && initQ) searchEl.value = initQ;
 
+    function initialLetter(name: string): string {
+      const ch = (name || 'C').trim().charAt(0).toUpperCase();
+      return /[A-Z0-9]/.test(ch) ? ch : 'C';
+    }
+
     async function loadGroups(): Promise<void> {
       if (!listEl) return;
+      const q = (searchEl?.value || '').trim();
+      if (clearBtn) clearBtn.hidden = !q;
+      if (headingEl) headingEl.textContent = q ? `Search results for "${q}"` : 'Discover Communities';
       try {
-        const res = await GroupsApi.list((searchEl?.value || '').trim() || undefined);
-        const groups = res.data || [];
+        const res = await GroupsApi.list(q || undefined);
+        const groups = (res.data || []) as CommunityRow[];
+        if (countEl) {
+          countEl.textContent = `${groups.length} ${groups.length === 1 ? 'community' : 'communities'}${q ? ' matched' : ' available'}`;
+        }
         if (!groups.length) {
-          listEl.innerHTML = renderEmptyState('No communities found', 'Create the first community using the form on the right.');
+          listEl.innerHTML = renderEmptyState(
+            q ? 'No matching communities' : 'No communities yet',
+            q ? 'Try a different search term or create a new community.' : 'Create the first community using the form on the right.',
+          );
           return;
         }
         listEl.innerHTML = groups
-          .map(
-            (g) => `
-            <a href="/groups/${g.id}" class="rbx-server-card" style="text-decoration:none">
-              <div>
-                <strong>${escapeHtml(g.name)}</strong>
-                <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:2px">
-                  ${escapeHtml(g.description || 'No description')}
+          .map((g) => {
+            const emblem = g.emblemUrl
+              ? `<img src="${escapeHtml(g.emblemUrl)}" alt="${escapeHtml(g.name)}" />`
+              : escapeHtml(initialLetter(g.name));
+            const pubBadge = g.publicEntryAllowed === false
+              ? '<span class="rbx-pill">Invite Only</span>'
+              : '<span class="rbx-pill">Public</span>';
+            const shoutHtml = g.shout?.body
+              ? `<div class="comm-shout"><strong>Shout:</strong> ${escapeHtml(g.shout.body)}</div>`
+              : '';
+            return `
+            <a href="/groups/${g.id}" class="comm-card">
+              <div class="comm-emblem">${emblem}</div>
+              <div style="min-width:0">
+                <div class="comm-title-row">
+                  <span class="comm-name">${escapeHtml(g.name)}</span>
+                  ${pubBadge}
                 </div>
-                <div style="font-size:11px;color:var(--rbx-text-muted);margin-top:4px">
-                  Owner: ${escapeHtml(g.owner?.username || 'Unknown')} · ${g.memberCount} member(s)
+                <div class="comm-desc">${escapeHtml(g.description || 'No description provided.')}</div>
+                ${shoutHtml}
+                <div class="comm-meta">
+                  <span>Owner: <strong>${escapeHtml(g.owner?.username || 'Unknown')}</strong></span>
+                  <span>${g.memberCount} ${g.memberCount === 1 ? 'member' : 'members'}</span>
                 </div>
               </div>
-              <span class="rbx-btn rbx-btn-sm">View</span>
-            </a>`,
-          )
+              <span class="rbx-btn rbx-btn-sm">Open</span>
+            </a>`;
+          })
           .join('');
       } catch (err) {
         listEl.innerHTML = renderEmptyState('Could not load communities', err instanceof Error ? err.message : 'Request failed');
       }
     }
 
-    document.getElementById('comm-search-btn')?.addEventListener('click', () => void loadGroups());
+    document.getElementById('comm-search-btn')?.addEventListener('click', () => {
+      const q = (searchEl?.value || '').trim();
+      const url = new URL(window.location.href);
+      if (q) url.searchParams.set('q', q);
+      else url.searchParams.delete('q');
+      window.history.replaceState({}, '', url.toString());
+      void loadGroups();
+    });
+    clearBtn?.addEventListener('click', () => {
+      if (searchEl) searchEl.value = '';
+      const url = new URL(window.location.href);
+      url.searchParams.delete('q');
+      window.history.replaceState({}, '', url.toString());
+      void loadGroups();
+    });
     searchEl?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') void loadGroups();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('comm-search-btn')?.click();
+      }
     });
 
     const createForm = document.getElementById('comm-create-form') as HTMLFormElement | null;
+    const createBtn = document.getElementById('comm-create-btn') as HTMLButtonElement | null;
     createForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(createForm);
+      const name = String(fd.get('name') || '').trim();
+      const description = String(fd.get('description') || '').trim();
+      const emblemUrl = String(fd.get('emblemUrl') || '').trim();
+      if (createBtn) createBtn.disabled = true;
       try {
-        const res = await GroupsApi.create(
-          String(fd.get('name') || '').trim(),
-          String(fd.get('description') || '').trim(),
-        );
+        const res = await apiFetch<{ id: number; ok: boolean }>('/roblox/groups', {
+          method: 'POST',
+          body: JSON.stringify({ name, description, emblemUrl }),
+        });
         window.rbxToast?.('Community created!', 'success');
         window.location.href = `/groups/${res.id}`;
       } catch (err) {
         window.rbxToast?.(err instanceof Error ? err.message : 'Create failed (sign in required)', 'error');
+      } finally {
+        if (createBtn) createBtn.disabled = false;
       }
     });
 

@@ -33,6 +33,28 @@ import Table from '../components/Table.astro';
   </div>
 
   <div id="tix-authed-content" hidden>
+    <div id="tix-weekend-banner" class="rbx-tix-weekend-banner rbx-section" hidden>
+      <span class="rbx-tix-weekend-badge">2X</span>
+      <span>Weekend bonus active (Sat-Sun UTC): all daily Tix rewards are doubled!</span>
+    </div>
+
+    <section class="rbx-panel rbx-tix-panel rbx-section" aria-labelledby="tix-calendar-heading">
+      <div class="rbx-tix-cal-head">
+        <div>
+          <h2 id="tix-calendar-heading" class="rbx-tix-panel-title">10-Day Login Streak Calendar</h2>
+          <p id="tix-calendar-meta" class="rbx-tix-meta">
+            Streak: -- / 10. Day 10 awards a <strong>1,000 R$</strong> Robux bonus plus Tix.
+          </p>
+        </div>
+        <button id="tix-open-modal-btn" type="button" class="rbx-btn rbx-btn-sm">
+          Open Calendar Modal
+        </button>
+      </div>
+      <div id="tix-calendar-grid" class="rbx-tix-cal-grid">
+        <div class="rbx-tix-cal-loading">Loading streak calendar...</div>
+      </div>
+    </section>
+
     <div class="rbx-two-col rbx-section">
       <section class="rbx-panel rbx-tix-panel" aria-labelledby="tix-daily-heading">
         <h2 id="tix-daily-heading" class="rbx-tix-panel-title">Daily Grant</h2>
@@ -238,6 +260,157 @@ import Table from '../components/Table.astro';
       font-size: 13px;
       color: var(--rbx-text-muted);
     }
+
+    .rbx-tix-weekend-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: linear-gradient(90deg, rgba(245, 184, 46, 0.22), rgba(245, 158, 11, 0.08));
+      border: 1px solid rgba(245, 184, 46, 0.6);
+      color: #fde68a;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .rbx-tix-weekend-banner[hidden] {
+      display: none;
+    }
+
+    .rbx-tix-weekend-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f5b82e;
+      color: #191b1d;
+      font-size: 11px;
+      font-weight: 900;
+    }
+
+    .rbx-tix-cal-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .rbx-tix-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 720px) {
+      .rbx-tix-cal-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .rbx-tix-cal-loading {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 20px;
+      font-size: 13px;
+      color: var(--rbx-text-muted);
+    }
+
+    .rbx-tix-cal-tile {
+      position: relative;
+      border-radius: 10px;
+      background: #191b1d;
+      border: 1px solid #393b3d;
+      padding: 12px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-height: 112px;
+      text-align: center;
+      color: #f7f7f8;
+    }
+
+    .rbx-tix-cal-tile[data-status='claimable'] {
+      border-color: #00b06f;
+      box-shadow: 0 0 0 2px rgba(0, 176, 111, 0.3);
+      background: #1d2622;
+    }
+
+    .rbx-tix-cal-tile[data-status='claimed'] {
+      opacity: 0.72;
+      border-color: #2f5c4a;
+    }
+
+    .rbx-tix-cal-tile[data-finale='true'] {
+      background: linear-gradient(160deg, #3c2f10 0%, #1d1a10 65%, #2b2109 100%);
+      border-color: #f5b82e;
+    }
+
+    .rbx-tix-cal-day {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #bdbebe;
+    }
+
+    .rbx-tix-cal-tile[data-finale='true'] .rbx-tix-cal-day {
+      color: #fde68a;
+    }
+
+    .rbx-tix-cal-val {
+      font-size: 13px;
+      font-weight: 800;
+      color: #ffffff;
+    }
+
+    .rbx-tix-cal-robux {
+      display: inline-flex;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f5b82e, #f59e0b);
+      color: #191b1d;
+      font-size: 11px;
+      font-weight: 900;
+    }
+
+    .rbx-tix-cal-2x {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #f5b82e;
+      color: #191b1d;
+      font-size: 9px;
+      font-weight: 900;
+    }
+
+    .rbx-tix-cal-state {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 999px;
+    }
+
+    .rbx-tix-cal-tile[data-status='claimed'] .rbx-tix-cal-state {
+      background: rgba(0, 176, 111, 0.2);
+      color: #4ade80;
+    }
+
+    .rbx-tix-cal-tile[data-status='claimable'] .rbx-tix-cal-state {
+      background: #00b06f;
+      color: #ffffff;
+    }
+
+    .rbx-tix-cal-tile[data-status='locked'] .rbx-tix-cal-state {
+      background: #2b2d30;
+      color: #9b9d9f;
+    }
   </style>
 
   <script>
@@ -268,6 +441,99 @@ import Table from '../components/Table.astro';
     const historyTableWrap = document.getElementById('tix-history-table-wrap');
     const historyTbody = document.querySelector('#tix-tx-table tbody');
     const historyEmptyEl = document.getElementById('tix-history-empty');
+
+    const weekendBannerEl = document.getElementById('tix-weekend-banner');
+    const calendarMetaEl = document.getElementById('tix-calendar-meta');
+    const calendarGridEl = document.getElementById('tix-calendar-grid');
+    const openModalBtn = document.getElementById('tix-open-modal-btn');
+
+    interface DailyDay {
+      day: number;
+      baseTix: number;
+      effectiveTix: number;
+      robuxBonus: number;
+      status: 'claimed' | 'claimable' | 'locked';
+      weekendBonus: boolean;
+    }
+
+    interface DailyStatusPayload {
+      ok: boolean;
+      canClaimToday: boolean;
+      streak: number;
+      currentDay: number;
+      cycleDays: number;
+      isWeekend: boolean;
+      multiplier: number;
+      todayBaseTix: number;
+      todayRewardTix: number;
+      todayRewardRobux: number;
+      nextClaimUtc: string;
+      days: DailyDay[];
+    }
+
+    function renderDailyCalendar(data: DailyStatusPayload): void {
+      if (weekendBannerEl) weekendBannerEl.hidden = !data.isWeekend;
+      if (calendarMetaEl) {
+        calendarMetaEl.innerHTML =
+          `Streak: <strong>${data.streak} / ${data.cycleDays || 10}</strong> (Day ${data.currentDay})` +
+          (data.isWeekend ? ' · <strong>2x Weekend Tix active</strong>' : '') +
+          ' · Day 10 awards a <strong>1,000 R$</strong> Robux bonus plus Tix.';
+      }
+      if (dailyAmountEl && data.todayRewardTix > 0) {
+        const suffix = data.todayRewardRobux > 0 ? ` + ${data.todayRewardRobux.toLocaleString()} R$` : '';
+        dailyAmountEl.textContent = `${data.todayRewardTix.toLocaleString()}${suffix}`;
+      }
+      if (!calendarGridEl) return;
+      const days = Array.isArray(data.days) ? data.days : [];
+      calendarGridEl.innerHTML = days
+        .map((d) => {
+          const isFinale = d.day === 10 || d.robuxBonus > 0;
+          const statusLabel = d.status === 'claimed' ? 'Claimed' : d.status === 'claimable' ? 'Today' : 'Locked';
+          const twoX = d.weekendBonus ? '<span class="rbx-tix-cal-2x">2X</span>' : '';
+          const robuxTag =
+            d.robuxBonus > 0
+              ? `<span class="rbx-tix-cal-robux">${d.robuxBonus.toLocaleString()} R$</span>`
+              : '';
+          return `
+            <div class="rbx-tix-cal-tile" data-status="${escapeHtml(d.status)}" data-finale="${isFinale ? 'true' : 'false'}">
+              ${twoX}
+              <span class="rbx-tix-cal-day">${isFinale ? 'Day 10 Finale' : `Day ${d.day}`}</span>
+              <img src="/icons/roblox/tix.png" alt="" width="24" height="24" />
+              <span class="rbx-tix-cal-val">${d.effectiveTix.toLocaleString()} Tix</span>
+              ${robuxTag}
+              <span class="rbx-tix-cal-state">${statusLabel}</span>
+            </div>`;
+        })
+        .join('');
+    }
+
+    async function loadDailyStatus(): Promise<void> {
+      try {
+        const res = await fetch('/roblox/tix/daily/status', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as DailyStatusPayload;
+        renderDailyCalendar(data);
+        applyDailyState(data.canClaimToday, data.nextClaimUtc);
+      } catch {
+        // Ignore; balance endpoint still drives basic state.
+      }
+    }
+
+    openModalBtn?.addEventListener('click', () => {
+      window.dispatchEvent(new CustomEvent('rbx:open-daily-reward'));
+    });
+
+    window.addEventListener('rbx:daily-reward-claimed', (ev) => {
+      const detail = (ev as CustomEvent<Partial<DailyStatusPayload> & { tixUnits?: number; robuxUnits?: number }>).detail;
+      if (detail && typeof detail.tixUnits === 'number' && typeof detail.robuxUnits === 'number') {
+        updateBalances(detail.tixUnits, detail.robuxUnits);
+      }
+      void loadDailyStatus();
+      void loadTransactions();
+    });
 
     let config: TixConfigResponse | null = null;
     let currentTixUnits = 0;
@@ -482,6 +748,7 @@ import Table from '../components/Table.astro';
         const bal = await TixApi.claimDaily();
         applyBalanceResponse(bal);
         setStatus(dailyStatusEl, 'Daily grant claimed.', 'success');
+        void loadDailyStatus();
         void loadTransactions();
       } catch (err) {
         if (err instanceof ApiError && (err.status === 409 || err.message === 'already_claimed')) {
@@ -569,7 +836,7 @@ import Table from '../components/Table.astro';
         const bal = await TixApi.balance();
         showSignedIn();
         applyBalanceResponse(bal);
-        await loadTransactions();
+        await Promise.all([loadDailyStatus(), loadTransactions()]);
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           showSignedOut();
