@@ -135,9 +135,14 @@ jobs:
           build/release/holywisp --version
           build/release/holywisp-client --help > /dev/null
           ldd build/release/holywisp
-          # Only the server checks password hashes: the client must start where libcrypt is not.
-          readelf -d build/release/holywisp-client > needed.txt
-          if grep -F libcrypt needed.txt; then echo "::error::holywisp-client links libcrypt"; exit 1; fi
+          # crypt(3) is resolved at runtime via dlopen/dlsym: neither binary may hard-link libcrypt.so.1 or libcrypt.so.2.
+          for bin in build/release/holywisp build/release/holywisp-client; do
+            readelf -d "$bin" > needed.txt
+            if grep -E 'NEEDED.*libcrypt\.so\.[12]' needed.txt; then
+              echo "::error::$bin has a hard DT_NEEDED on libcrypt.so.1 or libcrypt.so.2"
+              exit 1
+            fi
+          done
 
       - name: Package
         env:
@@ -336,28 +341,17 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           ZIG_TARGET: ${{ matrix.zig_target }}
-          SYS_NAME: ${{ matrix.sys_name }}
-          SYS_PROC: ${{ matrix.sys_proc }}
           EXT: ${{ matrix.ext }}
           ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$PATH"
           ZIG_BIN="$(command -v zig || command -v python-zig)"
-          mkdir -p build/zig-wrap
-          printf '#!/bin/sh\nexec "%s" cc -target %s "$@"\n' "$ZIG_BIN" "$ZIG_TARGET" > build/zig-wrap/cc
-          printf '#!/bin/sh\nexec "%s" c++ -target %s "$@"\n' "$ZIG_BIN" "$ZIG_TARGET" > build/zig-wrap/cxx
-          printf '#!/bin/sh\nexec "%s" ar "$@"\n' "$ZIG_BIN" > build/zig-wrap/ar
-          printf '#!/bin/sh\nexec "%s" ranlib "$@"\n' "$ZIG_BIN" > build/zig-wrap/ranlib
-          chmod +x build/zig-wrap/cc build/zig-wrap/cxx build/zig-wrap/ar build/zig-wrap/ranlib
           cmake -S . -B "build/cross-$PLATFORM" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME="$SYS_NAME" \
-            -DCMAKE_SYSTEM_PROCESSOR="$SYS_PROC" \
-            -DCMAKE_C_COMPILER="$PWD/build/zig-wrap/cc" \
-            -DCMAKE_CXX_COMPILER="$PWD/build/zig-wrap/cxx" \
-            -DCMAKE_AR="$PWD/build/zig-wrap/ar" \
-            -DCMAKE_RANLIB="$PWD/build/zig-wrap/ranlib" \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/zig-toolchain.cmake \
+            -DHW_ZIG="$ZIG_BIN" \
+            -DHW_ZIG_TARGET="$ZIG_TARGET" \
             -DHW_BUILD_TESTS=OFF \
             -DHW_LTO=OFF \
             -DHW_WITH_OPENSSL=OFF \
@@ -366,7 +360,9 @@ jobs:
           stage="build/stage/holywisp-$PLATFORM"
           mkdir -p "$stage" out
           cp "build/cross-$PLATFORM/holywisp$EXT" "$stage/"
-          cp "build/cross-$PLATFORM/holywisp-client$EXT" "$stage/"
+          if [ -f "build/cross-$PLATFORM/holywisp-client$EXT" ]; then
+            cp "build/cross-$PLATFORM/holywisp-client$EXT" "$stage/"
+          fi
           cp holywisp.conf.example "$stage/holywisp.conf"
           if [ "$ARCHIVE" = "zip" ]; then
             (cd build/stage && zip -rq "$OLDPWD/out/holywisp-$PLATFORM.zip" "holywisp-$PLATFORM")
