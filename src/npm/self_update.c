@@ -12,6 +12,8 @@
 #include "holywisp/sha256.h"
 #include "holywisp/sha512.h"
 
+#include "doctor.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -160,32 +162,6 @@ static int self_mkdir_p(const char *path) {
 	return 0;
 }
 
-static int self_write_file_mode(const char *path, const void *data, size_t len, mode_t mode) {
-	char tmp[1088];
-	int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
-	if (n <= 0 || (size_t)n >= sizeof(tmp)) return -1;
-	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-	if (fd < 0) return -1;
-	const uint8_t *p = (const uint8_t *)data;
-	size_t left = len;
-	while (left > 0) {
-		ssize_t w = write(fd, p, left);
-		if (w < 0) {
-			if (errno == EINTR) continue;
-			close(fd);
-			unlink(tmp);
-			return -1;
-		}
-		p += (size_t)w;
-		left -= (size_t)w;
-	}
-	if (fsync(fd) != 0 || close(fd) != 0 || rename(tmp, path) != 0) {
-		unlink(tmp);
-		return -1;
-	}
-	return 0;
-}
-
 static void self_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
 	static const char HEX[] = "0123456789abcdef";
 	uint8_t dig[HW_SHA256_LEN];
@@ -226,6 +202,24 @@ static int self_parse_sha256sums(const char *sums, const char *asset, char out_h
 		p = nl + 1;
 	}
 	return -1;
+}
+
+/* First line of `<bin> version` (stdout and stderr, so a loader error shows up too), trimmed. Returns 0 when
+ * the binary ran and exited 0. Paths with a quote are refused, they cannot be passed to sh safely. */
+static int self_run_version_line(const char *bin, char *out, size_t cap) {
+	out[0] = '\0';
+	if (strchr(bin, '\'') != NULL || strlen(bin) > 900) return -1;
+	char cmd[1024];
+	snprintf(cmd, sizeof(cmd), "'%s' version 2>&1", bin);
+	FILE *fp = popen(cmd, "r");
+	if (!fp) return -1;
+	if (!fgets(out, (int)cap, fp)) out[0] = '\0';
+	size_t len = strlen(out);
+	while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r' || out[len - 1] == ' ')) out[--len] = '\0';
+	char drain[256];
+	while (fgets(drain, sizeof(drain), fp)) {
+	}
+	return pclose(fp) == 0 ? 0 : -1;
 }
 
 int hw_hnpm_self_install_cli(int argc, char **argv) {
@@ -292,11 +286,9 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 	char native_dir[544];
 	char native_bin[600];
 	char bin_link[640];
-	char mcp_shim[640];
 	snprintf(native_dir, sizeof(native_dir), "%s/bin", hw_home);
-	snprintf(native_bin, sizeof(native_bin), "%s/holywisp", native_dir);
+	snprintf(native_bin, sizeof(native_bin), "%s/holywisp-bin", native_dir);
 	snprintf(bin_link, sizeof(bin_link), "%s/holywisp", bin_dir);
-	snprintf(mcp_shim, sizeof(mcp_shim), "%s/holywisp-mcp", bin_dir);
 
 	if (self_mkdir_p(native_dir) != 0 || self_mkdir_p(bin_dir) != 0) {
 		fprintf(stderr, "holywisp self-install: failed creating %s or %s\n", native_dir, bin_dir);
@@ -322,7 +314,14 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 	} else {
 		const char *asset = self_platform_asset();
 		char sums_url[512];
-		snprintf(sums_url, sizeof(sums_url), "%s/%s/releases/download/%s/SHA256SUMS", release_base, repo, release_tag);
+		char rel_base[400];
+		if (strcmp(release_tag, "latest") == 0) {
+			/* The newest published release, not the prerelease that happens to be tagged "latest". */
+			snprintf(rel_base, sizeof(rel_base), "%s/%s/releases/latest/download", release_base, repo);
+		} else {
+			snprintf(rel_base, sizeof(rel_base), "%s/%s/releases/download/%s", release_base, repo, release_tag);
+		}
+		snprintf(sums_url, sizeof(sums_url), "%s/SHA256SUMS", rel_base);
 		uint8_t *sums_buf = NULL;
 		size_t sums_len = 0;
 		long status = 0;
@@ -350,7 +349,7 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		free(sums_str);
 
 		char tgz_url[600];
-		snprintf(tgz_url, sizeof(tgz_url), "%s/%s/releases/download/%s/%s", release_base, repo, release_tag, asset);
+		snprintf(tgz_url, sizeof(tgz_url), "%s/%s", rel_base, asset);
 		uint8_t *tgz = NULL;
 		size_t tgz_len = 0;
 		long tstatus = 0;
@@ -384,27 +383,74 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		}
 	}
 
+	/* A binary that cannot run, or that has no `version` verb, is never installed over a working one. */
+	char to_ver[160];
+	if (self_run_version_line(staged_path, to_ver, sizeof(to_ver)) != 0) {
+		fprintf(stderr,
+		        "holywisp self-install: %s does not run or has no 'version' verb (%s). Nothing was changed.\n"
+		        "The latest release has no usable native binary yet.\n",
+		        staged_path, to_ver[0] ? to_ver : "no output");
+		return 1;
+	}
+	char from_ver[160];
+	from_ver[0] = '\0';
+	int had_old = access(native_bin, X_OK) == 0;
+	if (had_old && self_run_version_line(native_bin, from_ver, sizeof(from_ver)) != 0 && !from_ver[0]) {
+		snprintf(from_ver, sizeof(from_ver), "unreadable");
+	}
+	char bak_path[700] = "";
+	if (had_old) {
+		char old_sha[65] = "", new_sha[65] = "";
+		if (hw_doctor_sha256_file(native_bin, old_sha) != 0 || hw_doctor_sha256_file(staged_path, new_sha) != 0 ||
+		    strcmp(old_sha, new_sha) != 0) {
+			snprintf(bak_path, sizeof(bak_path), "%s.bak-%lld", native_bin, (long long)time(NULL));
+			if (rename(native_bin, bak_path) != 0) bak_path[0] = '\0';
+		}
+	}
 	if (hw_hnpm_update_apply_staged(staged_path, native_bin) != 0) {
 		fprintf(stderr, "holywisp self-install: failed installing %s -> %s\n", staged_path, native_bin);
+		if (bak_path[0]) (void)rename(bak_path, native_bin);
 		return 1;
 	}
-	if (hw_hnpm_update_apply_staged(native_bin, bin_link) != 0) {
-		fprintf(stderr, "holywisp self-install: failed installing %s -> %s\n", native_bin, bin_link);
-		return 1;
+	if (extract_dir[0]) {
+		/* The staging tree is <extract_dir>/holywisp-<platform>/holywisp. */
+		(void)unlink(staged_path);
+		char *slash = strrchr(staged_path, '/');
+		if (slash) {
+			*slash = '\0';
+			(void)rmdir(staged_path);
+		}
+		(void)rmdir(extract_dir);
 	}
 
-	char mcp_body[768];
-	int mn = snprintf(mcp_body, sizeof(mcp_body), "#!/bin/sh\nexec '%s' mcp \"$@\"\n", bin_link);
-	if (mn > 0 && (size_t)mn < sizeof(mcp_body)) {
-		(void)self_write_file_mode(mcp_shim, mcp_body, (size_t)mn, 0755);
+	/* Shims in the one layout install.sh and `holywisp setup` use: sh shims that exec holywisp-bin. This also
+	 * replaces an ELF or Node shim left at <bin>/holywisp by an older update. */
+	hw_doctor_opts dopts;
+	memset(&dopts, 0, sizeof(dopts));
+	dopts.home_dir = hw_home;
+	dopts.bin_dir = bin_dir;
+	dopts.user_home = home;
+	dopts.self_bin = native_bin;
+	dopts.offline = 1;
+	dopts.skip_system_probes = 1;
+	dopts.is_server_override = 0;
+	hw_doctor_report rep;
+	if (hw_setup_run(&dopts, &rep) != 0) {
+		hw_doctor_print(&rep, "setup", 0, stderr);
+		fprintf(stderr, "holywisp self-install: installed %s but setup reported failures (see above)\n", native_bin);
+		return 1;
 	}
 
 	if (as_json) {
-		printf("{\"ok\":true,\"binary\":\"%s\",\"homeBinary\":\"%s\",\"mcpShim\":\"%s\",\"sha256\":\"%s\"}\n", bin_link,
-		       native_bin, mcp_shim, verified_sha);
+		printf(
+		    "{\"ok\":true,\"binary\":\"%s\",\"nativeBinary\":\"%s\",\"from\":\"%s\",\"to\":\"%s\",\"backup\":\"%s\"}\n",
+		    bin_link, native_bin, from_ver, to_ver, bak_path);
 	} else {
-		printf("holywisp self-install: installed %s (mcp shim: %s)\n", bin_link, mcp_shim);
+		printf("holywisp self-install: %s -> %s\n", from_ver[0] ? from_ver : "(none installed)", to_ver);
+		printf("holywisp self-install: installed %s (shim %s)\n", native_bin, bin_link);
+		if (bak_path[0]) printf("holywisp self-install: previous binary kept at %s\n", bak_path);
 	}
+	(void)verified_sha;
 	return 0;
 }
 

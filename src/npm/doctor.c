@@ -953,6 +953,52 @@ static void check_stale_node_tree(const char *home_dir, int fix, hw_doctor_repor
 	report_add(r, "node-tree", HW_CHECK_FIXED, 0, "removed stale Node.js tree %s", mcp_dir);
 }
 
+/* A holywisp-bin left by an older install, or one that no longer loads (a library it linked is gone),
+ * fails with the version it reports and the way to replace it, not with a loader error later.
+ * Read-only; setup replaces it by copying this binary over it. Silent when it is the same file content. */
+static void check_installed_version(const hw_doctor_opts *opts, const char *home_dir, int fix, hw_doctor_report *r) {
+	if (fix) return;
+	char native_bin[PATH_MAX];
+	char self_bin[PATH_MAX];
+	snprintf(native_bin, sizeof(native_bin), "%.*s/bin/holywisp-bin", (int)(sizeof(native_bin) - 18), home_dir);
+	if (access(native_bin, X_OK) != 0 || resolve_self_bin(opts, self_bin, sizeof(self_bin)) != 0) return;
+	char sha_a[65], sha_b[65];
+	if (files_have_same_sha256(self_bin, native_bin, sha_a, sha_b) != 0) return;
+	char q[PATH_MAX], cmd[PATH_MAX + 32], line[256];
+	if (sh_quote_into(native_bin, q, sizeof(q)) != 0) return;
+	snprintf(cmd, sizeof(cmd), "%s version 2>&1", q);
+	int rc = run_cmd_capture_line(cmd, line, sizeof(line));
+	const char *ver = strstr(line, "version ");
+	ver = ver ? ver + 8 : NULL;
+	size_t vl = strlen(HW_VERSION);
+	if (rc == 0 && ver && strncmp(ver, HW_VERSION, vl) == 0 && (ver[vl] == '\0' || ver[vl] == '+')) {
+		report_add(r, "installed-binary", HW_CHECK_PASS, 0, "%s reports %s", native_bin, ver);
+		return;
+	}
+	report_add(r, "installed-binary", HW_CHECK_FAIL, 1,
+	           "%s is stale or broken (%s); this is %s. Run: curl -fsSL "
+	           "https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh",
+	           native_bin, line[0] ? line : "does not run", HW_VERSION);
+}
+
+/* The shim this install wrote must be the holywisp the shell finds. An older holywisp earlier on PATH
+ * (a stale binary or a Node shim from an old install) wins silently otherwise. Silent when no shim is
+ * installed in bin_dir or PATH does not name another one first. */
+static void check_path_shadow(const hw_doctor_opts *opts, const char *bin_dir, hw_doctor_report *r) {
+	const char *path_env = (opts && opts->path_env) ? opts->path_env : getenv("PATH");
+	char shim[PATH_MAX];
+	char found[PATH_MAX];
+	snprintf(shim, sizeof(shim), "%.*s/holywisp", (int)(sizeof(shim) - 10), bin_dir);
+	if (access(shim, X_OK) != 0 || find_in_path(path_env, "holywisp", found, sizeof(found)) != 0) return;
+	char rs[PATH_MAX], rf[PATH_MAX];
+	const char *a = realpath(shim, rs) ? rs : shim;
+	const char *b = realpath(found, rf) ? rf : found;
+	if (strcmp(a, b) == 0 || strcmp(shim, found) == 0) return;
+	report_add(r, "path-shadow", HW_CHECK_FAIL, 1,
+	           "PATH runs %s before the installed %s; remove it or put %s first in PATH, then run: hash -r", found,
+	           shim, bin_dir);
+}
+
 static int run_internal(const hw_doctor_opts *opts, int fix, hw_doctor_report *report) {
 	memset(report, 0, sizeof(*report));
 	char user_home[PATH_MAX];
@@ -987,6 +1033,8 @@ static int run_internal(const hw_doctor_opts *opts, int fix, hw_doctor_report *r
 	check_binary(opts, home_dir, bin_dir, fix, report, target_bin, sizeof(target_bin));
 	check_mcp_shim(opts, home_dir, bin_dir, fix, report);
 	check_stale_node_tree(home_dir, fix, report);
+	check_installed_version(opts, home_dir, fix, report);
+	check_path_shadow(opts, bin_dir, report);
 	check_shared_libs(target_bin, report);
 	check_npmrc(user_home, fix, report);
 	check_registry(opts, registry_url, report);

@@ -499,6 +499,11 @@ endif()
 # Tests --------------------------------------------------------------------------------------
 if(HW_BUILD_TESTS)
   enable_testing()
+  # The built CLI must report the project version it was configured with, so the number a user sees
+  # from `holywisp version` can never drift from CMakeLists.txt (the one place the version lives).
+  add_test(NAME binary_reports_project_version COMMAND holywisp-bin version)
+  set_tests_properties(binary_reports_project_version PROPERTIES
+    PASS_REGULAR_EXPRESSION "holywisp version ${PROJECT_VERSION}([+ \n\r]|$)" TIMEOUT 30)
   function(hw_test name)
     add_executable(${name} tests/${name}.c)
     target_link_libraries(${name} PRIVATE holywisp-server holywisp-client)

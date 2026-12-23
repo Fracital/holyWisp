@@ -153,7 +153,41 @@ magic_kind() {
   esac
 }
 
+# MAJOR.MINOR.PATCH out of "holywisp version 0.5.8+abc123" (or "v0.5.8", "0.5.8-nightly"), empty if none.
+ver_of() {
+  printf '%s\n' "$1" | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^v?[0-9]+\.[0-9]+\.[0-9]+/) {
+    v = $i; sub(/^v/, "", v); match(v, /^[0-9]+\.[0-9]+\.[0-9]+/); print substr(v, 1, RLENGTH); exit } }'
+}
+
+# Prints 1 when version $1 is older than $2 (numeric, major then minor then patch), else 0.
+ver_lt() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) {
+      if (x[i] + 0 < y[i] + 0) { print 1; exit }
+      if (x[i] + 0 > y[i] + 0) { print 0; exit }
+    }
+    print 0 }'
+}
+
+# The version the release being installed must report: from --release-tag vX.Y.Z, else from where
+# /releases/latest redirects. Empty when it cannot be resolved (a --source install, or no curl).
+resolve_expected_ver() {
+  if [ -n "$SOURCE_DIR" ]; then
+    return 0
+  fi
+  if [ "$RELEASE_TAG" != "latest" ]; then
+    ver_of "$RELEASE_TAG"
+    return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    final="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${RELEASE_BASE%/}/$REPO_SLUG/releases/latest" 2>/dev/null || true)"
+    ver_of "${final##*/}"
+  fi
+}
+
 TARGET="$(detect_target)"
+EXPECTED_VER="$(resolve_expected_ver || true)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/holywisp-install.XXXXXX")"
 cleanup() {
   rm -rf "$TMP_DIR"
@@ -229,8 +263,29 @@ fi
 "$STAGED_BIN" version >/dev/null 2>&1 ||
   die "$ASSET_DESC does not understand 'holywisp version', so it is too old for this installer (no add, doctor or setup). Publish a newer release. Nothing was installed or changed."
 
+if [ -n "$EXPECTED_VER" ]; then
+  STAGED_VER="$(ver_of "$("$STAGED_BIN" version 2>&1 | sed -n '1p' || true)")"
+  if [ -z "$STAGED_VER" ] || [ "$(ver_lt "$STAGED_VER" "$EXPECTED_VER")" = "1" ]; then
+    echo "$PROG: your existing ~/.holywisp/bin/holywisp-bin is version ${STAGED_VER:-unknown}, expected at least $EXPECTED_VER, run install.sh again" >&2
+    die "the downloaded binary reports ${STAGED_VER:-no version}, older than the release $EXPECTED_VER. Nothing was installed or changed."
+  fi
+fi
+
 mkdir -p "$NATIVE_DIR" "$BIN_DIR"
 chmod 700 "$HOME_DIR" 2>/dev/null || true
+
+# An older holywisp-bin (stale, or one that no longer loads) is kept as holywisp-bin.bak-<timestamp>
+# and the version change is printed, so a replaced binary is never silent. Only the newest backup is kept.
+NEW_BIN_SHA="$(sha256_file "$STAGED_BIN")"
+if [ -f "$NATIVE_BIN" ] && [ "$(sha256_file "$NATIVE_BIN")" != "$NEW_BIN_SHA" ]; then
+  OLD_VER="$("$NATIVE_BIN" version 2>&1 | sed -n '1p' || true)"
+  [ -n "$OLD_VER" ] || OLD_VER="does not run"
+  rm -f "$NATIVE_BIN".bak-*
+  bak_bin="$NATIVE_BIN.bak-$(date -u +%Y%m%d%H%M%S)"
+  cp -p "$NATIVE_BIN" "$bak_bin"
+  echo "$PROG: replacing $NATIVE_BIN ($OLD_VER)"
+  echo "$PROG:   backup: $bak_bin"
+fi
 
 # Atomic swap into $NATIVE_BIN so running processes never hit ETXTBSY.
 TMP_INSTALL="$NATIVE_DIR/.holywisp-bin.tmp.$$"
@@ -342,6 +397,12 @@ if [ "$MODIFY_PATH" = "1" ]; then
   esac
 fi
 
+INSTALLED_NUM="$(ver_of "$INSTALLED_VER")"
+if [ -n "$EXPECTED_VER" ] && { [ -z "$INSTALLED_NUM" ] || [ "$(ver_lt "$INSTALLED_NUM" "$EXPECTED_VER")" = "1" ]; }; then
+  echo "$PROG: your existing ~/.holywisp/bin/holywisp-bin is version ${INSTALLED_NUM:-unknown}, expected at least $EXPECTED_VER, run install.sh again" >&2
+  exit 1
+fi
+
 echo "$PROG: installed $INSTALLED_VER ($TARGET)"
 echo "  Home:    $HOME_DIR"
 echo "  Bin:     $BIN_DIR"
@@ -354,6 +415,24 @@ else
   echo "  file:    $(magic_kind "$NATIVE_BIN") executable (header check; the file(1) tool is not installed)"
 fi
 echo "  Version: $INSTALLED_VER"
+
+# A holywisp earlier on PATH than the one just installed wins silently, which is how a stale binary
+# keeps running after an upgrade. Name it loudly, and fail when it is older than this release.
+SHADOW="$(command -v holywisp 2>/dev/null || true)"
+if [ -n "$SHADOW" ] && [ "$SHADOW" != "$BIN_DIR/holywisp" ]; then
+  SHADOW_LINE="$("$SHADOW" version 2>&1 | sed -n '1p' || true)"
+  SHADOW_NUM="$(ver_of "$SHADOW_LINE")"
+  echo "$PROG: WARNING: 'holywisp' on your PATH is $SHADOW (${SHADOW_LINE:-does not run}), not $BIN_DIR/holywisp." >&2
+  echo "$PROG: WARNING: it shadows this install. Remove it or put $BIN_DIR first in PATH, then run: hash -r" >&2
+  if [ -n "$EXPECTED_VER" ] && { [ -z "$SHADOW_NUM" ] || [ "$(ver_lt "$SHADOW_NUM" "$EXPECTED_VER")" = "1" ]; }; then
+    echo "$PROG: the shadowing holywisp is older than $EXPECTED_VER, so 'holywisp' will not be the version just installed" >&2
+    SHADOWED=1
+  fi
+fi
+
+if [ "${SHADOWED:-0}" = "1" ] && [ "$RUN_SETUP" != "1" ]; then
+  exit 1
+fi
 
 if [ "$RUN_SETUP" = "1" ]; then
   export PATH="$BIN_DIR:$PATH"

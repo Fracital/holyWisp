@@ -207,6 +207,40 @@ static void test_doctor_detects_and_setup_repairs(void) {
 		      body);
 	}
 
+	/* A holywisp-bin from an older release: doctor fails and names the fix, setup replaces it. */
+	char native_path[PATH_MAX];
+	join_path(native_path, sizeof(native_path), home_dir, "bin/holywisp-bin");
+	const char *stale_bin = "#!/bin/sh\necho 'holywisp version 0.0.1'\n";
+	write_file(native_path, stale_bin, strlen(stale_bin), 0755);
+	hw_doctor_report r8;
+	CHECK_EQ(hw_doctor_run(&opts, &r8), 1);
+	CHECK_EQ(find_check(&r8, "installed-binary")->status, HW_CHECK_FAIL);
+	CHECK(strstr(find_check(&r8, "installed-binary")->detail, "install.sh") != NULL, "fix instruction missing: %s",
+	      find_check(&r8, "installed-binary")->detail);
+	hw_doctor_report r9;
+	CHECK_EQ(hw_setup_run(&opts, &r9), 0);
+	CHECK_EQ(find_check(&r9, "binary")->status, HW_CHECK_FIXED);
+	hw_doctor_report r10;
+	CHECK_EQ(hw_doctor_run(&opts, &r10), 0);
+
+	/* A holywisp earlier on PATH than the installed shim is reported. */
+	char shadow_dir[PATH_MAX], shadow_bin[PATH_MAX], shadow_path[PATH_MAX * 2 + 2];
+	join_path(shadow_dir, sizeof(shadow_dir), root, "shadow");
+	join_path(shadow_bin, sizeof(shadow_bin), shadow_dir, "holywisp");
+	CHECK(mkdir(shadow_dir, 0755) == 0, "mkdir shadow");
+	write_file(shadow_bin, "#!/bin/sh\n", 10, 0755);
+	snprintf(shadow_path, sizeof(shadow_path), "%s:%s", shadow_dir, bin_dir);
+	const char *saved_path = opts.path_env;
+	opts.path_env = shadow_path;
+	hw_doctor_report r11;
+	CHECK_EQ(hw_doctor_run(&opts, &r11), 1);
+	CHECK_EQ(find_check(&r11, "path-shadow")->status, HW_CHECK_FAIL);
+	CHECK(strstr(find_check(&r11, "path-shadow")->detail, shadow_bin) != NULL, "names the shadow: %s",
+	      find_check(&r11, "path-shadow")->detail);
+	opts.path_env = saved_path;
+	hw_doctor_report r12;
+	CHECK_EQ(hw_doctor_run(&opts, &r12), 0);
+
 	/* 6. Valid HWSM ABI-1 shm header passes doctor. */
 	uint8_t valid_hdr[16];
 	memset(valid_hdr, 0, sizeof(valid_hdr));
