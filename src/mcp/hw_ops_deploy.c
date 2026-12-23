@@ -145,10 +145,12 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
      "https://wisp.baby/"},
     {"abstractv2", "web", "/home/dev/src/abulxt", "/opt/abulxt-main-site/dist/current", NULL, NULL, "dist", "rsync",
      "https://holyunb.locker/"},
-    {"kr-server", "binary", "/home/dev/src/krunker-rs", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
+    {"kr-server", "binary", "/home/dev/src/KrunkRust", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
      "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health"},
     {"krunker-frontend", "web", "/home/dev/src/krunker-frontend", "/var/www/krunker-frontend", NULL, NULL, "dist",
      "rsync", "https://beta.krunk.io/"},
+    {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
+     "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/vibestudio"},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -159,6 +161,8 @@ static const deploy_target_spec *find_deploy_target(const char *target) {
 	if (strcasecmp(target, "holyWisp") == 0 || strcasecmp(target, "wisp") == 0) return &DEPLOY_TARGETS[0];
 	if (strcasecmp(target, "flyinggorilla") == 0) return &DEPLOY_TARGETS[7];
 	if (strcasecmp(target, "kr_server") == 0 || strcasecmp(target, "krserver") == 0) return &DEPLOY_TARGETS[10];
+	if (strcasecmp(target, "vibestudio") == 0 || strcasecmp(target, "vibestudio_runtime") == 0)
+		return &DEPLOY_TARGETS[12];
 	return NULL;
 }
 
@@ -528,6 +532,33 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		hw_buf_free(&so);
 		hw_buf_free(&se);
 	} else if (strcmp(spec->kind, "rsync") == 0 && spec->remote_path && spec->local_dir) {
+		if (strcmp(spec->name, "vibestudio-runtime") == 0 && do_build) {
+			const char *build_argv[] = {"node", "tooling/vibestudio/build-runtime.mjs", NULL};
+			hw_buf bo, be;
+			hw_buf_init(&bo);
+			hw_buf_init(&be);
+			int b_rc = -1;
+			long long b_dur = 0;
+			hw_ops_local_run(build_argv, src_root, NULL, 180000, &bo, &be, &b_rc, &b_dur);
+			if (hw_buf_avail(&bo)) append_job_log(log_path, buf_cstr(&bo));
+			if (b_rc != 0) {
+				iso_now(finished, sizeof(finished));
+				const char *emsg = hw_buf_avail(&be) ? buf_cstr(&be) : "vibestudio-runtime build failed";
+				append_job_log(log_path, emsg);
+				save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "build", 35, emsg, started, finished,
+				              now_ms() - t0, log_path, emsg);
+				write_deploy_err(out, "build", emsg, err, err_cap);
+				hw_buf_free(&bo);
+				hw_buf_free(&be);
+				free(target);
+				free(mode);
+				free(domain);
+				free(worktree);
+				return 1;
+			}
+			hw_buf_free(&bo);
+			hw_buf_free(&be);
+		}
 		char local_dir[1024], remote_dest[1024];
 		if (spec->local_dir[0] == '/')
 			snprintf(local_dir, sizeof(local_dir), "%s/", spec->local_dir);
@@ -1134,7 +1165,7 @@ int hw_tool_pm_deploy_list(const char *args_json, hw_buf *out, char *err, size_t
 /* ---- Tool registration table ----------------------------------------------------------------- */
 
 static const char *const SCHEMA_DEPLOY =
-    "{\"name\":\"hw_deploy\",\"description\":\"Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"description\":\"Deploy target: holywisp, powermouse, vibeos, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2, kr-server.\"},\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas).\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name when target is cloaks-fracital.\"},\"worktreePath\":{\"type\":\"string\",\"description\":\"Optional worktree path to build and deploy from.\"},\"build\":{\"type\":\"boolean\",\"description\":\"Run build step before deploying (default true; false on dryRun unless explicitly set).\"},\"offloadHost\":{\"type\":\"string\",\"description\":\"Optional SSH build host (e.g. host-bench) when build=true.\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run test suite before deploying (default false).\"},\"testTier\":{\"type\":\"string\",\"description\":\"Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp).\"},\"checkConfig\":{\"type\":\"boolean\",\"description\":\"Run edge config validation before deploying (default true for holywisp).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview transfer and stages without modifying edge (default false).\"},\"autoRollback\":{\"type\":\"boolean\",\"description\":\"Automatically restore .prev on failed health checks for binary/.so deploys (default true).\"},\"async\":{\"type\":\"boolean\",\"description\":\"Return jobId immediately while running in background (default false).\"},\"waitMs\":{\"type\":\"integer\",\"description\":\"Max ms to wait synchronously before auto-detaching with jobId (default 90000 when build/test is true; 0 disables).\"},\"callbackAgent\":{\"type\":\"string\",\"description\":\"Optional agy-agents conversation ID or title to notify with completion or error details.\"},\"callbackUrl\":{\"type\":\"string\",\"description\":\"Optional http(s) webhook URL for live JSON callbacks.\"},\"callbackOnStage\":{\"type\":\"boolean\",\"description\":\"Send callback notifications on every deploy stage as well as the final result (default false).\"}},\"required\":[\"target\"]}}";
+    "{\"name\":\"hw_deploy\",\"description\":\"Single-call build, test, config-validate, atomic edge deploy/rsync, and HTTP health verification with auto-rollback on binary/.so failures, MCP progress notifications, and optional agy-agents or HTTP webhook callbacks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"description\":\"Deploy target: holywisp, powermouse, vibeos, vibestudio-runtime, fracital, cloaks-fracital, kewl, holt, fg, wispbaby, abstractv2, kr-server.\"},\"mode\":{\"type\":\"string\",\"description\":\"Deploy mode (e.g. binary, so, web, quick, wasm, cli, snapshots, bundles, all, lite, spa, singlefile, canvas).\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name when target is cloaks-fracital.\"},\"worktreePath\":{\"type\":\"string\",\"description\":\"Optional worktree path to build and deploy from.\"},\"build\":{\"type\":\"boolean\",\"description\":\"Run build step before deploying (default true; false on dryRun unless explicitly set).\"},\"offloadHost\":{\"type\":\"string\",\"description\":\"Optional SSH build host (e.g. host-bench) when build=true.\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run test suite before deploying (default false).\"},\"testTier\":{\"type\":\"string\",\"description\":\"Test suite tier when test=true: default or fast (skips slow e2e/flow/dns/abuse suites on holywisp).\"},\"checkConfig\":{\"type\":\"boolean\",\"description\":\"Run edge config validation before deploying (default true for holywisp).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview transfer and stages without modifying edge (default false).\"},\"autoRollback\":{\"type\":\"boolean\",\"description\":\"Automatically restore .prev on failed health checks for binary/.so deploys (default true).\"},\"async\":{\"type\":\"boolean\",\"description\":\"Return jobId immediately while running in background (default false).\"},\"waitMs\":{\"type\":\"integer\",\"description\":\"Max ms to wait synchronously before auto-detaching with jobId (default 90000 when build/test is true; 0 disables).\"},\"callbackAgent\":{\"type\":\"string\",\"description\":\"Optional agy-agents conversation ID or title to notify with completion or error details.\"},\"callbackUrl\":{\"type\":\"string\",\"description\":\"Optional http(s) webhook URL for live JSON callbacks.\"},\"callbackOnStage\":{\"type\":\"boolean\",\"description\":\"Send callback notifications on every deploy stage as well as the final result (default false).\"}},\"required\":[\"target\"]}}";
 
 static const char *const SCHEMA_DEPLOY_STATUS =
     "{\"name\":\"hw_deploy_status\",\"description\":\"Inspect a deploy job by jobId, including current stage, "

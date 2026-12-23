@@ -363,6 +363,7 @@ add_library(holywisp-server STATIC
   ${HW_LUAU_SERVER_SOURCES} src/engine/luau_roblox_api.c
   src/engine/legacy_client.c
   src/engine/hwpk.c
+  src/engine/studio_parity.c
   src/npm_core/cas.c
   src/npm_core/packument_bin.c
   src/npm_core/semver.c
@@ -715,6 +716,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_hw_ops_ops)
   hw_test(test_hw_env)
   hw_test(test_hw_ops_env)
+  hw_test(test_studio_parity)
   if(OpenSSL_FOUND)
     hw_test(test_tls_tcp)
     hw_test(test_acme_client)

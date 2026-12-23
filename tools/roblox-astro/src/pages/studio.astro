@@ -39,8 +39,10 @@
       }
       #studio-viewport {
         position: relative;
-        width: 100vw;
-        height: 100vh;
+        width: 1024px;
+        height: 768px;
+        flex: 0 0 auto;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
       }
       #screen, #gpuscreen {
         position: absolute;
@@ -149,26 +151,57 @@
       #studio-copy-log:hover {
         background: rgba(255, 255, 255, 0.14);
       }
-      #studio-log-toggle {
+      #studio-controls {
         position: fixed;
         right: 10px;
         bottom: 10px;
         z-index: 30;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .studio-ctrl-btn {
         font-size: 11px;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         color: #c9d1d9;
-        background: rgba(13, 15, 20, 0.72);
+        background: rgba(13, 15, 20, 0.78);
         border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 5px;
-        padding: 4px 10px;
+        padding: 4px 9px;
         cursor: pointer;
-        opacity: 0.65;
-        transition: opacity 140ms ease;
+        opacity: 0.75;
+        transition: opacity 140ms ease, border-color 140ms ease, background 140ms ease;
       }
-      #studio-log-toggle:hover {
+      .studio-ctrl-btn:hover {
         opacity: 1;
       }
-      #studio-log-toggle[hidden] {
+      .studio-ctrl-btn[aria-pressed="true"] {
+        opacity: 1;
+        color: #ffffff;
+        background: rgba(0, 162, 255, 0.32);
+        border-color: rgba(0, 162, 255, 0.85);
+      }
+      .studio-ctrl-btn[hidden] {
+        display: none !important;
+      }
+      #studio-diag-overlay {
+        position: fixed;
+        left: 10px;
+        bottom: 10px;
+        z-index: 30;
+        margin: 0;
+        padding: 8px 10px;
+        font-size: 11px;
+        line-height: 1.45;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #e6edf3;
+        background: rgba(13, 15, 20, 0.86);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 6px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #studio-diag-overlay[hidden] {
         display: none !important;
       }
     </style>
@@ -176,10 +209,18 @@
   <body>
     <div id="studio-stage">
       <div id="studio-viewport">
-        <canvas id="screen" width="1280" height="800" tabindex="0"></canvas>
+        <canvas id="screen" width="1024" height="768" tabindex="0"></canvas>
       </div>
     </div>
-    <button id="studio-log-toggle" type="button" hidden>Log</button>
+    <pre id="studio-diag-overlay" hidden></pre>
+    <div id="studio-controls">
+      <button id="studio-freecam-toggle" class="studio-ctrl-btn" type="button" aria-pressed="false" title="Toggle Studio Freecam (Shift+P guest HID, Shift+O host surface)">Freecam: Off</button>
+      <button id="studio-freecam-mode" class="studio-ctrl-btn" type="button" title="Switch between Guest HID Freecam and Host-side Surface Camera">Mode: Guest HID</button>
+      <button id="studio-scale-mode" class="studio-ctrl-btn" type="button" title="Cycle pixel-parity scale mode (exact 1:1 / integer fit / aspect fit)">Scale: 1:1</button>
+      <button id="studio-fullscreen-toggle" class="studio-ctrl-btn" type="button" aria-pressed="false" title="Toggle fullscreen">Fullscreen</button>
+      <button id="studio-diag-toggle" class="studio-ctrl-btn" type="button" aria-pressed="false" title="Toggle pixel-parity diagnostic overlay (F9)">Diag</button>
+      <button id="studio-log-toggle" class="studio-ctrl-btn" type="button" hidden>Log</button>
+    </div>
     <div id="studio-hud" role="status" aria-live="polite">
       <div class="st-spinner" id="studio-spinner" aria-hidden="true"></div>
       <h1 id="studio-title">Roblox Studio (macOS / XNU-WASM)</h1>
@@ -199,17 +240,190 @@
       const spinnerEl = document.getElementById('studio-spinner');
       const copyBtn = document.getElementById('studio-copy-log');
       const logToggleBtn = document.getElementById('studio-log-toggle');
+      const diagToggleBtn = document.getElementById('studio-diag-toggle');
+      const diagOverlayEl = document.getElementById('studio-diag-overlay');
+      const fullscreenBtn = document.getElementById('studio-fullscreen-toggle');
+      const scaleModeBtn = document.getElementById('studio-scale-mode');
+      const freecamToggleBtn = document.getElementById('studio-freecam-toggle');
+      const freecamModeBtn = document.getElementById('studio-freecam-mode');
+      const stageEl = document.getElementById('studio-stage');
       const viewportEl = document.getElementById('studio-viewport');
       const screen = document.getElementById('screen');
       let hudForceShown = false;
 
-      const fitViewport = () => {
-        if (!viewportEl) return;
-        viewportEl.style.width = '100vw';
-        viewportEl.style.height = '100vh';
+      const BASE = '/macos-studio';
+      const q = new URLSearchParams(location.search);
+
+      let parityMod = null;
+      let freecamMod = null;
+      let freecam = null;
+      const SCALE_MODES = ['fit-aspect', 'exact-1to1', 'integer-fit'];
+      let scaleMode = SCALE_MODES.includes(q.get('scale')) ? q.get('scale') : 'fit-aspect';
+      let guestMode = { width: 1024, height: 768 };
+      let lastLayout = null;
+      let diagVisible = q.get('diag') === '1';
+
+      const fallbackParityLayout = ({ guestW, guestH, viewportCssW, viewportCssH, dpr, fullscreen }) => {
+        const safeDpr = dpr > 0 ? dpr : 1;
+        const exactCssW = guestW / safeDpr;
+        const exactCssH = guestH / safeDpr;
+        const fits = exactCssW <= viewportCssW + 0.5 && exactCssH <= viewportCssH + 0.5;
+        const s = fits ? 1 : Math.min(viewportCssW / exactCssW, viewportCssH / exactCssH);
+        const cssW = exactCssW * s;
+        const cssH = exactCssH * s;
+        const physicalScaleX = (cssW * safeDpr) / guestW;
+        const physicalScaleY = (cssH * safeDpr) / guestH;
+        return {
+          guestW,
+          guestH,
+          backingW: guestW,
+          backingH: guestH,
+          viewportCssW,
+          viewportCssH,
+          cssW,
+          cssH,
+          dpr: safeDpr,
+          scaleX: cssW / guestW,
+          scaleY: cssH / guestH,
+          physicalScaleX,
+          physicalScaleY,
+          stretched: Math.abs(physicalScaleX - physicalScaleY) > 0.005,
+          exact1to1: Math.abs(physicalScaleX - 1) < 0.005 && Math.abs(physicalScaleY - 1) < 0.005,
+          integerScaled: physicalScaleX >= 1 && Math.abs(physicalScaleX - Math.round(physicalScaleX)) < 0.005,
+          fullscreen: Boolean(fullscreen),
+          mode: fits ? 'exact-1to1' : 'downscaled-aspect',
+        };
       };
-      fitViewport();
-      window.addEventListener('resize', fitViewport);
+
+      const renderDiagOverlay = () => {
+        if (!diagOverlayEl) return;
+        diagOverlayEl.hidden = !diagVisible;
+        diagToggleBtn?.setAttribute('aria-pressed', String(diagVisible));
+        if (!diagVisible) return;
+        const l = lastLayout;
+        const rect = viewportEl?.getBoundingClientRect();
+        const gpuEl = document.getElementById('gpuscreen');
+        const fc = freecam?.getState?.();
+        const parityLabel = !l
+          ? 'pending'
+          : l.stretched
+            ? 'STRETCHED'
+            : l.exact1to1
+              ? 'EXACT 1:1'
+              : l.integerScaled
+                ? `INTEGER ${Math.round(l.physicalScaleX)}x`
+                : 'ASPECT-LOCKED';
+        const lines = [
+          `guestMode:    ${guestMode.width}x${guestMode.height}`,
+          `backingStore: #screen=${screen?.width ?? 0}x${screen?.height ?? 0} #gpuscreen=${gpuEl ? `${gpuEl.width}x${gpuEl.height}` : 'off'}`,
+          `cssBox:       ${rect ? `${rect.width.toFixed(1)}x${rect.height.toFixed(1)}px` : '0x0px'} (viewport ${window.innerWidth}x${window.innerHeight})`,
+          `dpr:          ${(window.devicePixelRatio || 1).toFixed(3)}  fullscreen=${Boolean(document.fullscreenElement)}`,
+          `scale:        css=${l ? `${l.scaleX.toFixed(3)}x${l.scaleY.toFixed(3)}` : '-'} phys=${l ? `${l.physicalScaleX.toFixed(3)}x${l.physicalScaleY.toFixed(3)}` : '-'} [${parityLabel}]`,
+          `freecam:      ${fc ? `${fc.active ? 'ON' : 'off'} (${fc.mode}${fc.mode === 'host-surface' ? ` pan=${fc.panX.toFixed(0)},${fc.panY.toFixed(0)} zoom=${fc.zoom.toFixed(2)} yaw=${fc.yawDeg.toFixed(1)} pitch=${fc.pitchDeg.toFixed(1)}` : ` rmb=${fc.rmbHeld} lock=${fc.pointerLocked} warps=${fc.warps}`})` : 'initializing'}`,
+        ];
+        diagOverlayEl.textContent = lines.join('\n');
+      };
+
+      const fitViewport = (nextW, nextH) => {
+        if (!viewportEl) return;
+        if (nextW > 0 && nextH > 0) {
+          guestMode = { width: Math.round(nextW), height: Math.round(nextH) };
+        }
+        const params = {
+          guestW: guestMode.width,
+          guestH: guestMode.height,
+          viewportCssW: window.innerWidth,
+          viewportCssH: window.innerHeight,
+          dpr: window.devicePixelRatio || 1,
+          fullscreen: Boolean(document.fullscreenElement),
+          mode: scaleMode,
+        };
+        const layout = parityMod?.computePixelParityLayout
+          ? parityMod.computePixelParityLayout(params)
+          : fallbackParityLayout(params);
+        lastLayout = layout;
+        const gpuEl = document.getElementById('gpuscreen');
+        if (parityMod?.applyPixelParity) {
+          parityMod.applyPixelParity(viewportEl, [screen, gpuEl], layout);
+        } else {
+          viewportEl.style.width = `${layout.cssW}px`;
+          viewportEl.style.height = `${layout.cssH}px`;
+          const rendering = layout.exact1to1 || layout.integerScaled ? 'pixelated' : 'auto';
+          if (screen) screen.style.imageRendering = rendering;
+          if (gpuEl) gpuEl.style.imageRendering = rendering;
+        }
+        if (window.__RBX_MACOS_STUDIO__) {
+          window.__RBX_MACOS_STUDIO__.pixelParity = layout;
+        }
+        renderDiagOverlay();
+      };
+
+      fitViewport(guestMode.width, guestMode.height);
+      window.addEventListener('resize', () => fitViewport());
+      window.visualViewport?.addEventListener('resize', () => fitViewport());
+      if (typeof ResizeObserver === 'function' && stageEl) {
+        new ResizeObserver(() => fitViewport()).observe(stageEl);
+      }
+      document.addEventListener('fullscreenchange', () => {
+        const fs = Boolean(document.fullscreenElement);
+        if (fullscreenBtn) {
+          fullscreenBtn.setAttribute('aria-pressed', String(fs));
+          fullscreenBtn.textContent = fs ? 'Exit FS' : 'Fullscreen';
+        }
+        fitViewport();
+      });
+      // Recompute exact 1:1 physical pixels when window moves between HiDPI/1x monitors.
+      let dprMql = null;
+      const watchDpr = () => {
+        dprMql?.removeEventListener?.('change', onDprChange);
+        dprMql = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        dprMql?.addEventListener?.('change', onDprChange);
+      };
+      const onDprChange = () => {
+        fitViewport();
+        watchDpr();
+      };
+      watchDpr();
+
+      const updateScaleBtn = () => {
+        if (!scaleModeBtn) return;
+        scaleModeBtn.textContent =
+          scaleMode === 'exact-1to1' ? 'Scale: 1:1' : scaleMode === 'integer-fit' ? 'Scale: Int' : 'Scale: Fit';
+      };
+      updateScaleBtn();
+      scaleModeBtn?.addEventListener('click', () => {
+        const idx = (SCALE_MODES.indexOf(scaleMode) + 1) % SCALE_MODES.length;
+        scaleMode = SCALE_MODES[idx];
+        updateScaleBtn();
+        fitViewport();
+      });
+
+      fullscreenBtn?.addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else {
+          (stageEl || document.documentElement).requestFullscreen?.().catch(() => {});
+        }
+      });
+
+      diagToggleBtn?.addEventListener('click', () => {
+        diagVisible = !diagVisible;
+        renderDiagOverlay();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'F9') {
+          e.preventDefault();
+          diagVisible = !diagVisible;
+          renderDiagOverlay();
+        } else if (e.shiftKey && e.code === 'KeyP' && freecam) {
+          e.preventDefault();
+          freecam.toggle('guest-hid');
+        } else if (e.shiftKey && e.code === 'KeyO' && freecam) {
+          e.preventDefault();
+          freecam.toggle('host-surface');
+        }
+      });
 
       logToggleBtn?.addEventListener('click', () => {
         if (!hudEl) return;
@@ -226,9 +440,6 @@
           setTimeout(() => { copyBtn.textContent = 'Copy log'; }, 1200);
         }).catch(() => {});
       });
-
-      const BASE = '/macos-studio';
-      const q = new URLSearchParams(location.search);
       const wispUrl = q.get('wisp') || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/wisp/`;
       const manifestUrl = q.get('manifest') || `${BASE}/os-bundle/manifest.json`;
       const chunksBase = `${BASE}/os-bundle/chunks/`;
@@ -289,6 +500,7 @@
           const useWisp = q.get('net') !== '0';
           const useSnapshot = q.get('snapshot') !== '0';
           const useResume = useSnapshot && q.get('resume') !== '0';
+          const allowColdFallback = q.get('allowColdFallback') === '1';
           const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
           let qsDirty = false;
           if (!q.has('cpus') && useGpu && defaultCores >= 2) {
@@ -333,9 +545,11 @@
           const diskUrl = q.get('disk') || manifestUrl;
 
           setStatus(20, 'Starting macOS XNU-WASM hot loaders and runtime...');
-          // Launch runtime import, CacheStorage hot-warming, and Wisp pre-warming
+          // Launch runtime import, pixel-parity + freecam modules, CacheStorage hot-warming, and Wisp pre-warming
           // in parallel at t=0 without blocking on HEAD probes or probe workers.
           const mainPromise = import(`${BASE}/web/main.mjs`);
+          const parityPromise = import(`${BASE}/web/display-parity.mjs`).catch(() => null);
+          const freecamPromise = import(`${BASE}/web/studio-freecam.mjs`).catch(() => null);
           import(`${BASE}/web/hotloader.mjs`)
             .then(({ hotWarmAssets, warmWisp }) => {
               const sib = (u, a, b) => u.replace(new RegExp(a.replace('.', '\\.') + '$'), b);
@@ -372,7 +586,35 @@
             })
             .catch(() => {});
 
-          const { startXnu } = await mainPromise;
+          const [{ startXnu }, loadedParity, loadedFreecam] = await Promise.all([
+            mainPromise,
+            parityPromise,
+            freecamPromise,
+          ]);
+          parityMod = loadedParity;
+          freecamMod = loadedFreecam;
+          if (!useResume && q.has('fb') && parityMod?.computeGuestDisplayMode) {
+            const fbParam = q.get('fb');
+            let bootFb = '';
+            if (fbParam === 'auto') {
+              const gm = parityMod.computeGuestDisplayMode({
+                viewportCssW: window.innerWidth,
+                viewportCssH: window.innerHeight,
+                dpr: window.devicePixelRatio || 1,
+              });
+              bootFb = gm.bootArg;
+              guestMode = { width: gm.width, height: gm.height };
+            } else if (/^\d+x\d+$/.test(fbParam || '')) {
+              const [fw, fh] = fbParam.split('x').map(Number);
+              bootFb = `wasm_fb=${fw & ~15}x${fh}`;
+              guestMode = { width: fw & ~15, height: fh };
+            }
+            if (bootFb && !String(q.get('XNU_BOOTARGS') || '').includes('wasm_fb=')) {
+              q.set('XNU_BOOTARGS', `${q.get('XNU_BOOTARGS') || ''} ${bootFb}`.trim());
+              history.replaceState(null, '', `${location.pathname}?${q.toString()}${location.hash}`);
+            }
+          }
+          fitViewport(guestMode.width, guestMode.height);
 
           let consoleTail = '';
           let lastMetaText = '';
@@ -476,17 +718,34 @@
                 } else {
                   setStatus(92, 'Resumed macOS snapshot, starting WindowServer + Roblox Studio...');
                 }
+              } else if (kind === 'resume' && !data?.ok) {
+                const reason = data?.why || 'unknown reason';
+                diag.resumeFailed = reason;
+                if (useResume && !allowColdFallback) {
+                  diag.stage = 'resume_error';
+                  diag.error = `Snapshot resume failed: ${reason}. Refusing silent cold Darwin bootstrap.`;
+                  if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
+                  hudForceShown = true;
+                  if (hudEl) hudEl.hidden = false;
+                  setStatus(100, diag.error, true);
+                  if (metaEl) {
+                    metaEl.textContent = `${diag.error}\nSnapshot URL: ${snapshotUrl}\nPass ?allowColdFallback=1 to explicitly allow a slow cold Darwin boot.`;
+                  }
+                  try { xnu.stop(); } catch {}
+                }
               } else if (kind === 'phase' && data?.phase === 'ready') {
                 maybeLaunchStudio();
                 if (!useGpu) maybeAutoSave();
               } else if (!useGpu && kind === 'frame' && data?.content) {
-                fitViewport();
+                fitViewport(data.width, data.height);
                 hideHud();
+              } else if (kind === 'frame' && data?.width && data?.height) {
+                fitViewport(data.width, data.height);
               } else if (kind === 'gpuFrame' && data?.n >= 1) {
-                fitViewport();
+                fitViewport(data.width, data.height);
                 const studioSeen = /STUDIO_LAUNCHING|RobloxStudio/.test(consoleTail);
                 if (data.n === 1) maybeLaunchStudio(true);
-                if (data.n >= 15 || (studioSeen && data.n >= 3)) hideHud();
+                if (resumedOk || data.n >= 15 || (studioSeen && data.n >= 3)) hideHud();
                 if (data.n === 120 && studioLaunched && studioSeen) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
@@ -505,6 +764,61 @@
             },
           });
           hudTimer = setInterval(renderBootMeta, 500);
+
+          if (freecamMod?.createStudioFreecam) {
+            const syncFreecamUi = (st) => {
+              if (freecamToggleBtn) {
+                freecamToggleBtn.setAttribute('aria-pressed', String(st.active));
+                freecamToggleBtn.textContent = st.active ? 'Freecam: ON' : 'Freecam: Off';
+              }
+              if (freecamModeBtn) {
+                freecamModeBtn.textContent =
+                  st.mode === 'host-surface' ? 'Mode: Host Surface' : 'Mode: Guest HID';
+              }
+              diag.freecam = st;
+              renderDiagOverlay();
+            };
+            freecam = freecamMod.createStudioFreecam({
+              sendEvent: (...args) => xnu.xnu.sendEvent?.(...args),
+              getDisplaySize: () => xnu.xnu.displaySize?.() || guestMode,
+              viewportEl,
+              screenEl: screen,
+              onChange: syncFreecamUi,
+            });
+            window.__RBX_STUDIO_FREECAM__ = freecam;
+            syncFreecamUi(freecam.getState());
+            let hostDragging = false;
+            xnu.xnu.freecamIntercept = {
+              keydown: (e) => freecam.handleKeyDown(e.code, 0, e.repeat),
+              keyup: (e) => freecam.handleKeyUp(e.code, 0),
+              pointermove: (e) => {
+                const st = freecam.getState();
+                if (!st.active) return false;
+                if (st.mode === 'host-surface' && !hostDragging && !st.pointerLocked) return false;
+                return freecam.handleMouseDelta(e.movementX || 0, e.movementY || 0);
+              },
+              pointerdown: (e) => {
+                const st = freecam.getState();
+                if (!st.active) return false;
+                if (st.mode === 'host-surface') hostDragging = true;
+                return true;
+              },
+              pointerup: () => {
+                const st = freecam.getState();
+                hostDragging = false;
+                return st.active;
+              },
+              wheel: (e) => freecam.handleWheel(e.deltaY || 0),
+            };
+            document.addEventListener('pointerlockchange', () => {
+              freecam.onPointerLockChange(document.pointerLockElement === screen);
+            });
+            freecamToggleBtn?.addEventListener('click', () => freecam.toggle());
+            freecamModeBtn?.addEventListener('click', () => {
+              const cur = freecam.getState().mode;
+              freecam.setMode(cur === 'guest-hid' ? 'host-surface' : 'guest-hid');
+            });
+          }
 
           diag.stage = 'booting';
           diag.selected = {
