@@ -1101,6 +1101,11 @@ typedef struct {
 	uint64_t gh_check_run_id;
 	int cancelled;
 	pid_t child_pgids[MAX_CI_STEPS];
+	// Queue bookkeeping, so the wait is visible instead of silent.
+	int priority;        // higher runs first
+	long long queued_at; // when the run entered the queue, in seconds
+	long long wait_ms;   // how long it waited before a worker took it
+	int requeued;        // set when this run was asked for by a person
 } ci_run;
 
 #define MAX_SSE_CLIENTS  128
@@ -3344,6 +3349,80 @@ static void execute_ci_run(ci_run *r) {
 	}
 	pthread_cond_destroy(&hb.cv);
 	pthread_mutex_destroy(&hb.mu);
+}
+
+// The priority of a queued run. A run of a repo that is currently red outranks a run of
+// a repo that was green, so a broken repo never sits behind nine healthy ones, and a
+// person re-triggering a red repo outranks everything else. Among equal priorities the
+// one that has waited longest goes first, which is the fairness rule.
+#define HW_CI_PRIO_REQUEUED_RED 100
+#define HW_CI_PRIO_REQUEUED     90
+#define HW_CI_PRIO_RED          70
+#define HW_CI_PRIO_NORMAL       50
+
+// The last known state of a repo, so a run knows whether it is fixing something broken.
+// Red is remembered until a run of that repo succeeds.
+static int g_ci_repo_red[64];
+static char g_ci_repo_red_name[64][128];
+
+static int ci_repo_is_red(const char *repo) {
+	if (!repo || !repo[0]) return 0;
+	for (int i = 0; i < 64; i++) {
+		if (g_ci_repo_red[i] && strcmp(g_ci_repo_red_name[i], repo) == 0) return 1;
+	}
+	return 0;
+}
+
+static void ci_repo_set_red(const char *repo, int red) {
+	if (!repo || !repo[0]) return;
+	for (int i = 0; i < 64; i++) {
+		if (g_ci_repo_red_name[i][0] && strcmp(g_ci_repo_red_name[i], repo) == 0) {
+			g_ci_repo_red[i] = red;
+			return;
+		}
+	}
+	if (!red) return;
+	for (int i = 0; i < 64; i++) {
+		if (!g_ci_repo_red_name[i][0]) {
+			snprintf(g_ci_repo_red_name[i], sizeof(g_ci_repo_red_name[i]), "%s", repo);
+			g_ci_repo_red[i] = red;
+			return;
+		}
+	}
+}
+
+// The priority a fresh run of this repo gets.
+static int ci_priority_for(const char *repo, int requeued) {
+	int red = ci_repo_is_red(repo);
+	if (requeued && red) return HW_CI_PRIO_REQUEUED_RED;
+	if (requeued) return HW_CI_PRIO_REQUEUED;
+	if (red) return HW_CI_PRIO_RED;
+	return HW_CI_PRIO_NORMAL;
+}
+
+// Pick the queued run that should go next: the highest priority, and among equal
+// priorities the one that has waited longest. Returns the index into g_ci.runs, or -1
+// when nothing is queued. The caller holds g_ci.mu.
+static int ci_pick_next_queued(void) {
+	int best = -1;
+	for (int i = 0; i < g_ci.count; i++) {
+		if (strcmp(g_ci.runs[i].state, "queued") != 0) continue;
+		if (g_ci.runs[i].cancelled) continue;
+		if (best < 0) {
+			best = i;
+			continue;
+		}
+		if (g_ci.runs[i].priority > g_ci.runs[best].priority) {
+			best = i;
+			continue;
+		}
+		if (g_ci.runs[i].priority < g_ci.runs[best].priority) continue;
+		// Equal priority: the one that has waited longest goes first.
+		long long a = g_ci.runs[i].queued_at ? g_ci.runs[i].queued_at : g_ci.runs[i].created_at;
+		long long b = g_ci.runs[best].queued_at ? g_ci.runs[best].queued_at : g_ci.runs[best].created_at;
+		if (a < b) best = i;
+	}
+	return best;
 }
 
 static void *ci_worker_thread(void *arg) {
