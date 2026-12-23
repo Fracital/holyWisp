@@ -491,6 +491,16 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		if (access(native_bin, X_OK) == 0 && files_have_same_sha256(self_bin, native_bin, sha_self, sha_inst) == 1) {
 			need_copy = 0;
 		}
+		if (need_copy && access(native_bin, F_OK) == 0) {
+			struct stat st_self, st_inst;
+			if (stat(self_bin, &st_self) == 0 && stat(native_bin, &st_inst) == 0 &&
+			    st_self.st_mtime < st_inst.st_mtime) {
+				report_add(r, "binary", HW_CHECK_WARN, 0,
+				           "refusing to overwrite newer %s with older build %s", native_bin, self_bin);
+				snprintf(out_target_bin, out_cap, "%s", native_bin);
+				return;
+			}
+		}
 		char bak_note[PATH_MAX + 32];
 		bak_note[0] = '\0';
 		if (need_copy && access(native_bin, F_OK) == 0) {
