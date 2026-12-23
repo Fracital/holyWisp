@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(holyWisp VERSION 0.5.9 LANGUAGES C)
+project(holyWisp VERSION 0.5.10 LANGUAGES C)
 
 # Options ------------------------------------------------------------------------------------
 option(HW_WERROR "Treat warnings as errors" ON)
@@ -648,6 +648,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_physics)
   hw_test(test_rcc_aoi)
   hw_test(test_rcc_faststart)
+  hw_test(test_rcc_equip_regression)
   hw_test(test_rbxl_universal)
   hw_test(test_roblox_admin)
   hw_test(test_roblox_auth)

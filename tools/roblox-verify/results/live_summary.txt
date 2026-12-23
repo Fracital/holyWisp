@@ -1,0 +1,17 @@
+player 1 arm samples: 56  (columns: left shoulder, left elbow, right shoulder, right elbow, radians)
+left_shoulder min=0.0000 max=1.5708 changes_between_samples=2
+left_elbow min=0.0000 max=0.0000 changes_between_samples=0
+right_shoulder min=0.0000 max=1.5708 changes_between_samples=8
+right_elbow min=0.0000 max=0.5000 changes_between_samples=2
+--- player 1 toolHold states seen (count, state)
+      5 "toolHold":{"held":false,"hand":"right","handPart":"Right Arm","weld":"RightGrip","weldC0Pos":[0.0,-1.0,0.0],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":0,"toolKind":0}
+      2 "toolHold":{"held":true,"hand":"left","handPart":"Left Arm","weld":"LeftGrip","weldC0Pos":[0.0,-1.0,0.0],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":1342177281,"toolKind":1}
+     49 "toolHold":{"held":true,"hand":"right","handPart":"Right Arm","weld":"RightGrip","weldC0Pos":[0.0,-1.0,0.0],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":1342177281,"toolKind":1}
+--- player 1 motion counters over the session (rawSnapshots rawMaxStep rawMaxSpeed rawJumps sentUpdates sentMaxStep sentMaxSpeed sentJumps sentMaxVelErr)
+208 0.3966 107982.641 0 101 0.3735 10.552 0 0.3487
+768 0.6245 299912.031 0 368 1.0759 10.552 0 0.3487
+1181 0.6245 299912.031 0 572 1.0759 10.552 0 0.3487
+1657 0.6245 299912.031 0 810 1.0759 10.552 0 0.3487
+2131 0.6245 299912.031 0 1043 1.0759 10.552 0 0.3487
+--- sentMaxStep first and last, and the sample where it last grew
+first=0.3735 last=1.0759 max=1.0759 last_grew_at_sample=7 of 56

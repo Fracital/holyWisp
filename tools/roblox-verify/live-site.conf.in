@@ -1,0 +1,6 @@
+# Loopback-only holyWisp site for the live MCP calls. @LIVE@ is the scratch dir the runner fills in.
+server {
+    listen 127.0.0.1:18791;
+    server_name localhost 127.0.0.1;
+    use rcc_rooms places_dir=@LIVE@/places,data_dir=@LIVE@/data,max_rooms=4,max_players=8,prewarm_rooms=1;
+}
