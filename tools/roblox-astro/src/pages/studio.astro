@@ -27,11 +27,17 @@
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       }
       #screen, #gpuscreen {
+        position: fixed;
+        inset: 0;
         display: block;
         width: 100vw;
         height: 100vh;
         object-fit: contain;
         background: #0d0f14;
+      }
+      #gpuscreen {
+        z-index: 2;
+        pointer-events: none;
       }
       #screen[hidden], #gpuscreen[hidden] {
         display: none !important;
@@ -264,6 +270,16 @@
 
           const useGpu = diag.hasWebGPU && hasAirwgsl && q.get('gpu') !== '0';
           const useWisp = hasWispNet && q.get('net') !== '0';
+          const defaultCores = (navigator.hardwareConcurrency || 4) >= 8 ? 4 : (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1;
+          let qsDirty = false;
+          if (!q.has('cpus') && useGpu && hasSmp && !q.has('snapshot') && q.get('resume') !== '1' && defaultCores >= 2) {
+            q.set('cpus', String(defaultCores));
+            qsDirty = true;
+          }
+          if (!q.has('aot')) {
+            q.set('aot', '1');
+            qsDirty = true;
+          }
           const wantSmp = hasSmp && Number(q.get('cpus') || 0) >= 2;
 
           const kernelUrl = q.get('kernel') || (
@@ -284,7 +300,6 @@
           // Ensure xnu-metal-unkernel web/main.mjs creates and transfers its
           // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration and resolves
           // kernel/kwemu under /macos-studio/build/ instead of /build/.
-          let qsDirty = false;
           if (q.get('kernel') !== kernelUrl) { q.set('kernel', kernelUrl); qsDirty = true; }
           if (q.get('kwemu') !== kwemuUrl) { q.set('kwemu', kwemuUrl); qsDirty = true; }
           if (useGpu && q.get('gpu') !== '1') { q.set('gpu', '1'); qsDirty = true; }
