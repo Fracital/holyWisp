@@ -369,7 +369,7 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		hw_buf_init(&se);
 		int rc = -1;
 		long long dur = 0;
-		hw_ops_local_run(scp_argv, NULL, NULL, 60000, &so, &se, &rc, &dur);
+		hw_ops_local_run(scp_argv, NULL, NULL, 120000, &so, &se, &rc, &dur);
 		if (rc == 0) {
 			hw_buf cmd;
 			hw_buf_init(&cmd);
@@ -383,7 +383,7 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			}
 			hw_buf_clear(&so);
 			hw_buf_clear(&se);
-			hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 30000, &so, &se, &rc, &dur, NULL);
+			hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 120000, &so, &se, &rc, &dur, NULL);
 			hw_buf_free(&cmd);
 		}
 		if (rc != 0) {
@@ -701,7 +701,7 @@ int hw_tool_deploy_rollback(const char *args_json, hw_buf *out, char *err, size_
 			hw_ops_buf_append_fmt(&cmd, "\nsystemctl restart '%s'\nsystemctl is-active --quiet '%s'",
 			                      spec->restart_unit, spec->restart_unit);
 		}
-		hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 30000, &so, &se, &rc, &dur, NULL);
+		hw_ops_ssh_run_default(hw_ops_edge_host(), buf_cstr(&cmd), NULL, 120000, &so, &se, &rc, &dur, NULL);
 		snprintf(restored_from, sizeof(restored_from), "%s.prev", spec->remote_path);
 	}
 	hw_buf_free(&cmd);
