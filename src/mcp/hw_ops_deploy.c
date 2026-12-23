@@ -147,6 +147,8 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
      "https://holyunb.locker/"},
     {"kr-server", "binary", "/home/dev/src/krunker-rs", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
      "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health"},
+    {"krunker-frontend", "web", "/home/dev/src/krunker-frontend", "/var/www/krunker-frontend", NULL, NULL, "dist",
+     "rsync", "https://beta.krunk.io/"},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -349,6 +351,7 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		hw_buf_free(&se);
 	}
 
+	char deployed_sha[65] = {0};
 	if (strcmp(spec->kind, "remote-binary") == 0 && spec->remote_path) {
 		if (strcmp(spec->name, "holt") == 0 &&
 		    (!spec->local_dir || strcmp(spec->local_dir, "build-c/libhw_holt.so") != 0)) {
@@ -425,6 +428,11 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			    hw_buf_avail(&sho) >= 64) {
 				memcpy(local_sha, buf_cstr(&sho), 64);
 				local_sha[64] = '\0';
+				memcpy(deployed_sha, local_sha, 65);
+				char sha_line[1280];
+				snprintf(sha_line, sizeof(sha_line), "artifact_sha256=%s artifact=%s dest=%s", local_sha, local_art,
+				         spec->remote_path);
+				append_job_log(log_path, sha_line);
 			}
 			hw_buf_free(&sho);
 			hw_buf_free(&she);
@@ -519,12 +527,48 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		}
 		hw_buf_free(&so);
 		hw_buf_free(&se);
+	} else if (strcmp(spec->kind, "rsync") == 0 && spec->remote_path && spec->local_dir) {
+		char local_dir[1024], remote_dest[1024];
+		if (spec->local_dir[0] == '/')
+			snprintf(local_dir, sizeof(local_dir), "%s/", spec->local_dir);
+		else
+			snprintf(local_dir, sizeof(local_dir), "%s/%s/", src_root, spec->local_dir);
+		snprintf(remote_dest, sizeof(remote_dest), "%s:%s/", hw_ops_edge_host(), spec->remote_path);
+		const char *rs_argv[] = {"rsync",   "-az",       "--delete", "--stats", "-e", "ssh -o BatchMode=yes",
+		                         local_dir, remote_dest, NULL};
+		hw_buf ro, re;
+		hw_buf_init(&ro);
+		hw_buf_init(&re);
+		int rc = -1;
+		long long dur = 0;
+		hw_ops_local_run(rs_argv, NULL, NULL, 120000, &ro, &re, &rc, &dur);
+		if (hw_buf_avail(&ro)) append_job_log(log_path, buf_cstr(&ro));
+		if (rc != 0) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = hw_buf_avail(&re) ? buf_cstr(&re) : "rsync deploy failed";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 75, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "sync", emsg, err, err_cap);
+			hw_buf_free(&ro);
+			hw_buf_free(&re);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		hw_buf_free(&ro);
+		hw_buf_free(&re);
 	}
 
 	iso_now(finished, sizeof(finished));
 	long long total_dur = now_ms() - t0;
-	char msg[256];
-	snprintf(msg, sizeof(msg), "%s deploy succeeded in %lldms", spec->name, total_dur);
+	char msg[384];
+	if (deployed_sha[0])
+		snprintf(msg, sizeof(msg), "%s deploy succeeded in %lldms (sha256=%.12s)", spec->name, total_dur, deployed_sha);
+	else
+		snprintf(msg, sizeof(msg), "%s deploy succeeded in %lldms", spec->name, total_dur);
 	append_job_log(log_path, msg);
 	save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "succeeded", "complete", 100, msg, started, finished,
 	              total_dur, log_path, NULL);
@@ -534,6 +578,10 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 	hw_ops_buf_append_json_str(out, spec->name);
 	hw_ops_buf_append_str(out, ",\"mode\":");
 	hw_ops_buf_append_json_str(out, dmode);
+	if (deployed_sha[0]) {
+		hw_ops_buf_append_str(out, ",\"artifactSha256\":");
+		hw_ops_buf_append_json_str(out, deployed_sha);
+	}
 	hw_ops_buf_append_fmt(out, ",\"durationMs\":%lld,\"message\":", total_dur);
 	hw_ops_buf_append_json_str(out, msg);
 	hw_ops_buf_append_str(out, "}\n");
