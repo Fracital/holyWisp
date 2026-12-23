@@ -164,25 +164,32 @@ static void test_approval_and_sha256sums(void) {
 }
 
 static void test_resolve_jobs_bounds_and_env_overrides(void) {
+	CHECK(HW_LTO_JOBS >= 1 && HW_LTO_JOBS <= 16, "compile-time HW_LTO_JOBS bounded to [1, 16]");
 	unsetenv("CTEST_PARALLEL_LEVEL");
 	unsetenv("HOLYWISP_BUILD_JOBS");
 	int def_j = hw_ci_resolve_jobs();
 	CHECK(def_j >= 1 && def_j <= 8, "default jobs bounded to [1, 8]");
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), def_j);
 
 	setenv("HOLYWISP_BUILD_JOBS", "4", 1);
 	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), 4);
 
 	setenv("CTEST_PARALLEL_LEVEL", "3", 1);
 	CHECK_EQ(hw_ci_resolve_jobs(), 3);
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), 3);
 
 	setenv("CTEST_PARALLEL_LEVEL", "9999", 1);
 	CHECK_EQ(hw_ci_resolve_jobs(), 16);
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), 16);
 
 	setenv("CTEST_PARALLEL_LEVEL", "0", 1);
 	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), 4);
 
 	setenv("CTEST_PARALLEL_LEVEL", "notanumber", 1);
 	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+	CHECK_EQ(hw_ci_resolve_lto_jobs(), 4);
 
 	unsetenv("CTEST_PARALLEL_LEVEL");
 	unsetenv("HOLYWISP_BUILD_JOBS");

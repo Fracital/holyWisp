@@ -257,10 +257,11 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		}
 		char cmd[4096];
 		if (strcmp(r->slug, "holywisp") == 0) {
+			int jobs = hw_ci_resolve_jobs();
 			snprintf(
 			    cmd, sizeof(cmd),
-			    "cd %s && make check-format && cmake --build build/release && ctest --test-dir build/release --output-on-failure",
-			    r->repo_path);
+			    "cd %s && make check-format && cmake --build build/release -j %d && ctest --test-dir build/release --output-on-failure -j %d",
+			    r->repo_path, jobs, jobs);
 		} else {
 			hw_ci_runner_cfg rcfg;
 			hw_ci_parse_runner_config(NULL, &rcfg);
