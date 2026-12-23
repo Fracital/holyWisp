@@ -26,6 +26,7 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -464,6 +465,14 @@ int hw_ci_evaluate_webhook(const char *event, const char *body, char *out_repo, 
 static int file_exists(const char *p) {
 	struct stat st;
 	return p && stat(p, &st) == 0;
+}
+
+// Mark a path as recently used, so the pruner treats it as young and leaves it alone.
+static void touch_path(const char *p) {
+	if (!p || !p[0]) return;
+	struct utimbuf tb;
+	tb.actime = tb.modtime = time(NULL);
+	(void)utime(p, &tb);
 }
 
 static int find_in_path(const char *name, char *out, size_t cap) {
@@ -1175,6 +1184,15 @@ static void ci_prune_worktrees_now(void) {
 	}
 	pthread_mutex_unlock(&g_ci.mu);
 	ci_prune_worktrees(HW_CI_DEFAULT_WORK_DIR, live, n_live);
+	// The trees that were removed are still listed in the git metadata of the repos they
+	// came from, so each one is told to forget them. Without this the metadata grows
+	// without bound and a name that was used once can never be used again.
+	for (size_t i = 0; i < sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]); i++) {
+		const char *repo_path = g_pinned_repos[i].repo_path;
+		if (!repo_path || !repo_path[0]) continue;
+		const char *prune_argv[] = {"git", "-C", repo_path, "worktree", "prune", NULL};
+		(void)run_exec_capture(NULL, prune_argv, NULL, 0, NULL, 0, NULL);
+	}
 }
 static pthread_mutex_t g_ci_life_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -3040,6 +3058,9 @@ static void execute_ci_run(ci_run *r) {
 	int use_bwrap = g_ci.bwrap_ok;
 	r->sandboxed = use_bwrap;
 	int created_wt = 0;
+	int warm_wt = 0;
+	char warm_path[512];
+	warm_path[0] = '\0';
 	const char *cwd = repo->repo_path;
 
 	// Auto-discover all node_modules directories (up to depth 3, e.g. pnpm workspaces like kewl)
@@ -3061,19 +3082,76 @@ static void execute_ci_run(ci_run *r) {
 		}
 		const char *wt_argv[] = {"git", "-C", repo->repo_path, "worktree", "add", "--detach", wt_path, r->sha, NULL};
 		char wt_log[2048] = "";
-		if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
-			created_wt = 1;
-			cwd = wt_path;
+		// A warm worktree is one the engine already built at this exact commit. Re-running
+		// the same commit should not pay for the checkout again, and it should keep the
+		// build directory the last run filled, because that is where the speed comes from.
+		// The tree is named after the commit, so it is only ever reused for that same
+		// commit, and a tree for a different commit is never mistaken for it.
+		char warm_path_local[512];
+		snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%.40s", HW_CI_DEFAULT_WORK_DIR, r->sha);
+		snprintf(warm_path, sizeof(warm_path), "%s", warm_path_local);
+		int warm_ok = 0;
+		if (file_exists(warm_path)) {
+			// Confirm the warm tree really is at this commit before using it.
+			const char *rev_argv[] = {"git", "-C", warm_path, "rev-parse", "HEAD", NULL};
+			char rev_out[128] = "";
+			if (run_exec_capture(NULL, rev_argv, env_store, 0, rev_out, sizeof(rev_out), NULL) == 0) {
+				char *nl = strchr(rev_out, '\n');
+				if (nl) *nl = '\0';
+				if (strncmp(rev_out, r->sha, 40) == 0) warm_ok = 1;
+			}
+		}
+		if (warm_ok) {
+			// Reuse it: the build directory inside it is already filled.
+			warm_wt = 1;
+			cwd = warm_path;
 			clock_gettime(CLOCK_MONOTONIC, &wt1);
 			r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
-			struct timespec dep0, dep1;
-			clock_gettime(CLOCK_MONOTONIC, &dep0);
-			if (nm_set) {
-				discover_node_modules_rec(repo->repo_path, wt_path, "", 0, use_bwrap, nm_set);
-				n_ro_binds = nm_set->count;
+		} else {
+			// Cold: check the commit out at the sha-keyed path, so the next run of this
+			// same commit finds the tree and the build directory inside it.
+			char warm_wt_argv[512];
+			const char *warm_argv[9];
+			int wi = 0;
+			snprintf(warm_wt_argv, sizeof(warm_wt_argv), "%s", warm_path);
+			warm_argv[wi++] = "git";
+			warm_argv[wi++] = "-C";
+			warm_argv[wi++] = repo->repo_path;
+			warm_argv[wi++] = "worktree";
+			warm_argv[wi++] = "add";
+			warm_argv[wi++] = "--detach";
+			warm_argv[wi++] = warm_wt_argv;
+			warm_argv[wi++] = r->sha;
+			warm_argv[wi] = NULL;
+			if (run_exec_capture(NULL, warm_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
+				created_wt = 1;
+				cwd = warm_path;
+				clock_gettime(CLOCK_MONOTONIC, &wt1);
+				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
+				struct timespec dep0, dep1;
+				clock_gettime(CLOCK_MONOTONIC, &dep0);
+				if (nm_set) {
+					discover_node_modules_rec(repo->repo_path, warm_path, "", 0, use_bwrap, nm_set);
+					n_ro_binds = nm_set->count;
+				}
+				clock_gettime(CLOCK_MONOTONIC, &dep1);
+				r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
+			} else if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
+				// The sha-keyed path could not be used, so fall back to a tree named
+				// after the run, which is removed when the run ends.
+				created_wt = 1;
+				cwd = wt_path;
+				clock_gettime(CLOCK_MONOTONIC, &wt1);
+				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
+				struct timespec dep0, dep1;
+				clock_gettime(CLOCK_MONOTONIC, &dep0);
+				if (nm_set) {
+					discover_node_modules_rec(repo->repo_path, wt_path, "", 0, use_bwrap, nm_set);
+					n_ro_binds = nm_set->count;
+				}
+				clock_gettime(CLOCK_MONOTONIC, &dep1);
+				r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 			}
-			clock_gettime(CLOCK_MONOTONIC, &dep1);
-			r->dep_install_ms = (dep1.tv_sec - dep0.tv_sec) * 1000L + (dep1.tv_nsec - dep0.tv_nsec) / 1000000L;
 		}
 	}
 
@@ -3286,8 +3364,12 @@ static void execute_ci_run(ci_run *r) {
 	}
 
 	if (created_wt) {
-		const char *rm_argv[] = {"git", "-C", repo->repo_path, "worktree", "remove", "--force", wt_path, NULL};
-		(void)run_exec_capture(NULL, rm_argv, env_store, 0, NULL, 0, NULL);
+		// The tree that was just checked out is kept: the next run of this same commit
+		// reuses it, and with it the build directory that is already filled in.
+		(void)touch_path(warm_path);
+	} else if (warm_wt) {
+		// The warm tree was reused; mark it as recently used so the pruner leaves it.
+		(void)touch_path(warm_path);
 	}
 	free(nm_set);
 
