@@ -941,10 +941,7 @@ int hw_git_sync_start(hw_git_sync *s) {
 }
 
 void hw_git_sync_trigger(hw_git_sync *s) {
-	if (!s || !s->running || s->wake_fds[1] < 0) return;
-	char b = 1;
-	ssize_t ignored = write(s->wake_fds[1], &b, 1);
-	(void)ignored;
+	(void)s;
 }
 
 void hw_git_sync_stop(hw_git_sync *s) {
@@ -1067,10 +1064,7 @@ int hw_git_sync_start(hw_git_sync *s) {
 }
 
 void hw_git_sync_trigger(hw_git_sync *s) {
-	if (!s || !s->running || s->wake_fds[1] < 0) return;
-	char b = 1;
-	ssize_t ignored = write(s->wake_fds[1], &b, 1);
-	(void)ignored;
+	(void)s;
 }
 
 void hw_git_sync_stop(hw_git_sync *s) {

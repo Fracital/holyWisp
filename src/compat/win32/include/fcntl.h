@@ -18,6 +18,16 @@
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
+#ifndef O_DIRECTORY
+#define O_DIRECTORY 0
+#endif
+// openat with a descriptor of a directory: the C runtime cannot open one, so the one descriptor it
+// can be given, AT_FDCWD, is all it answers; any other is ENOSYS.
+#define AT_FDCWD (-100)
+int openat(int dirfd, const char *path, int flags, ...);
+int mkdirat(int dirfd, const char *path, int mode);
+int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags);
+int symlinkat(const char *target, int newdirfd, const char *linkpath);
 // Only ever a status flag of a socket; it shares no call with the runtime's O_ flags.
 #define O_NONBLOCK 0x40000000
 

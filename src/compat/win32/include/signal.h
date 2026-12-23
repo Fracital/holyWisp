@@ -24,6 +24,37 @@ struct sigaction {
 };
 
 int sigemptyset(sigset_t *set);
+int sigfillset(sigset_t *set);
+int sigaddset(sigset_t *set, int signo);
+#ifndef SIG_BLOCK
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+#endif
+int sigprocmask(int how, const sigset_t *set, sigset_t *old);
+// Only signal 0 (does the process exist) is answered; anything else is EPERM.
+int kill(pid_t pid, int signo);
+#ifndef SIGKILL
+#define SIGKILL 9
+#endif
+#ifndef SIGHUP
+#define SIGHUP 1
+#endif
+#ifndef SIGQUIT
+#define SIGQUIT 3
+#endif
+#ifndef SIGUSR1
+#define SIGUSR1 10
+#endif
+#ifndef SIGUSR2
+#define SIGUSR2 12
+#endif
+#ifndef SIGCHLD
+#define SIGCHLD 17
+#endif
+#ifndef SA_RESTART
+#define SA_RESTART 0x10000000
+#endif
 // SIGINT and SIGTERM only. The handler runs for raise(), for Ctrl+C (SIGINT), and for
 // Ctrl+Break and the console closing, logging off or shutting down (SIGTERM): on a thread of its
 // own, never interrupting one, and it stays installed.

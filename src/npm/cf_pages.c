@@ -908,6 +908,129 @@ static void cf_walk_dir(const char *root, const char *rel, cf_asset_list *list) 
 	closedir(d);
 }
 
+static int cf_asset_rel_cmp(const void *a, const void *b) {
+	return strcmp(((const cf_asset *)a)->rel, ((const cf_asset *)b)->rel);
+}
+
+/* ---- Deploy state: last deployed manifest per project, and the notify debounce stamp ---- */
+#define CF_NOTIFY_DEBOUNCE_SEC 600
+
+static int cf_state_path(const char *project, const char *suffix, char *out, size_t cap) {
+	const char *dir = getenv("HW_PAGES_STATE_DIR");
+	char buf[PATH_MAX];
+	if (!dir || !dir[0]) {
+		const char *home = getenv("HOME");
+		if (!home || !home[0]) return -1;
+		snprintf(buf, sizeof(buf), "%s/.cache/holywisp/pages", home);
+		dir = buf;
+	}
+	char cmd[PATH_MAX];
+	snprintf(cmd, sizeof(cmd), "%s", dir);
+	for (char *q = cmd + 1; *q; q++) {
+		if (*q != '/') continue;
+		*q = '\0';
+		(void)mkdir(cmd, 0755);
+		*q = '/';
+	}
+	(void)mkdir(cmd, 0755);
+	int n = snprintf(out, cap, "%s/%s.%s", dir, project, suffix);
+	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+/* Manifest line format: "<rel>\t<hash>\n", sorted by rel (the list is sorted before this is called). */
+static void cf_manifest_text(const cf_asset_list *list, cf_sb *out) {
+	for (size_t i = 0; i < list->count; i++) {
+		cf_sb_puts(out, list->items[i].rel);
+		cf_sb_puts(out, "\t");
+		cf_sb_puts(out, list->items[i].hash);
+		cf_sb_puts(out, "\n");
+	}
+}
+
+/* Diff the list against the previous deployment's manifest. Returns 0 and fills the counts, or -1 when there is no
+ * previous manifest (a first deploy: everything is added). */
+static int cf_manifest_diff(const char *project, const cf_asset_list *list, size_t *changed, size_t *added,
+                            size_t *removed) {
+	*changed = 0;
+	*added = list->count;
+	*removed = 0;
+	char sp[PATH_MAX];
+	if (cf_state_path(project, "manifest", sp, sizeof(sp)) != 0) return -1;
+	size_t plen = 0;
+	uint8_t *prev = cf_read_file(sp, 64u * 1024u * 1024u, &plen);
+	if (!prev) return -1;
+	char *txt = malloc(plen + 1);
+	if (!txt) {
+		free(prev);
+		return -1;
+	}
+	memcpy(txt, prev, plen);
+	txt[plen] = '\0';
+	free(prev);
+	size_t seen_prev = 0, matched = 0;
+	*added = 0;
+	for (size_t i = 0; i < list->count; i++) {
+		char needle[600];
+		snprintf(needle, sizeof(needle), "\n%s\t", list->items[i].rel);
+		const char *hit = strstr(txt, needle + 1) == txt ? txt - 1 : strstr(txt, needle);
+		if (!hit) {
+			(*added)++;
+			continue;
+		}
+		matched++;
+		const char *h = hit + strlen(needle);
+		if (strncmp(h, list->items[i].hash, 32) != 0) (*changed)++;
+	}
+	for (const char *l = txt; *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : l + strlen(l)) seen_prev++;
+	*removed = seen_prev > matched ? seen_prev - matched : 0;
+	free(txt);
+	return 0;
+}
+
+static void cf_manifest_save(const char *project, const cf_asset_list *list) {
+	char sp[PATH_MAX];
+	if (cf_state_path(project, "manifest", sp, sizeof(sp)) != 0) return;
+	cf_sb t;
+	cf_sb_init(&t);
+	cf_manifest_text(list, &t);
+	FILE *f = fopen(sp, "wb");
+	if (f) {
+		fwrite(t.data, 1, t.len, f);
+		fclose(f);
+	}
+	cf_sb_free(&t);
+}
+
+/* Fire the event at most once per deploy id, and at most once per debounce window per project. Returns 1 if sent. */
+static int cf_notify_once(const char *project, const char *dep_id, const char *event, const char *detail) {
+	char sp[PATH_MAX];
+	if (cf_state_path(project, "notified", sp, sizeof(sp)) != 0) return 0;
+	time_t now = time(NULL);
+	FILE *f = fopen(sp, "rb");
+	if (f) {
+		char last_id[128] = "";
+		long long last_t = 0;
+		if (fscanf(f, "%lld %127s", &last_t, last_id) >= 1) {
+			if (dep_id[0] && strcmp(last_id, dep_id) == 0) {
+				fclose(f);
+				return 0;
+			}
+			if (last_t > 0 && (long long)now - last_t < CF_NOTIFY_DEBOUNCE_SEC && (long long)now >= last_t) {
+				fclose(f);
+				return 0;
+			}
+		}
+		fclose(f);
+	}
+	f = fopen(sp, "wb");
+	if (f) {
+		fprintf(f, "%lld %s\n", (long long)now, dep_id[0] ? dep_id : "-");
+		fclose(f);
+	}
+	hw_hnpm_notify_lil_xan(event, detail);
+	return 1;
+}
+
 static void cf_assets_free(cf_asset_list *list) {
 	for (size_t i = 0; i < list->count; i++) free(list->items[i].b64);
 	free(list->items);
@@ -947,6 +1070,9 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		return 1;
 	}
 
+	qsort(list.items, list.count, sizeof(cf_asset), cf_asset_rel_cmp);
+	size_t d_changed = 0, d_added = 0, d_removed = 0;
+	int have_prev = (cf_manifest_diff(project, &list, &d_changed, &d_added, &d_removed) == 0);
 	size_t unique_count = 0;
 	cf_sb manifest, hashes_json;
 	cf_sb_init(&manifest);
@@ -975,6 +1101,32 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		printf(
 		    "{\"ok\":true,\"dryRun\":true,\"projectName\":\"%s\",\"fileCount\":%zu,\"uniqueAssets\":%zu,\"liveAt\":\"https://%s/\"}\n",
 		    project, list.count, unique_count, (domain && domain[0]) ? domain : project);
+		cf_sb_free(&manifest);
+		cf_sb_free(&hashes_json);
+		cf_assets_free(&list);
+		return 0;
+	}
+
+	/* A no-op deploy: every path and hash equals the last deployed manifest. Upload nothing, create nothing, notify
+	 * nothing. HW_PAGES_FORCE=1 deploys anyway. */
+	const char *force = getenv("HW_PAGES_FORCE");
+	if (have_prev && d_changed == 0 && d_added == 0 && d_removed == 0 && !(force && force[0] == '1')) {
+		printf("{\n"
+		       "  \"ok\": true,\n"
+		       "  \"dryRun\": false,\n"
+		       "  \"engine\": \"c11\",\n"
+		       "  \"projectName\": \"%s\",\n"
+		       "  \"fileCount\": %zu,\n"
+		       "  \"uploadedAssets\": 0,\n"
+		       "  \"changedFiles\": 0,\n"
+		       "  \"addedFiles\": 0,\n"
+		       "  \"removedFiles\": 0,\n"
+		       "  \"uploadMode\": \"content-addressed-delta\",\n"
+		       "  \"skipped\": true,\n"
+		       "  \"deploymentId\": null,\n"
+		       "  \"notified\": false\n"
+		       "}\n",
+		       project, list.count);
 		cf_sb_free(&manifest);
 		cf_sb_free(&hashes_json);
 		cf_assets_free(&list);
@@ -1152,6 +1304,12 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		cf_json_get_str(res_obj, "id", dep_id, sizeof(dep_id));
 		cf_json_get_str(res_obj, "url", dep_url, sizeof(dep_url));
 	}
+	char dep_status[64] = "";
+	if (res_obj) {
+		const char *stage = strstr(res_obj, "\"latest_stage\"");
+		if (stage) cf_json_get_str(stage, "status", dep_status, sizeof(dep_status));
+	}
+	if (!dep_status[0]) snprintf(dep_status, sizeof(dep_status), "created");
 	free(resp);
 
 	/* 7. Attach optional custom domain. */
@@ -1173,17 +1331,24 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	       "  \"accountId\": \"%s\",\n"
 	       "  \"fileCount\": %zu,\n"
 	       "  \"uploadedAssets\": %zu,\n"
+	       "  \"changedFiles\": %zu,\n"
+	       "  \"addedFiles\": %zu,\n"
+	       "  \"removedFiles\": %zu,\n"
+	       "  \"deploymentStatus\": \"%s\",\n"
 	       "  \"uploadMode\": \"content-addressed-delta\",\n"
 	       "  \"deploymentId\": \"%s\",\n"
 	       "  \"deploymentUrl\": \"%s\",\n"
 	       "  \"liveAt\": \"%s\"\n"
 	       "}\n",
-	       project, acct, list.count, uploaded, dep_id, dep_url,
+	       project, acct, list.count, uploaded, d_changed, d_added, d_removed, dep_status, dep_id, dep_url,
 	       (domain && domain[0]) ? domain : (dep_url[0] ? dep_url : project));
-	char ev[384];
-	snprintf(ev, sizeof(ev), "project=%s files=%zu uploaded_delta=%zu mode=content-addressed-delta id=%s", project,
-	         list.count, uploaded, dep_id);
-	hw_hnpm_notify_lil_xan("cf-pages", ev);
+	cf_manifest_save(project, &list);
+	char ev[448];
+	snprintf(ev, sizeof(ev),
+	         "project=%s status=%s files=%zu changed_files=%zu added=%zu removed=%zu uploaded_delta=%zu "
+	         "mode=content-addressed-delta id=%s",
+	         project, dep_status, list.count, d_changed, d_added, d_removed, uploaded, dep_id);
+	if (d_changed + d_added + d_removed > 0) (void)cf_notify_once(project, dep_id, "cf-pages", ev);
 	cf_assets_free(&list);
 	return 0;
 }
@@ -1789,11 +1954,11 @@ static int cf_sync_creds_cmd(const cf_creds *creds, const char *host, int dry_ru
 		char s_bm[] = "BatchMode=yes";
 		char s_o2[] = "-o";
 		char s_ct[] = "ConnectTimeout=5";
-		char s_host[256];
-		snprintf(s_host, sizeof(s_host), "%s", host);
+		char ssh_host[256];
+		snprintf(ssh_host, sizeof(ssh_host), "%s", host);
 		char s_cmd[512];
 		snprintf(s_cmd, sizeof(s_cmd), "%s", REMOTE_CMD);
-		char *const ssh_argv[] = {s_ssh, s_o1, s_bm, s_o2, s_ct, s_host, s_cmd, NULL};
+		char *const ssh_argv[] = {s_ssh, s_o1, s_bm, s_o2, s_ct, ssh_host, s_cmd, NULL};
 		execvp("ssh", ssh_argv);
 		_exit(127);
 	}

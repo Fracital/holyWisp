@@ -3,6 +3,8 @@
  */
 #include "holywisp/blake2b.h"
 
+#include "holywisp/hw.h"
+
 #include <stdatomic.h>
 #include <string.h>
 
@@ -107,9 +109,8 @@ static int b2b_simd_level(void) {
 	return v;
 }
 
-__attribute__((target("avx512f,avx512vl,avx2"))) static void blake2b_compress_avx512vl(blake2b_ctx *ctx,
-                                                                                       const uint8_t block[128],
-                                                                                       int last) {
+__attribute__((target(HW_EVEX512 "avx512f,avx512vl,avx2"))) static void blake2b_compress_avx512vl(
+    blake2b_ctx *ctx, const uint8_t block[128], int last) {
 	uint64_t m[16];
 	memcpy(m, block, sizeof(m));
 	__m256i row0 = _mm256_loadu_si256((const __m256i *)&ctx->h[0]);

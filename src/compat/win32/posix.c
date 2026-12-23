@@ -16,7 +16,10 @@
  * kernel. Here it goes out a send buffer at a time, so it returns when the peer has taken all but
  * that much, which is what a sender that waits for its peer is relying on.
  */
+// CMakeLists.txt defines it for this file on the command line, since the headers are force-included.
+#ifndef HW_W32_NO_MACROS
 #define HW_W32_NO_MACROS
+#endif
 
 #include "hw_w32.h"
 

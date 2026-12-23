@@ -22,6 +22,11 @@ struct msghdr {
 };
 
 // Not a Winsock flag: send and recv take it out and make that one call non-blocking.
+typedef long suseconds_t; // struct timeval's tv_usec
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 // no such signal here: a send to a closed peer is only an error
+#endif
 #define MSG_DONTWAIT 0x40000000
 
 #define SHUT_RD   SD_RECEIVE
@@ -51,21 +56,23 @@ ssize_t hw_w32_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr 
 // Sends msg_iov to a connected socket; msg_name and msg_control are not supported.
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags);
 
+// Object-like and force-included into every file (CMakeLists.txt), so that a struct member called
+// send or close is renamed the same way in every file that sees the struct.
 #ifndef HW_W32_NO_MACROS
-#define socket(domain, type, protocol)          hw_w32_socket((domain), (type), (protocol))
-#define accept(fd, addr, len)                   hw_w32_accept((fd), (addr), (len))
-#define bind(fd, addr, len)                     hw_w32_bind((fd), (addr), (len))
-#define connect(fd, addr, len)                  hw_w32_connect((fd), (addr), (len))
-#define listen(fd, backlog)                     hw_w32_listen((fd), (backlog))
-#define shutdown(fd, how)                       hw_w32_shutdown((fd), (how))
-#define getsockname(fd, addr, len)              hw_w32_getsockname((fd), (addr), (len))
-#define getpeername(fd, addr, len)              hw_w32_getpeername((fd), (addr), (len))
-#define getsockopt(fd, level, name, value, len) hw_w32_getsockopt((fd), (level), (name), (value), (len))
-#define setsockopt(fd, level, name, value, len) hw_w32_setsockopt((fd), (level), (name), (value), (len))
-#define send(fd, buf, n, flags)                 hw_w32_send((fd), (buf), (n), (flags))
-#define recv(fd, buf, n, flags)                 hw_w32_recv((fd), (buf), (n), (flags))
-#define sendto(fd, buf, n, flags, to, len)      hw_w32_sendto((fd), (buf), (n), (flags), (to), (len))
-#define recvfrom(fd, buf, n, flags, from, len)  hw_w32_recvfrom((fd), (buf), (n), (flags), (from), (len))
+#define socket      hw_w32_socket
+#define accept      hw_w32_accept
+#define bind        hw_w32_bind
+#define connect     hw_w32_connect
+#define listen      hw_w32_listen
+#define shutdown    hw_w32_shutdown
+#define getsockname hw_w32_getsockname
+#define getpeername hw_w32_getpeername
+#define getsockopt  hw_w32_getsockopt
+#define setsockopt  hw_w32_setsockopt
+#define send        hw_w32_send
+#define recv        hw_w32_recv
+#define sendto      hw_w32_sendto
+#define recvfrom    hw_w32_recvfrom
 #endif
 
 #endif

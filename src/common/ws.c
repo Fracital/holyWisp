@@ -140,8 +140,8 @@ __attribute__((target("avx2"))) static size_t mask_v32_avx2_run(uint8_t *dst, co
 	return i;
 }
 
-__attribute__((target("avx512f"))) static size_t mask_v64_avx512_run(uint8_t *dst, const uint8_t *src, size_t len,
-                                                                     uint32_t m32) {
+__attribute__((target(HW_EVEX512 "avx512f"))) static size_t mask_v64_avx512_run(uint8_t *dst, const uint8_t *src,
+                                                                                size_t len, uint32_t m32) {
 	__m512i key = _mm512_set1_epi32((int)m32);
 	size_t i = 0;
 	for (; len - i >= 256; i += 256) {

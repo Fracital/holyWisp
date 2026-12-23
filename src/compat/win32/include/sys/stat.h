@@ -6,6 +6,15 @@
 #pragma GCC system_header
 #include_next <sys/stat.h>
 
+// There are no symbolic links to a program here: lstat is stat.
+int lstat(const char *path, struct stat *st);
+#ifndef S_ISLNK
+#define S_ISLNK(m) 0
+#endif
+#ifndef S_IFLNK
+#define S_IFLNK 0120000
+#endif
+
 // The mode is ignored: a directory here takes its access list from its parent.
 int hw_w32_mkdir(const char *path, int mode);
 

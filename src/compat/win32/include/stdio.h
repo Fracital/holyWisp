@@ -6,6 +6,10 @@
 #pragma GCC system_header
 #include_next <stdio.h>
 
+#include <sys/types.h>
+
+ssize_t getline(char **line, size_t *cap, FILE *in);
+
 // The runtime's rename fails when the new name exists; POSIX's replaces it in one step.
 int hw_w32_rename(const char *from, const char *to);
 

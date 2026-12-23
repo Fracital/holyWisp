@@ -737,8 +737,8 @@ __attribute__((target("avx2"))) static void chacha_v8_avx2(const uint32_t st[16]
 		(b) = _mm512_rol_epi32((b), 7);   \
 	} while (0)
 
-__attribute__((target("avx512f"))) static void chacha_v16_avx512(const uint32_t st[16], const uint8_t *in,
-                                                                 uint8_t *out) {
+__attribute__((target(HW_EVEX512 "avx512f"))) static void chacha_v16_avx512(const uint32_t st[16], const uint8_t *in,
+                                                                            uint8_t *out) {
 	const __m512i idx = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 	__m512i x[16], init[16];
 	for (int i = 0; i < 16; i++) {
@@ -794,8 +794,9 @@ __attribute__((target("avx512f"))) static void chacha_v16_avx512(const uint32_t 
 
 // Zero-copy 16-block AVX-512F ChaCha20 head: writes block 0 (Poly1305 key) to poly_key[64] and
 // XORs blocks 1..15 (960 bytes) directly from in[0..960) to out[0..960).
-__attribute__((target("avx512f"))) static void chacha_v16_head_avx512(const uint32_t st[16], uint8_t poly_key[64],
-                                                                      const uint8_t *in, uint8_t *out) {
+__attribute__((target(HW_EVEX512 "avx512f"))) static void chacha_v16_head_avx512(const uint32_t st[16],
+                                                                                 uint8_t poly_key[64],
+                                                                                 const uint8_t *in, uint8_t *out) {
 	const __m512i idx = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 	__m512i x[16], init[16];
 	for (int i = 0; i < 16; i++) {
@@ -859,9 +860,10 @@ __attribute__((target("avx2"))) static void poly_v4_avx2(poly1305 *p, const uint
 
 #define POLY_V8_BYTES 128
 
-__attribute__((target("avx512f"), always_inline)) static inline void poly_mul_avx512(__m512i d[5], const __m512i a[5],
-                                                                                     const __m512i k[5],
-                                                                                     const __m512i s[5]) {
+__attribute__((target(HW_EVEX512 "avx512f"), always_inline)) static inline void poly_mul_avx512(__m512i d[5],
+                                                                                                const __m512i a[5],
+                                                                                                const __m512i k[5],
+                                                                                                const __m512i s[5]) {
 	d[0] = _mm512_add_epi64(
 	    _mm512_add_epi64(_mm512_mul_epu32(a[0], k[0]), _mm512_mul_epu32(a[1], s[4])),
 	    _mm512_add_epi64(_mm512_add_epi64(_mm512_mul_epu32(a[2], s[3]), _mm512_mul_epu32(a[3], s[2])),
@@ -887,8 +889,8 @@ __attribute__((target("avx512f"), always_inline)) static inline void poly_mul_av
 // 8-lane AVX-512F Poly1305: 128 bytes per iteration using _mm512_mul_epu32.
 // Lanes hold blocks [0, 4, 1, 5, 2, 6, 3, 7] via _mm512_unpack{lo,hi}_epi64, so intermediate steps
 // multiply by r^8 and the final step multiplies by [r^8, r^4, r^7, r^3, r^6, r^2, r^5, r^1].
-__attribute__((target("avx512f"))) static void poly_v8_avx512(poly1305 *p, const uint8_t *m, size_t n,
-                                                              uint64_t rk8[5][8]) {
+__attribute__((target(HW_EVEX512 "avx512f"))) static void poly_v8_avx512(poly1305 *p, const uint8_t *m, size_t n,
+                                                                         uint64_t rk8[5][8]) {
 	const __m512i mask = _mm512_set1_epi64(POLY_MASK);
 	const __m512i hibit = _mm512_set1_epi64(1u << 24);
 	__m512i a[5] = {
@@ -986,8 +988,8 @@ static inline void poly_26_to_44(const uint32_t u[5], uint64_t out[3]) {
 
 // 8-lane AVX-512IFMA Poly1305 in radix 2^44 (3 limbs: 44, 44, 42 bits): 18 vpmadd52 ops per 128 B
 // instead of 25 vpmuludq + 20 vpaddq. Lanes hold blocks [0, 4, 1, 5, 2, 6, 3, 7].
-__attribute__((target("avx512f,avx512ifma"))) static void poly_v8_ifma(poly1305 *p, const uint8_t *m, size_t n,
-                                                                       uint64_t rk8[3][8]) {
+__attribute__((target(HW_EVEX512 "avx512f,avx512ifma"))) static void poly_v8_ifma(poly1305 *p, const uint8_t *m,
+                                                                                  size_t n, uint64_t rk8[3][8]) {
 	const __m512i mask44 = _mm512_set1_epi64(0xfffffffffffLL);
 	const __m512i mask42 = _mm512_set1_epi64(0x3ffffffffffLL);
 	const __m512i hibit = _mm512_set1_epi64(1LL << 40);
@@ -1611,9 +1613,9 @@ VAES_FN int gcm_vaes_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NON
 // spills with 32 ZMM registers) and four GHASH blocks per instruction (8 blocks = 128 bytes per
 // reduction in 2 ZMM loads).
 #define VAES512_FN \
-	__attribute__((target("avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"))) static
-#define VAES512_INLINE                                                                               \
-	__attribute__((target("avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"), \
+	__attribute__((target(HW_EVEX512 "avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"))) static
+#define VAES512_INLINE                                                                                          \
+	__attribute__((target(HW_EVEX512 "avx512f,avx512bw,avx512vl,avx2,vaes,vpclmulqdq,aes,pclmul,ssse3,sse4.1"), \
 	               always_inline)) static inline
 
 VAES512_INLINE __m512i zmm_load(const uint8_t *p) {
