@@ -1,8 +1,12 @@
 /*
- * src/mcp/hw_ops_roblox_studio.h - Pure C11 port of the 17 Roblox Studio MCP
+ * src/mcp/hw_ops_roblox_studio.h - Pure C11 port of the 18 Roblox Studio MCP
  * tools from mcp/roblox-studio/server.mjs.
  *
  * Local DataModel operations run against an in-process thread-safe state.
+ * Setting target="mac" or backend="mac" routes get_studio_mode,
+ * search_game_tree, get_console_output, execute_luau / run_code, and
+ * start_stop_play to the bare-metal macOS Studio bridge
+ * (HOLYWISP_MAC_STUDIO_URL, default http://127.0.0.1:8794).
  * Live RCC tools call /rcc/internal/debug/... via runtime dlopen(libcurl)
  * and fail closed when HW_RCC_DEBUG_TOKEN is unset or shorter than 24 chars.
  */

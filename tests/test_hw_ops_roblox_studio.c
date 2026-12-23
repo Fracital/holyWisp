@@ -12,9 +12,15 @@
 #include "mcp/hw_ops_roblox_studio.h"
 #include "test.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 static int count_tool_cb(const char *schema_json, void *ud) {
 	int *cnt = (int *)ud;
@@ -350,6 +356,138 @@ static void test_live_unreachable_with_token(void) {
 	unsetenv("HW_RCC_DEBUG_TOKEN");
 }
 
+typedef struct mac_mock_srv {
+	int listen_fd;
+	int port;
+	int expected_reqs;
+	char last_req[2048];
+	char req_lines[8][256];
+	int req_count;
+} mac_mock_srv;
+
+static void *mac_mock_thread(void *arg) {
+	mac_mock_srv *s = (mac_mock_srv *)arg;
+	for (int i = 0; i < s->expected_reqs; i++) {
+		int cfd = accept(s->listen_fd, NULL, NULL);
+		if (cfd < 0) break;
+		char buf[4096];
+		ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+		if (n > 0) {
+			buf[n] = '\0';
+			size_t copy_n = (size_t)n;
+			if (copy_n >= sizeof(s->last_req)) copy_n = sizeof(s->last_req) - 1;
+			memcpy(s->last_req, buf, copy_n);
+			s->last_req[copy_n] = '\0';
+			if (s->req_count < 8) {
+				char *eol = strstr(buf, "\r\n");
+				size_t len = eol ? (size_t)(eol - buf) : strlen(buf);
+				if (len >= sizeof(s->req_lines[0])) len = sizeof(s->req_lines[0]) - 1;
+				memcpy(s->req_lines[s->req_count], buf, len);
+				s->req_lines[s->req_count][len] = '\0';
+				s->req_count++;
+			}
+			const char *body = "{\"ok\":true,\"backend\":\"mac\",\"mode\":\"play\"}";
+			char resp[512];
+			int rlen = snprintf(resp, sizeof(resp),
+			                    "HTTP/1.1 200 OK\r\n"
+			                    "Content-Type: application/json\r\n"
+			                    "Content-Length: %zu\r\n"
+			                    "Connection: close\r\n\r\n%s",
+			                    strlen(body), body);
+			if (rlen > 0) (void)send(cfd, resp, (size_t)rlen, 0);
+		}
+		close(cfd);
+	}
+	return NULL;
+}
+
+static void test_mac_backend_routing(void) {
+	hw_ops_roblox_studio_reset_state();
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+
+	/* Unknown target/backend must fail explicitly. */
+	run_tool("get_studio_mode", "{\"target\":\"bogus\"}", &out, &is_err);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "Invalid target/backend 'bogus'") != NULL, "bad target error");
+
+	/* Invalid baseUrl scheme must fail explicitly. */
+	run_tool("get_studio_mode", "{\"target\":\"mac\",\"baseUrl\":\"ftp://127.0.0.1:8794\"}", &out, &is_err);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "Invalid macOS Studio bridge URL") != NULL, "bad mac url");
+
+	/* Start loopback test server for the 6 routed calls (5 tools + run_code alias). */
+	mac_mock_srv srv;
+	memset(&srv, 0, sizeof(srv));
+	srv.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(srv.listen_fd >= 0, "socket");
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = 0;
+	CHECK_EQ(bind(srv.listen_fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+	socklen_t alen = sizeof(addr);
+	CHECK_EQ(getsockname(srv.listen_fd, (struct sockaddr *)&addr, &alen), 0);
+	srv.port = ntohs(addr.sin_port);
+	CHECK_EQ(listen(srv.listen_fd, 8), 0);
+	srv.expected_reqs = 6;
+
+	pthread_t th;
+	CHECK_EQ(pthread_create(&th, NULL, mac_mock_thread, &srv), 0);
+
+	char env_url[128];
+	snprintf(env_url, sizeof(env_url), "http://127.0.0.1:%d", srv.port);
+	setenv("HOLYWISP_MAC_STUDIO_URL", env_url, 1);
+	unsetenv("HOLYWISP_MAC_STUDIO_TOKEN");
+
+	run_tool("get_studio_mode", "{\"target\":\"mac\"}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "get_studio_mode mac");
+
+	run_tool("search_game_tree", "{\"backend\":\"mac\",\"query\":\"Baseplate\"}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "search_game_tree mac");
+
+	run_tool("get_console_output", "{\"target\":\"mac\",\"limit\":10}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "get_console_output mac");
+
+	run_tool("execute_luau", "{\"target\":\"mac\",\"code\":\"print('hi')\"}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "execute_luau mac");
+
+	run_tool("run_code", "{\"backend\":\"mac\",\"code\":\"return 1\"}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "run_code mac");
+
+	setenv("HOLYWISP_MAC_STUDIO_TOKEN", "mac-test-bearer-token", 1);
+	run_tool("start_stop_play", "{\"target\":\"mac\",\"mode\":\"play\"}", &out, &is_err);
+	CHECK_EQ(is_err, 0);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"backend\":\"mac\"") != NULL, "start_stop_play mac");
+
+	pthread_join(th, NULL);
+	close(srv.listen_fd);
+	unsetenv("HOLYWISP_MAC_STUDIO_URL");
+	unsetenv("HOLYWISP_MAC_STUDIO_TOKEN");
+
+	CHECK_EQ(srv.req_count, 6);
+	CHECK(strncmp(srv.req_lines[0], "GET /api/studio/mode ", 21) == 0, "route mode");
+	CHECK(strncmp(srv.req_lines[1], "POST /api/studio/search_game_tree ", 34) == 0, "route search");
+	CHECK(strncmp(srv.req_lines[2], "POST /api/studio/get_console_output ", 36) == 0, "route console");
+	CHECK(strncmp(srv.req_lines[3], "POST /api/studio/execute_luau ", 30) == 0, "route execute_luau");
+	CHECK(strncmp(srv.req_lines[4], "POST /api/studio/execute_luau ", 30) == 0, "route run_code");
+	CHECK(strncmp(srv.req_lines[5], "POST /api/studio/start_stop_play ", 33) == 0, "route play");
+	CHECK(strstr(srv.last_req, "Authorization: Bearer mac-test-bearer-token") != NULL, "mac bearer sent");
+
+	/* Unreachable macOS bridge returns clean error. */
+	run_tool("get_studio_mode", "{\"target\":\"mac\",\"baseUrl\":\"http://127.0.0.1:1\"}", &out, &is_err);
+	CHECK_EQ(is_err, 1);
+	CHECK(strstr((const char *)hw_buf_head(&out), "\"ok\":false,\"error\":") != NULL, "mac unreachable");
+	hw_buf_free(&out);
+}
+
 int main(void) {
 	test_register_and_unknown();
 	test_search_game_tree();
@@ -371,6 +509,7 @@ int main(void) {
 	test_live_equip_tool();
 	test_live_set_arms();
 	test_live_unreachable_with_token();
+	test_mac_backend_routing();
 	printf("ok test_hw_ops_roblox_studio\n");
 	return 0;
 }

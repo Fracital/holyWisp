@@ -1,6 +1,7 @@
 /*
- * src/mcp/hw_ops_roblox_studio.c - Pure C11 port of the 17 Roblox Studio MCP
- * tools from mcp/roblox-studio/server.mjs.
+ * src/mcp/hw_ops_roblox_studio.c - Pure C11 port of the 18 Roblox Studio MCP
+ * tools from mcp/roblox-studio/server.mjs, plus optional routing to the
+ * bare-metal macOS Studio bridge (HOLYWISP_MAC_STUDIO_URL).
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -26,11 +27,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HW_RS_DEFAULT_BASE "https://roblox.in.net"
-#define HW_RS_MAX_CONSOLE  500U
-#define HW_RS_MAX_BODY     (4U * 1024U * 1024U)
-#define HW_RS_TIMEOUT_MS   8000L
-#define HW_RS_USER_AGENT   "holywisp-roblox-studio-mcp/1.0"
+#define HW_RS_DEFAULT_BASE     "https://roblox.in.net"
+#define HW_RS_DEFAULT_MAC_BASE "http://127.0.0.1:8794"
+#define HW_RS_MAX_CONSOLE      500U
+#define HW_RS_MAX_BODY         (4U * 1024U * 1024U)
+#define HW_RS_TIMEOUT_MS       8000L
+#define HW_RS_USER_AGENT       "holywisp-roblox-studio-mcp/1.0"
 
 // ---- Minimal runtime dlopen(libcurl) ABI -----------------------------------------------------
 
@@ -683,7 +685,123 @@ static int rs_write_error(hw_buf *out, int *is_error, const char *msg) {
 	return 0;
 }
 
-// ---- Live RCC HTTP helper --------------------------------------------------------------------
+// ---- HTTP and backend routing helpers --------------------------------------------------------
+
+static int rs_http_fetch(const char *url, const char *method, const char *body, const char *bearer_token,
+                         const char *route_label, hw_buf *resp_out, char *err_out, size_t err_cap) {
+	if (!rs_curl_ready()) {
+		snprintf(err_out, err_cap, "libcurl unavailable via dlopen");
+		return -1;
+	}
+	rs_curl *c = g_rs_curl.easy_init();
+	if (!c) {
+		snprintf(err_out, err_cap, "curl_easy_init failed");
+		return -1;
+	}
+
+	char auth_hdr[600];
+	rs_curl_slist *hdrs = NULL;
+	if (bearer_token && bearer_token[0]) {
+		snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", bearer_token);
+		hdrs = g_rs_curl.slist_append(hdrs, auth_hdr);
+	}
+	hdrs = g_rs_curl.slist_append(hdrs, "Accept: application/json");
+	if (body) hdrs = g_rs_curl.slist_append(hdrs, "Content-Type: application/json");
+
+	hw_buf raw;
+	hw_buf_init(&raw);
+
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_URL, url);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_USERAGENT, HW_RS_USER_AGENT);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_HTTPHEADER, hdrs);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_FOLLOWLOCATION, 0L);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_SSL_VERIFYPEER, 1L);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_SSL_VERIFYHOST, 2L);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_NOSIGNAL, 1L);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_TIMEOUT_MS, HW_RS_TIMEOUT_MS);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_CONNECTTIMEOUT_MS, HW_RS_TIMEOUT_MS);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_WRITEFUNCTION, rs_write_cb);
+	g_rs_curl.easy_setopt(c, RS_CURLOPT_WRITEDATA, &raw);
+	if (strcmp(method, "POST") == 0) {
+		const char *pbody = body ? body : "";
+		g_rs_curl.easy_setopt(c, RS_CURLOPT_POST, 1L);
+		g_rs_curl.easy_setopt(c, RS_CURLOPT_POSTFIELDS, pbody);
+		g_rs_curl.easy_setopt(c, RS_CURLOPT_POSTFIELDSIZE, (long)strlen(pbody));
+	}
+
+	int rc = g_rs_curl.easy_perform(c);
+	long status = 0;
+	if (rc == RS_CURLE_OK) {
+		g_rs_curl.easy_getinfo(c, RS_CURLINFO_RESPONSE_CODE, &status);
+	}
+	memset(auth_hdr, 0, sizeof(auth_hdr));
+	g_rs_curl.slist_free_all(hdrs);
+	g_rs_curl.easy_cleanup(c);
+
+	if (rc != RS_CURLE_OK) {
+		const char *msg = g_rs_curl.easy_strerror(rc);
+		snprintf(err_out, err_cap, "%s", msg ? msg : "request failed");
+		hw_buf_free(&raw);
+		return -1;
+	}
+
+	buf_nul_terminate_view(&raw);
+	const char *rtext = raw.data ? (const char *)hw_buf_head(&raw) : "";
+	if (status < 200 || status >= 300) {
+		snprintf(err_out, err_cap, "HTTP %ld from %s: %.300s", status, route_label ? route_label : url, rtext);
+		hw_buf_free(&raw);
+		return -1;
+	}
+
+	const char *trimmed = j_ws(rtext);
+	if (trimmed && (*trimmed == '{' || *trimmed == '[')) {
+		buf_puts(resp_out, trimmed);
+	} else {
+		buf_puts(resp_out, "{\"ok\":true,\"raw\":");
+		buf_json_str(resp_out, rtext);
+		buf_puts(resp_out, "}");
+	}
+	buf_nul_terminate_view(resp_out);
+	hw_buf_free(&raw);
+	return 0;
+}
+
+static int rs_select_backend(const char *args_json, char *err_out, size_t err_cap) {
+	char val[64] = "";
+	if (!j_get_str_obj(args_json, "target", val, sizeof(val)) || !val[0]) {
+		(void)j_get_str_obj(args_json, "backend", val, sizeof(val));
+	}
+	if (!val[0] || strcasecmp(val, "local") == 0 || strcasecmp(val, "default") == 0 || strcasecmp(val, "rcc") == 0 ||
+	    strcasecmp(val, "datamodel") == 0) {
+		return 0;
+	}
+	if (strcasecmp(val, "mac") == 0 || strcasecmp(val, "macos") == 0) {
+		return 1;
+	}
+	snprintf(err_out, err_cap, "Invalid target/backend '%s' (expected 'local', 'rcc', or 'mac').", val);
+	return -1;
+}
+
+static int rs_mac_fetch(const char *args_json, const char *route_path, const char *method, const char *body,
+                        hw_buf *resp_out, char *err_out, size_t err_cap) {
+	char arg_base[512] = "";
+	(void)j_get_str_obj(args_json, "baseUrl", arg_base, sizeof(arg_base));
+	const char *env_base = getenv("HOLYWISP_MAC_STUDIO_URL");
+	const char *chosen = arg_base[0] ? arg_base : ((env_base && env_base[0]) ? env_base : HW_RS_DEFAULT_MAC_BASE);
+	char base[512];
+	snprintf(base, sizeof(base), "%s", chosen);
+	size_t blen = strlen(base);
+	while (blen > 0 && base[blen - 1] == '/') base[--blen] = '\0';
+
+	if (strncmp(base, "http://", 7) != 0 && strncmp(base, "https://", 8) != 0) {
+		snprintf(err_out, err_cap, "Invalid macOS Studio bridge URL (must start with http:// or https://).");
+		return -1;
+	}
+	char url[1280];
+	snprintf(url, sizeof(url), "%s%s", base, route_path);
+	const char *tok = getenv("HOLYWISP_MAC_STUDIO_TOKEN");
+	return rs_http_fetch(url, method, body, (tok && tok[0]) ? tok : NULL, route_path, resp_out, err_out, err_cap);
+}
 
 static int rs_get_live_config(const char *args_json, char *base_out, size_t base_cap, char *tok_out, size_t tok_cap,
                               char *err_out, size_t err_cap) {
@@ -715,89 +833,27 @@ static int rs_live_fetch(const char *args_json, const char *route_path, const ch
 	if (rs_get_live_config(args_json, base, sizeof(base), token, sizeof(token), err_out, err_cap) != 0) {
 		return -1;
 	}
-	if (!rs_curl_ready()) {
-		snprintf(err_out, err_cap, "libcurl unavailable via dlopen");
-		return -1;
-	}
-	rs_curl *c = g_rs_curl.easy_init();
-	if (!c) {
-		snprintf(err_out, err_cap, "curl_easy_init failed");
-		return -1;
-	}
-
 	char url[1280];
 	snprintf(url, sizeof(url), "%s%s", base, route_path);
-	char auth_hdr[600];
-	snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", token);
-
-	rs_curl_slist *hdrs = NULL;
-	hdrs = g_rs_curl.slist_append(hdrs, auth_hdr);
-	hdrs = g_rs_curl.slist_append(hdrs, "Accept: application/json");
-	if (body) hdrs = g_rs_curl.slist_append(hdrs, "Content-Type: application/json");
-
-	hw_buf raw;
-	hw_buf_init(&raw);
-
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_URL, url);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_USERAGENT, HW_RS_USER_AGENT);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_HTTPHEADER, hdrs);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_FOLLOWLOCATION, 0L);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_SSL_VERIFYPEER, 1L);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_SSL_VERIFYHOST, 2L);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_NOSIGNAL, 1L);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_TIMEOUT_MS, HW_RS_TIMEOUT_MS);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_CONNECTTIMEOUT_MS, HW_RS_TIMEOUT_MS);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_WRITEFUNCTION, rs_write_cb);
-	g_rs_curl.easy_setopt(c, RS_CURLOPT_WRITEDATA, &raw);
-	if (strcmp(method, "POST") == 0) {
-		g_rs_curl.easy_setopt(c, RS_CURLOPT_POST, 1L);
-		if (body) {
-			g_rs_curl.easy_setopt(c, RS_CURLOPT_POSTFIELDS, body);
-			g_rs_curl.easy_setopt(c, RS_CURLOPT_POSTFIELDSIZE, (long)strlen(body));
-		}
-	}
-
-	int rc = g_rs_curl.easy_perform(c);
-	long status = 0;
-	if (rc == RS_CURLE_OK) {
-		g_rs_curl.easy_getinfo(c, RS_CURLINFO_RESPONSE_CODE, &status);
-	}
-	memset(auth_hdr, 0, sizeof(auth_hdr));
+	int rc = rs_http_fetch(url, method, body, token, route_path, resp_out, err_out, err_cap);
 	memset(token, 0, sizeof(token));
-	g_rs_curl.slist_free_all(hdrs);
-	g_rs_curl.easy_cleanup(c);
-
-	if (rc != RS_CURLE_OK) {
-		const char *msg = g_rs_curl.easy_strerror(rc);
-		snprintf(err_out, err_cap, "%s", msg ? msg : "request failed");
-		hw_buf_free(&raw);
-		return -1;
-	}
-
-	buf_nul_terminate_view(&raw);
-	const char *rtext = raw.data ? (const char *)hw_buf_head(&raw) : "";
-	if (status < 200 || status >= 300) {
-		snprintf(err_out, err_cap, "HTTP %ld from %s: %.300s", status, route_path, rtext);
-		hw_buf_free(&raw);
-		return -1;
-	}
-
-	const char *trimmed = j_ws(rtext);
-	if (trimmed && (*trimmed == '{' || *trimmed == '[')) {
-		buf_puts(resp_out, trimmed);
-	} else {
-		buf_puts(resp_out, "{\"ok\":true,\"raw\":");
-		buf_json_str(resp_out, rtext);
-		buf_puts(resp_out, "}");
-	}
-	buf_nul_terminate_view(resp_out);
-	hw_buf_free(&raw);
-	return 0;
+	return rc;
 }
 
 // ---- Tool handlers ---------------------------------------------------------------------------
 
 static int tool_search_game_tree(const char *args, hw_buf *out, int *is_error) {
+	char err[512] = "";
+	int backend = rs_select_backend(args, err, sizeof(err));
+	if (backend < 0) return rs_write_error(out, is_error, err);
+	if (backend == 1) {
+		if (rs_mac_fetch(args, "/api/studio/search_game_tree", "POST", args, out, err, sizeof(err)) != 0) {
+			return rs_write_error(out, is_error, err);
+		}
+		if (is_error) *is_error = 0;
+		return 0;
+	}
+
 	char query[256] = "", cls[256] = "";
 	(void)j_get_str_obj(args, "query", query, sizeof(query));
 	(void)j_get_str_obj(args, "className", cls, sizeof(cls));
@@ -1149,6 +1205,17 @@ static int tool_multi_edit(const char *args, hw_buf *out, int *is_error) {
 }
 
 static int tool_run_code(const char *args, hw_buf *out, int *is_error) {
+	char err[512] = "";
+	int backend = rs_select_backend(args, err, sizeof(err));
+	if (backend < 0) return rs_write_error(out, is_error, err);
+	if (backend == 1) {
+		if (rs_mac_fetch(args, "/api/studio/execute_luau", "POST", args, out, err, sizeof(err)) != 0) {
+			return rs_write_error(out, is_error, err);
+		}
+		if (is_error) *is_error = 0;
+		return 0;
+	}
+
 	char *code = j_get_str_dup(args, "code");
 	if (!code) code = dup_str("");
 	size_t code_len = strlen(code);
@@ -1218,6 +1285,17 @@ static int tool_run_code(const char *args, hw_buf *out, int *is_error) {
 }
 
 static int tool_get_console_output(const char *args, hw_buf *out, int *is_error) {
+	char err[512] = "";
+	int backend = rs_select_backend(args, err, sizeof(err));
+	if (backend < 0) return rs_write_error(out, is_error, err);
+	if (backend == 1) {
+		if (rs_mac_fetch(args, "/api/studio/get_console_output", "POST", args, out, err, sizeof(err)) != 0) {
+			return rs_write_error(out, is_error, err);
+		}
+		if (is_error) *is_error = 0;
+		return 0;
+	}
+
 	double lim_d = 50.0;
 	const char *lv = j_find_key_obj(args, "limit");
 	if (lv) (void)j_parse_num(lv, &lim_d);
@@ -1249,6 +1327,17 @@ static int tool_get_console_output(const char *args, hw_buf *out, int *is_error)
 }
 
 static int tool_start_stop_play(const char *args, hw_buf *out, int *is_error) {
+	char err[512] = "";
+	int backend = rs_select_backend(args, err, sizeof(err));
+	if (backend < 0) return rs_write_error(out, is_error, err);
+	if (backend == 1) {
+		if (rs_mac_fetch(args, "/api/studio/start_stop_play", "POST", args, out, err, sizeof(err)) != 0) {
+			return rs_write_error(out, is_error, err);
+		}
+		if (is_error) *is_error = 0;
+		return 0;
+	}
+
 	char mode[32] = "";
 	(void)j_get_str_obj(args, "mode", mode, sizeof(mode));
 	const char *next = (strcmp(mode, "play") == 0) ? "play" : "edit";
@@ -1269,7 +1358,18 @@ static int tool_start_stop_play(const char *args, hw_buf *out, int *is_error) {
 	return 0;
 }
 
-static int tool_get_studio_mode(hw_buf *out, int *is_error) {
+static int tool_get_studio_mode(const char *args, hw_buf *out, int *is_error) {
+	char err[512] = "";
+	int backend = rs_select_backend(args, err, sizeof(err));
+	if (backend < 0) return rs_write_error(out, is_error, err);
+	if (backend == 1) {
+		if (rs_mac_fetch(args, "/api/studio/mode", "GET", NULL, out, err, sizeof(err)) != 0) {
+			return rs_write_error(out, is_error, err);
+		}
+		if (is_error) *is_error = 0;
+		return 0;
+	}
+
 	char mode[8];
 	pthread_mutex_lock(&g_rs_mu);
 	rs_ensure_init_locked();
@@ -1454,27 +1554,26 @@ static int tool_live_set_arms(const char *args, hw_buf *out, int *is_error) {
 
 static const char
     *const
-        HW_OPS_ROBLOX_STUDIO_SCHEMAS
-            [] =
-                {
-                    "{\"name\":\"search_game_tree\",\"description\":\"Search or list instances in the Studio DataModel (Workspace, Players, Lighting, ReplicatedStorage, StarterPack, StarterGui, ServerScriptService).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Optional substring filter on Name or ClassName.\"},\"className\":{\"type\":\"string\",\"description\":\"Optional exact ClassName filter.\"}}}}",
-                    "{\"name\":\"get_instance_properties\",\"description\":\"Read all properties (including CFrame Position/Rotation, Size, Color, Anchored, CanCollide, Source) for an instance by id or path.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"set_instance_property\",\"description\":\"Update a property on an instance in the Studio DataModel.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"property\",\"value\"],\"properties\":{\"id\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"},\"value\":{}}}}",
-                    "{\"name\":\"set_cframe\",\"description\":\"Set an instance's CFrame Position [x, y, z] and Rotation [rx, ry, rz] (degrees).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"position\"],\"properties\":{\"id\":{\"type\":\"string\"},\"position\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3},\"rotation\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3}}}}",
-                    "{\"name\":\"insert_model\",\"description\":\"Insert a new instance/model (Part, SpawnLocation, Tool, Script, Folder, Model) into the DataModel.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\"},\"className\":{\"type\":\"string\",\"description\":\"Default: Part\"},\"parentId\":{\"type\":\"string\",\"description\":\"Default: workspace\"},\"position\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"size\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"color\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"script_read\",\"description\":\"Read the Luau source code of a Script or LocalScript instance.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"multi_edit\",\"description\":\"Apply search-and-replace edits to a Script or LocalScript instance.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"edits\"],\"properties\":{\"id\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"oldText\",\"newText\"],\"properties\":{\"oldText\":{\"type\":\"string\"},\"newText\":{\"type\":\"string\"}}}}}}}",
-                    "{\"name\":\"run_code\",\"description\":\"Execute a Studio command or Luau inspection snippet against the DataModel and record output.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"execute_luau\",\"description\":\"Alias for run_code matching Roblox Studio built-in MCP.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"get_console_output\",\"description\":\"Return recent Studio Output console log lines.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Default 50.\"}}}}",
-                    "{\"name\":\"start_stop_play\",\"description\":\"Toggle Studio playtest mode between 'edit' and 'play'.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"mode\"],\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"edit\",\"play\"]}}}}",
-                    "{\"name\":\"get_studio_mode\",\"description\":\"Return the current Studio mode ('edit' or 'play').\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
-                    "{\"name\":\"list_live_rooms\",\"description\":\"List active RCC game rooms from /rcc/internal/debug/rooms (requires HW_RCC_DEBUG_TOKEN).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"baseUrl\":{\"type\":\"string\",\"description\":\"Default: https://roblox.in.net\"}}}}",
-                    "{\"name\":\"list_live_players\",\"description\":\"List connected players, positions, yaws, health, and server-verified equipped tool state for a live RCC room.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"inspect_live_room\",\"description\":\"Dump live RCC room DataModel summary (services, players, equipped tools, dynParts, scriptCount).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"verify_player_tool\",\"description\":\"Verify server-side whether a player in a live RCC room is currently holding a given tool (e.g. Sword, RocketLauncher).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"toolName\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"toolName\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"live_equip_tool\",\"description\":\"Trigger or clear a tool equip server-side on a live RCC room session and return verified player state.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"slot\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"slot\":{\"type\":\"integer\"},\"hand\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"],\"description\":\"Hand that holds the tool; changing it re-attaches a held tool to the other hand.\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"live_set_arms\",\"description\":\"Set explicit shoulder and elbow targets (radians) on one arm of a live RCC session, or clear them. The server slews the angle at a bounded rate and replicates it to every peer; list_live_players returns the applied angles.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"arm\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"arm\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"]},\"shoulder\":{\"type\":\"number\"},\"elbow\":{\"type\":\"number\"},\"clear\":{\"type\":\"boolean\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+        HW_OPS_ROBLOX_STUDIO_SCHEMAS[] =
+            {
+                "{\"name\":\"search_game_tree\",\"description\":\"Search or list instances in the Studio DataModel (Workspace, Players, Lighting, ReplicatedStorage, StarterPack, StarterGui, ServerScriptService).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Optional substring filter on Name or ClassName.\"},\"className\":{\"type\":\"string\",\"description\":\"Optional exact ClassName filter.\"},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"],\"description\":\"Optional backend target ('mac' routes to HOLYWISP_MAC_STUDIO_URL).\"},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"],\"description\":\"Alias for target.\"},\"baseUrl\":{\"type\":\"string\",\"description\":\"Optional macOS Studio bridge URL override (default: http://127.0.0.1:8794).\"}}}}",
+                "{\"name\":\"get_instance_properties\",\"description\":\"Read all properties (including CFrame Position/Rotation, Size, Color, Anchored, CanCollide, Source) for an instance by id or path.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"set_instance_property\",\"description\":\"Update a property on an instance in the Studio DataModel.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"property\",\"value\"],\"properties\":{\"id\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"},\"value\":{}}}}",
+                "{\"name\":\"set_cframe\",\"description\":\"Set an instance's CFrame Position [x, y, z] and Rotation [rx, ry, rz] (degrees).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"position\"],\"properties\":{\"id\":{\"type\":\"string\"},\"position\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3},\"rotation\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3}}}}",
+                "{\"name\":\"insert_model\",\"description\":\"Insert a new instance/model (Part, SpawnLocation, Tool, Script, Folder, Model) into the DataModel.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\"},\"className\":{\"type\":\"string\",\"description\":\"Default: Part\"},\"parentId\":{\"type\":\"string\",\"description\":\"Default: workspace\"},\"position\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"size\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"color\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"script_read\",\"description\":\"Read the Luau source code of a Script or LocalScript instance.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"multi_edit\",\"description\":\"Apply search-and-replace edits to a Script or LocalScript instance.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\",\"edits\"],\"properties\":{\"id\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"oldText\",\"newText\"],\"properties\":{\"oldText\":{\"type\":\"string\"},\"newText\":{\"type\":\"string\"}}}}}}}",
+                "{\"name\":\"run_code\",\"description\":\"Execute a Studio command or Luau inspection snippet against the DataModel and record output.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\"},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"execute_luau\",\"description\":\"Alias for run_code matching Roblox Studio built-in MCP.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\"},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"get_console_output\",\"description\":\"Return recent Studio Output console log lines.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Default 50.\"},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"start_stop_play\",\"description\":\"Toggle Studio playtest mode between 'edit' and 'play'.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"mode\"],\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"edit\",\"play\"]},\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"get_studio_mode\",\"description\":\"Return the current Studio mode ('edit' or 'play').\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"backend\":{\"type\":\"string\",\"enum\":[\"local\",\"rcc\",\"mac\"]},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"list_live_rooms\",\"description\":\"List active RCC game rooms from /rcc/internal/debug/rooms (requires HW_RCC_DEBUG_TOKEN).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"baseUrl\":{\"type\":\"string\",\"description\":\"Default: https://roblox.in.net\"}}}}",
+                "{\"name\":\"list_live_players\",\"description\":\"List connected players, positions, yaws, health, and server-verified equipped tool state for a live RCC room.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"inspect_live_room\",\"description\":\"Dump live RCC room DataModel summary (services, players, equipped tools, dynParts, scriptCount).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"verify_player_tool\",\"description\":\"Verify server-side whether a player in a live RCC room is currently holding a given tool (e.g. Sword, RocketLauncher).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"toolName\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"toolName\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"live_equip_tool\",\"description\":\"Trigger or clear a tool equip server-side on a live RCC room session and return verified player state.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"slot\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"slot\":{\"type\":\"integer\"},\"hand\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"],\"description\":\"Hand that holds the tool; changing it re-attaches a held tool to the other hand.\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                "{\"name\":\"live_set_arms\",\"description\":\"Set explicit shoulder and elbow targets (radians) on one arm of a live RCC session, or clear them. The server slews the angle at a bounded rate and replicates it to every peer; list_live_players returns the applied angles.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"arm\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"arm\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"]},\"shoulder\":{\"type\":\"number\"},\"elbow\":{\"type\":\"number\"},\"clear\":{\"type\":\"boolean\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
 };
 
 const char *const *hw_ops_roblox_studio_schemas(size_t *count_out) {
@@ -1509,7 +1608,7 @@ int hw_ops_roblox_studio_exec(const char *tool_name, const char *args_json, hw_b
 	if (strcmp(tool_name, "execute_luau") == 0) return tool_run_code(args, out, is_error);
 	if (strcmp(tool_name, "get_console_output") == 0) return tool_get_console_output(args, out, is_error);
 	if (strcmp(tool_name, "start_stop_play") == 0) return tool_start_stop_play(args, out, is_error);
-	if (strcmp(tool_name, "get_studio_mode") == 0) return tool_get_studio_mode(out, is_error);
+	if (strcmp(tool_name, "get_studio_mode") == 0) return tool_get_studio_mode(args, out, is_error);
 	if (strcmp(tool_name, "list_live_rooms") == 0) return tool_list_live_rooms(args, out, is_error);
 	if (strcmp(tool_name, "list_live_players") == 0) return tool_list_live_players(args, out, is_error);
 	if (strcmp(tool_name, "inspect_live_room") == 0) return tool_inspect_live_room(args, out, is_error);

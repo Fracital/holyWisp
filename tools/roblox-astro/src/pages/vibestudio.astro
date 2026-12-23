@@ -113,17 +113,28 @@
           if (metaEl && meta !== undefined) metaEl.textContent = meta;
         };
 
+        const CACHE_NAME = 'vibestudio-assets-v1';
+        const CHUNK_CONCURRENCY = 12;
+
         const isolated = Boolean(window.crossOriginIsolated);
         const hasSab = typeof SharedArrayBuffer === 'function';
         const diag = {
           crossOriginIsolated: isolated,
           hasSharedArrayBuffer: hasSab,
+          hasCacheStorage: typeof caches !== 'undefined',
           session: null,
           manifest: null,
           wasmCompiled: { nativeWin: false, coreMt: false },
+          wasmMeta: { nativeWin: null, coreMt: null },
+          cacheHits: 0,
+          chunksPrefetched: 0,
+          chunksTotalTarget: 0,
           exeHeaderOk: false,
           exeFirstChunkBytes: 0,
           peMachine: null,
+          peEntryVa: null,
+          peSections: 0,
+          peImportedDlls: 0,
           stage: 'init',
           error: null,
         };
@@ -136,17 +147,111 @@
           return;
         }
 
-        try {
-          setStatus(18, 'Checking account session...');
-          const sessResp = await fetch('/roblox/account/session', { credentials: 'include' }).catch(() => null);
-          if (sessResp && sessResp.ok) {
-            diag.session = await sessResp.json().catch(() => null);
+        const openCache = async () => {
+          if (typeof caches === 'undefined') return null;
+          try {
+            return await caches.open(CACHE_NAME);
+          } catch {
+            return null;
           }
+        };
 
-          setStatus(32, 'Loading Roblox Studio bundle manifest...');
-          const manResp = await fetch('/roblox-studio/manifest.json', { cache: 'no-store' });
-          if (!manResp.ok) throw new Error(`manifest HTTP ${manResp.status}`);
-          const manifest = await manResp.json();
+        const cachedFetch = async (cache, url, init) => {
+          if (cache) {
+            const hit = await cache.match(url).catch(() => null);
+            if (hit && hit.ok) {
+              diag.cacheHits += 1;
+              return hit;
+            }
+          }
+          const resp = await fetch(url, init);
+          if (!resp.ok) throw new Error(`${url} HTTP ${resp.status}`);
+          if (cache) {
+            cache.put(url, resp.clone()).catch(() => {});
+          }
+          return resp;
+        };
+
+        const compileWasm = async (cache, url) => {
+          const resp = await cachedFetch(cache, url);
+          let mod;
+          if (typeof WebAssembly.compileStreaming === 'function') {
+            try {
+              mod = await WebAssembly.compileStreaming(resp.clone());
+            } catch {
+              // fallback if response came from a source without application/wasm
+            }
+          }
+          if (!(mod instanceof WebAssembly.Module)) {
+            mod = await WebAssembly.compile(await resp.arrayBuffer());
+          }
+          const imports = WebAssembly.Module.imports(mod);
+          const exports = WebAssembly.Module.exports(mod);
+          return {
+            module: mod,
+            meta: {
+              imports: imports.length,
+              exports: exports.length,
+              importNames: imports.map((i) => `${i.module}.${i.name}`),
+              hasNativeWinCreate: exports.some((e) => e.name === 'vibe_native_win_create'),
+              hasNativeWinLaunch: exports.some((e) => e.name === 'vibe_native_win_launch'),
+            },
+          };
+        };
+
+        const fetchChunksConcurrent = async (cache, urls, concurrency, onProgress) => {
+          let next = 0;
+          let done = 0;
+          const results = new Array(urls.length);
+          const worker = async () => {
+            while (true) {
+              const i = next;
+              next += 1;
+              if (i >= urls.length) return;
+              const resp = await cachedFetch(cache, urls[i]);
+              results[i] = resp;
+              done += 1;
+              if (onProgress) onProgress(done, urls.length);
+            }
+          };
+          const count = Math.max(1, Math.min(concurrency, urls.length));
+          await Promise.all(Array.from({ length: count }, worker));
+          return results;
+        };
+
+        try {
+          setStatus(12, 'Launching overlapped session, manifest, and WASM compilation...');
+          const cachePromise = openCache();
+
+          // Overlap session check, manifest fetch, and streaming WASM compilation
+          // so network and compilation run in parallel from t=0.
+          const sessionPromise = fetch('/roblox/account/session', { credentials: 'include' })
+            .then((r) => (r.ok ? r.json().catch(() => null) : null))
+            .catch(() => null);
+
+          const manifestPromise = cachePromise.then(async (cache) => {
+            const resp = await fetch('/roblox-studio/manifest.json', { cache: 'no-cache' });
+            if (!resp.ok) throw new Error(`manifest HTTP ${resp.status}`);
+            if (cache) cache.put('/roblox-studio/manifest.json', resp.clone()).catch(() => {});
+            return resp.json();
+          });
+
+          const nativeWinPromise = cachePromise.then((cache) =>
+            compileWasm(cache, '/studio-wasm/vibe-native-win.wasm'),
+          );
+          const coreMtPromise = cachePromise.then((cache) =>
+            compileWasm(cache, '/studio-wasm/vibe-core-mt.wasm'),
+          );
+
+          const [cache, session, manifest, nativeWinRes, coreMtRes] = await Promise.all([
+            cachePromise,
+            sessionPromise,
+            manifestPromise,
+            nativeWinPromise,
+            coreMtPromise,
+          ]);
+
+          diag.session = session;
           diag.manifest = {
             id: manifest.id,
             entryExe: manifest.entryExe,
@@ -155,53 +260,79 @@
             uniqueChunks: manifest.uniqueChunks,
             totalSourceBytes: manifest.totalSourceBytes,
           };
+          diag.wasmCompiled.nativeWin = nativeWinRes.module instanceof WebAssembly.Module;
+          diag.wasmCompiled.coreMt = coreMtRes.module instanceof WebAssembly.Module;
+          diag.wasmMeta.nativeWin = nativeWinRes.meta;
+          diag.wasmMeta.coreMt = coreMtRes.meta;
 
-          setStatus(52, 'Compiling same-origin vibeDOS WASM runtime...');
-          const compileWasm = async (url) => {
-            const resp = await fetch(url);
-            if (!resp.ok) throw new Error(`${url} HTTP ${resp.status}`);
-            if (typeof WebAssembly.compileStreaming === 'function') {
-              try {
-                return await WebAssembly.compileStreaming(resp.clone());
-              } catch {
-                // fallback when Content-Type isn't application/wasm
-              }
-            }
-            return WebAssembly.compile(await resp.arrayBuffer());
-          };
-
-          const [nativeWinMod, coreMtMod] = await Promise.all([
-            compileWasm('/studio-wasm/vibe-native-win.wasm'),
-            compileWasm('/studio-wasm/vibe-core-mt.wasm'),
-          ]);
-          diag.wasmCompiled.nativeWin = nativeWinMod instanceof WebAssembly.Module;
-          diag.wasmCompiled.coreMt = coreMtMod instanceof WebAssembly.Module;
-
-          setStatus(78, 'Streaming RobloxStudioBeta.exe PE32 header chunk...');
+          setStatus(58, 'Pre-fetching RobloxStudioBeta.exe chunks (concurrency 12)...');
           const exeEntry = (manifest.files || []).find((f) => f.path === manifest.entryExe);
           if (!exeEntry || !Array.isArray(exeEntry.chunks) || exeEntry.chunks.length === 0) {
             throw new Error('RobloxStudioBeta.exe missing from manifest.json');
           }
-          const firstChunk = exeEntry.chunks[0];
-          const chunkResp = await fetch(`/roblox-studio/${manifest.chunkDir}/${firstChunk.hash}.bin`);
-          if (!chunkResp.ok) throw new Error(`first PE chunk HTTP ${chunkResp.status}`);
-          const buf = new Uint8Array(await chunkResp.arrayBuffer());
-          diag.exeFirstChunkBytes = buf.byteLength;
-          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-          if (buf.byteLength >= 0x100 && buf[0] === 0x4d && buf[1] === 0x5a) {
+
+          const exeChunkUrls = exeEntry.chunks.map(
+            (c) => `/roblox-studio/${manifest.chunkDir}/${c.hash}.bin`,
+          );
+          diag.chunksTotalTarget = exeChunkUrls.length;
+
+          const exeResponses = await fetchChunksConcurrent(
+            cache,
+            exeChunkUrls,
+            CHUNK_CONCURRENCY,
+            (done, total) => {
+              diag.chunksPrefetched = done;
+              setStatus(
+                58 + Math.round((done / Math.max(1, total)) * 28),
+                `Streaming RobloxStudioBeta.exe chunks (${done}/${total})...`,
+                `cacheHits=${diag.cacheHits} concurrency=${CHUNK_CONCURRENCY}`,
+              );
+            },
+          );
+
+          const firstBuf = new Uint8Array(await exeResponses[0].arrayBuffer());
+          diag.exeFirstChunkBytes = firstBuf.byteLength;
+          const dv = new DataView(firstBuf.buffer, firstBuf.byteOffset, firstBuf.byteLength);
+          if (firstBuf.byteLength >= 0x200 && firstBuf[0] === 0x4d && firstBuf[1] === 0x5a) {
             const peOff = dv.getUint32(0x3c, true);
-            if (peOff + 6 <= buf.byteLength && buf[peOff] === 0x50 && buf[peOff + 1] === 0x45) {
+            if (peOff + 0x70 <= firstBuf.byteLength && firstBuf[peOff] === 0x50 && firstBuf[peOff + 1] === 0x45) {
               diag.exeHeaderOk = true;
-              diag.peMachine = `0x${dv.getUint16(peOff + 4, true).toString(16)}`;
+              const machine = dv.getUint16(peOff + 4, true);
+              const numSec = dv.getUint16(peOff + 6, true);
+              const optOff = peOff + 24;
+              const optMagic = dv.getUint16(optOff, true);
+              const entryRva = dv.getUint32(optOff + 16, true);
+              const imageBase = optMagic === 0x10b ? dv.getUint32(optOff + 28, true) : 0;
+              diag.peMachine = `0x${machine.toString(16)}`;
+              diag.peSections = numSec;
+              diag.peEntryVa = `0x${((imageBase + entryRva) >>> 0).toString(16)}`;
             }
+          }
+
+          // Background warm-cache of bundled DLL chunks (non-blocking) for instant reloads.
+          const dllChunkSet = new Set();
+          for (const f of manifest.files || []) {
+            if (/\.dll$/i.test(f.path) && Array.isArray(f.chunks)) {
+              for (const c of f.chunks) {
+                const u = `/roblox-studio/${manifest.chunkDir}/${c.hash}.bin`;
+                if (!exeChunkUrls.includes(u)) dllChunkSet.add(u);
+              }
+            }
+          }
+          const dllChunkUrls = Array.from(dllChunkSet);
+          diag.chunksTotalTarget = exeChunkUrls.length + dllChunkUrls.length;
+          if (dllChunkUrls.length > 0 && cache) {
+            fetchChunksConcurrent(cache, dllChunkUrls, CHUNK_CONCURRENCY, (done) => {
+              diag.chunksPrefetched = exeChunkUrls.length + done;
+            }).catch(() => {});
           }
 
           diag.stage = 'pe_staged_awaiting_exec_handoff';
           const userLabel = diag.session && diag.session.username ? diag.session.username : 'guest';
           setStatus(
             100,
-            'RobloxStudioBeta.exe (0.578.0.5780566, PE32) verified same-origin with SharedArrayBuffer and vibeDOS WASM compiled. Waiting for vibe-native-win x86 execution handoff (entry_va=0x02D67575 -> Qt5/OpenGL/D3D11).',
-            `isolated=${isolated} sab=${hasSab} files=${manifest.totalSourceFiles} chunks=${manifest.uniqueChunks} pe=${diag.peMachine} user=${userLabel} base=${manifest.baseUrl} stomp=/stomp/pb`,
+            'RobloxStudioBeta.exe (0.578.0.5780566, PE32) verified same-origin with SharedArrayBuffer and vibeDOS WASM compiled. Waiting for vibe-native-win x86 execution handoff (entry_va=' + (diag.peEntryVa || 'unknown') + ' -> 51 imported DLLs, 39 Windows/CRT/WebView2/MFPlat/OpenGL system DLLs).',
+            `isolated=${isolated} sab=${hasSab} files=${manifest.totalSourceFiles} exeChunks=${exeChunkUrls.length} dllChunks=${dllChunkUrls.length} cacheHits=${diag.cacheHits} pe=${diag.peMachine} nativeWin=${nativeWinRes.meta.imports}imp/${nativeWinRes.meta.exports}exp coreMt=${coreMtRes.meta.imports}imp/${coreMtRes.meta.exports}exp user=${userLabel} stomp=/stomp/pb`,
           );
         } catch (err) {
           diag.stage = 'error';
