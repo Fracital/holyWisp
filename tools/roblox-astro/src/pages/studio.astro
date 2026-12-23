@@ -17,13 +17,6 @@
     <title>Roblox Studio</title>
     <link rel="modulepreload" href="/macos-studio/web/main.mjs" />
     <link rel="modulepreload" href="/macos-studio/web/hotloader.mjs" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/os-bundle/manifest.json" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/gpu/airwgsl_js.wasm" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu.wasm" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu.wasm" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu-cpu.wasm" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu-cpu.wasm" />
-    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/snapshot.bin" />
     <style is:global>
       html, body {
         margin: 0;
@@ -449,10 +442,10 @@
               } else if (!useGpu && kind === 'frame' && data?.content) {
                 fitViewport();
                 hideHud();
-              } else if (kind === 'gpuFrame' && data?.n >= 1) {
+              } else if (kind === 'gpuFrame' && data?.n >= 3) {
                 fitViewport();
                 hideHud();
-                if (data.n === 1) maybeLaunchStudio();
+                if (data.n === 3) maybeLaunchStudio();
                 if (data.n === 10) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
