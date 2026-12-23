@@ -2758,18 +2758,68 @@ static void discover_node_modules_rec(const char *repo_root, const char *wt_root
 	closedir(d);
 }
 
-static void load_repo_runner_cfg(const char *repo_path, hw_ci_runner_cfg *out) {
+static void format_cfg_step_names(const hw_ci_runner_cfg *cfg, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	out[0] = '\0';
+	if (!cfg || cfg->cmd_count <= 0) {
+		snprintf(out, cap, "(none)");
+		return;
+	}
+	size_t off = 0;
+	for (int i = 0; i < cfg->cmd_count && i < HW_CI_MAX_STEP_CMDS && off + 1 < cap; i++) {
+		int w = snprintf(out + off, cap - off, "%s%s", i > 0 ? "," : "", cfg->cmd_keys[i]);
+		if (w < 0) break;
+		if ((size_t)w >= cap - off) {
+			off = cap - 1;
+			break;
+		}
+		off += (size_t)w;
+	}
+}
+
+static int parse_cfg_steps_csv(const char *json, char *out, size_t cap) {
+	if (!out || cap == 0) return 0;
+	out[0] = '\0';
+	if (!json || !json[0]) return 0;
+	char items[MAX_CI_STEPS][128];
+	int n = json_parse_str_array(json, "steps", items, MAX_CI_STEPS, sizeof(items[0]));
+	if (n <= 0) return 0;
+	size_t off = 0;
+	for (int i = 0; i < n && off + 1 < cap; i++) {
+		if (!items[i][0]) continue;
+		int w = snprintf(out + off, cap - off, "%s%s", off > 0 ? "," : "", items[i]);
+		if (w < 0) break;
+		if ((size_t)w >= cap - off) {
+			off = cap - 1;
+			break;
+		}
+		off += (size_t)w;
+	}
+	return off > 0 ? 1 : 0;
+}
+
+static int load_repo_runner_cfg_ex(const char *repo_path, hw_ci_runner_cfg *out, char *raw_out, size_t raw_cap,
+                                   char *steps_out, size_t steps_cap) {
 	hw_ci_parse_runner_config(NULL, out);
-	if (!repo_path || !repo_path[0]) return;
+	if (raw_out && raw_cap > 0) raw_out[0] = '\0';
+	if (steps_out && steps_cap > 0) steps_out[0] = '\0';
+	if (!repo_path || !repo_path[0]) return 0;
 	char fp[640];
 	snprintf(fp, sizeof(fp), "%s/.holywisp-ci.json", repo_path);
 	FILE *f = fopen(fp, "r");
-	if (!f) return;
+	if (!f) return 0;
 	char buf[8192];
 	size_t rn = fread(buf, 1, sizeof(buf) - 1, f);
 	fclose(f);
 	buf[rn] = '\0';
 	hw_ci_parse_runner_config(buf, out);
+	if (raw_out && raw_cap > 0) {
+		size_t copy_n = rn < raw_cap - 1 ? rn : raw_cap - 1;
+		memcpy(raw_out, buf, copy_n);
+		raw_out[copy_n] = '\0';
+	}
+	if (steps_out && steps_cap > 0) (void)parse_cfg_steps_csv(buf, steps_out, steps_cap);
+	return 1;
 }
 
 static void bench_stream_log_cb(void *ctx, const char *step_name, const char *data, size_t len) {
@@ -3086,7 +3136,10 @@ static void execute_ci_run(ci_run *r) {
 
 	// 3-way scheduler: prefer host-bench when up & uncongested (slot=1), else fall back to devbox.
 	hw_ci_runner_cfg rcfg;
-	load_repo_runner_cfg(repo->repo_path, &rcfg);
+	char repo_cfg_steps[256] = "";
+	char *repo_cfg_raw = calloc(1, 8192);
+	int has_repo_cfg = load_repo_runner_cfg_ex(repo->repo_path, &rcfg, repo_cfg_raw, repo_cfg_raw ? 8192 : 0,
+	                                           repo_cfg_steps, sizeof(repo_cfg_steps));
 	(void)ghapp_report_check_run(r, &rcfg, "in_progress", NULL);
 	snprintf(r->runner, sizeof(r->runner), "devbox");
 	ci_sync_run_to_store(r);
@@ -3158,6 +3211,7 @@ static void execute_ci_run(ci_run *r) {
 				}
 				pthread_cond_destroy(&hb.cv);
 				pthread_mutex_destroy(&hb.mu);
+				free(repo_cfg_raw);
 				return;
 			}
 			// Reset state for clean local devbox retry.
@@ -3287,8 +3341,60 @@ static void execute_ci_run(ci_run *r) {
 		n_ro_binds = nm_set->count;
 	}
 
+	// Re-load .holywisp-ci.json from the checked-out worktree so the commit under test
+	// controls its own step commands and step list, falling back to repo_path when absent.
+	char wt_cfg_steps[256] = "";
+	int has_wt_cfg = 0;
+	if (strcmp(cwd, repo->repo_path) != 0) {
+		hw_ci_runner_cfg *wt_rcfg = calloc(1, sizeof(*wt_rcfg));
+		char *wt_cfg_raw = calloc(1, 8192);
+		if (wt_rcfg) {
+			has_wt_cfg = load_repo_runner_cfg_ex(cwd, wt_rcfg, wt_cfg_raw, wt_cfg_raw ? 8192 : 0, wt_cfg_steps,
+			                                     sizeof(wt_cfg_steps));
+			if (has_wt_cfg) {
+				int raw_diff = (repo_cfg_raw && wt_cfg_raw) ? (strcmp(repo_cfg_raw, wt_cfg_raw) != 0) : 0;
+				int cfg_diff = (!has_repo_cfg || raw_diff || memcmp(&rcfg, wt_rcfg, sizeof(rcfg)) != 0 ||
+				                strcmp(repo_cfg_steps, wt_cfg_steps) != 0);
+				if (cfg_diff) {
+					char repo_cmds[256], wt_cmds[256];
+					format_cfg_step_names(&rcfg, repo_cmds, sizeof(repo_cmds));
+					format_cfg_step_names(wt_rcfg, wt_cmds, sizeof(wt_cmds));
+					char cfg_msg[2048];
+					snprintf(cfg_msg, sizeof(cfg_msg),
+					         "[holywisp-ci] runner-config repo=%s sha=%s source=worktree "
+					         "worktree_steps=%s repo_steps=%s worktree_cmds=%s repo_cmds=%s\n",
+					         r->repo, r->sha[0] ? r->sha : "(none)", wt_cfg_steps[0] ? wt_cfg_steps : "(none)",
+					         repo_cfg_steps[0] ? repo_cfg_steps : "(none)", wt_cmds, repo_cmds);
+					fprintf(stderr, "%s", cfg_msg);
+					fflush(stderr);
+					persist_run_files(r, cfg_msg);
+				}
+				rcfg = *wt_rcfg;
+			} else if (has_repo_cfg) {
+				char repo_cmds[256];
+				format_cfg_step_names(&rcfg, repo_cmds, sizeof(repo_cmds));
+				char cfg_msg[2048];
+				snprintf(cfg_msg, sizeof(cfg_msg),
+				         "[holywisp-ci] runner-config repo=%s sha=%s source=repo-fallback "
+				         "worktree_steps=(missing) repo_steps=%s repo_cmds=%s\n",
+				         r->repo, r->sha[0] ? r->sha : "(none)", repo_cfg_steps[0] ? repo_cfg_steps : "(none)",
+				         repo_cmds);
+				fprintf(stderr, "%s", cfg_msg);
+				fflush(stderr);
+				persist_run_files(r, cfg_msg);
+			}
+		}
+		free(wt_cfg_raw);
+		free(wt_rcfg);
+	}
+	free(repo_cfg_raw);
+
 	char step_list[256];
-	snprintf(step_list, sizeof(step_list), "%s", r->steps[0] ? r->steps : repo->default_steps);
+	const char *selected_steps = r->steps[0] ? r->steps : repo->default_steps;
+	if (has_wt_cfg && wt_cfg_steps[0] && (!r->steps[0] || strcmp(r->steps, repo->default_steps) == 0)) {
+		selected_steps = wt_cfg_steps;
+	}
+	snprintf(step_list, sizeof(step_list), "%s", selected_steps);
 	r->step_count = 0;
 	{
 		char copy[256];
