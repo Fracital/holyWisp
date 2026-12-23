@@ -322,6 +322,10 @@
           if (useWisp && q.get('net') !== '1') { q.set('net', '1'); qsDirty = true; }
           if (useWisp && q.get('wisp') !== wispUrl) { q.set('wisp', wispUrl); qsDirty = true; }
           if (!q.has('probe')) { q.set('probe', '0'); qsDirty = true; }
+          if (!q.has('XNU_BOOTARGS_DROP') && q.get('verbose') !== '1') {
+            q.set('XNU_BOOTARGS_DROP', '-v,debug=0x8,-enable_kprintf_spam,wasm_init_console=1');
+            qsDirty = true;
+          }
           if (qsDirty) {
             history.replaceState(null, '', `${location.pathname}?${q.toString()}${location.hash}`);
           }

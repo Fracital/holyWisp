@@ -123,8 +123,31 @@ static void init_codecs_once(void) {
 	}
 }
 
+#define BLK_DEFAULT_CACHE_MB 512u
+#define BLK_MAX_CACHE_MB     2048u
+#define BLK_LRU_BUCKETS      2048u
+
+typedef struct blk_lru_entry {
+	char hash[65];
+	uint8_t want_deflate;
+	uint8_t flags;
+	uint8_t *payload;
+	size_t payload_len;
+	struct blk_lru_entry *hnext;
+	struct blk_lru_entry *prev;
+	struct blk_lru_entry *next;
+} blk_lru_entry;
+
 typedef struct blk_state {
 	pthread_rwlock_t lock;
+	pthread_mutex_t cache_mu;
+	blk_lru_entry *buckets[BLK_LRU_BUCKETS];
+	blk_lru_entry *lru_head;
+	blk_lru_entry *lru_tail;
+	size_t cache_bytes;
+	size_t cache_max_bytes;
+	uint64_t cache_hits;
+	uint64_t cache_misses;
 	char bundle_dir[PATH_MAX];
 	char chunk_dir[128];
 	char mount_path[256];
@@ -316,6 +339,15 @@ static void parse_arg(blk_state *st, const char *arg) {
 			} else if (klen == 4 && strncmp(p, "path", 4) == 0 && vlen > 0 && vlen < sizeof(st->mount_path)) {
 				memcpy(st->mount_path, val, vlen);
 				st->mount_path[vlen] = '\0';
+			} else if (klen == 8 && strncmp(p, "cache_mb", 8) == 0 && vlen > 0 && vlen < 16) {
+				char mb_buf[16];
+				memcpy(mb_buf, val, vlen);
+				mb_buf[vlen] = '\0';
+				char *ep = NULL;
+				unsigned long mb = strtoul(mb_buf, &ep, 10);
+				if (ep && *ep == '\0' && mb <= BLK_MAX_CACHE_MB) {
+					st->cache_max_bytes = (size_t)mb * 1024u * 1024u;
+				}
 			}
 			p = end;
 		} else {
@@ -346,10 +378,138 @@ static void write_hdr(uint8_t out[BLK_HDR_LEN], uint32_t idx, uint8_t flags) {
 	out[4] = flags;
 }
 
+static uint32_t lru_bucket(const char *hash, uint8_t want_deflate) {
+	uint32_t h = 2166136261u ^ (uint32_t)want_deflate;
+	for (const char *p = hash; *p; p++) {
+		h ^= (unsigned char)*p;
+		h *= 16777619u;
+	}
+	return h % BLK_LRU_BUCKETS;
+}
+
+static void lru_unlink(blk_state *st, blk_lru_entry *e) {
+	if (e->prev)
+		e->prev->next = e->next;
+	else
+		st->lru_head = e->next;
+	if (e->next)
+		e->next->prev = e->prev;
+	else
+		st->lru_tail = e->prev;
+	e->prev = e->next = NULL;
+}
+
+static void lru_push_front(blk_state *st, blk_lru_entry *e) {
+	e->prev = NULL;
+	e->next = st->lru_head;
+	if (st->lru_head)
+		st->lru_head->prev = e;
+	else
+		st->lru_tail = e;
+	st->lru_head = e;
+}
+
+static void lru_remove_hash(blk_state *st, blk_lru_entry *e) {
+	uint32_t b = lru_bucket(e->hash, e->want_deflate);
+	blk_lru_entry **pp = &st->buckets[b];
+	while (*pp) {
+		if (*pp == e) {
+			*pp = e->hnext;
+			e->hnext = NULL;
+			return;
+		}
+		pp = &(*pp)->hnext;
+	}
+}
+
+static void lru_clear(blk_state *st) {
+	pthread_mutex_lock(&st->cache_mu);
+	blk_lru_entry *e = st->lru_head;
+	while (e) {
+		blk_lru_entry *next = e->next;
+		free(e->payload);
+		free(e);
+		e = next;
+	}
+	memset(st->buckets, 0, sizeof(st->buckets));
+	st->lru_head = st->lru_tail = NULL;
+	st->cache_bytes = 0;
+	pthread_mutex_unlock(&st->cache_mu);
+}
+
+static int lru_get_copy(blk_state *st, const char *hash, uint8_t want_deflate, uint8_t *out_flags, uint8_t *dst,
+                        size_t dst_cap, size_t *out_len) {
+	if (st->cache_max_bytes == 0 || !hash[0]) return 0;
+	pthread_mutex_lock(&st->cache_mu);
+	uint32_t b = lru_bucket(hash, want_deflate);
+	for (blk_lru_entry *e = st->buckets[b]; e; e = e->hnext) {
+		if (e->want_deflate == want_deflate && strcmp(e->hash, hash) == 0) {
+			if (e->payload_len > dst_cap) {
+				pthread_mutex_unlock(&st->cache_mu);
+				return 0;
+			}
+			memcpy(dst, e->payload, e->payload_len);
+			*out_flags = e->flags;
+			*out_len = e->payload_len;
+			lru_unlink(st, e);
+			lru_push_front(st, e);
+			st->cache_hits++;
+			pthread_mutex_unlock(&st->cache_mu);
+			return 1;
+		}
+	}
+	st->cache_misses++;
+	pthread_mutex_unlock(&st->cache_mu);
+	return 0;
+}
+
+static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8_t flags, const uint8_t *payload,
+                    size_t len) {
+	if (st->cache_max_bytes == 0 || !hash[0] || len == 0 || len > st->cache_max_bytes) return;
+	uint8_t *copy = malloc(len);
+	if (!copy) return;
+	memcpy(copy, payload, len);
+	blk_lru_entry *e = calloc(1, sizeof(*e));
+	if (!e) {
+		free(copy);
+		return;
+	}
+	snprintf(e->hash, sizeof(e->hash), "%s", hash);
+	e->want_deflate = want_deflate;
+	e->flags = flags;
+	e->payload = copy;
+	e->payload_len = len;
+
+	pthread_mutex_lock(&st->cache_mu);
+	uint32_t b = lru_bucket(hash, want_deflate);
+	for (blk_lru_entry *cur = st->buckets[b]; cur; cur = cur->hnext) {
+		if (cur->want_deflate == want_deflate && strcmp(cur->hash, hash) == 0) {
+			pthread_mutex_unlock(&st->cache_mu);
+			free(copy);
+			free(e);
+			return;
+		}
+	}
+	while (st->lru_tail && st->cache_bytes + len > st->cache_max_bytes) {
+		blk_lru_entry *victim = st->lru_tail;
+		lru_unlink(st, victim);
+		lru_remove_hash(st, victim);
+		st->cache_bytes -= victim->payload_len;
+		free(victim->payload);
+		free(victim);
+	}
+	e->hnext = st->buckets[b];
+	st->buckets[b] = e;
+	lru_push_front(st, e);
+	st->cache_bytes += len;
+	pthread_mutex_unlock(&st->cache_mu);
+}
+
 static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
 	int want_deflate = (raw_req & BLK_WANT_DEFLATE) != 0;
 	uint32_t idx = raw_req & BLK_IDX_MASK;
 	uint8_t zero_hdr[BLK_HDR_LEN];
+	char hash[65];
 	char path[PATH_MAX + 256];
 	uint32_t chunk_size = 0;
 
@@ -360,13 +520,23 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
 		return;
 	}
-	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, st->hashes[idx]);
+	snprintf(hash, sizeof(hash), "%s", st->hashes[idx]);
+	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, hash);
 	chunk_size = st->chunk_size;
 	pthread_rwlock_unlock(&st->lock);
 
 	if (pn <= 0 || (size_t)pn >= sizeof(path) || ctx->raw_cap < BLK_HDR_LEN + (size_t)chunk_size) {
 		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
 		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+
+	uint8_t hit_flags = 0;
+	size_t hit_len = 0;
+	if (lru_get_copy(st, hash, (uint8_t)(want_deflate ? 1 : 0), &hit_flags, ctx->def_buf + BLK_HDR_LEN,
+	                 ctx->def_cap - BLK_HDR_LEN, &hit_len)) {
+		write_hdr(ctx->def_buf, idx, hit_flags);
+		(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + hit_len);
 		return;
 	}
 
@@ -414,6 +584,7 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 			size_t out_len = (size_t)zs.total_out;
 			(void)g_codec.deflate_end(&zs);
 			if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
+				lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
 				write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
 				(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
 				return;
@@ -421,6 +592,7 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 		}
 	}
 
+	lru_put(st, hash, (uint8_t)(want_deflate ? 1 : 0), BLK_FLAG_RAW, ctx->raw_buf + BLK_HDR_LEN, dec_len);
 	write_hdr(ctx->raw_buf, idx, BLK_FLAG_RAW);
 	(void)conn->send(conn, HW_APP_WS_BINARY, ctx->raw_buf, BLK_HDR_LEN + dec_len);
 }
@@ -465,17 +637,25 @@ static void *blk_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "pthread_rwlock_init failed");
 		return NULL;
 	}
+	if (pthread_mutex_init(&st->cache_mu, NULL) != 0) {
+		pthread_rwlock_destroy(&st->lock);
+		free(st);
+		if (err && err_cap) snprintf(err, err_cap, "pthread_mutex_init failed");
+		return NULL;
+	}
+	st->cache_max_bytes = (size_t)BLK_DEFAULT_CACHE_MB * 1024u * 1024u;
 	snprintf(st->bundle_dir, sizeof(st->bundle_dir), "%s", BLK_DEFAULT_BUNDLE_DIR);
 	snprintf(st->mount_path, sizeof(st->mount_path), "%s", BLK_DEFAULT_MOUNT_PATH);
 	if (host && host->arg) parse_arg(st, host->arg);
 	if (load_manifest(st, err, err_cap) != 0) {
+		pthread_mutex_destroy(&st->cache_mu);
 		pthread_rwlock_destroy(&st->lock);
 		free(st);
 		return NULL;
 	}
-	HW_INFO("blkstream", "loaded %u blocks (chunk=%u B, virtual=%llu B, zlib=%s) from %s at %s", st->total_blocks,
-	        st->chunk_size, (unsigned long long)st->virtual_size, g_codec.zlib_ready ? "on" : "off", st->bundle_dir,
-	        st->mount_path);
+	HW_INFO("blkstream", "loaded %u blocks (chunk=%u B, virtual=%llu B, cache=%zu MiB, zlib=%s) from %s at %s",
+	        st->total_blocks, st->chunk_size, (unsigned long long)st->virtual_size,
+	        st->cache_max_bytes / (1024u * 1024u), g_codec.zlib_ready ? "on" : "off", st->bundle_dir, st->mount_path);
 	return st;
 }
 
@@ -553,6 +733,8 @@ static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *f
 static void blk_destroy(void *state) {
 	blk_state *st = (blk_state *)state;
 	if (!st) return;
+	lru_clear(st);
+	pthread_mutex_destroy(&st->cache_mu);
 	pthread_rwlock_wrlock(&st->lock);
 	free_hashes(st);
 	pthread_rwlock_unlock(&st->lock);
