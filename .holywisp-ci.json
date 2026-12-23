@@ -14,8 +14,8 @@
   "sandbox": true,
   "commands": {
     "format": "make check-format",
-    "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j",
-    "test": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgSign GIT_CONFIG_VALUE_0=false ctest --test-dir build-ci --output-on-failure -j 8",
+    "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j ${HOLYWISP_BUILD_JOBS:-8}",
+    "test": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgSign GIT_CONFIG_VALUE_0=false ctest --test-dir build-ci --output-on-failure -j ${CTEST_PARALLEL_LEVEL:-8}",
     "release": "bash deploy/package.sh all"
   }
 }

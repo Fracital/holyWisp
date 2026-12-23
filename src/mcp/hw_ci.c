@@ -500,6 +500,33 @@ static void mkdir_p(const char *dir) {
 	(void)mkdir(tmp, 0755);
 }
 
+// Bounded parallelism for CI builds and tests so concurrent runs cannot spawn an
+// unbounded LTO/compiler storm on a shared host.
+#define HW_CI_DEFAULT_MAX_JOBS 8
+#define HW_CI_HARD_MAX_JOBS    16
+#define HW_CI_MIN_JOBS         1
+
+static int parse_positive_jobs_env(const char *name) {
+	const char *v = getenv(name);
+	if (!v || !v[0]) return 0;
+	char *end = NULL;
+	long val = strtol(v, &end, 10);
+	if (end == v || (end && *end != '\0') || val <= 0) return 0;
+	if (val > HW_CI_HARD_MAX_JOBS) val = HW_CI_HARD_MAX_JOBS;
+	return (int)val;
+}
+
+int hw_ci_resolve_jobs(void) {
+	int j = parse_positive_jobs_env("CTEST_PARALLEL_LEVEL");
+	if (j > 0) return j;
+	j = parse_positive_jobs_env("HOLYWISP_BUILD_JOBS");
+	if (j > 0) return j;
+	long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+	if (nproc < HW_CI_MIN_JOBS) nproc = 4;
+	if (nproc > HW_CI_DEFAULT_MAX_JOBS) nproc = HW_CI_DEFAULT_MAX_JOBS;
+	return (int)nproc;
+}
+
 // Remove a file or a directory tree. Returns 0 when the path is gone afterwards.
 static int ci_rm_rf(const char *path) {
 	struct stat st;
@@ -972,6 +999,15 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 	snprintf(backing[n], 512, "HOLYWISP_CI=1");
 	env_store[n] = backing[n];
 	n++;
+	{
+		int jobs = hw_ci_resolve_jobs();
+		snprintf(backing[n], 512, "HOLYWISP_BUILD_JOBS=%d", jobs);
+		env_store[n] = backing[n];
+		n++;
+		snprintf(backing[n], 512, "CTEST_PARALLEL_LEVEL=%d", jobs);
+		env_store[n] = backing[n];
+		n++;
+	}
 	// The sandbox masks ~/.ssh (and ~/.gnupg), so a global `commit.gpgSign = true` with an
 	// ssh signingkey makes every `git commit` in a step fail with "Couldn't load public key".
 	// Unsigned commits are what CI wants anyway, and this only reaches git through the
@@ -2274,26 +2310,33 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "build") == 0) {
+		char jobs[16];
+		snprintf(jobs, sizeof(jobs), "%d", hw_ci_resolve_jobs());
 		if (strcmp(repo->slug, "holywisp") == 0) {
-			const char *argv[] = {
-			    "sh", "-c",
-			    "CCACHE=$(command -v ccache || true); "
-			    "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release "
-			    "${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE} "
-			    "&& cmake --build build-ci -j",
-			    NULL};
+			char cmd[1024];
+			snprintf(cmd, sizeof(cmd),
+			         "CCACHE=$(command -v ccache || true); "
+			         "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release "
+			         "${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=$CCACHE -DCMAKE_CXX_COMPILER_LAUNCHER=$CCACHE} "
+			         "&& cmake --build build-ci -j %s",
+			         jobs);
+			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "fg") == 0) {
-			const char *argv[] = {"sh", "-c",
-			                      "cmake -S server -B server/build-ci -DCMAKE_BUILD_TYPE=Release -DFG_WERROR=ON "
-			                      "-DHOLYWISP_DIR=/home/dev/src/holyWisp && cmake --build server/build-ci -j",
-			                      NULL};
+			char cmd[1024];
+			snprintf(cmd, sizeof(cmd),
+			         "cmake -S server -B server/build-ci -DCMAKE_BUILD_TYPE=Release -DFG_WERROR=ON "
+			         "-DHOLYWISP_DIR=/home/dev/src/holyWisp && cmake --build server/build-ci -j %s",
+			         jobs);
+			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "holt") == 0) {
-			const char *argv[] = {
-			    "sh", "-c", "cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j", NULL};
+			char cmd[512];
+			snprintf(cmd, sizeof(cmd),
+			         "cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j %s", jobs);
+			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "krunk") == 0) {
@@ -2343,19 +2386,22 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
 	if (strcmp(step, "test") == 0) {
+		char tjobs[16];
+		snprintf(tjobs, sizeof(tjobs), "%d", hw_ci_resolve_jobs());
 		if (strcmp(repo->slug, "holywisp") == 0) {
-			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", "16", NULL};
+			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", tjobs, NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "fg") == 0) {
-			const char *argv[] = {
-			    "sh", "-c",
-			    "ctest --test-dir server/build-ci --output-on-failure -j 16 && node server/deploy/test_cache.cjs",
-			    NULL};
+			char cmd[512];
+			snprintf(cmd, sizeof(cmd),
+			         "ctest --test-dir server/build-ci --output-on-failure -j %s && node server/deploy/test_cache.cjs",
+			         tjobs);
+			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "holt") == 0) {
-			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", "16", NULL};
+			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", tjobs, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "krunk") == 0) {

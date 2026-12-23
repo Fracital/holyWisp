@@ -163,11 +163,37 @@ static void test_approval_and_sha256sums(void) {
 	rmdir(dir);
 }
 
+static void test_resolve_jobs_bounds_and_env_overrides(void) {
+	unsetenv("CTEST_PARALLEL_LEVEL");
+	unsetenv("HOLYWISP_BUILD_JOBS");
+	int def_j = hw_ci_resolve_jobs();
+	CHECK(def_j >= 1 && def_j <= 8, "default jobs bounded to [1, 8]");
+
+	setenv("HOLYWISP_BUILD_JOBS", "4", 1);
+	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+
+	setenv("CTEST_PARALLEL_LEVEL", "3", 1);
+	CHECK_EQ(hw_ci_resolve_jobs(), 3);
+
+	setenv("CTEST_PARALLEL_LEVEL", "9999", 1);
+	CHECK_EQ(hw_ci_resolve_jobs(), 16);
+
+	setenv("CTEST_PARALLEL_LEVEL", "0", 1);
+	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+
+	setenv("CTEST_PARALLEL_LEVEL", "notanumber", 1);
+	CHECK_EQ(hw_ci_resolve_jobs(), 4);
+
+	unsetenv("CTEST_PARALLEL_LEVEL");
+	unsetenv("HOLYWISP_BUILD_JOBS");
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
 	RUN(test_targets_repos_and_redaction);
 	RUN(test_runner_config_parser);
 	RUN(test_approval_and_sha256sums);
+	RUN(test_resolve_jobs_bounds_and_env_overrides);
 	return 0;
 }

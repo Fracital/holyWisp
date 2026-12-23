@@ -1154,9 +1154,12 @@ static int count_warnings_in_text(const char *txt) {
 	return w;
 }
 
-static int resolve_build_cmd(const char *project, const char *mode, const char *root, char *cwd_out, size_t cwd_cap,
-                             char *artifact_out, size_t art_cap, char *cmd_str_out, size_t cmd_cap, const char **argv,
-                             size_t argv_cap, char *err_out, size_t err_cap) {
+extern int hw_ci_resolve_jobs(void);
+
+static int resolve_build_cmd(const char *project, const char *mode, const char *root, const char *jobs_str,
+                             char *shell_buf, size_t shell_cap, char *cwd_out, size_t cwd_cap, char *artifact_out,
+                             size_t art_cap, char *cmd_str_out, size_t cmd_cap, const char **argv, size_t argv_cap,
+                             char *err_out, size_t err_cap) {
 	snprintf(cwd_out, cwd_cap, "%s", root);
 	snprintf(artifact_out, art_cap, "%s", root);
 	if (strcmp(project, "holywisp") == 0) {
@@ -1167,7 +1170,7 @@ static int resolve_build_cmd(const char *project, const char *mode, const char *
 			argv[3] = "--target";
 			argv[4] = "holywisp";
 			argv[5] = "-j";
-			argv[6] = "28";
+			argv[6] = jobs_str;
 			argv[7] = NULL;
 			snprintf(artifact_out, art_cap, "%s/build/release/holywisp", root);
 		} else if (strcmp(mode, "release-all") == 0) {
@@ -1175,7 +1178,7 @@ static int resolve_build_cmd(const char *project, const char *mode, const char *
 			argv[1] = "--build";
 			argv[2] = "build/release";
 			argv[3] = "-j";
-			argv[4] = "28";
+			argv[4] = jobs_str;
 			argv[5] = NULL;
 			snprintf(artifact_out, art_cap, "%s/build/release/holywisp", root);
 		} else if (strcmp(mode, "debug") == 0) {
@@ -1185,7 +1188,7 @@ static int resolve_build_cmd(const char *project, const char *mode, const char *
 			argv[3] = "--target";
 			argv[4] = "holywisp";
 			argv[5] = "-j";
-			argv[6] = "28";
+			argv[6] = jobs_str;
 			argv[7] = NULL;
 			snprintf(artifact_out, art_cap, "%s/build/debug/holywisp", root);
 		} else if (strcmp(mode, "configure") == 0) {
@@ -1211,21 +1214,27 @@ static int resolve_build_cmd(const char *project, const char *mode, const char *
 		argv[1] = "--build";
 		argv[2] = "build-c-release";
 		argv[3] = "-j";
-		argv[4] = "28";
+		argv[4] = jobs_str;
 		argv[5] = NULL;
 		snprintf(artifact_out, art_cap, "%s/build-c-release/libhw_holt.so", root);
 	} else if (strcmp(project, "fg") == 0 && strcmp(mode, "so") == 0) {
+		snprintf(shell_buf, shell_cap,
+		         "[ -f server/build-c/CMakeCache.txt ] || cmake -S server -B server/build-c -DCMAKE_BUILD_TYPE=Release "
+		         "-DFG_WERROR=ON && cmake --build server/build-c -j %s",
+		         jobs_str);
 		argv[0] = "bash";
 		argv[1] = "-lc";
-		argv[2] =
-		    "[ -f server/build-c/CMakeCache.txt ] || cmake -S server -B server/build-c -DCMAKE_BUILD_TYPE=Release -DFG_WERROR=ON && cmake --build server/build-c -j 28";
+		argv[2] = shell_buf;
 		argv[3] = NULL;
 		snprintf(artifact_out, art_cap, "%s/server/build-c/libhw_flyinggorilla.so", root);
 	} else if (strcmp(project, "kewl") == 0 && strcmp(mode, "so") == 0) {
+		snprintf(shell_buf, shell_cap,
+		         "cmake -S apps/holywisp-kewl -B apps/holywisp-kewl/build -G Ninja -DCMAKE_BUILD_TYPE=Release && "
+		         "cmake --build apps/holywisp-kewl/build -j %s",
+		         jobs_str);
 		argv[0] = "bash";
 		argv[1] = "-lc";
-		argv[2] =
-		    "cmake -S apps/holywisp-kewl -B apps/holywisp-kewl/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/holywisp-kewl/build -j 28";
+		argv[2] = shell_buf;
 		argv[3] = NULL;
 		snprintf(artifact_out, art_cap, "%s/apps/holywisp-kewl/build/libhw_kewl.so", root);
 	} else if (strcmp(project, "vibeos") == 0 && strcmp(mode, "wasm") == 0) {
@@ -1301,10 +1310,11 @@ int hw_ops_build(const char *args_json, hw_buf *out, int *is_error) {
 	const project_def *pd = find_project_def(canon);
 	const char *build_mode = mode[0] ? mode : (pd ? pd->default_build_mode : "default");
 
-	char cwd[512], artifact[640], cmd_str[1024], err[256];
+	char cwd[512], artifact[640], cmd_str[1024], shell_buf[512], jobs_str[16], err[256];
+	snprintf(jobs_str, sizeof(jobs_str), "%d", hw_ci_resolve_jobs());
 	const char *argv[12];
-	if (resolve_build_cmd(canon, build_mode, root, cwd, sizeof(cwd), artifact, sizeof(artifact), cmd_str,
-	                      sizeof(cmd_str), argv, 12, err, sizeof(err)) != 0) {
+	if (resolve_build_cmd(canon, build_mode, root, jobs_str, shell_buf, sizeof(shell_buf), cwd, sizeof(cwd), artifact,
+	                      sizeof(artifact), cmd_str, sizeof(cmd_str), argv, 12, err, sizeof(err)) != 0) {
 		if (is_error) *is_error = 1;
 		buf_puts(out, "{\"ok\":false,\"error\":");
 		hw_dt_buf_append_json_str(out, err);
@@ -1708,6 +1718,7 @@ int hw_ops_test(const char *args_json, hw_buf *out, int *is_error) {
 	char test_dir[640];
 	char manifest[640];
 	char script_path[640];
+	char ctest_jobs[16];
 
 	if (strcmp(suite, "ctest") == 0 || strncmp(suite, "ctest:", 6) == 0 ||
 	    (strcmp(canon, "holywisp") == 0 &&
@@ -1732,8 +1743,9 @@ int hw_ops_test(const char *args_json, hw_buf *out, int *is_error) {
 			argv[argc++] = "-R";
 			argv[argc++] = filter;
 		}
+		snprintf(ctest_jobs, sizeof(ctest_jobs), "%d", hw_ci_resolve_jobs());
 		argv[argc++] = "-j";
-		argv[argc++] = "28";
+		argv[argc++] = ctest_jobs;
 		argv[argc] = NULL;
 	} else if (strcmp(suite, "so") == 0 && strcmp(canon, "powermouse") == 0) {
 		runner = "cargo";

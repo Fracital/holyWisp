@@ -169,6 +169,10 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
                              int *out_status, char *out_ct, size_t ct_cap, char *out_location, size_t loc_cap,
                              char **out_body, size_t *out_body_len);
 
+// Resolve bounded build/test job parallelism.
+// Precedence: CTEST_PARALLEL_LEVEL > HOLYWISP_BUILD_JOBS > min(nproc, 8), clamped to [1, 16].
+int hw_ci_resolve_jobs(void);
+
 // Main CLI dispatch hook called from src/server/main.c BEFORE hw_hnpm_dispatch.
 // Returns >= 0 (process exit code) when handled, or -1 for bare `holywisp ci` (npm ci).
 int hw_ci_dispatch(int argc, char **argv);
