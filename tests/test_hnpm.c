@@ -117,12 +117,15 @@ extern int hw_hnpm_format_publish_json(const char *registry, const char *name, c
 
 static void write_tar_hdr(uint8_t *hdr, const char *name, char type, uint64_t mode, uint64_t size,
                           const char *linkname) {
+	/* The tar size field is 12 bytes: 11 octal digits and a NUL, so 8 GiB - 1 at most. A larger size
+	 * is a bug in the test, never a wrapped header. */
+	CHECK(size <= 077777777777ULL, "tar size %llu does not fit an 11 digit octal field", (unsigned long long)size);
 	memset(hdr, 0, 512);
 	snprintf((char *)hdr, 100, "%s", name);
 	snprintf((char *)(hdr + 100), 8, "%07llo", (unsigned long long)mode);
 	snprintf((char *)(hdr + 108), 8, "0000000");
 	snprintf((char *)(hdr + 116), 8, "0000000");
-	snprintf((char *)(hdr + 124), 12, "%011llo", (unsigned long long)size);
+	snprintf((char *)(hdr + 124), 12, "%011llo", (unsigned long long)(size & 077777777777ULL));
 	snprintf((char *)(hdr + 136), 12, "00000000000");
 	memset(hdr + 148, ' ', 8);
 	hdr[156] = (uint8_t)type;
