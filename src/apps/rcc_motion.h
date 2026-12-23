@@ -78,7 +78,9 @@ int hw_rcc_motion_push(hw_rcc_motion_ring *r, uint64_t t_us, const float pos[3],
 // Reconstruct the pose at render_us. Returns the state, HW_RCC_MOTION_EMPTY when there is nothing.
 int hw_rcc_motion_sample_at(const hw_rcc_motion_ring *r, uint64_t render_us, hw_rcc_motion_sample *out);
 
-// Advance the render clock to server time now_us and return it. The clock aims at now_us minus
+// Advance the render clock to server time now_us and return it. The clock never runs before the
+// oldest snapshot, so a joiner starts on its first snapshot and builds the delay buffer at 0.8x
+// instead of holding still and then catching up. The clock aims at now_us minus
 // HW_RCC_MOTION_DELAY_US but runs at a bounded rate (0.8x to 1.5x real time) to get there, and never
 // runs more than HW_RCC_MOTION_EXTRAP_MAX_US past the newest snapshot, so after a silence the pose
 // resumes from where the bounded extrapolation stopped and catches up smoothly instead of jumping.
@@ -102,6 +104,14 @@ float hw_rcc_wrap_pi(float a);
 // Angle limits (R6 shoulder swings a full half turn each way; an elbow bends one way only).
 #define HW_RCC_ARM_SHOULDER_MAX 3.14159265f
 #define HW_RCC_ARM_ELBOW_MAX    2.61799388f
+// Elbow bend while a tool is held, and the fraction of a forward walk swing that bends the elbow.
+#define HW_RCC_ARM_HOLD_ELBOW  0.35f
+#define HW_RCC_ARM_SWING_ELBOW 0.6f
+// Weld C0 position of a tool Handle in the holding arm's frame (the arm's lower end), studs. The
+// weld builder and the debug JSON both read this one definition.
+#define HW_RCC_GRIP_C0_X 0.0f
+#define HW_RCC_GRIP_C0_Y -1.0f
+#define HW_RCC_GRIP_C0_Z 0.0f
 // Shoulder angle that holds a tool straight out in front of the character.
 #define HW_RCC_ARM_HOLD_SHOULDER 1.57079633f
 
@@ -114,6 +124,7 @@ typedef struct hw_rcc_arms {
 	uint8_t hand;          // HW_RCC_HAND_RIGHT or HW_RCC_HAND_LEFT: the hand that holds it
 	uint8_t grip;          // 0 open, 1 closed on the tool
 	uint8_t override_mask; // bit per arm index: shoulder/elbow targets were set explicitly
+	float walk_swing;      // walk swing angle derived from the player's movement
 	uint64_t last_step_us;
 } hw_rcc_arms;
 
@@ -136,9 +147,13 @@ int hw_rcc_arms_step(hw_rcc_arms *a, uint64_t now_us);
 // True while an angle is still short of its target.
 int hw_rcc_arms_moving(const hw_rcc_arms *a);
 
-// The shoulder angle the Part CFrame uses: the slewed angle for an arm that is holding or overridden,
-// else the walk swing the caller passes in.
-float hw_rcc_arm_pose_angle(const hw_rcc_arms *a, uint8_t arm, float walk_swing);
+// Feed the walk swing (radians, forward positive for the left arm) derived from the player's real
+// movement. An arm that is neither holding nor overridden takes it as its shoulder target, the
+// opposite sign on the right arm, and bends its elbow with the forward swing.
+void hw_rcc_arms_set_walk(hw_rcc_arms *a, float swing);
+
+// The shoulder angle the Part CFrame and the shoulder Motor6D use: the slewed state, nothing added.
+float hw_rcc_arm_pose_angle(const hw_rcc_arms *a, uint8_t arm);
 
 #ifdef __cplusplus
 }

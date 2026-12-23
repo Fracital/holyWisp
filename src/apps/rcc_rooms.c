@@ -2700,6 +2700,7 @@ typedef struct rcc_motion_stats {
 	uint32_t sent_n;
 	uint32_t sent_jumps;
 	uint32_t extrap_n;
+	uint32_t sent_hitches; // sent steps above RCC_MOTION_HITCH_STUDS
 	uint64_t last_sent_us;
 	float raw_max_step;
 	float raw_max_speed;
@@ -2710,7 +2711,8 @@ typedef struct rcc_motion_stats {
 	uint8_t has_last;
 } rcc_motion_stats;
 
-#define RCC_MOTION_JUMP_STUDS 2.0f
+#define RCC_MOTION_JUMP_STUDS  2.0f
+#define RCC_MOTION_HITCH_STUDS 1.0f
 
 typedef struct rcc_session {
 	rcc_rooms_state *st;
@@ -4581,8 +4583,8 @@ static int build_peer_tool_spawn_packet(const rcc_rooms_state *st, uint32_t slot
 			for (size_t pi = 0; pi < sc_wd->prop_count && pi < 0xff && rc == 0; pi++) {
 				const char *pn = sc_wd->props[pi].name;
 				if (strcmp(pn, "C0") == 0 && sc_wd->props[pi].type == 27) {
-					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, 0.0f) | put_f32(out, -1.0f) | put_f32(out, 0.0f) |
-					      put_u8(out, 0u) | put_quat(out, K_GRIP_C0_ROT);
+					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, HW_RCC_GRIP_C0_X) | put_f32(out, HW_RCC_GRIP_C0_Y) |
+					      put_f32(out, HW_RCC_GRIP_C0_Z) | put_u8(out, 0u) | put_quat(out, K_GRIP_C0_ROT);
 				} else if (strcmp(pn, "C1") == 0 && sc_wd->props[pi].type == 27) {
 					rc |= put_u8(out, (uint8_t)pi) | put_f32(out, grip_pos[0]) | put_f32(out, grip_pos[1]) |
 					      put_f32(out, grip_pos[2]);
@@ -4998,11 +5000,20 @@ int hw_rcc_tool_dd_classify(int has_parent_prop, uint16_t parent_prop_id, uint16
 // Record the pose the server just learned for a player in its snapshot ring and in the raw-stream
 // statistics. A teleport (void respawn) restarts the ring so it is never interpolated across.
 static void session_motion_push(rcc_session *s, uint64_t now_m, int teleport) {
+	if (!teleport && s->motion.count > 0) {
+		// A jump beyond the teleport distance (the first move after join, a server respawn) restarts the
+		// ring; it is not motion, so it is neither a raw speed sample nor a sent step.
+		const hw_rcc_motion_snap *last = &s->motion.s[(s->motion.head + HW_RCC_MOTION_RING - 1u) % HW_RCC_MOTION_RING];
+		float tx = s->last_pos[0] - last->pos[0], ty = s->last_pos[1] - last->pos[1],
+		      tz = s->last_pos[2] - last->pos[2];
+		if (sqrtf(tx * tx + ty * ty + tz * tz) > HW_RCC_MOTION_TELEPORT_DIST) teleport = 1;
+	}
 	if (teleport) {
 		hw_rcc_motion_reset(&s->motion);
+		s->mstat.has_last = 0;
 	} else if (s->motion.count > 0) {
 		const hw_rcc_motion_snap *prev = &s->motion.s[(s->motion.head + HW_RCC_MOTION_RING - 1u) % HW_RCC_MOTION_RING];
-		if (now_m > prev->t_us) {
+		if (now_m > prev->t_us + 5000u) {
 			float dx = s->last_pos[0] - prev->pos[0], dy = s->last_pos[1] - prev->pos[1],
 			      dz = s->last_pos[2] - prev->pos[2];
 			float step = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -5034,6 +5045,7 @@ static void session_motion_note_sent(rcc_session *s, uint64_t now_m, const float
 		if (speed > m->sent_max_speed) m->sent_max_speed = speed;
 		if (err > m->max_vel_err) m->max_vel_err = err;
 		if (step > RCC_MOTION_JUMP_STUDS) m->sent_jumps++;
+		if (step > RCC_MOTION_HITCH_STUDS) m->sent_hitches++;
 	}
 	memcpy(m->last_sent, pos, sizeof(m->last_sent));
 	m->last_sent_us = now_m;
@@ -6287,10 +6299,10 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 		float swing = 0.0f;
 		float pivot_y = 0.0f;
 		if (strcmp(K_PEER_PARTS[i].name, "Left Arm") == 0) {
-			swing = arms ? hw_rcc_arm_pose_angle(arms, HW_RCC_ARM_LEFT, amp) : amp;
+			swing = arms ? hw_rcc_arm_pose_angle(arms, HW_RCC_ARM_LEFT) : amp;
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Right Arm") == 0) {
-			swing = arms ? hw_rcc_arm_pose_angle(arms, HW_RCC_ARM_RIGHT, -amp) : -amp;
+			swing = arms ? hw_rcc_arm_pose_angle(arms, HW_RCC_ARM_RIGHT) : -amp;
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Left Leg") == 0) {
 			swing = -amp;
@@ -8375,6 +8387,7 @@ size_t hw_rcc_rooms_tick(void *state) {
 					ss->last_keepalive_us = now;
 					keepalives[nkeepalives++] = ss;
 				}
+				hw_rcc_arms_set_walk(&ss->arms, sinf(ss->walk_phase) * 0.65f);
 				(void)hw_rcc_arms_step(&ss->arms, now);
 				if (ss->peers_synced && ss->has_pos) {
 					if (ss->walk_phase != 0.0f && ss->last_move_us != 0 && now >= ss->last_move_us &&
@@ -8731,7 +8744,20 @@ static void session_handle_text(rcc_session *s, const uint8_t *data, size_t len)
 			session_send_control(s, "{\"t\":\"pong\"}");
 		} else if (strcmp(kind, "tool_equip") == 0) {
 			int64_t slot = 0;
+			char hand_s[16] = "";
 			(void)j_object_get_i64((const char *)data, len, "slot", &slot);
+			// Optional "hand":"left"|"right": the hand that holds the tool. Setting it before the equip
+			// makes a re-equip of the held tool move the weld to the other hand on every peer's wire.
+			if (j_object_get_str((const char *)data, len, "hand", hand_s, sizeof(hand_s)) == 0) {
+				int hv = strcasecmp(hand_s, "left") == 0
+				             ? (int)HW_RCC_HAND_LEFT
+				             : (strcasecmp(hand_s, "right") == 0 ? (int)HW_RCC_HAND_RIGHT : -1);
+				if (hv >= 0) {
+					pthread_mutex_lock(&s->st->mu);
+					s->arms.hand = (uint8_t)hv;
+					pthread_mutex_unlock(&s->st->mu);
+				}
+			}
 			if (slot <= 0) {
 				session_set_equipped_tool(s, 0u, RCC_TOOL_NONE, 0);
 			} else if ((uint64_t)slot <= s->tool_count) {
@@ -10856,19 +10882,20 @@ static void rcc_debug_append_player_json(hw_buf *b, const rcc_session *s) {
 		    "\"shoulderRateRadPerSec\":%.1f,\"elbowJoint\":false,"
 		    "\"source\":\"server hw_rcc_arms slewed state; Motor6D C0 and Part CFrame replicated to peers\"},"
 		    "\"toolHold\":{\"held\":%s,\"hand\":\"%s\",\"handPart\":\"%s\",\"weld\":\"%s\","
-		    "\"weldC0Pos\":[0.0,-1.0,0.0],\"toolGrip\":\"Tool.Grip replicated by build_tool_grip_update\","
+		    "\"weldC0Pos\":[%.2f,%.2f,%.2f],\"toolGrip\":\"Tool.Grip replicated by build_tool_grip_update\","
 		    "\"toolId\":%u,\"toolKind\":%u},"
 		    "\"motion\":{\"ring\":%u,\"delayMs\":%u,\"extrapMaxMs\":%u,\"teleportStuds\":%.1f,"
 		    "\"nativePhysics\":%s,\"state\":%d,\"samplePos\":[%.3f,%.3f,%.3f],\"sampleVel\":[%.3f,%.3f,%.3f],"
 		    "\"sampleYaw\":%.4f,\"sampleYawRate\":%.4f,\"extrapMs\":%.1f,"
 		    "\"rawSnapshots\":%llu,\"rawMaxStep\":%.4f,\"rawMaxSpeed\":%.3f,\"rawJumps\":%llu,"
 		    "\"sentUpdates\":%llu,\"sentMaxStep\":%.4f,\"sentMaxSpeed\":%.3f,\"sentJumps\":%llu,"
-		    "\"sentMaxVelErr\":%.4f,\"sentExtrap\":%llu,\"jumpStuds\":%.1f}",
+		    "\"sentMaxVelErr\":%.4f,\"sentExtrap\":%llu,\"jumpStuds\":%.1f,\"sentHitches\":%u,\"hitchStuds\":%.1f}",
 		    (double)a->shoulder[0], (double)a->elbow[0], (double)a->shoulder_target[0], (double)a->elbow_target[0],
 		    (double)a->shoulder[1], (double)a->elbow[1], (double)a->shoulder_target[1], (double)a->elbow_target[1],
 		    (unsigned)a->grip, a->holding ? "true" : "false", hw_rcc_arms_moving(a) ? "true" : "false",
 		    (unsigned)a->override_mask, (double)HW_RCC_ARM_SHOULDER_RATE, a->holding ? "true" : "false",
-		    lh ? "left" : "right", lh ? "Left Arm" : "Right Arm", lh ? "LeftGrip" : "RightGrip", s->equipped_tool_id,
+		    lh ? "left" : "right", lh ? "Left Arm" : "Right Arm", lh ? "LeftGrip" : "RightGrip",
+		    (double)HW_RCC_GRIP_C0_X, (double)HW_RCC_GRIP_C0_Y, (double)HW_RCC_GRIP_C0_Z, s->equipped_tool_id,
 		    (unsigned)s->equipped_tool_kind, (unsigned)s->motion.count, (unsigned)(HW_RCC_MOTION_DELAY_US / 1000u),
 		    (unsigned)(HW_RCC_MOTION_EXTRAP_MAX_US / 1000u), (double)HW_RCC_MOTION_TELEPORT_DIST,
 		    (s->native_phys_us != 0 && now >= s->native_phys_us && now - s->native_phys_us <= 500000u) ? "true"
@@ -10878,7 +10905,8 @@ static void rcc_debug_append_player_json(hw_buf *b, const rcc_session *s) {
 		    (unsigned long long)m->raw_n, (double)m->raw_max_step, (double)m->raw_max_speed,
 		    (unsigned long long)m->raw_jumps, (unsigned long long)m->sent_n, (double)m->sent_max_step,
 		    (double)m->sent_max_speed, (unsigned long long)m->sent_jumps, (double)m->max_vel_err,
-		    (unsigned long long)m->extrap_n, (double)RCC_MOTION_JUMP_STUDS);
+		    (unsigned long long)m->extrap_n, (double)RCC_MOTION_JUMP_STUDS, (unsigned)m->sent_hitches,
+		    (double)RCC_MOTION_HITCH_STUDS);
 		if (en > 0 && (size_t)en < sizeof(ex)) (void)put_bytes(b, ex, (size_t)en);
 	}
 	(void)put_bytes(b, "}", 1);

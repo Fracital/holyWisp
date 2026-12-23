@@ -37,6 +37,8 @@ uint64_t hw_rcc_motion_advance(hw_rcc_motion_ring *r, uint64_t now_us) {
 		r->render_us += (uint64_t)((double)dt * rate);
 	}
 	if (r->count > 0) {
+		uint64_t oldest_t = r->s[(r->head + HW_RCC_MOTION_RING - r->count) % HW_RCC_MOTION_RING].t_us;
+		if (r->render_us < oldest_t) r->render_us = oldest_t;
 		uint64_t cap = r->s[(r->head + HW_RCC_MOTION_RING - 1u) % HW_RCC_MOTION_RING].t_us +
 		               HW_RCC_MOTION_EXTRAP_MAX_US;
 		if (r->render_us > cap) r->render_us = cap;
@@ -169,8 +171,14 @@ static void arms_retarget(hw_rcc_arms *a) {
 	for (unsigned i = 0; i < 2u; i++) {
 		if (a->override_mask & (1u << i)) continue;
 		int holds = a->holding && (a->hand == HW_RCC_HAND_LEFT ? HW_RCC_ARM_LEFT : HW_RCC_ARM_RIGHT) == i;
-		a->shoulder_target[i] = holds ? HW_RCC_ARM_HOLD_SHOULDER : 0.0f;
-		a->elbow_target[i] = 0.0f;
+		if (holds) {
+			a->shoulder_target[i] = HW_RCC_ARM_HOLD_SHOULDER;
+			a->elbow_target[i] = HW_RCC_ARM_HOLD_ELBOW;
+		} else {
+			float sw = i == HW_RCC_ARM_LEFT ? a->walk_swing : -a->walk_swing;
+			a->shoulder_target[i] = sw;
+			a->elbow_target[i] = sw > 0.0f ? sw * HW_RCC_ARM_SWING_ELBOW : 0.0f;
+		}
 	}
 }
 
@@ -229,12 +237,13 @@ int hw_rcc_arms_moving(const hw_rcc_arms *a) {
 	return 0;
 }
 
-float hw_rcc_arm_pose_angle(const hw_rcc_arms *a, uint8_t arm, float walk_swing) {
-	if (!a || arm > 1u) return walk_swing;
-	float w = 0.0f;
-	if (!(a->override_mask & (1u << arm))) {
-		// Fade the walk swing in as the arm settles at rest, so leaving a hold is continuous.
-		w = clampf(1.0f - fabsf(a->shoulder[arm]) / 0.5f, 0.0f, 1.0f);
-	}
-	return a->shoulder[arm] + walk_swing * w;
+void hw_rcc_arms_set_walk(hw_rcc_arms *a, float swing) {
+	if (!a || !isfinite(swing)) return;
+	a->walk_swing = clampf(swing, -HW_RCC_ARM_SHOULDER_MAX, HW_RCC_ARM_SHOULDER_MAX);
+	arms_retarget(a);
+}
+
+float hw_rcc_arm_pose_angle(const hw_rcc_arms *a, uint8_t arm) {
+	if (!a || arm > 1u) return 0.0f;
+	return a->shoulder[arm];
 }

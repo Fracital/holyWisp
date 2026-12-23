@@ -141,7 +141,7 @@ static void test_continuity_and_rate_independence(void) {
 			uint64_t nowu = t0 + (uint64_t)(t * 1e6);
 			hw_rcc_motion_sample smp;
 			(void)hw_rcc_motion_sample_at(&r, hw_rcc_motion_advance(&r, nowu), &smp);
-			if (t < 1.0) continue;
+			if (t < 3.0) continue; // the joiner buffer settles with a 0.4 s time constant
 			float p[3], y;
 			path_at(t - (double)HW_RCC_MOTION_DELAY_US * 1e-6, p, &y);
 			double e = sqrt(
@@ -214,6 +214,41 @@ static void test_joiner_and_teleport(void) {
 	printf("joiner and teleport: ok\n");
 }
 
+static void test_joiner_no_hold_then_catchup(void) {
+	// A joiner's first snapshots: the clock starts on the first snapshot and builds the delay at 0.8x, so
+	// steps stay between 0.8x and 1x of the walking step instead of holding still and then catching up.
+	hw_rcc_motion_ring r;
+	hw_rcc_motion_reset(&r);
+	uint64_t t0 = 30 * US;
+	float first[3] = {0, 0, 0}, last[3] = {0, 0, 0};
+	float max_step = 0.0f, min_step = 1e9f;
+	double next = 0.0;
+	int have = 0;
+	for (double t = 0.0; t < 1.0; t += 1.0 / 30.0) {
+		while (next <= t) {
+			float p[3] = {(float)(1.1 * next), 3.0f, 0.0f}, y;
+			(void)y;
+			(void)hw_rcc_motion_push(&r, t0 + (uint64_t)(next * 1e6), p, 0.0f);
+			next += 1.0 / 30.0;
+		}
+		hw_rcc_motion_sample smp;
+		(void)hw_rcc_motion_sample_at(&r, hw_rcc_motion_advance(&r, t0 + (uint64_t)(t * 1e6)), &smp);
+		if (!have) {
+			memcpy(first, smp.pos, sizeof(first));
+		} else if (t > 0.1) {
+			float st = fabsf(smp.pos[0] - last[0]);
+			if (st > max_step) max_step = st;
+			if (st < min_step) min_step = st;
+		}
+		memcpy(last, smp.pos, sizeof(last));
+		have = 1;
+	}
+	CHECK(first[0] == 0.0f, "first frame is the first snapshot");
+	printf("joiner: first frame x=%.3f, later steps min %.4f max %.4f (walking step %.4f)\n", (double)first[0],
+	       (double)min_step, (double)max_step, 1.1 / 30.0);
+	CHECK(max_step < 1.1f / 30.0f * 1.05f, "no catch-up burst: max %.4f", (double)max_step);
+}
+
 static void test_arms_and_tool_hold(void) {
 	hw_rcc_arms a;
 	hw_rcc_arms_init(&a);
@@ -253,8 +288,23 @@ static void test_arms_and_tool_hold(void) {
 	}
 	CHECK(a.shoulder[HW_RCC_ARM_LEFT] == HW_RCC_ARM_HOLD_SHOULDER && a.shoulder[HW_RCC_ARM_RIGHT] == 0.0f, "switched");
 	// Walk swing blends in only as the arm settles at rest; a holding arm ignores it.
-	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_LEFT, 0.6f) == HW_RCC_ARM_HOLD_SHOULDER, "holding arm has no swing");
-	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_RIGHT, 0.6f) == 0.6f, "resting arm swings");
+	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_LEFT) == HW_RCC_ARM_HOLD_SHOULDER, "holding arm ignores the walk");
+	CHECK(a.elbow_target[HW_RCC_ARM_LEFT] == HW_RCC_ARM_HOLD_ELBOW, "holding arm elbow is bent");
+	// Walking drives the resting arm's shoulder (and the forward-swinging arm's elbow) from server state.
+	hw_rcc_arms_set_walk(&a, 0.6f);
+	CHECK(a.shoulder_target[HW_RCC_ARM_RIGHT] == -0.6f &&
+	          a.shoulder_target[HW_RCC_ARM_LEFT] == HW_RCC_ARM_HOLD_SHOULDER,
+	      "walk swings only the resting arm");
+	for (int i = 0; i < 200 && hw_rcc_arms_moving(&a); i++) {
+		t += 33333;
+		(void)hw_rcc_arms_step(&a, t);
+	}
+	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_RIGHT) == -0.6f, "resting arm swings");
+	CHECK(a.elbow_target[HW_RCC_ARM_RIGHT] == 0.0f, "backward swing keeps the elbow straight");
+	hw_rcc_arms_set_walk(&a, -0.6f);
+	CHECK(a.elbow_target[HW_RCC_ARM_RIGHT] > 0.35f, "forward swing bends the elbow, got %.3f",
+	      (double)a.elbow_target[HW_RCC_ARM_RIGHT]);
+	hw_rcc_arms_set_walk(&a, 0.0f);
 	// Explicit shoulder and elbow targets, clamped, survive a hold change until cleared.
 	CHECK(hw_rcc_arms_set_target(&a, HW_RCC_ARM_RIGHT, 9.0f, 9.0f) == 0, "set");
 	CHECK(a.shoulder_target[HW_RCC_ARM_RIGHT] == HW_RCC_ARM_SHOULDER_MAX, "clamped shoulder");
@@ -267,7 +317,7 @@ static void test_arms_and_tool_hold(void) {
 	}
 	CHECK(a.elbow[HW_RCC_ARM_RIGHT] == HW_RCC_ARM_ELBOW_MAX && a.shoulder[HW_RCC_ARM_RIGHT] == HW_RCC_ARM_SHOULDER_MAX,
 	      "explicit pose reached");
-	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_RIGHT, 0.6f) == HW_RCC_ARM_SHOULDER_MAX, "override has no swing");
+	CHECK(hw_rcc_arm_pose_angle(&a, HW_RCC_ARM_RIGHT) == HW_RCC_ARM_SHOULDER_MAX, "override ignores the walk");
 	hw_rcc_arms_clear_override(&a, HW_RCC_ARM_RIGHT);
 	CHECK(a.shoulder_target[HW_RCC_ARM_RIGHT] == 0.0f && a.elbow_target[HW_RCC_ARM_RIGHT] == 0.0f, "cleared");
 	CHECK(hw_rcc_arms_set_target(&a, 2, 0.0f, 0.0f) == -1, "bad arm");
@@ -286,6 +336,7 @@ int main(void) {
 	test_continuity_and_rate_independence();
 	test_extrapolation_bounded();
 	test_joiner_and_teleport();
+	test_joiner_no_hold_then_catchup();
 	test_arms_and_tool_hold();
 	CHECK(g_checks > 0, "no checks ran");
 	printf("all %d checks passed\n", g_checks);
