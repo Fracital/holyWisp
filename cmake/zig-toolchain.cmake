@@ -13,6 +13,24 @@ endif()
 # try_compile() re-enters this file in a scratch project; carry the two settings over.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES HW_ZIG HW_ZIG_TARGET)
 
+# The Zig toolchain is pinned, not floated. Zig 0.17.1 fails the darwin-x64 (x86_64-macos) and win32-x64
+# (x86_64-windows-gnu) cross builds of this tree; 0.16.0 builds all six release targets. The zig on PATH is
+# whatever was installed once (pip's ziglang in a cached venv), never downloaded per run, so this guard is
+# what stops a newer one from silently producing a broken release. Override only on purpose with
+# -DHW_ZIG_ALLOW_ANY_VERSION=ON or a different -DHW_ZIG_REQUIRED_VERSION=<x.y.z>.
+if(NOT HW_ZIG_REQUIRED_VERSION)
+  set(HW_ZIG_REQUIRED_VERSION 0.16.0)
+endif()
+if(NOT HW_ZIG_ALLOW_ANY_VERSION)
+  execute_process(COMMAND ${HW_ZIG} version OUTPUT_VARIABLE _hw_zig_ver OUTPUT_STRIP_TRAILING_WHITESPACE
+                  RESULT_VARIABLE _hw_zig_rc ERROR_QUIET)
+  if(NOT _hw_zig_rc EQUAL 0 OR NOT _hw_zig_ver STREQUAL HW_ZIG_REQUIRED_VERSION)
+    message(FATAL_ERROR "zig-toolchain.cmake: ${HW_ZIG} is Zig '${_hw_zig_ver}', this tree needs exactly "
+            "${HW_ZIG_REQUIRED_VERSION} (0.17.1 fails the darwin-x64 and win32-x64 cross builds). "
+            "Install it with: pipx install ziglang==${HW_ZIG_REQUIRED_VERSION}")
+  endif()
+endif()
+
 string(REGEX MATCH "^[^-]+" _hw_arch "${HW_ZIG_TARGET}")
 if(HW_ZIG_TARGET MATCHES "-linux")
   set(CMAKE_SYSTEM_NAME Linux)
