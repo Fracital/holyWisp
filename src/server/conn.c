@@ -121,6 +121,10 @@ typedef struct hw_app_ws_state {
 	_Atomic int refs;
 	_Atomic int closed;
 	int frag_is_text;
+	uint8_t in_open;
+	uint8_t rejected_on_open;
+	uint16_t open_close_code;
+	char open_close_reason[128];
 	char str_buf[]; // tightly packed NUL-terminated path, query, bearer, license
 } hw_app_ws_state;
 
@@ -2555,6 +2559,19 @@ static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *rea
 	if (!wc) return;
 	hw_app_ws_state *aws = (hw_app_ws_state *)wc;
 	if (atomic_load_explicit(&aws->closed, memory_order_acquire)) return;
+	if (aws->in_open) {
+		// Synchronous refusal during HW_APP_WS_OPEN: record code/reason so the upgrade path
+		// rewinds the queued 101 Switching Protocols response and replies with HTTP 403/401/400/503.
+		aws->rejected_on_open = 1;
+		aws->open_close_code = code;
+		if (reason && reason[0]) {
+			snprintf(aws->open_close_reason, sizeof(aws->open_close_reason), "%s", reason);
+		} else {
+			aws->open_close_reason[0] = '\0';
+		}
+		atomic_store_explicit(&aws->closed, 1, memory_order_release);
+		return;
+	}
 	size_t rlen = (reason && reason[0]) ? strlen(reason) : 0;
 	if (rlen > APP_WS_REASON_MAX) rlen = APP_WS_REASON_MAX;
 	app_ws_post_msg *m = malloc(sizeof(*m) + (rlen > 0 ? rlen + 1 : 0));
@@ -4125,6 +4142,7 @@ static int http_process(hw_conn *c) {
 			                 "\r\n",
 			                 accept, req.ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
 			                 req.ws_protocol[0] ? req.ws_protocol : "", req.ws_protocol[0] ? "\r\n" : "");
+			size_t wbuf_before = c->wbuf.len;
 			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
 				free(aws);
 				conn_close(c);
@@ -4177,6 +4195,41 @@ static int http_process(hw_conn *c) {
 
 			c->app_ws = aws;
 			c->state = CONN_WS;
+			aws->in_open = 1;
+			hw_app_ws_frame of = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
+			int open_rc = hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &of);
+			aws->in_open = 0;
+
+			if (aws->rejected_on_open || open_rc < 0 || c->closing) {
+				// Rewind queued 101 Switching Protocols bytes so zero 101 bytes ever reach the wire.
+				c->wbuf.len = wbuf_before;
+				c->app_ws = NULL;
+				c->state = CONN_HTTP;
+				c->closing = 0;
+				uint16_t code = aws->open_close_code;
+				char body[160];
+				if (aws->open_close_reason[0]) {
+					snprintf(body, sizeof(body), "%s\n", aws->open_close_reason);
+				} else {
+					snprintf(body, sizeof(body), "forbidden\n");
+				}
+				app_ws_unref(aws);
+				int http_status = 403;
+				const char *http_text = "Forbidden";
+				if (code == 4001) {
+					http_status = 401;
+					http_text = "Unauthorized";
+				} else if (code == 1013) {
+					http_status = 503;
+					http_text = "Service Unavailable";
+				} else if (code == 1008 || code == 4000) {
+					http_status = 400;
+					http_text = "Bad Request";
+				}
+				http_reply(c, http_status, http_text, "text/plain; charset=utf-8", body);
+				return 0;
+			}
+
 			if (c->fd >= 0) (void)hw_sys_set_tcp_lowat(c->fd, 128 * 1024);
 			c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
 			c->handshake_done = 1;
@@ -4188,9 +4241,6 @@ static int http_process(hw_conn *c) {
 			atomic_fetch_add(&srv->ws_connections_total, 1);
 			atomic_fetch_add(&srv->ws_connections_active, 1);
 			if (!c->closing && !c->write_armed) conn_flush(c);
-
-			hw_app_ws_frame of = {.opcode = HW_APP_WS_OPEN, .data = NULL, .len = 0};
-			(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &of);
 			return !c->closing;
 		}
 	}

@@ -3,14 +3,19 @@
  */
 #include "holywisp/app.h"
 #include "holywisp/sha256.h"
+#include "../src/server/site.h"
 
 #include "../src/server/app_pools.h"
 #include "../src/server/internal.h"
 #include "test.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -955,6 +960,144 @@ static void test_wispbaby_live_relay_and_domains(void) {
 	(void)remove(snap_path);
 }
 
+static void *pre101_ws_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
+	(void)host;
+	(void)err;
+	(void)err_cap;
+	return (void *)1;
+}
+
+static int pre101_ws_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
+	(void)state;
+	if (frame->opcode == HW_APP_WS_OPEN) {
+		if (strcmp(conn->path, "/ws-deny") == 0) {
+			conn->close(conn, 4003, "unlicensed");
+			return 1;
+		}
+		if (strcmp(conn->path, "/ws-unauth") == 0) {
+			conn->close(conn, 4001, "invalid session");
+			return 1;
+		}
+		if (strcmp(conn->path, "/ws-allow") == 0) {
+			const char *hello = "{\"type\":\"hello\"}";
+			conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)hello, strlen(hello));
+			return 1;
+		}
+	}
+	return 1;
+}
+
+static const hw_app_module K_PRE101_WS_APP = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "pre101-test",
+    .default_mounts = {"/ws-deny", "/ws-unauth", "/ws-allow"},
+    .default_mount_count = 3,
+    .init = pre101_ws_init,
+    .on_http = NULL,
+    .on_ws = pre101_ws_on_ws,
+    .allow_domain = NULL,
+    .on_reload = NULL,
+    .destroy = NULL,
+};
+
+static ssize_t raw_ws_exchange(uint16_t port, const char *path, char *out, size_t out_cap, int expect_eof) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(port);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(fd, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		close(fd);
+		return -1;
+	}
+	char req[512];
+	int n = snprintf(req, sizeof(req),
+	                 "GET %s HTTP/1.1\r\n"
+	                 "Host: ws.local\r\n"
+	                 "Upgrade: websocket\r\n"
+	                 "Connection: Upgrade\r\n"
+	                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+	                 "Sec-WebSocket-Version: 13\r\n\r\n",
+	                 path);
+	if (send(fd, req, (size_t)n, 0) != n) {
+		close(fd);
+		return -1;
+	}
+	size_t total = 0;
+	while (total + 1 < out_cap) {
+		ssize_t r = recv(fd, out + total, out_cap - 1 - total, 0);
+		if (r <= 0) break;
+		total += (size_t)r;
+		if (!expect_eof && memmem(out, total, "{\"type\":\"hello\"}", 16) != NULL) break;
+	}
+	out[total] = '\0';
+	close(fd);
+	return (ssize_t)total;
+}
+
+static void test_app_ws_pre101_refusal_and_accept(void) {
+	char conf_path[128];
+	snprintf(conf_path, sizeof(conf_path), "/tmp/hw_pre101_%d.conf", (int)getpid());
+	FILE *fp = fopen(conf_path, "wb");
+	CHECK(fp != NULL, "create temp site conf");
+	if (fp) {
+		fprintf(fp, "host = ws.local\nmode = static\nroot = /tmp\n");
+		fclose(fp);
+	}
+
+	hw_server_config cfg;
+	hw_server_config_defaults(&cfg);
+	snprintf(cfg.host, sizeof(cfg.host), "127.0.0.1");
+	cfg.port = 0;
+	cfg.workers = 1;
+	snprintf(cfg.site_configs[0], sizeof(cfg.site_configs[0]), "%s", conf_path);
+	cfg.site_config_count = 1;
+
+	hw_server *srv = hw_server_new(&cfg);
+	CHECK(srv != NULL, "hw_server_new for pre-101 WS test");
+	CHECK(srv->sites_cur != NULL && srv->sites_cur->count == 1, "site loaded");
+	if (!srv->sites_cur->sites[0].apps) {
+		srv->sites_cur->sites[0].apps = hw_app_registry_new();
+	}
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	char err[128] = "";
+	CHECK_EQ(hw_app_registry_register(srv->sites_cur->sites[0].apps, &K_PRE101_WS_APP, &host, err, sizeof(err)), 0);
+	CHECK_EQ(hw_server_start(srv), 0);
+	uint16_t port = hw_server_port(srv);
+
+	char buf[2048];
+	// 1. Denied on OPEN (4003) -> HTTP 403, Content-Length, Connection: close, ZERO 101 bytes, clean EOF.
+	ssize_t n1 = raw_ws_exchange(port, "/ws-deny", buf, sizeof(buf), 1);
+	CHECK(n1 > 0, "received 403 response");
+	CHECK(strncmp(buf, "HTTP/1.1 403 Forbidden\r\n", 24) == 0, "starts with 403 Forbidden: %s", buf);
+	CHECK(strstr(buf, "Content-Length:") != NULL, "has Content-Length");
+	CHECK(strstr(buf, "Connection: close") != NULL, "has Connection: close");
+	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on wire");
+	CHECK(strstr(buf, "unlicensed") != NULL, "includes refusal reason");
+
+	// 2. Denied on OPEN (4001) -> HTTP 401 Unauthorized, zero 101 bytes.
+	ssize_t n2 = raw_ws_exchange(port, "/ws-unauth", buf, sizeof(buf), 1);
+	CHECK(n2 > 0, "received 401 response");
+	CHECK(strncmp(buf, "HTTP/1.1 401 Unauthorized\r\n", 27) == 0, "starts with 401 Unauthorized: %s", buf);
+	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on 401");
+
+	// 3. Accepted on OPEN -> HTTP 101 Switching Protocols + hello text frame arrives.
+	ssize_t n3 = raw_ws_exchange(port, "/ws-allow", buf, sizeof(buf), 0);
+	CHECK(n3 > 0, "received 101 response");
+	CHECK(strncmp(buf, "HTTP/1.1 101 Switching Protocols\r\n", 34) == 0, "starts with 101: %s", buf);
+	CHECK(memmem(buf, (size_t)n3, "{\"type\":\"hello\"}", 16) != NULL, "initial OPEN frame delivered");
+
+	hw_server_stop(srv);
+	hw_server_free(srv);
+	(void)remove(conf_path);
+}
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
@@ -964,6 +1107,7 @@ int main(void) {
 	RUN(test_wispbaby_live_relay_and_domains);
 	RUN(test_stomp_and_holyunblocker_modules);
 	RUN(test_app_redteam_and_abi_hardening);
+	RUN(test_app_ws_pre101_refusal_and_accept);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
