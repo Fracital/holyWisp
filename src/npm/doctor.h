@@ -76,4 +76,15 @@ void hw_doctor_print(const hw_doctor_report *report, const char *mode, int json,
 /* Compute lowercase hex SHA-256 of a file. Returns 0 on success, -1 on error. */
 int hw_doctor_sha256_file(const char *path, char hex_out[65]);
 
+/*
+ * Reads the DT_NEEDED list of the 64-bit ELF at path and resolves each soname with dlopen(RTLD_LAZY).
+ * Returns 0 when every one resolves (or the file is static), 1 when some do not (their names, comma
+ * separated, in missing; the version this system has instead of the first one, such as libcrypt.so.2 for
+ * libcrypt.so.1, in hint, empty when none), -1 when path is not a readable 64-bit ELF or this is not Linux.
+ */
+int hw_doctor_elf_needed_check(const char *path, char *missing, size_t missing_cap, char *hint, size_t hint_cap);
+
+/* Plain words for a missing soname (and the one this system has instead), shared by doctor and update. */
+void hw_doctor_missing_text(const char *missing, const char *hint, char *out, size_t cap);
+
 #endif /* HOLYWISP_NPM_DOCTOR_H */

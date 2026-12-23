@@ -31,6 +31,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <elf.h>
+#endif
+#include <time.h>
+
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -284,6 +290,24 @@ static int copy_file_atomic(const char *src, const char *dest, mode_t mode) {
 	return 0;
 }
 
+/* The plain holywisp shim carries one guard: the update verbs first check that the installed binary can
+ * start. A binary that cannot (a library it needs is gone) is reported by soname and replaced by
+ * install.sh, because that binary can never run its own `update`. Same text as install.sh's write_shim. */
+#define HW_SHIM_UPDATE_GUARD                                                                                                          \
+	"case \"${1:-}\" in update|self-update|self-install)\n"                                                                           \
+	"  if ! \"$hw_bin\" version >/dev/null 2>&1; then\n"                                                                              \
+	"    hw_err=\"$(\"$hw_bin\" version 2>&1 | sed -n '1p')\"\n"                                                                      \
+	"    hw_so=\"$(echo \"$hw_err\" | sed -n 's/.*loading shared libraries: \\([^:]*\\):.*/\\1/p')\"\n"                               \
+	"    if [ -n \"$hw_so\" ]; then hw_why=\"missing $hw_so\"; else hw_why=\"$hw_err\"; fi\n"                                         \
+	"    echo \"holywisp: your installed binary cannot run on this system ($hw_why); reinstalling from the published release\" >&2\n" \
+	"    hw_tmp=\"$(mktemp \"${TMPDIR:-/tmp}/holywisp-install.XXXXXX\")\" || exit 1\n"                                                \
+	"    hw_url=\"https://raw.githubusercontent.com/${HOLYWISP_REPO_SLUG:-Fracital/holyWisp}/master/install.sh\"\n"                   \
+	"    if command -v curl >/dev/null 2>&1; then curl -fsSL \"$hw_url\" -o \"$hw_tmp\" || exit 1;\n"                                 \
+	"    else wget -qO \"$hw_tmp\" \"$hw_url\" || exit 1; fi\n"                                                                       \
+	"    sh \"$hw_tmp\"; hw_rc=$?; rm -f \"$hw_tmp\"; exit \"$hw_rc\"\n"                                                              \
+	"  fi ;;\n"                                                                                                                       \
+	"esac\n"
+
 static int format_shim(const char *home_dir, const char *bin_dir, const char *native_bin, const char *extra_arg,
                        char *out, size_t out_cap) {
 	char home_q[PATH_MAX];
@@ -308,8 +332,8 @@ static int format_shim(const char *home_dir, const char *bin_dir, const char *na
 		             "if [ -z \"${HOLYWISP_HOME:-}\" ]; then HOLYWISP_HOME='%s'; fi\n"
 		             "if [ -z \"${HOLYWISP_BIN_DIR:-}\" ]; then HOLYWISP_BIN_DIR='%s'; fi\n"
 		             "export HOLYWISP_HOME HOLYWISP_BIN_DIR\n"
-		             "exec '%s' \"$@\"\n",
-		             home_q, bin_q, native_q);
+		             "hw_bin='%s'\n" HW_SHIM_UPDATE_GUARD "exec '%s' \"$@\"\n",
+		             home_q, bin_q, native_q, native_q);
 	}
 	return (n > 0 && (size_t)n < out_cap) ? n : -1;
 }
@@ -405,6 +429,24 @@ static int run_cmd_capture_line(const char *cmd, char *out, size_t out_cap) {
 
 /* ---------- Individual checks and repairs ---------- */
 
+/* The binary a holywisp shim execs: the quoted path after the last "exec '" line. Returns 0 and fills out
+ * for a shim this installer wrote, -1 for an ELF, a Node shim or anything it cannot read. */
+static int shim_exec_target(const char *shim_path, char *out, size_t cap) {
+	char buf[4096];
+	int n = read_small_file(shim_path, buf, sizeof(buf));
+	if (n < 3 || buf[0] != '#' || buf[1] != '!') return -1;
+	const char *p = NULL;
+	for (const char *q = strstr(buf, "exec '"); q; q = strstr(q + 1, "exec '")) p = q;
+	if (!p) return -1;
+	p += 6;
+	size_t len = 0;
+	while (p[len] && p[len] != '\'') len++;
+	if (p[len] != '\'' || len == 0 || len >= cap || memchr(p, '\\', len) != NULL) return -1;
+	memcpy(out, p, len);
+	out[len] = '\0';
+	return 0;
+}
+
 static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const char *bin_dir, int fix,
                          hw_doctor_report *r, char *out_target_bin, size_t out_cap) {
 	const char *path_env = (opts && opts->path_env) ? opts->path_env : getenv("PATH");
@@ -432,6 +474,21 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		if (access(native_bin, X_OK) == 0 && files_have_same_sha256(self_bin, native_bin, sha_self, sha_inst) == 1) {
 			need_copy = 0;
 		}
+		char bak_note[PATH_MAX + 32];
+		bak_note[0] = '\0';
+		if (need_copy && access(native_bin, F_OK) == 0) {
+			/* A stale holywisp-bin is replaced, never lost: the old ELF stays as holywisp-bin.bak-<UTC time>. */
+			char bak[PATH_MAX];
+			time_t now = time(NULL);
+			struct tm tmv;
+			char stamp[32];
+			if (gmtime_r(&now, &tmv) && strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", &tmv) > 0 &&
+			    snprintf(bak, sizeof(bak), "%s.bak-%s", native_bin, stamp) < (int)sizeof(bak)) {
+				if (link(native_bin, bak) == 0 || copy_file_atomic(native_bin, bak, 0755) == 0) {
+					snprintf(bak_note, sizeof(bak_note), ", old binary kept at %.*s", (int)(PATH_MAX - 1), bak);
+				}
+			}
+		}
 		if (need_copy) {
 			if (copy_file_atomic(self_bin, native_bin, 0755) != 0) {
 				report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to install %s: %s", native_bin, strerror(errno));
@@ -458,13 +515,22 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 		}
 
 		snprintf(out_target_bin, out_cap, "%s", native_bin);
-		report_add(r, "binary", did_fix ? HW_CHECK_FIXED : HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)", native_bin,
-		           HW_VERSION, HW_VERSION_SUFFIX, sha_inst);
+		report_add(r, "binary", did_fix ? HW_CHECK_FIXED : HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)%s",
+		           native_bin, HW_VERSION, HW_VERSION_SUFFIX, sha_inst, bak_note);
 		return;
 	}
 
 	if (find_in_path(path_env, "holywisp", found, sizeof(found)) == 0) {
 		char sha[65];
+		char shim_target[PATH_MAX];
+		if (shim_exec_target(found, shim_target, sizeof(shim_target)) == 0 && access(shim_target, X_OK) != 0) {
+			/* A shim that execs a binary which is not there is not an installed holywisp. */
+			snprintf(out_target_bin, out_cap, "%s", shim_target);
+			report_add(r, "binary", HW_CHECK_FAIL, 0,
+			           "%s is a shim whose target %s does not exist (%s); reinstall with install.sh", found,
+			           shim_target, strerror(errno));
+			return;
+		}
 		if (hw_doctor_sha256_file(found, sha) != 0) {
 			report_add(r, "binary", HW_CHECK_FAIL, 1, "found %s in PATH but cannot read for sha256", found);
 			snprintf(out_target_bin, out_cap, "%s", found);
@@ -549,73 +615,168 @@ static void check_mcp_shim(const hw_doctor_opts *opts, const char *home_dir, con
 	report_add(r, "mcp-shim", HW_CHECK_PASS, 0, "%s is executable and targets native binary", check_path);
 }
 
-static void check_shared_libs(const char *binary_path, hw_doctor_report *r) {
-	if (!binary_path || !*binary_path) {
-		report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "no binary path to inspect");
-		return;
-	}
 #if defined(__linux__)
-	char cmd[PATH_MAX + 32];
-	char qpath[PATH_MAX];
-	if (sh_quote_into(binary_path, qpath, sizeof(qpath)) != 0) {
-		report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "binary path too long");
-		return;
+static int elf_read_at(int fd, off_t off, void *buf, size_t len) {
+	size_t done = 0;
+	while (done < len) {
+		ssize_t r = pread(fd, (char *)buf + done, len - done, off + (off_t)done);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) return -1;
+		done += (size_t)r;
 	}
-	int cn = snprintf(cmd, sizeof(cmd), "ldd '%s' 2>&1", qpath);
-	if (cn < 0 || (size_t)cn >= sizeof(cmd)) {
-		report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "ldd command too long");
-		return;
-	}
-	FILE *fp = popen(cmd, "r");
-	if (!fp) {
-		report_add(r, "shared-libs", HW_CHECK_WARN, 1, "cannot invoke ldd: %s", strerror(errno));
-		return;
-	}
-	char line[512];
-	char missing[256];
-	missing[0] = '\0';
-	size_t mlen = 0;
-	int is_static = 0;
-	int missing_count = 0;
-	while (fgets(line, sizeof(line), fp)) {
-		if (strstr(line, "not a dynamic executable") || strstr(line, "statically linked")) {
-			is_static = 1;
-		}
-		if (strstr(line, "not found")) {
-			char *s = line;
-			while (*s && isspace((unsigned char)*s)) s++;
-			char *eq = strstr(s, "=>");
-			size_t nlen = eq ? (size_t)(eq - s) : strlen(s);
-			while (nlen > 0 && isspace((unsigned char)s[nlen - 1])) nlen--;
-			if (nlen > 0 && mlen + nlen + 3 < sizeof(missing)) {
-				if (missing_count > 0) {
-					missing[mlen++] = ',';
-					missing[mlen++] = ' ';
-				}
-				memcpy(missing + mlen, s, nlen);
-				mlen += nlen;
-				missing[mlen] = '\0';
-			}
-			missing_count++;
-		}
-	}
-	pclose(fp);
+	return 0;
+}
 
-	if (is_static) {
-		report_add(r, "shared-libs", HW_CHECK_PASS, 0, "static binary (no runtime shared library deps)");
-		return;
+/* A soname the dynamic loader cannot find: the nearest version this system does have (libcrypt.so.2 for
+ * libcrypt.so.1), or "" when it has none. */
+static void elf_find_alternative(const char *soname, char *out, size_t cap) {
+	out[0] = '\0';
+	const char *so = strstr(soname, ".so");
+	if (!so) return;
+	char base[128];
+	size_t bl = (size_t)(so - soname);
+	if (bl + 8 >= sizeof(base)) return;
+	memcpy(base, soname, bl);
+	base[bl] = '\0';
+	for (int v = 0; v < 10; v++) {
+		char cand[160];
+		snprintf(cand, sizeof(cand), "%s.so.%d", base, v);
+		if (strcmp(cand, soname) == 0) continue;
+		void *h = dlopen(cand, RTLD_LAZY | RTLD_LOCAL);
+		if (h) {
+			dlclose(h);
+			snprintf(out, cap, "%s", cand);
+			return;
+		}
 	}
-	if (missing_count > 0) {
-		int has_libcrypt = (strstr(missing, "libcrypt.so.1") != NULL);
-		report_add(r, "shared-libs", HW_CHECK_FAIL, 1, "unresolved shared libraries: %s%s", missing,
-		           has_libcrypt ? " (rebuild with runtime crypt resolution or install libxcrypt-compat)" : "");
-		return;
-	}
-	report_add(r, "shared-libs", HW_CHECK_PASS, 0, "all runtime shared libraries resolved for %s", binary_path);
-#else
-	(void)binary_path;
-	report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "shared library audit is Linux-specific");
+}
 #endif
+
+int hw_doctor_elf_needed_check(const char *path, char *missing, size_t missing_cap, char *hint, size_t hint_cap) {
+	if (missing && missing_cap) missing[0] = '\0';
+	if (hint && hint_cap) hint[0] = '\0';
+#if defined(__linux__)
+	if (!path || !missing || missing_cap == 0 || !hint || hint_cap == 0) return -1;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	int rc = -1;
+	Elf64_Ehdr eh;
+	Elf64_Phdr *ph = NULL;
+	Elf64_Dyn *dyn = NULL;
+	char *strtab = NULL;
+	if (elf_read_at(fd, 0, &eh, sizeof(eh)) != 0 || memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+	    eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_phentsize != sizeof(Elf64_Phdr) || eh.e_phnum == 0 ||
+	    eh.e_phnum > 128) {
+		goto out;
+	}
+	ph = malloc((size_t)eh.e_phnum * sizeof(*ph));
+	if (!ph || elf_read_at(fd, (off_t)eh.e_phoff, ph, (size_t)eh.e_phnum * sizeof(*ph)) != 0) goto out;
+
+	const Elf64_Phdr *pdyn = NULL;
+	for (size_t i = 0; i < eh.e_phnum; i++) {
+		if (ph[i].p_type == PT_DYNAMIC) pdyn = &ph[i];
+	}
+	if (!pdyn) {
+		rc = 0; /* static: nothing to resolve */
+		goto out;
+	}
+	if (pdyn->p_filesz == 0 || pdyn->p_filesz > 65536) goto out;
+	size_t ndyn = (size_t)(pdyn->p_filesz / sizeof(Elf64_Dyn));
+	dyn = malloc(ndyn * sizeof(*dyn));
+	if (!dyn || elf_read_at(fd, (off_t)pdyn->p_offset, dyn, ndyn * sizeof(*dyn)) != 0) goto out;
+
+	uint64_t strtab_va = 0, strsz = 0;
+	for (size_t i = 0; i < ndyn && dyn[i].d_tag != DT_NULL; i++) {
+		if (dyn[i].d_tag == DT_STRTAB) strtab_va = dyn[i].d_un.d_ptr;
+		if (dyn[i].d_tag == DT_STRSZ) strsz = dyn[i].d_un.d_val;
+	}
+	if (strtab_va == 0 || strsz == 0 || strsz > (1U << 20)) goto out;
+	off_t strtab_off = -1;
+	for (size_t i = 0; i < eh.e_phnum; i++) {
+		if (ph[i].p_type == PT_LOAD && strtab_va >= ph[i].p_vaddr && strtab_va < ph[i].p_vaddr + ph[i].p_filesz) {
+			strtab_off = (off_t)(ph[i].p_offset + (strtab_va - ph[i].p_vaddr));
+			break;
+		}
+	}
+	if (strtab_off < 0) goto out;
+	strtab = malloc((size_t)strsz + 1);
+	if (!strtab || elf_read_at(fd, strtab_off, strtab, (size_t)strsz) != 0) goto out;
+	strtab[strsz] = '\0';
+
+	size_t mlen = 0;
+	int nmiss = 0;
+	rc = 0;
+	for (size_t i = 0; i < ndyn && dyn[i].d_tag != DT_NULL; i++) {
+		if (dyn[i].d_tag != DT_NEEDED || dyn[i].d_un.d_val >= strsz) continue;
+		const char *name = strtab + dyn[i].d_un.d_val;
+		void *h = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+		if (h) {
+			dlclose(h);
+			continue;
+		}
+		rc = 1;
+		size_t nl = strlen(name);
+		if (mlen + nl + 3 < missing_cap) {
+			if (nmiss > 0) {
+				missing[mlen++] = ',';
+				missing[mlen++] = ' ';
+			}
+			memcpy(missing + mlen, name, nl);
+			mlen += nl;
+			missing[mlen] = '\0';
+		}
+		if (nmiss == 0) elf_find_alternative(name, hint, hint_cap);
+		nmiss++;
+	}
+out:
+	free(strtab);
+	free(dyn);
+	free(ph);
+	close(fd);
+	return rc;
+#else
+	(void)path;
+	return -1;
+#endif
+}
+
+void hw_doctor_missing_text(const char *missing, const char *hint, char *out, size_t cap) {
+	char first[96];
+	snprintf(first, sizeof(first), "%.*s", (int)strcspn(missing, ","), missing);
+	const char *rest = missing + strlen(first);
+	const char *why = strcmp(first, "libcrypt.so.1") == 0 ? " (libxcrypt-compat is not installed)" : "";
+	if (hint && hint[0]) {
+		snprintf(out, cap, "%s is not available on this system%s; this system provides %s, your binary needs %s%s",
+		         first, why, hint, first, rest);
+	} else {
+		snprintf(out, cap, "%s is not available on this system%s%s", first, why, rest);
+	}
+}
+
+static void check_shared_libs(const char *binary_path, hw_doctor_report *r) {
+	if (!binary_path || !*binary_path || access(binary_path, F_OK) != 0) {
+		report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "no installed binary to inspect");
+		return;
+	}
+	char missing[256];
+	char alt[160];
+	int rc = hw_doctor_elf_needed_check(binary_path, missing, sizeof(missing), alt, sizeof(alt));
+	if (rc == 1) {
+		char text[512];
+		hw_doctor_missing_text(missing, alt, text, sizeof(text));
+		report_add(r, "shared-libs", HW_CHECK_FAIL, 1,
+		           "%s cannot load: %s. Reinstall with: curl -fsSL "
+		           "https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh",
+		           binary_path, text);
+		return;
+	}
+	if (rc == 0) {
+		report_add(r, "shared-libs", HW_CHECK_PASS, 0, "every shared library %s needs resolves on this system",
+		           binary_path);
+		return;
+	}
+	report_add(r, "shared-libs", HW_CHECK_SKIP, 0, "%s is not a 64-bit ELF (or this is not Linux); nothing to resolve",
+	           binary_path);
 }
 
 static void check_npmrc(const char *user_home, int fix, hw_doctor_report *r) {

@@ -245,6 +245,22 @@ jobs:
             timeout 10 holywisp-client -s ws://127.0.0.1:16001/ 127.0.0.1 16001 > health.txt
           kill "$server"
           grep -F '"status":"ok"' health.txt
+      # The packaged server binary gets the tarball rule: crypt(3) is resolved at runtime, so no hard
+      # DT_NEEDED on libcrypt.so.1 or libcrypt.so.2 (a binary that needs a soname the user's system
+      # lacks cannot start), and every library it does need resolves where it was installed.
+      - name: No hard libcrypt in the packaged binary
+        run: |
+          set -euo pipefail
+          readelf -d /usr/bin/holywisp > needed.txt
+          grep NEEDED needed.txt
+          if grep -E 'NEEDED.*libcrypt\.so\.[12]' needed.txt; then
+            echo "::error::the packaged /usr/bin/holywisp has a hard DT_NEEDED on libcrypt.so.1 or libcrypt.so.2"
+            exit 1
+          fi
+          if ldd /usr/bin/holywisp | grep 'not found'; then
+            echo "::error::the packaged /usr/bin/holywisp has an unresolved shared library"
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: holywisp-deb
@@ -289,6 +305,22 @@ jobs:
           test "$(stat -c '%a %U:%G' /etc/holywisp)" = "750 root:wisp"
           # The unit is well-formed and heavily sandboxed.
           systemd-analyze verify /usr/lib/systemd/system/holywisp.service || true
+      # The packaged server binary gets the tarball rule: crypt(3) is resolved at runtime, so no hard
+      # DT_NEEDED on libcrypt.so.1 or libcrypt.so.2 (a binary that needs a soname the user's system
+      # lacks cannot start), and every library it does need resolves where it was installed.
+      - name: No hard libcrypt in the packaged binary
+        run: |
+          set -euo pipefail
+          readelf -d /usr/bin/holywisp > needed.txt
+          grep NEEDED needed.txt
+          if grep -E 'NEEDED.*libcrypt\.so\.[12]' needed.txt; then
+            echo "::error::the packaged /usr/bin/holywisp has a hard DT_NEEDED on libcrypt.so.1 or libcrypt.so.2"
+            exit 1
+          fi
+          if ldd /usr/bin/holywisp | grep 'not found'; then
+            echo "::error::the packaged /usr/bin/holywisp has an unresolved shared library"
+            exit 1
+          fi
       - name: Collect rpm
         run: |
           mkdir -p out

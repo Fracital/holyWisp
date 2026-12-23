@@ -8,6 +8,7 @@
 #include "npm/doctor.h"
 #include "test.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -260,8 +261,132 @@ static void test_doctor_detects_and_setup_repairs(void) {
 	rm_rf_simple(root);
 }
 
+static void test_elf_needed_check_and_text(void) {
+	char missing[256], hint[160];
+#if defined(__linux__)
+	/* This test binary is a dynamic ELF whose libraries all resolve here. */
+	CHECK_EQ(hw_doctor_elf_needed_check("/proc/self/exe", missing, sizeof(missing), hint, sizeof(hint)), 0);
+	CHECK_STR(missing, "");
+#endif
+	/* A shell script is not an ELF. */
+	char tmpl[PATH_MAX];
+	hw_test_tmp(tmpl, sizeof(tmpl), "hw-doc-elf");
+	int fd = mkstemp(tmpl);
+	CHECK(fd >= 0, "mkstemp failed");
+	CHECK(write(fd, "#!/bin/sh\n", 10) == 10, "write failed");
+	close(fd);
+	CHECK_EQ(hw_doctor_elf_needed_check(tmpl, missing, sizeof(missing), hint, sizeof(hint)), -1);
+	unlink(tmpl);
+	CHECK_EQ(hw_doctor_elf_needed_check("/nonexistent/holywisp", missing, sizeof(missing), hint, sizeof(hint)), -1);
+
+	char text[512];
+	hw_doctor_missing_text("libcrypt.so.1", "libcrypt.so.2", text, sizeof(text));
+	CHECK(strstr(text, "libcrypt.so.1 is not available on this system") != NULL, "text: %s", text);
+	CHECK(strstr(text, "libxcrypt-compat is not installed") != NULL, "text: %s", text);
+	CHECK(strstr(text, "this system provides libcrypt.so.2, your binary needs libcrypt.so.1") != NULL, "text: %s",
+	      text);
+	hw_doctor_missing_text("libfoo.so.3", "", text, sizeof(text));
+	CHECK(strstr(text, "libfoo.so.3 is not available on this system") != NULL, "text: %s", text);
+	CHECK(strstr(text, "provides") == NULL, "text: %s", text);
+}
+
+static void test_shim_with_missing_target_fails(void) {
+	char root[PATH_MAX];
+	hw_test_tmp(root, sizeof(root), "hw-doc-shim");
+	CHECK(mkdtemp(root) != NULL, "mkdtemp failed");
+	char user_home[PATH_MAX], home_dir[PATH_MAX], bin_dir[PATH_MAX], shim[PATH_MAX], target[PATH_MAX];
+	join_path(user_home, sizeof(user_home), root, "user");
+	join_path(home_dir, sizeof(home_dir), root, "user/.holywisp");
+	join_path(bin_dir, sizeof(bin_dir), root, "user/.local/bin");
+	join_path(shim, sizeof(shim), bin_dir, "holywisp");
+	join_path(target, sizeof(target), home_dir, "bin/holywisp-bin");
+	CHECK(mkdir(user_home, 0755) == 0, "mkdir user_home");
+	CHECK(mkdir(home_dir, 0755) == 0, "mkdir home_dir");
+	char d1[PATH_MAX];
+	join_path(d1, sizeof(d1), user_home, ".local");
+	CHECK(mkdir(d1, 0755) == 0, "mkdir .local");
+	join_path(d1, sizeof(d1), user_home, ".local/bin");
+	CHECK(mkdir(d1, 0755) == 0, "mkdir .local/bin");
+
+	char content[PATH_MAX * 2];
+	int n = snprintf(content, sizeof(content), "#!/bin/sh\nexec '%s' \"$@\"\n", target);
+	CHECK(n > 0 && (size_t)n < sizeof(content), "shim text");
+	write_file(shim, content, (size_t)n, 0755);
+
+	hw_doctor_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.user_home = user_home;
+	opts.home_dir = home_dir;
+	opts.bin_dir = bin_dir;
+	opts.path_env = bin_dir;
+	opts.offline = 1;
+	opts.skip_system_probes = 1;
+	opts.is_server_override = 0;
+	hw_doctor_report r;
+	CHECK_EQ(hw_doctor_run(&opts, &r), 1);
+	const hw_doctor_check *c = find_check(&r, "binary");
+	CHECK(c != NULL, "binary check missing");
+	CHECK_EQ(c->status, HW_CHECK_FAIL);
+	CHECK(strstr(c->detail, target) != NULL, "target path not named: %s", c->detail);
+	CHECK(strstr(c->detail, "does not exist") != NULL, "reason not given: %s", c->detail);
+	rm_rf_simple(root);
+}
+
+static int count_backups(const char *dir, const char *prefix) {
+	DIR *d = opendir(dir);
+	CHECK(d != NULL, "opendir(%s) failed", dir);
+	int count = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, prefix, strlen(prefix)) == 0) count++;
+	}
+	closedir(d);
+	return count;
+}
+
+static void test_setup_backs_up_stale_binary(void) {
+	char root[PATH_MAX];
+	hw_test_tmp(root, sizeof(root), "hw-doc-bak");
+	CHECK(mkdtemp(root) != NULL, "mkdtemp failed");
+	char user_home[PATH_MAX], home_dir[PATH_MAX], bin_dir[PATH_MAX], native_dir[PATH_MAX], native[PATH_MAX];
+	char self_bin[PATH_MAX];
+	join_path(user_home, sizeof(user_home), root, "user");
+	join_path(home_dir, sizeof(home_dir), root, "user/.holywisp");
+	join_path(native_dir, sizeof(native_dir), home_dir, "bin");
+	join_path(bin_dir, sizeof(bin_dir), root, "user/.local/bin");
+	join_path(native, sizeof(native), native_dir, "holywisp-bin");
+	join_path(self_bin, sizeof(self_bin), root, "self-holywisp");
+	CHECK(mkdir(user_home, 0755) == 0, "mkdir user_home");
+	CHECK(mkdir(home_dir, 0755) == 0, "mkdir home_dir");
+	CHECK(mkdir(native_dir, 0755) == 0, "mkdir native_dir");
+	write_file(native, "#!/bin/sh\necho OLD\n", 19, 0755);
+	write_file(self_bin, "#!/bin/sh\necho NEW\n", 19, 0755);
+
+	hw_doctor_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.user_home = user_home;
+	opts.home_dir = home_dir;
+	opts.bin_dir = bin_dir;
+	opts.self_bin = self_bin;
+	opts.path_env = bin_dir;
+	opts.offline = 1;
+	opts.skip_system_probes = 1;
+	opts.is_server_override = 0;
+	hw_doctor_report r;
+	(void)hw_setup_run(&opts, &r);
+	CHECK_EQ(count_backups(native_dir, "holywisp-bin.bak-"), 1);
+	char sha_a[65], sha_b[65];
+	CHECK_EQ(hw_doctor_sha256_file(native, sha_a), 0);
+	CHECK_EQ(hw_doctor_sha256_file(self_bin, sha_b), 0);
+	CHECK_STR(sha_a, sha_b);
+	rm_rf_simple(root);
+}
+
 int main(void) {
 	RUN(test_sha256_file_known);
 	RUN(test_doctor_detects_and_setup_repairs);
+	RUN(test_elf_needed_check_and_text);
+	RUN(test_shim_with_missing_target_fails);
+	RUN(test_setup_backs_up_stale_binary);
 	return 0;
 }

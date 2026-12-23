@@ -222,6 +222,49 @@ static int self_run_version_line(const char *bin, char *out, size_t cap) {
 	return pclose(fp) == 0 ? 0 : -1;
 }
 
+/* MAJOR.MINOR.PATCH out of a "holywisp version 0.5.8+abc" line. Returns 0 and fills v, -1 when none. */
+static int self_parse_version(const char *line, long v[3]) {
+	for (const char *p = line; *p; p++) {
+		if (*p < '0' || *p > '9' || (p > line && ((p[-1] >= '0' && p[-1] <= '9') || p[-1] == '.'))) continue;
+		char *e = NULL;
+		long a = strtol(p, &e, 10);
+		if (*e != '.') continue;
+		long b = strtol(e + 1, &e, 10);
+		if (*e != '.') continue;
+		long c = strtol(e + 1, &e, 10);
+		v[0] = a;
+		v[1] = b;
+		v[2] = c;
+		return 0;
+	}
+	return -1;
+}
+
+static int self_version_cmp(const long a[3], const long b[3]) {
+	for (int i = 0; i < 3; i++) {
+		if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+	}
+	return 0;
+}
+
+/* True when the first bytes of the file are what the platform's loader runs (ELF on Linux, Mach-O on macOS). */
+static int self_has_native_magic(const char *path) {
+	unsigned char m[4];
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return 0;
+	ssize_t n = read(fd, m, sizeof(m));
+	close(fd);
+	if (n != 4) return 0;
+#if defined(__APPLE__)
+	return (m[0] == 0xcf && m[1] == 0xfa && m[2] == 0xed && m[3] == 0xfe) ||
+	       (m[0] == 0xca && m[1] == 0xfe && m[2] == 0xba && m[3] == 0xbe);
+#elif defined(__linux__)
+	return m[0] == 0x7f && m[1] == 'E' && m[2] == 'L' && m[3] == 'F';
+#else
+	return 1;
+#endif
+}
+
 int hw_hnpm_self_install_cli(int argc, char **argv) {
 	const char *home = getenv("HOME");
 	const char *hw_home_arg = getenv("HOLYWISP_HOME");
@@ -383,7 +426,32 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		}
 	}
 
-	/* A binary that cannot run, or that has no `version` verb, is never installed over a working one. */
+	/* Nothing replaces a working binary until the new one has passed every check below. Each failure keeps
+	 * the current binary and says why:
+	 *   (a) it is the executable format of this platform, not an HTML error page or a shim,
+	 *   (b) every shared library it needs resolves here (a binary that cannot load is how a release built
+	 *       against libcrypt.so.1 broke Fedora, which only has libcrypt.so.2),
+	 *   (c) it runs and answers `version`,
+	 *   (d) it is not older than the installed one, unless a release tag was named on purpose. */
+	if (!self_has_native_magic(staged_path)) {
+		fprintf(stderr,
+		        "holywisp self-install: %s is not a native executable for this platform. "
+		        "Keeping the installed binary; nothing was changed.\n",
+		        staged_path);
+		return 1;
+	}
+	char need_missing[256];
+	char need_hint[160];
+	if (hw_doctor_elf_needed_check(staged_path, need_missing, sizeof(need_missing), need_hint, sizeof(need_hint)) ==
+	    1) {
+		char text[512];
+		hw_doctor_missing_text(need_missing, need_hint, text, sizeof(text));
+		fprintf(stderr,
+		        "holywisp self-install: the downloaded binary cannot load here: %s. "
+		        "Keeping the installed binary; nothing was changed.\n",
+		        text);
+		return 1;
+	}
 	char to_ver[160];
 	if (self_run_version_line(staged_path, to_ver, sizeof(to_ver)) != 0) {
 		fprintf(stderr,
@@ -395,8 +463,40 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 	char from_ver[160];
 	from_ver[0] = '\0';
 	int had_old = access(native_bin, X_OK) == 0;
-	if (had_old && self_run_version_line(native_bin, from_ver, sizeof(from_ver)) != 0 && !from_ver[0]) {
-		snprintf(from_ver, sizeof(from_ver), "unreadable");
+	int old_runs = 0;
+	if (had_old) {
+		old_runs = self_run_version_line(native_bin, from_ver, sizeof(from_ver)) == 0;
+		if (!old_runs) {
+			char miss[256];
+			char hint[160];
+			int nrc = hw_doctor_elf_needed_check(native_bin, miss, sizeof(miss), hint, sizeof(hint));
+			if (nrc == 1) {
+				char text[512];
+				hw_doctor_missing_text(miss, hint, text, sizeof(text));
+				fprintf(stderr,
+				        "holywisp self-install: your installed binary cannot run on this system (missing %s); "
+				        "reinstalling from the published release\n"
+				        "holywisp self-install: %s\n",
+				        miss, text);
+			} else {
+				fprintf(stderr,
+				        "holywisp self-install: your installed binary cannot run on this system (%s); "
+				        "reinstalling from the published release\n",
+				        from_ver[0] ? from_ver : "no output");
+			}
+			snprintf(from_ver, sizeof(from_ver), "unreadable");
+		}
+	}
+	if (old_runs && strcmp(release_tag, "latest") == 0 && !getenv("HOLYWISP_ALLOW_DOWNGRADE")) {
+		long vf[3], vt[3];
+		if (self_parse_version(from_ver, vf) == 0 && self_parse_version(to_ver, vt) == 0 &&
+		    self_version_cmp(vt, vf) < 0) {
+			fprintf(stderr,
+			        "holywisp self-install: the downloaded binary reports %s, older than the installed %s. "
+			        "Keeping the installed binary; nothing was changed.\n",
+			        to_ver, from_ver);
+			return 1;
+		}
 	}
 	char bak_path[700] = "";
 	if (had_old) {

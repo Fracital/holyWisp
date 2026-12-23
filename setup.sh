@@ -271,21 +271,27 @@ if [ -n "$EXPECTED_VER" ]; then
   fi
 fi
 
+# Clean install: the whole previous $HOME_DIR is moved aside to $HOME_DIR.bak-<UTC timestamp> and a
+# fresh one is created, so an ELF left by an older release (one that still needs libcrypt.so.1, say)
+# can never survive a "successful" install. Nothing is deleted; the old tree is kept whole.
+# This runs only after the new binary was downloaded, verified and answered `version`, so a failed
+# download never leaves the box without its previous install.
+if [ -e "$HOME_DIR" ] || [ -L "$HOME_DIR" ]; then
+  OLD_LINE=""
+  if [ -f "$HOME_DIR/bin/holywisp-bin" ] && [ ! -L "$HOME_DIR/bin/holywisp-bin" ]; then
+    OLD_LINE="$("$HOME_DIR/bin/holywisp-bin" version 2>&1 | sed -n '1p' || true)"
+    [ -n "$OLD_LINE" ] || OLD_LINE="does not run"
+  fi
+  ASIDE="$HOME_DIR.bak-$(date -u +%Y%m%d%H%M%S)"
+  mv "$HOME_DIR" "$ASIDE" || die "cannot move $HOME_DIR aside to $ASIDE. Nothing was changed."
+  echo "$PROG: moved the previous install aside (clean install)"
+  echo "$PROG:   from: $HOME_DIR${OLD_LINE:+ (holywisp-bin: $OLD_LINE)}"
+  echo "$PROG:   to:   $ASIDE"
+  echo "$PROG:   nothing was deleted; remove $ASIDE yourself when you no longer need it"
+fi
+
 mkdir -p "$NATIVE_DIR" "$BIN_DIR"
 chmod 700 "$HOME_DIR" 2>/dev/null || true
-
-# An older holywisp-bin (stale, or one that no longer loads) is kept as holywisp-bin.bak-<timestamp>
-# and the version change is printed, so a replaced binary is never silent. Only the newest backup is kept.
-NEW_BIN_SHA="$(sha256_file "$STAGED_BIN")"
-if [ -f "$NATIVE_BIN" ] && [ "$(sha256_file "$NATIVE_BIN")" != "$NEW_BIN_SHA" ]; then
-  OLD_VER="$("$NATIVE_BIN" version 2>&1 | sed -n '1p' || true)"
-  [ -n "$OLD_VER" ] || OLD_VER="does not run"
-  rm -f "$NATIVE_BIN".bak-*
-  bak_bin="$NATIVE_BIN.bak-$(date -u +%Y%m%d%H%M%S)"
-  cp -p "$NATIVE_BIN" "$bak_bin"
-  echo "$PROG: replacing $NATIVE_BIN ($OLD_VER)"
-  echo "$PROG:   backup: $bak_bin"
-fi
 
 # Atomic swap into $NATIVE_BIN so running processes never hit ETXTBSY.
 TMP_INSTALL="$NATIVE_DIR/.holywisp-bin.tmp.$$"
@@ -333,6 +339,24 @@ write_shim() {
     printf "if [ -z \"\${HOLYWISP_HOME:-}\" ]; then HOLYWISP_HOME='%s'; fi\n" "$HOME_Q"
     printf "if [ -z \"\${HOLYWISP_BIN_DIR:-}\" ]; then HOLYWISP_BIN_DIR='%s'; fi\n" "$BIN_Q"
     printf 'export HOLYWISP_HOME HOLYWISP_BIN_DIR\n'
+    if [ -z "$extra_arg" ]; then
+      printf "hw_bin='%s'\n" "$NATIVE_Q"
+      cat <<'GUARD'
+case "${1:-}" in update|self-update|self-install)
+  if ! "$hw_bin" version >/dev/null 2>&1; then
+    hw_err="$("$hw_bin" version 2>&1 | sed -n '1p')"
+    hw_so="$(echo "$hw_err" | sed -n 's/.*loading shared libraries: \([^:]*\):.*/\1/p')"
+    if [ -n "$hw_so" ]; then hw_why="missing $hw_so"; else hw_why="$hw_err"; fi
+    echo "holywisp: your installed binary cannot run on this system ($hw_why); reinstalling from the published release" >&2
+    hw_tmp="$(mktemp "${TMPDIR:-/tmp}/holywisp-install.XXXXXX")" || exit 1
+    hw_url="https://raw.githubusercontent.com/${HOLYWISP_REPO_SLUG:-Fracital/holyWisp}/master/install.sh"
+    if command -v curl >/dev/null 2>&1; then curl -fsSL "$hw_url" -o "$hw_tmp" || exit 1;
+    else wget -qO "$hw_tmp" "$hw_url" || exit 1; fi
+    sh "$hw_tmp"; hw_rc=$?; rm -f "$hw_tmp"; exit "$hw_rc"
+  fi ;;
+esac
+GUARD
+    fi
     if [ -n "$extra_arg" ]; then
       printf "exec '%s' %s \"\$@\"\n" "$NATIVE_Q" "$extra_arg"
     else
@@ -416,18 +440,91 @@ else
 fi
 echo "  Version: $INSTALLED_VER"
 
-# A holywisp earlier on PATH than the one just installed wins silently, which is how a stale binary
-# keeps running after an upgrade. Name it loudly, and fail when it is older than this release.
-SHADOW="$(command -v holywisp 2>/dev/null || true)"
-if [ -n "$SHADOW" ] && [ "$SHADOW" != "$BIN_DIR/holywisp" ]; then
-  SHADOW_LINE="$("$SHADOW" version 2>&1 | sed -n '1p' || true)"
-  SHADOW_NUM="$(ver_of "$SHADOW_LINE")"
-  echo "$PROG: WARNING: 'holywisp' on your PATH is $SHADOW (${SHADOW_LINE:-does not run}), not $BIN_DIR/holywisp." >&2
-  echo "$PROG: WARNING: it shadows this install. Remove it or put $BIN_DIR first in PATH, then run: hash -r" >&2
-  if [ -n "$EXPECTED_VER" ] && { [ -z "$SHADOW_NUM" ] || [ "$(ver_lt "$SHADOW_NUM" "$EXPECTED_VER")" = "1" ]; }; then
-    echo "$PROG: the shadowing holywisp is older than $EXPECTED_VER, so 'holywisp' will not be the version just installed" >&2
-    SHADOWED=1
+# Audit of every other holywisp on this box. Nothing is deleted. For each candidate that exists it
+# prints the path, whether it is a shell shim or an ELF, the version it reports, and whether that is
+# NEWER or OLDER than what was just installed. A holywisp earlier on PATH than the one just installed
+# wins silently, which is how a stale binary keeps running after an upgrade, so that one is named
+# loudly with the exact fix command, and the script fails when it is older (or does not run).
+AUDITED=""
+AUD_STATUS=""
+audit_one() {
+  p="$1"
+  [ -n "$p" ] && [ -f "$p" ] || return 0
+  if printf '%s\n' "$AUDITED" | grep -Fxq -- "$p"; then
+    return 0
   fi
+  AUDITED="$AUDITED
+$p"
+  rp="$(readlink -f "$p" 2>/dev/null || true)"
+  [ -n "$rp" ] || rp="$p"
+  line=""
+  if [ "$(magic_kind "$rp")" != "other" ]; then
+    kind="ELF/native binary"
+  elif [ "$(head -c2 "$rp" 2>/dev/null)" = "#!" ]; then
+    kind="shell shim"
+  else
+    kind="unknown file"
+  fi
+  if [ "$kind" = "shell shim" ] && grep -Eqs 'HOLYWISP_NODE_BIN|cli\.mjs|server\.mjs|exec "?node' "$rp" 2>/dev/null; then
+    kind="Node.js shim"
+    AUD_STATUS="OLDER (a Node.js shim, not run)"
+  else
+    line="$("$p" version 2>&1 | sed -n '1p' || true)"
+    num="$(ver_of "$line")"
+    if [ -z "$num" ]; then
+      AUD_STATUS="DOES NOT RUN (${line:-no output})"
+    elif [ -z "$INSTALLED_NUM" ]; then
+      AUD_STATUS="version $num (installed version unknown, not compared)"
+    elif [ "$(ver_lt "$num" "$INSTALLED_NUM")" = "1" ]; then
+      AUD_STATUS="OLDER than $INSTALLED_NUM"
+    elif [ "$(ver_lt "$INSTALLED_NUM" "$num")" = "1" ]; then
+      AUD_STATUS="NEWER than $INSTALLED_NUM"
+    else
+      AUD_STATUS="same version as the install ($INSTALLED_NUM)"
+    fi
+  fi
+  echo "$PROG: audit: $p"
+  [ "$rp" = "$p" ] || echo "$PROG:   resolves to: $rp"
+  echo "$PROG:   kind:    $kind"
+  echo "$PROG:   reports: ${line:-n/a}"
+  echo "$PROG:   status:  $AUD_STATUS"
+}
+
+SHADOW="$(command -v holywisp 2>/dev/null || true)"
+INSTALLED_SHIM="$BIN_DIR/holywisp"
+SHADOW_STATUS=""
+echo "$PROG: auditing every holywisp on this box (nothing is deleted)"
+if [ -n "$SHADOW" ]; then
+  audit_one "$SHADOW"
+  SHADOW_STATUS="$AUD_STATUS"
+fi
+audit_one "$HOME/.local/bin/holywisp"
+audit_one "$INSTALLED_SHIM"
+audit_one "$NATIVE_BIN"
+audit_one "/usr/local/bin/holywisp"
+audit_one "$HOME/bin/holywisp"
+audit_one "/usr/bin/holywisp"
+
+if [ -n "$SHADOW" ] && [ "$SHADOW" != "$INSTALLED_SHIM" ] &&
+  [ "$(readlink -f "$SHADOW" 2>/dev/null || echo "$SHADOW")" != "$(readlink -f "$INSTALLED_SHIM" 2>/dev/null || echo "$INSTALLED_SHIM")" ]; then
+  echo "$PROG: WARNING: 'holywisp' on your PATH is $SHADOW, not $INSTALLED_SHIM, so it shadows this install." >&2
+  case "$SHADOW_STATUS" in
+    OLDER*|"DOES NOT RUN"*)
+      if [ -w "$(dirname "$SHADOW")" ]; then
+        FIX_CMD="rm -f '$(sh_quote "$SHADOW")' && hash -r"
+      else
+        FIX_CMD="sudo rm -f '$(sh_quote "$SHADOW")' && hash -r"
+      fi
+      echo "$PROG: WARNING: $SHADOW is OLDER than the version just installed or cannot run: $SHADOW_STATUS" >&2
+      echo "$PROG: WARNING: 'holywisp' will NOT be the version you just installed. Fix it with exactly:" >&2
+      echo "$PROG: WARNING:   $FIX_CMD" >&2
+      echo "$PROG: WARNING: or put $BIN_DIR before $(dirname "$SHADOW") in PATH, then run: hash -r" >&2
+      SHADOWED=1
+      ;;
+    *)
+      echo "$PROG: WARNING: remove it or put $BIN_DIR first in PATH, then run: hash -r" >&2
+      ;;
+  esac
 fi
 
 if [ "${SHADOWED:-0}" = "1" ] && [ "$RUN_SETUP" != "1" ]; then
