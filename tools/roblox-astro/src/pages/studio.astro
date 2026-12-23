@@ -16,10 +16,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Roblox Studio</title>
     <link rel="modulepreload" href="/macos-studio/web/main.mjs" />
+    <link rel="modulepreload" href="/macos-studio/web/hotloader.mjs" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/os-bundle/manifest.json" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/gpu/airwgsl_js.wasm" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu.wasm" />
     <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu.wasm" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/xnu-cpu.wasm" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/macos-studio/build/shared/kwemu-cpu.wasm" />
     <style>
       html, body {
         margin: 0;
@@ -227,20 +230,35 @@
           if (useGpu && q.get('airwgsl') !== airwgslUrl) { q.set('airwgsl', airwgslUrl); qsDirty = true; }
           if (useWisp && q.get('net') !== '1') { q.set('net', '1'); qsDirty = true; }
           if (useWisp && q.get('wisp') !== wispUrl) { q.set('wisp', wispUrl); qsDirty = true; }
+          if (!q.has('probe')) { q.set('probe', '0'); qsDirty = true; }
           if (qsDirty) {
             history.replaceState(null, '', `${location.pathname}?${q.toString()}${location.hash}`);
           }
 
           const diskUrl = q.get('disk') || manifestUrl;
 
-          setStatus(20, 'Starting macOS XNU-WASM download and runtime...');
-          // Launch runtime import, kernel/kwemu/shader warm fetches, and manifest
-          // fetch in parallel at t=0 without blocking on HEAD probes.
+          setStatus(20, 'Starting macOS XNU-WASM hot loaders and runtime...');
+          // Launch runtime import, CacheStorage hot-warming, and Wisp pre-warming
+          // in parallel at t=0 without blocking on HEAD probes or probe workers.
           const mainPromise = import(`${BASE}/web/main.mjs`);
-          const warmUrls = [kernelUrl, kwemuUrl, ...(useGpu ? [airwgslUrl] : [])];
-          for (const u of warmUrls) {
-            fetch(u, { credentials: 'same-origin' }).then((r) => r.arrayBuffer()).catch(() => {});
-          }
+          import(`${BASE}/web/hotloader.mjs`)
+            .then(({ hotWarmAssets, warmWisp }) => {
+              const sib = (u, a, b) => u.replace(new RegExp(a.replace('.', '\\.') + '$'), b);
+              const warmUrls = [
+                manifestUrl,
+                `${BASE}/web/main.mjs`,
+                `${BASE}/web/worker.mjs`,
+                `${BASE}/web/lazydisk.mjs`,
+                `${BASE}/web/blk-worker.mjs`,
+                kernelUrl,
+                kwemuUrl,
+                ...(wantSmp ? [sib(kernelUrl, 'xnu.wasm', 'xnu-cpu.wasm'), sib(kwemuUrl, 'kwemu.wasm', 'kwemu-cpu.wasm')] : []),
+                ...(useGpu ? [airwgslUrl] : []),
+              ];
+              hotWarmAssets(warmUrls, { concurrency: 4 }).catch(() => {});
+              if (useWisp) warmWisp(wispUrl).catch(() => {});
+            })
+            .catch(() => {});
           fetch(manifestUrl, { credentials: 'same-origin' })
             .then((r) => (r.ok ? r.json() : null))
             .then((osMan) => {

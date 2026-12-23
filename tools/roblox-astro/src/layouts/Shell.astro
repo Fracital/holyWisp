@@ -237,6 +237,28 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
           navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
         });
       }
+
+      // Hot-load macOS Studio assets into CacheStorage on idle or Studio link hover/focus.
+      let studioHotStarted = false;
+      function warmStudioHot(): void {
+        if (studioHotStarted) return;
+        studioHotStarted = true;
+        const modUrl = '/macos-studio/web/hotloader.mjs';
+        import(/* @vite-ignore */ modUrl)
+          .then((m) => m.hotWarmAssets?.())
+          .catch(() => {
+            studioHotStarted = false;
+          });
+      }
+      document.querySelectorAll('a[href^="/studio"]').forEach((el) => {
+        el.addEventListener('pointerenter', warmStudioHot, { once: true, passive: true });
+        el.addEventListener('focus', warmStudioHot, { once: true, passive: true });
+      });
+      if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(() => warmStudioHot(), { timeout: 2500 });
+      } else {
+        setTimeout(() => warmStudioHot(), 2500);
+      }
     </script>
     <style is:global>
       .rbx-tix-pill {
