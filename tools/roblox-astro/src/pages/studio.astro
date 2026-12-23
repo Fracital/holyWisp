@@ -356,6 +356,7 @@
             diag.autoSaveTriggered = true;
             xnu.xnu.saveMachine?.().then((r) => { diag.lastSnapshot = r; }).catch(() => {});
           };
+          window.__saveStudioSnapshot = () => xnu.xnu.saveMachine?.();
           let blkBc = null;
           try {
             if (typeof BroadcastChannel === 'function') {
@@ -446,7 +447,7 @@
                 fitViewport();
                 hideHud();
                 if (data.n === 3) maybeLaunchStudio();
-                if (data.n === 10) maybeAutoSave();
+                if (data.n === 60 && studioLaunched) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
                 if (spinnerEl) spinnerEl.style.display = 'none';
