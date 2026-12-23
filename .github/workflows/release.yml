@@ -161,12 +161,21 @@ jobs:
           cp build/release/holywisp-client README.md "$stage/"
           tar -C out -czf "out/holywisp-client-$PLATFORM.tar.gz" "holywisp-client-$PLATFORM"
           rm -r "$stage"
+          # Record DT_NEEDED for each Linux binary so users can verify dynamic deps with one command.
+          {
+            echo "=== holywisp-$PLATFORM/holywisp ==="
+            readelf -d build/release/holywisp | grep NEEDED
+            echo "=== holywisp-$PLATFORM/holywisp-client ==="
+            readelf -d build/release/holywisp-client | grep NEEDED
+          } > "out/dynamic-deps-$PLATFORM.txt"
           ls -l out
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: holywisp-${{ matrix.platform }}
-          path: out/*.tar.gz
+          path: |
+            out/*.tar.gz
+            out/dynamic-deps-*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -401,7 +410,11 @@ jobs:
           set -euo pipefail
           cd assets
           shopt -s nullglob
-          sha256sum *.tar.gz *.zip *.deb *.rpm | tee SHA256SUMS
+          if compgen -G "dynamic-deps-*.txt" > /dev/null; then
+            cat dynamic-deps-*.txt > dynamic-deps.txt
+            rm -f dynamic-deps-*.txt
+          fi
+          sha256sum *.tar.gz *.zip *.deb *.rpm dynamic-deps.txt | tee SHA256SUMS
 
       # `latest` only moves forward. If the published commit is a descendant of this one (a
       # slower run of an older push), keep what is there.
@@ -440,6 +453,7 @@ jobs:
           | \`holywisp-client_<version>-<rev>_amd64.deb\` | Debian 12+ / Ubuntu 22.04+: the client alone, no service |
           | \`holywisp-<version>-<rev>.fc41.x86_64.rpm\` | Fedora 41+: the server, as the .deb, but not enabled: \`systemctl enable --now holywisp\` |
           | \`holywisp-client-<version>-<rev>.fc41.x86_64.rpm\` | Fedora 41+: the client alone |
+          | \`dynamic-deps.txt\` | \`readelf -d\` DT_NEEDED list for every published Linux binary |
           | \`SHA256SUMS\` | checksums of the above (pass \`-DHW_LTO=OFF\` on GCC 14.2.0 if lto1 hits zstd ICE) |
 
           \`\`\`sh
