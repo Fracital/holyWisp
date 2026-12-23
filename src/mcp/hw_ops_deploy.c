@@ -375,6 +375,23 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			free(worktree);
 			return 1;
 		}
+		/* Compute local artifact sha256 before transfer and verify remote .new matches before swap. */
+		char local_sha[65] = {0};
+		{
+			const char *sha_argv[] = {"sha256sum", local_art, NULL};
+			hw_buf sho, she;
+			hw_buf_init(&sho);
+			hw_buf_init(&she);
+			int s_rc = -1;
+			long long s_dur = 0;
+			if (hw_ops_local_run(sha_argv, NULL, NULL, 15000, &sho, &she, &s_rc, &s_dur) == 0 && s_rc == 0 &&
+			    hw_buf_avail(&sho) >= 64) {
+				memcpy(local_sha, buf_cstr(&sho), 64);
+				local_sha[64] = '\0';
+			}
+			hw_buf_free(&sho);
+			hw_buf_free(&she);
+		}
 		char dest_arg[1024];
 		snprintf(dest_arg, sizeof(dest_arg), "%s:%s.new", hw_ops_edge_host(), spec->remote_path);
 		const char *scp_argv[] = {"scp", "-q", "-o", "BatchMode=yes", local_art, dest_arg, NULL};
@@ -387,10 +404,17 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		if (rc == 0) {
 			hw_buf cmd;
 			hw_buf_init(&cmd);
-			hw_ops_buf_append_fmt(&cmd,
-			                      "set -euo pipefail; DEST='%s'; cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
-			                      "mv \"${DEST}.new\" \"$DEST\"",
-			                      spec->remote_path);
+			hw_ops_buf_append_fmt(&cmd, "set -euo pipefail; DEST='%s'; ", spec->remote_path);
+			if (local_sha[0]) {
+				hw_ops_buf_append_fmt(&cmd,
+				                      "RSHA=$(sha256sum \"${DEST}.new\" | awk '{print $1}'); "
+				                      "if [ \"$RSHA\" != '%s' ]; then rm -f \"${DEST}.new\"; "
+				                      "echo \"sha256 mismatch: remote=$RSHA local=%s\" >&2; exit 1; fi; ",
+				                      local_sha, local_sha);
+			}
+			hw_ops_buf_append_str(&cmd,
+			                      "cp -a \"$DEST\" \"${DEST}.prev\" 2>/dev/null || true; "
+			                      "mv \"${DEST}.new\" \"$DEST\"");
 			if (spec->restart_unit) {
 				hw_ops_buf_append_fmt(&cmd, "; systemctl restart '%s'; systemctl is-active --quiet '%s'",
 				                      spec->restart_unit, spec->restart_unit);

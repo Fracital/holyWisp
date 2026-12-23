@@ -447,6 +447,17 @@ static int shim_exec_target(const char *shim_path, char *out, size_t cap) {
 	return 0;
 }
 
+static int is_non_main_checkout_bin(const char *path) {
+	if (!path || !path[0]) return 0;
+	if (strstr(path, "/.worktrees/") != NULL) return 1;
+	const char *src = strstr(path, "/src/");
+	if (src != NULL) {
+		const char *repo = src + 5;
+		if (strncmp(repo, "holyWisp/", 9) != 0) return 1;
+	}
+	return 0;
+}
+
 static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const char *bin_dir, int fix,
                          hw_doctor_report *r, char *out_target_bin, size_t out_cap) {
 	const char *path_env = (opts && opts->path_env) ? opts->path_env : getenv("PATH");
@@ -459,9 +470,9 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 	snprintf(bin_shim, sizeof(bin_shim), "%.*s/holywisp", (int)(sizeof(bin_shim) - 10), bin_dir);
 
 	if (fix && have_self) {
-		if (strstr(self_bin, "/.worktrees/") != NULL) {
+		if (is_non_main_checkout_bin(self_bin)) {
 			report_add(r, "binary", HW_CHECK_WARN, 0,
-			           "refusing to install worktree binary %s over %s", self_bin, native_bin);
+			           "refusing to install non-main checkout binary %s over %s", self_bin, native_bin);
 			snprintf(out_target_bin, out_cap, "%s", native_bin);
 			return;
 		}
