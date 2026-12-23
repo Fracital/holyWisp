@@ -506,6 +506,11 @@ static void mkdir_p(const char *dir) {
 #define HW_CI_HARD_MAX_JOBS    16
 #define HW_CI_MIN_JOBS         1
 
+// The address-space ceiling for one sandboxed step, in MB. A build that goes wrong
+// must not take the box with it: the box had 12.8G of swap and a runaway compiler
+// storm used all of it. 12G is more than one step needs.
+#define HW_CI_SANDBOX_AS_LIMIT_MB 12288
+
 static int parse_positive_jobs_env(const char *name) {
 	const char *v = getenv(name);
 	if (!v || !v[0]) return 0;
@@ -516,7 +521,11 @@ static int parse_positive_jobs_env(const char *name) {
 	return (int)val;
 }
 
-int hw_ci_resolve_jobs(void) {
+// The parallelism for one step. The env override wins so an operator can lower it
+// without a rebuild; otherwise min(nproc, 8) keeps a build from starting one
+// compiler per core. `max_jobs` is the repo's own ceiling from .holywisp-ci.json
+// ("runner": { "maxJobs": N }); it may lower the number further, never raise it.
+static int ci_resolve_jobs(int max_jobs) {
 	int j = parse_positive_jobs_env("CTEST_PARALLEL_LEVEL");
 	if (j > 0) return j;
 	j = parse_positive_jobs_env("HOLYWISP_BUILD_JOBS");
@@ -524,7 +533,12 @@ int hw_ci_resolve_jobs(void) {
 	long nproc = sysconf(_SC_NPROCESSORS_ONLN);
 	if (nproc < HW_CI_MIN_JOBS) nproc = 4;
 	if (nproc > HW_CI_DEFAULT_MAX_JOBS) nproc = HW_CI_DEFAULT_MAX_JOBS;
+	if (max_jobs > 0 && max_jobs < nproc) nproc = max_jobs;
 	return (int)nproc;
+}
+
+int hw_ci_resolve_jobs(void) {
+	return ci_resolve_jobs(0);
 }
 
 // Remove a file or a directory tree. Returns 0 when the path is gone afterwards.
@@ -898,6 +912,17 @@ static int run_exec_capture_binds(const char *cwd, const char *const argv[], con
 				bargv[bi++] = cwd;
 			}
 			bargv[bi++] = "--";
+			// bubblewrap has no rlimit option in the versions we ship on, so the
+			// address-space ceiling is set by the shell that runs the step, inside
+			// the sandbox. It is applied with ulimit -v, which every POSIX shell
+			// has, and it is inherited by every compiler the step starts.
+			{
+				char limit_cmd[64];
+				snprintf(limit_cmd, sizeof(limit_cmd), "ulimit -v %ld; ", (long)(HW_CI_SANDBOX_AS_LIMIT_MB * 1024L));
+				bargv[bi++] = "/bin/sh";
+				bargv[bi++] = "-c";
+				bargv[bi++] = limit_cmd;
+			}
 			for (int i = 0; argv[i] && bi < 510; i++) bargv[bi++] = argv[i];
 			bargv[bi] = NULL;
 			execve("/usr/bin/bwrap", (char *const *)(uintptr_t)bargv, (char *const *)(uintptr_t)envp);
@@ -2311,7 +2336,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 	}
 	if (strcmp(step, "build") == 0) {
 		char jobs[16];
-		snprintf(jobs, sizeof(jobs), "%d", hw_ci_resolve_jobs());
+		snprintf(jobs, sizeof(jobs), "%d", ci_resolve_jobs(rcfg ? rcfg->max_jobs : 0));
 		if (strcmp(repo->slug, "holywisp") == 0) {
 			char cmd[1024];
 			snprintf(cmd, sizeof(cmd),
@@ -2387,7 +2412,7 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 	}
 	if (strcmp(step, "test") == 0) {
 		char tjobs[16];
-		snprintf(tjobs, sizeof(tjobs), "%d", hw_ci_resolve_jobs());
+		snprintf(tjobs, sizeof(tjobs), "%d", ci_resolve_jobs(rcfg ? rcfg->max_jobs : 0));
 		if (strcmp(repo->slug, "holywisp") == 0) {
 			const char *argv[] = {"ctest", "--test-dir", "build-ci", "--output-on-failure", "-j", tjobs, NULL};
 			return run_exec_capture(cwd, argv, envp, 0, log_buf, log_cap, dur_ms);
