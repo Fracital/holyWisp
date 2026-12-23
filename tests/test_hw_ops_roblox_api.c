@@ -24,11 +24,61 @@ static int count_tool_cb(const char *schema_json, void *ud) {
 	return 0;
 }
 
-static void setup_cache_env(void) {
-	// Use the pre-populated API-Dump.json cache when available so tests stay fast and deterministic.
-	if (access("/tmp/holywisp-roblox-api-cache/API-Dump.json", R_OK) == 0) {
-		setenv("HW_ROBLOX_API_CACHE_DIR", "/tmp/holywisp-roblox-api-cache", 0);
+// The API dump the tools read is a fixed fixture, never the live dump and never a machine-local
+// cache. The live dump changes with every Roblox release (its class count was 978 when this test was
+// first written) and an on-disk cache older than 24 h makes the tool fetch it again, so a test that
+// depended on either failed in any sandbox without the network and on any day after the cache aged.
+// tests/fixtures/roblox-api-dump-mini.json holds the real definitions of 34 classes (the whole
+// Part, Tool, Motor6D and Humanoid inheritance chains and the services the compat test names) and
+// 7 enums, copied unchanged from API-Dump.json, so per-class and per-enum numbers equal the real
+// ones while the dump-wide totals are the fixture's own.
+#define FIXTURE_CLASSES 34
+#define FIXTURE_ENUMS   7
+#define STR_(x)         #x
+#define STR(x)          STR_(x)
+
+static char g_cache_dir[128];
+
+static void copy_file_or_die(const char *from, const char *to) {
+	FILE *in = fopen(from, "rb");
+	CHECK(in != NULL, "open fixture %s", from);
+	FILE *out = fopen(to, "wb");
+	CHECK(out != NULL, "create %s", to);
+	char buf[8192];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		CHECK_EQ(fwrite(buf, 1, n, out), n);
 	}
+	fclose(in);
+	fclose(out);
+}
+
+static void setup_cache_env(void) {
+	if (g_cache_dir[0]) return;
+	snprintf(g_cache_dir, sizeof(g_cache_dir), "/tmp/hw_rbxapi_test_XXXXXX");
+	CHECK(mkdtemp(g_cache_dir) != NULL, "mkdtemp");
+	char dst[192];
+	snprintf(dst, sizeof(dst), "%s/API-Dump.json", g_cache_dir);
+#ifdef HW_CMAKE_SOURCE_DIR
+	const char *root = HW_CMAKE_SOURCE_DIR;
+#else
+	const char *root = "..";
+#endif
+	char src[512];
+	snprintf(src, sizeof(src), "%s/tests/fixtures/roblox-api-dump-mini.json", root);
+	copy_file_or_die(src, dst); // mtime is now: inside the 24 h freshness window, so no refetch
+	setenv("HW_ROBLOX_API_CACHE_DIR", g_cache_dir, 1);
+	// Even if the cache were judged stale, the fetch goes to a closed loopback port, never the internet.
+	setenv("HW_ROBLOX_API_DUMP_URL", "http://127.0.0.1:9/API-Dump.json", 1);
+	snprintf(src, sizeof(src), "%s/src/engine/luau_roblox_api.c", root);
+	setenv("HW_ROBLOX_ENGINE_API_C", src, 1);
+}
+
+static void cleanup_cache_env(void) {
+	if (!g_cache_dir[0]) return;
+	char cmd[256];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", g_cache_dir);
+	if (system(cmd) != 0) fprintf(stderr, "warning: could not remove %s\n", g_cache_dir);
 }
 
 static void test_schemas_and_register(void) {
@@ -85,7 +135,9 @@ static void test_roblox_api_class(void) {
 	CHECK(strstr(r, "\"counts\":{\"properties\":88,\"methods\":77,\"events\":15,\"callbacks\":0,\"total\":180}") !=
 	          NULL,
 	      "Part counts match baseline");
-	CHECK(strstr(r, "\"meta\":{\"apiDumpClasses\":978,\"apiDumpEnums\":682,") != NULL, "Part meta matches baseline");
+	CHECK(strstr(r, "\"meta\":{\"apiDumpClasses\":" STR(FIXTURE_CLASSES) ",\"apiDumpEnums\":" STR(FIXTURE_ENUMS) ",") !=
+	          NULL,
+	      "Part meta matches baseline");
 	hw_buf_free(&out);
 
 	// Legacy-only global (LoadLibrary).
@@ -104,7 +156,8 @@ static void test_roblox_api_class(void) {
 	is_err = 0;
 	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_class", "{\"name\":\"NoSuchRobloxClassXYZ\"}", &out, &is_err), 0);
 	CHECK_EQ(is_err, 1);
-	CHECK(strstr((const char *)hw_buf_head(&out), "not found in API-Dump (978 classes) or legacy table.") != NULL,
+	CHECK(strstr((const char *)hw_buf_head(&out),
+	             "not found in API-Dump (" STR(FIXTURE_CLASSES) " classes) or legacy table.") != NULL,
 	      "unknown class error");
 	hw_buf_free(&out);
 }
@@ -131,7 +184,9 @@ static void test_roblox_api_search(void) {
 	CHECK(strstr(r, "\"ok\":true") != NULL, "search ok true");
 	CHECK(strstr(r, "\"query\":\"Part\"") != NULL, "search query");
 	CHECK(strstr(r, "\"kind\":\"all\"") != NULL, "search kind");
-	CHECK(strstr(r, "\"totalMatches\":553") != NULL, "search totalMatches matches baseline");
+	// 160 = 151 dump hits (class, member and enum-item names or Class.Member names containing "part",
+	// deprecated ones included) + 9 legacy-table hits, recounted outside the tool from the fixture.
+	CHECK(strstr(r, "\"totalMatches\":160") != NULL, "search totalMatches matches the fixture recount");
 	CHECK(strstr(r, "\"returned\":2") != NULL, "search returned 2");
 	CHECK(strstr(r, "{\"kind\":\"class\",\"name\":\"Part\",\"superclass\":\"FormFactorPart\"") != NULL,
 	      "search top result Part");
@@ -189,8 +244,8 @@ static void test_roblox_api_enum(void) {
 	is_err = 0;
 	CHECK_EQ(hw_ops_roblox_api_exec("roblox_api_enum", "{\"name\":\"NoSuchEnumXYZ\"}", &out, &is_err), 0);
 	CHECK_EQ(is_err, 1);
-	CHECK(strstr((const char *)hw_buf_head(&out), "Roblox Enum 'NoSuchEnumXYZ' not found in API-Dump (682 enums).") !=
-	          NULL,
+	CHECK(strstr((const char *)hw_buf_head(&out),
+	             "Roblox Enum 'NoSuchEnumXYZ' not found in API-Dump (" STR(FIXTURE_ENUMS) " enums).") != NULL,
 	      "unknown enum error");
 	hw_buf_free(&out);
 }
@@ -291,26 +346,31 @@ int main(int argc, char **argv) {
 		if (strcmp(which, "class") == 0) {
 			test_roblox_api_class();
 			printf("ok roblox_api_class\n");
+			cleanup_cache_env();
 			return 0;
 		}
 		if (strcmp(which, "search") == 0) {
 			test_roblox_api_search();
 			printf("ok roblox_api_search\n");
+			cleanup_cache_env();
 			return 0;
 		}
 		if (strcmp(which, "enum") == 0) {
 			test_roblox_api_enum();
 			printf("ok roblox_api_enum\n");
+			cleanup_cache_env();
 			return 0;
 		}
 		if (strcmp(which, "wiki") == 0) {
 			test_roblox_api_wiki();
 			printf("ok roblox_api_wiki\n");
+			cleanup_cache_env();
 			return 0;
 		}
 		if (strcmp(which, "compat_diff") == 0) {
 			test_roblox_api_compat_diff();
 			printf("ok roblox_api_compat_diff\n");
+			cleanup_cache_env();
 			return 0;
 		}
 		fprintf(stderr, "unknown test selector: %s\n", which);
@@ -322,6 +382,7 @@ int main(int argc, char **argv) {
 	test_roblox_api_enum();
 	test_roblox_api_wiki();
 	test_roblox_api_compat_diff();
+	cleanup_cache_env();
 	printf("ok test_hw_ops_roblox_api\n");
 	return 0;
 }

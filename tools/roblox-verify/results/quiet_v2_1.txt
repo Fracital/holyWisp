@@ -1,0 +1,283 @@
+INFO loadavg_at_start=16.92 30.11 83.10 23/8912 3007225 nproc=28
+INFO schema=/home/dev/src/roblox/fresh dump/local-rcc/data Part.CFrame id=5556 Motor6D.C0 id=5243
+PHASE after
+INFO room=f9354a70543cd0ad frames_to_A_at_join=88 frames_to_B_at_join=88
+MCP list_live_players status=200 body={"ok":true,"roomId":"f9354a70543cd0ad","players":[{"sessionId":1,"slot":0,"accountId":-9019,"ready":true,"pos":[0.000,0.000,0.000],"yaw":0.0000,"health":100.00,"hasForcefield":true,"voidRespawns":0,"equippedToolId":0,"equippedToolKind":0,"equippedToolName":"","toolCount":2,"tools":[{"id":1342177281,"kind":1,"name":"Sword"},{"id":1342177284,"kind":5,"name":"Trowel"}],"arms":{"left":{"shoulder":0.0000,"elbow":0.0000,"shoulderTarget":0.0000,"elbowTarget":0.0000},"right":{"shoulder":0.0000,"elbow":0.0000,"shoulderTarget":-0.0000,"elbowTarget":0.0000},"grip":0,"holding":false,"moving":false,"overrideMask":0,"shoulderRateRadPerSec":9.0,"elbowJoint":false,"source":"server hw_rcc_arms slewed state; 
+INFO A id block base=0x40000000
+METRIC after.rate60.torso.samples 91.000000
+METRIC after.rate60.torso.max_pos_step_m 0.200376
+METRIC after.rate60.torso.max_rot_step_deg 1.438784
+METRIC after.rate60.torso.implied_speed_6frame_err_rms_mps 0.013334
+METRIC after.rate60.torso.implied_speed_6frame_err_max_mps 0.049356
+METRIC after.rate60.torso.jumps_above_threshold 0.000000
+METRIC after.rate60.torso.pos_step_p50_m 0.199916
+METRIC after.rate60.torso.pos_step_p95_m 0.200045
+METRIC after.rate60.torso.pos_step_p99_m 0.200194
+METRIC after.rate60.torso.rot_step_p50_deg 1.430866
+METRIC after.rate60.torso.rot_step_p95_deg 1.437219
+METRIC after.rate60.torso.rot_step_p99_deg 1.438739
+METRIC after.rate60.torso.rot_jumps_above_3deg 0.000000
+METRIC after.rate60.torso.max_over_median_pos_step 1.002303
+METRIC after.rate60.torso.mean_frame_interval_ms 33.148531
+METRIC after.rate60.torso.max_frame_interval_ms 33.368686
+METRIC after.rate60.jump_threshold_m 0.400000
+METRIC after.rate60.path_err_max_m 0.012329
+METRIC after.rate60.path_err_rms_m 0.010529
+METRIC after.rate60.path_err_best_constant_lag_ms 98.000000
+METRIC after.rate20.torso.samples 88.000000
+METRIC after.rate20.torso.max_pos_step_m 0.279850
+METRIC after.rate20.torso.max_rot_step_deg 2.006838
+METRIC after.rate20.torso.implied_speed_6frame_err_rms_mps 0.000886
+METRIC after.rate20.torso.implied_speed_6frame_err_max_mps 0.003037
+METRIC after.rate20.torso.jumps_above_threshold 0.000000
+METRIC after.rate20.torso.pos_step_p50_m 0.200566
+METRIC after.rate20.torso.pos_step_p95_m 0.272603
+METRIC after.rate20.torso.pos_step_p99_m 0.278264
+METRIC after.rate20.torso.rot_step_p50_deg 1.436601
+METRIC after.rate20.torso.rot_step_p95_deg 1.954596
+METRIC after.rate20.torso.rot_step_p99_deg 1.993057
+METRIC after.rate20.torso.rot_jumps_above_3deg 0.000000
+METRIC after.rate20.torso.max_over_median_pos_step 1.395301
+METRIC after.rate20.torso.mean_frame_interval_ms 33.425766
+METRIC after.rate20.torso.max_frame_interval_ms 46.636314
+METRIC after.rate20.jump_threshold_m 0.400000
+METRIC after.rate20.path_err_max_m 0.001883
+METRIC after.rate20.path_err_rms_m 0.001090
+METRIC after.rate20.path_err_best_constant_lag_ms 100.000000
+METRIC after.c60s20.torso.samples 90.000000
+METRIC after.c60s20.torso.max_pos_step_m 0.256059
+METRIC after.c60s20.torso.max_rot_step_deg 1.832334
+METRIC after.c60s20.torso.implied_speed_6frame_err_rms_mps 0.000454
+METRIC after.c60s20.torso.implied_speed_6frame_err_max_mps 0.001783
+METRIC after.c60s20.torso.jumps_above_threshold 0.000000
+METRIC after.c60s20.torso.pos_step_p50_m 0.200638
+METRIC after.c60s20.torso.pos_step_p95_m 0.248752
+METRIC after.c60s20.torso.pos_step_p99_m 0.253922
+METRIC after.c60s20.torso.rot_step_p50_deg 1.437218
+METRIC after.c60s20.torso.rot_step_p95_deg 1.779097
+METRIC after.c60s20.torso.rot_step_p99_deg 1.817375
+METRIC after.c60s20.torso.rot_jumps_above_3deg 0.000000
+METRIC after.c60s20.torso.max_over_median_pos_step 1.276223
+METRIC after.c60s20.torso.mean_frame_interval_ms 33.326828
+METRIC after.c60s20.torso.max_frame_interval_ms 42.654690
+METRIC after.c60s20.jump_threshold_m 0.400000
+METRIC after.c60s20.path_err_max_m 0.001055
+METRIC after.c60s20.path_err_rms_m 0.000597
+METRIC after.c60s20.path_err_best_constant_lag_ms 100.000000
+VERDICT smoothness.no_jumps PASS no position step above 0.4 m (2x the nominal 30 Hz step of a 6 m/s mover) and no rotation step above 3 deg (2x the nominal 1.4 deg step of a 43 deg/s turn) at 60/60, 20/20 and client 60 with server tick 20
+METRIC tick_independence.same_motion_path_err_spread_m(server 60 vs 20) 0.011274
+METRIC tick_independence.same_motion_implied_speed_rms_spread_mps 0.012880
+METRIC tick_independence.max_pos_step_spread_m 0.055682
+METRIC tick_independence.max_rot_step_spread_deg 0.393550
+VERDICT smoothness.tick_rate_independent PASS same 60 Hz motion at server tick 60 vs 20: path error within 0.05 m and implied speed rms within 0.3 m/s
+METRIC arms.walk.server_state.left_shoulder.samples 181.000000
+METRIC arms.walk.server_state.left_shoulder.missing_in_json 0.000000
+METRIC arms.walk.server_state.left_shoulder.min_rad -0.650000
+METRIC arms.walk.server_state.left_shoulder.max_rad 0.650000
+METRIC arms.walk.server_state.left_shoulder.max_step_per_tick_rad 0.150500
+METRIC arms.walk.server_state.left_shoulder.max_slew_rad_per_s 8.999684
+METRIC arms.walk.server_state.left_shoulder.ticks_with_change 180.000000
+METRIC arms.walk.server_state.left_elbow.samples 181.000000
+METRIC arms.walk.server_state.left_elbow.missing_in_json 0.000000
+METRIC arms.walk.server_state.left_elbow.min_rad 0.000000
+METRIC arms.walk.server_state.left_elbow.max_rad 0.390000
+METRIC arms.walk.server_state.left_elbow.max_step_per_tick_rad 0.044800
+METRIC arms.walk.server_state.left_elbow.max_slew_rad_per_s 2.690797
+METRIC arms.walk.server_state.left_elbow.ticks_with_change 96.000000
+METRIC arms.walk.server_state.right_shoulder.samples 181.000000
+METRIC arms.walk.server_state.right_shoulder.missing_in_json 0.000000
+METRIC arms.walk.server_state.right_shoulder.min_rad -0.650000
+METRIC arms.walk.server_state.right_shoulder.max_rad 0.650000
+METRIC arms.walk.server_state.right_shoulder.max_step_per_tick_rad 0.150500
+METRIC arms.walk.server_state.right_shoulder.max_slew_rad_per_s 8.999684
+METRIC arms.walk.server_state.right_shoulder.ticks_with_change 180.000000
+METRIC arms.walk.server_state.right_elbow.samples 181.000000
+METRIC arms.walk.server_state.right_elbow.missing_in_json 0.000000
+METRIC arms.walk.server_state.right_elbow.min_rad 0.000000
+METRIC arms.walk.server_state.right_elbow.max_rad 0.390000
+METRIC arms.walk.server_state.right_elbow.max_step_per_tick_rad 0.153800
+METRIC arms.walk.server_state.right_elbow.max_slew_rad_per_s 9.197019
+METRIC arms.walk.server_state.right_elbow.ticks_with_change 90.000000
+INFO arms walking: wire part samples L=90 R=90, server samples=181
+METRIC arms.walk.wire_left_arm_part_swing_min_deg -37.240655
+METRIC arms.walk.wire_left_arm_part_swing_max_deg 37.239297
+METRIC arms.walk.wire_right_arm_part_swing_min_deg -37.239297
+METRIC arms.walk.wire_right_arm_part_swing_max_deg 37.240655
+METRIC arms.walk.wire_left_shoulder_C0.updates 90.000000
+METRIC arms.walk.wire_left_shoulder_C0.rotation_range_deg_from_first 49.068291
+METRIC arms.walk.wire_left_shoulder_C0.max_rotation_step_deg 10.093045
+METRIC arms.walk.wire_left_shoulder_C0.max_pivot_move_m 0.000000
+METRIC arms.walk.wire_right_shoulder_C0.updates 90.000000
+METRIC arms.walk.wire_right_shoulder_C0.rotation_range_deg_from_first 49.068291
+METRIC arms.walk.wire_right_shoulder_C0.max_rotation_step_deg 10.093045
+METRIC arms.walk.wire_right_shoulder_C0.max_pivot_move_m 0.000000
+VERDICT arms.wire_shoulders_vary_while_walking PASS left and right arm part swing each span more than 0.2 rad in the peer stream over 3 s
+VERDICT arms.server_state_shoulders_vary_per_tick PASS debug JSON arms.left/right.shoulder change on more than 10 ticks and span more than 0.2 rad
+VERDICT arms.server_slew_bounded PASS shoulder slew never exceeds the 9 rad/s cap the server declares
+VERDICT arms.elbow_driven_by_server PASS debug JSON elbow angles are reported and move (R6 has no elbow part, so this is state only)
+MCP live_set_arms left shoulder=1.0 elbow=0.8 status=200 body={"ok":true,"player":{"sessionId":1,"slot":0,"accountId":-9019,"ready":true,"pos":[-7.669,3.000,-2.276],"yaw":5.9946,"health":100.00,"hasForcefield":false,"voidRespawns":0,"equippedToolId":0,"equippedT
+METRIC arms.override_left.server_state.left_shoulder.samples 91.000000
+METRIC arms.override_left.server_state.left_shoulder.missing_in_json 0.000000
+METRIC arms.override_left.server_state.left_shoulder.min_rad 0.635900
+METRIC arms.override_left.server_state.left_shoulder.max_rad 1.000000
+METRIC arms.override_left.server_state.left_shoulder.max_step_per_tick_rad 0.150700
+METRIC arms.override_left.server_state.left_shoulder.max_slew_rad_per_s 9.005730
+METRIC arms.override_left.server_state.left_shoulder.ticks_with_change 3.000000
+METRIC arms.override_left.server_state.left_elbow.samples 91.000000
+METRIC arms.override_left.server_state.left_elbow.missing_in_json 0.000000
+METRIC arms.override_left.server_state.left_elbow.min_rad 0.383500
+METRIC arms.override_left.server_state.left_elbow.max_rad 0.800000
+METRIC arms.override_left.server_state.left_elbow.max_step_per_tick_rad 0.200800
+METRIC arms.override_left.server_state.left_elbow.max_slew_rad_per_s 11.999673
+METRIC arms.override_left.server_state.left_elbow.ticks_with_change 3.000000
+METRIC arms.override_left.server_state.right_shoulder.samples 91.000000
+METRIC arms.override_left.server_state.right_shoulder.missing_in_json 0.000000
+METRIC arms.override_left.server_state.right_shoulder.min_rad -0.650000
+METRIC arms.override_left.server_state.right_shoulder.max_rad 0.649700
+METRIC arms.override_left.server_state.right_shoulder.max_step_per_tick_rad 0.150600
+METRIC arms.override_left.server_state.right_shoulder.max_slew_rad_per_s 8.999754
+METRIC arms.override_left.server_state.right_shoulder.ticks_with_change 90.000000
+METRIC arms.override_left.server_state.right_elbow.samples 91.000000
+METRIC arms.override_left.server_state.right_elbow.missing_in_json 0.000000
+METRIC arms.override_left.server_state.right_elbow.min_rad 0.000000
+METRIC arms.override_left.server_state.right_elbow.max_rad 0.389800
+METRIC arms.override_left.server_state.right_elbow.max_step_per_tick_rad 0.044800
+METRIC arms.override_left.server_state.right_elbow.max_slew_rad_per_s 2.691113
+METRIC arms.override_left.server_state.right_elbow.ticks_with_change 43.000000
+METRIC arms.override_left.wire_left_shoulder_C0.updates 45.000000
+METRIC arms.override_left.wire_left_shoulder_C0.rotation_range_deg_from_first 3.627510
+METRIC arms.override_left.wire_left_shoulder_C0.max_rotation_step_deg 3.627510
+METRIC arms.override_left.wire_left_shoulder_C0.max_pivot_move_m 0.000000
+VERDICT arms.override_shoulder_reaches_target PASS left shoulder slews to the 1.0 rad target set through the arms route
+VERDICT arms.override_elbow_reaches_target PASS left elbow state slews to the 0.8 rad target
+VERDICT arms.override_replicated_to_peer FAIL the peer's left shoulder Motor6D C0 rotates by more than 20 deg
+VERDICT arms.not_client_authored PASS client JSON naming arm angles never reaches the server arm state
+MCP list_live_players (tools) toolCount=2
+MCP live_equip_tool slot=1 (via route) status=200 body={"ok":true,"player":{"sessionId":1,"slot":0,"accountId":-9019,"ready":true,"pos":[6.591,3.000,-4.535],"yaw":3.7443,"health":100.00,"hasForcefield":false,"voidRespawns":0,"equippedToolId":1342177281,"equippedToolKind":1,"equippedToolName":"Sword","toolCount":2,"tools":[{"id":1342177281,"kind":1,"name":"Sword"},{"id":1342177284,"kind":5,"name":"Trowel"}],"arms":{"left":{"shoulder":0.6445,"elbow":0.3867,"shoulderTarget":0.6445,"elbowTarget":0.3867},"right":{"shoulder":-0.6445,"elbow":0.0000,"shoulderTarget":1.5708,"elbowTarget":0.3500},"grip":1,"holding":true,"moving":true,"overrideMask":0,"shoul
+VERDICT tool.server_reports_equipped PASS list_live_players reports a non-empty equippedToolName after equip slot 1
+METRIC tool.hold_right.server_state.left_shoulder.samples 91.000000
+METRIC tool.hold_right.server_state.left_shoulder.missing_in_json 0.000000
+METRIC tool.hold_right.server_state.left_shoulder.min_rad -0.650000
+METRIC tool.hold_right.server_state.left_shoulder.max_rad 0.649700
+METRIC tool.hold_right.server_state.left_shoulder.max_step_per_tick_rad 0.131200
+METRIC tool.hold_right.server_state.left_shoulder.max_slew_rad_per_s 7.840855
+METRIC tool.hold_right.server_state.left_shoulder.ticks_with_change 90.000000
+METRIC tool.hold_right.server_state.left_elbow.samples 91.000000
+METRIC tool.hold_right.server_state.left_elbow.missing_in_json 0.000000
+METRIC tool.hold_right.server_state.left_elbow.min_rad 0.000000
+METRIC tool.hold_right.server_state.left_elbow.max_rad 0.389800
+METRIC tool.hold_right.server_state.left_elbow.max_step_per_tick_rad 0.078200
+METRIC tool.hold_right.server_state.left_elbow.max_slew_rad_per_s 4.673436
+METRIC tool.hold_right.server_state.left_elbow.ticks_with_change 50.000000
+METRIC tool.hold_right.server_state.right_shoulder.samples 91.000000
+METRIC tool.hold_right.server_state.right_shoulder.missing_in_json 0.000000
+METRIC tool.hold_right.server_state.right_shoulder.min_rad -0.643700
+METRIC tool.hold_right.server_state.right_shoulder.max_rad 1.570800
+METRIC tool.hold_right.server_state.right_shoulder.max_step_per_tick_rad 0.150500
+METRIC tool.hold_right.server_state.right_shoulder.max_slew_rad_per_s 9.006227
+METRIC tool.hold_right.server_state.right_shoulder.ticks_with_change 15.000000
+METRIC tool.hold_right.server_state.right_elbow.samples 91.000000
+METRIC tool.hold_right.server_state.right_elbow.missing_in_json 0.000000
+METRIC tool.hold_right.server_state.right_elbow.min_rad 0.001000
+METRIC tool.hold_right.server_state.right_elbow.max_rad 0.350000
+METRIC tool.hold_right.server_state.right_elbow.max_step_per_tick_rad 0.200700
+METRIC tool.hold_right.server_state.right_elbow.max_slew_rad_per_s 11.994357
+METRIC tool.hold_right.server_state.right_elbow.ticks_with_change 2.000000
+INFO hold_right toolHold="toolHold":{"held":true,"hand":"right","handPart":"Right Arm","weld":"RightGrip","weldC0Pos":[0.00,-1.00,0.00],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":1342177281,"toolKind
+VERDICT tool.server_reports_hold_right PASS toolHold.held=true hand=right in list_live_players
+VERDICT tool.holding_hand_shoulder_raised PASS right shoulder rises toward 90 deg once the tool is held
+VERDICT tool.non_holding_arm_not_raised PASS left shoulder stays down while right holds
+METRIC tool.hold_right.wire_right_shoulder_C0.updates 45.000000
+METRIC tool.hold_right.wire_right_shoulder_C0.rotation_range_deg_from_first 118.252009
+METRIC tool.hold_right.wire_right_shoulder_C0.max_rotation_step_deg 17.191516
+METRIC tool.hold_right.wire_right_shoulder_C0.max_pivot_move_m 0.000000
+METRIC tool.hold_right.wire_left_shoulder_C0.updates 45.000000
+METRIC tool.hold_right.wire_left_shoulder_C0.rotation_range_deg_from_first 66.579935
+METRIC tool.hold_right.wire_left_shoulder_C0.max_rotation_step_deg 8.543345
+METRIC tool.hold_right.wire_left_shoulder_C0.max_pivot_move_m 0.000000
+INFO weld(right) B: found=1 name=RightGrip part0_off=7 c0=(0.00,-1.00,0.00) updates=1 | C(late): found=1 name=RightGrip part0_off=7 c0=(0.00,-1.00,0.00)
+VERDICT tool.two_clients_same_hold_right PASS early client B and late client C both receive a weld with the same grip name and arm part
+VERDICT tool.weld_transform_on_wire PASS weld joins Right Arm (offset 7) with C0 position (0,-1,0) as decoded from the bytes a client receives
+MCP live_equip_tool slot=1 hand=left status=200 body={"ok":true,"player":{"sessionId":1,"slot":0,"accountId":-9019,"ready":true,"pos":[3.988,3.000,6.935],"yaw":2.0925,"health":100.00,"hasForcefield":false,"voidRespawns":0,"equippedToolId":1342177281,"equippedToolKind":1,"equippedToolName":"Sword","toolCount":2,"tools":[{"id":1342177281,"kind":1,"name"
+METRIC tool.hold_left.server_state.left_shoulder.samples 91.000000
+METRIC tool.hold_left.server_state.left_shoulder.missing_in_json 0.000000
+METRIC tool.hold_left.server_state.left_shoulder.min_rad 0.521800
+METRIC tool.hold_left.server_state.left_shoulder.max_rad 1.570800
+METRIC tool.hold_left.server_state.left_shoulder.max_step_per_tick_rad 0.150400
+METRIC tool.hold_left.server_state.left_shoulder.max_slew_rad_per_s 9.010172
+METRIC tool.hold_left.server_state.left_shoulder.ticks_with_change 7.000000
+METRIC tool.hold_left.server_state.left_elbow.samples 91.000000
+METRIC tool.hold_left.server_state.left_elbow.missing_in_json 0.000000
+METRIC tool.hold_left.server_state.left_elbow.min_rad 0.316500
+METRIC tool.hold_left.server_state.left_elbow.max_rad 0.350000
+METRIC tool.hold_left.server_state.left_elbow.max_step_per_tick_rad 0.033500
+METRIC tool.hold_left.server_state.left_elbow.max_slew_rad_per_s 2.002025
+METRIC tool.hold_left.server_state.left_elbow.ticks_with_change 1.000000
+METRIC tool.hold_left.server_state.right_shoulder.samples 91.000000
+METRIC tool.hold_left.server_state.right_shoulder.missing_in_json 0.000000
+METRIC tool.hold_left.server_state.right_shoulder.min_rad -0.649800
+METRIC tool.hold_left.server_state.right_shoulder.max_rad 1.566100
+METRIC tool.hold_left.server_state.right_shoulder.max_step_per_tick_rad 0.150500
+METRIC tool.hold_left.server_state.right_shoulder.max_slew_rad_per_s 9.018053
+METRIC tool.hold_left.server_state.right_shoulder.ticks_with_change 90.000000
+METRIC tool.hold_left.server_state.right_elbow.samples 91.000000
+METRIC tool.hold_left.server_state.right_elbow.missing_in_json 0.000000
+METRIC tool.hold_left.server_state.right_elbow.min_rad 0.000000
+METRIC tool.hold_left.server_state.right_elbow.max_rad 0.389400
+METRIC tool.hold_left.server_state.right_elbow.max_step_per_tick_rad 0.200700
+METRIC tool.hold_left.server_state.right_elbow.max_slew_rad_per_s 11.994221
+METRIC tool.hold_left.server_state.right_elbow.ticks_with_change 43.000000
+INFO hold_left toolHold="toolHold":{"held":true,"hand":"left","handPart":"Left Arm","weld":"LeftGrip","weldC0Pos":[0.00,-1.00,0.00],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":1342177281,"toolKind":1
+VERDICT tool.hand_switch_reported PASS toolHold.hand=left after the switch
+VERDICT tool.hand_switch_moves_arms PASS left shoulder rises to the hold pose and the right one comes down
+INFO frames after the hand switch containing the bytes LeftGrip: clientB=0 clientC=0 (frames B=90 C=91)
+INFO weld(left) B: found=0 name= part0_off=0 c0=(0.00,0.00,0.00) | C: found=0 name= part0_off=0
+VERDICT tool.two_clients_same_hold_left FAIL both clients receive LeftGrip welded to Left Arm (offset 6) after the switch
+METRIC tool.hold_left.final_left_arm_swing_deg_clientB 89.997903
+METRIC tool.hold_left.final_left_arm_swing_deg_clientC 89.997903
+VERDICT tool.two_clients_same_arm_pose PASS final left arm swing identical on two clients within 0.05 rad
+METRIC tool.unhold.server_state.left_shoulder.samples 91.000000
+METRIC tool.unhold.server_state.left_shoulder.missing_in_json 0.000000
+METRIC tool.unhold.server_state.left_shoulder.min_rad -0.650000
+METRIC tool.unhold.server_state.left_shoulder.max_rad 1.569000
+METRIC tool.unhold.server_state.left_shoulder.max_step_per_tick_rad 0.150600
+METRIC tool.unhold.server_state.left_shoulder.max_slew_rad_per_s 9.028907
+METRIC tool.unhold.server_state.left_shoulder.ticks_with_change 90.000000
+METRIC tool.unhold.server_state.left_elbow.samples 91.000000
+METRIC tool.unhold.server_state.left_elbow.missing_in_json 0.000000
+METRIC tool.unhold.server_state.left_elbow.min_rad 0.000000
+METRIC tool.unhold.server_state.left_elbow.max_rad 0.389700
+METRIC tool.unhold.server_state.left_elbow.max_step_per_tick_rad 0.054800
+METRIC tool.unhold.server_state.left_elbow.max_slew_rad_per_s 3.273608
+METRIC tool.unhold.server_state.left_elbow.ticks_with_change 38.000000
+METRIC tool.unhold.server_state.right_shoulder.samples 91.000000
+METRIC tool.unhold.server_state.right_shoulder.missing_in_json 0.000000
+METRIC tool.unhold.server_state.right_shoulder.min_rad -0.649400
+METRIC tool.unhold.server_state.right_shoulder.max_rad 0.650000
+METRIC tool.unhold.server_state.right_shoulder.max_step_per_tick_rad 0.150600
+METRIC tool.unhold.server_state.right_shoulder.max_slew_rad_per_s 9.008616
+METRIC tool.unhold.server_state.right_shoulder.ticks_with_change 90.000000
+METRIC tool.unhold.server_state.right_elbow.samples 91.000000
+METRIC tool.unhold.server_state.right_elbow.missing_in_json 0.000000
+METRIC tool.unhold.server_state.right_elbow.min_rad 0.000000
+METRIC tool.unhold.server_state.right_elbow.max_rad 0.390000
+METRIC tool.unhold.server_state.right_elbow.max_step_per_tick_rad 0.200700
+METRIC tool.unhold.server_state.right_elbow.max_slew_rad_per_s 11.989289
+METRIC tool.unhold.server_state.right_elbow.ticks_with_change 57.000000
+INFO unhold toolHold="toolHold":{"held":false,"hand":"left","handPart":"Left Arm","weld":"LeftGrip","weldC0Pos":[0.00,-1.00,0.00],"toolGrip":"Tool.Grip replicated by build_tool_grip_update","toolId":0,"toolKind":0},"motio
+VERDICT tool.unhold PASS tool_equip slot 0 clears equippedToolId and toolHold.held
+VERDICT tool.unhold_arm_returns PASS held shoulder returns down by slewing, not by a one-tick jump (max per-tick step under 0.5 rad)
+VERDICT tool.client_contract_equip PASS {t:'tool_equip',slot:2} equips slot 2
+INFO join: frames=124 first_torso_sample_after=1.928 ms
+METRIC join.first_frame_pos_err_m 0.000000
+METRIC join.first_frame_rot_err_deg 0.021294
+METRIC join.first_to_second_frame_step_m 0.487715
+VERDICT join.no_snap PASS first frame within 1.5 m and 15 deg of server state and the next step is a normal step
+MCP inspect_live_room status=200 body={"ok":true,"roomId":"f9354a70543cd0ad","place":"200001","tick":1769,"services":["Workspace","Players","Lighting","ReplicatedStorage","StarterPack","StarterGui","Teams"],"players":[{"sessionId":1,"slot":0,"accountId":-9019,"ready":true,"pos":[-4.912,3.000,-6.315],"yaw":5.3734,"health":100.00,"hasForcefield":false,"voidRespawns":0,"equippedToolId":1342177284,"equippedToolKind":5,"equippedToolName":"Trowel","toolCount":2,"tools":[{"id":1342177281,"kind":1,"name":"Sword"},{"id":1342177284,"kind":5,"
+VERDICT datamodel.players_and_services_listed PASS inspect_live_room lists services and players
+MCP inspect_live_room dynParts="dynParts":[{"id":1610612737,"kind":8,"pos":[0.000,0.000,0.000],"vel":[0.000,0.000,0.000]},{"id":1610612738,"kind":5,"pos":[-2.632,1.500,-13.156],"vel":[0.000,0.000,0.000]},{"id":1610612739,"kind":5,"pos":[-0.176,1.500,-9.998],"vel":[0.000,0.000,0.000]},{"id":1610612740,"kind":5,"pos":[2.280,1.500,-
+METRIC datamodel.dynpart.velocity_vs_position_delta_err_mps 0.000000
+VERDICT datamodel.dynpart_velocity_matches_position_delta PASS reported vel vs measured position delta over 250 ms within 5 m/s
+VERDICT datamodel.angular_velocity_in_dump FAIL datamodel dump carries angular velocity
+VERDICT datamodel.player_velocity_in_dump PASS datamodel dump carries per-player velocity
+SUMMARY failed_verdicts=3
