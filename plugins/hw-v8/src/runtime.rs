@@ -157,6 +157,7 @@ enum Command {
 pub struct V8Runtime {
     tx: Sender<Command>,
     host_slot: HostSlot,
+    isolate_handle: v8::IsolateHandle,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -166,7 +167,7 @@ impl V8Runtime {
         let host_slot = HostSlot::new();
         let host_slot_worker = host_slot.clone();
         let (tx, rx) = mpsc::channel::<Command>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<v8::IsolateHandle, String>>();
 
         let handle = thread::Builder::new()
             .name("hw-v8-isolate".to_string())
@@ -176,17 +177,21 @@ impl V8Runtime {
             })
             .map_err(|e| format!("failed to spawn V8 isolate thread: {}", e))?;
 
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+        match ready_rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            Ok(Ok(isolate_handle)) => Ok(Self {
                 tx,
                 host_slot,
+                isolate_handle,
                 thread: Some(handle),
             }),
             Ok(Err(e)) => {
                 let _ = handle.join();
                 Err(e)
             }
-            Err(_) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err("V8 isolate initialization timed out".to_string())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = handle.join();
                 Err("V8 isolate thread exited during initialization".to_string())
             }
@@ -198,13 +203,29 @@ impl V8Runtime {
     }
 
     pub fn exec(&self, req: OwnedRequest) -> ExecResult {
+        let timeout_ms: u64 = std::env::var("HW_V8_EXEC_TIMEOUT_MS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(8000)
+            .clamp(500, 60000);
         let (reply_tx, reply_rx) = mpsc::channel();
         if self.tx.send(Command::Exec { req, reply: reply_tx }).is_err() {
             return ExecResult::Error("V8 isolate thread is not running".to_string());
         }
-        reply_rx
-            .recv()
-            .unwrap_or_else(|_| ExecResult::Error("V8 isolate thread terminated".to_string()))
+        match reply_rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+            Ok(res) => res,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.isolate_handle.terminate_execution();
+                eprintln!(
+                    "[hw-v8] exec timed out after {}ms; terminating V8 execution",
+                    timeout_ms
+                );
+                ExecResult::Error(format!("V8 execution timed out after {}ms", timeout_ms))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                ExecResult::Error("V8 isolate thread terminated".to_string())
+            }
+        }
     }
 
     pub fn invalidate_module(&self, module_path: Option<String>, generation: u64) -> i32 {
@@ -220,7 +241,15 @@ impl V8Runtime {
         {
             return -1;
         }
-        reply_rx.recv().unwrap_or(-1)
+        match reply_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(rc) => rc,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.isolate_handle.terminate_execution();
+                eprintln!("[hw-v8] module invalidation timed out after 10000ms; terminating V8 execution");
+                -1
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => -1,
+        }
     }
 }
 
@@ -650,7 +679,7 @@ fn isolate_thread_main(
     config_json: Option<String>,
     host_slot: HostSlot,
     rx: mpsc::Receiver<Command>,
-    ready_tx: Sender<Result<(), String>>,
+    ready_tx: Sender<Result<v8::IsolateHandle, String>>,
 ) {
     // Optional pre-baked V8 heap snapshot from config_json.snapshot_path.
     let custom_snap: Option<Vec<u8>> = config_json
@@ -718,7 +747,8 @@ fn isolate_thread_main(
         v8::Global::new(scope, context)
     };
 
-    let _ = ready_tx.send(Ok(()));
+    let isolate_handle = isolate.thread_safe_handle();
+    let _ = ready_tx.send(Ok(isolate_handle));
 
     let mut module_cache: HashMap<String, v8::Global<v8::Value>> = HashMap::new();
     let mut _active_generation: u64 = 0;
@@ -788,6 +818,7 @@ fn isolate_thread_main(
                 let _ = reply.send(rc);
             }
             Command::Exec { req, reply } => {
+                isolate.cancel_terminate_execution();
                 let res = {
                     v8::scope_with_context!(let scope, &mut isolate, &global_context);
                     let mut mod_exports: Option<v8::Local<v8::Value>> = None;

@@ -487,8 +487,8 @@ int hw_ops_cf_deploy(const char *args_json, hw_buf *out, int *is_error) {
 					if (!sl) break;
 					*sl = '\0';
 					if (!base[0]) break;
-					if (strlen(base) + 1 + strlen(rel) < sizeof(cand)) {
-						snprintf(cand, sizeof(cand), "%s/%s", base, rel);
+					if (strlen(base) + 1 + strlen(rel) < 900) {
+						snprintf(cand, sizeof(cand), "%.900s/%s", base, rel);
 						if (access(cand, R_OK) == 0) {
 							copy_trunc(cfg_path, sizeof(cfg_path), cand);
 							break;

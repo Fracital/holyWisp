@@ -2249,7 +2249,7 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			}
 		} else if (strcmp(t.val, "cors") == 0 && argc >= 1) {
 			int on = 0;
-			if (parse_on_off(args[0], &on) == 0) {
+			if (argc == 1 && parse_on_off(args[0], &on) == 0) {
 				srv->cors_enabled = on;
 				if (on) {
 					copy_str(srv->cors_origin, sizeof(srv->cors_origin), "*");
@@ -2258,7 +2258,14 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 				}
 			} else {
 				srv->cors_enabled = 1;
-				copy_str(srv->cors_origin, sizeof(srv->cors_origin), args[0]);
+				size_t off = 0;
+				srv->cors_origin[0] = '\0';
+				for (int ai = 0; ai < argc; ai++) {
+					int w = snprintf(srv->cors_origin + off, sizeof(srv->cors_origin) - off, "%s%s", ai > 0 ? " " : "",
+					                 args[ai]);
+					if (w <= 0 || off + (size_t)w >= sizeof(srv->cors_origin)) break;
+					off += (size_t)w;
+				}
 			}
 		} else if (strcmp(t.val, "minify") == 0 && argc >= 1) {
 			if (parse_on_off(args[0], &srv->site_spec.prebake_minify) != 0) {

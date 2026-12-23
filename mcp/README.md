@@ -16,16 +16,11 @@ curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh
 irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
 ```
 
-```sh
-# Universal Node bootstrap (any OS)
-node install.mjs --source /path/to/holyWisp
-```
-
 The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp` on Windows), writes shell/PowerShell shims in `~/.local/bin` (`%USERPROFILE%\.holywisp\bin` on Windows), verifies GitHub git blob SHA-1 checksums before swapping files atomically, downloads and verifies (`SHA256SUMS`) the native `holywisp` binary (`holywisp-bin` / `holywisp-bin.exe`) for Linux, macOS, and Windows (`--no-binary` skips it), and spawns a detached background update check every 6 hours (`HOLYWISP_NO_AUTO_UPDATE=1` disables it). Run `holywisp update` (`--check`, `--force`, `--source DIR`) or `holywisp version` manually at any time.
 
 ## Entry points
 
-- MCP stdio server: `/home/dev/src/holyWisp/mcp/server.mjs` (symlinked at `/home/dev/.local/bin/holywisp-mcp`, or `holywisp mcp`)
+- MCP stdio server: native C11 `holywisp mcp` (wrapped by `/home/dev/.local/bin/holywisp-mcp`); there is no Node entry point
 - CLI commands:
   - `holywisp list [--json] [--local-only] [--remote-only]`: pm2-style table of local dev/forked holyWisp processes and remote `edge` systemd units with server + per-service uptime, PID, status, restarts, CPU%, and memory MB.
   - `holywisp stats [--json] [--url URL] [--local PORT] [--watch [SEC]]`: live telemetry dashboard matching `https://wisp.baby/live` with edge server + holyWisp uptime, throughput, active sessions/streams, 24h peak, totals, and per-site/per-domain breakdown.
@@ -35,6 +30,7 @@ The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp
   - `holywisp test [--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] [--parallel N] [--concurrency N] [--fail-fast] [--json]]`: drive CTest, Cargo, `node --test`, npm/pnpm/vitest/playwright, config tests, or composite suites (`quick`, `core`, `edge`, `apps`, `web`, `mcp`, `all`).
   - `holywisp roblox <search|class|doc|wiki|enum> <arg> [--source all|creator|wiki] [--limit N] [--inherited] [--raw] [--no-cache] [--json]`: pure C11 Roblox Creator Docs, Engine API-Dump, and Community Wiki lookup CLI with SHA-256 disk cache (`~/.cache/holywisp/roblox-docs`).
   - `holywisp mdn <search|doc|compat|interface> <arg> [--json] [--no-cache] [--cache-dir DIR] [--ttl SEC] [--limit N] [--locale LOC]`: pure C11 MDN Web Docs search, page summary, per-feature BCD compatibility lookup, and Web API interface overview with SHA-256 disk caching (see `docs/mdn.md`).
+  - `holywisp node-docs <versions|search|get|api|diff> [args] [--version V] [--module M] [--no-cache] [--json]`: version-aware Node.js documentation lookup with SHA-256 disk caching (`~/.cache/holywisp/node-docs/<version>/`).
 
 ## Tools (41)
 
@@ -107,3 +103,11 @@ The standalone CLI installs into `~/.holywisp/mcp` (`%USERPROFILE%\.holywisp\mcp
 - `hw_mdn_doc`: fetch and summarize an MDN page (title, description, syntax, properties, methods, examples, and browser compatibility).
 - `hw_mdn_compat`: lookup Browser Compatibility Data for a Web API, feature, or member via per-feature BCD endpoints and raw GitHub per-API files (never pulls monolithic `data.json`).
 - `hw_mdn_interface`: fetch a Web API interface overview (inheritance chain, constructors, properties, methods, events, and browser compatibility).
+
+### Node.js documentation (version-aware, cached)
+
+- `node_doc_versions`: list available Node.js versions from cached `https://nodejs.org/dist/index.json` (latest stable, latest LTS, active major lines, cached versions on disk).
+- `node_doc_search`: full-text search across Node.js API documentation pinned to one or more versions (e.g. `v18.20.4`, `v20.11.1`, `v22`, `latest`, `lts/*`) with SHA-256 disk caching in `~/.cache/holywisp/node-docs/<version>/`.
+- `node_doc_get`: fetch a specific Node.js documentation page (e.g. `api/fs.html`, `api/vm.html`) for a given version as cleaned text, raw HTML, or API JSON.
+- `node_doc_api_section`: return a structured API summary (classes, methods, properties, events, stability, added/deprecated versions) for one module and version.
+- `node_doc_diff`: compare a Node.js module or documentation page between two versions and report added, removed, newly deprecated, stability-changed, and signature-changed APIs.

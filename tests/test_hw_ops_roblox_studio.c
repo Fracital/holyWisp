@@ -28,7 +28,7 @@ static void run_tool(const char *name, const char *args, hw_buf *out, int *is_er
 	*is_err = 0;
 	int rc = hw_ops_roblox_studio_exec(name, args, out, is_err);
 	CHECK_EQ(rc, 0);
-	CHECK(hw_buf_avail(out) > 0, name);
+	CHECK(hw_buf_avail(out) > 0, "%s", name);
 }
 
 static void test_register_and_unknown(void) {
@@ -301,7 +301,7 @@ static void check_fail_closed(const char *tool, const char *args) {
 	        (const char *)hw_buf_head(&out),
 	        "{\"ok\":false,\"error\":\"HW_RCC_DEBUG_TOKEN is unset or shorter than 24 characters (fail-closed).\"}") ==
 	        0,
-	    tool);
+	    "%s", tool);
 	hw_buf_free(&out);
 }
 

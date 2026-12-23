@@ -691,6 +691,74 @@ static void test_npm_info_version_spec_and_404(void) {
 	fflush(stdout);
 }
 
+extern int hw_hnpm_buf_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n);
+extern int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev);
+
+#define CK(c) CHECK((c), "%s", #c)
+static void test_pkg_json_writer_fails_closed(void) {
+	/* Sizes that would wrap len + n + 1 or pass the cap are refused with the
+	 * buffer untouched; the data pointer is never read. */
+	char *buf = NULL;
+	size_t len = 0, cap = 0;
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, "abc", 3), 0);
+	CHECK_EQ(len, 3);
+	CK(strcmp(buf, "abc") == 0);
+	size_t cap0 = cap;
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, "x", SIZE_MAX), -1);
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, "x", SIZE_MAX - 3), -1);
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, "x", SIZE_MAX - 4), -1);
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, "x", (size_t)1 << 40), -1);
+	CHECK_EQ(len, 3);
+	CHECK_EQ(cap, cap0);
+	CK(strcmp(buf, "abc") == 0);
+	/* A length already near the cap cannot be pushed over it. */
+	size_t fake_len = SIZE_MAX - 8;
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &fake_len, &cap, "x", 16), -1);
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &fake_len, &cap, "x", 1), -1);
+	CHECK_EQ(hw_hnpm_buf_append(&buf, &len, &cap, NULL, 4), -1);
+	free(buf);
+
+	/* A package.json too big for the writer is left byte for byte as it was. */
+	char dir[] = "/tmp/hw_pkgjson_XXXXXX";
+	CK(mkdtemp(dir) != NULL);
+	char cwd[512];
+	CK(getcwd(cwd, sizeof(cwd)) != NULL);
+	CHECK_EQ(chdir(dir), 0);
+	const char *small = "{\n  \"name\": \"x\"\n}\n";
+	FILE *f = fopen("package.json", "wb");
+	CK(f != NULL);
+	fputs(small, f);
+	fclose(f);
+	CHECK_EQ(hw_hnpm_update_pkg_json("left-pad", "1.3.0", 0), 0);
+	char got[512] = {0};
+	f = fopen("package.json", "rb");
+	CK(f != NULL);
+	size_t gn = fread(got, 1, sizeof(got) - 1, f);
+	fclose(f);
+	CK(gn > strlen(small));
+	CK(strstr(got, "\"left-pad\": \"^1.3.0\"") != NULL);
+	/* Over-long name and version: refused, file unchanged. */
+	char longname[400], longver[400];
+	memset(longname, 'a', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = '\0';
+	memset(longver, '1', sizeof(longver) - 1);
+	longver[sizeof(longver) - 1] = '\0';
+	CHECK_EQ(hw_hnpm_update_pkg_json(longname, "1.0.0", 0), -1);
+	CHECK_EQ(hw_hnpm_update_pkg_json("pkg", longver, 0), -1);
+	char got2[512] = {0};
+	f = fopen("package.json", "rb");
+	CK(f != NULL);
+	size_t gn2 = fread(got2, 1, sizeof(got2) - 1, f);
+	fclose(f);
+	CHECK_EQ(gn2, gn);
+	CK(memcmp(got, got2, gn) == 0);
+	(void)unlink("package.json");
+	CHECK_EQ(chdir(cwd), 0);
+	(void)rmdir(dir);
+	printf("ok pkg_json_writer_fails_closed\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -701,6 +769,7 @@ int main(void) {
 	test_blake3_vectors();
 	test_npmrc_auth_isolation_and_publish_json();
 	test_npm_info_version_spec_and_404();
+	test_pkg_json_writer_fails_closed();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

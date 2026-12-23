@@ -732,6 +732,19 @@ static void rproxy_note_target(hw_rproxy *rp, const hw_upstream_backend *b) {
 	snprintf(rp->last_target, sizeof(rp->last_target), "%s:%u", b->host, (unsigned)b->port);
 }
 
+static int extra_has_hdr(const char *hdrs, const char *name) {
+	if (!hdrs || !*hdrs || !name || !*name) return 0;
+	size_t nlen = strlen(name);
+	const char *p = hdrs;
+	while (*p) {
+		if (strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') return 1;
+		const char *nl = strchr(p, '\n');
+		if (!nl) break;
+		p = nl + 1;
+	}
+	return 0;
+}
+
 // Queue a synthetic HTTP/1.1 error reply to client_fd when no upstream bytes have been sent yet.
 static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 	if (code >= 500) {
@@ -751,18 +764,32 @@ static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 	int blen = snprintf(body, sizeof(body), "%d %s\n", code, reason);
 	if (blen < 0) blen = 0;
 
-	char resp[512];
+	const char *extra = (rp->extra_resp_headers && rp->extra_resp_headers[0]) ? rp->extra_resp_headers : "";
+	int has_xcto = extra_has_hdr(extra, "X-Content-Type-Options");
+
+	char resp[4096];
 	int rlen = snprintf(resp, sizeof(resp),
 	                    "HTTP/1.1 %d %s\r\n"
 	                    "Content-Type: text/plain; charset=utf-8\r\n"
-	                    "X-Content-Type-Options: nosniff\r\n"
+	                    "%s"
+	                    "%s"
 	                    "Content-Length: %d\r\n"
 	                    "Connection: close\r\n"
 	                    "\r\n%s",
-	                    code, reason, blen, body);
+	                    code, reason, has_xcto ? "" : "X-Content-Type-Options: nosniff\r\n", extra, blen, body);
 	if (rlen <= 0 || (size_t)rlen >= sizeof(resp)) {
-		rproxy_finish(rp, HW_ERR_IO);
-		return;
+		rlen = snprintf(resp, sizeof(resp),
+		                "HTTP/1.1 %d %s\r\n"
+		                "Content-Type: text/plain; charset=utf-8\r\n"
+		                "X-Content-Type-Options: nosniff\r\n"
+		                "Content-Length: %d\r\n"
+		                "Connection: close\r\n"
+		                "\r\n%s",
+		                code, reason, blen, body);
+		if (rlen <= 0 || (size_t)rlen >= sizeof(resp)) {
+			rproxy_finish(rp, HW_ERR_IO);
+			return;
+		}
 	}
 
 	hw_buf_clear(&rp->u2c);

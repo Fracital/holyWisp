@@ -1648,6 +1648,37 @@ static void append_hdr(char *buf, size_t cap, size_t *off, const char *name, con
 	}
 }
 
+int hw_site_cors_varies(const hw_site *site) {
+	if (!site || !site->cors_origin[0]) return 0;
+	return strcmp(site->cors_origin, "reflect") == 0 || strchr(site->cors_origin, ' ') != NULL;
+}
+
+const char *hw_site_resolve_cors_origin(const hw_site *site, const char *req_origin, int *need_vary) {
+	if (need_vary) *need_vary = 0;
+	if (!site || !site->cors_origin[0]) return NULL;
+	if (strcmp(site->cors_origin, "reflect") == 0) {
+		if (need_vary) *need_vary = 1;
+		if (req_origin && *req_origin && header_val_safe(req_origin)) return req_origin;
+		return NULL;
+	}
+	if (strchr(site->cors_origin, ' ') != NULL) {
+		if (need_vary) *need_vary = 1;
+		if (!req_origin || !*req_origin || !header_val_safe(req_origin)) return NULL;
+		size_t rlen = strlen(req_origin);
+		const char *p = site->cors_origin;
+		while (*p) {
+			while (*p == ' ') p++;
+			if (!*p) break;
+			const char *end = p;
+			while (*end && *end != ' ') end++;
+			if ((size_t)(end - p) == rlen && memcmp(p, req_origin, rlen) == 0) return req_origin;
+			p = end;
+		}
+		return NULL;
+	}
+	return site->cors_origin;
+}
+
 size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap) {
 	size_t off = 0;
 	if (!site || cap == 0) return 0;
@@ -1663,14 +1694,10 @@ size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int i
 	append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
 
 	if (site->cors_origin[0]) {
-		if (strcmp(site->cors_origin, "reflect") == 0) {
-			if (req_origin && *req_origin && header_val_safe(req_origin)) {
-				append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", req_origin);
-				append_hdr(buf, cap, &off, "Vary", "Origin");
-			}
-		} else {
-			append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", site->cors_origin);
-		}
+		int need_vary = 0;
+		const char *acao = hw_site_resolve_cors_origin(site, req_origin, &need_vary);
+		if (acao) append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", acao);
+		if (need_vary) append_hdr(buf, cap, &off, "Vary", "Origin");
 		if (is_preflight) {
 			append_hdr(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
 			append_hdr(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);

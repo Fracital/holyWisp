@@ -7,6 +7,7 @@
  */
 #include "roblox_api_compat.h"
 
+#include "holywisp/base64.h"
 #include "holywisp/buf.h"
 #include "holywisp/roblox_session.h"
 #include "holywisp/sys.h"
@@ -3251,6 +3252,30 @@ static int handle_economy_asset_details_v2(const compat_state *st, int64_t asset
 	char synth_name[128];
 	char synth_desc[256];
 	int got_db = 0;
+	int is_place = 0;
+	int64_t icon_asset_id = 0;
+	if (!found) {
+		size_t ng = sizeof(FALLBACK_GAMES) / sizeof(FALLBACK_GAMES[0]);
+		for (size_t i = 0; i < ng; i++) {
+			if (FALLBACK_GAMES[i].place_id == asset_id) {
+				snprintf(synth_name, sizeof(synth_name), "%s",
+				         asset_id == 1818 ? "Crossroads" : FALLBACK_GAMES[i].title);
+				snprintf(synth_desc, sizeof(synth_desc), "%s", FALLBACK_GAMES[i].description);
+				synth.id = asset_id;
+				synth.asset_type = 9; // Place
+				synth.name = synth_name;
+				synth.description = synth_desc;
+				synth.creator_name = FALLBACK_GAMES[i].creator;
+				synth.creator_id = FALLBACK_GAMES[i].creator_id;
+				synth.price = 0;
+				synth.favorite_count = 0;
+				found = &synth;
+				is_place = 1;
+				if (asset_id == 1818) icon_asset_id = 80122906740766LL;
+				break;
+			}
+		}
+	}
 	if (!found && st && st->pg && asset_id > 0) {
 		char id_buf[32];
 		snprintf(id_buf, sizeof(id_buf), "%" PRId64, asset_id);
@@ -3293,10 +3318,14 @@ static int handle_economy_asset_details_v2(const compat_state *st, int64_t asset
 	hw_buf b;
 	hw_buf_init(&b);
 	int rc = 0;
+	int64_t target_id = is_place ? 0 : found->id;
+	int64_t product_id = is_place ? 0 : (found->id + 50000000);
+	const char *created_iso = is_place ? "2007-05-01T01:07:04.78Z" : "2012-01-01T00:00:00Z";
+	const char *is_pub_domain = is_place ? "false" : "true";
 	if (buf_printf(&b,
 	               "{\"TargetId\":%" PRId64 ",\"ProductType\":null,\"AssetId\":%" PRId64 ",\"ProductId\":%" PRId64
 	               ",\"Name\":",
-	               found->id, found->id, found->id + 50000000) != 0 ||
+	               target_id, found->id, product_id) != 0 ||
 	    buf_json_str_empty(&b, found->name) != 0 || buf_puts(&b, ",\"Description\":") != 0 ||
 	    buf_json_str_empty(&b, found->description) != 0 ||
 	    buf_printf(&b, ",\"AssetTypeId\":%d,\"Creator\":{\"Id\":%" PRId64 ",\"Name\":", found->asset_type,
@@ -3304,13 +3333,13 @@ static int handle_economy_asset_details_v2(const compat_state *st, int64_t asset
 	    buf_json_str_empty(&b, found->creator_name) != 0 ||
 	    buf_printf(&b,
 	               ",\"CreatorType\":\"User\",\"CreatorTargetId\":%" PRId64 ",\"HasVerifiedBadge\":true},"
-	               "\"IconImageAssetId\":0,\"Created\":\"2012-01-01T00:00:00Z\",\"Updated\":\"2026-01-01T00:00:00Z\","
+	               "\"IconImageAssetId\":%" PRId64 ",\"Created\":\"%s\",\"Updated\":\"2026-01-01T00:00:00Z\","
 	               "\"PriceInRobux\":null,\"PriceInTickets\":null,\"Sales\":%" PRId64 ",\"IsNew\":false,"
-	               "\"IsForSale\":false,\"IsPublicDomain\":true,\"IsLimited\":false,\"IsLimitedUnique\":false,"
+	               "\"IsForSale\":false,\"IsPublicDomain\":%s,\"IsLimited\":false,\"IsLimitedUnique\":false,"
 	               "\"Remaining\":null,\"MinimumMembershipLevel\":0,\"ContentRatingTypeId\":0,"
 	               "\"SaleAvailabilityLocations\":null,\"SaleLocation\":null,\"CollectibleItemId\":null,"
 	               "\"CollectibleProductId\":null,\"CollectiblesItemDetails\":null,\"TimedOptions\":null}",
-	               found->creator_id, found->favorite_count) != 0) {
+	               found->creator_id, icon_asset_id, created_iso, found->favorite_count, is_pub_domain) != 0) {
 		rc = -1;
 	} else {
 		rc = resp_send_json(resp, 200, &b, is_head);
@@ -3645,6 +3674,42 @@ static int handle_pep_values(int64_t project_id, hw_app_http_resp *resp, int is_
 	return rc;
 }
 
+static int64_t compat_now_sec(const compat_state *st) {
+	if (st && st->wall_sec) return st->wall_sec(st->clock_ud);
+	return (int64_t)time(NULL);
+}
+
+static size_t compat_b64url_encode(const uint8_t *in, size_t len, char *out, size_t out_cap) {
+	size_t n = hw_base64_encode(in, len, out, out_cap);
+	if (n == 0) return 0;
+	for (size_t i = 0; i < n; i++) {
+		if (out[i] == '+')
+			out[i] = '-';
+		else if (out[i] == '/')
+			out[i] = '_';
+	}
+	while (n > 0 && out[n - 1] == '=') {
+		out[--n] = '\0';
+	}
+	return n;
+}
+
+static int buf_append_url_encoded(hw_buf *b, const char *s) {
+	if (!s) return 0;
+	static const char HEX[] = "0123456789ABCDEF";
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		unsigned char c = *p;
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		    c == '.' || c == '~') {
+			if (hw_buf_append_u8(b, c) != 0) return -1;
+		} else {
+			char esc[3] = {'%', HEX[c >> 4], HEX[c & 0x0f]};
+			if (hw_buf_append(b, esc, 3) != 0) return -1;
+		}
+	}
+	return 0;
+}
+
 static int handle_oidc_config(hw_app_http_resp *resp, int is_head) {
 	static const char JSON[] =
 	    "{\"issuer\":\"https://roblox.in.net/oauth/\",\"authorization_endpoint\":\"https://roblox.in.net/oauth/v1/authorize\","
@@ -3662,6 +3727,157 @@ static int handle_oidc_config(hw_app_http_resp *resp, int is_head) {
 	    "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"client_secret_post\"],"
 	    "\"code_challenge_methods_supported\":[\"S256\"]}";
 	return resp_send_static_json(resp, 200, JSON, is_head);
+}
+
+// Matches RobloxStudioBeta.exe OAuth /oauth/v1/userinfo parser (0xe8a41d..0xe8a74d) and
+// AccountInfoRequest validator (0x908a52..0x908c58): sub != "0", non-empty preferred_username,
+// age_bracket == "Age13OrOver", roles array, internal_user bool, plus id and exp.
+static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+	int64_t now = compat_now_sec(st);
+	int64_t exp = now + 86400;
+
+	char email_buf[128];
+	snprintf(email_buf, sizeof(email_buf), "%s@roblox.in.net", u.name[0] ? u.name : "player");
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"sub\":\"%" PRId64 "\",\"id\":%" PRId64 ",\"name\":", u.id, u.id) != 0 ||
+	    buf_json_str_empty(&b, u.display_name[0] ? u.display_name : u.name) != 0 ||
+	    buf_puts(&b, ",\"nickname\":") != 0 ||
+	    buf_json_str_empty(&b, u.display_name[0] ? u.display_name : u.name) != 0 ||
+	    buf_puts(&b, ",\"preferred_username\":") != 0 || buf_json_str_empty(&b, u.name[0] ? u.name : "Player") != 0 ||
+	    buf_printf(&b,
+	               ",\"created_at\":1325376000,\"exp\":%" PRId64 ",\"profile\":\"https://roblox.in.net/users/%" PRId64
+	               "/profile\",\"email\":",
+	               exp, u.id) != 0 ||
+	    buf_json_str_empty(&b, email_buf) != 0 ||
+	    buf_puts(&b, ",\"email_verified\":true,\"verified\":true,\"age_bracket\":\"Age13OrOver\","
+	                 "\"premium\":false,\"roles\":[],\"internal_user\":false}") != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+// Matches RobloxStudioBeta.exe /studio-login/v1/login parser (0x9080a4..0x908389):
+// root.user.{UserId, Username, AgeBracket, Roles, Email.{value, isVerified}, IsBanned}.
+static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+
+	char email_buf[128];
+	snprintf(email_buf, sizeof(email_buf), "%s@roblox.in.net", u.name[0] ? u.name : "player");
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"success\":true,\"user\":{\"UserId\":%" PRId64 ",\"Username\":", u.id) != 0 ||
+	    buf_json_str_empty(&b, u.name[0] ? u.name : "Player") != 0 ||
+	    buf_puts(&b, ",\"AgeBracket\":0,\"Roles\":[],\"Email\":{\"value\":") != 0 ||
+	    buf_json_str_empty(&b, email_buf) != 0 || buf_puts(&b, ",\"isVerified\":true},\"IsBanned\":false}}") != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+// Matches RobloxStudioBeta.exe OAuth2AuthorizeHttpRequest parser (0x919136..0x919945):
+// reads JSON body {"state", "redirectUri", ...} and returns {"location": "<redirectUri>?code=...&state=..."}.
+static int handle_oauth_authorizations(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                       int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+	int64_t now = compat_now_sec(st);
+
+	char state_val[256] = "";
+	char redir_val[256] = "";
+	if (req->body && req->body_len > 0) {
+		(void)json_extract_str((const char *)req->body, req->body_len, "state", state_val, sizeof(state_val));
+		(void)json_extract_str((const char *)req->body, req->body_len, "redirectUri", redir_val, sizeof(redir_val));
+	}
+	if (!state_val[0] && req->query) {
+		(void)query_get_param(req->query, "state", state_val, sizeof(state_val));
+	}
+	if (!state_val[0]) snprintf(state_val, sizeof(state_val), "holywisp");
+	if (!redir_val[0]) snprintf(redir_val, sizeof(redir_val), "roblox-studio-auth:/");
+
+	char code_val[96];
+	snprintf(code_val, sizeof(code_val), "hw_code_%" PRId64 "_%" PRId64, u.id, now);
+
+	hw_buf loc;
+	hw_buf_init(&loc);
+	int rc = 0;
+	const char *sep = strchr(redir_val, '?') ? "&" : "?";
+	if (buf_puts(&loc, redir_val) != 0 || buf_printf(&loc, "%scode=%s&state=", sep, code_val) != 0 ||
+	    buf_append_url_encoded(&loc, state_val) != 0 || hw_buf_append_u8(&loc, '\0') != 0) {
+		rc = -1;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	if (rc == 0) {
+		if (buf_puts(&b, "{\"location\":") != 0 || buf_json_str_empty(&b, (const char *)loc.data) != 0 ||
+		    hw_buf_append_u8(&b, '}') != 0) {
+			rc = -1;
+		} else {
+			rc = resp_send_json(resp, 200, &b, is_head);
+		}
+	}
+	hw_buf_free(&b);
+	hw_buf_free(&loc);
+	return rc;
+}
+
+// Matches RobloxStudioBeta.exe AuthTokenManager token parser (0x210690..0x210720):
+// returns access_token, refresh_token, id_token (JWT with sub claim), token_type, expires_in.
+static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+	int64_t now = compat_now_sec(st);
+	int64_t exp = now + 3600;
+
+	static const char JWT_HDR[] = "{\"alg\":\"none\",\"typ\":\"JWT\"}";
+	char jwt_payload[384];
+	int pn = snprintf(jwt_payload, sizeof(jwt_payload),
+	                  "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.in.net/oauth/\","
+	                  "\"aud\":\"7968549422692352298\",\"iat\":%" PRId64 ",\"exp\":%" PRId64
+	                  ",\"nonce\":\"id-roblox\"}",
+	                  u.id, now, exp);
+	if (pn <= 0 || (size_t)pn >= sizeof(jwt_payload)) return -1;
+
+	char hdr_b64[64];
+	char pay_b64[600];
+	if (compat_b64url_encode((const uint8_t *)JWT_HDR, sizeof(JWT_HDR) - 1, hdr_b64, sizeof(hdr_b64)) == 0 ||
+	    compat_b64url_encode((const uint8_t *)jwt_payload, (size_t)pn, pay_b64, sizeof(pay_b64)) == 0) {
+		return -1;
+	}
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"access_token\":\"hw_at_%" PRId64 "_%" PRId64 "\","
+	               "\"refresh_token\":\"hw_rt_%" PRId64 "_%" PRId64 "\","
+	               "\"id_token\":\"%s.%s.holywisp\","
+	               "\"token_type\":\"Bearer\",\"expires_in\":3600}",
+	               u.id, now, u.id, now, hdr_b64, pay_b64) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
 }
 
 static int handle_client_version_windows(hw_app_http_resp *resp, int is_head) {
@@ -3932,7 +4148,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strstr(path_buf, "/Counters/BatchIncrement") != NULL ||
 	    strstr(path_buf, "/SequenceStatistics/BatchAddToSequencesV2") != NULL ||
-	    strstr(path_buf, "/timespent/pbe") != NULL) {
+	    strstr(path_buf, "/timespent/pbe") != NULL || strcmp(path_buf, "/studio/pbe") == 0) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{}", is_head);
 	}
@@ -4475,6 +4691,24 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/oauth/.well-known/openid-configuration") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oidc_config(resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/userinfo") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_userinfo(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/authorizations") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_authorizations(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/token") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_token(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/token/revoke") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/oauth/v1/certs") == 0) {
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"keys\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/studio-login/v1/login") == 0) {
+		return is_options ? resp_send_options(resp) : handle_studio_login(st, req, resp, is_head);
 	}
 	if (strncmp(path_buf, "/barista-feature-flags/v1/", 26) == 0) {
 		return is_options ? resp_send_options(resp)

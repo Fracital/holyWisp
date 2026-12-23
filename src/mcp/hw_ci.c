@@ -500,6 +500,97 @@ static void mkdir_p(const char *dir) {
 	(void)mkdir(tmp, 0755);
 }
 
+// Remove a file or a directory tree. Returns 0 when the path is gone afterwards.
+static int ci_rm_rf(const char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0) return 0;
+	if (S_ISDIR(st.st_mode)) {
+		DIR *d = opendir(path);
+		if (d) {
+			struct dirent *de;
+			while ((de = readdir(d)) != NULL) {
+				if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+				char child[1024];
+				snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
+				(void)ci_rm_rf(child);
+			}
+			closedir(d);
+		}
+		return rmdir(path);
+	}
+	return unlink(path);
+}
+
+// A run's worktree is worth keeping for a while: the run page links its log, and a failed
+// run's tree is what a person wants to look at. But the tree is a full checkout with a
+// build directory in it, so a fleet of runs fills the disk. Keep the newest few and drop
+// the rest, oldest first. The count is a floor, not a ceiling: a run in flight is never
+// touched, and a tree younger than the grace period is never touched.
+#define HW_CI_WORKTREE_KEEP    8
+#define HW_CI_WORKTREE_GRACE_S 1800
+#define HW_CI_WORKTREE_PRUNE_S 300
+
+// Remove the worktrees under `work_dir` that are neither in flight nor among the newest
+// `keep` ones. `live_ids` holds the run ids whose tree is still being used.
+static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids, size_t n_live) {
+	DIR *d = opendir(work_dir);
+	if (!d) return;
+	time_t now = time(NULL);
+	struct {
+		char path[1024];
+		char id[128];
+		time_t mtime;
+	} entries[256];
+	size_t n = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL && n < 256) {
+		if (de->d_name[0] == '.') continue;
+		char path[1024];
+		snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name);
+		struct stat st;
+		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+		entries[n].mtime = st.st_mtime;
+		snprintf(entries[n].id, sizeof(entries[n].id), "%s", de->d_name);
+		snprintf(entries[n].path, sizeof(entries[n].path), "%s", path);
+		n++;
+	}
+	closedir(d);
+
+	// Newest first, so the ones past `keep` are the oldest.
+	for (size_t i = 0; i < n; i++) {
+		for (size_t j = i + 1; j < n; j++) {
+			if (entries[j].mtime > entries[i].mtime) {
+				char t_path[1024], t_id[128];
+				time_t t_mtime = entries[i].mtime;
+				memcpy(t_path, entries[i].path, sizeof(t_path));
+				memcpy(t_id, entries[i].id, sizeof(t_id));
+				memcpy(entries[i].path, entries[j].path, sizeof(t_path));
+				memcpy(entries[i].id, entries[j].id, sizeof(t_id));
+				entries[i].mtime = entries[j].mtime;
+				memcpy(entries[j].path, t_path, sizeof(t_path));
+				memcpy(entries[j].id, t_id, sizeof(t_id));
+				entries[j].mtime = t_mtime;
+			}
+		}
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (i < HW_CI_WORKTREE_KEEP) continue;
+		int live = 0;
+		for (size_t k = 0; k < n_live; k++) {
+			if (strcmp(entries[i].id, live_ids[k]) == 0) {
+				live = 1;
+				break;
+			}
+		}
+		if (live) continue;
+		if (now - entries[i].mtime < HW_CI_WORKTREE_GRACE_S) continue;
+		(void)ci_rm_rf(entries[i].path);
+	}
+}
+
+// Prune now, with the run ids that are still in flight taken from the run store.
+static void ci_prune_worktrees_now(void);
+
 static int probe_bwrap(void) {
 	if (g_bwrap_cached >= 0) return g_bwrap_cached;
 	if (access("/usr/bin/bwrap", X_OK) != 0) {
@@ -881,6 +972,19 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 	snprintf(backing[n], 512, "HOLYWISP_CI=1");
 	env_store[n] = backing[n];
 	n++;
+	// The sandbox masks ~/.ssh (and ~/.gnupg), so a global `commit.gpgSign = true` with an
+	// ssh signingkey makes every `git commit` in a step fail with "Couldn't load public key".
+	// Unsigned commits are what CI wants anyway, and this only reaches git through the
+	// GIT_CONFIG_* environment, so no repo, global or system config is changed.
+	snprintf(backing[n], 512, "GIT_CONFIG_COUNT=1");
+	env_store[n] = backing[n];
+	n++;
+	snprintf(backing[n], 512, "GIT_CONFIG_KEY_0=commit.gpgSign");
+	env_store[n] = backing[n];
+	n++;
+	snprintf(backing[n], 512, "GIT_CONFIG_VALUE_0=false");
+	env_store[n] = backing[n];
+	n++;
 	env_store[n] = NULL;
 }
 
@@ -984,6 +1088,19 @@ typedef struct {
 } ci_server_state;
 
 static ci_server_state g_ci;
+
+// Prune now, with the run ids that are still in flight taken from the run store.
+static void ci_prune_worktrees_now(void) {
+	const char *live[64];
+	size_t n_live = 0;
+	pthread_mutex_lock(&g_ci.mu);
+	for (int i = 0; i < g_ci.count && n_live < 64; i++) {
+		if (strcmp(g_ci.runs[i].state, "running") != 0 && strcmp(g_ci.runs[i].state, "queued") != 0) continue;
+		live[n_live++] = g_ci.runs[i].id;
+	}
+	pthread_mutex_unlock(&g_ci.mu);
+	ci_prune_worktrees(HW_CI_DEFAULT_WORK_DIR, live, n_live);
+}
 static pthread_mutex_t g_ci_life_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *ci_runs_dir(void) {
@@ -4590,9 +4707,11 @@ static int reconcile_orphaned_runs(int force_legacy) {
 static void *ci_bg_thread(void *arg) {
 	(void)arg;
 	time_t last_probe = 0;
+	time_t last_prune = 0;
 	for (;;) {
 		int do_reconcile = 0;
 		int do_probe = 0;
+		int do_prune = 0;
 		time_t now = time(NULL);
 		pthread_mutex_lock(&g_ci.bg_mu);
 		if (!g_ci.bg_stop && !g_ci.reconcile_pending && (now - last_probe) < HW_CI_BENCH_PROBE_TTL_S) {
@@ -4614,10 +4733,17 @@ static void *ci_bg_thread(void *arg) {
 			do_probe = 1;
 			last_probe = now;
 		}
+		if (now - last_prune >= HW_CI_WORKTREE_PRUNE_S) {
+			do_prune = 1;
+			last_prune = now;
+		}
 		pthread_mutex_unlock(&g_ci.bg_mu);
 
 		if (do_reconcile) {
 			(void)reconcile_orphaned_runs(0);
+		}
+		if (do_prune) {
+			ci_prune_worktrees_now();
 		}
 		if (do_probe) {
 			hw_ci_bench_probe_result bi = hw_ci_bench_probe(1);

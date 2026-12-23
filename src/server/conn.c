@@ -3607,7 +3607,7 @@ serve_static_target:
 				close(target.fd);
 				target.fd = -1;
 				int wire_ok = (status == 200 && !range_hdr && c->http_keepalive && out_len > 0 &&
-				               strcmp(site->cors_origin, "reflect") != 0);
+				               !hw_site_cors_varies(site));
 				(void)hw_asset_cache_put_wire(ac, cache_key, buf, flen, target.etag, target.content_type,
 				                              target.content_encoding ? target.content_encoding : "",
 				                              target.cache_control ? target.cache_control : "public, max-age=0",
@@ -3626,7 +3626,7 @@ serve_static_target:
 		const void *cache_hdr = NULL;
 		size_t cache_hdr_len = 0;
 		int cache_ka_only = 0;
-		if (status == 200 && out_len > 0 && strcmp(site->cors_origin, "reflect") != 0) {
+		if (status == 200 && out_len > 0 && !hw_site_cors_varies(site)) {
 			if (!need_norm && prefix_len > 0) {
 				cache_hdr = head;
 				cache_hdr_len = prefix_len;

@@ -6145,7 +6145,11 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 	uint32_t base = peer_base_id(slot);
 	uint8_t cf_id_le[2] = {(uint8_t)st->template_cframe_prop_id, (uint8_t)(st->template_cframe_prop_id >> 8)};
 	float amp = sinf(walk_phase) * 0.65f;
-	(void)equipped_tool_kind;
+	// Server-authoritative tool-hold pose: while a tool is equipped the Right Arm is held out forward
+	// (Rx(+90 deg) about the shoulder, the same pose build_peer_right_shoulder_pose writes to the Motor6D).
+	// This packet used to ignore the tool state and rewrite the arm to its hanging walk-swing CFrame on
+	// every position sync (<= 20 ms), which undid the raised pose right after the equip broadcast.
+	const int holding = equipped_tool_kind != RCC_TOOL_NONE;
 	int rc = put_u8(out, 0xba);
 	for (size_t i = 0; i < HW_ARRAY_LEN(K_PEER_PARTS) && rc == 0; i++) {
 		float swing = 0.0f;
@@ -6155,7 +6159,7 @@ static int build_peer_cframe_packet(const rcc_rooms_state *st, uint32_t slot, co
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Right Arm") == 0) {
 			// Native 0xa1 physics + R6 Motor6D chain now drive peer limb poses; do not pin Right Arm here.
-			swing = -amp;
+			swing = holding ? 1.5707963f : -amp;
 			pivot_y = 0.5f;
 		} else if (strcmp(K_PEER_PARTS[i].name, "Left Leg") == 0) {
 			swing = -amp;

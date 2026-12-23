@@ -941,7 +941,8 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	    (strncmp(path, "/rcc/", 5) == 0 || strcmp(path, "/rcc") == 0 || strncmp(path, "/roblox/", 8) == 0 ||
 	     strncmp(path, "/krunk/", 7) == 0 || strcmp(path, "/krunk") == 0 || strncmp(path, "/__estrogen_fw", 14) == 0 ||
 	     strncmp(path, "/rbx/", 5) == 0 || strncmp(path, "/stomp/", 7) == 0 || strcmp(path, "/_pb") == 0 ||
-	     strncmp(path, "/_ho/", 5) == 0 || strcmp(path, "/api/status") == 0)) {
+	     strncmp(path, "/_ho/", 5) == 0 || strcmp(path, "/api/status") == 0 || strcmp(path, "/studio/pbe") == 0 ||
+	     strncmp(path, "/oauth/", 7) == 0 || strncmp(path, "/studio-login/", 14) == 0)) {
 		return 0;
 	}
 

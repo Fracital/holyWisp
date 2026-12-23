@@ -2487,6 +2487,10 @@ int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
 	}
 	const char *s = (const char *)raw;
 	const char *section = is_dev ? "\"devDependencies\"" : "\"dependencies\"";
+	if (!pkg_name || !ver || strlen(ver) >= 159) { /* match repl[160] cap across insert and update paths */
+		free(raw);
+		return -1;
+	}
 	char key_pat[300];
 	int kn = snprintf(key_pat, sizeof(key_pat), "\"%s\"", pkg_name);
 	if (kn <= 0 || (size_t)kn >= sizeof(key_pat)) { /* a truncated key would match the wrong entry */

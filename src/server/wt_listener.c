@@ -832,11 +832,6 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		}
 	}
 	if (!site) return 0;
-	if (route && route->action == HW_ACTION_PROXY) {
-		// HTTP/3 does not reverse-proxy upstream HTTP; returning 0 makes webtransport.c
-		// answer 421 Misdirected Request + alt-svc: clear so browsers retry over TCP.
-		return 0;
-	}
 
 	const char *hnames[48];
 	const char *hvals[48];
@@ -867,19 +862,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	H3_PUSH("x-frame-options", site->x_frame_options);
 	H3_PUSH("x-content-type-options", site->x_content_type_options);
 	if (site->cors_origin[0]) {
-		if (strcmp(site->cors_origin, "reflect") == 0) {
-			int safe = req->origin && *req->origin;
-			for (const char *op = req->origin; safe && *op; op++) {
-				unsigned char ch = (unsigned char)*op;
-				if (ch < 0x20 || ch == 0x7f || ch == '\r' || ch == '\n') safe = 0;
-			}
-			if (safe) {
-				H3_PUSH("access-control-allow-origin", req->origin);
-				H3_PUSH("vary", "Origin");
-			}
-		} else {
-			H3_PUSH("access-control-allow-origin", site->cors_origin);
-		}
+		int need_vary = 0;
+		const char *acao = hw_site_resolve_cors_origin(site, req->origin, &need_vary);
+		if (acao) H3_PUSH("access-control-allow-origin", acao);
+		if (need_vary) H3_PUSH("vary", "Origin");
 		if (is_options) {
 			H3_PUSH("access-control-allow-methods", site->cors_methods);
 			H3_PUSH("access-control-allow-headers", site->cors_headers);
@@ -896,6 +882,15 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 
 	if (is_options && site->cors_origin[0]) {
 		hw_wt_h3_respond(s->wt, stream_id, 204, hnames, hvals, nh, NULL, 0);
+		session_touch(s);
+		return 1;
+	}
+	if (route && route->action == HW_ACTION_PROXY) {
+		// HTTP/3 does not reverse-proxy upstream HTTP; answer 421 Misdirected Request with
+		// alt-svc: clear and the site's CORS/security headers so browsers clear H3 and retry
+		// over TCP without tripping a CORS failure on a bare 421.
+		H3_PUSH("alt-svc", "clear");
+		hw_wt_h3_respond(s->wt, stream_id, 421, hnames, hvals, nh, NULL, 0);
 		session_touch(s);
 		return 1;
 	}
@@ -948,7 +943,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		    strncmp(req->path, "/sends", 6) == 0 || strncmp(req->path, "/icons/", 7) == 0 ||
 		    strncmp(req->path, "/attachments/", 13) == 0 || strncmp(req->path, "/invite", 7) == 0 ||
 		    strncmp(req->path, "/css/vaultwarden.css", 20) == 0) {
-			return 0;
+			H3_PUSH("alt-svc", "clear");
+			hw_wt_h3_respond(s->wt, stream_id, 421, hnames, hvals, nh, NULL, 0);
+			session_touch(s);
+			return 1;
 		}
 		char path_buf[512];
 		const char *qmark = strchr(req->path, '?');

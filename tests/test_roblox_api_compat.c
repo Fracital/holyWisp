@@ -247,9 +247,60 @@ static void test_live_rooms_and_auth_session(void) {
 	printf("ok live_rooms_and_auth_session\n");
 }
 
+static void test_studio_auth_and_place_endpoints(void) {
+	hw_roblox_api_compat_set_rooms_provider(NULL, NULL);
+	hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+
+	int64_t now = 1770000000;
+	hw_app_registry *reg = make_compat_registry(&now);
+
+	// 1. GET /oauth/v1/userinfo (Studio OIDC parser + id/exp)
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"sub\":\"424242\"");
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"id\":424242");
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"preferred_username\":\"SessionTester\"");
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"age_bracket\":\"Age13OrOver\"");
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"internal_user\":false");
+	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"exp\":1770086400");
+
+	// 2. GET/POST /studio-login/v1/login (Studio legacy AccountInfoRequest parser)
+	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"UserId\":424242");
+	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"Username\":\"SessionTester\"");
+	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"AgeBracket\":0");
+	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"IsBanned\":false");
+
+	// 3. GET/POST /studio/pbe -> JSON 200 (never HTML)
+	expect_json_200(reg, "GET", "/studio/pbe", NULL, NULL, "{}");
+	expect_json_200(reg, "POST", "/studio/pbe", NULL, "[]", "{}");
+
+	// 4. POST /oauth/v1/authorizations -> {"location":"roblox-studio-auth:/?code=...&state=..."}
+	expect_json_200(
+	    reg, "POST", "/oauth/v1/authorizations", NULL,
+	    "{\"clientId\":\"7968549422692352298\",\"state\":\"abc123\",\"redirectUri\":\"roblox-studio-auth:/\"}",
+	    "\"location\":\"roblox-studio-auth:/?code=hw_code_424242_1770000000&state=abc123\"");
+	// Supporting OAuth token endpoint
+	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
+	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"expires_in\":3600");
+	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
+	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"id_token\":\"");
+
+	// 5. GET /v2/assets/1818/details -> Crossroads Place (AssetTypeId 9)
+	expect_json_200(reg, "GET", "/v2/assets/1818/details", NULL, NULL, "\"Name\":\"Crossroads\"");
+	expect_json_200(reg, "GET", "/v2/assets/1818/details", NULL, NULL, "\"AssetTypeId\":9");
+	expect_json_200(reg, "GET", "/v2/assets/1818/details", NULL, NULL, "\"TargetId\":0");
+
+	// 6. GET /v2/groups/4358041/users?userIds=290 -> valid cursor+data JSON
+	expect_json_200(reg, "GET", "/v2/groups/4358041/users", "userIds=290", NULL,
+	                "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}");
+
+	hw_roblox_api_compat_set_session_lookup(NULL);
+	hw_app_registry_free(reg);
+	printf("ok studio_auth_and_place_endpoints\n");
+}
+
 int main(void) {
 	test_all_36_endpoints_zero_404();
 	test_trending_dataset_backed_games();
 	test_live_rooms_and_auth_session();
+	test_studio_auth_and_place_endpoints();
 	return 0;
 }

@@ -1700,6 +1700,16 @@ const char *hw_pm_site_icon_css_override(void) {
 	       "}\n";
 }
 
+/* Label shown in package list rows: the repo name, with any "@scope/" stripped.
+ * Links, slugs, install commands and registry JSON keep the full name. */
+static const char *pkg_list_label(const char *name) {
+	if (name && name[0] == '@') {
+		const char *slash = strchr(name, '/');
+		if (slash && slash[1]) return slash + 1;
+	}
+	return name;
+}
+
 static void make_slug(const char *name, char *out, size_t cap) {
 	size_t o = 0;
 	for (const char *p = name; *p && o + 1 < cap; p++) {
@@ -2804,6 +2814,47 @@ static void extract_dist_tag(const char *packument, const char *tag, char *out, 
 	out[o] = '\0';
 }
 
+static time_t site_inputs_newest_mtime(void) {
+	static const char *const inputs[] = {
+	    "/home/dev/src/holyWisp/tools/pm-site/style.css",
+	    "/home/dev/src/holyWisp/tools/pm-site/app.js",
+	    "/home/dev/src/holyWisp/src/npm/pm_site.c",
+	};
+	time_t best = 0;
+	for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+		struct stat st;
+		if (stat(inputs[i], &st) == 0 && st.st_mtime > best) best = st.st_mtime;
+	}
+	if (best == 0) best = 1700000000;
+	return best;
+}
+
+/* Newest "publishedAt" in the catalog (ISO-8601 UTC sorts as text), or the newest site-input mtime when the catalog
+ * names none. Content, never the wall clock: unchanged inputs render byte-identical output. */
+static void deploy_stamp_from_catalog(const char *cat, char *out, size_t cap) {
+	char best[32] = "";
+	const char *p = cat;
+	while (p && (p = strstr(p, "\"publishedAt\":\"")) != NULL) {
+		p += 15;
+		char cur[32];
+		size_t n = 0;
+		while (p[n] && p[n] != '"' && n + 1 < sizeof(cur)) {
+			cur[n] = p[n];
+			n++;
+		}
+		cur[n] = '\0';
+		if (n == 20 && strcmp(cur, best) > 0) memcpy(best, cur, n + 1);
+	}
+	if (best[0]) {
+		snprintf(out, cap, "%s", best);
+		return;
+	}
+	time_t t = site_inputs_newest_mtime();
+	struct tm gmt;
+	gmtime_r(&t, &gmt);
+	strftime(out, cap, "%Y-%m-%dT%H:%M:%SZ", &gmt);
+}
+
 int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *out_dir = (argc >= 2 && argv[1][0] != '-') ? argv[1] : PM_DEFAULT_OUT;
 	const char *origin = getenv("PM_ORIGIN_URL");
@@ -2813,11 +2864,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *rev_env = getenv("PM_REVIQ_ENABLED");
 	int reviq_on = (rev_env && strcmp(rev_env, "1") == 0);
 
-	time_t now = time(NULL);
-	struct tm gmt;
-	gmtime_r(&now, &gmt);
 	char deployed_iso[64];
-	strftime(deployed_iso, sizeof(deployed_iso), "%Y-%m-%dT%H:%M:%SZ", &gmt);
 
 	char cmd_rm[PATH_MAX + 32];
 	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
@@ -2964,6 +3011,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	}
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_raw, cat_len);
+
+	deploy_stamp_from_catalog((const char *)cat_raw, deployed_iso, sizeof(deployed_iso));
 
 	sb headers_txt, index_rows, e9x_cards, agents_txt, llms_txt, sitemap_xml, cat_out, ld_items;
 	sb_init(&headers_txt);
@@ -3792,7 +3841,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&index_rows, "<a href=\"/pkg/");
 		sb_esc(&index_rows, slug);
 		sb_puts(&index_rows, "/\">");
-		sb_esc(&index_rows, name);
+		sb_esc(&index_rows, pkg_list_label(name));
 		sb_puts(&index_rows, "</a></td><td data-pkg-ver>");
 		sb_esc(&index_rows, latest);
 		sb_puts(&index_rows, "</td><td>");
@@ -3837,7 +3886,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_puts(&e9x_cards, "\" alt=\"\">");
 		}
 		sb_puts(&e9x_cards, "<span>");
-		sb_esc(&e9x_cards, name);
+		sb_esc(&e9x_cards, pkg_list_label(name));
 		sb_puts(&e9x_cards, "</span></span><span class=\"e9x-pkg-ver\" data-pkg-ver>");
 		sb_esc(&e9x_cards, latest);
 		sb_puts(&e9x_cards, "</span></div><p class=\"e9x-pkg-desc\">");
@@ -4281,9 +4330,7 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv) {
 	if (hw_hnpm_pm_verify_cli(2, v_argv) != 0) return 1;
 	int rc = hw_hnpm_cf_pages_deploy(out_dir, "pm-eli-gift", "pm.eli.gift", "b8f73a75c87e179944b503ca5450860c", "main",
 	                                 dry_run);
-	if (rc == 0 && !dry_run) {
-		hw_hnpm_notify_lil_xan("pm-deploy", "pm.eli.gift rebuilt, verified, and deployed natively in C11");
-	}
+	/* No separate pm-deploy ping: cf_pages sends the one per-deploy event (deduped, never for a no-op). */
 	char cmd_rm[PATH_MAX + 32];
 	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
 	int rm_rc = system(cmd_rm);

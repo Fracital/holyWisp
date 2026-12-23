@@ -232,6 +232,14 @@ int hw_etag_matches(const char *if_none_match, const char *etag);
 // is absent/ignored (non-bytes or multi-range), or -1 when unsatisfiable (416).
 int hw_parse_byte_range(const char *range_hdr, uint64_t total, uint64_t *start, uint64_t *end);
 
+// Resolve Access-Control-Allow-Origin for `req_origin` against `site->cors_origin`
+// ("reflect", space-separated origin allowlist, or single literal). Sets *need_vary = 1
+// when the value depends on the request Origin.
+const char *hw_site_resolve_cors_origin(const hw_site *site, const char *req_origin, int *need_vary);
+
+// Returns 1 when `site->cors_origin` varies by request Origin ("reflect" or multi-origin allowlist).
+int hw_site_cors_varies(const hw_site *site);
+
 // Format a site's configured security, CORS and custom response headers into `buf`.
 // Returns bytes written (always NUL-terminated when cap > 0).
 size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap);

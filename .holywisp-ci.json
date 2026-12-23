@@ -15,7 +15,7 @@
   "commands": {
     "format": "make check-format",
     "build": "cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ci -j",
-    "test": "ctest --test-dir build-ci --output-on-failure -j 16",
+    "test": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgSign GIT_CONFIG_VALUE_0=false ctest --test-dir build-ci --output-on-failure -j 16",
     "release": "bash deploy/package.sh all"
   }
 }
