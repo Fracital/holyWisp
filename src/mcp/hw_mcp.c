@@ -314,16 +314,15 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 	if (strcmp(tool_name, "hw_edge_status") == 0 || strcmp(tool_name, "hw_config_test") == 0) {
 		const char *cmd =
 		    strcmp(tool_name, "hw_config_test") == 0
-		        ? "ssh edge 'holywisp -t /etc/holywisp/holywisp.conf' 2>&1"
+		        ? "ssh edge 'holywisp -t' 2>&1"
 		        : "ssh edge 'systemctl show abulxt-edge-wisp.service -p ActiveState -p MainPID -p NRestarts --no-pager' 2>&1";
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf, rc != 0);
 		return;
 	}
 	if (strcmp(tool_name, "hw_edge_reload") == 0) {
-		rc = run_cmd_capture(
-		    "ssh edge 'holywisp -t /etc/holywisp/holywisp.conf && systemctl reload abulxt-edge-wisp.service' 2>&1", buf,
-		    sizeof(buf));
+		rc = run_cmd_capture("ssh edge 'holywisp -t && systemctl reload abulxt-edge-wisp.service' 2>&1", buf,
+		                     sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
 		return;
 	}
