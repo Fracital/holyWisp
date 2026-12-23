@@ -1392,6 +1392,53 @@ static int tool_live_equip_tool(const char *args, hw_buf *out, int *is_error) {
 	buf_json_num(&body, sid);
 	buf_puts(&body, ",\"slot\":");
 	buf_json_num(&body, slot);
+	char hand[16] = "";
+	(void)j_get_str_obj(args, "hand", hand, sizeof(hand));
+	if (strcmp(hand, "left") == 0 || strcmp(hand, "right") == 0) {
+		buf_puts(&body, ",\"hand\":");
+		buf_json_str(&body, hand);
+	}
+	buf_puts(&body, "}");
+	buf_nul_terminate_view(&body);
+
+	int rc = rs_live_fetch(args, route, "POST", body.data ? (const char *)hw_buf_head(&body) : "{}", out, err,
+	                       sizeof(err));
+	hw_buf_free(&body);
+	if (rc != 0) return rs_write_error(out, is_error, err);
+	if (is_error) *is_error = 0;
+	return 0;
+}
+
+static int tool_live_set_arms(const char *args, hw_buf *out, int *is_error) {
+	char rid[256] = "", enc[768] = "", route[900] = "", err[512] = "", arm[16] = "";
+	(void)j_get_str_obj(args, "roomId", rid, sizeof(rid));
+	(void)j_get_str_obj(args, "arm", arm, sizeof(arm));
+	double sid = 0.0, shoulder = 0.0, elbow = 0.0;
+	const char *v = j_find_key_obj(args, "sessionId");
+	if (v) (void)j_parse_num(v, &sid);
+	v = j_find_key_obj(args, "shoulder");
+	if (v) (void)j_parse_num(v, &shoulder);
+	v = j_find_key_obj(args, "elbow");
+	if (v) (void)j_parse_num(v, &elbow);
+	const char *cv = j_find_key_obj(args, "clear");
+	int clear = cv && strncmp(cv, "true", 4) == 0;
+
+	url_encode_component(rid, enc, sizeof(enc));
+	snprintf(route, sizeof(route), "/rcc/internal/debug/rooms/%s/arms", enc);
+	hw_buf body;
+	hw_buf_init(&body);
+	buf_puts(&body, "{\"sessionId\":");
+	buf_json_num(&body, sid);
+	buf_puts(&body, ",\"arm\":");
+	buf_json_str(&body, arm);
+	if (clear) {
+		buf_puts(&body, ",\"clear\":true");
+	} else {
+		buf_puts(&body, ",\"shoulder\":");
+		buf_json_num(&body, shoulder);
+		buf_puts(&body, ",\"elbow\":");
+		buf_json_num(&body, elbow);
+	}
 	buf_puts(&body, "}");
 	buf_nul_terminate_view(&body);
 
@@ -1426,7 +1473,8 @@ static const char
                     "{\"name\":\"list_live_players\",\"description\":\"List connected players, positions, yaws, health, and server-verified equipped tool state for a live RCC room.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
                     "{\"name\":\"inspect_live_room\",\"description\":\"Dump live RCC room DataModel summary (services, players, equipped tools, dynParts, scriptCount).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"}}}}",
                     "{\"name\":\"verify_player_tool\",\"description\":\"Verify server-side whether a player in a live RCC room is currently holding a given tool (e.g. Sword, RocketLauncher).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"toolName\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"toolName\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
-                    "{\"name\":\"live_equip_tool\",\"description\":\"Trigger or clear a tool equip server-side on a live RCC room session and return verified player state.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"slot\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"slot\":{\"type\":\"integer\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                    "{\"name\":\"live_equip_tool\",\"description\":\"Trigger or clear a tool equip server-side on a live RCC room session and return verified player state.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"slot\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"slot\":{\"type\":\"integer\"},\"hand\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"],\"description\":\"Hand that holds the tool; changing it re-attaches a held tool to the other hand.\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
+                    "{\"name\":\"live_set_arms\",\"description\":\"Set explicit shoulder and elbow targets (radians) on one arm of a live RCC session, or clear them. The server slews the angle at a bounded rate and replicates it to every peer; list_live_players returns the applied angles.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"roomId\",\"arm\"],\"properties\":{\"roomId\":{\"type\":\"string\"},\"arm\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"]},\"shoulder\":{\"type\":\"number\"},\"elbow\":{\"type\":\"number\"},\"clear\":{\"type\":\"boolean\"},\"sessionId\":{\"type\":\"integer\"},\"baseUrl\":{\"type\":\"string\"}}}}",
 };
 
 const char *const *hw_ops_roblox_studio_schemas(size_t *count_out) {
@@ -1467,5 +1515,6 @@ int hw_ops_roblox_studio_exec(const char *tool_name, const char *args_json, hw_b
 	if (strcmp(tool_name, "inspect_live_room") == 0) return tool_inspect_live_room(args, out, is_error);
 	if (strcmp(tool_name, "verify_player_tool") == 0) return tool_verify_player_tool(args, out, is_error);
 	if (strcmp(tool_name, "live_equip_tool") == 0) return tool_live_equip_tool(args, out, is_error);
+	if (strcmp(tool_name, "live_set_arms") == 0) return tool_live_set_arms(args, out, is_error);
 	return -2;
 }
