@@ -58,13 +58,23 @@ try {
     $AssetDesc = $Found
   } else {
     $BaseTrim = $ReleaseBase.TrimEnd("/")
-    $ReleaseUrl = "$BaseTrim/$Repo/releases/download/$ReleaseTag"
+    if ($ReleaseTag -eq "latest") {
+      $ReleaseUrl = "$BaseTrim/$Repo/releases/latest/download"
+    } else {
+      $ReleaseUrl = "$BaseTrim/$Repo/releases/download/$ReleaseTag"
+    }
     $SumsPath = Join-Path $TempDir "SHA256SUMS"
     Invoke-WebRequest -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $SumsPath -UseBasicParsing
 
-    $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?holywisp-.*\.tgz$" } | Select-Object -First 1
+    $ZipPat = "^[0-9a-fA-F]{64}\s+\*?holywisp-$([regex]::Escape($Target))\.zip$"
+    $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match $ZipPat } | Select-Object -First 1
+    $ExtractMode = "zip"
     if (-not $MatchLine) {
-      throw "No holywisp-*.tgz entry found in $ReleaseUrl/SHA256SUMS"
+      $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?holywisp-.*\.tgz$" } | Select-Object -First 1
+      $ExtractMode = "tgz"
+    }
+    if (-not $MatchLine) {
+      throw "No release archive for $Target found in $ReleaseUrl/SHA256SUMS"
     }
     $Parts = $MatchLine.Trim() -split "\s+"
     $ExpectedSha = $Parts[0].ToLowerInvariant()
@@ -82,10 +92,15 @@ try {
 
     $ExtractDir = Join-Path $TempDir "extract"
     New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
-    $Entry = "package/bin/$Target/holywisp.exe"
-    & tar -xzf $ArchivePath -C $ExtractDir $Entry
-    if ($LASTEXITCODE -ne 0) {
-      throw "tar extraction of $Entry failed with exit code $LASTEXITCODE"
+    if ($ExtractMode -eq "zip") {
+      Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
+      $Entry = "holywisp-$Target/holywisp.exe"
+    } else {
+      $Entry = "package/bin/$Target/holywisp.exe"
+      & tar -xzf $ArchivePath -C $ExtractDir $Entry
+      if ($LASTEXITCODE -ne 0) {
+        throw "tar extraction of $Entry failed with exit code $LASTEXITCODE"
+      }
     }
     $ExtractedBin = Join-Path $ExtractDir ($Entry -replace "/", "\")
     if (-not (Test-Path $ExtractedBin)) {
