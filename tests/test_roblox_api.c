@@ -173,9 +173,8 @@ static void test_catalog_economy_groups_locale_contracts(const hw_app_registry *
 	assert_contract(reg, "GET", "/v1/groups/search/metadata", NULL, NULL, 200,
 	                (const char *const[]){"\"ShowFriendsGroupsSort\":", "\"SuggestedGroupKeywords\":["}, 2);
 	assert_contract(reg, "GET", "/v1/groups/search", "keyword=Roblox", NULL, 200,
-	                (const char *const[]){"\"totalResults\":", "\"previousName\":\"\"", "\"previousPageCursor\":null"},
-	                3);
-	assert_contract(reg, "GET", "/v1/users/156/groups/roles", NULL, NULL, 200, (const char *const[]){"\"role\":"}, 1);
+	                (const char *const[]){"\"totalResults\":0", "\"data\":[]", "\"previousPageCursor\":null"}, 3);
+	assert_contract(reg, "GET", "/v1/users/156/groups/roles", NULL, NULL, 200, (const char *const[]){"\"data\":[]"}, 1);
 
 	assert_contract(reg, "GET", "/v1/locales", NULL, NULL, 200,
 	                (const char *const[]){"\"isEnabledForFullExperience\":true", "\"languageCode\":\"en\""}, 2);

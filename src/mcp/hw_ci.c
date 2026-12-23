@@ -942,10 +942,11 @@ static int run_exec_capture_binds(const char *cwd, const char *const argv[], con
 					if (end != limit_env && v >= 0) limit_mb = v;
 				}
 				if (limit_mb > 0) {
-					snprintf(limit_cmd, sizeof(limit_cmd), "ulimit -v %ld; ", limit_mb * 1024L);
+					snprintf(limit_cmd, sizeof(limit_cmd), "ulimit -v %ld && exec \"$@\"", limit_mb * 1024L);
 					bargv[bi++] = "/bin/sh";
 					bargv[bi++] = "-c";
 					bargv[bi++] = limit_cmd;
+					bargv[bi++] = "hw-ci-step";
 				}
 			}
 			for (int i = 0; argv[i] && bi < 510; i++) bargv[bi++] = argv[i];
