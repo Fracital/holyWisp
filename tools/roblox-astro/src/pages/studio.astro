@@ -276,10 +276,6 @@
             q.set('cpus', String(defaultCores));
             qsDirty = true;
           }
-          if (!q.has('aot')) {
-            q.set('aot', '1');
-            qsDirty = true;
-          }
           const wantSmp = hasSmp && Number(q.get('cpus') || 0) >= 2;
 
           const staleKernel = q.get('kernel');
@@ -319,13 +315,15 @@
           const { startXnu } = await import(`${BASE}/web/main.mjs`);
 
           let consoleTail = '';
+          let lastMetaText = '';
           let hudTimer = 0;
           const hideHud = () => {
             hudEl.hidden = true;
             if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
           };
-          const renderBootMeta = () => {
+          const renderBootMeta = (force = false) => {
             if (hudEl.hidden || !metaEl) return;
+            if (!force && window.getSelection?.()?.toString()) return;
             const ds = xnu?.xnu?.diskStats?.();
             const lines = [
               `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
@@ -339,7 +337,11 @@
               const tailLines = consoleTail.replace(/\r/g, '').split('\n').slice(-10).join('\n');
               lines.push('---', tailLines);
             }
-            metaEl.textContent = lines.join('\n');
+            const nextText = lines.join('\n');
+            if (nextText !== lastMetaText) {
+              lastMetaText = nextText;
+              metaEl.textContent = nextText;
+            }
           };
 
           const xnu = startXnu({
@@ -359,10 +361,14 @@
                 hideHud();
               } else if (kind === 'gpuFrame' && data?.n > 0) {
                 hideHud();
-              } else if (kind === 'state' && data?.state === 'error') {
-                diag.stage = 'boot_error';
+              } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
-                setStatus(100, xnu.xnu.error || 'XNU boot failed', true);
+                if (spinnerEl) spinnerEl.style.display = 'none';
+                renderBootMeta(true);
+                if (data?.state === 'error') {
+                  diag.stage = 'boot_error';
+                  setStatus(100, xnu.xnu.error || 'XNU boot failed', true);
+                }
               }
             },
           });
