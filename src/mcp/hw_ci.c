@@ -1055,6 +1055,10 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 #define MAX_CI_STEPS   16
 #define MAX_CI_TARGETS 8
 
+// The queue helpers, defined further down next to ci_worker_thread.
+static void ci_repo_set_red(const char *repo, int red);
+static int ci_priority_for(const char *repo, int requeued);
+
 typedef struct {
 	char name[32];
 	char status[16];
@@ -3291,6 +3295,9 @@ static void execute_ci_run(ci_run *r) {
 		if (!r->error[0]) snprintf(r->error, sizeof(r->error), "cancelled by user");
 	} else {
 		snprintf(r->state, sizeof(r->state), "%s", failed ? "failure" : "success");
+		// Remember whether this repo is red, so the queue can put a fix for a broken
+		// repo ahead of a fresh run of a healthy one. Red is cleared by a green run.
+		ci_repo_set_red(r->repo, failed ? 1 : 0);
 	}
 	if (r->target_count == 0) {
 		ci_target_result *tr = &r->targets[r->target_count++];
@@ -3431,12 +3438,7 @@ static void *ci_worker_thread(void *arg) {
 		pthread_mutex_lock(&g_ci.mu);
 		int idx = -1;
 		while (!g_ci.stop) {
-			for (int i = 0; i < g_ci.count; i++) {
-				if (strcmp(g_ci.runs[i].state, "queued") == 0) {
-					idx = i;
-					break;
-				}
-			}
+			idx = ci_pick_next_queued();
 			if (idx >= 0) break;
 			pthread_cond_wait(&g_ci.cv, &g_ci.mu);
 		}
@@ -3447,6 +3449,13 @@ static void *ci_worker_thread(void *arg) {
 		snprintf(g_ci.runs[idx].state, sizeof(g_ci.runs[idx].state), "running");
 		g_ci.queued = g_ci.queued > 0 ? g_ci.queued - 1 : 0;
 		g_ci.active++;
+		// Record how long this run waited for a slot, so the wait is visible in the
+		// run's own JSON and on the run page.
+		{
+			long long q = g_ci.runs[idx].queued_at ? g_ci.runs[idx].queued_at : g_ci.runs[idx].created_at;
+			g_ci.runs[idx].wait_ms = ((long long)time(NULL) - q) * 1000L;
+			if (g_ci.runs[idx].wait_ms < 0) g_ci.runs[idx].wait_ms = 0;
+		}
 		ci_run local = g_ci.runs[idx];
 		pthread_mutex_unlock(&g_ci.mu);
 
@@ -3513,6 +3522,11 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 	snprintf(r->state, sizeof(r->state), "queued");
 	snprintf(r->steps, sizeof(r->steps), "%s", (steps && steps[0]) ? steps : repo->default_steps);
 	r->created_at = (long long)time(NULL);
+	r->queued_at = r->created_at;
+	// A run asked for by a person outranks a run that arrived on a webhook, and a run
+	// of a repo that is currently red outranks a run of a repo that was green.
+	r->requeued = (event && (strcmp(event, "api") == 0 || strcmp(event, "manual") == 0)) ? 1 : 0;
+	r->priority = ci_priority_for(repo->full_name, r->requeued);
 	g_ci.queued++;
 	persist_run_files(r, NULL);
 	char queued_ev[1024];
