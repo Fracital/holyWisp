@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<rect width="256" height="256" rx="48" fill="#654ff0"/>
+<path d="M88 0h80a40 40 0 0 1-80 0z" fill="#8b7bff"/>
+<text x="128" y="170" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="800" font-size="104" fill="#f7df1e">JS</text>
+<text x="128" y="226" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="34" fill="#ffffff">wasm</text>
+</svg>
