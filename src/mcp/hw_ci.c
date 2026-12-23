@@ -1058,6 +1058,7 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 // The queue helpers, defined further down next to ci_worker_thread.
 static void ci_repo_set_red(const char *repo, int red);
 static int ci_priority_for(const char *repo, int requeued);
+static int ci_queue_depth(void);
 
 typedef struct {
 	char name[32];
@@ -1456,12 +1457,14 @@ static void persist_run_files(const ci_run *r, const char *log_text) {
 		        "\"ghInstallationId\":%llu,\"ghCheckRunId\":%llu,"
 		        "\"sandboxed\":%s,\"hasTargets\":%s,\"durationMs\":%ld,\"worktreeSetupMs\":%ld,\"bwrapSetupMs\":%ld,"
 		        "\"depInstallMs\":%ld,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
+		        "\"queueDepth\":%d,\"queueWaitMs\":%lld,\"queuePriority\":%d,\"requeued\":%s,"
 		        "\"error\":\"%s\",\"url\":\"%s/runs/%s\",\"targetUrl\":\"%s/runs/%s\",\"steps\":[",
 		        r->id, r->repo, r->slug, r->branch, r->sha, r->event, r->state, r->runner[0] ? r->runner : "devbox",
 		        status_str, concl_json, (long)getpid(), wstart, now_s, (unsigned long long)r->gh_installation_id,
 		        (unsigned long long)r->gh_check_run_id, r->sandboxed ? "true" : "false",
 		        r->target_count > 0 ? "true" : "false", r->duration_ms, r->worktree_setup_ms, r->bwrap_setup_ms,
-		        r->dep_install_ms, r->created_at, r->started_at ? r->started_at : r->created_at, r->finished_at, e_err,
+		        r->dep_install_ms, r->created_at, r->started_at ? r->started_at : r->created_at, r->finished_at,
+		        ci_queue_depth(), r->wait_ms, r->priority, r->requeued ? "true" : "false", e_err,
 		        g_ci.secrets.public_url, r->id, g_ci.secrets.public_url, r->id);
 		for (int i = 0; i < r->step_count && i < MAX_CI_STEPS; i++) {
 			const ci_step_result *sr = &r->step_results[i];
@@ -3371,6 +3374,16 @@ static void execute_ci_run(ci_run *r) {
 // Red is remembered until a run of that repo succeeds.
 static int g_ci_repo_red[64];
 static char g_ci_repo_red_name[64][128];
+
+// How many runs are waiting for a slot. Reported in each run's JSON so the wait is
+// visible instead of silent.
+static int ci_queue_depth(void) {
+	int n = 0;
+	for (int i = 0; i < g_ci.count; i++) {
+		if (strcmp(g_ci.runs[i].state, "queued") == 0) n++;
+	}
+	return n;
+}
 
 static int ci_repo_is_red(const char *repo) {
 	if (!repo || !repo[0]) return 0;
