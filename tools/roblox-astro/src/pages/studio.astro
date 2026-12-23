@@ -397,12 +397,18 @@
               };
             }
           } catch {}
-          const maybeLaunchStudio = () => {
-            if (studioLaunched || noLaunch) return;
+          let studioGpuRetried = false;
+          const maybeLaunchStudio = (force = false) => {
+            if (noLaunch) return;
+            if (studioLaunched && !force) return;
+            if (force) {
+              if (studioGpuRetried) return;
+              studioGpuRetried = true;
+            }
             studioLaunched = true;
             diag.studioLaunched = true;
             try {
-              xnu.xnu.type('pgrep -x RobloxStudio >/dev/null || launchctl asuser 501 /usr/bin/open -a /Applications/RobloxStudio.app &\n');
+              xnu.xnu.type('pgrep -x RobloxStudio >/dev/null || (launchctl asuser 501 /usr/local/bin/launch-roblox-studio.sh &)\n');
             } catch {}
           };
           const hideHud = () => {
@@ -472,10 +478,10 @@
               } else if (!useGpu && kind === 'frame' && data?.content) {
                 fitViewport();
                 hideHud();
-              } else if (kind === 'gpuFrame' && data?.n >= 3) {
+              } else if (kind === 'gpuFrame' && data?.n >= 1) {
                 fitViewport();
                 const studioSeen = /STUDIO_LAUNCHING|RobloxStudio/.test(consoleTail);
-                if (data.n === 3) maybeLaunchStudio();
+                if (data.n === 1) maybeLaunchStudio(true);
                 if (data.n >= 15 || (studioSeen && data.n >= 3)) hideHud();
                 if (data.n === 120 && studioLaunched && studioSeen) maybeAutoSave();
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
