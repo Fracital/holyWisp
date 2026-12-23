@@ -909,6 +909,50 @@ static void check_disk_worktrees(const char *user_home, hw_doctor_report *r) {
 	}
 }
 
+/* Removes a directory tree without following symlinks. Depth-bounded. */
+static int rm_tree(const char *path, int depth) {
+	struct stat st;
+	if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+	if (!S_ISDIR(st.st_mode)) return unlink(path);
+	if (depth > 32) return -1;
+	DIR *d = opendir(path);
+	if (!d) return -1;
+	struct dirent *e;
+	int rc = 0;
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+		char child[PATH_MAX];
+		int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+		if (n <= 0 || (size_t)n >= sizeof(child) || rm_tree(child, depth + 1) != 0) rc = -1;
+	}
+	closedir(d);
+	return rc == 0 ? rmdir(path) : -1;
+}
+
+/* The npm-era install left mcp/cli.mjs and mcp/server.mjs under <home>/mcp and a shim that ran
+ * them with node. Nothing in the native install reads that tree; setup removes it, doctor fails
+ * on it, so a Node entry point cannot linger and win again. Silent when the tree is absent. */
+static void check_stale_node_tree(const char *home_dir, int fix, hw_doctor_report *r) {
+	char mcp_dir[PATH_MAX];
+	char cli[PATH_MAX];
+	char srv[PATH_MAX];
+	snprintf(mcp_dir, sizeof(mcp_dir), "%.*s/mcp", (int)(sizeof(mcp_dir) - 5), home_dir);
+	snprintf(cli, sizeof(cli), "%.*s/cli.mjs", (int)(sizeof(cli) - 10), mcp_dir);
+	snprintf(srv, sizeof(srv), "%.*s/server.mjs", (int)(sizeof(srv) - 13), mcp_dir);
+	if (access(cli, F_OK) != 0 && access(srv, F_OK) != 0) return;
+	if (!fix) {
+		report_add(r, "node-tree", HW_CHECK_FAIL, 0, "stale Node.js tree %s (run holywisp setup to remove it)",
+		           mcp_dir);
+		return;
+	}
+	if (rm_tree(mcp_dir, 0) != 0) {
+		report_add(r, "node-tree", HW_CHECK_FAIL, 1, "cannot remove stale Node.js tree %s: %s", mcp_dir,
+		           strerror(errno));
+		return;
+	}
+	report_add(r, "node-tree", HW_CHECK_FIXED, 0, "removed stale Node.js tree %s", mcp_dir);
+}
+
 static int run_internal(const hw_doctor_opts *opts, int fix, hw_doctor_report *report) {
 	memset(report, 0, sizeof(*report));
 	char user_home[PATH_MAX];
@@ -942,6 +986,7 @@ static int run_internal(const hw_doctor_opts *opts, int fix, hw_doctor_report *r
 	check_config(home_dir, etc_dir, is_server, fix, report);
 	check_binary(opts, home_dir, bin_dir, fix, report, target_bin, sizeof(target_bin));
 	check_mcp_shim(opts, home_dir, bin_dir, fix, report);
+	check_stale_node_tree(home_dir, fix, report);
 	check_shared_libs(target_bin, report);
 	check_npmrc(user_home, fix, report);
 	check_registry(opts, registry_url, report);

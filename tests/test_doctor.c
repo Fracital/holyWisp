@@ -163,13 +163,49 @@ static void test_doctor_detects_and_setup_repairs(void) {
 	const char *node_shim = "#!/bin/sh\nexec node /opt/holyWisp/mcp/server.mjs \"$@\"\n";
 	write_file(shim_path, node_shim, strlen(node_shim), 0755);
 
+	/* A Node-era ~/.holywisp/mcp tree and a Node holywisp shim, as the old installer left them. */
+	char mcp_dir[PATH_MAX], mcp_lib[PATH_MAX], mcp_cli[PATH_MAX], mcp_deep[PATH_MAX], main_shim[PATH_MAX];
+	join_path(mcp_dir, sizeof(mcp_dir), home_dir, "mcp");
+	join_path(mcp_lib, sizeof(mcp_lib), home_dir, "mcp/lib");
+	join_path(mcp_cli, sizeof(mcp_cli), home_dir, "mcp/cli.mjs");
+	join_path(mcp_deep, sizeof(mcp_deep), home_dir, "mcp/lib/updater.mjs");
+	join_path(main_shim, sizeof(main_shim), bin_dir, "holywisp");
+	CHECK(mkdir(mcp_dir, 0755) == 0, "mkdir mcp");
+	CHECK(mkdir(mcp_lib, 0755) == 0, "mkdir mcp/lib");
+	write_file(mcp_cli, "x\n", 2, 0644);
+	write_file(mcp_deep, "x\n", 2, 0644);
+	const char *node_main = "#!/bin/sh\nexec \"${HOLYWISP_NODE_BIN:-node}\" '/home/u/.holywisp/mcp/cli.mjs' \"$@\"\n";
+	write_file(main_shim, node_main, strlen(node_main), 0755);
+
 	hw_doctor_report r5;
 	CHECK_EQ(hw_doctor_run(&opts, &r5), 1);
 	CHECK_EQ(find_check(&r5, "mcp-shim")->status, HW_CHECK_FAIL);
+	CHECK_EQ(find_check(&r5, "node-tree")->status, HW_CHECK_FAIL);
+	CHECK(stat(mcp_cli, &st) == 0, "doctor must not remove the stale tree");
 
 	hw_doctor_report r6;
 	CHECK_EQ(hw_setup_run(&opts, &r6), 0);
 	CHECK_EQ(find_check(&r6, "mcp-shim")->status, HW_CHECK_FIXED);
+	CHECK_EQ(find_check(&r6, "node-tree")->status, HW_CHECK_FIXED);
+	CHECK(stat(mcp_dir, &st) != 0, "setup must remove the stale Node tree");
+
+	/* Neither generated shim may mention node, npm, cli.mjs or HOLYWISP_NODE_BIN; both exec the native binary. */
+	const char *shims[2] = {main_shim, shim_path};
+	for (int i = 0; i < 2; i++) {
+		char body[4096];
+		int fd = open(shims[i], O_RDONLY);
+		CHECK(fd >= 0, "open %s", shims[i]);
+		ssize_t n = read(fd, body, sizeof(body) - 1);
+		CHECK(n > 0, "read %s", shims[i]);
+		close(fd);
+		body[n] = '\0';
+		CHECK(strstr(body, "node") == NULL, "shim %s mentions node: %s", shims[i], body);
+		CHECK(strstr(body, "npm") == NULL, "shim %s mentions npm: %s", shims[i], body);
+		CHECK(strstr(body, "cli.mjs") == NULL, "shim %s mentions cli.mjs: %s", shims[i], body);
+		CHECK(strstr(body, "HOLYWISP_NODE_BIN") == NULL, "shim %s mentions HOLYWISP_NODE_BIN", shims[i]);
+		CHECK(strstr(body, "/bin/holywisp-bin'") != NULL, "shim %s must exec the native holywisp-bin: %s", shims[i],
+		      body);
+	}
 
 	/* 6. Valid HWSM ABI-1 shm header passes doctor. */
 	uint8_t valid_hdr[16];
