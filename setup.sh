@@ -315,10 +315,10 @@ backup_stale() {
   fi
   if [ -L "$dest" ]; then
     why="symlink to $(readlink "$dest" 2>/dev/null || echo '?')"
-  elif grep -Eqs 'HOLYWISP_NODE_BIN|cli\.mjs|server\.mjs|exec "?node' "$dest" 2>/dev/null; then
-    why="Node.js shim"
   elif [ "$(magic_kind "$dest")" != "other" ]; then
     why="native binary"
+  elif grep -Eqs 'HOLYWISP_NODE_BIN|cli\.mjs|server\.mjs|exec "?node' "$dest" 2>/dev/null; then
+    why="Node.js shim"
   else
     why="not a native holywisp shim"
   fi
@@ -501,9 +501,23 @@ fi
 audit_one "$HOME/.local/bin/holywisp"
 audit_one "$INSTALLED_SHIM"
 audit_one "$NATIVE_BIN"
+audit_one "$HOME/.holywisp/bin/holywisp"
+audit_one "$HOME/.holywisp/bin/holywisp-bin"
+audit_one "$HOME/.local/libexec/holywisp"
+audit_one "$HOME/.local/libexec/holywisp-bin"
+audit_one "$HOME/.local/libexec/holywisp/holywisp"
+audit_one "$HOME/.local/libexec/holywisp/holywisp-bin"
 audit_one "/usr/local/bin/holywisp"
+audit_one "/usr/local/libexec/holywisp"
 audit_one "$HOME/bin/holywisp"
 audit_one "/usr/bin/holywisp"
+OLD_IFS="$IFS"
+IFS=':'
+for pdir in ${PATH:-}; do
+  [ -n "$pdir" ] || continue
+  audit_one "$pdir/holywisp"
+done
+IFS="$OLD_IFS"
 
 if [ -n "$SHADOW" ] && [ "$SHADOW" != "$INSTALLED_SHIM" ] &&
   [ "$(readlink -f "$SHADOW" 2>/dev/null || echo "$SHADOW")" != "$(readlink -f "$INSTALLED_SHIM" 2>/dev/null || echo "$INSTALLED_SHIM")" ]; then

@@ -17,9 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <sys/stat.h>
-#include <utime.h>
 
 static void write_file(const char *path, const void *data, size_t len, mode_t mode) {
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
@@ -314,6 +314,12 @@ static void test_shim_with_missing_target_fails(void) {
 	CHECK(n > 0 && (size_t)n < sizeof(content), "shim text");
 	write_file(shim, content, (size_t)n, 0755);
 
+	char mcp_shim[PATH_MAX];
+	join_path(mcp_shim, sizeof(mcp_shim), bin_dir, "holywisp-mcp");
+	int mn = snprintf(content, sizeof(content), "#!/bin/sh\nexec '%s' mcp \"$@\"\n", target);
+	CHECK(mn > 0 && (size_t)mn < sizeof(content), "mcp shim text");
+	write_file(mcp_shim, content, (size_t)mn, 0755);
+
 	hw_doctor_opts opts;
 	memset(&opts, 0, sizeof(opts));
 	opts.user_home = user_home;
@@ -330,6 +336,11 @@ static void test_shim_with_missing_target_fails(void) {
 	CHECK_EQ(c->status, HW_CHECK_FAIL);
 	CHECK(strstr(c->detail, target) != NULL, "target path not named: %s", c->detail);
 	CHECK(strstr(c->detail, "does not exist") != NULL, "reason not given: %s", c->detail);
+	const hw_doctor_check *mc = find_check(&r, "mcp-shim");
+	CHECK(mc != NULL, "mcp-shim check missing");
+	CHECK_EQ(mc->status, HW_CHECK_FAIL);
+	CHECK(strstr(mc->detail, target) != NULL, "mcp target path not named: %s", mc->detail);
+	CHECK(strstr(mc->detail, "does not exist") != NULL, "mcp reason not given: %s", mc->detail);
 	rm_rf_simple(root);
 }
 
@@ -513,6 +524,109 @@ static void test_setup_refuses_older_binary(void) {
 	rm_rf_simple(root);
 }
 
+#if defined(__linux__)
+#include <elf.h>
+static void test_doctor_fails_on_broken_elf_soname(void) {
+	char root[PATH_MAX];
+	hw_test_tmp(root, sizeof(root), "hw-doc-so");
+	CHECK(mkdtemp(root) != NULL, "mkdtemp failed");
+	char user_home[PATH_MAX], home_dir[PATH_MAX], bin_dir[PATH_MAX], native_dir[PATH_MAX], native[PATH_MAX];
+	char shim[PATH_MAX], mcp_shim[PATH_MAX];
+	join_path(user_home, sizeof(user_home), root, "user");
+	join_path(home_dir, sizeof(home_dir), root, "user/.holywisp");
+	join_path(native_dir, sizeof(native_dir), home_dir, "bin");
+	join_path(bin_dir, sizeof(bin_dir), root, "user/.local/bin");
+	join_path(native, sizeof(native), native_dir, "holywisp-bin");
+	join_path(shim, sizeof(shim), bin_dir, "holywisp");
+	join_path(mcp_shim, sizeof(mcp_shim), bin_dir, "holywisp-mcp");
+	CHECK(mkdir(user_home, 0755) == 0, "mkdir user_home");
+	CHECK(mkdir(home_dir, 0700) == 0, "mkdir home_dir");
+	CHECK(mkdir(native_dir, 0755) == 0, "mkdir native_dir");
+	char d1[PATH_MAX];
+	join_path(d1, sizeof(d1), user_home, ".local");
+	CHECK(mkdir(d1, 0755) == 0, "mkdir .local");
+	CHECK(mkdir(bin_dir, 0755) == 0, "mkdir bin_dir");
+
+	/* Copy /proc/self/exe into native, then mutate the first DT_NEEDED string in-place so it cannot resolve. */
+	int sfd = open("/proc/self/exe", O_RDONLY);
+	CHECK(sfd >= 0, "open /proc/self/exe");
+	struct stat st;
+	CHECK_EQ(fstat(sfd, &st), 0);
+	size_t sz = (size_t)st.st_size;
+	uint8_t *buf = malloc(sz);
+	CHECK(buf != NULL, "malloc");
+	size_t off = 0;
+	while (off < sz) {
+		ssize_t r = read(sfd, buf + off, sz - off);
+		CHECK(r > 0, "read /proc/self/exe");
+		off += (size_t)r;
+	}
+	close(sfd);
+
+	Elf64_Ehdr *eh = (Elf64_Ehdr *)buf;
+	Elf64_Phdr *ph = (Elf64_Phdr *)(buf + eh->e_phoff);
+	const Elf64_Phdr *pdyn = NULL;
+	for (size_t i = 0; i < eh->e_phnum; i++) {
+		if (ph[i].p_type == PT_DYNAMIC) pdyn = &ph[i];
+	}
+	CHECK(pdyn != NULL, "test binary must have PT_DYNAMIC");
+	Elf64_Dyn *dyn = (Elf64_Dyn *)(buf + pdyn->p_offset);
+	size_t ndyn = (size_t)(pdyn->p_filesz / sizeof(Elf64_Dyn));
+	uint64_t strtab_va = 0, strsz = 0;
+	for (size_t i = 0; i < ndyn && dyn[i].d_tag != DT_NULL; i++) {
+		if (dyn[i].d_tag == DT_STRTAB) strtab_va = dyn[i].d_un.d_ptr;
+		if (dyn[i].d_tag == DT_STRSZ) strsz = dyn[i].d_un.d_val;
+	}
+	size_t strtab_off = 0;
+	for (size_t i = 0; i < eh->e_phnum; i++) {
+		if (ph[i].p_type == PT_LOAD && strtab_va >= ph[i].p_vaddr && strtab_va < ph[i].p_vaddr + ph[i].p_filesz) {
+			strtab_off = (size_t)(ph[i].p_offset + (strtab_va - ph[i].p_vaddr));
+			break;
+		}
+	}
+	CHECK(strtab_off > 0 && strtab_off + strsz <= sz, "strtab_off");
+	int patched = 0;
+	for (size_t i = 0; i < ndyn && dyn[i].d_tag != DT_NULL; i++) {
+		if (dyn[i].d_tag == DT_NEEDED && dyn[i].d_un.d_val < strsz) {
+			char *name = (char *)(buf + strtab_off + dyn[i].d_un.d_val);
+			if (strlen(name) >= 6) {
+				memcpy(name, "libzz!", 6);
+				patched = 1;
+				break;
+			}
+		}
+	}
+	CHECK(patched == 1, "patched DT_NEEDED");
+	write_file(native, buf, sz, 0755);
+	free(buf);
+
+	char content[PATH_MAX * 2];
+	int n = snprintf(content, sizeof(content), "#!/bin/sh\nexec '%s' \"$@\"\n", native);
+	write_file(shim, content, (size_t)n, 0755);
+	n = snprintf(content, sizeof(content), "#!/bin/sh\nexec '%s' mcp \"$@\"\n", native);
+	write_file(mcp_shim, content, (size_t)n, 0755);
+
+	hw_doctor_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.user_home = user_home;
+	opts.home_dir = home_dir;
+	opts.bin_dir = bin_dir;
+	opts.path_env = bin_dir;
+	opts.self_bin = native;
+	opts.offline = 1;
+	opts.skip_system_probes = 1;
+	opts.is_server_override = 0;
+
+	hw_doctor_report r;
+	CHECK_EQ(hw_doctor_run(&opts, &r), 1);
+	const hw_doctor_check *c = find_check(&r, "shared-libs");
+	CHECK(c != NULL, "shared-libs check missing");
+	CHECK_EQ(c->status, HW_CHECK_FAIL);
+	CHECK(strstr(c->detail, "is not available on this system") != NULL, "plain-words message missing: %s", c->detail);
+	rm_rf_simple(root);
+}
+#endif
+
 int main(void) {
 	RUN(test_sha256_file_known);
 	RUN(test_doctor_detects_and_setup_repairs);
@@ -522,5 +636,8 @@ int main(void) {
 	RUN(test_setup_refuses_worktree_binary);
 	RUN(test_setup_refuses_sibling_checkout_binary);
 	RUN(test_setup_refuses_older_binary);
+#if defined(__linux__)
+	RUN(test_doctor_fails_on_broken_elf_soname);
+#endif
 	return 0;
 }

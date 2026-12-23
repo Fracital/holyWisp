@@ -247,7 +247,8 @@ static int self_version_cmp(const long a[3], const long b[3]) {
 	return 0;
 }
 
-/* True when the first bytes of the file are what the platform's loader runs (ELF on Linux, Mach-O on macOS). */
+/* True when the first bytes of the file are what the platform's loader runs (ELF on Linux, Mach-O on macOS,
+ * PE elsewhere). */
 static int self_has_native_magic(const char *path) {
 	unsigned char m[4];
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -261,8 +262,23 @@ static int self_has_native_magic(const char *path) {
 #elif defined(__linux__)
 	return m[0] == 0x7f && m[1] == 'E' && m[2] == 'L' && m[3] == 'F';
 #else
-	return 1;
+	return m[0] == 'M' && m[1] == 'Z'; /* a PE (Windows) executable */
 #endif
+}
+
+static void self_cleanup_stage(const char *extract_dir, const char *staged_path) {
+	if (!extract_dir || !extract_dir[0]) return;
+	if (staged_path && staged_path[0]) {
+		(void)unlink(staged_path);
+		char dir_copy[800];
+		snprintf(dir_copy, sizeof(dir_copy), "%s", staged_path);
+		char *slash = strrchr(dir_copy, '/');
+		if (slash) {
+			*slash = '\0';
+			if (strcmp(dir_copy, extract_dir) != 0) (void)rmdir(dir_copy);
+		}
+	}
+	(void)rmdir(extract_dir);
 }
 
 int hw_hnpm_self_install_cli(int argc, char **argv) {
@@ -438,6 +454,7 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		        "holywisp self-install: %s is not a native executable for this platform. "
 		        "Keeping the installed binary; nothing was changed.\n",
 		        staged_path);
+		self_cleanup_stage(extract_dir, staged_path);
 		return 1;
 	}
 	char need_missing[256];
@@ -450,6 +467,7 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		        "holywisp self-install: the downloaded binary cannot load here: %s. "
 		        "Keeping the installed binary; nothing was changed.\n",
 		        text);
+		self_cleanup_stage(extract_dir, staged_path);
 		return 1;
 	}
 	char to_ver[160];
@@ -458,6 +476,7 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 		        "holywisp self-install: %s does not run or has no 'version' verb (%s). Nothing was changed.\n"
 		        "The latest release has no usable native binary yet.\n",
 		        staged_path, to_ver[0] ? to_ver : "no output");
+		self_cleanup_stage(extract_dir, staged_path);
 		return 1;
 	}
 	char from_ver[160];
@@ -487,7 +506,9 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 			snprintf(from_ver, sizeof(from_ver), "unreadable");
 		}
 	}
-	if (old_runs && strcmp(release_tag, "latest") == 0 && !getenv("HOLYWISP_ALLOW_DOWNGRADE")) {
+	const char *allow_dg = getenv("HOLYWISP_ALLOW_DOWNGRADE");
+	int allow_downgrade = allow_dg && allow_dg[0] && strcmp(allow_dg, "0") != 0;
+	if (old_runs && strcmp(release_tag, "latest") == 0 && !allow_downgrade) {
 		long vf[3], vt[3];
 		if (self_parse_version(from_ver, vf) == 0 && self_parse_version(to_ver, vt) == 0 &&
 		    self_version_cmp(vt, vf) < 0) {
@@ -495,6 +516,7 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 			        "holywisp self-install: the downloaded binary reports %s, older than the installed %s. "
 			        "Keeping the installed binary; nothing was changed.\n",
 			        to_ver, from_ver);
+			self_cleanup_stage(extract_dir, staged_path);
 			return 1;
 		}
 	}
@@ -510,18 +532,10 @@ int hw_hnpm_self_install_cli(int argc, char **argv) {
 	if (hw_hnpm_update_apply_staged(staged_path, native_bin) != 0) {
 		fprintf(stderr, "holywisp self-install: failed installing %s -> %s\n", staged_path, native_bin);
 		if (bak_path[0]) (void)rename(bak_path, native_bin);
+		self_cleanup_stage(extract_dir, staged_path);
 		return 1;
 	}
-	if (extract_dir[0]) {
-		/* The staging tree is <extract_dir>/holywisp-<platform>/holywisp. */
-		(void)unlink(staged_path);
-		char *slash = strrchr(staged_path, '/');
-		if (slash) {
-			*slash = '\0';
-			(void)rmdir(staged_path);
-		}
-		(void)rmdir(extract_dir);
-	}
+	self_cleanup_stage(extract_dir, staged_path);
 
 	/* Shims in the one layout install.sh and `holywisp setup` use: sh shims that exec holywisp-bin. This also
 	 * replaces an ELF or Node shim left at <bin>/holywisp by an older update. */
@@ -569,6 +583,11 @@ int hw_hnpm_self_update_cli(int argc, char **argv) {
 			apply_staged = argv[++i];
 		} else if (strcmp(argv[i], "--dest") == 0 && i + 1 < argc) {
 			dest = argv[++i];
+		} else if ((strcmp(argv[i], "--home") == 0 || strcmp(argv[i], "--bin-dir") == 0 ||
+		            strcmp(argv[i], "--source") == 0 || strcmp(argv[i], "--repo") == 0 ||
+		            strcmp(argv[i], "--release-base") == 0 || strcmp(argv[i], "--release-tag") == 0) &&
+		           i + 1 < argc) {
+			i++;
 		} else if (argv[i][0] != '-') {
 			target = argv[i];
 		}

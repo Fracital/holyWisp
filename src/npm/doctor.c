@@ -471,8 +471,8 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 
 	if (fix && have_self) {
 		if (is_non_main_checkout_bin(self_bin)) {
-			report_add(r, "binary", HW_CHECK_WARN, 0,
-			           "refusing to install non-main checkout binary %s over %s", self_bin, native_bin);
+			report_add(r, "binary", HW_CHECK_WARN, 0, "refusing to install non-main checkout binary %s over %s",
+			           self_bin, native_bin);
 			snprintf(out_target_bin, out_cap, "%s", native_bin);
 			return;
 		}
@@ -495,8 +495,8 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 			struct stat st_self, st_inst;
 			if (stat(self_bin, &st_self) == 0 && stat(native_bin, &st_inst) == 0 &&
 			    st_self.st_mtime < st_inst.st_mtime) {
-				report_add(r, "binary", HW_CHECK_WARN, 0,
-				           "refusing to overwrite newer %s with older build %s", native_bin, self_bin);
+				report_add(r, "binary", HW_CHECK_WARN, 0, "refusing to overwrite newer %s with older build %s",
+				           native_bin, self_bin);
 				snprintf(out_target_bin, out_cap, "%s", native_bin);
 				return;
 			}
@@ -532,6 +532,17 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 			char cur_shim[PATH_MAX * 4];
 			int cur_n = read_small_file(bin_shim, cur_shim, sizeof(cur_shim));
 			if (cur_n != sn || memcmp(cur_shim, expected_shim, (size_t)sn) != 0 || access(bin_shim, X_OK) != 0) {
+				if (cur_n >= 4 && (unsigned char)cur_shim[0] == 0x7f && cur_shim[1] == 'E' && cur_shim[2] == 'L' &&
+				    cur_shim[3] == 'F') {
+					char sbak[PATH_MAX];
+					time_t now = time(NULL);
+					struct tm tmv;
+					char stamp[32];
+					if (gmtime_r(&now, &tmv) && strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", &tmv) > 0 &&
+					    snprintf(sbak, sizeof(sbak), "%s.bak-%s", bin_shim, stamp) < (int)sizeof(sbak)) {
+						if (link(bin_shim, sbak) != 0) (void)copy_file_atomic(bin_shim, sbak, 0755);
+					}
+				}
 				if (write_shim_atomic(bin_shim, expected_shim, (size_t)sn) != 0) {
 					report_add(r, "binary", HW_CHECK_FAIL, 1, "failed to write %s: %s", bin_shim, strerror(errno));
 					snprintf(out_target_bin, out_cap, "%s", native_bin);
@@ -550,7 +561,8 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 	if (find_in_path(path_env, "holywisp", found, sizeof(found)) == 0) {
 		char sha[65];
 		char shim_target[PATH_MAX];
-		if (shim_exec_target(found, shim_target, sizeof(shim_target)) == 0 && access(shim_target, X_OK) != 0) {
+		int is_shim = (shim_exec_target(found, shim_target, sizeof(shim_target)) == 0);
+		if (is_shim && access(shim_target, X_OK) != 0) {
 			/* A shim that execs a binary which is not there is not an installed holywisp. */
 			snprintf(out_target_bin, out_cap, "%s", shim_target);
 			report_add(r, "binary", HW_CHECK_FAIL, 0,
@@ -563,7 +575,8 @@ static void check_binary(const hw_doctor_opts *opts, const char *home_dir, const
 			snprintf(out_target_bin, out_cap, "%s", found);
 			return;
 		}
-		snprintf(out_target_bin, out_cap, "%s", access(native_bin, X_OK) == 0 ? native_bin : found);
+		snprintf(out_target_bin, out_cap, "%s",
+		         is_shim ? shim_target : (access(native_bin, X_OK) == 0 ? native_bin : found));
 		report_add(r, "binary", HW_CHECK_PASS, 0, "%s (v%s%s, sha256=%.16s...)", found, HW_VERSION, HW_VERSION_SUFFIX,
 		           sha);
 		return;
@@ -637,6 +650,13 @@ static void check_mcp_shim(const hw_doctor_opts *opts, const char *home_dir, con
 	}
 	if (!shim_is_native_and_exec(check_path, target)) {
 		report_add(r, "mcp-shim", HW_CHECK_FAIL, 0, "%s is not executable or still references Node/JS", check_path);
+		return;
+	}
+	char mcp_target[PATH_MAX];
+	if (shim_exec_target(check_path, mcp_target, sizeof(mcp_target)) == 0 && access(mcp_target, X_OK) != 0) {
+		report_add(r, "mcp-shim", HW_CHECK_FAIL, 0,
+		           "%s is a shim whose target %s does not exist (%s); reinstall with install.sh", check_path,
+		           mcp_target, strerror(errno));
 		return;
 	}
 	report_add(r, "mcp-shim", HW_CHECK_PASS, 0, "%s is executable and targets native binary", check_path);
