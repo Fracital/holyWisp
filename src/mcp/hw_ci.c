@@ -931,10 +931,22 @@ static int run_exec_capture_binds(const char *cwd, const char *const argv[], con
 			// has, and it is inherited by every compiler the step starts.
 			{
 				char limit_cmd[64];
-				snprintf(limit_cmd, sizeof(limit_cmd), "ulimit -v %ld; ", (long)(HW_CI_SANDBOX_AS_LIMIT_MB * 1024L));
-				bargv[bi++] = "/bin/sh";
-				bargv[bi++] = "-c";
-				bargv[bi++] = limit_cmd;
+				// The address-space ceiling a step runs under. An operator can raise it
+				// with HW_CI_SANDBOX_AS_LIMIT_MB, and can switch it off with 0, which is
+				// what the throttle comparison measures.
+				long limit_mb = HW_CI_SANDBOX_AS_LIMIT_MB;
+				const char *limit_env = getenv("HW_CI_SANDBOX_AS_LIMIT_MB");
+				if (limit_env && limit_env[0]) {
+					char *end = NULL;
+					long v = strtol(limit_env, &end, 10);
+					if (end != limit_env && v >= 0) limit_mb = v;
+				}
+				if (limit_mb > 0) {
+					snprintf(limit_cmd, sizeof(limit_cmd), "ulimit -v %ld; ", limit_mb * 1024L);
+					bargv[bi++] = "/bin/sh";
+					bargv[bi++] = "-c";
+					bargv[bi++] = limit_cmd;
+				}
 			}
 			for (int i = 0; argv[i] && bi < 510; i++) bargv[bi++] = argv[i];
 			bargv[bi] = NULL;
