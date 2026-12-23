@@ -7,9 +7,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HW_VERSION "0.5.6"
+#ifndef HW_VERSION
+#define HW_VERSION "0.5.8" // overridden by CMakeLists.txt PROJECT_VERSION
+#endif
 #ifndef HW_VERSION_SUFFIX
 #define HW_VERSION_SUFFIX "" // set at build time to a git commit, e.g. "+abc123"
+#endif
+
+// Clang 18 and later (zig's, for one) can be told to leave 512-bit vectors off, and a function that
+// asks for avx512f then has to ask for evex512 too. Older clang and GCC take neither the name nor
+// the need, so for them it is empty. Used as target(HW_EVEX512 "avx512f,...").
+#if defined(__clang__) && __clang_major__ >= 18
+#define HW_EVEX512 "evex512,"
+#else
+#define HW_EVEX512 ""
 #endif
 
 #define HW_UNUSED                        __attribute__((unused))

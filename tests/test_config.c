@@ -678,6 +678,33 @@ static void test_egress_source_pool(void) {
 	CHECK(hw_server_config_validate(&cfg, err, sizeof(err)) != 0, "reject >16 addresses");
 }
 
+static void test_version_matches_cmake_project(void) {
+#ifdef HW_CMAKE_SOURCE_DIR
+	FILE *f = fopen(HW_CMAKE_SOURCE_DIR "/CMakeLists.txt", "r");
+	CHECK(f != NULL, "open CMakeLists.txt");
+	char line[256];
+	char cmake_ver[64] = "";
+	while (fgets(line, sizeof(line), f)) {
+		const char *p = strstr(line, "project(holyWisp VERSION ");
+		if (p) {
+			p += strlen("project(holyWisp VERSION ");
+			size_t i = 0;
+			while (p[i] && p[i] != ' ' && p[i] != '\t' && p[i] != '\n' && p[i] != ')' && i + 1 < sizeof(cmake_ver)) {
+				cmake_ver[i] = p[i];
+				i++;
+			}
+			cmake_ver[i] = '\0';
+			break;
+		}
+	}
+	fclose(f);
+	CHECK(cmake_ver[0] != '\0', "parsed project(holyWisp VERSION ...)");
+	CHECK(strcmp(HW_VERSION, cmake_ver) == 0, "HW_VERSION must match CMakeLists.txt PROJECT_VERSION");
+#else
+	CHECK(HW_VERSION[0] != '\0', "HW_VERSION non-empty");
+#endif
+}
+
 int main(void) {
 	RUN(test_inline_comments_and_quotes);
 	RUN(test_bad_value_reports_line);
@@ -700,5 +727,6 @@ int main(void) {
 	RUN(test_shipped_configs);
 	RUN(test_internal_route_keys);
 	RUN(test_egress_source_pool);
+	RUN(test_version_matches_cmake_project);
 	return 0;
 }

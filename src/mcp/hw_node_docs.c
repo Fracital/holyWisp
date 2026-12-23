@@ -2868,7 +2868,7 @@ int hw_node_docs_search(const hw_node_docs_opts *opts, const char *query, const 
 		if (nd_resolve_version_live(opts, version_spec, &rel, err, err_cap) != 0) {
 			return -1;
 		}
-		snprintf(target_vers[0], sizeof(target_vers[0]), "%s", rel.version);
+		snprintf(target_vers[0], sizeof(target_vers[0]), "%.*s", (int)(sizeof(target_vers[0]) - 1), rel.version);
 		ver_count = 1;
 	} else {
 		// Prefer already-cached versions (up to 3 newest); if none cached yet, use latest LTS + previous LTS.
@@ -2877,7 +2877,8 @@ int hw_node_docs_search(const hw_node_docs_opts *opts, const char *query, const 
 		if (cn > 0) {
 			ver_count = cn < 3 ? cn : 3;
 			for (size_t i = 0; i < ver_count; i++) {
-				snprintf(target_vers[i], sizeof(target_vers[i]), "%s", cached_vers[i]);
+				snprintf(target_vers[i], sizeof(target_vers[i]), "%.*s", (int)(sizeof(target_vers[i]) - 1),
+				         cached_vers[i]);
 			}
 		} else {
 			hw_node_release *list = NULL;
@@ -2890,7 +2891,8 @@ int hw_node_docs_search(const hw_node_docs_opts *opts, const char *query, const 
 				if (!list[i].is_lts || list[i].is_prerelease) continue;
 				if (list[i].major == seen_majors[0] || list[i].major == seen_majors[1]) continue;
 				seen_majors[ver_count] = list[i].major;
-				snprintf(target_vers[ver_count], sizeof(target_vers[ver_count]), "%s", list[i].version);
+				snprintf(target_vers[ver_count], sizeof(target_vers[ver_count]), "%.*s",
+				         (int)(sizeof(target_vers[ver_count]) - 1), list[i].version);
 				ver_count++;
 			}
 			free(list);

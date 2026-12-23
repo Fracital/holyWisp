@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(holyWisp VERSION 0.5.7 LANGUAGES C)
+project(holyWisp VERSION 0.5.8 LANGUAGES C)
 
 # Options ------------------------------------------------------------------------------------
 option(HW_WERROR "Treat warnings as errors" ON)
@@ -69,6 +69,7 @@ target_compile_options(hw_flags INTERFACE
 if(HW_WERROR)
   target_compile_options(hw_flags INTERFACE -Werror)
 endif()
+target_compile_definitions(hw_flags INTERFACE HW_VERSION="${PROJECT_VERSION}" HW_CMAKE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(HW_VERSION_SUFFIX)
   target_compile_definitions(hw_flags INTERFACE HW_VERSION_SUFFIX="${HW_VERSION_SUFFIX}")
 endif()
