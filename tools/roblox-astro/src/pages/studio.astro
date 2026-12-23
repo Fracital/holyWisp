@@ -130,8 +130,8 @@
       const BASE = '/macos-studio';
       const q = new URLSearchParams(location.search);
       const wispUrl = q.get('wisp') || `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/wisp/`;
-      const manifestUrl = q.get('manifest') || `${BASE}/manifest.json`;
-      const chunksBase = `${BASE}/chunks/`;
+      const manifestUrl = q.get('manifest') || `${BASE}/os-bundle/manifest.json`;
+      const chunksBase = `${BASE}/os-bundle/chunks/`;
       const studioManifestUrl = q.get('studioManifest') || `${BASE}/studio-bundle/manifest.json`;
       const studioChunksBase = `${BASE}/studio-bundle/chunks/`;
       const snapshotUrl = q.get('snapshotUrl') || `${BASE}/snapshot.bin`;
@@ -259,7 +259,7 @@
           const diskUrl = q.get('disk')
             || osMan.diskUrl
             || osMan.imageUrl
-            || `${BASE}/roblox-studio-mac.img`;
+            || manifestUrl;
 
           const kernelUrl = hasSmp && q.get('cpus')
             ? `${BASE}/build/shared/xnu.wasm`
