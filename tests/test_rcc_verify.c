@@ -610,7 +610,11 @@ static void write_verify_schema(const char *path) {
 	    "{\"name\":\"C1\",\"type\":27,\"id\":52},{\"name\":\"Part0\",\"type\":28,\"id\":53},"
 	    "{\"name\":\"Part1\",\"type\":28,\"id\":54}]},"
 	    "{\"name\":\"Motor6D\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":60},{\"name\":\"C0\",\"type\":27,\"id\":61},"
-	    "{\"name\":\"C1\",\"type\":27,\"id\":62}]}"
+	    "{\"name\":\"C1\",\"type\":27,\"id\":62}]},"
+	    "{\"name\":\"Players\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":70}]},"
+	    "{\"name\":\"Player\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":71}]},"
+	    "{\"name\":\"Model\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":72}]},"
+	    "{\"name\":\"Humanoid\",\"props\":[{\"name\":\"Name\",\"type\":49,\"id\":73},{\"name\":\"Health\",\"type\":11,\"id\":74}]}"
 	    "]}\n";
 	write_file_bytes(path, k, sizeof(k) - 1u);
 }
@@ -633,14 +637,16 @@ static void write_verify_place(const char *path) {
 static void write_verify_replay(const char *path) {
 	static const uint8_t k_bulk_hdr[7] = {0x06, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01};
 	hw_buf rep = {0};
-	uint8_t svc_msg[13 + 1 + 2 * (1 + 8)];
+	uint8_t svc_msg[13 + 1 + 3 * (1 + 8)];
 	memset(svc_msg, 0, sizeof(svc_msg));
 	svc_msg[0] = 0x81;
-	svc_msg[13] = 2;
+	svc_msg[13] = 3;
 	svc_msg[15] = 100;
 	svc_msg[19] = 0;
 	svc_msg[24] = 101;
 	svc_msg[28] = 1;
+	svc_msg[33] = 102;
+	svc_msg[37] = 8;
 	append_replay_rec(&rep, 1, k_bulk_hdr, svc_msg, sizeof(svc_msg));
 	// 0xbf 0x01 <id u32 LE> <class u16 LE>: Backpack is class index 4 in write_verify_schema
 	static const uint8_t k_bp[] = {0xba, 0xbf, 0x01, 0x01, 0x00, 0x00, 0x60, 0x04, 0x00,
@@ -1069,6 +1075,12 @@ static void run_all(const char *phase, const char *base_dir) {
 		        "debug JSON arms.left/right.shoulder change on more than 10 ticks and span more than 0.2 rad");
 		verdict("arms.server_slew_bounded", js[0].nan == 0 && js[0].max_rate <= 9.5 && js[2].max_rate <= 9.5,
 		        "shoulder slew never exceeds the 9 rad/s cap the server declares");
+		int have_pre_lsho = 0;
+		float pre_lsho_r[9] = {0};
+		if (parts[P_LSHO].n > 0) {
+			memcpy(pre_lsho_r, parts[P_LSHO].s[parts[P_LSHO].n - 1].r, sizeof(pre_lsho_r));
+			have_pre_lsho = 1;
+		}
 		free_parts(parts);
 		// elbows: the server says R6 has no elbow joint
 		verdict("arms.elbow_driven_by_server",
@@ -1094,9 +1106,16 @@ static void run_all(const char *phase, const char *base_dir) {
 			collect(&B.c, fromB3, a_base, pv);
 			c0_report("arms.override_left.wire_left_shoulder_C0", &pv[P_LSHO]);
 			double c0rot = 0;
-			for (size_t i = 1; i < pv[P_LSHO].n; i++) {
-				double a = rot_angle_between(pv[P_LSHO].s[0].r, pv[P_LSHO].s[i].r) * 180.0 / M_PI;
-				if (a > c0rot) c0rot = a;
+			if (have_pre_lsho) {
+				for (size_t i = 0; i < pv[P_LSHO].n; i++) {
+					double a = rot_angle_between(pre_lsho_r, pv[P_LSHO].s[i].r) * 180.0 / M_PI;
+					if (a > c0rot) c0rot = a;
+				}
+			} else {
+				for (size_t i = 1; i < pv[P_LSHO].n; i++) {
+					double a = rot_angle_between(pv[P_LSHO].s[0].r, pv[P_LSHO].s[i].r) * 180.0 / M_PI;
+					if (a > c0rot) c0rot = a;
+				}
 			}
 			free_parts(pv);
 			verdict("arms.override_shoulder_reaches_target",
@@ -1187,13 +1206,13 @@ static void run_all(const char *phase, const char *base_dir) {
 		    "tool.weld_transform_on_wire", wb_r.found && wb_r.part0_off == 7 && fabs((double)wb_r.c0[1] + 1.0) < 0.01,
 		    "weld joins Right Arm (offset 7) with C0 position (0,-1,0) as decoded from the bytes a client receives");
 
-		// 2c. switch hand
+		// 2c. switch hand (record frame cursors before equip_slot, which broadcasts synchronously)
 		g_arm_n = 0;
 		g_tick_hook = arm_hook;
+		size_t fromB2 = B.c.n, fromC2 = C.c.n;
 		r = equip_slot(1, "left", &st);
 		printf("MCP live_equip_tool slot=1 hand=left status=%d body=%.300s\n", st, r);
 		free(r);
-		size_t fromB2 = B.c.n, fromC2 = C.c.n;
 		(void)drive(&A, &m, 1.5, 60, 60, tr, 4096);
 		g_tick_hook = NULL;
 		arm_report("tool.hold_left.server_state", 0, js);
