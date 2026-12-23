@@ -282,20 +282,25 @@
           }
           const wantSmp = hasSmp && Number(q.get('cpus') || 0) >= 2;
 
-          const kernelUrl = q.get('kernel') || (
-            wantSmp
-              ? `${BASE}/build/shared/xnu.wasm`
-              : has64
+          const staleKernel = q.get('kernel');
+          const staleKwemu = q.get('kwemu');
+          const upgradeKernel = wantSmp && (!staleKernel || staleKernel === `${BASE}/build/xnu.wasm` || staleKernel === `${BASE}/build/xnu32.wasm`);
+          const upgradeKwemu = wantSmp && (!staleKwemu || staleKwemu === `${BASE}/build/kwemu.wasm` || staleKwemu === `${BASE}/build/kwemu32.wasm`);
+
+          const kernelUrl = upgradeKernel
+            ? `${BASE}/build/shared/xnu.wasm`
+            : staleKernel || (
+              has64
                 ? `${BASE}/build/xnu.wasm`
                 : `${BASE}/build/xnu32.wasm`
-          );
-          const kwemuUrl = q.get('kwemu') || (
-            wantSmp
-              ? `${BASE}/build/shared/kwemu.wasm`
-              : has64
+            );
+          const kwemuUrl = upgradeKwemu
+            ? `${BASE}/build/shared/kwemu.wasm`
+            : staleKwemu || (
+              has64
                 ? `${BASE}/build/kwemu.wasm`
                 : `${BASE}/build/kwemu32.wasm`
-          );
+            );
 
           // Ensure xnu-metal-unkernel web/main.mjs creates and transfers its
           // OffscreenCanvas (#gpuscreen) for WebGPU Metal acceleration and resolves
