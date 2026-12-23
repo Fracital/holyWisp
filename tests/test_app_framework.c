@@ -978,6 +978,14 @@ static int pre101_ws_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 			conn->close(conn, 4001, "invalid session");
 			return 1;
 		}
+		if (strcmp(conn->path, "/ws-full") == 0) {
+			conn->close(conn, 1013, "room full");
+			return 1;
+		}
+		if (strcmp(conn->path, "/ws-custom") == 0) {
+			conn->close(conn, 4999, "custom refusal");
+			return 1;
+		}
 		if (strcmp(conn->path, "/ws-allow") == 0) {
 			const char *hello = "{\"type\":\"hello\"}";
 			conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)hello, strlen(hello));
@@ -990,8 +998,8 @@ static int pre101_ws_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_fr
 static const hw_app_module K_PRE101_WS_APP = {
     .abi_version = HW_APP_ABI_VERSION,
     .name = "pre101-test",
-    .default_mounts = {"/ws-deny", "/ws-unauth", "/ws-allow"},
-    .default_mount_count = 3,
+    .default_mounts = {"/ws-deny", "/ws-unauth", "/ws-full", "/ws-custom", "/ws-allow"},
+    .default_mount_count = 5,
     .init = pre101_ws_init,
     .on_http = NULL,
     .on_ws = pre101_ws_on_ws,
@@ -1087,7 +1095,23 @@ static void test_app_ws_pre101_refusal_and_accept(void) {
 	CHECK(strncmp(buf, "HTTP/1.1 401 Unauthorized\r\n", 27) == 0, "starts with 401 Unauthorized: %s", buf);
 	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on 401");
 
-	// 3. Accepted on OPEN -> HTTP 101 Switching Protocols + hello text frame arrives.
+	// 3. Denied on OPEN (1013) -> HTTP 503 Service Unavailable, zero 101 bytes.
+	ssize_t n2b = raw_ws_exchange(port, "/ws-full", buf, sizeof(buf), 1);
+	CHECK(n2b > 0, "received 503 response");
+	CHECK(strncmp(buf, "HTTP/1.1 503 Service Unavailable\r\n", 34) == 0, "starts with 503 Service Unavailable: %s", buf);
+	CHECK(strstr(buf, "Content-Length:") != NULL, "503 has Content-Length");
+	CHECK(strstr(buf, "Connection: close") != NULL, "503 has Connection: close");
+	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on 503");
+
+	// 4. Denied on OPEN with unmapped custom code (4999) -> default HTTP 403 Forbidden, zero 101 bytes.
+	ssize_t n2c = raw_ws_exchange(port, "/ws-custom", buf, sizeof(buf), 1);
+	CHECK(n2c > 0, "received default 403 response for unmapped 4999");
+	CHECK(strncmp(buf, "HTTP/1.1 403 Forbidden\r\n", 24) == 0, "starts with 403 Forbidden for 4999: %s", buf);
+	CHECK(strstr(buf, "Content-Length:") != NULL, "4999 has Content-Length");
+	CHECK(strstr(buf, "Connection: close") != NULL, "4999 has Connection: close");
+	CHECK(strstr(buf, "101 Switching Protocols") == NULL, "zero 101 bytes on 4999");
+
+	// 5. Accepted on OPEN -> HTTP 101 Switching Protocols + hello text frame arrives.
 	ssize_t n3 = raw_ws_exchange(port, "/ws-allow", buf, sizeof(buf), 0);
 	CHECK(n3 > 0, "received 101 response");
 	CHECK(strncmp(buf, "HTTP/1.1 101 Switching Protocols\r\n", 34) == 0, "starts with 101: %s", buf);
