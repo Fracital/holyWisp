@@ -3557,6 +3557,10 @@ static int cmd_pm_info(int argc, char **argv) {
 		return 2;
 	}
 	const char *use_reg = explicit_reg ? spec_reg : reg;
+	char reg_clean[256];
+	snprintf(reg_clean, sizeof(reg_clean), "%s", use_reg);
+	size_t rlen_clean = strlen(reg_clean);
+	while (rlen_clean > 0 && reg_clean[rlen_clean - 1] == '/') reg_clean[--rlen_clean] = '\0';
 	const char *req_ver = (opt_version && opt_version[0]) ? opt_version : spec_ver;
 
 	char tok[256] = "";
@@ -3569,15 +3573,16 @@ static int cmd_pm_info(int argc, char **argv) {
 	if (hw_hnpm_fetch_packument_catalog_first(spec_name, tok[0] ? tok : NULL, &resp, &resp_len, &status,
 	                                          &from_catalog) != 0 ||
 	    status < 200 || status >= 300) {
+		long err_st = status ? status : 404;
 		if (as_json) {
 			if (req_ver && req_ver[0]) {
 				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"status\":%ld,"
-				       "\"error\":\"not found\"}\n",
-				       use_reg, spec_name, req_ver, status ? status : 404);
+				       "\"error\":\"HTTP %ld\"}\n",
+				       reg_clean, spec_name, req_ver, err_st, err_st);
 			} else {
 				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"status\":%ld,"
-				       "\"error\":\"not found\"}\n",
-				       use_reg, spec_name, status ? status : 404);
+				       "\"error\":\"HTTP %ld\"}\n",
+				       reg_clean, spec_name, err_st, err_st);
 			}
 			free(resp);
 			return 1;
@@ -3585,7 +3590,7 @@ static int cmd_pm_info(int argc, char **argv) {
 		hw_tui_ctx etui;
 		hw_tui_init(&etui, stderr);
 		char emsg[640];
-		snprintf(emsg, sizeof(emsg), "%s not found in catalog (%s) or npmjs (HTTP %ld)", spec_name, use_reg, status);
+		snprintf(emsg, sizeof(emsg), "%s not found in catalog (%s) or npmjs (HTTP %ld)", spec_name, reg_clean, status);
 		hw_tui_error(&etui, "holywisp pm info", emsg,
 		             "run 'holywisp pm search <query>' or 'holywisp pm list' to verify the package name");
 		free(resp);
@@ -3600,7 +3605,7 @@ static int cmd_pm_info(int argc, char **argv) {
 			if (as_json) {
 				printf("{\"ok\":false,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"status\":404,"
 				       "\"error\":\"Version %s not found for package %s\"}\n",
-				       use_reg, spec_name, req_ver, req_ver, spec_name);
+				       reg_clean, spec_name, req_ver, req_ver, spec_name);
 			} else {
 				hw_tui_ctx etui;
 				hw_tui_init(&etui, stderr);
@@ -3612,7 +3617,7 @@ static int cmd_pm_info(int argc, char **argv) {
 			return 1;
 		}
 		if (as_json) {
-			printf("{\"ok\":true,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"versionInfo\":", use_reg,
+			printf("{\"ok\":true,\"registry\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"versionInfo\":", reg_clean,
 			       spec_name, resolved_ver);
 			fwrite(ver_json, 1, ver_len, stdout);
 			fputs(",\"package\":", stdout);
@@ -3625,8 +3630,9 @@ static int cmd_pm_info(int argc, char **argv) {
 		free(ver_json);
 	}
 	if (as_json) {
+		printf("{\"ok\":true,\"registry\":\"%s\",\"name\":\"%s\",\"package\":", reg_clean, spec_name);
 		fwrite(resp, 1, resp_len, stdout);
-		if (resp_len == 0 || resp[resp_len - 1] != '\n') putchar('\n');
+		fputs("}\n", stdout);
 		free(resp);
 		return 0;
 	}
