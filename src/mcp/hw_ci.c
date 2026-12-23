@@ -550,7 +550,7 @@ static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids
 		struct stat st;
 		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
 		entries[n].mtime = st.st_mtime;
-		snprintf(entries[n].id, sizeof(entries[n].id), "%s", de->d_name);
+		snprintf(entries[n].id, sizeof(entries[n].id), "%.127s", de->d_name);
 		snprintf(entries[n].path, sizeof(entries[n].path), "%s", path);
 		n++;
 	}
