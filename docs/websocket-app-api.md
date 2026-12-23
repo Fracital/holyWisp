@@ -13,7 +13,7 @@ All `src/server/conn.c` line numbers below are verified against commit `300c668`
 
 All public types live in `include/holywisp/app.h:124-155,184,231-233`:
 
-- `enum hw_app_ws_opcode` (`app.h:124-131`): `HW_APP_WS_OPEN = 0`, `HW_APP_WS_TEXT = 1`, `HW_APP_WS_BINARY = 2`, `HW_APP_WS_CLOSE = 8`, `HW_APP_WS_PING = 9`, `HW_APP_WS_PONG = 10`.
+- `enum hw_app_ws_opcode` (`app.h:124-132`): `HW_APP_WS_OPEN = 0`, `HW_APP_WS_TEXT = 1`, `HW_APP_WS_BINARY = 2`, `HW_APP_WS_CLOSE = 8`, `HW_APP_WS_PING = 9`, `HW_APP_WS_PONG = 10`. `HW_APP_WS_PING` and `HW_APP_WS_PONG` are declared wire opcode constants; reserved and never delivered to `on_ws` (host transport handles PING/PONG).
 - `struct hw_app_ws_frame` (`app.h:133-137`): `{ enum hw_app_ws_opcode opcode; const uint8_t *data; size_t len; }`.
 - `struct hw_app_ws_conn` (`app.h:144-155`):
   - `conn_id`: opaque connection identifier (`(uint64_t)(uintptr_t)c`).

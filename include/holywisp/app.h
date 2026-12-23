@@ -126,6 +126,7 @@ enum hw_app_ws_opcode {
 	HW_APP_WS_TEXT = 1,
 	HW_APP_WS_BINARY = 2,
 	HW_APP_WS_CLOSE = 8,
+	// Declared wire opcode constants; reserved and never delivered to on_ws (host transport handles PING/PONG).
 	HW_APP_WS_PING = 9,
 	HW_APP_WS_PONG = 10
 };
