@@ -3080,6 +3080,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_roblox_omni_bundle_v1();
 					} else if (strcmp(u->name, "roblox_creator") == 0) {
 						mod = hw_app_roblox_creator_v1();
+					} else if (strcmp(u->name, "roblox_blkstream") == 0) {
+						mod = hw_app_roblox_blkstream_v1();
 					}
 					if (mod) {
 						if (hw_app_registry_register(site->apps, mod, &host, aerr, sizeof(aerr)) != 0) {

@@ -272,6 +272,7 @@ const hw_app_module *hw_app_roblox_health_v1(void);
 const hw_app_module *hw_app_roblox_api_compat_v1(void);
 const hw_app_module *hw_app_roblox_omni_bundle_v1(void);
 const hw_app_module *hw_app_roblox_creator_v1(void);
+const hw_app_module *hw_app_roblox_blkstream_v1(void);
 
 #ifdef __cplusplus
 }

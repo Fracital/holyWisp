@@ -1,0 +1,525 @@
+/*
+ * apps/roblox_blkstream.c - In-process binary WebSocket block server for macOS XNU-WASM bundles.
+ *
+ * Serves 2 MiB SHA-256 content-addressed blocks from `<bundle_dir>/manifest.json` +
+ * `<bundle_dir>/<chunkDir>/<sha256>.bin.br` directly over `/macos-studio/blk` inside holyWisp.
+ * Uses runtime hw_sys_dlopen() for libbrotlidec.so.1 and libz.so.1 (no hard link dependencies).
+ *
+ * Wire format:
+ *   Request (binary WS frame): one or more packed uint32_t LE words:
+ *     bit 31:    1 = allow deflate-raw response if smaller than raw
+ *     bits 0-30: block index
+ *   Response (binary WS frame):
+ *     bytes 0-3: uint32_t LE block index
+ *     byte 4:    flags (0 = raw, 1 = deflate-raw, 2 = sparse zero)
+ *     bytes 5+:  payload
+ */
+#include "roblox_blkstream.h"
+
+#include "holywisp/log.h"
+#include "holywisp/sys.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+#define BLK_FLAG_RAW     0u
+#define BLK_FLAG_DEFLATE 1u
+#define BLK_FLAG_ZERO    2u
+#define BLK_WANT_DEFLATE 0x80000000u
+#define BLK_IDX_MASK     0x7fffffffu
+#define BLK_HDR_LEN      5u
+
+#define BLK_DEFAULT_BUNDLE_DIR "/home/dev/src/xnu-metal-unkernel/work/os-bundle"
+#define BLK_DEFAULT_MOUNT_PATH "/macos-studio/blk"
+#define BLK_MAX_MANIFEST_BYTES (64L * 1024L * 1024L)
+#define BLK_Z_OK               0
+#define BLK_Z_STREAM_END       1
+#define BLK_Z_BEST_SPEED       1
+#define BLK_Z_DEFLATED         8
+#define BLK_Z_DEFAULT_STRATEGY 0
+#define BLK_Z_FINISH           4
+
+// Matches zlib's z_stream layout on LP64 and LLP64 without requiring zlib.h.
+typedef struct blk_z_stream {
+	const uint8_t *next_in;
+	unsigned int avail_in;
+	unsigned long total_in;
+	uint8_t *next_out;
+	unsigned int avail_out;
+	unsigned long total_out;
+	const char *msg;
+	void *state;
+	void *(*zalloc)(void *, unsigned int, unsigned int);
+	void (*zfree)(void *, void *);
+	void *opaque;
+	int data_type;
+	unsigned long adler;
+	unsigned long reserved;
+} blk_z_stream;
+
+typedef int (*brotli_decompress_fn)(size_t encoded_size, const uint8_t *encoded_buffer, size_t *decoded_size,
+                                    uint8_t *decoded_buffer);
+typedef const char *(*zlib_version_fn)(void);
+typedef int (*zlib_deflate_init2_fn)(blk_z_stream *strm, int level, int method, int window_bits, int mem_level,
+                                     int strategy, const char *version, int stream_size);
+typedef int (*zlib_deflate_fn)(blk_z_stream *strm, int flush);
+typedef int (*zlib_deflate_end_fn)(blk_z_stream *strm);
+
+typedef struct blk_codec_api {
+	void *brotli_dl;
+	void *zlib_dl;
+	brotli_decompress_fn brotli_decompress;
+	zlib_version_fn zlib_version;
+	zlib_deflate_init2_fn deflate_init2;
+	zlib_deflate_fn deflate;
+	zlib_deflate_end_fn deflate_end;
+	int brotli_ready;
+	int zlib_ready;
+} blk_codec_api;
+
+static pthread_once_t g_codec_once = PTHREAD_ONCE_INIT;
+static blk_codec_api g_codec;
+
+static int load_sym(void *dl, const char *name, void *fn_out) {
+	void *sym = hw_sys_dlsym(dl, name);
+	if (!sym) return -1;
+	memcpy(fn_out, &sym, sizeof(sym));
+	return 0;
+}
+
+static void init_codecs_once(void) {
+	void *bdl = hw_sys_dlopen("libbrotlidec.so.1");
+	if (!bdl) bdl = hw_sys_dlopen("libbrotlidec.so");
+	if (bdl) {
+		if (load_sym(bdl, "BrotliDecoderDecompress", &g_codec.brotli_decompress) == 0) {
+			g_codec.brotli_dl = bdl;
+			g_codec.brotli_ready = 1;
+		} else {
+			hw_sys_dlclose(bdl);
+		}
+	}
+
+	void *zdl = hw_sys_dlopen("libz.so.1");
+	if (!zdl) zdl = hw_sys_dlopen("libz.so");
+	if (zdl) {
+		if (load_sym(zdl, "zlibVersion", &g_codec.zlib_version) == 0 &&
+		    load_sym(zdl, "deflateInit2_", &g_codec.deflate_init2) == 0 &&
+		    load_sym(zdl, "deflate", &g_codec.deflate) == 0 && load_sym(zdl, "deflateEnd", &g_codec.deflate_end) == 0) {
+			g_codec.zlib_dl = zdl;
+			g_codec.zlib_ready = 1;
+		} else {
+			hw_sys_dlclose(zdl);
+		}
+	}
+}
+
+typedef struct blk_state {
+	char bundle_dir[PATH_MAX];
+	char chunk_dir[128];
+	char mount_path[256];
+	uint64_t virtual_size;
+	uint32_t chunk_size;
+	uint32_t total_blocks;
+	char **hashes; // NULL for sparse zero blocks
+} blk_state;
+
+// Per-connection scratch buffers avoid 2 MiB mmap/munmap churn and lock contention on hot reads.
+typedef struct blk_conn_ctx {
+	uint8_t *br_buf;
+	size_t br_cap;
+	uint8_t *raw_buf; // BLK_HDR_LEN + chunk_size
+	size_t raw_cap;
+	uint8_t *def_buf; // BLK_HDR_LEN + chunk_size + 65536
+	size_t def_cap;
+} blk_conn_ctx;
+
+static int is_valid_hex_hash(const char *s, size_t len) {
+	if (len == 0 || len > 128) return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+	}
+	return 1;
+}
+
+static const char *find_json_key(const char *s, const char *key) {
+	char needle[128];
+	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
+	if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
+	const char *p = strstr(s, needle);
+	if (!p) return NULL;
+	p += (size_t)n;
+	while (*p && isspace((unsigned char)*p)) p++;
+	if (*p != ':') return NULL;
+	p++;
+	while (*p && isspace((unsigned char)*p)) p++;
+	return p;
+}
+
+static void free_hashes(blk_state *st) {
+	if (!st || !st->hashes) return;
+	for (uint32_t i = 0; i < st->total_blocks; i++) free(st->hashes[i]);
+	free(st->hashes);
+	st->hashes = NULL;
+	st->total_blocks = 0;
+}
+
+static int load_manifest(blk_state *st, char *err, size_t err_cap) {
+	char man_path[PATH_MAX + 32];
+	int mn = snprintf(man_path, sizeof(man_path), "%s/manifest.json", st->bundle_dir);
+	if (mn <= 0 || (size_t)mn >= sizeof(man_path)) {
+		if (err && err_cap) snprintf(err, err_cap, "manifest path too long");
+		return -1;
+	}
+	FILE *fp = fopen(man_path, "rb");
+	if (!fp) {
+		if (err && err_cap) snprintf(err, err_cap, "open %s: %s", man_path, strerror(errno));
+		return -1;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		if (err && err_cap) snprintf(err, err_cap, "fseek %s failed", man_path);
+		return -1;
+	}
+	long sz = ftell(fp);
+	if (sz <= 0 || sz > BLK_MAX_MANIFEST_BYTES || fseek(fp, 0, SEEK_SET) != 0) {
+		fclose(fp);
+		if (err && err_cap) snprintf(err, err_cap, "invalid manifest size in %s", man_path);
+		return -1;
+	}
+	char *buf = malloc((size_t)sz + 1);
+	if (!buf) {
+		fclose(fp);
+		if (err && err_cap) snprintf(err, err_cap, "out of memory reading manifest");
+		return -1;
+	}
+	if (fread(buf, 1, (size_t)sz, fp) != (size_t)sz) {
+		free(buf);
+		fclose(fp);
+		if (err && err_cap) snprintf(err, err_cap, "short read on %s", man_path);
+		return -1;
+	}
+	buf[sz] = '\0';
+	fclose(fp);
+
+	snprintf(st->chunk_dir, sizeof(st->chunk_dir), "chunks");
+	const char *p = find_json_key(buf, "virtualSize");
+	if (p) st->virtual_size = strtoull(p, NULL, 10);
+	p = find_json_key(buf, "chunkSize");
+	if (p) st->chunk_size = (uint32_t)strtoul(p, NULL, 10);
+	p = find_json_key(buf, "chunkDir");
+	if (p && *p == '"') {
+		p++;
+		size_t i = 0;
+		while (*p && *p != '"' && i + 1 < sizeof(st->chunk_dir)) {
+			if (*p == '/' || *p == '\\') {
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "invalid chunkDir in manifest");
+				return -1;
+			}
+			st->chunk_dir[i++] = *p++;
+		}
+		st->chunk_dir[i] = '\0';
+	}
+	if (st->chunk_size == 0 || st->virtual_size == 0) {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "manifest missing virtualSize or chunkSize");
+		return -1;
+	}
+
+	p = find_json_key(buf, "blocks");
+	if (!p || *p != '[') {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "manifest missing blocks array");
+		return -1;
+	}
+	p++;
+
+	size_t cap = (size_t)((st->virtual_size + st->chunk_size - 1) / st->chunk_size) + 16;
+	st->hashes = calloc(cap, sizeof(char *));
+	if (!st->hashes) {
+		free(buf);
+		if (err && err_cap) snprintf(err, err_cap, "out of memory allocating block table");
+		return -1;
+	}
+
+	uint32_t count = 0;
+	while (*p) {
+		while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+		if (*p == ']' || *p == '\0') break;
+		if (count >= cap) break;
+		if (strncmp(p, "null", 4) == 0) {
+			st->hashes[count++] = NULL;
+			p += 4;
+		} else if (*p == '"') {
+			p++;
+			const char *start = p;
+			while (*p && *p != '"') p++;
+			size_t hlen = (size_t)(p - start);
+			if (*p == '"') p++;
+			if (!is_valid_hex_hash(start, hlen)) {
+				free_hashes(st);
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "invalid hash in manifest at block %u", count);
+				return -1;
+			}
+			char *h = malloc(hlen + 1);
+			if (!h) {
+				free_hashes(st);
+				free(buf);
+				if (err && err_cap) snprintf(err, err_cap, "out of memory storing block hash");
+				return -1;
+			}
+			memcpy(h, start, hlen);
+			h[hlen] = '\0';
+			st->hashes[count++] = h;
+		} else {
+			free_hashes(st);
+			free(buf);
+			if (err && err_cap) snprintf(err, err_cap, "unexpected token in blocks array at %u", count);
+			return -1;
+		}
+	}
+	st->total_blocks = count;
+	free(buf);
+	return 0;
+}
+
+static void parse_arg(blk_state *st, const char *arg) {
+	if (!arg || !arg[0]) return;
+	const char *p = arg;
+	while (*p) {
+		while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+		if (!*p) break;
+		const char *eq = p;
+		while (*eq && *eq != '=' && !isspace((unsigned char)*eq) && *eq != ',') eq++;
+		if (*eq == '=') {
+			size_t klen = (size_t)(eq - p);
+			const char *val = eq + 1;
+			const char *end = val;
+			while (*end && !isspace((unsigned char)*end) && *end != ',') end++;
+			size_t vlen = (size_t)(end - val);
+			if (klen == 10 && strncmp(p, "bundle_dir", 10) == 0 && vlen > 0 && vlen < sizeof(st->bundle_dir)) {
+				memcpy(st->bundle_dir, val, vlen);
+				st->bundle_dir[vlen] = '\0';
+			} else if (klen == 4 && strncmp(p, "path", 4) == 0 && vlen > 0 && vlen < sizeof(st->mount_path)) {
+				memcpy(st->mount_path, val, vlen);
+				st->mount_path[vlen] = '\0';
+			}
+			p = end;
+		} else {
+			while (*p && !isspace((unsigned char)*p) && *p != ',') p++;
+		}
+	}
+}
+
+static int read_exact_fd(int fd, uint8_t *dst, size_t n) {
+	size_t off = 0;
+	while (off < n) {
+		ssize_t r = read(fd, dst + off, n - off);
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (r == 0) return -1;
+		off += (size_t)r;
+	}
+	return 0;
+}
+
+static void write_hdr(uint8_t out[BLK_HDR_LEN], uint32_t idx, uint8_t flags) {
+	out[0] = (uint8_t)(idx & 0xffu);
+	out[1] = (uint8_t)((idx >> 8) & 0xffu);
+	out[2] = (uint8_t)((idx >> 16) & 0xffu);
+	out[3] = (uint8_t)((idx >> 24) & 0xffu);
+	out[4] = flags;
+}
+
+static void serve_block(const blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, uint32_t raw_req) {
+	int want_deflate = (raw_req & BLK_WANT_DEFLATE) != 0;
+	uint32_t idx = raw_req & BLK_IDX_MASK;
+	uint8_t zero_hdr[BLK_HDR_LEN];
+
+	if (idx >= st->total_blocks || !st->hashes[idx]) {
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+
+	char path[PATH_MAX + 256];
+	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, st->hashes[idx]);
+	if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+
+	int cfd = open(path, O_RDONLY);
+	if (cfd < 0) {
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+	struct stat fst;
+	if (fstat(cfd, &fst) != 0 || fst.st_size <= 0 || (size_t)fst.st_size > ctx->br_cap) {
+		close(cfd);
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+	size_t br_len = (size_t)fst.st_size;
+	if (read_exact_fd(cfd, ctx->br_buf, br_len) != 0) {
+		close(cfd);
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+	close(cfd);
+
+	size_t dec_len = st->chunk_size;
+	int brc = g_codec.brotli_decompress(br_len, ctx->br_buf, &dec_len, ctx->raw_buf + BLK_HDR_LEN);
+	if (brc != 1) {
+		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
+		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
+		return;
+	}
+
+	if (want_deflate && g_codec.zlib_ready && dec_len <= UINT_MAX) {
+		blk_z_stream zs;
+		memset(&zs, 0, sizeof(zs));
+		const char *zver = g_codec.zlib_version();
+		if (g_codec.deflate_init2(&zs, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8, BLK_Z_DEFAULT_STRATEGY, zver,
+		                          (int)sizeof(zs)) == BLK_Z_OK) {
+			zs.next_in = ctx->raw_buf + BLK_HDR_LEN;
+			zs.avail_in = (unsigned int)dec_len;
+			zs.next_out = ctx->def_buf + BLK_HDR_LEN;
+			zs.avail_out = (unsigned int)(ctx->def_cap - BLK_HDR_LEN);
+			int drc = g_codec.deflate(&zs, BLK_Z_FINISH);
+			size_t out_len = (size_t)zs.total_out;
+			(void)g_codec.deflate_end(&zs);
+			if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
+				write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
+				(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
+				return;
+			}
+		}
+	}
+
+	write_hdr(ctx->raw_buf, idx, BLK_FLAG_RAW);
+	(void)conn->send(conn, HW_APP_WS_BINARY, ctx->raw_buf, BLK_HDR_LEN + dec_len);
+}
+
+static void blk_conn_free(blk_conn_ctx *ctx) {
+	if (!ctx) return;
+	free(ctx->br_buf);
+	free(ctx->raw_buf);
+	free(ctx->def_buf);
+	free(ctx);
+}
+
+static blk_conn_ctx *blk_conn_new(uint32_t chunk_size) {
+	blk_conn_ctx *ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) return NULL;
+	ctx->br_cap = (size_t)chunk_size + 65536u;
+	ctx->raw_cap = BLK_HDR_LEN + (size_t)chunk_size;
+	ctx->def_cap = BLK_HDR_LEN + (size_t)chunk_size + 65536u;
+	ctx->br_buf = malloc(ctx->br_cap);
+	ctx->raw_buf = malloc(ctx->raw_cap);
+	ctx->def_buf = malloc(ctx->def_cap);
+	if (!ctx->br_buf || !ctx->raw_buf || !ctx->def_buf) {
+		blk_conn_free(ctx);
+		return NULL;
+	}
+	return ctx;
+}
+
+static void *blk_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
+	pthread_once(&g_codec_once, init_codecs_once);
+	if (!g_codec.brotli_ready) {
+		if (err && err_cap) snprintf(err, err_cap, "libbrotlidec.so.1 unavailable via dlopen");
+		return NULL;
+	}
+	blk_state *st = calloc(1, sizeof(*st));
+	if (!st) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory");
+		return NULL;
+	}
+	snprintf(st->bundle_dir, sizeof(st->bundle_dir), "%s", BLK_DEFAULT_BUNDLE_DIR);
+	snprintf(st->mount_path, sizeof(st->mount_path), "%s", BLK_DEFAULT_MOUNT_PATH);
+	if (host && host->arg) parse_arg(st, host->arg);
+	if (load_manifest(st, err, err_cap) != 0) {
+		free(st);
+		return NULL;
+	}
+	HW_INFO("blkstream", "loaded %u blocks (chunk=%u B, virtual=%llu B, zlib=%s) from %s at %s", st->total_blocks,
+	        st->chunk_size, (unsigned long long)st->virtual_size, g_codec.zlib_ready ? "on" : "off", st->bundle_dir,
+	        st->mount_path);
+	return st;
+}
+
+static int blk_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *frame) {
+	blk_state *st = (blk_state *)state;
+	if (!st || !conn || !frame) return 0;
+	if (!conn->path || strcmp(conn->path, st->mount_path) != 0) return 0;
+
+	if (frame->opcode == HW_APP_WS_OPEN) {
+		blk_conn_ctx *ctx = blk_conn_new(st->chunk_size);
+		if (!ctx) {
+			if (conn->close) conn->close(conn, 1011, "out of memory");
+			return 1;
+		}
+		conn->app_ud = ctx;
+		return 1;
+	}
+	if (frame->opcode == HW_APP_WS_CLOSE) {
+		blk_conn_ctx *ctx = (blk_conn_ctx *)conn->app_ud;
+		conn->app_ud = NULL;
+		blk_conn_free(ctx);
+		return 1;
+	}
+	if (frame->opcode != HW_APP_WS_BINARY) return 1;
+
+	blk_conn_ctx *ctx = (blk_conn_ctx *)conn->app_ud;
+	if (!ctx || !frame->data || frame->len < 4) return 1;
+
+	for (size_t off = 0; off + 4 <= frame->len; off += 4) {
+		uint32_t req = (uint32_t)frame->data[off] | ((uint32_t)frame->data[off + 1] << 8) |
+		               ((uint32_t)frame->data[off + 2] << 16) | ((uint32_t)frame->data[off + 3] << 24);
+		serve_block(st, ctx, conn, req);
+	}
+	return 1;
+}
+
+static void blk_destroy(void *state) {
+	blk_state *st = (blk_state *)state;
+	if (!st) return;
+	free_hashes(st);
+	free(st);
+}
+
+static const hw_app_module g_roblox_blkstream_module = {
+    .abi_version = HW_APP_ABI_VERSION,
+    .name = "roblox_blkstream",
+    .default_mounts = {BLK_DEFAULT_MOUNT_PATH},
+    .default_mount_count = 1,
+    .init = blk_init,
+    .on_http = NULL,
+    .on_ws = blk_on_ws,
+    .allow_domain = NULL,
+    .on_reload = NULL,
+    .destroy = blk_destroy,
+};
+
+const hw_app_module *hw_app_roblox_blkstream_v1(void) {
+	return &g_roblox_blkstream_module;
+}

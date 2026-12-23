@@ -337,6 +337,7 @@ add_library(holywisp-server STATIC
   src/apps/roblox_accounts.c
   src/apps/roblox_admin.c
   src/apps/roblox_archive.c
+  src/apps/roblox_blkstream.c
   src/apps/roblox_catalog.c
   src/apps/roblox_creator.c
   src/apps/roblox_market.c

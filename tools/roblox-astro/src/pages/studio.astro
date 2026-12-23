@@ -357,7 +357,7 @@
                   : 70;
                 setStatus(pct, data.text);
                 renderBootMeta();
-              } else if (kind === 'frame' && data?.content) {
+              } else if (!useGpu && kind === 'frame' && data?.content) {
                 hideHud();
               } else if (kind === 'gpuFrame' && data?.n > 0) {
                 hideHud();
