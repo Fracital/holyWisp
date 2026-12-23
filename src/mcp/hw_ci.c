@@ -47,6 +47,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/abstractv2", "abstractv2", "/home/dev/src/abstractv2", "main", "build,test", 0},
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "v3.10.0-anticheat", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "lint,build,test,cross:all", 0},
+    {"rebel10n/KrunkRust", "krunkrust", "/home/dev/src/KrunkRust", "main", "lint,build,test,cross:all", 0},
     {"Fracital/infra", "infra", "/home/dev/src/infra", "main", "format,prose", 0},
     {"Fracital/wisp.baby", "wispbaby", "/home/dev/src/wisp.baby", "main", "test", 0},
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
