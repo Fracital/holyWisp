@@ -78,6 +78,7 @@ static void test_sysce_scope_and_holywisp_icon(void) {
 	CHECK_STR(hw, stomp);
 	CHECK(est != NULL && strcmp(est, stomp) != 0, "@sysce/estrogen must not share the SystemYA icon");
 	CHECK(strstr(est, "brand/estrogen.png") != NULL, "@sysce/estrogen must use its own estrogen.png");
+	CHECK_STR(hw_pm_site_resolve_icon_src("@sysce/js2wasm"), hw_pm_site_resolve_icon_src("js2wasm"));
 	CHECK(hw_pm_site_resolve_icon_src("js2wasm") != NULL &&
 	          strstr(hw_pm_site_resolve_icon_src("js2wasm"), "brand/js2wasm.svg") != NULL,
 	      "js2wasm must declare its own icon");

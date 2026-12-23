@@ -131,6 +131,10 @@ static const pm_pkg_meta PM_META[] = {
      "https://www.npmjs.com/package/js2wasm", NULL,
      "OXC-powered JavaScript-to-WebAssembly AOT compiler and AST scope-lifter CLI and ESM library", PM_JS2WASM_ICON_SRC,
      NULL, NULL, NULL},
+    {"@sysce/js2wasm", "/home/dev/src/powerMouse", "https://github.com/Fracital/powerMouse",
+     "https://www.npmjs.com/package/@sysce/js2wasm", NULL,
+     "OXC-powered JavaScript-to-WebAssembly AOT compiler and AST scope-lifter CLI and ESM library", PM_JS2WASM_ICON_SRC,
+     NULL, NULL, NULL},
     {"krunknative", "/home/dev/src/KrunkNative", "https://github.com/Fracital/KrunkNative",
      "https://www.npmjs.com/package/krunknative", "https://krunk.io",
      "Native C/WASM Krunker engine, SDK, and edge bridge", "/home/dev/src/KrunkNative/dist/web/favicon.png", NULL, NULL,
@@ -1672,6 +1676,8 @@ const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 	if (!pkg_name || !pkg_name[0]) return NULL;
 	/* estrogen has its own mark (a syringe); it must not take the shared SystemYA icon. */
 	if (strcmp(pkg_name, "@sysce/estrogen") == 0) return PM_ESTROGEN_ICON_SRC;
+	/* js2wasm has its own mark, scoped or not. */
+	if (strcmp(pkg_name, "@sysce/js2wasm") == 0) return PM_JS2WASM_ICON_SRC;
 	/* All @sysce/ packages and holywisp share the original blue SystemYA mark so no entry regresses to a dimmed
 	 * icon. */
 	if (strncmp(pkg_name, "@sysce/", 7) == 0 || strcmp(pkg_name, "holywisp") == 0) return PM_SYSCE_ICON_SRC;
