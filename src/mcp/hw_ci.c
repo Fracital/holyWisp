@@ -1907,7 +1907,7 @@ int hw_ci_release_github(const char *repo_full, const char *tag, const char *tar
 		if (err_buf && err_cap) snprintf(err_buf, err_cap, "out of memory");
 		return -1;
 	}
-	char url[512];
+	char url[1024];
 	long code = 0;
 	snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/tags/%s", repo_full, tag);
 	int rc = ci_curl_request("GET", url, tok, NULL, NULL, 0, 20, resp, 262144, &code);
@@ -2065,6 +2065,19 @@ static int ci_zig_version_at(const char *path, char *ver, size_t cap) {
 	return 0;
 }
 
+// Copy a path into a buffer that may be smaller than the path. Returns 0 when the path
+// did not fit, so a caller never gets a truncated path it would then use.
+static int ci_copy_path(char *dst, size_t dst_cap, const char *src) {
+	if (!dst || dst_cap == 0 || !src) return -1;
+	size_t n = strlen(src);
+	if (n >= dst_cap) {
+		dst[0] = '\0';
+		return -1;
+	}
+	memcpy(dst, src, n + 1);
+	return 0;
+}
+
 // The pinned Zig toolchain, from the cache if it is there and from PATH otherwise. The
 // path is written to `out` and 1 is returned when a toolchain of the pinned version was
 // found, 0 when none was.
@@ -2074,19 +2087,19 @@ static int ci_zig_toolchain(char *out, size_t cap) {
 	char ver[128] = "";
 
 	// The cache first: a toolchain that was already fetched is used as it is.
-	char cached[512];
+	char cached[1024];
 	snprintf(cached, sizeof(cached), "%s/zig-%s/zig", HW_CI_ZIG_CACHE_DIR, HW_CI_ZIG_VERSION);
 	if (file_exists(cached) && ci_zig_version_at(cached, ver, sizeof(ver)) == 0 &&
 	    strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
-		snprintf(out, cap, "%s", cached);
+		if (ci_copy_path(out, cap, cached) != 0) return 0;
 		return 1;
 	}
 
 	// Then PATH.
-	char onpath[512] = "";
+	char onpath[1024] = "";
 	if (find_in_path("zig", onpath, sizeof(onpath)) && ci_zig_version_at(onpath, ver, sizeof(ver)) == 0) {
 		if (strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
-			snprintf(out, cap, "%s", onpath);
+			if (ci_copy_path(out, cap, onpath) != 0) return 0;
 			return 1;
 		}
 		// A different version is on PATH. It is not used for a cross build, and it is
@@ -2096,13 +2109,13 @@ static int ci_zig_toolchain(char *out, size_t cap) {
 	// And the cache is filled from the pinned release, once, and then reused.
 	const char *dl_dir = HW_CI_ZIG_CACHE_DIR;
 	mkdir_p(dl_dir);
-	char ver_dir[512];
+	char ver_dir[1024];
 	snprintf(ver_dir, sizeof(ver_dir), "%s/zig-%s", dl_dir, HW_CI_ZIG_VERSION);
 	mkdir_p(ver_dir);
-	char archive[512];
+	char archive[1024];
 	snprintf(archive, sizeof(archive), "%s/zig-%s.tar.xz", dl_dir, HW_CI_ZIG_VERSION);
 	if (!file_exists(archive)) {
-		char url[512];
+		char url[1024];
 		snprintf(url, sizeof(url), "https://ziglang.org/download/%s/zig-x86_64-linux-%s.tar.xz", HW_CI_ZIG_VERSION,
 		         HW_CI_ZIG_VERSION);
 		const char *dl_argv[] = {"curl", "-fsSL", "--retry", "3", "-o", archive, url, NULL};
@@ -2112,22 +2125,22 @@ static int ci_zig_toolchain(char *out, size_t cap) {
 			return 0;
 		}
 	}
-	char tar_argv[512];
+	char tar_argv[1024];
 	snprintf(tar_argv, sizeof(tar_argv), "%s/zig-%s", dl_dir, HW_CI_ZIG_VERSION);
 	const char *x_argv[] = {"tar", "-xJf", archive, "-C", tar_argv, "--strip-components=1", NULL};
 	extern char **environ;
 	if (run_exec_capture(NULL, x_argv, (const char *const *)environ, 0, NULL, 0, NULL) != 0) return 0;
 	// The archive unpacks into a directory named zig-<version>-x86_64-linux-<version>.
-	char real[512];
+	char real[1024];
 	snprintf(real, sizeof(real), "%s/zig-%s-x86_64-linux-%s/zig", dl_dir, HW_CI_ZIG_VERSION, HW_CI_ZIG_VERSION);
 	if (file_exists(real)) {
-		snprintf(cached, sizeof(cached), "%s", real);
+		if (ci_copy_path(cached, sizeof(cached), real) != 0) return 0;
 	} else {
 		snprintf(cached, sizeof(cached), "%s/zig", tar_argv);
 	}
 	if (file_exists(cached) && ci_zig_version_at(cached, ver, sizeof(ver)) == 0 &&
 	    strcmp(ver, HW_CI_ZIG_VERSION) == 0) {
-		snprintf(out, cap, "%s", cached);
+		if (ci_copy_path(out, cap, cached) != 0) return 0;
 		return 1;
 	}
 	return 0;
@@ -2137,7 +2150,7 @@ static int run_cross_target(const char *run_id, const char *target, const char *
                             size_t log_cap, long *dur_ms) {
 	struct timespec t0, t1;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	char out_dir[512], src_path[544], bin_path[544], wine_dir[512], zig_bin[256] = "";
+	char out_dir[512], src_path[544], bin_path[544], wine_dir[512], zig_bin[512] = "";
 	snprintf(out_dir, sizeof(out_dir), "/tmp/holywisp-ci/out/%s/%s", run_id, target);
 	snprintf(wine_dir, sizeof(wine_dir), "/tmp/holywisp-ci/wine/%s", run_id);
 	mkdir_p(out_dir);
