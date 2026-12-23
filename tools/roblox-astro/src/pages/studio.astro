@@ -298,25 +298,55 @@
           setStatus(50, 'Loading xnu-metal-unkernel runtime...');
           const { startXnu } = await import(`${BASE}/web/main.mjs`);
 
+          let consoleTail = '';
+          let hudTimer = 0;
+          const hideHud = () => {
+            hudEl.hidden = true;
+            if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
+          };
+          const renderBootMeta = () => {
+            if (hudEl.hidden || !metaEl) return;
+            const ds = xnu?.xnu?.diskStats?.();
+            const lines = [
+              `isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer} webgpu=${diag.hasWebGPU}`,
+              `wisp=${wispUrl}`,
+            ];
+            if (ds) {
+              const mb = ((ds.fetchedBytes || ds.readBytes || 0) / 1048576).toFixed(1);
+              lines.push(`disk: reads=${ds.reads ?? 0} fetched=${mb}MiB cacheHits=${ds.cacheHits ?? 0} inflates=${ds.inflates ?? 0}`);
+            }
+            if (consoleTail) {
+              const tailLines = consoleTail.replace(/\r/g, '').split('\n').slice(-10).join('\n');
+              lines.push('---', tailLines);
+            }
+            metaEl.textContent = lines.join('\n');
+          };
+
           const xnu = startXnu({
             screen,
             mode: () => q.get('mode') || 'auto',
             emit(kind, data) {
-              if (kind === 'status' && data?.text) {
+              if (kind === 'out' && data?.text) {
+                consoleTail = (consoleTail + data.text).slice(-1200);
+                renderBootMeta();
+              } else if (kind === 'status' && data?.text) {
                 const pct = data.progress && data.progress.total
                   ? 55 + Math.round(40 * (data.progress.done / data.progress.total))
                   : 70;
                 setStatus(pct, data.text);
+                renderBootMeta();
               } else if (kind === 'frame' && data?.content) {
-                hudEl.hidden = true;
+                hideHud();
               } else if (kind === 'gpuFrame' && data?.n > 0) {
-                hudEl.hidden = true;
+                hideHud();
               } else if (kind === 'state' && data?.state === 'error') {
                 diag.stage = 'boot_error';
+                if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
                 setStatus(100, xnu.xnu.error || 'XNU boot failed', true);
               }
             },
           });
+          hudTimer = setInterval(renderBootMeta, 500);
 
           diag.stage = 'booting';
           diag.selected = {
