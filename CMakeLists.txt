@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(holyWisp VERSION 0.5.10 LANGUAGES C)
+project(holyWisp VERSION 0.5.11 LANGUAGES C)
 
 # Options ------------------------------------------------------------------------------------
 option(HW_WERROR "Treat warnings as errors" ON)
@@ -339,9 +339,12 @@ add_library(holywisp-server STATIC
   src/apps/roblox_archive.c
   src/apps/roblox_blkstream.c
   src/apps/roblox_catalog.c
+  src/apps/roblox_catalog_seed.c
   src/apps/roblox_creator.c
+  src/apps/roblox_fetch.c
   src/apps/roblox_market.c
   src/apps/roblox_tix.c
+  src/apps/roblox_toolbox.c
   src/apps/roblox_web.c
   src/apps/roblox_portal.c
   src/apps/roblox_trending.c
@@ -675,6 +678,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_roblox_omni_bundle)
   hw_test(test_roblox_creator)
   hw_test(test_roblox_tix)
+  hw_test(test_roblox_toolbox)
   hw_test(test_roblox_framework)
   hw_test(test_lobby_orch)
   hw_test(test_luau_vm)

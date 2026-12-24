@@ -73,6 +73,7 @@ typedef const char *(*zlib_version_fn)(void);
 typedef int (*zlib_deflate_init2_fn)(blk_z_stream *strm, int level, int method, int window_bits, int mem_level,
                                      int strategy, const char *version, int stream_size);
 typedef int (*zlib_deflate_fn)(blk_z_stream *strm, int flush);
+typedef int (*zlib_deflate_reset_fn)(blk_z_stream *strm);
 typedef int (*zlib_deflate_end_fn)(blk_z_stream *strm);
 
 typedef struct blk_codec_api {
@@ -82,6 +83,7 @@ typedef struct blk_codec_api {
 	zlib_version_fn zlib_version;
 	zlib_deflate_init2_fn deflate_init2;
 	zlib_deflate_fn deflate;
+	zlib_deflate_reset_fn deflate_reset;
 	zlib_deflate_end_fn deflate_end;
 	int brotli_ready;
 	int zlib_ready;
@@ -115,6 +117,7 @@ static void init_codecs_once(void) {
 		if (load_sym(zdl, "zlibVersion", &g_codec.zlib_version) == 0 &&
 		    load_sym(zdl, "deflateInit2_", &g_codec.deflate_init2) == 0 &&
 		    load_sym(zdl, "deflate", &g_codec.deflate) == 0 && load_sym(zdl, "deflateEnd", &g_codec.deflate_end) == 0) {
+			(void)load_sym(zdl, "deflateReset", &g_codec.deflate_reset);
 			g_codec.zlib_dl = zdl;
 			g_codec.zlib_ready = 1;
 		} else {
@@ -131,6 +134,8 @@ typedef struct blk_lru_entry {
 	char hash[65];
 	uint8_t want_deflate;
 	uint8_t flags;
+	uint8_t evicted;
+	uint32_t refs;
 	uint8_t *payload;
 	size_t payload_len;
 	struct blk_lru_entry *hnext;
@@ -158,6 +163,7 @@ typedef struct blk_state {
 } blk_state;
 
 // Per-connection scratch buffers avoid 2 MiB mmap/munmap churn and lock contention on hot reads.
+// Reuse a single initialized zlib deflate stream per connection to avoid ~256 KiB table alloc/free per block.
 typedef struct blk_conn_ctx {
 	uint8_t *br_buf;
 	size_t br_cap;
@@ -165,6 +171,8 @@ typedef struct blk_conn_ctx {
 	size_t raw_cap;
 	uint8_t *def_buf; // BLK_HDR_LEN + chunk_size + 65536
 	size_t def_cap;
+	blk_z_stream z_strm;
+	int z_inited;
 } blk_conn_ctx;
 
 static int is_valid_hex_hash(const char *s, size_t len) {
@@ -437,30 +445,52 @@ static void lru_clear(blk_state *st) {
 	pthread_mutex_unlock(&st->cache_mu);
 }
 
-static int lru_get_copy(blk_state *st, const char *hash, uint8_t want_deflate, uint8_t *out_flags, uint8_t *dst,
-                        size_t dst_cap, size_t *out_len) {
-	if (st->cache_max_bytes == 0 || !hash[0]) return 0;
+static blk_lru_entry *lru_get_ref(blk_state *st, const char *hash, uint8_t want_deflate) {
+	if (st->cache_max_bytes == 0 || !hash[0]) return NULL;
 	pthread_mutex_lock(&st->cache_mu);
 	uint32_t b = lru_bucket(hash, want_deflate);
 	for (blk_lru_entry *e = st->buckets[b]; e; e = e->hnext) {
 		if (e->want_deflate == want_deflate && strcmp(e->hash, hash) == 0) {
-			if (e->payload_len > dst_cap) {
-				pthread_mutex_unlock(&st->cache_mu);
-				return 0;
-			}
-			memcpy(dst, e->payload, e->payload_len);
-			*out_flags = e->flags;
-			*out_len = e->payload_len;
+			e->refs++;
 			lru_unlink(st, e);
 			lru_push_front(st, e);
 			st->cache_hits++;
 			pthread_mutex_unlock(&st->cache_mu);
-			return 1;
+			return e;
 		}
 	}
 	st->cache_misses++;
 	pthread_mutex_unlock(&st->cache_mu);
-	return 0;
+	return NULL;
+}
+
+static void lru_release(blk_state *st, blk_lru_entry *e) {
+	if (!e) return;
+	int should_free = 0;
+	pthread_mutex_lock(&st->cache_mu);
+	if (e->refs > 0) e->refs--;
+	if (e->evicted && e->refs == 0) should_free = 1;
+	pthread_mutex_unlock(&st->cache_mu);
+	if (should_free) {
+		free(e->payload);
+		free(e);
+	}
+}
+
+static int lru_get_copy(blk_state *st, const char *hash, uint8_t want_deflate, uint8_t *out_flags, uint8_t *dst,
+                        size_t dst_cap, size_t *out_len) {
+	blk_lru_entry *e = lru_get_ref(st, hash, want_deflate);
+	if (!e) return 0;
+	int ok = 0;
+	// Copy payload outside cache_mu so 2 MiB memcpy never stalls other worker threads.
+	if (e->payload_len <= dst_cap) {
+		memcpy(dst, e->payload, e->payload_len);
+		*out_flags = e->flags;
+		*out_len = e->payload_len;
+		ok = 1;
+	}
+	lru_release(st, e);
+	return ok;
 }
 
 static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8_t flags, const uint8_t *payload,
@@ -490,13 +520,18 @@ static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8
 			return;
 		}
 	}
-	while (st->lru_tail && st->cache_bytes + len > st->cache_max_bytes) {
-		blk_lru_entry *victim = st->lru_tail;
-		lru_unlink(st, victim);
-		lru_remove_hash(st, victim);
-		st->cache_bytes -= victim->payload_len;
-		free(victim->payload);
-		free(victim);
+	blk_lru_entry *cand = st->lru_tail;
+	while (cand && st->cache_bytes + len > st->cache_max_bytes) {
+		blk_lru_entry *prev = cand->prev;
+		if (cand->refs == 0) {
+			lru_unlink(st, cand);
+			lru_remove_hash(st, cand);
+			st->cache_bytes -= cand->payload_len;
+			cand->evicted = 1;
+			free(cand->payload);
+			free(cand);
+		}
+		cand = prev;
 	}
 	e->hnext = st->buckets[b];
 	st->buckets[b] = e;
@@ -540,7 +575,7 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 		return;
 	}
 
-	int cfd = open(path, O_RDONLY);
+	int cfd = open(path, O_RDONLY | O_CLOEXEC);
 	if (cfd < 0) {
 		write_hdr(zero_hdr, idx, BLK_FLAG_ZERO);
 		(void)conn->send(conn, HW_APP_WS_BINARY, zero_hdr, BLK_HDR_LEN);
@@ -571,23 +606,52 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 	}
 
 	if (want_deflate && g_codec.zlib_ready && dec_len <= UINT_MAX) {
-		blk_z_stream zs;
-		memset(&zs, 0, sizeof(zs));
-		const char *zver = g_codec.zlib_version();
-		if (g_codec.deflate_init2(&zs, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8, BLK_Z_DEFAULT_STRATEGY, zver,
-		                          (int)sizeof(zs)) == BLK_Z_OK) {
-			zs.next_in = ctx->raw_buf + BLK_HDR_LEN;
-			zs.avail_in = (unsigned int)dec_len;
-			zs.next_out = ctx->def_buf + BLK_HDR_LEN;
-			zs.avail_out = (unsigned int)(ctx->def_cap - BLK_HDR_LEN);
-			int drc = g_codec.deflate(&zs, BLK_Z_FINISH);
-			size_t out_len = (size_t)zs.total_out;
-			(void)g_codec.deflate_end(&zs);
-			if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
-				lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
-				write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
-				(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
-				return;
+		int z_ready = 0;
+		if (g_codec.deflate_reset) {
+			if (!ctx->z_inited) {
+				memset(&ctx->z_strm, 0, sizeof(ctx->z_strm));
+				const char *zver = g_codec.zlib_version();
+				if (g_codec.deflate_init2(&ctx->z_strm, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8,
+				                          BLK_Z_DEFAULT_STRATEGY, zver, (int)sizeof(ctx->z_strm)) == BLK_Z_OK) {
+					ctx->z_inited = 1;
+					z_ready = 1;
+				}
+			} else if (g_codec.deflate_reset(&ctx->z_strm) == BLK_Z_OK) {
+				z_ready = 1;
+			}
+			if (z_ready) {
+				ctx->z_strm.next_in = ctx->raw_buf + BLK_HDR_LEN;
+				ctx->z_strm.avail_in = (unsigned int)dec_len;
+				ctx->z_strm.next_out = ctx->def_buf + BLK_HDR_LEN;
+				ctx->z_strm.avail_out = (unsigned int)(ctx->def_cap - BLK_HDR_LEN);
+				int drc = g_codec.deflate(&ctx->z_strm, BLK_Z_FINISH);
+				size_t out_len = (size_t)ctx->z_strm.total_out;
+				if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
+					lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
+					write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
+					(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
+					return;
+				}
+			}
+		} else {
+			blk_z_stream zs;
+			memset(&zs, 0, sizeof(zs));
+			const char *zver = g_codec.zlib_version();
+			if (g_codec.deflate_init2(&zs, BLK_Z_BEST_SPEED, BLK_Z_DEFLATED, -15, 8, BLK_Z_DEFAULT_STRATEGY, zver,
+			                          (int)sizeof(zs)) == BLK_Z_OK) {
+				zs.next_in = ctx->raw_buf + BLK_HDR_LEN;
+				zs.avail_in = (unsigned int)dec_len;
+				zs.next_out = ctx->def_buf + BLK_HDR_LEN;
+				zs.avail_out = (unsigned int)(ctx->def_cap - BLK_HDR_LEN);
+				int drc = g_codec.deflate(&zs, BLK_Z_FINISH);
+				size_t out_len = (size_t)zs.total_out;
+				(void)g_codec.deflate_end(&zs);
+				if (drc == BLK_Z_STREAM_END && out_len < dec_len) {
+					lru_put(st, hash, 1, BLK_FLAG_DEFLATE, ctx->def_buf + BLK_HDR_LEN, out_len);
+					write_hdr(ctx->def_buf, idx, BLK_FLAG_DEFLATE);
+					(void)conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + out_len);
+					return;
+				}
 			}
 		}
 	}
@@ -599,6 +663,10 @@ static void serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, 
 
 static void blk_conn_free(blk_conn_ctx *ctx) {
 	if (!ctx) return;
+	if (ctx->z_inited && g_codec.deflate_end) {
+		(void)g_codec.deflate_end(&ctx->z_strm);
+		ctx->z_inited = 0;
+	}
 	free(ctx->br_buf);
 	free(ctx->raw_buf);
 	free(ctx->def_buf);

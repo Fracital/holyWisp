@@ -9,7 +9,9 @@
 
 #include "holywisp/base64.h"
 #include "holywisp/buf.h"
+#include "holywisp/ecc.h"
 #include "holywisp/roblox_session.h"
+#include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
 #include "roblox_health.h"
@@ -19,21 +21,23 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#define COMPAT_MAX_USERS      64u
-#define COMPAT_MAX_GAMES      64u
-#define COMPAT_MAX_USER_ADS   64u
-#define COMPAT_MAX_BATCH_IDS  64u
-#define COMPAT_MAX_BATCH_REQ  32u
-#define COMPAT_DEFAULT_ROBUX  1000
-#define COMPAT_NEXT_USER_BASE 1001
-#define COMPAT_REVIQ_HOST     "fracit.al"
-#define COMPAT_REVIQ_WISP_URL "wss://holywisp.fracit.al/"
+#define COMPAT_MAX_USERS       64u
+#define COMPAT_MAX_GAMES       64u
+#define COMPAT_MAX_USER_ADS    64u
+#define COMPAT_MAX_OAUTH_CODES 64u
+#define COMPAT_MAX_BATCH_IDS   64u
+#define COMPAT_MAX_BATCH_REQ   32u
+#define COMPAT_DEFAULT_ROBUX   1000
+#define COMPAT_NEXT_USER_BASE  1001
+#define COMPAT_REVIQ_HOST      "fracit.al"
+#define COMPAT_REVIQ_WISP_URL  "wss://holywisp.fracit.al/"
 
 // ---- Internal data types ----------------------------------------------------------------------
 
@@ -99,6 +103,12 @@ typedef struct compat_user_ad {
 	int active;
 } compat_user_ad;
 
+typedef struct compat_oauth_code {
+	char code[96];
+	char code_challenge[128];
+	int64_t created_at;
+} compat_oauth_code;
+
 typedef struct compat_state {
 	pthread_rwlock_t lock;
 	hw_app_pg_pool *pg;
@@ -114,6 +124,12 @@ typedef struct compat_state {
 	uint64_t ad_impressions;
 	uint64_t ad_clicks;
 	uint64_t ad_fallback_serves;
+	compat_oauth_code oauth_codes[COMPAT_MAX_OAUTH_CODES];
+	size_t oauth_code_head;
+	_Atomic uint64_t oauth_code_seq;
+	uint8_t oauth_ec_priv[HW_P256_PRIV_LEN];
+	uint8_t oauth_ec_pub[HW_P256_PUB_LEN];
+	int oauth_ec_ready;
 	pthread_mutex_t pg_init_mu;
 	int vip_schema_ready;
 	int giveaway_schema_ready;
@@ -333,10 +349,11 @@ static void add_extra_header(hw_app_http_resp *resp, const char *line) {
 static void add_compat_headers(hw_app_http_resp *resp) {
 	add_extra_header(resp, "Cache-Control: no-store");
 	add_extra_header(resp, "X-Content-Type-Options: nosniff");
-	add_extra_header(resp, "X-Frame-Options: DENY");
+	add_extra_header(resp, "X-Frame-Options: SAMEORIGIN");
 	add_extra_header(resp, "X-Roblox-Edge: hw01");
 	add_extra_header(resp, "Roblox-Machine-Id: 00000000-0000-4000-8000-000000000001");
-	add_extra_header(resp, "Access-Control-Allow-Origin: *");
+	// Access-Control-Allow-Origin is set at server scope in roblox.conf so static files
+	// such as /manifest.webmanifest get it without duplicating it here as "*, *".
 	add_extra_header(resp, "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS");
 	add_extra_header(resp, "Access-Control-Allow-Headers: Content-Type, X-CSRF-TOKEN");
 }
@@ -478,6 +495,36 @@ static int query_get_param(const char *query, const char *key, char *out, size_t
 				} else {
 					out[o++] = val[i];
 				}
+			}
+			out[o] = '\0';
+			return 1;
+		}
+		if (!amp) break;
+		p = amp + 1;
+	}
+	return 0;
+}
+
+// Extract raw (un-decoded) query parameter value for byte-identical echoing (e.g. OAuth2 state).
+static int query_get_param_raw(const char *query, const char *key, char *out, size_t out_cap) {
+	if (!query || !key || !out || out_cap == 0) return 0;
+	out[0] = '\0';
+	size_t klen = strlen(key);
+	const char *p = query;
+	if (*p == '?') p++;
+	while (*p) {
+		const char *amp = strchr(p, '&');
+		size_t seg_len = amp ? (size_t)(amp - p) : strlen(p);
+		const char *eq = memchr(p, '=', seg_len);
+		size_t name_len = eq ? (size_t)(eq - p) : seg_len;
+		if (name_len == klen && strncasecmp(p, key, klen) == 0) {
+			if (!eq) return 1;
+			const char *val = eq + 1;
+			size_t vlen = seg_len - name_len - 1;
+			size_t o = 0;
+			for (size_t i = 0; i < vlen && o + 1 < out_cap; i++) {
+				if (val[i] == '\r' || val[i] == '\n') break;
+				out[o++] = val[i];
 			}
 			out[o] = '\0';
 			return 1;
@@ -911,6 +958,45 @@ static int handle_users_authenticated(compat_state *st, const hw_app_http_req *r
 	if (buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", u.id) != 0 || buf_json_str_empty(&b, u.name) != 0 ||
 	    buf_puts(&b, ",\"displayName\":") != 0 || buf_json_str_empty(&b, u.display_name) != 0 ||
 	    hw_buf_append_u8(&b, '}') != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_users_account_info(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
+                                     int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"UserId\":%" PRId64 ",\"Username\":", u.id) != 0 || buf_json_str_empty(&b, u.name) != 0 ||
+	    buf_puts(&b, ",\"DisplayName\":") != 0 || buf_json_str_empty(&b, u.display_name) != 0 ||
+	    buf_printf(&b,
+	               ",\"RobuxBalance\":%" PRId64 ",\"IsPremium\":false,\"IsAnyBuildersClubMember\":false,"
+	               "\"MembershipType\":0,\"AgeBracket\":0,\"Roles\":[]}",
+	               u.robux) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_my_settings_json(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"UserId\":%" PRId64 ",\"Name\":", u.id) != 0 || buf_json_str_empty(&b, u.name) != 0 ||
+	    buf_puts(&b, ",\"DisplayName\":") != 0 || buf_json_str_empty(&b, u.display_name) != 0 ||
+	    buf_puts(&b, ",\"AccountAgeInDays\":3650,\"UseSuperSafeChat\":false,\"IsAnyBC\":false,\"IsOBC\":false,"
+	                 "\"IsTBC\":false,\"IsPremium\":false}") != 0) {
 		rc = -1;
 	} else {
 		rc = resp_send_json(resp, 200, &b, is_head);
@@ -1806,6 +1892,63 @@ static int handle_universe_places(int64_t universe_id, hw_app_http_resp *resp, i
 	} else {
 		rc = resp_send_json(resp, 200, &b, is_head);
 	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_universe_by_id(int64_t universe_id, hw_app_http_resp *resp, int is_head) {
+	compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
+	if (!games) return -1;
+	size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+	compat_game g;
+	find_or_synth_game(games, gcount, universe_id, &g);
+	free(games);
+
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b, "{\"id\":%" PRId64 ",\"rootPlaceId\":%" PRId64 ",\"name\":", g.universe_id, g.place_id) != 0 ||
+	    buf_json_str_empty(&b, g.title) != 0 || buf_puts(&b, ",\"description\":") != 0 ||
+	    buf_json_str_empty(&b, g.description) != 0 ||
+	    buf_puts(&b, ",\"creatorType\":\"User\",\"creatorTargetId\":") != 0 ||
+	    buf_printf(&b, "%" PRId64, g.creator_id) != 0 || buf_puts(&b, ",\"creatorName\":") != 0 ||
+	    buf_json_str_empty(&b, g.creator) != 0 ||
+	    buf_puts(&b, ",\"isActive\":true,\"privacyType\":\"Public\",\"isArchived\":false}") != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int handle_user_games_v2(int64_t user_id, hw_app_http_resp *resp, int is_head) {
+	compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
+	if (!games) return -1;
+	size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = buf_puts(&b, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[");
+	size_t emitted = 0;
+	for (size_t i = 0; rc == 0 && i < gcount; i++) {
+		const compat_game *g = &games[i];
+		if (g->creator_id != user_id && user_id != 1) continue;
+		if (emitted > 0) rc |= buf_puts(&b, ",");
+		rc |= buf_printf(&b, "{\"id\":%" PRId64 ",\"name\":", g->universe_id);
+		rc |= buf_json_str_empty(&b, g->title);
+		rc |= buf_puts(&b, ",\"description\":");
+		rc |= buf_json_str_empty(&b, g->description);
+		rc |= buf_printf(&b,
+		                 ",\"creator\":{\"id\":%" PRId64 ",\"type\":\"User\"},\"rootPlace\":{\"id\":%" PRId64
+		                 ",\"type\":\"Place\"},\"created\":\"2006-02-27T21:06:40.3Z\","
+		                 "\"updated\":\"2026-12-24T00:00:00Z\",\"placeVisits\":%" PRId64 "}",
+		                 g->creator_id, g->place_id, g->visits);
+		emitted++;
+		if (emitted >= 10) break;
+	}
+	free(games);
+	rc |= buf_puts(&b, "]}");
+	if (rc == 0) rc = resp_send_json(resp, 200, &b, is_head);
 	hw_buf_free(&b);
 	return rc;
 }
@@ -4084,6 +4227,117 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 	return rc;
 }
 
+static void compat_issue_oauth_code(compat_state *st, int64_t uid, int64_t now, const char *code_challenge,
+                                    char *code_out, size_t code_cap) {
+	uint64_t seq = st ? (atomic_fetch_add_explicit(&st->oauth_code_seq, 1, memory_order_relaxed) + 1u) : 1u;
+	snprintf(code_out, code_cap, "hw_code_%" PRId64 "_%" PRId64 "_%" PRIu64, uid, now, seq);
+	if (!st) return;
+	pthread_rwlock_wrlock(&st->lock);
+	compat_oauth_code *slot = &st->oauth_codes[st->oauth_code_head % COMPAT_MAX_OAUTH_CODES];
+	st->oauth_code_head = (st->oauth_code_head + 1u) % COMPAT_MAX_OAUTH_CODES;
+	snprintf(slot->code, sizeof(slot->code), "%s", code_out);
+	snprintf(slot->code_challenge, sizeof(slot->code_challenge), "%s", code_challenge ? code_challenge : "");
+	slot->created_at = now;
+	pthread_rwlock_unlock(&st->lock);
+}
+
+static int der_ecdsa_to_raw64(const uint8_t *der, size_t der_len, uint8_t raw[64]) {
+	if (!der || der_len < 8 || der[0] != 0x30) return -1;
+	size_t pos = 2;
+	size_t seq_len = der[1];
+	if (seq_len & 0x80u) {
+		if (seq_len != 0x81u || der_len < 9) return -1;
+		seq_len = der[2];
+		pos = 3;
+	}
+	if (pos + seq_len > der_len) return -1;
+	memset(raw, 0, 64);
+	for (int part = 0; part < 2; part++) {
+		if (pos + 2 > der_len || der[pos] != 0x02) return -1;
+		size_t ilen = der[pos + 1];
+		pos += 2;
+		if (ilen == 0 || pos + ilen > der_len) return -1;
+		const uint8_t *ibytes = der + pos;
+		pos += ilen;
+		while (ilen > 0 && *ibytes == 0x00) {
+			ibytes++;
+			ilen--;
+		}
+		if (ilen > 32) return -1;
+		memcpy(raw + (size_t)part * 32u + (32u - ilen), ibytes, ilen);
+	}
+	return 0;
+}
+
+static int handle_oauth_authorize(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
+	compat_user u;
+	resolve_authenticated_user(st, req, &u);
+	if (u.id <= 0) u.id = 1;
+	int64_t now = compat_now_sec(st);
+
+	char state_val[256] = "";
+	int state_is_raw = 0;
+	char redir_val[256] = "";
+	char challenge_val[128] = "";
+	if (req->query) {
+		if (query_get_param_raw(req->query, "state", state_val, sizeof(state_val)) && state_val[0]) {
+			state_is_raw = 1;
+		}
+		(void)query_get_param(req->query, "redirect_uri", redir_val, sizeof(redir_val));
+		(void)query_get_param(req->query, "code_challenge", challenge_val, sizeof(challenge_val));
+	}
+	if (req->body && req->body_len > 0) {
+		if (!state_val[0]) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "state", state_val, sizeof(state_val));
+		}
+		if (!redir_val[0]) {
+			if (!json_extract_str((const char *)req->body, req->body_len, "redirectUri", redir_val,
+			                      sizeof(redir_val))) {
+				(void)json_extract_str((const char *)req->body, req->body_len, "redirect_uri", redir_val,
+				                       sizeof(redir_val));
+			}
+		}
+		if (!challenge_val[0]) {
+			if (!json_extract_str((const char *)req->body, req->body_len, "codeChallenge", challenge_val,
+			                      sizeof(challenge_val))) {
+				(void)json_extract_str((const char *)req->body, req->body_len, "code_challenge", challenge_val,
+				                       sizeof(challenge_val));
+			}
+		}
+	}
+	for (char *p = redir_val; *p; p++) {
+		if (*p == '\r' || *p == '\n') {
+			*p = '\0';
+			break;
+		}
+	}
+	if (!state_val[0]) snprintf(state_val, sizeof(state_val), "holywisp");
+	if (!redir_val[0]) snprintf(redir_val, sizeof(redir_val), "roblox-studio-auth:/");
+
+	char code_val[96];
+	compat_issue_oauth_code(st, u.id, now, challenge_val, code_val, sizeof(code_val));
+
+	hw_buf loc;
+	hw_buf_init(&loc);
+	int rc = 0;
+	const char *sep = strchr(redir_val, '?') ? "&" : "?";
+	if (buf_puts(&loc, "Location: ") != 0 || buf_puts(&loc, redir_val) != 0 ||
+	    buf_printf(&loc, "%scode=%s&state=", sep, code_val) != 0 ||
+	    (state_is_raw ? buf_puts(&loc, state_val) : buf_append_url_encoded(&loc, state_val)) != 0 ||
+	    hw_buf_append_u8(&loc, '\0') != 0) {
+		rc = -1;
+	} else {
+		resp->status = 302;
+		resp->content_type[0] = '\0';
+		add_extra_header(resp, (const char *)loc.data);
+		add_compat_headers(resp);
+		(void)is_head;
+		rc = hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	}
+	hw_buf_free(&loc);
+	return rc;
+}
+
 // Matches RobloxStudioBeta.exe OAuth2AuthorizeHttpRequest parser (0x919136..0x919945):
 // reads JSON body {"state", "redirectUri", ...} and returns {"location": "<redirectUri>?code=...&state=..."}.
 static int handle_oauth_authorizations(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp,
@@ -4094,26 +4348,45 @@ static int handle_oauth_authorizations(compat_state *st, const hw_app_http_req *
 	int64_t now = compat_now_sec(st);
 
 	char state_val[256] = "";
+	int state_is_raw = 0;
 	char redir_val[256] = "";
+	char challenge_val[128] = "";
 	if (req->body && req->body_len > 0) {
 		(void)json_extract_str((const char *)req->body, req->body_len, "state", state_val, sizeof(state_val));
-		(void)json_extract_str((const char *)req->body, req->body_len, "redirectUri", redir_val, sizeof(redir_val));
+		if (!json_extract_str((const char *)req->body, req->body_len, "redirectUri", redir_val, sizeof(redir_val))) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "redirect_uri", redir_val,
+			                       sizeof(redir_val));
+		}
+		if (!json_extract_str((const char *)req->body, req->body_len, "codeChallenge", challenge_val,
+		                      sizeof(challenge_val))) {
+			(void)json_extract_str((const char *)req->body, req->body_len, "code_challenge", challenge_val,
+			                       sizeof(challenge_val));
+		}
 	}
-	if (!state_val[0] && req->query) {
-		(void)query_get_param(req->query, "state", state_val, sizeof(state_val));
+	if (req->query) {
+		if (!state_val[0] && query_get_param_raw(req->query, "state", state_val, sizeof(state_val)) && state_val[0]) {
+			state_is_raw = 1;
+		}
+		if (!redir_val[0]) {
+			(void)query_get_param(req->query, "redirect_uri", redir_val, sizeof(redir_val));
+		}
+		if (!challenge_val[0]) {
+			(void)query_get_param(req->query, "code_challenge", challenge_val, sizeof(challenge_val));
+		}
 	}
 	if (!state_val[0]) snprintf(state_val, sizeof(state_val), "holywisp");
 	if (!redir_val[0]) snprintf(redir_val, sizeof(redir_val), "roblox-studio-auth:/");
 
 	char code_val[96];
-	snprintf(code_val, sizeof(code_val), "hw_code_%" PRId64 "_%" PRId64, u.id, now);
+	compat_issue_oauth_code(st, u.id, now, challenge_val, code_val, sizeof(code_val));
 
 	hw_buf loc;
 	hw_buf_init(&loc);
 	int rc = 0;
 	const char *sep = strchr(redir_val, '?') ? "&" : "?";
 	if (buf_puts(&loc, redir_val) != 0 || buf_printf(&loc, "%scode=%s&state=", sep, code_val) != 0 ||
-	    buf_append_url_encoded(&loc, state_val) != 0 || hw_buf_append_u8(&loc, '\0') != 0) {
+	    (state_is_raw ? buf_puts(&loc, state_val) : buf_append_url_encoded(&loc, state_val)) != 0 ||
+	    hw_buf_append_u8(&loc, '\0') != 0) {
 		rc = -1;
 	}
 
@@ -4132,6 +4405,48 @@ static int handle_oauth_authorizations(compat_state *st, const hw_app_http_req *
 	return rc;
 }
 
+static int handle_oauth_certs(compat_state *st, hw_app_http_resp *resp, int is_head) {
+	if (!st || !st->oauth_ec_ready) {
+		return resp_send_static_json(resp, 200, "{\"keys\":[]}", is_head);
+	}
+	char x_b64[64];
+	char y_b64[64];
+	if (compat_b64url_encode(st->oauth_ec_pub + 1, 32, x_b64, sizeof(x_b64)) == 0 ||
+	    compat_b64url_encode(st->oauth_ec_pub + 33, 32, y_b64, sizeof(y_b64)) == 0) {
+		return -1;
+	}
+	hw_buf b;
+	hw_buf_init(&b);
+	int rc = 0;
+	if (buf_printf(&b,
+	               "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"use\":\"sig\",\"alg\":\"ES256\","
+	               "\"kid\":\"hw-roblox-1\",\"x\":\"%s\",\"y\":\"%s\"}]}",
+	               x_b64, y_b64) != 0) {
+		rc = -1;
+	} else {
+		rc = resp_send_json(resp, 200, &b, is_head);
+	}
+	hw_buf_free(&b);
+	return rc;
+}
+
+static int compat_lookup_oauth_challenge(compat_state *st, const char *code, char *challenge_out,
+                                         size_t challenge_cap) {
+	if (!st || !code || !code[0] || !challenge_out || challenge_cap == 0) return 0;
+	challenge_out[0] = '\0';
+	int found = 0;
+	pthread_rwlock_rdlock(&st->lock);
+	for (size_t i = 0; i < COMPAT_MAX_OAUTH_CODES; i++) {
+		if (st->oauth_codes[i].code[0] && strcmp(st->oauth_codes[i].code, code) == 0) {
+			snprintf(challenge_out, challenge_cap, "%s", st->oauth_codes[i].code_challenge);
+			found = 1;
+			break;
+		}
+	}
+	pthread_rwlock_unlock(&st->lock);
+	return found;
+}
+
 // Matches RobloxStudioBeta.exe AuthTokenManager token parser (0x210690..0x210720):
 // returns access_token, refresh_token, id_token (JWT with sub claim), token_type, expires_in.
 static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
@@ -4141,20 +4456,82 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 	int64_t now = compat_now_sec(st);
 	int64_t exp = now + 3600;
 
-	static const char JWT_HDR[] = "{\"alg\":\"none\",\"typ\":\"JWT\"}";
-	char jwt_payload[384];
-	int pn = snprintf(jwt_payload, sizeof(jwt_payload),
-	                  "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.in.net/oauth/\","
-	                  "\"aud\":\"7968549422692352298\",\"iat\":%" PRId64 ",\"exp\":%" PRId64
-	                  ",\"nonce\":\"id-roblox\"}",
-	                  u.id, now, exp);
-	if (pn <= 0 || (size_t)pn >= sizeof(jwt_payload)) return -1;
+	char code_val[128] = "";
+	char verifier_val[256] = "";
+	char client_id_val[128] = "";
+	if (req->body && req->body_len > 0) {
+		char body_str[2048];
+		size_t blen = req->body_len < sizeof(body_str) - 1 ? req->body_len : sizeof(body_str) - 1;
+		memcpy(body_str, req->body, blen);
+		body_str[blen] = '\0';
+		(void)query_get_param(body_str, "code", code_val, sizeof(code_val));
+		(void)query_get_param(body_str, "code_verifier", verifier_val, sizeof(verifier_val));
+		(void)query_get_param(body_str, "client_id", client_id_val, sizeof(client_id_val));
+	}
+	if (!code_val[0] && req->query) (void)query_get_param(req->query, "code", code_val, sizeof(code_val));
+	if (!verifier_val[0] && req->query)
+		(void)query_get_param(req->query, "code_verifier", verifier_val, sizeof(verifier_val));
+	if (!client_id_val[0] && req->query)
+		(void)query_get_param(req->query, "client_id", client_id_val, sizeof(client_id_val));
 
-	char hdr_b64[64];
-	char pay_b64[600];
-	if (compat_b64url_encode((const uint8_t *)JWT_HDR, sizeof(JWT_HDR) - 1, hdr_b64, sizeof(hdr_b64)) == 0 ||
-	    compat_b64url_encode((const uint8_t *)jwt_payload, (size_t)pn, pay_b64, sizeof(pay_b64)) == 0) {
+	if (code_val[0]) {
+		char stored_challenge[128] = "";
+		if (compat_lookup_oauth_challenge(st, code_val, stored_challenge, sizeof(stored_challenge)) &&
+		    stored_challenge[0]) {
+			int pkce_ok = 0;
+			if (verifier_val[0]) {
+				uint8_t vhash[HW_SHA256_LEN];
+				hw_sha256(verifier_val, strlen(verifier_val), vhash);
+				char calc_challenge[64];
+				if (compat_b64url_encode(vhash, sizeof(vhash), calc_challenge, sizeof(calc_challenge)) > 0 &&
+				    strcmp(calc_challenge, stored_challenge) == 0) {
+					pkce_ok = 1;
+				}
+			}
+			if (!pkce_ok) {
+				return resp_send_static_json(
+				    resp, 400, "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE code_verifier mismatch\"}",
+				    is_head);
+			}
+		}
+	}
+
+	const char *aud_val = client_id_val[0] ? client_id_val : "7968549422692352298";
+	static const char JWT_HDR_ES256[] = "{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"hw-roblox-1\"}";
+	static const char JWT_HDR_NONE[] = "{\"alg\":\"none\",\"typ\":\"JWT\"}";
+	const char *jwt_hdr = (st && st->oauth_ec_ready) ? JWT_HDR_ES256 : JWT_HDR_NONE;
+	size_t jwt_hdr_len = strlen(jwt_hdr);
+
+	hw_buf pay_buf;
+	hw_buf_init(&pay_buf);
+	if (buf_printf(&pay_buf, "{\"sub\":\"%" PRId64 "\",\"iss\":\"https://roblox.in.net/oauth/\",\"aud\":", u.id) != 0 ||
+	    buf_json_str_empty(&pay_buf, aud_val) != 0 ||
+	    buf_printf(&pay_buf, ",\"iat\":%" PRId64 ",\"exp\":%" PRId64 ",\"nonce\":\"id-roblox\"}", now, exp) != 0) {
+		hw_buf_free(&pay_buf);
 		return -1;
+	}
+
+	char hdr_b64[96];
+	char pay_b64[600];
+	size_t hdr_n = compat_b64url_encode((const uint8_t *)jwt_hdr, jwt_hdr_len, hdr_b64, sizeof(hdr_b64));
+	size_t pay_n = compat_b64url_encode(pay_buf.data, pay_buf.len, pay_b64, sizeof(pay_b64));
+	hw_buf_free(&pay_buf);
+	if (hdr_n == 0 || pay_n == 0) return -1;
+
+	char sig_b64[128] = "";
+	if (st && st->oauth_ec_ready) {
+		char signing_in[768];
+		int sin = snprintf(signing_in, sizeof(signing_in), "%s.%s", hdr_b64, pay_b64);
+		if (sin <= 0 || (size_t)sin >= sizeof(signing_in)) return -1;
+		uint8_t digest[HW_SHA256_LEN];
+		hw_sha256(signing_in, (size_t)sin, digest);
+		uint8_t der_sig[HW_P256_SIG_DER_MAX];
+		int der_len = hw_p256_sign(st->oauth_ec_priv, digest, der_sig);
+		uint8_t raw_sig[64];
+		if (der_len <= 0 || der_ecdsa_to_raw64(der_sig, (size_t)der_len, raw_sig) != 0 ||
+		    compat_b64url_encode(raw_sig, sizeof(raw_sig), sig_b64, sizeof(sig_b64)) == 0) {
+			return -1;
+		}
 	}
 
 	hw_buf b;
@@ -4163,9 +4540,9 @@ static int handle_oauth_token(compat_state *st, const hw_app_http_req *req, hw_a
 	if (buf_printf(&b,
 	               "{\"access_token\":\"hw_at_%" PRId64 "_%" PRId64 "\","
 	               "\"refresh_token\":\"hw_rt_%" PRId64 "_%" PRId64 "\","
-	               "\"id_token\":\"%s.%s.holywisp\","
+	               "\"id_token\":\"%s.%s.%s\","
 	               "\"token_type\":\"Bearer\",\"expires_in\":3600}",
-	               u.id, now, u.id, now, hdr_b64, pay_b64) != 0) {
+	               u.id, now, u.id, now, hdr_b64, pay_b64, sig_b64) != 0) {
 		rc = -1;
 	} else {
 		rc = resp_send_json(resp, 200, &b, is_head);
@@ -4185,6 +4562,27 @@ static int handle_client_settings_pc(hw_app_http_resp *resp, int is_head) {
 	    "{\"applicationSettings\":{\"AllowVideoPreRoll\":\"False\",\"FFlagDebugGraphicsPreferVulkan\":\"False\","
 	    "\"FFlagWebClientWasmEnabled\":\"True\"}}";
 	return resp_send_static_json(resp, 200, JSON, is_head);
+}
+
+static int handle_client_settings_studio(hw_app_http_resp *resp, int is_head) {
+	static const char JSON[] = "{\"applicationSettings\":{"
+	                           "\"AllowVideoPreRoll\":\"False\","
+	                           "\"FFlagDebugGraphicsDisableDirect3D11\":\"True\","
+	                           "\"FFlagDebugGraphicsDisableOpenGL\":\"True\","
+	                           "\"FFlagDebugGraphicsDisableVulkan\":\"True\","
+	                           "\"FFlagDebugGraphicsPreferVulkan\":\"False\","
+	                           "\"FFlagWebClientWasmEnabled\":\"True\","
+	                           "\"FFlagStudioEnableOAuth2Login\":\"True\","
+	                           "\"FFlagStudioAutoLogin\":\"True\"}}";
+	return resp_send_static_json(resp, 200, JSON, is_head);
+}
+
+static int handle_client_settings_app(const char *app_suffix, hw_app_http_resp *resp, int is_head) {
+	if (app_suffix && (strncmp(app_suffix, "PCStudioApp", 11) == 0 || strncmp(app_suffix, "StudioApp", 9) == 0 ||
+	                   strncmp(app_suffix, "WindowsStudio", 13) == 0)) {
+		return handle_client_settings_studio(resp, is_head);
+	}
+	return handle_client_settings_pc(resp, is_head);
 }
 
 static int handle_lms_recipe(hw_app_http_resp *resp, int is_head) {
@@ -4305,6 +4703,13 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		plen = rest_len;
 	}
 
+	// Strip /clientsettings prefix so /clientsettings/v2/* routes through the v2 handlers.
+	if (strncmp(path_buf, "/clientsettings/v2/", 19) == 0) {
+		size_t rest_len = strlen(path_buf + 15);
+		memmove(path_buf, path_buf + 15, rest_len + 1);
+		plen = rest_len;
+	}
+
 	int is_options = (req->method && strcasecmp(req->method, "OPTIONS") == 0);
 	int is_head = (req->method && strcasecmp(req->method, "HEAD") == 0);
 	int64_t id = 0;
@@ -4390,8 +4795,8 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{}", is_head);
 	}
-	if (strcmp(path_buf, "/v1/user/universes") == 0 || strcmp(path_buf, "/v1/search/universes") == 0 ||
-	    strcmp(path_buf, "/v1/universes/multiget") == 0) {
+	if (strcmp(path_buf, "/v1/user/universes") == 0 || strcmp(path_buf, "/v1/develop/user/universes") == 0 ||
+	    strcmp(path_buf, "/v1/search/universes") == 0 || strcmp(path_buf, "/v1/universes/multiget") == 0) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(
 		    resp, 200,
@@ -4448,6 +4853,33 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (strcmp(path_buf, "/v1/users/authenticated") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_authenticated(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/users/account-info") == 0) {
+		return is_options ? resp_send_options(resp) : handle_users_account_info(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/my/settings/json") == 0) {
+		return is_options ? resp_send_options(resp) : handle_my_settings_json(st, req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/v1/user/groups/canmanage") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"data\":[]}", is_head);
+	}
+	if (strcmp(path_buf, "/user-settings/v1/user/studiodata") == 0 ||
+	    strncmp(path_buf, "/user-settings/v1/user/studiodata/", 34) == 0 ||
+	    strcmp(path_buf, "/studio-user-settings/v1/user/studiodata") == 0 ||
+	    strncmp(path_buf, "/studio-user-settings/v1/user/studiodata/", 41) == 0 ||
+	    strcmp(path_buf, "/v1/user/studiodata") == 0 || strncmp(path_buf, "/v1/user/studiodata/", 20) == 0 ||
+	    strncmp(path_buf, "/user-data-store/", 17) == 0 || strncmp(path_buf, "/v1/user-data-store/", 20) == 0 ||
+	    strncmp(path_buf, "/studio-data/", 13) == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{}", is_head);
+	}
+	if (strcmp(path_buf, "/user-settings/plugin-permissions") == 0 ||
+	    strncmp(path_buf, "/user-settings/plugin-permissions/", 34) == 0 ||
+	    strcmp(path_buf, "/studio-user-settings/plugin-permissions") == 0 ||
+	    strncmp(path_buf, "/studio-user-settings/plugin-permissions/", 41) == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "[]", is_head);
 	}
 	if (strcmp(path_buf, "/v1/users/search") == 0) {
 		return is_options ? resp_send_options(resp) : handle_users_search(st, req, resp, is_head);
@@ -4660,6 +5092,12 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (match_id_path(path_buf, "/v1/universes/", "/places", &id)) {
 		return is_options ? resp_send_options(resp) : handle_universe_places(id, resp, is_head);
 	}
+	if (match_id_path(path_buf, "/v1/universes/", "", &id)) {
+		return is_options ? resp_send_options(resp) : handle_universe_by_id(id, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v2/users/", "/games", &id) || match_id_path(path_buf, "/v1/users/", "/games", &id)) {
+		return is_options ? resp_send_options(resp) : handle_user_games_v2(id, resp, is_head);
+	}
 
 	// ---- Avatar ----
 	if (strcmp(path_buf, "/v1/avatar") == 0) {
@@ -4738,6 +5176,12 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	}
 	if (match_id_path(path_buf, "/v2/groups/", "/users", &id)) {
 		return is_options ? resp_send_options(resp) : handle_group_users_v2(st, id, req, resp, is_head);
+	}
+	if (match_id_path(path_buf, "/v2/groups/", "/games", &id) ||
+	    match_id_path(path_buf, "/v1/groups/", "/games", &id)) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200, "{\"previousPageCursor\":null,\"nextPageCursor\":null,\"data\":[]}",
+		                             is_head);
 	}
 	if (strcmp(path_buf, "/v1/groups/metadata") == 0) {
 		return is_options ? resp_send_options(resp) : handle_groups_metadata(resp, is_head);
@@ -4838,11 +5282,14 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		           : resp_send_static_json(
 		                 resp, 200, "{\"authenticationOptions\":\"{}\",\"sessionId\":\"hw-passkey-session\"}", is_head);
 	}
-	if (strcmp(path_buf, "/v2/client-version/WindowsPlayer") == 0) {
+	if (strcmp(path_buf, "/v2/client-version/WindowsPlayer") == 0 ||
+	    strcmp(path_buf, "/v2/client-version/WindowsStudio64") == 0 ||
+	    strcmp(path_buf, "/v2/client-version/WindowsStudio") == 0 ||
+	    strcmp(path_buf, "/v2/client-version/MacStudio") == 0) {
 		return is_options ? resp_send_options(resp) : handle_client_version_windows(resp, is_head);
 	}
-	if (strcmp(path_buf, "/v2/settings/application/PCDesktopClient") == 0) {
-		return is_options ? resp_send_options(resp) : handle_client_settings_pc(resp, is_head);
+	if (strncmp(path_buf, "/v2/settings/application/", 25) == 0 && path_buf[25] != '\0') {
+		return is_options ? resp_send_options(resp) : handle_client_settings_app(path_buf + 25, resp, is_head);
 	}
 	if (strcmp(path_buf, "/v2/client-settings.json") == 0 || strcmp(path_buf, "/v2/client-version.json") == 0) {
 		return is_options ? resp_send_options(resp)
@@ -4952,6 +5399,9 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/oauth/v1/userinfo") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_userinfo(st, req, resp, is_head);
 	}
+	if (strcmp(path_buf, "/oauth/v1/authorize") == 0) {
+		return is_options ? resp_send_options(resp) : handle_oauth_authorize(st, req, resp, is_head);
+	}
 	if (strcmp(path_buf, "/oauth/v1/authorizations") == 0) {
 		return is_options ? resp_send_options(resp) : handle_oauth_authorizations(st, req, resp, is_head);
 	}
@@ -4962,7 +5412,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{}", is_head);
 	}
 	if (strcmp(path_buf, "/oauth/v1/certs") == 0) {
-		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, "{\"keys\":[]}", is_head);
+		return is_options ? resp_send_options(resp) : handle_oauth_certs(st, resp, is_head);
 	}
 	if (strcmp(path_buf, "/studio-login/v1/login") == 0) {
 		return is_options ? resp_send_options(resp) : handle_studio_login(st, req, resp, is_head);
@@ -7641,6 +8091,10 @@ static void *compat_init(const hw_app_host_ctx *host, char *err, size_t err_cap)
 		st->pg = host->pg;
 		st->wall_sec = host->wall_sec;
 		st->clock_ud = host->clock_ud;
+	}
+	atomic_init(&st->oauth_code_seq, 0);
+	if (hw_p256_keygen(st->oauth_ec_priv, st->oauth_ec_pub) == 0) {
+		st->oauth_ec_ready = 1;
 	}
 	seed_default_users(st);
 	return st;

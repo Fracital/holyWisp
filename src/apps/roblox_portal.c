@@ -85,9 +85,9 @@ static void add_security_headers(hw_app_http_resp *resp, int is_html) {
 		    "style-src 'self' 'unsafe-inline'; "
 		    "img-src 'self' data: blob: https://*.rbxcdn.com https://*.roblox.com https://fracit.al https://*.rev.iq; "
 		    "font-src 'self' data: https://*.rbxcdn.com; "
-		    "connect-src 'self' ws: wss: https://*.roblox.com https://*.rbxcdn.com https://js.rev.iq https://*.rev.iq https://fracit.al; "
+		    "connect-src 'self' ws: wss: https://*.roblox.com https://*.rbxcdn.com https://*.roblox.in.net https://apis.roblox.in.net https://games.roblox.in.net https://js.rev.iq https://*.rev.iq https://fracit.al roblox-studio-auth-in: roblox-studio-auth:; "
 		    "media-src 'self' blob: https://*.rbxcdn.com; "
-		    "worker-src 'self' blob:; frame-src 'self' blob: https://fracit.al; frame-ancestors 'self'");
+		    "worker-src 'self' blob:; frame-src 'self' blob: https://fracit.al roblox-studio-auth-in: roblox-studio-auth:; frame-ancestors 'self'");
 	}
 }
 
@@ -283,6 +283,9 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	const int try_ssr = is_html && portal && portal->pg && has_valid_session_cookie(req) &&
 	                    strcmp(req->method, "GET") == 0;
 
+	struct stat plain_st;
+	if (stat(real_file, &plain_st) != 0 || !S_ISREG(plain_st.st_mode)) return 0;
+
 	const char *ae = req_hdr(req, "Accept-Encoding");
 	static const struct {
 		const char *enc;
@@ -298,7 +301,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 		if (!hw_sys_realpath(sidecar_cand, sidecar_real, sizeof(sidecar_real))) continue;
 		if (strncmp(sidecar_real, real_root, rlen) != 0 || sidecar_real[rlen] != '/') continue;
 		struct stat sst;
-		if (stat(sidecar_real, &sst) == 0 && S_ISREG(sst.st_mode)) {
+		if (stat(sidecar_real, &sst) == 0 && S_ISREG(sst.st_mode) && sst.st_mtime >= plain_st.st_mtime) {
 			serve_path = sidecar_real;
 			chosen_enc = sidecars[i].enc;
 			break;
@@ -326,10 +329,20 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	char etag_hdr[128];
 	snprintf(etag_hdr, sizeof(etag_hdr), "ETag: %s", etag);
 
-	const char *cache_hdr = immutable
-	                            ? "Cache-Control: public, max-age=31536000, immutable"
-	                            : ((is_html || strcmp(rel_path, "sw.js") == 0) ? "Cache-Control: no-cache"
-	                                                                           : "Cache-Control: public, max-age=300");
+	const int is_studio_long = strncmp(rel_path, "vibedos-wasm/", 13) == 0 ||
+	                           strncmp(rel_path, "roblox-studio/auth-snapshot/", 28) == 0 ||
+	                           strncmp(rel_path, "roblox-studio/menu-snapshot/", 28) == 0 ||
+	                           strncmp(rel_path, "macos-studio/build/", 19) == 0;
+	const int is_studio_rt = strncmp(rel_path, "vibestudio-runtime/", 19) == 0 ||
+	                         strncmp(rel_path, "macos-studio/web/", 17) == 0;
+	const char *cache_hdr =
+	    immutable ? "Cache-Control: public, max-age=31536000, immutable"
+	              : ((is_html || strcmp(rel_path, "sw.js") == 0)
+	                     ? "Cache-Control: no-cache"
+	                     : (is_studio_long
+	                            ? "Cache-Control: public, max-age=86400, stale-while-revalidate=604800"
+	                            : (is_studio_rt ? "Cache-Control: public, max-age=3600, stale-while-revalidate=86400"
+	                                            : "Cache-Control: public, max-age=300")));
 
 	const char *inm = req_hdr(req, "If-None-Match");
 	if (!try_ssr && etag_matches(inm, etag)) {
@@ -799,11 +812,11 @@ static int is_shell_route(const roblox_portal_state *st, const char *path) {
 		return 1;
 	}
 	static const char *const spa_routes[] = {
-	    "/home",           "/charts",       "/discover", "/games", "/catalog",     "/bundles", "/inventory",
-	    "/trades",         "/transactions", "/users",    "/my",    "/communities", "/groups",  "/create",
-	    "/login",          "/signup",       "/robux",    "/tix",   "/giftcards",   "/redeem",  "/download",
-	    "/support",        "/info",         "/search",   "/admin", "/play-frame",  "/studio",  "/vibestudio",
-	    "/private-server", "/giveaways",
+	    "/home",      "/charts",         "/discover",  "/games", "/catalog",     "/bundles", "/inventory",
+	    "/trades",    "/transactions",   "/users",     "/my",    "/communities", "/groups",  "/create",
+	    "/login",     "/signup",         "/robux",     "/tix",   "/giftcards",   "/redeem",  "/download",
+	    "/support",   "/info",           "/search",    "/admin", "/play-frame",  "/studio",  "/studiowin",
+	    "/studiomac", "/private-server", "/giveaways",
 	};
 	for (size_t i = 0; i < sizeof(spa_routes) / sizeof(spa_routes[0]); i++) {
 		if (path_is_prefix_or_exact(path, spa_routes[i])) return 1;
@@ -855,6 +868,9 @@ static int serve_astro_shell_route(roblox_portal_state *st, const char *path, co
 			if (rc == 1) return 1;
 		}
 	}
+
+	// Let /users/account-info fall through to roblox_api_compat for Studio JSON.
+	if (strcmp(path, "/users/account-info") == 0) return 0;
 
 	// 3. Parameterized Astro template fallbacks for dynamic IDs not pre-rendered at build time.
 	static const struct {
