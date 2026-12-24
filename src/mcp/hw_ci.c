@@ -518,8 +518,8 @@ static void mkdir_p(const char *dir) {
 
 // The address-space ceiling for one sandboxed step, in MB. A build that goes wrong
 // must not take the box with it: the box had 12.8G of swap and a runaway compiler
-// storm used all of it. 12G is more than one step needs.
-#define HW_CI_SANDBOX_AS_LIMIT_MB 12288
+// storm used all of it. 24G leaves headroom for V8/Vite 8 virtual reservations.
+#define HW_CI_SANDBOX_AS_LIMIT_MB 24576
 
 static int parse_positive_jobs_env(const char *name) {
 	const char *v = getenv(name);
@@ -3321,28 +3321,40 @@ static void execute_ci_run(ci_run *r) {
 		clock_gettime(CLOCK_MONOTONIC, &wt0);
 		char obj_ref[80];
 		snprintf(obj_ref, sizeof(obj_ref), "%s^{commit}", r->sha);
+		int sha_in_repo = 0;
 		const char *cat_argv[] = {"git", "-C", repo->repo_path, "cat-file", "-e", obj_ref, NULL};
-		if (run_exec_capture(NULL, cat_argv, env_store, 0, NULL, 0, NULL) != 0) {
+		if (run_exec_capture(NULL, cat_argv, env_store, 0, NULL, 0, NULL) == 0) {
+			sha_in_repo = 1;
+		} else {
 			const char *fetch_argv[] = {"git", "-C", repo->repo_path, "fetch", "--quiet", "origin", NULL};
 			extern char **environ;
 			(void)run_exec_capture(NULL, fetch_argv, (const char *const *)environ, 0, NULL, 0, NULL);
+			if (run_exec_capture(NULL, cat_argv, env_store, 0, NULL, 0, NULL) == 0) sha_in_repo = 1;
 		}
 		const char *wt_argv[] = {"git", "-C", repo->repo_path, "worktree", "add", "--detach", wt_path, r->sha, NULL};
 		char wt_log[2048] = "";
-		// A warm worktree is one the engine already built at this exact commit. Re-running
-		// the same commit should not pay for the checkout again, and it should keep the
-		// build directory the last run filled, because that is where the speed comes from.
-		// The tree is named after the commit, so it is only ever reused for that same
-		// commit, and a tree for a different commit is never mistaken for it.
+		// A warm worktree is one the engine already built at this exact commit for this repo.
+		// Re-running the same commit should not pay for the checkout again, and it should keep
+		// the build directory the last run filled, because that is where the speed comes from.
+		// Key by both repo slug and commit sha so one repo can never reuse another repo's tree
+		// if a trigger supplies a mismatched sha.
 		// Serialize warm-worktree lookup and creation only (not step execution) so two
 		// concurrent cold runs for the same commit never race inside `git worktree add`.
 		char warm_path_local[512];
-		snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%.40s", HW_CI_DEFAULT_WORK_DIR, r->sha);
-		snprintf(warm_path, sizeof(warm_path), "%s", warm_path_local);
+		int wn = snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%s-%.40s", HW_CI_DEFAULT_WORK_DIR,
+		                  repo->slug, r->sha);
+		if (wn < 0 || (size_t)wn >= sizeof(warm_path_local)) {
+			warm_path_local[0] = '\0';
+			warm_path[0] = '\0';
+		} else {
+			snprintf(warm_path, sizeof(warm_path), "%s", warm_path_local);
+		}
 		int need_dep_scan = 0;
 		pthread_mutex_lock(&g_ci_worktree_mu);
 		int warm_ok = 0;
-		if (file_exists(warm_path)) {
+		if (!sha_in_repo) {
+			snprintf(wt_log, sizeof(wt_log), "commit %.40s not found in repo %s", r->sha, repo->full_name);
+		} else if (warm_path[0] && file_exists(warm_path)) {
 			// Confirm the warm tree really is at this commit before using it.
 			const char *rev_argv[] = {"git", "-C", warm_path, "rev-parse", "HEAD", NULL};
 			char rev_out[128] = "";
@@ -3352,7 +3364,10 @@ static void execute_ci_run(ci_run *r) {
 				if (strncmp(rev_out, r->sha, 40) == 0) warm_ok = 1;
 			}
 		}
-		if (warm_ok) {
+		if (!sha_in_repo) {
+			// Refuse to reuse another repo's worktree or check out a missing commit.
+			cwd = NULL;
+		} else if (warm_ok) {
 			// Reuse it: the build directory inside it is already filled.
 			// Still populate bwrap read-only node_modules binds (nm_set is per-run).
 			warm_wt = 1;
@@ -3361,7 +3376,7 @@ static void execute_ci_run(ci_run *r) {
 			clock_gettime(CLOCK_MONOTONIC, &wt1);
 			r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
 		} else {
-			// Cold: check the commit out at the sha-keyed path, so the next run of this
+			// Cold: check the commit out at the repo+sha-keyed path, so the next run of this
 			// same commit finds the tree and the build directory inside it.
 			char warm_wt_argv[512];
 			const char *warm_argv[9];
@@ -3376,14 +3391,14 @@ static void execute_ci_run(ci_run *r) {
 			warm_argv[wi++] = warm_wt_argv;
 			warm_argv[wi++] = r->sha;
 			warm_argv[wi] = NULL;
-			if (run_exec_capture(NULL, warm_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
+			if (warm_path[0] && run_exec_capture(NULL, warm_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 				created_wt = 1;
 				cwd = warm_path;
 				need_dep_scan = 1;
 				clock_gettime(CLOCK_MONOTONIC, &wt1);
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
 			} else if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
-				// The sha-keyed path could not be used, so fall back to a tree named
+				// The repo+sha-keyed path could not be used, so fall back to a tree named
 				// after the run, which is removed when the run ends.
 				created_wt = 1;
 				cwd = wt_path;
@@ -4552,6 +4567,10 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 		return 1;
 	}
 	if (strcmp(method, "GET") == 0 && strncmp(path, "/api/runs/", 10) == 0) {
+		// Watchers poll a single run, not the list, so the orphan reconciliation has to be armed
+		// here too. Without it a run orphaned by an engine restart stays "queued" for every
+		// client that only ever asks for that one run, and the queue counter reads 0.
+		maybe_reconcile_stale_runs();
 		char id[256] = "";
 		snprintf(id, sizeof(id), "%s", path + 10);
 		int want_logs = 0;

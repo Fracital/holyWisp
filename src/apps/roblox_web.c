@@ -350,7 +350,8 @@ static int safe_upstream_target(const char *path, const char *query) {
 	}
 	for (const char *p = path; *p; p++) {
 		unsigned char c = (unsigned char)*p;
-		if (c < 0x21 || c == 0x7f) return 0;
+		// Allow ASCII space (0x20) so decoded Roblox texture paths serve locally.
+		if (c < 0x20 || c == 0x7f) return 0;
 	}
 	if (query && query[0]) {
 		if (contains_ci(query, ".roblosecurity") || contains_ci(query, "hw_roblox_sid") ||
@@ -1216,12 +1217,35 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		return 1;
 	}
 
+	char enc_path[RW_MAX_URL_LEN];
+	size_t ep = 0;
+	for (const char *p = upstream_path; *p; p++) {
+		if (*p == ' ') {
+			if (ep + 3 >= sizeof(enc_path)) {
+				add_security_headers(resp, 0);
+				hw_app_http_resp_set_json(resp, 414, "{\"ok\":false,\"error\":\"rewritten upstream URL too long\"}\n");
+				return 1;
+			}
+			enc_path[ep++] = '%';
+			enc_path[ep++] = '2';
+			enc_path[ep++] = '0';
+		} else {
+			if (ep + 1 >= sizeof(enc_path)) {
+				add_security_headers(resp, 0);
+				hw_app_http_resp_set_json(resp, 414, "{\"ok\":false,\"error\":\"rewritten upstream URL too long\"}\n");
+				return 1;
+			}
+			enc_path[ep++] = *p;
+		}
+	}
+	enc_path[ep] = '\0';
+
 	char url[RW_MAX_URL_LEN];
 	int un;
 	if (req->query && req->query[0]) {
-		un = snprintf(url, sizeof(url), "%s://%s%s?%s", st->upstream_scheme, host, upstream_path, req->query);
+		un = snprintf(url, sizeof(url), "%s://%s%s?%s", st->upstream_scheme, host, enc_path, req->query);
 	} else {
-		un = snprintf(url, sizeof(url), "%s://%s%s", st->upstream_scheme, host, upstream_path);
+		un = snprintf(url, sizeof(url), "%s://%s%s", st->upstream_scheme, host, enc_path);
 	}
 	if (un <= 0 || (size_t)un >= sizeof(url)) {
 		add_security_headers(resp, 0);
