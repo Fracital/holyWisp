@@ -262,10 +262,12 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 	};
 
 	int pfd[2];
-	if (pipe2(pfd, O_CLOEXEC) != 0) {
-		set_err(err, err_cap, "pipe2 failed: %s", strerror(errno));
+	if (pipe(pfd) != 0) {
+		set_err(err, err_cap, "pipe failed: %s", strerror(errno));
 		return -1;
 	}
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 
 	uint64_t start_ms = hw_now_ms();
 	pid_t pid = fork();
@@ -289,7 +291,12 @@ int hw_env_sandbox_exec(const hw_env_record *rec, const char *cmd, int timeout_m
 		close(pfd[1]);
 		// POSIX execve signature takes non-const char *const *.
 		execve(argv[0], (char *const *)(uintptr_t)argv, (char *const *)(uintptr_t)envp);
-		dprintf(STDERR_FILENO, "execve(%s): %s\n", argv[0], strerror(errno));
+		char eb[256];
+		int elen = snprintf(eb, sizeof(eb), "execve(%s): %s\n", argv[0], strerror(errno));
+		if (elen > 0) {
+			ssize_t wr = write(STDERR_FILENO, eb, (size_t)(elen < (int)sizeof(eb) ? elen : (int)sizeof(eb) - 1));
+			(void)wr;
+		}
 		_exit(127);
 	}
 

@@ -95,10 +95,12 @@ static int path_is_mounted(const char *mount_point) {
 
 static int run_argv(const char *const *argv, char *err, size_t err_cap) {
 	int pfd[2];
-	if (pipe2(pfd, O_CLOEXEC) != 0) {
-		set_err(err, err_cap, "pipe2 failed: %s", strerror(errno));
+	if (pipe(pfd) != 0) {
+		set_err(err, err_cap, "pipe failed: %s", strerror(errno));
 		return -1;
 	}
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 
 	pid_t pid = fork();
 	if (pid < 0) {
@@ -119,7 +121,12 @@ static int run_argv(const char *const *argv, char *err, size_t err_cap) {
 		close(pfd[1]);
 		// POSIX execvp signature takes non-const char *const *.
 		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		dprintf(STDERR_FILENO, "execvp(%s): %s\n", argv[0], strerror(errno));
+		char eb[256];
+		int elen = snprintf(eb, sizeof(eb), "execvp(%s): %s\n", argv[0], strerror(errno));
+		if (elen > 0) {
+			ssize_t wr = write(STDERR_FILENO, eb, (size_t)(elen < (int)sizeof(eb) ? elen : (int)sizeof(eb) - 1));
+			(void)wr;
+		}
 		_exit(127);
 	}
 
