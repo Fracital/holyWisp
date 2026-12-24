@@ -4266,13 +4266,63 @@ static int handle_oidc_config(hw_app_http_resp *resp, int is_head) {
 	return resp_send_static_json(resp, 200, JSON, is_head);
 }
 
+// Resolves only an authenticated session (session lookup callback or valid .ROBLOSECURITY
+// studio session cookie). Returns 1 on success, 0 when unauthenticated.
+static int resolve_strict_session_user(compat_state *st, const hw_app_http_req *req, compat_user *out) {
+	pthread_rwlock_rdlock(&g_compat_provider_lock);
+	hw_roblox_session_lookup_fn lookup = g_session_lookup;
+	pthread_rwlock_unlock(&g_compat_provider_lock);
+
+	if (!lookup && st->pg) lookup = hw_roblox_account_session_lookup();
+	if (lookup) {
+		hw_roblox_account_session sess;
+		char serr[128];
+		memset(&sess, 0, sizeof(sess));
+		serr[0] = '\0';
+		if (lookup(req, st->pg, &sess, serr, sizeof(serr)) == 1 && sess.account_id > 0) {
+			memset(out, 0, sizeof(*out));
+			out->id = sess.account_id;
+			snprintf(out->name, sizeof(out->name), "%s", sess.username[0] ? sess.username : "Player");
+			snprintf(out->display_name, sizeof(out->display_name), "%s",
+			         sess.display_name[0] ? sess.display_name : out->name);
+			snprintf(out->description, sizeof(out->description), "Authenticated holyWisp session.");
+			out->robux = COMPAT_DEFAULT_ROBUX;
+			out->friends_count = 3;
+			out->followers_count = 128;
+			out->followings_count = 12;
+			out->has_verified_badge = sess.is_admin ? 1 : 0;
+			out->is_online = 1;
+			return 1;
+		}
+	}
+
+	char rbx_cookie[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
+	if (compat_extract_cookie(req, ".ROBLOSECURITY", rbx_cookie, sizeof(rbx_cookie))) {
+		int64_t now = compat_now_sec(st);
+		int64_t uid = 0;
+		pthread_rwlock_rdlock(&st->lock);
+		int found = compat_find_studio_session_locked(st, rbx_cookie, now, &uid);
+		if (found && uid > 0) {
+			resolve_user_locked(st, uid, out);
+		}
+		pthread_rwlock_unlock(&st->lock);
+		if (found && uid > 0) return 1;
+	}
+
+	memset(out, 0, sizeof(*out));
+	return 0;
+}
+
 // Matches RobloxStudioBeta.exe OAuth /oauth/v1/userinfo parser (0xe8a41d..0xe8a74d) and
 // AccountInfoRequest validator (0x908a52..0x908c58): sub != "0", non-empty preferred_username,
 // age_bracket == "Age13OrOver", roles array, internal_user bool, plus id and exp.
 static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, hw_app_http_resp *resp, int is_head) {
 	compat_user u;
-	resolve_authenticated_user(st, req, &u);
-	if (u.id <= 0) u.id = 1;
+	if (!resolve_strict_session_user(st, req, &u) || u.id <= 0) {
+		return resp_send_static_json(
+		    resp, 401, "{\"errors\":[{\"code\":0,\"message\":\"Authorization has been denied for this request.\"}]}",
+		    is_head);
+	}
 	int64_t now = compat_now_sec(st);
 	int64_t exp = now + 86400;
 
@@ -4893,7 +4943,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		return resp_send_static_json(
 		    resp, 200,
 		    "{\"maxPlayerCount\":50,\"socialSlotType\":\"Automatic\",\"customSocialSlotsCount\":4,"
-		    "\"allowCopying\":false,\"currentSavedVersion\":1,\"isRootPlace\":true,"
+		    "\"allowCopying\":true,\"currentSavedVersion\":1,\"isRootPlace\":true,"
 		    "\"name\":\"Baseplate\",\"description\":\"\"}",
 		    is_head);
 	}

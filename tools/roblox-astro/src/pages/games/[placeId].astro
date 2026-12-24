@@ -42,6 +42,16 @@ const detailTabs = [
             <RobloxIcon name="play" size={28} />
           </button>
 
+          <a
+            id="game-edit-studio-btn"
+            href={`/studio?placeId=${encodeURIComponent(String(placeId))}`}
+            class="rbx-game-edit-studio-btn"
+            aria-label="Edit in Studio"
+          >
+            <RobloxIcon name="create" size={18} />
+            <span>Edit in Studio</span>
+          </a>
+
           <div class="rbx-game-action-row">
             <div class="rbx-game-action-left">
               <button id="game-fav-btn" type="button" class="rbx-icon-action" aria-label="Favorite">
@@ -279,6 +289,33 @@ const detailTabs = [
       background: #274ee0;
     }
 
+    .rbx-game-edit-studio-btn {
+      width: 100%;
+      max-width: 300px;
+      height: 40px;
+      border-radius: 8px;
+      border: 1px solid #d5d7dd;
+      background: #f2f4f5;
+      color: #202227;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      box-sizing: border-box;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .rbx-game-edit-studio-btn:hover {
+      background: #e5e8eb;
+      border-color: #c2c6ce;
+      color: #202227;
+      text-decoration: none;
+    }
+
     .rbx-game-action-row {
       display: flex;
       align-items: flex-start;
@@ -511,6 +548,7 @@ const detailTabs = [
       }
 
       .rbx-game-play-btn,
+      .rbx-game-edit-studio-btn,
       .rbx-game-action-row {
         max-width: 100%;
       }
@@ -1098,6 +1136,16 @@ const detailTabs = [
       if (el) el.textContent = val;
     }
 
+    function updateEditStudioHref(title?: string): void {
+      const btn = document.getElementById('game-edit-studio-btn') as HTMLAnchorElement | null;
+      if (!btn) return;
+      const pid = encodeURIComponent(String(numericPlaceId || placeId));
+      const resolvedTitle = (title || currentEntry?.title || '').trim();
+      btn.href = resolvedTitle
+        ? `/studio?placeId=${pid}&title=${encodeURIComponent(resolvedTitle)}`
+        : `/studio?placeId=${pid}`;
+    }
+
     function renderDetailView(meta: {
       title: string;
       creatorName: string;
@@ -1116,6 +1164,7 @@ const detailTabs = [
       updatedText: string;
     }): void {
       document.title = `${meta.title} | Play on Roblox`;
+      updateEditStudioHref(meta.title);
       mediaSlides = meta.slides.filter((u, idx, arr) => isSafeSameOriginImg(u) && arr.indexOf(u) === idx);
       slideIdx = 0;
       renderSlide();
@@ -1219,7 +1268,7 @@ const detailTabs = [
             iconUrl: omniMatch.iconUrl || null,
             thumbnailUrl: omniMatch.thumbnailUrl || null,
             variantCount: 1,
-            hasUncopylocked: omniMatch.hasUncopylocked,
+            hasUncopylocked: omniMatch.hasUncopylocked ?? true,
             source: 'omni',
             captureTimestamp: null,
           }
@@ -1447,7 +1496,7 @@ const detailTabs = [
                 iconUrl: g.iconUrl || null,
                 thumbnailUrl: g.thumbnailUrl || null,
                 variantCount: 1,
-                hasUncopylocked: g.hasUncopylocked,
+                hasUncopylocked: g.hasUncopylocked ?? true,
                 source: 'omni',
                 captureTimestamp: null,
               }))
@@ -1783,6 +1832,7 @@ const detailTabs = [
     let lastPlayRoom: RccRoom | null = null;
     let recoveryTimestamps: number[] = [];
     let recoveringPlay = false;
+    let prevDocumentTitle: string | null = null;
     const playOverlay = document.getElementById('rbx-play-overlay');
     const playFrameHost = document.getElementById('rbx-play-frame-host');
 
@@ -1820,6 +1870,10 @@ const detailTabs = [
       }
       if (playOverlay) playOverlay.hidden = true;
       delete document.documentElement.dataset.ingame;
+      if (prevDocumentTitle !== null) {
+        document.title = prevDocumentTitle;
+        prevDocumentTitle = null;
+      }
       document.getElementById('game-play-btn')?.focus({ preventScroll: true });
       void loadServers();
     }
@@ -1919,6 +1973,7 @@ const detailTabs = [
       playFrameHost.innerHTML = '';
 
       const expTitle = currentEntry?.title || room.title || `Experience #${placeId}`;
+      updateEditStudioHref(expTitle);
       const expCreator = currentEntry?.author?.username || '';
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const roomIdStr = joinData.roomId || room.id;
@@ -1959,7 +2014,7 @@ const detailTabs = [
       iframe.id = 'rbx-play-frame';
       iframe.title = expTitle;
       iframe.src = `/play-frame?${params.toString()}`;
-      iframe.allow = 'fullscreen; gamepad; autoplay';
+      iframe.allow = 'fullscreen; gamepad; autoplay; microphone; screen-wake-lock; keyboard-lock; clipboard-read; clipboard-write';
       iframe.style.width = '100%';
       iframe.style.height = '100%';
       iframe.style.border = '0';
@@ -1969,6 +2024,10 @@ const detailTabs = [
       activePlayFrame = iframe;
       playFrameHost.appendChild(iframe);
       playOverlay.hidden = false;
+      if (prevDocumentTitle === null) {
+        prevDocumentTitle = document.title;
+      }
+      document.title = expTitle;
       document.documentElement.dataset.ingame = 'true';
       iframe.focus({ preventScroll: true });
     }

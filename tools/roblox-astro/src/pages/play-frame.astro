@@ -688,6 +688,17 @@ import '../styles/upstream/loading-overlay.css';
               if (rightButtonDown || performance.now() - lastRightDownMs < 600) {
                 return Promise.resolve();
               }
+              if (method === 'requestPointerLock' && args.length === 0) {
+                try {
+                  const res = origFn.call(this, { unadjustedMovement: true });
+                  if (res && typeof res.catch === 'function') {
+                    return res.catch(() => origFn.call(this));
+                  }
+                  return res;
+                } catch {
+                  return origFn.call(this);
+                }
+              }
               return origFn.apply(this, args);
             };
           }
@@ -1183,6 +1194,128 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
+          const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
+          if (studioLiveChan) {
+            try {
+              studioLiveChan.postMessage({
+                type: 'play_frame_ready',
+                placeId: String(numericPlaceId),
+                roomId: roomIdStr,
+              });
+            } catch {}
+            studioLiveChan.addEventListener('message', (ev) => {
+              const msg = ev && ev.data;
+              if (!msg || typeof msg !== 'object' || !wtCmdChan) return;
+              if (msg.type === 'tool_equip' || msg.type === 'tool_activate' || msg.type === 'cmd') {
+                try { wtCmdChan.postMessage(msg); } catch {}
+              }
+            });
+          }
+
+          // Focused Screen Wake Lock (release on pagehide, re-acquire when visible)
+          let wakeLockSentinel = null;
+          const acquireWakeLock = async () => {
+            if (wakeLockSentinel || document.visibilityState !== 'visible') return;
+            try {
+              const sentinel = await navigator.wakeLock?.request?.('screen');
+              if (!sentinel) return;
+              wakeLockSentinel = sentinel;
+              sentinel.addEventListener?.('release', () => {
+                if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+              });
+            } catch {}
+          };
+          const releaseWakeLock = () => {
+            const s = wakeLockSentinel;
+            wakeLockSentinel = null;
+            try { s?.release?.(); } catch {}
+          };
+          const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') void acquireWakeLock();
+            else releaseWakeLock();
+          };
+          document.addEventListener('visibilitychange', onVisibilityChange);
+          window.addEventListener('focus', () => { void acquireWakeLock(); });
+          void acquireWakeLock();
+
+          // Fullscreen-only Keyboard Lock for Escape
+          const onFullscreenChange = () => {
+            if (document.fullscreenElement) {
+              try {
+                navigator.keyboard?.lock?.(['Escape'])?.catch?.(() => {});
+              } catch {}
+            } else {
+              try {
+                navigator.keyboard?.unlock?.();
+              } catch {}
+            }
+          };
+          document.addEventListener('fullscreenchange', onFullscreenChange);
+
+          // Zero-idle Gamepad polling + Dual-Rumble haptics (rAF armed only while a gamepad is connected)
+          let gamepadRaf = 0;
+          const hasConnectedGamepad = () => {
+            const pads = navigator.getGamepads?.() || [];
+            for (let i = 0; i < pads.length; i++) {
+              if (pads[i] && pads[i].connected) return true;
+            }
+            return false;
+          };
+          const stopGamepadLoop = () => {
+            if (gamepadRaf) {
+              cancelAnimationFrame(gamepadRaf);
+              gamepadRaf = 0;
+            }
+          };
+          const pollGamepads = () => {
+            gamepadRaf = 0;
+            const pads = navigator.getGamepads?.() || [];
+            const active = [];
+            for (let i = 0; i < pads.length; i++) {
+              const gp = pads[i];
+              if (!gp || !gp.connected) continue;
+              active.push({
+                index: gp.index,
+                id: gp.id,
+                axes: Array.from(gp.axes),
+                buttons: gp.buttons.map((b) => ({ pressed: b.pressed, value: b.value })),
+              });
+            }
+            window.__rbxGamepadState = active;
+            if (active.length > 0) {
+              gamepadRaf = requestAnimationFrame(pollGamepads);
+            }
+          };
+          const startGamepadLoop = () => {
+            if (!gamepadRaf && hasConnectedGamepad()) {
+              gamepadRaf = requestAnimationFrame(pollGamepads);
+            }
+          };
+          window.__rbxGamepadRumble = (strong, weak, durationMs) => {
+            const pads = navigator.getGamepads?.() || [];
+            const s = Math.max(0, Math.min(1, Number(strong) || 0));
+            const w = Math.max(0, Math.min(1, Number(weak) || 0));
+            const d = Math.max(0, Number(durationMs) || 0);
+            for (let i = 0; i < pads.length; i++) {
+              const gp = pads[i];
+              if (!gp || !gp.connected) continue;
+              gp.vibrationActuator?.playEffect?.('dual-rumble', {
+                startDelay: 0,
+                duration: d,
+                weakMagnitude: w,
+                strongMagnitude: s,
+              })?.catch?.(() => {});
+            }
+          };
+          window.addEventListener('gamepadconnected', startGamepadLoop);
+          window.addEventListener('gamepaddisconnected', () => {
+            if (!hasConnectedGamepad()) {
+              stopGamepadLoop();
+              window.__rbxGamepadState = [];
+            }
+          });
+          if (hasConnectedGamepad()) startGamepadLoop();
+
           let activeToolSlot = 0;
           // Keep CSS cursor: none on #canvas so the engine renders a single native cursor with no duplicate OS cursor.
           window.addEventListener('keydown', (ev) => {
@@ -1216,6 +1349,10 @@ import '../styles/upstream/loading-overlay.css';
           };
           window.addEventListener('pointerdown', sendToolActivate, { capture: true });
           window.addEventListener('pagehide', () => {
+            stopGamepadLoop();
+            releaseWakeLock();
+            try { navigator.keyboard?.unlock?.(); } catch {}
+            try { studioLiveChan?.close(); } catch {}
             try { wtCmdChan?.close(); } catch {}
           });
 

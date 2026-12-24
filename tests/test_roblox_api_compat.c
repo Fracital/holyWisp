@@ -268,6 +268,23 @@ static void test_studio_auth_and_place_endpoints(void) {
 	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"internal_user\":false");
 	expect_json_200(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, "\"exp\":1770086400");
 
+	// Unauthenticated GET /oauth/v1/userinfo fails closed with HTTP 401
+	{
+		hw_roblox_api_compat_set_session_lookup(NULL);
+		hw_app_http_resp unauth_resp;
+		CHECK_EQ(dispatch_req(reg, "GET", "/oauth/v1/userinfo", NULL, NULL, &unauth_resp), 1);
+		CHECK_EQ(unauth_resp.status, 401);
+		CHECK(unauth_resp.body != NULL && unauth_resp.body_len > 0 &&
+		          strstr((const char *)unauth_resp.body, "\"Authorization has been denied") != NULL,
+		      "expected 401 authorization denied body, got: %.*s", (int)unauth_resp.body_len,
+		      unauth_resp.body ? (const char *)unauth_resp.body : "");
+		hw_app_http_resp_free(&unauth_resp);
+		hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+	}
+
+	// GET /ide/places/defaultsettings reports uncopylocked
+	expect_json_200(reg, "GET", "/ide/places/defaultsettings", NULL, NULL, "\"allowCopying\":true");
+
 	// 2. GET/POST /studio-login/v1/login (Studio legacy AccountInfoRequest parser)
 	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"UserId\":424242");
 	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"Username\":\"SessionTester\"");

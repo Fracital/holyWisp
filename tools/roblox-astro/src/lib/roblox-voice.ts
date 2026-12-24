@@ -139,29 +139,30 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
     }
     const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return null;
-    audioCtx = new Ctx();
+    audioCtx = new Ctx({ latencyHint: 'interactive' });
     return audioCtx;
   };
 
   const applyListenerPosition = (pos: VoicePosition): void => {
     const ctx = audioCtx;
     if (!ctx) return;
+    const t = ctx.currentTime;
     const l = ctx.listener;
     if (l.positionX) {
-      l.positionX.value = pos.x;
-      l.positionY.value = pos.y;
-      l.positionZ.value = pos.z;
+      l.positionX.setTargetAtTime(pos.x, t, 0.015);
+      l.positionY.setTargetAtTime(pos.y, t, 0.015);
+      l.positionZ.setTargetAtTime(pos.z, t, 0.015);
     } else if (typeof (l as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition === 'function') {
       (l as unknown as { setPosition: (x: number, y: number, z: number) => void }).setPosition(pos.x, pos.y, pos.z);
     }
     if (typeof pos.lookX === 'number' && typeof pos.lookY === 'number' && typeof pos.lookZ === 'number') {
       if (l.forwardX) {
-        l.forwardX.value = pos.lookX;
-        l.forwardY.value = pos.lookY;
-        l.forwardZ.value = pos.lookZ;
-        l.upX.value = 0;
-        l.upY.value = 1;
-        l.upZ.value = 0;
+        l.forwardX.setTargetAtTime(pos.lookX, t, 0.015);
+        l.forwardY.setTargetAtTime(pos.lookY, t, 0.015);
+        l.forwardZ.setTargetAtTime(pos.lookZ, t, 0.015);
+        l.upX.setTargetAtTime(0, t, 0.015);
+        l.upY.setTargetAtTime(1, t, 0.015);
+        l.upZ.setTargetAtTime(0, t, 0.015);
       } else if (typeof (l as unknown as { setOrientation?: (...n: number[]) => void }).setOrientation === 'function') {
         (l as unknown as { setOrientation: (...n: number[]) => void }).setOrientation(pos.lookX, pos.lookY, pos.lookZ, 0, 1, 0);
       }
@@ -169,14 +170,16 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
   };
 
   const applyPeerPanner = (peer: VoicePeerState): void => {
-    if (!peer.hasPos) return;
+    const ctx = audioCtx;
+    if (!ctx || !peer.hasPos) return;
+    const t = ctx.currentTime;
     for (const node of remoteNodes.values()) {
       if (node.peerId !== peer.peerId || !node.panner) continue;
       const p = node.panner;
       if (p.positionX) {
-        p.positionX.value = peer.x;
-        p.positionY.value = peer.y;
-        p.positionZ.value = peer.z;
+        p.positionX.setTargetAtTime(peer.x, t, 0.015);
+        p.positionY.setTargetAtTime(peer.y, t, 0.015);
+        p.positionZ.setTargetAtTime(peer.z, t, 0.015);
       } else if (typeof (p as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition === 'function') {
         (p as unknown as { setPosition: (x: number, y: number, z: number) => void }).setPosition(peer.x, peer.y, peer.z);
       }
@@ -271,6 +274,8 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       try {
         source = ctx.createMediaStreamSource(stream);
         panner = ctx.createPanner();
+        // Single attenuation owner: do not also scale WebAudio gain by external C11
+        // rbx_vc_compute_attenuation scalars on top of PannerNode (or set rolloffFactor = 0).
         panner.panningModel = 'HRTF';
         panner.distanceModel = 'inverse';
         panner.refDistance = 8;

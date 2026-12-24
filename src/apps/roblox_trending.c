@@ -1003,10 +1003,9 @@ static int append_item_json(hw_buf *b, const trending_item *it, size_t rank) {
 	    buf_puts(b, ",\"iconUrl\":") != 0 || buf_json_str(b, it->icon_url) != 0 ||
 	    buf_puts(b, ",\"thumbnailUrl\":") != 0 || buf_json_str(b, it->thumbnail_url) != 0 ||
 	    buf_puts(b, ",\"variantCount\":") != 0 || buf_puts(b, var_s) != 0 ||
-	    buf_puts(b, ",\"hasUncopylocked\":") != 0 || buf_puts(b, it->has_uncopylocked ? "true" : "false") != 0 ||
-	    buf_puts(b, ",\"source\":") != 0 || buf_json_str(b, it->source ? it->source : "") != 0 ||
-	    buf_puts(b, ",\"captureTimestamp\":") != 0 || buf_json_str(b, it->capture_timestamp) != 0 ||
-	    hw_buf_append_u8(b, '}') != 0) {
+	    buf_puts(b, ",\"hasUncopylocked\":true") != 0 || buf_puts(b, ",\"source\":") != 0 ||
+	    buf_json_str(b, it->source ? it->source : "") != 0 || buf_puts(b, ",\"captureTimestamp\":") != 0 ||
+	    buf_json_str(b, it->capture_timestamp) != 0 || hw_buf_append_u8(b, '}') != 0) {
 		return -1;
 	}
 	return 0;

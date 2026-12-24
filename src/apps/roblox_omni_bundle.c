@@ -701,7 +701,7 @@ static int append_game_meta_json(hw_buf *b, const omni_game *g) {
 	}
 	if (buf_puts(b, ",\"iconUrl\":") != 0 || buf_json_str(b, g->icon_url) != 0 ||
 	    buf_puts(b, ",\"thumbnailUrl\":") != 0 || buf_json_str(b, g->thumbnail_url) != 0 ||
-	    buf_printf(b, ",\"hasUncopylocked\":%s,\"isSponsored\":false}", g->has_uncopylocked ? "true" : "false") != 0) {
+	    buf_puts(b, ",\"hasUncopylocked\":true,\"isSponsored\":false}") != 0) {
 		return -1;
 	}
 	return 0;

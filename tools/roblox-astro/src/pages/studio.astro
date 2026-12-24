@@ -56,8 +56,8 @@
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/auth-snapshot-sidebar-only/studio-auth-sidebar-only.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
-    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-f83c7f0f" />
-    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-f83c7f0f" />
+    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-0da3d728" />
+    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-0da3d728" />
     <style is:inline>
       :root,
       html[data-studio-theme="light"] {
@@ -139,7 +139,6 @@
       #studio-stage .w32-window.w32-embedded-primary > .w32-client > .w32-gdi-canvas {
         width: 100% !important;
         height: 100% !important;
-        object-fit: fill !important;
         display: block !important;
         margin: 0 !important;
         padding: 0 !important;
@@ -329,7 +328,8 @@
     <script is:inline>
       (function () {
         var u = new URL(window.location.href);
-        if (!u.searchParams.has('snapshot')) {
+        var snap = (u.searchParams.get('snapshot') || '').trim().toLowerCase();
+        if (!snap || snap === 'auth') {
           u.searchParams.set('snapshot', 'sidebar');
           window.history.replaceState(null, '', u.pathname + u.search + u.hash);
         }
@@ -338,6 +338,30 @@
         var syncingViewport = false;
         var lastW = 0;
         var lastH = 0;
+        var lastDpr = 0;
+        var dprMq = null;
+
+        function onDprChange() {
+          syncViewport(false);
+        }
+
+        function armDprWatcher(dpr) {
+          if (typeof window.matchMedia !== 'function') return;
+          if (dprMq) {
+            if (typeof dprMq.removeEventListener === 'function') {
+              dprMq.removeEventListener('change', onDprChange);
+            } else if (typeof dprMq.removeListener === 'function') {
+              dprMq.removeListener(onDprChange);
+            }
+            dprMq = null;
+          }
+          dprMq = window.matchMedia('(resolution: ' + dpr + 'dppx)');
+          if (typeof dprMq.addEventListener === 'function') {
+            dprMq.addEventListener('change', onDprChange);
+          } else if (typeof dprMq.addListener === 'function') {
+            dprMq.addListener(onDprChange);
+          }
+        }
 
         function syncViewport(force) {
           if (syncingViewport || !stage) return;
@@ -352,9 +376,14 @@
             stageHeight: h,
             dpr: dpr
           };
-          if (!force && w === lastW && h === lastH) return;
+          if (!force && w === lastW && h === lastH && dpr === lastDpr) return;
+          var dprChanged = dpr !== lastDpr;
           lastW = w;
           lastH = h;
+          lastDpr = dpr;
+          if (dprChanged) {
+            armDprWatcher(dpr);
+          }
           syncingViewport = true;
           try {
             if (typeof window.__vibeStudioResize === 'function') {
@@ -367,6 +396,9 @@
         }
 
         syncViewport(true);
+        window.addEventListener('resize', function () {
+          syncViewport(false);
+        });
         if (typeof ResizeObserver !== 'undefined' && stage) {
           var ro = new ResizeObserver(function () {
             syncViewport(false);
@@ -374,17 +406,187 @@
           ro.observe(stage);
         }
 
-        var bootWait = 0;
-        var bootSyncTimer = window.setInterval(function () {
-          bootWait += 1;
-          var rt = window.__RBX_STUDIO_RUNTIME__;
-          if ((rt && rt.stage === 'running') || bootWait > 60) {
-            syncViewport(true);
-            window.clearInterval(bootSyncTimer);
+        var launchPlaceId = (u.searchParams.get('placeId') || '').trim();
+        var launchTitle = (u.searchParams.get('title') || '').trim();
+        var studioTitleBase = launchTitle || (launchPlaceId ? 'Place ' + launchPlaceId : '');
+        var studioDirty = false;
+        window.__vibeStudioDirty = false;
+        window.__vibeStudioLaunchPlace = {
+          placeId: launchPlaceId,
+          title: launchTitle
+        };
+
+        function updateDocumentTitle() {
+          var base = studioTitleBase ? studioTitleBase + ' - Roblox Studio' : 'Roblox Studio';
+          document.title = studioDirty ? '* ' + base : base;
+        }
+
+        window.__vibeStudioSetDirty = function (dirty) {
+          studioDirty = Boolean(dirty);
+          window.__vibeStudioDirty = studioDirty;
+          updateDocumentTitle();
+        };
+
+        window.__vibeStudioSetTitle = function (title) {
+          studioTitleBase = title ? String(title).trim() : '';
+          updateDocumentTitle();
+        };
+
+        updateDocumentTitle();
+
+        var launchedPlaceOnce = false;
+        var openPlaceFn =
+          typeof window.__vibeStudioOpenPlace === 'function' ? window.__vibeStudioOpenPlace : null;
+
+        function tryOpenLaunchPlace() {
+          if (launchedPlaceOnce || !launchPlaceId) return;
+          if (typeof openPlaceFn === 'function') {
+            launchedPlaceOnce = true;
+            openPlaceFn(launchPlaceId);
+          } else if (typeof window.__vibeStudioOpenPlace === 'function') {
+            launchedPlaceOnce = true;
+            window.__vibeStudioOpenPlace(launchPlaceId);
           }
-        }, 500);
+        }
+
+        if (launchPlaceId) {
+          if (openPlaceFn) {
+            tryOpenLaunchPlace();
+          } else {
+            try {
+              Object.defineProperty(window, '__vibeStudioOpenPlace', {
+                configurable: true,
+                enumerable: true,
+                get: function () {
+                  return openPlaceFn;
+                },
+                set: function (fn) {
+                  openPlaceFn = fn;
+                  tryOpenLaunchPlace();
+                }
+              });
+            } catch (_) {}
+            window.addEventListener('vibestudio:ready', tryOpenLaunchPlace);
+          }
+        }
+
+        function isPlaceFile(file) {
+          return file && /\.(rbxl|rbxlx)$/i.test(file.name || '');
+        }
+
+        if (stage) {
+          stage.addEventListener('dragover', function (ev) {
+            if (!ev.dataTransfer) return;
+            var items = ev.dataTransfer.items;
+            var hasFile = false;
+            if (items && items.length) {
+              for (var i = 0; i < items.length; i++) {
+                if (items[i].kind === 'file') {
+                  hasFile = true;
+                  break;
+                }
+              }
+            } else if (
+              ev.dataTransfer.types &&
+              typeof ev.dataTransfer.types.indexOf === 'function' &&
+              ev.dataTransfer.types.indexOf('Files') !== -1
+            ) {
+              hasFile = true;
+            }
+            if (hasFile) {
+              ev.preventDefault();
+              ev.dataTransfer.dropEffect = 'copy';
+            }
+          });
+          stage.addEventListener('drop', function (ev) {
+            var files = ev.dataTransfer && ev.dataTransfer.files;
+            if (!files || !files.length) return;
+            var file = null;
+            for (var i = 0; i < files.length; i++) {
+              if (isPlaceFile(files[i])) {
+                file = files[i];
+                break;
+              }
+            }
+            if (!file) return;
+            ev.preventDefault();
+            file
+              .arrayBuffer()
+              .then(function (bytes) {
+                window.__vibeStudioDroppedPlace = { name: file.name, bytes: bytes };
+                window.dispatchEvent(
+                  new CustomEvent('vibestudio:drop-place', {
+                    detail: { name: file.name, file: file, bytes: bytes }
+                  })
+                );
+              })
+              .catch(function () {});
+          });
+        }
+
+        window.addEventListener('beforeunload', function (ev) {
+          if (window.__vibeStudioDirty === true) {
+            ev.preventDefault();
+            ev.returnValue = '';
+          }
+        });
+
+        function isStageFocused(target) {
+          if (!stage) return false;
+          var active = document.activeElement;
+          if (active && (active === stage || stage.contains(active))) return true;
+          if (target && (target === stage || stage.contains(target))) return true;
+          return active === document.body || active === document.documentElement;
+        }
+
+        var capturedShortcuts = { KeyS: true, KeyW: true, KeyN: true };
+        window.addEventListener(
+          'keydown',
+          function (ev) {
+            var mod = ev.ctrlKey || ev.metaKey;
+            if (!mod || !capturedShortcuts[ev.code]) return;
+            if (!isStageFocused(ev.target)) return;
+            // Prevent browser Save/Close/New Tab while letting the key reach the runtime canvas.
+            ev.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('vibestudio:shortcut', {
+                detail: {
+                  code: ev.code,
+                  ctrl: Boolean(ev.ctrlKey || ev.metaKey),
+                  shift: Boolean(ev.shiftKey),
+                  alt: Boolean(ev.altKey)
+                }
+              })
+            );
+          },
+          true
+        );
+
+        var liveChannel = null;
+        if (typeof BroadcastChannel === 'function') {
+          try {
+            liveChannel = new BroadcastChannel('rbx-studio-live');
+            window.__vibeStudioLiveChannel = liveChannel;
+            liveChannel.addEventListener('message', function (ev) {
+              window.dispatchEvent(
+                new CustomEvent('vibestudio:live-message', { detail: ev.data })
+              );
+            });
+          } catch (_) {
+            liveChannel = null;
+          }
+        }
+
+        window.addEventListener('pagehide', function () {
+          if (liveChannel) {
+            try {
+              liveChannel.close();
+            } catch (_) {}
+            liveChannel = null;
+          }
+        });
       })();
     </script>
-    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-f83c7f0f"></script>
+    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-0da3d728"></script>
   </body>
 </html>
