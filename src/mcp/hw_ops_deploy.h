@@ -18,6 +18,10 @@ typedef void (*hw_ops_deploy_reg_cb)(const char *name, const char *schema_json, 
 /* Resolve the deploy jobs directory ($HOLYWISP_MCP_STATE_DIR/jobs or /tmp/holywisp-mcp/jobs). */
 int hw_ops_deploy_jobs_dir(char *out, size_t cap);
 
+/* Build the rsync argv for an rsync target. Returns arg count (excluding NULL) or -1 if not an rsync target. */
+int hw_ops_deploy_rsync_argv(const char *target, const char *local_dir, const char *remote_dest, const char **argv_out,
+                             size_t argv_cap);
+
 /* Per-tool handlers. Return 0 on success, 1 on tool-level error (JSON written to out). */
 int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap);
 int hw_tool_deploy_status(const char *args_json, hw_buf *out, char *err, size_t err_cap);

@@ -123,34 +123,37 @@ typedef struct deploy_target_spec {
 	const char *local_dir;
 	const char *kind; /* "remote-binary", "rsync-release", "rsync", "cloak" */
 	const char *health_url;
+	int rsync_no_delete; /* 1 = omit --delete to preserve edge-only assets */
 } deploy_target_spec;
 
 static const deploy_target_spec DEPLOY_TARGETS[] = {
     {"holywisp", "binary", "/home/dev/src/holyWisp", "/opt/abulxt-wisp/holywisp", "abulxt-edge-wisp.service", NULL,
-     "build/release/holywisp", "remote-binary", "https://wisp.baby/health"},
+     "build/release/holywisp", "remote-binary", "https://wisp.baby/health", 0},
     {"powermouse", "so", "/home/dev/src/powermouse", "/opt/abulxt-wisp/libstomp_edge.so", "abulxt-edge-wisp.service",
-     NULL, "edge/target/release/libstomp_edge.so", "remote-binary", "https://stomp.fracit.al/"},
+     NULL, "edge/target/release/libstomp_edge.so", "remote-binary", "https://stomp.fracit.al/", 0},
     {"vibeos", "web", "/home/dev/src/vibeos", NULL, "abulxt-edge-wisp.service", "/var/cache/holywisp/vibeos", "dist",
-     "rsync-release", "https://vibeos.fracit.al/"},
+     "rsync-release", "https://vibeos.fracit.al/", 0},
     {"fracital", "web", "/home/dev/src/Fracital", "/var/www/fracital", NULL, NULL, "dist", "rsync",
-     "https://fracit.al/"},
+     "https://fracit.al/", 0},
     {"cloaks-fracital", "cloak", "/home/dev/src/cloaks-fracital", "/opt/cloaks-fracital", NULL, NULL, NULL, "cloak",
-     NULL},
-    {"kewl", "web", "/home/dev/src/kewl", "/var/www/kewl", NULL, NULL, "dist", "rsync", "https://kewl.fracit.al/"},
+     NULL, 0},
+    {"kewl", "web", "/home/dev/src/kewl", "/var/www/kewl", NULL, NULL, "dist", "rsync", "https://kewl.fracit.al/", 0},
     {"holt", "so", "/home/dev/src/holt", "/usr/lib/holywisp/apps/libhw_holt.so", "abulxt-edge-wisp.service", NULL,
-     "build-c/libhw_holt.so", "remote-binary", "https://fracit.al/_holt/api/filter/vendors"},
+     "build-c/libhw_holt.so", "remote-binary", "https://fracit.al/_holt/api/filter/vendors", 0},
     {"fg", "web", "/home/dev/src/FlyingGorilla", "/srv/static/pages.eli.gift/fg", NULL, NULL, "dist", "rsync",
-     "https://pages.eli.gift/fg/"},
+     "https://pages.eli.gift/fg/", 0},
     {"wispbaby", "web", "/home/dev/src/website2", "/var/www/wispbaby-dist", NULL, NULL, "dist", "rsync",
-     "https://wisp.baby/"},
+     "https://wisp.baby/", 0},
     {"abstractv2", "web", "/home/dev/src/abulxt", "/opt/abulxt-main-site/dist/current", NULL, NULL, "dist", "rsync",
-     "https://holyunb.locker/"},
+     "https://holyunb.locker/", 0},
     {"kr-server", "binary", "/home/dev/src/KrunkRust", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
-     "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health"},
+     "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health", 0},
+    /* Edge /var/www/krunker-frontend/ holds edge-only img/, textures/, static/, and precompressed sidecar assets
+     * absent from devbox dist/. Omit --delete so ordinary deploys cannot wipe edge-only assets. */
     {"krunker-frontend", "web", "/home/dev/src/krunker-frontend", "/var/www/krunker-frontend", NULL, NULL, "dist",
-     "rsync", "https://beta.krunk.io/"},
+     "rsync", "https://beta.krunk.io/", 1},
     {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
-     "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/studiowin"},
+     "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/studiowin", 0},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -164,6 +167,29 @@ static const deploy_target_spec *find_deploy_target(const char *target) {
 	if (strcasecmp(target, "vibestudio") == 0 || strcasecmp(target, "vibestudio_runtime") == 0)
 		return &DEPLOY_TARGETS[12];
 	return NULL;
+}
+
+static int build_rsync_argv(const deploy_target_spec *spec, const char *local_dir, const char *remote_dest,
+                            const char **argv_out, size_t argv_cap) {
+	if (!spec || strcmp(spec->kind, "rsync") != 0 || !local_dir || !remote_dest || !argv_out || argv_cap < 10)
+		return -1;
+	int n = 0;
+	argv_out[n++] = "rsync";
+	argv_out[n++] = "-az";
+	if (!spec->rsync_no_delete) argv_out[n++] = "--delete";
+	argv_out[n++] = "--stats";
+	argv_out[n++] = "-e";
+	argv_out[n++] = "ssh -o BatchMode=yes";
+	argv_out[n++] = local_dir;
+	argv_out[n++] = remote_dest;
+	argv_out[n] = NULL;
+	return n;
+}
+
+int hw_ops_deploy_rsync_argv(const char *target, const char *local_dir, const char *remote_dest, const char **argv_out,
+                             size_t argv_cap) {
+	const deploy_target_spec *spec = find_deploy_target(target);
+	return build_rsync_argv(spec, local_dir, remote_dest, argv_out, argv_cap);
 }
 
 static void write_deploy_err(hw_buf *out, const char *stage, const char *msg, char *err, size_t err_cap) {
@@ -315,6 +341,9 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		hw_ops_buf_append_json_str(out, src_root);
 		hw_ops_buf_append_str(out, ",\"sync\":{\"ok\":true,\"dryRun\":true,\"action\":");
 		hw_ops_buf_append_json_str(out, spec->kind);
+		if (strcmp(spec->kind, "rsync") == 0) {
+			hw_ops_buf_append_fmt(out, ",\"delete\":%s", spec->rsync_no_delete ? "false" : "true");
+		}
 		hw_ops_buf_append_str(out, "},\"healthChecks\":[],\"verifyCheck\":null,\"rolledBack\":false,\"liveAt\":");
 		hw_ops_buf_append_json_str(out, spec->health_url ? spec->health_url : "");
 		hw_ops_buf_append_str(out, ",\"message\":");
@@ -565,8 +594,8 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		else
 			snprintf(local_dir, sizeof(local_dir), "%s/%s/", src_root, spec->local_dir);
 		snprintf(remote_dest, sizeof(remote_dest), "%s:%s/", hw_ops_edge_host(), spec->remote_path);
-		const char *rs_argv[] = {"rsync",   "-az",       "--delete", "--stats", "-e", "ssh -o BatchMode=yes",
-		                         local_dir, remote_dest, NULL};
+		const char *rs_argv[10];
+		build_rsync_argv(spec, local_dir, remote_dest, rs_argv, sizeof(rs_argv) / sizeof(rs_argv[0]));
 		hw_buf ro, re;
 		hw_buf_init(&ro);
 		hw_buf_init(&re);

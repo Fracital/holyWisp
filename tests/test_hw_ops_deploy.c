@@ -128,6 +128,40 @@ static void test_deploy_tools(void) {
 	CHECK(strstr((const char *)hw_buf_head(&out), "\"ok\":false") != NULL, "deploy_rollback rejects rsync target");
 	hw_buf_free(&out);
 
+	/* krunker-frontend omits --delete to preserve edge-only assets; other rsync targets keep --delete */
+	{
+		const char *argv[10];
+		int n = hw_ops_deploy_rsync_argv("krunker-frontend", "/src/dist/", "edge:/var/www/krunker-frontend/", argv, 10);
+		CHECK_EQ(n, 7);
+		int has_delete = 0;
+		for (int i = 0; i < n; i++) {
+			if (strcmp(argv[i], "--delete") == 0) has_delete = 1;
+		}
+		CHECK_EQ(has_delete, 0);
+
+		n = hw_ops_deploy_rsync_argv("fracital", "/src/dist/", "edge:/var/www/fracital/", argv, 10);
+		CHECK_EQ(n, 8);
+		has_delete = 0;
+		for (int i = 0; i < n; i++) {
+			if (strcmp(argv[i], "--delete") == 0) has_delete = 1;
+		}
+		CHECK_EQ(has_delete, 1);
+
+		CHECK_EQ(hw_ops_deploy_rsync_argv("holywisp", "/src/", "edge:/opt/", argv, 10), -1);
+
+		hw_buf_init(&out);
+		CHECK_EQ(hw_tool_deploy("{\"target\":\"krunker-frontend\",\"dryRun\":true}", &out, err, sizeof(err)), 0);
+		CHECK(strstr((const char *)hw_buf_head(&out), "\"delete\":false") != NULL,
+		      "krunker-frontend dryRun reports delete:false");
+		hw_buf_free(&out);
+
+		hw_buf_init(&out);
+		CHECK_EQ(hw_tool_deploy("{\"target\":\"fracital\",\"dryRun\":true}", &out, err, sizeof(err)), 0);
+		CHECK(strstr((const char *)hw_buf_head(&out), "\"delete\":true") != NULL,
+		      "fracital dryRun reports delete:true");
+		hw_buf_free(&out);
+	}
+
 	/* hw_pm_deploy error path with unsafe outDir */
 	hw_buf_init(&out);
 	CHECK_EQ(hw_tool_pm_deploy("{\"outDir\":\"/tmp/bad;dir\"}", &out, err, sizeof(err)), 1);
