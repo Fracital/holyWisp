@@ -178,7 +178,7 @@ export async function fetchAccountMe(force = false): Promise<GuestState> {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) {
+      if (res.status === 401) {
         return setGuestState({
           loaded: true,
           authenticated: false,
@@ -187,16 +187,14 @@ export async function fetchAccountMe(force = false): Promise<GuestState> {
           canTransact: false,
         });
       }
+      if (!res.ok) {
+        // Keep previous state on transient 5xx/restart blips so we never mint a guest cookie over a real login.
+        return currentState;
+      }
       const data = (await res.json()) as GuestAccountMeResponse;
       return setGuestState(parseMeResponse(data));
     } catch {
-      return setGuestState({
-        loaded: true,
-        authenticated: false,
-        isGuest: false,
-        guest: null,
-        canTransact: false,
-      });
+      return currentState;
     } finally {
       inflightMe = null;
     }

@@ -3261,6 +3261,15 @@ static int handle_guest(ra_state *st, const hw_app_http_req *req, hw_app_http_re
 		hw_app_http_resp_set_json(resp, 503, "{\"error\":\"storage unavailable\"}\n");
 		return 1;
 	}
+	if (lrc == 1 && !existing.is_guest) {
+		// Never overwrite a signed-in user's hw_roblox_sid cookie with a Guest session!
+		if (resp_session_json_ex(resp, 200, existing.account_id, existing.session_id, existing.account_id,
+		                         existing.username, existing.display_name, existing.thumbnail, existing.expires_at,
+		                         existing.created_at, existing.is_admin) != 0) {
+			hw_app_http_resp_set_json(resp, 500, "{\"error\":\"encode failed\"}\n");
+		}
+		return 1;
+	}
 	if (lrc == 1 && existing.is_guest) {
 		int cur_gender = existing.guest_gender;
 		if (has_gender && gender != cur_gender) {

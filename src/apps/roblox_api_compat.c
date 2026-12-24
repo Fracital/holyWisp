@@ -1654,7 +1654,9 @@ static int handle_multiget_place_details(const hw_app_http_req *req, hw_app_http
 	char csv[512] = {0};
 	int64_t ids[COMPAT_MAX_BATCH_IDS];
 	size_t id_count = 0;
-	if (query_get_param(req->query, "placeIds", csv, sizeof(csv))) {
+	if (query_get_param(req->query, "placeIds", csv, sizeof(csv)) ||
+	    query_get_param(req->query, "universeIds", csv, sizeof(csv)) ||
+	    query_get_param(req->query, "assetIds", csv, sizeof(csv))) {
 		id_count = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
 	}
 
@@ -3537,7 +3539,9 @@ static int handle_thumbnails_place_gameicons(const hw_app_http_req *req, hw_app_
 	char csv[512] = {0};
 	int64_t ids[COMPAT_MAX_BATCH_IDS];
 	size_t id_count = 0;
-	if (query_get_param(req->query, "placeIds", csv, sizeof(csv))) {
+	if (query_get_param(req->query, "placeIds", csv, sizeof(csv)) ||
+	    query_get_param(req->query, "universeIds", csv, sizeof(csv)) ||
+	    query_get_param(req->query, "assetIds", csv, sizeof(csv))) {
 		id_count = parse_id_csv(csv, ids, COMPAT_MAX_BATCH_IDS);
 	}
 	if (id_count == 0 && gcount > 0) {
@@ -5213,8 +5217,30 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	if (strcmp(path_buf, "/v1/games/multiget/thumbnails") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_games_multiget(req, resp, is_head);
 	}
-	if (strcmp(path_buf, "/v1/places/gameicons") == 0) {
+	if (strcmp(path_buf, "/v1/places/gameicons") == 0 || strcmp(path_buf, "/v1/games/icons") == 0 ||
+	    strcmp(path_buf, "/v1/assets") == 0) {
 		return is_options ? resp_send_options(resp) : handle_thumbnails_place_gameicons(req, resp, is_head);
+	}
+	if (strcmp(path_buf, "/asset-thumbnail/image") == 0) {
+		if (is_options) return resp_send_options(resp);
+		compat_game *games = calloc(COMPAT_MAX_GAMES, sizeof(*games));
+		if (!games) return -1;
+		size_t gcount = load_games_snapshot(games, COMPAT_MAX_GAMES);
+		char aid_s[32] = {0};
+		int64_t aid = 0;
+		if (query_get_param(req->query, "assetId", aid_s, sizeof(aid_s)) && aid_s[0]) {
+			aid = strtoll(aid_s, NULL, 10);
+		}
+		compat_game g;
+		find_or_synth_game(games, gcount, aid, &g);
+		char abs_icon[512];
+		compat_abs_thumb_url(req, g.icon_url, abs_icon, sizeof(abs_icon));
+		free(games);
+		resp->status = 302;
+		char loc[600];
+		snprintf(loc, sizeof(loc), "Location: %s", abs_icon);
+		add_extra_header(resp, loc);
+		return 0;
 	}
 	if (match_id_path(path_buf, "/v1/badges/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_badge_by_id(id, resp, is_head);
