@@ -33,14 +33,17 @@ typedef struct {
 	uint64_t rss_bytes;
 	int threads;
 	int64_t uptime_s;
+	double cpu_pct;
 } hw_edge_proc_entry;
 
 typedef struct {
 	char name[96];
-	char kind[32];   /* "systemd" or "process" */
+	char kind[32];   /* "systemd", "process", or "edge" */
 	char status[32]; /* "online", "deactivating", "stopped", "failed", ... */
 	char unit[96];
 	int pid;
+	int restarts;
+	double cpu_pct;
 	uint64_t rss_bytes;
 	int threads;
 	int64_t uptime_s;

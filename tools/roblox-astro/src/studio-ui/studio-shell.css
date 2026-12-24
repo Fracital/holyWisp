@@ -1,0 +1,770 @@
+/*
+ * KrunkNative HTML/TS Studio UI 1:1 vibeDOS Chrome Stylesheet
+ * Smooth ClearType/antialiased typography, zero white margins, zero duplicate headers.
+ */
+
+.rbx-studio-root {
+  --bg-root: #e8eaed;
+  --bg-chrome: #f3f4f6;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f8f9fb;
+  --bg-hover: #e5ecf6;
+  --bg-active: #d0e2fb;
+  --border: #d0d5dd;
+  --border-strong: #b4bcc8;
+  --text-main: #1d2129;
+  --text-muted: #5a6270;
+  --accent: #0074e0;
+  --accent-hover: #0061bc;
+  --play: #1f9d55;
+  --stop: #d93025;
+
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-root);
+  color: var(--text-main);
+  font-family: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.rbx-studio-root.is-dark {
+  --bg-root: #1e2024;
+  --bg-chrome: #26292e;
+  --bg-panel: #2b2e34;
+  --bg-elevated: #32363e;
+  --bg-hover: #3b404a;
+  --bg-active: #27446a;
+  --border: #3a3f48;
+  --border-strong: #4e5563;
+  --text-main: #e6e8ec;
+  --text-muted: #9aa3b2;
+  --accent: #2a95ff;
+  --accent-hover: #4ca6ff;
+}
+
+.rbx-studio-root *,
+.rbx-studio-root *::before,
+.rbx-studio-root *::after {
+  box-sizing: border-box;
+}
+
+/* Titlebar + Ribbon Tabs */
+.rbx-titlebar {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  padding: 0 6px 0 0;
+  gap: 8px;
+  flex: 0 0 30px;
+}
+
+.rbx-titlebar-left,
+.rbx-titlebar-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: 4px;
+}
+
+.rbx-titlebar-center {
+  flex: 1 1 auto;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rbx-sys-btn {
+  height: 100%;
+  padding: 0 12px;
+  border: none;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.rbx-sys-btn:hover {
+  background: var(--accent-hover);
+}
+
+.rbx-qab {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-right: 1px solid var(--border);
+}
+
+.rbx-qab-btn,
+.rbx-tab,
+.rbx-top-chip,
+.rbx-user-btn {
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rbx-qab-btn:hover,
+.rbx-tab:hover,
+.rbx-top-chip:hover,
+.rbx-user-btn:hover {
+  background: var(--bg-hover);
+}
+
+.rbx-ribbon-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+}
+
+.rbx-tab {
+  height: 100%;
+  border-radius: 0;
+  padding: 0 10px;
+  letter-spacing: 0.02em;
+  border-bottom: 2px solid transparent;
+}
+
+.rbx-tab.active {
+  background: var(--bg-panel);
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+
+.rbx-user-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.rbx-caret {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Ribbon Strip */
+.rbx-ribbon-strip {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  gap: 6px;
+  flex: 0 0 36px;
+}
+
+.rbx-ribbon-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rbx-ribbon-spacer {
+  flex: 1 1 auto;
+}
+
+.rbx-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.rbx-tool {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rbx-tool:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.rbx-tool.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rbx-tool-play {
+  color: var(--play);
+  font-weight: 700;
+}
+
+.rbx-tool-stop {
+  color: var(--stop);
+  font-weight: 700;
+}
+
+/* File Menu */
+.rbx-file-menu {
+  position: fixed;
+  top: 30px;
+  left: 0;
+  width: 220px;
+  padding: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+}
+
+.rbx-file-menu button {
+  text-align: left;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rbx-file-menu button:hover {
+  background: var(--bg-hover);
+}
+
+.rbx-file-menu hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+/* Start Page */
+.rbx-start-page {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+.rbx-start-nav {
+  width: 190px;
+  flex: 0 0 190px;
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+}
+
+.rbx-start-nav-item {
+  text-align: left;
+  padding: 9px 18px;
+  border: none;
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rbx-start-nav-item:hover {
+  background: var(--bg-hover);
+}
+
+.rbx-start-nav-item.active {
+  background: var(--bg-panel);
+  border-left-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rbx-start-nav-spacer {
+  flex: 1 1 auto;
+}
+
+.rbx-start-status {
+  padding: 8px 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+}
+
+.rbx-start-content {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 20px 24px;
+}
+
+.rbx-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.rbx-section-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.rbx-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.rbx-place-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rbx-place-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.rbx-place-thumb {
+  height: 110px;
+  width: 100%;
+  background: var(--bg-chrome);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  overflow: hidden;
+}
+
+.rbx-place-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rbx-template-thumb {
+  background: linear-gradient(135deg, #2758a8, #1f8ad8);
+  color: #ffffff;
+}
+
+.rbx-place-meta {
+  padding: 8px 10px;
+}
+
+.rbx-place-name {
+  font-weight: 600;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rbx-place-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rbx-group-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.rbx-pill {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.rbx-pill:hover {
+  border-color: var(--accent);
+}
+
+.rbx-empty-box,
+.rbx-auth-card {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  max-width: 520px;
+}
+
+.rbx-auth-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.rbx-auth-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.rbx-auth-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.rbx-auth-sub,
+.rbx-auth-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.rbx-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Buttons & Inputs */
+.rbx-btn-primary,
+.rbx-btn-secondary,
+.rbx-btn-danger,
+.rbx-btn-small {
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.rbx-btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.rbx-btn-secondary {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+
+.rbx-btn-danger {
+  background: var(--stop);
+  color: #ffffff;
+}
+
+.rbx-btn-small {
+  padding: 2px 7px;
+  font-size: 11px;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  border-color: var(--border);
+}
+
+.rbx-input {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 11.5px;
+}
+
+/* Dockable Workspace */
+.rbx-workspace {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-root);
+}
+
+.rbx-dock {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  min-height: 0;
+  min-width: 0;
+}
+
+.rbx-dock-left {
+  width: 240px;
+  flex: 0 0 240px;
+  border-right: 1px solid var(--border);
+}
+
+.rbx-dock-right {
+  width: 260px;
+  flex: 0 0 260px;
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.rbx-dock-panel {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.rbx-dock-bottom {
+  height: 150px;
+  flex: 0 0 150px;
+  border-top: 1px solid var(--border);
+}
+
+.rbx-dock-head {
+  height: 24px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 700;
+  flex: 0 0 24px;
+}
+
+.rbx-dock-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 3px;
+}
+
+.rbx-dock-toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rbx-viewport-col {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rbx-viewport-slot {
+  flex: 1 1 auto;
+  position: relative;
+  min-height: 0;
+  background: #141518;
+  overflow: hidden;
+}
+
+.rbx-viewport-banner {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(20, 21, 24, 0.72);
+  color: #e6e8ec;
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* Explorer, Properties, Toolbox, Output, Plugins */
+.rbx-tree,
+.rbx-props,
+.rbx-plugin-list,
+.rbx-output-log,
+.rbx-toolbox-grid {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 4px;
+  user-select: text;
+}
+
+.rbx-tree-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+  display: flex;
+  gap: 5px;
+}
+
+.rbx-tree-row:hover {
+  background: var(--bg-hover);
+}
+
+.rbx-tree-class {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.rbx-prop-row {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  border-bottom: 1px solid var(--border);
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+.rbx-prop-key {
+  color: var(--text-muted);
+}
+
+.rbx-toolbox-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rbx-toolbox-item {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.rbx-toolbox-item img {
+  width: 100%;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 2px;
+  background: var(--bg-chrome);
+}
+
+.rbx-output-line {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 4px;
+  display: flex;
+  gap: 8px;
+}
+
+.rbx-output-line.is-error {
+  color: var(--stop);
+}
+
+.rbx-output-line.is-warn {
+  color: #b7791f;
+}
+
+.rbx-output-ts {
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+
+.rbx-plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  gap: 6px;
+}
+
+.rbx-plugin-name {
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.rbx-plugin-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.rbx-command-bar {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--border);
+  flex: 0 0 28px;
+}
+
+.rbx-cmd-prompt {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.rbx-cmd-input {
+  flex: 1 1 auto;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 6px;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}

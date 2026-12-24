@@ -16,6 +16,13 @@
 
 #include "holywisp/hw.h"
 
+#include "../mcp/hw_ops_cf.h"
+#include "../mcp/hw_ops_filter.h"
+#include "../mcp/hw_ops_libs.h"
+#include "../mcp/hw_ops_ops.h"
+#include "../mcp/hw_ops_service.h"
+#include "../mcp/hw_ops_test.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -349,31 +356,50 @@ static void parse_proc_status(const char *path, uint64_t *rss_out, int *threads_
 	fclose(fp);
 }
 
-static int64_t parse_proc_uptime_s(const char *proc_root, int pid, const char *stat_path, double sys_uptime_s) {
+static int64_t parse_proc_stat(const char *proc_root, int pid, const char *stat_path, double sys_uptime_s,
+                               double *cpu_pct_out) {
+	if (cpu_pct_out) *cpu_pct_out = 0.0;
 	if (sys_uptime_s >= 0.0) {
 		char buf[1024];
 		if (read_small_file(stat_path, buf, sizeof(buf)) > 0) {
 			char *rp = strrchr(buf, ')');
 			if (rp && rp[1] == ' ') {
-				/* After ") ", field 3 is state (index 0); field 22 (starttime) is index 19. */
+				/* After ") ", field 3 is state (index 0); utime=11, stime=12, starttime=19. */
 				const char *p = rp + 2;
 				int idx = 0;
+				unsigned long long utime = 0, stime = 0, start_ticks = 0;
+				int have_start = 0;
 				while (*p) {
 					while (*p == ' ') p++;
 					if (!*p) break;
-					if (idx == 19) {
-						char *end = NULL;
-						unsigned long long start_ticks = strtoull(p, &end, 10);
-						if (end != p) {
-							long hz = sysconf(_SC_CLK_TCK);
-							if (hz <= 0) hz = 100;
-							double start_s = (double)start_ticks / (double)hz;
-							if (sys_uptime_s >= start_s) return (int64_t)(sys_uptime_s - start_s);
-						}
+					char *end = NULL;
+					if (idx == 11) {
+						utime = strtoull(p, &end, 10);
+					} else if (idx == 12) {
+						stime = strtoull(p, &end, 10);
+					} else if (idx == 19) {
+						start_ticks = strtoull(p, &end, 10);
+						if (end != p) have_start = 1;
 						break;
 					}
 					while (*p && *p != ' ') p++;
 					idx++;
+				}
+				if (have_start) {
+					long hz = sysconf(_SC_CLK_TCK);
+					if (hz <= 0) hz = 100;
+					double start_s = (double)start_ticks / (double)hz;
+					if (sys_uptime_s >= start_s) {
+						double elapsed = sys_uptime_s - start_s;
+						if (cpu_pct_out && elapsed > 0.5) {
+							double cpu_s = (double)(utime + stime) / (double)hz;
+							double pct = (cpu_s / elapsed) * 100.0;
+							if (pct < 0.0) pct = 0.0;
+							if (pct > 10000.0) pct = 10000.0;
+							*cpu_pct_out = pct;
+						}
+						return (int64_t)elapsed;
+					}
 				}
 			}
 		}
@@ -452,7 +478,7 @@ size_t hw_edge_scan_procs(const char *proc_root, hw_edge_proc_entry *out, size_t
 		parse_proc_status(path, &ent->rss_bytes, &ent->threads);
 
 		snprintf(path, sizeof(path), "%s/%d/stat", root, pid);
-		ent->uptime_s = parse_proc_uptime_s(root, pid, path, sys_up);
+		ent->uptime_s = parse_proc_stat(root, pid, path, sys_up, &ent->cpu_pct);
 		count++;
 	}
 	closedir(d);
@@ -536,10 +562,12 @@ static size_t probe_systemd_units(hw_edge_service_row *rows, size_t max_rows) {
 	    (char *)"systemctl",
 	    (char *)"show",
 	    (char *)"--no-pager",
-	    (char *)"--property=Id,LoadState,ActiveState,SubState,MainPID,MemoryCurrent,ActiveEnterTimestampMonotonic",
+	    (char
+	         *)"--property=Id,LoadState,ActiveState,SubState,MainPID,NRestarts,MemoryCurrent,ActiveEnterTimestampMonotonic",
 	    (char *)"--",
 	    (char *)"abulxt-edge-wisp.service",
 	    (char *)"holywisp.service",
+	    (char *)"holywisp-ci.service",
 	    (char *)"edge-mail.service",
 	    (char *)"estrogen-email.service",
 	    (char *)"hwpk-rclone.service",
@@ -557,6 +585,7 @@ static size_t probe_systemd_units(hw_edge_service_row *rows, size_t max_rows) {
 		char active_state[32] = "";
 		char sub_state[32] = "";
 		int main_pid = 0;
+		int restarts = 0;
 		uint64_t mem_bytes = 0;
 		uint64_t enter_mono_us = 0;
 
@@ -582,6 +611,8 @@ static size_t probe_systemd_units(hw_edge_service_row *rows, size_t max_rows) {
 					copy_str(sub_state, sizeof(sub_state), v);
 				else if (strcmp(k, "MainPID") == 0)
 					main_pid = (int)strtol(v, NULL, 10);
+				else if (strcmp(k, "NRestarts") == 0)
+					restarts = (int)strtol(v, NULL, 10);
 				else if (strcmp(k, "MemoryCurrent") == 0) {
 					if (isdigit((unsigned char)v[0])) {
 						unsigned long long mv = strtoull(v, NULL, 10);
@@ -609,6 +640,7 @@ static size_t probe_systemd_units(hw_edge_service_row *rows, size_t max_rows) {
 		copy_str(r->kind, sizeof(r->kind), "systemd");
 		copy_str(r->status, sizeof(r->status), map_systemd_status(active_state, sub_state));
 		r->pid = main_pid;
+		r->restarts = restarts;
 		r->rss_bytes = mem_bytes;
 		r->threads = 0;
 		r->uptime_s = -1;
@@ -651,8 +683,11 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 			json_write_str(out, r->status);
 			fputs(", \"unit\": ", out);
 			json_write_str(out, r->unit);
-			fprintf(out, ", \"pid\": %d, \"rssBytes\": %llu, \"threads\": %d, \"uptimeSeconds\": %lld}", r->pid,
-			        (unsigned long long)r->rss_bytes, r->threads, (long long)r->uptime_s);
+			fprintf(out,
+			        ", \"pid\": %d, \"restarts\": %d, \"cpuPct\": %.1f, \"rssBytes\": %llu, \"threads\": %d, "
+			        "\"uptimeSeconds\": %lld}",
+			        r->pid, r->restarts, r->cpu_pct, (unsigned long long)r->rss_bytes, r->threads,
+			        (long long)r->uptime_s);
 		}
 		if (n_rows > 0) fputs("\n  ", out);
 		fputs("],\n  \"sites\": [", out);
@@ -675,15 +710,19 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 	char sub[192];
 	snprintf(sub, sizeof(sub), "host=%s scope=%s", h, sc);
 	hw_tui_section(ctx, "list", sub);
-	hw_tui_rule(ctx, 84);
+	hw_tui_rule(ctx, 102);
 
 	if (n_rows == 0) {
-		fprintf(out, "  %s(no matching local holywisp/edge services running)%s\n", hw_tui_dim(ctx), hw_tui_reset(ctx));
+		fprintf(out, "  %s(no matching holywisp/edge services running)%s\n", hw_tui_dim(ctx), hw_tui_reset(ctx));
 	} else {
 		if (ctx && ctx->color) fputs(hw_tui_bold(ctx), out);
 		hw_tui_print_cell(out, "SERVICE", 24, 0);
-		hw_tui_print_cell(out, "STATUS", 16, 0);
-		hw_tui_print_cell(out, "PID", 9, 1);
+		hw_tui_print_cell(out, "STATUS", 14, 0);
+		hw_tui_print_cell(out, "PID", 8, 1);
+		fputs("  ", out);
+		hw_tui_print_cell(out, "RST", 4, 1);
+		fputs("  ", out);
+		hw_tui_print_cell(out, "CPU%", 6, 1);
 		fputs("  ", out);
 		hw_tui_print_cell(out, "MEM", 10, 1);
 		fputs("  ", out);
@@ -694,7 +733,7 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 		hw_tui_print_cell(out, "SOURCE", 8, 0);
 		if (ctx && ctx->color) fputs(hw_tui_reset(ctx), out);
 		fputc('\n', out);
-		hw_tui_rule(ctx, 84);
+		hw_tui_rule(ctx, 102);
 
 		for (size_t i = 0; i < n_rows; i++) {
 			const hw_edge_service_row *r = &rows[i];
@@ -712,6 +751,12 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 				snprintf(pid_s, sizeof(pid_s), "%d", r->pid);
 			else
 				copy_str(pid_s, sizeof(pid_s), "-");
+
+			char rst_s[16];
+			snprintf(rst_s, sizeof(rst_s), "%d", r->restarts);
+
+			char cpu_s[16];
+			snprintf(cpu_s, sizeof(cpu_s), "%.1f%%", r->cpu_pct);
 
 			char mem_s[32];
 			hw_tui_fmt_bytes_opt((long long)r->rss_bytes, mem_s, sizeof(mem_s));
@@ -736,8 +781,12 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 			}
 
 			hw_tui_print_cell(out, name_col, 24, 0);
-			hw_tui_print_cell(out, pill, 16, 0);
-			hw_tui_print_cell(out, pid_s, 9, 1);
+			hw_tui_print_cell(out, pill, 14, 0);
+			hw_tui_print_cell(out, pid_s, 8, 1);
+			fputs("  ", out);
+			hw_tui_print_cell(out, rst_s, 4, 1);
+			fputs("  ", out);
+			hw_tui_print_cell(out, cpu_s, 6, 1);
 			fputs("  ", out);
 			hw_tui_print_cell(out, mem_s, 10, 1);
 			fputs("  ", out);
@@ -753,7 +802,7 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 	size_t total_hosts = 0;
 	for (size_t i = 0; i < n_sites; i++) total_hosts += sites[i].host_count;
 
-	hw_tui_rule(ctx, 84);
+	hw_tui_rule(ctx, 102);
 	if (n_sites == 0) {
 		fprintf(out, "%sActive sites:%s none found in %s\n", hw_tui_dim(ctx), hw_tui_reset(ctx),
 		        HW_EDGE_DEFAULT_SITES_DIR);
@@ -817,6 +866,7 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 					if (procs[i].rss_bytes > 0) rows[j].rss_bytes = procs[i].rss_bytes;
 					if (procs[i].threads > 0) rows[j].threads = procs[i].threads;
 					if (rows[j].uptime_s < 0 && procs[i].uptime_s >= 0) rows[j].uptime_s = procs[i].uptime_s;
+					rows[j].cpu_pct = procs[i].cpu_pct;
 					merged = 1;
 					break;
 				}
@@ -841,6 +891,86 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 				r->rss_bytes = procs[i].rss_bytes;
 				r->threads = procs[i].threads;
 				r->uptime_s = procs[i].uptime_s;
+				r->cpu_pct = procs[i].cpu_pct;
+			}
+		}
+	}
+
+	char host[128];
+	get_hostname_safe(host, sizeof(host));
+
+	if (!local_only && !proc_root_override && !skip_systemd) {
+		const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
+		if (!edge_host || !edge_host[0]) edge_host = "edge";
+		if (strcmp(host, edge_host) != 0) {
+			char *ssh_argv[] = {
+			    (char *)"ssh",
+			    (char *)"-o",
+			    (char *)"BatchMode=yes",
+			    (char *)"-o",
+			    (char *)"ConnectTimeout=3",
+			    (char *)edge_host,
+			    (char *)"systemctl show --no-pager "
+			            "--property=Id,LoadState,ActiveState,SubState,MainPID,NRestarts,MemoryCurrent "
+			            "-- abulxt-edge-wisp.service holywisp.service edge-mail.service estrogen-email.service "
+			            "hwpk-rclone.service",
+			    NULL,
+			};
+			char rbuf[16384];
+			if (run_cmd_capture(ssh_argv, rbuf, sizeof(rbuf), 4000) > 0) {
+				char *p = rbuf;
+				while (*p && n_rows < HW_EDGE_MAX_SERVICES) {
+					char id[96] = "", load_state[32] = "", active_state[32] = "", sub_state[32] = "";
+					int main_pid = 0, restarts = 0;
+					uint64_t mem_bytes = 0;
+					while (*p) {
+						char *nl = strchr(p, '\n');
+						if (nl) *nl = '\0';
+						if (p[0] == '\0') {
+							p = nl ? nl + 1 : p;
+							break;
+						}
+						char *eq = strchr(p, '=');
+						if (eq) {
+							*eq = '\0';
+							const char *k = p, *v = eq + 1;
+							if (strcmp(k, "Id") == 0)
+								copy_str(id, sizeof(id), v);
+							else if (strcmp(k, "LoadState") == 0)
+								copy_str(load_state, sizeof(load_state), v);
+							else if (strcmp(k, "ActiveState") == 0)
+								copy_str(active_state, sizeof(active_state), v);
+							else if (strcmp(k, "SubState") == 0)
+								copy_str(sub_state, sizeof(sub_state), v);
+							else if (strcmp(k, "MainPID") == 0)
+								main_pid = (int)strtol(v, NULL, 10);
+							else if (strcmp(k, "NRestarts") == 0)
+								restarts = (int)strtol(v, NULL, 10);
+							else if (strcmp(k, "MemoryCurrent") == 0 && isdigit((unsigned char)v[0])) {
+								unsigned long long mv = strtoull(v, NULL, 10);
+								if (mv != UINT64_MAX) mem_bytes = mv;
+							}
+						}
+						if (!nl) {
+							p += strlen(p);
+							break;
+						}
+						p = nl + 1;
+					}
+					if (!id[0] || strcmp(load_state, "not-found") == 0) continue;
+					hw_edge_service_row *r = &rows[n_rows++];
+					memset(r, 0, sizeof(*r));
+					copy_str(r->unit, sizeof(r->unit), id);
+					size_t nlen = strlen(id);
+					if (nlen > 8 && strcmp(id + nlen - 8, ".service") == 0) id[nlen - 8] = '\0';
+					snprintf(r->name, sizeof(r->name), "%s:%s", edge_host, id);
+					copy_str(r->kind, sizeof(r->kind), edge_host);
+					copy_str(r->status, sizeof(r->status), map_systemd_status(active_state, sub_state));
+					r->pid = main_pid;
+					r->restarts = restarts;
+					r->rss_bytes = mem_bytes;
+					r->uptime_s = -1;
+				}
 			}
 		}
 	}
@@ -848,8 +978,6 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 	hw_edge_site_entry sites[HW_EDGE_MAX_SITES];
 	size_t n_sites = remote_only ? 0 : hw_edge_scan_sites(sites_dir_override, sites, HW_EDGE_MAX_SITES);
 
-	char host[128];
-	get_hostname_safe(host, sizeof(host));
 	return hw_edge_render_list(rows, n_rows, sites, n_sites, host, scope, &ctx, json_mode);
 }
 
@@ -1771,6 +1899,492 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 	return 0;
 }
 
+/* ---------- In-process C11 hw_ops_* CLI wrappers ---------- */
+
+static void buf_append_str(hw_buf *b, const char *s) {
+	if (s && s[0]) (void)hw_buf_append(b, s, strlen(s));
+}
+
+static int json_get_str_unescaped(const char *obj, const char *key, char *out, size_t cap) {
+	if (!obj || !key || !out || cap == 0) return 0;
+	const char *v = json_find_key(obj, key);
+	if (!v || *v != '"') return 0;
+	v++;
+	size_t i = 0;
+	while (*v && *v != '"' && i + 1 < cap) {
+		if (*v == '\\' && v[1]) {
+			v++;
+			switch (*v) {
+			case 'n':
+				out[i++] = '\n';
+				break;
+			case 'r':
+				out[i++] = '\r';
+				break;
+			case 't':
+				out[i++] = '\t';
+				break;
+			case '\\':
+				out[i++] = '\\';
+				break;
+			case '"':
+				out[i++] = '"';
+				break;
+			case '/':
+				out[i++] = '/';
+				break;
+			default:
+				out[i++] = *v;
+				break;
+			}
+			v++;
+		} else {
+			out[i++] = *v++;
+		}
+	}
+	out[i] = '\0';
+	return 1;
+}
+
+static void json_buf_print_field_or_raw(FILE *out, const char *json, const char *field, const char *header,
+                                        int json_mode) {
+	const char *txt = (json && json[0]) ? json : "{}";
+	if (json_mode) {
+		fputs(txt, out);
+		size_t n = strlen(txt);
+		if (n == 0 || txt[n - 1] != '\n') fputc('\n', out);
+		return;
+	}
+	char val[16384];
+	if (field && json_get_str_unescaped(txt, field, val, sizeof(val))) {
+		if (header && header[0]) fprintf(out, "%s\n", header);
+		fputs(val, out);
+		size_t vl = strlen(val);
+		if (vl == 0 || val[vl - 1] != '\n') fputc('\n', out);
+		return;
+	}
+	fputs(txt, out);
+	size_t n = strlen(txt);
+	if (n == 0 || txt[n - 1] != '\n') fputc('\n', out);
+}
+
+static int run_ops_graph_cli(int argc, char **argv) {
+	int json_mode = has_flag(argc, argv, "--json");
+	const char *mode = "all";
+	const char *win = get_opt(argc, argv, "--window");
+	const char *url = get_opt(argc, argv, "--url");
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--window") == 0 || strcmp(argv[i], "--url") == 0 || strcmp(argv[i], "--width") == 0 ||
+		    strcmp(argv[i], "--height") == 0 || strcmp(argv[i], "--watch") == 0) {
+			i++;
+			continue;
+		}
+		if (argv[i][0] != '-') {
+			mode = argv[i];
+			break;
+		}
+	}
+	hw_buf args;
+	hw_buf_init(&args);
+	buf_append_str(&args, "{\"mode\":");
+	hw_dt_buf_append_json_str(&args, mode);
+	if (win && win[0]) {
+		buf_append_str(&args, ",\"window\":");
+		hw_dt_buf_append_json_str(&args, win);
+	}
+	if (url && url[0]) {
+		buf_append_str(&args, ",\"url\":");
+		hw_dt_buf_append_json_str(&args, url);
+	}
+	buf_append_str(&args, "}");
+	(void)hw_buf_append_u8(&args, '\0');
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = hw_ops_graph((const char *)hw_buf_head(&args), &out, &is_err);
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), "formatted", NULL, json_mode);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_audit_cli(int argc, char **argv) {
+	int json_mode = has_flag(argc, argv, "--json");
+	const char *lines = get_opt(argc, argv, "--lines");
+	const char *days = get_opt(argc, argv, "--days");
+	const char *action = get_opt(argc, argv, "--action");
+	const char *user = get_opt(argc, argv, "--user");
+
+	hw_buf args;
+	hw_buf_init(&args);
+	buf_append_str(&args, "{");
+	int first = 1;
+	if (lines && lines[0]) {
+		char nbuf[32];
+		snprintf(nbuf, sizeof(nbuf), "\"lines\":%ld", strtol(lines, NULL, 10));
+		buf_append_str(&args, nbuf);
+		first = 0;
+	}
+	if (days && days[0]) {
+		char nbuf[32];
+		snprintf(nbuf, sizeof(nbuf), "%s\"sinceDays\":%ld", first ? "" : ",", strtol(days, NULL, 10));
+		buf_append_str(&args, nbuf);
+		first = 0;
+	}
+	if (action && action[0]) {
+		buf_append_str(&args, first ? "\"action\":" : ",\"action\":");
+		hw_dt_buf_append_json_str(&args, action);
+		first = 0;
+	}
+	if (user && user[0]) {
+		buf_append_str(&args, first ? "\"user\":" : ",\"user\":");
+		hw_dt_buf_append_json_str(&args, user);
+		first = 0;
+	}
+	buf_append_str(&args, "}");
+	(void)hw_buf_append_u8(&args, '\0');
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = hw_ops_audit((const char *)hw_buf_head(&args), &out, &is_err);
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), "table", "Audit Log:", json_mode);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_anomalies_cli(int argc, char **argv) {
+	int json_mode = has_flag(argc, argv, "--json");
+	const char *since = get_opt(argc, argv, "--since");
+	int persist = has_flag(argc, argv, "--persist");
+
+	hw_buf args;
+	hw_buf_init(&args);
+	buf_append_str(&args, "{");
+	int first = 1;
+	if (since && since[0]) {
+		buf_append_str(&args, "\"since\":");
+		hw_dt_buf_append_json_str(&args, since);
+		first = 0;
+	}
+	if (persist) {
+		buf_append_str(&args, first ? "\"persistAudit\":true" : ",\"persistAudit\":true");
+	}
+	buf_append_str(&args, "}");
+	(void)hw_buf_append_u8(&args, '\0');
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = hw_ops_anomalies((const char *)hw_buf_head(&args), &out, &is_err);
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), "formatted", NULL, json_mode);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_libs_cli(int argc, char **argv) {
+	int json_mode = has_flag(argc, argv, "--json");
+	int no_probe = has_flag(argc, argv, "--no-probe");
+	const char *args = no_probe ? "{\"checkEndpoints\":false}" : "{\"checkEndpoints\":true}";
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = hw_ops_libs_health(args, &out, &is_err);
+	const char *txt = (const char *)hw_buf_head(&out);
+	char hdr[192] = "Loaded App Libraries:";
+	if (!json_mode && txt) {
+		char hname[96] = "edge";
+		uint64_t pid = 0;
+		json_get_str(txt, "host", NULL, hname, sizeof(hname));
+		json_get_u64(txt, "mainPid", NULL, &pid);
+		if (pid > 0)
+			snprintf(hdr, sizeof(hdr), "Loaded App Libraries on %s (PID %llu):", hname, (unsigned long long)pid);
+		else
+			snprintf(hdr, sizeof(hdr), "Loaded App Libraries on %s:", hname);
+	}
+	json_buf_print_field_or_raw(stdout, txt, "table", hdr, json_mode);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_filter_cli(int argc, char **argv) {
+	const char *op = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "check";
+	hw_buf args;
+	hw_buf_init(&args);
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = -1;
+
+	if (strcmp(op, "bulkcheck") == 0) {
+		hw_buf urls;
+		hw_buf_init(&urls);
+		int first = 1;
+		for (int i = 3; i < argc; i++) {
+			if (argv[i][0] == '-') continue;
+			if (!first) buf_append_str(&urls, "\n");
+			buf_append_str(&urls, argv[i]);
+			first = 0;
+		}
+		(void)hw_buf_append_u8(&urls, '\0');
+		buf_append_str(&args, "{\"urls\":");
+		hw_dt_buf_append_json_str(&args, (const char *)hw_buf_head(&urls));
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		hw_buf_free(&urls);
+		rc = hw_ops_filter_bulkcheck((const char *)hw_buf_head(&args), &out, &is_err);
+	} else {
+		const char *target = (strcmp(op, "check") == 0) ? ((argc >= 4) ? argv[3] : "") : op;
+		buf_append_str(&args, "{\"url\":");
+		hw_dt_buf_append_json_str(&args, target);
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_filter_check((const char *)hw_buf_head(&args), &out, &is_err);
+	}
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_cf_cli(int argc, char **argv) {
+	const char *op = (argc >= 3) ? argv[2] : "status";
+	int dry_run = has_flag(argc, argv, "--dry-run");
+	hw_buf args;
+	hw_buf_init(&args);
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = -1;
+
+	if (strcmp(op, "sync-creds") == 0) {
+		buf_append_str(&args, dry_run ? "{\"dryRun\":true}" : "{}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_cf_sync_creds((const char *)hw_buf_head(&args), &out, &is_err);
+	} else if (strcmp(op, "pages") == 0) {
+		const char *dir = get_opt(argc, argv, "--dir");
+		const char *proj = get_opt(argc, argv, "--project");
+		if (!dir && argc >= 4 && argv[3][0] != '-') dir = argv[3];
+		if (!dir && !proj) {
+			rc = hw_ops_cf_pages_list("{}", &out, &is_err);
+		} else {
+			buf_append_str(&args, "{\"dir\":");
+			hw_dt_buf_append_json_str(&args, dir ? dir : "");
+			buf_append_str(&args, ",\"projectName\":");
+			hw_dt_buf_append_json_str(&args, proj ? proj : "");
+			buf_append_str(&args, dry_run ? ",\"dryRun\":true}" : "}");
+			(void)hw_buf_append_u8(&args, '\0');
+			rc = hw_ops_cf_pages((const char *)hw_buf_head(&args), &out, &is_err);
+		}
+	} else if (strcmp(op, "cutover") == 0) {
+		const char *host = (argc >= 4 && argv[3][0] != '-') ? argv[3] : get_opt(argc, argv, "--name");
+		buf_append_str(&args, "{\"hostname\":");
+		hw_dt_buf_append_json_str(&args, host ? host : "");
+		buf_append_str(&args, dry_run ? ",\"dryRun\":true}" : "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_cf_cutover((const char *)hw_buf_head(&args), &out, &is_err);
+	} else if (strcmp(op, "deploy") == 0) {
+		const char *dir = (argc >= 4 && argv[3][0] != '-') ? argv[3] : get_opt(argc, argv, "--dir");
+		buf_append_str(&args, "{\"dir\":");
+		hw_dt_buf_append_json_str(&args, dir ? dir : ".");
+		buf_append_str(&args, dry_run ? ",\"dryRun\":true}" : "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_cf_deploy((const char *)hw_buf_head(&args), &out, &is_err);
+	} else if (strcmp(op, "status") == 0) {
+		rc = hw_ops_cf_deployment_status("{}", &out, &is_err);
+	} else {
+		buf_append_str(&args, "{\"action\":\"list\"}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_cf_dns((const char *)hw_buf_head(&args), &out, &is_err);
+	}
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_test_cli(int argc, char **argv) {
+	int list_mode = has_flag(argc, argv, "--list");
+	const char *target = NULL;
+	const char *suite = get_opt(argc, argv, "--suite");
+	const char *filter = get_opt(argc, argv, "--filter");
+	const char *worktree = get_opt(argc, argv, "--worktree");
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--suite") == 0 || strcmp(argv[i], "--filter") == 0 || strcmp(argv[i], "--worktree") == 0 ||
+		    strcmp(argv[i], "--concurrency") == 0 || strcmp(argv[i], "--parallel") == 0) {
+			i++;
+			continue;
+		}
+		if (argv[i][0] != '-') {
+			target = argv[i];
+			break;
+		}
+	}
+	hw_buf args;
+	hw_buf_init(&args);
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = -1;
+
+	if (list_mode) {
+		buf_append_str(&args, "{");
+		if (target) {
+			buf_append_str(&args, "\"project\":");
+			hw_dt_buf_append_json_str(&args, target);
+		}
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_test_list((const char *)hw_buf_head(&args), &out, &is_err);
+	} else if (!suite && !filter && !worktree &&
+	           (!target || strcmp(target, "quick") == 0 || strcmp(target, "core") == 0 || strcmp(target, "edge") == 0 ||
+	            strcmp(target, "apps") == 0 || strcmp(target, "web") == 0 || strcmp(target, "mcp") == 0 ||
+	            strcmp(target, "all") == 0)) {
+		buf_append_str(&args, "{\"suite\":");
+		hw_dt_buf_append_json_str(&args, target ? target : "quick");
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_test_suite((const char *)hw_buf_head(&args), &out, &is_err);
+	} else {
+		buf_append_str(&args, "{\"project\":");
+		hw_dt_buf_append_json_str(&args, target ? target : "holywisp");
+		if (suite) {
+			buf_append_str(&args, ",\"suite\":");
+			hw_dt_buf_append_json_str(&args, suite);
+		}
+		if (filter) {
+			buf_append_str(&args, ",\"filter\":");
+			hw_dt_buf_append_json_str(&args, filter);
+		}
+		if (worktree) {
+			buf_append_str(&args, ",\"worktreePath\":");
+			hw_dt_buf_append_json_str(&args, worktree);
+		}
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_ops_test((const char *)hw_buf_head(&args), &out, &is_err);
+	}
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_rbac_cli(int argc, char **argv) {
+	const char *action = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "whoami";
+	const char *host = get_opt(argc, argv, "--host");
+	const char *principal = get_opt(argc, argv, "--principal");
+	const char *domain = get_opt(argc, argv, "--domain");
+
+	hw_buf args;
+	hw_buf_init(&args);
+	buf_append_str(&args, "{\"action\":");
+	hw_dt_buf_append_json_str(&args, action);
+	if (host) {
+		buf_append_str(&args, ",\"host\":");
+		hw_dt_buf_append_json_str(&args, host);
+	}
+	if (principal) {
+		buf_append_str(&args, ",\"principal\":");
+		hw_dt_buf_append_json_str(&args, principal);
+	}
+	if (domain) {
+		buf_append_str(&args, ",\"domain\":");
+		hw_dt_buf_append_json_str(&args, domain);
+	}
+	buf_append_str(&args, "}");
+	(void)hw_buf_append_u8(&args, '\0');
+
+	hw_buf out;
+	hw_buf_init(&out);
+	int is_err = 0;
+	int rc = hw_ops_rbac((const char *)hw_buf_head(&args), &out, &is_err);
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return (rc == 0 && !is_err) ? 0 : 1;
+}
+
+static int run_ops_site_cli(int argc, char **argv) {
+	const char *op = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "list";
+	const char *name = (argc >= 4 && argv[3][0] != '-') ? argv[3] : get_opt(argc, argv, "--name");
+	hw_buf args;
+	hw_buf_init(&args);
+	hw_buf out;
+	hw_buf_init(&out);
+	char err[256] = "";
+	int rc = 1;
+
+	if (strcmp(op, "list") == 0) {
+		rc = hw_tool_services_list("{}", &out, err, sizeof(err));
+	} else if (strcmp(op, "toggle") == 0 || strcmp(op, "enable") == 0 || strcmp(op, "disable") == 0) {
+		buf_append_str(&args, "{\"site\":");
+		hw_dt_buf_append_json_str(&args, name ? name : "");
+		if (strcmp(op, "enable") == 0)
+			buf_append_str(&args, ",\"enabled\":true");
+		else if (strcmp(op, "disable") == 0)
+			buf_append_str(&args, ",\"enabled\":false");
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_tool_site_toggle((const char *)hw_buf_head(&args), &out, err, sizeof(err));
+	} else if (strcmp(op, "delete") == 0 || strcmp(op, "rm") == 0) {
+		buf_append_str(&args, "{\"kind\":\"site\",\"name\":");
+		hw_dt_buf_append_json_str(&args, name ? name : "");
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_tool_service_delete((const char *)hw_buf_head(&args), &out, err, sizeof(err));
+	} else {
+		buf_append_str(&args, "{\"kind\":\"site\",\"name\":");
+		hw_dt_buf_append_json_str(&args, name ? name : "");
+		buf_append_str(&args, "}");
+		(void)hw_buf_append_u8(&args, '\0');
+		rc = hw_tool_service_add((const char *)hw_buf_head(&args), &out, err, sizeof(err));
+	}
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return rc == 0 ? 0 : 1;
+}
+
+static int run_ops_domain_cli(int argc, char **argv) {
+	const char *action = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "list";
+	const char *domain = (argc >= 4 && argv[3][0] != '-') ? argv[3] : get_opt(argc, argv, "--domain");
+	const char *site = get_opt(argc, argv, "--site");
+	const char *frontend = get_opt(argc, argv, "--frontend");
+
+	hw_buf args;
+	hw_buf_init(&args);
+	buf_append_str(&args, "{\"action\":");
+	hw_dt_buf_append_json_str(&args, action);
+	if (domain) {
+		buf_append_str(&args, ",\"domain\":");
+		hw_dt_buf_append_json_str(&args, domain);
+	}
+	if (site) {
+		buf_append_str(&args, ",\"site\":");
+		hw_dt_buf_append_json_str(&args, site);
+	}
+	if (frontend) {
+		buf_append_str(&args, ",\"frontend\":");
+		hw_dt_buf_append_json_str(&args, frontend);
+	}
+	buf_append_str(&args, "}");
+	(void)hw_buf_append_u8(&args, '\0');
+
+	hw_buf out;
+	hw_buf_init(&out);
+	char err[256] = "";
+	int rc = hw_tool_domain((const char *)hw_buf_head(&args), &out, err, sizeof(err));
+	json_buf_print_field_or_raw(stdout, (const char *)hw_buf_head(&out), NULL, NULL, 1);
+	hw_buf_free(&args);
+	hw_buf_free(&out);
+	return rc == 0 ? 0 : 1;
+}
+
 /* ---------- Main dispatch hook ---------- */
 
 int hw_edge_cli_dispatch(int argc, char **argv) {
@@ -1782,5 +2396,15 @@ int hw_edge_cli_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "completion") == 0) return hw_edge_cmd_completion(argc, argv, stdout);
 	if (strcmp(cmd, "whoami") == 0) return hw_edge_cmd_whoami(argc, argv, stdout);
 	if (strcmp(cmd, "urls") == 0 || strcmp(cmd, "links") == 0) return hw_edge_cmd_urls(argc, argv, NULL, stdout);
+	if (strcmp(cmd, "graph") == 0) return run_ops_graph_cli(argc, argv);
+	if (strcmp(cmd, "audit") == 0) return run_ops_audit_cli(argc, argv);
+	if (strcmp(cmd, "anomalies") == 0) return run_ops_anomalies_cli(argc, argv);
+	if (strcmp(cmd, "libs") == 0) return run_ops_libs_cli(argc, argv);
+	if (strcmp(cmd, "filter") == 0) return run_ops_filter_cli(argc, argv);
+	if (strcmp(cmd, "cf") == 0) return run_ops_cf_cli(argc, argv);
+	if (strcmp(cmd, "test") == 0) return run_ops_test_cli(argc, argv);
+	if (strcmp(cmd, "rbac") == 0) return run_ops_rbac_cli(argc, argv);
+	if (strcmp(cmd, "site") == 0) return run_ops_site_cli(argc, argv);
+	if (strcmp(cmd, "domain") == 0) return run_ops_domain_cli(argc, argv);
 	return -1;
 }

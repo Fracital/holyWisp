@@ -23,7 +23,10 @@ int hw_ci_dispatch(int argc, char **argv);
 int hw_mdn_dispatch(int argc, char **argv);
 int hw_node_docs_dispatch(int argc, char **argv);
 int hw_rbx_docs_dispatch(int argc, char **argv);
+int hw_rbx_fetch_dispatch(int argc, char **argv);
+int hw_rbx_seed_dispatch(int argc, char **argv);
 int hw_mcp_run_stdio(FILE *in, FILE *out);
+int hw_hnpm_self_update_cli(int argc, char **argv);
 void hw_hnpm_maybe_auto_update(const char *subcmd);
 
 #include <errno.h>
@@ -150,15 +153,48 @@ static void *stdin_watch(void *arg) {
 //   mcp                    run the holywisp-mcp stdio server
 //   bake <manifest>        run Astro/Vite + LightningCSS + estrogen prebake + atomic swap
 //   enable|disable <site>  symlink/unlink /etc/holywisp/sites-enabled/<site>.conf
-/* The native binary never starts Node.js. A subcommand that has no C implementation says so and
- * fails; it does not look for mcp/cli.mjs or run node (the old fallback did, and brought a stale
- * Node CLI back on machines that had one). */
-static int subcommand_not_native(const char *cmd) {
-	fprintf(
-	    stderr,
-	    "holywisp: '%s' has no native implementation in this build (holywisp never runs Node.js).\n"
-	    "Run 'holywisp --help', or update with: curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh\n",
-	    cmd);
+/* The native binary never starts Node.js. Before failing on a missing subcommand, try
+ * `holywisp update` once (guarded by HOLYWISP_NO_AUTO_UPDATE=1 and HOLYWISP_AUTO_UPDATE_TRIED=1)
+ * and re-exec the new binary with the original argv if it changed on disk. */
+static void try_auto_update_and_reexec(int argc, char **argv) {
+	(void)argc;
+	const char *no_upd = getenv("HOLYWISP_NO_AUTO_UPDATE");
+	if (no_upd && strcmp(no_upd, "1") == 0) return;
+	const char *tried = getenv("HOLYWISP_AUTO_UPDATE_TRIED");
+	if (tried && strcmp(tried, "1") == 0) return;
+	(void)setenv("HOLYWISP_AUTO_UPDATE_TRIED", "1", 1);
+
+	char exe_path[PATH_MAX];
+	exe_path[0] = '\0';
+#if defined(__linux__)
+	ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+	if (n > 0) exe_path[n] = '\0';
+#endif
+	if (!exe_path[0] && argv && argv[0]) {
+		snprintf(exe_path, sizeof(exe_path), "%s", argv[0]);
+	}
+
+	struct stat before;
+	int have_before = (exe_path[0] && stat(exe_path, &before) == 0);
+
+	char *upd_argv[] = {(char *)"holywisp", (char *)"update", NULL};
+	int urc = hw_hnpm_self_update_cli(2, upd_argv);
+	if (urc == 0 && exe_path[0]) {
+		struct stat after;
+		int have_after = (stat(exe_path, &after) == 0);
+		if (have_after && (!have_before || after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
+		                   after.st_size != before.st_size || after.st_mtime != before.st_mtime)) {
+			execv(exe_path, argv);
+		}
+	}
+}
+
+static int subcommand_not_native(int argc, char **argv, const char *cmd) {
+	try_auto_update_and_reexec(argc, argv);
+	fprintf(stderr,
+	        "holywisp: '%s' has no native implementation in this build (holywisp never runs Node.js).\n"
+	        "Run 'holywisp --help', or update with: holywisp update\n",
+	        cmd);
 	return 2;
 }
 
@@ -177,6 +213,12 @@ static int handle_subcommand(int argc, char **argv) {
 		// Pure C11 Roblox documentation, API-Dump, and Community Wiki CLI (`holywisp roblox ...`).
 		int rbx_rc = hw_rbx_docs_dispatch(argc, argv);
 		if (rbx_rc >= 0) return rbx_rc;
+		// Pure C11 resumable, rate-limited Roblox public API harvester (`holywisp roblox-fetch ...`).
+		int rbf_rc = hw_rbx_fetch_dispatch(argc, argv);
+		if (rbf_rc >= 0) return rbf_rc;
+		// Pure C11 Roblox catalog/toolbox Postgres seeder & static JSON exporter (`holywisp roblox-seed ...`).
+		int rbs_rc = hw_rbx_seed_dispatch(argc, argv);
+		if (rbs_rc >= 0) return rbs_rc;
 		// Pure C11 environment diagnostics and safe repair CLI (`holywisp doctor|setup`).
 		int doc_rc = hw_doctor_dispatch(argc, argv);
 		if (doc_rc >= 0) return doc_rc;
@@ -197,7 +239,7 @@ static int handle_subcommand(int argc, char **argv) {
 		if (edge_cli_rc >= 0) return edge_cli_rc;
 		if (strcmp(argv[1], "edge-update") == 0 || strcmp(argv[1], "edge-audit") == 0 ||
 		    strcmp(argv[1], "audit") == 0) {
-			return subcommand_not_native(argv[1]);
+			return subcommand_not_native(argc, argv, argv[1]);
 		}
 		static const char *const cli_cmds[] = {
 		    "list",      "stats",         "graph", "links",  "urls",    "filter",  "cf",
@@ -206,12 +248,12 @@ static int handle_subcommand(int argc, char **argv) {
 		};
 		for (size_t i = 0; i < sizeof(cli_cmds) / sizeof(cli_cmds[0]); i++) {
 			if (strcmp(argv[1], cli_cmds[i]) == 0) {
-				return subcommand_not_native(argv[1]);
+				return subcommand_not_native(argc, argv, argv[1]);
 			}
 		}
 	}
 	if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
-		return subcommand_not_native(argv[1]);
+		return subcommand_not_native(argc, argv, argv[1]);
 	}
 	if (argc >= 2 && strcmp(argv[1], "-T") == 0) {
 		const char *path = (argc >= 3) ? argv[2] : "/etc/holywisp/holywisp.conf";
