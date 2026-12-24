@@ -102,6 +102,11 @@ int hw_rproxy_client_read_paused(const hw_rproxy *rp);
 // Session inspection helpers (valid until hw_rproxy_free).
 int hw_rproxy_status_code(const hw_rproxy *rp);
 int hw_rproxy_upgraded(const hw_rproxy *rp);
+int hw_rproxy_ws_close_sent(const hw_rproxy *rp);
+// Send an RFC 6455 close frame (e.g. 1012 Service Restart) on an upgraded WebSocket client socket
+// during graceful drain. Returns 1 if sent, 0 if deferred (queued bytes when !force) or already sent,
+// or -1 if not an active upgraded WebSocket.
+int hw_rproxy_ws_close(hw_rproxy *rp, uint16_t code, const char *reason, int force);
 uint64_t hw_rproxy_bytes_in(const hw_rproxy *rp);
 uint64_t hw_rproxy_bytes_out(const hw_rproxy *rp);
 int hw_rproxy_retries(const hw_rproxy *rp);

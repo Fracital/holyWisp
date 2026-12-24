@@ -159,6 +159,7 @@ struct hw_rproxy {
 	int up_force_fresh;
 	int stale_ka_retried;
 	int upgraded;
+	int ws_close_sent;
 	int client_keepalive;
 	int client_keepalive_sent;
 	int sent_error;
@@ -2527,6 +2528,33 @@ int hw_rproxy_status_code(const hw_rproxy *rp) {
 
 int hw_rproxy_upgraded(const hw_rproxy *rp) {
 	return rp ? rp->upgraded : 0;
+}
+
+int hw_rproxy_ws_close_sent(const hw_rproxy *rp) {
+	return rp ? rp->ws_close_sent : 0;
+}
+
+int hw_rproxy_ws_close(hw_rproxy *rp, uint16_t code, const char *reason, int force) {
+	if (!rp || !rp->upgraded || rp->state != RPROXY_TUNNEL || rp->client_fd < 0) return -1;
+	if (rp->ws_close_sent) return 0;
+	if (!force && (hw_buf_avail(&rp->u2c) > 0 || rp->splice_pipe_pending > 0)) return 0;
+
+	uint8_t frame[HW_WS_MAX_HEADER + 2 + 64];
+	size_t rlen = reason ? strlen(reason) : 0;
+	if (rlen > 64) rlen = 64;
+	size_t plen = 2 + rlen;
+	size_t hlen = hw_ws_write_header(frame, 1, HW_WS_CLOSE, plen, NULL);
+	frame[hlen] = (uint8_t)(code >> 8);
+	frame[hlen + 1] = (uint8_t)(code & 0xff);
+	if (rlen > 0) memcpy(frame + hlen + 2, reason, rlen);
+
+	ssize_t r = rp->client_tls ? hw_tls_tcp_write(rp->client_tls, frame, hlen + plen)
+	                           : hw_sys_send(rp->client_fd, frame, hlen + plen, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+	if (r <= 0 && !force && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+	rp->ws_close_sent = 1;
+	if (rp->client_tls) (void)hw_tls_tcp_shutdown(rp->client_tls);
+	shutdown(rp->client_fd, SHUT_WR);
+	return 1;
 }
 
 uint64_t hw_rproxy_bytes_in(const hw_rproxy *rp) {

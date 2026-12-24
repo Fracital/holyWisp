@@ -1147,7 +1147,10 @@ void conn_drain(hw_worker *w, int final) {
 		c->heard = 0;
 		if (final) {
 			if (c->state == CONN_WS && (c->wt || conn_queued(c) == 0)) {
-				ws_fail(c, 1001);
+				ws_fail(c, 1012);
+			} else if (c->state == CONN_RPROXY && c->rproxy && hw_rproxy_upgraded(c->rproxy)) {
+				(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 1);
+				conn_close(c);
 			} else {
 				conn_close(c);
 			}
@@ -1156,6 +1159,14 @@ void conn_drain(hw_worker *w, int final) {
 		if (c->state == CONN_HTTP && c->http_reqs > 0 && hw_buf_avail(&c->rbuf) == 0) {
 			HW_DEBUG("conn", "%s: draining, closing idle keep-alive http", c->peer);
 			conn_close(c);
+			continue;
+		}
+		if (c->state == CONN_RPROXY && c->rproxy && hw_rproxy_upgraded(c->rproxy)) {
+			if (hw_rproxy_ws_close_sent(c->rproxy)) {
+				conn_close(c);
+			} else {
+				(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 0);
+			}
 			continue;
 		}
 		if (c->state == CONN_WS && c->knet_raw_mode) {
@@ -1176,7 +1187,12 @@ void conn_worker_stop(hw_worker *w) {
 	frame[hlen] = (uint8_t)(1012 >> 8);
 	frame[hlen + 1] = (uint8_t)1012;
 	for (hw_conn *c = w->conns; c; c = c->lnext) {
-		if (c->closing || c->wt || c->state != CONN_WS || c->fd < 0) continue;
+		if (c->closing || c->wt || c->fd < 0) continue;
+		if (c->state == CONN_RPROXY && c->rproxy && hw_rproxy_upgraded(c->rproxy)) {
+			(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 1);
+			continue;
+		}
+		if (c->state != CONN_WS) continue;
 		ssize_t r = c->tls ? hw_tls_tcp_write(c->tls, frame, hlen + 2)
 		                   : hw_sys_send(c->fd, frame, hlen + 2, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 		(void)r;
@@ -2934,6 +2950,10 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			}
 			if (!cached) {
 				open_cache_slot = worker_open_file_find(c->w, cache_key, cache_key_len, cache_now_ms);
+				if (open_cache_slot >= 0 && route && route->etag_sha256 &&
+				    c->w->open_files[open_cache_slot].etag[0] != '"') {
+					open_cache_slot = -1;
+				}
 				if (open_cache_slot >= 0) {
 					const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
 					if (sf->head_valid && (!sf->head_ka_only || c->http_keepalive)) {
@@ -3337,6 +3357,10 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
 		}
 	}
+	if (cached && route && route->etag_sha256 && cached->etag[0] != '"') {
+		hw_asset_entry_unref(cached);
+		cached = NULL;
+	}
 	if (cached) {
 		memset(&target, 0, sizeof(target));
 		target.status = 200;
@@ -3353,6 +3377,9 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		if (open_cache_slot < 0 && cache_key_len > 0 && (!route || route->action == HW_ACTION_STATIC) && !range_hdr) {
 			if (cache_now_ms == 0) cache_now_ms = hw_loop_now_us(c->w->loop) / 1000;
 			open_cache_slot = worker_open_file_find(c->w, cache_key, cache_key_len, cache_now_ms);
+		}
+		if (open_cache_slot >= 0 && route && route->etag_sha256 && c->w->open_files[open_cache_slot].etag[0] != '"') {
+			open_cache_slot = -1;
 		}
 		if (open_cache_slot >= 0) {
 			const hw_open_file_slot *sf = &c->w->open_files[open_cache_slot];
@@ -3384,6 +3411,9 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			if (hw_site_resolve_file(site, subroot, req_path, accept_enc, cache_ov, &target) != 0) {
 				http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
 				return;
+			}
+			if (route && route->etag_sha256 && target.status == 200 && target.fd >= 0) {
+				hw_static_apply_sha256_etag(&target);
 			}
 		}
 	}
