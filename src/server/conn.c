@@ -1156,7 +1156,8 @@ void conn_drain(hw_worker *w, int final) {
 			}
 			continue;
 		}
-		if (c->state == CONN_HTTP && c->http_reqs > 0 && hw_buf_avail(&c->rbuf) == 0) {
+		if (c->state == CONN_HTTP && c->http_reqs > 0 && hw_buf_avail(&c->rbuf) == 0 &&
+		    now - c->active_ms >= DRAIN_IDLE_MS) {
 			HW_DEBUG("conn", "%s: draining, closing idle keep-alive http", c->peer);
 			conn_close(c);
 			continue;
