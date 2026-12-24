@@ -199,7 +199,7 @@ typedef struct hw_open_file_slot {
 	uint64_t size;
 	int64_t mtime;
 	uint64_t expires_ms;
-	char etag[64];
+	char etag[80];
 	char lm_date[40];
 	char content_type[96];
 	char content_encoding[16];

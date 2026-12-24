@@ -230,13 +230,16 @@ static int handle_subcommand(int argc, char **argv) {
 			return hw_mcp_run_stdio(stdin, stdout);
 		}
 		hw_hnpm_maybe_auto_update(argv[1]);
+		// Native zero-Node.js edge operator CLI (list, stats, version, completion, whoami, urls, links,
+		// audit, edge-audit, test, etc.). Dispatched BEFORE hw_hnpm_dispatch so `holywisp audit`,
+		// `holywisp edge-audit`, `holywisp test`, and `holywisp whoami` route to the edge operator CLI
+		// while `holywisp pm audit` / `holywisp pm test` still route to hw_hnpm_dispatch.
+		int edge_cli_rc = hw_edge_cli_dispatch(argc, argv);
+		if (edge_cli_rc >= 0) return edge_cli_rc;
 		// Native zero-Node.js package manager / registry / audit / self-update engine.
 		// Intercepted BEFORE cli_cmds[] so none of these ever shell out to cli.mjs.
 		int hnpm_rc = hw_hnpm_dispatch(argc, argv);
 		if (hnpm_rc >= 0) return hnpm_rc;
-		// Native zero-Node.js edge operator CLI (list, stats, version, completion, whoami, urls, links).
-		int edge_cli_rc = hw_edge_cli_dispatch(argc, argv);
-		if (edge_cli_rc >= 0) return edge_cli_rc;
 		if (strcmp(argv[1], "edge-update") == 0 || strcmp(argv[1], "edge-audit") == 0 ||
 		    strcmp(argv[1], "audit") == 0) {
 			return subcommand_not_native(argc, argv, argv[1]);

@@ -150,7 +150,7 @@ static const deploy_target_spec DEPLOY_TARGETS[] = {
     {"krunker-frontend", "web", "/home/dev/src/krunker-frontend", "/var/www/krunker-frontend", NULL, NULL, "dist",
      "rsync", "https://beta.krunk.io/"},
     {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
-     "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/vibestudio"},
+     "dist/vibestudio-runtime", "rsync", "https://roblox.in.net/studiowin"},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {

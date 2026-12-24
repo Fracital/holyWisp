@@ -7,6 +7,7 @@
 
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
+#include "holywisp/sha256.h"
 #include "holywisp/sys.h"
 
 #include "app_pools.h"
@@ -23,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1479,6 +1481,9 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	}
 	out->cache_control = cache_ctrl;
 	out->vary_encoding = !already_compressed;
+	if (chosen_enc && root && *root && rel_path && *rel_path) {
+		snprintf(out->plain_path, sizeof(out->plain_path), "%s%s%s", root, rel_path[0] == '/' ? "" : "/", rel_path);
+	}
 	return 0;
 }
 
@@ -1569,6 +1574,102 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	}
 
 	return 0;
+}
+
+#define HW_SHA256_ETAG_CACHE_SLOTS 256
+
+typedef struct {
+	dev_t dev;
+	ino_t ino;
+	uint64_t size;
+	int64_t mtime;
+	char etag[80]; // strong quoted lowercase hex: "\"<64-hex>\""
+	int valid;
+} hw_sha256_etag_slot;
+
+static pthread_mutex_t g_sha256_etag_mu = PTHREAD_MUTEX_INITIALIZER;
+static hw_sha256_etag_slot g_sha256_etag_cache[HW_SHA256_ETAG_CACHE_SLOTS];
+
+void hw_static_apply_sha256_etag(hw_static_target *target) {
+	if (!target || target->fd < 0) return;
+	// Hash the uncompressed plain file when serving a precompressed sidecar so identity/gzip/zstd
+	// share one content-addressable strong ETag (with Vary: Accept-Encoding).
+	int hash_fd = target->fd;
+	int close_hash_fd = 0;
+	if (target->content_encoding && target->plain_path[0]) {
+		int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+		flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+		flags |= O_NOFOLLOW;
+#endif
+		int pfd = open(target->plain_path, flags);
+		if (pfd >= 0) {
+			hash_fd = pfd;
+			close_hash_fd = 1;
+		}
+	}
+	struct stat st;
+	if (fstat(hash_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		if (close_hash_fd) close(hash_fd);
+		return;
+	}
+
+	uint64_t h = ((uint64_t)st.st_dev * 11400714819323198485ULL) ^ ((uint64_t)st.st_ino * 14029467366897019727ULL);
+	size_t idx = (size_t)(h % HW_SHA256_ETAG_CACHE_SLOTS);
+
+	pthread_mutex_lock(&g_sha256_etag_mu);
+	hw_sha256_etag_slot *slot = &g_sha256_etag_cache[idx];
+	if (slot->valid && slot->dev == st.st_dev && slot->ino == st.st_ino && slot->size == (uint64_t)st.st_size &&
+	    slot->mtime == (int64_t)st.st_mtime) {
+		snprintf(target->etag, sizeof(target->etag), "%s", slot->etag);
+		pthread_mutex_unlock(&g_sha256_etag_mu);
+		if (close_hash_fd) close(hash_fd);
+		return;
+	}
+	pthread_mutex_unlock(&g_sha256_etag_mu);
+
+	hw_sha256_ctx ctx;
+	hw_sha256_init(&ctx);
+	uint8_t buf[65536];
+	off_t off = 0;
+	for (;;) {
+		ssize_t n = pread(hash_fd, buf, sizeof(buf), off);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			if (close_hash_fd) close(hash_fd);
+			return;
+		}
+		if (n == 0) break;
+		hw_sha256_update(&ctx, buf, (size_t)n);
+		off += n;
+	}
+	if (close_hash_fd) close(hash_fd);
+	uint8_t digest[HW_SHA256_LEN];
+	hw_sha256_final(&ctx, digest);
+
+	static const char hex[] = "0123456789abcdef";
+	char etag[80];
+	etag[0] = '"';
+	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
+		etag[1 + 2 * i] = hex[digest[i] >> 4];
+		etag[2 + 2 * i] = hex[digest[i] & 0x0f];
+	}
+	etag[1 + 2 * HW_SHA256_LEN] = '"';
+	etag[2 + 2 * HW_SHA256_LEN] = '\0';
+
+	pthread_mutex_lock(&g_sha256_etag_mu);
+	slot = &g_sha256_etag_cache[idx];
+	slot->dev = st.st_dev;
+	slot->ino = st.st_ino;
+	slot->size = (uint64_t)st.st_size;
+	slot->mtime = (int64_t)st.st_mtime;
+	snprintf(slot->etag, sizeof(slot->etag), "%s", etag);
+	slot->valid = 1;
+	pthread_mutex_unlock(&g_sha256_etag_mu);
+
+	snprintf(target->etag, sizeof(target->etag), "%s", etag);
 }
 
 int hw_etag_matches(const char *if_none_match, const char *etag) {

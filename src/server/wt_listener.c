@@ -927,8 +927,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			session_touch(s);
 			return 1;
 		}
+		H3_PUSH("alt-svc", "clear");
 		H3_PUSH("content-type", "text/plain; charset=utf-8");
-		hw_wt_h3_respond(s->wt, stream_id, 426, hnames, hvals, nh, (const uint8_t *)"websocket upgrade required\n", 27);
+		hw_wt_h3_respond(s->wt, stream_id, 426, hnames, hvals, nh,
+		                 is_head ? NULL : (const uint8_t *)"websocket upgrade required\n", is_head ? 0 : 27);
 		session_touch(s);
 		return 1;
 	}
@@ -1127,6 +1129,10 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			cached = hw_asset_cache_get(ac, cache_key, cache_now_ms);
 		}
 	}
+	if (cached && route && route->etag_sha256 && cached->etag[0] != '"') {
+		hw_asset_entry_unref(cached);
+		cached = NULL;
+	}
 	if (cached) {
 		memset(&target, 0, sizeof(target));
 		target.status = 200;
@@ -1140,11 +1146,24 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		target.vary_encoding = 1;
 	} else {
 		const char *subroot = (route && route->action == HW_ACTION_STATIC && route->target[0]) ? route->target : NULL;
-		if (hw_site_resolve_file(site, subroot, req->path, accept_enc, route ? route->cache_control : NULL, &target) !=
+		const char *req_path = req->path;
+		char stripped_path[4096];
+		if (subroot && route->pattern[0] && strcmp(route->pattern, "/") != 0) {
+			size_t plen = route->pattern_len ? route->pattern_len : strlen(route->pattern);
+			if (strncmp(req->path, route->pattern, plen) == 0) {
+				const char *rest = req->path + plen;
+				int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
+				if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+			}
+		}
+		if (hw_site_resolve_file(site, subroot, req_path, accept_enc, route ? route->cache_control : NULL, &target) !=
 		    0) {
 			hw_wt_h3_respond(s->wt, stream_id, 400, hnames, hvals, nh, (const uint8_t *)"bad path\n", 9);
 			session_touch(s);
 			return 1;
+		}
+		if (route && route->etag_sha256 && target.status == 200 && target.fd >= 0) {
+			hw_static_apply_sha256_etag(&target);
 		}
 	}
 serve_h3_static:
@@ -1269,6 +1288,7 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 	// Check if this WebTransport CONNECT targets a site's 0-byte `krunk_raw_udp` route (e.g.
 	// https://play.krunk.io/knet/?port=21017). Admits directly with 200 OK and routes QUIC
 	// DATAGRAMs 1:1 through hw_knet_raw_session (plus optional 2-byte bidi lobby switch).
+	int site_wisp_ok = 0;
 	if (s->ww->w->sites && req->authority && req->path) {
 		const hw_site *site = hw_site_match_host(s->ww->w->sites, req->authority);
 		const hw_site_route *route = site ? hw_site_match_route(site, req->path) : NULL;
@@ -1312,11 +1332,17 @@ static int w_session_request(void *ud, const hw_wt_request *req, const char **pr
 			session_touch(s);
 			return 200;
 		}
+		if (site && !site->catch_all && route && route->action == HW_ACTION_WISP) {
+			socklen_t acl_pl = 0;
+			const struct sockaddr *acl_peer = hw_quic_peer(s->q, &acl_pl);
+			if (hw_site_ip_allowed(site, acl_peer)) site_wisp_ok = 1;
+		}
 	}
-	// The paths a WebSocket reaches the relay on behind the operator's proxy, and nothing else:
+	// The paths a WebSocket reaches the relay on behind the operator's proxy, or a site's
+	// declared `wisp` route (non-catch-all, passing the site IP ACL), and nothing else:
 	// a session for any other is a 404, before anything is charged or counted for it. The path
 	// is not logged (it may hold a gate key).
-	if (!wt_route_ok(&srv->cfg, req->authority, req->path)) {
+	if (!site_wisp_ok && !wt_route_ok(&srv->cfg, req->authority, req->path)) {
 		HW_DEBUG("wt", "%s: session for a path no webtransport-path names", s->ip);
 		s->refused = 1;
 		s->refuse_at = hw_now_ms() + WT_REFUSE_MS;

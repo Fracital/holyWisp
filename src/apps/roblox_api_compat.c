@@ -4821,6 +4821,31 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		                             "{\"universeId\":189707,\"canManage\":true,\"canCloudEdit\":true}]}",
 		                             is_head);
 	}
+	if (strcmp(path_buf, "/v1/universes/multiget/teamcreate") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(resp, 200,
+		                             "{\"data\":[{\"id\":1818,\"isEnabled\":false},"
+		                             "{\"id\":189707,\"isEnabled\":false}]}",
+		                             is_head);
+	}
+	if (strcmp(path_buf, "/v1/gametemplates") == 0) {
+		if (is_options) return resp_send_options(resp);
+		return resp_send_static_json(
+		    resp, 200,
+		    "{\"data\":["
+		    "{\"gameTemplateType\":\"Generic\",\"hasTutorials\":false,\"universe\":{"
+		    "\"id\":1818,\"name\":\"Baseplate\",\"description\":\"A flat baseplate template\","
+		    "\"isArchived\":false,\"rootPlaceId\":1818,\"isActive\":true,\"privacyType\":\"Public\","
+		    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
+		    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}},"
+		    "{\"gameTemplateType\":\"Generic\",\"hasTutorials\":false,\"universe\":{"
+		    "\"id\":189707,\"name\":\"Classic Baseplate\",\"description\":\"Classic Roblox baseplate template\","
+		    "\"isArchived\":false,\"rootPlaceId\":189707,\"isActive\":true,\"privacyType\":\"Public\","
+		    "\"creatorType\":\"User\",\"creatorTargetId\":1,\"creatorName\":\"Roblox\","
+		    "\"created\":\"2006-05-01T00:00:00.000Z\",\"updated\":\"2026-12-23T00:00:00.000Z\"}}"
+		    "]}",
+		    is_head);
+	}
 	if (strcmp(path_buf, "/universes/v1/universes/create") == 0) {
 		if (is_options) return resp_send_options(resp);
 		return resp_send_static_json(resp, 200, "{\"universeId\":1818,\"rootPlaceId\":1818}", is_head);
@@ -4845,9 +4870,10 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		    "\"builderId\":1,\"isPlayable\":true,\"universeId\":1818,\"universeRootPlaceId\":1818}",
 		    is_head);
 	}
-	if (strcmp(path_buf, "/v1/MultiGetUniversesActiveSessionMembers") == 0) {
+	if (strcmp(path_buf, "/v1/MultiGetUniversesActiveSessionMembers") == 0 ||
+	    strcmp(path_buf, "/teamcreate/v1/MultiGetUniversesActiveSessionMembers") == 0) {
 		if (is_options) return resp_send_options(resp);
-		return resp_send_static_json(resp, 200, "{\"universes\":[]}", is_head);
+		return resp_send_static_json(resp, 200, "{\"universes\":[],\"data\":[]}", is_head);
 	}
 	if (strstr(path_buf, "/Counters/BatchIncrement") != NULL ||
 	    strstr(path_buf, "/SequenceStatistics/BatchAddToSequencesV2") != NULL ||
@@ -5240,7 +5266,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		char loc[600];
 		snprintf(loc, sizeof(loc), "Location: %s", abs_icon);
 		add_extra_header(resp, loc);
-		return 0;
+		return 1;
 	}
 	if (match_id_path(path_buf, "/v1/badges/", "", &id)) {
 		return is_options ? resp_send_options(resp) : handle_badge_by_id(id, resp, is_head);

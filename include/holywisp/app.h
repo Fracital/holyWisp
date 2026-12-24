@@ -264,6 +264,7 @@ const hw_app_module *hw_app_roblox_archive_v1(void);
 const hw_app_module *hw_app_roblox_catalog_v1(void);
 const hw_app_module *hw_app_roblox_market_v1(void);
 const hw_app_module *hw_app_roblox_tix_v1(void);
+const hw_app_module *hw_app_roblox_toolbox_v1(void);
 const hw_app_module *hw_app_roblox_web_v1(void);
 const hw_app_module *hw_app_roblox_portal_v1(void);
 const hw_app_module *hw_app_roblox_krunk_v1(void);

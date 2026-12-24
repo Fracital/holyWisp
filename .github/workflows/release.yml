@@ -531,5 +531,10 @@ jobs:
             else
               echo "::warning::CHANGELOG.md has no section for ${TAG#v}"
             fi
-            gh release create "$TAG" --title "$TAG" --notes "$notes" --verify-tag assets/*
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release edit "$TAG" --title "$TAG" --notes "$notes"
+              gh release upload "$TAG" assets/* --clobber
+            else
+              gh release create "$TAG" --title "$TAG" --notes "$notes" --verify-tag assets/*
+            fi
           fi

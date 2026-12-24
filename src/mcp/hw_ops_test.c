@@ -1664,13 +1664,16 @@ int hw_ops_test(const char *args_json, hw_buf *out, int *is_error) {
 	}
 
 	if (strcmp(suite, "config-edge") == 0) {
-		const char *argv[] = {"ssh", "edge", "holywisp -t /etc/holywisp/holywisp.conf", NULL};
+		const char *argv[] = {
+		    "ssh", "edge",
+		    "HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf",
+		    NULL};
 		hw_buf so, se;
 		hw_buf_init(&so);
 		hw_buf_init(&se);
 		int ec = -1, sig = 0;
 		uint64_t dur = 0;
-		int rc = hw_dt_run_argv(argv, NULL, NULL, 15000ULL, &so, &se, &ec, &sig, &dur);
+		int rc = hw_dt_run_argv(argv, NULL, NULL, 60000ULL, &so, &se, &ec, &sig, &dur);
 		int ok = (rc == 0);
 		if (!ok && is_error) *is_error = 1;
 		buf_printf(

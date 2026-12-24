@@ -1139,7 +1139,8 @@ static int apply_config_internal(const char *file, const char *content, int dry_
 		hw_ops_buf_append_str(
 		    &script, "find \"$STAGE\" -type f -name '*.conf' -exec sed -i \"s|/etc/holywisp/|$STAGE/|g\" {} +\n");
 		build_load_env_sh("\"$STAGE\"", &script);
-		hw_ops_buf_append_fmt(&script, "\n%s -t --nginx-config \"$STAGE/holywisp.conf\"\n", HW_EDGE_HOLYWISP_BIN);
+		hw_ops_buf_append_fmt(&script, "\nHOLYWISP_CHECK_TIMEOUT_S=60 %s -t --nginx-config \"$STAGE/holywisp.conf\"\n",
+		                      HW_EDGE_HOLYWISP_BIN);
 	} else {
 		hw_ops_buf_append_str(&script, "set -euo pipefail\nDEST=");
 		hw_ops_sh_quote(dest, &script);
@@ -1154,9 +1155,11 @@ static int apply_config_internal(const char *file, const char *content, int dry_
 		                      "mkdir -p \"$(dirname \"$DEST\")\"\ncat > \"$NEW\"\n"
 		                      "if [ \"$HAD_PREV\" -eq 1 ]; then chmod --reference=\"$PREV\" \"$NEW\" 2>/dev/null || "
 		                      "chmod %s \"$NEW\" || true; chown --reference=\"$PREV\" \"$NEW\" 2>/dev/null || true; "
-		                      "else chmod %s \"$NEW\" || true; fi\n"
+		                      "else chmod %s \"$NEW\" || true; chgrp abulxt-wisp \"$NEW\" 2>/dev/null || true; fi\n"
+		                      "%s"
 		                      "mv \"$NEW\" \"$DEST\"\n",
-		                      is_env ? "0600" : "0640", is_env ? "0600" : "0640");
+		                      is_env ? "0600" : "0644", is_env ? "0600" : "0644",
+		                      is_env ? "" : "chmod 0644 \"$NEW\" || true\n");
 		if (has_enable && is_site) {
 			if (enable_val) {
 				hw_ops_buf_append_str(&script, "ln -sfn \"$DEST\" \"$LINK\"\n");
@@ -1166,7 +1169,7 @@ static int apply_config_internal(const char *file, const char *content, int dry_
 		}
 		hw_ops_buf_append_str(&script, "set +e\nOUT=$({ ");
 		build_load_env_sh("/etc/holywisp", &script);
-		hw_ops_buf_append_fmt(&script, " && %s -t --nginx-config ", HW_EDGE_HOLYWISP_BIN);
+		hw_ops_buf_append_fmt(&script, " && HOLYWISP_CHECK_TIMEOUT_S=60 %s -t --nginx-config ", HW_EDGE_HOLYWISP_BIN);
 		hw_ops_sh_quote(HW_EDGE_NGINX_CONF, &script);
 		hw_ops_buf_append_str(
 		    &script, "; } 2>&1)\nRC=$?\nset -e\n"
@@ -1183,7 +1186,7 @@ static int apply_config_internal(const char *file, const char *content, int dry_
 
 	int rc = -1;
 	long long dur = 0;
-	run_ssh(buf_cstr(&script), content, 20000, &so, &se, &rc, &dur);
+	run_ssh(buf_cstr(&script), content, 60000, &so, &se, &rc, &dur);
 	hw_buf_free(&script);
 
 	if (rc != 0) {
@@ -1345,7 +1348,7 @@ int hw_tool_config_edit(const char *args_json, hw_buf *out, char *err, size_t er
 				hw_ops_buf_append_str(&script, "systemctl kill -s HUP abulxt-edge-wisp.service\n"
 				                               "systemctl is-active --quiet abulxt-edge-wisp.service\n");
 			}
-			run_ssh(buf_cstr(&script), buf_cstr(&next), 20000, &so, &se, &src, &dur);
+			run_ssh(buf_cstr(&script), buf_cstr(&next), 60000, &so, &se, &src, &dur);
 			if (src != 0) {
 				const char *msg = hw_buf_avail(&se) ? buf_cstr(&se) : buf_cstr(&so);
 				write_err_json(out, "config-edit", HW_EDGE_MAIN_CONF, msg, 1);
@@ -1426,7 +1429,7 @@ int hw_tool_config_delete(const char *args_json, hw_buf *out, char *err, size_t 
 	                      "if [ -n \"$LINK\" ] && [ -L \"$LINK\" ]; then HAD_LINK=1; rm -f \"$LINK\"; fi\n"
 	                      "cp -a \"$DEST\" \"${DEST}.prev\"\nrm -f \"$DEST\"\nset +e\n");
 	build_load_env_sh("/etc/holywisp", &script);
-	hw_ops_buf_append_fmt(&script, "\nOUT=$(%s -t --nginx-config ", HW_EDGE_HOLYWISP_BIN);
+	hw_ops_buf_append_fmt(&script, "\nOUT=$(HOLYWISP_CHECK_TIMEOUT_S=60 %s -t --nginx-config ", HW_EDGE_HOLYWISP_BIN);
 	hw_ops_sh_quote(HW_EDGE_NGINX_CONF, &script);
 	hw_ops_buf_append_str(&script, " 2>&1)\nRC=$?\nset -e\n"
 	                               "if [ \"$RC\" -ne 0 ]; then\n"
@@ -1442,7 +1445,7 @@ int hw_tool_config_delete(const char *args_json, hw_buf *out, char *err, size_t 
 
 	int rc = -1;
 	long long dur = 0;
-	run_ssh(buf_cstr(&script), NULL, 20000, &so, &se, &rc, &dur);
+	run_ssh(buf_cstr(&script), NULL, 60000, &so, &se, &rc, &dur);
 	hw_buf_free(&script);
 	if (rc != 0) {
 		const char *msg = hw_buf_avail(&se) ? buf_cstr(&se) : buf_cstr(&so);

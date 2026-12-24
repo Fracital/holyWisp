@@ -2397,7 +2397,7 @@ int hw_edge_cli_dispatch(int argc, char **argv) {
 	if (strcmp(cmd, "whoami") == 0) return hw_edge_cmd_whoami(argc, argv, stdout);
 	if (strcmp(cmd, "urls") == 0 || strcmp(cmd, "links") == 0) return hw_edge_cmd_urls(argc, argv, NULL, stdout);
 	if (strcmp(cmd, "graph") == 0) return run_ops_graph_cli(argc, argv);
-	if (strcmp(cmd, "audit") == 0) return run_ops_audit_cli(argc, argv);
+	if (strcmp(cmd, "audit") == 0 || strcmp(cmd, "edge-audit") == 0) return run_ops_audit_cli(argc, argv);
 	if (strcmp(cmd, "anomalies") == 0) return run_ops_anomalies_cli(argc, argv);
 	if (strcmp(cmd, "libs") == 0) return run_ops_libs_cli(argc, argv);
 	if (strcmp(cmd, "filter") == 0) return run_ops_filter_cli(argc, argv);

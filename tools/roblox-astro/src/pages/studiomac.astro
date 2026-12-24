@@ -503,6 +503,7 @@
           let blkStats = null;
           let studioLaunched = false;
           let resumedOk = false;
+          let hasPaintedFrame = false;
           let autoSaved = false;
           const maybeAutoSave = () => {
             if (!useSnapshot || resumedOk || autoSaved) return;
@@ -592,14 +593,15 @@
               } else if (kind === 'resume' && data?.ok) {
                 resumedOk = true;
                 diag.resumed = data;
-                if (data.hasSavedFramebuffer && screen) {
-                  screen.style.opacity = '1';
-                }
                 maybeLaunchStudio();
-                if (!useGpu || data.hasSavedFramebuffer) {
+                const fbStats = xnu?.xnu?.screenStats?.();
+                const savedPainted = Boolean(data.hasSavedFramebuffer && fbStats && fbStats.lit >= 0.01 && fbStats.colors >= 4);
+                if (savedPainted && screen) {
+                  screen.style.opacity = '1';
+                  hasPaintedFrame = true;
                   hideHud();
                 } else {
-                  setStatus(92, 'Resumed macOS snapshot, starting WindowServer + Roblox Studio...');
+                  setStatus(92, 'Resumed macOS snapshot, waiting for WindowServer + Roblox Studio to paint...');
                 }
               } else if (kind === 'resume' && !data?.ok) {
                 const reason = data?.why || 'unknown reason';
@@ -621,15 +623,33 @@
                 if (!useGpu) maybeAutoSave();
               } else if ((!useGpu || xnu?.xnu?.compat?.gpuFallback) && kind === 'frame' && data?.content) {
                 fitViewport(data.width, data.height);
-                hideHud();
+                const fbStats = xnu?.xnu?.screenStats?.();
+                if (fbStats && fbStats.lit >= 0.01 && fbStats.colors >= 4) {
+                  hasPaintedFrame = true;
+                  hideHud();
+                }
               } else if (kind === 'frame' && data?.width && data?.height) {
                 fitViewport(data.width, data.height);
               } else if (kind === 'gpuFrame' && data?.n >= 1) {
                 fitViewport(data.width, data.height);
                 const studioSeen = /STUDIO_LAUNCHING|RobloxStudio/.test(consoleTail);
                 if (data.n === 1) maybeLaunchStudio(true);
-                if (resumedOk || (studioSeen && data.n >= 3)) hideHud();
+                if ((resumedOk && data.n >= 3) || (studioSeen && data.n >= 3)) {
+                  hasPaintedFrame = true;
+                  hideHud();
+                }
                 if (data.n === 120 && studioLaunched && studioSeen) maybeAutoSave();
+              } else if (kind === 'gpuLost') {
+                diag.gpuLost = data?.why || data?.text || 'lost';
+                const fbStats = xnu?.xnu?.screenStats?.();
+                const savedVisible = Boolean(fbStats && fbStats.lit >= 0.01 && fbStats.colors >= 4);
+                if (!savedVisible) {
+                  hudForceShown = true;
+                  if (hudEl) hudEl.hidden = false;
+                  if (spinnerEl) spinnerEl.style.display = 'none';
+                  setStatus(100, data?.text || `The graphics device was lost (${diag.gpuLost})`, true);
+                  renderBootMeta(true);
+                }
               } else if (kind === 'state' && (data?.state === 'done' || data?.state === 'error')) {
                 if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
                 if (spinnerEl) spinnerEl.style.display = 'none';

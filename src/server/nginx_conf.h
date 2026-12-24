@@ -209,6 +209,7 @@ typedef struct hw_nginx_location {
 	int is_wisp;
 	hw_nginx_wisp wisp;
 	unsigned lua_hooks;
+	int etag_sha256; // 1 when `etag_sha256 on;` is set in this location block
 } hw_nginx_location;
 
 typedef struct hw_nginx_use {

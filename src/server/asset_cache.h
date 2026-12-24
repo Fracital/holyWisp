@@ -29,7 +29,7 @@ typedef struct hw_asset_entry {
 	size_t len;
 	uint8_t *wire_ka; // optional contiguous HTTP/1.1 200 keep-alive wire buffer (headers + body)
 	size_t wire_ka_len;
-	char etag[64];
+	char etag[80];
 	char last_modified[40];
 	char content_type[96];
 	char content_encoding[16]; // "", "br", "gzip", "zstd"

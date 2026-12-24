@@ -33,6 +33,8 @@
 #include <string.h>
 #include <strings.h>
 
+#include <sys/stat.h>
+
 // ---- Module state & session hook --------------------------------------------------------------
 
 static hw_roblox_session_lookup_fn g_catalog_session_lookup = NULL;
@@ -4234,6 +4236,283 @@ static int handle_get_asset(const catalog_state *st, const char *id_str, hw_app_
 	return rc;
 }
 
+// ---- Deterministic RGB PNG fallback for unindexed game thumbnails -----------------------------
+
+#define THUMB_PNG_MAX_BLOCK 65535u
+#define THUMB_MIN_DIM       16u
+#define THUMB_MAX_DIM       512u
+#define THUMB_DEFAULT_DIM   150u
+
+static const uint32_t THUMB_CRC32_NIBBLE[16] = {
+    0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+    0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
+};
+
+static inline void thumb_put_be32(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)(v & 0xFFu);
+}
+
+static inline void thumb_put_le16(uint8_t *p, uint16_t v) {
+	p[0] = (uint8_t)(v & 0xFFu);
+	p[1] = (uint8_t)(v >> 8);
+}
+
+static uint32_t thumb_crc32(const uint8_t *data, size_t len) {
+	uint32_t crc = 0xFFFFFFFFu;
+	for (size_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		crc = (crc >> 4) ^ THUMB_CRC32_NIBBLE[crc & 0x0Fu];
+		crc = (crc >> 4) ^ THUMB_CRC32_NIBBLE[crc & 0x0Fu];
+	}
+	return ~crc;
+}
+
+static void thumb_adler32_update(uint32_t *s1, uint32_t *s2, const uint8_t *data, size_t len) {
+	uint32_t a = *s1;
+	uint32_t b = *s2;
+	size_t i = 0;
+	while (i < len) {
+		// Defer modulo for up to 5552 bytes (largest run before uint32 overflow).
+		size_t chunk = len - i;
+		if (chunk > 5552u) chunk = 5552u;
+		for (size_t end = i + chunk; i < end; i++) {
+			a += data[i];
+			b += a;
+		}
+		a %= 65521u;
+		b %= 65521u;
+	}
+	*s1 = a;
+	*s2 = b;
+}
+
+static uint64_t thumb_hash_id(const char *id_str, int is_icon) {
+	uint64_t h = 14695981039346656037ULL;
+	for (const unsigned char *p = (const unsigned char *)id_str; *p; p++) {
+		h ^= (uint64_t)(*p);
+		h *= 1099511628211ULL;
+	}
+	h ^= (uint64_t)(is_icon ? 0x11u : 0x22u);
+	h *= 1099511628211ULL;
+	return h;
+}
+
+static void parse_thumb_size(const char *query, uint32_t *out_w, uint32_t *out_h) {
+	uint32_t w = THUMB_DEFAULT_DIM;
+	uint32_t h = THUMB_DEFAULT_DIM;
+	char buf[32];
+	if (query && query_param(query, "size", buf, sizeof(buf)) == 1 && buf[0] != '\0') {
+		const char *sep = strchr(buf, 'x');
+		if (!sep) sep = strchr(buf, 'X');
+		if (sep && sep > buf && sep[1] != '\0') {
+			char *end1 = NULL;
+			char *end2 = NULL;
+			unsigned long pw = strtoul(buf, &end1, 10);
+			unsigned long ph = strtoul(sep + 1, &end2, 10);
+			if (end1 == sep && *end2 == '\0' && pw > 0 && ph > 0) {
+				if (pw < THUMB_MIN_DIM) pw = THUMB_MIN_DIM;
+				if (pw > THUMB_MAX_DIM) pw = THUMB_MAX_DIM;
+				if (ph < THUMB_MIN_DIM) ph = THUMB_MIN_DIM;
+				if (ph > THUMB_MAX_DIM) ph = THUMB_MAX_DIM;
+				w = (uint32_t)pw;
+				h = (uint32_t)ph;
+			}
+		}
+	}
+	*out_w = w;
+	*out_h = h;
+}
+
+static size_t thumb_png_total_len(uint32_t w, uint32_t h, size_t *out_raw_total, size_t *out_zlib_len) {
+	size_t row_raw = (size_t)w * 3u;
+	size_t scanline_len = 1u + row_raw;
+	size_t raw_total = scanline_len * (size_t)h;
+	size_t num_blocks = (raw_total + THUMB_PNG_MAX_BLOCK - 1u) / THUMB_PNG_MAX_BLOCK;
+	if (num_blocks == 0u) num_blocks = 1u;
+	size_t zlib_len = 2u + num_blocks * 5u + raw_total + 4u;
+	if (out_raw_total) *out_raw_total = raw_total;
+	if (out_zlib_len) *out_zlib_len = zlib_len;
+	return 8u + 25u + (12u + zlib_len) + 12u;
+}
+
+static int synth_thumb_png(const char *id_str, int is_icon, uint32_t w, uint32_t h, uint8_t **out_png,
+                           size_t *out_len) {
+	size_t raw_total = 0;
+	size_t zlib_len = 0;
+	size_t total_len = thumb_png_total_len(w, h, &raw_total, &zlib_len);
+	uint8_t *png = malloc(total_len);
+	if (!png) return -1;
+
+	uint64_t seed = thumb_hash_id(id_str, is_icon);
+	uint32_t base_r = 48u + (uint32_t)(seed & 0x7Fu);
+	uint32_t base_g = 56u + (uint32_t)((seed >> 8) & 0x7Fu);
+	uint32_t base_b = 64u + (uint32_t)((seed >> 16) & 0x7Fu);
+	uint32_t accent_r = 40u + (uint32_t)((seed >> 24) & 0x5Fu);
+	uint32_t accent_g = 40u + (uint32_t)((seed >> 32) & 0x5Fu);
+	uint32_t accent_b = 40u + (uint32_t)((seed >> 40) & 0x5Fu);
+
+	size_t pos = 0;
+	static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+	memcpy(png + pos, png_sig, 8u);
+	pos += 8u;
+
+	// IHDR chunk (8-bit RGB, no interlace).
+	thumb_put_be32(png + pos, 13u);
+	pos += 4u;
+	size_t ihdr_start = pos;
+	memcpy(png + pos, "IHDR", 4u);
+	pos += 4u;
+	thumb_put_be32(png + pos, w);
+	pos += 4u;
+	thumb_put_be32(png + pos, h);
+	pos += 4u;
+	png[pos++] = 8u; // bit depth: 8
+	png[pos++] = 2u; // color type: RGB
+	png[pos++] = 0u; // compression: deflate
+	png[pos++] = 0u; // filter: adaptive
+	png[pos++] = 0u; // interlace: none
+	thumb_put_be32(png + pos, thumb_crc32(png + ihdr_start, 17u));
+	pos += 4u;
+
+	// IDAT chunk with RFC 1950 zlib header and uncompressed stored DEFLATE blocks.
+	thumb_put_be32(png + pos, (uint32_t)zlib_len);
+	pos += 4u;
+	size_t idat_start = pos;
+	memcpy(png + pos, "IDAT", 4u);
+	pos += 4u;
+
+	png[pos++] = 0x78u;
+	png[pos++] = 0x01u;
+
+	uint8_t row_buf[THUMB_MAX_DIM * 3u];
+	size_t row_raw = (size_t)w * 3u;
+	uint32_t adler_s1 = 1u;
+	uint32_t adler_s2 = 0u;
+	size_t raw_rem = raw_total;
+	size_t blk_rem = 0u;
+	uint32_t w_div = (w > 1u) ? (w - 1u) : 1u;
+	uint32_t h_div = (h > 1u) ? (h - 1u) : 1u;
+	uint32_t border = (w < 48u || h < 48u) ? 2u : 4u;
+
+	for (uint32_t y = 0; y < h; y++) {
+		uint32_t gy = (y * 255u) / h_div;
+		int y_border = (y < border || y + border >= h);
+		for (uint32_t x = 0; x < w; x++) {
+			uint32_t gx = (x * 255u) / w_div;
+			uint32_t mix = (gx + gy) / 2u;
+			uint32_t r = base_r + ((accent_r * mix) / 255u);
+			uint32_t g = base_g + ((accent_g * mix) / 255u);
+			uint32_t b = base_b + ((accent_b * (255u - mix)) / 255u);
+			if (y_border || x < border || x + border >= w) {
+				r = (r + 36u);
+				g = (g + 36u);
+				b = (b + 36u);
+			}
+			row_buf[(size_t)x * 3u + 0u] = (uint8_t)(r > 255u ? 255u : r);
+			row_buf[(size_t)x * 3u + 1u] = (uint8_t)(g > 255u ? 255u : g);
+			row_buf[(size_t)x * 3u + 2u] = (uint8_t)(b > 255u ? 255u : b);
+		}
+
+		uint8_t filter_byte = 0u;
+		const uint8_t *segs[2] = {&filter_byte, row_buf};
+		size_t seg_lens[2] = {1u, row_raw};
+
+		for (int s = 0; s < 2; s++) {
+			const uint8_t *p = segs[s];
+			size_t n = seg_lens[s];
+			while (n > 0u) {
+				if (blk_rem == 0u) {
+					size_t blk_len = raw_rem > THUMB_PNG_MAX_BLOCK ? THUMB_PNG_MAX_BLOCK : raw_rem;
+					uint8_t bfinal = (blk_len == raw_rem) ? 1u : 0u;
+					png[pos++] = bfinal;
+					thumb_put_le16(png + pos, (uint16_t)blk_len);
+					pos += 2u;
+					thumb_put_le16(png + pos, (uint16_t)(~blk_len & 0xFFFFu));
+					pos += 2u;
+					blk_rem = blk_len;
+				}
+				size_t take = n < blk_rem ? n : blk_rem;
+				memcpy(png + pos, p, take);
+				thumb_adler32_update(&adler_s1, &adler_s2, p, take);
+				pos += take;
+				p += take;
+				n -= take;
+				blk_rem -= take;
+				raw_rem -= take;
+			}
+		}
+	}
+
+	uint32_t adler = (adler_s2 << 16) | adler_s1;
+	thumb_put_be32(png + pos, adler);
+	pos += 4u;
+
+	thumb_put_be32(png + pos, thumb_crc32(png + idat_start, 4u + zlib_len));
+	pos += 4u;
+
+	// IEND chunk.
+	thumb_put_be32(png + pos, 0u);
+	pos += 4u;
+	memcpy(png + pos, "IEND", 4u);
+	pos += 4u;
+	thumb_put_be32(png + pos, 0xAE426082u);
+	pos += 4u;
+
+	*out_png = png;
+	*out_len = pos;
+	return 0;
+}
+
+static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *resp, const char *id_str, int is_icon) {
+	const char *suffix = is_icon ? "icon" : "thumb";
+	char disk_path[160];
+	snprintf(disk_path, sizeof(disk_path), "/var/www/roblox/dist/thumbs/%s-%s.png", id_str, suffix);
+
+	struct stat st_buf;
+	if (stat(disk_path, &st_buf) == 0 && S_ISREG(st_buf.st_mode)) {
+		resp->status = 302;
+		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+			         "Location: /thumbs/%s-%s.png", id_str, suffix);
+		}
+		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+			         "Cache-Control: public, max-age=86400");
+		}
+		return 1;
+	}
+
+	uint32_t w = THUMB_DEFAULT_DIM;
+	uint32_t h = THUMB_DEFAULT_DIM;
+	parse_thumb_size(req->query, &w, &h);
+
+	resp->status = 200;
+	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+		         "Cache-Control: public, max-age=86400");
+	}
+
+	if (strcmp(req->method, "HEAD") == 0) {
+		size_t total_len = thumb_png_total_len(w, h, NULL, NULL);
+		resp->head_content_length = (uint64_t)total_len;
+		resp->has_head_len = 1;
+		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+	}
+
+	uint8_t *png = NULL;
+	size_t png_len = 0;
+	if (synth_thumb_png(id_str, is_icon, w, h, &png, &png_len) != 0) {
+		return resp_err(resp, 500, "thumbnail synthesis failed");
+	}
+	int set_rc = hw_app_http_resp_set_body(resp, png, png_len);
+	free(png);
+	return set_rc == 0 ? 1 : -1;
+}
+
 // ---- Module ABI callbacks ---------------------------------------------------------------------
 
 static void *catalog_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
@@ -4279,16 +4558,7 @@ static int catalog_on_http(void *state, const hw_app_http_req *req, hw_app_http_
 			if (id_str[i] < '0' || id_str[i] > '9') valid = 0;
 		}
 		if (!valid) return resp_err(resp, 404, "not found");
-		resp->status = 302;
-		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
-			         "Location: /thumbs/%s-%s.png", id_str, is_icon ? "icon" : "thumb");
-		}
-		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
-			         "Cache-Control: public, max-age=86400");
-		}
-		return 1;
+		return handle_game_thumbnail(req, resp, id_str, is_icon);
 	}
 
 	static const char PFX[] = "/roblox/catalog";

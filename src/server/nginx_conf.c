@@ -1740,6 +1740,11 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			                          lx->file, t.line, ctx->err, ctx->err_cap) != 0) {
 				return -1;
 			}
+		} else if (strcmp(t.val, "etag_sha256") == 0 && argc >= 1) {
+			if (parse_on_off(args[0], &loc->etag_sha256) != 0) {
+				snprintf(ctx->err, ctx->err_cap, "%s:%d: etag_sha256 expects on|off", lx->file, t.line);
+				return -1;
+			}
 		} else if (strcmp(t.val, "return") == 0 && argc >= 1) {
 			char *end = NULL;
 			long code = strtol(args[0], &end, 10);
@@ -2606,6 +2611,7 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 			copy_str(rt->cache_control, sizeof(rt->cache_control), loc->add_headers[h].value);
 		}
 	}
+	rt->etag_sha256 = loc->etag_sha256;
 
 	if (loc->is_wisp) {
 		rt->action = HW_ACTION_WISP;
@@ -2617,15 +2623,15 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 	} else if (loc->proxy_pass[0]) {
 		rt->action = HW_ACTION_PROXY;
 		copy_str(rt->target, sizeof(rt->target), loc->proxy_upstream[0] ? loc->proxy_upstream : loc->proxy_pass);
+		if (loc->proxy_path[0]) {
+			copy_str(rt->proxy_path, sizeof(rt->proxy_path), loc->proxy_path);
+		}
 		rt->proxy_tls = (strncmp(loc->proxy_pass, "https://", 8) == 0);
 		if (loc->proxy_ssl_name[0]) {
 			copy_str(rt->proxy_sni, sizeof(rt->proxy_sni), loc->proxy_ssl_name);
 		}
 		rt->proxy_header_count = loc->proxy_header_count;
 		if (rt->proxy_header_count > HW_UPSTREAM_MAX_HEADERS) rt->proxy_header_count = HW_UPSTREAM_MAX_HEADERS;
-		if (loc->proxy_path[0]) {
-			copy_str(rt->proxy_path, sizeof(rt->proxy_path), loc->proxy_path);
-		}
 		for (int h = 0; h < rt->proxy_header_count; h++) {
 			rt->proxy_headers[h] = loc->proxy_headers[h];
 		}
@@ -3067,6 +3073,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 						mod = hw_app_roblox_market_v1();
 					} else if (strcmp(u->name, "roblox_tix") == 0) {
 						mod = hw_app_roblox_tix_v1();
+					} else if (strcmp(u->name, "roblox_toolbox") == 0) {
+						mod = hw_app_roblox_toolbox_v1();
 					} else if (strcmp(u->name, "roblox_web") == 0) {
 						mod = hw_app_roblox_web_v1();
 					} else if (strcmp(u->name, "roblox_portal") == 0) {

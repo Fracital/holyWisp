@@ -596,6 +596,8 @@ static void test_real_luau_vm_integration(void) {
 	hw_lobby_orch_config_default(&cfg);
 	cfg.tick_hz = 30u;
 	cfg.max_lobbies = 8u;
+	cfg.tick_budget_us = 250000u;
+	cfg.per_lobby_budget_us = 100000u;
 
 	hw_lobby_orch orch;
 	CHECK_EQ(hw_lobby_orch_init(&orch, &cfg, &cache, &sops, &pops, &tops), 0);

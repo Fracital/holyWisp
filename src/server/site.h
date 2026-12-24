@@ -72,6 +72,7 @@ typedef struct hw_site_route {
 	char target[256];
 	char proxy_path[256]; // optional URI prefix from `proxy_pass http://up/prefix/;`
 	char cache_control[128];
+	int etag_sha256; // 1 when `etag_sha256 on;` emits strong SHA-256 ETag instead of weak size-mtime
 	int proxy_tls;
 	char proxy_sni[256];
 	hw_proxy_header proxy_headers[HW_UPSTREAM_MAX_HEADERS];
@@ -168,7 +169,8 @@ typedef struct hw_static_target {
 	int fd;     // open read-only fd on success, -1 if no file body
 	uint64_t size;
 	int64_t mtime;
-	char etag[64];
+	char etag[80];
+	char plain_path[4096]; // uncompressed file path when a precompressed sidecar (.zst/.br/.gz) is served
 	const char *content_type;
 	const char *content_encoding; // "zstd", "br", "gzip", or NULL
 	const char *cache_control;
@@ -224,6 +226,8 @@ const char *hw_mime_type(const char *path);
 // (or -1 for a plain 404 with no 404.html), or -1 on invalid path (400 Bad Request).
 int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *req_target, const char *accept_encoding,
                          const char *cache_override, hw_static_target *out);
+// Compute (and cache by dev/ino/size/mtime) a strong SHA-256 ETag `"<64-hex>"` for an open static target.
+void hw_static_apply_sha256_etag(hw_static_target *target);
 
 // Check whether an If-None-Match header value matches `etag` (weak comparison per RFC 9110).
 int hw_etag_matches(const char *if_none_match, const char *etag);

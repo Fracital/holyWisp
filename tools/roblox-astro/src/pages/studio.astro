@@ -16,8 +16,8 @@
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/auth-snapshot/studio-auth.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
-    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js" />
-    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css" />
+    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-auth1" />
+    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-auth1" />
     <style is:global>
       html, body {
         margin: 0;
@@ -119,6 +119,18 @@
         <a href="/studiomac">macOS Studio</a>
       </nav>
     </div>
-    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js"></script>
+    <script is:inline>
+      (function () {
+        var u = new URL(window.location.href);
+        if (!u.searchParams.has('snapshot')) {
+          u.searchParams.set('snapshot', 'auth');
+          window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+        }
+        if (typeof caches !== 'undefined' && caches.delete) {
+          caches.delete('vibestudio-snapshot-v1').catch(function () {});
+        }
+      })();
+    </script>
+    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-auth1"></script>
   </body>
 </html>
