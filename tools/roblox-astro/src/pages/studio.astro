@@ -12,91 +12,283 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Roblox Studio (WASM)</title>
+    <script is:inline>
+      (function () {
+        function resolveTheme() {
+          try {
+            var stored =
+              window.localStorage.getItem('rbx-theme') ||
+              window.localStorage.getItem('theme') ||
+              '';
+            var low = stored.trim().toLowerCase();
+            if (low === 'dark' || low === 'light') return low;
+          } catch (_) {}
+          if (
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+          ) {
+            return 'dark';
+          }
+          return 'light';
+        }
+        function applyTheme(t) {
+          document.documentElement.dataset.studioTheme = t;
+          document.documentElement.style.colorScheme = t;
+          window.__vibeStudioTheme = t;
+        }
+        applyTheme(resolveTheme());
+        if (typeof window.matchMedia === 'function') {
+          var mq = window.matchMedia('(prefers-color-scheme: dark)');
+          var onChange = function () {
+            applyTheme(resolveTheme());
+          };
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', onChange);
+          } else if (typeof mq.addListener === 'function') {
+            mq.addListener(onChange);
+          }
+        }
+      })();
+    </script>
+    <link rel="preload" href="/studio-loader/header_background.webp" as="image" />
+    <link rel="preload" href="/studio-loader/header_glow.png" as="image" />
+    <link rel="preload" href="/studio-loader/roblox_studio_letterfrom_logo.png" as="image" />
+    <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
     <link rel="preload" href="/vibedos-wasm/vibe-hle.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/auth-snapshot/studio-auth.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
     <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-auth1" />
     <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-auth1" />
-    <style is:global>
+    <style is:inline>
+      :root,
+      html[data-studio-theme="light"] {
+        --studio-bg: #FFFFFF;
+        --studio-fg: #191919;
+        --studio-muted: #B8B8B8;
+        --studio-menubar-bg: #F3F3F3;
+        --studio-menubar-fg: #000000;
+        --studio-menubar-border: #E3E3E3;
+      }
+      html[data-studio-theme="dark"] {
+        --studio-bg: #2E2E2E;
+        --studio-fg: #FFFFFF;
+        --studio-muted: #AAAAAA;
+        --studio-menubar-bg: #353535;
+        --studio-menubar-fg: #AAAAAA;
+        --studio-menubar-border: #666666;
+      }
       html, body {
         margin: 0;
         padding: 0;
         width: 100vw;
         height: 100vh;
         overflow: hidden;
-        background: #141518;
-        color: #f2f3f5;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        background: var(--studio-bg);
+        color: var(--studio-fg);
+        font-family: 'Segoe UI', Arial, sans-serif;
       }
       #studio-stage {
         position: fixed;
         inset: 0;
         width: 100vw;
         height: 100vh;
+        margin: 0;
+        padding: 0;
+        border: 0;
         overflow: hidden;
-        background: #141518;
+        background: var(--studio-bg);
       }
-      #studio-stage .w32-desktop {
-        position: relative;
-        width: 100%;
-        height: 100%;
+      #studio-stage .w32-desktop,
+      #studio-stage .w32-hdom-layer {
+        position: absolute !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        background: var(--studio-bg) !important;
+      }
+      #studio-stage .w32-window.w32-embedded-primary {
+        position: absolute !important;
+        inset: 0 !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        display: flex !important;
+        flex-direction: column !important;
+        background: var(--studio-bg) !important;
+        box-sizing: border-box !important;
+      }
+      #studio-stage .w32-window.w32-embedded-primary > .w32-menubar {
+        width: 100% !important;
+        margin: 0 !important;
+        box-sizing: border-box !important;
+        flex-shrink: 0 !important;
+        background: var(--studio-menubar-bg) !important;
+        color: var(--studio-menubar-fg) !important;
+        border-bottom: 1px solid var(--studio-menubar-border) !important;
+      }
+      #studio-stage .w32-window.w32-embedded-primary > .w32-client {
+        flex: 1 1 auto !important;
+        width: 100% !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        background: var(--studio-bg) !important;
+        display: flex !important;
+        align-items: stretch !important;
+        justify-content: stretch !important;
+        overflow: hidden !important;
+      }
+      #studio-stage .w32-window.w32-embedded-primary > .w32-client > .w32-gdi-canvas {
+        width: 100% !important;
+        height: 100% !important;
+        object-fit: fill !important;
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+      }
+      #studio-stage .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="win31"] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="luna"] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="aero"] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="metro"] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="fluent"] .w32-hdom-window,
+      #studio-stage .w32-hdom-layer[data-era-family="mica"] .w32-hdom-window {
+        border: 0 !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        background: var(--studio-bg) !important;
+      }
+      #studio-stage .w32-hdom-window-client {
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        background: var(--studio-bg) !important;
       }
       #studio-stage canvas {
+        display: block;
+        border: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
         image-rendering: auto !important;
       }
       #studio-loader {
         position: fixed;
-        right: 14px;
-        bottom: 14px;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
         display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 10px;
-        padding: 8px 14px;
-        border-radius: 10px;
-        background: rgba(20, 21, 24, 0.88);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        backdrop-filter: blur(8px);
-        pointer-events: none;
+        flex-direction: column;
+        background: var(--studio-bg);
+        overflow: hidden;
         z-index: 99999;
       }
       #studio-loader[hidden] {
         display: none !important;
       }
-      .st-spinner {
-        width: 16px;
-        height: 16px;
-        border: 2px solid rgba(255, 255, 255, 0.18);
-        border-top-color: #00a2ff;
-        border-radius: 50%;
-        animation: st-spin 0.75s linear infinite;
-        flex: 0 0 auto;
+      .qml-banner {
+        position: relative;
+        flex: 0 0 205px;
+        width: 100%;
+        height: 205px;
+        overflow: hidden;
+        background: url('/studio-loader/header_background.webp') center / cover no-repeat;
       }
-      @keyframes st-spin {
-        to { transform: rotate(360deg); }
+      .qml-banner-overlay {
+        position: absolute;
+        inset: 0;
+        background: #000000a6;
       }
-      #studio-title {
-        display: none;
+      .qml-glow {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 1700px;
+        height: 149px;
+        background: url('/studio-loader/header_glow.png') top center / contain no-repeat;
+        pointer-events: none;
+      }
+      .qml-logo {
+        position: absolute;
+        top: 53px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 343px;
+        height: 48px;
+        display: block;
+      }
+      .qml-banner-title {
+        position: absolute;
+        bottom: 53px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 21px;
+        font-weight: 400;
+        line-height: 1.5;
+        color: #ffffff;
+        white-space: nowrap;
+        text-align: center;
+      }
+      .qml-login-form-group {
+        position: relative;
+        flex: 1 1 auto;
+        width: 320px;
+        max-width: calc(100vw - 32px);
+        margin: 36px auto 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
       }
       #studio-status {
-        font-size: 12px;
-        color: #d8dee9;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 18px;
+        font-weight: 400;
+        line-height: 1.25;
+        color: var(--studio-fg);
+        text-align: center;
         white-space: nowrap;
       }
-      #studio-progress-track {
-        width: 96px;
-        height: 3px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.14);
-        overflow: hidden;
+      .qml-loading-animation {
+        width: 82px;
+        height: 24px;
+        margin-top: 18px;
+        object-fit: contain;
+        display: block;
       }
-      #studio-progress-fill {
-        width: 12%;
-        height: 100%;
-        background: #00a2ff;
-        transition: width 120ms ease;
+      .qml-version-text {
+        position: absolute;
+        bottom: 15px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        color: var(--studio-muted);
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1.2;
+        text-align: center;
+        white-space: nowrap;
       }
+      #studio-title,
+      #studio-progress-track,
+      #studio-progress-fill,
       #studio-meta,
       .studio-platform-links {
         display: none;
@@ -106,9 +298,34 @@
   <body>
     <div id="studio-stage" data-studio-platform="wasm"></div>
     <div id="studio-loader" role="status" aria-live="polite">
-      <div class="st-spinner" aria-hidden="true"></div>
+      <div class="qml-banner">
+        <div class="qml-banner-overlay">
+          <div class="qml-glow">
+            <img
+              class="qml-logo"
+              src="/studio-loader/roblox_studio_letterfrom_logo.png"
+              alt="Roblox Studio"
+              width="343"
+              height="48"
+              decoding="async"
+            />
+          </div>
+          <div class="qml-banner-title">Start creating your own experiences!</div>
+        </div>
+      </div>
+      <div class="qml-login-form-group">
+        <div id="studio-status">Logging in...</div>
+        <img
+          class="qml-loading-animation"
+          src="/studio-loader/ThreeBoxLoadingAnimation.gif"
+          alt=""
+          width="82"
+          height="24"
+          decoding="async"
+        />
+        <div class="qml-version-text">Roblox Studio Version 0.578.0.5780566 https://roblox.in.net</div>
+      </div>
       <h1 id="studio-title">Roblox Studio (WASM)</h1>
-      <div id="studio-status">Initializing WASM Roblox Studio runtime...</div>
       <div id="studio-progress-track">
         <div id="studio-progress-fill"></div>
       </div>
@@ -126,9 +343,56 @@
           u.searchParams.set('snapshot', 'auth');
           window.history.replaceState(null, '', u.pathname + u.search + u.hash);
         }
-        if (typeof caches !== 'undefined' && caches.delete) {
-          caches.delete('vibestudio-snapshot-v1').catch(function () {});
+
+        var stage = document.getElementById('studio-stage');
+        var syncingViewport = false;
+        var lastW = 0;
+        var lastH = 0;
+
+        function syncViewport(force) {
+          if (syncingViewport || !stage) return;
+          var rect = stage.getBoundingClientRect();
+          var w = Math.max(1, Math.round(rect.width || window.innerWidth));
+          var h = Math.max(1, Math.round(rect.height || window.innerHeight));
+          var dpr = window.devicePixelRatio || 1;
+          window.__vibeStudioViewport = {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            stageWidth: w,
+            stageHeight: h,
+            dpr: dpr
+          };
+          if (!force && w === lastW && h === lastH) return;
+          lastW = w;
+          lastH = h;
+          syncingViewport = true;
+          try {
+            if (typeof window.__vibeStudioResize === 'function') {
+              window.__vibeStudioResize(w, h, dpr);
+            }
+            window.dispatchEvent(new Event('resize'));
+          } finally {
+            syncingViewport = false;
+          }
         }
+
+        syncViewport(true);
+        if (typeof ResizeObserver !== 'undefined' && stage) {
+          var ro = new ResizeObserver(function () {
+            syncViewport(false);
+          });
+          ro.observe(stage);
+        }
+
+        var bootWait = 0;
+        var bootSyncTimer = window.setInterval(function () {
+          bootWait += 1;
+          var rt = window.__RBX_STUDIO_RUNTIME__;
+          if ((rt && rt.stage === 'running') || bootWait > 60) {
+            syncViewport(true);
+            window.clearInterval(bootSyncTimer);
+          }
+        }, 500);
       })();
     </script>
     <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-auth1"></script>

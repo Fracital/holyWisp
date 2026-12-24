@@ -16,6 +16,7 @@
 
 #include "roblox_health.h"
 #include "roblox_trending.h"
+#include "roblox_voice.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -4669,6 +4670,7 @@ static int compat_is_local_stomp_rule(const char *rule) {
 	    "clientsettings",
 	    "trades",
 	    "tracing",
+	    "voice",
 	};
 	for (size_t i = 0; i < sizeof(k_local) / sizeof(k_local[0]); i++) {
 		if (strcmp(rule, k_local[i]) == 0) return 1;
@@ -4717,6 +4719,11 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	int is_options = (req->method && strcasecmp(req->method, "OPTIONS") == 0);
 	int is_head = (req->method && strcasecmp(req->method, "HEAD") == 0);
 	int64_t id = 0;
+
+	// ---- Cloudflare Realtime Voice Chat (SFU + TURN) ----
+	if (hw_roblox_voice_handle_http(path_buf, req, resp, is_head)) {
+		return 1;
+	}
 
 	// ---- Users & Social ----
 	if (strcmp(path_buf, "/v1/users") == 0 && req->method && strcasecmp(req->method, "POST") == 0) {

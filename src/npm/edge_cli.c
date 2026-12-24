@@ -22,6 +22,7 @@
 #include "../mcp/hw_ops_ops.h"
 #include "../mcp/hw_ops_service.h"
 #include "../mcp/hw_ops_test.h"
+#include "edge_tui.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -60,6 +61,79 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 	if (n >= cap) n = cap - 1;
 	memcpy(dst, src, n);
 	dst[n] = '\0';
+}
+
+static void fmt_bps(double bps, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (bps < 0.0) bps = 0.0;
+	if (bps >= 1e9)
+		snprintf(out, cap, "%.2f Gbps", bps / 1e9);
+	else if (bps >= 1e6)
+		snprintf(out, cap, "%.2f Mbps", bps / 1e6);
+	else if (bps >= 1e3)
+		snprintf(out, cap, "%.1f Kbps", bps / 1e3);
+	else
+		snprintf(out, cap, "%.0f bps", bps);
+}
+
+static void fmt_rtt_ms(double ms, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (ms < 0.0) {
+		copy_str(out, cap, "-");
+		return;
+	}
+	if (ms < 10.0)
+		snprintf(out, cap, "%.1fms", ms);
+	else
+		snprintf(out, cap, "%.0fms", ms);
+}
+
+typedef struct {
+	int valid;
+	char host[64];
+	double uptime_s;
+	int cores;
+	double cpu_pct;
+	double iowait_pct;
+	double load[3];
+	uint64_t mem_used;
+	uint64_t mem_total;
+	uint64_t disk_used;
+	uint64_t disk_total;
+	double psi_cpu;
+	double psi_io;
+	double psi_mem;
+	double ping_edge_ms;
+	double ping_db_ms;
+	double ping_wan_ms;
+	char bottleneck[32];
+} hw_edge_host_metrics;
+
+static hw_etui_tone bottleneck_tone(const char *bneck) {
+	if (!bneck) return HW_ETUI_TONE_GRAY;
+	if (strcmp(bneck, "HEALTHY") == 0 || strcmp(bneck, "ok") == 0) return HW_ETUI_TONE_OK;
+	if (strstr(bneck, "SATURATED") != NULL || strstr(bneck, "DOWN") != NULL || strstr(bneck, "CRITICAL") != NULL) {
+		return HW_ETUI_TONE_ERROR;
+	}
+	return HW_ETUI_TONE_WARN;
+}
+
+static void compute_bottleneck(hw_edge_host_metrics *m) {
+	if (!m) return;
+	double mem_pct = m->mem_total > 0 ? ((double)m->mem_used / (double)m->mem_total) * 100.0 : 0.0;
+	double dsk_pct = m->disk_total > 0 ? ((double)m->disk_used / (double)m->disk_total) * 100.0 : 0.0;
+	if (m->cpu_pct >= 90.0 || m->psi_cpu >= 25.0)
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "CPU-SATURATED");
+	else if (m->iowait_pct >= 20.0 || m->psi_io >= 10.0)
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "IO-BOUND");
+	else if (mem_pct >= 90.0 || m->psi_mem >= 10.0)
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "MEM-PRESSURE");
+	else if (dsk_pct >= 92.0)
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "DISK-HIGH");
+	else if (m->cpu_pct >= 75.0 || m->psi_cpu >= 10.0 || m->psi_io >= 3.0)
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "BUSY");
+	else
+		copy_str(m->bottleneck, sizeof(m->bottleneck), "HEALTHY");
 }
 
 static void json_write_str(FILE *out, const char *s) {
@@ -113,6 +187,17 @@ static int parse_color_flag(int argc, char **argv) {
 	return mode;
 }
 
+static const char *get_opt(int argc, char **argv, const char *flag) {
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], flag) == 0 && i + 1 < argc) return argv[i + 1];
+		size_t flen = strlen(flag);
+		if (strncmp(argv[i], flag, flen) == 0 && argv[i][flen] == '=') return argv[i] + flen + 1;
+	}
+	return NULL;
+}
+
+static int g_etui_width_override = 0;
+
 static void init_tui_from_args(hw_tui_ctx *ctx, FILE *out, int argc, char **argv) {
 	hw_tui_init(ctx, out ? out : stdout);
 	int cm = parse_color_flag(argc, argv);
@@ -124,6 +209,19 @@ static void init_tui_from_args(hw_tui_ctx *ctx, FILE *out, int argc, char **argv
 		ctx->color = 1;
 		ctx->links = 1;
 	}
+	g_etui_width_override = 0;
+	const char *wopt = get_opt(argc, argv, "--width");
+	if (wopt && wopt[0]) {
+		char *end = NULL;
+		long w = strtol(wopt, &end, 10);
+		if (end && end != wopt && w > 0) g_etui_width_override = (int)(w > 512 ? 512 : w);
+	}
+}
+
+static void init_etui_theme(hw_etui_theme *t, const hw_tui_ctx *ctx) {
+	FILE *out = (ctx && ctx->out) ? ctx->out : stdout;
+	int color = (ctx && ctx->color) ? 1 : 0;
+	hw_etui_theme_init(t, color, g_etui_width_override, 0, NULL, out);
 }
 
 static int has_flag(int argc, char **argv, const char *flag) {
@@ -131,15 +229,6 @@ static int has_flag(int argc, char **argv, const char *flag) {
 		if (strcmp(argv[i], flag) == 0) return 1;
 	}
 	return 0;
-}
-
-static const char *get_opt(int argc, char **argv, const char *flag) {
-	for (int i = 2; i < argc; i++) {
-		if (strcmp(argv[i], flag) == 0 && i + 1 < argc) return argv[i + 1];
-		size_t flen = strlen(flag);
-		if (strncmp(argv[i], flag, flen) == 0 && argv[i][flen] == '=') return argv[i] + flen + 1;
-	}
-	return NULL;
 }
 
 static void get_hostname_safe(char *buf, size_t cap) {
@@ -651,18 +740,620 @@ static size_t probe_systemd_units(hw_edge_service_row *rows, size_t max_rows) {
 	return count;
 }
 
-/* ---------- Render: holywisp list ---------- */
-
-static hw_tui_pill_kind status_pill_kind(const char *status) {
-	if (!status) return HW_TUI_PILL_INFO;
-	if (strcmp(status, "online") == 0) return HW_TUI_PILL_VERIFIED;
-	if (strcmp(status, "starting") == 0 || strcmp(status, "deactivating") == 0) return HW_TUI_PILL_WARN;
-	if (strcmp(status, "failed") == 0 || strcmp(status, "stopped") == 0) return HW_TUI_PILL_ERROR;
-	return HW_TUI_PILL_INFO;
+static void parse_sites_grep_output(const char *buf, hw_edge_site_entry *out, size_t max_out, size_t *count_inout) {
+	if (!buf || !out || !count_inout) return;
+	size_t count = *count_inout;
+	const char *p = buf;
+	while (*p) {
+		const char *nl = strchr(p, '\n');
+		size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+		const char *colon = memchr(p, ':', llen);
+		if (colon && colon > p) {
+			size_t path_len = (size_t)(colon - p);
+			char fpath[256];
+			if (path_len >= sizeof(fpath)) path_len = sizeof(fpath) - 1;
+			memcpy(fpath, p, path_len);
+			fpath[path_len] = '\0';
+			const char *base = strrchr(fpath, '/');
+			base = base ? base + 1 : fpath;
+			size_t blen = strlen(base);
+			if (blen >= 6 && strcmp(base + blen - 5, ".conf") == 0) {
+				/* Find or create entry for this file. */
+				hw_edge_site_entry *ent = NULL;
+				for (size_t i = 0; i < count; i++) {
+					if (strcmp(out[i].file, base) == 0) {
+						ent = &out[i];
+						break;
+					}
+				}
+				if (!ent && count < max_out) {
+					ent = &out[count++];
+					memset(ent, 0, sizeof(*ent));
+					copy_str(ent->file, sizeof(ent->file), base);
+				}
+				if (ent) {
+					size_t vlen = llen - (size_t)((colon + 1) - p);
+					char line[1024];
+					if (vlen >= sizeof(line)) vlen = sizeof(line) - 1;
+					memcpy(line, colon + 1, vlen);
+					line[vlen] = '\0';
+					/* Strip comments and parse tokens after server_name. */
+					char *hash = strchr(line, '#');
+					if (hash) *hash = '\0';
+					char *q = strstr(line, "server_name");
+					if (q) {
+						q += 11;
+						while (*q) {
+							while (*q && isspace((unsigned char)*q)) q++;
+							if (!*q || *q == ';' || *q == '{' || *q == '}') break;
+							char tok[192];
+							size_t tlen = 0;
+							int quote = 0;
+							if (*q == '"' || *q == '\'') quote = *q++;
+							while (*q) {
+								if (quote) {
+									if (*q == quote) {
+										q++;
+										break;
+									}
+								} else if (isspace((unsigned char)*q) || *q == ';' || *q == '{' || *q == '}') {
+									break;
+								}
+								if (tlen + 1 < sizeof(tok)) tok[tlen++] = *q;
+								q++;
+							}
+							tok[tlen] = '\0';
+							if (tlen > 0) add_site_host(ent, tok);
+						}
+					}
+				}
+			}
+		}
+		if (!nl) break;
+		p = nl + 1;
+	}
+	if (count > 1) qsort(out, count, sizeof(out[0]), cmp_site_entry);
+	*count_inout = count;
 }
 
-int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw_edge_site_entry *sites, size_t n_sites,
-                        const char *host, const char *scope, const hw_tui_ctx *ctx, int json_mode) {
+static size_t fetch_remote_sites(const char *edge_host, hw_edge_site_entry *out, size_t max_out) {
+	if (!edge_host || !edge_host[0] || !out || max_out == 0) return 0;
+	char *ssh_argv[] = {
+	    (char *)"ssh",
+	    (char *)"-o",
+	    (char *)"BatchMode=yes",
+	    (char *)"-o",
+	    (char *)"ConnectTimeout=3",
+	    (char *)edge_host,
+	    (char *)"grep -H '^[[:space:]]*server_name[[:space:]]' /etc/holywisp/sites-enabled/*.conf 2>/dev/null || true",
+	    NULL,
+	};
+	char *buf = malloc(131072);
+	if (!buf) return 0;
+	int n = run_cmd_capture(ssh_argv, buf, 131072, 5000);
+	size_t count = 0;
+	if (n > 0) parse_sites_grep_output(buf, out, max_out, &count);
+	free(buf);
+	return count;
+}
+
+static int parse_cpu_stat_line(const char *line, unsigned long long *total_out, unsigned long long *idle_out,
+                               unsigned long long *iowait_out) {
+	unsigned long long user = 0, nice = 0, sys = 0, idle = 0, iow = 0, irq = 0, sirq = 0, steal = 0;
+	int m = sscanf(line, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &user, &nice, &sys, &idle, &iow, &irq, &sirq,
+	               &steal);
+	if (m < 4) return 0;
+	*total_out = user + nice + sys + idle + iow + irq + sirq + steal;
+	*idle_out = idle;
+	*iowait_out = iow;
+	return 1;
+}
+
+static double parse_ping_ms(const char *line) {
+	const char *t = strstr(line, "time=");
+	if (!t) return -1.0;
+	char *end = NULL;
+	double ms = strtod(t + 5, &end);
+	return (end && end != t + 5 && ms >= 0.0) ? ms : -1.0;
+}
+
+static void parse_psi_some_avg10(const char *line, double *out) {
+	const char *a = strstr(line, "avg10=");
+	if (!a) return;
+	char *end = NULL;
+	double v = strtod(a + 6, &end);
+	if (end && end != a + 6 && v >= 0.0) *out = v;
+}
+
+static void parse_remote_snapshot(const char *edge_host, const char *buf, double ssh_rtt_ms, hw_edge_host_metrics *hm,
+                                  hw_edge_service_row *rows, size_t max_rows, size_t *n_rows_inout,
+                                  hw_edge_site_entry *sites, size_t max_sites, size_t *n_sites_inout) {
+	if (!buf) return;
+	if (hm) {
+		memset(hm, 0, sizeof(*hm));
+		copy_str(hm->host, sizeof(hm->host), edge_host);
+		hm->uptime_s = -1.0;
+		hm->ping_edge_ms = ssh_rtt_ms;
+		hm->ping_db_ms = -1.0;
+		hm->ping_wan_ms = -1.0;
+	}
+
+	const char *sec_host = strstr(buf, "===HOST===\n");
+	const char *sec_units = strstr(buf, "===UNITS===\n");
+	const char *sec_sites = strstr(buf, "===SITES===\n");
+	const char *sec_pids = strstr(buf, "===PIDS===\n");
+
+	unsigned long long c1_tot = 0, c1_idle = 0, c1_iow = 0;
+	unsigned long long c2_tot = 0, c2_idle = 0, c2_iow = 0;
+	int have_c1 = 0, have_c2 = 0;
+	double sys_up = -1.0;
+
+	if (sec_host && hm) {
+		const char *p = sec_host + 11;
+		while (*p && strncmp(p, "===", 3) != 0) {
+			const char *nl = strchr(p, '\n');
+			size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+			char line[512];
+			if (llen >= sizeof(line)) llen = sizeof(line) - 1;
+			memcpy(line, p, llen);
+			line[llen] = '\0';
+
+			if (strncmp(line, "UP=", 3) == 0) {
+				sys_up = strtod(line + 3, NULL);
+				hm->uptime_s = sys_up;
+			} else if (strncmp(line, "NC=", 3) == 0) {
+				hm->cores = (int)strtol(line + 3, NULL, 10);
+			} else if (strncmp(line, "LD=", 3) == 0) {
+				sscanf(line + 3, "%lf %lf %lf", &hm->load[0], &hm->load[1], &hm->load[2]);
+			} else if (strncmp(line, "MM=", 3) == 0) {
+				unsigned long long tot = 0, used = 0;
+				if (sscanf(line + 3, "%llu %llu", &tot, &used) == 2) {
+					hm->mem_total = tot;
+					hm->mem_used = used;
+				}
+			} else if (strncmp(line, "DK=", 3) == 0) {
+				unsigned long long tot = 0, used = 0;
+				if (sscanf(line + 3, "%llu %llu", &tot, &used) == 2) {
+					hm->disk_total = tot;
+					hm->disk_used = used;
+				}
+			} else if (strncmp(line, "PC=", 3) == 0) {
+				parse_psi_some_avg10(line + 3, &hm->psi_cpu);
+			} else if (strncmp(line, "PI=", 3) == 0) {
+				parse_psi_some_avg10(line + 3, &hm->psi_io);
+			} else if (strncmp(line, "PM=", 3) == 0) {
+				parse_psi_some_avg10(line + 3, &hm->psi_mem);
+			} else if (strncmp(line, "C1=", 3) == 0) {
+				have_c1 = parse_cpu_stat_line(line + 3, &c1_tot, &c1_idle, &c1_iow);
+			} else if (strncmp(line, "C2=", 3) == 0) {
+				have_c2 = parse_cpu_stat_line(line + 3, &c2_tot, &c2_idle, &c2_iow);
+			} else if (strncmp(line, "PDB=", 4) == 0) {
+				hm->ping_db_ms = parse_ping_ms(line + 4);
+			} else if (strncmp(line, "PWAN=", 5) == 0) {
+				hm->ping_wan_ms = parse_ping_ms(line + 5);
+			}
+			if (!nl) break;
+			p = nl + 1;
+		}
+		if (have_c1 && have_c2 && c2_tot > c1_tot) {
+			double dt = (double)(c2_tot - c1_tot);
+			double di = (double)(c2_idle - c1_idle);
+			double dw = (double)(c2_iow - c1_iow);
+			if (di < 0.0) di = 0.0;
+			if (dw < 0.0) dw = 0.0;
+			hm->cpu_pct = ((dt - di - dw) / dt) * 100.0;
+			if (hm->cpu_pct < 0.0) hm->cpu_pct = 0.0;
+			if (hm->cpu_pct > 100.0) hm->cpu_pct = 100.0;
+			hm->iowait_pct = (dw / dt) * 100.0;
+		}
+		if (hm->cores > 0 || hm->mem_total > 0 || hm->uptime_s >= 0.0) {
+			hm->valid = 1;
+			compute_bottleneck(hm);
+		}
+	}
+
+	if (sec_units && rows && n_rows_inout) {
+		size_t n_rows = *n_rows_inout;
+		const char *end_u = sec_pids ? sec_pids : (sec_sites ? sec_sites : (sec_units + strlen(sec_units)));
+		size_t ulen = (size_t)(end_u - (sec_units + 12));
+		char *ucopy = malloc(ulen + 1);
+		if (ucopy) {
+			memcpy(ucopy, sec_units + 12, ulen);
+			ucopy[ulen] = '\0';
+			char *p = ucopy;
+			while (*p && n_rows < max_rows) {
+				char id[96] = "", load_state[32] = "", active_state[32] = "", sub_state[32] = "";
+				int main_pid = 0, restarts = 0;
+				uint64_t mem_bytes = 0, enter_mono_us = 0, cpu_ns = 0;
+				while (*p) {
+					char *nl = strchr(p, '\n');
+					if (nl) *nl = '\0';
+					if (p[0] == '\0') {
+						p = nl ? nl + 1 : p;
+						break;
+					}
+					char *eq = strchr(p, '=');
+					if (eq) {
+						*eq = '\0';
+						const char *k = p, *v = eq + 1;
+						if (strcmp(k, "Id") == 0)
+							copy_str(id, sizeof(id), v);
+						else if (strcmp(k, "LoadState") == 0)
+							copy_str(load_state, sizeof(load_state), v);
+						else if (strcmp(k, "ActiveState") == 0)
+							copy_str(active_state, sizeof(active_state), v);
+						else if (strcmp(k, "SubState") == 0)
+							copy_str(sub_state, sizeof(sub_state), v);
+						else if (strcmp(k, "MainPID") == 0)
+							main_pid = (int)strtol(v, NULL, 10);
+						else if (strcmp(k, "NRestarts") == 0)
+							restarts = (int)strtol(v, NULL, 10);
+						else if (strcmp(k, "MemoryCurrent") == 0 && isdigit((unsigned char)v[0])) {
+							unsigned long long mv = strtoull(v, NULL, 10);
+							if (mv != UINT64_MAX) mem_bytes = mv;
+						} else if (strcmp(k, "ActiveEnterTimestampMonotonic") == 0 && isdigit((unsigned char)v[0])) {
+							enter_mono_us = strtoull(v, NULL, 10);
+						} else if (strcmp(k, "CPUUsageNSec") == 0 && isdigit((unsigned char)v[0])) {
+							unsigned long long cv = strtoull(v, NULL, 10);
+							if (cv != UINT64_MAX) cpu_ns = cv;
+						}
+					}
+					if (!nl) {
+						p += strlen(p);
+						break;
+					}
+					p = nl + 1;
+				}
+				if (!id[0] || strcmp(load_state, "not-found") == 0) continue;
+				hw_edge_service_row *r = &rows[n_rows++];
+				memset(r, 0, sizeof(*r));
+				copy_str(r->unit, sizeof(r->unit), id);
+				size_t nlen = strlen(id);
+				if (nlen > 8 && strcmp(id + nlen - 8, ".service") == 0) id[nlen - 8] = '\0';
+				snprintf(r->name, sizeof(r->name), "%s:%s", edge_host, id);
+				copy_str(r->kind, sizeof(r->kind), edge_host);
+				copy_str(r->status, sizeof(r->status), map_systemd_status(active_state, sub_state));
+				r->pid = main_pid;
+				r->restarts = restarts;
+				r->rss_bytes = mem_bytes;
+				r->uptime_s = -1;
+				if (strcmp(r->status, "online") == 0 && enter_mono_us > 0 && sys_up > 0.0) {
+					double up_s = sys_up - ((double)enter_mono_us / 1e6);
+					if (up_s >= 0.0) {
+						r->uptime_s = (int64_t)up_s;
+						if (cpu_ns > 0 && up_s > 0.5) {
+							r->cpu_pct = ((double)cpu_ns / 1e9) / up_s * 100.0;
+						}
+					}
+				}
+			}
+			free(ucopy);
+			*n_rows_inout = n_rows;
+		}
+	}
+
+	if (sec_pids && rows && n_rows_inout) {
+		const char *p = sec_pids + 11;
+		while (*p && strncmp(p, "===", 3) != 0) {
+			const char *nl = strchr(p, '\n');
+			size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+			char line[256];
+			if (llen >= sizeof(line)) llen = sizeof(line) - 1;
+			memcpy(line, p, llen);
+			line[llen] = '\0';
+			int pid = 0, thr = 0;
+			double cpu = -1.0;
+			if (sscanf(line, "%d %d %lf", &pid, &thr, &cpu) >= 2 && pid > 0) {
+				for (size_t i = 0; i < *n_rows_inout; i++) {
+					if (rows[i].pid == pid && strcmp(rows[i].kind, edge_host) == 0) {
+						if (thr > 0) rows[i].threads = thr;
+						if (cpu >= 0.0) rows[i].cpu_pct = cpu;
+					}
+				}
+			}
+			if (!nl) break;
+			p = nl + 1;
+		}
+	}
+
+	if (sec_sites && sites && n_sites_inout) {
+		parse_sites_grep_output(sec_sites + 12, sites, max_sites, n_sites_inout);
+	}
+}
+
+static int fetch_remote_edge_snapshot(const char *edge_host, int want_units, int want_sites, hw_edge_host_metrics *hm,
+                                      hw_edge_service_row *rows, size_t max_rows, size_t *n_rows_inout,
+                                      hw_edge_site_entry *sites, size_t max_sites, size_t *n_sites_inout) {
+	if (!edge_host || !edge_host[0]) return -1;
+	static const char *script =
+	    "echo '===HOST==='; "
+	    "printf 'UP='; cut -d' ' -f1 /proc/uptime; "
+	    "printf 'NC='; nproc; "
+	    "printf 'LD='; cut -d' ' -f1-3 /proc/loadavg; "
+	    "printf 'MM='; free -b | awk '/^Mem:/{print $2, $3}'; "
+	    "printf 'DK='; df -B1 / | awk 'NR==2{print $2, $3}'; "
+	    "[ -r /proc/pressure/cpu ] && { printf 'PC='; head -n1 /proc/pressure/cpu; }; "
+	    "[ -r /proc/pressure/io ] && { printf 'PI='; head -n1 /proc/pressure/io; }; "
+	    "[ -r /proc/pressure/memory ] && { printf 'PM='; head -n1 /proc/pressure/memory; }; "
+	    "printf 'C1='; head -n1 /proc/stat; "
+	    "sleep 0.1; "
+	    "printf 'C2='; head -n1 /proc/stat; "
+	    "PDB=$(ping -c1 -W1 172.16.5.65 2>/dev/null | grep 'time=' | head -n1); [ -n \"$PDB\" ] && echo \"PDB=$PDB\"; "
+	    "PWAN=$(ping -c1 -W1 1.1.1.1 2>/dev/null | grep 'time=' | head -n1); [ -n \"$PWAN\" ] && echo \"PWAN=$PWAN\"; ";
+	char cmd[4096];
+	snprintf(cmd, sizeof(cmd), "%s%s%s", script,
+	         want_units ? "echo '===UNITS==='; systemctl show --no-pager "
+	                      "--property=Id,LoadState,ActiveState,SubState,MainPID,NRestarts,MemoryCurrent,"
+	                      "ActiveEnterTimestampMonotonic,CPUUsageNSec "
+	                      "-- abulxt-edge-wisp.service holywisp.service edge-mail.service estrogen-email.service "
+	                      "hwpk-rclone.service; "
+	                      "echo '===PIDS==='; for u in abulxt-edge-wisp.service holywisp.service edge-mail.service "
+	                      "estrogen-email.service hwpk-rclone.service; do p=$(systemctl show -p MainPID --value \"$u\" "
+	                      "2>/dev/null); [ -n \"$p\" ] && [ \"$p\" != \"0\" ] && [ -r \"/proc/$p/status\" ] && "
+	                      "printf '%s %s\\n' \"$p\" \"$(awk '/^Threads:/{print $2}' /proc/$p/status)\"; done; "
+	                    : "",
+	         want_sites ? "echo '===SITES==='; grep -H '^[[:space:]]*server_name[[:space:]]' "
+	                      "/etc/holywisp/sites-enabled/*.conf 2>/dev/null || true; "
+	                    : "");
+
+	char *ssh_argv[] = {
+	    (char *)"ssh",
+	    (char *)"-o",
+	    (char *)"BatchMode=yes",
+	    (char *)"-o",
+	    (char *)"ConnectTimeout=3",
+	    (char *)edge_host,
+	    cmd,
+	    NULL,
+	};
+	char *buf = malloc(131072);
+	if (!buf) return -1;
+	uint64_t t0 = hw_now_us();
+	int n = run_cmd_capture(ssh_argv, buf, 131072, 6000);
+	double elapsed_ms = (double)(hw_now_us() - t0) / 1000.0;
+	if (n <= 0) {
+		free(buf);
+		return -1;
+	}
+	/* Subtract the 100ms remote CPU sample sleep from approximate RTT display. */
+	double rtt_est = elapsed_ms > 100.0 ? (elapsed_ms - 100.0) : elapsed_ms;
+	parse_remote_snapshot(edge_host, buf, rtt_est, hm, rows, max_rows, n_rows_inout, sites, max_sites, n_sites_inout);
+	free(buf);
+	return 0;
+}
+
+static void render_site_links_section(FILE *fp, const hw_etui_theme *theme, const hw_tui_ctx *ctx,
+                                      const hw_edge_site_entry *sites, size_t n_sites, const char *filter,
+                                      const char *source_label, int show_header_box) {
+	size_t total = 0;
+	size_t priv_count = 0;
+	for (size_t i = 0; i < n_sites; i++) {
+		for (size_t j = 0; j < sites[i].host_count; j++) {
+			const char *h = sites[i].hosts[j];
+			if (filter && !str_contains_ci(h, filter) && !str_contains_ci(sites[i].file, filter)) continue;
+			total++;
+			size_t hlen = strlen(h);
+			if (hlen > 13 && strcmp(h + hlen - 13, ".int.eli.gift") == 0) priv_count++;
+		}
+	}
+	size_t pub_count = total - priv_count;
+
+	if (show_header_box) {
+		char h1[256], h2[384], tot_p[64], priv_p[96], pub_p[96];
+		snprintf(tot_p, sizeof(tot_p), "%zu", total);
+		char priv_raw[48], pub_raw[48];
+		snprintf(priv_raw, sizeof(priv_raw), "%zu private", priv_count);
+		snprintf(pub_raw, sizeof(pub_raw), "%zu public", pub_count);
+		hw_etui_paint(theme, HW_ETUI_TONE_YELLOW, priv_raw, priv_p, sizeof(priv_p));
+		hw_etui_paint(theme, HW_ETUI_TONE_GREEN, pub_raw, pub_p, sizeof(pub_p));
+		snprintf(h1, sizeof(h1), "Source:   %s", source_label ? source_label : HW_EDGE_DEFAULT_SITES_DIR);
+		snprintf(h2, sizeof(h2), "Totals:   %s links (%s, %s)", tot_p, priv_p, pub_p);
+		const char *hdr_lines[2] = {h1, h2};
+		hw_etui_render_box(fp, theme, "holyWisp Edge Links", filter ? filter : "*.int.eli.gift", hdr_lines, 2,
+		                   HW_ETUI_TONE_CYAN);
+	} else {
+		char title[256], title_p[320];
+		snprintf(title, sizeof(title), "Links (%zu total: %zu private, %zu public)", total, priv_count, pub_count);
+		hw_etui_paint_bold(theme, HW_ETUI_TONE_CYAN, title, title_p, sizeof(title_p));
+		fprintf(fp, "\n%s\n", title_p);
+	}
+
+	if (total == 0) {
+		char empty[128];
+		hw_etui_paint(theme, HW_ETUI_TONE_GRAY, "(no matching links)", empty, sizeof(empty));
+		fprintf(fp, "%s\n", empty);
+		return;
+	}
+
+	static const hw_etui_col cols[] = {
+	    {"service", HW_ETUI_ALIGN_LEFT, 1, 8, 24},
+	    {"vis", HW_ETUI_ALIGN_LEFT, 1, 7, 0},
+	    {"url", HW_ETUI_ALIGN_LEFT, 1, 16, 0},
+	    {"config", HW_ETUI_ALIGN_LEFT, 2, 8, 0},
+	};
+	enum {
+		U_COLS = 4,
+		MAX_URL_ROWS = 256
+	};
+
+	char(*cells)[U_COLS][512] = calloc(MAX_URL_ROWS, sizeof(*cells));
+	const char *(*row_ptrs)[U_COLS] = calloc(MAX_URL_ROWS, sizeof(*row_ptrs));
+	const char *const **table_rows = calloc(MAX_URL_ROWS, sizeof(*table_rows));
+	if (!cells || !row_ptrs || !table_rows) {
+		free(cells);
+		free(row_ptrs);
+		free(table_rows);
+		return;
+	}
+
+	size_t n_rows = 0;
+	for (size_t i = 0; i < n_sites && n_rows < MAX_URL_ROWS; i++) {
+		char svc[128];
+		copy_str(svc, sizeof(svc), sites[i].file);
+		size_t flen = strlen(svc);
+		if (flen > 5 && strcmp(svc + flen - 5, ".conf") == 0) svc[flen - 5] = '\0';
+
+		for (size_t j = 0; j < sites[i].host_count && n_rows < MAX_URL_ROWS; j++) {
+			const char *h = sites[i].hosts[j];
+			if (filter && !str_contains_ci(h, filter) && !str_contains_ci(sites[i].file, filter)) continue;
+			size_t hlen = strlen(h);
+			int is_priv = (hlen > 13 && strcmp(h + hlen - 13, ".int.eli.gift") == 0);
+			char url[256];
+			snprintf(url, sizeof(url), "https://%.191s", h);
+
+			hw_etui_paint(theme, HW_ETUI_TONE_CYAN, svc, cells[n_rows][0], sizeof(cells[n_rows][0]));
+			hw_etui_badge(theme, is_priv ? "PRIVATE" : "PUBLIC", is_priv ? HW_ETUI_TONE_WARN : HW_ETUI_TONE_OK,
+			              cells[n_rows][1], sizeof(cells[n_rows][1]));
+			if (ctx && ctx->links) {
+				hw_tui_fmt_link(ctx, url, url, 0, cells[n_rows][2], sizeof(cells[n_rows][2]));
+			} else {
+				hw_etui_paint(theme, is_priv ? HW_ETUI_TONE_WHITE : HW_ETUI_TONE_GREEN, url, cells[n_rows][2],
+				              sizeof(cells[n_rows][2]));
+			}
+			hw_etui_paint(theme, HW_ETUI_TONE_GRAY, sites[i].file, cells[n_rows][3], sizeof(cells[n_rows][3]));
+
+			for (size_t c = 0; c < U_COLS; c++) row_ptrs[n_rows][c] = cells[n_rows][c];
+			table_rows[n_rows] = row_ptrs[n_rows];
+			n_rows++;
+		}
+	}
+
+	hw_etui_table tbl;
+	tbl.out = fp;
+	tbl.theme = theme;
+	tbl.cols = cols;
+	tbl.n_cols = U_COLS;
+	tbl.rows = table_rows;
+	tbl.n_rows = n_rows;
+	tbl.total_row = NULL;
+	tbl.border_tone = HW_ETUI_TONE_DARK_GRAY;
+	hw_etui_render_table(&tbl);
+
+	free(cells);
+	free(row_ptrs);
+	free(table_rows);
+}
+
+static void render_host_banner(FILE *out, const hw_etui_theme *theme, const hw_edge_host_metrics *hm,
+                               const char *edge_host) {
+	int bar_w = theme->width >= 110 ? 16 : (theme->width >= 82 ? 12 : 8);
+	char up_s[32] = "n/a";
+	if (hm->uptime_s >= 0.0) hw_tui_fmt_duration((long long)hm->uptime_s, up_s, sizeof(up_s));
+	const char *bneck = hm->bottleneck[0] ? hm->bottleneck : "HEALTHY";
+	char title[128], subtitle[128];
+	snprintf(title, sizeof(title), "holyWisp Backbone  [%s]", edge_host && edge_host[0] ? edge_host : hm->host);
+	snprintf(subtitle, sizeof(subtitle), "uptime %s  %s", up_s, bneck);
+
+	char l_cpu[1280], l_mem[1280], l_dsk[1280], l_psi[1280];
+	const char *lines[4];
+	size_t n_lines = 0;
+
+	/* CPU line */
+	char lbl_cpu[32], bar_cpu[256], pct_cpu_raw[24], pct_cpu_p[96], extra_cpu[128], extra_cpu_p[192];
+	hw_etui_paint(theme, HW_ETUI_TONE_CYAN, "CPU", lbl_cpu, sizeof(lbl_cpu));
+	hw_etui_render_bar(theme, hm->cpu_pct, bar_w, 70.0, 90.0, HW_ETUI_TONE_AUTO, bar_cpu, sizeof(bar_cpu));
+	snprintf(pct_cpu_raw, sizeof(pct_cpu_raw), "%.1f%%", hm->cpu_pct);
+	hw_etui_paint(theme, hw_etui_pct_tone(hm->cpu_pct, 70.0, 90.0), pct_cpu_raw, pct_cpu_p, sizeof(pct_cpu_p));
+	snprintf(extra_cpu, sizeof(extra_cpu), "(%dc load %.2f/%.2f/%.2f iowait %.1f%%)", hm->cores, hm->load[0],
+	         hm->load[1], hm->load[2], hm->iowait_pct);
+	hw_etui_paint(theme, HW_ETUI_TONE_GRAY, extra_cpu, extra_cpu_p, sizeof(extra_cpu_p));
+	snprintf(l_cpu, sizeof(l_cpu), "%s %s %s %s", lbl_cpu, bar_cpu, pct_cpu_p, extra_cpu_p);
+	lines[n_lines++] = l_cpu;
+
+	/* MEM / DSK line(s) */
+	double mem_pct = hm->mem_total > 0 ? ((double)hm->mem_used / (double)hm->mem_total) * 100.0 : 0.0;
+	double dsk_pct = hm->disk_total > 0 ? ((double)hm->disk_used / (double)hm->disk_total) * 100.0 : 0.0;
+	char lbl_mem[32], bar_mem[256], pct_mem_raw[24], pct_mem_p[96], mu_s[32], mt_s[32], mem_sz[96], mem_sz_p[160];
+	hw_etui_paint(theme, HW_ETUI_TONE_MAGENTA, "MEM", lbl_mem, sizeof(lbl_mem));
+	hw_etui_render_bar(theme, mem_pct, bar_w, 70.0, 90.0, HW_ETUI_TONE_AUTO, bar_mem, sizeof(bar_mem));
+	snprintf(pct_mem_raw, sizeof(pct_mem_raw), "%.1f%%", mem_pct);
+	hw_etui_paint(theme, hw_etui_pct_tone(mem_pct, 70.0, 90.0), pct_mem_raw, pct_mem_p, sizeof(pct_mem_p));
+	hw_tui_fmt_bytes(hm->mem_used, mu_s, sizeof(mu_s));
+	hw_tui_fmt_bytes(hm->mem_total, mt_s, sizeof(mt_s));
+	snprintf(mem_sz, sizeof(mem_sz), "%s/%s", mu_s, mt_s);
+	hw_etui_paint(theme, HW_ETUI_TONE_GRAY, mem_sz, mem_sz_p, sizeof(mem_sz_p));
+
+	if (hm->disk_total > 0) {
+		int dsk_bw = theme->width >= 96 ? (bar_w > 8 ? bar_w - 2 : 6) : bar_w;
+		char lbl_dsk[32], bar_dsk[256], pct_dsk_raw[24], pct_dsk_p[96], du_s[32], dt_s[32], dsk_sz[96], dsk_sz_p[160];
+		hw_etui_paint(theme, HW_ETUI_TONE_BLUE, "DSK", lbl_dsk, sizeof(lbl_dsk));
+		hw_etui_render_bar(theme, dsk_pct, dsk_bw, 70.0, 90.0, HW_ETUI_TONE_AUTO, bar_dsk, sizeof(bar_dsk));
+		snprintf(pct_dsk_raw, sizeof(pct_dsk_raw), "%.1f%%", dsk_pct);
+		hw_etui_paint(theme, hw_etui_pct_tone(dsk_pct, 70.0, 90.0), pct_dsk_raw, pct_dsk_p, sizeof(pct_dsk_p));
+		hw_tui_fmt_bytes(hm->disk_used, du_s, sizeof(du_s));
+		hw_tui_fmt_bytes(hm->disk_total, dt_s, sizeof(dt_s));
+		snprintf(dsk_sz, sizeof(dsk_sz), "%s/%s", du_s, dt_s);
+		hw_etui_paint(theme, HW_ETUI_TONE_GRAY, dsk_sz, dsk_sz_p, sizeof(dsk_sz_p));
+		if (theme->width >= 96) {
+			snprintf(l_mem, sizeof(l_mem), "%s %s %s %s   %s %s %s %s", lbl_mem, bar_mem, pct_mem_p, mem_sz_p, lbl_dsk,
+			         bar_dsk, pct_dsk_p, dsk_sz_p);
+			lines[n_lines++] = l_mem;
+		} else {
+			snprintf(l_mem, sizeof(l_mem), "%s %s %s %s", lbl_mem, bar_mem, pct_mem_p, mem_sz_p);
+			snprintf(l_dsk, sizeof(l_dsk), "%s %s %s %s", lbl_dsk, bar_dsk, pct_dsk_p, dsk_sz_p);
+			lines[n_lines++] = l_mem;
+			lines[n_lines++] = l_dsk;
+		}
+	} else {
+		snprintf(l_mem, sizeof(l_mem), "%s %s %s %s", lbl_mem, bar_mem, pct_mem_p, mem_sz_p);
+		lines[n_lines++] = l_mem;
+	}
+
+	/* PSI + PING line */
+	char psi_raw[128], psi_p[192];
+	snprintf(psi_raw, sizeof(psi_raw), "PSI c=%.2f io=%.2f m=%.2f", hm->psi_cpu, hm->psi_io, hm->psi_mem);
+	hw_etui_tone pt = (hm->psi_io >= 5.0 || hm->psi_cpu >= 15.0 || hm->psi_mem >= 5.0)
+	                      ? HW_ETUI_TONE_RED
+	                      : (hm->psi_io >= 1.0 ? HW_ETUI_TONE_YELLOW : HW_ETUI_TONE_GRAY);
+	hw_etui_paint(theme, pt, psi_raw, psi_p, sizeof(psi_p));
+
+	char ping_buf[320] = "";
+	size_t ppos = 0;
+	if (hm->ping_edge_ms >= 0.0) {
+		char r[24], rp[96];
+		fmt_rtt_ms(hm->ping_edge_ms, r, sizeof(r));
+		hw_etui_paint(theme, hw_etui_rtt_tone(hm->ping_edge_ms), r, rp, sizeof(rp));
+		ppos += (size_t)snprintf(ping_buf + ppos, sizeof(ping_buf) - ppos, "%sedge %s", ppos ? "  " : "", rp);
+	}
+	if (hm->ping_db_ms >= 0.0) {
+		char r[24], rp[96];
+		fmt_rtt_ms(hm->ping_db_ms, r, sizeof(r));
+		hw_etui_paint(theme, hw_etui_rtt_tone(hm->ping_db_ms), r, rp, sizeof(rp));
+		ppos += (size_t)snprintf(ping_buf + ppos, sizeof(ping_buf) - ppos, "%sdb %s", ppos ? "  " : "", rp);
+	}
+	if (hm->ping_wan_ms >= 0.0) {
+		char r[24], rp[96];
+		fmt_rtt_ms(hm->ping_wan_ms, r, sizeof(r));
+		hw_etui_paint(theme, hw_etui_rtt_tone(hm->ping_wan_ms), r, rp, sizeof(rp));
+		ppos += (size_t)snprintf(ping_buf + ppos, sizeof(ping_buf) - ppos, "%s1.1.1.1 %s", ppos ? "  " : "", rp);
+	}
+	if (ppos > 0) {
+		char ping_lbl[64];
+		hw_etui_paint(theme, HW_ETUI_TONE_GRAY, "PING", ping_lbl, sizeof(ping_lbl));
+		snprintf(l_psi, sizeof(l_psi), "%s   %s %s", psi_p, ping_lbl, ping_buf);
+	} else {
+		copy_str(l_psi, sizeof(l_psi), psi_p);
+	}
+	lines[n_lines++] = l_psi;
+
+	hw_etui_render_box(out, theme, title, subtitle, lines, n_lines, bottleneck_tone(bneck));
+}
+
+/* ---------- Render: holywisp list ---------- */
+
+static hw_etui_tone status_badge_tone(const char *status) {
+	if (!status) return HW_ETUI_TONE_INFO;
+	if (strcmp(status, "online") == 0) return HW_ETUI_TONE_OK;
+	if (strcmp(status, "starting") == 0 || strcmp(status, "deactivating") == 0) return HW_ETUI_TONE_WARN;
+	if (strcmp(status, "failed") == 0 || strcmp(status, "stopped") == 0 || strcmp(status, "inactive") == 0) {
+		return HW_ETUI_TONE_ERROR;
+	}
+	return HW_ETUI_TONE_WARN;
+}
+
+static int render_list_with_host(const hw_edge_service_row *rows, size_t n_rows, const hw_edge_site_entry *sites,
+                                 size_t n_sites, const hw_edge_host_metrics *hm, const char *host, const char *scope,
+                                 const char *sites_source, const hw_tui_ctx *ctx, int json_mode) {
 	FILE *out = (ctx && ctx->out) ? ctx->out : stdout;
 	const char *h = (host && host[0]) ? host : "localhost";
 	const char *sc = (scope && scope[0]) ? scope : "all";
@@ -672,6 +1363,18 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 		json_write_str(out, h);
 		fputs(",\n  \"scope\": ", out);
 		json_write_str(out, sc);
+		if (hm && hm->valid) {
+			fprintf(out,
+			        ",\n  \"hostMetrics\": {\"host\": \"%s\", \"uptimeSeconds\": %.1f, \"cores\": %d, "
+			        "\"cpuPct\": %.1f, \"iowaitPct\": %.1f, \"loadAvg\": [%.2f, %.2f, %.2f], "
+			        "\"memUsedBytes\": %llu, \"memTotalBytes\": %llu, \"diskUsedBytes\": %llu, "
+			        "\"diskTotalBytes\": %llu, \"psi\": {\"cpu\": %.2f, \"io\": %.2f, \"memory\": %.2f}, "
+			        "\"ping\": {\"edgeMs\": %.1f, \"dbMs\": %.1f, \"wanMs\": %.1f}, \"bottleneck\": \"%s\"}",
+			        hm->host, hm->uptime_s, hm->cores, hm->cpu_pct, hm->iowait_pct, hm->load[0], hm->load[1],
+			        hm->load[2], (unsigned long long)hm->mem_used, (unsigned long long)hm->mem_total,
+			        (unsigned long long)hm->disk_used, (unsigned long long)hm->disk_total, hm->psi_cpu, hm->psi_io,
+			        hm->psi_mem, hm->ping_edge_ms, hm->ping_db_ms, hm->ping_wan_ms, hm->bottleneck);
+		}
 		fputs(",\n  \"services\": [", out);
 		for (size_t i = 0; i < n_rows; i++) {
 			const hw_edge_service_row *r = &rows[i];
@@ -707,124 +1410,166 @@ int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw
 		return 0;
 	}
 
-	char sub[192];
-	snprintf(sub, sizeof(sub), "host=%s scope=%s", h, sc);
-	hw_tui_section(ctx, "list", sub);
-	hw_tui_rule(ctx, 102);
+	hw_etui_theme theme;
+	init_etui_theme(&theme, ctx);
+
+	size_t online_count = 0;
+	double total_cpu = 0.0;
+	uint64_t total_rss = 0;
+	int total_restarts = 0;
+	for (size_t i = 0; i < n_rows; i++) {
+		if (strcmp(rows[i].status, "online") == 0) online_count++;
+		total_cpu += rows[i].cpu_pct;
+		total_rss += rows[i].rss_bytes;
+		total_restarts += rows[i].restarts;
+	}
+
+	if (hm && hm->valid) {
+		render_host_banner(out, &theme, hm, hm->host);
+	} else {
+		char sub[192];
+		snprintf(sub, sizeof(sub), "host=%s scope=%s", h, sc);
+		char hdr_line[384];
+		char host_p[160];
+		hw_etui_paint(&theme, HW_ETUI_TONE_WHITE, h, host_p, sizeof(host_p));
+		char st_cnt[64];
+		snprintf(st_cnt, sizeof(st_cnt), "%zu/%zu online", online_count, n_rows);
+		char st_p[128];
+		hw_etui_paint(&theme, (n_rows > 0 && online_count == n_rows) ? HW_ETUI_TONE_GREEN : HW_ETUI_TONE_YELLOW, st_cnt,
+		              st_p, sizeof(st_p));
+		snprintf(hdr_line, sizeof(hdr_line), "Host: %s  |  Services: %s  |  Sites: %zu", host_p, st_p, n_sites);
+		const char *hdr_lines[1] = {hdr_line};
+		hw_etui_render_box(out, &theme, "holyWisp Services", sub, hdr_lines, 1, HW_ETUI_TONE_CYAN);
+	}
 
 	if (n_rows == 0) {
-		fprintf(out, "  %s(no matching holywisp/edge services running)%s\n", hw_tui_dim(ctx), hw_tui_reset(ctx));
+		char msg[128];
+		hw_etui_paint(&theme, HW_ETUI_TONE_GRAY, "(no matching holywisp/edge services running)", msg, sizeof(msg));
+		fprintf(out, "%s\n", msg);
 	} else {
-		if (ctx && ctx->color) fputs(hw_tui_bold(ctx), out);
-		hw_tui_print_cell(out, "SERVICE", 24, 0);
-		hw_tui_print_cell(out, "STATUS", 14, 0);
-		hw_tui_print_cell(out, "PID", 8, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "RST", 4, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "CPU%", 6, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "MEM", 10, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "UPTIME", 11, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "THR", 4, 1);
-		fputs("  ", out);
-		hw_tui_print_cell(out, "SOURCE", 8, 0);
-		if (ctx && ctx->color) fputs(hw_tui_reset(ctx), out);
-		fputc('\n', out);
-		hw_tui_rule(ctx, 102);
+		static const hw_etui_col cols[] = {
+		    {"id", HW_ETUI_ALIGN_RIGHT, 2, 1, 0},    {"service", HW_ETUI_ALIGN_LEFT, 1, 10, 28},
+		    {"scope", HW_ETUI_ALIGN_LEFT, 3, 4, 16}, {"pid", HW_ETUI_ALIGN_RIGHT, 3, 3, 0},
+		    {"uptime", HW_ETUI_ALIGN_LEFT, 2, 4, 0}, {"\xe2\x86\xba", HW_ETUI_ALIGN_RIGHT, 3, 1, 0},
+		    {"status", HW_ETUI_ALIGN_LEFT, 1, 6, 0}, {"cpu", HW_ETUI_ALIGN_RIGHT, 1, 4, 0},
+		    {"mem", HW_ETUI_ALIGN_RIGHT, 1, 4, 0},   {"thr", HW_ETUI_ALIGN_RIGHT, 4, 3, 0},
+		    {"health", HW_ETUI_ALIGN_LEFT, 2, 4, 0},
+		};
+		enum {
+			N_COLS = 11
+		};
 
-		for (size_t i = 0; i < n_rows; i++) {
+		char cells[HW_EDGE_MAX_SERVICES][N_COLS][128];
+		const char *row_ptrs[HW_EDGE_MAX_SERVICES][N_COLS];
+		const char *const *table_rows[HW_EDGE_MAX_SERVICES];
+		size_t emit = n_rows < HW_EDGE_MAX_SERVICES ? n_rows : HW_EDGE_MAX_SERVICES;
+
+		for (size_t i = 0; i < emit; i++) {
 			const hw_edge_service_row *r = &rows[i];
+			snprintf(cells[i][0], sizeof(cells[i][0]), "%zu", i);
+
+			int is_on = (strcmp(r->status, "online") == 0);
+			hw_etui_paint(&theme, is_on ? HW_ETUI_TONE_CYAN : HW_ETUI_TONE_GRAY, r->name, cells[i][1],
+			              sizeof(cells[i][1]));
+			copy_str(cells[i][2], sizeof(cells[i][2]), r->kind);
+			if (r->pid > 0)
+				snprintf(cells[i][3], sizeof(cells[i][3]), "%d", r->pid);
+			else
+				copy_str(cells[i][3], sizeof(cells[i][3]), "-");
+
+			if (r->uptime_s >= 0)
+				hw_tui_fmt_duration((long long)r->uptime_s, cells[i][4], sizeof(cells[i][4]));
+			else
+				copy_str(cells[i][4], sizeof(cells[i][4]), "-");
+
+			char rst_raw[16];
+			snprintf(rst_raw, sizeof(rst_raw), "%d", r->restarts);
+			if (r->restarts > 3)
+				hw_etui_paint(&theme, HW_ETUI_TONE_YELLOW, rst_raw, cells[i][5], sizeof(cells[i][5]));
+			else
+				copy_str(cells[i][5], sizeof(cells[i][5]), rst_raw);
+
 			char upper_st[32];
 			size_t sl = strlen(r->status);
 			if (sl >= sizeof(upper_st)) sl = sizeof(upper_st) - 1;
 			for (size_t k = 0; k < sl; k++) upper_st[k] = (char)toupper((unsigned char)r->status[k]);
 			upper_st[sl] = '\0';
+			hw_etui_badge(&theme, upper_st, status_badge_tone(r->status), cells[i][6], sizeof(cells[i][6]));
 
-			char pill[96];
-			hw_tui_fmt_pill(ctx, status_pill_kind(r->status), upper_st, pill, sizeof(pill));
+			char cpu_raw[24];
+			snprintf(cpu_raw, sizeof(cpu_raw), "%.1f%%", r->cpu_pct);
+			hw_etui_paint(&theme, hw_etui_pct_tone(r->cpu_pct, 60.0, 90.0), cpu_raw, cells[i][7], sizeof(cells[i][7]));
 
-			char pid_s[24];
-			if (r->pid > 0)
-				snprintf(pid_s, sizeof(pid_s), "%d", r->pid);
-			else
-				copy_str(pid_s, sizeof(pid_s), "-");
+			hw_tui_fmt_bytes_opt((long long)r->rss_bytes, cells[i][8], sizeof(cells[i][8]));
 
-			char rst_s[16];
-			snprintf(rst_s, sizeof(rst_s), "%d", r->restarts);
-
-			char cpu_s[16];
-			snprintf(cpu_s, sizeof(cpu_s), "%.1f%%", r->cpu_pct);
-
-			char mem_s[32];
-			hw_tui_fmt_bytes_opt((long long)r->rss_bytes, mem_s, sizeof(mem_s));
-
-			char up_s[32];
-			if (r->uptime_s >= 0)
-				hw_tui_fmt_duration((long long)r->uptime_s, up_s, sizeof(up_s));
-			else
-				copy_str(up_s, sizeof(up_s), "-");
-
-			char thr_s[16];
 			if (r->threads > 0)
-				snprintf(thr_s, sizeof(thr_s), "%d", r->threads);
+				snprintf(cells[i][9], sizeof(cells[i][9]), "%d", r->threads);
 			else
-				copy_str(thr_s, sizeof(thr_s), "-");
+				copy_str(cells[i][9], sizeof(cells[i][9]), "-");
 
-			char name_col[160];
-			if (ctx && ctx->color) {
-				snprintf(name_col, sizeof(name_col), "%s%s%s", hw_tui_cyan(ctx), r->name, hw_tui_reset(ctx));
-			} else {
-				copy_str(name_col, sizeof(name_col), r->name);
-			}
+			hw_etui_paint(&theme, is_on ? HW_ETUI_TONE_GREEN : HW_ETUI_TONE_RED, is_on ? "ok" : "down", cells[i][10],
+			              sizeof(cells[i][10]));
 
-			hw_tui_print_cell(out, name_col, 24, 0);
-			hw_tui_print_cell(out, pill, 14, 0);
-			hw_tui_print_cell(out, pid_s, 8, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, rst_s, 4, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, cpu_s, 6, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, mem_s, 10, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, up_s, 11, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, thr_s, 4, 1);
-			fputs("  ", out);
-			hw_tui_print_cell(out, r->kind, 8, 0);
-			fputc('\n', out);
+			for (size_t c = 0; c < N_COLS; c++) row_ptrs[i][c] = cells[i][c];
+			table_rows[i] = row_ptrs[i];
 		}
+
+		char tot_cells[N_COLS][128];
+		const char *tot_ptrs[N_COLS];
+		copy_str(tot_cells[0], sizeof(tot_cells[0]), "\xce\xa3"); /* Σ */
+		char tot_name[64];
+		snprintf(tot_name, sizeof(tot_name), "TOTAL (%zu svc)", emit);
+		hw_etui_paint(&theme, HW_ETUI_TONE_WHITE, tot_name, tot_cells[1], sizeof(tot_cells[1]));
+		copy_str(tot_cells[2], sizeof(tot_cells[2]), sc);
+		copy_str(tot_cells[3], sizeof(tot_cells[3]), "-");
+		copy_str(tot_cells[4], sizeof(tot_cells[4]), "-");
+		snprintf(tot_cells[5], sizeof(tot_cells[5]), "%d", total_restarts);
+		char tot_st[32];
+		snprintf(tot_st, sizeof(tot_st), "%zu/%zu", online_count, emit);
+		hw_etui_paint(&theme, HW_ETUI_TONE_GREEN, tot_st, tot_cells[6], sizeof(tot_cells[6]));
+		char tot_cpu[32];
+		snprintf(tot_cpu, sizeof(tot_cpu), "%.1f%%", total_cpu);
+		hw_etui_paint(&theme, hw_etui_pct_tone(total_cpu, 60.0, 90.0), tot_cpu, tot_cells[7], sizeof(tot_cells[7]));
+		hw_tui_fmt_bytes_opt((long long)total_rss, tot_cells[8], sizeof(tot_cells[8]));
+		copy_str(tot_cells[9], sizeof(tot_cells[9]), "-");
+		char tot_hlth[32];
+		if (online_count == emit)
+			hw_etui_paint(&theme, HW_ETUI_TONE_GREEN, "ok", tot_cells[10], sizeof(tot_cells[10]));
+		else {
+			snprintf(tot_hlth, sizeof(tot_hlth), "%zu dn", emit - online_count);
+			hw_etui_paint(&theme, HW_ETUI_TONE_YELLOW, tot_hlth, tot_cells[10], sizeof(tot_cells[10]));
+		}
+		for (size_t c = 0; c < N_COLS; c++) tot_ptrs[c] = tot_cells[c];
+
+		hw_etui_table tbl;
+		tbl.out = out;
+		tbl.theme = &theme;
+		tbl.cols = cols;
+		tbl.n_cols = N_COLS;
+		tbl.rows = table_rows;
+		tbl.n_rows = emit;
+		tbl.total_row = tot_ptrs;
+		tbl.border_tone = HW_ETUI_TONE_DARK_GRAY;
+		hw_etui_render_table(&tbl);
 	}
 
-	size_t total_hosts = 0;
-	for (size_t i = 0; i < n_sites; i++) total_hosts += sites[i].host_count;
-
-	hw_tui_rule(ctx, 102);
-	if (n_sites == 0) {
-		fprintf(out, "%sActive sites:%s none found in %s\n", hw_tui_dim(ctx), hw_tui_reset(ctx),
-		        HW_EDGE_DEFAULT_SITES_DIR);
+	if (n_sites > 0) {
+		render_site_links_section(out, &theme, ctx, sites, n_sites, NULL,
+		                          sites_source ? sites_source : HW_EDGE_DEFAULT_SITES_DIR, 0);
 	} else {
-		fprintf(out, "%sActive sites:%s %zu config%s, %zu domain%s", hw_tui_bold(ctx), hw_tui_reset(ctx), n_sites,
-		        n_sites == 1 ? "" : "s", total_hosts, total_hosts == 1 ? "" : "s");
-		if (total_hosts > 0) {
-			fputs(" (", out);
-			size_t shown = 0;
-			for (size_t i = 0; i < n_sites && shown < 5; i++) {
-				for (size_t j = 0; j < sites[i].host_count && shown < 5; j++) {
-					if (shown > 0) fputs(", ", out);
-					fputs(sites[i].hosts[j], out);
-					shown++;
-				}
-			}
-			if (total_hosts > shown) fprintf(out, ", +%zu more", total_hosts - shown);
-			fputc(')', out);
-		}
-		fputc('\n', out);
+		char foot_raw[256];
+		snprintf(foot_raw, sizeof(foot_raw), "Links: none found in %s",
+		         sites_source ? sites_source : HW_EDGE_DEFAULT_SITES_DIR);
+		char foot_painted[384];
+		hw_etui_paint(&theme, HW_ETUI_TONE_GRAY, foot_raw, foot_painted, sizeof(foot_painted));
+		fprintf(out, "%s\n", foot_painted);
 	}
 	return 0;
+}
+
+int hw_edge_render_list(const hw_edge_service_row *rows, size_t n_rows, const hw_edge_site_entry *sites, size_t n_sites,
+                        const char *host, const char *scope, const hw_tui_ctx *ctx, int json_mode) {
+	return render_list_with_host(rows, n_rows, sites, n_sites, NULL, host, scope, NULL, ctx, json_mode);
 }
 
 int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, const char *sites_dir_override,
@@ -899,86 +1644,36 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 	char host[128];
 	get_hostname_safe(host, sizeof(host));
 
+	hw_edge_site_entry sites[HW_EDGE_MAX_SITES];
+	size_t n_sites = 0;
+	char sites_source[160];
+	copy_str(sites_source, sizeof(sites_source),
+	         (sites_dir_override && sites_dir_override[0]) ? sites_dir_override : HW_EDGE_DEFAULT_SITES_DIR);
+
+	if (!remote_only) {
+		n_sites = hw_edge_scan_sites(sites_dir_override, sites, HW_EDGE_MAX_SITES);
+	}
+
+	hw_edge_host_metrics hm;
+	memset(&hm, 0, sizeof(hm));
+
 	if (!local_only && !proc_root_override && !skip_systemd) {
 		const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
 		if (!edge_host || !edge_host[0]) edge_host = "edge";
 		if (strcmp(host, edge_host) != 0) {
-			char *ssh_argv[] = {
-			    (char *)"ssh",
-			    (char *)"-o",
-			    (char *)"BatchMode=yes",
-			    (char *)"-o",
-			    (char *)"ConnectTimeout=3",
-			    (char *)edge_host,
-			    (char *)"systemctl show --no-pager "
-			            "--property=Id,LoadState,ActiveState,SubState,MainPID,NRestarts,MemoryCurrent "
-			            "-- abulxt-edge-wisp.service holywisp.service edge-mail.service estrogen-email.service "
-			            "hwpk-rclone.service",
-			    NULL,
-			};
-			char rbuf[16384];
-			if (run_cmd_capture(ssh_argv, rbuf, sizeof(rbuf), 4000) > 0) {
-				char *p = rbuf;
-				while (*p && n_rows < HW_EDGE_MAX_SERVICES) {
-					char id[96] = "", load_state[32] = "", active_state[32] = "", sub_state[32] = "";
-					int main_pid = 0, restarts = 0;
-					uint64_t mem_bytes = 0;
-					while (*p) {
-						char *nl = strchr(p, '\n');
-						if (nl) *nl = '\0';
-						if (p[0] == '\0') {
-							p = nl ? nl + 1 : p;
-							break;
-						}
-						char *eq = strchr(p, '=');
-						if (eq) {
-							*eq = '\0';
-							const char *k = p, *v = eq + 1;
-							if (strcmp(k, "Id") == 0)
-								copy_str(id, sizeof(id), v);
-							else if (strcmp(k, "LoadState") == 0)
-								copy_str(load_state, sizeof(load_state), v);
-							else if (strcmp(k, "ActiveState") == 0)
-								copy_str(active_state, sizeof(active_state), v);
-							else if (strcmp(k, "SubState") == 0)
-								copy_str(sub_state, sizeof(sub_state), v);
-							else if (strcmp(k, "MainPID") == 0)
-								main_pid = (int)strtol(v, NULL, 10);
-							else if (strcmp(k, "NRestarts") == 0)
-								restarts = (int)strtol(v, NULL, 10);
-							else if (strcmp(k, "MemoryCurrent") == 0 && isdigit((unsigned char)v[0])) {
-								unsigned long long mv = strtoull(v, NULL, 10);
-								if (mv != UINT64_MAX) mem_bytes = mv;
-							}
-						}
-						if (!nl) {
-							p += strlen(p);
-							break;
-						}
-						p = nl + 1;
-					}
-					if (!id[0] || strcmp(load_state, "not-found") == 0) continue;
-					hw_edge_service_row *r = &rows[n_rows++];
-					memset(r, 0, sizeof(*r));
-					copy_str(r->unit, sizeof(r->unit), id);
-					size_t nlen = strlen(id);
-					if (nlen > 8 && strcmp(id + nlen - 8, ".service") == 0) id[nlen - 8] = '\0';
-					snprintf(r->name, sizeof(r->name), "%s:%s", edge_host, id);
-					copy_str(r->kind, sizeof(r->kind), edge_host);
-					copy_str(r->status, sizeof(r->status), map_systemd_status(active_state, sub_state));
-					r->pid = main_pid;
-					r->restarts = restarts;
-					r->rss_bytes = mem_bytes;
-					r->uptime_s = -1;
+			int want_sites = (n_sites == 0 && !sites_dir_override) ? 1 : 0;
+			size_t before_sites = n_sites;
+			if (fetch_remote_edge_snapshot(edge_host, 1, want_sites, &hm, rows, HW_EDGE_MAX_SERVICES, &n_rows, sites,
+			                               HW_EDGE_MAX_SITES, &n_sites) == 0) {
+				if (want_sites && n_sites > before_sites) {
+					snprintf(sites_source, sizeof(sites_source), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
 				}
 			}
 		}
 	}
 
-	hw_edge_site_entry sites[HW_EDGE_MAX_SITES];
-	size_t n_sites = remote_only ? 0 : hw_edge_scan_sites(sites_dir_override, sites, HW_EDGE_MAX_SITES);
-
-	return hw_edge_render_list(rows, n_rows, sites, n_sites, host, scope, &ctx, json_mode);
+	return render_list_with_host(rows, n_rows, sites, n_sites, hm.valid ? &hm : NULL, host, scope, sites_source, &ctx,
+	                             json_mode);
 }
 
 /* ---------- Pure-C11 HTTP/HTTPS GET client for /stats ---------- */
@@ -1395,6 +2090,60 @@ static size_t json_count_array(const char *obj, const char *key) {
 	return n;
 }
 
+static int json_get_double(const char *obj, const char *k1, const char *k2, double *out) {
+	const char *v = json_find_key(obj, k1);
+	if (!v) return 0;
+	if (k2) {
+		v = json_find_key(v, k2);
+		if (!v) return 0;
+	}
+	if (!isdigit((unsigned char)*v) && *v != '-' && *v != '.') return 0;
+	char *end = NULL;
+	double d = strtod(v, &end);
+	if (!end || end == v) return 0;
+	*out = d;
+	return 1;
+}
+
+static int json_get_bool(const char *obj, const char *key, int *out) {
+	const char *v = json_find_key(obj, key);
+	if (!v) return 0;
+	if (strncmp(v, "true", 4) == 0) {
+		*out = 1;
+		return 1;
+	}
+	if (strncmp(v, "false", 5) == 0) {
+		*out = 0;
+		return 1;
+	}
+	return 0;
+}
+
+static size_t json_get_double_array(const char *arr, double *out, size_t max_out) {
+	if (!arr || !out || max_out == 0) return 0;
+	const char *p = skip_ws(arr);
+	if (*p != '[') return 0;
+	p = skip_ws(p + 1);
+	size_t n = 0;
+	while (*p && *p != ']' && n < max_out) {
+		if (isdigit((unsigned char)*p) || *p == '-' || *p == '.') {
+			char *end = NULL;
+			double d = strtod(p, &end);
+			if (end && end != p) {
+				out[n++] = d;
+				p = end;
+			} else {
+				break;
+			}
+		} else {
+			p = skip_json_value(p);
+		}
+		p = skip_ws(p);
+		if (*p == ',') p = skip_ws(p + 1);
+	}
+	return n;
+}
+
 /* ---------- Render: holywisp stats ---------- */
 
 int hw_edge_render_stats(const char *stats_json, const char *source_label, long latency_ms, const hw_tui_ctx *ctx,
@@ -1407,18 +2156,25 @@ int hw_edge_render_stats(const char *stats_json, const char *source_label, long 
 		return 0;
 	}
 
-	uint64_t uptime_s = 0, conn_act = 0, conn_tot = 0, ws_act = 0, wt_act = 0;
+	uint64_t uptime_s = 0, conn_act = 0, conn_tot = 0, ws_act = 0, ws_tot = 0, wt_act = 0, wt_tot = 0;
 	uint64_t st_act = 0, st_tot = 0, bytes_in = 0, bytes_out = 0;
-	uint64_t blk_flt = 0, blk_egr = 0, ref_rate = 0, cgroup_b = 0, cgroup_max = 0;
+	uint64_t blk_flt = 0, blk_egr = 0, ref_rate = 0, ref_lim = 0, ref_rep = 0;
+	uint64_t cgroup_b = 0, cgroup_max = 0;
 	char ver[64] = HW_VERSION HW_VERSION_SUFFIX;
 	char warp_st[32] = "off";
+
+	int has_runtime = (json_find_key(stats_json, "connections") != NULL ||
+	                   json_find_key(stats_json, "streams") != NULL || json_find_key(stats_json, "bytes") != NULL);
+	int has_live = (json_find_key(stats_json, "now") != NULL || json_find_key(stats_json, "totals") != NULL);
 
 	json_get_u64(stats_json, "uptimeSeconds", NULL, &uptime_s);
 	json_get_str(stats_json, "version", NULL, ver, sizeof(ver));
 	json_get_u64(stats_json, "connections", "active", &conn_act);
 	json_get_u64(stats_json, "connections", "total", &conn_tot);
 	json_get_u64_3(stats_json, "connections", "webSocket", "active", &ws_act);
+	json_get_u64_3(stats_json, "connections", "webSocket", "total", &ws_tot);
 	json_get_u64_3(stats_json, "connections", "webTransport", "active", &wt_act);
+	json_get_u64_3(stats_json, "connections", "webTransport", "total", &wt_tot);
 	json_get_u64(stats_json, "streams", "active", &st_act);
 	json_get_u64(stats_json, "streams", "total", &st_tot);
 	json_get_u64(stats_json, "bytes", "in", &bytes_in);
@@ -1426,57 +2182,302 @@ int hw_edge_render_stats(const char *stats_json, const char *source_label, long 
 	json_get_u64(stats_json, "blocked", "filter", &blk_flt);
 	json_get_u64(stats_json, "blocked", "egress", &blk_egr);
 	json_get_u64(stats_json, "refused", "connectionRate", &ref_rate);
+	json_get_u64(stats_json, "refused", "connectionLimit", &ref_lim);
+	json_get_u64(stats_json, "refused", "reputation", &ref_rep);
 	json_get_u64(stats_json, "memory", "cgroupBytes", &cgroup_b);
 	json_get_u64(stats_json, "memory", "cgroupMaxBytes", &cgroup_max);
 	json_get_str(stats_json, "warpState", "state", warp_st, sizeof(warp_st));
 	size_t workers = json_count_array(stats_json, "workers");
 
+	hw_etui_theme theme;
+	init_etui_theme(&theme, ctx);
+	int bar_w = theme.width >= 110 ? 16 : (theme.width >= 82 ? 12 : 8);
+
 	char sub[256];
 	snprintf(sub, sizeof(sub), "%s (%ld ms)", source_label ? source_label : "local", latency_ms);
-	hw_tui_section(ctx, "stats", sub);
-	hw_tui_rule(ctx, 76);
 
-	char pill[96], buf[256], up_s[32], in_s[32], out_s[32];
-	hw_tui_fmt_pill(ctx, HW_TUI_PILL_VERIFIED, "LIVE", pill, sizeof(pill));
-	snprintf(buf, sizeof(buf), "%s  holywisp %s  (%zu worker%s)", pill, ver, workers, workers == 1 ? "" : "s");
-	hw_tui_kv(ctx, "status", buf);
-
+	char badge[96], ver_p[128], up_s[32], up_p[96], l1[384], l2[384], l3[640];
+	hw_etui_badge(&theme, "LIVE", HW_ETUI_TONE_OK, badge, sizeof(badge));
+	hw_etui_paint(&theme, HW_ETUI_TONE_CYAN, ver, ver_p, sizeof(ver_p));
 	hw_tui_fmt_duration((long long)uptime_s, up_s, sizeof(up_s));
-	hw_tui_kv(ctx, "uptime", up_s);
+	hw_etui_paint(&theme, HW_ETUI_TONE_WHITE, up_s, up_p, sizeof(up_p));
+	if (has_runtime) {
+		snprintf(l1, sizeof(l1), "%s  holywisp %s  (%zu worker%s)  |  Uptime: %s", badge, ver_p, workers,
+		         workers == 1 ? "" : "s", up_p);
+	} else {
+		snprintf(l1, sizeof(l1), "%s  holywisp %s  |  wisp.baby live telemetry", badge, ver_p);
+	}
 
-	snprintf(buf, sizeof(buf), "%llu active / %llu total  (ws=%llu, wt=%llu)", (unsigned long long)conn_act,
-	         (unsigned long long)conn_tot, (unsigned long long)ws_act, (unsigned long long)wt_act);
-	hw_tui_kv(ctx, "connections", buf);
+	char rtt_s[32], rtt_p[96], warp_p[96];
+	snprintf(rtt_s, sizeof(rtt_s), "%ldms", latency_ms);
+	hw_etui_paint(&theme, hw_etui_rtt_tone((double)latency_ms), rtt_s, rtt_p, sizeof(rtt_p));
+	hw_etui_paint(&theme, strcmp(warp_st, "ok") == 0 ? HW_ETUI_TONE_GREEN : HW_ETUI_TONE_GRAY, warp_st, warp_p,
+	              sizeof(warp_p));
+	if (has_runtime) {
+		snprintf(l2, sizeof(l2), "Source: %s  |  Ping: %s  |  WARP: %s", source_label ? source_label : "local", rtt_p,
+		         warp_p);
+	} else {
+		snprintf(l2, sizeof(l2), "Source: %s  |  Ping: %s", source_label ? source_label : "local", rtt_p);
+	}
 
-	snprintf(buf, sizeof(buf), "%llu active / %llu total", (unsigned long long)st_act, (unsigned long long)st_tot);
-	hw_tui_kv(ctx, "streams", buf);
-
-	hw_tui_fmt_bytes(bytes_in, in_s, sizeof(in_s));
-	hw_tui_fmt_bytes(bytes_out, out_s, sizeof(out_s));
-	snprintf(buf, sizeof(buf), "in %s  /  out %s", in_s, out_s);
-	hw_tui_kv(ctx, "traffic", buf);
-
-	snprintf(buf, sizeof(buf), "filter=%llu  egress=%llu  rate-refused=%llu", (unsigned long long)blk_flt,
-	         (unsigned long long)blk_egr, (unsigned long long)ref_rate);
-	hw_tui_kv(ctx, "guard", buf);
-
-	hw_tui_kv(ctx, "warp", warp_st);
+	const char *hdr_lines[3];
+	size_t n_hdr = 0;
+	hdr_lines[n_hdr++] = l1;
+	hdr_lines[n_hdr++] = l2;
 
 	if (cgroup_b > 0) {
 		char cur_s[32];
 		hw_tui_fmt_bytes(cgroup_b, cur_s, sizeof(cur_s));
 		if (cgroup_max > 0) {
-			char max_s[32], bar[128];
+			char max_s[32], bar[384], pct_raw[24], pct_p[96];
 			hw_tui_fmt_bytes(cgroup_max, max_s, sizeof(max_s));
-			double ratio = (double)cgroup_b / (double)cgroup_max;
-			hw_tui_fmt_bar(ctx, ratio, 16, bar, sizeof(bar));
-			snprintf(buf, sizeof(buf), "%s / %s  %s", cur_s, max_s, bar);
+			double pct = ((double)cgroup_b / (double)cgroup_max) * 100.0;
+			hw_etui_render_bar(&theme, pct, bar_w, 70.0, 90.0, HW_ETUI_TONE_AUTO, bar, sizeof(bar));
+			snprintf(pct_raw, sizeof(pct_raw), "%.1f%%", pct);
+			hw_etui_paint(&theme, hw_etui_pct_tone(pct, 70.0, 90.0), pct_raw, pct_p, sizeof(pct_p));
+			snprintf(l3, sizeof(l3), "Memory:   %s %s (%s / %s)", bar, pct_p, cur_s, max_s);
 		} else {
-			copy_str(buf, sizeof(buf), cur_s);
+			snprintf(l3, sizeof(l3), "Memory:   %s", cur_s);
 		}
-		hw_tui_kv(ctx, "memory", buf);
+		hdr_lines[n_hdr++] = l3;
 	}
-	hw_tui_rule(ctx, 76);
+	hw_etui_render_box(out, &theme, "holyWisp Backbone Telemetry (wisp.baby parity)", sub, hdr_lines, n_hdr,
+	                   HW_ETUI_TONE_CYAN);
+
+	/* Overall Traffic box (from wisp.baby/live JSON). */
+	if (has_live) {
+		double down_bps = 0.0, up_bps = 0.0, peak_bps = 0.0;
+		uint64_t sess_act = 0, strm_act = 0, byod = 0, cli_today = 0, cli_d30 = 0, spd_bytes = 0;
+		uint64_t h5_b = 0, h5_s = 0, d7_b = 0, d7_s = 0, d30_b = 0, d30_s = 0, all_b = 0, all_s = 0;
+		json_get_double(stats_json, "now", "downBps", &down_bps);
+		json_get_double(stats_json, "now", "upBps", &up_bps);
+		json_get_u64(stats_json, "now", "sessionsActive", &sess_act);
+		json_get_u64(stats_json, "now", "streamsActive", &strm_act);
+		json_get_double(stats_json, "peak24h", "bps", &peak_bps);
+		json_get_u64(stats_json, "byodDomains", NULL, &byod);
+		json_get_u64(stats_json, "clients", "today", &cli_today);
+		json_get_u64(stats_json, "clients", "d30", &cli_d30);
+		if (!json_get_u64(stats_json, "speedtest", "all", &spd_bytes)) {
+			json_get_u64(stats_json, "speedtestBytes", NULL, &spd_bytes);
+		}
+		json_get_u64_3(stats_json, "totals", "h5", "bytes", &h5_b);
+		json_get_u64_3(stats_json, "totals", "h5", "sessions", &h5_s);
+		json_get_u64_3(stats_json, "totals", "d7", "bytes", &d7_b);
+		json_get_u64_3(stats_json, "totals", "d7", "sessions", &d7_s);
+		json_get_u64_3(stats_json, "totals", "d30", "bytes", &d30_b);
+		json_get_u64_3(stats_json, "totals", "d30", "sessions", &d30_s);
+		json_get_u64_3(stats_json, "totals", "all", "bytes", &all_b);
+		json_get_u64_3(stats_json, "totals", "all", "sessions", &all_s);
+
+		char dn_s[32], up_s2[32], cb_s[32], pk_s[32], spd_s[32];
+		char dn_p[96], up_p2[96], cb_p[128], pk_p[96], sess_p[64], strm_p[64];
+		fmt_bps(down_bps, dn_s, sizeof(dn_s));
+		fmt_bps(up_bps, up_s2, sizeof(up_s2));
+		fmt_bps(down_bps + up_bps, cb_s, sizeof(cb_s));
+		fmt_bps(peak_bps, pk_s, sizeof(pk_s));
+		hw_tui_fmt_bytes(spd_bytes, spd_s, sizeof(spd_s));
+		hw_etui_paint(&theme, HW_ETUI_TONE_GREEN, dn_s, dn_p, sizeof(dn_p));
+		hw_etui_paint(&theme, HW_ETUI_TONE_BLUE, up_s2, up_p2, sizeof(up_p2));
+		hw_etui_paint_bold(&theme, HW_ETUI_TONE_CYAN, cb_s, cb_p, sizeof(cb_p));
+		hw_etui_paint(&theme, HW_ETUI_TONE_MAGENTA, pk_s, pk_p, sizeof(pk_p));
+		char sa_buf[32], st_buf[32];
+		snprintf(sa_buf, sizeof(sa_buf), "%llu", (unsigned long long)sess_act);
+		snprintf(st_buf, sizeof(st_buf), "%llu", (unsigned long long)strm_act);
+		hw_etui_paint(&theme, HW_ETUI_TONE_WHITE, sa_buf, sess_p, sizeof(sess_p));
+		hw_etui_paint(&theme, HW_ETUI_TONE_WHITE, st_buf, strm_p, sizeof(strm_p));
+
+		char h5_bs[32], d7_bs[32], d30_bs[32], all_bs[32];
+		hw_tui_fmt_bytes(h5_b, h5_bs, sizeof(h5_bs));
+		hw_tui_fmt_bytes(d7_b, d7_bs, sizeof(d7_bs));
+		hw_tui_fmt_bytes(d30_b, d30_bs, sizeof(d30_bs));
+		hw_tui_fmt_bytes(all_b, all_bs, sizeof(all_bs));
+
+		char t1[512], t2[512], t3[512], t4[512];
+		snprintf(t1, sizeof(t1), "Down: %s  |  Up: %s  |  Combined: %s  |  Sessions: %s  |  Streams: %s", dn_p, up_p2,
+		         cb_p, sess_p, strm_p);
+		snprintf(t2, sizeof(t2),
+		         "24h Peak: %s  |  BYOD Domains: %llu  |  Clients (today/30d): %llu/%llu  |  Speedtest: %s", pk_p,
+		         (unsigned long long)byod, (unsigned long long)cli_today, (unsigned long long)cli_d30, spd_s);
+		snprintf(t3, sizeof(t3),
+		         "Totals: 5h %s (%llu sess) | 7d %s (%llu sess) | 30d %s (%llu sess) | All %s (%llu sess)", h5_bs,
+		         (unsigned long long)h5_s, d7_bs, (unsigned long long)d7_s, d30_bs, (unsigned long long)d30_s, all_bs,
+		         (unsigned long long)all_s);
+
+		const char *t_lines[4];
+		size_t nt = 0;
+		t_lines[nt++] = t1;
+		t_lines[nt++] = t2;
+		t_lines[nt++] = t3;
+
+		const char *tail_obj = json_find_key(stats_json, "tail");
+		const char *tail_sites = tail_obj ? json_find_key(tail_obj, "sites") : NULL;
+		const char *tail_edge = tail_sites ? json_find_key(tail_sites, "edge") : NULL;
+		double spark_vals[128];
+		size_t n_spark = 0;
+		if (tail_edge) {
+			if (*tail_edge == '[') {
+				n_spark = json_get_double_array(tail_edge, spark_vals, 128);
+			} else if (*tail_edge == '{') {
+				const char *ba = json_find_key(tail_edge, "bps");
+				if (!ba) ba = json_find_key(tail_edge, "downBps");
+				if (ba) n_spark = json_get_double_array(ba, spark_vals, 128);
+			}
+		}
+		if (n_spark >= 2) {
+			int spark_w = theme.width - 20;
+			if (spark_w < 16) spark_w = 16;
+			if (spark_w > 64) spark_w = 64;
+			char spark_p[384];
+			hw_etui_render_sparkline(&theme, spark_vals, n_spark, spark_w, 0.0, HW_ETUI_TONE_CYAN, spark_p,
+			                         sizeof(spark_p));
+			snprintf(t4, sizeof(t4), "Live Trend: %s", spark_p);
+			t_lines[nt++] = t4;
+		}
+		hw_etui_render_box(out, &theme, "Overall Traffic", NULL, t_lines, nt, HW_ETUI_TONE_GREEN);
+	}
+
+	if (has_runtime) {
+		char c_act_s[32], c_act_p[96], st_act_s[32], st_act_p[96];
+		snprintf(c_act_s, sizeof(c_act_s), "%llu", (unsigned long long)conn_act);
+		hw_etui_paint(&theme, HW_ETUI_TONE_CYAN, c_act_s, c_act_p, sizeof(c_act_p));
+		snprintf(st_act_s, sizeof(st_act_s), "%llu", (unsigned long long)st_act);
+		hw_etui_paint(&theme, HW_ETUI_TONE_MAGENTA, st_act_s, st_act_p, sizeof(st_act_p));
+
+		char in_s[32], out_s[32], tot_s[32];
+		hw_tui_fmt_bytes(bytes_in, in_s, sizeof(in_s));
+		hw_tui_fmt_bytes(bytes_out, out_s, sizeof(out_s));
+		hw_tui_fmt_bytes(bytes_in + bytes_out, tot_s, sizeof(tot_s));
+
+		uint64_t ref_sum = ref_rate + ref_lim + ref_rep;
+		uint64_t blk_sum = blk_flt + blk_egr;
+		char ref_s[48], ref_p[128];
+		snprintf(ref_s, sizeof(ref_s), "refused %llu", (unsigned long long)ref_sum);
+		hw_etui_paint(&theme, (ref_sum > 50 || blk_sum > 100) ? HW_ETUI_TONE_YELLOW : HW_ETUI_TONE_GREEN, ref_s, ref_p,
+		              sizeof(ref_p));
+
+		char r1[384], r2[384], r3[384];
+		snprintf(r1, sizeof(r1), "Conns:   %s active / %llu total (WS %llu/%llu, WT %llu/%llu)", c_act_p,
+		         (unsigned long long)conn_tot, (unsigned long long)ws_act, (unsigned long long)ws_tot,
+		         (unsigned long long)wt_act, (unsigned long long)wt_tot);
+		snprintf(r2, sizeof(r2), "Streams: %s active / %llu total | Bytes: in %s / out %s (total %s)", st_act_p,
+		         (unsigned long long)st_tot, in_s, out_s, tot_s);
+		snprintf(r3, sizeof(r3),
+		         "Defense: %s (rate %llu, lim %llu, rep %llu) | blocked %llu (filter %llu, egress %llu)", ref_p,
+		         (unsigned long long)ref_rate, (unsigned long long)ref_lim, (unsigned long long)ref_rep,
+		         (unsigned long long)blk_sum, (unsigned long long)blk_flt, (unsigned long long)blk_egr);
+		const char *rt_lines[3] = {r1, r2, r3};
+		hw_etui_render_box(out, &theme, "Overall Runtime (since service start)", NULL, rt_lines, 3, HW_ETUI_TONE_BLUE);
+	}
+
+	/* Per-site box (from wisp.baby/live JSON). */
+	const char *sites_arr = json_find_key(stats_json, "sites");
+	if (sites_arr && *sites_arr == '[') {
+		char s_lines_buf[16][512];
+		const char *s_lines[16];
+		size_t ns = 0;
+		const char *p = skip_ws(sites_arr + 1);
+		while (*p && *p != ']' && ns < 16) {
+			if (*p == '{') {
+				const char *obj = p;
+				char sname[64] = "-", city[64] = "-", country[32] = "-";
+				int up = 0;
+				double dn = 0.0, u = 0.0;
+				uint64_t sess = 0, strm = 0;
+				json_get_str(obj, "site", NULL, sname, sizeof(sname));
+				json_get_str(obj, "city", NULL, city, sizeof(city));
+				json_get_str(obj, "country", NULL, country, sizeof(country));
+				json_get_bool(obj, "up", &up);
+				json_get_double(obj, "downBps", NULL, &dn);
+				json_get_double(obj, "upBps", NULL, &u);
+				json_get_u64(obj, "sessionsActive", NULL, &sess);
+				json_get_u64(obj, "streamsActive", NULL, &strm);
+
+				char sname_p[128], bdg[96], dn_s[32], dn_p[96], up_s2[32], up_p2[96];
+				hw_etui_paint_bold(&theme, HW_ETUI_TONE_WHITE, sname, sname_p, sizeof(sname_p));
+				hw_etui_badge(&theme, up ? "UP" : "DOWN", up ? HW_ETUI_TONE_OK : HW_ETUI_TONE_ERROR, bdg, sizeof(bdg));
+				fmt_bps(dn, dn_s, sizeof(dn_s));
+				fmt_bps(u, up_s2, sizeof(up_s2));
+				hw_etui_paint(&theme, HW_ETUI_TONE_GREEN, dn_s, dn_p, sizeof(dn_p));
+				hw_etui_paint(&theme, HW_ETUI_TONE_BLUE, up_s2, up_p2, sizeof(up_p2));
+				snprintf(s_lines_buf[ns], sizeof(s_lines_buf[ns]),
+				         "%s (%s, %s) %s down=%s up=%s sess=%llu streams=%llu", sname_p, city, country, bdg, dn_p,
+				         up_p2, (unsigned long long)sess, (unsigned long long)strm);
+				s_lines[ns] = s_lines_buf[ns];
+				ns++;
+			}
+			p = skip_json_value(p);
+			p = skip_ws(p);
+			if (*p == ',') p = skip_ws(p + 1);
+		}
+		if (ns > 0) hw_etui_render_box(out, &theme, "Sites", NULL, s_lines, ns, HW_ETUI_TONE_CYAN);
+	}
+
+	/* Per-domain horizontal bar chart (from wisp.baby/live JSON). */
+	const char *doms_arr = json_find_key(stats_json, "domains");
+	const char *dtot_obj = json_find_key(stats_json, "domainTotals");
+	if (doms_arr && *doms_arr == '[') {
+		enum {
+			MAX_DOMS = 32
+		};
+		hw_etui_hbar_item items[MAX_DOMS];
+		char labels[MAX_DOMS][64];
+		char vlabels[MAX_DOMS][32];
+		char extras[MAX_DOMS][128];
+		char chart_buf[MAX_DOMS][640];
+		char *chart_ptrs[MAX_DOMS];
+		const char *chart_const[MAX_DOMS];
+		size_t nd = 0;
+
+		const char *p = skip_ws(doms_arr + 1);
+		while (*p && *p != ']' && nd < MAX_DOMS) {
+			if (*p == '{') {
+				const char *obj = p;
+				char key[64] = "", lbl[64] = "";
+				double dn = 0.0, u = 0.0;
+				uint64_t sess = 0, tot_b = 0;
+				json_get_str(obj, "key", NULL, key, sizeof(key));
+				if (!json_get_str(obj, "label", NULL, lbl, sizeof(lbl))) copy_str(lbl, sizeof(lbl), key);
+				json_get_double(obj, "downBps", NULL, &dn);
+				json_get_double(obj, "upBps", NULL, &u);
+				json_get_u64(obj, "sessionsActive", NULL, &sess);
+				if (dtot_obj && key[0]) {
+					const char *dk = json_find_key(dtot_obj, key);
+					if (dk) {
+						if (!json_get_u64(dk, "all", "bytes", &tot_b)) json_get_u64(dk, "d30", "bytes", &tot_b);
+					}
+				}
+				double comb = dn + u;
+				copy_str(labels[nd], sizeof(labels[nd]), lbl);
+				fmt_bps(comb, vlabels[nd], sizeof(vlabels[nd]));
+				char ex_raw[96];
+				if (theme.width >= 92) {
+					char tb_s[32];
+					hw_tui_fmt_bytes(tot_b, tb_s, sizeof(tb_s));
+					snprintf(ex_raw, sizeof(ex_raw), "sess=%llu tot=%s", (unsigned long long)sess, tb_s);
+				} else {
+					snprintf(ex_raw, sizeof(ex_raw), "s=%llu", (unsigned long long)sess);
+				}
+				hw_etui_paint(&theme, HW_ETUI_TONE_GRAY, ex_raw, extras[nd], sizeof(extras[nd]));
+
+				items[nd].label = labels[nd];
+				items[nd].value = comb;
+				items[nd].value_label = vlabels[nd];
+				items[nd].extra = extras[nd];
+				items[nd].tone = HW_ETUI_TONE_AUTO;
+				chart_ptrs[nd] = chart_buf[nd];
+				chart_const[nd] = chart_buf[nd];
+				nd++;
+			}
+			p = skip_json_value(p);
+			p = skip_ws(p);
+			if (*p == ',') p = skip_ws(p + 1);
+		}
+		if (nd > 0) {
+			size_t n_lines = hw_etui_render_hbar_chart(&theme, items, nd, theme.width - 4, chart_ptrs,
+			                                           sizeof(chart_buf[0]));
+			hw_etui_render_box(out, &theme, "Domains", NULL, chart_const, n_lines, HW_ETUI_TONE_MAGENTA);
+		}
+	}
 	return 0;
 }
 
@@ -1502,9 +2503,7 @@ int hw_edge_cmd_stats(int argc, char **argv, FILE *out) {
 			copy_str(urls[n_urls++], sizeof(urls[0]), env_url);
 		} else {
 			copy_str(urls[n_urls++], sizeof(urls[0]), "http://127.0.0.1:6001/stats");
-			copy_str(urls[n_urls++], sizeof(urls[0]), "http://127.0.0.1:8080/stats");
-			copy_str(urls[n_urls++], sizeof(urls[0]), "http://127.0.0.1:4000/stats");
-			copy_str(urls[n_urls++], sizeof(urls[0]), "http://127.0.0.1:80/stats");
+			copy_str(urls[n_urls++], sizeof(urls[0]), "https://wisp.baby/live");
 		}
 	}
 
@@ -1821,6 +2820,10 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 	int json_mode = has_flag(argc, argv, "--json");
 	const char *filter = NULL;
 	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--width") == 0) {
+			i++;
+			continue;
+		}
 		if (argv[i][0] != '-') {
 			filter = argv[i];
 			break;
@@ -1836,6 +2839,19 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 
 	hw_edge_site_entry sites[HW_EDGE_MAX_SITES];
 	size_t n_sites = hw_edge_scan_sites(dir, sites, HW_EDGE_MAX_SITES);
+	char src_label[192];
+	copy_str(src_label, sizeof(src_label), dir);
+
+	if (n_sites == 0 && !sites_dir_override) {
+		const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
+		if (!edge_host || !edge_host[0]) edge_host = "edge";
+		char host[128];
+		get_hostname_safe(host, sizeof(host));
+		if (strcmp(host, edge_host) != 0) {
+			n_sites = fetch_remote_sites(edge_host, sites, HW_EDGE_MAX_SITES);
+			if (n_sites > 0) snprintf(src_label, sizeof(src_label), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
+		}
+	}
 
 	/* Flatten and apply optional filter. */
 	size_t total = 0;
@@ -1849,7 +2865,7 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 
 	if (json_mode) {
 		fputs("{\n  \"ok\": true,\n  \"dir\": ", fp);
-		json_write_str(fp, dir);
+		json_write_str(fp, src_label);
 		fprintf(fp, ",\n  \"count\": %zu,\n  \"urls\": [", total);
 		size_t emitted = 0;
 		for (size_t i = 0; i < n_sites; i++) {
@@ -1857,7 +2873,7 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 				const char *h = sites[i].hosts[j];
 				if (filter && !str_contains_ci(h, filter) && !str_contains_ci(sites[i].file, filter)) continue;
 				char url[256];
-				snprintf(url, sizeof(url), "https://%s", h);
+				snprintf(url, sizeof(url), "https://%.191s", h);
 				fprintf(fp, "%s\n    {\"host\": ", emitted ? "," : "");
 				json_write_str(fp, h);
 				fputs(", \"url\": ", fp);
@@ -1873,29 +2889,9 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 		return 0;
 	}
 
-	char sub[192];
-	snprintf(sub, sizeof(sub), "%zu live URL%s (%s)", total, total == 1 ? "" : "s", dir);
-	hw_tui_section(&ctx, "urls", sub);
-	hw_tui_rule(&ctx, 76);
-
-	if (total == 0) {
-		fprintf(fp, "  %s(no server_name entries found)%s\n", hw_tui_dim(&ctx), hw_tui_reset(&ctx));
-		return 0;
-	}
-
-	for (size_t i = 0; i < n_sites; i++) {
-		for (size_t j = 0; j < sites[i].host_count; j++) {
-			const char *h = sites[i].hosts[j];
-			if (filter && !str_contains_ci(h, filter) && !str_contains_ci(sites[i].file, filter)) continue;
-			char url[256];
-			snprintf(url, sizeof(url), "https://%s", h);
-			char link[512];
-			hw_tui_fmt_link(&ctx, url, url, 0, link, sizeof(link));
-			fputs("  ", fp);
-			hw_tui_print_cell(fp, link, 44, 0);
-			fprintf(fp, "  %s%s%s\n", hw_tui_dim(&ctx), sites[i].file, hw_tui_reset(&ctx));
-		}
-	}
+	hw_etui_theme theme;
+	init_etui_theme(&theme, &ctx);
+	render_site_links_section(fp, &theme, &ctx, sites, n_sites, filter, src_label, 1);
 	return 0;
 }
 

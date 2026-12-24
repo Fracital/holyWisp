@@ -1222,233 +1222,66 @@ import '../styles/upstream/loading-overlay.css';
           await Promise.all([rewriteReady, loadScript('/rbx/cdn/WasmLoader.js?v=10', true)]);
           playCanvas?.focus({ preventScroll: true });
 
-          // Real WebRTC Voice Chat (mesh audio via in-process /rcc/voice/* signaling)
-          (() => {
-            const vcBtn = document.getElementById('rbx-vc-hud');
-            const vcLabel = document.getElementById('rbx-vc-label');
-            const vcPeersEl = document.getElementById('rbx-vc-peers');
-            const vcAudioSink = document.getElementById('rbx-vc-audio-sink');
-            if (!vcBtn) return;
-
-            const safeRoom = roomIdStr.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60) || `room-${numericPlaceId}`;
-            const vcPeerId = `p-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
-            const vcBase = `/rcc/voice/rooms/${encodeURIComponent(safeRoom)}`;
-            let vcIceServers = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
-            let vcStream = null;
-            let vcMuted = true;
-            let vcJoined = false;
-            let vcSeq = 0;
-            let vcPollTimer = null;
-            let vcAudioCtx = null;
-            let vcAnalyser = null;
-            let vcLevelTimer = null;
-            const vcPeers = new Map();
-
-            const updateVcHud = (peerCount) => {
-              vcBtn.setAttribute('data-muted', vcMuted ? 'true' : 'false');
-              vcBtn.title = vcMuted ? 'Voice Chat (Muted)' : 'Voice Chat (Live)';
-              if (vcLabel) vcLabel.textContent = vcMuted ? 'Mic Off' : 'Mic On';
-              if (vcPeersEl && typeof peerCount === 'number') vcPeersEl.textContent = String(peerCount);
-            };
-
-            const postVc = (path, body) =>
-              origFetch(path, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-              }).catch(() => null);
-
-            const closePeer = (remoteId) => {
-              const entry = vcPeers.get(remoteId);
-              if (!entry) return;
-              try { entry.pc.close(); } catch {}
-              try { entry.audio?.remove(); } catch {}
-              vcPeers.delete(remoteId);
-            };
-
-            const ensurePeer = (remoteId, initiate) => {
-              let entry = vcPeers.get(remoteId);
-              if (entry) return entry;
-              const pc = new RTCPeerConnection({ iceServers: vcIceServers });
-              const audio = document.createElement('audio');
-              audio.autoplay = true;
-              audio.playsInline = true;
-              vcAudioSink?.appendChild(audio);
-              if (vcStream) {
-                for (const track of vcStream.getAudioTracks()) pc.addTrack(track, vcStream);
-              }
-              pc.onicecandidate = (ev) => {
-                if (ev.candidate) {
-                  void postVc(`${vcBase}/signal`, {
-                    from: vcPeerId,
-                    to: remoteId,
-                    kind: 'candidate',
-                    payload: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate,
-                  });
-                }
-              };
-              pc.ontrack = (ev) => {
-                const stream = ev.streams && ev.streams[0];
-                if (stream) audio.srcObject = stream;
-              };
-              pc.onconnectionstatechange = () => {
-                if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-                  closePeer(remoteId);
-                }
-              };
-              entry = { pc, audio };
-              vcPeers.set(remoteId, entry);
-              if (initiate) {
-                pc.createOffer()
-                  .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-                  .then((offer) => postVc(`${vcBase}/signal`, { from: vcPeerId, to: remoteId, kind: 'offer', payload: offer }))
-                  .catch(() => {});
-              }
-              return entry;
-            };
-
-            const startSpeakingMeter = () => {
-              if (!vcStream || vcLevelTimer) return;
-              try {
-                const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (!Ctx) return;
-                vcAudioCtx = new Ctx();
-                const src = vcAudioCtx.createMediaStreamSource(vcStream);
-                vcAnalyser = vcAudioCtx.createAnalyser();
-                vcAnalyser.fftSize = 256;
-                src.connect(vcAnalyser);
-                const buf = new Uint8Array(vcAnalyser.frequencyBinCount);
-                vcLevelTimer = window.setInterval(() => {
-                  if (vcMuted || !vcAnalyser) {
-                    vcBtn.setAttribute('data-speaking', 'false');
-                    return;
-                  }
-                  vcAnalyser.getByteTimeDomainData(buf);
-                  let sum = 0;
-                  for (let i = 0; i < buf.length; i++) {
-                    const d = (buf[i] - 128) / 128;
-                    sum += d * d;
-                  }
-                  const rms = Math.sqrt(sum / buf.length);
-                  vcBtn.setAttribute('data-speaking', rms > 0.03 ? 'true' : 'false');
-                }, 120);
-              } catch {}
-            };
-
-            const pollVoice = async () => {
-              if (exited || !vcJoined) return;
-              try {
-                const res = await origFetch(`${vcBase}/poll?since=${vcSeq}&peerId=${encodeURIComponent(vcPeerId)}`, {
-                  cache: 'no-store',
-                });
-                if (!res.ok) return;
-                const data = await res.json();
-                if (typeof data.seq === 'number' && data.seq > vcSeq) vcSeq = data.seq;
-                if (Array.isArray(data.peers)) updateVcHud(data.peers.length);
-                if (Array.isArray(data.signals)) {
-                  for (const sig of data.signals) {
-                    if (!sig || !sig.from || sig.from === vcPeerId) continue;
-                    if (sig.kind === 'join') {
-                      ensurePeer(sig.from, vcPeerId < sig.from);
-                    } else if (sig.kind === 'leave') {
-                      closePeer(sig.from);
-                    } else if (sig.kind === 'offer' && sig.payload) {
-                      const entry = ensurePeer(sig.from, false);
-                      await entry.pc.setRemoteDescription(sig.payload).catch(() => {});
-                      const answer = await entry.pc.createAnswer().catch(() => null);
-                      if (answer) {
-                        await entry.pc.setLocalDescription(answer).catch(() => {});
-                        void postVc(`${vcBase}/signal`, { from: vcPeerId, to: sig.from, kind: 'answer', payload: answer });
-                      }
-                    } else if (sig.kind === 'answer' && sig.payload) {
-                      const entry = vcPeers.get(sig.from);
-                      if (entry) await entry.pc.setRemoteDescription(sig.payload).catch(() => {});
-                    } else if (sig.kind === 'candidate' && sig.payload) {
-                      const entry = vcPeers.get(sig.from);
-                      if (entry) await entry.pc.addIceCandidate(sig.payload).catch(() => {});
-                    }
-                  }
-                }
-              } catch {}
-            };
-
-            const ensureJoined = async () => {
-              if (vcJoined) return true;
-              try {
-                const cfgRes = await origFetch('/rcc/voice/config', { cache: 'no-store' });
-                if (cfgRes.ok) {
-                  const cfg = await cfgRes.json();
-                  if (cfg.enabled === false) return false;
-                  if (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0) vcIceServers = cfg.iceServers;
-                }
-                const jRes = await postVc(`${vcBase}/join`, {
-                  peerId: vcPeerId,
-                  displayName: activeUser.displayName || activeUser.username || 'Player',
-                  muted: vcMuted,
-                });
-                if (jRes && jRes.ok) {
-                  const jd = await jRes.json();
-                  if (typeof jd.seq === 'number') vcSeq = jd.seq;
-                  vcJoined = true;
-                  if (Array.isArray(jd.peers)) {
-                    updateVcHud(jd.peers.length);
-                    for (const p of jd.peers) {
-                      if (p && p.peerId && p.peerId !== vcPeerId) ensurePeer(p.peerId, vcPeerId < p.peerId);
-                    }
-                  }
-                  if (!vcPollTimer) vcPollTimer = window.setInterval(() => void pollVoice(), 1200);
-                  return true;
-                }
-              } catch {}
-              return false;
-            };
-
-            vcBtn.addEventListener('click', async (ev) => {
-              ev.stopPropagation();
-              if (!vcStream) {
-                try {
-                  vcStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                  for (const track of vcStream.getAudioTracks()) track.enabled = false;
-                  startSpeakingMeter();
-                } catch {
-                  if (vcLabel) vcLabel.textContent = 'No Mic';
-                  return;
-                }
-                await ensureJoined();
-                for (const entry of vcPeers.values()) {
-                  for (const track of vcStream.getAudioTracks()) {
-                    const already = entry.pc.getSenders().some((s) => s.track === track);
-                    if (!already) entry.pc.addTrack(track, vcStream);
-                  }
-                }
-              }
-              vcMuted = !vcMuted;
-              for (const track of vcStream.getAudioTracks()) track.enabled = !vcMuted;
-              vcBtn.setAttribute('data-speaking', 'false');
-              updateVcHud();
-              if (vcJoined) {
-                void postVc(`${vcBase}/signal`, { from: vcPeerId, kind: 'mute', payload: { muted: vcMuted } });
-              }
+          // Real Cloudflare Realtime SFU + TURN spatial voice chat (wired by roblox-voice.ts)
+          const safeRoom = roomIdStr.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60) || `room-${numericPlaceId}`;
+          if (window.__robloxVoice) {
+            void window.__robloxVoice.join({
+              roomId: safeRoom,
+              userId: Number(activeUser.id) || 0,
+              displayName: activeUser.displayName || activeUser.username || 'Player',
+              muted: true,
             });
-
-            const cleanupVc = () => {
-              if (vcPollTimer) { window.clearInterval(vcPollTimer); vcPollTimer = null; }
-              if (vcLevelTimer) { window.clearInterval(vcLevelTimer); vcLevelTimer = null; }
-              for (const id of Array.from(vcPeers.keys())) closePeer(id);
-              if (vcStream) { for (const t of vcStream.getTracks()) t.stop(); vcStream = null; }
-              if (vcAudioCtx) { try { void vcAudioCtx.close(); } catch {} vcAudioCtx = null; }
-              if (vcJoined) {
-                vcJoined = false;
-                try { navigator.sendBeacon(`${vcBase}/leave`, new Blob([JSON.stringify({ peerId: vcPeerId })], { type: 'application/json' })); } catch {}
-              }
+          } else {
+            window.__robloxVoiceConfig = {
+              roomId: safeRoom,
+              userId: Number(activeUser.id) || 0,
+              displayName: activeUser.displayName || activeUser.username || 'Player',
             };
-            window.addEventListener('pagehide', cleanupVc);
-            void ensureJoined();
-          })();
+          }
         })().catch((err) => {
           showFatalOverlay(err instanceof Error ? err.message : 'Unable to start experience engine.');
         });
       })();
+    </script>
+    <script>
+      import { createRobloxVoiceClient } from '../lib/roblox-voice';
+
+      const vcBtn = document.getElementById('rbx-vc-hud');
+      const vcLabel = document.getElementById('rbx-vc-label');
+      const vcPeersEl = document.getElementById('rbx-vc-peers');
+      const vcAudioSink = document.getElementById('rbx-vc-audio-sink');
+
+      if (vcBtn) {
+        const voice = createRobloxVoiceClient({
+          audioSink: vcAudioSink,
+          onStateChange(state) {
+            vcBtn.setAttribute('data-muted', state.muted ? 'true' : 'false');
+            vcBtn.setAttribute('data-speaking', state.speaking ? 'true' : 'false');
+            vcBtn.title = state.muted ? 'Voice Chat (Muted)' : 'Voice Chat (Live)';
+            if (vcLabel) {
+              if (state.error === 'mic_unavailable') vcLabel.textContent = 'No Mic';
+              else vcLabel.textContent = state.muted ? 'Mic Off' : 'Mic On';
+            }
+            if (vcPeersEl) vcPeersEl.textContent = String(state.peerCount);
+          },
+        });
+
+        vcBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void voice.setMuted(!voice.getState().muted);
+        });
+
+        const pendingCfg = (window as unknown as {
+          __robloxVoiceConfig?: { roomId?: string; userId?: number; displayName?: string };
+        }).__robloxVoiceConfig;
+        if (pendingCfg) {
+          void voice.join({ ...pendingCfg, muted: true });
+        }
+
+        window.addEventListener('pagehide', () => {
+          void voice.leave();
+        });
+      }
     </script>
   </body>
 </html>

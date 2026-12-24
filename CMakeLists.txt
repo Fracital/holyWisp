@@ -352,6 +352,7 @@ add_library(holywisp-server STATIC
   src/apps/roblox_hwpk_serve.c
   src/apps/roblox_health.c
   src/apps/roblox_api_compat.c
+  src/apps/roblox_voice.c
   src/apps/roblox_omni_bundle.c
   src/apps/roblox_framework.c
   src/apps/stomp.c
@@ -431,6 +432,7 @@ add_library(holywisp-server STATIC
   src/npm/cold_copy.c
   src/npm/doctor.c
   src/npm/edge_cli.c
+  src/npm/edge_tui.c
   src/env/env_capacity.c
   src/env/env_cli.c
   src/env/env_net.c
@@ -675,6 +677,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_roblox_health)
   hw_test(test_roblox_api)
   hw_test(test_roblox_api_compat)
+  hw_test(test_roblox_voice)
   hw_test(test_roblox_omni_bundle)
   hw_test(test_roblox_creator)
   hw_test(test_roblox_tix)
