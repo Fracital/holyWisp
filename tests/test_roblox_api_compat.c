@@ -274,6 +274,61 @@ static void test_studio_auth_and_place_endpoints(void) {
 	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"AgeBracket\":0");
 	expect_json_200(reg, "GET", "/studio-login/v1/login", NULL, NULL, "\"IsBanned\":false");
 
+	// Verify POST /studio-login/v1/login emits unique server-issued .ROBLOSECURITY Set-Cookie
+	// and that sending it back to /my/settings/json resolves the session.
+	{
+		hw_app_http_resp r1, r2;
+		CHECK_EQ(dispatch_req(reg, "POST", "/studio-login/v1/login", NULL, "{}", &r1), 1);
+		CHECK_EQ(r1.status, 200);
+		const char *sc1 = NULL;
+		for (size_t i = 0; i < r1.extra_header_count; i++) {
+			if (strncmp(r1.extra_headers[i], "Set-Cookie: .ROBLOSECURITY=", 27) == 0) {
+				sc1 = r1.extra_headers[i];
+				break;
+			}
+		}
+		CHECK(sc1 != NULL, "missing Set-Cookie: .ROBLOSECURITY");
+		CHECK(strstr(sc1, "; Domain=.roblox.in.net; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax") != NULL,
+		      "unexpected cookie attrs: %s", sc1);
+		const char *v1 = sc1 + 27;
+		const char *semi1 = strchr(v1, ';');
+		CHECK(semi1 != NULL && (size_t)(semi1 - v1) == 64u, "expected 64-hex token in: %s", sc1);
+		char tok1[65];
+		memcpy(tok1, v1, 64);
+		tok1[64] = '\0';
+
+		CHECK_EQ(dispatch_req(reg, "POST", "/studio-login/v1/login", NULL, "{}", &r2), 1);
+		CHECK_EQ(r2.status, 200);
+		const char *sc2 = NULL;
+		for (size_t i = 0; i < r2.extra_header_count; i++) {
+			if (strncmp(r2.extra_headers[i], "Set-Cookie: .ROBLOSECURITY=", 27) == 0) {
+				sc2 = r2.extra_headers[i];
+				break;
+			}
+		}
+		CHECK(sc2 != NULL, "missing second Set-Cookie: .ROBLOSECURITY");
+		CHECK(strncmp(sc2 + 27, tok1, 64) != 0, "expected unique token per login");
+		hw_app_http_resp_free(&r1);
+		hw_app_http_resp_free(&r2);
+
+		hw_roblox_api_compat_set_session_lookup(NULL);
+		char cookie_val[96];
+		snprintf(cookie_val, sizeof(cookie_val), ".ROBLOSECURITY=%s", tok1);
+		hw_app_header shdrs[1] = {{"Cookie", cookie_val}};
+		hw_app_http_req sreq;
+		memset(&sreq, 0, sizeof(sreq));
+		sreq.method = "GET";
+		sreq.path = "/my/settings/json";
+		sreq.headers = shdrs;
+		sreq.header_count = 1;
+		hw_app_http_resp sresp;
+		hw_app_http_resp_init(&sresp);
+		CHECK_EQ(hw_app_registry_dispatch_http(reg, &sreq, &sresp), 1);
+		CHECK_EQ(sresp.status, 200);
+		hw_app_http_resp_free(&sresp);
+		hw_roblox_api_compat_set_session_lookup(mock_session_lookup);
+	}
+
 	// 3. GET/POST /studio/pbe -> JSON 200 (never HTML)
 	expect_json_200(reg, "GET", "/studio/pbe", NULL, NULL, "{}");
 	expect_json_200(reg, "POST", "/studio/pbe", NULL, "[]", "{}");

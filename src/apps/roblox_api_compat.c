@@ -29,16 +29,19 @@
 #include <string.h>
 #include <time.h>
 
-#define COMPAT_MAX_USERS       64u
-#define COMPAT_MAX_GAMES       64u
-#define COMPAT_MAX_USER_ADS    64u
-#define COMPAT_MAX_OAUTH_CODES 64u
-#define COMPAT_MAX_BATCH_IDS   64u
-#define COMPAT_MAX_BATCH_REQ   32u
-#define COMPAT_DEFAULT_ROBUX   1000
-#define COMPAT_NEXT_USER_BASE  1001
-#define COMPAT_REVIQ_HOST      "fracit.al"
-#define COMPAT_REVIQ_WISP_URL  "wss://holywisp.fracit.al/"
+#define COMPAT_MAX_USERS           64u
+#define COMPAT_MAX_GAMES           64u
+#define COMPAT_MAX_USER_ADS        64u
+#define COMPAT_MAX_OAUTH_CODES     64u
+#define COMPAT_MAX_STUDIO_SESSIONS 64u
+#define COMPAT_STUDIO_TOKEN_BYTES  32u
+#define COMPAT_STUDIO_COOKIE_TTL_S 2592000
+#define COMPAT_MAX_BATCH_IDS       64u
+#define COMPAT_MAX_BATCH_REQ       32u
+#define COMPAT_DEFAULT_ROBUX       1000
+#define COMPAT_NEXT_USER_BASE      1001
+#define COMPAT_REVIQ_HOST          "fracit.al"
+#define COMPAT_REVIQ_WISP_URL      "wss://holywisp.fracit.al/"
 
 // ---- Internal data types ----------------------------------------------------------------------
 
@@ -110,6 +113,12 @@ typedef struct compat_oauth_code {
 	int64_t created_at;
 } compat_oauth_code;
 
+typedef struct compat_studio_session {
+	char token[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
+	int64_t user_id;
+	int64_t created_at;
+} compat_studio_session;
+
 typedef struct compat_state {
 	pthread_rwlock_t lock;
 	hw_app_pg_pool *pg;
@@ -128,6 +137,8 @@ typedef struct compat_state {
 	compat_oauth_code oauth_codes[COMPAT_MAX_OAUTH_CODES];
 	size_t oauth_code_head;
 	_Atomic uint64_t oauth_code_seq;
+	compat_studio_session studio_sessions[COMPAT_MAX_STUDIO_SESSIONS];
+	size_t studio_session_head;
 	uint8_t oauth_ec_priv[HW_P256_PRIV_LEN];
 	uint8_t oauth_ec_pub[HW_P256_PUB_LEN];
 	int oauth_ec_ready;
@@ -149,6 +160,8 @@ static void compat_pg_result_free(hw_app_pg_result *res);
 static int compat_pg_exec(hw_app_pg_pool *pg, const char *sql, int nparams, const char *const *params,
                           hw_app_pg_result *out);
 static int compat_lookup_session(compat_state *st, const hw_app_http_req *req, hw_roblox_account_session *out);
+static const char *compat_req_hdr(const hw_app_http_req *req, const char *name);
+static int64_t compat_now_sec(const compat_state *st);
 static int handle_game_passes(compat_state *st, const hw_app_http_req *req, int64_t game_id, hw_app_http_resp *resp,
                               int is_head);
 static int handle_gamepass_is_owned(compat_state *st, int64_t uid, int64_t pass_id, hw_app_http_resp *resp,
@@ -836,6 +849,81 @@ static void resolve_user_locked(const compat_state *st, int64_t id, compat_user 
 	out->is_online = 1;
 }
 
+static int compat_extract_cookie(const hw_app_http_req *req, const char *name, char *out, size_t out_cap) {
+	if (!req || !name || !out || out_cap == 0) return 0;
+	const char *hdr = compat_req_hdr(req, "Cookie");
+	if (!hdr) return 0;
+	size_t nlen = strlen(name);
+	const char *p = hdr;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ';') p++;
+		if (!*p) break;
+		const char *semi = strchr(p, ';');
+		const char *end = semi ? semi : (p + strlen(p));
+		const char *eq = memchr(p, '=', (size_t)(end - p));
+		if (eq && (size_t)(eq - p) == nlen && memcmp(p, name, nlen) == 0) {
+			const char *val = eq + 1;
+			size_t vlen = (size_t)(end - val);
+			while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+			if (vlen > 0 && vlen < out_cap) {
+				memcpy(out, val, vlen);
+				out[vlen] = '\0';
+				return 1;
+			}
+			return 0;
+		}
+		if (!semi) break;
+		p = semi + 1;
+	}
+	return 0;
+}
+
+static int compat_consttime_eq_str(const char *a, const char *b) {
+	size_t la = strlen(a);
+	size_t lb = strlen(b);
+	if (la != lb) return 0;
+	unsigned char diff = 0;
+	for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+	return diff == 0;
+}
+
+static int compat_issue_studio_session(compat_state *st, int64_t uid, char *tok_out, size_t tok_cap) {
+	static const char HEX[] = "0123456789abcdef";
+	if (!tok_out || tok_cap < COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u) return -1;
+	uint8_t raw[COMPAT_STUDIO_TOKEN_BYTES];
+	if (hw_sys_random(raw, sizeof(raw)) != 0) return -1;
+	for (size_t i = 0; i < sizeof(raw); i++) {
+		tok_out[i * 2u] = HEX[(raw[i] >> 4u) & 0x0fu];
+		tok_out[i * 2u + 1u] = HEX[raw[i] & 0x0fu];
+	}
+	tok_out[sizeof(raw) * 2u] = '\0';
+	if (st) {
+		int64_t now = compat_now_sec(st);
+		pthread_rwlock_wrlock(&st->lock);
+		compat_studio_session *slot = &st->studio_sessions[st->studio_session_head % COMPAT_MAX_STUDIO_SESSIONS];
+		st->studio_session_head = (st->studio_session_head + 1u) % COMPAT_MAX_STUDIO_SESSIONS;
+		snprintf(slot->token, sizeof(slot->token), "%s", tok_out);
+		slot->user_id = uid > 0 ? uid : 1;
+		slot->created_at = now;
+		pthread_rwlock_unlock(&st->lock);
+	}
+	return 0;
+}
+
+static int compat_find_studio_session_locked(const compat_state *st, const char *token, int64_t now, int64_t *uid_out) {
+	if (!st || !token || !token[0] || !uid_out) return 0;
+	for (size_t i = 0; i < COMPAT_MAX_STUDIO_SESSIONS; i++) {
+		const compat_studio_session *s = &st->studio_sessions[i];
+		if (!s->token[0] || s->user_id <= 0) continue;
+		if (now - s->created_at > COMPAT_STUDIO_COOKIE_TTL_S) continue;
+		if (compat_consttime_eq_str(s->token, token)) {
+			*uid_out = s->user_id;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static void resolve_authenticated_user(compat_state *st, const hw_app_http_req *req, compat_user *out) {
 	pthread_rwlock_rdlock(&g_compat_provider_lock);
 	hw_roblox_session_lookup_fn lookup = g_session_lookup;
@@ -864,8 +952,15 @@ static void resolve_authenticated_user(compat_state *st, const hw_app_http_req *
 		}
 	}
 
+	char rbx_cookie[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
+	int has_rbx_cookie = compat_extract_cookie(req, ".ROBLOSECURITY", rbx_cookie, sizeof(rbx_cookie));
+	int64_t now = compat_now_sec(st);
+
 	pthread_rwlock_rdlock(&st->lock);
-	int64_t uid = st->active_user_id > 0 ? st->active_user_id : 1;
+	int64_t uid = 0;
+	if (!has_rbx_cookie || !compat_find_studio_session_locked(st, rbx_cookie, now, &uid)) {
+		uid = st->active_user_id > 0 ? st->active_user_id : 1;
+	}
 	resolve_user_locked(st, uid, out);
 	pthread_rwlock_unlock(&st->lock);
 }
@@ -4217,6 +4312,16 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 	char email_buf[128];
 	snprintf(email_buf, sizeof(email_buf), "%s@roblox.in.net", u.name[0] ? u.name : "player");
 
+	char tok[COMPAT_STUDIO_TOKEN_BYTES * 2u + 1u];
+	if (compat_issue_studio_session(st, u.id, tok, sizeof(tok)) != 0) {
+		return resp_send_roblox_error(resp, 500, 0, "InternalServerError", 0, 0, "Failed to issue session token.",
+		                              is_head);
+	}
+	char cookie_hdr[256];
+	snprintf(cookie_hdr, sizeof(cookie_hdr),
+	         "Set-Cookie: .ROBLOSECURITY=%s; Domain=.roblox.in.net; Path=/; Max-Age=%d; Secure; HttpOnly; SameSite=Lax",
+	         tok, COMPAT_STUDIO_COOKIE_TTL_S);
+
 	hw_buf b;
 	hw_buf_init(&b);
 	int rc = 0;
@@ -4226,6 +4331,7 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 	    buf_json_str_empty(&b, email_buf) != 0 || buf_puts(&b, ",\"isVerified\":true},\"IsBanned\":false}}") != 0) {
 		rc = -1;
 	} else {
+		add_extra_header(resp, cookie_hdr);
 		rc = resp_send_json(resp, 200, &b, is_head);
 	}
 	hw_buf_free(&b);

@@ -3,8 +3,6 @@
 // https://roblox.in.net/studio. Boots the real RobloxStudioBeta.exe (0.578.0.5780566,
 // PE32) through vibeOS's WasmHleEngine (/vibedos-wasm/vibe-hle.wasm +
 // /vibedos-wasm/vibe-surface.wasm + 38 OS WASM modules via /vibestudio-runtime/).
-// Zero Darwin, zero cross-origin iframe, zero overlaid buttons, zero fake UI.
-// Per-platform editions live at /studiowin and /studiomac.
 ---
 <!doctype html>
 <html lang="en">
@@ -56,27 +54,21 @@
     <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
     <link rel="preload" href="/vibedos-wasm/vibe-hle.wasm" as="fetch" crossorigin />
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
-    <link rel="preload" href="/roblox-studio/auth-snapshot/studio-auth.manifest.json" as="fetch" crossorigin />
+    <link rel="preload" href="/roblox-studio/auth-snapshot-sidebar-only/studio-auth-sidebar-only.manifest.json" as="fetch" crossorigin />
     <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
-    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-menubar1" />
-    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-menubar1" />
+    <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-f83c7f0f" />
+    <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css?v=20261224-f83c7f0f" />
     <style is:inline>
       :root,
       html[data-studio-theme="light"] {
         --studio-bg: #FFFFFF;
         --studio-fg: #191919;
         --studio-muted: #B8B8B8;
-        --studio-menubar-bg: #F3F3F3;
-        --studio-menubar-fg: #000000;
-        --studio-menubar-border: #E3E3E3;
       }
       html[data-studio-theme="dark"] {
         --studio-bg: #2E2E2E;
         --studio-fg: #FFFFFF;
         --studio-muted: #AAAAAA;
-        --studio-menubar-bg: #353535;
-        --studio-menubar-fg: #AAAAAA;
-        --studio-menubar-border: #666666;
       }
       html, body {
         margin: 0;
@@ -88,9 +80,13 @@
         color: var(--studio-fg);
         font-family: 'Segoe UI', Arial, sans-serif;
       }
+      /* Full-viewport stage aligned flush with zero border */
       #studio-stage {
         position: fixed;
-        inset: 0;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100vw;
         height: 100vh;
         margin: 0;
@@ -126,15 +122,6 @@
         flex-direction: column !important;
         background: var(--studio-bg) !important;
         box-sizing: border-box !important;
-      }
-      #studio-stage .w32-window.w32-embedded-primary > .w32-menubar {
-        width: 100% !important;
-        margin: 0 !important;
-        box-sizing: border-box !important;
-        flex-shrink: 0 !important;
-        background: var(--studio-menubar-bg) !important;
-        color: var(--studio-menubar-fg) !important;
-        border-bottom: 1px solid var(--studio-menubar-border) !important;
       }
       #studio-stage .w32-window.w32-embedded-primary > .w32-client {
         flex: 1 1 auto !important;
@@ -190,7 +177,10 @@
       }
       #studio-loader {
         position: fixed;
-        inset: 0;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100vw;
         height: 100vh;
         display: flex;
@@ -340,7 +330,7 @@
       (function () {
         var u = new URL(window.location.href);
         if (!u.searchParams.has('snapshot')) {
-          u.searchParams.set('snapshot', 'auth');
+          u.searchParams.set('snapshot', 'sidebar');
           window.history.replaceState(null, '', u.pathname + u.search + u.hash);
         }
 
@@ -395,6 +385,6 @@
         }, 500);
       })();
     </script>
-    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-menubar1"></script>
+    <script type="module" src="/vibestudio-runtime/vibestudio-runtime.js?v=20261224-f83c7f0f"></script>
   </body>
 </html>

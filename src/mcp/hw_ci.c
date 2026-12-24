@@ -3354,8 +3354,10 @@ static void execute_ci_run(ci_run *r) {
 		}
 		if (warm_ok) {
 			// Reuse it: the build directory inside it is already filled.
+			// Still populate bwrap read-only node_modules binds (nm_set is per-run).
 			warm_wt = 1;
 			cwd = warm_path;
+			need_dep_scan = 1;
 			clock_gettime(CLOCK_MONOTONIC, &wt1);
 			r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
 		} else {
