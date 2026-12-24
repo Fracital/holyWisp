@@ -1367,6 +1367,149 @@ static void test_post_body_skips_keepalive_pool(void) {
 	mock_backend_stop(&mb);
 }
 
+typedef struct ws_drain_client_args {
+	int fd;
+	_Atomic int upgraded;
+	_Atomic int sent_ping;
+	_Atomic int close_code;
+	char close_reason[64];
+	int ok;
+} ws_drain_client_args;
+
+static void *ws_drain_client_thread(void *ud) {
+	ws_drain_client_args *ca = ud;
+	uint8_t buf[1024];
+	size_t total = 0;
+	size_t head_end = 0;
+	if (recv_http_head(ca->fd, buf, sizeof(buf), &total, &head_end) != 0) return NULL;
+	char head_str[1024];
+	size_t copy = head_end < sizeof(head_str) - 1 ? head_end : sizeof(head_str) - 1;
+	memcpy(head_str, buf, copy);
+	head_str[copy] = '\0';
+	if (!strstr(head_str, "HTTP/1.1 101 Switching Protocols")) return NULL;
+	atomic_store(&ca->upgraded, 1);
+
+	// Pause briefly so activity timestamp advances measurably when the frame flows.
+	usleep(25000);
+	const char *msg = "keepalive-tick";
+	uint8_t mask[4] = {0x22, 0x33, 0x44, 0x55};
+	uint8_t frame[128];
+	size_t mlen = strlen(msg);
+	size_t hlen = hw_ws_write_header(frame, 1, HW_WS_TEXT, mlen, mask);
+	hw_ws_mask_copy(frame + hlen, (const uint8_t *)msg, mlen, mask, 0);
+	size_t flen = hlen + mlen;
+	if (send_all(ca->fd, frame, flen) != 0) return NULL;
+	uint8_t echo[128];
+	if (recv_exact(ca->fd, echo, flen) != 0) return NULL;
+	if (memcmp(echo, frame, flen) != 0) return NULL;
+	atomic_store(&ca->sent_ping, 1);
+
+	// Wait for RFC 6455 close frame sent by hw_rproxy_ws_close.
+	uint8_t hdr[2];
+	if (recv_exact(ca->fd, hdr, 2) != 0) return NULL;
+	if ((hdr[0] & 0x0f) != HW_WS_CLOSE) return NULL;
+	size_t plen = hdr[1] & 0x7f;
+	if (plen < 2 || plen > 66) return NULL;
+	uint8_t payload[66];
+	if (recv_exact(ca->fd, payload, plen) != 0) return NULL;
+	int code = ((int)payload[0] << 8) | payload[1];
+	atomic_store(&ca->close_code, code);
+	size_t rlen = plen - 2;
+	if (rlen >= sizeof(ca->close_reason)) rlen = sizeof(ca->close_reason) - 1;
+	memcpy(ca->close_reason, payload + 2, rlen);
+	ca->close_reason[rlen] = '\0';
+	shutdown(ca->fd, SHUT_WR);
+	ca->ok = 1;
+	return NULL;
+}
+
+static void test_websocket_drain_activity_and_close(void) {
+	mock_backend mb;
+	CHECK(mock_backend_start(&mb) == 0, "start backend");
+
+	hw_loop *loop = hw_loop_new();
+	CHECK(loop != NULL, "loop");
+
+	hw_upstream_pool pool;
+	hw_upstream_pool_init(&pool, "ws-drain");
+	CHECK(hw_upstream_pool_add_backend(&pool, "127.0.0.1", mb.port, 1, 1, 10, 0) == 0, "add backend");
+
+	hw_up_keepalive_pool ka;
+	hw_up_keepalive_init(&ka, 4, 30000);
+
+	const char *raw_req = "GET /@vite/client HTTP/1.1\r\n"
+	                      "Host: game.example.com\r\n"
+	                      "Upgrade: websocket\r\n"
+	                      "Connection: Upgrade\r\n"
+	                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+	                      "Sec-WebSocket-Version: 13\r\n"
+	                      "Sec-WebSocket-Protocol: vite-hmr\r\n"
+	                      "\r\n";
+	hw_http_request req;
+	CHECK(hw_http_parse_request((const uint8_t *)raw_req, strlen(raw_req), &req) > 0, "parse ws req");
+
+	int sv[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+	CHECK(hw_set_nonblock(sv[0]) == 0, "nonblock");
+
+	ws_drain_client_args ca;
+	memset(&ca, 0, sizeof(ca));
+	ca.fd = sv[1];
+	pthread_t cth;
+	CHECK(pthread_create(&cth, NULL, ws_drain_client_thread, &ca) == 0, "client thread");
+
+	done_state ds = {0, 0};
+	hw_rproxy_opts opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.loop = loop;
+	opts.pool = &pool;
+	opts.ka_pool = &ka;
+	opts.client_fd = sv[0];
+	opts.req = &req;
+	opts.client_ip = "192.0.2.100";
+	opts.on_done = on_rproxy_done;
+	opts.ud = &ds;
+
+	hw_rproxy *rp = hw_rproxy_start(&opts);
+	CHECK(rp != NULL, "rproxy_start");
+
+	uint64_t t_upgrade = 0;
+	uint64_t deadline = hw_now_ms() + 4000;
+	while (!atomic_load(&ca.upgraded) && hw_now_ms() < deadline) {
+		hw_loop_run_once(loop, 10);
+	}
+	CHECK_EQ(atomic_load(&ca.upgraded), 1);
+	CHECK_EQ(hw_rproxy_upgraded(rp), 1);
+	t_upgrade = hw_rproxy_last_activity_ms(rp);
+	CHECK(t_upgrade > 0, "last_activity_ms populated on upgrade");
+
+	while (!atomic_load(&ca.sent_ping) && hw_now_ms() < deadline) {
+		hw_loop_run_once(loop, 10);
+	}
+	CHECK_EQ(atomic_load(&ca.sent_ping), 1);
+	uint64_t t_active = hw_rproxy_last_activity_ms(rp);
+	CHECK(t_active > t_upgrade, "last_activity_ms advances on active ws traffic (%llu > %llu)",
+	      (unsigned long long)t_active, (unsigned long long)t_upgrade);
+
+	// Graceful drain close handshake uses RFC 6455 1001 Going Away instead of 1012.
+	CHECK_EQ(hw_rproxy_ws_close_sent(rp), 0);
+	CHECK_EQ(hw_rproxy_ws_close(rp, 1001, "going away", 0), 1);
+	CHECK_EQ(hw_rproxy_ws_close_sent(rp), 1);
+
+	drive_until_done(loop, &ds, 4000);
+	pthread_join(cth, NULL);
+	CHECK_EQ(ca.ok, 1);
+	CHECK_EQ(atomic_load(&ca.close_code), 1001);
+	CHECK(strcmp(ca.close_reason, "going away") == 0, "close reason: %s", ca.close_reason);
+
+	hw_rproxy_free(rp);
+	close(sv[0]);
+	close(sv[1]);
+	hw_up_keepalive_drain(&ka);
+	hw_loop_free(loop);
+	mock_backend_stop(&mb);
+}
+
 int main(void) {
 	RUN(test_http_get_and_keepalive);
 	RUN(test_range_streaming);
@@ -1379,6 +1522,7 @@ int main(void) {
 	RUN(test_keepalive_liveness_always_checked);
 	RUN(test_backend_conn_close_not_parked);
 	RUN(test_post_body_skips_keepalive_pool);
+	RUN(test_websocket_drain_activity_and_close);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }
