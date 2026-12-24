@@ -27,7 +27,10 @@
 #define HW_CI_DEFAULT_PUBLIC_URL "https://ci.eli.gift"
 #define HW_CI_DEFAULT_RUNS_DIR   "/var/tmp/holywisp-ci/runs"
 #define HW_CI_DEFAULT_CACHE_DIR  "/var/tmp/holywisp-ci/cache"
-#define HW_CI_DEFAULT_WORK_DIR   "/tmp/holywisp-ci/work"
+#define HW_CI_DEFAULT_TMP_ROOT   "/tmp/holywisp-ci"
+#define HW_CI_DEFAULT_WORK_DIR   HW_CI_DEFAULT_TMP_ROOT "/work"
+#define HW_CI_DEFAULT_OUT_DIR    HW_CI_DEFAULT_TMP_ROOT "/out"
+#define HW_CI_DEFAULT_WINE_DIR   HW_CI_DEFAULT_TMP_ROOT "/wine"
 #define HW_CI_DEFAULT_UI_DIR     "/home/dev/src/holyWisp/tools/ci-astro/dist"
 #define HW_CI_MAX_CONCURRENCY    3
 
