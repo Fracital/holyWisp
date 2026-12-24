@@ -3978,7 +3978,7 @@ static int http_process(hw_conn *c) {
 
 	int cf_on_loopback = (has_cf_ip && hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
 	c->http_keepalive = (!req.is_websocket && !req.conn_close && (req.http_minor >= 1 || req.conn_keepalive) &&
-	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback)
+	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback && !atomic_load(&srv->draining))
 	                        ? 1
 	                        : 0;
 
