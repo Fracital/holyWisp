@@ -516,10 +516,10 @@ static void mkdir_p(const char *dir) {
 #define HW_CI_HARD_MAX_JOBS    16
 #define HW_CI_MIN_JOBS         1
 
-// The address-space ceiling for one sandboxed step, in MB. A build that goes wrong
-// must not take the box with it: the box had 12.8G of swap and a runaway compiler
-// storm used all of it. 24G leaves headroom for V8/Vite 8 virtual reservations.
-#define HW_CI_SANDBOX_AS_LIMIT_MB 24576
+// Disable the virtual address-space ceiling by default because ASan (16 TB shadow),
+// WebAssembly.Memory cages, and V8/Vite 8 reserve large virtual ranges even at low RSS.
+// Operators can still set HW_CI_SANDBOX_AS_LIMIT_MB to a positive MB limit when needed.
+#define HW_CI_SANDBOX_AS_LIMIT_MB 0
 
 static int parse_positive_jobs_env(const char *name) {
 	const char *v = getenv(name);
