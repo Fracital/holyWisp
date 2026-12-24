@@ -60,7 +60,7 @@ extern int snprintf(char *buf, size_t cap, const char *fmt, ...);
 #define UI_CTX_TARGET_LEN        16u
 #define UI_SETTING_VAL_LEN       32u
 #define UI_UNDO_CAP              16u
-#define UI_TEMPLATE_COUNT        18u
+#define UI_TEMPLATE_COUNT        16u
 #define UI_TAB_COUNT             6u
 #define UI_STUDIO_SETTINGS_COUNT 11u
 #define UI_BETA_FEATURES_COUNT   8u
@@ -95,6 +95,7 @@ typedef struct RbxUiTemplate {
 
 typedef struct RbxUiGame {
 	uint32_t place_id;
+	char place_id_str[24];
 	char name[UI_GAME_NAME_LEN];
 	char desc[UI_GAME_DESC_LEN];
 } RbxUiGame;
@@ -241,26 +242,24 @@ static RbxSceneSnapshot g_undo_stack[UI_UNDO_CAP];
 static RbxSceneSnapshot g_redo_stack[UI_UNDO_CAP];
 static char g_ui_json[UI_JSON_CAP];
 
-/* ---- All 18 authentic Roblox Studio 0.578 templates ---- */
+/* ---- All 16 official Roblox Studio templates (develop.roblox.com/v1/gametemplates) ---- */
 static const RbxUiTemplate k_templates[UI_TEMPLATE_COUNT] = {
-    {0u, "Baseplate", "Theme", "Empty sunlit baseplate with a SpawnLocation", "#4e8bd6"},
-    {1u, "Classic Baseplate", "Theme", "Classic stud-textured grey baseplate", "#7e8794"},
-    {2u, "Flat Terrain", "Theme", "Smooth grassy voxel terrain plane", "#4f9d58"},
-    {3u, "Village", "Theme", "Cozy hillside village with timber cottages", "#8a6b4d"},
-    {4u, "Castle", "Theme", "Stone fortress with keep, walls, and courtyard", "#6e737c"},
-    {5u, "Suburban", "Theme", "Neighborhood street with houses and yards", "#5da86e"},
-    {6u, "Racing", "Gameplay", "Asphalt oval track with checkered start line", "#d65a4e"},
-    {7u, "Pirate Island", "Theme", "Tropical cove with dock, palms, and ship", "#2f9aa8"},
-    {8u, "Western", "Theme", "Desert canyon town with saloon and boardwalk", "#c48244"},
-    {9u, "City", "Theme", "Downtown avenues lined with glass skyscrapers", "#486b8f"},
-    {10u, "Obby", "Gameplay", "Obstacle course with floating jump stages", "#e08a2b"},
-    {11u, "Starting Place", "Gameplay", "Default starter template with spawn pad", "#5a82c9"},
-    {12u, "Line Runner", "Gameplay", "Side-scrolling speed platformer track", "#4a65d4"},
-    {13u, "Infinite Runner", "Gameplay", "Three-lane endless runner corridor", "#8957d6"},
-    {14u, "Move It Simulator", "Gameplay", "Active arena with movement challenge pads", "#36a39a"},
-    {15u, "Capture The Flag", "Gameplay", "Symmetrical red vs blue team flag bases", "#c94f58"},
-    {16u, "Combat", "Gameplay", "Balanced arena with cover walls and spawns", "#b84b44"},
-    {17u, "Concert Experience", "Theme", "Outdoor stage with trusses, lights, and crowd", "#7a4cc2"},
+    {0u, "Baseplate", "Generic", "Empty sunlit baseplate with a SpawnLocation", "#4e8bd6"},
+    {1u, "Classic Baseplate", "Generic", "Classic stud-textured grey baseplate", "#7e8794"},
+    {2u, "Flat Terrain", "Generic", "Smooth grassy voxel terrain plane", "#4f9d58"},
+    {3u, "Platformer", "Gameplay", "3D platformer template with coins and checkpoints", "#4a65d4"},
+    {4u, "Laser Tag", "Gameplay", "First-person team laser tag arena", "#d65a4e"},
+    {5u, "[Studio Beta] Boneheads", "Gameplay", "Studio Beta action template", "#8957d6"},
+    {6u, "UGC Homestore", "Theme", "Showcase storefront template for UGC items", "#7a4cc2"},
+    {7u, "FPS System", "Gameplay", "First-person shooter system template", "#b84b44"},
+    {8u, "Racing", "Gameplay", "Asphalt track with checkered start line", "#d65a4e"},
+    {9u, "Classic Obby", "Gameplay", "Obstacle course with floating jump stages", "#e08a2b"},
+    {10u, "Village", "Theme", "Cozy hillside village with timber cottages", "#8a6b4d"},
+    {11u, "Castle", "Theme", "Stone fortress with keep, walls, and courtyard", "#6e737c"},
+    {12u, "Suburban", "Theme", "Neighborhood street with houses and yards", "#5da86e"},
+    {13u, "Pirate Island", "Theme", "Tropical cove with dock, palms, and ship", "#2f9aa8"},
+    {14u, "Starting Place", "Theme", "Default starter template with spawn pad", "#5a82c9"},
+    {15u, "Modern City", "Theme", "Downtown avenues lined with glass skyscrapers", "#486b8f"},
 };
 
 /* ---- Ribbon tables from RobloxStudioRibbon.xml (0.578) ---- */
@@ -1027,100 +1026,82 @@ static void ui_build_template_scene(uint32_t tmpl_id) {
 		br = 163u;
 		bg = 162u;
 		bb = 165u;
-	} /* Classic */
-	else if (tmpl_id == 2u || tmpl_id == 3u || tmpl_id == 5u) {
+	} /* Classic Baseplate */
+	else if (tmpl_id == 2u || tmpl_id == 10u || tmpl_id == 12u) {
 		br = 75u;
 		bg = 132u;
 		bb = 68u;
-	} /* Grass */
-	else if (tmpl_id == 7u) {
+	} /* Grass: Flat Terrain, Village, Suburban */
+	else if (tmpl_id == 13u) {
 		br = 44u;
 		bg = 134u;
 		bb = 168u;
-	} /* Water */
-	else if (tmpl_id == 8u) {
-		br = 194u;
-		bg = 148u;
-		bb = 96u;
-	} /* Desert */
-	else if (tmpl_id == 9u || tmpl_id == 6u) {
+	} /* Water: Pirate Island */
+	else if (tmpl_id == 8u || tmpl_id == 15u) {
 		br = 72u;
 		bg = 74u;
 		bb = 78u;
-	} /* Asphalt */
-	else if (tmpl_id == 17u) {
+	} /* Asphalt: Racing, Modern City */
+	else if (tmpl_id == 6u) {
 		br = 54u;
 		bg = 58u;
 		bb = 66u;
-	} /* Stage ground */
+	} /* Homestore floor */
 
 	(void)ui_add_part("Baseplate", "Part", 0.0f, -2.0f, 0.0f, bsx, bsy, bsz, br, bg, bb, 1u, 1u);
 	uint32_t spawn_id = ui_add_part("SpawnLocation", "SpawnLocation", 0.0f, 0.5f, 0.0f, 12.0f, 1.0f, 12.0f, 200u, 202u,
 	                                206u, 1u, 1u);
 
 	switch (tmpl_id) {
-	case 3u: /* Village */
-		(void)ui_add_part("CottageWall", "Part", -18.0f, 5.0f, -14.0f, 14.0f, 10.0f, 12.0f, 212u, 198u, 174u, 1u, 1u);
-		(void)ui_add_part("CottageRoof", "WedgePart", -18.0f, 12.0f, -14.0f, 16.0f, 5.0f, 14.0f, 152u, 72u, 52u, 1u,
-		                  1u);
-		(void)ui_add_part("TownWell", "Part", 14.0f, 2.5f, -10.0f, 6.0f, 5.0f, 6.0f, 130u, 132u, 138u, 1u, 1u);
+	case 3u: /* Platformer */
+		(void)ui_add_part("Platform1", "Part", 0.0f, 2.0f, -14.0f, 10.0f, 1.5f, 10.0f, 74u, 101u, 212u, 1u, 1u);
+		(void)ui_add_part("Platform2", "Part", 0.0f, 4.5f, -28.0f, 10.0f, 1.5f, 10.0f, 75u, 175u, 85u, 1u, 1u);
 		break;
-	case 4u: /* Castle */
-		(void)ui_add_part("KeepTower", "Part", 0.0f, 14.0f, -24.0f, 18.0f, 28.0f, 18.0f, 138u, 140u, 146u, 1u, 1u);
-		(void)ui_add_part("WestWall", "Part", -22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
-		(void)ui_add_part("EastWall", "Part", 22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
+	case 4u: /* Laser Tag */
+	case 7u: /* FPS System */
+		(void)ui_add_part("CoverWest", "Part", -14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
+		(void)ui_add_part("CoverEast", "Part", 14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
 		break;
-	case 5u: /* Suburban */
-		(void)ui_add_part("HouseA", "Part", -20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 224u, 212u, 188u, 1u, 1u);
-		(void)ui_add_part("HouseB", "Part", 20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 178u, 198u, 214u, 1u, 1u);
-		(void)ui_add_part("Road", "Part", 0.0f, 0.1f, 18.0f, 120.0f, 0.2f, 16.0f, 64u, 66u, 72u, 1u, 1u);
+	case 6u: /* UGC Homestore */
+		(void)ui_add_part("DisplayDeck", "Part", 0.0f, 1.5f, -18.0f, 32.0f, 3.0f, 18.0f, 64u, 68u, 78u, 1u, 1u);
+		(void)ui_add_part("Backdrop", "Part", 0.0f, 10.0f, -28.0f, 32.0f, 16.0f, 2.0f, 118u, 68u, 196u, 1u, 1u);
 		break;
-	case 6u: /* Racing */
+	case 8u: /* Racing */
 		(void)ui_add_part("StartArch", "Part", 0.0f, 8.0f, -16.0f, 28.0f, 2.0f, 2.0f, 218u, 64u, 56u, 1u, 1u);
 		(void)ui_add_part("LeftPillar", "Part", -13.0f, 4.0f, -16.0f, 2.0f, 8.0f, 2.0f, 232u, 232u, 236u, 1u, 1u);
 		(void)ui_add_part("RightPillar", "Part", 13.0f, 4.0f, -16.0f, 2.0f, 8.0f, 2.0f, 232u, 232u, 236u, 1u, 1u);
 		break;
-	case 7u: /* Pirate Island */
-		(void)ui_add_part("SandIsland", "Part", 0.0f, 0.8f, -14.0f, 46.0f, 2.4f, 42.0f, 224u, 200u, 142u, 1u, 1u);
-		(void)ui_add_part("Dock", "Part", 0.0f, 0.6f, 14.0f, 8.0f, 1.0f, 24.0f, 134u, 96u, 62u, 1u, 1u);
-		(void)ui_add_part("TreasureChest", "Part", 10.0f, 2.8f, -18.0f, 4.0f, 2.4f, 3.0f, 184u, 128u, 44u, 1u, 1u);
-		break;
-	case 8u: /* Western */
-		(void)ui_add_part("Saloon", "Part", -18.0f, 7.0f, -16.0f, 18.0f, 14.0f, 14.0f, 166u, 114u, 68u, 1u, 1u);
-		(void)ui_add_part("SheriffOffice", "Part", 18.0f, 6.0f, -16.0f, 14.0f, 12.0f, 12.0f, 148u, 102u, 62u, 1u, 1u);
-		break;
-	case 9u: /* City */
-		(void)ui_add_part("TowerA", "Part", -24.0f, 22.0f, -24.0f, 16.0f, 44.0f, 16.0f, 96u, 124u, 152u, 1u, 1u);
-		(void)ui_add_part("TowerB", "Part", 24.0f, 18.0f, -22.0f, 16.0f, 36.0f, 16.0f, 118u, 136u, 158u, 1u, 1u);
-		(void)ui_add_part("Plaza", "Part", 0.0f, 0.2f, -10.0f, 28.0f, 0.4f, 28.0f, 188u, 190u, 194u, 1u, 1u);
-		break;
-	case 10u: /* Obby */
+	case 9u: /* Classic Obby */
 		(void)ui_add_part("Stage1", "Part", 0.0f, 2.0f, -14.0f, 8.0f, 1.5f, 8.0f, 232u, 136u, 44u, 1u, 1u);
 		(void)ui_add_part("Stage2", "Part", 0.0f, 4.0f, -26.0f, 8.0f, 1.5f, 8.0f, 240u, 200u, 48u, 1u, 1u);
 		(void)ui_add_part("Stage3", "Part", 0.0f, 6.0f, -38.0f, 8.0f, 1.5f, 8.0f, 75u, 175u, 85u, 1u, 1u);
 		(void)ui_add_part("FinishPad", "Part", 0.0f, 8.0f, -52.0f, 12.0f, 1.5f, 12.0f, 48u, 138u, 218u, 1u, 1u);
 		break;
-	case 12u: /* Line Runner */
-	case 13u: /* Infinite Runner */
-		(void)ui_add_part("Track", "Part", 0.0f, 0.5f, -32.0f, 18.0f, 1.0f, 72.0f, 124u, 128u, 148u, 1u, 1u);
-		(void)ui_add_part("Barrier1", "Part", -4.0f, 2.5f, -20.0f, 4.0f, 3.0f, 2.0f, 214u, 68u, 64u, 1u, 1u);
-		(void)ui_add_part("Barrier2", "Part", 4.0f, 2.5f, -36.0f, 4.0f, 3.0f, 2.0f, 214u, 68u, 64u, 1u, 1u);
+	case 10u: /* Village */
+		(void)ui_add_part("CottageWall", "Part", -18.0f, 5.0f, -14.0f, 14.0f, 10.0f, 12.0f, 212u, 198u, 174u, 1u, 1u);
+		(void)ui_add_part("CottageRoof", "WedgePart", -18.0f, 12.0f, -14.0f, 16.0f, 5.0f, 14.0f, 152u, 72u, 52u, 1u,
+		                  1u);
+		(void)ui_add_part("TownWell", "Part", 14.0f, 2.5f, -10.0f, 6.0f, 5.0f, 6.0f, 130u, 132u, 138u, 1u, 1u);
 		break;
-	case 14u: /* Move It Simulator */
-		(void)ui_add_part("JumpPad", "Part", 14.0f, 1.0f, -12.0f, 8.0f, 2.0f, 8.0f, 52u, 184u, 168u, 1u, 1u);
-		(void)ui_add_part("SprintRamp", "WedgePart", -14.0f, 3.0f, -12.0f, 10.0f, 6.0f, 12.0f, 232u, 186u, 64u, 1u, 1u);
+	case 11u: /* Castle */
+		(void)ui_add_part("KeepTower", "Part", 0.0f, 14.0f, -24.0f, 18.0f, 28.0f, 18.0f, 138u, 140u, 146u, 1u, 1u);
+		(void)ui_add_part("WestWall", "Part", -22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
+		(void)ui_add_part("EastWall", "Part", 22.0f, 8.0f, -24.0f, 26.0f, 16.0f, 4.0f, 128u, 130u, 136u, 1u, 1u);
 		break;
-	case 15u: /* Capture The Flag */
-		(void)ui_add_part("RedBase", "Part", -32.0f, 2.0f, 0.0f, 16.0f, 4.0f, 16.0f, 196u, 52u, 48u, 1u, 1u);
-		(void)ui_add_part("BlueBase", "Part", 32.0f, 2.0f, 0.0f, 16.0f, 4.0f, 16.0f, 34u, 104u, 192u, 1u, 1u);
+	case 12u: /* Suburban */
+		(void)ui_add_part("HouseA", "Part", -20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 224u, 212u, 188u, 1u, 1u);
+		(void)ui_add_part("HouseB", "Part", 20.0f, 6.0f, -18.0f, 16.0f, 12.0f, 14.0f, 178u, 198u, 214u, 1u, 1u);
+		(void)ui_add_part("Road", "Part", 0.0f, 0.1f, 18.0f, 120.0f, 0.2f, 16.0f, 64u, 66u, 72u, 1u, 1u);
 		break;
-	case 16u: /* Combat */
-		(void)ui_add_part("CoverWest", "Part", -14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
-		(void)ui_add_part("CoverEast", "Part", 14.0f, 3.0f, -14.0f, 10.0f, 6.0f, 2.0f, 140u, 142u, 148u, 1u, 1u);
+	case 13u: /* Pirate Island */
+		(void)ui_add_part("SandIsland", "Part", 0.0f, 0.8f, -14.0f, 46.0f, 2.4f, 42.0f, 224u, 200u, 142u, 1u, 1u);
+		(void)ui_add_part("Dock", "Part", 0.0f, 0.6f, 14.0f, 8.0f, 1.0f, 24.0f, 134u, 96u, 62u, 1u, 1u);
+		(void)ui_add_part("TreasureChest", "Part", 10.0f, 2.8f, -18.0f, 4.0f, 2.4f, 3.0f, 184u, 128u, 44u, 1u, 1u);
 		break;
-	case 17u: /* Concert Experience */
-		(void)ui_add_part("StageDeck", "Part", 0.0f, 2.0f, -24.0f, 38.0f, 4.0f, 22.0f, 38u, 40u, 48u, 1u, 1u);
-		(void)ui_add_part("Backdrop", "Part", 0.0f, 12.0f, -34.0f, 36.0f, 18.0f, 2.0f, 118u, 68u, 196u, 1u, 1u);
+	case 15u: /* Modern City */
+		(void)ui_add_part("TowerA", "Part", -24.0f, 22.0f, -24.0f, 16.0f, 44.0f, 16.0f, 96u, 124u, 152u, 1u, 1u);
+		(void)ui_add_part("TowerB", "Part", 24.0f, 18.0f, -22.0f, 16.0f, 36.0f, 16.0f, 118u, 136u, 158u, 1u, 1u);
+		(void)ui_add_part("Plaza", "Part", 0.0f, 0.2f, -10.0f, 28.0f, 0.4f, 28.0f, 188u, 190u, 194u, 1u, 1u);
 		break;
 	default:
 		break;
@@ -1362,15 +1343,35 @@ void rbx_studio_wasm_clear_games(void) {
 	g_ui.game_count = 0u;
 }
 
-void rbx_studio_wasm_add_game(uint32_t place_id, const char *name, const char *desc) {
+static int ui_is_digits(const char *s) {
+	if (!s || s[0] == '\0') return 0;
+	for (size_t i = 0u; s[i] != '\0'; ++i) {
+		if (s[i] < '0' || s[i] > '9') return 0;
+	}
+	return 1;
+}
+
+void rbx_studio_wasm_add_game_str(const char *place_id_str, const char *name, const char *desc) {
 	ensure_init();
 	if (g_ui.game_count >= UI_MAX_GAMES) {
 		return;
 	}
 	RbxUiGame *g = &g_ui.games[g_ui.game_count++];
-	g->place_id = place_id;
+	uint64_t pid64 = 0u;
+	const char *pid_src = (place_id_str && ui_is_digits(place_id_str)) ? place_id_str : "0";
+	for (size_t i = 0u; pid_src[i] != '\0'; ++i) {
+		pid64 = pid64 * 10u + (uint64_t)(pid_src[i] - '0');
+	}
+	g->place_id = (uint32_t)pid64;
+	ui_copy(g->place_id_str, sizeof(g->place_id_str), pid_src);
 	ui_copy(g->name, UI_GAME_NAME_LEN, name ? name : "Untitled Place");
 	ui_copy(g->desc, UI_GAME_DESC_LEN, desc ? desc : "");
+}
+
+void rbx_studio_wasm_add_game(uint32_t place_id, const char *name, const char *desc) {
+	char buf[24];
+	snprintf(buf, sizeof(buf), "%u", place_id);
+	rbx_studio_wasm_add_game_str(buf, name, desc);
 }
 
 void rbx_studio_wasm_camera_orbit(float dyaw, float dpitch) {
@@ -1590,18 +1591,60 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		g_ui.start_subtab = id;
 		return 1u;
 
-	case 5u: /* open template by index (0..17) */
+	case 5u: /* open template by index (0..15) */
 		if (id >= UI_TEMPLATE_COUNT) return 0u;
 		ui_build_template_scene(id);
 		ui_open_place_common(k_templates[id].name, k_templates[id].name);
 		return 1u;
 
-	case 6u: { /* open game by place_id */
-		const char *title = "Untitled Place";
-		for (uint32_t i = 0u; i < g_ui.game_count; ++i) {
-			if (g_ui.games[i].place_id == id) {
-				title = g_ui.games[i].name;
-				break;
+	case 6u: { /* open game by 64-bit string place_id (arg = "<id>" or "<id>|<title>"), place_id, or index */
+		char pid_arg[24];
+		const char *title_arg = NULL;
+		pid_arg[0] = '\0';
+		if (arg && arg[0] != '\0') {
+			size_t n = 0u;
+			while (arg[n] != '\0' && arg[n] != '|' && n + 1u < sizeof(pid_arg)) {
+				pid_arg[n] = arg[n];
+				n++;
+			}
+			pid_arg[n] = '\0';
+			const char *sep = arg;
+			while (*sep != '\0' && *sep != '|') sep++;
+			if (*sep == '|' && sep[1] != '\0') title_arg = sep + 1;
+		}
+
+		const char *title = NULL;
+		if (pid_arg[0] != '\0') {
+			for (uint32_t i = 0u; i < g_ui.game_count; ++i) {
+				if (strcmp(g_ui.games[i].place_id_str, pid_arg) == 0) {
+					title = g_ui.games[i].name;
+					break;
+				}
+			}
+		}
+		if (!title && id > 0u) {
+			for (uint32_t i = 0u; i < g_ui.game_count; ++i) {
+				if (g_ui.games[i].place_id == id) {
+					title = g_ui.games[i].name;
+					break;
+				}
+			}
+		}
+		if (!title && (pid_arg[0] == '\0' || strcmp(pid_arg, "0") == 0) && id < g_ui.game_count) {
+			title = g_ui.games[id].name;
+		}
+		char fallback_title[UI_TITLE_LEN];
+		if (!title) {
+			if (title_arg && title_arg[0] != '\0') {
+				title = title_arg;
+			} else if (pid_arg[0] != '\0' && strcmp(pid_arg, "0") != 0) {
+				snprintf(fallback_title, sizeof(fallback_title), "Place %s", pid_arg);
+				title = fallback_title;
+			} else if (id > 0u) {
+				snprintf(fallback_title, sizeof(fallback_title), "Place %u", id);
+				title = fallback_title;
+			} else {
+				title = "Untitled Place";
 			}
 		}
 		if (g_ui.part_count == 0u) {
@@ -2134,7 +2177,7 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 	jb_raw(&jb, ",\"gizmoTool\":");
 	jb_uint(&jb, g_ui.active_tool);
 
-	/* templates (18) */
+	/* templates (16) */
 	jb_raw(&jb, ",\"templates\":[");
 	for (uint32_t i = 0u; i < UI_TEMPLATE_COUNT; ++i) {
 		if (i > 0u) jb_char(&jb, ',');
@@ -2157,7 +2200,11 @@ const char *rbx_studio_wasm_render_ui_json(void) {
 	for (uint32_t i = 0u; i < g_ui.game_count; ++i) {
 		if (i > 0u) jb_char(&jb, ',');
 		jb_raw(&jb, "{\"placeId\":");
-		jb_uint(&jb, g_ui.games[i].place_id);
+		if (ui_is_digits(g_ui.games[i].place_id_str)) {
+			jb_raw(&jb, g_ui.games[i].place_id_str);
+		} else {
+			jb_uint(&jb, g_ui.games[i].place_id);
+		}
 		jb_raw(&jb, ",\"name\":");
 		jb_str(&jb, g_ui.games[i].name);
 		jb_raw(&jb, ",\"desc\":");

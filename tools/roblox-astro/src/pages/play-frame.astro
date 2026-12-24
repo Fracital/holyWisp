@@ -242,55 +242,53 @@ import '../styles/upstream/loading-overlay.css';
       #rbx-vc-hud {
         position: fixed;
         top: 12px;
-        right: 12px;
+        left: 154px;
         z-index: 40;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 10px 4px 6px;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
         border-radius: 999px;
-        background: rgba(25, 27, 29, 0.82);
-        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(18, 18, 21, 0.85);
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
         color: #f7f7f8;
-        font-family: 'Builder Sans', system-ui, sans-serif;
-        font-size: 12px;
-        font-weight: 600;
         cursor: pointer;
         user-select: none;
-        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        backdrop-filter: blur(8px);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
       }
 
       #rbx-vc-hud:hover {
-        background: rgba(35, 38, 42, 0.92);
-      }
-
-      #rbx-vc-hud[data-speaking='true'] {
-        border-color: #00b06f;
-        box-shadow: 0 0 0 2px rgba(0, 176, 111, 0.35);
+        background: rgba(28, 28, 34, 0.94);
       }
 
       #rbx-vc-hud[data-muted='true'] {
-        border-color: rgba(255, 255, 255, 0.14);
+        border-color: rgba(244, 63, 94, 0.85);
+        box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.35);
+      }
+
+      #rbx-vc-hud[data-muted='false'] {
+        border-color: rgba(255, 255, 255, 0.32);
         box-shadow: none;
       }
 
-      .rbx-vc-icon {
-        width: 28px;
-        height: 28px;
-        flex: 0 0 28px;
-        background-image: url('/icons/roblox/official/sprite-icon-default-voice-dark-theme-icon-voice-mic-muted.svg');
-        background-size: 56px 168px;
-        background-repeat: no-repeat;
-        background-position: -28px -140px;
+      #rbx-vc-hud[data-speaking='true'] {
+        border-color: #00e676;
+        box-shadow: 0 0 0 2px rgba(0, 230, 118, 0.45);
       }
 
-      #rbx-vc-hud[data-muted='false'] .rbx-vc-icon {
-        background-position: -28px -112px;
+      .rbx-vc-svg {
+        width: 18px;
+        height: 18px;
+        display: block;
+        pointer-events: none;
       }
 
-      #rbx-vc-peers {
-        color: #bdbebe;
-        font-variant-numeric: tabular-nums;
+      #rbx-vc-hud[data-muted='true'] .rbx-vc-svg-live,
+      #rbx-vc-hud[data-muted='false'] .rbx-vc-svg-muted {
+        display: none;
       }
 
       html[data-studio-embed='true'] #loading-cancel,
@@ -359,10 +357,20 @@ import '../styles/upstream/loading-overlay.css';
         </div>
       </div>
 
-      <button id="rbx-vc-hud" type="button" data-muted="true" data-speaking="false" aria-label="Toggle Voice Chat microphone" title="Voice Chat (Muted)">
-        <span class="rbx-vc-icon" aria-hidden="true"></span>
-        <span id="rbx-vc-label">Mic Off</span>
-        <span id="rbx-vc-peers">0</span>
+      <button id="rbx-vc-hud" type="button" data-muted="true" data-speaking="false" aria-label="Toggle Voice Chat microphone" title="Voice Chat: Muted (0 peers)">
+        <svg class="rbx-vc-svg rbx-vc-svg-live" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
+        <svg class="rbx-vc-svg rbx-vc-svg-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="2" y1="2" x2="22" y2="22" />
+          <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+          <path d="M5 10v2a7 7 0 0 0 12 5" />
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
       </button>
       <div id="rbx-vc-audio-sink" hidden aria-hidden="true"></div>
     </div>
@@ -1217,7 +1225,21 @@ import '../styles/upstream/loading-overlay.css';
         }
 
         async function ensureRealRoomAndTicket() {
-          if (!needsRoomBootstrap) return true;
+          const broadcastRoom = () => {
+            if (!studioLiveChan) return;
+            try {
+              studioLiveChan.postMessage({
+                type: 'play_frame_room',
+                roomId: roomIdStr,
+                placeId: String(numericPlaceId),
+                username: activeUser.username || 'Guest',
+              });
+            } catch {}
+          };
+          if (!needsRoomBootstrap) {
+            broadcastRoom();
+            return true;
+          }
           try {
             let targetPlace = '';
             const placesRes = await origFetch('/rcc/places', {
@@ -1284,6 +1306,7 @@ import '../styles/upstream/loading-overlay.css';
               }
               document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
             } catch {}
+            broadcastRoom();
             return true;
           } catch {
             return false;
@@ -1488,17 +1511,18 @@ import '../styles/upstream/loading-overlay.css';
 
           // Real Cloudflare Realtime SFU + TURN spatial voice chat (wired by roblox-voice.ts)
           const safeRoom = roomIdStr.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60) || `room-${numericPlaceId}`;
+          const uidForVoice = Number(activeUser.userId || 0) || 0;
           if (window.__robloxVoice) {
             void window.__robloxVoice.join({
               roomId: safeRoom,
-              userId: Number(activeUser.id) || 0,
+              userId: uidForVoice,
               displayName: activeUser.displayName || activeUser.username || 'Player',
               muted: true,
             });
           } else {
             window.__robloxVoiceConfig = {
               roomId: safeRoom,
-              userId: Number(activeUser.id) || 0,
+              userId: uidForVoice,
               displayName: activeUser.displayName || activeUser.username || 'Player',
             };
           }
@@ -1511,38 +1535,93 @@ import '../styles/upstream/loading-overlay.css';
       import { createRobloxVoiceClient } from '../lib/roblox-voice';
 
       const vcBtn = document.getElementById('rbx-vc-hud');
-      const vcLabel = document.getElementById('rbx-vc-label');
-      const vcPeersEl = document.getElementById('rbx-vc-peers');
       const vcAudioSink = document.getElementById('rbx-vc-audio-sink');
 
       if (vcBtn) {
+        const formatVcTitle = (muted: boolean, speaking: boolean, peerCount: number, error: string | null) => {
+          const peersTxt = `${peerCount} ${peerCount === 1 ? 'peer' : 'peers'}`;
+          if (error === 'mic_unavailable') return `Voice Chat: Mic Unavailable (${peersTxt})`;
+          if (speaking) return `Voice Chat: Speaking (${peersTxt})`;
+          return muted ? `Voice Chat: Muted (${peersTxt})` : `Voice Chat: Live (${peersTxt})`;
+        };
+
         const voice = createRobloxVoiceClient({
           audioSink: vcAudioSink,
           onStateChange(state) {
             vcBtn.setAttribute('data-muted', state.muted ? 'true' : 'false');
             vcBtn.setAttribute('data-speaking', state.speaking ? 'true' : 'false');
-            vcBtn.title = state.muted ? 'Voice Chat (Muted)' : 'Voice Chat (Live)';
-            if (vcLabel) {
-              if (state.error === 'mic_unavailable') vcLabel.textContent = 'No Mic';
-              else vcLabel.textContent = state.muted ? 'Mic Off' : 'Mic On';
-            }
-            if (vcPeersEl) vcPeersEl.textContent = String(state.peerCount);
+            const tip = formatVcTitle(state.muted, state.speaking, state.peerCount, state.error);
+            vcBtn.title = tip;
+            vcBtn.setAttribute('aria-label', tip);
           },
         });
+
+        // Bridge live 3D player & peer positions into WebAudio HRTF listener/panners (80-stud proximity).
+        const onLocalPos = (ev: Event) => {
+          const d = (ev as CustomEvent<{
+            x: number; y: number; z: number;
+            lookX?: number; lookY?: number; lookZ?: number;
+          }>).detail;
+          if (d && Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.z)) {
+            voice.updatePosition(d);
+          }
+        };
+        const onPeerPos = (ev: Event) => {
+          const d = (ev as CustomEvent<{ peerId: string; x: number; y: number; z: number }>).detail;
+          if (d && d.peerId && Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.z)) {
+            voice.setPeerPosition(d.peerId, d.x, d.y, d.z);
+          }
+        };
+        window.addEventListener('rbx-voice-position', onLocalPos);
+        window.addEventListener('rbx-voice-peer-position', onPeerPos);
+        window.addEventListener('message', (ev) => {
+          if (ev.origin !== window.location.origin) return;
+          const m = ev.data;
+          if (!m || typeof m !== 'object') return;
+          if (m.type === 'voice_position' && Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)) {
+            voice.updatePosition({
+              x: m.x,
+              y: m.y,
+              z: m.z,
+              lookX: m.lookX,
+              lookY: m.lookY,
+              lookZ: m.lookZ,
+            });
+          } else if (
+            m.type === 'voice_peer_position' &&
+            typeof m.peerId === 'string' &&
+            Number.isFinite(m.x) &&
+            Number.isFinite(m.y) &&
+            Number.isFinite(m.z)
+          ) {
+            voice.setPeerPosition(m.peerId, m.x, m.y, m.z);
+          }
+        });
+
+        const winAny = window as unknown as {
+          __robloxVoiceUpdatePos?: (pos: {
+            x: number; y: number; z: number;
+            lookX?: number; lookY?: number; lookZ?: number;
+          }) => void;
+          __robloxVoiceUpdatePeerPos?: (peerId: string, x: number, y: number, z: number) => void;
+          __robloxVoiceConfig?: { roomId?: string; userId?: number; displayName?: string };
+        };
+        winAny.__robloxVoiceUpdatePos = (pos) => voice.updatePosition(pos);
+        winAny.__robloxVoiceUpdatePeerPos = (peerId, x, y, z) => voice.setPeerPosition(peerId, x, y, z);
 
         vcBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           void voice.setMuted(!voice.getState().muted);
         });
 
-        const pendingCfg = (window as unknown as {
-          __robloxVoiceConfig?: { roomId?: string; userId?: number; displayName?: string };
-        }).__robloxVoiceConfig;
+        const pendingCfg = winAny.__robloxVoiceConfig;
         if (pendingCfg) {
           void voice.join({ ...pendingCfg, muted: true });
         }
 
         window.addEventListener('pagehide', () => {
+          window.removeEventListener('rbx-voice-position', onLocalPos);
+          window.removeEventListener('rbx-voice-peer-position', onPeerPos);
           void voice.leave();
         });
       }

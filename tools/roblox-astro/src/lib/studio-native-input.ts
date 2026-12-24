@@ -19,6 +19,8 @@ export interface StudioNativeInputOpts {
   isDirty?: () => boolean;
   hasActivePopup?: () => boolean;
   isRunning?: () => boolean;
+  isPlayIframeActive?: () => boolean;
+  onStopPlay?: () => void;
   onFocusCamera?: () => void;
   onNotify?: (msg: string) => void;
 }
@@ -82,6 +84,8 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   const sig = ac.signal;
 
   const notify = (msg: string) => opts.onNotify?.(msg);
+  const isPlayActive = (): boolean =>
+    Boolean(opts.isPlayIframeActive?.() || document.getElementById('st-play-iframe'));
 
   async function readAndLoadFile(file: File): Promise<void> {
     const buf = await file.arrayBuffer();
@@ -270,6 +274,10 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
       );
       const inViewport = target === viewportEl || viewportEl.contains(target as Node);
 
+      if (inViewport && isPlayActive()) {
+        return;
+      }
+
       if (inExplorer) {
         const row = target?.closest('[data-explorer-id], [data-id]') as HTMLElement | null;
         const idRaw = row?.getAttribute('data-explorer-id') || row?.getAttribute('data-id');
@@ -309,6 +317,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   canvasEl.addEventListener(
     'mousedown',
     (ev) => {
+      if (isPlayActive()) return;
       lastX = ev.clientX;
       lastY = ev.clientY;
       if (ev.button === 0) {
@@ -335,6 +344,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   canvasEl.addEventListener(
     'auxclick',
     (ev) => {
+      if (isPlayActive()) return;
       if (ev.button === 1) {
         ev.preventDefault();
       }
@@ -345,6 +355,11 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener(
     'mousemove',
     (ev) => {
+      if (isPlayActive()) {
+        rightDown = false;
+        middleDown = false;
+        return;
+      }
       if (!rightDown && !middleDown) return;
       ev.preventDefault();
       const dx = ev.clientX - lastX;
@@ -366,6 +381,11 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener(
     'mouseup',
     (ev) => {
+      if (isPlayActive()) {
+        rightDown = false;
+        middleDown = false;
+        return;
+      }
       if (ev.button === 2) {
         if (rightDragged) {
           lastRightDragEndMs = Date.now();
@@ -380,6 +400,7 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   canvasEl.addEventListener(
     'wheel',
     (ev) => {
+      if (isPlayActive()) return;
       ev.preventDefault();
       cameraZoom(ev.deltaY * 0.05);
     },
@@ -388,6 +409,12 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
 
   // ---- Smooth WASD + Q/E camera fly loop ----
   function stepFly(ts: number): void {
+    if (isPlayActive()) {
+      heldKeys.clear();
+      flyRaf = 0;
+      lastFlyTs = 0;
+      return;
+    }
     if (!lastFlyTs) lastFlyTs = ts;
     const dt = Math.min(0.05, Math.max(0, (ts - lastFlyTs) / 1000));
     lastFlyTs = ts;
@@ -425,6 +452,15 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener(
     'keydown',
     (ev) => {
+      if (isPlayActive()) {
+        if (ev.key === 'F5' && ev.shiftKey) {
+          ev.preventDefault();
+          if (opts.onStopPlay) opts.onStopPlay();
+          else dispatchEvent(9, 25, '');
+        }
+        return;
+      }
+
       if (ev.key === 'Escape') {
         dispatchEvent(14, 0, '');
         dispatchEvent(15, 0, '');
@@ -542,6 +578,11 @@ export function installStudioNativeInput(opts: StudioNativeInputOpts): StudioNat
   window.addEventListener(
     'keyup',
     (ev) => {
+      if (isPlayActive()) {
+        shiftHeld = false;
+        heldKeys.clear();
+        return;
+      }
       if (ev.key === 'Shift') {
         shiftHeld = false;
       }

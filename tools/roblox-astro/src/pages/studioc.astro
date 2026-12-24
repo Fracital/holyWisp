@@ -307,7 +307,27 @@ import '../lib/studio-ui-shell.css';
                   return { ok: false, text: 'failed to allocate Lua state', ms: performance.now() - t0 };
                 }
                 luaL_openlibs(L);
-                var lrc = luaL_loadstring(L, String(code));
+                var src = String(code);
+                var eq = '=';
+                while (src.indexOf(']' + eq + ']') !== -1) {
+                  eq += '=';
+                }
+                var wrapped =
+                  'local __out = {}\n' +
+                  'local print = function(...)\n' +
+                  '  local t = {}\n' +
+                  '  for i = 1, select(\'#\', ...) do t[i] = tostring(select(i, ...)) end\n' +
+                  '  __out[#__out + 1] = table.concat(t, \'\\t\')\n' +
+                  'end\n' +
+                  '_G.print = print\n' +
+                  'local __fn, __cerr = loadstring([' + eq + '[\n' + src + ']' + eq + '], \'=studioc\')\n' +
+                  'if not __fn then return \'__ERR_C:\' .. tostring(__cerr) end\n' +
+                  'local __ok, __ret = pcall(__fn)\n' +
+                  'if not __ok then return \'__ERR_R:\' .. tostring(__ret) end\n' +
+                  'if __ret ~= nil then __out[#__out + 1] = tostring(__ret) end\n' +
+                  'if #__out == 0 then return \'(nil)\' end\n' +
+                  'return table.concat(__out, \'\\n\')';
+                var lrc = luaL_loadstring(L, wrapped);
                 if (lrc !== 0) {
                   return {
                     ok: false,
@@ -324,6 +344,20 @@ import '../lib/studio-ui-shell.css';
                   };
                 }
                 var res = lua_tolstring(L, -1, 0);
+                if (res != null && res.indexOf('__ERR_C:') === 0) {
+                  return {
+                    ok: false,
+                    text: 'compile error: ' + res.slice(8),
+                    ms: performance.now() - t0,
+                  };
+                }
+                if (res != null && res.indexOf('__ERR_R:') === 0) {
+                  return {
+                    ok: false,
+                    text: 'runtime error: ' + res.slice(8),
+                    ms: performance.now() - t0,
+                  };
+                }
                 return {
                   ok: true,
                   text: res == null ? '(nil)' : String(res),

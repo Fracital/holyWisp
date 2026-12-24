@@ -385,7 +385,8 @@ textarea {
 }
 
 .st-qab-btn:disabled {
-  opacity: 0.38;
+  opacity: 0.35;
+  pointer-events: none;
   cursor: default;
 }
 
@@ -1017,10 +1018,18 @@ textarea {
   max-height: 2.25em;
 }
 
-.st-rib-btn:hover,
-.st-rib-large-btn:hover {
+.st-rib-btn:hover:not(:disabled),
+.st-rib-large-btn:hover:not(:disabled) {
   background: var(--st-btn-hover);
   border-color: var(--st-ribbon-border);
+}
+
+.st-rib-btn:disabled,
+.st-rib-large-btn:disabled,
+.st-rib-btn-small:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+  cursor: default;
 }
 
 .st-rib-btn.is-active,
@@ -1067,7 +1076,7 @@ textarea {
   text-align: left;
 }
 
-.st-rib-btn-small:hover {
+.st-rib-btn-small:hover:not(:disabled) {
   background: var(--st-btn-hover);
   border-color: var(--st-ribbon-border);
 }

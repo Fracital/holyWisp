@@ -54,6 +54,7 @@ export interface RobloxVoiceController {
   leave(): Promise<void>;
   setMuted(muted: boolean): Promise<boolean>;
   updatePosition(pos: VoicePosition): void;
+  setPeerPosition(peerId: string, x: number, y: number, z: number): void;
   getState(): VoiceState;
 }
 
@@ -274,13 +275,12 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       try {
         source = ctx.createMediaStreamSource(stream);
         panner = ctx.createPanner();
-        // Single attenuation owner: do not also scale WebAudio gain by external C11
-        // rbx_vc_compute_attenuation scalars on top of PannerNode (or set rolloffFactor = 0).
+        // Real Roblox 80-stud spatial proximity voice (single attenuation owner: PannerNode).
         panner.panningModel = 'HRTF';
         panner.distanceModel = 'inverse';
-        panner.refDistance = 8;
-        panner.maxDistance = 120;
-        panner.rolloffFactor = 1.25;
+        panner.refDistance = 7;
+        panner.maxDistance = 80;
+        panner.rolloffFactor = 1.4;
         source.connect(panner);
         panner.connect(ctx.destination);
         audio.muted = true;
@@ -571,6 +571,29 @@ export function createRobloxVoiceClient(callbacks: VoiceHudCallbacks = {}): Robl
       applyListenerPosition(pos);
       pendingPos = pos;
       flushPosition();
+    },
+
+    setPeerPosition(targetPeerId: string, x: number, y: number, z: number): void {
+      if (!targetPeerId || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      const existing = peers.get(targetPeerId);
+      if (existing) {
+        existing.hasPos = true;
+        existing.x = x;
+        existing.y = y;
+        existing.z = z;
+        applyPeerPanner(existing);
+      } else {
+        const tempPeer: VoicePeerState = {
+          peerId: targetPeerId,
+          muted: false,
+          hasPos: true,
+          x,
+          y,
+          z,
+        };
+        peers.set(targetPeerId, tempPeer);
+        applyPeerPanner(tempPeer);
+      }
     },
 
     getState(): VoiceState {

@@ -40,6 +40,7 @@ interface WasmExports {
   rbx_studio_wasm_set_user: (ptr: number) => void;
   rbx_studio_wasm_clear_games: () => void;
   rbx_studio_wasm_add_game: (placeId: number, namePtr: number, descPtr: number) => void;
+  rbx_studio_wasm_add_game_str?: (placeIdPtr: number, namePtr: number, descPtr: number) => void;
   rbx_studio_wasm_camera_orbit: (dyaw: number, dpitch: number) => void;
   rbx_studio_wasm_camera_move: (fwd: number, right: number, up: number) => void;
   rbx_studio_wasm_camera_zoom: (delta: number) => void;
@@ -152,6 +153,7 @@ interface StudioUiState {
   canUndo?: boolean;
   canRedo?: boolean;
   dirty?: boolean;
+  running?: boolean;
   gizmoTool?: number;
   studioSettings?: any[];
   gameSettings?: any;
@@ -313,23 +315,21 @@ function escapeHtml(s: string): string {
 
 const TEMPLATE_PLACE_IDS: Record<string, number> = {
   baseplate: 95206881,
-  'classic baseplate': 5157630963,
-  'flat terrain': 203783329,
-  village: 95206192,
-  castle: 95206451,
-  suburban: 95206600,
-  racing: 95205458,
-  'pirate island': 95206363,
-  western: 95206530,
-  city: 95206716,
-  obby: 95205938,
-  'starting place': 95206881,
-  'line runner': 377052002,
-  'infinite runner': 377052002,
-  'move it simulator': 5315046213,
-  'capture the flag': 95205688,
-  combat: 95205811,
-  'concert experience': 6897167394,
+  'classic baseplate': 6560363541,
+  'flat terrain': 95206192,
+  platformer: 18636963376,
+  'laser tag': 17823019220,
+  '[studio beta] boneheads': 84442400172515,
+  'ugc homestore': 110446511895848,
+  'fps system': 17823017290,
+  racing: 16078915506,
+  'classic obby': 203812057,
+  village: 520390648,
+  castle: 203810088,
+  suburban: 366130569,
+  'pirate island': 264719325,
+  'starting place': 379736082,
+  'modern city': 13165709401,
 };
 
 const placeThumbCache = new Map<number, string>();
@@ -492,6 +492,153 @@ export function bootStudioWasmUi(): void {
     }
   })();
   let playIframe: HTMLIFrameElement | null = null;
+  let liveRoomId = '';
+  let livePollTimer: number | null = null;
+  let livePollSeq = 0;
+  let livePlayers: Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> = [];
+  let liveDynParts: Array<{ id: number; name: string; className: string }> = [];
+  let liveChan: BroadcastChannel | null = null;
+
+  function ensureLiveChannel(): void {
+    if (liveChan || typeof BroadcastChannel === 'undefined') return;
+    liveChan = new BroadcastChannel('rbx-studio-live');
+    liveChan.addEventListener('message', (ev) => {
+      const msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'play_frame_room' || msg.type === 'play_frame_ready') {
+        const rid = String(msg.roomId || '').trim();
+        if (rid && rid !== liveRoomId) {
+          liveRoomId = rid;
+          if (playMode) {
+            void pollLiveRoom();
+          }
+        }
+      }
+    });
+  }
+
+  function clearLiveRoomState(): void {
+    if (livePollTimer !== null) {
+      window.clearInterval(livePollTimer);
+      livePollTimer = null;
+    }
+    livePollSeq++;
+    liveRoomId = '';
+    livePlayers = [];
+    liveDynParts = [];
+  }
+
+  function normalizeLivePlayers(raw: unknown): Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> {
+    if (!Array.isArray(raw)) return [];
+    const out: Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> = [];
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      if (typeof p === 'string' && p.trim()) {
+        out.push({ label: p.trim() });
+      } else if (p && typeof p === 'object') {
+        const obj = p as Record<string, unknown>;
+        const name = String(obj.username || obj.displayName || obj.name || '').trim();
+        const sid = Number(obj.sessionId || obj.id || 0);
+        const aid = Number(obj.accountId || obj.userId || 0);
+        const slot = obj.slot !== undefined ? Number(obj.slot) : undefined;
+        const label =
+          name ||
+          (aid !== 0 && Number.isFinite(aid)
+            ? `Player ${aid}`
+            : sid > 0 && Number.isFinite(sid)
+              ? `Player #${sid}`
+              : `Player ${i + 1}`);
+        out.push({
+          label,
+          sessionId: sid > 0 ? sid : undefined,
+          accountId: aid !== 0 ? aid : undefined,
+          slot: slot !== undefined && Number.isFinite(slot) ? slot : undefined,
+        });
+      }
+    }
+    return out;
+  }
+
+  function normalizeLiveDynParts(raw: unknown): Array<{ id: number; name: string; className: string }> {
+    if (!Array.isArray(raw)) return [];
+    const out: Array<{ id: number; name: string; className: string }> = [];
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      if (p && typeof p === 'object') {
+        const obj = p as Record<string, unknown>;
+        const id = Number(obj.id || i + 1);
+        const name = String(obj.name || '').trim() || `Part${id > 0 ? ` #${id}` : ''}`;
+        const className = String(obj.className || 'Part');
+        out.push({ id, name, className });
+      }
+    }
+    return out;
+  }
+
+  async function pollLiveRoom(): Promise<void> {
+    if (!playMode || !liveRoomId) return;
+    const roomId = liveRoomId;
+    const seq = ++livePollSeq;
+    try {
+      const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok || !playMode || seq !== livePollSeq || roomId !== liveRoomId) return;
+      const data = await resp.json();
+      if (!playMode || seq !== livePollSeq || roomId !== liveRoomId) return;
+      const nextPlayers = normalizeLivePlayers(data?.players);
+      const nextDynParts = normalizeLiveDynParts(data?.dynParts);
+      const changed =
+        JSON.stringify(nextPlayers) !== JSON.stringify(livePlayers) ||
+        JSON.stringify(nextDynParts) !== JSON.stringify(liveDynParts);
+      if (changed) {
+        livePlayers = nextPlayers;
+        liveDynParts = nextDynParts;
+        if (state) renderExplorer(state);
+      }
+    } catch {
+      // ignore transient network errors during poll
+    }
+  }
+
+  async function spawnLivePart(): Promise<void> {
+    if (!liveRoomId) {
+      logOutput('[Live] Cannot spawn Part: waiting for active room ID.');
+      return;
+    }
+    const roomId = liveRoomId;
+    try {
+      const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          name: 'Part',
+          x: 0,
+          y: 8,
+          z: 0,
+          sx: 4,
+          sy: 1,
+          sz: 2,
+          r: 163,
+          g: 162,
+          b: 165,
+        }),
+      });
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => '');
+        const detail = body.trim().slice(0, 100);
+        logOutput(`[Live] Spawn Part failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        return;
+      }
+      logOutput(`[Live] Spawned Part in room ${roomId}`);
+      void pollLiveRoom();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logOutput(`[Live] Spawn Part error: ${msg}`);
+    }
+  }
 
   const enc = new TextEncoder();
   const dec = new TextDecoder('utf-8');
@@ -596,7 +743,6 @@ export function bootStudioWasmUi(): void {
             <button type="button" class="st-doctab-close" id="st-doctab-close" title="Close Place (Ctrl+W)">×</button>
           </div>
           <div class="st-docstrip-spacer"></div>
-          <button type="button" class="st-docstrip-toggle" id="st-engine-toggle" title="Toggle WebClient.wasm 3D Engine Viewport">Engine Viewport</button>
         </div>
         <div class="st-workspace" id="st-workspace">
           <aside class="st-left-col" id="st-left-col" hidden>
@@ -692,7 +838,6 @@ export function bootStudioWasmUi(): void {
   const ribbonBody = document.getElementById('st-ribbon-body') as HTMLElement;
   const docTabTitle = document.getElementById('st-doctab-title') as HTMLElement;
   const docTabClose = document.getElementById('st-doctab-close') as HTMLButtonElement;
-  const engineToggleBtn = document.getElementById('st-engine-toggle') as HTMLButtonElement;
   const leftCol = document.getElementById('st-left-col') as HTMLElement;
   const splitLeft = document.getElementById('st-split-left') as HTMLElement;
   const tbTabsEl = document.getElementById('st-tb-tabs') as HTMLElement;
@@ -728,6 +873,40 @@ export function bootStudioWasmUi(): void {
 
   function setStatus(_msg: string): void {
     // Authentic Roblox Studio 0.578 has no bottom debug status bar.
+  }
+
+  function fetchAndLoadPlaceAsset(placeIdStr: string, title?: string): void {
+    const pid = placeIdStr.trim();
+    if (!pid || pid === '0') return;
+    fetch(`/v1/asset/?id=${encodeURIComponent(pid)}`, { credentials: 'same-origin' })
+      .then((r) => {
+        if (!r.ok) {
+          dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} returned HTTP ${r.status}`);
+          return null;
+        }
+        return r.arrayBuffer();
+      })
+      .then((ab) => {
+        if (ab && ab.byteLength > 0) {
+          loadPlaceBytes(new Uint8Array(ab), title || `place-${pid}.rbxl`);
+        }
+      })
+      .catch((err) => {
+        const msg = err && err.message ? err.message : String(err);
+        dispatchEvent(27, 0, `[Asset] /v1/asset/?id=${pid} fetch error: ${msg}`);
+      });
+  }
+
+  function openPlaceInEditor(placeIdStr: string, title?: string, gameIdx = 0): void {
+    const pid = placeIdStr.trim();
+    if (pid && pid !== '0' && /^\d+$/.test(pid)) {
+      activePlaceId = pid;
+    }
+    const arg = title ? `${pid}|${title}` : pid;
+    dispatchEvent(6, gameIdx, arg);
+    if (pid && pid !== '0' && /^\d+$/.test(pid)) {
+      fetchAndLoadPlaceAsset(pid, title);
+    }
   }
 
   function loadPlaceBytes(bytes: Uint8Array, name: string): void {
@@ -1044,7 +1223,13 @@ export function bootStudioWasmUi(): void {
       startGrid.querySelectorAll('[data-open-template]').forEach((el) => {
         el.addEventListener('click', () => {
           const id = Number((el as HTMLElement).dataset.openTemplate || 0);
+          const tmpl = (st.templates || []).find((t) => t.id === id);
+          const pid = tmpl ? templatePlaceId(tmpl) : 0;
+          if (pid > 0) activePlaceId = String(pid);
           dispatchEvent(5, id);
+          if (pid > 0) {
+            fetchAndLoadPlaceAsset(String(pid), tmpl?.name);
+          }
         });
       });
       bindPlaceThumbFallbacks();
@@ -1059,8 +1244,8 @@ export function bootStudioWasmUi(): void {
       startGrid.innerHTML = games.length
         ? games
             .map(
-              (g) =>
-                `<button type="button" class="st-card" data-open-game="${g.placeId}">
+              (g, idx) =>
+                `<button type="button" class="st-card" data-open-game="${escapeHtml(String(g.placeId))}" data-open-game-idx="${idx}" data-open-game-title="${escapeHtml(g.name)}">
                   ${placeThumbHtml(g.placeId, fallbackIcon)}
                   <div class="st-card-body">
                     <div class="st-card-name">${escapeHtml(g.name)}</div>
@@ -1072,9 +1257,11 @@ export function bootStudioWasmUi(): void {
 
       startGrid.querySelectorAll('[data-open-game]').forEach((el) => {
         el.addEventListener('click', () => {
-          const pid = Number((el as HTMLElement).dataset.openGame || 0);
-          activePlaceId = pid > 0 ? String(pid) : '1818';
-          dispatchEvent(6, pid);
+          const ds = (el as HTMLElement).dataset;
+          const pidStr = String(ds.openGame || '0');
+          const gameIdx = Number(ds.openGameIdx || 0);
+          const title = ds.openGameTitle || undefined;
+          openPlaceInEditor(pidStr, title, gameIdx);
         });
       });
       bindPlaceThumbFallbacks();
@@ -1450,11 +1637,41 @@ export function bootStudioWasmUi(): void {
     if (state) renderRibbon(state);
   }
 
+  function isSimStartBtn(id: string, lbl: string): boolean {
+    return (
+      id === 'playGameActionGroup' ||
+      id === 'simulationToggleAccuratePlaySoloAction' ||
+      id === 'simulationRunAction' ||
+      lbl === 'Play' ||
+      lbl === 'Run' ||
+      lbl === 'Current'
+    );
+  }
+
+  function isSimPauseBtn(id: string, lbl: string): boolean {
+    return (
+      id === 'simulationPauseActionV2' ||
+      id === 'simulationResumeActionV2' ||
+      lbl === 'Pause' ||
+      lbl === 'Resume'
+    );
+  }
+
+  function isSimStopBtn(id: string, lbl: string): boolean {
+    return id === 'simulationResetAction' || lbl === 'Stop';
+  }
+
+  function isSimulationRunning(st?: StudioUiState | null): boolean {
+    return playMode || Boolean(st?.running);
+  }
+
   function startPlayViewport(): void {
     if (playMode && playIframe) {
-      engineToggleBtn.classList.add('is-active');
+      playIframe.focus();
       return;
     }
+    ensureLiveChannel();
+    clearLiveRoomState();
     playMode = true;
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const src = `/play-frame?placeId=${encodeURIComponent(pid)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio`;
@@ -1466,27 +1683,35 @@ export function bootStudioWasmUi(): void {
     iframe.id = 'st-play-iframe';
     iframe.className = 'st-play-iframe';
     iframe.src = src;
+    iframe.tabIndex = 0;
     iframe.setAttribute(
       'allow',
       'fullscreen; gamepad; autoplay; microphone; screen-wake-lock; keyboard-lock; clipboard-read; clipboard-write',
     );
     iframe.allowFullscreen = true;
+    iframe.addEventListener('load', () => {
+      if (playMode && playIframe === iframe) {
+        iframe.focus();
+      }
+    });
     canvas.hidden = true;
     viewportWrap.appendChild(iframe);
     playIframe = iframe;
-    engineToggleBtn.classList.add('is-active');
-    engineToggleBtn.textContent = 'Stop Engine';
+    iframe.focus();
+    livePollTimer = window.setInterval(() => {
+      void pollLiveRoom();
+    }, 1500);
   }
 
   function stopPlayViewport(): void {
     playMode = false;
+    clearLiveRoomState();
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
     }
     canvas.hidden = false;
-    engineToggleBtn.classList.remove('is-active');
-    engineToggleBtn.textContent = 'Engine Viewport';
+    if (state) renderExplorer(state);
   }
 
   function renderRibbonBtn(b: StudioRibbonBtn, st: StudioUiState, small: boolean): string {
@@ -1503,10 +1728,15 @@ export function bootStudioWasmUi(): void {
     const gIdx = (b.action && gizmoMap[b.action]) ?? gizmoMap[b.label];
     const isGizmoActive = gIdx !== undefined && st.gizmoTool === gIdx;
     const isToolboxActive = (b.action === 'luaToolboxAction' || b.id === 'luaToolboxAction' || b.label === 'Toolbox') && toolboxOpen;
+    const running = isSimulationRunning(st);
+    const isStart = isSimStartBtn(b.id, b.label);
+    const isPause = isSimPauseBtn(b.id, b.label);
+    const isStop = isSimStopBtn(b.id, b.label);
+    const isDisabled = running ? isStart : isPause || isStop;
     const sz = small ? 16 : 32;
     const iconSrc = ribbonIconUrl(b, sz);
     const cls = small ? 'st-rib-btn-small' : 'st-rib-btn st-rib-large-btn';
-    return `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}">${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    return `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
   }
 
   function renderRibbon(st: StudioUiState): void {
@@ -1539,24 +1769,24 @@ export function bootStudioWasmUi(): void {
 
     ribbonBody.querySelectorAll('.st-rib-btn, .st-rib-btn-small').forEach((el) => {
       el.addEventListener('click', () => {
-        const htmlEl = el as HTMLElement;
+        const htmlEl = el as HTMLButtonElement;
+        if (htmlEl.disabled || htmlEl.hasAttribute('disabled')) return;
         const lbl = htmlEl.dataset.ribLabel || '';
         const action = htmlEl.dataset.ribAction || htmlEl.dataset.ribId || '';
         const id = htmlEl.dataset.ribId || '';
         const verb = Number(htmlEl.dataset.ribVerb || 0);
+        const running = isSimulationRunning(state);
         if (action === 'luaToolboxAction' || id === 'luaToolboxAction' || lbl === 'Toolbox') {
           toggleToolbox();
-        } else if (
-          id === 'playGameActionGroup' ||
-          id === 'simulationToggleAccuratePlaySoloAction' ||
-          id === 'simulationRunAction' ||
-          lbl === 'Play' ||
-          lbl === 'Run' ||
-          lbl === 'Current'
-        ) {
-          dispatchEvent(9, 24);
+        } else if (isSimStartBtn(id, lbl)) {
+          if (running) return;
           startPlayViewport();
-        } else if (id === 'simulationResetAction' || lbl === 'Stop') {
+          dispatchEvent(9, 24);
+        } else if (isSimPauseBtn(id, lbl)) {
+          if (!running) return;
+          dispatchEvent(9, verb || 24);
+        } else if (isSimStopBtn(id, lbl)) {
+          if (!running) return;
           stopPlayViewport();
           dispatchEvent(9, 25);
         } else if (action === 'advArrowToolAction' || lbl === 'Select') dispatchEvent(25, 0);
@@ -1567,7 +1797,16 @@ export function bootStudioWasmUi(): void {
         else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') dispatchEvent(14, 0, 'manage_plugins');
         else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') dispatchEvent(14, 0, 'game_settings');
         else if ((action === 'actionColorSelector' || lbl === 'Color') && state && state.selectedId >= 100) dispatchEvent(14, state.selectedId, 'color_picker');
-        else dispatchEvent(9, verb);
+        else if (
+          playMode &&
+          (action === 'placePartAction' ||
+            action === 'PartLargeAction' ||
+            id === 'placePartAction' ||
+            id === 'PartLargeAction' ||
+            lbl === 'Part')
+        ) {
+          void spawnLivePart();
+        } else dispatchEvent(9, verb);
       });
     });
   }
@@ -1581,11 +1820,23 @@ export function bootStudioWasmUi(): void {
     }
 
     const rows: string[] = [];
+    const liveExtrasFor = (n: StudioExplorerNode): Array<{ label: string; className: string; icon: string }> => {
+      if (!playMode) return [];
+      if (n.className === 'Players' || n.name === 'Players') {
+        return livePlayers.map((p) => ({ label: p.label, className: 'Player', icon: 'players' }));
+      }
+      if (n.className === 'Workspace' || n.name === 'Workspace') {
+        return liveDynParts.map((p) => ({ label: p.name, className: p.className || 'Part', icon: 'part' }));
+      }
+      return [];
+    };
+
     const walk = (parentId: number, depth: number) => {
       const children = byParent.get(parentId) || [];
       for (const n of children) {
         const kids = byParent.get(n.id) || [];
-        const hasKids = kids.length > 0;
+        const extras = liveExtrasFor(n);
+        const hasKids = kids.length > 0 || extras.length > 0;
         const open = expandedNodes.has(n.id);
         rows.push(
           `<div class="st-exp-row${st.selectedId === n.id ? ' is-selected' : ''}" data-exp-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
@@ -1594,7 +1845,18 @@ export function bootStudioWasmUi(): void {
             <span class="st-exp-name">${escapeHtml(n.name)}</span>
           </div>`,
         );
-        if (hasKids && open) walk(n.id, depth + 1);
+        if (hasKids && open) {
+          walk(n.id, depth + 1);
+          for (const ex of extras) {
+            rows.push(
+              `<div class="st-exp-row st-exp-row-live" style="padding-left:${(depth + 1) * 14 + 4}px">
+                <span class="st-exp-twisty"></span>
+                ${classSpriteHtml(ex.className, ex.icon, 'st-exp-icon')}
+                <span class="st-exp-name">${escapeHtml(ex.label)}</span>
+              </div>`,
+            );
+          }
+        }
       }
     };
     walk(0, 0);
@@ -1719,6 +1981,7 @@ export function bootStudioWasmUi(): void {
       canUndo: st.canUndo,
       canRedo: st.canRedo,
       dirty: st.dirty,
+      running: isSimulationRunning(st),
       gizmoTool: st.gizmoTool,
       props: st.properties,
       recent: st.recent,
@@ -1730,11 +1993,22 @@ export function bootStudioWasmUi(): void {
     accountBtn.setAttribute('aria-expanded', st.accountMenuOpen ? 'true' : 'false');
     accountLabel.textContent = st.user || 'Roblox';
 
-    // QAB Undo/Redo enabled state
+    // QAB Undo/Redo and Play/Stop mutual exclusivity
     const undoBtn = qabEl.querySelector('[data-qab="undo"]') as HTMLButtonElement | null;
     const redoBtn = qabEl.querySelector('[data-qab="redo"]') as HTMLButtonElement | null;
+    const qabPlayBtn = qabEl.querySelector('[data-qab="play"]') as HTMLButtonElement | null;
+    const qabStopBtn = qabEl.querySelector('[data-qab="stop"]') as HTMLButtonElement | null;
+    const running = isSimulationRunning(st);
     if (undoBtn && st.canUndo !== undefined) undoBtn.disabled = !st.canUndo;
     if (redoBtn && st.canRedo !== undefined) redoBtn.disabled = !st.canRedo;
+    if (qabPlayBtn) {
+      qabPlayBtn.disabled = running;
+      qabPlayBtn.setAttribute('aria-disabled', running ? 'true' : 'false');
+    }
+    if (qabStopBtn) {
+      qabStopBtn.disabled = !running;
+      qabStopBtn.setAttribute('aria-disabled', !running ? 'true' : 'false');
+    }
 
     // Tabs
     tabsEl.innerHTML = (st.tabs || [])
@@ -2093,16 +2367,6 @@ export function bootStudioWasmUi(): void {
     dispatchEvent(7);
   });
 
-  engineToggleBtn.addEventListener('click', () => {
-    if (playMode) {
-      stopPlayViewport();
-      dispatchEvent(9, 25);
-    } else {
-      dispatchEvent(9, 24);
-      startPlayViewport();
-    }
-  });
-
   viewportWrap.addEventListener('dragover', (ev) => {
     if (!ev.dataTransfer?.types?.includes('application/x-roblox-toolbox')) return;
     ev.preventDefault();
@@ -2149,18 +2413,21 @@ export function bootStudioWasmUi(): void {
   });
 
   qabEl.addEventListener('click', (ev) => {
-    const btn = (ev.target as HTMLElement).closest('[data-qab]') as HTMLElement | null;
-    if (!btn) return;
+    const btn = (ev.target as HTMLElement).closest('[data-qab]') as HTMLButtonElement | null;
+    if (!btn || btn.disabled || btn.hasAttribute('disabled')) return;
     const cmd = btn.dataset.qab;
+    const running = isSimulationRunning(state);
     if (cmd === 'new') {
       stopPlayViewport();
       dispatchEvent(7);
     } else if (cmd === 'undo') dispatchEvent(20);
     else if (cmd === 'redo') dispatchEvent(21);
     else if (cmd === 'play') {
-      dispatchEvent(9, 24);
+      if (running) return;
       startPlayViewport();
+      dispatchEvent(9, 24);
     } else if (cmd === 'stop') {
+      if (!running) return;
       stopPlayViewport();
       dispatchEvent(9, 25);
     }
@@ -2325,12 +2592,18 @@ export function bootStudioWasmUi(): void {
         if (rows.length > 0) {
           exp.rbx_studio_wasm_clear_games();
           for (const g of rows.slice(0, 32)) {
-            const pid = Number(g.rootPlaceId || g.placeId || g.id || 0);
+            const rawPid = g.rootPlaceId || g.placeId || g.id || 0;
+            const pidStr = String(rawPid);
             const name = String(g.name || 'Untitled Place');
             const desc = String(g.description || '');
             const nPtr = writeTempString(name, 0);
             const dPtr = writeTempString(desc, 256);
-            exp.rbx_studio_wasm_add_game(pid, nPtr, dPtr);
+            if (typeof exp.rbx_studio_wasm_add_game_str === 'function') {
+              const idPtr = writeTempString(pidStr, 512);
+              exp.rbx_studio_wasm_add_game_str(idPtr, nPtr, dPtr);
+            } else {
+              exp.rbx_studio_wasm_add_game(Number(rawPid) || 0, nPtr, dPtr);
+            }
           }
         }
       }
@@ -2381,7 +2654,12 @@ export function bootStudioWasmUi(): void {
       isDirty: () => Boolean(state?.dirty),
       hasActivePopup: () =>
         Boolean(state?.activeModal || state?.fileMenuOpen || state?.accountMenuOpen || state?.contextMenu?.open),
-      isRunning: () => Boolean(exp?.rbx_studio_wasm_get_run_state()),
+      isRunning: () => isSimulationRunning(state),
+      isPlayIframeActive: () => playMode && Boolean(playIframe),
+      onStopPlay: () => {
+        stopPlayViewport();
+        dispatchEvent(9, 25);
+      },
       onFocusCamera: () => focusSelectedPart(),
       onNotify: (msg) => setStatus(msg),
     });
@@ -2407,16 +2685,9 @@ export function bootStudioWasmUi(): void {
     // Handle ?placeId=<id>&title=<name> launch query
     const url = new URL(window.location.href);
     const placeId = url.searchParams.get('placeId');
-    const title = url.searchParams.get('title');
+    const title = url.searchParams.get('title') || undefined;
     if (placeId) {
-      fetch(`/v1/asset?id=${encodeURIComponent(placeId)}`)
-        .then((r) => (r.ok ? r.arrayBuffer() : null))
-        .then((ab) => {
-          if (ab && ab.byteLength > 0) {
-            loadPlaceBytes(new Uint8Array(ab), title || `place-${placeId}.rbxl`);
-          }
-        })
-        .catch(() => {});
+      openPlaceInEditor(placeId, title);
     }
 
     void fetchAccountAndGames();
