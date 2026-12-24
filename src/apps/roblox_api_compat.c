@@ -4719,9 +4719,18 @@ static int handle_client_version_windows(hw_app_http_resp *resp, int is_head) {
 }
 
 static int handle_client_settings_pc(hw_app_http_resp *resp, int is_head) {
-	static const char JSON[] =
-	    "{\"applicationSettings\":{\"AllowVideoPreRoll\":\"False\",\"FFlagDebugGraphicsPreferVulkan\":\"False\","
-	    "\"FFlagWebClientWasmEnabled\":\"True\"}}";
+	static const char JSON[] = "{\"applicationSettings\":{"
+	                           "\"AllowVideoPreRoll\":\"False\","
+	                           "\"FFlagDebugGraphicsPreferVulkan\":\"False\","
+	                           "\"FFlagWebClientWasmEnabled\":\"True\","
+	                           "\"FFlagEnableVoiceDefaultChannel\":\"True\","
+	                           "\"FFlagEnableVoiceDefaultServerScript\":\"True\","
+	                           "\"FFlagEnableSeamlessVoiceFeature\":\"True\","
+	                           "\"FFlagEnableSeamlessVoiceUX2\":\"True\","
+	                           "\"FFlagEnableInExpVoiceUpsell8\":\"False\","
+	                           "\"FFlagEnableInExpPhoneVoiceUpsellEntrypoints2\":\"False\","
+	                           "\"DFFlagVoiceChat4\":\"True\","
+	                           "\"DFFlagVoiceChatEnablePlatformMuting2\":\"True\"}}";
 	return resp_send_static_json(resp, 200, JSON, is_head);
 }
 
@@ -4879,6 +4888,16 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 	// ---- Cloudflare Realtime Voice Chat (SFU + TURN) ----
 	if (hw_roblox_voice_handle_http(path_buf, req, resp, is_head)) {
 		return 1;
+	}
+	if (strcmp(path_buf, "/v1/settings/user-settings") == 0 || strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||
+	    strncmp(path_buf, "/voice/v1/settings/universe/", 28) == 0 ||
+	    strncmp(path_buf, "/v1/settings/place/", 19) == 0 || strncmp(path_buf, "/voice/v1/settings/place/", 25) == 0) {
+		static const char VOICE_SETTINGS_JSON[] =
+		    "{\"isVoiceEnabled\":true,\"isUserOptIn\":true,\"isVerifiedForVoice\":true,"
+		    "\"isUniverseEnabledForVoice\":true,\"isPlaceEnabledForVoice\":true,"
+		    "\"isVoiceOn\":true,\"isBanned\":false,\"bannedUntil\":null,"
+		    "\"canVerifyAgeForVoice\":false,\"isUserEligible\":true,\"isOptInDisabled\":false}";
+		return is_options ? resp_send_options(resp) : resp_send_static_json(resp, 200, VOICE_SETTINGS_JSON, is_head);
 	}
 
 	// ---- Users & Social ----

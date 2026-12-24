@@ -495,8 +495,27 @@ export function bootStudioWasmUi(): void {
   let liveRoomId = '';
   let livePollTimer: number | null = null;
   let livePollSeq = 0;
+  interface LiveDynPart {
+    id: number;
+    name: string;
+    className: string;
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    r: number;
+    g: number;
+    b: number;
+    anchored: boolean;
+    canCollide: boolean;
+    shape: number;
+  }
   let livePlayers: Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> = [];
-  let liveDynParts: Array<{ id: number; name: string; className: string }> = [];
+  let liveDynParts: LiveDynPart[] = [];
+  let selectedLivePartId: number | null = null;
+  let copiedLivePart: LiveDynPart | null = null;
   let liveChan: BroadcastChannel | null = null;
 
   function ensureLiveChannel(): void {
@@ -526,6 +545,8 @@ export function bootStudioWasmUi(): void {
     liveRoomId = '';
     livePlayers = [];
     liveDynParts = [];
+    selectedLivePartId = null;
+    copiedLivePart = null;
   }
 
   function normalizeLivePlayers(raw: unknown): Array<{ label: string; sessionId?: number; accountId?: number; slot?: number }> {
@@ -559,9 +580,9 @@ export function bootStudioWasmUi(): void {
     return out;
   }
 
-  function normalizeLiveDynParts(raw: unknown): Array<{ id: number; name: string; className: string }> {
+  function normalizeLiveDynParts(raw: unknown): LiveDynPart[] {
     if (!Array.isArray(raw)) return [];
-    const out: Array<{ id: number; name: string; className: string }> = [];
+    const out: LiveDynPart[] = [];
     for (let i = 0; i < raw.length; i++) {
       const p = raw[i];
       if (p && typeof p === 'object') {
@@ -569,10 +590,57 @@ export function bootStudioWasmUi(): void {
         const id = Number(obj.id || i + 1);
         const name = String(obj.name || '').trim() || `Part${id > 0 ? ` #${id}` : ''}`;
         const className = String(obj.className || 'Part');
-        out.push({ id, name, className });
+        const rgbArr = Array.isArray(obj.rgb) ? obj.rgb : null;
+        const r = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[0]) : Number(obj.r ?? 163);
+        const g = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[1]) : Number(obj.g ?? 162);
+        const b = rgbArr && rgbArr.length >= 3 ? Number(rgbArr[2]) : Number(obj.b ?? 165);
+        out.push({
+          id,
+          name,
+          className,
+          x: Number(obj.x ?? 0),
+          y: Number(obj.y ?? 0),
+          z: Number(obj.z ?? 0),
+          sx: Number(obj.sx ?? 4),
+          sy: Number(obj.sy ?? 1),
+          sz: Number(obj.sz ?? 2),
+          r: Number.isFinite(r) ? Math.max(0, Math.min(255, Math.round(r))) : 163,
+          g: Number.isFinite(g) ? Math.max(0, Math.min(255, Math.round(g))) : 162,
+          b: Number.isFinite(b) ? Math.max(0, Math.min(255, Math.round(b))) : 165,
+          anchored: Boolean(obj.anchored),
+          canCollide: obj.canCollide === undefined ? true : Boolean(obj.canCollide),
+          shape: Number(obj.shape ?? 1),
+        });
       }
     }
     return out;
+  }
+
+  function rgbToHex(r: number, g: number, b: number): string {
+    const h = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+    return `#${h(r)}${h(g)}${h(b)}`;
+  }
+
+  function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+
+  function fmtNum(v: number): string {
+    if (!Number.isFinite(v)) return '0';
+    return Number(v.toFixed(2)).toString();
+  }
+
+  function parseVec3(raw: string): [number, number, number] | null {
+    const parts = raw
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+    return [parts[0], parts[1], parts[2]];
   }
 
   async function pollLiveRoom(): Promise<void> {
@@ -595,36 +663,64 @@ export function bootStudioWasmUi(): void {
       if (changed) {
         livePlayers = nextPlayers;
         liveDynParts = nextDynParts;
-        if (state) renderExplorer(state);
+        if (selectedLivePartId !== null && !liveDynParts.some((p) => p.id === selectedLivePartId)) {
+          selectedLivePartId = null;
+        }
+        if (state) {
+          renderExplorer(state);
+          const active = document.activeElement;
+          const editingLiveProp = active instanceof HTMLElement && propsBody.contains(active);
+          if (!editingLiveProp) {
+            renderProperties(state);
+          }
+        }
       }
     } catch {
       // ignore transient network errors during poll
     }
   }
 
-  async function spawnLivePart(): Promise<void> {
+  async function spawnLivePart(opts?: {
+    name?: string;
+    x?: number;
+    y?: number;
+    z?: number;
+    sx?: number;
+    sy?: number;
+    sz?: number;
+    r?: number;
+    g?: number;
+    b?: number;
+    anchored?: boolean;
+    shape?: number;
+    nearPlayer?: boolean;
+  }): Promise<void> {
     if (!liveRoomId) {
       logOutput('[Live] Cannot spawn Part: waiting for active room ID.');
       return;
     }
     const roomId = liveRoomId;
+    const payload: Record<string, unknown> = {
+      name: opts?.name ?? 'Part',
+      sx: opts?.sx ?? 4,
+      sy: opts?.sy ?? 1,
+      sz: opts?.sz ?? 2,
+      r: opts?.r ?? 163,
+      g: opts?.g ?? 162,
+      b: opts?.b ?? 165,
+      anchored: opts?.anchored ?? false,
+      shape: opts?.shape ?? 1,
+      nearPlayer: opts?.nearPlayer ?? true,
+    };
+    if (opts?.x !== undefined) payload.x = opts.x;
+    if (opts?.y !== undefined) payload.y = opts.y;
+    if (opts?.z !== undefined) payload.z = opts.z;
     try {
       const resp = await fetch(`/rcc/rooms/${encodeURIComponent(roomId)}/spawn`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          name: 'Part',
-          x: 0,
-          y: 8,
-          z: 0,
-          sx: 4,
-          sy: 1,
-          sz: 2,
-          r: 163,
-          g: 162,
-          b: 165,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!resp.ok) {
         const body = await resp.text().catch(() => '');
@@ -632,12 +728,120 @@ export function bootStudioWasmUi(): void {
         logOutput(`[Live] Spawn Part failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
         return;
       }
-      logOutput(`[Live] Spawned Part in room ${roomId}`);
-      void pollLiveRoom();
+      const resJson = await resp.json().catch(() => null);
+      const newId = Number(resJson?.id ?? resJson?.partId ?? 0);
+      if (newId > 0 && Number.isFinite(newId)) {
+        selectedLivePartId = newId;
+      }
+      logOutput(`[Live] Spawned ${String(payload.name)} in room ${roomId}${newId > 0 ? ` (#${newId})` : ''}`);
+      await pollLiveRoom();
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logOutput(`[Live] Spawn Part error: ${msg}`);
     }
+  }
+
+  async function updateLivePart(partId: number, patch: Record<string, unknown>): Promise<void> {
+    if (!liveRoomId) return;
+    const roomId = liveRoomId;
+    try {
+      const resp = await fetch(
+        `/rcc/rooms/${encodeURIComponent(roomId)}/parts/${encodeURIComponent(String(partId))}`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(patch),
+        },
+      );
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => '');
+        const detail = body.trim().slice(0, 100);
+        logOutput(`[Live] Update Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        return;
+      }
+      const idx = liveDynParts.findIndex((p) => p.id === partId);
+      if (idx >= 0) {
+        const cur = liveDynParts[idx];
+        liveDynParts[idx] = {
+          ...cur,
+          name: typeof patch.name === 'string' ? patch.name : cur.name,
+          x: typeof patch.x === 'number' ? patch.x : cur.x,
+          y: typeof patch.y === 'number' ? patch.y : cur.y,
+          z: typeof patch.z === 'number' ? patch.z : cur.z,
+          sx: typeof patch.sx === 'number' ? patch.sx : cur.sx,
+          sy: typeof patch.sy === 'number' ? patch.sy : cur.sy,
+          sz: typeof patch.sz === 'number' ? patch.sz : cur.sz,
+          r: typeof patch.r === 'number' ? patch.r : cur.r,
+          g: typeof patch.g === 'number' ? patch.g : cur.g,
+          b: typeof patch.b === 'number' ? patch.b : cur.b,
+          anchored: typeof patch.anchored === 'boolean' ? patch.anchored : cur.anchored,
+          canCollide: typeof patch.canCollide === 'boolean' ? patch.canCollide : cur.canCollide,
+        };
+      }
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
+      void pollLiveRoom();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logOutput(`[Live] Update Part #${partId} error: ${msg}`);
+    }
+  }
+
+  async function deleteLivePart(partId: number): Promise<void> {
+    if (!liveRoomId) return;
+    const roomId = liveRoomId;
+    try {
+      const resp = await fetch(
+        `/rcc/rooms/${encodeURIComponent(roomId)}/parts/${encodeURIComponent(String(partId))}`,
+        {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        },
+      );
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => '');
+        const detail = body.trim().slice(0, 100);
+        logOutput(`[Live] Delete Part #${partId} failed: HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
+        return;
+      }
+      liveDynParts = liveDynParts.filter((p) => p.id !== partId);
+      if (selectedLivePartId === partId) selectedLivePartId = null;
+      logOutput(`[Live] Deleted Part #${partId} from room ${roomId}`);
+      if (state) {
+        renderExplorer(state);
+        renderProperties(state);
+      }
+      void pollLiveRoom();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logOutput(`[Live] Delete Part #${partId} error: ${msg}`);
+    }
+  }
+
+  async function duplicateLivePart(src: LiveDynPart): Promise<void> {
+    await spawnLivePart({
+      name: src.name,
+      x: src.x + Math.max(1, src.sx * 0.5 + 1),
+      y: src.y,
+      z: src.z,
+      sx: src.sx,
+      sy: src.sy,
+      sz: src.sz,
+      r: src.r,
+      g: src.g,
+      b: src.b,
+      anchored: src.anchored,
+      shape: src.shape,
+      nearPlayer: false,
+    });
   }
 
   const enc = new TextEncoder();
@@ -712,7 +916,7 @@ export function bootStudioWasmUi(): void {
         </div>
         <nav class="st-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
         <div class="st-topbar-spacer"></div>
-        <button type="button" class="st-collab-btn" id="st-collab-btn" title="Collaborate">Collaborate</button>
+        <button type="button" class="st-collab-btn" id="st-collab-btn" disabled aria-disabled="true" title="Not wired to engine yet">Collaborate</button>
         <button type="button" class="st-account-btn" id="st-account-btn" aria-haspopup="true" aria-expanded="false">
           <span id="st-account-label">Roblox</span><span class="st-caret">▾</span>
         </button>
@@ -1674,7 +1878,8 @@ export function bootStudioWasmUi(): void {
     clearLiveRoomState();
     playMode = true;
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
-    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio`;
+    const placeName = state?.placeTitle || 'Baseplate';
+    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio`;
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
@@ -1711,7 +1916,59 @@ export function bootStudioWasmUi(): void {
       playIframe = null;
     }
     canvas.hidden = false;
-    if (state) renderExplorer(state);
+    if (state) {
+      renderExplorer(state);
+      renderProperties(state);
+      renderRibbon(state);
+    }
+  }
+
+  function isUnimplementedRibbonBtn(b: StudioRibbonBtn): boolean {
+    const lbl = (b.label || '').trim().toLowerCase();
+    const id = (b.id || '').trim().toLowerCase();
+    const act = (b.action || '').trim().toLowerCase();
+    if (
+      lbl === 'terrain editor' ||
+      id.includes('terraineditor') ||
+      act.includes('terraineditor') ||
+      act === 'toggleterraintoolsdockaction'
+    ) {
+      return true;
+    }
+    if (
+      lbl === 'material generator' ||
+      id.includes('materialgenerator') ||
+      act.includes('materialgenerator')
+    ) {
+      return true;
+    }
+    if (
+      lbl === 'import 3d' ||
+      id.includes('import3d') ||
+      act.includes('import3d')
+    ) {
+      return true;
+    }
+    if (
+      lbl === 'team test' ||
+      id === 'startteamtestaction' ||
+      act === 'startteamtestaction' ||
+      id.includes('teamtest') ||
+      act.includes('teamtest')
+    ) {
+      return true;
+    }
+    if (
+      lbl === 'collaborate' ||
+      lbl === 'team create' ||
+      id.includes('collaborate') ||
+      act.includes('collaborate') ||
+      id.includes('teamcreate') ||
+      act.includes('teamcreate')
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function renderRibbonBtn(b: StudioRibbonBtn, st: StudioUiState, small: boolean): string {
@@ -1732,11 +1989,13 @@ export function bootStudioWasmUi(): void {
     const isStart = isSimStartBtn(b.id, b.label);
     const isPause = isSimPauseBtn(b.id, b.label);
     const isStop = isSimStopBtn(b.id, b.label);
-    const isDisabled = running ? isStart : isPause || isStop;
+    const isUnimpl = isUnimplementedRibbonBtn(b);
+    const isDisabled = isUnimpl || (running ? isStart : isPause || isStop);
+    const titleAttr = isUnimpl ? ' title="Not wired to engine yet"' : '';
     const sz = small ? 16 : 32;
     const iconSrc = ribbonIconUrl(b, sz);
     const cls = small ? 'st-rib-btn-small' : 'st-rib-btn st-rib-large-btn';
-    return `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    return `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
   }
 
   function renderRibbon(st: StudioUiState): void {
@@ -1796,7 +2055,6 @@ export function bootStudioWasmUi(): void {
         else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') dispatchEvent(14, 0, 'insert_object');
         else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') dispatchEvent(14, 0, 'manage_plugins');
         else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') dispatchEvent(14, 0, 'game_settings');
-        else if ((action === 'actionColorSelector' || lbl === 'Color') && state && state.selectedId >= 100) dispatchEvent(14, state.selectedId, 'color_picker');
         else if (
           playMode &&
           (action === 'placePartAction' ||
@@ -1805,8 +2063,97 @@ export function bootStudioWasmUi(): void {
             id === 'PartLargeAction' ||
             lbl === 'Part')
         ) {
-          void spawnLivePart();
-        } else dispatchEvent(9, verb);
+          void spawnLivePart({ nearPlayer: true });
+        } else if (
+          playMode &&
+          (action === 'deleteSelectedAction' ||
+            id === 'deleteSelectedAction' ||
+            lbl === 'Delete' ||
+            action === 'cutAction' ||
+            id === 'cutAction' ||
+            lbl === 'Cut')
+        ) {
+          if (selectedLivePartId !== null) {
+            const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+            if (live && (action === 'cutAction' || id === 'cutAction' || lbl === 'Cut')) {
+              copiedLivePart = { ...live };
+            }
+            void deleteLivePart(selectedLivePartId);
+          } else {
+            dispatchEvent(9, verb);
+          }
+        } else if (
+          playMode &&
+          (action === 'copyAction' || id === 'copyAction' || lbl === 'Copy')
+        ) {
+          const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
+          if (live) {
+            copiedLivePart = { ...live };
+            logOutput(`[Live] Copied ${live.name} (#${live.id})`);
+          } else {
+            dispatchEvent(9, verb);
+          }
+        } else if (
+          playMode &&
+          (action === 'duplicateSelectionAction' ||
+            id === 'duplicateSelectionAction' ||
+            lbl === 'Duplicate')
+        ) {
+          const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
+          if (live) {
+            void duplicateLivePart(live);
+          } else {
+            dispatchEvent(9, verb);
+          }
+        } else if (
+          playMode &&
+          (action === 'pasteAction' || id === 'pasteAction' || lbl === 'Paste')
+        ) {
+          const src =
+            copiedLivePart ||
+            (selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null);
+          if (src) {
+            void duplicateLivePart(src);
+          } else {
+            dispatchEvent(9, verb);
+          }
+        } else if (
+          playMode &&
+          (action === 'anchorAction' || id === 'anchorAction' || lbl === 'Anchor') &&
+          selectedLivePartId !== null
+        ) {
+          const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+          if (live) {
+            void updateLivePart(live.id, { anchored: !live.anchored });
+          }
+        } else if (
+          playMode &&
+          (action === 'actionColorSelector' || lbl === 'Color') &&
+          selectedLivePartId !== null
+        ) {
+          const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+          if (live) {
+            const existing = document.getElementById('st-live-prop-color') as HTMLInputElement | null;
+            if (existing) {
+              existing.click();
+            } else {
+              const picker = document.createElement('input');
+              picker.type = 'color';
+              picker.value = rgbToHex(live.r, live.g, live.b);
+              picker.style.position = 'fixed';
+              picker.style.left = '-9999px';
+              document.body.appendChild(picker);
+              picker.addEventListener('change', () => {
+                const rgb = hexToRgb(picker.value);
+                if (rgb) void updateLivePart(live.id, rgb);
+                picker.remove();
+              });
+              picker.addEventListener('blur', () => picker.remove());
+              picker.click();
+            }
+          }
+        } else if ((action === 'actionColorSelector' || lbl === 'Color') && state && state.selectedId >= 100) dispatchEvent(14, state.selectedId, 'color_picker');
+        else dispatchEvent(9, verb);
       });
     });
   }
@@ -1820,13 +2167,20 @@ export function bootStudioWasmUi(): void {
     }
 
     const rows: string[] = [];
-    const liveExtrasFor = (n: StudioExplorerNode): Array<{ label: string; className: string; icon: string }> => {
+    const liveExtrasFor = (
+      n: StudioExplorerNode,
+    ): Array<{ label: string; className: string; icon: string; livePartId?: number }> => {
       if (!playMode) return [];
       if (n.className === 'Players' || n.name === 'Players') {
         return livePlayers.map((p) => ({ label: p.label, className: 'Player', icon: 'players' }));
       }
       if (n.className === 'Workspace' || n.name === 'Workspace') {
-        return liveDynParts.map((p) => ({ label: p.name, className: p.className || 'Part', icon: 'part' }));
+        return liveDynParts.map((p) => ({
+          label: p.name,
+          className: p.className || 'Part',
+          icon: 'part',
+          livePartId: p.id,
+        }));
       }
       return [];
     };
@@ -1838,8 +2192,9 @@ export function bootStudioWasmUi(): void {
         const extras = liveExtrasFor(n);
         const hasKids = kids.length > 0 || extras.length > 0;
         const open = expandedNodes.has(n.id);
+        const isSel = selectedLivePartId === null && st.selectedId === n.id;
         rows.push(
-          `<div class="st-exp-row${st.selectedId === n.id ? ' is-selected' : ''}" data-exp-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
+          `<div class="st-exp-row${isSel ? ' is-selected' : ''}" data-exp-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
             <span class="st-exp-twisty" data-twisty-id="${n.id}">${hasKids ? (open ? '▾' : '▸') : ''}</span>
             ${classSpriteHtml(n.className, n.icon, 'st-exp-icon')}
             <span class="st-exp-name">${escapeHtml(n.name)}</span>
@@ -1848,8 +2203,10 @@ export function bootStudioWasmUi(): void {
         if (hasKids && open) {
           walk(n.id, depth + 1);
           for (const ex of extras) {
+            const isLiveSel = ex.livePartId !== undefined && selectedLivePartId === ex.livePartId;
+            const liveAttr = ex.livePartId !== undefined ? ` data-live-part-id="${ex.livePartId}"` : '';
             rows.push(
-              `<div class="st-exp-row st-exp-row-live" style="padding-left:${(depth + 1) * 14 + 4}px">
+              `<div class="st-exp-row st-exp-row-live${isLiveSel ? ' is-selected' : ''}"${liveAttr} style="padding-left:${(depth + 1) * 14 + 4}px">
                 <span class="st-exp-twisty"></span>
                 ${classSpriteHtml(ex.className, ex.icon, 'st-exp-icon')}
                 <span class="st-exp-name">${escapeHtml(ex.label)}</span>
@@ -1871,13 +2228,27 @@ export function bootStudioWasmUi(): void {
         if (state) renderExplorer(state);
       });
     });
+    explorerTree.querySelectorAll('[data-live-part-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const lid = Number((el as HTMLElement).dataset.livePartId || 0);
+        if (lid > 0) {
+          selectedLivePartId = lid;
+          if (state) {
+            renderExplorer(state);
+            renderProperties(state);
+          }
+        }
+      });
+    });
     explorerTree.querySelectorAll('[data-exp-id]').forEach((el) => {
       el.addEventListener('click', () => {
         const id = Number((el as HTMLElement).dataset.expId || 0);
+        selectedLivePartId = null;
         dispatchEvent(10, id);
       });
       el.addEventListener('dblclick', () => {
         const id = Number((el as HTMLElement).dataset.expId || 0);
+        selectedLivePartId = null;
         dispatchEvent(10, id);
         focusSelectedPart();
       });
@@ -1885,6 +2256,55 @@ export function bootStudioWasmUi(): void {
   }
 
   function renderProperties(st: StudioUiState): void {
+    if (playMode && selectedLivePartId !== null) {
+      const live = liveDynParts.find((p) => p.id === selectedLivePartId);
+      if (live) {
+        const hex = rgbToHex(live.r, live.g, live.b);
+        const posStr = `${fmtNum(live.x)}, ${fmtNum(live.y)}, ${fmtNum(live.z)}`;
+        const sizeStr = `${fmtNum(live.sx)}, ${fmtNum(live.sy)}, ${fmtNum(live.sz)}`;
+        propsBody.innerHTML = `
+          <div class="st-prop-cat">Data</div>
+          <div class="st-prop-row"><div class="st-prop-key">Name</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-name="1" value="${escapeHtml(live.name)}" /></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Position</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="pos" value="${escapeHtml(posStr)}" /></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Size</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="size" value="${escapeHtml(sizeStr)}" /></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Color</div><div class="st-prop-val"><label class="st-prop-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="color" id="st-live-prop-color" value="${hex}" style="width:16px;height:16px;padding:0;border:none;background:none;cursor:pointer" /><span>${live.r}, ${live.g}, ${live.b}</span></label></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Anchored</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-anchored"${live.anchored ? ' checked' : ''} /></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">CanCollide</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-collide"${live.canCollide ? ' checked' : ''} /></div></div>
+        `;
+        const lid = live.id;
+        propsBody.querySelector('[data-live-prop-name]')?.addEventListener('change', (ev) => {
+          const val = (ev.target as HTMLInputElement).value.trim();
+          if (val) void updateLivePart(lid, { name: val });
+        });
+        propsBody.querySelector('[data-live-prop-vec="pos"]')?.addEventListener('change', (ev) => {
+          const v = parseVec3((ev.target as HTMLInputElement).value);
+          if (v) void updateLivePart(lid, { x: v[0], y: v[1], z: v[2] });
+        });
+        propsBody.querySelector('[data-live-prop-vec="size"]')?.addEventListener('change', (ev) => {
+          const v = parseVec3((ev.target as HTMLInputElement).value);
+          if (v) {
+            void updateLivePart(lid, {
+              sx: Math.max(0.05, v[0]),
+              sy: Math.max(0.05, v[1]),
+              sz: Math.max(0.05, v[2]),
+            });
+          }
+        });
+        document.getElementById('st-live-prop-color')?.addEventListener('change', (ev) => {
+          const rgb = hexToRgb((ev.target as HTMLInputElement).value);
+          if (rgb) void updateLivePart(lid, rgb);
+        });
+        document.getElementById('st-live-prop-anchored')?.addEventListener('change', (ev) => {
+          void updateLivePart(lid, { anchored: (ev.target as HTMLInputElement).checked });
+        });
+        document.getElementById('st-live-prop-collide')?.addEventListener('change', (ev) => {
+          void updateLivePart(lid, { canCollide: (ev.target as HTMLInputElement).checked });
+        });
+        return;
+      }
+      selectedLivePartId = null;
+    }
+
     const selPart = (st.parts || []).find((p) => p.id === st.selectedId);
     const props = st.properties || [];
     if (!props.length) {
@@ -2132,61 +2552,170 @@ export function bootStudioWasmUi(): void {
       const basis = makeCameraBasis(cam);
       const focal = (sz.h * 0.5) / Math.max(0.12, Math.tan((cam.fovY || 1.2217) * 0.5));
 
-      const project = (p: Vec3): ScreenPt | null => {
+      const NEAR_Z = 0.4;
+      const toCam = (p: Vec3): Vec3 => {
         const rel = { x: p.x - basis.pos.x, y: p.y - basis.pos.y, z: p.z - basis.pos.z };
-        const z = dot3(rel, basis.forward);
-        if (z < 0.4) return null;
-        const x = dot3(rel, basis.right);
-        const y = dot3(rel, basis.up);
-        const inv = focal / z;
-        return { x: sz.w * 0.5 + x * inv, y: sz.h * 0.5 - y * inv, depth: z };
+        return {
+          x: dot3(rel, basis.right),
+          y: dot3(rel, basis.up),
+          z: dot3(rel, basis.forward),
+        };
+      };
+
+      const projectCam = (c: Vec3): ScreenPt => {
+        const inv = focal / c.z;
+        return { x: sz.w * 0.5 + c.x * inv, y: sz.h * 0.5 - c.y * inv, depth: c.z };
+      };
+
+      const project = (p: Vec3): ScreenPt | null => {
+        const c = toCam(p);
+        if (c.z < NEAR_Z) return null;
+        return projectCam(c);
+      };
+
+      const clipSegNear = (a: Vec3, b: Vec3): [Vec3, Vec3] | null => {
+        const da = a.z - NEAR_Z;
+        const db = b.z - NEAR_Z;
+        if (da < 0 && db < 0) return null;
+        if (da >= 0 && db >= 0) return [a, b];
+        const t = da / (da - db);
+        const mid: Vec3 = {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+          z: NEAR_Z,
+        };
+        return da < 0 ? [mid, b] : [a, mid];
+      };
+
+      const clipPolyNear = (poly: Vec3[]): Vec3[] => {
+        const out: Vec3[] = [];
+        const len = poly.length;
+        for (let i = 0; i < len; i++) {
+          const cur = poly[i];
+          const prev = poly[(i + len - 1) % len];
+          const curIn = cur.z >= NEAR_Z;
+          const prevIn = prev.z >= NEAR_Z;
+          if (curIn !== prevIn) {
+            const t = (NEAR_Z - prev.z) / (cur.z - prev.z);
+            out.push({
+              x: prev.x + (cur.x - prev.x) * t,
+              y: prev.y + (cur.y - prev.y) * t,
+              z: NEAR_Z,
+            });
+          }
+          if (curIn) out.push(cur);
+        }
+        return out;
       };
 
       ctx.save();
       ctx.scale(sz.dpr, sz.dpr);
 
-      // Sky gradient + subtle horizon
-      const sky = ctx.createLinearGradient(0, 0, 0, sz.h);
-      if (st.theme === 'dark') {
-        sky.addColorStop(0, '#1e2c44');
-        sky.addColorStop(0.56, '#395275');
-        sky.addColorStop(1, '#263241');
+      // Camera-pitch-accurate horizon Y (sky ALWAYS above horizonY, ground/lower sky below)
+      const hLen = Math.hypot(basis.forward.x, basis.forward.z);
+      let horizonY: number;
+      if (hLen > 1e-4) {
+        const hFwd: Vec3 = { x: basis.forward.x / hLen, y: 0, z: basis.forward.z / hLen };
+        const hz = dot3(hFwd, basis.forward);
+        const hy = dot3(hFwd, basis.up);
+        if (hz > 1e-4) {
+          horizonY = sz.h * 0.5 - (hy / hz) * focal;
+        } else {
+          horizonY = basis.forward.y > 0 ? sz.h * 2 : -sz.h;
+        }
       } else {
-        sky.addColorStop(0, '#5a94e0');
-        sky.addColorStop(0.54, '#a6ccf5');
-        sky.addColorStop(0.68, '#d9e8f7');
-        sky.addColorStop(1, '#c9d6e3');
+        horizonY = basis.forward.y > 0 ? sz.h * 2 : -sz.h;
       }
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, sz.w, sz.h);
+      const hyClamp = Math.max(0, Math.min(sz.h, horizonY));
 
-      // Stud baseplate grid
-      ctx.strokeStyle = st.theme === 'dark' ? 'rgba(200,220,255,0.12)' : 'rgba(255,255,255,0.22)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let g = -128; g <= 128; g += 8) {
-        const a = project({ x: g, y: 0.02, z: -128 });
-        const b = project({ x: g, y: 0.02, z: 128 });
-        if (a && b) {
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
+      if (hyClamp > 0) {
+        const skyTop = Math.min(0, horizonY - sz.h * 0.75);
+        const skyGrad = ctx.createLinearGradient(0, skyTop, 0, Math.max(skyTop + 1, horizonY));
+        if (st.theme === 'dark') {
+          skyGrad.addColorStop(0, '#131d30');
+          skyGrad.addColorStop(0.65, '#253957');
+          skyGrad.addColorStop(1, '#3e597c');
+        } else {
+          skyGrad.addColorStop(0, '#4a85d4');
+          skyGrad.addColorStop(0.62, '#8cbdf2');
+          skyGrad.addColorStop(1, '#cfe4fa');
         }
-        const c = project({ x: -128, y: 0.02, z: g });
-        const d = project({ x: 128, y: 0.02, z: g });
-        if (c && d) {
-          ctx.moveTo(c.x, c.y);
-          ctx.lineTo(d.x, d.y);
-        }
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, sz.w, hyClamp);
       }
-      ctx.stroke();
 
-      // Depth-sort parts back-to-front
+      if (hyClamp < sz.h) {
+        const groundBot = Math.max(sz.h, horizonY + sz.h * 0.65);
+        const groundGrad = ctx.createLinearGradient(0, Math.min(groundBot - 1, horizonY), 0, groundBot);
+        if (st.theme === 'dark') {
+          groundGrad.addColorStop(0, '#303f52');
+          groundGrad.addColorStop(0.25, '#222c38');
+          groundGrad.addColorStop(1, '#19212b');
+        } else {
+          groundGrad.addColorStop(0, '#d2e2f2');
+          groundGrad.addColorStop(0.28, '#bccad8');
+          groundGrad.addColorStop(1, '#9fb0c2');
+        }
+        ctx.fillStyle = groundGrad;
+        ctx.fillRect(0, hyClamp, sz.w, sz.h - hyClamp);
+      }
+
+      // Soft horizon band line
+      if (horizonY > -2 && horizonY < sz.h + 2) {
+        ctx.fillStyle = st.theme === 'dark' ? 'rgba(130,170,220,0.14)' : 'rgba(255,255,255,0.35)';
+        ctx.fillRect(0, horizonY - 1, sz.w, 2);
+      }
+
+      const isBaseplatePart = (p: StudioPart): boolean =>
+        p.name === 'Baseplate' || (p.sx >= 128 && p.sz >= 128 && p.y <= 1);
+
+      // Sort parts: Baseplate/huge ground slabs first so smaller parts always draw on top
       const parts = (st.parts || []).slice().sort((a, b) => {
+        const ab = isBaseplatePart(a) ? 1 : 0;
+        const bb = isBaseplatePart(b) ? 1 : 0;
+        if (ab !== bb) return bb - ab;
         const da = Math.hypot(a.x - cam.x, a.y - cam.y, a.z - cam.z);
         const db = Math.hypot(b.x - cam.x, b.y - cam.y, b.z - cam.z);
         return db - da;
       });
 
+      const drawGridOnPlane = (
+        gridY: number,
+        minX: number,
+        maxX: number,
+        minZ: number,
+        maxZ: number,
+        step: number,
+      ) => {
+        ctx.strokeStyle = st.theme === 'dark' ? 'rgba(200,220,255,0.14)' : 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const startX = Math.floor(Math.max(minX, cam.x - 160) / step) * step;
+        const endX = Math.ceil(Math.min(maxX, cam.x + 160) / step) * step;
+        const startZ = Math.floor(Math.max(minZ, cam.z - 160) / step) * step;
+        const endZ = Math.ceil(Math.min(maxZ, cam.z + 160) / step) * step;
+        for (let x = startX; x <= endX; x += step) {
+          const seg = clipSegNear(toCam({ x, y: gridY, z: startZ }), toCam({ x, y: gridY, z: endZ }));
+          if (seg) {
+            const pa = projectCam(seg[0]);
+            const pb = projectCam(seg[1]);
+            ctx.moveTo(pa.x, pa.y);
+            ctx.lineTo(pb.x, pb.y);
+          }
+        }
+        for (let z = startZ; z <= endZ; z += step) {
+          const seg = clipSegNear(toCam({ x: startX, y: gridY, z }), toCam({ x: endX, y: gridY, z }));
+          if (seg) {
+            const pa = projectCam(seg[0]);
+            const pb = projectCam(seg[1]);
+            ctx.moveTo(pa.x, pa.y);
+            ctx.lineTo(pb.x, pb.y);
+          }
+        }
+        ctx.stroke();
+      };
+
+      let drewBaseplateGrid = false;
       const sun = norm3({ x: 0.45, y: 0.8, z: 0.4 });
       const picked: typeof lastPickedBounds = [];
       let selectedCenter: ScreenPt | null = null;
@@ -2204,6 +2733,7 @@ export function bootStudioWasmUi(): void {
         const hy = p.sy * 0.5;
         const hz = p.sz * 0.5;
         const isSel = p.id === st.selectedId;
+        const isBase = isBaseplatePart(p);
         ctx.globalAlpha = alpha;
 
         if (p.className === 'Sphere' || p.className === 'Ball') {
@@ -2228,7 +2758,7 @@ export function bootStudioWasmUi(): void {
           continue;
         }
 
-        // Box / Wedge / Cylinder / SpawnLocation vertices
+        // Box / Wedge / Cylinder / SpawnLocation vertices in world & camera space
         const verts: Vec3[] = [
           { x: p.x - hx, y: p.y - hy, z: p.z - hz }, // 0
           { x: p.x + hx, y: p.y - hy, z: p.z - hz }, // 1
@@ -2239,9 +2769,7 @@ export function bootStudioWasmUi(): void {
           { x: p.x + hx, y: p.y + hy, z: p.z + hz }, // 6
           { x: p.x - hx, y: p.y + hy, z: p.z + hz }, // 7
         ];
-        const pv = verts.map(project);
-        if (pv.some((v) => v === null)) continue;
-        const sv = pv as ScreenPt[];
+        const camVerts = verts.map(toCam);
 
         const isWedge = p.className === 'WedgePart';
         const faces: { idx: number[]; n: Vec3 }[] = isWedge
@@ -2261,25 +2789,44 @@ export function bootStudioWasmUi(): void {
               { idx: [0, 1, 5, 4], n: { x: 0, y: -1, z: 0 } },
             ];
 
-        // Painter-sort faces by average depth
+        // Painter-sort faces by average camera-space depth, clipping each face against near plane
         const sortedFaces = faces
-          .map((f) => ({
-            ...f,
-            d: f.idx.reduce((acc, i) => acc + sv[i].depth, 0) / f.idx.length,
-          }))
+          .map((f) => {
+            const clipped = clipPolyNear(f.idx.map((i) => camVerts[i]));
+            if (clipped.length < 3) return null;
+            const d = clipped.reduce((acc, c) => acc + c.z, 0) / clipped.length;
+            return { ...f, clipped, d };
+          })
+          .filter((f): f is { idx: number[]; n: Vec3; clipped: Vec3[]; d: number } => f !== null)
           .sort((a, b) => b.d - a.d);
 
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         for (const f of sortedFaces) {
-          const light = 0.52 + Math.max(0, dot3(f.n, sun)) * 0.56;
+          const light = isBase
+            ? 0.62 + Math.max(0, dot3(f.n, sun)) * 0.42
+            : 0.52 + Math.max(0, dot3(f.n, sun)) * 0.56;
           ctx.fillStyle = shadeRgb(p.r, p.g, p.b, light);
           ctx.beginPath();
-          ctx.moveTo(sv[f.idx[0]].x, sv[f.idx[0]].y);
-          for (let i = 1; i < f.idx.length; i++) ctx.lineTo(sv[f.idx[i]].x, sv[f.idx[i]].y);
+          const pts = f.clipped.map(projectCam);
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
           ctx.closePath();
           ctx.fill();
-          ctx.strokeStyle = isSel ? '#008bea' : 'rgba(0,0,0,0.18)';
+          ctx.strokeStyle = isSel ? '#008bea' : isBase ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.18)';
           ctx.lineWidth = isSel ? 1.6 : 0.7;
           ctx.stroke();
+          for (const s of pts) {
+            if (s.x < minX) minX = s.x;
+            if (s.y < minY) minY = s.y;
+            if (s.x > maxX) maxX = s.x;
+            if (s.y > maxY) maxY = s.y;
+          }
+        }
+
+        // Render stud grid directly on top of the Baseplate slab (near-plane clipped)
+        if (isBase && !drewBaseplateGrid) {
+          drewBaseplateGrid = true;
+          drawGridOnPlane(p.y + hy + 0.02, p.x - hx, p.x + hx, p.z - hz, p.z + hz, 8);
         }
 
         // SpawnLocation subtle top emblem
@@ -2295,19 +2842,15 @@ export function bootStudioWasmUi(): void {
         }
 
         // Bounding box for picking (skip giant Baseplate if smaller parts overlap)
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const s of sv) {
-          if (s.x < minX) minX = s.x;
-          if (s.y < minY) minY = s.y;
-          if (s.x > maxX) maxX = s.x;
-          if (s.y > maxY) maxY = s.y;
-        }
-        if (p.name !== 'Baseplate') {
+        if (!isBase && minX < maxX && minY < maxY) {
           picked.push({ id: p.id, minX, minY, maxX, maxY, depth: (minX + maxX) * 0 });
         }
         if (isSel) {
           selectedCenter = project({ x: p.x, y: p.y, z: p.z });
         }
+      }
+      if (!drewBaseplateGrid) {
+        drawGridOnPlane(0.02, -128, 128, -128, 128, 8);
       }
       ctx.globalAlpha = 1;
 
@@ -2361,7 +2904,12 @@ export function bootStudioWasmUi(): void {
   /* ---- Wire static controls ---- */
   fileBtn.addEventListener('click', () => dispatchEvent(1));
   accountBtn.addEventListener('click', () => dispatchEvent(2));
-  collabBtn.addEventListener('click', () => dispatchEvent(9, 10));
+  collabBtn.disabled = true;
+  collabBtn.setAttribute('aria-disabled', 'true');
+  collabBtn.title = 'Not wired to engine yet';
+  collabBtn.addEventListener('click', () => {
+    if (collabBtn.disabled) return;
+  });
   docTabClose.addEventListener('click', () => {
     stopPlayViewport();
     dispatchEvent(7);

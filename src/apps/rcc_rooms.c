@@ -2970,6 +2970,9 @@ typedef struct rcc_dyn_part {
 	float vel[3];
 	float yaw;
 	uint8_t rgb[3];
+	uint8_t shape;       // 0=Ball, 1=Block, 2=Cylinder
+	uint8_t anchored;    // 0/1
+	uint8_t can_collide; // 0/1
 	uint64_t exp_us;
 	uint64_t next_flash_us;
 	uint8_t flash_state;
@@ -4403,6 +4406,60 @@ static int build_dyn_part_destroy(uint32_t id, hw_buf *out) {
 	return rc ? -1 : 1;
 }
 
+static int put_part_prop_dd(hw_buf *out, const hw_rcc_schema *sc_all, int cid_part, uint32_t id, const char *prop_name,
+                            uint8_t want_type, int *wrote, const float pos[3], float yaw, const float sz[3],
+                            const uint8_t rgb[3], uint8_t bval, const char *sval) {
+	int pi = hw_rcc_schema_prop_index(sc_all, cid_part, prop_name);
+	if (pi < 0 || sc_all->classes[cid_part].props[pi].type != want_type) return 0;
+	uint16_t pid = sc_all->classes[cid_part].props[pi].id;
+	uint8_t id_le[2] = {(uint8_t)pid, (uint8_t)(pid >> 8)};
+	int rc = put_u8(out, 0xdd) | put_ref(out, id) | put_bytes(out, id_le, 2) | put_u8(out, 1u);
+	if (want_type == 27u) {
+		rc |= put_f32(out, pos[0]) | put_f32(out, pos[1]) | put_f32(out, pos[2]) | put_yaw_cframe_rot(out, yaw);
+	} else if (want_type == 22u) {
+		rc |= put_f32(out, sz[0]) | put_f32(out, sz[1]) | put_f32(out, sz[2]);
+	} else if (want_type == 20u) {
+		rc |= put_bytes(out, rgb, 3);
+	} else if (want_type == 9u) {
+		rc |= put_u8(out, bval ? 1u : 0u);
+	} else if (want_type == 49u) {
+		size_t slen = sval ? strlen(sval) : 0u;
+		if (slen > 63u) slen = 63u;
+		rc |= put_u8(out, (uint8_t)slen) | (slen ? put_bytes(out, sval, slen) : 0);
+	}
+	if (rc == 0 && wrote) (*wrote)++;
+	return rc;
+}
+
+static int build_dyn_part_props_update(const rcc_rooms_state *st, uint32_t id, int upd_cf, const float pos[3],
+                                       float yaw, int upd_sz, const float sz[3], int upd_rgb, const uint8_t rgb[3],
+                                       int upd_anch, uint8_t anchored, int upd_col, uint8_t can_collide, int upd_name,
+                                       const char *name, hw_buf *out) {
+	if (!st || !st->schema_loaded || !out) return 0;
+	const hw_rcc_schema *sc_all = &st->schema;
+	int cid_part = hw_rcc_schema_class_id(sc_all, "Part");
+	if (cid_part < 0) return 0;
+	int wrote = 0;
+	int rc = put_u8(out, 0xba);
+	if (upd_cf && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CFrame", 27u, &wrote, pos, yaw, NULL, NULL, 0u, NULL);
+	if (upd_sz && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "size", 22u, &wrote, NULL, 0.0f, sz, NULL, 0u, NULL);
+	if (upd_rgb && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Color3uint8", 20u, &wrote, NULL, 0.0f, NULL, rgb, 0u, NULL);
+	if (upd_anch && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Anchored", 9u, &wrote, NULL, 0.0f, NULL, NULL, anchored,
+		                       NULL);
+	if (upd_col && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "CanCollide", 9u, &wrote, NULL, 0.0f, NULL, NULL, can_collide,
+		                       NULL);
+	if (upd_name && rc == 0)
+		rc |= put_part_prop_dd(out, sc_all, cid_part, id, "Name", 49u, &wrote, NULL, 0.0f, NULL, NULL, 0u, name);
+	rc |= put_u8(out, 0x00);
+	if (rc) return -1;
+	return wrote > 0 ? 1 : 0;
+}
+
 static int build_sound_play_packet(const rcc_rooms_state *st, uint32_t sound_id, const char *audio_uri, float volume,
                                    hw_buf *out) {
 	if (!st || !st->schema_loaded || !out || !audio_uri || !audio_uri[0]) return 0;
@@ -4935,6 +4992,9 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 			room->dyn_parts[i].rgb[0] = 163u;
 			room->dyn_parts[i].rgb[1] = 162u;
 			room->dyn_parts[i].rgb[2] = 165u;
+			room->dyn_parts[i].shape = 1u;
+			room->dyn_parts[i].anchored = 1u;
+			room->dyn_parts[i].can_collide = 1u;
 			uint64_t now = now_us(CLOCK_MONOTONIC);
 			room->dyn_parts[i].exp_us = (ttl_us == 0) ? UINT64_MAX : (now + ttl_us);
 			room->dyn_parts[i].next_flash_us = now + 250000u;
@@ -10379,10 +10439,14 @@ static int room_append_detail_json(const rcc_rooms_state *st, hw_buf *b, const r
 		if (!first && hw_buf_append_u8(b, ',') != 0) return -1;
 		snprintf(tmp, sizeof(tmp), "{\"id\":%u,\"name\":", dp->id);
 		if (json_append(b, tmp) != 0 || json_append_escaped(b, pname) != 0) return -1;
-		snprintf(tmp, sizeof(tmp), ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"sx\":%.3f,\"sy\":%.3f,\"sz\":%.3f}",
+		snprintf(tmp, sizeof(tmp),
+		         ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"sx\":%.3f,\"sy\":%.3f,\"sz\":%.3f,"
+		         "\"rgb\":[%u,%u,%u],\"anchored\":%s,\"shape\":%u,\"canCollide\":%s}",
 		         (double)safe_json_f32(dp->pos[0]), (double)safe_json_f32(dp->pos[1]),
 		         (double)safe_json_f32(dp->pos[2]), (double)safe_json_f32(dp->size[0]),
-		         (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]));
+		         (double)safe_json_f32(dp->size[1]), (double)safe_json_f32(dp->size[2]), (unsigned)dp->rgb[0],
+		         (unsigned)dp->rgb[1], (unsigned)dp->rgb[2], dp->anchored ? "true" : "false", (unsigned)dp->shape,
+		         dp->can_collide ? "true" : "false");
 		if (json_append(b, tmp) != 0) return -1;
 		first = 0;
 	}
@@ -10452,6 +10516,9 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	double dx = 0.0, dy = 8.0, dz = 0.0;
 	double dsx = 4.0, dsy = 1.0, dsz = 2.0;
 	int64_t ir = 163, ig = 162, ib = 165;
+	int64_t ishape = 1;
+	int b_anchored = 1;
+	int b_near_player = 0;
 	if (body && body_len > 0) {
 		(void)j_object_get_f64(body, body_len, "x", &dx);
 		(void)j_object_get_f64(body, body_len, "y", &dy);
@@ -10462,8 +10529,13 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 		(void)j_object_get_i64(body, body_len, "r", &ir);
 		(void)j_object_get_i64(body, body_len, "g", &ig);
 		(void)j_object_get_i64(body, body_len, "b", &ib);
+		(void)j_object_get_i64(body, body_len, "shape", &ishape);
+		(void)j_object_get_bool(body, body_len, "anchored", &b_anchored);
+		(void)j_object_get_bool(body, body_len, "nearPlayer", &b_near_player);
 	}
 
+	uint8_t shape = (ishape < 0) ? 0u : (ishape > 2) ? 2u : (uint8_t)ishape;
+	uint8_t anchored = b_anchored ? 1u : 0u;
 	float pos[3] = {
 	    clamp_f32(dx, -2048.0f, 2048.0f, 0.0f),
 	    clamp_f32(dy, -512.0f, 2048.0f, 8.0f),
@@ -10484,6 +10556,25 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
 		return 1;
 	}
+	if (b_near_player) {
+		int found = 0;
+		for (uint32_t ci = 0; ci < r->slab.max_chunks && !found; ci++) {
+			if (!r->slab.chunks[ci]) continue;
+			for (uint32_t bi = 0; bi < 64u; bi++) {
+				if (!(r->slab.avail_bits[ci] & (1ULL << bi))) {
+					const rcc_session *s = &r->slab.chunks[ci][bi];
+					if (!s->ws) continue;
+					float fx = -sinf(s->last_yaw);
+					float fz = -cosf(s->last_yaw);
+					pos[0] = clamp_f32((double)s->last_pos[0] + (double)fx * 8.0, -2048.0f, 2048.0f, 0.0f);
+					pos[1] = clamp_f32((double)s->last_pos[1], -512.0f, 2048.0f, 8.0f);
+					pos[2] = clamp_f32((double)s->last_pos[2] + (double)fz * 8.0, -2048.0f, 2048.0f, 0.0f);
+					found = 1;
+					break;
+				}
+			}
+		}
+	}
 	uint32_t id = room_alloc_dyn_locked(r, RCC_TOOL_PART, 0u, pos, zero, 0.0f, 0u);
 	if (!id) {
 		pthread_mutex_unlock(&st->mu);
@@ -10495,13 +10586,17 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 			snprintf(r->dyn_parts[i].name, sizeof(r->dyn_parts[i].name), "%s", part_name);
 			memcpy(r->dyn_parts[i].size, sz, sizeof(sz));
 			memcpy(r->dyn_parts[i].rgb, rgb, sizeof(rgb));
+			r->dyn_parts[i].shape = shape;
+			r->dyn_parts[i].anchored = anchored;
+			r->dyn_parts[i].can_collide = anchored;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&st->mu);
 
 	hw_buf pkt = {0};
-	if (build_dyn_part_spawn_named(st, id, 1u, pos, NULL, 0.0f, sz, rgb, 1u, NULL, NULL, part_name, &pkt) > 0) {
+	if (build_dyn_part_spawn_named(st, id, shape, pos, NULL, 0.0f, sz, rgb, anchored, NULL, NULL, part_name, &pkt) >
+	    0) {
 		room_bcast_bulk(st, r, &pkt);
 	}
 	hw_buf_free(&pkt);
@@ -10516,6 +10611,159 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
+	return 1;
+}
+
+static int parse_part_id_u32(const char *s, uint32_t *out) {
+	if (!s || !*s) return -1;
+	char *endp = NULL;
+	unsigned long v = strtoul(s, &endp, 10);
+	if (!endp || *endp != '\0' || v == 0ul || v > 0xfffffffful) return -1;
+	*out = (uint32_t)v;
+	return 0;
+}
+
+static int handle_update_part(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id, uint32_t part_id,
+                              hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	if (req->body_len > HW_RCC_MAX_HTTP_BODY) {
+		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid request body\"}\n");
+		return 1;
+	}
+	const char *body = (const char *)req->body;
+	size_t body_len = req->body_len;
+
+	char raw_name[64] = "";
+	int has_name = body && body_len > 0 && j_object_get_str(body, body_len, "name", raw_name, sizeof(raw_name)) == 0;
+	double dx = 0.0, dy = 0.0, dz = 0.0, dyaw = 0.0;
+	int has_x = body && body_len > 0 && j_object_get_f64(body, body_len, "x", &dx) == 0;
+	int has_y = body && body_len > 0 && j_object_get_f64(body, body_len, "y", &dy) == 0;
+	int has_z = body && body_len > 0 && j_object_get_f64(body, body_len, "z", &dz) == 0;
+	int has_yaw = body && body_len > 0 && j_object_get_f64(body, body_len, "yaw", &dyaw) == 0;
+	double dsx = 0.0, dsy = 0.0, dsz = 0.0;
+	int has_sx = body && body_len > 0 && j_object_get_f64(body, body_len, "sx", &dsx) == 0;
+	int has_sy = body && body_len > 0 && j_object_get_f64(body, body_len, "sy", &dsy) == 0;
+	int has_sz = body && body_len > 0 && j_object_get_f64(body, body_len, "sz", &dsz) == 0;
+	int64_t ir = 0, ig = 0, ib = 0;
+	int has_r = body && body_len > 0 && j_object_get_i64(body, body_len, "r", &ir) == 0;
+	int has_g = body && body_len > 0 && j_object_get_i64(body, body_len, "g", &ig) == 0;
+	int has_b = body && body_len > 0 && j_object_get_i64(body, body_len, "b", &ib) == 0;
+	int b_anch = 1, b_col = 1;
+	int has_anch = body && body_len > 0 && j_object_get_bool(body, body_len, "anchored", &b_anch) == 0;
+	int has_col = body && body_len > 0 && j_object_get_bool(body, body_len, "canCollide", &b_col) == 0;
+
+	int upd_cf = has_x || has_y || has_z || has_yaw;
+	int upd_sz = has_sx || has_sy || has_sz;
+	int upd_rgb = has_r || has_g || has_b;
+	int upd_anch = has_anch;
+	int upd_col = has_col;
+	int upd_name = has_name;
+
+	float pos[3] = {0.0f, 0.0f, 0.0f};
+	float yaw = 0.0f;
+	float sz[3] = {4.0f, 1.0f, 2.0f};
+	uint8_t rgb[3] = {163u, 162u, 165u};
+	uint8_t anchored = 1u;
+	uint8_t can_collide = 1u;
+	char part_name[64] = "";
+
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	rcc_dyn_part *dp = NULL;
+	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+		if (r->dyn_parts[i].used && r->dyn_parts[i].id == part_id) {
+			dp = &r->dyn_parts[i];
+			break;
+		}
+	}
+	if (!dp) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such part\"}\n");
+		return 1;
+	}
+	if (has_name) {
+		sanitize_part_name(raw_name, dp->name);
+	}
+	if (has_x) dp->pos[0] = clamp_f32(dx, -2048.0f, 2048.0f, dp->pos[0]);
+	if (has_y) dp->pos[1] = clamp_f32(dy, -512.0f, 2048.0f, dp->pos[1]);
+	if (has_z) dp->pos[2] = clamp_f32(dz, -2048.0f, 2048.0f, dp->pos[2]);
+	if (has_yaw && isfinite(dyaw)) dp->yaw = (float)dyaw;
+	if (has_sx) dp->size[0] = clamp_f32(dsx, 0.1f, 256.0f, dp->size[0]);
+	if (has_sy) dp->size[1] = clamp_f32(dsy, 0.1f, 256.0f, dp->size[1]);
+	if (has_sz) dp->size[2] = clamp_f32(dsz, 0.1f, 256.0f, dp->size[2]);
+	if (has_r) dp->rgb[0] = clamp_u8_i64(ir);
+	if (has_g) dp->rgb[1] = clamp_u8_i64(ig);
+	if (has_b) dp->rgb[2] = clamp_u8_i64(ib);
+	if (has_anch) dp->anchored = b_anch ? 1u : 0u;
+	if (has_col) dp->can_collide = b_col ? 1u : 0u;
+
+	memcpy(pos, dp->pos, sizeof(pos));
+	yaw = dp->yaw;
+	memcpy(sz, dp->size, sizeof(sz));
+	memcpy(rgb, dp->rgb, sizeof(rgb));
+	anchored = dp->anchored;
+	can_collide = dp->can_collide;
+	snprintf(part_name, sizeof(part_name), "%s", dp->name);
+	pthread_mutex_unlock(&st->mu);
+
+	hw_buf pkt = {0};
+	if (build_dyn_part_props_update(st, part_id, upd_cf, pos, yaw, upd_sz, sz, upd_rgb, rgb, upd_anch, anchored,
+	                                upd_col, can_collide, upd_name, part_name, &pkt) > 0) {
+		room_bcast_bulk(st, r, &pkt);
+	}
+	hw_buf_free(&pkt);
+
+	char out[64];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%u}\n", part_id);
+	hw_app_http_resp_set_json(resp, 200, out);
+	return 1;
+}
+
+static int handle_delete_part(rcc_rooms_state *st, const hw_app_http_req *req, const char *room_id, uint32_t part_id,
+                              hw_app_http_resp *resp) {
+	const char *origin = req_hdr(req, "Origin");
+	if (origin && !hw_rcc_same_origin(origin, req->host)) {
+		hw_app_http_resp_set_json(resp, 403, "{\"error\":\"origin not allowed\"}\n");
+		return 1;
+	}
+	pthread_mutex_lock(&st->mu);
+	rcc_room *r = find_room_locked(st, room_id);
+	if (!r) {
+		pthread_mutex_unlock(&st->mu);
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such room\"}\n");
+		return 1;
+	}
+	int found = 0;
+	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
+		if (r->dyn_parts[i].used && r->dyn_parts[i].id == part_id) {
+			r->dyn_parts[i].used = 0;
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&st->mu);
+	if (!found) {
+		hw_app_http_resp_set_json(resp, 404, "{\"error\":\"no such part\"}\n");
+		return 1;
+	}
+	hw_buf pkt = {0};
+	if (build_dyn_part_destroy(part_id, &pkt) > 0) {
+		room_bcast_bulk(st, r, &pkt);
+	}
+	hw_buf_free(&pkt);
+
+	char out[64];
+	snprintf(out, sizeof(out), "{\"ok\":true,\"deleted\":%u}\n", part_id);
+	hw_app_http_resp_set_json(resp, 200, out);
 	return 1;
 }
 
@@ -12292,6 +12540,17 @@ static int rcc_rooms_on_http(void *state, const hw_app_http_req *req, hw_app_htt
 	}
 	if (strcmp(sub, "spawn") == 0) {
 		if (strcmp(req->method, "POST") == 0) return handle_spawn_part(st, req, room_id, resp);
+		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
+		return 1;
+	}
+	if (strncmp(sub, "parts/", 6) == 0) {
+		uint32_t part_id = 0;
+		if (parse_part_id_u32(sub + 6, &part_id) != 0) {
+			hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid part id\"}\n");
+			return 1;
+		}
+		if (strcmp(req->method, "POST") == 0) return handle_update_part(st, req, room_id, part_id, resp);
+		if (strcmp(req->method, "DELETE") == 0) return handle_delete_part(st, req, room_id, part_id, resp);
 		hw_app_http_resp_set_json(resp, 405, "{\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
