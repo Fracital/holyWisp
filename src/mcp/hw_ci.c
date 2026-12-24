@@ -3439,8 +3439,7 @@ static void execute_ci_run(ci_run *r) {
 		// Serialize warm-worktree lookup and creation only (not step execution) so two
 		// concurrent cold runs for the same commit never race inside `git worktree add`.
 		char warm_path_local[512];
-		int wn = snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%s-%.40s", ci_wdir,
-		                  repo->slug, r->sha);
+		int wn = snprintf(warm_path_local, sizeof(warm_path_local), "%s/warm-%s-%.40s", ci_wdir, repo->slug, r->sha);
 		if (wn < 0 || (size_t)wn >= sizeof(warm_path_local)) {
 			warm_path_local[0] = '\0';
 			warm_path[0] = '\0';
