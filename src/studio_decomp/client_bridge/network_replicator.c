@@ -21,22 +21,20 @@
 #include "client_bridge_types.h"
 
 extern RBX_THISCALL void rbx_replicator_inner_dtor(void *inner); /* 0x013eabb0 */
-extern void rbx_operator_delete(void *ptr, uint32_t size);                    /* 0x02d355b0 */
+extern void rbx_operator_delete(void *ptr, uint32_t size);       /* 0x02d355b0 */
 
 /* VA 0x013507f0 .. 0x013507f8 (8 bytes) */
-RBX_THISCALL uint32_t rbx_replicator_send_data_stub(
-    rbx_replicator_holder_t *self, void *packet_ctx) {
-    (void)self;
-    (void)packet_ctx;
-    return 1u;
+RBX_THISCALL uint32_t rbx_replicator_send_data_stub(rbx_replicator_holder_t *self, void *packet_ctx) {
+	(void)self;
+	(void)packet_ctx;
+	return 1u;
 }
 
 /* VA 0x01350800 .. 0x0135081c (28 bytes) */
-RBX_THISCALL void rbx_replicator_destroy_inner(
-    rbx_replicator_holder_t *self) {
-    void *inner = self->inner;
-    if (inner != NULL) {
-        rbx_replicator_inner_dtor(inner);
-        rbx_operator_delete(inner, 0x30u);
-    }
+RBX_THISCALL void rbx_replicator_destroy_inner(rbx_replicator_holder_t *self) {
+	void *inner = self->inner;
+	if (inner != NULL) {
+		rbx_replicator_inner_dtor(inner);
+		rbx_operator_delete(inner, 0x30u);
+	}
 }
