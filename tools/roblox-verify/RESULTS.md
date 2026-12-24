@@ -366,8 +366,47 @@ master export compiled by `tools/roblox-verify/build_test.sh`.
 
 | Gap | Result on master |
 | --- | --- |
-| 2: walk path | PASS. Wire Motor6D C0 updates over 3 s of walking: 93 per arm, rotation range 57.1 deg (was 0 updates); `arms.server_state_shoulders_vary_per_tick` PASS |
-| 1: left hand on the wire | **Still FAIL.** After a hand switch (both `{"slot":1,"hand":"left"}`, the form the MCP tool sends, and `{"hand":"left"}`) client B receives 0 `LeftGrip`, 0 `RightGrip`, 0 `Grip` and 0 `0xbf` creates, so the weld is neither moved nor recreated on the wire although JSON reports hand=left, weld=LeftGrip. The right hand weld (RightGrip, Right Arm offset 7, C0 (0,-1,0)) is received by early and late clients (PASS) |
-| `arms.override_replicated_to_peer` | FAIL on master: peer left shoulder C0 rotates 5.35 deg over 47 updates for a 1.0 rad override (needs more than 20 deg); on v2 it rotated 48.5 deg |
+| 2: walk path | PASS. Wire Motor6D C0 updates over 3 s of walking: 93 per arm, rotation range 65.712132 deg, max rotation step 8.634634 deg, max pivot move 0.000000 m; `arms.server_state_shoulders_vary_per_tick` PASS (left shoulder -0.6497..+0.6499 rad, 180 of 181 ticks changed, max slew 8.347107 rad/s; left elbow 0..0.39 rad, 93 ticks changed) |
+| 1: left hand on the wire | PASS. `tool.two_clients_same_hold_left` PASS: the weld decoded from the bytes a client receives is `LeftGrip`, part0 offset 6, C0 (0.00,-1.00,0.00), and `tool.two_clients_same_hold_right` gives `RightGrip`, offset 7, C0 (0.00,-1.00,0.00). The C0 is one definition, `HW_RCC_GRIP_C0_X/Y/Z` in `src/apps/rcc_motion.h:112-114`, read by both the Weld packet and the JSON |
+| `arms.override_replicated_to_peer` | PASS. The peer's left shoulder C0 rotates 20.192051 deg over 46 updates for a 1.0 rad override (the gate is more than 20 deg) |
 | Emit cadence at 20 Hz input | Recorded as the server lane's design: the emit cadence is the 30 Hz tick; at a 20 Hz input the frame interval mixes 33 ms and 47 ms because the input is sampled at 20 Hz while the tick is 30 Hz. Not treated as a defect |
-| Equip deadlock | `test_rcc_equip_regression` registered; ctest on master reported 132/133 with only `test_parity_tools` red |
+| Equip deadlock | `test_rcc_equip_regression` registered and passing; the full ctest suite on the master build is 139/139 |
+
+## Addendum: final receipts on origin/master 4f386f4
+
+Server lane 172463f is inside 4f386f4, so these numbers are the merged tree, not a branch. The harness was
+built from a `git archive HEAD` export with `tools/roblox-verify/build_test.sh` against the master build
+directory, and run as `--phase after`. It reports 28 VERDICT lines, 28 PASS, 0 FAIL, exit 0.
+
+| Feature | Verdict | The number that proves it | Source of the number |
+| --- | --- | --- | --- |
+| Position smoothness | PASS | at 60/60 max step 0.241034 m and max rotation 1.728827 deg per update, 0 jumps over 0.4 m and 0 over 3 deg; at 20/20 max 0.299804 m and 2.139485 deg, 0 jumps; client 60 with tick 20 also 0 jumps | harness, `smoothness.no_jumps` |
+| Tick-rate independence | PASS | path error spread 0.011173 m, implied-speed RMS spread 0.012112 m/s, max-step spread 0.036226 m, max-rotation spread 0.259288 deg between a 60 Hz and a 20 Hz server tick on the same motion | harness, `smoothness.tick_rate_independent` |
+| Arms while walking (wire) | PASS | left arm part swings -37.234635..+37.175795 deg, right -37.175795..+37.234635 deg; left shoulder C0 gets 93 updates, rotation range 65.712132 deg, max step 8.634634 deg, pivot never moves (0.000000 m) | harness, bytes a client received |
+| Arms while walking (server state) | PASS | left shoulder -0.6497..+0.6499 rad changing on 180 of 181 ticks, max slew 8.347107 rad/s; left elbow 0..0.39 rad on 93 ticks | harness, the debug JSON the server emits |
+| Arm override reaches the peer | PASS | peer left shoulder C0 rotates 20.192051 deg over 46 updates for a 1.0 rad target; the shoulder reaches 1.0 rad and the elbow 0.8 rad in the server state | harness, `arms.override_*` |
+| Tool hold (right hand) | PASS | the holding shoulder rises to 1.5708 rad (the hold pose) and the other arm comes down; the weld on the wire is `RightGrip`, Right Arm offset 7, C0 (0.00,-1.00,0.00) | harness, bytes a client received |
+| Tool hold (left hand) | PASS | the weld on the wire is `LeftGrip`, offset 6, C0 (0.00,-1.00,0.00), seen by both an early and a late client | harness, bytes a client received |
+| Hand switch | PASS | `toolHold.hand` goes right -> left -> right and the weld follows `RightGrip` -> `LeftGrip` -> `RightGrip`; the right shoulder comes down and the left one rises | harness plus the live room |
+| Unhold | PASS | the shoulder returns by slewing, max step under 0.5 rad per tick; `toolHold.held` goes false and `equippedToolId` back to 0 | harness, `tool.unhold` |
+| Joining client | PASS | first frame position error 0.000000 m and rotation error 0.009615 deg; the next step is 0.476241 m, so the joiner neither holds nor snaps | harness, `join.no_snap` |
+| Datamodel | PASS | the dynpart velocity matches the position delta, the angular velocity is in the dump, the player velocity is in the dump | harness, `datamodel.*` |
+| Live MCP tools | PASS | 59 real calls against 2 real WebSocket peers: `verify_player_tool` matched 0/2 before the equip and 1/2 after, `live_equip_tool` slot 1 gives `equippedToolId` 1342177281 and name Sword, slot 0 clears it, `live_set_arms` takes shoulder 1.2 rad and elbow 0.5 rad and clears back to the hold pose | `tools/roblox-verify/live_run.sh` |
+| Full test suite | PASS | ctest 139/139 passed, 0 failed, 154.30 s | the master build directory |
+
+### What the real client does today (not a regression)
+
+The genuine `WebClient.wasm` (100 515 451 bytes, the file the public site serves with
+`X-Roblox-Cache: local-cdn`) was loaded in a real Chrome against a local master build that serves the
+same-origin `/rbx/cdn` tree, the patch config, the fonts and `InExperience.rbxm`. The engine boots: the
+WebGL context is live, the canvas is 1279x818, `[MAIN] heartbeat` runs every 500 ms, and there is not one
+console error. It never opens the WebSocket to `/wt-relay`, so no client ever reaches the room. The public
+site shows the same "Starting engine..." state, so the missing piece is the engine's WebTransport relay
+handshake and not the relay itself.
+
+### Harness fixes in this run
+
+`tools/roblox-verify/live_run.sh:8-27`: the port is `HW_LIVE_PORT` (default 18860) so the runner and the
+server cannot drift apart, the run refuses to start when nothing answers `/health` (an empty room makes
+every receipt a lie), and the session id is read from the server instead of assuming 1 (the id is the
+server's own per-connection counter, so it is 2 with two players in the room).
