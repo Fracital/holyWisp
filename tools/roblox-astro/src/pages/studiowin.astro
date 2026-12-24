@@ -13,6 +13,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Roblox Studio (Windows)</title>
     <link rel="preload" href="/vibedos-wasm/vibe-surface.wasm" as="fetch" crossorigin />
+    <link rel="preload" href="/roblox-studio/auth-snapshot/studio-auth.manifest.json" as="fetch" crossorigin />
+    <link rel="preload" href="/roblox-studio/manifest.json" as="fetch" crossorigin />
     <link rel="modulepreload" href="/vibestudio-runtime/vibestudio-runtime.js" />
     <link rel="stylesheet" href="/vibestudio-runtime/vibestudio-runtime.css" />
     <style is:global>
@@ -39,79 +41,64 @@
         width: 100%;
         height: 100%;
       }
+      #studio-stage canvas {
+        image-rendering: auto !important;
+      }
       #studio-loader {
         position: fixed;
-        inset: 0;
+        right: 14px;
+        bottom: 14px;
         display: flex;
-        flex-direction: column;
+        flex-direction: row;
         align-items: center;
-        justify-content: center;
-        gap: 14px;
-        background: radial-gradient(circle at 50% 42%, #23262d 0%, #141518 70%);
+        gap: 10px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        background: rgba(20, 21, 24, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        backdrop-filter: blur(8px);
+        pointer-events: none;
         z-index: 99999;
       }
       #studio-loader[hidden] {
         display: none !important;
       }
       .st-spinner {
-        width: 34px;
-        height: 34px;
-        border: 3px solid rgba(255, 255, 255, 0.16);
+        width: 16px;
+        height: 16px;
+        border: 2px solid rgba(255, 255, 255, 0.18);
         border-top-color: #00a2ff;
         border-radius: 50%;
-        animation: st-spin 0.85s linear infinite;
+        animation: st-spin 0.75s linear infinite;
+        flex: 0 0 auto;
       }
       @keyframes st-spin {
         to { transform: rotate(360deg); }
       }
       #studio-title {
-        margin: 0;
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
+        display: none;
       }
       #studio-status {
-        font-size: 13px;
-        color: #b5bac1;
-        text-align: center;
-        max-width: 640px;
-        padding: 0 20px;
-        line-height: 1.45;
+        font-size: 12px;
+        color: #d8dee9;
+        white-space: nowrap;
       }
       #studio-progress-track {
-        width: 280px;
-        height: 4px;
+        width: 96px;
+        height: 3px;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.14);
         overflow: hidden;
       }
       #studio-progress-fill {
-        width: 6%;
+        width: 12%;
         height: 100%;
         background: #00a2ff;
-        transition: width 160ms ease;
+        transition: width 120ms ease;
       }
-      #studio-meta {
-        font-size: 11px;
-        color: #7d8590;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        text-align: center;
-        max-width: 720px;
-        padding: 0 20px;
-      }
+      #studio-meta,
       .studio-platform-links {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 12px;
-        color: #9aa3ad;
-      }
-      .studio-platform-links a {
-        color: #58b8ff;
-        text-decoration: none;
-      }
-      .studio-platform-links a:hover {
-        text-decoration: underline;
+        display: none;
       }
     </style>
   </head>

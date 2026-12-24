@@ -42,6 +42,8 @@
 
 typedef struct roblox_portal_state {
 	char static_dir[PATH_MAX];
+	char real_root[PATH_MAX];
+	size_t real_root_len;
 	char private_url[128];
 	size_t private_url_len;
 	char frontend_host[RP_MAX_HOST_LEN];
@@ -261,8 +263,17 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 		if (c < 0x20 || c == 0x7f) return -1;
 	}
 
-	char real_root[PATH_MAX];
-	if (!hw_sys_realpath(root_dir, real_root, sizeof(real_root))) return 0;
+	char real_root_buf[PATH_MAX];
+	const char *real_root = NULL;
+	size_t rlen = 0;
+	if (portal && portal->real_root_len > 0 && strcmp(root_dir, portal->static_dir) == 0) {
+		real_root = portal->real_root;
+		rlen = portal->real_root_len;
+	} else {
+		if (!hw_sys_realpath(root_dir, real_root_buf, sizeof(real_root_buf))) return 0;
+		real_root = real_root_buf;
+		rlen = strlen(real_root);
+	}
 
 	char candidate[PATH_MAX];
 	int cn = snprintf(candidate, sizeof(candidate), "%s/%s", real_root, rel_path);
@@ -271,7 +282,6 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	char real_file[PATH_MAX];
 	if (!hw_sys_realpath(candidate, real_file, sizeof(real_file))) return 0;
 
-	size_t rlen = strlen(real_root);
 	if (strncmp(real_file, real_root, rlen) != 0 || real_file[rlen] != '/') return -1;
 
 	const char *mime = mime_for_path(real_file);
@@ -283,38 +293,51 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	const int try_ssr = is_html && portal && portal->pg && has_valid_session_cookie(req) &&
 	                    strcmp(req->method, "GET") == 0;
 
-	struct stat plain_st;
-	if (stat(real_file, &plain_st) != 0 || !S_ISREG(plain_st.st_mode)) return 0;
+	int fd = -1;
+	struct stat st;
+	const char *ae = try_ssr ? NULL : req_hdr(req, "Accept-Encoding");
+	const int want_br = !try_ssr && accept_encoding_has(ae, "br");
+	const int want_gz = !try_ssr && accept_encoding_has(ae, "gzip");
 
-	const char *ae = req_hdr(req, "Accept-Encoding");
-	static const struct {
-		const char *enc;
-		const char *ext;
-	} sidecars[] = {
-	    {"br", ".br"},
-	    {"gzip", ".gz"},
-	};
-	for (size_t i = 0; !try_ssr && i < sizeof(sidecars) / sizeof(sidecars[0]); i++) {
-		if (!accept_encoding_has(ae, sidecars[i].enc)) continue;
-		int sn = snprintf(sidecar_cand, sizeof(sidecar_cand), "%s%s", real_file, sidecars[i].ext);
-		if (sn <= 0 || (size_t)sn >= sizeof(sidecar_cand)) continue;
-		if (!hw_sys_realpath(sidecar_cand, sidecar_real, sizeof(sidecar_real))) continue;
-		if (strncmp(sidecar_real, real_root, rlen) != 0 || sidecar_real[rlen] != '/') continue;
-		struct stat sst;
-		if (stat(sidecar_real, &sst) == 0 && S_ISREG(sst.st_mode) && sst.st_mtime >= plain_st.st_mtime) {
-			serve_path = sidecar_real;
-			chosen_enc = sidecars[i].enc;
-			break;
+	if (want_br || want_gz) {
+		struct stat plain_st;
+		if (stat(real_file, &plain_st) != 0 || !S_ISREG(plain_st.st_mode)) return 0;
+
+		static const struct {
+			const char *enc;
+			const char *ext;
+		} sidecars[] = {
+		    {"br", ".br"},
+		    {"gzip", ".gz"},
+		};
+		for (size_t i = 0; i < sizeof(sidecars) / sizeof(sidecars[0]); i++) {
+			if (i == 0 && !want_br) continue;
+			if (i == 1 && !want_gz) continue;
+			int sn = snprintf(sidecar_cand, sizeof(sidecar_cand), "%s%s", real_file, sidecars[i].ext);
+			if (sn <= 0 || (size_t)sn >= sizeof(sidecar_cand)) continue;
+			if (!hw_sys_realpath(sidecar_cand, sidecar_real, sizeof(sidecar_real))) continue;
+			if (strncmp(sidecar_real, real_root, rlen) != 0 || sidecar_real[rlen] != '/') continue;
+			int sfd = open(sidecar_real, O_RDONLY | O_CLOEXEC);
+			if (sfd < 0) continue;
+			struct stat sst;
+			if (fstat(sfd, &sst) == 0 && S_ISREG(sst.st_mode) && sst.st_mtime >= plain_st.st_mtime) {
+				fd = sfd;
+				st = sst;
+				serve_path = sidecar_real;
+				chosen_enc = sidecars[i].enc;
+				break;
+			}
+			close(sfd);
 		}
 	}
 
-	int fd = open(serve_path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0) return 0;
-
-	struct stat st;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		close(fd);
-		return 0;
+	if (fd < 0) {
+		fd = open(real_file, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) return 0;
+		if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+			close(fd);
+			return 0;
+		}
 	}
 
 	char etag[96];
@@ -329,15 +352,16 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	char etag_hdr[128];
 	snprintf(etag_hdr, sizeof(etag_hdr), "ETag: %s", etag);
 
-	const int is_studio_long = strncmp(rel_path, "vibedos-wasm/", 13) == 0 ||
-	                           strncmp(rel_path, "roblox-studio/auth-snapshot/", 28) == 0 ||
-	                           strncmp(rel_path, "roblox-studio/menu-snapshot/", 28) == 0 ||
-	                           strncmp(rel_path, "macos-studio/build/", 19) == 0;
+	const int is_json_manifest = strstr(rel_path, "manifest.json") != NULL;
+	const int is_studio_long = !is_json_manifest && (strncmp(rel_path, "vibedos-wasm/", 13) == 0 ||
+	                                                 strncmp(rel_path, "roblox-studio/auth-snapshot/", 28) == 0 ||
+	                                                 strncmp(rel_path, "roblox-studio/menu-snapshot/", 28) == 0 ||
+	                                                 strncmp(rel_path, "macos-studio/build/", 19) == 0);
 	const int is_studio_rt = strncmp(rel_path, "vibestudio-runtime/", 19) == 0 ||
 	                         strncmp(rel_path, "macos-studio/web/", 17) == 0;
 	const char *cache_hdr =
 	    immutable ? "Cache-Control: public, max-age=31536000, immutable"
-	              : ((is_html || strcmp(rel_path, "sw.js") == 0)
+	              : ((is_html || is_json_manifest || strcmp(rel_path, "sw.js") == 0)
 	                     ? "Cache-Control: no-cache"
 	                     : (is_studio_long
 	                            ? "Cache-Control: public, max-age=86400, stale-while-revalidate=604800"
@@ -939,6 +963,12 @@ static void *roblox_portal_init(const hw_app_host_ctx *host, char *err, size_t e
 		parse_arg_string(st, host->arg);
 	}
 	load_env_overrides(st);
+	if (hw_sys_realpath(st->static_dir, st->real_root, sizeof(st->real_root))) {
+		st->real_root_len = strlen(st->real_root);
+	} else {
+		st->real_root[0] = '\0';
+		st->real_root_len = 0;
+	}
 	if (host) st->pg = host->pg;
 	st->started_sec = (int64_t)time(NULL);
 	return st;

@@ -282,7 +282,7 @@ static void test_studio_auth_and_place_endpoints(void) {
 	expect_json_200(
 	    reg, "POST", "/oauth/v1/authorizations", NULL,
 	    "{\"clientId\":\"7968549422692352298\",\"state\":\"abc123\",\"redirectUri\":\"roblox-studio-auth:/\"}",
-	    "\"location\":\"roblox-studio-auth:/?code=hw_code_424242_1770000000&state=abc123\"");
+	    "\"location\":\"roblox-studio-auth:/?code=hw_code_424242_1770000000_1&state=abc123\"");
 	// Supporting OAuth token endpoint
 	expect_json_200(reg, "POST", "/oauth/v1/token", NULL,
 	                "grant_type=authorization_code&code=hw_code_424242_1770000000", "\"expires_in\":3600");

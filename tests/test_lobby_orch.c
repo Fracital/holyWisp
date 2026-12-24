@@ -18,6 +18,7 @@
 #include "engine/lobby_orch.h"
 #include "test.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,8 +162,8 @@ static void test_shared_template_invariant(void) {
 // ---- Test 3: 10,000 simulated lobbies (memory budget + 30 Hz tick loop) -----------------------
 
 typedef struct sim_counter_ctx {
-	uint64_t script_steps;
-	uint64_t physics_steps;
+	_Atomic uint64_t script_steps;
+	_Atomic uint64_t physics_steps;
 } sim_counter_ctx;
 
 static int sim_script_step(void *state, const hw_lobby_template *tmpl, uint64_t tick, uint64_t dt_us,
@@ -173,7 +174,7 @@ static int sim_script_step(void *state, const hw_lobby_template *tmpl, uint64_t 
 	(void)tick;
 	(void)dt_us;
 	(void)budget_us;
-	ctx->script_steps++;
+	atomic_fetch_add_explicit(&ctx->script_steps, 1, memory_order_relaxed);
 	return 0;
 }
 
@@ -182,7 +183,7 @@ static int sim_physics_step(void *state, uint64_t tick, uint64_t dt_us, void *ud
 	(void)state;
 	(void)tick;
 	(void)dt_us;
-	ctx->physics_steps++;
+	atomic_fetch_add_explicit(&ctx->physics_steps, 1, memory_order_relaxed);
 	return 0;
 }
 
@@ -245,8 +246,8 @@ static void test_10k_lobbies_memory_and_tick_rate(void) {
 	CHECK(st.lobbies_stepped >= ((uint64_t)n_lobbies * n_ticks) * 8u / 10u,
 	      "too few lobby steps under 16ms budget: %llu / %llu", (unsigned long long)st.lobbies_stepped,
 	      (unsigned long long)n_lobbies * n_ticks);
-	CHECK_EQ(sim.script_steps, st.lobbies_stepped);
-	CHECK_EQ(sim.physics_steps, st.lobbies_stepped);
+	CHECK_EQ(atomic_load_explicit(&sim.script_steps, memory_order_relaxed), st.lobbies_stepped);
+	CHECK_EQ(atomic_load_explicit(&sim.physics_steps, memory_order_relaxed), st.lobbies_stepped);
 
 	double avg_tick_ms = (double)total_tick_us / (double)n_ticks / 1000.0;
 	double rss_delta_b = (rss_after_kb > rss_before_kb)
