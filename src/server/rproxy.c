@@ -2530,6 +2530,10 @@ int hw_rproxy_upgraded(const hw_rproxy *rp) {
 	return rp ? rp->upgraded : 0;
 }
 
+uint64_t hw_rproxy_last_activity_ms(const hw_rproxy *rp) {
+	return rp ? rp->last_activity_ms : 0;
+}
+
 int hw_rproxy_ws_close_sent(const hw_rproxy *rp) {
 	return rp ? rp->ws_close_sent : 0;
 }

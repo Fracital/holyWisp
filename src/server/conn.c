@@ -1149,7 +1149,7 @@ void conn_drain(hw_worker *w, int final) {
 			if (c->state == CONN_WS && (c->wt || conn_queued(c) == 0)) {
 				ws_fail(c, 1012);
 			} else if (c->state == CONN_RPROXY && c->rproxy && hw_rproxy_upgraded(c->rproxy)) {
-				(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 1);
+				(void)hw_rproxy_ws_close(c->rproxy, 1001, "going away", 1);
 				conn_close(c);
 			} else {
 				conn_close(c);
@@ -1166,7 +1166,12 @@ void conn_drain(hw_worker *w, int final) {
 			if (hw_rproxy_ws_close_sent(c->rproxy)) {
 				conn_close(c);
 			} else {
-				(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 0);
+				uint64_t last_act = hw_rproxy_last_activity_ms(c->rproxy);
+				if (last_act == 0) last_act = c->active_ms;
+				if (now >= last_act && now - last_act >= DRAIN_IDLE_MS) {
+					HW_DEBUG("conn", "%s: draining, closing idle upgraded rproxy ws", c->peer);
+					(void)hw_rproxy_ws_close(c->rproxy, 1001, "going away", 0);
+				}
 			}
 			continue;
 		}
@@ -1190,7 +1195,7 @@ void conn_worker_stop(hw_worker *w) {
 	for (hw_conn *c = w->conns; c; c = c->lnext) {
 		if (c->closing || c->wt || c->fd < 0) continue;
 		if (c->state == CONN_RPROXY && c->rproxy && hw_rproxy_upgraded(c->rproxy)) {
-			(void)hw_rproxy_ws_close(c->rproxy, 1012, "server restart", 1);
+			(void)hw_rproxy_ws_close(c->rproxy, 1001, "going away", 1);
 			continue;
 		}
 		if (c->state != CONN_WS) continue;
