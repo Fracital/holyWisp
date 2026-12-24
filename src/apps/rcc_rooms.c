@@ -10085,7 +10085,7 @@ static int handle_join_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	snprintf(join_url, sizeof(join_url), "/rcc/rooms/%s/ws?ticket=%s", r->id, token);
 
 	hw_buf out = {0};
-	char nums[200];
+	char nums[240];
 	(void)json_append(&out, "{\"roomId\":");
 	(void)json_append_escaped(&out, r->id);
 	(void)json_append(&out, ",\"placeId\":");
@@ -10100,10 +10100,11 @@ static int handle_join_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	(void)json_append(&out, acct.is_guest ? "true" : "false");
 	(void)json_append(&out, ",\"username\":");
 	(void)json_append_escaped(&out, acct.username);
-	snprintf(
-	    nums, sizeof(nums),
-	    ",\"players\":%zu,\"maxPlayers\":%zu,\"instanceCount\":%zu,\"servicePropCount\":%zu,\"replayEvents\":%zu}\n",
-	    r->active_players, r->max_players, r->join_instances, r->join_service_props, st->replay.count);
+	snprintf(nums, sizeof(nums),
+	         ",\"userId\":%lld,\"players\":%zu,\"maxPlayers\":%zu,\"instanceCount\":%zu,\"servicePropCount\":%zu,"
+	         "\"replayEvents\":%zu}\n",
+	         (long long)acct.account_id, r->active_players, r->max_players, r->join_instances, r->join_service_props,
+	         st->replay.count);
 	(void)json_append(&out, nums);
 	pthread_mutex_unlock(&st->mu);
 

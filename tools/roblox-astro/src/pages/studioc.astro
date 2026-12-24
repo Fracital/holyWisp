@@ -1,0 +1,360 @@
+---
+// /studioc — Real Roblox Studio shell backed by real compiled kiemfp_core.wasm
+// (Lua 5.1.4 + zlib + LZ4 + Log + Base + G3D math).
+// Displays the exact Roblox Studio QML loading screen (identical to /studiowin)
+// while booting /studio-wasm/kiemfp_core.js and mounting the Studio shell.
+import '../lib/studio-ui-shell.css';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Roblox Studio</title>
+    <script is:inline>
+      (function () {
+        function resolveTheme() {
+          try {
+            var stored =
+              window.localStorage.getItem('rbx-theme') ||
+              window.localStorage.getItem('theme') ||
+              '';
+            var low = stored.trim().toLowerCase();
+            if (low === 'dark' || low === 'light') return low;
+          } catch (_) {}
+          if (
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+          ) {
+            return 'dark';
+          }
+          return 'light';
+        }
+        function applyTheme(t) {
+          document.documentElement.dataset.studioTheme = t;
+          document.documentElement.style.colorScheme = t;
+          window.__vibeStudioTheme = t;
+        }
+        applyTheme(resolveTheme());
+        if (typeof window.matchMedia === 'function') {
+          var mq = window.matchMedia('(prefers-color-scheme: dark)');
+          var onChange = function () {
+            applyTheme(resolveTheme());
+          };
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', onChange);
+          } else if (typeof mq.addListener === 'function') {
+            mq.addListener(onChange);
+          }
+        }
+      })();
+    </script>
+    <link rel="preload" href="/studio-loader/header_background.webp" as="image" />
+    <link rel="preload" href="/studio-loader/header_glow.png" as="image" />
+    <link rel="preload" href="/studio-loader/roblox_studio_letterfrom_logo.png" as="image" />
+    <link rel="preload" href="/studio-loader/ThreeBoxLoadingAnimation.gif" as="image" />
+    <link rel="preload" href="/studio-wasm/kiemfp_core.wasm" as="fetch" crossorigin />
+    <link rel="preload" href="/studio-wasm/studio_decomp.wasm" as="fetch" crossorigin />
+    <style is:inline>
+      :root,
+      html[data-studio-theme="light"] {
+        --studio-bg: #FFFFFF;
+        --studio-fg: #191919;
+        --studio-muted: #B8B8B8;
+        --studio-menubar-bg: #f3f3f3;
+        --studio-menubar-border: #e3e3e3;
+        --studio-menubar-fg: #191919;
+      }
+      html[data-studio-theme="dark"] {
+        --studio-bg: #2E2E2E;
+        --studio-fg: #FFFFFF;
+        --studio-muted: #AAAAAA;
+        --studio-menubar-bg: #2e2e2e;
+        --studio-menubar-border: #3c3c3c;
+        --studio-menubar-fg: #ffffff;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: var(--studio-bg);
+        color: var(--studio-fg);
+        font-family: 'Segoe UI', Arial, sans-serif;
+      }
+      #studio-loader {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: var(--studio-bg);
+        color: var(--studio-fg);
+        overflow: hidden;
+        z-index: 99999;
+        transition: opacity 0.2s ease;
+      }
+      #studio-loader.is-hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #studio-loader[hidden] {
+        display: none !important;
+      }
+      .qml-loader-menubar {
+        flex: 0 0 26px;
+        width: 100%;
+        height: 26px;
+        box-sizing: border-box;
+        display: flex;
+        align-items: stretch;
+        justify-content: space-between;
+        background: var(--studio-menubar-bg);
+        border-bottom: 1px solid var(--studio-menubar-border);
+        color: var(--studio-menubar-fg);
+        font-family: Source Sans Pro, 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        line-height: 1;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .qml-loader-file-btn {
+        flex: 0 0 56px;
+        width: 56px;
+        height: 25px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: #92b5ef;
+        color: #ffffff;
+        font-family: Source Sans Pro, 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+      .qml-loader-account {
+        flex: 0 0 auto;
+        height: 25px;
+        padding: 0 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 4px;
+        color: var(--studio-menubar-fg);
+        font-family: Source Sans Pro, 'Segoe UI', Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      .qml-banner {
+        position: relative;
+        flex: 0 0 205px;
+        width: 100%;
+        height: 205px;
+        overflow: hidden;
+        background: url('/studio-loader/header_background.webp') center / cover no-repeat;
+      }
+      .qml-banner-overlay {
+        position: absolute;
+        inset: 0;
+        background: #000000a6;
+      }
+      .qml-glow {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 1700px;
+        height: 149px;
+        background: url('/studio-loader/header_glow.png') top center / contain no-repeat;
+        pointer-events: none;
+      }
+      .qml-logo {
+        position: absolute;
+        top: 53px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 343px;
+        height: 48px;
+        display: block;
+      }
+      .qml-banner-title {
+        position: absolute;
+        bottom: 53px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 21px;
+        font-weight: 400;
+        line-height: 1.5;
+        color: #ffffff;
+        white-space: nowrap;
+        text-align: center;
+      }
+      .qml-login-form-group {
+        position: relative;
+        flex: 1 1 auto;
+        width: 320px;
+        max-width: calc(100vw - 32px);
+        margin: 36px auto 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      #stl-status-text {
+        font-family: 'Segoe UI', Arial, sans-serif;
+        font-size: 18px;
+        font-weight: 400;
+        line-height: 1.25;
+        color: var(--studio-fg);
+        text-align: center;
+        white-space: nowrap;
+      }
+      .qml-loading-animation {
+        width: 82px;
+        height: 24px;
+        margin-top: 18px;
+        object-fit: contain;
+        display: block;
+      }
+      .qml-version-text {
+        position: absolute;
+        bottom: 15px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: 'Segoe UI', Arial, sans-serif;
+        color: var(--studio-muted);
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1.2;
+        text-align: center;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="studio-loader" role="status" aria-live="polite" aria-label="Loading Roblox Studio">
+      <div class="qml-loader-menubar" aria-hidden="true">
+        <div class="qml-loader-file-btn">FILE</div>
+        <div class="qml-loader-account">Roblox ▾</div>
+      </div>
+      <div class="qml-banner">
+        <div class="qml-banner-overlay">
+          <div class="qml-glow">
+            <img
+              class="qml-logo"
+              src="/studio-loader/roblox_studio_letterfrom_logo.png"
+              alt="Roblox Studio"
+              width="343"
+              height="48"
+              decoding="async"
+            />
+          </div>
+          <div class="qml-banner-title">Start creating your own experiences!</div>
+        </div>
+      </div>
+      <div class="qml-login-form-group">
+        <div id="stl-status-text">Logging in...</div>
+        <img
+          class="qml-loading-animation"
+          src="/studio-loader/ThreeBoxLoadingAnimation.gif"
+          alt=""
+          width="82"
+          height="24"
+          decoding="async"
+        />
+        <div class="qml-version-text">Roblox Studio Version 0.578.0.5780566 https://roblox.in.net</div>
+      </div>
+    </div>
+
+    <div id="studio-app"></div>
+
+    <script is:inline src="/studio-wasm/kiemfp_core.js"></script>
+    <script is:inline>
+      (function () {
+        if (typeof window.createKiemfpCore !== 'function') {
+          return;
+        }
+        window.__kiemfpReady = window
+          .createKiemfpCore({
+            locateFile: function (path) {
+              return '/studio-wasm/' + path;
+            },
+          })
+          .then(function (mod) {
+            window.__kiemfpCore = mod;
+            var luaL_newstate = mod.cwrap('luaL_newstate', 'number', []);
+            var luaL_openlibs = mod.cwrap('luaL_openlibs', null, ['number']);
+            var luaL_loadstring = mod.cwrap('luaL_loadstring', 'number', ['number', 'string']);
+            var lua_pcall = mod.cwrap('lua_pcall', 'number', ['number', 'number', 'number', 'number']);
+            var lua_tolstring = mod.cwrap('lua_tolstring', 'string', ['number', 'number', 'number']);
+            var lua_close = mod.cwrap('lua_close', null, ['number']);
+
+            window.__kiemfpEvalLua = function (code) {
+              var t0 = performance.now();
+              var L = 0;
+              try {
+                L = luaL_newstate();
+                if (!L) {
+                  return { ok: false, text: 'failed to allocate Lua state', ms: performance.now() - t0 };
+                }
+                luaL_openlibs(L);
+                var lrc = luaL_loadstring(L, String(code));
+                if (lrc !== 0) {
+                  return {
+                    ok: false,
+                    text: 'compile error: ' + lua_tolstring(L, -1, 0),
+                    ms: performance.now() - t0,
+                  };
+                }
+                var prc = lua_pcall(L, 0, 1, 0);
+                if (prc !== 0) {
+                  return {
+                    ok: false,
+                    text: 'runtime error: ' + lua_tolstring(L, -1, 0),
+                    ms: performance.now() - t0,
+                  };
+                }
+                var res = lua_tolstring(L, -1, 0);
+                return {
+                  ok: true,
+                  text: res == null ? '(nil)' : String(res),
+                  ms: performance.now() - t0,
+                };
+              } catch (err) {
+                return {
+                  ok: false,
+                  text: err && err.message ? err.message : String(err),
+                  ms: performance.now() - t0,
+                };
+              } finally {
+                if (L) {
+                  try {
+                    lua_close(L);
+                  } catch (_) {}
+                }
+              }
+            };
+            return mod;
+          })
+          .catch(function (err) {
+            console.error('kiemfp_core init failed:', err);
+            return null;
+          });
+      })();
+    </script>
+
+    <script>
+      import { bootStudioWasmUi } from '../lib/studio-wasm-ui';
+      bootStudioWasmUi();
+    </script>
+  </body>
+</html>

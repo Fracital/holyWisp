@@ -1,0 +1,2948 @@
+{
+  "build": "0.578.0.5780566",
+  "provenance": {
+    "binary": "RobloxStudioBeta.exe (PE32 i386, imageBase 0x00400000, build 0.578.0.5780566)",
+    "themeResources": {
+      "lightJsonOffset": "0x3bd6638",
+      "darkJsonOffset": "0x3bd7cc1",
+      "styleconfigXml": "QtitanRibbon.dll!0x1026e767 (/res/Office2016/styleconfig.xml)"
+    },
+    "materialTableOffset": "0x3b99000..0x3b99350",
+    "brickColorTableOffsets": [
+      "0x44f246b (localization CSV)",
+      "0x466a528 (C++ names)"
+    ],
+    "sources": [
+      "/home/dev/src/vibeos/docs/roblox-studio-live-geometry.md",
+      "/home/dev/src/vibeos/docs/roblox-studio-workspace-layout.json",
+      "/home/dev/src/vibeos/docs/roblox-studio-ribbon-inventory.json",
+      "/home/dev/src/vibeos/docs/roblox-studio-ribbon-actions.json",
+      "/home/dev/.cache/vibeos-roblox-studio/stage/RobloxStudioBeta.exe"
+    ]
+  },
+  "themes": {
+    "light": {
+      "name": "Light",
+      "source": "RobloxStudioBeta.exe embedded Qt resource JSON (0x3bd6638 Light / 0x3bd7cc1 Dark)",
+      "menubar": {
+        "background": "#F3F3F3",
+        "borderBottom": "#E3E3E3",
+        "text": "#000000"
+      },
+      "ribbon": {
+        "bodyBackground": "#FFFFFF",
+        "tabStripBackground": "#F3F3F3",
+        "tabInactiveBackground": "#F3F3F3",
+        "tabInactiveText": "#000000",
+        "tabActiveBackground": "#FFFFFF",
+        "tabActiveTextJson": "#6692dc",
+        "tabActiveTextMeasured": "#2B579A",
+        "tabActiveTopBar": "#FFFFFF",
+        "tabHoverBackground": "#F3F3F3",
+        "tabHoverText": "#6692dc",
+        "border": "#E3E3E3",
+        "groupSeparator": "#CCCCCC",
+        "groupCaptionText": "#000000",
+        "buttonDefault": "#FFFFFF",
+        "buttonHover": "#E4EEFE",
+        "buttonSelected": "#DBDBDB",
+        "buttonPressed": "#DBDBDB",
+        "buttonBorder": "#80B8B8B8",
+        "accentText": "#6692dc",
+        "disabledIconOpacity": 1.0
+      },
+      "fileButton": {
+        "default": "#F3F3F3",
+        "hover": "#92B5EF",
+        "measuredFill": "#92B5EF",
+        "text": "#000000"
+      },
+      "collaborateButton": {
+        "background": "#008BEA",
+        "text": "#FFFFFF",
+        "source": "Measured from layout-ide-workspace.png (dynamic right-aligned RibbonBar action at 0x00ef4432..0x00ef4676)"
+      },
+      "docTabStrip": {
+        "background": "#F2F2F2",
+        "tabInactive": "#F2F2F2",
+        "tabActive": "#FFFFFF",
+        "tabHover": "#E4EEFE",
+        "border": "#B6B6B6",
+        "text": "#000000"
+      },
+      "dock": {
+        "titlebarActive": "#E3E3E3",
+        "titlebarInactive": "#E3E3E3",
+        "titlebarNote": "styleconfig.xml L336 and L340 map both Active and Inactive DockTitleBar Window to @clr-Titlebar",
+        "titlebarText": "#000000",
+        "titlebarBorder": "#B6B6B6",
+        "bodyBackground": "#FFFFFF",
+        "splitterHandle": "#EEEEEE"
+      },
+      "viewport": {
+        "background": "#AAAAAA"
+      },
+      "text": {
+        "primary": "#000000",
+        "primaryDisabled": "#787878",
+        "primarySelected": "#FFFFFF",
+        "muted": "#6B6B6B",
+        "dimmed": "#888888",
+        "bright": "#000000",
+        "link": "#35B5FF",
+        "warning": "#FF8000",
+        "error": "#FF0000",
+        "info": "#0000FF"
+      },
+      "borders": {
+        "border": "#B6B6B6",
+        "divider": "#CCCCCC",
+        "otherDivider": "#CBCBCB",
+        "inputBorder": "#C8C8C8",
+        "inputBorderHover": "#A8A8A8",
+        "inputBorderSelected": "#6692DC",
+        "light": "#F3F3F3",
+        "mid": "#EEEEEE",
+        "dark": "#A0A0A0",
+        "shadow": "#EEEEEE"
+      },
+      "startPage": {
+        "sidebarBackground": "#0074BD",
+        "sidebarActive": "#07588C",
+        "sidebarHover": "#07588C",
+        "sidebarText": "#FFFFFF",
+        "sidebarSelectedText": "#FFFFFF",
+        "sidebarBorder": "#E3E3E3",
+        "sidebarBorderWidthPx": 0,
+        "pageBackground": "#F5F5F5",
+        "headerTabSelectedMarker": "#FF00A2FF",
+        "headerTabText": "#757575",
+        "cardBackground": "#FFFFFF",
+        "cardBorder": "#E3E3E3",
+        "loginBackground": "#FFFFFF",
+        "loginButton": "#FF00A2FF",
+        "loginButtonHover": "#FF33B4FF"
+      },
+      "dialog": {
+        "background": "#FFFFFF",
+        "paper": "#EDEDED",
+        "border": "#B6B6B6",
+        "inputBackground": "#FFFFFF",
+        "inputBorder": "#C8C8C8",
+        "buttonBackground": "#FFFFFF",
+        "buttonHover": "#E4EEFE",
+        "buttonPressed": "#DBDBDB",
+        "buttonBorder": "#CCCCCC",
+        "buttonText": "#000000",
+        "primaryButtonBackground": "#00A2FF",
+        "primaryButtonHover": "#32B5FF",
+        "primaryButtonPressed": "#0074BD",
+        "primaryButtonText": "#FFFFFF"
+      },
+      "menu": {
+        "background": "#FFFFFF",
+        "itemHover": "#F5F5F5",
+        "divider": "#CCCCCC",
+        "shadow": "#191919"
+      },
+      "insertObjectWindow": {
+        "mainBackground": "#e3e3e3",
+        "scrollViewBackground": "#ffffff",
+        "categoryText": "#808080",
+        "separator": "#D3D3D3",
+        "searchBoxBorder": "#1E90FF",
+        "settingsBorder": "#B6B6B6",
+        "dropShadow": "#80000000",
+        "dropdownIcon": "qrc:/images/BulkImport/collapse.png",
+        "collapseIcon": "qrc:/images/InsertObject/single_light.png",
+        "expandIcon": "qrc:/images/InsertObject/multi_light.png"
+      },
+      "statusBar": {
+        "background": "#FFFFFF",
+        "text": "#000000"
+      },
+      "scrollBar": {
+        "handle": "#FFFFFF",
+        "handleHover": "#E4EEFE",
+        "handlePressed": "#DBDBDB",
+        "track": "#EEEEEE"
+      },
+      "semantic": {
+        "primary": "#008BDB",
+        "primaryHover": "#2BB1FF",
+        "error": "#A2120B",
+        "success": "#008347",
+        "warning": "#AD8007"
+      }
+    },
+    "dark": {
+      "name": "Dark",
+      "source": "RobloxStudioBeta.exe embedded Qt resource JSON (0x3bd6638 Light / 0x3bd7cc1 Dark)",
+      "menubar": {
+        "background": "#353535",
+        "borderBottom": "#222222",
+        "text": "#AAAAAA"
+      },
+      "ribbon": {
+        "bodyBackground": "#2E2E2E",
+        "tabStripBackground": "#353535",
+        "tabInactiveBackground": "#353535",
+        "tabInactiveText": "#AAAAAA",
+        "tabActiveBackground": "#2E2E2E",
+        "tabActiveTextJson": "#E5E5E5",
+        "tabActiveTextMeasured": "#E5E5E5",
+        "tabActiveTopBar": "#35B5FF",
+        "tabHoverBackground": "#2E2E2E",
+        "tabHoverText": "#E5E5E5",
+        "border": "#222222",
+        "groupSeparator": "#222222",
+        "groupCaptionText": "#AAAAAA",
+        "buttonDefault": "#2E2E2E",
+        "buttonHover": "#252525",
+        "buttonSelected": "#1C1C1C",
+        "buttonPressed": "#1C1C1C",
+        "buttonBorder": "#353535",
+        "accentText": "#AAAAAA",
+        "disabledIconOpacity": 0.3
+      },
+      "fileButton": {
+        "default": "#353535",
+        "hover": "#2E2E2E",
+        "measuredFill": "#353535",
+        "text": "#FFFFFF"
+      },
+      "collaborateButton": {
+        "background": "#008BEA",
+        "text": "#FFFFFF",
+        "source": "Measured from layout-ide-workspace.png (dynamic right-aligned RibbonBar action at 0x00ef4432..0x00ef4676)"
+      },
+      "docTabStrip": {
+        "background": "#2E2E2E",
+        "tabInactive": "#353535",
+        "tabActive": "#252525",
+        "tabHover": "#2A2A2A",
+        "border": "#222222",
+        "text": "#CCCCCC"
+      },
+      "dock": {
+        "titlebarActive": "#353535",
+        "titlebarInactive": "#353535",
+        "titlebarNote": "styleconfig.xml L336 and L340 map both Active and Inactive DockTitleBar Window to @clr-Titlebar",
+        "titlebarText": "#AAAAAA",
+        "titlebarBorder": "#222222",
+        "bodyBackground": "#2E2E2E",
+        "splitterHandle": "#404040"
+      },
+      "viewport": {
+        "background": "#252525"
+      },
+      "text": {
+        "primary": "#CCCCCC",
+        "primaryDisabled": "#555555",
+        "primarySelected": "#FFFFFF",
+        "muted": "#AAAAAA",
+        "dimmed": "#666666",
+        "bright": "#E5E5E5",
+        "link": "#35B5FF",
+        "warning": "#FF8E3C",
+        "error": "#FF4444",
+        "info": "#80D7FF"
+      },
+      "borders": {
+        "border": "#222222",
+        "divider": "#222222",
+        "otherDivider": "#171717",
+        "inputBorder": "#1A1A1A",
+        "inputBorderHover": "#3A3A3A",
+        "inputBorderSelected": "#35B5FF",
+        "light": "#404040",
+        "mid": "#222222",
+        "dark": "#222222",
+        "shadow": "#404040"
+      },
+      "startPage": {
+        "sidebarBackground": "#383838",
+        "sidebarActive": "#0B5AAF",
+        "sidebarHover": "#424242",
+        "sidebarText": "#AAAAAA",
+        "sidebarSelectedText": "#FFFFFF",
+        "sidebarBorder": "#222222",
+        "sidebarBorderWidthPx": 1,
+        "pageBackground": "#2E2E2E",
+        "headerTabSelectedMarker": "#35B5FF",
+        "headerTabText": "#AAAAAA",
+        "cardBackground": "#222222",
+        "cardBorder": "#000000",
+        "loginBackground": "#2E2E2E",
+        "loginButton": "#00A2FF",
+        "loginButtonHover": "#32B5FF"
+      },
+      "dialog": {
+        "background": "#2E2E2E",
+        "paper": "#222222",
+        "border": "#222222",
+        "inputBackground": "#252525",
+        "inputBorder": "#1A1A1A",
+        "buttonBackground": "#3C3C3C",
+        "buttonHover": "#424242",
+        "buttonPressed": "#333333",
+        "buttonBorder": "#3C3C3C",
+        "buttonText": "#CCCCCC",
+        "primaryButtonBackground": "#00A2FF",
+        "primaryButtonHover": "#32B5FF",
+        "primaryButtonPressed": "#0074BD",
+        "primaryButtonText": "#FFFFFF"
+      },
+      "menu": {
+        "background": "#2E2E2E",
+        "itemHover": "#424242",
+        "divider": "#222222",
+        "shadow": "#80000000"
+      },
+      "insertObjectWindow": {
+        "mainBackground": "#353535",
+        "scrollViewBackground": "#2e2e2e",
+        "categoryText": "#666666",
+        "separator": "#222222",
+        "searchBoxBorder": "#222222",
+        "settingsBorder": "#222222",
+        "dropShadow": "#4D000000",
+        "dropdownIcon": "qrc:/images/BulkImport/DarkTheme/collapse-dark.png",
+        "collapseIcon": "qrc:/images/InsertObject/single_dark.png",
+        "expandIcon": "qrc:/images/InsertObject/multi_dark.png"
+      },
+      "statusBar": {
+        "background": "#2E2E2E",
+        "text": "#AAAAAA"
+      },
+      "scrollBar": {
+        "handle": "#383838",
+        "handleHover": "#464646",
+        "handlePressed": "#464646",
+        "track": "#292929"
+      },
+      "semantic": {
+        "primary": "#008BDB",
+        "primaryHover": "#2BB1FF",
+        "error": "#F4645D",
+        "success": "#00B864",
+        "warning": "#FFCE0B"
+      }
+    }
+  },
+  "fonts": {
+    "family": "Source Sans Pro",
+    "cjkFallbacks": {
+      "japanese": "Noto Sans CJK JP",
+      "simplifiedChinese": "Noto Sans CJK SC",
+      "hongKongChinese": "Noto Sans CJK HK",
+      "traditionalChinese": "Noto Sans CJK TC",
+      "korean": "Noto Sans CJK KR"
+    },
+    "sizePx": 12,
+    "sizePt": 9,
+    "dpiBasis": 96,
+    "weights": {
+      "normal": 50,
+      "bold": 75,
+      "boldSurfaces": [
+        "File system menu headers (Recent Games)",
+        "File system menu bold items"
+      ]
+    },
+    "uppercaseSurfaces": [
+      "Ribbon tab labels (HOME, MODEL, AVATAR, TEST, VIEW, PLUGINS)"
+    ],
+    "measuredGlyphHeightsPx": {
+      "ribbonTabLabels": 9,
+      "dockTitlebarText": 12,
+      "fileSystemMenuItems": 8,
+      "commandBarPlaceholder": 9
+    },
+    "iconSizesStyleconfigPx": {
+      "largeIconSize": 32,
+      "smallIconSize": 16,
+      "buttonIconSize": 16,
+      "menuButtonIndicator": 14,
+      "scrollBarExtent": 14,
+      "tabBarTabHSpace": 12,
+      "dockWidgetTitleBarButtonMargin": 4,
+      "dockWidgetTitleMargin": 1
+    }
+  },
+  "geometry": {
+    "mainWindow": {
+      "objectName": "RBXMainWindow",
+      "measuredClient": {
+        "width": 1024,
+        "height": 708
+      },
+      "decompiledDefault": {
+        "width": 1280,
+        "height": 891
+      },
+      "decompiledMin": {
+        "width": 640,
+        "height": 520
+      }
+    },
+    "topBar": {
+      "height": 26,
+      "borderBottom": 1
+    },
+    "fileButton": {
+      "x": 0,
+      "y": 0,
+      "width": 56,
+      "height": 25
+    },
+    "collaborateButton": {
+      "x": 805,
+      "y": 0,
+      "width": 96,
+      "height": 23
+    },
+    "ribbon": {
+      "totalHeight": 120,
+      "tabStripHeight": 26,
+      "bodyHeight": 94,
+      "separatorY": 120,
+      "activeTabWidthsPx": {
+        "HOME": 60,
+        "MODEL": 67,
+        "TEST": 54,
+        "VIEW": 54,
+        "PLUGINS": 77
+      },
+      "quickAccessBar": {
+        "pitchPx": "24-26",
+        "smallIconSizePx": 16,
+        "defaultVisibleCount": 5,
+        "totalCustomizableCount": 12
+      }
+    },
+    "docTabStrip": {
+      "height": 26,
+      "tabHSpace": 12,
+      "measuredExampleTabWidth": 125
+    },
+    "startPage": {
+      "sidebarWidth": 90,
+      "sidebarButtonWidthLight": 90,
+      "sidebarButtonWidthDark": 88,
+      "sidebarItemHeight": 90,
+      "sidebarIconSize": 28,
+      "sidebarLabelFontPx": 16,
+      "upperHeaderHeight": 48,
+      "lowerFilterBarHeight": 62,
+      "cardWidth": 150,
+      "cellWidth": 174,
+      "cellMargin": 24,
+      "outerMargin": 36,
+      "cardHeights": {
+        "templates": 178,
+        "myGames": 228,
+        "recentAndShared": 245
+      }
+    },
+    "fileBackstageMenu": {
+      "x": 4,
+      "y": 30,
+      "width": 565,
+      "height": 504,
+      "leftColumnWidth": 263,
+      "verticalDividerWidth": 2,
+      "rightColumnWidth": 300,
+      "horizontalDividerHeight": 2,
+      "exitFooterHeight": 29,
+      "directPopupChildren": 20,
+      "totalItemsIncludingAdvancedSubmenu": 25
+    },
+    "dock": {
+      "titlebarHeight": 23,
+      "explorerDefaultDecompiled": {
+        "width": 200,
+        "height": 300
+      },
+      "explorerMeasuredWidth": 223,
+      "explorerAloneMeasuredHeight": 556,
+      "explorerSplitMeasuredHeight": 276,
+      "propertiesSplitMeasuredHeight": 278,
+      "outputMeasured": {
+        "width": 798,
+        "height": 224
+      },
+      "bulkImportFloatingDefault": {
+        "width": 280,
+        "height": 300
+      }
+    },
+    "splitters": {
+      "verticalWidthMeasured": 3,
+      "horizontalHeightMeasured": 2,
+      "explorerPropertiesBandMeasured": 4,
+      "styleconfigSplitterWidth": 4
+    },
+    "commandBar": {
+      "height": 22,
+      "bottomStripHeight": 33
+    },
+    "statusBar": {
+      "measuredHeightCleanProfile": 32,
+      "permanentLabelCount": 5,
+      "permanentLabelMarginPx": 5
+    },
+    "loginDialog": {
+      "className": "RBX::EmbeddedAuthorizationDialog",
+      "width": 480,
+      "height": 173,
+      "hostWidth": 482,
+      "hostHeight": 205,
+      "warningIconRect": {
+        "x": 39,
+        "y": 40,
+        "width": 46,
+        "height": 45,
+        "color": "#F06C6C"
+      },
+      "loginViaBrowserButton": {
+        "x": 95,
+        "y": 107,
+        "width": 177,
+        "height": 29,
+        "color": "#00A2FF"
+      },
+      "loginViaStudioButton": {
+        "x": 279,
+        "y": 106,
+        "width": 165,
+        "height": 31
+      }
+    },
+    "openRobloxFileDialog": {
+      "width": 638,
+      "height": 410
+    },
+    "cannotLoadPlaceErrorModal": {
+      "width": 480,
+      "height": 361
+    },
+    "switchWindowsPopup": {
+      "width": 175,
+      "height": 28
+    }
+  },
+  "dialogs": {
+    "Studio Settings": {
+      "className": "SettingsDialog::RobloxSettingsDialog",
+      "title": "Studio Settings",
+      "actionId": "settingsAction",
+      "width": 720,
+      "height": 560,
+      "tabs": [
+        "Studio",
+        "Rendering",
+        "Physics",
+        "Network",
+        "Diagnostics",
+        "Script Editor",
+        "Lua Debugger"
+      ],
+      "fields": [
+        "Search filter",
+        "Category list",
+        "Property table (key/value editors)",
+        "Reset All Settings"
+      ],
+      "primaryButton": null,
+      "secondaryButton": "Close"
+    },
+    "Game Settings": {
+      "className": "LuaBuiltInPlugin (GameSettings)",
+      "title": "Game Settings",
+      "actionId": "gameSettingsAction",
+      "width": 840,
+      "height": 600,
+      "tabs": [
+        "Basic Info",
+        "Permissions",
+        "Monetization",
+        "Security",
+        "Places",
+        "Localization",
+        "Avatar",
+        "World",
+        "Other"
+      ],
+      "fields": [
+        "Name",
+        "Description",
+        "Genre",
+        "Playable Devices",
+        "Icon",
+        "Thumbnails",
+        "Privacy",
+        "HTTP/API toggles"
+      ],
+      "primaryButton": "Save",
+      "secondaryButton": "Cancel"
+    },
+    "Publish to Roblox": {
+      "className": "PublishPlaceDialog / AssetConfig",
+      "title": "Publish Game",
+      "actionId": "publishToRobloxAction",
+      "width": 640,
+      "height": 520,
+      "tabs": [
+        "Basic Info",
+        "Devices",
+        "Permissions"
+      ],
+      "fields": [
+        "Name",
+        "Description",
+        "Creator (Me / Group)",
+        "Genre",
+        "Devices (Computer, Phone, Tablet, Console)",
+        "Team Create"
+      ],
+      "primaryButton": "Create",
+      "secondaryButton": "Cancel"
+    },
+    "Open from Roblox": {
+      "className": "OpenPlaceFromRoblox",
+      "title": "Open from Roblox",
+      "actionId": "fileOpenAction",
+      "width": 638,
+      "height": 410,
+      "widthHeightSource": "Measured from ide-0x10080.png (Open Roblox File dialog)",
+      "tabs": [
+        "My Games",
+        "Group Games",
+        "Shared With Me",
+        "Recent"
+      ],
+      "fields": [
+        "Search",
+        "Game/Place list grid",
+        "Group selector"
+      ],
+      "primaryButton": "Open",
+      "secondaryButton": "Cancel"
+    },
+    "Beta Features": {
+      "className": "BetaFeaturesDialog",
+      "title": "Beta Features",
+      "actionId": "betaFeaturesAction",
+      "width": 600,
+      "height": 460,
+      "tabs": [
+        "Features"
+      ],
+      "fields": [
+        "Scrollable checklist of opt-in beta features with description and documentation link",
+        "Restart notice banner"
+      ],
+      "primaryButton": "Save",
+      "secondaryButton": "Cancel"
+    },
+    "Customize Shortcuts": {
+      "className": "RobloxInputConfigDialog",
+      "title": "Customize Shortcuts",
+      "actionId": "shortcutHelpAction",
+      "width": 680,
+      "height": 520,
+      "tabs": [
+        "Shortcuts"
+      ],
+      "fields": [
+        "Filter/Search input",
+        "Action/Shortcut tree table",
+        "Double-click key capture editor"
+      ],
+      "primaryButton": "OK",
+      "secondaryButton": "Reset All"
+    },
+    "Manage Plugins": {
+      "className": "PluginManagement (BuiltInPlugin)",
+      "title": "Manage Plugins",
+      "actionId": "managePluginsAction",
+      "width": 680,
+      "height": 480,
+      "tabs": [
+        "Installed Plugins"
+      ],
+      "fields": [
+        "Plugin list with icon, title, author, enabled toggle",
+        "Permissions (Script Injection, HTTP Requests)",
+        "Update / Uninstall menu"
+      ],
+      "primaryButton": "Find Plugins",
+      "secondaryButton": "Close"
+    },
+    "About Roblox Studio": {
+      "className": "AboutStudioDialog",
+      "title": "About Roblox Studio",
+      "actionId": "aboutRobloxAction",
+      "width": 420,
+      "height": 280,
+      "tabs": [],
+      "fields": [
+        "Roblox Studio logo",
+        "Version 0.578.0.5780566",
+        "Copyright notice",
+        "License / Terms links"
+      ],
+      "primaryButton": "Close",
+      "secondaryButton": null
+    },
+    "Insert Object": {
+      "className": "InsertObjectWindow",
+      "title": "Insert Object",
+      "actionId": "insertObjectAction",
+      "width": 320,
+      "height": 420,
+      "tabs": [
+        "Frequently Used",
+        "Objects by Category"
+      ],
+      "fields": [
+        "Search Object...",
+        "Categorized class list",
+        "Show recommended only toggle"
+      ],
+      "primaryButton": "Insert",
+      "secondaryButton": "Close"
+    },
+    "BrickColor": {
+      "title": "BrickColor Palette",
+      "count": 64,
+      "source": "All 64 canonical names verified in RobloxStudioBeta.exe (0.578.0.5780566)",
+      "palette": [
+        {
+          "number": 1,
+          "name": "White",
+          "hex": "#F2F3F3"
+        },
+        {
+          "number": 208,
+          "name": "Light stone grey",
+          "hex": "#E5E4DF"
+        },
+        {
+          "number": 194,
+          "name": "Medium stone grey",
+          "hex": "#A3A2A5"
+        },
+        {
+          "number": 199,
+          "name": "Dark stone grey",
+          "hex": "#635F62"
+        },
+        {
+          "number": 26,
+          "name": "Black",
+          "hex": "#1B2A35"
+        },
+        {
+          "number": 21,
+          "name": "Bright red",
+          "hex": "#C4281C"
+        },
+        {
+          "number": 24,
+          "name": "Bright yellow",
+          "hex": "#F5CD30"
+        },
+        {
+          "number": 226,
+          "name": "Cool yellow",
+          "hex": "#FDEA8D"
+        },
+        {
+          "number": 23,
+          "name": "Bright blue",
+          "hex": "#0D69AC"
+        },
+        {
+          "number": 107,
+          "name": "Bright bluish green",
+          "hex": "#008F9C"
+        },
+        {
+          "number": 102,
+          "name": "Medium blue",
+          "hex": "#6E99CA"
+        },
+        {
+          "number": 11,
+          "name": "Pastel Blue",
+          "hex": "#80BBDC"
+        },
+        {
+          "number": 45,
+          "name": "Light blue",
+          "hex": "#B4D2E4"
+        },
+        {
+          "number": 135,
+          "name": "Sand blue",
+          "hex": "#74869D"
+        },
+        {
+          "number": 106,
+          "name": "Bright orange",
+          "hex": "#DA8541"
+        },
+        {
+          "number": 105,
+          "name": "Br. yellowish orange",
+          "hex": "#E29B40"
+        },
+        {
+          "number": 141,
+          "name": "Earth green",
+          "hex": "#27462D"
+        },
+        {
+          "number": 28,
+          "name": "Dark green",
+          "hex": "#287F47"
+        },
+        {
+          "number": 37,
+          "name": "Bright green",
+          "hex": "#4B974B"
+        },
+        {
+          "number": 119,
+          "name": "Br. yellowish green",
+          "hex": "#A4BD47"
+        },
+        {
+          "number": 29,
+          "name": "Medium green",
+          "hex": "#A1C48C"
+        },
+        {
+          "number": 151,
+          "name": "Sand green",
+          "hex": "#789082"
+        },
+        {
+          "number": 38,
+          "name": "Dark orange",
+          "hex": "#A05F35"
+        },
+        {
+          "number": 192,
+          "name": "Reddish brown",
+          "hex": "#694028"
+        },
+        {
+          "number": 104,
+          "name": "Bright violet",
+          "hex": "#6B327C"
+        },
+        {
+          "number": 9,
+          "name": "Light reddish violet",
+          "hex": "#E8BAC8"
+        },
+        {
+          "number": 101,
+          "name": "Medium red",
+          "hex": "#DA867A"
+        },
+        {
+          "number": 5,
+          "name": "Brick yellow",
+          "hex": "#D7C59A"
+        },
+        {
+          "number": 153,
+          "name": "Sand red",
+          "hex": "#957977"
+        },
+        {
+          "number": 217,
+          "name": "Brown",
+          "hex": "#7C5C46"
+        },
+        {
+          "number": 18,
+          "name": "Nougat",
+          "hex": "#CC8E69"
+        },
+        {
+          "number": 125,
+          "name": "Light orange",
+          "hex": "#EAB892"
+        },
+        {
+          "number": 1001,
+          "name": "Institutional white",
+          "hex": "#F8F8F8"
+        },
+        {
+          "number": 1002,
+          "name": "Mid gray",
+          "hex": "#CDCDCD"
+        },
+        {
+          "number": 1003,
+          "name": "Really black",
+          "hex": "#111111"
+        },
+        {
+          "number": 1004,
+          "name": "Really red",
+          "hex": "#FF0000"
+        },
+        {
+          "number": 1005,
+          "name": "Deep orange",
+          "hex": "#FFB000"
+        },
+        {
+          "number": 1006,
+          "name": "Alder",
+          "hex": "#B480FF"
+        },
+        {
+          "number": 1007,
+          "name": "Dusty Rose",
+          "hex": "#A34B4B"
+        },
+        {
+          "number": 1008,
+          "name": "Olive",
+          "hex": "#C1BE42"
+        },
+        {
+          "number": 1009,
+          "name": "New Yeller",
+          "hex": "#FFFF00"
+        },
+        {
+          "number": 1010,
+          "name": "Really blue",
+          "hex": "#0000FF"
+        },
+        {
+          "number": 1011,
+          "name": "Navy blue",
+          "hex": "#002060"
+        },
+        {
+          "number": 1012,
+          "name": "Deep blue",
+          "hex": "#2154B9"
+        },
+        {
+          "number": 1013,
+          "name": "Cyan",
+          "hex": "#04AFEC"
+        },
+        {
+          "number": 1014,
+          "name": "CGA brown",
+          "hex": "#AA5500"
+        },
+        {
+          "number": 1015,
+          "name": "Magenta",
+          "hex": "#AA00AA"
+        },
+        {
+          "number": 1016,
+          "name": "Pink",
+          "hex": "#FF66CC"
+        },
+        {
+          "number": 1017,
+          "name": "Deep orange",
+          "hex": "#FFAF00"
+        },
+        {
+          "number": 1018,
+          "name": "Teal",
+          "hex": "#12EED4"
+        },
+        {
+          "number": 1019,
+          "name": "Toothpaste",
+          "hex": "#00FFFF"
+        },
+        {
+          "number": 1020,
+          "name": "Lime green",
+          "hex": "#00FF00"
+        },
+        {
+          "number": 1021,
+          "name": "Camo",
+          "hex": "#3A7D15"
+        },
+        {
+          "number": 1022,
+          "name": "Grime",
+          "hex": "#7F8E64"
+        },
+        {
+          "number": 1023,
+          "name": "Lavender",
+          "hex": "#8C5B9F"
+        },
+        {
+          "number": 1024,
+          "name": "Pastel light blue",
+          "hex": "#AFDDFF"
+        },
+        {
+          "number": 1025,
+          "name": "Pastel orange",
+          "hex": "#FFC9C9"
+        },
+        {
+          "number": 1026,
+          "name": "Pastel violet",
+          "hex": "#B1A7FF"
+        },
+        {
+          "number": 1027,
+          "name": "Pastel blue-green",
+          "hex": "#9FF3E9"
+        },
+        {
+          "number": 1028,
+          "name": "Pastel green",
+          "hex": "#CCFFCC"
+        },
+        {
+          "number": 1029,
+          "name": "Pastel yellow",
+          "hex": "#FFFFCC"
+        },
+        {
+          "number": 1030,
+          "name": "Pastel brown",
+          "hex": "#FFCC99"
+        },
+        {
+          "number": 1031,
+          "name": "Royal purple",
+          "hex": "#6225D1"
+        },
+        {
+          "number": 1032,
+          "name": "Hot pink",
+          "hex": "#FF00BF"
+        }
+      ]
+    },
+    "Material": {
+      "title": "Enum.Material (Studio 0.578)",
+      "count": 37,
+      "source": "RobloxStudioBeta.exe at 0x3b99000..0x3b99350",
+      "materials": [
+        {
+          "name": "Plastic",
+          "value": 256,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "SmoothPlastic",
+          "value": 272,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Neon",
+          "value": 288,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Wood",
+          "value": 512,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "WoodPlanks",
+          "value": 528,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Marble",
+          "value": 784,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Slate",
+          "value": 800,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Concrete",
+          "value": 816,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Granite",
+          "value": 832,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Brick",
+          "value": 848,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Pebble",
+          "value": 864,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Cobblestone",
+          "value": 880,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Rock",
+          "value": 896,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Sandstone",
+          "value": 912,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Basalt",
+          "value": 788,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "CrackedLava",
+          "value": 804,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Limestone",
+          "value": 820,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Pavement",
+          "value": 836,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "CorrodedMetal",
+          "value": 1040,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "DiamondPlate",
+          "value": 1056,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Foil",
+          "value": 1072,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Metal",
+          "value": 1088,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Grass",
+          "value": 1280,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "LeafyGrass",
+          "value": 1284,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Sand",
+          "value": 1296,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Fabric",
+          "value": 1312,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Snow",
+          "value": 1328,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Mud",
+          "value": 1344,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Ground",
+          "value": 1360,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Asphalt",
+          "value": 1376,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Salt",
+          "value": 1392,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Ice",
+          "value": 1536,
+          "partMaterial": true,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Glacier",
+          "value": 1552,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Glass",
+          "value": 1568,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "ForceField",
+          "value": 1584,
+          "partMaterial": true,
+          "terrainMaterial": false
+        },
+        {
+          "name": "Air",
+          "value": 1792,
+          "partMaterial": false,
+          "terrainMaterial": true
+        },
+        {
+          "name": "Water",
+          "value": 2048,
+          "partMaterial": false,
+          "terrainMaterial": true
+        }
+      ]
+    }
+  },
+  "contextMenus": {
+    "explorerRightClick": [
+      {
+        "label": "Cut",
+        "actionId": "cutAction",
+        "shortcut": "Ctrl+X"
+      },
+      {
+        "label": "Copy",
+        "actionId": "copyAction",
+        "shortcut": "Ctrl+C"
+      },
+      {
+        "label": "Paste Into",
+        "actionId": "pasteIntoAction",
+        "shortcut": "Ctrl+Shift+V"
+      },
+      {
+        "label": "Duplicate",
+        "actionId": "duplicateSelectionAction",
+        "shortcut": "Ctrl+D"
+      },
+      {
+        "label": "Delete",
+        "actionId": "deleteSelectedInstanceAction",
+        "shortcut": "Delete"
+      },
+      {
+        "label": "Rename",
+        "actionId": "renameObjectAction",
+        "shortcut": "F2"
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Group",
+        "actionId": "groupSelectionAction",
+        "shortcut": "Ctrl+G"
+      },
+      {
+        "label": "Group as a Folder",
+        "actionId": "groupSelectionAsFolderAction",
+        "shortcut": "Ctrl+Alt+G"
+      },
+      {
+        "label": "Ungroup",
+        "actionId": "ungroupSelectionAction",
+        "shortcut": "Ctrl+U"
+      },
+      {
+        "label": "Select Children",
+        "actionId": "selectChildrenAction",
+        "shortcut": null
+      },
+      {
+        "label": "Select All",
+        "actionId": "selectAllAction",
+        "shortcut": "Ctrl+A"
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Zoom To",
+        "actionId": "zoomToAction",
+        "shortcut": "F"
+      },
+      {
+        "label": "Insert Object...",
+        "actionId": "insertObjectAction",
+        "shortcut": null
+      },
+      {
+        "label": "Insert Part",
+        "actionId": "PartLargeAction",
+        "shortcut": null
+      },
+      {
+        "label": "Insert from File...",
+        "actionId": "insertFromFileAction",
+        "shortcut": null
+      },
+      {
+        "label": "Save to File...",
+        "actionId": "exportSelectionAction",
+        "shortcut": null
+      },
+      {
+        "label": "Save to Roblox...",
+        "actionId": "saveToRobloxAction",
+        "shortcut": null
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Collapse All",
+        "actionId": "collapseAllAction",
+        "shortcut": null
+      },
+      {
+        "label": "Expand All",
+        "actionId": "expandAllAction",
+        "shortcut": null
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Properties",
+        "actionId": "togglePropertiesDockAction",
+        "shortcut": null
+      }
+    ],
+    "viewportRightClick": [
+      {
+        "label": "Cut",
+        "actionId": "cutAction",
+        "shortcut": "Ctrl+X"
+      },
+      {
+        "label": "Copy",
+        "actionId": "copyAction",
+        "shortcut": "Ctrl+C"
+      },
+      {
+        "label": "Paste Here",
+        "actionId": "pasteAction",
+        "shortcut": "Ctrl+V"
+      },
+      {
+        "label": "Duplicate",
+        "actionId": "duplicateSelectionAction",
+        "shortcut": "Ctrl+D"
+      },
+      {
+        "label": "Delete",
+        "actionId": "deleteSelectedInstanceAction",
+        "shortcut": "Delete"
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Group",
+        "actionId": "groupSelectionAction",
+        "shortcut": "Ctrl+G"
+      },
+      {
+        "label": "Ungroup",
+        "actionId": "ungroupSelectionAction",
+        "shortcut": "Ctrl+U"
+      },
+      {
+        "label": "Lock / Unlock",
+        "actionId": "lockAction",
+        "shortcut": null
+      },
+      {
+        "label": "Anchor / Unanchor",
+        "actionId": "anchorAction",
+        "shortcut": null
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Select Children",
+        "actionId": "selectChildrenAction",
+        "shortcut": null
+      },
+      {
+        "label": "Zoom To",
+        "actionId": "zoomToAction",
+        "shortcut": "F"
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Insert Part",
+        "actionId": "PartLargeAction",
+        "shortcut": null
+      },
+      {
+        "label": "Insert Object...",
+        "actionId": "insertObjectAction",
+        "shortcut": null
+      },
+      {
+        "label": "Play Here",
+        "actionId": "playHereAction",
+        "shortcut": null
+      },
+      {
+        "label": "Save to File...",
+        "actionId": "exportSelectionAction",
+        "shortcut": null
+      },
+      {
+        "kind": "separator"
+      },
+      {
+        "label": "Show Orientation Indicator",
+        "actionId": "toggleViewSelectorAction",
+        "shortcut": null
+      }
+    ]
+  },
+  "ribbon": {
+    "source": "/home/dev/src/vibeos/docs/roblox-studio-ribbon-inventory.json",
+    "primaryTabOrder": [
+      "HOME",
+      "MODEL",
+      "AVATAR",
+      "TEST",
+      "VIEW",
+      "PLUGINS"
+    ],
+    "contextualTabs": [
+      "UI",
+      "scriptMenu",
+      "diffMenu"
+    ],
+    "tabs": {
+      "HOME": {
+        "name": "Home",
+        "textKey": "Studio.Common.Action.Home",
+        "visible": true,
+        "fflag": null,
+        "groupCount": 9,
+        "groups": [
+          {
+            "name": "Clipboard",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Clipboard",
+            "itemCount": 4,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "pasteAction",
+                "style": "textundericon",
+                "action": "pasteAction"
+              },
+              {
+                "kind": "action",
+                "id": "copyAction",
+                "style": "textbesideicon",
+                "action": "copyAction"
+              },
+              {
+                "kind": "action",
+                "id": "cutAction",
+                "style": "textbesideicon",
+                "action": "cutAction"
+              },
+              {
+                "kind": "action",
+                "id": "duplicateSelectionAction",
+                "style": "textbesideicon",
+                "action": "duplicateSelectionAction"
+              }
+            ]
+          },
+          {
+            "name": "Tools",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 8,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "advArrowToolAction",
+                "style": "textundericon",
+                "action": "advArrowToolAction",
+                "text": "Studio.Common.Action.Select"
+              },
+              {
+                "kind": "action",
+                "id": "advTranslateAction",
+                "style": "textundericon",
+                "action": "advTranslateAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Move"
+              },
+              {
+                "kind": "action",
+                "id": "resizeAction",
+                "style": "textundericon",
+                "action": "resizeAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Scale"
+              },
+              {
+                "kind": "action",
+                "id": "advRotateAction",
+                "style": "textundericon",
+                "action": "advRotateAction",
+                "text": "Studio.App.RBXMainWindow.Rotate"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "combobox",
+                "id": "draggerMode",
+                "style": null,
+                "text": "Studio.App.RBXMainWindow.DraggerModeLabel"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleCollisionCheckAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Collisions"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleJointCreationAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces"
+              }
+            ]
+          },
+          {
+            "name": "Terrain",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Terrain",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "toggleTerrainToolsDockAction",
+                "style": "textundericon",
+                "action": "toggleTerrainToolsDockAction"
+              }
+            ]
+          },
+          {
+            "name": "Insert",
+            "textKey": "Studio.Common.Action.Insert",
+            "itemCount": 5,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "luaToolboxAction",
+                "style": "textundericon",
+                "action": "luaToolboxAction"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "placePartAction",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Part"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "toggleUIMenuAction",
+                "style": "textundericon",
+                "action": "toggleUIMenuAction"
+              }
+            ]
+          },
+          {
+            "name": "File",
+            "textKey": "Studio.Common.Action.File",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "meshImporterAction",
+                "style": "textundericon",
+                "action": "meshImporterAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Import3D"
+              }
+            ]
+          },
+          {
+            "name": "Edit",
+            "textKey": "Studio.Common.Action.Edit",
+            "itemCount": 8,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "materialManagerAction",
+                "style": "textundericon",
+                "action": "materialManagerAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.MaterialManager"
+              },
+              {
+                "kind": "action",
+                "id": "materialGeneratorAction",
+                "style": "textundericon",
+                "action": "materialGeneratorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.MaterialGenerator"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "colorPicker",
+                "id": "actionColorSelector",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Color"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "groupSelectionAction",
+                "style": "textbesideicon",
+                "text": "Studio.App.RBXMainWindow.GroupShort"
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "lockAction",
+                "style": "textbesideicon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Lock"
+              },
+              {
+                "kind": "action",
+                "id": "anchorAction",
+                "style": "textbesideicon",
+                "action": "anchorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Anchor"
+              }
+            ]
+          },
+          {
+            "name": "Test",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Test",
+            "itemCount": 4,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "menuPopupButton",
+                "id": "playGameActionGroup",
+                "style": "textundericon",
+                "text": "Studio.Common.Action.Play"
+              },
+              {
+                "kind": "action",
+                "id": "simulationToggleAccuratePlaySoloAction",
+                "style": "textundericon",
+                "action": "simulationToggleAccuratePlaySoloAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.CurrentClient"
+              },
+              {
+                "kind": "action",
+                "id": "simulationResumeActionV2",
+                "style": "textundericon",
+                "action": "simulationResumeActionV2",
+                "text": "Studio.Common.Action.Resume"
+              },
+              {
+                "kind": "action",
+                "id": "simulationResetAction",
+                "style": "textundericon",
+                "action": "simulationResetAction",
+                "text": "Studio.Common.Action.Stop"
+              }
+            ]
+          },
+          {
+            "name": "Settings",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Settings",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "luaGameSettingsAction",
+                "style": "textundericon",
+                "action": "luaGameSettingsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.GameSettings"
+              }
+            ]
+          },
+          {
+            "name": "Team Test",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.TeamTest",
+            "itemCount": 3,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "startTeamTestAction",
+                "style": "textundericon",
+                "action": "startTeamTestAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.TeamTest"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "cleanupTeamTestAction",
+                "style": "textundericon",
+                "action": "cleanupTeamTestAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ExitGame"
+              }
+            ]
+          }
+        ]
+      },
+      "MODEL": {
+        "name": "Model",
+        "textKey": "Studio.App.RobloxRibbonMainWindow.Model",
+        "visible": true,
+        "fflag": null,
+        "groupCount": 10,
+        "groups": [
+          {
+            "name": "Tools",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 9,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "advArrowToolAction",
+                "style": "textundericon",
+                "action": "advArrowToolAction",
+                "text": "Studio.Common.Action.Select"
+              },
+              {
+                "kind": "action",
+                "id": "advTranslateAction",
+                "style": "textundericon",
+                "action": "advTranslateAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Move"
+              },
+              {
+                "kind": "action",
+                "id": "resizeAction",
+                "style": "textundericon",
+                "action": "resizeAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Scale"
+              },
+              {
+                "kind": "action",
+                "id": "advRotateAction",
+                "style": "textundericon",
+                "action": "advRotateAction",
+                "text": "Studio.App.RBXMainWindow.Rotate"
+              },
+              {
+                "kind": "action",
+                "id": "Transform",
+                "style": "textundericon",
+                "action": "Transform",
+                "text": "Studio.App.RobloxRibbonMainWindow.Transform"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "combobox",
+                "id": "draggerMode",
+                "style": null,
+                "text": "Studio.App.RBXMainWindow.DraggerModeLabel"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleCollisionCheckAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Collisions"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleJointCreationAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces"
+              }
+            ]
+          },
+          {
+            "name": "Snap to Grid",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.SnapToGrid",
+            "itemCount": 7,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "checkbox",
+                "id": "toggleRotateGridAction",
+                "style": null,
+                "text": "Studio.App.RBXMainWindow.Rotate"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleDragGridAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Move"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setRotateIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setDragGridIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setRotateIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setDragGridIncrementAction",
+                "style": null
+              }
+            ]
+          },
+          {
+            "name": "Pivot",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.PivotGroup",
+            "itemCount": 3,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "editPivotAction",
+                "style": "textundericon",
+                "action": "editPivotAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.EditPivot"
+              },
+              {
+                "kind": "checkbox",
+                "id": "togglePivotSnapAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.TogglePivotSnap"
+              },
+              {
+                "kind": "action",
+                "id": "clearPivotAction",
+                "style": "textbesideicon",
+                "action": "clearPivotAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ClearPivot"
+              }
+            ]
+          },
+          {
+            "name": "Alignment",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.AlignToolGroup",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "alignToolAction",
+                "style": "textundericon",
+                "action": "alignToolAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.AlignTool"
+              }
+            ]
+          },
+          {
+            "name": "UI",
+            "textKey": "Studio.App.RBXMainWindow.UI",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "RobloxUIEditor",
+                "style": "textundericon",
+                "action": "RobloxUIEditor",
+                "text": "Studio.App.RBXMainWindow.UIEditor"
+              }
+            ]
+          },
+          {
+            "name": "Parts",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Parts",
+            "itemCount": 9,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "menuPopupButton",
+                "id": "placePartAction",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Part"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "materialManagerAction",
+                "style": "textundericon",
+                "action": "materialManagerAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.MaterialManager"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "colorPicker",
+                "id": "actionColorSelector",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Color"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "groupSelectionAction",
+                "style": "textbesideicon",
+                "text": "Studio.App.RBXMainWindow.GroupShort"
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "lockAction",
+                "style": "textbesideicon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Lock"
+              },
+              {
+                "kind": "action",
+                "id": "anchorAction",
+                "style": "textbesideicon",
+                "action": "anchorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Anchor"
+              }
+            ]
+          },
+          {
+            "name": "Solid Modeling",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.SolidModeling",
+            "itemCount": 4,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "unionSelectionAction",
+                "style": "textundericon",
+                "action": "unionSelectionAction"
+              },
+              {
+                "kind": "action",
+                "id": "intersectSelectionAction",
+                "style": "textundericon",
+                "action": "intersectSelectionAction"
+              },
+              {
+                "kind": "action",
+                "id": "negateSelectionAction",
+                "style": "textundericon",
+                "action": "negateSelectionAction"
+              },
+              {
+                "kind": "action",
+                "id": "separateSelectionAction",
+                "style": "textundericon",
+                "action": "separateSelectionAction"
+              }
+            ]
+          },
+          {
+            "name": "Constraints",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Constraints",
+            "itemCount": 8,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "menuPopupButton",
+                "id": "createConstraintAction",
+                "style": "textundericon",
+                "text": "Studio.Common.Action.Create"
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "createConstraintAction",
+                "style": "textundericon",
+                "text": "Studio.Common.Action.Create"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "showWeldsAction",
+                "style": "textbesideicon",
+                "action": "showWeldsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ShowWelds"
+              },
+              {
+                "kind": "action",
+                "id": "showConstraintDetailsAction",
+                "style": "textbesideicon",
+                "action": "showConstraintDetailsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ConstraintDetails"
+              },
+              {
+                "kind": "action",
+                "id": "constraintDrawOnTopAction",
+                "style": "textbesideicon",
+                "action": "constraintDrawOnTopAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.DrawOnTop"
+              },
+              {
+                "kind": "spinbox",
+                "id": "constraintGizmoScaleAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Scale"
+              },
+              {
+                "kind": "spinbox",
+                "id": "constraintGizmoScaleAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Scale"
+              }
+            ]
+          },
+          {
+            "name": "Gameplay",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Gameplay",
+            "itemCount": 2,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "menuButton",
+                "id": "actionParticleEffects",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.Effects"
+              },
+              {
+                "kind": "actionGroup",
+                "id": "insertBasicObject",
+                "style": "textundericon"
+              }
+            ]
+          },
+          {
+            "name": "Advanced",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Advanced",
+            "itemCount": 6,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "toggleBasicObjectsDockAction",
+                "style": "textundericon",
+                "action": "toggleBasicObjectsDockAction",
+                "text": "Studio.App.RBXMainWindow.InsertObject"
+              },
+              {
+                "kind": "action",
+                "id": "insertModelAction",
+                "style": "textundericon",
+                "action": "insertModelAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Model"
+              },
+              {
+                "kind": "action",
+                "id": "insertServiceAction",
+                "style": "textundericon",
+                "action": "insertServiceAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Service"
+              },
+              {
+                "kind": "action",
+                "id": "collisionGroupsEditorAction",
+                "style": "textundericon",
+                "action": "collisionGroupsEditorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.CollisionGroups"
+              },
+              {
+                "kind": "action",
+                "id": "executeScriptAction",
+                "style": "textundericon",
+                "action": "executeScriptAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.RunScript"
+              },
+              {
+                "kind": "actionGroup",
+                "id": "insertBasicObject",
+                "style": "textbesideicon"
+              }
+            ]
+          }
+        ]
+      },
+      "AVATAR": {
+        "name": "Avatar",
+        "textKey": "Studio.App.RobloxRibbonMainWindow.Avatar",
+        "visible": true,
+        "fflag": {
+          "fflag": "AvatarPluginsTab3"
+        },
+        "groupCount": 7,
+        "groups": [
+          {
+            "name": "Tools",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 9,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "advArrowToolAction",
+                "style": "textundericon",
+                "action": "advArrowToolAction",
+                "text": "Studio.Common.Action.Select"
+              },
+              {
+                "kind": "action",
+                "id": "advTranslateAction",
+                "style": "textundericon",
+                "action": "advTranslateAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Move"
+              },
+              {
+                "kind": "action",
+                "id": "resizeAction",
+                "style": "textundericon",
+                "action": "resizeAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Scale"
+              },
+              {
+                "kind": "action",
+                "id": "advRotateAction",
+                "style": "textundericon",
+                "action": "advRotateAction",
+                "text": "Studio.App.RBXMainWindow.Rotate"
+              },
+              {
+                "kind": "action",
+                "id": "Transform",
+                "style": "textundericon",
+                "action": "Transform",
+                "text": "Studio.App.RobloxRibbonMainWindow.Transform"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "combobox",
+                "id": "draggerMode",
+                "style": null,
+                "text": "Studio.App.RBXMainWindow.DraggerModeLabel"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleCollisionCheckAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Collisions"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleJointCreationAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.JoinSurfaces"
+              }
+            ]
+          },
+          {
+            "name": "Snap to Grid",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.SnapToGrid",
+            "itemCount": 7,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "checkbox",
+                "id": "toggleRotateGridAction",
+                "style": null,
+                "text": "Studio.App.RBXMainWindow.Rotate"
+              },
+              {
+                "kind": "checkbox",
+                "id": "toggleDragGridAction",
+                "style": null,
+                "text": "Studio.App.RobloxRibbonMainWindow.Move"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setRotateIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setDragGridIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setRotateIncrementAction",
+                "style": null
+              },
+              {
+                "kind": "spinbox",
+                "id": "setDragGridIncrementAction",
+                "style": null
+              }
+            ]
+          },
+          {
+            "name": "Accessory",
+            "textKey": "Studio.Common.Action.Accessory",
+            "itemCount": 2,
+            "fflag": {
+              "fflag": "EnableAccessoryTool"
+            },
+            "items": [
+              {
+                "kind": "action",
+                "id": "layeredClothingEditorAction",
+                "style": "textundericon",
+                "action": "layeredClothingEditorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.LayeredClothingEditor"
+              },
+              {
+                "kind": "action",
+                "id": "createAccessoryAction",
+                "style": "textundericon",
+                "action": "createAccessoryAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.CreateAccessory"
+              }
+            ]
+          },
+          {
+            "name": "File",
+            "textKey": "Studio.Common.Action.File",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "meshImporterAction",
+                "style": "textundericon",
+                "action": "meshImporterAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Import3D"
+              }
+            ]
+          },
+          {
+            "name": "Rig",
+            "textKey": "Studio.Common.Action.Rig",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "rigBuilderAction",
+                "style": "textundericon",
+                "action": "rigBuilderAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.RigBuilder"
+              }
+            ]
+          },
+          {
+            "name": "Animation",
+            "textKey": "Studio.Common.Action.Animation",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "animationEditorAction",
+                "style": "textundericon",
+                "action": "animationEditorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.AnimationEditor"
+              }
+            ]
+          },
+          {
+            "name": "AvatarUnification",
+            "textKey": "Studio.Common.Action.AvatarUnification",
+            "itemCount": 2,
+            "fflag": {
+              "fflag": "AvatarUnificationToolbar"
+            },
+            "items": [
+              {
+                "kind": "action",
+                "id": "r15migratorAction",
+                "style": "textundericon",
+                "action": "r15migratorAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.R15Migrator"
+              },
+              {
+                "kind": "action",
+                "id": "robloxClassicAction",
+                "style": "textundericon",
+                "action": "robloxClassicAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.RobloxClassic"
+              }
+            ]
+          }
+        ]
+      },
+      "TEST": {
+        "name": "Test",
+        "textKey": "Studio.App.RobloxRibbonMainWindow.Test",
+        "visible": true,
+        "fflag": null,
+        "groupCount": 4,
+        "groups": [
+          {
+            "name": "Simulation",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Simulation",
+            "itemCount": 5,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "menuPopupButton",
+                "id": "playGameActionGroup",
+                "style": "textundericon",
+                "text": "Studio.Common.Action.Play"
+              },
+              {
+                "kind": "action",
+                "id": "simulationToggleAccuratePlaySoloAction",
+                "style": "textundericon",
+                "action": "simulationToggleAccuratePlaySoloAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.CurrentClient"
+              },
+              {
+                "kind": "action",
+                "id": "simulationPauseActionV2",
+                "style": "textundericon",
+                "action": "simulationPauseActionV2",
+                "text": "Studio.Common.Action.Pause"
+              },
+              {
+                "kind": "action",
+                "id": "simulationResumeActionV2",
+                "style": "textundericon",
+                "action": "simulationResumeActionV2",
+                "text": "Studio.Common.Action.Resume"
+              },
+              {
+                "kind": "action",
+                "id": "simulationResetAction",
+                "style": "textundericon",
+                "action": "simulationResetAction",
+                "text": "Studio.Common.Action.Stop"
+              }
+            ]
+          },
+          {
+            "name": "Clients and Servers",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.ClientsAndServers",
+            "itemCount": 6,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "startServerAndPlayersAction",
+                "style": "textundericon",
+                "action": "startServerAndPlayersAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Start"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "combobox",
+                "id": "serverMode",
+                "style": null
+              },
+              {
+                "kind": "combobox",
+                "id": "playersMode",
+                "style": null
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "cleanupServersAndPlayersAction",
+                "style": "textundericon",
+                "action": "cleanupServersAndPlayersAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Cleanup"
+              }
+            ]
+          },
+          {
+            "name": "Emulation",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Emulation",
+            "itemCount": 3,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "deviceEmulatorToggleAction",
+                "style": "textundericon",
+                "action": "deviceEmulatorToggleAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.DeviceEmulator"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "playerEmulatorToggleAction",
+                "style": "textundericon",
+                "action": "playerEmulatorToggleAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.PlayerEmulator"
+              }
+            ]
+          },
+          {
+            "name": "Audio",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Audio",
+            "itemCount": 1,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "audioToggleAction",
+                "style": "textundericon",
+                "action": "audioToggleAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Mute"
+              }
+            ]
+          }
+        ]
+      },
+      "VIEW": {
+        "name": "View",
+        "textKey": "Studio.App.RobloxRibbonMainWindow.View",
+        "visible": true,
+        "fflag": null,
+        "groupCount": 5,
+        "groups": [
+          {
+            "name": "Show",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Show",
+            "itemCount": 26,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "toggleObjectExplorerDockAction",
+                "style": "textundericon",
+                "action": "toggleObjectExplorerDockAction"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "togglePropertiesDockAction",
+                "style": "textundericon",
+                "action": "togglePropertiesDockAction"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "toggleAssetManagerDockAction",
+                "style": "textbesideicon",
+                "action": "toggleAssetManagerDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "luaToolboxAction",
+                "style": "textbesideicon",
+                "action": "luaToolboxAction"
+              },
+              {
+                "kind": "action",
+                "id": "objectBrowserAction",
+                "style": "textbesideicon",
+                "action": "objectBrowserAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleOutputWindowDockAction",
+                "style": "textbesideicon",
+                "action": "toggleOutputWindowDockAction",
+                "text": "Studio.App.RBXMainWindow.Output"
+              },
+              {
+                "kind": "action",
+                "id": "toggleScriptAnalysisDockAction",
+                "style": "textbesideicon",
+                "action": "toggleScriptAnalysisDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleCodeSnippetsDockAction",
+                "style": "textbesideicon",
+                "action": "toggleCodeSnippetsDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "viewCommandBarAction",
+                "style": "textbesideicon",
+                "action": "viewCommandBarAction",
+                "text": "Studio.App.RBXMainWindow.CommandBar"
+              },
+              {
+                "kind": "action",
+                "id": "toggleDiagnosticsDockAction",
+                "style": "textbesideicon",
+                "action": "toggleDiagnosticsDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleTaskSchedulerDockAction",
+                "style": "textbesideicon",
+                "action": "toggleTaskSchedulerDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleScriptPerformanceDockAction",
+                "style": "textbesideicon",
+                "action": "toggleScriptPerformanceDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleFindReplaceWidgetAction",
+                "style": "textbesideicon",
+                "action": "toggleFindReplaceWidgetAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleTeamCreateDockAction",
+                "style": "textbesideicon",
+                "action": "toggleTeamCreateDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleScriptRecoveryDockAction",
+                "style": "textbesideicon",
+                "action": "toggleScriptRecoveryDockAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleTerrainToolsDockAliasAction",
+                "style": "textbesideicon",
+                "action": "toggleTerrainToolsDockAliasAction"
+              },
+              {
+                "kind": "action",
+                "id": "toggleDraftsDockAction",
+                "style": "textbesideicon",
+                "action": "toggleDraftsDockAction",
+                "text": "Studio.App.RBXMainWindow.Sandbox"
+              },
+              {
+                "kind": "action",
+                "id": "toggleChatDockAction",
+                "style": "textbesideicon",
+                "action": "toggleChatDockAction",
+                "text": "Studio.App.RBXMainWindow.ViewTeamChat"
+              },
+              {
+                "kind": "action",
+                "id": "toggleStudioInternalDebuggerDockAction",
+                "style": "textbesideicon",
+                "action": "toggleStudioInternalDebuggerDockAction",
+                "text": "Studio.App.RBXMainWindow.ViewStudioInternalDebugWidget"
+              },
+              {
+                "kind": "action",
+                "id": "toggleTagEditorDockAction",
+                "style": "textbesideicon",
+                "action": "toggleTagEditorDockAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.TagEditor"
+              },
+              {
+                "kind": "action",
+                "id": "callStackDockWidgetActionV2",
+                "style": "textbesideicon",
+                "action": "callStackDockWidgetActionV2",
+                "text": "Studio.App.CallStack.CallStack"
+              },
+              {
+                "kind": "action",
+                "id": "breakpointsDockWidgetActionV2",
+                "style": "textbesideicon",
+                "action": "breakpointsDockWidgetActionV2",
+                "text": "Studio.App.Breakpoints.Breakpoints"
+              },
+              {
+                "kind": "action",
+                "id": "watchDockWidgetActionV2",
+                "style": "textbesideicon",
+                "action": "watchDockWidgetActionV2",
+                "text": "Studio.App.Watch.Watch"
+              },
+              {
+                "kind": "action",
+                "id": "remoteDebugDockWidgetAction",
+                "style": "textbesideicon",
+                "action": "remoteDebugDockWidgetAction",
+                "text": "Studio.App.RemoteDebugger.Title"
+              }
+            ]
+          },
+          {
+            "name": "Layouts",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Layout",
+            "itemCount": 1,
+            "fflag": {
+              "fflag": "StudioDockLayoutManager"
+            },
+            "items": [
+              {
+                "kind": "menuButton",
+                "id": "layoutMenu",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.LayoutManager"
+              }
+            ]
+          },
+          {
+            "name": "Actions",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Actions",
+            "itemCount": 5,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "viewSelectorAction",
+                "style": "textundericon",
+                "action": "viewSelectorAction",
+                "text": "Studio.App.RBXMainWindow.ViewSelector"
+              },
+              {
+                "kind": "action",
+                "id": "toggleGlobalWindControlDockAction",
+                "style": "textundericon",
+                "action": "toggleGlobalWindControlDockAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.GlobalWindControl"
+              },
+              {
+                "kind": "action",
+                "id": "actionFullScreen",
+                "style": "textundericon",
+                "action": "actionFullScreen",
+                "text": "Studio.App.RBXMainWindow.FullScreen"
+              },
+              {
+                "kind": "action",
+                "id": "screenShotAction",
+                "style": "textundericon",
+                "action": "screenShotAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ScreenShot"
+              },
+              {
+                "kind": "action",
+                "id": "toggleVideoRecordAction",
+                "style": "textundericon",
+                "action": "toggleVideoRecordAction"
+              }
+            ]
+          },
+          {
+            "name": "Settings",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Settings",
+            "itemCount": 11,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "gridSizeToTwoAction",
+                "style": "textbesideicon",
+                "action": "gridSizeToTwoAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.2Studs"
+              },
+              {
+                "kind": "action",
+                "id": "gridSizeToFourAction",
+                "style": "textbesideicon",
+                "action": "gridSizeToFourAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.4Studs"
+              },
+              {
+                "kind": "action",
+                "id": "gridSizeToSixteenAction",
+                "style": "textbesideicon",
+                "action": "gridSizeToSixteenAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.16Studs"
+              },
+              {
+                "kind": "separator",
+                "id": null,
+                "style": null
+              },
+              {
+                "kind": "action",
+                "id": "toggle3DGridAction",
+                "style": "textundericon",
+                "action": "toggle3DGridAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.ShowGrid"
+              },
+              {
+                "kind": "action",
+                "id": "toggleGridMaterialAction",
+                "style": "textundericon",
+                "action": "toggleGridMaterialAction",
+                "text": "Studio.App.RBXMainWindow.GridMaterial"
+              },
+              {
+                "kind": "action",
+                "id": "toggleWireframeRenderingAction",
+                "style": "textundericon",
+                "action": "toggleWireframeRenderingAction",
+                "text": "Studio.App.RBXMainWindow.WireframeRendering"
+              },
+              {
+                "kind": "action",
+                "id": "toggleUIVisibilityAction",
+                "style": "textundericon",
+                "action": "toggleUIVisibilityAction",
+                "text": "Studio.App.RBXMainWindow.UIVisibility"
+              },
+              {
+                "kind": "menuButton",
+                "id": "switchWindowsMenu",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.SwitchWindows"
+              },
+              {
+                "kind": "action",
+                "id": "DEPRECATED_toggleBoundingBoxVisibilityAction",
+                "style": "textundericon",
+                "action": "DEPRECATED_toggleBoundingBoxVisibilityAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.BoundingBoxes"
+              },
+              {
+                "kind": "menuPopupButton",
+                "id": "selectionRenderModeGroup",
+                "style": "textundericon",
+                "text": "Studio.App.RobloxRibbonMainWindow.SelectionRendering"
+              }
+            ]
+          },
+          {
+            "name": "Stats",
+            "textKey": "Studio.App.RBXMainWindow.Stats",
+            "itemCount": 6,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "testStatsAction",
+                "style": "textbesideicon",
+                "action": "testStudio.App.RBXMainWindow.StatsAction",
+                "text": "Studio.App.RBXMainWindow.Stats"
+              },
+              {
+                "kind": "action",
+                "id": "testRenderStatsAction",
+                "style": "textbesideicon",
+                "action": "testRenderStatsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Render"
+              },
+              {
+                "kind": "action",
+                "id": "testPhysicsStatsAction",
+                "style": "textbesideicon",
+                "action": "testPhysicsStatsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Physics"
+              },
+              {
+                "kind": "action",
+                "id": "testNetworkStatsAction",
+                "style": "textbesideicon",
+                "action": "testNetworkStatsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Network"
+              },
+              {
+                "kind": "action",
+                "id": "testSummaryStatsAction",
+                "style": "textbesideicon",
+                "action": "testSummaryStatsAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.Summary"
+              },
+              {
+                "kind": "action",
+                "id": "testClearStatsAction",
+                "style": "textundericon",
+                "action": "testClearStatsAction",
+                "text": "Studio.Common.Action.Clear"
+              }
+            ]
+          }
+        ]
+      },
+      "PLUGINS": {
+        "name": "Plugins",
+        "textKey": "Studio.App.RobloxRibbonMainWindow.Plugins",
+        "visible": true,
+        "fflag": null,
+        "groupCount": 1,
+        "groups": [
+          {
+            "name": "Tools",
+            "textKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 2,
+            "fflag": null,
+            "items": [
+              {
+                "kind": "action",
+                "id": "managePluginsAction",
+                "style": "textundericon",
+                "action": "managePluginsAction",
+                "text": "Studio.App.RBXMainWindow.ManagePlugins"
+              },
+              {
+                "kind": "action",
+                "id": "openPluginsFolderAction",
+                "style": "textundericon",
+                "action": "openPluginsFolderAction",
+                "text": "Studio.App.RobloxRibbonMainWindow.PluginsFolder"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

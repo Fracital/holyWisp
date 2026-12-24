@@ -21,6 +21,7 @@
 
 #include "holywisp/buf.h"
 #include "holywisp/log.h"
+#include "holywisp/sys.h"
 
 #include "roblox_archive_seed.h"
 
@@ -28,6 +29,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4236,12 +4238,334 @@ static int handle_get_asset(const catalog_state *st, const char *id_str, hw_app_
 	return rc;
 }
 
-// ---- Deterministic RGB PNG fallback for unindexed game thumbnails -----------------------------
+// ---- Real Roblox thumbnail fetcher + disk cache, with neutral placeholder fallback ------------
 
-#define THUMB_PNG_MAX_BLOCK 65535u
-#define THUMB_MIN_DIM       16u
-#define THUMB_MAX_DIM       512u
-#define THUMB_DEFAULT_DIM   150u
+#define THUMB_PNG_MAX_BLOCK  65535u
+#define THUMB_MIN_DIM        16u
+#define THUMB_MAX_DIM        512u
+#define THUMB_DEFAULT_DIM    150u
+#define THUMB_CACHE_ROOT     "/var/cache/holywisp"
+#define THUMB_CACHE_DIR      "/var/cache/holywisp/thumbs"
+#define THUMB_MAX_JSON_BYTES (64u * 1024u)
+#define THUMB_MAX_PNG_BYTES  (8u * 1024u * 1024u)
+
+// Runtime dlopen(libcurl) ABI (zero compile-time third-party header dependency).
+typedef void cat_curl;
+typedef struct cat_curl_slist cat_curl_slist;
+typedef size_t (*cat_curl_write_fn)(char *ptr, size_t size, size_t nmemb, void *userdata);
+
+enum {
+	CAT_CURLE_OK = 0,
+	CAT_CURLOPT_WRITEDATA = 10001,
+	CAT_CURLOPT_URL = 10002,
+	CAT_CURLOPT_HTTPHEADER = 10023,
+	CAT_CURLOPT_FOLLOWLOCATION = 52,
+	CAT_CURLOPT_SSL_VERIFYPEER = 64,
+	CAT_CURLOPT_SSL_VERIFYHOST = 81,
+	CAT_CURLOPT_NOSIGNAL = 99,
+	CAT_CURLOPT_TIMEOUT_MS = 155,
+	CAT_CURLOPT_CONNECTTIMEOUT_MS = 156,
+	CAT_CURLOPT_WRITEFUNCTION = 20011,
+	CAT_CURLINFO_RESPONSE_CODE = 0x200002
+};
+
+typedef struct cat_curl_api {
+	void *handle;
+	int loaded; // 1 = ready, -1 = unavailable
+	int (*global_init)(long flags);
+	cat_curl *(*easy_init)(void);
+	void (*easy_cleanup)(cat_curl *c);
+	int (*easy_setopt)(cat_curl *c, int opt, ...);
+	int (*easy_perform)(cat_curl *c);
+	int (*easy_getinfo)(cat_curl *c, int info, ...);
+	cat_curl_slist *(*slist_append)(cat_curl_slist *list, const char *str);
+	void (*slist_free_all)(cat_curl_slist *list);
+} cat_curl_api;
+
+static cat_curl_api g_cat_curl;
+static pthread_once_t g_cat_curl_once = PTHREAD_ONCE_INIT;
+static unsigned long g_thumb_tmp_seq = 0;
+
+static void cat_curl_load_once(void) {
+	static const char *const names[] = {"libcurl.so.4", "libcurl.so", "libcurl.4.dylib", "libcurl.dylib"};
+	void *h = NULL;
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && !h; i++) {
+		h = hw_sys_dlopen(names[i]);
+	}
+	if (!h) {
+		g_cat_curl.loaded = -1;
+		return;
+	}
+	_Static_assert(sizeof(void *) == sizeof(void (*)(void)), "POSIX dlsym pointer size");
+#define LOAD_SYM(field, sym)                                      \
+	do {                                                          \
+		void *p_ = hw_sys_dlsym(h, #sym);                         \
+		if (!p_) {                                                \
+			hw_sys_dlclose(h);                                    \
+			g_cat_curl.loaded = -1;                               \
+			return;                                               \
+		}                                                         \
+		memcpy(&g_cat_curl.field, &p_, sizeof(g_cat_curl.field)); \
+	} while (0)
+	LOAD_SYM(global_init, curl_global_init);
+	LOAD_SYM(easy_init, curl_easy_init);
+	LOAD_SYM(easy_cleanup, curl_easy_cleanup);
+	LOAD_SYM(easy_setopt, curl_easy_setopt);
+	LOAD_SYM(easy_perform, curl_easy_perform);
+	LOAD_SYM(easy_getinfo, curl_easy_getinfo);
+	LOAD_SYM(slist_append, curl_slist_append);
+	LOAD_SYM(slist_free_all, curl_slist_free_all);
+#undef LOAD_SYM
+	g_cat_curl.handle = h;
+	(void)g_cat_curl.global_init(3L);
+	g_cat_curl.loaded = 1;
+}
+
+static int cat_curl_ready(void) {
+	pthread_once(&g_cat_curl_once, cat_curl_load_once);
+	return g_cat_curl.loaded == 1;
+}
+
+typedef struct thumb_fetch_buf {
+	hw_buf *buf;
+	size_t max_bytes;
+	int overflow;
+} thumb_fetch_buf;
+
+static size_t thumb_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+	thumb_fetch_buf *fb = userdata;
+	if (!fb || !fb->buf || size == 0 || nmemb == 0) return 0;
+	if (nmemb > SIZE_MAX / size) {
+		fb->overflow = 1;
+		return 0;
+	}
+	size_t total = size * nmemb;
+	if (fb->buf->len + total > fb->max_bytes || fb->buf->len + total < fb->buf->len) {
+		fb->overflow = 1;
+		return 0;
+	}
+	if (hw_buf_append(fb->buf, ptr, total) != 0) {
+		fb->overflow = 1;
+		return 0;
+	}
+	return total;
+}
+
+static int thumb_http_get(const char *url, const char *accept_hdr, size_t max_bytes, hw_buf *out, long *out_status) {
+	if (out_status) *out_status = 0;
+	if (!url || !out || !cat_curl_ready()) return -1;
+
+	cat_curl *eh = g_cat_curl.easy_init();
+	if (!eh) return -1;
+
+	cat_curl_slist *hdrs = NULL;
+	if (accept_hdr && accept_hdr[0]) {
+		char hdr[128];
+		snprintf(hdr, sizeof(hdr), "Accept: %s", accept_hdr);
+		hdrs = g_cat_curl.slist_append(hdrs, hdr);
+	}
+	hdrs = g_cat_curl.slist_append(hdrs, "User-Agent: holyWisp-Roblox/1.0");
+
+	thumb_fetch_buf fb = {.buf = out, .max_bytes = max_bytes, .overflow = 0};
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_URL, url);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_HTTPHEADER, hdrs);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_WRITEFUNCTION, thumb_curl_write_cb);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_WRITEDATA, &fb);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_FOLLOWLOCATION, 0L);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_NOSIGNAL, 1L);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_SSL_VERIFYPEER, 1L);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_SSL_VERIFYHOST, 2L);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+	g_cat_curl.easy_setopt(eh, CAT_CURLOPT_TIMEOUT_MS, 6000L);
+
+	int rc = g_cat_curl.easy_perform(eh);
+	long status = 0;
+	if (rc == CAT_CURLE_OK) {
+		g_cat_curl.easy_getinfo(eh, CAT_CURLINFO_RESPONSE_CODE, &status);
+	}
+	if (out_status) *out_status = status;
+
+	g_cat_curl.slist_free_all(hdrs);
+	g_cat_curl.easy_cleanup(eh);
+
+	if (rc != CAT_CURLE_OK || fb.overflow || status != 200) return -1;
+	return 0;
+}
+
+static int is_valid_rbxcdn_url(const char *url) {
+	if (!url || strncmp(url, "https://", 8) != 0) return 0;
+	const char *host = url + 8;
+	const char *host_end = host;
+	while (*host_end && *host_end != '/' && *host_end != '?' && *host_end != '#') {
+		unsigned char c = (unsigned char)*host_end;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+			return 0;
+		}
+		host_end++;
+	}
+	size_t hlen = (size_t)(host_end - host);
+	static const char SUFFIX[] = ".rbxcdn.com";
+	size_t slen = sizeof(SUFFIX) - 1u;
+	if (hlen == slen - 1u && strncasecmp(host, "rbxcdn.com", slen - 1u) == 0) {
+		return 1;
+	}
+	if (hlen > slen && strncasecmp(host_end - slen, SUFFIX, slen) == 0 && host[0] != '.') {
+		// Reject any control characters in the remainder of the URL.
+		for (const char *p = host_end; *p; p++) {
+			if ((unsigned char)*p < 0x21u || (unsigned char)*p == 0x7Fu) return 0;
+		}
+		return 1;
+	}
+	return 0;
+}
+
+static int extract_first_array_obj(const char *arr_s, const char *arr_e, const char **obj_s, const char **obj_e) {
+	if (!arr_s || !arr_e || arr_s >= arr_e || *arr_s != '[') return 0;
+	const char *p = skip_ws(arr_s + 1, arr_e);
+	if (p >= arr_e || *p != '{') return 0;
+	const char *oe = skip_json_value(p, arr_e);
+	if (!oe) return 0;
+	*obj_s = p;
+	*obj_e = oe;
+	return 1;
+}
+
+static int extract_completed_thumb_url(const char *json, size_t len, int is_icon, char *out, size_t out_cap) {
+	const char *ds = NULL;
+	const char *de = NULL;
+	if (json_find_field(json, len, "data", &ds, &de) != 1) return 0;
+	const char *os = NULL;
+	const char *oe = NULL;
+	if (!extract_first_array_obj(ds, de, &os, &oe)) return 0;
+
+	if (!is_icon) {
+		// multiget/thumbnails nests the array under data[0].thumbnails[0].
+		const char *ts = NULL;
+		const char *te = NULL;
+		if (json_find_field(os, (size_t)(oe - os), "thumbnails", &ts, &te) != 1) return 0;
+		if (!extract_first_array_obj(ts, te, &os, &oe)) return 0;
+	}
+
+	size_t olen = (size_t)(oe - os);
+	char state[32] = "";
+	if (json_get_string(os, olen, "state", state, sizeof(state)) != 1) return 0;
+	if (strcmp(state, "Completed") != 0) return 0;
+	if (json_get_string(os, olen, "imageUrl", out, out_cap) != 1) return 0;
+	return is_valid_rbxcdn_url(out) ? 1 : 0;
+}
+
+static int is_valid_png_bytes(const uint8_t *data, size_t len) {
+	static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+	return data && len >= 24u && memcmp(data, png_sig, 8u) == 0;
+}
+
+static int ensure_thumb_cache_dir(void) {
+	struct stat sb;
+	if (stat(THUMB_CACHE_ROOT, &sb) != 0) {
+		if (mkdir(THUMB_CACHE_ROOT, 0755) != 0 && errno != EEXIST) return -1;
+	}
+	if (stat(THUMB_CACHE_DIR, &sb) != 0) {
+		if (mkdir(THUMB_CACHE_DIR, 0755) != 0 && errno != EEXIST) return -1;
+	}
+	return 0;
+}
+
+static int thumb_cache_read(const char *path, uint8_t **out_data, size_t *out_len) {
+	struct stat sb;
+	if (stat(path, &sb) != 0 || !S_ISREG(sb.st_mode)) return 0;
+	if (sb.st_size < 24 || (uint64_t)sb.st_size > THUMB_MAX_PNG_BYTES) return 0;
+	size_t sz = (size_t)sb.st_size;
+	if (!out_data) {
+		if (out_len) *out_len = sz;
+		return 1;
+	}
+	FILE *f = fopen(path, "rb");
+	if (!f) return 0;
+	uint8_t *buf = malloc(sz);
+	if (!buf) {
+		fclose(f);
+		return 0;
+	}
+	size_t n = fread(buf, 1, sz, f);
+	fclose(f);
+	if (n != sz || !is_valid_png_bytes(buf, n)) {
+		free(buf);
+		return 0;
+	}
+	*out_data = buf;
+	if (out_len) *out_len = n;
+	return 1;
+}
+
+static void thumb_cache_write(const char *path, const uint8_t *data, size_t len) {
+	if (!path || !is_valid_png_bytes(data, len) || len > THUMB_MAX_PNG_BYTES) return;
+	if (ensure_thumb_cache_dir() != 0) return;
+	unsigned long seq = __atomic_fetch_add(&g_thumb_tmp_seq, 1u, __ATOMIC_RELAXED);
+	char tmp_path[224];
+	int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu", path, seq);
+	if (n <= 0 || (size_t)n >= sizeof(tmp_path)) return;
+	FILE *f = fopen(tmp_path, "wb");
+	if (!f) return;
+	size_t w = fwrite(data, 1, len, f);
+	int close_rc = fclose(f);
+	if (w != len || close_rc != 0 || rename(tmp_path, path) != 0) {
+		(void)remove(tmp_path);
+	}
+}
+
+static int fetch_real_roblox_thumb(const char *id_str, int is_icon, hw_buf *png_out) {
+	if (!id_str || !id_str[0] || !png_out || !cat_curl_ready()) return -1;
+
+	char api_url[256];
+	if (is_icon) {
+		snprintf(
+		    api_url, sizeof(api_url),
+		    "https://thumbnails.roblox.com/v1/places/gameicons?placeIds=%s&size=256x256&format=Png&isCircular=false",
+		    id_str);
+	} else {
+		hw_buf ujson;
+		hw_buf_init(&ujson);
+		char uni_url[192];
+		snprintf(uni_url, sizeof(uni_url), "https://apis.roblox.com/universes/v1/places/%s/universe", id_str);
+		long uni_status = 0;
+		int urc = thumb_http_get(uni_url, "application/json", THUMB_MAX_JSON_BYTES, &ujson, &uni_status);
+		int64_t universe_id = 0;
+		if (urc == 0 && ujson.data && ujson.len > 0) {
+			(void)json_get_i64((const char *)ujson.data, ujson.len, "universeId", &universe_id);
+		}
+		hw_buf_free(&ujson);
+		if (universe_id <= 0) return -1;
+		snprintf(api_url, sizeof(api_url),
+		         "https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=%" PRId64
+		         "&countPerUniverse=1&defaults=true&size=768x432&format=Png&isCircular=false",
+		         universe_id);
+	}
+
+	hw_buf json;
+	hw_buf_init(&json);
+	long api_status = 0;
+	int arc = thumb_http_get(api_url, "application/json", THUMB_MAX_JSON_BYTES, &json, &api_status);
+	char img_url[512] = "";
+	int found = 0;
+	if (arc == 0 && json.data && json.len > 0) {
+		found = extract_completed_thumb_url((const char *)json.data, json.len, is_icon, img_url, sizeof(img_url));
+	}
+	hw_buf_free(&json);
+	if (!found) return -1;
+
+	long cdn_status = 0;
+	if (thumb_http_get(img_url, "image/png", THUMB_MAX_PNG_BYTES, png_out, &cdn_status) != 0) {
+		hw_buf_free(png_out);
+		hw_buf_init(png_out);
+		return -1;
+	}
+	if (!is_valid_png_bytes(png_out->data, png_out->len)) {
+		hw_buf_free(png_out);
+		hw_buf_init(png_out);
+		return -1;
+	}
+	return 0;
+}
 
 static const uint32_t THUMB_CRC32_NIBBLE[16] = {
     0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
@@ -4289,17 +4613,6 @@ static void thumb_adler32_update(uint32_t *s1, uint32_t *s2, const uint8_t *data
 	*s2 = b;
 }
 
-static uint64_t thumb_hash_id(const char *id_str, int is_icon) {
-	uint64_t h = 14695981039346656037ULL;
-	for (const unsigned char *p = (const unsigned char *)id_str; *p; p++) {
-		h ^= (uint64_t)(*p);
-		h *= 1099511628211ULL;
-	}
-	h ^= (uint64_t)(is_icon ? 0x11u : 0x22u);
-	h *= 1099511628211ULL;
-	return h;
-}
-
 static void parse_thumb_size(const char *query, uint32_t *out_w, uint32_t *out_h) {
 	uint32_t w = THUMB_DEFAULT_DIM;
 	uint32_t h = THUMB_DEFAULT_DIM;
@@ -4338,21 +4651,12 @@ static size_t thumb_png_total_len(uint32_t w, uint32_t h, size_t *out_raw_total,
 	return 8u + 25u + (12u + zlib_len) + 12u;
 }
 
-static int synth_thumb_png(const char *id_str, int is_icon, uint32_t w, uint32_t h, uint8_t **out_png,
-                           size_t *out_len) {
+static int synth_thumb_png(uint32_t w, uint32_t h, uint8_t **out_png, size_t *out_len) {
 	size_t raw_total = 0;
 	size_t zlib_len = 0;
 	size_t total_len = thumb_png_total_len(w, h, &raw_total, &zlib_len);
 	uint8_t *png = malloc(total_len);
 	if (!png) return -1;
-
-	uint64_t seed = thumb_hash_id(id_str, is_icon);
-	uint32_t base_r = 48u + (uint32_t)(seed & 0x7Fu);
-	uint32_t base_g = 56u + (uint32_t)((seed >> 8) & 0x7Fu);
-	uint32_t base_b = 64u + (uint32_t)((seed >> 16) & 0x7Fu);
-	uint32_t accent_r = 40u + (uint32_t)((seed >> 24) & 0x5Fu);
-	uint32_t accent_g = 40u + (uint32_t)((seed >> 32) & 0x5Fu);
-	uint32_t accent_b = 40u + (uint32_t)((seed >> 40) & 0x5Fu);
 
 	size_t pos = 0;
 	static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
@@ -4393,27 +4697,16 @@ static int synth_thumb_png(const char *id_str, int is_icon, uint32_t w, uint32_t
 	uint32_t adler_s2 = 0u;
 	size_t raw_rem = raw_total;
 	size_t blk_rem = 0u;
-	uint32_t w_div = (w > 1u) ? (w - 1u) : 1u;
-	uint32_t h_div = (h > 1u) ? (h - 1u) : 1u;
-	uint32_t border = (w < 48u || h < 48u) ? 2u : 4u;
+	uint32_t border = (w < 48u || h < 48u) ? 1u : 2u;
 
+	// Neutral flat dark-slate placeholder (#1f242c fill, #2d3440 border).
 	for (uint32_t y = 0; y < h; y++) {
-		uint32_t gy = (y * 255u) / h_div;
 		int y_border = (y < border || y + border >= h);
 		for (uint32_t x = 0; x < w; x++) {
-			uint32_t gx = (x * 255u) / w_div;
-			uint32_t mix = (gx + gy) / 2u;
-			uint32_t r = base_r + ((accent_r * mix) / 255u);
-			uint32_t g = base_g + ((accent_g * mix) / 255u);
-			uint32_t b = base_b + ((accent_b * (255u - mix)) / 255u);
-			if (y_border || x < border || x + border >= w) {
-				r = (r + 36u);
-				g = (g + 36u);
-				b = (b + 36u);
-			}
-			row_buf[(size_t)x * 3u + 0u] = (uint8_t)(r > 255u ? 255u : r);
-			row_buf[(size_t)x * 3u + 1u] = (uint8_t)(g > 255u ? 255u : g);
-			row_buf[(size_t)x * 3u + 2u] = (uint8_t)(b > 255u ? 255u : b);
+			int is_border = y_border || x < border || x + border >= w;
+			row_buf[(size_t)x * 3u + 0u] = is_border ? 0x2Du : 0x1Fu;
+			row_buf[(size_t)x * 3u + 1u] = is_border ? 0x34u : 0x24u;
+			row_buf[(size_t)x * 3u + 2u] = is_border ? 0x40u : 0x2Cu;
 		}
 
 		uint8_t filter_byte = 0u;
@@ -4485,6 +4778,65 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 		return 1;
 	}
 
+	int is_head = (strcmp(req->method, "HEAD") == 0);
+	char cache_path[160];
+	snprintf(cache_path, sizeof(cache_path), THUMB_CACHE_DIR "/%s_%s.png", is_icon ? "gameicon" : "gamethumb", id_str);
+
+	// 1. Serve cached real PNG if present on disk.
+	if (is_head) {
+		size_t cached_len = 0;
+		if (thumb_cache_read(cache_path, NULL, &cached_len)) {
+			resp->status = 200;
+			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+				snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+				         "Cache-Control: public, max-age=86400");
+			}
+			resp->head_content_length = (uint64_t)cached_len;
+			resp->has_head_len = 1;
+			return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
+		}
+	} else {
+		uint8_t *cached = NULL;
+		size_t cached_len = 0;
+		if (thumb_cache_read(cache_path, &cached, &cached_len)) {
+			resp->status = 200;
+			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+				snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+				         "Cache-Control: public, max-age=86400");
+			}
+			int set_rc = hw_app_http_resp_set_body(resp, cached, cached_len);
+			free(cached);
+			return set_rc == 0 ? 1 : -1;
+		}
+	}
+
+	// 2. Fetch real PNG from Roblox thumbnails API + tr.rbxcdn.com and cache on disk.
+	hw_buf real_png;
+	hw_buf_init(&real_png);
+	if (fetch_real_roblox_thumb(id_str, is_icon, &real_png) == 0 && real_png.data && real_png.len >= 24u) {
+		thumb_cache_write(cache_path, real_png.data, real_png.len);
+		resp->status = 200;
+		snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
+			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
+			         "Cache-Control: public, max-age=86400");
+		}
+		int set_rc;
+		if (is_head) {
+			resp->head_content_length = (uint64_t)real_png.len;
+			resp->has_head_len = 1;
+			set_rc = hw_app_http_resp_set_body(resp, "", 0);
+		} else {
+			set_rc = hw_app_http_resp_set_body(resp, real_png.data, real_png.len);
+		}
+		hw_buf_free(&real_png);
+		return set_rc == 0 ? 1 : -1;
+	}
+	hw_buf_free(&real_png);
+
+	// 3. Neutral placeholder fallback only when upstream fails/blocks/404s. Not cached to disk.
 	uint32_t w = THUMB_DEFAULT_DIM;
 	uint32_t h = THUMB_DEFAULT_DIM;
 	parse_thumb_size(req->query, &w, &h);
@@ -4493,10 +4845,10 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
-		         "Cache-Control: public, max-age=86400");
+		         "Cache-Control: public, max-age=300");
 	}
 
-	if (strcmp(req->method, "HEAD") == 0) {
+	if (is_head) {
 		size_t total_len = thumb_png_total_len(w, h, NULL, NULL);
 		resp->head_content_length = (uint64_t)total_len;
 		resp->has_head_len = 1;
@@ -4505,7 +4857,7 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 
 	uint8_t *png = NULL;
 	size_t png_len = 0;
-	if (synth_thumb_png(id_str, is_icon, w, h, &png, &png_len) != 0) {
+	if (synth_thumb_png(w, h, &png, &png_len) != 0) {
 		return resp_err(resp, 500, "thumbnail synthesis failed");
 	}
 	int set_rc = hw_app_http_resp_set_body(resp, png, png_len);

@@ -3121,7 +3121,28 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			for (size_t i = 0; i < aresp.extra_header_count && pos + 4 < sizeof(extra); i++) {
 				const char *hline = aresp.extra_headers[i];
 				// Guard against CRLF response splitting or malformed header lines from app modules.
-				if (!strchr(hline, ':') || strchr(hline, '\r') || strchr(hline, '\n')) continue;
+				const char *hcolon = strchr(hline, ':');
+				if (!hcolon || hcolon == hline || strchr(hline, '\r') || strchr(hline, '\n')) continue;
+				// Avoid emitting duplicate single-value security headers when site config already set them.
+				static const char *const dedupe_hdrs[] = {
+				    "Cross-Origin-Resource-Policy:",
+				    "Cross-Origin-Opener-Policy:",
+				    "Cross-Origin-Embedder-Policy:",
+				    "X-Content-Type-Options:",
+				    "Referrer-Policy:",
+				    "Strict-Transport-Security:",
+				    "Cache-Control:",
+				};
+				size_t hnlen = (size_t)(hcolon - hline) + 1;
+				int skip_dup = 0;
+				for (size_t d = 0; d < sizeof(dedupe_hdrs) / sizeof(dedupe_hdrs[0]); d++) {
+					if (strlen(dedupe_hdrs[d]) == hnlen && strncasecmp(hline, dedupe_hdrs[d], hnlen) == 0 &&
+					    hdr_block_has(extra, dedupe_hdrs[d])) {
+						skip_dup = 1;
+						break;
+					}
+				}
+				if (skip_dup) continue;
 				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", hline);
 				if (hn < 0 || pos + (size_t)hn >= sizeof(extra)) {
 					extra[pos] = '\0';

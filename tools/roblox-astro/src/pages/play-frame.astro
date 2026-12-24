@@ -292,6 +292,12 @@ import '../styles/upstream/loading-overlay.css';
         color: #bdbebe;
         font-variant-numeric: tabular-nums;
       }
+
+      html[data-studio-embed='true'] #loading-cancel,
+      html[data-studio-embed='true'] #loading-error-leave,
+      html[data-studio-embed='true'] #play-frame-error-leave {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
@@ -390,19 +396,62 @@ import '../styles/upstream/loading-overlay.css';
         };
 
         const qs = new URLSearchParams(window.location.search);
+        const isStudioEmbed = qs.get('embed') === 'studio';
+        if (isStudioEmbed) {
+          document.documentElement.dataset.studioEmbed = 'true';
+        }
         const placeIdStr = qs.get('placeId') || '1818';
-        const numericPlaceId = Number(placeIdStr) || 1818;
-        const roomIdStr = qs.get('roomId') || `local-room-${numericPlaceId}`;
-        const ticketStr = qs.get('ticket') || 'local-ticket';
+        const numericPlaceId = Number(placeIdStr) > 0 ? Number(placeIdStr) : 1818;
+        if (String(qs.get('placeId') || '') !== String(numericPlaceId)) {
+          // WasmLoader.js reads placeId directly from window.location.search;
+          // normalize missing/zero values before the engine boots so it never exits
+          // with "[LIFECYCLE] no startup place id; exiting".
+          try {
+            const normUrl = new URL(window.location.href);
+            normUrl.searchParams.set('placeId', String(numericPlaceId));
+            window.history.replaceState(null, '', normUrl.href);
+          } catch {
+            // ignore history restriction
+          }
+        }
+        let roomIdStr = qs.get('roomId') || `local-room-${numericPlaceId}`;
+        let ticketStr = qs.get('ticket') || 'local-ticket';
+        const hasExplicitWtUrl = Boolean(qs.get('wtRelayUrl'));
+        const needsRoomBootstrap =
+          !hasExplicitWtUrl &&
+          (!qs.get('ticket') ||
+            ticketStr === 'local-ticket' ||
+            /^(studio-|local-room-)/.test(roomIdStr));
+        const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
+        function postStudioStage(stage, extra) {
+          if (!studioLiveChan) return;
+          try {
+            studioLiveChan.postMessage(
+              Object.assign(
+                {
+                  type: 'play_frame_stage',
+                  stage,
+                  placeId: String(numericPlaceId),
+                  roomId: roomIdStr,
+                  studioEmbed: isStudioEmbed,
+                },
+                extra || {},
+              ),
+            );
+          } catch {
+            // ignore
+          }
+        }
+        postStudioStage('booting');
         const expTitle = qs.get('title') || 'Joining experience';
         const expCreator = qs.get('creator') || '';
         const iconUrl = qs.get('iconUrl') || '';
         const bgUrl = qs.get('bgUrl') || '';
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
-        const defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
-        const wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
-        const wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+        let defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+        let defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+        let wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+        let wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
 
         const playCanvas = document.getElementById('canvas');
         const playLoadingOverlay = document.getElementById('play-loading-overlay');
@@ -470,7 +519,8 @@ import '../styles/upstream/loading-overlay.css';
             playLoadingStatus.textContent = message || 'Click Reconnect to rejoin this experience.';
           }
           if (playReconnectBtn) playReconnectBtn.hidden = false;
-          if (playLeaveBtn) playLeaveBtn.hidden = false;
+          if (playLeaveBtn && !isStudioEmbed) playLeaveBtn.hidden = false;
+          postStudioStage('error', { reason: reasonCode || 'crash', detail: message || title || 'recovery_fallback' });
           reportCrashToParent(reasonCode || 'crash', message || title || 'recovery_fallback');
         }
 
@@ -513,6 +563,7 @@ import '../styles/upstream/loading-overlay.css';
           }
           autoRejoinInFlight = true;
           const attempt = recordAutoRejoinAttempt();
+          postStudioStage('recovering', { reason: reasonCode || 'recovering', attempt });
           reportCrashToParent(reasonCode || 'recovering', `${reason || 'Reconnecting...'} (attempt ${attempt}/5)`);
           const wasmOverlay = document.getElementById('loading-overlay');
           const statusEl = document.getElementById('status');
@@ -599,6 +650,7 @@ import '../styles/upstream/loading-overlay.css';
         function notifyParentExit(reason, detail) {
           if (exited) return;
           exited = true;
+          postStudioStage('exit', { reason: reason || 'exit' });
           try {
             if (document.pointerLockElement) document.exitPointerLock?.();
           } catch {
@@ -1164,9 +1216,83 @@ import '../styles/upstream/loading-overlay.css';
           });
         }
 
+        async function ensureRealRoomAndTicket() {
+          if (!needsRoomBootstrap) return true;
+          try {
+            let targetPlace = '';
+            const placesRes = await origFetch('/rcc/places', {
+              headers: { Accept: 'application/json' },
+            });
+            if (placesRes.ok) {
+              const placesJson = await placesRes.json();
+              const list = Array.isArray(placesJson?.places) ? placesJson.places : [];
+              const pidMatch = list.find(
+                (p) =>
+                  String(p?.name || '') === String(numericPlaceId) ||
+                  String(p?.file || '').startsWith(`${numericPlaceId}.`),
+              );
+              targetPlace = String(pidMatch?.name || list[0]?.name || '');
+            }
+            if (!targetPlace) {
+              return false;
+            }
+            const createRes = await origFetch('/rcc/rooms', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                place: targetPlace,
+                title: expTitle !== 'Joining experience' ? expTitle : targetPlace,
+              }),
+            });
+            if (!createRes.ok) return false;
+            const room = await createRes.json();
+            if (!room?.id) return false;
+            const joinRes = await origFetch(`/rcc/rooms/${encodeURIComponent(String(room.id))}/join`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: '{}',
+            });
+            if (!joinRes.ok) return false;
+            const joined = await joinRes.json();
+            if (!joined?.ticket) return false;
+            roomIdStr = String(joined.roomId || room.id);
+            ticketStr = String(joined.ticket);
+            defaultWsUrl = `${proto}//${window.location.host}/rcc/rooms/${encodeURIComponent(roomIdStr)}/ws?ticket=${encodeURIComponent(ticketStr)}`;
+            defaultWtUrl = `${proto}//${window.location.host}/wt-relay?room=${encodeURIComponent(roomIdStr)}&ticket=${encodeURIComponent(ticketStr)}`;
+            wsRelayUrl = qs.get('wsRelayUrl') || defaultWsUrl;
+            wtRelayUrl = qs.get('wtRelayUrl') || defaultWtUrl;
+            if (joined.username) {
+              activeUser = {
+                userId: Number(joined.userId || activeUser.userId || 0) || 0,
+                username: String(joined.username),
+                displayName: String(joined.displayName || joined.username),
+              };
+            }
+            try {
+              const joinUidNum = Number(joined.userId);
+              const parts = [
+                `roomId=${encodeURIComponent(roomIdStr)}`,
+                `ticket=${encodeURIComponent(ticketStr)}`,
+              ];
+              if (Number.isFinite(joinUidNum) && joinUidNum !== 0) {
+                parts.push(`userId=${encodeURIComponent(String(Math.trunc(joinUidNum)))}`);
+              }
+              if (joined.username) {
+                parts.push(`username=${encodeURIComponent(String(joined.username))}`);
+              }
+              document.cookie = `rbx_play_join=${parts.join('&')}; path=/; SameSite=Lax`;
+            } catch {}
+            return true;
+          } catch {
+            return false;
+          }
+        }
+
         (async () => {
-          // Refresh account session in parallel with script loading so the engine preloader starts immediately.
-          void refreshSignedInUser();
+          // Refresh account session in parallel with script loading and room bootstrap.
+          await Promise.all([refreshSignedInUser(), ensureRealRoomAndTicket()]);
 
           window.robloxWasmHostConfig = {
             server: 'prod',
@@ -1194,7 +1320,6 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
-          const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
           if (studioLiveChan) {
             try {
               studioLiveChan.postMessage({
@@ -1356,7 +1481,9 @@ import '../styles/upstream/loading-overlay.css';
             try { wtCmdChan?.close(); } catch {}
           });
 
+          postStudioStage('loading_engine');
           await Promise.all([rewriteReady, loadScript('/rbx/cdn/WasmLoader.js?v=10', true)]);
+          postStudioStage('ready');
           playCanvas?.focus({ preventScroll: true });
 
           // Real Cloudflare Realtime SFU + TURN spatial voice chat (wired by roblox-voice.ts)

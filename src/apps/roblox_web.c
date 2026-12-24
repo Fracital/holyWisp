@@ -404,6 +404,114 @@ static const char *req_hdr(const hw_app_http_req *req, const char *name) {
 	return NULL;
 }
 
+static int rw_hex_val(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static int rw_url_decode(const char *src, size_t src_len, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return -1;
+	size_t o = 0;
+	for (size_t i = 0; i < src_len; i++) {
+		unsigned char c = (unsigned char)src[i];
+		if (c == '+') {
+			c = ' ';
+		} else if (c == '%') {
+			if (i + 2 >= src_len) return -1;
+			int hi = rw_hex_val(src[i + 1]);
+			int lo = rw_hex_val(src[i + 2]);
+			if (hi < 0 || lo < 0) return -1;
+			c = (unsigned char)((hi << 4) | lo);
+			i += 2;
+		}
+		if (c < 0x20 || c == 0x7f) return -1;
+		if (o + 1 >= out_cap) return -1;
+		out[o++] = (char)c;
+	}
+	out[o] = '\0';
+	return 0;
+}
+
+static int rw_cookie_get(const hw_app_http_req *req, const char *name, char *out, size_t cap) {
+	if (!req || !name || !out || cap == 0) return 0;
+	const char *cookie = req_hdr(req, "Cookie");
+	if (!cookie || !cookie[0]) return 0;
+	size_t nlen = strlen(name);
+	const char *p = cookie;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == ';') p++;
+		if (!*p) break;
+		const char *semi = strchr(p, ';');
+		size_t plen = semi ? (size_t)(semi - p) : strlen(p);
+		if (plen > nlen && strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
+			size_t vlen = plen - nlen - 1;
+			if (vlen >= cap) return 0;
+			memcpy(out, p + nlen + 1, vlen);
+			out[vlen] = '\0';
+			return 1;
+		}
+		p = semi ? semi + 1 : p + plen;
+	}
+	return 0;
+}
+
+static int rw_form_kv_get(const char *s, const char *key, char *out, size_t cap) {
+	if (!s || !key || !out || cap == 0) return 0;
+	size_t klen = strlen(key);
+	const char *p = s;
+	while (*p) {
+		const char *amp = strchr(p, '&');
+		size_t plen = amp ? (size_t)(amp - p) : strlen(p);
+		if (plen > klen && strncmp(p, key, klen) == 0 && p[klen] == '=') {
+			if (rw_url_decode(p + klen + 1, plen - klen - 1, out, cap) == 0) return 1;
+			return 0;
+		}
+		p = amp ? amp + 1 : p + plen;
+	}
+	return 0;
+}
+
+static int rw_valid_id_token(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int rw_valid_username(const char *s) {
+	if (!s || !s[0]) return 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+		      c == '.' || c == ' ')) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int rw_parse_i64_strict(const char *s, long long *out) {
+	if (!s || !s[0] || !out) return 0;
+	const char *p = s;
+	if (*p == '-') p++;
+	if (*p < '0' || *p > '9') return 0;
+	for (const char *q = p; *q; q++) {
+		if (*q < '0' || *q > '9') return 0;
+	}
+	char *endp = NULL;
+	errno = 0;
+	long long v = strtoll(s, &endp, 10);
+	if (errno != 0 || endp == s || *endp != '\0' || v == 0) return 0;
+	*out = v;
+	return 1;
+}
+
 static int accept_encoding_has(const char *ae, const char *enc) {
 	if (!ae || !*ae || !enc || !*enc) return 0;
 	size_t elen = strlen(enc);
@@ -1076,9 +1184,44 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			}
 		}
 
-		if (job_id[0] == '\0') {
+		char cookie_join[512];
+		char cookie_room[96];
+		char cookie_ticket[160];
+		char cookie_uid_str[32];
+		char cookie_uname[80];
+		cookie_join[0] = '\0';
+		cookie_room[0] = '\0';
+		cookie_ticket[0] = '\0';
+		cookie_uid_str[0] = '\0';
+		cookie_uname[0] = '\0';
+		int has_cookie_uid = 0;
+		long long cookie_uid = 0;
+		if (rw_cookie_get(req, "rbx_play_join", cookie_join, sizeof(cookie_join))) {
+			if (!rw_form_kv_get(cookie_join, "roomId", cookie_room, sizeof(cookie_room)) ||
+			    !rw_valid_id_token(cookie_room)) {
+				cookie_room[0] = '\0';
+			}
+			if (!rw_form_kv_get(cookie_join, "ticket", cookie_ticket, sizeof(cookie_ticket)) ||
+			    !rw_valid_id_token(cookie_ticket)) {
+				cookie_ticket[0] = '\0';
+			}
+			if (rw_form_kv_get(cookie_join, "userId", cookie_uid_str, sizeof(cookie_uid_str)) &&
+			    rw_parse_i64_strict(cookie_uid_str, &cookie_uid)) {
+				has_cookie_uid = 1;
+			}
+			if (!rw_form_kv_get(cookie_join, "username", cookie_uname, sizeof(cookie_uname)) ||
+			    !rw_valid_username(cookie_uname)) {
+				cookie_uname[0] = '\0';
+			}
+		}
+
+		if (cookie_room[0] != '\0') {
+			snprintf(job_id, sizeof(job_id), "%s", cookie_room);
+		} else if (job_id[0] == '\0') {
 			snprintf(job_id, sizeof(job_id), "local-room-%llu", place_id);
 		}
+
+		const char *join_ticket = cookie_ticket[0] != '\0' ? cookie_ticket : "local-ticket";
 
 		const char *origin_host = (req->host && req->host[0] && valid_host_str(req->host)) ? req->host
 		                                                                                   : st->frontend_host;
@@ -1094,26 +1237,34 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		char esc_origin[256];
 		char esc_addr[256];
 		char esc_job[192];
+		char esc_ticket[320];
 		char esc_uname[160];
 		char esc_dname[160];
 		char esc_char_app[512];
-		unsigned long long join_uid = 1000001ULL;
+		long long join_uid = 1000001LL;
 		const char *join_uname = "Guest";
 		const char *join_dname = "Guest";
 		hw_roblox_account_session sess;
 		char serr[128] = {0};
 		hw_roblox_session_lookup_fn lookup = hw_roblox_account_session_lookup();
 		if (lookup && st->pg && lookup(req, st->pg, &sess, serr, sizeof(serr)) == 1 && sess.account_id > 0) {
-			join_uid = (unsigned long long)sess.account_id;
+			join_uid = (long long)sess.account_id;
 			if (sess.username[0]) join_uname = sess.username;
 			join_dname = sess.display_name[0] ? sess.display_name : join_uname;
+		} else {
+			if (has_cookie_uid) join_uid = cookie_uid;
+			if (cookie_uname[0] != '\0') {
+				join_uname = cookie_uname;
+				join_dname = cookie_uname;
+			}
 		}
 		char char_app_url[384];
-		snprintf(char_app_url, sizeof(char_app_url), "https://%s/v1/avatar-fetch/?placeId=%llu&userId=%llu",
+		snprintf(char_app_url, sizeof(char_app_url), "https://%s/v1/avatar-fetch/?placeId=%llu&userId=%lld",
 		         origin_host, place_id, join_uid);
 		json_escape(origin_host, esc_origin, sizeof(esc_origin));
 		json_escape(addr_host, esc_addr, sizeof(esc_addr));
 		json_escape(job_id, esc_job, sizeof(esc_job));
+		json_escape(join_ticket, esc_ticket, sizeof(esc_ticket));
 		json_escape(join_uname, esc_uname, sizeof(esc_uname));
 		json_escape(join_dname, esc_dname, sizeof(esc_dname));
 		json_escape(char_app_url, esc_char_app, sizeof(esc_char_app));
@@ -1122,7 +1273,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		int jn = snprintf(
 		    join_json, sizeof(join_json),
 		    "{\"jobId\":\"%s\",\"status\":2,\"statusData\":null,\"joinScriptUrl\":null,"
-		    "\"authenticationUrl\":\"https://%s/\",\"authenticationTicket\":\"local-ticket\",\"message\":\"Success\","
+		    "\"authenticationUrl\":\"https://%s/\",\"authenticationTicket\":\"%s\",\"message\":\"Success\","
 		    "\"rand\":0,\"joinScript\":{\"ClientPort\":0,\"MachineAddress\":\"91.199.82.174\",\"ServerPort\":443,"
 		    "\"ServerConnections\":[{\"Address\":\"91.199.82.174\",\"Port\":443}],"
 		    "\"UdmuxEndpoints\":[{\"Address\":\"91.199.82.174\",\"Port\":443}],"
@@ -1131,22 +1282,22 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		    "\"NetStackPort\":443,\"NetStackTokenValue\":\"local-rupp-token\",\"RbxTransportEphemeralEarlyPublicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\","
 		    "\"TokenGenAlgorithm\":0,\"PepperId\":0,\"TokenValue\":\"local-rupp-token\",\"PingUrl\":\"\",\"PingInterval\":120,"
 		    "\"UserName\":\"%s\",\"DisplayName\":\"%s\",\"HasVerifiedBadge\":false,\"SeleniumTestMode\":false,"
-		    "\"UserId\":%llu,\"RobloxLocale\":\"en_us\",\"GameLocale\":\"en_us\",\"SuperSafeChat\":false,"
+		    "\"UserId\":%lld,\"RobloxLocale\":\"en_us\",\"GameLocale\":\"en_us\",\"SuperSafeChat\":false,"
 		    "\"FlexibleChatEnabled\":true,\"CharacterAppearance\":\"%s\",\"ClientTicket\":\"\",\"GameId\":\"%s\","
 		    "\"PlaceId\":%llu,\"BaseUrl\":\"https://%s/\",\"ChatStyle\":\"ClassicAndBubble\",\"CreatorId\":1,"
 		    "\"CreatorTypeEnum\":\"User\",\"MembershipType\":\"None\",\"AccountAge\":365,"
 		    "\"CookieStoreFirstTimePlayKey\":\"rbx_evt_ftp\",\"CookieStoreFiveMinutePlayKey\":\"rbx_evt_fmp\","
 		    "\"CookieStoreEnabled\":false,\"IsUnknownOrUnder13\":false,\"GameChatType\":\"AllUsers\","
 		    "\"SessionId\":\"%s\",\"AnalyticsSessionId\":\"%s\",\"DataCenterId\":1,\"UniverseId\":%llu,"
-		    "\"FollowUserId\":0,\"characterAppearanceId\":%llu,\"CountryCode\":\"US\",\"AlternateName\":\"\","
+		    "\"FollowUserId\":0,\"characterAppearanceId\":%lld,\"CountryCode\":\"US\",\"AlternateName\":\"\","
 		    "\"RandomSeed1\":\"\",\"ClientPublicKeyData\":\"\",\"RccVersion\":\"0.650.0.6500000\","
 		    "\"ChannelName\":\"LIVE\",\"VerifiedAMP\":0,\"PrivateServerOwnerID\":0,\"PrivateServerID\":\"\","
 		    "\"EventId\":\"\",\"EphemeralEarlyPubKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"PartyId\":\"\",\"ShowRobloxTranslations\":false,"
 		    "\"MatchmakingAttributes\":\"\",\"TranslationDisplayMode\":\"Original\","
-		    "\"WebTransportRelayUrl\":\"wss://%s/wt-relay\",\"UseWebTransport\":true,\"IsLocalJoin\":true},"
+		    "\"WebTransportRelayUrl\":\"wss://%s/wt-relay?room=%s&ticket=%s\",\"UseWebTransport\":true,\"IsLocalJoin\":true},"
 		    "\"queuePosition\":0}\n",
-		    esc_job, esc_origin, esc_addr, esc_addr, esc_uname, esc_dname, join_uid, esc_char_app, esc_job, place_id,
-		    esc_origin, esc_job, esc_job, place_id, join_uid, esc_origin);
+		    esc_job, esc_origin, esc_ticket, esc_addr, esc_addr, esc_uname, esc_dname, join_uid, esc_char_app, esc_job,
+		    place_id, esc_origin, esc_job, esc_job, place_id, join_uid, esc_origin, esc_job, esc_ticket);
 		if (jn <= 0 || (size_t)jn >= sizeof(join_json)) {
 			respond_upstream_error(st, resp, 500, rule->name, host, "failed to format local join response", -1);
 			return 1;

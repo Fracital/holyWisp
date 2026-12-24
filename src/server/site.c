@@ -1780,19 +1780,43 @@ const char *hw_site_resolve_cors_origin(const hw_site *site, const char *req_ori
 	return site->cors_origin;
 }
 
+static int singleton_sec_hdr_idx(const char *name) {
+	static const char *const names[] = {
+	    "Cross-Origin-Opener-Policy",
+	    "Cross-Origin-Embedder-Policy",
+	    "Cross-Origin-Resource-Policy",
+	    "Strict-Transport-Security",
+	    "Referrer-Policy",
+	    "X-Content-Type-Options",
+	};
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strcasecmp(name, names[i]) == 0) return (int)i;
+	}
+	return -1;
+}
+
 size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap) {
 	size_t off = 0;
 	if (!site || cap == 0) return 0;
 	buf[0] = '\0';
 
-	append_hdr(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
-	append_hdr(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
-	append_hdr(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
-	append_hdr(buf, cap, &off, "Strict-Transport-Security", site->hsts);
+	// Deduplicate single-value security headers (last-wins, case-insensitive) so a later
+	// site->headers[] directive overrides an earlier one or a structured site field.
+	int last_idx[6] = {-1, -1, -1, -1, -1, -1};
+	for (int i = 0; i < site->header_count; i++) {
+		if (!site->headers[i].value[0]) continue;
+		int si = singleton_sec_hdr_idx(site->headers[i].name);
+		if (si >= 0) last_idx[si] = i;
+	}
+
+	if (last_idx[0] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
+	if (last_idx[1] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
+	if (last_idx[2] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
+	if (last_idx[3] < 0) append_hdr(buf, cap, &off, "Strict-Transport-Security", site->hsts);
 	append_hdr(buf, cap, &off, "Content-Security-Policy", site->csp);
-	append_hdr(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
+	if (last_idx[4] < 0) append_hdr(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
 	append_hdr(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
-	append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
+	if (last_idx[5] < 0) append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
 
 	if (site->cors_origin[0]) {
 		int need_vary = 0;
@@ -1807,6 +1831,8 @@ size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int i
 	}
 
 	for (int i = 0; i < site->header_count; i++) {
+		int si = singleton_sec_hdr_idx(site->headers[i].name);
+		if (si >= 0 && last_idx[si] != i) continue;
 		append_hdr(buf, cap, &off, site->headers[i].name, site->headers[i].value);
 	}
 	return off;

@@ -1,0 +1,1157 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "exe": "RobloxStudioBeta.exe (0.578)",
+    "classImages": "content/textures/ClassImages.PNG",
+    "reflectionMetadata": "ReflectionMetadata.xml",
+    "ribbonInventory": "docs/roblox-studio-ribbon-inventory.json"
+  },
+  "classImages": {
+    "url": "/studio-icons/ClassImages.PNG",
+    "width": 2352,
+    "height": 16,
+    "tileSize": 16,
+    "tileCount": 147,
+    "bytes": 62090,
+    "indices": {
+      "Actor": 113,
+      "BindableFunction": 66,
+      "BindableEvent": 67,
+      "TouchTransmitter": 37,
+      "ForceField": 37,
+      "Plugin": 86,
+      "Hat": 45,
+      "Accessory": 32,
+      "Attachment": 81,
+      "WrapTarget": 127,
+      "WrapLayer": 126,
+      "Bone": 114,
+      "Constraint": 86,
+      "BallSocketConstraint": 86,
+      "RopeConstraint": 89,
+      "RodConstraint": 90,
+      "SpringConstraint": 91,
+      "TorsionSpringConstraint": 125,
+      "WeldConstraint": 94,
+      "NoCollisionConstraint": 105,
+      "RigidConstraint": 135,
+      "HingeConstraint": 87,
+      "UniversalConstraint": 123,
+      "SlidingBallConstraint": 88,
+      "PrismaticConstraint": 88,
+      "CylindricalConstraint": 95,
+      "AlignOrientation": 100,
+      "AlignPosition": 99,
+      "VectorForce": 102,
+      "LineForce": 101,
+      "Torque": 103,
+      "AngularVelocity": 103,
+      "PlaneConstraint": 134,
+      "Plane": 134,
+      "LinearVelocity": 132,
+      "Weld": 34,
+      "Snap": 34,
+      "ClickDetector": 41,
+      "DragDetector": 41,
+      "ProximityPrompt": 124,
+      "Smoke": 59,
+      "Trail": 93,
+      "AdGui": 145,
+      "AdPortal": 146,
+      "Beam": 96,
+      "SurfaceAppearance": 10,
+      "ParticleEmitter": 80,
+      "Sparkles": 42,
+      "Explosion": 36,
+      "Fire": 61,
+      "Seat": 35,
+      "Platform": 35,
+      "SkateboardPlatform": 35,
+      "VehicleSeat": 35,
+      "Tool": 17,
+      "Flag": 38,
+      "FlagStand": 39,
+      "Decal": 7,
+      "JointInstance": 34,
+      "Message": 33,
+      "Hint": 33,
+      "IntValue": 4,
+      "RayValue": 4,
+      "IntConstrainedValue": 4,
+      "DoubleConstrainedValue": 4,
+      "BoolValue": 4,
+      "CustomEvent": 4,
+      "CustomEventReceiver": 4,
+      "FloorWire": 4,
+      "NumberValue": 4,
+      "StringValue": 4,
+      "Vector3Value": 4,
+      "CFrameValue": 4,
+      "Color3Value": 4,
+      "BrickColorValue": 4,
+      "ValueBase": 4,
+      "ObjectValue": 4,
+      "SpecialMesh": 8,
+      "BlockMesh": 8,
+      "CylinderMesh": 8,
+      "Texture": 10,
+      "Sound": 11,
+      "Speaker": 11,
+      "VoiceSource": 11,
+      "EchoSoundEffect": 84,
+      "FlangeSoundEffect": 84,
+      "DistortionSoundEffect": 84,
+      "PitchShiftSoundEffect": 84,
+      "ChannelSelectorSoundEffect": 84,
+      "ChorusSoundEffect": 84,
+      "TremoloSoundEffect": 84,
+      "ReverbSoundEffect": 84,
+      "EqualizerSoundEffect": 84,
+      "CompressorSoundEffect": 84,
+      "SoundGroup": 85,
+      "SoundService": 31,
+      "Backpack": 20,
+      "StarterPack": 20,
+      "StarterPlayer": 79,
+      "StarterGear": 20,
+      "CoreGui": 46,
+      "CorePackages": 20,
+      "RobloxPluginGuiService": 46,
+      "PluginGuiService": 46,
+      "PluginDebugService": 46,
+      "UIListLayout": 26,
+      "UIGridLayout": 26,
+      "UIPageLayout": 26,
+      "UITableLayout": 26,
+      "UISizeConstraint": 26,
+      "UITextSizeConstraint": 26,
+      "UIAspectRatioConstraint": 26,
+      "UIScale": 26,
+      "UIPadding": 26,
+      "UIGradient": 26,
+      "UICorner": 26,
+      "UIStroke": 26,
+      "StarterGui": 46,
+      "Chat": 33,
+      "ChatService": 33,
+      "TextChatService": 143,
+      "ChatWindowConfiguration": 141,
+      "ChatInputBarConfiguration": 142,
+      "TextChannel": 140,
+      "TextSource": 139,
+      "TextChatCommand": 138,
+      "VoiceChatService": 136,
+      "LocalizationTable": 97,
+      "LocalizationService": 92,
+      "MarketplaceService": 46,
+      "Atmosphere": 28,
+      "Clouds": 28,
+      "MaterialVariant": 130,
+      "TerrainDetail": 144,
+      "MaterialService": 131,
+      "Sky": 28,
+      "ColorCorrectionEffect": 83,
+      "BloomEffect": 83,
+      "BlurEffect": 83,
+      "Highlight": 133,
+      "DepthOfFieldEffect": 83,
+      "SunRaysEffect": 83,
+      "Humanoid": 9,
+      "Shirt": 43,
+      "Pants": 44,
+      "ShirtGraphic": 40,
+      "PackageLink": 98,
+      "BodyGyro": 14,
+      "BodyPosition": 14,
+      "RocketPropulsion": 14,
+      "BodyVelocity": 14,
+      "BodyAngularVelocity": 14,
+      "BodyForce": 14,
+      "BodyThrust": 14,
+      "Teams": 23,
+      "Team": 24,
+      "SpawnLocation": 25,
+      "NetworkClient": 16,
+      "NetworkServer": 15,
+      "Script": 6,
+      "LocalScript": 18,
+      "RenderingTest": 5,
+      "NetworkReplicator": 29,
+      "Model": 2,
+      "Status": 2,
+      "HopperBin": 22,
+      "Camera": 5,
+      "Players": 21,
+      "ReplicatedStorage": 70,
+      "ReplicatedFirst": 70,
+      "ServerStorage": 69,
+      "ServerScriptService": 71,
+      "Lighting": 13,
+      "TestService": 68,
+      "Debris": 30,
+      "Accoutrement": 32,
+      "Player": 12,
+      "Workspace": 19,
+      "Part": 1,
+      "TrussPart": 1,
+      "WedgePart": 1,
+      "PrismPart": 1,
+      "PyramidPart": 1,
+      "ParallelRampPart": 1,
+      "RightAngleRampPart": 1,
+      "CornerWedgePart": 1,
+      "PlayerGui": 46,
+      "PlayerScripts": 78,
+      "StandalonePluginScripts": 78,
+      "StarterPlayerScripts": 78,
+      "StarterCharacterScripts": 78,
+      "GuiMain": 47,
+      "ScreenGui": 47,
+      "BillboardGui": 64,
+      "SurfaceGui": 64,
+      "Frame": 48,
+      "ScrollingFrame": 48,
+      "ImageLabel": 49,
+      "VideoFrame": 120,
+      "CanvasGroup": 48,
+      "TextLabel": 50,
+      "TextButton": 51,
+      "TextBox": 51,
+      "GuiButton": 52,
+      "ViewportFrame": 52,
+      "ImageButton": 52,
+      "Handles": 53,
+      "ArcHandles": 56,
+      "SelectionBox": 54,
+      "SelectionSphere": 54,
+      "SurfaceSelection": 55,
+      "PathfindingModifier": 128,
+      "PathfindingLink": 137,
+      "Configuration": 58,
+      "HumanoidDescription": 104,
+      "Folder": 77,
+      "WorldModel": 19,
+      "Motor6D": 106,
+      "BoxHandleAdornment": 111,
+      "ConeHandleAdornment": 110,
+      "CylinderHandleAdornment": 109,
+      "SphereHandleAdornment": 112,
+      "WireframeHandleAdornment": 113,
+      "LineHandleAdornment": 107,
+      "ImageHandleAdornment": 108,
+      "SelectionPartLasso": 57,
+      "SelectionPointLasso": 57,
+      "PartPairLasso": 57,
+      "PoseBase": 60,
+      "Pose": 60,
+      "NumberPose": 60,
+      "KeyframeMarker": 60,
+      "Keyframe": 60,
+      "Animation": 60,
+      "AnimationTrack": 60,
+      "AnimationController": 60,
+      "Animator": 60,
+      "IKControl": 53,
+      "FaceControls": 129,
+      "CharacterMesh": 60,
+      "Dialog": 62,
+      "DialogChoice": 63,
+      "UnionOperation": 73,
+      "NegateOperation": 72,
+      "MeshPart": 73,
+      "Terrain": 65,
+      "Light": 13,
+      "PointLight": 13,
+      "SpotLight": 13,
+      "SurfaceLight": 13,
+      "RemoteFunction": 74,
+      "RemoteEvent": 75,
+      "TerrainRegion": 65,
+      "ModuleScript": 76
+    }
+  },
+  "logo": {
+    "16": "/studio-icons/studio_logo_16.png",
+    "32": "/studio-icons/studio_logo_32.png",
+    "128": "/studio-icons/studio_logo_128.png"
+  },
+  "startSidebar": {
+    "new": "/studio-icons/start_new.png",
+    "myGames": "/studio-icons/start_mygames.png",
+    "recent": "/studio-icons/start_recent.png",
+    "archive": "/studio-icons/start_archive.png"
+  },
+  "fileMenu": {
+    "new": "/studio-icons/file_new.png",
+    "openFile": "/studio-icons/file_openfile.png",
+    "openRoblox": "/studio-icons/file_openroblox.png",
+    "openRecent": "/studio-icons/file_openrecent.png",
+    "close": "/studio-icons/file_close.png",
+    "save": "/studio-icons/file_save.png",
+    "saveAs": "/studio-icons/file_saveas.png",
+    "publish": "/studio-icons/file_publish.png",
+    "publishAs": "/studio-icons/file_publishas.png",
+    "downloadCopy": "/studio-icons/file_downloadcopy.png",
+    "gameSettings": "/studio-icons/file_gamesettings.png",
+    "studioSettings": "/studio-icons/file_studiosettings.png",
+    "betaFeatures": "/studio-icons/file_betafeatures.png",
+    "shortcuts": "/studio-icons/file_shortcuts.png",
+    "plugins": "/studio-icons/file_plugins.png",
+    "help": "/studio-icons/file_help.png",
+    "about": "/studio-icons/file_about.png",
+    "exit": "/studio-icons/file_exit.png"
+  },
+  "qab": {
+    "fileNewAction": {
+      "icon16": "/studio-icons/qab_filenew.png",
+      "icon32": "/studio-icons/qab_filenew_32.png"
+    },
+    "fileOpenAction": {
+      "icon16": "/studio-icons/qab_fileopen.png",
+      "icon32": "/studio-icons/qab_fileopen_32.png"
+    },
+    "fileOpenRecentAction": {
+      "icon16": "/studio-icons/qab_fileopenrecent.png",
+      "icon32": "/studio-icons/qab_fileopenrecent_32.png"
+    },
+    "fileSaveAction": {
+      "icon16": "/studio-icons/qab_filesave.png",
+      "icon32": "/studio-icons/qab_filesave_32.png"
+    },
+    "undoAction": {
+      "icon16": "/studio-icons/qab_undo.png",
+      "icon32": "/studio-icons/qab_undo_32.png"
+    },
+    "redoAction": {
+      "icon16": "/studio-icons/qab_redo.png",
+      "icon32": "/studio-icons/qab_redo_32.png"
+    },
+    "simulationPlayAction": {
+      "icon16": "/studio-icons/qab_simulationplay.png",
+      "icon32": "/studio-icons/qab_simulationplay_32.png"
+    },
+    "simulationPlayHereAction": {
+      "icon16": "/studio-icons/qab_simulationplayhere.png",
+      "icon32": "/studio-icons/qab_simulationplayhere_32.png"
+    },
+    "simulationPauseAction": {
+      "icon16": "/studio-icons/qab_simulationpause.png",
+      "icon32": "/studio-icons/qab_simulationpause_32.png"
+    },
+    "simulationStopAction": {
+      "icon16": "/studio-icons/qab_simulationstop.png",
+      "icon32": "/studio-icons/qab_simulationstop_32.png"
+    },
+    "simulationResetAction": {
+      "icon16": "/studio-icons/qab_simulationreset.png",
+      "icon32": "/studio-icons/qab_simulationreset_32.png"
+    },
+    "simulationRunAction": {
+      "icon16": "/studio-icons/qab_simulationrun.png",
+      "icon32": "/studio-icons/qab_simulationrun_32.png"
+    },
+    "cutAction": {
+      "icon16": "/studio-icons/qab_cut.png",
+      "icon32": "/studio-icons/qab_cut_32.png"
+    },
+    "copyAction": {
+      "icon16": "/studio-icons/qab_copy.png",
+      "icon32": "/studio-icons/qab_copy_32.png"
+    },
+    "pasteAction": {
+      "icon16": "/studio-icons/qab_paste.png",
+      "icon32": "/studio-icons/qab_paste_32.png"
+    },
+    "duplicateSelectionAction": {
+      "icon16": "/studio-icons/qab_duplicateselection.png",
+      "icon32": "/studio-icons/qab_duplicateselection_32.png"
+    }
+  },
+  "ribbon": {
+    "pasteAction": {
+      "icon16": "/studio-icons/ribbon_paste_16.png",
+      "icon32": "/studio-icons/ribbon_paste_32.png"
+    },
+    "copyAction": {
+      "icon16": "/studio-icons/ribbon_copy_16.png",
+      "icon32": "/studio-icons/ribbon_copy_32.png"
+    },
+    "cutAction": {
+      "icon16": "/studio-icons/ribbon_cut_16.png",
+      "icon32": "/studio-icons/ribbon_cut_32.png"
+    },
+    "duplicateSelectionAction": {
+      "icon16": "/studio-icons/ribbon_duplicate_16.png",
+      "icon32": "/studio-icons/ribbon_duplicate_32.png"
+    },
+    "advArrowToolAction": {
+      "icon16": "/studio-icons/ribbon_select_16.png",
+      "icon32": "/studio-icons/ribbon_select_32.png"
+    },
+    "advTranslateAction": {
+      "icon32": "/studio-icons/ribbon_translate_32.png",
+      "icon16": "/studio-icons/ribbon_translate_16.png"
+    },
+    "resizeAction": {
+      "icon32": "/studio-icons/ribbon_resize_32.png",
+      "icon16": "/studio-icons/ribbon_resize_16.png"
+    },
+    "advRotateAction": {
+      "icon16": "/studio-icons/ribbon_rotate_16.png",
+      "icon32": "/studio-icons/ribbon_rotate_32.png"
+    },
+    "toggleTerrainToolsDockAction": {
+      "icon16": "/studio-icons/ribbon_terraineditor_16.png",
+      "icon32": "/studio-icons/ribbon_terraineditor_32.png"
+    },
+    "luaToolboxAction": {
+      "icon16": "/studio-icons/ribbon_toolbox_16.png",
+      "icon32": "/studio-icons/ribbon_toolbox_32.png"
+    },
+    "placePartAction": {
+      "icon32": "/studio-icons/ribbon_part_32.png",
+      "icon16": "/studio-icons/ribbon_part_block_16.png"
+    },
+    "PartLargeAction": {
+      "icon16": "/studio-icons/ribbon_part_block_16.png",
+      "icon32": "/studio-icons/ribbon_part_block_32.png"
+    },
+    "SphereLargeAction": {
+      "icon16": "/studio-icons/ribbon_part_sphere_16.png",
+      "icon32": "/studio-icons/ribbon_part_sphere_32.png"
+    },
+    "WedgeLargeAction": {
+      "icon16": "/studio-icons/ribbon_part_wedge_16.png",
+      "icon32": "/studio-icons/ribbon_part_wedge_32.png"
+    },
+    "CornerWedgeLargeAction": {
+      "icon16": "/studio-icons/ribbon_part_cornerwedge_16.png",
+      "icon32": "/studio-icons/ribbon_part_cornerwedge_32.png"
+    },
+    "CylinderLargeAction": {
+      "icon16": "/studio-icons/ribbon_part_cylinder_16.png",
+      "icon32": "/studio-icons/ribbon_part_cylinder_32.png"
+    },
+    "toggleUIMenuAction": {
+      "icon16": "/studio-icons/ribbon_ui_16.png",
+      "icon32": "/studio-icons/ribbon_ui_32.png"
+    },
+    "meshImporterAction": {
+      "icon32": "/studio-icons/ribbon_importmodel_32.png",
+      "icon16": "/studio-icons/ribbon_import_16.png"
+    },
+    "materialManagerAction": {
+      "icon32": "/studio-icons/ribbon_material_manager_32.png",
+      "icon16": "/studio-icons/ribbon_material_16.png"
+    },
+    "materialGeneratorAction": {
+      "icon32": "/studio-icons/ribbon_materialgenerator_32.png"
+    },
+    "actionColorSelector": {
+      "icon16": "/studio-icons/ribbon_colorpicker_16.png",
+      "icon32": "/studio-icons/ribbon_colorpicker_32.png"
+    },
+    "groupSelectionAction": {
+      "icon16": "/studio-icons/ribbon_group_16.png",
+      "icon32": "/studio-icons/ribbon_group_32.png"
+    },
+    "groupSelectionFolderAction": {
+      "icon16": "/studio-icons/ribbon_folder_16.png"
+    },
+    "ungroupSelectionAction": {
+      "icon16": "/studio-icons/ribbon_ungroup_16.png",
+      "icon32": "/studio-icons/ribbon_ungroup_32.png"
+    },
+    "lockAction": {
+      "icon16": "/studio-icons/ribbon_lock_16.png",
+      "icon32": "/studio-icons/ribbon_lock_32.png"
+    },
+    "unlockAllAction": {
+      "icon16": "/studio-icons/ribbon_unlock_16.png",
+      "icon32": "/studio-icons/ribbon_unlock_32.png"
+    },
+    "anchorAction": {
+      "icon16": "/studio-icons/ribbon_anchor_16.png",
+      "icon32": "/studio-icons/ribbon_anchor_32.png"
+    },
+    "playGameActionGroup": {
+      "icon16": "/studio-icons/ribbon_run_16.png",
+      "icon32": "/studio-icons/ribbon_run_32.png"
+    },
+    "simulationPlayAction": {
+      "icon16": "/studio-icons/ribbon_play_16.png",
+      "icon32": "/studio-icons/ribbon_play_32.png"
+    },
+    "simulationPlayFromCameraAction": {
+      "icon16": "/studio-icons/ribbon_playhere_16.png",
+      "icon32": "/studio-icons/ribbon_playhere_32.png"
+    },
+    "simulationRunAction": {
+      "icon16": "/studio-icons/ribbon_run_16.png",
+      "icon32": "/studio-icons/ribbon_run_32.png"
+    },
+    "simulationToggleAccuratePlaySoloAction": {
+      "icon16": "/studio-icons/ribbon_client_16.png",
+      "icon32": "/studio-icons/ribbon_client_32.png"
+    },
+    "simulationResumeActionV2": {
+      "icon16": "/studio-icons/ribbon_resume_16.png",
+      "icon32": "/studio-icons/ribbon_resume_32.png"
+    },
+    "simulationResetAction": {
+      "icon16": "/studio-icons/ribbon_stop_16.png",
+      "icon32": "/studio-icons/ribbon_stop_32.png"
+    },
+    "luaGameSettingsAction": {
+      "icon16": "/studio-icons/ribbon_gamesettings_16.png",
+      "icon32": "/studio-icons/ribbon_gamesettings_32.png"
+    },
+    "startTeamTestAction": {
+      "icon16": "/studio-icons/ribbon_teamtest_16.png",
+      "icon32": "/studio-icons/ribbon_teamtest_32.png"
+    },
+    "cleanupTeamTestAction": {
+      "icon16": "/studio-icons/ribbon_exitgame_16.png",
+      "icon32": "/studio-icons/ribbon_exitgame_32.png"
+    },
+    "Transform": {
+      "icon16": "/studio-icons/ribbon_transform_16.png",
+      "icon32": "/studio-icons/ribbon_transform_32.png"
+    },
+    "editPivotAction": {
+      "icon16": "/studio-icons/ribbon_editpivot_16.png",
+      "icon32": "/studio-icons/ribbon_editpivot_32.png"
+    },
+    "clearPivotAction": {
+      "icon16": "/studio-icons/ribbon_resetpivot_16.png",
+      "icon32": "/studio-icons/ribbon_resetpivot_32.png"
+    },
+    "alignToolAction": {
+      "icon16": "/studio-icons/ribbon_aligntool_16.png",
+      "icon32": "/studio-icons/ribbon_aligntool_32.png"
+    },
+    "RobloxUIEditor": {
+      "icon16": "/studio-icons/ribbon_ui_16.png",
+      "icon32": "/studio-icons/ribbon_ui_32.png"
+    },
+    "unionSelectionAction": {
+      "icon16": "/studio-icons/ribbon_unionoperation_16.png",
+      "icon32": "/studio-icons/ribbon_unionoperation_32.png"
+    },
+    "intersectSelectionAction": {
+      "icon16": "/studio-icons/ribbon_intersectoperation_16.png",
+      "icon32": "/studio-icons/ribbon_intersectoperation_32.png"
+    },
+    "negateSelectionAction": {
+      "icon16": "/studio-icons/ribbon_negateoperation_16.png",
+      "icon32": "/studio-icons/ribbon_negateoperation_32.png"
+    },
+    "separateSelectionAction": {
+      "icon16": "/studio-icons/ribbon_separate_16.png",
+      "icon32": "/studio-icons/ribbon_separate_32.png"
+    },
+    "createConstraintAction": {
+      "icon16": "/studio-icons/ribbon_createconstraints_16.png",
+      "icon32": "/studio-icons/ribbon_createconstraints_32.png"
+    },
+    "createRigidConstraintAction": {
+      "icon16": "/studio-icons/ribbon_rigidconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_rigid_32x32_32.png"
+    },
+    "createBallInSocketConstraintAction": {
+      "icon16": "/studio-icons/ribbon_ballsocketconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_ball_in_socket_32x32_32.png"
+    },
+    "createHingeConstraintAction": {
+      "icon16": "/studio-icons/ribbon_hingeconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_hinge_32x32_32.png"
+    },
+    "createPrismaticConstraintAction": {
+      "icon16": "/studio-icons/ribbon_prismaticconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_prismatic_constraint_32x32_32.png"
+    },
+    "createCylindricalConstraintAction": {
+      "icon16": "/studio-icons/ribbon_cylindricalconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_cylindrical_constraint_32x32_32.png"
+    },
+    "createUniversalConstraintAction": {
+      "icon16": "/studio-icons/ribbon_universalconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_universal_joint_32x32_32.png"
+    },
+    "createPlaneConstraintAction": {
+      "icon16": "/studio-icons/ribbon_planeconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_planeconstraint_32.png"
+    },
+    "createRopeConstraintAction": {
+      "icon16": "/studio-icons/ribbon_ropeconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_rope_32x32_32.png"
+    },
+    "createRodConstraintAction": {
+      "icon16": "/studio-icons/ribbon_rodconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_rod_32x32_32.png"
+    },
+    "createSpringConstraintAction": {
+      "icon16": "/studio-icons/ribbon_springconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_spring_32x32_32.png"
+    },
+    "createTorsionSpringConstraintAction": {
+      "icon16": "/studio-icons/ribbon_torsionspringconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_torsion_spring_32x32_32.png"
+    },
+    "createWeldConstraintAction": {
+      "icon16": "/studio-icons/ribbon_weldconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_weld_32x32_32.png"
+    },
+    "createNoCollisionConstraintAction": {
+      "icon16": "/studio-icons/ribbon_nocollisionconstraint_16.png",
+      "icon32": "/studio-icons/ribbon_no_collision_32x32_32.png"
+    },
+    "createAlignOrientationAction": {
+      "icon16": "/studio-icons/ribbon_alignorientation_16.png",
+      "icon32": "/studio-icons/ribbon_alignorientation_32.png"
+    },
+    "createAlignPositionAction": {
+      "icon16": "/studio-icons/ribbon_alignposition_16.png",
+      "icon32": "/studio-icons/ribbon_alignposition_32.png"
+    },
+    "createVectorForceAction": {
+      "icon16": "/studio-icons/ribbon_vectorforce_16.png",
+      "icon32": "/studio-icons/ribbon_vectorforce_32.png"
+    },
+    "createLineForceAction": {
+      "icon16": "/studio-icons/ribbon_lineforce_16.png",
+      "icon32": "/studio-icons/ribbon_lineforce_32.png"
+    },
+    "createTorqueAction": {
+      "icon16": "/studio-icons/ribbon_torque_16.png",
+      "icon32": "/studio-icons/ribbon_torque_32.png"
+    },
+    "createAngularVelocityAction": {
+      "icon16": "/studio-icons/ribbon_angularvelocity_16.png",
+      "icon32": "/studio-icons/ribbon_angularvelocity_32.png"
+    },
+    "createLinearVelocityConstraintAction": {
+      "icon16": "/studio-icons/ribbon_linearvelocity_16.png",
+      "icon32": "/studio-icons/ribbon_linearvelocity_32.png"
+    },
+    "createAttachmentAction": {
+      "icon16": "/studio-icons/ribbon_attachment_16.png",
+      "icon32": "/studio-icons/ribbon_attachment_32.png"
+    },
+    "showWeldsAction": {
+      "icon16": "/studio-icons/ribbon_showwelds_16.png",
+      "icon32": "/studio-icons/ribbon_showwelds_32.png"
+    },
+    "showConstraintDetailsAction": {
+      "icon16": "/studio-icons/ribbon_constraintdetails_16.png",
+      "icon32": "/studio-icons/ribbon_constraintdetails_32.png"
+    },
+    "constraintDrawOnTopAction": {
+      "icon16": "/studio-icons/ribbon_drawontop_16.png",
+      "icon32": "/studio-icons/ribbon_drawontop_32.png"
+    },
+    "actionParticleEffects": {
+      "icon16": "/studio-icons/ribbon_effects_16.png",
+      "icon32": "/studio-icons/ribbon_effects_32.png"
+    },
+    "Explosion": {
+      "icon16": "/studio-icons/ribbon_explosion_16.png",
+      "icon32": "/studio-icons/ribbon_explosion_32.png"
+    },
+    "Fire": {
+      "icon16": "/studio-icons/ribbon_fire_16.png",
+      "icon32": "/studio-icons/ribbon_fire_32.png"
+    },
+    "PointLight": {
+      "icon16": "/studio-icons/ribbon_pointlight_16.png",
+      "icon32": "/studio-icons/ribbon_pointlight_32.png"
+    },
+    "Smoke": {
+      "icon16": "/studio-icons/ribbon_smoke_16.png",
+      "icon32": "/studio-icons/ribbon_smoke_32.png"
+    },
+    "Trail": {
+      "icon16": "/studio-icons/ribbon_trail_16.png",
+      "icon32": "/studio-icons/ribbon_trail_32.png"
+    },
+    "Beam": {
+      "icon16": "/studio-icons/ribbon_beam_16.png",
+      "icon32": "/studio-icons/ribbon_beam_32.png"
+    },
+    "Sparkles": {
+      "icon16": "/studio-icons/ribbon_sparkles_16.png",
+      "icon32": "/studio-icons/ribbon_sparkles_32.png"
+    },
+    "SpotLight": {
+      "icon16": "/studio-icons/ribbon_spotlight_16.png",
+      "icon32": "/studio-icons/ribbon_spotlight_32.png"
+    },
+    "SurfaceLight": {
+      "icon16": "/studio-icons/ribbon_surfacelight_16.png",
+      "icon32": "/studio-icons/ribbon_surfacelight_32.png"
+    },
+    "ParticleEmitter": {
+      "icon16": "/studio-icons/ribbon_particleemitter_16.png",
+      "icon32": "/studio-icons/ribbon_particleemitter_32.png"
+    },
+    "createExplosionAction": {
+      "icon16": "/studio-icons/ribbon_explosion_16.png",
+      "icon32": "/studio-icons/ribbon_explosion_32.png"
+    },
+    "createFireAction": {
+      "icon16": "/studio-icons/ribbon_fire_16.png",
+      "icon32": "/studio-icons/ribbon_fire_32.png"
+    },
+    "createPointLightAction": {
+      "icon16": "/studio-icons/ribbon_pointlight_16.png",
+      "icon32": "/studio-icons/ribbon_pointlight_32.png"
+    },
+    "createSmokeAction": {
+      "icon16": "/studio-icons/ribbon_smoke_16.png",
+      "icon32": "/studio-icons/ribbon_smoke_32.png"
+    },
+    "createTrailAction": {
+      "icon16": "/studio-icons/ribbon_trail_16.png",
+      "icon32": "/studio-icons/ribbon_trail_32.png"
+    },
+    "createBeamAction": {
+      "icon16": "/studio-icons/ribbon_beam_16.png",
+      "icon32": "/studio-icons/ribbon_beam_32.png"
+    },
+    "createSparklesAction": {
+      "icon16": "/studio-icons/ribbon_sparkles_16.png",
+      "icon32": "/studio-icons/ribbon_sparkles_32.png"
+    },
+    "createSpotLightAction": {
+      "icon16": "/studio-icons/ribbon_spotlight_16.png",
+      "icon32": "/studio-icons/ribbon_spotlight_32.png"
+    },
+    "createSurfaceLightAction": {
+      "icon16": "/studio-icons/ribbon_surfacelight_16.png",
+      "icon32": "/studio-icons/ribbon_surfacelight_32.png"
+    },
+    "createParticleEmitterAction": {
+      "icon16": "/studio-icons/ribbon_particleemitter_16.png",
+      "icon32": "/studio-icons/ribbon_particleemitter_32.png"
+    },
+    "startLocationAction": {
+      "icon32": "/studio-icons/ribbon_spawn_32.png",
+      "icon16": "/studio-icons/ribbon_spawn_location_16.png"
+    },
+    "toggleBasicObjectsDockAction": {
+      "icon16": "/studio-icons/ribbon_insertobject_16.png",
+      "icon32": "/studio-icons/ribbon_insertobject_32.png"
+    },
+    "insertModelAction": {
+      "icon32": "/studio-icons/ribbon_importmodel_32.png",
+      "icon16": "/studio-icons/ribbon_import_model_16.png"
+    },
+    "insertServiceAction": {
+      "icon16": "/studio-icons/ribbon_service_16.png",
+      "icon32": "/studio-icons/ribbon_service_32.png"
+    },
+    "collisionGroupsEditorAction": {
+      "icon16": "/studio-icons/ribbon_collisiongroups_16.png",
+      "icon32": "/studio-icons/ribbon_collisiongroups_32.png"
+    },
+    "executeScriptAction": {
+      "icon16": "/studio-icons/ribbon_runscript_16.png",
+      "icon32": "/studio-icons/ribbon_runscript_32.png"
+    },
+    "ScriptLargeAction": {
+      "icon16": "/studio-icons/ribbon_script_16.png"
+    },
+    "LocalScriptLargeAction": {
+      "icon16": "/studio-icons/ribbon_localscript_16.png"
+    },
+    "ModuleScriptLargeAction": {
+      "icon16": "/studio-icons/ribbon_modulescript_16.png"
+    },
+    "layeredClothingEditorAction": {
+      "icon16": "/studio-icons/ribbon_accessoryfittingtool_16.png",
+      "icon32": "/studio-icons/ribbon_accessoryfittingtool_32.png"
+    },
+    "createAccessoryAction": {
+      "icon32": "/studio-icons/ribbon_createaccessory_32.png"
+    },
+    "rigBuilderAction": {
+      "icon32": "/studio-icons/ribbon_buildrig_32.png",
+      "icon16": "/studio-icons/ribbon_rigbuilder_blue_16.png"
+    },
+    "animationEditorAction": {
+      "icon16": "/studio-icons/ribbon_animationeditor_16.png",
+      "icon32": "/studio-icons/ribbon_animationeditor_32.png"
+    },
+    "r15migratorAction": {
+      "icon16": "/studio-icons/ribbon_placeholder_16.png",
+      "icon32": "/studio-icons/ribbon_rigbuilder_blue_32.png"
+    },
+    "robloxClassicAction": {
+      "icon16": "/studio-icons/ribbon_placeholder_16.png",
+      "icon32": "/studio-icons/ribbon_rigbuilder_blue_32.png"
+    },
+    "simulationPauseActionV2": {
+      "icon16": "/studio-icons/ribbon_pause_16.png",
+      "icon32": "/studio-icons/ribbon_pause_32.png"
+    },
+    "startServerAndPlayersAction": {
+      "icon16": "/studio-icons/ribbon_startserverandclient_16.png",
+      "icon32": "/studio-icons/ribbon_startserverandclient_32.png"
+    },
+    "cleanupServersAndPlayersAction": {
+      "icon16": "/studio-icons/ribbon_cleanup_16.png",
+      "icon32": "/studio-icons/ribbon_cleanup_32.png"
+    },
+    "deviceEmulatorToggleAction": {
+      "icon16": "/studio-icons/ribbon_device_16.png",
+      "icon32": "/studio-icons/ribbon_device_32.png"
+    },
+    "audioToggleAction": {
+      "icon16": "/studio-icons/ribbon_mute_16.png",
+      "icon32": "/studio-icons/ribbon_mute_32.png"
+    },
+    "toggleObjectExplorerDockAction": {
+      "icon16": "/studio-icons/ribbon_explorer_16.png",
+      "icon32": "/studio-icons/ribbon_explorer_32.png"
+    },
+    "togglePropertiesDockAction": {
+      "icon16": "/studio-icons/ribbon_properties_16.png",
+      "icon32": "/studio-icons/ribbon_properties_32.png"
+    },
+    "toggleAssetManagerDockAction": {
+      "icon16": "/studio-icons/ribbon_assetmanager_16.png",
+      "icon32": "/studio-icons/ribbon_assetmanager_32.png"
+    },
+    "objectBrowserAction": {
+      "icon16": "/studio-icons/ribbon_objectbrowser_16.png",
+      "icon32": "/studio-icons/ribbon_objectbrowser_32.png"
+    },
+    "toggleOutputWindowDockAction": {
+      "icon16": "/studio-icons/ribbon_output_16.png",
+      "icon32": "/studio-icons/ribbon_output_32.png"
+    },
+    "toggleScriptAnalysisDockAction": {
+      "icon16": "/studio-icons/ribbon_scriptanalysis_16.png",
+      "icon32": "/studio-icons/ribbon_scriptanalysis_32.png"
+    },
+    "toggleCodeSnippetsDockAction": {
+      "icon16": "/studio-icons/ribbon_scriptanalysis_16.png",
+      "icon32": "/studio-icons/ribbon_scriptanalysis_32.png"
+    },
+    "viewCommandBarAction": {
+      "icon16": "/studio-icons/ribbon_commandbar_16.png",
+      "icon32": "/studio-icons/ribbon_commandbar_32.png"
+    },
+    "toggleDiagnosticsDockAction": {
+      "icon16": "/studio-icons/ribbon_performance_16.png",
+      "icon32": "/studio-icons/ribbon_performance_32.png"
+    },
+    "toggleTaskSchedulerDockAction": {
+      "icon16": "/studio-icons/ribbon_taskscheduler_16.png",
+      "icon32": "/studio-icons/ribbon_taskscheduler_32.png"
+    },
+    "toggleScriptPerformanceDockAction": {
+      "icon16": "/studio-icons/ribbon_scriptperformance_16.png",
+      "icon32": "/studio-icons/ribbon_scriptperformance_32.png"
+    },
+    "toggleFindReplaceWidgetAction": {
+      "icon16": "/studio-icons/ribbon_findall_16.png",
+      "icon32": "/studio-icons/ribbon_findall_32.png"
+    },
+    "toggleTeamCreateDockAction": {
+      "icon16": "/studio-icons/ribbon_teamcreate_16.png",
+      "icon32": "/studio-icons/ribbon_teamcreate_32.png"
+    },
+    "toggleScriptRecoveryDockAction": {
+      "icon16": "/studio-icons/ribbon_performance_16.png",
+      "icon32": "/studio-icons/ribbon_performance_32.png"
+    },
+    "toggleTerrainToolsDockAliasAction": {
+      "icon16": "/studio-icons/ribbon_terraineditor_16.png",
+      "icon32": "/studio-icons/ribbon_terraineditor_32.png"
+    },
+    "toggleDraftsDockAction": {
+      "icon16": "/studio-icons/ribbon_draft_16.png",
+      "icon32": "/studio-icons/ribbon_draft_32.png"
+    },
+    "toggleChatDockAction": {
+      "icon16": "/studio-icons/ribbon_chat_16.png",
+      "icon32": "/studio-icons/ribbon_chat_32.png"
+    },
+    "toggleStudioInternalDebuggerDockAction": {
+      "icon16": "/studio-icons/ribbon_buggaroo_16.png",
+      "icon32": "/studio-icons/ribbon_buggaroo_32.png"
+    },
+    "toggleTagEditorDockAction": {
+      "icon16": "/studio-icons/ribbon_tageditor_16.png",
+      "icon32": "/studio-icons/ribbon_tageditor_32.png"
+    },
+    "callStackDockWidgetActionV2": {
+      "icon16": "/studio-icons/ribbon_callstack_16.png",
+      "icon32": "/studio-icons/ribbon_callstack_32.png"
+    },
+    "breakpointsDockWidgetActionV2": {
+      "icon16": "/studio-icons/ribbon_breakpoints_16.png",
+      "icon32": "/studio-icons/ribbon_breakpoints_32.png"
+    },
+    "watchDockWidgetActionV2": {
+      "icon16": "/studio-icons/ribbon_watch_16.png",
+      "icon32": "/studio-icons/ribbon_watch_32.png"
+    },
+    "layoutMenu": {
+      "icon32": "/studio-icons/ribbon_layout_manager_32.png"
+    },
+    "viewSelectorAction": {
+      "icon16": "/studio-icons/ribbon_viewselector_16.png",
+      "icon32": "/studio-icons/ribbon_viewselector_32.png"
+    },
+    "toggleGlobalWindControlDockAction": {
+      "icon16": "/studio-icons/ribbon_globalwindcontrol_16.png",
+      "icon32": "/studio-icons/ribbon_globalwindcontrol_32.png"
+    },
+    "actionFullScreen": {
+      "icon16": "/studio-icons/ribbon_fullscreen_16.png",
+      "icon32": "/studio-icons/ribbon_fullscreen_32.png"
+    },
+    "screenShotAction": {
+      "icon16": "/studio-icons/ribbon_screenshot_16.png",
+      "icon32": "/studio-icons/ribbon_screenshot_32.png"
+    },
+    "toggleVideoRecordAction": {
+      "icon16": "/studio-icons/ribbon_videorecord_16.png",
+      "icon32": "/studio-icons/ribbon_videorecord_32.png"
+    },
+    "toggle3DGridAction": {
+      "icon16": "/studio-icons/ribbon_showgrid_16.png",
+      "icon32": "/studio-icons/ribbon_showgrid_32.png"
+    },
+    "toggleGridMaterialAction": {
+      "icon16": "/studio-icons/ribbon_gridmaterial_16.png",
+      "icon32": "/studio-icons/ribbon_gridmaterial_32.png"
+    },
+    "toggleWireframeRenderingAction": {
+      "icon16": "/studio-icons/ribbon_wireframerendering_16.png",
+      "icon32": "/studio-icons/ribbon_wireframerendering_32.png"
+    },
+    "toggleUIVisibilityAction": {
+      "icon16": "/studio-icons/ribbon_uioff_16.png",
+      "icon32": "/studio-icons/ribbon_uioff_32.png"
+    },
+    "switchWindowsMenu": {
+      "icon16": "/studio-icons/ribbon_switchwindows_16.png",
+      "icon32": "/studio-icons/ribbon_switchwindows_32.png"
+    },
+    "DEPRECATED_toggleBoundingBoxVisibilityAction": {
+      "icon16": "/studio-icons/ribbon_showboundingboxes_16.png",
+      "icon32": "/studio-icons/ribbon_showboundingboxes_32.png"
+    },
+    "selectionRenderModeGroup": {
+      "icon16": "/studio-icons/ribbon_showboundingboxes_16.png",
+      "icon32": "/studio-icons/ribbon_showboundingboxes_32.png"
+    },
+    "viewOutlinesAction": {
+      "icon16": "/studio-icons/ribbon_part_sphere_16.png",
+      "icon32": "/studio-icons/ribbon_part_sphere_32.png"
+    },
+    "viewBoundingBoxesAction": {
+      "icon16": "/studio-icons/ribbon_showboundingboxes_16.png",
+      "icon32": "/studio-icons/ribbon_showboundingboxes_32.png"
+    },
+    "viewBothAction": {
+      "icon16": "/studio-icons/ribbon_showboundingboxes_16.png",
+      "icon32": "/studio-icons/ribbon_showboundingboxes_32.png"
+    },
+    "testClearStatsAction": {
+      "icon16": "/studio-icons/ribbon_clearstats_16.png",
+      "icon32": "/studio-icons/ribbon_clearstats_32.png"
+    },
+    "managePluginsAction": {
+      "icon16": "/studio-icons/ribbon_manageplugins_16.png",
+      "icon32": "/studio-icons/ribbon_manageplugins_32.png"
+    },
+    "openPluginsFolderAction": {
+      "icon16": "/studio-icons/ribbon_pluginsfolder_16.png",
+      "icon32": "/studio-icons/ribbon_pluginsfolder_32.png"
+    },
+    "createScreenGuiAction": {
+      "icon16": "/studio-icons/ribbon_screengui_16.png",
+      "icon32": "/studio-icons/ribbon_screengui_32.png"
+    },
+    "createFrameAction": {
+      "icon16": "/studio-icons/ribbon_frame_16.png",
+      "icon32": "/studio-icons/ribbon_frame_32.png"
+    },
+    "createScrollingFrameAction": {
+      "icon16": "/studio-icons/ribbon_scrollingframe_16.png",
+      "icon32": "/studio-icons/ribbon_scrollingframe_32.png"
+    },
+    "createTextLabelAction": {
+      "icon16": "/studio-icons/ribbon_textlabel_16.png",
+      "icon32": "/studio-icons/ribbon_textlabel_32.png"
+    },
+    "createTextButtonAction": {
+      "icon16": "/studio-icons/ribbon_textbutton_16.png",
+      "icon32": "/studio-icons/ribbon_textbutton_32.png"
+    },
+    "createTextBoxAction": {
+      "icon16": "/studio-icons/ribbon_textbox_16.png",
+      "icon32": "/studio-icons/ribbon_textbox_32.png"
+    },
+    "createImageButtonAction": {
+      "icon16": "/studio-icons/ribbon_imagebutton_16.png",
+      "icon32": "/studio-icons/ribbon_imagebutton_32.png"
+    },
+    "createImageLabelAction": {
+      "icon16": "/studio-icons/ribbon_imagelabel_16.png",
+      "icon32": "/studio-icons/ribbon_imagelabel_32.png"
+    },
+    "goToPreviousScriptLocation": {
+      "icon16": "/studio-icons/ribbon_back_16.png",
+      "icon32": "/studio-icons/ribbon_back_32.png"
+    },
+    "goToNextScriptLocation": {
+      "icon16": "/studio-icons/ribbon_fwd_16.png",
+      "icon32": "/studio-icons/ribbon_fwd_32.png"
+    },
+    "actionFindMenu": {
+      "icon16": "/studio-icons/ribbon_find_16.png",
+      "icon32": "/studio-icons/ribbon_find_32.png"
+    },
+    "findAction": {
+      "icon16": "/studio-icons/ribbon_find_16.png",
+      "icon32": "/studio-icons/ribbon_find_32.png"
+    },
+    "findNextAction": {
+      "icon16": "/studio-icons/ribbon_findnext_16.png",
+      "icon32": "/studio-icons/ribbon_findnext_32.png"
+    },
+    "findPreviousAction": {
+      "icon16": "/studio-icons/ribbon_findprevious_16.png",
+      "icon32": "/studio-icons/ribbon_findprevious_32.png"
+    },
+    "GOTOLINE_ScriptingCmd": {
+      "icon16": "/studio-icons/ribbon_gotoline_16.png",
+      "icon32": "/studio-icons/ribbon_gotoline_32.png"
+    },
+    "quickOpenAction": {
+      "icon16": "/studio-icons/ribbon_quickopen_16.png",
+      "icon32": "/studio-icons/ribbon_quickopen_32.png"
+    },
+    "quickOpenActionsAction": {
+      "icon16": "/studio-icons/ribbon_quickopenactions_16.png",
+      "icon32": "/studio-icons/ribbon_quickopenactions_32.png"
+    },
+    "INVOKESYMBOLS_ScriptingCmd": {
+      "icon16": "/studio-icons/ribbon_openscriptfunctionfilter_16.png",
+      "icon32": "/studio-icons/ribbon_openscriptfunctionfilter_32.png"
+    },
+    "replaceAction": {
+      "icon16": "/studio-icons/ribbon_replace_16.png",
+      "icon32": "/studio-icons/ribbon_replace_32.png"
+    },
+    "actionSelectMenu": {
+      "icon16": "/studio-icons/ribbon_selecttext_16.png",
+      "icon32": "/studio-icons/ribbon_selecttext_32.png"
+    },
+    "selectAllAction": {
+      "icon16": "/studio-icons/ribbon_selectall_16.png",
+      "icon32": "/studio-icons/ribbon_selectall_32.png"
+    },
+    "selectChildrenAction": {
+      "icon16": "/studio-icons/ribbon_selectchildren_16.png",
+      "icon32": "/studio-icons/ribbon_selectchildren_32.png"
+    },
+    "formatSelectionActionMenu": {
+      "icon16": "/studio-icons/ribbon_formatselection_16.png",
+      "icon32": "/studio-icons/ribbon_formatselection_32.png"
+    },
+    "FORMATSEL_ScriptingCmd": {
+      "icon16": "/studio-icons/ribbon_formatselection_16.png",
+      "icon32": "/studio-icons/ribbon_formatselection_32.png"
+    },
+    "FORMATALL_ScriptingCmd": {
+      "icon16": "/studio-icons/ribbon_formatdocument_16.png",
+      "icon32": "/studio-icons/ribbon_formatdocument_32.png"
+    },
+    "stepIntoActionV2": {
+      "icon16": "/studio-icons/ribbon_stepinto_16.png",
+      "icon32": "/studio-icons/ribbon_stepinto_32.png"
+    },
+    "stepOverActionV2": {
+      "icon16": "/studio-icons/ribbon_stepover_16.png",
+      "icon32": "/studio-icons/ribbon_stepover_32.png"
+    },
+    "stepOutActionV2": {
+      "icon16": "/studio-icons/ribbon_stepout_16.png",
+      "icon32": "/studio-icons/ribbon_stepout_32.png"
+    },
+    "goToPreviousHunkAction": {
+      "icon16": "/studio-icons/ribbon_back_16.png",
+      "icon32": "/studio-icons/ribbon_back_32.png"
+    },
+    "goToNextHunkAction": {
+      "icon16": "/studio-icons/ribbon_fwd_16.png",
+      "icon32": "/studio-icons/ribbon_fwd_32.png"
+    },
+    "expandAllDiffAction": {
+      "icon16": "/studio-icons/ribbon_expandall_16.png",
+      "icon32": "/studio-icons/ribbon_expandall_32.png"
+    },
+    "collapseAllDiffAction": {
+      "icon32": "/studio-icons/ribbon_collapseall_32.png",
+      "icon16": "/studio-icons/ribbon_collapseall_16.png"
+    }
+  },
+  "sharedUI": {
+    "ScrollBarBottom": "/studio-icons/shared_ScrollBarBottom.png",
+    "ScrollBarMiddle": "/studio-icons/shared_ScrollBarMiddle.png",
+    "ScrollBarTop": "/studio-icons/shared_ScrollBarTop.png",
+    "alert_error": "/studio-icons/shared_alert_error.png",
+    "alert_error@2x": "/studio-icons/shared_alert_error@2x.png",
+    "alert_error_withbg": "/studio-icons/shared_alert_error_withbg.png",
+    "alert_info@2x": "/studio-icons/shared_alert_info@2x.png",
+    "alert_warning@2x": "/studio-icons/shared_alert_warning@2x.png",
+    "arrowSpritesheet": "/studio-icons/shared_arrowSpritesheet.png",
+    "audio": "/studio-icons/shared_audio.png",
+    "avatarMask": "/studio-icons/shared_avatarMask.png",
+    "clear-hover": "/studio-icons/shared_clear-hover.png",
+    "clear": "/studio-icons/shared_clear.png",
+    "close": "/studio-icons/shared_close.png",
+    "default_group": "/studio-icons/shared_default_group.png",
+    "default_user": "/studio-icons/shared_default_user.png",
+    "dot": "/studio-icons/shared_dot.png",
+    "dropShadow": "/studio-icons/shared_dropShadow.png",
+    "folder": "/studio-icons/shared_folder.png",
+    "grid": "/studio-icons/shared_grid.png",
+    "grid@2x": "/studio-icons/shared_grid@2x.png",
+    "images": "/studio-icons/shared_images.png",
+    "import": "/studio-icons/shared_import.png",
+    "import@2x": "/studio-icons/shared_import@2x.png",
+    "list": "/studio-icons/shared_list.png",
+    "list@2x": "/studio-icons/shared_list@2x.png",
+    "menu": "/studio-icons/shared_menu.png",
+    "meshes": "/studio-icons/shared_meshes.png",
+    "models": "/studio-icons/shared_models.png",
+    "packages": "/studio-icons/shared_packages.png",
+    "pending-dark": "/studio-icons/shared_pending-dark.png",
+    "pending-light": "/studio-icons/shared_pending-light.png",
+    "pending": "/studio-icons/shared_pending.png",
+    "pending_withbg": "/studio-icons/shared_pending_withbg.png",
+    "places": "/studio-icons/shared_places.png",
+    "preview_clear": "/studio-icons/shared_preview_clear.png",
+    "preview_expand": "/studio-icons/shared_preview_expand.png",
+    "radio_selected_disabled_dot": "/studio-icons/shared_radio_selected_disabled_dot.png",
+    "radio_selected_disabled_dot_dark": "/studio-icons/shared_radio_selected_disabled_dot_dark.png",
+    "radio_selected_enabled_dark": "/studio-icons/shared_radio_selected_enabled_dark.png",
+    "scripts": "/studio-icons/shared_scripts.png",
+    "search": "/studio-icons/shared_search.png",
+    "sort": "/studio-icons/shared_sort.png",
+    "spawn_withbg_24": "/studio-icons/shared_spawn_withbg_24.png",
+    "spawn_withbg_32": "/studio-icons/shared_spawn_withbg_32.png",
+    "spawn_withoutbg_24": "/studio-icons/shared_spawn_withoutbg_24.png",
+    "spawn_withoutbg_32": "/studio-icons/shared_spawn_withoutbg_32.png",
+    "statusSuccess": "/studio-icons/shared_statusSuccess.png",
+    "statusWarning": "/studio-icons/shared_statusWarning.png",
+    "videos": "/studio-icons/shared_videos.png"
+  }
+}
