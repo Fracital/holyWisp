@@ -357,3 +357,17 @@ scheduled instant.
 Pending the server lane's next build: re-run for gaps 1 (left hand on the wire), 2 (walk path), 5 (join
 catch-up), 6 (0.4 m and 3 deg thresholds, ring seeding). The harness is registered and on the branch, so the
 re-run is `tools/roblox-verify/build_test.sh` against that build.
+
+## Addendum: harness run against master (server lane merged)
+
+Harness fixes: `write_verify_schema` now has Weld and Motor6D classes (Name, C0, C1, Part0, Part1), and
+`weld_of` finds C0 by its index in the Weld class instead of by position. Real captured schema, load 41,
+master export compiled by `tools/roblox-verify/build_test.sh`.
+
+| Gap | Result on master |
+| --- | --- |
+| 2: walk path | PASS. Wire Motor6D C0 updates over 3 s of walking: 93 per arm, rotation range 57.1 deg (was 0 updates); `arms.server_state_shoulders_vary_per_tick` PASS |
+| 1: left hand on the wire | **Still FAIL.** After a hand switch (both `{"slot":1,"hand":"left"}`, the form the MCP tool sends, and `{"hand":"left"}`) client B receives 0 `LeftGrip`, 0 `RightGrip`, 0 `Grip` and 0 `0xbf` creates, so the weld is neither moved nor recreated on the wire although JSON reports hand=left, weld=LeftGrip. The right hand weld (RightGrip, Right Arm offset 7, C0 (0,-1,0)) is received by early and late clients (PASS) |
+| `arms.override_replicated_to_peer` | FAIL on master: peer left shoulder C0 rotates 5.35 deg over 47 updates for a 1.0 rad override (needs more than 20 deg); on v2 it rotated 48.5 deg |
+| Emit cadence at 20 Hz input | Recorded as the server lane's design: the emit cadence is the 30 Hz tick; at a 20 Hz input the frame interval mixes 33 ms and 47 ms because the input is sampled at 20 Hz while the tick is 30 Hz. Not treated as a defect |
+| Equip deadlock | `test_rcc_equip_regression` registered; ctest on master reported 132/133 with only `test_parity_tools` red |
