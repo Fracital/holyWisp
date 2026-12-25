@@ -3670,7 +3670,7 @@ static void execute_ci_run(ci_run *r) {
 	const char *tmp_root = ci_tmp_root();
 	if (ci_check_free_space_mb(tmp_root, ci_min_free_mb(), disk_err, sizeof(disk_err)) != 0) {
 		failed = 1;
-		snprintf(r->error, sizeof(r->error), "%s", disk_err);
+		snprintf(r->error, sizeof(r->error), "%.*s", (int)(sizeof(r->error) - 1), disk_err);
 		size_t elen = strlen(r->error);
 		while (elen > 0 && (r->error[elen - 1] == '\n' || r->error[elen - 1] == '\r')) r->error[--elen] = '\0';
 		persist_run_files(r, disk_err);

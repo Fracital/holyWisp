@@ -37,7 +37,7 @@ typedef struct {
 } hw_edge_proc_entry;
 
 typedef struct {
-	char name[96];
+	char name[128];
 	char kind[32];   /* "systemd", "process", or "edge" */
 	char status[32]; /* "online", "deactivating", "stopped", "failed", ... */
 	char unit[96];

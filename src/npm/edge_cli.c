@@ -1010,7 +1010,7 @@ static void parse_remote_snapshot(const char *edge_host, const char *buf, double
 				copy_str(r->unit, sizeof(r->unit), id);
 				size_t nlen = strlen(id);
 				if (nlen > 8 && strcmp(id + nlen - 8, ".service") == 0) id[nlen - 8] = '\0';
-				snprintf(r->name, sizeof(r->name), "%s:%s", edge_host, id);
+				snprintf(r->name, sizeof(r->name), "%.31s:%s", edge_host, id);
 				copy_str(r->kind, sizeof(r->kind), edge_host);
 				copy_str(r->status, sizeof(r->status), map_systemd_status(active_state, sub_state));
 				r->pid = main_pid;
@@ -2372,7 +2372,7 @@ int hw_edge_render_stats(const char *stats_json, const char *source_label, long 
 	/* Per-site box (from wisp.baby/live JSON). */
 	const char *sites_arr = json_find_key(stats_json, "sites");
 	if (sites_arr && *sites_arr == '[') {
-		char s_lines_buf[16][512];
+		char s_lines_buf[16][640];
 		const char *s_lines[16];
 		size_t ns = 0;
 		const char *p = skip_ws(sites_arr + 1);

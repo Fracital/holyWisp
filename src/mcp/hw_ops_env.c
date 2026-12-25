@@ -534,7 +534,7 @@ static int tool_hw_env_create(const char *args, hw_buf *out, int *is_error) {
 		return env_write_error(out, is_error, err);
 	}
 
-	char sshd_cfg[HW_ENV_PATH_MAX] = "";
+	char sshd_cfg[HW_ENV_PATH_MAX + HW_ENV_ID_MAX + 32] = "";
 	if (hw_env_ssh_write_config(&rec, sshd_cfg, sizeof(sshd_cfg), err, sizeof(err)) != 0) {
 		env_secure_zero(token, sizeof(token));
 		(void)hw_env_registry_delete(rec.id, NULL, 0);
@@ -789,7 +789,7 @@ static int tool_hw_env_ssh(const char *args, hw_buf *out, int *is_error) {
 		return env_write_error(out, is_error, "Failed to format SSH command.");
 	}
 
-	char sshd_cfg[HW_ENV_PATH_MAX] = "";
+	char sshd_cfg[HW_ENV_PATH_MAX + HW_ENV_ID_MAX + 32] = "";
 	if (hw_env_ssh_write_config(&rec, sshd_cfg, sizeof(sshd_cfg), err, sizeof(err)) != 0) {
 		char sdir[HW_ENV_PATH_MAX] = "";
 		hw_env_state_dir(sdir, sizeof(sdir));

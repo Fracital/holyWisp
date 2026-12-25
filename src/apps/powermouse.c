@@ -208,7 +208,7 @@ typedef struct pm_state {
 	char repo[128];
 	char token[256];
 	char api_base[256];
-	char avatar_host[256];
+	char avatar_host[272];
 	char checkout[512];
 	char state_file[512];
 	int64_t interval_ms;
@@ -656,7 +656,9 @@ connected:
 				size_t cl = strlen(val);
 				while (cl > 0 && (val[cl - 1] == ' ' || val[cl - 1] == '\t')) val[--cl] = '\0';
 				for (size_t i = 0; val[i]; i++) val[i] = (char)tolower((unsigned char)val[i]);
-				snprintf(out->content_type, sizeof(out->content_type), "%s", val);
+				size_t cc = cl < sizeof(out->content_type) - 1 ? cl : sizeof(out->content_type) - 1;
+				memcpy(out->content_type, val, cc);
+				out->content_type[cc] = '\0';
 			} else if (nl == 4 && strncasecmp(hp, "etag", 4) == 0) {
 				size_t ec = vc < sizeof(out->etag) - 1 ? vc : sizeof(out->etag) - 1;
 				memcpy(out->etag, val, ec);

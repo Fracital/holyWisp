@@ -1841,7 +1841,12 @@ static int export_static_json(const char *out_dir, const seed_store *s) {
 		(void)buf_puts(&tb, "\n]}\n");
 
 		char p[PATH_MAX];
-		snprintf(p, sizeof(p), "%s/%s", tb_dir, TB_FILES[fi].file);
+		int pn = snprintf(p, sizeof(p), "%s/%s", tb_dir, TB_FILES[fi].file);
+		if (pn < 0 || (size_t)pn >= sizeof(p)) {
+			fprintf(stderr, "roblox-seed: path too long: '%s/%s'\n", tb_dir, TB_FILES[fi].file);
+			hw_buf_free(&tb);
+			return -1;
+		}
 		int wrc = write_file_atomic(p, hw_buf_head(&tb), hw_buf_avail(&tb));
 		hw_buf_free(&tb);
 		if (wrc != 0) {
