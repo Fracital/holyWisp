@@ -918,6 +918,7 @@ static int serve_astro_shell_route(roblox_portal_state *st, const char *path, co
 	    {"/discover", "charts/index.html"},
 	    {"/my/avatar", "my/avatar/index.html"},
 	    {"/my/messages", "my/messages/index.html"},
+	    {"/studio/", "studio/index.html"},
 	    {"/my/", "my/account/index.html"},
 	    {"/my", "my/account/index.html"},
 	    {"/info/", "info/about/index.html"},

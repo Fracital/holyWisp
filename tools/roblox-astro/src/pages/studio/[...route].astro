@@ -4,6 +4,7 @@
 // Renders the exact same Studio shell as /studio so direct navigation lands on
 // the target view without a redirect or blank flash.
 import StudioPage from '../studio.astro';
+import { STUDIO_PLACE_TEMPLATES } from '../../lib/studio-router';
 
 export function getStaticPaths() {
   const routes = [
@@ -22,6 +23,9 @@ export function getStaticPaths() {
     'view/view',
     'view/plugins',
     'view/ui',
+    '1818',
+    'place/1818',
+    ...STUDIO_PLACE_TEMPLATES.flatMap((t) => [t.placeId, t.slug, `place/${t.placeId}`, `place/${t.slug}`]),
   ];
   return routes.map((route) => ({ params: { route } }));
 }

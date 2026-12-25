@@ -7,6 +7,7 @@ export const STUDIO_BASE_PATH = '/studio';
 export type StudioView =
   | 'studio'
   | 'start'
+  | 'place'
   | 'play'
   | 'toolbox'
   | 'explorer'
@@ -23,9 +24,92 @@ export interface StudioRouteParams {
   view?: string;
   mode?: StudioPlayMode;
   placeId?: string;
+  templateId?: number;
+  slug?: string;
   title?: string;
+  unknown?: boolean;
   id?: number | string;
   [key: string]: string | number | boolean | undefined;
+}
+
+export interface StudioTemplateEntry {
+  readonly templateId: number;
+  readonly placeId: string;
+  readonly name: string;
+  readonly slug: string;
+}
+
+/**
+ * Canonical template table matching src/studio_decomp/wasm_ui_driver.c:249-266
+ * (k_templates[0..15]) and TEMPLATE_PLACE_IDS in studio-wasm-ui.ts:455-472.
+ */
+export const STUDIO_PLACE_TEMPLATES: readonly StudioTemplateEntry[] = [
+  { templateId: 0, placeId: '95206881', name: 'Baseplate', slug: 'baseplate' },
+  { templateId: 1, placeId: '6560363541', name: 'Classic Baseplate', slug: 'classic-baseplate' },
+  { templateId: 2, placeId: '95206192', name: 'Flat Terrain', slug: 'flat-terrain' },
+  { templateId: 3, placeId: '18636963376', name: 'Platformer', slug: 'platformer' },
+  { templateId: 4, placeId: '17823019220', name: 'Laser Tag', slug: 'laser-tag' },
+  { templateId: 5, placeId: '84442400172515', name: '[Studio Beta] Boneheads', slug: 'studio-beta-boneheads' },
+  { templateId: 6, placeId: '110446511895848', name: 'UGC Homestore', slug: 'ugc-homestore' },
+  { templateId: 7, placeId: '17823017290', name: 'FPS System', slug: 'fps-system' },
+  { templateId: 8, placeId: '16078915506', name: 'Racing', slug: 'racing' },
+  { templateId: 9, placeId: '203812057', name: 'Classic Obby', slug: 'classic-obby' },
+  { templateId: 10, placeId: '520390648', name: 'Village', slug: 'village' },
+  { templateId: 11, placeId: '203810088', name: 'Castle', slug: 'castle' },
+  { templateId: 12, placeId: '366130569', name: 'Suburban', slug: 'suburban' },
+  { templateId: 13, placeId: '264719325', name: 'Pirate Island', slug: 'pirate-island' },
+  { templateId: 14, placeId: '379736082', name: 'Starting Place', slug: 'starting-place' },
+  { templateId: 15, placeId: '13165709401', name: 'Modern City', slug: 'modern-city' },
+];
+
+const LAST_PLACE_STORAGE_KEY = 'rbx-studio-last-place';
+
+interface PersistedPlaceRecord {
+  placeId?: string;
+  templateId?: number;
+  title?: string;
+  slug?: string;
+}
+
+function findTemplateByPlaceId(placeId: string): StudioTemplateEntry | undefined {
+  return STUDIO_PLACE_TEMPLATES.find((t) => t.placeId === placeId);
+}
+
+function findTemplateBySlugOrName(raw: string): StudioTemplateEntry | undefined {
+  const norm = slugifyViewName(raw);
+  if (!norm) return undefined;
+  return STUDIO_PLACE_TEMPLATES.find(
+    (t) => t.slug === norm || slugifyViewName(t.name) === norm,
+  );
+}
+
+function findTemplateById(id: number): StudioTemplateEntry | undefined {
+  return STUDIO_PLACE_TEMPLATES.find((t) => t.templateId === id);
+}
+
+function persistOpenPlace(rec: PersistedPlaceRecord): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LAST_PLACE_STORAGE_KEY, JSON.stringify(rec));
+    }
+  } catch {
+    // Ignore storage quota/privacy errors.
+  }
+}
+
+function loadPersistedPlace(): PersistedPlaceRecord | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(LAST_PLACE_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PersistedPlaceRecord;
+  } catch {
+    return null;
+  }
+}
+
+function isPositiveNumericId(s: string): boolean {
+  return /^[1-9][0-9]{0,16}$/.test(s);
 }
 
 export interface StudioRoute {
@@ -257,9 +341,99 @@ export function parseStudioPath(
     };
   }
 
+  // Place routes: /studio/place/<id-or-slug>, /studio/<numericPlaceId>, or /studio/<template-slug>
+  if (head === 'place') {
+    const seg = safeDecode(segments[1] || '').trim();
+    if (!seg) {
+      return {
+        view: 'studio',
+        params,
+        path: base,
+        search: preserveQueryParams(search, params, 'studio'),
+      };
+    }
+    const byId = findTemplateByPlaceId(seg);
+    if (byId) {
+      params.placeId = byId.placeId;
+      params.templateId = byId.templateId;
+      params.slug = byId.slug;
+      params.title = params.title || byId.name;
+      return {
+        view: 'place',
+        params,
+        path: `${base}/${byId.placeId}`,
+        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      };
+    }
+    const bySlug = findTemplateBySlugOrName(seg);
+    if (bySlug) {
+      params.placeId = bySlug.placeId;
+      params.templateId = bySlug.templateId;
+      params.slug = bySlug.slug;
+      params.title = params.title || bySlug.name;
+      return {
+        view: 'place',
+        params,
+        path: `${base}/${bySlug.placeId}`,
+        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      };
+    }
+    if (isPositiveNumericId(seg)) {
+      params.placeId = seg;
+      return {
+        view: 'place',
+        params,
+        path: `${base}/${seg}`,
+        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      };
+    }
+    params.slug = seg;
+    params.unknown = true;
+    return {
+      view: 'place',
+      params,
+      path: `${base}/place/${encodeURIComponent(seg)}`,
+      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+    };
+  }
+
+  // Direct numeric placeId under /studio/<placeId> (e.g. /studio/95206881, /studio/1818)
+  if (isPositiveNumericId(segments[0])) {
+    const pid = segments[0];
+    const tmpl = findTemplateByPlaceId(pid);
+    params.placeId = pid;
+    if (tmpl) {
+      params.templateId = tmpl.templateId;
+      params.slug = tmpl.slug;
+      params.title = params.title || tmpl.name;
+    }
+    return {
+      view: 'place',
+      params,
+      path: `${base}/${pid}`,
+      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+    };
+  }
+
+  // Known template slug directly under /studio/<slug> (e.g. /studio/baseplate)
+  const tmplByHead = findTemplateBySlugOrName(segments[0]);
+  if (tmplByHead) {
+    params.placeId = tmplByHead.placeId;
+    params.templateId = tmplByHead.templateId;
+    params.slug = tmplByHead.slug;
+    params.title = params.title || tmplByHead.name;
+    return {
+      view: 'place',
+      params,
+      path: `${base}/${tmplByHead.placeId}`,
+      search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+    };
+  }
+
   // Treat unknown single segments (e.g., /studio/home, /studio/model) as ribbon view aliases.
+  const KNOWN_RIBBON_TABS = new Set(['home', 'model', 'avatar', 'test', 'view', 'plugins', 'ui']);
   const aliasSlug = slugifyViewName(head);
-  if (aliasSlug) {
+  if (aliasSlug && KNOWN_RIBBON_TABS.has(aliasSlug)) {
     params.view = aliasSlug;
     return {
       view: 'view',
@@ -269,11 +443,14 @@ export function parseStudioPath(
     };
   }
 
+  // Any other unknown /studio/<segment> is an unknown place id -> honest error state.
+  params.slug = safeDecode(segments[0]);
+  params.unknown = true;
   return {
-    view: 'studio',
+    view: 'place',
     params,
-    path: base,
-    search: preserveQueryParams(search, params, 'studio'),
+    path: `${base}/${encodeURIComponent(segments[0])}`,
+    search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
   };
 }
 
@@ -299,6 +476,22 @@ export function buildStudioPath(
 
   if (normalized === 'studio') {
     path = base;
+  } else if (normalized === 'place') {
+    const pid = params.placeId ? String(params.placeId).trim() : '';
+    const tmpl =
+      (params.templateId !== undefined ? findTemplateById(Number(params.templateId)) : undefined) ||
+      (pid ? findTemplateByPlaceId(pid) : undefined) ||
+      (params.slug ? findTemplateBySlugOrName(String(params.slug)) : undefined) ||
+      (params.title ? findTemplateBySlugOrName(String(params.title)) : undefined);
+    if (tmpl) {
+      path = `${base}/${tmpl.placeId}`;
+    } else if (pid && isPositiveNumericId(pid)) {
+      path = `${base}/${pid}`;
+    } else if (params.slug) {
+      path = `${base}/place/${encodeURIComponent(String(params.slug))}`;
+    } else {
+      path = base;
+    }
   } else if (normalized === 'script') {
     const scriptName = String(params.name || params.id || '').trim();
     path = scriptName ? `${base}/scripts/${encodeURIComponent(scriptName)}` : `${base}/scripts`;
@@ -313,7 +506,8 @@ export function buildStudioPath(
   }
 
   const currentSearch = typeof window !== 'undefined' ? window.location.search : '';
-  const search = preserveQueryParams(currentSearch, params, normalized);
+  const searchParams = normalized === 'place' ? { ...params, placeId: undefined, title: undefined } : params;
+  const search = preserveQueryParams(currentSearch, searchParams, normalized);
   return `${path}${search}`;
 }
 
@@ -530,6 +724,61 @@ function openScriptByRoute(wasm: StudioWasmBridge, params: StudioRouteParams): b
   return false;
 }
 
+function clearPlaceErrorBanner(): void {
+  document.getElementById('st-router-place-error')?.remove();
+}
+
+function showPlaceErrorBanner(rawId: string, onBackToStart: () => void): void {
+  clearPlaceErrorBanner();
+  const host = document.getElementById('studio-app') || document.body;
+  const banner = document.createElement('div');
+  banner.id = 'st-router-place-error';
+  banner.setAttribute('role', 'alert');
+  banner.style.cssText =
+    'position:fixed;top:44px;left:50%;transform:translateX(-50%);z-index:9500;' +
+    'background:#fff3f3;color:#8a1f1f;border:1px solid #d98282;border-radius:4px;' +
+    'padding:10px 14px;font-family:var(--st-font,Segoe UI,sans-serif);font-size:12px;' +
+    'display:flex;align-items:center;gap:12px;box-shadow:0 4px 16px rgba(0,0,0,0.18);';
+  const msg = document.createElement('span');
+  msg.textContent = `Unknown Studio place "${rawId}". Choose a template or game from the Start Page.`;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Back to Start Page';
+  btn.style.cssText =
+    'padding:4px 10px;border:1px solid #b55;border-radius:3px;background:#fff;color:#8a1f1f;cursor:pointer;font-size:11.5px;';
+  btn.addEventListener('click', () => {
+    clearPlaceErrorBanner();
+    onBackToStart();
+  });
+  banner.appendChild(msg);
+  banner.appendChild(btn);
+  host.appendChild(banner);
+}
+
+function resolvePlaceParamsFromTitle(title: string | undefined): StudioRouteParams | null {
+  const clean = (title || '').trim();
+  if (!clean) return null;
+  const tmpl = findTemplateBySlugOrName(clean);
+  if (tmpl) {
+    return {
+      placeId: tmpl.placeId,
+      templateId: tmpl.templateId,
+      slug: tmpl.slug,
+      title: tmpl.name,
+    };
+  }
+  const m = clean.match(/\b(\d{4,16})\b/);
+  if (m) {
+    return { placeId: m[1], title: clean };
+  }
+  const persisted = loadPersistedPlace();
+  if (persisted?.placeId && persisted.title && persisted.title.toLowerCase() === clean.toLowerCase()) {
+    return { placeId: persisted.placeId, title: persisted.title, slug: persisted.slug };
+  }
+  const slug = slugifyViewName(clean);
+  return slug ? { slug, title: clean } : null;
+}
+
 function focusDockElement(dockId: string): void {
   const dock = document.getElementById(dockId);
   if (!dock || dock.hidden) return;
@@ -598,6 +847,7 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
       if (!st) return false;
 
       if (route.view === 'start') {
+        clearPlaceErrorBanner();
         stopPlayIfActive(wasm);
         if (st.screen !== 0) {
           wasm.dispatchEvent(7, 0);
@@ -606,12 +856,63 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
       }
 
       if (route.view === 'studio') {
-        // On /studio, keep Start Page if user is on Start Page without a placeId,
-        // otherwise return from Play or Script Editor to the 3D Place viewport.
+        clearPlaceErrorBanner();
+        stopPlayIfActive(wasm);
+        // Returning to /studio via Back from an open place returns to Start Page.
         if (st.screen === 1) {
-          stopPlayIfActive(wasm);
-          clickPlaceDocTab();
+          wasm.dispatchEvent(7, 0);
         }
+        return true;
+      }
+
+      if (route.view === 'place') {
+        stopPlayIfActive(wasm);
+        if (route.params.unknown) {
+          if (st.screen !== 0) wasm.dispatchEvent(7, 0);
+          showPlaceErrorBanner(String(route.params.slug || route.params.placeId || ''), () => {
+            navigate('studio', {}, { replace: false, silent: false });
+          });
+          return true;
+        }
+        clearPlaceErrorBanner();
+        const pid = route.params.placeId ? String(route.params.placeId) : '';
+        const tmpl =
+          (route.params.templateId !== undefined ? findTemplateById(Number(route.params.templateId)) : undefined) ||
+          (pid ? findTemplateByPlaceId(pid) : undefined) ||
+          (route.params.slug ? findTemplateBySlugOrName(String(route.params.slug)) : undefined);
+        if (tmpl) {
+          const alreadySame = st.screen === 1 && slugifyViewName(st.placeTitle || '') === tmpl.slug;
+          if (!alreadySame) {
+            wasm.dispatchEvent(5, tmpl.templateId);
+          } else {
+            clickPlaceDocTab();
+          }
+          persistOpenPlace({
+            placeId: tmpl.placeId,
+            templateId: tmpl.templateId,
+            title: tmpl.name,
+            slug: tmpl.slug,
+          });
+          return true;
+        }
+        if (pid && isPositiveNumericId(pid)) {
+          const persisted = loadPersistedPlace();
+          const title =
+            (route.params.title ? String(route.params.title) : '') ||
+            (persisted?.placeId === pid && persisted.title ? persisted.title : '') ||
+            `Place ${pid}`;
+          const alreadySame = st.screen === 1 && (st.placeTitle || '').trim() === title;
+          if (!alreadySame) {
+            wasm.dispatchEvent(6, 0, `${pid}|${title}`);
+          } else {
+            clickPlaceDocTab();
+          }
+          persistOpenPlace({ placeId: pid, title });
+          return true;
+        }
+        showPlaceErrorBanner(String(route.params.slug || pid || 'unknown'), () => {
+          navigate('studio', {}, { replace: false, silent: false });
+        });
         return true;
       }
 
@@ -776,8 +1077,8 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
 
     if (!isEditorVisible()) {
       const startEl = document.getElementById('studio-start');
-      if (startEl && !startEl.hidden && currentRoute.view !== 'studio' && currentRoute.view !== 'start') {
-        return navigate('start', {}, { replace: useReplace, silent: true });
+      if (startEl && !startEl.hidden && currentRoute.view !== 'studio' && currentRoute.view !== 'start' && !currentRoute.params.unknown) {
+        return navigate('studio', {}, { replace: useReplace, silent: true });
       }
       return currentRoute;
     }
@@ -805,7 +1106,35 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
       return currentRoute;
     }
 
+    // When the Place Editor is open, keep the URL on /studio/<placeId> so reload & Back work.
+    const wasm = getWasm();
+    const st = wasm?.getState();
+    if (st && st.screen === 1) {
+      const placeParams = resolvePlaceParamsFromTitle(st.placeTitle);
+      if (placeParams) {
+        const expectedPath = buildStudioPath('place', placeParams, basePath);
+        if (
+          currentRoute.view === 'studio' ||
+          currentRoute.view === 'start' ||
+          (currentRoute.view === 'place' && currentRoute.path !== expectedPath)
+        ) {
+          persistOpenPlace({
+            placeId: placeParams.placeId ? String(placeParams.placeId) : undefined,
+            templateId: placeParams.templateId !== undefined ? Number(placeParams.templateId) : undefined,
+            title: placeParams.title ? String(placeParams.title) : st.placeTitle,
+            slug: placeParams.slug ? String(placeParams.slug) : undefined,
+          });
+          // Push a new history entry when transitioning from Start Page or switching places.
+          return navigate('place', placeParams, { replace: false, silent: true });
+        }
+      }
+    }
+
     if (currentRoute.view === 'play' || currentRoute.view === 'script' || currentRoute.view === 'start') {
+      const placeParams = st?.screen === 1 ? resolvePlaceParamsFromTitle(st.placeTitle) : null;
+      if (placeParams) {
+        return navigate('place', placeParams, { replace: useReplace, silent: true });
+      }
       const tabSlug = getActiveRibbonTabSlug();
       if (tabSlug && tabSlug !== 'home') {
         return navigate('view', { view: tabSlug }, { replace: useReplace, silent: true });
@@ -855,6 +1184,57 @@ export function bootStudioRouter(opts: StudioRouterOptions = {}): StudioRouter {
       } catch {
         // Ignore invalid URLs.
       }
+    }
+
+    // 1b. Start Page template / game / recent place cards -> immediate pushState to /studio/<placeId>
+    const tmplCard = target.closest('[data-open-template]') as HTMLElement | null;
+    if (tmplCard) {
+      const tid = Number(tmplCard.dataset.openTemplate || 0);
+      const tmpl = findTemplateById(tid);
+      if (tmpl) {
+        clearPlaceErrorBanner();
+        persistOpenPlace({
+          placeId: tmpl.placeId,
+          templateId: tmpl.templateId,
+          title: tmpl.name,
+          slug: tmpl.slug,
+        });
+        navigate(
+          'place',
+          { placeId: tmpl.placeId, templateId: tmpl.templateId, slug: tmpl.slug, title: tmpl.name },
+          { replace: false, silent: true },
+        );
+      }
+      return;
+    }
+
+    const gameCard = target.closest('[data-open-game]') as HTMLElement | null;
+    if (gameCard) {
+      const pid = (gameCard.dataset.placeId || gameCard.dataset.openGame || '').trim();
+      const title = (gameCard.dataset.placeTitle || gameCard.querySelector('.st-card-title')?.textContent || '').trim();
+      if (pid && isPositiveNumericId(pid)) {
+        clearPlaceErrorBanner();
+        persistOpenPlace({ placeId: pid, title: title || `Place ${pid}` });
+        navigate('place', { placeId: pid, title: title || undefined }, { replace: false, silent: true });
+      }
+      return;
+    }
+
+    const recentCard = target.closest('[data-open-recent]') as HTMLElement | null;
+    if (recentCard) {
+      const rawName = (recentCard.dataset.recentName || recentCard.textContent || '').replace(/\.rbxlx?$/i, '').trim();
+      const placeParams = resolvePlaceParamsFromTitle(rawName);
+      if (placeParams) {
+        clearPlaceErrorBanner();
+        persistOpenPlace({
+          placeId: placeParams.placeId ? String(placeParams.placeId) : undefined,
+          templateId: placeParams.templateId !== undefined ? Number(placeParams.templateId) : undefined,
+          title: placeParams.title ? String(placeParams.title) : rawName,
+          slug: placeParams.slug ? String(placeParams.slug) : undefined,
+        });
+        navigate('place', placeParams, { replace: false, silent: true });
+      }
+      return;
     }
 
     // 2. Ribbon tab switches (Home / Model / Avatar / Test / View / Plugins / UI) -> pushState
