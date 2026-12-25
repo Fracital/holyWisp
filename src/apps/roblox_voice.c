@@ -240,7 +240,7 @@ static int rv_is_safe_token(const char *s, size_t max_len) {
 	for (const char *p = s; *p; p++) {
 		unsigned char c = (unsigned char)*p;
 		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		      c == '.')) {
+		      c == '.' || c == ':')) {
 			return 0;
 		}
 		if (++n > max_len) return 0;

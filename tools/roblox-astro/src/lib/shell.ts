@@ -3,6 +3,8 @@ import type { AccountSession, FriendEntry } from './api';
 import { avatarStateTo3DOptions, renderAvatarHeadshotDataUrl } from './avatar_3d';
 import { fetchAccountMe } from './guest';
 import { initParityInteractions, showParityToast, MOTION, effectiveDuration } from './interactions';
+import { PartyVoiceClient } from './party_voice';
+import type { PartyVoiceSnapshot } from './party_voice';
 
 declare global {
   interface Window {
@@ -439,7 +441,13 @@ function renderChatFriends(friends: FriendEntry[]): void {
         activeChatMessages = [];
 
         thread.innerHTML = `
-          <div style="font-weight:700;font-size:13px;padding-bottom:6px;border-bottom:1px solid var(--rbx-border)">${escapeHtml(friendName)}</div>
+          <div class="rbx-chat-thread-header">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(friendName)}</span>
+            <span class="rbx-chat-header-actions">
+              <button type="button" class="rbx-chat-action-btn" data-chat-start-voice="true" data-friend-id="${friendId}" data-friend-name="${escapeHtml(friendName)}">Call</button>
+              <a href="/party" class="rbx-chat-action-btn">Party</a>
+            </span>
+          </div>
           <div id="rbx-chat-msg-scroll" style="flex:1;overflow-y:auto;padding:8px 0;display:flex;flex-direction:column;gap:6px;font-size:12px">
             <div style="color:var(--rbx-text-muted)">Loading messages...</div>
           </div>
@@ -447,6 +455,10 @@ function renderChatFriends(friends: FriendEntry[]): void {
             <input name="content" class="rbx-input" style="min-height:30px;padding:4px 8px;font-size:12px" placeholder="Send a message..." required />
             <button type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">Send</button>
           </form>`;
+
+        thread.querySelector<HTMLButtonElement>('[data-chat-start-voice]')?.addEventListener('click', () => {
+          void startDrawerVoiceCall(friendId, friendName);
+        });
 
         const form = document.getElementById('rbx-chat-send-form') as HTMLFormElement | null;
         const input = form?.querySelector<HTMLInputElement>('input[name="content"]') || null;
@@ -512,10 +524,175 @@ function renderChatFriends(friends: FriendEntry[]): void {
   });
 }
 
+let drawerVoiceClient: PartyVoiceClient | null = null;
+let drawerVoiceTargetLabel = '';
+
+function ensureDrawerVoiceSink(): HTMLElement {
+  let sink = document.getElementById('rbx-chat-voice-sink');
+  if (!sink) {
+    sink = document.createElement('div');
+    sink.id = 'rbx-chat-voice-sink';
+    sink.hidden = true;
+    sink.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(sink);
+  }
+  return sink;
+}
+
+function renderDrawerVoiceBar(state: PartyVoiceSnapshot): void {
+  const bar = document.getElementById('rbx-chat-voice-bar');
+  const statusEl = document.getElementById('rbx-chat-voice-status');
+  const muteBtn = document.getElementById('rbx-chat-voice-mute') as HTMLButtonElement | null;
+  const headerCallBtn = document.getElementById('rbx-chat-header-voice-btn') as HTMLButtonElement | null;
+
+  const active = state.inVoice || state.connectionStatus === 'connecting';
+  if (headerCallBtn) {
+    headerCallBtn.dataset.active = active ? 'true' : 'false';
+    headerCallBtn.textContent = active ? 'In Call' : 'Voice';
+    headerCallBtn.title = active ? 'Open or leave voice call' : 'Start Voice Call';
+  }
+  if (!bar) return;
+  bar.hidden = !active && !state.error;
+  if (statusEl) {
+    if (state.error) {
+      statusEl.textContent = state.error;
+    } else if (state.connectionStatus === 'connecting') {
+      statusEl.textContent = `Connecting voice${drawerVoiceTargetLabel ? ` with ${drawerVoiceTargetLabel}` : ''}...`;
+    } else if (state.inVoice) {
+      const peerCount = state.peers.length;
+      statusEl.textContent = `${drawerVoiceTargetLabel || 'Party Voice'} (${peerCount} peer${peerCount === 1 ? '' : 's'})`;
+    }
+  }
+  if (muteBtn) {
+    muteBtn.disabled = !state.inVoice;
+    muteBtn.textContent = state.muted ? 'Unmute' : 'Mute';
+  }
+}
+
+function getDrawerVoiceClient(): PartyVoiceClient {
+  if (!drawerVoiceClient) {
+    drawerVoiceClient = new PartyVoiceClient({
+      audioSink: ensureDrawerVoiceSink(),
+      onStateChange: renderDrawerVoiceBar,
+      onError: (msg) => showToast(msg, 'error'),
+    });
+  }
+  return drawerVoiceClient;
+}
+
+async function startDrawerVoiceCall(friendId = 0, friendName = ''): Promise<void> {
+  const client = getDrawerVoiceClient();
+  const state = client.getState();
+  if (state.inVoice && !friendId) {
+    await client.leaveVoice();
+    drawerVoiceTargetLabel = '';
+    showToast('Left voice call.', 'info');
+    return;
+  }
+
+  const sess = window.__RBX_SESSION__;
+  const myId = typeof sess?.userId === 'number' ? sess.userId : 0;
+  const myName = sess?.displayName || sess?.username || 'Player';
+  drawerVoiceTargetLabel = friendName || 'Party Voice';
+
+  let roomKey = 'lobby';
+  if (state.party?.partyId) {
+    roomKey = state.party.partyId;
+  } else if (friendId > 0 && myId > 0) {
+    const a = Math.min(myId, friendId);
+    const b = Math.max(myId, friendId);
+    roomKey = `dm-${a}-${b}`;
+  } else if (friendId > 0) {
+    roomKey = `dm-${friendId}`;
+  }
+
+  const chatDrawer = document.getElementById('rbx-chat-drawer');
+  if (chatDrawer && chatDrawer.dataset.open !== 'true') {
+    chatDrawer.dataset.open = 'true';
+    const chatHeader = document.getElementById('rbx-chat-header');
+    if (chatHeader) chatHeader.setAttribute('aria-expanded', 'true');
+  }
+
+  await client.joinPartyVoice(roomKey, {
+    userId: myId,
+    displayName: myName,
+    startMuted: false,
+  });
+}
+
+function mountChatDrawerPartyControls(): void {
+  const header = document.getElementById('rbx-chat-header');
+  const body = document.getElementById('rbx-chat-body');
+  if (!header) return;
+
+  if (!document.getElementById('rbx-chat-header-actions')) {
+    const actions = document.createElement('span');
+    actions.id = 'rbx-chat-header-actions';
+    actions.className = 'rbx-chat-header-actions';
+
+    const partyLink = document.createElement('a');
+    partyLink.id = 'rbx-chat-header-party-link';
+    partyLink.href = '/party';
+    partyLink.className = 'rbx-chat-action-btn';
+    partyLink.textContent = 'Party';
+    partyLink.title = 'Open Party & Voice Calls';
+    partyLink.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+    });
+
+    const voiceBtn = document.createElement('button');
+    voiceBtn.id = 'rbx-chat-header-voice-btn';
+    voiceBtn.type = 'button';
+    voiceBtn.className = 'rbx-chat-action-btn';
+    voiceBtn.textContent = 'Voice';
+    voiceBtn.title = 'Start Voice Call';
+    voiceBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void startDrawerVoiceCall();
+    });
+
+    actions.appendChild(partyLink);
+    actions.appendChild(voiceBtn);
+
+    const toggleLabel = document.getElementById('rbx-chat-toggle-label');
+    if (toggleLabel && toggleLabel.parentNode === header) {
+      header.insertBefore(actions, toggleLabel);
+    } else {
+      header.appendChild(actions);
+    }
+  }
+
+  if (body && body.parentNode && !document.getElementById('rbx-chat-voice-bar')) {
+    const bar = document.createElement('div');
+    bar.id = 'rbx-chat-voice-bar';
+    bar.className = 'rbx-chat-voice-bar';
+    bar.hidden = true;
+    bar.innerHTML = `
+      <span id="rbx-chat-voice-status" class="rbx-chat-voice-status">Voice Ready</span>
+      <span class="rbx-chat-header-actions">
+        <button id="rbx-chat-voice-mute" type="button" class="rbx-chat-action-btn" disabled>Mute</button>
+        <button id="rbx-chat-voice-leave" type="button" class="rbx-chat-action-btn">Leave</button>
+      </span>
+    `;
+    body.parentNode.insertBefore(bar, body);
+
+    document.getElementById('rbx-chat-voice-mute')?.addEventListener('click', () => {
+      const client = getDrawerVoiceClient();
+      void client.setMuted(!client.getState().muted);
+    });
+    document.getElementById('rbx-chat-voice-leave')?.addEventListener('click', () => {
+      const client = getDrawerVoiceClient();
+      drawerVoiceTargetLabel = '';
+      void client.leaveVoice();
+    });
+  }
+}
+
 export function initShell(): void {
   initParityInteractions();
   window.rbxToast = showToast;
   window.rbxOpenAuthModal = openAuthModal;
+  mountChatDrawerPartyControls();
 
   const ssrSess = (window as unknown as { __RBX_SSR_SESSION__?: AccountSession | null }).__RBX_SSR_SESSION__;
   if (ssrSess && (ssrSess.userId || ssrSess.username)) {

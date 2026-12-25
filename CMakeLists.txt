@@ -357,6 +357,7 @@ add_library(holywisp-server STATIC
   src/apps/roblox_health.c
   src/apps/roblox_api_compat.c
   src/apps/roblox_voice.c
+  src/apps/roblox_party.c
   src/apps/roblox_omni_bundle.c
   src/apps/roblox_framework.c
   src/apps/stomp.c
@@ -703,6 +704,7 @@ if(HW_BUILD_TESTS)
   hw_test(test_roblox_api)
   hw_test(test_roblox_api_compat)
   hw_test(test_roblox_voice)
+  hw_test(test_roblox_party)
   hw_test(test_roblox_omni_bundle)
   hw_test(test_roblox_creator)
   hw_test(test_roblox_tix)

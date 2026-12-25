@@ -15,6 +15,7 @@
 #include "holywisp/sys.h"
 
 #include "roblox_health.h"
+#include "roblox_party.h"
 #include "roblox_trending.h"
 #include "roblox_voice.h"
 
@@ -2964,6 +2965,41 @@ static int handle_presence_users(compat_state *st, const hw_app_http_req *req, h
 			rc = -1;
 			break;
 		}
+		hw_roblox_party_info pi;
+		if (hw_roblox_party_get_user_party(u.id, &pi)) {
+			int ptype = (pi.place_id > 0) ? 2 : 1;
+			const char *loc = (pi.place_id > 0) ? "Playing" : (pi.voice_active ? "In Party Voice" : "In Party");
+			if (pi.place_id > 0) {
+				if (buf_printf(&b,
+				               "{\"userPresenceType\":%d,\"lastLocation\":\"%s\",\"placeId\":%" PRId64
+				               ",\"rootPlaceId\":%" PRId64 ",\"gameId\":\"%s\",\"universeId\":%" PRId64
+				               ",\"userId\":%" PRId64 ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
+				               ptype, loc, pi.place_id, pi.place_id, pi.room_id, pi.place_id, u.id, ts, pi.id) != 0) {
+					rc = -1;
+					break;
+				}
+			} else {
+				if (buf_printf(&b,
+				               "{\"userPresenceType\":%d,\"lastLocation\":\"%s\",\"placeId\":null,"
+				               "\"rootPlaceId\":null,\"gameId\":null,\"universeId\":null,\"userId\":%" PRId64
+				               ",\"lastOnline\":\"%s\",\"partyId\":\"%s\"",
+				               ptype, loc, u.id, ts, pi.id) != 0) {
+					rc = -1;
+					break;
+				}
+			}
+			if (pi.voice_active && pi.voice_room_id[0]) {
+				if (buf_printf(&b, ",\"voiceRoomId\":\"%s\"", pi.voice_room_id) != 0) {
+					rc = -1;
+					break;
+				}
+			}
+			if (hw_buf_append_u8(&b, '}') != 0) {
+				rc = -1;
+				break;
+			}
+			continue;
+		}
 		int ptype = u.is_online ? 1 : 0;
 		const char *loc = u.is_online ? "Website" : "Offline";
 		if (buf_printf(&b,
@@ -4976,6 +5012,11 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 
 	// ---- Cloudflare Realtime Voice Chat (SFU + TURN) ----
 	if (hw_roblox_voice_handle_http(path_buf, req, resp, is_head)) {
+		return 1;
+	}
+	// ---- Parties / Squads & Party Voice ----
+	if ((strncmp(path_buf, "/roblox/party/", 14) == 0 || strncmp(path_buf, "/squads/v1/", 11) == 0) &&
+	    hw_roblox_party_handle_http(path_buf, req, resp, is_head)) {
 		return 1;
 	}
 	if (strcmp(path_buf, "/v1/settings/user-settings") == 0 || strncmp(path_buf, "/v1/settings/universe/", 22) == 0 ||

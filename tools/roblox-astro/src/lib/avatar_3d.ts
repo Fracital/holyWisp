@@ -2443,7 +2443,7 @@ function buildAvatarDrawCalls(
     mat4Compose(lowerTorsoMat, [0, rootY, 0], [0, torsoTurn * 0.4, 0], [1, 1, 1]);
 
     calls.push({
-      primitive: torsoPrim,
+      primitive: !torsoCustomPrim && shirtLowerTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2471,7 +2471,7 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.leftAnkle.c1, w, h, d),
     );
     calls.push({
-      primitive: legPrimL,
+      primitive: !legLCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2480,7 +2480,7 @@ function buildAvatarDrawCalls(
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: legPrimL,
+      primitive: !legLCustomPrim && pantsLowerLimbTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2489,7 +2489,7 @@ function buildAvatarDrawCalls(
       texKey: pantsLowerLimbTex,
     });
     calls.push({
-      primitive: legPrimL,
+      primitive: !legLCustomPrim && pantsFootTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2517,7 +2517,7 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.rightAnkle.c1, w, h, d),
     );
     calls.push({
-      primitive: legPrimR,
+      primitive: !legRCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2526,7 +2526,7 @@ function buildAvatarDrawCalls(
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: legPrimR,
+      primitive: !legRCustomPrim && pantsLowerLimbTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2535,7 +2535,7 @@ function buildAvatarDrawCalls(
       texKey: pantsLowerLimbTex,
     });
     calls.push({
-      primitive: legPrimR,
+      primitive: !legRCustomPrim && pantsFootTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2553,7 +2553,7 @@ function buildAvatarDrawCalls(
       [0, breath * 0.008, 0],
     );
     calls.push({
-      primitive: torsoPrim,
+      primitive: !torsoCustomPrim && shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2585,7 +2585,7 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.leftWrist.c1, w, h, d),
     );
     calls.push({
-      primitive: armPrimL,
+      primitive: !armLCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimL,
       customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2594,7 +2594,7 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: armPrimL,
+      primitive: !armLCustomPrim && shirtLowerLimbTex ? 'bevelBox' : armPrimL,
       customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2603,7 +2603,7 @@ function buildAvatarDrawCalls(
       texKey: shirtLowerLimbTex,
     });
     calls.push({
-      primitive: armPrimL,
+      primitive: armLCustomPrim ? armPrimL : 'bevelBox',
       customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2631,7 +2631,7 @@ function buildAvatarDrawCalls(
       sv3(R15_MOTOR6D.rightWrist.c1, w, h, d),
     );
     calls.push({
-      primitive: armPrimR,
+      primitive: !armRCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimR,
       customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2640,7 +2640,7 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: armPrimR,
+      primitive: !armRCustomPrim && shirtLowerLimbTex ? 'bevelBox' : armPrimR,
       customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2649,7 +2649,7 @@ function buildAvatarDrawCalls(
       texKey: shirtLowerLimbTex,
     });
     calls.push({
-      primitive: armPrimR,
+      primitive: armRCustomPrim ? armPrimR : 'bevelBox',
       customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2685,7 +2685,7 @@ function buildAvatarDrawCalls(
     const legX = legW * 0.5 + 0.03 * w;
 
     calls.push({
-      primitive: legPrimL,
+      primitive: !legLCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimL,
       customPrim: legLCustomPrim,
       pos: [-legX, legH * 0.5, 0],
       scale: [legW, legH, legD],
@@ -2693,7 +2693,7 @@ function buildAvatarDrawCalls(
       texKey: pantsUpperLimbTex,
     });
     calls.push({
-      primitive: legPrimR,
+      primitive: !legRCustomPrim && pantsUpperLimbTex ? 'bevelBox' : legPrimR,
       customPrim: legRCustomPrim,
       pos: [legX, legH * 0.5, 0],
       scale: [legW, legH, legD],
@@ -2708,7 +2708,7 @@ function buildAvatarDrawCalls(
     upperTorsoMat = new Float32Array(16);
     mat4Compose(upperTorsoMat, [0, torsoCenterY, 0], [0, torsoTurn * 0.5, 0], [1, 1, 1]);
     calls.push({
-      primitive: torsoPrim,
+      primitive: !torsoCustomPrim && shirtUpperTorsoTex ? 'bevelBox' : torsoPrim,
       customPrim: torsoCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2726,7 +2726,7 @@ function buildAvatarDrawCalls(
     const rArmMat = mat4Motor6D(upperTorsoMat, [armX, torsoH * 0.5, 0], [-breath * 0.02, 0, -0.025], [0, armH * 0.5, 0]);
 
     calls.push({
-      primitive: armPrimL,
+      primitive: !armLCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimL,
       customPrim: armLCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],
@@ -2735,7 +2735,7 @@ function buildAvatarDrawCalls(
       texKey: shirtUpperLimbTex,
     });
     calls.push({
-      primitive: armPrimR,
+      primitive: !armRCustomPrim && shirtUpperLimbTex ? 'bevelBox' : armPrimR,
       customPrim: armRCustomPrim,
       pos: [0, 0, 0],
       scale: [1, 1, 1],

@@ -1,0 +1,727 @@
+---
+import Shell from '../layouts/Shell.astro';
+
+const FEATURED_GAMES = [
+  { placeId: 1818, name: 'Crossroads', genre: 'Fighting', thumb: '/thumbs/place-1818.png' },
+  { placeId: 189707, name: 'Natural Disaster Survival', genre: 'Survival', thumb: '/thumbs/place-189707.png' },
+  { placeId: 192800, name: 'Work at a Pizza Place', genre: 'Town & City', thumb: '/thumbs/place-192800.png' },
+  { placeId: 142823291, name: 'Murder Mystery 2', genre: 'Horror', thumb: '/thumbs/place-142823291.png' },
+];
+---
+<Shell title="Party & Voice" activePath="/party">
+  <style>
+    .pv-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 340px;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .pv-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+    .pv-card {
+      background: var(--rbx-surface, #fff);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .pv-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .pv-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.15));
+      background: var(--rbx-bg, #f2f4f5);
+      color: var(--rbx-text-secondary, #393b3d);
+    }
+    .pv-status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #9ca3af;
+    }
+    .pv-status-pill[data-status="connected"] .pv-status-dot {
+      background: #00b06f;
+      box-shadow: 0 0 0 3px rgba(0, 176, 111, 0.2);
+    }
+    .pv-status-pill[data-status="connecting"] .pv-status-dot {
+      background: #f59e0b;
+    }
+    .pv-status-pill[data-status="sfu_unconfigured"] .pv-status-dot,
+    .pv-status-pill[data-status="error"] .pv-status-dot {
+      background: #e2231a;
+    }
+    .pv-error-banner {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(226, 35, 26, 0.35);
+      background: var(--rbx-danger-bg, rgba(226, 35, 26, 0.1));
+      color: var(--rbx-text-primary, #191b1d);
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    .pv-launch-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(0, 176, 111, 0.4);
+      background: rgba(0, 176, 111, 0.1);
+      margin-bottom: 16px;
+    }
+    .pv-members-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .pv-member-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+      padding: 14px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      background: var(--rbx-bg, #f7f7f8);
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .pv-member-card[data-speaking="true"] {
+      border-color: #00b06f;
+      box-shadow: 0 0 0 3px rgba(0, 176, 111, 0.25);
+    }
+    .pv-avatar-wrap {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      padding: 3px;
+      border: 3px solid transparent;
+      transition: border-color 0.1s ease;
+    }
+    .pv-member-card[data-speaking="true"] .pv-avatar-wrap {
+      border-color: #00b06f;
+    }
+    .pv-avatar-wrap img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #232527;
+    }
+    .pv-member-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--rbx-text-primary, #191b1d);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pv-badge-row {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .pv-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--rbx-surface, #e5e7eb);
+      color: var(--rbx-text-secondary, #393b3d);
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.1));
+    }
+    .pv-badge-leader {
+      background: #f59e0b;
+      color: #111827;
+      border-color: #d97706;
+    }
+    .pv-badge-muted {
+      background: rgba(226, 35, 26, 0.16);
+      color: #c62828;
+      border-color: rgba(226, 35, 26, 0.35);
+    }
+    .pv-badge-voice {
+      background: rgba(0, 176, 111, 0.16);
+      color: #008a56;
+      border-color: rgba(0, 176, 111, 0.35);
+    }
+    .pv-meter-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(128, 128, 128, 0.2);
+      overflow: hidden;
+    }
+    .pv-meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #00b06f, #00e676);
+      transition: width 0.08s linear;
+    }
+    .pv-voice-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pv-games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .pv-game-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.12));
+      background: var(--rbx-bg, #f7f7f8);
+      text-align: left;
+      transition: border-color 0.12s ease, transform 0.12s ease;
+    }
+    .pv-game-btn:hover {
+      border-color: #00b06f;
+      transform: translateY(-1px);
+    }
+    .pv-game-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--rbx-text-primary, #191b1d);
+    }
+    .pv-game-meta {
+      font-size: 11px;
+      color: var(--rbx-text-muted, #656668);
+    }
+    .pv-meta-kv {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--rbx-border, rgba(0, 0, 0, 0.08));
+      color: var(--rbx-text-secondary, #393b3d);
+    }
+    .pv-meta-kv:last-child {
+      border-bottom: 0;
+    }
+  </style>
+
+  <div class="rbx-page-header">
+    <div>
+      <h1 class="rbx-page-title">Party & Voice Calls</h1>
+      <div style="font-size:13px;color:var(--rbx-text-muted)">
+        Group up with friends, talk over WebRTC voice, and launch into the same server together.
+      </div>
+    </div>
+    <div class="pv-row">
+      <span id="pv-conn-pill" class="pv-status-pill" data-status="idle">
+        <span class="pv-status-dot"></span>
+        <span id="pv-conn-label">Voice: Idle</span>
+      </span>
+      <span id="pv-ice-pill" class="pv-status-pill">ICE: Unknown</span>
+    </div>
+  </div>
+
+  <div id="pv-error-banner" class="pv-error-banner" hidden>
+    <strong id="pv-error-title">Voice Error:</strong>
+    <span id="pv-error-text"></span>
+  </div>
+
+  <div id="pv-launch-banner" class="pv-launch-banner" hidden>
+    <div>
+      <div style="font-weight:700;font-size:14px">Party Leader Launched a Game</div>
+      <div id="pv-launch-banner-text" style="font-size:12px;color:var(--rbx-text-secondary)"></div>
+    </div>
+    <a id="pv-launch-join-link" href="/games" class="rbx-btn rbx-btn-primary rbx-btn-sm">Join Party Server</a>
+  </div>
+
+  <div class="pv-layout">
+    <section>
+      <div id="pv-empty-card" class="pv-card">
+        <h2 class="rbx-section-title" style="margin-top:0">Start or Join a Party</h2>
+        <p style="font-size:13px;color:var(--rbx-text-muted);margin-top:4px">
+          Create a new party to get an invite code, or enter a friend's party code to join their voice room.
+        </p>
+        <div class="pv-row" style="margin-top:12px">
+          <input id="pv-party-name-input" type="text" class="rbx-input" placeholder="Party name (optional)" style="flex:1;min-width:180px" />
+          <button id="pv-create-btn" type="button" class="rbx-btn rbx-btn-primary">Create Party</button>
+        </div>
+        <div class="pv-row" style="margin-top:10px">
+          <input id="pv-join-code-input" type="text" class="rbx-input" placeholder="Enter party ID or invite code..." style="flex:1;min-width:180px" />
+          <button id="pv-join-btn" type="button" class="rbx-btn">Join Party</button>
+        </div>
+      </div>
+
+      <div id="pv-active-card" class="pv-card" hidden>
+        <div class="pv-row" style="justify-content:space-between">
+          <div>
+            <h2 id="pv-party-title" class="rbx-section-title" style="margin:0">Party</h2>
+            <div style="font-size:12px;color:var(--rbx-text-muted);margin-top:2px">
+              Code: <code id="pv-party-code">-</code> | Room: <code id="pv-voice-room-id">-</code>
+            </div>
+          </div>
+          <div class="pv-row">
+            <button id="pv-copy-link-btn" type="button" class="rbx-btn rbx-btn-sm">Copy Invite Link</button>
+            <button id="pv-leave-party-btn" type="button" class="rbx-btn rbx-btn-sm">Leave Party</button>
+          </div>
+        </div>
+
+        <div id="pv-members-grid" class="pv-members-grid"></div>
+      </div>
+
+      <div class="pv-card">
+        <h2 class="rbx-section-title" style="margin-top:0">Voice Call Controls</h2>
+        <div class="pv-voice-bar">
+          <div class="pv-row">
+            <button id="pv-start-voice-btn" type="button" class="rbx-btn rbx-btn-primary">Start Voice</button>
+            <button id="pv-leave-voice-btn" type="button" class="rbx-btn" hidden>Leave Voice</button>
+            <button id="pv-mute-btn" type="button" class="rbx-btn" disabled>Mute Mic</button>
+            <button id="pv-deafen-btn" type="button" class="rbx-btn" disabled>Deafen</button>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--rbx-text-muted);margin-bottom:4px">
+              <span>Microphone Level</span>
+              <span id="pv-meter-pct">0%</span>
+            </div>
+            <div class="pv-meter-track">
+              <div id="pv-meter-fill" class="pv-meter-fill"></div>
+            </div>
+          </div>
+        </div>
+        <div id="pv-audio-sink" hidden aria-hidden="true"></div>
+      </div>
+
+      <div class="pv-card">
+        <h2 class="rbx-section-title" style="margin-top:0">Launch Together</h2>
+        <div style="font-size:12px;color:var(--rbx-text-muted)">
+          Pick an experience to launch every member of your party into the same RCC server room.
+        </div>
+        <div class="pv-games-grid">
+          {FEATURED_GAMES.map((game) => (
+            <button
+              type="button"
+              class="pv-game-btn"
+              data-launch-place={game.placeId}
+              data-launch-name={game.name}
+            >
+              <span class="pv-game-title">{game.name}</span>
+              <span class="pv-game-meta">{game.genre} | Place {game.placeId}</span>
+            </button>
+          ))}
+        </div>
+        <div class="pv-row" style="margin-top:12px">
+          <input
+            id="pv-custom-place-input"
+            type="number"
+            min="1"
+            step="1"
+            class="rbx-input"
+            placeholder="Custom Place ID (e.g. 1818)"
+            style="flex:1;min-width:180px"
+          />
+          <button id="pv-custom-launch-btn" type="button" class="rbx-btn rbx-btn-primary rbx-btn-sm">
+            Launch Custom Place
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="pv-card">
+        <h3 class="rbx-section-title" style="margin-top:0;font-size:15px">Invite Friends</h3>
+        <form id="pv-invite-form" style="display:flex;flex-direction:column;gap:8px">
+          <input
+            id="pv-invite-input"
+            type="text"
+            class="rbx-input"
+            placeholder="Friend username or User ID"
+          />
+          <button id="pv-invite-btn" type="submit" class="rbx-btn rbx-btn-primary rbx-btn-sm">
+            Send Invite
+          </button>
+        </form>
+        <div id="pv-invite-feedback" style="font-size:12px;color:var(--rbx-text-muted);margin-top:8px"></div>
+      </div>
+
+      <div class="pv-card">
+        <h3 class="rbx-section-title" style="margin-top:0;font-size:15px">Connection Details</h3>
+        <div class="pv-meta-kv">
+          <span>Status</span>
+          <strong id="pv-detail-status">Idle</strong>
+        </div>
+        <div class="pv-meta-kv">
+          <span>SFU Backend</span>
+          <strong id="pv-detail-sfu">Unknown</strong>
+        </div>
+        <div class="pv-meta-kv">
+          <span>ICE Provider</span>
+          <strong id="pv-detail-ice">Unknown</strong>
+        </div>
+        <div class="pv-meta-kv">
+          <span>Voice Room</span>
+          <code id="pv-detail-room">-</code>
+        </div>
+        <div class="pv-meta-kv">
+          <span>Active Peers</span>
+          <strong id="pv-detail-peers">0</strong>
+        </div>
+        <div class="pv-meta-kv">
+          <span>Peer ID</span>
+          <code id="pv-detail-peerid" style="font-size:11px">-</code>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    import { PartyVoiceClient } from '../lib/party_voice';
+    import type { PartyLaunchState, PartyState, PartyVoiceSnapshot } from '../lib/party_voice';
+    import { escapeHtml } from '../lib/api';
+
+    function toast(msg: string, tone: 'info' | 'success' | 'error' = 'info'): void {
+      if (typeof window.rbxToast === 'function') {
+        window.rbxToast(msg, tone);
+      }
+    }
+
+    function currentUser(): { userId: number; displayName: string } {
+      const s =
+        window.__RBX_SESSION__ ||
+        (window as unknown as { __RBX_SSR_SESSION__?: { userId?: number; displayName?: string; username?: string } }).__RBX_SSR_SESSION__;
+      if (s && typeof s.userId === 'number') {
+        return {
+          userId: s.userId,
+          displayName: s.displayName || s.username || `Player${s.userId}`,
+        };
+      }
+      return { userId: 0, displayName: 'Player' };
+    }
+
+    function buildPlayUrl(placeId: number, roomId: string): string {
+      return `/play-frame?placeId=${encodeURIComponent(String(placeId))}&roomId=${encodeURIComponent(roomId)}`;
+    }
+
+    const audioSink = document.getElementById('pv-audio-sink');
+    const connPill = document.getElementById('pv-conn-pill');
+    const connLabel = document.getElementById('pv-conn-label');
+    const icePill = document.getElementById('pv-ice-pill');
+    const errorBanner = document.getElementById('pv-error-banner');
+    const errorText = document.getElementById('pv-error-text');
+    const launchBanner = document.getElementById('pv-launch-banner');
+    const launchBannerText = document.getElementById('pv-launch-banner-text');
+    const launchJoinLink = document.getElementById('pv-launch-join-link') as HTMLAnchorElement | null;
+
+    const emptyCard = document.getElementById('pv-empty-card');
+    const activeCard = document.getElementById('pv-active-card');
+    const partyTitle = document.getElementById('pv-party-title');
+    const partyCode = document.getElementById('pv-party-code');
+    const voiceRoomEl = document.getElementById('pv-voice-room-id');
+    const membersGrid = document.getElementById('pv-members-grid');
+
+    const startVoiceBtn = document.getElementById('pv-start-voice-btn') as HTMLButtonElement | null;
+    const leaveVoiceBtn = document.getElementById('pv-leave-voice-btn') as HTMLButtonElement | null;
+    const muteBtn = document.getElementById('pv-mute-btn') as HTMLButtonElement | null;
+    const deafenBtn = document.getElementById('pv-deafen-btn') as HTMLButtonElement | null;
+    const meterFill = document.getElementById('pv-meter-fill');
+    const meterPct = document.getElementById('pv-meter-pct');
+
+    const detailStatus = document.getElementById('pv-detail-status');
+    const detailSfu = document.getElementById('pv-detail-sfu');
+    const detailIce = document.getElementById('pv-detail-ice');
+    const detailRoom = document.getElementById('pv-detail-room');
+    const detailPeers = document.getElementById('pv-detail-peers');
+    const detailPeerId = document.getElementById('pv-detail-peerid');
+
+    const partyNameInput = document.getElementById('pv-party-name-input') as HTMLInputElement | null;
+    const joinCodeInput = document.getElementById('pv-join-code-input') as HTMLInputElement | null;
+    const inviteInput = document.getElementById('pv-invite-input') as HTMLInputElement | null;
+    const inviteFeedback = document.getElementById('pv-invite-feedback');
+    const customPlaceInput = document.getElementById('pv-custom-place-input') as HTMLInputElement | null;
+
+    const statusLabels: Record<PartyVoiceSnapshot['connectionStatus'], string> = {
+      idle: 'Idle',
+      connecting: 'Connecting...',
+      connected: 'Connected',
+      sfu_unconfigured: 'SFU Unconfigured',
+      error: 'Error',
+    };
+
+    function renderState(state: PartyVoiceSnapshot): void {
+      const label = statusLabels[state.connectionStatus] || state.connectionStatus;
+      if (connPill) connPill.dataset.status = state.connectionStatus;
+      if (connLabel) connLabel.textContent = `Voice: ${label}`;
+      if (icePill) {
+        icePill.textContent =
+          state.iceProvider === 'cloudflare-turn'
+            ? 'ICE: Cloudflare TURN'
+            : state.iceProvider === 'stun-fallback'
+              ? 'ICE: STUN Fallback'
+              : 'ICE: Unknown';
+      }
+
+      if (errorBanner && errorText) {
+        if (state.error) {
+          errorText.textContent = state.error;
+          errorBanner.hidden = false;
+        } else {
+          errorBanner.hidden = true;
+        }
+      }
+
+      if (detailStatus) detailStatus.textContent = label;
+      if (detailSfu) {
+        detailSfu.textContent =
+          state.sfuConfigured === true
+            ? 'Configured'
+            : state.sfuConfigured === false
+              ? 'Not Configured'
+              : 'Unknown';
+      }
+      if (detailIce) detailIce.textContent = state.iceProvider;
+      if (detailRoom) detailRoom.textContent = state.voiceRoomId || '-';
+      if (detailPeers) detailPeers.textContent = String(state.peers.length);
+      if (detailPeerId) detailPeerId.textContent = state.peerId;
+
+      if (startVoiceBtn) startVoiceBtn.hidden = state.inVoice;
+      if (leaveVoiceBtn) leaveVoiceBtn.hidden = !state.inVoice;
+      if (muteBtn) {
+        muteBtn.disabled = !state.inVoice;
+        muteBtn.textContent = state.muted ? 'Unmute Mic' : 'Mute Mic';
+      }
+      if (deafenBtn) {
+        deafenBtn.disabled = !state.inVoice;
+        deafenBtn.textContent = state.deafened ? 'Undeafen' : 'Deafen';
+      }
+
+      const pct = Math.round(state.localLevel * 100);
+      if (meterFill) meterFill.style.width = `${pct}%`;
+      if (meterPct) meterPct.textContent = `${pct}%`;
+
+      if (state.party) {
+        if (emptyCard) emptyCard.hidden = true;
+        if (activeCard) activeCard.hidden = false;
+        if (partyTitle) partyTitle.textContent = state.party.name;
+        if (partyCode) partyCode.textContent = state.party.inviteCode;
+        if (voiceRoomEl) voiceRoomEl.textContent = state.party.voiceRoomId || state.voiceRoomId || '-';
+
+        if (state.party.launch && launchBanner && launchBannerText && launchJoinLink) {
+          const l = state.party.launch;
+          launchBannerText.textContent = `${l.gameName || `Place ${l.placeId}`} | Room ${l.roomId}`;
+          launchJoinLink.href = buildPlayUrl(l.placeId, l.roomId);
+          launchBanner.hidden = false;
+        } else if (launchBanner) {
+          launchBanner.hidden = true;
+        }
+
+        if (membersGrid) {
+          if (state.party.members.length === 0) {
+            membersGrid.innerHTML =
+              '<div style="font-size:13px;color:var(--rbx-text-muted)">No members loaded yet.</div>';
+          } else {
+            membersGrid.innerHTML = state.party.members
+              .map((m) => {
+                const avatar = m.avatarUrl || '/thumbs/guest-classic.png';
+                const levelPct = Math.round((m.level || 0) * 100);
+                return `
+                  <div class="pv-member-card" data-speaking="${m.speaking ? 'true' : 'false'}">
+                    <div class="pv-avatar-wrap">
+                      <img src="${escapeHtml(avatar)}" alt="${escapeHtml(m.displayName)}" onerror="this.onerror=null;this.src='/thumbs/guest-classic.png'" />
+                    </div>
+                    <div class="pv-member-name">${escapeHtml(m.displayName)}</div>
+                    <div class="pv-badge-row">
+                      ${m.isLeader ? '<span class="pv-badge pv-badge-leader">Leader</span>' : ''}
+                      ${m.inVoice ? '<span class="pv-badge pv-badge-voice">In Voice</span>' : ''}
+                      ${m.inVoice && m.muted ? '<span class="pv-badge pv-badge-muted">Muted</span>' : ''}
+                    </div>
+                    <div class="pv-meter-track" title="Speaking level">
+                      <div class="pv-meter-fill" style="width:${levelPct}%"></div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+          }
+        }
+      } else {
+        if (emptyCard) emptyCard.hidden = false;
+        if (activeCard) activeCard.hidden = true;
+        if (launchBanner) launchBanner.hidden = true;
+      }
+    }
+
+    function handleLeaderLaunch(launch: PartyLaunchState, party: PartyState): void {
+      toast(
+        `Party "${party.name}" launched ${launch.gameName || `Place ${launch.placeId}`}! Click Join Party Server.`,
+        'success',
+      );
+    }
+
+    const client = new PartyVoiceClient({
+      audioSink,
+      onStateChange: renderState,
+      onLaunch: handleLeaderLaunch,
+      onError: (msg) => toast(msg, 'error'),
+    });
+
+    document.getElementById('pv-create-btn')?.addEventListener('click', async () => {
+      const name = (partyNameInput?.value || '').trim();
+      const created = await client.createParty(name || undefined);
+      if (created) {
+        toast(`Created party "${created.name}" (${created.inviteCode})`, 'success');
+      }
+    });
+
+    document.getElementById('pv-join-btn')?.addEventListener('click', async () => {
+      const code = (joinCodeInput?.value || '').trim();
+      if (!code) {
+        toast('Enter a party ID or invite code.', 'error');
+        return;
+      }
+      const joined = await client.joinParty(code);
+      if (joined) {
+        toast(`Joined party "${joined.name}"`, 'success');
+      }
+    });
+
+    document.getElementById('pv-leave-party-btn')?.addEventListener('click', async () => {
+      const left = await client.leaveParty();
+      if (left) {
+        toast('Left party.', 'info');
+      }
+    });
+
+    document.getElementById('pv-copy-link-btn')?.addEventListener('click', async () => {
+      const party = client.getState().party;
+      if (!party) return;
+      const url = `${window.location.origin}/party?code=${encodeURIComponent(party.inviteCode || party.partyId)}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Party invite link copied!', 'success');
+      } catch {
+        toast(url, 'info');
+      }
+    });
+
+    startVoiceBtn?.addEventListener('click', async () => {
+      const state = client.getState();
+      const targetPartyId = state.party?.partyId || 'lobby';
+      const u = currentUser();
+      await client.joinPartyVoice(targetPartyId, {
+        userId: u.userId,
+        displayName: u.displayName,
+        startMuted: false,
+      });
+    });
+
+    leaveVoiceBtn?.addEventListener('click', async () => {
+      await client.leaveVoice();
+      toast('Left voice call.', 'info');
+    });
+
+    muteBtn?.addEventListener('click', async () => {
+      const s = client.getState();
+      await client.setMuted(!s.muted);
+    });
+
+    deafenBtn?.addEventListener('click', () => {
+      const s = client.getState();
+      client.setDeafened(!s.deafened);
+    });
+
+    document.getElementById('pv-invite-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const state = client.getState();
+      const target = (inviteInput?.value || '').trim();
+      if (!state.party) {
+        if (inviteFeedback) inviteFeedback.textContent = 'Create or join a party first.';
+        return;
+      }
+      if (!target) {
+        if (inviteFeedback) inviteFeedback.textContent = 'Enter a username or User ID.';
+        return;
+      }
+      const ok = await client.inviteToParty(state.party.partyId, target);
+      if (inviteFeedback) {
+        inviteFeedback.textContent = ok
+          ? `Invite sent to ${target}.`
+          : `Could not invite ${target}.`;
+      }
+      if (ok && inviteInput) inviteInput.value = '';
+    });
+
+    async function launchGame(placeId: number, gameName?: string): Promise<void> {
+      const state = client.getState();
+      let party = state.party;
+      if (!party) {
+        party = await client.createParty(gameName ? `${gameName} Party` : undefined);
+      }
+      if (!party) {
+        toast('Could not create or find a party to launch.', 'error');
+        return;
+      }
+      const res = await client.launchPartyTogether(party.partyId, placeId, undefined, gameName);
+      if (res && res.launch) {
+        toast(`Launching ${gameName || `Place ${placeId}`} in room ${res.launch.roomId}`, 'success');
+        window.location.href = buildPlayUrl(res.launch.placeId, res.launch.roomId);
+      }
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('[data-launch-place]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = Number(btn.dataset.launchPlace || 0);
+        const name = btn.dataset.launchName || undefined;
+        if (pid > 0) void launchGame(pid, name);
+      });
+    });
+
+    document.getElementById('pv-custom-launch-btn')?.addEventListener('click', () => {
+      const pid = Number(customPlaceInput?.value || 0);
+      if (!Number.isFinite(pid) || pid <= 0) {
+        toast('Enter a valid numeric Place ID.', 'error');
+        return;
+      }
+      void launchGame(Math.floor(pid));
+    });
+
+    // Initial hydration and URL query param handling.
+    renderState(client.getState());
+    void (async () => {
+      await client.pollPartyAndPeers();
+      client.startPartyPolling();
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('code') || params.get('party') || '';
+      if (code && joinCodeInput) {
+        joinCodeInput.value = code;
+        if (!client.getState().party) {
+          await client.joinParty(code);
+        }
+      }
+    })();
+
+    window.addEventListener('beforeunload', () => {
+      void client.destroy();
+    });
+  </script>
+</Shell>

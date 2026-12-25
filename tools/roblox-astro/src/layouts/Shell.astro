@@ -249,6 +249,74 @@ const { title, activePath = Astro.url.pathname, hideSidebar = false } = Astro.pr
         height: 18px;
         flex: 0 0 18px;
       }
+
+      .rbx-chat-header-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rbx-chat-action-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        border: 1px solid var(--rbx-border);
+        background: var(--rbx-bg);
+        color: var(--rbx-text-primary);
+        font-size: 11px;
+        font-weight: 700;
+        text-decoration: none;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+
+      .rbx-chat-action-btn:hover {
+        border-color: #00b06f;
+        color: #00b06f;
+      }
+
+      .rbx-chat-action-btn[data-active="true"] {
+        background: #00b06f;
+        border-color: #00b06f;
+        color: #ffffff;
+      }
+
+      .rbx-chat-thread-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-weight: 700;
+        font-size: 13px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--rbx-border);
+      }
+
+      .rbx-chat-voice-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 8px;
+        margin: 0;
+        border-bottom: 1px solid var(--rbx-border);
+        background: var(--rbx-bg);
+        font-size: 11px;
+      }
+
+      .rbx-chat-voice-bar[hidden] {
+        display: none;
+      }
+
+      .rbx-chat-voice-status {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 600;
+      }
     </style>
   </body>
 </html>

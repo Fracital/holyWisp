@@ -387,6 +387,23 @@ export function parseStudioPath(
         search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
       };
     }
+    if (isPositiveNumericId(params.placeId)) {
+      const qPid = String(params.placeId);
+      const qTmpl = findTemplateByPlaceId(qPid);
+      if (qTmpl) {
+        params.templateId = qTmpl.templateId;
+        params.slug = qTmpl.slug;
+        params.title = params.title || qTmpl.name;
+      } else {
+        params.slug = seg;
+      }
+      return {
+        view: 'place',
+        params,
+        path: `${base}/${qPid}`,
+        search: preserveQueryParams(search, { ...params, placeId: undefined }, 'place'),
+      };
+    }
     params.slug = seg;
     params.unknown = true;
     return {
