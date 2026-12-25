@@ -138,6 +138,7 @@ interface WasmExports {
   rbx_studio_wasm_get_frame_count: () => number;
   rbx_studio_wasm_get_title: () => number;
   rbx_studio_wasm_get_last_error: () => number;
+  rbx_studio_wasm_get_last_skybox_json?: () => number;
   rbx_studio_wasm_get_run_state: () => number;
   rbx_studio_wasm_get_instance_count: () => number;
   rbx_studio_wasm_get_part_count: () => number;
@@ -791,6 +792,8 @@ export function bootStudioWasmUi(): void {
     bk: '/studio-textures/sky512_bk.jpg?v=2',
     ft: '/studio-textures/sky512_ft.jpg?v=2',
   };
+  let currentSkyboxFaces: Record<string, string> | null = null;
+  const skyboxFacesById = new Map<number, Record<string, string>>();
 
   // Authentic Roblox Studio 0.578 Output dock state
   type OutputLevel = 'print' | 'info' | 'warning' | 'error';
@@ -1724,11 +1727,42 @@ export function bootStudioWasmUi(): void {
           : []
     ).filter((did) => did >= 100);
     if (ids.length === 0) return;
+    const explorerById = new Map<number, StudioExplorerNode>();
+    for (const node of state?.explorer || []) {
+      explorerById.set(node.id, node);
+    }
+    const deletedSet = new Set(ids);
+    let deletedSky = false;
+    for (const did of ids) {
+      if (explorerById.get(did)?.className === 'Sky' || skyboxFacesById.has(did)) {
+        deletedSky = true;
+      }
+      skyboxFacesById.delete(did);
+    }
     selectedIds.clear();
     selectedLiveNodeKey = null;
     for (const did of ids) {
       dispatchEvent(10, did);
       dispatchEvent(9, 26, '');
+    }
+    if (deletedSky) {
+      const vpSky = glViewport as unknown as {
+        setSkyboxFaces?: (faces: Record<string, string> | null) => void;
+      };
+      const st = syncState() || state;
+      const remainingSky = (st?.explorer || []).find(
+        (n) => !deletedSet.has(n.id) && n.className === 'Sky',
+      );
+      const nextFaces = remainingSky ? skyboxFacesById.get(remainingSky.id) : undefined;
+      if (nextFaces && Object.keys(nextFaces).length > 0) {
+        currentSkyboxFaces = { ...nextFaces };
+        vpSky.setSkyboxFaces?.(nextFaces);
+      } else {
+        currentSkyboxFaces = null;
+        vpSky.setSkyboxFaces?.(DEFAULT_SKYBOX_FACES);
+      }
+      viewportDirty = true;
+      glViewport.markDirty();
     }
   }
 
@@ -4336,6 +4370,8 @@ export function bootStudioWasmUi(): void {
 
   function resetClientWorldState(): void {
     glViewport.resetCamera();
+    currentSkyboxFaces = null;
+    skyboxFacesById.clear();
     glViewport.setSkyboxFaces(DEFAULT_SKYBOX_FACES);
     glViewport.setLightingOverrides?.(null);
     terrainEngine.clear();
@@ -4920,10 +4956,33 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  function startToolboxPointerDrag(item: ToolboxItem, startEv: PointerEvent): void {
+  function normalToDecalFace(
+    nx: number,
+    ny: number,
+    nz: number,
+  ): 'Front' | 'Back' | 'Left' | 'Right' | 'Top' | 'Bottom' {
+    const ax = Math.abs(nx);
+    const ay = Math.abs(ny);
+    const az = Math.abs(nz);
+    if (ay >= ax && ay >= az) return ny >= 0 ? 'Top' : 'Bottom';
+    if (ax >= ay && ax >= az) return nx >= 0 ? 'Right' : 'Left';
+    return nz >= 0 ? 'Back' : 'Front';
+  }
+
+  function isDecalToolboxItem(item: ToolboxItem): boolean {
+    const cat = item.category || toolboxCtrl?.getState().category || '';
+    const assetTypeId = Number(item.assetTypeId || 0);
+    return assetTypeId === 13 || cat === 'decals';
+  }
+
+  function startToolboxPointerDrag(item: ToolboxItem, startEv: PointerEvent, sourceEl?: HTMLElement): void {
     const vp = glViewport as unknown as {
       raycastSurface?: (cx: number, cy: number, excl?: Set<number>) => { x: number; y: number; z: number; nx: number; ny: number; nz: number; hitId: number };
+      setSkyboxFaces?: (faces: Record<string, string> | null) => void;
+      setPartDecal?: (partId: number, spec: { face: string; textureUrl: string; transparency?: number } | null) => void;
+      setHoveredFace?: (spec: { partId: number; nx: number; ny: number; nz: number } | null) => void;
     };
+    const isDecal = isDecalToolboxItem(item);
     const isInsideViewport = (cx: number, cy: number) => {
       const r = viewportWrap.getBoundingClientRect();
       return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
@@ -4943,7 +5002,32 @@ export function bootStudioWasmUi(): void {
     pill.style.zIndex = '2600';
     pill.style.left = `${startEv.clientX + 12}px`;
     pill.style.top = `${startEv.clientY + 12}px`;
-    pill.textContent = item.name || 'Model';
+    const existingImg = sourceEl?.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
+    const rawThumb = rewriteToolboxThumbUrl(item.thumbnailUrl);
+    const imgSrc =
+      (existingImg && existingImg.complete && existingImg.naturalWidth > 0
+        ? existingImg.currentSrc || existingImg.src
+        : '') || rawThumb;
+    if (imgSrc) {
+      const thumb = document.createElement('img');
+      thumb.className = existingImg?.classList.contains('is-fallback')
+        ? 'st-tb-drag-ghost-img is-fallback'
+        : 'st-tb-drag-ghost-img';
+      thumb.src = imgSrc;
+      thumb.alt = '';
+      pill.appendChild(thumb);
+    }
+    const ghostMeta = document.createElement('div');
+    ghostMeta.className = 'st-tb-drag-ghost-meta';
+    const ghostName = document.createElement('div');
+    ghostName.className = 'st-tb-drag-ghost-name';
+    ghostName.textContent = item.name || 'Model';
+    const ghostSub = document.createElement('div');
+    ghostSub.className = 'st-tb-drag-ghost-sub';
+    ghostSub.textContent = item.creatorName || 'Roblox';
+    ghostMeta.appendChild(ghostName);
+    ghostMeta.appendChild(ghostSub);
+    pill.appendChild(ghostMeta);
     document.body.appendChild(pill);
 
     if (playMode && playIframe) {
@@ -4955,7 +5039,15 @@ export function bootStudioWasmUi(): void {
     let inserting = false;
     let previewFailed = false;
     let previewRootId = 0;
-    let previewParts: Array<{ id: number; ox: number; oy: number; oz: number; hsy: number }> = [];
+    let previewIsNonPart = false;
+    let previewChangedSkybox = false;
+    const prevSkyboxFaces: Record<string, string> | null = currentSkyboxFaces
+      ? { ...currentSkyboxFaces }
+      : null;
+    let dragRotX = 0;
+    let dragRotY = 0;
+    const dragRotZ = 0;
+    let previewParts: Array<{ id: number; ox: number; oy: number; oz: number; hsx: number; hsy: number; hsz: number }> = [];
     let previewExclude = new Set<number>();
     let lastClientX = startEv.clientX;
     let lastClientY = startEv.clientY;
@@ -4967,12 +5059,31 @@ export function bootStudioWasmUi(): void {
       if (previewRootId > 0 && exp) {
         exp.rbx_studio_wasm_ui_event(10, previewRootId, writeScratchString(''));
         exp.rbx_studio_wasm_ui_event(9, 26, writeScratchString(''));
+        skyboxFacesById.delete(previewRootId);
         previewRootId = 0;
         previewParts = [];
         previewExclude = new Set<number>();
+        previewIsNonPart = false;
+        if (previewChangedSkybox) {
+          currentSkyboxFaces = prevSkyboxFaces ? { ...prevSkyboxFaces } : null;
+          vp.setSkyboxFaces?.(prevSkyboxFaces ? { ...prevSkyboxFaces } : DEFAULT_SKYBOX_FACES);
+          previewChangedSkybox = false;
+        }
         lastRenderKey = '';
         const st = syncState();
         if (st && st.screen === 1 && !playMode) glViewport.render(st, selectedIds);
+      } else if (previewChangedSkybox) {
+        currentSkyboxFaces = prevSkyboxFaces ? { ...prevSkyboxFaces } : null;
+        vp.setSkyboxFaces?.(prevSkyboxFaces ? { ...prevSkyboxFaces } : DEFAULT_SKYBOX_FACES);
+        previewChangedSkybox = false;
+      }
+    };
+
+    const applyPreviewRotation = () => {
+      if (!exp || previewParts.length === 0) return;
+      const rotArg = `rot=${dragRotX.toFixed(2)},${dragRotY.toFixed(2)},${dragRotZ.toFixed(2)}`;
+      for (const pp of previewParts) {
+        exp.rbx_studio_wasm_ui_event(19, pp.id, writeScratchString(rotArg));
       }
     };
 
@@ -4981,10 +5092,14 @@ export function bootStudioWasmUi(): void {
       const hit = vp.raycastSurface
         ? vp.raycastSurface(cx, cy, previewExclude)
         : { ...raycastGroundPlane(cx, cy), nx: 0, ny: 1, nz: 0, hitId: 0 };
-      const minBottomOffset = previewParts.reduce((m, p) => Math.min(m, p.oy - p.hsy), 0);
+      const minBottomOffset = previewParts.reduce((m, p) => Math.min(m, p.oy - p.hsy), Infinity);
+      const maxTopOffset = previewParts.reduce((m, p) => Math.max(m, p.oy + p.hsy), -Infinity);
+      const safeMinBottom = Number.isFinite(minBottomOffset) ? minBottomOffset : 0;
+      const safeMaxTop = Number.isFinite(maxTopOffset) ? maxTopOffset : 0;
       const baseX = snapV(hit.x);
       const baseZ = snapV(hit.z);
-      const baseY = hit.ny !== 0 ? hit.y + (hit.ny > 0 ? -minBottomOffset : minBottomOffset) : snapV(hit.y);
+      const baseY =
+        hit.ny < 0 ? hit.y - safeMaxTop : hit.ny > 0 ? hit.y - safeMinBottom : snapV(hit.y) - safeMinBottom;
       for (const pp of previewParts) {
         const px = baseX + pp.ox;
         const py = baseY + pp.oy;
@@ -4999,7 +5114,7 @@ export function bootStudioWasmUi(): void {
     };
 
     const beginPreviewInsert = async (cx: number, cy: number) => {
-      if (inserting || previewFailed || previewRootId > 0 || playMode || cancelled || finished) return;
+      if (isDecal || inserting || previewFailed || previewRootId > 0 || playMode || cancelled || finished) return;
       const assetId = Number(item.assetId || 0);
       if (assetId > 0 && isToolboxAssetUnavailable(assetId)) {
         previewFailed = true;
@@ -5007,6 +5122,8 @@ export function bootStudioWasmUi(): void {
       }
       inserting = true;
       const prevMaxId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
+      const prevExplorerMaxId = (state?.explorer || []).reduce((m, n) => Math.max(m, n.id), 0);
+      const beforeSkybox = currentSkyboxFaces;
       const hit = vp.raycastSurface
         ? vp.raycastSurface(cx, cy)
         : { ...raycastGroundPlane(cx, cy), nx: 0, ny: 1, nz: 0, hitId: 0 };
@@ -5018,8 +5135,32 @@ export function bootStudioWasmUi(): void {
       }
       const st = syncState();
       if (!st) return;
+      if (currentSkyboxFaces !== beforeSkybox) {
+        previewChangedSkybox = true;
+      }
       const newParts = (st.parts || []).filter((p) => p.id > prevMaxId);
       if (newParts.length === 0) {
+        const nonPartRoot =
+          st.selectedId > prevExplorerMaxId
+            ? st.selectedId
+            : (st.explorer || []).find((n) => n.id > prevExplorerMaxId)?.id || 0;
+        if (nonPartRoot > 0) {
+          previewRootId = nonPartRoot;
+          previewIsNonPart = true;
+          if (cancelled) {
+            deletePreview();
+            renderUi();
+            return;
+          }
+          if (finished) {
+            notifyExplorerInserted(nonPartRoot);
+            return;
+          }
+          if (!isInsideViewport(lastClientX, lastClientY)) {
+            deletePreview();
+          }
+          return;
+        }
         previewFailed = true;
         return;
       }
@@ -5027,11 +5168,17 @@ export function bootStudioWasmUi(): void {
       if (cancelled) {
         exp?.rbx_studio_wasm_ui_event(10, rootId, writeScratchString(''));
         exp?.rbx_studio_wasm_ui_event(9, 26, writeScratchString(''));
+        if (previewChangedSkybox) {
+          currentSkyboxFaces = prevSkyboxFaces ? { ...prevSkyboxFaces } : null;
+          vp.setSkyboxFaces?.(prevSkyboxFaces ? { ...prevSkyboxFaces } : DEFAULT_SKYBOX_FACES);
+          previewChangedSkybox = false;
+        }
         lastRenderKey = '';
         renderUi();
         return;
       }
       previewRootId = rootId;
+      previewIsNonPart = false;
       const cxAvg = newParts.reduce((s, p) => s + p.x, 0) / newParts.length;
       const cyAvg = newParts.reduce((s, p) => s + p.y, 0) / newParts.length;
       const czAvg = newParts.reduce((s, p) => s + p.z, 0) / newParts.length;
@@ -5040,7 +5187,9 @@ export function bootStudioWasmUi(): void {
         ox: p.x - cxAvg,
         oy: p.y - cyAvg,
         oz: p.z - czAvg,
+        hsx: p.sx * 0.5,
         hsy: p.sy * 0.5,
+        hsz: p.sz * 0.5,
       }));
       previewExclude = new Set(newParts.map((p) => p.id));
       if (finished) {
@@ -5061,6 +5210,7 @@ export function bootStudioWasmUi(): void {
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('keydown', onKey, true);
+      vp.setHoveredFace?.(null);
       pill.remove();
       setPlayIframeDragBypass(false);
     };
@@ -5070,10 +5220,29 @@ export function bootStudioWasmUi(): void {
       lastClientY = ev.clientY;
       curInViewport = isInsideViewport(ev.clientX, ev.clientY);
       const backInTb = isInsideToolbox(ev.clientX, ev.clientY);
+      if (isDecal) {
+        pill.style.display = '';
+        pill.style.left = `${ev.clientX + 12}px`;
+        pill.style.top = `${ev.clientY + 12}px`;
+        pill.style.opacity = backInTb ? '0.65' : '0.95';
+        if (curInViewport && !playMode) {
+          const hit = vp.raycastSurface
+            ? vp.raycastSurface(ev.clientX, ev.clientY)
+            : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+          vp.setHoveredFace?.(
+            hit.hitId > 0 ? { partId: hit.hitId, nx: hit.nx, ny: hit.ny, nz: hit.nz } : null,
+          );
+        } else {
+          vp.setHoveredFace?.(null);
+        }
+        return;
+      }
       if (curInViewport && !playMode) {
         if (previewRootId > 0) {
           pill.style.display = 'none';
-          movePreviewToCursor(ev.clientX, ev.clientY);
+          if (!previewIsNonPart) {
+            movePreviewToCursor(ev.clientX, ev.clientY);
+          }
         } else if (!inserting && !previewFailed) {
           pill.style.display = 'none';
           void beginPreviewInsert(ev.clientX, ev.clientY);
@@ -5105,6 +5274,39 @@ export function bootStudioWasmUi(): void {
       if (ev.key === 'Escape') {
         ev.preventDefault();
         onCancel();
+        return;
+      }
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (!isDecal && !previewIsNonPart && previewParts.length > 0 && !playMode) {
+        if (ev.key === 'r' || ev.key === 'R') {
+          ev.preventDefault();
+          dragRotY = (dragRotY + 90) % 360;
+          for (const pp of previewParts) {
+            const ox = pp.ox;
+            const oz = pp.oz;
+            pp.ox = oz;
+            pp.oz = -ox;
+            const hsx = pp.hsx;
+            pp.hsx = pp.hsz;
+            pp.hsz = hsx;
+          }
+          applyPreviewRotation();
+          movePreviewToCursor(lastClientX, lastClientY);
+        } else if (ev.key === 't' || ev.key === 'T') {
+          ev.preventDefault();
+          dragRotX = (dragRotX + 90) % 360;
+          for (const pp of previewParts) {
+            const oy = pp.oy;
+            const oz = pp.oz;
+            pp.oy = -oz;
+            pp.oz = oy;
+            const hsy = pp.hsy;
+            pp.hsy = pp.hsz;
+            pp.hsz = hsy;
+          }
+          applyPreviewRotation();
+          movePreviewToCursor(lastClientX, lastClientY);
+        }
       }
     };
 
@@ -5145,8 +5347,22 @@ export function bootStudioWasmUi(): void {
         toolboxCtrl?.recordRecent({ ...item, category: cat });
         return;
       }
+      if (isDecal) {
+        const hit = vp.raycastSurface
+          ? vp.raycastSurface(ev.clientX, ev.clientY)
+          : { ...raycastGroundPlane(ev.clientX, ev.clientY), nx: 0, ny: 1, nz: 0, hitId: 0 };
+        const face = normalToDecalFace(hit.nx, hit.ny, hit.nz);
+        void insertToolboxItem(item, hit.x, hit.y, hit.z, {
+          decalParentId: hit.hitId > 0 ? hit.hitId : 0,
+          decalFace: face,
+          decalNormal: { nx: hit.nx, ny: hit.ny, nz: hit.nz },
+        });
+        return;
+      }
       if (previewRootId > 0) {
-        movePreviewToCursor(ev.clientX, ev.clientY);
+        if (!previewIsNonPart) {
+          movePreviewToCursor(ev.clientX, ev.clientY);
+        }
         notifyExplorerInserted(previewRootId);
       } else if (!inserting && !previewFailed) {
         const hit = vp.raycastSurface
@@ -5175,7 +5391,7 @@ export function bootStudioWasmUi(): void {
             setPlayIframeDragBypass(true);
           }
         },
-        onPointerDrag: (item, ev) => startToolboxPointerDrag(item, ev),
+        onPointerDrag: (item, ev, el) => startToolboxPointerDrag(item, ev, el),
       });
     }
     return toolboxCtrl;
@@ -5260,9 +5476,40 @@ export function bootStudioWasmUi(): void {
 
   function extractSkyboxAndMeshes(bytes: Uint8Array, prevMaxPartId: number, rootId: number): void {
     const vp = glViewport as unknown as {
-      setSkyboxFaces?: (faces: Record<string, string>) => void;
+      setSkyboxFaces?: (faces: Record<string, string> | null) => void;
       setPartMesh?: (partId: number, spec: { meshUrl: string; textureUrl?: string; scale?: [number, number, number] }) => void;
     };
+    const applySkyboxFaces = (nextFaces: Record<string, string>) => {
+      if (Object.keys(nextFaces).length === 0) return;
+      currentSkyboxFaces = { ...nextFaces };
+      if (rootId > 0) skyboxFacesById.set(rootId, { ...nextFaces });
+      vp.setSkyboxFaces?.(nextFaces);
+    };
+
+    // 0. Prefer native WASM skybox JSON export if present.
+    let appliedWasmSky = false;
+    const skyPtr = exp?.rbx_studio_wasm_get_last_skybox_json?.() || 0;
+    if (skyPtr) {
+      const skyJson = readCString(skyPtr).trim();
+      if (skyJson) {
+        try {
+          const parsed = JSON.parse(skyJson) as Record<string, unknown>;
+          const wasmFaces: Record<string, string> = {};
+          for (const key of ['bk', 'dn', 'ft', 'lf', 'rt', 'up']) {
+            const raw = typeof parsed[key] === 'string' ? (parsed[key] as string) : '';
+            const mapped = raw ? mapAssetRefUrl(raw) : '';
+            if (mapped) wasmFaces[key] = mapped;
+          }
+          if (Object.keys(wasmFaces).length > 0) {
+            applySkyboxFaces(wasmFaces);
+            appliedWasmSky = true;
+          }
+        } catch {
+          // Fall back to XML/binary scan below if JSON is malformed.
+        }
+      }
+    }
+
     const isXml =
       bytes.length >= 6 &&
       new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 64)).trimStart().startsWith('<');
@@ -5279,16 +5526,16 @@ export function bootStudioWasmUi(): void {
     const faces: Record<string, string> = {};
     if (isXml) {
       const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      for (const [prop, key] of skyMap) {
-        const re = new RegExp(`<Content[^>]*name="${prop}"[^>]*>[\\s\\S]*?<url>\\s*([^<]+?)\\s*</url>`, 'i');
-        const m = xmlText.match(re);
-        if (m) {
-          const url = mapAssetRefUrl(m[1]);
-          if (url) faces[key] = url;
+      if (!appliedWasmSky) {
+        for (const [prop, key] of skyMap) {
+          const re = new RegExp(`<Content[^>]*name="${prop}"[^>]*>[\\s\\S]*?<url>\\s*([^<]+?)\\s*</url>`, 'i');
+          const m = xmlText.match(re);
+          if (m) {
+            const url = mapAssetRefUrl(m[1]);
+            if (url) faces[key] = url;
+          }
         }
-      }
-      if (Object.keys(faces).length > 0) {
-        vp.setSkyboxFaces?.(faces);
+        applySkyboxFaces(faces);
       }
 
       // 2. SpecialMesh items (MeshId, TextureId, Scale) matched to newly inserted Parts
@@ -5349,19 +5596,27 @@ export function bootStudioWasmUi(): void {
           }
         }
       }
-    } else {
+    } else if (!appliedWasmSky) {
       // Binary .rbxm Skybox extraction
       for (const [prop, key] of skyMap) {
         const url = extractBinaryPropAssetUrl(bytes, prop);
         if (url) faces[key] = url;
       }
-      if (Object.keys(faces).length > 0) {
-        vp.setSkyboxFaces?.(faces);
-      }
+      applySkyboxFaces(faces);
     }
   }
 
-  async function insertToolboxItem(item: ToolboxItem, dropX: number, dropY: number, dropZ: number): Promise<boolean> {
+  async function insertToolboxItem(
+    item: ToolboxItem,
+    dropX: number,
+    dropY: number,
+    dropZ: number,
+    opts?: {
+      decalParentId?: number;
+      decalFace?: 'Front' | 'Back' | 'Left' | 'Right' | 'Top' | 'Bottom';
+      decalNormal?: { nx: number; ny: number; nz: number };
+    },
+  ): Promise<boolean> {
     const cat = item.category || toolboxCtrl?.getState().category || 'models';
     const assetId = Number(item.assetId || 0);
     const assetTypeId = Number(item.assetTypeId || 0);
@@ -5474,14 +5729,35 @@ export function bootStudioWasmUi(): void {
     }
 
     if (assetTypeId === 13 || cat === 'decals') {
-      dispatchEvent(24, 0, 'Decal');
+      const parentId = opts?.decalParentId && opts.decalParentId > 0 ? opts.decalParentId : 0;
+      const face =
+        opts?.decalFace ||
+        (opts?.decalNormal
+          ? normalToDecalFace(opts.decalNormal.nx, opts.decalNormal.ny, opts.decalNormal.nz)
+          : 'Front');
+      dispatchEvent(24, parentId, 'Decal');
       const selId = state?.selectedId || 0;
       if (selId >= 100) {
         if (cleanName) dispatchEvent(16, selId, cleanName);
         if (assetId > 0) dispatchEvent(19, selId, `texture=rbxassetid://${assetId}`);
+        if (parentId > 0) dispatchEvent(19, selId, `face=${face}`);
         notifyExplorerInserted(selId);
       }
+      if (parentId > 0 && assetId > 0) {
+        const vpDecal = glViewport as unknown as {
+          setPartDecal?: (
+            partId: number,
+            spec: { face: string; textureUrl: string; transparency?: number } | null,
+          ) => void;
+        };
+        vpDecal.setPartDecal?.(parentId, {
+          face,
+          textureUrl: `/v1/asset/?id=${assetId}`,
+        });
+      }
       toolboxCtrl?.recordRecent({ ...item, category: cat });
+      viewportDirty = true;
+      glViewport.markDirty();
       return true;
     }
 
@@ -5505,9 +5781,17 @@ export function bootStudioWasmUi(): void {
     const bytes = fetchRes.bytes;
 
     if (dropX === 0 && dropZ === 0) {
-      dropX = 8;
-      dropY = 2.0;
-      dropZ = 0;
+      const r = viewportWrap.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        const centerHit = glViewport.raycastGround(r.left + r.width / 2, r.top + r.height / 2);
+        dropX = centerHit.x;
+        dropY = centerHit.y;
+        dropZ = centerHit.z;
+      } else {
+        dropX = 8;
+        dropY = 2.0;
+        dropZ = 0;
+      }
     }
 
     exp.rbx_wasm_reset_arena();
@@ -9511,16 +9795,18 @@ export function bootStudioWasmUi(): void {
     const bodyHost = document.createElement('div');
     bodyHost.style.cssText = 'flex:1 1 auto;min-height:0;overflow:auto;';
 
-    if (modalName === 'asset_importer' || modalName === 'rig_builder' || modalName === 'manage_collaborators') {
+    if (modalName === 'asset_importer') {
+      frame.style.background = 'var(--st-surface, #f3f3f3)';
+    }
+
+    if (modalName === 'rig_builder' || modalName === 'manage_collaborators') {
       const header = document.createElement('div');
       header.style.cssText =
         'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--st-border,#3f3f46);font-weight:600;font-size:13px;';
       const titleText =
-        modalName === 'asset_importer'
-          ? 'Import 3D'
-          : modalName === 'rig_builder'
-            ? 'Rig Builder'
-            : 'Manage Collaborators';
+        modalName === 'rig_builder'
+          ? 'Rig Builder'
+          : 'Manage Collaborators';
       const titleSpan = document.createElement('span');
       titleSpan.textContent = titleText;
       const closeBtn = document.createElement('button');

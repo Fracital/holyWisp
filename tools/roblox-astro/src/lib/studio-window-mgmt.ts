@@ -703,42 +703,60 @@ function injectWindowMgmtStyles(): void {
   display: none;
 }
 
-/* Live Drag Ghost & Drop Preview Highlight */
+/* Live Drag Ghost & Drop Preview Highlight (QtitanDocking parity) */
 .st-wm-ghost {
   position: fixed;
   z-index: 4000;
   pointer-events: none;
-  border: 1px solid var(--st-accent, #2f6fbf);
-  border-radius: 3px;
-  background: var(--st-dock-bg, #ffffff);
-  opacity: 0.78;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--st-dock-title-border, #b6b6b6);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
+#studio-app[data-theme="dark"] .st-wm-ghost,
+body[data-theme="dark"] .st-wm-ghost,
+[data-theme="dark"] .st-wm-ghost {
+  background: rgba(48, 48, 51, 0.78);
+  border-color: var(--st-dock-title-border, #3a3a3d);
+}
+
 .st-wm-ghost-title {
   flex: 0 0 23px;
   height: 23px;
-  padding: 0 8px;
-  background: var(--st-accent, #2f6fbf);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 500;
+  padding: 0 6px 0 8px;
+  background: var(--st-dock-title-bg, #e3e3e3);
+  color: var(--st-dock-title-fg, #1e1e1e);
+  border-bottom: 1px solid var(--st-dock-title-border, #cbcbce);
+  font-size: 11px;
+  font-weight: 400;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+}
+
+.st-wm-ghost-close {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--st-dock-title-fg, #1e1e1e);
+  opacity: 0.55;
+  padding: 0 2px;
 }
 
 .st-wm-drop-preview {
   position: fixed;
   z-index: 3900;
   pointer-events: none;
-  background: rgba(0, 120, 212, 0.22);
-  border: 2px solid #0078d4;
-  border-radius: 2px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
-  transition: left 60ms ease, top 60ms ease, width 60ms ease, height 60ms ease;
+  background: rgba(0, 120, 212, 0.20);
+  border: 1px solid #0078d4;
+  border-radius: 1px;
+  box-shadow: none;
+  transition: left 55ms ease, top 55ms ease, width 55ms ease, height 55ms ease;
 }
 
 /* QtitanDocking 5-Way Dock Compass Overlay */
@@ -751,8 +769,8 @@ function injectWindowMgmtStyles(): void {
 
 .st-wm-compass-local {
   position: fixed;
-  width: 112px;
-  height: 112px;
+  width: 100px;
+  height: 100px;
   pointer-events: none;
 }
 
@@ -760,39 +778,59 @@ function injectWindowMgmtStyles(): void {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 82px;
-  height: 82px;
+  width: 76px;
+  height: 76px;
   transform: translate(-50%, -50%) rotate(45deg);
-  border-radius: 8px;
-  border: 1px solid rgba(0, 120, 212, 0.45);
-  background: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  border-radius: 6px;
+  border: 1px solid rgba(160, 166, 174, 0.85);
+  background: rgba(240, 242, 245, 0.88);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
+}
+
+#studio-app[data-theme="dark"] .st-wm-compass-local-bg,
+body[data-theme="dark"] .st-wm-compass-local-bg,
+[data-theme="dark"] .st-wm-compass-local-bg {
+  border-color: rgba(90, 90, 98, 0.85);
+  background: rgba(38, 38, 42, 0.90);
 }
 
 .st-wm-compass-btn {
   position: fixed;
-  width: 30px;
-  height: 30px;
-  border-radius: 4px;
-  border: 1px solid rgba(0, 120, 212, 0.65);
-  background: var(--st-dock-title-bg, #f0f4f8);
-  color: var(--st-fg, #1f1f1f);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+  width: 28px;
+  height: 28px;
+  border-radius: 3px;
+  border: 1px solid #b8bcc2;
+  background: #f5f5f5;
+  color: #4a4a4f;
+  --st-wm-marker-accent: #0078d4;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
-  opacity: 0.94;
-  transition: background 70ms ease, color 70ms ease, transform 70ms ease;
+  padding: 0;
+  transition: background 60ms ease, border-color 60ms ease, color 60ms ease;
+}
+
+#studio-app[data-theme="dark"] .st-wm-compass-btn,
+body[data-theme="dark"] .st-wm-compass-btn,
+[data-theme="dark"] .st-wm-compass-btn {
+  border-color: #55555a;
+  background: #323236;
+  color: #c8c8ce;
+  --st-wm-marker-accent: #3b9eff;
+}
+
+.st-wm-compass-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .st-wm-compass-btn.is-hot {
   background: #0078d4;
   color: #ffffff;
   border-color: #005a9e;
-  transform: scale(1.08);
-  opacity: 1;
+  --st-wm-marker-accent: #ffffff;
 }
 
 .st-wm-doctab-dragging {
@@ -806,7 +844,6 @@ function injectWindowMgmtStyles(): void {
   pointer-events: none;
   z-index: 4100;
   border-radius: 1px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 
 /* Titlebar Right-Click Context Menu */
@@ -2193,6 +2230,40 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     anchorRect: DOMRect | { left: number; top: number; width: number; height: number; right: number; bottom: number };
   }
 
+  function makeDockMarkerSvg(dir: 'left' | 'right' | 'top' | 'bottom' | 'center'): string {
+    if (dir === 'center') {
+      return (
+        '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+        '<rect x="2" y="2.5" width="12" height="9" rx="1" stroke="currentColor" stroke-width="1"/>' +
+        '<rect x="2" y="11.5" width="5.5" height="2.5" rx="0.5" fill="var(--st-wm-marker-accent)"/>' +
+        '<rect x="8.5" y="11.5" width="5.5" height="2.5" rx="0.5" stroke="currentColor" stroke-width="0.9"/>' +
+        '</svg>'
+      );
+    }
+    let strip = '';
+    let arrow = '';
+    if (dir === 'left') {
+      strip = '<rect x="2.5" y="3" width="4" height="10" fill="var(--st-wm-marker-accent)"/>';
+      arrow = '<path d="M11 6L8.5 8L11 10Z" fill="var(--st-wm-marker-accent)"/>';
+    } else if (dir === 'right') {
+      strip = '<rect x="9.5" y="3" width="4" height="10" fill="var(--st-wm-marker-accent)"/>';
+      arrow = '<path d="M5 6L7.5 8L5 10Z" fill="var(--st-wm-marker-accent)"/>';
+    } else if (dir === 'top') {
+      strip = '<rect x="2.5" y="3" width="11" height="3.5" fill="var(--st-wm-marker-accent)"/>';
+      arrow = '<path d="M6 10.5L8 8L10 10.5Z" fill="var(--st-wm-marker-accent)"/>';
+    } else {
+      strip = '<rect x="2.5" y="9.5" width="11" height="3.5" fill="var(--st-wm-marker-accent)"/>';
+      arrow = '<path d="M6 5.5L8 8L10 5.5Z" fill="var(--st-wm-marker-accent)"/>';
+    }
+    return (
+      '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<rect x="2" y="2.5" width="12" height="11" rx="1" stroke="currentColor" stroke-width="1"/>' +
+      strip +
+      arrow +
+      '</svg>'
+    );
+  }
+
   function createCompass(): CompassState {
     const root = document.createElement('div');
     root.className = 'st-wm-compass';
@@ -2206,13 +2277,13 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     };
     const cx = wsRect.left + wsRect.width / 2;
     const cy = wsRect.top + wsRect.height / 2;
-    const size = 30;
+    const size = 28;
 
-    // Outer workspace edge arrows (left, right, bottom)
-    const outerDefs: Array<{ dir: 'left' | 'right' | 'bottom'; x: number; y: number; glyph: string }> = [
-      { dir: 'left', x: wsRect.left + 18, y: cy - size / 2, glyph: '<' },
-      { dir: 'right', x: wsRect.right - 18 - size, y: cy - size / 2, glyph: '>' },
-      { dir: 'bottom', x: cx - size / 2, y: wsRect.bottom - 18 - size, glyph: 'v' },
+    // Outer workspace edge markers (left, right, bottom)
+    const outerDefs: Array<{ dir: 'left' | 'right' | 'bottom'; x: number; y: number }> = [
+      { dir: 'left', x: wsRect.left + 10, y: cy - size / 2 },
+      { dir: 'right', x: wsRect.right - 10 - size, y: cy - size / 2 },
+      { dir: 'bottom', x: cx - size / 2, y: wsRect.bottom - 10 - size },
     ];
 
     const outerButtons: CompassButton[] = outerDefs.map((d) => {
@@ -2220,7 +2291,7 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       btn.className = 'st-wm-compass-btn';
       btn.style.left = `${Math.round(d.x)}px`;
       btn.style.top = `${Math.round(d.y)}px`;
-      btn.textContent = d.glyph;
+      btn.innerHTML = makeDockMarkerSvg(d.dir);
       root.appendChild(btn);
       return {
         el: btn,
@@ -2237,23 +2308,23 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
     bg.className = 'st-wm-compass-local-bg';
     localWrap.appendChild(bg);
 
-    const localDirs: Array<{ dir: 'top' | 'bottom' | 'left' | 'right' | 'center'; glyph: string }> = [
-      { dir: 'top', glyph: '^' },
-      { dir: 'bottom', glyph: 'v' },
-      { dir: 'left', glyph: '<' },
-      { dir: 'right', glyph: '>' },
-      { dir: 'center', glyph: '+' },
+    const localDirs: Array<'top' | 'bottom' | 'left' | 'right' | 'center'> = [
+      'top',
+      'bottom',
+      'left',
+      'right',
+      'center',
     ];
 
-    const localButtons: CompassButton[] = localDirs.map((d) => {
+    const localButtons: CompassButton[] = localDirs.map((dir) => {
       const btn = document.createElement('div');
       btn.className = 'st-wm-compass-btn';
-      btn.textContent = d.glyph;
+      btn.innerHTML = makeDockMarkerSvg(dir);
       localWrap.appendChild(btn);
       return {
         el: btn,
         scope: 'local',
-        dir: d.dir,
+        dir,
         rect: { x: 0, y: 0, w: size, h: size },
       };
     });
@@ -2280,12 +2351,12 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
   ): void {
     compass.anchorRect = rect;
     compass.anchorPanelId = anchorPanelId;
-    const size = 30;
-    const offset = 36;
+    const size = 28;
+    const offset = 32;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    compass.localWrap.style.left = `${Math.round(cx - 56)}px`;
-    compass.localWrap.style.top = `${Math.round(cy - 56)}px`;
+    compass.localWrap.style.left = `${Math.round(cx - 50)}px`;
+    compass.localWrap.style.top = `${Math.round(cy - 50)}px`;
 
     for (const cb of compass.localButtons) {
       let x = cx - size / 2;
@@ -2619,7 +2690,13 @@ export function installStudioWindowManager(opts: StudioWindowManagerOptions = {}
       ghostEl.style.height = `${Math.round(ghostH)}px`;
       const gt = document.createElement('div');
       gt.className = 'st-wm-ghost-title';
-      gt.textContent = getPanelTitle(panelId);
+      const gtText = document.createElement('span');
+      gtText.textContent = getPanelTitle(panelId);
+      const gtClose = document.createElement('span');
+      gtClose.className = 'st-wm-ghost-close';
+      gtClose.textContent = '\u00d7';
+      gt.appendChild(gtText);
+      gt.appendChild(gtClose);
       ghostEl.appendChild(gt);
       document.body.appendChild(ghostEl);
 

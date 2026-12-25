@@ -27,6 +27,8 @@ extern void rbx_ui_driver_set_dirty(void);
 extern uint32_t rbx_ui_driver_part_capacity_left(void);
 extern void rbx_ui_driver_clear_scene(void);
 extern uint32_t rbx_ui_driver_service_id(const char *class_name);
+void rbx_rbxm_reset_skybox(void);
+const char *rbx_studio_wasm_get_last_skybox_json(void);
 
 /* Freestanding libc provided by wasm_host_api.c */
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -76,16 +78,145 @@ typedef struct InsClassEntry {
 	uint32_t raw_count;
 } InsClassEntry;
 
+#define INS_SKY_URL_LEN  256u
+#define INS_SKY_JSON_CAP 3072u
+
+typedef struct InsSkyInfo {
+	uint8_t present;
+	char bk[INS_SKY_URL_LEN];
+	char dn[INS_SKY_URL_LEN];
+	char ft[INS_SKY_URL_LEN];
+	char lf[INS_SKY_URL_LEN];
+	char rt[INS_SKY_URL_LEN];
+	char up[INS_SKY_URL_LEN];
+	char sun[INS_SKY_URL_LEN];
+	char moon[INS_SKY_URL_LEN];
+	uint8_t celestial_shown;
+	int32_t star_count;
+} InsSkyInfo;
+
 typedef struct InsCtx {
 	InsNode nodes[INS_MAX_NODES];
 	uint32_t node_count;
 	InsClassEntry classes[INS_MAX_CLASSES];
 	uint32_t class_count;
 	uint8_t truncated;
+	InsSkyInfo sky;
 } InsCtx;
 
 /* Static scratch context to avoid blowing the WASM stack. */
 static InsCtx g_ins;
+static char g_last_skybox_json[INS_SKY_JSON_CAP];
+
+void rbx_rbxm_reset_skybox(void) {
+	g_last_skybox_json[0] = '\0';
+}
+
+const char *rbx_studio_wasm_get_last_skybox_json(void) {
+	return g_last_skybox_json;
+}
+
+static void ins_sky_init_defaults(InsSkyInfo *sky) {
+	memset(sky, 0, sizeof(*sky));
+	sky->celestial_shown = 1u;
+	sky->star_count = 3000;
+}
+
+static void ins_jb_putc(char *buf, size_t cap, size_t *pos, char c) {
+	if (*pos + 1u < cap) {
+		buf[*pos] = c;
+		(*pos)++;
+	}
+}
+
+static void ins_jb_raw(char *buf, size_t cap, size_t *pos, const char *s) {
+	while (*s != '\0' && *pos + 1u < cap) {
+		buf[*pos] = *s++;
+		(*pos)++;
+	}
+}
+
+static void ins_jb_str(char *buf, size_t cap, size_t *pos, const char *s) {
+	static const char k_hex[] = "0123456789abcdef";
+	ins_jb_putc(buf, cap, pos, '"');
+	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p != '\0'; ++p) {
+		unsigned char c = *p;
+		if (c == '"') {
+			ins_jb_raw(buf, cap, pos, "\\\"");
+		} else if (c == '\\') {
+			ins_jb_raw(buf, cap, pos, "\\\\");
+		} else if (c == '\b') {
+			ins_jb_raw(buf, cap, pos, "\\b");
+		} else if (c == '\f') {
+			ins_jb_raw(buf, cap, pos, "\\f");
+		} else if (c == '\n') {
+			ins_jb_raw(buf, cap, pos, "\\n");
+		} else if (c == '\r') {
+			ins_jb_raw(buf, cap, pos, "\\r");
+		} else if (c == '\t') {
+			ins_jb_raw(buf, cap, pos, "\\t");
+		} else if (c < 0x20u) {
+			ins_jb_raw(buf, cap, pos, "\\u00");
+			ins_jb_putc(buf, cap, pos, k_hex[(c >> 4) & 0x0Fu]);
+			ins_jb_putc(buf, cap, pos, k_hex[c & 0x0Fu]);
+		} else {
+			ins_jb_putc(buf, cap, pos, (char)c);
+		}
+	}
+	ins_jb_putc(buf, cap, pos, '"');
+}
+
+static void ins_jb_i32(char *buf, size_t cap, size_t *pos, int32_t v) {
+	char tmp[16];
+	snprintf(tmp, sizeof(tmp), "%d", (int)v);
+	ins_jb_raw(buf, cap, pos, tmp);
+}
+
+static void ins_build_skybox_json(const InsSkyInfo *sky) {
+	if (!sky || !sky->present) {
+		g_last_skybox_json[0] = '\0';
+		return;
+	}
+	size_t pos = 0u;
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, "{\"bk\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->bk);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"dn\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->dn);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"ft\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->ft);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"lf\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->lf);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"rt\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->rt);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"up\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->up);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"sun\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->sun);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"moon\":");
+	ins_jb_str(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->moon);
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"celestial\":");
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->celestial_shown ? "true" : "false");
+	ins_jb_raw(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, ",\"stars\":");
+	ins_jb_i32(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, sky->star_count);
+	ins_jb_putc(g_last_skybox_json, INS_SKY_JSON_CAP, &pos, '}');
+	g_last_skybox_json[pos] = '\0';
+}
+
+static uint32_t root_service_parent_for_class(const char *cls) {
+	if (!cls) return ID_WORKSPACE;
+	if (strcmp(cls, "Sky") == 0 || strcmp(cls, "Atmosphere") == 0 || strcmp(cls, "Clouds") == 0 ||
+	    strcmp(cls, "BloomEffect") == 0 || strcmp(cls, "BlurEffect") == 0 ||
+	    strcmp(cls, "ColorCorrectionEffect") == 0 || strcmp(cls, "SunRaysEffect") == 0 ||
+	    strcmp(cls, "DepthOfFieldEffect") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("Lighting");
+		return id ? id : ID_WORKSPACE;
+	}
+	if (strcmp(cls, "ScreenGui") == 0) {
+		uint32_t id = rbx_ui_driver_service_id("StarterGui");
+		return id ? id : ID_WORKSPACE;
+	}
+	return ID_WORKSPACE;
+}
 
 /* ---- Standard Roblox BrickColor RGB table (matching src/apps/rcc_rooms.c) ---- */
 static void brickcolor_to_rgb(int32_t id, uint8_t *r, uint8_t *g, uint8_t *b) {
@@ -406,7 +537,6 @@ static uint32_t is_priority_class(const char *cls) {
 static uint32_t is_nonvisual_leaf_class(const char *cls) {
 	if (!cls) return 0u;
 	return (strcmp(cls, "Script") == 0 || strcmp(cls, "LocalScript") == 0 || strcmp(cls, "ModuleScript") == 0 ||
-	        strcmp(cls, "Decal") == 0 || strcmp(cls, "Texture") == 0 || strcmp(cls, "Sound") == 0 ||
 	        strcmp(cls, "Attachment") == 0 || strcmp(cls, "Weld") == 0 || strcmp(cls, "WeldConstraint") == 0 ||
 	        strcmp(cls, "Snap") == 0 || strcmp(cls, "Motor6D") == 0 || strcmp(cls, "Motor") == 0 ||
 	        strcmp(cls, "Glue") == 0 || strcmp(cls, "ManualWeld") == 0 || strcmp(cls, "ManualGlue") == 0 ||
@@ -581,6 +711,9 @@ static bool ins_on_inst(void *ctx, uint32_t class_index, const char *class_name,
 
 	uint32_t start = ic->node_count;
 	uint32_t added = 0u;
+	if (ins_eq_n(class_name, class_name_len, "Sky") && count > 0u) {
+		ic->sky.present = 1u;
+	}
 	for (uint32_t i = 0u; i < count; ++i) {
 		if (ic->node_count >= INS_MAX_NODES) {
 			ic->truncated = 1u;
@@ -614,6 +747,37 @@ static bool ins_on_prop(void *ctx, uint32_t class_index, const char *prop_name, 
 	size_t rem = payload_len - 1u;
 	uint32_t n = ce->node_count;
 	uint32_t stride = (ce->raw_count >= n) ? ce->raw_count : n;
+
+	if (strcmp(ic->nodes[ce->node_start].class_name, "Sky") == 0) {
+		ic->sky.present = 1u;
+		if (ptype == 0x01u && rem >= 4u) {
+			uint32_t slen = read_u32_le(p);
+			if (slen <= rem - 4u) {
+				const char *sv = (const char *)(p + 4u);
+				if (ins_eq_n(prop_name, prop_name_len, "SkyboxBk")) {
+					ins_copy_n(ic->sky.bk, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxDn")) {
+					ins_copy_n(ic->sky.dn, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxFt")) {
+					ins_copy_n(ic->sky.ft, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxLf")) {
+					ins_copy_n(ic->sky.lf, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxRt")) {
+					ins_copy_n(ic->sky.rt, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SkyboxUp")) {
+					ins_copy_n(ic->sky.up, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "SunTextureId")) {
+					ins_copy_n(ic->sky.sun, INS_SKY_URL_LEN, sv, slen);
+				} else if (ins_eq_n(prop_name, prop_name_len, "MoonTextureId")) {
+					ins_copy_n(ic->sky.moon, INS_SKY_URL_LEN, sv, slen);
+				}
+			}
+		} else if (ptype == 0x02u && rem >= 1u && ins_eq_n(prop_name, prop_name_len, "CelestialBodiesShown")) {
+			ic->sky.celestial_shown = (p[0] != 0u) ? 1u : 0u;
+		} else if (ptype == 0x03u && rem >= (size_t)stride * 4u && ins_eq_n(prop_name, prop_name_len, "StarCount")) {
+			ic->sky.star_count = read_interleaved_i32_zigzag(p, stride, 0u);
+		}
+	}
 
 	if (ptype == 0x01u && ins_eq_n(prop_name, prop_name_len, "Name")) {
 		size_t off = 0u;
@@ -1059,6 +1223,9 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 					idx = (int32_t)ic->node_count;
 					InsNode *nd = &ic->nodes[ic->node_count++];
 					init_node_defaults(nd, next_ref++, cls, cls_len);
+					if (strcmp(nd->class_name, "Sky") == 0) {
+						ic->sky.present = 1u;
+					}
 					if (depth > 0u && stack[depth - 1u] >= 0) {
 						nd->parent_ref = ic->nodes[stack[depth - 1u]].ref;
 					}
@@ -1089,7 +1256,7 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			if (!xml_get_attr(s + as, ae - as, "name", &pn, &pn_len)) continue;
 
 			if (ins_eq_n(tag, tlen, "Vector3") || ins_eq_n(tag, tlen, "CoordinateFrame") ||
-			    ins_eq_n(tag, tlen, "Color3")) {
+			    ins_eq_n(tag, tlen, "Color3") || ins_eq_n(tag, tlen, "Content")) {
 				if (!self_close) {
 					ins_copy_n(prop_tag, sizeof(prop_tag), tag, tlen);
 					ins_copy_n(prop_name, sizeof(prop_name), pn, pn_len);
@@ -1121,6 +1288,33 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 
 			if (ins_eq_n(tag, tlen, "string") && ins_eq_n(pn, pn_len, "Name")) {
 				(void)xml_unescape(cur->name, INS_NAME_LEN, val, vlen);
+			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "string")) {
+				if (ins_eq_n(pn, pn_len, "SkyboxBk")) {
+					(void)xml_unescape(ic->sky.bk, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SkyboxDn")) {
+					(void)xml_unescape(ic->sky.dn, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SkyboxFt")) {
+					(void)xml_unescape(ic->sky.ft, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SkyboxLf")) {
+					(void)xml_unescape(ic->sky.lf, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SkyboxRt")) {
+					(void)xml_unescape(ic->sky.rt, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SkyboxUp")) {
+					(void)xml_unescape(ic->sky.up, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "SunTextureId")) {
+					(void)xml_unescape(ic->sky.sun, INS_SKY_URL_LEN, val, vlen);
+				} else if (ins_eq_n(pn, pn_len, "MoonTextureId")) {
+					(void)xml_unescape(ic->sky.moon, INS_SKY_URL_LEN, val, vlen);
+				}
+			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "bool") &&
+			           ins_eq_n(pn, pn_len, "CelestialBodiesShown")) {
+				ic->sky.celestial_shown = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
+			} else if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "int") &&
+			           ins_eq_n(pn, pn_len, "StarCount")) {
+				uint32_t sc = 0u;
+				if (xml_parse_u32_range(val, vlen, &sc)) {
+					ic->sky.star_count = (int32_t)sc;
+				}
 			} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "Anchored")) {
 				cur->anchored = (vlen >= 4u && memcmp(val, "true", 4u) == 0) ? 1u : 0u;
 			} else if (ins_eq_n(tag, tlen, "bool") && ins_eq_n(pn, pn_len, "CanCollide")) {
@@ -1158,6 +1352,28 @@ static int parse_rbxmx(InsCtx *ic, const uint8_t *data, uint32_t len) {
 			size_t vs = pos;
 			while (pos < n && s[pos] != '<') pos++;
 			size_t vlen = pos - vs;
+			if (strcmp(prop_tag, "Content") == 0) {
+				if (strcmp(cur->class_name, "Sky") == 0 && ins_eq_n(tag, tlen, "url")) {
+					if (strcmp(prop_name, "SkyboxBk") == 0) {
+						(void)xml_unescape(ic->sky.bk, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SkyboxDn") == 0) {
+						(void)xml_unescape(ic->sky.dn, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SkyboxFt") == 0) {
+						(void)xml_unescape(ic->sky.ft, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SkyboxLf") == 0) {
+						(void)xml_unescape(ic->sky.lf, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SkyboxRt") == 0) {
+						(void)xml_unescape(ic->sky.rt, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SkyboxUp") == 0) {
+						(void)xml_unescape(ic->sky.up, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "SunTextureId") == 0) {
+						(void)xml_unescape(ic->sky.sun, INS_SKY_URL_LEN, s + vs, vlen);
+					} else if (strcmp(prop_name, "MoonTextureId") == 0) {
+						(void)xml_unescape(ic->sky.moon, INS_SKY_URL_LEN, s + vs, vlen);
+					}
+				}
+				continue;
+			}
 			float fv = 0.0f;
 			if (!xml_parse_float_range(s + vs, vlen, &fv)) continue;
 			if (ins_eq_n(tag, tlen, "X")) {
@@ -1217,6 +1433,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		(void)rbx_studio_wasm_init();
 	}
 	rbx_wasm_host_set_last_error("");
+	rbx_rbxm_reset_skybox();
 
 	if (!data || len < 8u) {
 		rbx_wasm_host_set_last_error("Empty or truncated RBXM/RBXMX buffer");
@@ -1224,6 +1441,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	}
 
 	memset(&g_ins, 0, sizeof(g_ins));
+	ins_sky_init_defaults(&g_ins.sky);
 
 	if (memcmp(data, HW_RBXM_MAGIC, HW_RBXM_MAGIC_LEN) == 0) {
 		InsMemStream ms = {data, len, 0u};
@@ -1311,7 +1529,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 
 	rbx_ui_driver_push_undo();
 
-	/* Topological insertion: parents before children, roots attached to Workspace. */
+	/* Topological insertion: parents before children; roots use smart service parenting. */
 	uint32_t root_id = 0u;
 	uint32_t inserted = 0u;
 
@@ -1321,13 +1539,18 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			InsNode *nd = &g_ins.nodes[i];
 			if (nd->inserted_id != 0u) continue;
 
+			uint8_t is_root = 1u;
 			uint32_t pid = ID_WORKSPACE;
 			if (nd->parent_ref >= 0) {
 				InsNode *par = find_node_by_ref(&g_ins, nd->parent_ref);
 				if (par) {
 					if (par->inserted_id == 0u) continue; /* wait for parent */
 					pid = par->inserted_id;
+					is_root = 0u;
 				}
+			}
+			if (is_root) {
+				pid = root_service_parent_for_class(nd->class_name);
 			}
 			float px = is_part_class(nd->class_name) ? (nd->x + off_x) : drop_x;
 			float py = is_part_class(nd->class_name) ? (nd->y + off_y) : drop_y;
@@ -1343,21 +1566,22 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			nd->inserted_id = id;
 			inserted++;
 			progress++;
-			if (root_id == 0u && pid == ID_WORKSPACE) {
+			if (root_id == 0u && is_root) {
 				root_id = id;
 			}
 		}
 		if (progress == 0u) break;
 	}
 
-	/* Insert any remaining nodes whose parent links had cycles/missing refs under Workspace. */
+	/* Insert any remaining nodes whose parent links had cycles/missing refs using smart service parenting. */
 	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 		InsNode *nd = &g_ins.nodes[i];
 		if (nd->inserted_id != 0u) continue;
+		uint32_t pid = root_service_parent_for_class(nd->class_name);
 		float px = is_part_class(nd->class_name) ? (nd->x + off_x) : drop_x;
 		float py = is_part_class(nd->class_name) ? (nd->y + off_y) : drop_y;
 		float pz = is_part_class(nd->class_name) ? (nd->z + off_z) : drop_z;
-		uint32_t id = rbx_ui_driver_add_node(ID_WORKSPACE, nd->name, nd->class_name, px, py, pz, nd->sx, nd->sy, nd->sz,
+		uint32_t id = rbx_ui_driver_add_node(pid, nd->name, nd->class_name, px, py, pz, nd->sx, nd->sy, nd->sz,
 		                                     nd->r, nd->g, nd->b, nd->transparency, nd->anchored, nd->can_collide);
 		if (!id) {
 			g_ins.truncated = 1u;
@@ -1376,6 +1600,7 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		return 0u;
 	}
 
+	ins_build_skybox_json(&g_ins.sky);
 	rbx_ui_driver_select(root_id);
 	rbx_ui_driver_set_dirty();
 	return root_id;
@@ -1435,7 +1660,9 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		return 0u;
 	}
 
+	rbx_rbxm_reset_skybox();
 	memset(&g_ins, 0, sizeof(g_ins));
+	ins_sky_init_defaults(&g_ins.sky);
 
 	if (memcmp(data, HW_RBXM_MAGIC, HW_RBXM_MAGIC_LEN) == 0) {
 		InsMemStream ms = {data, len, 0u};
@@ -1587,6 +1814,7 @@ uint32_t rbx_rbxm_load_place(const uint8_t *data, uint32_t len) {
 		}
 	}
 
+	ins_build_skybox_json(&g_ins.sky);
 	rbx_ui_driver_select(ID_WORKSPACE);
 	return inserted;
 }

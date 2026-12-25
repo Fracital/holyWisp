@@ -122,6 +122,21 @@ export interface StudioSkyboxFacesSpec {
   up?: string;
 }
 
+export type StudioDecalFace = 'Front' | 'Back' | 'Left' | 'Right' | 'Top' | 'Bottom';
+
+export interface StudioPartDecalSpec {
+  face: StudioDecalFace;
+  textureUrl: string;
+  transparency?: number;
+}
+
+export interface StudioHoveredFaceTarget {
+  partId: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 export interface StudioLuauAdornment {
   kind: 'box' | 'cylinder' | 'cone' | 'sphere' | 'selection_box' | 'pivot_ring';
   x: number; y: number; z: number;
@@ -190,7 +205,9 @@ export interface StudioWebGLViewportHandle {
   setCustomPartGeometry: (partId: number, vertices: Float32Array, normals: Float32Array) => void;
   setTerrainEngine: (engine: StudioTerrainEngine | null) => void;
   setTerrainBrush: (brush: TerrainBrushState | null) => void;
-  setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
+  setSkyboxFaces: (faces: StudioSkyboxFacesSpec | null) => void;
+  setPartDecal: (partId: number, spec: StudioPartDecalSpec | null) => void;
+  setHoveredFace: (target: StudioHoveredFaceTarget | null) => void;
   setLuauAdornments: (list: StudioLuauAdornment[]) => void;
   setLightingOverrides?: (overrides: StudioLightingOverrides | null) => void;
   getLightingState?: () => ResolvedLightingFxState;
@@ -1102,6 +1119,37 @@ void main() {
   fragColor = uColor;
 }`;
 
+const DECAL_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+uniform mat4 uVP;
+uniform mat4 uModel;
+out vec2 vUv;
+void main() {
+  vUv = aUv;
+  gl_Position = uVP * uModel * vec4(aPos, 1.0);
+}`;
+
+const DECAL_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uTex;
+uniform float uAlpha;
+uniform int uUseTex;
+uniform vec4 uSolidColor;
+void main() {
+  if (uUseTex == 1) {
+    vec4 t = texture(uTex, vUv);
+    float a = t.a * uAlpha;
+    if (a < 0.01) discard;
+    fragColor = vec4(t.rgb, a);
+  } else {
+    fragColor = vec4(uSolidColor.rgb, uSolidColor.a * uAlpha);
+  }
+}`;
+
 const OVERLAY_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aPos;
@@ -1524,6 +1572,8 @@ export function createStudioWebGLViewport(
       setTerrainEngine: () => {},
       setTerrainBrush: () => {},
       setSkyboxFaces: () => {},
+      setPartDecal: () => {},
+      setHoveredFace: () => {},
       setLuauAdornments: () => {},
       setLightingOverrides: () => {},
       getLightingState: () => resolveStudioLightingFx(),
@@ -1552,6 +1602,42 @@ export function createStudioWebGLViewport(
   const thickLineProg = createProgram(gl, THICK_LINE_VS, THICK_LINE_FS);
   const terrainProg = createProgram(gl, TERRAIN_VS, TERRAIN_FS);
   const waterProg = createProgram(gl, WATER_VS, WATER_FS);
+  const decalProg = createProgram(gl, DECAL_VS, DECAL_FS);
+
+  // Unit face quad ([-0.5, 0.5] x [-0.5, 0.5] at z=0) for per-part decals and hovered-face highlight.
+  const decalQuadData = new Float32Array([
+    -0.5, -0.5, 0,  0, 0,
+     0.5, -0.5, 0,  1, 0,
+     0.5,  0.5, 0,  1, 1,
+    -0.5, -0.5, 0,  0, 0,
+     0.5,  0.5, 0,  1, 1,
+    -0.5,  0.5, 0,  0, 1,
+  ]);
+  const decalQuadVao = gl.createVertexArray()!;
+  const decalQuadVbo = gl.createBuffer()!;
+  gl.bindVertexArray(decalQuadVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, decalQuadVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, decalQuadData, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+  gl.bindVertexArray(null);
+
+  const decalBorderData = new Float32Array([
+    -0.5, -0.5, 0,  0.5, -0.5, 0,
+     0.5, -0.5, 0,  0.5,  0.5, 0,
+     0.5,  0.5, 0, -0.5,  0.5, 0,
+    -0.5,  0.5, 0, -0.5, -0.5, 0,
+  ]);
+  const decalBorderVao = gl.createVertexArray()!;
+  const decalBorderVbo = gl.createBuffer()!;
+  gl.bindVertexArray(decalBorderVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, decalBorderVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, decalBorderData, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(null);
 
   const skyVao = gl.createVertexArray()!;
   const boxMesh = uploadMesh(gl, buildBoxData(), 8);
@@ -1835,6 +1921,14 @@ export function createStudioWebGLViewport(
     vp: gl.getUniformLocation(lineProg, 'uVP'),
     model: gl.getUniformLocation(lineProg, 'uModel'),
     color: gl.getUniformLocation(lineProg, 'uColor'),
+  };
+  const uDecal = {
+    vp: gl.getUniformLocation(decalProg, 'uVP'),
+    model: gl.getUniformLocation(decalProg, 'uModel'),
+    tex: gl.getUniformLocation(decalProg, 'uTex'),
+    alpha: gl.getUniformLocation(decalProg, 'uAlpha'),
+    useTex: gl.getUniformLocation(decalProg, 'uUseTex'),
+    solidColor: gl.getUniformLocation(decalProg, 'uSolidColor'),
   };
   const uOverlay = {
     color: gl.getUniformLocation(overlayProg, 'uColor'),
@@ -2146,37 +2240,312 @@ export function createStudioWebGLViewport(
     };
   }
 
-  const setSkyboxFaces = (faces: StudioSkyboxFacesSpec) => {
+  // Fetch-based image decoder so binary/octet-stream + nosniff responses still decode
+  // and XML <roblox> Decal/Image wrappers transparently resolve to their inner texture URL.
+  const normalizeAssetImageUrl = (raw: string): string => {
+    const trimmed = raw.trim();
+    const rbxMatch = trimmed.match(/^rbxassetid:\/\/(\d+)$/i);
+    if (rbxMatch) return `/v1/asset/?id=${rbxMatch[1]}`;
+    const httpRbxMatch = trimmed.match(/^https?:\/\/(?:www\.)?roblox\.com\/asset\/\?(?:.*&)?id=(\d+)(?:&|$)/i);
+    if (httpRbxMatch) return `/v1/asset/?id=${httpRbxMatch[1]}`;
+    return trimmed;
+  };
+
+  const extractXmlAssetUrl = (bytes: Uint8Array): string | null => {
+    let idx = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) idx = 3;
+    while (idx < bytes.length && (bytes[idx] === 0x20 || bytes[idx] === 0x09 || bytes[idx] === 0x0d || bytes[idx] === 0x0a)) {
+      idx++;
+    }
+    if (idx >= bytes.length || bytes[idx] !== 0x3c /* '<' */) return null;
+    const text = new TextDecoder('utf-8').decode(bytes);
+    const m = text.match(/<url>\s*(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))\s*<\/url>/i);
+    if (!m) return null;
+    const inner = (m[1] ?? m[2] ?? '').trim();
+    if (!inner) return null;
+    return normalizeAssetImageUrl(inner);
+  };
+
+  interface DecodedImageSource {
+    source: ImageBitmap | HTMLImageElement;
+    cleanup: () => void;
+  }
+
+  const decodeImageFromBuffer = async (buf: ArrayBuffer): Promise<DecodedImageSource> => {
+    const blob = new Blob([buf]);
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        return {
+          source: bitmap,
+          cleanup: () => {
+            try { bitmap.close?.(); } catch { /* ignore */ }
+          },
+        };
+      } catch {
+        // Fall through to object URL + Image decoding.
+      }
+    }
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image decode failed'));
+        el.src = objUrl;
+      });
+      return {
+        source: img,
+        cleanup: () => {
+          URL.revokeObjectURL(objUrl);
+        },
+      };
+    } catch (err) {
+      URL.revokeObjectURL(objUrl);
+      throw err;
+    }
+  };
+
+  const imageBufCache = new Map<string, ArrayBuffer>();
+  const fetchImageBuffer = async (url: string, maxDepth = 3): Promise<ArrayBuffer> => {
+    const normalized = normalizeAssetImageUrl(url);
+    const cached = imageBufCache.get(normalized);
+    if (cached) return cached;
+    const res = await fetch(normalized);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${normalized}`);
+    const buf = await res.arrayBuffer();
+    const xmlInner = extractXmlAssetUrl(new Uint8Array(buf));
+    if (xmlInner && maxDepth > 0 && xmlInner !== normalized) {
+      const resolved = await fetchImageBuffer(xmlInner, maxDepth - 1);
+      if (imageBufCache.size >= 32) {
+        const oldest = imageBufCache.keys().next().value;
+        if (oldest !== undefined) imageBufCache.delete(oldest);
+      }
+      imageBufCache.set(normalized, resolved);
+      return resolved;
+    }
+    if (imageBufCache.size >= 32) {
+      const oldest = imageBufCache.keys().next().value;
+      if (oldest !== undefined) imageBufCache.delete(oldest);
+    }
+    imageBufCache.set(normalized, buf);
+    return buf;
+  };
+
+  const setSkyboxFaces = (faces: StudioSkyboxFacesSpec | null) => {
     const gen = ++skyGen;
-    markDirty();
     const keys: Array<keyof StudioSkyboxFacesSpec> = ['rt', 'lf', 'up', 'dn', 'bk', 'ft'];
-    for (const key of keys) {
-      const url = faces[key];
-      if (!url) continue;
+    const entries: Array<{ key: keyof StudioSkyboxFacesSpec; url: string }> = [];
+    if (faces) {
+      for (const key of keys) {
+        const raw = faces[key];
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          entries.push({ key, url: raw.trim() });
+        }
+      }
+    }
+    if (entries.length === 0) {
+      hasSky = false;
+      markDirty();
+      repaint?.();
+      return;
+    }
+    markDirty();
+    for (const { key, url } of entries) {
       const target = SKY_FACE_TARGETS[key];
       skyInflight++;
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        skyInflight = Math.max(0, skyInflight - 1);
-        if (destroyed || gen !== skyGen) return;
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
-        gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-        hasSky = true;
-        markDirty();
-        repaint?.();
-      };
-      img.onerror = () => {
-        skyInflight = Math.max(0, skyInflight - 1);
-        console.warn(`[StudioWebGLViewport] skybox face '${key}' failed to load: ${url}`);
-      };
-      img.src = url;
+      fetchImageBuffer(url)
+        .then((buf) => decodeImageFromBuffer(buf))
+        .then(({ source, cleanup }) => {
+          skyInflight = Math.max(0, skyInflight - 1);
+          try {
+            if (destroyed || gen !== skyGen) return;
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+            gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+            hasSky = true;
+            markDirty();
+            repaint?.();
+          } finally {
+            cleanup();
+          }
+        })
+        .catch((err) => {
+          skyInflight = Math.max(0, skyInflight - 1);
+          console.warn(`[StudioWebGLViewport] skybox face '${key}' failed to load: ${url}`, err);
+        });
     }
+  };
+
+  interface PartDecalEntry {
+    face: StudioDecalFace;
+    textureUrl: string;
+    transparency: number;
+    tex: WebGLTexture | null;
+  }
+  const partDecals = new Map<number, PartDecalEntry>();
+  const decalTexCache = new Map<string, WebGLTexture>();
+  const decalTexInflight = new Set<string>();
+  let hoveredFace: StudioHoveredFaceTarget | null = null;
+
+  const setPartDecal = (partId: number, spec: StudioPartDecalSpec | null) => {
+    markDirty();
+    if (!spec || !spec.textureUrl) {
+      partDecals.delete(partId);
+      repaint?.();
+      return;
+    }
+    const normUrl = normalizeAssetImageUrl(spec.textureUrl);
+    const entry: PartDecalEntry = {
+      face: spec.face,
+      textureUrl: normUrl,
+      transparency: clamp(spec.transparency ?? 0, 0, 1),
+      tex: decalTexCache.get(normUrl) || null,
+    };
+    partDecals.set(partId, entry);
+    if (entry.tex) {
+      repaint?.();
+      return;
+    }
+    if (!decalTexInflight.has(normUrl)) {
+      decalTexInflight.add(normUrl);
+      fetchImageBuffer(normUrl)
+        .then((buf) => decodeImageFromBuffer(buf))
+        .then(({ source, cleanup }) => {
+          try {
+            if (destroyed) return;
+            const tex = gl.createTexture()!;
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            if (anisoExt && maxAniso > 0) {
+              gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+            }
+            decalTexCache.set(normUrl, tex);
+            for (const d of partDecals.values()) {
+              if (d.textureUrl === normUrl) d.tex = tex;
+            }
+            markDirty();
+            repaint?.();
+          } finally {
+            cleanup();
+          }
+        })
+        .catch((err) => {
+          console.warn(`[StudioWebGLViewport] decal texture failed to load: ${normUrl}`, err);
+        })
+        .finally(() => {
+          decalTexInflight.delete(normUrl);
+        });
+    }
+  };
+
+  const setHoveredFace = (target: StudioHoveredFaceTarget | null) => {
+    const prev = hoveredFace;
+    const same =
+      (prev === null && target === null) ||
+      (prev !== null &&
+        target !== null &&
+        prev.partId === target.partId &&
+        Math.abs(prev.nx - target.nx) < 1e-3 &&
+        Math.abs(prev.ny - target.ny) < 1e-3 &&
+        Math.abs(prev.nz - target.nz) < 1e-3);
+    if (same) return;
+    hoveredFace = target ? { ...target } : null;
+    markDirty();
+    repaint?.();
+  };
+
+  // Build world-space transform for a quad flush against the requested local face of part `p`,
+  // offset by `offset` studs outward along the face normal (Roblox convention: Front=-Z, Back=+Z,
+  // Left=-X, Right=+X, Top=+Y, Bottom=-Y).
+  const buildFaceQuadModel = (p: GlStudioPart, face: StudioDecalFace, offset: number): Float32Array => {
+    const rot = partRotations.get(p.id) || [0, 0, 0];
+    let localPos: Vec3;
+    let localU: Vec3;
+    let localV: Vec3;
+    let localN: Vec3;
+    let w: number;
+    let h: number;
+    switch (face) {
+      case 'Top':
+        localPos = { x: 0, y: p.sy * 0.5 + offset, z: 0 };
+        localU = { x: 1, y: 0, z: 0 };
+        localV = { x: 0, y: 0, z: -1 };
+        localN = { x: 0, y: 1, z: 0 };
+        w = p.sx; h = p.sz;
+        break;
+      case 'Bottom':
+        localPos = { x: 0, y: -(p.sy * 0.5 + offset), z: 0 };
+        localU = { x: 1, y: 0, z: 0 };
+        localV = { x: 0, y: 0, z: 1 };
+        localN = { x: 0, y: -1, z: 0 };
+        w = p.sx; h = p.sz;
+        break;
+      case 'Front':
+        localPos = { x: 0, y: 0, z: -(p.sz * 0.5 + offset) };
+        localU = { x: -1, y: 0, z: 0 };
+        localV = { x: 0, y: 1, z: 0 };
+        localN = { x: 0, y: 0, z: -1 };
+        w = p.sx; h = p.sy;
+        break;
+      case 'Back':
+        localPos = { x: 0, y: 0, z: p.sz * 0.5 + offset };
+        localU = { x: 1, y: 0, z: 0 };
+        localV = { x: 0, y: 1, z: 0 };
+        localN = { x: 0, y: 0, z: 1 };
+        w = p.sx; h = p.sy;
+        break;
+      case 'Right':
+        localPos = { x: p.sx * 0.5 + offset, y: 0, z: 0 };
+        localU = { x: 0, y: 0, z: -1 };
+        localV = { x: 0, y: 1, z: 0 };
+        localN = { x: 1, y: 0, z: 0 };
+        w = p.sz; h = p.sy;
+        break;
+      case 'Left':
+        localPos = { x: -(p.sx * 0.5 + offset), y: 0, z: 0 };
+        localU = { x: 0, y: 0, z: 1 };
+        localV = { x: 0, y: 1, z: 0 };
+        localN = { x: -1, y: 0, z: 0 };
+        w = p.sz; h = p.sy;
+        break;
+    }
+    const hasRot = hasNonZeroEuler(rot);
+    const wp = hasRot ? rotateVecByEuler(localPos, rot[0], rot[1], rot[2]) : localPos;
+    const wu = hasRot ? rotateVecByEuler(localU, rot[0], rot[1], rot[2]) : localU;
+    const wv = hasRot ? rotateVecByEuler(localV, rot[0], rot[1], rot[2]) : localV;
+    const wn = hasRot ? rotateVecByEuler(localN, rot[0], rot[1], rot[2]) : localN;
+    const m = new Float32Array(16);
+    m[0] = wu.x * w; m[1] = wu.y * w; m[2] = wu.z * w; m[3] = 0;
+    m[4] = wv.x * h; m[5] = wv.y * h; m[6] = wv.z * h; m[7] = 0;
+    m[8] = wn.x;     m[9] = wn.y;     m[10] = wn.z;    m[11] = 0;
+    m[12] = p.x + wp.x;
+    m[13] = p.y + wp.y;
+    m[14] = p.z + wp.z;
+    m[15] = 1;
+    return m;
+  };
+
+  const normalToDecalFace = (p: GlStudioPart, worldNx: number, worldNy: number, worldNz: number): StudioDecalFace => {
+    const rot = partRotations.get(p.id);
+    const localN = rot && hasNonZeroEuler(rot)
+      ? invRotateVecByEuler({ x: worldNx, y: worldNy, z: worldNz }, rot[0], rot[1], rot[2])
+      : { x: worldNx, y: worldNy, z: worldNz };
+    const ax = Math.abs(localN.x);
+    const ay = Math.abs(localN.y);
+    const az = Math.abs(localN.z);
+    if (ay >= ax && ay >= az) return localN.y >= 0 ? 'Top' : 'Bottom';
+    if (ax >= ay && ax >= az) return localN.x >= 0 ? 'Right' : 'Left';
+    return localN.z >= 0 ? 'Back' : 'Front';
   };
 
   const setPartMesh = (partId: number, spec: StudioPartMeshSpec | null) => {
@@ -2594,38 +2963,49 @@ export function createStudioWebGLViewport(
     }
     let tmin = -Infinity;
     let tmax = Infinity;
-    let hitAxis = 1;
-    let hitSign = 1;
+    let enterAxis = 1;
+    let enterSign = 1;
+    let exitAxis = 1;
+    let exitSign = 1;
     for (let i = 0; i < 3; i++) {
       if (Math.abs(dir[i]) < 1e-6) {
         if (ori[i] < min[i] || ori[i] > max[i]) return null;
       } else {
         let t1 = (min[i] - ori[i]) / dir[i];
         let t2 = (max[i] - ori[i]) / dir[i];
-        let sign = -1;
+        let sign1 = -1;
+        let sign2 = 1;
         if (t1 > t2) {
           const tmp = t1;
           t1 = t2;
           t2 = tmp;
-          sign = 1;
+          sign1 = 1;
+          sign2 = -1;
         }
         if (t1 > tmin) {
           tmin = t1;
-          hitAxis = i;
-          hitSign = sign;
+          enterAxis = i;
+          enterSign = sign1;
         }
-        tmax = Math.min(tmax, t2);
+        if (t2 < tmax) {
+          tmax = t2;
+          exitAxis = i;
+          exitSign = sign2;
+        }
         if (tmin > tmax) return null;
       }
     }
-    const t = tmax >= 0 ? (tmin >= 0 ? tmin : tmax) : -1;
+    const useEntry = tmin >= 0;
+    const t = tmax >= 0 ? (useEntry ? tmin : tmax) : -1;
     if (t < 0) return null;
+    const hitAxis = useEntry ? enterAxis : exitAxis;
+    const hitSign = useEntry ? enterSign : exitSign;
     const localN: Vec3 = {
       x: hitAxis === 0 ? hitSign : 0,
       y: hitAxis === 1 ? hitSign : 0,
       z: hitAxis === 2 ? hitSign : 0,
     };
-    const worldN = hasRot && rot ? rotateVecByEuler(localN, rot[0], rot[1], rot[2]) : localN;
+    const worldN = norm3(hasRot && rot ? rotateVecByEuler(localN, rot[0], rot[1], rot[2]) : localN);
     return { t, nx: worldN.x, ny: worldN.y, nz: worldN.z };
   };
 
@@ -2637,6 +3017,7 @@ export function createStudioWebGLViewport(
       if (!RENDERABLE_CLASSES.has(p.className)) continue;
       if ((p.transparency || 0) >= 0.99) continue;
       if (excludeIds && excludeIds.has(p.id)) continue;
+      if (lastState && !isDescendantOfWorkspace(lastState, p.id)) continue;
       const res = rayAABBNormal(origin, dir, p);
       if (res && res.t < bestT && res.t < 500) {
         bestT = res.t;
@@ -4130,6 +4511,68 @@ export function createStudioWebGLViewport(
     }
     gl.depthMask(true);
 
+    // 2a-decals. Per-part Decal quads (alpha blended, depth-tested, depth-write off)
+    if (partDecals.size > 0) {
+      gl.useProgram(decalProg);
+      gl.uniformMatrix4fv(uDecal.vp, false, lastVP);
+      gl.uniform1i(uDecal.tex, 0);
+      gl.uniform1i(uDecal.useTex, 1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindVertexArray(decalQuadVao);
+      for (const p of renderList) {
+        const decal = partDecals.get(p.id);
+        if (!decal || !decal.tex) continue;
+        const alpha = clamp(1 - decal.transparency, 0, 1);
+        if (alpha <= 0.005) continue;
+        const dm = buildFaceQuadModel(p, decal.face, 0.01);
+        gl.uniformMatrix4fv(uDecal.model, false, dm);
+        gl.uniform1f(uDecal.alpha, alpha);
+        gl.bindTexture(gl.TEXTURE_2D, decal.tex);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        draws++;
+      }
+      gl.enable(gl.CULL_FACE);
+      gl.depthMask(true);
+    }
+
+    // 2a-hover. Hovered face highlight quad (rgba(0, 120, 212, 0.30) fill + #0078d4 border)
+    if (hoveredFace) {
+      const hp = renderList.find((p) => p.id === hoveredFace!.partId);
+      if (hp) {
+        const face = normalToDecalFace(hp, hoveredFace.nx, hoveredFace.ny, hoveredFace.nz);
+        const hm = buildFaceQuadModel(hp, face, 0.012);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.useProgram(decalProg);
+        gl.uniformMatrix4fv(uDecal.vp, false, lastVP);
+        gl.uniformMatrix4fv(uDecal.model, false, hm);
+        gl.uniform1i(uDecal.useTex, 0);
+        gl.uniform1f(uDecal.alpha, 1.0);
+        gl.uniform4f(uDecal.solidColor, 0.0, 120 / 255, 212 / 255, 0.30);
+        gl.bindVertexArray(decalQuadVao);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        draws++;
+
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(uLine.vp, false, lastVP);
+        gl.uniformMatrix4fv(uLine.model, false, hm);
+        gl.uniform4f(uLine.color, 0.0, 120 / 255, 212 / 255, 1.0);
+        gl.bindVertexArray(decalBorderVao);
+        gl.drawArrays(gl.LINES, 0, 8);
+        draws++;
+        gl.enable(gl.CULL_FACE);
+        gl.depthMask(true);
+      }
+    }
+
     // 2a. Heightfield terrain, animated water plane, and brush preview
     if (terrainEngine) {
       const nowSec = performance.now() * 0.001;
@@ -4235,6 +4678,7 @@ export function createStudioWebGLViewport(
         gl.drawArrays(gl.TRIANGLES, 0, waterVertexCount);
         gl.enable(gl.CULL_FACE);
         gl.depthMask(true);
+
         draws++;
       }
 
@@ -4313,6 +4757,7 @@ export function createStudioWebGLViewport(
         gl.drawArrays(gl.LINES, 0, brushData.length / 3);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
+
         draws++;
       }
     }
@@ -4329,6 +4774,7 @@ export function createStudioWebGLViewport(
         gl.bindVertexArray(gridVao);
         gl.drawArrays(gl.LINES, 0, gridVertexCount);
         gl.depthMask(true);
+
         draws++;
       }
     }
@@ -4485,6 +4931,7 @@ export function createStudioWebGLViewport(
           draws++;
         }
         gl.depthMask(true);
+
       }
       if (selStyle === 'outline' || selStyle === 'both') {
         gl.useProgram(thickLineProg);
@@ -4557,6 +5004,7 @@ export function createStudioWebGLViewport(
         gl.enable(gl.CULL_FACE);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
+
         draws += 1;
       }
     }
@@ -4780,6 +5228,7 @@ export function createStudioWebGLViewport(
 
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
+
       }
     }
 
@@ -4900,6 +5349,7 @@ export function createStudioWebGLViewport(
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
       gl.depthMask(true);
+
     }
 
     // 5. Authentic 3D WebGL2 ViewSelector orientation cube (top-right corner)
@@ -4927,6 +5377,7 @@ export function createStudioWebGLViewport(
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
+
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
 
@@ -5086,6 +5537,8 @@ export function createStudioWebGLViewport(
     setTerrainEngine,
     setTerrainBrush,
     setSkyboxFaces,
+    setPartDecal,
+    setHoveredFace,
     setLuauAdornments,
     setLightingOverrides: (overrides: StudioLightingOverrides | null) => {
       manualLightingOverrides = overrides;
@@ -5169,6 +5622,15 @@ export function createStudioWebGLViewport(
       gl.deleteVertexArray(waterVao);
       gl.deleteTexture(terrainHeightTex);
       gl.deleteProgram(waterProg);
+      gl.deleteBuffer(decalQuadVbo);
+      gl.deleteVertexArray(decalQuadVao);
+      gl.deleteBuffer(decalBorderVbo);
+      gl.deleteVertexArray(decalBorderVao);
+      gl.deleteProgram(decalProg);
+      for (const tex of decalTexCache.values()) gl.deleteTexture(tex);
+      decalTexCache.clear();
+      partDecals.clear();
+      imageBufCache.clear();
       for (const buf of customPartBuffers.values()) {
         gl.deleteBuffer(buf.vbo);
         gl.deleteVertexArray(buf.vao);

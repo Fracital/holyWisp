@@ -30,6 +30,7 @@ extern void rbx_wasm_host_sync_camera(void);
 extern void rbx_wasm_host_set_run_state(uint32_t state);
 extern void rbx_wasm_host_set_scene_counts(uint32_t instance_count, uint32_t part_count);
 extern uint32_t rbx_wasm_host_is_initialized(void);
+extern void rbx_rbxm_reset_skybox(void);
 
 extern uint8_t g_collision_check_enabled;
 extern uint8_t g_joint_creation_enabled;
@@ -1059,6 +1060,7 @@ static void ui_open_place_common(const char *title, const char *recent_name) {
 	g_ui.context_menu.open = 0u;
 	g_ui.context_menu.target[0] = '\0';
 	g_ui.dirty = 0u;
+	rbx_rbxm_reset_skybox();
 	ui_undo_clear();
 	g_ui.cam_yaw = 0.55f;
 	g_ui.cam_pitch = 0.42f;
@@ -1214,6 +1216,7 @@ static void ui_init_defaults(void) {
 	g_ui.context_menu.y = 0;
 	g_ui.context_menu.target_id = 0u;
 	g_ui.dirty = 0u;
+	rbx_rbxm_reset_skybox();
 	ui_undo_clear();
 
 	for (uint32_t i = 0u; i < UI_STUDIO_SETTINGS_COUNT; ++i) {
@@ -2666,6 +2669,7 @@ void rbx_ui_driver_clear_scene(void) {
 	g_ui.selected_id = ID_WORKSPACE;
 	g_ui.selected_id_count = 0u;
 	g_ui.dirty = 0u;
+	rbx_rbxm_reset_skybox();
 	ui_undo_clear();
 	ui_sync_counts();
 }
