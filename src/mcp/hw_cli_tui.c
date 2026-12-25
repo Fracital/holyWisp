@@ -798,8 +798,6 @@ int hw_cli_cmd_deploy_static(int argc, char **argv, FILE *out) {
 int hw_cli_cmd_completion_install(int argc, char **argv, FILE *out) {
 	FILE *fp = out ? out : stdout;
 	int json_mode = has_flag(argc, argv, "--json");
-	const char *dir_opt = get_opt(argc, argv, "--dir");
-	const char *home_opt = get_opt(argc, argv, "--home");
 
 #if defined(_WIN32)
 	if (json_mode) {
@@ -809,6 +807,8 @@ int hw_cli_cmd_completion_install(int argc, char **argv, FILE *out) {
 	}
 	return 0;
 #else
+	const char *dir_opt = get_opt(argc, argv, "--dir");
+	const char *home_opt = get_opt(argc, argv, "--home");
 	char dir_buf[PATH_MAX];
 	if (dir_opt && dir_opt[0]) {
 		if (expand_home(dir_opt, dir_buf, sizeof(dir_buf)) != 0) return 1;

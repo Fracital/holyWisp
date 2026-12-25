@@ -155,14 +155,14 @@ jobs:
           cp build/release/holywisp build/release/holywisp-client README.md "$stage/"
           cp holywisp.conf.example "$stage/holywisp.conf"
           tar -C out -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
-          tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fxq "holywisp-$PLATFORM/holywisp"
+          tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fx "holywisp-$PLATFORM/holywisp" >/dev/null
           rm -r "$stage"
           # The client alone, for a machine that only connects to Wisp servers.
           stage="out/holywisp-client-$PLATFORM"
           mkdir -p "$stage"
           cp build/release/holywisp-client README.md "$stage/"
           tar -C out -czf "out/holywisp-client-$PLATFORM.tar.gz" "holywisp-client-$PLATFORM"
-          tar -tzf "out/holywisp-client-$PLATFORM.tar.gz" | grep -Fxq "holywisp-client-$PLATFORM/holywisp-client"
+          tar -tzf "out/holywisp-client-$PLATFORM.tar.gz" | grep -Fx "holywisp-client-$PLATFORM/holywisp-client" >/dev/null
           rm -r "$stage"
           # Record DT_NEEDED for each Linux binary so users can verify dynamic deps with one command.
           {
@@ -413,10 +413,10 @@ jobs:
           cp holywisp.conf.example "$stage/holywisp.conf"
           if [ "$ARCHIVE" = "zip" ]; then
             (cd build/stage && zip -rq "$OLDPWD/out/holywisp-$PLATFORM.zip" "holywisp-$PLATFORM")
-            unzip -Z1 "out/holywisp-$PLATFORM.zip" | grep -Fxq "holywisp-$PLATFORM/holywisp$EXT"
+            unzip -Z1 "out/holywisp-$PLATFORM.zip" | grep -Fx "holywisp-$PLATFORM/holywisp$EXT" >/dev/null
           else
             tar -C build/stage -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
-            tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fxq "holywisp-$PLATFORM/holywisp$EXT"
+            tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fx "holywisp-$PLATFORM/holywisp$EXT" >/dev/null
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
