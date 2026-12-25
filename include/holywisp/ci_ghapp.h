@@ -97,6 +97,9 @@ int hw_ci_ghapp_manifest_json(const char *app_name, const char *public_url, char
 // Returns bytes written (excluding NUL) or -1 on truncation/error.
 int hw_ci_ghapp_setup_html(const char *app_name, const char *public_url, char *out, size_t cap);
 
+// Same as hw_ci_ghapp_setup_html, targeting an organization when org is non-empty and not "personal".
+int hw_ci_ghapp_setup_html_org(const char *app_name, const char *public_url, const char *org, char *out, size_t cap);
+
 // Exchange a GitHub App manifest callback code via POST /app-manifests/<code>/conversions
 // and persist credentials to config_dir with mode 0600.
 // Returns 0 on success, -1 on failure (populates err_buf when provided).

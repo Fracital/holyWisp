@@ -4804,8 +4804,26 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 		return 2;
 	}
 	if (strcmp(method, "GET") == 0 && strcmp(path, "/github/app/setup") == 0) {
+		char org[128] = "Fracital";
+		const char *op = strstr(qs, "org=");
+		if (op) {
+			op += 4;
+			size_t oi = 0;
+			while (op[oi] && op[oi] != '&' && oi + 1 < sizeof(org)) {
+				char ch = op[oi];
+				if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' ||
+				    ch == '_') {
+					org[oi] = ch;
+					oi++;
+				} else {
+					break;
+				}
+			}
+			org[oi] = '\0';
+		}
 		char html[8192];
-		int hlen = hw_ci_ghapp_setup_html(HW_CI_GHAPP_DEFAULT_NAME, g_ci.secrets.public_url, html, sizeof(html));
+		int hlen = hw_ci_ghapp_setup_html_org(HW_CI_GHAPP_DEFAULT_NAME, g_ci.secrets.public_url, org, html,
+		                                      sizeof(html));
 		if (hlen > 0) {
 			return set_heap_resp(200, "text/html; charset=utf-8", html, (size_t)hlen, out_status, out_ct, ct_cap,
 			                     out_body, out_body_len);
@@ -4836,6 +4854,27 @@ int hw_ci_engine_handle_http(const char *method, const char *path, const char *q
 			pthread_mutex_lock(&g_ci.mu);
 			g_ci.ghapp = new_cfg;
 			pthread_mutex_unlock(&g_ci.mu);
+			char html[4096];
+			int hlen = snprintf(
+			    html, sizeof(html),
+			    "<!doctype html><html><head><meta charset=\"utf-8\">"
+			    "<title>holywisp-ci GitHub App Ready</title></head>"
+			    "<body style=\"font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:48px;max-width:680px\">"
+			    "<h1>holywisp-ci GitHub App created</h1>"
+			    "<p>App ID: <code>%llu</code> &middot; Slug: <code>%s</code></p>"
+			    "<p>Credentials saved to <code>~/.config/holywisp-ci/ghapp.env</code> and <code>ghapp.pem</code> (mode 0600).</p>"
+			    "<ol style=\"line-height:1.8\">"
+			    "<li><a style=\"color:#58a6ff\" href=\"https://github.com/apps/%s/installations/new\">Install %s on Fracital</a></li>"
+			    "<li><a style=\"color:#58a6ff\" href=\"https://github.com/organizations/Fracital/settings/apps/%s\">Upload the iOS 6 iCloud logo</a></li>"
+			    "</ol>"
+			    "<p><a style=\"color:#58a6ff\" href=\"/\">Back to holywisp-ci</a></p>"
+			    "</body></html>\n",
+			    (unsigned long long)new_cfg.app_id, new_cfg.app_slug, new_cfg.app_slug, new_cfg.app_slug,
+			    new_cfg.app_slug);
+			if (hlen > 0 && (size_t)hlen < sizeof(html)) {
+				return set_heap_resp(200, "text/html; charset=utf-8", html, (size_t)hlen, out_status, out_ct, ct_cap,
+				                     out_body, out_body_len);
+			}
 			snprintf(resp, sizeof(resp), "{\"ok\":true,\"appId\":%llu,\"slug\":\"%s\"}\n",
 			         (unsigned long long)new_cfg.app_id, new_cfg.app_slug);
 			return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);

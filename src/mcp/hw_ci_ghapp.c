@@ -575,37 +575,57 @@ int hw_ci_ghapp_manifest_json(const char *app_name, const char *public_url, char
 	                 "\"public\":false,"
 	                 "\"default_permissions\":{"
 	                 "\"checks\":\"write\","
-	                 "\"contents\":\"read\""
+	                 "\"statuses\":\"write\","
+	                 "\"contents\":\"write\","
+	                 "\"pull_requests\":\"write\","
+	                 "\"issues\":\"write\","
+	                 "\"actions\":\"write\","
+	                 "\"deployments\":\"write\","
+	                 "\"metadata\":\"read\""
 	                 "},"
 	                 "\"default_events\":["
 	                 "\"push\","
 	                 "\"pull_request\","
 	                 "\"check_suite\","
-	                 "\"check_run\""
+	                 "\"check_run\","
+	                 "\"issue_comment\","
+	                 "\"commit_comment\""
 	                 "]"
 	                 "}",
 	                 esc_name, esc_url, esc_url, esc_url);
 	return (n > 0 && (size_t)n < cap) ? n : -1;
 }
 
-int hw_ci_ghapp_setup_html(const char *app_name, const char *public_url, char *out, size_t cap) {
+int hw_ci_ghapp_setup_html_org(const char *app_name, const char *public_url, const char *org, char *out, size_t cap) {
 	if (!out || cap == 0) return -1;
 	char manifest[2048];
 	char esc_manifest[4096];
+	char action_url[512];
 	if (hw_ci_ghapp_manifest_json(app_name, public_url, manifest, sizeof(manifest)) < 0) return -1;
 	if (html_escape(manifest, esc_manifest, sizeof(esc_manifest)) < 0) return -1;
+	if (org && org[0] && strcmp(org, "personal") != 0) {
+		char esc_org[160];
+		if (html_escape(org, esc_org, sizeof(esc_org)) < 0) return -1;
+		snprintf(action_url, sizeof(action_url), "https://github.com/organizations/%s/settings/apps/new", esc_org);
+	} else {
+		snprintf(action_url, sizeof(action_url), "https://github.com/settings/apps/new");
+	}
 	int n = snprintf(out, cap,
 	                 "<!doctype html><html><head><meta charset=\"utf-8\">"
 	                 "<title>Install holywisp-ci GitHub App</title></head>"
 	                 "<body>"
-	                 "<form id=\"ghapp-form\" action=\"https://github.com/settings/apps/new\" method=\"post\">"
+	                 "<form id=\"ghapp-form\" action=\"%s\" method=\"post\">"
 	                 "<input type=\"hidden\" name=\"manifest\" value=\"%s\">"
 	                 "<button type=\"submit\">Create GitHub App</button>"
 	                 "</form>"
 	                 "<script>document.getElementById('ghapp-form').submit();</script>"
 	                 "</body></html>\n",
-	                 esc_manifest);
+	                 action_url, esc_manifest);
 	return (n > 0 && (size_t)n < cap) ? n : -1;
+}
+
+int hw_ci_ghapp_setup_html(const char *app_name, const char *public_url, char *out, size_t cap) {
+	return hw_ci_ghapp_setup_html_org(app_name, public_url, NULL, out, cap);
 }
 
 // ---- Runtime HTTP client (dlopen libcurl) ------------------------------------------------------

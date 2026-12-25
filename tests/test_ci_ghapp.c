@@ -34,18 +34,28 @@ static void test_manifest_and_setup_html(void) {
 	int jn = hw_ci_ghapp_manifest_json("holywisp-ci", "https://ci.eli.gift", json, sizeof(json));
 	CHECK(jn > 0, "manifest json generated");
 	CHECK(strstr(json, "\"checks\":\"write\"") != NULL, "manifest requests checks:write");
-	CHECK(strstr(json, "\"contents\":\"read\"") != NULL, "manifest requests contents:read");
-	CHECK(strstr(json, "\"deployments\"") == NULL && strstr(json, "\"pull_requests\"") == NULL,
-	      "manifest omits deployments:write and pull_requests:write by default");
+	CHECK(strstr(json, "\"statuses\":\"write\"") != NULL, "manifest requests statuses:write");
+	CHECK(strstr(json, "\"contents\":\"write\"") != NULL, "manifest requests contents:write");
+	CHECK(strstr(json, "\"pull_requests\":\"write\"") != NULL, "manifest requests pull_requests:write");
+	CHECK(strstr(json, "\"issues\":\"write\"") != NULL, "manifest requests issues:write");
+	CHECK(strstr(json, "\"actions\":\"write\"") != NULL, "manifest requests actions:write");
+	CHECK(strstr(json, "\"deployments\":\"write\"") != NULL, "manifest requests deployments:write");
+	CHECK(strstr(json, "\"metadata\":\"read\"") != NULL, "manifest requests metadata:read");
 	CHECK(strstr(json, "\"hook_attributes\":{\"url\":\"https://ci.eli.gift/webhook/github\"") != NULL,
 	      "manifest sets webhook url");
-	CHECK(strstr(json, "\"check_run\"") != NULL && strstr(json, "\"check_suite\"") != NULL,
-	      "manifest subscribes to check_run and check_suite");
+	CHECK(strstr(json, "\"check_run\"") != NULL && strstr(json, "\"check_suite\"") != NULL &&
+	          strstr(json, "\"issue_comment\"") != NULL && strstr(json, "\"commit_comment\"") != NULL,
+	      "manifest subscribes to check and comment events");
 
 	int hn = hw_ci_ghapp_setup_html("holywisp-ci", "https://ci.eli.gift", html, sizeof(html));
 	CHECK(hn > 0, "setup html generated");
 	CHECK(strstr(html, "https://github.com/settings/apps/new") != NULL, "setup html posts to github app manifest url");
 	CHECK(strstr(html, "&quot;checks&quot;") != NULL, "setup html escapes manifest json");
+
+	int ho = hw_ci_ghapp_setup_html_org("holywisp-ci", "https://ci.eli.gift", "Fracital", html, sizeof(html));
+	CHECK(ho > 0, "setup html org generated");
+	CHECK(strstr(html, "https://github.com/organizations/Fracital/settings/apps/new") != NULL,
+	      "setup html org posts to org manifest url");
 	printf("ok manifest_and_setup_html\n");
 }
 
