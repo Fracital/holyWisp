@@ -11,8 +11,13 @@ RUN_SETUP=0
 REPO_SLUG="${HOLYWISP_REPO_SLUG:-Fracital/holyWisp}"
 RELEASE_BASE="${HOLYWISP_GITHUB_RELEASE_BASE:-https://github.com}"
 RELEASE_TAG="${HOLYWISP_RELEASE_TAG:-latest}"
+PREFIX_DIR="${HOLYWISP_PREFIX:-${PREFIX:-$HOME/.local}}"
 HOME_DIR="${HOLYWISP_HOME:-$HOME/.holywisp}"
-BIN_DIR="${HOLYWISP_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${HOLYWISP_BIN_DIR:-$PREFIX_DIR/bin}"
+BIN_DIR_EXPLICIT=0
+if [ -n "${HOLYWISP_BIN_DIR:-}" ]; then
+  BIN_DIR_EXPLICIT=1
+fi
 MODIFY_PATH=1
 if [ "${HOLYWISP_NO_MODIFY_PATH:-0}" = "1" ]; then
   MODIFY_PATH=0
@@ -25,12 +30,13 @@ usage() {
 holyWisp native C11 installer (Linux, macOS, WSL). No Node.js needed.
 
 Usage:
-  sh install.sh [--home DIR] [--bin-dir DIR] [--repo OWNER/REPO]
+  sh install.sh [--prefix DIR] [--home DIR] [--bin-dir DIR] [--repo OWNER/REPO]
                 [--release-base URL] [--release-tag TAG]
                 [--source DIR] [--offline] [--no-path] [--help]
 
 Installs the native binary to DIR/bin/holywisp-bin (default ~/.holywisp) and sh shims
-holywisp and holywisp-mcp into the bin dir (default ~/.local/bin). A non-native
+holywisp and holywisp-mcp into PREFIX/bin (default ~/.local/bin, override with
+PREFIX, HOLYWISP_PREFIX, --prefix, HOLYWISP_BIN_DIR, or --bin-dir). A non-native
 holywisp already there (for example a Node shim) is moved to holywisp.bak-<timestamp>.
 EOF
 }
@@ -42,6 +48,14 @@ die() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --prefix)
+      [ "$#" -ge 2 ] || { echo "$PROG: --prefix requires a path" >&2; exit 2; }
+      PREFIX_DIR="$2"
+      if [ "$BIN_DIR_EXPLICIT" = "0" ]; then
+        BIN_DIR="$PREFIX_DIR/bin"
+      fi
+      shift 2
+      ;;
     --home)
       [ "$#" -ge 2 ] || { echo "$PROG: --home requires a path" >&2; exit 2; }
       HOME_DIR="$2"
@@ -50,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     --bin-dir)
       [ "$#" -ge 2 ] || { echo "$PROG: --bin-dir requires a path" >&2; exit 2; }
       BIN_DIR="$2"
+      BIN_DIR_EXPLICIT=1
       shift 2
       ;;
     --repo)
@@ -114,6 +129,14 @@ detect_target() {
 fetch_file() {
   url="$1"
   out="$2"
+  case "$url" in
+    file://*)
+      src="${url#file://}"
+      [ -f "$src" ] || return 1
+      cp "$src" "$out"
+      return $?
+      ;;
+  esac
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL "$url" -o "$out"
   elif command -v wget >/dev/null 2>&1; then
@@ -121,6 +144,36 @@ fetch_file() {
   else
     die "curl or wget is required to download $url"
   fi
+}
+
+# Locate the holywisp binary member inside a .tar.gz archive by listing it first.
+# Prefers canonical holywisp-<target>/holywisp, then flat holywisp, then */holywisp
+# (rejecting directories, absolute paths, and '..' traversal components).
+find_archive_binary() {
+  archive="$1"
+  target="$2"
+  tar -tzf "$archive" 2>/dev/null | awk -v target="$target" '
+    {
+      raw = $0
+      sub(/\r$/, "", raw)
+      if (raw == "" || raw ~ /\/$/) next
+      norm = raw
+      sub(/^\.\//, "", norm)
+      if (norm ~ /^\// || norm ~ /(^|\/)\.\.(\/|$)/) next
+      if (norm == "holywisp-" target "/holywisp") {
+        best1 = raw
+      } else if (norm == "holywisp") {
+        if (best2 == "") best2 = raw
+      } else if (norm ~ /(^|\/)holywisp$/) {
+        if (best3 == "") best3 = raw
+      }
+    }
+    END {
+      if (best1 != "") print best1
+      else if (best2 != "") print best2
+      else if (best3 != "") print best3
+    }
+  '
 }
 
 sha256_file() {
@@ -190,7 +243,9 @@ TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/holywisp-install.XXXXXX")"
 cleanup() {
   rm -rf "$TMP_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 NATIVE_DIR="$HOME_DIR/bin"
 NATIVE_BIN="$NATIVE_DIR/holywisp-bin"
@@ -228,11 +283,23 @@ else
     die "could not download $RELEASE_URL/SHA256SUMS. The release may not be published yet. Nothing was installed or changed."
 
   ASSET_NAME="holywisp-$TARGET.tar.gz"
-  ASSET_LINE="$(awk -v name="$ASSET_NAME" '$2 == name || $2 == "*" name {print; exit}' "$SUMS_FILE")"
+  ASSET_LINE="$(awk -v name="$ASSET_NAME" '
+    {
+      sub(/\r$/, "")
+      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+      f = $2
+      sub(/^\*/, "", f)
+      sub(/^\.\//, "", f)
+      if (f == name) { print; exit }
+    }
+  ' "$SUMS_FILE")"
   [ -n "$ASSET_LINE" ] ||
     die "$RELEASE_URL/SHA256SUMS lists no $ASSET_NAME. The native release for $TARGET is not published yet. Nothing was installed or changed."
 
   EXPECTED_SHA="$(printf '%s\n' "$ASSET_LINE" | awk '{print tolower($1)}')"
+  if ! printf '%s\n' "$EXPECTED_SHA" | awk '/^[0-9a-f]{64}$/ { ok = 1 } END { exit(ok ? 0 : 1) }'; then
+    die "$RELEASE_URL/SHA256SUMS has an invalid SHA-256 entry for $ASSET_NAME ('$EXPECTED_SHA'). Nothing was installed or changed."
+  fi
   ARCHIVE_FILE="$TMP_DIR/$ASSET_NAME"
   echo "$PROG: downloading $ASSET_NAME ($TARGET)"
   fetch_file "$RELEASE_URL/$ASSET_NAME" "$ARCHIVE_FILE" ||
@@ -244,14 +311,19 @@ else
 
   EXTRACT_DIR="$TMP_DIR/extract"
   mkdir -p "$EXTRACT_DIR"
-  ENTRY="holywisp-$TARGET/holywisp"
+  ENTRY="$(find_archive_binary "$ARCHIVE_FILE" "$TARGET")"
+  if [ -z "$ENTRY" ]; then
+    LISTING="$(tar -tzf "$ARCHIVE_FILE" 2>/dev/null | head -n 10 | tr '\n' ' ' || true)"
+    die "archive $ASSET_NAME contains no 'holywisp' binary (entries: ${LISTING:-unreadable}). Nothing was installed or changed."
+  fi
   tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR" "$ENTRY" ||
-    die "archive $ASSET_NAME has no '$ENTRY'. Nothing was installed or changed."
-  [ -f "$EXTRACT_DIR/$ENTRY" ] || die "archive $ASSET_NAME has no '$ENTRY'. Nothing was installed or changed."
-  cp "$EXTRACT_DIR/$ENTRY" "$STAGED_BIN"
+    die "failed to extract '$ENTRY' from $ASSET_NAME. Nothing was installed or changed."
+  EXTRACTED_BIN="$EXTRACT_DIR/${ENTRY#./}"
+  [ -f "$EXTRACTED_BIN" ] || die "extracted member '$ENTRY' from $ASSET_NAME is not a regular file. Nothing was installed or changed."
+  cp "$EXTRACTED_BIN" "$STAGED_BIN"
   chmod 755 "$STAGED_BIN"
   ASSET_SHA="$EXPECTED_SHA"
-  ASSET_DESC="$ASSET_NAME"
+  ASSET_DESC="$ASSET_NAME ($ENTRY)"
 fi
 
 # Refuse to install anything that is not a native executable that has the CLI verbs
@@ -264,8 +336,7 @@ fi
 if [ -n "$EXPECTED_VER" ]; then
   STAGED_VER="$(ver_of "$("$STAGED_BIN" version 2>&1 | sed -n '1p' || true)")"
   if [ -z "$STAGED_VER" ] || [ "$(ver_lt "$STAGED_VER" "$EXPECTED_VER")" = "1" ]; then
-    echo "$PROG: your existing ~/.holywisp/bin/holywisp-bin is version ${STAGED_VER:-unknown}, expected at least $EXPECTED_VER, run install.sh again" >&2
-    die "the downloaded binary reports ${STAGED_VER:-no version}, older than the release $EXPECTED_VER. Nothing was installed or changed."
+    die "the downloaded binary ($ASSET_DESC) reports ${STAGED_VER:-no version}, older than the release $EXPECTED_VER. Nothing was installed or changed."
   fi
 fi
 
@@ -421,7 +492,7 @@ fi
 
 INSTALLED_NUM="$(ver_of "$INSTALLED_VER")"
 if [ -n "$EXPECTED_VER" ] && { [ -z "$INSTALLED_NUM" ] || [ "$(ver_lt "$INSTALLED_NUM" "$EXPECTED_VER")" = "1" ]; }; then
-  echo "$PROG: your existing ~/.holywisp/bin/holywisp-bin is version ${INSTALLED_NUM:-unknown}, expected at least $EXPECTED_VER, run install.sh again" >&2
+  echo "$PROG: installed $NATIVE_BIN is version ${INSTALLED_NUM:-unknown}, expected at least $EXPECTED_VER, run install.sh again" >&2
   exit 1
 fi
 

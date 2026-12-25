@@ -7,8 +7,8 @@ name: Release
 # Assets: holywisp-<platform>.tar.gz for linux-x64 and linux-arm64 (ubuntu-22.04 runners, so the
 # binaries need glibc 2.35+, and the server libcrypt.so.1: Ubuntu 22.04, Debian 12 and newer as
 # installed; Fedora and the others whose libxcrypt is libcrypt.so.2 only with libxcrypt-compat; the
-# client needs no libcrypt), each archive flat
-# (holywisp, holywisp-client, README, LICENSE-less by design), holywisp-client-<platform>.tar.gz
+# client needs no libcrypt), each archive prefixed with holywisp-<platform>/
+# (holywisp, holywisp-client, README.md, holywisp.conf), holywisp-client-<platform>.tar.gz
 # with the client alone, the .debs and .rpms built in their native containers (deploy/package.sh:
 # `holywisp` with the hardened unit and the dedicated `wisp` user, `holywisp-client` with the
 # client and nothing else), the npm package
@@ -155,12 +155,14 @@ jobs:
           cp build/release/holywisp build/release/holywisp-client README.md "$stage/"
           cp holywisp.conf.example "$stage/holywisp.conf"
           tar -C out -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
+          tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fxq "holywisp-$PLATFORM/holywisp"
           rm -r "$stage"
           # The client alone, for a machine that only connects to Wisp servers.
           stage="out/holywisp-client-$PLATFORM"
           mkdir -p "$stage"
           cp build/release/holywisp-client README.md "$stage/"
           tar -C out -czf "out/holywisp-client-$PLATFORM.tar.gz" "holywisp-client-$PLATFORM"
+          tar -tzf "out/holywisp-client-$PLATFORM.tar.gz" | grep -Fxq "holywisp-client-$PLATFORM/holywisp-client"
           rm -r "$stage"
           # Record DT_NEEDED for each Linux binary so users can verify dynamic deps with one command.
           {
@@ -411,8 +413,10 @@ jobs:
           cp holywisp.conf.example "$stage/holywisp.conf"
           if [ "$ARCHIVE" = "zip" ]; then
             (cd build/stage && zip -rq "$OLDPWD/out/holywisp-$PLATFORM.zip" "holywisp-$PLATFORM")
+            unzip -Z1 "out/holywisp-$PLATFORM.zip" | grep -Fxq "holywisp-$PLATFORM/holywisp$EXT"
           else
             tar -C build/stage -czf "out/holywisp-$PLATFORM.tar.gz" "holywisp-$PLATFORM"
+            tar -tzf "out/holywisp-$PLATFORM.tar.gz" | grep -Fxq "holywisp-$PLATFORM/holywisp$EXT"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

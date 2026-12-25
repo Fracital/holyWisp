@@ -46,12 +46,13 @@ try {
 
   if ($Source) {
     $Candidates = @(
+      (Join-Path $Source "holywisp.exe"),
       (Join-Path $Source "build\release\holywisp.exe"),
-      (Join-Path $Source "node\bin\$Target\holywisp.exe")
+      (Join-Path $Source "build\holywisp.exe")
     )
     $Found = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $Found) {
-      throw "No native binary found in '$Source' (checked build\release\holywisp.exe and node\bin\$Target\holywisp.exe)"
+      throw "No native binary found in '$Source' (checked holywisp.exe, build\release\holywisp.exe, build\holywisp.exe)"
     }
     Copy-Item -Force $Found $StagedBin
     $AssetSha = (Get-FileHash -Algorithm SHA256 $StagedBin).Hash.ToLowerInvariant()
@@ -66,21 +67,17 @@ try {
     $SumsPath = Join-Path $TempDir "SHA256SUMS"
     Invoke-WebRequest -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $SumsPath -UseBasicParsing
 
-    $ZipPat = "^[0-9a-fA-F]{64}\s+\*?holywisp-$([regex]::Escape($Target))\.zip$"
+    $AssetName = "holywisp-$Target.zip"
+    $ZipPat = "^[0-9a-fA-F]{64}\s+\*?(?:\./)?$([regex]::Escape($AssetName))$"
     $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match $ZipPat } | Select-Object -First 1
-    $ExtractMode = "zip"
     if (-not $MatchLine) {
-      $MatchLine = Get-Content $SumsPath | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?holywisp-.*\.tgz$" } | Select-Object -First 1
-      $ExtractMode = "tgz"
-    }
-    if (-not $MatchLine) {
-      throw "No release archive for $Target found in $ReleaseUrl/SHA256SUMS"
+      throw "No release archive '$AssetName' found in $ReleaseUrl/SHA256SUMS. The native release for $Target is not published yet."
     }
     $Parts = $MatchLine.Trim() -split "\s+"
     $ExpectedSha = $Parts[0].ToLowerInvariant()
-    $AssetName = $Parts[1].TrimStart("*")
-    if ($AssetName -match "[/\\]" -or $AssetName -eq "." -or $AssetName -eq "..") {
-      throw "Unsafe asset name '$AssetName' in SHA256SUMS"
+    $MatchedName = $Parts[1].TrimStart("*") -replace "^\./", ""
+    if ($MatchedName -ne $AssetName -or $MatchedName -match "[/\\]" -or $MatchedName -eq "." -or $MatchedName -eq "..") {
+      throw "Unsafe asset name '$MatchedName' in SHA256SUMS"
     }
 
     $ArchivePath = Join-Path $TempDir $AssetName
@@ -90,25 +87,36 @@ try {
       throw "SHA-256 mismatch for $AssetName (expected $ExpectedSha, got $ActualSha)"
     }
 
-    $ExtractDir = Join-Path $TempDir "extract"
-    New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
-    if ($ExtractMode -eq "zip") {
-      Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
-      $Entry = "holywisp-$Target/holywisp.exe"
-    } else {
-      $Entry = "package/bin/$Target/holywisp.exe"
-      & tar -xzf $ArchivePath -C $ExtractDir $Entry
-      if ($LASTEXITCODE -ne 0) {
-        throw "tar extraction of $Entry failed with exit code $LASTEXITCODE"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $Zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+      $Canonical = "holywisp-$Target/holywisp.exe"
+      $BestEntry = $null
+      $BestRank = 4
+      foreach ($EntryObj in $Zip.Entries) {
+        $Raw = $EntryObj.FullName
+        if (-not $Raw -or $Raw.EndsWith("/") -or $Raw.EndsWith("\")) { continue }
+        $Norm = ($Raw -replace "\\", "/") -replace "^(\./)+", ""
+        if (-not $Norm -or $Norm.StartsWith("/") -or $Norm -match "^[a-zA-Z]:" -or $Norm -match "(^|/)\.\.(/|$)") { continue }
+        $Leaf = ($Norm -split "/")[-1]
+        if ($Leaf -ne "holywisp.exe") { continue }
+        $Rank = if ($Norm -eq $Canonical) { 1 } elseif ($Norm -eq "holywisp.exe") { 2 } else { 3 }
+        if ($Rank -lt $BestRank) {
+          $BestRank = $Rank
+          $BestEntry = $EntryObj
+          if ($BestRank -eq 1) { break }
+        }
       }
+      if (-not $BestEntry) {
+        $Sample = ($Zip.Entries | Select-Object -First 10 -ExpandProperty FullName) -join ", "
+        throw "Archive $AssetName contains no valid 'holywisp.exe' binary (entries: $Sample)"
+      }
+      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($BestEntry, $StagedBin, $true)
+      $AssetSha = $ExpectedSha
+      $AssetDesc = "$AssetName ($($BestEntry.FullName))"
+    } finally {
+      $Zip.Dispose()
     }
-    $ExtractedBin = Join-Path $ExtractDir ($Entry -replace "/", "\")
-    if (-not (Test-Path $ExtractedBin)) {
-      throw "Archive $AssetName missing '$Entry'"
-    }
-    Copy-Item -Force $ExtractedBin $StagedBin
-    $AssetSha = $ExpectedSha
-    $AssetDesc = $AssetName
   }
 
   Move-Item -Force $StagedBin $NativeBin
