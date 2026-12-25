@@ -47,20 +47,21 @@ static char *read_all_file(const char *path, size_t *out_len) {
 static void test_favicon_and_vibeos_asset(void) {
 	const char *fav = hw_pm_site_default_favicon_src();
 	CHECK(fav != NULL, "default favicon source must be non-NULL");
-	CHECK(strstr(fav, "src/npm/assets/vibeos-computer.png") != NULL,
-	      "default favicon must point at src/npm/assets/vibeos-computer.png");
+	CHECK(strstr(fav, "brand/holywisp-icloud.png") != NULL, "default favicon must point at brand/holywisp-icloud.png");
 
 	size_t flen = 0;
 	char *fbuf = read_all_file(fav, &flen);
-	CHECK(fbuf != NULL && flen >= 8, "vibeos-computer.png must be readable");
+	CHECK(fbuf != NULL && flen >= 8, "holywisp-icloud.png must be readable");
 	static const uint8_t PNG_SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-	CHECK(memcmp(fbuf, PNG_SIG, 8) == 0, "vibeos-computer.png must have valid PNG signature");
+	CHECK(memcmp(fbuf, PNG_SIG, 8) == 0, "holywisp-icloud.png must have valid PNG signature");
 	free(fbuf);
 
-	/* Unscoped vibeOS/vibeDOS packages use the computer logo too. */
-	CHECK_STR(hw_pm_site_resolve_icon_src("vibedos"), fav);
-	CHECK_STR(hw_pm_site_resolve_icon_src("vibeos"), fav);
-	CHECK_STR(hw_pm_site_resolve_icon_src("vibebox"), fav);
+	/* Unscoped vibeOS/vibeDOS packages keep the computer logo. */
+	const char *vibe = hw_pm_site_resolve_icon_src("vibeos");
+	CHECK(vibe != NULL && strstr(vibe, "src/npm/assets/vibeos-computer.png") != NULL,
+	      "vibeos must still use vibeos-computer.png");
+	CHECK_STR(hw_pm_site_resolve_icon_src("vibedos"), vibe);
+	CHECK_STR(hw_pm_site_resolve_icon_src("vibebox"), vibe);
 	printf("ok favicon_and_vibeos_asset\n");
 }
 
@@ -75,7 +76,9 @@ static void test_sysce_scope_and_holywisp_icon(void) {
 	CHECK(stomp != NULL, "@sysce/stomp icon must be non-NULL");
 	CHECK(strstr(stomp, "src/npm/assets/systemya-blue.svg") != NULL,
 	      "@sysce/stomp must use src/npm/assets/systemya-blue.svg");
-	CHECK_STR(hw, stomp);
+	CHECK(hw != NULL && strstr(hw, "brand/holywisp-icloud.png") != NULL, "holywisp must use brand/holywisp-icloud.png");
+	CHECK(strstr(hw_pm_site_default_favicon_src(), "brand/holywisp-icloud.png") != NULL,
+	      "pm.eli.gift default favicon must use brand/holywisp-icloud.png");
 	CHECK(est != NULL && strcmp(est, stomp) != 0, "@sysce/estrogen must not share the SystemYA icon");
 	CHECK(strstr(est, "brand/estrogen.png") != NULL, "@sysce/estrogen must use its own estrogen.png");
 	CHECK_STR(hw_pm_site_resolve_icon_src("@sysce/js2wasm"), hw_pm_site_resolve_icon_src("js2wasm"));

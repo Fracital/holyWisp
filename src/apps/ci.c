@@ -135,7 +135,7 @@ static void *ci_app_init(const hw_app_host_ctx *host, char *err, size_t err_cap)
 		if (err && err_cap) snprintf(err, err_cap, "out of memory");
 		return NULL;
 	}
-	st->concurrency = 2;
+	st->concurrency = 1;
 	st->listener_id = -1;
 	pthread_mutex_init(&st->ws_mu, NULL);
 	if (host && host->arg) parse_app_arg(host->arg, st);

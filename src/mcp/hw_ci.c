@@ -5596,7 +5596,7 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 		ci_prune_dir_stale(wndir, NULL, 0, HW_CI_OUT_GRACE_S);
 		ci_prune_worktrees(wdir, NULL, 0);
 	}
-	int nworkers = concurrency > 0 ? concurrency : 2;
+	int nworkers = concurrency > 0 ? concurrency : 1;
 	if (nworkers > HW_CI_MAX_CONCURRENCY) nworkers = HW_CI_MAX_CONCURRENCY;
 	g_ci.workers = calloc((size_t)nworkers, sizeof(pthread_t));
 	if (!g_ci.workers) {

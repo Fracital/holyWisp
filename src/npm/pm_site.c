@@ -45,6 +45,7 @@ int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 #define PM_MAX_FILES_PKG  64
 #define PM_MAX_FILE_BYTES (128u * 1024u)
 
+#define PM_HOLYWISP_ICON_SRC "/home/dev/src/holyWisp/tools/pm-site/brand/holywisp-icloud.png"
 #define PM_SYSCE_ICON_SRC    "/home/dev/src/holyWisp/src/npm/assets/systemya-blue.svg"
 #define PM_VIBEOS_ICON_SRC   "/home/dev/src/holyWisp/src/npm/assets/vibeos-computer.png"
 #define PM_MW_ICON_SRC       "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png"
@@ -120,7 +121,7 @@ typedef struct {
 static const pm_pkg_meta PM_META[] = {
     {"holywisp", "/home/dev/src/holyWisp", "https://github.com/Fracital/holyWisp",
      "https://www.npmjs.com/package/holywisp", "https://wisp.baby",
-     "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
+     "C11 Wisp v1/v2 relay, HTTP/3 edge server, native npm registry, and CLI", PM_HOLYWISP_ICON_SRC, NULL, NULL, NULL},
     {"@sysce/stomp", "/home/dev/src/powermouse", "https://github.com/Fracital/powerMouse",
      "https://www.npmjs.com/package/@sysce/stomp", "https://stomp.fracit.al",
      "STomp service-worker web proxy rewriter and native edge module", PM_SYSCE_ICON_SRC, NULL, NULL, NULL},
@@ -1669,18 +1670,19 @@ static const pm_pkg_meta *find_meta(const char *name) {
 }
 
 const char *hw_pm_site_default_favicon_src(void) {
-	return PM_VIBEOS_ICON_SRC;
+	return PM_HOLYWISP_ICON_SRC;
 }
 
 const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 	if (!pkg_name || !pkg_name[0]) return NULL;
+	/* holywisp uses its own square iOS 6 iCloud icon. */
+	if (strcmp(pkg_name, "holywisp") == 0) return PM_HOLYWISP_ICON_SRC;
 	/* estrogen has its own mark (a syringe); it must not take the shared SystemYA icon. */
 	if (strcmp(pkg_name, "@sysce/estrogen") == 0) return PM_ESTROGEN_ICON_SRC;
 	/* js2wasm has its own mark, scoped or not. */
 	if (strcmp(pkg_name, "@sysce/js2wasm") == 0) return PM_JS2WASM_ICON_SRC;
-	/* All @sysce/ packages and holywisp share the original blue SystemYA mark so no entry regresses to a dimmed
-	 * icon. */
-	if (strncmp(pkg_name, "@sysce/", 7) == 0 || strcmp(pkg_name, "holywisp") == 0) return PM_SYSCE_ICON_SRC;
+	/* All @sysce/ packages share the original blue SystemYA mark so no entry regresses to a dimmed icon. */
+	if (strncmp(pkg_name, "@sysce/", 7) == 0) return PM_SYSCE_ICON_SRC;
 	if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) return PM_MW_ICON_SRC;
 	if (strcmp(pkg_name, "vibedos") == 0 || strcmp(pkg_name, "vibeos") == 0 || strcmp(pkg_name, "vibebox") == 0) {
 		return PM_VIBEOS_ICON_SRC;
