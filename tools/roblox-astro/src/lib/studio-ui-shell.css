@@ -1072,15 +1072,15 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   flex-direction: column;
 }
 
-/* Ribbon Body (120px; total with 36px tabstrip = 156px) */
+/* Ribbon Body (124px; total with 36px tabstrip = 160px) */
 .st-ribbon-body {
-  flex: 0 0 120px;
-  height: 120px;
+  flex: 0 0 124px;
+  height: 124px;
   background: var(--st-ribbon-bg);
   border-bottom: 1px solid var(--st-ribbon-border);
   display: flex;
   align-items: stretch;
-  padding: 3px 4px 3px;
+  padding: 3px 4px 4px;
   gap: 1px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -1127,14 +1127,14 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 .st-ribbon-group-btns {
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 78px;
+  gap: 1px;
+  height: 82px;
   flex: 1 1 auto;
   min-height: 0;
 }
 
 .st-ribbon-group-label {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 15px;
   color: var(--st-group-label-fg);
   text-align: center;
@@ -1144,12 +1144,12 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 
 .st-rib-btn,
 .st-rib-large-btn {
-  min-width: 52px;
-  max-width: 86px;
-  min-height: 74px;
-  max-height: 76px;
-  height: 74px;
-  padding: 3px 5px;
+  min-width: 46px;
+  max-width: 82px;
+  min-height: 76px;
+  max-height: 80px;
+  height: 78px;
+  padding: 2px 3px;
   border: 1px solid transparent;
   border-radius: 3px;
   background: transparent;
@@ -1159,10 +1159,10 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   box-sizing: border-box;
-  font-size: 13px;
-  line-height: 1.08;
+  font-size: 12px;
+  line-height: 1.12;
   white-space: normal;
   word-break: break-word;
   text-align: center;
@@ -1174,8 +1174,8 @@ html[data-studio-theme="dark"] .st-fm-exit img {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  line-height: 1.08;
-  max-height: 2.2em;
+  line-height: 1.12;
+  max-height: 2.35em;
 }
 
 .st-rib-btn:hover:not(:disabled),
@@ -1203,9 +1203,9 @@ html[data-studio-theme="dark"] .st-fm-exit img {
 .st-rib-btn svg,
 .st-rib-large-btn img,
 .st-rib-large-btn svg {
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   object-fit: contain;
   pointer-events: none;
 }
@@ -2280,7 +2280,7 @@ html[data-studio-theme="dark"] .st-tb-tab img {
 .st-dock-titlebar {
   flex: 0 0 32px;
   height: 32px;
-  padding: 0 6px 0 8px;
+  padding: 0 8px;
   background: var(--st-dock-title-bg);
   border-top: 1px solid var(--st-dock-title-border);
   border-bottom: 1px solid var(--st-dock-title-border);
@@ -2288,6 +2288,7 @@ html[data-studio-theme="dark"] .st-tb-tab img {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 14.5px;
   font-weight: 400;
   line-height: 1;
@@ -2884,6 +2885,15 @@ html[data-studio-theme="dark"] .st-snap-cb {
 
 .st-output-line.is-info {
   color: #0066cc;
+}
+
+.st-output-line.is-divider {
+  color: #777777;
+  font-style: normal;
+}
+
+html[data-studio-theme="dark"] .st-output-line.is-divider {
+  color: #999999;
 }
 
 html[data-studio-theme="dark"] .st-output-line.is-info {
@@ -4560,8 +4570,32 @@ html[data-studio-theme="dark"] .st-play-dropdown-menu img[src*="run"] {
 /* ============================================================
  * Material Manager (Studio 0.578)
  * ============================================================ */
-.st-mm-layout {
+.st-mm-root {
   display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--st-dock-bg);
+  color: var(--st-fg);
+}
+
+.st-mm-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--st-tabstrip-bg);
+  border-bottom: 1px solid var(--st-dock-title-border);
+}
+
+.st-mm-body,
+.st-mm-layout {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: row;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -4583,15 +4617,16 @@ html[data-studio-theme="dark"] .st-play-dropdown-menu img[src*="run"] {
   border-right: 1px solid var(--st-dock-title-border);
 }
 
+.st-mm-cat,
 .st-mm-cat-btn {
   width: 100%;
-  min-height: 24px;
-  padding: 3px 8px;
+  min-height: 26px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 3px;
   background: transparent;
   color: var(--st-fg);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -4599,10 +4634,12 @@ html[data-studio-theme="dark"] .st-play-dropdown-menu img[src*="run"] {
   text-overflow: ellipsis;
 }
 
+.st-mm-cat:hover,
 .st-mm-cat-btn:hover {
   background: var(--st-dock-row-hover);
 }
 
+.st-mm-cat.is-active,
 .st-mm-cat-btn.is-active {
   background: var(--st-selection-fill);
   color: var(--st-selection-text);
@@ -4646,6 +4683,7 @@ html[data-studio-theme="dark"] .st-play-dropdown-menu img[src*="run"] {
   border-color: var(--st-accent);
 }
 
+.st-mm-tile.is-active,
 .st-mm-tile.is-selected {
   background: var(--st-selection-fill);
   border-color: var(--st-viewport-outline);

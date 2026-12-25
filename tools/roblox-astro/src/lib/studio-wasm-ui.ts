@@ -767,7 +767,24 @@ export function bootStudioWasmUi(): void {
   }
 
   function currentOutputContext(): OutputContext {
-    return playMode ? 'Client' : 'Edit';
+    return playMode ? (playContextMode === 'Server' ? 'Server' : 'Client') : 'Edit';
+  }
+
+  function emitOutputDivider(ctx: OutputContext): void {
+    const last = outputEntries[outputEntries.length - 1];
+    if (last && /^\s*-\s+(Edit|Client|Server)\s*$/.test(last.text) && last.text.trim().endsWith(ctx)) {
+      return;
+    }
+    outputEntries.push({
+      ts: formatOutputTimestamp(),
+      level: 'info',
+      context: ctx,
+      text: `  -  ${ctx}`,
+    });
+    if (outputEntries.length > 1000) {
+      outputEntries = outputEntries.slice(outputEntries.length - 1000);
+    }
+    renderOutputDock();
   }
 
   function syncWasmOutputLines(lines: string[]): void {
@@ -806,9 +823,12 @@ export function bootStudioWasmUi(): void {
     });
     outputList.innerHTML = filtered
       .map((entry) => {
-        const tsHtml = outputShowTimestamp ? `<span class="st-output-ts">${escapeHtml(entry.ts)}</span> ` : '';
+        const divMatch = entry.text.match(/^\s*-\s+(Edit|Client|Server)\s*$/);
+        const isDivider = Boolean(divMatch);
+        const displayText = divMatch ? `  -  ${divMatch[1]}` : entry.text;
+        const tsHtml = outputShowTimestamp ? `<span class="st-output-ts">${escapeHtml(entry.ts)}&nbsp;&nbsp;</span>` : '';
         const ctxHtml = outputShowContext ? `<span class="st-output-ctx">${escapeHtml(entry.context)}</span> ` : '';
-        return `<div class="st-output-line is-${entry.level}" data-out-level="${entry.level}">${tsHtml}${ctxHtml}<span class="st-output-msg">${escapeHtml(entry.text)}</span></div>`;
+        return `<div class="st-output-line is-${entry.level}${isDivider ? ' is-divider' : ''}" data-out-level="${entry.level}">${tsHtml}${ctxHtml}<span class="st-output-msg">${escapeHtml(displayText)}</span></div>`;
       })
       .join('');
     outputList.scrollTop = outputList.scrollHeight;
@@ -1011,7 +1031,7 @@ export function bootStudioWasmUi(): void {
           body: JSON.stringify(payload),
         });
         if (resp.ok) {
-          okCount++;
+          // synced
         } else {
           const body = await resp.text().catch(() => '');
           const detail = body.trim().slice(0, 100);
@@ -1022,7 +1042,6 @@ export function bootStudioWasmUi(): void {
         logOutput(`Edit->Play sync error for ${p.name}: ${msg}`);
       }
     }
-    logOutput(`Synced ${okCount}/${userParts.length} Edit-mode part(s) into room ${roomId}`);
     await pollLiveRoom();
     if (state) {
       renderExplorer(state);
@@ -1393,7 +1412,6 @@ export function bootStudioWasmUi(): void {
         partId: newId > 0 ? newId : undefined,
         part: { ...payload, ...(newId > 0 ? { id: newId } : {}) },
       });
-      logOutput(`Spawned ${String(payload.name)} in room ${roomId}${newId > 0 ? ` (#${newId})` : ''}`);
       await pollLiveRoom();
       if (state) {
         renderExplorer(state);
@@ -1490,9 +1508,6 @@ export function bootStudioWasmUi(): void {
       dispatchEvent(10, did);
       dispatchEvent(9, 26, '');
     }
-    if (ids.length > 1) {
-      logOutput(`Deleted ${ids.length} selected instances`);
-    }
   }
 
   async function deleteLivePart(partId: number): Promise<void> {
@@ -1515,7 +1530,6 @@ export function bootStudioWasmUi(): void {
       }
       liveDynParts = liveDynParts.filter((p) => p.id !== partId);
       if (selectedLivePartId === partId) selectedLivePartId = null;
-      logOutput(`Deleted Part #${partId} from room ${roomId}`);
       if (state) {
         renderExplorer(state);
         renderProperties(state);
@@ -1862,9 +1876,9 @@ export function bootStudioWasmUi(): void {
       .st-dirty-dialog-title { font-size: 13px; font-weight: 600; }
       .st-dirty-dialog-msg { font-size: 12px; line-height: 1.45; color: var(--st-muted); }
       .st-dirty-dialog-btns { display: flex; justify-content: flex-end; gap: 6px; }
-      .st-dock-utility { flex: 0 0 180px; min-height: 120px; border-top: 1px solid var(--st-ribbon-border); }
+      .st-dock-utility { flex: 0 0 248px; height: 248px; min-height: 180px; border-top: 1px solid var(--st-ribbon-border); }
       .st-dock-utility[hidden] { display: none; }
-      .st-util-body { padding: 6px 8px; font-size: 11.5px; overflow: auto; }
+      .st-util-body { padding: 0; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
       .st-util-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px; border-bottom: 1px solid var(--st-ribbon-border); }
       .st-util-row:hover { background: var(--st-selection-fill, rgba(47,111,191,0.12)); }
     `;
@@ -2187,7 +2201,6 @@ export function bootStudioWasmUi(): void {
     tab.dirty = false;
     scriptSavedSourceStore.set(id, tab.source);
     scriptSourceStore.set(id, tab.source);
-    logOutput(`Saved script ${tab.name}`);
     renderDocTabs();
     return true;
   }
@@ -2525,7 +2538,6 @@ export function bootStudioWasmUi(): void {
       if (openScriptTabs.length > 0) {
         requestSwitchDocTab(openScriptTabs[0].id);
       } else {
-        logOutput('Go to Line: open a Script tab first.');
         return;
       }
     }
@@ -2548,7 +2560,6 @@ export function bootStudioWasmUi(): void {
           scriptTextareaEl.scrollTop = Math.max(0, (res.line - 3) * lineH);
           scriptGutterEl.scrollTop = scriptTextareaEl.scrollTop;
           scriptHighlightEl.scrollTop = scriptTextareaEl.scrollTop;
-          logOutput(`Moved cursor to line ${res.line}`);
         }
         bar.hidden = true;
       };
@@ -2581,7 +2592,6 @@ export function bootStudioWasmUi(): void {
 
   function scriptCommentSelection(): void {
     if (activeDocTab === 'place' || scriptEditorEl.hidden) {
-      logOutput('Comment Selection: open a Script tab first.');
       return;
     }
     const res = toggleLuauCommentSelection(
@@ -2590,19 +2600,16 @@ export function bootStudioWasmUi(): void {
       scriptTextareaEl.selectionEnd || 0,
     );
     applyScriptEdit(res.text, res.selStart, res.selEnd);
-    logOutput('Toggled Luau comment on selection');
   }
 
   function scriptFormatDocument(): void {
     if (activeDocTab === 'place' || scriptEditorEl.hidden) {
-      logOutput('Format Document: open a Script tab first.');
       return;
     }
     const curStart = scriptTextareaEl.selectionStart || 0;
     const formatted = formatLuauDocument(scriptTextareaEl.value);
     const clampedPos = Math.min(curStart, formatted.length);
     applyScriptEdit(formatted, clampedPos, clampedPos);
-    logOutput('Formatted active Luau script document');
   }
 
   function escapeXmlAttr(s: string): string {
@@ -2651,7 +2658,6 @@ export function bootStudioWasmUi(): void {
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     dispatchEvent(26, 0, st?.placeTitle || 'Baseplate');
-    logOutput(`Downloaded local copy as ${filename} (${xml.length} bytes)`);
   }
 
   scriptTextareaEl.addEventListener('keydown', (ev) => {
@@ -2838,10 +2844,8 @@ export function bootStudioWasmUi(): void {
       if (id < 100) return;
       if (lockedPartIds.has(id)) {
         lockedPartIds.delete(id);
-        logOutput(`Unlocked instance #${id}`);
       } else {
         lockedPartIds.add(id);
-        logOutput(`Locked instance #${id}`);
       }
       applyViewportRenderOptions();
       if (state) renderRibbon(state);
@@ -2907,7 +2911,6 @@ export function bootStudioWasmUi(): void {
     applyMaterial: (materialName: string, color?: [number, number, number]) => {
       const ids = getSelectedPartIdsForView();
       if (ids.length === 0) {
-        logOutput(`Material ${materialName}: select a part first.`);
         return;
       }
       for (const pid of ids) {
@@ -2919,17 +2922,15 @@ export function bootStudioWasmUi(): void {
       viewportDirty = true;
       glViewport.markDirty();
       if (state) renderProperties(state);
-      logOutput(`Applied material ${materialName} to ${ids.length} part(s)`);
     },
     applyCustomMaterialTexture: (
-      name: string,
+      _name: string,
       dataUrl: string,
       avgColor: [number, number, number],
       baseMaterial: string,
     ) => {
       const ids = getSelectedPartIdsForView();
       if (ids.length === 0) {
-        logOutput(`MaterialVariant ${name}: select a part first.`);
         return;
       }
       for (const pid of ids) {
@@ -2940,7 +2941,6 @@ export function bootStudioWasmUi(): void {
       viewportDirty = true;
       glViewport.markDirty();
       if (state) renderProperties(state);
-      logOutput(`Applied MaterialVariant "${name}" (${baseMaterial}) to ${ids.length} part(s)`);
     },
     importCustomMesh: (mesh) => {
       const beforeIds = new Set((state?.parts || []).map((p) => p.id));
@@ -2962,19 +2962,14 @@ export function bootStudioWasmUi(): void {
       viewportDirty = true;
       glViewport.markDirty();
       if (state) renderProperties(state);
-      logOutput(
-        `Imported mesh "${mesh.name}" (#${newId}): ${mesh.vertexCount} vertices, ${mesh.triangleCount} triangles`,
-      );
     },
     getCanvas: () => canvas,
     startTeamTest: () => {
       launchPlayMode('play');
-      logOutput('Started Team Test session (local room)');
     },
     cleanupTeamTest: () => {
       stopPlayViewport();
       dispatchEvent(9, 25);
-      logOutput('Cleaned up Team Test session');
     },
     convertR6ToR15: () => {
       const r6Map: Record<string, Array<{ name: string; sy: number; ox: number; oy: number }>> = {
@@ -3034,13 +3029,11 @@ export function bootStudioWasmUi(): void {
         renderExplorer(state);
         renderProperties(state);
       }
-      logOutput(`R15 Migrator: converted ${converted} R6 limb(s)`);
       return converted;
     },
     applyClothingFit: (patch) => {
       const ids = getSelectedPartIdsForView();
       if (ids.length === 0) {
-        logOutput('Accessory Fitting Tool: select a part or accessory first.');
         return;
       }
       for (const pid of ids) {
@@ -3061,7 +3054,6 @@ export function bootStudioWasmUi(): void {
       viewportDirty = true;
       glViewport.markDirty();
       if (state) renderProperties(state);
-      logOutput(`Applied clothing fit transform to ${ids.length} instance(s)`);
     },
   };
   studioViewRegistryRef = createStudioViewRegistry(studioViewCtx);
@@ -3315,7 +3307,6 @@ export function bootStudioWasmUi(): void {
   function handleCsgNegate(): void {
     const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
     if (!sel) {
-      logOutput('Negate: select a part first.');
       return;
     }
     if (!csgHistory.has(sel.id)) {
@@ -3323,7 +3314,6 @@ export function bootStudioWasmUi(): void {
     }
     dispatchEvent(19, sel.id, 'color=255,68,68');
     dispatchEvent(19, sel.id, 'transparency=0.45');
-    logOutput(`Negated ${sel.name} (#${sel.id}) - translucent red preview`);
   }
 
   function handleCsgUnion(): void {
@@ -3334,7 +3324,6 @@ export function bootStudioWasmUi(): void {
     const sel =
       multiParts[0] || (state?.parts || []).find((p) => p.id === state?.selectedId);
     if (!sel) {
-      logOutput('Union: select a part first.');
       return;
     }
     const others =
@@ -3345,7 +3334,6 @@ export function bootStudioWasmUi(): void {
             return o ? [o] : [];
           })();
     if (others.length === 0) {
-      logOutput('Union: need at least two non-Baseplate parts to union.');
       return;
     }
     const allParts = [sel, ...others];
@@ -3380,7 +3368,6 @@ export function bootStudioWasmUi(): void {
     dispatchEvent(19, sel.id, `size=${sx.toFixed(2)},${sy.toFixed(2)},${sz.toFixed(2)}`);
     dispatchEvent(19, sel.id, 'color=163,162,165');
     dispatchEvent(19, sel.id, 'transparency=0');
-    logOutput(`Union: combined ${originals.map((o) => o.name).join(' + ')} into UnionOperation (${sx.toFixed(2)}x${sy.toFixed(2)}x${sz.toFixed(2)})`);
   }
 
   function handleCsgIntersect(): void {
@@ -3391,13 +3378,11 @@ export function bootStudioWasmUi(): void {
     const sel =
       multiParts[0] || (state?.parts || []).find((p) => p.id === state?.selectedId);
     if (!sel) {
-      logOutput('Intersect: select a part first.');
       return;
     }
     const other =
       multiParts.length > 1 ? multiParts[1] : findSiblingPartForCsg(sel, true);
     if (!other) {
-      logOutput(`Intersect: no overlapping sibling part found for ${sel.name}.`);
       return;
     }
     const minX = Math.max(sel.x - sel.sx * 0.5, other.x - other.sx * 0.5);
@@ -3410,7 +3395,6 @@ export function bootStudioWasmUi(): void {
     const sy = maxY - minY;
     const sz = maxZ - minZ;
     if (sx <= 0.01 || sy <= 0.01 || sz <= 0.01) {
-      logOutput(`Intersect: ${sel.name} and ${other.name} do not overlap.`);
       return;
     }
     const origA = snapshotPart(sel);
@@ -3426,18 +3410,15 @@ export function bootStudioWasmUi(): void {
     dispatchEvent(19, sel.id, `pos=${cx.toFixed(2)},${cy.toFixed(2)},${cz.toFixed(2)}`);
     dispatchEvent(19, sel.id, `size=${sx.toFixed(2)},${sy.toFixed(2)},${sz.toFixed(2)}`);
     dispatchEvent(19, sel.id, 'transparency=0');
-    logOutput(`Intersect: ${origA.name} ∩ ${origB.name} -> (${sx.toFixed(2)}x${sy.toFixed(2)}x${sz.toFixed(2)})`);
   }
 
   function handleCsgSeparate(): void {
     const sel = (state?.parts || []).find((p) => p.id === state?.selectedId);
     if (!sel) {
-      logOutput('Separate: select a Union or Negated part first.');
       return;
     }
     const entry = csgHistory.get(sel.id);
     if (!entry) {
-      logOutput(`Separate: no CSG history for ${sel.name}.`);
       return;
     }
     const first = entry.originals[0];
@@ -3464,7 +3445,6 @@ export function bootStudioWasmUi(): void {
       }
     }
     csgHistory.delete(sel.id);
-    logOutput(`Separate: restored ${entry.originals.length} part(s) from ${entry.kind}`);
   }
 
   function pickAndInsertModelFile(): void {
@@ -3500,7 +3480,6 @@ export function bootStudioWasmUi(): void {
         if (state && state.screen === 1 && (!playMode || playContextMode === 'Server') && activeDocTab === 'place') {
           glViewport.render(state, selectedIds);
         }
-        logOutput(`Inserted model ${file.name} (${bytes.length} B)`);
       });
     });
     inp.addEventListener('cancel', () => inp.remove());
@@ -3519,7 +3498,6 @@ export function bootStudioWasmUi(): void {
       if (!file) return;
       void file.text().then((src) => {
         const evalLua = (window as unknown as { __kiemfpEvalLua?: (s: string) => unknown }).__kiemfpEvalLua;
-        logOutput(`Running script ${file.name} (${src.length} chars)`);
         if (typeof evalLua === 'function') {
           const res = evalLua(src);
           if (res && typeof res === 'object') {
@@ -3586,7 +3564,6 @@ export function bootStudioWasmUi(): void {
       spawnLimb('LeftLowerLeg', -0.5, 0.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
       spawnLimb('RightUpperLeg', 0.5, 1.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
       spawnLimb('RightLowerLeg', 0.5, 0.5, 0, 1.0, 1.0, 1.0, 164, 189, 71);
-      logOutput('Inserted R15 Block Rig (11 parts)');
     } else {
       const useMesh = kind === 'r6_mesh';
       spawnLimb('Head', 0, 4.5, 0, 2.0, 1.0, 1.0, 245, 205, 48, useMesh ? 'head.mesh' : undefined);
@@ -3595,7 +3572,6 @@ export function bootStudioWasmUi(): void {
       spawnLimb('Right Arm', 1.5, 3.0, 0, 1.0, 2.0, 1.0, 245, 205, 48, useMesh ? 'rightarm.mesh' : undefined);
       spawnLimb('Left Leg', -0.5, 1.0, 0, 1.0, 2.0, 1.0, 164, 189, 71, useMesh ? 'leftleg.mesh' : undefined);
       spawnLimb('Right Leg', 0.5, 1.0, 0, 1.0, 2.0, 1.0, 164, 189, 71, useMesh ? 'rightleg.mesh' : undefined);
-      logOutput(`Inserted ${useMesh ? 'R6 Mesh Rig' : 'R6 Block Rig'} (6 parts)`);
     }
     if (rigIds.length > 0) {
       selectedIds.clear();
@@ -3614,7 +3590,6 @@ export function bootStudioWasmUi(): void {
         ? allParts.filter((p) => selectedIds.has(p.id))
         : allParts.filter((p) => p.id === state?.selectedId);
     if (!targetParts.length) {
-      logOutput('Align Tool: select a part first.');
       return;
     }
     let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -3655,12 +3630,6 @@ export function bootStudioWasmUi(): void {
     } finally {
       inMultiBroadcast = false;
     }
-    if (targetParts.length === 1) {
-      const p = targetParts[0];
-      logOutput(`Aligned ${p.name} on ${axis} (${mode}) -> (${(p.x + dx).toFixed(2)}, ${(p.y + dy).toFixed(2)}, ${(p.z + dz).toFixed(2)})`);
-    } else {
-      logOutput(`Aligned ${targetParts.length} parts on ${axis} (${mode}) by (${dx.toFixed(2)}, ${dy.toFixed(2)}, ${dz.toFixed(2)})`);
-    }
   }
 
   function captureViewportScreenshot(): void {
@@ -3676,9 +3645,6 @@ export function bootStudioWasmUi(): void {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    const b64Len = dataUrl.includes(',') ? dataUrl.split(',')[1].length : dataUrl.length;
-    const approxBytes = Math.round((b64Len * 3) / 4);
-    logOutput(`Saved RobloxStudio-Screenshot.png (~${approxBytes} bytes)`);
   }
 
   window.addEventListener('rbx-studio-action', (ev: Event) => {
@@ -3686,8 +3652,7 @@ export function bootStudioWasmUi(): void {
     if (!detail || typeof detail !== 'object') return;
     const type = String(detail.type || '');
     if (type === 'insert_service') {
-      const cls = String(detail.className || '');
-      if (cls) logOutput(`Inserted service ${cls}`);
+      // handled by caller
     } else if (type === 'rig') {
       const rawKind = String(detail.kind || 'r6_block').toLowerCase();
       if (rawKind.includes('r15')) {
@@ -3703,8 +3668,6 @@ export function bootStudioWasmUi(): void {
       if ((axis === 'X' || axis === 'Y' || axis === 'Z') && (mode === 'Min' || mode === 'Center' || mode === 'Max')) {
         alignSelectedPart(axis, mode);
       }
-    } else if (type === 'collision_groups') {
-      logOutput('Updated Collision Groups matrix');
     }
   });
 
@@ -5099,20 +5062,17 @@ export function bootStudioWasmUi(): void {
         }
         if (def.serverModeValue !== undefined) {
           serverModeLocal = def.serverModeValue;
-          logOutput(`Test Server Mode = ${serverModeLocal ? 'Local Server' : 'No Server'}`);
           if (state) renderRibbon(state);
           return;
         }
         if (def.playersCountValue !== undefined) {
           testPlayersCount = def.playersCountValue;
-          logOutput(`Test Players = ${testPlayersCount}`);
           if (state) renderRibbon(state);
           return;
         }
         if (def.selectionStyle) {
           selectionStyle = def.selectionStyle;
           applyViewportRenderOptions();
-          logOutput(`Selection Style = ${def.label}`);
           if (state) renderRibbon(state);
           return;
         }
@@ -5140,7 +5100,6 @@ export function bootStudioWasmUi(): void {
                 : 0
               : 0;
           dispatchEvent(24, targetId, def.insertClass);
-          logOutput(`Inserted ${def.insertClass}`);
           return;
         }
         if (anchorVerb > 0) {
@@ -5182,7 +5141,6 @@ export function bootStudioWasmUi(): void {
     playState = playState === 'paused' ? 'running' : 'paused';
     sendBridgeMessage('set_prop', { patch: { paused: playState === 'paused' } });
     updatePlayChrome();
-    logOutput(`Simulation ${playState === 'paused' ? 'paused' : 'resumed'}`);
     if (state) renderRibbon(state);
   }
 
@@ -5219,10 +5177,9 @@ export function bootStudioWasmUi(): void {
           renderRibbon(state);
         }
       }
-      logOutput(`Switched simulation context to ${playContextMode}`);
+      emitOutputDivider(playContextMode);
       return;
     }
-    logOutput(`Switched simulation context to ${playContextMode}`);
     if (state) renderRibbon(state);
   }
 
@@ -5283,6 +5240,7 @@ export function bootStudioWasmUi(): void {
     playMode = true;
     playState = 'running';
     playContextMode = mode === 'run' ? 'Server' : 'Client';
+    emitOutputDivider(playContextMode);
     activeDocTab = 'place';
     scriptEditorEl.hidden = true;
     viewportWrap.classList.toggle('is-playing', true);
@@ -5380,7 +5338,7 @@ export function bootStudioWasmUi(): void {
     }
     renderDocTabs();
     if (wasPlaying) {
-      logOutput('Playtest stopped - unsaved work preserved.');
+      emitOutputDivider('Edit');
     }
     if (state) {
       renderExplorer(state);
@@ -5612,7 +5570,6 @@ export function bootStudioWasmUi(): void {
         }
         renderDocTabs();
         runSearch();
-        logOutput(`Replaced "${q}" in ${count} script(s)`);
       });
       return;
     }
@@ -5710,8 +5667,6 @@ export function bootStudioWasmUi(): void {
           if (activeDocTab !== 'place') {
             scriptTextareaEl.value += '\n' + snip.code;
             scriptTextareaEl.dispatchEvent(new Event('input'));
-          } else {
-            logOutput(`Open a script tab to insert snippet: ${snip.name}`);
           }
         });
       });
@@ -5736,7 +5691,6 @@ export function bootStudioWasmUi(): void {
           ];
           localPlaceDirty = true;
           renderDocTabs();
-          logOutput(`Workspace.GlobalWind = (${globalWindVec.map((n) => fmtNum(n)).join(', ')})`);
         } else {
           inp.value = globalWindVec.map((n) => fmtNum(n)).join(', ');
         }
@@ -6194,7 +6148,6 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'gameSecuritySettingsAction' || id === 'gameSecuritySettingsAction') {
           clearModalAnchor();
           dispatchEvent(14, 0, 'game_settings');
-          logOutput('Opened Game Settings (Security)');
         } else if (action === 'scriptMenuFindAction' || id === 'scriptMenuFindAction') {
           toggleUtilityDock('find_replace');
         } else if (action === 'scriptMenuGoToLineAction' || id === 'scriptMenuGoToLineAction') {
@@ -6220,31 +6173,25 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'draggerMode' || lbl === 'Dragger Mode') {
           draggerModePhysical = !draggerModePhysical;
           dispatchEvent(9, 9);
-          logOutput(`Dragger Mode = ${draggerModePhysical ? 'Physical' : 'Geometric'}`);
           if (state) renderRibbon(state);
         } else if (action === 'Transform' || lbl === 'Transform') {
           dispatchEvent(25, 1);
-          logOutput('Transform tool active');
         } else if (action === 'showConstraintDetailsAction' || lbl === 'Details') {
           constraintDetailsActive = !constraintDetailsActive;
-          logOutput(`Constraint Details ${constraintDetailsActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         } else if (action === 'constraintDrawOnTopAction' || lbl === 'Draw On Top') {
           constraintDrawOnTop = !constraintDrawOnTop;
-          logOutput(`Constraint Draw On Top ${constraintDrawOnTop ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         } else if (action === 'constraintGizmoScaleAction' && lbl === 'Scale') {
           const steps = [1, 1.5, 2, 0.5];
           const nextIdx = (steps.indexOf(constraintGizmoScale) + 1) % steps.length;
           constraintGizmoScale = steps[nextIdx];
-          logOutput(`Constraint Gizmo Scale = ${constraintGizmoScale}x`);
           if (state) renderRibbon(state);
         } else if (action === 'serverMode' || id === 'serverMode' || lbl === 'Server') {
           openRibbonSplitMenu('serverMode', htmlEl);
         } else if (action === 'playersMode' || id === 'playersMode' || lbl === 'Players') {
           openRibbonSplitMenu('playersMode', htmlEl);
         } else if (action === 'startServerAndPlayersAction' || lbl === 'Start') {
-          logOutput('Starting single-player Play (local multi-client Test Server unavailable in this build).');
           launchPlayMode('play');
         } else if (action === 'deviceEmulatorToggleAction' || lbl === 'Device') {
           const order: Array<'off' | 'iphone14' | 'ipad' | 'hd1080'> = ['off', 'iphone14', 'ipad', 'hd1080'];
@@ -6257,11 +6204,9 @@ export function bootStudioWasmUi(): void {
           };
           viewportWrap.style.maxWidth = sizes[deviceEmulatorPreset];
           viewportWrap.style.margin = deviceEmulatorPreset === 'off' ? '' : '0 auto';
-          logOutput(`Device Emulator = ${deviceEmulatorPreset}`);
           if (state) renderRibbon(state);
         } else if (action === 'playerEmulatorToggleAction' || lbl === 'Player') {
           playerEmulatorActive = !playerEmulatorActive;
-          logOutput(`Player Emulator ${playerEmulatorActive ? 'enabled (en-us)' : 'disabled'}`);
           if (state) renderRibbon(state);
         } else if (action === 'toggleAssetManagerDockAction' || lbl === 'Asset Manager') {
           toggleUtilityDock('asset_manager');
@@ -6316,15 +6261,12 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'cleanupTeamTestAction') {
           stopPlayViewport();
           dispatchEvent(9, 25);
-          logOutput('Cleaned up Team Test session');
         } else if (action === 'viewSelectorAction' || lbl === 'View Selector') {
           viewSelectorActive = !viewSelectorActive;
           viewSelectorEl.hidden = true;
-          logOutput(`View Selector ${viewSelectorActive ? 'shown' : 'hidden'}`);
           if (state) renderRibbon(state);
         } else if (action === 'toggleUIVisibilityAction' || lbl === 'UI Visibility') {
           uiVisibilityActive = !uiVisibilityActive;
-          logOutput(`UI Visibility ${uiVisibilityActive ? 'enabled' : 'hidden'}`);
           if (state) renderRibbon(state);
         } else if (action === 'layoutMenu' || lbl === 'Layouts') {
           leftDockWidth = 308;
@@ -6341,7 +6283,6 @@ export function bootStudioWasmUi(): void {
             if (!state.docks.properties) dispatchEvent(9, 21);
           }
           renderUi();
-          logOutput('Reset Studio layout to default');
         } else if (action === 'switchWindowsMenu' || lbl === 'Switch Windows') {
           if (openScriptTabs.length === 0) {
             requestSwitchDocTab('place');
@@ -6352,7 +6293,6 @@ export function bootStudioWasmUi(): void {
             const next = idx >= 0 && idx + 1 < openScriptTabs.length ? openScriptTabs[idx + 1].id : 'place';
             requestSwitchDocTab(next);
           }
-          logOutput('Switched active document window');
         } else if (action === 'advArrowToolAction' || lbl === 'Select') dispatchEvent(25, 0);
         else if (action === 'advTranslateAction' || lbl === 'Move') dispatchEvent(25, 1);
         else if (action === 'resizeAction' || lbl === 'Scale') dispatchEvent(25, 2);
@@ -6363,7 +6303,6 @@ export function bootStudioWasmUi(): void {
             if (live) {
               const nextYaw = (live.yaw ?? 0) + Math.PI / 4;
               void updateLivePart(live.id, { yaw: nextYaw });
-              logOutput(`Rotated ${live.name} (#${live.id}) yaw=${fmtNum(nextYaw)} rad`);
             }
           }
         }
@@ -6380,7 +6319,6 @@ export function bootStudioWasmUi(): void {
         }
         else if (action === 'insertBasicObject' || id === 'insertBasicObject' || lbl === 'Spawn') {
           dispatchEvent(24, 0, 'SpawnLocation');
-          logOutput('Inserted SpawnLocation');
         }
         else if (action === 'insertModelAction' || id === 'insertModelAction') {
           pickAndInsertModelFile();
@@ -6412,14 +6350,7 @@ export function bootStudioWasmUi(): void {
           if (sel) {
             const next = !sel.anchored;
             dispatchEvent(19, sel.id, `anchored=${next ? '1' : '0'}`);
-            if (selectedIds.size > 1) {
-              logOutput(`Anchored = ${next} on ${selectedIds.size} selected parts`);
-            } else {
-              logOutput(`${sel.name}.Anchored = ${next}`);
-            }
             if (state) renderRibbon(state);
-          } else {
-            logOutput('Anchor: select a part first.');
           }
         }
         else if (action === 'lockAction' || id === 'lockAction' || action === 'lockToolAction' || id === 'lockToolAction' || lbl === 'Lock') {
@@ -6427,14 +6358,11 @@ export function bootStudioWasmUi(): void {
           if (selId >= 100) {
             if (lockedPartIds.has(selId)) {
               lockedPartIds.delete(selId);
-              logOutput(`Unlocked instance #${selId}`);
             } else {
               lockedPartIds.add(selId);
-              logOutput(`Locked instance #${selId}`);
             }
           } else {
             lockModeActive = !lockModeActive;
-            logOutput(`Lock mode ${lockModeActive ? 'enabled' : 'disabled'}`);
           }
           applyViewportRenderOptions();
           if (state) renderRibbon(state);
@@ -6444,7 +6372,6 @@ export function bootStudioWasmUi(): void {
           dispatchEvent(9, 7);
           dispatchEvent(22, 0, `collisionCheck=${collisionsEnabled ? 'true' : 'false'}`);
           applyViewportRenderOptions();
-          logOutput(`Collisions ${collisionsEnabled ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'toggleJointCreationAction' || id === 'toggleJointCreationAction' || lbl === 'Join Surfaces') {
@@ -6476,17 +6403,14 @@ export function bootStudioWasmUi(): void {
         }
         else if (action === 'editPivotAction' || id === 'editPivotAction' || lbl === 'Edit Pivot') {
           pivotEditActive = !pivotEditActive;
-          logOutput(`Edit Pivot ${pivotEditActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'togglePivotSnapAction' || id === 'togglePivotSnapAction' || lbl === 'Snap') {
           pivotSnapActive = !pivotSnapActive;
-          logOutput(`Pivot Snap ${pivotSnapActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'clearPivotAction' || id === 'clearPivotAction' || lbl === 'Reset') {
           pivotEditActive = false;
-          logOutput('Reset pivot offset to part center');
           if (state) renderRibbon(state);
         }
         else if (action === 'alignToolAction' || id === 'alignToolAction' || lbl === 'Align Tool') {
@@ -6511,7 +6435,6 @@ export function bootStudioWasmUi(): void {
             dispatchEvent(19, handleId, 'pos=8.00,2.00,0.00');
             dispatchEvent(19, handleId, 'size=1.00,1.00,1.00');
           }
-          logOutput('Inserted Accessory with Handle Part');
         }
         else if (action === 'audioToggleAction' || id === 'audioToggleAction' || lbl === 'Mute') {
           audioMuted = !audioMuted;
@@ -6519,58 +6442,49 @@ export function bootStudioWasmUi(): void {
             el.muted = audioMuted;
           });
           sendBridgeMessage('set_prop', { patch: { muted: audioMuted } });
-          logOutput(`Audio ${audioMuted ? 'muted' : 'unmuted'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'cleanupServersAndPlayersAction' || id === 'cleanupServersAndPlayersAction' || lbl === 'Cleanup') {
           stopPlayViewport();
           dispatchEvent(9, 25);
-          logOutput('Cleaned up active test session');
         }
         else if (action === 'toggle3DGridAction' || action === 'toggleShowGridAction' || lbl === 'Show Grid') {
           showGridActive = !showGridActive;
           applyViewportRenderOptions();
-          logOutput(`Show Grid ${showGridActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'toggleGridMaterialAction' || lbl === 'Grid Material') {
           gridMaterialActive = !gridMaterialActive;
           showGridActive = gridMaterialActive || showGridActive;
           applyViewportRenderOptions();
-          logOutput(`Grid Material ${gridMaterialActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'gridSizeToTwoAction' || lbl === '2 Studs') {
           gridSizeStuds = 2;
           showGridActive = true;
           applyViewportRenderOptions();
-          logOutput('Grid size set to 2 studs');
           if (state) renderRibbon(state);
         }
         else if (action === 'gridSizeToFourAction' || lbl === '4 Studs') {
           gridSizeStuds = 4;
           showGridActive = true;
           applyViewportRenderOptions();
-          logOutput('Grid size set to 4 studs');
           if (state) renderRibbon(state);
         }
         else if (action === 'gridSizeToSixteenAction' || lbl === '16 Studs') {
           gridSizeStuds = 16;
           showGridActive = true;
           applyViewportRenderOptions();
-          logOutput('Grid size set to 16 studs');
           if (state) renderRibbon(state);
         }
         else if (action === 'toggleWireframeRenderingAction' || lbl === 'Wireframe Rendering') {
           wireframeActive = !wireframeActive;
           applyViewportRenderOptions();
-          logOutput(`Wireframe Rendering ${wireframeActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'DEPRECATED_toggleBoundingBoxVisibilityAction' || lbl === 'Bounding Boxes') {
           boundingBoxesActive = !boundingBoxesActive;
           applyViewportRenderOptions();
-          logOutput(`Bounding Boxes ${boundingBoxesActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'selectionRenderModeGroup' || lbl === 'Selection Style') {
@@ -6579,7 +6493,6 @@ export function bootStudioWasmUi(): void {
         else if (action === 'showWeldsAction' || lbl === 'Show Welds') {
           showWeldsActive = !showWeldsActive;
           applyViewportRenderOptions();
-          logOutput(`Show Welds ${showWeldsActive ? 'enabled' : 'disabled'}`);
           if (state) renderRibbon(state);
         }
         else if (action === 'actionFullScreen' || action === 'toggleFullScreen' || lbl === 'Full Screen') {
@@ -6608,7 +6521,7 @@ export function bootStudioWasmUi(): void {
           logStatsSnapshot('summary');
         }
         else if (action === 'testClearStatsAction') {
-          logOutput('Stats output cleared');
+          clearOutputEntries();
         }
         else if (
           playMode &&
@@ -6666,7 +6579,6 @@ export function bootStudioWasmUi(): void {
           const live = selectedLivePartId !== null ? liveDynParts.find((p) => p.id === selectedLivePartId) : null;
           if (live) {
             copiedLivePart = { ...live };
-            logOutput(`Copied ${live.name} (#${live.id})`);
           } else {
             dispatchEvent(9, verb);
           }
@@ -6750,7 +6662,6 @@ export function bootStudioWasmUi(): void {
             applyMarqueeSelection(dupIds, false);
             notifyExplorerInserted(dupIds[dupIds.length - 1]);
           }
-          logOutput(`Duplicated ${ids.length} selected instances`);
         } else if (
           !playMode &&
           (action === 'groupSelectionAction' ||
@@ -6758,8 +6669,6 @@ export function bootStudioWasmUi(): void {
             lbl === 'Group') &&
           selectedIds.size > 1
         ) {
-          const ids = Array.from(selectedIds);
-          logOutput(`Group: grouping ${ids.length} selected instances`);
           dispatchEvent(9, verb);
         } else if (
           action === 'actionColorSelector' ||
@@ -6798,11 +6707,9 @@ export function bootStudioWasmUi(): void {
         } else if (action === 'startTeamTestAction' || id === 'startTeamTestAction' || lbl === 'Team Test') {
           dispatchEvent(9, 10);
           launchPlayMode('play');
-          logOutput('Started Team Test session (local room)');
         } else if (action === 'cleanupTeamTestAction' || id === 'cleanupTeamTestAction') {
           stopPlayViewport();
           dispatchEvent(9, 25);
-          logOutput('Cleaned up Team Test session');
         } else if (htmlEl.dataset.capability === 'unavailable') {
           const reason = htmlEl.dataset.capabilityReason || `${lbl || action || id} backend unavailable in this build`;
           logOutput(reason);
@@ -7099,7 +7006,6 @@ export function bootStudioWasmUi(): void {
     localPlaceDirty = true;
     renderDocTabs();
     if (state) renderProperties(state);
-    logOutput(`Undo property ${entry.key}`);
   }
 
   function redoLocalProp(): void {
@@ -7115,7 +7021,6 @@ export function bootStudioWasmUi(): void {
     localPlaceDirty = true;
     renderDocTabs();
     if (state) renderProperties(state);
-    logOutput(`Redo property ${entry.key}`);
   }
 
   function parseHexColor(raw: string): { r: number; g: number; b: number; a?: number } | null {
@@ -8138,9 +8043,6 @@ export function bootStudioWasmUi(): void {
           c.classList.toggle('is-active', Number(c.dataset.udimCell) === t);
         });
         setOverlayProp(selId, key, t);
-        if (selPart) {
-          logOutput(`${selPart.name}.UDIMTile = ${t} (UDIM ${1001 + t})`);
-        }
       };
       tileInp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); applyTile(tileInp.value); }
@@ -8238,7 +8140,6 @@ export function bootStudioWasmUi(): void {
             }
             viewportDirty = true;
             glViewport.markDirty();
-            logOutput(`Moved ${selNode?.name || className} (${descParts.length} part(s)) by delta (${fmtNum(dx)}, ${fmtNum(dy)}, ${fmtNum(dz)})`);
           }
         } else {
           setOverlayProp(selId, key, formatted);
@@ -8538,7 +8439,6 @@ export function bootStudioWasmUi(): void {
     const idx = debuggerBreakpoints.findIndex((bp) => bp.scriptId === scriptId && bp.line === line);
     if (idx >= 0) {
       debuggerBreakpoints.splice(idx, 1);
-      logOutput(`Removed breakpoint at ${scriptName}:${line}`);
     } else {
       debuggerBreakpoints.push({
         id: nextBreakpointId++,
@@ -8547,7 +8447,6 @@ export function bootStudioWasmUi(): void {
         line,
         enabled: true,
       });
-      logOutput(`Added breakpoint at ${scriptName}:${line}`);
     }
     if (debuggerOpen && debuggerTab === 'breakpoints') renderDebuggerDock();
   }
@@ -8757,7 +8656,6 @@ export function bootStudioWasmUi(): void {
       if (bp) {
         const node = (state?.explorer || []).find((n) => n.id === bp.scriptId);
         if (node) openScriptTab(node);
-        logOutput(`Jumped to ${bp.scriptName}:${bp.line}`);
       }
       return;
     }
@@ -8782,7 +8680,6 @@ export function bootStudioWasmUi(): void {
       renderDebuggerDock();
     } else if (act === 'step-into' || act === 'step-over' || act === 'step-out') {
       debuggerStepCount++;
-      logOutput(`Debugger: ${act}`);
       renderDebuggerDock();
     } else if (act === 'add-watch') {
       const inp = document.getElementById('st-dbg-watch-input') as HTMLInputElement | null;
@@ -8805,7 +8702,6 @@ export function bootStudioWasmUi(): void {
       renderDebuggerDock();
     } else if (act === 'remote-attach') {
       remoteDbgAttached = !remoteDbgAttached;
-      logOutput(`Remote Debugger ${remoteDbgAttached ? 'attached' : 'detached'}`);
       renderDebuggerDock();
     } else if (act === 'remote-refresh') {
       void pollLiveRoom();
@@ -8930,7 +8826,6 @@ export function bootStudioWasmUi(): void {
     explorerClipboardIds = [...valid];
     explorerClipboardCut = false;
     void nativeInput?.copySelection();
-    logOutput(`Copied ${valid.length} item(s)`);
   }
 
   function cutExplorerIds(ids: number[]): void {
@@ -8939,7 +8834,6 @@ export function bootStudioWasmUi(): void {
     explorerClipboardIds = [...valid];
     explorerClipboardCut = true;
     void nativeInput?.cutSelection();
-    logOutput(`Cut ${valid.length} item(s)`);
   }
 
   function duplicateExplorerIds(ids: number[]): void {
@@ -8967,7 +8861,6 @@ export function bootStudioWasmUi(): void {
     }
     glViewport.markDirty();
     viewportDirty = true;
-    logOutput(`Duplicated ${valid.length} selected instance${valid.length === 1 ? '' : 's'}`);
   }
 
   function pasteIntoTarget(targetId: number): void {
@@ -8978,7 +8871,6 @@ export function bootStudioWasmUi(): void {
         : getDraggableTargetIds()
     ).filter((id) => id >= 100);
     if (!srcIds.length) {
-      logOutput('Paste Into: clipboard is empty');
       return;
     }
     const dstNode = (state.explorer || []).find((n) => n.id === targetId);
@@ -9018,7 +8910,6 @@ export function bootStudioWasmUi(): void {
     }
     viewportDirty = true;
     glViewport.markDirty();
-    logOutput(`Pasted ${resultIds.length} item(s) into ${dstNode?.name || `#${targetId}`}`);
   }
 
   function groupExplorerIds(ids: number[]): void {
@@ -9051,7 +8942,6 @@ export function bootStudioWasmUi(): void {
       }
       glViewport.markDirty();
       viewportDirty = true;
-      logOutput(`Grouped ${valid.length} instance${valid.length === 1 ? '' : 's'} into Model`);
     }
   }
 
@@ -9087,14 +8977,12 @@ export function bootStudioWasmUi(): void {
     }
     glViewport.markDirty();
     viewportDirty = true;
-    logOutput(`Ungrouped ${modelIds.length} model${modelIds.length === 1 ? '' : 's'}`);
   }
 
   function selectChildrenOf(targetId: number): void {
     if (!state || targetId <= 0) return;
     const children = (state.explorer || []).filter((n) => n.parentId === targetId);
     if (!children.length) {
-      logOutput('Select Children: no direct children');
       return;
     }
     expandedNodes.add(targetId);
@@ -9107,7 +8995,6 @@ export function bootStudioWasmUi(): void {
     }
     viewportDirty = true;
     glViewport.markDirty();
-    logOutput(`Selected ${childIds.length} child item(s)`);
   }
 
   function openExplorerContextMenu(targetId: number, clientX: number, clientY: number): void {
@@ -9668,8 +9555,6 @@ export function bootStudioWasmUi(): void {
     }
     viewportDirty = true;
     glViewport.markDirty();
-    const dstNode = (state?.explorer || []).find((n) => n.id === targetId);
-    logOutput(`Reparented ${validSrcIds.length} item(s) -> ${dstNode?.name || `#${targetId}`}`);
   });
   explorerTree.addEventListener('dragend', () => {
     draggedExpIds = [];
@@ -10356,7 +10241,6 @@ export function bootStudioWasmUi(): void {
       glViewport.setRenderOptions?.({ localSpace: localSpaceMode });
       glViewport.markDirty();
       viewportDirty = true;
-      logOutput(`Transform Space: ${localSpaceMode ? 'Local' : 'World'}`);
       return;
     }
     if (

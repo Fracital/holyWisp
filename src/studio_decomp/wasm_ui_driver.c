@@ -919,7 +919,6 @@ static void ui_push_undo(void) {
 
 static uint32_t ui_do_undo(void) {
 	if (g_ui.undo_count == 0u) {
-		ui_log("Nothing to undo.");
 		return 0u;
 	}
 	/* Push current state onto redo stack. */
@@ -937,13 +936,11 @@ static uint32_t ui_do_undo(void) {
 	uint32_t uslot = (g_ui.undo_head + g_ui.undo_count) % UI_UNDO_CAP;
 	ui_snapshot_restore(&g_undo_stack[uslot]);
 	g_ui.dirty = 1u;
-	ui_log("Undo.");
 	return 1u;
 }
 
 static uint32_t ui_do_redo(void) {
 	if (g_ui.redo_count == 0u) {
-		ui_log("Nothing to redo.");
 		return 0u;
 	}
 	/* Push current state back onto undo stack (without clearing redo). */
@@ -961,7 +958,6 @@ static uint32_t ui_do_redo(void) {
 	uint32_t rslot = (g_ui.redo_head + g_ui.redo_count) % UI_UNDO_CAP;
 	ui_snapshot_restore(&g_redo_stack[rslot]);
 	g_ui.dirty = 1u;
-	ui_log("Redo.");
 	return 1u;
 }
 
@@ -1154,7 +1150,7 @@ static void ui_open_place_common(const char *title, const char *recent_name) {
 	(void)rbx_ribbon_mw_update_recent_file(rbx_wasm_host_ribbon(), rbxl_path, 1);
 
 	char log_buf[UI_OUTPUT_LEN];
-	snprintf(log_buf, sizeof(log_buf), "Loaded.");
+	snprintf(log_buf, sizeof(log_buf), "  -  Edit");
 	ui_log(log_buf);
 }
 
@@ -1456,7 +1452,6 @@ static void ui_fmt_vec3(char *buf, size_t cap, float x, float y, float z, int de
 }
 
 static uint32_t ui_handle_verb(uint32_t id) {
-	char msg[UI_OUTPUT_LEN];
 	switch (id) {
 	case 3u: { /* Insert Part */
 		(void)rbx_studio_wasm_dispatch_verb(3u);
@@ -1469,11 +1464,7 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		float sx = 4.0f, sy = 1.0f, sz = 2.0f;
 		uint32_t pid = ui_add_part(name, "Part", px, sy * 0.5f, pz, sx, sy, sz, 163u, 162u, 165u, 1u, 1u);
 		if (pid) {
-			char vbuf[64];
 			g_ui.selected_id = pid;
-			ui_fmt_vec3(vbuf, sizeof(vbuf), px, sy * 0.5f, pz, 1);
-			snprintf(msg, sizeof(msg), "Inserted %s at (%s)", name, vbuf);
-			ui_log(msg);
 		}
 		return 1u;
 	}
@@ -1487,8 +1478,6 @@ static uint32_t ui_handle_verb(uint32_t id) {
 			p->g = k_part_palette[g_ui.color_cycle][1];
 			p->b = k_part_palette[g_ui.color_cycle][2];
 			g_current_brick_color = (int32_t)(194u + g_ui.color_cycle);
-			snprintf(msg, sizeof(msg), "Recolored %s", p->name);
-			ui_log(msg);
 		}
 		return 1u;
 	}
@@ -1507,12 +1496,10 @@ static uint32_t ui_handle_verb(uint32_t id) {
 	case 24u: {
 		uint32_t next = rbx_studio_wasm_get_run_state() ? 0u : 1u;
 		rbx_wasm_host_set_run_state(next);
-		ui_log(next ? "Play session started." : "Play session paused.");
 		return 1u;
 	}
 	case 25u:
 		rbx_wasm_host_set_run_state(0u);
-		ui_log("Simulation stopped.");
 		return 1u;
 	case 26u: { /* Delete selected part */
 		if (g_ui.selected_id < ID_PART_BASE) {
@@ -1521,14 +1508,12 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		for (uint32_t i = 0u; i < g_ui.part_count; ++i) {
 			if (g_ui.parts[i].id == g_ui.selected_id) {
 				ui_push_undo();
-				snprintf(msg, sizeof(msg), "Deleted %s", g_ui.parts[i].name);
 				for (uint32_t j = i; j + 1u < g_ui.part_count; ++j) {
 					g_ui.parts[j] = g_ui.parts[j + 1u];
 				}
 				g_ui.part_count--;
 				g_ui.selected_id = (g_ui.part_count > 0u) ? g_ui.parts[g_ui.part_count - 1u].id : ID_WORKSPACE;
 				ui_sync_counts();
-				ui_log(msg);
 				return 1u;
 			}
 		}
@@ -1553,8 +1538,6 @@ static uint32_t ui_handle_verb(uint32_t id) {
 				dst->rz = src->rz;
 			}
 			g_ui.selected_id = pid;
-			snprintf(msg, sizeof(msg), "Duplicated %s -> %s", src->name, dup_name);
-			ui_log(msg);
 			return 1u;
 		}
 		return 0u;
@@ -1565,15 +1548,7 @@ static uint32_t ui_handle_verb(uint32_t id) {
 		return ui_do_redo();
 	default:
 		if (id >= 1u && id <= 10u) {
-			uint32_t ok = rbx_studio_wasm_dispatch_verb(id);
-			if (id == 7u) {
-				ui_log(g_collision_check_enabled ? "Collisions: On" : "Collisions: Off");
-			} else if (id == 8u) {
-				ui_log(g_joint_creation_enabled ? "Join Surfaces: On" : "Join Surfaces: Off");
-			} else if (id == 10u) {
-				ui_log("Team Test requested.");
-			}
-			return ok;
+			return rbx_studio_wasm_dispatch_verb(id);
 		}
 		return 0u;
 	}
@@ -1686,7 +1661,6 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		ui_undo_clear();
 		rbx_wasm_host_set_run_state(0u);
 		snprintf(rbx_wasm_host_title(), UI_TITLE_LEN, "Roblox Studio");
-		ui_log("Closed place.");
 		return 1u;
 
 	case 8u: /* select ribbon tab (0..5) */
@@ -1846,10 +1820,7 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		RbxScenePart *p = ui_find_part(pid);
 		if (!p || !arg || arg[0] == '\0') return 0u;
 		ui_push_undo();
-		char msg[UI_OUTPUT_LEN];
-		snprintf(msg, sizeof(msg), "Renamed %s -> %s", p->name, arg);
 		ui_copy(p->name, UI_PART_NAME_LEN, arg);
-		ui_log(msg);
 		return 1u;
 	}
 
@@ -1862,9 +1833,6 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		p->r = r;
 		p->g = g;
 		p->b = b;
-		char msg[UI_OUTPUT_LEN];
-		snprintf(msg, sizeof(msg), "Color %s = (%u, %u, %u)", p->name, r, g, b);
-		ui_log(msg);
 		return 1u;
 	}
 
@@ -1874,9 +1842,6 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		if (!p || !arg || arg[0] == '\0') return 0u;
 		ui_push_undo();
 		ui_copy(p->material, UI_PART_MAT_LEN, arg);
-		char msg[UI_OUTPUT_LEN];
-		snprintf(msg, sizeof(msg), "Material %s = %s", p->name, p->material);
-		ui_log(msg);
 		return 1u;
 	}
 
@@ -2209,9 +2174,6 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 			return 0u;
 		}
 		g_ui.selected_id = pid;
-		char msg[UI_OUTPUT_LEN];
-		snprintf(msg, sizeof(msg), "Inserted %s (%s)", name, arg);
-		ui_log(msg);
 		return 1u;
 	}
 
@@ -2220,12 +2182,8 @@ uint32_t rbx_studio_wasm_ui_event(uint32_t kind, uint32_t id, const char *arg) {
 		g_ui.active_tool = id;
 		return 1u;
 
-	case 26u: { /* publish / save action log + clear dirty flag */
+	case 26u: { /* clear dirty flag on save/publish */
 		g_ui.dirty = 0u;
-		const char *label = (arg && arg[0] != '\0') ? arg : g_ui.place_title;
-		char msg[UI_OUTPUT_LEN];
-		snprintf(msg, sizeof(msg), "Saved/published place: %s", label);
-		ui_log(msg);
 		return 1u;
 	}
 

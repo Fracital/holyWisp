@@ -226,7 +226,6 @@ function renderScriptRecovery(container: HTMLElement | null, ctx: StudioViewCont
       source: t.source,
     }));
     writeRecoveryEntries(next);
-    log(ctx, `Script Recovery: snapshotted ${next.length} open script(s)`);
     renderScriptRecovery(container, ctx);
   });
   container.querySelectorAll<HTMLButtonElement>('[data-sr-open]').forEach((btn) => {
@@ -277,7 +276,6 @@ function renderDrafts(container: HTMLElement | null, ctx: StudioViewContext): vo
   `;
   container.querySelector('[data-drafts-commit-all]')?.addEventListener('click', () => {
     for (const t of dirtyTabs) ctx.saveScriptTab?.(t.id);
-    log(ctx, `Drafts: committed ${dirtyTabs.length} script(s)`);
     renderDrafts(container, ctx);
   });
   container.querySelectorAll<HTMLButtonElement>('[data-draft-open]').forEach((btn) => {
@@ -414,7 +412,6 @@ function renderSecurityView(container: HTMLElement | null, ctx: StudioViewContex
       const key = cb.dataset.secKey || '';
       securityFlags[key] = cb.checked;
       ctx.dispatchEvent(EV.TOGGLE_SETTING_OR_PLUGIN, 0, `${key}=${cb.checked ? 'true' : 'false'}`);
-      log(ctx, `Security.${key} = ${cb.checked}`);
     });
   });
 }
@@ -468,7 +465,6 @@ function renderAvatarSetupView(container: HTMLElement | null, ctx: StudioViewCon
     btn.addEventListener('click', () => {
       const next = btn.dataset.avType || 'R15';
       ctx.dispatchEvent(EV.SET_GAME_SETTING, 0, `avatarType=${next}`);
-      log(ctx, `AvatarType set to ${next}`);
       renderAvatarSetupView(container, ctx);
     });
   });
@@ -498,7 +494,6 @@ function renderAnimationEditorView(container: HTMLElement | null, ctx: StudioVie
   container.querySelector('[data-anim-add]')?.addEventListener('click', () => {
     const nextFrame = animKeyframes.length ? animKeyframes[animKeyframes.length - 1] + 15 : 0;
     animKeyframes.push(nextFrame);
-    log(ctx, `Animation Editor: added keyframe at frame ${nextFrame}`);
     renderAnimationEditorView(container, ctx);
   });
   container.querySelector('[data-anim-clear]')?.addEventListener('click', () => {
@@ -793,16 +788,11 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         biomes,
       });
     }
-    log(
-      ctx,
-      `Terrain: generated seed=${terrainState.seed} (${terrainState.sizeX}x${terrainState.sizeY}x${terrainState.sizeZ}) biomes=[${biomes.join(', ')}]`,
-    );
   };
 
   const runClear = () => {
     const eng = ctx.terrainEngine;
     if (eng && typeof eng.clear === 'function') eng.clear();
-    log(ctx, 'Terrain: cleared voxel region');
   };
 
   container.querySelectorAll<HTMLButtonElement>('[data-tr-tab]').forEach((btn) => {
@@ -825,7 +815,6 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
         } else if (id === 'Import') {
           const eng = ctx.terrainEngine;
           if (eng && typeof eng.importHeightmap === 'function') eng.importHeightmap();
-          log(ctx, 'Terrain: import heightmap requested');
         }
         renderTerrainEditorView(container, ctx);
       });
@@ -866,7 +855,6 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
           } else if (eng && typeof eng.fill === 'function') {
             eng.fill(terrainState.regionFillMaterial);
           }
-          log(ctx, `Terrain Region: filled with ${terrainState.regionFillMaterial}`);
         }
         renderTerrainEditorView(container, ctx);
       });
@@ -892,13 +880,11 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
       } else if (eng && typeof eng.fill === 'function') {
         eng.fill(terrainState.regionFillMaterial);
       }
-      log(ctx, `Terrain Region: filled with ${terrainState.regionFillMaterial}`);
     });
     container.querySelector('#st-tr-region-clear')?.addEventListener('click', () => {
       const eng = ctx.terrainEngine;
       if (eng && typeof eng.clearRegion === 'function') eng.clearRegion();
       else if (eng && typeof eng.clear === 'function') eng.clear();
-      log(ctx, 'Terrain Region: cleared');
     });
   } else {
     container.querySelectorAll<HTMLButtonElement>('[data-tr-tool]').forEach((btn) => {
@@ -942,12 +928,6 @@ function renderTerrainEditorView(container: HTMLElement | null, ctx: StudioViewC
     container.querySelector('#st-tr-brush-toggle')?.addEventListener('click', () => {
       terrainState.brushActive = !terrainState.brushActive;
       pushBrush();
-      log(
-        ctx,
-        terrainState.brushActive
-          ? `Terrain Brush activated (${terrainState.tool}, ${terrainState.shape}, r=${terrainState.radius}, ${terrainState.material})`
-          : 'Terrain Brush deactivated',
-      );
       renderTerrainEditorView(container, ctx);
     });
   }
@@ -1132,7 +1112,6 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
       ctx.dispatchEvent(EV.SET_PART_MATERIAL, selId, matName);
       if (color) ctx.dispatchEvent(EV.SET_PART_COLOR, selId, rgbToHex(color));
     }
-    log(ctx, `Material Manager: applied ${matName} to selection #${selId}`);
   });
 
   const promptEl = container.querySelector<HTMLInputElement>('#st-mm-prompt');
@@ -1149,7 +1128,6 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
 
   container.querySelector('#st-mm-gen')?.addEventListener('click', () => {
     runGenerate();
-    log(ctx, `Material Generator: generated texture for "${materialState.prompt}" (seed ${materialState.seed})`);
     renderMaterialManagerView(container, ctx);
   });
 
@@ -1161,7 +1139,6 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
     } else if (ctx.applyMaterial) {
       ctx.applyMaterial(materialState.selected, avgColor);
     }
-    log(ctx, `Material Generator: applied "${variantName}" (${materialState.selected})`);
     renderMaterialManagerView(container, ctx);
   });
 
@@ -1177,7 +1154,6 @@ function renderMaterialManagerView(container: HTMLElement | null, ctx: StudioVie
         materialState.selected,
       );
     }
-    log(ctx, `MaterialService: created MaterialVariant "${variantName}" (base ${materialState.selected})`);
   });
 }
 
@@ -1260,8 +1236,6 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     recorderHasBlob = false;
     stopRecorderTimer();
     recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
-    const cur = activeRecorder.getStatus();
-    log(ctx, `Video Recorder: started (${cur.mimeType || 'video/webm'})`);
     renderVideoRecorderView(container, ctx);
   });
 
@@ -1271,12 +1245,10 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     if (cur.state === 'recording') {
       activeRecorder.pause();
       stopRecorderTimer();
-      log(ctx, 'Video Recorder: paused');
     } else if (cur.state === 'paused') {
       activeRecorder.resume();
       stopRecorderTimer();
       recorderTimerId = window.setInterval(refreshLiveMetrics, 250);
-      log(ctx, 'Video Recorder: resumed');
     }
     renderVideoRecorderView(container, ctx);
   });
@@ -1286,11 +1258,6 @@ function renderVideoRecorderView(container: HTMLElement | null, ctx: StudioViewC
     stopRecorderTimer();
     const blob = await activeRecorder.stop();
     recorderHasBlob = Boolean(blob && blob.size > 0);
-    const cur = activeRecorder.getStatus();
-    log(
-      ctx,
-      `Video Recorder: stopped (${formatDuration(cur.elapsedMs)}, ${(cur.bytes / 1024).toFixed(1)} KB)`,
-    );
     renderVideoRecorderView(container, ctx);
   });
 
@@ -1336,10 +1303,6 @@ function renderMeshImporterView(container: HTMLElement | null, ctx: StudioViewCo
       const picked = await openMeshFilePicker();
       if (!picked) return;
       lastImportedMesh = picked;
-      log(
-        ctx,
-        `Mesh Importer: loaded ${lastImportedMesh.name} (${lastImportedMesh.vertexCount} verts, ${lastImportedMesh.triangleCount} tris)`,
-      );
       renderMeshImporterView(container, ctx);
     } catch (err) {
       log(ctx, `Mesh Importer: failed to load mesh (${String(err)})`);
@@ -1353,7 +1316,6 @@ function renderMeshImporterView(container: HTMLElement | null, ctx: StudioViewCo
     } else {
       ctx.dispatchEvent(EV.INSERT_OBJECT, 0, 'MeshPart');
     }
-    log(ctx, `Mesh Importer: inserted ${lastImportedMesh.name} into Workspace`);
   });
 }
 
@@ -1379,8 +1341,7 @@ function renderR15MigratorView(container: HTMLElement | null, ctx: StudioViewCon
   `;
 
   container.querySelector('#st-r15-convert')?.addEventListener('click', () => {
-    const converted = ctx.convertR6ToR15 ? ctx.convertR6ToR15() : r6Parts.length;
-    log(ctx, `R15 Migrator: converted ${converted} R6 rig part(s) to R15`);
+    ctx.convertR6ToR15?.();
     renderR15MigratorView(container, ctx);
   });
 }
@@ -1437,10 +1398,6 @@ function renderLayeredClothingEditorView(container: HTMLElement | null, ctx: Stu
 
   container.querySelector('#st-lc-apply')?.addEventListener('click', () => {
     applyFit();
-    log(
-      ctx,
-      `Accessory Fitting: applied offset=(${clothingFitState.ox.toFixed(2)}, ${clothingFitState.oy.toFixed(2)}, ${clothingFitState.oz.toFixed(2)}) scale=${clothingFitState.scale.toFixed(2)} rot=${clothingFitState.rot.toFixed(0)}`,
-    );
   });
 }
 
@@ -1480,7 +1437,6 @@ function renderTeamCreateView(container: HTMLElement | null, ctx: StudioViewCont
   const pushLog = (message: string) => {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     teamCreateLog.push({ time, message });
-    log(ctx, `Team Create: ${message}`);
     renderTeamCreateView(container, ctx);
   };
 

@@ -333,6 +333,22 @@ export class StudioTerrainEngine {
           }
         }
 
+        // Smoothly flatten a clearing around spawn/camera (0, 0) so the Baseplate
+        // and default camera view never sit inside a dark terrain underside.
+        const distFromOrigin = Math.hypot(wx, wz);
+        if (distFromOrigin < 34) {
+          const tClear = smoothstep(clamp((distFromOrigin - 18) / 16, 0, 1));
+          const clearingH = -1.2;
+          h = lerp(clearingH, h, tClear);
+          if (tClear < 0.35 && mat !== MAT_SAND) {
+            mat = MAT_GRASS;
+          }
+        }
+        // Keep generated terrain above the baseplate underside (no overhang ceiling).
+        if (!hasWater && h < -2.0) {
+          h = -2.0;
+        }
+
         this.heights[i] = h;
         this.materials[i] = mat;
       }

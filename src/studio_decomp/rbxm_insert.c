@@ -924,11 +924,9 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	uint8_t has_bb = 0u;
 	float min_x = 0.0f, min_y = 0.0f, min_z = 0.0f;
 	float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
-	uint32_t part_total = 0u;
 	for (uint32_t i = 0u; i < g_ins.node_count; ++i) {
 		const InsNode *nd = &g_ins.nodes[i];
 		if (!is_part_class(nd->class_name)) continue;
-		part_total++;
 		float hx = nd->sx * 0.5f;
 		float hy = nd->sy * 0.5f;
 		float hz = nd->sz * 0.5f;
@@ -965,7 +963,6 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 	/* Topological insertion: parents before children, roots attached to Workspace. */
 	uint32_t root_id = 0u;
 	uint32_t inserted = 0u;
-	const char *root_name = g_ins.nodes[0].name;
 
 	for (uint32_t pass = 0u; pass < g_ins.node_count && inserted < g_ins.node_count; ++pass) {
 		uint32_t progress = 0u;
@@ -996,7 +993,6 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 			progress++;
 			if (root_id == 0u && pid == ID_WORKSPACE) {
 				root_id = id;
-				root_name = nd->name;
 			}
 		}
 		if (progress == 0u) break;
@@ -1019,7 +1015,6 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 		inserted++;
 		if (root_id == 0u) {
 			root_id = id;
-			root_name = nd->name;
 		}
 	}
 
@@ -1030,11 +1025,6 @@ uint32_t rbx_studio_wasm_insert_rbxm(const uint8_t *data, uint32_t len, float dr
 
 	rbx_ui_driver_select(root_id);
 	rbx_ui_driver_set_dirty();
-
-	char msg[160];
-	snprintf(msg, sizeof(msg), "Inserted %s (%u instances, %u parts)%s", root_name, inserted, part_total,
-	         g_ins.truncated ? " [truncated]" : "");
-	rbx_ui_driver_log(msg);
 	return root_id;
 }
 
