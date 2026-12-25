@@ -1,0 +1,1703 @@
+/* Roblox Studio 0.578 Authentic Toolbox Component
+ * Grounded in BuiltInPlugins/Toolbox and StudioContent/textures/StudioToolbox/.
+ * Pure TypeScript + scoped CSS using --st-* theme variables from studio-ui-shell.css.
+ */
+
+export type ToolboxTab = 'marketplace' | 'inventory' | 'recent' | 'creations';
+export type ToolboxCategory = 'models' | 'decals' | 'audio' | 'meshes' | 'plugins';
+export type ToolboxSort = 'relevance' | 'popular' | 'newest' | 'votes';
+
+export interface ToolboxItem {
+  assetId: number;
+  assetTypeId?: number;
+  assetType?: string;
+  name: string;
+  description?: string;
+  creatorId?: number;
+  creatorName?: string;
+  creatorType?: string;
+  creatorVerified?: boolean;
+  isEndorsed?: boolean;
+  voteUp?: number;
+  voteDown?: number;
+  thumbnailUrl?: string;
+  category?: ToolboxCategory;
+}
+
+export interface StudioToolboxState {
+  tab: ToolboxTab;
+  category: ToolboxCategory;
+  sort: ToolboxSort;
+  query: string;
+  itemCount: number;
+  source: 'live' | 'local' | 'recent' | '';
+}
+
+export interface StudioToolboxOptions {
+  /** Container element where the Toolbox UI (tabs, header, grid/list) is mounted. */
+  container: HTMLElement;
+  /** Called when the user clicks an asset to insert it into the place. */
+  onInsert: (item: ToolboxItem, dropX?: number, dropY?: number, dropZ?: number) => void | Promise<void>;
+  /** Optional callback when an asset starts being dragged (in addition to setting application/x-roblox-toolbox). */
+  onDragStart?: (item: ToolboxItem, ev: DragEvent) => void;
+  /** Optional callback when active tab, category, or search query changes. */
+  onChange?: (state: StudioToolboxState) => void;
+  /** Initial active tab (default: 'marketplace'). */
+  initialTab?: ToolboxTab;
+  /** Initial category (default: 'models'). */
+  initialCategory?: ToolboxCategory;
+  /** Initial sort order (default: 'relevance'). */
+  initialSort?: ToolboxSort;
+  /** Optional live search endpoint override (default: '/toolbox-service/v1/search/items/details'). */
+  searchEndpoint?: string;
+}
+
+export interface StudioToolboxController {
+  /** Reload current tab/category dataset. */
+  refresh(): Promise<void>;
+  /** Record an inserted item into the Recent tab (also called on click-insert). */
+  recordRecent(item: ToolboxItem): void;
+  /** Programmatically switch tab. */
+  setTab(tab: ToolboxTab): void;
+  /** Programmatically switch category. */
+  setCategory(cat: ToolboxCategory): void;
+  /** Programmatically switch sort order. */
+  setSort(sort: ToolboxSort): void;
+  /** Programmatically set search query. */
+  setQuery(query: string): void;
+  /** Focus the search input. */
+  focusSearch(): void;
+  /** Read current state snapshot. */
+  getState(): StudioToolboxState;
+  /** Tear down DOM, audio preview, timers, and listeners. */
+  destroy(): void;
+}
+
+const TOOLBOX_RECENT_KEY = 'rbx-studio-toolbox-recent';
+const TOOLBOX_CREATIONS_KEY = 'rbx-studio-toolbox-creations';
+const SCOPED_STYLE_ID = 'st-toolbox-scoped-css';
+
+const CATEGORY_ORDER: ToolboxCategory[] = ['models', 'decals', 'meshes', 'audio', 'plugins'];
+
+const SORT_ORDER: ToolboxSort[] = ['relevance', 'popular', 'newest', 'votes'];
+
+const SORT_LABELS: Record<ToolboxSort, string> = {
+  relevance: 'Relevance',
+  popular: 'Popular',
+  newest: 'Newest',
+  votes: 'Votes',
+};
+
+const CATEGORY_LABELS: Record<ToolboxCategory, string> = {
+  models: 'Models',
+  decals: 'Images',
+  meshes: 'Meshes',
+  audio: 'Audio',
+  plugins: 'Plugins',
+};
+
+const CATEGORY_ASSET_TYPE_ID: Record<ToolboxCategory, number> = {
+  models: 10,
+  decals: 13,
+  meshes: 40,
+  audio: 3,
+  plugins: 38,
+};
+
+const TAB_DEFS: ReadonlyArray<{ id: ToolboxTab; label: string; iconKey: keyof typeof STUDIO_ICONS }> = [
+  { id: 'marketplace', label: 'Marketplace', iconKey: 'shop' },
+  { id: 'inventory', label: 'Inventory', iconKey: 'inventory' },
+  { id: 'recent', label: 'Recent', iconKey: 'recent' },
+  { id: 'creations', label: 'Creations', iconKey: 'creations' },
+];
+
+// Authentic Roblox Studio 0.578 monochrome PNG masks from
+// StudioContent/textures/StudioToolbox/{Tabs,Voting,AudioPreview}/*.png
+const STUDIO_ICONS = {
+  shop: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAACXBIWXMAAAsSAAALEgHS3X78AAAAbUlEQVR42n3O0Q3AIAgEUEboSIzAKI7kSIzgCG5wjbmkEJUePwYeBoF8ZRhYGbDo5nGOnWBtOwwGBzB28HAv/rqCeJ9AcnMHPyFwVHGCXoJO0ErQCLQESiAlEILqTCeoz+wB7AqMgKWYyJlQTl5wgpR8D3FtowAAAABJRU5ErkJggg==',
+  inventory: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAACXBIWXMAAAsSAAALEgHS3X78AAAAL0lEQVR42mP4z/B/wX8oALIY0PlAASDDACxhAGRh8EEMZIDCHzwKCEDCCkZGQAEAB4OVAIg4EjEAAAAASUVORK5CYII=',
+  recent: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAACXBIWXMAAAsSAAALEgHS3X78AAAAeklEQVR42o2RUQ3EQAgFkXASkHISTgJSKuUkVAISkFAJ62DapiUkzXbb4YNA5oPwBDnLcBLHcn80JbgSaApKI/lvlTT0EIJin4vYBYNbAUzwoeACQ4Ge0EbChKD4vQAzH4SpBOfKwpdfHWmMsHxUn6hX92jom7Ce4l4BjhW87ItLURMAAAAASUVORK5CYII=',
+  creations: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAVElEQVR42p3QwQ3AMAhDUUbISBktGzBaRvEIv+oBqcAhat7ZMsIWGCzESyzr2Hxty1gUpQVRKQfojoGfJ5zKT29WDEQQwzo81XdMwrRLaYErqE/0ACXk07ySpqmUAAAAAElFTkSuQmCC',
+  search: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAQAAABKfvVzAAAACXBIWXMAABJ0AAASdAHeZh94AAAA3ElEQVR42p2TwQ2EIBBFaWB62LtlWYFH+/BqG969W4KxAPdkAhgk5K8EVpIFjOzzNs4bZ2RgX0Cm2QbF4VF8G0wDYmlAckICOSUVvPa3T1hEp1vdik4uLrKveEXVXbqcUYNCFLWcvUKJZvYRxOJSY9SYaXx1Ss/mvmKaK7QNsNQsA2qcbMMVUNyOCsoKZMdX/MrAiejYDaKDpQoCdHsn6PZPobil4qGLf2v5wZWvRgiv+eWz6B70u95rbr2D8vAC6T5S7q8oKKkEDZV7wstIyZNSGCtU2FNARw8c6gMFGrdvcUaqCwAAAABJRU5ErkJggg==',
+  clear: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAQAAABKfvVzAAAACXBIWXMAABJ0AAASdAHeZh94AAAA/UlEQVR42p1UuxGDMAzVBBqFBVkAusACyRykp8oMSZEFfBS2sQsFWfjCL9wpr7Kk90DWx7AEoa9NHwPNiMH0viaEIxC6ahzoAOPgKsI9/SHh4Exn21jG0ramC068UxTX9Fcie9vkQI7YJvgkeRJuvu7ehD+Sfa/+4qol/VRSJYOvGjyhhKiQ09oi5MQmJoKvWWsbcceRKF4zaTpRHMWyDfN8DabnysyUgp0iSXRBIXKumOmB22Q6SBCSSL6nnKK5cyshJdQCbCVLusC27IHkLgH2kkzPiOVfAnVK6kury5obdzls3G3fOPVoKIdPPd77BbqcL5B+RfWPgPqZ+QAa3Wf63FCJrAAAAABJRU5ErkJggg==',
+  verified: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA0AAAANCAQAAADY4iz3AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAmElEQVR42mMgCOYLzKyf/375/Zn10xWQhKc7zNi/8f/T/yBw4//G/zPmzzKASq3+/+M/Mvj0f+l7qNQmJOHn/7cByY3/MaQ+/0/8H4ostQbImQhUD5F4jiy1YP+P/7lAQYgECCw4D3Nhwxm4DhC49H9mPNz5C86/BkpCJN5A9cD0KSw4fwmiAygB8zRCOmH5/fn3ZxYwEAMANCGfFNHVQgMAAAAASUVORK5CYII=',
+  thumbUp: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAXCAQAAAChFKcoAAAACXBIWXMAABYlAAAWJQFJUiTwAAAArklEQVR42p2TUQ3DIBRFKwEJSEACEupgk4CDTcIcbBJwUAlIqAQknDUlL6xvBJqe/jWHcLkPpksQgMQ8FhMF19cswrMvzgihL34Q/CihYM4lTFMP7ghxkHB4ZgyOB5WAK//x+2eL5sho3lIWtS5WFKUeFioZM/FP3rc90BaXTfR6qRIlES9+iW3RqYSlsFMJfUuMqhqZ/TChzL6ZMOn6N/RcGotv8qCOWHXmtdzOLwgzBhFBNvrtAAAAAElFTkSuQmCC',
+  play: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAQAAABKfvVzAAACBklEQVR42n1UMWhUQRCdXC4YYnFESCM2kQgGLMJhEQhCAsFOIXAgXmHhNVYWIfN2/xHIItqcTTCFCZaSK85Ci3QJXIpoGSxCmkMCQUkRhBSeFxBvnd3zftw9k/f5f5mZ92ZnZpdPIfR1Nc+baKCJE+zjPT9ORug8LI7yOrfZhg9aqOhh6gU/RMuF+S0KeswMqRzGUcKGT3GEyZhedtmEfI0ilCewLZFTPRdkZ4tfeEL/Ra1fLUu8yfm0dldMSI/Bq8I4eHWpY6y7YtJQHZ9xOxasDWCXrVrwg+Q2Wme1s/XlPVsbiAY+K5FjkyU138kfCH7Lu1u+FUqwJ94Z4k1ZCqGA7+CLmwxUrZ9SqBfCrBAabPVYKCB6eRmvvfQT30h3KIhdIzTZmqFI4KHv8nd3aGaQPJIpsXYIJ2xVrlegcnjj96jbvr8Jpp1F2GeL8Vig7vFX30VismkPRWFWiT/IUgoFqPrvx+RmMKUV8S0RSrJshAJ5fuCpyfxLNxk+FH+ekhG0uF2e6AbEsthaHKUI6pH4Gx1KhS22uxPHfX5APTBXXH5V9IYe5iMxlulcmCy23Jl050WY5FNxrKb3J8ru6PiGq3QGPcc/3f3RsxE5I7UfOrp0GYLzOPDD3MNzFJIpPa2KWHFkV4zPHsMMqgU+7vkJNFTR9l3U3gwqeMc7XEcVS5yPGX8AZ65CAmcF+EEAAAAASUVORK5CYII=',
+  pause: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAQAAABKfvVzAAABBElEQVR42pWUQcqDMBCFcwD/HkBcteBxPIDQbTdCd++lQim5QpfFG7jo0rt4jboTJf8QMFCptDOzkA/nJS/JJOY9mNmKHXsOkj07ocxsBVM2mOBXObFh+qm84AseI1pb1rlLXFLntkSLEZ4vFuvyM2d4PK8Hs4rrAU94zjy/jz5LYtMswv8ieqeYieUbkmAsDcAGYsZ8iWCsCRuJCePi/bLHze2WIrfD7bKPaxkxMTO2gkcbp77D8xjpKHRfCC28rQw7+ZSx5AHPU6ST0GMhWwp1hj18nf8iqHOh3nCAd8kvApcIDQoB/4JAa0m9aPW2qg9O2Rrq5tO2t/4C6a+o/hFQPzP/DPonO9u0EYcAAAAASUVORK5CYII=',
+} as const;
+
+const SCOPED_CSS = `
+.st-tb-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  font-family: var(--st-font, 'Source Sans Pro', 'Segoe UI', Arial, sans-serif);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.st-tb-root .st-tb-tabbar {
+  flex: 0 0 36px;
+  height: 36px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--st-tabstrip-bg, #f3f3f3);
+  border-bottom: 1px solid var(--st-dock-title-border, #b6b6b6);
+}
+
+.st-tb-root .st-tb-tabbtn {
+  position: relative;
+  border: 0;
+  border-top: 2px solid transparent;
+  background: transparent;
+  color: var(--st-muted, #61656b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.st-tb-root .st-tb-tabbtn:hover {
+  background: var(--st-tab-hover-bg, #e7e7e7);
+  color: var(--st-fg, #1f1f1f);
+}
+
+.st-tb-root .st-tb-tabbtn.is-active {
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-input-focus, #008bea);
+  border-top-color: var(--st-input-focus, #008bea);
+}
+
+.st-tb-root .st-tb-tabbtn:focus-visible,
+.st-tb-root .st-tb-clear-btn:focus-visible,
+.st-tb-root .st-tb-audio-play:focus-visible,
+.st-tb-root .st-tb-audio-insert:focus-visible {
+  outline: 1px solid var(--st-input-focus, #008bea);
+  outline-offset: -1px;
+}
+
+.st-tb-root .st-tb-icon {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  flex-shrink: 0;
+}
+
+.st-tb-root .st-tb-header {
+  flex: 0 0 43px;
+  height: 43px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--st-dock-bg, #ffffff);
+  border-bottom: 1px solid var(--st-ribbon-border, #e3e3e3);
+}
+
+.st-tb-root .st-tb-cat {
+  flex: 0 0 auto;
+  width: 80px;
+  max-width: 125px;
+  height: 25px;
+  padding: 0 6px;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  border-radius: 2px;
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  font-size: 11.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-cat option {
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+}
+
+.st-tb-root .st-tb-cat:focus {
+  border-color: var(--st-input-focus, #008bea);
+}
+
+.st-tb-root .st-tb-searchbox {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 25px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  border-radius: 2px;
+  background: var(--st-input-bg, #ffffff);
+}
+
+.st-tb-root .st-tb-searchbox:focus-within {
+  border-color: var(--st-input-focus, #008bea);
+}
+
+.st-tb-root .st-tb-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px 0 7px;
+  border: 0;
+  background: transparent;
+  color: var(--st-fg, #1f1f1f);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.st-tb-root .st-tb-search-input::placeholder {
+  color: var(--st-muted, #61656b);
+}
+
+.st-tb-root .st-tb-clear-btn {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: var(--st-muted, #61656b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.st-tb-root .st-tb-clear-btn .st-tb-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.st-tb-root .st-tb-clear-btn:hover {
+  color: var(--st-fg, #1f1f1f);
+  background: var(--st-tab-hover-bg, #e7e7e7);
+}
+
+.st-tb-root .st-tb-clear-btn[hidden] {
+  display: none;
+}
+
+.st-tb-root .st-tb-search-glyph {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 23px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--st-muted, #61656b);
+  pointer-events: none;
+}
+
+.st-tb-root .st-tb-search-glyph .st-tb-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.st-tb-root .st-tb-subheader {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 10.5px;
+  color: var(--st-muted, #61656b);
+  border-bottom: 1px solid var(--st-ribbon-border, #e3e3e3);
+  background: var(--st-dock-bg, #ffffff);
+}
+
+.st-tb-root .st-tb-subheader-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.st-tb-root .st-tb-sort {
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  border-radius: 2px;
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  font-size: 10.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-sort option {
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+}
+
+.st-tb-root .st-tb-sort:focus {
+  border-color: var(--st-input-focus, #008bea);
+}
+
+.st-tb-root .st-tb-sort[hidden] {
+  display: none;
+}
+
+.st-tb-root .st-tb-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px;
+  container-type: inline-size;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 128, 0.38) transparent;
+}
+
+.st-tb-root .st-tb-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.st-tb-root .st-tb-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.st-tb-root .st-tb-scroll::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.38);
+  border-radius: 4px;
+}
+
+.st-tb-root .st-tb-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.62);
+}
+
+.st-tb-root .st-tb-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 8px;
+  row-gap: 16px;
+}
+
+.st-tb-root .st-tb-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--st-fg, #1f1f1f);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.1s ease, box-shadow 0.1s ease;
+}
+
+.st-tb-root .st-tb-card:hover,
+.st-tb-root .st-tb-card:focus-visible {
+  background: var(--st-dock-bg, #ffffff);
+  box-shadow: 0 0 0 1px var(--st-input-focus, #008bea), 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-card:hover,
+html[data-studio-theme="dark"] .st-tb-root .st-tb-card:focus-visible {
+  background: var(--st-dock-row-hover, #2d3238);
+  box-shadow: 0 0 0 1px var(--st-input-focus, #008bea), 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.st-tb-root .st-tb-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 5px;
+  background: var(--st-dock-row-alt, #f2f2f2);
+  border: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.st-tb-root .st-tb-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.st-tb-root .st-tb-thumb-wrap img.is-fallback {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  opacity: 0.72;
+}
+
+.st-tb-root .st-tb-title {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--st-fg, #1f1f1f);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  min-height: 2.5em;
+}
+
+.st-tb-root .st-tb-creator-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--st-muted, #61656b);
+}
+
+.st-tb-root .st-tb-creator-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.st-tb-root .st-tb-verified {
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+  display: inline-block;
+  background-color: #0066ff;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-verified {
+  background-color: #35b5ff;
+}
+
+.st-tb-root .st-tb-vote-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 1px;
+  min-height: 16px;
+}
+
+.st-tb-root .st-tb-vote-wrap.is-empty {
+  visibility: hidden;
+}
+
+.st-tb-root .st-tb-vote-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 2.5px;
+  background: #d86868;
+  overflow: hidden;
+}
+
+html[data-studio-theme="dark"] .st-tb-root .st-tb-vote-bar {
+  background: rgba(216, 104, 104, 0.72);
+}
+
+.st-tb-root .st-tb-vote-fill {
+  height: 100%;
+  background: #02b757;
+  border-radius: 2.5px 0 0 2.5px;
+}
+
+.st-tb-root .st-tb-vote-meta {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9.5px;
+  color: var(--st-muted, #61656b);
+  line-height: 1.1;
+}
+
+.st-tb-root .st-tb-thumb-glyph {
+  width: 9px;
+  height: 10px;
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  flex-shrink: 0;
+}
+
+/* Audio row list view (authentic Roblox Studio Audio layout) */
+.st-tb-root .st-tb-audio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.st-tb-root .st-tb-audio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 7px;
+  border: 1px solid var(--st-ribbon-border, #e3e3e3);
+  border-radius: 4px;
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  cursor: pointer;
+  transition: border-color 0.1s ease, background 0.1s ease;
+}
+
+.st-tb-root .st-tb-audio-row:hover {
+  border-color: var(--st-input-focus, #008bea);
+  background: var(--st-dock-row-hover, #e8f1fc);
+}
+
+.st-tb-root .st-tb-audio-play {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  background: var(--st-dock-row-alt, #f2f2f2);
+  color: var(--st-fg, #1f1f1f);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-play .st-tb-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.st-tb-root .st-tb-audio-play:hover,
+.st-tb-root .st-tb-audio-play.is-playing {
+  background: var(--st-collab-bg, #008bea);
+  border-color: var(--st-collab-bg, #008bea);
+  color: #ffffff;
+}
+
+.st-tb-root .st-tb-audio-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-tb-root .st-tb-audio-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--st-fg, #1f1f1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-tb-root .st-tb-audio-insert {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  border-radius: 3px;
+  background: var(--st-input-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.st-tb-root .st-tb-audio-insert:hover {
+  border-color: var(--st-collab-bg, #008bea);
+  background: var(--st-collab-bg, #008bea);
+  color: #ffffff;
+}
+
+.st-tb-root .st-tb-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--st-muted, #61656b);
+  line-height: 1.45;
+}
+
+/* Drag ghost element attached briefly to document.body for setDragImage() */
+.st-tb-drag-ghost {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 6px 10px 6px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--st-input-focus, #008bea);
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+
+html[data-studio-theme="dark"] .st-tb-drag-ghost {
+  background: var(--st-dock-row-hover, #2d3238);
+  color: var(--st-fg, #e6e6e6);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.st-tb-drag-ghost-img {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--st-dock-row-alt, #f2f2f2);
+}
+
+.st-tb-drag-ghost-img.is-fallback {
+  object-fit: contain;
+  padding: 4px;
+  opacity: 0.85;
+}
+
+.st-tb-drag-ghost-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.st-tb-drag-ghost-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-tb-drag-ghost-sub {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--st-muted, #61656b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Lightweight hover preview popover for non-audio Toolbox cards */
+.st-tb-hover-preview {
+  position: fixed;
+  z-index: 2147483000;
+  width: 216px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--st-input-border, #c6c6c6);
+  background: var(--st-dock-bg, #ffffff);
+  color: var(--st-fg, #1f1f1f);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  pointer-events: none;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-tb-hover-preview.is-open {
+  display: flex;
+}
+
+html[data-studio-theme="dark"] .st-tb-hover-preview {
+  background: var(--st-dock-bg, #232529);
+  border-color: var(--st-ribbon-border, #3e4249);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+}
+
+.st-tb-hover-preview-img-wrap {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--st-dock-row-alt, #f2f2f2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.st-tb-hover-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.st-tb-hover-preview-img.is-fallback {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  opacity: 0.78;
+}
+
+.st-tb-hover-preview-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.28;
+  word-break: break-word;
+}
+
+.st-tb-hover-preview-meta {
+  font-size: 10.5px;
+  color: var(--st-muted, #61656b);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.st-tb-hover-preview-desc {
+  font-size: 10.5px;
+  color: var(--st-fg, #1f1f1f);
+  opacity: 0.86;
+  line-height: 1.32;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.st-tb-hover-preview-votes {
+  font-size: 10px;
+  color: var(--st-muted, #61656b);
+  line-height: 1.2;
+}
+
+.st-tb-hover-preview-hint {
+  font-size: 9.5px;
+  color: var(--st-muted, #61656b);
+  border-top: 1px solid var(--st-ribbon-border, #e3e3e3);
+  padding-top: 4px;
+}
+`;
+
+function ensureScopedStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(SCOPED_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = SCOPED_STYLE_ID;
+  style.textContent = SCOPED_CSS;
+  document.head.appendChild(style);
+}
+
+function escapeHtml(s: string): string {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function rewriteToolboxThumbUrl(raw: string | undefined): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  const candidate = s.startsWith('//') ? `https:${s}` : s;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return s;
+    const host = u.hostname.toLowerCase();
+    if (host === 'tr.rbxcdn.com') {
+      return `/stomp/up/tr${u.pathname}${u.search}${u.hash}`;
+    }
+    if (host === 'thumbnails.rbxcdn.com') {
+      return `/stomp/up/thumb${u.pathname}${u.search}${u.hash}`;
+    }
+  } catch {
+    // leave malformed URLs untouched so fallback icon can handle them
+  }
+  return s;
+}
+
+function fallbackIconForCategory(cat: ToolboxCategory): string {
+  if (cat === 'audio') return '/studio-icons/shared_audio.png';
+  if (cat === 'plugins') return '/studio-icons/ribbon_manageplugins_32.png';
+  if (cat === 'decals') return '/studio-icons/ribbon_imagelabel_32.png';
+  if (cat === 'meshes') return '/studio-icons/ribbon_part_32.png';
+  return '/studio-icons/ribbon_toolbox_32.png';
+}
+
+function normalizeToolboxRow(r: any, cat: ToolboxCategory): ToolboxItem {
+  const assetId = Number(r?.assetId ?? r?.id ?? r?.asset?.id ?? 0);
+  const assetTypeId = Number(r?.assetTypeId ?? r?.asset?.typeId ?? CATEGORY_ASSET_TYPE_ID[cat]);
+  return {
+    assetId,
+    assetTypeId,
+    assetType: String(r?.assetType ?? r?.asset?.typeName ?? ''),
+    name: String(r?.name ?? r?.asset?.name ?? 'Untitled'),
+    description: String(r?.description ?? r?.asset?.description ?? ''),
+    creatorId: Number(r?.creatorId ?? r?.creator?.id ?? 0) || undefined,
+    creatorName: String(r?.creatorName ?? r?.creator?.name ?? 'Roblox'),
+    creatorType: String(r?.creatorType ?? r?.creator?.type ?? 'User'),
+    creatorVerified: Boolean(
+      r?.creatorVerified ?? r?.creatorHasVerifiedBadge ?? r?.creator?.hasVerifiedBadge,
+    ),
+    isEndorsed: Boolean(r?.isEndorsed ?? r?.asset?.isEndorsed),
+    voteUp: Number(r?.voteUp ?? r?.voting?.upVotes ?? 0),
+    voteDown: Number(r?.voteDown ?? r?.voting?.downVotes ?? 0),
+    thumbnailUrl: rewriteToolboxThumbUrl(r?.thumbnailUrl ?? r?.thumbUrl),
+    category: cat,
+  };
+}
+
+function readStoredItems(key: string): ToolboxItem[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredItems(key: string, items: ToolboxItem[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items.slice(0, 40)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function filterItems(items: ToolboxItem[], query: string): ToolboxItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter(
+    (it) =>
+      (it.name || '').toLowerCase().includes(q) ||
+      (it.description || '').toLowerCase().includes(q) ||
+      (it.creatorName || '').toLowerCase().includes(q) ||
+      String(it.assetId).includes(q),
+  );
+}
+
+function maskStyle(dataUri: string): string {
+  return `-webkit-mask-image:url('${dataUri}');mask-image:url('${dataUri}');`;
+}
+
+// Verified public Roblox models returning HTTP 200 OK with real .rbxm payloads
+// from assetdelivery.roblox.com/v1/asset/?id=<id> without authentication.
+const VERIFIED_PUBLIC_MODEL_IDS = new Set<number>([
+  10100805,
+  47433,
+  53326,
+  17274156146,
+  591067775,
+  47532,
+]);
+
+// Module-level caches shared across remounts in the same page session
+const localDatasetCache = new Map<ToolboxCategory, ToolboxItem[]>();
+let featuredFallbackCache: ToolboxItem[] | null = null;
+
+async function loadLocalCategoryDataset(cat: ToolboxCategory): Promise<ToolboxItem[]> {
+  const cached = localDatasetCache.get(cat);
+  if (cached && cached.length > 0) return cached;
+
+  try {
+    const resp = await fetch(`/data/toolbox/${cat}.json`);
+    if (resp.ok) {
+      const json = await resp.json();
+      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+      const normalized = rows
+        .map((r: any) => normalizeToolboxRow(r, cat))
+        .filter((r: ToolboxItem) => r.assetId > 0);
+      if (normalized.length > 0) {
+        localDatasetCache.set(cat, normalized);
+        return normalized;
+      }
+    }
+  } catch {
+    // fall through to marketplace-featured fallback
+  }
+
+  return loadFeaturedFallback(cat);
+}
+
+async function loadFeaturedFallback(cat: ToolboxCategory): Promise<ToolboxItem[]> {
+  if (featuredFallbackCache && featuredFallbackCache.length > 0) {
+    return featuredFallbackCache;
+  }
+  try {
+    const resp = await fetch('/data/marketplace-featured.json');
+    if (resp.ok) {
+      const json = await resp.json();
+      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+      const normalized = rows
+        .map((r: any) => normalizeToolboxRow(r, cat))
+        .filter((r: ToolboxItem) => r.assetId > 0);
+      featuredFallbackCache = normalized;
+      return normalized;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxController {
+  ensureScopedStyles();
+
+  const searchEndpoint = opts.searchEndpoint || '/toolbox-service/v1/search/items/details';
+  let activeTab: ToolboxTab = opts.initialTab || 'marketplace';
+  let activeCategory: ToolboxCategory = opts.initialCategory || 'models';
+  let activeSort: ToolboxSort =
+    opts.initialSort && SORT_ORDER.includes(opts.initialSort) ? opts.initialSort : 'relevance';
+  let searchQuery = '';
+  let items: ToolboxItem[] = [];
+  let source: 'live' | 'local' | 'recent' | '' = '';
+  let loading = false;
+  let loadSeq = 0;
+  let debounceTimer: number | null = null;
+  let liveAbort: AbortController | null = null;
+  let recentItems: ToolboxItem[] = readStoredItems(TOOLBOX_RECENT_KEY);
+  let destroyed = false;
+
+  // Hover preview state (non-audio cards only; real metadata + thumbnail, no fake 3D)
+  let hoverTimer: number | null = null;
+  let hoverPreviewEl: HTMLElement | null = null;
+  let activeGhostEl: HTMLElement | null = null;
+
+  function hideHoverPreview(): void {
+    if (hoverTimer !== null) {
+      window.clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    if (hoverPreviewEl) {
+      hoverPreviewEl.classList.remove('is-open');
+    }
+  }
+
+  function ensureHoverPreviewEl(): HTMLElement {
+    if (hoverPreviewEl) return hoverPreviewEl;
+    const el = document.createElement('div');
+    el.className = 'st-tb-hover-preview';
+    el.setAttribute('role', 'tooltip');
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+    hoverPreviewEl = el;
+    return el;
+  }
+
+  function showHoverPreview(item: ToolboxItem, anchorEl: HTMLElement): void {
+    if (destroyed) return;
+    const el = ensureHoverPreviewEl();
+    const existingImg = anchorEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
+    const imgSrc =
+      (existingImg && existingImg.complete && existingImg.naturalWidth > 0
+        ? existingImg.currentSrc || existingImg.src
+        : '') ||
+      rewriteToolboxThumbUrl(item.thumbnailUrl) ||
+      fallbackIconForCategory(item.category || activeCategory);
+    const isFallback = Boolean(existingImg?.classList.contains('is-fallback'));
+    const up = Math.max(0, Number(item.voteUp || 0));
+    const down = Math.max(0, Number(item.voteDown || 0));
+    const total = up + down;
+    const catLabel = CATEGORY_LABELS[item.category || activeCategory] || 'Asset';
+    const desc = (item.description || '').trim();
+
+    el.innerHTML = '';
+    const imgWrap = document.createElement('div');
+    imgWrap.className = 'st-tb-hover-preview-img-wrap';
+    const img = document.createElement('img');
+    img.className = isFallback ? 'st-tb-hover-preview-img is-fallback' : 'st-tb-hover-preview-img';
+    img.src = imgSrc;
+    img.alt = '';
+    imgWrap.appendChild(img);
+    el.appendChild(imgWrap);
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'st-tb-hover-preview-title';
+    titleEl.textContent = item.name || 'Untitled';
+    el.appendChild(titleEl);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'st-tb-hover-preview-meta';
+    const creatorLabel = item.creatorName || 'Roblox';
+    metaEl.textContent = `${creatorLabel} · ${catLabel} · #${item.assetId}`;
+    el.appendChild(metaEl);
+
+    if (desc) {
+      const descEl = document.createElement('div');
+      descEl.className = 'st-tb-hover-preview-desc';
+      descEl.textContent = desc;
+      el.appendChild(descEl);
+    }
+
+    if (total > 0) {
+      const pct = Math.round((up / total) * 100);
+      const votesEl = document.createElement('div');
+      votesEl.className = 'st-tb-hover-preview-votes';
+      votesEl.textContent = `${pct}% positive (${up.toLocaleString()} up, ${down.toLocaleString()} down)`;
+      el.appendChild(votesEl);
+    }
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'st-tb-hover-preview-hint';
+    hintEl.textContent = 'Click or drag into viewport to insert';
+    el.appendChild(hintEl);
+
+    el.classList.add('is-open');
+
+    // Position next to the hovered card, clamped cleanly inside the viewport.
+    const rect = anchorEl.getBoundingClientRect();
+    const pvRect = el.getBoundingClientRect();
+    const margin = 8;
+    let left = rect.left - pvRect.width - margin;
+    if (left < margin) {
+      left = rect.right + margin;
+    }
+    if (left + pvRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - pvRect.width - margin);
+    }
+    let top = rect.top;
+    if (top + pvRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - pvRect.height - margin);
+    }
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+  }
+
+  function createDragGhost(item: ToolboxItem, sourceEl: HTMLElement): HTMLElement {
+    const ghost = document.createElement('div');
+    ghost.className = 'st-tb-drag-ghost';
+    const existingImg = sourceEl.querySelector<HTMLImageElement>('.st-tb-thumb-wrap img');
+    const imgSrc =
+      (existingImg && existingImg.complete && existingImg.naturalWidth > 0
+        ? existingImg.currentSrc || existingImg.src
+        : '') ||
+      rewriteToolboxThumbUrl(item.thumbnailUrl) ||
+      fallbackIconForCategory(item.category || activeCategory);
+    const thumb = document.createElement('img');
+    thumb.className = existingImg?.classList.contains('is-fallback')
+      ? 'st-tb-drag-ghost-img is-fallback'
+      : 'st-tb-drag-ghost-img';
+    thumb.src = imgSrc;
+    thumb.alt = '';
+    const meta = document.createElement('div');
+    meta.className = 'st-tb-drag-ghost-meta';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'st-tb-drag-ghost-name';
+    nameEl.textContent = item.name || 'Untitled';
+    const subEl = document.createElement('div');
+    subEl.className = 'st-tb-drag-ghost-sub';
+    subEl.textContent = item.creatorName || 'Roblox';
+    meta.appendChild(nameEl);
+    meta.appendChild(subEl);
+    ghost.appendChild(thumb);
+    ghost.appendChild(meta);
+    return ghost;
+  }
+
+  // Audio preview state
+  let playingAssetId: number | null = null;
+  let audioEl: HTMLAudioElement | null = null;
+
+  function stopAudioPreview(): void {
+    if (audioEl) {
+      try {
+        audioEl.pause();
+        audioEl.src = '';
+      } catch {
+        // ignore
+      }
+      audioEl = null;
+    }
+    if (playingAssetId !== null) {
+      playingAssetId = null;
+      updateAudioButtons();
+    }
+  }
+
+  function updateAudioButtons(): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-tb-audio-play]').forEach((btn) => {
+      const id = Number(btn.dataset.tbAudioPlay || 0);
+      const isPlaying = id > 0 && id === playingAssetId;
+      btn.classList.toggle('is-playing', isPlaying);
+      btn.title = isPlaying ? 'Stop preview' : 'Preview audio';
+      btn.setAttribute('aria-label', isPlaying ? 'Stop preview' : 'Preview audio');
+      const icon = btn.querySelector<HTMLElement>('.st-tb-icon');
+      if (icon) {
+        const uri = isPlaying ? STUDIO_ICONS.pause : STUDIO_ICONS.play;
+        icon.style.webkitMaskImage = `url('${uri}')`;
+        icon.style.maskImage = `url('${uri}')`;
+      }
+    });
+  }
+
+  function toggleAudioPreview(assetId: number): void {
+    if (playingAssetId === assetId) {
+      stopAudioPreview();
+      return;
+    }
+    stopAudioPreview();
+    playingAssetId = assetId;
+    updateAudioButtons();
+    const el = new Audio(`/v1/asset/?id=${encodeURIComponent(String(assetId))}`);
+    audioEl = el;
+    el.addEventListener('ended', () => {
+      if (playingAssetId === assetId) stopAudioPreview();
+    });
+    el.addEventListener('error', () => {
+      if (playingAssetId === assetId) stopAudioPreview();
+    });
+    void el.play().catch(() => {
+      if (playingAssetId === assetId) stopAudioPreview();
+    });
+  }
+
+  // Build root DOM inside opts.container
+  const root = document.createElement('div');
+  root.className = 'st-tb-root';
+  root.innerHTML = `
+    <div class="st-tb-tabbar" role="tablist" aria-label="Toolbox Tabs">
+      ${TAB_DEFS.map(
+        (t) =>
+          `<button type="button" class="st-tb-tabbtn${t.id === activeTab ? ' is-active' : ''}" role="tab" aria-selected="${t.id === activeTab ? 'true' : 'false'}" data-tb-tab="${t.id}" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}"><span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS[t.iconKey])}"></span></button>`,
+      ).join('')}
+    </div>
+    <div class="st-tb-header">
+      <select class="st-tb-cat" aria-label="Toolbox Category">
+        ${CATEGORY_ORDER.map(
+          (c) => `<option value="${c}"${c === activeCategory ? ' selected' : ''}>${escapeHtml(CATEGORY_LABELS[c])}</option>`,
+        ).join('')}
+      </select>
+      <div class="st-tb-searchbox">
+        <input type="text" class="st-tb-search-input" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search Toolbox" />
+        <button type="button" class="st-tb-clear-btn" title="Clear search" aria-label="Clear search" hidden>
+          <span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS.clear)}"></span>
+        </button>
+        <span class="st-tb-search-glyph" aria-hidden="true">
+          <span class="st-tb-icon" style="${maskStyle(STUDIO_ICONS.search)}"></span>
+        </span>
+      </div>
+    </div>
+    <div class="st-tb-subheader">
+      <span data-tb-status>Marketplace</span>
+      <div class="st-tb-subheader-right">
+        <span data-tb-count></span>
+        <select class="st-tb-sort" aria-label="Sort Toolbox items">
+          ${SORT_ORDER.map(
+            (s) => `<option value="${s}"${s === activeSort ? ' selected' : ''}>${escapeHtml(SORT_LABELS[s])}</option>`,
+          ).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="st-tb-scroll" data-tb-scroll></div>
+  `;
+
+  opts.container.innerHTML = '';
+  opts.container.appendChild(root);
+
+  const tabBarEl = root.querySelector<HTMLElement>('.st-tb-tabbar')!;
+  const catSelectEl = root.querySelector<HTMLSelectElement>('.st-tb-cat')!;
+  const searchInputEl = root.querySelector<HTMLInputElement>('.st-tb-search-input')!;
+  const clearBtnEl = root.querySelector<HTMLButtonElement>('.st-tb-clear-btn')!;
+  const statusEl = root.querySelector<HTMLElement>('[data-tb-status]')!;
+  const countEl = root.querySelector<HTMLElement>('[data-tb-count]')!;
+  const sortSelectEl = root.querySelector<HTMLSelectElement>('.st-tb-sort')!;
+  const scrollEl = root.querySelector<HTMLElement>('[data-tb-scroll]')!;
+
+  function emitChange(): void {
+    opts.onChange?.({
+      tab: activeTab,
+      category: activeCategory,
+      sort: activeSort,
+      query: searchQuery,
+      itemCount: items.length,
+      source,
+    });
+  }
+
+  function recordRecent(item: ToolboxItem): void {
+    const entry: ToolboxItem = { ...item, category: item.category || activeCategory };
+    recentItems = [entry, ...recentItems.filter((r) => r.assetId !== entry.assetId)].slice(0, 40);
+    writeStoredItems(TOOLBOX_RECENT_KEY, recentItems);
+    if (activeTab === 'recent') {
+      items = filterItems(recentItems, searchQuery);
+      source = 'recent';
+      renderItems();
+    }
+  }
+
+  function triggerInsert(item: ToolboxItem): void {
+    const entry: ToolboxItem = { ...item, category: item.category || activeCategory };
+    recordRecent(entry);
+    void opts.onInsert(entry, 0, 0, 0);
+  }
+
+  function updateHeaderUi(): void {
+    tabBarEl.querySelectorAll<HTMLButtonElement>('[data-tb-tab]').forEach((btn) => {
+      const isAct = btn.dataset.tbTab === activeTab;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    catSelectEl.value = activeCategory;
+    sortSelectEl.value = activeSort;
+    sortSelectEl.hidden = activeTab === 'recent';
+    if (document.activeElement !== searchInputEl) {
+      searchInputEl.value = searchQuery;
+    }
+    clearBtnEl.hidden = searchQuery.length === 0;
+  }
+
+  function renderVoteBarHtml(it: ToolboxItem): string {
+    const up = Math.max(0, Number(it.voteUp || 0));
+    const down = Math.max(0, Number(it.voteDown || 0));
+    const total = up + down;
+    if (total <= 0) return '<div class="st-tb-vote-wrap is-empty" aria-hidden="true"></div>';
+    const pct = Math.round((up / total) * 100);
+    return `
+      <div class="st-tb-vote-wrap" title="${pct}% positive (${up.toLocaleString()} up, ${down.toLocaleString()} down)">
+        <div class="st-tb-vote-bar"><div class="st-tb-vote-fill" style="width:${pct}%"></div></div>
+        <div class="st-tb-vote-meta">
+          <span class="st-tb-thumb-glyph" style="${maskStyle(STUDIO_ICONS.thumbUp)}"></span>
+          <span>${pct}%</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderItems(): void {
+    if (destroyed) return;
+    hideHoverPreview();
+    updateHeaderUi();
+
+    const tabLabel = TAB_DEFS.find((t) => t.id === activeTab)?.label || 'Marketplace';
+    if (activeTab === 'recent') {
+      statusEl.textContent = 'Recent insertions';
+    } else if (loading && items.length === 0) {
+      statusEl.textContent = `Loading ${CATEGORY_LABELS[activeCategory]}...`;
+    } else {
+      statusEl.textContent = `${tabLabel} / ${CATEGORY_LABELS[activeCategory]}`;
+    }
+    countEl.textContent = items.length > 0 ? `${items.length}` : '';
+
+    if (loading && items.length === 0) {
+      scrollEl.innerHTML = `<div class="st-tb-empty">Loading ${escapeHtml(CATEGORY_LABELS[activeCategory])}...</div>`;
+      return;
+    }
+
+    if (items.length === 0) {
+      const msg =
+        activeTab === 'recent'
+          ? 'No recently inserted assets yet. Click or drag any item in Marketplace to insert it.'
+          : searchQuery.trim()
+            ? `No ${CATEGORY_LABELS[activeCategory].toLowerCase()} matching "${escapeHtml(searchQuery.trim())}".`
+            : `Loading ${escapeHtml(CATEGORY_LABELS[activeCategory].toLowerCase())}...`;
+      scrollEl.innerHTML = `<div class="st-tb-empty">${msg}</div>`;
+      return;
+    }
+
+    const isAudioView = activeCategory === 'audio' && activeTab !== 'recent';
+    if (isAudioView) {
+      scrollEl.innerHTML = `<div class="st-tb-audio-list">${items
+        .map((it, idx) => {
+          const creator = it.creatorName || 'Roblox';
+          const up = Math.max(0, Number(it.voteUp || 0));
+          const down = Math.max(0, Number(it.voteDown || 0));
+          const total = up + down;
+          const pctLabel = total > 0 ? ` - ${Math.round((up / total) * 100)}%` : '';
+          const isPlaying = playingAssetId === it.assetId;
+          const playUri = isPlaying ? STUDIO_ICONS.pause : STUDIO_ICONS.play;
+          return `
+            <div class="st-tb-audio-row" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)}">
+              <button type="button" class="st-tb-audio-play${isPlaying ? ' is-playing' : ''}" data-tb-audio-play="${it.assetId}" title="${isPlaying ? 'Stop preview' : 'Preview audio'}" aria-label="${isPlaying ? 'Stop preview' : 'Preview audio'}">
+                <span class="st-tb-icon" style="${maskStyle(playUri)}"></span>
+              </button>
+              <div class="st-tb-audio-info">
+                <div class="st-tb-audio-name">${escapeHtml(it.name)}</div>
+                <div class="st-tb-creator-row">
+                  <span class="st-tb-creator-name">${escapeHtml(creator)}${pctLabel}</span>
+                  ${it.creatorVerified ? `<span class="st-tb-verified" title="Verified Creator" style="${maskStyle(STUDIO_ICONS.verified)}"></span>` : ''}
+                </div>
+              </div>
+              <button type="button" class="st-tb-audio-insert" data-tb-audio-insert="${idx}">Insert</button>
+            </div>
+          `;
+        })
+        .join('')}</div>`;
+    } else {
+      const fallbackSrc = fallbackIconForCategory(activeCategory);
+      scrollEl.innerHTML = `<div class="st-tb-grid">${items
+        .map((it, idx) => {
+          const creator = it.creatorName || 'Roblox';
+          const thumbUrl = rewriteToolboxThumbUrl(it.thumbnailUrl);
+          const itemFallback = fallbackIconForCategory(it.category || activeCategory);
+          const thumbHtml = thumbUrl
+            ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="${idx < 12 ? 'eager' : 'lazy'}" decoding="async" draggable="false" data-tb-fallback="${escapeHtml(itemFallback)}" />`
+            : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
+          return `
+            <div class="st-tb-card" role="button" tabindex="0" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
+              <div class="st-tb-thumb-wrap">${thumbHtml}</div>
+              <div class="st-tb-title">${escapeHtml(it.name)}</div>
+              <div class="st-tb-creator-row">
+                <span class="st-tb-creator-name">${escapeHtml(creator)}</span>
+                ${it.creatorVerified ? `<span class="st-tb-verified" title="Verified Creator" style="${maskStyle(STUDIO_ICONS.verified)}"></span>` : ''}
+              </div>
+              ${renderVoteBarHtml(it)}
+            </div>
+          `;
+        })
+        .join('')}</div>`;
+
+      scrollEl.querySelectorAll<HTMLImageElement>('img[data-tb-fallback]').forEach((imgEl) => {
+        imgEl.addEventListener('error', () => {
+          const fb = imgEl.dataset.tbFallback || fallbackSrc;
+          if (imgEl.src.endsWith(fb)) return;
+          imgEl.src = fb;
+          imgEl.classList.add('is-fallback');
+        });
+      });
+    }
+
+    // Bind click, keyboard, audio preview, and drag-to-insert handlers
+    scrollEl.querySelectorAll<HTMLElement>('[data-tb-idx]').forEach((el) => {
+      const idx = Number(el.dataset.tbIdx || 0);
+      const item = items[idx];
+      if (!item) return;
+
+      el.addEventListener('dragstart', (ev) => {
+        hideHoverPreview();
+        const de = ev as DragEvent;
+        if (!de.dataTransfer) return;
+        const payload: ToolboxItem = { ...item, category: item.category || activeCategory };
+        de.dataTransfer.setData('application/x-roblox-toolbox', JSON.stringify(payload));
+        de.dataTransfer.effectAllowed = 'copy';
+        if (typeof de.dataTransfer.setDragImage === 'function') {
+          if (activeGhostEl) {
+            activeGhostEl.remove();
+            activeGhostEl = null;
+          }
+          const ghost = createDragGhost(payload, el);
+          activeGhostEl = ghost;
+          document.body.appendChild(ghost);
+          try {
+            de.dataTransfer.setDragImage(ghost, 22, 22);
+          } catch {
+            // ignore synthetic DragEvent environments that reject setDragImage
+          }
+          window.setTimeout(() => {
+            ghost.remove();
+            if (activeGhostEl === ghost) activeGhostEl = null;
+          }, 0);
+        }
+        opts.onDragStart?.(payload, de);
+      });
+
+      if (!isAudioView) {
+        el.addEventListener('pointerenter', () => {
+          if (hoverTimer !== null) window.clearTimeout(hoverTimer);
+          hoverTimer = window.setTimeout(() => {
+            hoverTimer = null;
+            showHoverPreview(item, el);
+          }, 260);
+        });
+        el.addEventListener('pointerleave', () => {
+          hideHoverPreview();
+        });
+      }
+
+      el.addEventListener('click', (ev) => {
+        const target = ev.target as HTMLElement | null;
+        if (target?.closest('[data-tb-audio-play]')) return;
+        triggerInsert(item);
+      });
+
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          triggerInsert(item);
+        }
+      });
+    });
+
+    scrollEl.querySelectorAll<HTMLButtonElement>('[data-tb-audio-play]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const id = Number(btn.dataset.tbAudioPlay || 0);
+        if (id > 0) toggleAudioPreview(id);
+      });
+    });
+  }
+
+  async function fetchLiveSearch(
+    cat: ToolboxCategory,
+    kw: string,
+    sort: ToolboxSort,
+    signal: AbortSignal,
+  ): Promise<ToolboxItem[] | null> {
+    try {
+      const qs = new URLSearchParams({
+        assetTypeId: String(CATEGORY_ASSET_TYPE_ID[cat]),
+        keyword: kw,
+        sort,
+      });
+      const resp = await fetch(`${searchEndpoint}?${qs.toString()}`, {
+        credentials: 'same-origin',
+        signal,
+      });
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
+      if (!rows || rows.length === 0) return null;
+      const normalized = rows
+        .map((r: any) => normalizeToolboxRow(r, cat))
+        .filter((r: ToolboxItem) => r.assetId > 0);
+      return normalized.length > 0 ? normalized : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadTabItems(): Promise<void> {
+    if (destroyed) return;
+    stopAudioPreview();
+
+    if (liveAbort) {
+      liveAbort.abort();
+      liveAbort = null;
+    }
+
+    const seq = ++loadSeq;
+    const tab = activeTab;
+    const cat = activeCategory;
+    const sort = activeSort;
+    const kw = searchQuery.trim();
+
+    if (tab === 'recent') {
+      loading = false;
+      recentItems = readStoredItems(TOOLBOX_RECENT_KEY);
+      items = filterItems(recentItems, kw);
+      source = 'recent';
+      renderItems();
+      emitChange();
+      return;
+    }
+
+    loading = true;
+    renderItems();
+
+    // 1. Immediately populate from local dataset so Toolbox is never empty or blocked by network latency
+    let localRows = await loadLocalCategoryDataset(cat);
+    if (destroyed || seq !== loadSeq) return;
+
+    if (tab === 'inventory') {
+      const featured = await loadFeaturedFallback(cat);
+      if (destroyed || seq !== loadSeq) return;
+      // Show verified/owned category items first, supplemented by featured catalog items if needed
+      const base = localRows.length > 0 ? localRows : featured;
+      localRows = base;
+    } else if (tab === 'creations') {
+      const userCreations = readStoredItems(TOOLBOX_CREATIONS_KEY);
+      const seen = new Set(userCreations.map((c) => c.assetId));
+      const merged = [...userCreations];
+      for (const r of localRows) {
+        if (!seen.has(r.assetId)) {
+          seen.add(r.assetId);
+          merged.push(r);
+        }
+      }
+      localRows = merged;
+    }
+
+    const filteredLocal = filterItems(localRows, kw);
+    items = filteredLocal;
+    source = 'local';
+    loading = false;
+    renderItems();
+    emitChange();
+
+    // 2. For Marketplace, optionally upgrade results from live endpoint using integer assetTypeId
+    if (tab === 'marketplace') {
+      const ac = new AbortController();
+      liveAbort = ac;
+      const timeoutId = window.setTimeout(() => ac.abort(), 3500);
+      try {
+        const liveRows = await fetchLiveSearch(cat, kw, sort, ac.signal);
+        if (destroyed || seq !== loadSeq) return;
+        if (liveRows && liveRows.length > 0) {
+          if (cat === 'models' && !kw && sort === 'relevance') {
+            const verifiedLocal = filteredLocal.filter((it) => VERIFIED_PUBLIC_MODEL_IDS.has(it.assetId));
+            const seen = new Set(verifiedLocal.map((it) => it.assetId));
+            const merged = [...verifiedLocal];
+            for (const row of liveRows) {
+              if (!seen.has(row.assetId)) {
+                seen.add(row.assetId);
+                merged.push(row);
+              }
+            }
+            items = merged;
+          } else {
+            items = liveRows;
+          }
+          source = 'live';
+          renderItems();
+          emitChange();
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (liveAbort === ac) liveAbort = null;
+      }
+    }
+  }
+
+  // Event listeners
+  const onTabClick = (ev: MouseEvent): void => {
+    const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-tb-tab]');
+    if (!btn) return;
+    const next = btn.dataset.tbTab as ToolboxTab | undefined;
+    if (!next || next === activeTab) return;
+    activeTab = next;
+    void loadTabItems();
+  };
+
+  const onCatChange = (): void => {
+    const next = catSelectEl.value as ToolboxCategory;
+    if (!CATEGORY_ORDER.includes(next)) return;
+    activeCategory = next;
+    void loadTabItems();
+  };
+
+  const onSortChange = (): void => {
+    const next = sortSelectEl.value as ToolboxSort;
+    if (!SORT_ORDER.includes(next)) return;
+    activeSort = next;
+    void loadTabItems();
+  };
+
+  const onScroll = (): void => {
+    hideHoverPreview();
+  };
+
+  const onSearchInput = (): void => {
+    searchQuery = searchInputEl.value;
+    clearBtnEl.hidden = searchQuery.length === 0;
+    if (activeTab === 'recent') {
+      items = filterItems(recentItems, searchQuery);
+      renderItems();
+      emitChange();
+      return;
+    }
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      void loadTabItems();
+    }, 150);
+  };
+
+  const onClearClick = (): void => {
+    searchQuery = '';
+    searchInputEl.value = '';
+    clearBtnEl.hidden = true;
+    searchInputEl.focus();
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    void loadTabItems();
+  };
+
+  tabBarEl.addEventListener('click', onTabClick);
+  catSelectEl.addEventListener('change', onCatChange);
+  sortSelectEl.addEventListener('change', onSortChange);
+  scrollEl.addEventListener('scroll', onScroll, { passive: true });
+  searchInputEl.addEventListener('input', onSearchInput);
+  clearBtnEl.addEventListener('click', onClearClick);
+
+  // Auto-load immediately on mount so Toolbox is populated right away
+  void loadTabItems();
+
+  return {
+    refresh: () => loadTabItems(),
+    recordRecent,
+    setTab(tab: ToolboxTab) {
+      if (tab === activeTab) return;
+      activeTab = tab;
+      void loadTabItems();
+    },
+    setCategory(cat: ToolboxCategory) {
+      if (!CATEGORY_ORDER.includes(cat) || cat === activeCategory) return;
+      activeCategory = cat;
+      void loadTabItems();
+    },
+    setSort(sort: ToolboxSort) {
+      if (!SORT_ORDER.includes(sort) || sort === activeSort) return;
+      activeSort = sort;
+      void loadTabItems();
+    },
+    setQuery(query: string) {
+      searchQuery = query;
+      searchInputEl.value = query;
+      clearBtnEl.hidden = query.length === 0;
+      void loadTabItems();
+    },
+    focusSearch() {
+      searchInputEl.focus();
+    },
+    getState(): StudioToolboxState {
+      return {
+        tab: activeTab,
+        category: activeCategory,
+        sort: activeSort,
+        query: searchQuery,
+        itemCount: items.length,
+        source,
+      };
+    },
+    destroy() {
+      destroyed = true;
+      stopAudioPreview();
+      hideHoverPreview();
+      if (hoverPreviewEl) {
+        hoverPreviewEl.remove();
+        hoverPreviewEl = null;
+      }
+      if (activeGhostEl) {
+        activeGhostEl.remove();
+        activeGhostEl = null;
+      }
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (liveAbort) liveAbort.abort();
+      tabBarEl.removeEventListener('click', onTabClick);
+      catSelectEl.removeEventListener('change', onCatChange);
+      sortSelectEl.removeEventListener('change', onSortChange);
+      scrollEl.removeEventListener('scroll', onScroll);
+      searchInputEl.removeEventListener('input', onSearchInput);
+      clearBtnEl.removeEventListener('click', onClearClick);
+      root.remove();
+    },
+  };
+}

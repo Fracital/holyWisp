@@ -615,38 +615,67 @@ static int serve_contained_file(const char *root_dir, const char *rel_path, cons
 
 #define RW_LOCAL_PLACES_DIR "/var/www/roblox/places"
 
-static int rw_is_official_template_id(int64_t id) {
-	static const int64_t k_ids[] = {
-	    95206881LL,        6560363541LL,  95206192LL,    18636963376LL, 17823019220LL, 84442400172515LL,
-	    110446511895848LL, 17823017290LL, 16078915506LL, 203812057LL,   520390648LL,   203810088LL,
-	    366130569LL,       264719325LL,   379736082LL,   13165709401LL,
-	};
-	for (size_t i = 0; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
-		if (k_ids[i] == id) return 1;
+typedef struct {
+	int64_t place_id;
+	const char *local_file;
+	const char *fallback;
+} rw_template_entry;
+
+static const rw_template_entry K_OFFICIAL_TEMPLATES[] = {
+    {95206881LL, "95206881.rbxlx", "baseplate.rbxlx"},     // Baseplate
+    {6560363541LL, "6560363541.rbxlx", "baseplate.rbxlx"}, // Classic Baseplate
+    {95206192LL, "95206192.rbxlx", NULL},                  // Flat Terrain
+    {18636963376LL, "18636963376.rbxlx", NULL},            // Platformer
+    {17823019220LL, "17823019220.rbxlx", NULL},            // Laser Tag
+    {84442400172515LL, "84442400172515.rbxlx", NULL},      // [Studio Beta] Boneheads
+    {110446511895848LL, "110446511895848.rbxlx", NULL},    // UGC Homestore
+    {17823017290LL, "17823017290.rbxlx", NULL},            // FPS System
+    {16078915506LL, "16078915506.rbxlx", NULL},            // Racing
+    {203812057LL, "203812057.rbxlx", NULL},                // Classic Obby
+    {520390648LL, "520390648.rbxlx", NULL},                // Village
+    {203810088LL, "203810088.rbxlx", NULL},                // Castle
+    {366130569LL, "366130569.rbxlx", NULL},                // Suburban
+    {264719325LL, "264719325.rbxlx", NULL},                // Pirate Island
+    {379736082LL, "379736082.rbxlx", "baseplate.rbxlx"},   // Starting Place
+    {13165709401LL, "13165709401.rbxlx", NULL},            // Modern City
+};
+
+static const rw_template_entry *rw_find_official_template(int64_t id) {
+	for (size_t i = 0; i < sizeof(K_OFFICIAL_TEMPLATES) / sizeof(K_OFFICIAL_TEMPLATES[0]); i++) {
+		if (K_OFFICIAL_TEMPLATES[i].place_id == id) return &K_OFFICIAL_TEMPLATES[i];
 	}
-	return 0;
+	return NULL;
 }
 
 static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *req, hw_app_http_resp *resp,
                                       const char *rule_name) {
-	if (!rw_is_official_template_id(asset_id)) return 0;
+	const rw_template_entry *entry = rw_find_official_template(asset_id);
+	if (!entry) return 0;
 
-	char rel[64];
-	snprintf(rel, sizeof(rel), "%lld.rbxlx", (long long)asset_id);
-	int rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
+	int rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->local_file, req, resp, 0, 0);
 	if (rc != 1) {
+		char rel[64];
 		snprintf(rel, sizeof(rel), "%lld.rbxl", (long long)asset_id);
 		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, rel, req, resp, 0, 0);
 	}
-	if (rc != 1 && (asset_id == 95206881LL || asset_id == 6560363541LL || asset_id == 379736082LL)) {
-		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, "baseplate.rbxlx", req, resp, 0, 0);
+	if (rc != 1 && entry->fallback) {
+		rc = serve_contained_file(RW_LOCAL_PLACES_DIR, entry->fallback, req, resp, 0, 0);
 	}
-	if (rc != 1) return 0;
+
+	char hdr_rule[128];
+	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
+	if (rc != 1) {
+		add_security_headers(resp, 0);
+		add_hdr(resp, "Cache-Control: no-store");
+		add_hdr(resp, hdr_rule);
+		add_hdr(resp, "X-Roblox-Cache: local-template-unavailable");
+		hw_app_http_resp_set_json(
+		    resp, 404, "{\"ok\":false,\"error\":\"official template place is not staged in local store\"}\n");
+		return 1;
+	}
 
 	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 	add_hdr(resp, "Cache-Control: no-store");
-	char hdr_rule[128];
-	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
 	add_hdr(resp, hdr_rule);
 	add_hdr(resp, "X-Roblox-Cache: local-template");
 	return 1;

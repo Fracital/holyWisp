@@ -636,6 +636,28 @@ static int handle_search_details(const toolbox_state *st, const hw_app_http_req 
 	(void)query_param(req->query, "cursor", cur_buf, sizeof(cur_buf));
 	int offset = parse_offset_cursor(cur_buf);
 
+	// Strict allowlist for ORDER BY clause (never interpolate raw user input into SQL).
+	static const char *const ORDER_DEFAULT = "ORDER BY vote_up DESC, asset_id DESC";
+	static const char *const ORDER_POPULAR = "ORDER BY vote_up DESC, asset_id DESC";
+	static const char *const ORDER_NEWEST = "ORDER BY fetched_at DESC, asset_id DESC";
+	static const char *const ORDER_VOTES = "ORDER BY (vote_up - vote_down) DESC, vote_up DESC, asset_id DESC";
+	char sort_buf[32] = "";
+	(void)query_param(req->query, "sort", sort_buf, sizeof(sort_buf));
+	int use_fts_rank = 0;
+	const char *order_sql = ORDER_DEFAULT;
+	if (strcasecmp(sort_buf, "relevance") == 0) {
+		use_fts_rank = has_kw;
+		order_sql = ORDER_DEFAULT;
+	} else if (strcasecmp(sort_buf, "popular") == 0) {
+		order_sql = ORDER_POPULAR;
+	} else if (strcasecmp(sort_buf, "newest") == 0) {
+		order_sql = ORDER_NEWEST;
+	} else if (strcasecmp(sort_buf, "votes") == 0) {
+		order_sql = ORDER_VOTES;
+	} else {
+		order_sql = ORDER_DEFAULT;
+	}
+
 	char type_str[16], lim_str[16], off_str[16];
 	snprintf(type_str, sizeof(type_str), "%d", asset_type_id);
 	snprintf(lim_str, sizeof(lim_str), "%d", limit + 1);
@@ -643,7 +665,7 @@ static int handle_search_details(const toolbox_state *st, const hw_app_http_req 
 
 	hw_buf where;
 	hw_buf_init(&where);
-	const char *params[4];
+	const char *params[5];
 	int nparams = 0;
 	if (buf_puts(&where, "WHERE 1=1") != 0) {
 		hw_buf_free(&where);
@@ -693,17 +715,32 @@ static int handle_search_details(const toolbox_state *st, const hw_app_http_req 
 	}
 	pg_result_clear(&cnt_res);
 
+	int prank = 0;
+	if (use_fts_rank) {
+		prank = nparams + 1;
+		params[nparams++] = kw_buf;
+	}
 	int plim = nparams + 1;
 	int poff = nparams + 2;
 	params[nparams++] = lim_str;
 	params[nparams++] = off_str;
 	hw_buf q_sql;
 	hw_buf_init(&q_sql);
-	if (buf_fmt(&q_sql,
-	            "SELECT " SELECT_TB_COLS " FROM roblox_toolbox_items %s "
-	            "ORDER BY vote_up DESC, asset_id DESC LIMIT $%d::int OFFSET $%d::int",
-	            (const char *)hw_buf_head(&where), plim, poff) != 0 ||
-	    buf_putc(&q_sql, '\0') != 0) {
+	int sql_rc = 0;
+	if (use_fts_rank) {
+		sql_rc = buf_fmt(&q_sql,
+		                 "SELECT " SELECT_TB_COLS " FROM roblox_toolbox_items %s "
+		                 "ORDER BY ts_rank(to_tsvector('english', name || ' ' || description), "
+		                 "plainto_tsquery('english', $%d)) DESC, vote_up DESC, asset_id DESC "
+		                 "LIMIT $%d::int OFFSET $%d::int",
+		                 (const char *)hw_buf_head(&where), prank, plim, poff);
+	} else {
+		sql_rc = buf_fmt(&q_sql,
+		                 "SELECT " SELECT_TB_COLS " FROM roblox_toolbox_items %s "
+		                 "%s LIMIT $%d::int OFFSET $%d::int",
+		                 (const char *)hw_buf_head(&where), order_sql, plim, poff);
+	}
+	if (sql_rc != 0 || buf_putc(&q_sql, '\0') != 0) {
 		hw_buf_free(&where);
 		hw_buf_free(&q_sql);
 		return -1;

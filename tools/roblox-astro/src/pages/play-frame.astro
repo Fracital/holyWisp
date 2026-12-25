@@ -350,8 +350,12 @@ import '../styles/upstream/loading-overlay.css';
 
         const qs = new URLSearchParams(window.location.search);
         const isStudioEmbed = qs.get('embed') === 'studio';
+        const rawStudioMode = (qs.get('studioMode') || 'play').trim();
+        let studioMode =
+          rawStudioMode === 'playHere' || rawStudioMode === 'run' ? rawStudioMode : 'play';
         if (isStudioEmbed) {
           document.documentElement.dataset.studioEmbed = 'true';
+          document.documentElement.dataset.studioMode = studioMode;
         }
         const placeIdStr = qs.get('placeId') || '1818';
         const numericPlaceId = Number(placeIdStr) > 0 ? Number(placeIdStr) : 1818;
@@ -376,24 +380,37 @@ import '../styles/upstream/loading-overlay.css';
             ticketStr === 'local-ticket' ||
             /^(studio-|local-room-)/.test(roomIdStr));
         const studioLiveChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-studio-live') : null;
-        function postStudioStage(stage, extra) {
-          if (!studioLiveChan) return;
-          try {
-            studioLiveChan.postMessage(
-              Object.assign(
-                {
-                  type: 'play_frame_stage',
-                  stage,
-                  placeId: String(numericPlaceId),
-                  roomId: roomIdStr,
-                  studioEmbed: isStudioEmbed,
-                },
-                extra || {},
-              ),
-            );
-          } catch {
-            // ignore
+        let studioBridgeSeq = 0;
+        function postToStudio(type, extra) {
+          const payload = Object.assign(
+            {
+              bus: 'rbx-studio-live',
+              seq: ++studioBridgeSeq,
+              type,
+              placeId: String(numericPlaceId),
+              roomId: roomIdStr,
+              mode: studioMode,
+              studioEmbed: isStudioEmbed,
+            },
+            extra || {},
+          );
+          if (studioLiveChan) {
+            try {
+              studioLiveChan.postMessage(payload);
+            } catch {
+              // ignore
+            }
           }
+          if (isStudioEmbed && window.parent && window.parent !== window) {
+            try {
+              window.parent.postMessage(payload, window.location.origin);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        function postStudioStage(stage, extra) {
+          postToStudio('play_frame_stage', Object.assign({ stage }, extra || {}));
         }
         postStudioStage('booting');
         const expTitle = qs.get('title') || 'Joining experience';
@@ -1272,15 +1289,9 @@ import '../styles/upstream/loading-overlay.css';
 
         async function ensureRealRoomAndTicket() {
           const broadcastRoom = () => {
-            if (!studioLiveChan) return;
-            try {
-              studioLiveChan.postMessage({
-                type: 'play_frame_room',
-                roomId: roomIdStr,
-                placeId: String(numericPlaceId),
-                username: activeUser.username || 'Guest',
-              });
-            } catch {}
+            postToStudio('play_frame_room', {
+              username: activeUser.username || 'Guest',
+            });
           };
           if (!needsRoomBootstrap) {
             broadcastRoom();
@@ -1396,6 +1407,7 @@ import '../styles/upstream/loading-overlay.css';
             workerStubUrl: `${window.location.origin}/rbx/cdn/stub.js?wt=${encodeURIComponent(wtRelayUrl)}`,
             placeId: String(numericPlaceId),
             roomId: roomIdStr,
+            studioMode,
             wsRelayUrl,
             wtRelayUrl,
             ticket: ticketStr,
@@ -1415,20 +1427,214 @@ import '../styles/upstream/loading-overlay.css';
           installWasmKeybindGuard();
 
           const wtCmdChan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rbx-wt-cmd') : null;
-          if (studioLiveChan) {
+          let lastBridgeSnapshotSeq = 0;
+          const emitRoomSnapshot = async () => {
+            if (!roomIdStr) return;
+            const snapSeq = ++lastBridgeSnapshotSeq;
             try {
-              studioLiveChan.postMessage({
-                type: 'play_frame_ready',
-                placeId: String(numericPlaceId),
-                roomId: roomIdStr,
+              const resp = await origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}`, {
+                credentials: 'include',
+                headers: { Accept: 'application/json' },
+              });
+              if (!resp.ok || snapSeq !== lastBridgeSnapshotSeq) return;
+              const data = await resp.json();
+              if (snapSeq !== lastBridgeSnapshotSeq) return;
+              postToStudio('snapshot', {
+                players: Array.isArray(data?.players) ? data.players : [],
+                dynParts: Array.isArray(data?.dynParts) ? data.dynParts : [],
               });
             } catch {}
-            studioLiveChan.addEventListener('message', (ev) => {
-              const msg = ev && ev.data;
-              if (!msg || typeof msg !== 'object' || !wtCmdChan) return;
-              if (msg.type === 'tool_equip' || msg.type === 'tool_activate' || msg.type === 'cmd') {
+          };
+
+          const handleStudioEnvelope = (msg) => {
+            if (!msg || typeof msg !== 'object') return;
+            const type = typeof msg.type === 'string' ? msg.type : '';
+            if (type === 'tool_equip' || type === 'tool_activate' || type === 'cmd') {
+              if (wtCmdChan) {
                 try { wtCmdChan.postMessage(msg); } catch {}
               }
+              return;
+            }
+            if (type === 'init_mode') {
+              const nextMode =
+                msg.mode === 'playHere' || msg.mode === 'run' ? msg.mode : 'play';
+              studioMode = nextMode;
+              if (isStudioEmbed) {
+                document.documentElement.dataset.studioMode = nextMode;
+              }
+              window.__rbxStudioInit = {
+                mode: nextMode,
+                cameraCFrame: msg.cameraCFrame || null,
+                parts: Array.isArray(msg.parts) ? msg.parts : [],
+              };
+              if (wtCmdChan) {
+                try {
+                  wtCmdChan.postMessage({
+                    type: 'init_mode',
+                    mode: nextMode,
+                    cameraCFrame: msg.cameraCFrame || null,
+                  });
+                } catch {}
+              }
+              if (msg.cameraCFrame && nextMode === 'playHere') {
+                window.__rbxStudioCameraCFrame = msg.cameraCFrame;
+              }
+              const modeLabel =
+                nextMode === 'playHere' ? 'Play Here' : nextMode === 'run' ? 'Run' : 'Play';
+              postToStudio('log', { message: `Play frame initialized in ${modeLabel} mode` });
+              postToStudio('ack', { action: 'init_mode', ok: true, mode: nextMode });
+              void emitRoomSnapshot();
+              return;
+            }
+            if (type === 'spawn_part') {
+              if (wtCmdChan) {
+                try { wtCmdChan.postMessage(msg); } catch {}
+              }
+              const hasServerId = Number(msg.partId || msg.part?.id || 0) > 0;
+              if (!hasServerId && msg.part && roomIdStr) {
+                void origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/spawn`, {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  body: JSON.stringify(msg.part),
+                })
+                  .then(async (resp) => {
+                    postToStudio('ack', { action: 'spawn_part', ok: resp.ok });
+                    if (resp.ok) await emitRoomSnapshot();
+                  })
+                  .catch((err) => {
+                    postToStudio('ack', {
+                      action: 'spawn_part',
+                      ok: false,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  });
+              } else {
+                postToStudio('ack', { action: 'spawn_part', ok: true, partId: msg.partId });
+                void emitRoomSnapshot();
+              }
+              return;
+            }
+            if (type === 'insert_rbxm') {
+              const rawU = Number(msg.u);
+              const rawV = Number(msg.v);
+              const u = Number.isFinite(rawU) ? Math.max(0, Math.min(1, rawU)) : 0.5;
+              const v = Number.isFinite(rawV) ? Math.max(0, Math.min(1, rawV)) : 0.5;
+              const meta =
+                msg.part && typeof msg.part === 'object'
+                  ? msg.part
+                  : msg.item && typeof msg.item === 'object'
+                    ? msg.item
+                    : {};
+              const cam = window.__rbxStudioCameraCFrame;
+              const baseX = cam && Number.isFinite(Number(cam.x)) ? Number(cam.x) : 0;
+              const baseY = cam && Number.isFinite(Number(cam.y)) ? Number(cam.y) : 8;
+              const baseZ = cam && Number.isFinite(Number(cam.z)) ? Number(cam.z) : 0;
+              const hasExplicitPos =
+                Number.isFinite(Number(meta.x)) &&
+                Number.isFinite(Number(meta.y)) &&
+                Number.isFinite(Number(meta.z));
+              const rawName = String(
+                meta.name || msg.name || (msg.assetId ? `Asset_${msg.assetId}` : 'InsertedModel'),
+              ).slice(0, 63);
+              const payload = {
+                name: rawName,
+                x: hasExplicitPos ? Number(meta.x) : baseX + (u - 0.5) * 40,
+                y: hasExplicitPos ? Number(meta.y) : Math.max(2, baseY),
+                z: hasExplicitPos ? Number(meta.z) : baseZ + (v - 0.5) * 40,
+                sx: Number.isFinite(Number(meta.sx)) ? Number(meta.sx) : 4,
+                sy: Number.isFinite(Number(meta.sy)) ? Number(meta.sy) : 4,
+                sz: Number.isFinite(Number(meta.sz)) ? Number(meta.sz) : 4,
+                r: Number.isFinite(Number(meta.r)) ? Number(meta.r) : 163,
+                g: Number.isFinite(Number(meta.g)) ? Number(meta.g) : 162,
+                b: Number.isFinite(Number(meta.b)) ? Number(meta.b) : 165,
+                anchored: meta.anchored !== undefined ? Boolean(meta.anchored) : true,
+                shape: Number.isFinite(Number(meta.shape)) ? Number(meta.shape) : 1,
+                nearPlayer: !hasExplicitPos && !cam,
+              };
+              if (!roomIdStr) {
+                postToStudio('ack', {
+                  action: 'insert_rbxm',
+                  ok: false,
+                  error: 'no_room',
+                });
+                return;
+              }
+              void origFetch(`/rcc/rooms/${encodeURIComponent(roomIdStr)}/spawn`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(payload),
+              })
+                .then(async (resp) => {
+                  const data = resp.ok ? await resp.json().catch(() => null) : null;
+                  const newId = Number(data?.id ?? data?.partId ?? 0);
+                  if (resp.ok) {
+                    postToStudio('ack', {
+                      action: 'insert_rbxm',
+                      ok: true,
+                      partId: newId > 0 && Number.isFinite(newId) ? newId : undefined,
+                      name: payload.name,
+                      u,
+                      v,
+                    });
+                    await emitRoomSnapshot();
+                  } else {
+                    const errBody = await resp.text().catch(() => '');
+                    const errMsg = errBody.trim().slice(0, 120) || `HTTP ${resp.status}`;
+                    postToStudio('ack', {
+                      action: 'insert_rbxm',
+                      ok: false,
+                      error: errMsg,
+                    });
+                  }
+                })
+                .catch((err) => {
+                  postToStudio('ack', {
+                    action: 'insert_rbxm',
+                    ok: false,
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                });
+              return;
+            }
+            if (type === 'set_prop' || type === 'drag') {
+              if (wtCmdChan) {
+                try { wtCmdChan.postMessage(msg); } catch {}
+              }
+              postToStudio('ack', {
+                action: type,
+                ok: false,
+                error: 'no_consumer',
+                partId: msg.partId,
+              });
+              if (type === 'set_prop') {
+                void emitRoomSnapshot();
+              }
+              return;
+            }
+            if (type === 'camera_cframe') {
+              window.__rbxStudioCameraCFrame = msg.cameraCFrame || null;
+              if (wtCmdChan) {
+                try { wtCmdChan.postMessage(msg); } catch {}
+              }
+              postToStudio('ack', { action: 'camera_cframe', ok: true });
+            }
+          };
+
+          const onStudioWindowMessage = (ev) => {
+            if (ev.origin !== window.location.origin) return;
+            handleStudioEnvelope(ev.data);
+          };
+          window.addEventListener('message', onStudioWindowMessage);
+
+          postToStudio('play_frame_ready', {
+            studioMode,
+          });
+          void emitRoomSnapshot();
+          if (studioLiveChan) {
+            studioLiveChan.addEventListener('message', (ev) => {
+              handleStudioEnvelope(ev && ev.data);
             });
           }
 
@@ -1574,6 +1780,7 @@ import '../styles/upstream/loading-overlay.css';
               canvasResizeRaf = 0;
             }
             window.removeEventListener('resize', scheduleCanvasBackingStoreSync);
+            window.removeEventListener('message', onStudioWindowMessage);
             try { canvasResizeObserver?.disconnect(); } catch {}
             try { canvasAttrObserver?.disconnect(); } catch {}
             stopGamepadLoop();

@@ -498,6 +498,181 @@ size_t hw_etui_render_hbar_chart(const hw_etui_theme *t, const hw_etui_hbar_item
 	return n_items;
 }
 
+static void append_braille_cell(char *dst, size_t cap, size_t *pos, unsigned char bits) {
+	unsigned int cp = 0x2800u | (unsigned int)bits;
+	char utf8[3];
+	utf8[0] = (char)(0xe0u | ((cp >> 12) & 0x0fu));
+	utf8[1] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+	utf8[2] = (char)(0x80u | (cp & 0x3fu));
+	*pos = etui_append(dst, cap, *pos, utf8, 3);
+}
+
+size_t hw_etui_render_braille_chart(const hw_etui_theme *t, const double *values, size_t n_values, int width,
+                                    int height, double min_val, double max_val, hw_etui_tone tone,
+                                    const char *(*fmt_y)(double val, char *buf, size_t cap), char *const *out_lines,
+                                    size_t max_lines, size_t line_cap) {
+	if (!out_lines || max_lines == 0 || line_cap == 0) return 0;
+	if (!values || n_values == 0) {
+		hw_etui_paint(t, HW_ETUI_TONE_GRAY, "(no telemetry samples)", out_lines[0], line_cap);
+		return 1;
+	}
+
+	int rows = (height < 3) ? 3 : (height > 16 ? 16 : height);
+	if ((size_t)rows + 1 > max_lines) rows = (int)max_lines - 1;
+	if (rows < 2) rows = 2;
+
+	/* Measure Y-axis label width from min/mid/max. */
+	double lo = min_val;
+	double hi = max_val;
+	if (!isfinite(lo) || !isfinite(hi) || hi <= lo) {
+		lo = isfinite(values[0]) ? values[0] : 0.0;
+		hi = lo;
+		for (size_t i = 1; i < n_values; i++) {
+			double v = isfinite(values[i]) ? values[i] : 0.0;
+			if (v < lo) lo = v;
+			if (v > hi) hi = v;
+		}
+		if (hi <= lo) {
+			hi = lo + 1.0;
+		} else {
+			double pad = (hi - lo) * 0.08;
+			lo = (lo - pad < 0.0) ? 0.0 : (lo - pad);
+			hi += pad;
+		}
+	}
+
+	char y_top[32], y_mid[32], y_bot[32];
+	double mid = lo + (hi - lo) * 0.5;
+	if (fmt_y) {
+		fmt_y(hi, y_top, sizeof(y_top));
+		fmt_y(mid, y_mid, sizeof(y_mid));
+		fmt_y(lo, y_bot, sizeof(y_bot));
+	} else {
+		snprintf(y_top, sizeof(y_top), "%.1f", hi);
+		snprintf(y_mid, sizeof(y_mid), "%.1f", mid);
+		snprintf(y_bot, sizeof(y_bot), "%.1f", lo);
+	}
+	size_t yw = hw_etui_visible_width(y_top);
+	size_t mw = hw_etui_visible_width(y_mid);
+	size_t bw = hw_etui_visible_width(y_bot);
+	if (mw > yw) yw = mw;
+	if (bw > yw) yw = bw;
+	if (yw < 5) yw = 5;
+
+	int plot_cols = width - (int)yw - 2;
+	if (plot_cols < 12) plot_cols = 12;
+	if (plot_cols > 128) plot_cols = 128;
+
+	size_t x_dots = (size_t)plot_cols * 2u;
+	size_t y_dots = (size_t)rows * 4u;
+
+	double samples[256];
+	if (x_dots > 256) x_dots = 256;
+	/* Smooth linear interpolation when upsampling, peak/avg when downsampling. */
+	if (n_values == 1) {
+		double v0 = isfinite(values[0]) ? values[0] : lo;
+		for (size_t x = 0; x < x_dots; x++) samples[x] = v0;
+	} else if (x_dots >= n_values) {
+		for (size_t x = 0; x < x_dots; x++) {
+			double pos = ((double)x * (double)(n_values - 1)) / (double)(x_dots - 1);
+			size_t i0 = (size_t)pos;
+			size_t i1 = (i0 + 1 < n_values) ? (i0 + 1) : i0;
+			double frac = pos - (double)i0;
+			double v0 = isfinite(values[i0]) ? values[i0] : lo;
+			double v1 = isfinite(values[i1]) ? values[i1] : lo;
+			samples[x] = v0 + (v1 - v0) * frac;
+		}
+	} else {
+		resample_series(values, n_values, samples, x_dots);
+	}
+
+	/* Grid of cell bitmasks: grid[r * plot_cols + c]. */
+	unsigned char grid[16 * 128];
+	memset(grid, 0, (size_t)rows * (size_t)plot_cols);
+
+	static const unsigned char dot_bit[2][4] = {
+	    {0x01, 0x02, 0x04, 0x40}, /* left column, rows 0..3 (top..bottom) */
+	    {0x08, 0x10, 0x20, 0x80}, /* right column, rows 0..3 (top..bottom) */
+	};
+
+	double span = hi - lo;
+	if (span <= 1e-12) span = 1.0;
+
+	int prev_py = -1;
+	for (size_t x = 0; x < x_dots; x++) {
+		double norm = (samples[x] - lo) / span;
+		if (norm < 0.0) norm = 0.0;
+		if (norm > 1.0) norm = 1.0;
+		int py = (int)llround((1.0 - norm) * (double)(y_dots - 1));
+		if (py < 0) py = 0;
+		if (py >= (int)y_dots) py = (int)y_dots - 1;
+
+		size_t cell_c = x / 2u;
+		size_t sub_x = x & 1u;
+
+		/* Connect from prev_py to py for a continuous curve. */
+		int y0 = (prev_py < 0) ? py : (prev_py < py ? prev_py : py);
+		int y1 = (prev_py < 0) ? py : (prev_py > py ? prev_py : py);
+		for (int y = y0; y <= y1; y++) {
+			size_t cell_r = (size_t)y / 4u;
+			size_t sub_y = (size_t)y & 3u;
+			grid[cell_r * (size_t)plot_cols + cell_c] |= dot_bit[sub_x][sub_y];
+		}
+		/* Subtle bottom dot fill on every other column for visual density. */
+		if ((x & 1u) == 0u) {
+			for (int y = py + 2; y < (int)y_dots; y += 2) {
+				size_t cell_r = (size_t)y / 4u;
+				size_t sub_y = (size_t)y & 3u;
+				grid[cell_r * (size_t)plot_cols + cell_c] |= dot_bit[sub_x][sub_y];
+			}
+		}
+		prev_py = py;
+	}
+
+	hw_etui_tone paint_tone = (tone == HW_ETUI_TONE_NONE || tone == HW_ETUI_TONE_AUTO) ? HW_ETUI_TONE_CYAN : tone;
+	int mid_r = rows / 2;
+
+	for (int r = 0; r < rows; r++) {
+		const char *ylbl = "";
+		if (r == 0)
+			ylbl = y_top;
+		else if (r == rows - 1)
+			ylbl = y_bot;
+		else if (r == mid_r && rows >= 3)
+			ylbl = y_mid;
+
+		char ypad[96], ypainted[160], axis_p[64];
+		hw_etui_pad_visible(ylbl, yw, HW_ETUI_ALIGN_RIGHT, ypad, sizeof(ypad));
+		hw_etui_paint(t, HW_ETUI_TONE_GRAY, ypad, ypainted, sizeof(ypainted));
+		hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, "\xe2\x94\x82", axis_p, sizeof(axis_p)); /* │ */
+
+		char raw_row[512];
+		size_t rpos = 0;
+		raw_row[0] = '\0';
+		for (int c = 0; c < plot_cols; c++) {
+			append_braille_cell(raw_row, sizeof(raw_row), &rpos, grid[(size_t)r * (size_t)plot_cols + (size_t)c]);
+		}
+		char row_p[640];
+		hw_etui_paint(t, paint_tone, raw_row, row_p, sizeof(row_p));
+		snprintf(out_lines[r], line_cap, "%s %s%s", ypainted, axis_p, row_p);
+	}
+
+	/* Bottom X-axis line: "      └──────" */
+	char sp[64];
+	hw_etui_pad_visible("", yw, HW_ETUI_ALIGN_RIGHT, sp, sizeof(sp));
+	char xraw[512];
+	size_t xpos = 0;
+	xraw[0] = '\0';
+	xpos = etui_append(xraw, sizeof(xraw), xpos, "\xe2\x94\x94", 3); /* └ */
+	for (int c = 0; c < plot_cols; c++) {
+		xpos = etui_append(xraw, sizeof(xraw), xpos, "\xe2\x94\x80", 3); /* ─ */
+	}
+	char x_p[640];
+	hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, xraw, x_p, sizeof(x_p));
+	snprintf(out_lines[rows], line_cap, "%s %s", sp, x_p);
+	return (size_t)rows + 1;
+}
+
 static void fput_toned(FILE *out, const hw_etui_theme *t, hw_etui_tone tone, const char *s) {
 	const char *code = hw_etui_tone_code(tone);
 	if (!t || !t->color || !code[0]) {
@@ -676,8 +851,8 @@ void hw_etui_render_table(const hw_etui_table *tbl) {
 	char cell_buf[1024];
 	char styled_buf[1152];
 
-	/* Top border: ┌─┬─┐ */
-	table_hline(fp, t, bt, widths, n_active, "\xe2\x94\x8c", "\xe2\x94\xac", "\xe2\x94\x90");
+	/* Top border: ╭─┬─╮ */
+	table_hline(fp, t, bt, widths, n_active, "\xe2\x95\xad", "\xe2\x94\xac", "\xe2\x95\xae");
 
 	/* Header row */
 	fput_toned(fp, t, bt, "\xe2\x94\x82");
@@ -723,6 +898,6 @@ void hw_etui_render_table(const hw_etui_table *tbl) {
 		fputc('\n', fp);
 	}
 
-	/* Bottom border: └─┴─┘ */
-	table_hline(fp, t, bt, widths, n_active, "\xe2\x94\x94", "\xe2\x94\xb4", "\xe2\x94\x98");
+	/* Bottom border: ╰─┴─╯ */
+	table_hline(fp, t, bt, widths, n_active, "\xe2\x95\xb0", "\xe2\x94\xb4", "\xe2\x95\xaf");
 }

@@ -1,13 +1,25 @@
-// Roblox Studio 0.578 modal dialogs and context menus.
+// Roblox Studio 0.578 modal dialogs, popovers, and context menus.
 // Pure DOM rendering driven strictly by studio_decomp.wasm UI state.
 
 export type StudioUiEventFn = (kind: number, id?: number, arg?: string) => void;
+
+export interface StudioAnchorRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width?: number;
+  height?: number;
+}
 
 export interface StudioModalOpts {
   wasmBytes?: number;
   wasmExports?: number;
   onOpenFile?: () => void;
   onSaveFile?: () => void;
+  anchorRect?: StudioAnchorRect | DOMRect | null;
+  cursorX?: number;
+  cursorY?: number;
 }
 
 export interface StudioContextMenuOpts {
@@ -197,25 +209,80 @@ const CLASS_IMAGES_TILE = 16;
 interface InsertableClass {
   name: string;
   category: string;
-  desc: string;
   spriteIdx: number;
+  frequent?: boolean;
 }
 
 // Tile indices verified from docs/studio-0578-icon-map.json (ReflectionMetadata.xml + ClassImages.PNG).
 const INSERT_CLASSES: readonly InsertableClass[] = [
-  { name: 'Part', category: '3D Object', desc: 'Basic rectangular block primitive', spriteIdx: 1 },
-  { name: 'WedgePart', category: '3D Object', desc: 'Sloped wedge block primitive', spriteIdx: 1 },
-  { name: 'Sphere', category: '3D Object', desc: 'Ball-shaped part primitive', spriteIdx: 1 },
-  { name: 'Cylinder', category: '3D Object', desc: 'Cylindrical part primitive', spriteIdx: 1 },
-  { name: 'SpawnLocation', category: 'Gameplay', desc: 'Player spawn pad in Workspace', spriteIdx: 25 },
-  { name: 'Script', category: 'Scripting', desc: 'Server-side Luau script', spriteIdx: 6 },
-  { name: 'LocalScript', category: 'Scripting', desc: 'Client-side Luau script', spriteIdx: 18 },
-  { name: 'Folder', category: 'Container', desc: 'Organizational container instance', spriteIdx: 77 },
-  { name: 'Model', category: 'Container', desc: 'Grouped 3D model container', spriteIdx: 2 },
-  { name: 'PointLight', category: 'Effects', desc: 'Omnidirectional light source', spriteIdx: 13 },
-  { name: 'Sound', category: 'Effects', desc: 'Spatial or ambient audio object', spriteIdx: 11 },
-  { name: 'Decal', category: 'Effects', desc: '2D image texture applied to a face', spriteIdx: 7 },
+  { name: 'Part', category: '3D Objects', spriteIdx: 1, frequent: true },
+  { name: 'WedgePart', category: '3D Objects', spriteIdx: 1 },
+  { name: 'CornerWedgePart', category: '3D Objects', spriteIdx: 1 },
+  { name: 'Sphere', category: '3D Objects', spriteIdx: 1 },
+  { name: 'Cylinder', category: '3D Objects', spriteIdx: 1 },
+  { name: 'TrussPart', category: '3D Objects', spriteIdx: 1 },
+  { name: 'MeshPart', category: '3D Objects', spriteIdx: 73 },
+  { name: 'Model', category: 'Containers', spriteIdx: 2, frequent: true },
+  { name: 'Folder', category: 'Containers', spriteIdx: 77, frequent: true },
+  { name: 'Script', category: 'Scripting', spriteIdx: 6, frequent: true },
+  { name: 'LocalScript', category: 'Scripting', spriteIdx: 18, frequent: true },
+  { name: 'ModuleScript', category: 'Scripting', spriteIdx: 76 },
+  { name: 'RemoteEvent', category: 'Scripting', spriteIdx: 75 },
+  { name: 'RemoteFunction', category: 'Scripting', spriteIdx: 74 },
+  { name: 'BindableEvent', category: 'Scripting', spriteIdx: 67 },
+  { name: 'BindableFunction', category: 'Scripting', spriteIdx: 66 },
+  { name: 'SpawnLocation', category: 'Gameplay', spriteIdx: 25, frequent: true },
+  { name: 'Seat', category: 'Gameplay', spriteIdx: 35 },
+  { name: 'VehicleSeat', category: 'Gameplay', spriteIdx: 35 },
+  { name: 'Tool', category: 'Gameplay', spriteIdx: 17 },
+  { name: 'ClickDetector', category: 'Gameplay', spriteIdx: 41 },
+  { name: 'ProximityPrompt', category: 'Gameplay', spriteIdx: 124 },
+  { name: 'Humanoid', category: 'Gameplay', spriteIdx: 9 },
+  { name: 'PointLight', category: 'Lighting', spriteIdx: 13, frequent: true },
+  { name: 'SpotLight', category: 'Lighting', spriteIdx: 13 },
+  { name: 'SurfaceLight', category: 'Lighting', spriteIdx: 13 },
+  { name: 'Sky', category: 'Lighting', spriteIdx: 28 },
+  { name: 'Atmosphere', category: 'Lighting', spriteIdx: 28 },
+  { name: 'BloomEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'ColorCorrectionEffect', category: 'Lighting', spriteIdx: 83 },
+  { name: 'Decal', category: 'Effects', spriteIdx: 7, frequent: true },
+  { name: 'Texture', category: 'Effects', spriteIdx: 10 },
+  { name: 'ParticleEmitter', category: 'Effects', spriteIdx: 80 },
+  { name: 'Fire', category: 'Effects', spriteIdx: 61 },
+  { name: 'Smoke', category: 'Effects', spriteIdx: 59 },
+  { name: 'Sparkles', category: 'Effects', spriteIdx: 42 },
+  { name: 'Beam', category: 'Effects', spriteIdx: 96 },
+  { name: 'Trail', category: 'Effects', spriteIdx: 93 },
+  { name: 'Sound', category: 'Audio', spriteIdx: 11, frequent: true },
+  { name: 'Attachment', category: 'Constraints', spriteIdx: 81 },
+  { name: 'WeldConstraint', category: 'Constraints', spriteIdx: 94 },
+  { name: 'ScreenGui', category: 'GUI', spriteIdx: 47, frequent: true },
+  { name: 'BillboardGui', category: 'GUI', spriteIdx: 64 },
+  { name: 'SurfaceGui', category: 'GUI', spriteIdx: 64 },
+  { name: 'Frame', category: 'GUI', spriteIdx: 48 },
+  { name: 'TextLabel', category: 'GUI', spriteIdx: 50 },
+  { name: 'TextButton', category: 'GUI', spriteIdx: 51 },
+  { name: 'ImageLabel', category: 'GUI', spriteIdx: 49 },
+  { name: 'TextBox', category: 'GUI', spriteIdx: 51 },
+  { name: 'IntValue', category: 'Values', spriteIdx: 4 },
+  { name: 'NumberValue', category: 'Values', spriteIdx: 4 },
+  { name: 'StringValue', category: 'Values', spriteIdx: 4 },
+  { name: 'BoolValue', category: 'Values', spriteIdx: 4 },
+  { name: 'ObjectValue', category: 'Values', spriteIdx: 4 },
 ];
+
+const INSERT_CATEGORY_ORDER = [
+  '3D Objects',
+  'Containers',
+  'Scripting',
+  'Gameplay',
+  'Lighting',
+  'Effects',
+  'Audio',
+  'Constraints',
+  'GUI',
+  'Values',
+] as const;
 
 function createClassSprite(spriteIdx: number): HTMLSpanElement {
   const sp = el('span');
@@ -224,7 +291,6 @@ function createClassSprite(spriteIdx: number): HTMLSpanElement {
   sp.style.width = `${CLASS_IMAGES_TILE}px`;
   sp.style.height = `${CLASS_IMAGES_TILE}px`;
   sp.style.flexShrink = '0';
-  sp.style.marginRight = '6px';
   sp.style.backgroundImage = `url('${CLASS_IMAGES_URL}')`;
   sp.style.backgroundRepeat = 'no-repeat';
   sp.style.backgroundSize = `${CLASS_IMAGES_WIDTH}px ${CLASS_IMAGES_TILE}px`;
@@ -311,22 +377,22 @@ const STUDIO_SETTING_CATEGORY_MAP: Record<string, (typeof STUDIO_SETTINGS_CATS)[
 
 const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
   { key: 'darkTheme', label: 'Dark Theme', category: 'Studio', value: false, type: 'bool' },
-  { key: 'showGrid', label: 'Show Baseplate Grid', category: 'Studio', value: true, type: 'bool' },
+  { key: 'showGrid', label: 'Show Grid', category: 'Studio', value: true, type: 'bool' },
   { key: 'snapToGrid', label: 'Snap to Grid', category: 'Studio', value: true, type: 'bool' },
-  { key: 'moveIncrement', label: 'Move Increment', category: 'Studio', value: 1, type: 'number' },
-  { key: 'rotateIncrement', label: 'Rotate Increment', category: 'Studio', value: 45, type: 'number' },
-  { key: 'autoSave', label: 'Auto-Save Enabled', category: 'Studio', value: true, type: 'bool' },
-  { key: 'autoSaveInterval', label: 'Auto-Save Interval (min)', category: 'Studio', value: 5, type: 'number' },
+  { key: 'moveIncrement', label: 'Move Increment (Studs)', category: 'Studio', value: 1, type: 'number' },
+  { key: 'rotateIncrement', label: 'Rotate Increment (Degrees)', category: 'Studio', value: 45, type: 'number' },
+  { key: 'autoSave', label: 'Auto-Recovery Enabled', category: 'Studio', value: true, type: 'bool' },
+  { key: 'autoSaveInterval', label: 'Auto-Recovery Interval (Minutes)', category: 'Studio', value: 5, type: 'number' },
   { key: 'showOutputTimestamps', label: 'Show Output Timestamps', category: 'Studio', value: false, type: 'bool' },
   { key: 'cameraSpeed', label: 'Camera Speed', category: 'Rendering', value: 1.5, type: 'number' },
-  { key: 'graphicsMode', label: 'Graphics Mode', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'WebGL2', 'Canvas2D'] },
-  { key: 'qualityLevel', label: 'Editor Quality Level', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Level 1', 'Level 5', 'Level 10'] },
+  { key: 'graphicsMode', label: 'Graphics Mode', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Direct3D11', 'Vulkan', 'OpenGL', 'Metal'] },
+  { key: 'qualityLevel', label: 'Editor Quality Level', category: 'Rendering', value: 'Automatic', type: 'select', options: ['Automatic', 'Level 1', 'Level 5', 'Level 10', 'Level 21'] },
   { key: 'showShadows', label: 'Render Shadows', category: 'Rendering', value: true, type: 'bool' },
   { key: 'collisionCheck', label: 'Collisions', category: 'Physics', value: false, type: 'bool' },
   { key: 'joinSurfaces', label: 'Join Surfaces', category: 'Physics', value: true, type: 'bool' },
   { key: 'showConstraintDetails', label: 'Show Constraint Details', category: 'Physics', value: false, type: 'bool' },
-  { key: 'fontSize', label: 'Editor Font Size', category: 'Script Editor', value: '12px', type: 'select', options: ['11px', '12px', '14px', '16px'] },
-  { key: 'autoIndent', label: 'Auto-Indent Luau', category: 'Script Editor', value: true, type: 'bool' },
+  { key: 'fontSize', label: 'Font Size', category: 'Script Editor', value: '12pt', type: 'select', options: ['10pt', '11pt', '12pt', '14pt', '16pt'] },
+  { key: 'autoIndent', label: 'Auto-Indent', category: 'Script Editor', value: true, type: 'bool' },
   { key: 'lineNumbers', label: 'Show Line Numbers', category: 'Script Editor', value: true, type: 'bool' },
   { key: 'httpEnabled', label: 'Allow HTTP Requests', category: 'Network', value: false, type: 'bool' },
   { key: 'replicationLag', label: 'Incoming Replication Lag (ms)', category: 'Network', value: '0', type: 'select', options: ['0', '50', '100', '250'] },
@@ -334,12 +400,10 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettingItem[] = [
 ];
 
 const DEFAULT_BETA_FEATURES: StudioSettingItem[] = [
-  { key: 'newExplorerTree', label: 'Next-Gen Explorer Tree', desc: 'Virtual scrolling and fast search filtering', value: true },
   { key: 'adaptiveTimestepping', label: 'Adaptive Physics Timestepping', desc: 'Variable step solver for idle assemblies', value: false },
   { key: 'newMaterialService', label: 'Material Variants', desc: 'Custom PBR surface overrides in MaterialService', value: true },
-  { key: 'unifiedLighting', label: 'Unified Viewport Lighting', desc: 'Improved hemisphere sky and shadow balance', value: true },
-  { key: 'luauTypeSolver', label: 'New Luau Type Solver', desc: 'Strict inference across ModuleScripts', value: false },
-  { key: 'uiDragDetectors', label: 'UI Drag Detectors', desc: 'Interactive drag handles inside ScreenGuis', value: false },
+  { key: 'luauTypeSolver', label: 'New Luau Type Solver', desc: 'Strict type inference across scripts', value: false },
+  { key: 'uiDragDetectors', label: 'DragDetectors', desc: 'Interactive 3D drag handles on BaseParts', value: false },
   { key: 'audioApiBeta', label: 'New Audio API', desc: 'Graph-based AudioPlayer and AudioEmitter nodes', value: false },
   { key: 'serverAuthoritative', label: 'Server Authority Preview', desc: 'Client prediction hooks for local testing', value: false },
 ];
@@ -369,7 +433,7 @@ const viewState = {
   gameCat: GAME_SETTINGS_CATS[0] as string,
   search: '',
   selectedGameId: 0,
-  selectedClass: 'Part',
+  insertIndex: 0,
   publishName: '',
   publishDesc: '',
   publishCreator: '',
@@ -515,6 +579,31 @@ function getGameSetting(state: StudioModalState, key: string, fallback: string):
   return fallback;
 }
 
+function createCloseSvg(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 10 10');
+  svg.setAttribute('width', '10');
+  svg.setAttribute('height', '10');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M1 1 L9 9 M9 1 L1 9');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.3');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.append(path);
+  return svg;
+}
+
+function styleSectionHeading(node: HTMLElement): HTMLElement {
+  node.style.fontSize = '13px';
+  node.style.fontWeight = '600';
+  node.style.color = 'var(--st-fg)';
+  node.style.paddingBottom = '6px';
+  node.style.borderBottom = '1px solid var(--st-ribbon-border)';
+  return node;
+}
+
 function buildDialogShell(
   title: string,
   dispatchEvent: StudioUiEventFn,
@@ -544,9 +633,11 @@ function buildDialogShell(
 
   const header = el('div', 'st-modal-header');
   const titleEl = el('div', 'st-modal-title', title);
-  const closeBtn = el('button', 'st-modal-close', '×');
+  const closeBtn = el('button', 'st-modal-close');
   closeBtn.type = 'button';
   closeBtn.title = 'Close (Esc)';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.append(createCloseSvg());
   closeBtn.addEventListener('click', () => closeModal(dispatchEvent));
   header.append(titleEl, closeBtn);
 
@@ -555,6 +646,87 @@ function buildDialogShell(
   dialog.append(header, body, footer);
   backdrop.append(dialog);
   return { backdrop, dialog, body, footer };
+}
+
+function isValidAnchorRect(
+  r: StudioAnchorRect | DOMRect | null | undefined,
+): r is StudioAnchorRect | DOMRect {
+  if (!r) return false;
+  const w = typeof r.width === 'number' ? r.width : r.right - r.left;
+  const h = typeof r.height === 'number' ? r.height : r.bottom - r.top;
+  return (
+    Number.isFinite(r.left) &&
+    Number.isFinite(r.top) &&
+    Number.isFinite(r.right) &&
+    Number.isFinite(r.bottom) &&
+    w > 0 &&
+    h > 0
+  );
+}
+
+function buildPopoverShell(
+  ariaLabel: string,
+  popoverClass: string,
+  dispatchEvent: StudioUiEventFn,
+  widthPx: number,
+  maxHeightPx: number,
+  opts: StudioModalOpts | undefined,
+  defaultPos: { left: number; top: number },
+  side: 'below' | 'left' = 'below',
+): {
+  backdrop: HTMLDivElement;
+  popover: HTMLDivElement;
+} {
+  // Transparent click-outside backdrop with zero screen dim.
+  const backdrop = el('div', 'st-popover-backdrop');
+  backdrop.addEventListener('mousedown', (ev) => {
+    if (ev.target === backdrop) closeModal(dispatchEvent);
+  });
+
+  const popover = el('div', popoverClass);
+  popover.setAttribute('role', 'dialog');
+  popover.setAttribute('aria-label', ariaLabel);
+  popover.style.width = `${widthPx}px`;
+  popover.style.maxHeight = `${Math.min(maxHeightPx, Math.max(160, window.innerHeight - 16))}px`;
+
+  const pad = 6;
+  const effH = Math.min(maxHeightPx, Math.max(160, window.innerHeight - 16));
+  let left = defaultPos.left;
+  let top = defaultPos.top;
+
+  if (isValidAnchorRect(opts?.anchorRect)) {
+    const r = opts.anchorRect;
+    if (side === 'left') {
+      left = r.left - widthPx - 4;
+      if (left < pad && r.right + 4 + widthPx <= window.innerWidth - pad) {
+        left = r.right + 4;
+      }
+      top = r.top;
+    } else {
+      left = r.left;
+      top = r.bottom + 2;
+      if (top + effH > window.innerHeight - pad && r.top - effH - 2 >= pad) {
+        top = r.top - effH - 2;
+      }
+    }
+  } else if (
+    typeof opts?.cursorX === 'number' &&
+    typeof opts?.cursorY === 'number' &&
+    Number.isFinite(opts.cursorX) &&
+    Number.isFinite(opts.cursorY)
+  ) {
+    left = opts.cursorX + 4;
+    top = opts.cursorY + 4;
+  }
+
+  left = Math.max(pad, Math.min(left, window.innerWidth - widthPx - pad));
+  top = Math.max(pad, Math.min(top, window.innerHeight - effH - pad));
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+
+  popover.addEventListener('mousedown', (ev) => ev.stopPropagation());
+  backdrop.append(popover);
+  return { backdrop, popover };
 }
 
 function makeButton(
@@ -575,13 +747,17 @@ function renderStudioSettings(
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell('Studio Settings', dispatchEvent, 680, 480);
   const sidebar = el('div', 'st-modal-sidebar');
+  sidebar.setAttribute('role', 'tablist');
   const content = el('div', 'st-modal-content');
   const items = normalizeStudioSettings(state);
 
   for (const cat of STUDIO_SETTINGS_CATS) {
     const nav = el('button', 'st-modal-nav-item', cat);
     nav.type = 'button';
-    if (viewState.studioCat === cat) nav.setAttribute('data-active', '1');
+    nav.setAttribute('role', 'tab');
+    const isActive = viewState.studioCat === cat;
+    if (isActive) nav.classList.add('is-active');
+    nav.setAttribute('aria-selected', isActive ? 'true' : 'false');
     nav.addEventListener('click', () => {
       viewState.studioCat = cat;
       rerender();
@@ -589,12 +765,9 @@ function renderStudioSettings(
     sidebar.append(nav);
   }
 
-  const heading = el('div', 'st-modal-section', viewState.studioCat);
-  content.append(heading);
+  content.append(styleSectionHeading(el('div', 'st-modal-section', viewState.studioCat)));
 
-  const filtered = items.filter((it) => it.category === viewState.studioCat);
-  const shown = filtered.length > 0 ? filtered : [];
-
+  const shown = items.filter((it) => it.category === viewState.studioCat);
   if (shown.length === 0) {
     const empty = el('div', 'st-modal-row');
     empty.append(el('span', undefined, 'No settings in this category.'));
@@ -608,6 +781,7 @@ function renderStudioSettings(
 
     if (item.inputType === 'select' && item.options && item.options.length > 0) {
       const sel = el('select', 'st-modal-select');
+      sel.style.width = '200px';
       for (const opt of item.options) {
         const o = el('option', undefined, opt);
         o.value = opt;
@@ -622,6 +796,7 @@ function renderStudioSettings(
       const inp = el('input', 'st-modal-input');
       inp.type = 'number';
       inp.step = 'any';
+      inp.style.width = '120px';
       inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '0';
       inp.addEventListener('change', () => {
         dispatchEvent(22, item.idx, `${key}=${inp.value}`);
@@ -630,6 +805,7 @@ function renderStudioSettings(
     } else if (item.inputType === 'string') {
       const inp = el('input', 'st-modal-input');
       inp.type = 'text';
+      inp.style.width = '200px';
       inp.value = item.value !== undefined && item.value !== null ? String(item.value) : '';
       inp.addEventListener('change', () => {
         dispatchEvent(22, item.idx, `${key}=${inp.value}`);
@@ -659,12 +835,16 @@ function renderGameSettings(
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell('Game Settings', dispatchEvent, 680, 480);
   const sidebar = el('div', 'st-modal-sidebar');
+  sidebar.setAttribute('role', 'tablist');
   const content = el('div', 'st-modal-content');
 
   for (const cat of GAME_SETTINGS_CATS) {
     const nav = el('button', 'st-modal-nav-item', cat);
     nav.type = 'button';
-    if (viewState.gameCat === cat) nav.setAttribute('data-active', '1');
+    nav.setAttribute('role', 'tab');
+    const isActive = viewState.gameCat === cat;
+    if (isActive) nav.classList.add('is-active');
+    nav.setAttribute('aria-selected', isActive ? 'true' : 'false');
     nav.addEventListener('click', () => {
       viewState.gameCat = cat;
       rerender();
@@ -672,20 +852,23 @@ function renderGameSettings(
     sidebar.append(nav);
   }
 
-  content.append(el('div', 'st-modal-section', viewState.gameCat));
+  content.append(styleSectionHeading(el('div', 'st-modal-section', viewState.gameCat)));
 
   const addTextRow = (label: string, key: string, fallback: string, multiline = false) => {
     const row = el('div', 'st-modal-row');
     row.append(el('label', undefined, label));
     if (multiline) {
+      row.style.alignItems = 'flex-start';
       const ta = el('textarea', 'st-modal-textarea');
       ta.rows = 3;
+      ta.style.width = '280px';
       ta.value = getGameSetting(state, key, fallback);
       ta.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${ta.value}`));
       row.append(ta);
     } else {
       const inp = el('input', 'st-modal-input');
       inp.type = 'text';
+      inp.style.width = '280px';
       inp.value = getGameSetting(state, key, fallback);
       inp.addEventListener('change', () => dispatchEvent(23, 0, `${key}=${inp.value}`));
       row.append(inp);
@@ -697,6 +880,7 @@ function renderGameSettings(
     const row = el('div', 'st-modal-row');
     row.append(el('label', undefined, label));
     const sel = el('select', 'st-modal-select');
+    sel.style.width = '200px';
     const cur = getGameSetting(state, key, fallback);
     for (const opt of options) {
       const o = el('option', undefined, opt);
@@ -726,6 +910,7 @@ function renderGameSettings(
     row.append(el('label', undefined, label));
     const inp = el('input', 'st-modal-input');
     inp.type = 'number';
+    inp.style.width = '120px';
     if (min !== undefined) inp.min = String(min);
     inp.step = step;
     inp.value = getGameSetting(state, key, fallback);
@@ -778,19 +963,22 @@ function renderPublishModal(
   const content = el('div', 'st-modal-content');
 
   if (!viewState.publishName) viewState.publishName = state.placeTitle || 'Untitled Place';
-  if (!viewState.publishCreator) viewState.publishCreator = state.user || 'Creator';
+  if (!viewState.publishCreator) viewState.publishCreator = state.user || 'Me';
 
   const nameRow = el('div', 'st-modal-row');
   nameRow.append(el('label', undefined, 'Name'));
   const nameInp = el('input', 'st-modal-input');
+  nameInp.style.width = '310px';
   nameInp.value = viewState.publishName;
   nameInp.addEventListener('input', () => { viewState.publishName = nameInp.value; });
   nameRow.append(nameInp);
 
   const descRow = el('div', 'st-modal-row');
+  descRow.style.alignItems = 'flex-start';
   descRow.append(el('label', undefined, 'Description'));
   const descInp = el('textarea', 'st-modal-textarea');
   descInp.rows = 3;
+  descInp.style.width = '310px';
   descInp.value = viewState.publishDesc;
   descInp.addEventListener('input', () => { viewState.publishDesc = descInp.value; });
   descRow.append(descInp);
@@ -798,6 +986,7 @@ function renderPublishModal(
   const creatorRow = el('div', 'st-modal-row');
   creatorRow.append(el('label', undefined, 'Creator'));
   const creatorInp = el('input', 'st-modal-input');
+  creatorInp.style.width = '310px';
   creatorInp.value = viewState.publishCreator;
   creatorInp.addEventListener('input', () => { viewState.publishCreator = creatorInp.value; });
   creatorRow.append(creatorInp);
@@ -805,6 +994,7 @@ function renderPublishModal(
   const genreRow = el('div', 'st-modal-row');
   genreRow.append(el('label', undefined, 'Genre'));
   const genreSel = el('select', 'st-modal-select');
+  genreSel.style.width = '310px';
   for (const g of GENRES) {
     const o = el('option', undefined, g);
     o.value = g;
@@ -815,8 +1005,9 @@ function renderPublishModal(
   genreRow.append(genreSel);
 
   const visRow = el('div', 'st-modal-row');
-  visRow.append(el('label', undefined, 'Visibility'));
+  visRow.append(el('label', undefined, 'Playability'));
   const visSel = el('select', 'st-modal-select');
+  visSel.style.width = '310px';
   const pubOpt = el('option', undefined, 'Public');
   pubOpt.value = 'public';
   const privOpt = el('option', undefined, 'Private');
@@ -831,7 +1022,7 @@ function renderPublishModal(
   body.append(content);
   footer.append(
     makeButton('Cancel', false, () => closeModal(dispatchEvent)),
-    makeButton('Publish', true, () => {
+    makeButton('Create', true, () => {
       dispatchEvent(23, 0, `name=${viewState.publishName}`);
       dispatchEvent(23, 0, `description=${viewState.publishDesc}`);
       dispatchEvent(23, 0, `genre=${viewState.publishGenre}`);
@@ -853,7 +1044,7 @@ function renderOpenFromRoblox(
 
   const search = el('input', 'st-modal-search');
   search.type = 'search';
-  search.placeholder = 'Search My Games & Recent...';
+  search.placeholder = 'Search My Games and Recent...';
   search.value = viewState.search;
   search.addEventListener('input', () => {
     viewState.search = search.value;
@@ -867,11 +1058,11 @@ function renderOpenFromRoblox(
   const recent = (state.recent || []).filter((r) => !q || r.toLowerCase().includes(q));
 
   if (games.length > 0) {
-    content.append(el('div', 'st-modal-section', 'My Games'));
+    content.append(styleSectionHeading(el('div', 'st-modal-section', 'My Games')));
     for (const g of games) {
       const item = el('button', 'st-modal-list-item', g.name);
       item.type = 'button';
-      if (viewState.selectedGameId === g.placeId) item.setAttribute('data-active', '1');
+      if (viewState.selectedGameId === g.placeId) item.classList.add('is-selected');
       if (g.desc) item.title = g.desc;
       item.addEventListener('click', () => {
         viewState.selectedGameId = g.placeId;
@@ -921,7 +1112,7 @@ function renderBetaFeatures(
 ): HTMLElement {
   const { backdrop, body, footer } = buildDialogShell('Beta Features', dispatchEvent, 580, 460);
   const content = el('div', 'st-modal-content');
-  content.append(el('div', 'st-modal-section', 'Preview upcoming Studio 0.578 features.'));
+  content.append(styleSectionHeading(el('div', 'st-modal-section', 'Preview upcoming Studio 0.578 features')));
 
   const features = normalizeBetaFeatures(state);
   const list = el('div', 'st-modal-list');
@@ -944,7 +1135,7 @@ function renderBetaFeatures(
   }
   content.append(list);
   body.append(content);
-  footer.append(makeButton('Save & Close', true, () => closeModal(dispatchEvent)));
+  footer.append(makeButton('Save', true, () => closeModal(dispatchEvent)));
   return backdrop;
 }
 
@@ -993,7 +1184,7 @@ function renderManagePlugins(
   const plugins = state.plugins || [];
 
   if (plugins.length === 0) {
-    content.append(el('div', 'st-modal-section', 'Built-in & Installed Plugins'));
+    content.append(styleSectionHeading(el('div', 'st-modal-section', 'Installed Plugins')));
     const empty = el('div', 'st-modal-list-item', 'No plugins installed.');
     content.append(empty);
   } else {
@@ -1026,14 +1217,14 @@ function renderAboutStudio(
   dispatchEvent: StudioUiEventFn,
   _opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('About Roblox Studio', dispatchEvent, 420, 280);
+  const { backdrop, body, footer } = buildDialogShell('About Roblox Studio', dispatchEvent, 420, 276);
   const content = el('div', 'st-modal-content');
   content.style.display = 'flex';
   content.style.flexDirection = 'column';
   content.style.alignItems = 'center';
   content.style.justifyContent = 'center';
   content.style.textAlign = 'center';
-  content.style.gap = '10px';
+  content.style.gap = '8px';
   content.style.padding = '18px 20px';
 
   const logo = document.createElement('img');
@@ -1043,38 +1234,31 @@ function renderAboutStudio(
   logo.height = 48;
   logo.style.display = 'block';
 
-  const heading = el('div', 'st-modal-section', 'Roblox Studio');
+  const heading = el('div', undefined, 'Roblox Studio');
   heading.style.fontSize = '18px';
   heading.style.fontWeight = '600';
-  heading.style.margin = '0';
 
   const version = el('div', undefined, 'Version 0.578.0.5780566');
   version.style.fontSize = '12px';
+  version.style.color = 'var(--st-muted)';
 
   const link = el('a', undefined, 'https://roblox.in.net');
   link.href = 'https://roblox.in.net';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.style.color = '#0074bd';
+  link.style.color = 'var(--st-input-focus)';
   link.style.fontSize = '12px';
+  link.style.textDecoration = 'none';
 
   const copyright = el(
     'div',
     undefined,
-    '© 2023 Roblox Corporation. All rights reserved.',
+    'Copyright (c) 2023 Roblox Corporation. All rights reserved.',
   );
   copyright.style.fontSize = '11px';
-  copyright.style.opacity = '0.75';
+  copyright.style.color = 'var(--st-muted)';
 
-  const license = el(
-    'div',
-    undefined,
-    'Roblox Studio terms of use and open-source notices apply.',
-  );
-  license.style.fontSize = '11px';
-  license.style.opacity = '0.65';
-
-  content.append(logo, heading, version, link, copyright, license);
+  content.append(logo, heading, version, link, copyright);
   body.append(content);
   footer.append(makeButton('OK', true, () => closeModal(dispatchEvent)));
   return backdrop;
@@ -1082,118 +1266,303 @@ function renderAboutStudio(
 
 function renderInsertObject(
   dispatchEvent: StudioUiEventFn,
-  rerender: () => void,
+  opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Insert Object', dispatchEvent, 460, 460);
-  const content = el('div', 'st-modal-content');
+  const popoverW = 260;
+  const popoverMaxH = 420;
 
-  const search = el('input', 'st-modal-search');
-  search.type = 'search';
-  search.placeholder = 'Search object class...';
-  search.value = viewState.search;
-  search.addEventListener('input', () => {
-    viewState.search = search.value;
-    rerender();
-  });
-  content.append(search);
-
-  const q = viewState.search.trim().toLowerCase();
-  const list = el('div', 'st-modal-list');
-  for (const cls of INSERT_CLASSES) {
-    if (q && !cls.name.toLowerCase().includes(q) && !cls.category.toLowerCase().includes(q) && !cls.desc.toLowerCase().includes(q)) {
-      continue;
+  let defaultLeft = Math.max(6, window.innerWidth - popoverW - 296);
+  let defaultTop = 136;
+  const rightDock = document.querySelector('.st-dock-right') as HTMLElement | null;
+  if (rightDock) {
+    const r = rightDock.getBoundingClientRect();
+    if (r.width > 0) {
+      defaultLeft = Math.max(6, r.left - popoverW - 4);
+      defaultTop = Math.max(76, r.top + 28);
     }
-    const item = el('button', 'st-modal-list-item');
-    item.type = 'button';
-    item.title = cls.desc;
-    item.style.display = 'flex';
-    item.style.alignItems = 'center';
-    item.style.textAlign = 'left';
-    item.append(createClassSprite(cls.spriteIdx), el('span', undefined, `${cls.name} — ${cls.category}`));
-    if (viewState.selectedClass === cls.name) item.setAttribute('data-active', '1');
-    item.addEventListener('click', () => {
-      viewState.selectedClass = cls.name;
-      rerender();
-    });
-    item.addEventListener('dblclick', () => {
+  }
+
+  const { backdrop, popover } = buildPopoverShell(
+    'Insert Object',
+    'st-insert-popover',
+    dispatchEvent,
+    popoverW,
+    popoverMaxH,
+    opts,
+    { left: defaultLeft, top: defaultTop },
+    'left',
+  );
+
+  const searchWrap = el('div', 'st-insert-popover-header');
+
+  const search = el('input', 'st-insert-search st-insert-popover-search');
+  search.type = 'search';
+  search.placeholder = 'Search Object';
+  search.setAttribute('aria-label', 'Search Object');
+  search.value = viewState.search;
+  searchWrap.append(search);
+
+  const list = el('div', 'st-insert-popover-list');
+  list.setAttribute('role', 'listbox');
+
+  let rowButtons: HTMLButtonElement[] = [];
+  let rowClasses: InsertableClass[] = [];
+
+  const applyHighlight = (idx: number, scrollIntoView: boolean) => {
+    const count = rowButtons.length;
+    if (count === 0) {
+      viewState.insertIndex = 0;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(idx, count - 1));
+    viewState.insertIndex = clamped;
+    for (let i = 0; i < count; i++) {
+      const btn = rowButtons[i];
+      if (i === clamped) {
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-selected', 'true');
+        if (scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
+      } else {
+        btn.classList.remove('is-active');
+        btn.setAttribute('aria-selected', 'false');
+      }
+    }
+  };
+
+  const makeCategoryHeader = (label: string): HTMLDivElement => {
+    return el('div', 'st-insert-popover-cat', label);
+  };
+
+  const makeRow = (cls: InsertableClass, idx: number): HTMLButtonElement => {
+    const btn = el('button', 'st-insert-popover-item');
+    btn.type = 'button';
+    btn.setAttribute('role', 'option');
+
+    const label = el('span', undefined, cls.name);
+    label.style.whiteSpace = 'nowrap';
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+    btn.append(createClassSprite(cls.spriteIdx), label);
+
+    btn.addEventListener('mouseenter', () => applyHighlight(idx, false));
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       dispatchEvent(24, 0, cls.name);
       closeModal(dispatchEvent);
     });
-    list.append(item);
-  }
+    return btn;
+  };
 
-  content.append(list);
-  body.append(content);
-  footer.append(
-    makeButton('Cancel', false, () => closeModal(dispatchEvent)),
-    makeButton('Insert', true, () => {
-      dispatchEvent(24, 0, viewState.selectedClass);
+  const rebuildList = (query: string) => {
+    const q = query.trim().toLowerCase();
+    list.innerHTML = '';
+    rowButtons = [];
+    rowClasses = [];
+
+    if (!q) {
+      const freq = INSERT_CLASSES.filter((c) => c.frequent);
+      if (freq.length > 0) {
+        list.append(makeCategoryHeader('Frequently Used'));
+        for (const cls of freq) {
+          const idx = rowButtons.length;
+          const btn = makeRow(cls, idx);
+          rowButtons.push(btn);
+          rowClasses.push(cls);
+          list.append(btn);
+        }
+      }
+      for (const cat of INSERT_CATEGORY_ORDER) {
+        const items = INSERT_CLASSES.filter((c) => c.category === cat);
+        if (items.length === 0) continue;
+        list.append(makeCategoryHeader(cat));
+        for (const cls of items) {
+          const idx = rowButtons.length;
+          const btn = makeRow(cls, idx);
+          rowButtons.push(btn);
+          rowClasses.push(cls);
+          list.append(btn);
+        }
+      }
+    } else {
+      const matched = INSERT_CLASSES.filter(
+        (c) => c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q),
+      ).sort((a, b) => {
+        const aPre = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bPre = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aPre !== bPre) return aPre - bPre;
+        return a.name.localeCompare(b.name);
+      });
+      for (const cls of matched) {
+        const idx = rowButtons.length;
+        const btn = makeRow(cls, idx);
+        rowButtons.push(btn);
+        rowClasses.push(cls);
+        list.append(btn);
+      }
+      if (matched.length === 0) {
+        list.append(el('div', 'st-insert-popover-empty', 'No matching objects'));
+      }
+    }
+
+    applyHighlight(Math.min(viewState.insertIndex, Math.max(0, rowButtons.length - 1)), false);
+  };
+
+  rebuildList(viewState.search);
+
+  search.addEventListener('input', () => {
+    viewState.search = search.value;
+    viewState.insertIndex = 0;
+    rebuildList(viewState.search);
+  });
+
+  popover.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (rowButtons.length > 0) {
+        applyHighlight((viewState.insertIndex + 1) % rowButtons.length, true);
+      }
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (rowButtons.length > 0) {
+        applyHighlight((viewState.insertIndex - 1 + rowButtons.length) % rowButtons.length, true);
+      }
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const chosen = rowClasses[viewState.insertIndex];
+      if (chosen) {
+        dispatchEvent(24, 0, chosen.name);
+        closeModal(dispatchEvent);
+      }
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
       closeModal(dispatchEvent);
-    }),
-  );
+    }
+  });
+
+  popover.append(searchWrap, list);
   return backdrop;
 }
 
 function renderColorPicker(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('BrickColor Picker', dispatchEvent, 440, 390);
-  const content = el('div', 'st-modal-content');
-  const grid = el('div', 'st-swatch-grid');
+  const { backdrop, popover } = buildPopoverShell(
+    'BrickColor',
+    'st-color-popover',
+    dispatchEvent,
+    248,
+    280,
+    opts,
+    { left: 320, top: 118 },
+  );
+
   const targetId = state.selectedId || 0;
+  const activePart = (state.parts || []).find((p) => p.id === targetId);
+  const curRgb = activePart && activePart.r !== undefined && activePart.g !== undefined && activePart.b !== undefined
+    ? [Math.round(activePart.r * 255), Math.round(activePart.g * 255), Math.round(activePart.b * 255)]
+    : null;
+
+  let activeColorName = 'BrickColor';
+  const grid = el('div', 'st-color-popover-grid');
+
+  const statusBar = el('div', 'st-color-popover-name', activeColorName);
+  statusBar.style.borderTop = '1px solid var(--st-menu-divider)';
+  statusBar.style.paddingTop = '5px';
 
   for (const bc of BRICK_COLORS) {
-    const sw = el('button', 'st-swatch');
+    const isMatch =
+      curRgb !== null &&
+      Math.abs(curRgb[0] - bc.rgb[0]) <= 2 &&
+      Math.abs(curRgb[1] - bc.rgb[1]) <= 2 &&
+      Math.abs(curRgb[2] - bc.rgb[2]) <= 2;
+    if (isMatch) {
+      activeColorName = bc.name;
+      statusBar.textContent = bc.name;
+    }
+
+    const sw = el('button', isMatch ? 'st-color-popover-swatch is-selected' : 'st-color-popover-swatch');
     sw.type = 'button';
-    sw.title = `${bc.name} (#${bc.number}: ${bc.rgb[0]}, ${bc.rgb[1]}, ${bc.rgb[2]})`;
+    sw.title = bc.name;
     sw.setAttribute('aria-label', bc.name);
     sw.style.backgroundColor = `rgb(${bc.rgb[0]}, ${bc.rgb[1]}, ${bc.rgb[2]})`;
-    sw.addEventListener('click', () => {
+
+    sw.addEventListener('mouseenter', () => {
+      statusBar.textContent = bc.name;
+    });
+    sw.addEventListener('mouseleave', () => {
+      statusBar.textContent = activeColorName;
+    });
+    sw.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       dispatchEvent(17, targetId, `${bc.rgb[0]},${bc.rgb[1]},${bc.rgb[2]}`);
       closeModal(dispatchEvent);
     });
     grid.append(sw);
   }
 
-  content.append(grid);
-  body.append(content);
-  footer.append(makeButton('Close', false, () => closeModal(dispatchEvent)));
+  popover.append(grid, statusBar);
   return backdrop;
 }
 
 function renderMaterialPicker(
   state: StudioModalState,
   dispatchEvent: StudioUiEventFn,
+  opts?: StudioModalOpts,
 ): HTMLElement {
-  const { backdrop, body, footer } = buildDialogShell('Material Picker', dispatchEvent, 520, 400);
-  const content = el('div', 'st-modal-content');
-  const grid = el('div', 'st-mat-grid');
+  const { backdrop, popover } = buildPopoverShell(
+    'Material',
+    'st-material-popover',
+    dispatchEvent,
+    276,
+    360,
+    opts,
+    { left: 376, top: 118 },
+  );
+
+  const grid = el('div', 'st-material-popover-grid');
+
   const targetId = state.selectedId || 0;
   const activePart = (state.parts || []).find((p) => p.id === targetId);
   const activeMat = activePart?.material || '';
 
   for (const mat of MATERIALS) {
-    const card = el('button', 'st-mat-card');
+    const isActive = activeMat === mat.name;
+    const card = el('button', isActive ? 'st-material-popover-item is-selected' : 'st-material-popover-item');
     card.type = 'button';
-    if (activeMat === mat.name) card.setAttribute('data-active', '1');
-    const preview = el('div');
-    preview.style.width = '100%';
-    preview.style.height = '28px';
+    card.title = mat.name;
+
+    const preview = el('span');
+    preview.setAttribute('aria-hidden', 'true');
+    preview.style.display = 'inline-block';
+    preview.style.width = '18px';
+    preview.style.height = '18px';
+    preview.style.flex = '0 0 18px';
     preview.style.borderRadius = '2px';
+    preview.style.border = '1px solid var(--st-input-border)';
     preview.style.background = mat.pattern;
-    preview.style.marginBottom = '4px';
-    card.append(preview, el('span', undefined, mat.name));
-    card.addEventListener('click', () => {
+
+    const label = el('span', undefined, mat.name);
+    label.style.whiteSpace = 'nowrap';
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+
+    card.append(preview, label);
+
+    card.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       dispatchEvent(18, targetId, mat.name);
       closeModal(dispatchEvent);
     });
     grid.append(card);
   }
 
-  content.append(grid);
-  body.append(content);
-  footer.append(makeButton('Close', false, () => closeModal(dispatchEvent)));
+  popover.append(grid);
   return backdrop;
 }
 
@@ -1213,12 +1582,14 @@ export function renderStudioModal(
     return;
   }
 
-  if (modal !== viewState.lastModal) {
+  const isNewModal = modal !== viewState.lastModal;
+  if (isNewModal) {
     viewState.lastModal = modal;
     viewState.search = '';
+    viewState.insertIndex = 0;
     if (modal === 'publish_to_roblox') {
       viewState.publishName = state.placeTitle || 'Untitled Place';
-      viewState.publishCreator = state.user || 'Creator';
+      viewState.publishCreator = state.user || 'Me';
     }
   }
 
@@ -1251,13 +1622,13 @@ export function renderStudioModal(
       node = renderAboutStudio(state, dispatchEvent, opts);
       break;
     case 'insert_object':
-      node = renderInsertObject(dispatchEvent, rerender);
+      node = renderInsertObject(dispatchEvent, opts);
       break;
     case 'color_picker':
-      node = renderColorPicker(state, dispatchEvent);
+      node = renderColorPicker(state, dispatchEvent, opts);
       break;
     case 'material_picker':
-      node = renderMaterialPicker(state, dispatchEvent);
+      node = renderMaterialPicker(state, dispatchEvent, opts);
       break;
     default:
       container.innerHTML = '';
@@ -1265,7 +1636,7 @@ export function renderStudioModal(
       return;
   }
 
-  const prevSearch = container.querySelector('.st-modal-search') as HTMLInputElement | null;
+  const prevSearch = container.querySelector('.st-modal-search, .st-insert-search') as HTMLInputElement | null;
   const restoreFocus = prevSearch !== null && document.activeElement === prevSearch;
   const selStart = restoreFocus ? prevSearch.selectionStart : null;
   const selEnd = restoreFocus ? prevSearch.selectionEnd : null;
@@ -1274,11 +1645,11 @@ export function renderStudioModal(
   container.append(node);
   container.hidden = false;
 
-  if (restoreFocus) {
-    const nextSearch = container.querySelector('.st-modal-search') as HTMLInputElement | null;
+  if (restoreFocus || (isNewModal && modal === 'insert_object')) {
+    const nextSearch = container.querySelector('.st-modal-search, .st-insert-search') as HTMLInputElement | null;
     if (nextSearch) {
       nextSearch.focus();
-      if (selStart !== null && selEnd !== null) {
+      if (restoreFocus && selStart !== null && selEnd !== null) {
         try {
           nextSearch.setSelectionRange(selStart, selEnd);
         } catch {
@@ -1429,7 +1800,6 @@ export function renderContextMenu(
     const orderedClasses = SUBMENU_INSERT_ORDER.map((name) => ({
       name,
       spriteIdx: classByName.get(name)?.spriteIdx ?? 0,
-      desc: classByName.get(name)?.desc ?? name,
     }));
 
     const renderList = (query: string) => {
@@ -1440,7 +1810,6 @@ export function renderContextMenu(
         const row = el('button', 'st-ctx-item');
         row.type = 'button';
         row.setAttribute('role', 'menuitem');
-        row.title = cls.desc;
         const iconWrap = el('span', 'st-ctx-icon');
         iconWrap.append(createClassSprite(cls.spriteIdx));
         row.append(iconWrap, el('span', 'st-ctx-label', cls.name));
@@ -1513,7 +1882,7 @@ export function renderContextMenu(
     btn.append(el('span', 'st-ctx-label', item.label || ''));
     if (item.shortcut) btn.append(el('span', 'st-ctx-shortcut', item.shortcut));
     if (item.hasSubmenu) {
-      btn.append(el('span', 'st-ctx-arrow', '▸'));
+      btn.append(el('span', 'st-ctx-arrow', '>'));
       btn.addEventListener('mouseenter', () => openInsertSubmenu(btn));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();

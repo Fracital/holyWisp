@@ -5,7 +5,14 @@ import {
   renderStudioModal,
   renderContextMenu,
   type StudioUiEventFn,
+  type StudioAnchorRect,
 } from './studio-modals';
+import {
+  mountStudioToolbox,
+  rewriteToolboxThumbUrl,
+  type StudioToolboxController,
+  type ToolboxItem,
+} from './studio-toolbox';
 import {
   installStudioNativeInput,
   type StudioNativeInputHandle,
@@ -166,11 +173,24 @@ interface StudioUiState {
 }
 
 /* ---- Real extracted Roblox Studio 0.578 PNG icons & ClassImages.PNG sprites ---- */
+function bustStudioIconUrl(src: string): string {
+  if (
+    !src.includes('?') &&
+    src.endsWith('.png') &&
+    (src.startsWith('/studio-icons/ribbon_') ||
+      src.startsWith('/studio-icons/qab_') ||
+      src.startsWith('/studio-icons/file_'))
+  ) {
+    return `${src}?v=4`;
+  }
+  return src;
+}
+
 function imgIcon(src: string | undefined, size: number, cls = ''): string {
   if (!src) {
     return `<span class="st-rib-icon-fallback" aria-hidden="true"></span>`;
   }
-  return `<img src="${src}" width="${size}" height="${size}" alt="" draggable="false"${cls ? ` class="${cls}"` : ''} />`;
+  return `<img src="${bustStudioIconUrl(src)}" width="${size}" height="${size}" alt="" draggable="false"${cls ? ` class="${cls}"` : ''} />`;
 }
 
 function classSpriteIndex(className: string, fallbackIcon = ''): number {
@@ -272,6 +292,10 @@ const ACTION_LABEL_ALIASES: Record<string, string> = {
   'wireframe': 'toggleWireframeRenderingAction',
   'grid': 'toggle3DGridAction',
   layouts: 'switchWindowsMenu',
+  collisions: 'toggleCollisionCheckAction',
+  'join surfaces': 'toggleJointCreationAction',
+  'dragger mode': 'draggerMode',
+  dragger: 'draggerMode',
 };
 
 /* Override broken/placeholder qrc icons with verified PNGs from public/studio-icons/ */
@@ -279,6 +303,86 @@ const RIBBON_ICON_OVERRIDES: Record<string, { icon16?: string; icon32?: string }
   layoutMenu: {
     icon16: '/studio-icons/ribbon_switchwindows_16.png',
     icon32: '/studio-icons/ribbon_switchwindows_32.png',
+  },
+  draggerMode: {
+    icon16: '/studio-icons/ribbon_draggermode_16.png',
+    icon32: '/studio-icons/ribbon_draggermode_32.png',
+  },
+  toggleCollisionCheckAction: {
+    icon16: '/studio-icons/ribbon_collisions_16.png',
+    icon32: '/studio-icons/ribbon_collisions_32.png',
+  },
+  toggleJointCreationAction: {
+    icon16: '/studio-icons/ribbon_joinsurfaces_16.png',
+    icon32: '/studio-icons/ribbon_joinsurfaces_32.png',
+  },
+  toggleRotateGridAction: {
+    icon16: '/studio-icons/ribbon_snap_rotate_16.png',
+    icon32: '/studio-icons/ribbon_snap_rotate_16.png',
+  },
+  toggleDragGridAction: {
+    icon16: '/studio-icons/ribbon_snap_move_16.png?v=4',
+    icon32: '/studio-icons/ribbon_snap_move_16.png?v=4',
+  },
+  togglePivotSnapAction: {
+    icon16: '/studio-icons/ribbon_pivot_snap_16.png?v=4',
+    icon32: '/studio-icons/ribbon_pivot_snap_16.png?v=4',
+  },
+  remoteDebugDockWidgetAction: {
+    icon16: '/studio-icons/ribbon_remote_debugger_16.png?v=4',
+    icon32: '/studio-icons/ribbon_remote_debugger_16.png?v=4',
+  },
+  gridSizeToTwoAction: {
+    icon16: '/studio-icons/ribbon_grid_2_16.png?v=4',
+    icon32: '/studio-icons/ribbon_grid_2_16.png?v=4',
+  },
+  gridSizeToFourAction: {
+    icon16: '/studio-icons/ribbon_grid_4_16.png?v=4',
+    icon32: '/studio-icons/ribbon_grid_4_16.png?v=4',
+  },
+  gridSizeToSixteenAction: {
+    icon16: '/studio-icons/ribbon_grid_16_16.png?v=4',
+    icon32: '/studio-icons/ribbon_grid_16_16.png?v=4',
+  },
+  testStatsAction: {
+    icon16: '/studio-icons/ribbon_stats_16.png?v=4',
+    icon32: '/studio-icons/ribbon_stats_16.png?v=4',
+  },
+  testRenderStatsAction: {
+    icon16: '/studio-icons/ribbon_stats_render_16.png?v=4',
+    icon32: '/studio-icons/ribbon_stats_render_16.png?v=4',
+  },
+  testPhysicsStatsAction: {
+    icon16: '/studio-icons/ribbon_stats_physics_16.png?v=4',
+    icon32: '/studio-icons/ribbon_stats_physics_16.png?v=4',
+  },
+  testNetworkStatsAction: {
+    icon16: '/studio-icons/ribbon_stats_network_16.png?v=4',
+    icon32: '/studio-icons/ribbon_stats_network_16.png?v=4',
+  },
+  testSummaryStatsAction: {
+    icon16: '/studio-icons/ribbon_stats_summary_16.png?v=4',
+    icon32: '/studio-icons/ribbon_stats_summary_16.png?v=4',
+  },
+  serverMode: {
+    icon16: '/studio-icons/ribbon_server_16.png?v=4',
+    icon32: '/studio-icons/ribbon_server_16.png?v=4',
+  },
+  playersMode: {
+    icon16: '/studio-icons/ribbon_player_16.png?v=4',
+    icon32: '/studio-icons/ribbon_player_32.png?v=4',
+  },
+  playerEmulatorToggleAction: {
+    icon16: '/studio-icons/ribbon_player_16.png?v=4',
+    icon32: '/studio-icons/ribbon_player_32.png?v=4',
+  },
+  r15migratorAction: {
+    icon16: '/studio-icons/ribbon_character_32.png?v=4',
+    icon32: '/studio-icons/ribbon_character_32.png?v=4',
+  },
+  robloxClassicAction: {
+    icon16: '/studio-icons/ribbon_avatarsettings_32.png?v=4',
+    icon32: '/studio-icons/ribbon_avatarsettings_32.png?v=4',
   },
 };
 
@@ -298,6 +402,10 @@ function ribbonIconUrl(btn: StudioRibbonBtn, wantSize: 16 | 32): string | undefi
   const lbl = (btn.label || '').toLowerCase();
   for (const [kw, act] of Object.entries(ACTION_LABEL_ALIASES)) {
     if (lbl.includes(kw)) {
+      const ov = RIBBON_ICON_OVERRIDES[act];
+      if (ov) {
+        return wantSize === 32 ? ov.icon32 || ov.icon16 : ov.icon16 || ov.icon32;
+      }
       const entry = ICON_MAP.ribbon[act] || ICON_MAP.qab[act];
       if (entry) {
         return wantSize === 32 ? entry.icon32 || entry.icon16 : entry.icon16 || entry.icon32;
@@ -367,46 +475,6 @@ function templateThumbHtml(t: StudioTemplate, theme?: string): string {
   return placeThumbHtml(templatePlaceId(t), startPagePlaceholderIcon(theme));
 }
 
-type ToolboxTab = 'marketplace' | 'inventory' | 'recent' | 'creations';
-type ToolboxCategory = 'models' | 'decals' | 'audio' | 'meshes' | 'plugins';
-
-interface ToolboxItem {
-  assetId: number;
-  assetTypeId?: number;
-  assetType?: string;
-  name: string;
-  description?: string;
-  creatorName?: string;
-  creatorVerified?: boolean;
-  voteUp?: number;
-  voteDown?: number;
-  thumbnailUrl?: string;
-  category?: ToolboxCategory;
-}
-
-const TOOLBOX_RECENT_KEY = 'rbx-studio-toolbox-recent';
-const TOOLBOX_CAT_LABELS: Record<ToolboxCategory, string> = {
-  models: 'Models',
-  decals: 'Decals',
-  audio: 'Audio',
-  meshes: 'Meshes',
-  plugins: 'Plugins',
-};
-const TOOLBOX_CAT_QUERY: Record<ToolboxCategory, string> = {
-  models: 'FreeModels',
-  decals: 'FreeDecals',
-  audio: 'FreeAudio',
-  meshes: 'FreeMeshes',
-  plugins: 'FreePlugins',
-};
-const TOOLBOX_CAT_INSERT_CLASS: Record<ToolboxCategory, string> = {
-  models: 'Model',
-  decals: 'Decal',
-  audio: 'Sound',
-  meshes: 'Part',
-  plugins: 'Script',
-};
-
 /* ---- 3D Math & Viewport Renderer ---- */
 interface Vec3 { x: number; y: number; z: number; }
 interface ScreenPt { x: number; y: number; depth: number; }
@@ -465,36 +533,49 @@ export function bootStudioWasmUi(): void {
   let cmdHistory: string[] = [];
   let cmdHistIdx = -1;
   let expandedNodes = new Set<number>([1]);
+  let lastAutoExpandedSelId = 0;
   let explorerFilter = '';
   let lastExpClickId = 0;
   let lastExpClickTs = 0;
-  let leftDockWidth = 256;
+  let leftDockWidth = 272;
   let rightDockWidth = 223;
   let explorerPct = 50;
 
   // Toolbox state (open by default on Place Editor like native Roblox Studio)
   let toolboxOpen = true;
-  let toolboxTab: ToolboxTab = 'marketplace';
-  let toolboxCat: ToolboxCategory = 'models';
-  let toolboxQuery = '';
-  let toolboxLoading = false;
-  let toolboxSource: 'live' | 'local' | '' = '';
-  let toolboxItems: ToolboxItem[] = [];
-  let toolboxSeq = 0;
-  let toolboxDebounce: number | null = null;
-  const toolboxCache = new Map<ToolboxCategory, ToolboxItem[]>();
-  let toolboxRecent: ToolboxItem[] = (() => {
-    try {
-      const raw = window.localStorage.getItem(TOOLBOX_RECENT_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed.slice(0, 30);
-      }
-    } catch {
-      // ignore storage restrictions
+  let toolboxCtrl: StudioToolboxController | null = null;
+  let modalAnchorRect: { modalName: string; rect: StudioAnchorRect } | null = null;
+
+  function setModalAnchor(modalName: string, el: Element | null | undefined): void {
+    if (!el || typeof el.getBoundingClientRect !== 'function') {
+      modalAnchorRect = null;
+      return;
     }
-    return [];
-  })();
+    const r = el.getBoundingClientRect();
+    modalAnchorRect = {
+      modalName,
+      rect: {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      },
+    };
+  }
+
+  function clearModalAnchor(onlyModal?: string): void {
+    if (!onlyModal || modalAnchorRect?.modalName === onlyModal) {
+      modalAnchorRect = null;
+    }
+  }
+
+  // MODEL/AVATAR Snap to Grid inline controls state
+  let snapRotateEnabled = false;
+  let snapRotateStep = 45;
+  let snapMoveEnabled = false;
+  let snapMoveStep = 1;
 
   // Authentic Roblox Studio 0.578 Output dock state
   type OutputLevel = 'print' | 'info' | 'warning' | 'error';
@@ -603,10 +684,59 @@ export function bootStudioWasmUi(): void {
       return '1818';
     }
   })();
+  type StudioPlayMode = 'play' | 'playHere' | 'run';
+  interface StudioCameraCFrame {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+  }
+  type StudioBridgeMsgType =
+    | 'init_mode'
+    | 'spawn_part'
+    | 'insert_rbxm'
+    | 'set_prop'
+    | 'drag'
+    | 'camera_cframe'
+    | 'snapshot'
+    | 'log'
+    | 'ack';
+  interface StudioBridgeEnvelope {
+    bus: 'rbx-studio-live';
+    seq: number;
+    type: StudioBridgeMsgType;
+    placeId: string;
+    roomId?: string;
+    mode?: StudioPlayMode;
+    cameraCFrame?: StudioCameraCFrame;
+    parts?: Array<Record<string, unknown>>;
+    part?: Record<string, unknown>;
+    item?: Record<string, unknown>;
+    assetId?: number;
+    name?: string;
+    u?: number;
+    v?: number;
+    partId?: number;
+    patch?: Record<string, unknown>;
+    pos?: [number, number, number];
+    players?: unknown[];
+    dynParts?: unknown[];
+    message?: string;
+    level?: OutputLevel;
+    ok?: boolean;
+    action?: string;
+    error?: string;
+  }
+
+  let selectedPlayMode: StudioPlayMode = 'play';
+  let activePlayMode: StudioPlayMode = 'play';
+  let ribbonSplitMenuEl: HTMLElement | null = null;
+  let toolboxDragBypassActive = false;
+  let bridgeSeq = 0;
   let playIframe: HTMLIFrameElement | null = null;
   let liveRoomId = '';
   let syncedRoomId = '';
-  let livePollTimer: number | null = null;
   let livePollSeq = 0;
   interface LiveDynPart {
     id: number;
@@ -738,49 +868,153 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  function ensureLiveChannel(): void {
-    if (liveChan || typeof BroadcastChannel === 'undefined') return;
-    liveChan = new BroadcastChannel('rbx-studio-live');
-    liveChan.addEventListener('message', (ev) => {
-      const msg = ev && ev.data;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'play_frame_room' || msg.type === 'play_frame_ready') {
-        const rid = String(msg.roomId || '').trim();
-        if (rid) {
-          const isNew = rid !== liveRoomId;
-          liveRoomId = rid;
-          if (playMode) {
-            if (syncedRoomId !== rid) {
-              void syncEditPartsToLiveRoom(rid);
-            } else if (isNew) {
-              void pollLiveRoom();
-            }
-          }
-        }
-      } else if (msg.type === 'play_frame_stage' && playMode) {
-        const stage = typeof msg.stage === 'string' ? msg.stage.trim() : '';
-        if (stage === 'display_metrics') {
-          const dpr = Number(msg.dpr);
-          const cw = Number(msg.canvasW);
-          const ch = Number(msg.canvasH);
-          if (Number.isFinite(dpr) && dpr > 0) liveTelemetryDpr = dpr;
-          if (Number.isFinite(cw) && cw > 0) liveTelemetryW = Math.round(cw);
-          if (Number.isFinite(ch) && ch > 0) liveTelemetryH = Math.round(ch);
-          if (typeof msg.drsDisabled === 'boolean') liveTelemetryDrsOff = msg.drsDisabled;
-          updateTelemetryPill();
-        } else if (stage) {
-          liveTelemetryStage = stage;
-          updateTelemetryPill();
-        }
+  function serializeEditParts(): Array<Record<string, unknown>> {
+    return (state?.parts || []).filter(isUserEditPart).map((p) => ({
+      id: p.id,
+      name: p.name,
+      className: p.className,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      sx: p.sx,
+      sy: p.sy,
+      sz: p.sz,
+      r: p.r,
+      g: p.g,
+      b: p.b,
+      anchored: Boolean(p.anchored),
+      canCollide: p.canCollide === undefined ? true : Boolean(p.canCollide),
+      shape: partShapeCode(p.className),
+    }));
+  }
+
+  function sendBridgeMessage(
+    type: StudioBridgeMsgType,
+    extra?: Omit<StudioBridgeEnvelope, 'bus' | 'seq' | 'type' | 'placeId'>,
+  ): StudioBridgeEnvelope {
+    ensureLiveChannel();
+    const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
+    const env: StudioBridgeEnvelope = {
+      bus: 'rbx-studio-live',
+      seq: ++bridgeSeq,
+      type,
+      placeId: String(pid),
+      ...(liveRoomId ? { roomId: liveRoomId } : {}),
+      mode: activePlayMode,
+      ...(extra || {}),
+    };
+    if (liveChan) {
+      try {
+        liveChan.postMessage(env);
+      } catch {
+        // ignore channel close race
       }
+    }
+    try {
+      playIframe?.contentWindow?.postMessage(env, window.location.origin);
+    } catch {
+      // ignore cross-origin or detached iframe
+    }
+    return env;
+  }
+
+  function sendInitModeEnvelope(mode: StudioPlayMode = activePlayMode): void {
+    const cam = mode === 'playHere' ? glViewport.getCameraState() : undefined;
+    sendBridgeMessage('init_mode', {
+      mode,
+      ...(cam ? { cameraCFrame: cam } : {}),
+      parts: serializeEditParts(),
     });
   }
 
-  function clearLiveRoomState(): void {
-    if (livePollTimer !== null) {
-      window.clearInterval(livePollTimer);
-      livePollTimer = null;
+  function applyIncomingSnapshot(rawPlayers: unknown, rawDynParts: unknown): void {
+    const nextPlayers = rawPlayers !== undefined ? normalizeLivePlayers(rawPlayers) : livePlayers;
+    const nextDynParts = rawDynParts !== undefined ? normalizeLiveDynParts(rawDynParts) : liveDynParts;
+    const changed =
+      JSON.stringify(nextPlayers) !== JSON.stringify(livePlayers) ||
+      JSON.stringify(nextDynParts) !== JSON.stringify(liveDynParts);
+    if (!changed) return;
+    livePlayers = nextPlayers;
+    liveDynParts = nextDynParts;
+    if (selectedLivePartId !== null && !liveDynParts.some((p) => p.id === selectedLivePartId)) {
+      selectedLivePartId = null;
     }
+    if (state) {
+      renderExplorer(state);
+      const active = document.activeElement;
+      const editingLiveProp = active instanceof HTMLElement && propsBody.contains(active);
+      if (!editingLiveProp) {
+        renderProperties(state);
+      }
+    }
+  }
+
+  function handleIncomingBridgeMessage(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Record<string, unknown>;
+    const type = typeof msg.type === 'string' ? msg.type : '';
+    if (type === 'play_frame_room' || type === 'play_frame_ready') {
+      const rid = String(msg.roomId || '').trim();
+      if (rid) {
+        const isNew = rid !== liveRoomId;
+        liveRoomId = rid;
+        if (playMode) {
+          sendInitModeEnvelope(activePlayMode);
+          if (syncedRoomId !== rid) {
+            void syncEditPartsToLiveRoom(rid);
+          } else if (isNew) {
+            void pollLiveRoom();
+          }
+        }
+      }
+    } else if (type === 'play_frame_stage' && playMode) {
+      const stage = typeof msg.stage === 'string' ? msg.stage.trim() : '';
+      if (stage === 'display_metrics') {
+        const dpr = Number(msg.dpr);
+        const cw = Number(msg.canvasW);
+        const ch = Number(msg.canvasH);
+        if (Number.isFinite(dpr) && dpr > 0) liveTelemetryDpr = dpr;
+        if (Number.isFinite(cw) && cw > 0) liveTelemetryW = Math.round(cw);
+        if (Number.isFinite(ch) && ch > 0) liveTelemetryH = Math.round(ch);
+        if (typeof msg.drsDisabled === 'boolean') liveTelemetryDrsOff = msg.drsDisabled;
+        updateTelemetryPill();
+      } else if (stage) {
+        liveTelemetryStage = stage;
+        updateTelemetryPill();
+      }
+    } else if (type === 'snapshot' && playMode) {
+      applyIncomingSnapshot(msg.players, msg.dynParts);
+    } else if (type === 'log' && playMode) {
+      const text = typeof msg.message === 'string' ? msg.message.trim() : '';
+      if (text) logOutput(text);
+    } else if (type === 'ack' && playMode) {
+      if (msg.ok === false && typeof msg.error === 'string' && msg.error.trim()) {
+        logOutput(`Play bridge ${String(msg.action || 'op')} failed: ${msg.error.trim()}`);
+      } else if (msg.dynParts !== undefined || msg.players !== undefined) {
+        applyIncomingSnapshot(msg.players, msg.dynParts);
+      }
+    }
+  }
+
+  let liveWindowMsgBound = false;
+
+  function ensureLiveChannel(): void {
+    if (!liveChan && typeof BroadcastChannel !== 'undefined') {
+      liveChan = new BroadcastChannel('rbx-studio-live');
+      liveChan.addEventListener('message', (ev) => {
+        handleIncomingBridgeMessage(ev?.data);
+      });
+    }
+    if (!liveWindowMsgBound) {
+      liveWindowMsgBound = true;
+      window.addEventListener('message', (ev) => {
+        if (ev.origin !== window.location.origin) return;
+        handleIncomingBridgeMessage(ev.data);
+      });
+    }
+  }
+
+  function clearLiveRoomState(): void {
     livePollSeq++;
     liveRoomId = '';
     syncedRoomId = '';
@@ -903,26 +1137,9 @@ export function bootStudioWasmUi(): void {
       if (!playMode || seq !== livePollSeq || roomId !== liveRoomId) return;
       const nextPlayers = normalizeLivePlayers(data?.players);
       const nextDynParts = normalizeLiveDynParts(data?.dynParts);
-      const changed =
-        JSON.stringify(nextPlayers) !== JSON.stringify(livePlayers) ||
-        JSON.stringify(nextDynParts) !== JSON.stringify(liveDynParts);
-      if (changed) {
-        livePlayers = nextPlayers;
-        liveDynParts = nextDynParts;
-        if (selectedLivePartId !== null && !liveDynParts.some((p) => p.id === selectedLivePartId)) {
-          selectedLivePartId = null;
-        }
-        if (state) {
-          renderExplorer(state);
-          const active = document.activeElement;
-          const editingLiveProp = active instanceof HTMLElement && propsBody.contains(active);
-          if (!editingLiveProp) {
-            renderProperties(state);
-          }
-        }
-      }
+      applyIncomingSnapshot(nextPlayers, nextDynParts);
     } catch {
-      // ignore transient network errors during poll
+      // ignore transient network errors during snapshot fetch
     }
   }
 
@@ -979,6 +1196,10 @@ export function bootStudioWasmUi(): void {
       if (newId > 0 && Number.isFinite(newId)) {
         selectedLivePartId = newId;
       }
+      sendBridgeMessage('spawn_part', {
+        partId: newId > 0 ? newId : undefined,
+        part: { ...payload, ...(newId > 0 ? { id: newId } : {}) },
+      });
       logOutput(`Spawned ${String(payload.name)} in room ${roomId}${newId > 0 ? ` (#${newId})` : ''}`);
       await pollLiveRoom();
       if (state) {
@@ -1030,11 +1251,27 @@ export function bootStudioWasmUi(): void {
           yaw: typeof patch.yaw === 'number' ? patch.yaw : cur.yaw,
         };
       }
+      const keys = Object.keys(patch);
+      const isDragOnly =
+        keys.length > 0 && keys.every((k) => k === 'x' || k === 'y' || k === 'z');
+      if (isDragOnly) {
+        const cur = idx >= 0 ? liveDynParts[idx] : undefined;
+        sendBridgeMessage('drag', {
+          partId,
+          pos: [
+            Number(patch.x ?? cur?.x ?? 0),
+            Number(patch.y ?? cur?.y ?? 0),
+            Number(patch.z ?? cur?.z ?? 0),
+          ],
+          patch,
+        });
+      } else {
+        sendBridgeMessage('set_prop', { partId, patch });
+      }
       if (state) {
         renderExplorer(state);
         renderProperties(state);
       }
-      void pollLiveRoom();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logOutput(`Update Part #${partId} error: ${msg}`);
@@ -1066,7 +1303,6 @@ export function bootStudioWasmUi(): void {
         renderExplorer(state);
         renderProperties(state);
       }
-      void pollLiveRoom();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logOutput(`Delete Part #${partId} error: ${msg}`);
@@ -1158,7 +1394,10 @@ export function bootStudioWasmUi(): void {
           <button type="button" class="st-qab-btn" data-qab="new" title="New (Ctrl+N)">${imgIcon(ICON_MAP.qab.fileNewAction?.icon16, 16)}</button>
           <button type="button" class="st-qab-btn" data-qab="undo" title="Undo (Ctrl+Z)">${imgIcon(ICON_MAP.qab.undoAction?.icon16, 16)}</button>
           <button type="button" class="st-qab-btn" data-qab="redo" title="Redo (Ctrl+Y)">${imgIcon(ICON_MAP.qab.redoAction?.icon16, 16)}</button>
-          <button type="button" class="st-qab-btn" data-qab="play" title="Play (F5)">${imgIcon(ICON_MAP.qab.simulationPlayAction?.icon16, 16)}</button>
+          <span class="st-qab-play-split">
+            <button type="button" class="st-qab-btn" data-qab="play" title="Play (F5)">${imgIcon(ICON_MAP.qab.simulationPlayAction?.icon16, 16)}</button>
+            <button type="button" class="st-qab-btn st-qab-play-caret" data-qab="play-menu" title="Play Options" aria-haspopup="menu" aria-expanded="false"><img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_light.png" width="8" height="8" alt="" draggable="false" /></button>
+          </span>
           <button type="button" class="st-qab-btn" data-qab="stop" title="Stop">${imgIcon(ICON_MAP.qab.simulationStopAction?.icon16, 16)}</button>
         </div>
         <nav class="st-tabs" id="st-tabs" role="tablist" aria-label="Ribbon Tabs"></nav>
@@ -1202,27 +1441,7 @@ export function bootStudioWasmUi(): void {
                 <span>Toolbox</span>
                 <button type="button" class="st-dock-close" data-close-dock="toolbox" title="Close Toolbox">×</button>
               </div>
-              <div class="st-tb-tabs" id="st-tb-tabs" role="tablist" aria-label="Toolbox Tabs">
-                <button type="button" class="st-tb-tab is-active" data-tb-tab="marketplace" role="tab">Marketplace</button>
-                <button type="button" class="st-tb-tab" data-tb-tab="inventory" role="tab">Inventory</button>
-                <button type="button" class="st-tb-tab" data-tb-tab="recent" role="tab">Recent</button>
-                <button type="button" class="st-tb-tab" data-tb-tab="creations" role="tab">Creations</button>
-              </div>
-              <div class="st-tb-controls" id="st-tb-controls">
-                <select class="st-tb-select" id="st-tb-category" aria-label="Toolbox Category">
-                  <option value="models">Models</option>
-                  <option value="decals">Decals</option>
-                  <option value="audio">Audio</option>
-                  <option value="meshes">Meshes</option>
-                  <option value="plugins">Plugins</option>
-                </select>
-                <input type="search" class="st-tb-search" id="st-tb-search" placeholder="Search Toolbox..." autocomplete="off" />
-                <div class="st-tb-meta">
-                  <span id="st-tb-status">Ready</span>
-                  <span id="st-tb-count"></span>
-                </div>
-              </div>
-              <div class="st-tb-list" id="st-tb-list"></div>
+              <div class="st-tb-mount" id="st-tb-mount" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;"></div>
             </section>
           </aside>
           <div class="st-split-v" id="st-split-left" hidden></div>
@@ -1452,12 +1671,7 @@ export function bootStudioWasmUi(): void {
   });
   const leftCol = document.getElementById('st-left-col') as HTMLElement;
   const splitLeft = document.getElementById('st-split-left') as HTMLElement;
-  const tbTabsEl = document.getElementById('st-tb-tabs') as HTMLElement;
-  const tbCatSelect = document.getElementById('st-tb-category') as HTMLSelectElement;
-  const tbSearchInput = document.getElementById('st-tb-search') as HTMLInputElement;
-  const tbStatusEl = document.getElementById('st-tb-status') as HTMLElement;
-  const tbCountEl = document.getElementById('st-tb-count') as HTMLElement;
-  const tbListEl = document.getElementById('st-tb-list') as HTMLElement;
+  const tbMountEl = document.getElementById('st-tb-mount') as HTMLElement;
   const viewportWrap = document.getElementById('st-viewport-wrap') as HTMLElement;
   const canvas = document.getElementById('studio-canvas') as HTMLCanvasElement;
   const explorerFilterInput = document.getElementById('st-explorer-filter') as HTMLInputElement;
@@ -1469,10 +1683,16 @@ export function bootStudioWasmUi(): void {
     },
     onMovePart: (id: number, x: number, y: number, z: number) => {
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+      if (playMode) {
+        sendBridgeMessage('drag', { partId: id, pos: [x, y, z], patch: { x, y, z } });
+      }
     },
     onScalePart: (id: number, sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
       dispatchEvent(19, id, `size=${sx.toFixed(2)}, ${sy.toFixed(2)}, ${sz.toFixed(2)}`);
       dispatchEvent(19, id, `pos=${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+      if (playMode) {
+        sendBridgeMessage('set_prop', { partId: id, patch: { sx, sy, sz, x, y, z } });
+      }
     },
   });
   const rightCol = document.getElementById('st-right-col') as HTMLElement;
@@ -1930,49 +2150,27 @@ export function bootStudioWasmUi(): void {
     }
   }
 
-  function saveToolboxRecent(): void {
-    try {
-      window.localStorage.setItem(TOOLBOX_RECENT_KEY, JSON.stringify(toolboxRecent.slice(0, 30)));
-    } catch {
-      // ignore storage errors
+  function setPlayIframeDragBypass(active: boolean): void {
+    toolboxDragBypassActive = active;
+    if (playIframe) {
+      playIframe.style.pointerEvents = active && playMode ? 'none' : '';
     }
   }
 
-  function recordToolboxRecent(item: ToolboxItem): void {
-    const entry: ToolboxItem = { ...item, category: item.category || toolboxCat };
-    toolboxRecent = [entry, ...toolboxRecent.filter((r) => r.assetId !== entry.assetId)].slice(0, 30);
-    saveToolboxRecent();
-  }
-
-  function rewriteToolboxThumbUrl(raw: string | undefined): string {
-    const s = String(raw || '').trim();
-    if (!s) return '';
-    if (s.startsWith('/')) {
-      if (!s.startsWith('//')) return s;
+  function ensureToolboxMounted(): StudioToolboxController {
+    if (!toolboxCtrl) {
+      toolboxCtrl = mountStudioToolbox({
+        container: tbMountEl,
+        onInsert: (item, dropX, dropY, dropZ) =>
+          insertToolboxItem(item, dropX ?? 0, dropY ?? 0, dropZ ?? 0),
+        onDragStart: () => {
+          if (playMode && playIframe) {
+            setPlayIframeDragBypass(true);
+          }
+        },
+      });
     }
-    const candidate = s.startsWith('//') ? `https:${s}` : s;
-    try {
-      const u = new URL(candidate);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return s;
-      const host = u.hostname.toLowerCase();
-      if (host === 'tr.rbxcdn.com') {
-        return `/stomp/up/tr${u.pathname}${u.search}${u.hash}`;
-      }
-      if (host === 'thumbnails.rbxcdn.com') {
-        return `/stomp/up/thumb${u.pathname}${u.search}${u.hash}`;
-      }
-    } catch {
-      // leave malformed URLs untouched so fallback icon can handle them
-    }
-    return s;
-  }
-
-  function toolboxFallbackIcon(cat: ToolboxCategory): string {
-    if (cat === 'audio') return ICON_MAP.sharedUI.audio || '/studio-icons/shared_audio.png';
-    if (cat === 'plugins') return '/studio-icons/ribbon_manageplugins_32.png';
-    if (cat === 'decals') return '/studio-icons/ribbon_imagelabel_32.png';
-    if (cat === 'meshes') return '/studio-icons/ribbon_part_32.png';
-    return '/studio-icons/ribbon_toolbox_32.png';
+    return toolboxCtrl;
   }
 
   function renderToolbox(): void {
@@ -1981,100 +2179,7 @@ export function bootStudioWasmUi(): void {
     if (!toolboxOpen) return;
     leftCol.style.flexBasis = `${leftDockWidth}px`;
     leftCol.style.width = `${leftDockWidth}px`;
-
-    tbTabsEl.querySelectorAll('[data-tb-tab]').forEach((el) => {
-      const t = (el as HTMLElement).dataset.tbTab as ToolboxTab;
-      el.classList.toggle('is-active', t === toolboxTab);
-    });
-    tbCatSelect.value = toolboxCat;
-    if (document.activeElement !== tbSearchInput) {
-      tbSearchInput.value = toolboxQuery;
-    }
-
-    const items =
-      toolboxTab === 'recent'
-        ? toolboxRecent.filter((it) => {
-            const q = toolboxQuery.trim().toLowerCase();
-            if (!q) return true;
-            return (
-              (it.name || '').toLowerCase().includes(q) ||
-              (it.creatorName || '').toLowerCase().includes(q)
-            );
-          })
-        : toolboxItems;
-
-    if (toolboxTab === 'recent') {
-      tbStatusEl.textContent = 'Recent insertions';
-    } else if (toolboxLoading) {
-      tbStatusEl.textContent = 'Searching...';
-    } else if (toolboxSource === 'live') {
-      tbStatusEl.textContent = `Live · ${TOOLBOX_CAT_LABELS[toolboxCat]}`;
-    } else if (toolboxSource === 'local') {
-      tbStatusEl.textContent = `Catalog · ${TOOLBOX_CAT_LABELS[toolboxCat]}`;
-    } else {
-      tbStatusEl.textContent = TOOLBOX_CAT_LABELS[toolboxCat];
-    }
-    tbCountEl.textContent = items.length ? `${items.length} items` : '';
-
-    if (toolboxTab !== 'recent' && toolboxLoading && items.length === 0) {
-      tbListEl.innerHTML = `<div class="st-tb-empty">Loading ${escapeHtml(TOOLBOX_CAT_LABELS[toolboxCat])}...</div>`;
-      return;
-    }
-
-    if (!items.length) {
-      const msg =
-        toolboxTab === 'recent'
-          ? 'No recently inserted assets yet. Click any item in Marketplace to insert it.'
-          : toolboxQuery.trim()
-            ? `No ${TOOLBOX_CAT_LABELS[toolboxCat].toLowerCase()} match "${escapeHtml(toolboxQuery.trim())}".`
-            : `No ${TOOLBOX_CAT_LABELS[toolboxCat].toLowerCase()} available.`;
-      tbListEl.innerHTML = `<div class="st-tb-empty">${msg}</div>`;
-      return;
-    }
-
-    const fallbackSrc = toolboxFallbackIcon(toolboxCat);
-    tbListEl.innerHTML = `<div class="st-tb-grid">${items
-      .map((it, idx) => {
-        const creator = it.creatorName || 'Roblox';
-        const rawThumb = rewriteToolboxThumbUrl(it.thumbnailUrl);
-        const thumb = rawThumb
-          ? `<img src="${escapeHtml(rawThumb)}" alt="" loading="lazy" draggable="false" data-tb-fallback="${escapeHtml(fallbackSrc)}" />`
-          : `<img src="${escapeHtml(fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
-        return `<button type="button" class="st-tb-card" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} — Click or drag into viewport to insert">
-            <div class="st-tb-thumb">${thumb}</div>
-            <div class="st-tb-name">${escapeHtml(it.name)}</div>
-            <div class="st-tb-sub">${escapeHtml(creator)}</div>
-          </button>`;
-      })
-      .join('')}</div>`;
-
-    tbListEl.querySelectorAll('img[data-tb-fallback]').forEach((imgEl) => {
-      imgEl.addEventListener('error', () => {
-        const im = imgEl as HTMLImageElement;
-        const fb = im.dataset.tbFallback || fallbackSrc;
-        if (im.src.endsWith(fb)) return;
-        im.src = fb;
-        im.classList.add('is-fallback');
-      });
-    });
-
-    tbListEl.querySelectorAll('[data-tb-idx]').forEach((el) => {
-      el.addEventListener('dragstart', (ev) => {
-        const de = ev as DragEvent;
-        const idx = Number((el as HTMLElement).dataset.tbIdx || 0);
-        const item = items[idx];
-        if (!item || !de.dataTransfer) return;
-        const payload = { ...item, category: item.category || toolboxCat };
-        de.dataTransfer.setData('application/x-roblox-toolbox', JSON.stringify(payload));
-        de.dataTransfer.effectAllowed = 'copy';
-      });
-      el.addEventListener('click', () => {
-        const idx = Number((el as HTMLElement).dataset.tbIdx || 0);
-        const item = items[idx];
-        if (!item) return;
-        void insertToolboxItem(item, 0, 0, 0);
-      });
-    });
+    ensureToolboxMounted();
   }
 
   function logOutput(msg: string): void {
@@ -2085,9 +2190,155 @@ export function bootStudioWasmUi(): void {
     return glViewport.raycastGround(clientX, clientY);
   }
 
+  function mapAssetRefUrl(raw: string): string {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.startsWith('rbxasset://')) {
+      return `/studio-content/${s.slice('rbxasset://'.length)}`;
+    }
+    const rbxId = s.match(/rbxassetid:\/\/(\d+)/i);
+    if (rbxId) return `/v1/asset/?id=${rbxId[1]}`;
+    const httpId = s.match(/^https?:\/\/(?:www\.)?roblox\.com\/asset\/?\?id=(\d+)/i);
+    if (httpId) return `/v1/asset/?id=${httpId[1]}`;
+    if (s.startsWith('/v1/asset/') || s.startsWith('/studio-content/')) return s;
+    return '';
+  }
+
+  function extractBinaryPropAssetUrl(bytes: Uint8Array, propName: string): string {
+    const needle = new TextEncoder().encode(propName);
+    const maxScan = bytes.length - needle.length - 4;
+    for (let i = 0; i <= maxScan; i++) {
+      let hit = true;
+      for (let j = 0; j < needle.length; j++) {
+        if (bytes[i + j] !== needle[j]) {
+          hit = false;
+          break;
+        }
+      }
+      if (!hit) continue;
+      // Search a small window after the property name for an rbxasset/roblox asset URL string
+      const winEnd = Math.min(bytes.length, i + needle.length + 512);
+      let ascii = '';
+      for (let k = i + needle.length; k < winEnd; k++) {
+        const b = bytes[k];
+        if (b >= 32 && b < 127) ascii += String.fromCharCode(b);
+        else ascii += ' ';
+      }
+      const m = ascii.match(/(?:rbxassetid:\/\/\d+|rbxasset:\/\/[^\s"'<>]+|https?:\/\/(?:www\.)?roblox\.com\/asset\/?\?id=\d+)/i);
+      if (m) {
+        const mapped = mapAssetRefUrl(m[0]);
+        if (mapped) return mapped;
+      }
+    }
+    return '';
+  }
+
+  function extractSkyboxAndMeshes(bytes: Uint8Array, prevMaxPartId: number, rootId: number): void {
+    const vp = glViewport as unknown as {
+      setSkyboxFaces?: (faces: Record<string, string>) => void;
+      setPartMesh?: (partId: number, spec: { meshUrl: string; textureUrl?: string; scale?: [number, number, number] }) => void;
+    };
+    const isXml =
+      bytes.length >= 6 &&
+      new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 64)).trimStart().startsWith('<');
+
+    // 1. Skybox faces (SkyboxBk, SkyboxDn, SkyboxFt, SkyboxLf, SkyboxRt, SkyboxUp)
+    const skyMap: Array<[string, string]> = [
+      ['SkyboxBk', 'bk'],
+      ['SkyboxDn', 'dn'],
+      ['SkyboxFt', 'ft'],
+      ['SkyboxLf', 'lf'],
+      ['SkyboxRt', 'rt'],
+      ['SkyboxUp', 'up'],
+    ];
+    const faces: Record<string, string> = {};
+    if (isXml) {
+      const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      for (const [prop, key] of skyMap) {
+        const re = new RegExp(`<Content[^>]*name="${prop}"[^>]*>[\\s\\S]*?<url>\\s*([^<]+?)\\s*</url>`, 'i');
+        const m = xmlText.match(re);
+        if (m) {
+          const url = mapAssetRefUrl(m[1]);
+          if (url) faces[key] = url;
+        }
+      }
+      if (Object.keys(faces).length > 0) {
+        vp.setSkyboxFaces?.(faces);
+      }
+
+      // 2. SpecialMesh items (MeshId, TextureId, Scale) matched to newly inserted Parts
+      if (typeof vp.setPartMesh === 'function' && state?.parts) {
+        const parts = state.parts;
+        const newParts = parts.filter((p) => p.id > prevMaxPartId);
+        // Walk XML <Item ...> stack to pair each SpecialMesh with its enclosing Part's Name
+        const tagRe = /<(\/?)Item\b([^>]*)>/gi;
+        const stack: Array<{ cls: string; name: string; start: number }> = [];
+        let tm: RegExpExecArray | null;
+        while ((tm = tagRe.exec(xmlText)) !== null) {
+          const isClose = tm[1] === '/';
+          if (!isClose) {
+            const attrs = tm[2] || '';
+            const clsM = attrs.match(/\bclass="([^"]+)"/i);
+            const cls = clsM ? clsM[1] : '';
+            stack.push({ cls, name: '', start: tm.index + tm[0].length });
+          } else {
+            const top = stack.pop();
+            if (!top) continue;
+            const body = xmlText.slice(top.start, tm.index);
+            if (top.cls !== 'SpecialMesh') {
+              // Capture part name on enclosing items lazily when needed
+              const nameM = body.match(/<string[^>]*name="Name"[^>]*>([^<]+)<\/string>/i);
+              if (nameM && !top.name) top.name = nameM[1].trim();
+              continue;
+            }
+            const meshM = body.match(/<Content[^>]*name="MeshId"[^>]*>[\s\S]*?<url>\s*([^<]+?)\s*<\/url>/i);
+            const texM = body.match(/<Content[^>]*name="TextureId"[^>]*>[\s\S]*?<url>\s*([^<]+?)\s*<\/url>/i);
+            const meshUrl = meshM ? mapAssetRefUrl(meshM[1]) : '';
+            if (!meshUrl) continue;
+            const textureUrl = texM ? mapAssetRefUrl(texM[1]) : undefined;
+            const sxM = body.match(/<Vector3[^>]*name="Scale"[^>]*>[\s\S]*?<X>([^<]+)<\/X>[\s\S]*?<Y>([^<]+)<\/Y>[\s\S]*?<Z>([^<]+)<\/Z>/i);
+            const scale: [number, number, number] | undefined = sxM
+              ? [Number(sxM[1]) || 1, Number(sxM[2]) || 1, Number(sxM[3]) || 1]
+              : undefined;
+
+            // Find parent Part name from the opening slice of parent Item
+            let parentName = '';
+            const parent = stack[stack.length - 1];
+            if (parent) {
+              const pSlice = xmlText.slice(parent.start, Math.min(xmlText.length, parent.start + 4096));
+              const pnM = pSlice.match(/<string[^>]*name="Name"[^>]*>([^<]+)<\/string>/i);
+              if (pnM) parentName = pnM[1].trim();
+            }
+            const target =
+              (parentName ? newParts.find((p) => p.name === parentName) : undefined) ||
+              newParts.find((p) => p.parentId === rootId) ||
+              newParts[0] ||
+              (parentName ? parts.find((p) => p.name === parentName) : undefined);
+            if (target) {
+              vp.setPartMesh(target.id, {
+                meshUrl,
+                ...(textureUrl ? { textureUrl } : {}),
+                ...(scale ? { scale } : {}),
+              });
+            }
+          }
+        }
+      }
+    } else {
+      // Binary .rbxm Skybox extraction
+      for (const [prop, key] of skyMap) {
+        const url = extractBinaryPropAssetUrl(bytes, prop);
+        if (url) faces[key] = url;
+      }
+      if (Object.keys(faces).length > 0) {
+        vp.setSkyboxFaces?.(faces);
+      }
+    }
+  }
+
   async function insertToolboxItem(item: ToolboxItem, dropX: number, dropY: number, dropZ: number): Promise<void> {
     if (!exp || !mem) return;
-    const cat = item.category || toolboxCat;
+    const cat = item.category || toolboxCtrl?.getState().category || 'models';
     const assetId = Number(item.assetId || 0);
     const assetTypeId = Number(item.assetTypeId || 0);
     const cleanName = String(item.name || '').trim().slice(0, 44);
@@ -2099,8 +2350,7 @@ export function bootStudioWasmUi(): void {
         if (cleanName) dispatchEvent(16, selId, cleanName);
         if (assetId > 0) dispatchEvent(19, selId, `soundId=rbxassetid://${assetId}`);
       }
-      recordToolboxRecent({ ...item, category: cat });
-      if (toolboxTab === 'recent') renderToolbox();
+      toolboxCtrl?.recordRecent({ ...item, category: cat });
       return;
     }
 
@@ -2111,8 +2361,24 @@ export function bootStudioWasmUi(): void {
         if (cleanName) dispatchEvent(16, selId, cleanName);
         if (assetId > 0) dispatchEvent(19, selId, `texture=rbxassetid://${assetId}`);
       }
-      recordToolboxRecent({ ...item, category: cat });
-      if (toolboxTab === 'recent') renderToolbox();
+      toolboxCtrl?.recordRecent({ ...item, category: cat });
+      return;
+    }
+
+    if (playMode && liveRoomId) {
+      await spawnLivePart({
+        name: cleanName || 'ToolboxPart',
+        x: dropX,
+        y: dropY + 1,
+        z: dropZ,
+        sx: 4,
+        sy: 2,
+        sz: 4,
+        anchored: true,
+        shape: 1,
+        nearPlayer: false,
+      });
+      toolboxCtrl?.recordRecent({ ...item, category: cat });
       return;
     }
 
@@ -2123,9 +2389,17 @@ export function bootStudioWasmUi(): void {
 
     let bytes: Uint8Array;
     try {
-      const resp = await fetch(`/v1/asset/?id=${encodeURIComponent(String(assetId))}`);
+      const resp = await fetch(`/v1/asset/?id=${encodeURIComponent(String(assetId))}`, {
+        credentials: 'same-origin',
+      });
       if (!resp.ok) {
-        logOutput(`Failed to fetch asset ${assetId} (${cleanName || cat}): HTTP ${resp.status}`);
+        if (resp.status === 401) {
+          logOutput(
+            `Asset ${assetId} (${cleanName || cat}) requires a Roblox .ROBLOSECURITY cookie on assetdelivery.roblox.com (HTTP 401)`,
+          );
+        } else {
+          logOutput(`Failed to fetch asset ${assetId} (${cleanName || cat}): HTTP ${resp.status}`);
+        }
         return;
       }
       const ab = await resp.arrayBuffer();
@@ -2147,6 +2421,7 @@ export function bootStudioWasmUi(): void {
       logOutput(`Arena allocation failed for asset ${assetId} (${bytes.length} B)`);
       return;
     }
+    const prevMaxPartId = (state?.parts || []).reduce((m, p) => Math.max(m, p.id), 0);
     new Uint8Array(mem.buffer).set(bytes, ptr);
     const rootId = exp.rbx_studio_wasm_insert_rbxm(ptr, bytes.length, dropX, dropY, dropZ);
     if (!rootId) {
@@ -2154,106 +2429,18 @@ export function bootStudioWasmUi(): void {
       logOutput(`Failed to insert asset ${assetId} (${cleanName || cat}): ${err || 'parse error'}`);
       return;
     }
-    recordToolboxRecent({ ...item, category: cat });
+    toolboxCtrl?.recordRecent({ ...item, category: cat });
+    lastRenderKey = '';
     renderUi();
-    if (toolboxTab === 'recent') renderToolbox();
-  }
-
-  async function loadLocalToolboxDataset(cat: ToolboxCategory): Promise<ToolboxItem[]> {
-    const cached = toolboxCache.get(cat);
-    if (cached) return cached;
-    try {
-      const resp = await fetch(`/data/toolbox/${cat}.json`);
-      if (!resp.ok) return [];
-      const json = await resp.json();
-      const rows: ToolboxItem[] = Array.isArray(json)
-        ? json
-        : Array.isArray(json?.data)
-          ? json.data
-          : [];
-      const normalized = rows.map((r) => ({
-        ...r,
-        thumbnailUrl: rewriteToolboxThumbUrl(r.thumbnailUrl),
-        category: cat,
-      }));
-      toolboxCache.set(cat, normalized);
-      return normalized;
-    } catch {
-      return [];
+    extractSkyboxAndMeshes(bytes, prevMaxPartId, rootId);
+    if (state && state.screen === 1 && !playMode && activeDocTab === 'place') {
+      glViewport.render(state);
     }
-  }
-
-  async function fetchToolboxItems(): Promise<void> {
-    if (toolboxTab === 'recent') {
-      toolboxLoading = false;
-      renderToolbox();
-      return;
-    }
-    const seq = ++toolboxSeq;
-    const cat = toolboxCat;
-    const kw = toolboxQuery.trim();
-    toolboxLoading = true;
-    renderToolbox();
-
-    let loaded: ToolboxItem[] | null = null;
-    let src: 'live' | 'local' = 'live';
-    try {
-      const qs = new URLSearchParams({
-        category: TOOLBOX_CAT_QUERY[cat],
-        keyword: kw,
-      });
-      const resp = await fetch(`/toolbox-service/v1/search/items/details?${qs.toString()}`, {
-        credentials: 'same-origin',
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
-        if (rows && rows.length > 0) {
-          loaded = rows.map((r: any) => ({
-            assetId: Number(r.assetId || r.id || r.asset?.id || 0),
-            assetTypeId: Number(r.assetTypeId || r.asset?.typeId || 0),
-            name: String(r.name || r.asset?.name || 'Untitled'),
-            description: String(r.description || r.asset?.description || ''),
-            creatorName: String(r.creatorName || r.creator?.name || 'Roblox'),
-            creatorVerified: Boolean(r.creatorVerified || r.creator?.hasVerifiedBadge),
-            voteUp: Number(r.voteUp || r.voting?.upVotes || 0),
-            voteDown: Number(r.voteDown || r.voting?.downVotes || 0),
-            thumbnailUrl: rewriteToolboxThumbUrl(r.thumbnailUrl),
-            category: cat,
-          }));
-        }
-      }
-    } catch {
-      // fall through to local dataset
-    }
-
-    if (!loaded) {
-      src = 'local';
-      const all = await loadLocalToolboxDataset(cat);
-      const q = kw.toLowerCase();
-      loaded = q
-        ? all.filter(
-            (it) =>
-              (it.name || '').toLowerCase().includes(q) ||
-              (it.description || '').toLowerCase().includes(q) ||
-              (it.creatorName || '').toLowerCase().includes(q),
-          )
-        : all;
-    }
-
-    if (seq !== toolboxSeq) return;
-    toolboxItems = loaded;
-    toolboxSource = src;
-    toolboxLoading = false;
-    renderToolbox();
   }
 
   function toggleToolbox(force?: boolean): void {
     toolboxOpen = force !== undefined ? force : !toolboxOpen;
     renderToolbox();
-    if (toolboxOpen && toolboxTab !== 'recent' && toolboxItems.length === 0) {
-      void fetchToolboxItems();
-    }
     if (state) renderRibbon(state);
   }
 
@@ -2285,13 +2472,330 @@ export function bootStudioWasmUi(): void {
     return playMode || Boolean(st?.running);
   }
 
-  function startPlayViewport(): void {
+  function playModeMeta(mode: StudioPlayMode): { label: string; action: string; icon16: string; icon32: string; desc: string } {
+    if (mode === 'playHere') {
+      return {
+        label: 'Play Here',
+        action: 'simulationPlayFromCameraAction',
+        icon16: ICON_MAP.ribbon.simulationPlayFromCameraAction?.icon16 || '/studio-icons/ribbon_playhere_16.png',
+        icon32: ICON_MAP.ribbon.simulationPlayFromCameraAction?.icon32 || '/studio-icons/ribbon_playhere_32.png',
+        desc: 'Play from the current camera position',
+      };
+    }
+    if (mode === 'run') {
+      return {
+        label: 'Run',
+        action: 'simulationRunAction',
+        icon16: ICON_MAP.ribbon.simulationRunAction?.icon16 || '/studio-icons/ribbon_run_16.png',
+        icon32: ICON_MAP.ribbon.simulationRunAction?.icon32 || '/studio-icons/ribbon_run_32.png',
+        desc: 'Run simulation without spawning a player character',
+      };
+    }
+    return {
+      label: 'Play',
+      action: 'simulationPlayAction',
+      icon16: ICON_MAP.ribbon.simulationPlayAction?.icon16 || '/studio-icons/ribbon_play_16.png',
+      icon32: ICON_MAP.ribbon.simulationPlayAction?.icon32 || '/studio-icons/ribbon_play_32.png',
+      desc: 'Play the game inside the window (F5)',
+    };
+  }
+
+  type RibbonSplitMenuKey =
+    | 'placePartAction'
+    | 'groupSelectionAction'
+    | 'lockToolAction'
+    | 'playGameActionGroup';
+
+  interface RibbonSplitMenuItem {
+    name: string;
+    label: string;
+    value?: string;
+    tooltip: string;
+    icon16: string;
+    playMode?: StudioPlayMode;
+    insertClass?: string;
+    livePart?: { name: string; shape: number; sx: number; sy: number; sz: number };
+  }
+
+  /* Declarative split-button menus sourced from RobloxStudioRibbon.xml
+   * (placePartAction :87-94/:189-196, groupSelectionAction :110-113/:202-205,
+   *  lockToolAction :115-118/:206-209, playGameActionGroup :121-124). */
+  const RIBBON_SPLIT_MENUS: Record<RibbonSplitMenuKey, ReadonlyArray<RibbonSplitMenuItem>> = {
+    placePartAction: [
+      {
+        name: 'PartLargeAction',
+        label: 'Block',
+        value: 'Part',
+        tooltip: 'Insert a block part',
+        icon16: ICON_MAP.ribbon.PartLargeAction?.icon16 || '/studio-icons/ribbon_part_block_16.png',
+        insertClass: 'Part',
+        livePart: { name: 'Part', shape: 1, sx: 4, sy: 1, sz: 2 },
+      },
+      {
+        name: 'SphereLargeAction',
+        label: 'Sphere',
+        value: 'Sphere',
+        tooltip: 'Insert a sphere part',
+        icon16: ICON_MAP.ribbon.SphereLargeAction?.icon16 || '/studio-icons/ribbon_part_sphere_16.png',
+        insertClass: 'Part',
+        livePart: { name: 'Sphere', shape: 0, sx: 2, sy: 2, sz: 2 },
+      },
+      {
+        name: 'WedgeLargeAction',
+        label: 'Wedge',
+        value: 'WedgePart',
+        tooltip: 'Insert a wedge part',
+        icon16: ICON_MAP.ribbon.WedgeLargeAction?.icon16 || '/studio-icons/ribbon_part_wedge_16.png',
+        insertClass: 'WedgePart',
+        livePart: { name: 'Wedge', shape: 1, sx: 4, sy: 1, sz: 2 },
+      },
+      {
+        name: 'CornerWedgeLargeAction',
+        label: 'CornerWedge',
+        value: 'CornerWedgePart',
+        tooltip: 'Insert a corner wedge part',
+        icon16:
+          ICON_MAP.ribbon.CornerWedgeLargeAction?.icon16 || '/studio-icons/ribbon_part_cornerwedge_16.png',
+        insertClass: 'CornerWedgePart',
+        livePart: { name: 'CornerWedge', shape: 1, sx: 4, sy: 1, sz: 2 },
+      },
+      {
+        name: 'CylinderLargeAction',
+        label: 'Cylinder',
+        value: 'Cylinder',
+        tooltip: 'Insert a cylinder part',
+        icon16: ICON_MAP.ribbon.CylinderLargeAction?.icon16 || '/studio-icons/ribbon_part_cylinder_16.png',
+        insertClass: 'Part',
+        livePart: { name: 'Cylinder', shape: 2, sx: 2, sy: 4, sz: 2 },
+      },
+    ],
+    groupSelectionAction: [
+      {
+        name: 'groupSelectionAction',
+        label: 'Group',
+        tooltip: 'Group parts into a model',
+        icon16: ICON_MAP.ribbon.groupSelectionAction?.icon16 || '/studio-icons/ribbon_group_16.png',
+      },
+      {
+        name: 'groupSelectionFolderAction',
+        label: 'Folder',
+        tooltip: 'Group parts into a folder',
+        icon16: ICON_MAP.ribbon.groupSelectionFolderAction?.icon16 || '/studio-icons/ribbon_folder_16.png',
+        insertClass: 'Folder',
+      },
+      {
+        name: 'ungroupSelectionAction',
+        label: 'Ungroup',
+        tooltip: 'Ungroup model',
+        icon16: ICON_MAP.ribbon.ungroupSelectionAction?.icon16 || '/studio-icons/ribbon_ungroup_16.png',
+      },
+    ],
+    lockToolAction: [
+      {
+        name: 'lockToolAction',
+        label: 'Lock',
+        tooltip: 'Lock mode',
+        icon16: ICON_MAP.ribbon.lockAction?.icon16 || '/studio-icons/ribbon_lock_16.png',
+      },
+      {
+        name: 'unlockAllAction',
+        label: 'Unlock All',
+        tooltip: 'Unlock all parts',
+        icon16: ICON_MAP.ribbon.unlockAllAction?.icon16 || '/studio-icons/ribbon_unlock_16.png',
+      },
+    ],
+    playGameActionGroup: [
+      {
+        name: 'simulationPlayAction',
+        label: 'Play',
+        value: 'simulationPlayAction',
+        tooltip: 'Play the game inside the window (F5)',
+        icon16: ICON_MAP.ribbon.simulationPlayAction?.icon16 || '/studio-icons/ribbon_play_16.png',
+        playMode: 'play',
+      },
+      {
+        name: 'simulationPlayFromCameraAction',
+        label: 'Play Here',
+        value: 'simulationPlayFromCameraAction',
+        tooltip: 'Play from the current camera position',
+        icon16: ICON_MAP.ribbon.simulationPlayFromCameraAction?.icon16 || '/studio-icons/ribbon_playhere_16.png',
+        playMode: 'playHere',
+      },
+      {
+        name: 'simulationRunAction',
+        label: 'Run',
+        value: 'simulationRunAction',
+        tooltip: 'Run simulation without spawning a player character',
+        icon16: ICON_MAP.ribbon.simulationRunAction?.icon16 || '/studio-icons/ribbon_run_16.png',
+        playMode: 'run',
+      },
+    ],
+  };
+
+  function resolveRibbonSplitMenuKey(id: string, action?: string): RibbonSplitMenuKey | null {
+    const keys: RibbonSplitMenuKey[] = [
+      'placePartAction',
+      'groupSelectionAction',
+      'lockToolAction',
+      'playGameActionGroup',
+    ];
+    for (const k of keys) {
+      if (id === k || action === k) return k;
+    }
+    return null;
+  }
+
+  function findRibbonVerb(actionName: string, label: string): number | undefined {
+    const groups = state?.ribbonGroups?.[state.activeTab] || [];
+    for (const grp of groups) {
+      for (const btn of grp.buttons || []) {
+        if (btn.action === actionName || btn.id === actionName || btn.label === label) {
+          return btn.verb;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  function closeRibbonSplitMenu(): void {
+    if (ribbonSplitMenuEl) {
+      ribbonSplitMenuEl.remove();
+      ribbonSplitMenuEl = null;
+    }
+    qabEl.querySelector('[data-qab="play-menu"]')?.setAttribute('aria-expanded', 'false');
+    ribbonBody.querySelectorAll('[data-play-menu-toggle], [data-split-menu]').forEach((el) => {
+      el.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function syncQabPlayButton(): void {
+    const meta = playModeMeta(selectedPlayMode);
+    const qabPlayBtn = qabEl.querySelector('[data-qab="play"]') as HTMLButtonElement | null;
+    if (qabPlayBtn) {
+      qabPlayBtn.title = meta.desc;
+      qabPlayBtn.innerHTML = imgIcon(meta.icon16, 16);
+    }
+  }
+
+  function launchPlayMode(mode: StudioPlayMode): void {
+    selectedPlayMode = mode;
+    closeRibbonSplitMenu();
+    syncQabPlayButton();
+    if (isSimulationRunning(state)) return;
+    startPlayViewport(mode);
+    dispatchEvent(9, 24);
+    if (state) renderRibbon(state);
+  }
+
+  function openRibbonSplitMenu(menuKey: RibbonSplitMenuKey, anchorEl: HTMLElement): void {
+    const anchorKey = `${menuKey}:${anchorEl.dataset.qab || anchorEl.dataset.playMenuToggle || anchorEl.dataset.splitMenu || 'ribbon'}`;
+    const wasOpen = Boolean(ribbonSplitMenuEl && ribbonSplitMenuEl.dataset.anchorId === anchorKey);
+    closeRibbonSplitMenu();
+    if (wasOpen) return;
+
+    const r = anchorEl.getBoundingClientRect();
+    const isDark = state?.theme === 'dark';
+    const menu = document.createElement('div');
+    menu.className = 'st-play-dropdown-menu';
+    menu.setAttribute('role', 'menu');
+    menu.dataset.anchorId = anchorKey;
+    menu.dataset.menuKey = menuKey;
+    menu.style.position = 'fixed';
+    menu.style.left = `${Math.max(4, Math.min(window.innerWidth - 180, Math.round(r.left)))}px`;
+    menu.style.top = `${Math.round(r.bottom + 2)}px`;
+    menu.style.minWidth = '156px';
+    menu.style.padding = '3px';
+    menu.style.zIndex = '1200';
+    menu.style.background = isDark ? '#2d2d2d' : '#f7f7f7';
+    menu.style.color = isDark ? '#f0f0f0' : '#1e1e1e';
+    menu.style.border = `1px solid ${isDark ? '#4a4a4a' : '#b9b9b9'}`;
+    menu.style.boxShadow = '0 4px 12px rgba(0,0,0,0.22)';
+    menu.style.display = 'flex';
+    menu.style.flexDirection = 'column';
+    menu.style.gap = '1px';
+
+    const items = RIBBON_SPLIT_MENUS[menuKey];
+    const anchorVerb = Number(anchorEl.dataset.splitVerb || 0);
+    for (const def of items) {
+      const isSelected = Boolean(def.playMode && selectedPlayMode === def.playMode);
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.dataset.splitItemAction = def.name;
+      if (def.playMode) {
+        item.dataset.playModeChoice = def.playMode;
+        item.dataset.playAction = def.name;
+      }
+      item.title = def.tooltip;
+      item.style.display = 'flex';
+      item.style.alignItems = 'center';
+      item.style.gap = '8px';
+      item.style.padding = '5px 10px';
+      item.style.border = 'none';
+      item.style.background = isSelected ? (isDark ? '#3f4f66' : '#dcebfa') : 'transparent';
+      item.style.color = 'inherit';
+      item.style.fontSize = '12px';
+      item.style.textAlign = 'left';
+      item.style.cursor = 'pointer';
+      item.innerHTML = `${imgIcon(def.icon16, 16)}<span>${escapeHtml(def.label)}</span>`;
+      item.addEventListener('pointerenter', () => {
+        item.style.background = isDark ? '#445772' : '#cbe4fc';
+      });
+      item.addEventListener('pointerleave', () => {
+        item.style.background = isSelected ? (isDark ? '#3f4f66' : '#dcebfa') : 'transparent';
+      });
+      item.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeRibbonSplitMenu();
+        if (def.playMode) {
+          launchPlayMode(def.playMode);
+          return;
+        }
+        if (playMode && def.livePart) {
+          void spawnLivePart({
+            name: def.livePart.name,
+            nearPlayer: true,
+            shape: def.livePart.shape,
+            sx: def.livePart.sx,
+            sy: def.livePart.sy,
+            sz: def.livePart.sz,
+          });
+          return;
+        }
+        const matchedVerb = findRibbonVerb(def.name, def.label);
+        if (matchedVerb !== undefined) {
+          dispatchEvent(9, matchedVerb);
+          return;
+        }
+        if (def.insertClass) {
+          dispatchEvent(24, 0, def.insertClass);
+          return;
+        }
+        if (anchorVerb > 0) {
+          dispatchEvent(9, anchorVerb);
+        }
+      });
+      menu.appendChild(item);
+    }
+
+    document.body.appendChild(menu);
+    ribbonSplitMenuEl = menu;
+    anchorEl.setAttribute('aria-expanded', 'true');
+  }
+
+  function startPlayViewport(mode: StudioPlayMode = selectedPlayMode): void {
+    activePlayMode = mode;
+    selectedPlayMode = mode;
+    closeRibbonSplitMenu();
+    syncQabPlayButton();
     if (playMode && playIframe) {
+      sendInitModeEnvelope(mode);
       playIframe.focus();
       return;
     }
     ensureLiveChannel();
     clearLiveRoomState();
+    clearModalAnchor();
     if (outputClearOnPlay) {
       clearOutputEntries();
     }
@@ -2302,7 +2806,7 @@ export function bootStudioWasmUi(): void {
     updateTelemetryPill();
     const pid = Number(activePlaceId) > 0 ? activePlaceId : '1818';
     const placeName = state?.placeTitle || 'Baseplate';
-    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio&studioMode=play`;
+    const src = `/play-frame?placeId=${encodeURIComponent(pid)}&placeName=${encodeURIComponent(placeName)}&roomId=studio-${encodeURIComponent(pid)}&embed=studio&studioMode=${encodeURIComponent(mode)}`;
     if (playIframe) {
       playIframe.remove();
       playIframe = null;
@@ -2319,20 +2823,24 @@ export function bootStudioWasmUi(): void {
     iframe.allowFullscreen = true;
     iframe.addEventListener('load', () => {
       if (playMode && playIframe === iframe) {
+        sendInitModeEnvelope(activePlayMode);
         iframe.focus();
       }
     });
     canvas.hidden = true;
+    if (toolboxDragBypassActive) {
+      iframe.style.pointerEvents = 'none';
+    }
     viewportWrap.appendChild(iframe);
     playIframe = iframe;
     iframe.focus();
-    livePollTimer = window.setInterval(() => {
-      void pollLiveRoom();
-    }, 1500);
   }
 
   function stopPlayViewport(): void {
     playMode = false;
+    setPlayIframeDragBypass(false);
+    closeRibbonSplitMenu();
+    clearModalAnchor();
     viewportWrap.classList.toggle('is-playing', false);
     docStripEl.querySelector('[data-doctab="place"]')?.classList.remove('is-playing');
     clearLiveRoomState();
@@ -2397,6 +2905,42 @@ export function bootStudioWasmUi(): void {
     return false;
   }
 
+  function ribbonBtnRequiresSelection(b: StudioRibbonBtn): boolean {
+    const act = (b.action || b.id || '').trim();
+    const lbl = (b.label || '').trim().toLowerCase();
+    const selActions = new Set([
+      'copyAction',
+      'cutAction',
+      'duplicateSelectionAction',
+      'deleteSelectedAction',
+      'groupSelectionAction',
+      'ungroupSelectionAction',
+      'anchorAction',
+      'unionSelectionAction',
+      'intersectSelectionAction',
+      'negateSelectionAction',
+      'separateSelectionAction',
+      'editPivotAction',
+      'clearPivotAction',
+    ]);
+    if (selActions.has(act)) return true;
+    return (
+      lbl === 'copy' ||
+      lbl === 'cut' ||
+      lbl === 'duplicate' ||
+      lbl === 'delete' ||
+      lbl === 'group' ||
+      lbl === 'ungroup' ||
+      lbl === 'anchor' ||
+      lbl === 'union' ||
+      lbl === 'intersect' ||
+      lbl === 'negate' ||
+      lbl === 'separate' ||
+      lbl === 'edit pivot' ||
+      lbl === 'reset pivot'
+    );
+  }
+
   function renderRibbonBtn(b: StudioRibbonBtn, st: StudioUiState, small: boolean): string {
     const gizmoMap: Record<string, number> = {
       advArrowToolAction: 0,
@@ -2416,18 +2960,67 @@ export function bootStudioWasmUi(): void {
     const isPause = isSimPauseBtn(b.id, b.label);
     const isStop = isSimStopBtn(b.id, b.label);
     const isUnimpl = isUnimplementedRibbonBtn(b);
-    const isDisabled = isUnimpl || (running ? isStart : isPause || isStop);
-    const titleAttr = isUnimpl ? ' title="Not wired to engine yet"' : '';
+    const hasSelection = (playMode && selectedLivePartId !== null) || st.selectedId >= 100;
+    const needsSel = ribbonBtnRequiresSelection(b);
+    const isDisabled = isUnimpl || (running ? isStart : isPause || isStop) || (needsSel && !hasSelection);
+    const titleAttr = isUnimpl
+      ? ' title="Not wired to engine yet"'
+      : needsSel && !hasSelection
+        ? ' title="Select a part or instance first"'
+        : '';
+    const themeKey = st.theme === 'dark' ? 'dark' : 'light';
+    const arrowImg = `<img class="st-split-caret-img" src="/studio-icons/dropdown_arrow_${themeKey}.png" width="8" height="8" alt="" draggable="false" />`;
     const sz = small ? 16 : 32;
+    const splitKey = resolveRibbonSplitMenuKey(b.id, b.action);
+    if (splitKey === 'playGameActionGroup' && !small) {
+      const meta = playModeMeta(selectedPlayMode);
+      const disabledAttr = isDisabled ? ' disabled aria-disabled="true"' : '';
+      return `<div class="st-rib-play-split" data-play-group="1">
+        <button type="button" class="st-rib-btn st-rib-large-btn" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(meta.label)}" data-rib-action="${escapeHtml(meta.action)}" data-rib-id="playGameActionGroup"${disabledAttr} title="${escapeHtml(meta.desc)}">${imgIcon(meta.icon32, 32)}<span>${escapeHtml(meta.label)}</span></button>
+        <button type="button" class="st-rib-play-caret" data-play-menu-toggle="ribbon" data-split-menu="playGameActionGroup" data-split-verb="${b.verb}" aria-haspopup="menu" aria-expanded="false" title="Choose Play / Play Here / Run"${disabledAttr}>${arrowImg}</button>
+      </div>`;
+    }
     const iconSrc = ribbonIconUrl(b, sz);
     const cls = small ? 'st-rib-btn-small' : 'st-rib-btn st-rib-large-btn';
-    return `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    const btnHtml = `<button type="button" class="${cls}${b.active || isGizmoActive || isToolboxActive ? ' is-active' : ''}" data-rib-verb="${b.verb}" data-rib-label="${escapeHtml(b.label)}" data-rib-action="${escapeHtml(b.action || '')}" data-rib-id="${escapeHtml(b.id)}"${isDisabled ? ' disabled aria-disabled="true"' : ''}${titleAttr}>${imgIcon(iconSrc, sz)}<span>${escapeHtml(b.label)}</span></button>`;
+    if (splitKey) {
+      const disabledAttr = isDisabled ? ' disabled aria-disabled="true"' : '';
+      const splitCls = small ? 'st-rib-split is-small' : 'st-rib-split';
+      return `<div class="${splitCls}" data-split-group="${splitKey}">${btnHtml}<button type="button" class="st-rib-play-caret" data-split-menu="${splitKey}" data-split-verb="${b.verb}" aria-haspopup="menu" aria-expanded="false" title="${escapeHtml(b.label)} options"${disabledAttr}>${arrowImg}</button></div>`;
+    }
+    return btnHtml;
   }
 
   function renderRibbon(st: StudioUiState): void {
     const groups = st.ribbonGroups?.[st.activeTab] || [];
     ribbonBody.innerHTML = groups
       .map((grp) => {
+        if (grp.name === 'Snap to Grid') {
+          const btns = grp.buttons || [];
+          const rotToggleVerb = btns.find((b) => b.action === 'toggleRotateGridAction' || b.id === 'toggleRotateGridAction')?.verb ?? 0;
+          const moveToggleVerb = btns.find((b) => b.action === 'toggleDragGridAction' || b.id === 'toggleDragGridAction')?.verb ?? 0;
+          const rotStepVerb = btns.find((b) => b.action === 'setRotateIncrementAction' || b.id === 'setRotateIncrementAction')?.verb ?? 0;
+          const moveStepVerb = btns.find((b) => b.action === 'setDragGridIncrementAction' || b.id === 'setDragGridIncrementAction')?.verb ?? 0;
+          return `<div class="st-ribbon-group">
+            <div class="st-ribbon-group-btns">
+              <div class="st-snap-grid-rows">
+                <label class="st-snap-row" title="Toggle rotate snap increment">
+                  <input type="checkbox" class="st-snap-cb" data-snap-toggle="rotate" data-snap-verb="${rotToggleVerb}"${snapRotateEnabled ? ' checked' : ''} />
+                  <span class="st-snap-label">Rotate</span>
+                  <input type="number" class="st-snap-num" data-snap-step="rotate" data-snap-verb="${rotStepVerb}" min="0" max="360" step="1" value="${snapRotateStep}" aria-label="Rotate snap degrees" />
+                  <span class="st-snap-unit">°</span>
+                </label>
+                <label class="st-snap-row" title="Toggle move snap increment">
+                  <input type="checkbox" class="st-snap-cb" data-snap-toggle="move" data-snap-verb="${moveToggleVerb}"${snapMoveEnabled ? ' checked' : ''} />
+                  <span class="st-snap-label">Move</span>
+                  <input type="number" class="st-snap-num" data-snap-step="move" data-snap-verb="${moveStepVerb}" min="0" max="1000" step="0.25" value="${snapMoveStep}" aria-label="Move snap studs" />
+                  <span class="st-snap-unit">Studs</span>
+                </label>
+              </div>
+            </div>
+            <div class="st-ribbon-group-label">${escapeHtml(grp.name)}</div>
+          </div>`;
+        }
         const itemsHtml: string[] = [];
         const btns = grp.buttons || [];
         let i = 0;
@@ -2452,6 +3045,39 @@ export function bootStudioWasmUi(): void {
       })
       .join('');
 
+    ribbonBody.querySelectorAll<HTMLInputElement>('.st-snap-cb').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const kind = cb.dataset.snapToggle;
+        const verb = Number(cb.dataset.snapVerb || 0);
+        if (kind === 'rotate') snapRotateEnabled = cb.checked;
+        else if (kind === 'move') snapMoveEnabled = cb.checked;
+        dispatchEvent(9, verb, cb.checked ? '1' : '0');
+      });
+    });
+
+    ribbonBody.querySelectorAll<HTMLInputElement>('.st-snap-num').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const kind = inp.dataset.snapStep;
+        const verb = Number(inp.dataset.snapVerb || 0);
+        const parsed = Number(inp.value);
+        if (!Number.isFinite(parsed) || parsed < 0) return;
+        if (kind === 'rotate') snapRotateStep = Math.min(360, parsed);
+        else if (kind === 'move') snapMoveStep = Math.min(1000, parsed);
+        dispatchEvent(9, verb, String(kind === 'rotate' ? snapRotateStep : snapMoveStep));
+      });
+    });
+
+    ribbonBody.querySelectorAll<HTMLButtonElement>('[data-split-menu]').forEach((caret) => {
+      caret.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (caret.disabled || caret.hasAttribute('disabled')) return;
+        const menuKey = caret.dataset.splitMenu as RibbonSplitMenuKey | undefined;
+        if (menuKey && RIBBON_SPLIT_MENUS[menuKey]) {
+          openRibbonSplitMenu(menuKey, caret);
+        }
+      });
+    });
+
     ribbonBody.querySelectorAll('.st-rib-btn, .st-rib-btn-small').forEach((el) => {
       el.addEventListener('click', () => {
         const htmlEl = el as HTMLButtonElement;
@@ -2463,10 +3089,12 @@ export function bootStudioWasmUi(): void {
         const running = isSimulationRunning(state);
         if (action === 'luaToolboxAction' || id === 'luaToolboxAction' || lbl === 'Toolbox') {
           toggleToolbox();
+        } else if (action === 'simulationPlayFromCameraAction' || lbl === 'Play Here') {
+          launchPlayMode('playHere');
+        } else if (action === 'simulationRunAction' || lbl === 'Run') {
+          launchPlayMode('run');
         } else if (isSimStartBtn(id, lbl)) {
-          if (running) return;
-          startPlayViewport();
-          dispatchEvent(9, 24);
+          launchPlayMode(id === 'playGameActionGroup' ? selectedPlayMode : 'play');
         } else if (isSimPauseBtn(id, lbl)) {
           if (!running) return;
           dispatchEvent(9, verb || 24);
@@ -2488,9 +3116,18 @@ export function bootStudioWasmUi(): void {
             }
           }
         }
-        else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') dispatchEvent(14, 0, 'insert_object');
-        else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') dispatchEvent(14, 0, 'manage_plugins');
-        else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') dispatchEvent(14, 0, 'game_settings');
+        else if (action === 'toggleBasicObjectsDockAction' || lbl === 'Insert Object') {
+          setModalAnchor('insert_object', htmlEl);
+          dispatchEvent(14, 0, 'insert_object');
+        }
+        else if (action === 'managePluginsAction' || lbl === 'Manage Plugins') {
+          clearModalAnchor();
+          dispatchEvent(14, 0, 'manage_plugins');
+        }
+        else if (action === 'luaGameSettingsAction' || lbl === 'Game Settings') {
+          clearModalAnchor();
+          dispatchEvent(14, 0, 'game_settings');
+        }
         else if (
           playMode &&
           (action === 'placePartAction' ||
@@ -2598,7 +3235,19 @@ export function bootStudioWasmUi(): void {
               picker.click();
             }
           }
-        } else if ((action === 'actionColorSelector' || lbl === 'Color') && state && state.selectedId >= 100) dispatchEvent(14, state.selectedId, 'color_picker');
+        } else if (action === 'actionColorSelector' || lbl === 'Color') {
+          setModalAnchor('color_picker', htmlEl);
+          dispatchEvent(14, state && state.selectedId >= 100 ? state.selectedId : 0, 'color_picker');
+        } else if (
+          action === 'materialManagerAction' ||
+          action === 'materialManagerOpenAction' ||
+          action === 'toggleMaterialManagerAction' ||
+          lbl === 'Material Manager' ||
+          lbl === 'Material'
+        ) {
+          setModalAnchor('material_picker', htmlEl);
+          dispatchEvent(14, state && state.selectedId >= 100 ? state.selectedId : 0, 'material_picker');
+        }
         else dispatchEvent(9, verb);
       });
     });
@@ -2637,9 +3286,25 @@ export function bootStudioWasmUi(): void {
     if (accountCaretImg) {
       accountCaretImg.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
     }
+    const qabCaretImg = qabEl.querySelector('.st-qab-play-caret img.st-split-caret-img') as HTMLImageElement | null;
+    if (qabCaretImg) {
+      qabCaretImg.src = `/studio-icons/dropdown_arrow_${themeKey}.png`;
+    }
     const q = explorerFilter.trim().toLowerCase();
     const byId = new Map<number, StudioExplorerNode>();
     for (const n of st.explorer || []) byId.set(n.id, n);
+    let shouldScrollToSel = false;
+    if (st.selectedId > 0 && st.selectedId !== lastAutoExpandedSelId) {
+      lastAutoExpandedSelId = st.selectedId;
+      shouldScrollToSel = true;
+      const visited = new Set<number>();
+      let cur = byId.get(st.selectedId);
+      while (cur && cur.parentId > 0 && !visited.has(cur.parentId)) {
+        visited.add(cur.parentId);
+        expandedNodes.add(cur.parentId);
+        cur = byId.get(cur.parentId);
+      }
+    }
     const keepIds = new Set<number>();
     if (q) {
       for (const n of st.explorer || []) {
@@ -2673,7 +3338,7 @@ export function bootStudioWasmUi(): void {
           ? `<img class="st-exp-twisty-img" src="/studio-icons/explorer_${open ? 'expanded' : 'collapsed'}_${themeKey}.png" alt="" />`
           : '';
         rows.push(
-          `<div class="st-exp-row${isSel ? ' is-selected' : ''}" data-exp-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
+          `<div class="st-exp-row${isSel ? ' is-selected' : ''}" data-exp-id="${n.id}" data-explorer-id="${n.id}" style="padding-left:${depth * 14 + 4}px">
             <span class="st-exp-twisty" data-twisty-id="${n.id}">${twistyHtml}</span>
             ${classSpriteHtml(n.className, n.icon, 'st-exp-icon')}
             <span class="st-exp-name">${escapeHtml(n.name)}</span>
@@ -2698,6 +3363,9 @@ export function bootStudioWasmUi(): void {
     };
     walk(0, 0);
     explorerTree.innerHTML = rows.join('');
+    if (shouldScrollToSel) {
+      explorerTree.querySelector('.st-exp-row.is-selected')?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function renderProperties(st: StudioUiState): void {
@@ -2712,7 +3380,7 @@ export function bootStudioWasmUi(): void {
           <div class="st-prop-row"><div class="st-prop-key">Name</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-name="1" value="${escapeHtml(live.name)}" /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Position</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="pos" value="${escapeHtml(posStr)}" /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Size</div><div class="st-prop-val"><input class="st-prop-input" data-live-prop-vec="size" value="${escapeHtml(sizeStr)}" /></div></div>
-          <div class="st-prop-row"><div class="st-prop-key">Color</div><div class="st-prop-val"><label class="st-prop-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="color" id="st-live-prop-color" value="${hex}" style="width:16px;height:16px;padding:0;border:none;background:none;cursor:pointer" /><span>${live.r}, ${live.g}, ${live.b}</span></label></div></div>
+          <div class="st-prop-row"><div class="st-prop-key">Color</div><div class="st-prop-val"><label class="st-prop-btn"><input type="color" id="st-live-prop-color" value="${hex}" style="width:16px;height:16px;padding:0;border:none;background:none;cursor:pointer" /><span>${live.r}, ${live.g}, ${live.b}</span></label></div></div>
           <div class="st-prop-row"><div class="st-prop-key">Anchored</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-anchored"${live.anchored ? ' checked' : ''} /></div></div>
           <div class="st-prop-row"><div class="st-prop-key">CanCollide</div><div class="st-prop-val"><input type="checkbox" id="st-live-prop-collide"${live.canCollide ? ' checked' : ''} /></div></div>
         `;
@@ -2753,7 +3421,7 @@ export function bootStudioWasmUi(): void {
     const selPart = (st.parts || []).find((p) => p.id === st.selectedId);
     const props = st.properties || [];
     if (!props.length) {
-      propsBody.innerHTML = '<div style="padding:10px;color:var(--st-muted)">Select an instance in Explorer or the 3D viewport.</div>';
+      propsBody.innerHTML = '<div class="st-tb-empty">Select an instance in Explorer or the 3D viewport.</div>';
       return;
     }
 
@@ -2813,10 +3481,12 @@ export function bootStudioWasmUi(): void {
     document.getElementById('st-prop-collide')?.addEventListener('change', (ev) => {
       dispatchEvent(19, pid, `canCollide=${(ev.target as HTMLInputElement).checked ? '1' : '0'}`);
     });
-    document.getElementById('st-prop-color-btn')?.addEventListener('click', () => {
+    document.getElementById('st-prop-color-btn')?.addEventListener('click', (ev) => {
+      setModalAnchor('color_picker', ev.currentTarget as HTMLElement);
       dispatchEvent(14, pid, 'color_picker');
     });
-    document.getElementById('st-prop-mat-btn')?.addEventListener('click', () => {
+    document.getElementById('st-prop-mat-btn')?.addEventListener('click', (ev) => {
+      setModalAnchor('material_picker', ev.currentTarget as HTMLElement);
       dispatchEvent(14, pid, 'material_picker');
     });
   }
@@ -2866,9 +3536,14 @@ export function bootStudioWasmUi(): void {
     const running = isSimulationRunning(st);
     if (undoBtn && st.canUndo !== undefined) undoBtn.disabled = !st.canUndo;
     if (redoBtn && st.canRedo !== undefined) redoBtn.disabled = !st.canRedo;
+    const qabPlayMenuBtn = qabEl.querySelector('[data-qab="play-menu"]') as HTMLButtonElement | null;
     if (qabPlayBtn) {
       qabPlayBtn.disabled = running;
       qabPlayBtn.setAttribute('aria-disabled', running ? 'true' : 'false');
+    }
+    if (qabPlayMenuBtn) {
+      qabPlayMenuBtn.disabled = running;
+      qabPlayMenuBtn.setAttribute('aria-disabled', running ? 'true' : 'false');
     }
     if (qabStopBtn) {
       qabStopBtn.disabled = !running;
@@ -2884,6 +3559,20 @@ export function bootStudioWasmUi(): void {
       .join('');
     tabsEl.querySelectorAll('[data-tab-idx]').forEach((el) => {
       el.addEventListener('click', () => {
+        if (state?.fileMenuOpen) {
+          state.fileMenuOpen = false;
+          fileMenuLayer.hidden = true;
+          fileMenuLayer.innerHTML = '';
+          fileBtn.setAttribute('aria-expanded', 'false');
+          dispatchEvent(1, 0, '0');
+        }
+        if (state?.accountMenuOpen) {
+          state.accountMenuOpen = false;
+          accountMenuLayer.hidden = true;
+          accountMenuLayer.innerHTML = '';
+          accountBtn.setAttribute('aria-expanded', 'false');
+          dispatchEvent(2, 0, '0');
+        }
         dispatchEvent(8, Number((el as HTMLElement).dataset.tabIdx || 0));
       });
     });
@@ -2893,6 +3582,28 @@ export function bootStudioWasmUi(): void {
     startSection.hidden = !onStart;
     editorSection.hidden = onStart;
     qabEl.hidden = onStart;
+    if (!onStart && qabEl.dataset.qabShown !== '1') {
+      qabEl.dataset.qabShown = '1';
+      // Ensure QAB icons are freshly mounted after leaving display:none so WebKitGTK paints them immediately.
+      const qabIconUrls: Record<string, string | undefined> = {
+        new: ICON_MAP.qab.fileNewAction?.icon16,
+        undo: ICON_MAP.qab.undoAction?.icon16,
+        redo: ICON_MAP.qab.redoAction?.icon16,
+        play: playModeMeta(selectedPlayMode).icon16,
+        stop: ICON_MAP.qab.simulationStopAction?.icon16,
+      };
+      for (const [key, iconUrl] of Object.entries(qabIconUrls)) {
+        const btn = qabEl.querySelector(`[data-qab="${key}"]`) as HTMLButtonElement | null;
+        if (btn && iconUrl) {
+          btn.innerHTML = imgIcon(iconUrl, 16);
+          const im = btn.querySelector('img');
+          if (im) {
+            im.decoding = 'sync';
+            im.loading = 'eager';
+          }
+        }
+      }
+    }
     tabsEl.style.visibility = onStart ? 'hidden' : 'visible';
     collabBtn.style.visibility = onStart ? 'hidden' : 'visible';
 
@@ -2935,10 +3646,15 @@ export function bootStudioWasmUi(): void {
     renderFileMenu(st);
     renderAccountMenu(st);
 
+    const activeModalName = st.activeModal || '';
+    if (!activeModalName || (modalAnchorRect && modalAnchorRect.modalName !== activeModalName)) {
+      modalAnchorRect = null;
+    }
     renderStudioModal(modalLayer, st, dispatchEvent, {
       wasmBytes: wasmByteLength,
       onOpenFile: () => void nativeInput?.openFile(),
       onSaveFile: () => void nativeInput?.saveFile(false),
+      anchorRect: modalAnchorRect?.modalName === activeModalName ? modalAnchorRect.rect : null,
     });
     renderContextMenu(ctxLayer, st, dispatchEvent, {
       onCopy: () => void nativeInput?.copySelection(),
@@ -3010,6 +3726,7 @@ export function bootStudioWasmUi(): void {
       ev.stopPropagation();
       const id = Number(addBtn.dataset.expAdd || 0);
       selectedLivePartId = null;
+      setModalAnchor('insert_object', addBtn);
       dispatchEvent(10, id);
       dispatchEvent(14, 0, 'insert_object');
       return;
@@ -3101,49 +3818,52 @@ export function bootStudioWasmUi(): void {
     dispatchEvent(7);
   });
 
+  window.addEventListener('dragend', () => {
+    setPlayIframeDragBypass(false);
+  });
+  window.addEventListener('drop', () => {
+    setPlayIframeDragBypass(false);
+  });
+
   viewportWrap.addEventListener('dragover', (ev) => {
     if (!ev.dataTransfer?.types?.includes('application/x-roblox-toolbox')) return;
     ev.preventDefault();
     ev.dataTransfer.dropEffect = 'copy';
   });
   viewportWrap.addEventListener('drop', (ev) => {
+    setPlayIframeDragBypass(false);
     const raw = ev.dataTransfer?.getData('application/x-roblox-toolbox');
     if (!raw) return;
     ev.preventDefault();
     try {
       const item = JSON.parse(raw) as ToolboxItem;
+      if (playMode) {
+        const rect = viewportWrap.getBoundingClientRect();
+        const u = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0.5;
+        const v = rect.height > 0 ? Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)) : 0.5;
+        const cat = item.category || toolboxCtrl?.getState().category || 'models';
+        const assetId = Number(item.assetId || 0);
+        const cleanName = String(item.name || '').trim().slice(0, 63);
+        sendBridgeMessage('insert_rbxm', {
+          u,
+          v,
+          ...(assetId > 0 ? { assetId } : {}),
+          name: cleanName || (assetId > 0 ? `Asset_${assetId}` : 'InsertedModel'),
+          item: {
+            ...item,
+            category: cat,
+            assetId,
+            name: cleanName || item.name,
+          },
+        });
+        toolboxCtrl?.recordRecent({ ...item, category: cat });
+        return;
+      }
       const pt = raycastGroundPlane(ev.clientX, ev.clientY);
       void insertToolboxItem(item, pt.x, pt.y, pt.z);
     } catch {
       logOutput('Failed to parse dropped Toolbox item payload');
     }
-  });
-
-  tbTabsEl.addEventListener('click', (ev) => {
-    const btn = (ev.target as HTMLElement).closest('[data-tb-tab]') as HTMLElement | null;
-    if (!btn) return;
-    toolboxTab = (btn.dataset.tbTab as ToolboxTab) || 'marketplace';
-    if (toolboxTab === 'recent') renderToolbox();
-    else void fetchToolboxItems();
-  });
-
-  tbCatSelect.addEventListener('change', () => {
-    toolboxCat = (tbCatSelect.value as ToolboxCategory) || 'models';
-    toolboxItems = [];
-    void fetchToolboxItems();
-  });
-
-  tbSearchInput.addEventListener('input', () => {
-    toolboxQuery = tbSearchInput.value;
-    if (toolboxTab === 'recent') {
-      renderToolbox();
-      return;
-    }
-    if (toolboxDebounce !== null) window.clearTimeout(toolboxDebounce);
-    toolboxDebounce = window.setTimeout(() => {
-      toolboxDebounce = null;
-      void fetchToolboxItems();
-    }, 180);
   });
 
   qabEl.addEventListener('click', (ev) => {
@@ -3157,9 +3877,10 @@ export function bootStudioWasmUi(): void {
     } else if (cmd === 'undo') dispatchEvent(20);
     else if (cmd === 'redo') dispatchEvent(21);
     else if (cmd === 'play') {
-      if (running) return;
-      startPlayViewport();
-      dispatchEvent(9, 24);
+      launchPlayMode(selectedPlayMode);
+    } else if (cmd === 'play-menu') {
+      ev.stopPropagation();
+      openRibbonSplitMenu('playGameActionGroup', btn);
     } else if (cmd === 'stop') {
       if (!running) return;
       stopPlayViewport();
@@ -3227,7 +3948,7 @@ export function bootStudioWasmUi(): void {
     const startX = ev.clientX;
     const startW = leftDockWidth;
     const onMove = (me: PointerEvent) => {
-      leftDockWidth = Math.max(196, Math.min(440, startW + (me.clientX - startX)));
+      leftDockWidth = Math.max(240, Math.min(440, startW + (me.clientX - startX)));
       leftCol.style.flexBasis = `${leftDockWidth}px`;
       leftCol.style.width = `${leftDockWidth}px`;
     };
@@ -3403,11 +4124,13 @@ export function bootStudioWasmUi(): void {
   document.addEventListener('click', () => {
     closeOutputOptsMenu();
     closeOutputCtxMenu();
+    closeRibbonSplitMenu();
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       closeOutputOptsMenu();
       closeOutputCtxMenu();
+      closeRibbonSplitMenu();
     }
   });
 

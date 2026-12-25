@@ -100,6 +100,10 @@ void hw_etui_render_sparkline(const hw_etui_theme *t, const double *values, size
                               hw_etui_tone tone, char *out, size_t cap);
 size_t hw_etui_render_hbar_chart(const hw_etui_theme *t, const hw_etui_hbar_item *items, size_t n_items, int width,
                                  char *const *out_lines, size_t line_cap);
+size_t hw_etui_render_braille_chart(const hw_etui_theme *t, const double *values, size_t n_values, int width,
+                                    int height, double min_val, double max_val, hw_etui_tone tone,
+                                    const char *(*fmt_y)(double val, char *buf, size_t cap), char *const *out_lines,
+                                    size_t max_lines, size_t line_cap);
 void hw_etui_render_box(FILE *out, const hw_etui_theme *t, const char *title, const char *subtitle,
                         const char *const *lines, size_t n_lines, hw_etui_tone tone);
 void hw_etui_render_table(const hw_etui_table *tbl);

@@ -44,6 +44,21 @@ export interface GlCameraState {
   pitch: number;
 }
 
+export interface StudioPartMeshSpec {
+  meshUrl: string;
+  textureUrl?: string;
+  scale?: [number, number, number];
+}
+
+export interface StudioSkyboxFacesSpec {
+  bk?: string;
+  dn?: string;
+  ft?: string;
+  lf?: string;
+  rt?: string;
+  up?: string;
+}
+
 export interface StudioWebGLViewportHandle {
   render: (st: GlStudioState) => void;
   orbit: (dyaw: number, dpitch: number) => void;
@@ -54,6 +69,8 @@ export interface StudioWebGLViewportHandle {
   raycastGround: (clientX: number, clientY: number) => { x: number; y: number; z: number };
   getCameraState: () => GlCameraState;
   getStats: () => { backend: 'webgl2' | 'unavailable'; drawCalls: number; partCount: number };
+  setPartMesh: (partId: number, spec: StudioPartMeshSpec | null) => void;
+  setSkyboxFaces: (faces: StudioSkyboxFacesSpec) => void;
   destroy: () => void;
 }
 
@@ -276,6 +293,149 @@ function createProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string)
     throw new Error(`program link error: ${info}`);
   }
   return prog;
+}
+
+function parseRobloxMesh(buffer: ArrayBuffer): Float32Array | null {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length < 12) return null;
+
+  // Find end of header line ("version X.XX\n" or "\r\n")
+  let nl = -1;
+  const maxHdr = Math.min(bytes.length, 32);
+  for (let i = 0; i < maxHdr; i++) {
+    if (bytes[i] === 0x0a) {
+      nl = i;
+      break;
+    }
+  }
+  if (nl < 0) return null;
+
+  let version = '';
+  for (let i = 0; i < nl; i++) {
+    if (bytes[i] !== 0x0d) version += String.fromCharCode(bytes[i]);
+  }
+  version = version.trim();
+
+  // ASCII formats: version 1.00 (positions scaled by 0.5, V flipped) & version 1.01 (unscaled, V flipped)
+  if (version === 'version 1.00' || version === 'version 1.01') {
+    const text = new TextDecoder('ascii').decode(bytes.subarray(nl + 1));
+    const lines = text.split(/\r?\n/);
+    const numFaces = parseInt((lines[0] || '').trim(), 10);
+    if (!Number.isFinite(numFaces) || numFaces <= 0) return null;
+    const posScale = version === 'version 1.00' ? 0.5 : 1.0;
+    const body = lines.slice(1).join(' ');
+    const re = /\[\s*([^\]]+?)\s*\]/g;
+    const tuples: number[][] = [];
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(body)) !== null) {
+      const parts = m[1].split(',').map((s) => parseFloat(s.trim()));
+      tuples.push([parts[0] || 0, parts[1] || 0, parts[2] || 0]);
+    }
+    const maxVerts = numFaces * 3;
+    const vertCount = Math.min(maxVerts, Math.floor(tuples.length / 3));
+    if (vertCount <= 0) return null;
+    const out = new Float32Array(vertCount * 8);
+    for (let i = 0; i < vertCount; i++) {
+      const pos = tuples[i * 3];
+      const norm = tuples[i * 3 + 1];
+      const uv = tuples[i * 3 + 2];
+      const base = i * 8;
+      out[base] = pos[0] * posScale;
+      out[base + 1] = pos[1] * posScale;
+      out[base + 2] = pos[2] * posScale;
+      out[base + 3] = norm[0];
+      out[base + 4] = norm[1];
+      out[base + 5] = norm[2];
+      out[base + 6] = uv[0];
+      out[base + 7] = 1.0 - uv[1];
+    }
+    return out;
+  }
+
+  // Binary formats: version 2.00/2.01 (12-byte header) & version 3.00/3.01 (16-byte header)
+  const bodyStart = nl + 1;
+  const dv = new DataView(buffer, bodyStart);
+
+  if (version === 'version 2.00' || version === 'version 2.01') {
+    if (dv.byteLength < 12) return null;
+    const headerSize = dv.getUint16(0, true);
+    const vertexSize = dv.getUint8(2);
+    const faceSize = dv.getUint8(3);
+    const numVerts = dv.getUint32(4, true);
+    const numFaces = dv.getUint32(8, true);
+    if (headerSize < 12 || vertexSize < 32 || faceSize < 12) return null;
+    const vertsStart = headerSize;
+    const facesStart = vertsStart + numVerts * vertexSize;
+    if (facesStart + numFaces * faceSize > dv.byteLength) return null;
+    const out = new Float32Array(numFaces * 3 * 8);
+    let oi = 0;
+    for (let f = 0; f < numFaces; f++) {
+      const fo = facesStart + f * faceSize;
+      for (let k = 0; k < 3; k++) {
+        const idx = dv.getUint32(fo + k * 4, true);
+        if (idx >= numVerts) return null;
+        const vo = vertsStart + idx * vertexSize;
+        out[oi++] = dv.getFloat32(vo, true);
+        out[oi++] = dv.getFloat32(vo + 4, true);
+        out[oi++] = dv.getFloat32(vo + 8, true);
+        out[oi++] = dv.getFloat32(vo + 12, true);
+        out[oi++] = dv.getFloat32(vo + 16, true);
+        out[oi++] = dv.getFloat32(vo + 20, true);
+        out[oi++] = dv.getFloat32(vo + 24, true);
+        out[oi++] = dv.getFloat32(vo + 28, true);
+      }
+    }
+    return out;
+  }
+
+  if (version === 'version 3.00' || version === 'version 3.01') {
+    if (dv.byteLength < 16) return null;
+    const headerSize = dv.getUint16(0, true);
+    const vertexSize = dv.getUint8(2);
+    const faceSize = dv.getUint8(3);
+    const lodSize = dv.getUint16(4, true);
+    const numLods = dv.getUint16(6, true);
+    const numVerts = dv.getUint32(8, true);
+    const numFaces = dv.getUint32(12, true);
+    if (headerSize < 16 || vertexSize < 32 || faceSize < 12) return null;
+    const vertsStart = headerSize;
+    const facesStart = vertsStart + numVerts * vertexSize;
+    const lodsStart = facesStart + numFaces * faceSize;
+    if (facesStart + numFaces * faceSize > dv.byteLength) return null;
+
+    let firstFace = 0;
+    let faceCount = numFaces;
+    if (numLods >= 2 && lodSize >= 4 && lodsStart + 8 <= dv.byteLength) {
+      const lod0 = dv.getUint32(lodsStart, true);
+      const lod1 = dv.getUint32(lodsStart + lodSize, true);
+      if (lod1 > lod0 && lod1 <= numFaces) {
+        firstFace = lod0;
+        faceCount = lod1 - lod0;
+      }
+    }
+
+    const out = new Float32Array(faceCount * 3 * 8);
+    let oi = 0;
+    for (let f = 0; f < faceCount; f++) {
+      const fo = facesStart + (firstFace + f) * faceSize;
+      for (let k = 0; k < 3; k++) {
+        const idx = dv.getUint32(fo + k * 4, true);
+        if (idx >= numVerts) return null;
+        const vo = vertsStart + idx * vertexSize;
+        out[oi++] = dv.getFloat32(vo, true);
+        out[oi++] = dv.getFloat32(vo + 4, true);
+        out[oi++] = dv.getFloat32(vo + 8, true);
+        out[oi++] = dv.getFloat32(vo + 12, true);
+        out[oi++] = dv.getFloat32(vo + 16, true);
+        out[oi++] = dv.getFloat32(vo + 20, true);
+        out[oi++] = dv.getFloat32(vo + 24, true);
+        out[oi++] = dv.getFloat32(vo + 28, true);
+      }
+    }
+    return out;
+  }
+
+  return null;
 }
 
 function uploadMesh(
@@ -562,11 +722,18 @@ uniform float uAlpha;
 uniform vec3 uCamPos;
 uniform int uTopStuds;
 uniform int uTopDecal;
+uniform int uUseTex;
 uniform int uUnlit;
 uniform sampler2D uStudTex;
 uniform sampler2D uDecalTex;
+uniform sampler2D uMeshTex;
 void main() {
   vec3 col = uColor;
+  if (uUseTex == 1) {
+    vec4 t = texture(uMeshTex, vUv);
+    if (t.a < 0.05) discard;
+    col = t.rgb;
+  }
   vec3 n = normalize(vNorm);
   if (n.y > 0.7 && uTopStuds == 1) {
     // studs.png is a 2x2 stud tile (128x128 from studs.dds) -> 0.5 UV per stud
@@ -649,6 +816,8 @@ export function createStudioWebGLViewport(
       raycastGround: () => ({ x: 0, y: 0.5, z: 0 }),
       getCameraState: () => ({ ...cam }),
       getStats: () => ({ backend: 'unavailable', drawCalls: 0, partCount: 0 }),
+      setPartMesh: () => {},
+      setSkyboxFaces: () => {},
       destroy: () => {},
     };
   }
@@ -681,15 +850,34 @@ export function createStudioWebGLViewport(
     camPos: gl.getUniformLocation(partProg, 'uCamPos'),
     topStuds: gl.getUniformLocation(partProg, 'uTopStuds'),
     topDecal: gl.getUniformLocation(partProg, 'uTopDecal'),
+    useTex: gl.getUniformLocation(partProg, 'uUseTex'),
     unlit: gl.getUniformLocation(partProg, 'uUnlit'),
     studTex: gl.getUniformLocation(partProg, 'uStudTex'),
     decalTex: gl.getUniformLocation(partProg, 'uDecalTex'),
+    meshTex: gl.getUniformLocation(partProg, 'uMeshTex'),
   };
   const uLine = {
     vp: gl.getUniformLocation(lineProg, 'uVP'),
     model: gl.getUniformLocation(lineProg, 'uModel'),
     color: gl.getUniformLocation(lineProg, 'uColor'),
   };
+
+  let lastState: GlStudioState | null = null;
+  let repaint: (() => void) | null = null;
+  let destroyed = false;
+
+  interface PartMeshEntry {
+    meshUrl: string;
+    textureUrl?: string;
+    scale: [number, number, number];
+    mesh: MeshBuf | null;
+    tex: WebGLTexture | null;
+  }
+  const partMeshes = new Map<number, PartMeshEntry>();
+  const meshCache = new Map<string, MeshBuf>();
+  const meshInflight = new Set<string>();
+  const texCache = new Map<string, WebGLTexture>();
+  const texInflight = new Set<string>();
 
   // Load real Roblox studs.png with hardware mipmaps + anisotropic filtering
   const studTex = gl.createTexture()!;
@@ -711,6 +899,7 @@ export function createStudioWebGLViewport(
     if (anisoExt && maxAniso > 0) {
       gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
     }
+    repaint?.();
   };
 
   // Authentic Roblox SpawnLocation decal extracted from RobloxStudio.app (zero studs)
@@ -727,41 +916,160 @@ export function createStudioWebGLViewport(
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    repaint?.();
   };
 
   // Load real Roblox sky512 cubemap (?v=2 busts edge/browser cache for rotated up/dn faces)
   const skyTex = gl.createTexture()!;
   let hasSky = false;
+  let skyGen = 0;
   gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
-  const skyFaces: Array<{ target: number; file: string }> = [
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_X, file: '/studio-textures/sky512_rt.jpg?v=2' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_X, file: '/studio-textures/sky512_lf.jpg?v=2' },
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Y, file: '/studio-textures/sky512_up.jpg?v=2' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, file: '/studio-textures/sky512_dn.jpg?v=2' },
-    { target: gl.TEXTURE_CUBE_MAP_POSITIVE_Z, file: '/studio-textures/sky512_bk.jpg?v=2' },
-    { target: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, file: '/studio-textures/sky512_ft.jpg?v=2' },
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  const SKY_FACE_TARGETS: Record<keyof StudioSkyboxFacesSpec, number> = {
+    rt: gl.TEXTURE_CUBE_MAP_POSITIVE_X,
+    lf: gl.TEXTURE_CUBE_MAP_NEGATIVE_X,
+    up: gl.TEXTURE_CUBE_MAP_POSITIVE_Y,
+    dn: gl.TEXTURE_CUBE_MAP_NEGATIVE_Y,
+    bk: gl.TEXTURE_CUBE_MAP_POSITIVE_Z,
+    ft: gl.TEXTURE_CUBE_MAP_NEGATIVE_Z,
+  };
+  const skyFaces: Array<{ key: keyof StudioSkyboxFacesSpec; target: number; file: string }> = [
+    { key: 'rt', target: SKY_FACE_TARGETS.rt, file: '/studio-textures/sky512_rt.jpg?v=2' },
+    { key: 'lf', target: SKY_FACE_TARGETS.lf, file: '/studio-textures/sky512_lf.jpg?v=2' },
+    { key: 'up', target: SKY_FACE_TARGETS.up, file: '/studio-textures/sky512_up.jpg?v=2' },
+    { key: 'dn', target: SKY_FACE_TARGETS.dn, file: '/studio-textures/sky512_dn.jpg?v=2' },
+    { key: 'bk', target: SKY_FACE_TARGETS.bk, file: '/studio-textures/sky512_bk.jpg?v=2' },
+    { key: 'ft', target: SKY_FACE_TARGETS.ft, file: '/studio-textures/sky512_ft.jpg?v=2' },
   ];
+  const initSkyGen = skyGen;
   let loadedSkyFaces = 0;
   for (const f of skyFaces) {
     gl.texImage2D(f.target, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([140, 185, 230, 255]));
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.src = f.file;
     img.onload = () => {
+      if (destroyed || initSkyGen !== skyGen) return;
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
       gl.texImage2D(f.target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
       loadedSkyFaces++;
       if (loadedSkyFaces === 6) {
+        hasSky = true;
+        repaint?.();
+      }
+    };
+  }
+
+  const setSkyboxFaces = (faces: StudioSkyboxFacesSpec) => {
+    const gen = ++skyGen;
+    const keys: Array<keyof StudioSkyboxFacesSpec> = ['rt', 'lf', 'up', 'dn', 'bk', 'ft'];
+    for (const key of keys) {
+      const url = faces[key];
+      if (!url) continue;
+      const target = SKY_FACE_TARGETS[key];
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (destroyed || gen !== skyGen) return;
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, skyTex);
+        gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
         hasSky = true;
-      }
-    };
-  }
+        repaint?.();
+      };
+      img.onerror = () => {
+        console.warn(`[StudioWebGLViewport] skybox face '${key}' failed to load: ${url}`);
+      };
+      img.src = url;
+    }
+  };
 
-  let lastState: GlStudioState | null = null;
+  const setPartMesh = (partId: number, spec: StudioPartMeshSpec | null) => {
+    if (!spec) {
+      partMeshes.delete(partId);
+      repaint?.();
+      return;
+    }
+    const scale: [number, number, number] = spec.scale ? [...spec.scale] : [1, 1, 1];
+    const entry: PartMeshEntry = {
+      meshUrl: spec.meshUrl,
+      textureUrl: spec.textureUrl,
+      scale,
+      mesh: meshCache.get(spec.meshUrl) || null,
+      tex: spec.textureUrl ? texCache.get(spec.textureUrl) || null : null,
+    };
+    partMeshes.set(partId, entry);
+    if (entry.mesh) repaint?.();
+
+    if (!entry.mesh && !meshInflight.has(spec.meshUrl)) {
+      meshInflight.add(spec.meshUrl);
+      fetch(spec.meshUrl)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((buf) => {
+          if (destroyed) return;
+          const verts = parseRobloxMesh(buf);
+          if (!verts || verts.length === 0) {
+            console.warn(`[StudioWebGLViewport] unsupported or invalid .mesh: ${spec.meshUrl}`);
+            return;
+          }
+          const uploaded = uploadMesh(gl, verts, 8);
+          meshCache.set(spec.meshUrl, uploaded);
+          for (const pm of partMeshes.values()) {
+            if (pm.meshUrl === spec.meshUrl) pm.mesh = uploaded;
+          }
+          repaint?.();
+        })
+        .catch((err) => {
+          console.warn(`[StudioWebGLViewport] failed to load mesh ${spec.meshUrl}:`, err);
+        })
+        .finally(() => {
+          meshInflight.delete(spec.meshUrl);
+        });
+    }
+
+    if (spec.textureUrl && !entry.tex && !texInflight.has(spec.textureUrl)) {
+      const texUrl = spec.textureUrl;
+      texInflight.add(texUrl);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        texInflight.delete(texUrl);
+        if (destroyed) return;
+        const tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        if (anisoExt && maxAniso > 0) {
+          gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+        }
+        texCache.set(texUrl, tex);
+        for (const pm of partMeshes.values()) {
+          if (pm.textureUrl === texUrl) pm.tex = tex;
+        }
+        repaint?.();
+      };
+      img.onerror = () => {
+        texInflight.delete(texUrl);
+        console.warn(`[StudioWebGLViewport] failed to load mesh texture: ${texUrl}`);
+      };
+      img.src = texUrl;
+    }
+  };
   let lastVP = mat4Identity();
   let lastInvVP = mat4Identity();
   let lastDrawCalls = 0;
@@ -1161,6 +1469,8 @@ export function createStudioWebGLViewport(
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, decalTex);
     gl.uniform1i(uPart.decalTex, 1);
+    gl.uniform1i(uPart.meshTex, 2);
+    gl.uniform1i(uPart.useTex, 0);
 
     const parts = st.parts || [];
     let selectedPart: GlStudioPart | null = null;
@@ -1181,17 +1491,41 @@ export function createStudioWebGLViewport(
 
     for (const p of renderList) {
       if (p.id === st.selectedId && !isBaseplatePart(p)) selectedPart = p;
+      const custom = partMeshes.get(p.id);
       const isSpawn = p.className === 'SpawnLocation';
-      const wantStuds = !isSpawn && (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat');
+      const wantStuds = !custom?.mesh && !isSpawn && (p.className === 'Part' || p.className === 'Seat' || p.className === 'VehicleSeat');
       const alpha = clamp(1 - (p.transparency || 0), 0, 1);
       gl.depthMask(alpha > 0.98);
       const rot = partRotations.get(p.id) || [0, 0, 0];
+      if (custom?.mesh) {
+        const sc = custom.scale;
+        const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], sc[0], sc[1], sc[2]);
+        gl.uniformMatrix4fv(uPart.model, false, model);
+        gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
+        gl.uniform1f(uPart.alpha, alpha);
+        gl.uniform1i(uPart.topStuds, 0);
+        gl.uniform1i(uPart.topDecal, 0);
+        if (custom.tex) {
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, custom.tex);
+          gl.uniform1i(uPart.useTex, 1);
+        } else {
+          gl.uniform1i(uPart.useTex, 0);
+        }
+        gl.disable(gl.CULL_FACE);
+        gl.bindVertexArray(custom.mesh.vao);
+        gl.drawArrays(custom.mesh.mode, 0, custom.mesh.count);
+        gl.enable(gl.CULL_FACE);
+        draws++;
+        continue;
+      }
       const model = mat4FromTRSEuler(p.x, p.y, p.z, rot[0], rot[1], rot[2], p.sx, p.sy, p.sz);
       gl.uniformMatrix4fv(uPart.model, false, model);
       gl.uniform3f(uPart.color, p.r / 255, p.g / 255, p.b / 255);
       gl.uniform1f(uPart.alpha, alpha);
       gl.uniform1i(uPart.topStuds, wantStuds ? 1 : 0);
       gl.uniform1i(uPart.topDecal, isSpawn ? 1 : 0);
+      gl.uniform1i(uPart.useTex, 0);
       let mesh = boxMesh;
       if (p.className === 'WedgePart') mesh = wedgeMesh;
       else if (p.className === 'Sphere' || p.className === 'Ball') mesh = sphereMesh;
@@ -1221,6 +1555,7 @@ export function createStudioWebGLViewport(
         gl.uniformMatrix4fv(uPart.vp, false, lastVP);
         gl.uniform1i(uPart.topStuds, 0);
         gl.uniform1i(uPart.topDecal, 0);
+        gl.uniform1i(uPart.useTex, 0);
         gl.uniform1i(uPart.unlit, 1);
 
         const hScale = getGizmoScale(sp);
@@ -1292,6 +1627,9 @@ export function createStudioWebGLViewport(
 
     lastDrawCalls = draws;
   };
+  repaint = () => {
+    if (lastState) render(lastState);
+  };
 
   return {
     render,
@@ -1339,7 +1677,10 @@ export function createStudioWebGLViewport(
     },
     getCameraState: () => ({ ...cam }),
     getStats: () => ({ backend: 'webgl2', drawCalls: lastDrawCalls, partCount: lastState?.parts?.length ?? 0 }),
+    setPartMesh,
+    setSkyboxFaces,
     destroy: () => {
+      destroyed = true;
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
