@@ -4168,6 +4168,8 @@ export function bootStudioWasmUi(): void {
     let previewExclude = new Set<number>();
     let lastClientX = startEv.clientX;
     let lastClientY = startEv.clientY;
+    let dropClientX = startEv.clientX;
+    let dropClientY = startEv.clientY;
     let curInViewport = false;
 
     const deletePreview = () => {
@@ -4231,13 +4233,11 @@ export function bootStudioWasmUi(): void {
         return;
       }
       const rootId = st.selectedId > 0 ? st.selectedId : newParts[0].id;
-      if (cancelled || finished) {
-        if (cancelled) {
-          exp?.rbx_studio_wasm_ui_event(10, rootId, writeScratchString(''));
-          exp?.rbx_studio_wasm_ui_event(9, 26, writeScratchString(''));
-          lastRenderKey = '';
-          renderUi();
-        }
+      if (cancelled) {
+        exp?.rbx_studio_wasm_ui_event(10, rootId, writeScratchString(''));
+        exp?.rbx_studio_wasm_ui_event(9, 26, writeScratchString(''));
+        lastRenderKey = '';
+        renderUi();
         return;
       }
       previewRootId = rootId;
@@ -4252,6 +4252,12 @@ export function bootStudioWasmUi(): void {
         hsy: p.sy * 0.5,
       }));
       previewExclude = new Set(newParts.map((p) => p.id));
+      if (finished) {
+        // User released over the viewport while the async fetch was in flight.
+        movePreviewToCursor(dropClientX, dropClientY);
+        notifyExplorerInserted(rootId);
+        return;
+      }
       if (!isInsideViewport(lastClientX, lastClientY)) {
         deletePreview();
       } else {
@@ -4313,6 +4319,8 @@ export function bootStudioWasmUi(): void {
 
     const onUp = (ev: PointerEvent) => {
       finished = true;
+      dropClientX = ev.clientX;
+      dropClientY = ev.clientY;
       const inVp = isInsideViewport(ev.clientX, ev.clientY);
       const inTb = isInsideToolbox(ev.clientX, ev.clientY);
       cleanup();

@@ -408,6 +408,9 @@ const SCOPED_CSS = `
   text-align: left;
   cursor: pointer;
   outline: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  touch-action: none;
   transition: background 0.1s ease, box-shadow 0.1s ease;
 }
 
@@ -1664,7 +1667,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
             ? `<img src="${escapeHtml(thumbUrl)}" alt="" loading="${idx < 12 ? 'eager' : 'lazy'}" decoding="async" draggable="false" data-tb-thumb-url="${escapeHtml(thumbUrl)}" data-tb-fallback="${escapeHtml(itemFallback)}" />`
             : `<img src="${escapeHtml(itemFallback || fallbackSrc)}" alt="" draggable="false" class="is-fallback" />`;
           return `
-            <div class="st-tb-card" role="button" tabindex="0" draggable="true" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
+            <div class="st-tb-card" role="button" tabindex="0" draggable="${opts.onPointerDrag && !isAudioView ? 'false' : 'true'}" data-tb-idx="${idx}" title="${escapeHtml(it.name)} by ${escapeHtml(creator)} - Click or drag into viewport to insert">
               <div class="st-tb-thumb-wrap">${thumbHtml}</div>
               <div class="st-tb-title">${escapeHtml(it.name)}</div>
               <div class="st-tb-creator-row">
@@ -1703,9 +1706,17 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
         el.addEventListener('pointerdown', (ev) => {
           const pe = ev as PointerEvent;
           if (pe.button !== 0) return;
+          const target = pe.target as HTMLElement | null;
+          if (target?.closest('[data-tb-audio-play]')) return;
+          pe.preventDefault();
           const startX = pe.clientX;
           const startY = pe.clientY;
           let started = false;
+          const clearSuppressLater = () => {
+            window.setTimeout(() => {
+              suppressClickAfterDrag = false;
+            }, 80);
+          };
           const onMove = (me: PointerEvent) => {
             if (!started && Math.hypot(me.clientX - startX, me.clientY - startY) > 5) {
               started = true;
@@ -1714,6 +1725,10 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
               window.removeEventListener('pointermove', onMove, true);
               window.removeEventListener('pointerup', onUp, true);
               window.removeEventListener('pointercancel', onUp, true);
+              // Always clear suppressClickAfterDrag after the drag finishes so later clicks work.
+              window.addEventListener('pointerup', clearSuppressLater, { capture: true, once: true });
+              window.addEventListener('pointercancel', clearSuppressLater, { capture: true, once: true });
+              window.setTimeout(clearSuppressLater, 500);
               opts.onPointerDrag?.({ ...item, category: item.category || activeCategory }, me, el);
             }
           };
@@ -1722,9 +1737,7 @@ export function mountStudioToolbox(opts: StudioToolboxOptions): StudioToolboxCon
             window.removeEventListener('pointerup', onUp, true);
             window.removeEventListener('pointercancel', onUp, true);
             if (started) {
-              window.setTimeout(() => {
-                suppressClickAfterDrag = false;
-              }, 80);
+              clearSuppressLater();
             }
           };
           window.addEventListener('pointermove', onMove, true);
